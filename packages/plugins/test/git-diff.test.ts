@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { HelmxError, type WorkbenchPanelSpec } from '@helmx/protocol'
+import { computeWordDiffSegments, decorateDiffHunks } from '@helmx/ui'
 import { createChangesPlugin, CHANGES_PANEL_ID } from '../src/changes.js'
 import {
   mergeDiffFileEntries,
@@ -18,8 +19,6 @@ import {
 } from '../src/git-diff/git-diff-parser.js'
 import {
   buildChangesScreenTarget,
-  computeWordDiffSegments,
-  decorateHunksWithWordDiff,
   formatInspectGitCommand,
   resolveCwdRelativeFilePath,
 } from '../src/changes/client/diff-model.js'
@@ -247,7 +246,7 @@ describe('git-diff validators and -z parsers', () => {
     assert.ok(res.oldSegments.some((s) => s.changed && s.text.includes('oldValue')))
     assert.ok(res.newSegments.some((s) => s.changed && s.text.includes('newValue')))
 
-    const decorated = decorateHunksWithWordDiff([
+    const decorated = decorateDiffHunks([
       {
         oldStart: 1,
         oldLines: 1,

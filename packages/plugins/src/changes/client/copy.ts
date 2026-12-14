@@ -157,14 +157,6 @@ export function chgUnpushedBadge(count: number, locale: HelmxLocale = DEFAULT_HE
   return resolveLocalizedText(L(`${count} unpushed`, `${count} 个未推送`), locale)
 }
 
-export function chgExpandRemaining(count: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  return resolveLocalizedText(L(`Show ${count} more lines`, `展开剩余 ${count} 行`), locale)
-}
-
-export function chgCollapseDiff(locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  return resolveLocalizedText(L('Collapse lines', '收起长差异'), locale)
-}
-
 export function chgSpecialFileDetail(fileKind: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   if (fileKind === 'symlink_outside_repo') {
     return resolveLocalizedText(

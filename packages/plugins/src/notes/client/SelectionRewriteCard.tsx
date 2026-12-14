@@ -14,14 +14,15 @@ import {
   Button,
   Callout,
   Card,
+  DiffView,
   HelmxIcon,
   IconButton,
   Input,
   LoadingState,
+  buildTextDiffHunks,
   resolveLocalizedText,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
-import { computeTextLineDiff } from './selection-quote.ts'
 
 export type SelectionRewritePresetId = 'concise' | 'polish' | 'bullets'
 
@@ -80,9 +81,9 @@ export function SelectionRewriteCard({
   className,
 }: SelectionRewriteCardProps): ReactNode {
   const hasProposal = typeof proposedText === 'string' && proposedText !== ''
-  const diffLines = useMemo(() => {
-    if (!hasProposal) return []
-    return computeTextLineDiff(originalText, proposedText)
+  const diffResult = useMemo(() => {
+    if (!hasProposal) return { hunks: [], additions: 0, deletions: 0, changed: false }
+    return buildTextDiffHunks(originalText, proposedText, { contextLines: 3 })
   }, [hasProposal, originalText, proposedText])
 
   if (!open) {
@@ -91,7 +92,7 @@ export function SelectionRewriteCard({
 
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   const trimmedInstruction = instruction.trim()
-  const hasVisibleChanges = diffLines.some((line) => line.kind !== 'context')
+  const hasVisibleChanges = diffResult.changed && diffResult.hunks.length > 0
 
   const handleInstructionKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -179,32 +180,14 @@ export function SelectionRewriteCard({
         <LoadingState label={t(REWRITE_COPY.loading)} />
       ) : hasProposal ? (
         hasVisibleChanges ? (
-          <div
-            className="notes-diff-viewer"
-            role="region"
-            aria-label={t(REWRITE_COPY.diffAria)}
-          >
-            {diffLines.map((line, idx) => {
-              const marker = line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '
-              const lineClass =
-                line.kind === 'add'
-                  ? 'notes-diff-line notes-diff-line--add'
-                  : line.kind === 'remove'
-                    ? 'notes-diff-line notes-diff-line--remove'
-                    : 'notes-diff-line'
-              return (
-                <div
-                  key={`${idx}:${line.kind}`}
-                  className={`${lineClass} items-start gap-2 break-word`}
-                  data-diff-kind={line.kind}
-                >
-                  <span className="notes-diff-gutter shrink-0" aria-hidden="true">
-                    {marker}
-                  </span>
-                  <span className="notes-diff-text flex-1 min-w-0">{line.text === '' ? ' ' : line.text}</span>
-                </div>
-              )
-            })}
+          <div className="notes-rewrite-diff-wrap">
+            <DiffView
+              hunks={diffResult.hunks}
+              wrapLines
+              showLineNumbers={false}
+              showHunkHeaders={false}
+              ariaLabel={t(REWRITE_COPY.diffAria)}
+            />
           </div>
         ) : (
           <div className="notes-diff-unchanged">{t(REWRITE_COPY.unchanged)}</div>

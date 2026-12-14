@@ -45,7 +45,6 @@ interface CompiledModules {
   slugifyHeadingText: (text: string) => string
   locateSelectionLineRange: (rawContent: string, selectedText: string) => SelectionLineRangeResult
   formatSelectionQuote: (selectedText: string, sourceLabel?: string) => string
-  computeTextLineDiff: (before: string, after: string) => Array<{ kind: 'context' | 'add' | 'remove'; text: string }>
   NoteOutlinePopover: React.ComponentType<Record<string, unknown>>
   SelectionAskBar: React.ComponentType<Record<string, unknown>>
   NoteBacklinksSection: React.ComponentType<Record<string, unknown>>
@@ -78,7 +77,6 @@ describe('notes-hub-widgets', () => {
       slugifyHeadingText: toc['slugifyHeadingText'] as CompiledModules['slugifyHeadingText'],
       locateSelectionLineRange: quote['locateSelectionLineRange'] as CompiledModules['locateSelectionLineRange'],
       formatSelectionQuote: quote['formatSelectionQuote'] as CompiledModules['formatSelectionQuote'],
-      computeTextLineDiff: quote['computeTextLineDiff'] as CompiledModules['computeTextLineDiff'],
       NoteOutlinePopover: outline['NoteOutlinePopover'] as CompiledModules['NoteOutlinePopover'],
       SelectionAskBar: askBar['SelectionAskBar'] as CompiledModules['SelectionAskBar'],
       NoteBacklinksSection: backlinks['NoteBacklinksSection'] as CompiledModules['NoteBacklinksSection'],
@@ -147,13 +145,6 @@ describe('notes-hub-widgets', () => {
       excerpt: 'Non-existent passage',
     })
     assert.equal(mods.formatSelectionQuote('line 1\nline 2'), '> line 1\n> line 2')
-    assert.deepEqual(mods.computeTextLineDiff('a\nb\nc', 'a\nb2\nc\nd'), [
-      { kind: 'context', text: 'a' },
-      { kind: 'remove', text: 'b' },
-      { kind: 'add', text: 'b2' },
-      { kind: 'context', text: 'c' },
-      { kind: 'add', text: 'd' },
-    ])
   })
 
   test('NoteOutlinePopover hides below threshold, renders compact sm trigger with count badge, filters headings, supports keyboard jump & smooth scroll', async () => {
@@ -497,7 +488,29 @@ describe('notes-hub-widgets', () => {
         )
         assert.equal(host.querySelectorAll('[data-diff-kind="add"]').length, 1)
         assert.equal(host.querySelectorAll('[data-diff-kind="remove"]').length, 1)
+        assert.equal(host.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'), true)
+        assert.ok(host.querySelectorAll('.helmx-diff-word-add').length > 0)
+        assert.ok(host.querySelectorAll('.helmx-diff-word-remove').length > 0)
         assert.ok(!EMOJI_RE.test(host.textContent ?? ''))
+
+        // Toggle wrap off and back on inside the drawer
+        const unwrapBtn = host.querySelector<HTMLButtonElement>('button[aria-label="取消换行"]')!
+        assert.ok(unwrapBtn !== null)
+        await actClick(unwrapBtn)
+        assert.equal(host.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'), false)
+        await actClick(host.querySelector<HTMLButtonElement>('button[aria-label="自动换行"]')!)
+        assert.equal(host.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'), true)
+
+        // Expand into wide dockable ModalDialog (drawer hides to avoid double backdrop), then return to drawer
+        const expandBtn = host.querySelector<HTMLButtonElement>('button[aria-label="放大检视差异"]')!
+        assert.ok(expandBtn !== null)
+        await actClick(expandBtn)
+        assert.ok(host.querySelector('.notes-history-diff-modal') !== null)
+        assert.ok(host.querySelector('.primary-drawer-content') === null)
+        assert.equal(host.querySelectorAll('.notes-history-diff-modal [data-diff-kind="add"]').length, 1)
+        await actClick(buttonByText(host, '返回列表'))
+        assert.ok(host.querySelector('.notes-history-diff-modal') === null)
+        assert.ok(host.querySelector('.primary-drawer-content') !== null)
 
         await actClick(buttonByText(host, '恢复到此版本'))
         assert.equal(restoredRevs.length, 0)

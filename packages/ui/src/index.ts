@@ -516,6 +516,22 @@ export type {
   ZoomPanSize,
   ZoomPanStageProps,
 } from './primitives/ZoomPanStage.js'
+export { DiffView } from './primitives/DiffView.js'
+export type { DiffViewProps } from './primitives/DiffView.js'
+export {
+  buildTextDiffHunks,
+  computeWordDiffSegments,
+  decorateDiffHunks,
+} from './primitives/diff-view-model.js'
+export type {
+  BuildTextDiffHunksOptions,
+  DecoratedDiffHunk,
+  DecoratedDiffHunkRow,
+  DiffHunk,
+  DiffHunkRow,
+  DiffWordSegment,
+  TextDiffHunksResult,
+} from './primitives/diff-view-model.js'
 
 // ---- Clipboard, icons & pure formatting ----
 export { CopyButton } from './copy-button.js'

@@ -1,13 +1,14 @@
 /**
- * Structured single-file Git diff viewer (reuses host `--diff-*` CSS variables and
- * `trace-diff-*` visual language). Exports only React components and TS types.
+ * Structured single-file Git diff viewer (composes `@helmx/ui` `<DiffView>`).
+ * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Badge,
   Button,
   Callout,
   CopyButton,
+  DiffView,
   EmptyState,
   IconButton,
   LoadingState,
@@ -21,17 +22,12 @@ import type { GitDiffFileResult, GitDiffFileStatus } from '../../contracts-types
 import {
   CHG_COPY,
   chgBytesLabel,
-  chgCollapseDiff,
-  chgExpandRemaining,
   chgSpecialFileDetail,
   statusLabelText,
 } from './copy.ts'
 import {
-  decorateHunksWithWordDiff,
   formatInspectGitCommand,
   splitFilePath,
-  type DecoratedHunkRow,
-  type WordSegment,
 } from './diff-model.ts'
 
 export interface DiffTextSelection {
@@ -80,8 +76,6 @@ export interface DiffViewerProps {
   openingFullFile?: boolean
 }
 
-const FOLD_THRESHOLD_ROWS = 350
-
 const STATUS_TONE: Record<GitDiffFileStatus, BadgeTone> = {
   A: 'ok',
   U: 'ok',
@@ -121,59 +115,6 @@ function readDiffSelection(container: HTMLElement | null): DiffTextSelection | n
   }
 }
 
-function DiffLineRow({
-  row,
-  onJumpToLine,
-  jumpTitle,
-}: {
-  row: DecoratedHunkRow
-  onJumpToLine?: (line: number) => void
-  jumpTitle?: string
-}): ReactNode {
-  const sign = row.kind === 'add' ? '+' : row.kind === 'remove' ? '−' : ' '
-  const rowClass = `chg-diff-row-${row.kind}`
-  const wordClass = row.kind === 'add' ? 'chg-diff-word-add' : 'chg-diff-word-remove'
-  const oldNum = row.kind !== 'add' && row.oldLine !== undefined ? String(row.oldLine) : ''
-  const newNum = row.kind !== 'remove' && row.newLine !== undefined ? String(row.newLine) : ''
-  const singleNum = row.kind === 'remove' ? oldNum : newNum !== '' ? newNum : oldNum
-  const targetLine = row.newLine ?? row.oldLine
-
-  const renderLineBtn = (textNum: string, extraClass: string): ReactNode => {
-    if (onJumpToLine !== undefined && targetLine !== undefined && textNum !== '') {
-      return (
-        <button
-          type="button"
-          className={`chg-diff-num ${extraClass} chg-diff-num-btn`}
-          title={jumpTitle}
-          onClick={() => onJumpToLine(targetLine)}
-        >
-          {textNum}
-        </button>
-      )
-    }
-    return <span className={`chg-diff-num ${extraClass}`}>{textNum}</span>
-  }
-
-  return (
-    <div
-      className={`chg-diff-row ${rowClass}`}
-      data-diff-line={targetLine !== undefined ? String(targetLine) : undefined}
-    >
-      {renderLineBtn(oldNum, 'chg-diff-num-old')}
-      {renderLineBtn(newNum, 'chg-diff-num-new')}
-      {renderLineBtn(singleNum, 'chg-diff-num-single')}
-      <span className="chg-diff-content min-w-0">
-        <span className="chg-diff-sign">{sign}</span>
-        {row.word
-          ? row.word.map((seg: WordSegment, idx: number) =>
-              seg.changed ? <span key={idx} className={wordClass}>{seg.text}</span> : <span key={idx}>{seg.text}</span>,
-            )
-          : row.text === '' ? ' ' : row.text}
-      </span>
-    </div>
-  )
-}
-
 export function DiffContent(props: DiffContentProps): ReactNode {
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
@@ -192,12 +133,10 @@ export function DiffContent(props: DiffContentProps): ReactNode {
     onAskSelection,
     stateClassName = 'chg-viewer-state',
   } = props
-  const [expandedFileKey, setExpandedFileKey] = useState<string | undefined>(undefined)
   const [textSelection, setTextSelection] = useState<DiffTextSelection | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
 
   const currentKey = `${filePath}\u0000${diffBase}\u0000${baseCommit ?? ''}\u0000${selectedCommit ?? ''}`
-  const expanded = expandedFileKey === currentKey
 
   const refreshSelection = useCallback(() => {
     if (onAskSelection === undefined) return
@@ -222,11 +161,7 @@ export function DiffContent(props: DiffContentProps): ReactNode {
     return () => document.removeEventListener('selectionchange', handleSelectionChange)
   }, [onAskSelection, refreshSelection])
 
-  const decoratedHunks = useMemo(
-    () => (result && (result.kind === 'diff' || result.kind === 'untracked') ? decorateHunksWithWordDiff(result.hunks) : []),
-    [result],
-  )
-  const totalRows = useMemo(() => decoratedHunks.reduce((sum, h) => sum + h.rows.length, 0), [decoratedHunks])
+  const hunks = result && (result.kind === 'diff' || result.kind === 'untracked') ? result.hunks : []
 
   const effectiveStatus = (result && 'status' in result ? result.status : undefined) ?? status ?? 'M'
   const gitCommand =
@@ -292,90 +227,49 @@ export function DiffContent(props: DiffContentProps): ReactNode {
   }
 
   if (result.kind === 'absent') return wrapState(<EmptyState compact title={t(CHG_COPY.absentFileTitle)} />)
-  if (result.kind === 'unchanged' || decoratedHunks.length === 0) {
+  if (result.kind === 'unchanged' || hunks.length === 0) {
     return wrapState(<EmptyState compact title={t(CHG_COPY.unchangedFileTitle)} />)
   }
-
-  let remainingBudget = expanded ? Number.MAX_SAFE_INTEGER : FOLD_THRESHOLD_ROWS
-  const hiddenCount = Math.max(0, totalRows - FOLD_THRESHOLD_ROWS)
 
   const jumpTitle = onJumpToLine !== undefined ? t(CHG_COPY.jumpToLineTitle) : undefined
 
   return (
-    <div
-      ref={surfaceRef}
-      className={`chg-diff-surface selectable${wrapLines ? ' is-wrap' : ''}`}
+    <DiffView
+      hunks={hunks}
+      wrapLines={wrapLines}
+      resetKey={currentKey}
+      surfaceRef={surfaceRef}
       onMouseUp={refreshSelection}
       onKeyUp={refreshSelection}
-    >
-      {textSelection !== null && onAskSelection !== undefined ? (
-        <div className="chg-selection-bar" role="region" aria-label={t(CHG_COPY.askDiffSelection)}>
-          <Button
-            size="xs"
-            variant="primary"
-            icon="message-square"
-            onClick={() => {
-              onAskSelection(textSelection)
-              clearSelection()
-            }}
-          >
-            {t(CHG_COPY.askDiffSelection)}
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            icon="x"
-            onClick={clearSelection}
-          >
-            {t(CHG_COPY.clearDiffSelection)}
-          </Button>
-        </div>
-      ) : null}
-      {result.kind === 'untracked' ? <div className="chg-diff-banner">{t(CHG_COPY.untrackedBadge)}</div> : null}
-      <div className="chg-diff-table flex-col mono">
-        {decoratedHunks.map((hunk, hIdx) => {
-          if (remainingBudget <= 0) return null
-          const slice = hunk.rows.slice(0, remainingBudget)
-          remainingBudget -= slice.length
-          return (
-            <Fragment key={hIdx}>
-              {onJumpToLine !== undefined && hunk.newStart > 0 ? (
-                <button
-                  type="button"
-                  className="chg-diff-hunk chg-diff-hunk-btn mono"
-                  title={jumpTitle}
-                  onClick={() => onJumpToLine(hunk.newStart)}
-                >
-                  {hunk.header}
-                </button>
-              ) : (
-                <div className="chg-diff-hunk mono">{hunk.header}</div>
-              )}
-              {slice.map((row, rIdx) => (
-                <DiffLineRow
-                  key={`${hIdx}:${rIdx}`}
-                  row={row}
-                  onJumpToLine={onJumpToLine}
-                  jumpTitle={jumpTitle}
-                />
-              ))}
-            </Fragment>
-          )
-        })}
-        {hiddenCount > 0 ? (
-          <div className="chg-diff-fold-bar">
+      onJumpToLine={onJumpToLine}
+      jumpToLineTitle={jumpTitle}
+      banner={result.kind === 'untracked' ? <div className="chg-diff-banner">{t(CHG_COPY.untrackedBadge)}</div> : undefined}
+      topSlot={
+        textSelection !== null && onAskSelection !== undefined ? (
+          <div className="chg-selection-bar" role="region" aria-label={t(CHG_COPY.askDiffSelection)}>
             <Button
-              variant="inline"
               size="xs"
-              icon={expanded ? 'chevron-up' : 'chevron-down'}
-              onClick={() => setExpandedFileKey((cur) => (cur === currentKey ? undefined : currentKey))}
+              variant="primary"
+              icon="message-square"
+              onClick={() => {
+                onAskSelection(textSelection)
+                clearSelection()
+              }}
             >
-              {expanded ? chgCollapseDiff(locale) : chgExpandRemaining(hiddenCount, locale)}
+              {t(CHG_COPY.askDiffSelection)}
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              icon="x"
+              onClick={clearSelection}
+            >
+              {t(CHG_COPY.clearDiffSelection)}
             </Button>
           </div>
-        ) : null}
-      </div>
-    </div>
+        ) : undefined
+      }
+    />
   )
 }
 

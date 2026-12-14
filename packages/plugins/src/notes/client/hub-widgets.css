@@ -151,23 +151,13 @@
   border-top: 1px solid var(--line-2);
 }
 
-/* ---- Shared Line-by-Line Diff Viewer (Rewrite / History) ---- */
-.notes-diff-viewer {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--bg-elevated);
-  overflow: auto;
+/* ---- Shared Diff Helpers (Rewrite / History) ---- */
+.notes-rewrite-diff-wrap {
   max-height: 280px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.5;
+  overflow: auto;
 }
-.notes-diff-line { display: flex; padding: 1px 8px; white-space: pre-wrap; color: var(--fg-secondary); }
-.notes-diff-line--add { background: var(--diff-add-bg); color: var(--fg); }
-.notes-diff-line--remove { background: var(--diff-remove-bg); color: var(--fg); }
-.notes-diff-gutter { width: 12px; text-align: center; user-select: none; color: var(--fg-muted); }
-.notes-diff-line--add .notes-diff-gutter { color: var(--code-token-addition); }
-.notes-diff-line--remove .notes-diff-gutter { color: var(--code-token-deletion); }
+.notes-diff-stat-add { color: var(--code-token-addition); }
+.notes-diff-stat-del { color: var(--code-token-deletion); }
 .notes-diff-unchanged {
   padding: 10px 12px;
   font-size: 12px;
@@ -176,9 +166,67 @@
   background: var(--bg-subtle);
 }
 
-/* ---- Right-Side Hub Drawers (540px History) ---- */
+/* ---- Right-Side Hub Drawers (540px History) & Dockable Expanded Diff Modal ---- */
 .primary-drawer-content.notes-hub-drawer { width: min(540px, 100vw); }
+.primary-drawer-body.notes-history-drawer-body {
+  overflow: hidden;
+  padding-bottom: 14px;
+}
+.notes-history-layout {
+  gap: 12px;
+  overflow: hidden;
+}
 .notes-history-section-label { font-size: 11.5px; font-weight: 500; margin-bottom: 6px; }
+.notes-history-section-label--inline { margin-bottom: 0; }
+.notes-history-commits-scroll {
+  max-height: min(30vh, 220px);
+  overflow-y: auto;
+}
+.notes-history-diff-head {
+  margin-bottom: 6px;
+}
+.notes-history-diff-stats {
+  gap: 6px;
+}
+.notes-history-diff-scroll {
+  overflow: auto;
+}
+.notes-history-diff-modal {
+  container-type: inline-size;
+}
+.notes-history-diff-modal:not(.helmx-modal-fullscreen):not(.helmx-modal-docked) {
+  max-width: min(1120px, 94vw);
+  height: min(82vh, 760px);
+}
+.notes-history-rev-select-wrap {
+  min-width: 200px;
+  max-width: 360px;
+}
+.notes-history-rev-select-wrap > .helmx-select {
+  width: 100%;
+  max-width: 100%;
+}
+.notes-history-modal-body {
+  padding: 12px 16px;
+  gap: 10px;
+  overflow: auto;
+}
+
+@container (max-width: 680px) {
+  .notes-history-rev-select-wrap {
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 180px;
+  }
+  .notes-history-modal-body {
+    padding: 8px 0;
+  }
+  .notes-history-modal-body > .helmx-diff-surface {
+    border-left: none;
+    border-right: none;
+    border-radius: 0;
+  }
+}
 
 /* ---- Hover Rules Strictly Gated by @media (hover: hover) ---- */
 @media (hover: hover) {
