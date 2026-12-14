@@ -11,8 +11,11 @@
  * 7. Windows `restart` (`respawn-pane -k` with `.cmd`/`.ps1` preset resolution) and `reconcile` recovery of live Windows sessions.
  */
 import assert from 'node:assert/strict'
+import { mkdir, symlink, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'vitest'
+import { createEnvFabric } from '@helmx/envfabric'
 import { HelmxError } from '@helmx/protocol'
 import { createHostTerminalPipeProvider } from '../src/terminal.js'
 import { TerminalActor, type TerminalPipeOpenInput } from '../src/terminal/actor.js'
@@ -23,6 +26,7 @@ import {
   type NodeTerminalRuntimeContext,
 } from '../src/terminal/multiplexer-adapter.js'
 import { BUILTIN_TERMINAL_PRESETS } from '../src/terminal/presets.js'
+import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 import {
   FakePipeHandle,
   createMemoryDoc,
@@ -445,7 +449,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
   it('createHostTerminalPipeProvider uses scopedFs.canonicalRoot (blocks Windows Junction escape), platform default cwd, explicit detached/unsetEnv, and readTextFileTail', async () => {
     const openedInputs: Array<{ nodeId: string; input: TerminalPipeOpenInput }> = []
     const canonicalCalls: Array<{ nodeId: string; rootPath: string }> = []
-    const readTextCalls: Array<{ nodeId: string; rootPath: string; relPath: string }> = []
+    const readTailCalls: Array<{ nodeId: string; rootPath: string; relPath: string; maxBytes?: number }> = []
 
     const fakeCtx = {
       host: {
@@ -466,9 +470,14 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
             }
             return `\\\\?\\${target.rootPath}`
           },
-          async readText(relPath: string) {
-            readTextCalls.push({ nodeId: target.nodeId, rootPath: target.rootPath, relPath })
-            return { content: 'line1\nTOP_SECRET tail', size: 21, mtimeMs: 1, sha256: 'abc' }
+          async readTextTail(relPath: string, opts?: { maxBytes?: number }) {
+            readTailCalls.push({
+              nodeId: target.nodeId,
+              rootPath: target.rootPath,
+              relPath,
+              ...(opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+            })
+            return { content: 'line1\nTOP_SECRET tail', size: 21, mtimeMs: 1, truncated: false }
           },
         }),
         async openPipeProcess(nodeId: string, input: TerminalPipeOpenInput) {
@@ -537,11 +546,111 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await manager.stop()
     }
 
-    // 4. readTextFileTail uses scopedFs.readText and redactText hooks ctx.host.redact
+    // 4. readTextFileTail uses scopedFs.readTextTail with bounded maxBytes and redactText hooks ctx.host.redact
     const tail = await provider.readTextFileTail!('win-remote', WIN_DATA_DIR, 'server-startup.log', 1024)
     assert.equal(tail, 'line1\nTOP_SECRET tail')
-    assert.equal(readTextCalls[0]?.relPath, 'server-startup.log')
+    assert.equal(readTailCalls[0]?.relPath, 'server-startup.log')
+    assert.equal(readTailCalls[0]?.maxBytes, 1024)
     assert.equal(provider.redactText!(tail!), 'line1\n[MASKED] tail')
+  })
+
+  it('reads bounded UTF-8 tail from >256KiB server-startup.log via real ScopedNodeFs.readTextTail and surfaces redacted diagnostics on create failure', async () => {
+    const dir = await makeTempDir('helmx-term-oversized-log-')
+    const fabric = createEnvFabric({})
+    try {
+      // Build a >300 KiB log whose seek boundary (size - 4096) falls inside a 3-byte Chinese UTF-8 sequence.
+      const headPrefix = 'EARLY_NOISE_LINE_SHOULD_BE_SKIPPED\n'
+      const filler = '日志填充行中文字符0123456789\n'.repeat(12_000)
+      const tailMarker = 'FINAL_CONPTY_ERR token=OVERSIZED_LOG_SECRET_999 诊断尾部\n'
+      const fullContent = `${headPrefix}${filler}${tailMarker}`
+      const fullByteLen = Buffer.byteLength(fullContent, 'utf8')
+      assert.ok(fullByteLen > 300 * 1024, `expected >300 KiB log, got ${fullByteLen} bytes`)
+
+      const logPath = path.join(dir, 'server-startup.log')
+      await writeFile(logPath, fullContent, 'utf8')
+      await mkdir(path.join(dir, 'subdir'))
+      await symlink(logPath, path.join(dir, 'link-log.txt'))
+
+      const realFs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: dir })
+
+      // Confirm readText with a 256 KiB cap indeed rejects this oversized file with 413.
+      await assert.rejects(
+        realFs.readText('server-startup.log', { maxBytes: 256 * 1024 }),
+        isHelmxError('payload_too_large', 413),
+      )
+
+      // Confirm readTextTail seeks directly to the tail without 413 and preserves valid UTF-8 boundaries.
+      const directTail = await realFs.readTextTail('server-startup.log', { maxBytes: 4096 })
+      assert.equal(directTail.truncated, true)
+      assert.equal(directTail.size, fullByteLen)
+      assert.ok(Buffer.byteLength(directTail.content, 'utf8') <= 4096)
+      assert.equal(directTail.content.includes('\ufffd'), false)
+      assert.equal(directTail.content.includes('EARLY_NOISE_LINE_SHOULD_BE_SKIPPED'), false)
+      assert.ok(directTail.content.endsWith(tailMarker))
+
+      // Security invariants preserved: symlink leaves and directories are rejected.
+      await assert.rejects(realFs.readTextTail('link-log.txt', { maxBytes: 4096 }), isHelmxError('path_escape', 403))
+      await assert.rejects(realFs.readTextTail('subdir', { maxBytes: 4096 }), isHelmxError('is_directory', 400))
+
+      // Wire real ScopedNodeFs into createHostTerminalPipeProvider + TerminalManager Windows create failure path.
+      const hostProvider = createHostTerminalPipeProvider({
+        host: {
+          nodeIpc: {
+            listNodes: () => [{ id: 'win-biglog', online: true, platform: 'win32' }],
+            isOnline: () => true,
+          },
+          redact: (text: string) => text.replaceAll('OVERSIZED_LOG_SECRET_999', '[REDACTED]'),
+          scopedFs: (target: { nodeId: string; rootPath: string }) =>
+            fabric.execution.scopedFs({ nodeId: 'local', rootPath: target.rootPath }),
+          openPipeProcess: () => {
+            throw new Error('not called in this test')
+          },
+          execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
+        },
+      } as never)
+
+      const tailViaProvider = await hostProvider.readTextFileTail!('win-biglog', dir, 'server-startup.log', 4096)
+      assert.ok(tailViaProvider !== undefined)
+      assert.ok(tailViaProvider.includes('FINAL_CONPTY_ERR'))
+      assert.equal(tailViaProvider.includes('EARLY_NOISE_LINE_SHOULD_BE_SKIPPED'), false)
+
+      const { provider: fakeExecProvider } = makeFakeTmuxProvider({
+        nodes: { 'win-biglog': { id: 'win-biglog', online: true, platform: 'win32' } },
+        readTextFileTail: hostProvider.readTextFileTail,
+        redactText: hostProvider.redactText,
+        onExec: (_nodeId, command, args) => {
+          if (command === 'powershell.exe') {
+            return { stdout: makeWindowsProbeJson({ dataDir: dir }), stderr: '', exitCode: 0 }
+          }
+          if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+            return { stdout: '', stderr: 'conpty startup failed', exitCode: 1 }
+          }
+          return { stdout: '', stderr: '', exitCode: 0 }
+        },
+      })
+
+      const { manager } = createTestTerminalManager(fakeExecProvider, { ownerId: 'winbiglog01' })
+      await manager.start()
+      try {
+        let createErr: unknown
+        try {
+          await manager.create({ nodeId: 'win-biglog', cwd: 'C:\\work' })
+        } catch (err) {
+          createErr = err
+        }
+        assert.ok(createErr instanceof HelmxError)
+        assert.equal(createErr.code, 'terminal_create_failed')
+        assert.ok(createErr.message.includes('server-startup.log:'))
+        assert.ok(createErr.message.includes('FINAL_CONPTY_ERR token=[REDACTED] 诊断尾部'))
+        assert.equal(createErr.message.includes('OVERSIZED_LOG_SECRET_999'), false)
+        assert.equal(createErr.message.includes('EARLY_NOISE_LINE_SHOULD_BE_SKIPPED'), false)
+      } finally {
+        await manager.stop()
+      }
+    } finally {
+      await fabric.dispose()
+      await cleanupDir(dir)
+    }
   })
 
   it('routes psmux clear() through CLI exec clear-history instead of control pipe stdin', async () => {

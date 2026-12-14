@@ -58,6 +58,23 @@ export interface ScopedFsReadTextResult {
   sha256: string
 }
 
+/** Options for `ScopedNodeFs.readTextTail`. */
+export interface ScopedFsReadTextTailOptions {
+  /** Maximum UTF-8 bytes to read from the end of the file (defaults to `64 KiB`, capped at `1 MiB`). */
+  maxBytes?: number
+  signal?: AbortSignal
+}
+
+/** Result of `ScopedNodeFs.readTextTail`. */
+export interface ScopedFsReadTextTailResult {
+  content: string
+  /** Total file size in bytes observed when opening the reader. */
+  size: number
+  mtimeMs: number
+  /** True when the file exceeded `maxBytes` and earlier bytes were skipped. */
+  truncated: boolean
+}
+
 /** Options for `ScopedNodeFs.writeTextCas`. */
 export interface ScopedFsWriteTextCasOptions {
   /** When set, require existing file UTF-8 SHA-256 to match before overwriting (`409 conflict` on mismatch). */
@@ -241,6 +258,8 @@ export interface ScopedNodeFs {
   stat(relPath: string, signal?: AbortSignal): Promise<ScopedFsStat>
   /** Read UTF-8 text file with optional upfront `maxBytes` guard (`413`) and SHA-256 digest. */
   readText(relPath: string, opts?: ScopedFsReadTextOptions): Promise<ScopedFsReadTextResult>
+  /** Read up to the last `maxBytes` UTF-8 bytes of a regular file by seeking to EOF (never 413s on oversized files). */
+  readTextTail(relPath: string, opts?: ScopedFsReadTextTailOptions): Promise<ScopedFsReadTextTailResult>
   /** Atomically write UTF-8 text inside `withTargetLock`, enforcing optional `expectedSha256` CAS (`409 conflict`). */
   writeTextCas(relPath: string, content: string, opts?: ScopedFsWriteTextCasOptions): Promise<ScopedFsWriteResult>
   /**

@@ -554,17 +554,11 @@ export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): Termina
   ): Promise<string | undefined> => {
     try {
       const budget = Math.max(256, Math.min(MAX_DIAGNOSTIC_LOG_READ_BYTES, Math.floor(maxBytes)))
-      const { content } = await ctx.host.scopedFs({ nodeId, rootPath: dirPath }).readText(fileName, {
-        maxBytes: MAX_DIAGNOSTIC_LOG_READ_BYTES,
+      const { content } = await ctx.host.scopedFs({ nodeId, rootPath: dirPath }).readTextTail(fileName, {
+        maxBytes: budget,
       })
       const trimmed = content.trim()
-      if (trimmed.length === 0) return undefined
-      const buf = Buffer.from(trimmed, 'utf8')
-      if (buf.length <= budget) return trimmed
-      // Slice the tail without cutting a multi-byte UTF-8 sequence in half at the start boundary.
-      let start = buf.length - budget
-      while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start += 1
-      return buf.subarray(start).toString('utf8').trim() || undefined
+      return trimmed.length > 0 ? trimmed : undefined
     } catch {
       return undefined
     }
