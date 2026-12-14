@@ -80,7 +80,7 @@ npm install -g @helmx/node
 helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<secret>'
 ```
 
-节点主动出站连接 Hub，远端机器无需开放入站 SSH。可将会话或角色绑定到任意节点，在本地或远端 POSIX 节点直接拉起跨节点持久交互「**终端**」（隔离 `tmux` 承载 Shell 及 `agy` / `claude` / `codex` 等 CLI Agent，断网、Hub 重启与节点升级不掉进程），通过持久「端口映射」规则或 `helmx nodes forward` 访问远端服务；节点默认跟随 Hub 版本自动升级，具备稳定在线等待与有界重试（支持 `helmx nodes retry-upgrade <nodeId>` 手动触发）。[安装与节点配置](docs/getting-started/installation.md) · [跨节点持久终端](docs/plugins/terminal.md) · [跨机器节点与运维](docs/guides/remote-nodes-and-ops.md)
+节点主动出站连接 Hub，远端机器无需开放入站 SSH。可将会话或角色绑定到任意节点，在本地或远端 Linux / macOS / 原生 Windows 节点直接拉起跨节点持久交互「**终端**」（POSIX 节点经隔离 `tmux`、Windows 节点经隔离 `psmux` 承载 Shell 及 `agy` / `claude` / `codex` 等 CLI Agent，断网、Hub 重启与节点升级不掉进程），通过持久「端口映射」规则或 `helmx nodes forward` 访问远端服务；节点默认跟随 Hub 版本自动升级，具备稳定在线等待与有界重试（支持 `helmx nodes retry-upgrade <nodeId>` 手动触发）。[安装与节点配置](docs/getting-started/installation.md) · [跨节点持久终端](docs/plugins/terminal.md) · [跨机器节点与运维](docs/guides/remote-nodes-and-ops.md)
 
 ## 角色、技能与长期记忆
 
