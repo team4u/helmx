@@ -69,6 +69,7 @@ export interface NoteBodySurfaceProps {
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
   onAskSelection?: (selectionText: string) => void
   onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
+  onEditorHandleChange?: (editor: MarkdownEditorHandle | null) => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
   resolveImage?: MarkdownViewProps['resolveImage']
@@ -116,6 +117,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     onOpenNoteTarget,
     onAskSelection,
     onBodyEditorReady,
+    onEditorHandleChange,
     onSearchNotes,
     onRewriteSelection,
     resolveImage,
@@ -231,6 +233,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           onSearchNotes={onSearchNotes}
           onRewriteSelection={onRewriteSelection}
           onBodyEditorReady={onBodyEditorReady}
+          onEditorHandleChange={onEditorHandleChange}
           loader={editorLoader}
         />
       </div>

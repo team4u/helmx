@@ -28,7 +28,9 @@ import {
   Screen,
   Stack,
   TabStrip,
+  formatShortcutDisplay,
   useScreenSidebarHosted,
+  type MarkdownEditorHandle,
   type TabStripItem,
   type TabStripLabels,
 } from '@helmx/ui'
@@ -203,10 +205,29 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const activeNoteTabKeyRef = useRef(activeNoteTabKey)
   activeNoteTabKeyRef.current = activeNoteTabKey
   const readerBodyElementsRef = useRef<Map<string, HTMLElement | null>>(new Map())
+  const editorHandlesByTabRef = useRef<Map<string, MarkdownEditorHandle>>(new Map())
+  const skipDocMenuCloseAutoFocusRef = useRef(false)
   const pendingViewportSnapshotsRef = useRef<Map<string, NoteViewportSnapshot>>(new Map())
   const activeReaderContainerRef = useRef<HTMLElement | null>(null)
   activeReaderContainerRef.current =
     activeNoteTabKey !== '' ? (readerBodyElementsRef.current.get(activeNoteTabKey) ?? null) : null
+
+  const setEditorHandleForTab = useCallback((tabKey: string, handle: MarkdownEditorHandle | null): void => {
+    if (handle === null) editorHandlesByTabRef.current.delete(tabKey)
+    else editorHandlesByTabRef.current.set(tabKey, handle)
+  }, [])
+
+  const openFindForTab = useCallback((tabKey: string): void => {
+    skipDocMenuCloseAutoFocusRef.current = true
+    const run = (): void => {
+      editorHandlesByTabRef.current.get(tabKey)?.openFind({ replace: true })
+    }
+    run()
+    // Ensure focus lands inside the find input even after TabStrip's dropdown closes.
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => run())
+    }
+  }, [])
 
   const setReaderBodyElement = useCallback((tabKey: string, el: HTMLDivElement | null): void => {
     if (el === null) {
@@ -346,6 +367,15 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       }
       return (
         <>
+          {isEditing ? (
+            <DropdownMenuItem
+              icon="search"
+              shortcut={<Kbd size="sm" desktopOnly>{formatShortcutDisplay('Mod+F')}</Kbd>}
+              onSelect={run(() => openFindForTab(item.key))}
+            >
+              {t(NOTES_COPY.findAndReplace)}
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem icon="sparkles" shortcut={<Kbd size="sm" desktopOnly>A</Kbd>} disabled={isEditing} onSelect={run(() => model.askAiForNote(item.key))}>
             {t(NOTES_COPY.askAi)}
           </DropdownMenuItem>
@@ -381,7 +411,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         </>
       )
     },
-    [model.activeTabKey, model.sessionsByPath, model.deleting, model.askAiForNote, model.historyDrawer, model.copyNoteContent, model.copyNotePath, model.requestReloadNote, model.requestDelete, t],
+    [model.activeTabKey, model.sessionsByPath, model.deleting, model.askAiForNote, model.historyDrawer, model.copyNoteContent, model.copyNotePath, model.requestReloadNote, model.requestDelete, openFindForTab, t],
   )
 
   const autoSaveStatusLabel = docEditing
@@ -491,6 +521,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         initialFocus={session?.initialEditFocus ?? null}
         portalContainer={portalContainer}
         onReaderBodyRef={(el) => setReaderBodyElement(tabKey, el)}
+        onEditorHandleChange={(handle) => setEditorHandleForTab(tabKey, handle)}
         consumePendingViewportSnapshot={() => consumePendingViewportSnapshot(tabKey)}
         onSelectFolder={model.selectFolder}
         onAskSelection={(selectedText) => model.askAiForSelection(tabKey, selectedText)}
@@ -565,7 +596,26 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           <IconButton variant="ghost" size="sm" icon="more-horizontal" label={t(NOTES_COPY.noteActions)} />
         </DropdownMenuTrigger>
         <DropdownMenuPortal container={portalContainer ?? undefined}>
-          <DropdownMenuContent align="end" sideOffset={4}>
+          <DropdownMenuContent
+            align="end"
+            sideOffset={4}
+            onCloseAutoFocus={(event) => {
+              if (skipDocMenuCloseAutoFocusRef.current) {
+                skipDocMenuCloseAutoFocusRef.current = false
+                event.preventDefault()
+              }
+            }}
+          >
+            {docEditing ? (
+              <DropdownMenuItem
+                icon="search"
+                shortcut={<Kbd size="sm" desktopOnly>{formatShortcutDisplay('Mod+F')}</Kbd>}
+                disabled={activeNote === undefined}
+                onSelect={() => openFindForTab(activeNoteTabKey)}
+              >
+                {t(NOTES_COPY.findAndReplace)}
+              </DropdownMenuItem>
+            ) : null}
             {!docEditing ? (
               <DropdownMenuItem icon="sparkles" shortcut={<Kbd size="sm" desktopOnly>A</Kbd>} disabled={activeNote === undefined} onSelect={() => model.askAiForNote(activeNoteTabKey)}>
                 {t(NOTES_COPY.askAi)}

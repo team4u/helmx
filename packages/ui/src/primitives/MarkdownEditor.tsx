@@ -60,7 +60,6 @@ import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 import {
   MARKDOWN_EDITOR_COPY,
-  MARKDOWN_TOOLBAR_FIND_SHORTCUT,
   MARKDOWN_TOOLBAR_GROUPS,
   MARKDOWN_TOOLBAR_LINK_SHORTCUT,
   buildPresetQuickToken,
@@ -117,6 +116,7 @@ export interface MarkdownEditorHandle {
   replaceAllPlainText: (text: string) => void
   applyMarkdownEdit: (next: string) => void
   setCodeBlockLanguage: (pos: number | undefined, language: string) => void
+  openFind: (options?: { replace?: boolean }) => boolean
   getActiveState: () => MarkdownEditorActiveState
   getMode: () => MarkdownEditorMode
   setMode: (mode: MarkdownEditorMode) => void
@@ -798,6 +798,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         replaceAllPlainText: replaceAllPlainTextImpl,
         applyMarkdownEdit: applyMarkdownEditImpl,
         setCodeBlockLanguage: setCodeBlockLanguageImpl,
+        openFind: (options) => openFindBarRef.current(options),
         getActiveState: () =>
           effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null
             ? editorRef.current.getActiveState()
@@ -1757,14 +1758,6 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       }
     }, [replaceDraft, revealSourceMatch])
 
-    const handleToggleFindToolbar = useCallback((): void => {
-      if (findOpenRef.current) {
-        closeFindBar()
-      } else {
-        openFindBar({ replace: false })
-      }
-    }, [closeFindBar, openFindBar])
-
     const handleModeSegmentedChange = useCallback(
       (next: string): void => {
         if (next !== 'wysiwyg' && next !== 'source') return
@@ -2375,27 +2368,6 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                       </div>
                     </Fragment>
                   ))}
-                  {findReplaceEnabled ? (
-                    <>
-                      <span className="helmx-md-toolbar-sep" aria-hidden="true" />
-                      <div className="helmx-md-toolbar-group">
-                        <IconButton
-                          variant="ghost"
-                          size="xs"
-                          icon="search"
-                          label={t(MARKDOWN_EDITOR_COPY.findAndReplace)}
-                          title={formatMarkdownToolbarTooltip(
-                            t(MARKDOWN_EDITOR_COPY.findAndReplace),
-                            MARKDOWN_TOOLBAR_FIND_SHORTCUT,
-                          )}
-                          active={findOpen}
-                          disabled={disabled || (effectiveMode === 'wysiwyg' && editorLoading)}
-                          onMouseDown={preventFocusLoss}
-                          onClick={handleToggleFindToolbar}
-                        />
-                      </div>
-                    </>
-                  ) : null}
                 </>
               ) : (
                 <div className="helmx-md-toolbar-group">
@@ -2409,22 +2381,6 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                       pending={isUploading}
                       icon="paperclip"
                       onClick={handleTriggerFileUpload}
-                    />
-                  ) : null}
-                  {findReplaceEnabled ? (
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      icon="search"
-                      label={t(MARKDOWN_EDITOR_COPY.findAndReplace)}
-                      title={formatMarkdownToolbarTooltip(
-                        t(MARKDOWN_EDITOR_COPY.findAndReplace),
-                        MARKDOWN_TOOLBAR_FIND_SHORTCUT,
-                      )}
-                      active={findOpen}
-                      disabled={disabled}
-                      onMouseDown={preventFocusLoss}
-                      onClick={handleToggleFindToolbar}
                     />
                   ) : null}
                 </div>

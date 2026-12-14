@@ -27,7 +27,7 @@ import { buildNoteDeepLinkTarget, normalizeVaultIdParam } from './sources.js'
 import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault.js'
 
 export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
-export const NOTES_INDEX_SCHEMA_VERSION = 3 as const
+export const NOTES_INDEX_SCHEMA_VERSION = 4 as const
 const SYNC_CONCURRENT_READS = 8
 
 const DEFAULT_SEARCH_LIMIT = 20

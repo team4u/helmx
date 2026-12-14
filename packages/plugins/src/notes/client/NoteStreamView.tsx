@@ -4,7 +4,7 @@
  * card batches, and cross-folder search rescue.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import {
   Button,
   DropdownMenu,
@@ -38,6 +38,7 @@ import {
   notesNoteActionsAria,
   notesSearchAllMatchesLabel,
 } from './copy.ts'
+import { NoteCardPreview } from './NoteCardPreview.tsx'
 
 export interface NoteStreamViewProps {
   locale: HelmxLocale
@@ -113,6 +114,24 @@ export function NoteStreamView({
     onOpen: closeBtnMenu,
   })
   const closeContextMenu = contextMenu.close
+
+  const handleCardSurfaceClick = useCallback(
+    (event: ReactMouseEvent<HTMLElement>, notePath: string): void => {
+      if (event.defaultPrevented) return
+      const target = event.target
+      if (target instanceof Element && target.closest('button, a, [role="menu"]') !== null) {
+        return
+      }
+      if (typeof window !== 'undefined') {
+        const sel = window.getSelection?.()
+        if (sel && !sel.isCollapsed && sel.toString().trim() !== '') {
+          return
+        }
+      }
+      onOpenNotePinned(notePath)
+    },
+    [onOpenNotePinned],
+  )
 
   useEffect(() => {
     setVisibleCount(NOTES_STREAM_BATCH_SIZE)
@@ -314,17 +333,19 @@ export function NoteStreamView({
             const fullTs = formatModifiedTimestamp(item.modifiedAt, locale)
             const relFolder = formatRelativeFolderLabel(item.folder, folder)
             const matchSnippet = query.trim() !== '' ? searchSnippetsByPath?.[item.path] : undefined
-            const previewText =
-              matchSnippet !== undefined && matchSnippet !== ''
-                ? matchSnippet
-                : item.preview !== undefined && item.preview !== ''
+            const hasSearchSnippet = matchSnippet !== undefined && matchSnippet !== ''
+            const markdownPreview =
+              !hasSearchSnippet
+                ? item.preview !== undefined && item.preview !== ''
                   ? item.preview
                   : item.excerpt
+                : ''
             return (
               <article
                 key={item.path}
                 className="notes-card flex-col"
                 role="listitem"
+                onClick={(ev) => handleCardSurfaceClick(ev, item.path)}
                 {...contextMenu.getTriggerProps(item.path, { disabled: !hasNoteMenu })}
               >
                 <button
@@ -340,8 +361,14 @@ export function NoteStreamView({
                       </span>
                     ) : null}
                   </div>
-                  {previewText !== '' ? <p className="notes-card-excerpt">{previewText}</p> : null}
                 </button>
+                {hasSearchSnippet ? (
+                  <div className="notes-card-preview">
+                    <p className="notes-card-excerpt">{matchSnippet}</p>
+                  </div>
+                ) : markdownPreview !== '' ? (
+                  <NoteCardPreview text={markdownPreview} locale={locale} />
+                ) : null}
                 {hasNoteMenu ? (
                   <DropdownMenu
                     open={openBtnMenuPath === item.path}

@@ -1464,7 +1464,7 @@ describe('notes-client-editor', () => {
     )
   })
 
-  test('Notes edit mode layered Escape closes Find & Replace bar first without exiting edit mode, then second Escape exits', async () => {
+  test('Notes edit mode exposes Find & replace inside the ... dropdown menu (not formatting toolbar), expands replace, and closes on first Escape', async () => {
     const notePath = 'inbox/2026-04/20260412-1030-idea.md'
     const mem = createNotesMemoryActions({ shaPrefix: 'sha-find-esc' })
 
@@ -1473,13 +1473,21 @@ describe('notes-client-editor', () => {
       { path: notePath },
       async ({ stageHost }) => {
         await enterEdit(stageHost)
-        const findBtn = stageHost.querySelector<HTMLButtonElement>('button[aria-label="Find & replace"]')!
-        assert.ok(findBtn !== null, 'Notes document editor should expose Find & replace button')
-        await actClick(findBtn)
+        assert.ok(
+          stageHost.querySelector('.helmx-md-toolbar button[aria-label="Find & replace"]') === null,
+          'Notes formatting toolbar must NOT contain a Find & replace button',
+        )
+
+        await openDropdownMenu(queryTabMenuBtn(stageHost))
+        await clickMenuItemByText(document.body, 'Find & replace')
         await waitForCondition(() => stageHost.querySelector('[data-md-find-bar="true"]') !== null)
 
-        // First Escape inside Find bar closes Find bar while staying in edit mode
+        // Menu entry opens both Find and Replace inputs immediately
         const findInput = stageHost.querySelector<HTMLInputElement>('input[aria-label="Find text"]')!
+        const replaceInput = stageHost.querySelector<HTMLInputElement>('input[aria-label="Replacement text"]')!
+        assert.ok(findInput !== null && replaceInput !== null)
+
+        // First Escape inside Find bar closes Find bar while staying in edit mode
         await actKey(findInput, 'Escape')
         await waitForCondition(() => stageHost.querySelector('[data-md-find-bar="true"]') === null)
         assert.ok(queryTitleInput(stageHost) !== null, 'closing Find bar with Esc must stay in edit mode')

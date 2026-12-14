@@ -67,7 +67,7 @@ export const NOTE_SUMMARY_SCHEMA = s.object({
   path: s.string({ description: 'POSIX relative path inside the Vault' }),
   title: s.string({ description: 'Resolved note display title' }),
   excerpt: s.string({ description: 'Compact plain-text body preview' }),
-  preview: s.optional(s.string({ description: 'Multi-line plain-text preview for note stream cards' })),
+  preview: s.optional(s.string({ description: 'Bounded Markdown preview for note stream cards' })),
   modifiedAt: s.number({ description: 'Last modified timestamp in epoch milliseconds' }),
   size: s.integer({ description: 'File size in UTF-8 bytes' }),
   folder: s.string({ description: 'Parent relative directory path inside the Vault' }),

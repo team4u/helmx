@@ -95,6 +95,7 @@ export const NOTES_COPY = {
     'zh-CN': '笔记库引用扫描未完整完成，为避免误删，本次将保留磁盘附件。',
   },
   noteActions: { en: 'Note actions', 'zh-CN': '笔记操作' },
+  findAndReplace: { en: 'Find & replace', 'zh-CN': '查找与替换' },
   copyContent: { en: 'Copy full note', 'zh-CN': '复制全文' },
   contentCopied: { en: 'Copied note content', 'zh-CN': '已复制全文' },
   copyContentFailed: { en: 'Failed to copy note content', 'zh-CN': '复制全文失败' },

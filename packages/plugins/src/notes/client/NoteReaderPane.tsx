@@ -68,6 +68,7 @@ export interface NoteReaderPaneProps {
   initialFocus?: 'title' | 'body' | null
   portalContainer?: HTMLElement | null
   onReaderBodyRef?: (el: HTMLDivElement | null) => void
+  onEditorHandleChange?: (editor: MarkdownEditorHandle | null) => void
   consumePendingViewportSnapshot?: () => NoteViewportSnapshot | null
   onSelectFolder: (dirPath: string) => void
   onAskSelection?: (selectionText: string) => void
@@ -116,6 +117,7 @@ export function NoteReaderPane({
   initialFocus = null,
   portalContainer,
   onReaderBodyRef,
+  onEditorHandleChange,
   consumePendingViewportSnapshot,
   onSelectFolder,
   onAskSelection,
@@ -379,6 +381,7 @@ export function NoteReaderPane({
             onBodyEditorReady={handleBodyEditorReady}
             onSearchNotes={onSearchNotes}
             onRewriteSelection={onRewriteSelection}
+            onEditorHandleChange={onEditorHandleChange}
             resolveImage={resolveImage}
             onDownloadAsset={onDownloadAsset}
             onUploadAsset={onUploadAsset}

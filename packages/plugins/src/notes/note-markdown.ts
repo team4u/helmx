@@ -18,8 +18,33 @@ export const ILLEGAL_NOTE_TITLE_CHARS_RE = /[<>:"/\\|?*\x00-\x1f\x7f]/
 const MAX_NOTE_FILENAME_BYTES = 200
 const PREVIEW_MAX_CHARS = 720
 const PREVIEW_MAX_LINES = 14
+const PREVIEW_MAX_TABLE_DATA_ROWS = 4
+const PREVIEW_MAX_CODE_LINES = 4
 const STANDALONE_BR_PLACEHOLDER_RE = /^<br\s*\/?\s*>$/i
 const LIST_ITEM_BR_PLACEHOLDER_RE = /^((?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)<br\s*\/?\s*>$/i
+const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/
+const GFM_TABLE_DELIMITER_RE = /^\s*\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)+\s*\|?\s*$/
+const SINGLE_COL_TABLE_DELIMITER_RE = /^\s*\|\s*:?-{3,}:?\s*\|\s*$/
+
+function isGfmTableDelimiterLine(line: string): boolean {
+  return GFM_TABLE_DELIMITER_RE.test(line) || SINGLE_COL_TABLE_DELIMITER_RE.test(line)
+}
+
+function isGfmTableRowLine(line: string): boolean {
+  const trimmed = line.trim()
+  if (trimmed === '' || !trimmed.includes('|')) return false
+  // Avoid treating plain prose containing a lone escaped pipe as a table row.
+  return trimmed.replace(/\\\|/g, '').includes('|')
+}
+
+function stripTablePipesForExcerpt(line: string): string {
+  if (!isGfmTableRowLine(line)) return line
+  return line
+    .replace(/^\s*\|/, '')
+    .replace(/\|\s*$/, '')
+    .replace(/\s*\|\s*/g, ' ')
+    .trim()
+}
 
 /** Derive the single-source note display title directly from its Vault-relative filename (without `.md`). */
 export function deriveFilenameTitle(relPath: string): string {
@@ -89,8 +114,14 @@ function buildExcerpt(body: string, title: string, maxLength = 160): string {
   const lines = body
     .split('\n')
     .map((line) => line.trim())
-    .filter((line) => line !== '' && line !== '---' && !STANDALONE_BR_PLACEHOLDER_RE.test(line))
-    .map((line) => line.replace(LIST_ITEM_BR_PLACEHOLDER_RE, '$1').trim())
+    .filter(
+      (line) =>
+        line !== '' &&
+        line !== '---' &&
+        !STANDALONE_BR_PLACEHOLDER_RE.test(line) &&
+        !isGfmTableDelimiterLine(line),
+    )
+    .map((line) => stripTablePipesForExcerpt(line.replace(LIST_ITEM_BR_PLACEHOLDER_RE, '$1').trim()))
     .filter((line) => line !== '' && !/^(?:[-*+]|\d+[.)])$/.test(line))
   if (lines.length === 0) return ''
 
@@ -109,26 +140,52 @@ function buildExcerpt(body: string, title: string, maxLength = 160): string {
   return joined.length <= maxLength ? joined : `${joined.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
 }
 
-function cleanPreviewLine(line: string): string {
-  if (STANDALONE_BR_PLACEHOLDER_RE.test(line)) return ''
-  const withoutListBr = line.replace(LIST_ITEM_BR_PLACEHOLDER_RE, '$1').trim()
-  if (/^(?:[-*+]|\d+[.)])$/.test(withoutListBr)) return ''
-  return withoutListBr
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/, '')
-    .replace(/^(?:>\s*)+/, '')
-    .replace(/^[-*+]\s+\[([xX])\]\s*/, '[x] ')
-    .replace(/^[-*+]\s+\[\s\]\s*/, '[ ] ')
-    .replace(/^[-*+]\s+/, '• ')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/~~([^~]+)~~/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*([^*\n]+)\*/g, '$1')
-    .replace(/[ \t]+/g, ' ')
-    .trim()
+function sanitizePreviewMarkdownLine(line: string): string {
+  const trimmedEnd = line.trimEnd()
+  const trimmed = trimmedEnd.trim()
+  if (trimmed === '' || STANDALONE_BR_PLACEHOLDER_RE.test(trimmed)) return ''
+  const withoutListBr = trimmedEnd.replace(LIST_ITEM_BR_PLACEHOLDER_RE, '$1').trimEnd()
+  if (/^(?:[-*+]|\d+[.)])$/.test(withoutListBr.trim())) return ''
+  // Strip asset/remote URLs from inline images so previews never fetch network media or waste char budget.
+  return withoutListBr.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_m, alt: string) => {
+    const cleanAlt = alt.trim()
+    return cleanAlt !== '' ? `![${cleanAlt}]()` : '![]()'
+  })
 }
 
+function truncateInlineMarkdownSafely(line: string, maxChars: number): string {
+  if (line.length <= maxChars) return line
+  let cut = line.slice(0, Math.max(1, maxChars - 1)).trimEnd()
+  // Drop incomplete trailing markdown link or image syntax (`[label](partial` or `[partial`).
+  cut = cut.replace(/!?\[[^\]]*\]\([^)]*$/, '').replace(/!?\[[^\]]*$/, '').trimEnd()
+  // Close or strip dangling inline markers (`**`, `~~`, `` ` ``) so inline rendering stays balanced.
+  const backticks = (cut.match(/`/g) ?? []).length
+  if (backticks % 2 === 1) {
+    const lastTick = cut.lastIndexOf('`')
+    cut = cut.slice(0, lastTick).trimEnd()
+  }
+  const boldMarkers = (cut.match(/\*\*/g) ?? []).length
+  if (boldMarkers % 2 === 1) {
+    const lastBold = cut.lastIndexOf('**')
+    cut = cut.slice(0, lastBold).trimEnd()
+  }
+  const strikeMarkers = (cut.match(/~~/g) ?? []).length
+  if (strikeMarkers % 2 === 1) {
+    const lastStrike = cut.lastIndexOf('~~')
+    cut = cut.slice(0, lastStrike).trimEnd()
+  }
+  if (cut === '') cut = line.slice(0, Math.max(1, maxChars - 1)).trimEnd()
+  return `${cut}…`
+}
+
+/**
+ * Produce a bounded, syntactically valid Markdown preview for Notes stream cards:
+ * - Preserves headings, lists, task items, blockquotes, inline formatting, GFM tables
+ *   (atomically keeping header + delimiter + up to 4 data rows), and fenced code blocks
+ *   (up to 4 lines, always emitting a matching closing fence);
+ * - Strips Milkdown `<br />` empty placeholders and image URLs while avoiding partial
+ *   broken table or fence syntax.
+ */
 function buildPreview(
   body: string,
   title: string,
@@ -148,39 +205,143 @@ function buildPreview(
   }
 
   const out: string[] = []
-  let inCodeFence = false
   let prevBlank = true
   let totalChars = 0
   let truncated = false
+  let lastBlockKind: 'prose' | 'table' | 'code' = 'prose'
+
+  const pushSeparatorIfNeeded = (): boolean => {
+    if (!prevBlank || out.length === 0) return true
+    if (out.length >= maxLines || totalChars + 1 >= maxChars) {
+      truncated = true
+      return false
+    }
+    out.push('')
+    totalChars += 1
+    prevBlank = false
+    return true
+  }
 
   for (let i = start; i < rawLines.length; i += 1) {
     const raw = rawLines[i]!
     const trimmed = raw.trim()
-    if (trimmed.startsWith('```')) {
-      inCodeFence = !inCodeFence
+
+    // 1) Blank lines, horizontal rules, and Milkdown `<br />` placeholders
+    if (trimmed === '' || /^(?:---|\*\*\*|___)$/.test(trimmed) || STANDALONE_BR_PLACEHOLDER_RE.test(trimmed)) {
+      if (!prevBlank && out.length > 0) prevBlank = true
       continue
     }
-    if (!inCodeFence && (trimmed === '' || /^(?:---|\*\*\*|___)$/.test(trimmed))) {
-      if (!prevBlank && out.length > 0) {
-        prevBlank = true
+
+    // 2) Fenced code blocks (auto-closed so rendered Markdown never leaks an unclosed fence)
+    const fenceOpen = FENCE_OPEN_RE.exec(raw)
+    if (fenceOpen !== null) {
+      const fenceSeq = fenceOpen[1]!
+      const fenceChar = fenceSeq[0]!
+      const fenceLen = fenceSeq.length
+      const fenceInfo = (fenceOpen[2] ?? '').trim()
+      const closeRe =
+        fenceChar === '`'
+          ? new RegExp(`^[ \\t]{0,3}\`{${fenceLen},}[ \\t]*$`)
+          : new RegExp(`^[ \\t]{0,3}~{${fenceLen},}[ \\t]*$`)
+
+      const codeBody: string[] = []
+      let j = i + 1
+      while (j < rawLines.length && !closeRe.test(rawLines[j]!)) {
+        codeBody.push(rawLines[j]!.trimEnd())
+        j += 1
       }
-      continue
-    }
+      i = j < rawLines.length ? j : rawLines.length - 1
 
-    const cleaned = inCodeFence ? raw.trimEnd() : cleanPreviewLine(trimmed)
-    if (cleaned === '') continue
-
-    // Preserve a single blank line between paragraphs when space remains.
-    if (prevBlank && out.length > 0) {
-      if (out.length >= maxLines || totalChars + 1 >= maxChars) {
+      if (!pushSeparatorIfNeeded()) break
+      const openLine = fenceInfo !== '' ? `${fenceSeq}${fenceInfo}` : fenceSeq
+      const closeLine = fenceSeq
+      const minBlockLines = codeBody.length > 0 ? 3 : 2
+      const sepLen = out.length > 0 && out[out.length - 1] !== '' ? 1 : 0
+      const minChars = sepLen + openLine.length + 1 + closeLine.length
+      if (out.length + minBlockLines > maxLines || totalChars + minChars > maxChars) {
         truncated = true
         break
       }
-      out.push('')
-      totalChars += 1
-    }
-    prevBlank = false
 
+      const keptBody: string[] = []
+      let bodyChars = 0
+      const maxBodyLines = Math.min(PREVIEW_MAX_CODE_LINES, maxLines - out.length - 2)
+      const bodyCharBudget = maxChars - totalChars - minChars
+      for (let k = 0; k < codeBody.length; k += 1) {
+        const lineText = codeBody[k]!
+        if (keptBody.length >= maxBodyLines) {
+          truncated = true
+          break
+        }
+        const needed = lineText.length + 1
+        if (bodyChars + needed > bodyCharBudget) {
+          if (keptBody.length === 0 && bodyCharBudget > 4) {
+            keptBody.push(`${lineText.slice(0, bodyCharBudget - 2).trimEnd()}…`)
+            bodyChars += keptBody[0]!.length + 1
+          }
+          truncated = true
+          break
+        }
+        keptBody.push(lineText)
+        bodyChars += needed
+      }
+
+      out.push(openLine, ...keptBody, closeLine)
+      totalChars += minChars + bodyChars
+      prevBlank = true
+      lastBlockKind = 'code'
+      continue
+    }
+
+    // 3) GFM Tables (atomic header + delimiter + up to PREVIEW_MAX_TABLE_DATA_ROWS data rows)
+    const nextLine = i + 1 < rawLines.length ? rawLines[i + 1]! : ''
+    if (isGfmTableRowLine(raw) && isGfmTableDelimiterLine(nextLine)) {
+      const headerLine = sanitizePreviewMarkdownLine(raw).trim()
+      const delimLine = nextLine.trim()
+      const dataRows: string[] = []
+      let j = i + 2
+      while (j < rawLines.length && isGfmTableRowLine(rawLines[j]!)) {
+        const cleanedRow = sanitizePreviewMarkdownLine(rawLines[j]!).trim()
+        if (cleanedRow !== '') dataRows.push(cleanedRow)
+        j += 1
+      }
+      i = j - 1
+
+      if (!pushSeparatorIfNeeded()) break
+      const sepLen = out.length > 0 && out[out.length - 1] !== '' ? 1 : 0
+      const headerBlockChars = sepLen + headerLine.length + 1 + delimLine.length
+      if (out.length + 2 > maxLines || totalChars + headerBlockChars > maxChars) {
+        truncated = true
+        break
+      }
+
+      out.push(headerLine, delimLine)
+      totalChars += headerBlockChars
+
+      const maxDataRows = Math.min(PREVIEW_MAX_TABLE_DATA_ROWS, maxLines - out.length)
+      for (let r = 0; r < dataRows.length; r += 1) {
+        if (r >= maxDataRows) {
+          truncated = true
+          break
+        }
+        const rowLine = dataRows[r]!
+        if (totalChars + 1 + rowLine.length > maxChars) {
+          truncated = true
+          break
+        }
+        out.push(rowLine)
+        totalChars += 1 + rowLine.length
+      }
+      prevBlank = true
+      lastBlockKind = 'table'
+      continue
+    }
+
+    // 4) Regular Markdown lines (headings, paragraphs, lists, task items, blockquotes)
+    const cleaned = sanitizePreviewMarkdownLine(raw)
+    if (cleaned === '') continue
+
+    if (!pushSeparatorIfNeeded()) break
     if (out.length >= maxLines) {
       truncated = true
       break
@@ -193,17 +354,18 @@ function buildPreview(
       break
     }
     if (cleaned.length > remaining) {
-      out.push(`${cleaned.slice(0, Math.max(1, remaining - 1)).trimEnd()}…`)
+      out.push(truncateInlineMarkdownSafely(cleaned, remaining))
       return out.join('\n').trim()
     }
 
     out.push(cleaned)
     totalChars += sepLen + cleaned.length
+    lastBlockKind = 'prose'
   }
 
   while (out.length > 0 && out[out.length - 1] === '') out.pop()
   if (out.length === 0) return ''
-  if (truncated) {
+  if (truncated && lastBlockKind === 'prose') {
     const last = out[out.length - 1]!
     if (!last.endsWith('…')) {
       out[out.length - 1] = `${last.trimEnd()}…`

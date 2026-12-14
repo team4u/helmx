@@ -117,7 +117,7 @@ test('note-markdown parser: filename is sole title source and full standard Mark
   assert.equal(parsedPlain.body, '只有一句短笔记，没有标题。')
   assert.equal(parsedPlain.preview, '只有一句短笔记，没有标题。')
 
-  // Multi-line card preview keeps paragraphs, bullet/task lists, and code lines while stripping duplicate H1.
+  // Multi-line card preview keeps valid Markdown syntax (paragraphs, lists, tasks, auto-closed code fences) while stripping duplicate H1.
   const structuredNote = [
     '# 周会要点',
     '',
@@ -133,8 +133,43 @@ test('note-markdown parser: filename is sole title source and full standard Mark
   const parsedStructured = parseNoteMarkdown(structuredNote, 'inbox/2026-04/周会要点.md')
   assert.equal(
     parsedStructured.preview,
-    ['第一段：重点 与 说明文档。', '', '• 第一条清单', '[x] 已完成事项', '', 'pnpm verify'].join('\n'),
+    [
+      '第一段：**重点** 与 [说明文档](./spec.md)。',
+      '',
+      '- 第一条清单',
+      '- [x] 已完成事项',
+      '',
+      '```bash',
+      'pnpm verify',
+      '```',
+    ].join('\n'),
   )
+
+  // GFM table preview atomically keeps header + delimiter + up to 4 data rows, and plain excerpt strips table pipes & delimiter lines.
+  const tableNote = [
+    '| 模块 | 状态 |',
+    '| :--- | ---: |',
+    '| Kernel | OK |',
+    '| UI | OK |',
+    '| Hub | OK |',
+    '| CLI | OK |',
+    '| Extra | Dropped |',
+  ].join('\n')
+  const parsedTable = parseNoteMarkdown(tableNote, 'topics/状态表.md')
+  assert.equal(parsedTable.preview.includes('| :--- | ---: |'), true)
+  assert.equal(parsedTable.preview.includes('| CLI | OK |'), true)
+  assert.equal(parsedTable.preview.includes('| Extra | Dropped |'), false)
+  assert.equal(parsedTable.excerpt.includes('---'), false)
+  assert.equal(parsedTable.excerpt.includes('|'), false)
+  assert.ok(parsedTable.excerpt.includes('Kernel OK'))
+
+  // Long code fence is capped cleanly with a matching closing fence.
+  const longFenceNote = ['```ts', 'const a = 1', 'const b = 2', 'const c = 3', 'const d = 4', 'const e = 5', '```'].join('\n')
+  const parsedFence = parseNoteMarkdown(longFenceNote, 'topics/代码片段.md')
+  assert.ok(parsedFence.preview.startsWith('```ts\n'))
+  assert.ok(parsedFence.preview.endsWith('\n```'))
+  assert.equal(parsedFence.preview.includes('const d = 4'), true)
+  assert.equal(parsedFence.preview.includes('const e = 5'), false)
 
   // Long note preview caps line count cleanly with trailing ellipsis.
   const longLines = Array.from({ length: 24 }, (_, idx) => `第 ${idx + 1} 行正文内容`).join('\n')
