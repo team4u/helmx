@@ -297,7 +297,7 @@
 .composer-env-cwd-input { width: min(320px, 100%); font-size: 11.5px; }
 .composer-env-actions { display: inline-flex; align-items: center; gap: 4px; }
 .composer-env-error,
-.composer-env-warn { font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-env-warn { font-size: 11px; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .composer-env-warn { color: var(--warn); }
 .composer-env-hint { margin-left: auto; font-size: 10.5px; color: var(--fg-muted); white-space: nowrap; }
 
@@ -329,7 +329,7 @@
 .composer-command-banner-text { color: var(--fg-secondary); }
 .composer-edit-banner-text svg { flex-shrink: 0; color: var(--fg-subtle); }
 .composer-command-banner-text svg { flex-shrink: 0; color: var(--fg-muted); }
-.composer-command-banner-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-command-banner-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .composer-edit-cancel { flex-shrink: 0; color: var(--fg-muted); }
 
 /* 附件芯片与文件引用芯片 */
@@ -356,7 +356,7 @@
 .attachment-chip > span:not(.attachment-chip-size):not(.badge),
 .attachment-chip-name,
 .composer-file-ref-label,
-.composer-model-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-model-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .attachment-chip > .badge,
 .attachment-chip-size { flex-shrink: 0; white-space: nowrap; }
 button.attachment-chip { cursor: pointer; transition: background 120ms ease, border-color 120ms ease, color 120ms ease; }
@@ -510,7 +510,7 @@ button.attachment-chip:focus-visible:not(:disabled),
 }
 .composer-toolbar .composer-model-summary > span { line-height: 18px; }
 .composer-toolbar .composer-model-label { display: flex; }
-.composer-toolbar .composer-model-prefix { overflow: hidden; text-overflow: ellipsis; }
+.composer-toolbar .composer-model-prefix { min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
 .composer-toolbar .composer-model-prefix + span { flex-shrink: 0; }
 .composer-model-temp-badge { flex-shrink: 0; font-size: 10.5px; line-height: 1.2; }
 .composer-model-next-turn-clear { flex-shrink: 0; width: 22px; height: 22px; border-radius: var(--radius-xs); color: var(--fg-muted); }
@@ -596,7 +596,8 @@ button.attachment-chip:focus-visible:not(:disabled),
   cursor: pointer;
 }
 .composer-pinned-trigger > span {
-  overflow: hidden;
+  min-width: 0;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -685,7 +686,8 @@ button.attachment-chip:focus-visible:not(:disabled),
 .composer-env-telemetry-node { flex-shrink: 0; }
 .composer-env-telemetry-cwd { flex: 0 1 auto; max-width: 240px; }
 .composer-env-telemetry-cwd > span {
-  overflow: hidden;
+  min-width: 0;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -789,7 +791,7 @@ button.attachment-chip:focus-visible:not(:disabled),
   display: none;
 }
 .composer-starter-trailing { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.composer-starter-model-badge { font-size: 10.5px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-starter-model-badge { font-size: 10.5px; max-width: 120px; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .composer-starter-slot-badge { font-size: 10.5px; }
 
 /* Interactive template slot composer */
@@ -800,7 +802,7 @@ button.attachment-chip:focus-visible:not(:disabled),
 .template-slot-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }
 .template-slot-heading { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 11.5px; font-weight: 500; color: var(--fg-muted); }
 .template-slot-heading > svg { flex-shrink: 0; color: var(--fg-subtle); }
-.template-slot-error { margin-left: 4px; font-size: 11.5px; font-weight: 500; color: var(--err); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.template-slot-error { margin-left: 4px; font-size: 11.5px; font-weight: 500; color: var(--err); min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .template-slot-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .template-slot-body { font-size: 15px; line-height: 1.85; color: var(--fg); max-height: 240px; overflow-y: auto; word-break: break-word; }
 .template-slot-text { white-space: pre-wrap; }

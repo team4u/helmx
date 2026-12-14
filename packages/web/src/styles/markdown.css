@@ -323,9 +323,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 /* Sticky insets start after the scroll container's padding, but content clips at its outer edge. */
 .timeline-scroll .code-block-header { top: calc(0px - var(--timeline-top-padding)); }
-.code-block-header > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-block-header > span { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .code-block-header-info { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
-.code-block-lang { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-block-lang { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .code-block-line-meta { flex-shrink: 0; font-size: 10.5px; color: var(--fg-muted); }
 .code-block-change-link {
   appearance: none;
@@ -346,7 +346,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 .code-block-change-link > svg { flex-shrink: 0; color: var(--fg-muted); }
-.code-block-change-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.code-block-change-path { overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .code-block-change-add { flex-shrink: 0; color: var(--ok); }
 .code-block-change-del { flex-shrink: 0; color: var(--err); }
 .code-block-change-link:focus-visible { outline: none; border-color: var(--border-focus); color: var(--fg); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
@@ -508,7 +508,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 :is(.preview-modal, .skill-preview-modal) .helmx-modal-title-row { flex-wrap: nowrap; }
 :is(.preview-modal, .skill-preview-modal) .helmx-modal-title { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 :is(.preview-modal, .skill-preview-modal) .helmx-modal-title-row > .badge { flex-shrink: 0; }
-.preview-modal-title { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-modal-title { display: block; min-width: 0; max-width: 100%; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .preview-modal-loading { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--fg-muted); font-size: 12px; padding: 24px; }
 .preview-modal-image-stage {
   flex: 1 1 auto;

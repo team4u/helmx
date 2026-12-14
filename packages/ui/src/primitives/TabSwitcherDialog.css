@@ -46,7 +46,7 @@
 .helmx-tab-switcher-subtitle,
 .helmx-tab-switcher-group-label {
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -65,7 +65,7 @@
 .helmx-tab-switcher-mode-label {
   display: inline-block;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

@@ -704,7 +704,8 @@ test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度
       assert.ok(leftStyle.minWidth === '0' || leftStyle.minWidth === '0px')
       assert.equal(leftStyle.flexWrap, 'nowrap')
       assert.equal(getComputedStyle(left.closest('.helmx-timeline-row-body')!).flexWrap, 'nowrap')
-      assert.equal(summaryStyle.overflow, 'hidden')
+      assert.equal(summaryStyle.overflowX, 'clip')
+      assert.notEqual(summaryStyle.overflowY, 'hidden')
     },
   )
 })

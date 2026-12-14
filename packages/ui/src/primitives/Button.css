@@ -30,8 +30,9 @@
 .btn-label,
 .btn > .pane-action-label {
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
+  line-height: 1.35;
 }
 @media (hover: hover) {
   .btn:hover:not(:disabled) {

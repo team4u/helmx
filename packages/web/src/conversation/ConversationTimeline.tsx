@@ -44,12 +44,10 @@ import {
 } from './timeline-containment-model.js'
 import type { OutlineAnchor } from './outline-model.js'
 import {
-  presetOfTemplate,
   selectEmptyPinnedStarters,
-  templateActionIcon,
   type PromptTemplateModelPreset,
 } from './prompt-templates-model.js'
-import { parsePromptTemplate } from './template-slots-model.js'
+import { StarterPromptList } from './StarterPromptList.js'
 import {
   buildAssistantModelBoundaries,
   buildLiveTimelineTail,
@@ -534,37 +532,10 @@ export function ConversationTimeline({
               </div>
             ) : null}
             {startersVisible ? (
-              <div className="timeline-starters">
-                {visibleStarters.map((starter, index) => {
-                  const parsed = parsePromptTemplate(starter.prompt)
-                  const isAutoSend = !parsed.hasSlots && starter.autoSend === true
-                  return (
-                    <button
-                      key={`starter-${index}-${starter.label}`}
-                      type="button"
-                      className={`timeline-starter-btn${parsed.hasSlots ? ' timeline-starter-btn-template' : ''}`}
-                      title={starter.prompt}
-                      data-template-slots={parsed.hasSlots ? parsed.slots.length : undefined}
-                      data-template-auto-send={isAutoSend ? 'true' : undefined}
-                      onClick={() =>
-                        onRequestStarter?.(
-                          starter.prompt,
-                          presetOfTemplate(starter),
-                          isAutoSend ? { autoSend: true } : undefined,
-                        )
-                      }
-                    >
-                      <HelmxIcon name={templateActionIcon(parsed.hasSlots, starter.autoSend)} size={11} />
-                      <span className="timeline-starter-label">{starter.label}</span>
-                      {parsed.hasSlots ? (
-                        <span className="timeline-starter-slot-count mono tabular-nums" aria-hidden="true">
-                          {parsed.slots.length}
-                        </span>
-                      ) : null}
-                    </button>
-                  )
-                })}
-              </div>
+              <StarterPromptList
+                starters={visibleStarters}
+                onSelect={(prompt, preset, options) => onRequestStarter?.(prompt, preset, options)}
+              />
             ) : null}
           </div>
         ) : null}

@@ -13,6 +13,7 @@ import ArrowUpRight from 'lucide-react/icons/arrow-up-right'
 import AtSign from 'lucide-react/icons/at-sign'
 import Bell from 'lucide-react/icons/bell'
 import BellOff from 'lucide-react/icons/bell-off'
+import Bold from 'lucide-react/icons/bold'
 import BookOpen from 'lucide-react/icons/book-open'
 import BookmarkPlus from 'lucide-react/icons/bookmark-plus'
 import Bot from 'lucide-react/icons/bot'
@@ -60,10 +61,14 @@ import Globe from 'lucide-react/icons/globe'
 import GripVertical from 'lucide-react/icons/grip-vertical'
 import HardDrive from 'lucide-react/icons/hard-drive'
 import Hash from 'lucide-react/icons/hash'
+import Heading1 from 'lucide-react/icons/heading-1'
+import Heading2 from 'lucide-react/icons/heading-2'
+import Heading3 from 'lucide-react/icons/heading-3'
 import History from 'lucide-react/icons/history'
 import Home from 'lucide-react/icons/home'
 import Inbox from 'lucide-react/icons/inbox'
 import Info from 'lucide-react/icons/info'
+import Italic from 'lucide-react/icons/italic'
 import Key from 'lucide-react/icons/key'
 import Keyboard from 'lucide-react/icons/keyboard'
 import Laptop from 'lucide-react/icons/laptop'
@@ -72,7 +77,9 @@ import LayoutGrid from 'lucide-react/icons/layout-grid'
 import LayoutList from 'lucide-react/icons/layout-list'
 import Link from 'lucide-react/icons/link'
 import Link2 from 'lucide-react/icons/link-2'
+import List from 'lucide-react/icons/list'
 import ListFilter from 'lucide-react/icons/list-filter'
+import ListOrdered from 'lucide-react/icons/list-ordered'
 import ListTree from 'lucide-react/icons/list-tree'
 import Loader2 from 'lucide-react/icons/loader-2'
 import Lock from 'lucide-react/icons/lock'
@@ -100,6 +107,7 @@ import Play from 'lucide-react/icons/play'
 import Plug from 'lucide-react/icons/plug'
 import Plus from 'lucide-react/icons/plus'
 import Puzzle from 'lucide-react/icons/puzzle'
+import Quote from 'lucide-react/icons/quote'
 import RefreshCw from 'lucide-react/icons/refresh-cw'
 import RotateCcw from 'lucide-react/icons/rotate-ccw'
 import RotateCw from 'lucide-react/icons/rotate-cw'
@@ -115,6 +123,7 @@ import Sliders from 'lucide-react/icons/sliders'
 import Sparkles from 'lucide-react/icons/sparkles'
 import Square from 'lucide-react/icons/square'
 import Star from 'lucide-react/icons/star'
+import Strikethrough from 'lucide-react/icons/strikethrough'
 import Sun from 'lucide-react/icons/sun'
 import Table from 'lucide-react/icons/table'
 import Terminal from 'lucide-react/icons/terminal'
@@ -273,6 +282,15 @@ export type HelmxIconName =
   | 'star'
   | 'table'
   | 'wifi-off'
+  | 'heading-1'
+  | 'heading-2'
+  | 'heading-3'
+  | 'bold'
+  | 'italic'
+  | 'strikethrough'
+  | 'list'
+  | 'list-ordered'
+  | 'quote'
 
 const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   sparkles: Sparkles,
@@ -415,6 +433,15 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   star: Star,
   table: Table,
   'wifi-off': WifiOff,
+  'heading-1': Heading1,
+  'heading-2': Heading2,
+  'heading-3': Heading3,
+  bold: Bold,
+  italic: Italic,
+  strikethrough: Strikethrough,
+  list: List,
+  'list-ordered': ListOrdered,
+  quote: Quote,
 }
 
 export interface HelmxIconProps {

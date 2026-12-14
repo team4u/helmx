@@ -25,9 +25,9 @@
 
 /* Composer 命令 / 模型浮层 */
 .composer-popover .popover-item { justify-content: space-between; gap: 10px; padding: 4px 10px; }
-.composer-popover .popover-item-leading { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.composer-popover .popover-item-leading { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-x: clip; }
 .composer-popover .popover-item-icon { flex-shrink: 0; color: var(--fg-subtle); }
-.composer-popover .popover-item-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.composer-popover .popover-item-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .composer-popover .popover-item-badge { flex-shrink: 0; font-size: 10px; }
 .composer-popover .popover-item-meta { max-width: 180px; }
 .composer-popover .popover-header { padding: 6px 10px 4px; }
@@ -53,9 +53,9 @@
   min-width: 0;
   padding: 0;
   font-size: 11px;
-  line-height: 1.3;
+  line-height: 1.35;
   color: var(--fg-muted);
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -173,10 +173,10 @@
 }
 .composer-model-row-main:focus-visible { outline: none; box-shadow: none; }
 .composer-model-row-name-line { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; }
-.composer-model-row-name { display: block; min-width: 0; max-width: 100%; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-model-row-name { display: block; min-width: 0; max-width: 100%; line-height: 1.35; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .composer-model-row-main[aria-current='true'] .composer-model-row-name { font-weight: 500; color: var(--fg); }
 .composer-model-row-check { flex-shrink: 0; color: var(--accent); }
-.composer-model-popover .popover-item-meta.composer-model-row-source { display: block; max-width: 100%; line-height: 1.25; }
+.composer-model-popover .popover-item-meta.composer-model-row-source { display: block; max-width: 100%; line-height: 1.35; }
 .composer-model-popover .composer-model-row-levels {
   flex: 0 0 auto;
   flex-wrap: wrap;
@@ -219,7 +219,7 @@
 .composer-model-reset:disabled { opacity: 0.48; cursor: not-allowed; }
 .composer-model-reset > svg { flex-shrink: 0; }
 .composer-model-reset > span,
-.composer-model-popover .popover-item .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-model-popover .popover-item .mono { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .composer-model-footer .popover-kbd-hint { margin-left: auto; flex-shrink: 0; }
 @media (max-width: 860px), (hover: none) and (pointer: coarse) {
   .composer-model-footer .popover-kbd-hint { display: none; }
@@ -313,7 +313,7 @@
   justify-content: space-between;
 }
 .composer-history-preview {
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;

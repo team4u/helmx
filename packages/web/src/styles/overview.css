@@ -16,12 +16,12 @@
 .overview-card-id { font-size: 11.5px; line-height: 1.3; color: var(--fg-muted); flex-shrink: 0; }
 
 .overview-card-sub-profile,
-.overview-card-sub-node { flex: 0 1 auto; min-width: 0; max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
+.overview-card-sub-node { flex: 0 1 auto; min-width: 0; max-width: 38%; overflow-x: clip; text-overflow: ellipsis; }
 .overview-card-sub-time { flex-shrink: 0; color: var(--fg-secondary); }
 .overview-card-sub-time-warn { color: var(--warn); }
 .overview-card-sub-time-long { color: var(--accent); font-weight: 500; }
 .overview-card-sub-time-long-warn { color: var(--warn); font-weight: 600; }
-.overview-card-sub-summary { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.overview-card-sub-summary { flex: 1 1 0; min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
 .overview-card-sub-sep { flex-shrink: 0; color: var(--fg-subtle); }
 
 .overview-card-pin {
@@ -70,7 +70,7 @@
   line-height: 1.5;
   cursor: pointer;
 }
-.overview-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-chip-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .overview-chip-elapsed { flex-shrink: 0; font-size: 10.5px; color: var(--fg-muted); }
 .overview-chip-elapsed-warn { color: var(--warn); }
 

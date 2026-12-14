@@ -12,6 +12,7 @@ import {
   type TemplateSlotFormat,
   type TemplateSlotKind,
 } from '@helmx/protocol/browser'
+import type { HelmxIconName } from '../../icons.js'
 import type {
   MarkdownEditorActiveState,
   MarkdownWysiwygEditorInstance,
@@ -106,17 +107,12 @@ export type MarkdownEditorCopyKey = keyof typeof MARKDOWN_EDITOR_COPY
 
 // ---- Declarative WYSIWYG toolbar configuration ----
 
-export type MarkdownToolbarIconSpec =
-  | { readonly kind: 'icon'; readonly name: string }
-  | { readonly kind: 'glyph'; readonly text: string; readonly variant?: 'bold' | 'italic' | 'strike' }
-  | { readonly kind: 'svg'; readonly name: 'bulletList' | 'orderedList' | 'blockquote' | 'table' }
-
 export type MarkdownToolbarItemSpec =
   | {
       readonly kind: 'action'
       readonly id: string
       readonly labelKey: MarkdownEditorCopyKey
-      readonly icon: MarkdownToolbarIconSpec
+      readonly icon: HelmxIconName
       readonly isActive?: (state: MarkdownEditorActiveState) => boolean
       readonly run: (editor: MarkdownWysiwygEditorInstance) => void
     }
@@ -136,7 +132,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'h1',
         labelKey: 'heading1',
-        icon: { kind: 'glyph', text: 'H1' },
+        icon: 'heading-1',
         isActive: (s) => s.headingLevel === 1,
         run: (ed) => ed.toggleHeading(1),
       },
@@ -144,7 +140,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'h2',
         labelKey: 'heading2',
-        icon: { kind: 'glyph', text: 'H2' },
+        icon: 'heading-2',
         isActive: (s) => s.headingLevel === 2,
         run: (ed) => ed.toggleHeading(2),
       },
@@ -152,7 +148,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'h3',
         labelKey: 'heading3',
-        icon: { kind: 'glyph', text: 'H3' },
+        icon: 'heading-3',
         isActive: (s) => s.headingLevel === 3,
         run: (ed) => ed.toggleHeading(3),
       },
@@ -165,7 +161,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'bold',
         labelKey: 'bold',
-        icon: { kind: 'glyph', text: 'B', variant: 'bold' },
+        icon: 'bold',
         isActive: (s) => s.bold,
         run: (ed) => ed.toggleBold(),
       },
@@ -173,7 +169,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'italic',
         labelKey: 'italic',
-        icon: { kind: 'glyph', text: 'I', variant: 'italic' },
+        icon: 'italic',
         isActive: (s) => s.italic,
         run: (ed) => ed.toggleItalic(),
       },
@@ -181,7 +177,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'strike',
         labelKey: 'strike',
-        icon: { kind: 'glyph', text: 'S', variant: 'strike' },
+        icon: 'strikethrough',
         isActive: (s) => s.strike,
         run: (ed) => ed.toggleStrike(),
       },
@@ -189,7 +185,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'inlineCode',
         labelKey: 'inlineCode',
-        icon: { kind: 'icon', name: 'code' },
+        icon: 'code',
         isActive: (s) => s.inlineCode,
         run: (ed) => ed.toggleInlineCode(),
       },
@@ -197,7 +193,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'codeBlock',
         labelKey: 'codeBlock',
-        icon: { kind: 'icon', name: 'file-code' },
+        icon: 'file-code',
         isActive: (s) => s.codeBlock,
         run: (ed) => ed.insertCodeBlock(),
       },
@@ -210,7 +206,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'bulletList',
         labelKey: 'bulletList',
-        icon: { kind: 'svg', name: 'bulletList' },
+        icon: 'list',
         isActive: (s) => s.bulletList,
         run: (ed) => ed.toggleBulletList(),
       },
@@ -218,7 +214,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'orderedList',
         labelKey: 'orderedList',
-        icon: { kind: 'svg', name: 'orderedList' },
+        icon: 'list-ordered',
         isActive: (s) => s.orderedList,
         run: (ed) => ed.toggleOrderedList(),
       },
@@ -226,7 +222,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'taskList',
         labelKey: 'taskList',
-        icon: { kind: 'icon', name: 'check-square' },
+        icon: 'check-square',
         isActive: (s) => s.taskList,
         run: (ed) => ed.toggleTaskList(),
       },
@@ -234,7 +230,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'blockquote',
         labelKey: 'blockquote',
-        icon: { kind: 'svg', name: 'blockquote' },
+        icon: 'quote',
         isActive: (s) => s.blockquote,
         run: (ed) => ed.toggleBlockquote(),
       },
@@ -242,7 +238,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'horizontalRule',
         labelKey: 'horizontalRule',
-        icon: { kind: 'icon', name: 'minus' },
+        icon: 'minus',
         run: (ed) => ed.insertHr(),
       },
       { kind: 'link' },
@@ -250,7 +246,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'table',
         labelKey: 'table',
-        icon: { kind: 'svg', name: 'table' },
+        icon: 'table',
         run: (ed) => ed.insertTable(),
       },
       { kind: 'upload' },
@@ -263,14 +259,14 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         kind: 'action',
         id: 'undo',
         labelKey: 'undo',
-        icon: { kind: 'icon', name: 'rotate-ccw' },
+        icon: 'rotate-ccw',
         run: (ed) => ed.undo(),
       },
       {
         kind: 'action',
         id: 'redo',
         labelKey: 'redo',
-        icon: { kind: 'icon', name: 'rotate-cw' },
+        icon: 'rotate-cw',
         run: (ed) => ed.redo(),
       },
     ],
