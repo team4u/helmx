@@ -347,7 +347,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
         const overviewTitleGroup = mustQuery(overviewHost, '.pane-topbar .pane-title-group')
         assert.ok(overviewTitleGroup.querySelector('.pane-title-btn') === null, 'Overview 模式下顶栏标题不得可点击')
         const staticTitle = mustQuery(overviewTitleGroup, 'span.pane-title', 'Overview 模式下应保留静态 span.pane-title')
-        assert.equal(staticTitle.textContent, '终端')
+        assert.equal(staticTitle.textContent, '终端总览')
       },
     )
   })

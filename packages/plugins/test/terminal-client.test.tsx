@@ -2771,31 +2771,54 @@ describe('builtin:terminal client frontend', () => {
           await actFlush(10)
           assert.ok(harness.actionCalls.some((c) => c.actionId === 'list'))
           assert.equal(container.querySelector('.screen-container')?.getAttribute('data-screen-layout'), 'contained')
-          assert.equal(hostToolbarSlot.querySelectorAll('input').length, 0)
-          assert.equal(hostSidebarSlot.querySelectorAll('input').length, 1)
-          for (const s of ['全部节点', 'dev-host', 'gpu-box']) assert.ok((hostToolbarSlot.textContent ?? '').includes(s))
+          // Overview toolbar keeps its own SearchBox while sidebar search is collapsed by default
+          assert.equal(hostToolbarSlot.querySelectorAll('input').length, 1)
+          assert.equal(hostSidebarSlot.querySelectorAll('input').length, 0)
+          for (const s of ['全部', '待确认', '运行中', '已退出', '按状态']) {
+            assert.ok((hostToolbarSlot.textContent ?? '').includes(s))
+          }
+
+          // Default grouping is by status (`attention` first, then `running` sorted by recent activity)
+          const sections = [...container.querySelectorAll('.term-overview-section')]
+          assert.deepEqual(
+            sections.map((el) => el.getAttribute('data-group-key')),
+            ['status:attention', 'status:running'],
+          )
 
           const cards = [...container.querySelectorAll('[data-testid="terminal-overview-card"]')]
           assert.deepEqual(
             cards.map((c) => c.getAttribute('data-terminal-id')),
-            ['term-recent-open', 'term-active', 'term-old'],
+            ['term-old', 'term-recent-open', 'term-active'],
           )
 
-          const activeCard = cards[1]!
+          const attentionCard = cards[0]!
+          assert.ok(attentionCard.classList.contains('term-overview-card--attention'))
+          assert.ok((attentionCard.textContent ?? '').includes('Waiting for approval'))
+          assert.ok(attentionCard.querySelector('.helmx-select-card-icon') === null)
+
+          const quietRunningCard = cards[1]!
+          assert.ok(quietRunningCard.classList.contains('term-overview-card--quiet'))
+
+          const activeCard = cards[2]!
           for (const s of ['pnpm test', 'gemini-4-neon-high', '2 连接']) {
             assert.ok((activeCard.textContent ?? '').includes(s))
           }
 
-          const attentionCard = cards[2]!
-          assert.ok(attentionCard.classList.contains('helmx-select-card-warn'))
-          assert.ok((attentionCard.textContent ?? '').includes('Waiting for approval'))
-
-          const trigger = mustQuery<HTMLButtonElement>(activeCard, '.helmx-select-card-trigger')
+          const trigger = mustQuery<HTMLButtonElement>(activeCard, '.term-overview-card-open')
           const actionsBtn = mustQuery<HTMLButtonElement>(
             activeCard, '[data-testid="terminal-overview-actions-term-active"]',
           )
           assert.equal(trigger.contains(actionsBtn), false)
-          assert.equal(activeCard.querySelectorAll('.helmx-card-actions button').length, 1)
+          assert.equal(activeCard.querySelectorAll('.term-overview-card-actions button').length, 1)
+
+          // Sidebar list rows omit leading icons and use quiet weight for non-emphasized terminals
+          assert.equal(hostSidebarSlot.querySelectorAll('.term-sidebar-row-main svg').length, 0)
+          assert.equal(hostSidebarSlot.querySelectorAll('.term-sidebar-row--quiet').length, 1)
+          assert.equal(hostSidebarSlot.querySelectorAll('.term-sidebar-row--emphasized').length, 2)
+
+          // Expanding sidebar filter toggle reveals its independent SearchBox
+          await actClick(mustQuery<HTMLButtonElement>(hostSidebarSlot, '[data-testid="terminal-sidebar-filter-toggle"]'))
+          assert.equal(hostSidebarSlot.querySelectorAll('input').length, 1)
 
           await actKey(actionsBtn, 'Enter')
           await actFlush(20)
@@ -3961,9 +3984,11 @@ describe('builtin:terminal client frontend', () => {
         async (mounted) => {
           const allBtn = mustQuery<HTMLButtonElement>(sidebarSlot, '[data-testid="terminal-sidebar-all-btn"]')
           assert.equal(allBtn.getAttribute('data-sidebar-nav-close'), 'true')
+          const newBtn = mustQuery<HTMLButtonElement>(sidebarSlot, '[data-testid="terminal-sidebar-new-btn"]')
+          assert.equal(newBtn.getAttribute('data-sidebar-nav-close'), 'true')
 
           const rowButtons = [...sidebarSlot.querySelectorAll<HTMLButtonElement>('.term-sidebar-row-main')]
-          assert.equal(rowButtons.length, 3)
+          assert.equal(rowButtons.length, 2)
           for (const btn of rowButtons) assert.equal(btn.getAttribute('data-sidebar-nav-close'), 'true')
 
           const sessionRows = [...sidebarSlot.querySelectorAll<HTMLElement>('.term-sidebar-row[role="listitem"]')]
@@ -3988,13 +4013,15 @@ describe('builtin:terminal client frontend', () => {
           await actClick(betaActions)
           assert.equal(harness.openScreenCalls.length, openCallsAfterSelect)
 
-          const groupToggle = mustQuery<HTMLButtonElement>(sidebarSlot, '.term-node-group-toggle')
+          const groupToggle = mustQuery<HTMLButtonElement>(sidebarSlot, '.term-sidebar-section-toggle')
           assert.equal(groupToggle.getAttribute('data-sidebar-nav-close'), null)
 
-          const nodeAddBtn = mustQuery<HTMLButtonElement>(
-            sidebarSlot,
-            '.term-node-group-head button:not(.term-node-group-toggle)',
-          )
+          // Switch sidebar grouping to "By node" to verify per-group "+" create trigger marks nav-close
+          await actKey(mustQuery<HTMLButtonElement>(sidebarSlot, '[data-testid="terminal-sidebar-group-by-btn"]'), 'Enter')
+          await actFlush(20)
+          await actClick(mustQuery<HTMLElement>(document.body, '[data-testid="terminal-sidebar-group-by-node"]'))
+          await actFlush(20)
+          const nodeAddBtn = mustQuery<HTMLButtonElement>(sidebarSlot, '.term-sidebar-section-new-btn')
           assert.equal(nodeAddBtn.getAttribute('data-sidebar-nav-close'), 'true')
 
           // Closing a terminal opens ConfirmDialog without closing sidebar, then confirming calls closeMobileSidebar()
@@ -4017,7 +4044,7 @@ describe('builtin:terminal client frontend', () => {
           assert.ok(harness.actionCalls.some((call) => call.actionId === 'close'))
           assert.equal(mobileCloseCalls, 1)
 
-          // Empty sidebar state also marks its "+ New Terminal" CTA with data-sidebar-nav-close="true"
+          // Empty sidebar state keeps the top "+ New Terminal" button marked with data-sidebar-nav-close="true"
           await mounted.rerender(
             React.createElement(TerminalWorkspaceScreen, {
               params: {},
@@ -4027,7 +4054,7 @@ describe('builtin:terminal client frontend', () => {
             }),
             createHarness({ locale: 'en', docs: makeScreenDocs([]) }),
           )
-          const emptyCreateBtn = mustQuery<HTMLButtonElement>(sidebarSlot, '.term-sidebar-groups button')
+          const emptyCreateBtn = mustQuery<HTMLButtonElement>(sidebarSlot, '[data-testid="terminal-sidebar-new-btn"]')
           assert.equal(emptyCreateBtn.getAttribute('data-sidebar-nav-close'), 'true')
         },
         {
@@ -4572,6 +4599,7 @@ describe('builtin:terminal client frontend', () => {
         const sidebarToggle = mustQuery<HTMLButtonElement>(mounted.container, 'button[aria-label="Terminals"]')
         await actClick(sidebarToggle)
         mustQuery<HTMLButtonElement>(document.body, '[data-testid="terminal-sidebar-all-btn"]')
+        mustQuery<HTMLButtonElement>(document.body, '[data-testid="terminal-sidebar-new-btn"]')
 
         assert.ok(document.body.querySelector('.term-sidebar-row-main .helmx-status-light') === null)
         assert.equal(
@@ -4580,8 +4608,20 @@ describe('builtin:terminal client frontend', () => {
           2,
         )
 
+        // Default sidebar grouping is by status; collapsing Needs attention shows collapsed attention light
+        const attnToggle = mustButtonByText(document.body, 'Needs attention', {
+          includes: true, selector: '.term-sidebar-section-toggle',
+        })
+        await actClick(attnToggle)
+        mustQuery(document.body, '[data-testid="terminal-group-collapsed-attention-status:attention"]')
+
+        // Switch sidebar grouping to By node and verify node collapse attention light
+        await actKey(mustQuery<HTMLButtonElement>(document.body, '[data-testid="terminal-sidebar-group-by-btn"]'), 'Enter')
+        await actFlush(20)
+        await actClick(mustQuery<HTMLElement>(document.body, '[data-testid="terminal-sidebar-group-by-node"]'))
+        await actFlush(20)
         const gpuToggle = mustButtonByText(document.body, 'gpu-01', {
-          includes: true, selector: '.term-node-group-toggle',
+          includes: true, selector: '.term-sidebar-section-toggle',
         })
         await actClick(gpuToggle)
         mustQuery(document.body, '[data-testid="terminal-node-collapsed-attention-gpu-01"]')
@@ -4589,19 +4629,17 @@ describe('builtin:terminal client frontend', () => {
 
         assert.equal(
           mounted.container.querySelectorAll(
-            '[data-testid="terminal-overview-card"] .helmx-select-card-status .helmx-status-light',
+            '[data-testid="terminal-overview-card"] .term-overview-card-status-slot .helmx-status-light',
           ).length,
           2,
         )
-        assert.ok(
-          mounted.container.querySelector(
-            '[data-testid="terminal-overview-card"] .helmx-select-card-badges .helmx-status-light',
-          ) === null,
-        )
+        assert.equal(mounted.container.querySelectorAll('.term-overview-section').length, 3)
 
         await actClick(
           mustQuery<HTMLButtonElement>(mounted.container, '[data-testid="terminal-overview-filter-exited"]'),
         )
+        // Single-status filter hides redundant status section headers
+        assert.equal(mounted.container.querySelectorAll('.term-overview-section').length, 0)
         const exitedCards = mounted.container.querySelectorAll('[data-testid="terminal-overview-card"]')
         assert.equal(exitedCards.length, 1)
         assert.equal(exitedCards[0]?.getAttribute('data-terminal-id'), 't_exit0')
@@ -6738,6 +6776,86 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       else Reflect.deleteProperty(window, 'visualViewport')
       if (origInnerHeightDesc) Object.defineProperty(window, 'innerHeight', origInnerHeightDesc)
       resetWebglLeaseRegistryForTest()
+    }
+  })
+
+  test('TerminalSidebar groups by project with disambiguated directory labels and pre-fills cwd/nodeId from project "+" action', async () => {
+    const { ctors } = createFakeXtermCtors()
+    const sessions = [
+      makeTerminalSession({
+        id: 't-proj-a',
+        nodeId: 'local',
+        cwd: '/root/code/helm',
+        title: 'Helm Dev',
+        createdAt: 1_700_000_001_000,
+      }),
+      makeTerminalSession({
+        id: 't-proj-b',
+        nodeId: 'gpu-01',
+        cwd: '/srv/work/helm',
+        title: 'Remote Helm',
+        createdAt: 1_700_000_002_000,
+      }),
+      makeTerminalSession({
+        id: 't-proj-c',
+        nodeId: 'local',
+        cwd: '/root/code/docs',
+        title: 'Docs Build',
+        createdAt: 1_700_000_003_000,
+      }),
+    ]
+    const harness = createHarness({
+      locale: 'zh-CN',
+      nodes: [
+        { id: 'local', kind: 'local', hostname: 'local', online: true },
+        { id: 'gpu-01', kind: 'byom', hostname: 'gpu-01', online: true },
+      ],
+      docs: makeScreenDocs(sessions),
+      onAction: async (actionId) =>
+        actionId === 'list' ? { items: sessions.map((s) => makeTerminalViewItem(s)) } : { ok: true },
+    })
+
+    ensureHappyDom({ react: React })
+    const sidebarSlot = document.createElement('div')
+    document.body.appendChild(sidebarSlot)
+    try {
+      await withMountedTerminal(
+        React.createElement(TerminalWorkspaceScreen, {
+          params: {},
+          inlineDrawer: true,
+          wsOptionsOverride: makeWsOptions({ ticket: 'tkt-proj' }).wsOptionsOverride,
+          xtermCtors: ctors,
+        }),
+        harness,
+        async ({ container }) => {
+          await actFlush(10)
+          await actKey(
+            mustQuery<HTMLButtonElement>(sidebarSlot, '[data-testid="terminal-sidebar-group-by-btn"]'),
+            'Enter',
+          )
+          await actFlush(20)
+          await actClick(mustQuery<HTMLElement>(document.body, '[data-testid="terminal-sidebar-group-by-project"]'))
+
+          const sectionTitles = [...sidebarSlot.querySelectorAll('.term-sidebar-section-title')].map((el) =>
+            (el.textContent ?? '').trim(),
+          )
+          assert.deepEqual(sectionTitles, ['docs', 'work/helm', 'code/helm'])
+          assert.equal(sidebarSlot.querySelectorAll('.term-sidebar-section-head .term-sidebar-section-toggle svg').length, 3)
+
+          const remoteSection = mustQuery<HTMLElement>(
+            sidebarSlot,
+            '.term-sidebar-section[data-group-key="project:/srv/work/helm"]',
+          )
+          const createInProjectBtn = mustQuery<HTMLButtonElement>(remoteSection, '.term-sidebar-section-new-btn')
+          await actClick(createInProjectBtn)
+          await actFlush(10)
+          const cwdInput = mustQuery<HTMLInputElement>(container, 'input[placeholder="/path/to/workspace"]')
+          assert.equal(cwdInput.value, '/srv/work/helm')
+        },
+        { hosted: true, multiDocHosted: true, sidebarSlot },
+      )
+    } finally {
+      sidebarSlot.remove()
     }
   })
 })

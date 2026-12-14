@@ -1468,6 +1468,8 @@ export const UI_SHARED_EXPORTS = [
   'formatOffsetMs',
   'resolveConversationTiming',
   'formatBytes',
+  'normalizeProjectPathKey',
+  'formatProjectPathLabel',
   'formatShortcutDisplay',
   'isPinnedOpenClick',
   'isSplitOpenClick',

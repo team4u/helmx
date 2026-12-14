@@ -212,6 +212,8 @@ test('timing & byte formatters and resolveConversationTiming contract', () => {
     'formatOffsetMs',
     'resolveConversationTiming',
     'formatBytes',
+    'normalizeProjectPathKey',
+    'formatProjectPathLabel',
   ] as const) {
     assert.ok((UI_SHARED_EXPORTS as readonly string[]).includes(name))
     assert.equal(typeof HelmxUi[name], 'function')
@@ -264,4 +266,12 @@ test('timing & byte formatters and resolveConversationTiming contract', () => {
     assert.equal(HelmxUi.formatOffsetMs(ms), out)
   }
   assert.equal(HelmxUi.formatBytes(1024), '1.0 KiB')
+  assert.equal(HelmxUi.normalizeProjectPathKey(' /root/code/helm/// '), '/root/code/helm')
+  assert.equal(HelmxUi.normalizeProjectPathKey('/'), '/')
+  assert.equal(HelmxUi.normalizeProjectPathKey('c:\\\\'), 'C:\\')
+  assert.equal(HelmxUi.normalizeProjectPathKey(''), '')
+  const projectKeys = ['/root/code/helm', '/srv/work/helm', '/root/code/docs']
+  assert.equal(HelmxUi.formatProjectPathLabel('/root/code/helm', projectKeys), 'code/helm')
+  assert.equal(HelmxUi.formatProjectPathLabel('/srv/work/helm', projectKeys), 'work/helm')
+  assert.equal(HelmxUi.formatProjectPathLabel('/root/code/docs', projectKeys), 'docs')
 })

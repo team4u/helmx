@@ -1,17 +1,23 @@
 /**
- * Recent Terminals Card Overview Stage (`TerminalOverviewStage`):
- * - Single calm `<ScreenSection>` + `<CardGrid minWidth="md">` + canonical `<SelectCard>`
- *   (ZERO dual-section layout thrashing when agent statuses transition);
- * - Sorted strictly by `Math.max(recentOpenedAt[id], lastActivityAt, createdAt)` descending;
- * - Zero nested `<button>`, zero Emoji, sibling `actions` slot for Rename & Close,
- *   sharp `5px` `<Badge tone="neutral">` tags, and single-line `tabular-nums` footer metadata.
+ * Grouped Terminal Overview Stage (`TerminalOverviewStage`):
+ * - Mirrors `ConversationOverview`: collapsible `<ScreenSection rule>` groups (default by status,
+ *   switchable to by project / by node), smart redundant-header hiding, and quiet lightweight cards
+ *   (no 32x32 icon box, no heavy footer divider, restrained title weight hierarchy);
+ * - Single-stop WAI-ARIA arrow navigation (`useArrowItemNavigation`), desktop context menu alias
+ *   (`<PointDropdownMenu>` + `useContextMenuTrigger`), constant right-edge `<StatusLight>` slot.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  Badge,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from 'react'
+import {
   Button,
-  CardGrid,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -19,26 +25,19 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
-  HelmxIcon,
   IconButton,
-  PaneToolbar,
   PointDropdownMenu,
   ScreenSection,
-  SelectCard,
   StatusLight,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
+  useArrowItemNavigation,
   useContextMenuTrigger,
-  type CardTone,
+  type StatusLightTone,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
   formatAttachedClientsCount,
   formatRelativeActivityTime,
-  resolvePresetIcon,
   resolveTerminalRecencyTimestamp,
   resolveTerminalStatusPresentation,
   sortTerminalsByRecentActivity,
@@ -46,15 +45,35 @@ import {
   type TerminalOverviewStatusFilter,
   type TerminalPreset,
 } from './types.ts'
+import {
+  collectTerminalProjectKeys,
+  groupTerminalItems,
+  isTerminalEmphasized,
+  isTerminalNeedsAttention,
+  matchesTerminalSearch,
+  matchesTerminalStatusFilter,
+  resolveTerminalContextSummary,
+  resolveTerminalProjectKey,
+  resolveTerminalProjectLabel,
+  resolveTerminalStatusBucket,
+  shouldShowTerminalOverviewSectionHeaders,
+  type TerminalGroupBy,
+  type TerminalStatusBucket,
+} from './list-model.ts'
 
 export interface TerminalOverviewStageProps {
   items: readonly TerminalListItem[]
   presets: readonly TerminalPreset[]
   nodeNames: ReadonlyMap<string, string>
+  nodeOnlineMap?: ReadonlyMap<string, boolean>
   recentOpenedAt: Readonly<Record<string, number>>
+  groupBy: TerminalGroupBy
+  collapsedGroups: Readonly<Record<string, boolean>>
+  onToggleGroup: (groupKey: string) => void
   selectedNodeFilter: string
+  selectedProjectFilter: string
+  onSelectProjectFilter?: (projectKey: string) => void
   statusFilter: TerminalOverviewStatusFilter
-  onStatusFilterChange: (next: TerminalOverviewStatusFilter) => void
   searchQuery: string
   onSelectTerminal: (id: string) => void
   onOpenSplitTerminal?: (id: string) => void
@@ -67,27 +86,39 @@ export interface TerminalOverviewStageProps {
   onResetFilters: () => void
 }
 
-function resolveCardTone(item: TerminalListItem): CardTone {
-  if (item.processState === 'error' || item.processState === 'offline') {
-    return 'danger'
-  }
-  if (item.agentSignal.kind === 'needs_attention') {
-    return 'warn'
-  }
-  return 'default'
+const CARD_INTERACTIVE_SELECTOR =
+  'button, a, input, select, textarea, label, summary, [contenteditable="true"], [contenteditable=""], [role="button"], [role="switch"], [role="checkbox"], [role="radio"], [role="combobox"], [role="option"], [role="tab"], [role="slider"], [role="menuitem"], [role="link"]'
+
+const SECTION_BUCKET_TONE: Partial<Record<TerminalStatusBucket, StatusLightTone>> = {
+  attention: 'blocked',
+  running: 'working',
 }
 
-function resolveCardContextSummary(item: TerminalListItem): string | undefined {
-  const signalSummary = item.agentSignal.summary?.trim()
-  if (signalSummary) return signalSummary
-  const fgCmd = item.foregroundCommand?.trim()
-  if (fgCmd) return fgCmd
-  if (item.processState === 'exited' && item.exitCode !== undefined && item.exitCode !== null) {
-    return `exit ${item.exitCode}`
+function shouldActivateCardClick(event: MouseEvent<HTMLElement>): boolean {
+  if (event.defaultPrevented) return false
+  if (typeof window !== 'undefined') {
+    const selection = window.getSelection?.()
+    if (
+      selection !== null &&
+      selection !== undefined &&
+      selection.isCollapsed !== true &&
+      selection.toString().length > 0
+    ) {
+      const { anchorNode, focusNode } = selection
+      if (
+        (anchorNode !== null && event.currentTarget.contains(anchorNode)) ||
+        (focusNode !== null && event.currentTarget.contains(focusNode))
+      ) {
+        return false
+      }
+    }
   }
-  const errText = item.errorMessage?.trim()
-  if (item.processState === 'error' && errText) return errText
-  return undefined
+  const target = event.target
+  if (target instanceof Element) {
+    const interactive = target.closest(CARD_INTERACTIVE_SELECTOR)
+    if (interactive !== null && event.currentTarget.contains(interactive)) return false
+  }
+  return true
 }
 
 function formatFullTimestampTitle(ts: number): string {
@@ -99,14 +130,32 @@ function formatFullTimestampTitle(ts: number): string {
   }
 }
 
+function interleaveSubSeparators(parts: ReactNode[]): ReactNode[] {
+  return parts.flatMap((part, index) =>
+    index === 0
+      ? [part]
+      : [
+          <span key={`sep-${index}`} className="term-overview-card-sub-sep" aria-hidden="true">
+            ·
+          </span>,
+          part,
+        ],
+  )
+}
+
 export function TerminalOverviewStage({
   items,
   presets,
   nodeNames,
+  nodeOnlineMap,
   recentOpenedAt,
+  groupBy,
+  collapsedGroups,
+  onToggleGroup,
   selectedNodeFilter,
+  selectedProjectFilter,
+  onSelectProjectFilter,
   statusFilter,
-  onStatusFilterChange,
   searchQuery,
   onSelectTerminal,
   onOpenSplitTerminal,
@@ -120,6 +169,7 @@ export function TerminalOverviewStage({
 }: TerminalOverviewStageProps): ReactNode {
   const locale = usePluginLocale()
   const t = usePluginTranslator()
+  const sectionIdPrefix = useId()
 
   const presetNameById = useMemo(() => {
     const map = new Map<string, string>()
@@ -129,85 +179,96 @@ export function TerminalOverviewStage({
     return map
   }, [presets])
 
-  const nodeScopedItems = useMemo(
+  const allProjectKeys = useMemo(() => collectTerminalProjectKeys(items), [items])
+
+  const filteredItems = useMemo(() => {
+    const matched = items.filter((item) => {
+      if (selectedNodeFilter !== 'all' && item.nodeId !== selectedNodeFilter) return false
+      if (
+        selectedProjectFilter !== 'all' &&
+        resolveTerminalProjectKey(item) !== selectedProjectFilter
+      ) {
+        return false
+      }
+      if (!matchesTerminalStatusFilter(item, statusFilter)) return false
+      return matchesTerminalSearch(item, searchQuery, nodeNames, presetNameById)
+    })
+    return sortTerminalsByRecentActivity(matched, recentOpenedAt)
+  }, [
+    items,
+    selectedNodeFilter,
+    selectedProjectFilter,
+    statusFilter,
+    searchQuery,
+    nodeNames,
+    presetNameById,
+    recentOpenedAt,
+  ])
+
+  const exitedCountInScope = useMemo(
     () =>
-      selectedNodeFilter === 'all'
-        ? items
-        : items.filter((item) => item.nodeId === selectedNodeFilter),
+      items.filter(
+        (item) =>
+          (selectedNodeFilter === 'all' || item.nodeId === selectedNodeFilter) &&
+          item.processState === 'exited',
+      ).length,
     [items, selectedNodeFilter],
   )
 
-  const statusCounts = useMemo(() => {
-    let attention = 0
-    let running = 0
-    let exited = 0
-    for (const item of nodeScopedItems) {
-      if (item.agentSignal.kind === 'needs_attention' || item.unreadAttention) {
-        attention += 1
-      }
-      if (item.processState === 'running' || item.processState === 'starting') {
-        running += 1
-      }
-      if (item.processState === 'exited') {
-        exited += 1
-      }
-    }
-    return { all: nodeScopedItems.length, attention, running, exited }
-  }, [nodeScopedItems])
+  const showSectionHeaders = shouldShowTerminalOverviewSectionHeaders({
+    groupBy,
+    statusFilter,
+    nodeFilter: selectedNodeFilter,
+    projectFilter: selectedProjectFilter,
+  })
 
-  const sortedFiltered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
-    const filtered = nodeScopedItems.filter((item) => {
-      if (
-        statusFilter === 'attention' &&
-        item.agentSignal.kind !== 'needs_attention' &&
-        !item.unreadAttention
-      ) {
-        return false
-      }
-      if (
-        statusFilter === 'running' &&
-        item.processState !== 'running' &&
-        item.processState !== 'starting'
-      ) {
-        return false
-      }
-      if (statusFilter === 'exited' && item.processState !== 'exited') {
-        return false
-      }
-      if (q === '') return true
-      const nodeLabel = (nodeNames.get(item.nodeId) ?? item.nodeId).toLowerCase()
-      const presetLabel = (presetNameById.get(item.presetId) ?? item.presetId).toLowerCase()
-      return (
-        item.title.toLowerCase().includes(q) ||
-        item.cwd.toLowerCase().includes(q) ||
-        item.nodeId.toLowerCase().includes(q) ||
-        nodeLabel.includes(q) ||
-        item.presetId.toLowerCase().includes(q) ||
-        presetLabel.includes(q) ||
-        (item.model?.toLowerCase().includes(q) ?? false) ||
-        (item.foregroundCommand?.toLowerCase().includes(q) ?? false) ||
-        (item.agentSignal.summary?.toLowerCase().includes(q) ?? false)
-      )
-    })
-    return sortTerminalsByRecentActivity(filtered, recentOpenedAt)
-  }, [nodeScopedItems, statusFilter, searchQuery, nodeNames, presetNameById, recentOpenedAt])
+  const groups = useMemo(
+    () =>
+      showSectionHeaders
+        ? groupTerminalItems({
+            items: filteredItems,
+            groupBy,
+            recentOpenedAt,
+            nodeNames,
+            nodeOnlineMap,
+            locale,
+            allProjectKeys,
+          })
+        : [],
+    [
+      showSectionHeaders,
+      filteredItems,
+      groupBy,
+      recentOpenedAt,
+      nodeNames,
+      nodeOnlineMap,
+      locale,
+      allProjectKeys,
+    ],
+  )
 
   const [now, setNow] = useState<number>(() => Date.now())
   const [openBtnMenuId, setOpenBtnMenuId] = useState<string | null>(null)
   const closeBtnMenu = useCallback(() => setOpenBtnMenuId(null), [])
   const contextMenu = useContextMenuTrigger<string>({
-    returnFocusSelector: '.helmx-select-card-trigger',
+    returnFocusSelector: '.term-overview-card-open',
     onOpen: closeBtnMenu,
   })
   const closeContextMenu = contextMenu.close
+  const cardNav = useArrowItemNavigation<HTMLDivElement>({
+    itemSelector: '.term-overview-card-open',
+    rowSelector: 'article.term-overview-card',
+    rowActionSelector: '.term-overview-card-actions button',
+    orientation: 'grid',
+    roving: true,
+  })
 
   const contextTargetItem = useMemo(
     () =>
       contextMenu.target !== null
-        ? (sortedFiltered.find((item) => item.id === contextMenu.target) ?? null)
+        ? (filteredItems.find((item) => item.id === contextMenu.target) ?? null)
         : null,
-    [sortedFiltered, contextMenu.target],
+    [filteredItems, contextMenu.target],
   )
 
   useEffect(() => {
@@ -217,10 +278,19 @@ export function TerminalOverviewStage({
   }, [contextMenu.open, contextTargetItem, closeContextMenu])
 
   useEffect(() => {
-    if (openBtnMenuId !== null && !sortedFiltered.some((item) => item.id === openBtnMenuId)) {
+    if (openBtnMenuId !== null && !filteredItems.some((item) => item.id === openBtnMenuId)) {
       setOpenBtnMenuId(null)
     }
-  }, [openBtnMenuId, sortedFiltered])
+  }, [openBtnMenuId, filteredItems])
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(Date.now())
+    }, 30_000)
+    return () => {
+      clearInterval(timer)
+    }
+  }, [])
 
   const renderCardMenuItems = useCallback(
     (item: TerminalListItem, closeMenu: () => void): ReactNode => (
@@ -285,194 +355,307 @@ export function TerminalOverviewStage({
         </DropdownMenuItem>
       </>
     ),
-    [onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose, t],
+    [
+      onOpenSplitTerminal,
+      onRequestRestart,
+      onRequestNewFromTerminal,
+      onRequestRename,
+      onRequestClose,
+      t,
+    ],
   )
 
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNow(Date.now())
-    }, 30_000)
-    return () => {
-      clearInterval(timer)
+  const pruneExitedButton =
+    exitedCountInScope > 0 && onPruneExited !== undefined ? (
+      <Button
+        variant="secondary"
+        size="xs"
+        icon="trash-2"
+        pending={pruningExited}
+        disabled={pruningExited}
+        title={`${t(TERMINAL_COPY.pruneExited)} (${exitedCountInScope})`}
+        aria-label={`${t(TERMINAL_COPY.pruneExited)} (${exitedCountInScope})`}
+        data-testid="terminal-overview-prune-exited"
+        onClick={onPruneExited}
+      >
+        {t(TERMINAL_COPY.pruneExited)} ({exitedCountInScope})
+      </Button>
+    ) : null
+
+  const hasSearchActive = searchQuery.trim() !== ''
+  const showProjectPill = groupBy !== 'project' && selectedProjectFilter === 'all'
+
+  const renderCard = (item: TerminalListItem): ReactNode => {
+    const status = resolveTerminalStatusPresentation(item, locale)
+    const bucket = resolveTerminalStatusBucket(item)
+    const emphasized = isTerminalEmphasized(item)
+    const isErrorTone = item.processState === 'error' || item.processState === 'offline'
+    const isAttention = isTerminalNeedsAttention(item)
+    const isWorking = !isAttention && item.agentSignal.kind === 'working'
+    const presetName = presetNameById.get(item.presetId) ?? item.presetId
+    const nodeLabel =
+      nodeNames.get(item.nodeId) ??
+      (item.nodeId === 'local' ? t(TERMINAL_COPY.localNode) : item.nodeId)
+    const projectKey = resolveTerminalProjectKey(item)
+    const projectLabel =
+      projectKey !== '' ? resolveTerminalProjectLabel(projectKey, allProjectKeys, locale) : ''
+    const contextSummary = resolveTerminalContextSummary(item)
+    const recencyTs = resolveTerminalRecencyTimestamp(item, recentOpenedAt)
+    const relativeTime = formatRelativeActivityTime(recencyTs, locale, now)
+    const fullTimeTitle = formatFullTimestampTitle(recencyTs)
+
+    const subParts: ReactNode[] = []
+    if (presetName !== '') {
+      subParts.push(
+        <span key="preset" className="term-overview-card-sub-preset">
+          {presetName}
+        </span>,
+      )
     }
-  }, [])
+    if (item.model) {
+      subParts.push(
+        <span key="model" className="term-overview-card-sub-model mono" title={item.model}>
+          {item.model}
+        </span>,
+      )
+    }
+    if (item.nodeId !== 'local' && groupBy !== 'node') {
+      subParts.push(
+        <span key="node" className="term-overview-card-sub-node mono" title={nodeLabel}>
+          @{nodeLabel}
+        </span>,
+      )
+    }
+    if (relativeTime !== '') {
+      subParts.push(
+        <span
+          key="time"
+          className="term-overview-card-sub-time tabular-nums"
+          title={fullTimeTitle || undefined}
+        >
+          {relativeTime}
+        </span>,
+      )
+    }
+    if (item.attachedClients > 0) {
+      subParts.push(
+        <span key="clients" className="term-overview-card-sub-clients tabular-nums">
+          {formatAttachedClientsCount(item.attachedClients, locale)}
+        </span>,
+      )
+    }
+    if (!isAttention && contextSummary !== undefined) {
+      subParts.push(
+        <span key="summary" className="term-overview-card-sub-summary" title={contextSummary}>
+          {contextSummary}
+        </span>,
+      )
+    }
+
+    const cardToneClass = isErrorTone
+      ? ' term-overview-card--error'
+      : isAttention
+        ? ' term-overview-card--attention'
+        : isWorking
+          ? ' term-overview-card--working'
+          : ''
+
+    return (
+      <article
+        key={item.id}
+        className={`term-overview-card term-overview-card-${bucket}${cardToneClass}${!emphasized ? ' term-overview-card--quiet' : ''}`}
+        data-testid="terminal-overview-card"
+        data-terminal-id={item.id}
+        onClick={(event) => {
+          if (shouldActivateCardClick(event)) onSelectTerminal(item.id)
+        }}
+        {...contextMenu.getTriggerProps(item.id)}
+      >
+        <div className="term-overview-card-head">
+          <button
+            type="button"
+            className="term-overview-card-open"
+            title={item.title}
+            onClick={(event) => {
+              event.stopPropagation()
+              onSelectTerminal(item.id)
+            }}
+            onKeyDown={(event) => {
+              if (
+                onOpenSplitTerminal !== undefined &&
+                event.key === 'Enter' &&
+                (event.metaKey || event.ctrlKey) &&
+                !event.altKey &&
+                !event.shiftKey
+              ) {
+                event.preventDefault()
+                event.stopPropagation()
+                onOpenSplitTerminal(item.id)
+              }
+            }}
+          >
+            <span className="term-overview-card-title">{item.title}</span>
+          </button>
+
+          <div
+            className={`term-overview-card-head-meta${status.tone === null ? ' term-overview-card-head-meta--actions-only' : ''}`}
+          >
+            {status.tone !== null ? (
+              <span className="term-overview-card-status-slot">
+                <StatusLight
+                  size="sm"
+                  tone={status.tone}
+                  label={status.badgeLabel ?? status.tooltip}
+                  title={status.tooltip}
+                />
+              </span>
+            ) : null}
+            <div
+              className="term-overview-card-actions"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <DropdownMenu
+                open={openBtnMenuId === item.id}
+                onOpenChange={(open) => {
+                  if (open) closeContextMenu()
+                  setOpenBtnMenuId(open ? item.id : null)
+                }}
+              >
+                <DropdownMenuTrigger asChild>
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    icon="more-horizontal"
+                    tabIndex={-1}
+                    label={t(TERMINAL_COPY.moreActions)}
+                    data-testid={`terminal-overview-actions-${item.id}`}
+                  />
+                </DropdownMenuTrigger>
+                <DropdownMenuPortal>
+                  <DropdownMenuContent align="end" sideOffset={4}>
+                    {renderCardMenuItems(item, closeBtnMenu)}
+                  </DropdownMenuContent>
+                </DropdownMenuPortal>
+              </DropdownMenu>
+            </div>
+          </div>
+        </div>
+
+        {isAttention && contextSummary !== undefined ? (
+          <p className="term-overview-card-attention" title={contextSummary}>
+            {contextSummary}
+          </p>
+        ) : null}
+
+        {subParts.length > 0 ? (
+          <div className="term-overview-card-sub">{interleaveSubSeparators(subParts)}</div>
+        ) : null}
+
+        {showProjectPill && projectLabel !== '' ? (
+          <div className="term-overview-card-context">
+            {onSelectProjectFilter !== undefined ? (
+              <button
+                type="button"
+                className="term-overview-card-project mono"
+                title={item.cwd}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onSelectProjectFilter(projectKey)
+                }}
+              >
+                <span className="term-overview-card-project-label">{projectLabel}</span>
+              </button>
+            ) : (
+              <span className="term-overview-card-project mono" title={item.cwd}>
+                <span className="term-overview-card-project-label">{projectLabel}</span>
+              </span>
+            )}
+          </div>
+        ) : null}
+      </article>
+    )
+  }
+
+  const hasExitedSection =
+    showSectionHeaders && groups.some((group) => group.kind === 'status' && group.bucket === 'exited')
 
   return (
     <div className="term-overview-stage" data-testid="terminal-overview-stage">
-      <PaneToolbar
-        surface="transparent"
-        border="none"
-        className="term-overview-filter-bar"
-        label={t(TERMINAL_COPY.recentTerminals)}
-        start={
-          <Tabs
-            variant="pills"
-            size="sm"
-            value={statusFilter}
-            onValueChange={(next) => onStatusFilterChange(next as TerminalOverviewStatusFilter)}
-          >
-            <TabsList scrollable>
-              <TabsTrigger value="all" data-testid="terminal-overview-filter-all">
-                {t(TERMINAL_COPY.statusFilterAll)}
-                <TabCount>{statusCounts.all}</TabCount>
-              </TabsTrigger>
-              <TabsTrigger value="attention" data-testid="terminal-overview-filter-attention">
-                {t(TERMINAL_COPY.statusFilterAttention)}
-                <TabCount>{statusCounts.attention}</TabCount>
-              </TabsTrigger>
-              <TabsTrigger value="running" data-testid="terminal-overview-filter-running">
-                {t(TERMINAL_COPY.statusFilterRunning)}
-                <TabCount>{statusCounts.running}</TabCount>
-              </TabsTrigger>
-              <TabsTrigger value="exited" data-testid="terminal-overview-filter-exited">
-                {t(TERMINAL_COPY.statusFilterExited)}
-                <TabCount>{statusCounts.exited}</TabCount>
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-        }
-        actions={
-          statusCounts.exited > 0 && onPruneExited ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="trash-2"
-              pending={pruningExited}
-              disabled={pruningExited}
-              title={`${t(TERMINAL_COPY.pruneExited)} (${statusCounts.exited})`}
-              aria-label={`${t(TERMINAL_COPY.pruneExited)} (${statusCounts.exited})`}
-              data-testid="terminal-overview-prune-exited"
-              onClick={onPruneExited}
-            >
-              <span className="pane-action-label">
-                {t(TERMINAL_COPY.pruneExited)} ({statusCounts.exited})
-              </span>
+      {filteredItems.length === 0 ? (
+        <EmptyState
+          compact
+          icon="search"
+          title={t(TERMINAL_COPY.noMatchingTerminals)}
+          hint={t(TERMINAL_COPY.noMatchingTerminalsHint)}
+          action={
+            <Button variant="secondary" size="sm" onClick={onResetFilters}>
+              {t(TERMINAL_COPY.resetFilters)}
             </Button>
-          ) : undefined
-        }
-      />
-
-      <ScreenSection
-        title={t(TERMINAL_COPY.recentTerminals)}
-        count={sortedFiltered.length}
-      >
-        {sortedFiltered.length === 0 ? (
-          <EmptyState
-            compact
-            icon="search"
-            title={t(TERMINAL_COPY.noMatchingTerminals)}
-            hint={t(TERMINAL_COPY.noMatchingTerminalsHint)}
-            action={
-              <Button variant="secondary" size="sm" onClick={onResetFilters}>
-                {t(TERMINAL_COPY.resetFilters)}
-              </Button>
-            }
-          />
-        ) : (
-          <CardGrid minWidth="md">
-            {sortedFiltered.map((item) => {
-              const status = resolveTerminalStatusPresentation(item, locale)
-              const nodeLabel =
-                nodeNames.get(item.nodeId) ??
-                (item.nodeId === 'local' ? t(TERMINAL_COPY.localNode) : item.nodeId)
-              const subtitleText = `${nodeLabel} · ${item.cwd}`
-              const contextSummary = resolveCardContextSummary(item)
-              const presetName = presetNameById.get(item.presetId) ?? item.presetId
-              const recencyTs = resolveTerminalRecencyTimestamp(item, recentOpenedAt)
-              const relativeTime = formatRelativeActivityTime(recencyTs, locale, now)
-              const fullTimeTitle = formatFullTimestampTitle(recencyTs)
-
+          }
+        />
+      ) : showSectionHeaders ? (
+        <>
+          {!hasExitedSection && pruneExitedButton !== null ? (
+            <div className="term-overview-action-bar">{pruneExitedButton}</div>
+          ) : null}
+          <div
+            ref={cardNav.containerRef}
+            className="term-overview-sections"
+            onKeyDown={cardNav.onKeyDown}
+            onFocusCapture={cardNav.onFocusCapture}
+          >
+            {groups.map((group) => {
+              const isOpen = hasSearchActive || collapsedGroups[group.key] !== true
+              const bucketTone =
+                group.kind === 'status' && group.bucket !== undefined
+                  ? SECTION_BUCKET_TONE[group.bucket]
+                  : undefined
               return (
-                <SelectCard
-                  key={item.id}
-                  tone={resolveCardTone(item)}
-                  className="term-overview-card"
-                  data-testid="terminal-overview-card"
-                  data-terminal-id={item.id}
-                  {...contextMenu.getTriggerProps(item.id)}
-                  icon={resolvePresetIcon(item.presetId, presets)}
-                  title={item.title}
-                  status={
-                    status.tone !== null ? (
-                      <StatusLight
-                        size="sm"
-                        tone={status.tone}
-                        label={status.badgeLabel ?? status.tooltip}
-                        title={status.tooltip}
-                      />
+                <ScreenSection
+                  key={group.key}
+                  className={`term-overview-section term-overview-section-${group.kind}${group.bucket ? ` term-overview-section-${group.bucket}` : ''}`}
+                  data-group-key={group.key}
+                  headingId={`${sectionIdPrefix}-${group.key}`}
+                  collapsible
+                  open={isOpen}
+                  onOpenChange={() => onToggleGroup(group.key)}
+                  rule
+                  leading={
+                    bucketTone !== undefined ? (
+                      <StatusLight tone={bucketTone} size="sm" decorative />
                     ) : undefined
                   }
-                  actions={
-                    <DropdownMenu
-                      open={openBtnMenuId === item.id}
-                      onOpenChange={(open) => {
-                        if (open) closeContextMenu()
-                        setOpenBtnMenuId(open ? item.id : null)
-                      }}
-                    >
-                      <DropdownMenuTrigger asChild>
-                        <IconButton
-                          variant="ghost"
-                          size="xs"
-                          icon="more-horizontal"
-                          label={t(TERMINAL_COPY.moreActions)}
-                          data-testid={`terminal-overview-actions-${item.id}`}
-                        />
-                      </DropdownMenuTrigger>
-                      <DropdownMenuPortal>
-                        <DropdownMenuContent align="end" sideOffset={4}>
-                          {renderCardMenuItems(item, closeBtnMenu)}
-                        </DropdownMenuContent>
-                      </DropdownMenuPortal>
-                    </DropdownMenu>
+                  title={group.label}
+                  titleClassName={group.monoTitle ? 'mono' : undefined}
+                  count={group.items.length}
+                  titleExtra={
+                    group.kind === 'status' && group.bucket === 'exited'
+                      ? (pruneExitedButton ?? undefined)
+                      : undefined
                   }
-                  subtitle={
-                    <span className="term-overview-card-subtitle mono" title={subtitleText}>
-                      {subtitleText}
-                    </span>
-                  }
-                  footer={
-                    <div className="term-overview-card-footer">
-                      <span
-                        className="term-overview-card-meta tabular-nums"
-                        title={fullTimeTitle || undefined}
-                      >
-                        {relativeTime !== '' ? (
-                          <>
-                            <HelmxIcon name="clock" size={11} />
-                            <span>{relativeTime}</span>
-                          </>
-                        ) : null}
-                      </span>
-                      {item.attachedClients > 0 ? (
-                        <span className="term-overview-card-meta tabular-nums">
-                          <HelmxIcon name="monitor" size={11} />
-                          <span>{formatAttachedClientsCount(item.attachedClients, locale)}</span>
-                        </span>
-                      ) : null}
-                    </div>
-                  }
-                  onSelect={() => onSelectTerminal(item.id)}
                 >
-                  {contextSummary !== undefined ? (
-                    <span className="term-overview-card-context" title={contextSummary}>
-                      {contextSummary}
-                    </span>
-                  ) : null}
-                  <div className="term-overview-card-tags">
-                    <Badge tone="neutral">{presetName}</Badge>
-                    {item.model ? (
-                      <Badge tone="neutral" mono>
-                        {item.model}
-                      </Badge>
-                    ) : null}
-                  </div>
-                </SelectCard>
+                  <div className="term-overview-grid">{group.items.map(renderCard)}</div>
+                </ScreenSection>
               )
             })}
-          </CardGrid>
-        )}
-      </ScreenSection>
+          </div>
+        </>
+      ) : (
+        <>
+          {pruneExitedButton !== null && (statusFilter === 'exited' || statusFilter === 'all') ? (
+            <div className="term-overview-action-bar">{pruneExitedButton}</div>
+          ) : null}
+          <div
+            ref={cardNav.containerRef}
+            className="term-overview-grid"
+            onKeyDown={cardNav.onKeyDown}
+            onFocusCapture={cardNav.onFocusCapture}
+          >
+            {filteredItems.map(renderCard)}
+          </div>
+        </>
+      )}
+
       <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(TERMINAL_COPY.moreActions)}>
         {contextTargetItem !== null ? renderCardMenuItems(contextTargetItem, closeContextMenu) : null}
       </PointDropdownMenu>

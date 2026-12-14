@@ -548,9 +548,12 @@ describe('built-in plugin context menus', () => {
           presets: BUILTIN_DEFAULT_PRESETS,
           nodeNames: new Map([['local', 'Local']]),
           recentOpenedAt: {},
+          groupBy: 'status',
+          collapsedGroups: {},
+          onToggleGroup: () => {},
           selectedNodeFilter: 'all',
+          selectedProjectFilter: 'all',
           statusFilter: 'all',
-          onStatusFilterChange: () => {},
           searchQuery: '',
           onSelectTerminal: (id) => overviewEvents.push(`select:${id}`),
           onOpenSplitTerminal: (id) => overviewEvents.push(`split:${id}`),
@@ -585,8 +588,8 @@ describe('built-in plugin context menus', () => {
     const exitedCard = overviewHost.querySelector<HTMLElement>(
       '[data-testid="terminal-overview-card"][data-terminal-id="term-exit"]',
     )!
-    const exitedTrigger = exitedCard.querySelector<HTMLButtonElement>('.helmx-select-card-trigger')!
-    const subtitleEl = exitedCard.querySelector<HTMLElement>('.term-overview-card-subtitle')!
+    const exitedTrigger = exitedCard.querySelector<HTMLButtonElement>('.term-overview-card-open')!
+    const subtitleEl = exitedCard.querySelector<HTMLElement>('.term-overview-card-sub')!
 
     // Active text selection inside overview card passes through native Copy context menu
     selectTextInside(subtitleEl)
@@ -691,7 +694,7 @@ describe('built-in plugin context menus', () => {
         termHarness.hostPort,
       )
 
-      const sidebarRows = [...sidebarSlot.querySelectorAll<HTMLDivElement>('.term-node-group-list .term-sidebar-row')]
+      const sidebarRows = [...sidebarSlot.querySelectorAll<HTMLDivElement>('.term-sidebar-list .term-sidebar-row')]
       assert.equal(sidebarRows.length, 2)
       const runRow = sidebarRows[0]!
       const runRowMain = runRow.querySelector<HTMLButtonElement>('.term-sidebar-row-main')!

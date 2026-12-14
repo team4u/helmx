@@ -497,6 +497,7 @@ export {
   resolveConversationTiming,
 } from './format.js'
 export type { ConversationTimingInput, ConversationTimingSnapshot } from './format.js'
+export { normalizeProjectPathKey, formatProjectPathLabel } from './project-path.js'
 export { formatShortcutDisplay } from '@helmx/protocol/browser'
 export {
   isPinnedOpenClick,
