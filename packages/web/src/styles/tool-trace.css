@@ -23,6 +23,12 @@
   padding-left: 10px;
   border-left: 1px solid var(--line-2);
 }
+.trace-repeat-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+}
 
 .trace-expanded-body {
   container-type: inline-size;

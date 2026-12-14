@@ -311,7 +311,7 @@ function RepeatedToolRunRow({
         error={!open && hasError}
         badges={
           <>
-            <Badge tone="neutral" mono>{`×${tools.length}`}</Badge>
+            <span className="trace-repeat-count">{`×${tools.length}`}</span>
             {summary.isParallel ? <Badge tone="neutral">{t('conv.exec.parallel')}</Badge> : null}
           </>
         }

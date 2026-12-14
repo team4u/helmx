@@ -1647,7 +1647,8 @@ test('StepGroup：连续同名工具自动折叠为 RepeatedToolRunRow（成功�
     const repeatBtn = repeatRow.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
     assert.equal(repeatBtn.getAttribute('aria-expanded'), 'false')
     assert.match(repeatBtn.textContent ?? '', /read/)
-    assert.match(repeatBtn.textContent ?? '', /×3/)
+    assert.equal(repeatBtn.querySelector('.helmx-timeline-row-badges .trace-repeat-count')?.textContent, '×3')
+    assert.ok(repeatBtn.querySelector('.helmx-timeline-row-badges .badge') === null)
     assert.match(repeatBtn.textContent ?? '', /src\/a\.ts, src\/b\.ts, src\/c\.ts/)
     assert.equal(repeatBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '150ms')
 
