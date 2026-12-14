@@ -859,13 +859,9 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           locale={model.locale}
           noteTitle={model.historyDrawer.noteTitle}
           notePath={model.historyDrawer.notePath}
-          isDefaultVault={model.historyDrawer.isDefaultVault}
           gitAvailable={model.historyDrawer.gitAvailable}
           canInitGit={model.historyDrawer.canInitGit}
-          autoCommit={model.historyDrawer.autoCommit}
-          isOwnRepo={model.historyDrawer.isOwnRepo}
           initializingGit={model.historyDrawer.initializingGit}
-          enablingAutoCommit={model.historyDrawer.enablingAutoCommit}
           entries={model.historyDrawer.entries}
           selectedRev={model.historyDrawer.selectedRev}
           selectedContent={model.historyDrawer.selectedContent}
@@ -877,7 +873,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           inline={props.inlineDrawer}
           onSelectRev={model.historyDrawer.selectRev}
           onInitGit={model.historyDrawer.initGit}
-          onEnableAutoCommit={model.historyDrawer.enableAutoCommit}
           onRestore={model.historyDrawer.restore}
         />
       </div>

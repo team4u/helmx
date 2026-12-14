@@ -968,7 +968,7 @@ describe('notes-client-vault-attachments', () => {
     )
   })
 
-  test('Vault autoCommit switches in Manage/Link drawers and History drawer states (off/enable, empty entries, parent repo)', async () => {
+  test('Vault autoCommit switches in Manage/Link drawers and quiet History panel without auto-commit banners', async () => {
     const addedCalls: Array<Record<string, unknown>> = []
     const updatedCalls: Array<Record<string, unknown>> = []
     let vaultsFetchCount = 0
@@ -1115,19 +1115,19 @@ describe('notes-client-vault-attachments', () => {
         await openDropdownMenu(tabMenuTrigger)
         await clickMenuItemByText(document.body, 'Version History')
         await settle()
-        assert.ok((stageHost.textContent ?? '').includes('Auto-commit is off for this vault'))
-        const fetchesBeforeEnable = vaultsFetchCount
-        await clickAndSettle(buttonByText(stageHost, 'Enable auto-commit'))
-        assert.deepEqual(updatedCalls.at(-1), { id: 'ext-own', autoCommit: true })
-        assert.ok(vaultsFetchCount > fetchesBeforeEnable)
+        assert.ok((stageHost.textContent ?? '').includes('No recorded revisions yet'))
         assert.equal((stageHost.textContent ?? '').includes('Auto-commit is off for this vault'), false)
+        assert.equal(
+          [...stageHost.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Enable auto-commit')),
+          false,
+        )
 
         await actClick(stageHost.querySelector('button[aria-label="Close"]'))
         historyScenario = 'parent-off'
         await openDropdownMenu(tabMenuTrigger)
         await clickMenuItemByText(document.body, 'Version History')
         await settle()
-        assert.ok((stageHost.textContent ?? '').includes('inside a parent Git repository'))
+        assert.equal((stageHost.textContent ?? '').includes('inside a parent Git repository'), false)
         assert.equal(
           [...stageHost.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Enable auto-commit')),
           false,

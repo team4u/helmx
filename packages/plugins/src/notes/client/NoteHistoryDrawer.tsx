@@ -47,13 +47,9 @@ export interface NoteHistoryDrawerProps {
   locale: HelmxLocale
   noteTitle: string
   notePath: string
-  isDefaultVault?: boolean
   gitAvailable: boolean
   canInitGit: boolean
-  autoCommit?: boolean
-  isOwnRepo?: boolean
   initializingGit: boolean
-  enablingAutoCommit?: boolean
   entries: readonly NoteHistoryEntry[]
   selectedRev: string | null | undefined
   selectedContent: string | null | undefined
@@ -65,7 +61,6 @@ export interface NoteHistoryDrawerProps {
   inline?: boolean
   onSelectRev: (rev: string) => void
   onInitGit: () => void
-  onEnableAutoCommit?: () => void
   onRestore: (rev: string) => void
 }
 
@@ -84,15 +79,6 @@ const HISTORY_COPY = {
     'zh-CN': '当前笔记库未在 Git 仓库内且宿主未检测到 Git，无法读取或初始化历史版本。',
   },
   initGitButton: { en: 'Initialize Git', 'zh-CN': '初始化 Git' },
-  autoCommitDisabledDesc: {
-    en: 'Auto-commit is off for this vault. Only manual commits are shown.',
-    'zh-CN': '此笔记本未开启自动提交，仅显示手动提交的版本',
-  },
-  enableAutoCommitButton: { en: 'Enable auto-commit', 'zh-CN': '开启自动提交' },
-  parentRepoNotice: {
-    en: 'This vault is inside a parent Git repository, so auto-commit will not take effect.',
-    'zh-CN': '此笔记本位于上层 Git 仓库内，自动提交不会生效',
-  },
   emptyCommitsTitle: { en: 'No recorded revisions yet', 'zh-CN': '尚无历史提交记录' },
   emptyCommitsDesc: {
     en: 'This note has not been committed to Git history yet.',
@@ -130,13 +116,9 @@ export function NoteHistoryDrawer({
   locale,
   noteTitle,
   notePath,
-  isDefaultVault = false,
   gitAvailable,
   canInitGit,
-  autoCommit = true,
-  isOwnRepo = true,
   initializingGit,
-  enablingAutoCommit = false,
   entries,
   selectedRev,
   selectedContent,
@@ -148,7 +130,6 @@ export function NoteHistoryDrawer({
   inline,
   onSelectRev,
   onInitGit,
-  onEnableAutoCommit,
   onRestore,
 }: NoteHistoryDrawerProps): ReactNode {
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -186,39 +167,11 @@ export function NoteHistoryDrawer({
   const showRevisionsStage = !loadingHistory && gitAvailable && entries.length > 0
   const showPager = entries.length > 1 && selectedIndex >= 0
 
-  const notices = (
-    <>
-      {error ? (
-        <Callout tone="err">
-          <div className="break-word">{error}</div>
-        </Callout>
-      ) : null}
-      {gitAvailable && !loadingHistory ? (
-        !isOwnRepo ? (
-          <Callout tone={autoCommit ? 'warn' : 'info'}>
-            <div>{t(HISTORY_COPY.parentRepoNotice)}</div>
-          </Callout>
-        ) : !autoCommit && !isDefaultVault ? (
-          <Callout tone="info">
-            <Stack gap="xs" align="start">
-              <div>{t(HISTORY_COPY.autoCommitDisabledDesc)}</div>
-              {onEnableAutoCommit !== undefined ? (
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  pending={enablingAutoCommit}
-                  disabled={enablingAutoCommit}
-                  onClick={onEnableAutoCommit}
-                >
-                  {t(HISTORY_COPY.enableAutoCommitButton)}
-                </Button>
-              ) : null}
-            </Stack>
-          </Callout>
-        ) : null
-      ) : null}
-    </>
-  )
+  const errorNotice = error ? (
+    <Callout tone="err">
+      <div className="break-word">{error}</div>
+    </Callout>
+  ) : null
 
   return (
     <>
@@ -349,8 +302,8 @@ export function NoteHistoryDrawer({
       >
         {showRevisionsStage ? (
           <div className="notes-history-stage flex-col flex-1 min-h-0">
-            {error || !isOwnRepo || (!autoCommit && !isDefaultVault) ? (
-              <div className="notes-history-notices flex-col gap-2 shrink-0">{notices}</div>
+            {errorNotice !== null ? (
+              <div className="notes-history-notices flex-col gap-2 shrink-0">{errorNotice}</div>
             ) : null}
             <div className="notes-history-diff-pane flex-col flex-1 min-w-0 min-h-0">
               {loadingRevision ? (
@@ -372,7 +325,7 @@ export function NoteHistoryDrawer({
         ) : (
           <div className="notes-history-empty-wrap">
             <Stack gap="md">
-              {notices}
+              {errorNotice}
               {loadingHistory ? (
                 <LoadingState label={t(HISTORY_COPY.loadingHistory)} />
               ) : !gitAvailable ? (

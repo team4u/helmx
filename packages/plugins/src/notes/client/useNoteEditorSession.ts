@@ -44,7 +44,6 @@ import {
   notesGitInitializedNotice,
   notesHistoryRestoredNotice,
   notesSavedNotice,
-  notesVaultAutoCommitNotice,
 } from './copy.ts'
 import {
   validateClientNoteTitle,
@@ -132,13 +131,9 @@ export interface NoteHistoryDrawerModel {
   open: boolean
   noteTitle: string
   notePath: string
-  isDefaultVault: boolean
   gitAvailable: boolean
   canInitGit: boolean
-  autoCommit: boolean
-  isOwnRepo: boolean
   initializingGit: boolean
-  enablingAutoCommit: boolean
   entries: readonly NoteHistoryEntry[]
   selectedRev: string | null
   selectedContent: string | null
@@ -151,7 +146,6 @@ export interface NoteHistoryDrawerModel {
   close: () => void
   selectRev: (rev: string) => void
   initGit: () => void
-  enableAutoCommit: () => void
   restore: (rev: string) => void
 }
 
@@ -180,7 +174,6 @@ export interface UseNoteEditorSessionInput {
   resolveNoteLabel: (tabKey: string) => string
   expandDirAndAncestors: (dirPath: string) => void
   fetchIndex: (opts?: { silent?: boolean; vaultId?: string; force?: boolean }) => Promise<void>
-  fetchVaults: (opts?: { force?: boolean }) => Promise<void>
   cleanupUnusedAssetsSilently: (candidates: Iterable<string>, excludeTabKey: string) => Promise<number>
   stagedRemovedAssetsByPathRef: RefObject<Map<string, Set<string>>>
   sessionUploadedAssetsByPathRef: RefObject<Map<string, Set<string>>>
@@ -253,7 +246,6 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     resolveNoteLabel,
     expandDirAndAncestors,
     fetchIndex,
-    fetchVaults,
     cleanupUnusedAssetsSilently,
     stagedRemovedAssetsByPathRef,
     sessionUploadedAssetsByPathRef,
@@ -1197,10 +1189,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     tabKey: '',
     gitAvailable: false,
     canInitGit: false,
-    autoCommit: true,
-    isOwnRepo: false,
     initializingGit: false,
-    enablingAutoCommit: false,
     entries: [] as NoteHistoryEntry[],
     selectedRev: null as string | null,
     selectedContent: null as string | null,
@@ -1260,8 +1249,6 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
           ...s,
           gitAvailable: res.gitAvailable,
           canInitGit: res.canInitGit,
-          autoCommit: typeof res.autoCommit === 'boolean' ? res.autoCommit : vaultId === NOTES_DEFAULT_VAULT_ID,
-          isOwnRepo: typeof res.isOwnRepo === 'boolean' ? res.isOwnRepo : res.gitAvailable,
           entries: res.entries,
           loadingHistory: false,
         }))
@@ -1321,29 +1308,6 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     })()
   }, [ctx, locale, mountedRef, historyState.initializingGit, historyState.tabKey, loadHistoryForTab])
 
-  const enableHistoryAutoCommit = useCallback((): void => {
-    if (historyState.tabKey === '' || historyState.enablingAutoCommit) return
-    const { vaultId } = parseNoteTabKey(historyState.tabKey)
-    if (vaultId === NOTES_DEFAULT_VAULT_ID) return
-    setHistoryState((s) => ({ ...s, enablingAutoCommit: true, error: null }))
-    void (async () => {
-      try {
-        const updated = (await ctx.callAction('update_vault', { id: vaultId, autoCommit: true })) as NotesVaultInfo
-        if (!mountedRef.current) return
-        setHistoryState((s) => ({ ...s, autoCommit: updated.autoCommit === true, enablingAutoCommit: false }))
-        ctx.notify(notesVaultAutoCommitNotice(updated.label || vaultId, true, locale), 'info')
-        await fetchVaults({ force: true })
-      } catch (err) {
-        if (!mountedRef.current) return
-        setHistoryState((s) => ({
-          ...s,
-          error: err instanceof Error ? err.message : String(err),
-          enablingAutoCommit: false,
-        }))
-      }
-    })()
-  }, [ctx, fetchVaults, historyState.enablingAutoCommit, historyState.tabKey, locale, mountedRef])
-
   const restoreHistoryRev = useCallback(
     (rev: string): void => {
       if (historyState.tabKey === '' || historyState.restoring) return
@@ -1392,13 +1356,9 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     open: historyState.open,
     noteTitle: historySession?.note?.title ?? (historyNotePath ? getNoteBasenameTitle(historyNotePath) : ''),
     notePath: historyNotePath,
-    isDefaultVault: historyParsed === undefined || historyParsed.vaultId === NOTES_DEFAULT_VAULT_ID,
     gitAvailable: historyState.gitAvailable,
     canInitGit: historyState.canInitGit,
-    autoCommit: historyState.autoCommit,
-    isOwnRepo: historyState.isOwnRepo,
     initializingGit: historyState.initializingGit,
-    enablingAutoCommit: historyState.enablingAutoCommit,
     entries: historyState.entries,
     selectedRev: historyState.selectedRev,
     selectedContent: historyState.selectedContent,
@@ -1411,7 +1371,6 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     close: closeHistory,
     selectRev: selectHistoryRev,
     initGit: initHistoryGit,
-    enableAutoCommit: enableHistoryAutoCommit,
     restore: restoreHistoryRev,
   }
 
