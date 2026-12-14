@@ -23,8 +23,8 @@ const PREVIEW_MAX_CODE_LINES = 4
 const STANDALONE_BR_PLACEHOLDER_RE = /^<br\s*\/?\s*>$/i
 const LIST_ITEM_BR_PLACEHOLDER_RE = /^((?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)<br\s*\/?\s*>$/i
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/
-const GFM_TABLE_DELIMITER_RE = /^\s*\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)+\s*\|?\s*$/
-const SINGLE_COL_TABLE_DELIMITER_RE = /^\s*\|\s*:?-{3,}:?\s*\|\s*$/
+const GFM_TABLE_DELIMITER_RE = /^\s*\|?\s*:?-{1,}:?(?:\s*\|\s*:?-{1,}:?)+\s*\|?\s*$/
+const SINGLE_COL_TABLE_DELIMITER_RE = /^\s*\|\s*:?-{1,}:?\s*\|\s*$/
 
 function isGfmTableDelimiterLine(line: string): boolean {
   return GFM_TABLE_DELIMITER_RE.test(line) || SINGLE_COL_TABLE_DELIMITER_RE.test(line)
@@ -42,6 +42,7 @@ function stripTablePipesForExcerpt(line: string): string {
   return line
     .replace(/^\s*\|/, '')
     .replace(/\|\s*$/, '')
+    .replace(/<br\s*\/?\s*>/gi, ' ')
     .replace(/\s*\|\s*/g, ' ')
     .trim()
 }
@@ -205,13 +206,16 @@ function buildPreview(
   }
 
   const out: string[] = []
-  let prevBlank = true
+  let prevBlank = false
   let totalChars = 0
   let truncated = false
   let lastBlockKind: 'prose' | 'table' | 'code' = 'prose'
 
   const pushSeparatorIfNeeded = (): boolean => {
-    if (!prevBlank || out.length === 0) return true
+    if (!prevBlank || out.length === 0) {
+      prevBlank = false
+      return true
+    }
     if (out.length >= maxLines || totalChars + 1 >= maxChars) {
       truncated = true
       return false

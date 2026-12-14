@@ -43,8 +43,8 @@ const UNORDERED_ITEM_RE = /^[ \t]*[-*+]\s+(.*)$/
 const ORDERED_ITEM_RE = /^[ \t]*\d+[.)]\s+(.*)$/
 const TASK_PREFIX_RE = /^\[([ xX])\]\s*(.*)$/
 const ALERT_PREFIX_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i
-const GFM_TABLE_DELIMITER_RE = /^\s*\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)+\s*\|?\s*$/
-const SINGLE_COL_TABLE_DELIMITER_RE = /^\s*\|\s*:?-{3,}:?\s*\|\s*$/
+const GFM_TABLE_DELIMITER_RE = /^\s*\|?\s*:?-{1,}:?(?:\s*\|\s*:?-{1,}:?)+\s*\|?\s*$/
+const SINGLE_COL_TABLE_DELIMITER_RE = /^\s*\|\s*:?-{1,}:?\s*\|\s*$/
 
 function isTableDelimiterLine(line: string): boolean {
   return GFM_TABLE_DELIMITER_RE.test(line) || SINGLE_COL_TABLE_DELIMITER_RE.test(line)
@@ -76,13 +76,13 @@ function splitTableCells(line: string): string[] {
       continue
     }
     if (ch === '|' && !inCode) {
-      cells.push(current.trim())
+      cells.push(current.replace(/<br\s*\/?\s*>/gi, ' ').trim())
       current = ''
       continue
     }
     current += ch
   }
-  cells.push(current.trim())
+  cells.push(current.replace(/<br\s*\/?\s*>/gi, ' ').trim())
   return cells
 }
 

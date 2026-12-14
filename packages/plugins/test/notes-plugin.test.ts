@@ -163,6 +163,26 @@ test('note-markdown parser: filename is sole title source and full standard Mark
   assert.equal(parsedTable.excerpt.includes('|'), false)
   assert.ok(parsedTable.excerpt.includes('Kernel OK'))
 
+  // Milkdown / remark-gfm 1-dash delimiter cells (`| :- | :- | :- |`) with empty cells stay an atomic table without spurious blank lines.
+  const milkdownTableNote = [
+    '| 1 | 2 | 3 |',
+    '| :- | :- | :- |',
+    '| 王 | | |',
+    '| 啊 | | |',
+    '',
+    '> [!TIP]',
+    '> 1',
+  ].join('\n')
+  const parsedMilkdownTable = parseNoteMarkdown(milkdownTableNote, 'inbox/2026-12/未命名.md')
+  assert.equal(parsedMilkdownTable.preview, milkdownTableNote)
+  assert.equal(parsedMilkdownTable.excerpt.includes(':-'), false)
+  assert.equal(parsedMilkdownTable.excerpt.includes('|'), false)
+  assert.ok(parsedMilkdownTable.excerpt.includes('王'))
+
+  // Consecutive lines at the top of a note must never get a spurious blank line injected between line 0 and line 1.
+  assert.equal(parseNoteMarkdown('- 第一条\n- 第二条', 'inbox/2026-12/列表.md').preview, '- 第一条\n- 第二条')
+  assert.equal(parseNoteMarkdown('> [!TIP]\n> 正文', 'inbox/2026-12/提示.md').preview, '> [!TIP]\n> 正文')
+
   // Long code fence is capped cleanly with a matching closing fence.
   const longFenceNote = ['```ts', 'const a = 1', 'const b = 2', 'const c = 3', 'const d = 4', 'const e = 5', '```'].join('\n')
   const parsedFence = parseNoteMarkdown(longFenceNote, 'topics/代码片段.md')
@@ -171,9 +191,10 @@ test('note-markdown parser: filename is sole title source and full standard Mark
   assert.equal(parsedFence.preview.includes('const d = 4'), true)
   assert.equal(parsedFence.preview.includes('const e = 5'), false)
 
-  // Long note preview caps line count cleanly with trailing ellipsis.
+  // Long note preview caps line count cleanly with trailing ellipsis and preserves adjacent lines.
   const longLines = Array.from({ length: 24 }, (_, idx) => `第 ${idx + 1} 行正文内容`).join('\n')
   const parsedLong = parseNoteMarkdown(longLines, 'topics/长文.md')
+  assert.ok(parsedLong.preview.startsWith('第 1 行正文内容\n第 2 行正文内容\n'))
   assert.ok(parsedLong.preview.endsWith('…'))
   assert.ok(parsedLong.preview.split('\n').length <= 14)
 })

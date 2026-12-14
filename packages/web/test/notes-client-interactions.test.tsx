@@ -1256,7 +1256,20 @@ describe('notes-client-interactions', () => {
               '| Alpha | 42 |',
             ].join('\n'),
           }
-        : n,
+        : n.path === 'topics/linked.md'
+          ? {
+              ...n,
+              preview: [
+                '| 1 | 2 | 3 |',
+                '| :- | :- | :- |',
+                '| 王 | | |',
+                '| 啊 | | |',
+                '',
+                '> [!TIP]',
+                '> 1',
+              ].join('\n'),
+            }
+          : n,
     )
 
     await withNotesMounted({ onAction: mem.onAction }, {}, async ({ stageHost, getParams, harness }) => {
@@ -1271,6 +1284,21 @@ describe('notes-client-interactions', () => {
       assert.equal(ideaPreview.querySelectorAll('table tbody td')[1]?.textContent, '42')
       // Non-interactive preview guarantee: zero nested links, buttons, or tab stops inside card preview
       assert.equal(ideaPreview.querySelectorAll('a, button, input, [tabindex]').length, 0)
+
+      // Milkdown 1-dash delimiter table (`| :- | :- | :- |`) with empty cells renders as a real table + tip alert
+      const linkedCard = findCard(stageHost, 'Linked Guide')
+      const linkedPreview = linkedCard.querySelector('.notes-card-preview') as HTMLElement
+      assert.ok(linkedPreview !== null)
+      assert.deepEqual(
+        [...linkedPreview.querySelectorAll('table thead th')].map((el) => el.textContent),
+        ['1', '2', '3'],
+      )
+      assert.equal(linkedPreview.querySelectorAll('table tbody tr').length, 2)
+      assert.deepEqual(
+        [...linkedPreview.querySelectorAll('table tbody tr')[0]!.querySelectorAll('td')].map((el) => el.textContent),
+        ['王', '\u00A0', '\u00A0'],
+      )
+      assert.ok(linkedPreview.querySelector('.notes-card-md-quote--tip') !== null)
       assert.ok((findCard(stageHost, 'Vault Overview').querySelector('.notes-card-preview')?.textContent ?? '').includes('Read the linked guide'))
 
       const ideaMainBtn = ideaCard.querySelector('.notes-card-main') as HTMLButtonElement

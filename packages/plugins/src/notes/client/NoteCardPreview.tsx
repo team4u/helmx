@@ -158,7 +158,7 @@ function renderBlock(block: CardBlockNode, index: number, locale: HelmxLocale): 
                         : undefined
                     }
                   >
-                    {renderInline(cell, locale)}
+                    {cell !== '' ? renderInline(cell, locale) : '\u00A0'}
                   </th>
                 ))}
               </tr>
@@ -176,7 +176,7 @@ function renderBlock(block: CardBlockNode, index: number, locale: HelmxLocale): 
                             : undefined
                         }
                       >
-                        {renderInline(cell, locale)}
+                        {cell !== '' ? renderInline(cell, locale) : '\u00A0'}
                       </td>
                     ))}
                   </tr>
