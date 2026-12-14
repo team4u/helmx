@@ -99,7 +99,7 @@
   background: var(--primary-hover-bg);
   border: none;
   color: var(--primary-fg);
-  box-shadow: 0 0 0 1.5px var(--bg-elevated), 0 0 0 2.5px var(--primary-bg);
+  box-shadow: 0 0 0 1.5px var(--bg-elevated), 0 0 0 2.5px var(--border-focus);
 }
 
 /* 危险操作按钮（软底色 + 警示红） */
@@ -113,7 +113,7 @@
   border-color: var(--err);
   color: var(--fg-on-solid);
   filter: brightness(0.98);
-  box-shadow: 0 0 0 1.5px var(--bg-elevated), 0 0 0 2.5px var(--err);
+  box-shadow: 0 0 0 1.5px var(--bg-elevated), 0 0 0 2.5px var(--err-border);
 }
 @media (hover: hover) {
   .btn-danger:hover:not(:disabled) {

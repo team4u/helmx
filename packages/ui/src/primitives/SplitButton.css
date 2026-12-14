@@ -188,7 +188,7 @@
 }
 
 .helmx-split-btn--primary:has(:focus-visible) {
-  box-shadow: 0 0 0 1.5px var(--bg-elevated), 0 0 0 2.5px var(--primary-bg);
+  box-shadow: 0 0 0 1.5px var(--bg-elevated), 0 0 0 2.5px var(--border-focus);
 }
 
 .helmx-split-btn--secondary .helmx-split-btn-main:focus-visible:not(:disabled),

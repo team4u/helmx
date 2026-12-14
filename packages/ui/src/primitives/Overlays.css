@@ -202,7 +202,7 @@
 .popover-item-danger:focus-visible:not(:disabled) {
   background: var(--err-bg);
   color: var(--err);
-  box-shadow: inset 0 0 0 1px var(--err);
+  box-shadow: inset 0 0 0 1px var(--err-border);
 }
 
 @media (hover: hover) {
@@ -393,7 +393,7 @@
 .helmx-dropdown-item-danger:focus-visible:not([data-disabled]) {
   background: var(--err-bg, rgba(224, 75, 59, 0.1));
   color: var(--err);
-  box-shadow: inset 0 0 0 1px var(--err);
+  box-shadow: inset 0 0 0 1px var(--err-border);
 }
 @media (hover: hover) {
   .helmx-dropdown-item-danger:hover:not([data-disabled]) {

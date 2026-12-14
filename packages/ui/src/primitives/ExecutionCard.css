@@ -114,7 +114,7 @@
 }
 
 .helmx-exec-card-disclosure:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 1px solid var(--border-focus);
   outline-offset: -1px;
   background: var(--bg-hover);
 }
@@ -157,7 +157,7 @@ button.helmx-exec-card-main {
 }
 
 button.helmx-exec-card-main:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 1px solid var(--border-focus);
   outline-offset: 1px;
   background: var(--bg-hover);
 }

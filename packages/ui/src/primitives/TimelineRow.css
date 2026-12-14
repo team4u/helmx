@@ -216,7 +216,7 @@
   justify-content: center;
 }
 .helmx-timeline-row-actions :is(button, a):focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 1px solid var(--border-focus);
   outline-offset: -1px;
 }
 
@@ -255,7 +255,7 @@
 .helmx-timeline-row[data-error] .helmx-timeline-row-summary { color: var(--err); }
 .helmx-timeline-row :is(button.helmx-timeline-row-body, button.helmx-timeline-row-disclosure) { cursor: pointer; }
 .helmx-timeline-row :is(button.helmx-timeline-row-body, button.helmx-timeline-row-disclosure):focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 1px solid var(--border-focus);
   outline-offset: -1px;
   background: var(--bg-hover);
 }

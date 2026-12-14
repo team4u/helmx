@@ -201,10 +201,10 @@
 
   --border: #e1e1e7;
   --border-strong: #ccccd4;
-  /* WCAG 2.1 non-text focus contrast >= 3:1 across elevated/subtle/bg/muted/hover surfaces;
-     --focus-ring-soft is the light outer halo paired with an explicit 1px --border-focus border */
-  --border-focus: #727280;
-  --focus-ring-soft: rgba(28, 28, 33, 0.08);
+  /* 极轻纸面键盘焦点环：略深于 --border-strong 一档，在 Quiet Surface 各底面上轻声可辨；
+     高对比度模式由 base.css 中的 @media (forced-colors: active) 接管 */
+  --border-focus: #c4c4ce;
+  --focus-ring-soft: rgba(28, 28, 33, 0.03);
   --line-2: #ececf1;
 
   /* 分段控制器与导航滑轨阴影 */
@@ -334,10 +334,10 @@
 
   --border: #323239;
   --border-strong: #42424b;
-  /* WCAG 2.1 non-text focus contrast >= 3:1 across elevated/subtle/bg/muted/hover surfaces;
-     --focus-ring-soft is the light outer halo paired with an explicit 1px --border-focus border */
-  --border-focus: #8c8c9a;
-  --focus-ring-soft: rgba(255, 255, 255, 0.12);
+  /* 极轻深色键盘焦点环：略亮于 --border-strong 一档，在 Quiet Surface 各底面上轻声可辨；
+     高对比度模式由 base.css 中的 @media (forced-colors: active) 接管 */
+  --border-focus: #4c4c56;
+  --focus-ring-soft: rgba(255, 255, 255, 0.04);
   --line-2: #2b2b32;
 
   --seg-track: rgba(255, 255, 255, 0.03);
