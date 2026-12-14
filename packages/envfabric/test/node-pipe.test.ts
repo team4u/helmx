@@ -312,8 +312,10 @@ test('local openPipeProcess: unsetEnv strips inherited host variables (exact + g
     saved.set(key, process.env[key])
     process.env[key] = `host-${key}`
   }
-  // The exact-match rule is case-sensitive on POSIX, so the lowercase twin survives there and is
-  // removed on win32 (case-insensitive); the child reports it so the assertion is platform-aware.
+  // The exact-match rule is case-sensitive on POSIX, so the lowercase twin survives there. On win32 the
+  // `process.env` proxy is case-insensitive: no lowercase twin can even be set (it would overwrite the
+  // uppercase entry), and the child's `process.env[lowerKey]` resolves to the uppercase key, which the
+  // exact entry removed from the inherited baseline and the explicit `env` overlay then re-set.
   const lowerKey = 'helmx_test_unset_exact'
   const hadLower = Object.hasOwn(process.env, lowerKey)
   const savedLower = process.env[lowerKey]
@@ -353,8 +355,8 @@ test('local openPipeProcess: unsetEnv strips inherited host variables (exact + g
     assert.equal(typeof childEnv['PATH'], 'string')
     assert.equal(
       childEnv[lowerKey],
-      process.platform === 'win32' ? null : 'host-lower',
-      'exact entries are case-insensitive only on win32',
+      process.platform === 'win32' ? 'explicit-override' : 'host-lower',
+      'exact entries are case-insensitive only on win32 (where the lowercase lookup resolves to the re-set uppercase key)',
     )
     // Hub-side normalization de-duplicates (order preserved) and collapses an empty list to `undefined`.
     assert.deepEqual(normalizeOpenPipeProcessInput({ command: 'x', cwd: dir, unsetEnv: ['B', 'A', 'B'] }).unsetEnv, ['B', 'A'])
@@ -367,8 +369,12 @@ test('local openPipeProcess: unsetEnv strips inherited host variables (exact + g
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
     }
-    if (hadLower && savedLower !== undefined) process.env[lowerKey] = savedLower
-    else delete process.env[lowerKey]
+    // Only POSIX hosts ever carried the lowercase twin (see above), so only they restore it; on win32
+    // deleting `process.env[lowerKey]` would remove the uppercase entry the loop above just restored.
+    if (process.platform !== 'win32') {
+      if (hadLower && savedLower !== undefined) process.env[lowerKey] = savedLower
+      else delete process.env[lowerKey]
+    }
     await cleanupDir(dir)
   }
 })
