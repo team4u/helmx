@@ -17,6 +17,7 @@ import {
 import {
   extractBashExitHeader,
   normalizeAcpToolCall,
+  normalizeAcpToolCallSteps,
   parseMaybeJson,
   unwrapAcpToolOutput,
 } from '../src/acp/tool-normalize.js'
@@ -192,7 +193,7 @@ describe('ACP tool-call semantic normalization', () => {
     assert.equal(res.diff.firstChangedLine, 12)
   })
 
-  test('edit from ACP diff content block builds valid ToolEditDiff even without rawInput old/new', () => {
+  test('edit from ACP diff content block builds valid ToolEditDiff without bloating input with whole-file text', () => {
     const step = normCall(
       {
         toolCallId: 'tc_edit_diff',
@@ -203,8 +204,10 @@ describe('ACP tool-call semantic normalization', () => {
       { afterContentIndex: 1 },
     )
     assert.equal(step.toolName, 'edit')
-    assert.deepEqual(step.input, { path: 'README.md', oldText: 'old title\n', newText: 'new title\n' })
-    expectValidEditResult(step.presentationMeta)
+    assert.deepEqual(step.input, { path: 'README.md' })
+    const res = expectValidEditResult(step.presentationMeta)
+    assert.equal(res.diff.firstChangedLine, 1)
+    assert.equal(res.diff.lineNumbersKnown, undefined)
   })
 
   test('edit without diff/oldText/newText omits presentationMeta honestly while keeping input.path', () => {
@@ -254,10 +257,11 @@ describe('ACP tool-call semantic normalization', () => {
       text: 'out\nerr',
       exitCode: 1,
       diffs: [],
+      unifiedDiffs: [],
     })
   })
 
-  test('edit unified diff parses multi-hunk CRLF patches, redacts secrets, clamps zero-start deletions, and skips file headers', () => {
+  test('edit unified diff splits multi-file CRLF patches per file, redacts secrets, and clamps zero-start deletions', () => {
     const patch = [
       'diff --git a/src/a.ts b/src/a.ts',
       '--- a/src/a.ts',
@@ -277,22 +281,40 @@ describe('ACP tool-call semantic normalization', () => {
       '-deleted2',
     ].join('\r\n')
 
-    const { diff } = expectValidEditResult(
-      normCall(
-        { toolCallId: 'tc_edit_unified_1', locations: [{ path: 'src/a.ts' }], rawOutput: { output: patch } },
-        { afterContentIndex: 1, redact: secretRedact },
-      ).presentationMeta,
+    const steps = normalizeAcpToolCallSteps(
+      {
+        toolCallId: 'tc_edit_unified_1',
+        kind: 'edit',
+        status: 'completed',
+        locations: [{ path: 'src/a.ts' }],
+        rawOutput: { output: patch },
+      },
+      { afterContentIndex: 1, nodeId: 'local', redact: secretRedact },
     )
-    assert.equal(diff.addedLines, 2)
-    assert.equal(diff.removedLines, 3)
-    assert.equal(diff.firstChangedLine, 11)
-    assert.equal(diff.truncated, false)
-    assert.deepEqual(diff.rows, [
+    assert.equal(steps.length, 2)
+    assert.equal(steps[0]!.callId, 'tc_edit_unified_1#0')
+    assert.equal(steps[1]!.callId, 'tc_edit_unified_1#1')
+
+    const fileA = expectValidEditResult(steps[0]!.presentationMeta)
+    assert.equal(fileA.path, 'src/a.ts')
+    assert.equal(fileA.diff.addedLines, 2)
+    assert.equal(fileA.diff.removedLines, 1)
+    assert.equal(fileA.diff.firstChangedLine, 11)
+    assert.equal(fileA.diff.truncated, false)
+    assert.deepEqual(fileA.diff.rows, [
       { kind: 'context', oldLine: 10, newLine: 10, text: 'const keep = 1' },
       { kind: 'remove', oldLine: 11, text: 'const secret = "[REDACTED]"' },
       { kind: 'add', newLine: 11, text: 'const secret = "safe"' },
       { kind: 'add', newLine: 12, text: 'const extra = true' },
       { kind: 'context', oldLine: 12, newLine: 13, text: 'return keep' },
+    ])
+
+    const fileB = expectValidEditResult(steps[1]!.presentationMeta)
+    assert.equal(fileB.path, 'src/b.ts')
+    assert.equal(fileB.diff.addedLines, 0)
+    assert.equal(fileB.diff.removedLines, 2)
+    assert.equal(fileB.diff.firstChangedLine, 1)
+    assert.deepEqual(fileB.diff.rows, [
       { kind: 'remove', oldLine: 1, text: 'deleted1' },
       { kind: 'remove', oldLine: 2, text: 'deleted2' },
     ])
@@ -394,7 +416,8 @@ describe('ACP tool-call semantic normalization', () => {
     assert.equal(hugeDiff.rows.length, TOOL_DIFF_MAX_ROWS)
     assert.equal(hugeDiff.addedLines, 1_200)
     assert.equal(hugeDiff.removedLines, 1_200)
-    assert.equal(hugeDiff.firstChangedLine, 3)
+    assert.equal(hugeDiff.lineNumbersKnown, false)
+    assert.equal(hugeDiff.firstChangedLine, undefined)
     assert.equal(hugeDiff.truncated, true)
     assert.deepEqual(hugeDiff.rows.slice(0, 3), [
       { kind: 'context', oldLine: 1, newLine: 1, text: 'prefix1' },
@@ -412,7 +435,8 @@ describe('ACP tool-call semantic normalization', () => {
     ).diff
     assert.equal(blankDiff.removedLines, 1)
     assert.equal(blankDiff.addedLines, 0)
-    assert.equal(blankDiff.firstChangedLine, 2)
+    assert.equal(blankDiff.lineNumbersKnown, false)
+    assert.equal(blankDiff.firstChangedLine, undefined)
     assert.deepEqual(blankDiff.rows, [
       { kind: 'context', oldLine: 1, newLine: 1, text: 'a' },
       { kind: 'remove', oldLine: 2, text: '' },
@@ -459,26 +483,194 @@ describe('ACP tool-call semantic normalization', () => {
       '+new2',
     ].join('\n')
 
-    const withPairsDiff = expectValidEditResult(
-      normCall({
+    const withPairsSteps = normalizeAcpToolCallSteps(
+      {
         toolCallId: 'tc_edit_u2028_pairs',
+        kind: 'edit',
+        status: 'completed',
         rawInput: { path: 'src/sep.ts', oldText: 'pairOld\n', newText: 'pairNew\n', StartLine: 7 },
         rawOutput: { output: patchWithSep },
-      }).presentationMeta,
-    ).diff
-    assert.equal(withPairsDiff.firstChangedLine, 12)
-    assert.equal(withPairsDiff.addedLines, 2)
-    assert.equal(withPairsDiff.removedLines, 2)
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    assert.equal(withPairsSteps.length, 2)
+    const firstPart = expectValidEditResult(withPairsSteps[0]!.presentationMeta).diff
+    const secondPart = expectValidEditResult(withPairsSteps[1]!.presentationMeta).diff
+    assert.equal(firstPart.firstChangedLine, 12)
+    assert.equal(firstPart.addedLines, 1)
+    assert.equal(firstPart.removedLines, 1)
+    assert.equal(secondPart.firstChangedLine, 25)
+    assert.equal(secondPart.addedLines, 1)
+    assert.equal(secondPart.removedLines, 1)
 
-    const withoutPairsDiff = expectValidEditResult(
-      normCall({
+    const withoutPairsSteps = normalizeAcpToolCallSteps(
+      {
         toolCallId: 'tc_edit_u2028_only',
+        kind: 'edit',
+        status: 'completed',
         locations: [{ path: 'src/sep.ts' }],
         rawOutput: { output: patchWithSep },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    assert.equal(withoutPairsSteps.length, 2)
+    assert.equal(expectValidEditResult(withoutPairsSteps[0]!.presentationMeta).diff.rows.length, 3)
+    assert.equal(expectValidEditResult(withoutPairsSteps[1]!.presentationMeta).diff.rows.length, 2)
+  })
+
+  test('whole-file ACP diff content uses bounded ±3 context with real line numbers (never floods 160-row cap)', () => {
+    const oldLines = Array.from({ length: 500 }, (_, i) => `const line_${i + 1} = ${i + 1}`)
+    const newLines = [...oldLines]
+    newLines[19] = 'const line_20 = "updated_early"'
+    newLines[449] = 'const line_450 = "updated_late"'
+
+    const step = normCall({
+      toolCallId: 'tc_whole_file_diff',
+      content: [
+        {
+          type: 'diff',
+          path: 'src/large.ts',
+          oldText: `${oldLines.join('\n')}\n`,
+          newText: `${newLines.join('\n')}\n`,
+        },
+      ],
+    })
+    const res = expectValidEditResult(step.presentationMeta)
+    assert.equal(res.path, 'src/large.ts')
+    assert.equal(res.diff.addedLines, 2)
+    assert.equal(res.diff.removedLines, 2)
+    assert.equal(res.diff.firstChangedLine, 20)
+    assert.equal(res.diff.lineNumbersKnown, undefined)
+    assert.equal(res.diff.truncated, false)
+    assert.ok(res.diff.rows.length <= 20, `expected compact ±3 context rows, got ${res.diff.rows.length}`)
+    assert.ok(res.diff.rows.some((r) => r.kind === 'add' && r.newLine === 20 && r.text.includes('updated_early')))
+    assert.ok(res.diff.rows.some((r) => r.kind === 'add' && r.newLine === 450 && r.text.includes('updated_late')))
+  })
+
+  test('oversized whole-file ACP diff (> 256 KiB) preserves exact line offset via chunked edge trim', () => {
+    const baseLine = `export const padding = '${'x'.repeat(90)}'`
+    const oldLines = Array.from({ length: 2_600 }, (_, i) => `${baseLine} // L${i + 1}`)
+    const newLines = [...oldLines]
+    newLines[2_499] = `${baseLine} // CHANGED_AT_2500`
+
+    const oldText = `${oldLines.join('\n')}\n`
+    const newText = `${newLines.join('\n')}\n`
+    assert.ok(oldText.length + newText.length > 256 * 1024)
+
+    const res = expectValidEditResult(
+      normCall({
+        toolCallId: 'tc_oversized_whole',
+        content: [{ type: 'diff', path: 'src/huge-whole.ts', oldText, newText }],
       }).presentationMeta,
-    ).diff
-    assert.equal(withoutPairsDiff.firstChangedLine, 12)
-    assert.equal(withoutPairsDiff.rows.length, 5)
+    )
+    assert.equal(res.diff.addedLines, 1)
+    assert.equal(res.diff.removedLines, 1)
+    assert.equal(res.diff.firstChangedLine, 2500)
+    assert.equal(res.diff.truncated, false)
+    assert.ok(res.diff.rows.some((r) => r.kind === 'add' && r.newLine === 2500))
+  })
+
+  test('harvests embedded unified diffs from rawOutput.metadata and rawInput.diff with lowercase filepath', () => {
+    const patch = [
+      'Index: src/meta.ts',
+      '===================================================================',
+      '--- src/meta.ts',
+      '+++ src/meta.ts',
+      '@@ -40,3 +40,3 @@',
+      ' keepBefore',
+      '-oldValue',
+      '+newValue',
+      ' keepAfter',
+    ].join('\n')
+
+    const step = normCall({
+      toolCallId: 'tc_meta_diff',
+      rawInput: { filepath: 'src/meta.ts', oldString: 'oldValue', newString: 'newValue' },
+      rawOutput: {
+        output: 'Edit applied successfully.',
+        metadata: { filediff: { file: 'src/meta.ts', patch, additions: 1, deletions: 1 } },
+      },
+    })
+    const res = expectValidEditResult(step.presentationMeta)
+    assert.equal(res.path, 'src/meta.ts')
+    assert.equal(res.diff.firstChangedLine, 41)
+    assert.equal(res.diff.addedLines, 1)
+    assert.equal(res.diff.removedLines, 1)
+    assert.equal(res.diff.lineNumbersKnown, undefined)
+  })
+
+  test('parses multi-file *** Begin Patch and Codex changes[] envelopes into per-file edit steps', () => {
+    const beginPatch = [
+      '*** Begin Patch',
+      '*** Update File: src/one.ts',
+      '@@',
+      ' const a = 1',
+      '-const b = 2',
+      '+const b = 3',
+      '*** Add File: src/two.ts',
+      '+export const created = true',
+      '*** Delete File: src/three.ts',
+      '-export const removed = true',
+      '*** End Patch',
+    ].join('\n')
+
+    const beginSteps = normalizeAcpToolCallSteps(
+      {
+        toolCallId: 'tc_begin_patch',
+        toolName: 'apply_patch',
+        status: 'completed',
+        rawInput: { patch: beginPatch },
+      },
+      { afterContentIndex: 2, nodeId: 'local', redact: identityRedact },
+    )
+    assert.equal(beginSteps.length, 3)
+    const s0 = expectValidEditResult(beginSteps[0]!.presentationMeta)
+    assert.equal(s0.path, 'src/one.ts')
+    assert.equal(s0.diff.addedLines, 1)
+    assert.equal(s0.diff.removedLines, 1)
+    assert.equal(s0.diff.lineNumbersKnown, false)
+    assert.equal(s0.diff.firstChangedLine, undefined)
+
+    const s1 = expectValidEditResult(beginSteps[1]!.presentationMeta)
+    assert.equal(s1.path, 'src/two.ts')
+    assert.equal(s1.diff.addedLines, 1)
+    assert.equal(s1.diff.firstChangedLine, 1)
+
+    const s2 = expectValidEditResult(beginSteps[2]!.presentationMeta)
+    assert.equal(s2.path, 'src/three.ts')
+    assert.equal(s2.diff.removedLines, 1)
+    assert.equal(s2.diff.firstChangedLine, 1)
+
+    const codexSteps = normalizeAcpToolCallSteps(
+      {
+        toolCallId: 'tc_codex_changes',
+        kind: 'edit',
+        status: 'completed',
+        rawInput: {
+          changes: [
+            {
+              path: 'src/old-name.ts',
+              kind: { type: 'update', move_path: 'src/new-name.ts' },
+              diff: '@@ -8,2 +8,2 @@\n-old\n+new\n keep\n',
+            },
+            {
+              path: 'src/fresh.ts',
+              kind: 'add',
+              diff: 'line1\nline2\n',
+            },
+          ],
+        },
+      },
+      { afterContentIndex: 3, nodeId: 'local', redact: identityRedact },
+    )
+    assert.equal(codexSteps.length, 2)
+    const c0 = expectValidEditResult(codexSteps[0]!.presentationMeta)
+    assert.equal(c0.path, 'src/new-name.ts')
+    assert.equal(c0.diff.firstChangedLine, 8)
+    const c1 = expectValidEditResult(codexSteps[1]!.presentationMeta)
+    assert.equal(c1.path, 'src/fresh.ts')
+    assert.equal(c1.diff.addedLines, 2)
+    assert.equal(c1.diff.firstChangedLine, 1)
   })
 
   test('edit multi-pair diff applies cross-pair cell/display budgets and falls back linearly with accurate counts', () => {

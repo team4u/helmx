@@ -79,6 +79,9 @@ import {
   type ResolvedExternalAgentContextContribution,
 } from './cursor.js'
 import {
+  isAcpSessionInvalidatedError,
+} from './dialects.js'
+import {
   conversationSlotExecutionId,
   type AcpProcessPool,
   type AcpSessionSlot,
@@ -95,7 +98,7 @@ import {
   type AcpTurnsSessionDoc,
 } from './session-doc-types.js'
 import {
-  normalizeAcpToolCall,
+  normalizeAcpToolCallSteps,
   type AcpRawToolCallState,
 } from './tool-normalize.js'
 import {
@@ -1038,27 +1041,32 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       opts?: { markRunningAsError?: boolean },
     ): ExternalTurnToolStep[] => {
       const now = Date.now()
-      return rawCalls.slice(-MAX_STORED_TOOL_CALLS_PER_TURN).map((tc) => {
-        const scopedId = scopeSegmentToolCallId(segIndex, tc.toolCallId)
-        const afterContentIndex = anchorToolCall(scopedId)
-        const scopedRaw: AcpRawToolCallState =
-          scopedId === tc.toolCallId ? tc : { ...tc, toolCallId: scopedId }
-        const step = normalizeAcpToolCall(scopedRaw, {
-          afterContentIndex,
-          nodeId,
-          redact: (s) => ctx.host.redact(s),
+      return rawCalls
+        .slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
+        .flatMap((tc) => {
+          const scopedId = scopeSegmentToolCallId(segIndex, tc.toolCallId)
+          const afterContentIndex = anchorToolCall(scopedId)
+          const scopedRaw: AcpRawToolCallState =
+            scopedId === tc.toolCallId ? tc : { ...tc, toolCallId: scopedId }
+          const steps = normalizeAcpToolCallSteps(scopedRaw, {
+            afterContentIndex,
+            nodeId,
+            redact: (s) => ctx.host.redact(s),
+          })
+          if (opts?.markRunningAsError !== true) return steps
+          return steps.map((step) =>
+            step.status === 'running'
+              ? {
+                  ...step,
+                  status: 'error' as const,
+                  isError: true,
+                  endedAt: now,
+                  ...(step.startedAt !== undefined ? { durationMs: Math.max(0, now - step.startedAt) } : {}),
+                }
+              : step,
+          )
         })
-        if (opts?.markRunningAsError === true && step.status === 'running') {
-          return {
-            ...step,
-            status: 'error',
-            isError: true,
-            endedAt: now,
-            ...(step.startedAt !== undefined ? { durationMs: Math.max(0, now - step.startedAt) } : {}),
-          }
-        }
-        return step
-      })
+        .slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
     }
 
     const archiveTurnDoc = async (
@@ -1140,6 +1148,10 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       const nodeId = turnCtx.nodeId
       const cwd = turnCtx.cwd
       const isTopLevel = turnCtx.parentConversationId === undefined
+      const initialConvSummary = readLatestConversationSummary()
+      // Only advertise `elicitation.form` for interactive human-owned top-level conversations so
+      // headless subagents / workflows / Swarm workers never stall awaiting human form input.
+      const enableFormElicitation = isTopLevel && (initialConvSummary?.ownedBy ?? 'human') === 'human'
       const slotExecId = conversationSlotExecutionId(conversationId)
 
       const nonSystem = extractNonSystemMessages(context.messages)
@@ -1264,6 +1276,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           ...(minted.tokenHandle !== undefined ? { tokenHandle: minted.tokenHandle } : {}),
           allowActionsKey: mcpAllowKey,
           hadExtraMcpActions: mcpPlan.hadExtraMcpActions,
+          enableFormElicitation,
           onContextOccupancyUpdate,
           signal: options?.signal,
         })
@@ -1308,6 +1321,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           ...(minted.tokenHandle !== undefined ? { tokenHandle: minted.tokenHandle } : {}),
           allowActionsKey: mcpAllowKey,
           hadExtraMcpActions: mcpPlan.hadExtraMcpActions,
+          enableFormElicitation,
           onContextOccupancyUpdate,
           signal: options?.signal,
         })
@@ -2027,11 +2041,18 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       // `aborted` trace) so next boot converges onto the exact same `crash_recovery` path as a crash.
       const preserveInFlightForRestart = isAbort && promptDispatched && ctx.host.isClosing === true
 
-      if (activeSlot && !activeSlot.transport.isClosed && activeSlot.status === 'running') {
+      const sessionInvalidated = !isAbort && isAcpSessionInvalidatedError(err)
+      if (activeSlot && sessionInvalidated) {
+        pool.destroySlot(activeSlot)
+      } else if (activeSlot && !activeSlot.transport.isClosed && activeSlot.status === 'running') {
         pool.markSlotIdle(activeSlot)
       }
 
-      if (bindingWrittenInFlight && !preserveInFlightForRestart) {
+      if (!preserveInFlightForRestart && sessionInvalidated) {
+        // Poisoned/lost upstream session: discard binding so the next turn starts cleanly with a fresh session.
+        sessionDoc.set(conversationId, null)
+        await sessionDoc.flush().catch(() => {})
+      } else if (bindingWrittenInFlight && !preserveInFlightForRestart) {
         const prevBinding = sessionDoc.get(conversationId)
         if (prevBinding) {
           // If prompt was already dispatched before manual abort/error, clear cursor count so the next

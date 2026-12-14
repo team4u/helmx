@@ -239,7 +239,13 @@ function parseEditDetails(details: unknown): { path: string; diff: ToolEditDiff 
   if (path === undefined || !isRecord(diffRaw) || !Array.isArray(diffRaw['rows'])) return undefined
   const addedLines = typeof diffRaw['addedLines'] === 'number' && Number.isFinite(diffRaw['addedLines']) ? diffRaw['addedLines'] : 0
   const removedLines = typeof diffRaw['removedLines'] === 'number' && Number.isFinite(diffRaw['removedLines']) ? diffRaw['removedLines'] : 0
-  const firstChangedLine = typeof diffRaw['firstChangedLine'] === 'number' && Number.isFinite(diffRaw['firstChangedLine']) ? diffRaw['firstChangedLine'] : 1
+  const lineNumbersKnown = diffRaw['lineNumbersKnown'] === false ? false : undefined
+  const firstChangedLine =
+    lineNumbersKnown === false
+      ? undefined
+      : typeof diffRaw['firstChangedLine'] === 'number' && Number.isFinite(diffRaw['firstChangedLine']) && diffRaw['firstChangedLine'] > 0
+        ? diffRaw['firstChangedLine']
+        : undefined
   const rows: ToolDiffRow[] = []
   for (const row of diffRaw['rows']) {
     if (!isRecord(row) || typeof row['text'] !== 'string') return undefined
@@ -261,8 +267,9 @@ function parseEditDetails(details: unknown): { path: string; diff: ToolEditDiff 
     diff: {
       addedLines,
       removedLines,
-      firstChangedLine,
+      ...(firstChangedLine !== undefined ? { firstChangedLine } : {}),
       truncated: diffRaw['truncated'] === true,
+      ...(lineNumbersKnown === false ? { lineNumbersKnown: false } : {}),
       rows,
     },
   }

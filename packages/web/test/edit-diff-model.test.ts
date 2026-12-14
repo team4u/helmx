@@ -20,6 +20,7 @@ import {
   WORD_DIFF_MAX_EDIT_LENGTH,
   WORD_DIFF_MAX_LINE_CHARS,
 } from '../src/conversation/edit-diff-model.js'
+import { firstChangedDiffLine } from '../src/conversation/tool-body-model.js'
 import type { ToolDiffRow } from '@helmx/protocol'
 
 function validEditResult(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -535,4 +536,34 @@ test('词级标注严格遵守字符上限与编辑距离预算（含长行稀�
   ])
   assert.equal('word' in denseRows[0]!, false)
   assert.equal('word' in denseRows[1]!, false)
+})
+
+test('lineNumbersKnown: false 校验通过且 firstChangedDiffLine 返回 undefined（不跳虚假行号）', () => {
+  const snippetResult = {
+    path: '/repo/src/snippet.ts',
+    nodeId: 'local',
+    replaced: true as const,
+    diff: {
+      rows: [
+        { kind: 'remove' as const, oldLine: 1, text: 'oldLine' },
+        { kind: 'add' as const, newLine: 1, text: 'newLine' },
+      ],
+      addedLines: 1,
+      removedLines: 1,
+      truncated: false,
+      lineNumbersKnown: false,
+    },
+  }
+  const checked = checkEditToolResult(snippetResult)
+  assert.equal(checked.ok, true)
+  if (!checked.ok) return
+  assert.equal(checked.value.diff.lineNumbersKnown, false)
+  assert.equal(checked.value.diff.firstChangedLine, undefined)
+  assert.equal(firstChangedDiffLine(checked.value.diff), undefined)
+
+  const anchored = checkEditToolResult(validEditResult())
+  assert.equal(anchored.ok, true)
+  if (anchored.ok) {
+    assert.equal(firstChangedDiffLine(anchored.value.diff), 10)
+  }
 })

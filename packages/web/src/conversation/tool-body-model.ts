@@ -207,6 +207,7 @@ export function readOffsetLineOf(input: unknown): number | undefined {
 }
 
 export function firstChangedDiffLine(diff: ToolEditDiff): number | undefined {
+  if (diff.lineNumbersKnown === false) return undefined
   if (typeof diff.firstChangedLine === 'number' && Number.isSafeInteger(diff.firstChangedLine) && diff.firstChangedLine > 0) {
     return diff.firstChangedLine
   }

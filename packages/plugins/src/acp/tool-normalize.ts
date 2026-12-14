@@ -12,19 +12,23 @@
  *   and MCP/other tools -> clean explicit tool name + structured object input + unwrapped output;
  * - Strictly redacts all string values and bounds payload sizes without fabricating missing fields.
  */
-import { diffArrays } from 'diff'
 import {
-  TOOL_DIFF_MAX_ROW_CHARS,
-  TOOL_DIFF_MAX_ROWS,
-  TOOL_DIFF_MAX_TEXT_CHARS,
   isJsonObject,
   validateEditToolResult,
   type EditToolResult,
   type ExternalTurnToolStep,
-  type ToolDiffRow,
-  type ToolEditDiff,
 } from '@helmx/protocol'
-import { parseUnifiedDiffHunks } from '../git-diff/git-diff-parser.js'
+import {
+  MAX_SPLIT_EDIT_FILES,
+  buildSnippetEditDiffFromPairs,
+  buildWholeFileEditDiff,
+  extractUnifiedDiffTextsFromObject,
+  parseBeginPatchFiles,
+  parseCodexChangesFiles,
+  parseUnifiedDiffByFile,
+  type EditPair,
+  type ResolvedFileEditDiff,
+} from './edit-diff.js'
 
 export interface AcpRawToolCallState {
   readonly toolCallId: string
@@ -58,10 +62,6 @@ const MAX_INPUT_STRING_CHARS = 16_384
 const MAX_INPUT_ARRAY_ITEMS = 64
 const MAX_INPUT_OBJECT_KEYS = 48
 const MAX_INPUT_DEPTH = 6
-// Deterministic cross-pair cell & Myers edit budgets so large/multi-pair replacements fall back in O(N) without stalling the Hub.
-const MAX_PAIR_DIFF_CELLS = 120_000
-const MAX_PAIR_DIFF_EDIT_LENGTH = TOOL_DIFF_MAX_ROWS * 2
-const MAX_PAIR_DIFF_TIMEOUT_MS = 250
 
 const BASH_TOOL_NAMES = new Set([
   'bash',
@@ -201,6 +201,7 @@ interface ExtractedOutputEnvelope {
   exitCode?: number
   timedOut?: boolean
   diffs: ExtractedDiffBlock[]
+  unifiedDiffs: string[]
 }
 
 function unwrapTextOrJsonString(raw: string, depth = 0): { text: string; exitCode?: number; timedOut?: boolean } {
@@ -300,7 +301,7 @@ function extractFromObjectEnvelope(
 
 function extractFromContentBlocks(raw: unknown, depth = 0): ExtractedOutputEnvelope {
   const diffs: ExtractedDiffBlock[] = []
-  if (!Array.isArray(raw)) return { diffs }
+  if (!Array.isArray(raw)) return { diffs, unifiedDiffs: [] }
 
   const texts: string[] = []
   let exitCode: number | undefined
@@ -349,6 +350,7 @@ function extractFromContentBlocks(raw: unknown, depth = 0): ExtractedOutputEnvel
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(timedOut ? { timedOut } : {}),
     diffs,
+    unifiedDiffs: [],
   }
 }
 
@@ -365,6 +367,7 @@ export function unwrapAcpToolOutput(
   let exitCode = fromContent.exitCode
   let timedOut = fromContent.timedOut
   const diffs = [...fromContent.diffs]
+  const unifiedDiffs: string[] = [...fromContent.unifiedDiffs]
 
   const source = rawOutput !== undefined ? rawOutput : text === undefined ? fallbackPreview : undefined
   if (source !== undefined && source !== null) {
@@ -387,6 +390,9 @@ export function unwrapAcpToolOutput(
       if (exitCode === undefined && fromArr.exitCode !== undefined) exitCode = fromArr.exitCode
       if (!timedOut && fromArr.timedOut) timedOut = true
     } else if (isJsonObject(parsed)) {
+      // Always harvest embedded unified diff / patch strings (e.g. `metadata.diff`, `metadata.filediff.patch`)
+      // even when `output` is a short summary string like `"Edit applied successfully."`.
+      unifiedDiffs.push(...extractUnifiedDiffTextsFromObject(parsed))
       const env = extractFromObjectEnvelope(parsed)
       if (env !== undefined) {
         if (text === undefined && env.text !== undefined) text = env.text
@@ -409,6 +415,7 @@ export function unwrapAcpToolOutput(
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(timedOut ? { timedOut } : {}),
     diffs,
+    unifiedDiffs,
   }
 }
 
@@ -478,6 +485,7 @@ function extractPathFromInput(
       'Path',
       'file_path',
       'filePath',
+      'filepath',
       'TargetFile',
       'AbsolutePath',
       'file',
@@ -486,19 +494,7 @@ function extractPathFromInput(
   )
 }
 
-interface EditPair {
-  oldText: string
-  newText: string
-  startLine?: number
-}
-
-function extractEditPairs(
-  inputObj: Record<string, unknown> | undefined,
-  diffs: readonly ExtractedDiffBlock[],
-): EditPair[] {
-  if (diffs.length > 0) {
-    return diffs.map((d) => ({ oldText: d.oldText, newText: d.newText }))
-  }
+function extractInputEditPairs(inputObj: Record<string, unknown> | undefined): EditPair[] {
   if (!inputObj) return []
 
   const directOld = readRawString(inputObj, 'oldText', 'old_text', 'old_string', 'oldString', 'Target', 'TargetContent')
@@ -526,151 +522,78 @@ function extractEditPairs(
   return []
 }
 
-function splitContentLines(text: string): string[] {
-  if (text === '') return []
-  const lines = text.split('\n')
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i]!.endsWith('\r')) lines[i] = lines[i]!.slice(0, -1)
-  }
-  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
-  return lines
-}
-
-function createToolDiffBuilder(redact: (s: string) => string) {
-  const rows: ToolDiffRow[] = []
-  let addedLines = 0
-  let removedLines = 0
-  let firstChangedLine: number | undefined
-  let truncated = false
-  let budgetExhausted = false
-  let textChars = 0
-  let oldLine = 1
-  let newLine = 1
-
-  return {
-    seek(oldStart: number, newStart: number): void {
-      oldLine = Math.max(1, oldStart)
-      newLine = Math.max(1, newStart)
-    },
-    push(kind: 'add' | 'remove' | 'context', rawText: string): void {
-      if (kind === 'add') addedLines += 1
-      else if (kind === 'remove') removedLines += 1
-      if (kind !== 'context') firstChangedLine ??= newLine
-
-      if (budgetExhausted || rows.length >= TOOL_DIFF_MAX_ROWS) {
-        budgetExhausted = true
-        truncated = true
-      } else {
-        let text = redact(rawText)
-        if (text.length > TOOL_DIFF_MAX_ROW_CHARS) {
-          truncated = true
-          text = clampString(text, TOOL_DIFF_MAX_ROW_CHARS)
-        }
-        if (textChars + text.length > TOOL_DIFF_MAX_TEXT_CHARS) {
-          budgetExhausted = true
-          truncated = true
-        } else {
-          rows.push(
-            kind === 'add'
-              ? { kind: 'add', newLine, text }
-              : kind === 'remove'
-                ? { kind: 'remove', oldLine, text }
-                : { kind: 'context', oldLine, newLine, text },
-          )
-          textChars += text.length
-        }
-      }
-
-      if (kind !== 'add') oldLine += 1
-      if (kind !== 'remove') newLine += 1
-    },
-    markTruncated(): void {
-      truncated = true
-    },
-    finish(): ToolEditDiff | undefined {
-      if (rows.length === 0 || firstChangedLine === undefined) return undefined
-      return { rows, addedLines, removedLines, firstChangedLine, truncated }
-    },
-  }
-}
-
-function parseUnifiedDiff(diffText: string, redact: (s: string) => string): ToolEditDiff | undefined {
-  const hunks = parseUnifiedDiffHunks(diffText)
-  if (hunks.length === 0) return undefined
-  const diff = createToolDiffBuilder(redact)
-  for (const hunk of hunks) {
-    if (!Number.isSafeInteger(hunk.oldStart) || !Number.isSafeInteger(hunk.newStart)) return undefined
-    diff.seek(hunk.oldStart, hunk.newStart)
-    for (const row of hunk.rows) {
-      diff.push(row.kind, row.text)
-    }
-  }
-  return diff.finish()
-}
-
-function buildEditDiffFromPairs(
-  pairs: readonly EditPair[],
+function resolveEditFilesForCall(
+  inputObj: Record<string, unknown> | undefined,
+  envelope: ExtractedOutputEnvelope,
+  fallbackPath: string | undefined,
   fallbackStartLine: number | undefined,
   redact: (s: string) => string,
-): ToolEditDiff | undefined {
-  if (pairs.length === 0) return undefined
-  const diff = createToolDiffBuilder(redact)
-  let remainingDiffCells = MAX_PAIR_DIFF_CELLS
-
-  for (const pair of pairs) {
-    if (pair.oldText === pair.newText) continue
-    const oldLines = splitContentLines(pair.oldText)
-    const newLines = splitContentLines(pair.newText)
-    const startLine = pair.startLine ?? fallbackStartLine ?? 1
-    diff.seek(startLine, startLine)
-
-    let prefix = 0
-    while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
-      prefix += 1
-    }
-    let suffix = 0
-    while (
-      suffix < oldLines.length - prefix &&
-      suffix < newLines.length - prefix &&
-      oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
-    ) {
-      suffix += 1
-    }
-
-    for (let i = 0; i < prefix; i += 1) diff.push('context', oldLines[i]!)
-
-    const midOldEnd = oldLines.length - suffix
-    const midNewEnd = newLines.length - suffix
-    const midOldLen = midOldEnd - prefix
-    const midNewLen = midNewEnd - prefix
-    let usedDiff = false
-    if (midOldLen > 0 && midNewLen > 0) {
-      const cells = midOldLen * midNewLen
-      if (cells <= remainingDiffCells) {
-        remainingDiffCells -= cells
-        const changes = diffArrays(oldLines.slice(prefix, midOldEnd), newLines.slice(prefix, midNewEnd), {
-          maxEditLength: MAX_PAIR_DIFF_EDIT_LENGTH,
-          timeout: MAX_PAIR_DIFF_TIMEOUT_MS,
-        })
-        if (changes !== undefined) {
-          usedDiff = true
-          for (const change of changes) {
-            const kind = change.added ? 'add' : change.removed ? 'remove' : 'context'
-            for (const line of change.value) diff.push(kind, line)
-          }
-        }
-      }
-      if (!usedDiff) diff.markTruncated()
-    }
-    if (!usedDiff) {
-      for (let i = prefix; i < midOldEnd; i += 1) diff.push('remove', oldLines[i]!)
-      for (let i = prefix; i < midNewEnd; i += 1) diff.push('add', newLines[i]!)
-    }
-
-    for (let i = midOldEnd; i < oldLines.length; i += 1) diff.push('context', oldLines[i]!)
+): ResolvedFileEditDiff[] {
+  // 1. Structured Codex `changes[]` array (exact per-file unified diff or add/delete content).
+  if (inputObj && Array.isArray(inputObj['changes'])) {
+    const codexFiles = parseCodexChangesFiles(inputObj['changes'], redact)
+    if (codexFiles.length > 0) return codexFiles
   }
 
-  return diff.finish()
+  // 2. `*** Begin Patch` envelopes (`apply_patch` / patch tools).
+  const beginPatchCandidates: string[] = []
+  if (inputObj) {
+    for (const key of ['patch', 'input', 'diff', 'text']) {
+      const val = inputObj[key]
+      if (typeof val === 'string' && val.includes('*** Begin Patch')) beginPatchCandidates.push(val)
+    }
+  }
+  for (const candidate of envelope.unifiedDiffs) {
+    if (candidate.includes('*** Begin Patch')) beginPatchCandidates.push(candidate)
+  }
+  if (envelope.text?.includes('*** Begin Patch')) beginPatchCandidates.push(envelope.text)
+  for (const rawPatch of beginPatchCandidates) {
+    const parsed = parseBeginPatchFiles(rawPatch, redact)
+    if (parsed.length > 0) return parsed
+  }
+
+  // 3. Explicit unified diffs with real `@@` hunks (prefer output metadata, then input, then output text).
+  const unifiedCandidates: string[] = [
+    ...envelope.unifiedDiffs,
+    ...extractUnifiedDiffTextsFromObject(inputObj),
+    ...(envelope.text !== undefined && envelope.text.includes('@@') ? [envelope.text] : []),
+  ]
+  for (const candidate of unifiedCandidates) {
+    const parsed = parseUnifiedDiffByFile(candidate, fallbackPath, redact)
+    if (parsed.length > 0) return parsed
+  }
+
+  // 4. Standard ACP `content[type='diff']` whole-file snapshots (bounded `±3` context with real line numbers).
+  if (envelope.diffs.length > 0) {
+    const resolved: ResolvedFileEditDiff[] = []
+    for (const block of envelope.diffs) {
+      if (resolved.length >= MAX_SPLIT_EDIT_FILES) break
+      const built = buildWholeFileEditDiff(block.oldText, block.newText, redact)
+      if (!built) continue
+      const path = block.path ?? fallbackPath
+      resolved.push({
+        ...(path !== undefined ? { path } : {}),
+        diff: built,
+      })
+    }
+    if (resolved.length > 0) return resolved
+  }
+
+  // 5. Snippet-only `old_string` / `new_string` / `edits[]` fallback (honest `lineNumbersKnown: false` unless anchored).
+  const inputPairs = extractInputEditPairs(inputObj)
+  if (inputPairs.length > 0) {
+    const built = buildSnippetEditDiffFromPairs(inputPairs, fallbackStartLine, redact)
+    if (built) {
+      return [
+        {
+          ...(fallbackPath !== undefined ? { path: fallbackPath } : {}),
+          diff: built,
+        },
+      ]
+    }
+  }
+
+  return []
 }
 
 function normalizeStatus(rawStatus: string | undefined): { status: 'running' | 'done' | 'error'; isError: boolean } {
@@ -722,6 +645,7 @@ function classifyCanonicalTool(
         'edits' in inputObj ||
         'Edits' in inputObj ||
         'ReplacementChunks' in inputObj ||
+        'changes' in inputObj ||
         'patch' in inputObj ||
         'diff' in inputObj)
     const hasWriteContent =
@@ -733,6 +657,14 @@ function classifyCanonicalTool(
 
   // Fallback heuristics only when kind is omitted or generic `'other'`.
   if (kind === '' || kind === 'other') {
+    if (
+      inputObj !== undefined &&
+      (Array.isArray(inputObj['changes']) ||
+        (typeof inputObj['patch'] === 'string' && inputObj['patch'].includes('*** Begin Patch')) ||
+        (typeof inputObj['input'] === 'string' && inputObj['input'].includes('*** Begin Patch')))
+    ) {
+      return 'edit'
+    }
     if (extractCommandFromInput(inputObj) !== undefined) return 'bash'
     if (
       inputObj !== undefined &&
@@ -799,12 +731,14 @@ function timingFields(
 }
 
 /**
- * Normalize a single ACP tool call into a native-aligned `AcpNormalizedToolStep`.
+ * Normalize a single ACP tool call into one or more native-aligned `AcpNormalizedToolStep` entries.
+ * Multi-file edits (`content[type='diff']`, `*** Begin Patch`, Codex `changes[]`, multi-file unified diffs)
+ * split into one `edit` step per touched file (capped at `MAX_SPLIT_EDIT_FILES`) sharing `afterContentIndex`.
  */
-export function normalizeAcpToolCall(
+export function normalizeAcpToolCallSteps(
   raw: AcpRawToolCallState,
   opts: NormalizeAcpToolCallOptions,
-): AcpNormalizedToolStep {
+): AcpNormalizedToolStep[] {
   const { afterContentIndex, nodeId, redact } = opts
   const parsedInput = parseMaybeJson(raw.rawInput !== undefined ? raw.rawInput : raw.inputPreview)
   const inputObj = isJsonObject(parsedInput) ? parsedInput : undefined
@@ -858,17 +792,19 @@ export function normalizeAcpToolCall(
         ? clampString(redact(resultText), MAX_RESULT_TEXT_CHARS)
         : undefined
 
-    return {
-      callId: raw.toolCallId,
-      toolName: 'bash',
-      ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
-      status,
-      isError,
-      ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
-      ...(Object.keys(presentationMeta).length > 0 ? { presentationMeta } : {}),
-      ...timingFields(raw, status),
-      afterContentIndex,
-    }
+    return [
+      {
+        callId: raw.toolCallId,
+        toolName: 'bash',
+        ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
+        status,
+        isError,
+        ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
+        ...(Object.keys(presentationMeta).length > 0 ? { presentationMeta } : {}),
+        ...timingFields(raw, status),
+        afterContentIndex,
+      },
+    ]
   }
 
   if (category === 'read') {
@@ -895,17 +831,19 @@ export function normalizeAcpToolCall(
         ? clampString(redact(envelope.text), MAX_RESULT_TEXT_CHARS)
         : undefined
 
-    return {
-      callId: raw.toolCallId,
-      toolName: 'read',
-      ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
-      status,
-      isError,
-      ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
-      ...(presentationMeta !== undefined ? { presentationMeta } : {}),
-      ...timingFields(raw, status),
-      afterContentIndex,
-    }
+    return [
+      {
+        callId: raw.toolCallId,
+        toolName: 'read',
+        ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
+        status,
+        isError,
+        ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
+        ...(presentationMeta !== undefined ? { presentationMeta } : {}),
+        ...timingFields(raw, status),
+        afterContentIndex,
+      },
+    ]
   }
 
   if (category === 'write') {
@@ -929,81 +867,124 @@ export function normalizeAcpToolCall(
         ? clampString(redact(envelope.text), MAX_RESULT_TEXT_CHARS)
         : undefined
 
-    return {
-      callId: raw.toolCallId,
-      toolName: 'write',
-      ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
-      status,
-      isError,
-      ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
-      ...(presentationMeta !== undefined ? { presentationMeta } : {}),
-      ...timingFields(raw, status),
-      afterContentIndex,
-    }
+    return [
+      {
+        callId: raw.toolCallId,
+        toolName: 'write',
+        ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
+        status,
+        isError,
+        ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
+        ...(presentationMeta !== undefined ? { presentationMeta } : {}),
+        ...timingFields(raw, status),
+        afterContentIndex,
+      },
+    ]
   }
 
   if (category === 'edit') {
     const diffPath = envelope.diffs.find((d) => d.path !== undefined)?.path
     const rawPath = extractPathFromInput(inputObj, diffPath ?? loc.path)
-    const path = rawPath !== undefined ? clampString(redact(rawPath), 1024) : undefined
-    const pairs = extractEditPairs(inputObj, envelope.diffs)
-
-    const normalizedInput: Record<string, unknown> = {}
-    if (path !== undefined) normalizedInput['path'] = path
-    else if (redactedTitle !== undefined) normalizedInput['title'] = redactedTitle
-
-    if (pairs.length === 1) {
-      normalizedInput['oldText'] = clampString(redact(pairs[0]!.oldText), MAX_INPUT_STRING_CHARS)
-      normalizedInput['newText'] = clampString(redact(pairs[0]!.newText), MAX_INPUT_STRING_CHARS)
-    } else if (pairs.length > 1) {
-      normalizedInput['edits'] = pairs.slice(0, 20).map((p) => ({
-        oldText: clampString(redact(p.oldText), MAX_INPUT_STRING_CHARS),
-        newText: clampString(redact(p.newText), MAX_INPUT_STRING_CHARS),
-      }))
-    } else if (inputObj !== undefined) {
-      for (const [k, v] of Object.entries(inputObj).slice(0, 12)) {
-        if (k === 'path' || k === 'Path' || k === 'file_path' || k === 'filePath' || k === 'TargetFile') continue
-        if (v === undefined) continue
-        normalizedInput[k] = redactAndBoundValue(v, redact)
-      }
-    }
-
-    let presentationMeta: Record<string, unknown> | undefined
-    if (status === 'done' && !isError && path !== undefined && nodeId !== undefined) {
-      const parsedUnified =
-        envelope.text !== undefined && envelope.text.includes('@@')
-          ? parseUnifiedDiff(envelope.text, redact)
-          : undefined
-      const computedDiff = parsedUnified ?? buildEditDiffFromPairs(pairs, loc.line, redact)
-      if (computedDiff !== undefined) {
-        const candidate: EditToolResult = {
-          path,
-          nodeId,
-          replaced: true,
-          diff: computedDiff,
-        }
-        if (validateEditToolResult(candidate).ok) {
-          presentationMeta = candidate as unknown as Record<string, unknown>
-        }
-      }
-    }
-
+    const defaultPath = rawPath !== undefined ? clampString(redact(rawPath), 1024) : undefined
+    const inputPairs = extractInputEditPairs(inputObj)
+    const timing = timingFields(raw, status)
     const cleanResult =
       envelope.text !== undefined && envelope.text !== ''
         ? clampString(redact(envelope.text), MAX_RESULT_TEXT_CHARS)
         : undefined
 
-    return {
-      callId: raw.toolCallId,
-      toolName: 'edit',
-      ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
-      status,
-      isError,
-      ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
-      ...(presentationMeta !== undefined ? { presentationMeta } : {}),
-      ...timingFields(raw, status),
-      afterContentIndex,
+    const resolvedFiles =
+      status === 'done' && !isError && nodeId !== undefined
+        ? resolveEditFilesForCall(inputObj, envelope, rawPath, loc.line, redact)
+        : []
+
+    // Multi-file edits split into one validated `edit` step per touched file (keeping TurnTouchedFilesBar accurate).
+    if (resolvedFiles.length > 1 && nodeId !== undefined) {
+      const steps: AcpNormalizedToolStep[] = []
+      for (let i = 0; i < resolvedFiles.length; i += 1) {
+        const entry = resolvedFiles[i]!
+        const stepPath =
+          entry.path !== undefined ? clampString(redact(entry.path), 1024) : defaultPath
+        if (stepPath === undefined) continue
+        const candidate: EditToolResult = {
+          path: stepPath,
+          nodeId,
+          replaced: true,
+          diff: entry.diff,
+        }
+        const presentationMeta = validateEditToolResult(candidate).ok
+          ? (candidate as unknown as Record<string, unknown>)
+          : undefined
+        steps.push({
+          callId: `${raw.toolCallId}#${i}`,
+          toolName: 'edit',
+          input: { path: stepPath },
+          status,
+          isError,
+          ...(i === 0 && cleanResult !== undefined ? { resultText: cleanResult } : {}),
+          ...(presentationMeta !== undefined ? { presentationMeta } : {}),
+          ...timing,
+          afterContentIndex,
+        })
+      }
+      if (steps.length > 0) return steps
     }
+
+    const singleFile = resolvedFiles[0]
+    const resolvedPath =
+      singleFile?.path !== undefined ? clampString(redact(singleFile.path), 1024) : defaultPath
+
+    let presentationMeta: Record<string, unknown> | undefined
+    if (status === 'done' && !isError && resolvedPath !== undefined && nodeId !== undefined && singleFile !== undefined) {
+      const candidate: EditToolResult = {
+        path: resolvedPath,
+        nodeId,
+        replaced: true,
+        diff: singleFile.diff,
+      }
+      if (validateEditToolResult(candidate).ok) {
+        presentationMeta = candidate as unknown as Record<string, unknown>
+      }
+    }
+
+    const normalizedInput: Record<string, unknown> = {}
+    if (resolvedPath !== undefined) normalizedInput['path'] = resolvedPath
+    else if (redactedTitle !== undefined) normalizedInput['title'] = redactedTitle
+
+    // Keep compact snippet pairs in `input` for pending/error previews; never bloat `input` with whole-file diff snapshots
+    // once a validated `presentationMeta.diff` already carries the exact hunks.
+    if (inputPairs.length === 1) {
+      normalizedInput['oldText'] = clampString(redact(inputPairs[0]!.oldText), MAX_INPUT_STRING_CHARS)
+      normalizedInput['newText'] = clampString(redact(inputPairs[0]!.newText), MAX_INPUT_STRING_CHARS)
+    } else if (inputPairs.length > 1) {
+      normalizedInput['edits'] = inputPairs.slice(0, 20).map((p) => ({
+        oldText: clampString(redact(p.oldText), MAX_INPUT_STRING_CHARS),
+        newText: clampString(redact(p.newText), MAX_INPUT_STRING_CHARS),
+      }))
+    } else if (presentationMeta === undefined && envelope.diffs.length === 1) {
+      normalizedInput['oldText'] = clampString(redact(envelope.diffs[0]!.oldText), MAX_INPUT_STRING_CHARS)
+      normalizedInput['newText'] = clampString(redact(envelope.diffs[0]!.newText), MAX_INPUT_STRING_CHARS)
+    } else if (presentationMeta === undefined && inputObj !== undefined) {
+      for (const [k, v] of Object.entries(inputObj).slice(0, 12)) {
+        if (k === 'path' || k === 'Path' || k === 'file_path' || k === 'filePath' || k === 'filepath' || k === 'TargetFile') continue
+        if (v === undefined) continue
+        normalizedInput[k] = redactAndBoundValue(v, redact)
+      }
+    }
+
+    return [
+      {
+        callId: raw.toolCallId,
+        toolName: 'edit',
+        ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
+        status,
+        isError,
+        ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
+        ...(presentationMeta !== undefined ? { presentationMeta } : {}),
+        ...timing,
+        afterContentIndex,
+      },
+    ]
   }
 
   // Generic / MCP / search / fetch tools
@@ -1022,14 +1003,26 @@ export function normalizeAcpToolCall(
       ? clampString(redact(envelope.text), MAX_RESULT_TEXT_CHARS)
       : undefined
 
-  return {
-    callId: raw.toolCallId,
-    toolName,
-    ...(normalizedInput !== undefined ? { input: normalizedInput } : {}),
-    status,
-    isError,
-    ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
-    ...timingFields(raw, status),
-    afterContentIndex,
-  }
+  return [
+    {
+      callId: raw.toolCallId,
+      toolName,
+      ...(normalizedInput !== undefined ? { input: normalizedInput } : {}),
+      status,
+      isError,
+      ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
+      ...timingFields(raw, status),
+      afterContentIndex,
+    },
+  ]
+}
+
+/**
+ * Normalize a single ACP tool call into its primary `AcpNormalizedToolStep`.
+ */
+export function normalizeAcpToolCall(
+  raw: AcpRawToolCallState,
+  opts: NormalizeAcpToolCallOptions,
+): AcpNormalizedToolStep {
+  return normalizeAcpToolCallSteps(raw, opts)[0]!
 }

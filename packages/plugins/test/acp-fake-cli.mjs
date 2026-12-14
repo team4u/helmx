@@ -178,7 +178,13 @@ rl.on('line', (line) => {
 async function handleRequest(id, method, params) {
   try {
     if (method === 'initialize') {
-      recordEvent({ event: 'initialize', clientInfo: params?.clientInfo, argv: process.argv.slice(2), disableAutoUpdate: env['AGY_CLI_DISABLE_AUTO_UPDATE'] })
+      recordEvent({
+        event: 'initialize',
+        clientInfo: params?.clientInfo,
+        clientCapabilities: params?.clientCapabilities,
+        argv: process.argv.slice(2),
+        disableAutoUpdate: env['AGY_CLI_DISABLE_AUTO_UPDATE'],
+      })
       if (env['FAKE_ACP_FAIL_INIT'] === '1') {
         send({ jsonrpc: '2.0', id, error: { code: -32603, message: 'initialize rejected' } })
         return
@@ -668,6 +674,31 @@ async function handleRequest(id, method, params) {
 
       if (env['FAKE_ACP_STDERR_SECRET']) {
         process.stderr.write(`debug leak: ${env['FAKE_ACP_STDERR_SECRET']}\n`)
+      }
+
+      if (env['FAKE_ACP_SESSION_LOST_ON_TURN_2'] === '1' && turnCount === 2) {
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: {
+              type: 'text',
+              text: 'Agent connection was lost and could not be re-established: Failed to rebuild agent: stale session',
+            },
+          },
+        })
+        send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })
+        return
+      }
+
+      if (env['FAKE_ACP_RETRY_NOISE'] === '1') {
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '⚠ Model produced invalid output.\n' },
+          },
+        })
       }
 
       if (env['FAKE_ACP_SOFT_ERROR'] === '1' || (env['FAKE_ACP_SOFT_ERROR_ON_TURN_2'] === '1' && turnCount >= 2)) {
