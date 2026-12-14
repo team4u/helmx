@@ -12,7 +12,6 @@ import type { AssistantSegment, AssistantTurn, FoldableStep, ThinkingTrace, Tool
 import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
 import { formatCompactFilePath, type TurnTouchedFile } from './turn-touched-files.js'
 
-const MAX_ITEM_TARGET_CHARS = 32
 const MAX_TARGETS_PREVIEW_ITEMS = 3
 
 function nonEmptyTrimmed(value: unknown): string | undefined {
@@ -21,10 +20,12 @@ function nonEmptyTrimmed(value: unknown): string | undefined {
   return trimmed !== '' ? trimmed : undefined
 }
 
-function clampSingleLine(text: string, maxChars = MAX_ITEM_TARGET_CHARS): string {
-  const line = text.split(/\r?\n/, 1)[0]?.trim() ?? ''
-  if (line.length <= maxChars) return line
-  return `${line.slice(0, maxChars - 1)}…`
+/**
+ * Normalize to the first trimmed line without fixed-length truncation;
+ * `<TimelineRow>`'s `.helmx-timeline-row-summary` owns responsive single-line ellipsis.
+ */
+function firstSingleLine(text: string): string {
+  return text.split(/\r?\n/, 1)[0]?.trim() ?? ''
 }
 
 /** Extract a factual, concise target label for one tool trace (path, subtask name, member, or command summary). */
@@ -44,23 +45,23 @@ export function extractToolTargetLabel(tool: ToolTrace): string {
       nonEmptyTrimmed(input?.['name']) ??
       nonEmptyTrimmed(input?.['label']) ??
       nonEmptyTrimmed(input?.['agentType'])
-    if (name !== undefined) return clampSingleLine(name)
+    if (name !== undefined) return firstSingleLine(name)
   }
 
   if (tool.toolName === 'SubagentWorkflow') {
     const name = nonEmptyTrimmed(meta?.['name']) ?? nonEmptyTrimmed(input?.['name']) ?? nonEmptyTrimmed(input?.['workflow'])
-    if (name !== undefined) return clampSingleLine(name)
+    if (name !== undefined) return firstSingleLine(name)
   }
 
   if (tool.toolName.startsWith('swarm_')) {
     const member = nonEmptyTrimmed(meta?.['memberName']) ?? nonEmptyTrimmed(input?.['memberName']) ?? nonEmptyTrimmed(input?.['name'])
-    if (member !== undefined) return `@${clampSingleLine(member)}`
+    if (member !== undefined) return `@${firstSingleLine(member)}`
     const title = nonEmptyTrimmed(meta?.['title']) ?? nonEmptyTrimmed(input?.['title'])
-    if (title !== undefined) return clampSingleLine(title)
+    if (title !== undefined) return firstSingleLine(title)
   }
 
   const raw = toolSummaryText(tool.toolName, tool.input)
-  return raw !== '' ? clampSingleLine(raw) : ''
+  return raw !== '' ? firstSingleLine(raw) : ''
 }
 
 export interface ToolBreakdownEntry {

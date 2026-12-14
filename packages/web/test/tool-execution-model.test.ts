@@ -57,6 +57,12 @@ test('extractToolTargetLabel：按真实工具语义提取目标，缺省不编�
     '@reading',
   )
   assert.equal(extractToolTargetLabel(trace({ toolName: 'bash', input: {} })), '')
+  // 长命令不在模型层硬截断（留给 TimelineRow 单行 CSS 省略按实际可用宽度铺满），多行仅取首行
+  const longCmd = 'cd /root/code/helm && git rev-parse main && git merge-base main helmx/spawn-8f501a4e'
+  assert.equal(
+    extractToolTargetLabel(trace({ toolName: 'bash', input: { command: `${longCmd}\necho second line` } })),
+    longCmd,
+  )
 })
 
 test('summarizeToolCollection：仅依真实并发/重叠事实标并行，顺序调用不误标并行', () => {
@@ -144,6 +150,20 @@ test('buildStepGroupNodes：连续同名工具折叠为 tool-run，思考与异�
   assert.equal(onlyReads.length, 1)
   assert.equal(onlyReads[0]!.kind, 'tool-run')
   assert.equal(shouldFlattenSingleToolRun(onlyReads), true)
+
+  // Consecutive long bash commands sharing a common prefix keep full single-line text without 32-char clipping or false dedup
+  const cmd1 = 'cd /root/code/helm && git rev-parse main && git merge-base main helmx/spawn-8f501a4e'
+  const cmd2 = 'cd /root/code/helm && git rev-parse HEAD && git log --oneline --stat ef9648eab..main'
+  const bashNodes = buildStepGroupNodes([
+    { kind: 'thinking', thinking: { key: 'th-bash', text: 'Check branches' } },
+    { kind: 'tool', tool: trace({ key: 'b1', toolName: 'bash', input: { command: cmd1 } }) },
+    { kind: 'tool', tool: trace({ key: 'b2', toolName: 'bash', input: { command: cmd2 } }) },
+  ])
+  assert.equal(bashNodes.length, 2)
+  assert.equal(bashNodes[1]!.kind, 'tool-run')
+  if (bashNodes[1]!.kind === 'tool-run') {
+    assert.equal(bashNodes[1]!.summary.targetsPreview, `${cmd1}, ${cmd2}`)
+  }
 })
 
 test('groupTurnRenderSegments：仅真实子任务/协作派发成批且异类不混批，非派发 toolView 卡保持独立', () => {

@@ -17,7 +17,7 @@
 .tool-call-details .code-block-pre { max-height: 220px; overflow: auto; }
 .trace-toolview { margin: 2px 0; }
 .trace-group,
-.trace-group-steps { display: flex; flex-direction: column; gap: 2px; }
+.trace-group-steps { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .trace-group-steps {
   margin-left: 11px;
   padding-left: 10px;
