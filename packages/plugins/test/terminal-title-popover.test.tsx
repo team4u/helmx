@@ -305,12 +305,13 @@ describe('TerminalTitlePopover & topbar title popover', () => {
         const popover = mustQuery(document.body, '.pane-title-popover', '点击标题后应渲染 .pane-title-popover')
         const popText = popover.textContent ?? ''
         for (const needle of [
-          'API Server', 'term-1', 'gpu-box (gpu-1)', '/srv/app', 'Antigravity (agy)',
+          'API Server', 'term-1', 'gpu-1', '/srv/app', 'Antigravity (agy)',
           'gemini-4-neon-high', 'pnpm test', 'vitest watch', '120 × 36', 'helmx_api_1',
           formatTerminalFullTimestamp(createdAt), formatTerminalFullTimestamp(lastActivityAt),
         ]) {
           assert.ok(popText.includes(needle), `expected popover to include ${needle}`)
         }
+        assert.ok(!popText.includes('gpu-box (gpu-1)'), '节点详情应优先展示自定义节点 ID 而非覆盖为主机名')
 
         const copyIdBtn = mustQuery<HTMLButtonElement>(popover, '[data-testid="terminal-title-popover-copy-id"]')
         const copyCwdBtn = mustQuery<HTMLButtonElement>(popover, '[data-testid="terminal-title-popover-copy-cwd"]')

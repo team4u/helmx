@@ -357,12 +357,20 @@ export function CreateTerminalDrawer({
   }, [open, nodeId, runProbe])
 
   const nodeOptions = useMemo<SelectOption<string>[]>(() => {
-    const opts: SelectOption<string>[] = (nodes ?? []).map((n) => ({
-      value: n.id,
-      label: n.hostname || (n.id === 'local' ? t(TERMINAL_COPY.localNode) : n.id),
-      icon: n.id === 'local' ? 'laptop' : 'server',
-      meta: n.online ? t(TERMINAL_COPY.online) : t(TERMINAL_COPY.offline),
-    }))
+    const opts: SelectOption<string>[] = (nodes ?? []).map((n) => {
+      const label = n.id === 'local' ? t(TERMINAL_COPY.localNode) : n.id
+      const statusText = n.online ? t(TERMINAL_COPY.online) : t(TERMINAL_COPY.offline)
+      const host = n.hostname?.trim() || ''
+      const meta = host !== '' && host !== n.id && host !== label
+        ? `${host} · ${statusText}`
+        : statusText
+      return {
+        value: n.id,
+        label,
+        icon: n.id === 'local' ? 'laptop' : 'server',
+        meta,
+      }
+    })
     if (nodeId !== '' && !opts.some((o) => o.value === nodeId)) {
       opts.unshift({
         value: nodeId,

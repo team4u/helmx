@@ -506,10 +506,12 @@ describe('composer experience upgrades', () => {
     try {
       await waitForComposerEditor(m.host)
 
-      // Node/CWD read-only telemetry with offline badge + busy mode hint
+      // Node/CWD read-only telemetry prefers custom node id (keeping OS hostname in tooltip) + offline badge + busy mode hint
       const telemetryRow = m.host.querySelector<HTMLElement>('.composer-env-telemetry-row')!
       assert.ok(telemetryRow !== null)
-      assert.ok(telemetryRow.textContent?.includes('gpu-worker-01'))
+      assert.ok(telemetryRow.textContent?.includes('gpu-box'))
+      assert.ok(!telemetryRow.textContent?.includes('gpu-worker-01'))
+      assert.ok(telemetryRow.getAttribute('title')?.includes('gpu-box (gpu-worker-01)'))
       assert.ok(telemetryRow.textContent?.includes('offline'))
       assert.ok(telemetryRow.textContent?.includes('/srv/project'))
       assert.ok(telemetryRow.textContent?.includes('Enter steers'))
