@@ -2,13 +2,14 @@
  * Local in-process bidirectional pipe process implementation (`nodeId === 'local'`) and shared
  * boundary validation for `OpenPipeProcessInput`.
  *
- * Strips managed `HELMX_*` / `HELMX_TOKEN` env vars from inherited `process.env` before overlaying
- * explicit `input.env`, waits for `'spawn'` vs `'error'` before returning `PipeProcessHandle`, and
- * resolves `exited` only after stdio streams have drained (`'close'` event).
+ * Strips managed `HELMX_*` / `HELMX_TOKEN` env vars from inherited `process.env`, then removes every
+ * variable matched by `input.unsetEnv` (exact name or `*` glob; case-insensitive on `win32`) BEFORE
+ * overlaying explicit `input.env` (so `env` always wins over `unsetEnv`), waits for `'spawn'` vs `'error'`
+ * before returning `PipeProcessHandle`, and resolves `exited` only after stdio streams have drained (`'close'`).
  */
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { normalizePipeProcessInput, prependEnvPath, setEnvEntry } from '@helmx/env-io'
+import { applyUnsetEnv, normalizePipeProcessInput, prependEnvPath, setEnvEntry } from '@helmx/env-io'
 import {
   HelmxError,
   type OpenPipeProcessInput,
@@ -26,6 +27,7 @@ export interface NormalizedOpenPipeProcessInput {
   readonly args: readonly string[]
   readonly cwd: string
   readonly env: Readonly<Record<string, string>> | undefined
+  readonly unsetEnv: readonly string[] | undefined
   readonly detached: boolean
   readonly detachable: boolean
   readonly timeoutMs: number
@@ -37,12 +39,13 @@ export function normalizeOpenPipeProcessInput(input: OpenPipeProcessInput): Norm
   if (!res.ok) {
     throw new HelmxError('validation_error', res.message, 400, res.details)
   }
-  const { command, args, cwd, env, detached, detachable, timeoutMs } = res.value
-  return { command, args, cwd, env, detached, detachable, timeoutMs }
+  const { command, args, cwd, env, unsetEnv, detached, detachable, timeoutMs } = res.value
+  return { command, args, cwd, env, unsetEnv, detached, detachable, timeoutMs }
 }
 
 function buildLocalPipeEnv(
   explicitEnv: Readonly<Record<string, string>> | undefined,
+  unsetEnv: readonly string[] | undefined,
   cliBinDir?: () => string | undefined,
 ): NodeJS.ProcessEnv {
   const merged: Record<string, string> = {}
@@ -51,6 +54,8 @@ function buildLocalPipeEnv(
     if (STRIPPED_LOCAL_ENV_KEYS.has(key.toUpperCase())) continue
     merged[key] = value
   }
+  // Inherited baseline is pruned before PATH prepend and explicit overlay so `env` entries always win.
+  applyUnsetEnv(merged, unsetEnv)
   const binDir = cliBinDir?.()
   if (binDir) {
     prependEnvPath(merged, binDir)
@@ -81,7 +86,7 @@ export async function openLocalPipeProcess(
   const pipeId = randomUUID()
   const child = spawn(normalized.command, [...normalized.args], {
     cwd: normalized.cwd,
-    env: buildLocalPipeEnv(normalized.env, cliBinDir),
+    env: buildLocalPipeEnv(normalized.env, normalized.unsetEnv, cliBinDir),
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: normalized.detached,
   })

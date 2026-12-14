@@ -35,6 +35,7 @@ import {
 } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import {
+  applyUnsetEnv,
   classifyFileIoError,
   ensureNodeExecDirInPath,
   openDirScanner,
@@ -115,12 +116,17 @@ export function isManagedHelmxEnvKey(key: string): boolean {
  * Build the child process environment map: `inheritEnv` controls only the host `process.env` baseline
  * (stripped of managed keys); the daemon-injected `baseEnv` (`shellEnv`, e.g. `HELMX_HUB_URL`) is the node's
  * managed contract and is always merged, then caller `extraEnv` overrides both. Windows casing is deduplicated.
+ *
+ * `options.unsetEnv` (pipe processes only) removes every inherited host variable matching an exact name or
+ * `*` glob pattern from the baseline right after inheritance and before `baseEnv` / `extraEnv` are overlaid,
+ * so explicit env entries always win over the removal list (case-insensitive on `win32`, exact on POSIX).
  */
 export function getShellEnv(
   baseEnv: NodeJS.ProcessEnv | undefined,
   extraEnv: Record<string, string> | undefined,
   inheritEnv = true,
   platform: NodeJS.Platform = process.platform,
+  options: { unsetEnv?: readonly string[] } = {},
 ): Record<string, string> {
   const merged: Record<string, string> = {};
   if (inheritEnv) {
@@ -129,6 +135,7 @@ export function getShellEnv(
       setEnvEntry(merged, key, value, platform);
     }
   }
+  applyUnsetEnv(merged, options.unsetEnv, platform);
   for (const [key, value] of Object.entries(baseEnv ?? {})) {
     if (value === undefined) continue;
     setEnvEntry(merged, key, value, platform);

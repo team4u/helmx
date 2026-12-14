@@ -217,12 +217,17 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       if (trimmedProfileId === '') {
         throw new Error('openAgentStandby requires a non-empty profileId')
       }
+      // Optional node / cwd binding: blank strings are ignored so callers can forward raw inputs.
+      const nodeId = typeof options?.nodeId === 'string' && options.nodeId.trim() !== '' ? options.nodeId.trim() : undefined
+      const cwd = typeof options?.cwd === 'string' && options.cwd.trim() !== '' ? options.cwd.trim() : undefined
       const effectiveSplit = resolveEffectiveSplit(options?.split === true)
       const panel: 'primary' | 'split' = effectiveSplit ? 'split' : 'primary'
       const hasReferences = Array.isArray(options?.references) && options.references.length > 0
       const hasAppendText = typeof options?.appendText === 'string' && options.appendText.trim() !== ''
       if (hasReferences || hasAppendText) {
-        const draftKey = standbyDraftKey({ panel, profileId: trimmedProfileId })
+        // The draft coordinate must match the pane's own key (panel + profileId + env), otherwise the
+        // staged text would land on an env-less draft that the bound standby pane never reads.
+        const draftKey = standbyDraftKey({ panel, profileId: trimmedProfileId, nodeId, cwd })
         const currentDraft = getStandbyDraft(draftKey)
         if (!currentDraft.sending && currentDraft.conversationId === undefined) {
           const patch: Partial<StandbyDraftState> = {}
@@ -252,7 +257,12 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         { panel, profileId: trimmedProfileId, caret: 'end' },
         () =>
           store.actions.openTarget(
-            { kind: 'agent', profileId: trimmedProfileId },
+            {
+              kind: 'agent',
+              profileId: trimmedProfileId,
+              ...(nodeId !== undefined ? { nodeId } : {}),
+              ...(cwd !== undefined ? { cwd } : {}),
+            },
             effectiveSplit ? { split: true } : undefined,
           ),
         { flush: false },

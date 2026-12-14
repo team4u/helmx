@@ -1100,6 +1100,13 @@ export interface OpenAgentStandbyOptions {
   appendText?: string
   /** Optional idempotency token checked against the existing draft before appending (e.g. `(topics/overview.md)`). */
   dedupeToken?: string
+  /**
+   * Optional compute node the standby draft is bound to (e.g. a Windows node that needs its own tooling
+   * installed). Blank strings are ignored; otherwise the opened standby page targets this node.
+   */
+  nodeId?: string
+  /** Optional working directory bound to the standby draft (used together with `nodeId`; blank strings are ignored). */
+  cwd?: string
 }
 
 export interface PluginClientContext {

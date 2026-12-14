@@ -1,7 +1,9 @@
 /**
  * Node-side bidirectional pipe process handler (`nodePipeOpen` / `nodePipeAbort`):
  *
- * - Strictly validates input (`invalid` on bad shape / unknown fields / NUL bytes);
+ * - Strictly validates input (`invalid` on bad shape / unknown fields / NUL bytes / malformed `unsetEnv`);
+ * - Builds the child env from the host baseline with `unsetEnv` (exact names / `*` globs) removed BEFORE the
+ *   explicit `input.env` overlay, so inherited host debug switches (e.g. `PSMUX_*_DEBUG`, `TMUX`) cannot leak in;
  * - Rejects new pipe processes with `node_draining` while draining;
  * - Connects `/ws/node-pipe` and waits for `{ type: 'ok' }` BEFORE calling `child_process.spawn`
  *   (prevents orphan processes when auth/epoch fails);
@@ -242,7 +244,14 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
     pipe.duplex = duplex;
 
     // Step 2: Hub confirmed `{ type: 'ok' }` — now spawn child process.
-    const childEnv = getShellEnv(shellEnv, input.env === undefined ? undefined : { ...input.env }, true);
+    // `unsetEnv` prunes the inherited host baseline; explicit `input.env` is overlaid afterwards and always wins.
+    const childEnv = getShellEnv(
+      shellEnv,
+      input.env === undefined ? undefined : { ...input.env },
+      true,
+      process.platform,
+      { unsetEnv: input.unsetEnv },
+    );
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(input.command, input.args, {

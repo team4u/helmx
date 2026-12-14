@@ -897,6 +897,90 @@ describe('standby-pane UX', () => {
     assert.equal(store.getFocusedPanel(), 'primary')
   })
 
+  test('openAgentStandby with nodeId/cwd binds the split standby to that node env and stages the draft there', async () => {
+    stubMatchMedia(() => false)
+    const store = makeStandbyStore({
+      primaryTarget: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' },
+      rightTarget: null,
+      focusedPanel: 'primary',
+    })
+    const port = createPluginClientHostPort(store)
+
+    // Mirrors App.tsx: the pane key and props carry the target's env so the bound draft is the one rendered.
+    function EnvAwareStage() {
+      const { primaryTarget, rightTarget, rightOpen } = useLocationTargets()
+      return e(
+        'div',
+        null,
+        e(
+          'div',
+          { 'data-helmx-panel': 'split' },
+          rightOpen && rightTarget?.kind === 'agent'
+            ? e(AgentStandbyPane, {
+                profileId: rightTarget.profileId,
+                nodeId: rightTarget.nodeId,
+                cwd: rightTarget.cwd,
+                isSplit: true,
+              })
+            : null,
+        ),
+        primaryTarget.kind === 'agent'
+          ? e(AgentStandbyPane, { profileId: primaryTarget.profileId, nodeId: primaryTarget.nodeId, cwd: primaryTarget.cwd })
+          : null,
+      )
+    }
+
+    mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(EnvAwareStage)))
+
+    await act(async () => {
+      port.openAgentStandby('coder', {
+        split: true,
+        nodeId: 'remote-1',
+        cwd: 'C:\\work\\repo',
+        appendText: 'Install psmux for me\n',
+        dedupeToken: 'Install psmux for me',
+      })
+    })
+
+    // Navigation target carries the env and the pane renders the inherited environment as its own draft env.
+    assert.equal(store.getFocusedPanel(), 'split')
+    const splitFrame = store.getRightStage().tabs[0]
+    assert.ok(splitFrame !== undefined && splitFrame.kind === 'agent')
+    assert.ok(splitFrame.kind === 'agent' && splitFrame.nodeId === 'remote-1' && splitFrame.cwd === 'C:\\work\\repo')
+    const boundKey = standbyDraftKey({ panel: 'split', profileId: 'coder', nodeId: 'remote-1', cwd: 'C:\\work\\repo' })
+    const draft = getStandbyDraft(boundKey)
+    assert.equal(draft.envCustomized, true)
+    assert.equal(draft.envNodeId, 'remote-1')
+    assert.equal(draft.envCwd, 'C:\\work\\repo')
+    assert.equal(draft.text, 'Install psmux for me\n')
+
+    // The env-scoped draft text is what the rendered composer shows (not the env-less draft).
+    const splitPane = mounted.host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
+    assert.ok(splitPane !== null)
+    const editor = await waitForManagedEditable(splitPane)
+    await waitForCondition(() => (editor.textContent ?? '').includes('Install psmux for me'))
+    assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'coder' })).text, '')
+    await waitForCondition(() => document.activeElement === editor)
+    assert.ok(document.activeElement === editor)
+
+    // Re-opening the same env-bound standby with the same dedupe token is idempotent (no duplicate text or frame).
+    await act(async () => {
+      port.openAgentStandby('coder', {
+        split: true,
+        nodeId: 'remote-1',
+        cwd: 'C:\\work\\repo',
+        appendText: 'Install psmux for me\n',
+        dedupeToken: 'Install psmux for me',
+      })
+    })
+    assert.equal(store.getRightStage().tabs.length, 1)
+    assert.equal(getStandbyDraft(boundKey).text, 'Install psmux for me\n')
+
+    // The bound pane exposes its inherited environment in the env bar (cwd input reflects the draft env).
+    const cwdInput = splitPane.querySelector<HTMLInputElement>('input.composer-env-cwd-input')
+    assert.ok(cwdInput !== null && cwdInput.value === 'C:\\work\\repo')
+  })
+
   test('StandbyComposer @ completion item carrying reference strips token and stages deduped capsule', async () => {
     stubMatchMedia(() => false)
     const noteRef = {

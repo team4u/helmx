@@ -374,3 +374,52 @@ test('createPluginClientHostPort.openAgentStandby：分屏/窄屏退化、幂等
     resetStandbyDrafts()
   }
 })
+
+test('createPluginClientHostPort.openAgentStandby：nodeId/cwd 绑定透传 openTarget，并以环境坐标暂存草稿', () => {
+  resetStandbyDrafts()
+  try {
+    const store = makeTestStore({ rightTarget: null })
+    const calls = spyOpenTarget(store)
+    withMatchMedia(false, () => {
+      const port = createPluginClientHostPort(store)
+      // Trimmed non-empty nodeId / cwd are forwarded onto the agent target.
+      port.openAgentStandby('coder', { split: true, nodeId: '  win-node-1  ', cwd: ' C:\\work\\repo ' })
+      // Blank strings are ignored, producing the same env-less target as before.
+      port.openAgentStandby('coder', { nodeId: '   ', cwd: '' })
+      // Staged text lands on the env-scoped draft (the pane key includes node + cwd), not the env-less one.
+      port.openAgentStandby('coder', {
+        split: true,
+        nodeId: 'win-node-1',
+        cwd: 'C:\\work\\repo',
+        appendText: 'Install psmux on this node\n',
+        dedupeToken: '(psmux-install)',
+      })
+    })
+    assert.deepEqual(calls, [
+      { target: { kind: 'agent', profileId: 'coder', nodeId: 'win-node-1', cwd: 'C:\\work\\repo' }, split: true },
+      { target: { kind: 'agent', profileId: 'coder' } },
+      { target: { kind: 'agent', profileId: 'coder', nodeId: 'win-node-1', cwd: 'C:\\work\\repo' }, split: true },
+    ])
+    const boundKey = standbyDraftKey({ panel: 'split', profileId: 'coder', nodeId: 'win-node-1', cwd: 'C:\\work\\repo' })
+    assert.equal(getStandbyDraft(boundKey).text, 'Install psmux on this node\n')
+    assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'coder' })).text, '')
+    const focus = getStandbyFocusRequest()
+    assert.ok(focus !== undefined && focus !== null)
+    assert.ok(focus.panel === 'split' && focus.profileId === 'coder' && focus.caret === 'end')
+
+    // Only nodeId (no cwd) keeps the target minimal and the draft keyed by node alone.
+    resetStandbyDrafts()
+    const nodeOnlyStore = makeTestStore({ rightTarget: null })
+    const nodeOnlyCalls = spyOpenTarget(nodeOnlyStore)
+    withMatchMedia(false, () => {
+      createPluginClientHostPort(nodeOnlyStore).openAgentStandby('coder', {
+        nodeId: 'lx',
+        appendText: 'Node-only draft\n',
+      })
+    })
+    assert.deepEqual(nodeOnlyCalls, [{ target: { kind: 'agent', profileId: 'coder', nodeId: 'lx' } }])
+    assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'lx' })).text, 'Node-only draft\n')
+  } finally {
+    resetStandbyDrafts()
+  }
+})

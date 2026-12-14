@@ -557,6 +557,13 @@ export interface OpenPipeProcessInput {
   args?: readonly string[]
   cwd: string
   env?: Record<string, string>
+  /**
+   * Inherited host environment variable names to remove from the child process environment (≤ 64 entries).
+   * Each entry is an exact key name or a `*` glob pattern (e.g. `PSMUX_*_DEBUG`, `NO_PROXY*`); matching is
+   * case-insensitive on `win32` and exact on POSIX. Removal is applied to the inherited baseline BEFORE the
+   * explicit `env` overlay, so an `env` entry always wins over `unsetEnv`.
+   */
+  unsetEnv?: readonly string[]
   /** When true, spawn in a detached process group (prevents node daemon restarts from killing background daemons). */
   detached?: boolean
   /**
