@@ -703,7 +703,7 @@ export class TerminalManager {
       const scopeVerdict = await assertCreateAllowedByScope({
         scope: effectiveScope,
         nodeId,
-        cwd,
+        cwd: input.cwd,
         commandOverride: input.command,
         presets,
       })
@@ -911,15 +911,18 @@ export class TerminalManager {
         )
 
         const actor = this.#ensureActor(committedSession, launch)
+        const confirmedBeforeAttach = actor.attachConfirmedCount
         await actor.attach().catch(async (err) => {
           const startupLog = await this.#readWindowsStartupLogTail(nodeId, runtimeContext)
-          if (startupLog !== undefined && !actor.isPipeAttached) {
-            actor.markProcessState('error', {
-              errorMessage: this.#redactText(
-                `Failed to attach ${adapter.kind} control pipe: ${errorMessageOf(err)}\nserver-startup.log:\n${startupLog}`,
-              ),
-            })
-          }
+          if (err instanceof HelmxError && err.code === 'node_offline') return
+          if (this.#actors.get(committedSession.id) !== actor) return
+          if (actor.isPipeAttached || actor.attachConfirmedCount > confirmedBeforeAttach) return
+          const baseMessage = `Failed to attach ${adapter.kind} control pipe: ${errorMessageOf(err)}`
+          const fullMessage =
+            startupLog !== undefined ? `${baseMessage}\nserver-startup.log:\n${startupLog}` : baseMessage
+          actor.markProcessState('error', {
+            errorMessage: this.#redactText(fullMessage),
+          })
         })
         this.#publishSummary()
         return { item: this.#toViewItem(committedSession), deduplicated: false }

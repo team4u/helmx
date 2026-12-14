@@ -1673,4 +1673,139 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await manager.stop()
     }
   })
+
+  it('rejects raw trailing control characters on restricted Windows create before canonicalizePath, and marks error without startup log while never clobbering recovery during slow tail reads', async () => {
+    // 1. Restricted Windows create with trailing TAB/LF/CR must fail closed BEFORE any remote canonicalizePath call
+    const canonCalls: string[] = []
+    const { provider: ctrlProvider, execCalls: ctrlExecCalls } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      canonicalizePath: async (_nodeId, targetPath) => {
+        canonCalls.push(targetPath)
+        return `\\\\?\\${targetPath}`
+      },
+      onExec: (_nodeId, command) => {
+        if (command === 'powershell.exe') return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+    const { manager: ctrlManager } = createTestTerminalManager(ctrlProvider, { ownerId: 'winctrl01' })
+    await ctrlManager.start()
+    const restrictedScope = {
+      restricted: true,
+      conversationNodeId: 'win-1',
+      conversationCwd: 'C:\\workspace',
+      platform: 'win32' as const,
+    }
+    try {
+      for (const badRawCwd of ['C:\\workspace\\sub\t', 'C:\\workspace\\sub\n', 'C:\\workspace\\sub\r']) {
+        await assert.rejects(
+          ctrlManager.create({ nodeId: 'win-1', cwd: badRawCwd }, restrictedScope),
+          isHelmxError('path_outside_workspace', 403),
+        )
+      }
+      assert.equal(canonCalls.length, 0, 'raw control chars must be rejected before canonicalizePath')
+      assert.equal(
+        ctrlExecCalls.some((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')),
+        false,
+      )
+    } finally {
+      await ctrlManager.stop()
+    }
+
+    // 2. Permanent first-attach failure WITHOUT server-startup.log marks processState='error' with redacted primary error (never stuck in 'starting')
+    let permOpenCalls = 0
+    const { provider: noLogProvider } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      readTextFileTail: async () => undefined,
+      redactText: (text) => text.replace(/ghp_[a-zA-Z0-9]+/g, '[REDACTED]'),
+      onOpenPipe: () => {
+        permOpenCalls += 1
+        throw new HelmxError('terminal_psmux_incompatible', 'psmux rejected token=ghp_nolog999', 409)
+      },
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+    const { manager: noLogManager } = createTestTerminalManager(noLogProvider, {
+      ownerId: 'winnolog01',
+      reconnectBackoffMs: [15, 30],
+    })
+    await noLogManager.start()
+    try {
+      const created = await noLogManager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      assert.equal(permOpenCalls, 1)
+      assert.equal(created.item.processState, 'error')
+      assert.ok(created.item.errorMessage?.includes('Failed to attach psmux control pipe:'))
+      assert.ok(created.item.errorMessage?.includes('[REDACTED]'))
+      assert.equal(created.item.errorMessage?.includes('ghp_nolog999'), false)
+      assert.equal(created.item.errorMessage?.includes('server-startup.log:'), false)
+      await new Promise<void>((r) => setTimeout(r, 60))
+      assert.equal(permOpenCalls, 1, 'permanent attach error must not enter retry loop')
+    } finally {
+      await noLogManager.stop()
+    }
+
+    // 3. Slow readTextFileTail resolves AFTER reconnect already recovered to 'running' -> must NOT overwrite running back to error
+    let slowAttempts = 0
+    let resolveSlowTail: ((val: string | undefined) => void) | undefined
+    const { provider: slowTailProvider } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      readTextFileTail: () =>
+        new Promise<string | undefined>((resolve) => {
+          resolveSlowTail = resolve
+        }),
+      onOpenPipe: () => {
+        slowAttempts += 1
+        if (slowAttempts === 1) {
+          return new FakePipeHandle((_cmd, p) => {
+            p.emitExited(1)
+          })
+        }
+        return new FakePipeHandle((cmdLine, p) => {
+          if (cmdLine.startsWith('display-message')) {
+            p.pushStdout(tmuxCmdReply(1, tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' })))
+          } else {
+            p.pushStdout(tmuxCmdReply(1, ''))
+          }
+        })
+      },
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+    const { manager: slowTailManager } = createTestTerminalManager(slowTailProvider, {
+      ownerId: 'winslowtail',
+      reconnectBackoffMs: [20, 40],
+    })
+    await slowTailManager.start()
+    try {
+      const createPromise = slowTailManager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      await waitForCondition(() => resolveSlowTail !== undefined, 1_000)
+
+      // Wait for reconnect retry #2 to confirm metadata and recover to 'running' while tail read is still pending
+      await waitForCondition(
+        () => slowAttempts >= 2 && slowTailManager.list({ nodeId: 'win-1' }).items[0]?.processState === 'running',
+        1_500,
+      )
+
+      // Now resolve the slow tail read with a stale crash log -> must NOT clobber 'running' back to 'error'
+      resolveSlowTail!('stale startup crash line')
+      const created = await createPromise
+      assert.equal(created.item.processState, 'running')
+      assert.equal(created.item.errorMessage, undefined)
+      const current = slowTailManager.list({ nodeId: 'win-1' }).items[0]
+      assert.equal(current?.processState, 'running')
+      assert.equal(current?.errorMessage, undefined)
+    } finally {
+      await slowTailManager.stop()
+    }
+  })
 })

@@ -220,6 +220,7 @@ export class TerminalActor {
 
   #pendingResize: { cols: number; rows: number } | undefined
   #reconnectAttempt = 0
+  #attachConfirmedCount = 0
   #stateListeners = new Set<() => void>()
   #outputListeners = new Set<(lines: readonly string[]) => void>()
 
@@ -321,6 +322,7 @@ export class TerminalActor {
   get id(): string { return this.#session.id }
   get session(): TerminalSession { return this.#session }
   get isPipeAttached(): boolean { return this.#pipe !== undefined }
+  get attachConfirmedCount(): number { return this.#attachConfirmedCount }
   get attachedClients(): number { return this.#clients.size }
   get currentSeq(): number { return this.#seq }
   get lastHumanInteractionAt(): number { return this.#lastHumanInteractionAt }
@@ -573,6 +575,7 @@ export class TerminalActor {
       }
       // Only reset reconnect backoff once the first authoritative control response succeeds on this pipe.
       this.#reconnectAttempt = 0
+      this.#attachConfirmedCount += 1
       if (this.#capabilities.supportsSubscription && this.#paneId !== undefined) {
         await this.#sendControlCommand(
           buildControlSubscriptionCommand(SUBSCRIPTION_NAME, this.#paneId),

@@ -1081,12 +1081,12 @@ function assertLexicalDirectoryContainment(
     )
   }
   if (platform === 'win32') {
-    // Refuse NT prefixes, ADS, reserved device names etc. before any remote resolution; the
-    // drive-relative form is rejected here too because `isAbsoluteTargetPath` would only report it
-    // as a vague "relative path". Every refusal is reported as a scope violation (403) like the rest
-    // of the containment chain.
+    // Refuse NT prefixes, ADS, reserved device names, and raw control chars (e.g. trailing TAB/LF)
+    // before trimming or any remote resolution; the drive-relative form is rejected here too because
+    // `isAbsoluteTargetPath` would only report it as a vague "relative path". Every refusal is reported
+    // as a scope violation (403) like the rest of the containment chain.
     try {
-      assertValidWindowsPathInput(trimmed)
+      assertValidWindowsPathInput(rawTarget)
       assertValidWindowsPathInput(rawRoot)
     } catch (err) {
       throw scopeError(`path_outside_workspace: ${err instanceof Error ? err.message : String(err)}`, { cwd: rawTarget })
