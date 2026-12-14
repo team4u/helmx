@@ -120,7 +120,6 @@ import {
   shouldSkipNavRowClick,
   type SidebarStoreView,
 } from './sidebar-model.js'
-import { SidebarPaneTag } from './SidebarPrimitives.js'
 import { useBulkArchive } from './use-bulk-archive.js'
 import { parsePositiveIntArray, useCollapsibleGroups } from './use-collapsible-groups.js'
 
@@ -785,7 +784,7 @@ const SidebarWorkingSetTreeItem = memo(
       },
     ]
 
-    const isHeadActionsOnly = rootPresence.paneTag === null && !status.hasLight && !(batchMode || isRenamingRoot)
+    const isHeadActionsOnly = !status.hasLight && !(batchMode || isRenamingRoot)
     const hasMetaTrailing = showUpdatedTime || showDescendantToggle
 
     const rowItem = (
@@ -859,7 +858,6 @@ const SidebarWorkingSetTreeItem = memo(
             ? 'nav-item-meta sidebar-overview-head-meta sidebar-overview-head-meta-actions-only'
             : 'nav-item-meta sidebar-overview-head-meta'
         }
-        headLeading={rootPresence.paneTag !== null ? <SidebarPaneTag paneTag={rootPresence.paneTag} /> : undefined}
         statusSlotClassName="sidebar-status-slot"
         status={
           status.hasLight ? (
@@ -1134,7 +1132,7 @@ const SidebarWorkingSetDescendantRow = memo(
       disabled: batchMode || renaming || !hasActions,
     })
 
-    const hasDescLeading = subtreeCount > 0 || chipAnchor !== undefined || presence.paneTag !== null
+    const hasDescLeading = subtreeCount > 0 || chipAnchor !== undefined
     const descLeading = hasDescLeading ? (
       <>
         {subtreeCount > 0 && (
@@ -1151,7 +1149,6 @@ const SidebarWorkingSetDescendantRow = memo(
             className={`sidebar-overview-desc-time mono tabular-nums${chipAnchor.kind === 'waiting' ? ' is-warn' : ''}`}
           />
         )}
-        <SidebarPaneTag paneTag={presence.paneTag} />
       </>
     ) : undefined
 

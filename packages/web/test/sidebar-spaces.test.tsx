@@ -297,7 +297,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、搜索防藏
 
   const runningItem = findRow('远程重构中')
   assert.ok(runningItem.className.includes('nav-item-active') && runningItem.className.includes('nav-item-focused'))
-  assert.equal(runningItem.querySelector('.nav-pane-tag')?.textContent, '主')
+  assert.ok(runningItem.querySelector('.nav-pane-tag') === null)
   assert.ok(runningItem.textContent!.includes('编码专员') && runningItem.textContent!.includes('@gpu-1') &&
     runningItem.textContent!.includes('执行类型检查'))
 
@@ -306,7 +306,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、搜索防藏
   const descRows = [...document.body.querySelectorAll('.sidebar-overview-descendant')]
   assert.ok(descRows.length === 1 && descRows[0]!.textContent!.includes('待审批子代理') &&
     descRows[0]!.className.includes('nav-item-split'))
-  assert.equal(descRows[0]!.querySelector('.nav-pane-tag')?.textContent, '分')
+  assert.ok(descRows[0]!.querySelector('.nav-pane-tag') === null)
 
   await act(async () => store.actions.setFocusedPanel('split'))
   assert.ok(document.body.querySelector('.sidebar-overview-descendant')!.className.includes('nav-item-active') &&
