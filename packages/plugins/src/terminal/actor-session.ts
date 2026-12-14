@@ -76,7 +76,6 @@ import {
   buildHydrationSnapshotPayload,
   isPassiveTerminalInput,
   linkAbortSignals,
-  utf8Decoder,
   utf8Encoder,
   type TerminalChannelClient,
   type TerminalPipeHandle,
@@ -1017,15 +1016,10 @@ export class TerminalActor {
     if (data.length === 0) return
     const seq = ++this.#seq
 
-    this.#ringBuffer.append(data)
+    const completedLines = this.#ringBuffer.append(data)
     this.#stateMachine.onOutputBytes(data)
-    if (this.#outputListeners.size > 0) {
-      // Only terminated lines are match candidates: a chunk boundary can cut the line being written
-      // (and a registered secret inside it) in two, and SecretStash redacts whole values only.
-      const raw = stripAnsiAndControl(utf8Decoder.decode(data), false)
-      const chunkLines = raw.split(/\r?\n/)
-      if (raw.length > 0 && !raw.endsWith('\n')) chunkLines.pop()
-      this.#notifyOutputListeners([...chunkLines, ...this.#ringBuffer.getCompletedLines(40)])
+    if (this.#outputListeners.size > 0 && completedLines.length > 0) {
+      this.#notifyOutputListeners(completedLines)
     }
     this.#scheduleThrottledScreenInspect()
 

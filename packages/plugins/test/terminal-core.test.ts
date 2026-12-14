@@ -749,6 +749,32 @@ describe('builtin:terminal ring-buffer', () => {
     assert.deepEqual(buf.getCompletedLines(2), ['', 'DONE SECRET_TOKEN_12345'])
     assert.equal(buf.getCompletedText().truncated, false)
   })
+
+  it('strips chunk-split multi-kilobyte OSC 52, tmux DCS passthrough, and interrupted OSC without leaking payload into ring buffer or completed lines', () => {
+    const buf = new TerminalRingBuffer()
+    const hugeBase64 = Buffer.alloc(6_000, 'x').toString('base64')
+    const osc52 = `\x1b]52;c;${hugeBase64}\x07`
+
+    // Split a >8 KiB OSC 52 across multiple PTY-sized chunks (far beyond 128 chars)
+    assert.deepEqual(buf.append(`> /copy\n${osc52.slice(0, 4096)}`), ['> /copy'])
+    assert.deepEqual(buf.append(osc52.slice(4096, 6500)), [])
+    assert.deepEqual(buf.append(`${osc52.slice(6500)}Copied last response to clipboard.\n`), [
+      'Copied last response to clipboard.',
+    ])
+    assert.deepEqual(buf.getCompletedLines(), ['> /copy', 'Copied last response to clipboard.'])
+
+    // tmux DCS passthrough wrapping OSC 52 (both BEL and doubled-ESC ST) split across chunks
+    const tmuxBel = `\x1bPtmux;\x1b\x1b]52;c;${hugeBase64}\x07\x1b\\`
+    const tmuxSt = `\x1bPtmux;\x1b\x1b]52;c;${hugeBase64}\x1b\x1b\\\x1b\\`
+    assert.deepEqual(buf.append(tmuxBel.slice(0, 10)), [])
+    assert.deepEqual(buf.append(`${tmuxBel.slice(10)}after-bel\n`), ['after-bel'])
+    assert.deepEqual(buf.append(tmuxSt.slice(0, 3000)), [])
+    assert.deepEqual(buf.append(`${tmuxSt.slice(3000)}after-st\n`), ['after-st'])
+
+    // Unclosed OSC interrupted by CSI + 3-byte charset sequence recovers cleanly
+    assert.deepEqual(buf.append('\x1b]unclosed-title\x1b[32m\x1b(BVisible line\x1b[0m\n'), ['Visible line'])
+    assert.deepEqual(buf.getCompletedLines(3), ['after-bel', 'after-st', 'Visible line'])
+  })
 })
 
 // ===========================================================================
@@ -786,6 +812,103 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
       { protocol: 'osc99', summary: 'Check diff' },
     ])
     assert.deepEqual(parser.feed('plain alert\x07'), [{ protocol: 'bel' }])
+  })
+
+  it('ignores >2048-byte OSC 52, DCS/APC payloads, and recovers cleanly from unclosed/interrupted OSC and tmux Ptmux passthrough', () => {
+    const parser = new OscBellParser()
+    const bigBase64 = Buffer.alloc(6_000, 'A').toString('base64')
+    const bigOsc52 = `\x1b]52;c;${bigBase64}\x07`
+
+    // Long OSC 52 (single chunk and split chunks) MUST NOT leak its trailing BEL as a standalone `bel`
+    assert.deepEqual(parser.feed(bigOsc52), [])
+    assert.deepEqual(parser.feed(bigOsc52.slice(0, 4096)), [])
+    assert.deepEqual(parser.feed(bigOsc52.slice(4096)), [])
+
+    // Over-2048-byte OSC 9 payload is discarded cleanly without leaking its trailing BEL either
+    assert.deepEqual(parser.feed(`\x1b]9;${'z'.repeat(3_000)}\x07`), [])
+
+    // tmux DCS passthrough: OSC 52 ignored (BEL & doubled-ESC ST), nested OSC 9 still parsed cleanly
+    assert.deepEqual(parser.feed(`\x1bPtmux;\x1b\x1b]52;c;${bigBase64}\x07\x1b\\`), [])
+    assert.deepEqual(parser.feed(`\x1bPtmux;\x1b\x1b]52;c;${bigBase64}\x1b\x1b\\\x1b\\`), [])
+    assert.deepEqual(parser.feed('\x1bPtmux;\x1b\x1b]9;Need approval\x1b\x1b\\\x1b\\'), [
+      { protocol: 'osc9', summary: 'Need approval' },
+    ])
+
+    // Non-OSC DCS / APC containing 0x07 MUST NOT emit a false standalone `bel`
+    assert.deepEqual(parser.feed('\x1b_Ga=T,f=100;payload\x07rest\x1b\\'), [])
+
+    // Unclosed OSC interrupted by CSI, new OSC, CAN (0x18), or SUB (0x1a) MUST NOT wedge parser
+    assert.deepEqual(parser.feed('\x1b]unclosed-by-csi\x1b[31mRed\x07'), [{ protocol: 'bel' }])
+    assert.deepEqual(parser.feed('\x1b]broken\x1b]9;Recovered\x07'), [
+      { protocol: 'osc9', summary: 'Recovered' },
+    ])
+    assert.deepEqual(parser.feed('\x1b]aborted-can\x18\x1b]9;After CAN\x9c'), [
+      { protocol: 'osc9', summary: 'After CAN' },
+    ])
+    assert.deepEqual(parser.feed('\x1b]aborted-sub\x1a\x9d9;C1 OSC\x9c'), [
+      { protocol: 'osc9', summary: 'C1 OSC' },
+    ])
+  })
+
+  it('never flips agy to needs_attention on /copy OSC 52 and suppresses short-window interactive BEL echoes without dropping real alerts', () => {
+    const clock = createFakeClock(20_000)
+    const ring = new TerminalRingBuffer()
+    const sm = new TerminalStateMachine({
+      presetId: 'agy',
+      presetCommand: 'agy',
+      statusStrategy: 'agent-heuristic',
+      debounceMs: 0,
+      pendingIdleMs: 0,
+      belEchoSuppressMs: 400,
+      timers: clock.timers,
+      getTailLines: (n) => ring.getTailLines(n),
+    })
+    sm.setProcessState('running')
+    sm.setFocusedClients(1)
+    sm.onScreenCapture(['> ', '? for shortcuts'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+
+    // 1. User submits `/copy` and agy emits a >2048-byte OSC 52 clipboard sequence terminated with BEL
+    sm.onUserInput({ submitted: true })
+    const bigBase64 = Buffer.alloc(4_000, 'R').toString('base64')
+    sm.onOutputBytes(utf8Encoder.encode(`> /copy\r\n\x1b]52;c;${bigBase64}\x07Copied last response to clipboard.\r\n`))
+    assert.notEqual(sm.snapshot.agentSignal.kind, 'needs_attention')
+
+    // 2. Non-submit interactive keystroke (e.g. Backspace on empty line / Tab beep) within 400ms suppresses bare BEL
+    sm.onUserInput({ submitted: false })
+    clock.advanceBy(50)
+    sm.onOutputBytes(utf8Encoder.encode('\x07'))
+    assert.notEqual(sm.snapshot.agentSignal.kind, 'needs_attention')
+
+    // 3. Explicit structured OSC 9 within the same short window is NEVER suppressed
+    sm.onOutputBytes(utf8Encoder.encode('\x1b]9;Approval required\x07'))
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
+    assert.equal(sm.snapshot.agentSignal.summary, 'Approval required')
+
+    // Clear attention via non-submit input, then advance past belEchoSuppressMs -> async bare BEL still raises attention
+    sm.onUserInput({ submitted: false })
+    assert.notEqual(sm.snapshot.agentSignal.kind, 'needs_attention')
+    clock.advanceBy(500)
+    sm.onOutputBytes(utf8Encoder.encode('\x07'))
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
+    assert.equal(sm.snapshot.agentSignal.source, 'osc_bell')
+
+    // 4. Bare BEL while agent is actively `working` is NEVER suppressed even right after a non-submit keystroke
+    sm.onScreenCapture(['⠋ Working...', 'esc to interrupt'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    sm.onUserInput({ submitted: false })
+    clock.advanceBy(20)
+    sm.onOutputBytes(utf8Encoder.encode('\x07'))
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
+
+    // 5. Bare BEL right after an explicitly submitted command (e.g. `printf '\a'`) is NEVER suppressed
+    sm.onScreenCapture(['> ', '? for shortcuts'])
+    sm.onUserInput({ submitted: true })
+    clock.advanceBy(20)
+    sm.onOutputBytes(utf8Encoder.encode('\x07'))
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
+
+    sm.dispose()
   })
 
   it('never flips to working on arbitrary %output bytes, enforces orthogonal focus, PendingIdle 1.2s confirmation, and send startup grace', () => {

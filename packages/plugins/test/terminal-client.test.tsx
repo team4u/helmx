@@ -1542,9 +1542,31 @@ describe('builtin:terminal client frontend', () => {
     detach()
     container.remove()
 
-    // 3. OSC 52 decoder: accepts write, rejects '?' query
+    // 3. OSC 52 decoder + real @xterm/xterm parser: accepts raw & tmux DCS passthrough (BEL/ST, chunk-split >2048B), rejects '?' query
     assert.equal(decodeOsc52Payload('c;aGVsbG8='), 'hello')
     assert.equal(decodeOsc52Payload('c;?'), null)
+    const xtermPkg = await import('@xterm/xterm')
+    const XtermTerminalCtor = xtermPkg.Terminal ?? (xtermPkg.default as { Terminal: typeof xtermPkg.Terminal }).Terminal
+    const realTerm = new XtermTerminalCtor({ allowProposedApi: true })
+    const decodedClipboards: string[] = []
+    realTerm.parser.registerOscHandler(52, (payload) => {
+      const text = decodeOsc52Payload(payload)
+      if (text !== null) decodedClipboards.push(text)
+      return true
+    })
+    const writeChunk = (chunk: string) => new Promise<void>((res) => realTerm.write(chunk, res))
+    const longReply = 'Copied response: ' + 'x'.repeat(4_000)
+    const longB64 = Buffer.from(longReply, 'utf8').toString('base64')
+    await writeChunk(`\x1b]52;c;${longB64}\x07`)
+    // tmux DCS passthrough split right between doubled ESC bytes and across Base64 payload
+    await writeChunk('\x1bPtmux;\x1b')
+    await writeChunk(`\x1b]52;c;${longB64.slice(0, 2_500)}`)
+    await writeChunk(`${longB64.slice(2_500)}\x07\x1b\\`)
+    await writeChunk('\x1bPtmux;\x1b\x1b]52;c;aGVsbG8=\x1b\x1b\\\x1b\\')
+    await writeChunk('CLEAN')
+    assert.deepEqual(decodedClipboards, [longReply, longReply, 'hello'])
+    assert.equal(realTerm.buffer.active.getLine(0)?.translateToString(true), 'CLEAN')
+    realTerm.dispose()
 
     // 4. Mobile viewport pan applies GPU translate3d without resizing tmux rows
     const panEl = document.createElement('div')

@@ -66,6 +66,10 @@ const GENERIC_TITLE_WORKING_RE = /^[\u2800-\u28FF\u25D0-\u25D3] /
 const PENDING_IDLE_CONFIRMATIONS = 3
 const PENDING_IDLE_CAP_MS = 1_800
 const DEFAULT_OSC_PROGRESS_TTL_MS = 60_000
+const DEFAULT_BEL_ECHO_SUPPRESS_MS = 400
+const MAX_OSC_BUFFER_CHARS = 2_048
+// Comfortably covers a 1 MiB OSC 52 clipboard payload (~1.4 MiB Base64) while bounding pathological unclosed streams.
+const MAX_CONTROL_STRING_SCAN_CHARS = 2 * 1024 * 1024
 
 const CLAUDE_TITLE_WORKING_RE = GENERIC_TITLE_WORKING_RE
 const CLAUDE_TITLE_IDLE_RE = /^\u2733 /
@@ -356,63 +360,166 @@ export interface OscBellNotification {
   summary?: string
 }
 
+type OscBellParserMode = 'ground' | 'esc' | 'osc' | 'osc_esc' | 'dcs_str' | 'dcs_esc'
+
+function isControlStringIntroducer(ch: string): boolean {
+  return ch === 'P' || ch === '_' || ch === '^' || ch === 'X'
+}
+
+function isSupportedOscNotificationPrefix(buf: string): boolean {
+  return buf === '9;' || buf === '99;' || buf === '777;'
+}
+
 export class OscBellParser {
   #decoder = new TextDecoder('utf-8', { fatal: false })
-  #inOsc = false
+  #mode: OscBellParserMode = 'ground'
   #oscBuffer = ''
-  #prevWasEsc = false
+  #oscDiscarding = false
+  #scanChars = 0
 
   feed(chunk: Uint8Array | string): OscBellNotification[] {
     const text = typeof chunk === 'string' ? chunk : this.#decoder.decode(chunk, { stream: true })
     if (text.length === 0) return []
 
     const events: OscBellNotification[] = []
-    const resetOsc = (): void => {
-      this.#inOsc = false
+    const resetToGround = (): void => {
+      this.#mode = 'ground'
       this.#oscBuffer = ''
-      this.#prevWasEsc = false
+      this.#oscDiscarding = false
+      this.#scanChars = 0
+    }
+    const startOsc = (): void => {
+      this.#mode = 'osc'
+      this.#oscBuffer = ''
+      this.#oscDiscarding = false
+      this.#scanChars = 0
+    }
+    const startDcsStr = (): void => {
+      this.#mode = 'dcs_str'
+      this.#oscBuffer = ''
+      this.#oscDiscarding = false
+      this.#scanChars = 0
     }
 
     for (let i = 0; i < text.length; i += 1) {
       const ch = text[i]!
-      if (this.#inOsc) {
-        if (ch === '\x07') {
-          this.#emitOsc(this.#oscBuffer, events)
-          resetOsc()
-          continue
+      switch (this.#mode) {
+        case 'ground': {
+          if (ch === '\x1b') {
+            this.#mode = 'esc'
+          } else if (ch === '\x07') {
+            events.push({ protocol: 'bel' })
+          } else if (ch === '\x9d') {
+            startOsc()
+          } else if (ch === '\x90' || ch === '\x98' || ch === '\x9e' || ch === '\x9f') {
+            startDcsStr()
+          }
+          break
         }
-        if (this.#prevWasEsc && ch === '\\') {
-          this.#emitOsc(this.#oscBuffer.slice(0, -1), events)
-          resetOsc()
-          continue
+
+        case 'esc': {
+          if (ch === ']') {
+            startOsc()
+          } else if (isControlStringIntroducer(ch)) {
+            startDcsStr()
+          } else if (ch === '\x1b') {
+            // Stay in `esc` so doubled ESC prefixes (e.g. tmux DCS passthrough) resolve cleanly.
+          } else {
+            resetToGround()
+          }
+          break
         }
-        this.#prevWasEsc = ch === '\x1b'
-        if (this.#oscBuffer.length < 2048) this.#oscBuffer += ch
-        else resetOsc()
-        continue
-      }
-      if (this.#prevWasEsc) {
-        this.#prevWasEsc = false
-        if (ch === ']') {
-          this.#inOsc = true
-          this.#oscBuffer = ''
-          continue
+
+        case 'osc': {
+          if (ch === '\x07' || ch === '\x9c') {
+            if (!this.#oscDiscarding) this.#emitOsc(this.#oscBuffer, events)
+            resetToGround()
+          } else if (ch === '\x1b') {
+            this.#mode = 'osc_esc'
+          } else if (ch === '\x18' || ch === '\x1a') {
+            // ECMA-48 CAN / SUB aborts the control string immediately.
+            resetToGround()
+          } else {
+            this.#scanChars += 1
+            if (this.#scanChars > MAX_CONTROL_STRING_SCAN_CHARS) {
+              resetToGround()
+            } else if (!this.#oscDiscarding) {
+              if (this.#oscBuffer.length < MAX_OSC_BUFFER_CHARS) {
+                this.#oscBuffer += ch
+                const firstSep = this.#oscBuffer.indexOf(';')
+                if (
+                  (firstSep === this.#oscBuffer.length - 1 && !isSupportedOscNotificationPrefix(this.#oscBuffer)) ||
+                  (firstSep === -1 && this.#oscBuffer.length >= 4)
+                ) {
+                  // Unrecognized OSC command (e.g. OSC 52 clipboard): discard payload until terminator.
+                  this.#oscDiscarding = true
+                  this.#oscBuffer = ''
+                }
+              } else {
+                this.#oscDiscarding = true
+                this.#oscBuffer = ''
+              }
+            }
+          }
+          break
+        }
+
+        case 'osc_esc': {
+          if (ch === '\\') {
+            if (!this.#oscDiscarding) this.#emitOsc(this.#oscBuffer, events)
+            resetToGround()
+          } else if (ch === '\x1b') {
+            // Preserve `osc_esc` across tmux `Ptmux;` doubled ESC (`\x1b\x1b\\`).
+          } else if (ch === ']') {
+            // Unclosed OSC interrupted by a new OSC sequence.
+            startOsc()
+          } else if (isControlStringIntroducer(ch)) {
+            startDcsStr()
+          } else {
+            // VT500 rule: ESC + non-ST byte aborts the unclosed OSC (e.g. `\x1b[31m`).
+            resetToGround()
+          }
+          break
+        }
+
+        case 'dcs_str': {
+          if (ch === '\x1b') {
+            this.#mode = 'dcs_esc'
+          } else if (ch === '\x9c' || ch === '\x18' || ch === '\x1a') {
+            resetToGround()
+          } else {
+            this.#scanChars += 1
+            if (this.#scanChars > MAX_CONTROL_STRING_SCAN_CHARS) resetToGround()
+          }
+          break
+        }
+
+        case 'dcs_esc': {
+          if (ch === '\\') {
+            resetToGround()
+          } else if (ch === '\x1b') {
+            // Preserve `dcs_esc` across tmux `Ptmux;` doubled ESC (`\x1b\x1b]`).
+          } else if (ch === ']') {
+            // Allow nested OSC inside tmux DCS passthrough (`\x1bPtmux;\x1b\x1b]...`) to enter OSC state.
+            startOsc()
+          } else if (isControlStringIntroducer(ch)) {
+            startDcsStr()
+          } else {
+            resetToGround()
+          }
+          break
         }
       }
-      if (ch === '\x1b') {
-        this.#prevWasEsc = true
-        continue
-      }
-      if (ch === '\x07') events.push({ protocol: 'bel' })
     }
     return events
   }
 
   reset(): void {
     this.#decoder = new TextDecoder('utf-8', { fatal: false })
-    this.#inOsc = false
+    this.#mode = 'ground'
     this.#oscBuffer = ''
-    this.#prevWasEsc = false
+    this.#oscDiscarding = false
+    this.#scanChars = 0
   }
 
   #emitOsc(payload: string, out: OscBellNotification[]): void {
@@ -867,6 +974,7 @@ export interface TerminalStateMachineOptions {
   pendingIdleCapMs?: number
   sendGraceMs?: number
   oscProgressTtlMs?: number
+  belEchoSuppressMs?: number
   silenceMs?: number
   timers?: Partial<StateMachineTimers>
   getTailLines: (count: number) => string[]
@@ -890,6 +998,7 @@ export class TerminalStateMachine {
   readonly #pendingIdleCapMs: number
   readonly #sendGraceMs: number
   readonly #oscProgressTtlMs: number
+  readonly #belEchoSuppressMs: number
   readonly #timers: StateMachineTimers
   readonly #timerHandles = new Map<SmTimerSlot, unknown>()
   readonly #onChange?: (snapshot: TerminalStateSnapshot, discreteChanged: boolean) => void
@@ -922,6 +1031,7 @@ export class TerminalStateMachine {
   #pendingIdleConfirmations = 0
   #pendingIdleRequireMinDuration = false
   #sendGraceUntil = 0
+  #lastNonSubmitInputAt = -Infinity
   #disposed = false
 
   constructor(options: TerminalStateMachineOptions) {
@@ -941,6 +1051,7 @@ export class TerminalStateMachine {
     this.#pendingIdleCapMs = options.pendingIdleCapMs ?? Math.max(PENDING_IDLE_CAP_MS, this.#pendingIdleMs)
     this.#sendGraceMs = options.sendGraceMs ?? SEND_STARTUP_GRACE_MS
     this.#oscProgressTtlMs = options.oscProgressTtlMs ?? DEFAULT_OSC_PROGRESS_TTL_MS
+    this.#belEchoSuppressMs = options.belEchoSuppressMs ?? DEFAULT_BEL_ECHO_SUPPRESS_MS
     this.#timers = {
       now: options.timers?.now ?? DEFAULT_TIMERS.now,
       setTimer: options.timers?.setTimer ?? DEFAULT_TIMERS.setTimer,
@@ -1182,6 +1293,9 @@ export class TerminalStateMachine {
         }
         continue
       }
+      if (ev.protocol === 'bel' && this.#shouldSuppressBelEcho(now)) {
+        continue
+      }
       this.#raiseOscAttention(ev.summary, now)
     }
   }
@@ -1190,6 +1304,7 @@ export class TerminalStateMachine {
     if (this.#disposed) return
     const now = this.#timers.now()
     this.#lastActivityAt = now
+    this.#lastNonSubmitInputAt = options?.submitted === true ? -Infinity : now
     this.#hasOscAttention = false
     this.#clearOscProgress()
 
@@ -1419,7 +1534,14 @@ export class TerminalStateMachine {
     this.#clearDebounce()
     this.#clearPendingIdle()
     this.#clearSendGrace()
+    this.#lastNonSubmitInputAt = -Infinity
     this.#oscParser.reset()
+  }
+
+  #shouldSuppressBelEcho(now: number): boolean {
+    if (this.#belEchoSuppressMs <= 0 || this.#agentSignal.kind === 'working') return false
+    const elapsed = now - this.#lastNonSubmitInputAt
+    return elapsed >= 0 && elapsed <= this.#belEchoSuppressMs
   }
 
   #scheduleTimer(slot: SmTimerSlot, ms: number, fn: () => void): void {

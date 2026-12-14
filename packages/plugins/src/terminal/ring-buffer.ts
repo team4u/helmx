@@ -8,35 +8,196 @@
 import { RING_BUFFER_MAX_BYTES, RING_BUFFER_MAX_LINES } from './contracts.js'
 
 const utf8Encoder = new TextEncoder()
+// Comfortably covers a 1 MiB OSC 52 clipboard payload (~1.4 MiB Base64) while bounding pathological unclosed streams.
+const MAX_CONTROL_STRING_SCAN_CHARS = 2 * 1024 * 1024
+const MAX_CSI_CHARS = 256
+const MAX_ESC_INTERMEDIATE_CHARS = 16
 
-// Matches ANSI CSI, OSC (BEL or ST terminated), DCS/SOS/PM/APC, and 2-byte ESC sequences.
-// eslint-disable-next-line no-control-regex
-const ANSI_ESCAPE_REGEX =
-  /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][\s\S]*?(?:\x1b\\|\x07)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g
+type AnsiStripMode =
+  | 'ground'
+  | 'esc'
+  | 'esc_intermediate'
+  | 'csi'
+  | 'osc'
+  | 'osc_esc'
+  | 'dcs_str'
+  | 'dcs_esc'
+
+function isControlStringIntroducer(ch: string): boolean {
+  return ch === 'P' || ch === '_' || ch === '^' || ch === 'X'
+}
+
+/**
+ * Stateful VT500 / ECMA-48 ANSI & control-string stripper.
+ * Operates in O(1) state across arbitrary chunk splits so multi-kilobyte OSC 52 / DCS / APC
+ * payloads never leak raw bytes into line buffers or exhaust temporary pending buffers.
+ */
+class AnsiStreamStripper {
+  readonly #keepLineEditing: boolean
+  #mode: AnsiStripMode = 'ground'
+  #seqChars = 0
+
+  constructor(keepLineEditing: boolean) {
+    this.#keepLineEditing = keepLineEditing
+  }
+
+  feed(input: string): string {
+    if (input.length === 0) return ''
+    let out = ''
+
+    for (let i = 0; i < input.length; i += 1) {
+      const ch = input[i]!
+      const code = input.charCodeAt(i)
+      switch (this.#mode) {
+        case 'ground': {
+          if (code === 0x1b) {
+            this.#mode = 'esc'
+          } else if (code === 0x9b) {
+            this.#mode = 'csi'
+            this.#seqChars = 0
+          } else if (code === 0x9d) {
+            this.#mode = 'osc'
+            this.#seqChars = 0
+          } else if (code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) {
+            this.#mode = 'dcs_str'
+            this.#seqChars = 0
+          } else if (code === 0x0a || code === 0x09) {
+            out += ch
+          } else if (this.#keepLineEditing && (code === 0x0d || code === 0x08)) {
+            out += ch
+          } else if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+            // Drop remaining C0/DEL/C1 control characters.
+          } else {
+            out += ch
+          }
+          break
+        }
+
+        case 'esc': {
+          if (ch === '[') {
+            this.#mode = 'csi'
+            this.#seqChars = 0
+          } else if (ch === ']') {
+            this.#mode = 'osc'
+            this.#seqChars = 0
+          } else if (isControlStringIntroducer(ch)) {
+            this.#mode = 'dcs_str'
+            this.#seqChars = 0
+          } else if (code === 0x1b) {
+            // Stay in `esc` across doubled ESC prefixes.
+          } else if (code >= 0x20 && code <= 0x2f) {
+            this.#mode = 'esc_intermediate'
+            this.#seqChars = 1
+          } else if (code >= 0x30 && code <= 0x7e) {
+            this.#mode = 'ground'
+          } else {
+            this.#mode = 'ground'
+            i -= 1
+          }
+          break
+        }
+
+        case 'esc_intermediate': {
+          if (code === 0x1b) {
+            this.#mode = 'esc'
+          } else if (code === 0x18 || code === 0x1a) {
+            this.#mode = 'ground'
+          } else if (code >= 0x20 && code <= 0x2f) {
+            this.#seqChars += 1
+            if (this.#seqChars > MAX_ESC_INTERMEDIATE_CHARS) this.#mode = 'ground'
+          } else if (code >= 0x30 && code <= 0x7e) {
+            this.#mode = 'ground'
+          } else {
+            this.#mode = 'ground'
+            i -= 1
+          }
+          break
+        }
+
+        case 'csi': {
+          if (code === 0x1b) {
+            this.#mode = 'esc'
+          } else if (code === 0x18 || code === 0x1a) {
+            this.#mode = 'ground'
+          } else if (code >= 0x40 && code <= 0x7e) {
+            this.#mode = 'ground'
+          } else if (code >= 0x20 && code <= 0x3f) {
+            this.#seqChars += 1
+            if (this.#seqChars > MAX_CSI_CHARS) this.#mode = 'ground'
+          } else {
+            this.#mode = 'ground'
+            i -= 1
+          }
+          break
+        }
+
+        case 'osc': {
+          if (code === 0x07 || code === 0x9c || code === 0x18 || code === 0x1a) {
+            this.#mode = 'ground'
+          } else if (code === 0x1b) {
+            this.#mode = 'osc_esc'
+          } else {
+            this.#seqChars += 1
+            if (this.#seqChars > MAX_CONTROL_STRING_SCAN_CHARS) this.#mode = 'ground'
+          }
+          break
+        }
+
+        case 'osc_esc':
+        case 'dcs_esc': {
+          if (ch === '\\') {
+            this.#mode = 'ground'
+          } else if (code === 0x1b) {
+            // Preserve across tmux `Ptmux;` doubled ESC (`\x1b\x1b]` / `\x1b\x1b\\`).
+          } else if (ch === ']') {
+            this.#mode = 'osc'
+            this.#seqChars = 0
+          } else if (ch === '[') {
+            this.#mode = 'csi'
+            this.#seqChars = 0
+          } else if (isControlStringIntroducer(ch)) {
+            this.#mode = 'dcs_str'
+            this.#seqChars = 0
+          } else if (code >= 0x20 && code <= 0x2f) {
+            this.#mode = 'esc_intermediate'
+            this.#seqChars = 1
+          } else if (code >= 0x30 && code <= 0x7e) {
+            this.#mode = 'ground'
+          } else {
+            this.#mode = 'ground'
+          }
+          break
+        }
+
+        case 'dcs_str': {
+          if (code === 0x9c || code === 0x18 || code === 0x1a) {
+            this.#mode = 'ground'
+          } else if (code === 0x1b) {
+            this.#mode = 'dcs_esc'
+          } else {
+            this.#seqChars += 1
+            if (this.#seqChars > MAX_CONTROL_STRING_SCAN_CHARS) this.#mode = 'ground'
+          }
+          break
+        }
+      }
+    }
+
+    return out
+  }
+
+  reset(): void {
+    this.#mode = 'ground'
+    this.#seqChars = 0
+  }
+}
 
 /**
  * Strip ANSI escape sequences and non-printable C0/DEL/C1 control characters
  * (preserving `\n`, `\r`, `\t`, and `\b` when `keepLineEditing` is true).
  */
 export function stripAnsiAndControl(input: string, keepLineEditing = false): string {
-  const withoutAnsi = input.replace(ANSI_ESCAPE_REGEX, '')
-  let out = ''
-  for (let i = 0; i < withoutAnsi.length; i += 1) {
-    const code = withoutAnsi.charCodeAt(i)
-    if (code === 0x0a || code === 0x09) {
-      out += withoutAnsi[i]!
-      continue
-    }
-    if (keepLineEditing && (code === 0x0d || code === 0x08)) {
-      out += withoutAnsi[i]!
-      continue
-    }
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
-      continue
-    }
-    out += withoutAnsi[i]!
-  }
-  return out
+  return new AnsiStreamStripper(keepLineEditing).feed(input)
 }
 
 function byteLengthOf(text: string): number {
@@ -89,10 +250,10 @@ export class TerminalRingBuffer {
   readonly #maxLines: number
   readonly #maxBytes: number
   #decoder = new TextDecoder('utf-8', { fatal: false })
+  #stripper = new AnsiStreamStripper(true)
   #lines: string[] = ['']
   #lineBytes: number[] = [0]
   #totalBytes = 0
-  #pendingEsc = ''
   #truncatedHistory = false
 
   constructor(maxLines = RING_BUFFER_MAX_LINES, maxBytes = RING_BUFFER_MAX_BYTES) {
@@ -100,34 +261,20 @@ export class TerminalRingBuffer {
     this.#maxBytes = Math.max(256, Math.floor(maxBytes))
   }
 
-  /** Append raw terminal bytes or text into the bounded stripped buffer. */
-  append(chunk: Uint8Array | string): void {
+  /**
+   * Append raw terminal bytes or text into the bounded stripped buffer.
+   * Returns any newly newline-terminated lines produced by this chunk.
+   */
+  append(chunk: Uint8Array | string): string[] {
     const decoded =
       typeof chunk === 'string'
         ? chunk
         : this.#decoder.decode(chunk, { stream: true })
-    if (decoded.length === 0) return
+    if (decoded.length === 0) return []
 
-    const combined = this.#pendingEsc + decoded
-    this.#pendingEsc = ''
-
-    // Defer trailing incomplete ESC sequence to next chunk (bounded to 128 chars).
-    const lastEsc = combined.lastIndexOf('\x1b')
-    let processable = combined
-    if (lastEsc !== -1 && combined.length - lastEsc <= 128) {
-      const tail = combined.slice(lastEsc)
-      const isIncompleteCsi = /^\x1b\[[0-?]*[ -/]*$/.test(tail)
-      const isIncompleteOsc = /^\x1b\][^\x07\x1b]*$/.test(tail)
-      const isBareEsc = tail === '\x1b'
-      if (isBareEsc || isIncompleteCsi || isIncompleteOsc) {
-        this.#pendingEsc = tail
-        processable = combined.slice(0, lastEsc)
-      }
-    }
-
-    if (processable.length === 0) return
-    const cleaned = stripAnsiAndControl(processable, true)
-    this.#ingestCleanedText(cleaned)
+    const cleaned = this.#stripper.feed(decoded)
+    if (cleaned.length === 0) return []
+    return this.#ingestCleanedText(cleaned)
   }
 
   /** Replace buffer contents from a snapshot string (e.g. after `capture-pane`). */
@@ -159,10 +306,10 @@ export class TerminalRingBuffer {
   /** Clear all buffered lines and reset decoder state. */
   clear(): void {
     this.#decoder = new TextDecoder('utf-8', { fatal: false })
+    this.#stripper.reset()
     this.#lines = ['']
     this.#lineBytes = [0]
     this.#totalBytes = 0
-    this.#pendingEsc = ''
     this.#truncatedHistory = false
   }
 
@@ -218,10 +365,11 @@ export class TerminalRingBuffer {
     return this.#lines.slice(0, end)
   }
 
-  #ingestCleanedText(text: string): void {
+  #ingestCleanedText(text: string): string[] {
     let current = this.#lines[this.#lines.length - 1]!
     let prevBytes = this.#lineBytes[this.#lineBytes.length - 1]!
     let dirtyCurrent = false
+    const completed: string[] = []
 
     const commitCurrent = (): void => {
       if (!dirtyCurrent) return
@@ -241,6 +389,7 @@ export class TerminalRingBuffer {
         if (text[i + 1] === '\n') {
           i += 1
           commitCurrent()
+          completed.push(current)
           this.#lines.push('')
           this.#lineBytes.push(0)
           current = ''
@@ -254,6 +403,7 @@ export class TerminalRingBuffer {
       }
       if (ch === '\n') {
         commitCurrent()
+        completed.push(current)
         this.#lines.push('')
         this.#lineBytes.push(0)
         current = ''
@@ -273,6 +423,7 @@ export class TerminalRingBuffer {
 
     commitCurrent()
     this.#enforceBounds()
+    return completed
   }
 
   #enforceBounds(): void {
