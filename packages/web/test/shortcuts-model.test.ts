@@ -21,6 +21,7 @@ import {
   hasMultipleNewTopicProfiles,
   isAltArrowConversationKey,
   isAltCloseTabKey,
+  isAltShiftActivityKey,
   isAltShiftReopenTabKey,
   isAltTabStepKey,
   isApplePlatform,
@@ -316,6 +317,10 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   assert.equal(isAltShiftReopenTabKey({ key: 'T', code: 'KeyT', altKey: true, shiftKey: true }), true)
   assert.equal(isAltShiftReopenTabKey({ key: 'ˇ', code: 'KeyT', altKey: true, shiftKey: true }), true)
   assert.equal(isAltShiftReopenTabKey({ key: 't', code: 'KeyT', altKey: true }), false)
+  assert.equal(isAltShiftActivityKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }), true)
+  assert.equal(isAltShiftActivityKey({ key: 'Å', code: 'KeyA', altKey: true, shiftKey: true }), true)
+  assert.equal(isAltShiftActivityKey({ key: 'a', code: 'KeyA', altKey: true }), false)
+  assert.equal(isAltShiftActivityKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true, ctrlKey: true }), false)
   assert.equal(isBareSlashSearchKey({ key: '/', code: 'Slash' }), true)
   assert.equal(isBareSlashSearchKey({ key: '/', code: 'Slash', ctrlKey: true }), false)
   assert.equal(isBareSlashSearchKey({ key: 'Process', code: 'Slash', keyCode: 229 }), false)
@@ -478,6 +483,7 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
       'nav:reopen-tab',
       'nav:exit-right-panel',
       'nav:toggle-sidebar',
+      'nav:toggle-activity',
       'nav:focus-mode',
       'nav:open-shortcuts',
       'plugin:ext:gamma/new-terminal',
@@ -487,6 +493,7 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   assert.equal(navItemsEn.find((i) => i.id === 'nav:switch-tab')?.keys, 'Alt+[ / Alt+]')
   assert.equal(navItemsEn.find((i) => i.id === 'nav:close-tab')?.keys, 'Alt+W')
   assert.equal(navItemsEn.find((i) => i.id === 'nav:reopen-tab')?.keys, 'Alt+Shift+T')
+  assert.equal(navItemsEn.find((i) => i.id === 'nav:toggle-activity')?.keys, 'Alt+Shift+A')
   assert.equal(navItemsEn.find((i) => i.id === 'nav:exit-right-panel')?.keys, 'Esc')
   assert.equal(navItemsEn.some((item) => item.keys === 'Ctrl+Alt+T' && item.label === 'New Terminal'), true)
   assert.equal(navItemsEn.some((item) => item.id === 'plugin:ext:notes/new-note'), false)
@@ -529,6 +536,7 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
       'nav:reopen-tab',
       'nav:exit-right-panel',
       'nav:toggle-sidebar',
+      'nav:toggle-activity',
       'nav:focus-mode',
       'nav:open-shortcuts',
     ],

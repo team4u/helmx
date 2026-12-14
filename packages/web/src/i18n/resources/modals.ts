@@ -295,6 +295,7 @@ export const modalsMessages = {
     'zh-CN': '在当前聚焦的主舞台或右侧分屏标签栏中切换标签页',
   },
   'modals.shortcuts.item.reopenTab': { en: 'Reopen closed tab', 'zh-CN': '重新打开已关闭标签页' },
+  'modals.shortcuts.item.toggleActivity': { en: 'Toggle global activity', 'zh-CN': '展开 / 收起全局活动' },
   'modals.shortcuts.item.toggleOutline': { en: 'Toggle conversation outline', 'zh-CN': '展开 / 收起会话大纲' },
   'modals.shortcuts.item.skipToMain': { en: 'Skip to main content (first Tab stop)', 'zh-CN': '跳到主内容（首个 Tab 停靠点）' },
   'modals.shortcuts.item.arrowRoving': {

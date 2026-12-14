@@ -648,7 +648,7 @@ export function createTerminalKeyEventHandler(
       }
     }
     //    - Cross-platform non-PTY host navigation chords (NEVER stealing raw Ctrl+<letter> on Linux/Windows):
-    //      Alt+W, Alt+↑/↓, Alt+[, Alt+], Alt+Shift+T, Mod+Alt+T, Mod+Shift+A
+    //      Alt+W, Alt+↑/↓, Alt+[, Alt+], Alt+Shift+T, Alt+Shift+A, Alt+Shift+F, Mod+Alt+T, Mod+Shift+A
     if (e.altKey && !e.ctrlKey && !e.metaKey) {
       if (
         !e.shiftKey &&
@@ -665,7 +665,15 @@ export function createTerminalKeyEventHandler(
       ) {
         return false
       }
-      if (e.shiftKey && (lowerKey === 't' || e.code === 'KeyT')) {
+      if (
+        e.shiftKey &&
+        (lowerKey === 't' ||
+          e.code === 'KeyT' ||
+          lowerKey === 'a' ||
+          e.code === 'KeyA' ||
+          lowerKey === 'f' ||
+          e.code === 'KeyF')
+      ) {
         return false
       }
     }

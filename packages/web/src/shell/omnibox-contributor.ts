@@ -193,6 +193,7 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
       scope: 'commands',
       group: 'commands',
       title: t('modals.palette.cmd.openActivity'),
+      shortcut: formatAltShiftShortcut('A'),
       icon: 'activity',
       ...(activityTotal > 0
         ? {

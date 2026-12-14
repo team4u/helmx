@@ -155,6 +155,7 @@ export function MobileWorkspaceTabControls({
     const onShortcut = (event: Event): void => {
       const detail = (event as CustomEvent<HelmxShortcutDetail>).detail
       if (detail?.action !== 'toggle-activity') return
+      event.preventDefault()
       if (switcherOpen && activeMode === 'activity') {
         setSwitcherOpen(false)
       } else {

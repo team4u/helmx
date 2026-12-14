@@ -145,6 +145,10 @@ export const hasNonProfilePickerDialogOpen = (): boolean =>
   hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.agent-standby-profile-popover)')
 export const hasNonOutlinePopoverDialogOpen = (): boolean =>
   hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.conversation-outline-popover):not(.right-stage-overlay-dialog)')
+export const hasNonActivityOverlayDialogOpen = (): boolean =>
+  hasVisibleOverlay(
+    '[role="alertdialog"], [role="dialog"]:not(.workspace-activity-popover):not(.helmx-tab-switcher):not(.right-stage-overlay-dialog)',
+  )
 export const hasNonPlusMenuOverlayOpen = (): boolean =>
   hasVisibleOverlay('[role="menu"]:not(.composer-plus-menu), [role="listbox"]')
 
@@ -340,6 +344,17 @@ export function isAltShiftFocusModeKey(event: ShortcutKeyEventShape): boolean {
     !event.ctrlKey &&
     !event.metaKey &&
     (event.code === 'KeyF' || event.key.toLowerCase() === 'f')
+  )
+}
+
+export function isAltShiftActivityKey(event: ShortcutKeyEventShape): boolean {
+  return (
+    !isImeComposing(event, false) &&
+    Boolean(event.altKey) &&
+    Boolean(event.shiftKey) &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    (event.code === 'KeyA' || event.key.toLowerCase() === 'a')
   )
 }
 
@@ -608,6 +623,7 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
       ['nav:reopen-tab', formatAltShiftShortcut('T'), 'modals.shortcuts.item.reopenTab'],
       ['nav:exit-right-panel', 'Esc', 'modals.shortcuts.item.exitRightPanel', 'modals.shortcuts.item.exitRightPanelDesc'],
       ['nav:toggle-sidebar', formatModShortcut('B'), 'modals.shortcuts.item.toggleSidebar'],
+      ['nav:toggle-activity', formatAltShiftShortcut('A'), 'modals.shortcuts.item.toggleActivity'],
       ['nav:focus-mode', formatAltShiftShortcut('F'), 'shell.focusMode.toggle', 'shell.focusMode.shortcutDesc'],
       ['nav:open-shortcuts', formatModShortcut('/'), 'modals.shortcuts.item.openShortcuts'],
     ],

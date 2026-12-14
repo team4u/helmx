@@ -37,6 +37,7 @@ import type {
   GlobalActivityItem,
   GlobalActivitySummary,
 } from './activity-model.js'
+import { isModModifier } from './shortcuts-model.js'
 
 export interface GlobalActivityListProps {
   summary: GlobalActivitySummary
@@ -211,11 +212,65 @@ export function GlobalActivityList({
       }
       return
     }
+    if (event.key === 'ArrowUp') {
+      const items = arrowNav.containerRef.current?.querySelectorAll<HTMLElement>('.activity-list-item')
+      const last = items !== undefined && items.length > 0 ? items[items.length - 1] : undefined
+      if (last !== undefined) {
+        event.preventDefault()
+        last.focus()
+      }
+      return
+    }
+    if (event.key === 'Enter' && !event.altKey && !event.shiftKey) {
+      const firstItem = visibleItems[0]
+      if (firstItem !== undefined) {
+        if (!event.ctrlKey && !event.metaKey) {
+          event.preventDefault()
+          onSelectItem(firstItem)
+          return
+        }
+        if (allowSplit && isModModifier(event)) {
+          event.preventDefault()
+          onSelectItem(firstItem, { split: true })
+          return
+        }
+      }
+      return
+    }
     if (event.key === 'Escape' && query !== '') {
       event.preventDefault()
       event.stopPropagation()
       setQuery('')
     }
+  }
+
+  const handleListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (
+      showSearch &&
+      event.key === 'ArrowUp' &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      !isImeComposingEvent(event)
+    ) {
+      const firstItem = arrowNav.containerRef.current?.querySelector<HTMLElement>('.activity-list-item')
+      const firstRow = firstItem?.closest('.activity-list-row')
+      if (
+        firstRow !== null &&
+        firstRow !== undefined &&
+        event.target instanceof Element &&
+        firstRow.contains(event.target)
+      ) {
+        const input = searchInputRef.current
+        if (input !== null && input.isConnected) {
+          event.preventDefault()
+          input.focus({ preventScroll: true })
+          return
+        }
+      }
+    }
+    arrowNav.onKeyDown(event)
   }
 
   const openCueLabel = t('shell.activity.openCue')
@@ -259,7 +314,7 @@ export function GlobalActivityList({
           role="list"
           aria-label={t('shell.activity.title')}
           className="activity-list-scroll"
-          onKeyDown={arrowNav.onKeyDown}
+          onKeyDown={handleListKeyDown}
           onFocusCapture={arrowNav.onFocusCapture}
         >
           {showGroupHeaders

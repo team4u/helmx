@@ -16,6 +16,7 @@ import {
   hasBlockingAlertDialog,
   hasDialogOpen,
   hasMultipleNewTopicProfiles,
+  hasNonActivityOverlayDialogOpen,
   hasNonModelPickerDialogOpen,
   hasNonOutlinePopoverDialogOpen,
   hasNonPlusMenuOverlayOpen,
@@ -23,6 +24,7 @@ import {
   hasNonWorkbenchDialogOpen,
   isAltArrowConversationKey,
   isAltCloseTabKey,
+  isAltShiftActivityKey,
   isAltShiftFocusModeKey,
   isAltShiftReopenTabKey,
   isAltTabStepKey,
@@ -362,6 +364,21 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         store.navActions.clearEscAbortPrompt()
         const detail: HelmxShortcutDetail = { action: 'toggle-outline', panel: targetPanel }
         window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
+        return
+      }
+
+      if (isAltShiftActivityKey(event)) {
+        if (activeModal !== null || hasNonActivityOverlayDialogOpen()) return
+        const detail: HelmxShortcutDetail = { action: 'toggle-activity', panel }
+        const claimEvent = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', {
+          detail,
+          cancelable: true,
+        })
+        window.dispatchEvent(claimEvent)
+        if (claimEvent.defaultPrevented) {
+          event.preventDefault()
+          store.navActions.clearEscAbortPrompt()
+        }
         return
       }
 

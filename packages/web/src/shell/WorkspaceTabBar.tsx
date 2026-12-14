@@ -291,6 +291,9 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       rightMaximized: rightOpen && rightMaximized && isInlineRightStage,
     })
   ) {
+    if (!isMobileViewport && !homeLandingPending) {
+      return <GlobalActivityPopover floatingAnchorOnly />
+    }
     return null
   }
 

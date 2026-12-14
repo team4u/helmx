@@ -214,9 +214,14 @@ describe('global-activity-ui', () => {
       makeItem({ id: 'conv:7', bucket: 'running', statusTone: 'working', title: 'Eta Run' }),
       makeItem({ id: 'conv:8', bucket: 'running', statusTone: 'working', title: 'Theta Run' }),
     ]
+    const groupedSelected: Array<{ id: string; split?: boolean }> = []
     const groupedHost = await mount(
       <HostStoreProviders value={store}>
-        <GlobalActivityList summary={makeSummary(manyItems)} onSelectItem={() => {}} allowSplit />
+        <GlobalActivityList
+          summary={makeSummary(manyItems)}
+          onSelectItem={(item, opts) => groupedSelected.push({ id: item.id, split: opts?.split })}
+          allowSplit
+        />
       </HostStoreProviders>,
     )
     assert.equal(groupedHost.querySelectorAll('.activity-list-group-header').length, 3)
@@ -226,6 +231,10 @@ describe('global-activity-ui', () => {
     await actType(searchInput, 'Alpha')
     assert.equal(groupedHost.querySelectorAll('.activity-list-row').length, 1)
 
+    // Enter from search input opens the first matching activity item
+    await actKey(searchInput, 'Enter')
+    assert.deepEqual(groupedSelected, [{ id: 'conv:1', split: undefined }])
+
     await actType(searchInput, 'no-such-match-xyz')
     assert.ok(groupedHost.textContent?.includes('No matching activity') === true)
 
@@ -233,8 +242,16 @@ describe('global-activity-ui', () => {
     assert.equal(searchInput.value, '')
     assert.equal(groupedHost.querySelectorAll('.activity-list-row').length, 8)
 
-    // Roving keyboard: ArrowDown from first item moves to second; ArrowRight moves to split button
+    // Search <-> List bidirectional arrow handoff + roving keyboard
+    searchInput.focus()
+    await actKey(searchInput, 'ArrowDown')
     const rowBtns = [...groupedHost.querySelectorAll<HTMLButtonElement>('.activity-list-item')]
+    assert.ok(document.activeElement === rowBtns[0])
+    await actKey(rowBtns[0]!, 'ArrowUp')
+    assert.ok(document.activeElement === searchInput)
+    await actKey(searchInput, 'ArrowUp')
+    assert.ok(document.activeElement === rowBtns[rowBtns.length - 1])
+
     rowBtns[0]!.focus()
     await actKey(rowBtns[0]!, 'ArrowDown')
     assert.ok(document.activeElement === rowBtns[1])
@@ -244,7 +261,7 @@ describe('global-activity-ui', () => {
     assert.ok(document.activeElement === rowBtns[1])
   })
 
-  test('GlobalActivityPopover & WorkspaceTabBar render calm vs active pill, open popover, toggle via shortcut, and deep-link plugin runs', async () => {
+  test('GlobalActivityPopover & WorkspaceTabBar render icon + corner status light, manage keyboard focus, support focus-mode anchor, and deep-link plugin runs', async () => {
     setViewport(1280, false)
     const store = makeTestStore({
       localePreference: 'en',
@@ -273,8 +290,10 @@ describe('global-activity-ui', () => {
     assert.ok(trigger !== null)
     assert.ok(trigger.classList.contains('is-quiet'))
     assert.equal(trigger.getAttribute('data-activity-count'), '0')
+    assert.equal(trigger.textContent?.trim(), '')
+    assert.ok(trigger.querySelector('.workspace-activity-status') === null)
 
-    // Inject active plugin run + blocked conversation -> pill switches to active state
+    // Inject active plugin run + blocked conversation -> stays icon-only with corner StatusLight (no text or count)
     const internalStore = store as unknown as {
       getState(): { live: Record<string, unknown>; nav: { primaryTarget: unknown } }
       commit(p: Record<string, unknown>): void
@@ -302,28 +321,63 @@ describe('global-activity-ui', () => {
     assert.ok(activeTrigger.classList.contains('is-active'))
     assert.equal(activeTrigger.getAttribute('data-activity-count'), '2')
     assert.equal(activeTrigger.getAttribute('data-status-tone'), 'blocked')
+    assert.equal(activeTrigger.textContent?.trim(), '')
+    assert.ok(activeTrigger.querySelector('.workspace-activity-status') !== null)
+    assert.ok(activeTrigger.querySelector('.workspace-activity-label') === null)
+    assert.ok(activeTrigger.querySelector('.workspace-activity-count') === null)
 
-    // Test inline popover toggle via `helmx:shortcut` (`toggle-activity`) and clicking plugin run deep-links
+    // Test inline popover toggle via `helmx:shortcut` (`toggle-activity`):
+    // opening moves focus directly to the first activity item (NOT header Overview button),
+    // ArrowDown navigates rows immediately, and second toggle restores prior focus.
     const popHost = await mount(
       <HostStoreProviders value={store}>
         <TooltipProvider>
+          <input data-testid="prior-composer" />
           <GlobalActivityPopover inline />
         </TooltipProvider>
       </HostStoreProviders>,
     )
+    const priorInput = popHost.querySelector<HTMLInputElement>('[data-testid="prior-composer"]')!
+    priorInput.focus()
     assert.ok(popHost.querySelector('[data-testid="global-activity-popover"]') === null)
+    let claimed = false
+    await act(async () => {
+      const detail: HelmxShortcutDetail = { action: 'toggle-activity', panel: 'primary' }
+      const ev = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail, cancelable: true })
+      window.dispatchEvent(ev)
+      claimed = ev.defaultPrevented
+    })
+    await flushMacrotask(0)
+    assert.equal(claimed, true)
+
+    const popover = popHost.querySelector<HTMLElement>('[data-testid="global-activity-popover"]')!
+    assert.ok(popover !== null)
+    assert.ok(popover.textContent?.includes('Global activity') === true)
+    assert.ok(popover.textContent?.includes('Overview') === true)
+    const popItems = [...popover.querySelectorAll<HTMLButtonElement>('.activity-list-item')]
+    assert.equal(popItems.length, 2)
+    assert.ok(document.activeElement === popItems[0], 'opening popover focuses first activity item, not Overview')
+    await actKey(popItems[0]!, 'ArrowDown')
+    assert.ok(document.activeElement === popItems[1], 'ArrowDown immediately advances to second activity item')
+
+    // Second toggle closes popover and restores focus to prior input
+    await act(async () => {
+      const detail: HelmxShortcutDetail = { action: 'toggle-activity', panel: 'primary' }
+      window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail, cancelable: true }))
+    })
+    await flushMacrotask(0)
+    assert.ok(popHost.querySelector('[data-testid="global-activity-popover"]') === null)
+    assert.ok(document.activeElement === priorInput, 'dismissing popover restores prior focus')
+
+    // Re-open and click plugin run to verify deep-linking
     await act(async () => {
       const detail: HelmxShortcutDetail = { action: 'toggle-activity', panel: 'primary', source: 'palette' }
       window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
     })
     await flushMacrotask(0)
 
-    const popover = popHost.querySelector<HTMLElement>('[data-testid="global-activity-popover"]')!
-    assert.ok(popover !== null)
-    assert.ok(popover.textContent?.includes('Global activity') === true)
-    assert.ok(popover.textContent?.includes('Overview') === true)
-
-    const wfRowBtn = popover.querySelector<HTMLButtonElement>(
+    const reopenedPopover = popHost.querySelector<HTMLElement>('[data-testid="global-activity-popover"]')!
+    const wfRowBtn = reopenedPopover.querySelector<HTMLButtonElement>(
       '[data-activity-id="plugin:builtin:workflow/library:run-9"] .activity-list-item',
     )!
     assert.ok(wfRowBtn !== null)
@@ -336,6 +390,35 @@ describe('global-activity-ui', () => {
       pluginId: 'builtin:workflow',
       screenId: 'library',
       params: { tab: 'runs', run: 'run-9' },
+    })
+
+    // Focus mode hides WorkspaceTabBar chrome but keeps floating anchor alive for toggle-activity
+    const focusHost = await mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <WorkspaceTabBar />
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    await act(async () => {
+      store.actions.setFocusMode(true)
+    })
+    assert.ok(focusHost.querySelector('.workspace-tab-bar') === null)
+    assert.ok(focusHost.querySelector('.workspace-activity-floating-anchor') !== null)
+    let focusModeClaimed = false
+    await act(async () => {
+      const ev = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', {
+        detail: { action: 'toggle-activity', panel: 'primary' },
+        cancelable: true,
+      })
+      window.dispatchEvent(ev)
+      focusModeClaimed = ev.defaultPrevented
+    })
+    await flushMacrotask(0)
+    assert.equal(focusModeClaimed, true)
+    assert.ok(document.querySelector('[data-testid="global-activity-popover"]') !== null)
+    await act(async () => {
+      store.actions.setFocusMode(false)
     })
   })
 

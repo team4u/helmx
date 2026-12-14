@@ -301,9 +301,16 @@ export const shellMessages = {
 
   // Global activity overview (desktop WorkspaceTabBar popover & mobile TabSwitcherDialog activity segment)
   'shell.activity.title': { en: 'Global activity', 'zh-CN': '全局活动' },
-  'shell.activity.triggerLabel': { en: 'Activity', 'zh-CN': '活动' },
   'shell.activity.triggerQuiet': { en: 'Global activity · All quiet', 'zh-CN': '全局活动 · 一切安静' },
+  'shell.activity.triggerQuietWithShortcut': {
+    en: 'Global activity · All quiet ({shortcut})',
+    'zh-CN': '全局活动 · 一切安静 ({shortcut})',
+  },
   'shell.activity.triggerWithSummary': { en: 'Global activity · {summary}', 'zh-CN': '全局活动 · {summary}' },
+  'shell.activity.triggerWithSummaryShortcut': {
+    en: 'Global activity · {summary} ({shortcut})',
+    'zh-CN': '全局活动 · {summary} ({shortcut})',
+  },
   'shell.activity.bucketNeeds': { en: 'Needs attention', 'zh-CN': '需处理' },
   'shell.activity.bucketDone': { en: 'Completed', 'zh-CN': '刚完成' },
   'shell.activity.bucketRunning': { en: 'Running', 'zh-CN': '正在运行' },
