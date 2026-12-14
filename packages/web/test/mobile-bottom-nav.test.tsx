@@ -252,9 +252,8 @@ describe('mobile-bottom-nav', () => {
     assert.ok(switcher !== null)
     assert.equal(tabsBtn.getAttribute('aria-pressed'), 'true')
     await actKey(switcher, 'Escape')
-    await flushMacrotask(0)
-    assert.ok(host.querySelector('.mobile-workspace-tab-switcher') === null)
-    assert.ok(document.activeElement === tabsBtn)
+    await waitForCondition(() => host.querySelector('.mobile-workspace-tab-switcher') === null)
+    await waitForCondition(() => document.activeElement === tabsBtn)
 
     // Overview remains accessible from the conversation drawer.
     await actClick(chatsBtn)
@@ -475,7 +474,7 @@ describe('mobile-bottom-nav', () => {
     // Escape closes Apps menu and restores focus to Apps trigger
     await actKey(menuContent, 'Escape')
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') === null)
-    assert.ok(document.activeElement === appsTrigger)
+    await waitForCondition(() => document.activeElement === appsTrigger)
 
     // Keyboard open via Enter, select Notes App -> navigates & marks Apps + Notes checked
     await actKey(appsTrigger, 'Enter')
@@ -580,8 +579,7 @@ describe('mobile-bottom-nav', () => {
     const mobilePrefsPopover = host.querySelector<HTMLElement>('.appearance-preferences-popover')!
     await actKey(mobilePrefsPopover, 'Escape')
     await waitForCondition(() => host.querySelector('.appearance-preferences-popover') === null)
-    await flushMacrotask(0)
-    assert.ok(document.activeElement === settingsTrigger)
+    await waitForCondition(() => document.activeElement === settingsTrigger)
 
     // Focus mode tool hides bottom nav & restores topbar [N] alongside exit button
     await act(async () => {
@@ -703,8 +701,7 @@ describe('mobile-bottom-nav', () => {
 
       await actKey(popover, 'Escape')
       await waitForCondition(() => shell.querySelector('.appearance-preferences-popover') === null)
-      await flushMacrotask(0)
-      assert.ok(document.activeElement === anchorBtn)
+      await waitForCondition(() => document.activeElement === anchorBtn)
     } finally {
       store.dispose()
     }
