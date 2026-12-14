@@ -1,0 +1,832 @@
+/**
+ * Windows `psmux` probe script, version whitelist gate, candidate selection,
+ * override path validation, and managed `psmux.conf` generator for `builtin:terminal`.
+ *
+ * Everything here is pure (no filesystem I/O, no spawning, no Hub state). The Hub sends
+ * `buildWindowsProbeScript()` to a Windows node once per probe epoch and turns its stdout
+ * JSON into a fail-closed `WindowsProbeResult` via `parseWindowsProbeJson()`.
+ */
+import { Buffer } from 'node:buffer'
+import { HelmxError } from '@helmx/protocol'
+import {
+  PSMUX_DEFAULT_UNSET_ENV,
+  WINDOWS_ABSOLUTE_PATH_RE,
+  WINDOWS_NT_PREFIX_RE,
+  type NodeTerminalRuntimeContext,
+  type TerminalArchitecture,
+  type TerminalBackendStatus,
+} from './multiplexer-adapter.js'
+
+// ---------------------------------------------------------------------------
+// psmux version whitelist gate & managed layout constants
+// ---------------------------------------------------------------------------
+
+/**
+ * The only `3.4.0` builds allowed to run: upstream `marlocarlo/psmux` master `bfa1503cda`, which contains
+ * every control-mode and safety fix the adapter relies on (`642db5e` no plaintext debug log, `5f397605`
+ * `send-keys -H` no longer times out, `7da61c5d` `capture-pane` / `cursor_flag`, `014ad925`/`a1dd1a9a`
+ * `C-c` + `respawn-pane -k`, `17345de0` Win10 conhost keys). The official `v3.4.0` (`20aa1d7`) has none.
+ */
+export const APPROVED_3_4_0_COMMITS: readonly string[] = ['bfa1503cda5f10b87d168af7f51c2f7564447c07']
+
+/** Short spelling of the approved commit, used for the managed directory name and install hints. */
+export const APPROVED_3_4_0_SHORT_COMMIT = APPROVED_3_4_0_COMMITS[0]!.slice(0, 7)
+
+export const PSMUX_EXECUTABLE_NAME = 'psmux.exe'
+
+/**
+ * Managed binary layout: `<binDir>\psmux-<commitOrVer>-<arch>\psmux.exe`. The image name must stay
+ * `psmux.exe` — psmux looks its server up by image name, so a renamed `psmux-<commit>-x64.exe` starts a
+ * server it can never find again.
+ */
+export const PSMUX_MANAGED_BIN_SUBDIR_PATTERN = 'psmux-<commitOrVer>-<arch>'
+
+/**
+ * Recognised managed layout: `psmux-<commitOrVer>-<arch>` where `<commitOrVer>` is a prefix (>= 7 hex
+ * chars) of an approved commit — the on-device Spike installed `psmux-bfa1503c-x64`, so a longer prefix
+ * than `APPROVED_3_4_0_SHORT_COMMIT` must be recognised too — or a release version, and `<arch>` is the
+ * node architecture. Any other directory name is outside the managed layout and is never touched.
+ */
+const MANAGED_DIR_NAME_PATTERN = /^psmux-((?:[0-9a-f]{7,40})|v?\d+\.\d+\.\d+)-(x64|arm64)$/
+
+/** Exported so tests can lock the recognised layout against the same source the probe script uses. */
+export const PSMUX_MANAGED_DIR_NAME_PATTERN_SOURCE = MANAGED_DIR_NAME_PATTERN.source
+
+export const WINDOWS_FALLBACK_SHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+
+/** An approved commit is accepted as a prefix of at least 7 lowercase hex characters. */
+const HEX_COMMIT_PREFIX_RE = /^[0-9a-f]{7,40}$/
+const PROBE_BINARY_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/
+
+/**
+ * The image name must stay exactly `psmux.exe`: psmux looks its own server up by image name, so a renamed
+ * binary (`psmux-custom.exe`) starts a server it can never find again. Applies to `HELMX_PSMUX_PATH` too.
+ */
+function hasPsmuxExecutableBasename(path: string): boolean {
+  // Split on both separators without a platform-dependent `path` module (Hub may be POSIX while the node is win32).
+  const basename = path.slice(Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')) + 1)
+  return basename.toLowerCase() === PSMUX_EXECUTABLE_NAME
+}
+
+/**
+ * `HELMX_PSMUX_PATH` acceptance rule, shared by the node script's documented contract and the Hub parser:
+ * the value must be an absolute drive / UNC path whose image name is exactly `psmux.exe`.
+ *
+ * A relative or drive-relative override is refused because later `psmux` commands run with the terminal
+ * session's `cwd`: the probe would validate one file while the session launches another (or fails).
+ * NT device / extended-length prefixes are refused as well.
+ */
+export function isValidPsmuxOverridePath(path: string): boolean {
+  if (WINDOWS_NT_PREFIX_RE.test(path)) return false
+  if (!WINDOWS_ABSOLUTE_PATH_RE.test(path)) return false
+  return hasPsmuxExecutableBasename(path)
+}
+
+export interface ParsedPsmuxVersion {
+  /** The `psmux ...` version line (the `tmux ...` line printed above it is dropped). */
+  raw: string
+  semver: string
+  major: number
+  minor: number
+  patch: number
+  commit?: string
+  buildDate?: string
+}
+
+/**
+ * Parse `psmux -V`. The Windows build prints two lines (`tmux 3.4.0` then `psmux 3.4.0 (<commit> <date>)`);
+ * only the `psmux` line is authoritative because the `tmux.exe` alias hides the commit.
+ */
+export function parsePsmuxVersionOutput(raw: string): ParsedPsmuxVersion | undefined {
+  const psmuxLine = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => /^psmux\s+\d/i.test(line))
+  if (psmuxLine === undefined) return undefined
+  const match = psmuxLine.match(/^psmux\s+(\d+)\.(\d+)\.(\d+)(?:\s*\(([^)]*)\))?\s*$/i)
+  if (!match) return undefined
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  const patch = Number(match[3])
+  if (![major, minor, patch].every((n) => Number.isSafeInteger(n))) return undefined
+  const [commit = '', buildDate = ''] = (match[4] ?? '').trim().split(/\s+/)
+  return {
+    raw: psmuxLine,
+    semver: `${major}.${minor}.${patch}`,
+    major,
+    minor,
+    patch,
+    ...(commit.length > 0 ? { commit } : {}),
+    ...(buildDate.length > 0 ? { buildDate } : {}),
+  }
+}
+
+/**
+ * Whitelist gate. `>= 3.4.1` is a verified upstream release; `3.4.0` only passes with an approved commit
+ * prefix. Everything else — `3.4.0` without a commit, an unknown commit, an older version — is
+ * `incompatible`. There is deliberately no blacklist and no date-based acceptance.
+ */
+export function evaluatePsmuxVersion(parsed: ParsedPsmuxVersion | undefined): TerminalBackendStatus {
+  if (parsed === undefined) return 'incompatible'
+  if (parsed.major > 3 || (parsed.major === 3 && (parsed.minor > 4 || (parsed.minor === 4 && parsed.patch >= 1)))) {
+    return 'ready'
+  }
+  if (parsed.major === 3 && parsed.minor === 4 && parsed.patch === 0) {
+    const commit = (parsed.commit ?? '').toLowerCase()
+    if (HEX_COMMIT_PREFIX_RE.test(commit) && APPROVED_3_4_0_COMMITS.some((approved) => approved.startsWith(commit))) {
+      return 'ready'
+    }
+  }
+  return 'incompatible'
+}
+
+export interface PsmuxCandidate {
+  path: string
+  /** `path`: found on `PATH`; `managed`: under `<binDir>\psmux-*\psmux.exe`; `override`: `HELMX_PSMUX_PATH`. */
+  source: 'path' | 'managed' | 'override'
+  exists: boolean
+  versionOutput?: string
+  exitCode?: number
+  error?: string
+}
+
+export type PsmuxCandidateSelection =
+  | { kind: 'selected'; candidate: PsmuxCandidate; version: ParsedPsmuxVersion }
+  | { kind: 'missing' }
+  | { kind: 'incompatible'; candidate?: PsmuxCandidate; version?: ParsedPsmuxVersion }
+
+interface RankedCandidate {
+  candidate: PsmuxCandidate
+  version: ParsedPsmuxVersion
+}
+
+function semverRank(version: ParsedPsmuxVersion): number {
+  return version.major * 1_000_000 + version.minor * 1_000 + version.patch
+}
+
+function compareRanked(a: RankedCandidate, b: RankedCandidate): number {
+  const semverDiff = semverRank(b.version) - semverRank(a.version)
+  if (semverDiff !== 0) return semverDiff
+  const sourceDiff = Number(b.candidate.source === 'path') - Number(a.candidate.source === 'path')
+  if (sourceDiff !== 0) return sourceDiff
+  return (Date.parse(b.version.buildDate ?? '') || 0) - (Date.parse(a.version.buildDate ?? '') || 0)
+}
+
+const UNKNOWN_VERSION: ParsedPsmuxVersion = { raw: '', semver: '0.0.0', major: 0, minor: 0, patch: 0 }
+
+/**
+ * Pick the `psmux.exe` to use.
+ *
+ * A candidate only reaches the version gate when `psmux -V` provably succeeded (`exitCode === 0`): a
+ * build that prints a whitelisted version but exits non-zero, or whose exit code could not be determined,
+ * is treated as unverified and never `ready`.
+ *
+ * With `envOverridePath` the selection is fail-closed: only that exact candidate is considered and a
+ * missing or unapproved build is reported as such — it is never replaced by another candidate.
+ *
+ * Otherwise the approved candidate with the highest version wins; ties prefer `source === 'path'` over
+ * `'managed'`, then the newer `buildDate`. Unapproved candidates never win; if nothing is approved but
+ * some candidate exists, the best failed one is reported for diagnostics.
+ */
+export function selectBestPsmuxCandidate(
+  candidates: readonly PsmuxCandidate[],
+  envOverridePath?: string,
+): PsmuxCandidateSelection {
+  const override = envOverridePath?.trim() ?? ''
+  if (override.length > 0) {
+    const candidate = candidates.find((c) => c.path.toLowerCase() === override.toLowerCase())
+    if (candidate === undefined || !candidate.exists) return { kind: 'missing' }
+    const version = parsePsmuxVersionOutput(candidate.versionOutput ?? '')
+    return candidate.exitCode === 0 && evaluatePsmuxVersion(version) === 'ready'
+      ? { kind: 'selected', candidate, version: version! }
+      : { kind: 'incompatible', candidate, ...(version !== undefined ? { version } : {}) }
+  }
+
+  const approved: RankedCandidate[] = []
+  const failed: RankedCandidate[] = []
+  for (const candidate of candidates) {
+    if (!candidate.exists) continue
+    const version = parsePsmuxVersionOutput(candidate.versionOutput ?? '')
+    const ranked: RankedCandidate = { candidate, version: version ?? UNKNOWN_VERSION }
+    if (candidate.exitCode === 0 && version !== undefined && evaluatePsmuxVersion(version) === 'ready') {
+      approved.push(ranked)
+    } else {
+      failed.push(ranked)
+    }
+  }
+  if (approved.length > 0) {
+    approved.sort(compareRanked)
+    return { kind: 'selected', candidate: approved[0]!.candidate, version: approved[0]!.version }
+  }
+  if (failed.length > 0) {
+    failed.sort(compareRanked)
+    const best = failed[0]!
+    return {
+      kind: 'incompatible',
+      candidate: best.candidate,
+      ...(best.version !== UNKNOWN_VERSION ? { version: best.version } : {}),
+    }
+  }
+  return { kind: 'missing' }
+}
+
+// ---------------------------------------------------------------------------
+// Managed psmux config
+// ---------------------------------------------------------------------------
+
+function escapeConfigValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+}
+
+/**
+ * Managed `psmux.conf` loaded with `-f` on `new-session`. Every option is written as `set -g <opt> <val>`:
+ * psmux silently ignores bare `option value` lines, which would leave `remain-on-exit` at its default and
+ * drop the session as soon as the shell exits.
+ */
+export function buildManagedPsmuxConfig(defaultShell: string): string {
+  const shell = defaultShell.trim()
+  if (shell.length === 0 || /[\r\n]/.test(shell)) {
+    throw new HelmxError('validation_error', 'defaultShell must be a non-empty single-line shell path', 400)
+  }
+  return [
+    '# Generated by helmx builtin:terminal - do not edit, the node probe rewrites it.',
+    '# Every option must be `set -g <opt> <val>`: psmux silently ignores bare option lines.',
+    'set -g warm off',
+    `set -g default-shell "${escapeConfigValue(shell)}"`,
+    'set -g default-terminal "xterm-256color"',
+    'set -g escape-time 10',
+    'set -g history-limit 10000',
+    'set -g status off',
+    'set -g remain-on-exit on',
+    'set -g focus-events on',
+    'set -g mouse off',
+    'set -g allow-passthrough off',
+    'set -g claude-code-fix-tty off',
+    'set -g conpty-host auto',
+    '',
+  ].join('\n')
+}
+
+/** Recommended install location for the approved build: `<binDir>\psmux-bfa1503-<arch>\psmux.exe`. */
+export function recommendedManagedPsmuxPath(binDir: string | undefined, arch: TerminalArchitecture): string {
+  const root = binDir ?? '<nodeDataDir>\\terminal\\bin'
+  return `${root}\\psmux-${APPROVED_3_4_0_SHORT_COMMIT}-${arch}\\${PSMUX_EXECUTABLE_NAME}`
+}
+
+// ---------------------------------------------------------------------------
+// Windows node probe script
+// ---------------------------------------------------------------------------
+
+function psSingleQuoted(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`
+}
+
+export interface WindowsProbeScript {
+  /** argv for `powershell.exe`: the script travels as a UTF-16LE base64 `-EncodedCommand` (no `cmd.exe` quoting). */
+  args: string[]
+  script: string
+}
+
+function buildProbePreludeLines(): string[] {
+  return [
+    '$ErrorActionPreference = "Continue"',
+    '$ProgressPreference = "SilentlyContinue"',
+    `$fallbackShell = ${psSingleQuoted(WINDOWS_FALLBACK_SHELL)}`,
+    `$approvedDirPattern = ${psSingleQuoted(MANAGED_DIR_NAME_PATTERN.source)}`,
+    `$approvedCommitPrefixes = @(${[APPROVED_3_4_0_COMMITS[0]!.slice(0, 7)].map(psSingleQuoted).join(', ')})`,
+    `$psmuxExeName = ${psSingleQuoted(PSMUX_EXECUTABLE_NAME)}`,
+    '$overrideRejected = $false',
+    '$overrideRejectedPath = $null',
+    '$candidates = New-Object System.Collections.ArrayList',
+    'function Add-Candidate([string] $path, [string] $source) {',
+    '  if ([string]::IsNullOrWhiteSpace($path)) { return }',
+    '  $exists = $false',
+    '  try { $exists = Test-Path -LiteralPath $path -PathType Leaf -ErrorAction SilentlyContinue } catch { $exists = $false }',
+    "  $versionOutput = ''",
+    '  $exitCode = $null',
+    '  $probeError = $null',
+    '  if ($exists) {',
+    '    try {',
+    '      $lines = @(& $path -V 2>&1 | ForEach-Object { "$_" })',
+    '      $exitCode = $LASTEXITCODE',
+    '      $versionOutput = ($lines -join "`n").Trim()',
+    '    } catch { $probeError = "$_" }',
+    '  }',
+    '  $candidates.Add([pscustomobject]@{ path = $path; source = $source; exists = $exists; versionOutput = $versionOutput; exitCode = $exitCode; error = $probeError }) | Out-Null',
+    '}',
+    '# A managed directory is deleted only when it provably holds NO working psmux.exe: a directory that',
+    '# matches the layout but is empty, or whose binary fails `-V`, is stale. Directories outside the',
+    '# layout are never touched, and a working binary is kept even when another build wins selection.',
+    'function Test-ManagedLayout($subdir) {',
+    '  if ($subdir.Name -notmatch $approvedDirPattern) { return $false }',
+    '  $token = $Matches[1]',
+    "  if ($token -match '^v?\\d+\\.\\d+\\.\\d+$') { return $true }",
+    '  foreach ($prefix in $approvedCommitPrefixes) { if ($token.StartsWith($prefix)) { return $true } }',
+    '  return $false',
+    '}',
+    'function Test-StaleManagedDir($subdir) {',
+    '  if (-not (Test-ManagedLayout $subdir)) { return $false }',
+    "  $managedExe = Join-Path $subdir.FullName 'psmux.exe'",
+    '  if (-not (Test-Path -LiteralPath $managedExe -PathType Leaf)) { return $true }',
+    '  foreach ($c in $candidates) {',
+    "    if ($c.path -eq $managedExe) { return -not ($c.exitCode -eq 0 -and $c.versionOutput -match 'psmux\\s+\\d') }",
+    '  }',
+    '  return $false',
+    '}',
+  ]
+}
+
+function buildProbeEnvironmentLines(): string[] {
+  return [
+    '$nodeDataDir = $env:HELMX_DATA_DIR',
+    "if ([string]::IsNullOrWhiteSpace($nodeDataDir)) { $nodeDataDir = Join-Path $env:USERPROFILE '.helmx' }",
+    "$terminalDir = Join-Path $nodeDataDir 'terminal'",
+    "$binDir = Join-Path $terminalDir 'bin'",
+    "$dataDir = Join-Path $terminalDir 'psmux-data'",
+    "$configPath = Join-Path $terminalDir 'psmux.conf'",
+    '',
+    '$rawArch = $env:PROCESSOR_ARCHITEW6432',
+    'if ([string]::IsNullOrWhiteSpace($rawArch)) { $rawArch = $env:PROCESSOR_ARCHITECTURE }',
+    '# Only the two supported architectures are mapped; anything else stays empty so the Hub refuses it',
+    '# instead of silently pretending an unknown / unsupported machine is x64.',
+    '$arch = ""',
+    "if ($rawArch -eq 'AMD64') { $arch = 'x64' }",
+    "if ($rawArch -eq 'ARM64') { $arch = 'arm64' }",
+    '$osBuild = [System.Environment]::OSVersion.Version.Build',
+    '',
+    '# PowerShell 7 is preferred; Windows PowerShell 5.1 (always present) is the fallback.',
+    '$defaultShell = $null',
+    '$pwsh = Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source } | Select-Object -First 1',
+    'if ($null -ne $pwsh) { $defaultShell = $pwsh.Source }',
+    'if ([string]::IsNullOrWhiteSpace($defaultShell) -and (Test-Path -LiteralPath $fallbackShell -PathType Leaf)) { $defaultShell = $fallbackShell }',
+    '',
+    '# Same inherited-variable hygiene as the Hub-side exec pipe, so `-V` never revives plaintext debug logs.',
+    `$unsetNames = @(${PSMUX_DEFAULT_UNSET_ENV.map(psSingleQuoted).join(', ')})`,
+    'Get-ChildItem Env: | ForEach-Object {',
+    '  $envName = $_.Name',
+    '  foreach ($pattern in $unsetNames) {',
+    '    if ($pattern.Contains("*")) { if ($envName -like $pattern) { Remove-Item "Env:$envName" -ErrorAction SilentlyContinue } }',
+    '    elseif ($envName -eq $pattern) { Remove-Item "Env:$envName" -ErrorAction SilentlyContinue }',
+    '  }',
+    '}',
+  ]
+}
+
+function buildProbeCandidateDiscoveryLines(): string[] {
+  return [
+    '# HELMX_PSMUX_PATH is fail-closed: when set, nothing else is probed.',
+    '$envOverridePath = $env:HELMX_PSMUX_PATH',
+    'if ($null -ne $envOverridePath) { $envOverridePath = $envOverridePath.Trim() }',
+    'if (-not [string]::IsNullOrWhiteSpace($envOverridePath)) {',
+    '  # The override must be an absolute drive / UNC path: a relative value would resolve against the',
+    '  # terminal session cwd later, so the probe could validate one file and the session launch another.',
+    '  $overrideIsAbsolute = $false',
+    "  if ($envOverridePath -match '^[a-zA-Z]:[\\\\/]' -or $envOverridePath -match '^\\\\\\\\[^\\\\/]+[\\\\/]') { $overrideIsAbsolute = $true }",
+    "  if ($envOverridePath -match '^\\\\\\\\[?.]') { $overrideIsAbsolute = $false }",
+    '  # The image name must also stay psmux.exe: a renamed binary starts a server it can never find again.',
+    '  $overrideName = Split-Path -Leaf $envOverridePath',
+    '  if ((-not $overrideIsAbsolute) -or ($overrideName -ne $psmuxExeName)) {',
+    '    $envOverridePath = $null',
+    '    $overrideRejected = $true',
+    '    $overrideRejectedPath = $env:HELMX_PSMUX_PATH',
+    '  } else {',
+    "    Add-Candidate $envOverridePath 'override'",
+    '  }',
+    '} else {',
+    '  $envOverridePath = $null',
+    '  # Only psmux.exe is probed; the tmux.exe alias hides the commit and can never pass the gate.',
+    '  $onPath = Get-Command psmux.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1',
+    "  if ($null -ne $onPath -and $onPath.Source) { Add-Candidate $onPath.Source 'path' }",
+    '  if (Test-Path -LiteralPath $binDir -PathType Container) {',
+    "    $subdirs = @(Get-ChildItem -LiteralPath $binDir -Directory -Filter 'psmux-*' -ErrorAction SilentlyContinue | Sort-Object -Name -Descending)",
+    '    foreach ($subdir in $subdirs) {',
+    "      $managedExe = Join-Path $subdir.FullName 'psmux.exe'",
+    "      if (Test-Path -LiteralPath $managedExe -PathType Leaf) { Add-Candidate $managedExe 'managed' }",
+    '    }',
+    '    # Best-effort cleanup: only managed-layout directories that hold no working psmux.exe (empty or',
+    '    # broken) are removed. A working binary is never deleted, whatever other build is selected, and a',
+    '    # binary that is in use stays locked on Windows and silently survives.',
+    '    foreach ($subdir in $subdirs) {',
+    '      if (Test-StaleManagedDir $subdir) {',
+    '        try { Remove-Item -LiteralPath $subdir.FullName -Recurse -Force -ErrorAction Stop } catch { }',
+    '      }',
+    '    }',
+    '  }',
+    '}',
+  ]
+}
+
+function buildProbePresetBinariesLines(safeBinaries: readonly string[]): string[] {
+  return [
+    '$installedBinaries = @{}',
+    '$resolvedBinaries = @{}',
+    `$probeNames = @(${safeBinaries.map(psSingleQuoted).join(', ')})`,
+    'foreach ($name in $probeNames) {',
+    '  $found = @(Get-Command $name -All -ErrorAction SilentlyContinue | ForEach-Object {',
+    '    $candidatePath = $_.Path',
+    '    if ([string]::IsNullOrWhiteSpace($candidatePath)) { $candidatePath = $_.Source }',
+    '    if (-not [string]::IsNullOrWhiteSpace($candidatePath)) { $candidatePath }',
+    '  } | Select-Object -Unique)',
+    '  $installedBinaries[$name] = ($found.Count -gt 0)',
+    '  $resolved = $null',
+    "  foreach ($ext in @('.exe', '.cmd', '.bat', '.ps1')) {",
+    '    $hit = $found | Where-Object { $_.EndsWith($ext, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1',
+    '    if ($null -ne $hit) { $resolved = $hit; break }',
+    '  }',
+    '  if ($null -ne $resolved) { $resolvedBinaries[$name] = $resolved }',
+    '}',
+  ]
+}
+
+function buildProbeManagedConfigLines(configTemplate: string): string[] {
+  return [
+    '$configError = $null',
+    'if (@($candidates | Where-Object { $_.exists }).Count -gt 0) {',
+    '  try {',
+    '    [System.IO.Directory]::CreateDirectory($dataDir) | Out-Null',
+    '    $shellForConfig = $defaultShell',
+    '    if ([string]::IsNullOrWhiteSpace($shellForConfig)) { $shellForConfig = $fallbackShell }',
+    "    $configTemplate = @'",
+    ...configTemplate.split('\n'),
+    "'@",
+    '    $configTemplate = $configTemplate -replace "`r`n", "`n"',
+    '    $bs = [string][char]92',
+    '    $dq = [string][char]34',
+    '    $escapedShell = $shellForConfig.Replace($bs, $bs + $bs).Replace($dq, $bs + $dq)',
+    "    $configText = $configTemplate.Replace('__HELMX_DEFAULT_SHELL__', $escapedShell)",
+    '    $expected = [System.Text.Encoding]::UTF8.GetBytes($configText)',
+    '    $sha = [System.Security.Cryptography.SHA256]::Create()',
+    '    try {',
+    '      $unchanged = $false',
+    "      $expectedHash = ([System.BitConverter]::ToString($sha.ComputeHash($expected))).Replace('-', '').ToLowerInvariant()",
+    '      if ([System.IO.File]::Exists($configPath)) {',
+    '        try {',
+    '          $currentBytes = [System.IO.File]::ReadAllBytes($configPath)',
+    "          $currentHash = ([System.BitConverter]::ToString($sha.ComputeHash($currentBytes))).Replace('-', '').ToLowerInvariant()",
+    '          $unchanged = ($currentHash -eq $expectedHash)',
+    '        } catch { $unchanged = $false }',
+    '      }',
+    '    } finally { $sha.Dispose() }',
+    '    if (-not $unchanged) {',
+    '      $tempPath = "$configPath.$PID.tmp"',
+    '      [System.IO.File]::WriteAllBytes($tempPath, $expected)',
+    '      Move-Item -LiteralPath $tempPath -Destination $configPath -Force',
+    '    }',
+    '  } catch { $configError = "$_" }',
+    '}',
+  ]
+}
+
+function buildProbeOutputJsonLines(): string[] {
+  return [
+    '$result = [ordered]@{',
+    '  arch = $arch',
+    '  osBuild = $osBuild',
+    '  binDir = $binDir',
+    '  dataDir = $dataDir',
+    '  configPath = $configPath',
+    '  defaultShell = $defaultShell',
+    '  envOverridePath = $envOverridePath',
+    '  overrideRejected = $overrideRejected',
+    '  overrideRejectedPath = $overrideRejectedPath',
+    '  candidates = @($candidates)',
+    '  installedBinaries = $installedBinaries',
+    '  resolvedBinaries = $resolvedBinaries',
+    '  configError = $configError',
+    '}',
+    '$result | ConvertTo-Json -Depth 6 -Compress',
+    '',
+  ]
+}
+
+/**
+ * PowerShell script run once on the Windows node by `probe`. It prints a single-line JSON object with the
+ * runtime directories, the real machine architecture, every `psmux.exe` candidate together with its `-V`
+ * output, the default shell and the resolved absolute paths of the preset binaries. When any candidate
+ * exists it also (best-effort) creates the managed `psmux-data` directory and atomically rewrites
+ * `psmux.conf` when its content changed.
+ */
+export function buildWindowsProbeScript(probeBinaries: readonly string[]): WindowsProbeScript {
+  const safeBinaries: string[] = []
+  for (const bin of probeBinaries) {
+    const trimmed = bin.trim()
+    if (PROBE_BINARY_NAME_RE.test(trimmed) && !safeBinaries.includes(trimmed)) safeBinaries.push(trimmed)
+  }
+  const configTemplate = buildManagedPsmuxConfig('__HELMX_DEFAULT_SHELL__')
+  const script = [
+    ...buildProbePreludeLines(),
+    '',
+    ...buildProbeEnvironmentLines(),
+    '',
+    ...buildProbeCandidateDiscoveryLines(),
+    '',
+    ...buildProbePresetBinariesLines(safeBinaries),
+    '',
+    ...buildProbeManagedConfigLines(configTemplate),
+    '',
+    ...buildProbeOutputJsonLines(),
+  ].join('\n')
+
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  return { args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], script }
+}
+
+// ---------------------------------------------------------------------------
+// Windows node probe result parser
+// ---------------------------------------------------------------------------
+
+/** Structured Windows probe result for `probe_node` and the manager's runtime context. */
+export interface WindowsProbeResult {
+  status: TerminalBackendStatus
+  available: boolean
+  /** Absent when the node reported an unsupported / unknown architecture. */
+  arch?: TerminalArchitecture
+  /** Windows OS build number (ConPTY capability diagnostics). */
+  osBuild?: number
+  version?: string
+  buildCommit?: string
+  buildDate?: string
+  defaultShell?: string
+  managedBinDir?: string
+  installHint?: string
+  errorCode?: string
+  errorMessage?: string
+  installedBinaries: Record<string, boolean>
+  probedAt: number
+  /** Present only when `status === 'ready'`. */
+  runtimeContext?: NodeTerminalRuntimeContext
+}
+
+interface RawProbeJson {
+  arch?: unknown
+  osBuild?: unknown
+  binDir?: unknown
+  dataDir?: unknown
+  configPath?: unknown
+  defaultShell?: unknown
+  envOverridePath?: unknown
+  candidates?: unknown
+  installedBinaries?: unknown
+  resolvedBinaries?: unknown
+  configError?: unknown
+  overrideRejected?: unknown
+  overrideRejectedPath?: unknown
+}
+
+type ProbeCommonFields = Pick<
+  WindowsProbeResult,
+  'arch' | 'osBuild' | 'defaultShell' | 'managedBinDir' | 'installedBinaries' | 'probedAt'
+>
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function asStringRecord(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null) return {}
+  const out: Record<string, string> = {}
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof val === 'string' && val.length > 0) out[key] = val
+  }
+  return out
+}
+
+function asBooleanRecord(value: unknown): Record<string, boolean> {
+  if (typeof value !== 'object' || value === null) return {}
+  const out: Record<string, boolean> = {}
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof val === 'boolean') out[key] = val
+  }
+  return out
+}
+
+function parseRawCandidate(item: unknown): PsmuxCandidate | undefined {
+  if (typeof item !== 'object' || item === null) return undefined
+  const raw = item as Record<string, unknown>
+  const path = asString(raw['path'])
+  if (path === undefined) return undefined
+  const source = raw['source'] === 'path' || raw['source'] === 'managed' || raw['source'] === 'override' ? raw['source'] : 'managed'
+  const versionOutput = asString(raw['versionOutput'])
+  const error = asString(raw['error'])
+  return {
+    path,
+    source,
+    exists: raw['exists'] === true,
+    ...(versionOutput !== undefined ? { versionOutput } : {}),
+    ...(typeof raw['exitCode'] === 'number' ? { exitCode: raw['exitCode'] } : {}),
+    ...(error !== undefined ? { error } : {}),
+  }
+}
+
+function probeError(partial: ProbeCommonFields, errorCode: string, errorMessage: string): WindowsProbeResult {
+  return { ...partial, status: 'error', available: false, errorCode, errorMessage }
+}
+
+/**
+ * Map the node's `PROCESSOR_ARCHITEW6432` / `PROCESSOR_ARCHITECTURE` value onto a supported architecture.
+ * Only `AMD64` and `ARM64` are supported; anything else (including `x86`, an empty value or a corrupted
+ * field) returns `undefined` so the caller fails closed instead of pretending the machine is x64.
+ */
+function parseProbeArchitecture(raw: unknown): TerminalArchitecture | undefined {
+  if (typeof raw !== 'string') return undefined
+  const normalized = raw.trim().toUpperCase()
+  if (normalized === 'X64' || normalized === 'AMD64') return 'x64'
+  if (normalized === 'ARM64') return 'arm64'
+  return undefined
+}
+
+function extractRawProbeJson(
+  stdout: string,
+  probedAt: number,
+): { ok: true; raw: RawProbeJson } | { ok: false; error: WindowsProbeResult } {
+  const unprobed: ProbeCommonFields = { installedBinaries: {}, probedAt }
+  const line = stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.startsWith('{') && l.endsWith('}'))
+  if (line === undefined) {
+    return {
+      ok: false,
+      error: probeError(unprobed, 'terminal_probe_failed', 'Windows terminal probe returned no JSON result.'),
+    }
+  }
+  try {
+    return { ok: true, raw: JSON.parse(line) as RawProbeJson }
+  } catch (err) {
+    return {
+      ok: false,
+      error: probeError(
+        unprobed,
+        'terminal_probe_failed',
+        `Windows terminal probe returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    }
+  }
+}
+
+function buildRejectedOverrideResult(common: ProbeCommonFields, rejectedPath: string): WindowsProbeResult {
+  const ntPrefixed = WINDOWS_NT_PREFIX_RE.test(rejectedPath)
+  const notAbsolute = !ntPrefixed && !WINDOWS_ABSOLUTE_PATH_RE.test(rejectedPath)
+  const errorMessage = ntPrefixed
+    ? `HELMX_PSMUX_PATH must not use an NT device / extended-length prefix, but it is '${rejectedPath}' `
+      + "(use a plain drive path such as 'C:\\tools\\psmux.exe'). No other location was probed."
+    : notAbsolute
+      ? `HELMX_PSMUX_PATH must be an absolute Windows path (drive 'C:\\...' or UNC '\\\\server\\share\\...'), `
+        + `but it is '${rejectedPath}'. A relative path would resolve against the terminal session's working `
+        + 'directory instead of the probe, so the probe could validate one file while the session launches another. '
+        + 'No other location was probed.'
+      : `HELMX_PSMUX_PATH must point at a binary named exactly '${PSMUX_EXECUTABLE_NAME}', but it points at `
+        + `'${rejectedPath}'. psmux locates its own server by image name, so a renamed binary can never be used. `
+        + 'No other location was probed.'
+  return {
+    ...common,
+    status: 'incompatible',
+    available: false,
+    errorCode: 'terminal_psmux_incompatible',
+    errorMessage,
+  }
+}
+
+function buildSelectionFailureResult(
+  common: ProbeCommonFields,
+  selection: Extract<PsmuxCandidateSelection, { kind: 'missing' | 'incompatible' }>,
+  binDir: string | undefined,
+  arch: TerminalArchitecture,
+  envOverridePath: string | undefined,
+): WindowsProbeResult {
+  if (selection.kind === 'missing') {
+    return {
+      ...common,
+      status: 'missing',
+      available: false,
+      errorCode: 'terminal_psmux_unavailable',
+      errorMessage:
+        envOverridePath !== undefined
+          ? `HELMX_PSMUX_PATH is set but its psmux.exe does not exist: '${envOverridePath}'. No other location was probed.`
+          : 'psmux was not found on PATH or in the managed directory. builtin:terminal needs psmux >= 3.4.1 or 3.4.0 built from an approved commit.',
+      installHint:
+        `Place an approved psmux.exe at ${recommendedManagedPsmuxPath(binDir, arch)} `
+        + '(the file name must stay psmux.exe; version and arch go in the parent directory), then re-run the probe.',
+    }
+  }
+  const shownPath = selection.candidate?.path ?? envOverridePath ?? ''
+  const shownVersion = selection.version?.raw ?? selection.candidate?.versionOutput?.trim() ?? 'unknown'
+  return {
+    ...common,
+    status: 'incompatible',
+    available: false,
+    ...(selection.version?.commit !== undefined ? { buildCommit: selection.version.commit } : {}),
+    ...(selection.version?.buildDate !== undefined ? { buildDate: selection.version.buildDate } : {}),
+    errorCode: 'terminal_psmux_incompatible',
+    errorMessage:
+      `Detected '${shownVersion}' at '${shownPath}', but builtin:terminal requires psmux >= 3.4.1 or 3.4.0 `
+      + `built from an approved commit (${APPROVED_3_4_0_COMMITS.map((c) => c.slice(0, 7)).join(', ')}).`
+      + (envOverridePath !== undefined ? ' HELMX_PSMUX_PATH is fail-closed: no other location was probed.' : ''),
+    installHint:
+      `Replace it with an approved build at ${recommendedManagedPsmuxPath(binDir, arch)} `
+      + '(the file name must stay psmux.exe), then re-run the probe.',
+  }
+}
+
+function buildReadyProbeResult(
+  common: ProbeCommonFields,
+  parsed: RawProbeJson,
+  arch: TerminalArchitecture,
+  selection: Extract<PsmuxCandidateSelection, { kind: 'selected' }>,
+): WindowsProbeResult {
+  const { candidate, version } = selection
+  const dataDir = asString(parsed.dataDir)
+  const configPath = asString(parsed.configPath)
+  const defaultShell = common.defaultShell
+  const configError = asString(parsed.configError)
+  const resolvedBinaries = asStringRecord(parsed.resolvedBinaries)
+  if (dataDir === undefined || configPath === undefined || defaultShell === undefined) {
+    return probeError(
+      common,
+      'terminal_probe_failed',
+      `Windows terminal probe found psmux at '${candidate.path}' but did not report dataDir, configPath and a default PowerShell.`,
+    )
+  }
+  if (configError !== undefined) {
+    return probeError(
+      common,
+      'terminal_psmux_config_failed',
+      `Failed to prepare the managed psmux data directory or config on the node: ${configError}`,
+    )
+  }
+  return {
+    ...common,
+    status: 'ready',
+    available: true,
+    arch,
+    version: version.raw,
+    ...(version.commit !== undefined ? { buildCommit: version.commit } : {}),
+    ...(version.buildDate !== undefined ? { buildDate: version.buildDate } : {}),
+    runtimeContext: {
+      platform: 'win32',
+      arch,
+      backend: 'psmux',
+      binaryPath: candidate.path,
+      ...(common.managedBinDir !== undefined ? { binDir: common.managedBinDir } : {}),
+      configPath,
+      dataDir,
+      defaultShell,
+      ...(common.osBuild !== undefined ? { osBuild: common.osBuild } : {}),
+      ...(Object.keys(resolvedBinaries).length > 0 ? { resolvedBinaries } : {}),
+    },
+  }
+}
+
+/**
+ * Parse the single-line JSON printed by `buildWindowsProbeScript` and run the whitelist gate. The
+ * `runtimeContext` is produced only for `status === 'ready'`.
+ */
+export function parseWindowsProbeJson(stdout: string, probedAt = Date.now()): WindowsProbeResult {
+  const extracted = extractRawProbeJson(stdout, probedAt)
+  if (!extracted.ok) return extracted.error
+  const parsed = extracted.raw
+
+  const arch = parseProbeArchitecture(parsed.arch)
+  const osBuild = typeof parsed.osBuild === 'number' && Number.isFinite(parsed.osBuild) ? parsed.osBuild : undefined
+  const binDir = asString(parsed.binDir)
+  const defaultShell = asString(parsed.defaultShell)
+  const envOverridePath = asString(parsed.envOverridePath)
+  const candidates: PsmuxCandidate[] = Array.isArray(parsed.candidates)
+    ? parsed.candidates.flatMap((item) => {
+        const candidate = parseRawCandidate(item)
+        return candidate === undefined ? [] : [candidate]
+      })
+    : []
+  const common: ProbeCommonFields = {
+    ...(arch !== undefined ? { arch } : {}),
+    ...(osBuild !== undefined ? { osBuild } : {}),
+    ...(defaultShell !== undefined ? { defaultShell } : {}),
+    ...(binDir !== undefined ? { managedBinDir: binDir } : {}),
+    installedBinaries: asBooleanRecord(parsed.installedBinaries),
+    probedAt,
+  }
+
+  // An unknown / unsupported architecture is refused before any install hint or runtime context is
+  // produced: it would otherwise advertise an x64 binary for a machine that cannot run it.
+  if (arch === undefined) {
+    return probeError(
+      common,
+      'terminal_platform_unsupported',
+      `Unsupported or unknown Windows architecture '${typeof parsed.arch === 'string' ? parsed.arch : ''}': `
+        + 'builtin:terminal only supports AMD64 (x64) and ARM64 (arm64) nodes.',
+    )
+  }
+
+  // Enforced on both sides (node script + this parser) so a stale / hand-crafted payload cannot slip through.
+  const overrideRejectedPath = asString(parsed.overrideRejectedPath)
+  if (parsed.overrideRejected === true || (envOverridePath !== undefined && !isValidPsmuxOverridePath(envOverridePath))) {
+    return buildRejectedOverrideResult(common, overrideRejectedPath ?? envOverridePath ?? '')
+  }
+
+  const selection = selectBestPsmuxCandidate(candidates, envOverridePath)
+  if (selection.kind !== 'selected') {
+    return buildSelectionFailureResult(common, selection, binDir, arch, envOverridePath)
+  }
+
+  return buildReadyProbeResult(common, parsed, arch, selection)
+}

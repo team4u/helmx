@@ -525,10 +525,22 @@ export class TerminalActor {
       return
     }
 
-    let pipe: TerminalPipeHandle
+    const pipe = await this.#openAttachPipe()
+    if (pipe === undefined) return
+    if (this.#disposed) {
+      pipe.exited.catch(() => undefined)
+      pipe.close()
+      return
+    }
+
+    const parser = this.#createControlParser()
+    await this.#bootstrapAttachedPipe(pipe, parser)
+  }
+
+  async #openAttachPipe(): Promise<TerminalPipeHandle | undefined> {
     try {
       await this.#refreshRuntimeContextIfNeeded()
-      if (this.#disposed) return
+      if (this.#disposed) return undefined
 
       const args = this.#adapter.buildControlAttachArgs(
         this.#runtimeContext,
@@ -543,7 +555,7 @@ export class TerminalActor {
         this.#runtimeContext.platform === 'win32' && this.#runtimeContext.dataDir !== undefined
           ? this.#runtimeContext.dataDir
           : this.#session.cwd
-      pipe = await this.#provider.openPipeProcess(this.#session.nodeId, {
+      return await this.#provider.openPipeProcess(this.#session.nodeId, {
         command: this.#runtimeContext.binaryPath,
         args,
         cwd: attachCwd,
@@ -561,14 +573,10 @@ export class TerminalActor {
       }
       throw err
     }
+  }
 
-    if (this.#disposed) {
-      pipe.exited.catch(() => undefined)
-      pipe.close()
-      return
-    }
-
-    const parser = new TmuxControlParser({
+  #createControlParser(): TmuxControlParser {
+    return new TmuxControlParser({
       onOutput: (event) => {
         if (this.#paneId === undefined) this.#paneId = event.paneId
         this.#handleTmuxOutput(event.data)
@@ -591,7 +599,9 @@ export class TerminalActor {
       },
       onExit: () => undefined,
     })
+  }
 
+  async #bootstrapAttachedPipe(pipe: TerminalPipeHandle, parser: TmuxControlParser): Promise<void> {
     this.#pipe = pipe
     this.#parser = parser
 
@@ -1015,6 +1025,95 @@ export class TerminalActor {
     return run
   }
 
+  async #ensurePipeAttachedForSend(): Promise<void> {
+    if (this.#pipe !== undefined) return
+    if (!this.#provider.getNodeInfo(this.#session.nodeId)?.online) {
+      throw new HelmxError('node_offline', `Node '${this.#session.nodeId}' is offline`, 409, {
+        nodeId: this.#session.nodeId,
+      })
+    }
+    await this.attach()
+    if (this.#pipe === undefined) {
+      throw new HelmxError('terminal_not_attached', `Terminal '${this.#session.id}' is not attached to tmux`, 409)
+    }
+  }
+
+  #encodeNamedKeyInput(target: string, key: string): string {
+    return key === 'C-c'
+      ? this.#adapter.buildControlInterruptCommand(target)
+      : this.#adapter.buildControlSendNamedKeyCommand(target, key)
+  }
+
+  #encodeLiteralInput(
+    raw: string | Uint8Array,
+    maxBytes: number,
+    target: string,
+    bpMode: TerminalBracketedPasteMode,
+  ): { commands: string[]; usedBracketedPaste: boolean; interrupt: boolean } {
+    const rawBytes = typeof raw === 'string' ? utf8Encoder.encode(raw) : raw
+    if (rawBytes.length > maxBytes) {
+      throw new HelmxError('validation_error', `Input text exceeds maximum limit of ${maxBytes} bytes`, 400)
+    }
+    const usedBracketedPaste =
+      typeof raw === 'string' &&
+      (bpMode === true || (bpMode === 'auto' && raw.includes('\n') && this.isKnownTuiOrAgentSession()))
+    if (
+      !usedBracketedPaste &&
+      rawBytes.length === 1 &&
+      rawBytes[0] === 0x03 &&
+      this.#adapter.kind === 'psmux'
+    ) {
+      return {
+        commands: [this.#adapter.buildControlInterruptCommand(target)],
+        usedBracketedPaste: false,
+        interrupt: true,
+      }
+    }
+    const bytes = usedBracketedPaste ? utf8Encoder.encode(wrapBracketedPaste(raw)) : rawBytes
+    return {
+      commands: this.#adapter.buildControlSendLiteralCommands(
+        target,
+        bytes,
+        this.#capabilities.supportsSendKeysHexUtf8,
+      ),
+      usedBracketedPaste,
+      interrupt: false,
+    }
+  }
+
+  #recordInputSubmission(
+    input: {
+      text?: string | Uint8Array
+      enter?: boolean
+      keys?: readonly string[]
+      steps?: readonly TerminalSendStep[]
+      humanInteraction?: boolean
+    },
+    steps: readonly TerminalSendStep[],
+  ): boolean {
+    const textHasEnter =
+      input.text !== undefined &&
+      (typeof input.text === 'string'
+        ? input.text.includes('\r') || input.text.includes('\n')
+        : input.text.includes(0x0d) || input.text.includes(0x0a))
+    const submitted =
+      input.enter === true ||
+      input.keys?.includes('Enter') === true ||
+      textHasEnter ||
+      steps.some((s) => s.key === 'Enter' || (s.text !== undefined && (s.text.includes('\r') || s.text.includes('\n'))))
+    if (isPassiveTerminalInput(input)) return submitted
+    if (input.humanInteraction) this.#lastHumanInteractionAt = this.#now()
+    if (submitted) {
+      this.#baselineCaptureSeq += 1
+      if (this.#stateMachine.isBackgroundWorkActive() && this.#lastObservedDescendantPids !== undefined) {
+        this.#baselineDescendantPids = new Set(this.#lastObservedDescendantPids)
+      }
+      if (this.#stateMachine.activeAgentKind === null) this.#pendingShellBgCheck = true
+    }
+    this.#stateMachine.onUserInput({ submitted })
+    return submitted
+  }
+
   async #sendInputNow(input: {
     text?: string | Uint8Array
     enter?: boolean
@@ -1027,161 +1126,63 @@ export class TerminalActor {
   }): Promise<void> {
     const linked = linkAbortSignals([input.signal, this.#disposeController.signal])
     const assertNotAborted = (): void => {
-      if (linked.signal.aborted || this.#disposed) {
-        throw new HelmxError('aborted', 'Terminal send aborted', 499)
-      }
+      if (linked.signal.aborted || this.#disposed) throw new HelmxError('aborted', 'Terminal send aborted', 499)
     }
     const sleepOrAbort = async (ms: number): Promise<void> => {
       if (ms <= 0) return
       const completed = await abortableSleep(ms, linked.signal)
       if (!completed || this.#disposed) throw new HelmxError('aborted', 'Terminal send aborted', 499)
     }
-    /** Write one input control command, first honouring any named-key settle left by a previous command. */
     const sendInputCommand = async (cmd: string): Promise<void> => {
       assertNotAborted()
       await this.#awaitNamedKeySettle(linked.signal)
       await this.#sendControlCommand(cmd)
     }
-    /** Write a named-key / interrupt command, then arm the `psmux` settle the next input must wait out. */
     const sendNamedKeyCommand = async (cmd: string): Promise<void> => {
       await sendInputCommand(cmd)
       this.#armNamedKeySettle()
     }
+    const sendEncodedLiteral = async (encoded: { commands: string[]; interrupt: boolean }): Promise<void> => {
+      if (encoded.interrupt) return sendNamedKeyCommand(encoded.commands[0]!)
+      for (const cmd of encoded.commands) await sendInputCommand(cmd)
+    }
 
     try {
       assertNotAborted()
-      if (this.#pipe === undefined) {
-        if (!this.#provider.getNodeInfo(this.#session.nodeId)?.online) {
-          throw new HelmxError('node_offline', `Node '${this.#session.nodeId}' is offline`, 409, {
-            nodeId: this.#session.nodeId,
-          })
-        }
-        await this.attach()
-        if (this.#pipe === undefined) {
-          throw new HelmxError('terminal_not_attached', `Terminal '${this.#session.id}' is not attached to tmux`, 409)
-        }
-      }
+      if (this.#pipe === undefined) await this.#ensurePipeAttachedForSend()
       assertNotAborted()
 
       const target = this.#paneTarget()
       const bpMode: TerminalBracketedPasteMode =
         input.bracketedPaste ?? (input.humanInteraction === true ? false : 'auto')
-
-      const encodeNamedKey = (key: string): string =>
-        key === 'C-c'
-          ? this.#adapter.buildControlInterruptCommand(target)
-          : this.#adapter.buildControlSendNamedKeyCommand(target, key)
-
-      const encodeLiteral = (
-        raw: string | Uint8Array,
-        maxBytes: number,
-      ): { commands: string[]; usedBracketedPaste: boolean; interrupt: boolean } => {
-        const rawBytes = typeof raw === 'string' ? utf8Encoder.encode(raw) : raw
-        if (rawBytes.length > maxBytes) {
-          throw new HelmxError('validation_error', `Input text exceeds maximum limit of ${maxBytes} bytes`, 400)
-        }
-        const usedBracketedPaste =
-          typeof raw === 'string' &&
-          (bpMode === true || (bpMode === 'auto' && raw.includes('\n') && this.isKnownTuiOrAgentSession()))
-        if (
-          !usedBracketedPaste &&
-          rawBytes.length === 1 &&
-          rawBytes[0] === 0x03 &&
-          this.#adapter.kind === 'psmux'
-        ) {
-          return {
-            commands: [this.#adapter.buildControlInterruptCommand(target)],
-            usedBracketedPaste: false,
-            interrupt: true,
-          }
-        }
-        const bytes = usedBracketedPaste ? utf8Encoder.encode(wrapBracketedPaste(raw)) : rawBytes
-        return {
-          commands: this.#adapter.buildControlSendLiteralCommands(
-            target,
-            bytes,
-            this.#capabilities.supportsSendKeysHexUtf8,
-          ),
-          usedBracketedPaste,
-          interrupt: false,
-        }
-      }
-
-      const encodedText = input.text !== undefined ? encodeLiteral(input.text, MAX_SEND_TEXT_BYTES) : undefined
-      const textCommands = encodedText?.commands ?? []
-      const usedBracketedPaste = encodedText?.usedBracketedPaste ?? false
-      const textIsInterrupt = encodedText?.interrupt === true
-      const keyCommands = (input.keys ?? []).map((k) => encodeNamedKey(k))
+      const encodedText =
+        input.text !== undefined ? this.#encodeLiteralInput(input.text, MAX_SEND_TEXT_BYTES, target, bpMode) : undefined
+      const keyCommands = (input.keys ?? []).map((k) => this.#encodeNamedKeyInput(target, k))
       const steps = input.steps ?? []
-      if (textCommands.length === 0 && input.enter !== true && keyCommands.length === 0 && steps.length === 0) {
+      if ((encodedText?.commands.length ?? 0) === 0 && input.enter !== true && keyCommands.length === 0 && steps.length === 0) {
         return
       }
 
-      const textHasEnter =
-        input.text !== undefined &&
-        (typeof input.text === 'string'
-          ? input.text.includes('\r') || input.text.includes('\n')
-          : input.text.includes(0x0d) || input.text.includes(0x0a))
-      const submitted =
-        input.enter === true ||
-        input.keys?.includes('Enter') === true ||
-        textHasEnter ||
-        steps.some((s) => s.key === 'Enter' || (s.text !== undefined && (s.text.includes('\r') || s.text.includes('\n'))))
-
-      if (!isPassiveTerminalInput(input)) {
-        if (input.humanInteraction) this.#lastHumanInteractionAt = this.#now()
-        if (submitted) {
-          this.#baselineCaptureSeq += 1
-          if (this.#stateMachine.isBackgroundWorkActive() && this.#lastObservedDescendantPids !== undefined) {
-            this.#baselineDescendantPids = new Set(this.#lastObservedDescendantPids)
-          }
-          if (this.#stateMachine.activeAgentKind === null) this.#pendingShellBgCheck = true
-        }
-        this.#stateMachine.onUserInput({ submitted })
-      }
-
-      if (textIsInterrupt) {
-        // Single-byte `\x03` on psmux is the `C-c` interrupt command, not a literal: it arms the settle.
-        await sendNamedKeyCommand(textCommands[0]!)
-      } else {
-        for (const cmd of textCommands) {
-          await sendInputCommand(cmd)
-        }
-      }
-
+      const submitted = this.#recordInputSubmission(input, steps)
+      if (encodedText !== undefined) await sendEncodedLiteral(encodedText)
       if (input.enter === true) {
         const isMultiLineText = typeof input.text === 'string' && input.text.includes('\n')
         const effectiveEnterDelayMs =
-          input.enterDelayMs ?? (usedBracketedPaste || isMultiLineText ? DEFAULT_BRACKETED_ENTER_DELAY_MS : 0)
+          input.enterDelayMs ??
+          ((encodedText?.usedBracketedPaste || isMultiLineText) ? DEFAULT_BRACKETED_ENTER_DELAY_MS : 0)
         await sleepOrAbort(effectiveEnterDelayMs)
         assertNotAborted()
         await sendNamedKeyCommand(this.#adapter.buildControlSendNamedKeyCommand(target, 'Enter'))
       }
-
-      for (const cmd of keyCommands) {
-        await sendNamedKeyCommand(cmd)
-      }
-
+      for (const cmd of keyCommands) await sendNamedKeyCommand(cmd)
       for (const step of steps) {
         assertNotAborted()
         if (step.text !== undefined && step.text.length > 0) {
-          const encoded = encodeLiteral(step.text, MAX_SEND_STEP_TEXT_BYTES)
-          if (encoded.interrupt) {
-            await sendNamedKeyCommand(encoded.commands[0]!)
-          } else {
-            for (const cmd of encoded.commands) {
-              await sendInputCommand(cmd)
-            }
-          }
+          await sendEncodedLiteral(this.#encodeLiteralInput(step.text, MAX_SEND_STEP_TEXT_BYTES, target, bpMode))
         }
-        if (step.key !== undefined) {
-          await sendNamedKeyCommand(encodeNamedKey(step.key))
-        }
-        if (step.delayMs !== undefined && step.delayMs > 0) {
-          await sleepOrAbort(step.delayMs)
-        }
+        if (step.key !== undefined) await sendNamedKeyCommand(this.#encodeNamedKeyInput(target, step.key))
+        if (step.delayMs !== undefined && step.delayMs > 0) await sleepOrAbort(step.delayMs)
       }
-
       if (submitted) this.#scheduleSendFastRecheck()
     } finally {
       linked.cleanup()

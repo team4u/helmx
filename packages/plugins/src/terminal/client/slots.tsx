@@ -33,6 +33,7 @@ import {
   usePluginTranslator,
 } from '@helmx/plugin-client'
 import { isMobileViewport } from './mobile-helpers.ts'
+import { isProbeBlocked, isProbeInstallable } from './backend-guide.ts'
 import {
   TERMINAL_COPY,
   TERMINAL_DESKTOP_DEFAULT_FONT_SIZE,
@@ -43,8 +44,6 @@ import {
   TERMINAL_MOBILE_FONT_SIZE_KEY,
   buildTerminalScreenTarget,
   formatErrorMessage,
-  isProbeBlocked,
-  isProbeInstallable,
   parsePersistedBoolean,
   parsePersistedFontSize,
   parsePersistedKeybarVisibility,

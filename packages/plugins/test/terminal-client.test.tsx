@@ -7526,7 +7526,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
     // Fail closed: an unknown status is a probe error even when `available: true` is claimed, and
     // `available` is derived from the status so a self-contradicting payload can never unblock creation.
     const { isProbeBlocked, isProbeInstallable, resolveBackendBadgeLabel, resolveIsWindowsNode } = await import(
-      '../src/terminal/client/types.ts'
+      '../src/terminal/client/backend-guide.ts'
     )
     assert.ok(bogusStatus.capabilities.status === 'error')
     assert.ok(bogusStatus.capabilities.available === false)
@@ -7615,7 +7615,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
 
   test('normalizeClientWorkspaceCwd / extractClientFolderName / extractClientParentAndFolder keep POSIX backslashes literal and treat Windows drive & UNC roots as directories', async () => {
     const { normalizeClientWorkspaceCwd, extractClientFolderName, extractClientParentAndFolder } = await import(
-      '../src/terminal/client/types.ts'
+      '../src/terminal/client/backend-guide.ts'
     )
     // POSIX: only `/` is a separator; a literal trailing backslash belongs to the directory name.
     assert.ok(normalizeClientWorkspaceCwd('  /work/app/') === '/work/app')
@@ -7776,7 +7776,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
   })
 
   test('CreateTerminalDrawer blocks Windows psmux missing/incompatible: Create disabled, Ask assistant opens node-bound standby with exact install guide, Copy writes the same guide', async () => {
-    const { buildBackendInstallPrompt } = await import('../src/terminal/client/types.ts')
+    const { buildBackendInstallPrompt } = await import('../src/terminal/client/backend-guide.ts')
 
     // 1. missing
     const missingNodeId = 'win-psmux-missing'

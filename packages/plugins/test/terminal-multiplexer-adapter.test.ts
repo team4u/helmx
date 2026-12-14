@@ -8,33 +8,37 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import {
+  PSMUX_DEFAULT_UNSET_ENV,
+  PsmuxAdapter,
+  TmuxAdapter,
+  getAdapter,
+  resolveWindowsCommand,
+  type NodeTerminalRuntimeContext,
+} from '../src/terminal/multiplexer-adapter.js'
+import {
   APPROVED_3_4_0_COMMITS,
   APPROVED_3_4_0_SHORT_COMMIT,
-  PSMUX_DEFAULT_UNSET_ENV,
   PSMUX_EXECUTABLE_NAME,
   PSMUX_MANAGED_BIN_SUBDIR_PATTERN,
   PSMUX_MANAGED_DIR_NAME_PATTERN_SOURCE,
-  PsmuxAdapter,
-  TmuxAdapter,
-  assertValidOwnerId,
-  assertValidSessionName,
-  buildControlSendLiteralCommands,
   buildManagedPsmuxConfig,
   buildWindowsProbeScript,
   evaluatePsmuxVersion,
-  getAdapter,
   isValidPsmuxOverridePath,
-  namespaceSocketName,
   parsePsmuxVersionOutput,
   parseWindowsProbeJson,
   recommendedManagedPsmuxPath,
-  resolveWindowsCommand,
   selectBestPsmuxCandidate,
-  splitLiteralChunks,
-  type NodeTerminalRuntimeContext,
   type PsmuxCandidate,
-} from '../src/terminal/multiplexer-adapter.js'
-import { LIST_SESSIONS_FORMAT } from '../src/terminal/tmux-commands.js'
+} from '../src/terminal/windows-probe.js'
+import {
+  LIST_SESSIONS_FORMAT,
+  assertValidOwnerId,
+  assertValidSessionName,
+  buildControlSendLiteralCommands,
+  splitLiteralChunks,
+  tmuxSocketName,
+} from '../src/terminal/tmux-commands.js'
 import { TmuxControlParser } from '../src/terminal/tmux-protocol.js'
 
 const utf8Encoder = new TextEncoder()
@@ -110,7 +114,7 @@ describe('terminal adapter identifier safety', () => {
     assert.equal(assertValidOwnerId(OWNER), OWNER)
     assert.equal(assertValidOwnerId('ab-c_XY'), 'ab-c_XY')
     assert.equal(assertValidSessionName('term_0123456789ab'), 'term_0123456789ab')
-    assert.equal(namespaceSocketName(OWNER), 'helmx-a1b2c3d4e5f6')
+    assert.equal(tmuxSocketName(OWNER), 'helmx-a1b2c3d4e5f6')
     assert.equal(assertValidSessionName('a'), 'a')
   })
 

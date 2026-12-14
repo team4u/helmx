@@ -94,12 +94,12 @@ export function clampRows(rows: number | undefined): number {
   return clampDim(rows, MIN_TERMINAL_ROWS, MAX_TERMINAL_ROWS, DEFAULT_TERMINAL_ROWS)
 }
 
-function appendEnvArgs(argv: string[], env?: Record<string, string>): void {
+export function appendEnvArgs(argv: string[], env?: Record<string, string>): void {
   if (env === undefined) return
   for (const [key, value] of Object.entries(env)) argv.push('-e', `${key}=${value}`)
 }
 
-function appendCommandArgs(argv: string[], command?: string, args?: readonly string[]): void {
+export function appendCommandArgs(argv: string[], command?: string, args?: readonly string[]): void {
   if (command !== undefined && command.length > 0) {
     argv.push('--', command)
     if (args !== undefined && args.length > 0) argv.push(...args)
@@ -135,58 +135,8 @@ export function buildNewSessionArgs(input: BuildNewSessionInput): string[] {
   return argv
 }
 
-export interface BuildRespawnPaneInput {
-  ownerId: string
-  target: string
-  cwd: string
-  env?: Record<string, string>
-  command?: string
-  args?: readonly string[]
-}
-
-export function buildRespawnPaneArgs(input: BuildRespawnPaneInput): string[] {
-  const argv: string[] = [
-    ...tmuxBaseArgs(input.ownerId),
-    'respawn-pane', '-k', '-t', assertValidPaneTarget(input.target), '-c', input.cwd,
-  ]
-  appendEnvArgs(argv, input.env)
-  appendCommandArgs(argv, input.command, input.args)
-  return argv
-}
-
-export function buildSetOptionArgs(
-  ownerId: string,
-  target: string,
-  option: string,
-  value: string,
-  scope: 'session' | 'window' | 'pane' = 'session',
-): string[] {
-  const scopeFlag = scope === 'pane' ? ['-p'] : scope === 'window' ? ['-w'] : []
-  return [...tmuxBaseArgs(ownerId), 'set-option', ...scopeFlag, '-t', assertValidPaneTarget(target), option, value]
-}
-
-export function buildAttachControlArgs(
-  ownerId: string,
-  sessionName: string,
-  options?: { pauseAfterSec?: number },
-): string[] {
-  const argv = [...tmuxBaseArgs(ownerId), '-C', 'attach-session', '-t', assertValidSessionName(sessionName)]
-  if (options?.pauseAfterSec !== undefined && options.pauseAfterSec > 0) {
-    argv.push('-f', `pause-after=${Math.floor(options.pauseAfterSec)}`)
-  }
-  return argv
-}
-
-export function buildKillSessionArgs(ownerId: string, sessionName: string): string[] {
-  return [...tmuxBaseArgs(ownerId), 'kill-session', '-t', assertValidSessionName(sessionName)]
-}
-
 export const LIST_SESSIONS_FORMAT =
   '#{session_name}\t#{pane_id}\t#{@helmx_owner}\t#{@helmx_term_id}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_current_command}\t#{pane_title}'
-
-export function buildListSessionsArgs(ownerId: string): string[] {
-  return [...tmuxBaseArgs(ownerId), 'list-sessions', '-F', LIST_SESSIONS_FORMAT]
-}
 
 export interface ListedTmuxSession {
   sessionName: string
@@ -451,10 +401,6 @@ export function buildControlCapturePaneCommand(
 export const HYDRATION_QUERY_FORMAT =
   '#{pane_id}\t#{alternate_on}\t#{cursor_x}\t#{cursor_y}\t#{cursor_flag}\t#{pane_width}\t#{pane_height}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_current_command}\t#{pane_title}\t#{@helmx_state}\t#{pane_pid}'
 
-export function buildControlHydrationQueryCommand(paneTarget: string): string {
-  return `display-message -p -t ${assertValidPaneTarget(paneTarget)} ${formatTmuxControlArg(HYDRATION_QUERY_FORMAT)}`
-}
-
 export interface PaneHydrationMetadata {
   paneId: string
   alternateOn: boolean
@@ -506,10 +452,6 @@ export function parseHydrationQueryOutput(line: string): PaneHydrationMetadata |
   }
 }
 
-export function buildControlResizeCommand(cols: number, rows: number): string {
-  return `refresh-client -C ${clampCols(cols)}x${clampRows(rows)}`
-}
-
 export const SUBSCRIPTION_METADATA_FORMAT =
   '#{pane_current_command}\t#{pane_title}\t#{pane_dead}\t#{pane_dead_status}\t#{@helmx_state}'
 
@@ -543,10 +485,6 @@ export function parseSubscriptionMetadata(value: string): PaneSubscriptionMetada
 
 export function buildControlContinuePaneCommand(paneTarget: string): string {
   return `refresh-client -A ${assertValidPaneTarget(paneTarget)}:continue`
-}
-
-export function buildControlClearHistoryCommand(paneTarget: string): string {
-  return `clear-history -t ${assertValidPaneTarget(paneTarget)}`
 }
 
 // ---------------------------------------------------------------------------
