@@ -437,10 +437,14 @@ export class TmuxControlParser {
   }
 
   #handleOutputLine(rawLine: Uint8Array): void {
+    // Windows control clients terminate lines with `\r\n`; the framing already consumed `\n`, so the
+    // stray `\r` must be dropped here or every frame would leak a bare CR into xterm (pane output
+    // CRs are octal-escaped as `\015` by the protocol itself and are never affected).
+    const line = stripTrailingCr(rawLine)
     // Format: `%output %<paneId> <payload>`
     let paneEnd = -1
-    for (let i = OUTPUT_PREFIX.length; i < rawLine.length; i += 1) {
-      if (rawLine[i] === BYTE_SPACE) {
+    for (let i = OUTPUT_PREFIX.length; i < line.length; i += 1) {
+      if (line[i] === BYTE_SPACE) {
         paneEnd = i
         break
       }
@@ -452,18 +456,19 @@ export class TmuxControlParser {
       })
       return
     }
-    const paneId = utf8Decoder.decode(rawLine.subarray(OUTPUT_PREFIX.length, paneEnd))
-    const payload = rawLine.subarray(paneEnd + 1)
+    const paneId = utf8Decoder.decode(line.subarray(OUTPUT_PREFIX.length, paneEnd))
+    const payload = line.subarray(paneEnd + 1)
     const data = decodeTmuxOctalBytes(payload)
     this.#callbacks.onOutput?.({ paneId, data })
   }
 
   #handleExtendedOutputLine(rawLine: Uint8Array): void {
+    const line = stripTrailingCr(rawLine)
     // Format (tmux 3.2+ when `pause-after` is active):
     // `%extended-output %<paneId> <ageMs> [future...] : <payload>`
     let paneEnd = -1
-    for (let i = EXTENDED_OUTPUT_PREFIX.length; i < rawLine.length; i += 1) {
-      if (rawLine[i] === BYTE_SPACE) {
+    for (let i = EXTENDED_OUTPUT_PREFIX.length; i < line.length; i += 1) {
+      if (line[i] === BYTE_SPACE) {
         paneEnd = i
         break
       }
@@ -477,8 +482,8 @@ export class TmuxControlParser {
     }
     // Locate ` : ` (`0x20 0x3a 0x20`) directly on raw bytes.
     let colonSep = -1
-    for (let i = paneEnd; i + 2 < rawLine.length; i += 1) {
-      if (rawLine[i] === BYTE_SPACE && rawLine[i + 1] === 0x3a && rawLine[i + 2] === BYTE_SPACE) {
+    for (let i = paneEnd; i + 2 < line.length; i += 1) {
+      if (line[i] === BYTE_SPACE && line[i + 1] === 0x3a && line[i + 2] === BYTE_SPACE) {
         colonSep = i
         break
       }
@@ -490,8 +495,8 @@ export class TmuxControlParser {
       })
       return
     }
-    const paneId = utf8Decoder.decode(rawLine.subarray(EXTENDED_OUTPUT_PREFIX.length, paneEnd))
-    const payload = rawLine.subarray(colonSep + 3)
+    const paneId = utf8Decoder.decode(line.subarray(EXTENDED_OUTPUT_PREFIX.length, paneEnd))
+    const payload = line.subarray(colonSep + 3)
     const data = decodeTmuxOctalBytes(payload)
     this.#callbacks.onOutput?.({ paneId, data })
   }

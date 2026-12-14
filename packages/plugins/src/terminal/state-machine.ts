@@ -26,8 +26,13 @@ export type DetectedAgentKind = 'agy' | 'claude' | 'codex'
 const HOOK_ALLOWED_KINDS: ReadonlySet<string> = new Set(['working', 'needs_attention', 'idle_hint'])
 
 export const INTERACTIVE_SHELL_COMMANDS: ReadonlySet<string> = new Set([
-  'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'tcsh', 'csh', 'nu', 'nushell', 'elvish', 'pwsh',
+  'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'tcsh', 'csh', 'nu', 'nushell', 'elvish',
+  'pwsh', 'powershell', 'cmd',
 ])
+
+// Windows executable / script-shim suffixes (case-insensitive) that carry no identity of their own:
+// `pwsh.EXE` is `pwsh`, and an npm global `claude.cmd` shim is still `claude`.
+const WINDOWS_EXECUTABLE_SUFFIX_RE = /\.(?:exe|cmd|bat)$/i
 
 const RUNTIME_WRAPPER_COMMANDS: ReadonlySet<string> = new Set([
   'node', 'nodejs', 'bun', 'deno', 'python', 'python3',
@@ -132,7 +137,8 @@ export function normalizeCommandName(raw: string | undefined): string {
   if (trimmed.length === 0) return ''
   const withoutDash = trimmed.startsWith('-') ? trimmed.slice(1) : trimmed
   const slashIdx = Math.max(withoutDash.lastIndexOf('/'), withoutDash.lastIndexOf('\\'))
-  return (slashIdx >= 0 ? withoutDash.slice(slashIdx + 1) : withoutDash).toLowerCase()
+  const base = slashIdx >= 0 ? withoutDash.slice(slashIdx + 1) : withoutDash
+  return base.replace(WINDOWS_EXECUTABLE_SUFFIX_RE, '').toLowerCase()
 }
 
 export function isInteractiveShellCommand(raw: string | undefined): boolean {

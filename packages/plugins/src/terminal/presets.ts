@@ -201,20 +201,38 @@ export function validateTerminalTitle(raw: string): string {
   return trimmed
 }
 
-/** Normalize a POSIX workspace path by trimming whitespace and stripping redundant trailing slashes. */
-export function normalizeWorkspaceCwd(rawCwd: string): string {
-  const trimmed = rawCwd.trim()
-  if (trimmed.length <= 1) return trimmed
-  let end = trimmed.length
-  while (end > 1 && trimmed[end - 1] === '/') end -= 1
-  return trimmed.slice(0, end)
+/** Lexical shape of a workspace path: Windows (drive-absolute or leading `\\\\`) vs POSIX. */
+function hasWindowsPathShape(p: string): boolean {
+  return p.startsWith('\\\\') || /^[a-zA-Z]:[\\/]/.test(p)
 }
 
-/** Extract a displayable folder basename from a POSIX working directory path. */
+/** Normalize a POSIX or Windows workspace path by trimming whitespace and stripping redundant trailing separators (roots keep theirs). */
+export function normalizeWorkspaceCwd(rawCwd: string): string {
+  const trimmed = rawCwd.trim()
+  // Only Windows paths treat `\` as a separator; in POSIX names a backslash is an ordinary character.
+  const isSep = hasWindowsPathShape(trimmed) ? isPathSeparator : (ch: string): boolean => ch === '/'
+  // `C:\` and `\\server\share\` are complete roots: stripping their separator would turn them into
+  // drive-relative / server-only fragments that no longer denote a directory.
+  if (trimmed.length <= 1 || (hasWindowsPathShape(trimmed) && isWindowsRootPath(trimmed)) || trimmed === '/') return trimmed
+  let end = trimmed.length
+  while (end > 1 && isSep(trimmed[end - 1]!)) end -= 1
+  const stripped = trimmed.slice(0, end)
+  if (end === trimmed.length) return stripped
+  // Redundant trailing separators were removed: `C:\\\\` is still the drive root and
+  // `\\\\srv\\share\\\\` still the share root (a bare `C:` without any separator stays drive-relative).
+  if (WINDOWS_DRIVE_ONLY_RE.test(stripped)) return `${stripped}\\`
+  // A UNC path whose body is exactly `server\share` (one separator after the leading `\\`) is the share root.
+  if (WINDOWS_UNC_ABSOLUTE_RE.test(stripped) && stripped.slice(2).split('\\').length === 2) return `${stripped}\\`
+  return stripped
+}
+
+/** Extract a displayable folder basename from a POSIX or Windows working directory path. */
 export function extractTerminalFolderName(cwd: string): string {
   const normalized = normalizeWorkspaceCwd(cwd)
-  const parts = normalized.split('/').filter(Boolean)
-  const leaf = parts.pop() || normalized || '/'
+  const parts = normalized.split(hasWindowsPathShape(normalized) ? /[\\/]/ : '/').filter(Boolean)
+  let leaf = parts.pop() ?? normalized
+  // `C:\` splits to `['C:']`; restore the separator so the title shows a real root, not a drive-relative fragment.
+  if (WINDOWS_DRIVE_ONLY_RE.test(leaf) && normalized.endsWith('\\')) leaf = `${leaf}\\`
   // Strip any stray control characters so auto-generated titles always pass validation.
   const sanitized = Array.from(leaf)
     .filter((ch) => !hasControlChar(ch))
@@ -892,20 +910,139 @@ function scopeError(message: string, details?: Record<string, unknown>): HelmxEr
   return new HelmxError('path_outside_workspace', message, 403, details)
 }
 
-function stripTrailingSep(p: string, sep: '/' | '\\'): string {
+function isPathSeparator(ch: string): boolean {
+  return ch === '/' || ch === '\\'
+}
+
+// ---------------------------------------------------------------------------
+// Windows path safety (pure lexical rules; never touches node:path so a Linux / macOS Hub
+// can validate Windows node paths identically — `path.win32.resolve` depends on the host cwd)
+// ---------------------------------------------------------------------------
+
+const WINDOWS_DRIVE_ONLY_RE = /^[a-zA-Z]:$/
+const WINDOWS_DRIVE_ROOT_RE = /^[a-zA-Z]:\\$/
+/** `\\server\share[\...]`: exactly two leading separators, non-empty server and share. */
+const WINDOWS_UNC_ABSOLUTE_RE = /^\\\\[^\\/?#]+\\[^\\/?#]+(?:\\|$)/
+const WINDOWS_UNC_SHARE_ROOT_RE = /^\\\\[^\\/?#]+\\[^\\/?#]+\\$/
+const WINDOWS_DRIVE_ABSOLUTE_RE = /^[a-zA-Z]:\\/
+/** Drive-relative (`C:foo`) resolves against the per-drive cwd of the spawning process — never acceptable. */
+const WINDOWS_DRIVE_RELATIVE_RE = /^[a-zA-Z]:(?![\\/])/
+/** NT device / extended-length prefixes (`\\.\`, `\\?\): bypass Win32 path parsing and the normal device namespace. */
+const WINDOWS_NT_DEVICE_PREFIX_RE = /^\\\\[?.]/
+const WINDOWS_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+/** Reserved DOS device names; Win32 strips trailing dots / spaces before matching and ignores any extension. */
+const WINDOWS_RESERVED_DEVICE_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+
+export function isWindowsRootPath(p: string): boolean {
+  // `\\` is what normalizeTargetPath emits for the drive-less root `\`; both spellings denote the same root.
+  return p === '\\' || p === '\\\\' || WINDOWS_DRIVE_ROOT_RE.test(p) || WINDOWS_UNC_SHARE_ROOT_RE.test(p)
+}
+
+function windowsPathError(message: string, details?: Record<string, unknown>): HelmxError {
+  return validationError(message, details)
+}
+
+/** Reject the segment-level hazards Win32 silently re-interprets: reserved device names, ADS colons, control chars. */
+function assertValidWindowsPathSegments(path: string): void {
+  if (WINDOWS_CONTROL_CHAR_RE.test(path)) {
+    throw windowsPathError('Windows path must not contain control characters', { path })
+  }
+  // Anything after the drive letter must be free of `:` — a second colon is always an Alternate Data Stream.
+  const driveStripped = path.replace(/^[a-zA-Z]:/, '')
+  if (driveStripped.includes(':')) {
+    throw windowsPathError('Windows path must not contain Alternate Data Streams (extra ":")', { path })
+  }
+  for (const rawSegment of driveStripped.split(/[\\/]/)) {
+    // Win32 drops trailing dots and spaces, so `NUL.`, `NUL.txt` and `CON ` all denote the device.
+    const stem = rawSegment.replace(/[. ]+$/, '').split('.')[0] ?? ''
+    if (WINDOWS_RESERVED_DEVICE_NAME_RE.test(stem)) {
+      throw windowsPathError(`Windows path segment '${rawSegment}' is a reserved device name`, { path, segment: rawSegment })
+    }
+  }
+}
+
+/**
+ * Lexical pre-check of a caller-supplied Windows path before any remote resolution: rejects control
+ * characters, NT device / extended prefixes (always refused on input — only `normalizeWindowsRealPath`
+ * may strip them from trusted realpath results), drive-relative paths, ADS and reserved device names.
+ * Returns the trimmed path.
+ */
+export function assertValidWindowsPathInput(rawPath: string): string {
+  // Control characters are refused on the raw input: `trim()` would otherwise silently launder a
+  // trailing newline / tab into an innocuous-looking path.
+  if (WINDOWS_CONTROL_CHAR_RE.test(rawPath)) {
+    throw windowsPathError('Windows path must not contain control characters', { path: rawPath })
+  }
+  const trimmed = rawPath.trim()
+  if (WINDOWS_NT_DEVICE_PREFIX_RE.test(trimmed)) {
+    throw windowsPathError(`Windows NT device / extended-length path prefix is not allowed: '${trimmed}'`, { path: rawPath })
+  }
+  if (WINDOWS_DRIVE_RELATIVE_RE.test(trimmed)) {
+    throw windowsPathError(`Windows drive-relative path '${trimmed}' is not allowed; use an absolute path such as '${trimmed.slice(0, 2)}\\${trimmed.slice(2)}'`, { path: rawPath })
+  }
+  assertValidWindowsPathSegments(trimmed)
+  return trimmed
+}
+
+/**
+ * Normalize a real path reported by a Windows node (e.g. `fs.realpath`, whose results may carry the
+ * Win32 `GetFinalPathNameByHandleW` `\\?\` / `\\?\UNC\` prefixes) into the plain absolute spelling
+ * handed back to `psmux -c`. Refuses anything that is not a complete drive-absolute or UNC path.
+ */
+export function normalizeWindowsRealPath(rawPath: string): string {
+  let path = rawPath
+  if (path.startsWith('\\\\?\\UNC\\')) path = `\\\\${path.slice(8)}`
+  else if (path.startsWith('\\\\?\\')) path = path.slice(4)
+  else if (WINDOWS_NT_DEVICE_PREFIX_RE.test(path)) {
+    // `\\.\` device namespaces are never valid directories; only the `\\?\` spelling is stripped above.
+    throw windowsPathError(`Windows NT device path '${rawPath}' is not a valid directory`, { path: rawPath })
+  }
+  if (!WINDOWS_DRIVE_ABSOLUTE_RE.test(path) && !WINDOWS_UNC_ABSOLUTE_RE.test(path)) {
+    throw windowsPathError(
+      `Windows real path '${rawPath}' is not a complete drive-absolute (C:\\...) or UNC (\\\\server\\share\\...) path`,
+      { path: rawPath },
+    )
+  }
+  if (path.split('\\').some((segment) => segment === '.' || segment === '..')) {
+    // A realpath is fully resolved by definition; `.` / `..` can only come from an untrusted source.
+    throw windowsPathError(`Windows real path '${rawPath}' must not contain '.' or '..' segments`, { path: rawPath })
+  }
+  assertValidWindowsPathSegments(path)
+  return path
+}
+
+/** Strip redundant trailing separators while keeping every root form intact (`/`, `C:\`, `\`, `\\server\share\`). */
+function stripNonRootTrailingSep(p: string, isWin: boolean): string {
   if (p.length <= 1) return p
+  if (isWin ? isWindowsRootPath(p) : p === '/') return p
   let end = p.length
-  while (end > 1 && p[end - 1] === sep) end -= 1
+  while (end > 1 && isPathSeparator(p[end - 1]!)) end -= 1
   return p.slice(0, end)
 }
 
+/**
+ * Lexical segment-boundary containment: `target` equals `root` or lies beneath it. Windows paths fold
+ * case and treat `C:\`, `\` and `\\server\share\` as roots (their separator is part of the root, so
+ * `C:\work2` never matches root `C:\work` and `D:\work` never matches `C:\work`).
+ */
 export function isEqualOrInsideDirectory(target: string, root: string, shape: 'posix' | 'win32'): boolean {
   const isWin = shape === 'win32'
   const sep = isWin ? '\\' : '/'
-  const normTarget = stripTrailingSep(isWin ? target.toLowerCase() : target, sep)
-  const normRoot = stripTrailingSep(isWin ? root.toLowerCase() : root, sep)
+  const fold = (p: string): string => (isWin ? p.toLowerCase() : p)
+  const normTarget = fold(stripNonRootTrailingSep(target, isWin))
+  const normRoot = fold(stripNonRootTrailingSep(root, isWin))
   if (normTarget === normRoot) return true
-  if (normRoot === sep || (isWin && /^[a-z]:\\$/.test(normRoot))) return normTarget.startsWith(normRoot)
+  // A `..` segment cannot be proven inside anything by prefix matching; callers must resolve it first.
+  if (normTarget.split(sep).includes('..')) return false
+  if (isWin) {
+    if (WINDOWS_UNC_SHARE_ROOT_RE.test(normRoot)) {
+      // Both `\\server\share` and `\\server\share\` name the same share root.
+      return normTarget === normRoot.slice(0, -1) || normTarget.startsWith(normRoot)
+    }
+    if (isWindowsRootPath(normRoot)) return normTarget.startsWith(normRoot)
+  } else if (normRoot === '/') {
+    return normTarget.startsWith('/')
+  }
   return normTarget.startsWith(normRoot + sep)
 }
 
@@ -920,6 +1057,18 @@ function assertLexicalDirectoryContainment(
       `path_outside_workspace: '${rawTarget}' cannot be verified inside conversation cwd (${rawRoot})`,
       { cwd: rawTarget },
     )
+  }
+  if (platform === 'win32') {
+    // Refuse NT prefixes, ADS, reserved device names etc. before any remote resolution; the
+    // drive-relative form is rejected here too because `isAbsoluteTargetPath` would only report it
+    // as a vague "relative path". Every refusal is reported as a scope violation (403) like the rest
+    // of the containment chain.
+    try {
+      assertValidWindowsPathInput(trimmed)
+      assertValidWindowsPathInput(rawRoot)
+    } catch (err) {
+      throw scopeError(`path_outside_workspace: ${err instanceof Error ? err.message : String(err)}`, { cwd: rawTarget })
+    }
   }
   if (!isAbsoluteTargetPath(rawTarget)) {
     throw scopeError(
@@ -938,6 +1087,15 @@ function assertLexicalDirectoryContainment(
   }
 
   const shape = platform === 'win32' ? 'win32' : targetPathShape(normRoot.path) ?? 'posix'
+  if (shape === 'win32') {
+    // Normalization may reveal hazards the raw spelling hid (POSIX views such as `/c/work/NUL.txt`).
+    try {
+      assertValidWindowsPathInput(normTarget.path)
+      assertValidWindowsPathInput(normRoot.path)
+    } catch (err) {
+      throw scopeError(`path_outside_workspace: ${err instanceof Error ? err.message : String(err)}`, { cwd: rawTarget })
+    }
+  }
   if (!isEqualOrInsideDirectory(normTarget.path, normRoot.path, shape)) {
     throw scopeError(
       `path_outside_workspace: '${rawTarget}' resolves to '${normTarget.path}', outside conversation cwd (${normRoot.path}); this conversation is restricted by Profile.restrictToCwd`,
@@ -998,6 +1156,12 @@ export async function assertCreateAllowedByScope(params: {
     try {
       canonRoot = await scope.canonicalizePath(params.nodeId, normalizedRoot)
       canonTarget = await scope.canonicalizePath(params.nodeId, normalizedTarget)
+      if (shape === 'win32') {
+        // Windows real paths may come back with `\\?\` / `\\?\UNC\` prefixes; strip them once here so
+        // the containment check and the `psmux -c` cwd both use the plain absolute spelling.
+        canonRoot = normalizeWindowsRealPath(canonRoot)
+        canonTarget = normalizeWindowsRealPath(canonTarget)
+      }
     } catch (err) {
       throw scopeError(
         `path_outside_workspace: failed to verify canonical containment for '${params.cwd}': ${err instanceof Error ? err.message : String(err)}`,
