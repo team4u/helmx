@@ -12,13 +12,7 @@
  *   零全局排序与全站 JSON 重序列化，值相等跳过不发多余 SSE 事件。
  */
 import { createHash } from 'node:crypto'
-import type {
-  ConversationSummary,
-  LocalizedText,
-  PluginDocHandle,
-  PluginSessionDocHandle,
-  ScreenActivityItem,
-} from '@helmx/protocol'
+import { HelmxError, type ConversationSummary, type LocalizedText, type PluginDocHandle, type PluginSessionDocHandle, type ScreenActivityItem } from '@helmx/protocol'
 import {
   type WorkflowRunSessionDocState,
   type WorkflowRunSummary,
@@ -43,6 +37,10 @@ const RUNS_SIGNAL_THROTTLE_MS = 1_000
 const MAX_UNREAD_STANDALONE_RUNS = 50
 /** runs-signal 投影至全局活动总览的独立运行条目上限。 */
 const MAX_WORKFLOW_ACTIVITY_ITEMS = 50
+/** 宿主生命周期已终结（PluginHost 销毁 / 插件上下文过期或停用）：延迟回调晚于 dispose 触发时视为停机而非故障。 */
+const isLifecycleTeardownError = (err: unknown): boolean =>
+  err instanceof HelmxError &&
+  (err.code === 'plugin_disabled' || err.code === 'plugin_context_expired' || err.code === 'plugin_host_disposed')
 const ACTIVITY_SUBTITLE_MAX_CHARS = 120
 
 const ERROR_PREVIEW_MAX_CHARS = 1024
@@ -457,7 +455,17 @@ export function createRunsProjection(deps: {
       signalTimer = setTimeout(() => {
         signalTimer = undefined
         if (stopping) return
-        writeSignalDoc(currentRunsSignalState())
+        try {
+          writeSignalDoc(currentRunsSignalState())
+        } catch (error) {
+          // Why: `PluginHost.dispose()` 先置 `disposed` 再异步排到服务 `stop()`（`beginStopping` 尚未执行），
+          // 该 unref 定时器可能在中间的 await 窗口到期；此时宿主已不可写，视为停机而非未处理异常冒泡。
+          if (isLifecycleTeardownError(error)) {
+            stopping = true
+            return
+          }
+          throw error
+        }
       }, RUNS_SIGNAL_THROTTLE_MS - elapsed)
       signalTimer.unref?.()
     }

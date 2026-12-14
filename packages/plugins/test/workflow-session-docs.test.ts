@@ -14,6 +14,7 @@
  */
 import {
   test,
+  vi,
   beforeEach,
   afterEach } from 'vitest'
 import assert from 'node:assert/strict'
@@ -32,6 +33,7 @@ import {
   type ConversationDepthCapability,
   type WorkflowRunSessionDocState,
   type WorkflowRunSummary,
+  type WorkflowRunsSignalDocState,
 } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
@@ -544,6 +546,72 @@ test('增量投影与 100 条滑窗：upsertRun 零 listRuns 磁盘读，超出 
   assert.equal(latestSessionDoc.runs.length, MAX_PROJECTED_RUNS_PER_CONVERSATION)
   assert.equal(latestSessionDoc.runs.some((r) => r.id === 'wf_old_running_1'), false)
   assert.equal(latestSessionDoc.runs.some((r) => r.id === 'wf_done_10'), true)
+})
+
+test('runs-signal 节流心跳晚于 PluginHost dispose 触发：视为停机而非未处理异常，且不再续写', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    let hostDisposed = false
+    let signalWrites = 0
+    const runningRun: WorkflowRunSummary = {
+      id: 'wf_signal_running',
+      name: 'signal-running',
+      conversationId: 1,
+      status: 'running',
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const projection = createRunsProjection({
+      runsDoc: {
+        set: () => {},
+        get: () => ({ runs: [] }),
+        update: () => {},
+        delete: () => {},
+        listConversationIds: () => [],
+        flush: async () => {},
+      } as unknown as PluginSessionDocHandle<WorkflowRunSessionDocState>,
+      badgesDoc: {
+        get: () => ({ byConversation: {} }),
+        set: () => {},
+        update: () => {},
+        flush: async () => {},
+      },
+      runsSignalDoc: {
+        get: () => { throw new Error('not used') },
+        set: () => {
+          // 模拟 `PluginHost.dispose()` 已置 disposed 而服务 `stop()` 尚未执行 `beginStopping`：doc 句柄拒绝写入。
+          if (hostDisposed) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409)
+          signalWrites += 1
+        },
+        update: () => {},
+        flush: async () => {},
+      },
+      listRuns: () => [runningRun],
+      listConversations: () => [makeConversation(1)],
+    })
+
+    projection.sync()
+    assert.equal(signalWrites, 1, 'sync 立即写一次信号')
+
+    // 状态未变、仍有 running 且节流窗口未到：只挂起 1s 心跳定时器，不立即写。
+    projection.upsertRun({ ...runningRun, updatedAt: 2 })
+    assert.equal(signalWrites, 1)
+
+    // 宿主销毁发生在心跳到期之前（CI 慢机下 `gate.drain()` 等待窗口被放大）。
+    hostDisposed = true
+    vi.advanceTimersByTime(1_000)
+    assert.equal(signalWrites, 1, '宿主已销毁后心跳不得再写入，也不得抛出未处理异常')
+
+    // 已视为停机：后续任何触发都不再触碰 runs-signal 文档。
+    hostDisposed = false
+    projection.upsertRun({ ...runningRun, status: 'completed', updatedAt: 3 })
+    projection.markAllStandaloneRunsRead()
+    vi.advanceTimersByTime(5_000)
+    assert.equal(signalWrites, 1)
+    assert.equal(projection.isStopping(), true)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('run-badges 上限裁剪：超限优先保留 running/failed 活跃会话并按时间淘汰最早 completed 会话', () => {
