@@ -272,6 +272,7 @@ export interface TerminalPipeOpenInput {
   args?: readonly string[]
   cwd: string
   env?: Record<string, string>
+  unsetEnv?: readonly string[]
   detached?: boolean
   detachable?: boolean
   timeoutMs?: number
@@ -316,6 +317,8 @@ export interface TerminalPipeProvider {
     options?: {
       cwd?: string
       env?: Record<string, string>
+      unsetEnv?: readonly string[]
+      detached?: boolean
       timeoutMs?: number
       /** True for fire-and-forget observation probes: the pipe leaves the plugin's liveTasks after handshake. */
       detachable?: boolean
@@ -326,6 +329,13 @@ export interface TerminalPipeProvider {
     opts?: { signal?: AbortSignal },
   ): Promise<TerminalEnvExecResult>
   canonicalizePath?(nodeId: string, targetPath: string): Promise<string>
+  readTextFileTail?(
+    nodeId: string,
+    dirPath: string,
+    fileName: string,
+    maxBytes?: number,
+  ): Promise<string | undefined>
+  redactText?(text: string): string
 }
 
 export interface TerminalChannelClient {

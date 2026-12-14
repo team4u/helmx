@@ -119,6 +119,7 @@ function createControlledScopedNodeFs(
     canonicalRoot: (signal) => run('canonicalRoot', () => fs.canonicalRoot(signal)),
     stat: (relPath, signal) => run('stat', () => fs.stat(relPath, signal)),
     readText: (relPath, opts) => run('readText', () => fs.readText(relPath, opts)),
+    readTextTail: (relPath, opts) => run('readTextTail', () => fs.readTextTail(relPath, opts)),
     writeTextCas: (relPath, content, opts) => run('writeTextCas', () => fs.writeTextCas(relPath, content, opts)),
     updateTextCas: (relPath, updater, opts) =>
       run('updateTextCas', () =>

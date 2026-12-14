@@ -19,7 +19,6 @@
  *   composer completer + context resolver, `Mod+K` search + commands, managed skill).
  */
 import { existsSync } from 'node:fs'
-import { realpath } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -295,6 +294,15 @@ const TERMINAL_XTERM_NPM_SPECS = [
 ] as const
 
 const MAX_EXEC_OUTPUT_BYTES = 2 * 1024 * 1024
+const MAX_DIAGNOSTIC_LOG_READ_BYTES = 256 * 1024
+const DEFAULT_DIAGNOSTIC_LOG_TAIL_BYTES = 4096
+
+function defaultExecCwdForPlatform(nodeId: string, platform: string | undefined): string {
+  if (platform === 'win32') {
+    return nodeId === 'local' ? (process.env['SystemRoot'] || 'C:\\') : 'C:\\Windows'
+  }
+  return '/'
+}
 
 function resolvePluginsPackageRoot(): string {
   let root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -357,28 +365,6 @@ function truncateUtf8ToBudget(text: string, maxBytes: number): { content: string
   return { content: kept.join('\n'), truncated: true }
 }
 
-/** Resolve canonical path on local host, walking up to the nearest existing ancestor if leaf doesn't exist. */
-async function canonicalizeLocalPath(targetPath: string): Promise<string> {
-  try {
-    return await realpath(targetPath)
-  } catch {
-    let current = resolve(targetPath)
-    const tail: string[] = []
-    for (;;) {
-      const parent = dirname(current)
-      if (parent === current) return resolve(targetPath)
-      tail.unshift(current.slice(parent.length).replace(/^[/\\]+/, ''))
-      current = parent
-      try {
-        const realParent = await realpath(current)
-        return join(realParent, ...tail)
-      } catch {
-        // Keep walking up.
-      }
-    }
-  }
-}
-
 export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): TerminalPipeProvider {
   const getNodeInfo = (nodeId: string): TerminalNodeDescriptor | undefined => {
     const listed = ctx.host.nodeIpc.listNodes?.()
@@ -416,20 +402,26 @@ export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): Termina
     options?: {
       cwd?: string
       env?: Record<string, string>
+      unsetEnv?: readonly string[]
+      detached?: boolean
       timeoutMs?: number
       detachable?: boolean
     },
   ): Promise<TerminalExecResult> => {
     const timeoutMs = Math.max(1_000, Math.min(60_000, options?.timeoutMs ?? 15_000))
-    const isTmuxNewSession = command === 'tmux' && args.includes('new-session')
+    const platform = getNodeInfo(nodeId)?.platform
+    const cwd = options?.cwd ?? defaultExecCwdForPlatform(nodeId, platform)
     let pipe
     try {
       pipe = await ctx.host.openPipeProcess(nodeId, {
         command,
         args,
-        cwd: options?.cwd ?? '/',
+        cwd,
         ...(options?.env !== undefined ? { env: options.env } : {}),
-        detached: isTmuxNewSession,
+        ...(options?.unsetEnv !== undefined && options.unsetEnv.length > 0
+          ? { unsetEnv: options.unsetEnv }
+          : {}),
+        detached: options?.detached === true,
         // Only forward an explicit opt-in so ordinary exec pipes keep their tracked (blocking) shape.
         ...(options?.detachable === true ? { detachable: true } : {}),
         timeoutMs,
@@ -551,26 +543,29 @@ export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): Termina
     }
   }
 
-  const canonicalizePath = async (nodeId: string, targetPath: string): Promise<string> => {
-    if (nodeId === 'local') {
-      return canonicalizeLocalPath(targetPath)
+  const canonicalizePath = async (nodeId: string, targetPath: string): Promise<string> =>
+    ctx.host.scopedFs({ nodeId, rootPath: targetPath }).canonicalRoot()
+
+  const readTextFileTail = async (
+    nodeId: string,
+    dirPath: string,
+    fileName: string,
+    maxBytes = DEFAULT_DIAGNOSTIC_LOG_TAIL_BYTES,
+  ): Promise<string | undefined> => {
+    try {
+      const budget = Math.max(256, Math.min(MAX_DIAGNOSTIC_LOG_READ_BYTES, Math.floor(maxBytes)))
+      const { content } = await ctx.host.scopedFs({ nodeId, rootPath: dirPath }).readTextTail(fileName, {
+        maxBytes: budget,
+      })
+      const trimmed = content.trim()
+      return trimmed.length > 0 ? trimmed : undefined
+    } catch {
+      return undefined
     }
-    const res = await exec(
-      nodeId,
-      'sh',
-      [
-        '-c',
-        'p="$1"; if [ -d "$p" ]; then cd -P -- "$p" && pwd -P; else d=$(dirname -- "$p"); b=$(basename -- "$p"); cd -P -- "$d" && printf "%s/%s\\n" "$(pwd -P)" "$b"; fi',
-        '_',
-        targetPath,
-      ],
-      { cwd: '/', timeoutMs: 5_000 },
-    )
-    if (res.exitCode !== 0 || res.stdout.trim() === '') {
-      throw new Error(res.stderr.trim() || `failed to canonicalize '${targetPath}' on node '${nodeId}'`)
-    }
-    return res.stdout.trim()
   }
+
+  const redactText = (text: string): string =>
+    typeof ctx.host.redact === 'function' ? ctx.host.redact(text) : text
 
   return {
     getNodeInfo,
@@ -587,6 +582,8 @@ export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): Termina
         opts,
       ),
     canonicalizePath,
+    readTextFileTail,
+    redactText,
   }
 }
 
@@ -965,12 +962,13 @@ export function createTerminalPlugin(): PluginDefinition {
 
       registerScopedAction<{ nodeId: string; refresh?: boolean }, TerminalProbeNodeResult>({
         id: 'probe_node',
-        description: 'Probe a node for tmux capabilities and installed CLI presets',
+        description:
+          'Probe a compute node for terminal multiplexer capabilities (tmux on POSIX, psmux on Windows) and installed CLI presets',
         idempotent: true,
         inputSchema: PROBE_NODE_INPUT_SCHEMA,
         outputSchema: PROBE_NODE_OUTPUT_SCHEMA,
         cliCommand: ['terminal', 'probe'],
-        cliDescription: 'Probe a compute node for tmux capabilities and installed CLI presets',
+        cliDescription: 'Probe a compute node for terminal multiplexer capabilities and installed CLI presets',
         handler(input, scope) {
           if (
             scope?.restricted === true &&
@@ -990,12 +988,12 @@ export function createTerminalPlugin(): PluginDefinition {
 
       registerScopedAction<CreateTerminalInput, { item: TerminalViewItem; deduplicated: boolean }>({
         id: 'create',
-        description: 'Create a persistent tmux terminal on a POSIX node',
+        description: 'Create a persistent terminal on a local or remote compute node (tmux on POSIX, psmux on Windows)',
         idempotent: false,
         inputSchema: CREATE_INPUT_SCHEMA,
         outputSchema: CREATE_OUTPUT_SCHEMA,
         cliCommand: ['terminal', 'create'],
-        cliDescription: 'Create a persistent terminal on a local or remote POSIX compute node',
+        cliDescription: 'Create a persistent terminal on a local or remote compute node',
         handler(input, scope, context) {
           return manager.create(
             {

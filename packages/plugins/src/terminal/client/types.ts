@@ -118,7 +118,10 @@ export type TerminalProbePresetStatus = Pick<TerminalProbePresetAvailability, 'i
 export interface TerminalProbeNodeResult {
   nodeId: string
   online: boolean
-  capabilities: Pick<NodeTmuxCapabilities, 'platform' | 'supported' | 'tmuxAvailable' | 'tmuxVersion' | 'errorMessage'>
+  capabilities: Pick<
+    NodeTmuxCapabilities,
+    'platform' | 'supported' | 'backend' | 'status' | 'available' | 'version' | 'errorMessage'
+  >
   presets: TerminalProbePresetStatus[]
 }
 
@@ -433,21 +436,39 @@ export function formatPresetModelsText(models: readonly TerminalPresetModelOptio
 export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProbeNodeResult {
   const rec = asRecord(raw)
   const caps = asRecord(rec?.['capabilities'])
-  if (!rec || !caps) return { nodeId, online: false, capabilities: { platform: '', supported: false, tmuxAvailable: false }, presets: [] }
+  if (!rec || !caps) {
+    return {
+      nodeId,
+      online: false,
+      capabilities: { platform: '', supported: false, backend: 'tmux', status: 'error', available: false },
+      presets: [],
+    }
+  }
   const presets: TerminalProbePresetStatus[] = []
   for (const pRaw of Array.isArray(rec['presets']) ? rec['presets'] : []) {
     const p = asRecord(pRaw)
     const id = p ? readStr(p, 'id') : undefined
     if (p && id !== undefined) presets.push({ id, available: p['available'] === true })
   }
+  const backend = caps['backend'] === 'psmux' ? 'psmux' : 'tmux'
+  const available = caps['available'] === true
+  const rawStatus = caps['status']
+  const status =
+    rawStatus === 'ready' || rawStatus === 'missing' || rawStatus === 'incompatible' || rawStatus === 'error'
+      ? rawStatus
+      : available
+        ? 'ready'
+        : 'error'
   return {
     nodeId: readStr(rec, 'nodeId') || nodeId,
     online: rec['online'] === true,
     capabilities: {
       platform: readStr(caps, 'platform') ?? '',
       supported: caps['supported'] === true,
-      tmuxAvailable: caps['tmuxAvailable'] === true,
-      ...opt('tmuxVersion', readStr(caps, 'tmuxVersion')),
+      backend,
+      status,
+      available,
+      ...opt('version', readStr(caps, 'version')),
       ...opt('errorMessage', readTrimmed(caps, 'errorMessage')),
     },
     presets,
