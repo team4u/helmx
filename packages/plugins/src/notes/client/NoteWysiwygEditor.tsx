@@ -82,6 +82,7 @@ export interface NoteWysiwygEditorProps {
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
   onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
+  onEditorHandleChange?: (editor: MarkdownEditorHandle | null) => void
   loader?: MarkdownEditorLoader
 }
 
@@ -209,6 +210,10 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MarkdownEditorHandle | null>(null)
+  const assignEditorRef = useCallback((handle: MarkdownEditorHandle | null): void => {
+    editorRef.current = handle
+    latestRef.current.props.onEditorHandleChange?.(handle)
+  }, [])
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null)
   const didAutoFocusRef = useRef(false)
   const didHandleBodyReadyRef = useRef(false)
@@ -757,7 +762,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
         onCompositionEnd={handleCompositionEnd}
       >
         <MarkdownEditor
-          ref={editorRef}
+          ref={assignEditorRef}
           variant="document"
           className="notes-wysiwyg-root"
           allowSourceMode={false}

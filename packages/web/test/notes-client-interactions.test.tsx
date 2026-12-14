@@ -1243,17 +1243,63 @@ describe('notes-client-interactions', () => {
     })
     mem.indexData.notes = mem.indexData.notes.map((n) =>
       n.path === 'inbox/2026-04/20260412-1030-idea.md'
-        ? { ...n, preview: 'Line one summary\n\n• Bullet item A\n• Bullet item B' }
-        : n,
+        ? {
+            ...n,
+            preview: [
+              'Line one **summary** with [spec](./spec.md).',
+              '',
+              '- Bullet item A',
+              '- [x] Done item B',
+              '',
+              '| Col | Val |',
+              '| --- | ---: |',
+              '| Alpha | 42 |',
+            ].join('\n'),
+          }
+        : n.path === 'topics/linked.md'
+          ? {
+              ...n,
+              preview: [
+                '| 1 | 2 | 3 |',
+                '| :- | :- | :- |',
+                '| 王 | | |',
+                '| 啊 | | |',
+                '',
+                '> [!TIP]',
+                '> 1',
+              ].join('\n'),
+            }
+          : n,
     )
 
     await withNotesMounted({ onAction: mem.onAction }, {}, async ({ stageHost, getParams, harness }) => {
       const ideaCard = findCard(stageHost, 'Quick Architecture Idea')
-      assert.equal(
-        ideaCard.querySelector('.notes-card-excerpt')?.textContent,
-        'Line one summary\n\n• Bullet item A\n• Bullet item B',
+      const ideaPreview = ideaCard.querySelector('.notes-card-preview') as HTMLElement
+      assert.ok(ideaPreview !== null)
+      assert.equal(ideaPreview.querySelector('strong')?.textContent, 'summary')
+      assert.equal(ideaPreview.querySelector('.notes-card-md-link')?.textContent, 'spec')
+      assert.equal(ideaPreview.querySelectorAll('ul li').length, 2)
+      assert.equal(ideaPreview.querySelector('.notes-card-md-check')?.getAttribute('data-checked'), 'true')
+      assert.equal(ideaPreview.querySelectorAll('table thead th').length, 2)
+      assert.equal(ideaPreview.querySelectorAll('table tbody td')[1]?.textContent, '42')
+      // Non-interactive preview guarantee: zero nested links, buttons, or tab stops inside card preview
+      assert.equal(ideaPreview.querySelectorAll('a, button, input, [tabindex]').length, 0)
+
+      // Milkdown 1-dash delimiter table (`| :- | :- | :- |`) with empty cells renders as a real table + tip alert
+      const linkedCard = findCard(stageHost, 'Linked Guide')
+      const linkedPreview = linkedCard.querySelector('.notes-card-preview') as HTMLElement
+      assert.ok(linkedPreview !== null)
+      assert.deepEqual(
+        [...linkedPreview.querySelectorAll('table thead th')].map((el) => el.textContent),
+        ['1', '2', '3'],
       )
-      assert.ok((findCard(stageHost, 'Vault Overview').querySelector('.notes-card-excerpt')?.textContent ?? '').includes('Read the linked guide'))
+      assert.equal(linkedPreview.querySelectorAll('table tbody tr').length, 2)
+      assert.deepEqual(
+        [...linkedPreview.querySelectorAll('table tbody tr')[0]!.querySelectorAll('td')].map((el) => el.textContent),
+        ['王', '\u00A0', '\u00A0'],
+      )
+      assert.ok(linkedPreview.querySelector('.notes-card-md-quote--tip') !== null)
+      assert.ok((findCard(stageHost, 'Vault Overview').querySelector('.notes-card-preview')?.textContent ?? '').includes('Read the linked guide'))
 
       const ideaMainBtn = ideaCard.querySelector('.notes-card-main') as HTMLButtonElement
       const ideaMoreBtn = ideaCard.querySelector('.notes-card-more-btn') as HTMLButtonElement

@@ -54,7 +54,6 @@ export const MARKDOWN_EDITOR_COPY = {
   linkOpen: { en: 'Open link', 'zh-CN': '打开链接' },
   linkApply: { en: 'Apply', 'zh-CN': '应用' },
   linkRemove: { en: 'Remove', 'zh-CN': '移除' },
-  findAndReplace: { en: 'Find & replace', 'zh-CN': '查找与替换' },
   findBarAria: { en: 'Find and replace in document', 'zh-CN': '文内查找与替换' },
   findPlaceholder: { en: 'Find in document...', 'zh-CN': '在文中查找...' },
   findInputAria: { en: 'Find text', 'zh-CN': '查找文本' },
@@ -162,7 +161,6 @@ export type MarkdownEditorCopyKey = keyof typeof MARKDOWN_EDITOR_COPY
 // ---- Shortcut matching & toolbar tooltip formatting ----
 
 export const MARKDOWN_TOOLBAR_LINK_SHORTCUT = 'Mod+Shift+K' as const
-export const MARKDOWN_TOOLBAR_FIND_SHORTCUT = 'Mod+F' as const
 export const MARKDOWN_TASK_TOGGLE_CHECKED_SHORTCUT = 'Mod+Shift+Enter' as const
 
 export interface EditorShortcutKeyEventLike {

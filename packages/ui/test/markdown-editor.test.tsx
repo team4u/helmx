@@ -1546,14 +1546,19 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
 
     const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
 
-    // 2) WYSIWYG Find & Replace: count, case toggle, replace-one without loop, single-transaction Replace All + 1-step Undo, Esc dismiss
+    // 2) WYSIWYG Find & Replace: formatting toolbar stays pure (no Find button); open via Mod+F / handle.openFind
     await withStatefulEditor(
       'Alpha beta **Alpha**.\n\nalpha gamma Alpha.',
       { variant: 'document', loader },
       async ({ host, pm, ref, getVal }) => {
-        const openFindBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Find & replace"]')!
-        assert.ok(openFindBtn !== null)
-        await actClick(openFindBtn)
+        assert.ok(
+          host.querySelector('button[aria-label="Find & replace"]') === null,
+          'formatting toolbar must stay pure formatting without a Find button',
+        )
+        await actEvent(
+          pm,
+          new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true }),
+        )
         await waitForCondition(() => host.querySelector('[data-md-find-bar="true"]') !== null)
 
         const findBar = host.querySelector<HTMLElement>('[data-md-find-bar="true"]')!
@@ -1643,7 +1648,10 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       const preBefore = host.querySelector<HTMLElement>('.helmx-md-codeblock-pre')!
       assert.ok(preBefore.classList.contains('helmx-md-codeblock-pre--collapsed'))
 
-      await actClick(host.querySelector('button[aria-label="Find & replace"]'))
+      await actRender(() => {
+        mermaidRef.current!.openFind({ replace: false })
+      })
+      await waitForCondition(() => host.querySelector('[data-md-find-bar="true"]') !== null)
       const findInput = host.querySelector<HTMLInputElement>('input[aria-label="Find text"]')!
       await actType(findInput, 'NeedleNode')
       await waitForCondition(() => host.querySelector('.helmx-md-find-count')?.textContent === '1/1')
@@ -1655,16 +1663,18 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       assert.ok(mermaidVal.includes('NeedleNode'))
     })
 
-    // 4) Source mode Find & Replace works on textarea
+    // 4) Source mode Find & Replace works on textarea via imperative openFind({ replace: true })
     await withStatefulEditor(
       'foo bar foo',
       { variant: 'document', defaultMode: 'source', loader },
-      async ({ host, getVal }) => {
-        await actClick(host.querySelector('button[aria-label="Find & replace"]'))
+      async ({ host, ref, getVal }) => {
+        await actRender(() => {
+          ref.current!.openFind({ replace: true })
+        })
+        await waitForCondition(() => host.querySelector('[data-md-find-bar="true"]') !== null)
         const findBar = host.querySelector<HTMLElement>('[data-md-find-bar="true"]')!
         await actType(findBar.querySelector<HTMLInputElement>('input[aria-label="Find text"]')!, 'foo')
         assert.equal(findBar.querySelector('.helmx-md-find-count')?.textContent, '1/2')
-        await actClick(findBar.querySelector('button[aria-label="Toggle replace"]'))
         await actType(findBar.querySelector<HTMLInputElement>('input[aria-label="Replacement text"]')!, 'baz')
         await actClick(
           [...findBar.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Replace all')!,

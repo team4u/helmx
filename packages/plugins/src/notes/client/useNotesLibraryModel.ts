@@ -59,6 +59,7 @@ import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
 import type { UploadedVaultAsset } from './asset-cache.ts'
 import { NOTES_COPY } from './copy.ts'
+import { extractVisibleCardPreviewText } from './card-markdown.ts'
 import { buildCopyableNoteMarkdown } from './note-title.ts'
 import { isNoteSessionDirty, type NoteTabSession } from './note-session.ts'
 import { consumePendingInitialEdit, invalidateNotesCacheForMetaRev } from './notes-cache.ts'
@@ -841,7 +842,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       const snippet = hit.snippet?.trim() ?? ''
       if (snippet === '') continue
       const summary = vaultDomain.summaryByPath.get(hit.path)
-      const cardText = (summary?.preview !== undefined && summary.preview !== '' ? summary.preview : summary?.excerpt ?? '').toLowerCase()
+      const rawCardSource =
+        summary?.preview !== undefined && summary.preview !== '' ? summary.preview : (summary?.excerpt ?? '')
+      const cardText = extractVisibleCardPreviewText(rawCardSource).toLowerCase()
       const alreadyVisible = tokens.length > 0 && tokens.every((tok) => cardText.includes(tok))
       if (!alreadyVisible) {
         map[hit.path] = snippet

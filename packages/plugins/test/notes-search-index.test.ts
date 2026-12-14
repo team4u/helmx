@@ -614,7 +614,7 @@ test('NotesSearchIndex: incremental syncVault skips unchanged (mtimeMs, size) fi
 
       const summaries1 = idx.listVaultSummaries('default')
       assert.deepEqual(summaries1.map((s) => s.path), ['topics/b.md', 'inbox/a.md'])
-      assert.equal(summaries1[1]!.preview, '第一行\n\n• 要点 1\n• 要点 2')
+      assert.equal(summaries1[1]!.preview, '第一行\n\n- 要点 1\n- 要点 2')
 
       // 2) Second sync with identical (mtimeMs, size) performs ZERO readNote calls
       readCalls.length = 0
@@ -631,7 +631,7 @@ test('NotesSearchIndex: incremental syncVault skips unchanged (mtimeMs, size) fi
 
       const summaries2 = idx.listVaultSummaries('default')
       assert.deepEqual(summaries2.map((s) => s.path), ['inbox/a.md'])
-      assert.equal(summaries2[0]!.preview, '更新后的多行正文\n\n• 新要点')
+      assert.equal(summaries2[0]!.preview, '更新后的多行正文\n\n- 新要点')
     } finally {
       idx.close()
     }

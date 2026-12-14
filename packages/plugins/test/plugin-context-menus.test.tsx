@@ -465,7 +465,7 @@ describe('built-in plugin context menus', () => {
     const host = await mountWithProviders(makePluginCtx('builtin:notes'), e(StreamHarness))
     const card = host.querySelector<HTMLElement>('.notes-card')!
     const cardMain = card.querySelector<HTMLButtonElement>('.notes-card-main')!
-    const excerptEl = card.querySelector<HTMLElement>('.notes-card-excerpt')!
+    const excerptEl = card.querySelector<HTMLElement>('.notes-card-preview')!
 
     // 1. Active text selection inside card passes through native Copy context menu
     selectTextInside(excerptEl)
