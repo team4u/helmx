@@ -688,7 +688,9 @@ test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: memory 按直出/元工具投�
     assert.ok(directMem.text.includes('`memory_search`'))
     assert.ok(directMem.text.includes('`memory_set`'))
     assert.ok(directMem.text.includes('`memory_delete`'))
+    assert.ok(directMem.text.includes('never store task progress/completion status'))
     assert.ok(directTopics.text.includes('<memory_topics>'))
+    assert.ok(directTopics.text.includes('Read an L1 topic body on demand only when the task actually touches that domain:'))
     assert.ok(directTopics.text.includes('- `deploy-notes`: Hub 3202 deployment facts'))
     assertNoNativeLeak(directBlocks)
 

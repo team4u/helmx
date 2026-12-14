@@ -1,6 +1,6 @@
 /**
  * builtin:memory: autonomous per-Profile hierarchical long-term memory plugin
- * (L0 `MEMORY.md`, L1 `memory/<topic>.md`, `update_memory`, compaction + daily Dream).
+ * (L0 `MEMORY.md`, L1 `memory/<topic>.md`, `update_memory`, and daily Dream).
  */
 import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
@@ -18,7 +18,7 @@ import {
   type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
-import { getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
+import { reportPluginError } from './shared-helpers.js'
 import {
   assertTopicId,
   collapseTopicDescription,
@@ -72,7 +72,6 @@ export {
   createDreamEngine,
   dreamBudgetChars,
   dreamSafeTargetChars,
-  extractCompactionSummaryText,
   parseDreamModelOutput,
   pruneCandidatesToCap,
   selectCandidatesForDream,
@@ -89,7 +88,6 @@ export {
   DREAM_TOPIC_TARGET_CHARS,
   DREAM_TOPICS_READ_BUDGET_CHARS,
   MAX_CANDIDATE_ASSISTANT_CHARS,
-  MAX_CANDIDATE_COMPACTION_CHARS,
   MAX_CANDIDATE_HUMAN_CHARS,
   type DreamCandidate,
   type DreamClock,
@@ -113,7 +111,7 @@ export interface MemoryPluginDoc {
 
 const MEMORY_TRUNCATION_NOTE = `\n[ helmx note: MEMORY.md exceeds the ${MAX_MEMORY_CHARS}-character cap; the above is the first ${MAX_MEMORY_CHARS} characters; use update_memory(mode='replace') to consolidate and trim memory ]`
 const EXTERNAL_MEMORY_TRUNCATION_NOTE = `\n[ helmx note: MEMORY.md exceeds the ${MAX_MEMORY_CHARS}-character cap; the above is the first ${MAX_MEMORY_CHARS} characters ]`
-const MEMORY_USAGE_NOTE = `Follow <memory> rules by default (user overrides). Call \`update_memory\` only for explicit remember/forget or corrections (Dream handles turns); prefer \`mode="replace"\` when updating rules (read L1 via \`builtin:memory.get\` first). L0 <=${MAX_MEMORY_CHARS}, L1 \`target="<slug>"\` <=8k; skip transient/repo facts.`
+const MEMORY_USAGE_NOTE = `Follow <memory> (user overrides). Call \`update_memory\` only for explicit remember/forget or durable corrections (prefer \`mode="replace"\`; read L1 via \`builtin:memory.get\` first). L0 <=${MAX_MEMORY_CHARS}, L1 \`target\` <=8k (recurring domains only). Never store task progress/status, workspace/live facts, or memory meta-rules.`
 
 const OPT_PROFILE_ID = s.optional(SCHEMA_PRIMITIVES.nonEmptyString)
 const PROFILE_SELECTOR_INPUT = s.object({ profileId: OPT_PROFILE_ID })
@@ -285,11 +283,11 @@ function buildExternalMemoryMcpGuideLines(mcp: ExternalAgentContextMcpInfo): str
   }
   if (setTool !== undefined && deleteTool !== undefined) {
     lines.push(
-      `When not in read-only mode, on explicit user requests to remember, forget, or correct durable cross-session preferences, update Helmx Profile memory via \`${formatExternalMcpTool(setTool)}\` (or delete topics via \`${formatExternalMcpTool(deleteTool)}\`) rather than only agent-local memory.`,
+      `When not in read-only mode, on explicit user requests to remember, forget, or correct durable cross-session preferences, guardrails, or non-derivable pitfalls, update Helmx Profile memory via \`${formatExternalMcpTool(setTool)}\` (or delete topics via \`${formatExternalMcpTool(deleteTool)}\`) rather than only agent-local memory; never store task progress/completion status, workspace code/docs facts, live-queryable state, one-off task topics, or meta-rules about maintaining memory.`,
     )
   } else if (setTool !== undefined) {
     lines.push(
-      `When not in read-only mode, on explicit user requests to remember, forget, or correct durable cross-session preferences, update Helmx Profile memory via \`${formatExternalMcpTool(setTool)}\` rather than only agent-local memory.`,
+      `When not in read-only mode, on explicit user requests to remember, forget, or correct durable cross-session preferences, guardrails, or non-derivable pitfalls, update Helmx Profile memory via \`${formatExternalMcpTool(setTool)}\` rather than only agent-local memory; never store task progress/completion status, workspace code/docs facts, live-queryable state, one-off task topics, or meta-rules about maintaining memory.`,
     )
   } else if (deleteTool !== undefined) {
     lines.push(
@@ -302,6 +300,7 @@ function buildExternalMemoryMcpGuideLines(mcp: ExternalAgentContextMcpInfo): str
 const buildExternalTopicsSectionText = (topics: readonly MemoryTopicSummary[]): string =>
   [
     '<memory_topics>',
+    'Read an L1 topic body on demand only when the task actually touches that domain:',
     ...topics.map((t) => `- \`${t.topic}\`: ${collapseTopicDescription(t.description) || t.topic}`),
     '</memory_topics>',
   ].join('\n')
@@ -311,8 +310,8 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
     id: MEMORY_PLUGIN_ID,
     name: { en: 'Long-term Memory', 'zh-CN': '长期记忆' },
     description: {
-      en: 'Autonomous hierarchical long-term memory: manages L0 MEMORY.md, L1 memory/<topic>.md, update_memory tool, and compaction/daily Dream.',
-      'zh-CN': '自主分层长期记忆：按 Profile 管理 L0 MEMORY.md、L1 主题记忆、update_memory 工具与压缩/每日 Dream 整理。',
+      en: 'Autonomous hierarchical long-term memory: manages L0 MEMORY.md, L1 memory/<topic>.md, update_memory tool, and daily Dream.',
+      'zh-CN': '自主分层长期记忆：按 Profile 管理 L0 MEMORY.md、L1 主题记忆、update_memory 工具与每日 Dream 整理。',
     },
     icon: 'sparkles',
     version: '0.1.0',
@@ -622,7 +621,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.tool<Infer<typeof UPDATE_MEMORY_INPUT_SCHEMA>>({
         name: 'update_memory',
-        description: `Update the current top-level Profile's L0 MEMORY.md (cap ${MAX_MEMORY_CHARS} chars) or an L1 topic memory file (target="<kebab-slug>", cap ${MAX_TOPIC_CHARS} chars; mode="append"|"replace"|"delete"). Prefer mode="replace" to update/correct existing rules; read an existing L1 topic via builtin:memory.get before replacing it.`,
+        description: `Update the current top-level Profile's L0 MEMORY.md (cap ${MAX_MEMORY_CHARS} chars) or an L1 topic memory file (target="<kebab-slug>", cap ${MAX_TOPIC_CHARS} chars; mode="append"|"replace"|"delete"). Store only durable cross-session preferences, corrections, or non-derivable pitfalls; never store task progress/completion status, workspace code/docs facts, live-queryable state, one-off task topics, or meta-rules about maintaining memory. Prefer mode="replace" to update/correct existing rules; read an existing L1 topic via builtin:memory.get before replacing it.`,
         inputSchema: UPDATE_MEMORY_INPUT_SCHEMA,
         async execute(input, context) {
           const conversation = ctx.host.getConversation(context.conversationId)
@@ -694,7 +693,6 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           },
           listModels: () => ctx.host.listModels(),
           listConversations: (f) => ctx.host.listConversations(f),
-          getConversation: (id) => getConversationOrUndefined(ctx.host, id),
           store,
           profiles: { list: async () => ctx.host.profiles.list() },
           isMemoryEnabled: isEnabled,
@@ -710,7 +708,6 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           if (typeof profileId === 'string' && profileId !== '') pruneDeletedProfile(profileId)
         }
       })
-      ctx.host.onEvent('conversation.entry', (payload) => dream.collectFromCompactionEntry(payload))
       ctx.hook.onTurnSettled((payload) => dream.collectFromSettledTurn(payload))
       ctx.service({
         id: 'memory-dream',

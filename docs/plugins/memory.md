@@ -1,12 +1,12 @@
 # 长期记忆（`builtin:memory`）
 
-`builtin:memory` 为每个角色（Profile）维护一套**两层结构化 Markdown 长期记忆**（常驻 L0 `MEMORY.md` + 按需召回 L1 `memory/<topic>.md`），并通过回合结论采集、长会话上下文压缩（`pi.compaction`）联动与每日自动整理（Dream）沉淀知识，兼顾长会话不失忆、Prompt Cache 稳定与每回合低 Token 开销。
+`builtin:memory` 为每个角色（Profile）维护一套**两层结构化 Markdown 长期记忆**（常驻 L0 `MEMORY.md` + 按需召回 L1 `memory/<topic>.md`），并通过纯 `turn_settled` 回合采集与每日保守 Dream 整理沉淀跨会话增量知识，兼顾长期不失忆、低噪音、Prompt Cache 稳定与每回合低 Token 开销。
 
 ## 为什么好用 / 适用场景
 
-- **热冷分层、保住 Prompt Cache**：L0 `MEMORY.md`（上限 `4,000` 字符）只保留全局偏好与跨项目硬约定，顶层会话每回合稳定注入；成块的领域/项目/排障细节下沉到 L1 `memory/<topic>.md`（单篇 `8,000` 字符，每角色最多 `32` 篇），每回合仅注入稳定的一行目录索引（不含动态字数），需要时再通过 `builtin:memory.get` / `search` 按需读取，在普通模式与只读 `/plan` 模式下均可使用。
-- **长会话压缩不断忆**：除常规人类纠偏与助手结论摘要外，顶层会话触发 `pi.compaction` 上下文压缩时，高信噪比压缩摘要会自动进入候选并异步拉起后台 Dream 整理，避免长会话知识锁死在旧上下文里。
-- **单锁多文件 CAS + 预算自愈**：Dream 提示词直接明示当次硬预算与主题上限，超限触发一次带原记忆基线的定向压缩修复轮，写回时在单把 Profile 文件锁内对 `MEMORY.md` 与全部主题做联合 `sha256` 校验，绝不覆盖整理期间的人工修改。
+- **热冷分层、保住 Prompt Cache**：L0 `MEMORY.md`（上限 `4,000` 字符）只保留全局偏好、行为纠偏与跨项目硬约定，顶层会话每回合稳定注入；成块的非代码仓隐性背景或跨会话高频踩坑下沉到 L1 `memory/<topic>.md`（单篇 `8,000` 字符，每角色最多 `32` 篇），每回合仅注入稳定的一行目录索引（不含动态字数），需要时再通过 `builtin:memory.get` / `search` 按需读取，在普通模式与只读 `/plan` 模式下均可使用。
+- **宁漏勿滥与单一事实来源（SSOT）**：只记录 30 天后依然改变行为且无法从代码/仓库文档（`AGENTS.md`/`docs/`）或系统工具实时查到的隐性知识；严禁记录任务进度/完成态（“已保存/已校验/尚未触发”）、一次性任务产物与路径、仓库已有规范、或关于如何维护记忆的自指元规则（长篇排障复盘归 `builtin:notes`，记忆最多留一句检索指针）。
+- **单锁多文件 CAS + 预算自愈**：Dream 提示词直接明示当次硬预算、保守准入门槛、存量垃圾清退权与主题上限，超限触发一次带原记忆基线的定向压缩修复轮，写回时在单把 Profile 文件锁内对 `MEMORY.md` 与全部主题做联合 `sha256` 校验，绝不覆盖整理期间的人工修改。
 
 ## 快速上手
 
@@ -69,15 +69,15 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 
 ### 3. 候选采集与 Dream 自动整理引擎
 
-1. **双源有界采集（`turn_settled` + `pi.compaction`）**：
-   - `turn_settled`（`outcome === 'completed'`、顶层 `ownedBy === 'human'`）：抽取并去噪脱敏人类输入（`<= 1,500` 字符，保留 Markdown 标题/列表/加粗要点与中文短纠偏，过滤纯寒暄确认词），并从 `assistantText` 提取头尾有界助手结果摘要（`<= 800` 字符）。
-   - `conversation.entry`（`pi.compaction`）：提取 `role === 'user'` 压缩摘要，剥离围栏代码块后先脱敏再截断（`<= 4,000` 字符），按 `(conversationId, entryId)` 幂等去重入队，并在满池淘汰与 `20,000` 字符发送预算挑选中优先保留。
-   - 候选池落盘 `<dataDir>/plugins/builtin%3Amemory/dream/<profileId>/candidates.json`（上限 `64` 条、`14` 天 TTL）；文件损坏时显式报 `500 dream_candidates_corrupt` 且不清空原文件。
-2. **定时与事件自动触发**：
+1. **纯 `turn_settled` 单源有界采集**：
+   - 仅监听标准 `turn_settled` 钩子（`outcome === 'completed'`、顶层 `ownedBy === 'human'`）：抽取并去噪脱敏人类输入（`<= 1,500` 字符，保留 Markdown 标题/列表/加粗要点与中文短纠偏，过滤纯寒暄确认词），并附带头尾有界的 `assistantText`（`<= 800` 字符）**仅作只读指代消歧上下文**（严禁单凭助手总结或任务产出生成记忆）。
+   - 不采集 `pi.compaction` 短期工作态交接摘要，避免将半截任务进度灌入长期记忆或在中途写回记忆击穿活跃会话的 Prompt Cache。
+   - 候选池落盘 `<dataDir>/plugins/builtin%3Amemory/dream/<profileId>/candidates.json`（上限 `64` 条、`14` 天 TTL，满池按新近优先裁剪）；文件损坏时显式报 `500 dream_candidates_corrupt` 且不清空原文件。
+2. **定时与积满自动触发**：
    - 每日本地 `03:00`（`createDurableScheduler` claim-before-sweep）扫掠清理过期候选并整理。
-   - 全局开关与该 Profile 开关开启时，若刚入队 `pi.compaction` 摘要，或待整理候选达 `>= 32` 条 / 总字符 `>= 20,000` 字符，立即异步拉起单飞 `dreamFor`；在途期间新到触发通过尾随标记在 `applied: true` 收敛后补跑一轮；自动运行失败或 CAS 冲突后施加 `1` 小时冷却防空转（不阻塞手动与每日定时）。
-3. **动态预算注入、分流校验、修复轮与分级通知**：
-   - **预算透明化与主题分流**：系统与用户提示词明示当次目标线与硬拒绝上限 `min(4000, max(3000, 当前长度))`、保留优先级（硬红线/纠偏 > 身份与偏好 > 跨项目工作流与决策）、反空洞化保留精确值、无实质新增时原样返回（保住 Prompt Cache）及语言一致性；现有主题按候选关键词重叠度在 `40,000` 字符读取预算内全文展示，超预算未展示主题标记只读索引并由代码硬拦截盲改/盲删（`unseen_topic_mutation`）。
+   - 全局开关与该 Profile 开关开启时，若待整理候选达 `>= 32` 条或总字符 `>= 20,000` 字符，异步拉起单飞 `dreamFor`；在途期间新到触发通过尾随标记在 `applied: true` 收敛后补跑一轮；自动运行失败或 CAS 冲突后施加 `1` 小时冷却防空转（不阻塞手动与每日定时）。
+3. **保守过滤、存量清退、修复轮与分级通知**：
+   - **严准入、常态 No-op 与主动清退**：系统与用户提示词明示当次目标线与硬拒绝上限 `min(4000, max(3000, 当前长度))`、严格准入门槛（30 天行为改变测试 + SSOT 非可现查原则，常规干活回合原样返回 `topics: []` 为常态）、L1 高门槛（不为单次偶发任务建主题）、唯有人类意图/纠偏/确认可产出规则（助手摘录仅消歧）、主动清退存量中混入的任务进度/重复仓库规范/自指元规则（清退后无实质价值的主题直接 `delete`），以及反空洞化与语言一致性；现有主题按候选关键词重叠度在 `40,000` 字符读取预算内全文展示，超预算未展示主题标记只读索引并由代码硬拦截盲改/盲删（`unseen_topic_mutation`）。
    - **脱敏后校验与单次压缩修复轮**：严格裸 JSON `{"memory": string, "topics"?: [...]}` 校验在 `redact` 之后执行并附完整诊断 `{ reason, target, length, budget, cap }`；若首轮仅因长度或篇数超限被拒（`over_cap` / `over_budget` / `over_topic_cap` / `too_many_topics`），在同一 `300s` 截止计时内发起一次独立压缩修复轮（携带基准 `MEMORY.md`、可写/只读主题清单与已脱敏草稿，要求压至 `85%` 安全目标线，不重发 `20k` 候选）；写回锁内若遇二次脱敏超限同样映射到 `failRun` 落库。
    - **单飞统一分级通知与 ACP 模型门禁**：Dream 依赖无状态补全；若未在 `builtin:memory` 插件设置中配置 `dreamModel` 且角色生效模型为外部 ACP（`executionMode === 'agent_turn'`），单次整理会优雅跳过并记录 `reason: 'agent_turn_model_unsupported'`（Web 界面 Dream 状态区据此展示明确配置引导，不触发报错告警）。模型输出被拒或 CAS 冲突仅发单条 `warning` 通知（附可操作建议与脱敏诊断，候选全部保留）；受控停机 `stop()` 产生的中止静默收敛，真实模型/IO 故障报 `error`。
 
@@ -110,7 +110,7 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 | :--- | :--- |
 | 插件入口（动作/工具/钩子/插槽/服务接线） | `packages/plugins/src/memory.ts` |
 | 记忆文件存储（L0/L1、文件锁、多文件原子 CAS） | `packages/plugins/src/memory/store.ts` |
-| Dream 引擎（双源采集、事件触发、修复轮、CAS 写回） | `packages/plugins/src/memory/dream.ts` |
+| Dream 引擎（单源采集、积满与定时触发、修复轮、CAS 写回） | `packages/plugins/src/memory/dream.ts` |
 | 受管技能资产 | `packages/plugins/src/memory/skill/SKILL.md` |
 | 前端组件与文案 | `packages/plugins/src/memory/client/` |
 | 测试 | `packages/plugins/test/memory-plugin.test.ts`、`packages/plugins/test/memory-dream.test.ts`、`packages/web/test/memory-client-interactions.test.ts` |

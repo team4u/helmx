@@ -2,7 +2,7 @@
  * builtin:memory 每日 Dream（记忆整理）测试。
  *
  * 覆盖：纯函数校验/噪声剥离/时区/长延迟分段、MemoryStore CAS & 脱敏、候选采集过滤/脱敏/去重、
- * dream 执行/修复轮/CAS 冲突/多文件冲突、调度/claim/重启/TTL/取消/并发收敛、compaction 联动与真实组合层。
+ * dream 执行/修复轮/CAS 冲突/多文件冲突、调度/claim/重启/TTL/取消/并发收敛与真实组合层。
  */
 import { test, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
@@ -39,7 +39,6 @@ import {
   createDreamEngine,
   dreamBudgetChars,
   dreamSafeTargetChars,
-  extractCompactionSummaryText,
   looksLikeLowValueHumanInput,
   nextDailyRunAt,
   parseDreamModelOutput,
@@ -251,7 +250,6 @@ function makeEngineHarness(
         return completeTextImpl(input)
       },
       listConversations: () => [makeConversationSummary({ id: 1, profileId: 'assistant' })],
-      getConversation: (id) => (id === 1 ? makeConversationSummary({ id: 1, profileId: 'assistant' }) : undefined),
       store,
       profiles: { list: () => profilesListImpl() },
       isMemoryEnabled: () => memoryEnabled,
@@ -314,9 +312,9 @@ test('dream 纯函数：parseDreamModelOutput 严格校验（单一裸 JSON 对�
   assert.equal(dreamBudgetChars(MAX_MEMORY_CHARS + 2_000), MAX_MEMORY_CHARS)
 })
 
-test('dream 纯函数：selectCandidatesForDream 与 pruneCandidatesToCap 优先保留 compaction 且新近优先、按时间送出', () => {
-  const make = (id: string, collectedAt: number, humanText: string, kind?: 'turn' | 'compaction'): DreamCandidate => ({
-    id, ...(kind ? { kind } : {}), conversationId: 1, conversationTitle: 't', humanText, collectedAt,
+test('dream 纯函数：selectCandidatesForDream 与 pruneCandidatesToCap 按新近优先裁剪与选送、按时间正序输出', () => {
+  const make = (id: string, collectedAt: number, humanText: string): DreamCandidate => ({
+    id, conversationId: 1, conversationTitle: 't', humanText, collectedAt,
   })
   const [a, b, c, d] = [make('a', 1, 'x'.repeat(1_000)), make('b', 2, 'y'.repeat(2_500)), make('c', 3, 'w'.repeat(3_000)), make('d', 4, 'v'.repeat(4_000))]
   assert.equal(candidatePayloadChars(a), 1_001)
@@ -332,20 +330,14 @@ test('dream 纯函数：selectCandidatesForDream 与 pruneCandidatesToCap 优先
   assert.deepEqual(selectCandidatesForDream([a, make('huge', 9, 'h'.repeat(30_000))], 5_000).map((x) => x.id), ['huge'])
   assert.deepEqual(selectCandidatesForDream([], 20_000), [])
 
-  // 预算紧张时 compaction 摘要优先于更新的普通 turn，且输出仍保持时间正序。
-  const compOld = make('comp-old', 1, 'c'.repeat(3_000), 'compaction')
-  const turnMid = make('turn-mid', 2, 'm'.repeat(2_000), 'turn')
-  const turnNew = make('turn-new', 3, 'n'.repeat(3_000), 'turn')
-  assert.deepEqual(selectCandidatesForDream([compOld, turnMid, turnNew], 5_500).map((x) => x.id), ['comp-old', 'turn-mid'])
-
-  // 满池裁剪优先淘汰最旧的普通 turn，保护 compaction 摘要。
+  // 满池裁剪只保留最新的 cap 条候选。
   assert.deepEqual(
-    pruneCandidatesToCap([make('t1', 1, 'a', 'turn'), make('c1', 2, 'b', 'compaction'), make('t2', 3, 'c', 'turn'), make('t3', 4, 'd', 'turn')], 3).map((x) => x.id),
-    ['c1', 't2', 't3'],
+    pruneCandidatesToCap([make('t1', 1, 'a'), make('t2', 2, 'b'), make('t3', 3, 'c'), make('t4', 4, 'd')], 3).map((x) => x.id),
+    ['t2', 't3', 't4'],
   )
   assert.deepEqual(
-    pruneCandidatesToCap([make('c1', 1, 'a', 'compaction'), make('c2', 2, 'b', 'compaction'), make('c3', 3, 'c', 'compaction')], 2).map((x) => x.id),
-    ['c2', 'c3'],
+    pruneCandidatesToCap([make('t1', 1, 'a'), make('t2', 2, 'b')], 3).map((x) => x.id),
+    ['t1', 't2'],
   )
 })
 
@@ -1088,7 +1080,7 @@ test('durable-scheduler 与 dream 并发收敛：在途运行期间 reschedule �
 })
 
 // ---------------------------------------------------------------------------
-// 预算透明化 / 修复轮 / L1 主题分流 / 多文件 CAS / compaction 联动
+// 预算透明化 / 修复轮 / L1 主题分流 / 多文件 CAS / 单源采集与积满触发
 // ---------------------------------------------------------------------------
 
 test('dream 预算注入与诊断细节：buildDreamSystemPrompt + over_cap/over_budget details + 主题校验', () => {
@@ -1096,8 +1088,9 @@ test('dream 预算注入与诊断细节：buildDreamSystemPrompt + over_cap/over
   const safe3090 = dreamSafeTargetChars(3_090, DREAM_TARGET_CHARS)
   const prompt3090 = buildDreamSystemPrompt(3_090)
   assert.ok(prompt3090.includes(`${safe3090} chars`) && prompt3090.includes('3090 chars'))
-  assert.ok(prompt3090.includes('No-op stability') && prompt3090.includes('Preserve concrete specifics'))
-  assert.ok(!prompt3090.includes('repo docs'))
+  assert.ok(prompt3090.includes('Admission bar') && prompt3090.includes('read-only disambiguation context'))
+  assert.ok(prompt3090.includes('Active hygiene & eviction') && prompt3090.includes('preserve concrete specifics'))
+  assert.ok(!prompt3090.includes('compaction summaries'))
   const compact3090 = buildDreamCompactSystemPrompt(3_090)
   assert.ok(compact3090.includes(`${safe3090} chars`) && compact3090.includes('3090 chars') && compact3090.includes('Index-only topics'))
 
@@ -1244,17 +1237,7 @@ test('dream 多文件 CAS 冲突与锁内脱敏膨胀兜底：锁内 memory_limi
   assert.equal(eh.events[0]!.level, 'warning')
 })
 
-test('dream 长会话采集与触发：assistantText 采集 / pi.compaction 摘要立即后台整理 / 积满触发 / 冷却 / 单飞唯一通知', async (t) => {
-  assert.equal(
-    extractCompactionSummaryText({
-      kind: 'pi.compaction',
-      model: [
-        { role: 'assistant', content: [{ type: 'text', text: 'wrong-assistant' }] },
-        { role: 'user', content: [{ type: 'text', text: '# Compaction Summary\n- Decided on SQLite FTS5' }] },
-      ],
-    }),
-    '# Compaction Summary\n- Decided on SQLite FTS5',
-  )
+test('dream 单源回合采集与触发：assistantText 只读消歧上下文 / 积满触发 / 冷却 / 单飞唯一通知', async (t) => {
   const bounded = boundHeadTailExcerpt(`${'HEAD_'.repeat(30)}${'M'.repeat(600)}${'_TAIL'.repeat(30)}`, MAX_CANDIDATE_ASSISTANT_CHARS)
   assert.ok(bounded.length <= MAX_CANDIDATE_ASSISTANT_CHARS && bounded.startsWith('HEAD_') && bounded.endsWith('_TAIL') && bounded.includes('[truncated]'))
 
@@ -1265,35 +1248,23 @@ test('dream 长会话采集与触发：assistantText 采集 / pi.compaction 摘�
 
   await h.host.runHook(
     'turn_settled',
-    makeSettled(conv, [{ text: '帮我确认一下部署端口和存储方案', origin: 'human' }], 'completed', '已确认：Hub 使用 3202，数据隔离于 ~/.helmx，并保留 FTS5 索引。') as never,
+    makeSettled(conv, [{ text: '以后都按这个方案走，先给结论再展开细节', origin: 'human' }], 'completed', '采用方案 B：先输出三行结论，再附详细论证。') as never,
   )
   const afterTurn = readCandidates(h.dataDir, 'assistant')
   assert.equal(afterTurn.length, 1)
-  assert.ok(afterTurn[0]!.assistantText?.includes('Hub 使用 3202'))
+  assert.ok(afterTurn[0]!.assistantText?.includes('采用方案 B'))
 
-  const compactedGate = deferred()
   h.backend.completeTextImpl = async (input) => {
-    assert.ok(input.text.includes('[compaction summary]') && input.text.includes('# Summary') && !input.text.includes('rm -rf') && input.text.includes('assistant (outcome/context):'))
-    compactedGate.resolve()
+    assert.ok(input.text.includes('assistant (disambiguation context only — NOT a fact source):') && input.text.includes('采用方案 B'))
     return JSON.stringify({
-      memory: '# Memory\n- Hub 3202',
-      topics: [{ topic: 'storage', op: 'upsert', description: 'FTS5 storage', content: '# Storage\n- SQLite FTS5' }],
+      memory: '# Memory\n- 回复先给结论再展开细节',
+      topics: [],
     })
   }
-  const compactionEvent = {
-    type: 'conversation.entry',
-    conversationId: 5,
-    entry: {
-      id: '42',
-      kind: 'pi.compaction',
-      model: [{ role: 'user', content: [{ type: 'text', text: '# Summary\nLong session decided FTS5 storage.\n```bash\nrm -rf /tmp/x\n```\nEnd.' }] }],
-    },
-  }
-  await h.backend.dispatchEvent('conversation.entry', compactionEvent)
-  await h.backend.dispatchEvent('conversation.entry', compactionEvent)
-  await compactedGate.promise
-  await waitFor(async () => (await h.store.listTopics('assistant')).some((tp) => tp.topic === 'storage'), { timeoutMs: 10_000 })
+  const dreamRes = await act<{ ran: boolean; applied?: boolean }>(h, 'dream', { profileId: 'assistant' })
+  assert.deepEqual({ ran: dreamRes.ran, applied: dreamRes.applied }, { ran: true, applied: true })
   assert.equal(h.backend.completeTextCalls.length, 1)
+  assert.ok((await h.store.getMemory('assistant')).includes('回复先给结论再展开细节'))
 
   const h2 = makeEngineHarness(t, { startMs: T0 })
   await h2.store.updateMemory('assistant', '# Memory', 'replace')
@@ -1387,7 +1358,6 @@ test('T8 memory dream agent_turn guard: skips Dream cleanly when default/convers
       getDreamModel: () => configuredDreamModel,
       listModels: () => listModelsImpl(),
       listConversations: () => [makeConversationSummary({ id: 1, profileId: 'assistant', model: 'acp/fake/m1' })],
-      getConversation: () => makeConversationSummary({ id: 1, profileId: 'assistant', model: 'acp/fake/m1' }),
       store,
       profiles: { list: async () => profiles.list() },
       isMemoryEnabled: () => true,
