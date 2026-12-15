@@ -141,9 +141,11 @@ test('表格预算：行数超限告警、列数超限错误、数据缺失必�
   assert.equal(manyRows.ok, true, '行数超限只告警，运行时截断')
 
   const wideCols = Array.from({ length: SPEC_LIMITS.maxTableColumns }, (_, i) => ({ key: `c${i}` }))
+  // 超列与行数 / 图表点数 / Heatmap 单元同口径：warning + 实现截断并显式提示（@table「仅显示前 32 列」）
   const tooWide = validateSpec({ component: 'Table', columns: wideCols, rows: [{}], rowActions: [{ label: 'x', action: { type: 'helmx:send', text: 'y' } }], selectable: true })
-  assert.ok(tooWide.issues.some((i) => i.code === 'table_columns_exceeded' && i.path === '/columns'))
-  assert.equal(tooWide.ok, false)
+  const tooWideIssue = tooWide.issues.find((i) => i.code === 'table_columns_exceeded' && i.path === '/columns')
+  assert.ok(tooWideIssue && tooWideIssue.severity === 'warning')
+  assert.equal(tooWide.ok, true, '超列只告警，运行时截断')
 
   assert.equal(validateSpec({ component: 'Table' }).ok, false)
   assert.equal(validateSpec({ component: 'Table', rows: '{$data.rows}', columns: [{ key: 'a' }] }).ok, true)
