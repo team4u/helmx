@@ -9,7 +9,8 @@ import { resolveLocalizedText } from '@helmx/ui'
 import type { EvalScope } from './evaluator.ts'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
 import { evalProp, str, type SpecRenderContext } from './primitive-context.ts'
-import { clampNumber, formatChartValue, isChartFormat, readChartTone, type ChartFormat, type ChartLocale, type ChartRecord, type ChartSeries, type ChartTone } from './chart-model.ts'
+import { clampNumber, isChartFormat, readChartTone, type ChartFormat, type ChartLocale, type ChartRecord, type ChartSeries, type ChartTone } from './chart-model.ts'
+import { formatChartValue } from './data-format.ts'
 import { toneVariable } from './chart-geometry.ts'
 
 export interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
@@ -24,6 +25,7 @@ export const CHART_COPY = {
   invalidData: { en: 'Chart data must be an array of objects', 'zh-CN': '图表 data 必须是对象数组' },
   invalidField: { en: 'Chart field "{field}" is required', 'zh-CN': '图表字段 "{field}" 必填' },
   invalidSeries: { en: 'Chart requires at least one series with a field', 'zh-CN': '图表至少需要一个带 field 的系列' },
+  invalidTone: { en: 'tone must be one of auto|accent|ok|warn|err (got "{tone}")', 'zh-CN': 'tone 必须是 auto|accent|ok|warn|err 之一（当前为 "{tone}"）' },
   negativeIgnored: { en: '{count} negative value(s) are not representable in this chart and were skipped', 'zh-CN': '{count} 个负值无法在此图表中表达，已跳过' },
   clamped: { en: 'Value clamped to the 0..{max} range', 'zh-CN': '数值已钳制到 0..{max} 范围' },
   legendToggle: { en: 'Toggle series visibility', 'zh-CN': '切换系列显隐' },
@@ -41,7 +43,6 @@ export const CHART_COPY = {
 
 export type ChartCopyKey = keyof typeof CHART_COPY
 export type Locale = ChartLocale
-export type { ChartFormat }
 
 export const chartLocale = (locale: string): Locale => (locale === 'zh-CN' ? 'zh-CN' : 'en')
 
@@ -57,20 +58,15 @@ export interface PaletteEntry { tone: ChartTone; variable: string; index: number
 export const seriesPalette = (series: ReadonlyArray<ChartSeries>): PaletteEntry[] =>
   series.map((s, i) => ({ tone: s.tone, variable: toneVariable(s.tone), index: i }))
 
+/** Legend chips toggle visibility only when the card is interactive (read-only / streaming previews keep them inert). */
+export const legendToggleEnabled = (ctx: SpecRenderContext): boolean => ctx.readOnly !== true
+
 /* ------------------------------------------------------------------ prop readers */
 
 export const propField = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string): string => str(evalProp(node, ctx, key)).trim()
 export const propFormat = (node: NormalizedSpecNode, ctx: SpecRenderContext): ChartFormat => {
   const f = evalProp(node, ctx, 'format')
   return isChartFormat(f) ? f : 'number'
-}
-export const propDecimals = (node: NormalizedSpecNode, ctx: SpecRenderContext): number | undefined => {
-  const d = evalProp(node, ctx, 'decimals')
-  return typeof d === 'number' && Number.isFinite(d) ? Math.min(6, Math.max(0, Math.trunc(d))) : undefined
-}
-export const propUnit = (node: NormalizedSpecNode, ctx: SpecRenderContext): string | undefined => {
-  const u = evalProp(node, ctx, 'unit')
-  return typeof u === 'string' && u !== '' ? u : undefined
 }
 export const propTone = (node: NormalizedSpecNode, ctx: SpecRenderContext, fallback: ChartTone = 'accent'): ChartTone => readChartTone(evalProp(node, ctx, 'tone'), fallback)
 export const propTitle = (node: NormalizedSpecNode, ctx: SpecRenderContext): string | undefined => {
@@ -84,10 +80,8 @@ export const propBool = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: 
 
 export interface Formatter { (value: number): string }
 
-export const makeFormatter = (format: ChartFormat, locale: Locale, decimals?: number, unit?: string): Formatter => {
-  const opts = { ...(decimals !== undefined ? { decimals } : {}), ...(unit ? { unit } : {}), locale }
-  return (value: number) => formatChartValue(value, format, opts)
-}
+/** Charts expose the shared format enum without decimals/unit knobs; number rendering follows data-format defaults. */
+export const makeFormatter = (format: ChartFormat, locale: Locale): Formatter => (value: number) => formatChartValue(value, format, { locale })
 
 /* ------------------------------------------------------------------ truncation + diagnostics */
 
@@ -128,12 +122,13 @@ export interface SelectDispatcher {
 export function useChartSelection(node: NormalizedSpecNode, ctx: SpecRenderContext): SelectDispatcher {
   const action = node.props['onSelect']
   const baseKey = useId()
+  const readOnly = ctx.readOnly === true
   const onSelect = useCallback((sel: ChartSelection) => {
-    if (action === undefined) return
+    if (action === undefined || readOnly) return
     ctx.runAction(action, selectionScope(ctx.scope, sel), `${baseKey}-${sel.index}`)
-  }, [action, baseKey, ctx])
+  }, [action, baseKey, ctx, readOnly])
   return {
-    enabled: action !== undefined,
+    enabled: action !== undefined && !readOnly,
     onSelect,
     isPending: (index: number) => ctx.isPending(`${baseKey}-${index}`),
   }
