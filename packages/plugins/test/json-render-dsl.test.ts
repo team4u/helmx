@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { evaluateSpecValue, type EvalScope } from '../src/json-render/client/evaluator.js'
+import { evaluateComputedValue } from '../src/json-render/client/data-expr.js'
 import {
   MAX_SPEC_DEPTH,
   MAX_SPEC_NODES,
@@ -79,8 +80,8 @@ test('spec-normalize: 树状/扁平归一化、非法降级、循环引用、深
   assert.ok(wideRes.degraded && /node/i.test(wideRes.reason ?? ''))
 })
 
-test('KeyValueList / formatSpecText / copy: 指针、.length、预求值直通与混用写法', () => {
-  const evalKv = (expr: string) => evaluateSpecValue(expr, kvScope)
+test('KeyValueList / formatSpecText / copy: 指针、.length、计算对象、预求值直通与混用写法', () => {
+  const evalKv = (expr: unknown) => evaluateComputedValue(expr, kvScope)
   assert.deepEqual(
     resolveKeyValueItems([
       { key: '/$docs/index/routerConversationId', label: '中枢会话' },
@@ -109,12 +110,16 @@ test('KeyValueList / formatSpecText / copy: 指针、.length、预求值直通�
       { label: '名称', value: '直接值' },
       { key: '{$docs.index.routerConversationId}', label: '花括号写法' },
       { key: '/$docs/missing/path', label: '缺失路径' },
+      { label: '计算和', value: { op: 'add', args: [{ $ref: '$docs.index.routerConversationId' }, { $ref: '$docs.index.watchdogConversationId' }] } },
+      { label: '字符串插值', value: '会话 #{$docs.index.routerConversationId}' },
     ], evalKv),
     [
       { label: 'plainKey', value: 'plainKey' },
       { label: '名称', value: '直接值' },
       { label: '花括号写法', value: '2' },
       { label: '缺失路径', value: '—' },
+      { label: '计算和', value: '5' },
+      { label: '字符串插值', value: '会话 #2' },
     ],
   )
 

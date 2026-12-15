@@ -3,15 +3,15 @@
  * Why: seven chart kinds share one frame (title / legend / empty / truncation / a11y table / tooltip / selection dispatch)
  * so keyboard, i18n, narrow-screen and honest-empty behaviour stay identical across them.
  */
-import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
-import { ToggleChip, ToggleChipGroup, Tooltip, type LocalizedText } from '@helmx/ui'
-import { resolveLocalizedText } from '@helmx/ui'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Tooltip, resolveLocalizedText, type LocalizedText } from '@helmx/ui'
 import type { EvalScope } from './evaluator.ts'
+import { evaluateComputedValue } from './data-expr.ts'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
-import { evalProp, str, type SpecRenderContext } from './primitive-context.ts'
+import { str, type SpecRenderContext } from './primitive-context.ts'
 import { clampNumber, isChartFormat, readChartTone, type ChartFormat, type ChartLocale, type ChartRecord, type ChartSeries, type ChartTone } from './chart-model.ts'
-import { formatChartValue } from './data-format.ts'
-import { toneVariable } from './chart-geometry.ts'
+import { formatChartValue, formatGroupedNumber } from './data-format.ts'
+import { seriesColorVariable } from './chart-geometry.ts'
 
 export interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
 
@@ -52,29 +52,41 @@ export function chartText(locale: Locale, key: ChartCopyKey, params: Record<stri
   return text
 }
 
-/** Palette slot for a series (CSS variable + index for distinct hues beyond semantic tones). */
-export interface PaletteEntry { tone: ChartTone; variable: string; index: number }
+/** Palette slot for a series (CSS variable + index; explicit semantic tone wins, otherwise categorical --chart-1..8). */
+export interface PaletteEntry { tone?: ChartTone; variable: string; index: number }
 
 export const seriesPalette = (series: ReadonlyArray<ChartSeries>): PaletteEntry[] =>
-  series.map((s, i) => ({ tone: s.tone, variable: toneVariable(s.tone), index: i }))
+  series.map((s, i) => ({ ...(s.tone !== undefined ? { tone: s.tone } : {}), variable: seriesColorVariable(s.tone, i), index: i }))
 
 /** Legend chips toggle visibility only when the card is interactive (read-only / streaming previews keep them inert). */
 export const legendToggleEnabled = (ctx: SpecRenderContext): boolean => ctx.readOnly !== true
 
 /* ------------------------------------------------------------------ prop readers */
 
-export const propField = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string): string => str(evalProp(node, ctx, key)).trim()
+export const evalChartProp = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string): unknown =>
+  evaluateComputedValue(node.props[key], ctx.scope)
+
+export const propField = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string): string =>
+  str(evalChartProp(node, ctx, key)).trim()
+
+export const hasExplicitFormat = (node: NormalizedSpecNode, ctx: SpecRenderContext): boolean =>
+  isChartFormat(evalChartProp(node, ctx, 'format'))
+
 export const propFormat = (node: NormalizedSpecNode, ctx: SpecRenderContext): ChartFormat => {
-  const f = evalProp(node, ctx, 'format')
+  const f = evalChartProp(node, ctx, 'format')
   return isChartFormat(f) ? f : 'number'
 }
-export const propTone = (node: NormalizedSpecNode, ctx: SpecRenderContext, fallback: ChartTone = 'accent'): ChartTone => readChartTone(evalProp(node, ctx, 'tone'), fallback)
+
+export const propTone = (node: NormalizedSpecNode, ctx: SpecRenderContext, fallback: ChartTone = 'accent'): ChartTone =>
+  readChartTone(evalChartProp(node, ctx, 'tone'), fallback)
+
 export const propTitle = (node: NormalizedSpecNode, ctx: SpecRenderContext): string | undefined => {
-  const t = str(evalProp(node, ctx, 'title')).trim()
+  const t = str(evalChartProp(node, ctx, 'title')).trim()
   return t || undefined
 }
+
 export const propBool = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string, fallback: boolean): boolean => {
-  const v = evalProp(node, ctx, key)
+  const v = evalChartProp(node, ctx, key)
   return typeof v === 'boolean' ? v : fallback
 }
 
@@ -83,10 +95,42 @@ export interface Formatter { (value: number): string }
 /** Charts expose the shared format enum without decimals/unit knobs; number rendering follows data-format defaults. */
 export const makeFormatter = (format: ChartFormat, locale: Locale): Formatter => (value: number) => formatChartValue(value, format, { locale })
 
+/** Axis tick formatter: honours explicit `format`, drops redundant `.00` clutter when no `format` was declared. */
+export const makeAxisFormatter = (format: ChartFormat, locale: Locale, explicitFormat: boolean): Formatter =>
+  explicitFormat ? makeFormatter(format, locale) : (value: number) => formatGroupedNumber(value, locale)
+
+/* ------------------------------------------------------------------ responsive width */
+
+/**
+ * Progressively measures the rendered plot container width so 1 SVG user unit === 1 CSS px (crisp 10px axis text at
+ * any viewport width without stretching). Falls back deterministically to `fallback` (640) in happy-dom / SSR where
+ * layout width is 0.
+ */
+export function usePlotWidth(ref: React.RefObject<HTMLDivElement | null>, fallback = 640): number {
+  const [width, setWidth] = useState<number>(fallback)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const update = (next: number): void => {
+      if (!Number.isFinite(next) || next <= 0) return
+      const rounded = Math.max(200, Math.round(next))
+      setWidth((prev) => (Math.abs(prev - rounded) >= 2 ? rounded : prev))
+    }
+    update(el.getBoundingClientRect().width)
+    if (typeof ResizeObserver !== 'function') return
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) update(entry.contentRect.width)
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [ref])
+  return width
+}
+
 /* ------------------------------------------------------------------ truncation + diagnostics */
 
 export const readLimit = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string, fallback: number, max: number): number =>
-  clampNumber(evalProp(node, ctx, key), fallback, 1, max)
+  clampNumber(evalChartProp(node, ctx, key), fallback, 1, max)
 
 export function ChartDiagnostics({ messages }: { locale: Locale; messages: string[] }): ReactNode | null {
   if (messages.length === 0) return null
@@ -138,14 +182,15 @@ export function useChartSelection(node: NormalizedSpecNode, ctx: SpecRenderConte
 
 export interface LegendItem { key: string; label: string; color: string; hidden?: boolean; value?: string }
 
-export function ChartLegend({ items, locale, onToggle, label }: {
-  items: LegendItem[]; locale: Locale; onToggle?: (key: string) => void; label?: string
+export function ChartLegend({ items, locale, onToggle, label, vertical }: {
+  items: LegendItem[]; locale: Locale; onToggle?: (key: string) => void; label?: string; vertical?: boolean
 }): ReactNode | null {
   if (items.length === 0) return null
   const hiddenCount = items.filter((i) => i.hidden).length
+  const listClass = ['jr-chart-legend', vertical ? 'jr-chart-legend--vertical' : ''].filter(Boolean).join(' ')
   if (onToggle === undefined) {
     return (
-      <ul className="jr-chart-legend" aria-label={label}>
+      <ul className={listClass} aria-label={label}>
         {items.map((item) => (
           <li key={item.key} className={item.hidden ? 'jr-chart-legend-item jr-chart-legend-item--hidden' : 'jr-chart-legend-item'} aria-hidden={item.hidden || undefined}>
             <span className="jr-chart-swatch" style={{ background: item.color }} aria-hidden="true" />
@@ -157,21 +202,23 @@ export function ChartLegend({ items, locale, onToggle, label }: {
     )
   }
   return (
-    <ToggleChipGroup gap="xs" label={label ?? chartText(locale, 'legendToggle')} className="jr-chart-legend jr-chart-legend--toggle">
+    <div role="group" aria-label={label ?? chartText(locale, 'legendToggle')} className={`${listClass} jr-chart-legend--toggle`}>
       {items.map((item) => (
         <Tooltip key={item.key} content={item.hidden ? chartText(locale, 'seriesHidden', { label: item.label }) : item.value} disabled={!item.value && !item.hidden}>
-          <ToggleChip
-            size="xs" selected={!item.hidden} aria-pressed={!item.hidden}
+          <button
+            type="button"
+            className={item.hidden ? 'jr-chart-legend-btn jr-chart-legend-btn--hidden' : 'jr-chart-legend-btn'}
+            aria-pressed={!item.hidden}
             onClick={() => onToggle(item.key)}
-            icon={<span className="jr-chart-swatch" style={{ background: item.color, opacity: item.hidden ? 0.35 : 1 }} aria-hidden="true" />}
           >
-            {item.label}
+            <span className="jr-chart-swatch" style={{ background: item.color, opacity: item.hidden ? 0.35 : 1 }} aria-hidden="true" />
+            <span className="jr-chart-legend-label">{item.label}</span>
             {item.value !== undefined && <span className="jr-chart-legend-value tabular-nums">{item.value}</span>}
-          </ToggleChip>
+          </button>
         </Tooltip>
       ))}
       {hiddenCount > 0 && <span className="sr-only">{chartText(locale, 'emptyValues', { count: hiddenCount })}</span>}
-    </ToggleChipGroup>
+    </div>
   )
 }
 
@@ -211,12 +258,28 @@ export function useChartItemKeys(count: number, onSelect: (index: number) => voi
 
 /* ------------------------------------------------------------------ tooltip */
 
-/** Inline tooltip pinned to a hovered/focused data item; content is plain text so values are always readable. */
-export function ChartHoverTip({ point, width }: { point: TipPoint | null; width: number }): ReactNode | null {
+/**
+ * Inline tooltip pinned to a hovered/focused data item using percentage coordinates so it tracks the cursor accurately
+ * at any container width, flips left/right near edges, and stays inside the plot without obscuring the chart title.
+ */
+export function ChartHoverTip({ point, width, height, followY = false }: {
+  point: TipPoint | null; width: number; height?: number; followY?: boolean
+}): ReactNode | null {
   if (point === null || !point.title) return null
-  const left = Math.min(width - 8, Math.max(8, point.x))
+  const leftPct = Math.min(100, Math.max(0, (point.x / Math.max(1, width)) * 100))
+  const flipLeft = leftPct > 55
+  const topStyle = followY && height !== undefined && height > 0
+    ? `${Math.min(82, Math.max(4, (point.y / height) * 100)).toFixed(2)}%`
+    : '6px'
   return (
-    <div className="jr-chart-tip" role="status" style={{ left, top: Math.max(0, point.y - 8) }}>
+    <div
+      className={flipLeft ? 'jr-chart-tip jr-chart-tip--left' : 'jr-chart-tip jr-chart-tip--right'}
+      role="status"
+      style={{
+        left: `calc(${leftPct.toFixed(2)}% ${flipLeft ? '-' : '+'} 10px)`,
+        top: topStyle,
+      }}
+    >
       <span className="jr-chart-tip-title">{point.title}</span>
       {point.lines.map((l, i) => (
         <span key={i} className="jr-chart-tip-line">
@@ -228,7 +291,6 @@ export function ChartHoverTip({ point, width }: { point: TipPoint | null; width:
     </div>
   )
 }
-
 
 /* ------------------------------------------------------------------ empty + frame */
 
@@ -259,6 +321,3 @@ export function ChartDataTable({ headers, rows, caption }: { headers: string[]; 
     </table>
   )
 }
-
-/* ------------------------------------------------------------------ misc */
-

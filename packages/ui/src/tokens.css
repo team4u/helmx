@@ -251,6 +251,16 @@
   --err-bg: #fbe9e9;
   --err-border: rgba(197, 48, 48, 0.24);
 
+  /* 图表分类色阶（Quiet Surface 纸面低眩光 8 色，供未显式指定语义 tone 的多系列与环形扇区使用） */
+  --chart-1: #2f63c8;
+  --chart-2: #1f837e;
+  --chart-3: #6c5ab5;
+  --chart-4: #b56824;
+  --chart-5: #2d8055;
+  --chart-6: #a8487a;
+  --chart-7: #3a7ca5;
+  --chart-8: #7d6d4d;
+
   /* 阴影层次 */
   --shadow-sm: 0 1px 2px rgba(20, 22, 30, 0.04), 0 0 0 0.5px rgba(20, 22, 30, 0.03);
   --shadow-md: 0 2px 8px rgba(20, 22, 30, 0.06), 0 0 0 0.5px rgba(20, 22, 30, 0.1);
@@ -380,6 +390,16 @@
   --err: #f28b82;
   --err-bg: #45272a;
   --err-border: rgba(242, 139, 130, 0.3);
+
+  /* 图表分类色阶（深色主题平衡明度，避免高饱和荧光大色块眩光，并保证深色切片字对比度） */
+  --chart-1: #76a9fa;
+  --chart-2: #5bc2ba;
+  --chart-3: #a695e7;
+  --chart-4: #e2a25a;
+  --chart-5: #68c695;
+  --chart-6: #dd87b4;
+  --chart-7: #76b6d8;
+  --chart-8: #bfb08e;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 0.5px 0 rgba(255, 255, 255, 0.04);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.08);

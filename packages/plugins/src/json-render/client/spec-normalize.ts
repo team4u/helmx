@@ -244,22 +244,30 @@ function buildFlat(spec: { root: string; elements: Record<string, unknown> }, is
   return { root: build(spec.root, '') }
 }
 
-const isBindingExpr = (v: unknown): v is string =>
-  typeof v === 'string' && (v.trim().startsWith('/$') || v.trim().startsWith('{$'))
+const hasBindingExpr = (v: unknown): v is string =>
+  typeof v === 'string' && (v.trim().startsWith('/$') || v.includes('{$'))
 
-export function resolveKeyValueItems(items: unknown, evaluate: (expr: string) => unknown): Array<{ label: string; value: string }> {
+const isComputedLikeObject = (v: unknown): boolean => {
+  const rec = asRecord(v)
+  return rec !== null && ('$ref' in rec || 'op' in rec || 'where' in rec || ('value' in rec && 'default' in rec))
+}
+
+export function resolveKeyValueItems(items: unknown, evaluate: (expr: unknown) => unknown): Array<{ label: string; value: string }> {
   if (!Array.isArray(items)) return []
   const out: Array<{ label: string; value: string }> = []
   for (const raw of items) {
     const item = asRecord(raw)
     if (!item) continue
-    const labelStr = typeof item['label'] === 'string' && item['label'] !== '' ? item['label'] : undefined
+    const labelRaw = item['label']
+    const labelEval = hasBindingExpr(labelRaw) || isComputedLikeObject(labelRaw) ? evaluate(labelRaw) : labelRaw
+    const labelStr = typeof labelEval === 'string' && labelEval !== '' ? labelEval : typeof labelEval === 'number' || typeof labelEval === 'boolean' ? String(labelEval) : undefined
     const keyRaw = item['key']
     const valueRaw = item['value']
     const keyStr = typeof keyRaw === 'string' ? keyRaw : ''
     if ('value' in item && valueRaw !== undefined) {
-      out.push({ label: labelStr ?? keyStr, value: formatSpecText(isBindingExpr(valueRaw) ? evaluate(valueRaw) : valueRaw) })
-    } else if (isBindingExpr(keyRaw)) {
+      const resolved = hasBindingExpr(valueRaw) || isComputedLikeObject(valueRaw) ? evaluate(valueRaw) : valueRaw
+      out.push({ label: labelStr ?? keyStr, value: formatSpecText(resolved) })
+    } else if (hasBindingExpr(keyRaw)) {
       out.push({ label: labelStr ?? keyRaw.trim(), value: formatSpecText(evaluate(keyRaw.trim())) })
     } else {
       out.push({ label: labelStr ?? keyStr, value: formatSpecText(keyRaw === undefined ? valueRaw : keyRaw) })

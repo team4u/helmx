@@ -5,12 +5,11 @@ import {
   type BadgeTone, type CalloutProps,
 } from '@helmx/ui'
 import { MarkdownText } from '@helmx/plugin-client'
-import { evaluateSpecValue } from './evaluator.ts'
 import { evaluateComputedValue } from './data-expr.ts'
-import { formatSpecValue, isSpecValueFormat } from './data-format.ts'
+import { formatSpecValue, isSpecValueFormat, toFiniteNumber } from './data-format.ts'
 import { jsonRenderStepFallbackTitle } from './copy.ts'
-import { formatSpecText, resolveKeyValueItems, type NormalizedSpecNode } from './spec-normalize.ts'
-import { bool, evalIn, evalProp, ownProp, propStr, str, type SpecRenderContext } from './primitive-context.ts'
+import { formatSpecText, type NormalizedSpecNode } from './spec-normalize.ts'
+import { asPlainObject, bool, evalIn, evalProp, ownProp, propStr, str, type SpecRenderContext } from './primitive-context.ts'
 
 interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
 
@@ -41,9 +40,31 @@ export function StackImpl({ node, ctx }: PrimitiveProps) {
   )
 }
 
+const evalComputed = (raw: unknown, ctx: SpecRenderContext): unknown => evaluateComputedValue(raw, ctx.scope)
+const propComputedStr = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string, fallback = ''): string =>
+  str(evalComputed(node.props[key], ctx), fallback)
+
+function formatOptionalMetricValue(rawValue: unknown, container: Record<string, unknown>, ctx: SpecRenderContext): string {
+  const formatProp = evalComputed(container['format'], ctx)
+  const decimals = evalComputed(container['decimals'], ctx)
+  const prefix = str(evalComputed(container['prefix'], ctx))
+  const suffix = str(evalComputed(container['suffix'], ctx))
+  const format = isSpecValueFormat(formatProp) ? formatProp : undefined
+  const decimalsNum = typeof decimals === 'number' && Number.isInteger(decimals) && decimals >= 0 && decimals <= 6 ? decimals : undefined
+  return format !== undefined || decimalsNum !== undefined || prefix !== '' || suffix !== ''
+    ? formatSpecValue(rawValue, {
+        ...(format !== undefined ? { format } : {}),
+        ...(decimalsNum !== undefined ? { decimals: decimalsNum } : {}),
+        ...(prefix !== '' ? { prefix } : {}),
+        ...(suffix !== '' ? { suffix } : {}),
+        locale: ctx.locale,
+      })
+    : formatSpecText(rawValue)
+}
+
 export function CardImpl({ node, ctx }: PrimitiveProps) {
   return (
-    <Card className={densityClass(node, ctx) || undefined} title={propStr(node, ctx, 'title') || undefined} subtitle={propStr(node, ctx, 'subtitle') || undefined}>
+    <Card className={densityClass(node, ctx) || undefined} title={propComputedStr(node, ctx, 'title') || undefined} subtitle={propComputedStr(node, ctx, 'subtitle') || undefined}>
       {ctx.renderChildren(node.children)}
     </Card>
   )
@@ -51,7 +72,7 @@ export function CardImpl({ node, ctx }: PrimitiveProps) {
 
 export function TextImpl({ node, ctx }: PrimitiveProps) {
   const variant = propStr(node, ctx, 'variant', 'body')
-  const rawText = evalIn<unknown>(node.props['text'] ?? node.props['content'], ctx.scope)
+  const rawText = evalComputed(node.props['text'] ?? node.props['content'], ctx)
   const lineClamp = evalProp(node, ctx, 'lineClamp')
   const hasClamp = typeof lineClamp === 'number' && lineClamp > 0
   const className = [ownProp(TEXT_VARIANT_CLASS, variant) ?? '', hasClamp ? 'jr-text-clamp' : ''].filter(Boolean).join(' ')
@@ -63,7 +84,7 @@ export function TextImpl({ node, ctx }: PrimitiveProps) {
 }
 
 export function BadgeImpl({ node, ctx }: PrimitiveProps) {
-  const rawText = evalIn<unknown>(node.props['text'] ?? node.props['label'], ctx.scope)
+  const rawText = evalComputed(node.props['text'] ?? node.props['label'], ctx)
   return (
     <Badge tone={ownProp(BADGE_TONES, propStr(node, ctx, 'tone', 'neutral')) ?? 'neutral'} icon={propStr(node, ctx, 'icon') || undefined}>
       {formatSpecText(rawText)}
@@ -72,7 +93,7 @@ export function BadgeImpl({ node, ctx }: PrimitiveProps) {
 }
 
 export function MarkdownImpl({ node, ctx }: PrimitiveProps) {
-  const rawText = evalIn<unknown>(node.props['text'] ?? node.props['content'], ctx.scope)
+  const rawText = evalComputed(node.props['text'] ?? node.props['content'], ctx)
   return <div className="jr-markdown msg-ai-body"><MarkdownText text={typeof rawText === 'string' ? rawText : formatSpecText(rawText)} /></div>
 }
 
@@ -87,43 +108,53 @@ export function MetricGridImpl({ node, ctx }: PrimitiveProps) {
 
 /** @json-render `MetricCard`: value via the shared computed-value evaluator, formatting via the shared formatter. */
 export function MetricCardImpl({ node, ctx }: PrimitiveProps): ReactNode {
-  const hint = propStr(node, ctx, 'hint')
+  const hint = propComputedStr(node, ctx, 'hint')
   const toneClass = ownProp(METRIC_TONE_CLASS, propStr(node, ctx, 'tone'))
   // Budget arithmetic ({op:'sub',args:[{$ref:...}]}) and aggregates must actually render, not merely validate.
-  const rawValue = evaluateComputedValue(node.props['value'], ctx.scope)
-  const formatProp = evalProp(node, ctx, 'format')
-  const decimals = evalProp(node, ctx, 'decimals')
-  const prefix = propStr(node, ctx, 'prefix')
-  const suffix = propStr(node, ctx, 'suffix')
-  const format = isSpecValueFormat(formatProp) ? formatProp : undefined
-  const decimalsNum = typeof decimals === 'number' && Number.isInteger(decimals) && decimals >= 0 && decimals <= 6 ? decimals : undefined
-  const text = format !== undefined || decimalsNum !== undefined || prefix !== '' || suffix !== ''
-    ? formatSpecValue(rawValue, {
-        ...(format !== undefined ? { format } : {}),
-        ...(decimalsNum !== undefined ? { decimals: decimalsNum } : {}),
-        ...(prefix !== '' ? { prefix } : {}),
-        ...(suffix !== '' ? { suffix } : {}),
-        locale: ctx.locale,
-      })
-    : formatSpecText(rawValue)
+  const rawValue = evalComputed(node.props['value'], ctx)
+  const text = formatOptionalMetricValue(rawValue, node.props, ctx)
   return (
     <div className="jr-metric-card flex-col gap-1">
-      <div className="jr-metric-label">{propStr(node, ctx, 'label')}</div>
+      <div className="jr-metric-label">{propComputedStr(node, ctx, 'label')}</div>
       <div className={toneClass ? `jr-metric-value ${toneClass}` : 'jr-metric-value'}>{text}</div>
       {hint && <div className="jr-metric-label">{hint}</div>}
     </div>
   )
 }
 
+const isKvBindingStr = (v: unknown): v is string =>
+  typeof v === 'string' && (v.trim().startsWith('/$') || v.includes('{$'))
+
 export function KeyValueListImpl({ node, ctx }: PrimitiveProps) {
-  const items = resolveKeyValueItems(node.props['items'], (expr) => evaluateSpecValue(expr, ctx.scope))
-  return <KvGrid items={items.map((item) => ({ key: item.label, value: item.value }))} />
+  const rawItems = evalComputed(node.props['items'], ctx)
+  const items: Array<{ key: string; value: string }> = []
+  if (Array.isArray(rawItems)) {
+    for (const entry of rawItems) {
+      const item = asPlainObject(entry)
+      if (!item) continue
+      const labelEval = 'label' in item ? evalComputed(item['label'], ctx) : undefined
+      const labelStr = typeof labelEval === 'string' && labelEval !== '' ? labelEval : typeof labelEval === 'number' || typeof labelEval === 'boolean' ? String(labelEval) : undefined
+      const keyRaw = item['key']
+      const keyStr = typeof keyRaw === 'string' ? keyRaw : ''
+      if ('value' in item && item['value'] !== undefined) {
+        const resolved = evalComputed(item['value'], ctx)
+        items.push({ key: labelStr ?? keyStr, value: formatOptionalMetricValue(resolved, item, ctx) })
+      } else if (isKvBindingStr(keyRaw)) {
+        const resolved = evalComputed(keyRaw.trim(), ctx)
+        items.push({ key: labelStr ?? keyRaw.trim(), value: formatOptionalMetricValue(resolved, item, ctx) })
+      } else {
+        const resolved = keyRaw === undefined ? item['value'] : keyRaw
+        items.push({ key: labelStr ?? keyStr, value: formatOptionalMetricValue(resolved, item, ctx) })
+      }
+    }
+  }
+  return <KvGrid items={items} />
 }
 
 export function CalloutImpl({ node, ctx }: PrimitiveProps) {
-  const text = propStr(node, ctx, 'text')
+  const text = propComputedStr(node, ctx, 'text')
   return (
-    <Callout tone={ownProp(CALLOUT_TONES, propStr(node, ctx, 'tone', 'info')) ?? 'info'} title={propStr(node, ctx, 'title') || undefined}>
+    <Callout tone={ownProp(CALLOUT_TONES, propStr(node, ctx, 'tone', 'info')) ?? 'info'} title={propComputedStr(node, ctx, 'title') || undefined}>
       {text && <div>{text}</div>}
       {ctx.renderChildren(node.children)}
     </Callout>
@@ -131,13 +162,16 @@ export function CalloutImpl({ node, ctx }: PrimitiveProps) {
 }
 
 export function StepsImpl({ node, ctx }: PrimitiveProps) {
-  const rawItems = evalIn<unknown>(node.props['items'] ?? node.props['steps'], ctx.scope)
+  const rawItems = evalComputed(node.props['items'] ?? node.props['steps'], ctx)
   const items = Array.isArray(rawItems)
-    ? (rawItems as Array<Record<string, unknown>>).map((raw, i) => ({
-        title: str(raw['title'] ?? raw['label'], jsonRenderStepFallbackTitle(i + 1, ctx.locale)),
-        detail: str(raw['detail']),
-        status: str(raw['status'], 'pending'),
-      }))
+    ? rawItems
+        .map(asPlainObject)
+        .filter((r): r is Record<string, unknown> => r !== null)
+        .map((raw, i) => ({
+          title: str(evalComputed(raw['title'] ?? raw['label'], ctx), jsonRenderStepFallbackTitle(i + 1, ctx.locale)),
+          detail: str(evalComputed(raw['detail'], ctx)),
+          status: str(evalComputed(raw['status'], ctx), 'pending'),
+        }))
     : []
   return (
     <List density="compact">
@@ -158,26 +192,37 @@ export function StepsImpl({ node, ctx }: PrimitiveProps) {
 }
 
 export function BarListImpl({ node, ctx }: PrimitiveProps) {
-  const rawItems = evalProp(node, ctx, 'items')
+  const rawItems = evalComputed(node.props['items'], ctx)
   const items = Array.isArray(rawItems)
-    ? (rawItems as Array<Record<string, unknown>>).map((raw) => ({
-        label: str(raw['label'] ?? raw['name']),
-        value: Number(raw['value'] ?? 0),
-        max: raw['max'] !== undefined ? Number(raw['max']) : undefined,
-      }))
+    ? rawItems
+        .map(asPlainObject)
+        .filter((r): r is Record<string, unknown> => r !== null)
+        .map((raw) => {
+          const v = toFiniteNumber(evalComputed(raw['value'], ctx))
+          const m = raw['max'] !== undefined ? toFiniteNumber(evalComputed(raw['max'], ctx)) : null
+          return {
+            label: str(evalComputed(raw['label'] ?? raw['name'], ctx)),
+            value: v,
+            max: m !== null && m > 0 ? m : undefined,
+          }
+        })
     : []
-  const globalMax = Math.max(1, ...items.map((it) => it.max ?? it.value))
+  const positiveValues = items.map((it) => it.max ?? (it.value !== null && it.value > 0 ? it.value : 0))
+  const globalMax = Math.max(1, ...positiveValues)
   return (
     <Stack gap="xs" className="jr-bar-list">
-      {items.map((item, i) => (
-        <div key={i} className="flex-row-md">
-          <span className="jr-bar-label shrink-0 truncate">{item.label}</span>
-          <div className="jr-bar-track flex-1">
-            <div className="jr-bar-fill" style={{ width: `${Math.max(0, Math.min(1, item.value / globalMax)) * 100}%` }} />
+      {items.map((item, i) => {
+        const ratio = item.value === null ? 0 : Math.max(0, Math.min(1, item.value / (item.max ?? globalMax)))
+        return (
+          <div key={i} className="flex-row-md">
+            <span className="jr-bar-label shrink-0 truncate">{item.label}</span>
+            <div className="jr-bar-track flex-1">
+              <div className="jr-bar-fill" style={{ width: `${ratio * 100}%` }} />
+            </div>
+            <span className="jr-bar-value tabular-nums mono">{item.value === null ? '—' : item.value}</span>
           </div>
-          <span className="jr-bar-value tabular-nums mono">{item.value}</span>
-        </div>
-      ))}
+        )
+      })}
     </Stack>
   )
 }

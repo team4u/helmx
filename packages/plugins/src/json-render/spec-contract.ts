@@ -127,6 +127,8 @@ export interface PropRule {
   required?: boolean
   /** 数组元素形状（object 时列出允许的子键）。 */
   itemKeys?: readonly string[]
+  /** 数组元素子字段规则（对数组中每一项对象校验字段类型与 computed 形状）。 */
+  itemProps?: Readonly<Record<string, PropRule>>
   /** 数组/字符串由组件专属预算（如表格行、图表点）而非通用 maxListItems/maxStringChars 约束。 */
   budget?: 'table' | 'chart' | 'markdown'
 }
@@ -153,7 +155,10 @@ const COMMON_PROPS: Readonly<Record<string, PropRule>> = {
 const STRING: PropRule = { kind: 'string' }
 const EXPR: PropRule = { kind: 'expr' }
 const STRING_OR_EXPR: PropRule = { kind: ['string', 'expr'] }
+const STRING_OR_COMPUTED: PropRule = { kind: ['string', 'expr', 'computed'] }
+const SCALAR_OR_COMPUTED: PropRule = { kind: ['string', 'number', 'boolean', 'expr', 'computed'] }
 const NUMBER_OR_EXPR: PropRule = { kind: ['number', 'expr'] }
+const NUMBER_OR_COMPUTED: PropRule = { kind: ['number', 'expr', 'computed'] }
 const BOOL_OR_EXPR: PropRule = { kind: ['boolean', 'expr'] }
 const ACTION: PropRule = { kind: 'action' }
 const TONE_RULE: PropRule = { kind: 'string', enum: ['neutral', 'accent', 'ok', 'warn', 'err'] }
@@ -171,24 +176,24 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
   },
   Card: {
     category: 'layout', description: 'Titled card container.',
-    props: { title: STRING_OR_EXPR, subtitle: STRING_OR_EXPR },
+    props: { title: STRING_OR_COMPUTED, subtitle: STRING_OR_COMPUTED },
     children: 'optional',
   },
   Text: {
     category: 'display', description: 'Plain text block.',
-    props: { text: { kind: ['string', 'expr'], required: true }, variant: { kind: 'string', enum: ['body', 'title', 'muted', 'mono'] }, lineClamp: { kind: 'integer', min: 1, max: 20 } },
+    props: { text: { kind: ['string', 'number', 'boolean', 'expr', 'computed'], required: true }, variant: { kind: 'string', enum: ['body', 'title', 'muted', 'mono'] }, lineClamp: { kind: 'integer', min: 1, max: 20 } },
     required: ['text'],
     children: 'none',
   },
   Badge: {
     category: 'display', description: 'Status badge.',
-    props: { text: { kind: ['string', 'expr'], required: true }, tone: TONE_RULE, icon: STRING },
+    props: { text: { kind: ['string', 'number', 'boolean', 'expr', 'computed'], required: true }, tone: TONE_RULE, icon: STRING },
     required: ['text'],
     children: 'none',
   },
   Markdown: {
     category: 'display', description: 'Markdown body.',
-    props: { text: { kind: ['string', 'expr'], required: true, budget: 'markdown' } },
+    props: { text: { kind: ['string', 'expr', 'computed'], required: true, budget: 'markdown' } },
     required: ['text'],
     children: 'none',
   },
@@ -200,7 +205,7 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
   MetricCard: {
     category: 'display', description: 'Single metric tile.',
     props: {
-      label: STRING_OR_EXPR, value: { kind: ['string', 'number', 'boolean', 'computed'], required: true }, hint: STRING_OR_EXPR, tone: CHART_TONE,
+      label: STRING_OR_COMPUTED, value: { kind: ['string', 'number', 'boolean', 'expr', 'computed'], required: true }, hint: STRING_OR_COMPUTED, tone: CHART_TONE,
       format: { kind: 'string', enum: FORMAT_ENUM }, decimals: { kind: 'integer', min: 0, max: 6 }, prefix: STRING, suffix: STRING,
     },
     required: ['value'],
@@ -208,24 +213,62 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
   },
   KeyValueList: {
     category: 'display', description: 'Label/value list.',
-    props: { items: { kind: 'array', itemKeys: ['label', 'key', 'value'], required: true } },
+    props: {
+      items: {
+        kind: ['array', 'expr', 'computed'],
+        itemKeys: ['label', 'key', 'value', 'format', 'decimals', 'prefix', 'suffix'],
+        itemProps: {
+          label: STRING_OR_COMPUTED,
+          value: SCALAR_OR_COMPUTED,
+          format: { kind: 'string', enum: FORMAT_ENUM },
+          decimals: { kind: 'integer', min: 0, max: 6 },
+          prefix: STRING,
+          suffix: STRING,
+        },
+        required: true,
+      },
+    },
     required: ['items'],
     children: 'none',
   },
   Callout: {
     category: 'display', description: 'Inline notice.',
-    props: { tone: { kind: 'string', enum: ['info', 'warn', 'err', 'ok'] }, title: STRING_OR_EXPR, text: STRING_OR_EXPR },
+    props: { tone: { kind: 'string', enum: ['info', 'warn', 'err', 'ok'] }, title: STRING_OR_COMPUTED, text: STRING_OR_COMPUTED },
     children: 'optional',
   },
   Steps: {
     category: 'display', description: 'Ordered step list.',
-    props: { items: { kind: 'array', itemKeys: ['title', 'label', 'detail', 'status'], required: true } },
+    props: {
+      items: {
+        kind: ['array', 'expr', 'computed'],
+        itemKeys: ['title', 'label', 'detail', 'status'],
+        itemProps: {
+          title: STRING_OR_COMPUTED,
+          label: STRING_OR_COMPUTED,
+          detail: STRING_OR_COMPUTED,
+          status: STRING_OR_COMPUTED,
+        },
+        required: true,
+      },
+    },
     required: ['items'],
     children: 'none',
   },
   BarList: {
     category: 'display', description: 'Horizontal proportion bars.',
-    props: { items: { kind: 'array', itemKeys: ['label', 'name', 'value', 'max'], required: true } },
+    props: {
+      items: {
+        kind: ['array', 'expr', 'computed'],
+        itemKeys: ['label', 'name', 'value', 'max'],
+        itemProps: {
+          label: STRING_OR_COMPUTED,
+          name: STRING_OR_COMPUTED,
+          value: NUMBER_OR_COMPUTED,
+          max: NUMBER_OR_COMPUTED,
+        },
+        required: true,
+      },
+    },
     required: ['items'],
     children: 'none',
   },
@@ -233,12 +276,12 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
     category: 'data', description: 'Declarative data table (sorting, search, filters, selection, batch actions, paging, summary, expand, export).',
     props: {
       columns: { kind: 'array', itemKeys: ['key', 'label', 'format', 'decimals', 'align', 'width', 'sortable', 'filterable', 'tone', 'monospace', 'badge', 'progress'], budget: 'table' },
-      rows: { kind: ['array', 'expr'], required: true, budget: 'table' },
+      rows: { kind: ['array', 'expr', 'computed'], required: true, budget: 'table' },
       rowKey: STRING,
-      empty: STRING_OR_EXPR,
+      empty: STRING_OR_COMPUTED,
       loading: BOOL_OR_EXPR,
       dense: BOOL_OR_EXPR,
-      title: STRING_OR_EXPR,
+      title: STRING_OR_COMPUTED,
       sortable: BOOL_OR_EXPR,
       defaultSort: { kind: 'object', itemKeys: ['key', 'order'] },
       searchable: BOOL_OR_EXPR,
@@ -331,43 +374,55 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
   },
   LineChart: {
     category: 'chart', description: 'Line chart.',
-    props: { data: { kind: ['array', 'expr'], required: true, budget: 'chart' }, x: { kind: 'string', required: true }, series: SERIES_RULE, yMin: NUMBER_OR_EXPR, yMax: NUMBER_OR_EXPR, height: { kind: 'integer', min: 120, max: 320 }, showDots: BOOL_OR_EXPR, showArea: BOOL_OR_EXPR, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_EXPR },
+    props: { data: { kind: ['array', 'expr', 'computed'], required: true, budget: 'chart' }, x: { kind: 'string', required: true }, series: SERIES_RULE, yMin: NUMBER_OR_COMPUTED, yMax: NUMBER_OR_COMPUTED, height: { kind: 'integer', min: 120, max: 320 }, showDots: BOOL_OR_EXPR, showArea: BOOL_OR_EXPR, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED },
     required: ['data', 'x'],
     children: 'none',
   },
   BarChart: {
     category: 'chart', description: 'Bar chart.',
-    props: { data: { kind: ['array', 'expr'], required: true, budget: 'chart' }, x: { kind: 'string', required: true }, series: SERIES_RULE, layout: { kind: 'string', enum: ['auto', 'vertical', 'horizontal'] }, stacked: BOOL_OR_EXPR, yMax: NUMBER_OR_EXPR, height: { kind: 'integer', min: 120, max: 320 }, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_EXPR },
+    props: { data: { kind: ['array', 'expr', 'computed'], required: true, budget: 'chart' }, x: { kind: 'string', required: true }, series: SERIES_RULE, layout: { kind: 'string', enum: ['auto', 'vertical', 'horizontal'] }, stacked: BOOL_OR_EXPR, yMax: NUMBER_OR_COMPUTED, height: { kind: 'integer', min: 120, max: 320 }, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED },
     required: ['data', 'x'],
     children: 'none',
   },
   DonutChart: {
     category: 'chart', description: 'Donut / pie chart.',
-    props: { data: { kind: ['array', 'expr'], required: true, budget: 'chart' }, label: { kind: 'string', required: true }, value: { kind: 'string', required: true }, innerLabel: STRING_OR_EXPR, innerValue: EXPR, size: { kind: 'integer', min: 96, max: 200 }, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_EXPR },
+    props: { data: { kind: ['array', 'expr', 'computed'], required: true, budget: 'chart' }, label: { kind: 'string', required: true }, value: { kind: 'string', required: true }, innerLabel: STRING_OR_COMPUTED, innerValue: SCALAR_OR_COMPUTED, size: { kind: 'integer', min: 96, max: 200 }, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED },
     required: ['data', 'label', 'value'],
     children: 'none',
   },
   Sparkline: {
     category: 'chart', description: 'Inline sparkline.',
-    props: { data: { kind: ['array', 'expr'], required: true, budget: 'chart' }, value: STRING, tone: CHART_TONE, width: { kind: 'integer', min: 60, max: 200 }, height: { kind: 'integer', min: 20, max: 60 }, compare: NUMBER_OR_EXPR },
+    props: { data: { kind: ['array', 'expr', 'computed'], required: true, budget: 'chart' }, value: STRING, tone: CHART_TONE, width: { kind: 'integer', min: 60, max: 200 }, height: { kind: 'integer', min: 20, max: 60 }, compare: NUMBER_OR_COMPUTED },
     required: ['data'],
     children: 'none',
   },
   Progress: {
     category: 'chart', description: 'Progress bar.',
-    props: { value: { kind: ['number', 'expr'], required: true }, max: NUMBER_OR_EXPR, tone: CHART_TONE, label: STRING_OR_EXPR, showValue: BOOL_OR_EXPR, striped: BOOL_OR_EXPR, segments: { kind: 'array', itemKeys: ['value', 'tone', 'label'] } },
+    props: {
+      value: { kind: ['number', 'expr', 'computed'], required: true },
+      max: NUMBER_OR_COMPUTED,
+      tone: CHART_TONE,
+      label: STRING_OR_COMPUTED,
+      showValue: BOOL_OR_EXPR,
+      striped: BOOL_OR_EXPR,
+      segments: {
+        kind: ['array', 'expr', 'computed'],
+        itemKeys: ['value', 'tone', 'label'],
+        itemProps: { value: NUMBER_OR_COMPUTED, tone: CHART_TONE, label: STRING_OR_COMPUTED },
+      },
+    },
     required: ['value'],
     children: 'none',
   },
   Heatmap: {
     category: 'chart', description: 'Heatmap grid.',
-    props: { data: { kind: ['array', 'expr'], required: true, budget: 'chart' }, x: { kind: 'string', required: true }, y: { kind: 'string', required: true }, value: { kind: 'string', required: true }, colorScale: { kind: 'string', enum: ['sequential', 'diverging'] }, cellSize: { kind: 'integer', min: 10, max: 32 }, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_EXPR },
+    props: { data: { kind: ['array', 'expr', 'computed'], required: true, budget: 'chart' }, x: { kind: 'string', required: true }, y: { kind: 'string', required: true }, value: { kind: 'string', required: true }, colorScale: { kind: 'string', enum: ['sequential', 'diverging'] }, cellSize: { kind: 'integer', min: 10, max: 32 }, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED },
     required: ['data', 'x', 'y', 'value'],
     children: 'none',
   },
   Trend: {
     category: 'chart', description: 'Delta vs baseline.',
-    props: { value: { kind: ['number', 'expr'], required: true }, baseline: { kind: ['number', 'expr'], required: true }, tone: { kind: 'string', enum: ['auto', 'accent', 'ok', 'warn', 'err'] }, invert: BOOL_OR_EXPR, decimals: { kind: 'integer', min: 0, max: 6 }, label: STRING_OR_EXPR, showDelta: BOOL_OR_EXPR },
+    props: { value: { kind: ['number', 'expr', 'computed'], required: true }, baseline: { kind: ['number', 'expr', 'computed'], required: true }, tone: { kind: 'string', enum: ['auto', 'accent', 'ok', 'warn', 'err'] }, invert: BOOL_OR_EXPR, decimals: { kind: 'integer', min: 0, max: 6 }, label: STRING_OR_COMPUTED, showDelta: BOOL_OR_EXPR },
     required: ['value', 'baseline'],
     children: 'none',
   },
@@ -590,17 +645,58 @@ const looksComputed = (v: unknown): boolean => {
   return rec !== null && Object.keys(rec).some((k) => COMPUTED_KEYS.has(k))
 }
 
-/** 计算对象：{$ref} | {value,default} | {op,args} | {data,op,field?,where?,empty?} | {data,where,select?,limit?}；或表达式字符串/字面量。 */
+function checkArithArity(op: string, len: number): boolean {
+  switch (op) {
+    case 'abs': return len === 1
+    case 'div': case 'mod': return len === 2
+    case 'clamp': return len === 3
+    case 'round': return len >= 1 && len <= 2
+    case 'sub': return len >= 2
+    default: return len >= 1
+  }
+}
+
+const isComputedDataSource = (v: unknown): boolean => Array.isArray(v) || isRefObject(v)
+
+/** 计算子操作数：标量字面量（string/number/boolean/null）或嵌套计算对象。 */
+function checkComputedOperand(value: unknown, depth: number): boolean {
+  if (depth > MAX_EXPR_DEPTH) return false
+  if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return true
+  return checkComputedShape(value, depth)
+}
+
+/** 顶层计算对象（严格对齐 data-expr.ts 运行时）：{$ref} | {value,default} | {op,args} | {data,op,field?,where?,empty?} | {data,where,select?,limit?}。 */
 function checkComputedShape(value: unknown, depth = 0): boolean {
   if (depth > MAX_EXPR_DEPTH) return false
-  if (typeof value === 'string') return true // 字面量或 {$...} 表达式
   const rec = asRecord(value)
-  if (!rec) return typeof value === 'number' || typeof value === 'boolean'
+  if (!rec) return false
   if (isRefObject(rec)) return true
-  if ('value' in rec) return Object.keys(rec).every((k) => k === 'value' || k === 'default')
-  if (isArithOp(rec['op'])) return Array.isArray(rec['args']) && rec['args'].length >= 1 && (rec['args'] as unknown[]).length <= MAX_EXPR_NODES && Object.keys(rec).every((k) => k === 'op' || k === 'args') && (rec['args'] as unknown[]).every((a) => checkComputedShape(a, depth + 1))
-  if (isAggregateOp(rec['op']) && 'data' in rec) return Object.keys(rec).every((k) => ['data', 'op', 'field', 'where', 'empty'].includes(k))
-  if ('where' in rec && 'data' in rec) return Object.keys(rec).every((k) => ['data', 'where', 'select', 'limit'].includes(k))
+  if ('value' in rec && 'default' in rec && Object.keys(rec).length === 2) {
+    return checkComputedOperand(rec['value'], depth + 1) && checkComputedOperand(rec['default'], depth + 1)
+  }
+  if (isArithOp(rec['op'])) {
+    const args = rec['args']
+    return Array.isArray(args)
+      && checkArithArity(rec['op'], args.length)
+      && args.length <= MAX_EXPR_NODES
+      && Object.keys(rec).every((k) => k === 'op' || k === 'args')
+      && args.every((a) => checkComputedOperand(a, depth + 1))
+  }
+  if (isAggregateOp(rec['op']) && 'data' in rec) {
+    if (!Object.keys(rec).every((k) => ['data', 'op', 'field', 'where', 'empty'].includes(k))) return false
+    if (!isComputedDataSource(rec['data'])) return false
+    if (rec['op'] !== 'count' && (typeof rec['field'] !== 'string' || rec['field'].trim() === '')) return false
+    if (rec['where'] !== undefined && !checkConditionShape(rec['where'], depth + 1)) return false
+    return true
+  }
+  if ('where' in rec && 'data' in rec) {
+    if (!Object.keys(rec).every((k) => ['data', 'where', 'select', 'limit'].includes(k))) return false
+    if (!isComputedDataSource(rec['data'])) return false
+    if (!checkConditionShape(rec['where'], depth + 1)) return false
+    if (rec['select'] !== undefined && (!Array.isArray(rec['select']) || !rec['select'].every((s) => typeof s === 'string'))) return false
+    if (rec['limit'] !== undefined && (typeof rec['limit'] !== 'number' || !Number.isInteger(rec['limit']) || rec['limit'] < 0)) return false
+    return true
+  }
   return false
 }
 
@@ -635,7 +731,8 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     return false
   })
   if (!ok) {
-    return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${concrete.filter((k) => k !== 'condition' && k !== 'computed').join('|') || 'any'} but received ${actual}`, severity: 'error' })
+    const expected = concrete.filter((k) => k !== 'condition').join('|') || 'any'
+    return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${expected} but received ${actual}`, severity: 'error' })
   }
   if (rule.enum && actual === 'string' && !rule.enum.includes(value as string)) {
     // 输入类型不受支持（含 password）：用专用 code 使其在渲染期局部降级而非软性回退——
@@ -661,19 +758,31 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
       if (!rule.itemKeys.includes(subKey)) pushWarning(ctx, joinPath(path, subKey), 'unknown_prop', `"${subKey}" is not a recognized field (expected ${rule.itemKeys.join('|')})`)
     }
   }
-  if (actual === 'array' && !ctx.budget.skip) {
+  if (actual === 'array') {
     const arr = value as unknown[]
-    if (rule.budget === undefined && arr.length > SPEC_LIMITS.maxListItems) {
+    if (!ctx.budget.skip && rule.budget === undefined && arr.length > SPEC_LIMITS.maxListItems) {
       return ctx.report({ path, code: 'list_limit_exceeded', message: `Array has ${arr.length} items (max ${SPEC_LIMITS.maxListItems})`, severity: 'error' })
     }
-    if (rule.itemKeys && arr.length > 0) {
-      const sample = asRecord(arr[0])
-      if (sample) {
-        for (const key of Object.keys(sample)) {
-          if (!rule.itemKeys.includes(key)) pushWarning(ctx, joinPath(path, 0, key), 'unknown_prop', `Item key "${key}" is not part of the ${component} contract`)
+    let itemsOk = true
+    if (rule.itemKeys || rule.itemProps) {
+      for (let i = 0; i < arr.length; i++) {
+        const entry = asRecord(arr[i])
+        if (!entry) continue
+        if (rule.itemKeys) {
+          for (const key of Object.keys(entry)) {
+            if (!rule.itemKeys.includes(key)) pushWarning(ctx, joinPath(path, i, key), 'unknown_prop', `Item key "${key}" is not part of the ${component} contract`)
+          }
+        }
+        if (rule.itemProps) {
+          for (const [subKey, subRule] of Object.entries(rule.itemProps)) {
+            if (entry[subKey] !== undefined) {
+              if (!checkProp(ctx, joinPath(path, i, subKey), subRule, entry[subKey], component)) itemsOk = false
+            }
+          }
         }
       }
     }
+    if (!itemsOk) return false
   }
   if (actual === 'string' && !ctx.budget.skip) {
     const len = (value as string).length
@@ -1047,7 +1156,20 @@ function checkScopeReferences(ctx: ValidationCtx, root: Record<string, unknown>,
     }
     if (Array.isArray(value)) { value.forEach((v, i) => walk(v, joinPath(path, i))); return }
     const rec = asRecord(value)
-    if (rec) for (const [k, v] of Object.entries(rec)) walk(v, joinPath(path, k))
+    if (rec) {
+      if (typeof rec['$ref'] === 'string') {
+        const refMatch = /^\s*(\$[A-Za-z_][\w$]*)/.exec(rec['$ref'])
+        if (refMatch?.[1]) {
+          const scope = refMatch[1]
+          if (!isScopeRoot(scope)) {
+            pushWarning(ctx, joinPath(path, '$ref'), 'scope_not_declared', `Scope "${scope}" is not a known scope root (expected ${SPEC_SCOPE_ROOTS.join('|')})`)
+          } else if (CARD_ROOT_SCOPES.has(scope) && !declared.has(scope)) {
+            pushWarning(ctx, joinPath(path, '$ref'), 'scope_not_declared', `Scope "${scope}" is referenced but the card declares no "${scope.slice(1)}" source`)
+          }
+        }
+      }
+      for (const [k, v] of Object.entries(rec)) walk(v, joinPath(path, k))
+    }
   }
   for (const [k, v] of Object.entries(root)) if (k !== 'data' && k !== 'state' && k !== 'elements') walk(v, `/${k}`)
 }

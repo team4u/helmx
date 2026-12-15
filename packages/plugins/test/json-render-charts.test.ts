@@ -101,8 +101,8 @@ test('chart-model: 数值诚实性（零值/负值/空值）、系列解析、�
   for (const bad of [null, undefined, '12', NaN, Infinity, -Infinity, {}, []]) assert.equal(toChartNumber(bad), null)
 
   assert.deepEqual(readChartRows([1, 'x', null, { a: 1 }, [1]]), [{ a: 1 }])
-  const series = readChartSeries([{ field: 'revenue', label: '营收' }, { field: ' cost ' }, { label: 'noField' }, 'x', { field: 'v', tone: 'bogus' }])
-  assert.deepEqual(series.map((s) => [s.field, s.label, s.tone]), [['revenue', '营收', 'accent'], ['cost', 'cost', 'ok'], ['v', 'v', 'warn']])
+  const series = readChartSeries([{ field: 'revenue', label: '营收' }, { field: ' cost ', tone: 'ok' }, { label: 'noField' }, 'x', { field: 'v', tone: 'bogus' }])
+  assert.deepEqual(series.map((s) => [s.field, s.label, s.tone]), [['revenue', '营收', undefined], ['cost', 'cost', 'ok'], ['v', 'v', undefined]])
   assert.equal((series as ChartSeries[]).length, 3)
 
   const limited = applyChartLimit(Array.from({ length: 501 }, (_, i) => ({ i })), MAX_CHART_POINTS, 'rows')
@@ -148,13 +148,13 @@ test('chart-geometry: 折线断点/单调插值不越界/面积/圆弧/热力色
   assert.match(mono, /^M0 10C/)
   assert.equal(monotonePath(pts.slice(0, 2), new Set()), 'M0 10L10 5', 'two points cannot curve')
   const area = areaPath(linePath(pts, new Set()), 30, pts, new Set())
-  assert.match(area, /L20 30L0 30Z$/)
+  assert.match(area, /^M0 10C.*L20 30L0 30Z$/, 'area top contour uses smooth monotone curve matching the line')
 
   const arc = arcPath(50, 50, 40, 25, 0, Math.PI)
   assert.match(arc.d, /^M50 10A40 40 0 0 1 50 90L50 75A25 25 0 0 0 50 25Z$/)
   assert.equal(arc.largeArc, false)
   const full = arcPath(50, 50, 40, 25, 0, Math.PI * 2)
-  assert.ok(full.d.length > 40 && !full.d.includes('NaN'))
+  assert.equal(full.d, 'M50 10A40 40 0 1 1 50 90A40 40 0 1 1 50 10Z M50 25A25 25 0 1 0 50 75A25 25 0 1 0 50 25Z', '100% full ring draws concentric two-arc circles centered at (cx,cy) with zero seam crack')
   assert.equal(showSliceLabel(0.05), false)
   assert.equal(showSliceLabel(0.1), true)
 
@@ -173,6 +173,7 @@ test('chart-geometry: 折线断点/单调插值不越界/面积/圆弧/热力色
   assert.equal(chartSummary([null], 'number', 'zh-CN'), '无有效数据')
   assert.equal(sparklinePath([1, null, 3], 100, 30), 'M2 28L98 2', 'x follows the original index so gaps stay visible')
   assert.equal(sparklinePath([1, 2, 3, 4], 100, 30), 'M2 28L34 19.33L66 10.67L98 2')
+  assert.equal(sparklinePath([1, 2], 100, 30, 2, 5), 'M2 28L98 21.5', 'passing compare scales the line into the same Y domain as the baseline and end dot')
   assert.equal(sparklinePath([null], 100, 30), '')
 
   const up = trendText(130, 100, undefined)
@@ -216,7 +217,19 @@ test('LineChart: 零值/负值/空值真实绘制、重复 x 标签保留、SR �
   assert.equal(container.querySelectorAll('.jr-chart-diagnostic span').length, 1)
   assert.match(container.textContent ?? '', /1 empty value\(s\) not drawn/)
 
-  assert.equal(container.querySelectorAll('.jr-chart-legend button').length, 2, 'legend chips toggle series visibility independent of onSelect')
+  const legendBtns = [...container.querySelectorAll('.jr-chart-legend button')]
+  assert.equal(legendBtns.length, 2, 'legend buttons toggle series visibility independent of onSelect')
+  assert.ok(legendBtns.every((b) => b.classList.contains('jr-chart-legend-btn') && !b.classList.contains('helmx-toggle-chip--selected')), 'legend uses quiet neutral buttons instead of blue selected filter chips')
+  assert.equal(linePaths[0]!.getAttribute('stroke'), 'var(--chart-1)', 'unspecified series tone uses categorical chart palette')
+  assert.equal(linePaths[1]!.getAttribute('stroke'), 'var(--chart-2)')
+  assert.ok(container.querySelector('svg line.jr-chart-axis-line') !== null, 'mixed positive/negative line chart draws zero baseline')
+
+  // Single-point line chart still renders a visible dot and keeps hit target inside 0..100%
+  renderChart(root, 'LineChartImpl', { data: [{ month: 'Jan', revenue: 42 }], x: 'month', series: [{ field: 'revenue', tone: 'err' }], showDots: false, onSelect: { type: 'state:set', key: 'm', value: '{$category}' } }, makeCtx())
+  assert.equal(container.querySelectorAll('svg circle').length, 1, 'single-point line always draws a dot even when showDots is false')
+  assert.equal(container.querySelector('svg circle')!.getAttribute('fill'), 'var(--err)', 'explicit semantic tone is respected')
+  const singleHit = container.querySelector('button.jr-chart-hit') as HTMLButtonElement
+  assert.ok(Number.parseFloat(singleHit.style.left) + Number.parseFloat(singleHit.style.width) <= 100.01, 'hit button never overflows past 100% width')
 })
 
 test('LineChart: 图例切换显隐（至少保留一系列）、非法声明显式降级、超限截断提示', (t) => {
@@ -263,11 +276,18 @@ test('LineChart: onSelect 以 $category/$item/$index 派发，键盘左右/Home/
   const hits = [...container.querySelectorAll('button.jr-chart-hit')] as HTMLButtonElement[]
   assert.equal(hits.length, 20)
   assert.equal(hits.filter((h) => h.tabIndex === 0).length, 1, 'roving tab index: exactly one hit stop')
+  for (const h of hits) {
+    assert.ok(Number.parseFloat(h.style.left) >= 0 && Number.parseFloat(h.style.left) + Number.parseFloat(h.style.width) <= 100.01, 'all line hit buttons stay inside 0..100%')
+  }
   const xTexts = [...container.querySelectorAll('svg text')].map((n) => n.textContent ?? '').filter((s) => s.startsWith('D'))
   assert.ok(xTexts.length <= 9, `labels thinned to <= 9 (got ${xTexts.length})`)
   assert.equal(xTexts.at(-1), 'D20', 'the last label is always kept')
 
   React.act(() => hits[3]!.focus())
+  const focusTip = container.querySelector('.jr-chart-tip') as HTMLElement | null
+  assert.ok(focusTip !== null, 'keyboard focus reveals hover tooltip')
+  assert.match(focusTip!.style.left, /%/, 'tooltip left uses percentage coordinates instead of raw viewBox px')
+  assert.ok(container.querySelector('svg circle.jr-chart-active-dot') !== null, 'hover/focus draws active dot even when showDots is false')
   React.act(() => hits[3]!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
   assert.equal(dispatched.length, 1)
   assert.equal(dispatched[0]!.scope['$category'], 'D4')
@@ -303,13 +323,13 @@ test('BarChart: 分组/堆叠/横向自动切换、负值向下、yMax 覆盖、
   const rects = [...container.querySelectorAll('svg rect')]
   assert.equal(rects.length, 11, '5 present revenue (incl. zero and negative) + 6 cost')
   const yTexts = [...container.querySelectorAll('svg text')].map((n) => n.textContent ?? '')
-  assert.ok(yTexts.includes('300.00'), 'explicit yMax is honoured on the axis')
+  assert.ok(yTexts.includes('300'), 'explicit yMax is honoured on the axis (without redundant .00 when format is omitted)')
   assert.match(container.textContent ?? '', /1 empty value\(s\)/)
   const axisLine = container.querySelector('svg line.jr-chart-axis-line')!
   const zeroY = Number(axisLine.getAttribute('y1'))
-  const negative = rects.filter((r) => r.getAttribute('fill') === 'var(--accent)').find((r) => Number(r.getAttribute('y')) >= zeroY - 0.01 && Number(r.getAttribute('height')) > 1)
+  const negative = rects.filter((r) => r.getAttribute('fill') === 'var(--chart-1)').find((r) => Number(r.getAttribute('y')) >= zeroY - 0.01 && Number(r.getAttribute('height')) > 1)
   assert.ok(negative !== undefined, 'negative bar is drawn below the zero baseline')
-  assert.equal(rects.filter((r) => r.getAttribute('fill') === 'var(--accent)' && Number(r.getAttribute('height')) <= 1).length, 1, 'the zero value (Feb) renders as a hairline on the baseline')
+  assert.equal(rects.filter((r) => r.getAttribute('fill') === 'var(--chart-1)' && Number(r.getAttribute('height')) <= 1).length, 1, 'the zero value (Feb) renders as a hairline on the baseline')
   assert.equal(container.querySelectorAll('.jr-chart-data-table tbody tr').length, 6)
 
   renderChart(root, 'BarChartImpl', { data: SALES, x: 'month', series: [{ field: 'revenue' }], stacked: true }, makeCtx())
@@ -323,7 +343,7 @@ test('BarChart: 分组/堆叠/横向自动切换、负值向下、yMax 覆盖、
   const hLine = container.querySelector('svg line.jr-chart-axis-line')!
   assert.equal(hLine.getAttribute('x1'), hLine.getAttribute('x2'), 'auto layout switches to horizontal (a vertical zero line) for > 12 rows')
   const labelsX = [...container.querySelectorAll('svg text')].map((n) => n.getAttribute('x')!).map(Number)
-  assert.ok(labelsX.every((x) => x <= 136 || x === 626), `horizontal bars put labels at the left and totals at the right: ${labelsX.join(',')}`)
+  assert.ok(labelsX.every((x) => x <= 116 || x === 636), `horizontal bars put labels at the left and totals at the right: ${labelsX.join(',')}`)
 
   renderChart(root, 'BarChartImpl', { data: [], x: 'month', series: [{ field: 'revenue' }] }, makeCtx())
   assert.match(container.textContent ?? '', /No data/)
@@ -338,8 +358,12 @@ test('DonutChart: 占比标签仅在足够宽的扇区显示、负值/空值显�
     onSelect: { type: 'helmx:action', actionId: 'pick', input: { name: '{$category}', n: '{$value}', row: '{$item}' } },
   }, makeCtx({ scope: { $state: { total: 97 } }, onAction: (a, s, k) => dispatched.push({ rawAction: a, scope: s, pendingKey: k }) }))
 
+  const donutSvg = container.querySelector('svg.jr-chart-donut-svg')!
+  assert.equal(donutSvg.getAttribute('width'), '140')
+  assert.equal(donutSvg.getAttribute('height'), '140')
   const paths = [...container.querySelectorAll('path.jr-chart-slice')] as SVGPathElement[]
   assert.equal(paths.length, 4)
+  assert.equal(paths[0]!.getAttribute('fill'), 'var(--chart-1)', 'donut slices use categorical chart palette')
   assert.equal(paths.every((p) => !p.getAttribute('d')!.includes('NaN')), true)
   assert.equal(paths[0]!.getAttribute('role'), 'button')
   assert.equal(container.querySelectorAll('text.jr-chart-slice-label').length, 2, 'only slices >= 6% get an inline % label')
@@ -359,9 +383,17 @@ test('DonutChart: 占比标签仅在足够宽的扇区显示、负值/空值显�
   assert.equal(dispatched[0]!.scope['$series'], 'n')
   assert.deepEqual(dispatched[0]!.scope['$item'], { name: 'b', n: 30 })
 
+  // Hiding slices re-normalizes visible slices to a complete ring (when 1 remains, single-ring seam-free path)
+  const donutLegendBtns = [...container.querySelectorAll('.jr-chart-legend button')] as HTMLButtonElement[]
+  React.act(() => donutLegendBtns[1]!.click())
+  React.act(() => donutLegendBtns[2]!.click())
+  React.act(() => donutLegendBtns[3]!.click())
+  const onlyRemaining = container.querySelector('path.jr-chart-slice')!
+  assert.ok(onlyRemaining.classList.contains('jr-chart-slice--single'), 'hiding all other slices re-normalizes remaining slice to a full seam-free ring')
+
   renderChart(root, 'DonutChartImpl', { data: [{ name: 'only', n: 100 }], label: 'name', value: 'n' }, makeCtx())
   assert.equal(container.querySelectorAll('text.jr-chart-slice-label').length, 0, 'a dominant slice shows no inline label')
-  assert.ok(container.querySelector('path.jr-chart-slice')!.getAttribute('d')!.length > 20)
+  assert.ok(container.querySelector('path.jr-chart-slice')!.classList.contains('jr-chart-slice--single'))
 
   renderChart(root, 'DonutChartImpl', { data: [{ name: 'x', n: null }], label: 'name', value: 'n' }, makeCtx())
   assert.equal(container.querySelectorAll('path.jr-chart-slice').length, 0)
@@ -383,6 +415,11 @@ test('Sparkline: number 数组与对象数组、空值跳过、compare 基线、
   renderChart(root, 'SparklineImpl', { data: [{ v: 5 }, { v: 7 }], value: 'v' }, makeCtx())
   assert.equal(container.querySelector('svg path')!.getAttribute('d'), 'M2 26L98 2', 'default 100x28 sparkline, two points span the full width')
 
+  renderChart(root, 'SparklineImpl', { data: [1, 2], compare: 5, width: 100, height: 30 }, makeCtx())
+  const endCircleY = Number(container.querySelector('svg circle')!.getAttribute('cy'))
+  const endPathY = Number(container.querySelector('svg path')!.getAttribute('d')!.split(' ').at(-1))
+  assert.equal(endCircleY, endPathY, 'end dot stays locked onto the sparkline endpoint even when compare lies outside data range')
+
   renderChart(root, 'SparklineImpl', { data: [{ v: null }], value: 'v' }, makeCtx({ locale: 'zh-CN' }))
   assert.ok(container.querySelector("svg") === null)
   assert.match(container.textContent ?? '', /暂无数据/)
@@ -394,17 +431,20 @@ test('Progress: 0..1 与 value/max 比例、多段、越界钳制与 aria-valuet
   const bar = container.querySelector('[role="progressbar"]')!
   assert.equal(bar.getAttribute('aria-valuenow'), '0.42')
   assert.equal(bar.getAttribute('aria-valuemax'), '1')
-  assert.match(bar.getAttribute('aria-valuetext')!, /0.42 \/ 1.00/)
+  assert.match(bar.getAttribute('aria-valuetext')!, /42\.0%/)
   assert.equal(bar.querySelectorAll('.jr-chart-progress-fill').length, 1)
-  assert.equal(container.querySelector('.jr-chart-progress-value')!.textContent, '0.42 / 1.00')
+  assert.equal(container.querySelector('.jr-chart-progress-value')!.textContent, '42.0%')
+
+  renderChart(root, 'ProgressImpl', { value: 0.5, showValue: false }, makeCtx())
+  assert.ok(container.querySelector('.jr-chart-progress-meta') === null, 'omits empty progress header row when neither label nor value is shown')
 
   renderChart(root, 'ProgressImpl', { value: 7, max: 4, segments: [{ value: 3, tone: 'ok', label: 'done' }, { value: 4, tone: 'warn', label: 'running' }], striped: true }, makeCtx())
   const multi = container.querySelector('[role="progressbar"]')!
   assert.equal(multi.querySelectorAll('.jr-chart-progress-fill').length, 2)
   assert.ok(multi.querySelector('.jr-chart-progress-fill--striped') !== null)
   assert.equal(multi.getAttribute('aria-valuenow'), '4', 'overflow is clamped to max')
-  assert.match(multi.getAttribute('aria-valuetext')!, /clamped/)
-  assert.deepEqual([...container.querySelectorAll('.jr-chart-legend-value')].map((n) => n.textContent), ['3.00', '4.00'])
+  assert.match(multi.getAttribute('aria-valuetext')!, /4 \/ 4.*clamped/)
+  assert.deepEqual([...container.querySelectorAll('.jr-chart-legend-value')].map((n) => n.textContent), ['3', '4'])
 
   renderChart(root, 'ProgressImpl', { value: -1 }, makeCtx())
   assert.match(container.textContent ?? '', /1 negative value\(s\)/)
@@ -422,10 +462,22 @@ test('Heatmap: 网格与色阶、重复单元合并提示、sequential 负值跳
     data, x: 'day', y: 'hour', value: 'load', colorScale: 'sequential', cellSize: 20,
     onSelect: { type: 'state:set', key: 'cell', value: '{$category}' },
   }, makeCtx({ onAction: (a, s, k) => dispatched.push({ rawAction: a, scope: s, pendingKey: k }) }))
+  const heatSvg = container.querySelector('svg.jr-chart-heatmap-svg')!
+  assert.ok(heatSvg !== null)
+  const heatW = Number(heatSvg.getAttribute('width'))
+  const heatH = Number(heatSvg.getAttribute('height'))
+  assert.ok(heatW > 0 && heatH > 0, 'heatmap svg declares explicit intrinsic width/height so cellSize is never stretched to container width')
+  assert.equal(heatSvg.getAttribute('viewBox'), `0 0 ${heatW} ${heatH}`, 'heatmap width/height match viewBox 1:1')
+  assert.ok(heatW < 120, `short y labels use compact dynamic yAxisW instead of hardcoded 96px (got width=${heatW})`)
   const cells = [...container.querySelectorAll('rect.jr-chart-cell')] as SVGRectElement[]
   assert.equal(cells.length, 3, 'duplicate (Mon,08) collapses to the last value, negative and empty are skipped')
   assert.match(cells[0]!.getAttribute('fill')!, /var\(--accent\)/)
   assert.equal(cells[0]!.getAttribute('aria-label'), 'Mon / 08: 9.00. Press Enter to select')
+  // Focusing/hovering a cell highlights only that cell without dimming sibling cells
+  React.act(() => { cells[0]!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+  assert.ok(cells[0]!.classList.contains('jr-chart-cell--active'))
+  assert.equal(cells[1]!.getAttribute('opacity'), null, 'hover/focus never dims sibling heatmap cells')
+  assert.ok(container.querySelector('.jr-chart-tip') !== null, 'heatmap shows inline tooltip on hover/focus')
   assert.match(container.textContent ?? '', /1 duplicate cell\(s\)/)
   assert.match(container.textContent ?? '', /1 negative value\(s\)/)
   assert.match(container.textContent ?? '', /1 empty value\(s\)/)
@@ -560,18 +612,20 @@ test('集成：根 data 经 $data 绑定进图表，onSelect state:set 写回 $s
   assert.deepEqual(resolveSpecActionForTest(dispatched[0]!.rawAction, dispatched[0]!.scope), { kind: 'state:set', key: 'region', value: 'Jan' })
 })
 
-test('charts.css: 仅使用主题令牌、:hover 位于 hover 媒体查询内、无正 tabIndex 硬编码', async () => {
+test('charts.css: 仅使用主题令牌、:hover 位于 hover 媒体查询内、无正 tabIndex 硬编码、Donut/Heatmap 尺寸受控', async () => {
   const { readFileSync } = await import('node:fs')
   const css = readFileSync(resolve(clientRoot, 'charts.css'), 'utf8')
   assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(css), false, 'no hardcoded hex colours')
-  assert.equal(/rgb\(\s*\d/.test(css), false, 'no hardcoded rgb() colours')
+  assert.equal(/rgba?\(\s*\d/.test(css), false, 'no hardcoded rgb()/rgba() colours')
+  assert.match(css, /\.jr-chart-donut-svg\s*\{[^}]*width:\s*auto/, 'donut svg overrides .jr-chart-svg width:100% so it stays at size px')
+  assert.match(css, /\.jr-chart-heatmap-svg\s*\{[^}]*max-width:\s*none/, 'heatmap svg lets scroll container handle overflow')
+  assert.match(css, /@container\s*\(max-width:\s*480px\)/, 'narrow rules use @container so sidebars/workbenches adapt too')
   const hoverRules = css.split('\n').filter((l) => l.includes(':hover'))
   assert.ok(hoverRules.length > 0)
   for (const rule of hoverRules) {
     const idx = css.indexOf(rule)
     const before = css.slice(0, idx)
     const lastMedia = before.lastIndexOf('@media')
-    const lastClose = before.lastIndexOf('}\n}')
     assert.ok(lastMedia > -1 && lastMedia > before.lastIndexOf('\n}\n'), `":hover" must be gated by @media (hover: hover): ${rule.trim()}`)
   }
   const chartsTsx = readFileSync(resolve(clientRoot, 'charts.tsx'), 'utf8')

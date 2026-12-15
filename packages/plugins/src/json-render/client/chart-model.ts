@@ -31,7 +31,8 @@ export const readChartRows = (raw: unknown): ChartRecord[] =>
     ? raw.filter((r): r is ChartRecord => r !== null && typeof r === 'object' && !Array.isArray(r))
     : []
 
-export interface ChartSeries { field: string; label: string; tone: ChartTone }
+/** `tone` is defined only when the spec explicitly chose a valid semantic tone; omitted/invalid falls back to the categorical chart palette. */
+export interface ChartSeries { field: string; label: string; tone?: ChartTone }
 
 /** `series: [{ field, label?, tone? }]`; entries without a string `field` are dropped. */
 export function readChartSeries(raw: unknown): ChartSeries[] {
@@ -43,12 +44,13 @@ export function readChartSeries(raw: unknown): ChartSeries[] {
     const field = typeof rec['field'] === 'string' ? rec['field'].trim() : ''
     if (!field) continue
     const label = typeof rec['label'] === 'string' && rec['label'].trim() !== '' ? rec['label'] : field
-    out.push({ field, label, tone: readChartTone(rec['tone'], seriesToneByIndex(out.length)) })
+    const tone = isChartTone(rec['tone']) ? rec['tone'] : undefined
+    out.push(tone !== undefined ? { field, label, tone } : { field, label })
   }
   return out
 }
 
-/** Series without an explicit tone cycle through the semantic token palette in order. */
+/** Semantic tone cycle retained for explicit semantic contexts. */
 const SERIES_TONES: readonly ChartTone[] = ['accent', 'ok', 'warn', 'err']
 export const seriesToneByIndex = (index: number): ChartTone => SERIES_TONES[index % SERIES_TONES.length]!
 
@@ -102,5 +104,34 @@ export const linearScale = (domain: ValueDomain, rangeMin: number, rangeMax: num
   return Math.min(hi, Math.max(lo, out))
 }
 
-/** Index stride so at most `maxLabels` ticks are labelled on narrow viewports (first and last always kept). */
+/** Index stride so at most `maxLabels` ticks are labelled on narrow viewports. */
 export const labelStride = (count: number, maxLabels: number): number => (count <= maxLabels ? 1 : Math.ceil(count / maxLabels))
+
+/** Pick evenly spaced x-axis indices keeping first and last while avoiding collision between the final two ticks. */
+export function thinLabelIndices(count: number, maxLabels: number): ReadonlySet<number> {
+  const out = new Set<number>()
+  if (count <= 0) return out
+  const cap = Math.max(2, Math.floor(maxLabels))
+  if (count <= cap) {
+    for (let i = 0; i < count; i++) out.add(i)
+    return out
+  }
+  const last = count - 1
+  const stride = Math.max(1, Math.ceil(last / (cap - 1)))
+  const minGap = Math.max(1, Math.ceil(stride * 0.65))
+  for (let i = 0; i < last; i += stride) {
+    if (last - i >= minGap || i === 0) out.add(i)
+  }
+  out.add(last)
+  return out
+}
+
+/** Approximate rendered SVG text width in CSS px (ASCII ~0.62em, CJK/wide ~1.05em) for dynamic axis gutters. */
+export function estimateTextWidth(text: string, fontSize = 10): number {
+  let units = 0
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0
+    units += cp > 0x2e7f ? 1.05 : 0.62
+  }
+  return Math.ceil(units * fontSize)
+}

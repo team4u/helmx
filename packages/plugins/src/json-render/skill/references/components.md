@@ -16,10 +16,10 @@ Expression values (`{$...}` / `/$...`) are accepted wherever a plain value is ac
 - `Markdown`: `text` (standard Markdown rendering; no other props).
 - `MetricGrid`: `cols` (1..6), `children` (list of MetricCard). Wraps on narrow containers.
 - `MetricCard`: `label`, `value` (string, number, boolean, or expression), `hint`, `tone` (ok|warn|err|accent, default color when omitted), `format?`, `decimals?`, `prefix?`/`suffix?` (see Formats).
-- `KeyValueList`: `items: [{ label, value }]`; `value` may be an expression and keeps its formatted type.
+- `KeyValueList`: `items: [{ label, value, format?, decimals?, prefix?, suffix? }]`; `value` accepts literals, binding expressions, or computed objects (`$ref`, arithmetic, aggregate, `{ value, default }`) and supports the shared `format` options.
 - `Callout`: `tone` (info|warn|err|ok), `title`, `text`, `children`.
-- `Steps`: `items: [{ title, detail?, status? }]`, status is pending|running|done|failed.
-- `BarList`: `items: [{ label, value, max? }]` (horizontal proportion bars).
+- `Steps`: `items: [{ title, detail?, status? }]`, status is pending|running|done|failed (fields accept expressions and computed objects).
+- `BarList`: `items: [{ label, value, max? }]` (horizontal proportion bars; `value` / `max` accept numbers, expressions, or computed objects; non-numeric values render `—`, never `NaN`).
 - `Table`: see "Table" below.
 - `Accordion`: `title`, `defaultOpen` (boolean, default true), `children`. A subtree that has been opened keeps its draft while collapsed.
 - `Slot`: plugin-view only -- `name` (a short name resolves to the current plugin's `name`, or fully-qualified `owner/xxx`), `mode` (list|single, default list), children serve as fallback when there are no contributions. Renders contributions injected by other plugins via `ctx.ui.slot({ target })`, each with an independent error boundary. Chat blocks have no plugin host; `Slot` renders a callout there.
@@ -69,7 +69,7 @@ All charts read numbers strictly: only finite numbers are values; `null`/`undefi
 - `BarChart`: `data`, `x`, `series` (multiple series = grouped bars), `layout?` (auto|vertical|horizontal; `auto` switches to horizontal above 12 rows), `stacked?`, `yMax?`, `height?` (max 320, default 200), `format?`, `onSelect?`, `title?`.
 - `DonutChart`: `data`, `label: <field>`, `value: <field>`, `innerLabel?` (center text; may bind `{$state.x}`), `size?` (max 200, default 140), `format?`, `onSelect?`, `title?`. Legend chips show `value (share%)`.
 - `Sparkline`: `data` (array of objects or numbers), `value?: <field>` (omitted for number arrays), `tone?`, `width?` (max 200, default 100), `height?` (max 60, default 28), `compare?: number` (dashed baseline).
-- `Progress`: `value: number` (0..1 ratio; with `max?` it is `value/max`), `tone?`, `label?`, `showValue?`, `striped?` (in-progress animation), `segments?: [{ value, tone?, label? }]` (stacked). Out-of-range values are clamped and announced as clamped (`aria-valuetext` reads like `0.42 / 1.00`).
+- `Progress`: `value: number` (0..1 ratio; with `max?` it is `value/max`), `tone?`, `label?`, `showValue?`, `striped?` (in-progress animation), `segments?: [{ value, tone?, label? }]` (stacked). Out-of-range values are clamped and announced as clamped (`aria-valuetext` shows percentage like `42.0%` in 0..1 ratio mode, or `3 / 4` when `max` is declared).
 - `Heatmap`: `data`, `x`, `y`, `value`, `colorScale?` (sequential|diverging; diverging centers on 0 and accepts negatives), `cellSize?` (max 32, default 18), `format?`, `onSelect?`, `title?`. Grid capped at `MAX_HEATMAP_COLS = 40` x `MAX_HEATMAP_ROWS = 24` (960) cells -- beyond that the excess is truncated with an explicit `Showing the first N of M` notice and a `heatmap_cells_exceeded` warning (not an error); duplicate (x, y) keeps the last value and is counted in a callout.
 - `Trend`: `value: number`, `baseline: number`, `tone?` (auto|accent|ok|warn|err; `auto` uses `invert?` to decide whether up is good), `decimals?`, `label?`, `showDelta?`. A zero baseline shows the absolute delta instead of a percentage.
 
@@ -81,7 +81,7 @@ With `onSelect`, clicking (or `Enter`/`Space` on a focused point) dispatches the
 { "type": "state:set", "key": "region", "value": "{$category}" }
 ```
 
-The legend is always a `ToggleChipGroup` that hides/shows series (at least one stays visible), with or without `onSelect`. Charts with `onSelect` are keyboard reachable (roving focus, `ArrowLeft`/`ArrowRight` between points, `Enter`/`Space` selects) and expose an `sr-only` data table; without `onSelect` the SVG is decorative (`role="img"` + summary label) and skipped by Tab. Narrow containers thin out x-axis labels and wrap the legend.
+The legend renders interactive series toggle buttons (`aria-pressed`) that hide/show series (at least one stays visible), with or without `onSelect` (read-only previews render plain legend list items). Charts with `onSelect` are keyboard reachable (roving focus, `ArrowLeft`/`ArrowRight` between points, `Enter`/`Space` selects) and expose an `sr-only` data table; without `onSelect` the SVG is decorative (`role="img"` + summary label) and skipped by Tab. Series without an explicit `tone` use the theme's categorical chart palette (`--chart-1`..`--chart-8`); explicit `tone` uses semantic tokens (`accent|ok|warn|err`). Narrow containers thin out x-axis labels and wrap/stack the legend.
 
 ## Formats
 

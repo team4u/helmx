@@ -58,7 +58,7 @@ Local directives (`state:set`, `state:reset`, `data:export`) are handled by the 
 - Only own properties are read (`__proto__`/`constructor`/`prototype` never resolve).
 - Whole-value expressions keep the JSON type; expressions inside longer strings interpolate as text (objects/arrays as JSON).
 - Missing paths resolve to `undefined` (displayed as `--`), never as an error.
-- Computed values are objects, not string syntax. Inside them, a reference is always `{ "$ref": "$scope.path" }` -- a `{$...}` string is treated as a literal, and a bare `'$data.rows'` string is rejected:
+- Computed values are objects, not string syntax. They work uniformly across display values (`MetricCard.value`, `KeyValueList.items[].value`, `BarList.items[].value/max`, `Steps.items[]`, `Text.text`, `Badge.text`, `Card`/`Callout` titles), numeric chart props (`Progress`, `Trend`, `DonutChart.innerValue`, `yMin`/`yMax`/`compare`), and row datasets (`Table.rows`, chart `data`, `data:export.data`). Inside them, a reference is always `{ "$ref": "$scope.path" }` -- a `{$...}` string is treated as a literal, and a bare `'$data.rows'` string is rejected by both `validate_spec` and runtime:
   - `{ "$ref": "$state.x" }` -- read a path written like an evaluator expression without braces: dots and brackets (`$data.rows[1].spent`, `$data["dashed-key"]`), never JSON Pointer `/segments` and never a `{$...}` wrapper.
   - `{ "value": ..., "default": ... }` -- falls back only on `undefined`/`null` (never on `0`/`false`/`""`).
   - `{ "op": "add|sub|mul|div|mod|min|max|clamp|abs|round", "args": [ ... ] }` -- arithmetic (division by zero or non-numeric input is an explicit error).

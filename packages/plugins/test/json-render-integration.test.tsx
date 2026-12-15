@@ -266,4 +266,57 @@ test('Button / ActionBar 条目级 confirm（契约拼写）同样弹 ConfirmDia
   assert.equal(dialog(), null, 'no dialog for the explicit opt-out')
 })
 
+test('computed 表达式全展示原语平权渲染：KeyValueList（sum/div/format/插值）、BarList（无 NaN）、Steps、Table.rows FilterExpr', async (t) => {
+  const h = mount(t)
+  await h.render(JSON.stringify({
+    component: 'Card',
+    title: { value: { $ref: '$data.title' }, default: 'Usage Summary' },
+    data: {
+      used: 1200,
+      rows: [
+        { model: 'gpt-a', used: 1200, active: true },
+        { model: 'gpt-b', used: 800, active: false },
+      ],
+    },
+    children: [
+      {
+        component: 'KeyValueList',
+        items: [
+          { label: '档位', value: 'paid' },
+          { label: '全部模型总用量', value: { data: { $ref: '$data.rows' }, op: 'sum', field: 'used' } },
+          { label: 'gpt-a 占比', value: { op: 'div', args: [{ $ref: '$data.used' }, { data: { $ref: '$data.rows' }, op: 'sum', field: 'used' }] }, format: 'percent' },
+          { label: '说明', value: '主模型用量 {$data.used}' },
+        ],
+      },
+      {
+        component: 'BarList',
+        items: [
+          { label: 'gpt-a', value: { $ref: '$data.used' }, max: { data: { $ref: '$data.rows' }, op: 'sum', field: 'used' } },
+          { label: 'missing', value: { $ref: '$data.nonexistent' } },
+        ],
+      },
+      {
+        component: 'Steps',
+        items: [
+          { title: { value: { $ref: '$data.stepName' }, default: 'Aggregate' }, detail: { op: 'add', args: [1, 1] }, status: 'done' },
+        ],
+      },
+      {
+        component: 'Table',
+        rows: { data: { $ref: '$data.rows' }, where: { op: 'eq', left: { $ref: '$row.active' }, right: true } },
+        columns: [{ key: 'model', label: 'Model' }, { key: 'used', label: 'Used' }],
+      },
+    ],
+  }))
+  const text = h.container.textContent ?? ''
+  assert.match(text, /Usage Summary/)
+  assert.match(text, /2000/)
+  assert.match(text, /60\.0%/)
+  assert.match(text, /主模型用量 1200/)
+  assert.equal(text.includes('"op":"sum"') || text.includes('"op":"div"'), false, 'KeyValueList must never dump raw computed JSON')
+  assert.equal(text.includes('NaN'), false, 'BarList must never render NaN for missing computed values')
+  assert.match(text, /Aggregate/)
+  assert.equal(h.container.querySelectorAll('table.jr-table tbody tr').length, 1, 'Table.rows evaluates FilterExpr')
+})
+
 test('tearDown: happy-dom reset', () => { resetHappyDom() })

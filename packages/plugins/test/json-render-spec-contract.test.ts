@@ -665,3 +665,69 @@ test('SchemaForm 契约：schema 必填且为对象，字段数受预算', () =>
   assert.equal(res.issues.some((i) => i.code === 'list_limit_exceeded' && i.path === '/schema/properties'), true, JSON.stringify(res.issues))
   assert.equal(validateSpec({ component: 'SchemaForm', schema: { type: 'object', properties: { a: { type: 'string' } } } }).ok, true)
 })
+
+test('computed 统一契约与数组子项全量校验（KeyValueList / BarList / Steps / Progress / 图表 / Table.rows / $ref 作用域）', () => {
+  // KeyValueList 合法计算对象（sum / div / {value,default}）+ format 均通过且零 warning
+  const kvOk = validateSpec({
+    component: 'Card',
+    title: 'KeyValueList computed value',
+    data: { used: 1200, rows: [{ used: 1200 }, { used: 800 }] },
+    children: [
+      {
+        component: 'KeyValueList',
+        items: [
+          { label: '档位', value: 'paid' },
+          { label: '全部模型总用量', value: { data: { $ref: '$data.rows' }, op: 'sum', field: 'used' }, format: 'integer' },
+          { label: 'gpt-a 占比', value: { op: 'div', args: [{ $ref: '$data.used' }, { data: { $ref: '$data.rows' }, op: 'sum', field: 'used' }] }, format: 'percent' },
+          { label: '缺省回退', value: { value: { $ref: '$data.missing' }, default: 'n/a' } },
+        ],
+      },
+    ],
+  })
+  assert.equal(kvOk.ok, true, JSON.stringify(kvOk.issues))
+  assert.deepEqual(kvOk.issues, [])
+
+  // items[1]（非首项！）携带非法对象或畸形计算对象时，validateSpec 必须精准报错（不再只抽检 items[0]）
+  for (const badVal of [
+    { foo: 'bar' },
+    { op: 'div', args: [1] },
+    { value: 1 },
+    { data: '$data.rows', op: 'sum', field: 'used' },
+    { data: { $ref: '$data.rows' }, op: 'sum' },
+  ]) {
+    const r = validateSpec({
+      component: 'KeyValueList',
+      data: { rows: [{ used: 1 }] },
+      items: [{ label: 'ok', value: 'paid' }, { label: 'bad', value: badVal }],
+    })
+    assert.equal(r.ok, false, `bad computed value must fail: ${JSON.stringify(badVal)}`)
+    assert.ok(r.issues.some((i) => i.code === 'invalid_prop_type' && i.path === '/items/1/value'), `${JSON.stringify(badVal)} -> ${JSON.stringify(r.issues)}`)
+  }
+
+  // BarList / Steps / Progress / Trend / Table.rows / BarChart.data 统一支持合法 computed 并拒绝非法对象
+  const multiOk = validateSpec({
+    component: 'Stack',
+    data: { done: 3, total: 5, rows: [{ name: 'api', count: 10, ok: true }, { name: 'web', count: 4, ok: false }] },
+    children: [
+      { component: 'BarList', items: [{ label: 'api', value: { data: { $ref: '$data.rows' }, op: 'sum', field: 'count' }, max: 20 }] },
+      { component: 'Steps', items: [{ title: { value: { $ref: '$data.title' }, default: 'Build' }, detail: { op: 'add', args: [1, 2] }, status: 'done' }] },
+      { component: 'Progress', value: { op: 'div', args: [{ $ref: '$data.done' }, { $ref: '$data.total' }] }, segments: [{ value: { $ref: '$data.done' }, label: 'done' }] },
+      { component: 'Trend', value: { $ref: '$data.done' }, baseline: { $ref: '$data.total' } },
+      { component: 'Table', rows: { data: { $ref: '$data.rows' }, where: { op: 'eq', left: { $ref: '$row.ok' }, right: true } }, columns: [{ key: 'name' }] },
+      { component: 'BarChart', data: { data: { $ref: '$data.rows' }, where: { op: 'gt', left: { $ref: '$row.count' }, right: 0 } }, x: 'name', series: [{ field: 'count' }] },
+    ],
+  })
+  assert.equal(multiOk.ok, true, JSON.stringify(multiOk.issues))
+  assert.deepEqual(multiOk.issues, [])
+
+  const badBarItem = validateSpec({ component: 'BarList', items: [{ label: 'a', value: 1 }, { label: 'b', value: { nope: 1 } }] })
+  assert.equal(badBarItem.ok, false)
+  assert.ok(badBarItem.issues.some((i) => i.code === 'invalid_prop_type' && i.path === '/items/1/value'))
+
+  // $ref 引用未声明根作用域时由 checkScopeReferences 告警
+  const undeclaredRef = validateSpec({
+    component: 'KeyValueList',
+    items: [{ label: 'sum', value: { data: { $ref: '$data.rows' }, op: 'sum', field: 'used' } }],
+  })
+  assert.ok(undeclaredRef.issues.some((i) => i.code === 'scope_not_declared' && i.path === '/items/0/value/data/$ref'))
+})

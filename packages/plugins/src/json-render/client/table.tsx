@@ -10,6 +10,7 @@ import {
   type BadgeTone, type ButtonVariant,
 } from '@helmx/ui'
 import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
+import { evaluateComputedValue } from './data-expr.ts'
 import { JR_COPY, jrCopy, jrTr } from './copy.ts'
 import { InlineActionError, readOnlyTitle } from './control-feedback.tsx'
 import { resolveDangerConfirm } from './control-model.ts'
@@ -100,7 +101,7 @@ function useStableProp<T = unknown>(node: NormalizedSpecNode, ctx: SpecRenderCon
   const scope = ctx.scope
   const cache = useRef<{ raw: unknown; scope: EvalScope; value: unknown }>({ raw: undefined, scope: undefined as unknown as EvalScope, value: undefined })
   if (cache.current.raw !== raw || cache.current.scope !== scope) {
-    cache.current = { raw, scope, value: evaluateSpecValue<T>(raw, scope) }
+    cache.current = { raw, scope, value: evaluateComputedValue(raw, scope) }
   }
   return cache.current.value as T
 }
