@@ -1,171 +1,128 @@
 /** builtin:json-render client component: safe JSON card rendering for ```ui chat code blocks. */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import './styles.css'
-import { ViewBoundary, Callout, CopyButton } from '@helmx/ui'
-import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { Callout, IconButton, Tooltip } from '@helmx/ui'
+import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
-import { isDegradedNode, normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
-import { resolveSpecAction } from './spec-action.ts'
-import { JR_COPY, jrTr } from './copy.ts'
-import type { EvalScope } from './evaluator.ts'
-import { SpecNodeList, type SpecRenderContext } from './spec-primitives.tsx'
+import { isDegradedNode, normalizeSpec } from './spec-normalize.ts'
+import { JsonCardView, type CardRefreshState } from './card-view.tsx'
+import { JsonStreamBlock } from './stream.tsx'
+import { CardShell } from './card-shell.tsx'
+import { shellTr } from './shell-copy.ts'
+import { asPlainObject } from './primitive-context.ts'
+import { PINNED_CARDS_PANEL_ID, PINNED_ENTRY_PARAM, computeCardId, derivePinnedTitle } from './workspace/pinned-model.ts'
+import { usePinnedCards } from './workspace/use-pinned-cards.ts'
 
-const SUCCEED_CONFIRM_MS = 1_500
+type Chrome = NonNullable<MarkdownCodeBlockProps['chrome']>
 
-function deleteKey(prev: ReadonlySet<string>, key: string): ReadonlySet<string> {
-  if (!prev.has(key)) return prev
-  const next = new Set(prev)
-  next.delete(key)
-  return next
+/** Toolbar-facing refresh control: runtime state plus the imperative handle (shown only when `available`). */
+interface RefreshControl extends CardRefreshState { onRefresh: () => void }
+
+/**
+ * Entry component. Hook order is constant across all branches (streaming / invalid JSON / valid card):
+ * branching happens only in what gets rendered, never in which hooks run, so the host can re-render the
+ * same mounted instance from streaming to complete without violating the rules of hooks.
+ */
+export function JsonRenderCodeBlock({
+  language, code, conversationId, chrome = 'standalone', readOnlyPreview = false, streaming = false, interrupted = false,
+}: MarkdownCodeBlockProps): ReactNode {
+  const ctx = usePluginContext()
+  const pinned = usePinnedCards(conversationId)
+  const latestStateRef = useRef<Readonly<Record<string, unknown>> | undefined>(undefined)
+
+  // Streaming / interrupted fences never mount the interactive card view (zero interaction before completion).
+  if (streaming || interrupted) {
+    return <JsonStreamBlock code={code} language={language} chrome={chrome} streaming={streaming} interrupted={interrupted} />
+  }
+
+  const spec = asPlainObject(parseJson(code))
+  if (spec === null) {
+    return chrome === 'embedded'
+      ? <pre className="code-block-pre code-block-pre-flush selectable jr-embedded-fallback-pre"><code>{code}</code></pre>
+      : <div className="code-block-wrap jr-fallback-wrap"><pre className="code-block-pre code-block-pre-flush selectable"><code>{code}</code></pre></div>
+  }
+
+  const cardId = computeCardId(code, conversationId)
+  const isPinned = pinned.isPinned(cardId)
+  return (
+    <JsonCardEntry
+      spec={spec} code={code} cardId={cardId} conversationId={conversationId} chrome={chrome}
+      readOnlyPreview={readOnlyPreview} pinned={isPinned} onStateChange={(state) => { latestStateRef.current = state }}
+      onTogglePin={() => {
+        if (isPinned) { pinned.unpin(cardId); return }
+        // Only user-bound `$state` values reported so far become parameters (the model filters secrets).
+        pinned.pin({ id: cardId, title: derivePinnedTitle(spec, language || 'ui'), code, params: latestStateRef.current })
+        // Pinning is the explicit user gesture that opens the right-stage workbench on the new entry.
+        ctx.openWorkbench(PINNED_CARDS_PANEL_ID, { [PINNED_ENTRY_PARAM]: cardId })
+      }}
+    />
+  )
 }
 
-export function JsonRenderCodeBlock({
-  language, code, conversationId, chrome = 'standalone', readOnlyPreview = false,
-}: MarkdownCodeBlockProps): ReactNode {
-  const t = usePluginTranslator()
-  const spec = useMemo<Record<string, unknown> | null>(() => {
-    try {
-      const value = JSON.parse(code) as unknown
-      return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
-    } catch { return null }
-  }, [code])
+function parseJson(code: string): unknown {
+  try { return JSON.parse(code) as unknown } catch { return null }
+}
 
-  if (!spec) {
-    if (chrome === 'embedded') {
-      return <pre className="code-block-pre code-block-pre-flush selectable jr-embedded-fallback-pre"><code>{code}</code></pre>
-    }
-    return (
-      <div className="code-block-wrap jr-fallback-wrap">
-        <div className="code-block-header"><span>{language || 'text'}</span><CopyButton text={code} /></div>
-        <pre className="code-block-pre code-block-pre-flush selectable"><code>{code}</code></pre>
-      </div>
+function JsonCardEntry({ spec, code, cardId, conversationId, chrome, readOnlyPreview, pinned, onTogglePin, onStateChange }: {
+  spec: Record<string, unknown>
+  code: string
+  cardId: string
+  conversationId: number | undefined
+  chrome: Chrome
+  readOnlyPreview: boolean
+  pinned: boolean
+  onTogglePin: () => void
+  onStateChange: (state: Readonly<Record<string, unknown>>) => void
+}): ReactNode {
+  const locale = usePluginLocale()
+  const normalized = useMemo(() => normalizeSpec(spec, locale), [spec, locale])
+  const refresh = useRefreshControl()
+
+  let body: ReactNode
+  if (normalized.root === null) {
+    body = null
+  } else if (isDegradedNode(normalized.root)) {
+    const reason = typeof normalized.root.props['reason'] === 'string' ? normalized.root.props['reason'] : shellTr(locale, 'unknownReason')
+    body = <Callout tone="warn" title={shellTr(locale, 'invalidSpecTitle')}><span>{reason}</span></Callout>
+  } else {
+    body = (
+      <JsonCardView
+        spec={spec} code={code} conversationId={conversationId} chrome="embedded" readOnlyPreview={readOnlyPreview}
+        onRefreshStateChange={refresh.setRuntimeState} refreshHandleRef={refresh.handleRef} onStateChange={onStateChange}
+      />
     )
   }
 
   return (
-    <ViewBoundary label={t(JR_COPY.viewLabel)}>
-      <JsonCardView spec={spec} conversationId={conversationId} chrome={chrome} readOnlyPreview={readOnlyPreview} />
-    </ViewBoundary>
+    <CardShell
+      cardId={cardId} code={code} data={spec} title={derivePinnedTitle(spec, shellTr(locale, 'viewLabel'))}
+      readOnlyPreview={readOnlyPreview} embedded={chrome === 'embedded'} pinned={pinned} onTogglePin={onTogglePin}
+      extraToolbar={refresh.control !== null ? <RefreshButton control={refresh.control} /> : null}
+    >
+      {body}
+    </CardShell>
   )
 }
 
-function JsonCardView({ spec, conversationId, chrome, readOnlyPreview }: {
-  spec: Record<string, unknown>; conversationId?: number; chrome: 'standalone' | 'embedded'; readOnlyPreview: boolean
-}): ReactNode {
-  const ctx = usePluginContext()
+/** Bridges the runtime's `onRefreshStateChange` + `refreshHandleRef` into one toolbar control. */
+function useRefreshControl(): { setRuntimeState: (state: CardRefreshState) => void; handleRef: MutableRefObject<(() => Promise<boolean>) | null>; control: RefreshControl | null } {
+  const [runtimeState, setRuntimeState] = useState<CardRefreshState | null>(null)
+  const handleRef = useRef<(() => Promise<boolean>) | null>(null)
+  const onRefresh = useCallback(() => { void handleRef.current?.() }, [])
+  const control: RefreshControl | null = runtimeState !== null && runtimeState.available
+    ? { ...runtimeState, onRefresh }
+    : null
+  return { setRuntimeState, handleRef, control }
+}
+
+function RefreshButton({ control }: { control: RefreshControl }): ReactNode {
   const locale = usePluginLocale()
-  const t = usePluginTranslator()
-  const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(new Set())
-  const [succeededKeys, setSucceededKeys] = useState<ReadonlySet<string>>(new Set())
-  const inflightRef = useRef<Set<string>>(new Set())
-  const succeedTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
-  const mountedRef = useRef(true)
-
-  const clearSucceedTimer = useCallback((key: string): void => {
-    const timer = succeedTimersRef.current.get(key)
-    if (timer !== undefined) { clearTimeout(timer); succeedTimersRef.current.delete(key) }
-  }, [])
-
-  useEffect(() => {
-    mountedRef.current = true
-    const timers = succeedTimersRef.current
-    return () => { mountedRef.current = false; for (const timer of timers.values()) clearTimeout(timer); timers.clear() }
-  }, [])
-
-  const runAction = useCallback((rawAction: unknown, scope: EvalScope, pendingKey: string) => {
-    if (readOnlyPreview) { ctx.notify(t(JR_COPY.previewReadonly), 'info'); return }
-    if (inflightRef.current.has(pendingKey)) return
-    inflightRef.current.add(pendingKey)
-    clearSucceedTimer(pendingKey)
-    setSucceededKeys((prev) => deleteKey(prev, pendingKey))
-
-    const markSucceeded = (): void => {
-      if (!mountedRef.current) return
-      setSucceededKeys((prev) => new Set(prev).add(pendingKey))
-      succeedTimersRef.current.set(pendingKey, setTimeout(() => {
-        succeedTimersRef.current.delete(pendingKey)
-        if (mountedRef.current) setSucceededKeys((prev) => deleteKey(prev, pendingKey))
-      }, SUCCEED_CONFIRM_MS))
-    }
-
-    let resolved: ReturnType<typeof resolveSpecAction>
-    try {
-      resolved = resolveSpecAction(rawAction, scope, conversationId, locale)
-    } catch (error) {
-      inflightRef.current.delete(pendingKey)
-      const msg = error instanceof Error ? error.message : String(error)
-      ctx.notify(jrTr(locale, `Invalid declarative action: ${msg}`, `声明式动作无效：${msg}`), 'warning')
-      return
-    }
-    if (resolved.kind === 'invalid') {
-      inflightRef.current.delete(pendingKey)
-      ctx.notify(jrTr(locale, `Invalid declarative action: ${resolved.message}`, `声明式动作无效：${resolved.message}`), 'warning')
-      return
-    }
-
-    void (async () => {
-      try {
-        setPendingKeys((prev) => new Set(prev).add(pendingKey))
-        if (resolved.kind === 'action') {
-          await ctx.callAction(resolved.actionId, resolved.input, {
-            pluginId: resolved.pluginId, ...(conversationId !== undefined ? { conversationId } : {}),
-          })
-          if (mountedRef.current) {
-            markSucceeded()
-            if (conversationId !== undefined) ctx.notify(jrTr(locale, `Action request submitted: ${resolved.actionId}`, `动作请求已提交：${resolved.actionId}`))
-          }
-        } else if (resolved.kind === 'open') {
-          if (resolved.target.startsWith('artifact:')) ctx.openArtifact(resolved.target.slice(9))
-          else if (resolved.split) ctx.openSplitScreen(resolved.target)
-          else ctx.openScreen(resolved.target)
-          markSucceeded()
-        } else {
-          await ctx.submitInput(resolved.text, {
-            conversationId: resolved.conversationId, ...(resolved.whenBusy !== undefined ? { whenBusy: resolved.whenBusy } : {}),
-          })
-          if (mountedRef.current) {
-            markSucceeded()
-            ctx.notify(resolved.conversationId === conversationId
-              ? jrTr(locale, `Card command sent: ${resolved.text}`, `已发送卡片指令：${resolved.text}`)
-              : jrTr(locale, `Sent to conversation #${resolved.conversationId}`, `已发送到会话 #${resolved.conversationId}`))
-          }
-        }
-      } catch (error) {
-        if (mountedRef.current) {
-          const msg = error instanceof Error ? error.message : String(error)
-          ctx.notify(
-            resolved.kind === 'action' ? jrTr(locale, `Action ${resolved.actionId} failed: ${msg}`, `动作 ${resolved.actionId} 执行失败：${msg}`)
-              : resolved.kind === 'send' ? jrTr(locale, `Failed to send to conversation #${resolved.conversationId}: ${msg}`, `发送到会话 #${resolved.conversationId} 失败：${msg}`)
-                : jrTr(locale, `Failed to open target: ${msg}`, `打开目标失败：${msg}`),
-            'error',
-          )
-        }
-      } finally {
-        inflightRef.current.delete(pendingKey)
-        if (mountedRef.current) setPendingKeys((prev) => deleteKey(prev, pendingKey))
-      }
-    })()
-  }, [ctx, conversationId, locale, clearSucceedTimer, readOnlyPreview, t])
-
-  const normalized = useMemo(() => normalizeSpec(spec, locale), [spec, locale])
-  const isPending = useCallback((key: string) => pendingKeys.has(key), [pendingKeys])
-  const isSucceeded = useCallback((key: string) => succeededKeys.has(key), [succeededKeys])
-
-  if (normalized.root === null) return null
-  if (isDegradedNode(normalized.root)) {
-    const reason = typeof normalized.root.props['reason'] === 'string' ? normalized.root.props['reason'] : t(JR_COPY.unknownReason)
-    return <Callout tone="warn" title={t(JR_COPY.invalidSpecTitle)}><span>{reason}</span></Callout>
-  }
-
-  const renderCtx: SpecRenderContext = {
-    scope: { $data: {} }, locale, conversationId, pluginId: undefined,
-    renderChildren: (children: NormalizedSpecNode[]) => <SpecNodeList nodes={children} ctx={renderCtx} />,
-    runAction, isPending, isSucceeded, notify: (message, tone) => ctx.notify(message, tone),
-  }
-
   return (
-    <div className={chrome === 'embedded' ? 'jr-card-wrap jr-card-wrap--embedded' : 'jr-card-wrap'}>
-      <SpecNodeList nodes={[normalized.root]} ctx={renderCtx} />
-    </div>
+    <Tooltip content={control.error ?? shellTr(locale, control.refreshing ? 'refreshing' : 'refresh')}>
+      <IconButton
+        variant="ghost" size="xs" icon="refresh-cw" pending={control.refreshing} disabled={control.refreshing}
+        label={shellTr(locale, 'refresh')} onClick={control.onRefresh}
+      />
+    </Tooltip>
   )
 }
