@@ -34,6 +34,12 @@ export const SPEC_LIMITS = Object.freeze({
   maxListItems: 500,
   /** SchemaForm 字段数上限。 */
   maxSchemaFields: 64,
+  /** 表格批量动作上限（与 client/table-model.ts MAX_BATCH_ACTIONS 同值）。 */
+  maxBatchActions: 8,
+  /** 表格枚举筛选唯一值上限（与 table-model.ts MAX_FILTER_ENUM_VALUES 同值）。 */
+  maxFilterEnumValues: 50,
+  /** 分页最大每页条数（与 table-model.ts MAX_PAGE_SIZE 同值）。 */
+  maxPageSize: 200,
   /** 表达式路径最大段数（防深层路径遍历）。 */
   maxPathSegments: 16,
   /** 扁平形态 elements 最大元素数。 */
@@ -47,12 +53,20 @@ export const SPEC_LIMITS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /** 求值作用域根名（单真源；evaluator 读取、validator 诊断“绑定作用域未声明”）。 */
-export const SPEC_SCOPE_ROOTS = Object.freeze(['$data', '$state', '$result', '$row', '$value', '$form', '$category', '$series', '$item', '$docs', '$sessionDocs'] as const)
+export const SPEC_SCOPE_ROOTS = Object.freeze([
+  '$data', '$state', '$result', // 卡片根作用域源（data / state / result）
+  '$row', '$value', '$form', // 行 / 单控件 / SchemaForm 提交
+  '$category', '$series', '$item', // 图表 onSelect（@charts）
+  '$filter', '$selection', '$rows', // 表格 onFilterChange / onSelectionChange / batchActions（@table）
+  '$docs', '$sessionDocs', // 插件公开文档（插件视图内）
+] as const)
 export type SpecScopeRoot = (typeof SPEC_SCOPE_ROOTS)[number]
 const SCOPE_ROOT_SET: ReadonlySet<string> = new Set(SPEC_SCOPE_ROOTS)
 
-/** 卡片根可声明的作用域对象（`data` / `state`）。 */
-export const SPEC_ROOT_SCOPE_KEYS = Object.freeze(['data', 'state'] as const)
+/** 卡片根可声明的作用域对象：`data` → `$data`（不可变初始快照）、`state` → `$state`（初始状态）、`result` → `$result`（初始结果快照，须安全顶层键）。 */
+export const SPEC_ROOT_SCOPE_KEYS = Object.freeze(['data', 'state', 'result'] as const)
+/** 根级刷新声明：必须是单条 `helmx:action` 且带 `resultKey`（#38 收敛：禁止 helmx:send 与动作数组）。 */
+export const SPEC_ROOT_REFRESH_KEYS = Object.freeze(['refresh'] as const)
 
 /** `bind` 安全顶层状态名：字母/下划线开头，禁止原型链键。 */
 export const BIND_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
@@ -112,7 +126,9 @@ const NUMBER_OR_EXPR: PropRule = { kind: ['number', 'expr'] }
 const BOOL_OR_EXPR: PropRule = { kind: ['boolean', 'expr'] }
 const ACTION: PropRule = { kind: 'action' }
 const TONE_RULE: PropRule = { kind: 'string', enum: ['neutral', 'accent', 'ok', 'warn', 'err'] }
-const FORMAT_ENUM = ['number', 'percent', 'bytes', 'duration', 'currency', 'date', 'compact'] as const
+/** 格式化闭集（@data `data-format.ts` 为真源；`text` 仅供表格列显式声明纯文本）。 */
+export const SPEC_FORMATS = Object.freeze(['number', 'integer', 'currency', 'percent', 'date', 'datetime', 'bytes', 'duration', 'compact', 'text'] as const)
+const FORMAT_ENUM: readonly string[] = SPEC_FORMATS
 const CHART_TONE: PropRule = { kind: 'string', enum: ['accent', 'ok', 'warn', 'err'] }
 const SERIES_RULE: PropRule = { kind: 'array', itemKeys: ['field', 'label', 'tone'], budget: 'chart' }
 
@@ -152,7 +168,8 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
   },
   MetricCard: {
     category: 'display', description: 'Single metric tile.',
-    props: { label: STRING_OR_EXPR, value: EXPR, hint: STRING_OR_EXPR, tone: CHART_TONE, format: { kind: 'string', enum: FORMAT_ENUM } },
+    props: { label: STRING_OR_EXPR, value: { kind: ['string', 'number', 'boolean', 'expr'], required: true }, hint: STRING_OR_EXPR, tone: CHART_TONE, format: { kind: 'string', enum: FORMAT_ENUM } },
+    required: ['value'],
     children: 'none',
   },
   KeyValueList: {
@@ -179,23 +196,34 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
     children: 'none',
   },
   Table: {
-    category: 'data', description: 'Declarative data table.',
+    category: 'data', description: 'Declarative data table (sorting, search, filters, selection, batch actions, paging, summary, expand, export).',
     props: {
-      columns: { kind: 'array', itemKeys: ['key', 'label', 'format', 'width', 'align', 'sortable', 'render'], budget: 'table' },
+      columns: { kind: 'array', itemKeys: ['key', 'label', 'format', 'decimals', 'align', 'width', 'sortable', 'filterable', 'tone', 'monospace', 'badge', 'progress'], budget: 'table' },
       rows: { kind: ['array', 'expr'], required: true, budget: 'table' },
       rowKey: STRING,
       empty: STRING_OR_EXPR,
-      rowActions: { kind: 'array', itemKeys: ['label', 'tone', 'icon', 'variant', 'action', 'confirm', 'visible'] },
-      filter: { kind: 'object', itemKeys: ['field', 'value', 'allValue'] },
-      selection: { kind: ['boolean', 'object'], itemKeys: ['key', 'mode'] },
-      batchActions: { kind: 'array', itemKeys: ['label', 'tone', 'action', 'confirm', 'visible'] },
-      pagination: { kind: ['boolean', 'object'], itemKeys: ['pageSize', 'pageSizes'] },
-      summary: { kind: 'array', itemKeys: ['field', 'op', 'label', 'format'] },
-      expandable: { kind: ['boolean', 'object'], itemKeys: ['field', 'children'] },
+      loading: BOOL_OR_EXPR,
+      dense: BOOL_OR_EXPR,
+      title: STRING_OR_EXPR,
+      sortable: BOOL_OR_EXPR,
+      defaultSort: { kind: 'object', itemKeys: ['key', 'order'] },
       searchable: BOOL_OR_EXPR,
+      searchKeys: { kind: 'array', itemKeys: [] },
       searchPlaceholder: STRING,
-      maxHeight: NUMBER_OR_EXPR,
+      filters: { kind: 'array', itemKeys: ['key', 'op', 'value'] },
+      filter: { kind: 'object', itemKeys: ['field', 'value', 'allValue'] },
+      onFilterChange: ACTION,
       selectable: BOOL_OR_EXPR,
+      selectAllLabel: STRING,
+      selectedKeys: EXPR,
+      onSelectionChange: ACTION,
+      batchActions: { kind: 'array', itemKeys: ['label', 'icon', 'variant', 'action', 'confirm', 'visible'], budget: 'table' },
+      rowActions: { kind: 'array', itemKeys: ['label', 'tone', 'icon', 'variant', 'action', 'confirm', 'visible'], budget: 'table' },
+      pagination: { kind: ['boolean', 'object'], itemKeys: ['pageSize', 'pageSizeOptions', 'showTotal'] },
+      summary: { kind: 'array', itemKeys: ['key', 'agg', 'label', 'format', 'decimals'], budget: 'table' },
+      expandable: { kind: ['boolean', 'object'], itemKeys: ['render'] },
+      exportable: { kind: ['boolean', 'array'], itemKeys: [] },
+      maxHeight: NUMBER_OR_EXPR,
     },
     required: ['rows'],
     children: 'none',
@@ -476,6 +504,8 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
   const kinds = Array.isArray(rule.kind) ? rule.kind : [rule.kind]
   if (kinds.includes('unknown')) return true
   if (value === undefined) return true
+  // `expr` 允许任意非字符串字面量（运行时求值结果可为任意类型）；字符串仍按其它 kind 校验，纯表达式已在上方放行。
+  if (kinds.includes('expr') && typeof value !== 'string') return true
 
   const typeOf = (v: unknown): string => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v)
   const actual = typeOf(value)
@@ -650,7 +680,8 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
         ok = ctx.report({ path: joinPath(path, 'rows'), code: 'table_rows_exceeded', message: `Table has ${rows.length} rows (max ${SPEC_LIMITS.maxTableRows}); excess rows are truncated`, severity: 'warning' }) && ok
       }
       const columns = Array.isArray(props['columns']) ? (props['columns'] as unknown[]).length : rows.length > 0 && asRecord(rows[0]) ? Object.keys(asRecord(rows[0])!).length : 0
-      const extra = (Array.isArray(props['rowActions']) && (props['rowActions'] as unknown[]).length > 0 ? 1 : 0) + (props['selection'] !== undefined ? 1 : 0) + (props['expandable'] !== undefined ? 1 : 0)
+      const extra = (Array.isArray(props['rowActions']) && (props['rowActions'] as unknown[]).length > 0 ? 1 : 0)
+        + (props['selectable'] === true ? 1 : 0) + (props['expandable'] !== undefined && props['expandable'] !== false ? 1 : 0)
       if (columns + extra > SPEC_LIMITS.maxTableColumns) {
         ok = ctx.report({ path: joinPath(path, 'columns'), code: 'table_columns_exceeded', message: `Table has ${columns + extra} columns (max ${SPEC_LIMITS.maxTableColumns})`, severity: 'error' }) && ok
       }
@@ -702,6 +733,23 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
       else if (ok) ok = false
     })
   }
+  // Table 展开子树计入统一预算（expandable.render 为 Spec 节点数组时；{key,label} 字段列表不计）。
+  if (component === 'Table' && !ctx.budget.skip) {
+    const expand = asRecord(props['expandable'])
+    const render = expand?.['render']
+    if (Array.isArray(render) && render.length > 0 && asRecord(render[0]) && typeof asRecord(render[0])!['component'] === 'string') {
+      render.forEach((child, j) => {
+        const childRec = asRecord(child)
+        if (childRec) {
+          if (checkNode(ctx, childRec, joinPath(path, 'expandable', 'render', j), depth + 2, component) === null) ok = false
+        }
+      })
+    }
+    if (Array.isArray(props['batchActions']) && (props['batchActions'] as unknown[]).length > SPEC_LIMITS.maxBatchActions) {
+      ok = ctx.report({ path: joinPath(path, 'batchActions'), code: 'list_limit_exceeded', message: `batchActions has ${(props['batchActions'] as unknown[]).length} items (max ${SPEC_LIMITS.maxBatchActions})`, severity: 'error' }) && ok
+    }
+  }
+
   // Tabs 子树计入统一预算（tabs[].children 与树状 children 同一 maxNodes / maxDepth 预算）。
   if (component === 'Tabs' && Array.isArray(props['tabs'])) {
     (props['tabs'] as unknown[]).forEach((tab, i) => {
@@ -725,6 +773,18 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
   void parentComponent
   if (!ok) return null
   return { component, props, children }
+}
+
+/** 根 `refresh` 契约：`{ type:'helmx:action', pluginId?, actionId, input?, resultKey }`，禁止 helmx:send / 动作数组 / 缺 resultKey。 */
+function checkRootRefresh(ctx: ValidationCtx, raw: unknown): void {
+  const report = (path: string, message: string): void => { ctx.issues.push({ path, code: 'invalid_action', message, severity: 'error' }) }
+  if (Array.isArray(raw)) { report('/refresh', 'refresh must be a single helmx:action object with resultKey (action arrays are not allowed)'); return }
+  const rec = asRecord(raw)
+  if (!rec) { report('/refresh', 'refresh must be a helmx:action object with resultKey'); return }
+  if (rec['type'] !== 'helmx:action') { report('/refresh/type', 'refresh must be type "helmx:action" (helmx:send is not allowed)'); return }
+  if (typeof rec['actionId'] !== 'string' || rec['actionId'] === '') { report('/refresh/actionId', 'refresh requires actionId'); return }
+  if (!isValidBindKey(rec['resultKey'])) { report('/refresh/resultKey', `refresh requires resultKey matching ${BIND_KEY_PATTERN.source}`); return }
+  if (!checkAction(ctx, '/refresh', rec, (issue) => { ctx.issues.push(issue); return false })) return
 }
 
 /**
@@ -777,8 +837,18 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
   const declared = new Set<string>()
   if (asRecord(record['data'])) declared.add('$data')
   if (asRecord(record['state'])) declared.add('$state')
+  // 根 `result` 为 `$result` 初始快照：键必须是安全顶层名，且与运行时写入的 resultKey 命名空间一致。
+  const rootResult = asRecord(record['result'])
+  if (rootResult) {
+    declared.add('$result')
+    for (const key of Object.keys(rootResult)) {
+      if (!isValidBindKey(key)) ctx.report({ path: joinPath('/result', key), code: 'invalid_state_key', message: `result key "${key}" must match ${BIND_KEY_PATTERN.source}`, severity: 'error' })
+    }
+  }
   // resultKey 声明 $result 作用域（先于作用域诊断，避免误报）。
   if (collectResultKeys(spec).length > 0) declared.add('$result')
+  // 根 `refresh`：严格单条 helmx:action + resultKey（#38），否则 error。
+  if (record['refresh'] !== undefined) checkRootRefresh(ctx, record['refresh'])
 
   let normalized: SpecNormalizedNode | null = null
   if (isFlatSpec(spec)) {
@@ -834,11 +904,13 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
     if (!component) {
       ctx.report({ path: '', code: 'missing_component', message: 'Spec is missing the component/type field (neither the tree shorthand nor the flat form)', severity: 'error' })
     } else {
-      // 根上 data/state 是作用域源（运行时注入 $data/$state），不作为组件属性；但组件契约显式声明的 data（如图表）保留。
+      // 根上 data/state/result 是作用域源（运行时注入 $data/$state/$result），refresh 是刷新声明；均不作为组件属性，
+      // 但组件契约显式声明的同名属性（如图表 data）保留。
       const rootContract = Object.hasOwn(SPEC_COMPONENTS, component) ? SPEC_COMPONENTS[component] : undefined
       const node: Record<string, unknown> = {}
       for (const [k, v] of Object.entries(record)) {
-        if ((k === 'data' || k === 'state') && !(rootContract && Object.hasOwn(rootContract.props, k))) continue
+        const rootOnlyKey = (k === 'data' || k === 'state' || k === 'result' || k === 'refresh')
+        if (rootOnlyKey && !(rootContract && Object.hasOwn(rootContract.props, k))) continue
         node[k] = v
       }
       normalized = checkNode(ctx, node, '', 1, undefined)

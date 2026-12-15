@@ -120,7 +120,8 @@ export function createJsonRenderPlugin(): PluginDefinition {
             skillId: 'generative-ui',
             relativeDir: 'json-render/skill',
             missingErrorCode: 'json_render_skill_missing',
-            references: ['primitives.md', 'actions.md', 'components.md', 'state-and-actions.md', 'examples.md'],
+            // 新旧同源：components/state-and-actions/examples 为主契约；primitives/actions 保留为索引，避免改坏既有调用者（#19）。
+            references: ['components.md', 'state-and-actions.md', 'examples.md', 'primitives.md', 'actions.md'],
           }))
         },
         async stop() {},
