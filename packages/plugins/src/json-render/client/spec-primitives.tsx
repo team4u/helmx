@@ -3,7 +3,7 @@ import { Component, type ComponentType, type ErrorInfo, type ReactNode } from 'r
 import { Callout } from '@helmx/ui'
 import { jrTr, jsonRenderUnknownComponent } from './copy.ts'
 import { isDegradedNode, type NormalizedSpecNode } from './spec-normalize.ts'
-import { useVisible } from './use-control-controller.ts'
+import { useVisibleResult } from './use-control-controller.ts'
 import type { SpecRenderContext } from './primitive-context.ts'
 import {
   AccordionImpl, BadgeImpl, BarListImpl, CalloutImpl, CardImpl, KeyValueListImpl,
@@ -68,8 +68,21 @@ class SpecNodeBoundary extends Component<{ locale: SpecRenderContext['locale']; 
 }
 
 function SpecNodeView({ node, ctx }: SpecImplProps): ReactNode {
-  const visible = useVisible(node, ctx)
-  if (!visible) return null
+  // A predicate that throws degrades the node to a local diagnostic (#176): it must not be shown (it may be an
+  // action meant to stay hidden) and must not vanish silently. Rendered in place — never `notify` — so a broken
+  // predicate cannot fan out a notification on every render.
+  const visibleResult = useVisibleResult(node, ctx)
+  if (visibleResult.error !== undefined) {
+    return (
+      <div role="status">
+        <Callout tone="warn">
+          <strong>{jrTr(ctx.locale, 'Invalid visible condition', 'visible 条件无效')}</strong>
+          <span className="selectable"> {visibleResult.error}</span>
+        </Callout>
+      </div>
+    )
+  }
+  if (!visibleResult.visible) return null
   // Local degradation (#118): the normalizer already localized `props.reason` to ctx.locale, so render it
   // verbatim. This is a sentinel node, never a registry component, hence its own branch before the lookup.
   if (isDegradedNode(node)) {

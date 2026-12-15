@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SpecRenderContext, SpecActionOutcome } from './primitive-context.ts'
 import { isSafeStateKey } from './primitive-context.ts'
 import { JR_COPY, jrCopy, jrTr } from './copy.ts'
-import { evalVisibleProp } from './control-model.ts'
+import { evalVisibleProp, type VisibleResult } from './control-model.ts'
 import type { EvalScope } from './evaluator.ts'
 import { evaluateSpecValue } from './evaluator.ts'
 import { evaluateCondition } from './data-expr.ts'
@@ -194,18 +194,22 @@ export const strictEqualValues = STRICT_EQUAL
 /**
  * Universal `visible` gate. Path/binding strings resolve through the shared evaluator; condition objects
  * (`{op:'eq',...}`, `{and|or|not}`) go through the shared `evaluateCondition` so `visible` and `validate_spec`
- * agree on the same predicate semantics. A malformed predicate degrades to *visible* and is reported, never
- * silently hiding content.
+ * agree on the same predicate semantics. A predicate that **throws** is returned as an error so the caller
+ * degrades the node to a local diagnostic (#176): it must neither be shown (it may be an action meant to be
+ * hidden) nor silently dropped without a reason. Diagnostics are rendered in place, never `notify`-ed, so a
+ * failing predicate cannot fan out repeated notifications on every render.
  */
-export function useVisible(node: { props: Record<string, unknown> }, ctx: ControlContext): boolean {
+export function useVisibleResult(node: { props: Record<string, unknown> }, ctx: ControlContext): VisibleResult {
   return evalVisibleProp(
     node.props['visible'], ctx.scope,
     (expr, scope) => evaluateSpecValue(expr, scope),
-    // Only plain objects/booleans/strings are condition-shaped; guard instead of casting so a future
-    // `ConditionExpr` tightening cannot silently mismatch (#172).
     (expr, scope) => evaluateCondition(expr as Parameters<typeof evaluateCondition>[0], scope),
-    (message) => ctx.notify?.(jrTr(ctx.locale, `Invalid visible condition: ${message}`, `visible 条件无效：${message}`), 'warning'),
   )
+}
+
+/** Boolean form for callers that only need the gate (a failed predicate hides the node; see `useVisibleResult`). */
+export function useVisible(node: { props: Record<string, unknown> }, ctx: ControlContext): boolean {
+  return useVisibleResult(node, ctx).visible
 }
 
 export const readOnlyReason = (ctx: ControlContext): string => jrTr(ctx.locale, 'Read-only preview: actions are disabled.', '只读预览：已禁用动作提交。')

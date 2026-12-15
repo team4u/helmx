@@ -22,7 +22,7 @@ import {
 } from './control-model.ts'
 import { ControlDiagnostic, InlineActionError, bindDiagnostic, readOnlyTitle } from './control-feedback.tsx'
 import type { SpecRenderContext } from './primitive-context.ts'
-import { useControlController, useVisible } from './use-control-controller.ts'
+import { useControlController } from './use-control-controller.ts'
 
 interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
 
@@ -32,16 +32,6 @@ const BUTTON_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
 
 const parseSpecOptions = (raw: unknown): Array<{ label: string; value: string }> =>
   Array.isArray(raw) ? (raw as Array<Record<string, unknown>>).map((o) => ({ label: str(o['label']), value: str(o['value']) })) : []
-
-/** Wrap a component so a falsy `visible` hides it (and its whole subtree) without unmounting siblings. */
-function withVisible<P extends PrimitiveProps>(Impl: (props: P) => ReactNode): (props: P) => ReactNode {
-  function VisibleGate(props: P): ReactNode {
-    const visible = useVisible(props.node, props.ctx)
-    if (!visible) return null
-    return Impl(props)
-  }
-  return VisibleGate
-}
 
 function useActionConfirm(ctx: SpecRenderContext, node: NormalizedSpecNode, fallbackTitle: string) {
   const confirm = resolveDangerConfirm({ variant: node.props['variant'], action: node.props['action'], label: propStr(node, ctx, 'label') }, fallbackTitle)
@@ -72,16 +62,17 @@ const NUMBER_MESSAGES = (ctx: SpecRenderContext) => ({
   step: (step: number, unit: string) => jrFormat(jrCopy('numberStep', ctx.locale), { step, unit }),
 })
 
-export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function TextInputImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const label = propStr(node, ctx, 'label')
-  // The contract declares `type: 'text'|'number'|'password'`. In tree shorthand `type` doubles as the
-  // component-name alias (stripped by the normalizer), so the same value may be written as `inputType`
-  // (what the docs show). Accept both spellings; `password` is the secret style, and an unsupported value is
-  // rejected with a local diagnostic instead of silently rendering as plain text (AGENTS §3).
+  // The contract allows `inputType: 'text'|'number'` only (#176): a password is declared with `secret: true`,
+  // never with an input type, so `password` is an *unsupported* value rather than a secret alias. In tree
+  // shorthand `type` doubles as the component-name alias (stripped by the normalizer), which is why the flat
+  // form's `type` and the `inputType` spelling are both accepted. Anything else is rejected with a local
+  // diagnostic instead of silently rendering as plain text (AGENTS §3).
   const rawInputType = propStr(node, ctx, 'type') || propStr(node, ctx, 'inputType')
-  const inputType = rawInputType === 'number' ? 'number' : rawInputType === 'password' ? 'password' : rawInputType === '' || rawInputType === 'text' ? 'text' : 'unsupported'
+  const inputType = rawInputType === 'number' ? 'number' : rawInputType === '' || rawInputType === 'text' ? 'text' : 'unsupported'
   const unsupportedType = inputType === 'unsupported' ? rawInputType : undefined
-  const secret = bool(evalProp(node, ctx, 'secret')) || inputType === 'password'
+  const secret = bool(evalProp(node, ctx, 'secret'))
   const numeric: NumericInputSpec | undefined = inputType === 'number'
     ? {
         min: numOrUndef(evalProp(node, ctx, 'min')), max: numOrUndef(evalProp(node, ctx, 'max')),
@@ -130,7 +121,7 @@ export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: P
       <Field label={label || undefined}>
         <ControlDiagnostic
           title={jrCopy('unsupportedInputType', ctx.locale)}
-          message={jrTr(ctx.locale, `TextInput type "${unsupportedType}" is not supported (expected text | number | password)`, `TextInput 的 type "${unsupportedType}" 不受支持（应为 text | number | password）`)}
+          message={jrTr(ctx.locale, `TextInput inputType "${unsupportedType}" is not supported (expected text | number; declare a password with secret: true)`, `TextInput 的 inputType "${unsupportedType}" 不受支持（应为 text | number；密码请用 secret: true 声明）`)}
         />
       </Field>
     )
@@ -177,11 +168,11 @@ export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: P
       {dialog}
     </>
   )
-})
+}
 
 const numOrUndef = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 
-export const SelectImpl = withVisible(function SelectImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function SelectImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const evaluatedValue = evalProp(node, ctx, 'value')
   const bind = evalProp(node, ctx, 'bind')
   const pendingKey = useId()
@@ -210,9 +201,9 @@ export const SelectImpl = withVisible(function SelectImpl({ node, ctx }: Primiti
       {dialog}
     </>
   )
-})
+}
 
-export const SwitchImpl = withVisible(function SwitchImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function SwitchImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const label = propStr(node, ctx, 'label')
   const evaluated = evalProp(node, ctx, 'value')
   const bind = evalProp(node, ctx, 'bind')
@@ -242,9 +233,9 @@ export const SwitchImpl = withVisible(function SwitchImpl({ node, ctx }: Primiti
       {dialog}
     </>
   )
-})
+}
 
-export const CheckboxGroupImpl = withVisible(function CheckboxGroupImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function CheckboxGroupImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const options = parseSpecOptions(evalProp(node, ctx, 'options'))
   const evaluatedValue = evalProp(node, ctx, 'value')
   const bind = evalProp(node, ctx, 'bind')
@@ -313,9 +304,9 @@ export const CheckboxGroupImpl = withVisible(function CheckboxGroupImpl({ node, 
       {dialog}
     </>
   )
-})
+}
 
-export const ButtonImpl = withVisible(function ButtonImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function ButtonImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const pendingKey = useId()
   const icon = propStr(node, ctx, 'icon')
   const pending = ctx.isPending(pendingKey)
@@ -336,9 +327,9 @@ export const ButtonImpl = withVisible(function ButtonImpl({ node, ctx }: Primiti
       {dialog}
     </>
   )
-})
+}
 
-export const ActionBarImpl = withVisible(function ActionBarImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function ActionBarImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const actionsProp = node.props['actions']
   const rawActions = typeof actionsProp === 'string' ? evalIn<unknown>(actionsProp, ctx.scope) : actionsProp
   const actionBarId = useId()
@@ -387,7 +378,7 @@ export const ActionBarImpl = withVisible(function ActionBarImpl({ node, ctx }: P
       />
     </>
   )
-})
+}
 
 /**
  * Tab panel host: keeps *visited* subtrees mounted (hidden via `hidden`) so local drafts survive tab
@@ -410,7 +401,7 @@ function KeptTabPanel({ id, activeId, childrenRaw, ctx }: { id: string; activeId
   )
 }
 
-export const TabsImpl = withVisible(function TabsImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function TabsImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const tabsProp = node.props['tabs']
   const rawTabs = typeof tabsProp === 'string' ? evalIn<unknown>(tabsProp, ctx.scope) : tabsProp
   const tabs = Array.isArray(rawTabs)
@@ -439,9 +430,9 @@ export const TabsImpl = withVisible(function TabsImpl({ node, ctx }: PrimitivePr
       {tabs.filter((t) => visited.has(t.id)).map((t) => <KeptTabPanel key={t.id} id={t.id} activeId={active?.id} childrenRaw={t.childrenRaw} ctx={ctx} />)}
     </Tabs>
   )
-})
+}
 
-export const SlotImpl = withVisible(function SlotImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function SlotImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const name = propStr(node, ctx, 'name')
   if (!name) return <Callout tone="warn"><span>{tr(ctx, JR_COPY.slotMissingName)}</span></Callout>
   if (ctx.pluginId === undefined) return <Callout tone="warn"><span>{tr(ctx, JR_COPY.slotNoHost)}</span></Callout>
@@ -455,4 +446,4 @@ export const SlotImpl = withVisible(function SlotImpl({ node, ctx }: PrimitivePr
       ownerPluginId={ctx.pluginId}
     />
   )
-})
+}
