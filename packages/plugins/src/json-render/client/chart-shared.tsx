@@ -25,6 +25,7 @@ export const CHART_COPY = {
   invalidData: { en: 'Chart data must be an array of objects', 'zh-CN': '图表 data 必须是对象数组' },
   invalidField: { en: 'Chart field "{field}" is required', 'zh-CN': '图表字段 "{field}" 必填' },
   invalidSeries: { en: 'Chart requires at least one series with a field', 'zh-CN': '图表至少需要一个带 field 的系列' },
+  invalidTone: { en: 'tone must be one of auto|accent|ok|warn|err (got "{tone}")', 'zh-CN': 'tone 必须是 auto|accent|ok|warn|err 之一（当前为 "{tone}"）' },
   negativeIgnored: { en: '{count} negative value(s) are not representable in this chart and were skipped', 'zh-CN': '{count} 个负值无法在此图表中表达，已跳过' },
   clamped: { en: 'Value clamped to the 0..{max} range', 'zh-CN': '数值已钳制到 0..{max} 范围' },
   legendToggle: { en: 'Toggle series visibility', 'zh-CN': '切换系列显隐' },
@@ -67,14 +68,6 @@ export const propFormat = (node: NormalizedSpecNode, ctx: SpecRenderContext): Ch
   const f = evalProp(node, ctx, 'format')
   return isChartFormat(f) ? f : 'number'
 }
-export const propDecimals = (node: NormalizedSpecNode, ctx: SpecRenderContext): number | undefined => {
-  const d = evalProp(node, ctx, 'decimals')
-  return typeof d === 'number' && Number.isFinite(d) ? Math.min(6, Math.max(0, Math.trunc(d))) : undefined
-}
-export const propUnit = (node: NormalizedSpecNode, ctx: SpecRenderContext): string | undefined => {
-  const u = evalProp(node, ctx, 'unit')
-  return typeof u === 'string' && u !== '' ? u : undefined
-}
 export const propTone = (node: NormalizedSpecNode, ctx: SpecRenderContext, fallback: ChartTone = 'accent'): ChartTone => readChartTone(evalProp(node, ctx, 'tone'), fallback)
 export const propTitle = (node: NormalizedSpecNode, ctx: SpecRenderContext): string | undefined => {
   const t = str(evalProp(node, ctx, 'title')).trim()
@@ -87,11 +80,8 @@ export const propBool = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: 
 
 export interface Formatter { (value: number): string }
 
-/** `unit` is a plain-text suffix in the chart contract (data-format's `unit` is a currency alias, so map to `suffix`). */
-export const makeFormatter = (format: ChartFormat, locale: Locale, decimals?: number, unit?: string): Formatter => {
-  const opts = { ...(decimals !== undefined ? { decimals } : {}), ...(unit ? { suffix: unit } : {}), locale }
-  return (value: number) => formatChartValue(value, format, opts)
-}
+/** Charts expose the shared format enum without decimals/unit knobs; number rendering follows data-format defaults. */
+export const makeFormatter = (format: ChartFormat, locale: Locale): Formatter => (value: number) => formatChartValue(value, format, { locale })
 
 /* ------------------------------------------------------------------ truncation + diagnostics */
 
