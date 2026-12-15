@@ -2,7 +2,7 @@
  * Scope roots are plain `$`-prefixed keys (`$data`, `$state`, `$result`, `$row`, `$value`, `$form`, `$docs`...): every read walks own
  * properties only, so `constructor`/`__proto__`/`prototype` can never escape into `Object.prototype`. */
 // Re-exported so client code keeps one import for both the evaluator and the shared contract (single source in data-contract.ts).
-export { SCOPE_ROOTS, STATE_KEY_RE, isSafeStateKey, isScopeRoot, type ScopeRoot } from '../data-contract.ts'
+export { SCOPE_ROOTS, STATE_KEY_RE, isSafeStateKey, isScopeRoot, type ScopeRoot } from '../data-contract.js'
 
 export interface EvalScope {
   $docs?: Record<string, unknown>
