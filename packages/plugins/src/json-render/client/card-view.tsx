@@ -7,12 +7,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import { Callout } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { isDegradedNode, normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
-import { resolveRefreshDirective, resolveSpecAction } from './spec-action.ts'
+import { resolveRefreshDirective, resolveSpecAction, type ResolvedSpecDirective } from './spec-action.ts'
 import { JR_COPY, jrTr } from './copy.ts'
 import type { EvalScope } from './evaluator.ts'
 import { isSafeStateKey, type SpecActionOutcome, type SpecRenderContext } from './primitive-context.ts'
 import {
-  applyDispatchOutcome, buildInitialScope, safeActionError, scopeWith, SequenceGate, setStatus, writeResult, writeState,
+  applyDispatchOutcome, buildInitialScope, safeActionError, scopeWith, SequenceGate, setStatus, writeState,
   type StateMap, type StatusMap,
 } from './card-runtime.ts'
 import { SpecNodeList } from './spec-primitives.tsx'
@@ -205,7 +205,8 @@ export function JsonCardView({
     void dispatch(last.raw, last.scope, pendingKey)
   }, [dispatch])
 
-  /** Toolbar refresh (#38): user click only; writes `$result.<resultKey>` and the snapshot time in place. */
+  /** Toolbar refresh (#38): user click only; writes `$result.<resultKey>` and the snapshot time in place.
+   *  Goes through the same sequence gate as button dispatches so a slow refresh never clobbers a newer result. */
   const refresh = useCallback(async (): Promise<boolean> => {
     if (liveRef.current.readOnlyPreview || refreshInflightRef.current) return false
     const resolved = resolveRefreshDirective(spec['refresh'], scope, locale)
@@ -213,15 +214,20 @@ export function JsonCardView({
     refreshInflightRef.current = true
     setRefreshError(undefined)
     setRefreshing(true)
+    const directive: ResolvedSpecDirective = { kind: 'action', actionId: resolved.actionId, ...(resolved.pluginId !== undefined ? { pluginId: resolved.pluginId } : {}), input: resolved.input, resultKey: resolved.resultKey }
+    const seq = gateRef.current.issue()
+    const slot = `result:${resolved.resultKey}`
     try {
       const output = await ctx.callAction(resolved.actionId, resolved.input, {
         ...(resolved.pluginId !== undefined ? { pluginId: resolved.pluginId } : {}),
         ...(conversationId !== undefined ? { conversationId } : {}),
       })
       if (!mountedRef.current) return true
-      const written = writeResult(liveRef.current.result, resolved.resultKey, output)
-      if (written.ok) setResult(written.state)
-      setSnapshotAt(new Date().toISOString())
+      const next = applyDispatchOutcome({ directive, outcome: { ok: true, result: output }, seq, slot, state: liveRef.current.state, result: liveRef.current.result, initialState: initialStateMap, gate: gateRef.current })
+      // A newer dispatch already claimed this slot: keep the newer snapshot and report the skip honestly.
+      if (!next.applied) return false
+      if (next.result !== liveRef.current.result) setResult(next.result)
+      if (next.snapshotAt !== undefined) setSnapshotAt(next.snapshotAt)
       return true
     } catch (error) {
       if (mountedRef.current) setRefreshError(safeActionError(error, false, jrTr(locale, 'Refresh failed', '刷新失败')))
@@ -230,7 +236,7 @@ export function JsonCardView({
       refreshInflightRef.current = false
       if (mountedRef.current) setRefreshing(false)
     }
-  }, [ctx, locale, conversationId, scope, spec])
+  }, [ctx, locale, conversationId, scope, spec, initialStateMap])
 
   const refreshAvailable = useMemo(() => {
     const resolved = resolveRefreshDirective(spec['refresh'], scope, locale)

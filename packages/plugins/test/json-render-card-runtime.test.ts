@@ -538,3 +538,34 @@ test('工作台：无 refresh 声明时句柄为 null 且 available=false；refr
     assert.equal(typeof refreshHandleRef.current, 'function', 'spec 变化后重新评估 refresh 可用性')
   }
 })
+
+test('运行时：刷新与同 resultKey 的按钮派发共用序号门控，慢刷新不覆盖更新的结果', async (t) => {
+  const refreshHandleRef: React.MutableRefObject<(() => Promise<boolean>) | null> = { current: null }
+  const spec = {
+    component: 'Stack',
+    result: { nodes: { v: 'initial' } },
+    refresh: { type: 'helmx:action', actionId: 'refresh_load', input: {}, resultKey: 'nodes' },
+    children: [
+      { component: 'Text', text: 'v={$result.nodes.v}' },
+      { component: 'Button', label: 'Load', action: { type: 'helmx:action', actionId: 'button_load', input: {}, resultKey: 'nodes' } },
+    ],
+  }
+  const h = mountCard(t, { spec, refreshHandleRef })
+  await h.render({})
+  assert.match(h.container.textContent ?? '', /v=initial/)
+
+  // 1) 用户点刷新（在途）
+  const refreshPromise = refreshHandleRef.current!()
+  await flush()
+  assert.equal(h.actions.length, 1)
+  assert.equal(h.actions[0]!.actionId, 'refresh_load')
+  // 2) 刷新在途时用户又点了按钮（更新序号），先返回
+  await click(btn(h.container, 'Load')!)
+  assert.equal(h.actions.length, 2)
+  await React.act(async () => { h.actions[1]!.deferred.resolve({ v: 'from-button' }) })
+  assert.match(h.container.textContent ?? '', /v=from-button/)
+  // 3) 慢刷新迟到：不得覆盖按钮结果，且诚实返回 false
+  await React.act(async () => { h.actions[0]!.deferred.resolve({ v: 'stale-refresh' }) })
+  assert.equal(await refreshPromise, false, '迟到刷新应报告未应用')
+  assert.match(h.container.textContent ?? '', /v=from-button/)
+})
