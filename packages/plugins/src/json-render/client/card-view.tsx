@@ -7,13 +7,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import { Callout } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { isDegradedNode, normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
-import { resolveRefreshDirective, resolveSpecAction, type ResolvedSpecDirective } from './spec-action.ts'
+import { resolveRefreshDirective, resolveSpecAction } from './spec-action.ts'
 import { JR_COPY, jrTr } from './copy.ts'
 import type { EvalScope } from './evaluator.ts'
 import { isSafeStateKey, type SpecActionOutcome, type SpecRenderContext } from './primitive-context.ts'
 import {
-  buildInitialScope, resetState, safeActionError, scopeWith, SequenceGate, writeResult, writeState,
-  type StateMap,
+  applyDispatchOutcome, buildInitialScope, safeActionError, scopeWith, SequenceGate, setStatus, writeResult, writeState,
+  type StateMap, type StatusMap,
 } from './card-runtime.ts'
 import { SpecNodeList } from './spec-primitives.tsx'
 
@@ -44,60 +44,6 @@ export interface JsonCardViewProps {
   onRefreshStateChange?: (state: CardRefreshState) => void
   /** Imperative refresh for the shell toolbar; `null` when the spec declares no usable `refresh`. */
   refreshHandleRef?: MutableRefObject<(() => Promise<boolean>) | null>
-}
-
-export interface ControlStatus {
-  pending: boolean
-  succeeded: boolean
-  error?: string
-}
-
-type StatusMap = Readonly<Record<string, ControlStatus>>
-
-export const setStatus = (prev: StatusMap, key: string, patch: Partial<ControlStatus> | null): StatusMap => {
-  if (patch === null) {
-    if (!Object.prototype.hasOwnProperty.call(prev, key)) return prev
-    const next = { ...prev }
-    delete next[key]
-    return next
-  }
-  return { ...prev, [key]: { pending: false, succeeded: false, ...(prev[key] ?? {}), ...patch } }
-}
-
-/**
- * Fold a finished dispatch into runtime state. Pure so the ordering / secret rules are unit-testable.
- * `seq` is claimed against `slot` so an older response never overwrites a newer one (#35).
- */
-export function applyDispatchOutcome(input: {
-  directive: ResolvedSpecDirective
-  outcome: SpecActionOutcome
-  seq: number
-  slot: string
-  state: StateMap
-  result: StateMap
-  initialState: StateMap
-  gate: SequenceGate
-  now?: () => string
-}): { state: StateMap; result: StateMap; snapshotAt: string | undefined; applied: boolean } {
-  const { directive, outcome, seq, slot, state, result, initialState, gate } = input
-  if (!outcome.ok) return { state, result, snapshotAt: undefined, applied: false }
-  if (!gate.claim(slot, seq)) return { state, result, snapshotAt: undefined, applied: false }
-  switch (directive.kind) {
-    case 'state:set': {
-      const written = writeState(state, directive.key, directive.value)
-      return { state: written.ok ? written.state : state, result, snapshotAt: undefined, applied: written.ok }
-    }
-    case 'state:reset':
-      return { state: resetState(state, initialState, directive.key), result, snapshotAt: undefined, applied: true }
-    case 'action':
-      if (directive.resultKey === undefined) return { state, result, snapshotAt: undefined, applied: true }
-      {
-        const written = writeResult(result, directive.resultKey, outcome.result)
-        return { state, result: written.ok ? written.state : result, snapshotAt: (input.now ?? (() => new Date().toISOString()))(), applied: written.ok }
-      }
-    default:
-      return { state, result, snapshotAt: undefined, applied: true }
-  }
 }
 
 export function JsonCardView({

@@ -3,7 +3,8 @@
  * secret scrubbing, and late-result ordering. Consumed by card-view.tsx; unit-tested without DOM.
  */
 import type { EvalScope } from './evaluator.ts'
-import { isSafeStateKey } from './primitive-context.ts'
+import { isSafeStateKey, type SpecActionOutcome } from './primitive-context.ts'
+import type { ResolvedSpecDirective } from './spec-action.ts'
 
 export const STATE_SCOPE_KEY = '$state'
 export const RESULT_SCOPE_KEY = '$result'
@@ -33,9 +34,12 @@ export const asRecord = (v: unknown): Record<string, unknown> => {
  */
 export function sanitizeStateObject(raw: unknown, depthBudget = 16): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(asRecord(raw))) {
+  const root = asRecord(raw)
+  // Seed the cycle set with the root so a top-level self-reference (`state.self = state`) is dropped, not copied.
+  const seen = new Set<object>([root])
+  for (const [key, value] of Object.entries(root)) {
     if (!isSafeStateKey(key) || UNSAFE_KEYS.has(key)) continue
-    const safe = toSafeValue(value, depthBudget)
+    const safe = toSafeValue(value, depthBudget, seen)
     if (safe !== undefined) out[key] = safe
   }
   return out
@@ -187,4 +191,62 @@ export function safeActionError(error: unknown, carriesSecret: boolean, fallback
     .replace(/(["'`])(?:\\.|(?!\1).)*\1/g, `"${SECRET_VALUE_PLACEHOLDER}"`)
     .replace(/:\s*\S[\s\S]*$/, `: ${SECRET_VALUE_PLACEHOLDER}`)
   return redacted.trim() || fallback
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch folding (pure): ordering, state/result writes, snapshot timestamp.
+// ---------------------------------------------------------------------------
+
+export interface ControlStatus {
+  pending: boolean
+  succeeded: boolean
+  error?: string
+}
+
+export type StatusMap = Readonly<Record<string, ControlStatus>>
+
+export const setStatus = (prev: StatusMap, key: string, patch: Partial<ControlStatus> | null): StatusMap => {
+  if (patch === null) {
+    if (!Object.prototype.hasOwnProperty.call(prev, key)) return prev
+    const next = { ...prev }
+    delete next[key]
+    return next
+  }
+  return { ...prev, [key]: { pending: false, succeeded: false, ...(prev[key] ?? {}), ...patch } }
+}
+
+/**
+ * Fold a finished dispatch into runtime state. Pure so the ordering / secret rules are unit-testable.
+ * `seq` is claimed against `slot` so an older response never overwrites a newer one (#35).
+ */
+export function applyDispatchOutcome(input: {
+  directive: ResolvedSpecDirective
+  outcome: SpecActionOutcome
+  seq: number
+  slot: string
+  state: StateMap
+  result: StateMap
+  initialState: StateMap
+  gate: SequenceGate
+  now?: () => string
+}): { state: StateMap; result: StateMap; snapshotAt: string | undefined; applied: boolean } {
+  const { directive, outcome, seq, slot, state, result, initialState, gate } = input
+  if (!outcome.ok) return { state, result, snapshotAt: undefined, applied: false }
+  if (!gate.claim(slot, seq)) return { state, result, snapshotAt: undefined, applied: false }
+  switch (directive.kind) {
+    case 'state:set': {
+      const written = writeState(state, directive.key, directive.value)
+      return { state: written.ok ? written.state : state, result, snapshotAt: undefined, applied: written.ok }
+    }
+    case 'state:reset':
+      return { state: resetState(state, initialState, directive.key), result, snapshotAt: undefined, applied: true }
+    case 'action':
+      if (directive.resultKey === undefined) return { state, result, snapshotAt: undefined, applied: true }
+      {
+        const written = writeResult(result, directive.resultKey, outcome.result)
+        return { state, result: written.ok ? written.state : result, snapshotAt: (input.now ?? (() => new Date().toISOString()))(), applied: written.ok }
+      }
+    default:
+      return { state, result, snapshotAt: undefined, applied: true }
+  }
 }
