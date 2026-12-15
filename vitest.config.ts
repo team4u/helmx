@@ -32,6 +32,8 @@ const DOM_PLUGINS_TS_FILES = [
   'packages/plugins/test/json-render-dsl.test.ts',
   'packages/plugins/test/json-render-normalize.test.ts',
   'packages/plugins/test/json-render-schema-form.test.ts',
+  'packages/plugins/test/json-render-shell.test.ts',
+  'packages/plugins/test/json-render-workspace.test.ts',
   'packages/plugins/test/plugin-client-dom.test.ts',
   'packages/plugins/test/swarm-single-track.test.ts',
   'packages/plugins/test/swarm-workbench-guards.test.ts',

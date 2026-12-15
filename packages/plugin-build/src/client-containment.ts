@@ -99,7 +99,8 @@ function readExportTarget(val: unknown): string | null {
  * **direct child `.ts`/`.js` file of `<pluginDir>`** (e.g. `../contracts.js`; `.js` covers compiled dist layout) so that the
  * browser bundle and the server-side plugin entry share one pure-TS contract (no React, no CSS). Restricted to direct
  * children to keep the boundary tight: no deeper `../`, no `node_modules`, no `.tsx`/`.css`, and only when the importer
- * itself lives inside `clientRoot`. Symlink escapes still resolve through realpath and therefore fall outside `<pluginDir>`.
+ * itself lives inside `clientRoot` or is a shared contract file (so a shared contract may import a sibling shared contract).
+ * Symlink escapes still resolve through realpath and therefore fall outside `<pluginDir>`.
  */
 const SHARED_CONTRACT_EXT = /\.(?:ts|js)$/i;
 function isPluginSharedContract(rootReal: string, real: string | null): boolean {
@@ -254,7 +255,13 @@ export function containmentPlugin(
           if (resolved.errors.length || !resolved.path || resolved.external || (resolved.namespace && resolved.namespace !== 'file') || !isAbsolute(resolved.path)) return null;
           const real = realpathOf(resolved.path);
           if (real && isInsideClientSource(importerNpmDir ?? rootReal, real)) return null;
-          if (importerNpmDir === null && importerReal && isInsideClientSource(rootReal, importerReal) && isPluginSharedContract(rootReal, real)) return null;
+          // Plugin-level shared contract: the importer must live inside clientRoot, or itself be a shared contract file
+          // (one hop: client -> <pluginDir>/spec-contract.ts -> <pluginDir>/data-contract.ts). Both stay within <pluginDir>.
+          if (
+            importerNpmDir === null && importerReal &&
+            (isInsideClientSource(rootReal, importerReal) || isPluginSharedContract(rootReal, importerReal)) &&
+            isPluginSharedContract(rootReal, real)
+          ) return null;
           return esbuildErr(
             importerNpmDir
               ? `plugin ${pluginId} rejected out of bounds relative import (escapes authorized npm package via ../ or symlink): ${real ?? resolved.path}`

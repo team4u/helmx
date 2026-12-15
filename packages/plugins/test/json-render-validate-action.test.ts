@@ -32,6 +32,14 @@ test('validate_spec 注册为 public 幂等动作，带 CLI（json-render valida
   assert.deepEqual(manifest.cli?.positional, [{ field: 'specJson', required: false }])
   assert.deepEqual(manifest.cli?.jsonFileFields, ['spec'])
   assert.equal(app.kernel.plugins.listActions().filter((a) => a.pluginId === 'builtin:json-render').length, 1, '插件只注册这一个动作')
+
+  // 右侧工作台「固定卡片」面板（@workspace client/workspace/workbench.tsx::JsonRenderWorkbenchPanel）
+  const panel = app.kernel.plugins.listUi().find((u) => u.pluginId === 'builtin:json-render' && u.surface === 'workbench.panel')
+  assert.ok(panel, 'workbench.panel must be registered')
+  const spec = panel.spec as Record<string, unknown>
+  assert.equal(spec['id'], 'pinned-cards')
+  assert.deepEqual(spec['client'], { module: 'workspace/workbench.tsx', export: 'JsonRenderWorkbenchPanel' })
+  assert.deepEqual(spec['label'], { en: 'JSON Cards', 'zh-CN': 'JSON 卡片' })
 })
 
 test('validate_spec：spec 对象 / specJson 原文均可，二者互斥且至少一个；原文解析失败成为 spec_not_object 诊断', async (t) => {
