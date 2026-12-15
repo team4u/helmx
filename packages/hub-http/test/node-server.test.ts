@@ -1,14 +1,7 @@
 /**
- * `@helmx/hub-http` node adapter tests: `writeWebResponse` (Web Response -> node `res`) unit
- * semantics with mock `ServerResponse` objects, and `startHub(port: 0)` real-listener behaviour
- * that is independent of kernel domain routing: loopback binding, listen-info write-back
- * (`setHubUrl` / `setHubListenInfo`), bearer-gate pass-through, and in-flight request abortion
- * on both client disconnect and `close()` (SSE subscriptions are released with zero leaks).
- *
- * The Web Standard handler itself (auth, routing, redaction through the real listener) is covered by
- * `http.test.ts` in this package; static hosting by `static-web.test.ts`.
- *
- * Runner: tsx --test; every case has explicit timeout: 60_000 against deadlocks.
+ * `@helmx/hub-http` node adapter tests: `writeWebResponse` (null-body finish, multi-value set-cookie,
+ * error rejection & stream cancel) and `startHub(port: 0)` listener lifecycle (loopback bind,
+ * setHubUrl/setHubListenInfo, bearer/CORS passthrough, disconnect abort & close() SSE release).
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
@@ -19,208 +12,111 @@ import { waitFor } from '@helmx/test-kit'
 import { startHub, writeWebResponse, type HttpEventHub, type NodeServerKernelTarget } from '../src/index.js'
 import { TestEventHub, createHttpTestKernel } from './helpers/mock-kernel.js'
 
-// ---------------------------------------------------------------------------
-// writeWebResponse: mock `ServerResponse` objects
-// ---------------------------------------------------------------------------
-
-test('writeWebResponse: null-body response resolves on finish, preserves multi-value set-cookie and status', async () => {
-  class MockServerResponse extends EventEmitter {
-    writableEnded = false
-    headersSent = false
-    written: { status: number; statusText?: string; headers: Record<string, string | string[]> } | undefined
-    writeHead(status: number, statusText: string | undefined, headers: Record<string, string | string[]>): this {
-      this.headersSent = true
-      this.written = { status, ...(statusText !== undefined ? { statusText } : {}), headers }
-      return this
-    }
-    end(): this {
-      this.writableEnded = true
-      queueMicrotask(() => this.emit('finish'))
-      return this
-    }
+class MockServerRes extends EventEmitter {
+  writable = true
+  writableEnded = false
+  headersSent = false
+  written: { status: number; statusText?: string; headers: Record<string, string | string[]> } | undefined
+  constructor(private readonly mode: 'ok' | 'end-err' | 'write-err' = 'ok') { super() }
+  writeHead(status: number, statusText: string | undefined, headers: Record<string, string | string[]>): this {
+    this.headersSent = true
+    this.written = { status, ...(statusText !== undefined ? { statusText } : {}), headers }
+    return this
   }
-  const res = new MockServerResponse()
-  await writeWebResponse(
-    new Response(null, {
-      status: 204,
-      headers: [
-        ['set-cookie', 'a=1; Path=/'],
-        ['set-cookie', 'b=2; Path=/'],
-        ['x-trace', 't-1'],
-      ],
-    }),
-    res as unknown as http.ServerResponse,
-  )
-  assert.ok(res.written !== undefined)
-  assert.ok(res.written.status === 204)
-  assert.ok(res.written.statusText === undefined, 'empty statusText is omitted, never passed as an empty string')
-  assert.deepEqual(res.written.headers['set-cookie'], ['a=1; Path=/', 'b=2; Path=/'])
-  assert.ok(res.written.headers['x-trace'] === 't-1')
-  assert.ok(res.writableEnded === true)
-})
-
-test('writeWebResponse rejects on res error events for null-body responses', async () => {
-  class MockServerResponse extends EventEmitter {
-    writableEnded = false
-    headersSent = false
-    writeHead(): this {
-      this.headersSent = true
-      return this
-    }
-    end(): this {
-      queueMicrotask(() => {
-        this.emit('error', new Error('mock write fail'))
-      })
-      return this
-    }
+  write(): boolean {
+    if (this.mode === 'write-err') queueMicrotask(() => this.emit('error', new Error('stream socket reset')))
+    return true
   }
-  await assert.rejects(
-    writeWebResponse(new Response(null, { status: 204 }), new MockServerResponse() as unknown as http.ServerResponse),
-    /mock write fail/,
-  )
-})
-
-test('writeWebResponse: streaming response rejects on res error and destroys (cancels) the source stream', async () => {
-  let streamCancelled = false
-  const streamBody = new ReadableStream<Uint8Array>({
-    pull(controller) {
-      controller.enqueue(new TextEncoder().encode('chunk'))
-    },
-    cancel() {
-      streamCancelled = true
-    },
-  })
-  class MockStreamResponse extends EventEmitter {
-    writable = true
-    writableEnded = false
-    writeHead(): this {
-      return this
-    }
-    write(): boolean {
-      queueMicrotask(() => {
-        this.emit('error', new Error('stream socket reset'))
-      })
-      return true
-    }
-    end(): this {
-      this.writableEnded = true
-      return this
-    }
-    destroy(): this {
-      return this
-    }
+  end(): this {
+    if (this.mode === 'end-err') { queueMicrotask(() => this.emit('error', new Error('mock write fail'))); return this }
+    this.writableEnded = true
+    if (this.mode === 'ok') queueMicrotask(() => this.emit('finish'))
+    return this
   }
-  await assert.rejects(
-    writeWebResponse(
-      new Response(streamBody, { status: 200 }),
-      new MockStreamResponse() as unknown as http.ServerResponse,
-    ),
-    /stream socket reset/,
-  )
-  assert.equal(streamCancelled, true, 'source ReadableStream should be destroyed on response error')
-})
+  destroy(): this { return this }
+}
 
-// ---------------------------------------------------------------------------
-// startHub: real listener with a minimal kernel stub
-// ---------------------------------------------------------------------------
-
-function makeStubKernel(
-  overrides: { verifyToken?: (token: string) => Promise<boolean>; events?: HttpEventHub } & Partial<NodeServerKernelTarget> = {},
-): NodeServerKernelTarget {
-  return createHttpTestKernel({
+const makeStubKernel = (
+  overrides: { verifyToken?: (t: string) => Promise<boolean>; events?: HttpEventHub } & Partial<NodeServerKernelTarget> = {},
+): NodeServerKernelTarget =>
+  createHttpTestKernel({
     auth: { verifyToken: overrides.verifyToken ?? (async () => true) },
     events: overrides.events ?? new TestEventHub(),
     ...overrides,
   }) as unknown as NodeServerKernelTarget
-}
 
-test('startHub(port:0) binds 127.0.0.1, reports url/port and writes listen info back to the kernel hooks', async () => {
+test('writeWebResponse: null-body finish & multi-value set-cookie, end error, and stream error cancellation', async () => {
+  const okRes = new MockServerRes('ok')
+  await writeWebResponse(
+    new Response(null, { status: 204, headers: [['set-cookie', 'a=1; Path=/'], ['set-cookie', 'b=2; Path=/'], ['x-trace', 't-1']] }),
+    okRes as unknown as http.ServerResponse,
+  )
+  assert.equal(okRes.written?.status, 204)
+  assert.equal(okRes.written?.statusText, undefined)
+  assert.deepEqual(okRes.written?.headers['set-cookie'], ['a=1; Path=/', 'b=2; Path=/'])
+  assert.equal(okRes.written?.headers['x-trace'], 't-1')
+  assert.equal(okRes.writableEnded, true)
+
+  await assert.rejects(
+    writeWebResponse(new Response(null, { status: 204 }), new MockServerRes('end-err') as unknown as http.ServerResponse),
+    /mock write fail/,
+  )
+
+  let streamCancelled = false
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) { c.enqueue(new TextEncoder().encode('chunk')) },
+    cancel() { streamCancelled = true },
+  })
+  await assert.rejects(
+    writeWebResponse(new Response(body, { status: 200 }), new MockServerRes('write-err') as unknown as http.ServerResponse),
+    /stream socket reset/,
+  )
+  assert.equal(streamCancelled, true)
+})
+
+test('startHub(port:0): listen-info hooks, bearer/CORS passthrough, client disconnect abort, and close() SSE cleanup', async () => {
   const urls: string[] = []
-  const listenInfos: HubListenInfo[] = []
+  const infos: HubListenInfo[] = []
   const hub = await startHub({
-    kernel: makeStubKernel({
-      setHubUrl: (url) => {
-        urls.push(url)
-      },
-      setHubListenInfo: (info) => {
-        listenInfos.push(info)
-      },
-    }),
+    kernel: makeStubKernel({ setHubUrl: (u) => urls.push(u), setHubListenInfo: (i) => infos.push(i) }),
     port: 0,
   })
   try {
-    assert.ok(hub.url.startsWith('http://127.0.0.1:'))
     const port = Number(new URL(hub.url).port)
-    assert.ok(Number.isInteger(port) && port > 0)
-    assert.deepEqual(urls, [hub.url], 'setHubUrl receives the concrete listening URL exactly once')
-    assert.equal(listenInfos.length, 1)
-    assert.ok(listenInfos[0]!.host === '127.0.0.1')
-    assert.ok(listenInfos[0]!.port === port)
-    // Loopback binding: no resolvedAddress is added when it equals the requested hostname
-    assert.equal(listenInfos[0]!.resolvedAddress, undefined)
-  } finally {
-    await hub.close()
-  }
-  // Kernels without the hooks (embedded / test targets) are tolerated
-  const bare = makeStubKernel()
-  const hub2 = await startHub({ kernel: bare, port: 0 })
-  await hub2.close()
-})
+    assert.ok(hub.url.startsWith('http://127.0.0.1:') && Number.isInteger(port) && port > 0)
+    assert.deepEqual(urls, [hub.url])
+    assert.deepEqual([infos.length, infos[0]!.host, infos[0]!.port, infos[0]!.resolvedAddress], [1, '127.0.0.1', port, undefined])
+  } finally { await hub.close() }
+  await (await startHub({ kernel: makeStubKernel(), port: 0 })).close()
 
-test('startHub real listener: bearer gate and CORS envelope of the kernel handler pass through unchanged', async () => {
-  const hub = await startHub({ kernel: makeStubKernel({ verifyToken: async () => false }), port: 0 })
+  // Bearer gate & CORS preflight
+  const authHub = await startHub({ kernel: makeStubKernel({ verifyToken: async () => false }), port: 0 })
   try {
-    const unauth = await fetch(`${hub.url}/api/conversations`)
+    const unauth = await fetch(`${authHub.url}/api/conversations`)
     assert.equal(unauth.status, 401)
-    assert.equal(unauth.headers.get('content-type'), 'application/json; charset=utf-8')
-    const body = (await unauth.json()) as { error: { code: string } }
-    assert.equal(body.error.code, 'unauthorized')
-    const preflight = await fetch(`${hub.url}/api/conversations`, {
-      method: 'OPTIONS',
-      headers: { origin: 'http://localhost:3201' },
-    })
-    assert.equal(preflight.status, 204)
-    assert.equal(preflight.headers.get('access-control-allow-origin'), 'http://localhost:3201')
-  } finally {
-    await hub.close()
-  }
-})
+    assert.equal(((await unauth.json()) as any).error.code, 'unauthorized')
+    const pre = await fetch(`${authHub.url}/api/conversations`, { method: 'OPTIONS', headers: { origin: 'http://localhost:3201' } })
+    assert.equal(pre.status, 204)
+    assert.equal(pre.headers.get('access-control-allow-origin'), 'http://localhost:3201')
+  } finally { await authHub.close() }
 
-test('client disconnect aborts the in-flight request signal: SSE subscription is released without waiting for close()', async () => {
+  // Client disconnect & hub.close() both release SSE subscriptions promptly
   const events = new TestEventHub()
-  const hub = await startHub({ kernel: makeStubKernel({ events }), port: 0 })
+  const sseHub = await startHub({ kernel: makeStubKernel({ events }), port: 0 })
   try {
     const client = new AbortController()
-    const sse = await fetch(`${hub.url}/api/events`, { headers: { authorization: 'Bearer t' }, signal: client.signal })
-    assert.equal(sse.status, 200)
-    const reader = sse.body!.getReader()
-    const first = await reader.read()
-    assert.ok(new TextDecoder().decode(first.value).includes('snapshot'))
+    const s1 = await fetch(`${sseHub.url}/api/events`, { headers: { authorization: 'Bearer t' }, signal: client.signal })
+    assert.ok(new TextDecoder().decode((await s1.body!.getReader().read()).value).includes('snapshot'))
     assert.equal(events.live, 1)
     client.abort()
-    await waitFor(() => events.live === 0, {
-      timeoutMs: 5_000,
-      message: 'SSE subscription release after client disconnect',
-    })
-  } finally {
-    await hub.close()
-  }
-})
+    await waitFor(() => events.live === 0, { timeoutMs: 5_000 })
 
-test('close() aborts in-flight requests (SSE), releases subscriptions and finishes promptly', async () => {
-  const events = new TestEventHub()
-  const hub = await startHub({ kernel: makeStubKernel({ events }), port: 0 })
-  const sse = await fetch(`${hub.url}/api/events`, { headers: { authorization: 'Bearer t' } })
-  assert.equal(sse.status, 200)
-  const reader = sse.body!.getReader()
-  await reader.read()
-  assert.equal(events.live, 1)
-  const start = Date.now()
-  await hub.close()
-  const elapsed = Date.now() - start
-  assert.ok(elapsed < 5_000, `close should finish promptly, actual ${elapsed}ms`)
-  await waitFor(() => events.live === 0, {
-    timeoutMs: 5_000,
-    message: 'SSE subscription release after close()',
-  })
+    const s2 = await fetch(`${sseHub.url}/api/events`, { headers: { authorization: 'Bearer t' } })
+    await s2.body!.getReader().read()
+    assert.equal(events.live, 1)
+    const t0 = Date.now()
+    await sseHub.close()
+    assert.ok(Date.now() - t0 < 5_000)
+    await waitFor(() => events.live === 0, { timeoutMs: 5_000 })
+  } finally { await sseHub.close() }
 })

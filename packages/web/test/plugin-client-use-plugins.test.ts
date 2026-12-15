@@ -1,193 +1,74 @@
 /**
- * usePlugins 共享 Hook 测试（真实 React 渲染路径 + HelmxExternalStore）：
- * - plugins 返回 store.plugins 同一引用（SSE 实时数据源，非拷贝非轮询）；
- * - screens 返回 store.groupedUi.screens 同一引用（已启用插件贡献，停用即时移除）；
- * - 无 PluginClientContext 时可用（应用中心类全屏视图无会话上下文）；
- * - store 更新（新 store 对象）后重渲染返回新快照（响应式语义）；
- * - 符号进入 @helmx/plugin-client 共享 SDK 导出与 protocol PLUGIN_CLIENT_SHARED_EXPORTS 锁定清单。
+ * usePlugins / usePluginConfig 共享 Hook 与导出锁定清单测试。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
-import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { PLUGIN_CLIENT_SHARED_EXPORTS } from '@helmx/protocol'
-import { PluginClientContext, createPluginClientContext, usePluginClientHost, usePluginConfig, usePlugins } from '@helmx/plugin-client'
 import * as HelmxPluginClient from '@helmx/plugin-client'
+import { PluginClientContext, createPluginClientContext, usePluginClientHost, usePluginConfig, usePlugins } from '@helmx/plugin-client'
 import type { HelmxStoreValue } from '../src/lib/types.js'
-import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
+import { resetHappyDom } from './helpers/dom-harness.js'
+import { makePlugin } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'
-import { HostStoreProviders } from './helpers/host-store.js'
+import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
 
+afterEach(resetHappyDom)
 const e = React.createElement
-;(globalThis as Record<string, unknown>).React = React
 
-;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+test('usePlugins：引用一致性、screen 过滤、无上下文可用、响应式更新与导出锁定', async () => {
+  const plugins = [makePlugin({ id: 'todo-app', name: '待办应用' })]
+  const ui = [
+    { pluginId: 'todo-app', surface: 'screen', spec: { id: 'main', label: '待办台', client: { module: 'index.tsx', export: 'Main' } } },
+    { pluginId: 'builtin:superagent', surface: 'screen', spec: { id: 'recall-graph', label: '图谱', client: { module: 'index.tsx', export: 'G' } } },
+    { pluginId: 'todo-app', surface: 'settings.panel', spec: { id: 'cfg', label: '配置' } },
+  ] as HelmxStoreValue['uiContributions']
+  const store = makeTestStore({ plugins, uiContributions: ui })
 
-interface UiContributionLike {
-  pluginId: string
-  surface: string
-  spec: Record<string, unknown>
-}
-
-function storeWithScreens(plugins: HelmxStoreValue['plugins'], ui: UiContributionLike[]): HelmxExternalStore {
-  return makeTestStore({
-    plugins,
-    uiContributions: ui as HelmxStoreValue['uiContributions'],
-  })
-}
-
-test('usePlugins：plugins 返回 store.plugins 同一引用（实时数据源非拷贝）', () => {
-  const plugins = [{ id: 'todo-app', name: '待办应用', enabled: true, hooks: [], actions: [], tools: [] }]
-  const store = storeWithScreens(plugins, [])
-  let captured: ReturnType<typeof usePlugins> | undefined
-  function Probe(): React.ReactNode {
-    captured = usePlugins()
-    return null
-  }
-  renderToString(e(HostStoreProviders, { value: store }, e(Probe)))
-  assert.equal(captured!.plugins, plugins, '必须返回 store.plugins 的同一引用')
-})
-
-test('usePlugins：screens 返回 groupedUi.screens 同一引用（含 pluginId 限定）', () => {
-  const ui: UiContributionLike[] = [
-    {
-      pluginId: 'todo-app',
-      surface: 'screen',
-      spec: { id: 'main', label: '待办台', client: { module: 'index.tsx', export: 'Main' } },
-    },
-    {
-      pluginId: 'builtin:superagent',
-      surface: 'screen',
-      spec: { id: 'recall-graph', label: '图谱', client: { module: 'index.tsx', export: 'G' } },
-    },
-    {
-      pluginId: 'todo-app',
-      surface: 'settings.panel',
-      spec: { id: 'cfg', label: '配置' },
-    },
-  ]
-  const store = storeWithScreens([], ui)
-  let captured: ReturnType<typeof usePlugins> | undefined
-  function Probe(): React.ReactNode {
-    captured = usePlugins()
-    return null
-  }
-  renderToString(e(HostStoreProviders, { value: store }, e(Probe)))
-  assert.equal(captured!.screens, store.getGroupedUi().screens, '必须返回 groupedUi.screens 的同一引用')
-  assert.equal(captured!.screens.length, 2, '仅 screen surface 计入')
-  assert.deepEqual(
-    captured!.screens.map((s) => `${s.pluginId}/${s.spec.id}`),
-    ['todo-app/main', 'builtin:superagent/recall-graph'],
-  )
-})
-
-test('usePlugins：无 PluginClientContext（全屏视图无会话槽位）时同样可用', () => {
-  const store = storeWithScreens(
-    [{ id: 'a', name: 'A', enabled: true, hooks: [], actions: [], tools: [] }],
-    [],
-  )
-  let captured: ReturnType<typeof usePlugins> | undefined
-  function Probe(): React.ReactNode {
-    captured = usePlugins()
-    return e('div', null, String(captured!.plugins.length))
-  }
-  const html = renderToString(e(HostStoreProviders, { value: store }, e(Probe)))
-  assert.equal(captured!.plugins.length, 1)
+  let ssrCaptured: ReturnType<typeof usePlugins> | undefined
+  const html = renderToString(e(HostStoreProviders, { value: store }, e(() => {
+    ssrCaptured = usePlugins()
+    return e('div', null, String(ssrCaptured.plugins.length))
+  })))
+  assert.equal(ssrCaptured!.plugins, plugins)
+  assert.equal(ssrCaptured!.screens, store.getGroupedUi().screens)
+  assert.deepEqual(ssrCaptured!.screens.map((s) => `${s.pluginId}/${s.spec.id}`), ['todo-app/main', 'builtin:superagent/recall-graph'])
   assert.match(html, /1/)
-})
 
-test('usePlugins：store 快照更新后响应式返回新值（无缓存旧引用）', () => {
-  const firstPlugins = [{ id: 'a', name: 'A', enabled: true, hooks: [], actions: [], tools: [] }]
-  const secondPlugins = [...firstPlugins, { id: 'b', name: 'B', enabled: true, hooks: [], actions: [], tools: [] }]
-  let store = storeWithScreens(firstPlugins, [])
+  // 响应式更新（store 替换后返回新快照）
   const captured: Array<ReturnType<typeof usePlugins>> = []
-  function Probe(): React.ReactNode {
-    captured.push(usePlugins())
-    return null
+  const Probe = () => { captured.push(usePlugins()); return null }
+  const p1 = [makePlugin({ id: 'a', name: 'A' })]
+  const p2 = [...p1, makePlugin({ id: 'b', name: 'B' })]
+  await withStoreRoot(makeTestStore({ plugins: p1 }), e(Probe), async ({ rerender }) => {
+    assert.equal(captured[0]!.plugins.length, 1)
+    await rerender(e(HostStoreProviders, { value: makeTestStore({ plugins: p2 }) }, e(Probe)))
+    assert.equal(captured.at(-1)!.plugins.length, 2)
+  })
+
+  // 共享 SDK 与 protocol 导出锁定清单
+  for (const name of ['usePlugins', 'usePluginConfig'] as const) {
+    assert.ok((PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes(name))
+    assert.equal(typeof HelmxPluginClient[name], 'function')
   }
-  const host = document.createElement('div')
-  let root: Root | undefined
-  act(() => {
-    root = createRoot(host)
-    root.render(e(HostStoreProviders, { value: store }, e(Probe)))
-  })
-  assert.equal(captured[0]!.plugins.length, 1)
-
-  store = storeWithScreens(secondPlugins, [])
-  act(() => {
-    root!.render(e(HostStoreProviders, { value: store }, e(Probe)))
-  })
-  assert.equal(captured[captured.length - 1]!.plugins.length, 2, 'store 更新后必须返回新快照')
-  act(() => root?.unmount())
 })
 
-test('usePlugins 已加入 @helmx/plugin-client 共享 SDK 与 protocol 导出锁定清单', async () => {
-  assert.ok(
-    (PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes('usePlugins'),
-    'PLUGIN_CLIENT_SHARED_EXPORTS 必须包含 usePlugins',
-  )
-  assert.equal(typeof HelmxPluginClient.usePlugins, 'function', '共享 SDK 必须真实导出 usePlugins 函数')
-  assert.ok(
-    (PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes('usePluginConfig'),
-    'PLUGIN_CLIENT_SHARED_EXPORTS 必须包含 usePluginConfig',
-  )
-  assert.equal(typeof HelmxPluginClient.usePluginConfig, 'function', '共享 SDK 必须真实导出 usePluginConfig 函数')
-})
-
-test('usePluginConfig：在 PluginClientContext + HostStoreProviders 下实时读取 publicConfig 且不泄漏 secret', () => {
-  const plugins = [
-    {
-      id: 'speed-test',
-      name: 'Speed Test',
-      enabled: true,
-      hooks: [],
-      actions: [],
-      tools: [],
-      publicConfig: { slidingWindowMs: 1_500, label: 'fast' },
-    },
-  ]
-  let store = storeWithScreens(plugins, [])
+test('usePluginConfig：实时读取 publicConfig 且不泄漏 secret', async () => {
+  const base = makePlugin({ id: 'speed-test', name: 'Speed Test', publicConfig: { slidingWindowMs: 1_500, label: 'fast' } })
   const captured: Array<{ slidingWindowMs?: number; label?: string; apiKey?: string }> = []
-  function Probe(): React.ReactNode {
-    captured.push(usePluginConfig<{ slidingWindowMs?: number; label?: string; apiKey?: string }>())
-    return null
-  }
-  function WithPlugin({ pluginId, children }: { pluginId: string; children?: React.ReactNode }): React.ReactNode {
+  const Probe = () => { captured.push(usePluginConfig()); return null }
+  const WithPlugin = ({ pluginId, children }: { pluginId: string; children?: React.ReactNode }) => {
     const port = usePluginClientHost()
     const ctx = React.useMemo(() => createPluginClientContext(port, pluginId, undefined), [port, pluginId])
     return e(PluginClientContext.Provider, { value: ctx }, children)
   }
-  const host = document.createElement('div')
-  let root: Root | undefined
-  act(() => {
-    root = createRoot(host)
-    root.render(
-      e(
-        HostStoreProviders,
-        { value: store },
-        e(WithPlugin, { pluginId: 'speed-test' }, e(Probe)),
-      ),
-    )
-  })
-  assert.deepEqual(captured[0], { slidingWindowMs: 1_500, label: 'fast' })
-  assert.equal('apiKey' in (captured[0] ?? {}), false)
 
-  store = storeWithScreens(
-    [{ ...plugins[0]!, publicConfig: { slidingWindowMs: 3_000, label: 'turbo' } }],
-    [],
-  )
-  act(() => {
-    root!.render(
-      e(
-        HostStoreProviders,
-        { value: store },
-        e(WithPlugin, { pluginId: 'speed-test' }, e(Probe)),
-      ),
-    )
+  await withStoreRoot(makeTestStore({ plugins: [base] }), e(WithPlugin, { pluginId: 'speed-test' }, e(Probe)), async ({ rerender }) => {
+    assert.deepEqual(captured[0], { slidingWindowMs: 1_500, label: 'fast' })
+    assert.equal('apiKey' in (captured[0] ?? {}), false)
+    await rerender(e(HostStoreProviders, { value: makeTestStore({ plugins: [{ ...base, publicConfig: { slidingWindowMs: 3_000, label: 'turbo' } }] }) }, e(WithPlugin, { pluginId: 'speed-test' }, e(Probe))))
+    assert.deepEqual(captured.at(-1), { slidingWindowMs: 3_000, label: 'turbo' })
   })
-  assert.deepEqual(captured.at(-1), { slidingWindowMs: 3_000, label: 'turbo' })
-  act(() => root?.unmount())
 })

@@ -1,263 +1,126 @@
-/**
- * Activity reader validation matrix: every step of the fail-closed binding chain in
- * `readHubActivityGate` (wrapper identity, strict schema, writer belonging, writer identity,
- * freshness) plus the count formatting used in deferral messages. Real processes back the
- * pid/start-time proofs (Linux `/proc`), so the matrix exercises the production chain and is
- * Linux-only; the two platform-independent proofs (held wrapper, control channel) run everywhere.
- */
+/** Activity reader validation matrix: fail-closed binding chain in `readHubActivityGate` + count formatting. */
 import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'vitest';
-import { useTempDir } from '@helmx/test-kit/node';
-import { controlEndpoint, createControlServer, HUB_CONTROL_PRODUCT, hubControlRecordPath } from '@helmx/env-io';
+import { useTempDir, type CleanupRegistrar } from '@helmx/test-kit/node';
 import { readProcessStartTime, type HubPidRecord } from '../../src/launcher/records.js';
 import { describeActivityCounts, readHubActivityGate } from '../../src/launcher/activity.js';
-import { captureIo, cleanupPid, spawnAlienProcess } from './fixtures.js';
+import { captureIo, cleanupPid, spawnAlienProcess, startFakeControlServer } from './fixtures.js';
 
-function baseRecord(pid: number, startTime: number, port: number): HubPidRecord {
-  return {
-    pid,
-    launchId: 'test-launch',
-    version: '1.0.0',
-    entryPath: '/nowhere/start.mjs',
-    port,
-    startedAt: new Date().toISOString(),
-    startTime,
-  };
+const LINUX_PROC_SKIP = 'the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)';
+const idleCounts = () => ({ activeConversations: 0, activeCompactions: 0, queuedConversations: 0, settlingConversations: 0 });
+const baseRecord = (pid: number, startTime: number | undefined, port = 3202): HubPidRecord => ({
+  pid, launchId: 'test-launch', version: '1.0.0', entryPath: '/nowhere/start.mjs', port, startedAt: new Date().toISOString(),
+  ...(startTime !== undefined ? { startTime } : {}),
+});
+const writeActivity = (dir: string, rec: Record<string, unknown>) => fsp.writeFile(path.join(dir, 'hub-activity.json'), `${JSON.stringify(rec)}\n`);
+const makeHeartbeat = (pid: number, startTime: number | null, overrides: Record<string, unknown> = {}) => ({
+  schema: 1, launchId: 'test-launch', pid, ppid: process.pid, port: 3202, startTime, updatedAt: Date.now(), counts: idleCounts(), ...overrides,
+});
+async function spawnTracked(t: CleanupRegistrar) {
+  const pid = spawnAlienProcess();
+  t.onTestFinished(() => cleanupPid(pid));
+  const startTime = await readProcessStartTime(pid);
+  assert.ok(startTime !== null);
+  return { pid, startTime };
 }
-
-async function writeActivity(
-  dir: string,
-  record: Record<string, unknown>,
-): Promise<string> {
-  const file = path.join(dir, 'hub-activity.json');
-  await fsp.writeFile(file, `${JSON.stringify(record)}\n`);
-  return file;
-}
-
-function idleCounts(): Record<string, number> {
-  return { activeConversations: 0, activeCompactions: 0, queuedConversations: 0, settlingConversations: 0 };
-}
-
-const idleIo = () => captureIo().io;
 
 test('a fully bound idle heartbeat passes the gate', async (t) => {
-  if (process.platform !== 'linux') t.skip('the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)');
+  if (process.platform !== 'linux') t.skip(LINUX_PROC_SKIP);
   const dir = useTempDir(t, 'helmx-activity-');
-  const writer = spawnAlienProcess();
-  t.onTestFinished(() => cleanupPid(writer));
-  const startTime = await readProcessStartTime(writer);
-  assert.ok(startTime !== null, 'test requires /proc start times (Linux)');
-  await writeActivity(dir, {
-    schema: 1,
-    launchId: 'test-launch',
-    pid: writer,
-    ppid: process.pid,
-    port: 3202,
-    startTime,
-    updatedAt: Date.now(),
-    counts: idleCounts(),
-  });
-  const gate = await readHubActivityGate(baseRecord(writer, startTime, 3202), dir, idleIo());
-  assert.deepEqual(gate, { kind: 'idle' });
+  const w = await spawnTracked(t);
+  await writeActivity(dir, makeHeartbeat(w.pid, w.startTime));
+  assert.deepEqual(await readHubActivityGate(baseRecord(w.pid, w.startTime), dir, captureIo().io), { kind: 'idle' });
 });
 
 test('busy counts surface verbatim in the gate verdict', async (t) => {
-  if (process.platform !== 'linux') t.skip('the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)');
+  if (process.platform !== 'linux') t.skip(LINUX_PROC_SKIP);
   const dir = useTempDir(t, 'helmx-activity-');
-  const writer = spawnAlienProcess();
-  t.onTestFinished(() => cleanupPid(writer));
-  const startTime = await readProcessStartTime(writer);
-  assert.ok(startTime !== null);
-  await writeActivity(dir, {
-    schema: 1,
-    launchId: 'test-launch',
-    pid: writer,
-    ppid: process.pid,
-    port: 3202,
-    startTime,
-    updatedAt: Date.now(),
-    counts: { activeConversations: 1, activeCompactions: 2, queuedConversations: 3, settlingConversations: 4 },
-  });
-  const gate = await readHubActivityGate(baseRecord(writer, startTime, 3202), dir, idleIo());
+  const w = await spawnTracked(t);
+  const counts = { activeConversations: 1, activeCompactions: 2, queuedConversations: 3, settlingConversations: 4 };
+  await writeActivity(dir, makeHeartbeat(w.pid, w.startTime, { counts }));
+  const gate = await readHubActivityGate(baseRecord(w.pid, w.startTime), dir, captureIo().io);
   assert.ok(gate.kind === 'busy');
-  assert.deepEqual(gate.counts, { activeConversations: 1, activeCompactions: 2, queuedConversations: 3, settlingConversations: 4 });
-  assert.equal(
-    describeActivityCounts(gate.counts),
-    '1 active conversation, 2 compactions, 3 queued, 4 settling',
-  );
+  assert.deepEqual(gate.counts, counts);
+  assert.equal(describeActivityCounts(gate.counts), '1 active conversation, 2 compactions, 3 queued, 4 settling');
 });
 
 test('a two-level writer binds through ppid (payload wrapper layout)', async (t) => {
-  if (process.platform !== 'linux') t.skip('the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)');
+  if (process.platform !== 'linux') t.skip(LINUX_PROC_SKIP);
   const dir = useTempDir(t, 'helmx-activity-');
-  const wrapper = spawnAlienProcess();
-  const hub = spawnAlienProcess();
-  t.onTestFinished(() => cleanupPid(wrapper));
-  t.onTestFinished(() => cleanupPid(hub));
-  const wrapperStart = await readProcessStartTime(wrapper);
-  const hubStart = await readProcessStartTime(hub);
-  assert.ok(wrapperStart !== null && hubStart !== null);
-  await writeActivity(dir, {
-    schema: 1,
-    launchId: 'test-launch',
-    pid: hub,
-    ppid: wrapper,
-    port: 3202,
-    startTime: hubStart,
-    updatedAt: Date.now(),
-    counts: idleCounts(),
-  });
-  const gate = await readHubActivityGate(baseRecord(wrapper, wrapperStart, 3202), dir, idleIo());
-  assert.deepEqual(gate, { kind: 'idle' });
+  const [wrapper, hub] = await Promise.all([spawnTracked(t), spawnTracked(t)]);
+  await writeActivity(dir, makeHeartbeat(hub.pid, hub.startTime, { ppid: wrapper.pid }));
+  assert.deepEqual(await readHubActivityGate(baseRecord(wrapper.pid, wrapper.startTime), dir, captureIo().io), { kind: 'idle' });
 });
 
 test('every broken link in the chain is unknown, never idle or busy', async (t) => {
-  if (process.platform !== 'linux') t.skip('the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)');
+  if (process.platform !== 'linux') t.skip(LINUX_PROC_SKIP);
   const dir = useTempDir(t, 'helmx-activity-');
-  const writer = spawnAlienProcess();
-  const foreign = spawnAlienProcess();
-  t.onTestFinished(() => cleanupPid(writer));
-  t.onTestFinished(() => cleanupPid(foreign));
-  const startTime = await readProcessStartTime(writer);
-  const foreignStart = await readProcessStartTime(foreign);
-  assert.ok(startTime !== null && foreignStart !== null);
-  const record = baseRecord(writer, startTime, 3202);
-  const io = idleIo();
-  const valid = {
-    schema: 1,
-    launchId: 'test-launch',
-    pid: writer,
-    ppid: process.pid,
-    port: 3202,
-    startTime,
-    updatedAt: Date.now(),
-    counts: idleCounts(),
+  const [w, foreign] = await Promise.all([spawnTracked(t), spawnTracked(t)]);
+  const record = baseRecord(w.pid, w.startTime), io = captureIo().io, valid = makeHeartbeat(w.pid, w.startTime);
+
+  const assertUnknown = async (rec: HubPidRecord, d: string, pattern?: RegExp, label?: string) => {
+    const gate = await readHubActivityGate(rec, d, io);
+    assert.ok(gate.kind === 'unknown', `${label ?? 'case'} got ${gate.kind}`);
+    if (pattern) assert.match(gate.detail, pattern, label);
   };
 
-  // Record without a start-time proof.
-  const noProof = await readHubActivityGate({ ...record, startTime: undefined }, dir, io);
-  assert.ok(noProof.kind === 'unknown' && /start-time proof/.test(noProof.detail));
-
-  // Wrapper start-time mismatch (pid reuse on the recorded process).
-  const reused = await readHubActivityGate({ ...record, startTime: startTime + 1 }, dir, io);
-  assert.ok(reused.kind === 'unknown' && /fails its start-time proof/.test(reused.detail));
-
-  // Missing file.
-  const missing = await readHubActivityGate(record, path.join(dir, 'empty'), io);
-  assert.ok(missing.kind === 'unknown' && /missing or unreadable/.test(missing.detail));
-
-  // Garbage content (unparseable JSON reads as missing-or-unreadable: never a usable signal).
+  await assertUnknown({ ...record, startTime: undefined }, dir, /start-time proof/, 'noProof');
+  await assertUnknown({ ...record, startTime: w.startTime + 1 }, dir, /fails its start-time proof/, 'reused');
+  await assertUnknown(record, path.join(dir, 'empty'), /missing or unreadable/, 'missing');
   await fsp.writeFile(path.join(dir, 'hub-activity.json'), '{not-json');
-  const garbage = await readHubActivityGate(record, dir, io);
-  assert.ok(garbage.kind === 'unknown' && /missing or unreadable/.test(garbage.detail));
+  await assertUnknown(record, dir, /missing or unreadable/, 'garbage');
 
-  // Schema violations: wrong schema version, missing counts fields, negative counts, bad port.
-  for (const [label, mutation] of [
-    ['schema', { schema: 2 }],
-    ['missing settling', { counts: { activeConversations: 0, activeCompactions: 0, queuedConversations: 0 } }],
-    ['negative count', { counts: { ...idleCounts(), activeCompactions: -1 } }],
-    ['port zero', { port: 0 }],
-    ['non-integer pid', { pid: 1.5 }],
-  ] as Array<[string, Record<string, unknown>]>) {
+  for (const [label, mutation, pattern] of [
+    ['schema', { schema: 2 }, undefined],
+    ['missing settling', { counts: { activeConversations: 0, activeCompactions: 0, queuedConversations: 0 } }, undefined],
+    ['negative count', { counts: { ...idleCounts(), activeCompactions: -1 } }, undefined],
+    ['port zero', { port: 0 }, undefined], ['non-integer pid', { pid: 1.5 }, undefined],
+    ['wrong port', { port: 9999 }, /reports port 9999/],
+    ['foreign writer', { pid: foreign.pid, ppid: foreign.pid }, /neither the recorded hub process/],
+    ['writer startTime mismatch', { startTime: w.startTime + 7 }, /writer pid .* fails its start-time proof/],
+  ] as Array<[string, Record<string, unknown>, RegExp | undefined]>) {
     await writeActivity(dir, { ...valid, ...mutation });
-    const gate = await readHubActivityGate(record, dir, io);
-    assert.ok(gate.kind === 'unknown', `${label} must be unknown`);
+    await assertUnknown(record, dir, pattern, label);
   }
 
-  // Port mismatch against the record.
-  await writeActivity(dir, { ...valid, port: 9999 });
-  const wrongPort = await readHubActivityGate(record, dir, io);
-  assert.ok(wrongPort.kind === 'unknown' && /reports port 9999/.test(wrongPort.detail));
+  const revived = await spawnTracked(t);
+  const revivedRecord = baseRecord(revived.pid, revived.startTime);
+  cleanupPid(w.pid);
+  await new Promise((r) => setTimeout(r, 200));
+  await writeActivity(dir, { ...valid, ppid: revived.pid });
+  await assertUnknown(revivedRecord, dir, /no longer alive/, 'dead writer');
 
-  // Foreign writer (neither the recorded process nor its child).
-  await writeActivity(dir, { ...valid, pid: foreign, ppid: foreign });
-  const alien = await readHubActivityGate(record, dir, io);
-  assert.ok(alien.kind === 'unknown' && /neither the recorded hub process/.test(alien.detail));
-
-  // Writer start-time mismatch (the recorded pid was reused after the write).
-  await writeActivity(dir, { ...valid, startTime: startTime + 7 });
-  const writerReused = await readHubActivityGate(record, dir, io);
-  assert.ok(writerReused.kind === 'unknown' && /writer pid .* fails its start-time proof/.test(writerReused.detail));
-
-  // Dead writer (two-level topology: the wrapper stays alive, only the heartbeat writer is gone;
-  // in the single-level topology writer death is already caught by the wrapper proof above).
-  const revived = spawnAlienProcess();
-  t.onTestFinished(() => cleanupPid(revived));
-  const revivedStart = await readProcessStartTime(revived);
-  assert.ok(revivedStart !== null);
-  const revivedRecord = baseRecord(revived, revivedStart, 3202);
-  cleanupPid(writer);
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  await writeActivity(dir, { ...valid, ppid: revived });
-  const dead = await readHubActivityGate(revivedRecord, dir, io);
-  assert.ok(dead.kind === 'unknown' && /no longer alive/.test(dead.detail));
-
-  // Staleness (aged record and future-skewed clock alike).
-  const revivedValid = { ...valid, pid: revived, startTime: revivedStart };
-  await writeActivity(dir, { ...revivedValid, updatedAt: Date.now() - 60_000 });
-  const stale = await readHubActivityGate(revivedRecord, dir, io);
-  assert.ok(stale.kind === 'unknown' && /stale/.test(stale.detail));
-  await writeActivity(dir, { ...revivedValid, updatedAt: Date.now() + 60_000 });
-  const future = await readHubActivityGate(revivedRecord, dir, io);
-  assert.ok(future.kind === 'unknown' && /in the future/.test(future.detail));
-
-  // A missing writer start-time (non-Linux writer) is unknown.
-  await writeActivity(dir, { ...revivedValid, startTime: null });
-  const noWriterProof = await readHubActivityGate(revivedRecord, dir, io);
-  assert.ok(noWriterProof.kind === 'unknown' && /no writer start-time proof/.test(noWriterProof.detail));
+  const revivedValid = { ...valid, pid: revived.pid, startTime: revived.startTime };
+  for (const [label, mutation, pattern] of [
+    ['stale', { updatedAt: Date.now() - 60_000 }, /stale/],
+    ['future', { updatedAt: Date.now() + 60_000 }, /in the future/],
+    ['no writer proof', { startTime: null }, /no writer start-time proof/],
+  ] as Array<[string, Record<string, unknown>, RegExp]>) {
+    await writeActivity(dir, { ...revivedValid, ...mutation });
+    await assertUnknown(revivedRecord, dir, pattern, label);
+  }
 });
 
 test('a held wrapper can prove the heartbeat launch without /proc', async (t) => {
   const dir = useTempDir(t, 'helmx-activity-held-');
   const { io } = captureIo();
-  const pid = process.pid;
-  const record = { ...baseRecord(pid, 0, 3202), startTime: undefined };
-  const heartbeat = {
-    schema: 1, launchId: record.launchId, pid, ppid: process.ppid, port: record.port,
-    startTime: null, updatedAt: Date.now(), counts: idleCounts(),
-  };
+  const record = baseRecord(process.pid, undefined), heartbeat = makeHeartbeat(process.pid, null);
   await writeActivity(dir, heartbeat);
   assert.equal((await readHubActivityGate(record, dir, io)).kind, 'unknown');
-  const held = { ownsWrapper: true };
-  assert.deepEqual(await readHubActivityGate(record, dir, io, held), { kind: 'idle' });
+  assert.deepEqual(await readHubActivityGate(record, dir, io, { ownsWrapper: true }), { kind: 'idle' });
   await writeActivity(dir, { ...heartbeat, launchId: 'previous-launch' });
-  assert.equal((await readHubActivityGate(record, dir, io, held)).kind, 'unknown');
+  assert.equal((await readHubActivityGate(record, dir, io, { ownsWrapper: true })).kind, 'unknown');
 });
 
 test('a detached hub without /proc startTime can verify identity via hub-control.json and still fails closed without it', async (t) => {
   const dir = useTempDir(t, 'helmx-activity-ctrl-');
   const { io } = captureIo();
-  const pid = process.pid;
-  const record = { ...baseRecord(pid, 0, 3202), startTime: undefined };
-  const heartbeat = {
-    schema: 1, launchId: record.launchId, pid, ppid: process.ppid, port: record.port,
-    startTime: null, updatedAt: Date.now(), counts: idleCounts(),
-  };
-  await writeActivity(dir, heartbeat);
-
-  // Without hub-control.json: fail-closed with start-time proof message.
+  const record = baseRecord(process.pid, undefined);
+  await writeActivity(dir, makeHeartbeat(process.pid, null));
   const withoutCtrl = await readHubActivityGate(record, dir, io);
-  assert.equal(withoutCtrl.kind, 'unknown');
-  assert.match(withoutCtrl.detail, /start-time proof/);
-
-  // With verified control server answering for this pid: gate passes.
-  const instanceId = 'inst-verify-123';
-  const endpoint = controlEndpoint(dir, instanceId, HUB_CONTROL_PRODUCT);
-  const server = createControlServer({
-    endpoint,
-    instanceId,
-    onStatus: () => ({ pid, state: 'ready', version: '1.0.0' }),
-    onStop: async () => {},
-  });
-  t.onTestFinished(async () => {
-    await server.close();
-  });
-  await server.listening;
-  await fsp.writeFile(
-    hubControlRecordPath(dir),
-    `${JSON.stringify({ instanceId, endpoint, pid, version: '1.0.0', port: 3202, startedAt: new Date().toISOString() })}\n`,
-  );
+  assert.ok(withoutCtrl.kind === 'unknown' && /start-time proof/.test(withoutCtrl.detail));
+  await startFakeControlServer(t, dir, { instanceId: 'inst-verify-123', pid: process.pid, port: 3202, state: 'ready' });
   assert.deepEqual(await readHubActivityGate(record, dir, io), { kind: 'idle' });
 });

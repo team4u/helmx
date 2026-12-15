@@ -1,113 +1,66 @@
 /**
- * 插件治理 API 客户端契约测试：
- * 1. pluginsApi.disable 默认不传 body（兼容既有 POST 无请求体语义）；
- * 2. opts.force === true 时经 CORE_HTTP_ROUTES queryParams 携带 ?force=true；
- * 3. PluginConfigResponse 类型通道（sources 可选透传，运行时仅校验请求路径）。
+ * 插件治理 API 客户端契约与独立二进制 Bearer 通道 401 统一派发测试。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { jsonOk, listenUnauthorized, withFetchJson, withFetchStub } from './helpers/fetch-stub.js'
 
 const { ApiClientError, artifactsApi, conversationsApi, pluginsApi } = await import('../src/lib/api.js')
 
-interface CapturedRequest {
-  path: string
-  method: string
-  body?: string
-}
-
-function installFetchCapture(): { requests: CapturedRequest[]; restore: () => void } {
-  const requests: CapturedRequest[] = []
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    requests.push({
-      path: String(input),
-      method: init?.method ?? 'GET',
-      body: typeof init?.body === 'string' ? init.body : undefined,
-    })
-    return new Response(JSON.stringify([]), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    })
-  }) as typeof fetch
-  return {
-    requests,
-    restore: () => {
-      globalThis.fetch = originalFetch
-    },
-  }
-}
-
-test('pluginsApi.disable：未传 opts 时不携带请求体', async () => {
-  const { requests, restore } = installFetchCapture()
-  try {
+test('pluginsApi.disable：默认与 force=false 不传 body，force=true 携带 ?force=true', async () => {
+  await withFetchJson({}, async (stub) => {
     await pluginsApi.disable('builtin:workflow')
-    assert.equal(requests.length, 1)
-    assert.equal(requests[0]?.path, '/api/plugins/builtin%3Aworkflow/disable')
-    assert.equal(requests[0]?.method, 'POST')
-    assert.equal(requests[0]?.body, undefined, '默认停用不传 body')
-  } finally {
-    restore()
-  }
-})
-
-test('pluginsApi.disable：force === true 时经 CORE_HTTP_ROUTES queryParams 携带 ?force=true', async () => {
-  const { requests, restore } = installFetchCapture()
-  try {
     await pluginsApi.disable('builtin:herdr', { force: true })
-    assert.equal(requests.length, 1)
-    assert.equal(requests[0]?.path, '/api/plugins/builtin%3Aherdr/disable?force=true')
-    assert.equal(requests[0]?.method, 'POST')
-    assert.equal(requests[0]?.body, undefined)
-  } finally {
-    restore()
-  }
-})
-
-test('pluginsApi.disable：显式 force === false 时不携带请求体', async () => {
-  const { requests, restore } = installFetchCapture()
-  try {
     await pluginsApi.disable('builtin:triggers', { force: false })
-    assert.equal(requests.length, 1)
-    assert.equal(requests[0]?.body, undefined, 'force: false 等价于未传')
+    assert.deepEqual(
+      stub.calls.map((c) => ({ method: c.method, url: c.url, bodyText: c.bodyText })),
+      [
+        { method: 'POST', url: '/api/plugins/builtin%3Aworkflow/disable', bodyText: undefined },
+        { method: 'POST', url: '/api/plugins/builtin%3Aherdr/disable?force=true', bodyText: undefined },
+        { method: 'POST', url: '/api/plugins/builtin%3Atriggers/disable', bodyText: undefined },
+      ],
+    )
+  }, { fallback: [] })
+})
+
+test('独立 Bearer 二进制 fetch 收到 401 均派发 helmx:unauthorized', async () => {
+  const unauth = listenUnauthorized()
+  try {
+    await withFetchStub(async () => jsonOk({ error: { code: 'unauthorized', message: 'token expired' } }, 401), async () => {
+      const file = new File([new Uint8Array([1, 2, 3])], 'demo.bin', { type: 'application/octet-stream' })
+      const is401 = (err: unknown) => err instanceof ApiClientError && err.status === 401
+      await assert.rejects(() => conversationsApi.uploadArtifact(7, file), is401)
+      await assert.rejects(() => conversationsApi.fetchWorkspaceFileBlob(7, 'README.md'), is401)
+      await assert.rejects(() => artifactsApi.fetchBlob('art-1'), is401)
+      assert.deepEqual(unauth.events, ['helmx:unauthorized', 'helmx:unauthorized', 'helmx:unauthorized'])
+    })
   } finally {
-    restore()
+    unauth.dispose()
   }
 })
 
-test('独立 Bearer 二进制 fetch（uploadArtifact / fetchWorkspaceFileBlob / artifactsApi.fetchBlob）401 统一派发 helmx:unauthorized', async () => {
-  const originalFetch = globalThis.fetch
-  const events: string[] = []
-  const onUnauthorized = (ev: Event): void => {
-    events.push(ev.type)
-  }
-  window.addEventListener('helmx:unauthorized', onUnauthorized)
-  globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'token expired' } }), {
-      status: 401,
-      headers: { 'Content-Type': 'application/json' },
-    })) as typeof fetch
-  try {
-    const file = new File([new Uint8Array([1, 2, 3])], 'demo.bin', { type: 'application/octet-stream' })
-    await assert.rejects(
-      () => conversationsApi.uploadArtifact(7, file),
-      (err: unknown) => err instanceof ApiClientError && err.status === 401,
-    )
-    await assert.rejects(
-      () => conversationsApi.fetchWorkspaceFileBlob(7, 'README.md'),
-      (err: unknown) => err instanceof ApiClientError && err.status === 401,
-    )
-    await assert.rejects(
-      () => artifactsApi.fetchBlob('art-1'),
-      (err: unknown) => err instanceof ApiClientError && err.status === 401,
-    )
+test('pluginsApi.invokeAction：intent=query 走 ?intent=query 传输参数（不进 input），缺省 URL/body 不变', async () => {
+  await withFetchJson({}, async (stub) => {
+    await pluginsApi.invokeAction('core:nodes', 'list', {}, undefined, { intent: 'query' })
+    await pluginsApi.invokeAction('core:nodes', 'list', {}, 12)
+    await pluginsApi.invokeAction('builtin:notes', 'read', { path: 'a.md' }, 12)
     assert.deepEqual(
-      events,
-      ['helmx:unauthorized', 'helmx:unauthorized', 'helmx:unauthorized'],
-      '三条独立二进制 Bearer 通道收到 401 均须触发统一 helmx:unauthorized 事件',
+      stub.calls.map((c) => ({ method: c.method, url: c.url, bodyText: c.bodyText })),
+      [
+        { method: 'POST', url: '/api/actions/core%3Anodes/list?intent=query', bodyText: JSON.stringify({ input: {} }) },
+        { method: 'POST', url: '/api/actions/core%3Anodes/list', bodyText: JSON.stringify({ input: {}, conversationId: 12 }) },
+        { method: 'POST', url: '/api/actions/builtin%3Anotes/read', bodyText: JSON.stringify({ input: { path: 'a.md' }, conversationId: 12 }) },
+      ],
     )
-  } finally {
-    window.removeEventListener('helmx:unauthorized', onUnauthorized)
-    globalThis.fetch = originalFetch
-  }
+  }, { fallback: [] })
+})
+
+test('pluginsApi.invokeAction：服务端 403 action_not_read_only 原样抛出（客户端不自证只读、不吞错）', async () => {
+  await withFetchStub(async () => jsonOk({ error: { code: 'action_not_read_only', message: 'not read-only', details: { pluginId: 'p', actionId: 'w' } } }, 403), async () => {
+    await assert.rejects(
+      () => pluginsApi.invokeAction('p', 'w', {}, undefined, { intent: 'query' }),
+      (err: unknown) => err instanceof ApiClientError && err.status === 403 && /not read-only/.test(err.message),
+    )
+  })
 })

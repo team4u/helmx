@@ -1,18 +1,14 @@
 /**
- * Cross-platform HTTP artifact upload unit tests:
- * - ArtifactService.writeUploaded: binary byte fidelity, SecretStash redaction for text,
- *   >15 MiB returns 413, invalid filenames return 400;
- * - HTTP POST /api/conversations/:id/artifacts:
- *   - binary stream (octet-stream + x-artifact-filename) byte fidelity;
- *   - JSON branch (name + contentBase64);
- *   - invalid base64 -> 400; missing filename -> 400; over limit -> 413; missing conversation -> 404;
- *   - text upload triggers SecretStash redaction (no secret leaks);
- *   - GET list includes the newly uploaded artifact.
+ * Cross-platform HTTP artifact upload & security boundary tests:
+ * sanitizeUploadFilename, ArtifactService.writeUploaded (binary fidelity, SecretStash redaction,
+ * MIME inference, 15 MiB limit, serialization vs deleteConversation, 3-layer symlink isolation,
+ * O_NOFOLLOW, copyFilePrivate 0600), and HTTP POST/GET artifact routes.
  */
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, it, test } from 'vitest'
 import { join, resolve } from 'node:path'
 import fsp, { realpath, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync, chmodSync } from 'node:fs'
 import {
   ArtifactService,
   InMemoryArtifactRepository,
@@ -24,53 +20,26 @@ import {
   PluginHost,
   type PluginHostBackend,
 } from '@helmx/kernel'
+import { copyFilePrivate } from '@helmx/env-io'
 import { AccountService, CredentialService, ProfileService, ProviderService, SkillService } from '@helmx/platform'
-import { createHubHandler, type KernelHttpTarget } from '../src/index.js'
+import { createHubHandler } from '../src/index.js'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore } from '@helmx/kernel/testing'
 import { deferred } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
-import { callHubHandler, createHttpTestKernel, makeSummary as summary } from './helpers/mock-kernel.js'
+import { callHubHandler, createHttpTestKernel, isHelmxErr, makeSummary as summary } from './helpers/mock-kernel.js'
 
+const enc = new TextEncoder()
 let dataDir: string
 let artifacts: ArtifactService
 let stash: SecretStash
-let token: string | undefined
+let token: string
 let handler: ReturnType<typeof createHubHandler>
 const conversations = new Map<number, ConversationSummary>()
 
-function makeKernel(): KernelHttpTarget {
-  return createHttpTestKernel({
-    dataDir,
-    auth: new AccountService(dataDir),
-    processTokens: new ProcessTokenAuthority(dataDir),
-    profiles: new ProfileService(dataDir),
-    skills: new SkillService(dataDir),
-    credentials: new CredentialService(dataDir),
-    providers: new ProviderService(dataDir),
-    artifacts,
-    plugins: new PluginHost({
-      buildProvider: createPluginBuildProvider(),
-      dataDir,
-      host: undefined as unknown as PluginHostBackend,
-      docs: new MemoryDocStore(),
-    }),
-    stash,
-    conversations: {
-      listConversations: () => [...conversations.values()],
-      async getConversationDetail(id: number) {
-        const found = conversations.get(id)
-        if (found === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-        return { ...found, entries: [] }
-      },
-    },
-  })
-}
-
-function call(method: string, path: string, opts?: { body?: BodyInit; headers?: Record<string, string> }) {
-  return callHubHandler(handler, method, path, { rawBody: opts?.body, headers: opts?.headers, token })
-}
+const call = (method: string, path: string, opts?: { body?: BodyInit; headers?: Record<string, string> }) =>
+  callHubHandler(handler, method, path, { rawBody: opts?.body, headers: opts?.headers, token })
 
 beforeAll(async () => {
   dataDir = await makeTempDir('helmx-upload-test-')
@@ -78,423 +47,218 @@ beforeAll(async () => {
   artifacts = new ArtifactService(dataDir, new InMemoryArtifactRepository(), stash)
   conversations.set(1, summary(1, 'person assist'))
   conversations.set(2, summary(2, 'work conversation'))
-  const kernel = makeKernel()
-  handler = createHubHandler(kernel)
-  // Setup and obtain auth token
-  const setupReq = new Request('http://127.0.0.1:3202/api/auth/setup', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ password: 'test-password-123' }),
-  })
-  const setupRes = await handler(setupReq)
-  assert.equal(setupRes.status, 200)
-  token = ((await setupRes.json()) as { token: string }).token
+  handler = createHubHandler(createHttpTestKernel({
+    dataDir, auth: new AccountService(dataDir), processTokens: new ProcessTokenAuthority(dataDir),
+    profiles: new ProfileService(dataDir), skills: new SkillService(dataDir),
+    credentials: new CredentialService(dataDir), providers: new ProviderService(dataDir),
+    artifacts, stash,
+    plugins: new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: undefined as unknown as PluginHostBackend, docs: new MemoryDocStore() }),
+    conversations: {
+      listConversations: () => [...conversations.values()],
+      async getConversationDetail(id: number) {
+        const found = conversations.get(id)
+        if (!found) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+        return { ...found, entries: [] }
+      },
+    },
+  }))
+  const res = await callHubHandler(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'test-password-123' } })
+  assert.equal(res.status, 200)
+  token = res.body.token
 })
 
-afterAll(async () => {
-  await cleanupDir(dataDir)
-})
+afterAll(async () => { await cleanupDir(dataDir) })
 
-// ---------------------------------------------------------------------------
-// sanitizeUploadFilename unit tests
-// ---------------------------------------------------------------------------
-
-test('sanitizeUploadFilename: valid names pass; invalid names return 400 validation_error', () => {
+test('sanitizeUploadFilename & writeUploaded service layer: binary fidelity, redaction, MIME, 15MiB cap, invalid inputs', async () => {
   assert.equal(sanitizeUploadFilename('  report.md  '), 'report.md')
   assert.equal(sanitizeUploadFilename('data file.json'), 'data file.json')
-  for (const bad of ['../etc/passwd', '..', '.', 'a/b', 'a\\b', 'a\0b', 'a\nb', '', '   ']) {
-    assert.throws(
-      () => sanitizeUploadFilename(bad),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-      `expected reject: ${JSON.stringify(bad)}`,
-    )
+  assert.equal(sanitizeUploadFilename('a'.repeat(200)), 'a'.repeat(200))
+  for (const bad of ['../etc/passwd', '..', '.', 'a/b', 'a\\b', 'a\0b', 'a\nb', '', '   ', 'a'.repeat(201)]) {
+    assert.throws(() => sanitizeUploadFilename(bad), isHelmxErr('validation_error', 400), JSON.stringify(bad))
   }
-  const tooLong = 'a'.repeat(201)
-  assert.throws(() => sanitizeUploadFilename(tooLong), HelmxError)
-  assert.equal(sanitizeUploadFilename('a'.repeat(200)), 'a'.repeat(200), 'exact 200 chars is valid')
-})
 
-// ---------------------------------------------------------------------------
-// writeUploaded service layer
-// ---------------------------------------------------------------------------
-
-test('writeUploaded: preserves binary bytes verbatim (no UTF-8 re-encoding)', async () => {
+  // Binary verbatim
   const bytes = Uint8Array.from([0, 255, 128, 10, 200, 1, 0xfe])
-  const meta = await artifacts.writeUploaded(1, { name: 'blob.bin', bytes })
-  assert.equal(meta.conversationId, 1)
-  assert.equal(meta.kind, 'upload')
-  assert.equal(meta.name, 'blob.bin')
-  assert.equal(meta.size, bytes.byteLength)
-  assert.deepEqual([...(await artifacts.readBuffer(meta.id))], [...bytes])
-})
+  const bin = await artifacts.writeUploaded(1, { name: 'blob.bin', bytes })
+  assert.deepEqual([bin.conversationId, bin.kind, bin.name, bin.size], [1, 'upload', 'blob.bin', bytes.byteLength])
+  assert.deepEqual([...(await artifacts.readBuffer(bin.id))], [...bytes])
 
-test('writeUploaded: text MIME types go through SecretStash.redact (secrets do not hit disk)', async () => {
+  // Text redaction & MIME inference/precedence
   stash.addRedaction('sk-super-secret-value')
-  const text = 'api key is sk-super-secret-value here'
-  const meta = await artifacts.writeUploaded(1, {
-    name: 'notes.txt',
-    bytes: new TextEncoder().encode(text),
-  })
-  assert.equal(meta.mimeType, 'text/plain')
-  const stored = await artifacts.readContent(meta.id)
-  assert.ok(!stored.includes('sk-super-secret-value'), 'stored content must not contain plaintext secret')
-  assert.ok(stored.includes(stash.redact('sk-super-secret-value')), 'stored content should include redaction placeholder')
-})
+  const txt = await artifacts.writeUploaded(1, { name: 'notes.txt', bytes: enc.encode('api key is sk-super-secret-value here') })
+  assert.equal(txt.mimeType, 'text/plain')
+  const stored = await artifacts.readContent(txt.id)
+  assert.ok(!stored.includes('sk-super-secret-value') && stored.includes('[REDACTED]'))
 
-test('writeUploaded: explicit mimeType takes precedence; otherwise inferred from extension', async () => {
-  const a = await artifacts.writeUploaded(1, {
-    name: 'data.dat',
-    bytes: new TextEncoder().encode('{}'),
-    mimeType: 'application/json',
-  })
-  assert.equal(a.mimeType, 'application/json')
-  const b = await artifacts.writeUploaded(1, {
-    name: 'data2.json',
-    bytes: new TextEncoder().encode('{}'),
-  })
-  assert.equal(b.mimeType, 'application/json')
-  const c = await artifacts.writeUploaded(1, {
-    name: 'data3.bin',
-    bytes: new Uint8Array([1, 2, 3]),
-  })
-  assert.equal(c.mimeType, 'application/octet-stream')
-})
+  assert.equal((await artifacts.writeUploaded(1, { name: 'data.dat', bytes: enc.encode('{}'), mimeType: 'application/json' })).mimeType, 'application/json')
+  assert.equal((await artifacts.writeUploaded(1, { name: 'data2.json', bytes: enc.encode('{}') })).mimeType, 'application/json')
+  assert.equal((await artifacts.writeUploaded(1, { name: 'data3.bin', bytes: new Uint8Array([1, 2, 3]) })).mimeType, 'application/octet-stream')
 
-test('writeUploaded: >15 MiB throws 413 artifact_too_large (with maxBytes/actualBytes)', async () => {
+  // >15 MiB -> 413 with maxBytes/actualBytes; exact 15 MiB valid
   const oversized = new Uint8Array(MAX_ARTIFACT_BYTES + 1)
-  await assert.rejects(
-    artifacts.writeUploaded(1, { name: 'big.bin', bytes: oversized }),
-    (err: unknown) => {
-      assert.ok(err instanceof HelmxError)
-      assert.equal(err.code, 'artifact_too_large')
-      assert.equal(err.status, 413)
-      const details = err.details as { maxBytes: number; actualBytes: number }
-      assert.equal(details.maxBytes, MAX_ARTIFACT_BYTES)
-      assert.equal(details.actualBytes, oversized.byteLength)
-      return true
-    },
-  )
-  // Exact 15 MiB is valid (immediately clean up large artifact dir afterwards to avoid slowing down subsequent cases)
-  const exact = new Uint8Array(MAX_ARTIFACT_BYTES)
-  const meta = await artifacts.writeUploaded(2, { name: 'exact.bin', bytes: exact })
-  assert.equal(meta.size, MAX_ARTIFACT_BYTES)
+  await assert.rejects(artifacts.writeUploaded(1, { name: 'big.bin', bytes: oversized }), (err: unknown) => {
+    assert.ok(err instanceof HelmxError && err.code === 'artifact_too_large' && err.status === 413)
+    assert.deepEqual(err.details, { maxBytes: MAX_ARTIFACT_BYTES, actualBytes: oversized.byteLength })
+    return true
+  })
+  const exact = await artifacts.writeUploaded(2, { name: 'exact.bin', bytes: new Uint8Array(MAX_ARTIFACT_BYTES) })
+  assert.equal(exact.size, MAX_ARTIFACT_BYTES)
   await artifacts.deleteConversation(2)
   conversations.set(2, summary(2, 'work conversation'))
+
+  await assert.rejects(artifacts.writeUploaded(1, { name: '../evil', bytes: new Uint8Array(1) }), isHelmxErr('validation_error'))
+  await assert.rejects(artifacts.writeUploaded(-1, { name: 'ok.txt', bytes: new Uint8Array(1) }), /invalid conversationId/)
 })
 
-test('writeUploaded: rejects invalid filenames and invalid conversation IDs', async () => {
-  await assert.rejects(
-    artifacts.writeUploaded(1, { name: '../evil', bytes: new Uint8Array(1) }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-  )
-  await assert.rejects(
-    artifacts.writeUploaded(-1, { name: 'ok.txt', bytes: new Uint8Array(1) }),
-    /invalid conversationId/,
-  )
-})
-
-test('writeUploaded vs deleteConversation serialization: upload passing its existence check cannot recreate a deleted conversation directory', async () => {
-  const dir = await makeTempDir('helmx-artifact-chain-')
+test('writeUploaded vs deleteConversation serialization leaves zero orphan dir or metadata', async (t) => {
+  const dir = await useTempDir(t, 'helmx-artifact-chain-')
   const service = new ArtifactService(dir, new InMemoryArtifactRepository())
-  const conversationId = 42
-  // The service derives every write path from realpath(dataDir) (3-layer containment), which is not
-  // the raw temp-dir string on every platform: Windows runners expose %TEMP% as an 8.3 short name
-  // (`C:\Users\RUNNER~1\...`) that realpath expands to the long user name, macOS `/var` resolves to
-  // `/private/var`. Deriving the barrier target the same way is what makes the mkdir barrier engage.
-  const conversationDir = join(await realpath(dir), 'artifacts', String(conversationId))
-  const isConversationDirMkdir = (target: unknown): boolean =>
-    typeof target === 'string' && resolve(target) === conversationDir
-  const originalMkdir = fsp.mkdir.bind(fsp) as (...args: unknown[]) => Promise<unknown>
-  const enteredMkdir = deferred<void>()
-  const resumeMkdir = deferred<void>()
+  const convDir = join(await realpath(dir), 'artifacts', '42')
+  const origMkdir = fsp.mkdir.bind(fsp) as (...a: unknown[]) => Promise<unknown>
+  const entered = deferred<void>()
+  const resume = deferred<void>()
   try {
-    // Barrier inside the write: upload passes the existence re-check, then pauses at mkdir while
-    // the conversation gets deleted underneath — the exact interleaving an existence check alone
-    // cannot close (previously recreated artifacts/42/ as an orphan with live metadata).
     fsp.mkdir = (async (...args: unknown[]) => {
-      if (isConversationDirMkdir(args[0])) {
-        enteredMkdir.resolve()
-        await resumeMkdir.promise
-      }
-      return originalMkdir(...args)
+      if (typeof args[0] === 'string' && resolve(args[0]) === convDir) { entered.resolve(); await resume.promise }
+      return origMkdir(...args)
     }) as typeof fsp.mkdir
-    const upload = service.writeUploaded(conversationId, { name: 'probe.bin', bytes: new Uint8Array([1]) }, {
-      conversationExists: () => true,
-    })
-    await Promise.race([
-      enteredMkdir.promise,
-      upload.then(() => {
-        throw new Error('upload completed before reaching the mkdir barrier')
-      }),
-    ])
-    // Enqueue the deletion behind the in-flight write (same per-conversation chain), then release
-    // the barrier: awaiting the deletion here would deadlock the chain it is queued on.
-    const deletion = service.deleteConversation(conversationId)
-    resumeMkdir.resolve()
-    await upload
-    await deletion
-    // Deletion queued behind the in-flight write purges it wholesale: no orphan dir, no metadata.
-    await assert.rejects(() => stat(conversationDir), (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT')
-    assert.deepEqual(await service.list(conversationId), [])
+    const upload = service.writeUploaded(42, { name: 'probe.bin', bytes: new Uint8Array([1]) }, { conversationExists: () => true })
+    await Promise.race([entered.promise, upload.then(() => { throw new Error('upload bypassed barrier') })])
+    const deletion = service.deleteConversation(42)
+    resume.resolve()
+    await upload; await deletion
+    await assert.rejects(() => stat(convDir), (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT')
+    assert.deepEqual(await service.list(42), [])
   } finally {
-    resumeMkdir.resolve()
-    fsp.mkdir = originalMkdir as typeof fsp.mkdir
-    await cleanupDir(dir)
+    resume.resolve()
+    fsp.mkdir = origMkdir as typeof fsp.mkdir
   }
 })
 
-// ---------------------------------------------------------------------------
-// HTTP POST /api/conversations/:id/artifacts
-// ---------------------------------------------------------------------------
-
-test('HTTP binary stream upload: octet-stream + x-artifact-filename, byte-for-byte identical, 201', async () => {
+test('HTTP POST/GET artifacts: octet-stream, query params, base64 JSON, redaction, list, and immutable cache headers', async () => {
   const bytes = Uint8Array.from([10, 20, 30, 255, 0, 128])
-  const res = await call('POST', '/api/conversations/1/artifacts', {
-    headers: {
-      'content-type': 'application/octet-stream',
-      'x-artifact-filename': encodeURIComponent('screenshot final.png'),
-    },
+  const binRes = await call('POST', '/api/conversations/1/artifacts', {
+    headers: { 'content-type': 'application/octet-stream', 'x-artifact-filename': encodeURIComponent('screenshot final.png') },
     body: bytes as unknown as BodyInit,
   })
-  assert.equal(res.status, 201)
-  assert.equal(res.body.kind, 'upload')
-  assert.equal(res.body.name, 'screenshot final.png')
-  assert.equal(res.body.mimeType, 'image/png')
-  assert.equal(res.body.size, bytes.byteLength)
-  const read = await artifacts.readBuffer(res.body.id as string)
-  assert.deepEqual([...read], [...bytes])
-})
+  assert.equal(binRes.status, 201)
+  assert.deepEqual([binRes.body.kind, binRes.body.name, binRes.body.mimeType, binRes.body.size], ['upload', 'screenshot final.png', 'image/png', bytes.byteLength])
+  assert.deepEqual([...(await artifacts.readBuffer(binRes.body.id))], [...bytes])
 
-test('HTTP binary stream upload: ?name= query parameter and ?mimeType=', async () => {
-  const bytes = new TextEncoder().encode('hello')
-  const res = await call('POST', '/api/conversations/1/artifacts?name=hello.md&mimeType=text/markdown', {
-    headers: { 'content-type': 'application/octet-stream' },
-    body: bytes as unknown as BodyInit,
+  const qRes = await call('POST', '/api/conversations/1/artifacts?name=hello.md&mimeType=text/markdown', {
+    headers: { 'content-type': 'application/octet-stream' }, body: enc.encode('hello') as unknown as BodyInit,
   })
-  assert.equal(res.status, 201)
-  assert.equal(res.body.name, 'hello.md')
-  assert.equal(res.body.mimeType, 'text/markdown')
-})
+  assert.deepEqual([qRes.status, qRes.body.name, qRes.body.mimeType], [201, 'hello.md', 'text/markdown'])
 
-test('HTTP JSON branch: contentBase64 upload (including binary) is byte-for-byte identical', async () => {
-  const bytes = Uint8Array.from([1, 2, 255, 0, 254])
-  const res = await call('POST', '/api/conversations/1/artifacts', {
+  const b64Bytes = Uint8Array.from([1, 2, 255, 0, 254])
+  const jsonRes = await call('POST', '/api/conversations/1/artifacts', {
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      name: 'data.bin',
-      contentBase64: Buffer.from(bytes).toString('base64'),
-    }),
+    body: JSON.stringify({ name: 'data.bin', contentBase64: Buffer.from(b64Bytes).toString('base64') }),
   })
-  assert.equal(res.status, 201)
-  assert.equal(res.body.size, bytes.byteLength)
-  assert.deepEqual([...(await artifacts.readBuffer(res.body.id))], [...bytes])
-})
+  assert.equal(jsonRes.status, 201)
+  assert.deepEqual([...(await artifacts.readBuffer(jsonRes.body.id))], [...b64Bytes])
 
-test('HTTP JSON branch: empty contentBase64 = 0-byte artifact (valid)', async () => {
-  const res = await call('POST', '/api/conversations/1/artifacts', {
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'empty.txt', contentBase64: '' }),
+  const emptyRes = await call('POST', '/api/conversations/1/artifacts', {
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'empty.txt', contentBase64: '' }),
   })
-  assert.equal(res.status, 201)
-  assert.equal(res.body.size, 0)
+  assert.deepEqual([emptyRes.status, emptyRes.body.size], [201, 0])
+
+  const txtRes = await call('POST', '/api/conversations/1/artifacts?name=env.txt', {
+    headers: { 'content-type': 'application/octet-stream' }, body: enc.encode('token=sk-super-secret-value end') as unknown as BodyInit,
+  })
+  assert.equal(txtRes.status, 201)
+  assert.ok(!(await artifacts.readContent(txtRes.body.id)).includes('sk-super-secret-value'))
+  assert.ok((await call('GET', '/api/conversations/1/artifacts')).body.some((m: any) => m.name === 'env.txt' && m.kind === 'upload'))
+
+  // Cache-Control immutable on 200 (attachment & inline), omitted on 404
+  for (const suffix of ['', '?inline=1']) {
+    const r = await handler(new Request(`http://127.0.0.1:3202/api/artifacts/${binRes.body.id}/content${suffix}`, { headers: { authorization: `Bearer ${token}` } }))
+    assert.equal(r.status, 200)
+    assert.equal(r.headers.get('cache-control'), 'private, max-age=31536000, immutable')
+    assert.deepEqual([...new Uint8Array(await r.arrayBuffer())], [...bytes])
+  }
+  const miss = await call('GET', '/api/artifacts/missing-cache-id/content')
+  assert.equal(miss.status, 404)
+  assert.notEqual(miss.headers.get('cache-control'), 'private, max-age=31536000, immutable')
 })
 
 it.each([
-  {
-    label: 'invalid base64',
-    path: '/api/conversations/1/artifacts',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'x.bin', contentBase64: '!!!not-base64!!!' }) as BodyInit,
-    status: 400,
-    code: 'validation_error',
-  },
-  {
-    label: 'missing filename (neither header nor ?name=)',
-    path: '/api/conversations/1/artifacts',
-    headers: { 'content-type': 'application/octet-stream' },
-    body: new Uint8Array([1]) as unknown as BodyInit,
-    status: 400,
-    code: 'validation_error',
-  },
-  {
-    label: 'binary stream over limit (content-length preflight)',
-    path: '/api/conversations/1/artifacts?name=big.bin',
-    headers: { 'content-type': 'application/octet-stream', 'content-length': String(MAX_ARTIFACT_BYTES + 1) },
-    body: new Uint8Array(1024) as unknown as BodyInit,
-    status: 413,
-    code: 'artifact_too_large',
-  },
-  {
-    label: 'missing conversation',
-    path: '/api/conversations/999/artifacts?name=x.bin',
-    headers: { 'content-type': 'application/octet-stream' },
-    body: new Uint8Array([1]) as unknown as BodyInit,
-    status: 404,
-    code: 'not_found',
-  },
-  {
-    label: 'invalid filename ../',
-    path: '/api/conversations/1/artifacts?name=../evil',
-    headers: { 'content-type': 'application/octet-stream' },
-    body: new Uint8Array([1]) as unknown as BodyInit,
-    status: 400,
-    code: 'validation_error',
-  },
-])('HTTP artifact upload error ($label) returns $status $code', async ({ path, headers, body, status, code }) => {
-  const res = await call('POST', path, { headers: headers as Record<string, string>, body })
+  ['invalid base64', '/api/conversations/1/artifacts', { 'content-type': 'application/json' }, JSON.stringify({ name: 'x.bin', contentBase64: '!!!not-base64!!!' }) as BodyInit, 400, 'validation_error'],
+  ['missing filename', '/api/conversations/1/artifacts', { 'content-type': 'application/octet-stream' }, new Uint8Array([1]) as unknown as BodyInit, 400, 'validation_error'],
+  ['over limit preflight', '/api/conversations/1/artifacts?name=big.bin', { 'content-type': 'application/octet-stream', 'content-length': String(MAX_ARTIFACT_BYTES + 1) }, new Uint8Array(1024) as unknown as BodyInit, 413, 'artifact_too_large'],
+  ['missing conversation', '/api/conversations/999/artifacts?name=x.bin', { 'content-type': 'application/octet-stream' }, new Uint8Array([1]) as unknown as BodyInit, 404, 'not_found'],
+  ['invalid filename ../', '/api/conversations/1/artifacts?name=../evil', { 'content-type': 'application/octet-stream' }, new Uint8Array([1]) as unknown as BodyInit, 400, 'validation_error'],
+] as const)('HTTP artifact upload error (%s) returns %d %s', async (_label, path, headers, body, status, code) => {
+  const res = await call('POST', path, { headers: { ...headers }, body })
   assert.equal(res.status, status)
   assert.equal(res.body.error.code, code)
 })
 
-test('HTTP text upload triggers redaction (no secret leaks); GET list includes uploaded artifact', async () => {
-  const text = 'token=sk-super-secret-value end'
-  const res = await call('POST', '/api/conversations/1/artifacts?name=env.txt', {
-    headers: { 'content-type': 'application/octet-stream' },
-    body: new TextEncoder().encode(text) as unknown as BodyInit,
-  })
-  assert.equal(res.status, 201)
-  const stored = await artifacts.readContent(res.body.id)
-  assert.ok(!stored.includes('sk-super-secret-value'), 'HTTP path also enforces redaction')
-  const list = await call('GET', '/api/conversations/1/artifacts')
-  assert.equal(list.status, 200)
-  assert.ok(Array.isArray(list.body) && list.body.length > 0)
-  assert.ok(list.body.some((m: { name: string; kind: string }) => m.name === 'env.txt' && m.kind === 'upload'))
-})
+test('artifact security: cross-conversation & symlink isolation, MIME/UTF-8 redaction, and copyFilePrivate 0600', async (t) => {
+  const root = await useTempDir(t, 'helmx-art-sec-')
+  // 1. Cross-conversation & symlink read rejection
+  const bDir = join(root, 'boundary')
+  await ensureDataDir(bDir)
+  const repo = new InMemoryArtifactRepository()
+  const artSvc = new ArtifactService(bDir, repo)
+  const src = join(bDir, 'example.png')
+  const pngBytes = Uint8Array.from([0, 255, 128, 10])
+  await writeFile(src, pngBytes)
+  const orig = await artSvc.register(1, src)
+  assert.deepEqual([...await artSvc.readBuffer(orig.id)], [...pngBytes])
+  repo.put({ ...orig, id: 'other-conv', conversationId: 2 })
+  await assert.rejects(artSvc.readBuffer('other-conv'), /read rejected/)
+  const outside = join(bDir, 'outside.txt')
+  await writeFile(outside, 'outside-boundary-example')
+  await symlink(outside, join(bDir, 'artifacts', '1', 'outside-link.txt'))
+  repo.put({ ...orig, id: 'link', path: 'artifacts/1/outside-link.txt' })
+  await assert.rejects(artSvc.readContent('link'), /read rejected/)
+  await assert.rejects(artSvc.spill(-1, 'call', 'text'), /conversationId/)
 
-test('artifact reads reject cross-conversation metadata and symlink escapes while preserving raw binary bytes', async () => {
-  const root = await makeTempDir('helmx-artifact-boundary-')
-  try {
-    await ensureDataDir(root)
-    const repository = new InMemoryArtifactRepository()
-    const artSvc = new ArtifactService(root, repository)
-    const source = join(root, 'example.png')
-    const bytes = Uint8Array.from([0, 255, 128, 10])
-    await writeFile(source, bytes)
-    const original = await artSvc.register(1, source)
-    assert.deepEqual([...await artSvc.readBuffer(original.id)], [...bytes])
-    repository.put({ ...original, id: 'other-conversation', conversationId: 2 })
-    await assert.rejects(artSvc.readBuffer('other-conversation'), /read rejected/)
-    const outside = join(root, 'outside.txt')
-    await writeFile(outside, 'outside-boundary-example')
-    const linkPath = join(root, 'artifacts', '1', 'outside-link.txt')
-    await symlink(outside, linkPath)
-    repository.put({ ...original, id: 'link', path: 'artifacts/1/outside-link.txt' })
-    await assert.rejects(artSvc.readContent('link'), /read rejected/)
-    await assert.rejects(artSvc.spill(-1, 'call', 'text'), /conversationId/)
-  } finally {
-    await cleanupDir(root)
-  }
-})
-
-test('HTTP GET /api/artifacts/:id/content: returns private immutable cache header on 200 (attachment and inline) and omits it on 404', async () => {
-  const bytes = Uint8Array.from([11, 22, 33, 44])
-  const uploaded = await call('POST', '/api/conversations/1/artifacts?name=cached.bin&mimeType=application/octet-stream', {
-    headers: { 'content-type': 'application/octet-stream' },
-    body: bytes as unknown as BodyInit,
-  })
-  assert.equal(uploaded.status, 201)
-  const artifactId = uploaded.body.id as string
-
-  for (const suffix of ['', '?inline=1']) {
-    const res = await handler(new Request(`http://127.0.0.1:3202/api/artifacts/${artifactId}/content${suffix}`, {
-      headers: { authorization: `Bearer ${token}` },
-    }))
-    assert.equal(res.status, 200)
-    assert.equal(res.headers.get('cache-control'), 'private, max-age=31536000, immutable')
-    assert.deepEqual([...new Uint8Array(await res.arrayBuffer())], [...bytes])
-  }
-
-  const missing = await call('GET', '/api/artifacts/missing-cache-id/content')
-  assert.equal(missing.status, 404)
-  assert.notEqual(missing.headers.get('cache-control'), 'private, max-age=31536000, immutable')
-})
-
-test('artifact write/delete enforce 3-layer symlink isolation, read enforces O_NOFOLLOW, copyFilePrivate sets 0600 before rename, and MIME/UTF-8 redaction guards binary vs text', async (t) => {
-  const { copyFilePrivate } = await import('@helmx/env-io')
-  const { mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync, chmodSync } = await import('node:fs')
-  const testRoot = await useTempDir(t, 'helmx-art-sec-')
+  // 2. Display-name + MIME/UTF-8 redaction vs genuine binary
   const localStash = new SecretStash()
-    localStash.addRedaction('sk-art-secret-999')
-    const isolatedDir = join(testRoot, 'data')
-    mkdirSync(isolatedDir, { recursive: true })
-    const svc = new ArtifactService(isolatedDir, new InMemoryArtifactRepository(), localStash)
+  localStash.addRedaction('sk-art-secret-999')
+  const isolatedDir = join(root, 'data')
+  mkdirSync(isolatedDir, { recursive: true })
+  const svc = new ArtifactService(isolatedDir, new InMemoryArtifactRepository(), localStash)
 
-    // 1. Display name redaction preserves MIME detected from raw name BEFORE redaction
-    const yamlMeta = await svc.writeUploaded(1, {
-      name: 'sk-art-secret-999.yaml',
-      bytes: new TextEncoder().encode('token: sk-art-secret-999\n'),
-    })
-    assert.equal(yamlMeta.name, '[REDACTED].yaml')
-    assert.equal(yamlMeta.mimeType, 'text/yaml')
-    assert.equal(await svc.readContent(yamlMeta.id), 'token: [REDACTED]\n')
+  const yaml = await svc.writeUploaded(1, { name: 'sk-art-secret-999.yaml', bytes: enc.encode('token: sk-art-secret-999\n') })
+  assert.deepEqual([yaml.name, yaml.mimeType, await svc.readContent(yaml.id)], ['[REDACTED].yaml', 'text/yaml', 'token: [REDACTED]\n'])
+  const spoofYaml = await svc.writeUploaded(1, { name: 'sk-art-secret-999.yaml', bytes: enc.encode('token: sk-art-secret-999\n'), mimeType: 'application/octet-stream' })
+  assert.equal(await svc.readContent(spoofYaml.id), 'token: [REDACTED]\n')
+  const prob = await svc.writeUploaded(1, { name: 'err.custom', bytes: enc.encode('{"detail":"sk-art-secret-999"}'), mimeType: 'application/problem+json; charset=utf-8' })
+  assert.equal(await svc.readContent(prob.id), '{"detail":"[REDACTED]"}')
+  const spoofBin = await svc.writeUploaded(1, { name: 'blob.bin', bytes: enc.encode('Authorization: Bearer sk-art-secret-999\n'), mimeType: 'application/octet-stream' })
+  assert.equal(await svc.readContent(spoofBin.id), 'Authorization: Bearer [REDACTED]\n')
 
-    const yamlSpoofedMeta = await svc.writeUploaded(1, {
-      name: 'sk-art-secret-999.yaml',
-      bytes: new TextEncoder().encode('token: sk-art-secret-999\n'),
-      mimeType: 'application/octet-stream',
-    })
-    assert.equal(yamlSpoofedMeta.name, '[REDACTED].yaml')
-    assert.equal(await svc.readContent(yamlSpoofedMeta.id), 'token: [REDACTED]\n')
+  const realBin = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe])
+  const binMeta = await svc.writeUploaded(1, { name: 'img.bin', bytes: realBin, mimeType: 'application/octet-stream' })
+  assert.deepEqual([...(await svc.readBuffer(binMeta.id))], [...realBin])
 
-    // 2. +json / +xml / js / toml and spoofed application/octet-stream pure UTF-8 text all redact
-    const probMeta = await svc.writeUploaded(1, {
-      name: 'err.custom',
-      bytes: new TextEncoder().encode('{"detail":"sk-art-secret-999"}'),
-      mimeType: 'application/problem+json; charset=utf-8',
-    })
-    assert.equal(await svc.readContent(probMeta.id), '{"detail":"[REDACTED]"}')
+  // 3. copyFilePrivate 0600 & 3-layer symlink isolation on write/deleteConversation
+  const srcCopy = join(root, 'loose-src.bin')
+  const destCopy = join(root, 'private-dest.bin')
+  writeFileSync(srcCopy, Buffer.from([1, 2, 3]))
+  if (process.platform !== 'win32') chmodSync(srcCopy, 0o644)
+  await copyFilePrivate(srcCopy, destCopy)
+  if (process.platform !== 'win32') assert.equal((await stat(destCopy)).mode & 0o777, 0o600)
 
-    const spoofBinMeta = await svc.writeUploaded(1, {
-      name: 'blob.bin',
-      bytes: new TextEncoder().encode('Authorization: Bearer sk-art-secret-999\n'),
-      mimeType: 'application/octet-stream',
-    })
-    assert.equal(await svc.readContent(spoofBinMeta.id), 'Authorization: Bearer [REDACTED]\n')
+  const victim = join(root, 'outside-victim')
+  mkdirSync(victim, { recursive: true })
+  writeFileSync(join(victim, 'keep.txt'), 'must-stay-intact')
+  const evilDir = join(root, 'evil-data')
+  mkdirSync(join(evilDir, 'artifacts'), { recursive: true })
+  symlinkSync(victim, join(evilDir, 'artifacts', '7'))
+  const evilSvc = new ArtifactService(evilDir, new InMemoryArtifactRepository(), localStash)
 
-    // Genuine binary containing NUL/invalid UTF-8 stays byte-for-byte identical even when stash is active
-    const realBin = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe])
-    const binMeta = await svc.writeUploaded(1, {
-      name: 'img.bin',
-      bytes: realBin,
-      mimeType: 'application/octet-stream',
-    })
-    assert.deepEqual([...(await svc.readBuffer(binMeta.id))], [...realBin])
-
-    // 3. copyFilePrivate enforces 0600 on destination (pre-rename)
-    const srcCopy = join(testRoot, 'loose-src.bin')
-    const destCopy = join(testRoot, 'private-dest.bin')
-    writeFileSync(srcCopy, Buffer.from([1, 2, 3]))
-    if (process.platform !== 'win32') chmodSync(srcCopy, 0o644)
-    await copyFilePrivate(srcCopy, destCopy)
-    if (process.platform !== 'win32') {
-      assert.equal((await stat(destCopy)).mode & 0o777, 0o600)
-    }
-
-    // 4. Three-layer symlink isolation on write AND deleteConversation
-    const outsideTarget = join(testRoot, 'outside-victim')
-    mkdirSync(outsideTarget, { recursive: true })
-    writeFileSync(join(outsideTarget, 'keep.txt'), 'must-stay-intact')
-    const evilConvDataDir = join(testRoot, 'evil-data')
-    mkdirSync(join(evilConvDataDir, 'artifacts'), { recursive: true })
-    symlinkSync(outsideTarget, join(evilConvDataDir, 'artifacts', '7'))
-    const evilSvc = new ArtifactService(evilConvDataDir, new InMemoryArtifactRepository(), localStash)
-
-    await assert.rejects(
-      () => evilSvc.writeUploaded(7, { name: 'a.txt', bytes: new TextEncoder().encode('hi') }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'artifact_path_illegal',
-    )
-    await assert.rejects(
-      () => evilSvc.ensureConversationDir(7),
-      (e: unknown) => e instanceof HelmxError && e.code === 'artifact_path_illegal',
-    )
-    await assert.rejects(
-      () => evilSvc.register(7, srcCopy, { name: 'src.bin' }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'artifact_path_illegal',
-    )
-    await assert.rejects(
-      () => evilSvc.deleteConversation(7),
-      (e: unknown) => e instanceof HelmxError && e.code === 'artifact_path_illegal',
-    )
-    assert.equal(existsSync(join(outsideTarget, 'keep.txt')), true, 'deleteConversation must never unlink symlinked outside target')
-    assert.equal(readFileSync(join(outsideTarget, 'keep.txt'), 'utf8'), 'must-stay-intact')
+  for (const op of [
+    () => evilSvc.writeUploaded(7, { name: 'a.txt', bytes: enc.encode('hi') }),
+    () => evilSvc.ensureConversationDir(7),
+    () => evilSvc.register(7, srcCopy, { name: 'src.bin' }),
+    () => evilSvc.deleteConversation(7),
+  ]) {
+    await assert.rejects(op, isHelmxErr('artifact_path_illegal'))
+  }
+  assert.equal(existsSync(join(victim, 'keep.txt')), true)
+  assert.equal(readFileSync(join(victim, 'keep.txt'), 'utf8'), 'must-stay-intact')
 })

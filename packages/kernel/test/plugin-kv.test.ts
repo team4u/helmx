@@ -1,9 +1,7 @@
 /**
  * Per-plugin keyed KV storage (`ctx.kv<T>(namespace)` on `state.sqlite` `helmx_plugin_kv`) tests:
- * - CRUD (`get`/`set`/`delete`/`list`/`clear`/`flush`), prefix filtering & cursor pagination;
- * - Cross-plugin & cross-namespace isolation, restart persistence & corruption detection;
- * - Automatic SecretStash redaction (including quotes/newlines), per-entry size cap (413);
- * - Input validation, epoch guards (`stopWindow` flush / expired 409), 501 when unwired & `doctorPluginDir`.
+ * CRUD, prefix/cursor pagination, isolation, restart persistence, corruption detection, SecretStash
+ * redaction, size/key/option limits, epoch guards, 501 unwired, and `doctorPluginDir`.
  */
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
@@ -16,7 +14,7 @@ import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import { createGlobalDocumentStore, createPluginKvStore } from '../src/runtime/runtime-host-backend.js'
 import { assertRejectsCode, doctorPluginDir, useTempDir, type CleanupRegistrar } from './helpers.js'
-import { createTestPluginHost, throwsCode } from './helpers/plugins-fixture.js'
+import { createTestPluginHost, throwsCode } from './helpers/plugin-fixture.js'
 import { createTempDir, openStoreAt } from './helpers/runtime-fixture.js'
 
 async function openKvEnv(
@@ -46,7 +44,7 @@ async function openKvEnv(
   return { dir, database, store, stash, host, close }
 }
 
-test('ctx.kv: CRUD, prefix/cursor pagination, isolation, and restart persistence on state.sqlite', async (t) => {
+test('ctx.kv: CRUD, prefix/cursor pagination, isolation, restart persistence, and corruption detection', async (t) => {
   const dir = await useTempDir(t, 'helmx-kv-crud-')
   const env1 = await openKvEnv(t, { dir })
   let kvA!: PluginKvHandle<{ label: string; n: number }>
@@ -60,14 +58,9 @@ test('ctx.kv: CRUD, prefix/cursor pagination, isolation, and restart persistence
       kvAOtherNs = ctx.kv<string>('meta')
     },
   })
-  await env1.host.register({
-    id: 'plugin:beta',
-    definePlugin(ctx) { kvB = ctx.kv<{ label: string }>('items') },
-  })
+  await env1.host.register({ id: 'plugin:beta', definePlugin(ctx) { kvB = ctx.kv('items') } })
 
-  assert.equal(kvA.get('missing'), undefined)
-  assert.equal(kvA.delete('missing'), false)
-  assert.deepEqual(kvA.list(), { items: [] })
+  assert.deepEqual([kvA.get('missing'), kvA.delete('missing'), kvA.list()], [undefined, false, { items: [] }])
 
   kvA.set('task/003', { label: 'third', n: 3 })
   kvA.set('task/001', { label: 'first', n: 1 })
@@ -79,62 +72,42 @@ test('ctx.kv: CRUD, prefix/cursor pagination, isolation, and restart persistence
   const read1 = kvA.get('task/001')!
   assert.deepEqual(read1, { label: 'first', n: 1 })
   read1.n = 999
-  assert.equal(kvA.get('task/001')?.n, 1, 'caller mutation must not corrupt stored entry')
+  assert.equal(kvA.get('task/001')?.n, 1)
 
   const page1 = kvA.list({ prefix: 'task/', limit: 2 })
-  assert.deepEqual(
-    page1.items.map((i) => ({ key: i.key, value: i.value })),
-    [
-      { key: 'task/001', value: { label: 'first', n: 1 } },
-      { key: 'task/002', value: { label: 'second', n: 2 } },
-    ],
-  )
-  assert.equal(page1.nextCursor, 'task/002')
-  assert.equal(typeof page1.items[0]!.updatedAt, 'number')
+  assert.deepEqual(page1.items.map((i) => [i.key, i.value]), [['task/001', { label: 'first', n: 1 }], ['task/002', { label: 'second', n: 2 }]])
+  assert.deepEqual([page1.nextCursor, typeof page1.items[0]!.updatedAt], ['task/002', 'number'])
 
   const page2 = kvA.list({ prefix: 'task/', limit: 2, cursor: page1.nextCursor })
-  assert.deepEqual(
-    page2.items.map((i) => ({ key: i.key, value: i.value })),
-    [{ key: 'task/003', value: { label: 'third', n: 3 } }],
-  )
-  assert.equal(page2.nextCursor, undefined)
+  assert.deepEqual([page2.items.map((i) => [i.key, i.value]), page2.nextCursor], [[['task/003', { label: 'third', n: 3 }]], undefined])
 
-  assert.equal(kvA.delete('task/002'), true)
-  assert.equal(kvA.delete('task/002'), false)
-  assert.equal(kvA.get('task/002'), undefined)
-
+  assert.deepEqual([kvA.delete('task/002'), kvA.delete('task/002'), kvA.get('task/002')], [true, false, undefined])
   kvAOtherNs.clear()
-  assert.equal(kvAOtherNs.get('task/001'), undefined)
-  assert.deepEqual(kvA.get('task/001'), { label: 'first', n: 1 })
-  assert.deepEqual(kvB.get('task/001'), { label: 'beta-value' })
-
+  assert.deepEqual([kvAOtherNs.get('task/001'), kvA.get('task/001'), kvB.get('task/001')], [undefined, { label: 'first', n: 1 }, { label: 'beta-value' }])
   await kvA.flush()
   await env1.close()
 
-  // Reopen fresh SQLite database + HelmxStore + PluginHost -> verify full restart persistence
+  // Restart persistence
   const env2 = await openKvEnv(t, { dir })
   let kvA2!: PluginKvHandle<{ label: string; n: number }>
   let kvB2!: PluginKvHandle<{ label: string }>
   await env2.host.register({ id: 'plugin:alpha', definePlugin(ctx) { kvA2 = ctx.kv('items') } })
   await env2.host.register({ id: 'plugin:beta', definePlugin(ctx) { kvB2 = ctx.kv('items') } })
-
   assert.deepEqual(kvA2.list().items.map((i) => i.key), ['note/001', 'task/001', 'task/003'])
   assert.equal(kvA2.get('task/002'), undefined)
   assert.deepEqual(kvB2.get('task/001'), { label: 'beta-value' })
   await env2.close()
 
-  // Corrupted JSON row fails explicitly on HelmxStore.load()
+  // Corrupted JSON row fails explicitly on load
   const rawDb = await openHelmxDatabase(dir)
   t.onTestFinished(() => rawDb.close().catch(() => {}))
   await rawDb.db.run(
-    "INSERT INTO helmx_plugin_kv (plugin_id, namespace, key, value_json, updated_at)" +
-      " VALUES ('p:corrupt', 'ns', 'k', '{broken', 0)",
+    "INSERT INTO helmx_plugin_kv (plugin_id, namespace, key, value_json, updated_at) VALUES ('p:corrupt', 'ns', 'k', '{broken', 0)",
   )
-  const corruptStore = new HelmxStore(rawDb)
-  await assertRejectsCode(() => corruptStore.load(), 'store_data_corrupted')
+  await assertRejectsCode(() => new HelmxStore(rawDb).load(), 'store_data_corrupted')
 })
 
-test('ctx.kv: auto-redacts registered secrets via SecretStash before SQLite persistence', async (t) => {
+test('ctx.kv: auto-redacts secrets via SecretStash before SQLite persistence', async (t) => {
   const stash = new SecretStash()
   const simpleSecret = 'sk-kv-secret-value-987654321'
   const trickySecret = 'tok-"quoted"\nline2-secret'
@@ -144,28 +117,20 @@ test('ctx.kv: auto-redacts registered secrets via SecretStash before SQLite pers
 
   let kv!: PluginKvHandle<{ token: string; nested: { raw: string } }>
   await env.host.register({ id: 'plugin:sec', definePlugin(ctx) { kv = ctx.kv('auth-cache') } })
-  kv.set('entry-1', {
-    token: `Bearer ${simpleSecret}`,
-    nested: { raw: `before ${trickySecret} after` },
-  })
+  kv.set('entry-1', { token: `Bearer ${simpleSecret}`, nested: { raw: `before ${trickySecret} after` } })
   await kv.flush()
 
   const readBack = kv.get('entry-1')!
-  assert.ok(!readBack.token.includes(simpleSecret))
-  assert.ok(!readBack.nested.raw.includes(trickySecret))
-  assert.match(readBack.token, /\[REDACTED\]/)
-  assert.match(readBack.nested.raw, /\[REDACTED\]/)
+  assert.ok(!readBack.token.includes(simpleSecret) && /\[REDACTED\]/.test(readBack.token))
+  assert.ok(!readBack.nested.raw.includes(trickySecret) && /\[REDACTED\]/.test(readBack.nested.raw))
 
   const row = await env.database.db.get<{ value_json: string }>(
-    "SELECT value_json FROM helmx_plugin_kv WHERE plugin_id = 'plugin:sec'" +
-      " AND namespace = 'auth-cache' AND key = 'entry-1'",
+    "SELECT value_json FROM helmx_plugin_kv WHERE plugin_id = 'plugin:sec' AND namespace = 'auth-cache' AND key = 'entry-1'",
   )
-  assert.ok(row !== undefined)
-  assert.ok(!row.value_json.includes(simpleSecret))
-  assert.ok(!row.value_json.includes('line2-secret'))
+  assert.ok(row && !row.value_json.includes(simpleSecret) && !row.value_json.includes('line2-secret'))
 })
 
-test('ctx.kv: enforces 256 KiB per-entry limit, validates inputs, and protects prior values', async (t) => {
+test('ctx.kv: enforces 256 KiB cap, validates namespace/key/value/list options, and protects prior values', async (t) => {
   assert.equal(PLUGIN_KV_MAX_VALUE_BYTES, 256 * 1024)
   const env = await openKvEnv(t, { maxKvValueBytes: 128 })
 
@@ -174,8 +139,7 @@ test('ctx.kv: enforces 256 KiB per-entry limit, validates inputs, and protects p
     id: 'plugin:bounds',
     definePlugin(ctx) {
       kv = ctx.kv('bounded')
-      throwsCode(() => ctx.kv('bad/ns'), 'invalid_kv_namespace', 400)
-      throwsCode(() => ctx.kv(''), 'invalid_kv_namespace', 400)
+      for (const ns of ['bad/ns', '']) throwsCode(() => ctx.kv(ns), 'invalid_kv_namespace', 400)
     },
   })
 
@@ -206,10 +170,7 @@ test('ctx.kv: epoch guards, stopWindow flush, 501 unwired, and doctorPluginDir d
       ctx.service({
         id: 'svc',
         start() {},
-        async stop() {
-          kv.set('phase', 'stopped-cleanly')
-          await kv.flush()
-        },
+        async stop() { kv.set('phase', 'stopped-cleanly'); await kv.flush() },
       })
     },
   })
@@ -222,15 +183,13 @@ test('ctx.kv: epoch guards, stopWindow flush, 501 unwired, and doctorPluginDir d
     () => staleKv.delete('phase'),
     () => staleKv.list(),
     () => staleKv.clear(),
-  ]) {
-    throwsCode(fn, 'plugin_context_expired', 409)
-  }
+  ]) throwsCode(fn, 'plugin_context_expired', 409)
   await assertRejectsCode(() => staleKv.flush(), 'plugin_context_expired', 409)
 
   await env.host.enable('plugin:lifecycle')
   assert.deepEqual(observedOnDefine, [undefined, 'stopped-cleanly'])
 
-  // Unwired PluginHost (no kv option) rejects explicitly with 501 kv_store_unavailable
+  // Unwired PluginHost rejects with 501 kv_store_unavailable
   const { host: bareHost } = createTestPluginHost({
     dataDir: join(env.dir, 'bare'),
     docs: createGlobalDocumentStore(env.store) as never,
@@ -247,9 +206,7 @@ test('ctx.kv: epoch guards, stopWindow flush, 501 unwired, and doctorPluginDir d
   writeFileSync(join(extDir, 'plugin.json'), JSON.stringify({ id: 'ext-kv-demo', version: '0.1.0', main: 'index.mjs' }))
   writeFileSync(
     join(extDir, 'index.mjs'),
-    `export default {\n  id: 'ext-kv-demo',\n  name: 'KV Demo',\n  definePlugin(ctx) {\n` +
-      `    const kv = ctx.kv('items')\n    kv.set('k', { ok: true })\n` +
-      `    ctx.provide('demo.ext-cap', { ready: true })\n  },\n}\n`,
+    `export default { id: 'ext-kv-demo', name: 'KV Demo', definePlugin(ctx) { ctx.kv('items').set('k', { ok: true }); ctx.provide('demo.ext-cap', { ready: true }) } }\n`,
   )
   const report = await doctorPluginDir(extDir)
   assert.equal(report.ok, true, JSON.stringify(report.checks))

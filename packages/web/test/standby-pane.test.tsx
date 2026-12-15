@@ -1,12 +1,6 @@
 /**
- * DOM interaction tests for standby UX enhancements:
- * - central StandbyProfilePicker (Radix Popover, static intro for 1 profile or configLocked,
- *   search threshold >= 6, coarse touch auto-focus guard, keyboard nav, panel-scoped
- *   `toggle-profile-picker`, history:'replace', migrating/preserving draft);
- * - 4-guard auto-focus (focused panel, modals/drawers/DOM dialogs, mobile/coarse pointer, other inputs);
- * - helmx:shortcut `focus-composer` panel-scoped listener;
- * - standby quick actions, focus return, draft protection and model setup.
- * - StandbyEnvBar custom-env click auto-focusing the cwd input on desktop non-touch.
+ * DOM interaction tests for standby UX: StandbyProfilePicker, 4-guard auto-focus,
+ * helmx:shortcut focus/picker, StandbyEnvBar, references, openAgentStandby, and @ completion.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -15,26 +9,14 @@ import * as React from 'react'
 import { act } from 'react'
 import type { Profile } from '@helmx/protocol'
 import {
-  actClick,
-  actKey,
-  actType,
-  ensureHappyDom,
-  flushMacrotask,
-  mountDomRoot,
-  resetHappyDom,
-  waitForCondition,
-  type MountedDomRoot,
+  actClick, actKey, actType, ensureHappyDom, flushMacrotask, mockMatchMedia, mountDomRoot,
+  resetHappyDom, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
-import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
+import { makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/store.js'
 import {
-  getStandbyDraft,
-  getStandbyFocusRequest,
-  requestStandbyFocus,
-  resetStandbyDrafts,
-  setStandbyDraftInputMeta,
-  standbyDraftKey,
-  updateStandbyDraft,
+  getStandbyDraft, getStandbyFocusRequest, requestStandbyFocus, resetStandbyDrafts,
+  setStandbyDraftInputMeta, standbyDraftKey, updateStandbyDraft,
 } from '../src/conversation/standby-model.js'
 import { appendComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
@@ -47,900 +29,414 @@ const { createPluginClientHostPort } = await import('../src/lib/plugin-client-ho
 const { useLocationTargets } = await import('../src/lib/store-context.js')
 
 const e = React.createElement
-const HELMX_SHORTCUT_EVENT = 'helmx:shortcut'
+const COARSE_QUERY = '(hover: none) and (pointer: coarse)'
+const twoProfiles: Profile[] = [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', nodeId: 'remote-1', cwd: '/remote/repo' }]
+const defaultModels = [{ id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] }]
 
-const twoProfiles: Profile[] = [
-  { id: 'assistant', name: 'Assistant' },
-  { id: 'coder', name: 'Coder', nodeId: 'remote-1', cwd: '/remote/repo' },
-]
-
-const defaultModels = [
-  { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] },
-]
-
-const createdStores: Array<ReturnType<typeof makeTestStore>> = []
 let mounted: MountedDomRoot | undefined
+let mediaMock: MockMatchMediaHandle | undefined
 
-function makeStandbyStore(overrides: TestStoreOverrides = {}) {
-  const store = makeTestStore({
-    profiles: twoProfiles,
-    models: defaultModels,
-    modelDefaults: { defaultModel: 'openai/gpt-5' },
-    nodes: [
-      { id: 'local', kind: 'local', online: true },
-      { id: 'remote-1', kind: 'byom', online: true },
-    ],
-    primaryTarget: { kind: 'agent', profileId: 'assistant' },
-    rightTarget: null,
-    focusedPanel: 'primary',
-    ...overrides,
-  })
-  createdStores.push(store)
-  return store
-}
+const q = <T extends Element = HTMLElement>(sel: string, r: ParentNode = document) => r.querySelector<T>(sel)
+const qa = <T extends Element = HTMLElement>(sel: string, r: ParentNode = document) => [...r.querySelectorAll<T>(sel)]
+const keyOf = (panel: 'primary' | 'split', profileId: string, extra?: { nodeId?: string; cwd?: string }) => standbyDraftKey({ panel, profileId, ...extra })
+const setTouch = (coarse = false) => { mediaMock?.restore(); mediaMock = mockMatchMedia(coarse ? (s) => s === COARSE_QUERY : () => false) }
+const expectFocus = async (el: Element | null) => { await waitForCondition(() => document.activeElement === el); assert.ok(document.activeElement === el) }
+const flushRaf = async () => { await act(async () => { await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))) }); await flushMacrotask(0) }
 
-async function flushAnimationFrames(): Promise<void> {
-  await act(async () => {
-    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-  })
-  await flushMacrotask(0)
-}
-
-function stubMatchMedia(predicate: (query: string) => boolean): void {
-  window.matchMedia = ((query: string) => ({
-    matches: predicate(query),
-    media: query,
-    onchange: null,
-    addListener: () => {},
-    removeListener: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia
-}
+const makeStandbyStore = (overrides: TestStoreOverrides = {}) => makeTestStore({
+  profiles: twoProfiles, models: defaultModels, modelDefaults: { defaultModel: 'openai/gpt-5' },
+  nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'remote-1', kind: 'byom', online: true }],
+  primaryTarget: { kind: 'agent', profileId: 'assistant' }, rightTarget: null, focusedPanel: 'primary', ...overrides,
+})
 
 function cleanup(): void {
-  mounted?.unmount()
-  mounted = undefined
-  while (createdStores.length > 0) createdStores.pop()!.dispose()
-  resetStandbyDrafts()
-  resetHappyDom()
+  mounted?.unmount(); mounted = undefined
+  mediaMock?.restore(); mediaMock = undefined
+  resetStandbyDrafts(); resetHappyDom()
 }
 
-const waitForManagedEditable = (
-  host: HTMLElement,
-  selector = 'textarea.composer-textarea[data-composer-draft-managed="true"]',
-) => waitForComposerEditor(host, selector)
-
-async function mountStandby(
-  store: ReturnType<typeof makeTestStore>,
-  profileId = 'assistant',
-  opts: { isSplit?: boolean; panelWrap?: boolean } = {},
-): Promise<MountedDomRoot> {
+async function mountStandby(store: ReturnType<typeof makeTestStore>, profileId = 'assistant', opts: { isSplit?: boolean; panelWrap?: boolean } = {}) {
   const pane = e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId, isSplit: opts.isSplit }))
-  const el = opts.panelWrap ? e('div', { 'data-helmx-panel': opts.isSplit ? 'split' : 'primary' }, pane) : pane
-  mounted = await mountDomRoot(el)
+  mounted = await mountDomRoot(opts.panelWrap ? e('div', { 'data-helmx-panel': opts.isSplit ? 'split' : 'primary' }, pane) : pane)
   return mounted
 }
 
-async function dispatchShortcut(action: string, panel: 'primary' | 'split'): Promise<void> {
-  await act(async () => {
-    window.dispatchEvent(new CustomEvent(HELMX_SHORTCUT_EVENT, { detail: { action, panel } }))
-  })
+const dispatchShortcut = (action: string, panel: 'primary' | 'split') =>
+  act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action, panel } })) })
+
+async function openPickerAndPick(host: HTMLElement, profileId: string) {
+  await actClick(q<HTMLButtonElement>('button.agent-standby-profile-trigger', host)!)
+  await flushMacrotask(0)
+  await actClick(q(`.agent-standby-profile-item[data-profile-id="${profileId}"]`)!)
+  await flushMacrotask(0)
 }
 
-async function openPickerAndPick(host: HTMLElement, profileId: string): Promise<void> {
-  const trigger = host.querySelector<HTMLButtonElement>('button.agent-standby-profile-trigger')!
-  assert.ok(trigger !== null)
-  await actClick(trigger)
-  await flushMacrotask(0)
-  const item = document.querySelector<HTMLElement>(`.agent-standby-profile-item[data-profile-id="${profileId}"]`)!
-  assert.ok(item !== null)
-  await actClick(item)
-  await flushMacrotask(0)
+function DualPanelStage({ showPrimarySearch = false }: { showPrimarySearch?: boolean }) {
+  const { primaryTarget, rightTarget, rightOpen } = useLocationTargets()
+  const pane = (t: typeof primaryTarget, isSplit: boolean) =>
+    t.kind === 'agent' ? e(AgentStandbyPane, { profileId: t.profileId, nodeId: t.nodeId, cwd: t.cwd, ...(isSplit ? { isSplit: true } : {}) }) : null
+  return e('div', null,
+    e('div', { 'data-helmx-panel': 'primary' }, showPrimarySearch ? e('input', { type: 'text', 'data-testid': 'primary-search' }) : null, pane(primaryTarget, false)),
+    rightOpen && rightTarget?.kind === 'agent' ? e('div', { 'data-helmx-panel': 'split' }, pane(rightTarget, true)) : null,
+  )
 }
 
 describe('standby-pane UX', () => {
   afterEach(cleanup)
 
-  test('4-guard auto-focus: focuses textarea on mount when focused desktop fine-pointer panel has no overlays or other focused input', async () => {
-    stubMatchMedia(() => false)
-    const root = await mountStandby(makeStandbyStore())
-    const pm = await waitForManagedEditable(root.host)
-    await waitForCondition(() => document.activeElement === pm)
-    assert.ok(document.activeElement === pm, 'focused primary standby pane auto-focuses its WYSIWYG editor')
-  })
+  test('4-guard auto-focus: desktop fine-pointer focuses, overlays/touch/split guards block, explicit ticket & foreign/hidden inputs pass', async () => {
+    setTouch(false)
+    await expectFocus(await waitForComposerEditor((await mountStandby(makeStandbyStore())).host))
+    cleanup()
 
-  test('4-guard auto-focus: blocks unfocused split pane, open modal/drawer/dialog, mobile/coarse pointer, and other focused input', async () => {
-    const assertBlocksFocus = async (
-      label: string,
-      setup: () => Promise<MountedDomRoot>,
-    ): Promise<void> => {
-      const root = await setup()
-      const pm = await waitForManagedEditable(root.host)
-      await flushAnimationFrames()
+    const blocked: Array<[string, () => Promise<MountedDomRoot>]> = [
+      ['unfocused split', () => { setTouch(false); return mountStandby(makeStandbyStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'coder' }, focusedPanel: 'primary' }), 'coder', { isSplit: true, panelWrap: true }) }],
+      ['activeModal', () => { setTouch(false); return mountStandby(makeStandbyStore({ activeModal: { kind: 'command-palette' } })) }],
+      ['drawer stack', () => { setTouch(false); return mountStandby(makeStandbyStore({ rightStage: { tabs: [{ kind: 'workbench', tab: 'artifacts' }], activeKey: 'wb:primary:artifacts', mru: ['wb:primary:artifacts'] } })) }],
+      ['DOM dialog', () => { setTouch(false); const d = document.createElement('div'); d.setAttribute('role', 'dialog'); document.body.appendChild(d); return mountStandby(makeStandbyStore()) }],
+      ['coarse touch passive', () => { setTouch(true); return mountStandby(makeStandbyStore()) }],
+    ]
+    for (const [label, setup] of blocked) {
+      const pm = await waitForComposerEditor((await setup()).host)
+      await flushRaf()
       assert.ok(document.activeElement !== pm, label)
       cleanup()
     }
 
-    // 1. Unfocused split pane
-    await assertBlocksFocus('unfocused split pane must never steal focus', async () => {
-      stubMatchMedia(() => false)
-      const splitStore = makeStandbyStore({
-        primaryTarget: { kind: 'conversation', conversationId: 1 },
-        rightTarget: { kind: 'agent', profileId: 'coder' },
-        focusedPanel: 'primary',
-      })
-      return mountStandby(splitStore, 'coder', { isSplit: true, panelWrap: true })
-    })
-
-    // 2. Active modal open
-    await assertBlocksFocus('open activeModal blocks auto-focus', async () => {
-      stubMatchMedia(() => false)
-      return mountStandby(makeStandbyStore({ activeModal: { kind: 'command-palette' } }))
-    })
-
-    // 3. Narrow overlay right stage open
-    await assertBlocksFocus('open drawer stack blocks auto-focus', async () => {
-      stubMatchMedia(() => false)
-      return mountStandby(
-        makeStandbyStore({
-          rightStage: {
-            tabs: [{ kind: 'workbench', tab: 'artifacts' }],
-            activeKey: 'wb:primary:artifacts',
-            mru: ['wb:primary:artifacts'],
-          },
-        }),
-      )
-    })
-
-    // 4. DOM [role="dialog"] open
-    await assertBlocksFocus('open DOM dialog blocks auto-focus', async () => {
-      stubMatchMedia(() => false)
-      const dialog = document.createElement('div')
-      dialog.setAttribute('role', 'dialog')
-      document.body.appendChild(dialog)
-      return mountStandby(makeStandbyStore())
-    })
-
-    // 5. Mobile / coarse-pointer viewport: passive mount blocks focus, explicit ticket focuses
-    await assertBlocksFocus('passive coarse touch mount blocks auto-focus', async () => {
-      stubMatchMedia((q) => q === '(hover: none) and (pointer: coarse)')
-      return mountStandby(makeStandbyStore())
-    })
-
-    stubMatchMedia((q) => q === '(hover: none) and (pointer: coarse)')
+    setTouch(true)
     requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true })
-    const explicitRoot = await mountStandby(makeStandbyStore())
-    const explicitMobilePm = await waitForManagedEditable(explicitRoot.host)
-    await waitForCondition(() => document.activeElement === explicitMobilePm)
-    assert.ok(document.activeElement === explicitMobilePm)
-    assert.equal(getStandbyFocusRequest(), null, 'consumed explicit focus ticket is cleared')
+    await expectFocus(await waitForComposerEditor((await mountStandby(makeStandbyStore())).host))
+    assert.equal(getStandbyFocusRequest(), null)
     cleanup()
 
-    // 6. External input & hidden <Activity> textarea do NOT block; opposite split panel input DOES block
-    stubMatchMedia(() => false)
-    const externalInput = document.createElement('input')
-    externalInput.type = 'text'
-    document.body.appendChild(externalInput)
-    externalInput.focus()
-    const extRoot = await mountStandby(makeStandbyStore())
-    const primaryPm = await waitForManagedEditable(extRoot.host)
-    await waitForCondition(() => document.activeElement === primaryPm)
-    assert.ok(document.activeElement === primaryPm)
-    cleanup()
+    for (const makeForeign of [
+      () => Object.assign(document.createElement('input'), { type: 'text' }),
+      () => { const w = document.createElement('div'); w.style.display = 'none'; const ta = document.createElement('textarea'); w.appendChild(ta); document.body.appendChild(w); return ta },
+    ]) {
+      setTouch(false)
+      const el = makeForeign()
+      if (!el.isConnected) document.body.appendChild(el)
+      el.focus()
+      await expectFocus(await waitForComposerEditor((await mountStandby(makeStandbyStore())).host))
+      cleanup()
+    }
 
-    stubMatchMedia(() => false)
-    const hiddenWrap = document.createElement('div')
-    hiddenWrap.style.display = 'none'
-    const hiddenTa = document.createElement('textarea')
-    hiddenWrap.appendChild(hiddenTa)
-    document.body.appendChild(hiddenWrap)
-    hiddenTa.focus()
-    const hiddenRoot = await mountStandby(makeStandbyStore())
-    const pmAfterHidden = await waitForManagedEditable(hiddenRoot.host)
-    await waitForCondition(() => document.activeElement === pmAfterHidden)
-    assert.ok(document.activeElement === pmAfterHidden)
-    cleanup()
-
-    stubMatchMedia(() => false)
-    const oppositePanel = document.createElement('div')
-    oppositePanel.setAttribute('data-helmx-panel', 'primary')
-    const oppositeInput = document.createElement('input')
-    oppositeInput.type = 'text'
-    oppositePanel.appendChild(oppositeInput)
-    document.body.appendChild(oppositePanel)
-    oppositeInput.focus()
-    const oppositeFocusStore = makeStandbyStore({
-      primaryTarget: { kind: 'conversation', conversationId: 1 },
-      rightTarget: { kind: 'agent', profileId: 'coder' },
-      focusedPanel: 'split',
-    })
-    await mountStandby(oppositeFocusStore, 'coder', { isSplit: true, panelWrap: true })
-    await flushAnimationFrames()
-    assert.ok(document.activeElement === oppositeInput, 'editable input in opposite split panel keeps focus')
+    // Opposite split panel input blocks auto-focus
+    setTouch(false)
+    const opp = document.createElement('div'); opp.setAttribute('data-helmx-panel', 'primary')
+    const oppIn = Object.assign(document.createElement('input'), { type: 'text' })
+    opp.appendChild(oppIn); document.body.appendChild(opp); oppIn.focus()
+    await mountStandby(makeStandbyStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'coder' }, focusedPanel: 'split' }), 'coder', { isSplit: true, panelWrap: true })
+    await flushRaf()
+    assert.ok(document.activeElement === oppIn)
   })
 
-  test('focus-composer panel shortcut focuses matching standby textarea without modifying draft and ignores other panel', async () => {
-    stubMatchMedia(() => false)
-    const key = standbyDraftKey({ panel: 'split', profileId: 'coder' })
-    updateStandbyDraft(key, { text: 'keep my draft' })
-    const store = makeStandbyStore({
-      primaryTarget: { kind: 'conversation', conversationId: 1 },
-      rightTarget: { kind: 'agent', profileId: 'coder' },
-      focusedPanel: 'primary',
-    })
-    const root = await mountStandby(store, 'coder', { isSplit: true, panelWrap: true })
-    const pm = await waitForManagedEditable(root.host)
-    await flushAnimationFrames()
-    assert.ok(document.activeElement !== pm)
-
+  test('shortcuts: focus-composer & toggle-profile-picker respect panel scoping, draft preservation, and locked fallback', async () => {
+    setTouch(false)
+    updateStandbyDraft(keyOf('split', 'coder'), { text: 'keep my draft' })
+    const r1 = await mountStandby(makeStandbyStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'coder' }, focusedPanel: 'primary' }), 'coder', { isSplit: true, panelWrap: true })
+    const pm1 = await waitForComposerEditor(r1.host)
+    await flushRaf()
+    assert.ok(document.activeElement !== pm1)
     await dispatchShortcut('focus-composer', 'primary')
-    assert.ok(document.activeElement !== pm, 'primary focus-composer event ignores split pane')
-
+    assert.ok(document.activeElement !== pm1)
     await dispatchShortcut('focus-composer', 'split')
-    assert.ok(document.activeElement === pm, 'matching panel focus-composer focuses editor')
-    assert.equal(pm.textContent?.trim(), 'keep my draft', 'focus-composer preserves existing draft text')
+    assert.ok(document.activeElement === pm1 && pm1.textContent?.trim() === 'keep my draft')
+    cleanup()
+
+    setTouch(false)
+    const r2 = await mountStandby(makeStandbyStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'assistant' }, focusedPanel: 'split' }), 'assistant', { isSplit: true, panelWrap: true })
+    const pm2 = await waitForComposerEditor(r2.host)
+    await flushRaf()
+    await dispatchShortcut('toggle-profile-picker', 'primary')
+    assert.ok(q('.agent-standby-profile-popover') === null)
+    await dispatchShortcut('toggle-profile-picker', 'split'); await flushMacrotask(0)
+    assert.ok(q('.agent-standby-profile-popover') !== null)
+    await dispatchShortcut('toggle-profile-picker', 'split')
+    await waitForCondition(() => q('.agent-standby-profile-popover') === null)
+    await expectFocus(pm2)
+    cleanup()
+
+    setTouch(false)
+    updateStandbyDraft(keyOf('primary', 'assistant'), { text: 'locked draft', conversationId: 99 })
+    const lockedPm = await waitForComposerEditor((await mountStandby(makeStandbyStore())).host)
+    act(() => lockedPm.blur())
+    await dispatchShortcut('toggle-profile-picker', 'primary')
+    assert.ok(q('.agent-standby-profile-popover') === null && document.activeElement === lockedPm)
   })
 
-  test('central StandbyProfilePicker: static label for single profile or configLocked; switches with history replace and migrates/preserves draft', async () => {
-    stubMatchMedia(() => false)
+  test('central StandbyProfilePicker: static single/locked, popover metadata, replace + draft migration, and occupied-target guard', async () => {
+    for (const setup of [
+      () => mountStandby(makeStandbyStore({ profiles: [{ id: 'assistant', name: 'Assistant' }] })),
+      () => { updateStandbyDraft(keyOf('primary', 'assistant'), { text: 'retry text', conversationId: 99 }); return mountStandby(makeStandbyStore()) },
+    ]) {
+      setTouch(false)
+      const root = await setup()
+      assert.ok(q('button.agent-standby-profile-trigger', root.host) === null && q('.agent-standby-intro .agent-standby-profile-static', root.host) !== null)
+      assert.equal(q('.agent-standby-intro-name', root.host)?.textContent, 'Assistant')
+      cleanup()
+    }
 
-    // Single profile -> static central label, plain topbar title, no picker trigger
-    const singleRoot = await mountStandby(makeStandbyStore({ profiles: [{ id: 'assistant', name: 'Assistant' }] }))
-    assert.ok(singleRoot.host.querySelector('.pane-topbar button.agent-standby-profile-trigger') === null)
-    assert.ok(singleRoot.host.querySelector('button.agent-standby-profile-trigger') === null)
-    assert.ok(singleRoot.host.querySelector('.agent-standby-intro .agent-standby-profile-static') !== null)
-    assert.equal(singleRoot.host.querySelector('.agent-standby-intro-name')?.textContent, 'Assistant')
-    cleanup()
+    setTouch(false)
+    const [aKey, cKey] = [keyOf('primary', 'assistant'), keyOf('primary', 'coder')]
+    updateStandbyDraft(aKey, { text: 'migrate me', model: 'openai/gpt-5' })
+    setStandbyDraftInputMeta(aKey, 'builtin:plan', { mode: 'planning' })
+    const store = makeStandbyStore({ profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', nodeId: 'remote-1', cwd: '/remote/repo', model: 'openai/gpt-5' }] })
+    const root = await mountStandby(store)
+    assert.ok(q('.pane-topbar button.agent-standby-profile-trigger', root.host) === null)
+    const trigger = q<HTMLButtonElement>('.agent-standby-intro button.agent-standby-profile-trigger', root.host)!
+    assert.deepEqual([trigger.getAttribute('aria-haspopup'), trigger.getAttribute('aria-expanded')], ['dialog', 'false'])
 
-    // configLocked (conversation anchored) -> static label even with 2 profiles
-    stubMatchMedia(() => false)
-    updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }), {
-      text: 'retry text',
-      conversationId: 99,
-    })
-    const lockedRoot = await mountStandby(makeStandbyStore())
-    assert.ok(lockedRoot.host.querySelector('button.agent-standby-profile-trigger') === null)
-    assert.ok(lockedRoot.host.querySelector('.agent-standby-intro .agent-standby-profile-static') !== null)
-    assert.equal(lockedRoot.host.querySelector('.agent-standby-intro-name')?.textContent, 'Assistant')
-    cleanup()
-
-    // 2 profiles -> central trigger, popover with metadata + check icon, history:'replace', draft migration
-    stubMatchMedia(() => false)
-    const richProfiles: Profile[] = [
-      { id: 'assistant', name: 'Assistant' },
-      { id: 'coder', name: 'Coder', nodeId: 'remote-1', cwd: '/remote/repo', model: 'openai/gpt-5' },
-    ]
-    const assistantKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
-    const coderKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
-    updateStandbyDraft(assistantKey, { text: 'migrate me', model: 'openai/gpt-5' })
-    setStandbyDraftInputMeta(assistantKey, 'builtin:plan', { mode: 'planning' })
-    const multiStore = makeStandbyStore({ profiles: richProfiles })
-    const multiRoot = await mountStandby(multiStore)
-    assert.ok(multiRoot.host.querySelector('.pane-topbar button.agent-standby-profile-trigger') === null)
-    const trigger = multiRoot.host.querySelector<HTMLButtonElement>(
-      '.agent-standby-intro button.agent-standby-profile-trigger',
-    )!
-    assert.ok(trigger !== null)
-    assert.equal(trigger.getAttribute('aria-haspopup'), 'dialog')
-    assert.equal(trigger.getAttribute('aria-expanded'), 'false')
-
-    await actClick(trigger)
-    await flushMacrotask(0)
-    const popover = document.querySelector<HTMLElement>('.agent-standby-profile-popover')!
-    assert.ok(popover !== null && popover.querySelector('input') === null)
-    const items = [...popover.querySelectorAll<HTMLElement>('.agent-standby-profile-item')]
+    await actClick(trigger); await flushMacrotask(0)
+    const pop = q('.agent-standby-profile-popover')!
+    assert.ok(pop !== null && q('input', pop) === null)
+    const items = qa('.agent-standby-profile-item', pop)
     assert.equal(items.length, 2)
-    const assistantItem = items.find((item) => item.getAttribute('data-profile-id') === 'assistant')!
-    const coderItem = items.find((item) => item.getAttribute('data-profile-id') === 'coder')!
-    assert.ok(assistantItem.querySelector('.agent-standby-profile-item-check') !== null)
-    assert.ok(coderItem.querySelector('.agent-standby-profile-item-check') === null)
-    assert.match(coderItem.textContent ?? '', /remote-1/)
-    assert.match(coderItem.querySelector('.popover-item-meta')?.textContent ?? '', /\/remote\/repo · gpt-5/)
+    const byId = (id: string) => items.find((i) => i.getAttribute('data-profile-id') === id)!
+    assert.ok(q('.agent-standby-profile-item-check', byId('assistant')) !== null && q('.agent-standby-profile-item-check', byId('coder')) === null)
+    assert.ok(/remote-1/.test(byId('coder').textContent ?? '') && /\/remote\/repo · gpt-5/.test(q('.popover-item-meta', byId('coder'))?.textContent ?? ''))
 
-    await actClick(coderItem)
-    await flushMacrotask(0)
-    assert.ok(document.querySelector('.agent-standby-profile-popover') === null)
-    assert.deepEqual(multiStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
-    assert.equal(multiStore.pendingHistoryMode, 'replace')
-    assert.equal(getStandbyDraft(assistantKey).text, '')
-    assert.equal(getStandbyDraft(coderKey).text, 'migrate me')
-    assert.deepEqual(getStandbyDraft(coderKey).inputMeta, { 'builtin:plan': { mode: 'planning' } })
-    assert.equal(getStandbyDraft(coderKey).model, undefined)
-    assert.equal(multiStore.getNotices().length, 0)
-    const pm = await waitForManagedEditable(multiRoot.host)
-    await waitForCondition(() => document.activeElement === pm)
-    assert.ok(document.activeElement === pm)
+    await actClick(byId('coder')); await flushMacrotask(0)
+    assert.ok(q('.agent-standby-profile-popover') === null)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.equal(store.pendingHistoryMode, 'replace')
+    assert.deepEqual([getStandbyDraft(aKey).text, getStandbyDraft(cKey).text, getStandbyDraft(cKey).inputMeta, getStandbyDraft(cKey).model, store.getNotices().length], ['', 'migrate me', { 'builtin:plan': { mode: 'planning' } }, undefined, 0])
+    await expectFocus(await waitForComposerEditor(root.host))
     cleanup()
 
-    // Target occupied -> preserves both drafts and pushes warning toast
-    stubMatchMedia(() => false)
-    updateStandbyDraft(assistantKey, { text: 'assistant draft' })
-    updateStandbyDraft(coderKey, { text: 'coder existing draft' })
-    const occupiedStore = makeStandbyStore()
-    const occRoot = await mountStandby(occupiedStore)
-    await openPickerAndPick(occRoot.host, 'coder')
-    assert.deepEqual(occupiedStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
-    assert.equal(getStandbyDraft(assistantKey).text, 'assistant draft')
-    assert.equal(getStandbyDraft(coderKey).text, 'coder existing draft')
-    const notices = occupiedStore.getNotices()
-    assert.equal(notices.length, 1)
-    assert.equal(notices[0]?.level, 'warning')
-    assert.match(notices[0]?.title ?? '', /Target profile already has an unsent draft/)
+    setTouch(false)
+    updateStandbyDraft(aKey, { text: 'assistant draft' }); updateStandbyDraft(cKey, { text: 'coder existing draft' })
+    const occStore = makeStandbyStore()
+    await openPickerAndPick((await mountStandby(occStore)).host, 'coder')
+    assert.deepEqual(occStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.deepEqual([getStandbyDraft(aKey).text, getStandbyDraft(cKey).text], ['assistant draft', 'coder existing draft'])
+    assert.ok(occStore.getNotices().length === 1 && occStore.getNotices()[0]?.level === 'warning' && /Target profile already has an unsent draft/.test(occStore.getNotices()[0]?.title ?? ''))
   })
 
-  test('StandbyProfilePicker search threshold (>= 6), keyboard nav, Escape return-focus, and coarse touch guard', async () => {
+  test('StandbyProfilePicker search (>= 6), keyboard nav, Escape return-focus, coarse touch guard, and split switching', async () => {
     const sixProfiles: Profile[] = [
-      { id: 'assistant', name: 'Assistant' },
-      { id: 'coder', name: 'Coder', tags: ['engineering'], cwd: '/repo/code' },
-      { id: 'reviewer', name: 'Reviewer', model: 'anthropic/claude-opus-4' },
-      { id: 'planner', name: 'Planner', tags: ['design'] },
-      { id: 'ops', name: 'Ops', nodeId: 'prod-1' },
-      { id: 'writer', name: 'Writer', tags: ['docs'] },
+      { id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', tags: ['engineering'], cwd: '/repo/code' },
+      { id: 'reviewer', name: 'Reviewer', model: 'anthropic/claude-opus-4' }, { id: 'planner', name: 'Planner', tags: ['design'] },
+      { id: 'ops', name: 'Ops', nodeId: 'prod-1' }, { id: 'writer', name: 'Writer', tags: ['docs'] },
     ]
-    stubMatchMedia(() => false)
+    setTouch(false)
     const store = makeStandbyStore({ profiles: sixProfiles })
     const root = await mountStandby(store)
-    const pm = await waitForManagedEditable(root.host)
-    const trigger = root.host.querySelector<HTMLButtonElement>('button.agent-standby-profile-trigger')!
+    const pm = await waitForComposerEditor(root.host)
+    const trigger = q<HTMLButtonElement>('button.agent-standby-profile-trigger', root.host)!
 
-    await actClick(trigger)
-    await flushMacrotask(0)
-    const popover = document.querySelector<HTMLElement>('.agent-standby-profile-popover')!
-    const searchBox = popover.querySelector<HTMLElement>('.search-box.search-box-sm.composer-model-search-input')
-    assert.ok(searchBox !== null)
-    const searchInput = searchBox.querySelector<HTMLInputElement>('input')!
-    await waitForCondition(() => document.activeElement === searchInput)
-    assert.ok(document.activeElement === searchInput)
+    await actClick(trigger); await flushMacrotask(0)
+    const pop = q('.agent-standby-profile-popover')!
+    const s1 = q<HTMLInputElement>('.search-box.search-box-sm.composer-model-search-input input', pop)!
+    await expectFocus(s1)
+    await actType(s1, 'non-existent-role')
+    assert.match(pop.textContent ?? '', /No matching profiles/)
+    await actKey(s1, 'Enter')
+    assert.ok(q('.agent-standby-profile-popover') !== null)
+    await actKey(s1, 'Escape')
+    await waitForCondition(() => q('.agent-standby-profile-popover') === null)
+    await expectFocus(pm)
 
-    await actType(searchInput, 'non-existent-role')
-    assert.match(popover.textContent ?? '', /No matching profiles/)
-    await actKey(searchInput, 'Enter')
-    assert.ok(document.querySelector('.agent-standby-profile-popover') !== null)
-
-    await actKey(searchInput, 'Escape')
-    await waitForCondition(() => document.querySelector('.agent-standby-profile-popover') === null)
-    await waitForCondition(() => document.activeElement === pm)
-    assert.ok(document.activeElement === pm)
-
-    await actClick(trigger)
-    await flushMacrotask(0)
-    const searchInput2 = document.querySelector<HTMLInputElement>('.agent-standby-profile-popover input')!
-    await actType(searchInput2, 'engineering')
-    assert.deepEqual(
-      [...document.querySelectorAll<HTMLElement>('.agent-standby-profile-item')].map((el) =>
-        el.getAttribute('data-profile-id'),
-      ),
-      ['coder'],
-    )
-
-    await actType(searchInput2, '')
-    const visibleOptions = [...document.querySelectorAll<HTMLElement>('.agent-standby-profile-item')]
-    assert.equal(visibleOptions.length, 6)
-    const secondProfileId = visibleOptions[1]!.getAttribute('data-profile-id')!
-    await actKey(searchInput2, 'ArrowDown')
-    await actKey(searchInput2, 'Enter')
-    await flushMacrotask(0)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: secondProfileId })
+    await actClick(trigger); await flushMacrotask(0)
+    const s2 = q<HTMLInputElement>('.agent-standby-profile-popover input')!
+    await actType(s2, 'engineering')
+    assert.deepEqual(qa('.agent-standby-profile-item').map((el) => el.getAttribute('data-profile-id')), ['coder'])
+    await actType(s2, '')
+    const opts = qa('.agent-standby-profile-item')
+    assert.equal(opts.length, 6)
+    await actKey(s2, 'ArrowDown'); await actKey(s2, 'Enter'); await flushMacrotask(0)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: opts[1]!.getAttribute('data-profile-id')! })
     assert.equal(store.pendingHistoryMode, 'replace')
     cleanup()
 
     // Coarse touch viewport
-    stubMatchMedia((q) => q === '(hover: none) and (pointer: coarse)')
+    setTouch(true)
     const touchStore = makeStandbyStore({ profiles: sixProfiles })
     const touchRoot = await mountStandby(touchStore)
-    const touchPm = await waitForManagedEditable(touchRoot.host)
-    const touchTrigger = touchRoot.host.querySelector<HTMLButtonElement>('button.agent-standby-profile-trigger')!
-    await actClick(touchTrigger)
-    await flushAnimationFrames()
-    const touchSearch = document.querySelector<HTMLInputElement>('.agent-standby-profile-popover input')!
-    assert.ok(touchSearch !== null && document.activeElement !== touchSearch)
-
-    await actKey(touchSearch, 'Escape')
-    await flushAnimationFrames()
+    const touchPm = await waitForComposerEditor(touchRoot.host)
+    await actClick(q<HTMLButtonElement>('button.agent-standby-profile-trigger', touchRoot.host)!); await flushRaf()
+    const tSearch = q<HTMLInputElement>('.agent-standby-profile-popover input')!
+    assert.ok(tSearch !== null && document.activeElement !== tSearch)
+    await actKey(tSearch, 'Escape'); await flushRaf()
     assert.ok(document.activeElement !== touchPm)
-
-    await openPickerAndPick(touchRoot.host, 'coder')
-    await flushAnimationFrames()
+    await openPickerAndPick(touchRoot.host, 'coder'); await flushRaf()
     assert.deepEqual(touchStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
-    const nextTouchPm = await waitForManagedEditable(touchRoot.host)
-    await waitForCondition(() => document.activeElement === nextTouchPm)
-    assert.ok(document.activeElement === nextTouchPm)
-  })
-
-  test('toggle-profile-picker shortcut opens/toggles popover in matching panel, ignores other panel, and falls back to composer when locked', async () => {
-    stubMatchMedia(() => false)
-    const splitStore = makeStandbyStore({
-      primaryTarget: { kind: 'conversation', conversationId: 1 },
-      rightTarget: { kind: 'agent', profileId: 'assistant' },
-      focusedPanel: 'split',
-    })
-    const splitRoot = await mountStandby(splitStore, 'assistant', { isSplit: true, panelWrap: true })
-    const splitPm = await waitForManagedEditable(splitRoot.host)
-    await flushAnimationFrames()
-
-    await dispatchShortcut('toggle-profile-picker', 'primary')
-    assert.ok(document.querySelector('.agent-standby-profile-popover') === null)
-
-    await dispatchShortcut('toggle-profile-picker', 'split')
-    await flushMacrotask(0)
-    assert.ok(document.querySelector('.agent-standby-profile-popover') !== null)
-
-    await dispatchShortcut('toggle-profile-picker', 'split')
-    await waitForCondition(() => document.querySelector('.agent-standby-profile-popover') === null)
-    await waitForCondition(() => document.activeElement === splitPm)
-    assert.ok(document.activeElement === splitPm)
+    await expectFocus(await waitForComposerEditor(touchRoot.host))
     cleanup()
 
-    stubMatchMedia(() => false)
-    updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }), {
-      text: 'locked draft',
-      conversationId: 99,
-    })
-    const lockedRoot = await mountStandby(makeStandbyStore())
-    const lockedPm = await waitForManagedEditable(lockedRoot.host)
-    lockedPm.blur()
-    await dispatchShortcut('toggle-profile-picker', 'primary')
-    assert.ok(document.querySelector('.agent-standby-profile-popover') === null)
-    assert.ok(document.activeElement === lockedPm)
-  })
-
-  test('split standby pane switches profile within the split pane', async () => {
-    stubMatchMedia(() => false)
-    const splitAssistantKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
-    const splitCoderKey = standbyDraftKey({ panel: 'split', profileId: 'coder' })
-    updateStandbyDraft(splitAssistantKey, { text: 'split draft' })
-    const splitStore = makeStandbyStore({
-      primaryTarget: { kind: 'conversation', conversationId: 1 },
-      rightTarget: { kind: 'agent', profileId: 'assistant' },
-      focusedPanel: 'split',
-    })
-    const splitRoot = await mountStandby(splitStore, 'assistant', { isSplit: true, panelWrap: true })
-    await openPickerAndPick(splitRoot.host, 'coder')
-    assert.deepEqual(splitStore.getRightTarget(), { kind: 'agent', profileId: 'coder' })
-    assert.deepEqual(
-      splitStore.getRightStage().tabs.map((f) => (f.kind === 'agent' ? `a:${f.profileId}` : f.kind)),
-      ['a:coder'],
-    )
-    assert.equal(splitStore.pendingHistoryMode, 'replace')
-    assert.equal(getStandbyDraft(splitCoderKey).text, 'split draft')
-    assert.equal(getStandbyDraft(splitAssistantKey).text, '')
+    // Split switching: within split, collapse to primary, occupied primary guard
+    const [saKey, scKey, pcKey] = [keyOf('split', 'assistant'), keyOf('split', 'coder'), keyOf('primary', 'coder')]
+    setTouch(false); updateStandbyDraft(saKey, { text: 'split draft' })
+    const sp1 = makeStandbyStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'assistant' }, focusedPanel: 'split' })
+    await openPickerAndPick((await mountStandby(sp1, 'assistant', { isSplit: true, panelWrap: true })).host, 'coder')
+    assert.deepEqual(sp1.getRightTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.deepEqual(sp1.getRightStage().tabs.map((f) => (f.kind === 'agent' ? `a:${f.profileId}` : f.kind)), ['a:coder'])
+    assert.deepEqual([sp1.pendingHistoryMode, getStandbyDraft(scKey).text, getStandbyDraft(saKey).text], ['replace', 'split draft', ''])
     cleanup()
 
-    // Split switch targeting same agent open on primary moves draft to primary and closes split slot
-    stubMatchMedia(() => false)
-    const splitDupPrimaryKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
-    const splitDupSourceKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
-    updateStandbyDraft(splitDupSourceKey, { text: 'carry to primary' })
-    const dupStore = makeStandbyStore({
-      primaryTarget: { kind: 'agent', profileId: 'coder' },
-      rightTarget: { kind: 'agent', profileId: 'assistant' },
-      focusedPanel: 'split',
-    })
-    const dupRoot = await mountStandby(dupStore, 'assistant', { isSplit: true, panelWrap: true })
-    await openPickerAndPick(dupRoot.host, 'coder')
-    assert.equal(getStandbyDraft(splitDupPrimaryKey).text, 'carry to primary')
-    assert.equal(getStandbyDraft(splitDupSourceKey).text, '')
-    assert.equal(dupStore.getRightStage().tabs.length, 0)
-    assert.equal(dupStore.getFocusedPanel(), 'primary')
+    setTouch(false); updateStandbyDraft(saKey, { text: 'carry to primary' })
+    const sp2 = makeStandbyStore({ primaryTarget: { kind: 'agent', profileId: 'coder' }, rightTarget: { kind: 'agent', profileId: 'assistant' }, focusedPanel: 'split' })
+    await openPickerAndPick((await mountStandby(sp2, 'assistant', { isSplit: true, panelWrap: true })).host, 'coder')
+    assert.deepEqual([getStandbyDraft(pcKey).text, getStandbyDraft(saKey).text, sp2.getRightStage().tabs.length, sp2.getFocusedPanel()], ['carry to primary', '', 0, 'primary'])
     cleanup()
 
-    // Occupied primary target keeps split draft and split standby slot intact
-    stubMatchMedia(() => false)
-    updateStandbyDraft(splitDupPrimaryKey, { text: 'existing primary draft' })
-    updateStandbyDraft(splitDupSourceKey, { text: 'split draft kept safe' })
-    const occupiedDupStore = makeStandbyStore({
-      primaryTarget: { kind: 'agent', profileId: 'coder' },
-      rightTarget: { kind: 'agent', profileId: 'assistant' },
-      focusedPanel: 'split',
-    })
-    const occDupRoot = await mountStandby(occupiedDupStore, 'assistant', { isSplit: true, panelWrap: true })
-    await openPickerAndPick(occDupRoot.host, 'coder')
-    assert.equal(getStandbyDraft(splitDupPrimaryKey).text, 'existing primary draft')
-    assert.equal(getStandbyDraft(splitDupSourceKey).text, 'split draft kept safe')
-    assert.equal(occupiedDupStore.getRightStage().tabs.length, 1)
-    assert.equal(occupiedDupStore.getNotices().some((n) => n.level === 'warning'), true)
+    setTouch(false); updateStandbyDraft(pcKey, { text: 'existing primary draft' }); updateStandbyDraft(saKey, { text: 'split draft kept safe' })
+    const sp3 = makeStandbyStore({ primaryTarget: { kind: 'agent', profileId: 'coder' }, rightTarget: { kind: 'agent', profileId: 'assistant' }, focusedPanel: 'split' })
+    await openPickerAndPick((await mountStandby(sp3, 'assistant', { isSplit: true, panelWrap: true })).host, 'coder')
+    assert.deepEqual([getStandbyDraft(pcKey).text, getStandbyDraft(saKey).text, sp3.getRightStage().tabs.length, sp3.getNotices().some((n) => n.level === 'warning')], ['existing primary draft', 'split draft kept safe', 1, true])
   })
 
-  test('StandbyEnvBar Custom button auto-focuses cwd input on desktop non-touch and skips focus on coarse touch', async () => {
-    const clickCustom = async (host: HTMLElement) => {
-      const btn = [...host.querySelectorAll<HTMLButtonElement>('.agent-standby-env-bar button')].find(
-        (b) => b.textContent?.trim() === 'Custom',
-      )!
-      assert.ok(btn !== undefined)
-      await actClick(btn)
-    }
-
-    stubMatchMedia(() => false)
-    const root = await mountStandby(makeStandbyStore())
-    await clickCustom(root.host)
-    await waitForCondition(() => root.host.querySelector('input.composer-env-cwd-input') !== null)
-    const cwdInput = root.host.querySelector<HTMLInputElement>('input.composer-env-cwd-input')!
-    await waitForCondition(() => document.activeElement === cwdInput)
-    assert.ok(document.activeElement === cwdInput)
-    await actType(cwdInput, '/tmp/custom')
-    assert.equal(cwdInput.value, '/tmp/custom')
+  test('StandbyEnvBar focus, caret="end" focus preservation, and .helmx-md-host--hidden focus recovery', async () => {
+    const clickCustom = (host: HTMLElement) => actClick(qa<HTMLButtonElement>('.agent-standby-env-bar button', host).find((b) => b.textContent?.trim() === 'Custom')!)
+    setTouch(false)
+    const r1 = await mountStandby(makeStandbyStore())
+    await clickCustom(r1.host)
+    await waitForCondition(() => q('input.composer-env-cwd-input', r1.host) !== null)
+    const cwdIn = q<HTMLInputElement>('input.composer-env-cwd-input', r1.host)!
+    await expectFocus(cwdIn)
+    await actType(cwdIn, '/tmp/custom'); assert.equal(cwdIn.value, '/tmp/custom')
     cleanup()
 
-    stubMatchMedia((q) => q === '(hover: none) and (pointer: coarse)')
-    const touchRoot = await mountStandby(makeStandbyStore())
-    await clickCustom(touchRoot.host)
-    await flushAnimationFrames()
-    const touchCwdInput = touchRoot.host.querySelector<HTMLInputElement>('input.composer-env-cwd-input')!
-    assert.ok(touchCwdInput !== null && document.activeElement !== touchCwdInput)
-  })
+    setTouch(true)
+    const r2 = await mountStandby(makeStandbyStore())
+    await clickCustom(r2.host); await flushRaf()
+    assert.ok(q('input.composer-env-cwd-input', r2.host) !== null && document.activeElement !== q('input.composer-env-cwd-input', r2.host))
+    cleanup()
 
-  test('explicit requestStandbyFocus with caret="end" preserves WYSIWYG focus and places caret at end of staged draft', async () => {
-    stubMatchMedia(() => false)
-    const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    // caret="end"
+    setTouch(false)
+    const draftKey = keyOf('primary', 'assistant')
     const initialDraft = '[Vault Overview](topics/overview.md)\n'
     updateStandbyDraft(draftKey, { text: initialDraft })
     requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' })
-    const root = await mountStandby(makeStandbyStore())
-    const pm = await waitForManagedEditable(root.host)
-    await waitForCondition(() => document.activeElement === pm)
-    assert.ok(document.activeElement === pm)
-
-    await act(async () => {
-      updateStandbyDraft(draftKey, { text: `${initialDraft}[Linked Guide](topics/linked.md)\n` })
-      requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' })
-    })
-    await flushAnimationFrames()
-    assert.ok(document.activeElement === pm)
-    assert.ok((pm.textContent ?? '').includes('Linked Guide'))
-    await act(async () => {
-      appendComposerText(pm, 'TAIL')
-    })
+    const pm = await waitForComposerEditor((await mountStandby(makeStandbyStore())).host)
+    await expectFocus(pm)
+    await act(async () => { updateStandbyDraft(draftKey, { text: `${initialDraft}[Linked Guide](topics/linked.md)\n` }); requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' }) })
+    await flushRaf()
+    assert.ok(document.activeElement === pm && (pm.textContent ?? '').includes('Linked Guide'))
+    await act(async () => { appendComposerText(pm, 'TAIL') })
     assert.ok((pm.textContent ?? '').endsWith('TAIL'))
-  })
+    cleanup()
 
-  test('auto-focus and explicit focus recover when browser ignores focus() inside .helmx-md-host--hidden during async Milkdown load', async () => {
-    stubMatchMedia(() => false)
+    // .helmx-md-host--hidden focus recovery
+    setTouch(false)
     const origFocus = HTMLElement.prototype.focus
-    HTMLElement.prototype.focus = function (options?: FocusOptions): void {
-      if (this instanceof Element && this.closest('.helmx-md-host--hidden') !== null) return
-      origFocus.call(this, options)
-    }
+    HTMLElement.prototype.focus = function (o?: FocusOptions) { if (this instanceof Element && this.closest('.helmx-md-host--hidden') !== null) return; origFocus.call(this, o) }
     try {
-      const root = await mountStandby(makeStandbyStore())
-      const pm = await waitForManagedEditable(root.host)
-      await waitForCondition(() => document.activeElement === pm)
-      assert.ok(document.activeElement === pm)
+      await expectFocus(await waitForComposerEditor((await mountStandby(makeStandbyStore())).host))
       cleanup()
-
-      stubMatchMedia((q) => q === '(hover: none) and (pointer: coarse)')
-      requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true })
-      const mobileRoot = await mountStandby(makeStandbyStore())
-      const mobilePm = await waitForManagedEditable(mobileRoot.host)
-      await waitForCondition(() => document.activeElement === mobilePm)
-      assert.ok(document.activeElement === mobilePm)
+      setTouch(true); requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true })
+      await expectFocus(await waitForComposerEditor((await mountStandby(makeStandbyStore())).host))
       assert.equal(getStandbyFocusRequest(), null)
-    } finally {
-      HTMLElement.prototype.focus = origFocus
-    }
+    } finally { HTMLElement.prototype.focus = origFocus }
   })
 
-  test('references render as removable .composer-file-ref-chip capsules, support click navigation, enable empty-body send, and split send navigates with replaceTarget', async () => {
-    stubMatchMedia(() => false)
-    const splitKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
-    const overviewRef = {
-      provider: 'core:workspace',
-      id: 'topics/overview.md',
-      label: 'Vault Overview',
-      hint: 'topics/overview.md',
-      icon: 'file-text',
-    }
-    const linkedRef = {
-      provider: 'plugin:docs',
-      id: 'topics/linked.md',
-      label: 'Linked Guide',
-      hint: 'Docs · topics/linked.md',
-      icon: 'book-open',
-      target: 'screen:plugin:docs/view?path=topics%2Flinked.md',
-    }
+  test('references chips, empty-body split send with replaceTarget, and @ completion reference capsule', async () => {
+    setTouch(false)
+    const splitKey = keyOf('split', 'assistant')
+    const overviewRef = { provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview', hint: 'topics/overview.md', icon: 'file-text' }
+    const linkedRef = { provider: 'plugin:docs', id: 'topics/linked.md', label: 'Linked Guide', hint: 'Docs · topics/linked.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=topics%2Flinked.md' }
     updateStandbyDraft(splitKey, { references: [overviewRef, linkedRef] })
 
+    const openCalls: Array<{ target: unknown; opts: unknown }> = []
     const splitStore = makeStandbyStore({
       plugins: [makePlugin({ id: 'plugin:docs' })],
-      uiContributions: [
-        {
-          pluginId: 'plugin:docs',
-          surface: 'screen',
-          spec: { id: 'view', label: 'Docs', client: { module: 'index.tsx', export: 'View' } },
-        },
-      ],
-      primaryTarget: { kind: 'conversation', conversationId: 1 },
-      rightTarget: { kind: 'agent', profileId: 'assistant' },
-      focusedPanel: 'split',
+      uiContributions: [{ pluginId: 'plugin:docs', surface: 'screen', spec: { id: 'view', label: 'Docs', client: { module: 'index.tsx', export: 'View' } } }],
+      primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'assistant' }, focusedPanel: 'split',
     })
-    const openCalls: Array<{ target: unknown; opts: unknown }> = []
-    splitStore.actions.openTarget = ((target: unknown, opts: unknown) => {
-      openCalls.push({ target, opts })
-    }) as typeof splitStore.actions.openTarget
+    stubStoreActions(splitStore, { openTarget: ((target: unknown, opts: unknown) => { openCalls.push({ target, opts }) }) as typeof splitStore.actions.openTarget })
 
     const root = await mountStandby(splitStore, 'assistant', { isSplit: true })
-    await waitForManagedEditable(root.host)
-
-    const chips = [...root.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
-    assert.equal(chips.length, 2)
-    assert.equal(chips[0]?.querySelector('.composer-file-ref-label')?.textContent, 'Vault Overview')
-    assert.equal(chips[1]?.querySelector('.composer-file-ref-label')?.textContent, 'Linked Guide')
+    await waitForComposerEditor(root.host)
+    const chips = qa('.composer-attachments .composer-file-ref-chip', root.host)
+    assert.deepEqual(chips.map((c) => q('.composer-file-ref-label', c)?.textContent), ['Vault Overview', 'Linked Guide'])
     assert.equal(chips[1]?.getAttribute('title'), 'Linked Guide — Docs · topics/linked.md')
 
-    await actClick(chips[1]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview')!)
-    assert.deepEqual(openCalls[0], {
-      target: 'screen:plugin:docs/view?path=topics%2Flinked.md',
-      opts: { split: true },
-    })
+    await actClick(q<HTMLButtonElement>('button.composer-file-ref-preview', chips[1]!)!)
+    assert.deepEqual(openCalls[0], { target: linkedRef.target, opts: { split: true } })
     openCalls.length = 0
 
-    const sendBtn = root.host.querySelector<HTMLButtonElement>('button.btn-send')!
+    const sendBtn = q<HTMLButtonElement>('button.btn-send', root.host)!
     assert.equal(sendBtn.disabled, false)
-
-    await actClick(chips[0]!.querySelector<HTMLButtonElement>('button:not(.composer-file-ref-preview)')!)
-    assert.equal(root.host.querySelectorAll('.composer-file-ref-chip').length, 1)
+    await actClick(q<HTMLButtonElement>('button:not(.composer-file-ref-preview)', chips[0]!)!)
     assert.deepEqual(getStandbyDraft(splitKey).references, [linkedRef])
+    await actClick(q<HTMLButtonElement>('.composer-file-ref-chip button:not(.composer-file-ref-preview)', root.host)!)
+    assert.ok(qa('.composer-file-ref-chip', root.host).length === 0 && sendBtn.disabled)
 
-    await actClick(
-      root.host.querySelector<HTMLButtonElement>('.composer-file-ref-chip button:not(.composer-file-ref-preview)')!,
-    )
-    assert.equal(root.host.querySelectorAll('.composer-file-ref-chip').length, 0)
-    assert.equal(sendBtn.disabled, true)
-
-    const origCreate = conversationsApi.create
-    const origSubmitInput = conversationsApi.submitInput
-    const submittedPayloads: Array<{ text: string; references?: unknown[] }> = []
-    conversationsApi.create = (async () =>
-      makeConversation(99, {
-        title: 'Notes',
-        cwd: '/repo',
-        model: '',
-        thinkingLevel: '',
-        completionSeq: 0,
-        createdAt: 0,
-        updatedAt: 0,
-      })) as unknown as typeof conversationsApi.create
-    conversationsApi.submitInput = (async (_id: number, body: { text: string; references?: unknown[] }) => {
-      submittedPayloads.push(body)
-      return {}
-    }) as unknown as typeof conversationsApi.submitInput
-
+    const [origCreate, origSubmit] = [conversationsApi.create, conversationsApi.submitInput]
+    const submitted: Array<{ text: string; references?: unknown[] }> = []
+    conversationsApi.create = (async () => makeConversation(99, { title: 'Notes', cwd: '/repo', model: '', thinkingLevel: '', completionSeq: 0, createdAt: 0, updatedAt: 0 })) as unknown as typeof conversationsApi.create
+    conversationsApi.submitInput = (async (_id: number, body: { text: string; references?: unknown[] }) => { submitted.push(body); return {} }) as unknown as typeof conversationsApi.submitInput
     try {
-      await act(async () => {
-        updateStandbyDraft(splitKey, { references: [overviewRef] })
-      })
-      assert.equal(sendBtn.disabled, false)
+      await act(async () => { updateStandbyDraft(splitKey, { references: [overviewRef] }) })
       await actClick(sendBtn)
       await waitForCondition(() => openCalls.length === 1)
-      assert.equal(submittedPayloads[0]?.text, '')
-      assert.deepEqual(submittedPayloads[0]?.references, [overviewRef])
-      assert.deepEqual(openCalls[0], {
-        target: { kind: 'conversation', conversationId: 99 },
-        opts: {
-          history: 'replace',
-          tabMode: 'pinned',
-          split: true,
-          replaceTarget: { kind: 'agent', profileId: 'assistant' },
-        },
-      })
-    } finally {
-      conversationsApi.create = origCreate
-      conversationsApi.submitInput = origSubmitInput
-    }
+      assert.deepEqual(submitted[0], { text: '', origin: 'human', references: [overviewRef] })
+      assert.deepEqual(openCalls[0], { target: { kind: 'conversation', conversationId: 99 }, opts: { history: 'replace', tabMode: 'pinned', split: true, replaceTarget: { kind: 'agent', profileId: 'assistant' } } })
+    } finally { conversationsApi.create = origCreate; conversationsApi.submitInput = origSubmit }
+    cleanup()
+
+    // @ completion reference capsule
+    setTouch(false)
+    const noteRef = { provider: 'plugin:docs', id: 'topics/overview.md', label: 'Vault Overview', hint: 'Docs · topics/overview.md', icon: 'file-text', target: 'screen:plugin:docs/library?path=topics%2Foverview.md' }
+    const cRoot = await mountStandby(makeStandbyStore({
+      uiContributions: [{ pluginId: 'plugin:docs', surface: 'composer.completer', spec: { id: 'doc-refs', label: { en: 'Docs', 'zh-CN': '文档库' }, trigger: '@', priority: 80, source: { kind: 'doc', name: 'refs', itemsField: 'items' } } }],
+      pluginDocs: { 'plugin:docs/refs': { items: [{ id: 'topics/overview.md', label: 'Vault Overview', insertText: '', hint: 'Docs · topics/overview.md', icon: 'file-text', reference: noteRef }] } },
+    }))
+    await waitForComposerEditor(cRoot.host)
+    await actType(q<HTMLTextAreaElement>('textarea.composer-textarea', cRoot.host)!, '参考 @over'); await act(async () => {})
+    assert.equal(qa('.composer-completion-popover [role="option"]', cRoot.host).length, 1)
+    await actKey(window, 'Enter'); await act(async () => {})
+    assert.deepEqual([getStandbyDraft(keyOf('primary', 'assistant')).text, getStandbyDraft(keyOf('primary', 'assistant')).references], ['参考 ', [noteRef]])
+    assert.equal(qa('.composer-attachments .composer-file-ref-chip', cRoot.host).length, 1)
   })
 
-  test('openAgentStandby(split:true) & openTarget sync focusedPanel and focus split standby composer on initial & repeat calls', async () => {
-    stubMatchMedia(() => false)
-    const store = makeStandbyStore({
-      primaryTarget: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' },
-      rightTarget: null,
-      focusedPanel: 'primary',
-    })
+  test('openAgentStandby(split:true) syncs focusedPanel, focuses split composer, and binds nodeId/cwd idempotently', async () => {
+    setTouch(false)
+    const store = makeStandbyStore({ primaryTarget: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' }, rightTarget: null, focusedPanel: 'primary' })
     const port = createPluginClientHostPort(store)
+    mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(DualPanelStage, { showPrimarySearch: true })))
+    const search = q<HTMLInputElement>('[data-testid="primary-search"]', mounted.host)!
+    search.focus()
 
-    function DualPanelStage() {
-      const { primaryTarget, rightTarget, rightOpen } = useLocationTargets()
-      return e(
-        'div',
-        null,
-        e(
-          'div',
-          { 'data-helmx-panel': 'primary' },
-          e('input', { type: 'text', 'data-testid': 'primary-search' }),
-          primaryTarget.kind === 'agent' ? e(AgentStandbyPane, { profileId: primaryTarget.profileId }) : null,
-        ),
-        rightOpen && rightTarget?.kind === 'agent'
-          ? e(
-              'div',
-              { 'data-helmx-panel': 'split' },
-              e(AgentStandbyPane, { profileId: rightTarget.profileId, isSplit: true }),
-            )
-          : null,
-      )
-    }
-
-    mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(DualPanelStage)))
-    const primarySearch = mounted.host.querySelector<HTMLInputElement>('[data-testid="primary-search"]')!
-    primarySearch.focus()
-    assert.ok(document.activeElement === primarySearch && store.getFocusedPanel() === 'primary')
-
-    await act(async () => {
-      port.openAgentStandby('coder', {
-        split: true,
-        references: [{ provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview' }],
-      })
-    })
+    await act(async () => { port.openAgentStandby('coder', { split: true, references: [{ provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview' }] }) })
     assert.equal(store.getFocusedPanel(), 'split')
-    const splitPm = await waitForManagedEditable(mounted.host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!)
-    await waitForCondition(() => document.activeElement === splitPm)
-    assert.ok(document.activeElement === splitPm)
+    const splitPm = await waitForComposerEditor(q('[data-helmx-panel="split"]', mounted.host)!)
+    await expectFocus(splitPm)
 
-    await act(async () => {
-      store.actions.setFocusedPanel('primary')
-      primarySearch.focus()
-    })
-    assert.ok(store.getFocusedPanel() === 'primary' && document.activeElement === primarySearch)
-
-    await act(async () => {
-      port.openAgentStandby('coder', {
-        split: true,
-        references: [{ provider: 'core:workspace', id: 'topics/linked.md', label: 'Linked Note' }],
-      })
-    })
+    await act(async () => { store.actions.setFocusedPanel('primary'); search.focus() })
+    await act(async () => { port.openAgentStandby('coder', { split: true, references: [{ provider: 'core:workspace', id: 'topics/linked.md', label: 'Linked Note' }] }) })
     assert.equal(store.getFocusedPanel(), 'split')
-    await waitForCondition(() => document.activeElement === splitPm)
-    assert.ok(document.activeElement === splitPm)
+    await expectFocus(splitPm)
 
-    await act(async () => {
-      store.actions.openTarget({ kind: 'agent', profileId: 'assistant' })
-    })
+    await act(async () => { store.actions.openTarget({ kind: 'agent', profileId: 'assistant' }) })
     assert.equal(store.getFocusedPanel(), 'primary')
-
-    await act(async () => {
-      store.actions.openTarget({ kind: 'agent', profileId: 'coder' }, { split: true, focus: false })
-    })
+    await act(async () => { store.actions.openTarget({ kind: 'agent', profileId: 'coder' }, { split: true, focus: false }) })
     assert.equal(store.getFocusedPanel(), 'primary')
-  })
+    cleanup()
 
-  test('openAgentStandby with nodeId/cwd binds the split standby to that node env and stages the draft there', async () => {
-    stubMatchMedia(() => false)
-    const store = makeStandbyStore({
-      primaryTarget: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' },
-      rightTarget: null,
-      focusedPanel: 'primary',
+    setTouch(false)
+    const envStore = makeStandbyStore({ primaryTarget: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' }, rightTarget: null, focusedPanel: 'primary' })
+    const envPort = createPluginClientHostPort(envStore)
+    mounted = await mountDomRoot(e(HostStoreProviders, { value: envStore }, e(DualPanelStage)))
+    const openEnv = () => act(async () => {
+      envPort.openAgentStandby('coder', { split: true, nodeId: 'remote-1', cwd: 'C:\\work\\repo', appendText: 'Install psmux for me\n', dedupeToken: 'Install psmux for me' })
     })
-    const port = createPluginClientHostPort(store)
+    await openEnv()
+    const frame = envStore.getRightStage().tabs[0]
+    assert.ok(envStore.getFocusedPanel() === 'split' && frame?.kind === 'agent' && frame.nodeId === 'remote-1' && frame.cwd === 'C:\\work\\repo')
+    const boundKey = keyOf('split', 'coder', { nodeId: 'remote-1', cwd: 'C:\\work\\repo' })
+    assert.deepEqual([getStandbyDraft(boundKey).envCustomized, getStandbyDraft(boundKey).envNodeId, getStandbyDraft(boundKey).envCwd, getStandbyDraft(boundKey).text], [true, 'remote-1', 'C:\\work\\repo', 'Install psmux for me\n'])
 
-    // Mirrors App.tsx: the pane key and props carry the target's env so the bound draft is the one rendered.
-    function EnvAwareStage() {
-      const { primaryTarget, rightTarget, rightOpen } = useLocationTargets()
-      return e(
-        'div',
-        null,
-        e(
-          'div',
-          { 'data-helmx-panel': 'split' },
-          rightOpen && rightTarget?.kind === 'agent'
-            ? e(AgentStandbyPane, {
-                profileId: rightTarget.profileId,
-                nodeId: rightTarget.nodeId,
-                cwd: rightTarget.cwd,
-                isSplit: true,
-              })
-            : null,
-        ),
-        primaryTarget.kind === 'agent'
-          ? e(AgentStandbyPane, { profileId: primaryTarget.profileId, nodeId: primaryTarget.nodeId, cwd: primaryTarget.cwd })
-          : null,
-      )
-    }
-
-    mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(EnvAwareStage)))
-
-    await act(async () => {
-      port.openAgentStandby('coder', {
-        split: true,
-        nodeId: 'remote-1',
-        cwd: 'C:\\work\\repo',
-        appendText: 'Install psmux for me\n',
-        dedupeToken: 'Install psmux for me',
-      })
-    })
-
-    // Navigation target carries the env and the pane renders the inherited environment as its own draft env.
-    assert.equal(store.getFocusedPanel(), 'split')
-    const splitFrame = store.getRightStage().tabs[0]
-    assert.ok(splitFrame !== undefined && splitFrame.kind === 'agent')
-    assert.ok(splitFrame.kind === 'agent' && splitFrame.nodeId === 'remote-1' && splitFrame.cwd === 'C:\\work\\repo')
-    const boundKey = standbyDraftKey({ panel: 'split', profileId: 'coder', nodeId: 'remote-1', cwd: 'C:\\work\\repo' })
-    const draft = getStandbyDraft(boundKey)
-    assert.equal(draft.envCustomized, true)
-    assert.equal(draft.envNodeId, 'remote-1')
-    assert.equal(draft.envCwd, 'C:\\work\\repo')
-    assert.equal(draft.text, 'Install psmux for me\n')
-
-    // The env-scoped draft text is what the rendered composer shows (not the env-less draft).
-    const splitPane = mounted.host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
-    assert.ok(splitPane !== null)
-    const editor = await waitForManagedEditable(splitPane)
+    const splitPane = q('[data-helmx-panel="split"]', mounted.host)!
+    const editor = await waitForComposerEditor(splitPane)
     await waitForCondition(() => (editor.textContent ?? '').includes('Install psmux for me'))
-    assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'coder' })).text, '')
-    await waitForCondition(() => document.activeElement === editor)
-    assert.ok(document.activeElement === editor)
+    assert.equal(getStandbyDraft(keyOf('split', 'coder')).text, '')
+    await expectFocus(editor)
 
-    // Re-opening the same env-bound standby with the same dedupe token is idempotent (no duplicate text or frame).
-    await act(async () => {
-      port.openAgentStandby('coder', {
-        split: true,
-        nodeId: 'remote-1',
-        cwd: 'C:\\work\\repo',
-        appendText: 'Install psmux for me\n',
-        dedupeToken: 'Install psmux for me',
-      })
-    })
-    assert.equal(store.getRightStage().tabs.length, 1)
+    await openEnv()
+    assert.equal(envStore.getRightStage().tabs.length, 1)
     assert.equal(getStandbyDraft(boundKey).text, 'Install psmux for me\n')
-
-    // The bound pane exposes its inherited environment in the env bar (cwd input reflects the draft env).
-    const cwdInput = splitPane.querySelector<HTMLInputElement>('input.composer-env-cwd-input')
-    assert.ok(cwdInput !== null && cwdInput.value === 'C:\\work\\repo')
-  })
-
-  test('StandbyComposer @ completion item carrying reference strips token and stages deduped capsule', async () => {
-    stubMatchMedia(() => false)
-    const noteRef = {
-      provider: 'plugin:docs',
-      id: 'topics/overview.md',
-      label: 'Vault Overview',
-      hint: 'Docs · topics/overview.md',
-      icon: 'file-text',
-      target: 'screen:plugin:docs/library?path=topics%2Foverview.md',
-    }
-    const store = makeStandbyStore({
-      uiContributions: [
-        {
-          pluginId: 'plugin:docs',
-          surface: 'composer.completer',
-          spec: {
-            id: 'doc-refs',
-            label: { en: 'Docs', 'zh-CN': '文档库' },
-            trigger: '@',
-            priority: 80,
-            source: { kind: 'doc', name: 'refs', itemsField: 'items' },
-          },
-        },
-      ],
-      pluginDocs: {
-        'plugin:docs/refs': {
-          items: [
-            {
-              id: 'topics/overview.md',
-              label: 'Vault Overview',
-              insertText: '',
-              hint: 'Docs · topics/overview.md',
-              icon: 'file-text',
-              reference: noteRef,
-            },
-          ],
-        },
-      },
-    })
-
-    const root = await mountStandby(store)
-    const editor = await waitForManagedEditable(root.host)
-    const ta = root.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    await actType(ta, '参考 @over')
-    await act(async () => {})
-    assert.ok(editor !== null)
-    assert.equal(root.host.querySelectorAll('.composer-completion-popover [role="option"]').length, 1)
-
-    await actKey(window, 'Enter')
-    await act(async () => {})
-
-    const primaryKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
-    assert.equal(getStandbyDraft(primaryKey).text, '参考 ')
-    assert.deepEqual(getStandbyDraft(primaryKey).references, [noteRef])
-    assert.equal(root.host.querySelectorAll('.composer-attachments .composer-file-ref-chip').length, 1)
+    assert.equal(q<HTMLInputElement>('input.composer-env-cwd-input', splitPane)?.value, 'C:\\work\\repo')
   })
 })

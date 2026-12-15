@@ -9,2050 +9,950 @@
  * 5) 主控分层唤醒（review 越过长跑成员、无唤醒 done 触发 stall、inflightReport 权威恢复、跨重启补报）；
  * 6) 唤醒投递游标推进与回合结算竞态：回合先结算时已结算的 inflight 唤醒先归并，静默退场续催与兜底 [blocker] 不被吞掉。
  */
-import { afterAll, beforeAll, describe, test } from 'vitest'
+import { afterAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 
-import { HelmxError } from '@helmx/protocol'
-import { KernelRuntime } from '@helmx/kernel'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
+import type { KernelRuntime } from '@helmx/kernel'
 import { actionToolResult } from '@helmx/kernel/testing'
-import { createPlatform } from '@helmx/platform'
+import { createMemoryDoc, createProxyMock, makeConversationSummary } from '@helmx/test-kit'
+import { PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, type PlanningOrchestrationToolsCapability } from '../src/contracts.js'
+import { assertRejectsCode, cleanupWorktreeLikeUser, createGitTemplate, deferred, makeFauxProvider, useTempDir, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
 import {
-  PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
-  type PlanningOrchestrationToolsCapability,
-} from '../src/contracts.js'
-import {
-  cleanupWorktreeLikeUser,
-  createGitTemplate,
-  deferred,
-  makeFauxProvider,
-  useTempDir,
-  waitFor,
-  type FauxProviderHandle,
-} from './helpers/plugin-test-env.js'
-import {
-  WORKFLOW_ID,
-  captureRequestMeta,
-  openSwarmEnv,
-  openSwarmRuntime,
-  setSwarmRoleResponses,
-  type SwarmTestEnv,
-  fauxToolMsg,
-  swarmInvoke,
-  readBoardPosts,
-  waitBoardPost,
-  waitSwarmIdle,
+  WORKFLOW_ID, captureRequestMeta, createSwarmSquad, fauxBash, fauxBoardPost, fauxToolMsg, openSwarmEnv,
+  openSwarmRuntime, readBoardPosts, setSwarmRoleResponses, swarmInvoke, useSharedSwarmEnv, waitBoardPost, waitSwarmIdle,
 } from './helpers/swarm-integration-env.js'
 import { createCollabGroupRuntime } from '../src/swarm/group-store.js'
 import type { CollabGroupRuntime } from '../src/swarm/contracts.js'
 import { FORKED_CHILD_CONTEXT_GUIDANCE } from '../src/shared-helpers.js'
-import {
-  SWARM_PLUGIN_ID,
-  SWARM_TOOL_NAMES,
-  WORKER_TAG,
-  createSwarmPlugin,
-  resolveSwarmConfig,
-  type BoardPost,
-  type BoardViewDoc,
-  type CollabGroupRecord,
-} from '../src/swarm.js'
-import { createEnvFabric } from '@helmx/envfabric'
+import { SWARM_PLUGIN_ID, SWARM_TOOL_NAMES, WORKER_TAG, resolveSwarmConfig, type BoardPost, type CollabGroupRecord } from '../src/swarm.js'
 
-// 跨多个真实模型回合的链式等待（dispatch → 回合 → 续催/主控唤醒）：CI 在 4 vCPU 上并发 ~28 分片，
-// 链路可超过 waitFor 默认 5s；与 workflow/subagent 测试的链式等待惯例一致。
 const CHAIN_WAIT_MS = 20_000
+
+const groupFile = (dataDir: string, groupId: string, name: 'meta.json' | 'board.jsonl') =>
+  join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId, name)
+const readGroupMeta = (dataDir: string, groupId: string) =>
+  JSON.parse(readFileSync(groupFile(dataDir, groupId, 'meta.json'), 'utf8')) as CollabGroupRecord
+const mutateGroupMeta = (dataDir: string, groupId: string, mutate: (meta: CollabGroupRecord) => void): CollabGroupRecord => {
+  const meta = readGroupMeta(dataDir, groupId); mutate(meta)
+  writeFileSync(groupFile(dataDir, groupId, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
+  return meta
+}
+const appendDiskPost = (dataDir: string, groupId: string, post: BoardPost) => {
+  const p = groupFile(dataDir, groupId, 'board.jsonl')
+  const posts = readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as BoardPost)
+  writeFileSync(p, `${[...posts, post].map((x) => JSON.stringify(x)).join('\n')}\n`, 'utf8')
+}
+const getInputEntries = async (kernel: KernelRuntime, convId: number, limit = 50) =>
+  (await kernel.conversations.getConversationDetail(convId, { limit })).entries.filter((e) => e.kind === 'helmx.input')
+const getBoardReportEntries = async (kernel: KernelRuntime, convId: number, limit = 50) =>
+  (await getInputEntries(kernel, convId, limit)).filter((e) => JSON.stringify(e.data ?? '').includes('swarm_board_report'))
+const findInputData = async (kernel: KernelRuntime, convId: number, pred: (d: { id?: string; meta?: Record<string, unknown> }) => boolean, limit = 30) =>
+  (await getInputEntries(kernel, convId, limit)).find((e) => typeof e.data === 'object' && e.data !== null && pred(e.data as { id?: string; meta?: Record<string, unknown> }))?.data as { id?: string; meta: Record<string, unknown> } | undefined
+
+async function execDerivedTool<TOut>(kernel: KernelRuntime, toolName: string, input: Record<string, unknown>, ctx: { conversationId: number; callId?: string }) {
+  const spec = kernel.plugins.listTools().find((t) => t.name === toolName)
+  assert.ok(spec && spec.sourceKind === 'action', `expected derived action tool ${toolName}`)
+  const normalized = actionToolResult(await kernel.plugins.executeTool(toolName, input, ctx), input, (text) => text, {
+    structuredOutputSchema: spec.structuredOutputSchema, presentationMetaSchema: spec.presentationMetaSchema,
+    projectPresentationMeta: spec.projectPresentationMeta, formatOutput: spec.formatOutput, toolName: spec.name,
+  })
+  return { output: normalized.output.map((b) => b.text).join(''), structuredOutput: normalized.structuredOutput as TOut }
+}
+
+const extractUserText = (messages: readonly unknown[]): string =>
+  (messages as Array<{ role?: string; content?: unknown }>).filter((m) => m.role === 'user')
+    .map((m) => typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((b) => (typeof b === 'object' && b !== null && 'text' in b ? String((b as { text: unknown }).text) : '')).join('\n') : '')
+    .join('\n')
+const waitWorkerDoing = (kernel: KernelRuntime, convId: number, substr: string) =>
+  waitFor(() => (kernel.conversations.getConversation(convId).doing ?? '').includes(substr), { timeoutMs: CHAIN_WAIT_MS })
+const assertMatches = (text: string, patterns: readonly RegExp[]) => { for (const p of patterns) assert.match(text, p) }
 
 describe('builtin:swarm board routing, settlement & self-healing', { concurrent: true }, () => {
   const gitTemplate = createGitTemplate()
   afterAll(() => gitTemplate.cleanup())
 
   describe('shared routing runtime', { sequential: true }, () => {
-    let sharedRoot = ''
-    let sharedEnv: SwarmTestEnv | undefined
+    const getEnv = useSharedSwarmEnv(gitTemplate, 'helmx-swarm-routing-shared-')
 
-    beforeAll(async () => {
-      sharedRoot = mkdtempSync(join(tmpdir(), 'helmx-swarm-routing-shared-'))
-      sharedEnv = await openSwarmEnv(sharedRoot, gitTemplate)
-    })
-
-    afterAll(async () => {
-      await sharedEnv?.close().catch(() => {})
-      if (sharedRoot) rmSync(sharedRoot, { recursive: true, force: true })
-    })
-
-  test('swarm-int3: forkFrom clean anchor, direct targeting & passive wake=false coalescing, abort_worker brake, switch_worker_model, inspect_worker, and @ completions', async () => {
-    const env = sharedEnv!
-    try {
+    test('swarm-int3: forkFrom clean anchor, direct targeting & passive wake=false coalescing, abort_worker brake, switch_worker_model, inspect_worker, and @ completions', async () => {
+      const env = getEnv()
       const { kernel } = env.app
-      const coord = await kernel.conversations.createConversation({ title: 'Context Coordinator', profileId: 'assistant', cwd: env.repoDir })
+      try {
+        const coord = await env.createCoord('Context Coordinator')
+        env.faux.setResponses([fauxAssistantMessage('Architecture context: token format is v3-hmac.')])
+        await kernel.conversations.submitInput(coord.id, 'Remember architecture token format v3-hmac')
+        await env.waitIdle(coord.id)
+        const { groupId } = await env.createGroup(coord.id, 'Fork & Routing Squad')
 
-      // Seed real history on coordinator before forking
-      env.faux.setResponses([fauxAssistantMessage('Architecture context: token format is v3-hmac.')])
-      await kernel.conversations.submitInput(coord.id, 'Remember architecture token format v3-hmac')
-      await kernel.conversations.waitForIdle(coord.id)
-
-      const { groupId } = (await swarmInvoke(kernel, 'create_group',
-        { title: 'Fork & Routing Squad', conversationId: coord.id, },
-      )) as { groupId: string }
-
-      // Dispatch forked worker (forkFrom: 'coordinator' without explicit entryId)
-      let forkedSawHistory = false
-      setSwarmRoleResponses(env.faux, {
-        coder: [
-          (ctx) => {
-            forkedSawHistory = JSON.stringify(ctx.messages).includes('v3-hmac')
-            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'forked ready' })
-          },
-          fauxAssistantMessage('Forked worker parked.'),
-        ],
-        coordinator: [fauxAssistantMessage('Coordinator noted forked worker stall.')],
-      })
-      const coder = (await swarmInvoke(kernel, 'dispatch_worker',
-        { prompt: 'Stand by with forked context.', name: 'coder', forkFrom: 'coordinator' }, coord.id,
-      )) as { workerConversationId: number }
-      await waitSwarmIdle(kernel, coder.workerConversationId, coord.id)
-      assert.equal(forkedSawHistory, true, 'forkFrom="coordinator" must inherit clean parent conversation history')
-      assert.deepEqual(kernel.conversations.getConversation(coder.workerConversationId).tags, [WORKER_TAG], 'forked worker must have swarm-worker tag only')
-
-      // Verify inspect_worker & @ completion action
-      const inspected = (await swarmInvoke(kernel, 'inspect_worker', { groupId, name: 'coder' },
-        coord.id)) as { conversationId: number; name: string; groupId: string }
-      assert.equal(inspected.conversationId, coder.workerConversationId)
-      assert.equal(inspected.name, 'coder')
-      assert.equal(inspected.groupId, groupId)
-
-      const atItems = (await swarmInvoke(kernel, 'complete_board_members',
-        { query: 'cod', conversationId: coord.id }, coord.id,
-      )) as {
-        items: Array<{
-          id: string
-          label: string
-          insertText: string
-          reference: { provider: string; id: string; label: string; icon: string; target: string }
-        }>
-      }
-      assert.deepEqual(atItems.items.map((i) => i.id), ['coder'])
-      assert.equal(atItems.items[0]!.insertText, '')
-      assert.equal(atItems.items[0]!.reference.provider, SWARM_PLUGIN_ID)
-      assert.equal(atItems.items[0]!.reference.id, 'member:coder')
-      assert.equal(atItems.items[0]!.reference.target, `conversation:${coder.workerConversationId}`)
-
-      const coordAllItems = (await swarmInvoke(kernel, 'complete_board_members',
-        { query: '', conversationId: coord.id }, coord.id,
-      )) as typeof atItems
-      const allItem = coordAllItems.items.find((i) => i.id === 'all')!
-      assert.equal(allItem.insertText, '')
-      assert.equal(allItem.reference.id, 'member:all')
-      assert.equal(allItem.reference.target, `plugin:${SWARM_PLUGIN_ID}/groups`)
-
-      const workerAtItems = (await swarmInvoke(kernel, 'complete_board_members',
-        { query: '', conversationId: coder.workerConversationId }, coder.workerConversationId,
-      )) as typeof atItems
-      const coordItem = workerAtItems.items.find((i) => i.id === 'coordinator')!
-      assert.equal(coordItem.insertText, '')
-      assert.equal(coordItem.reference.id, 'member:coordinator')
-      assert.equal(coordItem.reference.target, `plugin:${SWARM_PLUGIN_ID}/groups`)
-
-      // Passive comment (wake: false default) MUST NOT wake idle coder
-      const beforeCompletionSeq = kernel.conversations.getConversation(coder.workerConversationId).completionSeq
-      const statusBeforePassive = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId })) as BoardViewDoc
-      const coderBefore = statusBeforePassive.members.find((m) => m.name === 'coder')!
-      const commentRes = (await swarmInvoke(kernel, 'board_post',
-        { groupId, to: ['coder'], kind: 'comment', body: 'Passive heads-up note #A', },
-      )) as { post: BoardPost }
-      assert.equal(commentRes.post.wake, false)
-      await Promise.resolve()
-      assert.equal(kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID), 0, 'passive comment must not schedule any wakeup task')
-      const statusAfterPassive = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId })) as BoardViewDoc
-      const coderAfter = statusAfterPassive.members.find((m) => m.name === 'coder')!
-      assert.equal(coderAfter.pendingWakeupSeq, coderBefore.pendingWakeupSeq, 'passive comment must not advance pendingWakeupSeq')
-      assert.equal(coderAfter.liveState, 'idle')
-      await kernel.conversations.waitForIdle(coder.workerConversationId)
-      assert.equal(
-        kernel.conversations.getConversation(coder.workerConversationId).completionSeq,
-        beforeCompletionSeq,
-        'comment(wake=false) must not wake an idle member',
-      )
-
-      // Subsequent wake=true handoff sweeps BOTH the passive comment AND the handoff into one wakeup!
-      let sweptPrompt = ''
-      const slowGate = deferred<void>()
-      setSwarmRoleResponses(env.faux, {
-        coder: [
-          async (ctx) => {
-            sweptPrompt = JSON.stringify(ctx.messages.slice(-2))
-            await slowGate.promise
-            return fauxAssistantMessage('Should be aborted before finishing')
-          },
-        ],
-      })
-      await swarmInvoke(kernel, 'board_post',
-        { groupId, to: ['coder'], kind: 'handoff', body: 'Active QA handoff #B', },
-      )
-      await waitFor(() => sweptPrompt !== '', { timeoutMs: CHAIN_WAIT_MS })
-      assert.match(sweptPrompt, /Passive heads-up note #A/, 'wakeup envelope must sweep prior wake=false comment')
-      assert.match(sweptPrompt, /Active QA handoff #B/)
-
-      // While coder is working: switch_worker_model performs a live hot-switch (appliedMode='live') without aborting; abort_worker still stops in place!
-      const liveSwitched = (await swarmInvoke(kernel, 'switch_worker_model',
-        { groupId, name: 'coder', model: 'faux/faux-2' }, coord.id,
-      )) as { model: string; appliedMode: string }
-      assert.equal(liveSwitched.model, 'faux/faux-2')
-      assert.equal(liveSwitched.appliedMode, 'live')
-      assert.equal(kernel.conversations.getConversation(coder.workerConversationId).model, 'faux/faux-2')
-
-      const abortPromise = swarmInvoke(kernel, 'abort_worker', { groupId, name: 'coder' },
-        coord.id) as Promise<{ aborted: boolean }>
-      slowGate.resolve()
-      const abortRes = await abortPromise
-      assert.equal(abortRes.aborted, true)
-      await kernel.conversations.waitForIdle(coder.workerConversationId)
-
-      // Once idle: switch_worker_model switches model in place with appliedMode='idle'!
-      const switched = (await swarmInvoke(kernel, 'switch_worker_model',
-        { groupId, name: 'coder', model: 'faux/faux-1' }, coord.id,
-      )) as { model: string; appliedMode: string }
-      assert.equal(switched.model, 'faux/faux-1')
-      assert.equal(switched.appliedMode, 'idle')
-      assert.equal(kernel.conversations.getConversation(coder.workerConversationId).model, 'faux/faux-1')
-
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
-    } finally {
-      env.faux.setResponses([])
-    }
-  })
-
-  test('swarm-int6: multi-tool-round worker turn settles once — no mid-turn silent-exit nudge, no false system blocker, single post-done coordinator report', async () => {
-    const env = sharedEnv!
-    const { app, faux, repoDir } = env
-    let groupId = ''
-    let coordId = 0
-    try {
-      const coord = await app.kernel.conversations.createConversation({ title: 'Handover Coord', profileId: 'assistant', cwd: repoDir })
-      coordId = coord.id
-      const created = (await swarmInvoke(app.kernel, 'create_group',
-        { title: 'Handover Squad', conversationId: coord.id, },
-      )) as { groupId: string }
-      groupId = created.groupId
-
-      // Worker turn: two plain bash rounds (each ends in a pi-durable run handOver to a new generation task),
-      // then the done post, then the final answer text. Pre-fix every handOver emitted a spurious turn_settled:
-      // the first fired a silent-exit nudge mid-turn and the second auto-posted a false system [blocker].
-      setSwarmRoleResponses(faux, {
-        coder: [
-          fauxToolMsg('bash', { command: 'echo step one' }),
-          fauxToolMsg('bash', { command: 'echo step two' }),
-          fauxToolMsg('swarm_board_post',
-            { to: ['coordinator'], kind: 'done', body: 'Shipped after two tool rounds.' },
-          ),
-          fauxAssistantMessage('Final summary after the done post.'),
-        ],
-        coordinator: [fauxAssistantMessage('Coordinator received the final done report.')],
-      })
-
-      const worker = (await swarmInvoke(app.kernel, 'dispatch_worker',
-        { prompt: 'Run two tool steps, then post done.', name: 'coder' }, coord.id,
-      )) as { workerConversationId: number }
-
-      await waitSwarmIdle(app.kernel, worker.workerConversationId, coord.id)
-
-      // 1) Board carries only the coordinator brief and the worker done — no system blocker, no stall, no echo posts.
-      const read = (await app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as { posts: BoardPost[] }
-      assert.equal(
-        read.posts.filter((p) => p.from === 'system').length,
-        0,
-        `system posts must stay empty, got ${JSON.stringify(read.posts.filter((p) => p.from === 'system'))}`,
-      )
-      assert.equal(read.posts.filter((p) => p.kind === 'done' && p.from === 'coder').length, 1)
-
-      // 2) The worker conversation never received a silent-exit nudge (mid-turn settlement misfire).
-      const workerDetail = await app.kernel.conversations.getConversationDetail(worker.workerConversationId, { limit: 50 })
-      assert.equal(
-        workerDetail.entries.some((e) => JSON.stringify(e.data ?? '').includes('swarm_silent_exit_nudge')),
-        false,
-        'no silent-exit nudge may be queued while the worker is mid-turn',
-      )
-
-      // 3) The coordinator received exactly one board report, covering the done post.
-      const coordDetail = await app.kernel.conversations.getConversationDetail(coord.id, { limit: 50 })
-      const reportInputs = coordDetail.entries.filter(
-        (e) => e.kind === 'helmx.input' && JSON.stringify(e.data ?? '').includes('swarm_board_report'),
-      )
-      assert.equal(reportInputs.length, 1, `expected exactly one coordinator report, got ${reportInputs.length}`)
-      assert.match(JSON.stringify(reportInputs[0]!.data ?? ''), /\[done\] @coder/)
-    } finally {
-      if (groupId && coordId) {
-        await app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coordId }).catch(() => {})
-      }
-      faux.setResponses([])
-    }
-  })
-
-  test('swarm-int16: switch_worker_model effort+prompt one-shot resume, board_status model summary, and 0-token peer hop circuit breaker', async () => {
-    const env = sharedEnv!
-    try {
-      const { kernel } = env.app
-      await kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxPeerHopsWithoutCoordinator: 2 })
-      const coord = await kernel.conversations.createConversation({ title: 'Swarm Polish Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId } = (await swarmInvoke(kernel, 'create_group',
-        { title: 'Polish Squad', conversationId: coord.id, },
-      )) as { groupId: string }
-
-      const execSwarmDerived = async <TOut>(
-        toolName: string,
-        input: Record<string, unknown>,
-        ctx: { conversationId: number; callId?: string },
-      ): Promise<{ output: string; structuredOutput: TOut }> => {
-        const spec = kernel.plugins.listTools().find((t) => t.name === toolName)
-        assert.ok(spec && spec.sourceKind === 'action', `expected derived action tool ${toolName}`)
-        const raw = await kernel.plugins.executeTool(toolName, input, ctx)
-        const normalized = actionToolResult(raw, input, (text) => text, {
-          structuredOutputSchema: spec.structuredOutputSchema,
-          presentationMetaSchema: spec.presentationMetaSchema,
-          projectPresentationMeta: spec.projectPresentationMeta,
-          formatOutput: spec.formatOutput,
-          toolName: spec.name,
+        let forkedSawHistory = false
+        setSwarmRoleResponses(env.faux, {
+          coder: [
+            (ctx) => { forkedSawHistory = JSON.stringify(ctx.messages).includes('v3-hmac'); return fauxBoardPost(['coordinator'], 'comment', 'forked ready') },
+            fauxAssistantMessage('Forked worker parked.'),
+          ],
+          coordinator: [fauxAssistantMessage('Coordinator noted forked worker stall.')],
         })
-        return {
-          output: normalized.output.map((b) => b.text).join(''),
-          structuredOutput: normalized.structuredOutput as TOut,
+        const coder = await env.dispatchWorker({ prompt: 'Stand by with forked context.', name: 'coder', forkFrom: 'coordinator' }, coord.id)
+        await waitSwarmIdle(kernel, coder.workerConversationId, coord.id)
+        assert.equal(forkedSawHistory, true, 'forkFrom="coordinator" must inherit clean parent conversation history')
+        assert.deepEqual(kernel.conversations.getConversation(coder.workerConversationId).tags, [WORKER_TAG])
+
+        const inspected = await env.invoke<{ conversationId: number; name: string; groupId: string }>('inspect_worker', { groupId, name: 'coder' }, coord.id)
+        assert.deepEqual({ conversationId: inspected.conversationId, name: inspected.name, groupId: inspected.groupId }, { conversationId: coder.workerConversationId, name: 'coder', groupId })
+
+        type AtResult = { items: Array<{ id: string; insertText: string; reference: { provider: string; id: string; target: string } }> }
+        for (const c of [
+          { query: 'cod', convId: coord.id, id: 'coder', refId: 'member:coder', target: `conversation:${coder.workerConversationId}`, exactIds: ['coder'] },
+          { query: '', convId: coord.id, id: 'all', refId: 'member:all', target: `plugin:${SWARM_PLUGIN_ID}/groups` },
+          { query: '', convId: coder.workerConversationId, id: 'coordinator', refId: 'member:coordinator', target: `plugin:${SWARM_PLUGIN_ID}/groups` },
+        ]) {
+          const res = await env.invoke<AtResult>('complete_board_members', { query: c.query, conversationId: c.convId }, c.convId)
+          if (c.exactIds) assert.deepEqual(res.items.map((i) => i.id), c.exactIds)
+          const item = res.items.find((i) => i.id === c.id)!
+          assert.deepEqual({ insertText: item.insertText, provider: item.reference.provider, id: item.reference.id, target: item.reference.target },
+            { insertText: '', provider: SWARM_PLUGIN_ID, id: c.refId, target: c.target })
         }
+
+        // Passive comment (wake: false) must not wake idle coder
+        const beforeSeq = kernel.conversations.getConversation(coder.workerConversationId).completionSeq
+        const coderBefore = (await env.boardStatus(groupId)).members.find((m) => m.name === 'coder')!
+        const commentRes = await env.invoke<{ post: BoardPost }>('board_post', { groupId, to: ['coder'], kind: 'comment', body: 'Passive heads-up note #A' })
+        assert.equal(commentRes.post.wake, false)
+        await Promise.resolve()
+        assert.equal(kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID), 0)
+        const coderAfter = (await env.boardStatus(groupId)).members.find((m) => m.name === 'coder')!
+        assert.deepEqual({ pendingWakeupSeq: coderAfter.pendingWakeupSeq, liveState: coderAfter.liveState }, { pendingWakeupSeq: coderBefore.pendingWakeupSeq, liveState: 'idle' })
+        await env.waitIdle(coder.workerConversationId)
+        assert.equal(kernel.conversations.getConversation(coder.workerConversationId).completionSeq, beforeSeq)
+
+        // Subsequent wake=true handoff sweeps BOTH passive comment AND handoff into one wakeup
+        let sweptPrompt = ''
+        const slowGate = deferred<void>()
+        setSwarmRoleResponses(env.faux, {
+          coder: [async (ctx) => { sweptPrompt = JSON.stringify(ctx.messages.slice(-2)); await slowGate.promise; return fauxAssistantMessage('Should be aborted') }],
+        })
+        await env.invoke('board_post', { groupId, to: ['coder'], kind: 'handoff', body: 'Active QA handoff #B' })
+        await waitFor(() => sweptPrompt !== '', { timeoutMs: CHAIN_WAIT_MS })
+        assertMatches(sweptPrompt, [/Passive heads-up note #A/, /Active QA handoff #B/])
+
+        // Live hot-switch while working -> abort_worker -> idle switch
+        const assertSwitchModel = async (model: string, expectedMode: 'live' | 'idle') => {
+          const res = await env.invoke<{ model: string; appliedMode: string }>('switch_worker_model', { groupId, name: 'coder', model }, coord.id)
+          assert.deepEqual([res.model, res.appliedMode, kernel.conversations.getConversation(coder.workerConversationId).model], [model, expectedMode, model])
+        }
+        await assertSwitchModel('faux/faux-2', 'live')
+        const abortPromise = env.invoke<{ aborted: boolean }>('abort_worker', { groupId, name: 'coder' }, coord.id)
+        slowGate.resolve()
+        assert.equal((await abortPromise).aborted, true)
+        await env.waitIdle(coder.workerConversationId)
+        await assertSwitchModel('faux/faux-1', 'idle')
+
+        await env.waitSwarmSettled()
+        await env.closeGroup({ groupId }, coord.id)
+      } finally {
+        env.faux.setResponses([])
       }
+    })
 
-      // 1) switch_worker_model with effort + prompt switches model & thinkingLevel and wakes worker in one step (idempotent replay)
-      let resumedOnNewModel = false
-      setSwarmRoleResponses(env.faux, {
-        alpha: [
-          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'alpha parked' }),
-          fauxAssistantMessage('alpha parked'),
-          () => {
-            resumedOnNewModel = true
-            return fauxToolMsg('swarm_board_post',
-              { to: ['coordinator'], kind: 'done', body: 'alpha resumed on faux-2' },
-            )
-          },
-          fauxAssistantMessage('alpha resumed done'),
-        ],
-        coordinator: [
-          fauxAssistantMessage('Coordinator noted stall.'),
-          fauxAssistantMessage('Coordinator noted resumed alpha done.'),
-        ],
-      })
-
-      const alpha = (await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId, name: 'alpha', prompt: 'Initial turn on faux-1' }, coord.id,
-      )) as { workerConversationId: number }
-      await waitSwarmIdle(kernel, alpha.workerConversationId, coord.id)
-
-      const switchToolRes = await execSwarmDerived<{ model: string; effort?: string; postSeq?: number }>(
-        'swarm_switch_worker_model',
-        { groupId, name: 'alpha', model: 'faux/faux-2', effort: 'high', prompt: 'Continue task on stronger model.' },
-        { conversationId: coord.id, callId: 'call-switch-resume-1' },
-      )
-      assert.equal(switchToolRes.structuredOutput.model, 'faux/faux-2')
-      assert.equal(switchToolRes.structuredOutput.effort, 'high')
-      assert.ok(typeof switchToolRes.structuredOutput.postSeq === 'number')
-      assert.match(switchToolRes.output, /effort=high/)
-      assert.match(switchToolRes.output, /brief #/)
-      assert.equal(kernel.conversations.getConversation(alpha.workerConversationId).thinkingLevel, 'high')
-
-      // Replay with same callId must deduplicate and return the same postSeq without waking twice
-      const replayRes = await execSwarmDerived<{ postSeq?: number }>(
-        'swarm_switch_worker_model',
-        { groupId, name: 'alpha', model: 'faux/faux-2', effort: 'high', prompt: 'Continue task on stronger model.' },
-        { conversationId: coord.id, callId: 'call-switch-resume-1' },
-      )
-      assert.equal(replayRes.structuredOutput.postSeq, switchToolRes.structuredOutput.postSeq)
-
-      await waitFor(() => resumedOnNewModel, { timeoutMs: CHAIN_WAIT_MS })
-      await waitSwarmIdle(kernel, alpha.workerConversationId, coord.id)
-
-      // board_status text summary surfaces member model=
-      const statusTool = await execSwarmDerived<{ members: Array<{ name: string }> }>(
-        'swarm_board_status',
-        { groupId },
-        { conversationId: coord.id },
-      )
-      assert.match(statusTool.output, /model=faux\/faux-2/)
-
-      // 2) 0-Token peer-to-peer hop circuit breaker (maxPeerHopsWithoutCoordinator = 2):
-      //    p1 -> p2 (hop 1) -> p1 (hop 2) -> p2 (hop 3 > 2 => trips breaker, pauses p2 wake, escalates system [blocker] to coordinator!)
-      let p1Turns = 0
-      let p2Turns = 0
-      setSwarmRoleResponses(env.faux, {
-        p1: [
-          () => {
-            p1Turns += 1
-            return fauxToolMsg('swarm_board_post', { to: ['p2'], kind: 'handoff', body: 'Ping #1 to p2' })
-          },
-          fauxAssistantMessage('p1 sent ping 1'),
-          () => {
-            p1Turns += 1
-            return fauxToolMsg('swarm_board_post',
-              { to: ['p2'], kind: 'handoff', body: 'Ping #2 to p2 (should trip breaker)' },
-            )
-          },
-          fauxAssistantMessage('p1 sent ping 2'),
-        ],
-        p2: [
-          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'p2 ready' }),
-          fauxAssistantMessage('p2 ready'),
-          () => {
-            p2Turns += 1
-            return fauxToolMsg('swarm_board_post', { to: ['p1'], kind: 'review', body: 'Pong #1 back to p1' })
-          },
-          fauxAssistantMessage('p2 sent pong 1'),
-          () => {
-            p2Turns += 1
-            return fauxAssistantMessage('p2 should NOT be woken on tripped hop 3')
-          },
-        ],
-        coordinator: [
-          fauxAssistantMessage('Coordinator noted p2 ready stall.'),
-          fauxAssistantMessage('Coordinator received circuit breaker blocker.'),
-        ],
-      })
-
-      const p2 = (await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId, name: 'p2', prompt: 'Stand by as reviewer' }, coord.id,
-      )) as { workerConversationId: number }
-      await waitSwarmIdle(kernel, p2.workerConversationId, coord.id)
-
-      const p1 = (await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId, name: 'p1', prompt: 'Start ping-pong loop with p2' }, coord.id,
-      )) as { workerConversationId: number }
-
-      await waitFor(async () => {
-        const read = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as { posts: BoardPost[] }
-        return read.posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('circuit breaker tripped'))
-      }, { timeoutMs: CHAIN_WAIT_MS })
-      await kernel.conversations.waitForIdle(p1.workerConversationId)
-      await waitSwarmIdle(kernel, p2.workerConversationId, coord.id)
-
-      assert.equal(p1Turns, 2, 'p1 ran initial brief + 1 review pong')
-      assert.equal(p2Turns, 1, 'p2 must NOT be woken on the 3rd consecutive peer hop after breaker tripped')
-
-      await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
-    } finally {
-      await env.app.kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxPeerHopsWithoutCoordinator: 16 }).catch(() => {})
-      env.faux.setResponses([])
-    }
-  })
-
-  test('swarm-int18: forkFrom worker persists forked=true & context boundary, non-forked worker follows builtin:workflow.maxSubagentDepth (default 1, opt-in 2)', async () => {
-    const env = sharedEnv!
-    try {
+    test('swarm-int6: multi-tool-round worker turn settles once — no mid-turn silent-exit nudge, no false system blocker, single post-done coordinator report', async () => {
+      const env = getEnv()
       const { kernel } = env.app
-      await kernel.services.profiles.save({ id: 'reviewer', name: 'Reviewer', skills: [] })
+      let groupId = '', coordId = 0
+      try {
+        ;({ coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Handover Coord', 'Handover Squad'))
+        setSwarmRoleResponses(env.faux, {
+          coder: [fauxBash('echo step one'), fauxBash('echo step two'), fauxBoardPost(['coordinator'], 'done', 'Shipped after two tool rounds.'), fauxAssistantMessage('Final summary.')],
+          coordinator: [fauxAssistantMessage('Coordinator received the final done report.')],
+        })
+        const worker = await env.dispatchWorker({ prompt: 'Run two tool steps, then post done.', name: 'coder' }, coordId)
+        await waitSwarmIdle(kernel, worker.workerConversationId, coordId)
 
-      const coord = await kernel.conversations.createConversation({ title: 'Fork Guard Coord', profileId: 'assistant', cwd: env.repoDir })
-      env.faux.setResponses([fauxAssistantMessage('Stored parent context FK-88.')])
-      await kernel.conversations.submitInput(coord.id, 'Remember context FK-88 and do not re-delegate it.')
-      await kernel.conversations.waitForIdle(coord.id)
-
-      const { groupId } = (await swarmInvoke(kernel, 'create_group',
-        { title: 'Fork Guard Squad', conversationId: coord.id, },
-      )) as { groupId: string }
-
-      let forkedRwMeta: ReturnType<typeof captureRequestMeta> | undefined
-      let forkedRwSawHistory = false
-      let forkedRoMeta: ReturnType<typeof captureRequestMeta> | undefined
-      let plainRwMeta: ReturnType<typeof captureRequestMeta> | undefined
-      let delegatingRwMeta: ReturnType<typeof captureRequestMeta> | undefined
-
-      setSwarmRoleResponses(env.faux, {
-        forked_rw: [
-          (ctx) => {
-            forkedRwMeta = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[])
-            forkedRwSawHistory = JSON.stringify(ctx.messages).includes('FK-88')
-            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'forked_rw done' })
-          },
-          fauxAssistantMessage('forked_rw settled'),
-        ],
-        forked_ro: [
-          (ctx) => {
-            forkedRoMeta = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[])
-            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'forked_ro done' })
-          },
-          fauxAssistantMessage('forked_ro settled'),
-        ],
-        plain_rw: [
-          (ctx) => {
-            plainRwMeta = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[])
-            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'plain_rw done' })
-          },
-          fauxAssistantMessage('plain_rw settled'),
-        ],
-        delegating_rw: [
-          (ctx) => {
-            delegatingRwMeta = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[])
-            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'delegating_rw done' })
-          },
-          fauxAssistantMessage('delegating_rw settled'),
-        ],
-        coordinator: [
-          fauxAssistantMessage('Coordinator noted forked_rw done.'),
-          fauxAssistantMessage('Coordinator noted forked_ro done.'),
-          fauxAssistantMessage('Coordinator noted plain_rw done.'),
-          fauxAssistantMessage('Coordinator noted delegating_rw done.'),
-        ],
-      })
-
-      const forkedRw = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId, name: 'forked_rw', prompt: 'Execute forked readwrite task directly.', forkFrom: 'coordinator' },
-        { conversationId: coord.id },
-      )) as { workerConversationId: number }
-      await waitSwarmIdle(kernel, forkedRw.workerConversationId, coord.id)
-
-      const forkedRo = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId, name: 'forked_ro', prompt: 'Verify readonly forked slice.', forkFrom: 'coordinator', access: 'readonly' },
-        { conversationId: coord.id },
-      )) as { workerConversationId: number }
-      await waitSwarmIdle(kernel, forkedRo.workerConversationId, coord.id)
-
-      const plainRw = (await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId, name: 'plain_rw', prompt: 'Run standard non-forked worker.' }, coord.id,
-      )) as { workerConversationId: number }
-      await waitSwarmIdle(kernel, plainRw.workerConversationId, coord.id)
-
-      // 1) Forked readwrite worker: inherits context, gets rule 4 boundary, strips dispatch tools & mentions.catalog, keeps work tools
-      assert.equal(forkedRwSawHistory, true, 'forked_rw must inherit fork source history')
-      assert.ok(forkedRwMeta, 'must capture forked_rw request metadata')
-      const rwSec = forkedRwMeta.sectionsById['swarm.active_group'] ?? ''
-      assert.match(rwSec, /^<active_swarm_group[\s\S]*4\. Context boundary:/, 'forked readwrite worker must receive rule 4 context boundary')
-      assert.ok(rwSec.includes(FORKED_CHILD_CONTEXT_GUIDANCE))
-      for (const stripped of ['subagent', 'SubagentWorkflow', 'swarm_create_group', 'swarm_dispatch_worker']) {
-        assert.equal(forkedRwMeta.toolNames.includes(stripped), false, `forked_rw must strip ${stripped}`)
+        const posts = await readBoardPosts(kernel, groupId)
+        assert.equal(posts.filter((p) => p.from === 'system').length, 0)
+        assert.equal(posts.filter((p) => p.kind === 'done' && p.from === 'coder').length, 1)
+        const workerDetail = await kernel.conversations.getConversationDetail(worker.workerConversationId, { limit: 50 })
+        assert.equal(workerDetail.entries.some((e) => JSON.stringify(e.data ?? '').includes('swarm_silent_exit_nudge')), false)
+        const reportInputs = await getBoardReportEntries(kernel, coordId)
+        assert.equal(reportInputs.length, 1)
+        assert.match(JSON.stringify(reportInputs[0]!.data ?? ''), /\[done\] @coder/)
+      } finally {
+        if (groupId && coordId) await env.closeGroup({ groupId }, coordId).catch(() => {})
+        env.faux.setResponses([])
       }
-      for (const kept of ['swarm_board_post', 'bash', 'read', 'write']) {
-        assert.equal(forkedRwMeta.toolNames.includes(kept), true, `forked_rw must retain ${kept}`)
-      }
-      assert.equal(forkedRwMeta.sectionsById['mentions.catalog'], undefined, 'forked_rw must suppress mentions.catalog')
+    })
 
-      // 2) Forked readonly worker: keeps rule 4 readonly + rule 5 boundary, strips dispatch tools & mentions.catalog
-      assert.ok(forkedRoMeta, 'must capture forked_ro request metadata')
-      const roSec = forkedRoMeta.sectionsById['swarm.active_group'] ?? ''
-      assert.ok(roSec.includes('4. Your access is readonly:'), 'forked readonly worker must keep rule 4 readonly')
-      assert.ok(roSec.includes('5. Context boundary:'), 'forked readonly worker must append rule 5 context boundary')
-      assert.equal(forkedRoMeta.toolNames.includes('subagent'), false)
-      assert.equal(forkedRoMeta.toolNames.includes('SubagentWorkflow'), false)
-      assert.equal(forkedRoMeta.sectionsById['mentions.catalog'], undefined)
-
-      // 3) Default non-forked worker: NO context boundary clause, defaults to depth-1 leaf (strips dispatch tools & mentions.catalog, rejects workflow.run)
-      assert.ok(plainRwMeta, 'must capture plain_rw request metadata')
-      const plainSec = plainRwMeta.sectionsById['swarm.active_group'] ?? ''
-      assert.equal(plainSec.includes('Context boundary:'), false, 'non-forked worker must not get forked context boundary')
-      assert.equal(plainSec.includes('ALREADY fulfilled'), false)
-      for (const stripped of ['subagent', 'SubagentWorkflow', 'swarm_create_group', 'swarm_dispatch_worker']) {
-        assert.equal(plainRwMeta.toolNames.includes(stripped), false, `default non-forked worker strips ${stripped}`)
-      }
-      for (const kept of ['swarm_board_post', 'bash', 'read', 'write']) {
-        assert.equal(plainRwMeta.toolNames.includes(kept), true, `default non-forked worker retains ${kept}`)
-      }
-      assert.equal(plainRwMeta.sectionsById['mentions.catalog'], undefined, 'default non-forked worker suppresses mentions.catalog')
-      await assert.rejects(
-        () =>
-          kernel.plugins.invokeAction(WORKFLOW_ID, 'run', {
-            script: 'export const meta = { name: "blocked", description: "d" }\nreturn 1',
-            conversationId: plainRw.workerConversationId,
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded' && err.status === 403,
-      )
-
-      // 4) Raising single-source config `builtin:workflow.maxSubagentDepth` to 2 unlocks non-forked worker dispatch tools & catalog
-      await kernel.plugins.setConfig(WORKFLOW_ID, { maxSubagentDepth: 2 })
-      await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId, name: 'delegating_rw', prompt: 'Run non-forked worker under global depth-2 ceiling.' }, coord.id,
-      )
-      await waitFor(() => delegatingRwMeta !== undefined && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, { timeoutMs: CHAIN_WAIT_MS })
-      await kernel.conversations.waitForIdle(coord.id)
-
-      assert.ok(delegatingRwMeta, 'must capture delegating_rw request metadata')
-      const delegSec = delegatingRwMeta.sectionsById['swarm.active_group'] ?? ''
-      assert.equal(delegSec.includes('Context boundary:'), false, 'non-forked delegating worker must not get forked context boundary')
-      assert.equal(delegatingRwMeta.toolNames.includes('subagent'), true, 'non-forked worker retains subagent under ceiling 2')
-      assert.equal(delegatingRwMeta.toolNames.includes('SubagentWorkflow'), true, 'non-forked worker retains SubagentWorkflow under ceiling 2')
-      assert.equal(delegatingRwMeta.toolNames.includes('swarm_board_post'), true)
-      assert.ok(typeof delegatingRwMeta.sectionsById['mentions.catalog'] === 'string', 'non-forked worker retains mentions.catalog under ceiling 2')
-      assert.ok(delegatingRwMeta.sectionsById['mentions.catalog'].includes('id="reviewer"'))
-
-      // 5) Persisted forked=true in board_status and meta.json (no extra maxSubagentDepth field)
-      const status = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId }, { conversationId: coord.id })) as BoardViewDoc
-      assert.equal(status.members.find((m) => m.name === 'forked_rw')?.forked, true)
-      assert.equal(status.members.find((m) => m.name === 'forked_ro')?.forked, true)
-      assert.equal(status.members.find((m) => m.name === 'plain_rw')?.forked, undefined)
-      assert.equal(status.members.find((m) => m.name === 'delegating_rw')?.forked, undefined)
-
-      const metaPath = join(env.dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId, 'meta.json')
-      const persistedMeta = JSON.parse(readFileSync(metaPath, 'utf8')) as CollabGroupRecord
-      assert.equal(persistedMeta.members.find((m) => m.name === 'forked_rw')?.forked, true)
-      assert.equal(persistedMeta.members.find((m) => m.name === 'forked_ro')?.forked, true)
-      assert.equal(persistedMeta.members.find((m) => m.name === 'plain_rw')?.forked, undefined)
-      assert.equal(persistedMeta.members.find((m) => m.name === 'delegating_rw')?.forked, undefined)
-
-      await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
-    } finally {
-      await env.app.kernel.plugins.setConfig(WORKFLOW_ID, { maxSubagentDepth: 1 }).catch(() => {})
-      env.faux.setResponses([])
-    }
-  })
-
-  test('swarm-int23: abort_worker disarms pending wakeup, settles before immediate archive, supports resume sweeping unread posts + silent-exit nudge, preserves idle catch-up, and avoids false stall', async () => {
-    const env = sharedEnv!
-    const cleanupGroups: Array<{ groupId: string; coordId: number }> = []
-    try {
+    test('swarm-int16: switch_worker_model effort+prompt one-shot resume, board_status model summary, and 0-token peer hop circuit breaker', async () => {
+      const env = getEnv()
       const { kernel } = env.app
+      try {
+        await kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxPeerHopsWithoutCoordinator: 2 })
+        const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Swarm Polish Coord', 'Polish Squad')
 
-      // ---- Part 1 & 2: Mid-turn wake=true brief -> abort_worker -> immediate archive without waitForIdle;
-      //                  and in-place resume sweeping unread handoff + board_status pausedWakeups=1 + silent-exit nudge ----
-      const coord = await kernel.conversations.createConversation({ title: 'Abort Settle Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId } = (await swarmInvoke(kernel, 'create_group',
-        { title: 'Abort Settle Squad', conversationId: coord.id, },
-      )) as { groupId: string }
-      cleanupGroups.push({ groupId, coordId: coord.id })
+        // 1) switch_worker_model with effort + prompt (idempotent replay) + board_status model= summary
+        let resumedOnNewModel = false
+        setSwarmRoleResponses(env.faux, {
+          alpha: [
+            fauxBoardPost(['coordinator'], 'comment', 'alpha parked'),
+            fauxAssistantMessage('alpha parked'),
+            () => { resumedOnNewModel = true; return fauxBoardPost(['coordinator'], 'done', 'alpha resumed on faux-2') },
+            fauxAssistantMessage('alpha resumed done'),
+          ],
+          coordinator: [fauxAssistantMessage('Coordinator noted stall.'), fauxAssistantMessage('Coordinator noted resumed alpha done.')],
+        })
+        const alpha = await env.dispatchWorker({ groupId, name: 'alpha', prompt: 'Initial turn on faux-1' }, coordId)
+        await waitSwarmIdle(kernel, alpha.workerConversationId, coordId)
 
-      const alphaStarted = deferred<void>()
-      const alphaRelease = deferred<void>()
-      const betaStarted = deferred<void>()
-      const betaRelease = deferred<void>()
-      const betaResumedMsgs: string[] = []
-      let betaPostResumeTurns = 0
+        const switchInput = { groupId, name: 'alpha', model: 'faux/faux-2', effort: 'high', prompt: 'Continue task on stronger model.' }
+        const switchRes = await execDerivedTool<{ model: string; effort?: string; postSeq?: number }>(kernel, 'swarm_switch_worker_model', switchInput, { conversationId: coordId, callId: 'call-switch-resume-1' })
+        assert.deepEqual([switchRes.structuredOutput.model, switchRes.structuredOutput.effort, kernel.conversations.getConversation(alpha.workerConversationId).thinkingLevel], ['faux/faux-2', 'high', 'high'])
+        assert.ok(typeof switchRes.structuredOutput.postSeq === 'number')
+        assertMatches(switchRes.output, [/effort=high/, /brief #/])
 
-      setSwarmRoleResponses(env.faux, {
-        alpha: [
-          async () => {
-            alphaStarted.resolve()
-            await alphaRelease.promise
-            return fauxAssistantMessage('Should be aborted.')
-          },
-        ],
-        beta: [
-          async () => {
-            betaStarted.resolve()
-            await betaRelease.promise
-            return fauxAssistantMessage('Beta turn 1 should be aborted.')
-          },
-          (ctx) => {
-            betaPostResumeTurns += 1
-            betaResumedMsgs.push(JSON.stringify(ctx.messages))
-            return fauxAssistantMessage('Forgot to call swarm_board_post after resume.')
-          },
-          () => {
-            betaPostResumeTurns += 1
-            return fauxToolMsg('swarm_board_post',
-              { to: ['coordinator'], kind: 'done', body: 'Beta finished after nudge.' },
-            )
-          },
-          fauxAssistantMessage('Beta settled.'),
-        ],
-        coordinator: [fauxAssistantMessage('Coordinator noted beta completion.')],
-      })
+        const replayRes = await execDerivedTool<{ postSeq?: number }>(kernel, 'swarm_switch_worker_model', switchInput, { conversationId: coordId, callId: 'call-switch-resume-1' })
+        assert.equal(replayRes.structuredOutput.postSeq, switchRes.structuredOutput.postSeq)
 
-      const alpha = (await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId, name: 'alpha', prompt: 'Work on alpha slice.' }, coord.id,
-      )) as { workerConversationId: number }
-      await alphaStarted.promise
+        await waitFor(() => resumedOnNewModel, { timeoutMs: CHAIN_WAIT_MS })
+        await waitSwarmIdle(kernel, alpha.workerConversationId, coordId)
+        assert.match((await execDerivedTool(kernel, 'swarm_board_status', { groupId }, { conversationId: coordId })).output, /model=faux\/faux-2/)
 
-      // Queue wake=true brief while alpha is mid-turn -> pendingWakeupSeq > readCursorSeq
-      await swarmInvoke(kernel, 'board_post',
-        { groupId, to: ['alpha'], kind: 'brief', body: 'Mid-turn brief for alpha' }, coord.id,
-      )
+        // 2) 0-Token peer-to-peer hop circuit breaker (maxPeerHopsWithoutCoordinator = 2)
+        let p1Turns = 0, p2Turns = 0
+        setSwarmRoleResponses(env.faux, {
+          p1: [
+            () => { p1Turns += 1; return fauxBoardPost(['p2'], 'handoff', 'Ping #1 to p2') },
+            fauxAssistantMessage('p1 sent ping 1'),
+            () => { p1Turns += 1; return fauxBoardPost(['p2'], 'handoff', 'Ping #2 to p2 (should trip breaker)') },
+            fauxAssistantMessage('p1 sent ping 2'),
+          ],
+          p2: [
+            fauxBoardPost(['coordinator'], 'comment', 'p2 ready'),
+            fauxAssistantMessage('p2 ready'),
+            () => { p2Turns += 1; return fauxBoardPost(['p1'], 'review', 'Pong #1 back to p1') },
+            fauxAssistantMessage('p2 sent pong 1'),
+            () => { p2Turns += 1; return fauxAssistantMessage('p2 should NOT be woken on tripped hop 3') },
+          ],
+          coordinator: [fauxAssistantMessage('Coordinator noted p2 ready stall.'), fauxAssistantMessage('Coordinator received circuit breaker blocker.')],
+        })
+        const p2 = await env.dispatchWorker({ groupId, name: 'p2', prompt: 'Stand by as reviewer' }, coordId)
+        await waitSwarmIdle(kernel, p2.workerConversationId, coordId)
+        const p1 = await env.dispatchWorker({ groupId, name: 'p1', prompt: 'Start ping-pong loop with p2' }, coordId)
 
-      const alphaAbortPromise = swarmInvoke(kernel, 'abort_worker', { groupId, name: 'alpha' }, coord.id)
-      alphaRelease.resolve()
-      const alphaAbortRes = (await alphaAbortPromise) as {
-        aborted: boolean
-        settled: boolean
-        workerConversationId: number
-        name: string
-        pausedWakeupCount?: number
+        await waitBoardPost(kernel, groupId, (posts) => posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('circuit breaker tripped')), CHAIN_WAIT_MS)
+        await waitSwarmIdle(kernel, p1.workerConversationId, p2.workerConversationId, coordId)
+        assert.deepEqual({ p1Turns, p2Turns }, { p1Turns: 2, p2Turns: 1 })
+        await env.closeGroup({ groupId }, coordId)
+      } finally {
+        await kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxPeerHopsWithoutCoordinator: 16 }).catch(() => {})
+        env.faux.setResponses([])
       }
-      assert.deepEqual(alphaAbortRes, {
-        aborted: true,
-        settled: true,
-        workerConversationId: alpha.workerConversationId,
-        name: 'alpha',
-        pausedWakeupCount: 1,
-      })
-      assert.equal(kernel.conversations.getConversation(alpha.workerConversationId).status, 'idle')
-      const alphaDetail = await kernel.conversations.getConversationDetail(alpha.workerConversationId, { limit: 20 })
-      assert.equal(
-        alphaDetail.entries.filter((e) => e.kind === 'helmx.input').length,
-        1,
-        'aborted worker must NOT receive a second wakeup submission for the paused brief',
-      )
+    })
 
-      // Immediately archive WITHOUT calling waitForIdle first
-      const archivedAlpha = (await swarmInvoke(kernel, 'archive_worker', { groupId, name: 'alpha' },
-        coord.id)) as { archived: boolean }
-      assert.equal(archivedAlpha.archived, true)
+    test('swarm-int18: forkFrom worker persists forked=true & context boundary, non-forked worker follows builtin:workflow.maxSubagentDepth (default 1, opt-in 2)', async () => {
+      const env = getEnv()
+      const { kernel } = env.app
+      try {
+        await kernel.services.profiles.save({ id: 'reviewer', name: 'Reviewer', skills: [] })
+        const coord = await env.createCoord('Fork Guard Coord')
+        env.faux.setResponses([fauxAssistantMessage('Stored parent context FK-88.')])
+        await kernel.conversations.submitInput(coord.id, 'Remember context FK-88 and do not re-delegate it.')
+        await env.waitIdle(coord.id)
+        const { groupId } = await env.createGroup(coord.id, 'Fork Guard Squad')
 
-      // Part 2: beta receives actionable handoff while working -> aborted -> board_status shows pausedWakeups=1 ->
-      // corrective brief sweeps BOTH unread handoff and new brief, and silent-exit self-healing still triggers
-      const beta = (await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId, name: 'beta', prompt: 'Work on beta slice.' }, coord.id,
-      )) as { workerConversationId: number }
-      await betaStarted.promise
-
-      await swarmInvoke(kernel, 'board_post',
-        { groupId, to: ['beta'], kind: 'handoff', body: 'Unread peer handoff #U' }, coord.id,
-      )
-      const betaAbortPromise = swarmInvoke(kernel, 'abort_worker', { groupId, name: 'beta' }, coord.id)
-      betaRelease.resolve()
-      const betaAbortRes = (await betaAbortPromise) as { aborted: boolean; settled: boolean; pausedWakeupCount?: number }
-      assert.equal(betaAbortRes.aborted, true)
-      assert.equal(betaAbortRes.settled, true)
-      assert.equal(betaAbortRes.pausedWakeupCount, 1)
-
-      const statusSpec = kernel.plugins.listTools().find((t) => t.name === 'swarm_board_status')!
-      assert.ok(statusSpec.sourceKind === 'action')
-      const rawStatus = await kernel.plugins.executeTool('swarm_board_status', { groupId }, { conversationId: coord.id })
-      const statusText = actionToolResult(rawStatus, { groupId }, (x) => x, {
-        structuredOutputSchema: statusSpec.structuredOutputSchema,
-        presentationMetaSchema: statusSpec.presentationMetaSchema,
-        projectPresentationMeta: statusSpec.projectPresentationMeta,
-        formatOutput: statusSpec.formatOutput,
-        toolName: statusSpec.name,
-      })
-        .output.map((b) => b.text)
-        .join('')
-      assert.match(statusText, /@beta \([^)]*pausedWakeups=1/)
-
-      // Immediately resume with a corrective brief
-      await swarmInvoke(kernel, 'board_post',
-        { groupId, to: ['beta'], kind: 'brief', body: 'Corrective brief #C' }, coord.id,
-      )
-      await waitFor(() => betaPostResumeTurns === 2 && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, {
-        timeoutMs: CHAIN_WAIT_MS,
-      })
-      await kernel.conversations.waitForIdle(beta.workerConversationId)
-      await kernel.conversations.waitForIdle(coord.id)
-      assert.equal(betaResumedMsgs.length, 1)
-      assert.match(betaResumedMsgs[0]!, /Unread peer handoff #U/)
-      assert.match(betaResumedMsgs[0]!, /Corrective brief #C/)
-
-      await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
-      cleanupGroups.pop()
-
-      // ---- Part 3: Aborted worker with paused wakeup does NOT wedge idle catch-up for sibling worker ----
-      const coord2 = await kernel.conversations.createConversation({ title: 'Catchup Unwedge Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId: groupId2 } = (await swarmInvoke(kernel, 'create_group',
-        { title: 'Catchup Unwedge Squad', conversationId: coord2.id, },
-      )) as { groupId: string }
-      cleanupGroups.push({ groupId: groupId2, coordId: coord2.id })
-
-      const fastRelease = deferred<void>()
-      let coord2Calls = 0
-      setSwarmRoleResponses(env.faux, {
-        slow_aborted: [
-          fauxToolMsg('bash', { command: 'sleep 30' }),
-          fauxAssistantMessage('Should not reach second beat.'),
-        ],
-        fast_done: [
-          async () => {
-            await fastRelease.promise
-            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Fast sibling done.' })
+        const captured: Record<string, ReturnType<typeof captureRequestMeta>> = {}
+        let forkedRwSawHistory = false
+        const captureRole = (name: string) => [
+          (ctx: { messages: unknown[] }) => {
+            captured[name] = captureRequestMeta(ctx.messages as Record<string, unknown>[])
+            if (name === 'forked_rw') forkedRwSawHistory = JSON.stringify(ctx.messages).includes('FK-88')
+            return fauxBoardPost(['coordinator'], 'done', `${name} done`)
           },
-          fauxAssistantMessage('Fast sibling settled.'),
-        ],
-        coordinator: [
-          () => {
-            coord2Calls += 1
-            return fauxToolMsg('swarm_abort_worker', { name: 'slow_aborted' })
-          },
-          () => {
-            coord2Calls += 1
-            return fauxAssistantMessage('Stopped @slow_aborted, waiting for guidance.')
-          },
-          () => {
-            coord2Calls += 1
-            return fauxAssistantMessage('Coordinator noted idle catch-up after @slow_aborted stopped.')
-          },
-        ],
-      })
+          fauxAssistantMessage(`${name} settled`),
+        ]
+        setSwarmRoleResponses(env.faux, {
+          forked_rw: captureRole('forked_rw'),
+          forked_ro: captureRole('forked_ro'),
+          plain_rw: captureRole('plain_rw'),
+          delegating_rw: captureRole('delegating_rw'),
+          coordinator: ['forked_rw', 'forked_ro', 'plain_rw', 'delegating_rw'].map((n) => fauxAssistantMessage(`Coordinator noted ${n} done.`)),
+        })
 
-      const slowAborted = (await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId: groupId2, name: 'slow_aborted', prompt: 'Run long sleep.' }, coord2.id,
-      )) as { workerConversationId: number }
-      await waitFor(
-        () =>
-          kernel.conversations.getConversation(slowAborted.workerConversationId).status === 'working' &&
-          (kernel.conversations.getConversation(slowAborted.workerConversationId).doing ?? '').includes('bash'),
-        { timeoutMs: CHAIN_WAIT_MS },
-      )
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_post',
-        { groupId: groupId2, to: ['slow_aborted'], kind: 'brief', body: 'Paused mid-turn brief for slow_aborted' },
-        { conversationId: coord2.id },
-      )
+        const dispatchTools = ['subagent', 'SubagentWorkflow', 'swarm_create_group', 'swarm_dispatch_worker']
+        const workTools = ['swarm_board_post', 'bash', 'read', 'write']
+        const assertSurface = (
+          name: string,
+          opts: { stripped?: string[]; kept?: string[]; catalog: boolean; boundary?: 'rw' | 'ro' | 'none' },
+        ) => {
+          const meta = captured[name]!
+          assert.ok(meta, `must capture ${name} request metadata`)
+          const sec = meta.sectionsById['swarm.active_group'] ?? ''
+          if (opts.boundary === 'rw') {
+            assert.match(sec, /^<active_swarm_group[\s\S]*4\. Context boundary:/)
+            assert.ok(sec.includes(FORKED_CHILD_CONTEXT_GUIDANCE))
+          } else if (opts.boundary === 'ro') {
+            assert.ok(sec.includes('4. Your access is readonly:') && sec.includes('5. Context boundary:'))
+          } else if (opts.boundary === 'none') {
+            assert.equal(sec.includes('Context boundary:') || sec.includes('ALREADY fulfilled'), false)
+          }
+          for (const t of opts.stripped ?? []) assert.equal(meta.toolNames.includes(t), false, `${name} must strip ${t}`)
+          for (const t of opts.kept ?? []) assert.equal(meta.toolNames.includes(t), true, `${name} must retain ${t}`)
+          if (opts.catalog) assert.ok(typeof meta.sectionsById['mentions.catalog'] === 'string' && meta.sectionsById['mentions.catalog'].includes('id="reviewer"'))
+          else assert.equal(meta.sectionsById['mentions.catalog'], undefined)
+        }
 
-      await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId: groupId2, name: 'fast_done', prompt: 'Finish fast sibling slice.' }, coord2.id,
-      )
-      fastRelease.resolve()
+        const dispatchAndWait = async (input: Record<string, unknown>) => {
+          const w = await env.dispatchWorker(input, coord.id)
+          await waitSwarmIdle(kernel, w.workerConversationId, coord.id)
+          return w
+        }
+        await dispatchAndWait({ groupId, name: 'forked_rw', prompt: 'Execute forked readwrite task directly.', forkFrom: 'coordinator' })
+        await dispatchAndWait({ groupId, name: 'forked_ro', prompt: 'Verify readonly forked slice.', forkFrom: 'coordinator', access: 'readonly' })
+        const plainRw = await dispatchAndWait({ groupId, name: 'plain_rw', prompt: 'Run standard non-forked worker.' })
 
-      await waitFor(
-        () => coord2Calls >= 3 && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0,
-        { timeoutMs: CHAIN_WAIT_MS },
-      )
-      await kernel.conversations.waitForIdle(coord2.id)
-      await kernel.conversations.waitForIdle(slowAborted.workerConversationId)
-      const coord2Entries = (await kernel.conversations.getConversationDetail(coord2.id, { limit: 30 })).entries
-      const idleCatchup = coord2Entries.find(
-        (e) =>
-          e.kind === 'helmx.input' &&
-          typeof e.data === 'object' &&
-          e.data !== null &&
-          (e.data as { id?: string; meta?: { idleCatchup?: boolean } }).id?.startsWith('swarm-report-idle:') === true &&
-          (e.data as { meta?: { idleCatchup?: boolean } }).meta?.idleCatchup === true,
-      )
-      assert.ok(idleCatchup !== undefined, 'disarmed paused wakeup must NOT wedge idle catch-up report')
+        assert.equal(forkedRwSawHistory, true, 'forked_rw must inherit fork source history')
+        assertSurface('forked_rw', { stripped: dispatchTools, kept: workTools, catalog: false, boundary: 'rw' })
+        assertSurface('forked_ro', { stripped: ['subagent', 'SubagentWorkflow'], catalog: false, boundary: 'ro' })
+        assertSurface('plain_rw', { stripped: dispatchTools, kept: workTools, catalog: false, boundary: 'none' })
+        await assertRejectsCode(
+          () => kernel.plugins.invokeAction(WORKFLOW_ID, 'run', { script: 'export const meta = { name: "blocked", description: "d" }\nreturn 1', conversationId: plainRw.workerConversationId }),
+          'subagent_depth_exceeded', 403,
+        )
 
-      await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId: groupId2 }, { conversationId: coord2.id })
-      cleanupGroups.pop()
+        await kernel.plugins.setConfig(WORKFLOW_ID, { maxSubagentDepth: 2 })
+        await env.dispatchWorker({ groupId, name: 'delegating_rw', prompt: 'Run non-forked worker under global depth-2 ceiling.' }, coord.id)
+        await waitFor(() => captured['delegating_rw'] !== undefined && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, { timeoutMs: CHAIN_WAIT_MS })
+        await env.waitIdle(coord.id)
+        assertSurface('delegating_rw', { kept: ['subagent', 'SubagentWorkflow', 'swarm_board_post'], catalog: true, boundary: 'none' })
 
-      // ---- Part 4: Coordinator calls swarm_abort_worker + partial archive and stops to ask user -> NO false [stall] ----
-      const coord3 = await kernel.conversations.createConversation({ title: 'No Stall Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId: groupId3 } = (await swarmInvoke(kernel, 'create_group',
-        { title: 'No Stall After Abort Squad', conversationId: coord3.id, },
-      )) as { groupId: string }
-      cleanupGroups.push({ groupId: groupId3, coordId: coord3.id })
+        const [status, persistedMeta] = [await env.boardStatus(groupId, coord.id), readGroupMeta(env.dataDir, groupId)]
+        for (const [name, expected] of [['forked_rw', true], ['forked_ro', true], ['plain_rw', undefined], ['delegating_rw', undefined]] as const) {
+          assert.deepEqual([status.members.find((m) => m.name === name)?.forked, persistedMeta.members.find((m) => m.name === name)?.forked], [expected, expected])
+        }
+        await env.closeGroup({ groupId }, coord.id)
+      } finally {
+        await kernel.plugins.setConfig(WORKFLOW_ID, { maxSubagentDepth: 1 }).catch(() => {})
+        env.faux.setResponses([])
+      }
+    })
 
-      setSwarmRoleResponses(env.faux, {
-        w_one: [fauxToolMsg('bash', { command: 'sleep 30' })],
-        w_two: [fauxToolMsg('bash', { command: 'sleep 30' })],
-        coordinator: [
-          fauxAssistantMessage(
-            [
+    test('swarm-int23: abort_worker disarms pending wakeup, settles before immediate archive, supports resume sweeping unread posts + silent-exit nudge, preserves idle catch-up, and avoids false stall', async () => {
+      const env = getEnv()
+      const { kernel } = env.app
+      const cleanupGroups: Array<{ groupId: string; coordId: number }> = []
+      const newSquad = async (cTitle: string, gTitle: string) => {
+        const s = await createSwarmSquad(kernel, env.repoDir, cTitle, gTitle)
+        cleanupGroups.push(s)
+        return s
+      }
+      try {
+        // ---- Part 1 & 2: abort_worker disarms mid-turn wakeup -> immediate archive; and resume sweeps unread handoff + silent-exit nudge ----
+        const { coordId, groupId } = await newSquad('Abort Settle Coord', 'Abort Settle Squad')
+        const [alphaStarted, alphaRelease, betaStarted, betaRelease] = [deferred<void>(), deferred<void>(), deferred<void>(), deferred<void>()]
+        const betaResumedMsgs: string[] = []
+        let betaPostResumeTurns = 0
+        setSwarmRoleResponses(env.faux, {
+          alpha: [async () => { alphaStarted.resolve(); await alphaRelease.promise; return fauxAssistantMessage('Should be aborted.') }],
+          beta: [
+            async () => { betaStarted.resolve(); await betaRelease.promise; return fauxAssistantMessage('Beta turn 1 should be aborted.') },
+            (ctx) => { betaPostResumeTurns += 1; betaResumedMsgs.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('Forgot to call swarm_board_post after resume.') },
+            () => { betaPostResumeTurns += 1; return fauxBoardPost(['coordinator'], 'done', 'Beta finished after nudge.') },
+            fauxAssistantMessage('Beta settled.'),
+          ],
+          coordinator: [fauxAssistantMessage('Coordinator noted beta completion.')],
+        })
+
+        const abortMidTurn = async (name: string, kind: string, body: string, started: ReturnType<typeof deferred<void>>, release: ReturnType<typeof deferred<void>>) => {
+          const w = await env.dispatchWorker({ groupId, name, prompt: `Work on ${name} slice.` }, coordId)
+          await started.promise
+          await env.invoke('board_post', { groupId, to: [name], kind, body }, coordId)
+          const p = env.invoke<{ aborted: boolean; settled: boolean; workerConversationId: number; name: string; pausedWakeupCount?: number }>('abort_worker', { groupId, name }, coordId)
+          release.resolve()
+          const res = await p
+          assert.deepEqual(res, { aborted: true, settled: true, workerConversationId: w.workerConversationId, name, pausedWakeupCount: 1 })
+          return w
+        }
+
+        const alpha = await abortMidTurn('alpha', 'brief', 'Mid-turn brief for alpha', alphaStarted, alphaRelease)
+        assert.equal(kernel.conversations.getConversation(alpha.workerConversationId).status, 'idle')
+        assert.equal((await getInputEntries(kernel, alpha.workerConversationId, 20)).length, 1)
+        assert.equal((await env.archiveWorker({ groupId, name: 'alpha' }, coordId)).archived, true)
+
+        const beta = await abortMidTurn('beta', 'handoff', 'Unread peer handoff #U', betaStarted, betaRelease)
+        assert.match((await execDerivedTool(kernel, 'swarm_board_status', { groupId }, { conversationId: coordId })).output, /@beta \([^)]*pausedWakeups=1/)
+
+        await env.invoke('board_post', { groupId, to: ['beta'], kind: 'brief', body: 'Corrective brief #C' }, coordId)
+        await waitFor(() => betaPostResumeTurns === 2 && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, { timeoutMs: CHAIN_WAIT_MS })
+        await waitSwarmIdle(kernel, beta.workerConversationId, coordId)
+        assert.equal(betaResumedMsgs.length, 1)
+        assertMatches(betaResumedMsgs[0]!, [/Unread peer handoff #U/, /Corrective brief #C/])
+        await env.closeGroup({ groupId }, coordId)
+        cleanupGroups.pop()
+
+        // ---- Part 3: Aborted worker with paused wakeup does NOT wedge idle catch-up ----
+        const { coordId: coord2Id, groupId: groupId2 } = await newSquad('Catchup Unwedge Coord', 'Catchup Unwedge Squad')
+        const fastRelease = deferred<void>()
+        let coord2Calls = 0
+        setSwarmRoleResponses(env.faux, {
+          slow_aborted: [fauxBash('sleep 30'), fauxAssistantMessage('Should not reach second beat.')],
+          fast_done: [async () => { await fastRelease.promise; return fauxBoardPost(['coordinator'], 'done', 'Fast sibling done.') }, fauxAssistantMessage('Fast sibling settled.')],
+          coordinator: [
+            () => { coord2Calls += 1; return fauxToolMsg('swarm_abort_worker', { name: 'slow_aborted' }) },
+            () => { coord2Calls += 1; return fauxAssistantMessage('Stopped @slow_aborted, waiting for guidance.') },
+            () => { coord2Calls += 1; return fauxAssistantMessage('Coordinator noted idle catch-up.') },
+          ],
+        })
+        const slowAborted = await env.dispatchWorker({ groupId: groupId2, name: 'slow_aborted', prompt: 'Run long sleep.' }, coord2Id)
+        await waitFor(() => kernel.conversations.getConversation(slowAborted.workerConversationId).status === 'working' && (kernel.conversations.getConversation(slowAborted.workerConversationId).doing ?? '').includes('bash'), { timeoutMs: CHAIN_WAIT_MS })
+        await env.invoke('board_post', { groupId: groupId2, to: ['slow_aborted'], kind: 'brief', body: 'Paused mid-turn brief for slow_aborted' }, coord2Id)
+        await env.dispatchWorker({ groupId: groupId2, name: 'fast_done', prompt: 'Finish fast sibling slice.' }, coord2Id)
+        fastRelease.resolve()
+
+        await waitFor(() => coord2Calls >= 3 && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, { timeoutMs: CHAIN_WAIT_MS })
+        await waitSwarmIdle(kernel, coord2Id, slowAborted.workerConversationId)
+        const idleCatchup = await findInputData(kernel, coord2Id, (d) => d.id?.startsWith('swarm-report-idle:') === true && d.meta?.['idleCatchup'] === true)
+        assert.ok(idleCatchup !== undefined, 'disarmed paused wakeup must NOT wedge idle catch-up report')
+        await env.closeGroup({ groupId: groupId2 }, coord2Id)
+        cleanupGroups.pop()
+
+        // ---- Part 4: Coordinator swarm_abort_worker + partial archive -> NO false [stall] ----
+        const { coordId: coord3Id, groupId: groupId3 } = await newSquad('No Stall Coord', 'No Stall After Abort Squad')
+        setSwarmRoleResponses(env.faux, {
+          w_one: [fauxBash('sleep 30')],
+          w_two: [fauxBash('sleep 30')],
+          coordinator: [
+            fauxAssistantMessage([
               fauxToolCall('swarm_abort_worker', { name: 'w_one' }),
               fauxToolCall('swarm_abort_worker', { name: 'w_two' }),
               fauxToolCall('swarm_archive_worker', { name: 'w_two' }),
-            ],
-            { stopReason: 'toolUse' },
-          ),
-          fauxAssistantMessage('Stopped both workers and archived @w_two. Should we retry @w_one?'),
-        ],
-      })
+            ], { stopReason: 'toolUse' }),
+            fauxAssistantMessage('Stopped both workers and archived @w_two. Should we retry @w_one?'),
+          ],
+        })
+        const wOne = await env.dispatchWorker({ groupId: groupId3, name: 'w_one', prompt: 'Sleep one.' }, coord3Id)
+        const wTwo = await env.dispatchWorker({ groupId: groupId3, name: 'w_two', prompt: 'Sleep two.' }, coord3Id)
+        await Promise.all([waitWorkerDoing(kernel, wOne.workerConversationId, 'bash'), waitWorkerDoing(kernel, wTwo.workerConversationId, 'bash')])
 
-      const wOne = (await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId: groupId3, name: 'w_one', prompt: 'Sleep one.' }, coord3.id,
-      )) as { workerConversationId: number }
-      const wTwo = (await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId: groupId3, name: 'w_two', prompt: 'Sleep two.' }, coord3.id,
-      )) as { workerConversationId: number }
-      await waitFor(
-        () =>
-          (kernel.conversations.getConversation(wOne.workerConversationId).doing ?? '').includes('bash') &&
-          (kernel.conversations.getConversation(wTwo.workerConversationId).doing ?? '').includes('bash'),
-        { timeoutMs: CHAIN_WAIT_MS },
-      )
-
-      await kernel.conversations.submitInput(coord3.id, 'Stop both workers and ask me how to proceed.')
-      await waitSwarmIdle(kernel, coord3.id, coord3.id)
-
-      const boardAfterAbort = { posts: await readBoardPosts(kernel, groupId3) }
-      assert.equal(
-        boardAfterAbort.posts.some((p) => p.kind === 'stall'),
-        false,
-        'intentional swarm_abort_worker + partial archive must NOT trigger a spurious [stall]',
-      )
-      assert.equal(kernel.conversations.getConversation(coord3.id).completionSeq, 1, 'coordinator must not be woken again by false stall')
-
-      await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId: groupId3 }, { conversationId: coord3.id })
-      cleanupGroups.pop()
-    } finally {
-      for (const { groupId, coordId } of cleanupGroups.reverse()) {
-        await env.app.kernel.plugins
-          .invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId, abortRunning: true, force: true }, { conversationId: coordId })
-          .catch(() => {})
+        await kernel.conversations.submitInput(coord3Id, 'Stop both workers and ask me how to proceed.')
+        await waitSwarmIdle(kernel, coord3Id)
+        assert.equal((await readBoardPosts(kernel, groupId3)).some((p) => p.kind === 'stall'), false)
+        assert.equal(kernel.conversations.getConversation(coord3Id).completionSeq, 1)
+        await env.closeGroup({ groupId: groupId3 }, coord3Id)
+        cleanupGroups.pop()
+      } finally {
+        for (const { groupId, coordId } of cleanupGroups.reverse()) {
+          await env.closeGroup({ groupId, abortRunning: true, force: true }, coordId).catch(() => {})
+        }
+        env.faux.setResponses([])
       }
-      env.faux.setResponses([])
-    }
-  })
+    })
+
+    test('swarm-int16: builtin:swarm exposes all SWARM_TOOL_NAMES via PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID', () => {
+      const cap = getEnv().app.kernel.plugins
+        .consumeCapability<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID)
+        .find((entry) => entry.pluginId === SWARM_PLUGIN_ID)
+      assert.ok(cap, 'builtin:swarm must provide PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID')
+      for (const toolName of SWARM_TOOL_NAMES) assert.ok(cap.impl.toolNames.includes(toolName), `whitelist must include ${toolName}`)
+    })
+
+    test('Swarm member ContextReference: resolves live member/@all/@coordinator directives and enforces group scope & broadcast rules', async () => {
+      const env = getEnv()
+      const { kernel } = env.app
+      try {
+        const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Swarm Ref Coord', 'Ref Group')
+        const outsider = await env.createCoord('Outsider Conv')
+        const [coordCaptured, workerCaptured]: [string[], string[]] = [[], []]
+        setSwarmRoleResponses(env.faux, {
+          coordinator: [
+            fauxAssistantMessage('Coordinator noted initial done'),
+            (ctx) => { coordCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Coordinator noted member ref') },
+            (ctx) => { coordCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Coordinator noted @all ref') },
+          ],
+          coder: [
+            fauxBoardPost(['coordinator'], 'done', 'Initial work done', { groupId }),
+            fauxAssistantMessage('Initial turn complete'),
+            (ctx) => { workerCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Worker noted @coordinator ref') },
+          ],
+        })
+
+        const coder = await env.dispatchWorker({ groupId, name: 'coder', access: 'readwrite', isolation: 'inherit', prompt: 'Start' }, coordId)
+        await waitSwarmIdle(kernel, coder.workerConversationId, coordId)
+        coordCaptured.length = 0
+
+        const submitRef = (convId: number, text: string, id: string, label: string, extra?: { icon: string; target: string }) =>
+          kernel.conversations.submitInput(convId, text, { references: [{ provider: SWARM_PLUGIN_ID, id, label, ...extra }] })
+
+        await submitRef(coordId, '请复查单元测试覆盖率', 'member:coder', '@coder', { icon: 'bot', target: `conversation:${coder.workerConversationId}` })
+        await env.waitIdle(coordId)
+        assert.equal(coordCaptured.length, 1)
+        assert.ok(coordCaptured[0]!.includes(`provider=\\"${SWARM_PLUGIN_ID}\\" id=\\"member:coder\\"`) && coordCaptured[0]!.includes(`conversation:${coder.workerConversationId}`) && coordCaptured[0]!.includes('swarm_board_post'))
+
+        await submitRef(coordId, '全员暂停提交', 'member:all', '@all', { icon: 'users', target: `plugin:${SWARM_PLUGIN_ID}/groups` })
+        await env.waitIdle(coordId)
+        assert.equal(coordCaptured.length, 2)
+        assert.ok(coordCaptured[1]!.includes('Explicitly Mentioned Swarm Target: @all') && coordCaptured[1]!.includes('@coder'))
+
+        await submitRef(coder.workerConversationId, '汇报最新阻塞点', 'member:coordinator', '@coordinator', { icon: 'shield', target: `plugin:${SWARM_PLUGIN_ID}/groups` })
+        await env.waitIdle(coder.workerConversationId)
+        assert.equal(workerCaptured.length, 1)
+        assert.ok(workerCaptured[0]!.includes('Explicitly Mentioned Swarm Target: @coordinator') && workerCaptured[0]!.includes(`conversation:${coordId}`))
+
+        for (const [convId, text, refId, label, code, status] of [
+          [coder.workerConversationId, '越权广播', 'member:all', '@all', 'swarm_broadcast_forbidden', 403],
+          [coordId, '未知成员', 'member:ghost', '@ghost', 'swarm_unknown_target', 404],
+          [outsider.id, '非参与者引用', 'member:coder', '@coder', 'swarm_group_not_found', 404],
+          [coordId, '非法语法', 'member:../bad', '@bad', 'validation_error', 400],
+        ] as const) {
+          await assertRejectsCode(() => submitRef(convId, text, refId, label), code, status)
+        }
+        await env.closeGroup({ groupId }, coordId)
+      } finally {
+        env.faux.setResponses([])
+      }
+    })
   })
 
   test('swarm-int4: failed turn auto [blocker], At-Most-Once Silent-Exit Nudge -> fallback [blocker], 0-Token [stall], and Hub restart recovery', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-selfheal-')
-    const dataDir = join(root, 'data')
-    const repoDir = join(root, 'repo')
+    const [dataDir, repoDir] = [join(root, 'data'), join(root, 'repo')]
     gitTemplate.cloneTo(repoDir)
 
-    const makeInstance = async (configureFaux?: (faux: FauxProviderHandle) => void) => {
+    const openInst = async (configure?: (faux: FauxProviderHandle) => void) => {
       const faux = makeFauxProvider({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] })
-      if (configureFaux !== undefined) {
-        configureFaux(faux)
-      } else {
-        faux.setResponses([])
-      }
-      const app = await openSwarmRuntime({
-        dataDir,
-        cwd: repoDir,
-        faux,
-      })
-      return { faux, app }
+      if (configure) configure(faux)
+      else faux.setResponses([])
+      return { faux, app: await openSwarmRuntime({ dataDir, cwd: repoDir, faux }) }
     }
 
-    let inst = await makeInstance()
+    let inst = await openInst()
     try {
-      const coord = await inst.app.kernel.conversations.createConversation({ title: 'Resilience Coord', profileId: 'assistant', cwd: repoDir })
-      const { groupId } = (await swarmInvoke(inst.app.kernel, 'create_group',
-        { title: 'Self-Heal Squad', conversationId: coord.id, },
-      )) as { groupId: string }
+      const { coordId, groupId } = await createSwarmSquad(inst.app.kernel, repoDir, 'Resilience Coord', 'Self-Heal Squad')
 
-      // 1) At-Most-Once Silent-Exit Nudge -> 2nd silent exit emits fallback [blocker] (no infinite loop!)
+      // 1) At-Most-Once Silent-Exit Nudge -> 2nd silent exit emits fallback [blocker]
       let silentTurns = 0
       setSwarmRoleResponses(inst.faux, {
         mute: [
-          () => {
-            silentTurns += 1
-            return fauxAssistantMessage('First turn: forgot to call board_post.')
-          },
-          () => {
-            silentTurns += 1
-            return fauxAssistantMessage('Second turn after nudge: still forgot to call board_post.')
-          },
+          () => { silentTurns += 1; return fauxAssistantMessage('First turn: forgot board_post.') },
+          () => { silentTurns += 1; return fauxAssistantMessage('Second turn after nudge: still forgot.') },
         ],
         coordinator: [fauxAssistantMessage('Coordinator noted silent-exit blocker.')],
       })
-
-      const muteWorker = (await swarmInvoke(inst.app.kernel, 'dispatch_worker',
-        { prompt: 'Implement task and report.', name: 'mute' }, coord.id,
-      )) as { workerConversationId: number }
-
-      await waitBoardPost(inst.app.kernel, groupId,
-        (posts) => posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@mute')))
-      await waitSwarmIdle(inst.app.kernel, muteWorker.workerConversationId, coord.id)
-      assert.equal(silentTurns, 2, 'must nudge at most once (initial turn + 1 nudge turn = 2 turns total)')
+      const mute = await swarmInvoke<{ workerConversationId: number }>(inst.app.kernel, 'dispatch_worker', { prompt: 'Implement task and report.', name: 'mute' }, coordId)
+      await waitBoardPost(inst.app.kernel, groupId, (p) => p.some((x) => x.from === 'system' && x.kind === 'blocker' && x.body.includes('@mute')))
+      await waitSwarmIdle(inst.app.kernel, mute.workerConversationId, coordId)
+      assert.equal(silentTurns, 2)
 
       // 2) Turn outcome === 'failed' -> auto-posts system [blocker] with model name & redacted error
       setSwarmRoleResponses(inst.faux, {
-        flaky: [
-          () => {
-            throw new Error('upstream 429 quota_exhausted')
-          },
-        ],
+        flaky: [() => { throw new Error('upstream 429 quota_exhausted') }],
         coordinator: [fauxAssistantMessage('Coordinator received failure blocker.')],
       })
-      const flakyWorker = (await swarmInvoke(inst.app.kernel, 'dispatch_worker',
-        { prompt: 'Run against flaky model.', name: 'flaky' }, coord.id,
-      )) as { workerConversationId: number }
+      const flaky = await swarmInvoke<{ workerConversationId: number }>(inst.app.kernel, 'dispatch_worker', { prompt: 'Run against flaky model.', name: 'flaky' }, coordId)
+      await waitBoardPost(inst.app.kernel, groupId, (p) => p.some((x) => x.from === 'system' && x.kind === 'blocker' && x.body.includes('@flaky') && x.body.includes('faux/faux-1')))
+      await waitSwarmIdle(inst.app.kernel, flaky.workerConversationId, coordId)
 
-      await waitBoardPost(inst.app.kernel, groupId, (posts) => posts.some(
-          (p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@flaky') && p.body.includes('faux/faux-1'),
-        ))
-      await waitSwarmIdle(inst.app.kernel, flakyWorker.workerConversationId, coord.id)
-
-      // 3) 6-condition 0-Token Quiescence Guard: mute posts comment(wake=false) to flaky -> all idle -> auto [stall] citing #seq!
+      // 3) 6-condition 0-Token Quiescence Guard: passive comment -> auto [stall]
       setSwarmRoleResponses(inst.faux, {
-        mute: [
-          fauxToolMsg('swarm_board_post',
-            { to: ['flaky'], kind: 'comment', wake: false, body: 'Dangling passive output' },
-          ),
-          fauxAssistantMessage('Finished turn after passive comment.'),
-        ],
+        mute: [fauxBoardPost(['flaky'], 'comment', 'Dangling passive output', { wake: false }), fauxAssistantMessage('Finished turn.')],
         coordinator: [fauxAssistantMessage('Coordinator received stall diagnosis.')],
       })
-      await swarmInvoke(inst.app.kernel, 'board_post',
-        { groupId, to: ['mute'], kind: 'handoff', wake: true, body: 'Produce passive note.', },
-      )
-      await waitBoardPost(inst.app.kernel, groupId,
-        (posts) => posts.some((p) => p.from === 'system' && p.kind === 'stall' && p.body.includes('wake=false')))
-      await waitSwarmIdle(inst.app.kernel, muteWorker.workerConversationId, coord.id)
+      await swarmInvoke(inst.app.kernel, 'board_post', { groupId, to: ['mute'], kind: 'handoff', wake: true, body: 'Produce passive note.' })
+      await waitBoardPost(inst.app.kernel, groupId, (p) => p.some((x) => x.from === 'system' && x.kind === 'stall' && x.body.includes('wake=false')))
+      await waitSwarmIdle(inst.app.kernel, mute.workerConversationId, coordId)
 
-      // 4) Restart recovery of unsent wakeup envelope: persist pendingWakeupSeq > readCursorSeq on disk, restart Hub, verify wakeup delivered!
+      // 4) Restart recovery of unsent wakeup envelope
       await inst.app.close()
-      const actualMetaPath = join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId, 'meta.json')
-      const persistedMeta = JSON.parse(readFileSync(actualMetaPath, 'utf8')) as {
-        headSeq: number
-        members: Array<{ name: string; readCursorSeq: number; pendingWakeupSeq: number }>
-      }
-      const muteRec = persistedMeta.members.find((m) => m.name === 'mute')!
-      muteRec.readCursorSeq = 0
-      muteRec.pendingWakeupSeq = persistedMeta.headSeq
-      writeFileSync(actualMetaPath, `${JSON.stringify(persistedMeta, null, 2)}\n`)
+      mutateGroupMeta(dataDir, groupId, (m) => {
+        const rec = m.members.find((x) => x.name === 'mute')!
+        rec.readCursorSeq = 0
+        rec.pendingWakeupSeq = m.headSeq
+      })
 
       let recoveredWakeupDelivered = false
-      inst = await makeInstance((faux) => {
+      inst = await openInst((faux) => {
         setSwarmRoleResponses(faux, {
-          mute: [
-            () => {
-              recoveredWakeupDelivered = true
-              return fauxToolMsg('swarm_board_post',
-                { to: ['coordinator'], kind: 'done', body: 'Recovered after restart!' },
-              )
-            },
-            fauxAssistantMessage('Recovered worker settled.'),
-          ],
+          mute: [() => { recoveredWakeupDelivered = true; return fauxBoardPost(['coordinator'], 'done', 'Recovered after restart!') }, fauxAssistantMessage('Recovered worker settled.')],
           coordinator: [fauxAssistantMessage('Coordinator received recovered done.')],
         })
       })
       await waitFor(() => recoveredWakeupDelivered, { timeoutMs: CHAIN_WAIT_MS })
-      await waitSwarmIdle(inst.app.kernel, muteWorker.workerConversationId, coord.id)
+      await waitSwarmIdle(inst.app.kernel, mute.workerConversationId, coordId)
     } finally {
       await inst.app.close()
     }
   })
 
   test('swarm-int21: worker turn settling before the wakeup cursor write still merges the settled wakeup, nudges silent exit once, and lands the fallback [blocker]', async (t) => {
-    // 回归：dispatch_worker 的唤醒投递在 submitInputGuarded 接纳后才推进 readCursorSeq（dispatcher 第 3 步）；
-    // 工人回合若先结算，onMemberTurnSettled 曾把仍挂在 inflightWakeup 的这轮误判为"仍有待投递"而吞掉静默退场续催。
-    // 这里用 createCollabGroupRuntime 的宿主端口 + deferred 门控确定性地复现"回合先结算、游标后落地"的顺序（无固定 sleep）。
     const dataDir = useTempDir(t, 'helmx-swarm-settle-race-')
-    const groupId = 'grp_settle_race'
-    const workerConvId = 11
+    const groupId = 'grp_settle_race', workerConvId = 11, workerKey = `conv:${workerConvId}`
     const locks = new Map<string, Promise<unknown>>()
     const errors: Array<{ title: string; detail: unknown }> = []
     const submitted: Array<{ conversationId: number; requestId: string; text: string; opts?: Record<string, unknown> }> = []
-    const submissions = new Map<string, { status: 'queued' | 'placed' | 'done' | 'unanswered' }>()
-    const convs = new Map<number, { status: 'idle' | 'working' | 'error'; completionSeq: number }>([
-      [10, { status: 'idle', completionSeq: 1 }],
-      [workerConvId, { status: 'idle', completionSeq: 0 }],
-    ])
+    const submissions = new Map<string, { status: 'done' }>()
+    const convs = new Map<number, { status: 'idle' | 'working' | 'error'; completionSeq: number }>([[10, { status: 'idle', completionSeq: 1 }], [workerConvId, { status: 'idle', completionSeq: 0 }]])
     const settlingWorkers = new Map<string, number>()
-    const workerMemberKey = `conv:${workerConvId}`
     const cursorGate = deferred<void>()
     let runtime: CollabGroupRuntime | undefined
 
-    // 模拟 hooks.ts 的 turn_settled 入口（含 settlingWorkers 计数），直接驱动 onMemberTurnSettled。
-    const fireWorkerTurnSettled = (completionSeq: number, lastReplySummary: string): Promise<void> => {
-      settlingWorkers.set(workerMemberKey, (settlingWorkers.get(workerMemberKey) ?? 0) + 1)
-      return runtime!.onMemberTurnSettled({
-        groupId, memberName: 'mute', memberKey: workerMemberKey, conversationId: workerConvId, completionSeq, outcome: 'completed', lastReplySummary,
-      }).finally(() => {
-        const remaining = (settlingWorkers.get(workerMemberKey) ?? 1) - 1
-        if (remaining === 0) settlingWorkers.delete(workerMemberKey)
-        else settlingWorkers.set(workerMemberKey, remaining)
-      })
+    const fireWorkerTurnSettled = (completionSeq: number, lastReplySummary: string) => {
+      settlingWorkers.set(workerKey, (settlingWorkers.get(workerKey) ?? 0) + 1)
+      return runtime!.onMemberTurnSettled({ groupId, memberName: 'mute', memberKey: workerKey, conversationId: workerConvId, completionSeq, outcome: 'completed', lastReplySummary })
+        .finally(() => { const n = (settlingWorkers.get(workerKey) ?? 1) - 1; if (n === 0) settlingWorkers.delete(workerKey); else settlingWorkers.set(workerKey, n) })
     }
 
-    const docState = new Map<string, unknown>()
     const sessionState = new Map<number, unknown>()
-    const docs = {
-      boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} },
-      boardView: {
-        get: (cid: number) => sessionState.get(cid) ?? null,
-        set: (cid: number, val: unknown) => { sessionState.set(cid, val) },
-        update: () => {},
-        delete: (cid: number) => { sessionState.delete(cid) },
-        listConversationIds: () => [...sessionState.keys()],
-        flush: async () => {},
-      },
-    }
-    const fakeCtx = {
-      pluginId: SWARM_PLUGIN_ID,
-      dataDir,
-      doc: <T>(name: string, initial: T) => ({
-        get: () => (docState.get(name) as T) ?? initial,
-        set: (val: T) => { docState.set(name, val) },
-        update: (fn: (cur: T) => T) => { docState.set(name, fn((docState.get(name) as T) ?? initial)) },
-        flush: async () => {},
-      }),
-      sessionDoc: <T>(_name: string, initial: T) => ({
-        get: (cid: number) => (sessionState.get(cid) as T) ?? initial,
-        set: (cid: number, val: T) => { sessionState.set(cid, val) },
-        update: () => {},
-        delete: (cid: number) => { sessionState.delete(cid) },
-        listConversationIds: () => [...sessionState.keys()],
-        flush: async () => {},
-      }),
-      host: {
-        isClosing: false,
-        redact: (txt: string) => txt,
-        manageConversation: () => () => {},
-        listConversations: () => [],
-        withFileLock: async <T>(lockPath: string, fn: () => Promise<T>): Promise<T> => {
-          const prev = locks.get(lockPath) ?? Promise.resolve()
-          const run = prev.then(fn, fn)
-          locks.set(lockPath, run.then(() => undefined, () => undefined))
-          return run
+    const makeSessionDoc = (fallback: unknown = null) => createProxyMock({
+      get: (cid: number) => sessionState.get(cid) ?? fallback, set: (cid: number, val: unknown) => { sessionState.set(cid, val) },
+      delete: (cid: number) => { sessionState.delete(cid) }, listConversationIds: () => [...sessionState.keys()], flush: async () => {},
+    })
+    const docs = { boardBadges: createProxyMock(createMemoryDoc({ byConversation: {} }) as unknown as Record<string, unknown>), boardView: makeSessionDoc(null) }
+    const fakeCtx = createProxyMock({
+      pluginId: SWARM_PLUGIN_ID, dataDir,
+      doc: <T>(_n: string, init: T) => { const m = createMemoryDoc(init); return { ...m, update: (fn: (c: T) => T) => m.set(fn(m.get())) } },
+      sessionDoc: (_n: string, init: unknown) => makeSessionDoc(init),
+      host: createProxyMock({
+        isClosing: false, redact: (s: string) => s, manageConversation: () => () => {}, listConversations: () => [],
+        withFileLock: async <T>(p: string, fn: () => Promise<T>) => {
+          const run = (locks.get(p) ?? Promise.resolve()).then(fn, fn)
+          locks.set(p, run.then(() => undefined, () => undefined)); return run
         },
-        atomicWriteFile: async (filePath: string, content: string) => {
-          mkdirSync(dirname(filePath), { recursive: true })
-          writeFileSync(filePath, content, 'utf8')
-        },
-        deliverAgentReport: async (id: number, text: string, opts?: { requestId?: string }) => {
-          submitted.push({ conversationId: id, requestId: opts?.requestId ?? '', text })
-        },
+        atomicWriteFile: async (p: string, c: string) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, c, 'utf8') },
+        deliverAgentReport: async (id: number, text: string, opts?: { requestId?: string }) => { submitted.push({ conversationId: id, requestId: opts?.requestId ?? '', text }) },
         submitInputGuarded: async (id: number, text: string, opts?: { requestId?: string; meta?: Record<string, unknown> }) => {
           const requestId = opts?.requestId ?? ''
           submitted.push({ conversationId: id, requestId, text, opts: opts as Record<string, unknown> })
           submissions.set(`${id}:${requestId}`, { status: 'done' })
           if (requestId.startsWith('swarm-wakeup:')) {
-            // 内核语义：submitInputGuarded 接纳后即返回、回合异步结算；这里让回合先结算，再放行 dispatcher 的游标写入。
             convs.set(id, { status: 'idle', completionSeq: 1 })
             void fireWorkerTurnSettled(1, 'First turn: forgot to call board_post.')
             await cursorGate.promise
           }
         },
-        getConversationSubmission: async (id: number, requestId: string) => submissions.get(`${id}:${requestId}`),
+        getConversationSubmission: async (id: number, reqId: string) => submissions.get(`${id}:${reqId}`),
         getConversationDetail: async () => ({ entries: [] }),
-      },
-    } as never
-    const fakeCoordinator = {
-      isActive: () => true,
-      isShutdown: () => false,
-      getConfig: () => resolveSwarmConfig({}),
-      getDocs: () => docs,
-      writeIndex: () => {},
-      settlingWorkers,
+      }),
+    }) as never
+    const fakeCoordinator = createProxyMock({
+      isActive: () => true, isShutdown: () => false, getConfig: () => resolveSwarmConfig({}), getDocs: () => docs, settlingWorkers,
       reportError: (title: string, detail: unknown) => { errors.push({ title, detail }) },
-      enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
-      track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
-      readConversationOrUndefined: (id: number) => {
-        const entry = convs.get(id)
-        if (!entry) return undefined
-        return {
-          id, title: `conv-${id}`, profileId: 'assistant', nodeId: 'local', cwd: dataDir, model: 'faux/faux-1',
-          thinkingLevel: 'off' as const, unread: false, pinned: false, pendingAskCount: 0,
-          status: entry.status, tags: [], createdAt: 1, updatedAt: 1, stateChangeSeq: 1, completionSeq: entry.completionSeq,
-        }
-      },
-      readMemberRuntime: (member: { conversationId: number }) => {
-        const entry = convs.get(member.conversationId)
-        if (!entry) return undefined
-        return {
-          status: entry.status, stateChangeSeq: 1, completionSeq: entry.completionSeq, model: 'faux/faux-1',
-        }
-      },
-    } as never
+      enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
+      readConversationOrUndefined: (id: number) => { const e = convs.get(id); return e && { ...makeConversationSummary({ id, cwd: dataDir, model: 'faux/faux-1', status: e.status, completionSeq: e.completionSeq }), nodeId: 'local', thinkingLevel: 'off' as const } },
+      readMemberRuntime: ({ conversationId }: { conversationId: number }) => { const e = convs.get(conversationId); return e && { status: e.status, stateChangeSeq: 1, completionSeq: e.completionSeq, model: 'faux/faux-1' } },
+    }) as never
 
-    const fixture: CollabGroupRecord = {
+    mkdirSync(join(dataDir, 'groups', groupId), { recursive: true })
+    writeFileSync(join(dataDir, 'groups', groupId, 'meta.json'), `${JSON.stringify({
       id: groupId, title: 'Settle Race Squad', coordinatorConversationId: 10, status: 'active',
-      members: [{
-        name: 'mute', conversationId: workerConvId, profileId: 'assistant', access: 'readwrite', isolation: 'inherit',
-        nodeId: 'local', cwd: dataDir, lifecycle: 'active', readCursorSeq: 0, pendingWakeupSeq: 0, createdAt: 1,
-      }],
+      members: [{ name: 'mute', conversationId: workerConvId, profileId: 'assistant', access: 'readwrite', isolation: 'inherit', nodeId: 'local', cwd: dataDir, lifecycle: 'active', readCursorSeq: 0, pendingWakeupSeq: 0, createdAt: 1 }],
       headSeq: 0, coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0, createdAt: 1, updatedAt: 1,
-    }
-    const groupDir = join(dataDir, 'groups', groupId)
-    mkdirSync(groupDir, { recursive: true })
-    writeFileSync(join(groupDir, 'meta.json'), `${JSON.stringify(fixture, null, 2)}\n`, 'utf8')
+    } satisfies CollabGroupRecord, null, 2)}\n`, 'utf8')
 
     runtime = createCollabGroupRuntime(fakeCtx, () => fakeCoordinator)
-    t.onTestFinished(async () => {
-      cursorGate.resolve()
-      await runtime?.stopAndClear()
-    })
+    t.onTestFinished(async () => { cursorGate.resolve(); await runtime?.stopAndClear() })
     const memberNow = () => runtime!.getGroup(groupId)!.members.find((m) => m.name === 'mute')!
     const wakeupSubmits = () => submitted.filter((s) => s.requestId.startsWith('swarm-wakeup:'))
 
     await runtime.loadAllFromDisk()
-    await runtime.appendPost(groupId, {
-      from: 'coordinator', to: ['mute'], resolvedTargets: ['mute'], wake: true, kind: 'brief', refs: [], body: 'Implement task and report.',
-    })
+    await runtime.appendPost(groupId, { from: 'coordinator', to: ['mute'], resolvedTargets: ['mute'], wake: true, kind: 'brief', refs: [], body: 'Implement task and report.' })
 
-    // 1) 回合已结算、dispatcher 的游标写入仍被门控挂起：已结算的 inflight 唤醒必须先被归并（游标推进到 #1、inflight 清除）
-    await waitFor(() => memberNow().readCursorSeq === 1 && memberNow().inflightWakeup === undefined, {
-      message: 'settled inflight wakeup must be merged even though the dispatcher cursor write has not landed yet',
-    })
-    assert.equal(wakeupSubmits().length, 1, 'the brief wakeup is delivered exactly once')
+    // 1) 回合先结算、游标写入仍挂起 -> 已结算 inflight 唤醒必须先归并
+    await waitFor(() => memberNow().readCursorSeq === 1 && memberNow().inflightWakeup === undefined)
+    assert.equal(wakeupSubmits().length, 1)
 
-    // 2) 放行晚到的游标写入后仍续催一次（静默退场不再被吞），且晚到写入不破坏续催状态
+    // 2) 放行晚到游标写入 -> 续催一次且不重发唤醒
     cursorGate.resolve()
     await waitFor(() => submitted.some((s) => s.requestId === `swarm-nudge:${groupId}:mute:1`) && memberNow().inflightNudge === undefined)
-    const nudgeSubmit = submitted.find((s) => s.requestId === `swarm-nudge:${groupId}:mute:1`)
-    assert.deepEqual(nudgeSubmit?.opts?.['meta'], {
-      renderer: 'swarm:silent-exit-nudge',
-      groupId,
-      workerName: 'mute',
-      taskSeq: 1,
-    })
-    const nudged = memberNow()
-    assert.equal(nudged.readCursorSeq, 1)
-    assert.equal(nudged.lastWakeTaskSeq, 1)
-    assert.equal(nudged.silentExitNudgeSeq, 1)
-    assert.equal(nudged.inflightWakeup, undefined)
-    assert.equal(wakeupSubmits().length, 1, 'late cursor write must not re-deliver the wakeup')
+    assert.deepEqual(submitted.find((s) => s.requestId === `swarm-nudge:${groupId}:mute:1`)?.opts?.['meta'], { renderer: 'swarm:silent-exit-nudge', groupId, workerName: 'mute', taskSeq: 1 })
+    const n = memberNow()
+    assert.deepEqual([n.readCursorSeq, n.lastWakeTaskSeq, n.silentExitNudgeSeq, n.inflightWakeup, wakeupSubmits().length], [1, 1, 1, undefined, 1])
 
-    // 3) 续催回合再次哑巴退场 -> 兜底 system [blocker]（与 swarm-int4 的完整链路一致）
+    // 3) 续催回合再次哑巴退场 -> 兜底 system [blocker]
     convs.set(workerConvId, { status: 'idle', completionSeq: 2 })
     await fireWorkerTurnSettled(2, 'Second turn after nudge: still forgot to call board_post.')
     const blocker = runtime.getPosts(groupId).find((p) => p.from === 'system' && p.kind === 'blocker')
-    assert.ok(blocker !== undefined, 'fallback system blocker must be posted after the second silent exit')
-    assert.ok(blocker.body.includes('@mute') && blocker.body.includes('task #1'))
-    assert.equal(memberNow().silentExitNudgeSeq, undefined)
-    assert.equal(memberNow().lastWakeTaskSeq, undefined)
-    assert.deepEqual(errors, [])
+    assert.ok(blocker && blocker.body.includes('@mute') && blocker.body.includes('task #1'))
+    assert.deepEqual([memberNow().silentExitNudgeSeq, memberNow().lastWakeTaskSeq, errors], [undefined, undefined, []])
   })
 
   test('swarm-int11: done non-race catch-up, failed-turn paused wakeup & switch_worker_model resume, active worker delete lock + disabled-period reconcile', async (t) => {
     const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-int7-'), gitTemplate)
-    try {
-      const { kernel } = env.app
-      const coord = await kernel.conversations.createConversation({ title: 'Catchup Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId } = (await swarmInvoke(kernel, 'create_group',
-        { title: 'Catchup Squad', conversationId: coord.id, },
-      )) as { groupId: string }
+    t.onTestFinished(() => env.close())
+    const { kernel } = env.app
+    const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Catchup Coord', 'Catchup Squad')
 
-      // 1) Eliminating the 50ms done race deadlock + multi-worker blocker idle catch-up:
-      //    beta posts kind:'done' in round 1, then lingers > 80ms (> 50ms batch window) before trailing text settles.
-      //    Coordinator must NOT receive activeWorkingMembers:@beta prematurely, and must receive the post-settlement report once idle.
-      let betaRound = 0
-      const betaSecondRoundEntered = deferred<void>()
-      const betaRelease = deferred<void>()
-      env.faux.setResponses([
-        async (ctx) => {
-          const sec = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[]).sectionsById['swarm.active_group'] ?? ''
-          if (sec.includes('name="beta"')) {
-            betaRound += 1
-            if (betaRound === 1) {
-              return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Beta finished!' })
-            }
-            betaSecondRoundEntered.resolve()
-            await betaRelease.promise
-            return fauxAssistantMessage('Beta completed trailing summary text.')
-          }
-          return fauxAssistantMessage('Coordinator processed report.')
-        },
-        ...Array.from({ length: 8 }, () => async (ctx: { messages: unknown[] }) => {
-          const sec = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[]).sectionsById['swarm.active_group'] ?? ''
-          if (sec.includes('name="beta"')) {
-            betaRound += 1
-            if (betaRound === 2) {
-              betaSecondRoundEntered.resolve()
-              await betaRelease.promise
-            }
-            return fauxAssistantMessage('Beta completed trailing summary text.')
-          }
-          return fauxAssistantMessage('Coordinator noted idle completion.')
-        }),
-      ])
+    // 1) Eliminating 50ms done race deadlock
+    const [betaRound2, betaRelease] = [deferred<void>(), deferred<void>()]
+    setSwarmRoleResponses(env.faux, {
+      beta: [fauxBoardPost(['coordinator'], 'done', 'Beta finished!'), async () => { betaRound2.resolve(); await betaRelease.promise; return fauxAssistantMessage('Beta trailing text.') }],
+      coordinator: [fauxAssistantMessage('Coordinator processed report.')],
+    })
+    const beta = await env.dispatchWorker({ prompt: 'Handle beta task with done + slow trailing text.', name: 'beta' }, coordId)
+    await betaRound2.promise
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal((await getBoardReportEntries(kernel, coordId, 20)).length, 0)
 
-      const beta = (await swarmInvoke(kernel, 'dispatch_worker',
-        { prompt: 'Handle beta task with done + slow trailing text.', name: 'beta' }, coord.id,
-      )) as { workerConversationId: number }
+    betaRelease.resolve()
+    await waitSwarmIdle(kernel, beta.workerConversationId, coordId)
+    const reports = (await getBoardReportEntries(kernel, coordId)).map((e) => JSON.stringify(e.data ?? ''))
+    assert.equal(reports.length, 1)
+    assertMatches(reports[0]!, [/\[done\] @beta/, /activeWorkingMembers: \(none\)/])
 
-      await betaSecondRoundEntered.promise
-      // Hold longer than COORDINATOR_BATCH_WINDOW_MS (50ms) while beta is still mid-turn!
-      await new Promise((r) => setTimeout(r, 60))
-      const midTurnReports = (await kernel.conversations.getConversationDetail(coord.id, { limit: 20 })).entries.filter(
-        (e) => e.kind === 'helmx.input' && JSON.stringify(e.data ?? '').includes('swarm_board_report'),
-      )
-      assert.equal(midTurnReports.length, 0, 'done post must NOT trigger 50ms race report while worker is still settling trailing text')
+    // 2) Active worker conversation lock blocks deletion while active, releases after archive
+    await assertRejectsCode(() => kernel.conversations.deleteConversation(beta.workerConversationId), 'conversation_managed_by_plugin', 409)
+    await env.archiveWorker({ groupId, name: 'beta' }, coordId)
+    await kernel.conversations.deleteConversation(beta.workerConversationId)
 
-      betaRelease.resolve()
-      await waitSwarmIdle(kernel, beta.workerConversationId, coord.id)
+    // 3) failed-turn pause + switch_worker_model(prompt) sweep resume
+    let gammaFailDone = false, gammaRecovered = false, gammaResumedText = ''
+    setSwarmRoleResponses(env.faux, {
+      gamma: [fauxBoardPost(['coordinator'], 'done', 'Gamma ready.'), fauxAssistantMessage('Gamma ready.')],
+      coordinator: [fauxAssistantMessage('Coordinator noted gamma ready.')],
+    })
+    const gamma = await env.dispatchWorker({ prompt: 'Fail initial turn cleanly.', name: 'gamma' }, coordId)
+    await waitSwarmIdle(kernel, gamma.workerConversationId, coordId)
 
-      // Coordinator must have received final report after beta settled with empty activeWorkingMembers!
-      const coordDetail = await kernel.conversations.getConversationDetail(coord.id, { limit: 50 })
-      const reports = coordDetail.entries
-        .filter((e) => e.kind === 'helmx.input' && JSON.stringify(e.data ?? '').includes('swarm_board_report'))
-        .map((e) => JSON.stringify(e.data ?? ''))
-      assert.equal(reports.length, 1, 'coordinator must receive report once worker settles idle')
-      assert.match(reports[0]!, /\[done\] @beta/)
-      assert.match(reports[0]!, /activeWorkingMembers: \(none\)/)
+    setSwarmRoleResponses(env.faux, {
+      gamma: [
+        async () => { gammaFailDone = true; await env.invoke('board_post', { groupId, to: ['gamma'], kind: 'brief', body: 'Retry queued after fail' }, coordId); throw new Error('simulated worker crash') },
+        (ctx) => { gammaRecovered = true; gammaResumedText = JSON.stringify(ctx.messages); return fauxBoardPost(['coordinator'], 'done', 'Gamma recovered queued wakeup') },
+        fauxAssistantMessage('Gamma done'),
+      ],
+      coordinator: [fauxAssistantMessage('Coordinator noted failure blocker'), fauxAssistantMessage('Coordinator noted recovered done')],
+    })
+    const failingBrief = await env.invoke<{ post: BoardPost }>('board_post', { groupId, to: ['gamma'], kind: 'brief', body: 'Run failing turn' }, coordId)
+    await waitFor(() => gammaFailDone, { timeoutMs: CHAIN_WAIT_MS })
+    await waitSwarmIdle(kernel, gamma.workerConversationId, coordId)
 
-      // 2) Active worker conversation lock blocks deletion while active, releases after close or archive
-      await assert.rejects(
-        () => kernel.conversations.deleteConversation(beta.workerConversationId),
-        (err: unknown) => err instanceof HelmxError && err.code === 'conversation_managed_by_plugin' && err.status === 409,
-      )
-      await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'archive_worker', { groupId, name: 'beta' }, { conversationId: coord.id })
-      await kernel.conversations.deleteConversation(beta.workerConversationId)
+    assert.equal(gammaRecovered, false)
+    const statusAfterFail = await env.boardStatus(groupId)
+    const gammaAfterFail = statusAfterFail.members.find((m) => m.name === 'gamma')!
+    assert.ok(gammaAfterFail.pendingWakeupSeq <= gammaAfterFail.readCursorSeq)
+    const gammaBlocker = statusAfterFail.posts.find((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@gamma'))!
+    assert.ok(gammaBlocker !== undefined)
+    assert.deepEqual(gammaBlocker.refs, [failingBrief.post.seq])
+    assert.match(gammaBlocker.body, /1 pending wakeup post paused/)
 
-      // 3) failed-turn pause: if worker settles with outcome=failed after a new wakeup was queued mid-turn,
-      //    pending wakeup is paused (not auto-retried on failing model), [blocker] cites delivered task,
-      //    and switch_worker_model(prompt) resumes cleanly sweeping both paused & new briefs.
-      let gammaFailDone = false
-      let gammaRecoveredDelivered = false
-      let gammaResumedText = ''
-      setSwarmRoleResponses(env.faux, {
-        gamma: [
-          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Gamma ready.' }),
-          fauxAssistantMessage('Gamma ready.'),
-        ],
-        coordinator: [fauxAssistantMessage('Coordinator noted gamma ready.')],
-      })
-      const failingWorker = (await swarmInvoke(kernel, 'dispatch_worker',
-        { prompt: 'Fail initial turn cleanly.', name: 'gamma' }, coord.id,
-      )) as { workerConversationId: number }
-      await waitSwarmIdle(kernel, failingWorker.workerConversationId, coord.id)
+    await env.invoke('switch_worker_model', { groupId, name: 'gamma', model: 'faux/faux-1', prompt: 'Resume after crash' }, coordId)
+    await waitFor(() => gammaRecovered, { timeoutMs: CHAIN_WAIT_MS })
+    await waitSwarmIdle(kernel, gamma.workerConversationId, coordId)
+    assertMatches(gammaResumedText, [/Retry queued after fail/, /Resume after crash/])
 
-      // Fail gamma's next turn AFTER deterministically awaiting an inbound brief queued mid-turn
-      setSwarmRoleResponses(env.faux, {
-        gamma: [
-          async () => {
-            gammaFailDone = true
-            await swarmInvoke(kernel, 'board_post',
-              { groupId, to: ['gamma'], kind: 'brief', body: 'Retry queued after fail' }, coord.id,
-            )
-            throw new Error('simulated worker crash')
-          },
-          (ctx) => {
-            gammaRecoveredDelivered = true
-            gammaResumedText = JSON.stringify(ctx.messages)
-            return fauxToolMsg('swarm_board_post',
-              { to: ['coordinator'], kind: 'done', body: 'Gamma recovered queued wakeup' },
-            )
-          },
-          fauxAssistantMessage('Gamma done'),
-        ],
-        coordinator: [
-          fauxAssistantMessage('Coordinator noted failure blocker'),
-          fauxAssistantMessage('Coordinator noted recovered done'),
-        ],
-      })
-      const failingBrief = (await swarmInvoke(kernel, 'board_post',
-        { groupId, to: ['gamma'], kind: 'brief', body: 'Run failing turn' }, coord.id,
-      )) as { post: BoardPost }
-      await waitFor(() => gammaFailDone, { timeoutMs: CHAIN_WAIT_MS })
-      await waitSwarmIdle(kernel, failingWorker.workerConversationId, coord.id)
+    // 4) Worker with worktree deleted while plugin disabled -> startup reconciles hold, archives member, posts [blocker]
+    setSwarmRoleResponses(env.faux, {
+      delta: [fauxBoardPost(['coordinator'], 'done', 'Delta done before delete.'), fauxAssistantMessage('Temp ready')],
+      coordinator: [fauxAssistantMessage('Coordinator ack'), fauxAssistantMessage('Coordinator noted deleted delta')],
+    })
+    const wtWorker = await env.dispatchWorker<{ workerConversationId: number; worktreeId: string }>({ prompt: 'Hold worktree then get deleted while disabled.', name: 'delta', isolation: 'worktree' }, coordId)
+    await waitSwarmIdle(kernel, wtWorker.workerConversationId, coordId)
+    await waitFor(() => !['working', 'blocked'].includes(kernel.conversations.getConversation(wtWorker.workerConversationId).status) && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
 
-      assert.equal(gammaRecoveredDelivered, false, 'failed turn must NOT auto-deliver mid-turn queued brief')
-      const statusAfterFail = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId })) as BoardViewDoc
-      const gammaAfterFail = statusAfterFail.members.find((m) => m.name === 'gamma')!
-      assert.ok(gammaAfterFail.pendingWakeupSeq <= gammaAfterFail.readCursorSeq, 'pendingWakeupSeq must disarm on failure')
-      const gammaBlocker = statusAfterFail.posts.find(
-        (p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@gamma'),
-      )
-      assert.ok(gammaBlocker !== undefined, 'failed turn must emit system [blocker]')
-      assert.deepEqual(gammaBlocker!.refs, [failingBrief.post.seq], 'blocker refs must cite delivered brief, not undelivered mid-turn brief')
-      assert.match(gammaBlocker!.body, /1 pending wakeup post paused/)
+    await kernel.plugins.disable(SWARM_PLUGIN_ID, { force: true })
+    await kernel.conversations.deleteConversation(wtWorker.workerConversationId)
+    await kernel.plugins.enable(SWARM_PLUGIN_ID)
+    await waitSwarmIdle(kernel, coordId)
 
-      // Immediately switch_worker_model with prompt (must NOT fail with 409 swarm_worker_busy) and sweep both briefs
-      await swarmInvoke(kernel, 'switch_worker_model',
-        { groupId, name: 'gamma', model: 'faux/faux-1', prompt: 'Resume after crash' }, coord.id,
-      )
-      await waitFor(() => gammaRecoveredDelivered === true, { timeoutMs: CHAIN_WAIT_MS })
-      await waitSwarmIdle(kernel, failingWorker.workerConversationId, coord.id)
-      assert.equal(gammaRecoveredDelivered, true)
-      assert.match(gammaResumedText, /Retry queued after fail/)
-      assert.match(gammaResumedText, /Resume after crash/)
-
-      // 4) Worker with worktree deleted while plugin disabled: startup reconciles hold, archives member, and posts [blocker]
-      let deltaStep = 0
-      env.faux.setResponses([
-        () => {
-          deltaStep += 1
-          if (deltaStep === 1) {
-            return fauxToolMsg('swarm_board_post',
-              { to: ['coordinator'], kind: 'done', body: 'Delta done before delete.' },
-            )
-          }
-          return fauxAssistantMessage('Temp ready')
-        },
-        fauxAssistantMessage('Temp ready'),
-        fauxAssistantMessage('Coordinator ack'),
-        fauxAssistantMessage('Coordinator noted deleted delta'),
-      ])
-      const wtWorker = (await swarmInvoke(kernel, 'dispatch_worker',
-        { prompt: 'Hold worktree then get deleted while disabled.', name: 'delta', isolation: 'worktree' }, coord.id,
-      )) as { workerConversationId: number; worktreeId: string }
-      await waitSwarmIdle(kernel, wtWorker.workerConversationId, coord.id)
-      await waitFor(() => {
-        const s = kernel.conversations.getConversation(wtWorker.workerConversationId).status
-        return s !== 'working' && s !== 'blocked' && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0
-      })
-
-      await kernel.plugins.disable(SWARM_PLUGIN_ID, { force: true })
-      await kernel.conversations.deleteConversation(wtWorker.workerConversationId)
-      await kernel.plugins.enable(SWARM_PLUGIN_ID)
-      await waitSwarmIdle(kernel, coord.id)
-
-      const statusAfterReconcile = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId })) as BoardViewDoc
-      const deltaMember = statusAfterReconcile.members.find((m) => m.name === 'delta')!
-      assert.equal(deltaMember.lifecycle, 'archived')
-      assert.ok(
-        statusAfterReconcile.posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@delta')),
-        'must emit system [blocker] when worker conversation was deleted while plugin disabled',
-      )
-      // Released hold means worktree cleanup proceeds without hold lock error; on nodes without process-usage
-      // scanning the first call fails closed (worktree_usage_unverifiable) and the explicit allowUnverifiedUsage
-      // retry completes it (Linux cleans directly).
-      await cleanupWorktreeLikeUser(kernel, { worktreeId: wtWorker.worktreeId, force: true })
-    } finally {
-      await env.close()
-    }
+    const statusAfterReconcile = await env.boardStatus(groupId)
+    assert.equal(statusAfterReconcile.members.find((m) => m.name === 'delta')!.lifecycle, 'archived')
+    assert.ok(statusAfterReconcile.posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@delta')))
+    await cleanupWorktreeLikeUser(kernel, { worktreeId: wtWorker.worktreeId, force: true })
   })
 
   test('swarm-int15: per-slice done wakes coordinator past slow worker, mid-flight review wakes while sender keeps working, unwoken done triggers stall, authoritative inflightReport recovery, and persisted idle catch-up across restart', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-int15-')
-
-    // ---- Part 1 & 2: Long-running worker + per-slice done wake + mid-flight review immediate wake while sender works + unwoken done stall ----
     const env1 = await openSwarmEnv(root, gitTemplate)
-    let groupId = ''
-    let coordId = 0
-    let slowId = 0
-    let fastId = 0
+    let groupId = '', coordId = 0, slowId = 0, fastId = 0
     try {
       const { kernel } = env1.app
-      const coord = await kernel.conversations.createConversation({ title: 'Tiered Wake Coord', profileId: 'assistant', cwd: env1.repoDir })
-      coordId = coord.id
-      const created = (await swarmInvoke(kernel, 'create_group',
-        { title: 'Tiered Wake Squad', conversationId: coord.id, },
-      )) as { groupId: string }
-      groupId = created.groupId
+      ;({ coordId, groupId } = await createSwarmSquad(kernel, env1.repoDir, 'Tiered Wake Coord', 'Tiered Wake Squad'))
 
-      const slowEntered = deferred<void>()
-      const slowRelease = deferred<void>()
-      const reviewerContinuedEntered = deferred<void>()
-      const reviewerRelease = deferred<void>()
-      const fastDoneCoordSeen = deferred<string>()
-      const reviewCoordSeen = deferred<string>()
-      let slowRound = 0
-      let fastRound = 0
-      let reviewerRound = 0
+      const [slowEntered, slowRelease, revRound2, revRelease] = [deferred<void>(), deferred<void>(), deferred<void>(), deferred<void>()]
+      const [fastDoneSeen, reviewSeen] = [deferred<string>(), deferred<string>()]
+      const handleCoord = (ctx: { messages: unknown[] }) => {
+        const text = extractUserText(ctx.messages)
+        if (text.includes('Fast slice done.')) fastDoneSeen.resolve(text)
+        if (text.includes('Need coordinator decision now.')) reviewSeen.resolve(text)
+        return fauxAssistantMessage('Coordinator handled board report.')
+      }
       try {
-        env1.faux.setResponses(
-          Array.from({ length: 32 }, () => async (ctx: { messages: unknown[] }) => {
-            const meta = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[])
-            const sec = meta.sectionsById['swarm.active_group'] ?? ''
-            if (sec.includes('name="slow"')) {
-              slowRound += 1
-              if (slowRound === 1) {
-                slowEntered.resolve()
-                await slowRelease.promise
-                return fauxToolMsg('swarm_board_post',
-                  { to: ['coordinator'], kind: 'comment', wake: false, body: 'Slow cleanup note.' },
-                )
-              }
-              return fauxAssistantMessage('Slow finished after long run.')
-            }
-            if (sec.includes('name="fast"')) {
-              fastRound += 1
-              if (fastRound === 1) {
-                return fauxToolMsg('swarm_board_post',
-                  { to: ['coordinator'], kind: 'done', body: 'Fast slice done.' },
-                )
-              }
-              return fauxAssistantMessage('Fast settled.')
-            }
-            if (sec.includes('name="reviewer"')) {
-              reviewerRound += 1
-              if (reviewerRound === 1) {
-                return fauxToolMsg('swarm_board_post',
-                  { to: ['coordinator'], kind: 'review', body: 'Need coordinator decision now.' },
-                )
-              }
-              reviewerContinuedEntered.resolve()
-              await reviewerRelease.promise
-              return fauxAssistantMessage('Reviewer settled.')
-            }
-            const userTexts = (ctx.messages as Array<{ role?: string; content?: unknown }>)
-              .filter((m) => m.role === 'user')
-              .map((m) =>
-                typeof m.content === 'string'
-                  ? m.content
-                  : Array.isArray(m.content)
-                    ? m.content
-                        .map((b) => (typeof b === 'object' && b !== null && 'text' in b ? String((b as { text: unknown }).text) : ''))
-                        .join('\n')
-                    : '',
-              )
-              .join('\n')
-            if (userTexts.includes('Fast slice done.')) {
-              fastDoneCoordSeen.resolve(userTexts)
-            }
-            if (userTexts.includes('Need coordinator decision now.')) {
-              reviewCoordSeen.resolve(userTexts)
-            }
-            return fauxAssistantMessage('Coordinator handled board report.')
-          }),
-        )
+        setSwarmRoleResponses(env1.faux, {
+          slow: [async () => { slowEntered.resolve(); await slowRelease.promise; return fauxBoardPost(['coordinator'], 'comment', 'Slow cleanup note.', { wake: false }) }, fauxAssistantMessage('Slow finished.')],
+          fast: [fauxBoardPost(['coordinator'], 'done', 'Fast slice done.'), fauxAssistantMessage('Fast settled.')],
+          reviewer: [fauxBoardPost(['coordinator'], 'review', 'Need coordinator decision now.'), async () => { revRound2.resolve(); await revRelease.promise; return fauxAssistantMessage('Reviewer settled.') }],
+          coordinator: Array.from({ length: 8 }, () => handleCoord),
+        })
 
-        const slow = (await swarmInvoke(kernel, 'dispatch_worker',
-          { prompt: 'Run long background work.', name: 'slow' }, coord.id,
-        )) as { workerConversationId: number }
-        slowId = slow.workerConversationId
+        slowId = (await env1.dispatchWorker({ prompt: 'Run long background work.', name: 'slow' }, coordId)).workerConversationId
         await slowEntered.promise
 
-        // 1) Dispatch fast -> posts done while slow is still working -> wakes coordinator immediately once fast settles (past slow!)
-        const fast = (await swarmInvoke(kernel, 'dispatch_worker',
-          { prompt: 'Finish fast slice.', name: 'fast' }, coord.id,
-        )) as { workerConversationId: number }
-        fastId = fast.workerConversationId
-        await kernel.conversations.waitForIdle(fast.workerConversationId)
-        const fastCoordText = await fastDoneCoordSeen.promise
-        await kernel.conversations.waitForIdle(coord.id)
-        assert.match(fastCoordText, /Fast slice done\./)
-        assert.match(fastCoordText, /activeWorkingMembers: @slow\n/)
+        // 1) Fast posts done while slow works -> wakes coordinator immediately past slow
+        fastId = (await env1.dispatchWorker({ prompt: 'Finish fast slice.', name: 'fast' }, coordId)).workerConversationId
+        await env1.waitIdle(fastId)
+        const fastCoordText = await fastDoneSeen.promise
+        await env1.waitIdle(coordId)
+        assertMatches(fastCoordText, [/Fast slice done\./, /activeWorkingMembers: @slow\n/])
 
-        const coordEntriesAfterFast = (await kernel.conversations.getConversationDetail(coord.id, { limit: 30 })).entries
-        const fastReportEntry = coordEntriesAfterFast.find((e) => {
-          if (e.kind !== 'helmx.input' || typeof e.data !== 'object' || e.data === null) return false
-          const meta = (e.data as { meta?: Record<string, unknown> }).meta
-          return (
-            meta?.['renderer'] === 'swarm:board-report' &&
-            Array.isArray(meta['posts']) &&
-            (meta['posts'] as Array<{ body?: string }>).some((p) => p.body === 'Fast slice done.')
-          )
-        })
-        assert.ok(fastReportEntry !== undefined, 'coordinator must receive structured board-report entry for fast done')
-        const fastReportMeta = (fastReportEntry!.data as { meta: Record<string, unknown> }).meta
-        assert.equal('headline' in fastReportMeta, false, 'board-report meta must not carry legacy headline')
-        assert.deepEqual(fastReportMeta['activeWorkingMembers'], ['slow'])
-        assert.equal(fastReportMeta['idleCatchup'], undefined)
-        const fastReportPosts = fastReportMeta['posts'] as Array<{ from: string; kind: string; body: string }>
-        assert.ok(fastReportPosts.some((p) => p.from === 'fast' && p.kind === 'done' && p.body === 'Fast slice done.'))
+        const fastReport = await findInputData(kernel, coordId, (d) =>
+          d.meta?.['renderer'] === 'swarm:board-report' && Array.isArray(d.meta['posts']) &&
+          (d.meta['posts'] as Array<{ body?: string }>).some((p) => p.body === 'Fast slice done.'),
+        )
+        assert.ok(fastReport !== undefined)
+        assert.equal('headline' in fastReport.meta, false)
+        assert.deepEqual([fastReport.meta['activeWorkingMembers'], fastReport.meta['idleCatchup']], [['slow'], undefined])
+        assert.ok((fastReport.meta['posts'] as Array<{ from: string; kind: string; body: string }>).some((p) => p.from === 'fast' && p.kind === 'done' && p.body === 'Fast slice done.'))
 
-        const fastEntries = (await kernel.conversations.getConversationDetail(fast.workerConversationId, { limit: 20 })).entries
-        const fastWakeupEntry = fastEntries.find((e) => {
-          if (e.kind !== 'helmx.input' || typeof e.data !== 'object' || e.data === null) return false
-          const meta = (e.data as { meta?: Record<string, unknown> }).meta
-          return meta?.['renderer'] === 'swarm:board-wakeup'
-        })
-        assert.ok(fastWakeupEntry !== undefined, 'worker must receive structured board-wakeup entry')
-        const fastWakeupMeta = (fastWakeupEntry!.data as { meta: Record<string, unknown> }).meta
-        assert.ok(Array.isArray(fastWakeupMeta['posts']) && (fastWakeupMeta['posts'] as unknown[]).length >= 1)
+        const fastWakeup = await findInputData(kernel, fastId, (d) => d.meta?.['renderer'] === 'swarm:board-wakeup', 20)
+        assert.ok(fastWakeup !== undefined && Array.isArray(fastWakeup.meta['posts']) && (fastWakeup.meta['posts'] as unknown[]).length >= 1)
+        assert.equal(readGroupMeta(env1.dataDir, groupId).lastReportHadActiveWorkers, true)
 
-        const metaPath = join(env1.dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId, 'meta.json')
-        const afterFastMeta = JSON.parse(readFileSync(metaPath, 'utf8')) as CollabGroupRecord
-        assert.equal(afterFastMeta.lastReportHadActiveWorkers, true, 'lastReportHadActiveWorkers must be persisted to meta.json after fast done report')
+        // 2) Reviewer posts review and continues working -> wakes coordinator with both @slow & @reviewer active
+        const reviewer = await env1.dispatchWorker({ prompt: 'Review and ask coordinator while continuing work.', name: 'reviewer' }, coordId)
+        await revRound2.promise
+        const reviewText = await reviewSeen.promise
+        await env1.waitIdle(coordId)
+        assertMatches(reviewText, [/Need coordinator decision now\./, /activeWorkingMembers:[^\n]*@slow/, /activeWorkingMembers:[^\n]*@reviewer/])
+        assert.equal(readGroupMeta(env1.dataDir, groupId).lastReportHadActiveWorkers, true)
 
-        // 2) Dispatch reviewer -> posts review(wake=true) and keeps working in round 2 -> wakes coordinator immediately while both slow & reviewer are working!
-        const reviewer = (await swarmInvoke(kernel, 'dispatch_worker',
-          { prompt: 'Review and ask coordinator while continuing work.', name: 'reviewer' }, coord.id,
-        )) as { workerConversationId: number }
-        await reviewerContinuedEntered.promise
-        const coordReportText = await reviewCoordSeen.promise
-        await kernel.conversations.waitForIdle(coord.id)
-        assert.match(coordReportText, /Need coordinator decision now\./)
-        assert.match(coordReportText, /activeWorkingMembers:[^\n]*@slow/)
-        assert.match(coordReportText, /activeWorkingMembers:[^\n]*@reviewer/)
-
-        const midMeta = JSON.parse(readFileSync(metaPath, 'utf8')) as CollabGroupRecord
-        assert.equal(midMeta.lastReportHadActiveWorkers, true, 'lastReportHadActiveWorkers must remain persisted to meta.json')
-
-        // Release reviewer to settle normally while slow still runs, then release slow
-        reviewerRelease.resolve()
-        await kernel.conversations.waitForIdle(reviewer.workerConversationId)
-
-        // Release slow -> finishes with passive comment -> all workers idle -> stall emits since latest non-comment is review (not done)
+        revRelease.resolve()
+        await env1.waitIdle(reviewer.workerConversationId)
         slowRelease.resolve()
-        await waitSwarmIdle(kernel, slow.workerConversationId, coord.id)
+        await waitSwarmIdle(kernel, slowId, coordId)
       } finally {
-        reviewerRelease.resolve()
+        revRelease.resolve()
         slowRelease.resolve()
       }
 
-      // Un-woken done (wake: false) in a second group must trigger 0-Token [stall] instead of silent deadlock
-      const coord2 = await kernel.conversations.createConversation({ title: 'Unwoken Done Coord', profileId: 'assistant', cwd: env1.repoDir })
-      const g2 = (await swarmInvoke(kernel, 'create_group',
-        { title: 'Unwoken Done Squad', conversationId: coord2.id, },
-      )) as { groupId: string }
-      setSwarmRoleResponses(env1.faux, {
-        solo: [
-          fauxToolMsg('swarm_board_post',
-            { to: ['coordinator'], kind: 'done', wake: false, body: 'Passive done forgotten.' },
-          ),
-          fauxAssistantMessage('Solo settled.'),
-        ],
-        coordinator: [fauxAssistantMessage('Coordinator noted stall from unwoken done.')],
-      })
-      const solo = (await swarmInvoke(kernel, 'dispatch_worker',
-        { prompt: 'Finish with passive done.', name: 'solo' }, coord2.id,
-      )) as { workerConversationId: number }
-      await waitBoardPost(kernel, g2.groupId,
-        (posts) => posts.some((p) => p.from === 'system' && p.kind === 'stall' && p.body.includes('wake=false')))
-      await waitSwarmIdle(kernel, solo.workerConversationId, coord2.id)
+      // Un-woken done (wake: false) triggers 0-Token [stall] & final done without close_group emits 1 report / 0 idle catch-up
+      const runSingleDoneGroup = async (label: string, workerName: string, body: string, wake?: boolean) => {
+        const g = await createSwarmSquad(kernel, env1.repoDir, `${label} Coord`, `${label} Squad`)
+        setSwarmRoleResponses(env1.faux, {
+          [workerName]: [fauxBoardPost(['coordinator'], 'done', body, wake === false ? { wake: false } : {}), fauxAssistantMessage(`${workerName} settled.`)],
+          coordinator: [fauxAssistantMessage(`Coordinator noted ${label}.`)],
+        })
+        const w = await env1.dispatchWorker({ groupId: g.groupId, prompt: `Deliver ${label}.`, name: workerName }, g.coordId)
+        return { ...g, workerId: w.workerConversationId }
+      }
+      const g2 = await runSingleDoneGroup('Unwoken Done', 'solo', 'Passive done forgotten.', false)
+      await waitBoardPost(kernel, g2.groupId, (p) => p.some((x) => x.from === 'system' && x.kind === 'stall' && x.body.includes('wake=false')))
+      await waitSwarmIdle(kernel, g2.workerId, g2.coordId)
 
-      // Final active worker posts done and settles; coordinator replies to user WITHOUT calling close_group -> exactly 1 report, zero swarm-report-idle
-      const coord3 = await kernel.conversations.createConversation({ title: 'No-Close Coord', profileId: 'assistant', cwd: env1.repoDir })
-      const g3 = (await swarmInvoke(kernel, 'create_group',
-        { title: 'No-Close Squad', conversationId: coord3.id, })) as { groupId: string }
-      setSwarmRoleResponses(env1.faux, {
-        finisher: [
-          fauxToolMsg('swarm_board_post',
-            { to: ['coordinator'], kind: 'done', body: 'All slices finished, awaiting human merge confirm.' },
-          ),
-          fauxAssistantMessage('Finisher settled.'),
-        ],
-        coordinator: [fauxAssistantMessage('Reported final slice to user without closing group.')],
-      })
-      const finisher = (await swarmInvoke(kernel, 'dispatch_worker',
-        { groupId: g3.groupId, prompt: 'Deliver final slice.', name: 'finisher' }, coord3.id,
-      )) as { workerConversationId: number }
-      await waitSwarmIdle(kernel, finisher.workerConversationId, coord3.id)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
+      const g3 = await runSingleDoneGroup('No-Close', 'finisher', 'All slices finished, awaiting human merge confirm.')
+      await waitSwarmIdle(kernel, g3.workerId, g3.coordId)
+      const coord3Reports = await getBoardReportEntries(kernel, g3.coordId, 30)
+      assert.equal(coord3Reports.length, 1)
+      assert.equal(coord3Reports.some((e) => (e.data as { id?: string } | undefined)?.id?.startsWith('swarm-report-idle:') === true), false)
+      assert.equal(readGroupMeta(env1.dataDir, g3.groupId).lastReportHadActiveWorkers, undefined)
 
-      const coord3Reports = (await kernel.conversations.getConversationDetail(coord3.id, { limit: 30 })).entries.filter(
-        (e) => e.kind === 'helmx.input' && JSON.stringify(e.data ?? '').includes('swarm_board_report'),
-      )
-      assert.equal(coord3Reports.length, 1, 'final worker done without close_group must trigger exactly 1 coordinator report')
-      assert.equal(
-        coord3Reports.some((e) => (e.data as { id?: string } | undefined)?.id?.startsWith('swarm-report-idle:') === true),
-        false,
-        'must not emit duplicate swarm-report-idle after final done report',
-      )
-      const g3MetaPath = join(env1.dataDir, 'plugins', 'builtin%3Aswarm', 'groups', g3.groupId, 'meta.json')
-      const g3Meta = JSON.parse(readFileSync(g3MetaPath, 'utf8')) as CollabGroupRecord
-      assert.equal(g3Meta.lastReportHadActiveWorkers, undefined, 'lastReportHadActiveWorkers must stay undefined when final report had no active workers')
-
-      // Seed an unrelated turn on coord1 so its completionSeq advances past the pre-crash inflightReport baseCompletionSeq
+      // Advance coordId completionSeq past baseCompletionSeq before restart
       env1.faux.setResponses([fauxAssistantMessage('Unrelated human reply.')])
       await kernel.conversations.submitInput(coordId, 'Unrelated user question before restart', { origin: 'human' })
-      await kernel.conversations.waitForIdle(coordId)
+      await env1.waitIdle(coordId)
     } finally {
       await env1.close()
     }
 
-    // ---- Part 3: Authoritative inflightReport recovery (uncommitted despite advanced completionSeq) ----
-    const metaPath = join(env1.dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId, 'meta.json')
-    const boardPath = join(env1.dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId, 'board.jsonl')
-    const preRestartMeta = JSON.parse(readFileSync(metaPath, 'utf8')) as CollabGroupRecord
-    const preRestartPosts = readFileSync(boardPath, 'utf8')
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line) as BoardPost)
-    const doneSeq = preRestartMeta.headSeq + 1
-    const newDonePost: BoardPost = {
-      seq: doneSeq,
-      groupId,
-      from: 'fast',
-      to: ['coordinator'],
-      resolvedTargets: ['coordinator'],
-      wake: true,
-      kind: 'done',
-      refs: [],
-      body: 'Uncommitted report must survive unrelated completionSeq bump.',
-      createdAt: Date.now(),
+    const reopenAndCheck = async (
+      postSpec: Pick<BoardPost, 'from' | 'kind' | 'wake' | 'refs' | 'body'>,
+      mutateMeta: (m: CollabGroupRecord, seq: number) => void,
+      reply: string,
+      verify: (app: Awaited<ReturnType<typeof openSwarmRuntime>>, text: string) => Promise<void>,
+    ) => {
+      const seq = readGroupMeta(env1.dataDir, groupId).headSeq + 1
+      appendDiskPost(env1.dataDir, groupId, { seq, groupId, to: ['coordinator'], resolvedTargets: ['coordinator'], createdAt: Date.now(), ...postSpec })
+      mutateGroupMeta(env1.dataDir, groupId, (m) => { m.headSeq = seq; mutateMeta(m, seq) })
+      const seen = deferred<string>()
+      const faux = makeFauxProvider({ models: [{ id: 'faux-1' }] })
+      faux.setResponses([(ctx) => { seen.resolve(JSON.stringify(ctx.messages)); return fauxAssistantMessage(reply) }])
+      const app = await openSwarmRuntime({ dataDir: env1.dataDir, cwd: env1.repoDir, faux })
+      try { const text = await seen.promise; await waitSwarmIdle(app.kernel, coordId); await verify(app, text) } finally { await app.close() }
+      return seq
     }
-    preRestartPosts.push(newDonePost)
-    writeFileSync(boardPath, `${preRestartPosts.map((p) => JSON.stringify(p)).join('\n')}\n`, 'utf8')
-    preRestartMeta.headSeq = doneSeq
-    preRestartMeta.coordinatorPendingSeq = doneSeq
-    preRestartMeta.coordinatorNotifiedSeq = doneSeq - 1
-    // Simulate crash after writing inflightReport (baseCompletionSeq=0, while coord already completed unrelated turns!)
-    preRestartMeta.inflightReport = {
-      requestId: `swarm-report:${groupId}:${doneSeq}-${doneSeq}`,
-      fromSeq: doneSeq,
-      toSeq: doneSeq,
-      baseCompletionSeq: 0,
-      hadActiveWorkers: false,
-    }
-    delete preRestartMeta.lastReportHadActiveWorkers
-    writeFileSync(metaPath, `${JSON.stringify(preRestartMeta, null, 2)}\n`, 'utf8')
 
-    const recoveredReportSeen = deferred<string>()
-    const faux2 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
-    faux2.setResponses([
-      (ctx) => {
-        recoveredReportSeen.resolve(JSON.stringify(ctx.messages))
-        return fauxAssistantMessage('Coordinator processed recovered uncommitted report.')
+    // ---- Part 3: Authoritative inflightReport recovery ----
+    const doneSeq = await reopenAndCheck(
+      { from: 'fast', kind: 'done', wake: true, refs: [], body: 'Uncommitted report must survive unrelated completionSeq bump.' },
+      (m, seq) => {
+        m.coordinatorPendingSeq = seq; m.coordinatorNotifiedSeq = seq - 1
+        m.inflightReport = { requestId: `swarm-report:${groupId}:${seq}-${seq}`, fromSeq: seq, toSeq: seq, baseCompletionSeq: 0, hadActiveWorkers: false }
+        delete m.lastReportHadActiveWorkers
       },
-    ])
-    const app2 = await openSwarmRuntime({
-      dataDir: env1.dataDir,
-      cwd: env1.repoDir,
-      faux: faux2,
-    })
-    try {
-      const recoveredText = await recoveredReportSeen.promise
-      assert.match(recoveredText, /Uncommitted report must survive unrelated completionSeq bump\./)
-      await waitSwarmIdle(app2.kernel, coordId)
-    } finally {
-      await app2.close()
-    }
-
-    // ---- Part 4: Persisted lastReportHadActiveWorkers idle catch-up across restart even with trailing passive comment ----
-    const metaAfterPart3 = JSON.parse(readFileSync(metaPath, 'utf8')) as CollabGroupRecord
-    const postsAfterPart3 = readFileSync(boardPath, 'utf8')
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line) as BoardPost)
-    const commentSeq = metaAfterPart3.headSeq + 1
-    postsAfterPart3.push({
-      seq: commentSeq,
-      groupId,
-      from: 'slow',
-      to: ['coordinator'],
-      resolvedTargets: ['coordinator'],
-      wake: false,
-      kind: 'comment',
-      refs: [doneSeq],
-      body: 'Trailing passive comment after done.',
-      createdAt: Date.now(),
-    })
-    writeFileSync(boardPath, `${postsAfterPart3.map((p) => JSON.stringify(p)).join('\n')}\n`, 'utf8')
-    metaAfterPart3.headSeq = commentSeq
-    metaAfterPart3.coordinatorPendingSeq = doneSeq
-    metaAfterPart3.coordinatorNotifiedSeq = doneSeq
-    metaAfterPart3.lastReportHadActiveWorkers = true
-    for (const m of metaAfterPart3.members) {
-      if (m.conversationId === slowId || m.conversationId === fastId) {
-        m.readCursorSeq = commentSeq
-        m.pendingWakeupSeq = commentSeq
-        m.lastPostSeq = commentSeq
-        if (m.conversationId === slowId) delete m.lastWakeTaskSeq
-      }
-    }
-    writeFileSync(metaPath, `${JSON.stringify(metaAfterPart3, null, 2)}\n`, 'utf8')
-
-    const catchupSeen = deferred<string>()
-    const faux3 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
-    faux3.setResponses([
-      (ctx) => {
-        catchupSeen.resolve(JSON.stringify(ctx.messages))
-        return fauxAssistantMessage('Coordinator received restarted idle catch-up.')
-      },
-    ])
-    const app3 = await openSwarmRuntime({
-      dataDir: env1.dataDir,
-      cwd: env1.repoDir,
-      faux: faux3,
-    })
-    try {
-      const catchupText = await catchupSeen.promise
-      assert.match(catchupText, /Uncommitted report must survive unrelated completionSeq bump\./)
-      assert.match(catchupText, /Trailing passive comment after done\./)
-      assert.match(catchupText, /activeWorkingMembers: \(none\)/)
-      await waitSwarmIdle(app3.kernel, coordId)
-
-      const finalMeta = JSON.parse(readFileSync(metaPath, 'utf8')) as CollabGroupRecord
-      assert.equal(finalMeta.lastReportHadActiveWorkers, undefined, 'lastReportHadActiveWorkers must clear after idle catch-up')
-
-      const app3CoordEntries = (await app3.kernel.conversations.getConversationDetail(coordId, { limit: 30 })).entries
-      const idleCatchupEntry = app3CoordEntries.find((e) => {
-        if (e.kind !== 'helmx.input' || typeof e.data !== 'object' || e.data === null) return false
-        const data = e.data as { id?: string; meta?: Record<string, unknown> }
-        return data.id?.startsWith('swarm-report-idle:') === true && data.meta?.['renderer'] === 'swarm:board-report'
-      })
-      assert.ok(idleCatchupEntry !== undefined, 'idle catch-up must persist swarm:board-report entry')
-      const idleCatchupMeta = (idleCatchupEntry!.data as { meta: Record<string, unknown> }).meta
-      assert.equal('headline' in idleCatchupMeta, false, 'idle catch-up meta must not carry legacy headline')
-      assert.equal(idleCatchupMeta['idleCatchup'], true)
-      assert.equal(idleCatchupMeta['activeWorkingMembers'], undefined)
-      const catchupPosts = idleCatchupMeta['posts'] as Array<{ kind: string; body: string }>
-      assert.ok(catchupPosts.some((p) => p.body.includes('Uncommitted report must survive unrelated completionSeq bump.')))
-      assert.ok(catchupPosts.some((p) => p.kind === 'comment' && p.body === 'Trailing passive comment after done.'))
-    } finally {
-      await app3.close()
-    }
-  })
-
-  test('swarm-int16: builtin:swarm exposes all SWARM_TOOL_NAMES via PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID', async (t) => {
-    const root = mkdtempSync(join(tmpdir(), 'helmx-swarm-cap-it-'))
-    const repoDir = join(root, 'repo')
-    const dataDir = join(root, 'data')
-    gitTemplate.cloneTo(repoDir)
-
-    const faux = makeFauxProvider({
-      models: [
-        { id: 'flagship', name: 'Flagship', reasoning: true },
-      ],
-    })
-    const kernel = await KernelRuntime.open({
-      execution: createEnvFabric,
-      platform: createPlatform,
-      buildProvider: createPluginBuildProvider(),
-      dataDir,
-      cwd: repoDir,
-      model: 'faux/flagship',
-      providers: [faux.provider],
-      autoResume: false,
-    })
-    t.onTestFinished(async () => {
-      await kernel.close().catch(() => {})
-      rmSync(root, { recursive: true, force: true })
-    })
-
-    await kernel.plugins.register(createSwarmPlugin())
-    await kernel.start()
-
-    // Verify builtin:swarm exposes all SWARM_TOOL_NAMES via PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID
-    const planningCaps = kernel.plugins.consumeCapability<PlanningOrchestrationToolsCapability>(
-      PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
+      'Coordinator processed recovered uncommitted report.',
+      async (_app, text) => { assert.match(text, /Uncommitted report must survive unrelated completionSeq bump\./) },
     )
-    const swarmPlanCap = planningCaps.find((entry) => entry.pluginId === SWARM_PLUGIN_ID)
-    assert.ok(swarmPlanCap, 'builtin:swarm must provide PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID')
-    for (const toolName of SWARM_TOOL_NAMES) {
-      assert.ok(swarmPlanCap!.impl.toolNames.includes(toolName), `planning orchestration whitelist must include ${toolName}`)
-    }
+
+    // ---- Part 4: Persisted lastReportHadActiveWorkers idle catch-up across restart ----
+    await reopenAndCheck(
+      { from: 'slow', kind: 'comment', wake: false, refs: [doneSeq], body: 'Trailing passive comment after done.' },
+      (m, seq) => {
+        m.coordinatorPendingSeq = doneSeq; m.coordinatorNotifiedSeq = doneSeq; m.lastReportHadActiveWorkers = true
+        for (const mem of m.members) {
+          if (mem.conversationId === slowId || mem.conversationId === fastId) {
+            mem.readCursorSeq = seq; mem.pendingWakeupSeq = seq; mem.lastPostSeq = seq
+            if (mem.conversationId === slowId) delete mem.lastWakeTaskSeq
+          }
+        }
+      },
+      'Coordinator received restarted idle catch-up.',
+      async (app3, text) => {
+        assertMatches(text, [/Uncommitted report must survive unrelated completionSeq bump\./, /Trailing passive comment after done\./, /activeWorkingMembers: \(none\)/])
+        assert.equal(readGroupMeta(env1.dataDir, groupId).lastReportHadActiveWorkers, undefined)
+        const entry = await findInputData(app3.kernel, coordId, (d) => d.id?.startsWith('swarm-report-idle:') === true && d.meta?.['renderer'] === 'swarm:board-report')
+        assert.ok(entry !== undefined && !('headline' in entry.meta))
+        assert.deepEqual([entry.meta['idleCatchup'], entry.meta['activeWorkingMembers']], [true, undefined])
+        const posts = entry.meta['posts'] as Array<{ kind: string; body: string }>
+        assert.ok(posts.some((p) => p.body.includes('Uncommitted report must survive unrelated completionSeq bump.')))
+        assert.ok(posts.some((p) => p.kind === 'comment' && p.body === 'Trailing passive comment after done.'))
+      },
+    )
   })
 
   test('swarm-int17: standby worker (wake=false) stays zero-turn without stall, bundles brief with first peer handoff, shows peer roster, and survives reload', async (t) => {
-    const root = useTempDir(t, 'helmx-swarm-standby-it-')
-    const dataDir = join(root, 'data')
-    const repoDir = join(root, 'repo')
-    gitTemplate.cloneTo(repoDir)
+    const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-standby-it-'), gitTemplate)
+    t.onTestFinished(() => env.close())
+    const { kernel } = env.app
+    const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Standby Loop Coord', 'Author + Standby Verifier', { objective: 'Verify zero-bounce standby handoff loop' })
 
-    const faux = makeFauxProvider()
-    const app = await openSwarmRuntime({
-      dataDir,
-      cwd: repoDir,
-      faux,
-    })
-    t.onTestFinished(() => app.close())
-
-    const { kernel } = app
-    const coord = await kernel.conversations.createConversation({
-      title: 'Standby Loop Coord',
-      profileId: 'assistant',
-      cwd: repoDir,
-    })
-    const { groupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-      title: 'Author + Standby Verifier',
-      objective: 'Verify zero-bounce standby handoff loop',
-      conversationId: coord.id,
-    })) as { groupId: string }
-
-    const authorPrompts: string[] = []
-    const verifierPrompts: string[] = []
-    const coordReports: string[] = []
-
-    setSwarmRoleResponses(faux, {
-      author: [
-        (ctx) => {
-          authorPrompts.push(JSON.stringify(ctx.messages))
-          return fauxToolMsg('swarm_board_post',
-            { to: ['verifier'], kind: 'handoff', body: 'Implemented patch; ready for @verifier review.', },
-          )
-        },
-        fauxAssistantMessage('Handed off to @verifier.'),
-      ],
-      verifier: [
-        (ctx) => {
-          verifierPrompts.push(JSON.stringify(ctx.messages))
-          return fauxToolMsg('swarm_board_post',
-            { to: ['coordinator'], kind: 'done', refs: [3], body: 'Verified @author patch from #3; LGTM.', },
-          )
-        },
-        fauxAssistantMessage('Delivered final verification to coordinator.'),
-      ],
-      coordinator: [
-        (ctx) => {
-          coordReports.push(JSON.stringify(ctx.messages))
-          return fauxAssistantMessage('Coordinator received final verification.')
-        },
-      ],
+    const [authorPrompts, verifierPrompts, coordReports]: [string[], string[], string[]] = [[], [], []]
+    setSwarmRoleResponses(env.faux, {
+      author: [(ctx) => { authorPrompts.push(JSON.stringify(ctx.messages)); return fauxBoardPost(['verifier'], 'handoff', 'Implemented patch; ready for @verifier review.') }, fauxAssistantMessage('Handed off to @verifier.')],
+      verifier: [(ctx) => { verifierPrompts.push(JSON.stringify(ctx.messages)); return fauxBoardPost(['coordinator'], 'done', 'Verified @author patch from #3; LGTM.', { refs: [3] }) }, fauxAssistantMessage('Delivered final verification.')],
+      coordinator: [(ctx) => { coordReports.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('Coordinator received final verification.') }],
     })
 
-    // 1) Dispatch verifier in standby mode (wake: false) -> zero turns, no wakeup, idempotent tool replay preserves wake=false
-    const verifier = (await kernel.plugins.executeTool(
-      'swarm_dispatch_worker',
-      {
-        groupId,
-        name: 'verifier',
-        access: 'readonly',
-        isolation: 'inherit',
-        wake: false,
-        prompt: 'STANDBY_CONTRACT: inspect @author handoff and post done to coordinator.',
-      },
-      { conversationId: coord.id, callId: 'standby-call-1' },
-    )) as { workerConversationId: number; postSeq: number; wake: boolean }
-    assert.equal(verifier.wake, false)
-    assert.equal(verifier.postSeq, 1)
+    // 1) Standby dispatch (wake: false) + idempotent replay + reload
+    const standbyInput = { groupId, name: 'verifier', access: 'readonly', isolation: 'inherit', wake: false, prompt: 'STANDBY_CONTRACT: inspect @author handoff and post done to coordinator.' }
+    const verifier = (await kernel.plugins.executeTool('swarm_dispatch_worker', standbyInput, { conversationId: coordId, callId: 'standby-call-1' })) as { workerConversationId: number; postSeq: number; wake: boolean }
+    const replayed = (await kernel.plugins.executeTool('swarm_dispatch_worker', standbyInput, { conversationId: coordId, callId: 'standby-call-1' })) as typeof verifier
+    assert.deepEqual([verifier.wake, verifier.postSeq, replayed.workerConversationId, replayed.postSeq, replayed.wake], [false, 1, verifier.workerConversationId, 1, false])
 
-    const replayedVerifier = (await kernel.plugins.executeTool(
-      'swarm_dispatch_worker',
-      {
-        groupId,
-        name: 'verifier',
-        access: 'readonly',
-        isolation: 'inherit',
-        wake: false,
-        prompt: 'STANDBY_CONTRACT: inspect @author handoff and post done to coordinator.',
-      },
-      { conversationId: coord.id, callId: 'standby-call-1' },
-    )) as { workerConversationId: number; postSeq: number; wake: boolean }
-    assert.equal(replayedVerifier.workerConversationId, verifier.workerConversationId)
-    assert.equal(replayedVerifier.postSeq, 1)
-    assert.equal(replayedVerifier.wake, false)
+    await env.waitSwarmSettled()
+    assert.deepEqual([verifierPrompts.length, kernel.conversations.getConversation(verifier.workerConversationId).completionSeq], [0, 0])
 
-    await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-    assert.equal(verifierPrompts.length, 0, 'standby worker must not be woken on dispatch')
-    assert.equal(kernel.conversations.getConversation(verifier.workerConversationId).completionSeq, 0)
-
-    // Reload plugin while verifier is standby -> still zero turns and NO spurious [stall]
     await kernel.plugins.disable(SWARM_PLUGIN_ID, { force: true })
     await kernel.plugins.enable(SWARM_PLUGIN_ID)
-    await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-    assert.equal(verifierPrompts.length, 0, 'reload must not wake standby worker')
-    const boardAfterReload = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as { posts: BoardPost[] }
-    assert.equal(boardAfterReload.posts.some((p) => p.kind === 'stall'), false, 'standby-only group must not stall on reload')
+    await env.waitSwarmSettled()
+    assert.equal(verifierPrompts.length, 0)
+    assert.equal((await readBoardPosts(kernel, groupId)).some((p) => p.kind === 'stall'), false)
+    const statusWhileStandby = await env.boardStatus(groupId, coordId)
+    assert.deepEqual([statusWhileStandby.headline.text, statusWhileStandby.members[0]?.briefPostSeq], ['1 standby member(s) ready', 1])
 
-    const statusWhileStandby = (await swarmInvoke(kernel, 'board_status', { groupId }, coord.id)) as BoardViewDoc
-    assert.equal(statusWhileStandby.headline.text, '1 standby member(s) ready')
-    assert.equal(statusWhileStandby.members[0]?.briefPostSeq, 1)
-
-    // 2) Dispatch active author -> author sees @verifier in Active peers, hands off to @verifier,
-    //    verifier wakes ONCE with BOTH standby brief #1 and handoff #3 bundled, then delivers done #4 to coordinator!
-    const author = (await kernel.plugins.invokeAction(
-      SWARM_PLUGIN_ID,
-      'dispatch_worker',
-      {
-        groupId,
-        name: 'author',
-        access: 'readwrite',
-        isolation: 'inherit',
-        prompt: 'Implement patch and handoff to @verifier.',
-      },
-      { conversationId: coord.id },
-    )) as { workerConversationId: number; postSeq: number; wake: boolean }
+    // 2) Active author sees @verifier, hands off -> verifier wakes ONCE with standby brief + handoff bundled
+    const author = await env.dispatchWorker<{ workerConversationId: number; postSeq: number; wake: boolean }>(
+      { groupId, name: 'author', access: 'readwrite', isolation: 'inherit', prompt: 'Implement patch and handoff to @verifier.' }, coordId,
+    )
     assert.equal(author.wake, true)
 
-    await waitFor(() => coordReports.length >= 1 && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, {
-      timeoutMs: CHAIN_WAIT_MS,
-    })
-    await kernel.conversations.waitForIdle(author.workerConversationId)
-    await kernel.conversations.waitForIdle(verifier.workerConversationId)
-    await kernel.conversations.waitForIdle(coord.id)
+    await waitFor(() => coordReports.length >= 1 && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, { timeoutMs: CHAIN_WAIT_MS })
+    await waitSwarmIdle(kernel, author.workerConversationId, verifier.workerConversationId, coordId)
 
     assert.equal(authorPrompts.length, 1)
     assert.match(authorPrompts[0]!, /Active peers: @verifier \(readonly, inherit\)/)
-
-    assert.equal(verifierPrompts.length, 1, 'verifier must wake once on peer handoff')
-    assert.match(verifierPrompts[0]!, /Active peers: @author \(readwrite, inherit\)/)
-    assert.match(verifierPrompts[0]!, /#1 \[brief\] @coordinator -> verifier \(wake=false\)/)
-    assert.match(verifierPrompts[0]!, /STANDBY_CONTRACT: inspect @author handoff/)
-    assert.match(verifierPrompts[0]!, /#3 \[handoff\] @author -> verifier/)
-
-    assert.equal(coordReports.length, 1, 'coordinator woken once only on final verifier done')
-    assert.match(coordReports[0]!, /idleMembers: .*@verifier/)
-    assert.match(coordReports[0]!, /idleMembers: .*@author/)
-    assert.doesNotMatch(coordReports[0]!, /@verifier \(standby\)/, 'woken verifier is no longer standby')
-
-    await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
-  })
-
-  test('Swarm member ContextReference: resolves live member/@all/@coordinator directives and enforces group scope & broadcast rules', async (t) => {
-    const root = useTempDir(t, 'helmx-swarm-member-ref-it-')
-    const dataDir = join(root, 'data')
-    const repoDir = join(root, 'repo')
-    gitTemplate.cloneTo(repoDir)
-
-    const faux = makeFauxProvider()
-    const app = await openSwarmRuntime({
-      dataDir,
-      cwd: repoDir,
-      faux,
-    })
-    t.onTestFinished(() => app.close())
-
-    const { kernel } = app
-    const coord = await kernel.conversations.createConversation({ title: 'Swarm Ref Coord', profileId: 'assistant', cwd: repoDir })
-    const outsider = await kernel.conversations.createConversation({ title: 'Outsider Conv', profileId: 'assistant', cwd: repoDir })
-    const { groupId } = (await swarmInvoke(kernel, 'create_group', { title: 'Ref Group' }, coord.id)) as { groupId: string }
-
-    const coordCapturedPrompts: string[] = []
-    const workerCapturedPrompts: string[] = []
-    setSwarmRoleResponses(faux, {
-      coordinator: [
-        () => fauxAssistantMessage('Coordinator noted initial done'),
-        (ctx) => {
-          coordCapturedPrompts.push(JSON.stringify(ctx.messages.slice(-1)))
-          return fauxAssistantMessage('Coordinator noted member ref')
-        },
-        (ctx) => {
-          coordCapturedPrompts.push(JSON.stringify(ctx.messages.slice(-1)))
-          return fauxAssistantMessage('Coordinator noted @all ref')
-        },
-      ],
-      coder: [
-        () => fauxToolMsg('swarm_board_post', { groupId, to: ['coordinator'], kind: 'done', body: 'Initial work done' }),
-        () => fauxAssistantMessage('Initial turn complete'),
-        (ctx) => {
-          workerCapturedPrompts.push(JSON.stringify(ctx.messages.slice(-1)))
-          return fauxAssistantMessage('Worker noted @coordinator ref')
-        },
-      ],
-    })
-
-    const coder = (await kernel.plugins.invokeAction(
-      SWARM_PLUGIN_ID,
-      'dispatch_worker',
-      { groupId, name: 'coder', access: 'readwrite', isolation: 'inherit', prompt: 'Start' },
-      { conversationId: coord.id },
-    )) as { workerConversationId: number }
-    await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, { timeoutMs: CHAIN_WAIT_MS })
-    await kernel.conversations.waitForIdle(coder.workerConversationId)
-    await kernel.conversations.waitForIdle(coord.id)
-    coordCapturedPrompts.length = 0
-
-    // 1. Coordinator submits member:coder reference -> injected into <referenced_context>
-    await kernel.conversations.submitInput(coord.id, '请复查单元测试覆盖率', {
-      references: [
-        {
-          provider: SWARM_PLUGIN_ID,
-          id: 'member:coder',
-          label: '@coder',
-          icon: 'bot',
-          target: `conversation:${coder.workerConversationId}`,
-        },
-      ],
-    })
-    await kernel.conversations.waitForIdle(coord.id)
-    assert.equal(coordCapturedPrompts.length, 1)
-    assert.ok(coordCapturedPrompts[0]!.includes(`provider=\\"${SWARM_PLUGIN_ID}\\" id=\\"member:coder\\"`))
-    assert.ok(coordCapturedPrompts[0]!.includes(`conversation:${coder.workerConversationId}`))
-    assert.ok(coordCapturedPrompts[0]!.includes('swarm_board_post'))
-
-    // 2. Coordinator submits member:all reference -> lists active member @coder
-    await kernel.conversations.submitInput(coord.id, '全员暂停提交', {
-      references: [
-        {
-          provider: SWARM_PLUGIN_ID,
-          id: 'member:all',
-          label: '@all',
-          icon: 'users',
-          target: `plugin:${SWARM_PLUGIN_ID}/groups`,
-        },
-      ],
-    })
-    await kernel.conversations.waitForIdle(coord.id)
-    assert.equal(coordCapturedPrompts.length, 2)
-    assert.ok(coordCapturedPrompts[1]!.includes('Explicitly Mentioned Swarm Target: @all'))
-    assert.ok(coordCapturedPrompts[1]!.includes('@coder'))
-
-    // 3. Worker submits member:coordinator -> succeeds; member:all -> 403 swarm_broadcast_forbidden
-    await kernel.conversations.submitInput(coder.workerConversationId, '汇报最新阻塞点', {
-      references: [
-        {
-          provider: SWARM_PLUGIN_ID,
-          id: 'member:coordinator',
-          label: '@coordinator',
-          icon: 'shield',
-          target: `plugin:${SWARM_PLUGIN_ID}/groups`,
-        },
-      ],
-    })
-    await kernel.conversations.waitForIdle(coder.workerConversationId)
-    assert.equal(workerCapturedPrompts.length, 1)
-    assert.ok(workerCapturedPrompts[0]!.includes('Explicitly Mentioned Swarm Target: @coordinator'))
-    assert.ok(workerCapturedPrompts[0]!.includes(`conversation:${coord.id}`))
-
-    await assert.rejects(
-      () =>
-        kernel.conversations.submitInput(coder.workerConversationId, '越权广播', {
-          references: [{ provider: SWARM_PLUGIN_ID, id: 'member:all', label: '@all' }],
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'swarm_broadcast_forbidden' && err.status === 403,
-    )
-
-    // 4. Unknown member -> 404 swarm_unknown_target; non-participant -> 404 swarm_group_not_found; bad syntax -> 400
-    await assert.rejects(
-      () =>
-        kernel.conversations.submitInput(coord.id, '未知成员', {
-          references: [{ provider: SWARM_PLUGIN_ID, id: 'member:ghost', label: '@ghost' }],
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'swarm_unknown_target' && err.status === 404,
-    )
-    await assert.rejects(
-      () =>
-        kernel.conversations.submitInput(outsider.id, '非参与者引用', {
-          references: [{ provider: SWARM_PLUGIN_ID, id: 'member:coder', label: '@coder' }],
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'swarm_group_not_found' && err.status === 404,
-    )
-    await assert.rejects(
-      () =>
-        kernel.conversations.submitInput(coord.id, '非法语法', {
-          references: [{ provider: SWARM_PLUGIN_ID, id: 'member:../bad', label: '@bad' }],
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-
-    await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
+    assert.equal(verifierPrompts.length, 1)
+    assertMatches(verifierPrompts[0]!, [/Active peers: @author \(readwrite, inherit\)/, /#1 \[brief\] @coordinator -> verifier \(wake=false\)/, /STANDBY_CONTRACT: inspect @author handoff/, /#3 \[handoff\] @author -> verifier/])
+    assert.equal(coordReports.length, 1)
+    assertMatches(coordReports[0]!, [/idleMembers: .*@verifier/, /idleMembers: .*@author/])
+    assert.doesNotMatch(coordReports[0]!, /@verifier \(standby\)/)
+    await env.closeGroup({ groupId }, coordId)
   })
 })

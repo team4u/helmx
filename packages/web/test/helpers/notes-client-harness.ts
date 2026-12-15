@@ -5,103 +5,52 @@ import assert from 'node:assert/strict'
 import * as React from 'react'
 import { act, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type {
-  CloseScreenOptions,
-  ConversationSummary,
-  OpenAgentStandbyOptions,
-  OpenScreenOptions,
-  PluginClientContext as PluginClientContextType,
-  PluginSummary,
-  ScreenProps,
-} from '@helmx/protocol/browser'
-import type { MarkdownViewProps, PluginClientHostPort } from '@helmx/plugin-client'
+import { beforeAll, beforeEach } from 'vitest'
+import type { CloseScreenOptions, ConversationSummary, OpenAgentStandbyOptions, OpenScreenOptions, PluginClientContext as PluginClientContextType, ScreenProps } from '@helmx/protocol/browser'
+import type { MarkdownViewProps } from '@helmx/plugin-client'
 import {
-  KeepAliveBoundary,
-  ScreenHostContext,
-  UiStateProvider,
-  UiStateScope,
-  UiStateStore,
-  resolveLocalizedText,
-  type HelmxLocale,
-  type MarkdownEditorActiveState,
-  type MarkdownEditorLoader,
-  type MarkdownWysiwygEditorInstance,
-  type MarkdownWysiwygEditorOptions,
-  type ScreenBeforeTabCloseHandler,
-  type ScreenHostState,
-  type ScreenTabMetaUpdate,
+  KeepAliveBoundary, ScreenHostContext, UiStateProvider, UiStateScope, UiStateStore,
+  type HelmxLocale, type MarkdownEditorActiveState, type MarkdownEditorLoader, type MarkdownWysiwygEditorInstance,
+  type MarkdownWysiwygEditorOptions, type ScreenBeforeTabCloseHandler, type ScreenHostState, type ScreenTabMetaUpdate,
 } from '@helmx/ui'
 import { PluginClientContext, PluginClientHostContext, ScreenParamsContext } from '@helmx/plugin-client'
-import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } from './builtin-clients.js'
-import {
-  actClick,
-  actKey,
-  actType,
-  buttonByText,
-  flushAct,
-  flushMacrotask,
-  settle,
-  typeIntoControl,
-  waitForCondition,
-} from './dom-harness.js'
+import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } from './builtin-clients.js'
+import { actClick, actKey, actType, buttonByText, flushAct, flushMacrotask, makeRect, mockMatchMedia, settle, waitForCondition, withMockClipboard } from './dom-harness.js'
 import { deferred as createDeferred, makeConversation, makePlugin } from './fixtures.js'
 
-export {
-  actClick,
-  actKey,
-  actType,
-  buttonByText,
-  createDeferred,
-  flushAct,
-  flushMacrotask,
-  settle,
-  waitForCondition,
-}
-
+export { actClick, actKey, actType, buttonByText, createDeferred, flushAct, flushMacrotask, makeRect, mockMatchMedia, settle, waitForCondition, withMockClipboard }
 export const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as Record<string, unknown>).React = React
-
 export const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 export const NOTES_UI_STATE_OWNER = 'plugin:builtin:notes'
 
 export interface NotesClientComponents {
-  NotesLibraryScreen: (
-    p: Partial<ScreenProps> & {
-      inlineDrawer?: boolean
-      editorLoader?: MarkdownEditorLoader
-      autoSaveDelayMs?: number
-    },
-  ) => React.ReactElement
+  NotesLibraryScreen: (p: Partial<ScreenProps> & { inlineDrawer?: boolean; editorLoader?: MarkdownEditorLoader; autoSaveDelayMs?: number }) => React.ReactElement
 }
-
 let components: NotesClientComponents
-
 const EMPTY_EDITOR_STATE: MarkdownEditorActiveState = {
-  headingLevel: 0,
-  bold: false,
-  italic: false,
-  strike: false,
-  inlineCode: false,
-  codeBlock: false,
-  codeBlockLanguage: '',
-  bulletList: false,
-  orderedList: false,
-  taskList: false,
-  blockquote: false,
-  linkHref: null,
-  table: null,
+  headingLevel: 0, bold: false, italic: false, strike: false, inlineCode: false, codeBlock: false,
+  codeBlockLanguage: '', bulletList: false, orderedList: false, taskList: false, blockquote: false, linkHref: null, table: null,
+}
+export type FocusCallRecord = { kind: 'focus'; pos?: 'start' | 'end' } | { kind: 'focusAtPoint'; clientX: number; clientY: number; avoidCodeBlockPreview?: boolean }
+
+type MdToken = { kind: 'text'; text: string } | { kind: 'img' | 'link'; label: string; target: string }
+function tokenizeMd(text: string): MdToken[] {
+  const out: MdToken[] = []
+  const re = /(!)?\[([^\]]*)\]\(([^)]+)\)/g
+  let last = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) out.push({ kind: 'text', text: text.slice(last, m.index) })
+    out.push({ kind: m[1] === '!' ? 'img' : 'link', label: m[2] ?? '', target: m[3] ?? '' })
+    last = m.index + m[0].length
+  }
+  if (last < text.length) out.push({ kind: 'text', text: text.slice(last) })
+  return out
 }
 
-export function createDomWysiwygLoader(counters?: {
-  mounts: number
-  destroys: number
-  focusCalls?: Array<
-    | { kind: 'focus'; pos?: 'start' | 'end' }
-    | { kind: 'focusAtPoint'; clientX: number; clientY: number; avoidCodeBlockPreview?: boolean }
-  >
-  focusAtPointResult?: boolean
-}): MarkdownEditorLoader {
+export function createDomWysiwygLoader(counters?: { mounts: number; destroys: number; focusCalls?: FocusCallRecord[]; focusAtPointResult?: boolean }): MarkdownEditorLoader {
   return {
     reset: () => {},
     load: async () => ({
@@ -109,455 +58,201 @@ export function createDomWysiwygLoader(counters?: {
         if (counters) counters.mounts += 1
         let destroyed = false
         let currentMd = opts.initialMarkdown
-        const undoStack: string[] = []
-        const redoStack: string[] = []
+        const [undoStack, redoStack, imgDisposers]: [string[], string[], Array<() => void>] = [[], [], []]
         let currentState: MarkdownEditorActiveState = { ...EMPTY_EDITOR_STATE }
-        const imgDisposers: Array<() => void> = []
-
-        const pm = document.createElement('div')
-        pm.className = 'ProseMirror helmx-md-prosemirror'
+        let currentPlaceholder = opts.placeholder
+        const pm = Object.assign(document.createElement('div'), { className: 'ProseMirror helmx-md-prosemirror' })
         pm.setAttribute('contenteditable', String(opts.editable !== false))
         if (opts.ariaLabel !== undefined) pm.setAttribute('aria-label', opts.ariaLabel)
-        let currentPlaceholder = opts.placeholder
-        const syncPlaceholderAttrs = (md: string): void => {
+        const syncPh = (md: string): void => {
           if (md === '') pm.setAttribute('data-empty', 'true')
           else pm.removeAttribute('data-empty')
-          if (currentPlaceholder && currentPlaceholder !== '') {
-            pm.setAttribute('data-placeholder', currentPlaceholder)
-          } else {
-            pm.removeAttribute('data-placeholder')
-          }
+          if (currentPlaceholder) pm.setAttribute('data-placeholder', currentPlaceholder)
+          else pm.removeAttribute('data-placeholder')
         }
-
-        const clearImgDisposers = (): void => {
-          while (imgDisposers.length > 0) imgDisposers.pop()!()
-        }
-
-        const renderDomFromMarkdown = (md: string): void => {
-          pm.setAttribute('data-markdown', md)
-          syncPlaceholderAttrs(md)
-          clearImgDisposers()
-          pm.replaceChildren()
+        const clearImgs = (): void => { while (imgDisposers.length > 0) imgDisposers.pop()!() }
+        const renderDom = (md: string): void => {
+          pm.setAttribute('data-markdown', md); syncPh(md); clearImgs(); pm.replaceChildren()
           const p = document.createElement('p')
-          const tokenRe = /(!)?\[([^\]]*)\]\(([^)]+)\)/g
-          let lastIdx = 0
-          let match: RegExpExecArray | null
-          while ((match = tokenRe.exec(md)) !== null) {
-            if (match.index > lastIdx) p.appendChild(document.createTextNode(md.slice(lastIdx, match.index)))
-            const isImg = match[1] === '!'
-            const label = match[2]!
-            const target = match[3]!
-            if (isImg) {
-              const span = document.createElement('span')
-              span.className = 'helmx-md-image-wrap'
-              span.textContent = label || target
+          for (const tok of tokenizeMd(md)) {
+            if (tok.kind === 'text') p.appendChild(document.createTextNode(tok.text))
+            else if (tok.kind === 'link') { const a = Object.assign(document.createElement('a'), { textContent: tok.label }); a.setAttribute('href', tok.target); p.appendChild(a) }
+            else {
+              const span = Object.assign(document.createElement('span'), { className: 'helmx-md-image-wrap', textContent: tok.label || tok.target })
               p.appendChild(span)
-              if (opts.resolveImageSrc !== undefined) {
-                const ctrl = new AbortController()
-                imgDisposers.push(() => ctrl.abort())
-                void opts.resolveImageSrc(target, ctrl.signal).then((resolved) => {
-                  if (destroyed || ctrl.signal.aborted || resolved === null) {
-                    resolved?.dispose?.()
-                    return
-                  }
-                  if (resolved.dispose) imgDisposers.push(resolved.dispose)
-                  const img = document.createElement('img')
-                  img.className = 'helmx-md-image'
-                  img.src = resolved.url
-                  img.alt = label
-                  img.setAttribute('data-raw-src', target)
-                  span.replaceChildren(img)
+              if (opts.resolveImageSrc) {
+                const ctrl = new AbortController(); imgDisposers.push(() => ctrl.abort())
+                void opts.resolveImageSrc(tok.target, ctrl.signal).then((res) => {
+                  if (destroyed || ctrl.signal.aborted || res === null) { res?.dispose?.(); return }
+                  if (res.dispose) imgDisposers.push(res.dispose)
+                  const img = Object.assign(document.createElement('img'), { className: 'helmx-md-image', src: res.url, alt: tok.label })
+                  img.setAttribute('data-raw-src', tok.target); span.replaceChildren(img)
                 })
               }
-            } else {
-              const a = document.createElement('a')
-              a.setAttribute('href', target)
-              a.textContent = label
-              p.appendChild(a)
             }
-            lastIdx = match.index + match[0].length
           }
-          if (lastIdx < md.length) p.appendChild(document.createTextNode(md.slice(lastIdx)))
           pm.appendChild(p)
         }
-
-        const cursorCtx = () => ({
-          textBeforeCursor: currentMd,
-          isAtDocStart: currentMd.length === 0,
-          isAtDocEnd: true,
-          inStructuredBlock: false,
-        })
-
-        renderDomFromMarkdown(currentMd)
-
-        const onKeyDown = (ev: KeyboardEvent): void => {
+        const cursorCtx = () => ({ textBeforeCursor: currentMd, isAtDocStart: currentMd.length === 0, isAtDocEnd: true, inStructuredBlock: false })
+        renderDom(currentMd)
+        const mutate = (nextMd: string, patch?: Partial<MarkdownEditorActiveState>, recordUndo = true): void => {
           if (destroyed) return
-          if (opts.onKeyDown !== undefined) {
-            const handled = opts.onKeyDown(ev, cursorCtx())
-            if (handled === true || ev.defaultPrevented) return
-          }
-          if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') {
-            ev.preventDefault()
-            ev.stopPropagation()
-            opts.onSave?.()
-          }
+          if (recordUndo) { undoStack.push(currentMd); redoStack.length = 0 }
+          currentMd = nextMd; if (patch) currentState = { ...currentState, ...patch }
+          renderDom(currentMd); opts.onSelectionChange?.(currentState); opts.onUserMarkdownChange(currentMd); opts.onCursorContextChange?.(cursorCtx())
         }
-
+        const onKeyDown = (ev: KeyboardEvent): void => {
+          if (destroyed || opts.onKeyDown?.(ev, cursorCtx()) === true || ev.defaultPrevented) return
+          if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); ev.stopPropagation(); opts.onSave?.() }
+        }
         const onClick = (ev: MouseEvent): void => {
-          if (destroyed || !(ev.target instanceof Element)) return
-          const anchor = ev.target.closest('a[href]')
-          if (anchor instanceof HTMLAnchorElement) {
-            const href = anchor.getAttribute('href')
-            if (href) {
-              ev.preventDefault()
-              if (ev.metaKey || ev.ctrlKey) opts.onLinkClick?.(href, ev)
-            }
-          }
+          const a = !destroyed && ev.target instanceof Element ? ev.target.closest('a[href]') : null
+          const href = a instanceof HTMLAnchorElement ? a.getAttribute('href') : null
+          if (href) { ev.preventDefault(); if (ev.metaKey || ev.ctrlKey) opts.onLinkClick?.(href, ev) }
         }
-
-        const onTestSetMarkdown = (ev: Event): void => {
-          const detail = (ev as CustomEvent<string>).detail
-          if (typeof detail === 'string') mutate(detail)
-        }
-
-        pm.addEventListener('keydown', onKeyDown)
-        pm.addEventListener('click', onClick)
-        pm.addEventListener('test:set-markdown', onTestSetMarkdown)
+        const onTestSetMd = (ev: Event): void => { const d = (ev as CustomEvent<string>).detail; if (typeof d === 'string') mutate(d) }
+        pm.addEventListener('keydown', onKeyDown); pm.addEventListener('click', onClick); pm.addEventListener('test:set-markdown', onTestSetMd)
         opts.container.replaceChildren(pm)
 
-        const mutate = (
-          nextMd: string,
-          patchState?: Partial<MarkdownEditorActiveState>,
-          recordUndo = true,
-        ): void => {
-          if (destroyed) return
-          if (recordUndo) {
-            undoStack.push(currentMd)
-            redoStack.length = 0
-          }
-          currentMd = nextMd
-          if (patchState) currentState = { ...currentState, ...patchState }
-          renderDomFromMarkdown(currentMd)
-          opts.onSelectionChange?.(currentState)
-          opts.onUserMarkdownChange(currentMd)
-          opts.onCursorContextChange?.(cursorCtx())
-        }
-
-        const noop = (): void => {}
-        return {
-          toggleHeading: (level: 1 | 2 | 3) =>
-            mutate(`${'#'.repeat(level)} ${currentMd.replace(/^#{1,6}\s+/, '')}`, { headingLevel: level }),
-          toggleBold: () => {
-            const nextBold = !currentState.bold
-            mutate(nextBold ? `**${currentMd}**` : currentMd.replace(/^\*\*|\*\*$/g, ''), { bold: nextBold })
-          },
-          toggleItalic: noop,
-          toggleStrike: noop,
-          toggleInlineCode: noop,
-          insertCodeBlock: noop,
-          insertCodeBlockWithLanguagePicker: noop,
-          exitCodeBlock: () => false,
-          setCodeBlockLanguage: noop,
-          toggleBulletList: noop,
-          toggleOrderedList: noop,
-          toggleTaskList: noop,
-          toggleTaskItemChecked: () => false,
-          toggleBlockquote: noop,
-          insertAlert: noop,
-          insertHr: noop,
-          setLink: (href: string, linkOpts?: { text?: string; replaceText?: boolean }) => {
-            const trimmed = href.trim()
-            const label = linkOpts?.text?.trim() || trimmed
-            mutate(trimmed === '' ? currentMd : `${currentMd} [${label}](${trimmed})`, {
-              linkHref: trimmed === '' ? null : trimmed,
-            })
-          },
-          getLinkContext: () => ({
-            href: currentState.linkHref,
-            text: '',
-            hasSelection: false,
-          }),
+        const EMPTY_FIND = { count: 0, activeIndex: -1 }
+        const impl: Partial<MarkdownWysiwygEditorInstance> = {
+          toggleHeading: (level: 1 | 2 | 3) => mutate(`${'#'.repeat(level)} ${currentMd.replace(/^#{1,6}\s+/, '')}`, { headingLevel: level }),
+          toggleBold: () => { const b = !currentState.bold; mutate(b ? `**${currentMd}**` : currentMd.replace(/^\*\*|\*\*$/g, ''), { bold: b }) },
+          setLink: (href, o) => { const t = href.trim(); mutate(t ? `${currentMd} [${o?.text?.trim() || t}](${t})` : currentMd, { linkHref: t || null }) },
+          getLinkContext: () => ({ href: currentState.linkHref, text: '', hasSelection: false }),
           getSelectedText: () => '',
-          setFindQuery: (params: { query: string; matchCase: boolean }) => {
-            if (params.query === '') return { count: 0, activeIndex: -1 }
-            const hay = params.matchCase ? currentMd : currentMd.toLowerCase()
-            const needle = params.matchCase ? params.query : params.query.toLowerCase()
-            let count = 0
-            let pos = 0
-            while (pos <= hay.length - needle.length) {
-              const idx = hay.indexOf(needle, pos)
-              if (idx === -1) break
-              count += 1
-              pos = idx + needle.length
-            }
+          setFindQuery: ({ query, matchCase }) => {
+            if (!query) return EMPTY_FIND
+            const [hay, needle] = matchCase ? [currentMd, query] : [currentMd.toLowerCase(), query.toLowerCase()]
+            let count = 0; for (let pos = 0; (pos = hay.indexOf(needle, pos)) !== -1; pos += needle.length) count += 1
             return { count, activeIndex: count > 0 ? 0 : -1 }
           },
-          findNextMatch: () => ({ count: 0, activeIndex: -1 }),
-          findPrevMatch: () => ({ count: 0, activeIndex: -1 }),
-          replaceCurrentMatch: () => ({ count: 0, activeIndex: -1 }),
-          replaceAllMatches: () => ({ replaced: 0, state: { count: 0, activeIndex: -1 } }),
-          clearFind: noop,
-          insertImage: (attrs: { src: string; alt?: string; title?: string }) =>
-            mutate(`${currentMd}\n\n![${attrs.alt ?? ''}](${attrs.src})`),
-          insertLink: (attrs: { href: string; text: string }) =>
-            mutate(`${currentMd}\n\n[${attrs.text}](${attrs.href})`),
-          insertTable: noop,
-          addTableRowBefore: () => false,
-          addTableRowAfter: () => false,
-          deleteTableRow: () => false,
-          addTableColBefore: () => false,
-          addTableColAfter: () => false,
-          deleteTableCol: () => false,
-          setTableColumnAlignment: () => false,
-          deleteTable: () => false,
-          undo: () => {
-            const prev = undoStack.pop()
-            if (prev === undefined) return
-            redoStack.push(currentMd)
-            mutate(prev, undefined, false)
-          },
-          redo: () => {
-            const next = redoStack.pop()
-            if (next === undefined) return
-            undoStack.push(currentMd)
-            mutate(next, undefined, false)
-          },
-          setEditable: (nextEditable: boolean) => pm.setAttribute('contenteditable', String(nextEditable)),
-          setPlaceholder: (nextPlaceholder?: string) => {
-            currentPlaceholder = nextPlaceholder
-            syncPlaceholderAttrs(currentMd)
-          },
-          setHighlightTemplateSlots: noop,
-          setCodeBlockLabels: noop,
-          refreshCodeBlockPreviews: noop,
-          setControlAttributes: (attrs) => {
-            if (attrs.ariaLabel !== undefined) pm.setAttribute('aria-label', attrs.ariaLabel)
-          },
-          setMarkdown: (nextMd: string) => {
-            if (destroyed || nextMd === currentMd) return
-            currentMd = nextMd
-            renderDomFromMarkdown(currentMd)
-          },
-          applyMarkdownEdit: (nextMd: string) => mutate(nextMd),
-          getCursorContext: cursorCtx,
-          replaceBeforeCursor: noop,
-          insertText: (fragment: string) => mutate(`${currentMd}${fragment}`),
-          replaceAllPlainText: (nextText: string) => mutate(nextText),
-          focus: (pos?: 'start' | 'end') => {
-            counters?.focusCalls?.push({ kind: 'focus', pos })
-            pm.focus()
-          },
-          focusAtPoint: (point, focusOpts) => {
-            counters?.focusCalls?.push({
-              kind: 'focusAtPoint',
-              clientX: point.clientX,
-              clientY: point.clientY,
-              avoidCodeBlockPreview: focusOpts?.avoidCodeBlockPreview,
-            })
+          findNextMatch: () => EMPTY_FIND, findPrevMatch: () => EMPTY_FIND, replaceCurrentMatch: () => EMPTY_FIND,
+          replaceAllMatches: () => ({ replaced: 0, state: EMPTY_FIND }),
+          insertImage: ({ src, alt }) => mutate(`${currentMd}\n\n![${alt ?? ''}](${src})`),
+          insertLink: ({ href, text }) => mutate(`${currentMd}\n\n[${text}](${href})`),
+          undo: () => { const prev = undoStack.pop(); if (prev !== undefined) { redoStack.push(currentMd); mutate(prev, undefined, false) } },
+          redo: () => { const next = redoStack.pop(); if (next !== undefined) { undoStack.push(currentMd); mutate(next, undefined, false) } },
+          setEditable: (v) => pm.setAttribute('contenteditable', String(v)),
+          setPlaceholder: (p) => { currentPlaceholder = p; syncPh(currentMd) },
+          setControlAttributes: (a) => { if (a.ariaLabel !== undefined) pm.setAttribute('aria-label', a.ariaLabel) },
+          setMarkdown: (m) => { if (!destroyed && m !== currentMd) { currentMd = m; renderDom(currentMd) } },
+          applyMarkdownEdit: (m) => mutate(m), getCursorContext: cursorCtx,
+          insertText: (frag) => mutate(`${currentMd}${frag}`), replaceAllPlainText: (t) => mutate(t),
+          focus: (pos) => { counters?.focusCalls?.push({ kind: 'focus', pos }); pm.focus() },
+          focusAtPoint: (pt, fOpts) => {
+            counters?.focusCalls?.push({ kind: 'focusAtPoint', clientX: pt.clientX, clientY: pt.clientY, avoidCodeBlockPreview: fOpts?.avoidCodeBlockPreview })
             if (counters?.focusAtPointResult === false) return false
-            pm.focus()
-            return true
+            pm.focus(); return true
           },
-          getActiveState: () => currentState,
-          getMarkdown: () => currentMd,
+          getActiveState: () => currentState, getMarkdown: () => currentMd,
           destroy: () => {
             if (destroyed) return
-            destroyed = true
-            if (counters) counters.destroys += 1
-            clearImgDisposers()
-            pm.removeEventListener('keydown', onKeyDown)
-            pm.removeEventListener('click', onClick)
-            pm.removeEventListener('test:set-markdown', onTestSetMarkdown)
-            pm.remove()
+            destroyed = true; if (counters) counters.destroys += 1; clearImgs()
+            pm.removeEventListener('keydown', onKeyDown); pm.removeEventListener('click', onClick); pm.removeEventListener('test:set-markdown', onTestSetMd); pm.remove()
           },
         }
+        return new Proxy(impl, { get: (t, k) => (k === 'then' || typeof k === 'symbol' ? undefined : k in t ? t[k as keyof typeof impl] : () => false) }) as MarkdownWysiwygEditorInstance
       },
     }),
   }
 }
 
-export function makeNotesConv(id: number, profileId = 'notes'): ConversationSummary {
-  return makeConversation(id, {
-    title: 'Notes chat',
-    profileId,
-    cwd: '/vault/notes',
-    model: 'faux/faux-1',
-    completionSeq: 1,
-    createdAt: 1000,
-    updatedAt: 1000,
-  })
-}
-
-export function setTextareaValue(textarea: HTMLTextAreaElement, value: string): void {
-  typeIntoControl(textarea, value)
-}
-
-export function setInputValue(input: HTMLInputElement, value: string): void {
-  typeIntoControl(input, value)
-}
-
-export function formatExpectedLocalMinute(ms: number): string {
-  const d = new Date(ms)
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-export function formatExpectedShortDate(ms: number): string {
-  const d = new Date(ms)
-  const now = new Date()
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  const m = pad(d.getMonth() + 1)
-  const day = pad(d.getDate())
-  return d.getFullYear() === now.getFullYear()
-    ? `${m}-${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-    : `${d.getFullYear()}-${m}-${day}`
+export const makeNotesConv = (id: number, profileId = 'notes'): ConversationSummary =>
+  makeConversation(id, { title: 'Notes chat', profileId, cwd: '/vault/notes', model: 'faux/faux-1', completionSeq: 1, createdAt: 1000, updatedAt: 1000 })
+const pad2 = (n: number): string => String(n).padStart(2, '0')
+export const formatExpectedLocalMinute = (ms: number): string => { const d = new Date(ms); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` }
+export const formatExpectedShortDate = (ms: number): string => {
+  const d = new Date(ms); const [m, day] = [pad2(d.getMonth() + 1), pad2(d.getDate())]
+  return d.getFullYear() === new Date().getFullYear() ? `${m}-${day} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` : `${d.getFullYear()}-${m}-${day}`
 }
 
 export async function openDropdownMenu(trigger: HTMLElement): Promise<void> {
-  await act(async () => {
-    trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-  })
-  await flushAct(1)
+  await act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) }); await flushAct(1)
 }
-
 export async function clickMenuItemByText(scope: ParentNode, text: string): Promise<void> {
-  const items = [...scope.querySelectorAll('[role="menuitem"]')] as HTMLElement[]
+  const items = [...scope.querySelectorAll<HTMLElement>('[role="menuitem"]')]
   const found = items.find((el) => (el.textContent ?? '').includes(text))
   assert.ok(found !== undefined, `Expected menuitem "${text}", got: ${items.map((el) => el.textContent).join(' | ')}`)
-  await actClick(found)
-  await flushAct(1)
+  await actClick(found); await flushAct(1)
 }
-
 export async function waitForProseMirror(host: ParentNode): Promise<HTMLElement> {
-  let pm: HTMLElement | null = null
-  await waitForCondition(() => {
-    pm = host.querySelector('.helmx-md-host .ProseMirror') as HTMLElement | null
-    return pm !== null
-  })
-  return pm!
+  let pm: HTMLElement | null = null; await waitForCondition(() => (pm = host.querySelector<HTMLElement>('.helmx-md-host .ProseMirror')) !== null); return pm!
 }
-
-export function getWysiwygBody(host: ParentNode): string {
-  const pm = host.querySelector('.helmx-md-host .ProseMirror') as HTMLElement | null
-  assert.ok(pm !== null, 'expected .helmx-md-host .ProseMirror')
-  return pm.getAttribute('data-markdown') ?? ''
+export const getWysiwygBody = (host: ParentNode): string => {
+  const pm = host.querySelector<HTMLElement>('.helmx-md-host .ProseMirror'); assert.ok(pm !== null); return pm.getAttribute('data-markdown') ?? ''
 }
-
 export async function setWysiwygBody(host: ParentNode, nextMarkdown: string): Promise<void> {
-  const pm = host.querySelector('.helmx-md-host .ProseMirror') as HTMLElement | null
-  assert.ok(pm !== null, 'expected .helmx-md-host .ProseMirror')
-  await act(async () => {
-    pm.dispatchEvent(new CustomEvent('test:set-markdown', { detail: nextMarkdown }))
-  })
-  await flushAct(1)
+  const pm = host.querySelector<HTMLElement>('.helmx-md-host .ProseMirror'); assert.ok(pm !== null)
+  await act(async () => { pm.dispatchEvent(new CustomEvent('test:set-markdown', { detail: nextMarkdown })) }); await flushAct(1)
 }
-
-export async function enterEdit(stageHost: ParentNode): Promise<HTMLElement> {
-  await actClick(buttonByText(stageHost, 'Edit'))
-  return waitForProseMirror(stageHost)
+export async function enterEdit(stageHost: ParentNode): Promise<HTMLElement> { await actClick(buttonByText(stageHost, 'Edit')); return waitForProseMirror(stageHost) }
+export async function clickAndSettle(el: Element | null | undefined): Promise<void> { await actClick(el); await settle() }
+export function findByText<T extends Element = HTMLElement>(scope: ParentNode, selector: string, text: string): T {
+  const found = [...scope.querySelectorAll<T>(selector)].find((el) => (el.textContent ?? '').includes(text))
+  assert.ok(found !== undefined, `Expected ${selector} matching "${text}"`); return found
 }
-
-export async function clickAndSettle(el: Element | null | undefined): Promise<void> {
-  await actClick(el)
-  await settle()
+export const findTabItem = (s: ParentNode, t: string): Element => findByText(s, '.helmx-tab-strip-item', t)
+export const findTabTrigger = (s: ParentNode, t: string): HTMLButtonElement => findByText<HTMLButtonElement>(s, '.helmx-tab-strip-trigger', t)
+export const findSidebarFile = (s: ParentNode, t: string): HTMLButtonElement => findByText<HTMLButtonElement>(s, '.notes-tree-file', t)
+export const findCard = (s: ParentNode, t: string): HTMLElement => findByText<HTMLElement>(s, '.notes-card', t)
+export const findCardMain = (s: ParentNode, t: string): HTMLButtonElement => findByText<HTMLButtonElement>(s, '.notes-card-main', t)
+export const queryTabMenuBtn = (s: ParentNode): HTMLButtonElement => s.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement
+export async function clickTabMenuItem(stageHost: ParentNode, text: string, menuScope: ParentNode = document.body): Promise<void> {
+  await openDropdownMenu(queryTabMenuBtn(stageHost)); await clickMenuItemByText(menuScope, text)
 }
-
-export function findTabItem(scope: ParentNode, text: string): Element {
-  const found = [...scope.querySelectorAll('.helmx-tab-strip-item')].find((el) => (el.textContent ?? '').includes(text))
-  assert.ok(found !== undefined, `Expected tab item "${text}"`)
-  return found
+export const activeSurface = (stageHost: ParentNode): HTMLElement => {
+  const s = [...stageHost.querySelectorAll<HTMLElement>('.notes-reader-surface')].find((el) => el.style.display !== 'none'); assert.ok(s !== undefined); return s
 }
-
-export function findTabTrigger(scope: ParentNode, text: string): HTMLButtonElement {
-  const found = [...scope.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
-    (el.textContent ?? '').includes(text),
-  ) as HTMLButtonElement | undefined
-  assert.ok(found !== undefined, `Expected tab trigger "${text}"`)
-  return found
-}
-
-export function findSidebarFile(sidebar: ParentNode, text: string): HTMLButtonElement {
-  const found = [...sidebar.querySelectorAll('.notes-tree-file')].find((el) =>
-    (el.textContent ?? '').includes(text),
-  ) as HTMLButtonElement | undefined
-  assert.ok(found !== undefined, `Expected sidebar file "${text}"`)
-  return found
-}
-
 export async function expandSidebarDir(sidebar: ParentNode, name: string): Promise<HTMLButtonElement> {
-  const btn = [...sidebar.querySelectorAll('.notes-tree-chevron')].find((el) =>
-    (el.getAttribute('aria-label') ?? '').includes(name),
-  ) as HTMLButtonElement | undefined
-  assert.ok(btn !== undefined, `Expected sidebar dir chevron "${name}"`)
-  await actClick(btn)
-  return btn
+  const btn = [...sidebar.querySelectorAll<HTMLButtonElement>('.notes-tree-chevron')].find((el) => (el.getAttribute('aria-label') ?? '').includes(name))
+  assert.ok(btn !== undefined); await actClick(btn); return btn
+}
+export const dispatchNotesCommand = (commandId: 'new-note' | 'edit-note' | 'ask-ai-note' | 'note-history', panel: 'primary' | 'split' = 'primary'): void => {
+  window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'run-plugin-command', panel, pluginId: 'builtin:notes', commandId } }))
+}
+export const makeStandbyCall = (id: string, label: string, hint: string, target: string) => ({
+  profileId: 'notes', options: { split: true, references: [{ provider: 'builtin:notes', id, label, hint, icon: 'file-text', target }] },
+})
+export async function uploadFileInput(scope: ParentNode, filename: string, mime = 'image/png', bytes = [0x89, 0x50, 0x4e, 0x47]): Promise<void> {
+  const input = scope.querySelector<HTMLInputElement>('input.helmx-md-file-input')!
+  Object.defineProperty(input, 'files', { value: [new File([new Uint8Array(bytes)], filename, { type: mime })], configurable: true })
+  await act(async () => input.dispatchEvent(new Event('change', { bubbles: true }))); await settle()
+}
+export async function withBlobUrlMock<T>(prefix: string, fn: (state: { created: string[]; revoked: string[] }) => Promise<T> | T): Promise<T> {
+  const [created, revoked]: [string[], string[]] = [[], []]; let seq = 0
+  const [origCreate, origRevoke] = [URL.createObjectURL, URL.revokeObjectURL]
+  URL.createObjectURL = () => { const url = `blob:${prefix}-${++seq}`; created.push(url); return url }
+  URL.revokeObjectURL = (url: string) => void revoked.push(url)
+  try { return await fn({ created, revoked }) } finally { URL.createObjectURL = origCreate; URL.revokeObjectURL = origRevoke }
+}
+export const makePngResponse = (filename = 'arch.png', download = false): Response => new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+  status: 200, headers: { 'content-type': download ? 'application/octet-stream' : 'image/png', 'content-disposition': `${download ? 'attachment' : 'inline'}; filename="${filename}"` },
+})
+export const makeUploadResponse = (storedPath: string, name: string, relPrefix: string, seq: number): Response => {
+  const isPng = name.endsWith('.png'); const rel = `${relPrefix}${storedPath}`
+  return new Response(JSON.stringify({
+    path: storedPath, name: storedPath.split('/').at(-1), mime: isPng ? 'image/png' : 'application/pdf', inlineSafe: isPng,
+    size: 16, sha256: `sha-up-${seq}`, modifiedAt: Date.now(), relativePath: rel, markdownLink: isPng ? `![${name}](${rel})` : `[${name}](${rel})`,
+  }), { status: 201, headers: { 'content-type': 'application/json' } })
 }
 
-export function TestResolvedImage({
-  src,
-  alt,
-  resolveImage,
-}: {
-  src: string
-  alt: string
-  resolveImage?: MarkdownViewProps['resolveImage']
-}): React.ReactElement {
+function TestResolvedImage({ src, alt, resolveImage }: { src: string; alt: string; resolveImage?: MarkdownViewProps['resolveImage'] }): React.ReactElement {
   const [url, setUrl] = useState<string | null>(null)
   useEffect(() => {
-    if (resolveImage === undefined) return
-    const ctrl = new AbortController()
-    let disposeFn: (() => void) | undefined
-    let active = true
-    void resolveImage(src, ctrl.signal).then((res) => {
-      if (!active || ctrl.signal.aborted) {
-        res?.dispose?.()
-        return
-      }
-      if (res === null) {
-        setUrl(null)
-        return
-      }
-      disposeFn = res.dispose
-      setUrl(res.url)
-    })
-    return () => {
-      active = false
-      ctrl.abort()
-      disposeFn?.()
-    }
+    if (!resolveImage) return
+    const ctrl = new AbortController(); let disposeFn: (() => void) | undefined; let active = true
+    void resolveImage(src, ctrl.signal).then((res) => { if (!active || ctrl.signal.aborted) { res?.dispose?.(); return }; disposeFn = res?.dispose; setUrl(res === null ? null : res.url) })
+    return () => { active = false; ctrl.abort(); disposeFn?.() }
   }, [src, resolveImage])
-
-  if (url === null) return e('span', { className: 'attachment-chip', 'data-unresolved-src': src }, alt || src)
-  return e('img', { className: 'test-resolved-md-img', src: url, alt, 'data-raw-src': src })
+  return url === null ? e('span', { className: 'attachment-chip', 'data-unresolved-src': src }, alt || src) : e('img', { className: 'test-resolved-md-img', src: url, alt, 'data-raw-src': src })
 }
-
 export function TestMarkdownView({ text, className, onLinkClick, resolveImage }: MarkdownViewProps): React.ReactElement {
-  const parts: React.ReactNode[] = []
-  const tokenRe = /(!)?\[([^\]]*)\]\(([^)]+)\)/g
-  let lastIdx = 0
-  let match: RegExpExecArray | null
-  let key = 0
-  while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIdx) parts.push(text.slice(lastIdx, match.index))
-    const label = match[2]!
-    const target = match[3]!
-    parts.push(
-      match[1] === '!'
-        ? e(TestResolvedImage, { key: `img-${key++}`, src: target, alt: label, resolveImage })
-        : e(
-            'a',
-            {
-              key: `link-${key++}`,
-              href: target,
-              onClick: (ev: React.MouseEvent<HTMLAnchorElement>) => onLinkClick?.(target, ev),
-            },
-            label,
-          ),
-    )
-    lastIdx = match.index + match[0].length
-  }
-  if (lastIdx < text.length) parts.push(text.slice(lastIdx))
-  return e('div', { className: className ?? 'msg-ai-body' }, ...parts)
+  return e('div', { className: className ?? 'msg-ai-body' }, ...tokenizeMd(text).map((tok, i) =>
+    tok.kind === 'text' ? tok.text
+    : tok.kind === 'img' ? e(TestResolvedImage, { key: `i-${i}`, src: tok.target, alt: tok.label, resolveImage })
+    : e('a', { key: `l-${i}`, href: tok.target, onClick: (ev: React.MouseEvent<HTMLAnchorElement>) => onLinkClick?.(tok.target, ev) }, tok.label),
+  ))
 }
 
 export const MODIFIED_OVERVIEW_MS = Date.parse('2026-04-15T14:20:00Z')
@@ -565,570 +260,221 @@ export const MODIFIED_IDEA_MS = Date.parse('2026-04-14T09:45:00Z')
 export const CAPTURED_IDEA_ISO = '2026-03-01T08:15:00Z'
 export const MODIFIED_LINKED_MS = Date.parse('2026-04-13T11:10:00Z')
 export const MODIFIED_BOOK_MS = Date.parse('2026-04-11T08:00:00Z')
+export interface SampleNoteEntry { path: string; title: string; excerpt: string; modifiedAt: number; size: number; folder: string; tags?: string[]; preview?: string }
+export interface SampleTreeNode { name: string; path: string; kind: 'dir' | 'file'; count?: number; children?: SampleTreeNode[]; title?: string; modifiedAt?: number }
+export interface SampleIndex { vaultDir: string; notes: SampleNoteEntry[]; tree: SampleTreeNode[]; tags?: Array<{ tag: string; count: number }> }
+export interface SampleNoteFixture { path: string; title: string; content: string; totalLines: number; startLine: number; endLine: number; hasMore: boolean; modifiedAt: number; size: number; sha256: string }
 
-export const SAMPLE_INDEX = {
-  vaultDir: '/tmp-vault/notes',
-  notes: [
-    {
-      path: 'topics/overview.md',
-      title: 'Vault Overview',
-      excerpt: 'Read the linked guide for details.',
-      modifiedAt: MODIFIED_OVERVIEW_MS,
-      size: 180,
-      folder: 'topics',
-    },
-    {
-      path: 'inbox/2026-04/20260412-1030-idea.md',
-      title: 'Quick Architecture Idea',
-      excerpt: 'Separate mechanism from policy cleanly.',
-      modifiedAt: MODIFIED_IDEA_MS,
-      size: 240,
-      folder: 'inbox/2026-04',
-    },
-    {
-      path: 'topics/linked.md',
-      title: 'Linked Guide',
-      excerpt: 'Arrived via relative Markdown link.',
-      modifiedAt: MODIFIED_LINKED_MS,
-      size: 90,
-      folder: 'topics',
-    },
-    {
-      path: 'inbox/2026-04/20260411-0800-book.md',
-      title: 'Reading Clipping',
-      excerpt: 'Short quote worth revisiting later.',
-      modifiedAt: MODIFIED_BOOK_MS,
-      size: 120,
-      folder: 'inbox/2026-04',
-    },
-  ],
-  tree: [
-    {
-      name: 'inbox',
-      path: 'inbox',
-      kind: 'dir',
-      count: 2,
-      children: [
-        {
-          name: '2026-04',
-          path: 'inbox/2026-04',
-          kind: 'dir',
-          count: 2,
-          children: [
-            {
-              name: '20260411-0800-book.md',
-              path: 'inbox/2026-04/20260411-0800-book.md',
-              kind: 'file',
-              title: 'Reading Clipping',
-              modifiedAt: MODIFIED_BOOK_MS,
-            },
-            {
-              name: '20260412-1030-idea.md',
-              path: 'inbox/2026-04/20260412-1030-idea.md',
-              kind: 'file',
-              title: 'Quick Architecture Idea',
-              modifiedAt: MODIFIED_IDEA_MS,
-            },
-          ],
-        },
-      ],
-    },
-    {
-      name: 'topics',
-      path: 'topics',
-      kind: 'dir',
-      count: 2,
-      children: [
-        {
-          name: 'linked.md',
-          path: 'topics/linked.md',
-          kind: 'file',
-          title: 'Linked Guide',
-          modifiedAt: MODIFIED_LINKED_MS,
-        },
-        {
-          name: 'overview.md',
-          path: 'topics/overview.md',
-          kind: 'file',
-          title: 'Vault Overview',
-          modifiedAt: MODIFIED_OVERVIEW_MS,
-        },
-      ],
-    },
-  ],
-}
-
-export interface SampleNoteFixture {
-  path: string
-  title: string
-  content: string
-  totalLines: number
-  startLine: number
-  endLine: number
-  hasMore: boolean
-  modifiedAt: number
-  size: number
-  sha256: string
-}
-
-export function noteLineMeta(content: string): {
-  totalLines: number
-  startLine: number
-  endLine: number
-  hasMore: boolean
-} {
-  if (content === '') return { totalLines: 0, startLine: 0, endLine: 0, hasMore: false }
-  const normalized = content.replace(/\r\n?/g, '\n')
-  const lines = normalized.split('\n')
-  if (normalized.endsWith('\n')) lines.pop()
-  const totalLines = lines.length
-  return { totalLines, startLine: totalLines === 0 ? 0 : 1, endLine: totalLines, hasMore: false }
-}
-
-export function makeNoteFixture(
-  path: string,
-  title: string,
-  content: string,
-  overrides: Partial<SampleNoteFixture> = {},
-): SampleNoteFixture {
-  return {
-    path,
-    title,
-    content,
-    ...noteLineMeta(content),
-    modifiedAt: MODIFIED_OVERVIEW_MS,
-    size: content.length,
-    sha256: `sha-${title.toLowerCase().replace(/\W+/g, '-')}-1`,
-    ...overrides,
+export function makeNotesIndex(vaultDir: string, notes: SampleNoteEntry[], tags?: Array<{ tag: string; count: number }>): SampleIndex {
+  const root: SampleTreeNode[] = []
+  for (const note of notes) {
+    const segs = note.path.split('/'); let cur = root
+    for (let i = 0; i < segs.length - 1; i += 1) {
+      let dir = cur.find((n) => n.kind === 'dir' && n.name === segs[i])
+      if (!dir) { dir = { name: segs[i]!, path: segs.slice(0, i + 1).join('/'), kind: 'dir', count: 0, children: [] }; cur.push(dir) }
+      dir.count = (dir.count ?? 0) + 1; cur = dir.children!
+    }
+    cur.push({ name: segs.at(-1)!, path: note.path, kind: 'file', title: note.title, modifiedAt: note.modifiedAt })
   }
+  const sortTree = (nodes: SampleTreeNode[]): void => { nodes.sort((a, b) => (a.kind !== b.kind ? (a.kind === 'dir' ? -1 : 1) : a.name.localeCompare(b.name))); for (const n of nodes) if (n.children) sortTree(n.children) }
+  sortTree(root)
+  return { vaultDir, notes, tree: root, ...(tags !== undefined ? { tags } : {}) }
 }
-
+export const makeVault = (id: string, label: string, path: string, extra: Record<string, unknown> = {}) => ({ id, label, nodeId: 'local', path, isDefault: id === 'default', exists: true, online: true, ...extra })
+export const SAMPLE_INDEX: SampleIndex = makeNotesIndex('/tmp-vault/notes', [
+  { path: 'topics/overview.md', title: 'Vault Overview', excerpt: 'Read the linked guide for details.', modifiedAt: MODIFIED_OVERVIEW_MS, size: 180, folder: 'topics' },
+  { path: 'inbox/2026-04/20260412-1030-idea.md', title: 'Quick Architecture Idea', excerpt: 'Separate mechanism from policy cleanly.', modifiedAt: MODIFIED_IDEA_MS, size: 240, folder: 'inbox/2026-04' },
+  { path: 'topics/linked.md', title: 'Linked Guide', excerpt: 'Arrived via relative Markdown link.', modifiedAt: MODIFIED_LINKED_MS, size: 90, folder: 'topics' },
+  { path: 'inbox/2026-04/20260411-0800-book.md', title: 'Reading Clipping', excerpt: 'Short quote worth revisiting later.', modifiedAt: MODIFIED_BOOK_MS, size: 120, folder: 'inbox/2026-04' },
+])
+export function noteLineMeta(content: string): { totalLines: number; startLine: number; endLine: number; hasMore: boolean } {
+  if (content === '') return { totalLines: 0, startLine: 0, endLine: 0, hasMore: false }
+  const norm = content.replace(/\r\n?/g, '\n'); const lines = norm.split('\n'); if (norm.endsWith('\n')) lines.pop()
+  return { totalLines: lines.length, startLine: lines.length === 0 ? 0 : 1, endLine: lines.length, hasMore: false }
+}
+export const makeNoteFixture = (path: string, title: string, content: string, overrides: Partial<SampleNoteFixture> = {}): SampleNoteFixture => ({
+  path, title, content, ...noteLineMeta(content), modifiedAt: MODIFIED_OVERVIEW_MS, size: content.length, sha256: `sha-${title.toLowerCase().replace(/\W+/g, '-')}-1`, ...overrides,
+})
 export const SAMPLE_NOTES: Record<string, SampleNoteFixture> = {
-  'inbox/2026-04/20260412-1030-idea.md': makeNoteFixture(
-    'inbox/2026-04/20260412-1030-idea.md',
-    'Quick Architecture Idea',
-    'Separate mechanism from policy cleanly.\n\n---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.',
-    { modifiedAt: MODIFIED_IDEA_MS, size: 240, sha256: 'sha-idea-1' },
-  ),
-  'inbox/2026-04/20260411-0800-book.md': makeNoteFixture(
-    'inbox/2026-04/20260411-0800-book.md',
-    'Reading Clipping',
-    '# Reading Clipping\n\nShort quote worth revisiting later.',
-    { modifiedAt: MODIFIED_BOOK_MS, size: 120, sha256: 'sha-book-1' },
-  ),
-  'topics/overview.md': makeNoteFixture(
-    'topics/overview.md',
-    'Vault Overview',
-    '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).',
-    { modifiedAt: MODIFIED_OVERVIEW_MS, size: 180, sha256: 'sha-overview-1' },
-  ),
-  'topics/linked.md': makeNoteFixture(
-    'topics/linked.md',
-    'Linked Guide',
-    '# Linked Guide\n\nArrived via relative Markdown link.',
-    { modifiedAt: MODIFIED_LINKED_MS, size: 90, sha256: 'sha-linked-1' },
-  ),
+  'inbox/2026-04/20260412-1030-idea.md': makeNoteFixture('inbox/2026-04/20260412-1030-idea.md', 'Quick Architecture Idea', 'Separate mechanism from policy cleanly.\n\n---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.', { modifiedAt: MODIFIED_IDEA_MS, size: 240, sha256: 'sha-idea-1' }),
+  'inbox/2026-04/20260411-0800-book.md': makeNoteFixture('inbox/2026-04/20260411-0800-book.md', 'Reading Clipping', '# Reading Clipping\n\nShort quote worth revisiting later.', { modifiedAt: MODIFIED_BOOK_MS, size: 120, sha256: 'sha-book-1' }),
+  'topics/overview.md': makeNoteFixture('topics/overview.md', 'Vault Overview', '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).', { modifiedAt: MODIFIED_OVERVIEW_MS, size: 180, sha256: 'sha-overview-1' }),
+  'topics/linked.md': makeNoteFixture('topics/linked.md', 'Linked Guide', '# Linked Guide\n\nArrived via relative Markdown link.', { modifiedAt: MODIFIED_LINKED_MS, size: 90, sha256: 'sha-linked-1' }),
 }
-
-export function getNotesComponents(): NotesClientComponents {
-  return components
-}
-
+export const getNotesComponents = (): NotesClientComponents => components
 export async function loadNotesComponents(): Promise<NotesClientComponents> {
   mountSharedPluginNamespaces()
-  const mod = await importBuiltinClientModule('builtin:notes', 'screen.tsx')
-  components = { NotesLibraryScreen: mod['NotesLibraryScreen'] as NotesClientComponents['NotesLibraryScreen'] }
+  components = { NotesLibraryScreen: (await importBuiltinClientModule('builtin:notes', 'screen.tsx'))['NotesLibraryScreen'] as NotesClientComponents['NotesLibraryScreen'] }
   return components
+}
+export function setupNotesTestSuite(): void {
+  let resetCache: () => void = () => {}
+  beforeAll(async () => { await loadNotesComponents(); resetCache = (await importBuiltinClientModule('builtin:notes', 'notes-cache.ts'))['resetNotesCacheForTests'] as () => void })
+  beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); resetCache() })
 }
 
 export interface NotesHarnessOptions {
-  locale?: HelmxLocale
-  isSplit?: boolean
-  hostedSidebar?: boolean
-  multiDocHosted?: boolean
-  initialActive?: boolean
-  wrapInActivity?: boolean
-  strictMode?: boolean
-  conversations?: ConversationSummary[]
-  editorLoader?: MarkdownEditorLoader
-  autoSaveDelayMs?: number
-  onAction: (actionId: string, input: Record<string, unknown>) => unknown
+  locale?: HelmxLocale; isSplit?: boolean; hostedSidebar?: boolean; multiDocHosted?: boolean; initialActive?: boolean
+  wrapInActivity?: boolean; strictMode?: boolean; conversations?: ConversationSummary[]; editorLoader?: MarkdownEditorLoader
+  autoSaveDelayMs?: number; onAction: (actionId: string, input: Record<string, unknown>) => unknown
   onFetchRoute?: (path: string, init?: RequestInit) => Promise<Response>
 }
 
 export function createHarness(options: NotesHarnessOptions) {
   const logs = {
-    actions: [] as Array<{ actionId: string; input: Record<string, unknown> }>,
-    fetches: [] as Array<{ path: string; method: string }>,
-    screens: [] as string[],
-    openScreens: [] as Array<{ target: string; options?: OpenScreenOptions }>,
-    closeScreens: [] as Array<{ target: string; options?: CloseScreenOptions }>,
-    splitScreens: [] as string[],
-    standbyCalls: [] as Array<{ profileId: string; options?: OpenAgentStandbyOptions }>,
-    notices: [] as Array<{ message: string; tone: string }>,
+    actions: [] as Array<{ actionId: string; input: Record<string, unknown> }>, fetches: [] as Array<{ path: string; method: string }>,
+    screens: [] as string[], openScreens: [] as Array<{ target: string; options?: OpenScreenOptions }>,
+    closeScreens: [] as Array<{ target: string; options?: CloseScreenOptions }>, splitScreens: [] as string[],
+    standbyCalls: [] as Array<{ profileId: string; options?: OpenAgentStandbyOptions }>, notices: [] as Array<{ message: string; tone: string }>,
     paramUpdates: [] as Array<{ patch: Record<string, string | undefined>; push?: boolean }>,
-    sidebarClaims: [] as Array<{ claimed: boolean; label?: string }>,
-    tabMetaUpdates: [] as ScreenTabMetaUpdate[],
-    pinCount: 0,
-    closeTabCalls: [] as Array<{ force?: boolean } | undefined>,
-    mobileCloses: 0,
+    sidebarClaims: [] as Array<{ claimed: boolean; label?: string }>, tabMetaUpdates: [] as ScreenTabMetaUpdate[],
+    pinCount: 0, closeTabCalls: [] as Array<{ force?: boolean } | undefined>, mobileCloses: 0,
   }
   let beforeTabCloseHandler: ScreenBeforeTabCloseHandler | null = null
-  const conversations = options.conversations ?? []
-  const plugins: PluginSummary[] = [
-    makePlugin({ id: 'builtin:notes', name: { en: 'Notes', 'zh-CN': '笔记' }, version: '0.1.0' }),
-  ]
-  const noopUnsub = () => () => {}
-  const emptyAsks: [] = []
-  const pluginsSnapshot = { plugins, screens: [] }
-  const docState = { hasValue: false, deleted: false, connected: true, value: undefined }
-  const locale = options.locale ?? 'en'
-
+  const base = createBuiltinHostHarness({
+    pluginId: 'builtin:notes', locale: options.locale ?? 'en', conversations: options.conversations ?? [],
+    plugins: [makePlugin({ id: 'builtin:notes', name: { en: 'Notes', 'zh-CN': '笔记' }, version: '0.1.0' })],
+    onAction: (_pid, actionId, input) => { logs.actions.push({ actionId, input }); return options.onAction(actionId, input) },
+  })
   const fetchRoute = async (routePath: string, init?: RequestInit): Promise<Response> => {
     logs.fetches.push({ path: routePath, method: (init?.method ?? 'GET').toUpperCase() })
-    if (options.onFetchRoute !== undefined) return options.onFetchRoute(routePath, init)
+    if (options.onFetchRoute) return options.onFetchRoute(routePath, init)
     throw new Error(`Unexpected fetchRoute: ${routePath}`)
   }
-
-  const port: PluginClientHostPort = {
-    getAuthenticated: () => true,
-    subscribeAuthenticated: noopUnsub,
-    getTheme: () => 'dark',
-    getLocale: () => locale,
-    subscribePrefs: noopUnsub,
-    getConversations: () => conversations,
-    subscribeConversations: noopUnsub,
-    getConversationSummary: (id) => conversations.find((c) => c.id === id),
-    subscribeConversationSummary: noopUnsub,
-    getConversationDetail: () => undefined,
-    subscribeConversationDetail: noopUnsub,
-    getConversationLive: () => undefined,
-    subscribeConversationLive: noopUnsub,
-    getConversationPendingAsks: () => emptyAsks,
-    subscribeConversationPendingAsks: noopUnsub,
-    getLoadError: () => undefined,
-    subscribeLoadError: noopUnsub,
-    getPluginsSnapshot: () => pluginsSnapshot,
-    subscribePlugins: noopUnsub,
-    getPluginDocValue: () => undefined,
-    subscribePluginDoc: noopUnsub,
-    ensurePluginDoc: async () => undefined,
-    getPluginSessionDoc: async () => undefined,
-    subscribeSessionDoc: noopUnsub,
-    getSessionDocState: () => docState,
-    invokePluginAction: async (_pluginId, actionId, input) => {
-      const rec = (input ?? {}) as Record<string, unknown>
-      logs.actions.push({ actionId, input: rec })
-      return options.onAction(actionId, rec)
+  const port = Object.assign(base.port, {
+    fetchPluginRoute: (_pid: string, routePath: string, init?: RequestInit) => fetchRoute(routePath, init),
+    openTarget: (target: string, opts?: OpenScreenOptions & { split?: boolean }) => {
+      if (opts?.split === true) { logs.splitScreens.push(target); return }
+      logs.screens.push(target)
+      const cleanOpts: OpenScreenOptions | undefined = opts?.tabMode !== undefined || opts?.history !== undefined || opts?.replaceTarget !== undefined
+        ? { ...(opts.tabMode !== undefined ? { tabMode: opts.tabMode } : {}), ...(opts.history !== undefined ? { history: opts.history } : {}), ...(opts.replaceTarget !== undefined ? { replaceTarget: opts.replaceTarget } : {}) } : undefined
+      logs.openScreens.push({ target, ...(cleanOpts !== undefined ? { options: cleanOpts } : {}) })
     },
-    fetchPluginRoute: (_pluginId, routePath, init) => fetchRoute(routePath, init),
-    submitConversationInput: async () => {},
-    openTarget: (target, opts) => {
-      if (opts?.split === true) {
-        logs.splitScreens.push(target)
-      } else {
-        logs.screens.push(target)
-        const cleanOpts: OpenScreenOptions | undefined =
-          opts?.tabMode !== undefined || opts?.history !== undefined || opts?.replaceTarget !== undefined
-            ? {
-                ...(opts.tabMode !== undefined ? { tabMode: opts.tabMode } : {}),
-                ...(opts.history !== undefined ? { history: opts.history } : {}),
-                ...(opts.replaceTarget !== undefined ? { replaceTarget: opts.replaceTarget } : {}),
-              }
-            : undefined
-        logs.openScreens.push({ target, ...(cleanOpts !== undefined ? { options: cleanOpts } : {}) })
-      }
-    },
-    closeTarget: (target, opts) =>
-      logs.closeScreens.push({ target, ...(opts !== undefined ? { options: opts } : {}) }),
-    openAgentStandby: (profileId, opts) =>
-      logs.standbyCalls.push({ profileId, ...(opts !== undefined ? { options: opts } : {}) }),
-    openConversationDrawer: () => {},
-    openArtifactPreview: () => {},
-    setWorkbenchOpen: () => {},
-    setWorkbenchTab: () => {},
-    notify: (message, tone) => logs.notices.push({ message, tone }),
-    loadConversationDetail: () => undefined,
-    slots: { collectItems: () => [], renderItem: () => null },
+    closeTarget: (target: string, opts?: CloseScreenOptions) => logs.closeScreens.push({ target, ...(opts !== undefined ? { options: opts } : {}) }),
+    openAgentStandby: (profileId: string, opts?: OpenAgentStandbyOptions) => logs.standbyCalls.push({ profileId, ...(opts !== undefined ? { options: opts } : {}) }),
+    notify: (message: string, tone: string) => logs.notices.push({ message, tone }),
     markdown: { view: TestMarkdownView, codeBlock: ({ code }: { code: string }) => e('pre', null, code) },
-  }
-
-  const ctx: PluginClientContextType = {
-    pluginId: 'builtin:notes',
-    callAction: (actionId, input) => port.invokePluginAction('builtin:notes', actionId, input),
-    fetchRoute,
-    submitInput: async () => {},
-    openScreen: (target, opts) => port.openTarget(target, opts),
-    closeScreen: (target, opts) => port.closeTarget?.(target, opts),
-    openSplitScreen: (target) => port.openTarget(target, { split: true }),
-    openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
-    openConversationDrawer: () => {},
-    openArtifact: () => {},
-    openWorkbench: () => {},
-    closeWorkbench: () => {},
-    notify: (message, tone = 'info') => port.notify(message, tone),
-    getPluginDoc: async () => undefined,
-    getPluginSessionDoc: async () => undefined,
-    theme: 'dark',
-    locale,
-    translate: (text) => resolveLocalizedText(text, locale),
-  }
-
+  })
+  const ctx: PluginClientContextType = Object.assign(base.ctx, {
+    fetchRoute, openScreen: (target: string, opts?: OpenScreenOptions) => port.openTarget(target, opts),
+    closeScreen: (target: string, opts?: CloseScreenOptions) => port.closeTarget?.(target, opts),
+  })
   const activeEditorLoader = options.editorLoader ?? createDomWysiwygLoader()
   const isMultiDocMode = options.multiDocHosted !== undefined
 
   const mount = async (initialParams: Record<string, string> = {}) => {
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const topbarActionsSlot = isMultiDocMode ? document.createElement('div') : null
-    if (topbarActionsSlot !== null) {
-      topbarActionsSlot.className = 'pane-actions test-topbar-actions'
-      host.appendChild(topbarActionsSlot)
-    }
-    const sidebarSlot = options.hostedSidebar === true || isMultiDocMode ? document.createElement('div') : null
-    if (sidebarSlot !== null) {
-      sidebarSlot.className = 'sidebar-plugin-slot'
-      sidebarSlot.addEventListener('click', (ev) => {
-        const target = ev.target instanceof Element ? ev.target : null
-        if (target?.closest('[data-sidebar-nav-close="true"]') !== null) logs.mobileCloses += 1
-      })
+    const host = document.createElement('div'); document.body.appendChild(host)
+    const topbarActionsSlot = isMultiDocMode ? Object.assign(document.createElement('div'), { className: 'pane-actions test-topbar-actions' }) : null
+    if (topbarActionsSlot) host.appendChild(topbarActionsSlot)
+    const sidebarSlot = options.hostedSidebar === true || isMultiDocMode ? Object.assign(document.createElement('div'), { className: 'sidebar-plugin-slot' }) : null
+    if (sidebarSlot) {
+      sidebarSlot.addEventListener('click', (ev) => { if (ev.target instanceof Element && ev.target.closest('[data-sidebar-nav-close="true"]')) logs.mobileCloses += 1 })
       host.appendChild(sidebarSlot)
     }
-    const stageHost = document.createElement('div')
-    stageHost.className = 'test-stage-host'
-    host.appendChild(stageHost)
-
-    const root = createRoot(stageHost)
-    const uiStateStore = new UiStateStore({ autoBindUnload: false })
-    let currentParams = { ...initialParams }
-    let setActiveExternal: ((next: boolean) => void) | null = null
-    let rerenderExternal: (() => void) | null = null
-    let unmounted = false
+    const stageHost = Object.assign(document.createElement('div'), { className: 'test-stage-host' }); host.appendChild(stageHost)
+    const root = createRoot(stageHost); const uiStateStore = new UiStateStore({ autoBindUnload: false })
+    let currentParams = { ...initialParams }; let setActiveExternal: ((n: boolean) => void) | null = null; let rerenderExternal: (() => void) | null = null; let unmounted = false
 
     function Wrapper() {
       const [params, setParamsState] = useState<Record<string, string>>(initialParams)
       const [tabActive, setTabActive] = useState<boolean>(options.initialActive !== false)
-      const [, setTick] = useState(0)
-      setActiveExternal = setTabActive
-      rerenderExternal = () => setTick((n) => n + 1)
+      const [, setTick] = useState(0); setActiveExternal = setTabActive; rerenderExternal = () => setTick((n) => n + 1)
       const setParams = (patch: Record<string, string | undefined>, opts?: { push?: boolean }) => {
         logs.paramUpdates.push({ patch, ...(opts?.push !== undefined ? { push: opts.push } : {}) })
         setParamsState((prev) => {
           const next = { ...prev }
-          for (const [k, v] of Object.entries(patch)) {
-            if (v === undefined || v === '') delete next[k]
-            else next[k] = v
-          }
-          currentParams = next
-          return next
+          for (const [k, v] of Object.entries(patch)) { if (v === undefined || v === '') delete next[k]; else next[k] = v }
+          currentParams = next; return next
         })
       }
       const screenHostValue: ScreenHostState = isMultiDocMode
-        ? {
-            hosted: true,
-            multiDocHosted: options.multiDocHosted !== false,
-            active: tabActive,
-            headerActionsSlot: topbarActionsSlot,
-            sidebarSlot: options.isSplit === true ? null : sidebarSlot,
-            sidebarPluginId: 'builtin:notes',
-            onTabMetaChange: (meta) => logs.tabMetaUpdates.push(meta),
-            setBeforeTabClose: (handler) => {
-              beforeTabCloseHandler = handler
-            },
-            onPinTab: () => {
-              logs.pinCount += 1
-            },
-            onCloseTab: (opts) => logs.closeTabCalls.push(opts),
-          }
+        ? { hosted: true, multiDocHosted: options.multiDocHosted !== false, active: tabActive, headerActionsSlot: topbarActionsSlot, sidebarSlot: options.isSplit === true ? null : sidebarSlot, sidebarPluginId: 'builtin:notes', onTabMetaChange: (m) => logs.tabMetaUpdates.push(m), setBeforeTabClose: (h) => { beforeTabCloseHandler = h }, onPinTab: () => { logs.pinCount += 1 }, onCloseTab: (o) => logs.closeTabCalls.push(o) }
         : options.hostedSidebar === true
-          ? {
-              hosted: true,
-              sidebarSlot,
-              sidebarPluginId: 'builtin:notes',
-              onSidebarClaimChange: (claimed: boolean, label?: string) =>
-                logs.sidebarClaims.push({ claimed, ...(label !== undefined ? { label } : {}) }),
-              closeMobileSidebar: () => {
-                logs.mobileCloses += 1
-              },
-            }
+          ? { hosted: true, sidebarSlot, sidebarPluginId: 'builtin:notes', onSidebarClaimChange: (claimed, label) => logs.sidebarClaims.push({ claimed, ...(label !== undefined ? { label } : {}) }), closeMobileSidebar: () => { logs.mobileCloses += 1 } }
           : { hosted: false }
-
       const screenNode = e(components.NotesLibraryScreen, {
-        pluginId: 'builtin:notes',
-        screenId: 'library',
-        isSplit: options.isSplit === true,
-        params,
-        setParams,
-        inlineDrawer: true,
-        editorLoader: activeEditorLoader,
-        ...(options.autoSaveDelayMs !== undefined ? { autoSaveDelayMs: options.autoSaveDelayMs } : {}),
+        pluginId: 'builtin:notes', screenId: 'library', isSplit: options.isSplit === true, params, setParams,
+        inlineDrawer: true, editorLoader: activeEditorLoader, ...(options.autoSaveDelayMs !== undefined ? { autoSaveDelayMs: options.autoSaveDelayMs } : {}),
       })
-      return e(
-        UiStateProvider,
-        { store: uiStateStore },
-        e(
-          UiStateScope,
-          { owner: NOTES_UI_STATE_OWNER, lockOwner: true },
-          e(
-            ScreenHostContext.Provider,
-            { value: screenHostValue },
-            e(
-              PluginClientHostContext.Provider,
-              { value: port },
-              e(
-                PluginClientContext.Provider,
-                { value: ctx },
-                e(
-                  ScreenParamsContext.Provider,
-                  { value: { isSplit: options.isSplit === true, params, setParams } },
-                  options.wrapInActivity === true
-                    ? e(KeepAliveBoundary, { active: tabActive, children: screenNode })
-                    : screenNode,
-                ),
-              ),
-            ),
-          ),
-        ),
-      )
+      return e(UiStateProvider, { store: uiStateStore }, e(UiStateScope, { owner: NOTES_UI_STATE_OWNER, lockOwner: true },
+        e(ScreenHostContext.Provider, { value: screenHostValue }, e(PluginClientHostContext.Provider, { value: port },
+          e(PluginClientContext.Provider, { value: ctx }, e(ScreenParamsContext.Provider, { value: { isSplit: options.isSplit === true, params, setParams } },
+            options.wrapInActivity === true ? e(KeepAliveBoundary, { active: tabActive, children: screenNode }) : screenNode))))))
     }
-
-    await act(async () => {
-      root.render(options.strictMode === true ? e(React.StrictMode, null, e(Wrapper)) : e(Wrapper))
-    })
-    await settle()
-
+    await act(async () => { root.render(options.strictMode === true ? e(React.StrictMode, null, e(Wrapper)) : e(Wrapper)) }); await settle()
     return {
-      host,
-      stageHost,
-      sidebarSlot,
-      topbarActionsSlot: topbarActionsSlot!,
-      getParams: () => currentParams,
-      getBeforeTabClose: () => beforeTabCloseHandler,
-      setActive: async (next: boolean) => {
-        await act(async () => setActiveExternal?.(next))
-        await settle()
-      },
-      rerender: async () => {
-        await act(async () => rerenderExternal?.())
-        await settle()
-      },
-      unmount: () => {
-        if (unmounted) return
-        unmounted = true
-        act(() => root.unmount())
-        uiStateStore.dispose()
-        host.remove()
-      },
+      host, stageHost, sidebarSlot, topbarActionsSlot: topbarActionsSlot!,
+      getParams: () => currentParams, getBeforeTabClose: () => beforeTabCloseHandler,
+      setActive: async (next: boolean) => { await act(async () => setActiveExternal?.(next)); await settle() },
+      rerender: async () => { await act(async () => rerenderExternal?.()); await settle() },
+      unmount: () => { if (unmounted) return; unmounted = true; act(() => root.unmount()); uiStateStore.dispose(); host.remove() },
     }
   }
-
   return { logs, port, ctx, mount }
 }
 
 export function createNotesMemoryActions(opts: {
-  notes?: Record<string, SampleNoteFixture>
-  index?: typeof SAMPLE_INDEX
-  shaPrefix?: string
+  notes?: Record<string, SampleNoteFixture>; index?: SampleIndex; shaPrefix?: string
+  beforeSave?: (input: Record<string, unknown>, store: Record<string, SampleNoteFixture>) => Promise<void> | void
   onSave?: (input: Record<string, unknown>, store: Record<string, SampleNoteFixture>) => unknown
   onRename?: (input: Record<string, unknown>, store: Record<string, SampleNoteFixture>) => unknown
   onCreate?: (input: Record<string, unknown>, store: Record<string, SampleNoteFixture>) => unknown
   onAction?: (actionId: string, input: Record<string, unknown>, store: Record<string, SampleNoteFixture>) => unknown
 } = {}) {
-  const noteStore: Record<string, SampleNoteFixture> = opts.notes ?? structuredClone(SAMPLE_NOTES)
+  const noteStore = opts.notes ?? structuredClone(SAMPLE_NOTES)
   const indexData = opts.index ?? structuredClone(SAMPLE_INDEX)
-  let saveSeq = 0
-  let createSeq = 0
+  let [saveSeq, createSeq] = [0, 0]
   const shaPrefix = opts.shaPrefix ?? 'sha-saved'
 
   const onAction = async (actionId: string, input: Record<string, unknown>): Promise<unknown> => {
-    if (opts.onAction !== undefined) {
-      const custom = await opts.onAction(actionId, input, noteStore)
-      if (custom !== undefined) return custom
-    }
+    const custom = opts.onAction ? await opts.onAction(actionId, input, noteStore) : undefined
+    if (custom !== undefined) return custom
     if (actionId === 'index') {
       const base = structuredClone(indexData)
-      for (const [p, doc] of Object.entries(noteStore)) {
-        if (!base.notes.some((n) => n.path === p)) {
-          base.notes.unshift({
-            path: p,
-            title: doc.title,
-            excerpt: '',
-            modifiedAt: doc.modifiedAt,
-            size: doc.size,
-            folder: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '',
-          })
-        }
+      for (const [p, doc] of Object.entries(noteStore)) if (!base.notes.some((n) => n.path === p)) {
+        base.notes.unshift({ path: p, title: doc.title, excerpt: '', modifiedAt: doc.modifiedAt, size: doc.size, folder: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '' })
       }
       return base
     }
     if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
     if (actionId === 'save') {
-      if (opts.onSave !== undefined) return opts.onSave(input, noteStore)
-      saveSeq += 1
-      const p = String(input['path'] ?? '')
-      const content = String(input['content'] ?? '')
-      const sha = `${shaPrefix}-${saveSeq}`
+      if (opts.onSave) return opts.onSave(input, noteStore)
+      if (opts.beforeSave) await opts.beforeSave(input, noteStore)
+      const [p, content, sha] = [String(input['path'] ?? ''), String(input['content'] ?? ''), `${shaPrefix}-${++saveSeq}`]
       noteStore[p] = { ...noteStore[p]!, content, ...noteLineMeta(content), sha256: sha }
       return { path: p, content, sha256: sha, modifiedAt: MODIFIED_OVERVIEW_MS + saveSeq * 1000, size: content.length }
     }
     if (actionId === 'rename') {
-      if (opts.onRename !== undefined) return opts.onRename(input, noteStore)
-      const oldPath = String(input['path'] ?? '')
-      const title = String(input['title'] ?? '')
+      if (opts.onRename) return opts.onRename(input, noteStore)
+      const [oldPath, titleIn, newPathIn] = [String(input['path'] ?? ''), typeof input['title'] === 'string' ? input['title'].trim() : '', typeof input['newPath'] === 'string' ? input['newPath'].trim() : '']
       const dir = oldPath.includes('/') ? `${oldPath.slice(0, oldPath.lastIndexOf('/'))}/` : ''
-      const newPath = `${dir}${title}.md`
-      const prev = noteStore[oldPath]!
-      delete noteStore[oldPath]
-      noteStore[newPath] = { ...prev, path: newPath, title }
-      indexData.notes = indexData.notes.map((n) => (n.path === oldPath ? { ...n, path: newPath, title } : n))
-      return {
-        oldPath,
-        path: newPath,
-        title,
-        updatedLinks: [],
-        sha256: prev.sha256,
-        modifiedAt: MODIFIED_OVERVIEW_MS + 2000,
-        size: prev.content.length,
-      }
+      const newPath = newPathIn || `${dir}${titleIn}.md`
+      const title = titleIn || (newPath.split('/').at(-1) ?? newPath).replace(/\.md$/i, '')
+      const folder = newPath.includes('/') ? newPath.slice(0, newPath.lastIndexOf('/')) : ''
+      const prev = noteStore[oldPath]!; delete noteStore[oldPath]; noteStore[newPath] = { ...prev, path: newPath, title }
+      indexData.notes = indexData.notes.map((n) => (n.path === oldPath ? { ...n, path: newPath, title, folder } : n))
+      return { oldPath, path: newPath, title, updatedLinks: [], sha256: prev.sha256, modifiedAt: MODIFIED_OVERVIEW_MS + 2000, size: prev.content.length }
     }
     if (actionId === 'create') {
-      if (opts.onCreate !== undefined) return opts.onCreate(input, noteStore)
-      createSeq += 1
+      if (opts.onCreate) return opts.onCreate(input, noteStore)
       const folder = String(input['folder'] ?? '').trim() || 'inbox/2026-12'
-      const newPath = `${folder}/note-${createSeq}.md`
-      const content = '---\ntitle: ""\n---\n\n'
-      const doc = makeNoteFixture(newPath, `note-${createSeq}`, content, {
-        modifiedAt: MODIFIED_OVERVIEW_MS + createSeq * 1000,
-        sha256: `sha-new-${createSeq}`,
-      })
-      noteStore[newPath] = doc
-      return structuredClone(doc)
+      const newPath = `${folder}/note-${++createSeq}.md`
+      const doc = makeNoteFixture(newPath, `note-${createSeq}`, '---\ntitle: ""\n---\n\n', { modifiedAt: MODIFIED_OVERVIEW_MS + createSeq * 1000, sha256: `sha-new-${createSeq}` })
+      noteStore[newPath] = doc; return structuredClone(doc)
     }
-    if (actionId === 'history') {
-      return { gitAvailable: true, canInitGit: false, autoCommit: true, isOwnRepo: true, entries: [] }
-    }
-    return {}
+    return actionId === 'history' ? { gitAvailable: true, canInitGit: false, autoCommit: true, isOwnRepo: true, entries: [] } : {}
   }
-
   return { noteStore, indexData, onAction, getSaveSeq: () => saveSeq, getCreateSeq: () => createSeq }
 }
 
 export type NotesHarness = ReturnType<typeof createHarness>
 export type NotesMounted = Awaited<ReturnType<NotesHarness['mount']>>
-
 export async function withNotesMounted<T>(
-  options: NotesHarnessOptions & { metaRev?: number },
-  initialParams: Record<string, string>,
+  options: NotesHarnessOptions & { metaRev?: number }, initialParams: Record<string, string>,
   fn: (ctx: NotesMounted & { harness: NotesHarness }) => T | Promise<T>,
 ): Promise<T> {
-  if (options.metaRev !== undefined) {
-    setBuiltinClientStub({ docs: { meta: { rev: options.metaRev } }, conversations: options.conversations ?? [] })
-  }
+  if (options.metaRev !== undefined) setBuiltinClientStub({ docs: { meta: { rev: options.metaRev } }, conversations: options.conversations ?? [] })
   const harness = createHarness(options)
   const mounted = await harness.mount(initialParams)
-  try {
-    return await fn({ ...mounted, harness })
-  } finally {
-    mounted.unmount()
-  }
+  try { return await fn({ ...mounted, harness }) } finally { mounted.unmount() }
 }

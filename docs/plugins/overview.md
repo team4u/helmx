@@ -42,7 +42,7 @@ flowchart LR
 | 协作与编排 | `builtin:acp` | 外部 ACP 代理 | 显式 Opt-In 外部 ACP 编码代理目录与一等运行时模型供应商（`acp/<agentId>/<modelId>`），直入模型选择器、Profile、`builtin:tiers`、主对话、`subagent`、`SubagentWorkflow` 与 Swarm 标准会话，经 `hxr~` 令牌与 `/api/mcp` 挂载全量工具并经 `helmx.model-mcp-readiness` 声明就绪前置门禁 | [acp](acp.md) |
 | 协作与编排 | `builtin:mentions` | 提及与引用 | 输入框统一 `@` 结构化分组补全（`role-mentions` 角色、`workspace-files` 工作区文件、`artifact-mentions` 当前会话产物与 `conversation-at-mentions` 引用会话）、`profile:<id>` 与 `artifact:<id>` 上下文解析，以及存在派工工具时注入 `<available_profiles>` 协作目录 | [mentions](mentions.md) |
 | 助手与模型治理 | `builtin:memory` | 长期记忆 | 按 Profile 管理两层长期记忆（L0 `MEMORY.md` + L1 `memory/<topic>.md`）、`update_memory` 工具、Profile 详情插槽与每日 Dream 整理 | [memory](memory.md) |
-| 助手与模型治理 | `builtin:notes` | 笔记 | 受管 `notes` 角色与技能自举、本机与远端节点多笔记本平权挂载与「笔记库」视图、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 与 `+` 菜单静默对话沉淀、`@` 行片引用解析、划词问 AI / 无状态选区改写、及只读 Git 历史与默认库 `.md` 自动提交 | [notes](notes.md) |
+| 助手与模型治理 | `builtin:notes` | 笔记 | 受管 `notes` 角色与技能自举、本机与远端节点多笔记本平权挂载与「笔记库」视图、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 与 `+` 菜单静默对话沉淀、`@` 行片引用解析、阅读/编辑统一划词问 AI、及只读 Git 历史与默认库 `.md` 自动提交 | [notes](notes.md) |
 | 助手与模型治理 | `builtin:tiers` | 模型档位 | 语义模型档位（`tier/<id>`）、多套复用模板、`helmx.model-tiers` 能力提供与 `model-tiers` 受管技能 | [tiers](tiers.md) |
 | 助手与模型治理 | `builtin:magpie` | Magpie 网关 | 动态模型网关接入：模型目录同步、配额诊断、供应商详情插槽（`MODEL_PROVIDER_DETAIL_SECTION_SLOT`）与设置面板 | [magpie](magpie.md) |
 | 助手与模型治理 | `builtin:title` | 会话标题 | 人类顶层会话首轮完成后后台静默整理标题，提供 `/title` 命令按当前内容重整 | [title](title.md) |
@@ -51,7 +51,7 @@ flowchart LR
 | 助手与模型治理 | `builtin:context-receipt` | 上下文回执 | 每次请求的四桶上下文结构拆解、Prompt 前缀 SHA-256 稳定性对比（按模型与边界防误报）、近期历史查看与状态胶囊浮层 | [context-receipt](context-receipt.md) |
 | 界面渲染与过程 | `builtin:steps` | 实时步骤清单 | 由 `update_steps` 工具驱动的可折叠步骤进度条（`COMPOSER_DOCK_SLOT`）与紧凑时间线轨迹 | [steps](steps.md) |
 | 界面渲染与过程 | `builtin:changes` | 通用改动检视 | 工作台 `Changes` 面板（单文件彩色 Diff、会话内工作区/工作树切换）、分屏检视台与跨插件槽位贡献 | [changes](changes.md) |
-| 界面渲染与过程 | `builtin:json-render` | JSON 卡片渲染 | 接管 `ui` / `json-render` 代码围栏渲染安全声明式卡片，自举 `generative-ui` 受管技能 | [json-render](json-render.md) |
+| 界面渲染与过程 | `builtin:json-render` | JSON 卡片渲染 | 接管 `ui` / `json-render` 代码围栏渲染安全声明式卡片（29 原语、状态/刷新、表格图表联动），`validate_spec` 同源校验，工作台固定复用，自举 `generative-ui` 受管技能 | [json-render](json-render.md) |
 | 界面渲染与过程 | `builtin:mermaid` | Mermaid 图表 | 接管 `mermaid` 代码围栏，将 Mermaid 文本渲染为可缩放矢量图表 | [mermaid](mermaid.md) |
 | 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，投递防逃逸信封，并提供 Profile 详情触发器插槽 | [triggers](triggers.md) |
 | 自动化与运维 | `builtin:port-forward` | 端口映射 | 基于 EnvFabric `openTunnel` 的持久化 Hub 到本地/远程节点 TCP 端口映射与节点详情插槽 | [port-forward](port-forward.md) |

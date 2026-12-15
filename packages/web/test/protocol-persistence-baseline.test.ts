@@ -5,32 +5,22 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import { UI_STATE_STORAGE_PREFIX, UiStateStore, type UiStateStorageLike } from '@helmx/ui'
-import {
-  formatLocationHash,
-  isSameLocationState,
-  parseLocationHash,
-} from '../src/lib/url-hash-model.js'
+import { formatLocationHash, isSameLocationState, parseLocationHash } from '../src/lib/url-hash-model.js'
 
 function createMemoryStorage(): UiStateStorageLike & { dumpKeys: () => string[] } {
   const map = new Map<string, string>()
   return {
-    get length() {
-      return map.size
-    },
+    get length() { return map.size },
     key: (i) => [...map.keys()][i] ?? null,
     getItem: (k) => map.get(k) ?? null,
-    setItem: (k, v) => {
-      map.set(k, v)
-    },
-    removeItem: (k) => {
-      map.delete(k)
-    },
+    setItem: (k, v) => { map.set(k, v) },
+    removeItem: (k) => { map.delete(k) },
     dumpKeys: () => [...map.keys()].sort(),
   }
 }
 
 describe('URL Hash deep-link wire contract baseline', () => {
-  const CANONICAL_HASHES = [
+  test.each([
     '#/c/42',
     '#/a/assistant',
     '#/overview',
@@ -44,17 +34,12 @@ describe('URL Hash deep-link wire contract baseline', () => {
     '#/settings/nodes',
     '#/settings/plugins',
     '#/c/7?right=c%2F8',
-  ]
-
-  for (const rawHash of CANONICAL_HASHES) {
-    test(`round-trips canonical hash ${rawHash}`, () => {
-      const parsed = parseLocationHash(rawHash)
-      const formatted = formatLocationHash(parsed)
-      const reparsed = parseLocationHash(formatted)
-      assert.ok(isSameLocationState(parsed, reparsed), `round-trip drift: ${rawHash} -> ${formatted}`)
-      assert.equal(formatted, rawHash)
-    })
-  }
+  ])('round-trips canonical hash %s', (rawHash) => {
+    const parsed = parseLocationHash(rawHash)
+    const formatted = formatLocationHash(parsed)
+    assert.ok(isSameLocationState(parsed, parseLocationHash(formatted)), `round-trip drift: ${rawHash} -> ${formatted}`)
+    assert.equal(formatted, rawHash)
+  })
 })
 
 describe('UiStateStore storage key & conv:<id> GC baseline', () => {
@@ -79,7 +64,6 @@ describe('UiStateStore storage key & conv:<id> GC baseline', () => {
       'helmx:state:v1:host:tabs',
     ])
 
-    // Deleting conversation 42 evicts conv:42 across both storages while keeping conv:99 and unscoped state
     store.evictScope('conv:42')
     assert.deepEqual(local.dumpKeys(), [
       'helmx:state:v1:composer:draft@conv%3A99',

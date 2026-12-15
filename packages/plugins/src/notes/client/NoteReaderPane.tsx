@@ -13,7 +13,6 @@ import {
 import type { UploadedVaultAsset } from './asset-cache.ts'
 import { NoteBodySurface } from './NoteBodySurface.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
-import { type NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
 import { NOTES_COPY } from './copy.ts'
 import { computeEditorFocusTarget, restoreNoteViewportSnapshot, type NoteViewportSnapshot } from './viewport-anchor.ts'
 
@@ -37,6 +36,7 @@ export interface NoteReaderPaneProps {
   renamingTitle?: boolean
   isDirty: boolean
   saving: boolean
+  completing?: boolean
   saveConflict: boolean
   saveError: string | undefined
   reloadSeq?: number
@@ -49,7 +49,6 @@ export interface NoteReaderPaneProps {
   onAskSelection?: (selectionText: string) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
-  onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
   onTitleDraftChange?: (nextTitle: string) => void
   onCommitTitleRename?: (options?: { nextFocus?: 'title' | 'body' | null }) => Promise<string | null> | void
   onDraftChange: (value: string) => void
@@ -91,6 +90,25 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
   const pendingReadRestoreRafRef = useRef<number | null>(null)
   const prevEditingRef = useRef(editing)
   const prevTabIdentityRef = useRef(sessionKey ?? notePath)
+  const restoredInitialReadRef = useRef(false)
+
+  const restoreReadViewport = useCallback(
+    (exitSnapshot: NoteViewportSnapshot): void => {
+      if (readerBodyRef.current === null) return
+      const firstResult = restoreNoteViewportSnapshot(readerBodyRef.current, 'read', exitSnapshot)
+      if (typeof requestAnimationFrame === 'function') {
+        const expectedTop = firstResult.appliedScrollTop
+        pendingReadRestoreRafRef.current = requestAnimationFrame(() => {
+          pendingReadRestoreRafRef.current = null
+          const scroller = readerBodyRef.current
+          if (scroller !== null && !prevEditingRef.current && Math.abs(scroller.scrollTop - expectedTop) <= 2) {
+            restoreNoteViewportSnapshot(scroller, 'read', exitSnapshot)
+          }
+        })
+      }
+    },
+    [],
+  )
 
   const releaseHeightLock = useCallback((): void => {
     if (paperRef.current !== null && paperRef.current.style.minHeight !== '') paperRef.current.style.minHeight = ''
@@ -116,6 +134,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     if (prevTabIdentityRef.current !== tabIdentity) {
       prevTabIdentityRef.current = tabIdentity
       prevEditingRef.current = editing
+      restoredInitialReadRef.current = false
       activeEnterSnapshotRef.current = null
       bodyReadyHandledForCycleRef.current = false
       cancelPendingReadRestoreRaf()
@@ -123,7 +142,14 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
       return
     }
     const wasEditing = prevEditingRef.current
-    if (wasEditing === editing) return
+    if (wasEditing === editing) {
+      if (!editing && !restoredInitialReadRef.current && activeNote !== undefined) {
+        restoredInitialReadRef.current = true
+        const initialSnap = consumeSnapshotRef.current?.() ?? null
+        if (initialSnap !== null && initialSnap.sourceMode === 'edit') restoreReadViewport(initialSnap)
+      }
+      return
+    }
     prevEditingRef.current = editing
     cancelPendingReadRestoreRaf()
 
@@ -144,20 +170,8 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     bodyReadyHandledForCycleRef.current = false
     releaseHeightLock()
     const exitSnapshot = consumeSnapshotRef.current?.() ?? null
-    if (exitSnapshot !== null && readerBodyRef.current !== null) {
-      const firstResult = restoreNoteViewportSnapshot(readerBodyRef.current, 'read', exitSnapshot)
-      if (typeof requestAnimationFrame === 'function') {
-        const expectedTop = firstResult.appliedScrollTop
-        pendingReadRestoreRafRef.current = requestAnimationFrame(() => {
-          pendingReadRestoreRafRef.current = null
-          const scroller = readerBodyRef.current
-          if (scroller !== null && !prevEditingRef.current && Math.abs(scroller.scrollTop - expectedTop) <= 2) {
-            restoreNoteViewportSnapshot(scroller, 'read', exitSnapshot)
-          }
-        })
-      }
-    }
-  }, [editing, initialFocus, notePath, sessionKey, cancelPendingReadRestoreRaf, releaseHeightLock])
+    if (exitSnapshot !== null) restoreReadViewport(exitSnapshot)
+  }, [activeNote, editing, initialFocus, notePath, sessionKey, cancelPendingReadRestoreRaf, releaseHeightLock, restoreReadViewport])
 
   useEffect(() => () => { cancelPendingReadRestoreRaf(); releaseHeightLock() }, [cancelPendingReadRestoreRaf, releaseHeightLock])
 

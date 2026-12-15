@@ -1,5 +1,7 @@
 /**
- * @json-render shared data contract (pure constants + closed enums, zero imports).
+ * @json-render shared data contract (pure constants + closed enums, zero imports; lives at the plugin root so the
+ * server-side validate_spec and the client bundle import the same file — client reaches it via the plugin-level
+ * shared-contract containment rule).
  * Why: validate_spec runs on the server (no React) while display formatting runs in the client bundle, so the
  * enums/limits both sides must agree on live in a module that imports nothing — not even `@helmx/ui`, whose root
  * pulls in React. Display-only helpers (`data-format.ts`) re-export from here; never duplicate these lists.

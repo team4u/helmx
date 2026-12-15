@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react'
+import { isImeComposingEvent } from './primitive-helpers.js'
 import type { SelectionAnchorRect, SelectionAskBarPlacement } from './SelectionAskBar.js'
 
 const MOBILE_SELECTION_MAX_WIDTH = 680
@@ -19,7 +20,7 @@ export interface UseSelectionAskContainerProps {
   readonly onPointerDown: (event: PointerEvent<HTMLElement>) => void
   readonly onPointerUp: () => void
   readonly onMouseUp: () => void
-  readonly onKeyUp: () => void
+  readonly onKeyUp: (event?: KeyboardEvent<HTMLElement>) => void
 }
 
 export interface UseSelectionAskResult<TData = string> {
@@ -60,7 +61,7 @@ function readSelectionAnchorRect(range: Range, container: HTMLElement): Selectio
   if (rects && rects.length > 0) {
     let firstValid: DOMRect | null = null
     for (let i = 0; i < rects.length; i += 1) {
-      const r = rects.item(i)
+      const r = typeof rects.item === 'function' ? rects.item(i) : rects[i]
       if (!r || (r.width <= 0 && r.height <= 0)) continue
       firstValid ??= r
       if (r.bottom > bounds.top && r.top < bounds.bottom && r.right > bounds.left && r.left < bounds.right) return toAnchorRect(r)
@@ -82,6 +83,7 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
   extractRef.current = extract
   const lastPointerTypeRef = useRef<'mouse' | 'touch' | 'pen'>('mouse')
   const pointerDownActiveRef = useRef(false)
+  const composingRef = useRef(false)
   const touchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const clearTimer = useCallback(() => {
@@ -114,7 +116,7 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
   }, [containerRef])
 
   const sync = useCallback(() => {
-    if (!enabled) { clear(false); return }
+    if (!enabled || composingRef.current) { clear(false); return }
     const container = containerRef.current
     if (!container) return
     const doc = container.ownerDocument
@@ -142,6 +144,7 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
   useEffect(() => {
     if (!enabled) {
       pointerDownActiveRef.current = false
+      composingRef.current = false
       clear(false)
     }
   }, [enabled, clear])
@@ -151,6 +154,7 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
     const doc = containerRef.current?.ownerDocument ?? document
     const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null)
     const onSelectionChange = () => {
+      if (composingRef.current) return
       if (isBottomDockContext()) {
         const sel = doc.getSelection?.() ?? win?.getSelection?.() ?? null
         if (!sel || sel.isCollapsed || sel.rangeCount === 0) { clear(false); return }
@@ -165,12 +169,32 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
       pointerDownActiveRef.current = false
       if (!isBottomDockContext()) sync()
     }
+    const onWinPointerCancel = () => {
+      pointerDownActiveRef.current = false
+    }
+    const onCompositionStart = (event: Event) => {
+      const container = containerRef.current
+      if (container && event.target instanceof Node && container.contains(event.target)) {
+        composingRef.current = true
+        clear(false)
+      }
+    }
+    const onCompositionEnd = () => {
+      if (composingRef.current) composingRef.current = false
+    }
     doc.addEventListener('selectionchange', onSelectionChange)
+    doc.addEventListener('compositionstart', onCompositionStart, true)
+    doc.addEventListener('compositionend', onCompositionEnd, true)
     win?.addEventListener('pointerup', onWinPointerUp)
+    win?.addEventListener('pointercancel', onWinPointerCancel)
     return () => {
       clearTimer()
+      composingRef.current = false
       doc.removeEventListener('selectionchange', onSelectionChange)
+      doc.removeEventListener('compositionstart', onCompositionStart, true)
+      doc.removeEventListener('compositionend', onCompositionEnd, true)
       win?.removeEventListener('pointerup', onWinPointerUp)
+      win?.removeEventListener('pointercancel', onWinPointerCancel)
     }
   }, [clear, clearTimer, containerRef, enabled, isBottomDockContext, sync])
 
@@ -188,6 +212,7 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
 
   const onPointerDown = useCallback(
     (event: PointerEvent<HTMLElement>) => {
+      if (event.target instanceof Element && event.target.closest('[data-helmx-selection-bar="true"]') !== null) return
       const pt = event.pointerType === 'touch' || event.pointerType === 'pen' ? event.pointerType : 'mouse'
       lastPointerTypeRef.current = pt
       if (pt === 'mouse' && event.button === 0) {
@@ -201,10 +226,17 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
     pointerDownActiveRef.current = false
     if (!isBottomDockContext()) sync()
   }, [isBottomDockContext, sync])
+  const onKeyUp = useCallback(
+    (event?: KeyboardEvent<HTMLElement>) => {
+      if (composingRef.current || (event !== undefined && isImeComposingEvent(event.nativeEvent))) return
+      sync()
+    },
+    [sync],
+  )
 
   const containerProps = useMemo<UseSelectionAskContainerProps>(
-    () => ({ onPointerDown, onPointerUp, onMouseUp: onPointerUp, onKeyUp: sync }),
-    [onPointerDown, onPointerUp, sync],
+    () => ({ onPointerDown, onPointerUp, onMouseUp: onPointerUp, onKeyUp }),
+    [onPointerDown, onPointerUp, onKeyUp],
   )
 
   return { open: state.text !== '', text: state.text, data: state.data, placement: state.placement, anchorRect: state.anchorRect, sync, clear, containerProps }

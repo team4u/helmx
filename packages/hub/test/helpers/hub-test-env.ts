@@ -3,7 +3,8 @@
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { createModels } from '@earendil-works/pi-ai/models'
-import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
+import { fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
+import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { Harness } from '@earendil-works/pi-durable'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
@@ -26,7 +27,7 @@ import {
 import { JsonConfigFile } from '@helmx/env-io'
 import { createHubHandler, startHub } from '@helmx/hub-http'
 import { sha256hex } from '@helmx/envfabric'
-import type { HubActivityCounts, PluginManagementPort } from '@helmx/protocol'
+import { HelmxError, type HubActivityCounts, type PluginManagementPort } from '@helmx/protocol'
 import { createHelmx, type HelmxOptions } from '../../src/app.js'
 
 export function emptyCounts(): HubActivityCounts {
@@ -458,4 +459,39 @@ export class MemoryConfigStore implements PluginConfigStore {
     if (Object.keys(next).length === 0) this.store.delete(pluginId)
     else this.store.set(pluginId, next)
   }
+}
+
+export function isHelmxErr(code?: string, status?: number, message?: RegExp): (err: unknown) => boolean {
+  return (err: unknown) => {
+    if (code !== undefined || status !== undefined) {
+      assert.ok(err instanceof HelmxError, `expected HelmxError, got ${String(err)}`)
+      if (code !== undefined) assert.equal(err.code, code)
+      if (status !== undefined) assert.equal(err.status, status)
+    }
+    if (message !== undefined) assert.match(err instanceof Error ? err.message : String(err), message)
+    return true
+  }
+}
+
+export function heldResponse(
+  onEnter?: () => void,
+): { step: () => Promise<AssistantMessage>; release: (message: AssistantMessage) => void } {
+  let release!: (message: AssistantMessage) => void
+  const held = new Promise<AssistantMessage>((resolve) => { release = resolve })
+  return {
+    step: () => { onEnter?.(); return held },
+    release: (message) => release(message),
+  }
+}
+
+export async function runTurn(
+  env: { kernel: HubTestApp['kernel']; faux: FauxProviderHandle },
+  conversationId: number,
+  text: string,
+  responses?: FauxResponseStep[],
+): Promise<string> {
+  if (responses) env.faux.setResponses(responses)
+  await env.kernel.conversations.submitInput(conversationId, text)
+  await env.kernel.conversations.waitForIdle(conversationId)
+  return env.kernel.conversations.getLastAssistantText(conversationId)
 }

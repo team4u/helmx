@@ -1,21 +1,22 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import * as React from 'react'
 import { afterEach, test } from 'vitest'
-import { PluginClientContext } from '../src/plugin-context.js'
 import { usePluginAction } from '../src/ui/use-plugin-action.js'
-import { actRender, makeStubPluginCtx, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { actRender, e, makeStubPluginCtx, resetHappyDom, withMountedRoot, withPluginCtx } from './helpers/dom-harness.js'
 
-const e = React.createElement
 afterEach(() => resetHappyDom())
+const attrs = (host: HTMLElement) => {
+  const el = host.querySelector('div')
+  return { pending: el?.getAttribute('data-pending'), key: el?.getAttribute('data-key'), err: el?.getAttribute('data-err') }
+}
+const renderState = (api: ReturnType<typeof usePluginAction>) =>
+  e('div', { 'data-pending': String(api.pending), 'data-key': api.pendingKey ?? '', 'data-err': api.error ?? '' })
 
 test('usePluginAction DOM: mutex prevents double submit, exposes pendingKey/error, forwards options', async () => {
   const calls: Array<{ actionId: string; input: unknown; options: unknown }> = []
   const notices: Array<{ msg: string; tone: string | undefined }> = []
-  let resolveFirst: ((val: unknown) => void) | undefined
-  let shouldFail = false
-
-  const pluginCtx = makeStubPluginCtx('builtin:act-demo', {
+  let resolveFirst: ((val: unknown) => void) | undefined, shouldFail = false
+  const ctx = makeStubPluginCtx('builtin:act-demo', {
     callAction: async (actionId: string, input: unknown, options?: unknown) => {
       calls.push({ actionId, input, options })
       if (shouldFail) throw new Error('boom from server')
@@ -23,119 +24,66 @@ test('usePluginAction DOM: mutex prevents double submit, exposes pendingKey/erro
     },
     notify: (msg: string, tone?: string) => { notices.push({ msg, tone }) },
   })
-
   let api!: ReturnType<typeof usePluginAction>
-  function Harness() {
-    api = usePluginAction({
-      notifyError: true,
-      formatError: (err, id) => `${id}: ${err instanceof Error ? err.message : String(err)}`,
-    })
-    return e('div', {
-      'data-pending': String(api.pending),
-      'data-key': api.pendingKey ?? '',
-      'data-err': api.error ?? '',
-    })
+  const Harness = () => {
+    api = usePluginAction({ notifyError: true, formatError: (err, id) => `${id}: ${err instanceof Error ? err.message : String(err)}` })
+    return renderState(api)
   }
-
-  await withMountedRoot(e(PluginClientContext.Provider, { value: pluginCtx }, e(Harness)), async ({ host }) => {
-    let p1: Promise<unknown> | undefined
-    let p2: Promise<unknown> | undefined
+  await withMountedRoot(withPluginCtx(ctx, e(Harness)), async ({ host }) => {
+    let p1: Promise<unknown> | undefined, p2: Promise<unknown> | undefined
     await actRender(() => {
       p1 = api.run('refresh', { force: true }, { key: 'row:1', pluginId: 'ext:other', conversationId: 42 })
       p2 = api.run('refresh', { force: true }, { key: 'row:2' })
     })
-    assert.equal(calls.length, 1)
-    assert.deepEqual(calls[0], {
-      actionId: 'refresh',
-      input: { force: true },
-      options: { pluginId: 'ext:other', conversationId: 42 },
-    })
+    assert.deepEqual(calls, [{ actionId: 'refresh', input: { force: true }, options: { pluginId: 'ext:other', conversationId: 42 } }])
     assert.equal(await p2, undefined)
-    assert.equal(host.querySelector('div')?.getAttribute('data-pending'), 'true')
-    assert.equal(host.querySelector('div')?.getAttribute('data-key'), 'row:1')
+    assert.deepEqual(attrs(host), { pending: 'true', key: 'row:1', err: '' })
 
-    await actRender(async () => {
-      resolveFirst?.({ ok: true })
-      await p1
-    })
-    assert.equal(host.querySelector('div')?.getAttribute('data-pending'), 'false')
-    assert.equal(host.querySelector('div')?.getAttribute('data-key'), '')
+    await actRender(async () => { resolveFirst?.({ ok: true }); await p1 })
+    assert.deepEqual(attrs(host), { pending: 'false', key: '', err: '' })
 
     shouldFail = true
     await actRender(async () => { assert.equal(await api.run('remove', { id: 'x' }), undefined) })
-    assert.equal(host.querySelector('div')?.getAttribute('data-err'), 'remove: boom from server')
+    assert.equal(attrs(host).err, 'remove: boom from server')
     assert.deepEqual(notices, [{ msg: 'remove: boom from server', tone: 'error' }])
-
     await actRender(() => api.clearError())
-    assert.equal(host.querySelector('div')?.getAttribute('data-err'), '')
+    assert.equal(attrs(host).err, '')
   })
 })
 
 test('usePluginAction DOM: exception inside onSuccess does not wedge mutex or report request failure', async () => {
-  const notices: Array<{ msg: string; tone: string | undefined }> = []
-  const hookErrors: string[] = []
-  const callErrors: string[] = []
-  let throwInHookSuccess = false
-  let callCount = 0
-
-  const pluginCtx = makeStubPluginCtx('builtin:act-demo', {
+  const notices: Array<{ msg: string; tone: string | undefined }> = [], hookErrors: string[] = [], callErrors: string[] = []
+  let throwInHookSuccess = false, callCount = 0
+  const ctx = makeStubPluginCtx('builtin:act-demo', {
     callAction: async (actionId: string) => ({ ok: true, actionId, seq: (callCount += 1) }),
     notify: (msg: string, tone?: string) => { notices.push({ msg, tone }) },
   })
-
   let api!: ReturnType<typeof usePluginAction>
-  function Harness() {
+  const Harness = () => {
     api = usePluginAction({
-      notifyError: true,
+      notifyError: true, onError: (msg) => { hookErrors.push(msg) },
       onSuccess: () => { if (throwInHookSuccess) throw new Error('hook callback bug') },
-      onError: (msg) => { hookErrors.push(msg) },
     })
-    return e('div', {
-      'data-pending': String(api.pending),
-      'data-key': api.pendingKey ?? '',
-      'data-err': api.error ?? '',
-    })
+    return renderState(api)
   }
-
-  await withMountedRoot(e(PluginClientContext.Provider, { value: pluginCtx }, e(Harness)), async ({ host }) => {
-    let caughtCallErr: unknown
-    await actRender(async () => {
-      try {
-        await api.run('save', { id: 1 }, {
-          onSuccess: () => { throw new Error('per-call callback bug') },
-          onError: (msg) => { callErrors.push(msg) },
-        })
-      } catch (err) {
-        caughtCallErr = err
-      }
-    })
-    assert.ok(caughtCallErr instanceof Error && caughtCallErr.message === 'per-call callback bug')
-    assert.equal(host.querySelector('div')?.getAttribute('data-err'), '')
-    assert.equal(host.querySelector('div')?.getAttribute('data-pending'), 'false')
-    assert.equal(host.querySelector('div')?.getAttribute('data-key'), '')
-    assert.deepEqual(notices, [])
-    assert.deepEqual(callErrors, [])
-    assert.deepEqual(hookErrors, [])
-
+  await withMountedRoot(withPluginCtx(ctx, e(Harness)), async ({ host }) => {
+    const runExpectThrow = async (fn: () => Promise<unknown>, expectedMsg: string) => {
+      let caught: unknown
+      await actRender(async () => { try { await fn() } catch (err) { caught = err } })
+      assert.ok(caught instanceof Error && caught.message === expectedMsg)
+      assert.deepEqual(attrs(host), { pending: 'false', key: '', err: '' })
+      assert.deepEqual([notices, callErrors, hookErrors], [[], [], []])
+    }
+    await runExpectThrow(
+      () => api.run('save', { id: 1 }, { onSuccess: () => { throw new Error('per-call callback bug') }, onError: (m) => { callErrors.push(m) } }),
+      'per-call callback bug',
+    )
     throwInHookSuccess = true
-    let caughtHookErr: unknown
-    await actRender(async () => {
-      try {
-        await api.run('save', { id: 2 })
-      } catch (err) {
-        caughtHookErr = err
-      }
-    })
-    assert.ok(caughtHookErr instanceof Error && caughtHookErr.message === 'hook callback bug')
-    assert.equal(host.querySelector('div')?.getAttribute('data-err'), '')
-    assert.equal(host.querySelector('div')?.getAttribute('data-pending'), 'false')
-    assert.deepEqual(notices, [])
-    assert.deepEqual(hookErrors, [])
+    await runExpectThrow(() => api.run('save', { id: 2 }), 'hook callback bug')
 
     throwInHookSuccess = false
     let thirdResult: unknown
     await actRender(async () => { thirdResult = await api.run('save', { id: 3 }) })
-    assert.deepEqual(thirdResult, { ok: true, actionId: 'save', seq: 3 })
-    assert.equal(callCount, 3)
+    assert.deepEqual([thirdResult, callCount], [{ ok: true, actionId: 'save', seq: 3 }, 3])
   })
 })

@@ -87,13 +87,13 @@ helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<se
 - **智能体角色（Profile）**：为常用工作区固化系统提示词（`SYSTEM.md`）、默认节点与目录、绑定模型/档位、可用技能白名单、引导词和工作目录护栏。
 - **跨节点技能发现与统一 `@` 上下文引用**：自动聚合 Hub（`~/.helmx/skills`）、机器共享目录（`~/.agents/skills`）与节点工作区（`<cwd>/.helmx/skills`）技能；在任意输入框键入 `@` 即可按分组选取跨角色点名、工作区文件（`core:workspace`）或插件上下文引用（`helmx.context-resolver`）并以结构化胶囊随消息提交（支持 `helmx send --references`）。
 - **每角色独立记忆与 Dream 整理**：按 Profile 维护 `MEMORY.md`，既可显式通过 `update_memory` 记住或遗忘，也由每日低峰期的 **Dream** 任务自动脱敏提炼与收敛。
-- **内置多笔记本与 AI 知识中枢**：通过受管 `notes` 助手随手记笔记（跨仓库 `@notes` 召回）或用 `/capture` / 输入框 `+` 菜单静默提炼任意对话为带来源链接的笔记；无侵入挂载本机或在线远端节点文件夹（兼容 POSIX / Windows 路径，如 Obsidian 库、项目文档）平权读写（`helmx notes add-vault --node-id <id>`）；由插件隔离 SQLite FTS5 驱动全库秒搜与纯标准 Markdown 反向链接（远端节点离线不误删缓存索引），并支持阅读态大纲/划词问 AI、编辑态 `[[` 补全与无状态选区 AI 改写、及只读 Git 历史与默认库 `.md` 自动提交。[笔记手册](docs/plugins/notes.md)
+- **内置多笔记本与 AI 知识中枢**：通过受管 `notes` 助手随手记笔记（跨仓库 `@notes` 召回）或用 `/capture` / 输入框 `+` 菜单静默提炼任意对话为带来源链接的笔记；无侵入挂载本机或在线远端节点文件夹（兼容 POSIX / Windows 路径，如 Obsidian 库、项目文档）平权读写（`helmx notes add-vault --node-id <id>`）；由插件隔离 SQLite FTS5 驱动全库秒搜与纯标准 Markdown 反向链接（远端节点离线不误删缓存索引），并支持阅读/编辑态大纲与统一划词问 AI（编辑态先保存标题与正文再退回阅读并带选区引用开启分屏待命页，不自动发送）、编辑态 `[[` 补全、及只读 Git 历史与默认库 `.md` 自动提交。[笔记手册](docs/plugins/notes.md)
 
 [角色、技能与长期记忆](docs/guides/profiles-skills-memory.md)
 
 ## 交互卡片、全栈微应用、触发器与聊天渠道
 
-- **对话卡片与全栈微应用**：助手可在回复中输出 ` ```ui ` 安全声明式交互卡片（21 种原语）与 `Mermaid` 图表；结合自包含的 `plugin-dev` 技能，可开发带后端路由、工作台或独立页面的全栈微应用，并在「扩展插件中心」统一管理 22 个模块化内置插件与外部插件包。
+- **对话卡片与全栈微应用**：助手可在回复中输出 ` ```ui ` 安全声明式交互卡片（29 种原语：带状态的表单、可排序筛选的表格、可联动的图表、显式刷新）与 `Mermaid` 图表；结合自包含的 `plugin-dev` 技能，可开发带后端路由、工作台或独立页面的全栈微应用，并在「扩展插件中心」统一管理 22 个模块化内置插件与外部插件包。
 - **定时任务与 Webhook**：支持按 Cron 计划或防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`）在隔离或专属自动化会话中触发执行。
 - **外部聊天渠道（`ctx.humanChannel`）**：可将微信、飞书、Telegram、Discord 等插件接入为「人类交互渠道」，消息以人类身份进入会话并标出来源，直接在聊天软件里使用 `/new`、`/clear`、`/compact`、`/retry`、`/stop`、`/fork` 与问答回复。
 

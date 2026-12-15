@@ -32,6 +32,12 @@ export interface ActionCallerIdentity {
   readonly callerPluginId?: string;
   readonly authKind?: 'user' | 'process';
   readonly callerPrincipal?: string;
+  /**
+   * Caller-declared intent: `'query'` only ever *narrows* the call — `prepareAction` refuses to run any action
+   * whose final execution target is not `readOnly: true` (403 `action_not_read_only`). It never widens
+   * visibility/scope/guard checks and is re-verified on the server for every hop (including delegates).
+   */
+  readonly intent?: 'query';
 }
 
 export interface ActionDelegate {
@@ -55,6 +61,7 @@ export interface ActionEntry {
   projectPresentationMeta?: (input: never, output: never) => Record<string, unknown> | undefined;
   exposeToPrompt?: boolean;
   idempotent?: boolean;
+  readOnly?: boolean;
   promptSnippet?: string;
   promptGuidelines?: string[];
   toolAlias: string;
@@ -133,6 +140,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
         : {}),
       ...(spec.exposeToPrompt !== undefined ? { exposeToPrompt: spec.exposeToPrompt } : {}),
       ...(spec.idempotent !== undefined ? { idempotent: spec.idempotent } : {}),
+      ...(spec.readOnly !== undefined ? { readOnly: spec.readOnly } : {}),
       ...(prompt.promptSnippet !== undefined ? { promptSnippet: prompt.promptSnippet } : {}),
       ...(prompt.promptGuidelines !== undefined ? { promptGuidelines: prompt.promptGuidelines } : {}),
       ...(spec.scope !== undefined ? { scope: spec.scope } : {}),
@@ -147,9 +155,9 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
   toolAliases(pluginId: string): string[] {
     return [...this.entriesOf(pluginId).values()].filter((a) => a.exposeAsTool).map((a) => a.toolAlias);
   }
-  getActionBinding(pluginId: string, actionId: string): { idempotent: boolean; visibility: PluginActionVisibility } | undefined {
+  getActionBinding(pluginId: string, actionId: string): { idempotent: boolean; readOnly: boolean; visibility: PluginActionVisibility } | undefined {
     const entry = this.entry(pluginId, actionId);
-    return entry ? { idempotent: entry.idempotent === true, visibility: entry.visibility } : undefined;
+    return entry ? { idempotent: entry.idempotent === true, readOnly: entry.readOnly === true, visibility: entry.visibility } : undefined;
   }
 
   listManifests(activePluginIds: Iterable<string>): ActionManifest[] {
@@ -167,6 +175,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
           ...(e.exposeToPrompt !== undefined ? { exposeToPrompt: e.exposeToPrompt } : {}),
           ...(e.scope !== undefined ? { scope: cloneScope(e.scope) } : {}),
           ...(e.idempotent !== undefined ? { idempotent: e.idempotent } : {}),
+          ...(e.readOnly !== undefined ? { readOnly: e.readOnly } : {}),
           ...(e.promptSnippet !== undefined ? { promptSnippet: e.promptSnippet } : {}),
           ...(e.promptGuidelines !== undefined ? { promptGuidelines: [...e.promptGuidelines] } : {}),
         };

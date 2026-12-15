@@ -130,6 +130,10 @@ export interface MarkdownCodeBlockProps {
   conversationId?: number
   chrome?: 'standalone' | 'embedded'
   readOnlyPreview?: boolean
+  /** 该代码块仍处于生成中（所属 Markdown 流式输出且围栏尚未闭合）；渲染器必须禁止一切真实与本地交互。 */
+  streaming?: boolean
+  /** 所属输出已停止（中止/失败）但围栏从未闭合；渲染器须保留源码并与「仍在生成」区分展示。 */
+  interrupted?: boolean
 }
 
 export interface ToolViewSpec extends UiSpecBase {
@@ -540,9 +544,17 @@ export interface WorkbenchPanelProps {
   onDirtyChange?: (dirty: boolean) => void
 }
 
+/**
+ * `intent: 'query'` narrows the invocation to actions the *server* trusts as side-effect free (`readOnly: true`).
+ * The server re-checks the actually executed action (after delegation) and answers `403 action_not_read_only` otherwise;
+ * the client cannot self-certify anything — this only tightens, never widens, the normal permission path.
+ */
+export type CallActionIntent = 'query'
+
 export interface CallActionOptions {
   pluginId?: string
   conversationId?: number
+  intent?: CallActionIntent
 }
 
 export interface OpenScreenOptions {

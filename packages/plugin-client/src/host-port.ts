@@ -19,6 +19,8 @@ export interface MarkdownViewProps {
   text: string
   conversationId?: number
   streaming?: boolean
+  /** 所属助手输出已中止/失败且文本截断；未闭合围栏代码块据此与「仍在生成」区分。 */
+  interrupted?: boolean
   breaks?: boolean
   workspaceBaseDir?: string
   className?: string
@@ -99,7 +101,8 @@ export interface PluginClientDocsPort extends PluginClientLoadErrorPort {
 }
 
 export interface PluginClientActionPort {
-  invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number): Promise<unknown>
+  /** `opts.intent: 'query'` asks the server to run only `readOnly: true` actions (403 `action_not_read_only` otherwise). */
+  invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }): Promise<unknown>
   fetchPluginRoute?(pluginId: string, path: string, init?: RequestInit): Promise<Response>
   requestPluginChannelTicket?(pluginId: string, channelId: string, scope?: Record<string, unknown>): Promise<{ ticket: string; expiresAt: number }>
   submitConversationInput(conversationId: number, input: { text: string; origin: 'human' | 'agent' | 'trigger'; whenBusy?: WhenBusy }): Promise<void>
