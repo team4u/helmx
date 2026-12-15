@@ -47,10 +47,12 @@ Helmx 不只是一个浏览器里的单窗口问答框。你可以把微信、�
 
 直接在对话里让助手「用交互卡片总结结果」或「给我一个带按钮/表单的检查卡」，助手会自动按受管技能 `generative-ui` 输出一段 ` ```ui `（或 ` ```json-render `）JSON 描述，前端即刻渲染成交互组件：
 
-- **支持的 21 种原语**：
-  - 展示与布局：`Card`、`Stack`、`Text`、`Badge`、`Markdown`、`MetricGrid`、`MetricCard`、`KeyValueList`、`Callout`、`Steps`、`BarList`、`Table`（含表格行操作）、`Accordion`、`Slot`；
-  - 交互与表单：`TextInput`（支持密文输入）、`Select`、`Switch`、`CheckboxGroup`、`Button`、`ActionBar`、`Tabs`。
-- **安全且仅支持三种声明式动作**：卡片内不运行任何任意 JavaScript 或 `eval`，仅响应点击/提交后的三种受控动作——调用插件动作（`helmx:action`）、跳转视图/会话/预览产物（`helmx:open`，支持在右屏打开）或向当前会话发指令（`helmx:send`）。
+- **支持的 29 种原语**：
+  - 展示与布局：`Card`、`Stack`、`Text`、`Badge`、`Markdown`、`MetricGrid`、`MetricCard`、`KeyValueList`、`Callout`、`Steps`、`BarList`、`Table`（排序/即时搜索/列筛选/外部联动/跨页多选/批量动作/分页/汇总行/行展开/导出/行操作）、`Accordion`、`Slot`；
+  - 交互与表单：`TextInput`（支持密文输入与数字预算输入）、`Select`、`Switch`、`CheckboxGroup`、`SchemaForm`、`Button`、`ActionBar`、`Tabs`；
+  - 图表：`LineChart`、`BarChart`、`DonutChart`、`Sparkline`、`Progress`、`Heatmap`、`Trend`，点击数据点可写入卡片状态并与表格筛选联动。
+- **卡片有状态、刷新靠点击**：根 `data` 是不可变快照，根 `state` 配合 `bind` 让筛选/开关/草稿在卡片内闭环；根 `refresh` 声明后工具栏出现刷新按钮，结果原位替换并盖时间戳，历史卡片重开永远是快照、不会自动执行任何动作。卡片可固定到右侧「JSON 卡片」工作台按会话复用。
+- **安全且仅支持受控动作**：卡片内不运行任何任意 JavaScript 或 `eval`，动作只在用户点击/提交后触发——调用插件动作（`helmx:action`，可用 `resultKey` 把结果写回卡片）、跳转视图/会话/预览产物（`helmx:open`，支持在右屏打开）、向当前会话发指令（`helmx:send`），以及卡片内本地处理的 `state:set` / `state:reset` / `data:export`。模型可用 `builtin:json-render.validate_spec` 在回复前用与渲染同一份校验器检查 Spec。
 
 更多原语字段与示例见 [JSON Render 插件](../plugins/json-render.md)。
 
