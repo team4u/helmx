@@ -34,6 +34,7 @@ export const JR_COPY = {
   schemaFormNoFields: { en: 'SchemaForm schema declares no supported fields in properties.', 'zh-CN': 'SchemaForm 的 schema 未在 properties 中声明任何受支持字段。' },
   // Interactive controls: bind / numeric / confirm / diagnostics
   bindInvalid: { en: 'Invalid bind key', 'zh-CN': 'bind 键无效' },
+  unsupportedInputType: { en: 'Unsupported input type', 'zh-CN': '输入类型不受支持' },
   numberRequired: { en: 'Enter a number', 'zh-CN': '请输入数字' },
   numberNaN: { en: 'Not a valid number', 'zh-CN': '不是有效数字' },
   numberInteger: { en: 'Must be an integer', 'zh-CN': '必须为整数' },
