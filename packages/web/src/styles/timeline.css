@@ -141,6 +141,8 @@
 .turn-touched-diff-path { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 500; }
 .turn-touched-diff-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .turn-touched-diff-body { display: flex; flex-direction: column; gap: 8px; padding: 8px; max-height: min(340px, 45dvh); overflow: auto; overscroll-behavior: contain; }
+/* 限高容器内的 .trace-diff 带 overflow: hidden，flex 子项 min-height: auto 归零会被压到容器高度自行裁切，外层便无溢出可滚；禁止收缩让高度留在子项上。 */
+.turn-touched-diff-body > * { flex-shrink: 0; }
 .turn-touched-diff-step { display: flex; flex-direction: column; gap: 4px; }
 .turn-touched-diff-step-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-muted); }
 .msg-time-meta { font-size: 11px; line-height: 1.35; color: var(--fg-muted); transition: color var(--dur-fast) ease; font-variant-numeric: tabular-nums; cursor: default; user-select: none; display: inline-flex; align-items: center; gap: 3px; max-width: 100%; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
