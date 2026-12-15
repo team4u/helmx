@@ -1,48 +1,31 @@
 /**
  * Generic streaming fact contracts for ConversationLive.generation (zero rate-calculation policy in kernel):
- *
- * 1. Pure functions: liveGenerationOf / deriveConversationLive perform bounded projection --
- *    taskId (from live.run.taskId) and positive integer attempt; message keeps only
- *    text/thinking/toolCall (name+arguments) and provider cumulative usage.output, stripping other
- *    fields (timestamp/model metadata/invalid chunks); omits projection when taskId is missing
- *    (identity is never fabricated);
- * 2. EventHub boundary: conversation.live accepts valid generation payloads and explicitly rejects
- *    invalid shapes (non-positive-integer taskId/attempt, non-array message.content, invalid usage,
- *    unknown fields) without advancing seq; conversation.entry.taskId is optional but must be valid;
- * 3. Real SDK layer (faux provider driving ConversationTracker): live frames during streaming turns
- *    carry generation (taskId + attempt + cumulative message including toolCall arguments); frames
- *    continue streaming during pure tool-call argument deltas (fingerprint includes generation), and
- *    generation disappears on terminal flush; assistant entry taskId (byTaskId) links to the same
- *    streaming generation.taskId source.
+ * 1. Pure functions: bounded projection in liveGenerationOf / deriveConversationLive;
+ * 2. EventHub boundary: transient live generation shape validation and entry.taskId validation;
+ * 3. Real SDK: faux provider driving ConversationTracker streaming text & tool-call arguments.
  */
-import { strict as assert } from 'node:assert'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import { join } from 'node:path'
+import assert from 'node:assert/strict'
+import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
-import type { ConversationEntry, ConversationLive, HelmxEventFrame, HelmxSnapshot } from '@helmx/protocol'
+import type { ConversationEntry, ConversationLive, HelmxSnapshot } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import { ConversationTracker, type TrackerEvents } from '../src/runtime/conversations.js'
+import { ConversationTracker } from '../src/runtime/conversations.js'
 import { deriveConversationLive, liveGenerationOf } from '../src/runtime/entries.js'
 import { EventHub } from '../src/runtime/events.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore, type ConvMeta } from '../src/runtime/store.js'
-import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
+import { HelmxStore } from '../src/runtime/store.js'
+import { makeFauxModels, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { makeConvMeta } from './helpers/conv-fixture.js'
 
-// ---------------------------------------------------------------------------
-// 1. Pure functions: bounded projection
-// ---------------------------------------------------------------------------
-
-describe('liveGenerationOf: bounded projection (generic facts, zero policy)', () => {
-  it('valid taskId+attempt with missing/empty message omits message', () => {
-    assert.deepEqual(liveGenerationOf({ attempt: 1 }, 7), { taskId: 7, attempt: 1 })
-    assert.deepEqual(liveGenerationOf({ attempt: 3, message: { content: [] } }, 7), { taskId: 7, attempt: 3 })
-    assert.deepEqual(liveGenerationOf({ attempt: 2, message: undefined }, 7), { taskId: 7, attempt: 2 })
-  })
-
-  it('projects text / thinking / toolCall (name+arguments) and provider cumulative usage', () => {
-    const generation = liveGenerationOf(
+describe('liveGenerationOf & deriveConversationLive: bounded projection', () => {
+  const cases: Array<[string, unknown, number | undefined, Parameters<typeof liveGenerationOf>[2], unknown]> = [
+    ['missing message omits message', { attempt: 1 }, 7, undefined, { taskId: 7, attempt: 1 }],
+    ['empty content omits message', { attempt: 3, message: { content: [] } }, 7, undefined, { taskId: 7, attempt: 3 }],
+    ['undefined message omits message', { attempt: 2, message: undefined }, 7, undefined, { taskId: 7, attempt: 2 }],
+    [
+      'projects text/thinking/toolCall and cumulative usage.output',
       {
         attempt: 1,
         message: {
@@ -57,520 +40,234 @@ describe('liveGenerationOf: bounded projection (generic facts, zero policy)', ()
         },
       },
       9,
-    )
-    assert.deepEqual(generation, {
-      taskId: 9,
-      attempt: 1,
-      message: {
-        content: [
-          { type: 'thinking', thinking: 'reasoning' },
-          { type: 'text', text: 'answer text' },
-          { type: 'toolCall', name: 'bash', arguments: { command: 'ls' } },
-        ],
-        usage: { output: 42 },
-      },
-    })
-  })
-
-  it('filters invalid/unknown chunks or omits projection wholesale without fabricating', () => {
-    // Non-positive-integer attempt / taskId: omits entire generation (never fabricates identity; LiveStateShape guard).
-    assert.equal(liveGenerationOf({ attempt: 0 }, 7), undefined)
-    assert.equal(liveGenerationOf({ attempt: Number.NaN }, 7), undefined)
-    assert.equal(liveGenerationOf(undefined, 7), undefined)
-    assert.equal(liveGenerationOf({ attempt: 1 }, 0), undefined, 'non-positive-integer taskId skips projection')
-    assert.equal(liveGenerationOf({ attempt: 1 }, Number.NaN), undefined)
-    assert.equal(liveGenerationOf({ attempt: 1 }, undefined), undefined, 'missing run.taskId skips projection')
-    // Non-array content / non-object message: omits message.
-    assert.deepEqual(liveGenerationOf({ attempt: 1, message: 'bad' }, 7), { taskId: 7, attempt: 1 })
-    assert.deepEqual(liveGenerationOf({ attempt: 1, message: { content: 'bad' } }, 7), { taskId: 7, attempt: 1 })
-    // Unknown chunk types and invalid fields are stripped; omits message if nothing valid remains.
-    assert.deepEqual(
-      liveGenerationOf({ attempt: 1, message: { content: [{ type: 'image', data: 'x' }, { type: 'text', text: 42 }] } }, 7),
-      { taskId: 7, attempt: 1 },
-    )
-    // Non-positive / non-numeric usage.output: omits usage (never estimates to fill provider omissions).
-    const noUsage = liveGenerationOf({ attempt: 1, message: { content: [{ type: 'text', text: 'a' }], usage: { output: 0 } } }, 7)
-    assert.equal(noUsage?.message?.usage, undefined)
-    const nanUsage = liveGenerationOf({ attempt: 1, message: { content: [{ type: 'text', text: 'a' }], usage: { output: Number.NaN } } }, 7)
-    assert.equal(nanUsage?.message?.usage, undefined)
-  })
-
-  it('deriveConversationLive reads generation (taskId comes from live.run; missing run skips projection)', () => {
-    const live = deriveConversationLive(
-      7,
+      undefined,
       {
-        run: { taskId: 12 },
-        generation: { attempt: 1, message: { content: [{ type: 'text', text: '你好' }] } },
+        taskId: 9,
+        attempt: 1,
+        message: {
+          content: [
+            { type: 'thinking', thinking: 'reasoning' },
+            { type: 'text', text: 'answer text' },
+            { type: 'toolCall', name: 'bash', arguments: { command: 'ls' } },
+          ],
+          usage: { output: 42 },
+        },
       },
-      123,
-    )
+    ],
+    ['non-positive attempt omits generation', { attempt: 0 }, 7, undefined, undefined],
+    ['NaN attempt omits generation', { attempt: Number.NaN }, 7, undefined, undefined],
+    ['undefined gen omits generation', undefined, 7, undefined, undefined],
+    ['non-positive taskId omits generation', { attempt: 1 }, 0, undefined, undefined],
+    ['NaN taskId omits generation', { attempt: 1 }, Number.NaN, undefined, undefined],
+    ['missing taskId omits generation', { attempt: 1 }, undefined, undefined, undefined],
+    ['non-object message omits message', { attempt: 1, message: 'bad' }, 7, undefined, { taskId: 7, attempt: 1 }],
+    ['non-array content omits message', { attempt: 1, message: { content: 'bad' } }, 7, undefined, { taskId: 7, attempt: 1 }],
+    ['unknown/invalid chunks stripped', { attempt: 1, message: { content: [{ type: 'image', data: 'x' }, { type: 'text', text: 42 }] } }, 7, undefined, { taskId: 7, attempt: 1 }],
+    ['zero usage.output omitted', { attempt: 1, message: { content: [{ type: 'text', text: 'a' }], usage: { output: 0 } } }, 7, undefined, { taskId: 7, attempt: 1, message: { content: [{ type: 'text', text: 'a' }] } }],
+    ['NaN usage.output omitted', { attempt: 1, message: { content: [{ type: 'text', text: 'a' }], usage: { output: Number.NaN } } }, 7, undefined, { taskId: 7, attempt: 1, message: { content: [{ type: 'text', text: 'a' }] } }],
+    [
+      '0-content message still projects model + providerThinkingLevel',
+      { attempt: 1, message: { content: [], provider: 'acp', model: 'claude/default', providerThinkingLevel: 'high' } },
+      7,
+      undefined,
+      { taskId: 7, attempt: 1, model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' } },
+    ],
+    [
+      'explicit thinkingLevel=off omitted over fallback',
+      { attempt: 1, message: { content: [{ type: 'text', text: 'ok' }], provider: 'openai', model: 'gpt-5', thinkingLevel: 'off' } },
+      7,
+      { provider: 'openai', model: 'gpt-5', thinkingLevel: 'high' },
+      { taskId: 7, attempt: 1, model: { provider: 'openai', model: 'gpt-5' }, message: { content: [{ type: 'text', text: 'ok' }] } },
+    ],
+    [
+      'explicit providerThinkingLevel=OFF omitted',
+      { attempt: 1, message: { content: [], provider: 'openai', model: 'gpt-5', providerThinkingLevel: 'OFF' } },
+      7,
+      { provider: 'openai', model: 'gpt-5', thinkingLevel: 'medium' },
+      { taskId: 7, attempt: 1, model: { provider: 'openai', model: 'gpt-5' } },
+    ],
+    [
+      'inherits real reasoning level from observed fallback when message omits it',
+      { attempt: 1, message: { content: [{ type: 'text', text: 'hi' }], provider: 'anthropic', model: 'claude-sonnet-4-6' } },
+      7,
+      { provider: 'anthropic', model: 'claude-sonnet-4-6', thinkingLevel: 'high' },
+      { taskId: 7, attempt: 1, model: { provider: 'anthropic', model: 'claude-sonnet-4-6', thinkingLevel: 'high' }, message: { content: [{ type: 'text', text: 'hi' }] } },
+    ],
+    [
+      'message providerThinkingLevel wins over fallback',
+      { attempt: 1, message: { content: [], provider: 'acp', model: 'claude/claude-sonnet-4-6', providerThinkingLevel: 'medium' } },
+      7,
+      { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
+      { taskId: 7, attempt: 1, model: { provider: 'acp', model: 'claude/claude-sonnet-4-6', thinkingLevel: 'medium' } },
+    ],
+    [
+      'fallback used when message undefined, normalizing off away',
+      { attempt: 1 },
+      7,
+      { provider: 'acp', model: 'claude/default', thinkingLevel: 'off' },
+      { taskId: 7, attempt: 1, model: { provider: 'acp', model: 'claude/default' } },
+    ],
+  ]
+
+  it.each(cases)('%s', (_label, gen, taskId, fallback, expected) => {
+    assert.deepEqual(liveGenerationOf(gen as Parameters<typeof liveGenerationOf>[0], taskId, fallback), expected)
+  })
+
+  it('deriveConversationLive binds run.taskId and projects activeObserved only on exact match', () => {
+    const live = deriveConversationLive(7, { run: { taskId: 12 }, generation: { attempt: 1, message: { content: [{ type: 'text', text: '你好' }] } } }, 123)
     assert.equal(live.conversationId, 7)
     assert.equal(live.text, '你好')
-    assert.deepEqual(live.generation, {
-      taskId: 12,
-      attempt: 1,
-      message: { content: [{ type: 'text', text: '你好' }] },
-    })
-    // Missing run.taskId: generation fact is not projected (text rendering remains unaffected).
-    const anonymous = deriveConversationLive(
-      7,
-      { generation: { attempt: 1, message: { content: [{ type: 'text', text: '你好' }] } } },
-      123,
-    )
-    assert.equal(anonymous.text, '你好')
-    assert.equal(anonymous.generation, undefined)
-    const idle = deriveConversationLive(7, { generation: undefined }, 456)
-    assert.equal(idle.generation, undefined)
-  })
+    assert.deepEqual(live.generation, { taskId: 12, attempt: 1, message: { content: [{ type: 'text', text: '你好' }] } })
 
-  it('projects generation.model from message or observed streamSimple fallback, omits off, and never fabricates on idle', () => {
-    // 1. Message with provider+model and 0 content blocks: omits generation.message, still projects generation.model.
-    assert.deepEqual(
-      liveGenerationOf(
-        {
-          attempt: 1,
-          message: {
-            content: [],
-            provider: 'acp',
-            model: 'claude/default',
-            providerThinkingLevel: 'high',
-          },
-        },
-        7,
-      ),
-      {
-        taskId: 7,
-        attempt: 1,
-        model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
-      },
-    )
+    const anon = deriveConversationLive(7, { generation: { attempt: 1, message: { content: [{ type: 'text', text: '你好' }] } } }, 123)
+    assert.ok(anon.text === '你好' && anon.generation === undefined)
+    assert.equal(deriveConversationLive(7, { generation: undefined }, 456).generation, undefined)
 
-    // 2. Explicit 'off' / 'OFF' / blank thinkingLevel is omitted; real reasoning level is preserved.
-    assert.deepEqual(
-      liveGenerationOf(
-        {
-          attempt: 1,
-          message: { content: [{ type: 'text', text: 'ok' }], provider: 'openai', model: 'gpt-5', thinkingLevel: 'off' },
-        },
-        7,
-        { provider: 'openai', model: 'gpt-5', thinkingLevel: 'high' },
-      ),
-      {
-        taskId: 7,
-        attempt: 1,
-        model: { provider: 'openai', model: 'gpt-5' },
-        message: { content: [{ type: 'text', text: 'ok' }] },
-      },
-    )
-    assert.deepEqual(
-      liveGenerationOf(
-        {
-          attempt: 1,
-          message: { content: [], provider: 'openai', model: 'gpt-5', providerThinkingLevel: 'OFF' },
-        },
-        7,
-        { provider: 'openai', model: 'gpt-5', thinkingLevel: 'medium' },
-      ),
-      {
-        taskId: 7,
-        attempt: 1,
-        model: { provider: 'openai', model: 'gpt-5' },
-      },
-    )
-
-    // 3. Message omits thinking fields -> inherits real reasoning level from observed streamSimple fallback.
-    assert.deepEqual(
-      liveGenerationOf(
-        {
-          attempt: 1,
-          message: { content: [{ type: 'text', text: 'hi' }], provider: 'anthropic', model: 'claude-sonnet-4-6' },
-        },
-        7,
-        { provider: 'anthropic', model: 'claude-sonnet-4-6', thinkingLevel: 'high' },
-      ),
-      {
-        taskId: 7,
-        attempt: 1,
-        model: { provider: 'anthropic', model: 'claude-sonnet-4-6', thinkingLevel: 'high' },
-        message: { content: [{ type: 'text', text: 'hi' }] },
-      },
-    )
-
-    // 4. Message providerThinkingLevel wins over observed fallback model & thinkingLevel.
-    assert.deepEqual(
-      liveGenerationOf(
-        {
-          attempt: 1,
-          message: {
-            content: [],
-            provider: 'acp',
-            model: 'claude/claude-sonnet-4-6',
-            providerThinkingLevel: 'medium',
-          },
-        },
-        7,
-        { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
-      ),
-      {
-        taskId: 7,
-        attempt: 1,
-        model: { provider: 'acp', model: 'claude/claude-sonnet-4-6', thinkingLevel: 'medium' },
-      },
-    )
-
-    // 5. Fallback used when message is undefined (0-text / tool-only provider); normalizes 'off' away.
-    assert.deepEqual(
-      liveGenerationOf(
-        { attempt: 1 },
-        7,
-        { provider: 'acp', model: 'claude/default', thinkingLevel: 'off' },
-      ),
-      {
-        taskId: 7,
-        attempt: 1,
-        model: { provider: 'acp', model: 'claude/default' },
-      },
-    )
-
-    // 6. deriveConversationLive projects activeObserved even before pi.live.generation lands, only when run.taskId matches.
-    const observed = {
-      taskId: 15,
-      attempt: 1,
-      model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
-    }
-    const beforeGenCommit = deriveConversationLive(7, { run: { taskId: 15 } }, 100, undefined, undefined, observed)
-    assert.deepEqual(beforeGenCommit.generation, {
-      taskId: 15,
-      attempt: 1,
-      model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
-    })
-
-    // Mismatched taskId or attempt or idle (no run) never fabricates generation.model.
-    const idleWithObserved = deriveConversationLive(7, {}, 100, undefined, undefined, observed)
-    assert.equal(idleWithObserved.generation, undefined)
-    const wrongTask = deriveConversationLive(
-      7,
-      { run: { taskId: 16 }, generation: { attempt: 1 } },
-      100,
-      undefined,
-      undefined,
-      observed,
-    )
-    assert.deepEqual(wrongTask.generation, { taskId: 16, attempt: 1 })
-    const wrongAttempt = deriveConversationLive(
-      7,
-      { run: { taskId: 15 }, generation: { attempt: 2 } },
-      100,
-      undefined,
-      undefined,
-      observed,
-    )
-    assert.deepEqual(wrongAttempt.generation, { taskId: 15, attempt: 2 })
+    const obs = { taskId: 15, attempt: 1, model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' } }
+    assert.deepEqual(deriveConversationLive(7, { run: { taskId: 15 } }, 100, undefined, undefined, obs).generation, obs)
+    assert.equal(deriveConversationLive(7, {}, 100, undefined, undefined, obs).generation, undefined)
+    assert.deepEqual(deriveConversationLive(7, { run: { taskId: 16 }, generation: { attempt: 1 } }, 100, undefined, undefined, obs).generation, { taskId: 16, attempt: 1 })
+    assert.deepEqual(deriveConversationLive(7, { run: { taskId: 15 }, generation: { attempt: 2 } }, 100, undefined, undefined, obs).generation, { taskId: 15, attempt: 2 })
   })
 })
 
-// ---------------------------------------------------------------------------
-// 2. EventHub boundary shape validation
-// ---------------------------------------------------------------------------
-
 describe('conversation.live generation event boundary validation', () => {
-  function hubOf(): EventHub {
-    return new EventHub({
-      initialSeq: 0,
-      snapshot: () => ({
-        bootId: 'test-boot',
-        seq: 0,
-        conversations: [],
-        pendingAsks: [],
-        plugins: [],
-        ui: [],
-        pluginDocs: [],
-        conversationLives: [],
-        nodes: [],
-      } as HelmxSnapshot),
-    })
-  }
-
   const baseLive = { conversationId: 1, text: '', tools: [], updatedAt: 1 }
+  const makeHub = () =>
+    new EventHub({
+      initialSeq: 0,
+      snapshot: () => ({ bootId: 'test-boot', seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [], conversationLives: [], nodes: [] } as HelmxSnapshot),
+    })
 
-  it('valid generation (taskId+attempt-only or full projection) passes publishTransientLive; durable publish rejects live and validates entry.taskId', () => {
-    const hub = hubOf()
+  it('valid generation passes publishTransientLive (seq=0); durable publish rejects live & validates entry.taskId', () => {
+    const hub = makeHub()
     try {
       const received: number[] = []
       hub.subscribeTransientLive((f) => received.push(f.live.generation?.attempt ?? 0))
-
-      assert.throws(
-        () => hub.publish('conversation.live', { live: { ...baseLive, generation: { taskId: 1, attempt: 1 } } }),
-        (error: unknown) => error instanceof HelmxError && error.code === 'invalid_event',
-      )
+      assert.throws(() => hub.publish('conversation.live', { live: { ...baseLive, generation: { taskId: 1, attempt: 1 } } }), (e: unknown) => e instanceof HelmxError && e.code === 'invalid_event')
 
       hub.publishTransientLive({ ...baseLive, generation: { taskId: 1, attempt: 1 } })
-      hub.publishTransientLive({
-        ...baseLive,
-        generation: {
-          taskId: 1,
-          attempt: 1,
-          model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
-        },
-      })
+      hub.publishTransientLive({ ...baseLive, generation: { taskId: 1, attempt: 1, model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' } } })
       hub.publishTransientLive({
         ...baseLive,
         generation: {
           taskId: 1,
           attempt: 2,
           model: { provider: 'openai', model: 'gpt-5' },
-          message: {
-            content: [
-              { type: 'text', text: 'a' },
-              { type: 'toolCall', name: 'bash', arguments: { command: 'ls' } },
-            ],
-            usage: { output: 5 },
-          },
+          message: { content: [{ type: 'text', text: 'a' }, { type: 'toolCall', name: 'bash', arguments: { command: 'ls' } }], usage: { output: 5 } },
         },
       })
-      assert.equal(hub.seq, 0, 'transient live generation broadcasts must not advance EventHub.seq')
+      assert.equal(hub.seq, 0)
       assert.deepEqual(received, [1, 1, 2])
 
-      hub.publish('conversation.entry', {
-        conversationId: 1,
-        entry: { id: '9', kind: 'pi.assistant', taskId: 3, model: [] },
-      })
-      hub.publish('conversation.entry', {
-        conversationId: 1,
-        entry: { id: '10', kind: 'pi.assistant', model: [] },
-      })
+      hub.publish('conversation.entry', { conversationId: 1, entry: { id: '9', kind: 'pi.assistant', taskId: 3, model: [] } })
+      hub.publish('conversation.entry', { conversationId: 1, entry: { id: '10', kind: 'pi.assistant', model: [] } })
       assert.equal(hub.seq, 2)
     } finally {
       hub.close()
     }
   })
 
-  it('invalid generation / entry.taskId rejects explicitly without advancing seq (never silently degrades)', () => {
-    const hub = hubOf()
+  it('invalid generation / entry.taskId rejects explicitly without advancing seq', () => {
+    const hub = makeHub()
     try {
       const rejects: unknown[] = [
-        { attempt: 0 }, // non-positive integer
-        { attempt: 1.5 }, // non-integer
-        { attempt: '1' }, // non-number
-        { attempt: 1 }, // missing taskId (cannot publish without identity)
-        { taskId: 1 }, // missing attempt
-        { taskId: 0, attempt: 1 }, // non-positive integer taskId
-        { taskId: 1.5, attempt: 1 }, // non-integer taskId
-        { taskId: 1, attempt: 1, extra: true }, // unknown field
-        { taskId: 1, attempt: 1, message: null }, // non-object message
-        { taskId: 1, attempt: 1, message: { content: 'bad' } }, // non-array content
-        { taskId: 1, attempt: 1, message: { content: [{ type: 'unknown' }] } }, // unknown chunk type
-        { taskId: 1, attempt: 1, message: { content: [{ type: 'text', text: 1 }] } }, // invalid chunk field
-        { taskId: 1, attempt: 1, message: { content: [{ type: 'text', text: 'a', extra: 1 }] } }, // unknown chunk field
-        { taskId: 1, attempt: 1, message: { content: [], usage: 'bad' } }, // invalid usage
-        { taskId: 1, attempt: 1, message: { content: [], usage: { output: 0 } } }, // non-positive output
-        { taskId: 1, attempt: 1, message: { content: [], usage: { output: 5, input: 1 } } }, // unknown usage field
-        { taskId: 1, attempt: 1, model: null }, // non-object model
-        { taskId: 1, attempt: 1, model: { provider: '', model: 'm1' } }, // empty provider
-        { taskId: 1, attempt: 1, model: { provider: 'p', model: '' } }, // empty model
-        { taskId: 1, attempt: 1, model: { provider: 'p', model: 'm1', thinkingLevel: '' } }, // empty thinkingLevel
-        { taskId: 1, attempt: 1, model: { provider: 'p', model: 'm1', extra: true } }, // unknown model field
+        { attempt: 0 }, { attempt: 1.5 }, { attempt: '1' }, { attempt: 1 }, { taskId: 1 },
+        { taskId: 0, attempt: 1 }, { taskId: 1.5, attempt: 1 }, { taskId: 1, attempt: 1, extra: true },
+        { taskId: 1, attempt: 1, message: null }, { taskId: 1, attempt: 1, message: { content: 'bad' } },
+        { taskId: 1, attempt: 1, message: { content: [{ type: 'unknown' }] } },
+        { taskId: 1, attempt: 1, message: { content: [{ type: 'text', text: 1 }] } },
+        { taskId: 1, attempt: 1, message: { content: [{ type: 'text', text: 'a', extra: 1 }] } },
+        { taskId: 1, attempt: 1, message: { content: [], usage: 'bad' } },
+        { taskId: 1, attempt: 1, message: { content: [], usage: { output: 0 } } },
+        { taskId: 1, attempt: 1, message: { content: [], usage: { output: 5, input: 1 } } },
+        { taskId: 1, attempt: 1, model: null },
+        { taskId: 1, attempt: 1, model: { provider: '', model: 'm1' } },
+        { taskId: 1, attempt: 1, model: { provider: 'p', model: '' } },
+        { taskId: 1, attempt: 1, model: { provider: 'p', model: 'm1', thinkingLevel: '' } },
+        { taskId: 1, attempt: 1, model: { provider: 'p', model: 'm1', extra: true } },
       ]
       for (const generation of rejects) {
-        assert.throws(
-          () => hub.publishTransientLive({ ...baseLive, generation } as never),
-          (error: unknown) => error instanceof HelmxError,
-          `must reject ${JSON.stringify(generation)}`,
-        )
+        assert.throws(() => hub.publishTransientLive({ ...baseLive, generation } as never), HelmxError, `must reject ${JSON.stringify(generation)}`)
       }
-      assert.throws(
-        () => hub.publish('conversation.entry', { conversationId: 1, entry: { id: '9', kind: 'pi.assistant', taskId: 0, model: [] } }),
-        (error: unknown) => error instanceof HelmxError,
-        'entry.taskId may be omitted but must be valid if present',
-      )
-      assert.equal(hub.seq, 0, 'rejected events must not advance seq')
+      assert.throws(() => hub.publish('conversation.entry', { conversationId: 1, entry: { id: '9', kind: 'pi.assistant', taskId: 0, model: [] } }), HelmxError)
+      assert.equal(hub.seq, 0)
     } finally {
       hub.close()
     }
   })
 })
 
-// ---------------------------------------------------------------------------
-// 3. Real SDK: live frames during streaming carry generation facts
-// ---------------------------------------------------------------------------
-
 describe('ConversationTracker real SDK: live frame generation facts', () => {
-  let root = ''
-
-  beforeAll(async () => {
-    root = await makeTempDir('helmx-live-generation-')
-  })
-
-  afterAll(async () => {
-    await cleanupDir(root)
-  })
-
-  async function openTracker(options?: { tokensPerSecond?: number }): Promise<{
-    tracker: ConversationTracker
-    harness: Harness
-    lives: ConversationLive[]
-    entries: ConversationEntry[]
-    faux: ReturnType<typeof makeFauxModels>['faux']
-    close: () => Promise<void>
-  }> {
-    const dir = join(root, `t-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
-    const database = await openHelmxDatabase(dir)
-    const store = new HelmxStore(database)
+  async function openThrottled(t: CleanupRegistrar) {
+    const dir = allocTempDir(t, 'helmx-live-generation-')
+    const db = await openHelmxDatabase(dir)
+    const store = new HelmxStore(db)
     await store.load()
-    const { models, faux } = makeFauxModels({ tokensPerSecond: options?.tokensPerSecond })
-    const registry = createRegistry()
-    const harness = await Harness.open(
-      database.storage,
-      { models: () => models, registry },
-      BACKGROUND_CONTEXT,
-    )
+    const { models, faux } = makeFauxModels({ tokensPerSecond: 20 })
+    const harness = await Harness.open(db.storage, { models: () => models, registry: createRegistry() }, BACKGROUND_CONTEXT)
     harness.resume()
     const lives: ConversationLive[] = []
     const entries: ConversationEntry[] = []
-    const events: TrackerEvents = {
-      onSummaryChanged: () => {},
-      onInputCommitted: () => {},
-      onAssistantText: () => {},
-      onTurnSettled: () => {},
-      onLiveChanged: (live) => lives.push(live),
-      onEntryCommitted: (_id, entry) => entries.push(entry),
-    }
-    const tracker = new ConversationTracker({ harness, store, events })
-    return {
-      tracker,
+    const tracker = new ConversationTracker({
       harness,
-      lives,
-      entries,
-      faux,
-      close: async () => {
-        for (const { id } of store.listConvs()) {
-          await tracker.ensureContextUsage(id)
-          tracker.stopObserving(id)
-        }
-        await harness.close(BACKGROUND_CONTEXT)
-        const err = await store.close()
-        await database.close()
-        if (err !== undefined) throw new HelmxError('store_flush_failed', String(err), 500)
-      },
-    }
+      store,
+      events: { onSummaryChanged: () => {}, onInputCommitted: () => {}, onAssistantText: () => {}, onTurnSettled: () => {}, onLiveChanged: (l) => lives.push(l), onEntryCommitted: (_id, e) => entries.push(e) },
+    })
+    const conv = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
+    const id = conv.id as number
+    store.upsertConv(makeConvMeta(id))
+    await tracker.observe(id)
+    t.onTestFinished(async () => {
+      for (const { id: cid } of store.listConvs()) { await tracker.ensureContextUsage(cid); tracker.stopObserving(cid) }
+      await harness.close(BACKGROUND_CONTEXT)
+      const err = await store.close()
+      await db.close()
+      if (err !== undefined) throw new HelmxError('store_flush_failed', String(err), 500)
+    })
+    return { conv, harness, lives, entries, faux }
   }
 
-  function convMeta(id: number): ConvMeta {
-    return {
-      id,
-      title: `conversation ${id}`,
-      profileId: 'assistant',
-      nodeId: 'local',
-      tags: [],
-      cwd: '/tmp',
-      model: 'faux/faux-1',
-      thinkingLevel: '',
-      unread: false,
-      pinned: false,
-      stateChangeSeq: 1,
-      completionSeq: 0,
-      runDurationMs: 0,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+  it('text streaming: live frames carry generation (stable taskId, monotonic message, cleared on settle; matches entry.taskId)', async (t) => {
+    const { conv, harness, lives, entries, faux } = await openThrottled(t)
+    faux.setResponses([fauxAssistantMessage('one two three four five six seven eight nine ten')])
+    await conv.submit({ type: 'input', content: 'prompt' }, BACKGROUND_CONTEXT)
+    await harness.waitForIdle(BACKGROUND_CONTEXT)
+    await waitFor(() => lives.some((l) => l.generation !== undefined))
+
+    const withGen = lives.filter((l) => l.generation !== undefined)
+    assert.ok(withGen.length >= 1)
+    const taskIds = new Set<number>()
+    for (const l of withGen) {
+      const g = l.generation!
+      assert.ok(Number.isInteger(g.taskId) && g.taskId >= 1 && typeof g.attempt === 'number' && g.attempt >= 1)
+      taskIds.add(g.taskId)
+      for (const b of g.message?.content ?? []) assert.ok(b.type === 'text' || b.type === 'thinking' || b.type === 'toolCall')
     }
-  }
+    assert.equal(taskIds.size, 1)
+    const withModel = withGen.filter((l) => l.generation?.model !== undefined)
+    assert.ok(withModel.length >= 1 && withModel.every((l) => l.generation?.model?.provider === 'faux' && l.generation?.model?.model === 'faux-1'))
 
-  it('text streaming: live frames carry generation (taskId/attempt, monotonic cumulative message, cleared on settle; matches entry.taskId)', async () => {
-    // Throttled stream (faux tokensPerSecond): partial commit cadence (100ms) yields multiple cumulative snapshots.
-    const { tracker, harness, lives, entries, faux, close } = await openTracker({ tokensPerSecond: 20 })
-    try {
-      const conv = await harness.createConversation(
-        { ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } },
-        BACKGROUND_CONTEXT,
-      )
-      const id = conv.id as number
-      const store = tracker.core.store
-      store.upsertConv(convMeta(id))
-      await tracker.observe(id)
+    const assistant = entries.find((e) => e.kind === 'pi.assistant')
+    assert.ok(assistant !== undefined && assistant.taskId === [...taskIds][0])
 
-      faux.setResponses([fauxAssistantMessage('one two three four five six seven eight nine ten')])
-      await conv.submit({ type: 'input', content: 'prompt' }, BACKGROUND_CONTEXT)
-      await harness.waitForIdle(BACKGROUND_CONTEXT)
-      await waitFor(() => lives.some((live) => live.generation !== undefined))
+    const lens = withGen.map((l) => (l.generation?.message?.content ?? []).reduce((a, b) => a + (b.type === 'text' ? b.text.length : 0), 0))
+    for (let i = 1; i < lens.length; i += 1) assert.ok(lens[i]! >= lens[i - 1]!)
 
-      const withGeneration = lives.filter((live) => live.generation !== undefined)
-      assert.ok(withGeneration.length >= 1, 'live frames carrying generation must be emitted during streaming')
-      const generationTaskIds = new Set<number>()
-      for (const live of withGeneration) {
-        const generation = live.generation!
-        assert.equal(typeof generation.taskId, 'number')
-        assert.ok(Number.isInteger(generation.taskId) && generation.taskId >= 1)
-        generationTaskIds.add(generation.taskId)
-        assert.equal(typeof generation.attempt, 'number')
-        assert.ok(generation.attempt >= 1)
-        if (generation.message !== undefined) {
-          // Bounded projection: no extra fields leak outside content and usage.
-          for (const block of generation.message.content) {
-            assert.ok(block.type === 'text' || block.type === 'thinking' || block.type === 'toolCall')
-          }
-        }
-      }
-      // Single turn, single request: all frames share the same taskId (stable generation identity).
-      assert.equal(generationTaskIds.size, 1)
-      const withModel = withGeneration.filter((live) => live.generation?.model !== undefined)
-      assert.ok(withModel.length >= 1, 'live frames with partial assistant messages carry generation.model')
-      for (const live of withModel) {
-        assert.deepEqual(live.generation?.model, { provider: 'faux', model: 'faux-1' })
-      }
-      // On settlement: assistant entry exposes taskId via byTaskId, correlating with streaming generation.taskId
-      // (completing the loop for rate accounting).
-      const assistant = entries.find((entry) => entry.kind === 'pi.assistant')
-      assert.ok(assistant !== undefined, 'pi.assistant entry must be persisted at turn end')
-      assert.equal(assistant.taskId, [...generationTaskIds][0], 'entry.taskId and generation.taskId belong to the same generation task')
-      // Message snapshots are monotonically cumulative (text character count never regresses).
-      const textLengths = withGeneration.map(
-        (live) => (live.generation?.message?.content ?? []).reduce((acc, b) => acc + (b.type === 'text' ? b.text.length : 0), 0),
-      )
-      for (let i = 1; i < textLengths.length; i += 1) {
-        assert.ok(textLengths[i]! >= textLengths[i - 1]!, `cumulative snapshot must be monotonic: ${textLengths.join(',')}`)
-      }
-      // Settled flush frame (after turn ends) clears generation.
-      await waitFor(() => lives[lives.length - 1]?.text === '' && lives[lives.length - 1]?.tools.length === 0)
-      assert.equal(lives[lives.length - 1]?.generation, undefined, 'generation clears on terminal frame')
-    } finally {
-      await close()
-    }
+    await waitFor(() => lives.at(-1)?.text === '' && lives.at(-1)?.tools.length === 0)
+    assert.equal(lives.at(-1)?.generation, undefined)
   })
 
-  it('pure tool-call streaming: live frames still flow as arguments grow (fingerprint includes generation) with bounded argument projection', async () => {
-    const { tracker, harness, lives, faux, close } = await openTracker({ tokensPerSecond: 20 })
-    try {
-      const conv = await harness.createConversation(
-        { ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } },
-        BACKGROUND_CONTEXT,
-      )
-      const id = conv.id as number
-      const store = tracker.core.store
-      store.upsertConv(convMeta(id))
-      await tracker.observe(id)
+  it('pure tool-call streaming: live frames flow as arguments grow with bounded argument projection', async (t) => {
+    const { conv, harness, lives, faux } = await openThrottled(t)
+    faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: 'echo one two three four five six seven eight nine ten' })], { stopReason: 'toolUse' })])
+    await conv.submit({ type: 'input', content: 'run command' }, BACKGROUND_CONTEXT)
+    await harness.waitForIdle(BACKGROUND_CONTEXT)
+    await waitFor(() => lives.some((l) => l.generation?.message !== undefined))
 
-      faux.setResponses([
-        fauxAssistantMessage([fauxToolCall('bash', { command: 'echo one two three four five six seven eight nine ten' })], { stopReason: 'toolUse' }),
-      ])
-      await conv.submit({ type: 'input', content: 'run command' }, BACKGROUND_CONTEXT)
-      await harness.waitForIdle(BACKGROUND_CONTEXT)
-      // bash is not registered: invocation produces a tool_unavailable error result without affecting generation observation.
-      await waitFor(() => lives.some((live) => live.generation?.message !== undefined))
-
-      const argFrames = lives.filter(
-        (live) => (live.generation?.message?.content ?? []).some((b) => b.type === 'toolCall'),
-      )
-      assert.ok(argFrames.length >= 1, 'tool-call argument streaming must appear in live frame bounded projection')
-      const call = argFrames[argFrames.length - 1]!.generation!.message!.content.find((b) => b.type === 'toolCall') as {
-        type: 'toolCall'
-        name: string
-        arguments?: unknown
-      }
-      assert.equal(call.name, 'bash')
-      // Arguments arrive as parsed JSON values (passed through bounded projection for downstream rate accounting).
-      assert.ok(call.arguments !== undefined)
-    } finally {
-      await close()
-    }
+    const argFrames = lives.filter((l) => (l.generation?.message?.content ?? []).some((b) => b.type === 'toolCall'))
+    assert.ok(argFrames.length >= 1)
+    const call = argFrames.at(-1)!.generation!.message!.content.find((b) => b.type === 'toolCall') as { name: string; arguments?: unknown }
+    assert.ok(call.name === 'bash' && call.arguments !== undefined)
   })
 })

@@ -4,637 +4,291 @@
  * 2. Real SDK `ConversationTracker` queuing & draining;
  * 3. `KernelRuntime` SSE snapshot recovery, default `whenBusy`, `onAbort: 'keep'`, withdraw, promote, and report meta.
  */
-import { strict as assert } from 'node:assert'
+import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { HelmxError, type ConversationLive } from '@helmx/protocol'
-import { ConversationTracker, type TrackerEvents } from '../src/runtime/conversations.js'
+import { ConversationTracker } from '../src/runtime/conversations.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore, type ConvMeta } from '../src/runtime/store.js'
+import { HelmxStore } from '../src/runtime/store.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { assertRejectsCode, deferred, makeFauxModels, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { assertRejectsCode, makeFauxModels, useTempDir, waitFor } from './helpers.js'
+import { findLive, holdNextTurn, makeConvMeta, registerHoldTool } from './helpers/conv-fixture.js'
+import { openTestRuntime } from './helpers/runtime-fixture.js'
 
-function findLive(kernel: KernelRuntime, conversationId: number): ConversationLive | undefined {
-  return (kernel.events.currentSnapshot().conversationLives ?? []).find((l) => l.conversationId === conversationId)
+const mirrorOf = (k: KernelRuntime, cid: number) => {
+  const tracker = (k as unknown as { tracker: ConversationTracker }).tracker
+  return { tracker, mirror: tracker.core.mirrors.get(cid) }
 }
-
-function convMeta(id: number): ConvMeta {
-  return {
-    id,
-    title: `conversation ${id}`,
-    profileId: 'assistant',
-    nodeId: 'local',
-    tags: [],
-    cwd: '/tmp',
-    model: 'faux/faux-1',
-    thinkingLevel: '',
-    unread: false,
-    pinned: false,
-    stateChangeSeq: 1,
-    completionSeq: 0,
-    runDurationMs: 0,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  }
-}
-
-/** Sets a faux response that signals `started` and waits on `gate` (or abort signal). */
-function holdNextTurn(kernel: TestRuntime, t: CleanupRegistrar, replyText = 'unused') {
-  const started = deferred<void>()
-  const gate = deferred<ReturnType<typeof fauxAssistantMessage>>()
-  t.onTestFinished(() => gate.resolve(fauxAssistantMessage(replyText)))
-  kernel.__faux.setResponses([
-    async (_ctx, opts) => {
-      started.resolve()
-      opts?.signal?.addEventListener('abort', () => gate.resolve(fauxAssistantMessage(replyText)), { once: true })
-      if (!opts?.signal?.aborted) return gate.promise
-      return fauxAssistantMessage(replyText)
-    },
-  ])
-  return { started: started.promise, resolve: (text = 'done') => gate.resolve(fauxAssistantMessage(text)) }
-}
-
-/** Registers a tool that holds turn 1 open until `release()` is called. */
-async function registerHoldTool(kernel: TestRuntime, t: CleanupRegistrar, pluginId: string, toolName: string) {
-  const started = deferred<void>()
-  const gate = deferred<void>()
-  t.onTestFinished(() => {
-    started.resolve()
-    gate.resolve()
-  })
-  await kernel.plugins.register({
-    id: pluginId,
-    definePlugin(ctx) {
-      ctx.tool({
-        name: toolName,
-        description: 'holds turn open until gate opens',
-        inputSchema: { type: 'object', additionalProperties: false },
-        execute: async () => {
-          started.resolve()
-          await gate.promise
-          return 'step-ok'
-        },
-      })
-    },
-  })
-  kernel.refreshPluginTools()
-  return { started: started.promise, release: () => gate.resolve() }
-}
-
-function mirrorOf(kernel: KernelRuntime, conversationId: number) {
-  const tracker = (kernel as unknown as { tracker: ConversationTracker }).tracker
-  return { tracker, mirror: tracker.core.mirrors.get(conversationId) }
-}
-
-async function waitQueuedEmpty(kernel: KernelRuntime, conversationId: number): Promise<void> {
-  await waitFor(() => (findLive(kernel, conversationId)?.queuedInputs?.length ?? 0) === 0, 5_000)
-}
+const waitQueued = (k: KernelRuntime, cid: number, n: number) =>
+  waitFor(() => (findLive(k, cid)?.queuedInputs?.length ?? 0) === n, 5_000)
 
 describe('deriveConversationLive queuedInputs', () => {
-  it('places steer ahead of followUp while preserving within-mode order and field mappings', () => {
-    const inbox: InboxItemLike[] = [
+  it('orders steer ahead of followUp, skips invalid items, handles attachments & plain-object meta', () => {
+    const ordered = deriveConversationLive(7, undefined, 999, [
       { id: 11, mode: 'followUp', entry: { kind: 'helmx.input', data: { id: 'fu-1', text: 'queued follow-up', origin: 'human', createdAt: 200 } } },
       { id: 12, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'st-1', text: 'steer instruction', origin: 'agent', createdAt: 100 } } },
       { id: 13, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'st-2', text: 'second steer', origin: 'trigger', createdAt: 150 } } },
-    ]
-    const live = deriveConversationLive(7, undefined, 999, inbox)
-    assert.deepEqual(live.queuedInputs?.map((q) => q.id), ['st-1', 'st-2', 'fu-1'])
-    const [first, second, third] = live.queuedInputs!
-    assert.ok(first && second && third)
-    assert.equal(first.submissionId, '12')
-    assert.equal(first.mode, 'steer')
-    assert.equal(first.origin, 'agent')
-    assert.equal(first.createdAt, 100)
-    assert.equal(second.origin, 'trigger')
-    assert.equal(third.mode, 'followUp')
-    assert.equal(third.createdAt, 200)
-  })
+    ]).queuedInputs!
+    assert.deepEqual(ordered.map((q) => [q.id, q.submissionId, q.mode, q.origin, q.createdAt]), [
+      ['st-1', '12', 'steer', 'agent', 100], ['st-2', '13', 'steer', 'trigger', 150], ['fu-1', '11', 'followUp', 'human', 200],
+    ])
 
-  it('skips invalid items: write mode, non-helmx.input, or missing id/text produce no queuedInput', () => {
-    const inbox: InboxItemLike[] = [
+    const filtered = deriveConversationLive(1, undefined, 50, [
       { id: 1, mode: 'write', entry: { kind: 'helmx.note', data: { id: 'w', text: 'write' } } },
       { id: 2, mode: 'steer', entry: { kind: 'pi.user', data: { id: 'x', text: 'non-helmx.input' } } },
       { id: 3, mode: 'followUp', entry: { kind: 'helmx.input', data: { text: 'missing id' } } },
       { id: 4, mode: 'followUp', entry: { kind: 'helmx.input', data: { id: 'no-text' } } },
       { id: 5, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'ok-1', text: 'valid item' } } },
-    ]
-    const live = deriveConversationLive(1, undefined, 50, inbox)
-    assert.deepEqual(live.queuedInputs?.map((q) => q.id), ['ok-1'])
-    assert.equal(live.queuedInputs![0]!.origin, 'human')
-    assert.equal(live.queuedInputs![0]!.createdAt, 50)
-  })
+    ] satisfies InboxItemLike[]).queuedInputs!
+    assert.deepEqual(filtered.map((q) => [q.id, q.origin, q.createdAt]), [['ok-1', 'human', 50]])
 
-  it('keeps non-empty attachments, omits empty attachments, and omits queuedInputs when empty', () => {
-    const withAtt = deriveConversationLive(1, undefined, 10, [
-      {
-        id: 9,
-        mode: 'steer',
-        entry: {
-          kind: 'helmx.input',
-          data: {
-            id: 'q-1',
-            text: 'with attachment',
-            attachments: [{ id: 'art_1', name: 'a.png', mimeType: 'image/png', size: 5 }],
-          },
-        },
-      },
-    ])
-    assert.equal(withAtt.queuedInputs?.[0]?.attachments?.length, 1)
-    const emptyAtt = deriveConversationLive(1, undefined, 10, [
-      { id: 9, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'q-2', text: 'empty attachment', attachments: [] } } },
-    ])
-    assert.equal(emptyAtt.queuedInputs?.[0]?.attachments, undefined)
+    const att = [{ id: 'art_1', name: 'a.png', mimeType: 'image/png', size: 5 }]
+    assert.equal(deriveConversationLive(1, undefined, 10, [{ id: 9, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'q-1', text: 'a', attachments: att } } }]).queuedInputs?.[0]?.attachments?.length, 1)
+    assert.equal(deriveConversationLive(1, undefined, 10, [{ id: 9, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'q-2', text: 'b', attachments: [] } } }]).queuedInputs?.[0]?.attachments, undefined)
     assert.equal(deriveConversationLive(1, undefined, 10, []).queuedInputs, undefined)
-  })
 
-  it('preserves plain-object meta on queued inputs and drops non-plain meta shapes', () => {
-    const inbox: InboxItemLike[] = [
-      {
-        id: 21,
-        mode: 'steer',
-        entry: {
-          kind: 'helmx.input',
-          data: {
-            id: 'q-meta-ok',
-            text: 'report body',
-            origin: 'agent',
-            createdAt: 100,
-            meta: { renderer: 'workflow:background-report', backgroundRunId: 'wf_9', report: { runId: 'wf_9', status: 'completed' } },
-          },
-        },
-      },
-      {
-        id: 22,
-        mode: 'followUp',
-        entry: {
-          kind: 'helmx.input',
-          data: { id: 'q-meta-arr', text: 'bad meta array', origin: 'agent', createdAt: 101, meta: ['not', 'plain'] },
-        },
-      },
-    ]
-    const live = deriveConversationLive(1, undefined, 200, inbox)
-    assert.deepEqual(live.queuedInputs?.[0]?.meta, {
-      renderer: 'workflow:background-report',
-      backgroundRunId: 'wf_9',
-      report: { runId: 'wf_9', status: 'completed' },
-    })
-    assert.equal(live.queuedInputs?.[1]?.meta, undefined)
+    const meta = { renderer: 'workflow:background-report', backgroundRunId: 'wf_9', report: { runId: 'wf_9', status: 'completed' } }
+    const withMeta = deriveConversationLive(1, undefined, 200, [
+      { id: 21, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'q-ok', text: 'report', origin: 'agent', createdAt: 100, meta } } },
+      { id: 22, mode: 'followUp', entry: { kind: 'helmx.input', data: { id: 'q-arr', text: 'bad', origin: 'agent', createdAt: 101, meta: ['not', 'plain'] } } },
+    ]).queuedInputs!
+    assert.deepEqual(withMeta[0]?.meta, meta)
+    assert.equal(withMeta[1]?.meta, undefined)
   })
 })
 
-describe('ConversationTracker queuedInputs real-time events', () => {
-  it('queued steer and followUp while running appear in live (steer first) and disappear once consumed', async (t) => {
-    const dir = useTempDir(t, 'helmx-queued-')
-    const database = await openHelmxDatabase(dir)
-    const store = new HelmxStore(database)
+describe('ConversationTracker & KernelRuntime queuedInputs', () => {
+  it('ConversationTracker emits queued steer/followUp in live (steer first) and clears once consumed', async (t) => {
+    const db = await openHelmxDatabase(useTempDir(t, 'helmx-queued-'))
+    const store = new HelmxStore(db)
     await store.load()
     const { models, faux } = makeFauxModels()
-    const harness = await Harness.open(
-      database.storage,
-      { models: () => models, registry: createRegistry(), settings: { followUpMode: 'all', steeringMode: 'all' } },
-      BACKGROUND_CONTEXT,
-    )
+    const harness = await Harness.open(db.storage, { models: () => models, registry: createRegistry(), settings: { followUpMode: 'all', steeringMode: 'all' } }, BACKGROUND_CONTEXT)
     harness.resume()
     const lives: ConversationLive[] = []
-    const events: TrackerEvents = {
-      onSummaryChanged: () => {},
-      onInputCommitted: () => {},
-      onAssistantText: () => {},
-      onTurnSettled: () => {},
-      onLiveChanged: (live) => lives.push(live),
-    }
-    const tracker = new ConversationTracker({ harness, store, events })
-    const trackedIds = new Set<number>()
+    const tracker = new ConversationTracker({
+      harness,
+      store,
+      events: { onSummaryChanged: () => {}, onInputCommitted: () => {}, onAssistantText: () => {}, onTurnSettled: () => {}, onLiveChanged: (l) => { lives.push(l) } },
+    })
+    const conv = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
+    const id = conv.id as number
     t.onTestFinished(async () => {
-      for (const id of trackedIds) tracker.stopObserving(id)
+      tracker.stopObserving(id)
       await harness.close(BACKGROUND_CONTEXT)
       const err = await store.close()
-      await database.close()
+      await db.close()
       if (err !== undefined) throw new HelmxError('store_flush_failed', String(err), 500)
     })
-
-    const conv = await harness.createConversation(
-      { ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } },
-      BACKGROUND_CONTEXT,
-    )
-    const id = conv.id as number
-    trackedIds.add(id)
-    store.upsertConv(convMeta(id))
+    store.upsertConv(makeConvMeta(id))
     await tracker.observe(id)
 
     faux.setResponses([fauxAssistantMessage('first turn answer')])
-    await conv.submit(
-      {
-        type: 'input',
-        content: 'first turn question',
-        entry: {
-          kind: 'helmx.input',
-          data: { id: 'base-1', text: 'first turn question', origin: 'human', createdAt: 1 },
-        },
-        requestId: 'base-1',
-      },
-      BACKGROUND_CONTEXT,
-    )
+    const send = (reqId: string, text: string, createdAt: number, whenBusy?: 'steer' | 'followUp') =>
+      conv.submit({ type: 'input', content: text, ...(whenBusy ? { whenBusy } : {}), entry: { kind: 'helmx.input', data: { id: reqId, text, origin: 'human', createdAt } }, requestId: reqId }, BACKGROUND_CONTEXT)
+    await send('base-1', 'first turn question', 1)
     await waitFor(() => lives.length >= 1 || tracker.hasLiveWork(id), 5_000)
-
-    await conv.submit(
-      {
-        type: 'input',
-        content: 'queued follow-up input',
-        whenBusy: 'followUp',
-        entry: {
-          kind: 'helmx.input',
-          data: { id: 'q-fu', text: 'queued follow-up input', origin: 'human', createdAt: 2 },
-        },
-        requestId: 'q-fu',
-      },
-      BACKGROUND_CONTEXT,
-    )
-    await conv.submit(
-      {
-        type: 'input',
-        content: 'steer supplement input',
-        whenBusy: 'steer',
-        entry: {
-          kind: 'helmx.input',
-          data: { id: 'q-st', text: 'steer supplement input', origin: 'human', createdAt: 3 },
-        },
-        requestId: 'q-st',
-      },
-      BACKGROUND_CONTEXT,
-    )
+    await send('q-fu', 'queued follow-up input', 2, 'followUp')
+    await send('q-st', 'steer supplement input', 3, 'steer')
 
     await waitFor(() => lives.some((l) => (l.queuedInputs?.length ?? 0) >= 2), 5_000)
-    const queuedFrame = lives.findLast((l) => (l.queuedInputs?.length ?? 0) >= 2)!
-    assert.deepEqual(queuedFrame.queuedInputs!.map((q) => q.id), ['q-st', 'q-fu'])
-    assert.deepEqual(queuedFrame.queuedInputs!.map((q) => q.mode), ['steer', 'followUp'])
+    assert.deepEqual(lives.findLast((l) => (l.queuedInputs?.length ?? 0) >= 2)!.queuedInputs!.map((q) => [q.id, q.mode]), [['q-st', 'steer'], ['q-fu', 'followUp']])
 
     faux.appendResponses([fauxAssistantMessage('second turn answer')])
     await conv.waitForIdle(BACKGROUND_CONTEXT)
-    await waitFor(() => {
-      const tail = lives.at(-1)
-      return tail === undefined || (tail.queuedInputs ?? []).every((q) => q.id !== 'q-st' && q.id !== 'q-fu')
-    }, 5_000)
-    const tail = lives.at(-1)!
-    assert.equal((tail.queuedInputs ?? []).some((q) => q.id === 'q-st'), false)
-    assert.equal((tail.queuedInputs ?? []).some((q) => q.id === 'q-fu'), false)
+    await waitFor(() => (lives.at(-1)?.queuedInputs ?? []).every((q) => q.id !== 'q-st' && q.id !== 'q-fu'), 5_000)
+    assert.equal((lives.at(-1)?.queuedInputs ?? []).some((q) => q.id === 'q-st' || q.id === 'q-fu'), false)
   })
-})
 
-describe('KernelRuntime snapshot conversationLives', () => {
-  it('queues followUp/steer mid-run so reconnect snapshots preserve queuedInputs immediately', async (t) => {
-    const kernel = await openTestRuntime(t, { prefix: 'helmx-queued-snap-' })
-    const turn = holdNextTurn(kernel, t)
-    const conv = await kernel.conversations.createConversation({ title: 'snapshot restore' })
-    const submit1 = kernel.conversations.submitInput(conv.id, 'first turn question')
+  it('snapshot preserves queuedInputs, default whenBusy=steer, explicit followUp queues, reject 409, idle omits live', async (t) => {
+    const k = await openTestRuntime(t, { prefix: 'helmx-queued-snap-' })
+    const turn = holdNextTurn(k, t)
+    const conv = await k.conversations.createConversation({ title: 'default steer & snapshot' })
+    const s1 = k.conversations.submitInput(conv.id, 'first turn question')
     await turn.started
 
-    await Promise.all([
-      kernel.conversations.submitInput(conv.id, 'queued follow-up input', { whenBusy: 'followUp' }),
-      kernel.conversations.submitInput(conv.id, 'steer supplement input', { whenBusy: 'steer' }),
-    ])
-    await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) >= 2, 5_000)
-    const queued = findLive(kernel, conv.id)!.queuedInputs!
-    assert.equal(queued.length, 2)
+    // Omitted whenBusy defaults to steer.
+    await k.conversations.submitInput(conv.id, 'omitted whenBusy supplement')
+    await waitQueued(k, conv.id, 1)
+    assert.deepEqual(findLive(k, conv.id)!.queuedInputs!.map((q) => [q.mode, q.text]), [['steer', 'omitted whenBusy supplement']])
+
+    await k.conversations.submitInput(conv.id, 'explicit queued follow-up', { whenBusy: 'followUp' })
+    await waitQueued(k, conv.id, 2)
+    const queued = findLive(k, conv.id)!.queuedInputs!
     const byText = new Map(queued.map((q) => [q.text, q]))
-    assert.equal(byText.get('steer supplement input')?.mode, 'steer')
-    assert.equal(byText.get('queued follow-up input')?.mode, 'followUp')
-    for (const q of queued) {
-      assert.ok(typeof q.id === 'string' && q.id !== '')
-      assert.ok(typeof q.submissionId === 'string' && q.submissionId !== '')
-      assert.equal(q.origin, 'human')
-    }
+    assert.ok(byText.get('omitted whenBusy supplement')?.mode === 'steer' && byText.get('explicit queued follow-up')?.mode === 'followUp')
+    assert.ok(queued.every((q) => q.id !== '' && q.submissionId !== '' && q.origin === 'human'))
+    await assertRejectsCode(() => k.conversations.submitInput(conv.id, 'rejected', { whenBusy: 'reject' }), 'conversation_busy', 409)
 
     turn.resolve('first turn answer')
-    await submit1
-    kernel.__faux.appendResponses([fauxAssistantMessage('second turn answer')])
-    await kernel.conversations.waitForIdle(conv.id)
-    await waitQueuedEmpty(kernel, conv.id)
-  })
+    k.__faux.appendResponses([fauxAssistantMessage('follow-up answer')])
+    await s1
+    await k.conversations.waitForIdle(conv.id)
+    await waitQueued(k, conv.id, 0)
+    assert.equal(findLive(k, conv.id), undefined)
 
-  it('omitted whenBusy defaults to steer; explicit followUp queues and reject returns 409', async (t) => {
-    const kernel = await openTestRuntime(t, { prefix: 'helmx-queued-steer-' })
-    const turn = holdNextTurn(kernel, t)
-    const conv = await kernel.conversations.createConversation({ title: 'default steer' })
-    const submit1 = kernel.conversations.submitInput(conv.id, 'first turn question')
-    await turn.started
-
-    await kernel.conversations.submitInput(conv.id, 'omitted whenBusy supplement')
-    await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) >= 1, 5_000)
-    const omitQueued = findLive(kernel, conv.id)!.queuedInputs!
-    assert.equal(omitQueued.length, 1)
-    assert.equal(omitQueued[0]!.mode, 'steer')
-    assert.equal(omitQueued[0]!.text, 'omitted whenBusy supplement')
-
-    await kernel.conversations.submitInput(conv.id, 'explicit queued follow-up', { whenBusy: 'followUp' })
-    await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) >= 2, 5_000)
-    const byText = new Map(findLive(kernel, conv.id)!.queuedInputs!.map((q) => [q.text, q]))
-    assert.equal(byText.get('omitted whenBusy supplement')?.mode, 'steer')
-    assert.equal(byText.get('explicit queued follow-up')?.mode, 'followUp')
-
-    await assertRejectsCode(
-      () => kernel.conversations.submitInput(conv.id, 'input to be rejected', { whenBusy: 'reject' }),
-      'conversation_busy',
-      409,
-    )
-
-    turn.resolve('first turn answer')
-    kernel.__faux.appendResponses([fauxAssistantMessage('follow-up answer')])
-    await submit1
-    await kernel.conversations.waitForIdle(conv.id)
-    await waitQueuedEmpty(kernel, conv.id)
-
-    const detail = await kernel.conversations.getConversationDetail(conv.id, { limit: 50 })
-    const stored = detail.entries
-      .filter((e) => e.kind === 'helmx.input')
-      .map((e) => (e.data ?? {}) as { text?: string; whenBusy?: string })
-      .find((d) => d.text === 'omitted whenBusy supplement')
+    const detail = await k.conversations.getConversationDetail(conv.id, { limit: 50 })
+    const stored = detail.entries.filter((e) => e.kind === 'helmx.input').map((e) => (e.data ?? {}) as { text?: string; whenBusy?: string }).find((d) => d.text === 'omitted whenBusy supplement')
     assert.equal(stored?.whenBusy, 'steer')
   })
 
-  it('idle conversations omit empty live states from snapshot conversationLives', async (t) => {
-    const kernel = await openTestRuntime(t, { prefix: 'helmx-queued-idle-' })
-    kernel.__faux.setResponses([fauxAssistantMessage('single turn')])
-    const conv = await kernel.conversations.createConversation({ title: 'idle' })
-    await kernel.conversations.submitInput(conv.id, 'question')
-    await kernel.conversations.waitForIdle(conv.id)
-    assert.equal(findLive(kernel, conv.id), undefined)
-  })
-})
-
-describe('onAbort: keep preservation across abortConversation', () => {
-  it('human, deliverAgentReport, and trigger queued inputs survive abort and drain on continue/submit', async (t) => {
-    const kernel = await openTestRuntime(t, { prefix: 'helmx-queued-keep-' })
-    const turn1 = holdNextTurn(kernel, t, 'unused aborted reply')
+  it('onAbort keep: human/agent-report/trigger survive abort and drain on continue or fresh submit', async (t) => {
+    const k = await openTestRuntime(t, { prefix: 'helmx-queued-keep-' })
+    const turn1 = holdNextTurn(k, t, 'unused aborted reply')
     const settledEvents: Array<{ conversationId: number; outcome: string; texts: string[] }> = []
-    const unsub = kernel.events.subscribe((frame) => {
-      if (frame.event.type !== 'turn.settled') return
-      const p = frame.event.payload as { conversation?: { id?: number }; outcome?: string; inputs?: Array<{ text?: string }> }
-      if (typeof p.conversation?.id === 'number') {
-        settledEvents.push({
-          conversationId: p.conversation.id,
-          outcome: String(p.outcome ?? ''),
-          texts: (p.inputs ?? []).map((i) => i.text ?? ''),
-        })
-      }
-    })
-    t.onTestFinished(unsub)
+    t.onTestFinished(k.events.subscribe((f) => {
+      if (f.event.type !== 'turn.settled') return
+      const p = f.event.payload as { conversation?: { id?: number }; outcome?: string; inputs?: Array<{ text?: string }> }
+      if (typeof p.conversation?.id === 'number') settledEvents.push({ conversationId: p.conversation.id, outcome: String(p.outcome ?? ''), texts: (p.inputs ?? []).map((i) => i.text ?? '') })
+    }))
 
-    const conv = await kernel.conversations.createConversation({ title: 'keep-on-abort' })
-    const submit1 = kernel.conversations.submitInput(conv.id, 'first turn question').catch(() => {})
+    const conv = await k.conversations.createConversation({ title: 'keep-on-abort' })
+    const s1 = k.conversations.submitInput(conv.id, 'first turn question').catch(() => {})
     await turn1.started
-    await waitFor(() => kernel.conversations.getConversation(conv.id).status === 'working', 5_000)
+    await waitFor(() => k.conversations.getConversation(conv.id).status === 'working', 5_000)
 
-    await kernel.conversations.submitInput(conv.id, 'human steer kept', { origin: 'human', whenBusy: 'steer' })
-    await kernel.conversations.deliverAgentReport(conv.id, 'subagent report kept', {
+    await k.conversations.submitInput(conv.id, 'human steer kept', { origin: 'human', whenBusy: 'steer' })
+    await k.conversations.deliverAgentReport(conv.id, 'subagent report kept', {
       requestId: 'rep-keep-1',
       whenBusy: 'steer',
-      meta: {
-        renderer: 'workflow:background-report',
-        kind: 'subagent_report',
-        report: { runId: 'wf_1', name: 'worker', status: 'completed', otherRunningTasks: [] },
-      },
+      meta: { renderer: 'workflow:background-report', kind: 'subagent_report', report: { runId: 'wf_1', name: 'worker', status: 'completed', otherRunningTasks: [] } },
     })
-    await kernel.conversations.submitInput(conv.id, 'trigger followup kept', {
-      origin: 'trigger',
-      whenBusy: 'followUp',
-    })
-    await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) === 3, 5_000)
+    await k.conversations.submitInput(conv.id, 'trigger followup kept', { origin: 'trigger', whenBusy: 'followUp' })
+    await waitQueued(k, conv.id, 3)
 
-    await kernel.conversations.abortConversation(conv.id)
-    await kernel.conversations.waitForIdle(conv.id)
-    await submit1
-    assert.equal(kernel.conversations.getConversation(conv.id).status, 'idle')
-
-    const abortedSettle = settledEvents.find((e) => e.conversationId === conv.id && e.outcome === 'aborted')
-    assert.ok(abortedSettle)
-    assert.deepEqual(abortedSettle.texts, ['first turn question'])
-
-    const kept = findLive(kernel, conv.id)?.queuedInputs ?? []
-    assert.deepEqual(
-      kept.map((q) => [q.origin, q.text]),
-      [
-        ['human', 'human steer kept'],
-        ['agent', 'subagent report kept'],
-        ['trigger', 'trigger followup kept'],
-      ],
-    )
-    assert.deepEqual(kernel.activitySnapshot(), {
-      activeConversations: 0,
-      activeCompactions: 0,
-      queuedConversations: 0,
-      settlingConversations: 0,
-    })
-    const { tracker, mirror } = mirrorOf(kernel, conv.id)
+    await k.conversations.abortConversation(conv.id)
+    await k.conversations.waitForIdle(conv.id)
+    await s1
+    assert.equal(k.conversations.getConversation(conv.id).status, 'idle')
+    assert.deepEqual(settledEvents.find((e) => e.conversationId === conv.id && e.outcome === 'aborted')?.texts, ['first turn question'])
+    assert.deepEqual((findLive(k, conv.id)?.queuedInputs ?? []).map((q) => [q.origin, q.text]), [
+      ['human', 'human steer kept'], ['agent', 'subagent report kept'], ['trigger', 'trigger followup kept'],
+    ])
+    assert.deepEqual(k.activitySnapshot(), { activeConversations: 0, activeCompactions: 0, queuedConversations: 0, settlingConversations: 0 })
+    const { tracker, mirror } = mirrorOf(k, conv.id)
     assert.equal(tracker.isConversationBusy(conv.id), false)
     assert.equal(tracker.hasRunnableWork(conv.id), false)
     assert.equal(mirror?.trackedInputs.size, 3)
     assert.equal(mirror?.submissionIndex.size, 3)
 
     // Draining via continueConversation commits all 3 kept inputs in order and cleans tracking.
-    kernel.__faux.setResponses([fauxAssistantMessage('continued answer')])
-    await kernel.conversations.continueConversation(conv.id)
-    await kernel.conversations.waitForIdle(conv.id)
-    await waitQueuedEmpty(kernel, conv.id)
-
-    const detail1 = await kernel.conversations.getConversationDetail(conv.id, { limit: 50 })
+    k.__faux.setResponses([fauxAssistantMessage('continued answer')])
+    await k.conversations.continueConversation(conv.id)
+    await k.conversations.waitForIdle(conv.id)
+    await waitQueued(k, conv.id, 0)
     assert.deepEqual(
-      detail1.entries
-        .filter((e) => e.kind === 'helmx.input')
-        .map((e) => [(e.data as { origin?: string }).origin, (e.data as { text?: string }).text]),
-      [
-        ['human', 'first turn question'],
-        ['human', 'human steer kept'],
-        ['agent', 'subagent report kept'],
-        ['trigger', 'trigger followup kept'],
-      ],
+      (await k.conversations.getConversationDetail(conv.id, { limit: 50 })).entries.filter((e) => e.kind === 'helmx.input').map((e) => [(e.data as { origin?: string }).origin, (e.data as { text?: string }).text]),
+      [['human', 'first turn question'], ['human', 'human steer kept'], ['agent', 'subagent report kept'], ['trigger', 'trigger followup kept']],
     )
     assert.equal(mirror?.trackedInputs.size ?? 0, 0)
     assert.equal(mirror?.submissionIndex.size ?? 0, 0)
 
-    // Submitting a new input while a kept item is dormant drains the kept item alongside it.
-    const turn2 = holdNextTurn(kernel, t)
-    const submit2 = kernel.conversations.submitInput(conv.id, 'turn before second abort').catch(() => {})
+    // Fresh submit while a kept item is dormant drains both.
+    const turn2 = holdNextTurn(k, t)
+    const s2 = k.conversations.submitInput(conv.id, 'turn before second abort').catch(() => {})
     await turn2.started
-    await kernel.conversations.submitInput(conv.id, 'kept before new submit', { origin: 'human', whenBusy: 'followUp' })
-    await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) === 1, 5_000)
-    await kernel.conversations.abortConversation(conv.id)
-    await kernel.conversations.waitForIdle(conv.id)
-    await submit2
+    await k.conversations.submitInput(conv.id, 'kept before new submit', { origin: 'human', whenBusy: 'followUp' })
+    await waitQueued(k, conv.id, 1)
+    await k.conversations.abortConversation(conv.id)
+    await k.conversations.waitForIdle(conv.id)
+    await s2
 
-    kernel.__faux.setResponses([fauxAssistantMessage('drained with new submit')])
-    await kernel.conversations.submitInput(conv.id, 'fresh message after abort')
-    await kernel.conversations.waitForIdle(conv.id)
-    await waitQueuedEmpty(kernel, conv.id)
-    const detail2 = await kernel.conversations.getConversationDetail(conv.id, { limit: 50 })
-    const texts2 = detail2.entries
-      .filter((e) => e.kind === 'helmx.input')
-      .map((e) => (e.data as { text?: string }).text)
+    k.__faux.setResponses([fauxAssistantMessage('drained with new submit')])
+    await k.conversations.submitInput(conv.id, 'fresh message after abort')
+    await k.conversations.waitForIdle(conv.id)
+    await waitQueued(k, conv.id, 0)
+    const texts2 = (await k.conversations.getConversationDetail(conv.id, { limit: 50 })).entries.filter((e) => e.kind === 'helmx.input').map((e) => (e.data as { text?: string }).text)
     assert.ok(texts2.includes('kept before new submit') && texts2.includes('fresh message after abort'))
     assert.equal(mirror?.trackedInputs.size ?? 0, 0)
     assert.equal(mirror?.submissionIndex.size ?? 0, 0)
   })
 
-  it('explicit withdrawQueuedInput discards kept items one by one while idle after abort', async (t) => {
-    const kernel = await openTestRuntime(t, { prefix: 'helmx-queued-discard-' })
-    const turn = holdNextTurn(kernel, t)
-    const conv = await kernel.conversations.createConversation({ title: 'discard-kept' })
-    const submit1 = kernel.conversations.submitInput(conv.id, 'initial turn').catch(() => {})
+  it('withdrawQueuedInput discards kept items while idle; whenIdle=reject withdraws on guarded abort', async (t) => {
+    const k = await openTestRuntime(t, { prefix: 'helmx-queued-discard-' })
+    const turn = holdNextTurn(k, t)
+    const conv = await k.conversations.createConversation({ title: 'discard-kept' })
+    const s1 = k.conversations.submitInput(conv.id, 'initial turn').catch(() => {})
     await turn.started
-    const q1 = await kernel.conversations.submitInput(conv.id, 'kept one', { whenBusy: 'steer' })
-    const q2 = await kernel.conversations.submitInput(conv.id, 'kept two', { whenBusy: 'followUp' })
-    await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) === 2, 5_000)
+    const q1 = await k.conversations.submitInput(conv.id, 'kept one', { whenBusy: 'steer' })
+    const q2 = await k.conversations.submitInput(conv.id, 'kept two', { whenBusy: 'followUp' })
+    await waitQueued(k, conv.id, 2)
+    await k.conversations.abortConversation(conv.id)
+    await k.conversations.waitForIdle(conv.id)
+    await s1
 
-    await kernel.conversations.abortConversation(conv.id)
-    await kernel.conversations.waitForIdle(conv.id)
-    await submit1
-
-    const w1 = await kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: Number(q1.submissionId) })
-    assert.equal(w1.status, 'withdrawn')
-    await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) === 1, 5_000)
-    assert.equal(findLive(kernel, conv.id)!.queuedInputs![0]!.text, 'kept two')
-
-    const { mirror } = mirrorOf(kernel, conv.id)
+    assert.equal((await k.conversations.withdrawQueuedInput(conv.id, { submissionId: Number(q1.submissionId) })).status, 'withdrawn')
+    await waitQueued(k, conv.id, 1)
+    assert.equal(findLive(k, conv.id)!.queuedInputs![0]!.text, 'kept two')
+    const { mirror } = mirrorOf(k, conv.id)
     assert.equal(mirror?.trackedInputs.size, 1)
     assert.equal(mirror?.submissionIndex.size, 1)
 
-    const w2 = await kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: Number(q2.submissionId) })
-    assert.equal(w2.status, 'withdrawn')
-    await waitQueuedEmpty(kernel, conv.id)
+    assert.equal((await k.conversations.withdrawQueuedInput(conv.id, { submissionId: Number(q2.submissionId) })).status, 'withdrawn')
+    await waitQueued(k, conv.id, 0)
     assert.equal(mirror?.trackedInputs.size ?? 0, 0)
     assert.equal(mirror?.submissionIndex.size ?? 0, 0)
+
+    const turn2 = holdNextTurn(k, t)
+    const hConv = await k.conversations.createConversation({ title: 'helmx-steer' })
+    k.ownership.markOwnership(hConv.id, 'helmx')
+    const hs = k.conversations.submitInputGuarded(hConv.id, 'initial automated turn', { origin: 'agent' }, { expectedOwnership: 'helmx' }).catch(() => {})
+    await turn2.started
+    await k.conversations.submitInputGuarded(hConv.id, 'live-only steer', { origin: 'agent', whenBusy: 'steer', whenIdle: 'reject' }, { expectedOwnership: 'helmx' })
+    await waitQueued(k, hConv.id, 1)
+    await k.conversations.abortConversationGuarded(hConv.id, { expectedOwnership: 'helmx' })
+    await k.conversations.waitForIdle(hConv.id)
+    await hs
+    await waitQueued(k, hConv.id, 0)
+    const { mirror: hm } = mirrorOf(k, hConv.id)
+    assert.ok((hm?.trackedInputs.size ?? 0) === 0 && (hm?.submissionIndex.size ?? 0) === 0)
   })
 
-  it('whenIdle=reject live-only steer still withdraws on abortConversationGuarded', async (t) => {
-    const kernel = await openTestRuntime(t, { prefix: 'helmx-queued-reject-' })
-    const turn = holdNextTurn(kernel, t)
-    const conv = await kernel.conversations.createConversation({ title: 'helmx-steer' })
-    kernel.ownership.markOwnership(conv.id, 'helmx')
-    const submit1 = kernel.conversations
-      .submitInputGuarded(conv.id, 'initial automated turn', { origin: 'agent' }, { expectedOwnership: 'helmx' })
-      .catch(() => {})
-    await turn.started
-    await kernel.conversations.submitInputGuarded(
-      conv.id,
-      'live-only steer',
-      { origin: 'agent', whenBusy: 'steer', whenIdle: 'reject' },
-      { expectedOwnership: 'helmx' },
-    )
-    await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) === 1, 5_000)
-
-    await kernel.conversations.abortConversationGuarded(conv.id, { expectedOwnership: 'helmx' })
-    await kernel.conversations.waitForIdle(conv.id)
-    await submit1
-    await waitQueuedEmpty(kernel, conv.id)
-    const { mirror } = mirrorOf(kernel, conv.id)
-    assert.equal(mirror?.trackedInputs.size ?? 0, 0)
-    assert.equal(mirror?.submissionIndex.size ?? 0, 0)
-  })
-
-  it('promoteQueuedInput flips followUp -> steer in place and injects at postTools boundary', async (t) => {
-    const kernel = await openTestRuntime(t, { prefix: 'helmx-queued-promote-' })
-    const hold = await registerHoldTool(kernel, t, 'ext:hold-step', 'hold_step')
-    kernel.__faux.setResponses([
+  it('promoteQueuedInput flips followUp->steer at postTools boundary & deliverAgentReport preserves meta', async (t) => {
+    const k = await openTestRuntime(t, { prefix: 'helmx-queued-promote-' })
+    const hold = await registerHoldTool(k, t, 'ext:hold-step', 'hold_step')
+    k.__faux.setResponses([
       () => fauxAssistantMessage([fauxToolCall('hold_step', {})], { stopReason: 'toolUse' }),
       () => fauxAssistantMessage('after steer postTools boundary'),
     ])
-    const conv = await kernel.conversations.createConversation({ title: 'promote-test' })
-    const otherConv = await kernel.conversations.createConversation({ title: 'other-conv' })
+    const conv = await k.conversations.createConversation({ title: 'promote-test' })
+    const other = await k.conversations.createConversation({ title: 'other-conv' })
 
-    await kernel.conversations.submitInput(conv.id, 'start multi-step turn')
+    await k.conversations.submitInput(conv.id, 'start multi-step turn')
     await hold.started
+    const qFollow = await k.conversations.submitInput(conv.id, 'agent progress report', { origin: 'agent', whenBusy: 'followUp', meta: { renderer: 'ext:custom-report', seq: 7 } })
+    await waitFor(() => findLive(k, conv.id)?.queuedInputs?.[0]?.mode === 'followUp', 5_000)
 
-    const qFollow = await kernel.conversations.submitInput(conv.id, 'agent progress report', {
-      origin: 'agent',
-      whenBusy: 'followUp',
-      meta: { renderer: 'ext:custom-report', seq: 7 },
-    })
-    await waitFor(() => findLive(kernel, conv.id)?.queuedInputs?.[0]?.mode === 'followUp', 5_000)
+    await assertRejectsCode(() => k.conversations.promoteQueuedInput(other.id, { submissionId: Number(qFollow.submissionId) }), 'not_found', 404)
+    assert.deepEqual(await k.conversations.promoteQueuedInput(conv.id, { submissionId: Number(qFollow.submissionId) }), { status: 'promoted' })
+    await waitFor(() => findLive(k, conv.id)?.queuedInputs?.[0]?.mode === 'steer', 5_000)
+    const live = findLive(k, conv.id)!.queuedInputs![0]!
+    assert.ok(live.mode === 'steer' && live.origin === 'agent' && live.text === 'agent progress report')
+    assert.deepEqual(live.meta, { renderer: 'ext:custom-report', seq: 7 })
+    assert.deepEqual(await k.conversations.promoteQueuedInput(conv.id, { submissionId: Number(qFollow.submissionId) }), { status: 'already_steer' })
 
-    await assertRejectsCode(
-      () => kernel.conversations.promoteQueuedInput(otherConv.id, { submissionId: Number(qFollow.submissionId) }),
-      'not_found',
-      404,
-    )
-
-    assert.deepEqual(
-      await kernel.conversations.promoteQueuedInput(conv.id, { submissionId: Number(qFollow.submissionId) }),
-      { status: 'promoted' },
-    )
-    await waitFor(() => findLive(kernel, conv.id)?.queuedInputs?.[0]?.mode === 'steer', 5_000)
-    const liveAfter = findLive(kernel, conv.id)!.queuedInputs![0]!
-    assert.equal(liveAfter.mode, 'steer')
-    assert.equal(liveAfter.origin, 'agent')
-    assert.equal(liveAfter.text, 'agent progress report')
-    assert.deepEqual(liveAfter.meta, { renderer: 'ext:custom-report', seq: 7 })
-
-    assert.deepEqual(
-      await kernel.conversations.promoteQueuedInput(conv.id, { submissionId: Number(qFollow.submissionId) }),
-      { status: 'already_steer' },
-    )
+    // Also deliverAgentReport while busy on same tool hold and verify meta.renderer & meta.report in live.
+    const reportMeta = { renderer: 'workflow:background-report', backgroundRunId: 'wf_queued_1', kind: 'subagent_report', report: { runId: 'wf_queued_1', status: 'completed', result: 'all checks passed', otherRunningTasks: [] } }
+    await k.conversations.deliverAgentReport(conv.id, '后台子代理任务已结算', { whenBusy: 'steer', requestId: 'helmx:subagent-report:wf_queued_1', meta: reportMeta })
+    await waitQueued(k, conv.id, 2)
+    const repLive = findLive(k, conv.id)!.queuedInputs!.find((q) => q.id === 'helmx:subagent-report:wf_queued_1')!
+    assert.ok(repLive.mode === 'steer' && repLive.origin === 'agent')
+    assert.deepEqual(repLive.meta, reportMeta)
 
     hold.release()
-    await kernel.conversations.waitForIdle(conv.id)
+    await k.conversations.waitForIdle(conv.id)
+    const detail = await k.conversations.getConversationDetail(conv.id, { limit: 30 })
+    const aIdx = detail.entries.findIndex((e) => e.kind === 'helmx.input' && (e.data as { text?: string })?.text === 'agent progress report')
+    const bIdx = detail.entries.findIndex((e) => e.kind === 'pi.assistant' && JSON.stringify(e.model ?? []).includes('after steer postTools boundary'))
+    assert.ok(aIdx >= 0 && bIdx > aIdx)
+    const data = detail.entries[aIdx]!.data as Record<string, unknown>
+    assert.equal(data.origin, 'agent')
+    assert.deepEqual(data.meta, { renderer: 'ext:custom-report', seq: 7 })
 
-    const detail = await kernel.conversations.getConversationDetail(conv.id, { limit: 30 })
-    const agentIdx = detail.entries.findIndex(
-      (e) => e.kind === 'helmx.input' && (e.data as { text?: string } | undefined)?.text === 'agent progress report',
-    )
-    const secondAssistantIdx = detail.entries.findIndex(
-      (e) => e.kind === 'pi.assistant' && JSON.stringify(e.model ?? []).includes('after steer postTools boundary'),
-    )
-    assert.ok(agentIdx >= 0 && secondAssistantIdx > agentIdx)
-    const agentData = detail.entries[agentIdx]!.data as Record<string, unknown>
-    assert.equal(agentData.origin, 'agent')
-    assert.deepEqual(agentData.meta, { renderer: 'ext:custom-report', seq: 7 })
-
-    const res3 = await kernel.conversations.promoteQueuedInput(conv.id, { submissionId: Number(qFollow.submissionId) })
-    assert.ok(res3.status === 'already_placed' || res3.status === 'settled')
-    assert.equal(typeof res3.entryId, 'number')
-  })
-
-  it('deliverAgentReport while busy preserves meta.renderer and meta.report in live and snapshot', async (t) => {
-    const kernel = await openTestRuntime(t, { prefix: 'helmx-queued-report-meta-' })
-    const hold = await registerHoldTool(kernel, t, 'ext:hold-report-gate', 'hold_report_gate')
-    kernel.__faux.setResponses([
-      () => fauxAssistantMessage([fauxToolCall('hold_report_gate', {})], { stopReason: 'toolUse' }),
-      () => fauxAssistantMessage('after steered report'),
-    ])
-    const conv = await kernel.conversations.createConversation({ title: 'report-meta-queued' })
-    await kernel.conversations.submitInput(conv.id, 'run tool')
-    await hold.started
-
-    const reportPayload = {
-      runId: 'wf_queued_1',
-      status: 'completed',
-      result: 'all checks passed',
-      otherRunningTasks: [],
-    }
-    const expectedMeta = {
-      renderer: 'workflow:background-report',
-      backgroundRunId: 'wf_queued_1',
-      kind: 'subagent_report',
-      report: reportPayload,
-    }
-    await kernel.conversations.deliverAgentReport(conv.id, '后台子代理任务已结算', {
-      whenBusy: 'steer',
-      requestId: 'helmx:subagent-report:wf_queued_1',
-      meta: expectedMeta,
-    })
-
-    await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) >= 1, 5_000)
-    const queuedLive = findLive(kernel, conv.id)!.queuedInputs![0]!
-    assert.equal(queuedLive.id, 'helmx:subagent-report:wf_queued_1')
-    assert.equal(queuedLive.mode, 'steer')
-    assert.equal(queuedLive.origin, 'agent')
-    assert.deepEqual(queuedLive.meta, expectedMeta)
-    assert.deepEqual(findLive(kernel, conv.id)?.queuedInputs?.[0]?.meta, queuedLive.meta)
-
-    hold.release()
-    await kernel.conversations.waitForIdle(conv.id)
+    const res3 = await k.conversations.promoteQueuedInput(conv.id, { submissionId: Number(qFollow.submissionId) })
+    assert.ok((res3.status === 'already_placed' || res3.status === 'settled') && typeof res3.entryId === 'number')
   })
 })

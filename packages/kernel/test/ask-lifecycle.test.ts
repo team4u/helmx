@@ -1,64 +1,42 @@
 /**
- * AskService lifecycle contract tests: three AskResult states, waiter registration order, and pre-allocated IDs.
- *
- * Covers contract invariants and main-agent reproduction cases:
- * - Synchronous superseding race bug: calling cancelAsk(id, 'superseded') synchronously inside an ask.upsert
- *   event callback previously left the createAsk promise hanging forever (because waiter registered after publish
- *   while settle saw an empty waiter map) -- must resolve to superseded now;
- * - Synchronous answer: calling answerAsk synchronously inside an event callback must deliver answers;
- * - All three terminal states resolve (cancelled/superseded have answers: {}; never backfill false approvals),
- *   rejecting only on validation or IO faults;
- * - Pre-allocated spec.id is preserved without UUID replacement; duplicate IDs (any status, including settled
- *   approvals) reject with 409 without overwriting old records; invalid IDs (empty/whitespace/non-string) reject validation;
- * - CAS semantics preserved: stale client seq returns 409, missing resolver returns ask_state_unavailable,
- *   target seq mismatch (including rollback) resolves to superseded;
- * - Secret field boundary: result and persisted rows keep only [REDACTED:stash:*]; envFor recovers plaintext;
- * - Waiters are reclaimed if putAsk throws: never hanging, createAsk rejects explicitly.
+ * AskService lifecycle contract tests: synchronous/async settlement, persistence error boundaries,
+ * pre-allocated IDs, CAS `expectedStateSeq` atomicity, field/question validation, and secret redaction.
  */
-
+import assert from 'node:assert/strict'
+import { describe, it } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import { withTimeout } from '@helmx/test-kit'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { AskService } from '../src/runtime/asks.js'
-import { HelmxStore } from '../src/runtime/store.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
+import { HelmxStore } from '../src/runtime/store.js'
+import { SecretStash } from '../src/services/index.js'
+import { assertRejectsCode, sleep, type CleanupRegistrar } from './helpers.js'
+import { makeConvMeta } from './helpers/conv-fixture.js'
+import { createTempDir } from './helpers/runtime-fixture.js'
 
-interface TestContext {
-  service: AskService
-  store: HelmxStore
-  events: Array<{ type: string; payload: unknown }>
-  pendingChanged: number[]
-  /** Closes store and underlying db sequentially (must be called in finally to avoid fd leaks). */
-  close(): Promise<void>
+const BASE_SPEC = {
+  conversationId: 1,
+  title: 'approval',
+  fields: [{ name: 'x', label: 'X', type: 'text' as const }],
 }
 
-let rootDir: string
-
-beforeAll(async () => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-ask-lifecycle-'))
-})
-
-afterAll(async () => {
-  rmSync(rootDir, { recursive: true, force: true })
-})
-
 async function openService(
+  t: CleanupRegistrar,
   options: {
     validateConversation?: (id: number) => boolean
     onEvent?: (type: string, payload: unknown) => void
+    redact?: (text: string) => string
     onError?: (error: unknown) => void
   } = {},
-): Promise<TestContext> {
-  const db = await openHelmxDatabase(join(rootDir, `ask-${Math.random().toString(36).slice(2)}`))
-  const store = new HelmxStore(
-    db,
-    options.onError !== undefined ? { onError: options.onError } : {},
-  )
+) {
+  const dir = await createTempDir(t, 'helmx-ask-lifecycle-')
+  const database = await openHelmxDatabase(dir)
+  const store = new HelmxStore(database, options.onError !== undefined ? { onError: options.onError } : {})
   await store.load()
+  t.onTestFinished(async () => {
+    await store.close().catch(() => {})
+    await database.close().catch(() => {})
+  })
   const events: Array<{ type: string; payload: unknown }> = []
   const pendingChanged: number[] = []
   const service = new AskService({
@@ -69,1086 +47,419 @@ async function openService(
     },
     onConvPendingChanged: (id) => pendingChanged.push(id),
     validateConversation: options.validateConversation,
+    redact: options.redact,
   })
-  return {
-    service,
-    store,
-    events,
-    pendingChanged,
-    async close() {
-      await store.close()
-      await db.close()
-    },
-  }
+  return { service, store, database, events, pendingChanged }
 }
 
-/** Asserts that promise settles within ms (guards against hang regressions with diagnostic failures). */
-async function assertSettlesWithin<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return withTimeout(promise, ms, `${label}: promise did not settle within ${ms}ms (hang regression)`)
+const settlesWithin = <T>(p: Promise<T>, label: string, ms = 2_000): Promise<T> =>
+  withTimeout(p, ms, `${label}: promise did not settle within ${ms}ms (hang regression)`)
+
+function patchDbRun(store: HelmxStore, shouldFail: (sql: string, params: unknown[]) => boolean): void {
+  const internals = store as unknown as { db: { run: (sql: string, ...params: unknown[]) => Promise<void> } }
+  const original = internals.db.run.bind(internals.db)
+  internals.db.run = (sql: string, ...params: unknown[]) =>
+    shouldFail(sql, params) ? Promise.reject(new Error('injected SQL failure')) : original(sql, ...params)
 }
 
-const baseSpec = {
-  conversationId: 1,
-  title: 'approval',
-  fields: [{ name: 'x', label: 'X', type: 'text' as const }],
-}
-
-// ---------------------------------------------------------------------------
-
-describe('Ask lifecycle: synchronous supersede/answer never hangs', () => {
-  it('main repro path: synchronous cancelAsk(superseded) inside ask.upsert callback resolves promise to superseded', async () => {
-    const ctx = await openService()
-    try {
-      // Cancel synchronously inside event callback (path triggered by real plugins via events.subscribe).
-      // Must operate on the same instance (waiters Map is per-instance): hook references itself to mimic plugin callback.
-      let hook: AskService
-      hook = new AskService({
-        store: ctx.store,
-        onEvent: (type, payload) => {
-          if (type === 'ask.upsert') {
-            void hook.cancelAsk((payload as { id: string }).id, 'superseded')
-          }
-        },
-        onConvPendingChanged: () => {},
-      })
-      const result = await assertSettlesWithin(
-        hook.createAsk(baseSpec),
-        2_000,
-        'sync superseded',
-      )
-      assert.equal(result.status, 'superseded')
-      assert.deepEqual(result.answers, {})
-      assert.equal(ctx.store.getAsk(result.id)!.status, 'superseded')
-    } finally {
-      await ctx.close()
-    }
-  })
-
-  it('sync answer: synchronous answerAsk inside ask.upsert callback delivers answers', async () => {
-    const ctx = await openService()
-    try {
-      let hook: AskService
-      hook = new AskService({
-        store: ctx.store,
-        onEvent: (type, payload) => {
-          if (type === 'ask.upsert') {
-            void hook.answerAsk((payload as { id: string }).id, { x: 'sync answer' })
-          }
-        },
-        onConvPendingChanged: () => {},
-      })
-      const result = await assertSettlesWithin(hook.createAsk(baseSpec), 2_000, 'sync answer')
-      assert.equal(result.status, 'answered')
-      assert.deepEqual(result.answers, { x: 'sync answer' })
-    } finally {
-      await ctx.close()
-    }
-  })
-
-  it('async cancel/answer path remains unaffected (normally settles on await)', async () => {
-    const ctx = await openService()
-    try {
-      const p1 = ctx.service.createAsk(baseSpec)
-      await new Promise((r) => setTimeout(r, 20))
-      await ctx.service.cancelAsk(ctx.service.listAsks('pending')[0]!.id)
-      const r1 = await assertSettlesWithin(p1, 2_000, 'async cancel')
-      assert.equal(r1.status, 'cancelled')
-      assert.deepEqual(r1.answers, {})
-
-      const p2 = ctx.service.createAsk(baseSpec)
-      await new Promise((r) => setTimeout(r, 20))
-      await ctx.service.answerAsk(ctx.service.listAsks('pending')[0]!.id, { x: 'v' })
-      const r2 = await assertSettlesWithin(p2, 2_000, 'async answer')
-      assert.equal(r2.status, 'answered')
-      assert.deepEqual(r2.answers, { x: 'v' })
-    } finally {
-      await ctx.close()
-    }
-  })
-})
-
-// ---------------------------------------------------------------------------
-
-describe('Ask three terminal outcomes and error boundaries', () => {
-  it('answered carries answers; cancelled/superseded carry {} (never backfilling false approvals)', async () => {
-    const ctx = await openService()
-    try {
-      const pa = ctx.service.createAsk({ ...baseSpec, title: 'answer' })
-      await new Promise((r) => setTimeout(r, 20))
-      await ctx.service.answerAsk(ctx.service.listAsks('pending')[0]!.id, { x: 'ok' })
-      const answered = await pa
-      assert.equal(answered.status, 'answered')
-      assert.deepEqual(answered.answers, { x: 'ok' })
-      assert.equal(typeof answered.id, 'string')
-
-      const pc = ctx.service.createAsk({ ...baseSpec, title: 'cancel' })
-      await new Promise((r) => setTimeout(r, 20))
-      await ctx.service.cancelAsk(ctx.service.listAsks('pending')[0]!.id, 'cancelled')
-      const cancelled = await pc
-      assert.equal(cancelled.status, 'cancelled')
-      assert.deepEqual(cancelled.answers, {})
-
-      const ps = ctx.service.createAsk({ ...baseSpec, title: 'supersede' })
-      await new Promise((r) => setTimeout(r, 20))
-      await ctx.service.cancelAsk(ctx.service.listAsks('pending')[0]!.id, 'superseded')
-      const superseded = await ps
-      assert.equal(superseded.status, 'superseded')
-      assert.deepEqual(superseded.answers, {})
-    } finally {
-      await ctx.close()
-    }
-  })
-
-  it('validation failures reject: invalid spec / missing conversation / invalid answers do not settle ask', async () => {
-    const ctx = await openService({ validateConversation: (id) => id === 1 })
-    try {
-      await assert.rejects(
-        () => ctx.service.createAsk({ ...baseSpec, fields: [{ name: '', label: 'empty name', type: 'text' }] }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      await assert.rejects(
-        () => ctx.service.createAsk({ ...baseSpec, conversationId: 424242 }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'not_found',
-      )
-      // Invalid answer rejected (answerAsk throws); ask remains pending without fabricating a result.
-      const pa = ctx.service.createAsk(baseSpec)
-      void pa.catch(() => {})
-      await new Promise((r) => setTimeout(r, 20))
-      const ask = ctx.service.listAsks('pending')[0]!
-      await assert.rejects(
-        () => ctx.service.answerAsk(ask.id, { x: 'v', rogue: 'y' } as never),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      assert.equal(ctx.store.getAsk(ask.id)!.status, 'pending')
-      await ctx.service.cancelAsk(ask.id)
-      await pa
-    } finally {
-      await ctx.close()
-    }
-  })
-
-  it('putAsk synchronous rejection (mirror pre-check): createAsk rejects explicitly without leaking waiter', async () => {
-    const ctx = await openService()
-    try {
-      const raw = ctx.store as unknown as { putAsk: (row: unknown) => void }
-      const original = raw.putAsk.bind(ctx.store)
-      raw.putAsk = () => {
-        throw new HelmxError('store_flush_failed', 'simulated persist failure', 500)
-      }
-      await assert.rejects(
-        () => ctx.service.createAsk(baseSpec),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_flush_failed',
-      )
-      raw.putAsk = original
-      // Waiter was reclaimed: recreating and running normally afterward is unpolluted.
-      assert.equal(ctx.service.listAsks('pending').length, 0)
-      const ok = ctx.service.createAsk(baseSpec)
-      await new Promise((r) => setTimeout(r, 20))
-      await ctx.service.answerAsk(ctx.service.listAsks('pending')[0]!.id, { x: 'v' })
-      const result = await assertSettlesWithin(ok, 2_000, 'rebuild after failure reclaim')
-      assert.equal(result.status, 'answered')
-    } finally {
-      await ctx.close()
-    }
-  })
-})
-
-// ---------------------------------------------------------------------------
-
-describe('Ask persistence failures (SQL tail chain injection): never return false success', () => {
-  // putAsk only writes the mirror and enqueues SQL: the real boundary is at the end of the chain, where flushPublic exposes
-  // async SQL failures. Inject db.run errors to verify both creation and settlement avoid false success.
-  let reported: unknown[] = []
-
-  function patchRun(
-    store: HelmxStore,
-    shouldFail: (sql: string, params: unknown[]) => boolean,
-  ): void {
-    const internals = store as unknown as {
-      db: { run: (sql: string, ...params: unknown[]) => Promise<void> }
-    }
-    const original = internals.db.run.bind(internals.db)
-    internals.db.run = (sql: string, ...params: unknown[]) => {
-      if (shouldFail(sql, params)) return Promise.reject(new Error('injected SQL failure'))
-      return original(sql, ...params)
-    }
-  }
-
-  it('creation INSERT fails: createAsk rejects, no ask.upsert emitted, subsequent writes reject explicitly', async () => {
-    reported = []
-    const ctx = await openService({
-      onError: (error) => reported.push(error),
-    })
-    try {
-      patchRun(ctx.store, (sql) => sql.includes('INSERT INTO helmx_asks'))
-      await assert.rejects(
-        () => ctx.service.createAsk(baseSpec),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_flush_failed',
-      )
-      // Emits no visible system event (side effects are gated on commit, never optimistic false success).
-      assert.equal(ctx.events.find((e) => e.type === 'ask.upsert'), undefined)
-      // Store enters broken state: subsequent writes reject explicitly instead of pretending queue success.
-      await assert.rejects(
-        () => ctx.service.createAsk(baseSpec),
-        (err: unknown) => err instanceof HelmxError && (err.code === 'store_flush_failed' || err.code === 'store_closed'),
-      )
-      // Error is reported upward (not silently swallowed).
-      assert.ok(reported.length >= 1, 'persistence error must be reported')
-    } finally {
-      await ctx.close()
-    }
-  })
-
-  it('settlement UPDATE fails: never returns false answered; createAsk rejects with same error; no ask.resolved', async () => {
-    reported = []
-    const ctx = await openService({
-      onError: (error) => reported.push(error),
-    })
-    try {
-      // Creation INSERT binds settled_at as null; settlement writes a timestamp number -- intercept settlement only.
-      patchRun(ctx.store, (sql, params) => sql.includes('helmx_asks') && typeof params[8] === 'number')
-      const askPromise = ctx.service.createAsk(baseSpec)
-      await new Promise((r) => setTimeout(r, 20))
-      const ask = ctx.service.listAsks('pending')[0]!
-      await assert.rejects(
-        () => ctx.service.answerAsk(ask.id, { x: 'real answer' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_flush_failed',
-      )
-      // createAsk must not resolve with a false answer: rejects with the same failure (and does not hang).
-      await assert.rejects(
-        () => assertSettlesWithin(askPromise, 2_000, 'settlement failure'),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_flush_failed',
-      )
-      // Terminal event is not published.
-      assert.equal(ctx.events.find((e) => e.type === 'ask.resolved'), undefined)
-      assert.ok(reported.length >= 1, 'persistence error must be reported')
-    } finally {
-      await ctx.close()
-    }
-  })
-
-  it('terminal synchronous putAsk throws: answer/cancel reject and createAsk waiter rejects with same error without hanging', async () => {
-    const ctx = await openService()
-    try {
-      const askPromise = ctx.service.createAsk(baseSpec)
-      await new Promise((r) => setTimeout(r, 20))
-      const ask = ctx.service.listAsks('pending')[0]!
-      // Synchronous mirror write rejects (store closed/pre-check throw) before flush.
-      const raw = ctx.store as unknown as { putAsk: (row: unknown) => void }
-      const original = raw.putAsk.bind(ctx.store)
-      raw.putAsk = () => {
-        throw new HelmxError('store_closed', 'simulated terminal sync write failure', 409)
-      }
-      await assert.rejects(
-        () => ctx.service.answerAsk(ask.id, { x: 'v' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_closed',
-      )
-      // createAsk waiter must not hang or receive false terminal outcome: rejects with the same error.
-      await assert.rejects(
-        () => assertSettlesWithin(askPromise, 2_000, 'terminal sync put failure'),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_closed',
-      )
-      raw.putAsk = original
-      // Cancel path also rejects without hanging (pre-allocate ID for exact lookup away from older pending asks).
-      const p2 = ctx.service.createAsk({ ...baseSpec, id: 'cancel-put-fail', title: 'cancel' })
-      await new Promise((r) => setTimeout(r, 20))
-      assert.equal(ctx.service.listAsks('pending').find((a) => a.id === 'cancel-put-fail') !== undefined, true)
-      raw.putAsk = () => {
-        throw new HelmxError('store_closed', 'simulated terminal sync write failure', 409)
-      }
-      await assert.rejects(
-        () => ctx.service.cancelAsk('cancel-put-fail'),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_closed',
-      )
-      await assert.rejects(
-        () => assertSettlesWithin(p2, 2_000, 'cancel sync put failure'),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_closed',
-      )
-      raw.putAsk = original
-    } finally {
-      await ctx.close()
-    }
-  })
-
-  it('ask.resolved publish throws: answer rejects and createAsk waiter rejects with same error without hanging', async () => {
-    // Even if DB persisted, an event callback throw must fail cleanly rather than pretending settlement succeeded.
-    const db = await openHelmxDatabase(join(rootDir, `ask-${Math.random().toString(36).slice(2)}`))
-    const store = new HelmxStore(db)
-    await store.load()
-    const events: Array<{ type: string; payload: unknown }> = []
-    const failing = new AskService({
+describe('Ask lifecycle: synchronous & async settlement', () => {
+  it('synchronous cancelAsk(superseded) and answerAsk inside ask.upsert settle without hanging', async (t) => {
+    const { store } = await openService(t)
+    let hookSup!: AskService
+    hookSup = new AskService({
       store,
-      onEvent: (type, payload) => {
-        events.push({ type, payload })
-        if (type === 'ask.resolved') throw new Error('event publish fault')
-      },
+      onEvent: (type, payload) => { if (type === 'ask.upsert') void hookSup.cancelAsk((payload as { id: string }).id, 'superseded') },
       onConvPendingChanged: () => {},
     })
-    try {
-      const askPromise = failing.createAsk(baseSpec)
-      await new Promise((r) => setTimeout(r, 20))
-      const ask = failing.listAsks('pending')[0]!
-      await assert.rejects(
-        () => failing.answerAsk(ask.id, { x: 'v' }),
-        (err: unknown) => err instanceof Error && String(err.message).includes('event publish fault'),
-      )
-      // Persistence succeeded yet event failed: waiter rejects with same error (no hang, no false answer).
-      await assert.rejects(
-        () => assertSettlesWithin(askPromise, 2_000, 'event publish failed'),
-        (err: unknown) => err instanceof Error && String(err.message).includes('event publish fault'),
-      )
-    } finally {
-      await store.close()
-      await db.close()
-    }
+    const sup = await settlesWithin(hookSup.createAsk(BASE_SPEC), 'sync superseded')
+    assert.deepEqual([sup.status, sup.answers, store.getAsk(sup.id)!.status], ['superseded', {}, 'superseded'])
+
+    let hookAns!: AskService
+    hookAns = new AskService({
+      store,
+      onEvent: (type, payload) => { if (type === 'ask.upsert') void hookAns.answerAsk((payload as { id: string }).id, { x: 'sync answer' }) },
+      onConvPendingChanged: () => {},
+    })
+    const ans = await settlesWithin(hookAns.createAsk(BASE_SPEC), 'sync answer')
+    assert.deepEqual([ans.status, ans.answers], ['answered', { x: 'sync answer' }])
   })
 
-  it('any failure in cancelByConversation rejects overall rather than succeeding silently', async () => {
-    const ctx = await openService()
-    try {
-      const p1 = ctx.service.createAsk(baseSpec)
-      await new Promise((r) => setTimeout(r, 20))
-      const p2 = ctx.service.createAsk({ ...baseSpec, title: 'second' })
-      await new Promise((r) => setTimeout(r, 20))
-      // Inject settlement UPDATE failure (leave creation INSERT with settled_at=null untouched).
-      patchRun(ctx.store, (sql, params) => sql.includes('helmx_asks') && typeof params[8] === 'number')
-      await assert.rejects(
-        () => ctx.service.cancelByConversation(1),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_flush_failed',
-      )
-      // Failed waiters settle with failure (never left hanging or falsely terminated).
-      const outcomes = await Promise.allSettled([p1, p2])
-      const rejected = outcomes.filter((o) => o.status === 'rejected').length
-      assert.ok(rejected >= 1, 'at least one affected ask waiter must fail explicitly')
-      // Must never let one cancellation resolve to cancelled while reporting batch success overall.
-      patchRun(ctx.store, () => false)
-    } finally {
-      await ctx.close()
+  it('all three terminal outcomes resolve accurately; validation and sync putAsk failures reject without leaking waiters', async (t) => {
+    const { service, store } = await openService(t, { validateConversation: (id) => id === 1 })
+
+    const outcomes: Array<['answered' | 'cancelled' | 'superseded', Record<string, string>]> = [
+      ['answered', { x: 'ok' }],
+      ['cancelled', {}],
+      ['superseded', {}],
+    ]
+    for (const [status, expected] of outcomes) {
+      const p = service.createAsk({ ...BASE_SPEC, title: status })
+      await sleep(15)
+      const id = service.listAsks('pending')[0]!.id
+      if (status === 'answered') await service.answerAsk(id, { x: 'ok' })
+      else await service.cancelAsk(id, status)
+      const res = await settlesWithin(p, status)
+      assert.equal(res.status, status)
+      assert.deepEqual(res.answers, expected)
+      assert.equal(typeof res.id, 'string')
     }
-  })
-})
 
-// ---------------------------------------------------------------------------
+    // Validation failures
+    await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, fields: [{ name: '', label: 'empty', type: 'text' }] }), 'validation_error')
+    await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, conversationId: 424242 }), 'not_found')
+    await assertRejectsCode(
+      () => service.createAsk({ conversationId: 1, title: 'dup', fields: [{ name: 'dup', label: '1', type: 'text' }, { name: 'dup', label: '2', type: 'text' }] }),
+      'validation_error',
+    )
 
-describe('Ask pre-allocated ID', () => {
-  it('spec.id is preserved without UUID replacement; result.id matches store', async () => {
-    const ctx = await openService()
-    try {
-      const pa = ctx.service.createAsk({ ...baseSpec, id: 'pre-allocated-1' })
-      await new Promise((r) => setTimeout(r, 20))
-      assert.equal(ctx.service.listAsks('pending')[0]!.id, 'pre-allocated-1')
-      await ctx.service.answerAsk('pre-allocated-1', { x: 'v' })
-      const result = await pa
-      assert.equal(result.id, 'pre-allocated-1')
-      assert.equal(result.status, 'answered')
-    } finally {
-      await ctx.close()
-    }
-  })
+    // Invalid answer leaves ask pending
+    const pa = service.createAsk(BASE_SPEC)
+    void pa.catch(() => {})
+    await sleep(15)
+    const pendingId = service.listAsks('pending')[0]!.id
+    await assertRejectsCode(() => service.answerAsk(pendingId, { x: 'v', rogue: 'y' } as never), 'validation_error')
+    assert.equal(store.getAsk(pendingId)!.status, 'pending')
+    await service.cancelAsk(pendingId)
+    await pa
 
-  it('duplicate ID rejected (including settled approvals): 409 ask_id_conflict without overwriting old record', async () => {
-    const ctx = await openService()
-    try {
-      const pa = ctx.service.createAsk({ ...baseSpec, id: 'dup-1' })
-      await new Promise((r) => setTimeout(r, 20))
-      await ctx.service.answerAsk('dup-1', { x: 'original answer' })
-      await pa
-      // Reusing an already-settled (answered) ID rejects without overwriting the old decision.
-      await assert.rejects(
-        () => ctx.service.createAsk({ ...baseSpec, id: 'dup-1' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'ask_id_conflict',
-      )
-      assert.equal(ctx.store.getAsk('dup-1')!.status, 'answered')
-      assert.equal(JSON.parse(ctx.store.getAsk('dup-1')!.resultJson!).x, 'original answer')
-
-      // Pending IDs also reject.
-      const pb = ctx.service.createAsk({ ...baseSpec, id: 'dup-2' })
-      void pb.catch(() => {})
-      await new Promise((r) => setTimeout(r, 20))
-      await assert.rejects(
-        () => ctx.service.createAsk({ ...baseSpec, id: 'dup-2' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'ask_id_conflict',
-      )
-      await ctx.service.cancelAsk('dup-2')
-      await pb
-      // Cancelled records still occupy the ID.
-      await assert.rejects(
-        () => ctx.service.createAsk({ ...baseSpec, id: 'dup-2' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'ask_id_conflict',
-      )
-    } finally {
-      await ctx.close()
-    }
-  })
-
-  it('invalid id formats reject: empty string / whitespace only / non-string', async () => {
-    const ctx = await openService()
-    try {
-      for (const bad of ['', '   ']) {
-        await assert.rejects(
-          () => ctx.service.createAsk({ ...baseSpec, id: bad }),
-          (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-        )
-      }
-      await assert.rejects(
-        () => ctx.service.createAsk({ ...baseSpec, id: 123 as never }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      assert.equal(ctx.service.listAsks().length, 0)
-    } finally {
-      await ctx.close()
-    }
+    // Synchronous putAsk failure reclaims waiter cleanly
+    const raw = store as unknown as { putAsk: (row: unknown) => void }
+    const origPut = raw.putAsk.bind(store)
+    raw.putAsk = () => { throw new HelmxError('store_flush_failed', 'simulated persist failure', 500) }
+    await assertRejectsCode(() => service.createAsk(BASE_SPEC), 'store_flush_failed')
+    raw.putAsk = origPut
+    assert.equal(service.listAsks('pending').length, 0)
+    const okP = service.createAsk(BASE_SPEC)
+    await sleep(15)
+    await service.answerAsk(service.listAsks('pending')[0]!.id, { x: 'v' })
+    assert.equal((await settlesWithin(okP, 'rebuild after reclaim')).status, 'answered')
   })
 })
 
-// ---------------------------------------------------------------------------
-
-describe('Ask CAS semantics preservation', () => {
-  it('stale client seq 409; matching seq or omitted seq answers normally', async () => {
-    const ctx = await openService()
-    try {
-      const pa = ctx.service.createAsk({ ...baseSpec, expectedStateSeq: 10, title: 'CAS' })
-      void pa.catch(() => {})
-      await new Promise((r) => setTimeout(r, 20))
-      const ask = ctx.service.listAsks('pending')[0]!
-      await assert.rejects(
-        () => ctx.service.answerAsk(ask.id, { x: 'v' }, 9),
-        (err: unknown) => err instanceof HelmxError && err.code === 'ask_state_conflict',
-      )
-      const ok1 = await ctx.service.answerAsk(ask.id, { x: 'v' }, 10)
-      assert.equal(ok1.status, 'answered')
-      const r1 = await assertSettlesWithin(pa, 2_000, 'matching seq answer')
-      assert.equal(r1.status, 'answered')
-
-      const pb = ctx.service.createAsk({ ...baseSpec, expectedStateSeq: 5, title: 'CAS no client seq' })
-      await new Promise((r) => setTimeout(r, 20))
-      const ask2 = ctx.service.listAsks('pending')[0]!
-      const ok2 = await ctx.service.answerAsk(ask2.id, { x: 'v' })
-      assert.equal(ok2.status, 'answered')
-      const r2 = await assertSettlesWithin(pb, 2_000, 'omitted seq answer')
-      assert.equal(r2.status, 'answered')
-    } finally {
-      await ctx.close()
-    }
+describe('Ask persistence & event publish failures: never return false success', () => {
+  it('creation INSERT failure rejects createAsk, suppresses ask.upsert, and enters broken store state', async (t) => {
+    const reported: unknown[] = []
+    const { service, store, events } = await openService(t, { onError: (e) => reported.push(e) })
+    patchDbRun(store, (sql) => sql.includes('INSERT INTO helmx_asks'))
+    await assertRejectsCode(() => service.createAsk(BASE_SPEC), 'store_flush_failed')
+    assert.equal(events.find((e) => e.type === 'ask.upsert'), undefined)
+    await assert.rejects(
+      () => service.createAsk(BASE_SPEC),
+      (err: unknown) => err instanceof HelmxError && (err.code === 'store_flush_failed' || err.code === 'store_closed'),
+    )
+    assert.ok(reported.length >= 1)
   })
 
-  it('duplicate field.name declarations reject with validation_error', async () => {
-    const ctx = await openService()
-    try {
-      await assert.rejects(
-        () =>
-          ctx.service.createAsk({
-            conversationId: 1,
-            title: 'duplicate name',
-            fields: [
-              { name: 'dup', label: '1', type: 'text' },
-              { name: 'dup', label: '2', type: 'text' },
-            ],
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-    } finally {
-      await ctx.close()
-    }
+  it('settlement UPDATE failure rejects answerAsk & createAsk waiter without ask.resolved; cancelByConversation rejects batch', async (t) => {
+    const reported: unknown[] = []
+    const { service, store, events } = await openService(t, { onError: (e) => reported.push(e) })
+    patchDbRun(store, (sql, params) => sql.includes('helmx_asks') && typeof params[8] === 'number')
+
+    const askP = service.createAsk(BASE_SPEC)
+    await sleep(15)
+    const ask = service.listAsks('pending')[0]!
+    await assertRejectsCode(() => service.answerAsk(ask.id, { x: 'real answer' }), 'store_flush_failed')
+    await assertRejectsCode(() => settlesWithin(askP, 'settlement failure'), 'store_flush_failed')
+    assert.equal(events.find((e) => e.type === 'ask.resolved'), undefined)
+    assert.ok(reported.length >= 1)
+
+    const { service: s2, store: st2 } = await openService(t)
+    const p1 = s2.createAsk(BASE_SPEC)
+    await sleep(15)
+    const p2 = s2.createAsk({ ...BASE_SPEC, title: 'second' })
+    await sleep(15)
+    patchDbRun(st2, (sql, params) => sql.includes('helmx_asks') && typeof params[8] === 'number')
+    await assertRejectsCode(() => s2.cancelByConversation(1), 'store_flush_failed')
+    const outcomes = await Promise.allSettled([p1, p2])
+    assert.ok(outcomes.some((o) => o.status === 'rejected'))
+    patchDbRun(st2, () => false)
   })
 
-  it('CAS checks live conversation stateChangeSeq atomically: advances supersede, unmatched client seq on unwatermarked ask returns 409, concurrent answerAsk settles once', async () => {
-    const ctx = await openService()
-    try {
-      const makeConv = (stateChangeSeq: number) => ({
-        id: 1,
-        title: 'conv-1',
-        profileId: 'assistant',
-        tags: [],
-        nodeId: 'local',
-        cwd: '/tmp',
-        model: '',
-        thinkingLevel: '',
-        unread: false,
-        pinned: false,
-        stateChangeSeq,
-        completionSeq: 0,
-        runDurationMs: 0,
-        createdAt: 1_000,
-        updatedAt: 1_000,
-      })
-      ctx.store.upsertConv(makeConv(5))
-      await ctx.store.flushPublic()
+  it('terminal sync putAsk throw and ask.resolved publish throw both reject caller and createAsk waiter without hanging', async (t) => {
+    const { service, store } = await openService(t)
+    const raw = store as unknown as { putAsk: (row: unknown) => void }
+    const origPut = raw.putAsk.bind(store)
 
-      // 1) Matching live stateChangeSeq (5 <= 5): answers normally.
-      const p1 = ctx.service.createAsk({ ...baseSpec, id: 'cas-match', expectedStateSeq: 5, title: 'match' })
-      await new Promise((r) => setTimeout(r, 20))
-      const ans1 = await ctx.service.answerAsk('cas-match', { x: 'ok' }, 5)
-      assert.equal(ans1.status, 'answered')
-      assert.equal((await assertSettlesWithin(p1, 2_000, 'cas-match')).status, 'answered')
+    const pAns = service.createAsk(BASE_SPEC)
+    await sleep(15)
+    const askId = service.listAsks('pending')[0]!.id
+    raw.putAsk = () => { throw new HelmxError('store_closed', 'sync write failure', 409) }
+    await assertRejectsCode(() => service.answerAsk(askId, { x: 'v' }), 'store_closed')
+    await assertRejectsCode(() => settlesWithin(pAns, 'answer sync put fail'), 'store_closed')
+    raw.putAsk = origPut
 
-      // 2) Live stateChangeSeq advances past persisted watermark (6 > 5): auto-settles as superseded without fake answers.
-      const p2 = ctx.service.createAsk({ ...baseSpec, id: 'cas-stale', expectedStateSeq: 5, title: 'stale' })
-      await new Promise((r) => setTimeout(r, 20))
-      ctx.store.upsertConv(makeConv(6))
-      await ctx.store.flushPublic()
+    const pCan = service.createAsk({ ...BASE_SPEC, id: 'cancel-put-fail', title: 'cancel' })
+    await sleep(15)
+    raw.putAsk = () => { throw new HelmxError('store_closed', 'sync write failure', 409) }
+    await assertRejectsCode(() => service.cancelAsk('cancel-put-fail'), 'store_closed')
+    await assertRejectsCode(() => settlesWithin(pCan, 'cancel sync put fail'), 'store_closed')
+    raw.putAsk = origPut
 
-      const res2 = await ctx.service.answerAsk('cas-stale', { x: 'late' }, 5)
-      assert.equal(res2.status, 'superseded')
-      const settled2 = await assertSettlesWithin(p2, 2_000, 'cas-stale superseded')
-      assert.equal(settled2.status, 'superseded')
-      assert.deepEqual(settled2.answers, {})
-      const persisted2 = ctx.store.getAsk('cas-stale')!
-      assert.equal(persisted2.status, 'superseded')
-      assert.equal(persisted2.resultJson, undefined)
+    const { service: failing } = await openService(t, {
+      onEvent: (type) => { if (type === 'ask.resolved') throw new Error('event publish fault') },
+    })
+    const pEvt = failing.createAsk(BASE_SPEC)
+    await sleep(15)
+    const evtAskId = failing.listAsks('pending')[0]!.id
+    await assert.rejects(() => failing.answerAsk(evtAskId, { x: 'v' }), /event publish fault/)
+    await assert.rejects(() => settlesWithin(pEvt, 'event publish failed'), /event publish fault/)
+  })
+})
 
-      // 3) Unwatermarked ask + client-supplied expectedStateSeq vs live stateChangeSeq (6): mismatch -> 409 (ask stays pending), match -> answered.
-      const p3 = ctx.service.createAsk({ ...baseSpec, id: 'cas-client-only', title: 'client seq' })
-      await new Promise((r) => setTimeout(r, 20))
-      await assert.rejects(
-        () => ctx.service.answerAsk('cas-client-only', { x: 'old' }, 5),
-        (err: unknown) => err instanceof HelmxError && err.code === 'ask_state_conflict' && err.status === 409,
-      )
-      assert.equal(ctx.store.getAsk('cas-client-only')!.status, 'pending')
-      const res3 = await ctx.service.answerAsk('cas-client-only', { x: 'fresh' }, 6)
-      assert.equal(res3.status, 'answered')
-      assert.deepEqual((await assertSettlesWithin(p3, 2_000, 'cas-client-only')).answers, { x: 'fresh' })
-
-      // 4) Concurrent answerAsk in the same tick: atomic mirror flip lets exactly one succeed and rejects the other with 409.
-      const p4 = ctx.service.createAsk({ ...baseSpec, id: 'cas-race', expectedStateSeq: 6, title: 'race' })
-      await new Promise((r) => setTimeout(r, 20))
-      const [first, second] = await Promise.allSettled([
-        ctx.service.answerAsk('cas-race', { x: 'winner' }, 6),
-        ctx.service.answerAsk('cas-race', { x: 'loser' }, 6),
-      ])
-      assert.equal(first.status, 'fulfilled')
-      assert.equal(second.status, 'rejected')
-      assert.ok(second.reason instanceof HelmxError && second.reason.code === 'ask_already_settled')
-      assert.deepEqual((await assertSettlesWithin(p4, 2_000, 'cas-race')).answers, { x: 'winner' })
-    } finally {
-      await ctx.close()
+describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () => {
+  it('preserves spec.id, rejects duplicate (answered/pending/cancelled) with 409 ask_id_conflict, rejects invalid formats', async (t) => {
+    const { service, store } = await openService(t)
+    for (const bad of ['', '   ', 123 as never]) {
+      await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, id: bad }), 'validation_error')
     }
+    assert.equal(service.listAsks().length, 0)
+
+    const p1 = service.createAsk({ ...BASE_SPEC, id: 'dup-1' })
+    await sleep(15)
+    assert.equal(service.listAsks('pending')[0]!.id, 'dup-1')
+    await service.answerAsk('dup-1', { x: 'original answer' })
+    const r1 = await p1
+    assert.deepEqual([r1.id, r1.status], ['dup-1', 'answered'])
+
+    await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, id: 'dup-1' }), 'ask_id_conflict', 409)
+    assert.equal(store.getAsk('dup-1')!.status, 'answered')
+    assert.equal(JSON.parse(store.getAsk('dup-1')!.resultJson!).x, 'original answer')
+
+    const p2 = service.createAsk({ ...BASE_SPEC, id: 'dup-2' })
+    void p2.catch(() => {})
+    await sleep(15)
+    await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, id: 'dup-2' }), 'ask_id_conflict', 409)
+    await service.cancelAsk('dup-2')
+    await p2
+    await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, id: 'dup-2' }), 'ask_id_conflict', 409)
   })
 
-  it('corrupted AskRow specJson in mirror fails explicitly with store_data_corrupted instead of raw SyntaxError/TypeError', async () => {
-    const ctx = await openService()
-    try {
-      const asksMap = (ctx.store as unknown as { askRepo: { asks: Map<string, { id: string; conversationId: number; specJson: string; status: string; createdAt: number }> } }).askRepo.asks
-      asksMap.set('corrupt-1', {
-        id: 'corrupt-1',
-        conversationId: 1,
-        specJson: '{"not":"an-ask-spec"}',
-        status: 'pending',
-        createdAt: 1,
-      })
-      assert.throws(
-        () => ctx.service.getAsk('corrupt-1'),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_data_corrupted',
-      )
-      await assert.rejects(
-        () => ctx.service.answerAsk('corrupt-1', { x: 'v' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_data_corrupted',
-      )
+  it('CAS expectedStateSeq: stale client seq 409, live seq advance supersedes, unwatermarked guard, concurrent race settles once', async (t) => {
+    const { service, store } = await openService(t)
 
-      // Service reads reuse the store validator: a spec whose status disagrees with its row (or whose
-      // conversationId disagrees) is rejected exactly like on load/write instead of being served as-is.
-      const validSpec = {
-        id: 'skew-1',
-        conversationId: 1,
-        title: 'skewed',
-        status: 'answered',
-        createdAt: 1,
-        fields: [],
-      }
-      for (const specJson of [JSON.stringify(validSpec), JSON.stringify({ ...validSpec, status: 'pending', conversationId: 2 })]) {
-        asksMap.set('skew-1', { id: 'skew-1', conversationId: 1, specJson, status: 'pending', createdAt: 1 })
-        assert.throws(
-          () => ctx.service.getAsk('skew-1'),
-          (err: unknown) => err instanceof HelmxError && err.code === 'store_data_corrupted',
-        )
-      }
-      asksMap.delete('skew-1')
-    } finally {
-      await ctx.close()
-    }
+    // 1. Static expectedStateSeq without conv row: stale 9 -> 409, matching 10 / omitted -> answered
+    const pa = service.createAsk({ ...BASE_SPEC, expectedStateSeq: 10, title: 'CAS' })
+    void pa.catch(() => {})
+    await sleep(15)
+    const askA = service.listAsks('pending')[0]!
+    await assertRejectsCode(() => service.answerAsk(askA.id, { x: 'v' }, 9), 'ask_state_conflict', 409)
+    assert.equal((await service.answerAsk(askA.id, { x: 'v' }, 10)).status, 'answered')
+    assert.equal((await settlesWithin(pa, 'matching seq')).status, 'answered')
+
+    const pb = service.createAsk({ ...BASE_SPEC, expectedStateSeq: 5, title: 'CAS omitted' })
+    await sleep(15)
+    assert.equal((await service.answerAsk(service.listAsks('pending')[0]!.id, { x: 'v' })).status, 'answered')
+    assert.equal((await settlesWithin(pb, 'omitted seq')).status, 'answered')
+
+    // 2. Live conversation stateChangeSeq atomics
+    store.upsertConv(makeConvMeta(1, { stateChangeSeq: 5, model: '' }))
+    await store.flushPublic()
+
+    const p1 = service.createAsk({ ...BASE_SPEC, id: 'cas-match', expectedStateSeq: 5 })
+    await sleep(15)
+    assert.equal((await service.answerAsk('cas-match', { x: 'ok' }, 5)).status, 'answered')
+    assert.equal((await settlesWithin(p1, 'cas-match')).status, 'answered')
+
+    const p2 = service.createAsk({ ...BASE_SPEC, id: 'cas-stale', expectedStateSeq: 5 })
+    await sleep(15)
+    store.upsertConv(makeConvMeta(1, { stateChangeSeq: 6, model: '' }))
+    await store.flushPublic()
+    assert.equal((await service.answerAsk('cas-stale', { x: 'late' }, 5)).status, 'superseded')
+    const s2 = await settlesWithin(p2, 'cas-stale')
+    assert.deepEqual([s2.status, s2.answers], ['superseded', {}])
+    assert.deepEqual([store.getAsk('cas-stale')!.status, store.getAsk('cas-stale')!.resultJson], ['superseded', undefined])
+
+    // 3. Unwatermarked ask + client seq vs live seq (6): 5 -> 409 pending, 6 -> answered
+    const p3 = service.createAsk({ ...BASE_SPEC, id: 'cas-client-only' })
+    await sleep(15)
+    await assertRejectsCode(() => service.answerAsk('cas-client-only', { x: 'old' }, 5), 'ask_state_conflict', 409)
+    assert.equal(store.getAsk('cas-client-only')!.status, 'pending')
+    assert.equal((await service.answerAsk('cas-client-only', { x: 'fresh' }, 6)).status, 'answered')
+    assert.deepEqual((await settlesWithin(p3, 'cas-client-only')).answers, { x: 'fresh' })
+
+    // 4. Concurrent answerAsk in same tick: exactly one wins, other gets ask_already_settled
+    const p4 = service.createAsk({ ...BASE_SPEC, id: 'cas-race', expectedStateSeq: 6 })
+    await sleep(15)
+    const [first, second] = await Promise.allSettled([
+      service.answerAsk('cas-race', { x: 'winner' }, 6),
+      service.answerAsk('cas-race', { x: 'loser' }, 6),
+    ])
+    assert.equal(first.status, 'fulfilled')
+    assert.equal(second.status, 'rejected')
+    assert.ok(second.reason instanceof HelmxError && second.reason.code === 'ask_already_settled')
+    assert.deepEqual((await settlesWithin(p4, 'cas-race')).answers, { x: 'winner' })
   })
 
-  it('choice, model, defaultValue, and hint fields persist, validate strictly, and clean up', async () => {
-    const ctx = await openService()
-    try {
-      const pChoice = ctx.service.createAsk({
-        ...baseSpec,
-        id: 'ask-choice-valid',
-        title: { en: 'Clarify', 'zh-CN': '澄清' },
-        hint: { en: 'Hint text', 'zh-CN': '提示文案' },
-        fields: [
-          {
-            name: 'strategy',
-            label: { en: 'Strategy', 'zh-CN': '策略' },
-            type: 'choice',
-            required: true,
-            defaultValue: 'fast',
-            options: [
-              { label: { en: 'Fast', 'zh-CN': '快速' }, description: { en: 'Low latency', 'zh-CN': '低延迟' }, value: 'fast' },
-              { label: { en: 'Safe', 'zh-CN': '稳妥' }, value: 'safe' },
-            ],
-          },
-          {
-            name: 'executionModel',
-            label: { en: 'Model', 'zh-CN': '模型' },
-            type: 'model',
-            defaultValue: 'tier/strong',
-            thinkingLevelField: 'executionThinkingLevel',
-          },
-        ],
-      })
-      await new Promise((r) => setTimeout(r, 20))
-      const stored = ctx.service.getAsk('ask-choice-valid')
-      assert.ok(stored)
-      assert.deepEqual(stored.hint, { en: 'Hint text', 'zh-CN': '提示文案' })
-      assert.equal(stored.fields[0]?.type, 'choice')
-      assert.equal(stored.fields[0]?.defaultValue, 'fast')
-      assert.deepEqual(stored.fields[0]?.options?.[0]?.description, { en: 'Low latency', 'zh-CN': '低延迟' })
-      assert.equal(stored.fields[1]?.type, 'model')
-      assert.equal(stored.fields[1]?.defaultValue, 'tier/strong')
-      assert.equal(stored.fields[1]?.thinkingLevelField, 'executionThinkingLevel')
+  it('corrupted AskRow specJson or status/conversationId skew throws store_data_corrupted', async (t) => {
+    const { service, store } = await openService(t)
+    const asksMap = (store as unknown as { askRepo: { asks: Map<string, { id: string; conversationId: number; specJson: string; status: string; createdAt: number }> } }).askRepo.asks
 
-      await assert.rejects(
-        () => ctx.service.answerAsk('ask-choice-valid', { strategy: 'nonexistent', executionModel: 'tier/strong' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      await assert.rejects(
-        () =>
-          ctx.service.answerAsk('ask-choice-valid', {
-            strategy: 'safe',
-            executionModel: 'openai/gpt-5',
-            executionThinkingLevel: 123 as unknown as string,
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      await ctx.service.answerAsk('ask-choice-valid', {
-        strategy: 'safe',
-        executionModel: 'openai/gpt-5',
-        executionThinkingLevel: 'high',
-      })
-      const answered = await assertSettlesWithin(pChoice, 2_000, 'choice+model answer')
-      assert.equal(answered.status, 'answered')
-      assert.deepEqual(answered.answers, {
-        strategy: 'safe',
-        executionModel: 'openai/gpt-5',
-        executionThinkingLevel: 'high',
-      })
+    asksMap.set('corrupt-1', { id: 'corrupt-1', conversationId: 1, specJson: '{"not":"an-ask-spec"}', status: 'pending', createdAt: 1 })
+    assert.throws(() => service.getAsk('corrupt-1'), (e: unknown) => e instanceof HelmxError && e.code === 'store_data_corrupted')
+    await assertRejectsCode(() => service.answerAsk('corrupt-1', { x: 'v' }), 'store_data_corrupted')
 
-      await assert.rejects(
-        () =>
-          ctx.service.createAsk({
-            ...baseSpec,
-            id: 'ask-thinking-non-model',
-            fields: [{ name: 'note', label: 'Note', type: 'text', thinkingLevelField: 'noteThinking' }],
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      await assert.rejects(
-        () =>
-          ctx.service.createAsk({
-            ...baseSpec,
-            id: 'ask-thinking-blank',
-            fields: [{ name: 'model', label: 'Model', type: 'model', thinkingLevelField: '   ' }],
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      await assert.rejects(
-        () =>
-          ctx.service.createAsk({
-            ...baseSpec,
-            id: 'ask-thinking-collide',
-            fields: [
-              { name: 'model', label: 'Model', type: 'model', thinkingLevelField: 'notes' },
-              { name: 'notes', label: 'Notes', type: 'text' },
-            ],
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      await assert.rejects(
-        () =>
-          ctx.service.createAsk({
-            ...baseSpec,
-            id: 'ask-thinking-dup',
-            fields: [
-              { name: 'm1', label: 'M1', type: 'model', thinkingLevelField: 'lvl' },
-              { name: 'm2', label: 'M2', type: 'model', thinkingLevelField: 'lvl' },
-            ],
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-
-      await assert.rejects(
-        () =>
-          ctx.service.createAsk({
-            ...baseSpec,
-            id: 'ask-bad-choice-default',
-            fields: [
-              {
-                name: 'strategy',
-                label: 'Strategy',
-                type: 'choice',
-                defaultValue: 'unknown',
-                options: [{ label: 'Fast', value: 'fast' }],
-              },
-            ],
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-
-      await assert.rejects(
-        () =>
-          ctx.service.createAsk({
-            ...baseSpec,
-            id: 'ask-bad-confirm-default',
-            fields: [
-              {
-                name: 'ok',
-                label: 'Confirm',
-                type: 'confirm',
-                defaultValue: 'maybe',
-              },
-            ],
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-    } finally {
-      await ctx.close()
+    const valid = { id: 'skew-1', conversationId: 1, title: 'skewed', status: 'answered', createdAt: 1, fields: [] }
+    for (const specJson of [JSON.stringify(valid), JSON.stringify({ ...valid, status: 'pending', conversationId: 2 })]) {
+      asksMap.set('skew-1', { id: 'skew-1', conversationId: 1, specJson, status: 'pending', createdAt: 1 })
+      assert.throws(() => service.getAsk('skew-1'), (e: unknown) => e instanceof HelmxError && e.code === 'store_data_corrupted')
     }
+    asksMap.delete('skew-1')
   })
+})
 
-  it('question kind, multi-choice string[], allowCustom, multiline/confirm labels, redaction on ask.resolved, and supersedeOrphanedByOwner', async () => {
-    const ctx = await openService()
-    try {
-      const serviceWithRedact = new AskService({
-        store: ctx.store,
-        redact: (text) => text.replaceAll('SECRET_VAL', '[REDACTED]'),
-        onEvent: (type, payload) => {
-          ctx.events.push({ type, payload })
+describe('Ask field schemas, question kind, and A6 spec/answer redaction', () => {
+  it('choice, model, thinkingLevelField, defaultValue, and hint persist and validate strictly', async (t) => {
+    const { service } = await openService(t)
+    const pChoice = service.createAsk({
+      ...BASE_SPEC, id: 'ask-choice-valid',
+      title: { en: 'Clarify', 'zh-CN': '澄清' }, hint: { en: 'Hint text', 'zh-CN': '提示文案' },
+      fields: [
+        {
+          name: 'strategy', label: { en: 'Strategy', 'zh-CN': '策略' }, type: 'choice', required: true, defaultValue: 'fast',
+          options: [
+            { label: { en: 'Fast', 'zh-CN': '快速' }, description: { en: 'Low latency', 'zh-CN': '低延迟' }, value: 'fast' },
+            { label: { en: 'Safe', 'zh-CN': '稳妥' }, value: 'safe' },
+          ],
         },
-        onConvPendingChanged: (id) => ctx.pendingChanged.push(id),
-      })
+        { name: 'executionModel', label: { en: 'Model', 'zh-CN': '模型' }, type: 'model', defaultValue: 'tier/strong', thinkingLevelField: 'executionThinkingLevel' },
+      ],
+    })
+    await sleep(15)
+    const stored = service.getAsk('ask-choice-valid')!
+    assert.deepEqual(stored.hint, { en: 'Hint text', 'zh-CN': '提示文案' })
+    assert.deepEqual([stored.fields[0]?.type, stored.fields[0]?.defaultValue], ['choice', 'fast'])
+    assert.deepEqual(stored.fields[0]?.options?.[0]?.description, { en: 'Low latency', 'zh-CN': '低延迟' })
+    assert.deepEqual([stored.fields[1]?.type, stored.fields[1]?.defaultValue, stored.fields[1]?.thinkingLevelField], ['model', 'tier/strong', 'executionThinkingLevel'])
 
-      // Invalid cross-field flags reject strictly
-      await assert.rejects(
-        () =>
-          serviceWithRedact.createAsk({
-            conversationId: 1,
-            kind: 'question',
-            title: 'Bad multi',
-            fields: [{ name: 'q', label: 'Q', type: 'text', multiple: true }],
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      await assert.rejects(
-        () =>
-          serviceWithRedact.createAsk({
-            conversationId: 1,
-            kind: 'question',
-            title: 'Bad strict choice placeholder',
-            fields: [
-              {
-                name: 'q',
-                label: 'Q',
-                type: 'choice',
-                allowCustom: false,
-                placeholder: 'No custom allowed',
-                options: [{ value: 'a', label: 'A' }],
-              },
-            ],
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
+    await assertRejectsCode(() => service.answerAsk('ask-choice-valid', { strategy: 'nonexistent', executionModel: 'tier/strong' }), 'validation_error')
+    await assertRejectsCode(() => service.answerAsk('ask-choice-valid', { strategy: 'safe', executionModel: 'openai/gpt-5', executionThinkingLevel: 123 as never }), 'validation_error')
+    await service.answerAsk('ask-choice-valid', { strategy: 'safe', executionModel: 'openai/gpt-5', executionThinkingLevel: 'high' })
+    assert.deepEqual((await settlesWithin(pChoice, 'choice+model')).answers, { strategy: 'safe', executionModel: 'openai/gpt-5', executionThinkingLevel: 'high' })
 
-      const pQuestion = serviceWithRedact.createAsk({
-        conversationId: 1,
-        kind: 'question',
-        ownerPluginId: 'core:ask_user',
-        title: { en: 'Clarify', 'zh-CN': '澄清' },
-        fields: [
-          {
-            name: 'targets',
-            label: 'Targets',
-            type: 'choice',
-            multiple: true,
-            allowCustom: true,
-            required: true,
-            defaultValue: ['web'],
-            options: [
-              { value: 'web', label: 'Web', recommended: true },
-              { value: 'cli', label: 'CLI' },
-            ],
-          },
-          {
-            name: 'envChoice',
-            label: 'Env',
-            type: 'choice',
-            allowCustom: true,
-            required: true,
-            options: [
-              { value: 'prod', label: 'Prod' },
-              { value: 'stage', label: 'Staging' },
-            ],
-          },
-          {
-            name: 'notes',
-            label: 'Notes',
-            type: 'text',
-            multiline: true,
-            placeholder: 'Details...',
-          },
-          {
-            name: 'proceed',
-            label: 'Proceed?',
-            type: 'confirm',
-            confirmLabel: 'Go ahead',
-            rejectLabel: 'Skip step',
-          },
-        ],
-      })
-      await new Promise((r) => setTimeout(r, 20))
-      const created = serviceWithRedact.listAsks('pending')[0]!
-      assert.equal(created.kind, 'question')
-      assert.equal(created.fields[0]?.multiple, true)
-      assert.deepEqual(created.fields[0]?.defaultValue, ['web'])
-      assert.equal(created.fields[0]?.options?.[0]?.recommended, true)
-
-      // Multi-choice validation rejects non-array, empty array (when required), and duplicates
-      await assert.rejects(
-        () => serviceWithRedact.answerAsk(created.id, { targets: 'web', envChoice: 'prod' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      await assert.rejects(
-        () => serviceWithRedact.answerAsk(created.id, { targets: [], envChoice: 'prod' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      await assert.rejects(
-        () => serviceWithRedact.answerAsk(created.id, { targets: ['web', 'web'], envChoice: 'prod' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-
-      // Strict choice (allowCustom omitted/false) still rejects custom strings
-      const pStrict = serviceWithRedact.createAsk({
-        conversationId: 1,
-        kind: 'approval',
-        title: 'Strict Approval',
-        fields: [
-          {
-            name: 'decision',
-            label: 'Decision',
-            type: 'choice',
-            required: true,
-            options: [{ value: 'ok', label: 'OK' }],
-          },
-        ],
-      })
-      await new Promise((r) => setTimeout(r, 20))
-      const strictAsk = serviceWithRedact.listAsks('pending').find((a) => a.title === 'Strict Approval')!
-      await assert.rejects(
-        () => serviceWithRedact.answerAsk(strictAsk.id, { decision: 'custom-rogue' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-      await serviceWithRedact.cancelAsk(strictAsk.id)
-      await pStrict
-
-      // Valid multi-choice + custom value + SecretStash redaction
-      await serviceWithRedact.answerAsk(created.id, {
-        targets: ['web', 'custom-SECRET_VAL'],
-        envChoice: 'my-custom-env-SECRET_VAL',
-        notes: 'line1\nSECRET_VAL',
-        proceed: 'true',
-      })
-      const result = await assertSettlesWithin(pQuestion, 2_000, 'question answer')
-      assert.equal(result.status, 'answered')
-      assert.deepEqual(result.answers, {
-        targets: ['web', 'custom-[REDACTED]'],
-        envChoice: 'my-custom-env-[REDACTED]',
-        notes: 'line1\n[REDACTED]',
-        proceed: 'true',
-      })
-      const resolvedEvent = ctx.events.find(
-        (e) => e.type === 'ask.resolved' && (e.payload as { askId?: string }).askId === created.id,
-      )
-      assert.ok(resolvedEvent, 'ask.resolved event emitted')
-      assert.deepEqual((resolvedEvent!.payload as { answers?: unknown }).answers, {
-        targets: ['web', 'custom-[REDACTED]'],
-        envChoice: 'my-custom-env-[REDACTED]',
-        notes: 'line1\n[REDACTED]',
-        proceed: 'true',
-      })
-
-      // supersedeOrphanedByOwner settles only matching pending asks
-      const pOwn = serviceWithRedact.createAsk({
-        conversationId: 1,
-        ownerPluginId: 'core:ask_user',
-        title: 'Orphaned user ask',
-        fields: [{ name: 'x', label: 'X', type: 'text' }],
-      })
-      const pOther = serviceWithRedact.createAsk({
-        conversationId: 1,
-        ownerPluginId: 'builtin:plan',
-        title: 'Other plugin ask',
-        fields: [{ name: 'x', label: 'X', type: 'text' }],
-      })
-      await new Promise((r) => setTimeout(r, 20))
-      const count = await serviceWithRedact.supersedeOrphanedByOwner('core:ask_user')
-      assert.equal(count, 1)
-      const ownRes = await assertSettlesWithin(pOwn, 2_000, 'orphan superseded')
-      assert.equal(ownRes.status, 'superseded')
-      assert.equal(serviceWithRedact.listAsks('pending').length, 1)
-      assert.equal(serviceWithRedact.listAsks('pending')[0]?.ownerPluginId, 'builtin:plan')
-      await serviceWithRedact.cancelAsk(serviceWithRedact.listAsks('pending')[0]!.id)
-      await pOther
-    } finally {
-      await ctx.close()
+    const invalidFieldSpecs = [
+      [{ name: 'note', label: 'Note', type: 'text' as const, thinkingLevelField: 'noteThinking' }],
+      [{ name: 'model', label: 'Model', type: 'model' as const, thinkingLevelField: '   ' }],
+      [{ name: 'model', label: 'Model', type: 'model' as const, thinkingLevelField: 'notes' }, { name: 'notes', label: 'Notes', type: 'text' as const }],
+      [{ name: 'm1', label: 'M1', type: 'model' as const, thinkingLevelField: 'lvl' }, { name: 'm2', label: 'M2', type: 'model' as const, thinkingLevelField: 'lvl' }],
+      [{ name: 'strategy', label: 'Strategy', type: 'choice' as const, defaultValue: 'unknown', options: [{ label: 'Fast', value: 'fast' }] }],
+      [{ name: 'ok', label: 'Confirm', type: 'confirm' as const, defaultValue: 'maybe' }],
+    ]
+    for (let i = 0; i < invalidFieldSpecs.length; i += 1) {
+      await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, id: `bad-field-${i}`, fields: invalidFieldSpecs[i]! }), 'validation_error')
     }
   })
 
-  it('A6: createAsk redacts all spec fields before spec_json/ask.upsert, rejects secret spec.id, and redacts validation errors', async () => {
-    const dir = join(rootDir, 'spec-redact')
-    const { SecretStash } = await import('../src/services/index.js')
+  it('question kind, multi-choice, allowCustom, redaction on ask.resolved, and supersedeOrphanedByOwner', async (t) => {
+    const { service, events } = await openService(t, { redact: (text) => text.replaceAll('SECRET_VAL', '[REDACTED]') })
+
+    await assertRejectsCode(() => service.createAsk({ conversationId: 1, kind: 'question', title: 'Bad multi', fields: [{ name: 'q', label: 'Q', type: 'text', multiple: true }] }), 'validation_error')
+    await assertRejectsCode(() => service.createAsk({
+      conversationId: 1, kind: 'question', title: 'Bad strict placeholder',
+      fields: [{ name: 'q', label: 'Q', type: 'choice', allowCustom: false, placeholder: 'No custom', options: [{ value: 'a', label: 'A' }] }],
+    }), 'validation_error')
+
+    const pQ = service.createAsk({
+      conversationId: 1, kind: 'question', ownerPluginId: 'core:ask_user', title: { en: 'Clarify', 'zh-CN': '澄清' },
+      fields: [
+        { name: 'targets', label: 'Targets', type: 'choice', multiple: true, allowCustom: true, required: true, defaultValue: ['web'], options: [{ value: 'web', label: 'Web', recommended: true }, { value: 'cli', label: 'CLI' }] },
+        { name: 'envChoice', label: 'Env', type: 'choice', allowCustom: true, required: true, options: [{ value: 'prod', label: 'Prod' }, { value: 'stage', label: 'Staging' }] },
+        { name: 'notes', label: 'Notes', type: 'text', multiline: true, placeholder: 'Details...' },
+        { name: 'proceed', label: 'Proceed?', type: 'confirm', confirmLabel: 'Go ahead', rejectLabel: 'Skip step' },
+      ],
+    })
+    await sleep(15)
+    const created = service.listAsks('pending')[0]!
+    assert.deepEqual([created.kind, created.fields[0]?.multiple, created.fields[0]?.defaultValue, created.fields[0]?.options?.[0]?.recommended], ['question', true, ['web'], true])
+
+    for (const bad of [{ targets: 'web', envChoice: 'prod' }, { targets: [], envChoice: 'prod' }, { targets: ['web', 'web'], envChoice: 'prod' }]) {
+      await assertRejectsCode(() => service.answerAsk(created.id, bad as never), 'validation_error')
+    }
+
+    // Strict choice rejects custom strings
+    const pStrict = service.createAsk({
+      conversationId: 1, kind: 'approval', title: 'Strict Approval',
+      fields: [{ name: 'decision', label: 'Decision', type: 'choice', required: true, options: [{ value: 'ok', label: 'OK' }] }],
+    })
+    await sleep(15)
+    const strictId = service.listAsks('pending').find((a) => a.title === 'Strict Approval')!.id
+    await assertRejectsCode(() => service.answerAsk(strictId, { decision: 'custom-rogue' }), 'validation_error')
+    await service.cancelAsk(strictId)
+    await pStrict
+
+    await service.answerAsk(created.id, { targets: ['web', 'custom-SECRET_VAL'], envChoice: 'my-custom-env-SECRET_VAL', notes: 'line1\nSECRET_VAL', proceed: 'true' })
+    const expectedAnswers = { targets: ['web', 'custom-[REDACTED]'], envChoice: 'my-custom-env-[REDACTED]', notes: 'line1\n[REDACTED]', proceed: 'true' }
+    const result = await settlesWithin(pQ, 'question answer')
+    assert.equal(result.status, 'answered')
+    assert.deepEqual(result.answers, expectedAnswers)
+    const resolvedEvt = events.find((e) => e.type === 'ask.resolved' && (e.payload as { askId?: string }).askId === created.id)
+    assert.deepEqual((resolvedEvt?.payload as { answers?: unknown })?.answers, expectedAnswers)
+
+    // supersedeOrphanedByOwner settles only matching owner
+    const pOwn = service.createAsk({ conversationId: 1, ownerPluginId: 'core:ask_user', title: 'Orphaned', fields: [{ name: 'x', label: 'X', type: 'text' }] })
+    const pOther = service.createAsk({ conversationId: 1, ownerPluginId: 'builtin:plan', title: 'Other', fields: [{ name: 'x', label: 'X', type: 'text' }] })
+    await sleep(15)
+    assert.equal(await service.supersedeOrphanedByOwner('core:ask_user'), 1)
+    assert.equal((await settlesWithin(pOwn, 'orphan superseded')).status, 'superseded')
+    assert.equal(service.listAsks('pending').length, 1)
+    assert.equal(service.listAsks('pending')[0]?.ownerPluginId, 'builtin:plan')
+    await service.cancelAsk(service.listAsks('pending')[0]!.id)
+    await pOther
+  })
+
+  it('A6: createAsk redacts all spec fields before spec_json/ask.upsert, rejects secret spec.id, and redacts validation errors', async (t) => {
     const stash = new SecretStash()
-    stash.addRedaction('SEC_TITLE')
-    stash.addRedaction('SEC_DESC')
-    stash.addRedaction('SEC_HINT')
-    stash.addRedaction('SEC_OWNER')
-    stash.addRedaction('SEC_FIELD_1')
-    stash.addRedaction('SEC_FIELD_2')
-    stash.addRedaction('SEC_LABEL')
-    stash.addRedaction('SEC_OPT_A')
-    stash.addRedaction('SEC_OPT_B')
-    stash.addRedaction('SEC_PH')
-    stash.addRedaction('SEC_CONFIRM')
-    stash.addRedaction('SEC_REJECT')
-    stash.addRedaction('SEC_THINK')
-    stash.addRedaction('SEC_BAD_ID')
-    const db = await openHelmxDatabase(dir)
-    const store = new HelmxStore(db, {})
-    await store.load()
-    const events: Array<{ type: string; payload: unknown }> = []
-    const svc = new AskService({
-      store,
-      onEvent: (type, payload) => events.push({ type, payload }),
-      onConvPendingChanged: () => {},
-      redact: (t) => stash.redact(t),
+    const secrets = [
+      'SEC_TITLE', 'SEC_DESC', 'SEC_HINT', 'SEC_OWNER', 'SEC_FIELD_1', 'SEC_FIELD_2',
+      'SEC_LABEL', 'SEC_OPT_A', 'SEC_OPT_B', 'SEC_PH', 'SEC_CONFIRM', 'SEC_REJECT', 'SEC_THINK', 'SEC_BAD_ID',
+    ]
+    for (const s of secrets) stash.addRedaction(s)
+    const { service, store, events } = await openService(t, { redact: (txt) => stash.redact(txt) })
+
+    const errBadId = (await assertRejectsCode(
+      () => service.createAsk({ id: 'ask-SEC_BAD_ID', conversationId: 1, title: 'Bad ID', fields: [{ name: 'ok', label: 'OK', type: 'confirm' }] }),
+      'validation_error',
+    )) as HelmxError
+    assert.equal(errBadId.message.includes('SEC_BAD_ID'), false)
+
+    const errCollide = (await assertRejectsCode(
+      () => service.createAsk({ conversationId: 1, title: 'Collide', fields: [{ name: 'f-SEC_FIELD_1', label: 'F1', type: 'text' }, { name: 'f-SEC_FIELD_2', label: 'F2', type: 'text' }] }),
+      'validation_error',
+    )) as HelmxError
+    assert.equal(errCollide.message.includes('SEC_FIELD_1') || errCollide.message.includes('SEC_FIELD_2'), false)
+
+    const askP = service.createAsk({
+      id: 'ask-redacted-full-1', conversationId: 1, ownerPluginId: 'plugin:SEC_OWNER',
+      title: { en: 'Title SEC_TITLE', 'zh-CN': '标题 SEC_TITLE' }, description: { en: 'Desc SEC_DESC' }, hint: 'Hint SEC_HINT',
+      fields: [
+        {
+          name: 'field_SEC_FIELD_1', label: { en: 'Pick SEC_LABEL' }, type: 'choice', multiple: true, allowCustom: true,
+          placeholder: 'Type SEC_PH', defaultValue: ['opt_SEC_OPT_A'],
+          options: [{ value: 'opt_SEC_OPT_A', label: { en: 'Opt SEC_LABEL' }, description: 'Opt desc SEC_DESC' }, { value: 'opt_SEC_OPT_B', label: 'Other' }],
+        },
+        { name: 'confirm_k', label: 'Proceed?', type: 'confirm', confirmLabel: 'Yes SEC_CONFIRM', rejectLabel: 'No SEC_REJECT' },
+        { name: 'model_k', label: 'Model', type: 'model', thinkingLevelField: 'think_SEC_THINK' },
+      ],
     })
+    await sleep(20)
 
-    try {
-      // 1. Secret spec.id rejected explicitly without echoing raw value
-      await assert.rejects(
-        () =>
-          svc.createAsk({
-            id: 'ask-SEC_BAD_ID',
-            conversationId: 1,
-            title: 'Bad ID',
-            fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
-          }),
-        (e: unknown) =>
-          e instanceof HelmxError &&
-          e.code === 'validation_error' &&
-          !e.message.includes('SEC_BAD_ID'),
-      )
-
-      // 2. Colliding field names after redaction fail validation without echoing raw names
-      await assert.rejects(
-        () =>
-          svc.createAsk({
-            conversationId: 1,
-            title: 'Collide',
-            fields: [
-              { name: 'f-SEC_FIELD_1', label: 'F1', type: 'text' },
-              { name: 'f-SEC_FIELD_2', label: 'F2', type: 'text' },
-            ],
-          }),
-        (e: unknown) =>
-          e instanceof HelmxError &&
-          e.code === 'validation_error' &&
-          !e.message.includes('SEC_FIELD_1') &&
-          !e.message.includes('SEC_FIELD_2'),
-      )
-
-      // 3. Full spec redaction across title, description, hint, ownerPluginId, fields[], options[], defaultValue, localized maps
-      const askPromise = svc.createAsk({
-        id: 'ask-redacted-full-1',
-        conversationId: 1,
-        ownerPluginId: 'plugin:SEC_OWNER',
-        title: { en: 'Title SEC_TITLE', 'zh-CN': '标题 SEC_TITLE' },
-        description: { en: 'Desc SEC_DESC' },
-        hint: 'Hint SEC_HINT',
-        fields: [
-          {
-            name: 'field_SEC_FIELD_1',
-            label: { en: 'Pick SEC_LABEL' },
-            type: 'choice',
-            multiple: true,
-            allowCustom: true,
-            placeholder: 'Type SEC_PH',
-            options: [
-              { value: 'opt_SEC_OPT_A', label: { en: 'Opt SEC_LABEL' }, description: 'Opt desc SEC_DESC' },
-              { value: 'opt_SEC_OPT_B', label: 'Other' },
-            ],
-            defaultValue: ['opt_SEC_OPT_A'],
-          },
-          {
-            name: 'confirm_k',
-            label: 'Proceed?',
-            type: 'confirm',
-            confirmLabel: 'Yes SEC_CONFIRM',
-            rejectLabel: 'No SEC_REJECT',
-          },
-          {
-            name: 'model_k',
-            label: 'Model',
-            type: 'model',
-            thinkingLevelField: 'think_SEC_THINK',
-          },
-        ],
-      })
-      await new Promise((r) => setTimeout(r, 25))
-
-      const persisted = svc.getAsk('ask-redacted-full-1')
-      assert.ok(persisted)
-      const persistedJson = JSON.stringify(persisted)
-      for (const secret of [
-        'SEC_TITLE',
-        'SEC_DESC',
-        'SEC_HINT',
-        'SEC_OWNER',
-        'SEC_FIELD_1',
-        'SEC_LABEL',
-        'SEC_OPT_A',
-        'SEC_OPT_B',
-        'SEC_PH',
-        'SEC_CONFIRM',
-        'SEC_REJECT',
-        'SEC_THINK',
-      ]) {
-        assert.equal(persistedJson.includes(secret), false, `persisted AskSpec must not leak ${secret}`)
-      }
-      const upsert = events.find((e) => e.type === 'ask.upsert')
-      assert.ok(upsert)
-      const upsertJson = JSON.stringify(upsert!.payload)
-      assert.equal(upsertJson.includes('SEC_TITLE'), false)
-      assert.equal(upsertJson.includes('SEC_OPT_A'), false)
-      assert.equal(upsertJson.includes('SEC_THINK'), false)
-      assert.equal(persisted!.fields[0]!.name, 'field_[REDACTED]')
-      assert.deepEqual(persisted!.fields[0]!.defaultValue, ['opt_[REDACTED]'])
-
-      // Also verify raw DB row spec_json has zero unredacted secrets
-      const row = store.getAsk('ask-redacted-full-1')
-      assert.ok(row && !row.specJson.includes('SEC_OPT_A') && !row.specJson.includes('SEC_TITLE'))
-
-      // Error message on answer validation mismatch also redacts unknown/invalid keys
-      await assert.rejects(
-        () => svc.answerAsk('ask-redacted-full-1', { 'bad-SEC_TITLE': 'x' }),
-        (e: unknown) => e instanceof HelmxError && !e.message.includes('SEC_TITLE'),
-      )
-
-      await svc.cancelAsk('ask-redacted-full-1')
-      await askPromise
-    } finally {
-      await store.close()
-      await db.close()
-      void dir
+    const persisted = service.getAsk('ask-redacted-full-1')!
+    const persistedJson = JSON.stringify(persisted)
+    for (const s of secrets.filter((k) => k !== 'SEC_FIELD_2' && k !== 'SEC_BAD_ID')) {
+      assert.equal(persistedJson.includes(s), false, `persisted AskSpec must not leak ${s}`)
     }
+    const upsertJson = JSON.stringify(events.find((e) => e.type === 'ask.upsert')!.payload)
+    assert.equal(upsertJson.includes('SEC_TITLE') || upsertJson.includes('SEC_OPT_A') || upsertJson.includes('SEC_THINK'), false)
+    assert.equal(persisted.fields[0]!.name, 'field_[REDACTED]')
+    assert.deepEqual(persisted.fields[0]!.defaultValue, ['opt_[REDACTED]'])
+
+    const row = store.getAsk('ask-redacted-full-1')!
+    assert.equal(row.specJson.includes('SEC_OPT_A') || row.specJson.includes('SEC_TITLE'), false)
+
+    await assert.rejects(
+      () => service.answerAsk('ask-redacted-full-1', { 'bad-SEC_TITLE': 'x' }),
+      (e: unknown) => e instanceof HelmxError && !e.message.includes('SEC_TITLE'),
+    )
+    await service.cancelAsk('ask-redacted-full-1')
+    await askP
   })
 })
