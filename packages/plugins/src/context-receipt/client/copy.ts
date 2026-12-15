@@ -1,11 +1,6 @@
 /** Bilingual (en + zh-CN) UI copy dictionary and label formatters for builtin:context-receipt (zero Emoji). */
 import type { LocalizedText } from '@helmx/ui'
-import type {
-  ContextReceiptChangeReason,
-  ContextReceiptOutcome,
-  ContextReceiptResetReason,
-  ContextReceiptSectionDiff,
-} from '../contracts.js'
+import type { ContextReceiptChangeReason, ContextReceiptOutcome, ContextReceiptResetReason, ContextReceiptSectionDiff } from '../contracts.js'
 import { formatCompactTokens, formatReceiptDurationMs } from './models.js'
 
 export const CONTEXT_RECEIPT_COPY = {
@@ -46,9 +41,7 @@ export const CONTEXT_RECEIPT_COPY = {
   sectionWarnBadge: { en: 'warn', 'zh-CN': '告警' },
 } as const satisfies Record<string, LocalizedText>
 
-export const OUTCOME_COPY: Readonly<
-  Record<Exclude<ContextReceiptOutcome, 'ok'>, { readonly en: string; readonly 'zh-CN': string }>
-> = {
+export const OUTCOME_COPY: Readonly<Record<Exclude<ContextReceiptOutcome, 'ok'>, { readonly en: string; readonly 'zh-CN': string }>> = {
   pending: CONTEXT_RECEIPT_COPY.outcomePending,
   error: CONTEXT_RECEIPT_COPY.outcomeError,
   aborted: CONTEXT_RECEIPT_COPY.outcomeAborted,
@@ -77,65 +70,34 @@ export const SECTION_DIFF_COPY: Readonly<Record<Exclude<ContextReceiptSectionDif
 }
 
 export interface ContextPillAriaParams {
-  readonly displayText: string
-  readonly isCompacting: boolean
-  readonly cacheHitPercent?: string
-  readonly seq?: number
-  readonly drifted?: boolean
-  readonly warnCount?: number
-  readonly outcome?: ContextReceiptOutcome
+  readonly displayText: string; readonly isCompacting: boolean; readonly cacheHitPercent?: string
+  readonly seq?: number; readonly drifted?: boolean; readonly warnCount?: number; readonly outcome?: ContextReceiptOutcome
 }
 
-export function contextPillAriaLabel(params: ContextPillAriaParams): LocalizedText {
-  if (params.isCompacting) return { en: 'Context: compacting…', 'zh-CN': '上下文：正在精简…' }
-  const enParts = [`Context ${params.displayText}`]
-  const zhParts = [`上下文 ${params.displayText}`]
-  if (params.seq !== undefined) {
-    enParts.push(`request #${params.seq}`)
-    zhParts.push(`第 ${params.seq} 次请求`)
-  }
-  if (params.cacheHitPercent !== undefined) {
-    enParts.push(`cache hit ${params.cacheHitPercent}`)
-    zhParts.push(`缓存命中 ${params.cacheHitPercent}`)
-  }
-  if (params.drifted) {
-    enParts.push('cache prefix drifted')
-    zhParts.push('前缀变化')
-  }
-  if (params.warnCount !== undefined && params.warnCount > 0) {
-    enParts.push(`${params.warnCount} warn sections`)
-    zhParts.push(`${params.warnCount} 项分段告警`)
-  }
-  if (params.outcome !== undefined && params.outcome !== 'pending' && params.outcome !== 'ok') {
-    enParts.push(OUTCOME_COPY[params.outcome].en.toLowerCase())
-    zhParts.push(OUTCOME_COPY[params.outcome]['zh-CN'])
-  }
-  return { en: enParts.join(', '), 'zh-CN': zhParts.join('，') }
+export function contextPillAriaLabel(p: ContextPillAriaParams): LocalizedText {
+  if (p.isCompacting) return { en: 'Context: compacting…', 'zh-CN': '上下文：正在精简…' }
+  const en = [`Context ${p.displayText}`]
+  const zh = [`上下文 ${p.displayText}`]
+  const add = (e: string, z: string) => { en.push(e); zh.push(z) }
+  if (p.seq !== undefined) add(`request #${p.seq}`, `第 ${p.seq} 次请求`)
+  if (p.cacheHitPercent !== undefined) add(`cache hit ${p.cacheHitPercent}`, `缓存命中 ${p.cacheHitPercent}`)
+  if (p.drifted) add('cache prefix drifted', '前缀变化')
+  if (p.warnCount !== undefined && p.warnCount > 0) add(`${p.warnCount} warn sections`, `${p.warnCount} 项分段告警`)
+  if (p.outcome !== undefined && p.outcome !== 'pending' && p.outcome !== 'ok') add(OUTCOME_COPY[p.outcome].en.toLowerCase(), OUTCOME_COPY[p.outcome]['zh-CN'])
+  return { en: en.join(', '), 'zh-CN': zh.join('，') }
 }
 
-export function contextReceiptSubtitle(model: string, seq: number, attempt: number, durationMs?: number): string {
-  const attemptSuffix = attempt > 1 ? ` · try ${attempt}` : ''
-  const durationSuffix = durationMs !== undefined ? ` · ${formatReceiptDurationMs(durationMs)}` : ''
-  return `${model} · #${seq}${attemptSuffix}${durationSuffix}`
-}
+export const contextReceiptSubtitle = (model: string, seq: number, attempt: number, durationMs?: number): string =>
+  `${model} · #${seq}${attempt > 1 ? ` · try ${attempt}` : ''}${durationMs !== undefined ? ` · ${formatReceiptDurationMs(durationMs)}` : ''}`
 
 export const requestLabel = (seq: number): LocalizedText => ({ en: `Request #${seq}`, 'zh-CN': `请求 #${seq}` })
-
-export function measuredBreakdownMeta(readTokens: number, writeTokens: number, uncachedTokens: number): LocalizedText {
-  const read = formatCompactTokens(readTokens)
-  const write = formatCompactTokens(writeTokens)
-  const uncached = formatCompactTokens(uncachedTokens)
-  return { en: `read ${read} / write ${write} / new ${uncached}`, 'zh-CN': `读 ${read} / 写 ${write} / 新输入 ${uncached}` }
-}
-
-export function detailsToggleLabel(sectionCount: number, toolCount: number, expanded: boolean): LocalizedText {
-  return expanded
+export const measuredBreakdownMeta = (readTokens: number, writeTokens: number, uncachedTokens: number): LocalizedText => ({
+  en: `read ${formatCompactTokens(readTokens)} / write ${formatCompactTokens(writeTokens)} / new ${formatCompactTokens(uncachedTokens)}`,
+  'zh-CN': `读 ${formatCompactTokens(readTokens)} / 写 ${formatCompactTokens(writeTokens)} / 新输入 ${formatCompactTokens(uncachedTokens)}`,
+})
+export const detailsToggleLabel = (sectionCount: number, toolCount: number, expanded: boolean): LocalizedText =>
+  expanded
     ? { en: 'Hide details', 'zh-CN': '收起明细' }
-    : {
-        en: `Show details (${sectionCount} sections · ${toolCount} tools)`,
-        'zh-CN': `查看明细（${sectionCount} 个分段 · ${toolCount} 个工具）`,
-      }
-}
-
+    : { en: `Show details (${sectionCount} sections · ${toolCount} tools)`, 'zh-CN': `查看明细（${sectionCount} 个分段 · ${toolCount} 个工具）` }
 export const historyMessagesMeta = (count: number): LocalizedText => ({ en: `${count} msgs`, 'zh-CN': `${count} 条` })
 export const warnSectionCountBadge = (count: number): LocalizedText => ({ en: `${count} warn`, 'zh-CN': `${count} 项告警` })

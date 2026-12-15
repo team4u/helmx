@@ -1,7 +1,4 @@
-/**
- * Bilingual display copy dictionary for builtin:steps client surfaces (en / zh-CN).
- * Zero Emoji; concise engineering language (Fast Refresh friendly).
- */
+/** Bilingual display copy dictionary for builtin:steps client surfaces (en / zh-CN). */
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import type { StepStatus, StepsSettledOutcome, StepsToolPresentationMeta } from './types.ts'
 import type { StepsTraySummary, StepsTrayVisualPhase } from './models.ts'
@@ -32,61 +29,42 @@ export const STEPS_COPY = {
 } as const satisfies Record<string, LocalizedText>
 
 const PHASE_COPY: Readonly<Record<StepsTrayVisualPhase, LocalizedText>> = {
-  completed: STEPS_COPY.statusCompleted,
-  completed_with_failures: STEPS_COPY.statusFailed,
-  working: STEPS_COPY.statusWorking,
-  paused: STEPS_COPY.statusPaused,
-  interrupted: STEPS_COPY.statusInterrupted,
-  pending: STEPS_COPY.statusPending,
+  completed: STEPS_COPY.statusCompleted, completed_with_failures: STEPS_COPY.statusFailed,
+  working: STEPS_COPY.statusWorking, paused: STEPS_COPY.statusPaused,
+  interrupted: STEPS_COPY.statusInterrupted, pending: STEPS_COPY.statusPending,
 }
 
 const STATIC_ITEM_COPY: Readonly<Record<Exclude<StepStatus, 'in_progress'>, LocalizedText>> = {
-  done: STEPS_COPY.statusDone,
-  failed: STEPS_COPY.statusFailed,
-  skipped: STEPS_COPY.statusSkipped,
-  pending: STEPS_COPY.statusPending,
+  done: STEPS_COPY.statusDone, failed: STEPS_COPY.statusFailed,
+  skipped: STEPS_COPY.statusSkipped, pending: STEPS_COPY.statusPending,
 }
 
-export function stepsHeaderStatusLabel(summary: StepsTraySummary, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  return resolveLocalizedText(PHASE_COPY[summary.phase], locale)
-}
+export const stepsHeaderStatusLabel = (summary: StepsTraySummary, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  resolveLocalizedText(PHASE_COPY[summary.phase], locale)
 
 export function stepsItemStatusLabel(
-  status: StepStatus,
-  isWorking: boolean,
-  settledOutcome: StepsSettledOutcome | undefined,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+  status: StepStatus, isWorking: boolean, settledOutcome: StepsSettledOutcome | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): string {
-  if (status === 'in_progress') {
-    const key = isWorking ? STEPS_COPY.statusWorking : settledOutcome === 'aborted' ? STEPS_COPY.statusInterrupted : STEPS_COPY.statusPaused
-    return resolveLocalizedText(key, locale)
-  }
-  return resolveLocalizedText(STATIC_ITEM_COPY[status], locale)
+  const key = status === 'in_progress'
+    ? (isWorking ? STEPS_COPY.statusWorking : settledOutcome === 'aborted' ? STEPS_COPY.statusInterrupted : STEPS_COPY.statusPaused)
+    : STATIC_ITEM_COPY[status]
+  return resolveLocalizedText(key, locale)
 }
 
 export function stepsTrayHeaderCount(summary: StepsTraySummary, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  if (summary.phase === 'completed') {
-    return isZh(locale) ? `已完成 ${summary.done}/${summary.total} 步` : `Completed ${summary.done}/${summary.total} steps`
-  }
-  if (summary.phase === 'completed_with_failures') {
-    return isZh(locale) ? `${summary.done}/${summary.total} 完成 · ${summary.failed} 项失败` : `${summary.done}/${summary.total} done · ${summary.failed} failed`
-  }
+  if (summary.phase === 'completed') return isZh(locale) ? `已完成 ${summary.done}/${summary.total} 步` : `Completed ${summary.done}/${summary.total} steps`
+  if (summary.phase === 'completed_with_failures') return isZh(locale) ? `${summary.done}/${summary.total} 完成 · ${summary.failed} 项失败` : `${summary.done}/${summary.total} done · ${summary.failed} failed`
   if (summary.phase === 'paused') return isZh(locale) ? '已暂停' : 'Paused'
   if (summary.phase === 'interrupted') return isZh(locale) ? '已中断' : 'Stopped'
   return isZh(locale) ? '步骤进度' : 'Steps'
 }
 
-export function stepsTrayFrontline(summary: StepsTraySummary, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string | undefined {
-  if (summary.phase === 'completed') return undefined
-  if (summary.activeTitle !== undefined) return summary.activeTitle
-  return isZh(locale) ? `共 ${summary.total} 步` : `${summary.total} steps`
-}
+export const stepsTrayFrontline = (summary: StepsTraySummary, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string | undefined =>
+  summary.phase === 'completed' ? undefined : summary.activeTitle ?? (isZh(locale) ? `共 ${summary.total} 步` : `${summary.total} steps`)
 
 export function stepsToolRowSummary(meta: StepsToolPresentationMeta, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   if (meta.cleared) return resolveLocalizedText(STEPS_COPY.toolCleared, locale)
-  if (meta.allTerminal && meta.failedCount === 0) {
-    return isZh(locale) ? `已完成 ${meta.done}/${meta.total} 步` : `Completed ${meta.done}/${meta.total}`
-  }
+  if (meta.allTerminal && meta.failedCount === 0) return isZh(locale) ? `已完成 ${meta.done}/${meta.total} 步` : `Completed ${meta.done}/${meta.total}`
   if (meta.inProgressTitle !== undefined) return meta.inProgressTitle
   if (meta.failedCount > 0) return isZh(locale) ? `${meta.failedCount} 项失败` : `${meta.failedCount} failed`
   return isZh(locale) ? `共 ${meta.total} 步` : `${meta.total} steps`

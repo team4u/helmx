@@ -1,13 +1,10 @@
-/**
- * Pure git-diff validation and `-z` / unified-diff parsers (zero Node/env side effects).
- */
+/** Pure git-diff validation and `-z` / unified-diff parsers (zero Node/env side effects). */
 import { HelmxError } from '@helmx/protocol'
 import type {
   GitDiffCommitEntry,
   GitDiffFileEntry,
   GitDiffFileStatus,
   GitDiffHunk,
-  GitDiffHunkRow,
   GitDiffSummary,
 } from './git-diff-types.js'
 
@@ -47,17 +44,10 @@ export function validateRelativeGitPath(rawPath: unknown, fieldName = 'filePath'
     throw new HelmxError('validation_error', `${fieldName} must not contain control characters`, 400, { fieldName })
   }
   if (rawPath.startsWith('/') || rawPath.includes('\\')) {
-    throw new HelmxError('validation_error', `${fieldName} must be a relative POSIX path without leading "/" or "\\"`, 400, {
-      fieldName,
-      value: rawPath,
-    })
+    throw new HelmxError('validation_error', `${fieldName} must be a relative POSIX path without leading "/" or "\\"`, 400, { fieldName, value: rawPath })
   }
-  const segments = rawPath.split('/')
-  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
-    throw new HelmxError('validation_error', `${fieldName} must not contain empty, ".", or ".." path segments`, 400, {
-      fieldName,
-      value: rawPath,
-    })
+  if (rawPath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')) {
+    throw new HelmxError('validation_error', `${fieldName} must not contain empty, ".", or ".." path segments`, 400, { fieldName, value: rawPath })
   }
   return rawPath
 }
@@ -65,9 +55,7 @@ export function validateRelativeGitPath(rawPath: unknown, fieldName = 'filePath'
 /** Validate a commit SHA (7..64 hex chars) to prevent flag injection or arbitrary ref resolution. */
 export function validateGitCommitSha(rawSha: unknown, fieldName = 'commit'): string {
   if (typeof rawSha !== 'string' || !COMMIT_SHA_RE.test(rawSha.trim())) {
-    throw new HelmxError('validation_error', `${fieldName} must be a 7-64 character hexadecimal commit SHA`, 400, {
-      fieldName,
-    })
+    throw new HelmxError('validation_error', `${fieldName} must be a 7-64 character hexadecimal commit SHA`, 400, { fieldName })
   }
   return rawSha.trim()
 }
@@ -86,40 +74,31 @@ export function parsePorcelainV2Z(output: string): ParsedPorcelainV2 {
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i]!
     if (token === '') continue
-    if (token.startsWith('# ')) {
-      if (token.startsWith('# branch.oid ')) {
-        const val = token.slice('# branch.oid '.length).trim()
-        if (val !== '' && val !== '(initial)') oid = val
-      } else if (token.startsWith('# branch.head ')) {
-        const val = token.slice('# branch.head '.length).trim()
-        branch = val === '' || val === '(detached)' ? 'HEAD' : val
-      } else if (token.startsWith('# branch.upstream ')) {
-        const val = token.slice('# branch.upstream '.length).trim()
-        if (val !== '') upstream = val
-      } else if (token.startsWith('# branch.ab ')) {
-        const match = /^\+(\d+)\s+-(\d+)$/.exec(token.slice('# branch.ab '.length).trim())
-        if (match !== null) {
-          ahead = Number.parseInt(match[1]!, 10)
-          behind = Number.parseInt(match[2]!, 10)
-        }
+    if (token.startsWith('# branch.oid ')) {
+      const val = token.slice(13).trim()
+      if (val !== '' && val !== '(initial)') oid = val
+    } else if (token.startsWith('# branch.head ')) {
+      const val = token.slice(14).trim()
+      branch = val === '' || val === '(detached)' ? 'HEAD' : val
+    } else if (token.startsWith('# branch.upstream ')) {
+      const val = token.slice(18).trim()
+      if (val !== '') upstream = val
+    } else if (token.startsWith('# branch.ab ')) {
+      const match = /^\+(\d+)\s+-(\d+)$/.exec(token.slice(12).trim())
+      if (match) {
+        ahead = Number.parseInt(match[1]!, 10)
+        behind = Number.parseInt(match[2]!, 10)
       }
-      continue
-    }
-    if (token.startsWith('? ')) {
+    } else if (token.startsWith('? ')) {
       dirtyFileCount += 1
       const path = token.slice(2)
       if (path !== '') untrackedPaths.push(path)
-      continue
-    }
-    if (token.startsWith('1 ') || token.startsWith('u ')) {
+    } else if (token.startsWith('1 ') || token.startsWith('u ')) {
       dirtyFileCount += 1
-      continue
-    }
-    if (token.startsWith('2 ')) {
+    } else if (token.startsWith('2 ')) {
       dirtyFileCount += 1
       // In `-z` mode, rename/copy entries emit `<origPath>` as the immediately following NUL token.
       i += 1
-      continue
     }
   }
 
@@ -142,35 +121,25 @@ export function parseNumstatZ(output: string): NumstatEntry[] {
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i]!
     if (token === '') continue
-    const firstTab = token.indexOf('\t')
-    const secondTab = firstTab < 0 ? -1 : token.indexOf('\t', firstTab + 1)
-    if (firstTab < 0 || secondTab < 0) continue
+    const t1 = token.indexOf('\t')
+    const t2 = t1 < 0 ? -1 : token.indexOf('\t', t1 + 1)
+    if (t1 < 0 || t2 < 0) continue
 
-    const addStr = token.slice(0, firstTab)
-    const delStr = token.slice(firstTab + 1, secondTab)
-    const pathPart = token.slice(secondTab + 1)
+    const addStr = token.slice(0, t1)
+    const delStr = token.slice(t1 + 1, t2)
+    const pathPart = token.slice(t2 + 1)
     const binary = addStr === '-' || delStr === '-'
     const additions = binary ? 0 : Math.max(0, Number.parseInt(addStr, 10) || 0)
     const deletions = binary ? 0 : Math.max(0, Number.parseInt(delStr, 10) || 0)
 
     if (pathPart === '') {
-      // Rename/copy in `-z` format: `<add>\t<del>\t\0<origPath>\0<newPath>\0`
       const origPath = tokens[i + 1] ?? ''
       const newPath = tokens[i + 2] ?? ''
       i += 2
-      if (newPath !== '') {
-        entries.push({
-          path: newPath,
-          ...(origPath !== '' ? { oldPath: origPath } : {}),
-          additions,
-          deletions,
-          binary,
-        })
-      }
-      continue
+      if (newPath !== '') entries.push({ path: newPath, ...(origPath !== '' ? { oldPath: origPath } : {}), additions, deletions, binary })
+    } else {
+      entries.push({ path: pathPart, additions, deletions, binary })
     }
-
-    entries.push({ path: pathPart, additions, deletions, binary })
   }
 
   return entries
@@ -178,9 +147,7 @@ export function parseNumstatZ(output: string): NumstatEntry[] {
 
 function normalizeGitStatusChar(rawStatus: string): GitDiffFileStatus {
   const code = rawStatus.charAt(0).toUpperCase()
-  if (code === 'A' || code === 'D' || code === 'R' || code === 'C' || code === 'M') return code
-  // `T` (typechange) / `U` (unmerged) / `X` map cleanly to `M` so `'U'` stays dedicated to untracked files.
-  return 'M'
+  return code === 'A' || code === 'D' || code === 'R' || code === 'C' || code === 'M' ? code : 'M'
 }
 
 /** Parse `git diff --name-status -z --find-renames`. */
@@ -196,19 +163,11 @@ export function parseNameStatusZ(output: string): NameStatusEntry[] {
       const origPath = tokens[i + 1] ?? ''
       const newPath = tokens[i + 2] ?? ''
       i += 2
-      if (newPath !== '') {
-        entries.push({
-          path: newPath,
-          ...(origPath !== '' ? { oldPath: origPath } : {}),
-          status: code,
-        })
-      }
-      continue
-    }
-    const path = tokens[i + 1] ?? ''
-    i += 1
-    if (path !== '') {
-      entries.push({ path, status: normalizeGitStatusChar(rawStatus) })
+      if (newPath !== '') entries.push({ path: newPath, ...(origPath !== '' ? { oldPath: origPath } : {}), status: code })
+    } else {
+      const path = tokens[i + 1] ?? ''
+      i += 1
+      if (path !== '') entries.push({ path, status: normalizeGitStatusChar(rawStatus) })
     }
   }
 
@@ -222,83 +181,46 @@ export function mergeDiffFileEntries(
   untrackedPaths: readonly string[],
   dirtyFileCount: number,
   maxFiles = 500,
-): {
-  files: GitDiffFileEntry[]
-  filesTruncated: boolean
-  summary: GitDiffSummary
-} {
+): { files: GitDiffFileEntry[]; filesTruncated: boolean; summary: GitDiffSummary } {
   const byPath = new Map<string, GitDiffFileEntry>()
 
   for (const ns of nameStatuses) {
     byPath.set(ns.path, {
-      path: ns.path,
-      ...(ns.oldPath !== undefined ? { oldPath: ns.oldPath } : {}),
-      status: ns.status,
-      additions: 0,
-      deletions: 0,
-      binary: false,
-      untracked: false,
+      path: ns.path, ...(ns.oldPath !== undefined ? { oldPath: ns.oldPath } : {}),
+      status: ns.status, additions: 0, deletions: 0, binary: false, untracked: false,
     })
   }
-
   for (const st of numstats) {
     const existing = byPath.get(st.path)
-    if (existing !== undefined) {
+    if (existing) {
       existing.additions = st.additions
       existing.deletions = st.deletions
       existing.binary = st.binary
-      if (existing.oldPath === undefined && st.oldPath !== undefined) {
-        existing.oldPath = st.oldPath
-      }
+      existing.oldPath ??= st.oldPath
     } else {
       byPath.set(st.path, {
-        path: st.path,
-        ...(st.oldPath !== undefined ? { oldPath: st.oldPath } : {}),
+        path: st.path, ...(st.oldPath !== undefined ? { oldPath: st.oldPath } : {}),
         status: st.oldPath !== undefined ? 'R' : 'M',
-        additions: st.additions,
-        deletions: st.deletions,
-        binary: st.binary,
-        untracked: false,
+        additions: st.additions, deletions: st.deletions, binary: st.binary, untracked: false,
       })
     }
   }
-
-  let untrackedCount = 0
   for (const uPath of untrackedPaths) {
-    untrackedCount += 1
     if (!byPath.has(uPath)) {
-      byPath.set(uPath, {
-        path: uPath,
-        status: 'U',
-        additions: 0,
-        deletions: 0,
-        binary: false,
-        untracked: true,
-      })
+      byPath.set(uPath, { path: uPath, status: 'U', additions: 0, deletions: 0, binary: false, untracked: true })
     }
   }
 
   const allFiles = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path))
   let additions = 0
   let deletions = 0
-  for (const entry of allFiles) {
-    additions += entry.additions
-    deletions += entry.deletions
-  }
+  for (const e of allFiles) { additions += e.additions; deletions += e.deletions }
 
   const filesTruncated = allFiles.length > maxFiles
-  const files = filesTruncated ? allFiles.slice(0, maxFiles) : allFiles
-
   return {
-    files,
+    files: filesTruncated ? allFiles.slice(0, maxFiles) : allFiles,
     filesTruncated,
-    summary: {
-      totalFiles: allFiles.length,
-      additions,
-      deletions,
-      untrackedCount,
-      dirtyFileCount,
-    },
+    summary: { totalFiles: allFiles.length, additions, deletions, untrackedCount: untrackedPaths.length, dirtyFileCount },
   }
 }
 
@@ -308,40 +230,32 @@ export function parseGitLogZ(
   maxCommits: number,
   unpushedOids?: ReadonlySet<string>,
 ): { commits: GitDiffCommitEntry[]; commitsTruncated: boolean } {
-  const records = output.split('\0').filter((r) => r !== '')
+  const records = output.split('\0').filter(Boolean)
   const commits: GitDiffCommitEntry[] = []
 
   for (const rec of records) {
     const parts = rec.split('\x1f')
     if (parts.length < 5) continue
     const oid = parts[0]!.trim()
-    const shortOid = parts[1]!.trim()
-    const subject = parts[2] ?? ''
-    const author = parts[3] ?? ''
-    const epochSec = Number.parseInt(parts[4] ?? '0', 10)
     if (oid === '') continue
     if (commits.length < maxCommits) {
+      const epochSec = Number.parseInt(parts[4] ?? '0', 10)
       commits.push({
         oid,
-        shortOid: shortOid || oid.slice(0, 7),
-        subject,
-        author,
+        shortOid: parts[1]!.trim() || oid.slice(0, 7),
+        subject: parts[2] ?? '',
+        author: parts[3] ?? '',
         committedAt: Number.isFinite(epochSec) && epochSec > 0 ? epochSec * 1000 : 0,
         ...(unpushedOids?.has(oid) ? { unpushed: true } : {}),
       })
     }
   }
-
-  return {
-    commits,
-    commitsTruncated: records.length > maxCommits,
-  }
+  return { commits, commitsTruncated: records.length > maxCommits }
 }
 
 /** Parse a unified diff patch into structured hunks with real old/new line numbers. */
 export function parseUnifiedDiffHunks(patch: string): GitDiffHunk[] {
-  const normalized = patch.replace(/\r\n/g, '\n')
-  const lines = normalized.split('\n')
+  const lines = patch.replace(/\r\n/g, '\n').split('\n')
   const hunks: GitDiffHunk[] = []
   let current: GitDiffHunk | undefined
   let oldLine = 0
@@ -351,31 +265,21 @@ export function parseUnifiedDiffHunks(patch: string): GitDiffHunk[] {
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!
-    const hunkMatch = HUNK_HEADER_RE.exec(line)
-    if (hunkMatch !== null) {
-      const oldStart = Number.parseInt(hunkMatch[1]!, 10)
-      const oldLines = hunkMatch[2] !== undefined ? Number.parseInt(hunkMatch[2], 10) : 1
-      const newStart = Number.parseInt(hunkMatch[3]!, 10)
-      const newLines = hunkMatch[4] !== undefined ? Number.parseInt(hunkMatch[4], 10) : 1
+    const m = HUNK_HEADER_RE.exec(line)
+    if (m) {
+      const oldStart = Number.parseInt(m[1]!, 10)
+      const oldLines = m[2] !== undefined ? Number.parseInt(m[2], 10) : 1
+      const newStart = Number.parseInt(m[3]!, 10)
+      const newLines = m[4] !== undefined ? Number.parseInt(m[4], 10) : 1
       oldLine = oldStart
       newLine = newStart
       oldRemaining = oldLines
       newRemaining = newLines
-      current = {
-        oldStart,
-        oldLines,
-        newStart,
-        newLines,
-        header: line,
-        rows: [],
-      }
+      current = { oldStart, oldLines, newStart, newLines, header: line, rows: [] }
       hunks.push(current)
       continue
     }
-    if (current === undefined) continue
-    // Ignore trailing split empty string after final newline.
-    if (i === lines.length - 1 && line === '') continue
-    // Close the active hunk on subsequent file headers while preserving removed `-- ...` / added `++ ...` hunk lines.
+    if (!current || (i === lines.length - 1 && line === '')) continue
     if (
       line.startsWith('diff --git ') ||
       (line.startsWith('--- ') &&
@@ -390,20 +294,13 @@ export function parseUnifiedDiffHunks(patch: string): GitDiffHunk[] {
     }
     if (line.startsWith('\\ ')) continue
     if (line.startsWith('+')) {
-      const row: GitDiffHunkRow = { kind: 'add', newLine, text: line.slice(1) }
-      current.rows.push(row)
-      newLine += 1
+      current.rows.push({ kind: 'add', newLine: newLine++, text: line.slice(1) })
       newRemaining -= 1
     } else if (line.startsWith('-')) {
-      const row: GitDiffHunkRow = { kind: 'remove', oldLine, text: line.slice(1) }
-      current.rows.push(row)
-      oldLine += 1
+      current.rows.push({ kind: 'remove', oldLine: oldLine++, text: line.slice(1) })
       oldRemaining -= 1
     } else if (line.startsWith(' ')) {
-      const row: GitDiffHunkRow = { kind: 'context', oldLine, newLine, text: line.slice(1) }
-      current.rows.push(row)
-      oldLine += 1
-      newLine += 1
+      current.rows.push({ kind: 'context', oldLine: oldLine++, newLine: newLine++, text: line.slice(1) })
       oldRemaining -= 1
       newRemaining -= 1
     }

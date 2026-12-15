@@ -1,7 +1,4 @@
-/**
- * Pure runtime parsers, eligibility guards, and presentation view models for builtin:steps client.
- * Zero React or DOM dependencies (Fast Refresh friendly).
- */
+/** Pure runtime parsers, eligibility guards, and presentation view models for builtin:steps client. */
 import type { BadgeTone, StatusLightTone } from '@helmx/ui'
 import type { ConversationStatus, ConversationSummary } from '@helmx/protocol/browser'
 import type { StepItem, StepStatus, StepsSessionView, StepsSettledOutcome, StepsToolPresentationMeta } from './types.ts'
@@ -29,23 +26,14 @@ function parseStepItems(raw: unknown): StepItem[] | undefined {
 }
 
 function summarizeStepItems(steps: readonly StepItem[]) {
-  let done = 0
-  let failed = 0
-  let skipped = 0
-  let inProgress = 0
-  let firstInProgress: string | undefined
-  let firstFailed: string | undefined
-  let firstPending: string | undefined
-  for (const step of steps) {
-    if (step.status === 'done') done += 1
-    else if (step.status === 'failed') {
-      failed += 1
-      firstFailed ??= step.title
-    } else if (step.status === 'skipped') skipped += 1
-    else if (step.status === 'in_progress') {
-      inProgress += 1
-      firstInProgress ??= step.title
-    } else if (step.status === 'pending') firstPending ??= step.title
+  let done = 0, failed = 0, skipped = 0, inProgress = 0
+  let firstInProgress: string | undefined, firstFailed: string | undefined, firstPending: string | undefined
+  for (const s of steps) {
+    if (s.status === 'done') done += 1
+    else if (s.status === 'failed') { failed += 1; firstFailed ??= s.title }
+    else if (s.status === 'skipped') skipped += 1
+    else if (s.status === 'in_progress') { inProgress += 1; firstInProgress ??= s.title }
+    else if (s.status === 'pending') firstPending ??= s.title
   }
   return { done, failed, skipped, inProgress, firstInProgress, firstFailed, firstPending }
 }
@@ -59,39 +47,25 @@ export function isStepsEligibleConversation(
 export function parseStepsSessionView(raw: unknown): StepsSessionView | undefined {
   if (!isPlainObject(raw)) return undefined
   const steps = parseStepItems(raw['steps'])
-  const version = raw['version']
-  const updatedAt = raw['updatedAt']
-  if (steps === undefined || !isSafeIntMin(version, 0) || typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt < 0) {
+  const { version, updatedAt, settledOutcome: settledRaw } = raw
+  if (!steps || !isSafeIntMin(version, 0) || typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt < 0) {
     return undefined
   }
   const allTerminal =
     typeof raw['allTerminal'] === 'boolean' ? raw['allTerminal'] : steps.length > 0 && steps.every((s) => TERMINAL_STATUSES.has(s.status))
-  const settledRaw = raw['settledOutcome']
   const settledOutcome =
     typeof settledRaw === 'string' && VALID_SETTLED_OUTCOMES.has(settledRaw) ? (settledRaw as StepsSettledOutcome) : undefined
-  return {
-    steps,
-    version,
-    updatedAt,
-    dismissed: raw['dismissed'] === true,
-    allTerminal,
-    ...(settledOutcome !== undefined ? { settledOutcome } : {}),
-  }
+  return { steps, version, updatedAt, dismissed: raw['dismissed'] === true, allTerminal, ...(settledOutcome ? { settledOutcome } : {}) }
 }
 
 export function parseStepsToolPresentationMeta(raw: unknown): StepsToolPresentationMeta | undefined {
   if (!isPlainObject(raw)) return undefined
   const steps = parseStepItems(raw['steps'])
-  const version = raw['version']
-  if (steps === undefined || !isSafeIntMin(version, 1)) return undefined
+  if (!steps || !isSafeIntMin(raw['version'], 1)) return undefined
   const c = summarizeStepItems(steps)
   return {
-    version,
-    total: steps.length,
-    done: c.done,
-    inProgressCount: c.inProgress,
-    failedCount: c.failed,
-    skippedCount: c.skipped,
+    version: raw['version'], total: steps.length, done: c.done, inProgressCount: c.inProgress,
+    failedCount: c.failed, skippedCount: c.skipped,
     allTerminal: steps.length > 0 && steps.every((s) => TERMINAL_STATUSES.has(s.status)),
     cleared: steps.length === 0,
     ...(c.firstInProgress !== undefined ? { inProgressTitle: c.firstInProgress } : {}),
@@ -101,93 +75,56 @@ export function parseStepsToolPresentationMeta(raw: unknown): StepsToolPresentat
 
 export function extractFirstErrorLine(result: unknown): string | undefined {
   if (typeof result !== 'string') return undefined
-  const line = result.split(/\r?\n/).map((part) => part.trim()).find((part) => part.length > 0)
-  if (line === undefined || line === '') return undefined
-  return line.length > 120 ? `${line.slice(0, 117)}...` : line
+  const line = result.split(/\r?\n/).map((p) => p.trim()).find((p) => p.length > 0)
+  return !line ? undefined : line.length > 120 ? `${line.slice(0, 117)}...` : line
 }
 
 export type StepsTrayVisualPhase = 'completed' | 'completed_with_failures' | 'working' | 'paused' | 'interrupted' | 'pending'
 
 export interface StepsTraySummary {
-  total: number
-  done: number
-  failed: number
-  skipped: number
-  inProgress: number
-  isWorking: boolean
-  isInterrupted: boolean
-  phase: StepsTrayVisualPhase
-  statusTone: StatusLightTone
-  badgeTone: BadgeTone
-  warn: boolean
+  total: number; done: number; failed: number; skipped: number; inProgress: number
+  isWorking: boolean; isInterrupted: boolean
+  phase: StepsTrayVisualPhase; statusTone: StatusLightTone; badgeTone: BadgeTone; warn: boolean
   activeTitle?: string
 }
 
 export function deriveStepsTraySummary(
-  view: StepsSessionView,
-  conversationStatus: ConversationStatus | undefined,
+  view: StepsSessionView, conversationStatus: ConversationStatus | undefined,
 ): StepsTraySummary {
   const c = summarizeStepItems(view.steps)
   const isWorking = conversationStatus !== undefined ? conversationStatus === 'working' : !view.allTerminal && view.settledOutcome === undefined
   const isInterrupted =
-    !view.allTerminal &&
-    !isWorking &&
-    (view.settledOutcome === 'aborted' ||
-      view.settledOutcome === 'failed' ||
-      conversationStatus === 'error' ||
-      c.inProgress > 0 ||
-      view.settledOutcome === 'completed')
+    !view.allTerminal && !isWorking &&
+    (view.settledOutcome === 'aborted' || view.settledOutcome === 'failed' || conversationStatus === 'error' || c.inProgress > 0 || view.settledOutcome === 'completed')
 
-  let phase: StepsTrayVisualPhase
-  let statusTone: StatusLightTone
-  let badgeTone: BadgeTone
+  let phase: StepsTrayVisualPhase = 'pending'
+  let statusTone: StatusLightTone = 'pending'
+  let badgeTone: BadgeTone = 'neutral'
   let warn = false
 
   if (view.allTerminal) {
-    if (c.failed > 0) {
-      phase = 'completed_with_failures'; statusTone = 'failed'; badgeTone = 'err'; warn = true
-    } else {
-      phase = 'completed'; statusTone = 'done'; badgeTone = 'ok'
-    }
+    if (c.failed > 0) { phase = 'completed_with_failures'; statusTone = 'failed'; badgeTone = 'err'; warn = true }
+    else { phase = 'completed'; statusTone = 'done'; badgeTone = 'ok' }
   } else if (isWorking) {
-    phase = c.inProgress > 0 ? 'working' : 'pending'
-    statusTone = phase
+    phase = statusTone = c.inProgress > 0 ? 'working' : 'pending'
     badgeTone = 'accent'
   } else if (c.failed > 0 || view.settledOutcome === 'failed' || conversationStatus === 'error') {
     phase = 'interrupted'; statusTone = 'failed'; badgeTone = 'err'; warn = true
   } else if (isInterrupted) {
-    phase = 'paused'
-    statusTone = view.settledOutcome === 'aborted' ? 'aborted' : 'blocked'
-    badgeTone = 'warn'
-    warn = true
-  } else {
-    phase = 'pending'; statusTone = 'pending'; badgeTone = 'neutral'
+    phase = 'paused'; statusTone = view.settledOutcome === 'aborted' ? 'aborted' : 'blocked'; badgeTone = 'warn'; warn = true
   }
 
   return {
-    total: view.steps.length,
-    done: c.done,
-    failed: c.failed,
-    skipped: c.skipped,
-    inProgress: c.inProgress,
-    isWorking,
-    isInterrupted,
-    phase,
-    statusTone,
-    badgeTone,
-    warn,
+    total: view.steps.length, done: c.done, failed: c.failed, skipped: c.skipped, inProgress: c.inProgress,
+    isWorking, isInterrupted, phase, statusTone, badgeTone, warn,
     activeTitle: c.firstInProgress ?? c.firstFailed ?? c.firstPending,
   }
 }
 
 export function resolveStepItemVisualTone(
-  status: StepStatus,
-  isWorking: boolean,
-  settledOutcome: StepsSettledOutcome | undefined,
+  status: StepStatus, isWorking: boolean, settledOutcome: StepsSettledOutcome | undefined,
 ): StatusLightTone {
-  if (status === 'done') return 'done'
-  if (status === 'failed') return 'failed'
+  if (status === 'done' || status === 'failed' || status === 'pending') return status
   if (status === 'skipped') return 'idle'
-  if (status === 'pending') return 'pending'
   return isWorking ? 'working' : settledOutcome === 'aborted' ? 'aborted' : 'blocked'
 }

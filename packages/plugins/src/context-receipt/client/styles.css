@@ -1,99 +1,35 @@
-/* builtin:context-receipt composer status pill & streamlined 3-layer popover.
- * Pill trigger reuses host .helmx-toolbar-pill geometry/tones/hover/open styling;
- * flex/gap/truncate/text helpers come from @helmx/ui Utilities.css. */
-
+/* builtin:context-receipt composer status pill & streamlined 3-layer popover (flat CSS). */
 .context-receipt-trigger { order: -2; max-width: 240px; }
-
-.context-receipt-popover {
-  width: min(376px, calc(100vw - 24px));
-  max-height: min(460px, 68dvh);
-  overflow-y: auto;
-  padding: 10px 12px;
-  color: var(--fg);
-  font-size: 12px;
-}
-
+.context-receipt-popover { width: min(376px, calc(100vw - 24px)); max-height: min(460px, 68dvh); overflow-y: auto; padding: 10px 12px; color: var(--fg); font-size: 12px; }
 .context-receipt-popover-header { padding: 0 0 8px; }
 .context-receipt-popover-title { display: block; font-size: 13px; font-weight: 600; color: var(--fg); }
 .context-receipt-popover-subtitle { display: block; color: var(--fg-muted); }
-
-.context-receipt-box {
-  padding: 7px 9px;
-  border-radius: var(--radius-xs, 5px);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-}
-
+.context-receipt-box { padding: 7px 9px; border-radius: var(--radius-xs, 5px); border: 1px solid var(--border); background: var(--bg-subtle); }
 .context-receipt-window-top { align-items: baseline; }
 .context-receipt-window-value { font-size: 11.5px; font-weight: 600; color: var(--fg); }
-
-.context-receipt-window-bar {
-  height: 4px;
-  border-radius: 999px;
-  background: var(--bg-muted);
-  overflow: hidden;
-}
-
+.context-receipt-window-bar { height: 4px; border-radius: 999px; background: var(--bg-muted); overflow: hidden; }
 .context-receipt-window-fill { height: 100%; border-radius: 999px; background: var(--fg-muted); }
 .context-receipt-window-fill--warn { background: var(--warn); }
 .context-receipt-window-fill--high { background: var(--err); }
-
 .context-receipt-request-seq { font-weight: 600; color: var(--fg); }
 .context-receipt-note { color: var(--fg-muted); line-height: 1.4; }
 .context-receipt-measured-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; font-size: 11.5px; }
 .context-receipt-measured-value { font-weight: 600; color: var(--fg); }
-
-.context-receipt-composition-bar {
-  display: flex;
-  height: 6px;
-  border-radius: 999px;
-  overflow: hidden;
-  gap: 1px;
-  background: var(--bg-muted);
-}
-
+.context-receipt-composition-bar { display: flex; height: 6px; border-radius: 999px; overflow: hidden; gap: 1px; background: var(--bg-muted); }
 .context-receipt-comp-seg { min-width: 2px; height: 100%; }
 .context-receipt-comp-seg--system { background: var(--fg-secondary); }
 .context-receipt-comp-seg--sections { background: var(--accent); }
 .context-receipt-comp-seg--tools { background: var(--warn); }
 .context-receipt-comp-seg--history { background: color-mix(in srgb, var(--fg-muted) 65%, transparent); }
-
 .context-receipt-composition-legend { gap: 4px 10px; color: var(--fg-muted); }
 .context-receipt-comp-dot { width: 6px; height: 6px; border-radius: 999px; }
-
 .context-receipt-section-heading { font-weight: 600; color: var(--fg-muted); }
-
-.context-receipt-section-row {
-  padding: 4px 6px;
-  border-radius: var(--radius-xs, 5px);
-  background: var(--bg-subtle);
-  font-size: 11.5px;
-}
-
+.context-receipt-section-row { padding: 4px 6px; border-radius: var(--radius-xs, 5px); background: var(--bg-subtle); font-size: 11.5px; }
 .context-receipt-section-id { color: var(--fg); }
 .context-receipt-section-stats { color: var(--fg-muted); }
-
 .context-receipt-tool-list { padding-top: 2px; }
-.context-receipt-tool-chip {
-  padding: 1px 6px;
-  border-radius: var(--radius-xs, 5px);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--fg);
-}
-
+.context-receipt-tool-chip { padding: 1px 6px; border-radius: var(--radius-xs, 5px); border: 1px solid var(--border); background: var(--bg-subtle); color: var(--fg); }
 .context-receipt-history { padding-top: 2px; }
 .context-receipt-history-label { color: var(--fg-muted); margin-right: 2px; }
-
-.context-receipt-error {
-  padding: 6px 8px;
-  border-radius: var(--radius-xs, 5px);
-  background: var(--err-bg, rgba(197, 48, 48, 0.1));
-  color: var(--err);
-  font-size: 11.5px;
-  line-height: 1.4;
-}
-
-@media (max-width: 680px) {
-  .context-receipt-popover { width: calc(100vw - 24px); }
-}
+.context-receipt-error { padding: 6px 8px; border-radius: var(--radius-xs, 5px); background: var(--err-bg, rgba(197, 48, 48, 0.1)); color: var(--err); font-size: 11.5px; line-height: 1.4; }
+@media (max-width: 680px) { .context-receipt-popover { width: calc(100vw - 24px); } }

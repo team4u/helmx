@@ -2,31 +2,11 @@
 import type { KeyboardEvent, ReactNode } from 'react'
 import type { HostModelsSlice } from '@helmx/protocol/browser'
 import {
-  Badge,
-  Button,
-  Callout,
-  DetailDrawer,
-  Field,
-  Input,
-  Stack,
-  Textarea,
-  ToggleChip,
-  ToggleChipGroup,
-  isImeComposingEvent,
-  type BadgeTone,
-  type LocalizedText,
+  Badge, Button, Callout, DetailDrawer, Field, Input, Stack, Textarea, ToggleChip, ToggleChipGroup,
+  isImeComposingEvent, type BadgeTone, type LocalizedText,
 } from '@helmx/ui'
-import {
-  ModelPickerControl,
-  resolveDefaultChainThinkingLevel,
-  type ModelPickerControlCopy,
-} from '@helmx/plugin-client'
-import type {
-  StarterTierPreset,
-  TierAvailabilityStatus,
-  TierFormDraft,
-  TierItemView,
-} from './models.ts'
+import { ModelPickerControl, resolveDefaultChainThinkingLevel, type ModelPickerControlCopy } from '@helmx/plugin-client'
+import type { StarterTierPreset, TierAvailabilityStatus, TierFormDraft, TierItemView } from './models.ts'
 import { TIERS_COPY as C, tiersPickModelWithHint } from './copy.ts'
 
 const STATUS_BADGE: Readonly<Record<TierAvailabilityStatus, { tone: BadgeTone; copy: LocalizedText }>> = {
@@ -36,93 +16,50 @@ const STATUS_BADGE: Readonly<Record<TierAvailabilityStatus, { tone: BadgeTone; c
 }
 
 export interface TierDetailDrawerProps {
-  open: boolean
-  mode: 'create' | 'edit'
-  inline?: boolean
-  draft: TierFormDraft
-  editingItem?: TierItemView
-  existingIds: ReadonlySet<string>
-  starterPresets: ReadonlyArray<StarterTierPreset>
-  hostModels: HostModelsSlice | undefined
-  pickerCopy: Partial<ModelPickerControlCopy>
-  dirty: boolean
-  saving: boolean
-  busy: boolean
-  error: string | null
-  locale: 'en' | 'zh-CN'
-  translate: (text: LocalizedText) => string
+  open: boolean; mode: 'create' | 'edit'; inline?: boolean; draft: TierFormDraft; editingItem?: TierItemView
+  existingIds: ReadonlySet<string>; starterPresets: ReadonlyArray<StarterTierPreset>; hostModels: HostModelsSlice | undefined
+  pickerCopy: Partial<ModelPickerControlCopy>; dirty: boolean; saving: boolean; busy: boolean; error: string | null
+  locale: 'en' | 'zh-CN'; translate: (text: LocalizedText) => string
   onNotice: (message: string, tone: 'info' | 'warning' | 'error') => void
-  onChange: (patch: Partial<TierFormDraft>) => void
-  onApplyPreset: (preset: StarterTierPreset) => void
-  onSave: () => void
-  onRequestDelete: (item: TierItemView) => void
-  onClose: () => void
+  onChange: (patch: Partial<TierFormDraft>) => void; onApplyPreset: (preset: StarterTierPreset) => void
+  onSave: () => void; onRequestDelete: (item: TierItemView) => void; onClose: () => void
 }
 
 export function TierDetailDrawer({
-  open,
-  mode,
-  inline,
-  draft,
-  editingItem,
-  existingIds,
-  starterPresets,
-  hostModels,
-  pickerCopy,
-  dirty,
-  saving,
-  busy,
-  error,
-  locale,
-  translate: t,
-  onNotice,
-  onChange,
-  onApplyPreset,
-  onSave,
-  onRequestDelete,
-  onClose,
+  open, mode, inline, draft, editingItem, existingIds, starterPresets, hostModels, pickerCopy,
+  dirty, saving, busy, error, locale, translate: t, onNotice, onChange, onApplyPreset, onSave, onRequestDelete, onClose,
 }: TierDetailDrawerProps): ReactNode {
-  const missingEditingTarget = mode === 'edit' && editingItem === undefined
-  const availablePresets = mode === 'create' ? starterPresets.filter((preset) => !existingIds.has(preset.id)) : []
-  const displayThinkingLevel = resolveDefaultChainThinkingLevel(hostModels, draft.model, draft.thinkingLevel, 'tier')
+  const missingTarget = mode === 'edit' && editingItem === undefined
+  const availablePresets = mode === 'create' ? starterPresets.filter((p) => !existingIds.has(p.id)) : []
+  const displayLevel = resolveDefaultChainThinkingLevel(hostModels, draft.model, draft.thinkingLevel, 'tier')
   const placeholder = !draft.model && draft.suggestedThinkingLevel ? tiersPickModelWithHint(draft.suggestedThinkingLevel, locale) : t(C.pickModel)
-  const buttonTitle = draft.model
-    ? (displayThinkingLevel && displayThinkingLevel !== 'off' ? `${draft.model} · ${displayThinkingLevel}` : draft.model)
-    : placeholder
+  const buttonTitle = draft.model ? (displayLevel && displayLevel !== 'off' ? `${draft.model} · ${displayLevel}` : draft.model) : placeholder
   const statusBadge = editingItem !== undefined ? STATUS_BADGE[editingItem.status] : undefined
   const canSave = !busy && (mode === 'create' || dirty)
 
   const handleFormKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (isImeComposingEvent(e)) return
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'Enter' && canSave) {
-      e.preventDefault()
-      onSave()
+    if (!isImeComposingEvent(e) && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'Enter' && canSave) {
+      e.preventDefault(); onSave()
     }
   }
 
   return (
     <DetailDrawer
-      open={open}
-      onClose={onClose}
-      inline={inline}
-      initialFocus={missingEditingTarget ? 'container' : 'first-field'}
-      className="tiers-drawer-shell"
-      bodyClassName="tiers-drawer"
+      open={open} onClose={onClose} inline={inline} initialFocus={missingTarget ? 'container' : 'first-field'}
+      className="tiers-drawer-shell" bodyClassName="tiers-drawer"
       title={
-        mode === 'create' ? t(C.drawerCreateTitle) : editingItem !== undefined ? (
-          <span className="mono"><span className="tiers-prefix">tier/</span>{editingItem.id}</span>
-        ) : t(C.drawerNotFoundTitle)
+        mode === 'create' ? t(C.drawerCreateTitle)
+          : editingItem !== undefined ? <span className="mono"><span className="tiers-prefix">tier/</span>{editingItem.id}</span>
+            : t(C.drawerNotFoundTitle)
       }
       titleExtra={mode === 'edit' && statusBadge !== undefined ? <Badge tone={statusBadge.tone}>{t(statusBadge.copy)}</Badge> : undefined}
       footer={
-        missingEditingTarget ? (
+        missingTarget ? (
           <Button variant="ghost" size="sm" onClick={onClose}>{t(C.close)}</Button>
         ) : (
           <>
             {mode === 'edit' && editingItem !== undefined && (
-              <Button variant="danger" size="sm" icon="trash-2" disabled={busy} onClick={() => onRequestDelete(editingItem)}>
-                {t(C.deleteTier)}
-              </Button>
+              <Button variant="danger" size="sm" icon="trash-2" disabled={busy} onClick={() => onRequestDelete(editingItem)}>{t(C.deleteTier)}</Button>
             )}
             <div className="flex-1" />
             <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>{t(C.cancel)}</Button>
@@ -133,7 +70,7 @@ export function TierDetailDrawer({
         )
       }
     >
-      {missingEditingTarget ? (
+      {missingTarget ? (
         <Callout tone="warn">{t(C.drawerNotFoundBody)}</Callout>
       ) : (
         <div className="tiers-drawer-form" onKeyDown={handleFormKeyDown}>
@@ -158,19 +95,12 @@ export function TierDetailDrawer({
             )}
             <Field label={t(C.fieldModel)} required>
               <ModelPickerControl
-                variant="field"
-                size="md"
+                variant="field" size="md"
                 buttonAriaLabel={`${t(C.fieldModel)}${draft.id.trim() ? ` · tier/${draft.id.trim()}` : ''}`}
-                effectiveModel={draft.model || undefined}
-                activeThinkingLevel={displayThinkingLevel}
-                placeholderLabel={placeholder}
-                buttonTitle={buttonTitle}
-                resetLabel={t(C.clearModel)}
-                resetTitle={t(C.clearModel)}
-                enableShortcut={false}
-                allowTiers={false}
-                disabled={busy}
-                copy={pickerCopy}
+                effectiveModel={draft.model || undefined} activeThinkingLevel={displayLevel}
+                placeholderLabel={placeholder} buttonTitle={buttonTitle}
+                resetLabel={t(C.clearModel)} resetTitle={t(C.clearModel)}
+                enableShortcut={false} allowTiers={false} disabled={busy} copy={pickerCopy}
                 onNotice={onNotice}
                 onApply={(model, level) => onChange({ model, thinkingLevel: level ?? '' })}
                 onResetDefault={() => onChange({ model: '', thinkingLevel: '' })}

@@ -1,59 +1,19 @@
 /**
- * Pure data models for the builtin:magpie client.tsx (no component exports,
- * Fast Refresh friendly).
- *
- * The doc shape mirrors the MagpieStatusDoc contract from magpie/contracts.ts;
- * parsing is lenient: when the doc has not arrived we return safe defaults
- * instead of fabricating data.
+ * Pure data models for `builtin:magpie` client UI (Fast Refresh friendly).
  */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
+import type { MagpieStatusDoc, MagpieStatusQuota } from '../contracts.js'
 import { magpieBoolLabel } from './copy.ts'
 
-export interface MagpieStatusQuotaView {
-  provider: string
-  account?: string
-  windowLabel?: string
-  remainingPercent: number
-  resetText?: string
-  resetsAt?: string
-  displayText?: string
-  unlimited?: boolean
-  pool?: string
-  last?: boolean
-  lastServedAt?: string
-  readAt?: string
-  error?: string
-}
-
-/** Display field subset of MagpieStatusDoc. */
-export interface MagpieStatusView {
-  gatewayUrl: string
-  configuredRoot: boolean
-  local: boolean
-  reachable: boolean
-  modelCount: number
-  lastRefreshedAt?: number
-  lastError?: string
-  quotasRefreshedAt?: number
-  quotasUpdatedAt?: number
-  quotasError?: string
-  summaryText: string
-  modelOwners: Record<string, string>
-  quotas: MagpieStatusQuotaView[]
-  diagnostics: string[]
-}
+export type MagpieStatusQuotaView = MagpieStatusQuota
+export type MagpieStatusView = MagpieStatusDoc
 
 const EMPTY: MagpieStatusView = {
-  gatewayUrl: '',
-  configuredRoot: false,
-  local: true,
-  reachable: false,
-  modelCount: 0,
-  summaryText: '',
-  modelOwners: {},
-  quotas: [],
-  diagnostics: [],
+  gatewayUrl: '', configuredRoot: false, local: true, reachable: false, modelCount: 0,
+  summaryText: '', modelOwners: {}, quotas: [], diagnostics: [],
 }
+const asStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
+const asNum = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined)
 
 function parseModelOwners(raw: unknown): Record<string, string> {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {}
@@ -64,48 +24,37 @@ function parseModelOwners(raw: unknown): Record<string, string> {
   return out
 }
 
-/** Lenient read of the status doc (missing fields fall back to safe defaults). */
 export function parseStatus(doc: Partial<MagpieStatusView> | undefined): MagpieStatusView {
   if (doc === undefined || typeof doc !== 'object') return EMPTY
   return {
-    gatewayUrl: typeof doc.gatewayUrl === 'string' ? doc.gatewayUrl : '',
+    gatewayUrl: asStr(doc.gatewayUrl) ?? '',
     configuredRoot: doc.configuredRoot === true,
     local: doc.local !== false,
     reachable: doc.reachable === true,
-    modelCount: typeof doc.modelCount === 'number' ? doc.modelCount : 0,
-    lastRefreshedAt: typeof doc.lastRefreshedAt === 'number' ? doc.lastRefreshedAt : undefined,
-    lastError: typeof doc.lastError === 'string' ? doc.lastError : undefined,
-    quotasRefreshedAt: typeof doc.quotasRefreshedAt === 'number' ? doc.quotasRefreshedAt : undefined,
-    quotasUpdatedAt: typeof doc.quotasUpdatedAt === 'number' ? doc.quotasUpdatedAt : undefined,
-    quotasError: typeof doc.quotasError === 'string' ? doc.quotasError : undefined,
-    summaryText: typeof doc.summaryText === 'string' ? doc.summaryText : '',
+    modelCount: asNum(doc.modelCount) ?? 0,
+    lastRefreshedAt: asNum(doc.lastRefreshedAt),
+    lastError: asStr(doc.lastError),
+    quotasRefreshedAt: asNum(doc.quotasRefreshedAt),
+    quotasUpdatedAt: asNum(doc.quotasUpdatedAt),
+    quotasError: asStr(doc.quotasError),
+    summaryText: asStr(doc.summaryText) ?? '',
     modelOwners: parseModelOwners(doc.modelOwners),
     quotas: Array.isArray(doc.quotas) ? doc.quotas : [],
     diagnostics: Array.isArray(doc.diagnostics) ? doc.diagnostics.filter((d) => typeof d === 'string') : [],
   }
 }
 
-/** Boolean display: yes / no (resolved against the given locale, defaults to en). */
-export function boolLabel(value: boolean, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  return magpieBoolLabel(value, locale)
-}
+export const boolLabel = (value: boolean, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => magpieBoolLabel(value, locale)
 
-/** Quota remaining-percent tone (<20% warning threshold). */
-export function quotaTone(remainingPercent: number): 'ok' | 'warn' | 'err' {
-  if (remainingPercent < 5) return 'err'
-  if (remainingPercent < 20) return 'warn'
-  return 'ok'
-}
+export const quotaTone = (remainingPercent: number): 'ok' | 'warn' | 'err' =>
+  remainingPercent < 5 ? 'err' : remainingPercent < 20 ? 'warn' : 'ok'
 
-/** Display tone for a quota row (distinguishes non-percentage / unlimited / error rows honestly). */
 export function quotaRowTone(row: Pick<MagpieStatusQuotaView, 'remainingPercent' | 'unlimited' | 'error'>): 'ok' | 'warn' | 'err' | 'neutral' {
   if (row.unlimited) return 'ok'
   if (row.error) return 'warn'
-  if (row.remainingPercent < 0) return 'neutral'
-  return quotaTone(row.remainingPercent)
+  return row.remainingPercent < 0 ? 'neutral' : quotaTone(row.remainingPercent)
 }
 
-/** Settings-table display text for a quota row's remaining column. */
 export function quotaRowRemainingText(row: Pick<MagpieStatusQuotaView, 'remainingPercent' | 'displayText' | 'unlimited' | 'error'>): string {
   if (row.unlimited) return '∞'
   if (row.remainingPercent >= 0) return `${row.remainingPercent}%`
