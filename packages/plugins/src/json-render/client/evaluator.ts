@@ -1,4 +1,8 @@
-/** @json-render expression evaluator supporting brace paths, bracket keys, JSON Pointer `/$...`, and raw JS type preservation. */
+/** @json-render expression evaluator supporting brace paths, bracket keys, JSON Pointer `/$...`, and raw JS type preservation.
+ * Scope roots are plain `$`-prefixed keys (`$data`, `$state`, `$result`, `$row`, `$value`, `$form`, `$docs`...): every read walks own
+ * properties only, so `constructor`/`__proto__`/`prototype` can never escape into `Object.prototype`. */
+// Re-exported so client code keeps one import for both the evaluator and the shared contract (single source in data-contract.ts).
+export { SCOPE_ROOTS, STATE_KEY_RE, isSafeStateKey, isScopeRoot, type ScopeRoot } from '../data-contract.js'
 
 export interface EvalScope {
   $docs?: Record<string, unknown>
@@ -50,6 +54,8 @@ export function parseExpressionSegments(rawExpr: string): string[] {
 function resolvePathInScope(rawExpr: string, scope: EvalScope): unknown {
   const segments = parseExpressionSegments(rawExpr)
   if (segments.length === 0) return undefined
+  // Scope lookup is also own-property: `{$constructor}` / `{$__proto__}` never reach Object.prototype.
+  if (!Object.prototype.hasOwnProperty.call(scope, segments[0]!)) return undefined
   let current: unknown = scope
   for (const seg of segments) {
     if (current === null || current === undefined) return undefined

@@ -338,6 +338,22 @@ export function parseActionInvokeBody(body: Record<string, unknown>): { input: u
   return pickDefined({ input: parsed.input, conversationId: parsed.conversationId })
 }
 
+/**
+ * Parses the `?intent=` transport control parameter of `POST /api/actions/:pluginId/:actionId`.
+ * Disambiguates "absent" from "explicitly empty" (AGENTS §3: no silent downgrade): only a single exact `query`
+ * is an intent; an empty value, a repeated parameter, or any other value is rejected 400 before dispatch, so a
+ * malformed call can never relax into an unrestricted action invocation.
+ */
+export function parseActionInvokeIntent(params: URLSearchParams): 'query' | undefined {
+  const values = params.getAll('intent')
+  if (values.length === 0) return undefined
+  if (values.length > 1) throw new ValidationError('action intent must not be specified more than once')
+  const raw = values[0]
+  if (raw === undefined || raw === '') throw new ValidationError('action intent must not be empty (expected "query")')
+  if (raw === 'query') return 'query'
+  throw new ValidationError('action intent must be "query" (got an unsupported value)')
+}
+
 export function parseDocNameParam(raw: string): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(raw)) {
     throw new ValidationError('doc name must be a valid identifier (starts with an alphanumeric character, may contain . _ -)')

@@ -303,7 +303,9 @@ test('PluginHost.registerCoreAction: reserves core:* namespace, enforces CLI con
   assert.equal(host.listManifests().length, 0)
   assert.equal(host.listTools().length, 0)
   assert.deepEqual(host.listActions().map((m) => `${m.pluginId}.${m.id}`), ['core:demo.echo', 'core:demo.echo_shared', 'core:demo.internal_only'])
-  assert.deepEqual(host.prepareAction('core:demo', 'echo', { text: 'hi' }), { idempotent: true })
+  // `readOnly` is the transport-level read-only declaration (#151): undeclared actions report `false`, and the
+  // Plan Mode guard keeps consuming only `idempotent` (a read-only action must also be idempotent).
+  assert.deepEqual(host.prepareAction('core:demo', 'echo', { text: 'hi' }), { idempotent: true, readOnly: false })
   assert.deepEqual(await host.invokeAction('core:demo', 'echo', { text: 'hi' }), { echoed: 'hi' })
 
   await host.dispose()

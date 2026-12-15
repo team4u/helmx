@@ -280,7 +280,7 @@ export class CapabilityRegistry {
   registerRoute(pluginId: string, spec: PluginRouteSpec): void { this.routes.register(pluginId, spec); }
   getActionIds(pluginId: string): string[] { return this.actions.getActionIds(pluginId); }
   getToolNames(pluginId: string): string[] { return [...this.tools.names(pluginId), ...this.actions.toolAliases(pluginId)]; }
-  getActionBinding(pluginId: string, actionId: string): { idempotent: boolean; visibility: PluginActionVisibility } | undefined {
+  getActionBinding(pluginId: string, actionId: string): { idempotent: boolean; readOnly: boolean; visibility: PluginActionVisibility } | undefined {
     return this.actions.getActionBinding(pluginId, actionId);
   }
   listActions(activePluginIds: Iterable<string>): ActionManifest[] { return this.actions.listManifests(activePluginIds); }
@@ -314,7 +314,7 @@ export class CapabilityRegistry {
   prepareAction(
     pluginId: string, actionId: string, input: unknown, context: PluginActionContext,
     options: Pick<CapabilityExecutionOptions, 'assertActive' | 'getConversation' | 'caller' | 'assertConversationActionGuard'>,
-  ): { idempotent: boolean } {
+  ): { idempotent: boolean; readOnly: boolean } {
     options.assertActive(pluginId);
     const entry = this.actions.get(pluginId, actionId);
     if (!entry) throw new HelmxError('unknown_action', `Plugin ${pluginId} action ${actionId} is not declared`, 404, { pluginId, actionId });
@@ -331,13 +331,27 @@ export class CapabilityRegistry {
       }
     }
     const idempotent = entry.idempotent === true;
+    const readOnly = entry.readOnly === true;
+    // Read-only gate: a `query` intent may only reach actions the declaring side marked `readOnly: true`.
+    // Delegating entries carry catalog-only metadata and never run a handler, so only the *final* executed action
+    // (re-entered below through `invokeAction` with the same `intent`) is judged — never both.
+    // Checked after visibility/scope/input so a forbidden caller never learns readOnly-ness of an action it cannot call;
+    // checked before the conversation guard so the refusal is explicit and never masked by Plan Mode semantics.
+    if (caller.intent === 'query' && entry.delegate === undefined && !readOnly) {
+      throw new HelmxError(
+        'action_not_read_only',
+        `Action ${pluginId}.${actionId} is not declared readOnly: true and cannot be invoked with intent 'query'`,
+        403,
+        { pluginId, actionId, intent: 'query' },
+      );
+    }
     if ((caller.surface === 'plugin' || caller.authKind === 'process') && context.conversationId !== undefined && options.assertConversationActionGuard !== undefined) {
       options.assertConversationActionGuard({
         conversationId: context.conversationId, pluginId, actionId, idempotent,
         surface: caller.surface === 'plugin' ? 'plugin' : 'run_action',
       });
     }
-    return { idempotent };
+    return { idempotent, readOnly };
   }
 
   async invokeAction(
@@ -348,9 +362,15 @@ export class CapabilityRegistry {
     const entry = this.actions.get(pluginId, actionId)!;
     const caller: ActionCallerIdentity = options.caller ?? { surface: 'http' };
     if (entry.delegate !== undefined) {
+      // Keep the caller's `intent` across the delegate hop so the *final* executed action is re-checked as readOnly;
+      // surface/callerPluginId are re-stamped as the delegating plugin (existing behaviour).
       return this.invokeAction(entry.delegate.pluginId, entry.delegate.actionId, input, context, {
         ...options,
-        caller: { surface: 'delegate', callerPluginId: pluginId, ...(caller.callerPrincipal !== undefined ? { callerPrincipal: caller.callerPrincipal } : {}) },
+        caller: {
+          surface: 'delegate', callerPluginId: pluginId,
+          ...(caller.callerPrincipal !== undefined ? { callerPrincipal: caller.callerPrincipal } : {}),
+          ...(caller.intent !== undefined ? { intent: caller.intent } : {}),
+        },
       });
     }
     if (entry.handler === undefined) {

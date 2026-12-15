@@ -227,10 +227,20 @@ test('SchemaForm: validation blocks invalid submit, highlights errors, and dispa
   assert.equal(tagInput.value, '')
 })
 
-test('SchemaForm: invalid / non-object / empty-field schemas render explicit error callout (en & zh-CN) and stay hook-safe on dynamic load', (t) => {
+test('SchemaForm: missing schema is caught by the shared contract; malformed schema keeps the component diagnostic (en & zh-CN)', (t) => {
   const { container, root } = mountRoot(t)
+  // A *missing* required `schema` is diagnosed by the shared contract (more precise: it names the property and
+  // the JSON path), so the root degrades before the component renders. Still explicit — never silent.
+  const absent = normalizeSpec({ component: 'SchemaForm' })
+  assert.equal(absent.degraded, true, 'an absent schema degrades the root')
+  assert.match(String(absent.root!.props['reason']), /requires "schema"/)
+  assert.match(String(absent.root!.props['reason']), /\/schema/)
+  const undef = normalizeSpec({ component: 'SchemaForm', schema: undefined })
+  assert.equal(undef.degraded, true, 'schema: undefined is treated as missing')
+  assert.match(String(undef.root!.props['reason']), /requires "schema"/)
+  // A *present but malformed* schema keeps SchemaForm's own, more specific diagnostic.
   const badSpecs: Array<[unknown, RegExp, RegExp]> = [
-    [undefined, /type: &quot;object&quot;/, /type 必须为 &quot;object&quot;/],
+    // `null` is a *present* (malformed) value, so the component diagnostic keeps it rather than the contract.
     [null, /type: &quot;object&quot;/, /type 必须为 &quot;object&quot;/],
     [{ type: 'array', items: { type: 'string' } }, /type: &quot;object&quot;/, /type 必须为 &quot;object&quot;/],
     [{ type: 'object' }, /no supported fields/, /未在 properties 中声明任何受支持字段/],
@@ -238,6 +248,7 @@ test('SchemaForm: invalid / non-object / empty-field schemas render explicit err
   ]
   for (const [schema, expectEn, expectZh] of badSpecs) {
     const norm = normalizeSpec({ component: 'SchemaForm', schema })
+    assert.equal(norm.degraded, false, 'a malformed (present) schema is diagnosed by the component, not degraded by the contract')
     assert.match(ReactDOMServer.renderToString(React.createElement(SpecNodeList, { nodes: [norm.root!], ctx: makeCtx({ locale: 'en' }) })), expectEn)
     assert.match(ReactDOMServer.renderToString(React.createElement(SpecNodeList, { nodes: [norm.root!], ctx: makeCtx({ locale: 'zh-CN' }) })), expectZh)
   }
@@ -303,7 +314,7 @@ test('JsonRenderCodeBlock: end-to-end SchemaForm submission, embedded chrome fal
   await renderBlock({ code: '{ not valid json', conversationId: 23, chrome: 'embedded', readOnlyPreview: true })
   assert.ok(container.querySelector('.code-block-wrap') === null && container.querySelector('.code-block-header') === null && container.querySelector('.jr-embedded-fallback-pre') !== null)
 
-  // 4) readOnlyPreview blocks action/send mutations and emits notice
+  // 4) readOnlyPreview: UI gate disables every control (nothing dispatches); runtime refusal is unit-tested
   await renderBlock({
     code: JSON.stringify({
       component: 'SchemaForm', title: 'Preview Form',
@@ -313,8 +324,16 @@ test('JsonRenderCodeBlock: end-to-end SchemaForm submission, embedded chrome fal
     conversationId: 23, chrome: 'embedded', readOnlyPreview: true,
   })
   assert.ok(container.querySelector('.jr-card-wrap--embedded') !== null)
-  await React.act(async () => (container.querySelector('button[type="submit"]') as HTMLButtonElement).click())
-  assert.equal(actionsLog.length, 0)
-  assert.equal(inputsLog.length, 0)
-  assert.ok(noticesLog.length > 0)
+  // UI gate (#148): under read-only the submit button and every field are explicitly disabled, so a click
+  // dispatches nothing at all.
+  const roSubmit = container.querySelector('button[type="submit"]') as HTMLButtonElement
+  assert.equal(roSubmit.disabled, true, 'read-only: the submit button is disabled')
+  const roField = container.querySelector('input') as HTMLInputElement | null
+  assert.equal(roField?.disabled, true, 'read-only: the form field is disabled')
+  await React.act(async () => roSubmit.click())
+  assert.equal(actionsLog.length, 0, 'read-only: no host action is invoked')
+  assert.equal(inputsLog.length, 0, 'read-only: no conversation input is submitted')
+  // With the UI gate in place nothing is dispatched, so no "Preview only" notice is needed here; the
+  // runtime-level refusal of a bypassing dispatch is asserted in json-render-controls.test.tsx.
+  assert.equal(noticesLog.length, 0, 'read-only: a disabled control triggers no dispatch and no notice')
 })

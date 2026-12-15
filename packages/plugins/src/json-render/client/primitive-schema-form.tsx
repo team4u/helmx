@@ -7,6 +7,7 @@ import {
 } from '@helmx/plugin-client'
 import { JR_COPY } from './copy.ts'
 import { asPlainObject, evalIn, evalProp, isComposingKey, propStr, tr, useRemoteSyncedState, type SpecRenderContext } from './primitive-context.ts'
+import { InlineActionError, readOnlyTitle } from './control-feedback.tsx'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
 
 interface SchemaFormDraftState {
@@ -47,6 +48,11 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
   const pending = ctx.isPending(pendingKey)
   const succeeded = ctx.isSucceeded?.(pendingKey) === true
   const hasAction = node.props['action'] !== undefined
+  const readOnly = ctx.readOnly === true
+  const actionError = ctx.actionError?.(pendingKey)
+  // `bind` stores the validated payload object under a safe top-level key (never for secret-bearing schemas).
+  const bindRaw = evalProp(node, ctx, 'bind')
+  const bindKey = typeof bindRaw === 'string' && /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(bindRaw) && !['__proto__', 'constructor', 'prototype'].includes(bindRaw) ? bindRaw : undefined
 
   if (!extracted.supported) {
     const reason = tr(ctx, schemaRecord?.['type'] === 'object' ? JR_COPY.schemaFormNoFields : JR_COPY.schemaFormInvalid)
@@ -62,11 +68,18 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
   }
 
   const submitForm = (): void => {
-    if (pending || !hasAction) return
+    if (pending || readOnly || !hasAction) return
     const result = validateAndBuildSchemaFormPayload(extracted.fields, draft.values, ctx.locale, { touched: draft.touched })
     if (!result.ok) { setDraft((prev) => ({ ...prev, fieldErrors: result.fieldErrors, summaryError: result.summary })); return }
     setDraft((prev) => Object.keys(prev.fieldErrors).length === 0 && prev.summaryError === undefined ? prev : { ...prev, fieldErrors: {}, summaryError: undefined })
-    ctx.runAction(node.props['action'], { ...ctx.scope, $form: result.payload, $value: result.payload }, pendingKey)
+    ctx.clearActionError?.(pendingKey)
+    if (bindKey !== undefined && ctx.setState !== undefined) ctx.setState(bindKey, result.payload)
+    const scope = { ...ctx.scope, $form: result.payload, $value: result.payload }
+    if (ctx.runActionAsync !== undefined) {
+      void ctx.runActionAsync(node.props['action'], scope, pendingKey)
+      return
+    }
+    ctx.runAction(node.props['action'], scope, pendingKey)
   }
 
   const handleFormKeyDown = (e: KeyboardEvent<HTMLFormElement>): void => {
@@ -79,11 +92,13 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
     <form className="flex-col gap-3" onSubmit={(e: FormEvent<HTMLFormElement>) => { e.preventDefault(); submitForm() }} onKeyDown={handleFormKeyDown} noValidate>
       <SchemaForm
         fields={extracted.fields} values={draft.values} onFieldChange={handleFieldChange} fieldErrors={draft.fieldErrors}
-        disabled={pending} size="sm" browseNodeId={browseNodeId} locale={ctx.locale} onNotice={ctx.notify}
+        disabled={pending || readOnly} size="sm" browseNodeId={browseNodeId} locale={ctx.locale} onNotice={ctx.notify}
       />
       {draft.summaryError !== undefined ? <Callout tone="err">{draft.summaryError}</Callout> : null}
+      {actionError !== undefined && <InlineActionError message={actionError} ctx={ctx} pending={pending} onRetry={ctx.retryAction ? () => ctx.retryAction?.(pendingKey) : undefined} />}
       <div className="jr-schema-form-actions flex-row-md">
-        <Button type="submit" variant="primary" size="sm" pending={pending} disabled={!hasAction} icon={succeeded ? 'check' : undefined}>
+        {readOnly && <span className="jr-metric-label flex-1">{readOnlyTitle(ctx)}</span>}
+        <Button type="submit" variant="primary" size="sm" pending={pending} disabled={!hasAction || readOnly} icon={succeeded ? 'check' : undefined}>
           {pending ? tr(ctx, JR_COPY.inputSubmitting) : succeeded ? tr(ctx, JR_COPY.inputSubmitted) : submitLabel || tr(ctx, JR_COPY.inputSubmit)}
         </Button>
       </div>

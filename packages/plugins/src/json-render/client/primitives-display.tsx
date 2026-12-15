@@ -1,14 +1,16 @@
 /** Layout and display primitives (13 components) for builtin:json-render (Fast Refresh compliant). */
-import { useId, useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
-  Badge, Button, Callout, Card, HelmxIcon, KvGrid, List, ListRow, Stack,
-  type BadgeTone, type ButtonVariant, type CalloutProps,
+  Badge, Callout, Card, HelmxIcon, KvGrid, List, ListRow, Stack,
+  type BadgeTone, type CalloutProps,
 } from '@helmx/ui'
 import { MarkdownText } from '@helmx/plugin-client'
-import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
-import { JR_COPY, jsonRenderStepFallbackTitle } from './copy.ts'
+import { evaluateSpecValue } from './evaluator.ts'
+import { evaluateComputedValue } from './data-expr.ts'
+import { formatSpecValue, isSpecValueFormat } from './data-format.ts'
+import { jsonRenderStepFallbackTitle } from './copy.ts'
 import { formatSpecText, resolveKeyValueItems, type NormalizedSpecNode } from './spec-normalize.ts'
-import { asPlainObject, bool, evalIn, evalProp, ownProp, propStr, str, tr, type SpecRenderContext } from './primitive-context.ts'
+import { bool, evalIn, evalProp, ownProp, propStr, str, type SpecRenderContext } from './primitive-context.ts'
 
 interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
 
@@ -22,14 +24,18 @@ const STEP_META: Record<string, { icon: string; tone: BadgeTone }> = {
   done: { icon: 'check', tone: 'ok' },
   failed: { icon: 'x', tone: 'err' },
 }
-const ROW_ACTION_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
-  primary: 'primary', secondary: 'secondary', danger: 'danger', err: 'danger', accent: 'primary', ghost: 'ghost',
-}
+
+const densityClass = (node: NormalizedSpecNode, ctx: SpecRenderContext): string =>
+  propStr(node, ctx, 'density') === 'compact' ? 'jr-density-compact' : ''
 
 export function StackImpl({ node, ctx }: PrimitiveProps) {
   const gap = evalProp(node, ctx, 'gap')
   return (
-    <Stack direction={propStr(node, ctx, 'direction', 'vertical') === 'horizontal' ? 'horizontal' : 'vertical'} gap="md" style={typeof gap === 'number' && Number.isFinite(gap) ? { gap } : undefined}>
+    <Stack
+      direction={propStr(node, ctx, 'direction', 'vertical') === 'horizontal' ? 'horizontal' : 'vertical'} gap="md"
+      className={densityClass(node, ctx) || undefined}
+      style={typeof gap === 'number' && Number.isFinite(gap) ? { gap } : undefined}
+    >
       {ctx.renderChildren(node.children)}
     </Stack>
   )
@@ -37,7 +43,7 @@ export function StackImpl({ node, ctx }: PrimitiveProps) {
 
 export function CardImpl({ node, ctx }: PrimitiveProps) {
   return (
-    <Card title={propStr(node, ctx, 'title') || undefined} subtitle={propStr(node, ctx, 'subtitle') || undefined}>
+    <Card className={densityClass(node, ctx) || undefined} title={propStr(node, ctx, 'title') || undefined} subtitle={propStr(node, ctx, 'subtitle') || undefined}>
       {ctx.renderChildren(node.children)}
     </Card>
   )
@@ -79,13 +85,31 @@ export function MetricGridImpl({ node, ctx }: PrimitiveProps) {
   )
 }
 
-export function MetricCardImpl({ node, ctx }: PrimitiveProps) {
+/** @json-render `MetricCard`: value via the shared computed-value evaluator, formatting via the shared formatter. */
+export function MetricCardImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const hint = propStr(node, ctx, 'hint')
   const toneClass = ownProp(METRIC_TONE_CLASS, propStr(node, ctx, 'tone'))
+  // Budget arithmetic ({op:'sub',args:[{$ref:...}]}) and aggregates must actually render, not merely validate.
+  const rawValue = evaluateComputedValue(node.props['value'], ctx.scope)
+  const formatProp = evalProp(node, ctx, 'format')
+  const decimals = evalProp(node, ctx, 'decimals')
+  const prefix = propStr(node, ctx, 'prefix')
+  const suffix = propStr(node, ctx, 'suffix')
+  const format = isSpecValueFormat(formatProp) ? formatProp : undefined
+  const decimalsNum = typeof decimals === 'number' && Number.isInteger(decimals) && decimals >= 0 && decimals <= 6 ? decimals : undefined
+  const text = format !== undefined || decimalsNum !== undefined || prefix !== '' || suffix !== ''
+    ? formatSpecValue(rawValue, {
+        ...(format !== undefined ? { format } : {}),
+        ...(decimalsNum !== undefined ? { decimals: decimalsNum } : {}),
+        ...(prefix !== '' ? { prefix } : {}),
+        ...(suffix !== '' ? { suffix } : {}),
+        locale: ctx.locale,
+      })
+    : formatSpecText(rawValue)
   return (
     <div className="jr-metric-card flex-col gap-1">
       <div className="jr-metric-label">{propStr(node, ctx, 'label')}</div>
-      <div className={toneClass ? `jr-metric-value ${toneClass}` : 'jr-metric-value'}>{formatSpecText(evalProp(node, ctx, 'value'))}</div>
+      <div className={toneClass ? `jr-metric-value ${toneClass}` : 'jr-metric-value'}>{text}</div>
       {hint && <div className="jr-metric-label">{hint}</div>}
     </div>
   )
@@ -158,78 +182,28 @@ export function BarListImpl({ node, ctx }: PrimitiveProps) {
   )
 }
 
-export function TableImpl({ node, ctx }: PrimitiveProps) {
-  const tableId = useId()
-  const rawCols = evalProp(node, ctx, 'columns')
-  const columns = Array.isArray(rawCols) ? (rawCols as Array<Record<string, unknown>>).map((c) => ({ key: str(c['key']), label: str(c['label'] ?? c['key']) })) : []
-  const rawRows = evalProp(node, ctx, 'rows')
-  const rows = Array.isArray(rawRows) ? rawRows.map(asPlainObject).filter((r): r is Record<string, unknown> => r !== null) : []
-  const rawRowActions = node.props['rowActions']
-  const rowActions = Array.isArray(rawRowActions) ? rawRowActions.map(asPlainObject).filter((ra): ra is Record<string, unknown> => ra !== null) : []
-  const empty = propStr(node, ctx, 'empty')
-
-  const columnKeys = columns.length > 0 ? columns.map((c) => c.key) : rows[0] ? Object.keys(rows[0]) : []
-  const headerLabels = columns.length > 0 ? columns.map((c) => c.label) : columnKeys
-  const colSpan = Math.max(1, columnKeys.length + (rowActions.length > 0 ? 1 : 0))
-
-  return (
-    <div className="helmx-table-wrap">
-      <table className="helmx-table jr-table jr-table-selectable">
-        {headerLabels.length > 0 && (
-          <thead>
-            <tr>
-              {headerLabels.map((label, i) => <th key={i}>{label}</th>)}
-              {rowActions.length > 0 && <th className="jr-table-actions-col">{tr(ctx, JR_COPY.tableActions)}</th>}
-            </tr>
-          </thead>
-        )}
-        <tbody>
-          {rows.length === 0 && (
-            <tr><td colSpan={colSpan} className="jr-table-empty">{empty || tr(ctx, JR_COPY.tableEmpty)}</td></tr>
-          )}
-          {rows.map((row, i) => {
-            const rowScope: EvalScope = { ...ctx.scope, $row: row }
-            return (
-              <tr key={i}>
-                {columnKeys.map((key, j) => <td key={j}>{formatSpecText(ownProp(row, key))}</td>)}
-                {rowActions.length > 0 && (
-                  <td className="jr-table-actions-cell">
-                    <Stack direction="horizontal" gap="sm" justify="end">
-                      {rowActions.map((ra, k) => {
-                        const key = `${tableId}-row-${i}-${k}`
-                        return (
-                          <Button
-                            key={k} size="sm"
-                            variant={ownProp(ROW_ACTION_VARIANTS, str(evalIn(ra['tone'], rowScope))) ?? 'secondary'}
-                            pending={ctx.isPending(key)} icon={ctx.isSucceeded?.(key) === true ? 'check' : undefined}
-                            onClick={() => ctx.runAction(ra['action'], rowScope, key)}
-                          >
-                            {str(evalIn(ra['label'], rowScope), tr(ctx, JR_COPY.actionFallback))}
-                          </Button>
-                        )
-                      })}
-                    </Stack>
-                  </td>
-                )}
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
-export function AccordionImpl({ node, ctx }: PrimitiveProps) {
+export function AccordionImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const defaultOpenRaw = node.props['defaultOpen']
   const [open, setOpen] = useState(defaultOpenRaw === undefined ? true : bool(evalIn(defaultOpenRaw, ctx.scope)))
+  const [visited, setVisited] = useState(open)
+  const toggle = (): void => {
+    setOpen((v) => {
+      const next = !v
+      if (next) setVisited(true)
+      return next
+    })
+  }
   return (
     <Card className="jr-accordion">
-      <button type="button" className="jr-accordion-trigger flex-row w-full" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="jr-accordion-trigger flex-row w-full" aria-expanded={open} onClick={toggle}>
         <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={13} />
         {propStr(node, ctx, 'title')}
       </button>
-      {open && <div className="jr-accordion-body">{ctx.renderChildren(node.children)}</div>}
+      {visited && (
+        <div className="jr-accordion-body" hidden={!open} inert={!open}>
+          {ctx.renderChildren(node.children)}
+        </div>
+      )}
     </Card>
   )
 }

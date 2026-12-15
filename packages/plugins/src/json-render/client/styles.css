@@ -1,18 +1,5 @@
 /* builtin:json-render plugin styles (compiled into __helmxClientCss; flat CSS). */
 .jr-markdown { user-select: text; cursor: var(--cursor-text, text); }
-.helmx-table.jr-table-selectable td { user-select: text; }
-
-/* Self-contained table styles resisting host .msg-ai-body table rules. */
-.jr-table, .msg-ai-body .jr-table { width: 100%; border-collapse: collapse; margin: 0; font-size: 12.5px; font-variant-numeric: tabular-nums; table-layout: auto; border: none; background: transparent; }
-.jr-table th, .msg-ai-body .jr-table th { text-align: left; padding: 8px 10px; font-size: 11px; font-weight: 600; color: var(--fg-muted); background: var(--bg-subtle); border-bottom: 1px solid var(--border); white-space: nowrap; user-select: none; }
-.jr-table td, .msg-ai-body .jr-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); color: var(--fg); vertical-align: middle; font-size: 12.5px; }
-.jr-table tr:last-child td, .msg-ai-body .jr-table tr:last-child td { border-bottom: none; }
-@media (hover: hover) {
-  .jr-table tr:hover td, .msg-ai-body .jr-table tr:hover td { background: var(--bg-hover); }
-}
-.jr-table th.jr-table-actions-col, .jr-table td.jr-table-actions-cell,
-.msg-ai-body .jr-table th.jr-table-actions-col, .msg-ai-body .jr-table td.jr-table-actions-cell { text-align: right; }
-.jr-table td.jr-table-empty, .msg-ai-body .jr-table td.jr-table-empty { color: var(--fg-muted); }
 
 /* Text, Metrics, BarList, Accordion, Interactive */
 .jr-text-title { font-size: 15px; font-weight: 650; }
@@ -21,9 +8,9 @@
 .jr-text-clamp { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
 
 .jr-metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
-.jr-metric-card { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; }
+.jr-metric-card { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; min-width: 0; }
 .jr-metric-label { font-size: 11px; color: var(--fg-muted); }
-.jr-metric-value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.jr-metric-value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .jr-metric-tone-ok { color: var(--ok); }
 .jr-metric-tone-warn { color: var(--warn); }
 .jr-metric-tone-err { color: var(--err); }
@@ -42,9 +29,36 @@
 .jr-accordion-body { padding: 2px 12px 12px 31px; }
 
 .jr-secret-tag { color: var(--warn); }
+.jr-unit-tag { color: var(--fg-muted); font-size: 11px; margin-left: 4px; }
 .jr-tabs-panel { padding: 12px 4px; }
+.jr-tabs-panel[hidden] { display: none; }
 .jr-schema-form-actions { justify-content: flex-end; }
-.jr-card-wrap { margin: 8px 0; width: 100%; }
+.jr-card-wrap { margin: 8px 0; width: 100%; container-type: inline-size; }
 .jr-card-wrap--embedded { margin: 0; }
 .jr-embedded-fallback-pre { border-radius: var(--radius-xs); }
 .jr-card-wrap > .helmx-card { margin: 0; width: 100%; box-sizing: border-box; }
+
+/* Inline action feedback: error text + retry, compact and non-blocking. */
+.jr-inline-error { align-items: flex-start; gap: 4px; margin-top: 4px; font-size: 11.5px; color: var(--err); }
+.jr-inline-error-icon { margin-top: 3px; }
+.jr-inline-error-text { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.jr-control-diagnostic { margin-top: 4px; }
+
+/* Density: `density: "compact"` tightens metric cards, bar list, and accordion paddings. */
+.jr-density-compact .jr-metric-card { padding: 6px 8px; }
+.jr-density-compact .jr-metric-value { font-size: 15px; }
+.jr-density-compact .jr-metric-grid { gap: 6px; }
+.jr-density-compact .jr-bar-list { gap: 3px; }
+.jr-density-compact .jr-accordion-trigger { padding: 6px 10px; }
+.jr-density-compact .jr-accordion-body { padding: 0 10px 8px 25px; }
+
+/* Narrow containers: metrics and action bars collapse so nothing overflows horizontally. */
+@container (max-width: 480px) {
+  .jr-metric-grid { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
+  .jr-bar-label { width: 84px; }
+  .jr-accordion-body { padding-left: 12px; }
+}
+@container (max-width: 360px) {
+  .jr-metric-grid { grid-template-columns: 1fr; }
+  .jr-action-bar { width: 100%; }
+}
