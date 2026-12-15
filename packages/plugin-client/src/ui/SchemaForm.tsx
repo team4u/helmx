@@ -1,27 +1,17 @@
 /**
- * Shared JSON Schema form component (`<SchemaForm />`) rendering `<Field>` +
- * `<SchemaFieldControl />` rows for any `SchemaFormFieldSpec[]`.
- *
+ * Shared JSON Schema form component (`<SchemaForm />`) rendering `<Field>` + `<SchemaFieldControl />` rows.
  * Exports only the component and its TypeScript props type (Fast Refresh compliant).
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { Field, Stack } from '@helmx/ui'
 import { usePluginLocale } from '../i18n.js'
+import { useResolvedCopy } from '../internal/hooks.js'
 import { SchemaFieldControl } from './SchemaFieldControl.js'
+import { SCHEMA_FIELD_COPY, type SchemaFieldControlCopyOverride, type SchemaFieldDraftValue } from './schema-field-model.js'
 import {
-  mergeSchemaFieldCopy,
-  resolveSchemaFieldCopy,
-  type SchemaFieldControlCopyOverride,
-  type SchemaFieldDraftValue,
-} from './schema-field-model.js'
-import {
-  mergeSchemaFormCopy,
-  resolveSchemaFieldPlaceholder,
-  resolveSchemaFormCopy,
-  toSchemaFieldSpec,
-  type SchemaFormCopy,
-  type SchemaFormFieldSpec,
+  SCHEMA_FORM_COPY, resolveSchemaFieldPlaceholder, toSchemaFieldSpec,
+  type SchemaFormCopy, type SchemaFormFieldSpec,
 } from './schema-form-model.js'
 
 export interface SchemaFormProps {
@@ -43,47 +33,25 @@ export interface SchemaFormProps {
 }
 
 function focusFirstInvalidControl(container: HTMLElement | null): void {
-  const firstInvalid = container?.querySelector<HTMLElement>(
-    '[aria-invalid="true"]:not([disabled]), [data-invalid="true"]:not([disabled])',
-  )
-  if (firstInvalid === null || firstInvalid === undefined) return
+  const firstInvalid = container?.querySelector<HTMLElement>('[aria-invalid="true"]:not([disabled]), [data-invalid="true"]:not([disabled])')
+  if (firstInvalid == null) return
   firstInvalid.focus()
   firstInvalid.scrollIntoView?.({ block: 'nearest' })
 }
 
-/** Controlled JSON Schema form rendering `<Field>` + `<SchemaFieldControl />` rows. */
 export function SchemaForm({
-  id,
-  fields,
-  values,
-  onFieldChange,
-  onSubmit,
-  fieldErrors,
-  disabled = false,
-  inline,
-  size = 'md',
-  browseNodeId,
-  locale: localeProp,
-  copy: copyOverride,
-  fieldCopy: fieldCopyOverride,
-  className,
-  onNotice,
+  id, fields, values, onFieldChange, onSubmit, fieldErrors, disabled = false, inline,
+  size = 'md', browseNodeId, locale: localeProp, copy: copyOverride, fieldCopy: fieldCopyOverride, className, onNotice,
 }: SchemaFormProps): React.JSX.Element {
   const hostLocale = usePluginLocale()
   const locale = localeProp ?? hostLocale
-  const formCopy = useMemo(
-    () => mergeSchemaFormCopy(resolveSchemaFormCopy(locale), copyOverride),
-    [locale, copyOverride],
-  )
-  const fieldCopy = useMemo(
-    () => mergeSchemaFieldCopy(resolveSchemaFieldCopy(locale), fieldCopyOverride),
-    [locale, fieldCopyOverride],
-  )
+  const formCopy = useResolvedCopy(SCHEMA_FORM_COPY, locale, copyOverride)
+  const fieldCopy = useResolvedCopy(SCHEMA_FIELD_COPY, locale, fieldCopyOverride)
 
   const stackRef = useRef<HTMLDivElement | null>(null)
   const [submitFocusTick, setSubmitFocusTick] = useState(0)
-  const hasAnyError = fields.some((field) => {
-    const msg = fieldErrors?.[field.key]
+  const hasAnyError = fields.some((f) => {
+    const msg = fieldErrors?.[f.key]
     return typeof msg === 'string' && msg.trim().length > 0
   })
   const hadErrorsRef = useRef(hasAnyError)
@@ -94,25 +62,13 @@ export function SchemaForm({
     const enteredErrorState = !hadErrorsRef.current && hasAnyError
     lastHandledTickRef.current = submitFocusTick
     hadErrorsRef.current = hasAnyError
-    if (hasAnyError && (submitTriggered || enteredErrorState)) {
-      focusFirstInvalidControl(stackRef.current)
-    }
+    if (hasAnyError && (submitTriggered || enteredErrorState)) focusFirstInvalidControl(stackRef.current)
   }, [hasAnyError, fieldErrors, submitFocusTick])
 
   const triggerSubmit = (): void => {
     if (disabled || onSubmit === undefined) return
     setSubmitFocusTick((prev) => prev + 1)
     onSubmit()
-  }
-
-  const handleFormKeyDown = (event: React.KeyboardEvent<HTMLFormElement>): void => {
-    if (disabled || onSubmit === undefined) return
-    if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter') {
-      event.preventDefault()
-      event.stopPropagation()
-      triggerSubmit()
-    }
   }
 
   const content = (
@@ -122,27 +78,16 @@ export function SchemaForm({
         const isBoolean = field.kind === 'boolean'
         return (
           <Field
-            key={field.key}
-            label={field.label}
-            hint={isBoolean ? undefined : field.description}
-            required={field.required}
-            error={fieldError}
-            htmlFor={isBoolean ? false : undefined}
+            key={field.key} label={field.label} hint={isBoolean ? undefined : field.description}
+            required={field.required} error={fieldError} htmlFor={isBoolean ? false : undefined}
           >
             <SchemaFieldControl
               spec={toSchemaFieldSpec(field, formCopy.unsetLabel, browseNodeId)}
-              value={values[field.key]}
-              onChange={(next) => onFieldChange(field.key, next)}
+              value={values[field.key]} onChange={(next) => onFieldChange(field.key, next)}
               ariaLabel={field.label}
               placeholder={resolveSchemaFieldPlaceholder(field, formCopy.unsetLabel, formCopy.jsonPlaceholder)}
-              size={size}
-              invalid={fieldError !== undefined}
-              disabled={disabled}
-              inline={inline}
-              browseNodeId={browseNodeId}
-              locale={locale}
-              copy={fieldCopy}
-              onNotice={onNotice}
+              size={size} invalid={fieldError !== undefined} disabled={disabled} inline={inline}
+              browseNodeId={browseNodeId} locale={locale} copy={fieldCopy} onNotice={onNotice}
             />
           </Field>
         )
@@ -153,13 +98,14 @@ export function SchemaForm({
   if (onSubmit !== undefined) {
     return (
       <form
-        id={id}
-        noValidate
-        onSubmit={(event) => {
-          event.preventDefault()
-          triggerSubmit()
+        id={id} noValidate
+        onSubmit={(event) => { event.preventDefault(); triggerSubmit() }}
+        onKeyDown={(event) => {
+          if (disabled || event.nativeEvent?.isComposing === true || event.keyCode === 229) return
+          if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter') {
+            event.preventDefault(); event.stopPropagation(); triggerSubmit()
+          }
         }}
-        onKeyDown={handleFormKeyDown}
       >
         {content}
       </form>

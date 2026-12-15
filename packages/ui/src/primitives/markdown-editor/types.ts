@@ -1,11 +1,12 @@
 /**
- * Pure TypeScript contracts for `<MarkdownEditor />`, its lazy loader, and
- * its Headless Milkdown runtime (zero `@milkdown/*`, `highlight.js`, or DOM runtime imports).
+ * Pure TypeScript contracts for `<MarkdownEditor />`, its lazy loader, and its Headless Milkdown runtime.
  */
-
 export type MarkdownHardBreakStyle = 'backslash' | 'newline'
-
 export type MarkdownTableAlignment = 'left' | 'center' | 'right'
+export type GitHubAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
+export type HljsTokenKind =
+  | 'comment' | 'keyword' | 'title' | 'type' | 'string'
+  | 'variable' | 'number' | 'muted' | 'addition' | 'deletion'
 
 export interface MarkdownEditorTableState {
   readonly inTable: boolean
@@ -14,20 +15,6 @@ export interface MarkdownEditorTableState {
   readonly colCount: number
   readonly alignment: MarkdownTableAlignment
 }
-
-export type GitHubAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
-
-export type HljsTokenKind =
-  | 'comment'
-  | 'keyword'
-  | 'title'
-  | 'type'
-  | 'string'
-  | 'variable'
-  | 'number'
-  | 'muted'
-  | 'addition'
-  | 'deletion'
 
 export interface CodeHighlightSpan {
   readonly from: number
@@ -77,7 +64,7 @@ export interface MarkdownEditorCursorContext {
   textBeforeCursor: string
   textAfterCursor?: string
   hasSelection?: boolean
-  /** True only when the active selection spans non-whitespace text (false for atom NodeSelection like `<hr>` / `<img>`). */
+  /** True only when the active selection spans non-whitespace text (false for atom NodeSelection). */
   hasTextSelection?: boolean
   isAtDocStart: boolean
   isAtDocEnd: boolean
@@ -127,7 +114,7 @@ export interface MarkdownControlAttributes {
   ariaRequired?: boolean
 }
 
-export interface MarkdownWysiwygEditorOptions {
+export interface MarkdownWysiwygEditorOptions extends MarkdownControlAttributes {
   container: HTMLElement
   initialMarkdown: string
   editable?: boolean
@@ -135,11 +122,6 @@ export interface MarkdownWysiwygEditorOptions {
   promptSafe?: boolean
   hardBreakStyle?: MarkdownHardBreakStyle
   highlightTemplateSlots?: boolean
-  controlId?: string
-  ariaLabel?: string
-  ariaDescribedBy?: string
-  ariaInvalid?: boolean
-  ariaRequired?: boolean
   codeBlockLabels?: CodeBlockLabels
   hasCodeBlockPreview?: (language: string) => boolean
   onCodeBlockPreviewSlotsChange?: (slots: ReadonlyArray<CodeBlockPreviewSlot>) => void
@@ -168,7 +150,7 @@ export interface MarkdownEditorFocusPoint {
 }
 
 export interface MarkdownEditorFocusPointOptions {
-  /** Avoid placing the caret inside preview-capable code blocks (e.g. Mermaid) when auto-focusing a viewport. */
+  /** Avoid placing the caret inside preview-capable code blocks (e.g. Mermaid). */
   readonly avoidCodeBlockPreview?: boolean
 }
 
@@ -231,9 +213,7 @@ export interface MarkdownWysiwygEditorInstance {
 }
 
 export interface MarkdownEditorRuntime {
-  createMarkdownWysiwygEditor: (
-    options: MarkdownWysiwygEditorOptions,
-  ) => Promise<MarkdownWysiwygEditorInstance>
+  createMarkdownWysiwygEditor: (options: MarkdownWysiwygEditorOptions) => Promise<MarkdownWysiwygEditorInstance>
 }
 
 export type MarkdownEditorImporter = () => Promise<MarkdownEditorRuntime>

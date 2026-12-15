@@ -1,35 +1,15 @@
 /**
- * `image` NodeView for the Headless Milkdown runtime: external `http://` / `https://` / `data:` /
- * `blob:` / `//` sources render directly; every other `src` goes through the host's `resolveImageSrc`
- * so vault / attachment URLs load behind an `AbortSignal` with dispose hand-off.
- *
- * Why a separate module: `file:` and non-allowlisted resolved URLs must never become `<img src>` (a
- * placeholder chip keeps `data-raw-src` so the Markdown round-trip stays lossless), and
- * `@milkdown/prose` types must stay reachable only through `./runtime.ts`.
+ * `image` NodeView for the Headless Milkdown runtime: external `http(s):`/`data:`/`blob:`/`//`
+ * sources render directly; other paths go through `resolveImageSrc` behind an `AbortSignal`.
+ * Unsafe schemes (`file:`) fall back to a placeholder chip with `data-raw-src` for lossless round-trip.
  */
 import type { Node as ProseNode } from '@milkdown/prose/model'
 import type { MarkdownEditorResolvedImage } from './types.js'
 
-function isDirectExternalImageSrc(src: string): boolean {
-  const trimmed = src.trim()
-  return (
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('data:') ||
-    trimmed.startsWith('blob:') ||
-    trimmed.startsWith('//')
-  )
-}
-
-function isSafeResolvedImageUrl(url: string): boolean {
-  const trimmed = url.trim()
-  return (
-    trimmed.startsWith('blob:') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('data:image/')
-  )
-}
+const DIRECT_IMAGE_SRC_RE = /^(?:https?:\/\/|data:|blob:|\/\/)/
+const SAFE_RESOLVED_URL_RE = /^(?:blob:|https?:\/\/|data:image\/)/
+const attrStr = (node: ProseNode, key: string): string =>
+  typeof node.attrs[key] === 'string' ? node.attrs[key] : ''
 
 export function createResolvedImageNodeView(
   initialNode: ProseNode,
@@ -41,8 +21,8 @@ export function createResolvedImageNodeView(
   wrap.className = 'helmx-md-image-wrap'
 
   let currentNode = initialNode
-  let currentSrc = typeof initialNode.attrs.src === 'string' ? initialNode.attrs.src : ''
-  let nodeDestroyed = false
+  let currentSrc = attrStr(initialNode, 'src')
+  let destroyed = false
   let activeAbort: AbortController | null = null
   let activeDispose: (() => void) | null = null
   let loadSeq = 0
@@ -51,100 +31,77 @@ export function createResolvedImageNodeView(
   const releaseActive = (): void => {
     activeAbort?.abort()
     activeAbort = null
-    if (activeDispose !== null) {
-      const fn = activeDispose
-      activeDispose = null
-      try {
-        fn()
-      } catch {
-        // Ignore teardown errors from image cache release.
-      }
-    }
+    const fn = activeDispose
+    activeDispose = null
+    try { fn?.() } catch { /* Ignore image cache dispose errors. */ }
   }
 
   const destroyNodeView = (): void => {
-    if (nodeDestroyed) return
-    nodeDestroyed = true
+    if (destroyed) return
+    destroyed = true
     loadSeq += 1
     unregisterCleanup?.()
     unregisterCleanup = null
     releaseActive()
   }
 
-  if (onRegisterCleanup !== undefined) {
-    unregisterCleanup = onRegisterCleanup(destroyNodeView)
-  }
+  if (onRegisterCleanup !== undefined) unregisterCleanup = onRegisterCleanup(destroyNodeView)
 
-  const renderPlaceholder = (altText: string, rawSrc: string): void => {
+  const renderPlaceholder = (alt: string, rawSrc: string): void => {
     const chip = ownerDocument.createElement('span')
     chip.className = 'helmx-md-image-placeholder'
-    chip.textContent = altText || rawSrc || 'image'
+    chip.textContent = alt || rawSrc || 'image'
     chip.setAttribute('data-raw-src', rawSrc)
     wrap.replaceChildren(chip)
   }
 
-  const renderImg = (resolvedUrl: string, rawSrc: string, altText: string, titleText: string): void => {
+  const renderImg = (url: string, rawSrc: string, alt: string, title: string): void => {
     const img = ownerDocument.createElement('img')
     img.className = 'helmx-md-image'
-    img.src = resolvedUrl
-    img.alt = altText
-    if (titleText !== '') img.title = titleText
+    img.src = url
+    img.alt = alt
+    if (title !== '') img.title = title
     img.setAttribute('data-raw-src', rawSrc)
-    img.addEventListener('error', () => {
-      if (!nodeDestroyed) {
-        renderPlaceholder(altText, rawSrc)
-      }
-    })
+    img.addEventListener('error', () => { if (!destroyed) renderPlaceholder(alt, rawSrc) })
     wrap.replaceChildren(img)
   }
 
   const loadSrc = (node: ProseNode): void => {
     releaseActive()
-    loadSeq += 1
-    const seq = loadSeq
-    const rawSrc = typeof node.attrs.src === 'string' ? node.attrs.src : ''
-    const altText = typeof node.attrs.alt === 'string' ? node.attrs.alt : ''
-    const titleText = typeof node.attrs.title === 'string' ? node.attrs.title : ''
+    const seq = ++loadSeq
+    const rawSrc = attrStr(node, 'src')
+    const alt = attrStr(node, 'alt')
+    const title = attrStr(node, 'title')
+    const trimmed = rawSrc.trim()
     currentSrc = rawSrc
 
-    if (rawSrc.trim() === '') {
-      renderPlaceholder(altText, rawSrc)
+    if (trimmed === '' || /^file:/i.test(trimmed)) {
+      renderPlaceholder(alt, rawSrc)
       return
     }
-    if (isDirectExternalImageSrc(rawSrc)) {
-      renderImg(rawSrc, rawSrc, altText, titleText)
-      return
-    }
-    if (/^file:/i.test(rawSrc.trim())) {
-      renderPlaceholder(altText, rawSrc)
+    if (DIRECT_IMAGE_SRC_RE.test(trimmed)) {
+      renderImg(rawSrc, rawSrc, alt, title)
       return
     }
 
-    renderPlaceholder(altText, rawSrc)
+    renderPlaceholder(alt, rawSrc)
     const controller = new AbortController()
     activeAbort = controller
-
     void resolveImageSrc(rawSrc, controller.signal)
       .then((resolved) => {
-        if (nodeDestroyed || controller.signal.aborted || seq !== loadSeq) {
+        if (destroyed || controller.signal.aborted || seq !== loadSeq) {
           resolved?.dispose?.()
           return
         }
-        if (resolved === null || !isSafeResolvedImageUrl(resolved.url)) {
+        if (resolved === null || !SAFE_RESOLVED_URL_RE.test(resolved.url.trim())) {
           resolved?.dispose?.()
-          renderPlaceholder(altText, rawSrc)
+          renderPlaceholder(alt, rawSrc)
           return
         }
         activeDispose = resolved.dispose ?? null
-        const latestAlt = typeof currentNode.attrs.alt === 'string' ? currentNode.attrs.alt : altText
-        const latestTitle = typeof currentNode.attrs.title === 'string' ? currentNode.attrs.title : titleText
-        renderImg(resolved.url, rawSrc, latestAlt, latestTitle)
+        renderImg(resolved.url, rawSrc, attrStr(currentNode, 'alt') || alt, attrStr(currentNode, 'title') || title)
       })
-      .catch(() => {
-        if (!nodeDestroyed && seq === loadSeq) {
-          renderPlaceholder(altText, rawSrc)
-        }
-      })
+      .catch(() => { if (!destroyed && seq === loadSeq) renderPlaceholder(alt, rawSrc) })
   }
 
   loadSrc(initialNode)
@@ -154,9 +111,9 @@ export function createResolvedImageNodeView(
     update(updatedNode: ProseNode): boolean {
       if (updatedNode.type !== currentNode.type) return false
       currentNode = updatedNode
-      const nextSrc = typeof updatedNode.attrs.src === 'string' ? updatedNode.attrs.src : ''
-      const nextAlt = typeof updatedNode.attrs.alt === 'string' ? updatedNode.attrs.alt : ''
-      const nextTitle = typeof updatedNode.attrs.title === 'string' ? updatedNode.attrs.title : ''
+      const nextSrc = attrStr(updatedNode, 'src')
+      const nextAlt = attrStr(updatedNode, 'alt')
+      const nextTitle = attrStr(updatedNode, 'title')
       if (nextSrc !== currentSrc) {
         loadSrc(updatedNode)
         return true
@@ -168,14 +125,10 @@ export function createResolvedImageNodeView(
         else img.removeAttribute('title')
       } else {
         const chip = wrap.querySelector('.helmx-md-image-placeholder')
-        if (chip !== null) {
-          chip.textContent = nextAlt || nextSrc || 'image'
-        }
+        if (chip !== null) chip.textContent = nextAlt || nextSrc || 'image'
       }
       return true
     },
-    destroy(): void {
-      destroyNodeView()
-    },
+    destroy: destroyNodeView,
   }
 }

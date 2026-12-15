@@ -21,36 +21,10 @@ export function TabIndicatorSlot({
   dirtyClassName,
 }: TabIndicatorSlotProps): ReactNode {
   if (statusTone !== undefined) {
-    if (decorative) {
-      return (
-        <StatusLight
-          tone={statusTone}
-          size="sm"
-          decorative
-          title={statusLabel}
-          className={statusClassName}
-        />
-      )
+    if (!decorative && statusLabel !== undefined && statusLabel.trim() !== '') {
+      return <StatusLight tone={statusTone} size="sm" label={statusLabel} title={statusLabel} className={statusClassName} />
     }
-    return statusLabel !== undefined && statusLabel.trim() !== '' ? (
-      <StatusLight
-        tone={statusTone}
-        size="sm"
-        label={statusLabel}
-        title={statusLabel}
-        className={statusClassName}
-      />
-    ) : (
-      <StatusLight
-        tone={statusTone}
-        size="sm"
-        decorative
-        className={statusClassName}
-      />
-    )
+    return <StatusLight tone={statusTone} size="sm" decorative title={decorative ? statusLabel : undefined} className={statusClassName} />
   }
-  if (dirty === true) {
-    return <span className={dirtyClassName} aria-hidden="true" />
-  }
-  return null
+  return dirty === true ? <span className={dirtyClassName} aria-hidden="true" /> : null
 }

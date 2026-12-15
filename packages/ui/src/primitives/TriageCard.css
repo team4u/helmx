@@ -1,95 +1,41 @@
-/* ==========================================================================
- * TriageCardGrid / TriageCard / TriageProjectPill — Archetype 3 Grouped Triage
- * ========================================================================== */
-
+/* TriageCardGrid / TriageCard / TriageProjectPill — Grouped Triage */
 .helmx-triage-grid {
-  flex: 1 0 auto;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
-  gap: 12px;
-  align-items: start;
-  align-content: start;
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
+  flex: 1 0 auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+  gap: 12px; align-items: start; align-content: start; width: 100%; min-width: 0; box-sizing: border-box;
 }
-
 .helmx-triage-card {
   --helmx-triage-card-bg: var(--bg-elevated);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--helmx-triage-card-bg);
-  cursor: pointer;
-  box-sizing: border-box;
-  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+  display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; min-width: 0;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--helmx-triage-card-bg);
+  cursor: pointer; box-sizing: border-box; transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
 }
-
-.helmx-triage-card-quiet {
-  --helmx-triage-card-bg: color-mix(in srgb, var(--bg-elevated) 65%, var(--bg-subtle));
-}
-
-.helmx-triage-card-quiet .helmx-triage-card-title {
-  font-weight: 500;
-}
-
-.helmx-triage-card-attention {
-  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
-}
-
-.helmx-triage-card-danger {
-  border-color: color-mix(in srgb, var(--err) 45%, var(--border));
-}
-
-.helmx-triage-card-running {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
-}
-
+.helmx-triage-card-quiet { --helmx-triage-card-bg: color-mix(in srgb, var(--bg-elevated) 65%, var(--bg-subtle)); }
+.helmx-triage-card-quiet .helmx-triage-card-title { font-weight: 500; }
+.helmx-triage-card-attention { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.helmx-triage-card-danger { border-color: color-mix(in srgb, var(--err) 45%, var(--border)); }
+.helmx-triage-card-running { border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); }
 .helmx-triage-card.is-selected {
   --helmx-triage-card-bg: color-mix(in srgb, var(--accent) 7%, var(--bg-subtle));
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
+.helmx-triage-card.is-disabled { opacity: 0.56; cursor: not-allowed; }
 
-.helmx-triage-card.is-disabled {
-  opacity: 0.56;
-  cursor: not-allowed;
-}
-
-/* Focus-ring delegation: primary trigger erases own ring, outer card owns WCAG >= 3:1 focus ring */
+/* Focus-ring delegation: outer card owns WCAG focus ring */
 .helmx-triage-card:has(.helmx-triage-card-open:focus-visible),
 .helmx-triage-card:has(.helmx-triage-card-actions [aria-expanded='true']),
-.helmx-triage-card[data-context-menu-open='true'] {
-  --helmx-triage-card-bg: var(--bg-hover);
-  border-color: var(--border-focus);
-}
-
+.helmx-triage-card[data-context-menu-open='true'] { --helmx-triage-card-bg: var(--bg-hover); border-color: var(--border-focus); }
 .helmx-triage-card:has(.helmx-triage-card-open:focus-visible),
-.helmx-triage-card[data-context-menu-open='true'] {
-  box-shadow: 0 0 0 2px var(--focus-ring-soft);
-}
+.helmx-triage-card[data-context-menu-open='true'] { box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 
 .helmx-triage-card-attention:has(.helmx-triage-card-open:focus-visible),
 .helmx-triage-card-attention:has(.helmx-triage-card-actions [aria-expanded='true']),
-.helmx-triage-card-attention[data-context-menu-open='true'] {
-  border-color: color-mix(in srgb, var(--warn) 60%, var(--border-strong));
-}
-
+.helmx-triage-card-attention[data-context-menu-open='true'] { border-color: color-mix(in srgb, var(--warn) 60%, var(--border-strong)); }
 .helmx-triage-card-danger:has(.helmx-triage-card-open:focus-visible),
 .helmx-triage-card-danger:has(.helmx-triage-card-actions [aria-expanded='true']),
-.helmx-triage-card-danger[data-context-menu-open='true'] {
-  border-color: color-mix(in srgb, var(--err) 60%, var(--border-strong));
-}
-
+.helmx-triage-card-danger[data-context-menu-open='true'] { border-color: color-mix(in srgb, var(--err) 60%, var(--border-strong)); }
 .helmx-triage-card-running:has(.helmx-triage-card-open:focus-visible),
 .helmx-triage-card-running:has(.helmx-triage-card-actions [aria-expanded='true']),
-.helmx-triage-card-running[data-context-menu-open='true'] {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
-}
-
+.helmx-triage-card-running[data-context-menu-open='true'] { border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong)); }
 .helmx-triage-card.is-selected:has(.helmx-triage-card-open:focus-visible),
 .helmx-triage-card.is-selected[data-context-menu-open='true'] {
   --helmx-triage-card-bg: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
@@ -97,256 +43,75 @@
   box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 
-.helmx-triage-card-head {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
-  min-height: 22px;
-}
-
+.helmx-triage-card-head { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; min-height: 22px; }
 .helmx-triage-card-open {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-  min-height: 20px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 20px;
+  padding: 0; border: none; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
-
-.helmx-triage-card-open:disabled {
-  cursor: not-allowed;
-}
-
-.helmx-triage-card-open:focus-visible {
-  outline: none;
-  box-shadow: none;
-}
-
+.helmx-triage-card-open:disabled { cursor: not-allowed; }
+.helmx-triage-card-open:focus-visible { outline: none; box-shadow: none; }
 .helmx-triage-card-title {
-  flex: 1;
-  min-width: 0;
-  overflow-x: clip;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.35;
-  color: var(--fg);
+  flex: 1; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 14px; font-weight: 600; line-height: 1.35; color: var(--fg);
 }
-
-.helmx-triage-card-head-meta,
-.helmx-triage-card-actions {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.helmx-triage-card-head-meta {
-  gap: 4px;
-}
-
-.helmx-triage-card-actions {
-  gap: 2px;
-}
-
-.helmx-triage-card-status-slot {
-  width: 22px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  transition: opacity 100ms ease;
-}
-
+.helmx-triage-card-head-meta, .helmx-triage-card-actions { display: inline-flex; align-items: center; flex-shrink: 0; }
+.helmx-triage-card-head-meta { gap: 4px; }
+.helmx-triage-card-actions { gap: 2px; }
+.helmx-triage-card-status-slot { width: 22px; height: 20px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; transition: opacity 100ms ease; }
 .helmx-triage-card-attention {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  margin: 0;
-  color: var(--fg-secondary);
-  font-size: 12px;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; margin: 0; color: var(--fg-secondary); font-size: 12px;
 }
-
-.helmx-triage-card-sub {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  overflow-x: clip;
-  font-size: 11.5px;
-  color: var(--fg-muted);
-  white-space: nowrap;
-}
-
-.helmx-triage-card-context {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
+.helmx-triage-card-sub { display: flex; align-items: center; gap: 5px; min-width: 0; overflow-x: clip; font-size: 11.5px; color: var(--fg-muted); white-space: nowrap; }
+.helmx-triage-card-context { display: flex; align-items: center; min-width: 0; }
 
 .helmx-triage-project {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  min-width: 0;
-  padding: 1px 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--bg-subtle);
-  color: var(--fg-muted);
-  font-size: 11px;
-  line-height: 1.5;
-  box-sizing: border-box;
+  appearance: none; display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0;
+  padding: 1px 6px; border: 1px solid var(--border); border-radius: var(--radius-xs);
+  background: var(--bg-subtle); color: var(--fg-muted); font-size: 11px; line-height: 1.5; box-sizing: border-box;
   transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, background var(--dur-fast) ease;
 }
-
-.helmx-triage-project-interactive {
-  cursor: pointer;
-}
-
-.helmx-triage-project-interactive:focus-visible {
-  outline: none;
-  border-color: var(--border-focus);
-  color: var(--fg);
-  box-shadow: 0 0 0 2px var(--focus-ring-soft);
-}
-
-.helmx-triage-project-label {
-  min-width: 0;
-  overflow-x: clip;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.helmx-triage-project-interactive { cursor: pointer; }
+.helmx-triage-project-interactive:focus-visible { outline: none; border-color: var(--border-focus); color: var(--fg); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
+.helmx-triage-project-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (hover: hover) {
-  .helmx-triage-card:hover:not(.is-disabled) {
-    --helmx-triage-card-bg: var(--bg-hover);
-    border-color: var(--border-strong);
-  }
-
-  .helmx-triage-card-attention:hover:not(.is-disabled) {
-    border-color: color-mix(in srgb, var(--warn) 60%, var(--border-strong));
-  }
-
-  .helmx-triage-card-danger:hover:not(.is-disabled) {
-    border-color: color-mix(in srgb, var(--err) 60%, var(--border-strong));
-  }
-
-  .helmx-triage-card-running:hover:not(.is-disabled) {
-    border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
-  }
-
+  .helmx-triage-card:hover:not(.is-disabled) { --helmx-triage-card-bg: var(--bg-hover); border-color: var(--border-strong); }
+  .helmx-triage-card-attention:hover:not(.is-disabled) { border-color: color-mix(in srgb, var(--warn) 60%, var(--border-strong)); }
+  .helmx-triage-card-danger:hover:not(.is-disabled) { border-color: color-mix(in srgb, var(--err) 60%, var(--border-strong)); }
+  .helmx-triage-card-running:hover:not(.is-disabled) { border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong)); }
   .helmx-triage-card.is-selected:hover:not(.is-disabled) {
     --helmx-triage-card-bg: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
     border-color: color-mix(in srgb, var(--accent) 65%, transparent);
   }
-
-  .helmx-triage-card-head-meta-actions-only {
-    display: contents;
-  }
-
+  .helmx-triage-card-head-meta-actions-only { display: contents; }
   .helmx-triage-card-head .helmx-triage-card-actions {
-    position: absolute;
-    right: 0;
-    top: 50%;
-    transform: translateY(-50%);
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    opacity: 0;
-    pointer-events: none;
-    padding-left: 14px;
-    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+    display: inline-flex; align-items: center; gap: 2px; opacity: 0; pointer-events: none;
+    padding-left: 14px; border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
     background: linear-gradient(90deg, transparent 0%, var(--helmx-triage-card-bg) 38%);
     transition: opacity 100ms ease;
   }
-
   .helmx-triage-card:hover .helmx-triage-card-actions,
   .helmx-triage-card-head:has(:focus-visible) .helmx-triage-card-actions,
   .helmx-triage-card:has(.helmx-triage-card-actions [aria-expanded='true']) .helmx-triage-card-actions,
-  .helmx-triage-card[data-context-menu-open='true'] .helmx-triage-card-actions {
-    opacity: 1;
-  }
-
+  .helmx-triage-card[data-context-menu-open='true'] .helmx-triage-card-actions { opacity: 1; }
   .helmx-triage-card:hover .helmx-triage-card-actions > *,
   .helmx-triage-card-head:has(:focus-visible) .helmx-triage-card-actions > *,
   .helmx-triage-card:has(.helmx-triage-card-actions [aria-expanded='true']) .helmx-triage-card-actions > *,
-  .helmx-triage-card[data-context-menu-open='true'] .helmx-triage-card-actions > * {
-    pointer-events: auto;
-  }
-
-  .helmx-triage-card-actions:empty {
-    display: none;
-  }
-
+  .helmx-triage-card[data-context-menu-open='true'] .helmx-triage-card-actions > * { pointer-events: auto; }
+  .helmx-triage-card-actions:empty { display: none; }
   .helmx-triage-card:has(.helmx-triage-card-actions:not(:empty)):hover .helmx-triage-card-status-slot,
   .helmx-triage-card:has(.helmx-triage-card-actions:not(:empty)):has(.helmx-triage-card-head :focus-visible) .helmx-triage-card-status-slot,
   .helmx-triage-card:has(.helmx-triage-card-actions:not(:empty)):has(.helmx-triage-card-actions [aria-expanded='true']) .helmx-triage-card-status-slot,
-  .helmx-triage-card:has(.helmx-triage-card-actions:not(:empty))[data-context-menu-open='true'] .helmx-triage-card-status-slot {
-    opacity: 0;
-  }
-
-  .helmx-triage-project-interactive:hover {
-    border-color: var(--border-strong);
-    background: var(--bg-hover);
-    color: var(--fg);
-  }
+  .helmx-triage-card:has(.helmx-triage-card-actions:not(:empty))[data-context-menu-open='true'] .helmx-triage-card-status-slot { opacity: 0; }
+  .helmx-triage-project-interactive:hover { border-color: var(--border-strong); background: var(--bg-hover); color: var(--fg); }
 }
 
 @media (hover: none) {
-  .helmx-triage-card-status-slot {
-    width: 14px;
-  }
-
-  .helmx-triage-card-actions {
-    position: static;
-    transform: none;
-    display: inline-flex;
-    opacity: 1;
-    pointer-events: auto;
-    background: transparent;
-    padding-left: 0;
-  }
-
-  .helmx-triage-card-actions:empty {
-    display: none;
-  }
+  .helmx-triage-card-status-slot { width: 14px; }
+  .helmx-triage-card-actions { position: static; transform: none; display: inline-flex; opacity: 1; pointer-events: auto; background: transparent; padding-left: 0; }
+  .helmx-triage-card-actions:empty { display: none; }
 }
-
-@container (max-width: 680px) {
-  .helmx-triage-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
-}
-
-@media (max-width: 680px) {
-  .helmx-triage-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .helmx-triage-card,
-  .helmx-triage-card-status-slot,
-  .helmx-triage-card-actions,
-  .helmx-triage-project {
-    transition: none;
-  }
-}
+@container (max-width: 680px) { .helmx-triage-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; } }
+@media (max-width: 680px) { .helmx-triage-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; } }
