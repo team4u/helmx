@@ -164,7 +164,9 @@ test('分页与汇总：pageSlice 夹取页码、汇总 sum/avg/count/min/max �
   assert.deepEqual(parsePagination(true), { pageSize: 10, pageSizeOptions: [10, 20, 50, 100], showTotal: true })
   assert.equal(parsePagination(undefined), null)
   assert.deepEqual(parsePagination({ pageSize: 5000, pageSizeOptions: [0, 20, 20, 9999] }), { pageSize: 200, pageSizeOptions: [20, 200], showTotal: true })
-  assert.equal(parsePagination({ pageSize: 7 }).pageSizeOptions[0], 7, 'pageSize 不在选项中时补入')
+  const withSeven = parsePagination({ pageSize: 7 })
+  assert.ok(withSeven !== null)
+  assert.equal(withSeven.pageSizeOptions[0], 7, 'pageSize 不在选项中时补入')
   assert.equal(DEFAULT_PAGE_SIZE, 10)
 
   const summary = computeSummary(rows, columns, [
@@ -247,7 +249,7 @@ test('Badge 语义与选择集：状态推断、单键切换、刷新后清理�
   assert.equal(inferBadgeTone('whatever'), 'neutral')
   assert.equal(inferBadgeTone(null), 'neutral')
 
-  let selected = new Set<string>(['a'])
+  let selected: ReadonlySet<string> = new Set(['a'])
   selected = toggleSelection(selected, 'b')
   assert.deepEqual([...selected], ['a', 'b'])
   selected = toggleSelection(selected, 'a')
