@@ -357,6 +357,9 @@ test('CodeBlockRenderer(chrome="embedded", readOnlyPreview)：省略外框与双
             conversationId: 9,
             chrome: 'embedded',
             readOnlyPreview: true,
+            // 宿主仅在围栏未闭合时给出流式/中断标志；闭合块两者皆缺省
+            streaming: undefined,
+            interrupted: undefined,
           })
         },
       )
