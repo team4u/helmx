@@ -569,3 +569,48 @@ test('assertEntryInsideRoot rejects nested node_modules entrypoints and preserve
   }
 })
 })
+
+test('plugin-level shared contract: client may import a direct-child .ts/.js of <pluginDir>, but not deeper, .tsx, node_modules, or symlink escapes', async (t) => {
+  const workDir = realWorkDir(t)
+  const pluginDir = join(workDir, 'plugin-contract')
+  const clientRoot = join(pluginDir, 'client')
+  const outsideDir = join(workDir, 'outside-contract')
+  mkdirSync(clientRoot, { recursive: true })
+  mkdirSync(outsideDir, { recursive: true })
+  writeFileSync(join(pluginDir, 'contracts.ts'), 'export const CONTRACT = "shared-contract-ok"\n', 'utf8')
+  writeFileSync(join(pluginDir, 'compiled.js'), 'export const COMPILED = "dist-contract-ok"\n', 'utf8')
+  writeFileSync(join(pluginDir, 'widget.tsx'), 'export const W = "tsx-leak"\n', 'utf8')
+  writeFileSync(join(outsideDir, 'secret.ts'), 'export const SECRET = "outside-leak"\n', 'utf8')
+  mkdirSync(join(pluginDir, 'node_modules', 'nm-pkg'), { recursive: true })
+  writeFileSync(join(pluginDir, 'node_modules', 'nm-pkg', 'idx.ts'), 'export const NM = "nm-leak"\n', 'utf8')
+  const cache = join(workDir, 'cache-contract')
+
+  // 1) Direct child .ts shared contract (source layout) — allowed.
+  writeFileSync(join(clientRoot, 'ok.ts'), 'import { CONTRACT } from "../contracts.js"\nexport const out = CONTRACT\n', 'utf8')
+  const okBundle = await compilePluginClientModule('test:contract-ok', clientRoot, 'ok.ts', cache)
+  assert.equal((await evalBundle(okBundle.code)).out, 'shared-contract-ok')
+
+  // 2) Direct child .js (compiled dist layout: dist/<plugin>/contracts.js) — allowed.
+  writeFileSync(join(clientRoot, 'okjs.ts'), 'import { COMPILED } from "../compiled.js"\nexport const out = COMPILED\n', 'utf8')
+  const okJs = await compilePluginClientModule('test:contract-ok-js', clientRoot, 'okjs.ts', cache)
+  assert.equal((await evalBundle(okJs.code)).out, 'dist-contract-ok')
+
+  // 3) .tsx sibling is NOT a shared contract (React leakage into server-shared contract is forbidden).
+  writeFileSync(join(clientRoot, 'tsx.ts'), 'import { W } from "../widget.js"\nexport const out = W\n', 'utf8')
+  await assertCompileFails('test:contract-tsx', clientRoot, 'tsx.ts', cache, /out of bounds relative import/)
+
+  // 4) Deeper traversal beyond <pluginDir> (../../) is rejected even when the target exists.
+  writeFileSync(join(clientRoot, 'deep.ts'), 'import { SECRET } from "../../outside-contract/secret.js"\nexport const out = SECRET\n', 'utf8')
+  await assertCompileFails('test:contract-deep', clientRoot, 'deep.ts', cache, /out of bounds relative import/)
+
+  // 5) node_modules sibling of <pluginDir> is not a shared contract.
+  writeFileSync(join(clientRoot, 'nm.ts'), 'import { NM } from "../node_modules/nm-pkg/idx.js"\nexport const out = NM\n', 'utf8')
+  await assertCompileFails('test:contract-nm', clientRoot, 'nm.ts', cache, /out of bounds relative import/)
+
+  // 6) A direct-child file that is a symlink escaping <pluginDir> resolves via realpath and is rejected.
+  if (process.platform !== 'win32') {
+    symlinkSync(join(outsideDir, 'secret.ts'), join(pluginDir, 'linked.ts'))
+    writeFileSync(join(clientRoot, 'linked.ts'), 'import { SECRET } from "../linked.js"\nexport const out = SECRET\n', 'utf8')
+    await assertCompileFails('test:contract-symlink', clientRoot, 'linked.ts', cache, /out of bounds relative import/)
+  }
+})
