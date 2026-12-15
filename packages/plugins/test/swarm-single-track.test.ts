@@ -22,7 +22,7 @@ import { createWorkerHandlers } from '../src/swarm/actions-worker.js'
 import { createBoardHandlers } from '../src/swarm/actions-board.js'
 import { activeSwarmGroupWorkerSection, formatWorkerWakeupEnvelope } from '../src/swarm/board-router.js'
 import { evaluateSilentExit } from '../src/swarm/board-stall.js'
-import { BOARD_VIEW_DOC_NAME, COORDINATOR_TAG, WORKER_TAG, resolveSwarmConfig, type SwarmCoordinator } from '../src/swarm/contracts.js'
+import { BOARD_STATE_DOC_NAME, COORDINATOR_TAG, WORKER_TAG, resolveSwarmConfig, type SwarmCoordinator } from '../src/swarm/contracts.js'
 import { createCollabGroupRuntime } from '../src/swarm/group-store.js'
 import { parseBoardView } from '../src/swarm/client/board-model.ts'
 import { buildSwarmPanelModel } from '../src/swarm/client/model-panel.ts'
@@ -145,7 +145,7 @@ function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOp
     getDocs: () => ({
       index: { get: () => indexDoc, set: (v: unknown) => { indexDoc = v } },
       boardBadges: { get: () => badgesDoc, set: (v: unknown) => { badgesDoc = v } },
-      boardView: { get: (id: number) => boardViewDocs.get(id) ?? null, set: (id: number, v: unknown) => { boardViewDocs.set(id, v) } },
+      boardState: { get: (id: number) => boardViewDocs.get(id) ?? null, set: (id: number, v: unknown) => { boardViewDocs.set(id, v) } },
     }) as never,
     readIndex: () => indexDoc as never, writeIndex: (n) => { indexDoc = n; return n },
     readConversationOrUndefined: (id) => (id === undefined ? undefined : convs.get(id)),
@@ -345,12 +345,13 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
   const hostPort = makeSwarmClientHostPort({
     convs,
     indexDoc: { workers: [{ conversationId: 42, coordinatorConversationId: 10, profileId: 'assistant', groupId: 'grp_st', name: 'coder', createdAt: 1000 }], groups: [validBoard.group] },
-    sessionDocs: new Map([[`${SWARM_PLUGIN_ID}/${BOARD_VIEW_DOC_NAME}/10`, validBoard]]),
+    sessionDocs: new Map([[`${SWARM_PLUGIN_ID}/${BOARD_STATE_DOC_NAME}/10`, validBoard]]),
   })
   const openedConvDrawers: number[] = []
   const openedWorkbenches: Array<{ panelId: string; params?: Record<string, unknown> }> = []
   const clientCtx = makeSwarmClientCtx({
     conversationId: 10, theme: 'light',
+    callAction: async (actionId) => (actionId === 'board_read' ? { groupId: 'grp_st', headSeq: 1, posts: validBoard.posts } : {}),
     openConversationDrawer: (id) => { openedConvDrawers.push(id) },
     openWorkbench: (panelId, params) => { if (panelId !== undefined) openedWorkbenches.push({ panelId, ...(params ? { params } : {}) }) },
   })
