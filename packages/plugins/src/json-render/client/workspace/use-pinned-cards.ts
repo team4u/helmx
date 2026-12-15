@@ -15,7 +15,12 @@ import {
 export interface PinnedCardsStore {
   entries: readonly PinnedCardEntry[]
   isPinned: (id: string) => boolean
-  pin: (input: { id: string; title: string; code: string; params: Readonly<Record<string, unknown>> | undefined }) => void
+  pin: (input: {
+    id: string; title: string; code: string
+    params: Readonly<Record<string, unknown>> | undefined
+    /** Safe `$state` keys bound by controls in the spec; only these are persisted (undefined = keep all safe scalars). */
+    bindKeys?: ReadonlySet<string>
+  }) => void
   unpin: (id: string) => void
   saveParams: (id: string, params: Readonly<Record<string, unknown>>) => void
 }
@@ -25,7 +30,7 @@ export function usePinnedCards(conversationId: number | undefined, now: () => nu
   const [entries, setEntries] = usePinnedCardsState(scoped ? conversationId : undefined)
 
   const pin = useCallback<PinnedCardsStore['pin']>((input) => {
-    const entry = createPinnedCardEntry({ ...input, params: input.params, conversationId, createdAt: now() })
+    const entry = createPinnedCardEntry({ ...input, conversationId, createdAt: now() })
     setEntries((prev) => upsertPinnedCard(prev, entry))
   }, [conversationId, now, setEntries])
 

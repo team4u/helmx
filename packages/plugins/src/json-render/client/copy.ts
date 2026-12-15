@@ -32,9 +32,30 @@ export const JR_COPY = {
   schemaFormErrorTitle: { en: 'Invalid SchemaForm declaration', 'zh-CN': 'SchemaForm 声明无效' },
   schemaFormInvalid: { en: 'SchemaForm requires a valid JSON Schema object with type: "object".', 'zh-CN': 'SchemaForm 需要合法的 JSON Schema 对象（type 必须为 "object"）。' },
   schemaFormNoFields: { en: 'SchemaForm schema declares no supported fields in properties.', 'zh-CN': 'SchemaForm 的 schema 未在 properties 中声明任何受支持字段。' },
+  // Interactive controls: bind / numeric / confirm / diagnostics
+  bindInvalid: { en: 'Invalid bind key', 'zh-CN': 'bind 键无效' },
+  numberRequired: { en: 'Enter a number', 'zh-CN': '请输入数字' },
+  numberNaN: { en: 'Not a valid number', 'zh-CN': '不是有效数字' },
+  numberInteger: { en: 'Must be an integer', 'zh-CN': '必须为整数' },
+  numberMin: { en: 'Must be at least {min}{unit}', 'zh-CN': '不能小于 {min}{unit}' },
+  numberMax: { en: 'Must be at most {max}{unit}', 'zh-CN': '不能大于 {max}{unit}' },
+  numberStep: { en: 'Must be a multiple of {step}{unit}', 'zh-CN': '必须是 {step}{unit} 的整数倍' },
+  confirmTitle: { en: 'Confirm this action', 'zh-CN': '确认执行此操作' },
+  confirmOk: { en: 'Confirm', 'zh-CN': '确认' },
+  confirmCancel: { en: 'Cancel', 'zh-CN': '取消' },
+  actionFailedRetry: { en: 'Failed. Retry', 'zh-CN': '失败，重试' },
+  readOnlyHint: { en: 'Read-only preview', 'zh-CN': '只读预览' },
+  checkboxApply: { en: 'Apply', 'zh-CN': '应用' },
+  checkboxApplied: { en: 'Applied', 'zh-CN': '已应用' },
+  tabsMore: { en: 'More tabs', 'zh-CN': '更多标签页' },
+  unmountedDraftKept: { en: 'Draft kept while switching', 'zh-CN': '切换时保留草稿' },
+  secretValuePlaceholder: { en: 'Hidden', 'zh-CN': '已隐藏' },
 } as const satisfies Record<string, LocalizedText>
 
 export const jrCopy = (key: keyof typeof JR_COPY, locale: HelmxLocale): string => resolveLocalizedText(JR_COPY[key], locale)
+/** Fill `{name}` placeholders in a localized template with the given values. */
+export const jrFormat = (template: string, values: Record<string, string | number>): string =>
+  template.replace(/\{(\w+)\}/g, (full, name: string) => (Object.hasOwn(values, name) ? String(values[name]) : full))
 export const jsonRenderTabFallbackTitle = (index: number, locale: HelmxLocale): string => jrTr(locale, `Tab ${index}`, `标签页 ${index}`)
 export const jsonRenderStepFallbackTitle = (index: number, locale: HelmxLocale): string => jrTr(locale, `Step ${index}`, `步骤 ${index}`)
 export const jsonRenderUnknownComponent = (component: string, locale: HelmxLocale): string => jrTr(locale, `Unregistered component: ${component}`, `未注册的组件: ${component}`)

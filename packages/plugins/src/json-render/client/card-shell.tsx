@@ -22,6 +22,8 @@ export interface CardShellProps {
   readOnlyPreview: boolean
   embedded: boolean
   pinned: boolean
+  /** False on surfaces without a conversation scope (pinning could not persist; the button is hidden, not silently no-op). */
+  canPin?: boolean
   onTogglePin: () => void
   /** Slot for runtime-provided controls (refresh) placed left of the shell's own buttons. */
   extraToolbar?: ReactNode
@@ -30,7 +32,7 @@ export interface CardShellProps {
 
 type FoldState = 'auto' | 'expanded' | 'collapsed'
 
-export function CardShell({ cardId, code, data, title, readOnlyPreview, embedded, pinned, onTogglePin, extraToolbar, children }: CardShellProps): ReactNode {
+export function CardShell({ cardId, code, data, title, readOnlyPreview, embedded, pinned, canPin = true, onTogglePin, extraToolbar, children }: CardShellProps): ReactNode {
   const locale = usePluginLocale()
   const bodyId = useId()
   const bodyRef = useRef<HTMLDivElement | null>(null)
@@ -79,12 +81,14 @@ export function CardShell({ cardId, code, data, title, readOnlyPreview, embedded
       <Tooltip content={shellTr(locale, copyStatus === 'ok' ? 'jsonCopied' : 'copyData')}>
         <IconButton variant="ghost" size="xs" icon={copyStatus === 'ok' ? 'check' : 'copy'} label={shellTr(locale, 'copyData')} onClick={copyData} />
       </Tooltip>
-      <Tooltip content={shellTr(locale, pinned ? 'unpinFromWorkbench' : 'pinToWorkbench')}>
-        <IconButton
-          variant="ghost" size="xs" icon="pin" active={pinned}
-          label={shellTr(locale, pinned ? 'unpinFromWorkbench' : 'pinToWorkbench')} onClick={onTogglePin}
-        />
-      </Tooltip>
+      {canPin ? (
+        <Tooltip content={shellTr(locale, pinned ? 'unpinFromWorkbench' : 'pinToWorkbench')}>
+          <IconButton
+            variant="ghost" size="xs" icon="pin" active={pinned}
+            label={shellTr(locale, pinned ? 'unpinFromWorkbench' : 'pinToWorkbench')} onClick={onTogglePin}
+          />
+        </Tooltip>
+      ) : null}
       <Tooltip content={shellTr(locale, 'fullscreen')}>
         <IconButton variant="ghost" size="xs" icon="maximize" label={shellTr(locale, 'fullscreen')} onClick={() => setFullscreen(true)} />
       </Tooltip>
@@ -112,13 +116,28 @@ export function CardShell({ cardId, code, data, title, readOnlyPreview, embedded
           <span>{shellTr(locale, 'collapsedSummary')}</span>
         </button>
       ) : null}
-      <ModalDialog open={sourceOpen} onClose={() => setSourceOpen(false)} title={shellTr(locale, 'sourceDialogTitle')} size="lg" dockable
-        headerActions={<IconButton variant="ghost" size="sm" icon="copy" label={shellTr(locale, 'copyData')} onClick={copyData} />}>
-        <pre className="jr-shell-pre selectable" tabIndex={0}><code>{code}</code></pre>
-      </ModalDialog>
+      <CardSourceDialog open={sourceOpen} onOpenChange={setSourceOpen} code={code} copy={copyData} />
       <ModalDialog open={fullscreen} onClose={() => setFullscreen(false)} title={title} size="fullscreen" dockable flushBody className="jr-shell-fullscreen-dialog">
         <div className="jr-shell jr-shell--embedded jr-shell--fullscreen">{children}</div>
       </ModalDialog>
     </div>
+  )
+}
+
+/** Unified "View source" dialog (shared by the card shell and the streaming placeholder). */
+export function CardSourceDialog({ open, onOpenChange, code, copy }: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  code: string
+  copy?: () => void
+}): ReactNode {
+  const locale = usePluginLocale()
+  return (
+    <ModalDialog
+      open={open} onClose={() => onOpenChange(false)} title={shellTr(locale, 'sourceDialogTitle')} size="lg" dockable
+      headerActions={copy !== undefined ? <IconButton variant="ghost" size="sm" icon="copy" label={shellTr(locale, 'copyData')} onClick={copy} /> : undefined}
+    >
+      <pre className="jr-shell-pre selectable" tabIndex={0}><code>{code}</code></pre>
+    </ModalDialog>
   )
 }

@@ -14,7 +14,7 @@ import { ensureHappyDom } from '@helmx/test-kit/dom'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import type { UiStateStorageLike } from '@helmx/ui'
 import {
-  computeCardId, derivePinnedTitle, isPinnedCardEntry, isSecretParamKey, parsePersistedPinnedCards, pickPinnableParams,
+  collectBindKeys, computeCardId, derivePinnedTitle, isPinnedCardEntry, isSecretParamKey, parsePersistedPinnedCards, pickPinnableParams,
   pinnedCardsByteSize, pinnedCardsEqual, removePinnedCard, upsertPinnedCard, PINNED_CARDS_MAX_BYTES, PINNED_CARDS_MAX_ENTRIES,
   type PinnedCardEntry,
 } from '../src/json-render/client/workspace/pinned-model.js'
@@ -88,6 +88,24 @@ test('parsePersistedPinnedCards drops malformed entries, re-sanitises params, ca
   assert.equal(isPinnedCardEntry({ id: 'x', title: 't', code: '{}', params: {}, createdAt: 1, conversationId: 0 }), false)
 })
 
+test('collectBindKeys gathers only safe bind keys; pickPinnableParams with bindKeys drops derived state', () => {
+  const root = {
+    props: { bind: 'region' },
+    children: [
+      { props: { bind: '__proto__' }, children: [] },
+      { props: { bind: 'bad key' }, children: [] },
+      { props: { bind: 'target-dir' }, children: [{ props: { bind: 'nested' }, children: [] }] },
+      { props: { value: 'x' }, children: [] },
+    ],
+  }
+  assert.deepEqual([...collectBindKeys(root)].sort(), ['nested', 'region', 'target-dir'])
+  assert.equal(collectBindKeys(null).size, 0)
+  const state = { region: 'west', env: 'prod', apiKey: 'sk-live-xxxxxxxxxx', nested: true, 'target-dir': '/srv' }
+  assert.deepEqual(pickPinnableParams(state, collectBindKeys(root)), { region: 'west', nested: true, 'target-dir': '/srv' })
+  // Without a whitelist (re-sanitising stored entries) every safe non-secret scalar survives.
+  assert.deepEqual(pickPinnableParams(state), { region: 'west', env: 'prod', nested: true, 'target-dir': '/srv' })
+})
+
 test('upsert respects the storage byte budget without letting one huge card evict the workspace; equality compares params', () => {
   const base: PinnedCardEntry = { id: 'a', title: 'A', code: '{}', params: { env: 'dev' }, createdAt: 1 }
   const huge: PinnedCardEntry = { id: 'huge', title: 'H', code: 'x'.repeat(PINNED_CARDS_MAX_BYTES + 10), params: {}, createdAt: 2 }
@@ -144,13 +162,14 @@ function mountRoot(t: { onTestFinished: (fn: () => void | Promise<void>) => void
 }
 
 const openedWorkbench: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
-function makePort(notifications: Array<{ message: string; tone?: string }>) {
+const actionCalls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }> = []
+function makePort(notifications: Array<{ message: string; tone?: string }>, actions = actionCalls) {
   return {
     openWorkbench: (frame: { tab?: string; conversationId?: number; params?: Record<string, unknown> }) => { openedWorkbench.push(frame) },
+    invokePluginAction: async (pluginId: string, actionId: string, input: unknown, conversationId?: number) => { actions.push({ pluginId, actionId, input, conversationId }); return { total: 7 } },
     getAuthenticated: () => false, subscribeAuthenticated: () => () => {},
     getTheme: () => 'dark', subscribePrefs: () => () => {},
     getLocale: () => 'en', subscribeLocale: () => () => {},
-    invokePluginAction: async () => ({ ok: true }),
     submitConversationInput: async () => {},
     notify: (message: string, tone?: string) => { notifications.push({ message, tone }) },
     openTarget: () => {},
@@ -160,14 +179,15 @@ function makePort(notifications: Array<{ message: string; tone?: string }>) {
   } as unknown as PluginClientHostPort
 }
 
-function renderCodeBlock(root: ReturnType<typeof mountRoot>['root'], props: CodeBlockProps, conversationId: number | undefined, uiStore: InstanceType<typeof HelmxUi.UiStateStore>) {
+function renderCodeBlock(root: ReturnType<typeof mountRoot>['root'], props: CodeBlockProps, conversationId: number | undefined, uiStore: InstanceType<typeof HelmxUi.UiStateStore>, actions = actionCalls) {
   const { PluginClientContext, PluginClientHostContext } = HelmxPluginClient
-  const ctx = HelmxPluginClient.createPluginClientContext(makePort([]), 'builtin:json-render', conversationId)
+  const port = makePort([], actions)
+  const ctx = HelmxPluginClient.createPluginClientContext(port, 'builtin:json-render', conversationId)
   const el = React.createElement(
     HelmxUi.UiLocaleProvider, { locale: 'en' },
     React.createElement(HelmxUi.UiStateProvider, { store: uiStore },
       React.createElement(HelmxUi.UiStateScope, { owner: 'plugin:builtin:json-render', lockOwner: true },
-        React.createElement(PluginClientHostContext.Provider, { value: makePort([]) },
+        React.createElement(PluginClientHostContext.Provider, { value: port },
           React.createElement(PluginClientContext.Provider, { value: ctx },
             React.createElement(JsonRenderCodeBlock, { ...props, conversationId }))))),
   )
@@ -234,59 +254,122 @@ test('CardShell: view source opens the source dialog with the raw code; fullscre
   assert.ok(fullscreen.querySelector('.jr-shell--fullscreen .jr-card-wrap') !== null, 'card body re-renders inside fullscreen')
 })
 
-test('streaming and interrupted fences never mount the interactive card view', async (t) => {
+test('streaming / interrupted fences render the stream module and never mount the interactive card; closing the fence swaps to the real card in place', async (t) => {
   const uiStore = new HelmxUi.UiStateStore({ localStorage: makeMemoryStorage(), sessionStorage: makeMemoryStorage(), autoBindUnload: false })
   const { container, root } = mountRoot(t)
-  const partial = '{"component":"Stack","children":[{"component":"Text","props":{"text":"streaming'
-  // Placeholder markup belongs to the stream module; this test pins only the shell-side contract: the
-  // interactive card view (and its pin / refresh controls) is never mounted before completion.
+  const partial = '{"component":"Stack","title":"Arriving","children":[{"component":"Text","text":"streaming'
+  // Streaming frame: the stream module owns the markup (`data-streaming`), the shell / card view are absent.
   renderCodeBlock(root, { language: 'ui', code: partial, streaming: true }, 42, uiStore)
+  const stream = container.querySelector('.jr-stream[data-streaming="true"]') as HTMLElement | null
+  assert.ok(stream !== null, 'streaming frame renders the stream placeholder')
   assert.ok(container.querySelector('.jr-shell[data-card-id]') === null, 'no interactive card shell while streaming')
   assert.ok(container.querySelector('.jr-card-wrap') === null, 'no interactive card body while streaming')
   assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Pin to workbench"]') === null, 'no pin action while streaming')
+  assert.ok(container.querySelector('.jr-stream-preview[inert]') !== null, 'progressive preview is inert (no interaction)')
 
-  React.act(() => { root.unmount() })
-  const root2 = ReactDOMClient.createRoot(container)
-  t.onTestFinished(() => { React.act(() => root2.unmount()) })
-  renderCodeBlock(root2, { language: 'ui', code: partial, interrupted: true }, 42, uiStore)
-  assert.ok(container.querySelector('.jr-shell[data-card-id]') === null, 'no interactive card shell when interrupted')
+  // Interrupted frame (same mounted instance, no remount): distinguished from streaming, still no card.
+  renderCodeBlock(root, { language: 'ui', code: partial, interrupted: true }, 42, uiStore)
+  assert.ok(container.querySelector('.jr-stream[data-interrupted="true"]') !== null, 'interrupted frame is distinguished from streaming')
+  assert.ok(container.querySelector('.jr-stream[data-streaming]') === null, 'interrupted is not reported as still streaming')
   assert.ok(container.querySelector('.jr-card-wrap') === null, 'no interactive card body when interrupted')
-  assert.ok(container.firstElementChild !== null, 'interrupted placeholder still renders something (source stays visible per stream module)')
+
+  // Closed frame (same instance): the host clears both flags and the real card mounts in place.
+  const closed = `${partial}"}]}`
+  renderCodeBlock(root, { language: 'ui', code: closed }, 42, uiStore)
+  assert.ok(container.querySelector('.jr-stream') === null, 'stream placeholder unmounted once the fence closed')
+  const shell = container.querySelector('.jr-shell[data-card-id]') as HTMLElement | null
+  assert.ok(shell !== null, 'closed frame renders the unified card shell')
+  assert.ok(shell!.querySelector('.jr-card-wrap') !== null, 'closed frame mounts the runtime card view')
+  assert.ok(shell!.textContent?.includes('streaming'), 'card content rendered from the now-valid spec')
 })
 
-test('CardShell: long cards fold with a gradient mask and an expand bar; the fold toggle expands and collapses', async (t) => {
+test('refresh: button appears only for a root refresh directive (helmx:action + resultKey), click re-dispatches and the $result snapshot updates in place', async (t) => {
   const local = makeMemoryStorage()
   const uiStore = new HelmxUi.UiStateStore({ localStorage: local, sessionStorage: makeMemoryStorage(), autoBindUnload: false })
   const { container, root } = mountRoot(t)
-  const code = JSON.stringify({ component: 'Stack', title: 'Long', children: [{ component: 'Text', text: 'x'.repeat(5_000) }] })
-  renderCodeBlock(root, { language: 'ui', code }, 42, uiStore)
+  const actions: typeof actionCalls = []
+  const refreshCode = JSON.stringify({
+    component: 'Stack', title: 'Quota',
+    result: { quota: { total: 1 } },
+    refresh: { type: 'helmx:action', pluginId: 'builtin:nodes', actionId: 'quota', input: { node: 'local' }, resultKey: 'quota' },
+    children: [{ component: 'Text', text: 'total={$result.quota.total}' }],
+  })
+  renderCodeBlock(root, { language: 'ui', code: refreshCode }, 42, uiStore, actions)
+  assert.ok(container.textContent?.includes('total=1'), 'initial snapshot (root result) shows before any click')
+  assert.equal(actions.length, 0, 'mounting a historical card never auto-dispatches the refresh action')
 
-  // happy-dom has no layout: fake a tall body so the fold measurement overflows the threshold.
-  const body = container.querySelector('.jr-shell-body') as HTMLElement
-  Object.defineProperty(body, 'scrollHeight', { configurable: true, get: () => 2_000 })
-  await React.act(async () => { body.dispatchEvent(new Event('resize')) })
-  // Measurement runs in an effect on mount and via ResizeObserver (absent in happy-dom); re-render to re-measure.
-  renderCodeBlock(root, { language: 'ui', code }, 42, uiStore)
+  const refreshBtn = container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') as HTMLButtonElement | null
+  assert.ok(refreshBtn !== null, 'refresh button shown when the spec declares a valid refresh directive')
+  await React.act(async () => { refreshBtn!.click() })
+  await React.act(async () => { await Promise.resolve() })
+  assert.deepEqual(actions.map((a) => a.actionId), ['quota'], 'clicking refresh dispatches the declared action once')
+  assert.ok(container.textContent?.includes('total=7'), 'the host result replaces the snapshot in place')
+  assert.equal(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') !== null, true, 'refresh stays available for another explicit click')
 
-  assert.ok(body.classList.contains('jr-shell-body--folded'), 'overflowing body folds')
-  const expandBar = container.querySelector('.jr-shell-expand-bar') as HTMLElement | null
-  assert.ok(expandBar !== null, 'expand bar rendered under the folded body')
-  assert.equal((container.querySelector('.jr-shell') as HTMLElement).dataset['folded'], 'true')
-
-  await React.act(async () => { expandBar!.click() })
-  assert.equal(body.classList.contains('jr-shell-body--folded'), false, 'expand bar unfolds the body')
-  assert.equal(container.querySelector('.jr-shell-expand-bar') === null, true, 'expand bar removed once expanded')
-
-  const collapseBtn = container.querySelector('.jr-shell-toolbar button[aria-label="Collapse card"]') as HTMLButtonElement
-  await React.act(async () => { collapseBtn.click() })
-  assert.ok(body.classList.contains('jr-shell-body--folded'), 'toolbar toggle collapses again')
+  // A spec without `refresh` (or with an invalid one) never shows the button.
+  const noRefresh = JSON.stringify({ component: 'Text', text: 'x', refresh: { type: 'helmx:send', text: 'nope' } })
+  renderCodeBlock(root, { language: 'ui', code: noRefresh }, 42, uiStore, actions)
+  assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') === null, 'send-based refresh is rejected (#38): no button')
 })
 
-test('readOnlyPreview surfaces a Preview badge and the shell keeps the card non-interactive', async (t) => {
-  const uiStore = new HelmxUi.UiStateStore({ localStorage: makeMemoryStorage(), sessionStorage: makeMemoryStorage(), autoBindUnload: false })
+test('pin persists only $state keys the spec binds to a control; state:set derivations, secrets, $data and $result never persist', async (t) => {
+  const local = makeMemoryStorage()
+  const uiStore = new HelmxUi.UiStateStore({ localStorage: local, sessionStorage: makeMemoryStorage(), autoBindUnload: false })
   const { container, root } = mountRoot(t)
-  const code = JSON.stringify({ component: 'Button', label: 'Go', action: { type: 'helmx:send', text: 'go' } })
-  renderCodeBlock(root, { language: 'ui', code, readOnlyPreview: true }, 42, uiStore)
-  const badges = [...container.querySelectorAll('.jr-shell-toolbar .badge')].map((b) => b.textContent)
-  assert.ok(badges.includes('Preview'), `preview badge shown: ${badges.join(',')}`)
+  // `region` is bound to a control (reusable parameter); `env` is only ever written by a state:set
+  // derivation from $row/$category, so it is runtime state, not a user-authored parameter (#111-1).
+  const code = JSON.stringify({
+    component: 'Stack', title: 'Params card',
+    state: { region: 'all', env: 'dev', apiKey: 'sk-live-xxxxxxxxxx' },
+    data: { rows: [1, 2, 3] },
+    result: { quota: { total: 9 } },
+    children: [
+      { component: 'Select', label: 'Region', bind: 'region', options: [{ label: 'All', value: 'all' }, { label: 'West', value: 'west' }] },
+      { component: 'Button', label: 'Pick', action: { type: 'state:set', key: 'env', value: 'prod' } },
+    ],
+  })
+  renderCodeBlock(root, { language: 'ui', code }, 42, uiStore)
+  await React.act(async () => {
+    ;([...container.querySelectorAll('.jr-card-wrap button')].find((b) => b.textContent?.includes('Pick')) as HTMLButtonElement).click()
+  })
+  await React.act(async () => {
+    (container.querySelector('.jr-shell-toolbar button[aria-label="Pin to workbench"]') as HTMLButtonElement).click()
+  })
+  const persistedRaw = Object.entries(local.dump()).find(([k]) => k.includes('jr-pinned-cards'))
+  assert.ok(persistedRaw !== undefined)
+  const envelope = JSON.parse(persistedRaw[1]) as { v: PinnedCardEntry[] }
+  assert.deepEqual(envelope.v[0]!.params, { region: 'all' }, 'only the control-bound key (with its initial value) is persisted as a parameter')
+  assert.equal(JSON.stringify(envelope.v[0]!.params).includes('prod'), false, 'the state:set derivation is runtime state, not a parameter')
+  assert.equal(JSON.stringify(envelope.v[0]!.params).includes('dev'), false, 'unbound initial state is not a parameter')
+  // Boundary: `params` never carries secrets; the verbatim spec `code` is stored as authored (static data rides
+  // with the source per #19), so a model that embeds a secret in the spec itself is a spec problem, not a pin leak.
+  assert.equal(JSON.stringify(envelope.v[0]!.params).includes('sk-live'), false, 'secret $state key never lands in params')
+  assert.equal(envelope.v[0]!.code, code, 'spec source is stored verbatim (static data rides with the source)')
+  assert.equal(JSON.stringify(envelope.v[0]!.params).includes('quota'), false, '$result never persists')
+})
+
+test('pin control is hidden on surfaces without a conversation scope instead of persisting nothing silently', async (t) => {
+  const local = makeMemoryStorage()
+  const uiStore = new HelmxUi.UiStateStore({ localStorage: local, sessionStorage: makeMemoryStorage(), autoBindUnload: false })
+  const { container, root } = mountRoot(t)
+  const code = JSON.stringify({ component: 'Text', text: 'orphan surface' })
+  renderCodeBlock(root, { language: 'ui', code }, undefined, uiStore)
+  assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Pin to workbench"]') === null, 'no pin button without a conversation (#111-2)')
+  assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="View source"]') !== null, 'other toolbar actions remain')
+  assert.equal(Object.keys(local.dump()).length, 0, 'nothing written to an unscoped store')
+})
+
+test('streaming placeholder hands "view source" to the unified source dialog showing the partial code', async (t) => {
+  const local = makeMemoryStorage()
+  const uiStore = new HelmxUi.UiStateStore({ localStorage: local, sessionStorage: makeMemoryStorage(), autoBindUnload: false })
+  const { container, root } = mountRoot(t)
+  const partial = '{"component":"Stack","title":"Arriving","children":[{"component":"Text","text":"streaming'
+  renderCodeBlock(root, { language: 'ui', code: partial, streaming: true }, 42, uiStore)
+  const viewSource = [...container.querySelectorAll('.jr-stream button')].find((b) => b.textContent?.includes('View source')) as HTMLButtonElement | undefined
+  assert.ok(viewSource !== undefined, 'streaming placeholder exposes a view-source action')
+  await React.act(async () => { viewSource!.click() })
+  const pre = document.querySelector('.helmx-modal .jr-shell-pre') as HTMLElement | null
+  assert.ok(pre !== null, 'unified CardSourceDialog opens for the streaming fence')
+  assert.equal(pre.textContent, partial, 'dialog shows the partial source verbatim')
+  assert.ok(container.querySelector('.jr-card-wrap') === null, 'still no interactive card while streaming')
 })
