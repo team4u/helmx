@@ -451,4 +451,37 @@ test('局部降级：校验器把非法子节点替换为 __degraded__ 并原位
   assert.ok(h.container.querySelector('.callout.callout-warn[role="status"], [role="status"] .callout.callout-warn') !== null)
 })
 
+test('secret 失败不保留可回放作用域（#87）：重试用当前草稿显式重提，编辑即清错且不写状态', async (t) => {
+  const h = mount(t, {
+    component: 'TextInput', label: 'Token', secret: true, value: '', action: { type: 'helmx:action', actionId: 'save', input: { token: '{$value}' } },
+  }, { outcomes: [{ ok: false, error: 'rejected' }, { ok: false, error: 'rejected again' }, { ok: true }] })
+  const input = h.container.querySelector('input[type="password"]') as HTMLInputElement
+
+  React.act(() => { setReactInputValue(input, 'first-value') })
+  React.act(() => buttonByText(h.container, 'Submit').click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  assert.equal(h.dispatched.length, 1)
+  const first = h.dispatched[0]!.scope as EvalScope
+  assert.equal(first.$value, 'first-value')
+  assert.equal(first['$secret'], true, 'the dispatch is flagged secret for the runtime')
+
+  // Retry from the inline error: it re-submits the current draft (still first-value), never a stored scope.
+  React.act(() => buttonByText(h.container, 'Retry').click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  assert.equal(h.dispatched.length, 2)
+  const second = h.dispatched[1]!.scope as EvalScope
+  assert.equal(second.$value, 'first-value')
+  assert.equal(second['$secret'], true)
+
+  // Editing clears the inline error (no stale Retry button) and a fresh submit carries the new value.
+  React.act(() => { setReactInputValue(input, 'second-value') })
+  assert.equal((h.container.textContent ?? '').includes('rejected again'), false, 'editing clears the inline error')
+  React.act(() => buttonByText(h.container, 'Submit').click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  assert.equal(h.dispatched.length, 3)
+  assert.equal((h.dispatched[2]!.scope as EvalScope).$value, 'second-value')
+  // A secret value is never written to bound state.
+  assert.equal(h.stateWrites.length, 0)
+})
+
 test('tearDown: happy-dom reset', () => { resetHappyDom() })
