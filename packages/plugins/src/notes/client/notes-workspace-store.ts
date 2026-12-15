@@ -509,7 +509,10 @@ export class NotesWorkspaceStore {
     const tabKey = selectedPath ? makeNoteTabKey(activeVaultId, selectedPath) : ''
     const applySeedOrFetch = (key: string): void => {
       const s = this.state.sessionsByPath[key]
-      if (s && (s.note !== undefined || s.loading || s.error !== undefined)) return
+      if (s && (s.note !== undefined || s.loading || s.error !== undefined)) {
+        consumePendingInitialEdit(key)
+        return
+      }
       const pending = consumePendingInitialEdit(key)
       if (pending.seedNote) {
         const seeded = pending.seedNote
@@ -518,10 +521,13 @@ export class NotesWorkspaceStore {
         if (!pending.shouldEdit && pending.viewportSnapshot) {
           this.pendingInitialReadViewport.set(key, pending.viewportSnapshot)
         }
+        const seededFocus = pending.shouldEdit
+          ? (pending.initialFocus !== undefined ? pending.initialFocus : 'title')
+          : null
         this.patchSession(key, () =>
           makeEmptySession(key, {
             path: seeded.path, note: seeded,
-            ...cleanSessionFields(seeded, pending.shouldEdit, pending.shouldEdit ? (pending.initialFocus ?? 'title') : null),
+            ...cleanSessionFields(seeded, pending.shouldEdit, seededFocus),
             draftContent: carriedDraft,
           }),
         )
@@ -1159,25 +1165,6 @@ export class NotesWorkspaceStore {
     const cur = this.state.sessionsByPath[oldTabKey]
     const preservedDraftContent = opts.keepEditing && cur !== undefined ? cur.draftContent : opts.updatedNote?.content
 
-    if (this.host.multiDocHosted && !opts.skipNavigation) {
-      if (opts.updatedNote) {
-        markPendingInitialEdit(newTabKey, opts.updatedNote, {
-          editing: opts.keepEditing,
-          ...(opts.keepEditing && preservedDraftContent !== undefined ? { draftContent: preservedDraftContent } : {}),
-          initialFocus: opts.nextFocus ?? null,
-          ...(opts.viewportSnapshot !== undefined ? { viewportSnapshot: opts.viewportSnapshot } : {}),
-        })
-      }
-      this.patchSession(oldTabKey, (s) => ({
-        ...s, ...(opts.updatedNote ? { note: opts.updatedNote, draftContent: opts.updatedNote.content } : {}),
-        editing: false, draftTitle: undefined, renamingTitle: false, titleError: undefined, saving: false, completing: false,
-      }))
-      this.host.ctx.openScreen(buildClientNoteDeepLinkTarget(newPath, opts.vaultId), {
-        tabMode: 'pinned', history: 'replace', replaceTarget: buildClientNoteDeepLinkTarget(opts.oldPath, opts.vaultId),
-      })
-      return newTabKey
-    }
-
     if (this.host.multiDocHosted && opts.skipNavigation && !opts.keepEditing) {
       this.patchSession(oldTabKey, (s) => ({
         ...s, ...(opts.updatedNote ? { note: opts.updatedNote, draftContent: opts.updatedNote.content } : {}),
@@ -1186,13 +1173,25 @@ export class NotesWorkspaceStore {
       return newTabKey
     }
 
+    if (this.host.multiDocHosted && !opts.skipNavigation && opts.updatedNote) {
+      // Cold-mount fallback if the host mounts a fresh screen instance instead of rebinding in-place.
+      markPendingInitialEdit(newTabKey, opts.updatedNote, {
+        editing: opts.keepEditing,
+        ...(opts.keepEditing && preservedDraftContent !== undefined ? { draftContent: preservedDraftContent } : {}),
+        initialFocus: opts.nextFocus ?? null,
+        ...(opts.viewportSnapshot !== undefined ? { viewportSnapshot: opts.viewportSnapshot } : {}),
+      })
+    }
+
     if (cur) {
       const stillDirty = opts.keepEditing && opts.updatedNote !== undefined && cur.draftContent !== opts.updatedNote.content
       const nextSessions = { ...this.state.sessionsByPath }
       if (newTabKey !== oldTabKey) { delete nextSessions[oldTabKey]; this.readReqSeq.delete(oldTabKey) }
       nextSessions[newTabKey] = {
         ...cur, key: newTabKey, path: newPath, note: opts.updatedNote ?? cur.note,
-        editing: opts.keepEditing, draftTitle: opts.keepEditing ? opts.newTitle : undefined,
+        editing: opts.keepEditing,
+        draftContent: preservedDraftContent ?? cur.draftContent,
+        draftTitle: opts.keepEditing ? opts.newTitle : undefined,
         renamingTitle: false, titleError: undefined,
         ...(opts.markLastSaved ? { lastSavedAt: Date.now() } : {}),
         ...(opts.nextFocus !== undefined ? { initialEditFocus: opts.nextFocus } : {}),
@@ -1201,11 +1200,21 @@ export class NotesWorkspaceStore {
       const nextTabState = replaceTabKeyInStrip(this.state.tabState, oldTabKey, newTabKey, {
         label: opts.newTitle, title: newPath, ...(opts.markLastSaved ? { dirty: stillDirty } : {}),
       })
-      if (this.host.multiDocHosted) this.setState({ tabState: nextTabState })
-      else this.applyTabStateAndSyncUrl(nextTabState)
-      if (!this.host.multiDocHosted && stillDirty && !this.completingPaths.has(oldTabKey) && !this.completingPaths.has(newTabKey)) {
+      if (this.host.multiDocHosted) {
+        if (!opts.skipNavigation) this.lastSyncedPath = newPath
+        this.setState({ tabState: nextTabState })
+      } else {
+        this.applyTabStateAndSyncUrl(nextTabState)
+      }
+      if ((!this.host.multiDocHosted || !opts.skipNavigation) && stillDirty && !this.completingPaths.has(oldTabKey) && !this.completingPaths.has(newTabKey)) {
         this.scheduleAutoSave(newTabKey)
       }
+    }
+
+    if (this.host.multiDocHosted && !opts.skipNavigation) {
+      this.host.ctx.openScreen(buildClientNoteDeepLinkTarget(newPath, opts.vaultId), {
+        tabMode: 'pinned', history: 'replace', replaceTarget: buildClientNoteDeepLinkTarget(opts.oldPath, opts.vaultId),
+      })
     }
     return newTabKey
   }
@@ -1386,6 +1395,7 @@ export class NotesWorkspaceStore {
           initialFocus: null,
           ...(capturedViewport !== null ? { viewportSnapshot: capturedViewport } : {}),
         })
+        this.lastSyncedPath = finalNote.path
         this.patchSession(finalTabKey, (s) => ({ ...s, ...cleanSessionFields(finalNote, false, null), draftContent: finalNote.content }))
         this.host.ctx.openScreen(buildClientNoteDeepLinkTarget(finalNote.path, finalSession.vaultId), {
           tabMode: 'pinned', history: 'replace', replaceTarget: buildClientNoteDeepLinkTarget(multiDocReplaceOrigin.oldPath, multiDocReplaceOrigin.vaultId),

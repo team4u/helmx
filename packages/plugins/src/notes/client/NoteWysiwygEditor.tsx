@@ -23,6 +23,7 @@ import { isModEnterKey, isPlainEscapeKey } from './shortcuts.ts'
 export interface NoteWysiwygEditorProps {
   vaultId?: string
   notePath?: string
+  sessionKey?: string
   noteTitle?: string
   draftTitle?: string
   titleError?: string
@@ -128,7 +129,7 @@ function toEscapeEventLike(event: ReactKeyboardEvent<HTMLElement>): EscapeEventL
 
 export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const {
-    vaultId = NOTES_DEFAULT_VAULT_ID, notePath, noteTitle, draftTitle, titleError,
+    vaultId = NOTES_DEFAULT_VAULT_ID, notePath, sessionKey, noteTitle, draftTitle, titleError,
     renamingTitle = false, originalContent, draftContent, completing = false, isActiveTab = true,
     reloadSeq = 0, onAskSelection, onLinkClick, resolveImageSrc, onUploadAsset, loader,
   } = props
@@ -191,6 +192,13 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     editorRef.current = handle
     latestRef.current.props.onEditorHandleChange?.(handle)
   }, [])
+
+  useEffect(() => {
+    const onChange = latestRef.current.props.onEditorHandleChange
+    if (onChange === undefined) return
+    if (editorRef.current !== null) onChange(editorRef.current)
+    return () => { onChange(null) }
+  }, [sessionKey])
 
   const commitFullDraft = useCallback((nextFull: string): void => {
     latestRef.current.draftContent = nextFull
