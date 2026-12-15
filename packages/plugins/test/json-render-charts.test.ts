@@ -13,6 +13,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import './helpers/register-happy-dom.js'
 import type { EvalScope } from '../src/json-render/client/evaluator.js'
 import { normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
+import { buildInitialScope } from '../src/json-render/client/card-runtime.js'
+import { resolveSpecAction } from '../src/json-render/client/spec-action.js'
+
+const resolveSpecActionForTest = (raw: unknown, scope: EvalScope) => resolveSpecAction(raw, scope)
 import {
   MAX_CHART_POINTS, MAX_CHART_SERIES, applyChartLimit, linearScale, niceTicks, readChartRows,
   readChartSeries, toChartNumber, valueDomain, type ChartSeries,
@@ -47,6 +51,7 @@ async function loadBundle<T>(entry: string, outName: string): Promise<T> {
   return (await import(pathToFileURL(modPath).href)) as T
 }
 const charts = await loadBundle<Record<string, React.ComponentType<{ node: NormalizedSpecNode; ctx: Record<string, unknown> }>>>('charts.tsx', 'charts.mjs')
+const { SpecNodeList } = await loadBundle<{ SpecNodeList: React.ComponentType<{ nodes: NormalizedSpecNode[]; ctx: Record<string, unknown> }> }>('spec-primitives.tsx', 'spec-primitives.mjs')
 const IMPLS = ['LineChartImpl', 'BarChartImpl', 'DonutChartImpl', 'SparklineImpl', 'ProgressImpl', 'HeatmapImpl', 'TrendImpl'] as const
 for (const name of IMPLS) assert.equal(typeof charts[name], 'function', `${name} must be exported from charts.tsx`)
 
@@ -502,6 +507,46 @@ test('readOnly: ctx.readOnly 时 onSelect/键盘/图例切换全部禁用（选�
   assert.ok(container.querySelector("path[role=\"button\"]") === null)
   React.act(() => container.querySelector('path.jr-chart-slice')!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
   assert.equal(dispatched.length, 0)
+})
+
+
+test('集成：根 data 经 $data 绑定进图表，onSelect state:set 写回 $state 供同卡组件读取（真实注册表 + 运行时作用域）', (t) => {
+  const { container, root } = mount(t)
+  const dispatched: Dispatched[] = []
+  const spec = normalizeSpec({
+    component: 'Stack',
+    state: { region: 'all' },
+    data: { sales: [{ month: 'Jan', revenue: 120 }, { month: 'Feb', revenue: 0 }, { month: 'Mar', revenue: null }] },
+    children: [
+      { component: 'BarChart', title: '营收', data: '{$data.sales}', x: 'month', series: [{ field: 'revenue' }], onSelect: { type: 'state:set', key: 'region', value: '{$category}' } },
+      { component: 'KeyValueList', items: [{ key: '/$state/region', label: 'region' }] },
+      { component: 'Sparkline', data: '{$data.sales}', value: 'revenue' },
+    ],
+  })
+  assert.equal(spec.degraded, false)
+  assert.equal(spec.root!.component, 'Stack')
+  assert.equal('data' in spec.root!.props, false, 'root data is a $data source, not a prop')
+  assert.deepEqual(spec.root!.children[0]!.props['data'], '{$data.sales}', 'child binding expression is preserved verbatim for runtime evaluation')
+
+  const scope = buildInitialScope({ state: { region: 'all' }, data: { sales: [{ month: 'Jan', revenue: 120 }, { month: 'Feb', revenue: 0 }, { month: 'Mar', revenue: null }] } })
+  assert.deepEqual((scope['$data'] as Record<string, unknown>)['sales'], [{ month: 'Jan', revenue: 120 }, { month: 'Feb', revenue: 0 }, { month: 'Mar', revenue: null }])
+  const base = makeCtx({ scope, onAction: (a, s, k) => dispatched.push({ rawAction: a, scope: s, pendingKey: k }) })
+  const ctx: Record<string, unknown> = { ...base, renderChildren: (children: NormalizedSpecNode[]) => React.createElement(SpecNodeList, { nodes: children, ctx }) }
+  React.act(() => { root.render(React.createElement(SpecNodeList, { nodes: [spec.root!], ctx })) })
+
+  const bar = container.querySelector('section.jr-chart--bar')!
+  assert.ok(bar !== null, 'BarChart resolves data through the $data binding')
+  assert.equal(bar.querySelectorAll('svg rect').length, 2, 'Jan 120 + Feb 0 (zero is real) drawn; Mar null skipped')
+  assert.match(container.textContent ?? '', /1 empty value\(s\)/)
+  assert.ok(container.querySelector('section.jr-chart--sparkline svg') !== null, 'Sparkline also reads the array via $data binding')
+  assert.equal(container.querySelector('.kv-grid')!.textContent, 'regionall')
+
+  const hits = [...container.querySelectorAll('button.jr-chart-hit')] as HTMLButtonElement[]
+  assert.equal(hits.length, 3)
+  React.act(() => hits[0]!.click())
+  assert.equal(dispatched.length, 1)
+  assert.equal(dispatched[0]!.scope['$category'], 'Jan')
+  assert.deepEqual(resolveSpecActionForTest(dispatched[0]!.rawAction, dispatched[0]!.scope), { kind: 'state:set', key: 'region', value: 'Jan' })
 })
 
 test('charts.css: 仅使用主题令牌、:hover 位于 hover 媒体查询内、无正 tabIndex 硬编码', async () => {
