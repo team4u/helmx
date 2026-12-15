@@ -219,8 +219,8 @@
 
 `builtin:json-render.validate_spec` 是插件注册的只读公共动作，服务端运行与客户端渲染**同一份**纯 TS 校验器（不引 React）：两种形态、未知组件、Props 类型、`bind` 键合法性、表达式作用域、循环/缺失节点、Tabs 子树统一限额、表格行列/图表点数与数据预算，以及无效局部显式降级、危险输入阻断。
 
-- **Agent**：`run_action({ actionId: "builtin:json-render.validate_spec", input: { spec: <对象或 JSON 字符串> } })`，返回 `ok` 与逐条 `issues`（含 `path` / `code` / `message`）。
-- **CLI**：由 `inputSchema` 自动映射为动态命令（`helmx actions list --json` 查看命令路径与标志，`helmx <组> <子命令> --help` 查看完整选项），同样支持 `--input '<json>'` 与 `--spec-file <path>`。
+- **Agent**：`run_action({ actionId: "builtin:json-render.validate_spec", input: { spec: <对象> } })` 或 `input: { specJson: "<JSON 文本>" }`（二选一；JSON 解析失败作为 issue 返回而非报错）。返回 `{ ok, issues: [{ path, code, message, severity }], stats, limits, components, actionTypes }`，`ok: true` 表示无 error 级诊断，warning 级仍会渲染但应修正。
+- **CLI**：由 `inputSchema` 自动映射为动态命令（`helmx actions list --json` 查看命令路径与标志，`helmx <组> <子命令> --help` 查看完整选项），同样支持 `--input '<json>'`；服务端只接受 JSON 对象或 JSON 文本，不读取文件路径。
 - **Web**：工作台「JSON 卡片」面板在固定/重开卡片时展示同一份诊断；无效 Spec 在卡片内显示降级 Callout 并保留有效兄弟节点。
 
 ### 7. 流式渐进与统一工具栏
@@ -237,7 +237,7 @@
 | 入口 | 用法 |
 | :--- | :--- |
 | `run_action` | `builtin:json-render.validate_spec`（只读、无副作用），`describe: true` 查看 Schema |
-| CLI | `helmx actions list --json` 查看动态命令路径；`helmx <组> <子命令> --input '{"spec":{...}}'` 或 `--spec-file <path>` |
+| CLI | `helmx actions list --json` 查看动态命令路径；`helmx <组> <子命令> --input '{"spec":{...}}'` 或 `--input '{"specJson":"..."}'` |
 | HTTP | 与其他 `ctx.action` 一致自动映射（见「插件中心」核心能力目录） |
 | 模型工具 | 不注册 `ctx.tool`；校验经 `run_action` 调用 |
 
