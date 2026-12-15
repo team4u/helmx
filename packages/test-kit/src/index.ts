@@ -212,3 +212,86 @@ export async function assertRejectsCode(
   }
   return caught
 }
+
+/**
+ * Create a mutable Proxy-backed test double from explicit `overrides` plus a lazy `fallback`
+ * for unprovided properties (defaults to a no-op function). Never exposes a `then` trap or
+ * symbol traps so `await mock` and JS runtime inspection stay safe.
+ */
+export function createProxyMock<T extends object = Record<string, unknown>>(
+  overrides: Record<string, unknown> = {},
+  fallback: (prop: string) => unknown = () => () => undefined,
+): T {
+  const target: Record<PropertyKey, unknown> = { ...overrides }
+  return new Proxy(target, {
+    get(obj, prop, receiver) {
+      if (Reflect.has(obj, prop)) return Reflect.get(obj, prop, receiver)
+      if (prop === 'then' || typeof prop === 'symbol') return undefined
+      return fallback(prop)
+    },
+    set(obj, prop, value, receiver) {
+      return Reflect.set(obj, prop, value, receiver)
+    },
+  }) as T
+}
+
+/** In-memory JSON document double matching plugin doc stores with call counters. */
+export interface MemoryDoc<T> {
+  flushCount: number
+  setCount: number
+  get(): T
+  set(next: T): void
+  flush(): Promise<void>
+}
+
+/** Create a structuredClone-isolated in-memory document store with `setCount`/`flushCount` tracking. */
+export function createMemoryDoc<T>(initial: T): MemoryDoc<T> {
+  let value = structuredClone(initial)
+  return {
+    flushCount: 0,
+    setCount: 0,
+    get() {
+      return value
+    },
+    set(next: T) {
+      value = structuredClone(next)
+      this.setCount += 1
+    },
+    async flush() {
+      this.flushCount += 1
+    },
+  }
+}
+
+/** Observable in-memory state cell compatible with `useSyncExternalStore` and pub/sub test ports. */
+export interface ReactivePort<T> {
+  get(): T
+  set(next: T | ((prev: T) => T)): T
+  subscribe(listener: (value: T) => void): () => void
+  readonly listenerCount: number
+}
+
+/** Create a reactive value cell with subscriber notifications and unsubscribe cleanup. */
+export function createReactivePort<T>(initial: T): ReactivePort<T> {
+  let value = initial
+  const listeners = new Set<(value: T) => void>()
+  return {
+    get() {
+      return value
+    },
+    set(next: T | ((prev: T) => T)) {
+      value = typeof next === 'function' ? (next as (prev: T) => T)(value) : next
+      for (const listener of [...listeners]) listener(value)
+      return value
+    },
+    subscribe(listener: (value: T) => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    get listenerCount() {
+      return listeners.size
+    },
+  }
+}

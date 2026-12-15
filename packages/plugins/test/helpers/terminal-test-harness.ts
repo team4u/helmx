@@ -7,7 +7,6 @@
  * stay free of DOM globals; DOM test files must keep `import './register-happy-dom.js'`
  * as their very first static import, and `mountTerminalTestUi()` calls `ensureHappyDom()`.
  */
-import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { registerHooks } from 'node:module'
@@ -15,7 +14,15 @@ import { PassThrough } from 'node:stream'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { ensureHappyDom } from '@helmx/test-kit/dom'
+import { createMemoryDoc, createProxyMock, waitFor } from '@helmx/test-kit'
+import {
+  createReactDomHarness,
+  ensureHappyDom,
+  mockMatchMedia as stubMatchMedia,
+  mustQuery,
+  setNativeControlValue as sharedSetNativeControlValue,
+  stubResizeObserver,
+} from '@helmx/test-kit/dom'
 import { HelmxError } from '@helmx/protocol'
 import type {
   NodeInfo,
@@ -42,7 +49,6 @@ import {
 import {
   TerminalManager,
   type TerminalChannelClient,
-  type TerminalDocStore,
   type TerminalExecResult,
   type TerminalManagerOptions,
   type TerminalNodeDescriptor,
@@ -68,8 +74,15 @@ import type { TerminalListItem } from '../../src/terminal/client/types.ts'
 import type { TerminalWsClientOptions, WebSocketLike } from '../../src/terminal/client/ws-client.ts'
 import type { XtermAddonConstructors } from '../../src/terminal/client/xterm-manager.ts'
 
+export { createMemoryDoc, mustQuery, stubMatchMedia, stubResizeObserver }
+
 const utf8Decoder = new TextDecoder('utf-8')
 let cssStubRegistered = false
+const domHarness = createReactDomHarness<Root, React.ReactElement>({
+  react: React,
+  act,
+  loadCreateRoot: async () => createRoot,
+})
 
 /** Idempotent Node module hook returning empty string for `.css` imports under tsx/Vitest. */
 export function registerTerminalCssStub(): void {
@@ -89,26 +102,6 @@ export function registerTerminalCssStub(): void {
 // Backend Test Fakes & Harness (`terminal-core.test.ts`)
 // ---------------------------------------------------------------------------
 
-export function createMemoryDoc<T>(
-  initial: T,
-): TerminalDocStore<T> & { flushCount: number; setCount: number } {
-  let value = structuredClone(initial)
-  return {
-    flushCount: 0,
-    setCount: 0,
-    get() {
-      return value
-    },
-    set(next: T) {
-      value = structuredClone(next)
-      this.setCount += 1
-    },
-    async flush() {
-      this.flushCount += 1
-    },
-  }
-}
-
 export class FakeChannelClient implements TerminalChannelClient {
   readonly jsonMessages: TerminalServerControlMessage[] = []
   readonly binaryChunks: Uint8Array[] = []
@@ -124,24 +117,14 @@ export class FakeChannelClient implements TerminalChannelClient {
     if (typeof data === 'string') {
       this.jsonMessages.push(JSON.parse(data) as TerminalServerControlMessage)
     } else {
-      const copy = new Uint8Array(data.length)
-      copy.set(data)
-      this.binaryChunks.push(copy)
+      this.binaryChunks.push(new Uint8Array(data))
     }
   }
-
-  onMessage(fn: (data: string | Uint8Array) => void): void {
-    this.#onMsg = fn
-  }
-
-  onClose(fn: (code?: number, reason?: string) => void): void {
-    this.#onClose = fn
-  }
-
+  onMessage(fn: (data: string | Uint8Array) => void): void { this.#onMsg = fn }
+  onClose(fn: (code?: number, reason?: string) => void): void { this.#onClose = fn }
   emitClientMessage(msg: unknown): void {
     this.#onMsg?.(typeof msg === 'string' || msg instanceof Uint8Array ? msg : JSON.stringify(msg))
   }
-
   close(code?: number, reason?: string): void {
     if (this.closed) return
     this.closed = true
@@ -149,19 +132,11 @@ export class FakeChannelClient implements TerminalChannelClient {
     this.closedReason = reason
     this.#onClose?.(code, reason)
   }
-
-  bufferedAmount(): number {
-    return this.mockBufferedAmount
-  }
-
+  bufferedAmount(): number { return this.mockBufferedAmount }
   concatBinaryUtf8(): string {
-    const total = this.binaryChunks.reduce((acc, c) => acc + c.length, 0)
-    const merged = new Uint8Array(total)
+    const merged = new Uint8Array(this.binaryChunks.reduce((acc, c) => acc + c.length, 0))
     let off = 0
-    for (const c of this.binaryChunks) {
-      merged.set(c, off)
-      off += c.length
-    }
+    for (const c of this.binaryChunks) { merged.set(c, off); off += c.length }
     return utf8Decoder.decode(merged)
   }
 }
@@ -199,11 +174,8 @@ export class FakePipeHandle implements TerminalPipeHandle {
   }
 
   pushStdout(textOrBytes: string | Uint8Array): void {
-    this.stdout.write(
-      typeof textOrBytes === 'string' ? Buffer.from(textOrBytes, 'utf8') : Buffer.from(textOrBytes),
-    )
+    this.stdout.write(typeof textOrBytes === 'string' ? Buffer.from(textOrBytes, 'utf8') : Buffer.from(textOrBytes))
   }
-
   emitExited(exitCode: number | null = 0, signal: string | null = null): void {
     if (this.#settled) return
     this.#settled = true
@@ -211,21 +183,13 @@ export class FakePipeHandle implements TerminalPipeHandle {
     this.stderr.end()
     this.#resolveExited({ exitCode, signal })
   }
-
   emitTransportDrop(): void {
     if (this.#settled) return
     this.#settled = true
     this.#rejectExited(new HelmxError('node_pipe_closed', 'Simulated pipe disconnect', 503))
   }
-
-  kill(signal?: NodeJS.Signals): void {
-    this.killedSignals.push(signal)
-  }
-
-  close(): void {
-    this.closed = true
-    this.emitExited(0, 'SIGTERM')
-  }
+  kill(signal?: NodeJS.Signals): void { this.killedSignals.push(signal) }
+  close(): void { this.closed = true; this.emitExited(0, 'SIGTERM') }
 }
 
 export async function waitForCondition(
@@ -233,27 +197,29 @@ export async function waitForCondition(
   timeoutMs = 5_000,
   intervalMs = 20,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await predicate()) return
-    await new Promise<void>((r) => setTimeout(r, intervalMs))
-  }
-  throw new Error(`Condition not satisfied within ${timeoutMs}ms`)
+  await waitFor(predicate, {
+    timeoutMs,
+    intervalMs,
+    message: `Condition not satisfied within ${timeoutMs}ms`,
+  })
 }
 
 export function createLocalPosixProvider(nodeState: {
   online: boolean
   platform?: string
 }): TerminalPipeProvider {
+  const ensureOnline = (nodeId: string): void => {
+    if (nodeId !== 'local' || !nodeState.online) {
+      throw new HelmxError('node_offline', `Node '${nodeId}' is offline`, 409)
+    }
+  }
   return {
     getNodeInfo(nodeId: string): TerminalNodeDescriptor | undefined {
       if (nodeId !== 'local') return undefined
       return { id: 'local', online: nodeState.online, platform: nodeState.platform ?? process.platform }
     },
     async openPipeProcess(nodeId: string, input: TerminalPipeOpenInput): Promise<TerminalPipeHandle> {
-      if (nodeId !== 'local' || !nodeState.online) {
-        throw new HelmxError('node_offline', `Node '${nodeId}' is offline`, 409)
-      }
+      ensureOnline(nodeId)
       const child = spawn(input.command, [...(input.args ?? [])], {
         cwd: input.cwd,
         env: { ...process.env, ...(input.env ?? {}) },
@@ -261,7 +227,7 @@ export function createLocalPosixProvider(nodeState: {
         detached: input.detached === true,
       })
       const exited = new Promise<{ exitCode: number | null; signal: string | null }>((resolve, reject) => {
-        child.once('error', (err) => reject(err))
+        child.once('error', reject)
         child.once('exit', (exitCode, signal) => resolve({ exitCode, signal }))
       })
       return {
@@ -270,32 +236,12 @@ export function createLocalPosixProvider(nodeState: {
         stdout: child.stdout!,
         stderr: child.stderr!,
         exited,
-        kill(signal?: NodeJS.Signals) {
-          try {
-            child.kill(signal)
-          } catch {
-            /* ignore */
-          }
-        },
-        close() {
-          try {
-            child.stdin?.end()
-            child.kill('SIGTERM')
-          } catch {
-            /* ignore */
-          }
-        },
+        kill(signal?: NodeJS.Signals) { try { child.kill(signal) } catch { /* ignore */ } },
+        close() { try { child.stdin?.end(); child.kill('SIGTERM') } catch { /* ignore */ } },
       }
     },
-    async exec(
-      nodeId: string,
-      command: string,
-      args: readonly string[],
-      options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
-    ): Promise<TerminalExecResult> {
-      if (nodeId !== 'local' || !nodeState.online) {
-        throw new HelmxError('node_offline', `Node '${nodeId}' is offline`, 409)
-      }
+    async exec(nodeId, command, args, options): Promise<TerminalExecResult> {
+      ensureOnline(nodeId)
       return new Promise<TerminalExecResult>((resolve, reject) => {
         const child = spawn(command, [...args], {
           cwd: options?.cwd,
@@ -307,18 +253,11 @@ export function createLocalPosixProvider(nodeState: {
         child.stdout.on('data', (c: Buffer) => outChunks.push(c))
         child.stderr.on('data', (c: Buffer) => errChunks.push(c))
         const timer = setTimeout(() => {
-          try {
-            child.kill('SIGTERM')
-          } catch {
-            /* ignore */
-          }
+          try { child.kill('SIGTERM') } catch { /* ignore */ }
           reject(new Error(`exec timeout: ${command}`))
         }, options?.timeoutMs ?? 15_000)
         timer.unref?.()
-        child.once('error', (err) => {
-          clearTimeout(timer)
-          reject(err)
-        })
+        child.once('error', (err) => { clearTimeout(timer); reject(err) })
         child.once('close', (exitCode) => {
           clearTimeout(timer)
           resolve({
@@ -348,22 +287,10 @@ export function createFakeTerminalPipeProvider(opts?: {
 }): TerminalPipeProvider {
   const nodes = opts?.nodes ?? { local: { id: 'local', online: true, platform: 'linux' } }
   return {
-    getNodeInfo(nodeId: string): TerminalNodeDescriptor | undefined {
-      return nodes[nodeId]
-    },
-    async openPipeProcess(nodeId: string, input: TerminalPipeOpenInput): Promise<TerminalPipeHandle> {
-      if (opts?.onOpenPipe) return await opts.onOpenPipe(nodeId, input)
-      return new FakePipeHandle()
-    },
-    async exec(
-      nodeId: string,
-      command: string,
-      args: readonly string[],
-      options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
-    ): Promise<TerminalExecResult> {
-      if (opts?.onExec) return await opts.onExec(nodeId, command, args, options)
-      return { stdout: '', stderr: '', exitCode: 0 }
-    },
+    getNodeInfo: (nodeId) => nodes[nodeId],
+    openPipeProcess: async (nodeId, input) => (opts?.onOpenPipe ? opts.onOpenPipe(nodeId, input) : new FakePipeHandle()),
+    exec: async (nodeId, command, args, options) =>
+      opts?.onExec ? opts.onExec(nodeId, command, args, options) : { stdout: '', stderr: '', exitCode: 0 },
   }
 }
 
@@ -386,31 +313,21 @@ export function createTestTerminalManager(
 ) {
   const {
     ownerId,
-    identityDoc: customIdentity,
-    sessionsDoc: customSessions,
-    presetsDoc: customPresets,
-    launchDoc: customLaunch,
-    summaryDoc: customSummary,
-    ...rest
-  } = opts ?? {}
-
-  const identityDoc =
-    customIdentity ??
-    createMemoryDoc<TerminalIdentityDoc>({
+    identityDoc = createMemoryDoc<TerminalIdentityDoc>({
       ownerId: ownerId ?? '112233445566',
       createdAt: ownerId === '' ? 0 : 1,
-    })
-  const sessionsDoc = customSessions ?? createMemoryDoc<TerminalSessionsDoc>({ items: [] })
-  const presetsDoc = customPresets ?? createMemoryDoc<TerminalPresetsDoc>({ items: [] })
-  const launchDoc = customLaunch ?? createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} })
-  const summaryDoc =
-    customSummary ??
-    createMemoryDoc<TerminalSummaryDoc>({
+    }),
+    sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+    presetsDoc = createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+    launchDoc = createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
+    summaryDoc = createMemoryDoc<TerminalSummaryDoc>({
       attentionCount: 0,
       attentionTone: 'neutral',
       hasWorking: false,
       terminals: [],
-    })
+    }),
+    ...rest
+  } = opts ?? {}
 
   const manager = new TerminalManager({
     provider,
@@ -421,7 +338,6 @@ export function createTestTerminalManager(
     summaryDoc,
     ...rest,
   })
-
   return { manager, identityDoc, sessionsDoc, presetsDoc, launchDoc, summaryDoc }
 }
 
@@ -479,9 +395,7 @@ export function makeProbeStdout(opts?: {
     if (opts?.pauseAfter !== undefined) lines.push(`CAP_PAUSE_AFTER=${opts.pauseAfter ? 1 : 0}`)
     if (opts?.sendKeysHex !== undefined) lines.push(`CAP_SEND_KEYS_HEX=${opts.sendKeysHex ? 1 : 0}`)
   }
-  for (const [bin, ok] of Object.entries(opts?.bins ?? {})) {
-    lines.push(`BIN:${bin}=${ok ? 1 : 0}`)
-  }
+  for (const [bin, ok] of Object.entries(opts?.bins ?? {})) lines.push(`BIN:${bin}=${ok ? 1 : 0}`)
   return lines.join('\n') + '\n'
 }
 
@@ -493,8 +407,7 @@ export function tmuxCmdReply(
   const ts = opts?.ts ?? 1700000000
   const flags = opts?.flags ?? 1
   const endTag = opts?.error ? '%error' : '%end'
-  const payload = body.length > 0 ? `${body}\n` : ''
-  return `%begin ${ts} ${seq} ${flags}\n${payload}${endTag} ${ts} ${seq} ${flags}\n`
+  return `%begin ${ts} ${seq} ${flags}\n${body.length > 0 ? `${body}\n` : ''}${endTag} ${ts} ${seq} ${flags}\n`
 }
 
 export function tmuxPaneMetaLine(opts?: {
@@ -582,9 +495,7 @@ export function makeFakeTmuxProvider(opts: FakeTmuxProviderOptions = {}): {
   const nodes = opts.nodes ?? { local: { id: 'local', online: true, platform: 'linux' } }
 
   const provider: TerminalPipeProvider = {
-    getNodeInfo(nodeId: string): TerminalNodeDescriptor | undefined {
-      return opts.getNodeInfo ? opts.getNodeInfo(nodeId) : nodes[nodeId]
-    },
+    getNodeInfo: (nodeId) => (opts.getNodeInfo ? opts.getNodeInfo(nodeId) : nodes[nodeId]),
     async openPipeProcess(nodeId, input) {
       openCalls.push({ nodeId, input })
       const args = input.args ?? []
@@ -600,21 +511,12 @@ export function makeFakeTmuxProvider(opts: FakeTmuxProviderOptions = {}): {
       }
       const pipe = new FakePipeHandle((cmdLine, p) => {
         const seq = cmdSeq++
-        const reply = (body = '', replyOpts?: { error?: boolean }) =>
-          p.pushStdout(tmuxCmdReply(seq, body, replyOpts))
+        const reply = (body = '', replyOpts?: { error?: boolean }) => p.pushStdout(tmuxCmdReply(seq, body, replyOpts))
         if (opts.onCommand?.(cmdLine, seq, p, reply, sessionName) === true) return
         if (cmdLine.startsWith('display-message')) {
-          const meta =
-            typeof opts.paneMeta === 'function'
-              ? opts.paneMeta(sessionName)
-              : (opts.paneMeta ?? tmuxPaneMetaLine())
-          reply(meta)
+          reply(typeof opts.paneMeta === 'function' ? opts.paneMeta(sessionName) : (opts.paneMeta ?? tmuxPaneMetaLine()))
         } else if (cmdLine.startsWith('capture-pane')) {
-          const body =
-            typeof opts.captureBody === 'function'
-              ? opts.captureBody(cmdLine, sessionName)
-              : (opts.captureBody ?? 'initial snapshot line')
-          reply(body)
+          reply(typeof opts.captureBody === 'function' ? opts.captureBody(cmdLine, sessionName) : (opts.captureBody ?? 'initial snapshot line'))
         } else {
           reply()
         }
@@ -633,34 +535,21 @@ export function makeFakeTmuxProvider(opts: FakeTmuxProviderOptions = {}): {
         const stdout =
           typeof opts.probeStdout === 'function'
             ? opts.probeStdout(nodeId)
-            : (opts.probeStdout ??
-              makeProbeStdout({ subscription: false, pauseAfter: false, sendKeysHex: true }))
+            : (opts.probeStdout ?? makeProbeStdout({ subscription: false, pauseAfter: false, sendKeysHex: true }))
         return { stdout, stderr: '', exitCode: 0 }
       }
-      if (command === 'tmux' && args.includes('new-session')) {
-        return { stdout: '%0\n', stderr: '', exitCode: 0 }
-      }
+      if (command === 'tmux' && args.includes('new-session')) return { stdout: '%0\n', stderr: '', exitCode: 0 }
       return { stdout: '', stderr: '', exitCode: 0 }
     },
     ...(opts.execEnv ? { execEnv: opts.execEnv } : {}),
     ...(opts.canonicalizePath === null
       ? {}
-      : {
-          canonicalizePath:
-            opts.canonicalizePath ?? (async (_nodeId: string, targetPath: string) => targetPath),
-        }),
+      : { canonicalizePath: opts.canonicalizePath ?? (async (_nodeId: string, targetPath: string) => targetPath) }),
     ...(opts.readTextFileTail ? { readTextFileTail: opts.readTextFileTail } : {}),
     ...(opts.redactText ? { redactText: opts.redactText } : {}),
   }
 
-  return {
-    provider,
-    pipes,
-    pipesBySession,
-    lastPipe: () => pipes[pipes.length - 1],
-    openCalls,
-    execCalls,
-  }
+  return { provider, pipes, pipesBySession, lastPipe: () => pipes[pipes.length - 1], openCalls, execCalls }
 }
 
 // ---------------------------------------------------------------------------
@@ -678,38 +567,15 @@ export class FakeTerminalWs implements WebSocketLike {
   readonly sent: Array<string | ArrayBuffer | Uint8Array> = []
   closedWith: { code?: number; reason?: string } | null = null
 
-  constructor(url: string) {
-    this.url = url
-  }
-
-  send(data: string | ArrayBuffer | Uint8Array): void {
-    this.sent.push(data)
-  }
-
-  close(code?: number, reason?: string): void {
-    this.readyState = 3
-    this.closedWith = { code, reason }
-  }
-
-  emitOpen(): void {
-    this.readyState = 1
-    this.onopen?.({})
-  }
-
-  emitJson(obj: unknown): void {
-    this.onmessage?.({ data: JSON.stringify(obj) })
-  }
-
+  constructor(url: string) { this.url = url }
+  send(data: string | ArrayBuffer | Uint8Array): void { this.sent.push(data) }
+  close(code?: number, reason?: string): void { this.readyState = 3; this.closedWith = { code, reason } }
+  emitOpen(): void { this.readyState = 1; this.onopen?.({}) }
+  emitJson(obj: unknown): void { this.onmessage?.({ data: JSON.stringify(obj) }) }
   emitBinary(bytes: Uint8Array): void {
-    this.onmessage?.({
-      data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-    })
+    this.onmessage?.({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) })
   }
-
-  emitClose(code = 1006, reason = ''): void {
-    this.readyState = 3
-    this.onclose?.({ code, reason })
-  }
+  emitClose(code = 1006, reason = ''): void { this.readyState = 3; this.onclose?.({ code, reason }) }
 }
 
 export function createFakeTerminalWsClass(): typeof FakeTerminalWs {
@@ -726,6 +592,19 @@ export interface FakeXtermTracker {
   searchCalls: Array<{ dir: 'next' | 'prev' | 'clear'; query?: string; opts?: unknown }>
   emitSearchResults?: (res: { resultIndex: number; resultCount: number }) => void
 }
+
+function makeListenerSet<Args extends unknown[]>(): {
+  add: (cb: (...args: Args) => void) => { dispose(): void }
+  emit: (...args: Args) => void
+} {
+  const list = new Set<(...args: Args) => void>()
+  return {
+    add: (cb) => { list.add(cb); return { dispose: () => { list.delete(cb) } } },
+    emit: (...args) => { for (const cb of [...list]) cb(...args) },
+  }
+}
+
+const NOOP_DISPOSABLE = { dispose: () => {} }
 
 export class FakeTerminal {
   static tracker: FakeXtermTracker | null = null
@@ -749,16 +628,14 @@ export class FakeTerminal {
     { text: 'line-1: hello from tmux', isWrapped: false },
     { text: 'line-2: ready for review', isWrapped: false },
   ]
-  private dataListeners: Array<(data: string) => void> = []
-  private bellListeners: Array<() => void> = []
-  private scrollListeners: Array<() => void> = []
-  private writeParsedListeners: Array<() => void> = []
+  private dataBus = makeListenerSet<[string]>()
+  private bellBus = makeListenerSet<[]>()
+  private scrollBus = makeListenerSet<[]>()
+  private writeParsedBus = makeListenerSet<[]>()
   linkProviders: Array<{
     provideLinks: (
       lineNumber: number,
-      cb: (
-        links: Array<{ text: string; activate: (e: MouseEvent, text: string) => void }> | undefined,
-      ) => void,
+      cb: (links: Array<{ text: string; activate: (e: MouseEvent, text: string) => void }> | undefined) => void,
     ) => void
   }> = []
   private oscHandlers = new Map<number, (data: string) => boolean>()
@@ -790,23 +667,17 @@ export class FakeTerminal {
         cursorY: 0,
         baseY: 0,
         viewportY: 0,
-        get length() {
-          return bufferLines.length
-        },
+        get length() { return bufferLines.length },
         getLine(idx: number) {
           const entry = bufferLines[idx]
-          if (!entry) return undefined
-          return { isWrapped: entry.isWrapped, translateToString: () => entry.text }
+          return entry ? { isWrapped: entry.isWrapped, translateToString: () => entry.text } : undefined
         },
       },
     }
     FakeTerminal.tracker?.terminals.push(this)
   }
 
-  loadAddon(addon: { activate?: (term: FakeTerminal) => void }): void {
-    addon.activate?.(this)
-  }
-
+  loadAddon(addon: { activate?: (term: FakeTerminal) => void }): void { addon.activate?.(this) }
   open(container: HTMLElement): void {
     this.mountedInto = container
     const viewport = document.createElement('div')
@@ -818,145 +689,46 @@ export class FakeTerminal {
     screen.className = 'xterm-screen'
     const ta = document.createElement('textarea')
     ta.className = 'xterm-helper-textarea'
-    container.appendChild(viewport)
-    container.appendChild(screen)
-    container.appendChild(ta)
+    container.append(viewport, screen, ta)
     this.textarea = ta
   }
-
-  write(data: string | Uint8Array): void {
-    this.written.push(data)
-  }
-
-  reset(): void {
-    this.resetCount += 1
-  }
-
-  resize(cols: number, rows: number): void {
-    this.cols = cols
-    this.rows = rows
-    this.resizeCalls.push({ cols, rows })
-  }
-
-  refresh(): void {
-    this.refreshCount += 1
-  }
-
-  clearTextureAtlas(): void {
-    this.clearAtlasCount += 1
-    if (FakeTerminal.tracker) FakeTerminal.tracker.atlasClears += 1
-  }
-
-  hasSelection(): boolean {
-    return this.selectionText.length > 0
-  }
-
-  getSelection(): string {
-    return this.selectionText
-  }
-
-  clearSelection(): void {
-    this.selectionText = ''
-  }
-
-  paste(text: string): void {
-    this.emitUserInput(text)
-  }
-
+  write(data: string | Uint8Array): void { this.written.push(data) }
+  reset(): void { this.resetCount += 1 }
+  resize(cols: number, rows: number): void { this.cols = cols; this.rows = rows; this.resizeCalls.push({ cols, rows }) }
+  refresh(): void { this.refreshCount += 1 }
+  clearTextureAtlas(): void { this.clearAtlasCount += 1; if (FakeTerminal.tracker) FakeTerminal.tracker.atlasClears += 1 }
+  hasSelection(): boolean { return this.selectionText.length > 0 }
+  getSelection(): string { return this.selectionText }
+  clearSelection(): void { this.selectionText = '' }
+  paste(text: string): void { this.emitUserInput(text) }
   attachCustomKeyEventHandler(): void {}
-
-  registerLinkProvider(provider?: {
-    provideLinks: (
-      lineNumber: number,
-      cb: (
-        links: Array<{ text: string; activate: (e: MouseEvent, text: string) => void }> | undefined,
-      ) => void,
-    ) => void
-  }): { dispose(): void } {
+  registerLinkProvider(provider?: FakeTerminal['linkProviders'][number]): { dispose(): void } {
     if (provider) this.linkProviders.push(provider)
-    return {
-      dispose: () => {
-        if (provider) this.linkProviders = this.linkProviders.filter((p) => p !== provider)
-      },
-    }
+    return { dispose: () => { if (provider) this.linkProviders = this.linkProviders.filter((p) => p !== provider) } }
   }
-
-  focus(): void {
-    this.focusCount += 1
-  }
-
-  blur(): void {
-    this.blurCount += 1
-  }
-
-  scrollToBottom(): void {
-    this.scrollBottomCount += 1
-    this.buffer.active.viewportY = this.buffer.active.baseY
-  }
-
+  focus(): void { this.focusCount += 1 }
+  blur(): void { this.blurCount += 1 }
+  scrollToBottom(): void { this.scrollBottomCount += 1; this.buffer.active.viewportY = this.buffer.active.baseY }
   scrollToLine(line: number): void {
     const prev = this.buffer.active.viewportY
     const next = Math.max(0, Math.min(this.buffer.active.baseY, line))
     this.buffer.active.viewportY = next
     if (next !== prev) this.emitScroll()
   }
-
   scrollLines(amount: number): void {
     this.scrollLinesCalls.push(amount)
-    if (amount === 0) return
-    const prev = this.buffer.active.viewportY
-    const next = Math.max(0, Math.min(this.buffer.active.baseY, prev + amount))
-    this.buffer.active.viewportY = next
-    if (next !== prev) this.emitScroll()
+    if (amount !== 0) this.scrollToLine(this.buffer.active.viewportY + amount)
   }
-
-  onData(cb: (data: string) => void): { dispose(): void } {
-    this.dataListeners.push(cb)
-    return { dispose: () => { this.dataListeners = this.dataListeners.filter((l) => l !== cb) } }
-  }
-
-  onBell(cb: () => void): { dispose(): void } {
-    this.bellListeners.push(cb)
-    return { dispose: () => { this.bellListeners = this.bellListeners.filter((l) => l !== cb) } }
-  }
-
-  onTitleChange(): { dispose(): void } {
-    return { dispose: () => {} }
-  }
-
-  onSelectionChange(): { dispose(): void } {
-    return { dispose: () => {} }
-  }
-
-  onScroll(cb: () => void): { dispose(): void } {
-    this.scrollListeners.push(cb)
-    return { dispose: () => { this.scrollListeners = this.scrollListeners.filter((l) => l !== cb) } }
-  }
-
-  onWriteParsed(cb: () => void): { dispose(): void } {
-    this.writeParsedListeners.push(cb)
-    return {
-      dispose: () => {
-        this.writeParsedListeners = this.writeParsedListeners.filter((l) => l !== cb)
-      },
-    }
-  }
-
-  emitUserInput(data: string): void {
-    for (const cb of [...this.dataListeners]) cb(data)
-  }
-
-  emitScroll(): void {
-    for (const cb of [...this.scrollListeners]) cb()
-  }
-
-  emitWriteParsed(): void {
-    for (const cb of [...this.writeParsedListeners]) cb()
-  }
-
-  dispose(): void {
-    this.disposed = true
-  }
+  onData(cb: (data: string) => void): { dispose(): void } { return this.dataBus.add(cb) }
+  onBell(cb: () => void): { dispose(): void } { return this.bellBus.add(cb) }
+  onTitleChange(): { dispose(): void } { return NOOP_DISPOSABLE }
+  onSelectionChange(): { dispose(): void } { return NOOP_DISPOSABLE }
+  onScroll(cb: () => void): { dispose(): void } { return this.scrollBus.add(cb) }
+  onWriteParsed(cb: () => void): { dispose(): void } { return this.writeParsedBus.add(cb) }
+  emitUserInput(data: string): void { this.dataBus.emit(data) }
+  emitScroll(): void { this.scrollBus.emit() }
+  emitWriteParsed(): void { this.writeParsedBus.emit() }
+  dispose(): void { this.disposed = true }
 }
 
 export function createFakeXtermAddonConstructors(): {
@@ -976,43 +748,18 @@ export function createFakeXtermAddonConstructors(): {
 
   class FakeFitAddon {
     private term: FakeTerminal | null = null
-    activate(term: FakeTerminal): void {
-      this.term = term
-    }
-    fit(): void {
-      tracker.fits += 1
-      if (this.term) {
-        this.term.cols = 100
-        this.term.rows = 30
-      }
-    }
+    activate(term: FakeTerminal): void { this.term = term }
+    fit(): void { tracker.fits += 1; if (this.term) { this.term.cols = 100; this.term.rows = 30 } }
     dispose(): void {}
   }
 
   class FakeSearchAddon {
-    private listeners: Array<(res: { resultIndex: number; resultCount: number }) => void> = []
-    activate(): void {
-      tracker.emitSearchResults = (res) => {
-        for (const cb of this.listeners) cb(res)
-      }
-    }
-    onDidChangeResults(
-      cb: (res: { resultIndex: number; resultCount: number }) => void,
-    ): { dispose(): void } {
-      this.listeners.push(cb)
-      return { dispose: () => { this.listeners = this.listeners.filter((l) => l !== cb) } }
-    }
-    findNext(query: string, opts?: unknown): boolean {
-      tracker.searchCalls.push({ dir: 'next', query, opts })
-      return true
-    }
-    findPrevious(query: string, opts?: unknown): boolean {
-      tracker.searchCalls.push({ dir: 'prev', query, opts })
-      return true
-    }
-    clearDecorations(): void {
-      tracker.searchCalls.push({ dir: 'clear' })
-    }
+    private bus = makeListenerSet<[{ resultIndex: number; resultCount: number }]>()
+    activate(): void { tracker.emitSearchResults = (res) => this.bus.emit(res) }
+    onDidChangeResults(cb: (res: { resultIndex: number; resultCount: number }) => void): { dispose(): void } { return this.bus.add(cb) }
+    findNext(query: string, opts?: unknown): boolean { tracker.searchCalls.push({ dir: 'next', query, opts }); return true }
+    findPrevious(query: string, opts?: unknown): boolean { tracker.searchCalls.push({ dir: 'prev', query, opts }); return true }
+    clearDecorations(): void { tracker.searchCalls.push({ dir: 'clear' }) }
     dispose(): void {}
   }
 
@@ -1028,15 +775,8 @@ export function createFakeXtermAddonConstructors(): {
       tracker.webglPreserveDrawingBufferArgs.push(options?.preserveDrawingBuffer)
     }
     activate(): void {}
-    onContextLoss(): { dispose(): void } {
-      return { dispose: () => {} }
-    }
-    dispose(): void {
-      if (!this.disposed) {
-        this.disposed = true
-        tracker.webglDisposals += 1
-      }
-    }
+    onContextLoss(): { dispose(): void } { return NOOP_DISPOSABLE }
+    dispose(): void { if (!this.disposed) { this.disposed = true; tracker.webglDisposals += 1 } }
   }
 
   return {
@@ -1075,6 +815,15 @@ export interface TerminalHostHarnessOptions {
   onAction?: (actionId: string, input: unknown, pluginId?: string) => unknown | Promise<unknown>
 }
 
+const NOOP_UNSUB = () => () => {}
+const NOOP = () => undefined
+const ASYNC_NOOP = async () => undefined
+const TERMINAL_OPTIONAL_HOST_CAPS = new Set([
+  'getServerNow', 'getModels', 'subscribeModels', 'refreshModels',
+  'retryPluginDoc', 'retainSessionDoc', 'retrySessionDoc',
+  'fetchPluginRoute', 'requestPluginChannelTicket', 'openWorkspaceFile', 'openWorkbench',
+])
+
 export function createTerminalHostPort(options?: TerminalHostHarnessOptions): TerminalHostHarness {
   const locale = options?.locale ?? 'zh-CN'
   const theme = options?.theme ?? 'dark'
@@ -1099,11 +848,7 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
   const closeScreenCalls: string[] = []
   const notifications: TerminalHostHarness['notifications'] = []
 
-  const invokeAction = async (
-    actionId: string,
-    input: unknown,
-    pluginId?: string,
-  ): Promise<unknown> => {
+  const invokeAction = async (actionId: string, input: unknown, pluginId?: string): Promise<unknown> => {
     actionCalls.push({ actionId, input, ...(pluginId ? { pluginId } : {}) })
     if (options?.onAction) return await options.onAction(actionId, input, pluginId)
     if (options?.defaultActionMocks === false) return { ok: true }
@@ -1139,95 +884,66 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
     return { ok: true }
   }
 
-  const ctx: PluginClientContextType = {
-    pluginId: TERMINAL_PLUGIN_ID,
-    callAction: (actionId, input, callOpts) => invokeAction(actionId, input, callOpts?.pluginId),
-    fetchRoute: async () => new Response('{}', { status: 200 }),
-    submitInput: async () => {},
-    openScreen: (target) => openScreenCalls.push(target),
-    closeScreen: (target) => closeScreenCalls.push(target),
-    openSplitScreen: (target) => openSplitCalls.push(target),
-    openAgentStandby: (profileId, opts) => standbyCalls.push({ profileId, options: opts }),
-    openConversationDrawer: () => {},
-    openArtifact: () => {},
-    openWorkbench: () => {},
-    closeWorkbench: () => {},
-    notify: (message, tone = 'info') => notifications.push({ message, tone }),
-    getPluginDoc: async (docName) => docs.get(`${TERMINAL_PLUGIN_ID}/${docName}`),
-    getPluginSessionDoc: async () => undefined,
-    theme,
-    locale,
-    translate: (text) => resolveLocalizedText(text, locale),
-  }
-
-  const hostPort = {
-    getAuthenticated: () => true,
-    subscribeAuthenticated: () => () => {},
-    getTheme: () => theme,
-    getLocale: () => locale,
-    getTranslate: () => ctx.translate,
-    subscribePrefs: () => () => {},
-    getLoadError: () => undefined,
-    subscribeLoadError: () => () => {},
-    getConversations: () => [],
-    subscribeConversations: () => () => {},
-    getConversationSummary: () => undefined,
-    subscribeConversationSummary: () => () => {},
-    getConversationDetail: () => undefined,
-    subscribeConversationDetail: () => () => {},
-    getConversationLive: () => undefined,
-    subscribeConversationLive: () => () => {},
-    getConversationPendingAsks: () => [],
-    subscribeConversationPendingAsks: () => () => {},
-    loadConversationDetail: () => undefined,
-    getPluginsSnapshot: () => pluginsSnapshot,
-    subscribePlugins: () => () => {},
-    getNodes: () => nodes,
-    subscribeNodes: () => () => {},
-    listNodeDirs: async () => ({ path: '/workspace', entries: [] }),
-    getProfiles: () => profiles,
-    subscribeProfiles: () => () => {},
-    getPluginDocValue: (docKey: string) => docs.get(docKey),
-    hasPluginDoc: (docKey: string) => docs.has(docKey),
-    subscribePluginDoc: () => () => {},
-    ensurePluginDoc: async (pid: string, name: string) => docs.get(`${pid}/${name}`),
-    getPluginSessionDoc: async () => undefined,
-    subscribeSessionDoc: () => () => {},
-    getSessionDocState: () => ({ hasValue: false, deleted: false, connected: true }),
-    invokePluginAction: (_pid: string, actionId: string, input: unknown) => invokeAction(actionId, input),
-    submitConversationInput: async () => {},
-    openTarget: (target: string, opts?: { split?: boolean }) => {
-      if (opts?.split) openSplitCalls.push(target)
-      else openScreenCalls.push(target)
+  const translate = (text: Parameters<typeof resolveLocalizedText>[0]) => resolveLocalizedText(text, locale)
+  const ctx: PluginClientContextType = createProxyMock(
+    {
+      pluginId: TERMINAL_PLUGIN_ID,
+      callAction: (actionId: string, input: unknown, callOpts?: { pluginId?: string }) =>
+        invokeAction(actionId, input, callOpts?.pluginId),
+      fetchRoute: async () => new Response('{}', { status: 200 }),
+      submitInput: ASYNC_NOOP,
+      openScreen: (target: string) => openScreenCalls.push(target),
+      closeScreen: (target: string) => closeScreenCalls.push(target),
+      openSplitScreen: (target: string) => openSplitCalls.push(target),
+      openAgentStandby: (profileId: string, opts?: unknown) => standbyCalls.push({ profileId, options: opts }),
+      notify: (message: string, tone = 'info') => notifications.push({ message, tone }),
+      getPluginDoc: async (docName: string) => docs.get(`${TERMINAL_PLUGIN_ID}/${docName}`),
+      getPluginSessionDoc: ASYNC_NOOP,
+      theme,
+      locale,
+      translate,
     },
-    closeTarget: (target: string) => closeScreenCalls.push(target),
-    openAgentStandby: (profileId: string, opts?: unknown) =>
-      standbyCalls.push({ profileId, options: opts }),
-    openConversationDrawer: () => {},
-    openArtifactPreview: () => {},
-    setWorkbenchOpen: () => {},
-    setWorkbenchTab: () => {},
-    notify: (message: string, tone: 'info' | 'warning' | 'error') =>
-      notifications.push({ message, tone }),
-    slots: { collectItems: () => [], renderItem: () => null },
-    markdown: { view: () => null, codeBlock: () => null, render: () => null },
-    artifacts: { getUrl: () => '' },
-  } as unknown as PluginClientHostPort
+    () => NOOP,
+  ) as unknown as PluginClientContextType
+
+  const hostPort = createProxyMock(
+    {
+      getAuthenticated: () => true,
+      getTheme: () => theme,
+      getLocale: () => locale,
+      getTranslate: () => translate,
+      getConversations: () => [],
+      getConversationPendingAsks: () => [],
+      getPluginsSnapshot: () => pluginsSnapshot,
+      getNodes: () => nodes,
+      listNodeDirs: async () => ({ path: '/workspace', entries: [] }),
+      getProfiles: () => profiles,
+      getPluginDocValue: (docKey: string) => docs.get(docKey),
+      hasPluginDoc: (docKey: string) => docs.has(docKey),
+      ensurePluginDoc: async (pid: string, name: string) => docs.get(`${pid}/${name}`),
+      getSessionDocState: () => ({ hasValue: false, deleted: false, connected: true }),
+      invokePluginAction: (_pid: string, actionId: string, input: unknown) => invokeAction(actionId, input),
+      openTarget: (target: string, opts?: { split?: boolean }) => {
+        if (opts?.split) openSplitCalls.push(target)
+        else openScreenCalls.push(target)
+      },
+      closeTarget: (target: string) => closeScreenCalls.push(target),
+      openAgentStandby: (profileId: string, opts?: unknown) => standbyCalls.push({ profileId, options: opts }),
+      notify: (message: string, tone: 'info' | 'warning' | 'error') => notifications.push({ message, tone }),
+      slots: { collectItems: () => [], renderItem: () => null },
+      markdown: { view: () => null, codeBlock: () => null, render: () => null },
+      artifacts: { getUrl: () => '' },
+    },
+    (prop) => {
+      if (TERMINAL_OPTIONAL_HOST_CAPS.has(prop)) return undefined
+      if (prop.startsWith('subscribe')) return NOOP_UNSUB
+      if (prop === 'getPluginSessionDoc' || prop === 'submitConversationInput') return ASYNC_NOOP
+      return NOOP
+    },
+  ) as unknown as PluginClientHostPort
 
   const uiStore = new UiStateStore({ localStorage: null, sessionStorage: null })
-
-  return {
-    ctx,
-    hostPort,
-    uiStore,
-    locale,
-    actionCalls,
-    openScreenCalls,
-    openSplitCalls,
-    standbyCalls,
-    closeScreenCalls,
-    notifications,
-  }
+  return { ctx, hostPort, uiStore, locale, actionCalls, openScreenCalls, openSplitCalls, standbyCalls, closeScreenCalls, notifications }
 }
 
 export async function mountTerminalTestUi(
@@ -1240,9 +956,6 @@ export async function mountTerminalTestUi(
   unmount: () => Promise<void>
 }> {
   ensureHappyDom({ react: React })
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root: Root = createRoot(container)
   const hostValue: ScreenHostState | null = screenHost
     ? {
         hosted: false,
@@ -1252,13 +965,8 @@ export async function mountTerminalTestUi(
       }
     : null
 
-  const wrapElement = (
-    el: React.ReactElement,
-    activeHarness: TerminalHostHarness,
-  ): React.ReactElement => {
-    const body = hostValue
-      ? React.createElement(ScreenHostContext.Provider, { value: hostValue }, el)
-      : el
+  const wrapElement = (el: React.ReactElement, activeHarness: TerminalHostHarness): React.ReactElement => {
+    const body = hostValue ? React.createElement(ScreenHostContext.Provider, { value: hostValue }, el) : el
     return React.createElement(
       UiLocaleProvider,
       { locale: activeHarness.ctx.locale },
@@ -1283,26 +991,16 @@ export async function mountTerminalTestUi(
   }
 
   let currentHarness = harness
-  await act(async () => {
-    root.render(wrapElement(element, currentHarness))
-    await Promise.resolve()
-  })
-
+  const mounted = await domHarness.mountDomRoot(wrapElement(element, currentHarness))
+  await domHarness.flushAct(1)
   return {
-    container,
+    container: mounted.container,
     rerender: async (nextElement, nextHarness) => {
       if (nextHarness) currentHarness = nextHarness
-      await act(async () => {
-        root.render(wrapElement(nextElement, currentHarness))
-        await Promise.resolve()
-      })
+      await mounted.rerender(wrapElement(nextElement, currentHarness))
+      await domHarness.flushAct(1)
     },
-    unmount: async () => {
-      await act(async () => {
-        root.unmount()
-      })
-      container.remove()
-    },
+    unmount: mounted.unmount,
   }
 }
 
@@ -1310,26 +1008,10 @@ export function setNativeControlValue(
   el: HTMLInputElement | HTMLTextAreaElement,
   value: string,
 ): void {
-  const proto =
-    el instanceof HTMLTextAreaElement
-      ? window.HTMLTextAreaElement.prototype
-      : window.HTMLInputElement.prototype
-  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
-  if (setter) setter.call(el, value)
-  else el.value = value
-  if (typeof el.setSelectionRange === 'function') {
-    try {
-      el.setSelectionRange(value.length, value.length)
-    } catch {
-      /* ignore */
-    }
-  }
-  el.dispatchEvent(new Event('input', { bubbles: true }))
+  sharedSetNativeControlValue(el, value, { setSelectionRange: true })
 }
 
-export function makeTerminalViewItem(
-  overrides: Partial<TerminalListItem> = {},
-): TerminalListItem {
+export function makeTerminalViewItem(overrides: Partial<TerminalListItem> = {}): TerminalListItem {
   const id = overrides.id ?? 'term-1'
   return {
     id,
@@ -1343,12 +1025,7 @@ export function makeTerminalViewItem(
     createdAt: 1000,
     desiredState: 'open',
     processState: 'running',
-    agentSignal: {
-      kind: 'unknown',
-      source: 'none',
-      confidence: 'low',
-      updatedAt: 0,
-    },
+    agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: 0 },
     unreadAttention: false,
     attachedClients: 1,
     nodeOnline: true,
@@ -1356,9 +1033,7 @@ export function makeTerminalViewItem(
   }
 }
 
-export function makeKeybindingItem(
-  overrides: Partial<TerminalKeybinding> = {},
-): TerminalKeybinding {
+export function makeKeybindingItem(overrides: Partial<TerminalKeybinding> = {}): TerminalKeybinding {
   return {
     id: 'kb-custom-1',
     label: 'Custom',
@@ -1370,14 +1045,8 @@ export function makeKeybindingItem(
 }
 
 export function makeWsOptions(
-  opts?: {
-    ticket?: string
-    sockets?: FakeTerminalWs[]
-  } & Partial<TerminalWsClientOptions>,
-): {
-  sockets: FakeTerminalWs[]
-  wsOptionsOverride: Partial<TerminalWsClientOptions>
-} {
+  opts?: { ticket?: string; sockets?: FakeTerminalWs[] } & Partial<TerminalWsClientOptions>,
+): { sockets: FakeTerminalWs[]; wsOptionsOverride: Partial<TerminalWsClientOptions> } {
   const { ticket = 'tkt-test', sockets = [], ...extra } = opts ?? {}
   return {
     sockets,
@@ -1399,37 +1068,21 @@ export function makeTouchEvent(
   changedTouches = touches,
 ): TouchEvent {
   const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as TouchEvent
-  Object.defineProperty(ev, 'touches', {
-    value: touches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
-  })
-  Object.defineProperty(ev, 'changedTouches', {
-    value: changedTouches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
-  })
+  const toPoints = (pts: Array<{ clientX: number; clientY: number }>) =>
+    pts.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY }))
+  Object.defineProperty(ev, 'touches', { value: toPoints(touches) })
+  Object.defineProperty(ev, 'changedTouches', { value: toPoints(changedTouches) })
   return ev
 }
 
-export function mustQuery<T extends Element = HTMLElement>(
-  root: ParentNode,
-  selector: string,
-  message?: string,
-): T {
-  const el = root.querySelector<T>(selector)
-  assert.ok(el !== null, message ?? `Expected element matching ${selector}`)
-  return el
-}
-
 export async function actFlush(ms = 0): Promise<void> {
-  await act(async () => {
-    if (ms > 0) await new Promise((r) => setTimeout(r, ms))
-    else await Promise.resolve()
-  })
+  if (ms > 0) await domHarness.flushMacrotask(ms)
+  else await domHarness.flushAct(1)
 }
 
 export async function actClick(el: HTMLElement, flushMs = 0): Promise<void> {
-  await act(async () => {
-    el.click()
-    if (flushMs > 0) await new Promise((r) => setTimeout(r, flushMs))
-  })
+  await domHarness.actClick(el)
+  if (flushMs > 0) await domHarness.flushMacrotask(flushMs)
 }
 
 export async function actType(
@@ -1437,23 +1090,17 @@ export async function actType(
   value: string,
   flushMs = 0,
 ): Promise<void> {
-  await act(async () => {
-    setNativeControlValue(el, value)
-    if (flushMs > 0) await new Promise((r) => setTimeout(r, flushMs))
-  })
+  await domHarness.actType(el, value, { setSelectionRange: true })
+  if (flushMs > 0) await domHarness.flushMacrotask(flushMs)
 }
 
-export async function actKey(
+export function actKey(
   target: EventTarget,
   key: string,
   init: KeyboardEventInit = {},
   type: 'keydown' | 'keyup' = 'keydown',
 ): Promise<KeyboardEvent> {
-  const ev = new KeyboardEvent(type, { key, bubbles: true, cancelable: true, ...init })
-  await act(async () => {
-    target.dispatchEvent(ev)
-  })
-  return ev
+  return domHarness.actKey(target, key, init, type)
 }
 
 export async function withMountedTerminal<T>(
@@ -1469,102 +1116,5 @@ export async function withMountedTerminal<T>(
   } finally {
     await mounted.unmount()
     resetTerminalRuntimeStore()
-  }
-}
-
-export function stubResizeObserver(): {
-  callbacks: Array<
-    (entries: Array<{ target?: Element; contentRect: { width: number; height: number } }>) => void
-  >
-  observed: Element[]
-  trigger: (width: number, height: number, index?: number) => void
-  triggerEl: (...els: Element[]) => void
-  clearObserved: () => void
-  restore: () => void
-} {
-  const orig = (globalThis as Record<string, unknown>).ResizeObserver
-  const callbacks: Array<
-    (entries: Array<{ target?: Element; contentRect: { width: number; height: number } }>) => void
-  > = []
-  const observed: Element[] = []
-  const byEl = new Map<Element, Array<() => void>>()
-  class StubResizeObserver {
-    private cb: (
-      entries: Array<{ target?: Element; contentRect: { width: number; height: number } }>,
-    ) => void
-    constructor(
-      cb: (
-        entries: Array<{ target?: Element; contentRect: { width: number; height: number } }>,
-      ) => void,
-    ) {
-      this.cb = cb
-      callbacks.push(cb)
-    }
-    observe(el: Element): void {
-      observed.push(el)
-      const list = byEl.get(el) ?? []
-      list.push(() => {
-        const r = el.getBoundingClientRect()
-        this.cb([{ target: el, contentRect: { width: r.width, height: r.height } }])
-      })
-      byEl.set(el, list)
-    }
-    unobserve(): void {}
-    disconnect(): void {}
-  }
-  ;(globalThis as Record<string, unknown>).ResizeObserver = StubResizeObserver
-  return {
-    callbacks,
-    observed,
-    trigger: (width, height, index) => {
-      const targets =
-        index !== undefined
-          ? callbacks[index]
-            ? [callbacks[index]!]
-            : []
-          : callbacks
-      for (const cb of targets) cb([{ contentRect: { width, height } }])
-    },
-    triggerEl: (...els) => {
-      for (const el of els) for (const fn of byEl.get(el) ?? []) fn()
-    },
-    clearObserved: () => {
-      observed.length = 0
-      byEl.clear()
-    },
-    restore: () => {
-      ;(globalThis as Record<string, unknown>).ResizeObserver = orig
-    },
-  }
-}
-
-export function stubMatchMedia(
-  matcher: boolean | ((query: string) => boolean),
-  opts?: { innerWidth?: number },
-): { restore: () => void } {
-  const origMatchMedia = window.matchMedia
-  const origInnerWidth = window.innerWidth
-  const matchFn = typeof matcher === 'function' ? matcher : () => matcher
-  if (opts?.innerWidth !== undefined) {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: opts.innerWidth })
-  }
-  window.matchMedia = ((query: string) =>
-    ({
-      matches: matchFn(query),
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    }) as unknown as MediaQueryList) as typeof window.matchMedia
-  return {
-    restore: () => {
-      window.matchMedia = origMatchMedia
-      if (opts?.innerWidth !== undefined) {
-        Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
-      }
-    },
   }
 }
