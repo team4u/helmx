@@ -884,10 +884,16 @@ describe('Read-only refresh gate (intent=query) on real core actions', () => {
     const unguarded = await apiCall(k, 'POST', '/api/actions/core%3Anodes/remove', { input: { id: 'nonexistent-node' } })
     assert.notEqual(unguarded.code, 'action_not_read_only')
 
-    // `intent` must be exactly `query`; anything else is a 400 before dispatch
-    const bad = await apiCall(k, 'POST', '/api/actions/core%3Anodes/list?intent=Query', { input: {} })
-    assert.equal(bad.status, 400)
-    assert.equal(bad.code, 'validation_error')
+    // `intent` must be exactly one `query`; anything else — including an explicitly empty value or a repeated parameter —
+    // is a 400 before dispatch. Absent vs empty are distinguished: only a true absence takes the default path.
+    for (const q of ['?intent=Query', '?intent=', '?intent', '?intent=query&intent=', '?intent=query&intent=query']) {
+      const bad = await apiCall(k, 'POST', `/api/actions/core%3Anodes/remove${q}`, { input: { id: 'nonexistent-node' } })
+      assert.equal(bad.status, 400, q)
+      assert.equal(bad.code, 'validation_error', q)
+    }
+    // A true absence (no parameter at all, or an unrelated parameter) is still the ordinary unrestricted path
+    assert.notEqual((await apiCall(k, 'POST', '/api/actions/core%3Anodes/remove?other=1', { input: { id: 'nonexistent-node' } })).code, 'validation_error')
+    assert.equal((await apiCall(k, 'POST', '/api/actions/core%3Anodes/list?other=1', { input: {} })).status, 200)
 
     // The gate does not borrow Plan Mode: it refuses on the plain user HTTP surface regardless of any conversation guard
     assert.equal((await apiCall(k, 'POST', '/api/actions/core%3Anodes/remove?intent=query', { input: { id: 'x' }, conversationId: 1 })).code, 'action_not_read_only')
