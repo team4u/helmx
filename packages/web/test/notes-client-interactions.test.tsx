@@ -1303,8 +1303,18 @@ describe('notes-client-interactions', () => {
 
       const ideaMainBtn = ideaCard.querySelector('.notes-card-main') as HTMLButtonElement
       const ideaMoreBtn = ideaCard.querySelector('.notes-card-more-btn') as HTMLButtonElement
+      const ideaTimeEl = ideaCard.querySelector('.notes-card-time') as HTMLElement
       assert.equal(ideaMainBtn.contains(ideaMoreBtn), false)
+      assert.equal(ideaMainBtn.contains(ideaTimeEl), false)
       assert.equal(ideaMoreBtn.getAttribute('tabindex'), '-1')
+
+      // Only clicking the title button opens the note; clicking card surface, preview, or timestamp does not navigate
+      await actClick(ideaCard)
+      await actClick(ideaPreview)
+      await actClick(ideaTimeEl)
+      await flushAct(1)
+      assert.equal(getParams()['path'], undefined)
+
       ideaMainBtn.focus()
       await actKey(ideaMainBtn, 'ArrowRight')
       assert.ok(document.activeElement === ideaMoreBtn)

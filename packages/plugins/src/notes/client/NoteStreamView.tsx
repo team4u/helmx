@@ -4,7 +4,7 @@
  * card batches, and cross-folder search rescue.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   DropdownMenu,
@@ -114,24 +114,6 @@ export function NoteStreamView({
     onOpen: closeBtnMenu,
   })
   const closeContextMenu = contextMenu.close
-
-  const handleCardSurfaceClick = useCallback(
-    (event: ReactMouseEvent<HTMLElement>, notePath: string): void => {
-      if (event.defaultPrevented) return
-      const target = event.target
-      if (target instanceof Element && target.closest('button, a, [role="menu"]') !== null) {
-        return
-      }
-      if (typeof window !== 'undefined') {
-        const sel = window.getSelection?.()
-        if (sel && !sel.isCollapsed && sel.toString().trim() !== '') {
-          return
-        }
-      }
-      onOpenNotePinned(notePath)
-    },
-    [onOpenNotePinned],
-  )
 
   useEffect(() => {
     setVisibleCount(NOTES_STREAM_BATCH_SIZE)
@@ -345,23 +327,22 @@ export function NoteStreamView({
                 key={item.path}
                 className="notes-card flex-col"
                 role="listitem"
-                onClick={(ev) => handleCardSurfaceClick(ev, item.path)}
                 {...contextMenu.getTriggerProps(item.path, { disabled: !hasNoteMenu })}
               >
-                <button
-                  type="button"
-                  className="notes-card-main flex-col w-full"
-                  onClick={() => onOpenNotePinned(item.path)}
-                >
-                  <div className={`notes-card-head flex-between min-w-0${hasNoteMenu ? ' has-actions' : ''}`}>
-                    <span className="notes-card-title truncate min-w-0">{item.title}</span>
-                    {shortTs !== '' ? (
-                      <span className="notes-card-time nowrap shrink-0 text-muted tabular-nums" title={fullTs || undefined}>
-                        {shortTs}
-                      </span>
-                    ) : null}
-                  </div>
-                </button>
+                <div className={`notes-card-head flex-between min-w-0${hasNoteMenu ? ' has-actions' : ''}`}>
+                  <button
+                    type="button"
+                    className="notes-card-main min-w-0"
+                    onClick={() => onOpenNotePinned(item.path)}
+                  >
+                    <span className="notes-card-title truncate">{item.title}</span>
+                  </button>
+                  {shortTs !== '' ? (
+                    <span className="notes-card-time nowrap shrink-0 text-muted tabular-nums" title={fullTs || undefined}>
+                      {shortTs}
+                    </span>
+                  ) : null}
+                </div>
                 {hasSearchSnippet ? (
                   <div className="notes-card-preview">
                     <p className="notes-card-excerpt">{matchSnippet}</p>
