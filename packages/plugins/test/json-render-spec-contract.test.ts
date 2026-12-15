@@ -513,12 +513,22 @@ test('数字输入用 inputType 而非 type（树简写 type 是组件名别名�
     assert.equal(validateSpec({ component: 'TextInput', inputType, value: '' }).ok, true, inputType)
   }
   assert.equal(validateSpec({ component: 'TextInput', secret: true, value: '', action: { type: 'helmx:action', pluginId: 'p', actionId: 'a', input: { v: '{$value}' } } }).ok, true)
-  // inputType:'password' 不是合法值且会明文渲染 → 显式 error 并引导 secret:true
-  const pw = validateSpec({ component: 'TextInput', inputType: 'password', value: '' })
-  assert.equal(pw.ok, false)
-  const pwIssue = pw.issues.find((i) => i.code === 'invalid_prop_value' && i.path === '/inputType')
-  assert.ok(pwIssue && pwIssue.severity === 'error')
-  assert.match(pwIssue!.message, /"secret": true/)
+  // inputType:'password' / 未知类型 → 专用 unsafe_input_type（渲染期必须局部降级，绝不回退为明文输入框，AGENTS §3）
+  for (const inputType of ['password', 'color']) {
+    const pw = validateSpec({ component: 'TextInput', inputType, value: '' })
+    assert.equal(pw.ok, false, inputType)
+    const pwIssue = pw.issues.find((i) => i.code === 'unsafe_input_type' && i.path === '/inputType')
+    assert.ok(pwIssue && pwIssue.severity === 'error', `${inputType} → ${JSON.stringify(pw.issues)}`)
+  }
+  assert.match(validateSpec({ component: 'TextInput', inputType: 'password', value: '' }).issues[0]!.message, /"secret": true/)
+  // 扁平形态：组件名在 element.type，props.type 是真实属性 → 与 inputType 同规则诊断（两种形态不分叉）
+  for (const [type, ok] of [['password', false], ['color', false], ['number', true]] as const) {
+    const f = validateSpec({ root: 'r', elements: { r: { type: 'TextInput', props: { label: 'L', type, value: '' } } } })
+    assert.equal(f.ok, ok, `flat props.type=${type}`)
+    if (!ok) assert.ok(f.issues.some((i) => i.code === 'unsafe_input_type' && i.path === '/inputType'))
+  }
+  // 其它枚举违规仍是软性 invalid_prop_value（组件默认值安全回退）
+  assert.equal(validateSpec({ component: 'Badge', text: 'x', tone: 'purple' }).issues[0]!.code, 'invalid_prop_value')
   // secret 不进 bind（运行时忽略）；声明 bind + secret 仍是结构合法（运行时提示），契约不额外拒绝
   assert.equal(validateSpec({ component: 'TextInput', secret: true, bind: 'token', value: '' }).ok, true)
   // `type` 是组件名别名（与 component 等价，由 readComponentName 消费），不是输入类型：
@@ -527,8 +537,8 @@ test('数字输入用 inputType 而非 type（树简写 type 是组件名别名�
   assert.equal(asAlias.ok, true)
   assert.equal('type' in asAlias.normalized!.props, false)
   assert.equal(asAlias.normalized!.props['inputType'], undefined)
-  // 非法枚举 / step 必须 > 0
-  assert.ok(validateSpec({ component: 'TextInput', inputType: 'color' }).issues.some((i) => i.code === 'invalid_prop_value' && i.path === '/inputType'))
+  // step 必须 > 0（inputType 非法值的断言见上方 unsafe_input_type 用例）
+  assert.ok(validateSpec({ component: 'TextInput', inputType: 'number', step: 0 }).issues.some((i) => i.code === 'invalid_prop_value' && i.path === '/step'))
   // submitOn 仅属于 CheckboxGroup（TextInput 无 submitOn：Enter/按钮即提交）
   assert.ok(validateSpec({ component: 'TextInput', submitOn: 'change' }).issues.some((i) => i.code === 'unknown_prop' && i.path === '/submitOn'))
   assert.equal(validateSpec({ component: 'CheckboxGroup', options: [{ label: 'A', value: 'a' }], submitOn: 'change' }).ok, true)
