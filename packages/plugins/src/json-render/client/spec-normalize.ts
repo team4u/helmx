@@ -97,11 +97,15 @@ export function normalizeSpec(spec: unknown, locale: HelmxLocale = DEFAULT_HELMX
   const result = validateSpec(spec, options)
   const issues = result.issues
   // 根自身（根级结构 + 根组件直接属性，不含 children/* 与 tabs/*/children）的 error 整卡降级；
-  // 子树错误由 buildTree/errorsUnder 局部降级。
+  // 子树错误由 buildTree/errorsUnder 局部降级。`type` 冲突与 `unsafe_input_type` 属安全/语义边界，
+  // 必须降级——否则根级 TextInput 会剥掉 type 后按默认明文 text 渲染（#208/#229）。
   const rootErrors = issues.filter((i) => {
     if (i.severity !== 'error') return false
     if (i.path === '' || i.path === '/component' || i.path === '/root' || i.path === '/elements') return true
     if (i.code === 'spec_too_large' || i.code === 'depth_exceeded' || i.code === 'node_limit_exceeded') return true
+    if (i.path === '/type') return true
+    // 扁平形态根元素的 `props.type` 误用（#229）：与树状 `/type` 同属安全/语义边界，整卡降级。
+    if (i.path === '/props/type' && result.ok === false && (spec as Record<string, unknown>)['elements'] !== undefined) return true
     if (SOFT_RENDER_CODES.has(i.code)) return false
     // 根组件的"声明不完整"（缺必填 / 属性类型不符）交组件自身的原位诊断（如 SchemaForm 的
     // "requires a valid JSON Schema object (type: \"object\")"），比契约层通用文案更具体；
@@ -130,18 +134,10 @@ function buildTree(node: Record<string, unknown>, issues: SpecIssue[], locale: H
   const props: Record<string, unknown> = {}
   // 组件契约显式声明的同名属性（如图表 data）是组件 prop，不是根作用域源；仅未声明者才按根键剥离。
   const rootContract = isRoot && Object.hasOwn(SPEC_COMPONENTS, component) ? SPEC_COMPONENTS[component] : undefined
-  // 树状 `type` 是组件名别名；但 TextInput 的合法输入类型值（text|number）映射为 inputType 使其真实生效——
-  // 否则控件收不到而按 text 渲染、min/max 静默失效（禁静默降级）。非法值（password/color）已由契约局部降级，不会到这里。
-  const aliasType = typeof node['type'] === 'string' ? node['type'] : undefined
-  const typeAsInputType = component === 'TextInput' && aliasType !== undefined && aliasType !== component && (aliasType === 'text' || aliasType === 'number') && node['inputType'] === undefined
-    ? aliasType
-    : undefined
+  // 树状 `type` 只作组件名别名（与 component 一致或单独出现）；任何与 component 冲突的 type 已由契约
+  // 诊断为 error 并使该节点/整卡降级，绝不再迁移成 inputType（#229）。
   for (const [k, v] of Object.entries(node)) {
-    if (k === 'component' || k === 'children') continue
-    if (k === 'type') {
-      if (typeAsInputType !== undefined) props['inputType'] = typeAsInputType
-      continue
-    }
+    if (k === 'component' || k === 'children' || k === 'type') continue
     if (isRoot && ROOT_ONLY_KEYS.has(k) && !(rootContract && Object.hasOwn(rootContract.props, k))) continue
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
     props[k] = v
@@ -187,8 +183,10 @@ function errorsUnder(issues: SpecIssue[], path: string): { own: SpecIssue[]; dee
   const own: SpecIssue[] = []
   const deep: SpecIssue[] = []
   for (const it of issues) {
-    if (it.severity !== 'error' || SOFT_RENDER_CODES.has(it.code)) continue
-    if (it.path === path || it.path === `${path}/component`) own.push(it)
+    if (it.severity !== 'error') continue
+    // `type` 冲突与 `unsafe_input_type` 是安全/语义边界（可能变明文/静默文本化），不走软性回退。
+    if (SOFT_RENDER_CODES.has(it.code) && it.path !== `${path}/type` && it.code !== 'unsafe_input_type') continue
+    if (it.path === path || it.path === `${path}/component` || it.path === `${path}/type`) own.push(it)
     else if (it.path.startsWith(`${path}/`)) {
       const rest = it.path.slice(path.length + 1)
       if (rest.startsWith('children/') || /^tabs\/\d+\/children\//.test(rest)) deep.push(it)
