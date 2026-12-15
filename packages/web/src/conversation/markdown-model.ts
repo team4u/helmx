@@ -247,14 +247,15 @@ const CLOSING_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
  * 判断 react-markdown 交给 `pre` 的围栏代码块节点是否已闭合。
  * mdast 把闭合围栏行计入 code 节点，因此 `end` 行本身必须是纯围栏行才算闭合；
  * 流式截断时 `end` 落在内容行（或尾随空行）上。
+ * 引用块 / 列表项内的围栏原始行带容器前缀（`> ` 与 list marker），先剥离再匹配。
  */
 export function isFencedCodeBlockClosed(blockText: string, position: MarkdownNodePosition): boolean {
   const lines = blockText.split('\n')
-  const openLine = lines[position.start.line - 1]
-  const endLine = lines[position.end.line - 1]
-  if (openLine === undefined || endLine === undefined) return true
-  const openMarker = FENCE_MARKER_RE.exec(openLine)?.[1]
-  const closeMarker = CLOSING_FENCE_RE.exec(endLine)?.[1]
+  const rawOpen = lines[position.start.line - 1]
+  const rawEnd = lines[position.end.line - 1]
+  if (rawOpen === undefined || rawEnd === undefined) return true
+  const openMarker = FENCE_MARKER_RE.exec(stripContainerPrefixes(rawOpen))?.[1]
+  const closeMarker = CLOSING_FENCE_RE.exec(stripContainerPrefixes(rawEnd))?.[1]
   if (openMarker === undefined || closeMarker === undefined) return false
   return closeMarker[0] === openMarker[0] && closeMarker.length >= openMarker.length
 }
