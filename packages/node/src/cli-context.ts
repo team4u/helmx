@@ -1,65 +1,35 @@
 /**
  * Shared CLI primitives: I/O injection (`NodeCliIo`), `UsageError`, and PID/log file helpers.
- * Pure mechanism with no command-specific business logic, shared by `cli.ts` and `commands/*`
- * without introducing horizontal dependencies between command modules.
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { NodeInstallMode } from '@helmx/protocol';
-import {
-  atomicWriteJson,
-  isProcessAlive,
-  waitForPidExit,
-  type OsServiceProfile,
-  type ServiceExec,
-  type ServiceSpec,
-} from '@helmx/env-io';
+import { atomicWriteJson, isProcessAlive, waitForPidExit, type OsServiceProfile, type ServiceExec, type ServiceSpec } from '@helmx/env-io';
 
-/** Injectable I/O hooks allowing tests to swap real process spawning and stdio. */
 export interface NodeCliIo {
   env?: NodeJS.ProcessEnv;
   out: (text: string) => void;
   err: (text: string) => void;
-  /** Spawn the daemon in the background (defaults to detached spawn + stdio IPC ready reporting). */
   spawnDaemon?: (options: {
     nodePath: string;
     args: readonly string[];
     execArgv: readonly string[];
     dataDir: string;
     env: NodeJS.ProcessEnv;
-    /** Control identifier for this instance (passed via env; never placed in argv or logs). */
     instanceId: string;
-    /** Control endpoint (UDS path or Windows named pipe). */
     endpoint: string;
-    /** Overall timeout waiting for the ready signal (defaults to 45s). */
     readyTimeoutMs?: number;
   }) => Promise<{ pid: number; readyState: import('./control.js').DaemonReadyState; logPath: string }>;
-  /** Liveness probe (defaults to `process.kill(pid, 0)`). */
   isAlive?: (pid: number) => boolean;
-  /** Overall timeout waiting for ready reporting (defaults to 45s; tests may inject shorter bounds). */
   readyTimeoutMs?: number;
-  /** Launcher polling interval (defaults to 2s; tests may inject shorter intervals). */
   launcherPollMs?: number;
-  /** Service install entrypoint override (defaults to compiled `dist/cli.js`). */
   serviceEntry?: string;
-  /** Service operation options override for testing (e.g. platform, execCommand, serviceHome, lingerDir). */
   serviceOptions?: Partial<import('./daemon/service.js').NodeServiceSpecOptions>;
-  /** Registration preflight probe override for testing `service install --token`. */
-  probeRegistration?: (input: {
-    hubUrl: string;
-    token: string;
-    nodeId: string;
-    dataDir: string;
-  }) => Promise<{ registered: boolean; rejectReason?: string }>;
-  /** Timeout for registration preflight probe (defaults to 10_000ms). */
+  probeRegistration?: (input: { hubUrl: string; token: string; nodeId: string; dataDir: string }) => Promise<{ registered: boolean; rejectReason?: string }>;
   probeTimeoutMs?: number;
-  /** Runtime install mode override for testing (defaults to `detectNodeInstallMode()`). */
   installMode?: NodeInstallMode;
-  /** Original launcher CLI entrypoint passed during release delegation (never placed in daemon env). */
   launcherEntry?: string;
-  /** Original launcher package version passed during release delegation (never placed in daemon env). */
   launcherVersion?: string;
-  /** Post-start service verification override for testing `service install`. */
   verifyServiceStarted?: (context: {
     exec: ServiceExec;
     desc: ServiceSpec;
@@ -69,12 +39,8 @@ export interface NodeCliIo {
   }) => Promise<{ pid?: number; state?: import('./control.js').DaemonReadyState } | void>;
 }
 
-/** Usage or input validation error; its `code` is emitted in `--json` error envelopes. */
 export class UsageError extends Error {
-  constructor(
-    message: string,
-    readonly code = 'usage_error',
-  ) {
+  constructor(message: string, readonly code = 'usage_error') {
     super(message);
   }
 }
@@ -82,56 +48,36 @@ export class UsageError extends Error {
 export const pidPath = (dataDir: string): string => path.join(dataDir, 'node.pid');
 export const startLockPath = (dataDir: string): string => path.join(dataDir, 'node.start.lock');
 export const logPathOf = (dataDir: string): string => path.join(dataDir, 'node.log');
+export const isAliveOf = (io: NodeCliIo): ((pid: number) => boolean) => io.isAlive ?? isProcessAlive;
 
-export function isAliveOf(io: NodeCliIo): (pid: number) => boolean {
-  return io.isAlive ?? isProcessAlive;
-}
-
-/** PID record persisted on disk (`pid`, `instanceId`, `endpoint`) for cross-platform identity verification without `/proc`. */
 export interface PidRecord {
   pid: number;
   instanceId: string;
   endpoint: string;
 }
 
-/**
- * Read the PID record: only `ENOENT` returns `null`; corrupted files, invalid fields, or I/O errors
- * throw explicitly so a broken record is never silently treated as not running.
- */
 export async function readPidRecord(dataDir: string): Promise<PidRecord | null> {
+  const file = pidPath(dataDir);
   let raw: string;
   try {
-    raw = await fsp.readFile(pidPath(dataDir), 'utf8');
+    raw = await fsp.readFile(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw new Error(`failed to read pid file (${pidPath(dataDir)}): ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`failed to read pid file (${file}): ${error instanceof Error ? error.message : String(error)}`);
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    throw new Error(
-      `pid file is corrupt (${pidPath(dataDir)}): ${error instanceof Error ? error.message : String(error)}; confirm no stray process remains before removing it`,
-    );
+    throw new Error(`pid file is corrupt (${file}): ${error instanceof Error ? error.message : String(error)}; confirm no stray process remains before removing it`);
   }
-  const record = parsed as Partial<PidRecord>;
-  if (
-    typeof record.pid !== 'number' ||
-    !Number.isInteger(record.pid) ||
-    record.pid <= 0 ||
-    typeof record.instanceId !== 'string' ||
-    record.instanceId === '' ||
-    typeof record.endpoint !== 'string' ||
-    record.endpoint === ''
-  ) {
-    throw new Error(
-      `pid file has invalid contents (${pidPath(dataDir)}): expected { pid, instanceId, endpoint }; confirm no stray process remains before removing it`,
-    );
+  const r = parsed as Partial<PidRecord>;
+  if (typeof r.pid !== 'number' || !Number.isInteger(r.pid) || r.pid <= 0 || typeof r.instanceId !== 'string' || !r.instanceId || typeof r.endpoint !== 'string' || !r.endpoint) {
+    throw new Error(`pid file has invalid contents (${file}): expected { pid, instanceId, endpoint }; confirm no stray process remains before removing it`);
   }
-  return { pid: record.pid, instanceId: record.instanceId, endpoint: record.endpoint };
+  return { pid: r.pid, instanceId: r.instanceId, endpoint: r.endpoint };
 }
 
-/** Atomically write the PID record (`0600` via sibling temp + fsync + chmod + rename). */
 export async function writePidRecord(dataDir: string, record: PidRecord): Promise<void> {
   const target = pidPath(dataDir);
   try {
@@ -149,19 +95,13 @@ export async function removePidFile(dataDir: string): Promise<void> {
   }
 }
 
-/**
- * Compare-and-swap PID removal: deletes `node.pid` only when it still matches `expected`
- * (`pid` + `instanceId`), avoiding clobbering a record taken over by a newer upgrade/instance.
- */
 export async function removePidFileIfMatch(dataDir: string, expected: PidRecord | undefined | null): Promise<boolean> {
-  if (expected === null || expected === undefined) return false;
+  if (!expected) return false;
   const current = await readPidRecord(dataDir).catch(() => null);
-  if (current === null || current.pid !== expected.pid || current.instanceId !== expected.instanceId) return false;
+  if (!current || current.pid !== expected.pid || current.instanceId !== expected.instanceId) return false;
   await removePidFile(dataDir);
   return true;
 }
 
-/** Wait until `pid` is no longer alive, returning `false` on timeout. */
-export function waitForExit(pid: number, timeoutMs: number, isAlive: (pid: number) => boolean): Promise<boolean> {
-  return waitForPidExit(pid, timeoutMs, isAlive);
-}
+export const waitForExit = (pid: number, timeoutMs: number, isAlive: (pid: number) => boolean): Promise<boolean> =>
+  waitForPidExit(pid, timeoutMs, isAlive);
