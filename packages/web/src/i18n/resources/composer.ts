@@ -412,6 +412,12 @@ export const composerMessages = {
   // ---- Completion popover & sources ----
   'composer.completion.triggerMentions': { en: 'Mentions and completion', 'zh-CN': '引用与补全' },
   'composer.completion.triggerCompletion': { en: 'Completion', 'zh-CN': '补全' },
+  'composer.completion.chooseCategory': { en: 'Choose category', 'zh-CN': '选择分组' },
+  'composer.completion.groupsSection': { en: 'Categories', 'zh-CN': '进入分组' },
+  'composer.completion.enterGroupHint': { en: 'Search in group', 'zh-CN': '进入分组' },
+  'composer.completion.backToAll': { en: 'All', 'zh-CN': '全部' },
+  'composer.completion.backToAllAria': { en: 'Back to all categories', 'zh-CN': '返回全部分组' },
+  'composer.completion.viewAllGroup': { en: 'View all ({count})', 'zh-CN': '查看全部 ({count})' },
   'composer.completion.candidatesAria': { en: '{title} candidates', 'zh-CN': '{title}候选' },
   'composer.completion.listAria': { en: '{title} candidate list', 'zh-CN': '{title}候选列表' },
   'composer.completion.querying': { en: 'Querying candidates…', 'zh-CN': '正在查询候选…' },
@@ -453,6 +459,8 @@ export const composerMessages = {
 
   // ---- Keyboard hints ----
   'composer.kbd.navConfirmClose': { en: '↑↓ select · Enter confirm · Esc close', 'zh-CN': '↑↓ 选择 · Enter 确认 · Esc 关闭' },
+  'composer.kbd.navOpenClose': { en: '↑↓ select · Enter open · Esc close', 'zh-CN': '↑↓ 选择 · Enter 进入 · Esc 关闭' },
+  'composer.kbd.navBackClose': { en: '↑↓ select · Backspace back · Esc close', 'zh-CN': '↑↓ 选择 · Backspace 返回 · Esc 关闭' },
   'composer.kbd.navConfirm': { en: '↑↓ select · Enter confirm', 'zh-CN': '↑↓ 选择 · Enter 确认' },
 
   // ---- Conversation duration readout（状态行仅保留等待审批秒表；累计时长归标题浮层与大纲）----

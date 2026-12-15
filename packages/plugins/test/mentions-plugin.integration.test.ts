@@ -209,7 +209,7 @@ function parseItems(raw: string): MentionItem[] {
 // 1. UI 贡献与动作清单：composer.completer('@') + idempotent 动作
 // ---------------------------------------------------------------------------
 
-test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace-files、artifact-mentions、conversation-at-mentions 与 conversation-mentions）与幂等动作清单', async () => {
+test('协作1: builtin:mentions 注册 @ 补全源（role-mentions、workspace-files、artifact-mentions 与 conversation-at-mentions）与幂等动作清单', async () => {
   const env = await makeCollabEnv()
   try {
     const host = env.app.kernel.plugins!
@@ -217,7 +217,7 @@ test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace
     const completers = host.listUi().filter(
       (u) => u.pluginId === 'builtin:mentions' && u.surface === 'composer.completer',
     )
-    assert.equal(completers.length, 5, 'plugins.listUi 应包含 builtin:mentions 的 5 个 composer.completer 贡献')
+    assert.equal(completers.length, 4, 'plugins.listUi 应包含 builtin:mentions 的 4 个 @ composer.completer 贡献')
 
     type CompleterSpec = {
       id?: unknown
@@ -264,14 +264,7 @@ test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace
     assert.equal(convAtSpec.priority, 40)
     assert.equal(convAtSpec.source?.kind, 'action')
     assert.equal(convAtSpec.source?.actionId, 'list_conversations')
-
-    const convSpec = byId.get('conversation-mentions')
-    assert.ok(convSpec !== undefined, '应包含 conversation-mentions 补全源')
-    assert.deepEqual(convSpec.label, { en: 'Conversations', 'zh-CN': '引用会话' })
-    assert.equal(convSpec.trigger, '#')
-    assert.equal(convSpec.priority, 100)
-    assert.equal(convSpec.source?.kind, 'action')
-    assert.equal(convSpec.source?.actionId, 'list_conversations')
+    assert.equal(byId.has('conversation-mentions'), false, '不再注册 # 会话补全源')
 
     for (const actionId of ['list_mentionable', 'list_workspace_files', 'list_conversations', 'list_artifacts']) {
       const manifest = host

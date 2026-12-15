@@ -1,12 +1,12 @@
 # 角色点名、工作区文件、会话与产物引用（`builtin:mentions`）
 
-`builtin:mentions` 在输入框提供 `@` 补全（角色点名 `role-mentions`、工作区文件引用 `workspace-files`、当前会话产物引用 `artifact-mentions` 与会话引用 `conversation-at-mentions`）和 `#` 补全（会话引用 `conversation-mentions`），注册 `helmx.context-resolver` 解析当前会话谱系内的 `artifact:<id>` 产物上下文引用，并在当前回合具备派工能力时向模型注入可协作的角色目录（`<available_profiles>`），让主对话既可以通过 `@角色ID` 把子任务交给合适的专业角色，也可以通过 `@文件路径` 附带工作区文件、通过 `@产物` 附带当前会话产物或通过 `@会话` / `#会话` 附带跨会话轻量指针引用（按需经 `core:conversations.{get,grep,entry,artifacts_list}` 自主回查，不整段灌入上下文）。
+`builtin:mentions` 在输入框提供 `@` 补全（角色点名 `role-mentions`、工作区文件引用 `workspace-files`、当前会话产物引用 `artifact-mentions` 与会话引用 `conversation-at-mentions`），注册 `helmx.context-resolver` 解析当前会话谱系内的 `artifact:<id>` 产物上下文引用，并在当前回合具备派工能力时向模型注入可协作的角色目录（`<available_profiles>`），让主对话既可以通过 `@角色ID` 把子任务交给合适的专业角色，也可以通过 `@文件路径` 附带工作区文件、通过 `@产物` 附带当前会话产物或通过 `@会话` 附带跨会话轻量指针引用（按需经 `core:conversations.{get,grep,entry,artifacts_list}` 自主回查，不整段灌入上下文）。
 
 ## 为什么好用 / 适用场景
 
 - **不必记住一长串 Profile ID**：输入 `@` 立即弹出候选列表，附带执行节点、工作目录与角色简介，回车即可插入 `@<profileId> `。
 - **随手 `@` 引用工作区文件与当前会话产物**：同一 `@` 补全菜单同时提供当前会话工作区的文件补全（跨本地、Windows 与远端节点生效，不依赖宿主机安装 `rg`）以及当前会话产物补全（自动脱敏文件名、绝不暴露服务器磁盘路径），选中后附带结构化上下文引用并在发送时由内核安全读取与注入。
-- **`@` 与 `#` 统一引用会话**：保留 `#` 触发会话补全的同时，也在 `@` 下补齐会话候选，选中后附带 `core:conversation` 轻量指针。
+- **统一在 `@` 分组内引用会话**：在 `@` 下提供「引用会话」分组（不再抢占 `#` 触发符，避免编写 Markdown 标题或 Issue 编号时误触发），选中后附带 `core:conversation` 轻量指针。
 - **只在真正能派工时提示模型**：如果当前处于只读 `/plan` 模式、或已达到子代理深度限制而没有可用的派工工具，本插件会自动剥离候选目录，避免模型产生"看得到却派不动"的幻觉。
 - **与记忆和通用角色底座正交**：本插件不读写 `MEMORY.md`，也不改动内核提供的 `SYSTEM.md`、`AGENTS.md` 或 `load_skill` 机制。
 
@@ -75,9 +75,9 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 - **跨平台路径与排序**：所有相对路径统一规范为 POSIX `/`；空查询返回最多 `30` 条（优先根目录与浅层文档及源码文件）；非空查询按空格分词进行大小写无关匹配，按「文件名精确/前缀命中 > 文件名子串命中 > 路径命中」排序，返回最多 `30` 条。
 - **结构化上下文引用输出**：每条候选返回 `insertText: ''`、`label: basename(relPath)`、`hint: relPath`、`icon`（`.md`/`.mdx`/`.txt`/`.rst` 为 `file-text`，其余为 `file-code`）以及 `reference: { provider: 'core:workspace', id: relPath, label, hint, icon }`。
 
-### 4. 输入框 `@` / `#` 会话引用补全（`conversation-at-mentions` / `conversation-mentions`）
+### 4. 输入框 `@` 会话引用补全（`conversation-at-mentions`）
 
-通过 `ctx.ui.composerCompleter` 同时注册触发字符为 `#`（`conversation-mentions`，优先级 `100`）与 `@`（`conversation-at-mentions`，优先级 `40`）的会话补全源，共用幂等动作 `list_conversations`（查询词自动剥离前导 `@` 与 `#`）。输入 `@` 或 `#` 后可按会话 ID、标题、角色或标签过滤近期会话（自动排除当前会话自身），选中后附带 `provider: 'core:conversation'` 的结构化上下文引用徽章；发送时由内核解析为轻量元数据指针与产物清单摘要，并引导模型通过 `core:conversations.get`、`core:conversations.grep`、`core:conversations.entry` 与 `core:conversations.artifacts_list` 按需精准回读，绝不直接整段塞入历史记录。
+通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`（`conversation-at-mentions`，优先级 `40`）的会话补全源，绑定幂等动作 `list_conversations`（查询词自动剥离前导 `@` 与 `#`）。输入 `@` 进入「引用会话」分组或直接输入关键词过滤近期会话（自动排除当前会话自身），选中后附带 `provider: 'core:conversation'` 的结构化上下文引用徽章；发送时由内核解析为轻量元数据指针与产物清单摘要，并引导模型通过 `core:conversations.get`、`core:conversations.grep`、`core:conversations.entry` 与 `core:conversations.artifacts_list` 按需精准回读，绝不直接整段塞入历史记录。
 
 ### 5. 输入框 `@` 当前会话产物补全与 `helmx.context-resolver` 解析（`artifact-mentions`）
 
@@ -96,19 +96,19 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 | :--- | :--- | :--- |
 | `list_mentionable` | `helmx mentions list_mentionable` | 参数：`{ query?, conversationId?, profileId? }`。目标角色解析优先级：调用上下文 `context.conversationId`（Web 会话内自动携带，服务端会话角色唯一生效）> 显式 `input.conversationId` > 显式 `input.profileId`（用于待命草稿态或 CLI）；三者皆缺报 `400 validation_error`，目标 Profile 不存在报 `404 not_found` |
 | `list_workspace_files` | `helmx mentions list_workspace_files` | 参数：`{ query?, conversationId?, profileId? }`。工作区解析优先级：`context.conversationId`（取会话 `(nodeId ?? 'local', cwd)`）> 显式 `input.conversationId` > 显式 `input.profileId`（目标 Profile 不存在报 `404 not_found`；未配置显式 `cwd` 的待命角色干净返回 `{ items: [] }`）；三者皆缺报 `400 validation_error`；远端目标节点离线报 `409 node_offline`，不支持 `envScanTree` 能力时经脱敏显式报 `501 node_capability_unsupported` |
-| `list_conversations` | `helmx mentions list_conversations` | 参数：`{ query?, conversationId?, limit? }`。按最近更新时间列出可 `@` / `#` 引用的其他会话（兼容剥离前导 `@` / `#`，自动排除 `context.conversationId` / `input.conversationId` 自身；标题、角色与标签在检索前及输出时均经 `SecretStash` 脱敏），返回 `core:conversation` 结构化上下文引用条目 |
+| `list_conversations` | `helmx mentions list_conversations` | 参数：`{ query?, conversationId?, limit? }`。按最近更新时间列出可 `@` 引用的其他会话（兼容剥离前导 `@` / `#`，自动排除 `context.conversationId` / `input.conversationId` 自身；标题、角色与标签在检索前及输出时均经 `SecretStash` 脱敏），返回 `core:conversation` 结构化上下文引用条目 |
 | `list_artifacts` | `helmx mentions list_artifacts` | 参数：`{ query?, conversationId?, profileId?, limit? }`。仅列出当前会话（`context.conversationId` > 显式 `input.conversationId`）真实所属产物（按 `createdAt` 倒序，支持空格分词与前导 `@` 剥离，名称经 `SecretStash` 脱敏且不暴露磁盘路径）；待命 `profileId` 校验存在后返回 `{ items: [] }`；三者皆缺报 `400 validation_error`，不存在报 `404 not_found` |
 
 ## 配置、数据边界与停用语义
 
 - **无持久状态与配置**：本插件不声明 `ctx.configSchema`，不持有 `ctx.doc` 或 `ctx.kv` 数据。候选角色目录与 `SYSTEM.md` 摘要实时计算，工作区文件扫描结果仅在插件活跃周期内做约 `3s` 的短期内存缓存。
-- **停用语义**：默认启用、可随时停用（不声明 `liveTasks` 与 `inUse`）。停用后 `@` / `#` 全部补全源（`role-mentions`、`workspace-files`、`artifact-mentions`、`conversation-at-mentions`、`conversation-mentions`）、4 个动作及对应 CLI 命令、`helmx.context-resolver` 解析能力与 `mentions.catalog` 提示段落即时消失，不留幻影提示词；内核角色配置与 `load_skill` 工具不受影响。
+- **停用语义**：默认启用、可随时停用（不声明 `liveTasks` 与 `inUse`）。停用后 `@` 全部补全源（`role-mentions`、`workspace-files`、`artifact-mentions`、`conversation-at-mentions`）、4 个动作及对应 CLI 命令、`helmx.context-resolver` 解析能力与 `mentions.catalog` 提示段落即时消失，不留幻影提示词；内核角色配置与 `load_skill` 工具不受影响。
 
 ## 源码与测试入口
 
 | 模块 | 路径 |
 | :--- | :--- |
-| 插件入口（Hook / Action / `@` `#` 补全与 Resolver 注册） | `packages/plugins/src/mentions.ts` |
+| 插件入口（Hook / Action / `@` 补全与 Resolver 注册） | `packages/plugins/src/mentions.ts` |
 | 纯函数目录过滤、摘要提取与 XML 渲染 | `packages/plugins/src/mentions/catalog.ts` |
 | 工作区文件有界扫描、短期缓存与查询排序 | `packages/plugins/src/mentions/workspace-files.ts` |
 | 当前会话产物过滤、谱系校验与安全解析 | `packages/plugins/src/mentions/artifacts.ts` |

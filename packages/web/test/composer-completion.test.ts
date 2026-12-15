@@ -482,15 +482,15 @@ test('interaction: request race — a late response after switching conversation
   )
 })
 
-test('interaction: with >15 candidates keyboard cycling stays within the visible set; the truncation hint shows', async () => {
-  const items = Array.from({ length: 20 }, (_, i) => ({ id: `i${i}`, label: `@候选${i}`, insertText: `@候选${i} ` }))
+test('interaction: with >50 candidates keyboard cycling stays within the visible set; the truncation hint shows', async () => {
+  const items = Array.from({ length: 60 }, (_, i) => ({ id: `i${i}`, label: `@候选${i}`, insertText: `@候选${i} ` }))
   await withComposerApp(conv(5), {
     ui: [docCompleter('p1', '@', 'big')],
     docs: { 'p1/big': { items } },
   }, async (app) => {
     await app.type('@')
     assert.equal(app.completionItems().length, COMPLETION_VISIBLE_LIMIT)
-    assert.match(app.completionPopover()!.textContent!, /showing the first 15/)
+    assert.match(app.completionPopover()!.textContent!, /showing the first 50/)
     for (let i = 0; i < COMPLETION_VISIBLE_LIMIT + 1; i++) await app.key('ArrowDown')
     await app.key('Enter')
     await flushAct(1)
@@ -498,48 +498,178 @@ test('interaction: with >15 candidates keyboard cycling stays within the visible
   })
 })
 
-test('interaction: grouped @ popover shows section headers, balanced 5/group quota, icons, and seamless cross-group keyboard nav', async () => {
-  const makeItems = (prefix: string, count: number) =>
-    Array.from({ length: count }, (_, i) => ({ id: `${prefix}-${i}`, label: `${prefix}-${i}`, insertText: `@${prefix}-${i} `, icon: 'file-code' }))
+test('interaction: multi-source @ opens instant category directory (zero action calls), locks to single source, and unlocks on empty-query Backspace', async () => {
+  const calls: Array<{ pluginId: string; actionId: string; query: string }> = []
   await withComposerApp(
     conv(11),
     {
       ui: [
-        docCompleter(
-          'p-roles',
-          '@',
-          'roles',
-          { id: 'roles', label: { en: 'Role Mentions', 'zh-CN': '点名角色' }, priority: 100 },
-        ),
-        docCompleter('p-docs', '@', 'docs', { id: 'docs', label: { en: 'Docs', 'zh-CN': '文档库' }, priority: 80 }),
-        docCompleter(
-          'p-files',
-          '@',
-          'files',
-          { id: 'files', label: { en: 'Workspace Files', 'zh-CN': '工作区文件' }, priority: 60 },
-        ),
+        actionCompleter('p-roles', '@', 'list_roles', {
+          id: 'roles',
+          label: { en: 'Role Mentions', 'zh-CN': '点名角色' },
+          icon: 'bot',
+          priority: 100,
+        }),
+        actionCompleter('p-notes', '@', 'list_notes', {
+          id: 'notes',
+          label: { en: 'Notes', 'zh-CN': '笔记库' },
+          icon: 'book-open',
+          priority: 80,
+        }),
+        actionCompleter('p-files', '@', 'list_files', {
+          id: 'files',
+          label: { en: 'Workspace Files', 'zh-CN': '工作区文件' },
+          icon: 'file-code',
+          priority: 60,
+        }),
       ],
-      docs: {
-        'p-roles/roles': { items: makeItems('role', 7) },
-        'p-docs/docs': { items: makeItems('doc', 7) },
-        'p-files/files': { items: makeItems('file', 7) },
+      actions: [
+        manifest('p-roles', 'list_roles'),
+        manifest('p-notes', 'list_notes'),
+        manifest('p-files', 'list_files'),
+      ],
+      invokePluginAction: async (pluginId, actionId, input) => {
+        const query = String((input as { query?: string }).query ?? '')
+        calls.push({ pluginId, actionId, query })
+        if (pluginId === 'p-files') {
+          return {
+            items: Array.from({ length: 20 }, (_, i) => ({
+              id: `file-${i}`,
+              label: `file-${i}.ts`,
+              insertText: `@file-${i}.ts `,
+              icon: 'file-code',
+            })),
+          }
+        }
+        return {
+          items: [{ id: `${pluginId}-0`, label: `${pluginId}-0`, insertText: `@${pluginId}-0 ` }],
+        }
       },
     },
     async (app) => {
+      // 1. Empty '@' with 3 sources renders the category directory immediately with ZERO backend action calls
       await app.type('@')
+      await flushMacrotask(220)
+      assert.equal(calls.length, 0)
+      const catOptions = app.completionItems()
       assert.deepEqual(
-        [...app.completionPopover()!.querySelectorAll('.composer-completion-group-header')]
-          .map((el) => el.textContent?.trim()),
-        ['Role Mentions', 'Docs', 'Workspace Files'],
+        catOptions.map((el) => el.getAttribute('data-completion-category')),
+        ['p-roles/roles', 'p-notes/notes', 'p-files/files'],
       )
-      const options = app.completionItems()
-      assert.equal(options.length, 15)
-      assert.ok(options[0]!.querySelector('svg') !== null)
-      for (let i = 0; i < 5; i++) await app.key('ArrowDown')
-      assert.equal(app.completionItems()[5]?.getAttribute('aria-selected'), 'true')
+      assert.ok(catOptions[0]!.querySelector('svg') !== null)
+
+      // 2. Navigate down to Workspace Files and press Enter -> locks into that single source only
+      await app.key('ArrowDown')
+      await app.key('ArrowDown')
+      await app.key('Enter')
+      await flushMacrotask(220)
+      assert.deepEqual(calls, [{ pluginId: 'p-files', actionId: 'list_files', query: '' }])
+      assert.match(app.completionPopover()!.querySelector('.composer-completion-locked-title')?.textContent ?? '', /Workspace Files/)
+      assert.equal(app.completionItems().length, 20)
+
+      // 3. Backspace at empty '@' inside locked category returns to the category directory without deleting '@'
+      const backEv = await app.key('Backspace')
+      assert.equal(backEv.defaultPrevented, true)
+      await flushAct(1)
+      assert.equal(readComposerText(app.ta()), '@')
+      assert.deepEqual(
+        app.completionItems().map((el) => el.getAttribute('data-completion-category')),
+        ['p-roles/roles', 'p-notes/notes', 'p-files/files'],
+      )
+
+      // 4. Backspace again at category directory is NOT intercepted (lets textarea delete '@')
+      const deleteAtEv = await app.key('Backspace')
+      assert.equal(deleteAtEv.defaultPrevented, false)
+
+      // 5. Enter locked category, type query, pick item -> inserts text cleanly
+      await app.key('ArrowDown')
+      await app.key('ArrowDown')
+      await app.key('Enter')
+      await flushMacrotask(220)
+      await app.type('@file')
+      await flushMacrotask(220)
+      // Non-empty query Backspace is NOT intercepted (normal text editing)
+      assert.equal((await app.key('Backspace')).defaultPrevented, false)
       await app.key('Enter')
       await flushAct(1)
-      assert.equal(readComposerText(app.ta()), '@doc-0 ')
+      assert.equal(readComposerText(app.ta()), '@file-0.ts ')
+    },
+  )
+})
+
+test('interaction: cross-group @ search caps noisy groups at 3, supports inline "View all (N)" drill-down and category-name jump', async () => {
+  const makeItems = (prefix: string, count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `${prefix}-${i}`,
+      label: `common-${prefix}-${i}`,
+      insertText: `@common-${prefix}-${i} `,
+      icon: 'file-code',
+    }))
+  await withComposerApp(
+    conv(13),
+    {
+      ui: [
+        docCompleter('p-notes', '@', 'notes', {
+          id: 'notes',
+          label: { en: 'Notes', 'zh-CN': '笔记库' },
+          icon: 'book-open',
+          priority: 80,
+        }),
+        docCompleter('p-files', '@', 'files', {
+          id: 'files',
+          label: { en: 'Workspace Files', 'zh-CN': '工作区文件' },
+          icon: 'file-code',
+          priority: 60,
+        }),
+        docCompleter('p-convs', '@', 'convs', {
+          id: 'convs',
+          label: { en: 'Conversations', 'zh-CN': '引用会话' },
+          icon: 'message-square',
+          priority: 40,
+        }),
+      ],
+      docs: {
+        'p-notes/notes': { items: makeItems('note', 18) },
+        'p-files/files': { items: makeItems('file', 12) },
+        'p-convs/convs': { items: makeItems('conv', 2) },
+      },
+    },
+    async (app) => {
+      // 1. Typing '@common' shows all 3 groups (3 + 3 + 2 = 8 items); lower-priority groups are never drowned out
+      await app.type('@common')
+      assert.deepEqual(
+        [...app.completionPopover()!.querySelectorAll('.composer-completion-group-title')]
+          .map((el) => el.textContent?.trim()),
+        ['Notes', 'Workspace Files', 'Conversations'],
+      )
+      assert.equal(app.completionItems().length, 8)
+      const moreButtons = [...app.completionPopover()!.querySelectorAll<HTMLButtonElement>('.composer-completion-group-more')]
+      assert.deepEqual(
+        moreButtons.map((btn) => btn.textContent?.trim()),
+        ['View all (18)', 'View all (12)'],
+      )
+
+      // 2. Click "View all (18)" -> locks into Notes while preserving '@common', showing all 18 matches
+      await actClick(moreButtons[0]!)
+      await flushAct(1)
+      assert.equal(readComposerText(app.ta()), '@common')
+      assert.equal(app.completionItems().length, 18)
+      assert.match(app.completionPopover()!.querySelector('.composer-completion-locked-title')?.textContent ?? '', /Notes/)
+
+      // 3. Click Back to All -> unlocks back to cross-group results
+      await actClick(app.completionPopover()!.querySelector<HTMLButtonElement>('.composer-completion-back'))
+      await flushAct(1)
+      assert.equal(app.completionItems().length, 8)
+
+      // 4. Typing a category name ('@文件') surfaces category jump at top; Enter locks & resets token to '@'
+      await app.type('请看 @文件')
+      const jumpOpt = app.completionItems()[0]!
+      assert.equal(jumpOpt.getAttribute('data-completion-category'), 'p-files/files')
+      await app.key('Enter')
+      await flushAct(1)
+      assert.equal(readComposerText(app.ta()), '请看 @')
+      assert.match(app.completionPopover()!.querySelector('.composer-completion-locked-title')?.textContent ?? '', /Workspace Files/)
+      assert.equal(app.completionItems().length, 12)
     },
   )
 })

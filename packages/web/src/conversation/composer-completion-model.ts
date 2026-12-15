@@ -14,12 +14,15 @@
  * Pure functions with no React dependency, consumed by Composer, the
  * subscription hook and unit tests alike.
  */
-import type {
-  ActionManifest,
-  ComposerCompleterSpec,
-  ComposerCompletionItem,
-  ConversationScopeTarget,
-  ConversationSummary,
+import {
+  resolveLocalizedText,
+  type ActionManifest,
+  type ComposerCompleterSpec,
+  type ComposerCompletionItem,
+  type ConversationScopeTarget,
+  type ConversationSummary,
+  type HelmxLocale,
+  type LocalizedText,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { QualifiedUiSpec } from '../lib/types.js'
@@ -28,13 +31,13 @@ import { normalizeContextReference } from './context-references.js'
 
 export type CompletionTrigger = '@' | '#' | ':'
 
-/** Visible candidate cap inside the popover: keyboard cycling also stays
- * within this list. */
-export const COMPLETION_VISIBLE_LIMIT = 15
+/** Visible candidate cap inside a single-source or locked-group popover:
+ * keyboard cycling stays within this scrollable list. */
+export const COMPLETION_VISIBLE_LIMIT = 50
 
-/** Per-group candidate cap when the query is empty and multiple groups have candidates,
- * ensuring all sources remain visible together instead of one monopolizing the list. */
-export const COMPLETION_EMPTY_QUERY_PER_GROUP_LIMIT = 5
+/** Per-group preview cap during multi-group cross-search so no high-volume
+ * source can drown out lower-priority groups; users drill in for the full list. */
+export const COMPLETION_GROUP_PREVIEW_LIMIT = 3
 
 /** Hard cap of the merge layer: a runaway source contributes at most this
  * many candidates; beyond that it is truncated and reported explicitly. */
@@ -294,10 +297,69 @@ export function filterByQuery(
   })
 }
 
+/** Stable source identifier shared by category directory, locked scope and merged groups. */
+export function completionSourceKey(pluginId: string, specId?: string): string {
+  return specId !== undefined && specId !== '' ? `${pluginId}/${specId}` : pluginId
+}
+
+export interface CompletionCategoryOption {
+  /** Stable key matching `completionSourceKey(pluginId, specId)`. */
+  key: string
+  pluginId: string
+  specId: string
+  /** Localized display label for the active UI locale. */
+  label: string
+  /** Optional HelmxIcon name declared by the plugin. */
+  icon?: string
+  /** Lower-cased cross-locale search haystack built from all label variants + spec.id. */
+  searchText: string
+}
+
+function collectLocalizedTextValues(text: LocalizedText): string[] {
+  if (typeof text === 'string') return [text]
+  return Object.values(text).filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+}
+
+/** Build category directory descriptors from priority-ordered in-scope completers. */
+export function buildCompletionCategories(
+  sources: ReadonlyArray<QualifiedUiSpec<ComposerCompleterSpec>>,
+  locale: HelmxLocale,
+): CompletionCategoryOption[] {
+  return sources.map((src) => {
+    const label = resolveLocalizedText(src.spec.label, locale).trim() || src.spec.id
+    const allLabels = collectLocalizedTextValues(src.spec.label)
+    const searchText = `${allLabels.join('\n')}\n${src.spec.id}`.toLowerCase()
+    return {
+      key: completionSourceKey(src.pluginId, src.spec.id),
+      pluginId: src.pluginId,
+      specId: src.spec.id,
+      label,
+      ...(src.spec.icon !== undefined && src.spec.icon.trim() !== '' ? { icon: src.spec.icon.trim() } : {}),
+      searchText,
+    }
+  })
+}
+
+/** Match category descriptors against a non-empty query (supports Chinese, English,
+ * and cross-locale matching with leading trigger symbols stripped). */
+export function matchCompletionCategories(
+  categories: ReadonlyArray<CompletionCategoryOption>,
+  query: string,
+): CompletionCategoryOption[] {
+  const raw = query.toLowerCase().split(/\s+/).filter((t) => t !== '')
+  if (raw.length === 0) return []
+  const terms = raw.map((term) => {
+    const stripped = term.replace(/^[@#:\/]+/, '')
+    return stripped !== '' ? stripped : term
+  })
+  return categories.filter((cat) => terms.every((term) => cat.searchText.includes(term)))
+}
+
 export interface CompletionSourceGroupInput {
   pluginId: string
   specId?: string
   groupLabel?: string
+  icon?: string
   items: ReadonlyArray<ComposerCompletionItem> | null
 }
 
@@ -314,7 +376,10 @@ export interface CompletionGroup {
   pluginId: string
   specId?: string
   label: string
+  icon?: string
   items: MergedCompletionItem[]
+  /** Total merged candidate count in this group before preview slicing. */
+  totalCount?: number
 }
 
 /** Merge candidates in source order: identical ids across plugins or distinct
@@ -331,7 +396,7 @@ export function mergeCompletionItems(
     if (group.items === null) continue
     const hasSpecId = group.specId !== undefined && group.specId !== ''
     const namespace = hasSpecId ? `${group.pluginId}\u0000${group.specId}` : group.pluginId
-    const groupKey = hasSpecId ? `${group.pluginId}/${group.specId}` : group.pluginId
+    const groupKey = completionSourceKey(group.pluginId, group.specId)
     const groupLabel = group.groupLabel ?? ''
     const groupItems: MergedCompletionItem[] = []
     for (const item of group.items) {
@@ -355,47 +420,74 @@ export function mergeCompletionItems(
         pluginId: group.pluginId,
         ...(hasSpecId ? { specId: group.specId } : {}),
         label: groupLabel,
+        ...(group.icon !== undefined && group.icon !== '' ? { icon: group.icon } : {}),
         items: groupItems,
+        totalCount: groupItems.length,
       })
     }
   }
   return { items: out, groups: mergedGroups, total: seen.size, truncated: seen.size > limit }
 }
 
+export interface SelectVisibleCompletionGroupsOptions {
+  /** True when the user locked onto a single category (grants the full single-group visible limit). */
+  locked?: boolean
+  /** Cap for single-group / locked view (defaults to COMPLETION_VISIBLE_LIMIT). */
+  visibleLimit?: number
+  /** Per-group preview cap when 2+ groups have hits in unlocked cross-search (defaults to COMPLETION_GROUP_PREVIEW_LIMIT). */
+  perGroupLimit?: number
+}
+
 /**
  * Select visible completion groups & flattened items for the popover:
- * - When `query` is empty and multiple groups have candidates, allocate a balanced
- *   per-group quota (up to `emptyQueryPerGroupLimit`, default 5) within `visibleLimit`
- *   (default 15) so every source appears together instead of one monopolizing the list.
- * - When `query` is non-empty (or only one group has candidates), take matching items
- *   in group priority order up to `visibleLimit` total.
+ * - Single group or locked category: display up to `visibleLimit` (default 50) items.
+ * - Multiple matching groups in unlocked cross-search: show up to `perGroupLimit` (default 3)
+ *   items per group across ALL matching groups so a noisy source never drowns out the rest,
+ *   while preserving `totalCount` so each group header can offer one-click drill-down.
  */
 export function selectVisibleCompletionGroups(
   groups: ReadonlyArray<CompletionGroup>,
-  query: string,
-  visibleLimit: number = COMPLETION_VISIBLE_LIMIT,
-  emptyQueryPerGroupLimit: number = COMPLETION_EMPTY_QUERY_PER_GROUP_LIMIT,
+  options: SelectVisibleCompletionGroupsOptions = {},
 ): { groups: CompletionGroup[]; items: MergedCompletionItem[] } {
+  const {
+    locked = false,
+    visibleLimit = COMPLETION_VISIBLE_LIMIT,
+    perGroupLimit = COMPLETION_GROUP_PREVIEW_LIMIT,
+  } = options
   const nonEmpty = groups.filter((group) => group.items.length > 0)
   if (nonEmpty.length === 0 || visibleLimit <= 0) {
     return { groups: [], items: [] }
   }
 
-  const balanced = query.trim() === '' && nonEmpty.length > 1
-  const perGroupCap = balanced
-    ? Math.max(1, Math.min(emptyQueryPerGroupLimit, Math.floor(visibleLimit / nonEmpty.length)))
-    : visibleLimit
-
+  const singleGroupView = locked || nonEmpty.length === 1
   const visibleGroups: CompletionGroup[] = []
   const flatItems: MergedCompletionItem[] = []
 
+  if (singleGroupView) {
+    for (const group of nonEmpty) {
+      const remaining = visibleLimit - flatItems.length
+      if (remaining <= 0) break
+      const slice = group.items.slice(0, remaining)
+      if (slice.length === 0) continue
+      visibleGroups.push({
+        ...group,
+        items: slice,
+        totalCount: group.totalCount ?? group.items.length,
+      })
+      flatItems.push(...slice)
+    }
+    return { groups: visibleGroups, items: flatItems }
+  }
+
+  const cap = Math.max(1, perGroupLimit)
   for (const group of nonEmpty) {
-    const remaining = visibleLimit - flatItems.length
-    if (remaining <= 0) break
-    const takeCount = Math.min(group.items.length, perGroupCap, remaining)
-    if (takeCount <= 0) continue
-    const slice = group.items.slice(0, takeCount)
-    visibleGroups.push({ ...group, items: slice })
+    const slice = group.items.slice(0, cap)
+    if (slice.length === 0) continue
+    visibleGroups.push({
+      ...group,
+      items: slice,
+      totalCount: group.totalCount ?? group.items.length,
+    })
     flatItems.push(...slice)
   }
 

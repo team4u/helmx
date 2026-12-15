@@ -1704,6 +1704,7 @@ export function createTerminalPlugin(): PluginDefinition {
       ctx.ui.composerCompleter({
         id: 'terminal-references',
         label,
+        icon: 'terminal',
         trigger: '@',
         priority: 70,
         source: { kind: 'action', actionId: 'complete_terminals' },

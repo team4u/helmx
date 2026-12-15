@@ -360,6 +360,8 @@ export type ComposerCompleterPurpose = (typeof COMPOSER_COMPLETER_PURPOSES)[numb
 /** Completions are rendered uniformly by the host and accept no client callbacks or views. '/' is reserved for commands and skills. */
 export interface ComposerCompleterSpec extends Omit<UiSpecBase, 'client'> {
   label: LocalizedText
+  /** Optional HelmxIcon name for category directory and group headers. */
+  icon?: string
   trigger: ComposerCompleterTrigger
   priority?: number
   source: ComposerCompletionSource
