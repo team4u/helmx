@@ -1,37 +1,15 @@
 /**
- * Kernel `read` tool: wraps `@earendil-works/pi-durable`'s `createReadTool` (line-based pagination via
- * `offset`/`limit`, UTF-8 BOM stripping, concurrent-mutation reread, multimodal image reading with
- * Photon auto-scaling, NFD/smart-quote filename fallbacks) over helmx's `EnvFabric` execution boundary.
- *
- * Host strategy enforced outside the upstream mechanism:
- * - Target `(nodeId, cwd)` platform normalization and `Profile.restrictToCwd` guardrail (blocks lexical
- *   escapes and `@../` prefix escapes before touching the filesystem);
- * - Explicit remote pre-guard (`node_offline`, never falling back to Hub disk; the execution substrate is always injected);
- * - SecretStash redaction across text output, diagnostics, and structuredOutput;
- * - `READ_TOOL_META_SCHEMA` compliance for `details` and explicit error text when image limits fail.
+ * Kernel `read` tool: wraps pi-durable `createReadTool` over EnvFabric with target-platform
+ * normalization, `Profile.restrictToCwd`, lazy Photon WASM image scaling, and SecretStash redaction.
  */
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { JsonValue } from '@earendil-works/chord/json'
-import {
-  defineTool,
-  type ToolExecutionApi,
-  type ToolRegistration,
-} from '@earendil-works/pi-durable'
+import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node'
-import {
-  createReadTool as createDurableReadTool,
-  type ImageProcessor,
-  type ReadToolDetails,
-} from '@earendil-works/pi-durable/tools'
+import { createReadTool as createDurableReadTool, type ImageProcessor, type ReadToolDetails } from '@earendil-works/pi-durable/tools'
 import { num, obj, opt, str } from '@earendil-works/pi-schema'
-import {
-  READ_TOOL_TRUNCATION_SCHEMA,
-  checkSchema,
-  isAbsoluteTargetPath,
-  s,
-  type JsonSchema,
-} from '@helmx/protocol'
+import { READ_TOOL_TRUNCATION_SCHEMA, checkSchema, isAbsoluteTargetPath, s, type JsonSchema } from '@helmx/protocol'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { cwdScopeViolationText } from './cwd-scope.js'
 import { resolveTargetPath } from './target-path.js'
@@ -46,90 +24,42 @@ const readParameters = obj({
 })
 
 const READ_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = s.object({
-  path: s.string({
-    description: 'Actual resolved absolute path read (canonicalized remotely; not raw input)',
-  }),
+  path: s.string({ description: 'Actual resolved absolute path read (canonicalized remotely; not raw input)' }),
   nodeId: s.string({ description: 'Node where file was read' }),
   content: s.optional(s.string()),
-  image: s.optional(
-    s.object({
-      type: s.literal('image'),
-      data: s.string(),
-      mimeType: s.string(),
-    }),
-  ),
+  image: s.optional(s.object({ type: s.literal('image'), data: s.string(), mimeType: s.string() })),
   truncation: s.optional(READ_TOOL_TRUNCATION_SCHEMA),
 })
 
 let sharedPhotonPromise: Promise<ImageProcessor> | undefined
-
-function getSharedPhotonImages(): Promise<ImageProcessor> {
-  if (sharedPhotonPromise === undefined) {
-    sharedPhotonPromise = createNodePhotonImages().catch((error) => {
-      sharedPhotonPromise = undefined
-      throw error
-    })
-  }
-  return sharedPhotonPromise
-}
-
-/** Lazily load Photon WASM only when an actual image is read (zero startup or text-read cost). */
 const lazyPhotonImages: ImageProcessor = {
   async prepare(bytes, mimeType, limits) {
-    const processor = await getSharedPhotonImages()
-    return processor.prepare(bytes, mimeType, limits)
+    sharedPhotonPromise ??= createNodePhotonImages().catch((err) => { sharedPhotonPromise = undefined; throw err })
+    return (await sharedPhotonPromise).prepare(bytes, mimeType, limits)
   },
 }
 
-function appendRelativeReadVariants(out: string[], seen: Set<string>, rel: string): void {
-  const candidates = [
-    rel.replace(UNICODE_SPACES_RE, ' '),
-    rel.replace(/ (AM|PM)\./g, '\u202F$1.'),
-    rel.normalize('NFD'),
-    rel.replace(/'/g, '\u2019'),
-    rel.normalize('NFD').replace(/'/g, '\u2019'),
-  ]
-  for (const candidate of candidates) {
-    if (!seen.has(candidate)) {
-      seen.add(candidate)
-      out.push(candidate)
-    }
-  }
-}
-
 function buildReadCandidates(raw: string): string[] {
-  const candidates: string[] = [raw]
-  const seen = new Set<string>(candidates)
-  if (!isAbsoluteTargetPath(raw)) {
-    appendRelativeReadVariants(candidates, seen, raw)
+  const out = [raw]
+  const seen = new Set(out)
+  const add = (s: string) => { if (!seen.has(s)) { seen.add(s); out.push(s) } }
+  const addVariants = (rel: string) => {
+    for (const c of [rel.replace(UNICODE_SPACES_RE, ' '), rel.replace(/ (AM|PM)\./g, '\u202F$1.'), rel.normalize('NFD'), rel.replace(/'/g, '\u2019'), rel.normalize('NFD').replace(/'/g, '\u2019')]) add(c)
   }
+  if (!isAbsoluteTargetPath(raw)) addVariants(raw)
   if (raw.startsWith('@') && raw.length > 1) {
     const stripped = raw.slice(1)
-    if (!seen.has(stripped)) {
-      seen.add(stripped)
-      candidates.push(stripped)
-    }
-    if (!isAbsoluteTargetPath(stripped)) {
-      appendRelativeReadVariants(candidates, seen, stripped)
-    }
+    add(stripped)
+    if (!isAbsoluteTargetPath(stripped)) addVariants(stripped)
   }
-  return candidates
+  return out
 }
 
 function wrapReadExecutionEnv(env: ExecutionEnv, statTarget: string): ExecutionEnv {
   return new Proxy(env, {
     get(target, prop) {
-      if (prop === 'absolutePath') {
-        return async () => ({ ok: true as const, value: statTarget })
-      }
-      if (prop === 'exists') {
-        return async (candidate: string, callCtx: Context) => {
-          if (candidate !== statTarget) {
-            return { ok: true as const, value: false }
-          }
-          return await target.exists(statTarget, callCtx)
-        }
-      }
+      if (prop === 'absolutePath') return async () => ({ ok: true as const, value: statTarget })
+      if (prop === 'exists') return async (candidate: string, callCtx: Context) => (candidate !== statTarget ? { ok: true as const, value: false } : target.exists(statTarget, callCtx))
       const value = Reflect.get(target, prop, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
@@ -139,9 +69,8 @@ function wrapReadExecutionEnv(env: ExecutionEnv, statTarget: string): ExecutionE
 const innerReadTool = createDurableReadTool({ images: lazyPhotonImages })
 
 function extractTruncationMeta(raw: unknown): Record<string, JsonValue> | undefined {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const t = raw as Record<string, unknown>
-  // Project only schema-allowed keys (omitting upstream `content` and `truncatedBy: null`) before schema validation.
   const projected: Record<string, unknown> = {
     truncated: t['truncated'],
     ...(t['truncatedBy'] === 'lines' || t['truncatedBy'] === 'bytes' ? { truncatedBy: t['truncatedBy'] } : {}),
@@ -157,223 +86,116 @@ function extractTruncationMeta(raw: unknown): Record<string, JsonValue> | undefi
   return checkSchema(READ_TOOL_TRUNCATION_SCHEMA, projected) ? (projected as Record<string, JsonValue>) : undefined
 }
 
-/**
- * `read` tool: reads paginated text files (default 2,000 lines / 50 KiB with `offset`/`limit` continuation)
- * and supported images (`jpg`, `png`, `gif`, `webp`, `bmp`) on conversation `(nodeId, cwd)`.
- */
 export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof readParameters> {
   return defineTool({
     name: 'read',
-    // Pure read-only with idempotent semantics: safe to replay after interruption.
     replay: 'safe',
-    description:
-      'Read text files (capped at 2000 lines / 50 KiB per call; paginate via offset/limit) or images (jpg, png, gif, webp, bmp) on the bound node.',
+    description: 'Read text files (capped at 2000 lines / 50 KiB per call; paginate via offset/limit) or images (jpg, png, gif, webp, bmp) on the bound node.',
     parameters: readParameters,
     structuredOutputSchema: READ_STRUCTURED_OUTPUT_SCHEMA,
     async execute(args, api, context) {
-      const ctx: Context = context ?? BACKGROUND_CONTEXT
+      const ctx = context ?? BACKGROUND_CONTEXT
       throwIfToolAborted(ctx.abortSignal)
-
       const raw = args.path
       const target0 = await resolveToolTarget(deps, api, ctx)
       throwIfToolAborted(ctx.abortSignal)
-      if ('error' in target0) {
-        return toolTextError(`read_failed: ${target0.error}`)
-      }
+      if ('error' in target0) return toolTextError(`read_failed: ${target0.error}`)
       const { nodeId, base, platform, agent } = target0
 
       const rawResolvedR = resolveTargetPath(raw, base, platform)
-      if (!rawResolvedR.ok) {
-        return toolTextError(`invalid_path: ${rawResolvedR.reason}`)
-      }
-      const rawLexicalAbs = rawResolvedR.abs
-
-      const conversationId = api.conversationId as number
-      const restricted = await isCwdRestricted(deps, conversationId)
+      if (!rawResolvedR.ok) return toolTextError(`invalid_path: ${rawResolvedR.reason}`)
+      const restricted = await isCwdRestricted(deps, api.conversationId as number)
       if (restricted) {
         const violation = cwdScopeViolationText(raw, base, platform)
-        if (violation !== undefined) {
-          return toolTextError(violation)
-        }
+        if (violation !== undefined) return toolTextError(violation)
       }
-
       const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'read')
-      if ('error' in acquired) {
-        throwIfToolAborted(ctx.abortSignal)
-        return toolTextError(acquired.error)
-      }
+      if ('error' in acquired) { throwIfToolAborted(ctx.abortSignal); return toolTextError(acquired.error) }
       const env = acquired.env
 
       try {
-        let primaryDisplayPath: string | undefined
-        let primaryStatTarget: string | undefined
-        let resolvedDisplayPath: string | undefined
-        let resolvedStatTarget: string | undefined
-
+        let primaryDisplay: string | undefined, primaryStat: string | undefined
+        let resolvedDisplay: string | undefined, resolvedStat: string | undefined
         for (const [idx, candidateRaw] of buildReadCandidates(raw).entries()) {
           if (idx > 0 && restricted) {
             const violation = cwdScopeViolationText(candidateRaw, base, platform)
-            if (violation !== undefined) {
-              return toolTextError(violation)
-            }
+            if (violation !== undefined) return toolTextError(violation)
           }
-          const candidateResolved = idx === 0 ? rawResolvedR : resolveTargetPath(candidateRaw, base, platform)
-          if (!candidateResolved.ok) {
-            continue
-          }
-          const candidateAbs = candidateResolved.abs
-          const canonR = await env.canonicalPath(candidateAbs, ctx)
-          if (!canonR.ok && canonR.error.code === 'aborted') {
-            throwIfToolAborted(ctx.abortSignal)
-          }
+          const candR = idx === 0 ? rawResolvedR : resolveTargetPath(candidateRaw, base, platform)
+          if (!candR.ok) continue
+          const canonR = await env.canonicalPath(candR.abs, ctx)
+          if (!canonR.ok && canonR.error.code === 'aborted') throwIfToolAborted(ctx.abortSignal)
           const canonical = canonR.ok ? canonR.value : undefined
-          const candidateDisplayPath = nodeId !== 'local' ? (canonical ?? candidateAbs) : candidateAbs
-          const candidateStatTarget = canonical ?? candidateAbs
-          if (idx === 0) {
-            primaryDisplayPath = candidateDisplayPath
-            primaryStatTarget = candidateStatTarget
-          }
-
-          const infoR = await env.fileInfo(candidateStatTarget, ctx)
+          const candDisplay = nodeId !== 'local' ? (canonical ?? candR.abs) : candR.abs
+          const candStat = canonical ?? candR.abs
+          if (idx === 0) { primaryDisplay = candDisplay; primaryStat = candStat }
+          const infoR = await env.fileInfo(candStat, ctx)
           if (infoR.ok) {
-            if (infoR.value.kind === 'directory') {
-              return toolTextError(`read_failed: ${raw} is directory; read only supports regular files`)
-            }
-            if (infoR.value.kind !== 'file') {
-              return toolTextError(`read_failed: ${raw} is not ordinary file (kind=${infoR.value.kind})`)
-            }
-            resolvedDisplayPath = candidateDisplayPath
-            resolvedStatTarget = candidateStatTarget
-            break
+            if (infoR.value.kind === 'directory') return toolTextError(`read_failed: ${raw} is directory; read only supports regular files`)
+            if (infoR.value.kind !== 'file') return toolTextError(`read_failed: ${raw} is not ordinary file (kind=${infoR.value.kind})`)
+            resolvedDisplay = candDisplay; resolvedStat = candStat; break
           }
-          if (infoR.error.code === 'aborted') {
-            throwIfToolAborted(ctx.abortSignal)
-          }
-          if (infoR.error.code !== 'not_found') {
-            return toolTextError(`read_failed: ${deps.redact(infoR.error.message)}`)
-          }
+          if (infoR.error.code === 'aborted') throwIfToolAborted(ctx.abortSignal)
+          if (infoR.error.code !== 'not_found') return toolTextError(`read_failed: ${deps.redact(infoR.error.message)}`)
         }
 
-        const displayPath = resolvedDisplayPath ?? primaryDisplayPath ?? rawLexicalAbs
-        const statTarget = resolvedStatTarget ?? primaryStatTarget ?? rawLexicalAbs
+        const displayPath = resolvedDisplay ?? primaryDisplay ?? rawResolvedR.abs
+        const statTarget = resolvedStat ?? primaryStat ?? rawResolvedR.abs
         const readEnvProxy = wrapReadExecutionEnv(env, statTarget)
-
-        const modelsPort =
-          api.models !== undefined && typeof (api.models as { getModel?: unknown }).getModel === 'function'
-            ? api.models
-            : ({ getModel: () => undefined } as unknown as ToolExecutionApi['models'])
-        const apiProxy: ToolExecutionApi = {
-          ...api,
-          get env() {
-            return readEnvProxy
-          },
-          models: modelsPort,
-          agent: async () => agent,
-        }
-
+        const modelsPort = api.models && typeof (api.models as { getModel?: unknown }).getModel === 'function'
+          ? api.models
+          : ({ getModel: () => undefined } as unknown as ToolExecutionApi['models'])
         const upstream = await innerReadTool.execute(
-          {
-            path: statTarget,
-            ...(args.offset !== undefined ? { offset: args.offset } : {}),
-            ...(args.limit !== undefined ? { limit: args.limit } : {}),
-          },
-          apiProxy,
+          { path: statTarget, ...(args.offset !== undefined ? { offset: args.offset } : {}), ...(args.limit !== undefined ? { limit: args.limit } : {}) },
+          { ...api, get env() { return readEnvProxy }, models: modelsPort, agent: async () => agent },
           ctx,
         )
         throwIfToolAborted(ctx.abortSignal)
 
-        const rawOutput = upstream.output ?? []
-        const redactedOutput = rawOutput.map((block) =>
-          block.type === 'text' ? { ...block, text: deps.redact(block.text) } : block,
-        )
-        const redactedDiagnostics = upstream.diagnostics?.map((diag) => ({
-          ...diag,
-          message: deps.redact(diag.message),
-        }))
+        const redactedOutput = (upstream.output ?? []).map((b) => (b.type === 'text' ? { ...b, text: deps.redact(b.text) } : b))
+        const redactedDiags = upstream.diagnostics?.map((d) => ({ ...d, message: deps.redact(d.message) }))
+        const diagsField = redactedDiags && redactedDiags.length > 0 ? { diagnostics: redactedDiags } : {}
 
         if (upstream.isError === true) {
-          const hasText = redactedOutput.some((block) => block.type === 'text' && block.text !== '')
+          const hasText = redactedOutput.some((b) => b.type === 'text' && b.text !== '')
           if (!hasText) {
-            const diagText = redactedDiagnostics?.map((d) => d.message).filter(Boolean).join('\n') ?? ''
-            return {
-              output: [{ type: 'text', text: diagText !== '' ? `read_failed: ${diagText}` : `read_failed: ${raw}` }],
-              isError: true,
-              ...(redactedDiagnostics !== undefined && redactedDiagnostics.length > 0
-                ? { diagnostics: redactedDiagnostics }
-                : {}),
-            }
+            const diagText = redactedDiags?.map((d) => d.message).filter(Boolean).join('\n') ?? ''
+            return { output: [{ type: 'text', text: diagText ? `read_failed: ${diagText}` : `read_failed: ${raw}` }], isError: true, ...diagsField }
           }
-          return {
-            output: redactedOutput,
-            isError: true,
-            ...(redactedDiagnostics !== undefined && redactedDiagnostics.length > 0
-              ? { diagnostics: redactedDiagnostics }
-              : {}),
-          }
+          return { output: redactedOutput, isError: true, ...diagsField }
         }
 
-        const imageBlock = redactedOutput.find(
-          (block): block is Extract<(typeof redactedOutput)[number], { type: 'image' }> => block.type === 'image',
-        )
+        const imageBlock = redactedOutput.find((b): b is Extract<(typeof redactedOutput)[number], { type: 'image' }> => b.type === 'image')
         const upstreamDetails = upstream.details as ReadToolDetails | undefined
-        const truncationMeta = extractTruncationMeta(upstreamDetails?.truncation)
-        const imageUnsupported =
-          typeof upstreamDetails?.imageUnsupportedByModel === 'string' &&
-          upstreamDetails.imageUnsupportedByModel !== ''
-            ? upstreamDetails.imageUnsupportedByModel
-            : undefined
-
+        const truncation = extractTruncationMeta(upstreamDetails?.truncation)
+        const imageUnsupported = typeof upstreamDetails?.imageUnsupportedByModel === 'string' && upstreamDetails.imageUnsupportedByModel ? upstreamDetails.imageUnsupportedByModel : undefined
         const details: Record<string, JsonValue> = {
           path: displayPath,
           nodeId,
-          ...(imageBlock !== undefined ? { mimeType: imageBlock.mimeType } : {}),
-          ...(imageUnsupported !== undefined ? { imageUnsupportedByModel: imageUnsupported } : {}),
-          ...(truncationMeta !== undefined ? { truncation: truncationMeta } : {}),
+          ...(imageBlock ? { mimeType: imageBlock.mimeType } : {}),
+          ...(imageUnsupported ? { imageUnsupportedByModel: imageUnsupported } : {}),
+          ...(truncation ? { truncation } : {}),
         }
 
-        if (imageBlock !== undefined) {
+        if (imageBlock) {
           return {
             output: redactedOutput,
-            structuredOutput: {
-              path: displayPath,
-              nodeId,
-              image: {
-                type: 'image',
-                data: imageBlock.data,
-                mimeType: imageBlock.mimeType,
-              },
-            } as JsonValue,
+            structuredOutput: { path: displayPath, nodeId, image: { type: 'image', data: imageBlock.data, mimeType: imageBlock.mimeType } } as JsonValue,
             details: details as JsonValue,
-            ...(redactedDiagnostics !== undefined && redactedDiagnostics.length > 0
-              ? { diagnostics: redactedDiagnostics }
-              : {}),
+            ...diagsField,
           }
         }
-
-        const finalOutput =
-          redactedOutput.length === 0 ? [{ type: 'text' as const, text: '' }] : redactedOutput
-        const textContent = finalOutput
-          .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-          .map((block) => block.text)
-          .join('')
-
+        const finalOutput = redactedOutput.length === 0 ? [{ type: 'text' as const, text: '' }] : redactedOutput
+        const content = finalOutput.filter((b): b is { type: 'text'; text: string } => b.type === 'text').map((b) => b.text).join('')
         return {
           output: finalOutput,
-          structuredOutput: {
-            path: displayPath,
-            nodeId,
-            content: textContent,
-            ...(truncationMeta !== undefined ? { truncation: truncationMeta } : {}),
-          } as JsonValue,
+          structuredOutput: { path: displayPath, nodeId, content, ...(truncation ? { truncation } : {}) } as JsonValue,
           details: details as JsonValue,
-          ...(redactedDiagnostics !== undefined && redactedDiagnostics.length > 0
-            ? { diagnostics: redactedDiagnostics }
-            : {}),
+          ...diagsField,
         }
       } catch (error) {
         throwIfToolAborted(ctx.abortSignal)
-        const msg = error instanceof Error ? error.message : String(error)
-        return toolTextError(`read_failed: ${deps.redact(msg)}`)
+        return toolTextError(`read_failed: ${deps.redact(error instanceof Error ? error.message : String(error))}`)
       }
     },
   })

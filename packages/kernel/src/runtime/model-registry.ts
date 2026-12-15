@@ -1,25 +1,28 @@
 /**
- * Model catalog registry: manages `Models` instances, runtime providers, dynamic catalog refreshes,
- * and global default model / reasoning effort configuration.
- *
- * Serialization guarantee: reload / register / unregister / refresh all queue onto `modelsChain`
- * so stale concurrent rebuilds cannot overwrite newer sets; when `Models` is externally injected
- * (tests/embedded), ownership stays with the caller and mutating paths no-op.
+ * ModelRegistry: manages `Models` instances, runtime providers (conflict checks + in-flight refcount),
+ * `helmx.model-tiers` capability subscriptions/resolution, dynamic refreshes, and global defaults.
  */
-import type { Models, Provider } from '@earendil-works/pi-ai/models'
 import type { ModelsStore } from '@earendil-works/pi-ai'
-import type {
-  ModelCatalog,
-  ModelExecutionMode,
-  ModelProviderTestResult,
-  ModelProvidersRefreshResult,
-  ModelTierSpec,
-  ModelTurnTraceSource,
-  PluginProviderOptions,
+import type { Models, Provider } from '@earendil-works/pi-ai/models'
+import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
+import type { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
+import {
+  HelmxError,
+  MODEL_TIERS_CAPABILITY_ID,
+  MODEL_TIER_PREFIX,
+  isValidModelTierId,
+  type ModelCatalog,
+  type ModelExecutionMode,
+  type ModelProviderTestResult,
+  type ModelProvidersRefreshResult,
+  type ModelTierSpec,
+  type ModelTiersCapability,
+  type ModelTurnTraceSource,
+  type PluginProviderOptions,
+  type ProvidedCapability,
 } from '@helmx/protocol'
-import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
 import type { ModelDefaultsStore, ModelSource } from '../platform-ports.js'
-import { normalizePluginProviderOptions, stampProviderTurnTrace } from '../plugins/provider-coordinator.js'
+import { normalizePluginProviderOptions, stampProviderTurnTrace } from '../plugins/plugin-lifecycle.js'
 import type { SecretStash } from '../services/index.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from './diagnostics.js'
 import {
@@ -35,68 +38,74 @@ import {
   type ModelDefaultsSnapshot,
 } from './model-config-helpers.js'
 import { probeProviderConnection } from './model-connection-test.js'
-import { ModelTiersCoordinator, type ModelTiersCapabilityHost } from './model-tiers-coordinator.js'
-import { RuntimeProviderTracker } from './model-runtime-providers.js'
 import { buildModels, listModelCatalog, listModelProviders, type ResolvedModelRef } from './models.js'
 
 export type { ModelDefaultsSnapshot, ResolvedModelRef }
 
+const builtinProviderIds = new Set(builtinProviders().map((p) => p.id))
+
+export interface ModelTiersCapabilityHost {
+  consumeCapability<T>(capabilityId: string): ReadonlyArray<ProvidedCapability<T>>
+  onCapabilityChanged(capabilityId: string, listener: () => void): () => void
+}
+
 export interface ModelRegistryOptions {
-  /** Platform data source for catalog rebuilds (gateway manifest + API keys); hot-swap/tier/alignment stay here. */
   readonly modelSource: ModelSource
-  /** `config.json` model defaults store. */
   readonly defaultsStore: ModelDefaultsStore
   readonly stash: SecretStash
   readonly modelsStore: ModelsStore
-  /** Hot-swap slot (`Harness` `models` getter reads the latest instance through this). */
   readonly setModels: (m: Models) => void
-  /** Externally injected `Models` (tests): all mutating registry paths become no-ops or reject. */
   readonly externalModels: boolean
   readonly events: { publish(type: 'models.changed', payload: { providers: string[] }): void }
-  /** Lazily injected `PluginHost` (used for `assertProviderAvailable` preflight). */
   readonly pluginHost: () => { assertProviderAvailable(pluginId: string): void } | undefined
-  /** Align effective models across all conversations after default model changes (host implementation). */
   readonly alignAllConversations: () => Promise<void>
-  /** Shutdown check (optional in standalone tests; defaults to open). */
   readonly isClosed?: () => boolean
-  /** Writability guard (optional in standalone tests; throws on fatal storage error or closed runtime). */
   readonly assertWritable?: () => void
-  /** Diagnostic emitter for async tier/alignment warnings (optional; defaults to redacted console emitter). */
   readonly emitDiagnostic?: KernelDiagnosticEmitter
-  /** Optional fetch implementation for read-only provider connection probing (tests only). */
   readonly probeFetch?: typeof fetch
+}
+
+interface RuntimeProviderEntry {
+  provider: Provider
+  owner?: string
+  options?: PluginProviderOptions
+  turnTrace?: ModelTurnTraceSource
 }
 
 export class ModelRegistry {
   private readonly modelSource: ModelSource
   private readonly defaultsStore: ModelDefaultsStore
   private readonly stash: SecretStash
-  private readonly modelsStore: ModelRegistryOptions['modelsStore']
+  private readonly modelsStore: ModelsStore
   private readonly setModels: (m: Models) => void
   private readonly externalModels: boolean
   private readonly events: ModelRegistryOptions['events']
-  private readonly alignAllConversations: ModelRegistryOptions['alignAllConversations']
+  private readonly pluginHostRef: ModelRegistryOptions['pluginHost']
+  private readonly alignAllConversations: () => Promise<void>
   private readonly isClosed: () => boolean
   private readonly assertWritable: () => void
+  private readonly emitDiagnostic: KernelDiagnosticEmitter
   private readonly probeFetch: typeof fetch | undefined
-  private readonly runtimeTracker: RuntimeProviderTracker
-  private readonly tiersCoordinator: ModelTiersCoordinator
+
+  private readonly runtimeEntries = new Map<string, RuntimeProviderEntry>()
+  private readonly runtimeUsage = new Map<string, number>()
+  private readonly retiringProviders = new Set<string>()
+  private boundCapabilityHost: ModelTiersCapabilityHost | undefined
+  private readonly tierSubscriptions = new Map<ModelTiersCapability, () => void>()
+  private releaseTierListener: (() => void) | undefined
+
   private modelsChain: Promise<unknown> = Promise.resolve()
   private modelsRefreshAbort: AbortController | undefined
   private modelsGeneration = 0
   private alignmentEpochValue = 0
-  /** Synchronously readable API key cache (warmed on startup, refreshed on reload, consumed by `buildModels` closure). */
   readonly apiKeyCache: Record<string, string> = {}
   private modelsCurrent: Models
   defaultModel: string | undefined
   defaultThinkingLevel: string | undefined
-  /** Per-model thinking defaults keyed by full `'provider/modelId'` reference (`config.json.modelThinkingLevels`). */
   modelThinkingLevels: Record<string, string> = {}
   defaultCompactionModel: string | undefined
   defaultCompactionThinkingLevel: string | undefined
-  /** Placeholder used in hook payloads when no model is configured (submissions still reject via `requireModelRef`). */
   modelPlaceholder = 'unconfigured'
-  /** Explicitly disabled models (`providerId -> modelId[]`; from `config.json.disabledModels`). */
   private disabledModels: Record<string, string[]> = {}
 
   constructor(
@@ -108,29 +117,15 @@ export class ModelRegistry {
     this.defaultsStore = options.defaultsStore
     this.stash = options.stash
     this.modelsStore = options.modelsStore
-    this.setModels = options.externalModels ? () => { /* external inject: hot reload must not replace caller model set */ } : options.setModels
+    this.setModels = options.externalModels ? () => {} : options.setModels
     this.externalModels = options.externalModels
     this.events = options.events
+    this.pluginHostRef = options.pluginHost
     this.alignAllConversations = options.alignAllConversations
     this.isClosed = options.isClosed ?? (() => false)
     this.assertWritable = options.assertWritable ?? (() => {})
+    this.emitDiagnostic = options.emitDiagnostic ?? createDiagnosticEmitter({ redact: (t) => options.stash.redact(t) })
     this.probeFetch = options.probeFetch
-    const emitDiagnostic = options.emitDiagnostic ?? createDiagnosticEmitter({ redact: (t) => options.stash.redact(t) })
-    this.runtimeTracker = new RuntimeProviderTracker({
-      modelSource: options.modelSource,
-      assertOwnerAvailable: (ownerId) => options.pluginHost()?.assertProviderAvailable(ownerId),
-    })
-    this.tiersCoordinator = new ModelTiersCoordinator({
-      onChanged: () => {
-        this.alignmentEpochValue += 1
-        this.events.publish('models.changed', { providers: [] })
-      },
-      alignAllConversations: this.alignAllConversations,
-      isClosed: this.isClosed,
-      emitDiagnostic,
-      executionModeOf: (providerId) => this.runtimeTracker.executionModeOf(providerId),
-      turnTraceOf: (providerId) => this.runtimeTracker.turnTraceOf(providerId),
-    })
     this.modelsCurrent = initialModels
     this.defaultModel = defaults.model
     this.defaultThinkingLevel = defaults.thinkingLevel
@@ -138,44 +133,180 @@ export class ModelRegistry {
     this.defaultCompactionThinkingLevel = defaults.compactionThinkingLevel
   }
 
-  get models(): Models {
-    return this.modelsCurrent
-  }
+  get models(): Models { return this.modelsCurrent }
+  get alignmentEpoch(): number { return this.alignmentEpochValue }
+  get refreshAbortController(): AbortController | undefined { return this.modelsRefreshAbort }
 
-  get alignmentEpoch(): number {
-    return this.alignmentEpochValue
-  }
-
-  get refreshAbortController(): AbortController | undefined {
-    return this.modelsRefreshAbort
-  }
-
-  /** Enqueue work onto `modelsChain` (errors propagate to caller without blocking subsequent queued work). */
   private enqueueModelsChange<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.modelsChain.then(fn, fn)
     this.modelsChain = run.then(() => undefined, () => undefined)
     return run
   }
 
-  /** Attach `PluginHost` capability lookup so `ModelRegistry` consumes `'helmx.model-tiers'` automatically. */
   bindPluginHost(host: ModelTiersCapabilityHost): void {
-    this.tiersCoordinator.bind(host)
+    this.unbindTiers()
+    this.boundCapabilityHost = host
+    this.releaseTierListener = host.onCapabilityChanged(MODEL_TIERS_CAPABILITY_ID, () => this.syncTiers(true))
+    this.syncTiers(false)
   }
 
-  /** Wait for all in-flight model changes to settle and detach capability listeners before shutdown. */
+  private unbindTiers(): void {
+    const release = this.releaseTierListener
+    this.releaseTierListener = undefined
+    release?.()
+    for (const unsub of [...this.tierSubscriptions.values()]) {
+      try { unsub() } catch { /* ignore */ }
+    }
+    this.tierSubscriptions.clear()
+    this.boundCapabilityHost = undefined
+  }
+
   async dispose(): Promise<void> {
-    this.tiersCoordinator.unbind()
+    this.unbindTiers()
     await this.modelsChain
   }
 
-  /** Re-align all conversations with current defaults, mounted runtime providers, and model tiers. */
   async alignConversations(): Promise<void> {
     await this.alignAllConversations()
   }
 
+  private readTierProviders(): readonly ProvidedCapability<ModelTiersCapability>[] {
+    if (!this.boundCapabilityHost) return []
+    try {
+      return this.boundCapabilityHost
+        .consumeCapability<ModelTiersCapability>(MODEL_TIERS_CAPABILITY_ID)
+        .filter((e) => e.impl !== null && typeof e.impl === 'object' && typeof e.impl.getTiers === 'function')
+    } catch (err) {
+      if (err instanceof HelmxError && err.code === 'plugin_host_disposed') return []
+      throw err
+    }
+  }
+
+  private syncTiers(emitOnDelta: boolean): void {
+    const providers = this.readTierProviders()
+    const activeImpls = new Set(providers.map((e) => e.impl))
+    let changed = false
+    for (const [impl, unsub] of [...this.tierSubscriptions.entries()]) {
+      if (activeImpls.has(impl)) continue
+      this.tierSubscriptions.delete(impl)
+      changed = true
+      try { unsub() } catch { /* ignore */ }
+    }
+    const warnAlign = (source: string, message: string) => (error: unknown) => {
+      if (!this.isClosed()) this.emitDiagnostic({ level: 'warn', source, message, error })
+    }
+    for (const { impl } of providers) {
+      if (this.tierSubscriptions.has(impl)) continue
+      changed = true
+      const unsub = typeof impl.onChanged === 'function'
+        ? impl.onChanged(() =>
+            Promise.resolve()
+              .then(async () => {
+                this.assertNoTierConflicts(this.readTierProviders())
+                this.alignmentEpochValue += 1
+                this.events.publish('models.changed', { providers: [] })
+                await this.alignAllConversations()
+              })
+              .catch(warnAlign('models.tier_changed', 'failed to align conversations after model tier source change')),
+          )
+        : undefined
+      this.tierSubscriptions.set(impl, typeof unsub === 'function' ? unsub : () => {})
+    }
+    if (changed) {
+      this.alignmentEpochValue += 1
+      this.events.publish('models.changed', { providers: [] })
+      if (emitOnDelta) {
+        void this.alignAllConversations().catch(warnAlign('models.tier_align', 'failed to align conversations after tier capability change'))
+      }
+    }
+  }
+
+  private assertNoTierConflicts(providers: readonly ProvidedCapability<ModelTiersCapability>[]): void {
+    const ownerById = new Map<string, string>()
+    for (const { pluginId, impl } of providers) {
+      const map = impl.getTiers()
+      if (!map || typeof map !== 'object') continue
+      for (const id of Object.keys(map)) {
+        if (!isValidModelTierId(id)) continue
+        const existing = ownerById.get(id)
+        if (existing !== undefined) {
+          throw new HelmxError('model_tier_conflict', `Model tier '${MODEL_TIER_PREFIX}/${id}' is already registered by plugin '${existing}'`, 409, { tierId: id, owner: existing })
+        }
+        ownerById.set(id, pluginId)
+      }
+    }
+  }
+
+  getRegisteredTiers(): Record<string, ModelTierSpec> {
+    const providers = this.readTierProviders()
+    this.assertNoTierConflicts(providers)
+    const result: Record<string, ModelTierSpec> = {}
+    for (const { impl } of providers) {
+      const map = impl.getTiers()
+      if (!map || typeof map !== 'object') continue
+      for (const [id, spec] of Object.entries(map)) {
+        if (!isValidModelTierId(id) || !spec || typeof spec !== 'object' || typeof spec.model !== 'string') continue
+        result[id] = {
+          model: spec.model,
+          ...(typeof spec.thinkingLevel === 'string' && spec.thinkingLevel !== '' ? { thinkingLevel: spec.thinkingLevel } : {}),
+          ...(typeof spec.description === 'string' && spec.description !== '' ? { description: spec.description } : {}),
+        }
+      }
+    }
+    return result
+  }
+
+  resolveModelRef(ref: string): ResolvedModelRef {
+    const parsed = parseModelRefOrThrow(ref)
+    const attachMeta = (provider: string, modelId: string, extra?: Partial<ResolvedModelRef>): ResolvedModelRef => {
+      const executionMode = this.executionModeOf(provider)
+      const turnTrace = this.turnTraceOf(provider)
+      return {
+        provider,
+        modelId,
+        canonicalRef: `${provider}/${modelId}`,
+        ...extra,
+        ...(executionMode === 'agent_turn' ? { executionMode } : {}),
+        ...(turnTrace !== undefined ? { turnTrace } : {}),
+      }
+    }
+    if (parsed.provider !== MODEL_TIER_PREFIX) return attachMeta(parsed.provider, parsed.modelId)
+    const tier = this.getRegisteredTiers()[parsed.modelId]
+    if (!tier) throw new HelmxError('model_tier_not_found', `Model tier '${ref}' is not registered`, 404, { tierId: parsed.modelId, ref })
+    const target = parseModelRefOrThrow(tier.model)
+    if (target.provider === MODEL_TIER_PREFIX) {
+      throw new HelmxError('validation_error', `Model tier '${ref}' cannot target another model tier '${tier.model}'`, 400, { tierId: parsed.modelId, target: tier.model })
+    }
+    return attachMeta(target.provider, target.modelId, {
+      tierId: parsed.modelId,
+      ...(tier.thinkingLevel ? { tierThinkingLevel: tier.thinkingLevel } : {}),
+    })
+  }
+
+  executionModeOf(providerId: string): ModelExecutionMode {
+    return this.runtimeEntries.get(providerId)?.options?.executionMode ?? 'llm'
+  }
+
+  turnTraceOf(providerId: string): ModelTurnTraceSource | undefined {
+    return this.runtimeEntries.get(providerId)?.turnTrace
+  }
+
+  statelessCompletionErrorCodeOf(providerId: string): string {
+    return this.runtimeEntries.get(providerId)?.options?.statelessCompletionErrorCode ?? 'stateless_completion_unsupported'
+  }
+
+  listAutoCompactionDisabledModelRefs(): string[] {
+    const refs: string[] = []
+    for (const [id, entry] of this.runtimeEntries) {
+      if (entry.options?.disableAutoCompaction !== true) continue
+      for (const m of this.modelsCurrent.getModels(id)) refs.push(`${id}/${m.id}`)
+    }
+    return refs
+  }
+
   async listModels(): Promise<ModelCatalog> {
-    const executionModeOf = (providerId: string): ModelExecutionMode => this.runtimeTracker.executionModeOf(providerId)
-    const turnTraceOf = (providerId: string): ModelTurnTraceSource | undefined => this.runtimeTracker.turnTraceOf(providerId)
+    const executionModeOf = (p: string) => this.executionModeOf(p)
+    const turnTraceOf = (p: string) => this.turnTraceOf(p)
     const catalog = await listModelCatalog(this.modelsCurrent, {
       model: this.defaultModel,
       thinkingLevel: this.defaultThinkingLevel,
@@ -188,93 +319,37 @@ export class ModelRegistry {
     })
     const tiers = this.getRegisteredTiers()
     if (Object.keys(tiers).length > 0) {
-      catalog.modelTiers = buildModelTierCatalogEntries(
-        catalog,
-        tiers,
-        (p, m) => this.isModelDisabled(p, m),
-        executionModeOf,
-        turnTraceOf,
-      )
+      catalog.modelTiers = buildModelTierCatalogEntries(catalog, tiers, (p, m) => this.isModelDisabled(p, m), executionModeOf, turnTraceOf)
     }
     return catalog
   }
 
-  /** Execution mode declared by the provider (`'agent_turn'` or `'llm'`). */
-  executionModeOf(providerId: string): ModelExecutionMode {
-    return this.runtimeTracker.executionModeOf(providerId)
-  }
-
-  /** External turn trace sessionDoc source declared by the provider (when present). */
-  turnTraceOf(providerId: string): ModelTurnTraceSource | undefined {
-    return this.runtimeTracker.turnTraceOf(providerId)
-  }
-
-  /** Machine-readable 409 error code reported when stateless single-shot completion targets an `agent_turn` provider. */
-  statelessCompletionErrorCodeOf(providerId: string): string {
-    return this.runtimeTracker.statelessCompletionErrorCodeOf(providerId)
-  }
-
-  /** Canonical `'provider/modelId'` refs of all models owned by runtime providers with `disableAutoCompaction: true`. */
-  listAutoCompactionDisabledModelRefs(): string[] {
-    const providerIds = this.runtimeTracker.autoCompactionDisabledProviderIds()
-    if (providerIds.length === 0) return []
-    const refs: string[] = []
-    for (const providerId of providerIds) {
-      for (const model of this.modelsCurrent.getModels(providerId)) {
-        refs.push(`${providerId}/${model.id}`)
-      }
-    }
-    return refs
-  }
-
-  /** Collect active runtime model tiers from all mounted `'helmx.model-tiers'` capability providers. */
-  getRegisteredTiers(): Record<string, ModelTierSpec> {
-    return this.tiersCoordinator.getRegisteredTiers()
-  }
-
-  resolveModelRef(ref: string): ResolvedModelRef {
-    return this.tiersCoordinator.resolveModelRef(ref)
-  }
-
   listModelProviders() {
-    return listModelProviders(this.modelsCurrent, this.runtimeTracker.ownerByProvider)
+    const owners = new Map<string, string>()
+    for (const [id, entry] of this.runtimeEntries) if (entry.owner) owners.set(id, entry.owner)
+    return listModelProviders(this.modelsCurrent, owners)
   }
 
-  /** Read global default model and reasoning effort from `config.json` at startup (throws on invalid format). */
   async loadDefaultsFromConfig(): Promise<void> {
     const raw: Record<string, unknown> = await this.defaultsStore.get()
-    if (this.defaultModel === undefined) {
-      const configured = raw['model']
-      if (configured !== undefined && configured !== '') {
-        if (typeof configured !== 'string' || !/^[^/\s]+\/[^\s]+$/.test(configured)) {
-          throw new HelmxError('config_corrupt', 'config.json.model must be a string in provider/model format', 500)
-        }
-        this.defaultModel = configured
+    const readModel = (key: string): string | undefined => {
+      const val = raw[key]
+      if (val === undefined || val === '') return undefined
+      if (typeof val !== 'string' || !/^[^/\s]+\/[^\s]+$/.test(val)) {
+        throw new HelmxError('config_corrupt', `config.json.${key} must be a string in provider/model format`, 500)
       }
+      return val
     }
-    if (this.defaultThinkingLevel === undefined) {
-      const configuredLevel = raw['thinkingLevel'] as string | undefined | null
-      if (configuredLevel !== undefined && configuredLevel !== '') {
-        assertConfigThinkingLevel(configuredLevel as string, 'config.json.thinkingLevel')
-        this.defaultThinkingLevel = configuredLevel as string
-      }
+    const readLevel = (key: string): string | undefined => {
+      const val = raw[key] as string | undefined | null
+      if (val === undefined || val === '') return undefined
+      assertConfigThinkingLevel(val as string, `config.json.${key}`)
+      return val as string
     }
-    if (this.defaultCompactionModel === undefined) {
-      const configuredCompaction = raw['compactionModel']
-      if (configuredCompaction !== undefined && configuredCompaction !== '') {
-        if (typeof configuredCompaction !== 'string' || !/^[^/\s]+\/[^\s]+$/.test(configuredCompaction)) {
-          throw new HelmxError('config_corrupt', 'config.json.compactionModel must be a string in provider/model format', 500)
-        }
-        this.defaultCompactionModel = configuredCompaction
-      }
-    }
-    if (this.defaultCompactionThinkingLevel === undefined) {
-      const configuredCompactionLevel = raw['compactionThinkingLevel'] as string | undefined | null
-      if (configuredCompactionLevel !== undefined && configuredCompactionLevel !== '') {
-        assertConfigThinkingLevel(configuredCompactionLevel as string, 'config.json.compactionThinkingLevel')
-        this.defaultCompactionThinkingLevel = configuredCompactionLevel as string
-      }
-    }
+    if (this.defaultModel === undefined) this.defaultModel = readModel('model')
+    if (this.defaultThinkingLevel === undefined) this.defaultThinkingLevel = readLevel('thinkingLevel')
+    if (this.defaultCompactionModel === undefined) this.defaultCompactionModel = readModel('compactionModel')
+    if (this.defaultCompactionThinkingLevel === undefined) this.defaultCompactionThinkingLevel = readLevel('compactionThinkingLevel')
     this.modelThinkingLevels = parseModelThinkingLevelsConfig(raw['modelThinkingLevels'])
     for (const [ref, level] of Object.entries(this.modelThinkingLevels)) {
       assertConfigThinkingLevel(level, `config.json.modelThinkingLevels['${ref}']`)
@@ -284,7 +359,6 @@ export class ModelRegistry {
     this.alignmentEpochValue += 1
   }
 
-  /** Set global default model, reasoning effort, compaction model, and compaction reasoning effort (`config.json`). */
   async setDefaultModel(
     model?: string,
     thinkingLevel?: string,
@@ -294,18 +368,14 @@ export class ModelRegistry {
     modelThinkingUpdate?: { model: string; level: string },
   ): Promise<void> {
     this.assertWritable()
-    const checkEnabled = (providerId: string, modelId: string): void => this.assertModelEnabled(providerId, modelId)
+    const checkEnabled = (p: string, m: string) => this.assertModelEnabled(p, m)
     const trimmed = model?.trim()
-    if (trimmed !== undefined && trimmed !== '') {
+    if (trimmed) {
       const ref = this.resolveModelRef(trimmed)
-      if (ref.tierId !== undefined) {
-        checkEnabled(MODEL_TIER_PREFIX, ref.tierId)
-      } else {
-        checkEnabled(ref.provider, ref.modelId)
-      }
+      checkEnabled(ref.tierId !== undefined ? MODEL_TIER_PREFIX : ref.provider, ref.tierId ?? ref.modelId)
     }
     const trimmedCompaction = compactionModel?.trim()
-    if (trimmedCompaction !== undefined && trimmedCompaction !== '') {
+    if (trimmedCompaction) {
       const ref = this.resolveModelRef(trimmedCompaction)
       if (ref.executionMode === 'agent_turn') {
         throw new HelmxError(
@@ -317,107 +387,77 @@ export class ModelRegistry {
       }
       checkEnabled(ref.provider, ref.modelId)
     }
-    const normalizeLevel = (rawLevel: string | undefined): string | undefined => {
-      if (rawLevel === undefined) return undefined
-      const level = rawLevel.trim()
-      if (level !== '') assertInputThinkingLevel(level, 'thinkingLevel')
-      return level === '' ? undefined : level
+    const normLevel = (raw?: string): string | undefined => {
+      if (raw === undefined) return undefined
+      const t = raw.trim()
+      if (t !== '') assertInputThinkingLevel(t, 'thinkingLevel')
+      return t === '' ? undefined : t
     }
-    const nextLevel = normalizeLevel(thinkingLevel)
-    const nextCompactionLevel = normalizeLevel(compactionThinkingLevel)
-    const nextModelThinkingLevels = modelThinkingLevels === undefined
-      ? undefined
-      : validateModelThinkingLevels(modelThinkingLevels, checkEnabled)
-    const nextModelThinkingUpdate = modelThinkingUpdate === undefined
-      ? undefined
-      : validateModelThinkingUpdate(modelThinkingUpdate, checkEnabled)
-    const updatedModelThinkingLevels = nextModelThinkingLevels !== undefined || nextModelThinkingUpdate !== undefined
-    let nextResolvedModelThinkingLevels: Record<string, string> | undefined
+    const nextLevel = normLevel(thinkingLevel)
+    const nextCompactionLevel = normLevel(compactionThinkingLevel)
+    const nextMap = modelThinkingLevels !== undefined ? validateModelThinkingLevels(modelThinkingLevels, checkEnabled) : undefined
+    const nextUpdate = modelThinkingUpdate !== undefined ? validateModelThinkingUpdate(modelThinkingUpdate, checkEnabled) : undefined
+    const updatedLevels = nextMap !== undefined || nextUpdate !== undefined
+    let resolvedLevels: Record<string, string> | undefined
+
     await this.defaultsStore.updateBy((current) => {
       const next = { ...current }
-      if (trimmed === '') delete next.model
-      else if (trimmed !== undefined) next.model = trimmed
-      if (thinkingLevel !== undefined) {
-        if (nextLevel === undefined) delete next.thinkingLevel
-        else next.thinkingLevel = nextLevel
+      const setOrDelete = (k: 'model' | 'thinkingLevel' | 'compactionModel' | 'compactionThinkingLevel', supplied: boolean, val: string | undefined) => {
+        if (!supplied) return
+        if (!val) delete next[k]
+        else next[k] = val
       }
-      if (trimmedCompaction === '') delete next.compactionModel
-      else if (trimmedCompaction !== undefined) next.compactionModel = trimmedCompaction
-      if (compactionThinkingLevel !== undefined) {
-        if (nextCompactionLevel === undefined) delete next.compactionThinkingLevel
-        else next.compactionThinkingLevel = nextCompactionLevel
-      }
-      if (updatedModelThinkingLevels) {
-        const resolved = nextModelThinkingLevels !== undefined
-          ? { ...nextModelThinkingLevels }
-          : parseModelThinkingLevelsConfig(next['modelThinkingLevels'])
-        if (nextModelThinkingUpdate !== undefined) {
-          if (nextModelThinkingUpdate.level === '') delete resolved[nextModelThinkingUpdate.model]
-          else resolved[nextModelThinkingUpdate.model] = nextModelThinkingUpdate.level
+      setOrDelete('model', trimmed !== undefined, trimmed || undefined)
+      setOrDelete('thinkingLevel', thinkingLevel !== undefined, nextLevel)
+      setOrDelete('compactionModel', trimmedCompaction !== undefined, trimmedCompaction || undefined)
+      setOrDelete('compactionThinkingLevel', compactionThinkingLevel !== undefined, nextCompactionLevel)
+      if (updatedLevels) {
+        const resolved = nextMap ? { ...nextMap } : parseModelThinkingLevelsConfig(next['modelThinkingLevels'])
+        if (nextUpdate) {
+          if (nextUpdate.level === '') delete resolved[nextUpdate.model]
+          else resolved[nextUpdate.model] = nextUpdate.level
         }
-        nextResolvedModelThinkingLevels = resolved
+        resolvedLevels = resolved
         if (Object.keys(resolved).length === 0) delete next.modelThinkingLevels
         else next.modelThinkingLevels = resolved
       }
       return next
     })
-    if (trimmed !== undefined) this.defaultModel = trimmed === '' ? undefined : trimmed
+    if (trimmed !== undefined) this.defaultModel = trimmed || undefined
     if (thinkingLevel !== undefined) this.defaultThinkingLevel = nextLevel
-    if (trimmedCompaction !== undefined) {
-      this.defaultCompactionModel = trimmedCompaction === '' ? undefined : trimmedCompaction
-    }
-    if (compactionThinkingLevel !== undefined) {
-      this.defaultCompactionThinkingLevel = nextCompactionLevel
-    }
-    if (nextResolvedModelThinkingLevels !== undefined) this.modelThinkingLevels = nextResolvedModelThinkingLevels
+    if (trimmedCompaction !== undefined) this.defaultCompactionModel = trimmedCompaction || undefined
+    if (compactionThinkingLevel !== undefined) this.defaultCompactionThinkingLevel = nextCompactionLevel
+    if (resolvedLevels !== undefined) this.modelThinkingLevels = resolvedLevels
     this.modelPlaceholder = this.defaultModel ?? 'unconfigured'
     this.alignmentEpochValue += 1
-    // Independent override fields: conversations with a model override still inherit the global reasoning effort.
-    if (trimmed !== undefined || thinkingLevel !== undefined || updatedModelThinkingLevels) {
-      await this.alignAllConversations()
-    }
+    if (trimmed !== undefined || thinkingLevel !== undefined || updatedLevels) await this.alignAllConversations()
   }
 
-  /** Validate `'provider/model'` reference (shared by create/update). */
   parseModelRefOrThrow(ref: string): { provider: string; modelId: string } {
     return parseModelRefOrThrow(ref)
   }
 
-  /** Look up the per-model thinking default for a resolved reference (keyed by the full `'provider/modelId'` string). */
   modelThinkingLevelOf(ref: { provider: string; modelId: string }): string | undefined {
     return this.modelThinkingLevels[`${ref.provider}/${ref.modelId}`]
   }
 
-  /**
-   * Set or clear one per-model thinking default (`config.json.modelThinkingLevels`): empty `level` clears the
-   * single entry (allowed even when the target model is disabled), and the field itself is removed once empty.
-   */
-  async setModelThinkingDefault(
-    model: string,
-    level: string,
-  ): Promise<void> {
+  async setModelThinkingDefault(model: string, level: string): Promise<void> {
     this.assertWritable()
     const trimmedModel = model.trim()
-    if (trimmedModel === '') {
-      throw new HelmxError('validation_error', 'Per-model thinking default requires a model reference', 400)
-    }
+    if (!trimmedModel) throw new HelmxError('validation_error', 'Per-model thinking default requires a model reference', 400)
     const ref = parseModelRefOrThrow(trimmedModel)
     if (ref.provider === MODEL_TIER_PREFIX) {
-      throw new HelmxError(
-        'validation_error',
-        `Per-model thinking defaults apply to concrete models only (configure thinkingLevel directly on tier '${trimmedModel}')`,
-        400,
-      )
+      throw new HelmxError('validation_error', `Per-model thinking defaults apply to concrete models only (configure thinkingLevel directly on tier '${trimmedModel}')`, 400)
     }
     const trimmedLevel = level.trim()
-    if (trimmedLevel !== '') {
+    if (trimmedLevel) {
       assertInputThinkingLevel(trimmedLevel, 'thinking level')
       this.assertModelEnabled(ref.provider, ref.modelId)
     }
     const next = await this.defaultsStore.updateBy((current) => {
       const merged: Record<string, unknown> = { ...current }
       const existing = parseModelThinkingLevelsConfig(merged['modelThinkingLevels'])
-      if (trimmedLevel === '') delete existing[trimmedModel]
+      if (!trimmedLevel) delete existing[trimmedModel]
       else existing[trimmedModel] = trimmedLevel
       if (Object.keys(existing).length === 0) delete merged['modelThinkingLevels']
       else merged['modelThinkingLevels'] = existing
@@ -428,58 +468,39 @@ export class ModelRegistry {
     await this.alignAllConversations()
   }
 
-  /** Synchronously check whether a model is explicitly disabled by the user (used for conversation resolution filtering). */
   isModelDisabled(providerId: string, modelId: string): boolean {
     return this.disabledModels[providerId]?.includes(modelId) === true
   }
 
-  /** Reject explicitly when a model is disabled (`409 model_disabled`), reused across explicit selection paths. */
   assertModelEnabled(providerId: string, modelId: string): void {
-    const assertConcreteEnabled = (targetProvider: string, targetModelId: string): void => {
-      if (this.isModelDisabled(targetProvider, targetModelId)) {
-        throw new HelmxError(
-          'model_disabled',
-          `Model ${targetProvider}/${targetModelId} is disabled; re-enable it in Settings -> Models or via 'helmx models filter' before selecting it`,
-          409,
-          { provider: targetProvider, modelId: targetModelId },
-        )
-      }
+    const target = providerId === MODEL_TIER_PREFIX ? this.resolveModelRef(`${MODEL_TIER_PREFIX}/${modelId}`) : { provider: providerId, modelId }
+    if (this.isModelDisabled(target.provider, target.modelId)) {
+      throw new HelmxError(
+        'model_disabled',
+        `Model ${target.provider}/${target.modelId} is disabled; re-enable it in Settings -> Models or via 'helmx models filter' before selecting it`,
+        409,
+        { provider: target.provider, modelId: target.modelId },
+      )
     }
-    if (providerId === MODEL_TIER_PREFIX) {
-      const resolved = this.resolveModelRef(`${MODEL_TIER_PREFIX}/${modelId}`)
-      assertConcreteEnabled(resolved.provider, resolved.modelId)
-      return
-    }
-    assertConcreteEnabled(providerId, modelId)
   }
 
-  /** Set disabled model list (`PUT /api/models/filter`) and return updated catalog. */
   async setDisabledModels(provider: string | undefined, modelIds: string[]): Promise<ModelCatalog> {
     this.assertWritable()
     if (provider === MODEL_TIER_PREFIX) {
-      throw new HelmxError(
-        'validation_error',
-        `Provider '${MODEL_TIER_PREFIX}' is reserved for model tiers and cannot be filtered via disabledModels (disable the underlying concrete model or edit the tier)`,
-        400,
-      )
+      throw new HelmxError('validation_error', `Provider '${MODEL_TIER_PREFIX}' is reserved for model tiers and cannot be filtered via disabledModels (disable the underlying concrete model or edit the tier)`, 400)
     }
-    if (provider === undefined || provider === '') {
-      if (modelIds.length > 0) {
-        throw new HelmxError('validation_error', 'Clearing disabled models without specifying a provider requires an empty disabledModels array', 400)
-      }
+    if (!provider && modelIds.length > 0) {
+      throw new HelmxError('validation_error', 'Clearing disabled models without specifying a provider requires an empty disabledModels array', 400)
     }
     const unique: string[] = []
     for (const id of modelIds) {
-      if (typeof id !== 'string' || id === '') {
-        throw new HelmxError('validation_error', `Model ID must be a non-empty string: ${String(id)}`, 400)
-      }
+      if (typeof id !== 'string' || !id) throw new HelmxError('validation_error', `Model ID must be a non-empty string: ${String(id)}`, 400)
       if (!unique.includes(id)) unique.push(id)
     }
     const next = await this.defaultsStore.updateBy((current) => {
       const merged: Record<string, unknown> = { ...current }
-      if (provider === undefined || provider === '') {
-        delete merged['disabledModels']
-      } else {
+      if (!provider) delete merged['disabledModels']
+      else {
         const existing = parseDisabledModelsConfig(merged['disabledModels'])
         if (unique.length === 0) delete existing[provider]
         else existing[provider] = unique
@@ -493,7 +514,6 @@ export class ModelRegistry {
     return this.listModels()
   }
 
-  /** Rebuild and publish the active model collection under `modelsChain` (no-ops for external models). */
   async reloadModels(): Promise<void> {
     this.assertWritable()
     await this.enqueueModelsChange(() => this.rebuildModelsLocked())
@@ -503,15 +523,13 @@ export class ModelRegistry {
     if (this.externalModels) return
     const providerConfigs = await this.modelSource.listProviderConfigs()
     const nextKeys = await this.modelSource.listApiKeys()
-    const collision = providerConfigs.find((config) => this.runtimeTracker.has(config.id))
-    if (collision) {
-      throw new HelmxError('runtime_provider_conflict', `Gateway '${collision.id}' conflicts with a plugin-registered provider`, 409)
-    }
+    const collision = providerConfigs.find((c) => this.runtimeEntries.has(c.id))
+    if (collision) throw new HelmxError('runtime_provider_conflict', `Gateway '${collision.id}' conflicts with a plugin-registered provider`, 409)
     const models = buildModels({
       providers: providerConfigs,
       apiKeys: () => nextKeys,
       modelsStore: this.modelsStore,
-      extraProviders: this.runtimeTracker.values(),
+      extraProviders: [...this.runtimeEntries.values()].map((e) => e.provider),
     })
     assertModelsStoreHealthy(await models.refresh({ allowNetwork: false }))
     for (const id of Object.keys(this.apiKeyCache)) delete this.apiKeyCache[id]
@@ -523,41 +541,91 @@ export class ModelRegistry {
     this.events.publish('models.changed', { providers: [] })
   }
 
-  /** Register a dynamic runtime provider (rejected on conflict or externally owned `Models`). */
-  async registerRuntimeProvider(
-    provider: Provider,
-    pluginId?: string,
-    options?: PluginProviderOptions,
-  ): Promise<() => Promise<void>> {
+  private acquireRuntimeProviders(ids: readonly string[]): () => void {
+    for (const id of ids) {
+      if (this.retiringProviders.has(id)) {
+        throw new HelmxError('runtime_provider_retiring', `Provider '${id}' is currently retiring (plugin disabling); rejecting new model request`, 409, { providers: [id] })
+      }
+    }
+    for (const id of ids) {
+      const owner = this.runtimeEntries.get(id)?.owner
+      if (owner !== undefined) this.pluginHostRef()?.assertProviderAvailable(owner)
+    }
+    for (const id of ids) this.runtimeUsage.set(id, (this.runtimeUsage.get(id) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      for (const id of ids) {
+        const rem = (this.runtimeUsage.get(id) ?? 0) - 1
+        if (rem <= 0) this.runtimeUsage.delete(id)
+        else this.runtimeUsage.set(id, rem)
+      }
+    }
+  }
+
+  private wrapRuntimeProvider(provider: Provider): Provider {
+    const acquire = () => this.acquireRuntimeProviders([provider.id])
+    const counted = (open: () => AssistantMessageEventStream): AssistantMessageEventStream => {
+      const release = acquire()
+      try {
+        const stream = open()
+        void stream.result().then(release, release)
+        return stream
+      } catch (err) {
+        release()
+        throw err
+      }
+    }
+    const wrapped: Provider = {
+      ...provider,
+      get baseUrl() { return provider.baseUrl },
+      stream: (m, c, o) => counted(() => provider.stream(m, c, o)),
+      streamSimple: (m, c, o) => counted(() => provider.streamSimple(m, c, o)),
+    }
+    if (typeof provider.refreshModels === 'function') {
+      const base = provider.refreshModels.bind(provider)
+      wrapped.refreshModels = async (ctx) => {
+        const release = acquire()
+        try { return await base(ctx) } finally { release() }
+      }
+    }
+    return wrapped
+  }
+
+  async registerRuntimeProvider(provider: Provider, pluginId?: string, options?: PluginProviderOptions): Promise<() => Promise<void>> {
     this.assertWritable()
     if (this.externalModels) {
-      throw new HelmxError(
-        'runtime_provider_unsupported',
-        'Runtime provider registration is unsupported when Models is externally injected (caller owns model set)',
-        400,
-      )
+      throw new HelmxError('runtime_provider_unsupported', 'Runtime provider registration is unsupported when Models is externally injected (caller owns model set)', 400)
     }
-    if (typeof provider?.id !== 'string' || provider.id === '') {
+    if (typeof provider?.id !== 'string' || !provider.id) {
       throw new HelmxError('validation_error', `Runtime provider ID must be a non-empty string: ${String(provider?.id)}`, 400)
     }
-    const normalizedOptions = normalizePluginProviderOptions(
-      pluginId !== undefined ? `Plugin ${pluginId}` : 'Runtime',
-      provider.id,
-      options,
-    )
-    // Validate pluginId ownership before mutating or queueing runtime provider state.
-    stampProviderTurnTrace(pluginId, provider.id, normalizedOptions?.turnTrace)
+    const normalizedOptions = normalizePluginProviderOptions(pluginId !== undefined ? `Plugin ${pluginId}` : 'Runtime', provider.id, options)
+    const turnTrace = stampProviderTurnTrace(pluginId, provider.id, normalizedOptions?.turnTrace)
     const registered = await this.enqueueModelsChange(async () => {
-      const conflict = await this.runtimeTracker.findConflict(provider.id)
-      if (conflict !== undefined) {
-        throw new HelmxError('runtime_provider_conflict', conflict, 409)
+      const id = provider.id
+      if (id === MODEL_TIER_PREFIX) throw new HelmxError('runtime_provider_conflict', `Provider ID '${MODEL_TIER_PREFIX}' is reserved for model tiers; cannot register a provider with this ID`, 409)
+      const existing = this.runtimeEntries.get(id)
+      if (existing) {
+        throw new HelmxError('runtime_provider_conflict', `Provider ID '${id}' is already registered at runtime${existing.owner ? ` (plugin ${existing.owner})` : ''}; cannot override`, 409)
       }
-      const wrapped = this.runtimeTracker.addWrapped(provider, pluginId, normalizedOptions)
+      const cfg = await this.modelSource.getProviderConfig(id)
+      if (cfg) throw new HelmxError('runtime_provider_conflict', `Provider ID '${id}' conflicts with a custom gateway in providers.json (enabled: ${String(cfg.enabled)})`, 409)
+      if (builtinProviderIds.has(id)) throw new HelmxError('runtime_provider_conflict', `Provider ID '${id}' conflicts with a built-in PI provider; cannot override`, 409)
+
+      const wrapped = this.wrapRuntimeProvider(provider)
+      this.runtimeEntries.set(id, {
+        provider: wrapped,
+        ...(pluginId !== undefined ? { owner: pluginId } : {}),
+        ...(normalizedOptions !== undefined ? { options: Object.freeze({ ...normalizedOptions }) } : {}),
+        ...(turnTrace !== undefined ? { turnTrace } : {}),
+      })
       try {
         await this.rebuildModelsLocked()
-      } catch (error) {
-        this.runtimeTracker.remove(provider.id)
-        throw error
+      } catch (err) {
+        this.runtimeEntries.delete(id)
+        throw err
       }
       return wrapped
     })
@@ -565,129 +633,106 @@ export class ModelRegistry {
     let disposing: Promise<void> | undefined
     return () => {
       if (disposed) return Promise.resolve()
-      if (disposing) return disposing
-      disposing = this.unregisterRuntimeProvider(registered)
-        .then(() => { disposed = true })
-        .finally(() => { disposing = undefined })
-      return disposing
+      return (disposing ??= this.unregisterRuntimeProvider(registered).then(() => { disposed = true }).finally(() => { disposing = undefined }))
     }
   }
 
   private async unregisterRuntimeProvider(provider: Provider): Promise<void> {
     if (this.externalModels) return
     await this.enqueueModelsChange(async () => {
-      if (this.runtimeTracker.get(provider.id) !== provider) return
-      const retired = this.runtimeTracker.beginRetire(provider.id)
+      const entry = this.runtimeEntries.get(provider.id)
+      if (entry?.provider !== provider) return
+      if ((this.runtimeUsage.get(provider.id) ?? 0) > 0) {
+        throw new HelmxError('plugin_has_live_tasks', `Provider '${provider.id}' still has requests in flight`, 409, { providers: [provider.id] })
+      }
+      this.retiringProviders.add(provider.id)
+      this.runtimeEntries.delete(provider.id)
       try {
         await this.rebuildModelsLocked()
-      } catch (error) {
-        this.runtimeTracker.rollbackRetire(provider, retired)
-        throw error
+      } catch (err) {
+        this.runtimeEntries.set(provider.id, entry)
+        throw err
       } finally {
-        this.runtimeTracker.endRetire(provider.id)
+        this.retiringProviders.delete(provider.id)
       }
     })
   }
 
-  /** Refresh dynamic model catalogs (`POST /api/models/refresh`). */
-  async refreshModels(options?: {
-    providers?: string[]
-    allowNetwork?: boolean
-    force?: boolean
-  }): Promise<ModelProvidersRefreshResult> {
+  async refreshModels(options?: { providers?: string[]; allowNetwork?: boolean; force?: boolean }): Promise<ModelProvidersRefreshResult> {
     if (this.isClosed()) throw new HelmxError('runtime_closing', 'Kernel is closing; cannot refresh model catalog', 409)
     this.assertWritable()
-    return this.enqueueModelsChange(() => this.refreshModelsLocked(options))
+    return this.enqueueModelsChange(async () => {
+      if (this.isClosed()) throw new HelmxError('runtime_closing', 'Kernel is closing; cannot refresh model catalog', 409)
+      this.assertWritable()
+      if (this.externalModels) {
+        throw new HelmxError('runtime_provider_unsupported', 'Dynamic catalog refresh is unsupported when Models is externally injected (caller owns model set)', 400)
+      }
+      const instanceAtStart = this.modelsCurrent
+      const generationAtStart = this.modelsGeneration
+      const targets = options?.providers?.length ? options.providers.filter((id) => this.runtimeEntries.has(id)) : [...this.runtimeEntries.keys()]
+      const release = this.acquireRuntimeProviders(targets)
+      const controller = new AbortController()
+      this.modelsRefreshAbort = controller
+      let result: { aborted: boolean; errors: ReadonlyMap<string, Error> }
+      try {
+        for (const id of options?.providers ?? []) {
+          const p = instanceAtStart.getProvider(id)
+          if (!p) throw new HelmxError('model_provider_not_found', `Provider '${id}' is not registered`, 404)
+          if (!p.refreshModels) throw new HelmxError('model_provider_static', `Provider '${id}' uses a static model catalog and does not support dynamic refresh`, 400)
+        }
+        result = await instanceAtStart.refresh({
+          signal: controller.signal,
+          allowNetwork: options?.allowNetwork ?? true,
+          force: options?.force ?? true,
+          ...(options?.providers?.length ? { providers: options.providers } : {}),
+        })
+      } finally {
+        if (this.modelsRefreshAbort === controller) this.modelsRefreshAbort = undefined
+        release()
+      }
+      assertModelsStoreHealthy(result)
+      const errors: Record<string, string> = {}
+      for (const [id, err] of result.errors) errors[id] = this.stash.redact(err instanceof Error ? err.message : String(err))
+      const stale = instanceAtStart !== this.modelsCurrent || generationAtStart !== this.modelsGeneration
+      if (!stale) {
+        this.alignmentEpochValue += 1
+        this.events.publish('models.changed', { providers: options?.providers ? [...options.providers] : [] })
+      }
+      return {
+        providers: options?.providers ? [...options.providers] : [],
+        aborted: result.aborted || stale,
+        errors,
+        models: (await this.listModels()).models,
+        providerCatalog: this.listModelProviders(),
+      }
+    })
   }
 
-  /**
-   * Read-only connection, authentication, and catalog probe for one configured provider
-   * (`POST /api/models/test` / `core:models.test`). Never mutates stored config or triggers generation.
-   */
   async testProviderConnection(providerId: string): Promise<ModelProviderTestResult> {
     if (this.isClosed()) throw new HelmxError('runtime_closing', 'Kernel is closing; cannot test provider connection', 409)
     const cleanId = providerId.trim()
-    if (!cleanId) {
-      throw new HelmxError('validation_error', 'provider must be a non-empty string', 400)
-    }
-    const customConfig = await this.modelSource.getProviderConfig(cleanId)
+    if (!cleanId) throw new HelmxError('validation_error', 'provider must be a non-empty string', 400)
     return probeProviderConnection({
       providerId: cleanId,
       models: this.modelsCurrent,
-      customConfig,
-      isRuntimeProvider: this.runtimeTracker.has(cleanId),
+      customConfig: await this.modelSource.getProviderConfig(cleanId),
+      isRuntimeProvider: this.runtimeEntries.has(cleanId),
       stash: this.stash,
       ...(this.probeFetch !== undefined ? { fetchImpl: this.probeFetch } : {}),
     })
   }
 
-  private async refreshModelsLocked(options?: {
-    providers?: string[]
-    allowNetwork?: boolean
-    force?: boolean
-  }): Promise<ModelProvidersRefreshResult> {
-    if (this.isClosed()) throw new HelmxError('runtime_closing', 'Kernel is closing; cannot refresh model catalog', 409)
-    this.assertWritable()
-    if (this.externalModels) {
-      throw new HelmxError(
-        'runtime_provider_unsupported',
-        'Dynamic catalog refresh is unsupported when Models is externally injected (caller owns model set)',
-        400,
-      )
-    }
-    const instanceAtStart = this.modelsCurrent
-    const generationAtStart = this.modelsGeneration
-    const targets =
-      options?.providers && options.providers.length > 0
-        ? options.providers.filter((id) => this.runtimeTracker.has(id))
-        : this.runtimeTracker.keys()
-    const release = this.runtimeTracker.acquire(targets)
-    const controller = new AbortController()
-    this.modelsRefreshAbort = controller
-    let result: { aborted: boolean; errors: ReadonlyMap<string, Error> }
-    try {
-      for (const id of options?.providers ?? []) {
-        const provider = instanceAtStart.getProvider(id)
-        if (!provider) throw new HelmxError('model_provider_not_found', `Provider '${id}' is not registered`, 404)
-        if (!provider.refreshModels) throw new HelmxError('model_provider_static', `Provider '${id}' uses a static model catalog and does not support dynamic refresh`, 400)
-      }
-      result = await instanceAtStart.refresh({
-        signal: controller.signal,
-        allowNetwork: options?.allowNetwork ?? true,
-        force: options?.force ?? true,
-        ...(options?.providers && options.providers.length > 0 ? { providers: options.providers } : {}),
-      })
-    } finally {
-      if (this.modelsRefreshAbort === controller) this.modelsRefreshAbort = undefined
-      release()
-    }
-    assertModelsStoreHealthy(result)
-    const errors: Record<string, string> = {}
-    for (const [providerId, err] of result.errors) {
-      errors[providerId] = this.stash.redact(err instanceof Error ? err.message : String(err))
-    }
-    const snapshotStale =
-      instanceAtStart !== this.modelsCurrent || generationAtStart !== this.modelsGeneration
-    if (!snapshotStale) {
-      this.alignmentEpochValue += 1
-      this.events.publish('models.changed', { providers: options?.providers ? [...options.providers] : [] })
-    }
-    return {
-      providers: options?.providers ? [...options.providers] : [],
-      aborted: result.aborted || snapshotStale,
-      errors,
-      models: (await this.listModels()).models,
-      providerCatalog: this.listModelProviders(),
-    }
-  }
-
-  /** Abort in-flight refreshes on shutdown. */
   abortRefresh(reason: Error): void {
     this.modelsRefreshAbort?.abort(reason)
   }
 
-  /** Teardown preflight: throws `409 plugin_has_live_tasks` while any runtime provider owned by `pluginId` is active. */
   assertRuntimeProvidersIdle(pluginId: string): void {
-    this.runtimeTracker.assertIdle(pluginId)
+    const busy: string[] = []
+    for (const [id, entry] of this.runtimeEntries) {
+      if (entry.owner === pluginId && (this.runtimeUsage.get(id) ?? 0) > 0) busy.push(id)
+    }
+    if (busy.length > 0) {
+      throw new HelmxError('plugin_has_live_tasks', `Plugin '${pluginId}' still has in-flight model requests on runtime providers: ${busy.join(', ')}`, 409, { providers: busy })
+    }
   }
 }

@@ -1,205 +1,90 @@
 /**
  * Typed adapter boundary for `@earendil-works/pi-durable` branded IDs, cursors, views, and queries.
- *
- * The durable SDK distinguishes primary keys via nominal branded types (`ConversationId`, `EntryId`,
- * `SubmissionId`, `TaskId`) and represents pagination cursors via `Cursor`; external protocol and
- * store layers pass plain primitives. Concentrating narrowing and validation here eliminates
- * scattered `as never` / `as unknown as` casts across runtime modules.
  */
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
 import type {
-  Conversation,
-  ConversationId,
-  ConversationRecord,
-  ConversationView,
-  Cursor,
-  EntryId,
-  EntryRecord,
-  Harness,
-  Observation,
-  Observer,
-  Page,
-  Storage,
-  Submission,
-  SubmissionId,
-  SubmissionRecord,
-  TaskId,
+  Conversation, ConversationId, ConversationRecord, ConversationView, Cursor, EntryId, EntryRecord,
+  Harness, Observation, Observer, Page, Storage, Submission, SubmissionId, SubmissionRecord, TaskId,
 } from '@earendil-works/pi-durable'
 import { HelmxError, MODEL_THINKING_LEVELS, isPlainObject } from '@helmx/protocol'
 
 const THINKING_LEVEL_SET: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS)
+const LIVE_SDK_TASK_STATUSES = ['pending', 'running', 'waiting', 'sleeping', 'completing'] as const
 
-export function asConversationId(id: number): ConversationId {
-  return id as ConversationId
-}
-
-export function asEntryId(id: number): EntryId {
-  return id as EntryId
-}
-
-export function asSubmissionId(id: number): SubmissionId {
-  return id as SubmissionId
-}
-
-function asTaskId<R = unknown>(id: number): TaskId<R> {
-  return id as TaskId<R>
-}
+export const asConversationId = (id: number): ConversationId => id as ConversationId
+export const asEntryId = (id: number): EntryId => id as EntryId
+export const asSubmissionId = (id: number): SubmissionId => id as SubmissionId
 
 function asSdkCursor(cursor: unknown): Cursor | undefined {
   if (cursor === undefined) return undefined
-  if (!isPlainObject(cursor)) {
-    throw new HelmxError('validation_error', 'pagination cursor must be a plain object', 400)
-  }
+  if (!isPlainObject(cursor)) throw new HelmxError('validation_error', 'pagination cursor must be a plain object', 400)
   return cursor as Cursor
-}
-
-function isSdkThinkingLevel(level: string): level is ModelThinkingLevel {
-  return THINKING_LEVEL_SET.has(level)
 }
 
 export function asSdkThinkingLevel(level: string | undefined): ModelThinkingLevel | undefined {
   if (level === undefined || level === '') return undefined
-  if (!isSdkThinkingLevel(level)) {
-    throw new HelmxError(
-      'validation_error',
-      `invalid thinkingLevel '${level}'; valid values: ${MODEL_THINKING_LEVELS.join(' | ')}`,
-      400,
-    )
+  if (!THINKING_LEVEL_SET.has(level)) {
+    throw new HelmxError('validation_error', `invalid thinkingLevel '${level}'; valid values: ${MODEL_THINKING_LEVELS.join(' | ')}`, 400)
   }
-  return level
+  return level as ModelThinkingLevel
 }
 
-export function getSdkConversation(
-  harness: Pick<Harness, 'conversation'>,
-  id: number,
-  context: Context = BACKGROUND_CONTEXT,
-): Promise<Conversation | undefined> {
-  return harness.conversation(asConversationId(id), context)
-}
+export const getSdkConversation = (harness: Pick<Harness, 'conversation'>, id: number, ctx: Context = BACKGROUND_CONTEXT): Promise<Conversation | undefined> =>
+  harness.conversation(asConversationId(id), ctx)
 
-export function getSdkSubmission(
-  harness: Pick<Harness, 'submission'>,
-  id: number,
-  context: Context = BACKGROUND_CONTEXT,
-): Promise<Submission | undefined> {
-  return harness.submission(asSubmissionId(id), context)
-}
+export const getSdkSubmission = (harness: Pick<Harness, 'submission'>, id: number, ctx: Context = BACKGROUND_CONTEXT): Promise<Submission | undefined> =>
+  harness.submission(asSubmissionId(id), ctx)
 
-export function getSdkTask<R = unknown>(
-  harness: Pick<Harness, 'getTask'>,
-  id: number,
-  context: Context = BACKGROUND_CONTEXT,
-) {
-  return harness.getTask(asTaskId<R>(id), context)
-}
+export const getSdkTask = <R = unknown>(harness: Pick<Harness, 'getTask'>, id: number, ctx: Context = BACKGROUND_CONTEXT) =>
+  harness.getTask(id as TaskId<R>, ctx)
 
-export function abortSdkSubmission(
-  harness: Pick<Harness, 'abortSubmission'>,
-  submissionId: number,
-  context: Context = BACKGROUND_CONTEXT,
-  conversationId?: number,
-) {
-  return harness.abortSubmission(
-    asSubmissionId(submissionId),
-    context,
-    conversationId !== undefined ? asConversationId(conversationId) : undefined,
-  )
-}
+export const abortSdkSubmission = (
+  harness: Pick<Harness, 'abortSubmission'>, submissionId: number, ctx: Context = BACKGROUND_CONTEXT, conversationId?: number,
+) => harness.abortSubmission(asSubmissionId(submissionId), ctx, conversationId !== undefined ? asConversationId(conversationId) : undefined)
 
-export function observeSdkConversation(
-  harness: Pick<Harness, 'observeConversation'>,
-  id: number,
-  observer: Observer<ConversationView>,
-  context: Context = BACKGROUND_CONTEXT,
-): Promise<Observation<ConversationView>> {
-  return harness.observeConversation(asConversationId(id), observer, context)
-}
+export const observeSdkConversation = (
+  harness: Pick<Harness, 'observeConversation'>, id: number, observer: Observer<ConversationView>, ctx: Context = BACKGROUND_CONTEXT,
+): Promise<Observation<ConversationView>> => harness.observeConversation(asConversationId(id), observer, ctx)
 
 export function readSdkEntryPage(
-  conversation: Pick<Conversation, 'entries'>,
-  entryId: number,
-  context: Context = BACKGROUND_CONTEXT,
+  conversation: Pick<Conversation, 'entries'>, entryId: number, ctx: Context = BACKGROUND_CONTEXT,
 ): Promise<Page<EntryRecord, Cursor>> {
   const target = asEntryId(entryId)
-  return conversation.entries(
-    { minEntryId: target, maxEntryId: target, order: 'ascending' },
-    1,
-    undefined,
-    context,
-  )
+  return conversation.entries({ minEntryId: target, maxEntryId: target, order: 'ascending' }, 1, undefined, ctx)
 }
 
-export function scanSdkEntries(
-  conversation: Pick<Conversation, 'entries'>,
-  order: 'ascending' | 'descending',
-  limit: number,
-  cursor: unknown,
-  context: Context = BACKGROUND_CONTEXT,
-): Promise<Page<EntryRecord, Cursor>> {
-  return conversation.entries({ order }, limit, asSdkCursor(cursor), context)
-}
+export const scanSdkEntries = (
+  conversation: Pick<Conversation, 'entries'>, order: 'ascending' | 'descending', limit: number, cursor: unknown, ctx: Context = BACKGROUND_CONTEXT,
+): Promise<Page<EntryRecord, Cursor>> => conversation.entries({ order }, limit, asSdkCursor(cursor), ctx)
 
-export function scanSdkEntriesSince(
-  conversation: Pick<Conversation, 'entries'>,
-  minEntryId: number,
-  limit: number,
-  cursor: unknown,
-  context: Context = BACKGROUND_CONTEXT,
-): Promise<Page<EntryRecord, Cursor>> {
-  return conversation.entries(
-    { minEntryId: asEntryId(minEntryId), order: 'ascending' },
-    limit,
-    asSdkCursor(cursor),
-    context,
-  )
-}
+export const scanSdkEntriesSince = (
+  conversation: Pick<Conversation, 'entries'>, minEntryId: number, limit: number, cursor: unknown, ctx: Context = BACKGROUND_CONTEXT,
+): Promise<Page<EntryRecord, Cursor>> => conversation.entries({ minEntryId: asEntryId(minEntryId), order: 'ascending' }, limit, asSdkCursor(cursor), ctx)
 
-export function scanSdkConversations(
-  storage: Pick<Storage, 'scanConversations'>,
-  limit: number,
-  cursor: unknown,
-  context: Context = BACKGROUND_CONTEXT,
-): Promise<Page<ConversationRecord, Cursor>> {
-  return storage.scanConversations({}, limit, asSdkCursor(cursor), context)
-}
+export const scanSdkConversations = (
+  storage: Pick<Storage, 'scanConversations'>, limit: number, cursor: unknown, ctx: Context = BACKGROUND_CONTEXT,
+): Promise<Page<ConversationRecord, Cursor>> => storage.scanConversations({}, limit, asSdkCursor(cursor), ctx)
 
-const LIVE_SDK_TASK_STATUSES = ['pending', 'running', 'waiting', 'sleeping', 'completing'] as const
-
-/** True when a conversation still has at least one non-terminal task in durable storage. */
 export async function hasSdkLiveTasks(
-  storage: Pick<Storage, 'scanTasks'>,
-  conversationId: number,
-  context: Context = BACKGROUND_CONTEXT,
+  storage: Pick<Storage, 'scanTasks'>, conversationId: number, ctx: Context = BACKGROUND_CONTEXT,
 ): Promise<boolean> {
   const sdkConvId = asConversationId(conversationId)
   for (const status of LIVE_SDK_TASK_STATUSES) {
-    const page = await storage.scanTasks({ conversationId: sdkConvId, status }, 1, undefined, context)
+    const page = await storage.scanTasks({ conversationId: sdkConvId, status }, 1, undefined, ctx)
     if (page.items.length > 0) return true
   }
   return false
 }
 
-export function isSdkInputSubmissionFor(
-  record: SubmissionRecord,
-  conversationId: number,
-  submissionId: number,
-): record is Extract<SubmissionRecord, { type: 'input' }> {
-  return (
-    record.type === 'input' &&
-    String(record.conversationId) === String(conversationId) &&
-    String(record.id) === String(submissionId)
-  )
-}
+export const isSdkInputSubmissionFor = (
+  record: SubmissionRecord, conversationId: number, submissionId: number,
+): record is Extract<SubmissionRecord, { type: 'input' }> =>
+  record.type === 'input' && String(record.conversationId) === String(conversationId) && String(record.id) === String(submissionId)
 
-export function isSdkTurnSubmissionFor(
-  record: SubmissionRecord,
-  conversationId: number,
-  submissionId: number,
-): record is Extract<SubmissionRecord, { type: 'input' | 'continue' }> {
-  return (
-    (record.type === 'input' || record.type === 'continue') &&
-    String(record.conversationId) === String(conversationId) &&
-    String(record.id) === String(submissionId)
-  )
-}
+export const isSdkTurnSubmissionFor = (
+  record: SubmissionRecord, conversationId: number, submissionId: number,
+): record is Extract<SubmissionRecord, { type: 'input' | 'continue' }> =>
+  (record.type === 'input' || record.type === 'continue') &&
+  String(record.conversationId) === String(conversationId) &&
+  String(record.id) === String(submissionId)

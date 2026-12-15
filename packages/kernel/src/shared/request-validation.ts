@@ -1,11 +1,6 @@
 /**
- * Boundary field validation shared by every transport (`core:*` actions here, HTTP routes in
- * `@helmx/hub-http`): one source of truth so CLI / Action / HTTP inputs accept exactly the same bodies.
- *
- * Mechanical type/shape/unknown-field rules consume `@helmx/protocol`'s `REQUEST_SCHEMAS` via
- * `compileValidator` & `formatValidationIssues`; complex cross-field semantics, UTF-16 code-unit caps, trim
- * rules, and path absoluteness remain explicit. Conversation bodies are parsed by the kernel command tables
- * (`runtime/core-actions/`) that both HTTP routes and `core:*` actions execute.
+ * Boundary field validation shared by every transport (`core:*` actions here, HTTP routes in `@helmx/hub-http`):
+ * compiles `@helmx/protocol`'s `REQUEST_SCHEMAS` and enforces cross-field / UTF-16 length / path absoluteness rules.
  */
 import type { Static, TSchema } from 'typebox'
 import {
@@ -35,21 +30,18 @@ export class ValidationError extends HelmxError {
   }
 }
 
-/**
- * JSON Schema body validation: reuses `@helmx/protocol`'s `compileValidator` cache and translates
- * failures into HTTP-boundary `ValidationError` (appending offending unknown keys from `additionalProperties`).
- */
+const pickDefined = <T extends Record<string, unknown>>(obj: T): T =>
+  Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T
+
 export function assertBodySchema(schema: JsonSchema | TSchema, value: unknown, what: string): void {
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
     const proto = Object.getPrototypeOf(value)
-    if (proto !== Object.prototype && proto !== null) {
-      throw new ValidationError(`${what} must be a plain JSON object`)
-    }
+    if (proto !== Object.prototype && proto !== null) throw new ValidationError(`${what} must be a plain JSON object`)
   }
   const validator = compileValidator(schema)
   if (validator.check(value)) return
   const issues = validator.errors(value)
-  const extras: string[] = issues.flatMap((issue: ValidationIssue) => {
+  const extras = issues.flatMap((issue: ValidationIssue) => {
     const keys = issue.keyword === 'additionalProperties' ? issue.params?.['additionalProperties'] : undefined
     return Array.isArray(keys) ? keys.filter((key): key is string => typeof key === 'string') : []
   })
@@ -57,25 +49,21 @@ export function assertBodySchema(schema: JsonSchema | TSchema, value: unknown, w
   throw new ValidationError(`${what}: ${formatValidationIssues(issues)}${suffix}`, { errors: issues })
 }
 
-function parseBodyWithSchema<T extends TSchema>(schema: T, value: unknown, what: string): Static<T> {
+function parseBody<T extends TSchema>(schema: T, value: unknown, what: string): Static<T> {
   assertBodySchema(schema, value, what)
   return value as Static<T>
 }
 
-/** JSON Schema measures length in code points; these fields are capped in UTF-16 code units. */
 export function requireUtf16LengthAtMost(field: string, value: string, maxLength: number): void {
   if (value.length > maxLength) throw new ValidationError(`${field} length must be <= ${maxLength}`)
 }
 
-/** Numeric ID in route path params: non-numeric values fail immediately with 400 before reaching services. */
 export function parseIdParam(raw: string, field = 'id'): number {
-  if (!/^\d+$/.test(raw)) throw new ValidationError(`${field} must be a positive integer`)
-  const n = Number(raw)
+  const n = /^\d+$/.test(raw) ? Number(raw) : NaN
   if (!Number.isSafeInteger(n) || n <= 0) throw new ValidationError(`${field} must be a positive integer`)
   return n
 }
 
-/** Identifier param (askId / pluginId / actionId / runId / profileId / artifactId). */
 export function requireIdParam(raw: string, field: string): string {
   if (!REQUEST_SCHEMA_PATTERNS.id.test(raw)) {
     throw new ValidationError(`${field} must be a valid identifier (must start with an alphanumeric character and may contain . _ : -)`)
@@ -83,7 +71,6 @@ export function requireIdParam(raw: string, field: string): string {
   return raw
 }
 
-/** Validate http(s) URL: restricted scheme, parseable, non-empty hostname. */
 export function requireHttpUrl(raw: unknown, field: string): string {
   if (typeof raw !== 'string') throw new ValidationError(`${field} must be an http(s) URL string`)
   let parsed: URL
@@ -97,16 +84,10 @@ export function requireHttpUrl(raw: unknown, field: string): string {
   return raw
 }
 
-/** Validate bounded POSIX-style relative path without traversal segments. */
 export function isSafeRelativePath(path: string): boolean {
-  if (path.length === 0 || path.length > 512) return false
-  if (path.startsWith('/') || path.includes('\\')) return false
+  if (path.length === 0 || path.length > 512 || path.startsWith('/') || path.includes('\\')) return false
   return path.split('/').every((p) => p.length > 0 && p !== '.' && p !== '..')
 }
-
-// ---------------------------------------------------------------------------
-// Conversation bodies (init / patch / input / ask / reset / compact / fork / withdraw)
-// ---------------------------------------------------------------------------
 
 function extractOptionalField<T>(
   body: Record<string, unknown>,
@@ -124,27 +105,26 @@ function extractConversationCommon(
   parsed: Static<typeof REQUEST_SCHEMAS.conversationInit> | Static<typeof REQUEST_SCHEMAS.conversationPatch>,
 ): ConversationInit {
   if (parsed.title !== undefined) requireUtf16LengthAtMost('title', parsed.title, 200)
-  if (parsed.tags !== undefined && parsed.tags.some((t) => t.length > 64)) {
-    throw new ValidationError('each tags item must be 1-64 characters')
-  }
+  if (parsed.tags?.some((t) => t.length > 64)) throw new ValidationError('each tags item must be 1-64 characters')
   if (parsed.cwd !== undefined && !isAbsoluteTargetPath(parsed.cwd)) {
     throw new ValidationError('cwd must be an absolute path (POSIX /..., Windows drive C:\\..., or UNC \\\\server\\share)')
   }
-  return {
-    ...(parsed.title !== undefined ? { title: parsed.title } : {}),
-    ...(parsed.profileId !== undefined ? { profileId: parsed.profileId } : {}),
-    ...(parsed.tags !== undefined ? { tags: [...parsed.tags] } : {}),
-    ...(parsed.nodeId !== undefined ? { nodeId: parsed.nodeId } : {}),
-    ...(parsed.cwd !== undefined ? { cwd: parsed.cwd } : {}),
-  }
+  return pickDefined({
+    title: parsed.title,
+    profileId: parsed.profileId,
+    tags: parsed.tags ? [...parsed.tags] : undefined,
+    nodeId: parsed.nodeId,
+    cwd: parsed.cwd,
+  })
 }
 
 export function parseConversationInit(body: Record<string, unknown>): ConversationInit {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationInit, body, 'conversation init body')
-  const init = extractConversationCommon(parsed)
-  if (parsed.parentConversationId !== undefined) init.parentConversationId = parsed.parentConversationId
-  if (parsed.model !== undefined) init.model = parsed.model
-  return init
+  const parsed = parseBody(REQUEST_SCHEMAS.conversationInit, body, 'conversation init body')
+  return pickDefined({
+    ...extractConversationCommon(parsed),
+    parentConversationId: parsed.parentConversationId,
+    model: parsed.model,
+  })
 }
 
 export function extractOptionalExpectedStateSeq(body: Record<string, unknown>): {
@@ -171,50 +151,37 @@ export function resolveHttpCreateForkOwnership(
 }
 
 export function parseConversationPatch(body: Record<string, unknown>): ConversationPatch {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationPatch, body, 'conversation patch body')
-  const patch: ConversationPatch = extractConversationCommon(parsed)
-  if (parsed.model !== undefined) {
-    if (parsed.model !== '' && !REQUEST_SCHEMA_PATTERNS.modelRef.test(parsed.model)) {
-      throw new ValidationError('model must be in provider/model format or an empty string (empty string clears override)')
-    }
-    patch.model = parsed.model
+  const parsed = parseBody(REQUEST_SCHEMAS.conversationPatch, body, 'conversation patch body')
+  if (parsed.model !== undefined && parsed.model !== '' && !REQUEST_SCHEMA_PATTERNS.modelRef.test(parsed.model)) {
+    throw new ValidationError('model must be in provider/model format or an empty string (empty string clears override)')
   }
-  if (parsed.thinkingLevel !== undefined) patch.thinkingLevel = parsed.thinkingLevel
-  if (parsed.unread !== undefined) patch.unread = parsed.unread
-  if (parsed.pinned !== undefined) patch.pinned = parsed.pinned
-  if (parsed.clearError !== undefined) patch.clearError = parsed.clearError
+  const patch: ConversationPatch = pickDefined({
+    ...extractConversationCommon(parsed),
+    model: parsed.model,
+    thinkingLevel: parsed.thinkingLevel,
+    unread: parsed.unread,
+    pinned: parsed.pinned,
+    clearError: parsed.clearError,
+  })
   if (Object.keys(patch).length === 0) throw new ValidationError('PATCH body must contain at least one updatable field')
   return patch
 }
 
-export type ConversationRuntimeModelTarget = {
-  model: string
-  thinkingLevel?: string
-  resetOnRunEnd?: boolean
-} | null
+export type ConversationRuntimeModelTarget = { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null
 
 export function parseConversationRuntimeModelBody(body: Record<string, unknown>): ConversationRuntimeModelTarget {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationRuntimeModel, body, 'runtime model body')
-  const target: ConversationRuntimeModelTarget =
-    parsed.clear === true
-      ? null
-      : {
-          model: parsed.model!,
-          ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
-          ...(parsed.resetOnRunEnd !== undefined ? { resetOnRunEnd: parsed.resetOnRunEnd } : {}),
-        }
-  return target
+  const parsed = parseBody(REQUEST_SCHEMAS.conversationRuntimeModel, body, 'runtime model body')
+  return parsed.clear === true
+    ? null
+    : pickDefined({ model: parsed.model!, thinkingLevel: parsed.thinkingLevel, resetOnRunEnd: parsed.resetOnRunEnd })
 }
 
-export function parseSkillSaveBody(body: Record<string, unknown>): {
-  skillMd: string
-  references?: Record<string, string>
-} {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.skillSave, body, 'skill save body')
-  return {
+export function parseSkillSaveBody(body: Record<string, unknown>): { skillMd: string; references?: Record<string, string> } {
+  const parsed = parseBody(REQUEST_SCHEMAS.skillSave, body, 'skill save body')
+  return pickDefined({
     skillMd: parsed.skillMd,
-    ...(parsed.references !== undefined ? { references: { ...(parsed.references as Record<string, string>) } } : {}),
-  }
+    references: parsed.references !== undefined ? { ...(parsed.references as Record<string, string>) } : undefined,
+  })
 }
 
 export function parseInputBody(body: Record<string, unknown>): {
@@ -232,108 +199,79 @@ export function parseInputBody(body: Record<string, unknown>): {
   expectedStateSeq?: number
 } {
   const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationInput, rest, 'input body')
+  const parsed = parseBody(REQUEST_SCHEMAS.conversationInput, rest, 'input body')
   if (parsed.modelScope !== undefined && parsed.model === undefined && parsed.thinkingLevel === undefined) {
     throw new ValidationError('modelScope requires model or thinkingLevel')
   }
   requireUtf16LengthAtMost('text', parsed.text, 512 * 1024)
-  const meta = parseMetaObject(parsed.meta)
-  const attachments = parsed.attachments !== undefined && parsed.attachments.length > 0 ? [...new Set(parsed.attachments)] : undefined
-  const references = parseContextReferences(parsed.references)
-  return {
+  let meta: Record<string, unknown> | undefined
+  if (parsed.meta !== undefined) {
+    try {
+      meta = assertJsonSafe(parsed.meta, { path: 'meta', requirePlainObject: true, code: 'validation_error', status: 400 })
+    } catch (error) {
+      if (error instanceof HelmxError) throw new ValidationError(error.message, error.details)
+      throw error
+    }
+  }
+  const seenRefs = new Set<string>()
+  const references = parsed.references?.filter((r) => {
+    const key = `${r.provider}\u0000${r.id}`
+    if (seenRefs.has(key)) return false
+    seenRefs.add(key)
+    return true
+  }).map((r) => pickDefined({ provider: r.provider, id: r.id, label: r.label, hint: r.hint, icon: r.icon, target: r.target }))
+
+  return pickDefined({
     text: parsed.text,
-    ...(parsed.whenBusy !== undefined ? { whenBusy: parsed.whenBusy } : {}),
-    ...(parsed.whenPendingAsk !== undefined ? { whenPendingAsk: parsed.whenPendingAsk } : {}),
-    ...(parsed.origin !== undefined ? { origin: parsed.origin } : {}),
-    ...(meta !== undefined ? { meta } : {}),
-    ...(attachments !== undefined ? { attachments } : {}),
-    ...(references !== undefined ? { references } : {}),
-    ...(parsed.replaceFromEntryId !== undefined ? { replaceFromEntryId: parsed.replaceFromEntryId } : {}),
-    ...(parsed.model !== undefined ? { model: parsed.model } : {}),
-    ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
-    ...(parsed.modelScope !== undefined ? { modelScope: parsed.modelScope } : {}),
-    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
-  }
-}
-
-function parseContextReferences(raw: ContextReference[] | undefined): ContextReference[] | undefined {
-  if (raw === undefined || raw.length === 0) return undefined
-  const seen = new Set<string>()
-  const out: ContextReference[] = []
-  for (const ref of raw) {
-    const key = `${ref.provider}\u0000${ref.id}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push({
-      provider: ref.provider,
-      id: ref.id,
-      label: ref.label,
-      ...(ref.hint !== undefined ? { hint: ref.hint } : {}),
-      ...(ref.icon !== undefined ? { icon: ref.icon } : {}),
-      ...(ref.target !== undefined ? { target: ref.target } : {}),
-    })
-  }
-  return out.length > 0 ? out : undefined
-}
-
-function parseMetaObject(raw: unknown): Record<string, unknown> | undefined {
-  if (raw === undefined) return undefined
-  try {
-    return assertJsonSafe(raw, { path: 'meta', requirePlainObject: true, code: 'validation_error', status: 400 })
-  } catch (error) {
-    if (error instanceof HelmxError) throw new ValidationError(error.message, error.details)
-    throw error
-  }
+    whenBusy: parsed.whenBusy,
+    whenPendingAsk: parsed.whenPendingAsk,
+    origin: parsed.origin,
+    meta,
+    attachments: parsed.attachments && parsed.attachments.length > 0 ? [...new Set(parsed.attachments)] : undefined,
+    references: references && references.length > 0 ? references : undefined,
+    replaceFromEntryId: parsed.replaceFromEntryId,
+    model: parsed.model,
+    thinkingLevel: parsed.thinkingLevel,
+    modelScope: parsed.modelScope,
+    expectedStateSeq,
+  })
 }
 
 export function parseAskAnswerBody(body: Record<string, unknown>): {
   answers: Record<string, string | string[]>
   expectedStateSeq?: number
 } {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.askAnswer, body, 'ask answer body')
-  const cloned: Record<string, string | string[]> = {}
-  for (const [key, val] of Object.entries(parsed.answers as Record<string, string | string[]>)) {
-    cloned[key] = Array.isArray(val) ? [...val] : val
+  const parsed = parseBody(REQUEST_SCHEMAS.askAnswer, body, 'ask answer body')
+  const answers: Record<string, string | string[]> = {}
+  for (const [k, v] of Object.entries(parsed.answers as Record<string, string | string[]>)) {
+    answers[k] = Array.isArray(v) ? [...v] : v
   }
-  return { answers: cloned, ...(parsed.expectedStateSeq !== undefined ? { expectedStateSeq: parsed.expectedStateSeq } : {}) }
+  return pickDefined({ answers, expectedStateSeq: parsed.expectedStateSeq })
 }
 
-/** POST /api/conversations/:id/reset: optional handoff text. */
-export function parseConversationResetBody(body: Record<string, unknown>): {
-  handoff?: string
-  expectedStateSeq?: number
-} {
+function parseOptionalTextActionBody<K extends 'handoff' | 'instructions'>(
+  body: Record<string, unknown>,
+  schema: typeof REQUEST_SCHEMAS.conversationReset | typeof REQUEST_SCHEMAS.conversationCompact,
+  key: K,
+  label: string,
+): { [P in K]?: string } & { expectedStateSeq?: number } {
   const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationReset, rest, 'reset body')
-  if (parsed.handoff !== undefined) requireUtf16LengthAtMost('handoff', parsed.handoff, 512 * 1024)
-  return {
-    ...(parsed.handoff !== undefined ? { handoff: parsed.handoff } : {}),
-    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
-  }
+  const parsed = parseBody(schema, rest, label) as Record<string, string | undefined>
+  const text = parsed[key]
+  if (text !== undefined) requireUtf16LengthAtMost(key, text, 512 * 1024)
+  return pickDefined({ [key]: text, expectedStateSeq }) as { [P in K]?: string } & { expectedStateSeq?: number }
 }
 
-/** POST /api/conversations/:id/compact: optional instructions text. */
-export function parseConversationCompactBody(body: Record<string, unknown>): {
-  instructions?: string
-  expectedStateSeq?: number
-} {
-  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationCompact, rest, 'compact body')
-  if (parsed.instructions !== undefined) requireUtf16LengthAtMost('instructions', parsed.instructions, 512 * 1024)
-  return {
-    ...(parsed.instructions !== undefined ? { instructions: parsed.instructions } : {}),
-    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
-  }
-}
+export const parseConversationResetBody = (body: Record<string, unknown>) =>
+  parseOptionalTextActionBody(body, REQUEST_SCHEMAS.conversationReset, 'handoff', 'reset body')
 
-/** POST /api/conversations/:id/fork: entryId is optional safe positive integer; title is optional 1..200 UTF-16 code units. */
+export const parseConversationCompactBody = (body: Record<string, unknown>) =>
+  parseOptionalTextActionBody(body, REQUEST_SCHEMAS.conversationCompact, 'instructions', 'compact body')
+
 export function parseConversationForkBody(body: Record<string, unknown>): { entryId?: number; title?: string } {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationFork, body, 'fork body')
+  const parsed = parseBody(REQUEST_SCHEMAS.conversationFork, body, 'fork body')
   if (parsed.title !== undefined) requireUtf16LengthAtMost('title', parsed.title, 200)
-  return {
-    ...(parsed.entryId !== undefined ? { entryId: parsed.entryId } : {}),
-    ...(parsed.title !== undefined ? { title: parsed.title } : {}),
-  }
+  return pickDefined({ entryId: parsed.entryId, title: parsed.title })
 }
 
 function parseSubmissionMutationBody(
@@ -342,37 +280,22 @@ function parseSubmissionMutationBody(
   label: string,
 ): { submissionId: number; expectedStateSeq?: number } {
   const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  const parsed = parseBodyWithSchema(schema, rest, label)
-  return { submissionId: parsed.submissionId, ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}) }
+  const parsed = parseBody(schema, rest, label)
+  return pickDefined({ submissionId: parsed.submissionId, expectedStateSeq })
 }
 
-export function parseConversationWithdrawBody(body: Record<string, unknown>): {
-  submissionId: number
-  expectedStateSeq?: number
-} {
-  return parseSubmissionMutationBody(body, REQUEST_SCHEMAS.conversationWithdraw, 'withdraw body')
-}
+export const parseConversationWithdrawBody = (body: Record<string, unknown>) =>
+  parseSubmissionMutationBody(body, REQUEST_SCHEMAS.conversationWithdraw, 'withdraw body')
 
-export function parseConversationPromoteBody(body: Record<string, unknown>): {
-  submissionId: number
-  expectedStateSeq?: number
-} {
-  return parseSubmissionMutationBody(body, REQUEST_SCHEMAS.conversationPromote, 'promote body')
-}
-
-// ---------------------------------------------------------------------------
-// Profile, providers, credentials, actions
-// ---------------------------------------------------------------------------
+export const parseConversationPromoteBody = (body: Record<string, unknown>) =>
+  parseSubmissionMutationBody(body, REQUEST_SCHEMAS.conversationPromote, 'promote body')
 
 const throwValidationError = (message: string): never => {
   throw new ValidationError(message)
 }
 
 export function parseProfileBody(body: Record<string, unknown>, opts: { requireId: boolean }): Profile {
-  const parsed = opts.requireId
-    ? parseBodyWithSchema(REQUEST_SCHEMAS.profileCreate, body, 'profile body')
-    : parseBodyWithSchema(REQUEST_SCHEMAS.profileUpdate, body, 'profile body')
-
+  const parsed = parseBody(opts.requireId ? REQUEST_SCHEMAS.profileCreate : REQUEST_SCHEMAS.profileUpdate, body, 'profile body')
   if (parsed.managedByPlugin !== undefined && parsed.managedByPlugin.trim() === '') {
     throw new ValidationError('managedByPlugin must be a non-empty plugin ID')
   }
@@ -380,60 +303,41 @@ export function parseProfileBody(body: Record<string, unknown>, opts: { requireI
   if (parsed.model !== undefined && parsed.model !== '' && !REQUEST_SCHEMA_PATTERNS.modelRef.test(parsed.model)) {
     throw new ValidationError('model must be in provider/model format or an empty string')
   }
-  if (parsed.tags !== undefined && parsed.tags.some((t) => t.length > 64)) {
-    throw new ValidationError('each tags item must be 1-64 characters')
-  }
+  if (parsed.tags?.some((t) => t.length > 64)) throw new ValidationError('each tags item must be 1-64 characters')
 
-  const starters = parsed.starters !== undefined ? validateProfileStarters(parsed.starters, { fail: throwValidationError }) : undefined
-  const profile: Profile = { ...(parsed.id !== undefined ? { id: parsed.id } : {}) } as Profile
-  if (parsed.name !== undefined) profile.name = parsed.name
-  if (parsed.model !== undefined && parsed.model !== '') profile.model = parsed.model
-  if (parsed.thinkingLevel !== undefined && parsed.thinkingLevel !== '') profile.thinkingLevel = parsed.thinkingLevel
-  if (parsed.nodeId !== undefined) profile.nodeId = parsed.nodeId
-  if (parsed.cwd !== undefined) profile.cwd = parsed.cwd
-  if (parsed.tags !== undefined) profile.tags = [...parsed.tags]
-  if (parsed.skills !== undefined) profile.skills = [...new Set(parsed.skills)]
-  if (parsed.managedByPlugin !== undefined) profile.managedByPlugin = parsed.managedByPlugin
-  if (parsed.restrictToCwd !== undefined) profile.restrictToCwd = parsed.restrictToCwd
-  if (starters !== undefined) profile.starters = starters
-  if (parsed.system !== undefined) profile.system = parsed.system
-  return profile
+  return pickDefined({
+    id: parsed.id,
+    name: parsed.name,
+    model: parsed.model !== undefined && parsed.model !== '' ? parsed.model : undefined,
+    thinkingLevel: parsed.thinkingLevel !== undefined && parsed.thinkingLevel !== '' ? parsed.thinkingLevel : undefined,
+    nodeId: parsed.nodeId,
+    cwd: parsed.cwd,
+    tags: parsed.tags ? [...parsed.tags] : undefined,
+    skills: parsed.skills ? [...new Set(parsed.skills)] : undefined,
+    managedByPlugin: parsed.managedByPlugin,
+    restrictToCwd: parsed.restrictToCwd,
+    starters: parsed.starters !== undefined ? validateProfileStarters(parsed.starters, { fail: throwValidationError }) : undefined,
+    system: parsed.system,
+  }) as Profile
 }
 
 export function parseProvidersBody(body: Record<string, unknown>): ProviderConfig[] {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.providersPut, body, 'providers body')
-  return parsed.providers.map((p) => ({
-    id: p.id,
-    protocol: p.protocol,
-    baseUrl: p.baseUrl,
-    models: [...p.models],
-    ...(p.label !== undefined ? { label: p.label } : {}),
-    enabled: p.enabled,
-  }))
+  return parseBody(REQUEST_SCHEMAS.providersPut, body, 'providers body').providers.map((p) =>
+    pickDefined({ id: p.id, protocol: p.protocol, baseUrl: p.baseUrl, models: [...p.models], label: p.label, enabled: p.enabled }),
+  )
 }
 
 export function parseCredentialBody(body: Record<string, unknown>): string {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.credentialPut, body, 'credential body')
+  const parsed = parseBody(REQUEST_SCHEMAS.credentialPut, body, 'credential body')
   requireUtf16LengthAtMost('value', parsed.value, 64 * 1024)
   return parsed.value
 }
 
-export function parseActionInvokeBody(body: Record<string, unknown>): {
-  input: unknown
-  conversationId?: number
-} {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.actionInvoke, body, 'action invoke body')
-  return {
-    input: parsed.input,
-    ...(parsed.conversationId !== undefined ? { conversationId: parsed.conversationId } : {}),
-  }
+export function parseActionInvokeBody(body: Record<string, unknown>): { input: unknown; conversationId?: number } {
+  const parsed = parseBody(REQUEST_SCHEMAS.actionInvoke, body, 'action invoke body')
+  return pickDefined({ input: parsed.input, conversationId: parsed.conversationId })
 }
 
-// ---------------------------------------------------------------------------
-// Param validation
-// ---------------------------------------------------------------------------
-
-/** Plugin public doc name (GET /api/plugins/:id/docs/:name): identifier constraint matches doc declaration. */
 export function parseDocNameParam(raw: string): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(raw)) {
     throw new ValidationError('doc name must be a valid identifier (starts with an alphanumeric character, may contain . _ -)')

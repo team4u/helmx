@@ -1,42 +1,25 @@
 /**
- * ui-registry.ts: Collects and validates all frontend UI extension point declarations
- * across plugins, integrating build-port (PluginBuildProvider) module validation and artifact resolution.
- *
- * Responsibilities:
- * - Collect UI declarations for the frontend extension points of protocol `UI_SURFACES` (the
- *   single surface descriptor: wire name, ctx.ui method and validation phase) on the unified `client.tsx` track;
- * - Run static declaration-boundary checks (id uniqueness, finite safe integer priority/order,
- *   display copy, then the per-surface validators of `ui-spec-validators.ts` dispatched by that
- *   descriptor around the shared ConversationScope / client-reference checks, JSON-safe fidelity);
- * - Validate client.tsx dynamic component module references (assertModuleRefShape) and clientRoot containment;
- * - Resolve compiled client module artifacts with strict lifecycle & epoch verification (preventing stale artifacts
- *   from deactivated or cycled plugins);
- * - Enforce cross-plugin uniqueness invariants at enable commit time (`commandPalette` `slash`),
- *   called by PluginHost during enable commit so disabled pre-registrations never occupy global names.
+ * UiRegistry: collects/validates frontend UI declarations across `UI_SURFACES`, resolves
+ * source-compiled and prebuilt client bundles with lifecycle/epoch verification, and enforces
+ * cross-plugin `commandPalette` slash/shortcut uniqueness.
  */
-import {
-  assertPrebuiltEntryIntegrity,
-  materializePrebuiltBundle,
-  readPrebuiltClientManifest,
-  type VerifiedPrebuiltEntry,
-} from '@helmx/env-io';
+import { assertPrebuiltEntryIntegrity, materializePrebuiltBundle, readPrebuiltClientManifest, type VerifiedPrebuiltEntry } from '@helmx/env-io';
 import {
   HelmxError,
   UI_SURFACES,
   assertModuleRefShape,
   clientNpmRootsOf,
+  isPlainObject,
   parseNonEmptyLocalizedText,
   pluginShortcutConflictKey,
   type PluginBuildProvider,
   type PluginClientBundle,
-  type PluginClientNpmRoot,
   type PluginUiContribution,
   type PrebuiltClientManifest,
   type UiSurfaceMethodName,
   type UiSurfaceName,
 } from '@helmx/protocol';
-import { isPlainObject } from '@helmx/protocol'
-import { assertConversationScope, jsonClone } from './shared.js'
+import { assertConversationScope, jsonClone } from './shared.js';
 import {
   commandShortcutScopesOverlap,
   resolveCommandShortcutScopes,
@@ -89,76 +72,36 @@ export class UiRegistry {
     private readonly getPluginAssets?: (pluginId: string) => PluginClientAssetsLookup | undefined,
   ) {}
 
-  /**
-   * `surface` is a key of protocol `UI_SURFACES`; the `ctx.ui` method name used in diagnostics
-   * is derived from that descriptor instead of being passed again by the caller.
-   */
-  registerUi(
-    pluginId: string,
-    surface: UiSurfaceName,
-    spec: unknown,
-    clientAssets?: string | PluginClientAssetsLookup,
-  ): void {
+  registerUi(pluginId: string, surface: UiSurfaceName, spec: unknown, clientAssets?: string | PluginClientAssetsLookup): void {
     const fnName: UiSurfaceMethodName = UI_SURFACES[surface].method;
-    if (!isPlainObject(spec)) {
-      throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.${fnName} spec must be a plain object`, 400);
-    }
+    if (!isPlainObject(spec)) throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.${fnName} spec must be a plain object`, 400);
     const id = spec.id;
-    if (typeof id !== 'string' || id.length === 0) {
-      throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.${fnName} declaration is missing id`, 400);
-    }
+    if (typeof id !== 'string' || !id) throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.${fnName} declaration is missing id`, 400);
 
     let list = this.ui.get(pluginId);
-    if (!list) {
-      list = [];
-      this.ui.set(pluginId, list);
-    }
+    if (!list) this.ui.set(pluginId, (list = []));
     if (list.some((u) => u.surface === surface && (u.spec as { id?: string }).id === id)) {
       throw new HelmxError('duplicate_ui', `plugin ${pluginId} already declared id ${id} in ${surface}`, 409);
     }
 
-    // priority / order: when provided, must be a finite safe integer (invalid values would silently corrupt sort order).
     for (const field of ['priority', 'order'] as const) {
       const value = spec[field];
       if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value))) {
-        throw new HelmxError(
-          'invalid_ui_spec',
-          `plugin ${pluginId} ui.${fnName} ${field} must be a safe integer (actual: ${String(value)})`,
-          400,
-          { pluginId, id, field },
-        );
+        throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.${fnName} ${field} must be a safe integer (actual: ${String(value)})`, 400, { pluginId, id, field });
       }
     }
-
-    // display copy fields: uniform display-metadata guard for every surface —
-    // when label / title / description is declared it must be a plain string or
-    // a supported-locale map with non-blank values (parseNonEmptyLocalizedText).
-    // Surface-specific required-ness stays in the dedicated validators below.
     for (const field of ['label', 'title', 'description'] as const) {
-      const value = spec[field];
-      if (value !== undefined && parseNonEmptyLocalizedText(value) === undefined) {
-        throw new HelmxError(
-          'invalid_ui_spec',
-          `plugin ${pluginId} ui.${fnName}  ${field} must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)`,
-          400,
-          { pluginId, id, field },
-        );
+      if (spec[field] !== undefined && parseNonEmptyLocalizedText(spec[field]) === undefined) {
+        throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.${fnName}  ${field} must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)`, 400, { pluginId, id, field });
       }
     }
 
     const lifecycleAssets = this.getPluginAssets?.(pluginId);
-    const clientRoot =
-      typeof clientAssets === 'string'
-        ? clientAssets
-        : (clientAssets?.clientRoot ?? lifecycleAssets?.clientRoot);
-    const prebuiltClientDir =
-      typeof clientAssets === 'object' && clientAssets !== null
-        ? (clientAssets.prebuiltClientDir ?? lifecycleAssets?.prebuiltClientDir)
-        : lifecycleAssets?.prebuiltClientDir;
+    const clientRoot = typeof clientAssets === 'string' ? clientAssets : (clientAssets?.clientRoot ?? lifecycleAssets?.clientRoot);
+    const prebuiltClientDir = typeof clientAssets === 'object' && clientAssets !== null
+      ? (clientAssets.prebuiltClientDir ?? lifecycleAssets?.prebuiltClientDir)
+      : lifecycleAssets?.prebuiltClientDir;
 
-    // Two-phase surface validation (see ui-spec-validators.ts): the descriptor phase of
-    // the surface decides whether its dedicated checks run before (early) or right after
-    // (late) the shared scope and client-ref validation.
     const ctx: UiSpecContext = {
       pluginId,
       fnName,
@@ -168,286 +111,143 @@ export class UiRegistry {
       siblings: list,
     };
     validateUiSpecEarly(surface, spec, id, ctx);
-
-    // Validate scope at registration time so invalid scopes cannot slip into rendering.
     assertConversationScope(pluginId, `Plugin ${pluginId} ui.${fnName}`, spec.scope);
 
-    // Client reference: definition must provide `clientRoot` or `prebuiltClientDir` and a valid relative `.ts/.tsx` module.
     const client = spec.client;
     if (client !== undefined) {
       if (clientRoot === undefined && prebuiltClientDir === undefined) {
-        throw new HelmxError(
-          'invalid_ui_spec',
-          `Plugin ${pluginId} ui.${fnName} declared a client reference, but definition did not provide clientRoot or prebuiltClientDir`,
-          400,
-          { pluginId },
-        );
+        throw new HelmxError('invalid_ui_spec', `Plugin ${pluginId} ui.${fnName} declared a client reference, but definition did not provide clientRoot or prebuiltClientDir`, 400, { pluginId });
       }
       if (!isPlainObject(client) || Object.keys(client).some((k) => k !== 'module' && k !== 'export')) {
         throw new HelmxError('invalid_ui_spec', `Plugin ${pluginId} ui.${fnName} client may only contain { module, export }`, 400);
       }
       const moduleRef = String(client.module ?? '');
       assertModuleRefShape(pluginId, moduleRef);
-      if (typeof client.export !== 'string' || client.export.length === 0 || !/^[A-Za-z0-9_$]+$/.test(client.export)) {
-        throw new HelmxError(
-          'invalid_ui_spec',
-          `Plugin ${pluginId} ui.${fnName} client.export must be a valid non-empty export identifier`,
-          400,
-        );
+      if (typeof client.export !== 'string' || !/^[A-Za-z0-9_$]+$/.test(client.export)) {
+        throw new HelmxError('invalid_ui_spec', `Plugin ${pluginId} ui.${fnName} client.export must be a valid non-empty export identifier`, 400);
       }
       if (prebuiltClientDir !== undefined) {
-        // Prebuilt track: verify manifest integrity, declared module, containment, backing files,
-        // and exported symbol upfront (reusing per-plugin cache across multiple `ctx.ui.*` surfaces
-        // and subsequent `precompileClientModules`) — no buildProvider needed and never falls back to clientRoot.
-        const { verified } = this.getOrVerifyPrebuiltEntry(
-          pluginId,
-          lifecycleAssets?.epoch,
-          prebuiltClientDir,
-          moduleRef,
-        );
-        const { entry } = verified;
+        const { entry } = this.getOrVerifyPrebuiltEntry(pluginId, lifecycleAssets?.epoch, prebuiltClientDir, moduleRef).verified;
         if (!entry.exports.includes(client.export)) {
-          throw new HelmxError(
-            'invalid_client_export',
-            `Plugin ${pluginId} ui.${fnName} prebuilt module ${moduleRef} does not export "${client.export}" (exports: ${entry.exports.join(', ') || 'none'})`,
-            422,
-            { pluginId, fnName, module: moduleRef, export: client.export, exports: entry.exports },
-          );
+          throw new HelmxError('invalid_client_export', `Plugin ${pluginId} ui.${fnName} prebuilt module ${moduleRef} does not export "${client.export}" (exports: ${entry.exports.join(', ') || 'none'})`, 422, {
+            pluginId, fnName, module: moduleRef, export: client.export, exports: entry.exports,
+          });
         }
-      } else if (this.buildProvider === undefined) {
-        // Require build port upfront for source-compiled plugins: fail registration rather than silently discarding client UI.
-        throw new HelmxError(
-          'unsupported_client_build',
-          `Plugin ${pluginId} ui.${fnName} declared a client reference, but host has no build port (PluginHostOptions.buildProvider) to compile client modules`,
-          501,
-          { pluginId, fnName, module: moduleRef },
-        );
+      } else if (!this.buildProvider) {
+        throw new HelmxError('unsupported_client_build', `Plugin ${pluginId} ui.${fnName} declared a client reference, but host has no build port (PluginHostOptions.buildProvider) to compile client modules`, 501, {
+          pluginId, fnName, module: moduleRef,
+        });
       }
     }
 
     validateUiSpecLate(surface, spec, id, ctx);
-
-    // declaration track path only accept can JSON serialization spec(HTTP/SSE directly JSON output);
-    // structuredClone accept Map/Set/Date but JSON.stringify will change shape lose data, must explicit reject.
-    // The client.tsx pipeline is owned by the web compiler (this module does not compile).
     let normalized: unknown;
     try {
       normalized = jsonClone(spec);
     } catch (err) {
       throw new HelmxError(
         'invalid_ui_spec',
-        `plugin ${pluginId} ui.${fnName} declaration spec must can JSON serialization (client.tsx reference please use client field)` +
-          `:${err instanceof Error ? err.message : String(err)}`,
+        `plugin ${pluginId} ui.${fnName} declaration spec must can JSON serialization (client.tsx reference please use client field):${err instanceof Error ? err.message : String(err)}`,
         400,
       );
     }
     list.push({ pluginId, surface, spec: normalized });
   }
 
-  /**
-   * Final cross-plugin uniqueness check across all enabled plugins (including `pending`):
-   * - `commandPalette` `slash` must be unique (`/completion` triggers must map unambiguously).
-   * - `commandPalette` `shortcut` must be unique across active plugins (normalizing `Mod`/`Ctrl`).
-   *
-   * Called by `PluginHost` at the synchronous enable commit point (`enabled = true`): checks during `define`
-   * only inspect the plugin itself (so default-disabled probes with `enabled: false` do not reserve global
-   * names). Concurrent enables may both pass `define`, but the serialized commit check guarantees at most one
-   * succeeds and subsequent ones reject and roll back. When `pending` is also in `activePluginIds`, skip
-   * iterating it directly so the final sweep checks it once without reporting self-collisions.
-   */
   assertCrossPluginUnique(pluginId: string, activePluginIds: Iterable<string>): void {
     const slashOwners = new Map<string, string>();
     const shortcutOwners = new Map<string, Array<{ pluginId: string; scopes: ReadonlySet<string> | null }>>();
-    const sweep = (ownerPluginId: string): void => {
-      const list = this.ui.get(ownerPluginId);
-      if (!list) return;
-      for (const u of list) {
+    const sweep = (ownerId: string): void => {
+      for (const u of this.ui.get(ownerId) ?? []) {
         if (u.surface !== 'commandPalette') continue;
         const spec = u.spec as { slash?: unknown; shortcut?: unknown; screenIds?: unknown };
         if (typeof spec.slash === 'string') {
           const prev = slashOwners.get(spec.slash);
           if (prev !== undefined) {
-            throw new HelmxError(
-              'duplicate_command_slash',
-              `plugin ${ownerPluginId} declaration command slash trigger term /${spec.slash} already by plugin ${prev} occupy`,
-              409,
-              { pluginId: ownerPluginId, slash: spec.slash, ownerPluginId: prev },
-            );
+            throw new HelmxError('duplicate_command_slash', `plugin ${ownerId} declaration command slash trigger term /${spec.slash} already by plugin ${prev} occupy`, 409, {
+              pluginId: ownerId, slash: spec.slash, ownerPluginId: prev,
+            });
           }
-          slashOwners.set(spec.slash, ownerPluginId);
+          slashOwners.set(spec.slash, ownerId);
         }
         if (typeof spec.shortcut === 'string') {
-          const scopes = resolveCommandShortcutScopes(ownerPluginId, spec.screenIds);
-          const conflictKey = pluginShortcutConflictKey(spec.shortcut, { allowBareKey: scopes !== null });
-          if (conflictKey !== null) {
-            const entries = shortcutOwners.get(conflictKey);
-            if (entries !== undefined) {
-              const collision = entries.find((entry) => commandShortcutScopesOverlap(entry.scopes, scopes));
-              if (collision !== undefined) {
-                throw new HelmxError(
-                  'duplicate_command_shortcut',
-                  `plugin ${ownerPluginId} declaration command shortcut ${spec.shortcut} already by plugin ${collision.pluginId} occupy`,
-                  409,
-                  { pluginId: ownerPluginId, shortcut: spec.shortcut, ownerPluginId: collision.pluginId },
-                );
-              }
-              entries.push({ pluginId: ownerPluginId, scopes });
-            } else {
-              shortcutOwners.set(conflictKey, [{ pluginId: ownerPluginId, scopes }]);
+          const scopes = resolveCommandShortcutScopes(ownerId, spec.screenIds);
+          const key = pluginShortcutConflictKey(spec.shortcut, { allowBareKey: scopes !== null });
+          if (key === null) continue;
+          const entries = shortcutOwners.get(key);
+          if (entries) {
+            const collision = entries.find((e) => commandShortcutScopesOverlap(e.scopes, scopes));
+            if (collision) {
+              throw new HelmxError('duplicate_command_shortcut', `plugin ${ownerId} declaration command shortcut ${spec.shortcut} already by plugin ${collision.pluginId} occupy`, 409, {
+                pluginId: ownerId, shortcut: spec.shortcut, ownerPluginId: collision.pluginId,
+              });
             }
+            entries.push({ pluginId: ownerId, scopes });
+          } else {
+            shortcutOwners.set(key, [{ pluginId: ownerId, scopes }]);
           }
         }
       }
     };
-    for (const activeId of activePluginIds) {
-      if (activeId === pluginId) continue;
-      sweep(activeId);
-    }
+    for (const activeId of activePluginIds) if (activeId !== pluginId) sweep(activeId);
     sweep(pluginId);
   }
 
   listUi(activePluginIds?: Iterable<string>): PluginUiContribution[] {
-    const out: PluginUiContribution[] = [];
-    if (activePluginIds) {
-      for (const pluginId of activePluginIds) {
-        const list = this.ui.get(pluginId);
-        if (!list) continue;
-        for (const u of list) out.push({ ...u, spec: structuredClone(u.spec) });
-      }
-      return out;
-    }
-    for (const list of this.ui.values()) {
-      for (const u of list) out.push({ ...u, spec: structuredClone(u.spec) });
-    }
-    return out;
+    const lists = activePluginIds ? [...activePluginIds].map((id) => this.ui.get(id)).filter((l): l is PluginUiContribution[] => Boolean(l)) : [...this.ui.values()];
+    return lists.flatMap((list) => list.map((u) => ({ ...u, spec: structuredClone(u.spec) })));
   }
 
   getUiByPlugin(pluginId: string): PluginUiContribution[] {
-    const list = this.ui.get(pluginId);
-    if (!list) return [];
-    return list.map((u) => ({ ...u, spec: structuredClone(u.spec) }));
+    return (this.ui.get(pluginId) ?? []).map((u) => ({ ...u, spec: structuredClone(u.spec) }));
   }
 
-  /** Distinct client module references declared by this plugin's UI contributions (in declaration order). */
   getDeclaredClientModules(pluginId: string): string[] {
-    const list = this.ui.get(pluginId);
-    if (!list || list.length === 0) return [];
     const seen = new Set<string>();
-    const modules: string[] = [];
-    for (const contribution of list) {
-      const client = (contribution.spec as { client?: { module?: unknown } }).client;
-      if (client && typeof client.module === 'string' && !seen.has(client.module)) {
-        seen.add(client.module);
-        modules.push(client.module);
-      }
+    for (const c of this.ui.get(pluginId) ?? []) {
+      const mod = (c.spec as { client?: { module?: unknown } }).client?.module;
+      if (typeof mod === 'string') seen.add(mod);
     }
-    return modules;
+    return [...seen];
   }
 
-  /** Return a snapshot of cached client module hashes (`moduleRef -> contentHash`), or undefined if none compiled. */
   getClientHashes(pluginId: string): Record<string, string> | undefined {
     const hashes = this.clientHashes.get(pluginId);
-    if (!hashes || hashes.size === 0) return undefined;
-    return Object.fromEntries(hashes);
+    return hashes && hashes.size > 0 ? Object.fromEntries(hashes) : undefined;
   }
 
-  /**
-   * Compile every declared client UI module for `pluginId` during registration/enable/reload
-   * and cache the resulting `contentHash` map on `UiRegistry`. Failures propagate without
-   * swallowing or fabricating hashes.
-   */
   async precompileClientModules(pluginId: string, options: ClientLifecycleLookup): Promise<void> {
-    if (options.isDisposed()) {
-      throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
-    }
+    if (options.isDisposed()) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
     const modules = this.getDeclaredClientModules(pluginId);
-    if (modules.length === 0) {
-      this.clientHashes.delete(pluginId);
-      return;
-    }
+    if (modules.length === 0) { this.clientHashes.delete(pluginId); return; }
     const compiled = await Promise.all(
-      modules.map(async (moduleRef) => {
-        const bundle = await this.compileModuleChecked(pluginId, moduleRef, options, 'defining-or-idle', true);
-        return [moduleRef, bundle.contentHash] as const;
-      }),
+      modules.map(async (m) => [m, (await this.compileModuleChecked(pluginId, m, options, 'defining-or-idle', true)).contentHash] as const),
     );
-    if (options.isDisposed()) {
-      throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
-    }
-    const hashes = new Map<string, string>();
-    for (const [moduleRef, contentHash] of compiled) {
-      hashes.set(moduleRef, contentHash);
-    }
-    this.clientHashes.set(pluginId, hashes);
+    if (options.isDisposed()) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
+    this.clientHashes.set(pluginId, new Map(compiled));
   }
 
-  private assertClientLifecyclePhase(
-    pluginId: string,
-    moduleRef: string,
-    options: ClientLifecycleLookup,
-    allowedPhases: 'idle-only' | 'defining-or-idle',
-  ) {
-    if (options.isDisposed()) {
-      throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
-    }
+  private assertClientPhase(pluginId: string, moduleRef: string, options: ClientLifecycleLookup, allowed: 'idle-only' | 'defining-or-idle') {
+    if (options.isDisposed()) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
     const info = options.getPluginLifecycle(pluginId);
-    const phaseOk =
-      info !== undefined &&
-      ((info.enabled && info.phase === 'idle') || (allowedPhases === 'defining-or-idle' && info.phase === 'defining'));
-    if (!phaseOk) {
-      throw new HelmxError('plugin_client_unavailable', `Plugin ${pluginId} is not enabled; client module unavailable`, 409, {
-        pluginId,
-        module: moduleRef,
-      });
+    if (!info || !((info.enabled && info.phase === 'idle') || (allowed === 'defining-or-idle' && info.phase === 'defining'))) {
+      throw new HelmxError('plugin_client_unavailable', `Plugin ${pluginId} is not enabled; client module unavailable`, 409, { pluginId, module: moduleRef });
     }
     return info;
   }
 
-  private getOrLoadPrebuiltState(
-    pluginId: string,
-    epoch: number | undefined,
-    prebuiltClientDir: string,
-  ): CachedPrebuiltPlugin {
-    const existing = this.prebuiltCache.get(pluginId);
-    if (
-      existing !== undefined &&
-      existing.prebuiltClientDir === prebuiltClientDir &&
-      (existing.epoch === epoch || existing.epoch === undefined)
-    ) {
-      if (existing.epoch === undefined && epoch !== undefined) {
-        existing.epoch = epoch;
-      }
-      return existing;
+  private getOrVerifyPrebuiltEntry(pluginId: string, epoch: number | undefined, prebuiltClientDir: string, moduleRef: string) {
+    let state = this.prebuiltCache.get(pluginId);
+    if (!state || state.prebuiltClientDir !== prebuiltClientDir || (state.epoch !== epoch && state.epoch !== undefined)) {
+      const { rootReal, manifest } = readPrebuiltClientManifest(prebuiltClientDir, pluginId);
+      state = { epoch, prebuiltClientDir, rootReal, manifest, verifiedEntries: new Map(), bundles: new Map() };
+      this.prebuiltCache.set(pluginId, state);
+    } else if (state.epoch === undefined && epoch !== undefined) {
+      state.epoch = epoch;
     }
-    const { rootReal, manifest } = readPrebuiltClientManifest(prebuiltClientDir, pluginId);
-    const created: CachedPrebuiltPlugin = {
-      epoch,
-      prebuiltClientDir,
-      rootReal,
-      manifest,
-      verifiedEntries: new Map(),
-      bundles: new Map(),
-    };
-    this.prebuiltCache.set(pluginId, created);
-    return created;
-  }
-
-  private getOrVerifyPrebuiltEntry(
-    pluginId: string,
-    epoch: number | undefined,
-    prebuiltClientDir: string,
-    moduleRef: string,
-  ): { state: CachedPrebuiltPlugin; verified: VerifiedPrebuiltEntry } {
-    const state = this.getOrLoadPrebuiltState(pluginId, epoch, prebuiltClientDir);
     let verified = state.verifiedEntries.get(moduleRef);
-    if (verified === undefined) {
-      verified = assertPrebuiltEntryIntegrity(
-        state.rootReal,
-        prebuiltClientDir,
-        moduleRef,
-        state.manifest,
-        pluginId,
-      );
+    if (!verified) {
+      verified = assertPrebuiltEntryIntegrity(state.rootReal, prebuiltClientDir, moduleRef, state.manifest, pluginId);
       state.verifiedEntries.set(moduleRef, verified);
     }
     return { state, verified };
@@ -457,205 +257,89 @@ export class UiRegistry {
     pluginId: string,
     moduleRef: string,
     options: ClientLifecycleLookup,
-    allowedPhases: 'idle-only' | 'defining-or-idle',
+    allowed: 'idle-only' | 'defining-or-idle',
     metadataOnly = false,
   ): Promise<PluginClientBundle> {
     assertModuleRefShape(pluginId, moduleRef);
-    const info = this.assertClientLifecyclePhase(pluginId, moduleRef, options, allowedPhases);
+    const info = this.assertClientPhase(pluginId, moduleRef, options, allowed);
     if (info.prebuiltClientDir !== undefined) {
-      const { state, verified } = this.getOrVerifyPrebuiltEntry(
-        pluginId,
-        info.epoch,
-        info.prebuiltClientDir,
-        moduleRef,
-      );
-      if (metadataOnly) {
-        return {
-          code: '',
-          contentHash: verified.entry.contentHash,
-          exports: [...verified.entry.exports],
-        };
-      }
+      const { state, verified } = this.getOrVerifyPrebuiltEntry(pluginId, info.epoch, info.prebuiltClientDir, moduleRef);
+      if (metadataOnly) return { code: '', contentHash: verified.entry.contentHash, exports: [...verified.entry.exports] };
       const cacheKey = `${moduleRef}\0`;
       let bundle = state.bundles.get(cacheKey);
-      if (bundle === undefined) {
-        bundle = materializePrebuiltBundle(info.prebuiltClientDir, moduleRef, verified, undefined, pluginId);
-        state.bundles.set(cacheKey, bundle);
-      }
+      if (!bundle) state.bundles.set(cacheKey, (bundle = materializePrebuiltBundle(info.prebuiltClientDir, moduleRef, verified, undefined, pluginId)));
       return bundle;
     }
-    const clientRoot = info.clientRoot;
-    if (clientRoot === undefined) {
-      throw new HelmxError('plugin_client_unavailable', `Plugin ${pluginId} did not declare clientRoot`, 404, { pluginId });
+    if (!info.clientRoot) throw new HelmxError('plugin_client_unavailable', `Plugin ${pluginId} did not declare clientRoot`, 404, { pluginId });
+    if (!this.buildProvider) {
+      throw new HelmxError('unsupported_client_build', `Host has not wired plugin build port (PluginHostOptions.buildProvider): cannot serve client module ${moduleRef} for plugin ${pluginId}`, 501, { pluginId, module: moduleRef });
     }
-    const identity = info.identity;
-    const epoch = info.epoch;
-    // Build port is injected via PluginHostOptions; never fabricate empty artifacts when missing.
-    const provider = this.buildProvider;
-    if (provider === undefined) {
-      throw new HelmxError(
-        'unsupported_client_build',
-        `Host has not wired plugin build port (PluginHostOptions.buildProvider): cannot serve client module ${moduleRef} for plugin ${pluginId}`,
-        501,
-        { pluginId, module: moduleRef },
-      );
-    }
-    // Managed npm dependencies declared in manifest -> resolved relative to plugin directory.
-    const npmRoots: PluginClientNpmRoot[] = clientNpmRootsOf(info.npmDependencies);
-    const result = await provider.compileClientModule({
+    const result = await this.buildProvider.compileClientModule({
       pluginId,
-      clientRoot,
+      clientRoot: info.clientRoot,
       moduleRef,
       cacheDir: options.dataDir,
-      npmRoots,
+      npmRoots: clientNpmRootsOf(info.npmDependencies),
     });
-    const current = options.getPluginLifecycle(pluginId);
-    const currentPhaseOk =
-      current !== undefined &&
-      ((current.enabled && current.phase === 'idle') ||
-        (allowedPhases === 'defining-or-idle' && current.phase === 'defining'));
-    if (
-      options.isDisposed() ||
-      !currentPhaseOk ||
-      current.identity !== identity ||
-      current.epoch !== epoch
-    ) {
-      throw new HelmxError(
-        'plugin_client_unavailable',
-        `plugin ${pluginId} was deactivated or entered a new enable cycle before client module compilation completed; discarding artifact`,
-        409,
-        { pluginId, module: moduleRef },
-      );
+    const cur = options.getPluginLifecycle(pluginId);
+    const curOk = cur !== undefined && ((cur.enabled && cur.phase === 'idle') || (allowed === 'defining-or-idle' && cur.phase === 'defining'));
+    if (options.isDisposed() || !curOk || cur.identity !== info.identity || cur.epoch !== info.epoch) {
+      throw new HelmxError('plugin_client_unavailable', `plugin ${pluginId} was deactivated or entered a new enable cycle before client module compilation completed; discarding artifact`, 409, { pluginId, module: moduleRef });
     }
-    if (typeof result.contentHash !== 'string' || result.contentHash.length === 0) {
-      throw new HelmxError(
-        'client_compile_failed',
-        `plugin ${pluginId} client module ${moduleRef} produced invalid empty contentHash`,
-        500,
-        { pluginId, module: moduleRef },
-      );
+    if (typeof result.contentHash !== 'string' || !result.contentHash) {
+      throw new HelmxError('client_compile_failed', `plugin ${pluginId} client module ${moduleRef} produced invalid empty contentHash`, 500, { pluginId, module: moduleRef });
     }
     return result;
   }
 
-  private assertClientModuleHashMatches(
-    pluginId: string,
-    moduleRef: string,
-    actualHash: string,
-    requestedHash: string | undefined,
-    chunk: string | undefined,
-  ): void {
-    if (requestedHash === undefined || (requestedHash.length > 0 && requestedHash === actualHash)) {
-      return;
-    }
+  private assertHashMatches(pluginId: string, moduleRef: string, actualHash: string, requestedHash: string | undefined, chunk: string | undefined): void {
+    if (requestedHash === undefined || (requestedHash.length > 0 && requestedHash === actualHash)) return;
     if (chunk !== undefined) {
-      throw new HelmxError(
-        'client_chunk_stale',
-        `plugin ${pluginId} requested chunk hash (${requestedHash}) does not match current artifact hash (${actualHash})`,
-        409,
-        { pluginId, module: moduleRef, chunk, hash: requestedHash, currentHash: actualHash },
-      );
+      throw new HelmxError('client_chunk_stale', `plugin ${pluginId} requested chunk hash (${requestedHash}) does not match current artifact hash (${actualHash})`, 409, {
+        pluginId, module: moduleRef, chunk, hash: requestedHash, currentHash: actualHash,
+      });
     }
-    throw new HelmxError(
-      'client_module_stale',
-      `plugin ${pluginId} requested client module hash (${requestedHash}) does not match current artifact hash (${actualHash})`,
-      409,
-      { pluginId, module: moduleRef, hash: requestedHash, currentHash: actualHash },
-    );
+    throw new HelmxError('client_module_stale', `plugin ${pluginId} requested client module hash (${requestedHash}) does not match current artifact hash (${actualHash})`, 409, {
+      pluginId, module: moduleRef, hash: requestedHash, currentHash: actualHash,
+    });
   }
 
-  async getClientModule(
-    pluginId: string,
-    moduleRef: string,
-    options: ClientModuleOptions,
-  ): Promise<PluginClientBundle> {
-    if (options.isDisposed()) {
-      throw new HelmxError('plugin_host_disposed', 'PluginHost is already disposed', 409);
-    }
+  async getClientModule(pluginId: string, moduleRef: string, options: ClientModuleOptions): Promise<PluginClientBundle> {
+    if (options.isDisposed()) throw new HelmxError('plugin_host_disposed', 'PluginHost is already disposed', 409);
     assertModuleRefShape(pluginId, moduleRef);
-    if (options.chunk !== undefined) {
-      if (
-        typeof options.chunk !== 'string' ||
-        !/^[A-Za-z0-9._-]+\.js$/.test(options.chunk) ||
-        options.chunk.includes('..')
-      ) {
-        throw new HelmxError(
-          'invalid_client_module',
-          `plugin ${pluginId} invalid chunk module name (must match /^[A-Za-z0-9._-]+\\.js$/ and exclude ..): ${String(options.chunk)}`,
-          400,
-          { pluginId, chunk: String(options.chunk) },
-        );
-      }
+    if (options.chunk !== undefined && (typeof options.chunk !== 'string' || !/^[A-Za-z0-9._-]+\.js$/.test(options.chunk) || options.chunk.includes('..'))) {
+      throw new HelmxError('invalid_client_module', `plugin ${pluginId} invalid chunk module name (must match /^[A-Za-z0-9._-]+\\.js$/ and exclude ..): ${String(options.chunk)}`, 400, {
+        pluginId, chunk: String(options.chunk),
+      });
     }
-    const info = this.assertClientLifecyclePhase(pluginId, moduleRef, options, 'idle-only');
+    const info = this.assertClientPhase(pluginId, moduleRef, options, 'idle-only');
     if (info.prebuiltClientDir !== undefined) {
-      const { state, verified } = this.getOrVerifyPrebuiltEntry(
-        pluginId,
-        info.epoch,
-        info.prebuiltClientDir,
-        moduleRef,
-      );
-      const trackedHashes = this.clientHashes.get(pluginId);
-      if (trackedHashes?.has(moduleRef)) {
-        trackedHashes.set(moduleRef, verified.entry.contentHash);
-      }
-      this.assertClientModuleHashMatches(
-        pluginId,
-        moduleRef,
-        verified.entry.contentHash,
-        options.hash,
-        options.chunk,
-      );
+      const { state, verified } = this.getOrVerifyPrebuiltEntry(pluginId, info.epoch, info.prebuiltClientDir, moduleRef);
+      if (this.clientHashes.get(pluginId)?.has(moduleRef)) this.clientHashes.get(pluginId)!.set(moduleRef, verified.entry.contentHash);
+      this.assertHashMatches(pluginId, moduleRef, verified.entry.contentHash, options.hash, options.chunk);
       if (options.chunk !== undefined && !verified.chunkPaths.has(options.chunk)) {
-        throw new HelmxError(
-          'client_chunk_not_found',
-          `plugin ${pluginId} module ${moduleRef} did not generate chunk: ${options.chunk}`,
-          404,
-          { pluginId, prebuiltDir: info.prebuiltClientDir, module: moduleRef, chunk: options.chunk },
-        );
+        throw new HelmxError('client_chunk_not_found', `plugin ${pluginId} module ${moduleRef} did not generate chunk: ${options.chunk}`, 404, {
+          pluginId, prebuiltDir: info.prebuiltClientDir, module: moduleRef, chunk: options.chunk,
+        });
       }
-      if (options.metadataOnly === true) {
-        return {
-          code: '',
-          contentHash: verified.entry.contentHash,
-          exports: options.chunk !== undefined ? [] : [...verified.entry.exports],
-        };
-      }
+      if (options.metadataOnly) return { code: '', contentHash: verified.entry.contentHash, exports: options.chunk !== undefined ? [] : [...verified.entry.exports] };
       const cacheKey = `${moduleRef}\0${options.chunk ?? ''}`;
       let bundle = state.bundles.get(cacheKey);
-      if (bundle === undefined) {
-        bundle = materializePrebuiltBundle(info.prebuiltClientDir, moduleRef, verified, options.chunk, pluginId);
-        state.bundles.set(cacheKey, bundle);
-      }
+      if (!bundle) state.bundles.set(cacheKey, (bundle = materializePrebuiltBundle(info.prebuiltClientDir, moduleRef, verified, options.chunk, pluginId)));
       return bundle;
     }
     const result = await this.compileModuleChecked(pluginId, moduleRef, options, 'idle-only');
-    // Keep precompiled hash map aligned when a declared module is recompiled after source edit.
-    const trackedHashes = this.clientHashes.get(pluginId);
-    if (trackedHashes?.has(moduleRef)) {
-      trackedHashes.set(moduleRef, result.contentHash);
-    }
-
-    this.assertClientModuleHashMatches(pluginId, moduleRef, result.contentHash, options.hash, options.chunk);
-
+    if (this.clientHashes.get(pluginId)?.has(moduleRef)) this.clientHashes.get(pluginId)!.set(moduleRef, result.contentHash);
+    this.assertHashMatches(pluginId, moduleRef, result.contentHash, options.hash, options.chunk);
     if (options.chunk !== undefined) {
       const chunkData = result.chunks?.[options.chunk];
       if (!chunkData) {
-        throw new HelmxError(
-          'client_chunk_not_found',
-          `plugin ${pluginId} module ${moduleRef} did not generate chunk: ${options.chunk}`,
-          404,
-          { pluginId, module: moduleRef, chunk: options.chunk },
-        );
+        throw new HelmxError('client_chunk_not_found', `plugin ${pluginId} module ${moduleRef} did not generate chunk: ${options.chunk}`, 404, {
+          pluginId, module: moduleRef, chunk: options.chunk,
+        });
       }
-      return {
-        code: chunkData.code,
-        contentHash: result.contentHash,
-        gzipped: chunkData.gzipped,
-        exports: [],
-      };
+      return { code: chunkData.code, contentHash: result.contentHash, gzipped: chunkData.gzipped, exports: [] };
     }
-
     return result;
   }
 

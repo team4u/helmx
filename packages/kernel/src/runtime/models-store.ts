@@ -1,83 +1,45 @@
 /**
- * File-backed dynamic model catalog cache (`models-store.json`): durable `ModelsStore` implementation for pi-ai.
- *
- * Responsibilities:
- * - Persist dynamic catalog entries (`ModelsStoreEntry`: models/etag/lastModified/checkedAt) keyed by
- *   `providerId`, enabling offline restoration via `models.refresh({ allowNetwork: false })` after restart;
- * - Serialize read/write/delete per canonical file path inside the process via `withFileLock` + atomic
- *   writes (`0600`) so concurrent updates never clobber each other;
- * - Return an empty catalog when the file is missing (`ENOENT`); explicitly throw
- *   `HelmxError('models_store_corrupted')` on malformed JSON or a non-plain-object top-level value rather
- *   than silently treating it as empty (honesty discipline).
- *
- * This file contains no secrets (model catalog metadata is non-secret; `0600` is purely a consistency guard).
+ * File-backed dynamic model catalog cache (`models-store.json`): durable `ModelsStore` implementation.
  */
-
 import type { Models, ModelsStore, ModelsStoreEntry } from '@earendil-works/pi-ai'
+import { atomicWriteJson, withFileLock } from '@helmx/env-io'
 import { HelmxError } from '@helmx/protocol'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { atomicWriteJson, withFileLock } from '@helmx/env-io'
 
-/** Top-level shape: `providerId` -> persisted catalog entry. */
 type StoreShape = Record<string, ModelsStoreEntry>
-
-/** `ModelsStore.update` mutator: `undefined` = no-op; `null` = delete; object = write. */
 type Mutation = (current: ModelsStoreEntry | undefined) => Promise<ModelsStoreEntry | null | undefined> | ModelsStoreEntry | null | undefined
 
-/** ENOENT predicate (missing file is a valid empty catalog; all other read errors are rethrown as-is). */
-function isNoSuchFileError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    (err as { code?: unknown }).code === 'ENOENT'
-  )
-}
-
-/** Read and parse `models-store.json`; throws `models_store_corrupted` on corruption (never silently treated as empty). */
 async function loadRaw(path: string): Promise<StoreShape> {
   let text: string
   try {
     text = await readFile(path, 'utf8')
   } catch (err) {
-    if (isNoSuchFileError(err)) return {}
+    if (typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ENOENT') return {}
     throw err
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch (err) {
-    throw new HelmxError(
-      'models_store_corrupted',
-      `models-store.json is not valid JSON (${path}): ${err instanceof Error ? err.message : String(err)}`,
-      500,
-    )
+    throw new HelmxError('models_store_corrupted', `models-store.json is not valid JSON (${path}): ${err instanceof Error ? err.message : String(err)}`, 500)
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new HelmxError(
-      'models_store_corrupted',
-      `models-store.json top-level value must be an object (providerId -> catalog entry): ${path}`,
-      500,
-    )
+    throw new HelmxError('models_store_corrupted', `models-store.json top-level value must be an object (providerId -> catalog entry): ${path}`, 500)
   }
   return parsed as StoreShape
 }
 
-/**
- * File-backed `ModelsStore` (for single Hub process usage; cross-process concurrent writes are outside
- * this contract — the CLI always triggers kernel refresh via HTTP instead of writing this file directly).
- */
 class FileModelsStore implements ModelsStore {
   private readonly path: string
-
   constructor(dataDir: string) {
     this.path = join(dataDir, 'models-store.json')
   }
 
   async read(providerId: string): Promise<ModelsStoreEntry | undefined> {
     return withFileLock(this.path, async () => {
-      const current = await loadRaw(this.path)
-      return current[providerId] !== undefined ? structuredClone(current[providerId]) : undefined
+      const entry = (await loadRaw(this.path))[providerId]
+      return entry !== undefined ? structuredClone(entry) : undefined
     })
   }
 
@@ -89,7 +51,6 @@ class FileModelsStore implements ModelsStore {
     await this.update(providerId, () => null)
   }
 
-  /** Read-modify-write under lock: `undefined` = no-op; `null` = delete; object = atomic write. */
   async update(providerId: string, fn: Mutation): Promise<void> {
     await withFileLock(this.path, async () => {
       const current = await loadRaw(this.path)
@@ -102,21 +63,15 @@ class FileModelsStore implements ModelsStore {
   }
 }
 
-/** Factory helper aligned with other service-layer store constructors (`dataDir` -> `FileModelsStore`). */
 export function createFileModelsStore(dataDir: string): FileModelsStore {
   return new FileModelsStore(dataDir)
 }
 
-/** Startup corruption check for `models-store.json` (open phase; matches `ModelRegistry` logic). */
 export async function assertModelsStoreHealthyAtBoot(models: Models): Promise<void> {
   const result = await models.refresh({ allowNetwork: false })
   for (const [, err] of result.errors) {
     if (err instanceof HelmxError && err.code === 'models_store_corrupted') {
-      throw new HelmxError(
-        'models_store_corrupted',
-        `models-store.json is corrupted (discovered while reading): ${err.message}`,
-        500,
-      )
+      throw new HelmxError('models_store_corrupted', `models-store.json is corrupted (discovered while reading): ${err.message}`, 500)
     }
   }
 }

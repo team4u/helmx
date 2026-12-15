@@ -1,7 +1,7 @@
 /**
- * host-api: constructs the plugin-facing `ctx.host` facade, forwarding explicitly to backend ports
- * and grouped by the protocol capability domains (`HelmxHostApi` slices): Core / Trigger /
- * Conversation / Ask / Agent / Action / Asset / Env.
+ * host-api: constructs the plugin-facing `ctx.host` facade, descriptor-driving uniform pass-through
+ * ports while keeping explicit security wrappers for callback-bearing methods, `STOP_WINDOW_HOST_CALLS`,
+ * `callerPluginId` stamping, and `redactJsonValue`.
  */
 import {
   HelmxError,
@@ -27,7 +27,6 @@ import {
   type ScopedNodeFs,
   type ScopedProcessTokenHandle,
   type TargetPathRef,
-  type TurnRequestContext,
 } from '@helmx/protocol';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import {
@@ -42,7 +41,6 @@ import {
   STOP_WINDOW_HOST_CALLS,
   type PluginHostBackend,
   type PluginHostOptionalFunctionPort,
-  type PluginHostOptionalFunctionPortCall,
   type PluginHostOptions,
   type PluginState,
 } from './types.js';
@@ -50,31 +48,16 @@ import {
 export interface HostApiDependencies {
   backend: PluginHostBackend;
   tracker: PluginTaskTracker;
-  /** Only `redactText` is consumed here (applied to `ctx.host.invokeAction` outputs). */
   options: Pick<PluginHostOptions, 'redactText'>;
   plugins: Map<string, PluginState>;
   list(): PluginSummary[];
   listUi(): PluginUiContribution[];
   listActions(): ActionManifest[];
-  invokeAction(
-    targetPluginId: string,
-    actionId: string,
-    input: unknown,
-    context?: PluginActionContext,
-  ): Promise<unknown>;
-  prepareAction(
-    targetPluginId: string,
-    actionId: string,
-    input: unknown,
-    context?: PluginActionContext,
-  ): { idempotent: boolean };
+  invokeAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>;
+  prepareAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean };
   assertContextUsable(state: PluginState, epoch: number, what: string): void;
 }
 
-/**
- * Controlled `ExecutionEnv` proxy: validates epoch on every method call (invalidated on disable/re-enable)
- * and tracks async calls via `PluginTaskTracker`, preserving full `ExecutionEnv` method signatures.
- */
 function createControlledExecutionEnv(
   state: PluginState,
   epoch: number,
@@ -87,20 +70,22 @@ function createControlledExecutionEnv(
       const value = Reflect.get(target, prop, target);
       if (typeof value !== 'function') return value;
       const name = String(prop);
-      const fn = value as (...args: unknown[]) => unknown;
       const wrapped = (...args: unknown[]): unknown => {
         deps.assertContextUsable(state, epoch, `host.executionEnv.${name}`);
-        const result = fn.apply(target, args);
-        if (result instanceof Promise) {
-          return deps.tracker.withTask(pluginId, `host.executionEnv.${name}`, () => result);
-        }
-        return result;
+        const result = (value as (...a: unknown[]) => unknown).apply(target, args);
+        return result instanceof Promise ? deps.tracker.withTask(pluginId, `host.executionEnv.${name}`, () => result) : result;
       };
       Object.defineProperty(wrapped, 'name', { value: name, configurable: true });
       return wrapped;
     },
   });
 }
+
+const SCOPED_FS_PASSTHROUGH = [
+  'canonicalRoot', 'stat', 'readText', 'readTextTail', 'writeTextCas', 'createExclusive',
+  'writeBinary', 'openBinaryStream', 'removeFile', 'renameFile', 'createDir', 'renameDir',
+  'removeDir', 'listDir', 'scanTree',
+] as const;
 
 function createControlledScopedNodeFs(
   state: PluginState,
@@ -113,15 +98,11 @@ function createControlledScopedNodeFs(
     deps.assertContextUsable(state, epoch, `host.scopedFs.${name}`);
     return deps.tracker.withTask(pluginId, `host.scopedFs.${name}`, op);
   };
-  return {
+  const out: Record<string, unknown> = {
     nodeId: fs.nodeId,
     rootPath: fs.rootPath,
-    canonicalRoot: (signal) => run('canonicalRoot', () => fs.canonicalRoot(signal)),
-    stat: (relPath, signal) => run('stat', () => fs.stat(relPath, signal)),
-    readText: (relPath, opts) => run('readText', () => fs.readText(relPath, opts)),
-    readTextTail: (relPath, opts) => run('readTextTail', () => fs.readTextTail(relPath, opts)),
-    writeTextCas: (relPath, content, opts) => run('writeTextCas', () => fs.writeTextCas(relPath, content, opts)),
-    updateTextCas: (relPath, updater, opts) =>
+    // Explicit callback security wrappers: re-verify plugin epoch inside user callbacks.
+    updateTextCas: (relPath: string, updater: Parameters<ScopedNodeFs['updateTextCas']>[1], opts?: Parameters<ScopedNodeFs['updateTextCas']>[2]) =>
       run('updateTextCas', () =>
         fs.updateTextCas(
           relPath,
@@ -132,7 +113,7 @@ function createControlledScopedNodeFs(
           opts,
         ),
       ),
-    editText: (relPath, edits, opts) =>
+    editText: (relPath: string, edits: Parameters<ScopedNodeFs['editText']>[1], opts?: Parameters<ScopedNodeFs['editText']>[2]) =>
       run('editText', () =>
         fs.editText(
           relPath,
@@ -148,46 +129,28 @@ function createControlledScopedNodeFs(
             : opts,
         ),
       ),
-    createExclusive: (relPath, content, opts) => run('createExclusive', () => fs.createExclusive(relPath, content, opts)),
-    writeBinary: (relPath, bytes, opts) => run('writeBinary', () => fs.writeBinary(relPath, bytes, opts)),
-    openBinaryStream: (relPath, opts) => run('openBinaryStream', () => fs.openBinaryStream(relPath, opts)),
-    removeFile: (relPath, opts) => run('removeFile', () => fs.removeFile(relPath, opts)),
-    renameFile: (fromRelPath, toRelPath, opts) => run('renameFile', () => fs.renameFile(fromRelPath, toRelPath, opts)),
-    createDir: (relPath, opts) => run('createDir', () => fs.createDir(relPath, opts)),
-    renameDir: (fromRelPath, toRelPath, opts) => run('renameDir', () => fs.renameDir(fromRelPath, toRelPath, opts)),
-    removeDir: (relPath, opts) => run('removeDir', () => fs.removeDir(relPath, opts)),
-    listDir: (relDirPath, signal) => run('listDir', () => fs.listDir(relDirPath, signal)),
-    scanTree: (opts, signal) => run('scanTree', () => fs.scanTree(opts, signal)),
   };
+  for (const name of SCOPED_FS_PASSTHROUGH) {
+    const fn = fs[name] as (...args: unknown[]) => Promise<unknown>;
+    out[name] = (...args: unknown[]) => run(name, () => fn.apply(fs, args));
+  }
+  return out as unknown as ScopedNodeFs;
 }
 
-/**
- * Constructs `ctx.host`: forwards every method to backend ports, wraps lifecycle resources
- * (`manageConversation` / `onEvent` / `secrets.addRedaction`) with epoch guards and idempotent release,
- * and tracks in-flight calls in `PluginTaskTracker`. Optional backend function ports are produced by
- * `optionalPort` (late-bound, explicit 501); `nodeIpc` / `openTunnel` keep their bespoke 501 codes.
- */
 export interface NormalizedAgentReportOptions {
-  readonly requestId: string
-  readonly whenBusy: 'followUp' | 'steer'
-  readonly meta: {
-    readonly renderer: string
-    readonly [key: string]: unknown
-  }
+  readonly requestId: string;
+  readonly whenBusy: 'followUp' | 'steer';
+  readonly meta: { readonly renderer: string; readonly [key: string]: unknown };
 }
 
 const AGENT_REPORT_OPTIONS_VALIDATOR = compileValidator(
   s.object({
     requestId: s.string({ pattern: /\S/ }),
     whenBusy: s.optional(s.enum(['followUp', 'steer'] as const)),
-    meta: s.object(
-      { renderer: s.string({ pattern: /\S/ }) },
-      { additionalProperties: true },
-    ),
+    meta: s.object({ renderer: s.string({ pattern: /\S/ }) }, { additionalProperties: true }),
   }),
 );
 
-/** Validates and normalizes `deliverAgentReport` options at both host and service boundaries. */
 export function normalizeAgentReportOptions(
   conversationId: number,
   text: string,
@@ -203,50 +166,22 @@ export function normalizeAgentReportOptions(
     const detail = formatValidationIssues(AGENT_REPORT_OPTIONS_VALIDATOR.errors(opts)) || 'invalid options';
     throw new HelmxError('validation_error', `deliverAgentReport ${detail}`, 400);
   }
-  return {
-    requestId: opts.requestId,
-    whenBusy: opts.whenBusy ?? 'followUp',
-    meta: { ...opts.meta, renderer: opts.meta.renderer },
-  };
+  return { requestId: opts.requestId, whenBusy: opts.whenBusy ?? 'followUp', meta: { ...opts.meta, renderer: opts.meta.renderer } };
 }
 
-/**
- * Validates and normalizes a plugin's `issueScopedProcessToken(scope)` request:
- * - Stamps/verifies unforgeable `principal` (`plugin:<pluginId>:<subject>` for non-builtin plugins;
- *   builtin plugins may delegate cross-plugin principals such as `plugin:builtin:swarm:<groupId>:<member>`);
- * - Enforces exact `<pluginId>.<actionId>` whitelist (no wildcards), permanent exclusion of credentials/auth/asks
- *   decisions and non-`public` actions, and self-plugin-only action scope for non-builtin plugins.
- */
 function normalizeScopedTokenRequest(
   callingPluginId: string,
   scope: ProcessTokenScope,
   registeredActions: readonly ActionManifest[],
 ): ProcessTokenScope {
   if (typeof scope?.nodeId !== 'string' || !isValidNodeId(scope.nodeId)) {
-    throw new HelmxError(
-      'validation_error',
-      `issueScopedProcessToken nodeId must be a valid node ID, got ${String(scope?.nodeId)}`,
-      400,
-    );
+    throw new HelmxError('validation_error', `issueScopedProcessToken nodeId must be a valid node ID, got ${String(scope?.nodeId)}`, 400);
   }
-  if (
-    scope.conversationId !== undefined &&
-    (typeof scope.conversationId !== 'number' ||
-      !Number.isSafeInteger(scope.conversationId) ||
-      scope.conversationId <= 0)
-  ) {
-    throw new HelmxError(
-      'validation_error',
-      `issueScopedProcessToken conversationId must be a positive safe integer, got ${String(scope.conversationId)}`,
-      400,
-    );
+  if (scope.conversationId !== undefined && (typeof scope.conversationId !== 'number' || !Number.isSafeInteger(scope.conversationId) || scope.conversationId <= 0)) {
+    throw new HelmxError('validation_error', `issueScopedProcessToken conversationId must be a positive safe integer, got ${String(scope.conversationId)}`, 400);
   }
   if (typeof scope.principal !== 'string' || !SCOPED_PRINCIPAL_RE.test(scope.principal)) {
-    throw new HelmxError(
-      'validation_error',
-      `issueScopedProcessToken principal must match ${SCOPED_PRINCIPAL_RE.source} (no '~' or whitespace)`,
-      400,
-    );
+    throw new HelmxError('validation_error', `issueScopedProcessToken principal must match ${SCOPED_PRINCIPAL_RE.source} (no '~' or whitespace)`, 400);
   }
 
   const isBuiltinCaller = isBuiltinNamespace(callingPluginId);
@@ -255,101 +190,72 @@ function normalizeScopedTokenRequest(
     const ownPrefix = `plugin:${callingPluginId}:`;
     if (!isBuiltinCaller) {
       if (!scope.principal.startsWith(ownPrefix) || scope.principal.length <= ownPrefix.length) {
-        throw new HelmxError(
-          'forbidden',
-          `Plugin ${callingPluginId} cannot issue scoped tokens for principal '${scope.principal}'`,
-          403,
-          { pluginId: callingPluginId, principal: scope.principal },
-        );
+        throw new HelmxError('forbidden', `Plugin ${callingPluginId} cannot issue scoped tokens for principal '${scope.principal}'`, 403, {
+          pluginId: callingPluginId,
+          principal: scope.principal,
+        });
       }
     } else {
       const rest = scope.principal.slice('plugin:'.length);
       const sep = rest.indexOf(':');
       if (sep <= 0 || sep >= rest.length - 1) {
-        throw new HelmxError(
-          'validation_error',
-          `Scoped process token principal '${scope.principal}' must have format plugin:<pluginId>:<subject>`,
-          400,
-        );
+        throw new HelmxError('validation_error', `Scoped process token principal '${scope.principal}' must have format plugin:<pluginId>:<subject>`, 400);
       }
     }
     resolvedPrincipal = scope.principal;
   } else {
     resolvedPrincipal = `plugin:${callingPluginId}:${scope.principal}`;
     if (!SCOPED_PRINCIPAL_RE.test(resolvedPrincipal)) {
-      throw new HelmxError(
-        'validation_error',
-        `Resolved scoped process token principal '${resolvedPrincipal}' exceeds allowed format`,
-        400,
-      );
+      throw new HelmxError('validation_error', `Resolved scoped process token principal '${resolvedPrincipal}' exceeds allowed format`, 400);
     }
   }
 
   if (!Array.isArray(scope.allowActions) || scope.allowActions.length === 0) {
-    throw new HelmxError(
-      'validation_error',
-      'issueScopedProcessToken allowActions must be a non-empty array of <pluginId>.<actionId>',
-      400,
-    );
+    throw new HelmxError('validation_error', 'issueScopedProcessToken allowActions must be a non-empty array of <pluginId>.<actionId>', 400);
   }
   if (scope.allowActions.length > MAX_SCOPED_ALLOW_ACTIONS) {
-    throw new HelmxError(
-      'validation_error',
-      `issueScopedProcessToken allowActions exceeds maximum of ${MAX_SCOPED_ALLOW_ACTIONS} entries`,
-      400,
-    );
+    throw new HelmxError('validation_error', `issueScopedProcessToken allowActions exceeds maximum of ${MAX_SCOPED_ALLOW_ACTIONS} entries`, 400);
   }
 
-  const manifestByQualified = new Map<string, ActionManifest>();
-  for (const manifest of registeredActions) {
-    manifestByQualified.set(`${manifest.pluginId}.${manifest.id}`, manifest);
-  }
-
+  const manifestByQualified = new Map(registeredActions.map((m) => [`${m.pluginId}.${m.id}`, m]));
   const deduped: string[] = [];
   const seen = new Set<string>();
   for (const raw of scope.allowActions) {
     if (typeof raw !== 'string' || raw.length === 0 || /\s/.test(raw) || raw.includes('*') || raw.includes('~')) {
-      throw new HelmxError(
-        'validation_error',
-        `allowActions entry must be an exact <pluginId>.<actionId> without wildcards, got ${String(raw)}`,
-        400,
-      );
+      throw new HelmxError('validation_error', `allowActions entry must be an exact <pluginId>.<actionId> without wildcards, got ${String(raw)}`, 400);
     }
     const { pluginId: targetPluginId, actionId: targetActionId } = parseQualifiedActionId(raw);
     const qualified = `${targetPluginId}.${targetActionId}`;
     if (isPermanentlyForbiddenScopedAction(targetPluginId, targetActionId)) {
-      throw new HelmxError(
-        'forbidden',
-        `Action ${qualified} is permanently forbidden in scoped process tokens`,
-        403,
-        { pluginId: callingPluginId, targetPluginId, actionId: targetActionId },
-      );
+      throw new HelmxError('forbidden', `Action ${qualified} is permanently forbidden in scoped process tokens`, 403, {
+        pluginId: callingPluginId,
+        targetPluginId,
+        actionId: targetActionId,
+      });
     }
     const manifest = manifestByQualified.get(qualified);
     if (manifest !== undefined && manifest.visibility !== 'public') {
-      throw new HelmxError(
-        'forbidden',
-        `Action ${qualified} has visibility '${manifest.visibility}' and cannot be granted to a scoped process token`,
-        403,
-        { pluginId: callingPluginId, targetPluginId, actionId: targetActionId, visibility: manifest.visibility },
-      );
+      throw new HelmxError('forbidden', `Action ${qualified} has visibility '${manifest.visibility}' and cannot be granted to a scoped process token`, 403, {
+        pluginId: callingPluginId,
+        targetPluginId,
+        actionId: targetActionId,
+        visibility: manifest.visibility,
+      });
     }
     if (!isBuiltinCaller) {
       if (targetPluginId !== callingPluginId) {
-        throw new HelmxError(
-          'forbidden',
-          `Plugin ${callingPluginId} cannot grant scoped process token access to foreign action ${qualified}`,
-          403,
-          { pluginId: callingPluginId, targetPluginId, actionId: targetActionId },
-        );
+        throw new HelmxError('forbidden', `Plugin ${callingPluginId} cannot grant scoped process token access to foreign action ${qualified}`, 403, {
+          pluginId: callingPluginId,
+          targetPluginId,
+          actionId: targetActionId,
+        });
       }
       if (manifest === undefined) {
-        throw new HelmxError(
-          'forbidden',
-          `Action ${qualified} is not a registered public action of plugin ${callingPluginId}`,
-          403,
-          { pluginId: callingPluginId, targetPluginId, actionId: targetActionId },
-        );
+        throw new HelmxError('forbidden', `Action ${qualified} is not a registered public action of plugin ${callingPluginId}`, 403, {
+          pluginId: callingPluginId,
+          targetPluginId,
+          actionId: targetActionId,
+        });
       }
     }
     if (!seen.has(qualified)) {
@@ -368,11 +274,6 @@ function normalizeScopedTokenRequest(
 
 type OptionalPortMemberMode = 'sync' | 'async';
 
-/**
- * Wraps an optional object port (`kitSync`, `readOnlyGitHistory`): resolves the backend port at call time
- * (never captured at wrap time so a host may install it after registration), applies epoch guard (and task
- * tracking for async members), and rejects unwired ports with explicit 501 `not_supported`.
- */
 function wrapOptionalPortGroup<TPort extends object>(
   getPort: () => TPort | undefined,
   prefix: string,
@@ -384,22 +285,17 @@ function wrapOptionalPortGroup<TPort extends object>(
 ): TPort {
   const wrapped: Record<string, unknown> = {};
   for (const key of Object.keys(members) as Array<keyof TPort & string>) {
-    const mode = members[key];
     const what = `${prefix}.${key}`;
     const invoke = (args: unknown[]): unknown => {
       const port = getPort();
       if (port === undefined) {
         throw new HelmxError('not_supported', `Current host has not wired ${label} (${what})`, 501, details?.(...args));
       }
-      const method = port[key] as unknown as (...callArgs: unknown[]) => unknown;
-      return Reflect.apply(method, port, args);
+      return Reflect.apply(port[key] as unknown as (...a: unknown[]) => unknown, port, args);
     };
     wrapped[key] =
-      mode === 'sync'
-        ? (...args: unknown[]) => {
-            guard(what);
-            return invoke(args);
-          }
+      members[key] === 'sync'
+        ? (...args: unknown[]) => { guard(what); return invoke(args); }
         : (...args: unknown[]) => tracked(what, () => Promise.resolve(invoke(args)));
   }
   return wrapped as TPort;
@@ -423,9 +319,7 @@ const KIT_SYNC_MEMBERS: { [K in keyof HelmxHostKitSyncApi]: OptionalPortMemberMo
   buildPluginStandaloneBundle: 'async',
 };
 
-const READ_ONLY_GIT_HISTORY_MEMBERS: {
-  [K in keyof NonNullable<PluginHostBackend['readOnlyGitHistory']>]: OptionalPortMemberMode;
-} = {
+const READ_ONLY_GIT_HISTORY_MEMBERS: { [K in keyof NonNullable<PluginHostBackend['readOnlyGitHistory']>]: OptionalPortMemberMode } = {
   detectRepo: 'async',
   listFileHistory: 'async',
   readFileRevision: 'async',
@@ -433,19 +327,41 @@ const READ_ONLY_GIT_HISTORY_MEMBERS: {
   commitPaths: 'async',
 };
 
-export function wrapHostApi(
-  state: PluginState,
-  epoch: number,
-  deps: HostApiDependencies,
-): HelmxHostApi {
+const SYNC_BACKEND_PORTS = [
+  'redact', 'emitEvent', 'listConversations', 'getConversation',
+  'getConversationOwnership', 'markConversationOwnership', 'listActiveSpawnExecutions',
+] as const;
+
+const ASYNC_BACKEND_PORTS = [
+  'completeText', 'refreshModels', 'dispatchTrigger', 'createConversation', 'forkConversation',
+  'getConversationDetail', 'updateConversation', 'createAsk', 'cancelAsk', 'spawnAgent',
+  'runGate', 'execEnv', 'resolveSpawnTarget', 'listArtifacts', 'atomicWriteFile', 'inspectNodePathUsage',
+] as const;
+
+const convDetails = (id: unknown): Record<string, unknown> => ({ conversationId: id });
+const OPTIONAL_BACKEND_PORTS: ReadonlyArray<
+  readonly [PluginHostOptionalFunctionPort, string, ((...args: unknown[]) => Record<string, unknown>)?]
+> = [
+  ['listModels', 'model catalog reading'],
+  ['submitInputGuarded', 'guarded input submission', convDetails],
+  ['searchConversations', 'conversation search'],
+  ['getConversationSubmission', 'durable submission lookup', convDetails],
+  ['updateConversationGuarded', 'guarded conversation update', convDetails],
+  ['setConversationRuntimeModel', 'runtime model switching', convDetails],
+  ['abortConversationGuarded', 'guarded abort', convDetails],
+  ['deleteConversationGuarded', 'guarded conversation deletion', convDetails],
+  ['resetConversationGuarded', 'guarded context reset', convDetails],
+  ['compactConversationGuarded', 'guarded manual compaction', convDetails],
+  ['createArtifact', 'artifact creation', convDetails],
+  ['readArtifact', 'artifact reading', (conversationId, artifactId) => ({ conversationId, artifactId })],
+];
+
+const PROFILE_PORTS = ['list', 'get', 'getSystem', 'save', 'directory'] as const;
+
+export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDependencies): HelmxHostApi {
   const pluginId = state.definition.id;
   const backend = deps.backend;
 
-  /**
-   * Epoch/lifecycle guard per host call.
-   * During `stopWindow`, only `STOP_WINDOW_HOST_CALLS` (reads, cancellations, cleanup IPC, final events)
-   * are allowed through — including during host `dispose`; all new-work entry points are rejected.
-   */
   const guard = (what: string): void => {
     if (
       state.stopWindow &&
@@ -458,54 +374,21 @@ export function wrapHostApi(
     deps.assertContextUsable(state, epoch, what);
   };
 
-  /** Wraps async host calls with lifecycle guard + `PluginTaskTracker` tracking. */
   const tracked = <T>(what: string, op: () => Promise<T>): Promise<T> => {
     guard(what);
     return deps.tracker.withTask(pluginId, what, op);
   };
 
-  const acquire =
-    (what: string) =>
-    (acquireFn: () => () => void): (() => void) => {
-      guard(what);
-      const release = idempotentRelease(acquireFn());
-      state.hostReleases.add(release);
-      return () => {
-        state.hostReleases.delete(release);
-        release();
-      };
+  const acquire = (what: string) => (acquireFn: () => () => void): (() => void) => {
+    guard(what);
+    const release = idempotentRelease(acquireFn());
+    state.hostReleases.add(release);
+    return () => {
+      state.hostReleases.delete(release);
+      release();
     };
-
-  /** 501 diagnostics for conversation-scoped optional ports: report the target conversation. */
-  const conversationScope = (id: number): Record<string, unknown> => ({ conversationId: id });
-
-  /**
-   * Optional backend function port (`PluginHostOptionalFunctionPort`): resolved from the backend at
-   * call time (never captured at wrap time, so a backend may install the port after registration) and
-   * invoked bound to it. An unwired port rejects with explicit 501 `not_supported` — never a silent
-   * fallback to a sibling port. Every call passes the lifecycle guard and task tracking.
-   */
-  const optionalPort = <K extends PluginHostOptionalFunctionPort>(
-    name: K,
-    label: string,
-    details?: (...args: Parameters<PluginHostOptionalFunctionPortCall<K>>) => Record<string, unknown>,
-  ): HelmxHostApi[K] => {
-    const what = `host.${name}`;
-    return ((...args: Parameters<PluginHostOptionalFunctionPortCall<K>>) => {
-      guard(what);
-      const port = backend[name];
-      if (port === undefined) {
-        throw new HelmxError('not_supported', `Current host has not wired ${label} (${what})`, 501, details?.(...args));
-      }
-      return deps.tracker.withTask(pluginId, what, () => Promise.resolve(Reflect.apply(port, backend, args)));
-    }) as HelmxHostApi[K];
   };
 
-  /**
-   * Tracks a long-lived host resource (`openTunnel` / `openPipeProcess`): begins `liveTasks` before
-   * opening, re-verifies the epoch guard after connect, registers an idempotent `hostReleases` handle,
-   * and settles tracking on resource close/exit (or immediately after connect when `releaseTaskAfterConnect`).
-   */
   const trackLiveHostResource = async <T>(opts: {
     guardWhat: string;
     taskWhat: string;
@@ -526,10 +409,7 @@ export function wrapHostApi(
     try {
       const resource = await opts.open();
       const release = (): void => { opts.release(resource); };
-      const onSettled = (): void => {
-        state.hostReleases.delete(release);
-        end();
-      };
+      const onSettled = (): void => { state.hostReleases.delete(release); end(); };
       try {
         guard(opts.guardWhat);
       } catch (error) {
@@ -537,10 +417,7 @@ export function wrapHostApi(
         throw error;
       }
       state.hostReleases.add(release);
-      if (opts.releaseTaskAfterConnect) {
-        // Handshake finished: release liveTasks so detachable control pipes do not hard-block disable --force.
-        end();
-      }
+      if (opts.releaseTaskAfterConnect) end();
       opts.attachCleanup(resource, onSettled);
       return resource;
     } catch (error) {
@@ -549,207 +426,106 @@ export function wrapHostApi(
     }
   };
 
-  // Members are grouped by the protocol capability domains (`HelmxHostApi` slices); the flat shape of
-  // `ctx.host` is unchanged. Required ports forward inline; optional ports go through `optionalPort`.
-  return {
-    // Core
-    get isClosing() {
-      return backend.isClosing();
-    },
-    redact: (text) => {
-      guard('host.redact');
-      return backend.redact(text);
-    },
-    completeText: (input) => tracked('host.completeText', () => backend.completeText(input)),
-    refreshModels: (options) => tracked('host.refreshModels', () => backend.refreshModels(options)),
-    listModels: optionalPort('listModels', 'model catalog reading'),
+  // Descriptor-driven pass-through ports (sync, async, optional, profiles).
+  const api: Record<string, unknown> = {};
+  for (const name of SYNC_BACKEND_PORTS) {
+    const what = `host.${name}`;
+    api[name] = (...args: unknown[]) => {
+      guard(what);
+      return Reflect.apply(backend[name] as (...a: unknown[]) => unknown, backend, args);
+    };
+  }
+  for (const name of ASYNC_BACKEND_PORTS) {
+    const what = `host.${name}`;
+    api[name] = (...args: unknown[]) =>
+      tracked(what, () => Promise.resolve(Reflect.apply(backend[name] as (...a: unknown[]) => unknown, backend, args)));
+  }
+  for (const [name, label, details] of OPTIONAL_BACKEND_PORTS) {
+    const what = `host.${name}`;
+    api[name] = (...args: unknown[]) => {
+      guard(what);
+      const port = backend[name];
+      if (port === undefined) {
+        throw new HelmxError('not_supported', `Current host has not wired ${label} (${what})`, 501, details?.(...args));
+      }
+      return deps.tracker.withTask(pluginId, what, () => Promise.resolve(Reflect.apply(port, backend, args)));
+    };
+  }
+
+  const profiles: Record<string, unknown> = {};
+  for (const key of PROFILE_PORTS) {
+    profiles[key] = (...args: unknown[]) =>
+      tracked(`host.profiles.${key}`, () =>
+        Promise.resolve(Reflect.apply(backend.profiles[key] as (...a: unknown[]) => unknown, backend.profiles, args)),
+      );
+  }
+
+  // Explicit security / lifecycle / callback / custom-501 wrappers.
+  Object.defineProperty(api, 'isClosing', { get: () => backend.isClosing(), enumerable: true });
+  Object.assign(api, {
     onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void {
       return acquire(`host.onEvent:${type}`)(() =>
         backend.onEvent(type, (payload: unknown) =>
-          deps.tracker.withTask(pluginId, `event:${type}`, async () => {
-            await listener(payload);
-          }),
+          deps.tracker.withTask(pluginId, `event:${type}`, async () => { await listener(payload); }),
         ),
       );
-    },
-    emitEvent(type: string, payload: unknown, options?: { broadcast?: boolean }): MaybePromise<void> {
-      guard('host.emitEvent');
-      return backend.emitEvent(type, payload, options);
     },
     issueScopedProcessToken(scope: ProcessTokenScope): ScopedProcessTokenHandle {
       guard('host.issueScopedProcessToken');
       const port = backend.issueScopedProcessToken;
       if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired scoped process token issuance (host.issueScopedProcessToken)',
-          501,
-        );
+        throw new HelmxError('not_supported', 'Current host has not wired scoped process token issuance (host.issueScopedProcessToken)', 501);
       }
-      const normalizedScope = normalizeScopedTokenRequest(pluginId, scope, deps.listActions());
-      const rawHandle = port(normalizedScope);
-      const release = idempotentRelease(() => {
-        rawHandle.dispose();
-      });
+      const rawHandle = port(normalizeScopedTokenRequest(pluginId, scope, deps.listActions()));
+      const release = idempotentRelease(() => { rawHandle.dispose(); });
       state.hostReleases.add(release);
       return {
         token: rawHandle.token,
         principal: rawHandle.principal,
-        dispose: () => {
-          state.hostReleases.delete(release);
-          release();
-        },
+        dispose: () => { state.hostReleases.delete(release); release(); },
       };
     },
-    resolveTurnRequest(signal?: AbortSignal): TurnRequestContext | undefined {
+    resolveTurnRequest: (signal?: AbortSignal) => {
       guard('host.resolveTurnRequest');
       return backend.resolveTurnRequest?.(signal);
     },
-
-    // Trigger
-    dispatchTrigger: (event) => {
-      guard('host.dispatchTrigger');
-      return deps.tracker.withTask(pluginId, 'host.dispatchTrigger', () =>
-        Promise.resolve(backend.dispatchTrigger(event)),
-      );
-    },
-
-    // Conversation (guarded mutation ports stay kernel-enforced for internal background GC: unwired -> explicit 501)
-    deliverAgentReport: (id, text, opts) =>
+    deliverAgentReport: (id: number, text: string, opts: HelmxAgentReportOptions) =>
       tracked('host.deliverAgentReport', async () => {
-        const normalized = normalizeAgentReportOptions(id, text, opts);
-        await backend.deliverAgentReport(id, text, normalized);
+        await backend.deliverAgentReport(id, text, normalizeAgentReportOptions(id, text, opts));
       }),
-    submitInputGuarded: optionalPort('submitInputGuarded', 'guarded input submission', conversationScope),
-    createConversation: (init) =>
-      tracked('host.createConversation', () => backend.createConversation(init)),
-    forkConversation: (id, opts) =>
-      tracked('host.forkConversation', () => backend.forkConversation(id, opts)),
-    listConversations: (filter) => {
-      guard('host.listConversations');
-      return backend.listConversations(filter);
-    },
-    searchConversations: optionalPort('searchConversations', 'conversation search'),
-    getConversation: (id) => {
-      guard('host.getConversation');
-      return backend.getConversation(id);
-    },
-    getConversationDetail: (id, options) =>
-      tracked('host.getConversationDetail', () => backend.getConversationDetail(id, options)),
-    getConversationSubmission: optionalPort('getConversationSubmission', 'durable submission lookup', conversationScope),
-    updateConversation: (id, patch) =>
-      tracked('host.updateConversation', () => backend.updateConversation(id, patch)),
-    updateConversationGuarded: optionalPort('updateConversationGuarded', 'guarded conversation update', conversationScope),
-    setConversationRuntimeModel: optionalPort(
-      'setConversationRuntimeModel',
-      'runtime model switching',
-      conversationScope,
-    ),
-    abortConversationGuarded: optionalPort('abortConversationGuarded', 'guarded abort', conversationScope),
-    deleteConversationGuarded: optionalPort('deleteConversationGuarded', 'guarded conversation deletion', conversationScope),
-    resetConversationGuarded: optionalPort('resetConversationGuarded', 'guarded context reset', conversationScope),
-    compactConversationGuarded: optionalPort('compactConversationGuarded', 'guarded manual compaction', conversationScope),
-    getConversationOwnership: (id) => {
-      guard('host.getConversationOwnership');
-      return backend.getConversationOwnership(id);
-    },
-    manageConversation: (id) =>
-      acquire('host.manageConversation')(() => backend.manageConversation(id, pluginId)),
-    markConversationOwnership: (id, owner) => {
-      guard('host.markConversationOwnership');
-      backend.markConversationOwnership(id, owner);
-    },
+    manageConversation: (id: number) => acquire('host.manageConversation')(() => backend.manageConversation(id, pluginId)),
 
-    // Ask
-    createAsk: (spec) => tracked('host.createAsk', () => backend.createAsk(spec)),
-    cancelAsk: (askId, reason) => tracked('host.cancelAsk', () => backend.cancelAsk(askId, reason)),
-
-    // Agent
-    spawnAgent: (request) => {
-      guard('host.spawnAgent');
-      return deps.tracker.withTask(pluginId, 'host.spawnAgent', () =>
-        Promise.resolve(backend.spawnAgent(request)),
-      );
-    },
-    runGate: (command, options) => tracked('host.runGate', () => backend.runGate(command, options)),
-    execEnv: async (req, opts) => {
-      guard('host.execEnv');
-      return deps.tracker.withTask(pluginId, 'host.execEnv', () =>
-        Promise.resolve(backend.execEnv(req, opts)),
-      );
-    },
-    resolveSpawnTarget: (input) => tracked('host.resolveSpawnTarget', () => backend.resolveSpawnTarget(input)),
-    listActiveSpawnExecutions: () => {
-      guard('host.listActiveSpawnExecutions');
-      return backend.listActiveSpawnExecutions();
-    },
-
-    // Action (served by PluginHost itself; never forwarded to the backend)
-    prepareAction: (targetPluginId, actionId, input, context) => {
+    prepareAction: (targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext) => {
       guard('host.prepareAction');
       return deps.prepareAction(targetPluginId, actionId, input, context);
     },
-    invokeAction: async (targetPluginId, actionId, input, context) => {
+    invokeAction: async (targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext) => {
       guard('host.invokeAction');
       const raw = await deps.tracker.withTask(pluginId, `host.invokeAction:${targetPluginId}.${actionId}`, () =>
         Promise.resolve(deps.invokeAction(targetPluginId, actionId, input, context)),
       );
-      const redactText = deps.options.redactText;
-      return redactText ? redactJsonValue(raw, redactText) : raw;
+      return deps.options.redactText ? redactJsonValue(raw, deps.options.redactText) : raw;
     },
-    listActions: () => {
-      guard('host.listActions');
-      return deps.listActions();
-    },
-    listPlugins: () => {
-      guard('host.listPlugins');
-      return deps.list();
-    },
-    listUi: () => {
-      guard('host.listUi');
-      return deps.listUi();
-    },
+    listActions: () => { guard('host.listActions'); return deps.listActions(); },
+    listPlugins: () => { guard('host.listPlugins'); return deps.list(); },
+    listUi: () => { guard('host.listUi'); return deps.listUi(); },
 
-    // Asset
-    profiles: {
-      list: () => tracked('host.profiles.list', () => backend.profiles.list()),
-      get: (id) => tracked('host.profiles.get', () => backend.profiles.get(id)),
-      getSystem: (id) => tracked('host.profiles.getSystem', () => backend.profiles.getSystem(id)),
-      save: (profile) => tracked('host.profiles.save', () => backend.profiles.save(profile)),
-      directory: (id) => tracked('host.profiles.directory', () => backend.profiles.directory(id)),
-    },
+    profiles,
     skills: {
       list: () => tracked('host.skills.list', () => backend.skills.list()),
-      readFile: (skillId, path, options) =>
+      readFile: (skillId: string, path?: string, options?: Parameters<PluginHostBackend['skills']['readFile']>[2]) =>
         tracked('host.skills.readFile', () => backend.skills.readFile(skillId, path, options)),
-      ensureSkill: (asset) => tracked('host.skills.ensureSkill', () => backend.skills.ensureSkill(asset, pluginId)),
+      ensureSkill: (asset: Parameters<PluginHostBackend['skills']['ensureSkill']>[0]) =>
+        tracked('host.skills.ensureSkill', () => backend.skills.ensureSkill(asset, pluginId)),
     },
     secrets: {
-      get: (key) => tracked('host.secrets.get', () => backend.secrets.get(pluginId, key)),
-      set: (key, value) => tracked('host.secrets.set', () => backend.secrets.set(pluginId, key, value)),
-      delete: (key) => tracked('host.secrets.delete', () => backend.secrets.delete(pluginId, key)),
-      addRedaction: (value) =>
-        acquire('host.secrets.addRedaction')(() => backend.secrets.addRedaction(value)),
+      get: (key: string) => tracked('host.secrets.get', () => backend.secrets.get(pluginId, key)),
+      set: (key: string, value: string) => tracked('host.secrets.set', () => backend.secrets.set(pluginId, key, value)),
+      delete: (key: string) => tracked('host.secrets.delete', () => backend.secrets.delete(pluginId, key)),
+      addRedaction: (value: string) => acquire('host.secrets.addRedaction')(() => backend.secrets.addRedaction(value)),
     },
-    listArtifacts: (conversationId) => tracked('host.listArtifacts', () => backend.listArtifacts(conversationId)),
-    createArtifact: optionalPort('createArtifact', 'artifact creation', conversationScope),
-    readArtifact: optionalPort('readArtifact', 'artifact reading', (conversationId, artifactId) => ({
-      conversationId,
-      artifactId,
-    })),
-    // Asset: companion skill kit port (kernel-owned coordinates + service facts consumed by `builtin:skill-kits`).
-    // Synchronous members only pass the lifecycle guard; async members are tracked like every other host call.
-    kitSync: wrapOptionalPortGroup(
-      () => backend.kitSync,
-      'host.kitSync',
-      'companion skill kit support',
-      guard,
-      tracked,
-      KIT_SYNC_MEMBERS,
-    ),
+    kitSync: wrapOptionalPortGroup(() => backend.kitSync, 'host.kitSync', 'companion skill kit support', guard, tracked, KIT_SYNC_MEMBERS),
 
-    // Env: nodeIpc (read-only node reachability/metadata; `nodePlatform` comes from the execution port and is undefined when offline/unreported).
-    // An unwired port keeps only `isOnline`, which rejects with its own 501 code.
     nodeIpc: backend.nodeIpc === undefined
       ? {
           isOnline: () => {
@@ -758,47 +534,22 @@ export function wrapHostApi(
           },
         }
       : {
-          isOnline: (nodeId) => {
-            guard('host.nodeIpc.isOnline');
-            return backend.nodeIpc!.isOnline(nodeId);
-          },
+          isOnline: (nodeId: string) => { guard('host.nodeIpc.isOnline'); return backend.nodeIpc!.isOnline(nodeId); },
           ...(backend.nodeIpc.getNodeHubUrl !== undefined
-            ? {
-                getNodeHubUrl: (nodeId: string) => {
-                  guard('host.nodeIpc.getNodeHubUrl');
-                  return backend.nodeIpc!.getNodeHubUrl?.(nodeId);
-                },
-              }
+            ? { getNodeHubUrl: (nodeId: string) => { guard('host.nodeIpc.getNodeHubUrl'); return backend.nodeIpc!.getNodeHubUrl?.(nodeId); } }
             : {}),
           ...(backend.nodeIpc.nodePlatform !== undefined
-            ? {
-                nodePlatform: (nodeId: string): string | undefined => {
-                  guard('host.nodeIpc.nodePlatform');
-                  return backend.nodeIpc!.nodePlatform?.(nodeId);
-                },
-              }
+            ? { nodePlatform: (nodeId: string) => { guard('host.nodeIpc.nodePlatform'); return backend.nodeIpc!.nodePlatform?.(nodeId); } }
             : {}),
           ...(backend.nodeIpc.listNodes !== undefined
-            ? {
-                listNodes: () => {
-                  guard('host.nodeIpc.listNodes');
-                  return structuredClone(backend.nodeIpc!.listNodes!());
-                },
-              }
+            ? { listNodes: () => { guard('host.nodeIpc.listNodes'); return structuredClone(backend.nodeIpc!.listNodes!()); } }
             : {}),
         },
 
-    // Env: openTunnel tracks active TCP Duplex tunnels until close/error/destroy (`disable` rejects with 409);
-    // unwired -> its own 501 code, so it is not routed through `optionalPort`.
     openTunnel: backend.openTunnel === undefined
       ? ((nodeId: string): Promise<never> => {
           guard('host.openTunnel');
-          throw new HelmxError(
-            'node_tunnel_not_supported',
-            `Current host has not wired the node tunnel port (host.openTunnel(${nodeId}) unavailable)`,
-            501,
-            { nodeId },
-          );
+          throw new HelmxError('node_tunnel_not_supported', `Current host has not wired the node tunnel port (host.openTunnel(${nodeId}) unavailable)`, 501, { nodeId });
         })
       : ((nodeId: string, target: NodeTunnelTarget, signal?: AbortSignal) =>
           trackLiveHostResource({
@@ -806,10 +557,7 @@ export function wrapHostApi(
             taskWhat: `host.openTunnel:${nodeId}`,
             open: () => backend.openTunnel!(nodeId, target, signal),
             release: (duplex) => { duplex.destroy(); },
-            abortAfterGuardFail: (duplex) => {
-              duplex.once('error', () => undefined);
-              duplex.destroy();
-            },
+            abortAfterGuardFail: (duplex) => { duplex.once('error', () => undefined); duplex.destroy(); },
             attachCleanup: (duplex, onSettled) => {
               const onClosed = (): void => {
                 duplex.removeListener('close', onClosed);
@@ -822,18 +570,10 @@ export function wrapHostApi(
             },
           })) as HelmxHostOpenTunnelPort,
 
-    // Env: openPipeProcess tracks handshake in liveTasks for all pipes; non-detachable pipes remain in liveTasks
-    // until exit (matching openTunnel), while detachable pipes release liveTasks after connect so plugins govern
-    // soft blocking via `inUse()` and `disable --force` enters `stop()` cleanly. Both register `hostReleases`.
     openPipeProcess: backend.openPipeProcess === undefined
       ? ((nodeId: string): Promise<never> => {
           guard('host.openPipeProcess');
-          throw new HelmxError(
-            'node_capability_unsupported',
-            `Current host has not wired the node pipe process port (host.openPipeProcess(${nodeId}) unavailable)`,
-            501,
-            { nodeId, capability: 'pipeProcess' },
-          );
+          throw new HelmxError('node_capability_unsupported', `Current host has not wired the node pipe process port (host.openPipeProcess(${nodeId}) unavailable)`, 501, { nodeId, capability: 'pipeProcess' });
         })
       : ((nodeId: string, input: OpenPipeProcessInput, signal?: AbortSignal) =>
           trackLiveHostResource({
@@ -841,71 +581,44 @@ export function wrapHostApi(
             taskWhat: `host.openPipeProcess:${nodeId}`,
             open: () => backend.openPipeProcess!(nodeId, input, signal),
             release: (handle) => { handle.close(); },
-            abortAfterGuardFail: (handle) => {
-              handle.exited.catch(() => undefined);
-              handle.close();
-            },
+            abortAfterGuardFail: (handle) => { handle.exited.catch(() => undefined); handle.close(); },
             releaseTaskAfterConnect: input?.detachable === true,
-            attachCleanup: (handle, onSettled) => {
-              handle.exited.then(onSettled, onSettled);
-            },
+            attachCleanup: (handle, onSettled) => { handle.exited.then(onSettled, onSettled); },
           })) as HelmxHostOpenPipeProcessPort,
 
-    executionEnv: (nodeId, cwd) => {
+    executionEnv: (nodeId: string, cwd: string) => {
       guard('host.executionEnv');
       return createControlledExecutionEnv(state, epoch, backend.executionEnv(nodeId, cwd), deps);
     },
     withFileLock: <T,>(path: string, fn: () => Promise<T>, opts?: { signal?: AbortSignal }) => {
       guard('host.withFileLock');
       return deps.tracker.withTask(pluginId, 'host.withFileLock', () =>
-        backend.withFileLock(path, async () => {
-          guard('host.withFileLock.fn');
-          return fn();
-        }, opts),
+        backend.withFileLock(path, async () => { guard('host.withFileLock.fn'); return fn(); }, opts),
       );
     },
-    atomicWriteFile: (path, content) => tracked('host.atomicWriteFile', () => backend.atomicWriteFile(path, content)),
     withTargetLock: <T,>(target: TargetPathRef, fn: () => Promise<T>, opts?: { signal?: AbortSignal }) => {
       guard('host.withTargetLock');
       const port = backend.withTargetLock;
       if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired cross-node target locking (host.withTargetLock)',
-          501,
-          { nodeId: target.nodeId },
-        );
+        throw new HelmxError('not_supported', 'Current host has not wired cross-node target locking (host.withTargetLock)', 501, { nodeId: target.nodeId });
       }
       return deps.tracker.withTask(pluginId, 'host.withTargetLock', () =>
-        port(target, async () => {
-          guard('host.withTargetLock.fn');
-          return fn();
-        }, opts),
+        port(target, async () => { guard('host.withTargetLock.fn'); return fn(); }, opts),
       );
     },
-    scanNodeTree: (nodeId, rootPath, opts, signal) =>
+    scanNodeTree: (nodeId: string, rootPath: string, opts?: Parameters<NonNullable<PluginHostBackend['scanNodeTree']>>[2], signal?: AbortSignal) =>
       tracked('host.scanNodeTree', () => {
         const port = backend.scanNodeTree;
         if (port === undefined) {
-          throw new HelmxError(
-            'not_supported',
-            'Current host has not wired node tree scanning (host.scanNodeTree)',
-            501,
-            { nodeId },
-          );
+          throw new HelmxError('not_supported', 'Current host has not wired node tree scanning (host.scanNodeTree)', 501, { nodeId });
         }
         return port(nodeId, rootPath, opts, signal);
       }),
-    scopedFs: (target) => {
+    scopedFs: (target: Parameters<NonNullable<PluginHostBackend['scopedFs']>>[0]) => {
       guard('host.scopedFs');
       const port = backend.scopedFs;
       if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired scoped cross-node filesystem (host.scopedFs)',
-          501,
-          { nodeId: target.nodeId },
-        );
+        throw new HelmxError('not_supported', 'Current host has not wired scoped cross-node filesystem (host.scopedFs)', 501, { nodeId: target.nodeId });
       }
       return createControlledScopedNodeFs(state, epoch, port(target), deps);
     },
@@ -918,6 +631,7 @@ export function wrapHostApi(
       READ_ONLY_GIT_HISTORY_MEMBERS,
       (nodeId) => ({ nodeId }),
     ),
-    inspectNodePathUsage: (input) => tracked('host.inspectNodePathUsage', () => backend.inspectNodePathUsage(input)),
-  };
+  });
+
+  return api as unknown as HelmxHostApi;
 }

@@ -1,48 +1,25 @@
 /**
- * Per-conversation in-memory mirror (ConversationMirror): aggregates all per-conversation
- * lifecycle runtime state inside ConversationTracker.
- *
- * Why aggregate: previously 30+ Map<number, ...> fields were managed separately, forcing stopObserving
- * to manually delete from ~40 maps—any missed deletion caused leaks across repeated create/delete cycles.
- * With aggregation, stopObserving reclaims the entire conversation in a single delete; field semantics remain 1:1.
- *
- * Lifecycle: created on observe or first write; observer.end clears only detach (retaining the rest of the mirror
- * for re-observation and summary derivation); stopObserving deletes the entire mirror.
- * Exceptions (outside mirror, kept at tracker top-level):
- * - settledRuns: cross-conversation deduplication set (`${conversationId}:${taskId}` prefixed global key);
- * - notifiedCompactionFailures: persists across stopObserving (re-observing within the same runtime
- *   must never re-report the same compaction failure);
- * - contextUsage cache/refresh chain: independent lifecycle (in-flight refreshes can outlive stopObserving),
- *   see context-usage-refresh.ts.
+ * Per-conversation in-memory mirror (`ConversationMirror`) aggregating per-conversation tracker state
+ * so `stopObserving` reclaims all state in a single `Map.delete`.
  */
-
 import {
-  MAX_CONTEXT_REFERENCES_PER_INPUT,
-  type ContextReference,
-  type ConversationInput,
-  type ConversationInputChannel,
-  type ConversationLive,
-  type InputOrigin,
-  type QueuedConversationInput,
-  type WhenBusy,
+  MAX_CONTEXT_REFERENCES_PER_INPUT, isPlainObject,
+  type ContextReference, type ConversationInput, type ConversationInputChannel,
+  type ConversationLive, type InputOrigin, type QueuedConversationInput, type WhenBusy,
 } from '@helmx/protocol'
 import { contextReferenceViolation } from '../shared/conversation-shape.js'
 import type { LiveCompactionFailureShape, LiveCompactionShape } from './context-usage.js'
 
-/** Subset of SDK pi.live document structure (observed shape used by tracker). */
 export interface LiveStateShape {
   run?: { taskId: number; inputs: number[]; turns?: number; first?: number }
   generation?: { attempt?: unknown; message?: unknown; retry?: unknown; deferred?: unknown }
   tools?: Array<{ callId: string; name: string; status: string; arguments?: unknown; output?: string }>
   nestedTools?: Array<{ callId: string; name: string; status: string; arguments?: unknown; output?: string }>
   runFailure?: { taskId: number; inputs: number[]; reason: string; detail?: string; first?: number }
-  /** Active compaction tasks (ordered by taskId; subset of SDK CompactionStatus). */
   compactions?: LiveCompactionShape[]
-  /** Most recent compaction failure (subset of SDK CompactionFailure). */
   compactionFailure?: LiveCompactionFailureShape
 }
 
-/** Subset of pi.inbox document structure (queued submissions: submissionId -> entry payload). */
 export interface InboxItemShape {
   id: number
   mode: 'steer' | 'followUp' | 'write'
@@ -50,7 +27,6 @@ export interface InboxItemShape {
   entry?: { kind?: string; data?: unknown }
 }
 
-/** Payload shape for helmx.input entries / inbox item metadata. */
 export interface HelmxInputMeta {
   id?: string
   text?: string
@@ -63,75 +39,36 @@ export interface HelmxInputMeta {
   channel?: unknown
 }
 
-/** Per-conversation aggregate mirror: fields correspond 1:1 with the prior per-tracker Maps. */
 export interface ConversationMirror {
-  /** Detach handle returned by SDK observer (populated while actively observing; cleared by observer.end / stopObserving). */
   detach: (() => void) | undefined
-  /** Current pi.live mirror (latest pushed snapshot; initialized to an object on adopt/adoptInitial). */
   live: LiveStateShape | undefined
-  /** Current pi.inbox queued items mirror (used to derive queuedInputs and push live updates). */
   inbox: ReadonlyArray<InboxItemShape> | undefined
-  /** requestId (= input.id) -> input metadata (unique tracking identity; submission registration and entry/inbox
-   * reconstruction merge idempotently into a single record keyed by requestId). */
   trackedInputs: Map<string, ConversationInput>
-  /** submissionId -> requestId: SDK boundary correlation index (live.run.inputs / runFailure.inputs / withdrawal
-   * all use submissionId, which maps back to tracking identity here).
-   *
-   * Writers: bindSubmission (on submit), adoptInputsFromInbox (inbox item id is submissionId), restart recovery
-   * submission query; cleared on settlement or withdrawal. */
   submissionIndex: Map<number, string>
-  /** Lower-bound entry ID for input reconstruction (monotonically non-decreasing: new runs advance to run.first
-   * and run end leaves it untouched so settled helmx.input entries in the window never resurrect on the next snapshot). */
   runFirstEntry: number | undefined
-  /** Set of requestIds consumed during this turn (accumulated across the active run, including generation
-   * handOver rounds; reset only when a new logical run starts). */
   consumedInputs: Set<string> | undefined
-  /** Original logical-turn inputs staged right before `continue` admission and consumed atomically by `advanceLiveRun`. */
   stagedContinueInputs: ConversationInput[] | undefined
-  /** taskId of the generation currently owning the active run (changes on same-run handOver after each tool
-   * round; logical run identity is compared via run first/inputs, see isContinuedRun in tracker/tracker-observer.ts). */
   runTaskId: number | undefined
-  /** Insertion order of settled runKeys (for bounded eviction, synchronized with global settledRuns). */
   settledRunOrder: string[]
-  /** taskId of the most recently settled run (prevents double reporting on explicit abort). */
   lastSettledRun: number | undefined
-  /** Count of in-flight turn_settled callbacks (awaited per conversation by waitForIdle). */
   settledInflight: number
-  /** First error captured in the callback chain (cleared once counter returns to 0 and restarts; rethrown by waitForIdle). */
   settledError: unknown
-  /** Waiters on in-flight turn_settled callbacks (woken when counter drops to 0). */
   settledWaiters: Array<() => void>
-  /** Highest entry ID already emitted via conversation.entry (monotonic within observe window). */
   lastEmittedEntry: number
-  /** Highest entry ID seen in the latest snapshot scan (used to detect newly persisted pi.compaction entries even
-   * when no onEntryCommitted sink is attached). */
   lastSeenEntryId: number
-  /** Pending throttled live snapshot (latest snapshot inside throttle window; flushed forcefully on settlement). */
   pendingLive: ConversationLive | undefined
-  /** True when streaming tokens arrived while `liveTimer` was already armed, deferring `deriveConversationLive` until timer fire. */
   liveDirty: boolean
-  /** Throttled live flush timer (must be cleared on stopObserving/close to prevent post-deletion ghost events). */
   liveTimer: ReturnType<typeof setTimeout> | undefined
-  /** Most recently emitted live frame (structural dedupe without per-tick JSON.stringify allocations). */
   lastEmittedLive: ConversationLive | undefined
-  /** Last inbox array reference observed at emit time (fast-paths queue-unchanged check while `liveTimer` is armed). */
   lastEmittedInbox: ReadonlyArray<InboxItemShape> | undefined
-  /** Memoized `QueuedConversationInput[]` keyed by `mirror.inbox` reference for O(1) `sameQueuedInputs` checks. */
   cachedQueuedInbox: ReadonlyArray<InboxItemShape> | undefined
   cachedQueuedInputs: QueuedConversationInput[] | undefined
-  /** Semantic fingerprint of last emitted summary (status|doing|pendingAsk; suppresses duplicates). */
   lastSummaryKey: string | undefined
-  /** Unique token per observe session; deleted along with mirror on stopObserving so stale async results cannot re-populate. */
   observeGeneration: symbol | undefined
-  /** Cache of latest assistant text (data source for getLastAssistantText). */
   lastAssistant: { entryId: number; text: string } | undefined
-  /** Latest pi.assistant entry ID already forwarded to onAssistantText/FTS (prevents redundant FTS5 re-indexing on streaming ticks). */
   lastIndexedAssistantEntryId: number | undefined
-  /** Count of pending AskDocs (drives blocked status and CAS watermarks). */
   pendingAskCount: number
-  /** Active in-turn steer arrival listeners registered via `TurnRequestContext.onSteerAvailable` (sole writer: TrackerLive). */
   steerListeners: Set<() => void>
-  /** Cached O(1) busy-counter contributions for `ConversationTracker.activitySnapshot()`. */
   busyActive: 0 | 1
   busyCompactions: number
   busyQueued: 0 | 1
@@ -140,65 +77,40 @@ export interface ConversationMirror {
 
 export function createConversationMirror(): ConversationMirror {
   return {
-    detach: undefined,
-    live: undefined,
-    inbox: undefined,
-    trackedInputs: new Map(),
-    submissionIndex: new Map(),
-    runFirstEntry: undefined,
-    consumedInputs: undefined,
-    stagedContinueInputs: undefined,
-    runTaskId: undefined,
-    settledRunOrder: [],
-    lastSettledRun: undefined,
-    settledInflight: 0,
-    settledError: undefined,
-    settledWaiters: [],
-    lastEmittedEntry: 0,
-    lastSeenEntryId: 0,
-    pendingLive: undefined,
-    liveDirty: false,
-    liveTimer: undefined,
-    lastEmittedLive: undefined,
-    lastEmittedInbox: undefined,
-    cachedQueuedInbox: undefined,
-    cachedQueuedInputs: undefined,
-    lastSummaryKey: undefined,
-    observeGeneration: undefined,
-    lastAssistant: undefined,
-    lastIndexedAssistantEntryId: undefined,
-    pendingAskCount: 0,
-    steerListeners: new Set(),
-    busyActive: 0,
-    busyCompactions: 0,
-    busyQueued: 0,
-    busySettling: 0,
+    detach: undefined, live: undefined, inbox: undefined,
+    trackedInputs: new Map(), submissionIndex: new Map(),
+    runFirstEntry: undefined, consumedInputs: undefined, stagedContinueInputs: undefined,
+    runTaskId: undefined, settledRunOrder: [], lastSettledRun: undefined,
+    settledInflight: 0, settledError: undefined, settledWaiters: [],
+    lastEmittedEntry: 0, lastSeenEntryId: 0,
+    pendingLive: undefined, liveDirty: false, liveTimer: undefined,
+    lastEmittedLive: undefined, lastEmittedInbox: undefined,
+    cachedQueuedInbox: undefined, cachedQueuedInputs: undefined,
+    lastSummaryKey: undefined, observeGeneration: undefined,
+    lastAssistant: undefined, lastIndexedAssistantEntryId: undefined,
+    pendingAskCount: 0, steerListeners: new Set(),
+    busyActive: 0, busyCompactions: 0, busyQueued: 0, busySettling: 0,
   }
 }
 
-/** Validates and clones a persisted `helmx.input` channel provenance payload (drops malformed shapes without fabricating). */
+const optChannelField = (v: unknown): string | undefined =>
+  typeof v === 'string' && v.trim() !== '' && v.length <= 256 ? v : undefined
+
 export function normalizeInputChannel(raw: unknown): ConversationInputChannel | undefined {
-  if (!isPlainRecord(raw)) return undefined
+  if (!isPlainObject(raw)) return undefined
   const pluginId = raw['pluginId']
   if (typeof pluginId !== 'string' || pluginId.trim() === '') return undefined
-  const externalMessageId = raw['externalMessageId']
-  const externalThreadId = raw['externalThreadId']
-  const senderName = raw['senderName']
+  const externalMessageId = optChannelField(raw['externalMessageId'])
+  const externalThreadId = optChannelField(raw['externalThreadId'])
+  const senderName = optChannelField(raw['senderName'])
   return {
     pluginId,
-    ...(typeof externalMessageId === 'string' && externalMessageId.trim() !== '' && externalMessageId.length <= 256
-      ? { externalMessageId }
-      : {}),
-    ...(typeof externalThreadId === 'string' && externalThreadId.trim() !== '' && externalThreadId.length <= 256
-      ? { externalThreadId }
-      : {}),
-    ...(typeof senderName === 'string' && senderName.trim() !== '' && senderName.length <= 256
-      ? { senderName }
-      : {}),
+    ...(externalMessageId !== undefined ? { externalMessageId } : {}),
+    ...(externalThreadId !== undefined ? { externalThreadId } : {}),
+    ...(senderName !== undefined ? { senderName } : {}),
   }
 }
 
-/** Validates and clones persisted `helmx.input` context references (drops malformed shapes without fabricating). */
 export function normalizeContextReferences(raw: unknown): ContextReference[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined
   const out: ContextReference[] = []
@@ -211,9 +123,7 @@ export function normalizeContextReferences(raw: unknown): ContextReference[] | u
     if (seen.has(key)) continue
     seen.add(key)
     out.push({
-      provider: ref.provider,
-      id: ref.id,
-      label: ref.label,
+      provider: ref.provider, id: ref.id, label: ref.label,
       ...(ref.hint !== undefined ? { hint: ref.hint } : {}),
       ...(ref.icon !== undefined ? { icon: ref.icon } : {}),
       ...(ref.target !== undefined ? { target: ref.target } : {}),
@@ -222,7 +132,6 @@ export function normalizeContextReferences(raw: unknown): ContextReference[] | u
   return out.length > 0 ? out : undefined
 }
 
-/** Reconstruct a ConversationInput from a helmx.input entry / inbox payload without fabricating missing fields. */
 export function inputFromMeta(meta: HelmxInputMeta): ConversationInput {
   const channel = normalizeInputChannel(meta.channel)
   const references = normalizeContextReferences(meta.references)
@@ -232,40 +141,20 @@ export function inputFromMeta(meta: HelmxInputMeta): ConversationInput {
     origin: meta.origin ?? 'human',
     ...(typeof meta.whenBusy === 'string' ? { whenBusy: meta.whenBusy } : {}),
     createdAt: meta.createdAt ?? Date.now(),
-    // Reconstruct meta from entry.data for downstream turn_settled payloads (already validated at boundary
-    // to be a plain object; drop non-object shapes rather than fabricating).
-    ...(isPlainRecord(meta.meta) ? { meta: meta.meta } : {}),
-    ...(Array.isArray(meta.attachments)
-      ? { attachments: meta.attachments as ConversationInput['attachments'] }
-      : {}),
+    ...(isPlainObject(meta.meta) ? { meta: meta.meta } : {}),
+    ...(Array.isArray(meta.attachments) ? { attachments: meta.attachments as ConversationInput['attachments'] } : {}),
     ...(references !== undefined ? { references } : {}),
     ...(channel !== undefined ? { channel } : {}),
   }
 }
 
-/** Merge two metadata records for the same input.id: rebuilt values win, while richer in-memory fields are preserved. */
 export function mergeInputMeta(existing: ConversationInput, rebuilt: ConversationInput): ConversationInput {
   return {
     ...rebuilt,
     ...(existing.meta !== undefined && rebuilt.meta === undefined ? { meta: existing.meta } : {}),
-    ...(existing.attachments !== undefined && rebuilt.attachments === undefined
-      ? { attachments: existing.attachments }
-      : {}),
-    ...(existing.references !== undefined && rebuilt.references === undefined
-      ? { references: existing.references }
-      : {}),
-    ...(existing.whenBusy !== undefined && rebuilt.whenBusy === undefined
-      ? { whenBusy: existing.whenBusy }
-      : {}),
-    ...(existing.channel !== undefined && rebuilt.channel === undefined
-      ? { channel: existing.channel }
-      : {}),
+    ...(existing.attachments !== undefined && rebuilt.attachments === undefined ? { attachments: existing.attachments } : {}),
+    ...(existing.references !== undefined && rebuilt.references === undefined ? { references: existing.references } : {}),
+    ...(existing.whenBusy !== undefined && rebuilt.whenBusy === undefined ? { whenBusy: existing.whenBusy } : {}),
+    ...(existing.channel !== undefined && rebuilt.channel === undefined ? { channel: existing.channel } : {}),
   }
-}
-
-/** Plain-object check (rejects null, primitives, and class instances). */
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object') return false
-  const proto = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
 }
