@@ -6,11 +6,13 @@
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Badge, BatchBar, Button, Callout, Checkbox, CopyButton, EmptyState, HelmxIcon, IconButton, Input, KvGrid, LoadingState, SearchBox, Select,
-  type BadgeTone, type ButtonVariant, type CopyOption,
+  Badge, BatchBar, Button, Callout, Checkbox, ConfirmDialog, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot, DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, Input, KvGrid, LoadingState, SearchBox, Select, copyToClipboard,
+  type BadgeTone, type ButtonVariant,
 } from '@helmx/ui'
 import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
-import { JR_COPY, jrTr } from './copy.ts'
+import { JR_COPY, jrCopy, jrTr } from './copy.ts'
+import { InlineActionError, readOnlyTitle } from './control-feedback.tsx'
+import { resolveDangerConfirm } from './control-model.ts'
 import { normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
 import { asPlainObject, bool, evalIn, ownProp, propStr, str, tr, type SpecRenderContext } from './primitive-context.ts'
 import { formatSpecValue } from './data-format.ts'
@@ -56,6 +58,7 @@ export const TABLE_COPY = {
   exportCsv: { en: 'Copy as CSV', 'zh-CN': '复制为 CSV' },
   exportJson: { en: 'Copy as JSON', 'zh-CN': '复制为 JSON' },
   exportMarkdown: { en: 'Copy as Markdown', 'zh-CN': '复制为 Markdown' },
+  exportTooLarge: { en: 'Export is unavailable for this dataset: ', 'zh-CN': '当前数据集无法导出：' },
   filterClear: { en: 'Clear filter', 'zh-CN': '清除筛选' },
   filterApply: { en: 'Apply', 'zh-CN': '应用' },
   filterMin: { en: 'Min', 'zh-CN': '最小' },
@@ -72,7 +75,8 @@ export const TABLE_COPY = {
   aggCount: { en: 'Count', 'zh-CN': '计数' },
   aggMin: { en: 'Min', 'zh-CN': '最小' },
   aggMax: { en: 'Max', 'zh-CN': '最大' },
-  duplicateRowKey: { en: 'rowKey values are not unique; selection and expansion are reset when data changes', 'zh-CN': 'rowKey 不唯一，数据变化时将重置选中与展开状态' },
+  duplicateRowKey: { en: 'rowKey values are not unique; selection, expansion and action feedback are reset when data changes', 'zh-CN': 'rowKey 不唯一，数据变化时将重置选中、展开与动作反馈' },
+  unstableRowKey: { en: 'no stable rowKey (id/key) found; selection, expansion and action feedback are reset when data changes', 'zh-CN': '未找到稳定行键（id/key），数据变化时将重置选中、展开与动作反馈' },
   noRowsAfterFilter: { en: 'No rows match the current filters', 'zh-CN': '没有符合当前筛选的行' },
   localOnlyDirective: { en: 'Table filter/selection callbacks only support local state:set / state:reset directives', 'zh-CN': '表格筛选/选中回调仅支持本地 state:set / state:reset 指令' },
   details: { en: 'Details', 'zh-CN': '详情' },
@@ -257,12 +261,16 @@ function evalDisplayTree(node: NormalizedSpecNode, scope: EvalScope): Normalized
   return { component: node.component, props, children: node.children.map((child) => evalDisplayTree(child, scope)) }
 }
 
-/** Expanded row content: nested fields as a KvGrid, or display-only spec children rendered with `$row` scope. */
-function RowDetails({ row, expandNode, expandFields, ctx }: { row: Row; expandNode: NormalizedSpecNode | null; expandFields: Array<{ key: string; label: string }>; ctx: SpecRenderContext }): ReactNode {
+/** Expanded row content: display-only spec children rendered with `$row` scope, else the declared/remaining row fields as a KvGrid. */
+function RowDetails({ row, expandNode, detailFields, ctx }: { row: Row; expandNode: NormalizedSpecNode | null; detailFields: Array<{ key: string; label: string }>; ctx: SpecRenderContext }): ReactNode {
   if (expandNode) {
     return <div className="jr-row-details-body">{ctx.renderChildren([expandNode])}</div>
   }
-  const items = expandFields.map((f) => ({ key: f.label || f.key, value: (() => { const v = readRowPath(row, f.key); return v === undefined || v === null ? '—' : typeof v === 'string' ? v : JSON.stringify(v) ?? String(v) })() }))
+  const items = detailFields.map(({ key, label }) => {
+    const v = readRowPath(row, key)
+    const value = v === undefined || v === null ? '—' : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v) ?? String(v)
+    return { key: label || key, value }
+  })
   return <KvGrid items={items} />
 }
 
@@ -273,6 +281,7 @@ function RowDetails({ row, expandNode, expandFields, ctx }: { row: Row; expandNo
 export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const tableId = useId()
   const locale: 'en' | 'zh-CN' = ctx.locale === 'zh-CN' ? 'zh-CN' : 'en'
+  const readOnly = ctx.readOnly === true
   const copyCtx = useMemo<SpecRenderContext>(() => ({ ...ctx, locale }), [ctx, locale])
 
   // ---- props (evaluated so bindings like {$data.items} work) ----
@@ -314,31 +323,31 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const filtersRaw = useStableProp<unknown>(node, ctx, 'filters')
   const initialFilters = useMemo(() => parseFilters(filtersRaw, columns), [filtersRaw, columns])
 
-  // ---- expansion spec ----
-  const expand = useMemo(() => {
+  // ---- expansion spec: `expandable: true | { fields?: [{key,label?}] } | { children?: display nodes[] }`
+  // (final contract: both forms distinct; `children` is display-only, action props stripped before render;
+  // bare `true` shows the row's non-column fields).
+  const expandSpec = useMemo(() => {
     if (!expandable) return { fields: [] as Array<{ key: string; label: string }>, node: null as NormalizedSpecNode | null }
-    if (Array.isArray(expandableProp)) {
-      const fields = expandableProp.map(asPlainObject).filter((f): f is Record<string, unknown> => f !== null && str(f['key']) !== '').slice(0, MAX_EXPAND_FIELDS).map((f) => ({ key: str(f['key']), label: str(f['label'], str(f['key'])) }))
-      return { fields, node: null }
-    }
     const expandObj = asPlainObject(expandableProp)
     if (expandObj && Array.isArray(expandObj['fields'])) {
-      const list = expandObj['fields']
-      const fields = (Array.isArray(list) ? list : []).map(asPlainObject).filter((f): f is Record<string, unknown> => f !== null && str(f['key']) !== '').slice(0, MAX_EXPAND_FIELDS).map((f) => ({ key: str(f['key']), label: str(f['label'], str(f['key'])) }))
-      return { fields, node: null }
+      const fields = expandObj['fields'].map(asPlainObject).filter((f): f is Record<string, unknown> => f !== null && str(f['key']) !== '')
+        .slice(0, MAX_EXPAND_FIELDS).map((f) => ({ key: str(f['key']), label: str(f['label'], str(f['key'])) }))
+      return { fields, node: null as NormalizedSpecNode | null }
     }
     if (expandObj && Array.isArray(expandObj['children']) && expandObj['children'].length > 0) {
-      // Raw spec children go through the normalizer (node budget + cycle/depth guards) exactly like any other subtree.
       const normalized = normalizeSpec({ component: 'Stack', gap: 'xs', children: expandObj['children'] }, locale)
       return { fields: [] as Array<{ key: string; label: string }>, node: normalized.degraded ? null : normalized.root }
     }
-    // Table-owned children are already normalized by the card; wrap them without re-normalizing.
-    if (node.children.length > 0) return { fields: [] as Array<{ key: string; label: string }>, node: { component: 'Stack', props: { gap: 'xs' }, children: node.children } }
+    if (Array.isArray(expandableProp)) {
+      const fields = expandableProp.map(asPlainObject).filter((f): f is Record<string, unknown> => f !== null && str(f['key']) !== '')
+        .slice(0, MAX_EXPAND_FIELDS).map((f) => ({ key: str(f['key']), label: str(f['label'], str(f['key'])) }))
+      return { fields, node: null as NormalizedSpecNode | null }
+    }
     return { fields: [] as Array<{ key: string; label: string }>, node: null as NormalizedSpecNode | null }
-  }, [expandable, expandableProp, node.children, locale])
+  }, [expandable, expandableProp, locale])
 
   // ---- row keys ----
-  const { keys, duplicate } = useMemo(() => resolveRowKeys(rows, rowKeyProp), [rows, rowKeyProp])
+  const { keys, stable: stableKeys, duplicate } = useMemo(() => resolveRowKeys(rows, rowKeyProp), [rows, rowKeyProp])
 
   // ---- local UI state ----
   const [search, setSearch] = useState('')
@@ -358,25 +367,38 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   })
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [filterColumnKey, setFilterColumnKey] = useState<string | null>(null)
+  const [feedbackEpoch, setFeedbackEpoch] = useState(0)
+  // Danger gating for row/batch actions reuses the controls' `resolveDangerConfirm` model and ConfirmDialog copy,
+  // so Table and Button/ActionBar agree on `variant: "danger"` / `action.confirm` semantics.
+  const [confirmState, setConfirmState] = useState<{ title: string; description?: string; run: () => void } | null>(null)
+  const gateDanger = (input: { variant?: unknown; action?: unknown; label?: string }, fallbackTitle: string, run: () => void): void => {
+    if (readOnly) return
+    const confirm = resolveDangerConfirm(input, fallbackTitle)
+    if (confirm === undefined) { run(); return }
+    setConfirmState({ title: confirm.title, description: confirm.description, run })
+  }
 
   // Reset transient per-dataset state when rows identity changes (no stable keys → drop everything index-bound).
-  const datasetRef = useRef<{ rows: unknown; keys: string; duplicate: boolean }>({ rows: rawRows, keys: keys.join('\u0000'), duplicate })
+  const datasetRef = useRef<{ rows: unknown; keys: string; stable: boolean }>({ rows: rawRows, keys: keys.join('\u0000'), stable: stableKeys })
   useEffect(() => {
     const prev = datasetRef.current
     const keysSig = keys.join('\u0000')
     if (prev.rows !== rawRows) {
-      if (prev.duplicate || duplicate) {
+      if (!prev.stable || !stableKeys) {
+        // Index-derived keys would silently point at a different row after a refresh: drop everything row-bound.
         setSelected(new Set())
         setExpanded(new Set())
+        // Bump the feedback epoch so stale per-row pending/error/success keys (index-based) never resolve again.
+        setFeedbackEpoch((n) => n + 1)
       } else {
         const valid = new Set(keys)
         setSelected((s) => pruneSelection(s, valid))
         setExpanded((s) => pruneSelection(s, valid))
       }
       setPage((p) => (p === 1 ? p : Math.min(p, Math.max(1, Math.ceil(rows.length / pageSize)))))
-      datasetRef.current = { rows: rawRows, keys: keysSig, duplicate }
+      datasetRef.current = { rows: rawRows, keys: keysSig, stable: stableKeys }
     }
-  }, [rawRows, keys, duplicate, rows.length, pageSize])
+  }, [rawRows, keys, stableKeys, rows.length, pageSize])
 
   // Controlled selection echo: an external `$state.selected` change (user-driven elsewhere) re-syncs without dispatching.
   const selectedRemoteKey = Array.isArray(selectedBindRaw) ? JSON.stringify([...new Set(selectedBindRaw.map((v) => String(v)))].sort()) : null
@@ -497,19 +519,37 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   // ---- export ----
   const exportColumns = columns.map((c) => ({ key: c.key, label: c.label, format: c.format, decimals: c.decimals }))
   const filename = propStr(node, ctx, 'exportFilename') || 'table'
-  const exportOptions = useMemo<CopyOption[]>(() => exportFormats.map((format) => ({
+  // Export serialization is deferred to the click (CopyButton options are only labels here): never pre-build
+  // large outputs during render. Errors are surfaced inline after the user invokes export.
+  const [exportErrorText, setExportErrorText] = useState<string | null>(null)
+  const copyExport = useCallback((format: ExportFormat): void => {
+    let text: string
+    try {
+      text = serializeTableRows(filtered, exportColumns, format, locale)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setExportErrorText(message)
+      return
+    }
+    setExportErrorText(null)
+    void copyToClipboard(text).then((ok) => {
+      if (!ok) ctx.notify?.(jrTr(locale, 'Copy failed', '复制失败'), 'error')
+    })
+  }, [filtered, exportColumns, locale, ctx])
+  const exportOptions = exportFormats.map((format) => ({
     id: `export-${format}`,
+    format,
     label: format === 'csv' ? tc(copyCtx, 'exportCsv') : format === 'json' ? tc(copyCtx, 'exportJson') : tc(copyCtx, 'exportMarkdown'),
-    text: serializeTableRows(filtered, exportColumns, format, locale),
-    icon: 'download',
+    icon: 'download' as const,
     description: filename,
-  })), [exportFormats, filtered, exportColumns, locale, filename, copyCtx])
+  }))
 
   // ---- render ----
   const colSpan = Math.max(1, columns.length + (selectable ? 1 : 0) + (expandable ? 1 : 0) + (rowActions.length > 0 ? 1 : 0))
-  const readOnly = ctx.readOnly === true
   const tableLabel = propStr(node, ctx, 'title') || undefined
-  const showToolbar = searchable || exportFormats.length > 0 || columns.some((c) => c.filterable)
+  // Read-only preview: the table stays fully browsable (sort/paginate/expansion of already-rendered rows are not
+  // mutations) but every control that dispatches, exports or edits selection is disabled or hidden.
+  const showToolbar = searchable || (exportFormats.length > 0 && !readOnly)
   const activeFilterCount = columnFilters.size + (externalFilter && externalFilter.value !== externalFilter.allValue && externalFilter.value !== null && externalFilter.value !== undefined && !(typeof externalFilter.value === 'string' && (externalFilter.value === '*' || externalFilter.value.toLowerCase() === 'all')) ? 1 : 0)
   const summaryLabelCell = columns[0]?.key
   const summaryByColumn = new Map(summary.cells.filter((c) => columns.some((col) => col.key === c.key)).map((c) => [c.key, c]))
@@ -517,22 +557,47 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   return (
     <div className={dense ? 'jr-table-wrap jr-table-dense' : 'jr-table-wrap'} data-table-id={tableId}>
       <LimitNotices notices={[...rowNotices, ...colNotices]} />
-      {duplicate && (
-        <div className="jr-muted jr-table-hint" role="status">{tc(copyCtx, 'duplicateRowKey')}</div>
+      {(duplicate || !stableKeys) && (
+        <div className="jr-muted jr-table-hint" role="status">{tc(copyCtx, duplicate ? 'duplicateRowKey' : 'unstableRowKey')}</div>
       )}
       {showToolbar && (
         <div className="jr-table-toolbar" role="toolbar" aria-label={tableLabel ?? 'Table'}>
           {searchable && (
-            <SearchBox size="sm" value={search} onChange={onSearchChange} placeholder={propStr(node, ctx, 'searchPlaceholder') || tc(copyCtx, 'searchPlaceholder')} ariaLabel={tc(copyCtx, 'searchPlaceholder')} />
+            <SearchBox size="sm" value={search} onChange={onSearchChange} disabled={readOnly} placeholder={propStr(node, ctx, 'searchPlaceholder') || tc(copyCtx, 'searchPlaceholder')} ariaLabel={tc(copyCtx, 'searchPlaceholder')} />
           )}
           {columns.some((c) => c.filterable) && (
             <span className="jr-toolbar-meta">
               {activeFilterCount > 0 && <Badge tone="accent">{tc(copyCtx, 'filterLabel')} · {activeFilterCount}</Badge>}
             </span>
           )}
-          {exportFormats.length > 0 && (
+          {exportErrorText !== null && !readOnly && (
+            <span className="jr-export-error" role="status">
+              <HelmxIcon name="alert-triangle" size={12} />
+              <span className="selectable">{tc(copyCtx, 'exportTooLarge')}{exportErrorText}</span>
+            </span>
+          )}
+          {exportOptions.length > 0 && !readOnly && (
             <span className="jr-toolbar-actions">
-              <CopyButton label={tc(copyCtx, 'export')} responsiveLabel options={exportOptions} />
+              {exportOptions.length === 1 ? (
+                <Button size="sm" variant="secondary" icon="download" onClick={() => copyExport(exportOptions[0]!.format)}>
+                  <span className="pane-action-label">{tc(copyCtx, 'export')}</span>
+                </Button>
+              ) : (
+                <DropdownMenuRoot>
+                  <DropdownMenuTrigger asChild>
+                    <Button size="sm" variant="secondary" icon="download">
+                      <span className="pane-action-label">{tc(copyCtx, 'export')}</span>
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" portalled>
+                    {exportOptions.map((o) => (
+                      <DropdownMenuItem key={o.id} icon="download" onSelect={() => copyExport(o.format)}>
+                        {o.label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenuRoot>
+              )}
             </span>
           )}
         </div>
@@ -583,9 +648,11 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
                 const key = keyForVisibleRow(row)
                 const rowScope: EvalScope = { ...ctx.scope, $row: row }
                 const isExpanded = expanded.has(key)
-                const expandFields = expand.fields.length > 0 ? expand.fields : Object.keys(row).filter((k) => !columns.some((c) => c.key === k)).slice(0, MAX_EXPAND_FIELDS).map((k) => ({ key: k, label: k }))
+                const detailFields = expandSpec.fields.length > 0
+                  ? expandSpec.fields
+                  : Object.keys(row).filter((k) => !columns.some((c) => c.key === k)).slice(0, MAX_EXPAND_FIELDS).map((k) => ({ key: k, label: k }))
                 const rowCtx: SpecRenderContext = ctx
-                const expandNodeForRow = expand.node ? evalDisplayTree(expand.node, rowScope) : null
+                const expandNodeForRow = expandSpec.node ? evalDisplayTree(expandSpec.node, rowScope) : null
                 return (
                   <RowGroup key={key}>
                     <tr className={isExpanded ? 'jr-row jr-row-expanded' : selected.has(key) ? 'jr-row jr-row-selected' : 'jr-row'} data-row-key={key}>
@@ -612,7 +679,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
                         <td className="jr-table-actions-cell">
                           <div className="jr-row-actions">
                             {rowActions.slice(0, rowActionsExpanded ? rowActions.length : 3).map((ra, k) => {
-                              const pendingKey = `${tableId}-row-${key}-${k}`
+                              const pendingKey = `${tableId}-e${feedbackEpoch}-row-${key}-${k}`
                               const label = str(evalIn(ra['label'], rowScope), tr(copyCtx, JR_COPY.actionFallback))
                               const error = ctx.actionError?.(pendingKey)
                               return (
@@ -620,16 +687,13 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
                                   <Button
                                     size="xs" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : undefined}
                                     variant={ownProp(ROW_ACTION_VARIANTS, str(evalIn(ra['tone'], rowScope))) ?? 'secondary'}
-                                    onClick={() => ctx.runAction(ra['action'], rowScope, pendingKey)}
+                                    onClick={() => gateDanger({ variant: ra['variant'] ?? ra['tone'], action: ra['action'], label }, jrCopy('confirmTitle', locale), () => ctx.runAction(ra['action'], rowScope, pendingKey))}
                                     title={label}
                                   >
                                     {label}
                                   </Button>
                                   {error !== undefined && (
-                                    <span className="jr-row-action-error" role="alert">
-                                      <span className="jr-row-action-error-text">{error}</span>
-                                      <Button size="xs" variant="ghost" onClick={() => ctx.retryAction?.(pendingKey)}>{tr(copyCtx, { en: 'Retry', 'zh-CN': '重试' })}</Button>
-                                    </span>
+                                    <InlineActionError message={error} ctx={copyCtx} pending={ctx.isPending(pendingKey)} onRetry={readOnly || ctx.retryAction === undefined ? undefined : () => ctx.retryAction?.(pendingKey)} />
                                   )}
                                 </span>
                               )
@@ -641,7 +705,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
                     {expandable && isExpanded && (
                       <tr className="jr-row-details" data-row-key={`${key}::details`}>
                         <td colSpan={colSpan}>
-                          <RowDetails row={row} expandNode={expandNodeForRow} expandFields={expandFields} ctx={rowCtx} />
+                          <RowDetails row={row} expandNode={expandNodeForRow} detailFields={detailFields} ctx={rowCtx} />
                         </td>
                       </tr>
                     )}
@@ -692,7 +756,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
                   <Button
                     key={i} size="sm" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : str(evalIn(a['icon'], scope)) || undefined}
                     variant={ownProp(BATCH_VARIANTS, str(evalIn(a['variant'], scope))) ?? 'secondary'}
-                    onClick={() => ctx.runAction(a['action'], scope, pendingKey)}
+                    onClick={() => gateDanger({ variant: a['variant'], action: a['action'], label }, jrCopy('confirmTitle', locale), () => ctx.runAction(a['action'], scope, pendingKey))}
                   >
                     {label}
                   </Button>
@@ -703,6 +767,17 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
           }
         />
       )}
+      <ConfirmDialog
+        open={confirmState !== null}
+        onOpenChange={(open) => { if (!open) setConfirmState(null) }}
+        title={confirmState?.title ?? jrCopy('confirmTitle', locale)}
+        description={confirmState?.description}
+        danger
+        confirmText={jrCopy('confirmOk', locale)}
+        cancelText={jrCopy('confirmCancel', locale)}
+        onConfirm={() => { const run = confirmState?.run; setConfirmState(null); run?.() }}
+        onCancel={() => setConfirmState(null)}
+      />
       {pagination && (
         <div className="jr-table-pagination" role="group" aria-label={tc(copyCtx, 'pageSize')}>
           <span className="jr-muted tabular-nums">
@@ -713,9 +788,9 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
             options={pagination.pageSizeOptions.map((n) => ({ label: String(n), value: String(n) }))}
             onChange={(e) => { const n = Number(e.target.value); if (Number.isFinite(n)) { setPageSize(n); setPage(1) } }}
           />
-          <IconButton size="sm" variant="ghost" icon="chevron-left" label={tc(copyCtx, 'previousPage')} disabled={readOnly || paged!.page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} />
+          <IconButton size="sm" variant="ghost" icon="chevron-left" label={tc(copyCtx, 'previousPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} />
           <span className="tabular-nums" aria-live="polite">{fill(tc(copyCtx, 'pageLabel'), { page: paged!.page, count: paged!.pageCount })}</span>
-          <IconButton size="sm" variant="ghost" icon="chevron-right" label={tc(copyCtx, 'nextPage')} disabled={readOnly || paged!.page >= paged!.pageCount} onClick={() => setPage((p) => Math.min(paged!.pageCount, p + 1))} />
+          <IconButton size="sm" variant="ghost" icon="chevron-right" label={tc(copyCtx, 'nextPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page >= paged!.pageCount} onClick={() => setPage((p) => Math.min(paged!.pageCount, p + 1))} />
         </div>
       )}
     </div>
