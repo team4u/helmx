@@ -263,6 +263,13 @@ export function computePluginClientFingerprint({
   hash.update(`refs:${sortedRefs.length}\0${sortedRefs.join('\0')}\0`);
 
   hashDirectoryInto(hash, `src/${pluginDirName}/client`, join(srcPlugins, pluginDirName, 'client'));
+  // Plugin-level shared contracts (`src/<plugin>/<file>.ts` direct children imported by client modules via
+  // the shared-contract containment rule, e.g. json-render/{data,spec}-contract.ts) live outside `client/`,
+  // so they must join the per-plugin fingerprint or a contract-only edit would reuse a stale dist-client bundle.
+  for (const name of readdirSync(join(srcPlugins, pluginDirName)).sort(compareAscii)) {
+    if (!name.endsWith('.ts') || !isRegularFile(join(srcPlugins, pluginDirName, name))) continue;
+    hashFileInto(hash, `src/${pluginDirName}/${name}`, join(srcPlugins, pluginDirName, name));
+  }
   if (includeEntryServerJs) {
     hashFileInto(hash, `dist/${pluginDirName}.js`, join(distPlugins, `${pluginDirName}.js`));
   }
