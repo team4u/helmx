@@ -106,7 +106,7 @@ export function createMentionsPlugin(): PluginDefinition {
     name: { en: 'Mentions & References', 'zh-CN': '提及与引用' },
     description: {
       en: 'Provides unified @ completion (roles, workspace files, artifacts, conversations) in the composer, resolves role and artifact context references safely, and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
-      'zh-CN': '在输入框提供统一的 @ 补全（角色点名、工作区文件、当前会话产物、引用会话），安全解析角色与产物上下文引用，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
+      'zh-CN': '在输入框提供统一的 @ 补全（角色、工作区文件、当前会话产物、引用会话），安全解析角色与产物上下文引用，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
     },
     icon: 'bot',
     version: '0.1.0',
@@ -301,7 +301,7 @@ export function createMentionsPlugin(): PluginDefinition {
         },
       })
 
-      ctx.ui.composerCompleter({ id: MENTIONS_COMPLETER_ID, label: { en: 'Mention roles', 'zh-CN': '点名角色' }, icon: 'bot', trigger: '@', priority: 100, source: { kind: 'action', actionId: 'list_mentionable' } })
+      ctx.ui.composerCompleter({ id: MENTIONS_COMPLETER_ID, label: { en: 'Roles', 'zh-CN': '角色' }, icon: 'bot', trigger: '@', priority: 100, source: { kind: 'action', actionId: 'list_mentionable' } })
       ctx.ui.composerCompleter({ id: WORKSPACE_FILES_COMPLETER_ID, label: { en: 'Workspace Files', 'zh-CN': '工作区文件' }, icon: 'file-code', trigger: '@', priority: 60, purpose: 'workspace-files', source: { kind: 'action', actionId: 'list_workspace_files' } })
       ctx.ui.composerCompleter({ id: CONVERSATION_AT_MENTIONS_COMPLETER_ID, label: { en: 'Conversations', 'zh-CN': '引用会话' }, icon: 'message-square', trigger: '@', priority: 40, source: { kind: 'action', actionId: 'list_conversations' } })
       ctx.ui.composerCompleter({ id: ARTIFACT_MENTIONS_COMPLETER_ID, label: { en: 'Artifacts', 'zh-CN': '当前会话产物' }, icon: 'paperclip', trigger: '@', priority: 50, source: { kind: 'action', actionId: 'list_artifacts' } })

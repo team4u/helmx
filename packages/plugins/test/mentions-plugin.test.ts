@@ -494,6 +494,7 @@ test('composerCompleter：@ 与 # 触发 action 源声明进入 listUi，停用�
   const roleSpec = specs.find((s) => s.id === MENTIONS_COMPLETER_ID)
   assert.ok(roleSpec && roleSpec.trigger === '@' && roleSpec.source.kind === 'action' &&
     roleSpec.source.actionId === 'list_mentionable' && roleSpec.priority === 100)
+  assert.deepEqual(roleSpec.label, { en: 'Roles', 'zh-CN': '角色' })
 
   const filesSpec = specs.find((s) => s.id === WORKSPACE_FILES_COMPLETER_ID)
   assert.ok(filesSpec && filesSpec.trigger === '@' && filesSpec.source.kind === 'action' &&

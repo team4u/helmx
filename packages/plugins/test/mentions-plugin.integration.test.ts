@@ -238,12 +238,7 @@ test('协作1: builtin:mentions 注册 @ 补全源（role-mentions、workspace-f
 
     const roleSpec = byId.get('role-mentions')
     assert.ok(roleSpec !== undefined, '应包含 role-mentions 补全源')
-    assert.ok(roleSpec.label !== null && typeof roleSpec.label === 'object', '补全源 label 应为 LocalizedText 资源对象')
-    const roleLabel = roleSpec.label as { en?: unknown; 'zh-CN'?: unknown }
-    assert.equal(typeof roleLabel.en, 'string')
-    assert.ok((roleLabel.en as string).length > 0)
-    assert.equal(typeof roleLabel['zh-CN'], 'string')
-    assert.ok((roleLabel['zh-CN'] as string).length > 0)
+    assert.deepEqual(roleSpec.label, { en: 'Roles', 'zh-CN': '角色' })
     assert.equal(roleSpec.trigger, '@', "点名补全源 trigger 应为 '@'")
     assert.equal(roleSpec.priority, 100)
     assert.equal(roleSpec.source?.kind, 'action')
