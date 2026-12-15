@@ -7,22 +7,39 @@ import type { EvalScope } from './evaluator.ts'
 
 /**
  * Whether `visible` evaluates truthy. Absent / `true` → visible.
- * A string is treated as an expression only when it is a bindable `{$...}` / `/$...` template;
- * any other string ("false", "0", "") is parsed as a boolean literal for explicitness.
+ * Strings are split by shape: a path/binding (`$state.x`, `{$data.y}`) resolves through the shared evaluator,
+ * anything else ("false", "0", "off") is a boolean literal for explicitness. Condition objects
+ * (`{op:'eq',...}`, `{and|or|not}`) are evaluated by the shared `evaluateCondition`; an invalid condition
+ * degrades to visible (a malformed predicate must never silently hide content) and is reported via `onDiagnostic`.
  */
-export function evalVisibleProp(raw: unknown, scope: EvalScope, evaluate: (expr: unknown, scope: EvalScope) => unknown): boolean {
-  if (raw === undefined) return true
-  const value = evaluate(raw, scope)
-  if (value === undefined || value === null) return true
-  if (typeof value === 'boolean') return value
-  if (typeof value === 'number') return value !== 0
-  if (typeof value === 'string') {
-    const t = value.trim().toLowerCase()
-    if (t === '' || t === 'false' || t === '0' || t === 'no' || t === 'off') return false
+export function evalVisibleProp(
+  raw: unknown,
+  scope: EvalScope,
+  evaluate: (expr: unknown, scope: EvalScope) => unknown,
+  evaluateCondition?: (expr: unknown, scope: EvalScope) => boolean,
+  onDiagnostic?: (message: string) => void,
+): boolean {
+  if (raw === undefined || raw === null) return true
+  if (typeof raw === 'boolean') return raw
+  if (typeof raw === 'string') {
+    const t = raw.trim()
+    if (t === '') return false
+    if (t.startsWith('$') || t.startsWith('{') || t.startsWith('/$')) {
+      const value = evaluate(t, scope)
+      return value === undefined || value === null ? true : Boolean(value)
+    }
+    const lower = t.toLowerCase()
+    return !(lower === 'false' || lower === '0' || lower === 'no' || lower === 'off')
+  }
+  if (typeof raw === 'number') return raw !== 0
+  if (Array.isArray(raw)) return raw.length > 0
+  if (evaluateCondition === undefined) return true
+  try {
+    return evaluateCondition(raw, scope)
+  } catch (error) {
+    onDiagnostic?.(`visible: ${error instanceof Error ? error.message : String(error)}`)
     return true
   }
-  if (Array.isArray(value)) return value.length > 0
-  return true
 }
 
 export interface NumericInputSpec {
