@@ -297,7 +297,11 @@ test('运行时：state:set 本地写入驱动卡片原位更新，state:reset �
   // 非法 key（__proto__）在声明期即被 spec-normalize 局部降级为警告 Callout（#76），不再渲染为可点击按钮；
   // 兄弟节点保留，且本地指令始终不触发宿主调用。解析层拒绝由上面的纯函数用例锁定。
   assert.equal(btn(h.container, 'Bad', true), undefined, '非法 state:set 不得渲染为可点击按钮')
-  assert.equal(h.container.querySelectorAll('.callout-warn').length, 1)
+  // 降级诊断原位显示校验原因（含 RFC6901 路径），用户看到的是可操作信息而非技术噪音。
+  const degraded = h.container.querySelectorAll('[role="status"]')
+  assert.equal(degraded.length, 1)
+  assert.match(degraded[0]!.textContent ?? '', /__proto__/)
+  assert.match(degraded[0]!.textContent ?? '', /\/children\/\d+\/action\/key/)
   assert.match(h.container.textContent ?? '', /env=prod/)
   assert.ok(h.notices.every((n) => !/Invalid declarative action/.test(n.message)), '声明期降级不应产生点击期通知')
 })
@@ -439,7 +443,10 @@ test('运行时：非法 input / 缺失模板不得误提交（send text 为空�
   // 声明期可判定的非法指令（缺 actionId / 未知 type）由 spec-normalize 局部降级，不渲染为按钮（#76）。
   assert.equal(btn(h.container, 'NoId', true), undefined)
   assert.equal(btn(h.container, 'Unknown', true), undefined)
-  assert.equal(h.container.querySelectorAll('.callout-warn').length, 2)
+  const degraded = [...h.container.querySelectorAll('[role="status"]')].map((el) => el.textContent ?? '')
+  assert.equal(degraded.length, 2)
+  assert.ok(degraded.some((text) => /requires "actionId"/.test(text)), '缺 actionId 的诊断须原位可见')
+  assert.ok(degraded.some((text) => /Unknown action type "helmx:exec"/.test(text)), '未知动作类型的诊断须原位可见')
   // 模板求值后才能判定的（text 为空 / target 求值失败）仍是按钮，由运行时在点击时拒绝，绝不误提交。
   for (const label of ['Empty', 'BadTarget']) await click(btn(h.container, label)!)
   assert.equal(h.inputs.length, 0)
@@ -734,7 +741,8 @@ test('运行时：超限导出数据在声明期即被 Spec 预算降级（512Ki
     children: [{ component: 'Button', label: 'Download', action: { type: 'data:export', data: '{$data.rows}', format: 'csv' } }],
   }))
   assert.equal(btn(h.container, 'Download', true), undefined, '超限 Spec 不得渲染出下载按钮')
-  assert.ok(h.container.querySelector('.callout-warn, .callout-error') !== null, '超限须显式降级而非静默')
+  // 整卡降级：根级 Callout 显示真实字节数与上限，而非静默空白或技术噪音。
+  assert.match(h.container.textContent ?? '', /Spec is \d+ bytes \(max 524288\)/)
   assert.equal(downloads, 0)
   assert.equal(h.actions.length, 0)
   assert.equal(JSON.stringify(h.notices).includes(cell), false)
