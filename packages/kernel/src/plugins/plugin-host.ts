@@ -535,7 +535,7 @@ export class PluginHost {
     }
   }
 
-  prepareAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): { idempotent: boolean } {
+  prepareAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): { idempotent: boolean; readOnly: boolean } {
     this.assertNotDisposed();
     return this.capabilityRegistry.prepareAction(pluginId, actionId, input, context, { ...this.capabilityExecOpts(), caller });
   }

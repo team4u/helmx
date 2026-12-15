@@ -342,5 +342,5 @@ export interface HelmxStoreValue {
   resumeNoticeTimer(id: string): void
   pushNotice(notice: Omit<ToastNotice, 'id' | 'createdAt'>): void
   reconnectLive(): void
-  invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number): Promise<unknown>
+  invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }): Promise<unknown>
 }

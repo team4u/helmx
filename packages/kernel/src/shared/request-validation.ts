@@ -338,6 +338,17 @@ export function parseActionInvokeBody(body: Record<string, unknown>): { input: u
   return pickDefined({ input: parsed.input, conversationId: parsed.conversationId })
 }
 
+/**
+ * Parses the `?intent=` transport control parameter of `POST /api/actions/:pluginId/:actionId`.
+ * Only `'query'` is meaningful today; any other non-empty value is rejected rather than silently ignored,
+ * so a typo can never downgrade a supposedly read-only refresh into an unrestricted action call.
+ */
+export function parseActionInvokeIntent(raw: string | null | undefined): 'query' | undefined {
+  if (raw === null || raw === undefined || raw === '') return undefined
+  if (raw === 'query') return 'query'
+  throw new ValidationError('action intent must be "query" (got an unsupported value)')
+}
+
 export function parseDocNameParam(raw: string): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(raw)) {
     throw new ValidationError('doc name must be a valid identifier (starts with an alphanumeric character, may contain . _ -)')

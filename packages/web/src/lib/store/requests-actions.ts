@@ -325,6 +325,6 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
     ensurePluginDoc,
     retryPluginDoc: (pluginId, name) => ensurePluginDoc(pluginId, name, { force: true }),
     getPluginSessionDoc: async (pluginId, docName, conversationId) => (await coreRpc.call('plugins.doc', { pluginId, name: docName, conversationId })).value,
-    invokePluginAction: (pluginId, actionId, input, conversationId) => pluginsApi.invokeAction(pluginId, actionId, input, conversationId),
+    invokePluginAction: (pluginId, actionId, input, conversationId, opts) => pluginsApi.invokeAction(pluginId, actionId, input, conversationId, opts),
   }
 }

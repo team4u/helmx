@@ -87,6 +87,14 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     assert.equal(mock.requests[0]?.url, 'http://127.0.0.1:3202/api/actions/builtin%3Anotes/list')
     assert.deepEqual(JSON.parse(mock.requests[0]!.body!), { input: { vault: 'default' }, conversationId: 12 })
 
+    // intent:'query' is a transport control parameter (?intent=query), never part of the action input body;
+    // without it the URL and body are byte-identical to before (zero behaviour change for existing callers).
+    await rpc.invokeAction('core:nodes', 'list', {}, undefined, { intent: 'query' })
+    assert.equal(mock.requests[1]!.url, 'http://127.0.0.1:3202/api/actions/core%3Anodes/list?intent=query')
+    assert.deepEqual(JSON.parse(mock.requests[1]!.body!), { input: {} })
+    await rpc.invokeAction('core:nodes', 'list', {}, undefined, { signal: new AbortController().signal })
+    assert.equal(mock.requests[2]!.url, 'http://127.0.0.1:3202/api/actions/core%3Anodes/list')
+
     const rawRes = await rpc.requestRaw('GET', '/api/raw')
     assert.deepEqual(new Uint8Array(await rawRes.arrayBuffer()), new Uint8Array([1, 2, 3]))
     assert.equal(Object.keys(CORE_HTTP_ROUTES).length, 82)

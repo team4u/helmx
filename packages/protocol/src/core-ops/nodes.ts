@@ -24,7 +24,7 @@ export const NODE_CORE_OPERATIONS = [
     description: 'List registered compute nodes, online status, platform, and health metrics',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     cli: { command: ['nodes', 'list'] },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('nodes.endpoints', {
     description: 'List Hub listener summary and reachable node enrollment endpoints',
