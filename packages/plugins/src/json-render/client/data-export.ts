@@ -11,7 +11,7 @@ import { formatSpecValue, isSpecValueFormat, toEpochMs, toFiniteNumber, type Spe
 import {
   EXPORT_FORMATS, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, MAX_EXPORT_CELLS, NUMERIC_VALUE_FORMATS,
   extensionFor, isExportFormat, mimeTypeFor, type ExportFormat,
-} from './data-contract.ts'
+} from '../data-contract.ts'
 
 // Re-exported for callers that import everything from this module (single source: data-contract.ts).
 export { EXPORT_FORMATS, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, MAX_EXPORT_CELLS, extensionFor, isExportFormat, mimeTypeFor, type ExportFormat }

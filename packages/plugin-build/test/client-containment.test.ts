@@ -570,7 +570,7 @@ test('assertEntryInsideRoot rejects nested node_modules entrypoints and preserve
 })
 })
 
-test('plugin-level shared contract: client may import a direct-child .ts/.js of <pluginDir>, but not deeper, .tsx, node_modules, or symlink escapes', async (t) => {
+test('plugin-level shared contract: client may import a direct-child .ts/.js of <pluginDir> (transitively via a sibling contract), but not deeper, .tsx, node_modules, or symlink escapes', async (t) => {
   const workDir = realWorkDir(t)
   const pluginDir = join(workDir, 'plugin-contract')
   const clientRoot = join(pluginDir, 'client')
@@ -589,6 +589,13 @@ test('plugin-level shared contract: client may import a direct-child .ts/.js of 
   writeFileSync(join(clientRoot, 'ok.ts'), 'import { CONTRACT } from "../contracts.js"\nexport const out = CONTRACT\n', 'utf8')
   const okBundle = await compilePluginClientModule('test:contract-ok', clientRoot, 'ok.ts', cache)
   assert.equal((await evalBundle(okBundle.code)).out, 'shared-contract-ok')
+
+  // 1b) Transitive: a shared contract may import a sibling shared contract (client -> ../spec-contract.ts -> ./data-contract.ts).
+  writeFileSync(join(pluginDir, 'data-contract.ts'), 'export const DATA = "data-contract-ok"\n', 'utf8')
+  writeFileSync(join(pluginDir, 'spec-contract.ts'), 'import { DATA } from "./data-contract.js"\nexport const BOTH = DATA\n', 'utf8')
+  writeFileSync(join(clientRoot, 'transitive.ts'), 'import { BOTH } from "../spec-contract.js"\nexport const out = BOTH\n', 'utf8')
+  const transitive = await compilePluginClientModule('test:contract-transitive', clientRoot, 'transitive.ts', cache)
+  assert.equal((await evalBundle(transitive.code)).out, 'data-contract-ok')
 
   // 2) Direct child .js (compiled dist layout: dist/<plugin>/contracts.js) — allowed.
   writeFileSync(join(clientRoot, 'okjs.ts'), 'import { COMPILED } from "../compiled.js"\nexport const out = COMPILED\n', 'utf8')
