@@ -1,200 +1,104 @@
 /**
- * worker-source.test.ts — Thin RPC worker protocol + single-source host validation tests.
- *
- * Covers:
- * - Thin worker wire payloads (`workflowRootPath`, `scopePath`, `scopeCallIndex`, `withMeta`, `goalMode`);
- * - Single-source option validation via `runWorkflow` (cwd, nodeId, effort incl. 'off', timeoutMs, gateTimeoutMs, maxAttempts, mutual exclusions);
- * - `agent.withMeta({ schema })` and `goal({ schema })` structured JSON parsing parity with `agent({ schema })`;
- * - `workflow()` nesting depth cap (`MAX_WORKFLOW_NESTING_DEPTH = 2`), `nestedCap`, `undefined` return support, and sibling `workflowRootPath` isolation.
+ * Thin RPC worker protocol, workflow nesting limits, host option validation, schema parsing & failure redaction.
  */
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'vitest'
 import { Worker } from 'node:worker_threads'
 import {
-  MAX_WORKFLOW_NESTING_DEPTH,
-  runWorkflow,
-  WORKER_SOURCE,
-  type AgentWithMetaResult,
-  type WorkerAgentCallPayload,
-  type WorkflowHost,
-  type WorkflowSpawnRequest,
+  MAX_WORKFLOW_NESTING_DEPTH, runWorkflow, WORKER_SOURCE,
+  type AgentWithMetaResult, type WorkerAgentCallPayload, type WorkflowHost, type WorkflowSpawnRequest,
 } from '../src/workflow/dsl/index.js'
 
 const META = 'export const meta = { name: "worker-test", description: "test" }\n'
 
-interface WorkerOutcome {
-  status: 'complete' | 'error'
-  value?: unknown
-  error?: string
-  agentCalls: WorkerAgentCallPayload[]
-  workflowRefs: Array<{ name?: string; script?: string; scriptPath?: string; skill?: { skillId: string; path: string } }>
-}
+type WorkflowRef = { name?: string; script?: string; scriptPath?: string; skill?: { skillId: string; path: string } }
+interface WorkerOutcome { status: 'complete' | 'error'; value?: unknown; error?: string; agentCalls: WorkerAgentCallPayload[]; workflowRefs: WorkflowRef[] }
 
 function runWorkerRaw(
   body: string,
-  options: {
+  opts: {
     args?: unknown
     nestedCap?: number
-    onAgent?: (payload: WorkerAgentCallPayload) => unknown
     workflows?: Record<string, string>
-    onWorkflow?: (ref: { name?: string; script?: string; scriptPath?: string; skill?: { skillId: string; path: string } }) => { name: string; body: string } | undefined
+    onWorkflow?: (ref: WorkflowRef) => { name: string; body: string } | undefined
   } = {},
 ): Promise<WorkerOutcome> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(WORKER_SOURCE, {
       eval: true,
-      workerData: {
-        body,
-        argsJson: options.args === undefined ? undefined : JSON.stringify(options.args),
-        itemCap: 4096,
-        nestedCap: options.nestedCap ?? 256,
-      },
+      workerData: { body, argsJson: opts.args === undefined ? undefined : JSON.stringify(opts.args), itemCap: 4096, nestedCap: opts.nestedCap ?? 256 },
     })
     const outcome: WorkerOutcome = { status: 'error', agentCalls: [], workflowRefs: [] }
     let settled = false
-    const finish = (final: Partial<WorkerOutcome>): void => {
+    const finish = (final: Partial<WorkerOutcome>) => {
       if (settled) return
       settled = true
       Object.assign(outcome, final)
       void worker.terminate().then(() => resolve(outcome), () => resolve(outcome))
     }
-    worker.on('message', (message: any) => {
-      if (message.type === 'progress') return
-      if (message.type === 'complete') {
-        finish({
-          status: 'complete',
-          value: message.resultJson === undefined ? undefined : JSON.parse(message.resultJson),
-        })
-        return
+    worker.on('message', (msg: any) => {
+      if (msg.type === 'progress') return
+      if (msg.type === 'complete') return finish({ status: 'complete', value: msg.resultJson === undefined ? undefined : JSON.parse(msg.resultJson) })
+      if (msg.type === 'error') return finish({ status: 'error', error: String(msg.message) })
+      if (msg.type !== 'call') return
+      if (msg.method === 'agent') {
+        outcome.agentCalls.push(msg.payload)
+        return worker.postMessage({ type: 'response', callId: msg.callId, ok: true, value: `ok:${String(msg.payload.prompt)}` })
       }
-      if (message.type === 'error') {
-        finish({ status: 'error', error: String(message.message) })
-        return
-      }
-      if (message.type !== 'call') return
-      if (message.method === 'agent') {
-        outcome.agentCalls.push(message.payload)
-        const value = options.onAgent ? options.onAgent(message.payload) : `ok:${String(message.payload.prompt)}`
-        worker.postMessage({ type: 'response', callId: message.callId, ok: true, value })
-        return
-      }
-      if (message.method === 'workflow') {
-        const ref = message.payload?.ref
+      if (msg.method === 'workflow') {
+        const ref = msg.payload?.ref as WorkflowRef
         outcome.workflowRefs.push(ref)
-        if (options.onWorkflow) {
-          const loaded = options.onWorkflow(ref)
-          if (loaded === undefined) {
-            worker.postMessage({ type: 'response', callId: message.callId, ok: false, error: `missing workflow ref` })
-            return
-          }
-          worker.postMessage({ type: 'response', callId: message.callId, ok: true, value: loaded })
-          return
-        }
-        const source = ref?.name !== undefined ? options.workflows?.[ref.name] : undefined
-        if (source === undefined) {
-          worker.postMessage({ type: 'response', callId: message.callId, ok: false, error: `missing '${ref?.name}'` })
-          return
-        }
-        worker.postMessage({ type: 'response', callId: message.callId, ok: true, value: { name: ref.name, body: source } })
-        return
+        const loaded = opts.onWorkflow ? opts.onWorkflow(ref) : (ref?.name !== undefined && opts.workflows?.[ref.name] !== undefined ? { name: ref.name, body: opts.workflows[ref.name]! } : undefined)
+        return worker.postMessage(loaded ? { type: 'response', callId: msg.callId, ok: true, value: loaded } : { type: 'response', callId: msg.callId, ok: false, error: 'missing workflow ref' })
       }
-      worker.postMessage({ type: 'response', callId: message.callId, ok: false, error: `unsupported '${message.method}'` })
+      worker.postMessage({ type: 'response', callId: msg.callId, ok: false, error: `unsupported '${msg.method}'` })
     })
-    worker.on('error', (error) => {
-      if (!settled) { settled = true; reject(error) }
-    })
-    worker.on('exit', (code) => {
-      if (!settled) { settled = true; reject(new Error(`worker exited unexpectedly (${code})`)) }
-    })
+    worker.on('error', (e) => { if (!settled) { settled = true; reject(e) } })
+    worker.on('exit', (code) => { if (!settled) { settled = true; reject(new Error(`worker exited (${code})`)) } })
   })
 }
 
-function makeHost(
-  onSpawn?: (req: WorkflowSpawnRequest) => Promise<{ ok: boolean; text?: string; error?: string }> | { ok: boolean; text?: string; error?: string },
-): { host: WorkflowHost; spawns: WorkflowSpawnRequest[] } {
+function makeHost(onSpawn?: (req: WorkflowSpawnRequest) => Promise<{ ok: boolean; text?: string; error?: string }> | { ok: boolean; text?: string; error?: string }) {
   const spawns: WorkflowSpawnRequest[] = []
   const host: WorkflowHost = {
-    async spawnAgent(req) {
-      spawns.push(req)
-      if (onSpawn) return onSpawn(req)
-      return { ok: true, text: `ok:${req.prompt}` }
-    },
-    async resumeAgent(_id, prompt) {
-      return { ok: true, text: `resumed:${prompt}` }
-    },
+    async spawnAgent(req) { spawns.push(req); return onSpawn ? onSpawn(req) : { ok: true, text: `ok:${req.prompt}` } },
+    async resumeAgent(_id, prompt) { return { ok: true, text: `resumed:${prompt}` } },
     abortAgent() {},
-    async runGate() {
-      return { ok: true, output: '' }
-    },
-    async invokeAction(actionId) {
-      return { pluginId: 'test', actionId, result: null }
-    },
+    async runGate() { return { ok: true, output: '' } },
+    async invokeAction(actionId) { return { pluginId: 'test', actionId, result: null } },
   }
   return { host, spawns }
 }
 
 describe('thin worker RPC protocol & nesting', () => {
-  it('exports MAX_WORKFLOW_NESTING_DEPTH = 2', () => {
+  it('forwards coordinates, supports 2 nesting levels + undefined + single prelude, and enforces depth/nestedCap', async () => {
     assert.equal(MAX_WORKFLOW_NESTING_DEPTH, 2)
-  })
 
-  it('forwards raw prompt/opts and deterministic scope coordinates', async () => {
-    const outcome = await runWorkerRaw('const a = await agent("first"); const b = await agent("second"); return [a, b]')
-    assert.equal(outcome.status, 'complete')
-    assert.deepEqual(outcome.value, ['ok:first', 'ok:second'])
-    assert.equal(outcome.agentCalls.length, 2)
-    assert.equal(outcome.agentCalls[0]?.workflowRootPath, 'root')
-    assert.equal(outcome.agentCalls[0]?.scopePath, 'root')
-    assert.equal(outcome.agentCalls[0]?.scopeCallIndex, 0)
-    assert.equal(outcome.agentCalls[1]?.scopeCallIndex, 1)
-    assert.equal(outcome.agentCalls[0]?.withMeta, undefined)
-  })
+    const basic = await runWorkerRaw('const a = await agent("first"); const b = await agent("second"); return [a, b]')
+    assert.deepEqual([basic.status, basic.value, basic.agentCalls.length], ['complete', ['ok:first', 'ok:second'], 2])
+    assert.deepEqual([basic.agentCalls[0]?.workflowRootPath, basic.agentCalls[0]?.scopePath, basic.agentCalls[0]?.scopeCallIndex, basic.agentCalls[1]?.scopeCallIndex, basic.agentCalls[0]?.withMeta], ['root', 'root', 0, 1, undefined])
 
-  it('allows 2 nested workflow levels, isolates sibling workflowRootPath, and allows returning undefined', async () => {
-    const outcome = await runWorkerRaw('const u = await workflow("noop"); const d = await workflow("a"); return [u === undefined, d]', {
-      workflows: {
-        noop: 'const x = 1',
-        a: 'return await workflow("b")',
-        b: 'return await agent("deep")',
-      },
+    const nested = await runWorkerRaw('const u = await workflow("noop"); const d = await workflow("a"); return [u === undefined, d]', {
+      workflows: { noop: 'const x = 1', a: 'return await workflow("b")', b: 'return await agent("deep")' },
     })
-    assert.equal(outcome.status, 'complete')
-    assert.deepEqual(outcome.value, [true, 'ok:deep'])
-    assert.equal(outcome.agentCalls.length, 1)
-    assert.equal(outcome.agentCalls[0]?.workflowRootPath, 'root/1/0')
-    assert.equal(outcome.agentCalls[0]?.scopePath, 'root/1/0')
-    assert.equal(outcome.agentCalls[0]?.scopeCallIndex, 0)
-  })
+    assert.deepEqual([nested.status, nested.value, nested.agentCalls[0]?.workflowRootPath, nested.agentCalls[0]?.scopePath, nested.agentCalls[0]?.scopeCallIndex], ['complete', [true, 'ok:deep'], 'root/1/0', 'root/1/0', 0])
 
-  it('rejects a 3rd nesting level and enforces nestedCap', async () => {
-    const tooDeep = await runWorkerRaw('return await workflow("a")', {
-      workflows: { a: 'return await workflow("b")', b: 'return await workflow("c")', c: 'return 1' },
-    })
+    const prelude = await runWorkerRaw('return await workflow("a")', { workflows: { a: 'return typeof Math.random === "function" && typeof Date.now === "function"' } })
+    assert.deepEqual([prelude.status, prelude.value], ['complete', true])
+
+    const tooDeep = await runWorkerRaw('return await workflow("a")', { workflows: { a: 'return await workflow("b")', b: 'return await workflow("c")', c: 'return 1' } })
     assert.equal(tooDeep.status, 'error')
     assert.match(tooDeep.error ?? '', /cannot be nested more than 2 levels deep/)
 
-    const capped = await runWorkerRaw('await workflow("a"); await workflow("b"); return await workflow("c")', {
-      nestedCap: 2,
-      workflows: { a: 'return 1', b: 'return 2', c: 'return 3' },
-    })
+    const capped = await runWorkerRaw('await workflow("a"); await workflow("b"); return await workflow("c")', { nestedCap: 2, workflows: { a: 'return 1', b: 'return 2', c: 'return 3' } })
     assert.equal(capped.status, 'error')
     assert.match(capped.error ?? '', /exceeded its cap of 2 nested workflow\(\) calls/)
   })
 
-  it('single DETERMINISM_PRELUDE wrap does not fail on nested workflows', async () => {
-    const outcome = await runWorkerRaw('return await workflow("a")', {
-      workflows: { a: 'return typeof Math.random === "function" && typeof Date.now === "function"' },
-    })
-    assert.equal(outcome.status, 'complete')
-    assert.equal(outcome.value, true)
-  })
-
-  it('forwards { script } and { skill: { skillId, path } } nested workflow refs and rejects invalid/conflicting refs', async () => {
-    const seen: WorkerOutcome['workflowRefs'] = []
-    const okOutcome = await runWorkerRaw(
-      'const a = await workflow({ script: "export const meta = { name: \\"inline\\" }\\nreturn args.n + 1" }, { n: 2 });\n' +
-        'const b = await workflow({ skill: { skillId: "code-review", path: "workflows/check.js" } }, { ok: true });\n' +
-        'return { a, b }',
+  it('forwards { script } & { skill } workflow refs and rejects invalid/conflicting refs', async () => {
+    const seen: WorkflowRef[] = []
+    const ok = await runWorkerRaw(
+      'const a = await workflow({ script: "export const meta = { name: \\"inline\\" }\\nreturn args.n + 1" }, { n: 2 }); const b = await workflow({ skill: { skillId: "code-review", path: "workflows/check.js" } }, { ok: true }); return { a, b }',
       {
         onWorkflow: (ref) => {
           seen.push(ref)
@@ -204,13 +108,11 @@ describe('thin worker RPC protocol & nesting', () => {
         },
       },
     )
-    assert.equal(okOutcome.status, 'complete', okOutcome.error)
-    assert.deepEqual(okOutcome.value, { a: 3, b: 'checked' })
-    assert.equal(seen.length, 2)
+    assert.deepEqual([ok.status, ok.value, seen.length], ['complete', { a: 3, b: 'checked' }, 2])
     assert.ok(seen[0]?.script?.includes('inline'))
     assert.deepEqual(seen[1], { skill: { skillId: 'code-review', path: 'workflows/check.js' } })
 
-    const invalidCases: Array<[string, RegExp]> = [
+    const invalidRefs: Array<[string, RegExp]> = [
       ['await workflow({})', /expects exactly one of `name`, `script`, `scriptPath`, or `skill`/],
       ['await workflow({ name: "a", skill: { skillId: "s", path: "w.js" } })', /accepts only one of/],
       ['await workflow({ script: "return 1", scriptPath: "./a.js" })', /accepts only one of/],
@@ -221,34 +123,24 @@ describe('thin worker RPC protocol & nesting', () => {
       ['await workflow({ skill: { skillId: "", path: "w.js" } })', /expects non-empty string `skillId` and `path`/],
       ['await workflow({ skill: { skillId: "s", path: "  " } })', /expects non-empty string `skillId` and `path`/],
     ]
-    for (const [body, pattern] of invalidCases) {
+    for (const [body, pattern] of invalidRefs) {
       const bad = await runWorkerRaw(body, { onWorkflow: () => ({ name: 'x', body: 'return 1' }) })
-      assert.equal(bad.status, 'error', `expected worker error for: ${body}`)
-      assert.match(bad.error ?? '', pattern, `unexpected error for ${body}: ${bad.error}`)
+      assert.equal(bad.status, 'error', body)
+      assert.match(bad.error ?? '', pattern, body)
     }
   })
 })
 
-describe('single-source host option validation & withMeta/goal schema parsing', () => {
-  it('forwards cwd, nodeId, effort (including off), timeoutMs, gateTimeoutMs, maxAttempts', async () => {
+describe('single-source host option validation, schema parsing & redaction', () => {
+  it('forwards valid options and rejects invalid options/ranges/mutual exclusions', async () => {
     const { host, spawns } = makeHost()
-    const res = await runWorkflow({
-      script:
-        META +
-        'await agent("work", { cwd: "/repo/a", nodeId: "gpu-1.us_west", effort: "off", isolation: "worktree", timeoutMs: 300000, gate: "pnpm test", gateTimeoutMs: 1800000, maxAttempts: 3 })',
+    const ok = await runWorkflow({
+      script: `${META}await agent("work", { cwd: "/repo/a", nodeId: "gpu-1.us_west", effort: "off", isolation: "worktree", timeoutMs: 300000, gate: "pnpm test", gateTimeoutMs: 1800000, maxAttempts: 3 })`,
       host,
     })
-    assert.equal(res.status, 'completed', res.error)
-    assert.equal(spawns[0]?.cwd, '/repo/a')
-    assert.equal(spawns[0]?.nodeId, 'gpu-1.us_west')
-    assert.equal(spawns[0]?.effort, 'off')
-    assert.equal(spawns[0]?.isolation, 'worktree')
-    assert.equal(spawns[0]?.timeoutMs, 300000)
-    assert.equal(spawns[0]?.gateTimeoutMs, 1800000)
-  })
+    assert.equal(ok.status, 'completed', ok.error)
+    assert.deepEqual([spawns[0]?.cwd, spawns[0]?.nodeId, spawns[0]?.effort, spawns[0]?.isolation, spawns[0]?.timeoutMs, spawns[0]?.gateTimeoutMs], ['/repo/a', 'gpu-1.us_west', 'off', 'worktree', 300000, 1800000])
 
-  it('rejects unknown keys, blank cwd, bad nodeId, bad ranges, and resume mutual exclusions', async () => {
-    const { host } = makeHost()
     const cases: Array<[string, RegExp]> = [
       ['await agent("hi", { nope: 1 })', /opts\.nope is not a recognised option/],
       ['await agent("fix", { resume: "impl", cwd: "/repo" })', /opts\.resume and opts\.cwd are mutually exclusive/],
@@ -266,76 +158,38 @@ describe('single-source host option validation & withMeta/goal schema parsing', 
     ]
     for (const [body, pattern] of cases) {
       const res = await runWorkflow({ script: META + body, host })
-      assert.equal(res.status, 'failed', `expected failure for: ${body}`)
-      assert.match(res.error ?? '', pattern, `unexpected error for ${body}: ${res.error}`)
+      assert.equal(res.status, 'failed', body)
+      assert.match(res.error ?? '', pattern, body)
     }
   })
 
-  it('agent.withMeta({ schema }) and goal({ schema }) parse validated JSON into objects', async () => {
-    const { host } = makeHost(async () => ({ ok: true, text: '{"done":true,"count":3}' }))
-    const res = await runWorkflow({
-      script:
-        META +
-        'const a = await agent.withMeta("q", { schema: { type: "object", required: ["done"] } })\n' +
-        'const b = await goal({ objective: "q", schema: { type: "object", required: ["count"] }, maxAttempts: 1 })\n' +
-        'return { a, b }',
-      host,
+  it('parses withMeta/goal JSON schemas, blocks VM boundary functions, and redacts terminal failures', async () => {
+    const { host: jsonHost } = makeHost(async () => ({ ok: true, text: '{"done":true,"count":3}' }))
+    const parsed = await runWorkflow({
+      script: `${META}const a = await agent.withMeta("q", { schema: { type: "object", required: ["done"] } })\nconst b = await goal({ objective: "q", schema: { type: "object", required: ["count"] }, maxAttempts: 1 })\nreturn { a, b }`,
+      host: jsonHost,
     })
-    assert.equal(res.status, 'completed', res.error)
-    const val = res.value as { a: AgentWithMetaResult; b: AgentWithMetaResult }
-    assert.equal(val.a.ok, true)
-    assert.deepEqual(val.a.output, { done: true, count: 3 })
-    assert.equal(val.b.ok, true)
-    assert.deepEqual(val.b.output, { done: true, count: 3 })
-  })
+    assert.equal(parsed.status, 'completed', parsed.error)
+    const val = parsed.value as { a: AgentWithMetaResult; b: AgentWithMetaResult }
+    assert.deepEqual([val.a.ok, val.a.output, val.b.ok, val.b.output], [true, { done: true, count: 3 }, true, { done: true, count: 3 }])
 
-  it('aligns worker boundary errors on invalid opts/actions & redacts terminal agent and action failures', async () => {
-    const boundaryRes = await runWorkerRaw('await agent("x", { fn: () => {} }); return 1')
-    assert.equal(boundaryRes.status, 'error')
-    assert.match(boundaryRes.error ?? '', /Cannot pass a function across the workflow VM boundary \(at agent\(\) opts\.fn\)/)
+    const fnErr = await runWorkerRaw('await agent("x", { fn: () => {} }); return 1')
+    assert.equal(fnErr.status, 'error')
+    assert.match(fnErr.error ?? '', /Cannot pass a function across the workflow VM boundary \(at agent\(\) opts\.fn\)/)
 
     const { host } = makeHost(async () => ({ ok: false, error: 'agent boom TOP_SECRET_KEY' }))
-    host.prepareAction = async (actionId) => {
-      if (actionId === 'prep-fail') throw new Error('prepare failed TOP_SECRET_KEY')
-      return { pluginId: 'p', actionId, idempotent: true }
-    }
-    host.invokeAction = async () => {
-      throw new Error('invoke failed TOP_SECRET_KEY')
-    }
-
+    host.prepareAction = async (id) => { if (id === 'prep-fail') throw new Error('prepare failed TOP_SECRET_KEY'); return { pluginId: 'p', actionId: id, idempotent: true } }
+    host.invokeAction = async () => { throw new Error('invoke failed TOP_SECRET_KEY') }
     const journalEntries: unknown[] = []
     const res = await runWorkflow({
-      script:
-        META +
-        'const a = await agent.withMeta("work");\n' +
-        'const b = await action.withMeta("prep-fail", {});\n' +
-        'const c = await action.withMeta("run-fail", {});\n' +
-        'return { a, b, c }',
-      host,
-      redact: (text) => text.replaceAll('TOP_SECRET_KEY', '[REDACTED]'),
-      journal: {
-        entries: [],
-        append: async (entry) => {
-          journalEntries.push(entry)
-        },
-      },
+      script: `${META}return { a: await agent.withMeta("work"), b: await action.withMeta("prep-fail", {}), c: await action.withMeta("run-fail", {}) }`,
+      host, redact: (t) => t.replaceAll('TOP_SECRET_KEY', '[REDACTED]'),
+      journal: { entries: [], append: async (e) => { journalEntries.push(e) } },
     })
     assert.equal(res.status, 'completed', res.error)
-    const out = res.value as {
-      a: AgentWithMetaResult
-      b: { ok: boolean; output: unknown; error?: string }
-      c: { ok: boolean; output: unknown; error?: string }
-    }
-    assert.equal(out.a.ok, false)
-    assert.equal(out.a.error, 'agent boom [REDACTED]')
-    assert.equal(out.b.ok, false)
-    assert.equal(out.b.error, 'prepare failed [REDACTED]')
-    assert.equal(out.c.ok, false)
-    assert.equal(out.c.error, 'invoke failed [REDACTED]')
-    assert.equal(res.nodes[0]?.error, 'agent boom [REDACTED]')
-    assert.equal(res.nodes[1]?.error, 'prepare failed [REDACTED]')
-    assert.equal(res.nodes[2]?.error, 'invoke failed [REDACTED]')
-    assert.equal(JSON.stringify(res).includes('TOP_SECRET_KEY'), false)
-    assert.equal(JSON.stringify(journalEntries).includes('TOP_SECRET_KEY'), false)
+    const out = res.value as { a: AgentWithMetaResult; b: { ok: boolean; error?: string }; c: { ok: boolean; error?: string } }
+    assert.deepEqual([out.a.ok, out.a.error, out.b.ok, out.b.error, out.c.ok, out.c.error], [false, 'agent boom [REDACTED]', false, 'prepare failed [REDACTED]', false, 'invoke failed [REDACTED]'])
+    assert.deepEqual(res.nodes.map((n) => n.error), ['agent boom [REDACTED]', 'prepare failed [REDACTED]', 'invoke failed [REDACTED]'])
+    assert.equal(JSON.stringify(res).includes('TOP_SECRET_KEY') || JSON.stringify(journalEntries).includes('TOP_SECRET_KEY'), false)
   })
 })

@@ -416,23 +416,6 @@ export const INIT_GIT_OUTPUT_SCHEMA = s.object({
   repoRoot: s.string({ description: 'Canonical root path of the newly initialized Git repository' }),
 })
 
-const REWRITE_SELECTION_PRESET_SCHEMA = s.enum(['concise', 'polish', 'bullets'] as const, {
-  description: 'Optional built-in rewrite preset identifier',
-})
-export const REWRITE_SELECTION_INPUT_SCHEMA = s.object({
-  text: s.string({ minLength: 1, description: 'Selected Markdown passage to rewrite without mutating disk files' }),
-  instruction: s.optional(s.string({ description: 'Custom rewrite instruction text' })),
-  preset: s.optional(REWRITE_SELECTION_PRESET_SCHEMA),
-  notePath: s.optional(s.string({ description: 'Optional note path providing brief context for the rewrite' })),
-  ...VAULT_OPT,
-  conversationId: s.optional(s.integer({ minimum: 1, description: 'Optional conversation ID whose effective model should be used for rewriting' })),
-  model: s.optional(s.string({ minLength: 1, description: 'Optional explicit model or tier reference override' })),
-})
-export const REWRITE_SELECTION_OUTPUT_SCHEMA = s.object({
-  proposedText: s.string({ description: 'AI-proposed replacement Markdown text for user review before acceptance' }),
-  model: s.optional(s.string({ description: 'Optional effective model identifier used for the rewrite' })),
-})
-
 // Single-Source Inferred Domain Types
 export type NotesVaultInfo = Infer<typeof VAULT_INFO_SCHEMA>
 export type NotesVaultsResult = Infer<typeof VAULTS_OUTPUT_SCHEMA>
@@ -486,6 +469,3 @@ export type NoteRevisionInput = Infer<typeof REVISION_INPUT_SCHEMA>
 export type NoteRevisionResult = Infer<typeof REVISION_OUTPUT_SCHEMA>
 export type InitGitInput = Infer<typeof INIT_GIT_INPUT_SCHEMA>
 export type InitGitResult = Infer<typeof INIT_GIT_OUTPUT_SCHEMA>
-export type RewriteSelectionPreset = Infer<typeof REWRITE_SELECTION_PRESET_SCHEMA>
-export type RewriteSelectionInput = Infer<typeof REWRITE_SELECTION_INPUT_SCHEMA>
-export type RewriteSelectionResult = Infer<typeof REWRITE_SELECTION_OUTPUT_SCHEMA>

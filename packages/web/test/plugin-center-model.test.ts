@@ -1,11 +1,6 @@
 /**
- * 插件中心纯函数模型与检索过滤测试
- *
- * 验证：
- * 1. 关键字检索匹配：按名称、ID、暴露工具名、暴露动作名不区分大小写匹配；
- * 2. 状态筛选：全部、仅启用、仅停用；
- * 3. 统计汇总：计算总数、启用数、停用数、异常数、工具总数、动作总数；
- * 4. 故障态判定：status === failed 或 error 标记。
+ * 插件中心纯函数模型与检索过滤测试：
+ * filterPlugins / summarizePlugins / isPluginFailed / pluginStatusTabLabel / pluginsCenterTab。
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
@@ -16,302 +11,110 @@ import {
   pluginStatusTabLabel,
   pluginsCenterTab,
   summarizePlugins,
-  type PluginFilterState,
-  type PluginStatusFilter,
-  type PluginSummaryStats,
 } from '../src/plugins/plugin-center-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
+import { makePlugin } from './helpers/fixtures.js'
 
-function makePlugin(overrides: Partial<PluginSummary> & { id: string }): PluginSummary {
-  return {
-    id: overrides.id,
-    name: overrides.name ?? overrides.id,
-    version: overrides.version ?? '0.1.0',
-    enabled: overrides.enabled ?? true,
-    hooks: overrides.hooks ?? [],
-    actions: overrides.actions ?? [],
-    tools: overrides.tools ?? [],
-    status: overrides.status,
-    error: overrides.error,
-  }
-}
+const p = (overrides: Partial<PluginSummary> & { id: string }): PluginSummary =>
+  makePlugin({ name: overrides.id, version: '0.1.0', enabled: true, hooks: [], actions: [], tools: [], ...overrides })
 
-test('filterPlugins: 空 query 返回全量克隆列表', () => {
-  const plugins: PluginSummary[] = [
-    makePlugin({ id: 'builtin:mentions', name: '角色点名' }),
-    makePlugin({ id: 'builtin:workflow', name: '工作流引擎' }),
+const ids = (list: ReadonlyArray<PluginSummary>) => list.map((x) => x.id)
+
+test('filterPlugins：空查询克隆、名称/ID/tools/actions 匹配、状态组合与 LocalizedText', () => {
+  const plugins = [
+    p({ id: 'builtin:mentions', name: '角色点名', enabled: true }),
+    p({ id: 'builtin:workflow', name: '工作流引擎', enabled: false, tools: ['subagent', 'cleanup_worktree'], actions: ['run', 'runs', 'inspect', 'abort'] }),
+    p({ id: 'builtin:memory', name: '长期记忆', enabled: true, tools: ['update_memory'] }),
+    p({ id: 'builtin:superagent', name: 'SuperAgent', enabled: true, tools: ['subagent'] }),
+    p({ id: 'builtin:herdr', name: 'Herdr 控制台', enabled: false, actions: ['bridge_status', 'resume'] }),
+    p({ id: 'community:slack', name: 'Slack Bot', enabled: true }),
   ]
-  const result = filterPlugins(plugins, { query: '', status: 'all' }, 'en')
-  assert.equal(result.length, 2)
-  assert.notEqual(result, plugins)
-})
+  const all = filterPlugins(plugins, { query: '', status: 'all' }, 'en')
+  assert.equal(all.length, plugins.length)
+  assert.notEqual(all, plugins)
 
-test('filterPlugins: 按名称检索匹配且不区分大小写', () => {
-  const plugins: PluginSummary[] = [
-    makePlugin({ id: 'builtin:mentions', name: '角色点名' }),
-    makePlugin({ id: 'builtin:workflow', name: '工作流引擎' }),
-    makePlugin({ id: 'community:slack', name: 'Slack Bot' }),
+  const cases: Array<[Parameters<typeof filterPlugins>[1], string[]]> = [
+    [{ query: '工作流' }, ['builtin:workflow']],
+    [{ query: 'SLACK' }, ['community:slack']],
+    [{ query: 'workflow' }, ['builtin:workflow']],
+    [{ query: 'subagent' }, ['builtin:workflow', 'builtin:superagent']],
+    [{ query: 'MEMORY' }, ['builtin:memory']],
+    [{ query: 'inspect' }, ['builtin:workflow']],
+    [{ status: 'enabled' }, ['builtin:mentions', 'builtin:memory', 'builtin:superagent', 'community:slack']],
+    [{ status: 'disabled' }, ['builtin:workflow', 'builtin:herdr']],
+    [{ query: 'subagent', status: 'enabled' }, ['builtin:superagent']],
+    [{ query: 'not-found', status: 'enabled' }, []],
   ]
-  const result = filterPlugins(plugins, { query: '工作流' }, 'en')
-  assert.equal(result.length, 1)
-  assert.equal(result[0]?.id, 'builtin:workflow')
+  for (const [filter, expected] of cases) assert.deepEqual(ids(filterPlugins(plugins, filter, 'en')), expected)
 
-  const upperResult = filterPlugins(plugins, { query: 'SLACK' }, 'en')
-  assert.equal(upperResult.length, 1)
-  assert.equal(upperResult[0]?.id, 'community:slack')
+  // LocalizedText 按当前 locale 解析；机器 ID 与纯字符串跨 locale 匹配
+  const localized = [p({ id: 'community:glossary', name: { en: 'Glossary', 'zh-CN': '术语表' } }), p({ id: 'community:logger', name: 'Logger' })]
+  assert.deepEqual(ids(filterPlugins(localized, { query: '术语' }, 'zh-CN')), ['community:glossary'])
+  assert.deepEqual(ids(filterPlugins(localized, { query: 'glossary' }, 'en')), ['community:glossary'])
+  assert.deepEqual(ids(filterPlugins(localized, { query: '术语' }, 'en')), [])
+  assert.deepEqual(ids(filterPlugins(localized, { query: 'glossary' }, 'zh-CN')), ['community:glossary'])
+  assert.deepEqual(ids(filterPlugins(localized, { query: 'logger' }, 'zh-CN')), ['community:logger'])
 })
 
-test('filterPlugins: 按插件 ID 模糊匹配', () => {
-  const plugins: PluginSummary[] = [
-    makePlugin({ id: 'builtin:mentions', name: '角色点名' }),
-    makePlugin({ id: 'builtin:workflow', name: '工作流引擎' }),
-    makePlugin({ id: 'community:slack', name: 'Slack Bot' }),
-  ]
-  const result = filterPlugins(plugins, { query: 'workflow' }, 'en')
-  assert.equal(result.length, 1)
-  assert.equal(result[0]?.id, 'builtin:workflow')
-})
+test('summarizePlugins / filterPlugins(views) / isPluginFailed：全零、视图计数与故障态统计一致', () => {
+  assert.deepEqual(summarizePlugins([]), { total: 0, withViews: 0, enabled: 0, disabled: 0, failed: 0, totalTools: 0, totalActions: 0 })
 
-test('filterPlugins: 按暴露的 tools 列表项匹配', () => {
-  const plugins: PluginSummary[] = [
-    makePlugin({ id: 'builtin:memory', name: '长期记忆', tools: ['update_memory'] }),
-    makePlugin({ id: 'builtin:workflow', name: '工作流引擎', tools: ['subagent', 'cleanup_worktree'] }),
-  ]
-  const result = filterPlugins(plugins, { query: 'subagent' }, 'en')
-  assert.equal(result.length, 1)
-  assert.equal(result[0]?.id, 'builtin:workflow')
+  assert.deepEqual(summarizePlugins([
+    p({ id: 'builtin:mentions', enabled: true, tools: ['update_memory'], actions: ['list_mentionable'] }),
+    p({ id: 'builtin:workflow', enabled: false, tools: ['subagent', 'cleanup_worktree'], actions: ['run', 'runs', 'inspect'] }),
+    p({ id: 'builtin:herdr', enabled: true, actions: ['resume'] }),
+  ]), { total: 3, withViews: 0, enabled: 2, disabled: 1, failed: 0, totalTools: 3, totalActions: 5 })
 
-  const partialResult = filterPlugins(plugins, { query: 'MEMORY' }, 'en')
-  assert.equal(partialResult.length, 1)
-  assert.equal(partialResult[0]?.id, 'builtin:memory')
-})
-
-test('filterPlugins: 按暴露的 actions 列表项匹配', () => {
-  const plugins: PluginSummary[] = [
-    makePlugin({ id: 'builtin:workflow', name: '工作流引擎', actions: ['run', 'runs', 'inspect', 'abort'] }),
-    makePlugin({ id: 'builtin:herdr', name: 'Herdr 控制台', actions: ['bridge_status', 'resume'] }),
-  ]
-  const result = filterPlugins(plugins, { query: 'inspect' }, 'en')
-  assert.equal(result.length, 1)
-  assert.equal(result[0]?.id, 'builtin:workflow')
-})
-
-test('filterPlugins: 状态筛选 enabled 与 disabled', () => {
-  const plugins: PluginSummary[] = [
-    makePlugin({ id: 'builtin:mentions', enabled: true }),
-    makePlugin({ id: 'builtin:workflow', enabled: true }),
-    makePlugin({ id: 'builtin:herdr', enabled: false }),
-  ]
-  const enabledOnly = filterPlugins(plugins, { status: 'enabled' }, 'en')
-  assert.equal(enabledOnly.length, 2)
-  assert.equal(enabledOnly.every((p) => p.enabled), true)
-
-  const disabledOnly = filterPlugins(plugins, { status: 'disabled' }, 'en')
-  assert.equal(disabledOnly.length, 1)
-  assert.equal(disabledOnly[0]?.id, 'builtin:herdr')
-})
-
-test('filterPlugins: 多条件组合筛选及无匹配回退', () => {
-  const plugins: PluginSummary[] = [
-    makePlugin({ id: 'builtin:memory', name: '长期记忆', enabled: true, tools: ['update_memory'] }),
-    makePlugin({ id: 'builtin:workflow', name: '工作流引擎', enabled: false, tools: ['subagent'] }),
-    makePlugin({ id: 'builtin:superagent', name: 'SuperAgent', enabled: true, tools: ['subagent'] }),
-  ]
-  // 查找：enabled + 'subagent'
-  const match = filterPlugins(plugins, { query: 'subagent', status: 'enabled' }, 'en')
-  assert.equal(match.length, 1)
-  assert.equal(match[0]?.id, 'builtin:superagent')
-
-  // 条件冲突无匹配
-  const empty = filterPlugins(plugins, { query: 'not-found', status: 'enabled' }, 'en')
-  assert.equal(empty.length, 0)
-})
-
-test('filterPlugins: LocalizedText 地图名按当前 locale 解析后匹配（机器 ID 匹配不受 locale 影响）', () => {
-  const plugins: PluginSummary[] = [
-    makePlugin({ id: 'community:glossary', name: { en: 'Glossary', 'zh-CN': '术语表' } }),
-    makePlugin({ id: 'community:logger', name: 'Logger' }),
-  ]
-  // zh-CN 下按解析后的中文展示名检索命中
-  assert.deepEqual(
-    filterPlugins(plugins, { query: '术语' }, 'zh-CN').map((p) => p.id),
-    ['community:glossary'],
-  )
-  // en 下按英文展示名检索命中；中文检索不再命中（解析结果已是英文）
-  assert.deepEqual(
-    filterPlugins(plugins, { query: 'glossary' }, 'en').map((p) => p.id),
-    ['community:glossary'],
-  )
-  assert.equal(filterPlugins(plugins, { query: '术语' }, 'en').length, 0)
-  // 插件 ID 是机器标识，任何 locale 下原样匹配
-  assert.deepEqual(
-    filterPlugins(plugins, { query: 'glossary' }, 'zh-CN').map((p) => p.id),
-    ['community:glossary'],
-  )
-  // 纯字符串名（向后兼容）在任何 locale 下原样匹配
-  assert.deepEqual(
-    filterPlugins(plugins, { query: 'logger' }, 'zh-CN').map((p) => p.id),
-    ['community:logger'],
-  )
-})
-
-test('summarizePlugins: 空数组统计全零', () => {
-  const stats = summarizePlugins([])
-  assert.deepEqual(stats, {
-    total: 0,
-    withViews: 0,
-    enabled: 0,
-    disabled: 0,
-    failed: 0,
-    totalTools: 0,
-    totalActions: 0,
-  })
-})
-
-test('summarizePlugins: 正确统计总数、应用视图数、启停数、工具数与动作数', () => {
-  const plugins: PluginSummary[] = [
-    makePlugin({
-      id: 'builtin:mentions',
-      enabled: true,
-      tools: ['update_memory'],
-      actions: ['list_mentionable'],
-    }),
-    makePlugin({
-      id: 'builtin:workflow',
-      enabled: false,
-      tools: ['subagent', 'cleanup_worktree'],
-      actions: ['run', 'runs', 'inspect'],
-    }),
-    makePlugin({
-      id: 'builtin:herdr',
-      enabled: true,
-      tools: [],
-      actions: ['resume'],
-    }),
-  ]
-  const stats = summarizePlugins(plugins)
-  assert.deepEqual(stats, {
-    total: 3,
-    withViews: 0,
-    enabled: 2,
-    disabled: 1,
-    failed: 0,
-    totalTools: 3,
-    totalActions: 5,
-  })
-})
-
-test('filterPlugins & summarizePlugins: views 筛选与 withViews 统计仅计入活跃且声明 ctx.ui.screen 的插件', () => {
-  const plugins: PluginSummary[] = [
-    makePlugin({ id: 'desk-app', name: 'Desk App', enabled: true }),
-    makePlugin({ id: 'builtin:triggers', name: 'Triggers', enabled: true }),
-    makePlugin({ id: 'disabled-app', name: 'Disabled App', enabled: false }),
-    makePlugin({
-      id: 'failed-app',
-      name: 'Failed App',
-      enabled: true,
-      status: 'failed',
-      error: { code: 'plugin_enable_failed', message: 'boom', stage: 'enable' },
-    }),
-    makePlugin({ id: 'backend-only', name: 'Backend Only', enabled: true }),
+  const viewPlugins = [
+    p({ id: 'desk-app', name: 'Desk App', enabled: true }),
+    p({ id: 'builtin:triggers', name: 'Triggers', enabled: true }),
+    p({ id: 'disabled-app', name: 'Disabled App', enabled: false }),
+    p({ id: 'failed-app', name: 'Failed App', enabled: true, status: 'failed', error: { code: 'plugin_enable_failed', message: 'boom', stage: 'enable' } }),
+    p({ id: 'backend-only', name: 'Backend Only', enabled: true }),
   ]
   const groupedUi = {
-    screens: [
-      { pluginId: 'desk-app', spec: { id: 'main', label: 'Desk', client: { module: 'index.tsx', export: 'Main' } } },
-      { pluginId: 'builtin:triggers', spec: { id: 'main', label: 'Triggers', client: { module: 'index.tsx', export: 'Triggers' } } },
-      { pluginId: 'disabled-app', spec: { id: 'main', label: 'Disabled', client: { module: 'index.tsx', export: 'Disabled' } } },
-      { pluginId: 'failed-app', spec: { id: 'main', label: 'Failed', client: { module: 'index.tsx', export: 'Failed' } } },
-    ],
+    screens: ['desk-app', 'builtin:triggers', 'disabled-app', 'failed-app'].map((pluginId) => ({
+      pluginId, spec: { id: 'main', label: pluginId, client: { module: 'index.tsx', export: 'Main' } },
+    })),
   }
-  const stats = summarizePlugins(plugins, groupedUi)
-  assert.equal(stats.withViews, 2)
-  assert.deepEqual(
-    filterPlugins(plugins, { status: 'views' }, 'en', groupedUi).map((p) => p.id),
-    ['desk-app', 'builtin:triggers'],
-  )
-  assert.deepEqual(
-    filterPlugins(plugins, { status: 'views', query: 'desk' }, 'en', groupedUi).map((p) => p.id),
-    ['desk-app'],
-  )
-  // 无 groupedUi 事实时不伪造视图归属
-  assert.deepEqual(filterPlugins(plugins, { status: 'views' }, 'en'), [])
-})
+  assert.equal(summarizePlugins(viewPlugins, groupedUi).withViews, 2)
+  assert.deepEqual(ids(filterPlugins(viewPlugins, { status: 'views' }, 'en', groupedUi)), ['desk-app', 'builtin:triggers'])
+  assert.deepEqual(ids(filterPlugins(viewPlugins, { status: 'views', query: 'desk' }, 'en', groupedUi)), ['desk-app'])
+  assert.deepEqual(filterPlugins(viewPlugins, { status: 'views' }, 'en'), [])
 
-test('isPluginFailed: 仅 status === failed 为故障态（内核只在 failed 时附带 error）', () => {
-  assert.equal(isPluginFailed(makePlugin({ id: 'a', status: 'active' })), false)
-  assert.equal(isPluginFailed(makePlugin({ id: 'b', status: 'disabled' })), false)
-  assert.equal(isPluginFailed(makePlugin({ id: 'c', status: 'failed' })), true)
-})
+  // isPluginFailed & enabled=true + status=failed 口径
+  assert.equal(isPluginFailed(p({ id: 'a', status: 'active' })), false)
+  assert.equal(isPluginFailed(p({ id: 'b', status: 'disabled' })), false)
+  assert.equal(isPluginFailed(p({ id: 'c', status: 'failed' })), true)
 
-test('summarizePlugins: 正确统计 failed 数量（enabled=true 但 status=failed 归入未激活）', () => {
-  const plugins = [
-    makePlugin({ id: 'ok-1', enabled: true }),
-    makePlugin({ id: 'ok-2', enabled: false }),
-    makePlugin({
-      id: 'bad-1',
-      enabled: false,
-      status: 'failed',
-      error: { code: 'plugin_load_failed', message: '模块导入失败', stage: 'load' },
-    }),
-    makePlugin({
-      id: 'bad-2',
-      enabled: false,
-      status: 'failed',
-      error: { code: 'plugin_enable_failed', message: '服务启动失败', stage: 'enable' },
-    }),
-    makePlugin({
-      id: 'bad-dep',
-      enabled: true,
-      status: 'failed',
-      error: { code: 'plugin_dependency_not_enabled', message: '依赖被强停', stage: 'enable' },
-    }),
+  const failPlugins = [
+    p({ id: 'ok-1', enabled: true }),
+    p({ id: 'ok-2', enabled: false }),
+    p({ id: 'bad-1', enabled: false, status: 'failed', error: { code: 'plugin_load_failed', message: '模块导入失败', stage: 'load' } }),
+    p({ id: 'bad-2', enabled: false, status: 'failed', error: { code: 'plugin_enable_failed', message: '服务启动失败', stage: 'enable' } }),
+    p({ id: 'bad-dep', enabled: true, status: 'failed', error: { code: 'plugin_dependency_not_enabled', message: '依赖被强停', stage: 'enable' } }),
   ]
-  const stats = summarizePlugins(plugins)
-  // enabled=true 但 status=failed 不计入活跃启用数，归入未激活并计入 failed；筛选与统计口径一致
-  assert.equal(stats.total, 5)
-  assert.equal(stats.enabled, 1)
-  assert.equal(stats.disabled, 4)
-  assert.equal(stats.failed, 3)
-  assert.deepEqual(
-    filterPlugins(plugins, { status: 'enabled' }, 'en').map((p) => p.id),
-    ['ok-1'],
-  )
-  assert.deepEqual(
-    filterPlugins(plugins, { status: 'disabled' }, 'en').map((p) => p.id),
-    ['ok-2', 'bad-1', 'bad-2', 'bad-dep'],
-  )
-  assert.equal(
-    isPluginFailed(
-      makePlugin({
-        id: 'dep-failed-enabled',
-        enabled: true,
-        status: 'failed',
-        error: { code: 'plugin_dependency_not_enabled', message: '依赖被强停', stage: 'enable' },
-      }),
-    ),
-    true,
-  )
+  const stats = summarizePlugins(failPlugins)
+  assert.deepEqual([stats.total, stats.enabled, stats.disabled, stats.failed], [5, 1, 4, 3])
+  assert.deepEqual(ids(filterPlugins(failPlugins, { status: 'enabled' }, 'en')), ['ok-1'])
+  assert.deepEqual(ids(filterPlugins(failPlugins, { status: 'disabled' }, 'en')), ['ok-2', 'bad-1', 'bad-2', 'bad-dep'])
+  assert.equal(isPluginFailed(failPlugins[4]!), true)
 })
 
-test('pluginStatusTabLabel: en 与 zh-CN 状态筛选标签映射', () => {
+test('pluginStatusTabLabel & pluginsCenterTab：中英标签与页签判定', () => {
   const en = createWebTranslator('en')
   const zh = createWebTranslator('zh-CN')
+  for (const [k, enLabel, zhLabel] of [
+    ['all', 'All', '全部'], ['views', 'With views', '应用视图'],
+    ['enabled', 'Enabled', '已启用'], ['disabled', 'Disabled', '已停用'],
+  ] as const) {
+    assert.equal(pluginStatusTabLabel(k, en), enLabel)
+    assert.equal(pluginStatusTabLabel(k, zh), zhLabel)
+  }
 
-  assert.equal(pluginStatusTabLabel('all', en), 'All')
-  assert.equal(pluginStatusTabLabel('views', en), 'With views')
-  assert.equal(pluginStatusTabLabel('enabled', en), 'Enabled')
-  assert.equal(pluginStatusTabLabel('disabled', en), 'Disabled')
-
-  assert.equal(pluginStatusTabLabel('all', zh), '全部')
-  assert.equal(pluginStatusTabLabel('views', zh), '应用视图')
-  assert.equal(pluginStatusTabLabel('enabled', zh), '已启用')
-  assert.equal(pluginStatusTabLabel('disabled', zh), '已停用')
-})
-
-test('pluginsCenterTab: core 保留段或 coreOwner 即 Core 页签，其余（含 pluginId 选中）为插件列表', () => {
   assert.equal(pluginsCenterTab({ kind: 'plugins' }), 'plugins')
   assert.equal(pluginsCenterTab({ kind: 'plugins', pluginId: 'builtin:workflow' }), 'plugins')
   assert.equal(pluginsCenterTab({ kind: 'plugins', tab: 'core' }), 'core')
   assert.equal(pluginsCenterTab({ kind: 'plugins', tab: 'core', coreOwner: 'core:host', coreAction: 'list' }), 'core')
-  assert.equal(pluginsCenterTab({ kind: 'plugins', coreOwner: 'core:host' }), 'core', 'coreOwner 存在时即便缺 tab 也归 Core 页签')
+  assert.equal(pluginsCenterTab({ kind: 'plugins', coreOwner: 'core:host' }), 'core')
 })

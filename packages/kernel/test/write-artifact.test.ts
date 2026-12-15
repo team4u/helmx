@@ -4,208 +4,89 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import {
-  ArtifactService,
-  InMemoryArtifactRepository,
-  SecretStash,
-  ensureDataDir,
-} from '../src/services/index.js'
+import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../src/services/index.js'
 import { createWriteTool } from '../src/runtime/tools.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import type { ExecutionTargetPort } from '@helmx/kernel'
-import { createEnvFabric } from '@helmx/envfabric'
+import { makeMockToolApi as makeApi, makeTestToolDeps } from './helpers/tool-fixture.js'
 
 describe('write tool artifact registration behavior', () => {
   let rootDir: string
+  beforeAll(() => { rootDir = mkdtempSync(join(tmpdir(), 'helmx-write-artifact-test-')) })
+  afterAll(() => { rmSync(rootDir, { recursive: true, force: true }) })
 
-  beforeAll(() => {
-    rootDir = mkdtempSync(join(tmpdir(), 'helmx-write-artifact-test-'))
-  })
-
-  afterAll(() => {
-    rmSync(rootDir, { recursive: true, force: true })
-  })
-
-  function makeApi(cwd: string, conversationId = 1) {
-    return {
-      taskId: 'test-task',
-      conversationId,
-      callId: 'call-test-write',
-      agent: async () => ({ cwd }),
-      retainedOutput: () => ({ text: '', truncated: false }),
-    }
-  }
-
-  it('local node: when artifact is undefined or false, only writes to cwd without registering artifact', async () => {
-    const dir = join(rootDir, 'local-plain')
-    await ensureDataDir(dir)
-    const stash = new SecretStash()
-    const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
-    const deps: HelmxToolDeps = {
-      envFabric: createEnvFabric({}).execution,
-      dataDir: dir,
-      defaultCwd: dir,
-      hubUrl: 'http://127.0.0.1:3202',
-      redact: (t) => stash.redact(t),
-      artifacts,
-    }
+  it('local node: plain write skips artifact registration; artifact:true writes cwd and synchronously registers artifact', async () => {
+    const dir = join(rootDir, 'local')
+    const deps = await makeTestToolDeps(dir)
+    const artifacts = deps.artifacts as ArtifactService
     const tool = createWriteTool(deps)
-    const res = await tool.execute(
-      { path: 'note.txt', content: 'hello world' },
-      makeApi(dir, 1) as never,
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(res.isError, undefined)
+
+    // Plain write (artifact undefined)
+    const plain = await tool.execute({ path: 'note.txt', content: 'hello world' }, makeApi(dir, 1), BACKGROUND_CONTEXT)
+    assert.equal(plain.isError, undefined)
     const noteAbs = join(dir, 'note.txt')
-    const outputText = (res.output as Array<{ text: string }>)[0]!.text
-    assert.equal(outputText, `write_ok: ${noteAbs} (node local, 11 bytes)`)
-    assert.doesNotMatch(outputText, /\[Artifact\]/)
-    const structured = res.structuredOutput as { path: string; nodeId: string; bytesWritten: number; artifactId?: string }
-    assert.equal(structured.path, noteAbs, 'structured path should return resolved real absolute path')
-    assert.equal(structured.nodeId, 'local')
-    assert.equal(structured.bytesWritten, 11)
-    assert.equal(structured.artifactId, undefined)
-    // details stays aligned with structuredOutput for UI rendering (bytes written and artifact badges).
-    assert.deepEqual(res.details, structured)
+    const plainText = (plain.output as Array<{ text: string }>)[0]!.text
+    assert.equal(plainText, `write_ok: ${noteAbs} (node local, 11 bytes)`)
+    assert.doesNotMatch(plainText, /\[Artifact\]/)
+    const plainStruct = plain.structuredOutput as { path: string; nodeId: string; bytesWritten: number; artifactId?: string }
+    assert.deepEqual(plainStruct, { path: noteAbs, nodeId: 'local', bytesWritten: 11 })
+    assert.deepEqual(plain.details, plainStruct)
     assert.equal(readFileSync(noteAbs, 'utf8'), 'hello world')
-    // artifact repository should be empty
     assert.equal((await artifacts.list(1)).length, 0)
-  })
 
-  it('local node: artifact: true writes cwd and synchronously registers conversation artifact, returning [Artifact] and artifactId', async () => {
-    const dir = join(rootDir, 'local-art')
-    await ensureDataDir(dir)
-    const stash = new SecretStash()
-    const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
-    const deps: HelmxToolDeps = {
-      envFabric: createEnvFabric({}).execution,
-      dataDir: dir,
-      defaultCwd: dir,
-      hubUrl: 'http://127.0.0.1:3202',
-      redact: (t) => stash.redact(t),
-      artifacts,
-    }
-    const tool = createWriteTool(deps)
-    const res = await tool.execute(
-      { path: 'reports/chart.svg', content: '<svg>circle</svg>', artifact: true },
-      makeApi(dir, 2) as never,
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(res.isError, undefined)
+    // artifact: true
+    const art = await tool.execute({ path: 'reports/chart.svg', content: '<svg>circle</svg>', artifact: true }, makeApi(dir, 2), BACKGROUND_CONTEXT)
+    assert.equal(art.isError, undefined)
     const chartAbs = join(dir, 'reports', 'chart.svg')
-    const structured = res.structuredOutput as { path: string; nodeId: string; bytesWritten: number; artifactId?: string }
-    const outputText = (res.output as Array<{ text: string }>)[0]!.text
-    assert.equal(
-      outputText,
-      `write_ok: ${chartAbs} (node local, 17 bytes)\n[Artifact] id=${structured.artifactId} name=chart.svg`,
-    )
-    assert.equal(structured.path, chartAbs, 'structured path should return resolved real absolute path')
-    assert.equal(structured.nodeId, 'local')
-    assert.equal(structured.bytesWritten, 17)
-    assert.ok(typeof structured.artifactId === 'string')
-
-    // verify both the cwd file and the registered artifact metadata exist
+    const artStruct = art.structuredOutput as { path: string; nodeId: string; bytesWritten: number; artifactId?: string }
+    assert.equal((art.output as Array<{ text: string }>)[0]!.text, `write_ok: ${chartAbs} (node local, 17 bytes)\n[Artifact] id=${artStruct.artifactId} name=chart.svg`)
+    assert.ok(artStruct.path === chartAbs && artStruct.nodeId === 'local' && artStruct.bytesWritten === 17 && typeof artStruct.artifactId === 'string')
     assert.equal(readFileSync(chartAbs, 'utf8'), '<svg>circle</svg>')
     const metaList = await artifacts.list(2)
-    assert.equal(metaList.length, 1)
-    assert.equal(metaList[0]!.id, structured.artifactId)
-    assert.equal(metaList[0]!.name, 'chart.svg')
+    assert.ok(metaList.length === 1 && metaList[0]!.id === artStruct.artifactId && metaList[0]!.name === 'chart.svg')
   })
 
-  it('artifact: true returns explicit error when artifact service does not support writeUploaded', async () => {
-    const dir = join(rootDir, 'no-write-uploaded')
-    await ensureDataDir(dir)
-    const stash = new SecretStash()
-    const artifacts: HelmxToolDeps['artifacts'] = {
-      spill: async () => ({ text: '' }),
-      get: async () => { throw new Error('not implemented') },
-      readContent: async () => '',
-      readBuffer: async () => Buffer.alloc(0),
-      writeUploaded: undefined,
-    }
-    const deps: HelmxToolDeps = {
-      envFabric: createEnvFabric({}).execution,
-      dataDir: dir,
-      defaultCwd: dir,
-      hubUrl: 'http://127.0.0.1:3202',
-      redact: (t) => stash.redact(t),
-      artifacts,
-    }
-    const tool = createWriteTool(deps)
-    const res = await tool.execute(
-      { path: 'test.md', content: '# test', artifact: true },
-      makeApi(dir, 3) as never,
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(res.isError, true)
-    const outputText = (res.output as Array<{ text: string }>)[0]!.text
-    assert.equal(outputText, 'write_failed: artifact service does not support writeUploaded; cannot register conversation artifact')
-  })
+  it('returns explicit error when writeUploaded is missing, and registers artifact for remote node writes', async () => {
+    const d1 = join(rootDir, 'no-upload')
+    const baseDeps = await makeTestToolDeps(d1)
+    const noUploadRes = await createWriteTool({
+      ...baseDeps,
+      artifacts: { spill: async () => ({ text: '' }), get: async () => { throw new Error('unused') }, readContent: async () => '', readBuffer: async () => Buffer.alloc(0), writeUploaded: undefined },
+    }).execute({ path: 'test.md', content: '# test', artifact: true }, makeApi(d1, 3), BACKGROUND_CONTEXT)
+    assert.equal(noUploadRes.isError, true)
+    assert.equal((noUploadRes.output as Array<{ text: string }>)[0]!.text, 'write_failed: artifact service does not support writeUploaded; cannot register conversation artifact')
 
-  it('remote node: artifact: true writes remotely and synchronously registers conversation artifact', async () => {
-    const dir = join(rootDir, 'remote-art')
-    await ensureDataDir(dir)
+    // Remote node artifact: true
+    const d2 = join(rootDir, 'remote-art')
+    await ensureDataDir(d2)
     const stash = new SecretStash()
-    const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
+    const artifacts = new ArtifactService(d2, new InMemoryArtifactRepository(), stash)
     const remoteFiles = new Map<string, string>()
     const stubEnv = {
       id: 'remote:stub-node',
-      async absolutePath(p: string) {
-        return { ok: true as const, value: p }
-      },
-      async joinPath(parts: string[]) {
-        return { ok: true as const, value: parts.join('/') }
-      },
-      async canonicalPath(p: string) {
-        return { ok: true as const, value: p }
-      },
-      async createDir() {
-        return { ok: true as const, value: void 0 }
-      },
-      async writeFile(p: string, content: string) {
-        remoteFiles.set(p, content)
-        return { ok: true as const, value: void 0 }
-      },
+      absolutePath: async (p: string) => ({ ok: true as const, value: p }),
+      joinPath: async (parts: string[]) => ({ ok: true as const, value: parts.join('/') }),
+      canonicalPath: async (p: string) => ({ ok: true as const, value: p }),
+      createDir: async () => ({ ok: true as const, value: undefined }),
+      writeFile: async (p: string, content: string) => { remoteFiles.set(p, content); return { ok: true as const, value: undefined } },
     }
-    const stubFabric: ExecutionTargetPort = {
-      envFor: () => stubEnv as never,
-      envForTarget: () => { throw new Error('not used') },
-      isOnline: () => true,
-      waitForOnline: () => Promise.resolve(true),
-      getNodeHubUrl: () => 'http://10.0.0.5:3202',
-      hubPlatform: () => process.platform,
-      nodePlatformOf: () => undefined,
-      evictConversation: () => undefined,
-    } as never
+    const stubFabric = {
+      envFor: () => stubEnv, envForTarget: () => { throw new Error('unused') }, isOnline: () => true,
+      waitForOnline: () => Promise.resolve(true), getNodeHubUrl: () => 'http://10.0.0.5:3202',
+      hubPlatform: () => process.platform, nodePlatformOf: () => undefined, evictConversation: () => undefined,
+    } as unknown as ExecutionTargetPort
+    const deps: HelmxToolDeps = { dataDir: d2, defaultCwd: '/remote/workspace', hubUrl: 'http://127.0.0.1:3202', redact: (t) => stash.redact(t), artifacts, envFabric: stubFabric, nodeIdOf: () => 'worker-node-1' }
 
-    const deps: HelmxToolDeps = {
-      dataDir: dir,
-      defaultCwd: '/remote/workspace',
-      hubUrl: 'http://127.0.0.1:3202',
-      redact: (t) => stash.redact(t),
-      artifacts,
-      envFabric: stubFabric,
-      nodeIdOf: () => 'worker-node-1',
-    }
-    const tool = createWriteTool(deps)
-    const res = await tool.execute(
-      { path: 'output/result.json', content: '{"status":"done"}', artifact: true },
-      makeApi('/remote/workspace', 5) as never,
-      BACKGROUND_CONTEXT,
-    )
+    const res = await createWriteTool(deps).execute({ path: 'output/result.json', content: '{"status":"done"}', artifact: true }, makeApi('/remote/workspace', 5), BACKGROUND_CONTEXT)
     assert.equal(res.isError, undefined)
     const resultAbs = '/remote/workspace/output/result.json'
-    const outputText = (res.output as Array<{ text: string }>)[0]!.text
-    assert.ok(outputText.startsWith(`write_ok: ${resultAbs} (node worker-node-1, 17 bytes)`), `should echo remote absolute path and node (${outputText})`)
-    assert.match(outputText, /\[Artifact\] id=([A-Za-z0-9-]+) name=result\.json/)
-    const structured = res.structuredOutput as { path: string; nodeId: string; bytesWritten: number; artifactId?: string }
-    assert.equal(structured.path, resultAbs, 'remote structured path should return remote absolute path')
-    assert.equal(structured.nodeId, 'worker-node-1')
-    assert.ok(typeof structured.artifactId === 'string')
+    const outText = (res.output as Array<{ text: string }>)[0]!.text
+    assert.ok(outText.startsWith(`write_ok: ${resultAbs} (node worker-node-1, 17 bytes)`))
+    assert.match(outText, /\[Artifact\] id=([A-Za-z0-9-]+) name=result\.json/)
+    const structured = res.structuredOutput as { path: string; nodeId: string; artifactId?: string }
+    assert.ok(structured.path === resultAbs && structured.nodeId === 'worker-node-1' && typeof structured.artifactId === 'string')
     assert.equal(remoteFiles.get(resultAbs), '{"status":"done"}')
     const metas = await artifacts.list(5)
-    assert.equal(metas.length, 1)
-    assert.equal(metas[0]!.id, structured.artifactId)
-    assert.equal(metas[0]!.name, 'result.json')
+    assert.ok(metas.length === 1 && metas[0]!.id === structured.artifactId && metas[0]!.name === 'result.json')
   })
 })

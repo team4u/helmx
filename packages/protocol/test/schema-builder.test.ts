@@ -7,12 +7,12 @@ import {
   compileValidator,
   findIssueByPathPrefix,
   formatValidationIssues,
-  HelmxError,
   parseOrThrow,
 } from '../src/index.js'
+import { assertHelmxError } from './helpers/assert.js'
 
 describe('s.* zero-dep pure-TS JSON Schema builder & Infer<S>', () => {
-  test('emits pure symbol-free standard JSON Schema objects with accurate required arrays', () => {
+  test('emits pure symbol-free JSON Schema, supports s.extend, and validates end-to-end', () => {
     const UserInput = s.object({
       id: SCHEMA_PRIMITIVES.idString,
       name: s.string({ minLength: 1, maxLength: 80, description: 'Display name' }),
@@ -22,16 +22,7 @@ describe('s.* zero-dep pure-TS JSON Schema builder & Infer<S>', () => {
       exitCode: s.optional(s.nullable(s.integer())),
       meta: s.optional(s.record(s.string())),
     })
-
-    type ExpectedUser = {
-      id: string
-      name: string
-      role: 'admin' | 'member'
-      retries?: number
-      tags?: string[]
-      exitCode?: number | null
-      meta?: Record<string, string>
-    }
+    type ExpectedUser = { id: string; name: string; role: 'admin' | 'member'; retries?: number; tags?: string[]; exitCode?: number | null; meta?: Record<string, string> }
     type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
     const _exact: AssertExact<Infer<typeof UserInput>, ExpectedUser> = true
     assert.equal(_exact, true)
@@ -52,36 +43,19 @@ describe('s.* zero-dep pure-TS JSON Schema builder & Infer<S>', () => {
     })
     assert.equal(Object.getOwnPropertySymbols(UserInput).length, 0)
     assertSchemaCompilable(UserInput)
-  })
 
-  test('s.extend merges properties and required keys while preserving strictness', () => {
     const Base = s.object({ id: s.string({ minLength: 1 }), note: s.optional(s.string()) })
     const Extended = s.extend(Base, { force: s.optional(s.boolean()), count: s.integer({ minimum: 1 }) })
+    assert.deepEqual([Extended.required, Extended.additionalProperties, checkSchema(Extended, { id: 'a', count: 2 }), checkSchema(Extended, { id: 'a', count: 2, extra: 1 })], [['id', 'count'], false, true, false])
 
-    assert.deepEqual(Extended.required, ['id', 'count'])
-    assert.equal(Extended.additionalProperties, false)
-    assert.equal(checkSchema(Extended, { id: 'a', count: 2 }), true)
-    assert.equal(checkSchema(Extended, { id: 'a', count: 2, extra: 1 }), false)
-  })
-
-  test('compileValidator, findIssueByPathPrefix, formatValidationIssues, and parseOrThrow work end-to-end', () => {
-    const Payload = s.object({
-      target: s.string({ minLength: 1 }),
-      limit: s.optional(s.integer({ minimum: 1, maximum: 50 })),
-    })
+    const Payload = s.object({ target: s.string({ minLength: 1 }), limit: s.optional(s.integer({ minimum: 1, maximum: 50 })) })
     const validator = compileValidator(Payload)
-    assert.equal(validator, compileValidator(Payload), 'WeakMap cache returns identical compiled validator')
-
-    const ok = parseOrThrow(Payload, { target: 'main', limit: 10 }, 'payload')
-    assert.deepEqual(ok, { target: 'main', limit: 10 })
+    assert.equal(validator, compileValidator(Payload))
+    assert.deepEqual(parseOrThrow(Payload, { target: 'main', limit: 10 }, 'payload'), { target: 'main', limit: 10 })
 
     const errs = validator.errors({ target: '', limit: 99 })
     assert.equal(findIssueByPathPrefix(errs, ['/limit', '/target'])?.instancePath, '/limit')
     assert.match(formatValidationIssues(errs), /\/target|\/limit/)
-
-    assert.throws(
-      () => validator.parse({ target: '' }, 'invalid payload', 'custom_code', 422),
-      (err: unknown) => err instanceof HelmxError && err.code === 'custom_code' && err.status === 422,
-    )
+    assertHelmxError(() => validator.parse({ target: '' }, 'invalid payload', 'custom_code', 422), 'custom_code', { status: 422 })
   })
 })

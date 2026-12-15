@@ -1,133 +1,80 @@
 /**
- * client.tsx 轨道 Web 侧测试（.test.ts + React.createElement，无 JSX——node:test
- * 走 NodeNext 模块解析，不引 JSX 编译链）：
- * 1. 编译产物（kernel 侧真实 esbuild + 共享 shim）以 data: URL 动态 import，
- *    在 Node 进程内以全局 __helmx_shared_* 命名空间供给同一份 React；
- * 2. react-dom/server renderToString 真实渲染插件组件（共享 React 实例断言），
- *    覆盖代表槽位标准 Props（ScreenProps / ToolViewProps / WorkbenchPanelProps）；
- * 3. '@helmx/plugin-client' 共享模块：编译产物内 import { usePluginContext,
- *    usePluginDoc } 从 __helmx_shared_plugin_client 取宿主同一函数实例；
- * 4. requireClientExport 导出缺失显式报错。
- *
- * 说明：Node 默认 ESM 加载器不支持 blob: URL，故用 data: URL 等价模拟浏览器
- * Blob 动态 import；import 语义（模块求值、命名导出解析）完全一致。
+ * client.tsx 轨道 Web 侧编译产物动态 import、共享实例断言与 renderToString 真实渲染测试。
  */
 import assert from 'node:assert/strict'
-import { describe, test, beforeAll, afterAll } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { afterAll, beforeAll, describe, test } from 'vitest'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as React from 'react'
 import * as ReactJsxRuntime from 'react/jsx-runtime'
 import * as LucideReact from 'lucide-react'
 import { renderToString } from 'react-dom/server'
-// 测试通过 tsx 执行当前 worktree 的真实编译器；生产 Web 不反向依赖 kernel。
 import { compilePluginClientModule } from '@helmx/plugin-build'
-import { requireClientExport } from '../src/lib/plugin-client.js'
-// '@helmx/ui' 与 '@helmx/plugin-client' 共享模块实例（HelmxStoreProvider 挂载同一对象）；测试直接 import 挂到全局。
 import * as HelmxUi from '@helmx/ui'
 import * as HelmxPluginClient from '@helmx/plugin-client'
+import { requireClientExport } from '../src/lib/plugin-client.js'
 
 const e = React.createElement
-
-// 宿主共享命名空间：与 HelmxStoreProvider 挂载的 __helmx_shared_* 一致
 const g = globalThis as unknown as Record<string, unknown>
-let dataDir: string
-let clientRoot: string
-describe("plugin-client-render", () => {
+
+describe('plugin-client-render', () => {
+  let dataDir: string
+  let clientRoot: string
 
   beforeAll(async () => {
     dataDir = await mkdtemp(join(tmpdir(), 'helmx-web-client-'))
     clientRoot = join(dataDir, 'src')
     await mkdir(clientRoot, { recursive: true })
-    await writeFile(
-      join(clientRoot, 'client.tsx'),
-      `
-  import { useState } from 'react'
-  import { Save } from 'lucide-react'
-  import { Button } from '@helmx/ui'
-  import { usePluginContext, usePluginDoc } from '@helmx/plugin-client'
-
-  export function ScreenPanel(props: { pluginId: string; screenId: string }) {
-    const [n, setN] = useState(3)
-    return <div className="panel">screen:{props.screenId}:{n}<Save size={12} aria-label="save" /><Button onClick={() => setN(n + 1)}>bump</Button></div>
-  }
-
-  export function ToolCard(props: { toolName: string; status: 'running' | 'done' | 'error'; callId: string }) {
-    return <div className="tool">tool:{props.toolName}:{props.status}:{props.callId}</div>
-  }
-
-  export function WorkbenchInfo(props: { conversation: { id: number; title: string } }) {
-    return <div className="wb">conv:{props.conversation.id}:{props.conversation.title}</div>
-  }
-
-  export const sharedReact = { useState }
-  export const sharedUi = { Button }
-  export const sharedHooks = { usePluginContext, usePluginDoc }
-  `,
-    )
+    await writeFile(join(clientRoot, 'client.tsx'), `
+import { useState } from 'react'
+import { Save } from 'lucide-react'
+import { Button } from '@helmx/ui'
+import { usePluginContext, usePluginDoc } from '@helmx/plugin-client'
+export function ScreenPanel(props: { pluginId: string; screenId: string }) {
+  const [n, setN] = useState(3)
+  return <div className="panel">screen:{props.screenId}:{n}<Save size={12} aria-label="save" /><Button onClick={() => setN(n + 1)}>bump</Button></div>
+}
+export function ToolCard(props: { toolName: string; status: 'running' | 'done' | 'error'; callId: string }) {
+  return <div className="tool">tool:{props.toolName}:{props.status}:{props.callId}</div>
+}
+export function WorkbenchInfo(props: { conversation: { id: number; title: string } }) {
+  return <div className="wb">conv:{props.conversation.id}:{props.conversation.title}</div>
+}
+export const sharedReact = { useState }
+export const sharedUi = { Button }
+export const sharedHooks = { usePluginContext, usePluginDoc }
+`)
   })
 
-  afterAll(async () => {
-    await rm(dataDir, { recursive: true, force: true })
-  })
+  afterAll(async () => { await rm(dataDir, { recursive: true, force: true }) })
 
-  async function importCompiled(): Promise<Record<string, unknown>> {
+  test('编译产物共享依赖、协议 Props renderToString 真实渲染与 requireClientExport 报错', async () => {
+    Object.assign(g, {
+      __helmx_shared_react: React,
+      __helmx_shared_react_jsx_runtime: ReactJsxRuntime,
+      __helmx_shared_lucide_react: LucideReact,
+      __helmx_shared_ui: HelmxUi,
+      __helmx_shared_plugin_client: HelmxPluginClient,
+    })
     const { code } = await compilePluginClientModule('test:web-client', clientRoot, 'client.tsx', dataDir)
-    // data: URL 动态 import（与浏览器 Blob URL 动态 import 语义一致）
-    const url = `data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`
-    return (await import(url)) as Record<string, unknown>
-  }
+    const mod = (await import(`data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`)) as Record<string, unknown>
 
-  test('编译产物动态 import：共享依赖经 __helmx_shared_* 命名空间解析', async () => {
-    g.__helmx_shared_react = React
-    g.__helmx_shared_react_jsx_runtime = ReactJsxRuntime
-    g.__helmx_shared_lucide_react = LucideReact
-    g.__helmx_shared_ui = HelmxUi
-    g.__helmx_shared_plugin_client = HelmxPluginClient
-    const mod = await importCompiled()
     assert.equal(typeof mod.ScreenPanel, 'function')
     assert.equal(typeof mod.ToolCard, 'function')
-  })
+    const screenHtml = renderToString(e(mod.ScreenPanel as React.FC<{ pluginId: string; screenId: string }>, { pluginId: 'test:web-client', screenId: 'panel' }))
+    assert.match(screenHtml, /screen:.*panel.*3/)
+    assert.match(screenHtml, /lucide-save|save/)
+    assert.match(renderToString(e(mod.ToolCard as React.FC<{ toolName: string; status: string; callId: string }>, { toolName: 'bash', status: 'done', callId: 'c-1' })), /tool:.*bash.*done.*c-1/)
+    assert.match(renderToString(e(mod.WorkbenchInfo as React.FC<{ conversation: { id: number; title: string } }>, { conversation: { id: 7, title: '巡检' } })), /conv:.*7.*巡检/)
 
-  test('renderToString 真实渲染 Screen 组件（Props: pluginId/screenId；共享 React + lucide）', async () => {
-    const mod = await importCompiled()
-    const ScreenPanel = mod.ScreenPanel as (props: { pluginId: string; screenId: string }) => React.ReactElement
-    const html = renderToString(e(ScreenPanel, { pluginId: 'test:web-client', screenId: 'panel' }))
-    assert.match(html, /screen:.*panel.*3/)
-    assert.match(html, /lucide-save|save/)
-  })
-
-  test('renderToString 真实渲染 ToolView 与 Workbench 面板组件（协议标准 Props）', async () => {
-    const mod = await importCompiled()
-    const ToolCard = mod.ToolCard as (props: { toolName: string; status: string; callId: string }) => React.ReactElement
-    const html1 = renderToString(e(ToolCard, { toolName: 'bash', status: 'done', callId: 'c-1' }))
-    assert.match(html1, /tool:.*bash.*done.*c-1/)
-
-    const WorkbenchInfo = mod.WorkbenchInfo as (props: { conversation: { id: number; title: string } }) => React.ReactElement
-    const html2 = renderToString(e(WorkbenchInfo, { conversation: { id: 7, title: '巡检' } }))
-    assert.match(html2, /conv:.*7.*巡检/)
-  })
-
-  test('共享 React 断言：插件组件与宿主使用同一 React 实例', async () => {
-    const mod = await importCompiled()
-    const shared = mod.sharedReact as { useState: unknown }
-    assert.equal(shared.useState, React.useState, '插件必须持有宿主的同一个 hook 函数')
+    assert.equal((mod.sharedReact as { useState: unknown }).useState, React.useState)
     assert.equal(g.__helmx_shared_react, React)
     assert.equal(g.__helmx_shared_react_jsx_runtime, ReactJsxRuntime)
-  })
+    assert.equal((mod.sharedUi as { Button: unknown }).Button, HelmxUi.Button)
+    assert.equal((mod.sharedHooks as { usePluginContext: unknown; usePluginDoc: unknown }).usePluginContext, HelmxPluginClient.usePluginContext)
+    assert.equal((mod.sharedHooks as { usePluginContext: unknown; usePluginDoc: unknown }).usePluginDoc, HelmxPluginClient.usePluginDoc)
 
-  test("'@helmx/ui' 与 '@helmx/plugin-client' 共享模块：产物内原语与 hooks 与宿主为同一实例", async () => {
-    const mod = await importCompiled()
-    const ui = mod.sharedUi as { Button: unknown }
-    const hooks = mod.sharedHooks as { usePluginContext: unknown; usePluginDoc: unknown }
-    assert.equal(ui.Button, HelmxUi.Button)
-    assert.equal(hooks.usePluginContext, HelmxPluginClient.usePluginContext)
-    assert.equal(hooks.usePluginDoc, HelmxPluginClient.usePluginDoc)
-  })
-
-  test('requireClientExport：导出缺失显式报错并列出可用导出', async () => {
-    const mod = await importCompiled()
     assert.throws(
       () => requireClientExport('test:web-client', 'client.tsx', 'NotExists', mod),
       (err: unknown) => err instanceof Error && err.message.includes('NotExists') && err.message.includes('ScreenPanel'),

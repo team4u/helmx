@@ -1,257 +1,117 @@
 /**
- * Multi-dimensional external capability & SSE wire-frame baseline lock for codebase refactoring (SP-1 -> SP-6).
- *
- * Locks:
- * 1. Every CoreOperationSpec (`key`, HTTP `method + path + queryParams`, CLI `command + positional`, sorted `inputSchema` properties) and `CORE_CLI_COMMAND_PATHS`;
- * 2. All 22 default built-in plugins (`id`), every registered public/UI action (`pluginId`, `id`, `visibility`, sorted `inputSchema` properties), every plugin HTTP route, every active prompt tool name, and every UI contribution (`pluginId`, `surface`, `id`);
- * 3. `EventHub.openStream` wire-frame protocol: initial `snapshot` handshake (`bootId`/`seq`), live `event` frames after `goLive()`, matching `bootId` + `afterSeq` `resumed` handshake with ordered ring `replay`, and cross-epoch `bootId` mismatch / future-seq full `snapshot` resync fallback.
- *
- * Any accidental removal or wire-contract drift in SP-2..SP-6 fails this test immediately.
+ * Multi-dimensional external capability & SSE wire-frame baseline lock.
  */
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
+import type { EventStreamFrame, EventStreamSink } from '@helmx/kernel'
+import { CORE_CLI_COMMAND_PATHS, CORE_OPERATIONS } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, test } from 'vitest'
-import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import type { EventStreamFrame, EventStreamSink } from '@helmx/kernel'
-import { CORE_CLI_COMMAND_PATHS, CORE_OPERATIONS } from '@helmx/protocol'
-import { openHubTestEnv, type HubTestEnv } from './helpers/hub-test-env.js'
+import { openHubTestEnv, runTurn, type HubTestEnv } from './helpers/hub-test-env.js'
 
-const SNAPSHOT_PATH = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  'fixtures',
-  'capability-baseline.json',
-)
-
+const SNAPSHOT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'capability-baseline.json')
 const DECODER = new TextDecoder()
 
-function decodeFrame(frame: EventStreamFrame): { name: string; payload: Record<string, unknown> } {
-  return {
-    name: frame.name,
-    payload: JSON.parse(DECODER.decode(frame.data)) as Record<string, unknown>,
-  }
-}
-
-function createRecordingSink(): {
-  sink: EventStreamSink
-  frames: Array<{ name: string; payload: Record<string, unknown> }>
-  closed: () => boolean
-} {
+const decodeFrame = (f: EventStreamFrame) => ({ name: f.name, payload: JSON.parse(DECODER.decode(f.data)) as Record<string, unknown> })
+function createRecordingSink() {
   const frames: Array<{ name: string; payload: Record<string, unknown> }> = []
-  let isClosed = false
-  return {
-    frames,
-    closed: () => isClosed,
-    sink: {
-      send(frame) {
-        if (isClosed) return false
-        frames.push(decodeFrame(frame))
-        return true
-      },
-      close() {
-        isClosed = true
-      },
-    },
+  let closed = false
+  const sink: EventStreamSink = {
+    send: (f) => { if (closed) return false; frames.push(decodeFrame(f)); return true },
+    close: () => { closed = true },
   }
+  return { sink, frames }
 }
-
-function schemaKeysOf(schema: unknown): string[] {
-  if (!schema || typeof schema !== 'object') return []
-  const props = (schema as { properties?: Record<string, unknown> }).properties
+const schemaKeysOf = (s: unknown) => {
+  const props = s && typeof s === 'object' ? (s as { properties?: Record<string, unknown> }).properties : undefined
   return props && typeof props === 'object' ? Object.keys(props).sort() : []
+}
+const uiSpecId = (spec: unknown) => {
+  if (!spec || typeof spec !== 'object') return ''
+  const r = spec as Record<string, unknown>
+  for (const f of ['id', 'key', 'tool', 'slot', 'command', 'name', 'surface', 'kind']) if (typeof r[f] === 'string' && r[f]) return r[f] as string
+  return ''
 }
 
 let env: HubTestEnv
 let activeToolNames: string[] = []
-
 beforeAll(async () => {
   env = await openHubTestEnv({ prefix: 'helmx-cap-baseline-' })
-  env.faux.setResponses([
-    (ctx) => {
-      activeToolNames = getCurrentTools(ctx.messages as never).map((t) => t.name).sort()
-      return fauxAssistantMessage('baseline ok')
-    },
-  ])
   const conv = await env.kernel.conversations.createConversation({ title: 'baseline-probe' })
-  await env.kernel.conversations.submitInput(conv.id, 'probe active tools')
-  await env.kernel.conversations.waitForIdle(conv.id)
+  await runTurn(env, conv.id, 'probe active tools', [
+    (ctx) => { activeToolNames = getCurrentTools(ctx.messages as never).map((t) => t.name).sort(); return fauxAssistantMessage('ok') },
+  ])
 })
-
-afterAll(async () => {
-  await env?.close()
-})
-
-function uiSpecIdentifier(spec: unknown): string {
-  if (!spec || typeof spec !== 'object') return ''
-  const record = spec as Record<string, unknown>
-  for (const field of ['id', 'key', 'tool', 'slot', 'command', 'name', 'surface', 'kind']) {
-    if (typeof record[field] === 'string' && record[field].length > 0) {
-      return record[field]
-    }
-  }
-  return ''
-}
-
-function collectCapabilitySnapshot() {
-  const coreOperations = CORE_OPERATIONS.map((op) => {
-    const rawQueryParams = 'queryParams' in op.http ? op.http.queryParams : undefined
-    const queryParams = Array.isArray(rawQueryParams)
-      ? [...rawQueryParams].sort()
-      : rawQueryParams && typeof rawQueryParams === 'object'
-        ? Object.keys(rawQueryParams).sort()
-        : []
-    const rawPositional: ReadonlyArray<{ readonly field: string; readonly required?: boolean }> =
-      'positional' in op.cli && Array.isArray(op.cli.positional) ? op.cli.positional : []
-    return {
-      key: op.key,
-      http: `${op.http.method} ${op.http.path}`,
-      queryParams,
-      cliCommand: op.cli.command.join(' '),
-      cliPositionals: rawPositional.map((p) => `${p.field}:${p.required ? 'req' : 'opt'}`),
-      inputFields: schemaKeysOf(op.inputSchema),
-    }
-  }).sort((a, b) => a.key.localeCompare(b.key))
-
-  const enabledPluginIds = env.kernel.plugins
-    .list()
-    .filter((p) => p.enabled)
-    .map((p) => p.id)
-    .sort()
-
-  const actions = env.kernel.plugins
-    .listActions()
-    .map((a) => ({
-      qualifiedId: `${a.pluginId}:${a.id}`,
-      visibility: a.visibility ?? 'public',
-      inputFields: schemaKeysOf(a.inputSchema),
-    }))
-    .sort((a, b) => a.qualifiedId.localeCompare(b.qualifiedId))
-
-  const pluginRoutes = env.kernel.plugins
-    .listRoutes()
-    .map((r) => `${r.pluginId}:${r.method} ${r.path}${r.public ? ' [public]' : ''}`)
-    .sort()
-
-  const uiContributions = env.kernel.plugins
-    .listUi()
-    .map((u) => `${u.pluginId}:${u.surface}:${uiSpecIdentifier(u.spec)}`)
-    .sort()
-
-  return {
-    coreCliCommandPaths: [...CORE_CLI_COMMAND_PATHS].sort(),
-    coreOperations,
-    enabledPluginIds,
-    actions,
-    pluginRoutes,
-    activeToolNames,
-    uiContributions,
-  }
-}
+afterAll(async () => { await env?.close() })
 
 test('external capability surface matches locked baseline snapshot (zero silent removals)', () => {
-  const current = collectCapabilitySnapshot()
+  const current = {
+    coreCliCommandPaths: [...CORE_CLI_COMMAND_PATHS].sort(),
+    coreOperations: CORE_OPERATIONS.map((op) => {
+      const q = 'queryParams' in op.http ? op.http.queryParams : undefined
+      const pos: ReadonlyArray<{ readonly field: string; readonly required?: boolean }> = 'positional' in op.cli && Array.isArray(op.cli.positional) ? op.cli.positional : []
+      return {
+        key: op.key, http: `${op.http.method} ${op.http.path}`,
+        queryParams: Array.isArray(q) ? [...q].sort() : q && typeof q === 'object' ? Object.keys(q).sort() : [],
+        cliCommand: op.cli.command.join(' '),
+        cliPositionals: pos.map((p) => `${p.field}:${p.required ? 'req' : 'opt'}`),
+        inputFields: schemaKeysOf(op.inputSchema),
+      }
+    }).sort((a, b) => a.key.localeCompare(b.key)),
+    enabledPluginIds: env.kernel.plugins.list().filter((p) => p.enabled).map((p) => p.id).sort(),
+    actions: env.kernel.plugins.listActions().map((a) => ({ qualifiedId: `${a.pluginId}:${a.id}`, visibility: a.visibility ?? 'public', inputFields: schemaKeysOf(a.inputSchema) })).sort((a, b) => a.qualifiedId.localeCompare(b.qualifiedId)),
+    pluginRoutes: env.kernel.plugins.listRoutes().map((r) => `${r.pluginId}:${r.method} ${r.path}${r.public ? ' [public]' : ''}`).sort(),
+    activeToolNames,
+    uiContributions: env.kernel.plugins.listUi().map((u) => `${u.pluginId}:${u.surface}:${uiSpecId(u.spec)}`).sort(),
+  }
   if (process.env.UPDATE_CAPABILITY_BASELINE === '1' && !existsSync(SNAPSHOT_PATH)) {
     mkdirSync(path.dirname(SNAPSHOT_PATH), { recursive: true })
     writeFileSync(SNAPSHOT_PATH, `${JSON.stringify(current, null, 2)}\n`, 'utf8')
   }
-  assert.ok(existsSync(SNAPSHOT_PATH), `baseline snapshot missing: ${SNAPSHOT_PATH}`)
-  const expected = JSON.parse(readFileSync(SNAPSHOT_PATH, 'utf8'))
-  assert.deepEqual(current, expected)
+  assert.ok(existsSync(SNAPSHOT_PATH))
+  assert.deepEqual(current, JSON.parse(readFileSync(SNAPSHOT_PATH, 'utf8')))
 })
 
 test('EventHub.openStream wire-frame baseline: snapshot handshake, live delta, ring replay resume, and cross-epoch resync fallback', () => {
-  // 1. Fresh open produces a single `snapshot` handshake carrying bootId + seq and empty replay.
-  const liveRec = createRecordingSink()
-  const liveHandle = env.kernel.events.openStream(liveRec.sink)
+  const live = createRecordingSink()
+  const liveH = env.kernel.events.openStream(live.sink)
   try {
-    assert.equal(liveHandle.handshake.length, 1)
-    assert.equal(liveHandle.replay.length, 0)
-    const snap = decodeFrame(liveHandle.handshake[0]!)
-    assert.equal(snap.name, 'snapshot')
-    const bootId = snap.payload.bootId
-    const startSeq = snap.payload.seq
-    assert.ok(typeof bootId === 'string' && bootId.length > 0, 'snapshot handshake must expose non-empty bootId')
-    assert.ok(typeof startSeq === 'number' && Number.isInteger(startSeq) && startSeq >= 0)
-    assert.ok(Array.isArray(snap.payload.conversations), 'snapshot handshake must expose conversations list')
+    assert.deepEqual([liveH.handshake.length, liveH.replay.length], [1, 0])
+    const snap = decodeFrame(liveH.handshake[0]!)
+    const bootId = snap.payload.bootId as string
+    const startSeq = snap.payload.seq as number
+    assert.ok(snap.name === 'snapshot' && typeof bootId === 'string' && bootId.length > 0 && Number.isInteger(startSeq) && startSeq >= 0 && Array.isArray(snap.payload.conversations))
+    assert.equal(liveH.goLive(), true)
 
-    assert.equal(liveHandle.goLive(), true)
+    const p1 = env.kernel.events.publish('baseline.probe', { step: 1 })
+    const p2 = env.kernel.events.publish('baseline.probe', { step: 2 })
+    assert.deepEqual([p1.frame.seq, p2.frame.seq], [startSeq + 1, startSeq + 2])
+    assert.deepEqual(live.frames.map((f) => [f.name, f.payload.seq]), [['baseline.probe', p1.frame.seq], ['baseline.probe', p2.frame.seq]])
 
-    // 2. Publish two ordered events and verify live delivery carries monotonic seq + event payload.
-    const pub1 = env.kernel.events.publish('baseline.probe', { step: 1 })
-    const pub2 = env.kernel.events.publish('baseline.probe', { step: 2 })
-    assert.equal(pub1.frame.seq, startSeq + 1)
-    assert.equal(pub2.frame.seq, startSeq + 2)
-    assert.equal(liveRec.frames.length, 2)
-    assert.equal(liveRec.frames[0]!.name, 'baseline.probe')
-    assert.equal(liveRec.frames[0]!.payload.seq, pub1.frame.seq)
-    assert.equal(liveRec.frames[1]!.name, 'baseline.probe')
-    assert.equal(liveRec.frames[1]!.payload.seq, pub2.frame.seq)
-
-    // 3. Reconnect with matching bootId + afterSeq=startSeq produces `resumed` handshake + ordered ring replay, then live delta.
-    const resumeRec = createRecordingSink()
-    const resumeHandle = env.kernel.events.openStream(resumeRec.sink, { afterSeq: startSeq, bootId })
+    // Matching bootId + afterSeq -> resumed + ring replay + live delta
+    const res = createRecordingSink()
+    const resH = env.kernel.events.openStream(res.sink, { afterSeq: startSeq, bootId })
     try {
-      assert.equal(resumeHandle.handshake.length, 1)
-      const resumed = decodeFrame(resumeHandle.handshake[0]!)
-      assert.equal(resumed.name, 'resumed')
-      assert.equal(resumed.payload.bootId, bootId)
-      assert.equal(resumed.payload.seq, startSeq)
-      assert.equal(resumed.payload.headSeq, pub2.frame.seq)
-      assert.ok(Array.isArray(resumed.payload.conversationLives))
-      assert.equal(typeof resumed.payload.serverTime, 'number')
+      const resumed = decodeFrame(resH.handshake[0]!)
+      assert.deepEqual([resH.handshake.length, resumed.name, resumed.payload.bootId, resumed.payload.seq, resumed.payload.headSeq], [1, 'resumed', bootId, startSeq, p2.frame.seq])
+      assert.ok(Array.isArray(resumed.payload.conversationLives) && typeof resumed.payload.serverTime === 'number')
+      assert.deepEqual(resH.replay.map(decodeFrame).map((f) => [f.name, f.payload.seq]), [['baseline.probe', p1.frame.seq], ['baseline.probe', p2.frame.seq]])
+      assert.equal(resH.goLive(), true)
+      const p3 = env.kernel.events.publish('baseline.probe', { step: 3 })
+      assert.deepEqual(res.frames.map((f) => [f.name, f.payload.seq]), [['baseline.probe', p3.frame.seq]])
+    } finally { resH.close() }
 
-      const replayed = resumeHandle.replay.map(decodeFrame)
-      assert.deepEqual(
-        replayed.map((f) => ({ name: f.name, seq: f.payload.seq })),
-        [
-          { name: 'baseline.probe', seq: pub1.frame.seq },
-          { name: 'baseline.probe', seq: pub2.frame.seq },
-        ],
-      )
-
-      assert.equal(resumeHandle.goLive(), true)
-      const pub3 = env.kernel.events.publish('baseline.probe', { step: 3 })
-      assert.equal(resumeRec.frames.length, 1)
-      assert.equal(resumeRec.frames[0]!.name, 'baseline.probe')
-      assert.equal(resumeRec.frames[0]!.payload.seq, pub3.frame.seq)
-    } finally {
-      resumeHandle.close()
+    // Mismatched bootId or future afterSeq -> full snapshot resync
+    for (const resume of [{ afterSeq: startSeq, bootId: `${bootId}-stale-epoch` }, { afterSeq: p2.frame.seq + 999, bootId }]) {
+      const h = env.kernel.events.openStream(createRecordingSink().sink, resume)
+      try {
+        const f = decodeFrame(h.handshake[0]!)
+        assert.deepEqual([h.handshake.length, h.replay.length, f.name, f.payload.bootId], [1, 0, 'snapshot', bootId])
+        assert.ok(typeof f.payload.seq === 'number' && f.payload.seq >= p2.frame.seq)
+      } finally { h.close() }
     }
-
-    // 4. Mismatched bootId (cross-epoch) or future afterSeq falls back to full `snapshot` resync (never false `resumed`).
-    const mismatchRec = createRecordingSink()
-    const mismatchHandle = env.kernel.events.openStream(mismatchRec.sink, {
-      afterSeq: startSeq,
-      bootId: `${bootId}-stale-epoch`,
-    })
-    try {
-      assert.equal(mismatchHandle.handshake.length, 1)
-      assert.equal(mismatchHandle.replay.length, 0)
-      const resyncSnap = decodeFrame(mismatchHandle.handshake[0]!)
-      assert.equal(resyncSnap.name, 'snapshot', 'mismatched bootId must force full snapshot resync')
-      assert.equal(resyncSnap.payload.bootId, bootId)
-      assert.ok(typeof resyncSnap.payload.seq === 'number' && resyncSnap.payload.seq >= pub2.frame.seq)
-    } finally {
-      mismatchHandle.close()
-    }
-
-    const futureRec = createRecordingSink()
-    const futureHandle = env.kernel.events.openStream(futureRec.sink, {
-      afterSeq: pub2.frame.seq + 999,
-      bootId,
-    })
-    try {
-      assert.equal(futureHandle.handshake.length, 1)
-      assert.equal(futureHandle.replay.length, 0)
-      const resyncSnap = decodeFrame(futureHandle.handshake[0]!)
-      assert.equal(resyncSnap.name, 'snapshot', 'future afterSeq must force full snapshot resync')
-      assert.equal(resyncSnap.payload.bootId, bootId)
-    } finally {
-      futureHandle.close()
-    }
-  } finally {
-    liveHandle.close()
-  }
+  } finally { liveH.close() }
 })

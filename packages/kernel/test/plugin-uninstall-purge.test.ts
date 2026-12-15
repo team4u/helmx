@@ -1,24 +1,10 @@
-/**
- * End-to-end tests for plugin uninstall cleanup (purgePluginPersistentData):
- * Real HelmxStore (temporary SQLite) + real PluginHost with injected production-level
- * doc/sessionDoc stores (createGlobalDocumentStore / createPluginSessionDocStore), verifying:
- * - uninstall purge deletes all persisted docs for that plugin from SQLite (global docs + all
- *   conversation session docs), and restarts never resurrect them;
- * - purge awaits SQL DELETE completion before resolving (no external flush patch needed);
- * - real `PluginPackageManager.remove` (host via `PluginHost.managementHost()`) deletes directory/record only after purge succeeds;
- * - failed purge DELETE rejects remove explicitly, preserving directory and record for retry;
- * - colon-namespaced plugin IDs (such as `demo:sub`) are not collaterally deleted by `demo` purge;
- * - other plugins' data and kernel metadata keys (without colons) remain untouched;
- * - disable does not delete data; re-enabling reads back original values (clean semantic boundary).
- */
+/** End-to-end tests for plugin uninstall cleanup (`purgePluginPersistentData`) against real SQLite `HelmxStore`. */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-
-import { HelmxError, type ConversationSummary } from '@helmx/protocol'
-import { PluginPackageManager, PluginPackageManagerStore, createPluginBuildProvider } from '@helmx/plugin-build'
-import { PluginHost } from '../src/plugins/plugin-host.js'
+import { HelmxError, type ConversationSummary, type PluginDefinition } from '@helmx/protocol'
+import { PluginPackageManager, PluginPackageManagerStore } from '@helmx/plugin-build'
 import { JsonConfigFile } from '@helmx/env-io'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
@@ -27,14 +13,12 @@ import {
   createPluginKvStore,
   createPluginSessionDocStore,
 } from '../src/runtime/runtime-host-backend.js'
-import { createPluginHostBackendFixture, cleanupDir, makeConversationSummary, makeTempDir } from './helpers.js'
+import { makeConversationSummary, useTempDir } from './helpers.js'
+import { createTestPluginHost, rejectsCode } from './helpers/plugin-fixture.js'
+import type { PluginHost } from '../src/plugins/plugin-host.js'
 
 interface StoreHandle {
   store: HelmxStore
-  /**
-   * One-shot SQL fault injection: rejects the first db.run matching substr (injects failure only,
-   * never mocks data); passes unmatched statements through and restores original impl after hitting.
-   */
   failNextRun(substr: string): void
   close(): Promise<void>
 }
@@ -46,9 +30,7 @@ async function openStore(dir: string): Promise<StoreHandle> {
   return {
     store,
     failNextRun(substr: string) {
-      const db = database.db as unknown as {
-        run: (sql: string, ...params: unknown[]) => Promise<unknown>
-      }
+      const db = database.db as unknown as { run: (sql: string, ...params: unknown[]) => Promise<unknown> }
       const orig = db.run.bind(db)
       let armed = true
       db.run = (sql, ...params) => {
@@ -64,98 +46,30 @@ async function openStore(dir: string): Promise<StoreHandle> {
 }
 
 function makeHost(handle: StoreHandle, dataDir: string): PluginHost {
-  const backend = {
-    ...createPluginHostBackendFixture(),
-    emitEvent: () => {},
-    getConversation: (id: number): ConversationSummary => {
-      if (id !== 1) {
-        throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-      }
-      return makeConversationSummary({ id, title: 'conv-1', profileId: 'default' })
-    },
-  }
-  return new PluginHost({ buildProvider: createPluginBuildProvider(),
+  return createTestPluginHost({
     dataDir,
-    host: backend,
-    docs: createGlobalDocumentStore(handle.store),
+    docs: createGlobalDocumentStore(handle.store) as never,
     sessionDocs: createPluginSessionDocStore(handle.store),
     kv: createPluginKvStore(handle.store),
-  })
+    hostOverrides: {
+      getConversation: (id: number): ConversationSummary => {
+        if (id !== 1) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+        return makeConversationSummary({ id, title: 'conv-1', profileId: 'default' })
+      },
+    },
+  }).host
 }
 
-test('purgePluginPersistentData: clears all global and session docs from SQLite without collateral deletion or restart resurrection', async () => {
-  const base = await makeTempDir('helmx-purge-e2e-')
-  try {
-    const handle = await openStore(base)
-    const host = makeHost(handle, join(base, 'plugins'))
-
-    await host.register({
-      id: 'demo',
-      definePlugin: (ctx) => {
-        ctx.doc('records', { n: 0 }).set({ n: 1 })
-        ctx.sessionDoc<{ ids: string[] }>('runs', { ids: [] }).set(1, { ids: ['r1'] })
-        ctx.kv<{ count: number }>('cache').set('k1', { count: 7 })
-      },
-    })
-    await host.register({
-      id: 'demo:sub',
-      definePlugin: (ctx) => {
-        ctx.doc('records', { n: 0 }).set({ n: 9 })
-        ctx.kv<{ count: number }>('cache').set('k1', { count: 9 })
-      },
-    })
-    await host.register({
-      id: 'other',
-      definePlugin: (ctx) => {
-        ctx.doc('records', { n: 0 }).set({ n: 2 })
-        ctx.kv<{ count: number }>('cache').set('k1', { count: 2 })
-      },
-    })
-    await handle.store.flushPublic()
-
-    // Kernel metadata (colon-less key) shares the same host store and must remain untouched by purge.
-    handle.store.putPluginDoc('__global', 'conversation-ownership', '{"1":"human"}')
-
-    // Uninstall purge (matching package-manager.remove call site): awaits SQL DELETE before resolving --
-    // no flushPublic workaround; reopening store verifies persistence immediately.
-    await host.managementHost().purgePluginPersistentData('demo')
-
-    assert.equal(handle.store.getPluginDoc('__global', 'demo:records'), undefined, 'target plugin global doc should be deleted')
-    assert.equal(handle.store.getPluginSessionDoc('demo', 'runs', 1), undefined, 'target plugin session doc should be deleted')
-    assert.equal(handle.store.getPluginKv('demo', 'cache', 'k1'), undefined, 'target plugin KV entries should be deleted')
-    assert.equal(
-      handle.store.getPluginDoc('__global', 'demo:sub:records'),
-      '{"n":9}',
-      'colon-namespaced plugin (demo:sub) data must not be collaterally deleted by demo purge',
-    )
-    assert.equal(handle.store.getPluginKv('demo:sub', 'cache', 'k1')?.valueJson, '{"count":9}')
-    assert.equal(handle.store.getPluginDoc('__global', 'other:records'), '{"n":2}', 'other plugins remain untouched')
-    assert.equal(handle.store.getPluginKv('other', 'cache', 'k1')?.valueJson, '{"count":2}')
-    assert.equal(
-      handle.store.getPluginDoc('__global', 'conversation-ownership'),
-      '{"1":"human"}',
-      'kernel metadata key (without colon) remains untouched',
-    )
-    await handle.close()
-
-    // Reopen store: deletion persisted, no resurrection.
-    const reopened = await openStore(base)
-    assert.equal(reopened.store.getPluginDoc('__global', 'demo:records'), undefined, 'must not resurrect after restart')
-    assert.equal(reopened.store.getPluginSessionDoc('demo', 'runs', 1), undefined, 'must not resurrect after restart')
-    assert.equal(reopened.store.getPluginKv('demo', 'cache', 'k1'), undefined, 'KV must not resurrect after restart')
-    assert.equal(reopened.store.getPluginDoc('__global', 'demo:sub:records'), '{"n":9}')
-    assert.equal(reopened.store.getPluginKv('demo:sub', 'cache', 'k1')?.valueJson, '{"count":9}')
-    await reopened.close()
-  } finally {
-    await cleanupDir(base)
-  }
+const demoDef = (pub = false): PluginDefinition => ({
+  id: 'demo',
+  definePlugin: (ctx) => {
+    ctx.doc('records', { n: 0 }, pub ? { public: true } : undefined).set({ n: 1 })
+    ctx.sessionDoc<{ ids: string[] }>('runs', { ids: [] }).set(1, { ids: ['r1'] })
+    ctx.kv<{ count: number }>('cache').set('k1', { count: 7 })
+  },
 })
 
-/** Seeds final state of a managed install: managed directory + install record (matching completed install tx). */
-async function seedManagedInstall(
-  base: string,
-  pluginId: string,
-): Promise<{ managed: string; pkgStore: PluginPackageManagerStore }> {
+async function seedManagedInstall(base: string, pluginId: string): Promise<{ managed: string; pkgStore: PluginPackageManagerStore }> {
   const managed = join(base, 'installed-plugins', pluginId)
   mkdirSync(managed, { recursive: true })
   writeFileSync(join(managed, 'plugin.json'), JSON.stringify({ id: pluginId, version: '0.1.0', main: 'index.mjs' }))
@@ -173,140 +87,119 @@ async function seedManagedInstall(
   return { managed, pkgStore }
 }
 
-test('PluginPackageManager.remove: removes directory and install record only after purge succeeds (no resurrection on reopen)', async () => {
-  const base = await makeTempDir('helmx-purge-rm-')
-  try {
-    const handle = await openStore(base)
-    const host = makeHost(handle, join(base, 'plugins'))
-    const { managed, pkgStore } = await seedManagedInstall(base, 'demo')
-    const manager = new PluginPackageManager({
-      dataDir: base,
-      cwd: base,
-      store: pkgStore,
-      host: host.managementHost(),
-      reloadInstalledPlugin: async () => {
-        throw new HelmxError('unused', 'remove never reloads', 500)
-      },
-    })
+const makeManager = (base: string, store: PluginPackageManagerStore, host: PluginHost) =>
+  new PluginPackageManager({
+    dataDir: base,
+    cwd: base,
+    store,
+    host: host.managementHost(),
+    reloadInstalledPlugin: async () => { throw new HelmxError('unused', 'remove never reloads', 500) },
+  })
+
+test('purgePluginPersistentData: clears plugin docs/sessionDocs/kv without collateral deletion or restart resurrection', async (t) => {
+  const base = await useTempDir(t, 'helmx-purge-e2e-')
+  const handle = await openStore(base)
+  const host = makeHost(handle, join(base, 'plugins'))
+
+  await host.register(demoDef())
+  for (const [id, n] of [['demo:sub', 9], ['other', 2]] as const) {
     await host.register({
-      id: 'demo',
+      id,
       definePlugin: (ctx) => {
-        ctx.doc('records', { n: 0 }).set({ n: 1 })
-        ctx.sessionDoc<{ ids: string[] }>('runs', { ids: [] }).set(1, { ids: ['r1'] })
+        ctx.doc('records', { n: 0 }).set({ n })
+        ctx.kv<{ count: number }>('cache').set('k1', { count: n })
       },
     })
-    await handle.store.flushPublic()
-
-    const removed = await manager.remove('demo')
-    assert.equal(removed.pluginId, 'demo')
-    assert.ok(!existsSync(managed), 'managed directory must be deleted before remove returns')
-    assert.equal(pkgStore.getRecord('demo'), undefined, 'install record must be deleted before remove returns')
-
-    // Resolution of remove guarantees purge DELETE already hit SQLite: reopening verifies directly without flushing.
-    await handle.close()
-    const reopened = await openStore(base)
-    assert.equal(reopened.store.getPluginDoc('__global', 'demo:records'), undefined, 'global doc must already be deleted when remove resolves')
-    assert.equal(reopened.store.getPluginSessionDoc('demo', 'runs', 1), undefined, 'session doc must already be deleted when remove resolves')
-    await reopened.close()
-  } finally {
-    await cleanupDir(base)
   }
+  await handle.store.flushPublic()
+  handle.store.putPluginDoc('__global', 'conversation-ownership', '{"1":"human"}')
+
+  await host.managementHost().purgePluginPersistentData('demo')
+
+  assert.equal(handle.store.getPluginDoc('__global', 'demo:records'), undefined)
+  assert.equal(handle.store.getPluginSessionDoc('demo', 'runs', 1), undefined)
+  assert.equal(handle.store.getPluginKv('demo', 'cache', 'k1'), undefined)
+  assert.equal(handle.store.getPluginDoc('__global', 'demo:sub:records'), '{"n":9}')
+  assert.equal(handle.store.getPluginKv('demo:sub', 'cache', 'k1')?.valueJson, '{"count":9}')
+  assert.equal(handle.store.getPluginDoc('__global', 'other:records'), '{"n":2}')
+  assert.equal(handle.store.getPluginKv('other', 'cache', 'k1')?.valueJson, '{"count":2}')
+  assert.equal(handle.store.getPluginDoc('__global', 'conversation-ownership'), '{"1":"human"}')
+  await handle.close()
+
+  const reopened = await openStore(base)
+  t.onTestFinished(() => reopened.close())
+  assert.equal(reopened.store.getPluginDoc('__global', 'demo:records'), undefined)
+  assert.equal(reopened.store.getPluginSessionDoc('demo', 'runs', 1), undefined)
+  assert.equal(reopened.store.getPluginKv('demo', 'cache', 'k1'), undefined)
+  assert.equal(reopened.store.getPluginDoc('__global', 'demo:sub:records'), '{"n":9}')
+  assert.equal(reopened.store.getPluginKv('demo:sub', 'cache', 'k1')?.valueJson, '{"count":9}')
 })
 
-test('purge DELETE failure: remove rejects explicitly keeping directory/record intact and retries cleanly after recovery', async () => {
-  const base = await makeTempDir('helmx-purge-fail-')
-  try {
-    const handle = await openStore(base)
-    const host = makeHost(handle, join(base, 'plugins'))
-    const { managed, pkgStore } = await seedManagedInstall(base, 'demo')
-    const manager = new PluginPackageManager({
-      dataDir: base,
-      cwd: base,
-      store: pkgStore,
-      host: host.managementHost(),
-      reloadInstalledPlugin: async () => {
-        throw new HelmxError('unused', 'remove never reloads', 500)
-      },
-    })
-    await host.register({
-      id: 'demo',
-      definePlugin: (ctx) => {
-        ctx.doc('records', { n: 0 }).set({ n: 1 })
-        ctx.sessionDoc<{ ids: string[] }>('runs', { ids: [] }).set(1, { ids: ['r1'] })
-      },
-    })
-    await handle.store.flushPublic()
+test('PluginPackageManager.remove: removes directory and install record only after purge succeeds', async (t) => {
+  const base = await useTempDir(t, 'helmx-purge-rm-')
+  const handle = await openStore(base)
+  const host = makeHost(handle, join(base, 'plugins'))
+  const { managed, pkgStore } = await seedManagedInstall(base, 'demo')
+  await host.register(demoDef())
+  await handle.store.flushPublic()
 
-    // Inject global doc DELETE failure: remove must reject without continuing to delete directory/record.
-    handle.failNextRun('DELETE FROM helmx_plugin_docs')
-    await assert.rejects(
-      manager.remove('demo'),
-      (err: unknown) => err instanceof HelmxError && err.code === 'store_flush_failed',
-    )
-    assert.ok(existsSync(managed), 'managed directory must remain intact on purge failure')
-    assert.ok(pkgStore.getRecord('demo'), 'install record must remain intact on purge failure (for retry)')
-    await handle.close()
+  assert.equal((await makeManager(base, pkgStore, host).remove('demo')).pluginId, 'demo')
+  assert.ok(!existsSync(managed))
+  assert.equal(pkgStore.getRecord('demo'), undefined)
+  await handle.close()
 
-    // Reopen after fault recovery (equivalent to process restart): failed DELETE did not soft-delete live data.
-    const reopened = await openStore(base)
-    assert.notEqual(reopened.store.getPluginDoc('__global', 'demo:records'), undefined, 'failed DELETE must not clear live data')
-    // Retry remove in a fresh host chain: removeManagedPlugin idempotently tolerates already-unregistered instance.
-    const retryHost = makeHost(reopened, join(base, 'plugins'))
-    const retryPkgStore = new PluginPackageManagerStore(new JsonConfigFile(join(base, 'config.json')))
-    await retryPkgStore.load()
-    assert.ok(retryPkgStore.getRecord('demo'), 'install record survives cleanly on reopen')
-    const retryManager = new PluginPackageManager({
-      dataDir: base,
-      cwd: base,
-      store: retryPkgStore,
-      host: retryHost.managementHost(),
-      reloadInstalledPlugin: async () => {
-        throw new HelmxError('unused', 'remove never reloads', 500)
-      },
-    })
-    const removed = await retryManager.remove('demo')
-    assert.equal(removed.pluginId, 'demo')
-    assert.equal(removed.wasEnabled, false, 'instance was already unregistered during first failed attempt, so retry wasEnabled is false')
-    assert.ok(!existsSync(managed), 'managed directory deleted after successful retry')
-    assert.equal(retryPkgStore.getRecord('demo'), undefined, 'install record deleted after successful retry')
-    await reopened.close()
-
-    const verified = await openStore(base)
-    assert.equal(verified.store.getPluginDoc('__global', 'demo:records'), undefined, 'retry persisted deletion in SQLite')
-    assert.equal(verified.store.getPluginSessionDoc('demo', 'runs', 1), undefined, 'retry persisted deletion in SQLite')
-    await verified.close()
-  } finally {
-    await cleanupDir(base)
-  }
+  const reopened = await openStore(base)
+  t.onTestFinished(() => reopened.close())
+  assert.equal(reopened.store.getPluginDoc('__global', 'demo:records'), undefined)
+  assert.equal(reopened.store.getPluginSessionDoc('demo', 'runs', 1), undefined)
 })
 
-test('disable leaves durable data intact: doc/sessionDoc survive disable and read back after re-enable', async () => {
-  const base = await makeTempDir('helmx-purge-disable-')
-  try {
-    const handle = await openStore(base)
-    const host = makeHost(handle, join(base, 'plugins'))
+test('purge DELETE failure: remove rejects preserving directory/record and retries cleanly after recovery', async (t) => {
+  const base = await useTempDir(t, 'helmx-purge-fail-')
+  const handle = await openStore(base)
+  const host = makeHost(handle, join(base, 'plugins'))
+  const { managed, pkgStore } = await seedManagedInstall(base, 'demo')
+  await host.register(demoDef())
+  await handle.store.flushPublic()
 
-    await host.register({
-      id: 'demo',
-      definePlugin: (ctx) => {
-        ctx.doc('records', { n: 0 }, { public: true }).set({ n: 1 })
-        ctx.sessionDoc<{ ids: string[] }>('runs', { ids: [] }).set(1, { ids: ['r1'] })
-      },
-    })
-    await handle.store.flushPublic()
+  handle.failNextRun('DELETE FROM helmx_plugin_docs')
+  await rejectsCode(makeManager(base, pkgStore, host).remove('demo'), 'store_flush_failed')
+  assert.ok(existsSync(managed))
+  assert.ok(pkgStore.getRecord('demo'))
+  await handle.close()
 
-    await host.disable('demo')
-    await handle.store.flushPublic()
-    // Disable clears only the registry handle without touching durable data.
-    assert.equal(handle.store.getPluginDoc('__global', 'demo:records'), '{"n":1}', 'disable must not delete durable data')
-    assert.equal(handle.store.getPluginSessionDoc('demo', 'runs', 1), '{"ids":["r1"]}', 'disable must not delete durable data')
+  const reopened = await openStore(base)
+  assert.notEqual(reopened.store.getPluginDoc('__global', 'demo:records'), undefined)
+  const retryPkgStore = new PluginPackageManagerStore(new JsonConfigFile(join(base, 'config.json')))
+  await retryPkgStore.load()
+  assert.ok(retryPkgStore.getRecord('demo'))
+  const removed = await makeManager(base, retryPkgStore, makeHost(reopened, join(base, 'plugins'))).remove('demo')
+  assert.equal(removed.pluginId, 'demo')
+  assert.equal(removed.wasEnabled, false)
+  assert.ok(!existsSync(managed))
+  assert.equal(retryPkgStore.getRecord('demo'), undefined)
+  await reopened.close()
 
-    // Re-enable: registry rebuilds and reads back previous values.
-    await host.enable('demo')
-    const doc = host.getPublicDoc('demo', 'records')
-    assert.deepEqual(doc.value, { n: 1 })
-    await handle.close()
-  } finally {
-    await cleanupDir(base)
-  }
+  const verified = await openStore(base)
+  t.onTestFinished(() => verified.close())
+  assert.equal(verified.store.getPluginDoc('__global', 'demo:records'), undefined)
+  assert.equal(verified.store.getPluginSessionDoc('demo', 'runs', 1), undefined)
+})
+
+test('disable leaves durable data intact and re-enable reads back original values', async (t) => {
+  const base = await useTempDir(t, 'helmx-purge-disable-')
+  const handle = await openStore(base)
+  t.onTestFinished(() => handle.close())
+  const host = makeHost(handle, join(base, 'plugins'))
+
+  await host.register(demoDef(true))
+  await handle.store.flushPublic()
+
+  await host.disable('demo')
+  await handle.store.flushPublic()
+  assert.equal(handle.store.getPluginDoc('__global', 'demo:records'), '{"n":1}')
+  assert.equal(handle.store.getPluginSessionDoc('demo', 'runs', 1), '{"ids":["r1"]}')
+
+  await host.enable('demo')
+  assert.deepEqual(host.getPublicDoc('demo', 'records').value, { n: 1 })
 })

@@ -1,9 +1,3 @@
-/**
- * Hub-side foreground port forwarding (NodeForwardService + HTTP routes) integration tests:
- * real EnvFabric Hub + real @helmx/node daemon + binary echo server.
- * Covers: start/stop lifecycle (listeners and tunnels destroyed on stop), explicit listen conflict failure,
- * event stream (started/connection), and lease/lifecycle behavior.
- */
 import { test, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import net from 'node:net'
@@ -18,12 +12,24 @@ import { createNodeDaemon } from '@helmx/node'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 
 let rootDir: string
+let echoServer: { port: number; close(): Promise<void> }
 
 beforeAll(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-forward-'))
+  const server = net.createServer((socket) => {
+    socket.on('error', () => undefined)
+    socket.on('data', (chunk) => socket.write(chunk))
+  })
+  server.on('error', () => undefined)
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  echoServer = {
+    port: (server.address() as net.AddressInfo).port,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  }
 })
 
 afterAll(async () => {
+  await echoServer.close()
   rmSync(rootDir, { recursive: true, force: true })
 })
 
@@ -48,11 +54,10 @@ async function startStack(leaseTimeoutMs?: number) {
     reconnectMaxDelayMs: 800,
     log: () => undefined,
   })
-  const ready = await daemon.waitUntilRegistered(10_000)
+  assert.equal(await daemon.waitUntilRegistered(10_000), true)
   return {
     fabric,
     forward,
-    ready,
     close: async () => {
       await forward.close()
       await daemon.close()
@@ -65,18 +70,16 @@ async function startStack(leaseTimeoutMs?: number) {
   }
 }
 
-/** Binary echo server. */
-async function startEcho(): Promise<{ port: number; close(): Promise<void> }> {
-  const server = net.createServer((socket) => {
-    socket.on('error', () => undefined)
-    socket.on('data', (chunk) => socket.write(chunk))
+function freePort(): Promise<number> {
+  return new Promise((resolve) => {
+    const s = net.createServer()
+    s.listen(0, '127.0.0.1', () => {
+      const port = (s.address() as net.AddressInfo).port
+      s.close(() => resolve(port))
+    })
   })
-  server.on('error', () => undefined)
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  return { port: (server.address() as net.AddressInfo).port, close: () => new Promise<void>((resolve) => server.close(() => resolve())) }
 }
 
-/** Local TCP client: sends payload and waits for at least payload.length echoed bytes. */
 function tcRequest(port: number, payload: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const socket = net.connect({ host: '127.0.0.1', port })
@@ -86,320 +89,102 @@ function tcRequest(port: number, payload: Buffer): Promise<Buffer> {
     socket.on('data', (c) => {
       chunks.push(c)
       received += c.length
-      if (received >= payload.length) {
-        socket.end()
-        resolve(Buffer.concat(chunks))
-      }
+      if (received >= payload.length) { socket.end(); resolve(Buffer.concat(chunks)) }
     })
     socket.write(payload)
   })
 }
 
-test('port forwarding: start/list/get/event + tears down listeners and tunnels after stop', async () => {
-  const echo = await startEcho()
+test('port forwarding: lifecycle, byte echo, listen conflict, mid-handshake drop, concurrent counters, idempotent stop, and close()', async () => {
   const stack = await startStack()
   try {
-    assert.equal(stack.ready, true)
+    // 1. Start/list/get/event + echo + listen conflict + stop teardown + terminal stopped frame
+    const port1 = await freePort()
+    const s1 = await stack.forward.start('fwd-node', { listenHost: '127.0.0.1', listenPort: port1, targetPort: echoServer.port })
     const events: string[] = []
-    const session = await stack.forward.start('fwd-node', {
-      listenHost: '127.0.0.1',
-      listenPort: await freePort(),
-      targetPort: echo.port,
-    })
-    const off = stack.forward.onEvent(session.forwardId, (event) => events.push(event.type))
-    assert.equal(stack.forward.get(session.forwardId)?.forwardId, session.forwardId)
-    assert.deepEqual(stack.forward.list().map((s) => s.forwardId), [session.forwardId])
+    let notifyStopped: (() => void) | undefined
+    const stoppedP = new Promise<void>((r) => { notifyStopped = r })
+    const off = stack.forward.onEvent(s1.forwardId, (e) => events.push(e.type))
+    const offStopped = stack.forward.onStopped(s1.forwardId, () => notifyStopped?.())
+    assert.equal(stack.forward.get(s1.forwardId)?.forwardId, s1.forwardId)
+    assert.deepEqual(stack.forward.list().map((s) => s.forwardId), [s1.forwardId])
 
-    // Real byte echo path: local listen port -> Hub forwarder -> tunnel -> daemon -> echo.
-    const payload = Buffer.from('forward-payload-hello')
-    const echoed = await tcRequest(session.listenPort, payload)
-    assert.ok(echoed.equals(payload), 'echoed bytes must match across forward tunnel')
-    await waitFor(
-      () => events.includes('connection') && stack.forward.get(session.forwardId)?.activeConnections === 0,
-      { timeoutMs: 5_000, intervalMs: 10 },
-    )
-    assert.ok(events.includes('connection'), 'connection event emitted')
-    assert.equal(stack.forward.get(session.forwardId)?.activeConnections, 0, 'active counter resets to zero on socket close')
-
-    await stack.forward.stop(session.forwardId)
-    assert.equal(stack.forward.get(session.forwardId), undefined, 'session removed after stop')
     await assert.rejects(
-      tcRequest(session.listenPort, payload).then(() => undefined, (e) => { throw e }),
-      undefined,
-    ).catch(() => undefined) // Port closed: connection rejected (error subtype not constrained).
-    off()
-  } finally {
-    await stack.close()
-    await echo.close()
-  }
-})
-
-test('port forwarding: listen conflict fails explicitly; stopping unknown forwardId throws 404', async () => {
-  const echo = await startEcho()
-  const stack = await startStack()
-  const port = await freePort()
-  try {
-    assert.equal(stack.ready, true)
-    await stack.forward.start('fwd-node', { listenHost: '127.0.0.1', listenPort: port, targetPort: echo.port })
-    // Second bind on same address fails explicitly (never silently swaps ports).
-    await assert.rejects(
-      stack.forward.start('fwd-node', { listenHost: '127.0.0.1', listenPort: port, targetPort: echo.port }),
-      (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'node_forward_listen_failed',
+      stack.forward.start('fwd-node', { listenHost: '127.0.0.1', listenPort: port1, targetPort: echoServer.port }),
+      (e: unknown) => e instanceof Error && (e as { code?: string }).code === 'node_forward_listen_failed',
     )
     await assert.rejects(
       stack.forward.stop('fwd-does-not-exist'),
-      (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'not_found',
+      (e: unknown) => e instanceof Error && (e as { code?: string }).code === 'not_found',
     )
-  } finally {
-    await stack.close()
-    await echo.close()
-  }
-})
 
-test('port forwarding: close() destroys all sessions (host shutdown semantics)', async () => {
-  const echo = await startEcho()
-  const stack = await startStack()
-  try {
-    assert.equal(stack.ready, true)
-    const session = await stack.forward.start('fwd-node', {
-      listenHost: '127.0.0.1',
-      listenPort: await freePort(),
-      targetPort: echo.port,
-    })
-    await stack.forward.close()
-    assert.equal(stack.forward.get(session.forwardId), undefined)
-    assert.deepEqual(stack.forward.list(), [])
-    await assert.rejects(
-      stack.forward.start('fwd-node', { listenHost: '127.0.0.1', listenPort: await freePort(), targetPort: echo.port }),
-      undefined,
-    ).catch(() => undefined) // Rejects new forwards after close().
-  } finally {
-    await stack.close()
-    await echo.close()
-  }
-})
+    const payload = Buffer.from('forward-payload-hello')
+    assert.ok((await tcRequest(s1.listenPort, payload)).equals(payload))
+    await waitFor(() => events.includes('connection') && stack.forward.get(s1.forwardId)?.activeConnections === 0, { timeoutMs: 5_000, intervalMs: 10 })
 
-test('port forwarding: client disconnect mid-handshake cancels tunnel establishment with zero leaked registrations', async () => {
-  const echo = await startEcho()
-  const stack = await startStack()
-  try {
-    assert.equal(stack.ready, true)
-    const session = await stack.forward.start('fwd-node', {
-      listenHost: '127.0.0.1',
-      listenPort: await freePort(),
-      targetPort: echo.port,
-    })
-    // Connect and drop immediately before handshake completes (real daemon tunnel setup has RTT).
-    const socket = net.connect({ host: '127.0.0.1', port: session.listenPort })
-    await new Promise<void>((resolve) => socket.once('connect', resolve))
-    socket.destroy()
-    // Deterministically wait until the connection is observed and TunnelTable has zero pending/active entries.
-    await waitFor(
-      () => {
-        const counts = testRegistryOf(stack.fabric).debugTunnelCounts()
-        return (stack.forward.get(session.forwardId)?.totalConnections ?? 0) >= 1 && counts.pending === 0 && counts.active === 0
-      },
-      { timeoutMs: 5_000, intervalMs: 10 },
-    )
+    // Concurrent idempotent stop awaits same teardown & emits exactly one terminal stopped frame
+    await Promise.all([stack.forward.stop(s1.forwardId), stack.forward.stop(s1.forwardId), stack.forward.stop(s1.forwardId)])
+    await withTimeout(stoppedP, 5_000, 'onStopped')
+    assert.deepEqual(events.filter((t) => t === 'stopped'), ['stopped'])
+    assert.equal(stack.forward.get(s1.forwardId), undefined)
+    off(); offStopped()
+
+    await withTimeout(new Promise<void>((r) => stack.forward.onStopped(s1.forwardId, r)), 1_000, 'onStopped after stop')
+    await assert.rejects(new Promise(() => stack.forward.onEvent(s1.forwardId, () => undefined)), (e: unknown) => e instanceof Error && (e as { code?: string }).code === 'not_found')
+    await assert.rejects(stack.forward.stop(s1.forwardId), (e: unknown) => e instanceof Error && (e as { code?: string }).code === 'not_found')
+    await assert.rejects(tcRequest(s1.listenPort, payload))
+
+    // 2. Mid-handshake client disconnect leaks zero tunnels + concurrent & sequential counters stay exact
+    const s2 = await stack.forward.start('fwd-node', { listenHost: '127.0.0.1', listenPort: await freePort(), targetPort: echoServer.port })
+    const earlySock = net.connect({ host: '127.0.0.1', port: s2.listenPort })
+    await new Promise<void>((r) => earlySock.once('connect', r))
+    earlySock.destroy()
+    await waitFor(() => {
+      const c = testRegistryOf(stack.fabric).debugTunnelCounts()
+      return (stack.forward.get(s2.forwardId)?.totalConnections ?? 0) >= 1 && c.pending === 0 && c.active === 0
+    }, { timeoutMs: 5_000, intervalMs: 10 })
     await delay(30)
-    const current = stack.forward.get(session.forwardId)
-    assert.ok(current !== undefined)
-    assert.equal(current.activeConnections, 0, 'mid-handshake disconnect must not leave lingering activeConnections')
-    // Subsequent connections stay healthy (unaffected by earlier drop).
-    const payload = Buffer.from('after-early-close')
-    const echoed = await tcRequest(session.listenPort, payload)
-    assert.ok(echoed.equals(payload), 'forwarding remains operational after early close')
+    assert.equal(stack.forward.get(s2.forwardId)?.activeConnections, 0)
+
+    const p3 = ['one', 'two', 'three'].map((w) => Buffer.from(w.repeat(5000)))
+    const echoed3 = await Promise.all(p3.map((p) => tcRequest(s2.listenPort, p)))
+    p3.forEach((p, i) => assert.ok(echoed3[i]!.equals(p)))
+    await waitFor(() => stack.forward.get(s2.forwardId)?.activeConnections === 0, { timeoutMs: 5_000, intervalMs: 10 })
+    assert.equal(stack.forward.get(s2.forwardId)?.totalConnections, 4)
+
+    await Promise.all([Buffer.from('a'.repeat(3000)), Buffer.from('b'.repeat(3000))].map((p) => tcRequest(s2.listenPort, p)))
+    await waitFor(() => stack.forward.get(s2.forwardId)?.activeConnections === 0, { timeoutMs: 5_000, intervalMs: 10 })
+
+    // 3. close() destroys all sessions and rejects new starts
+    await stack.forward.close()
+    assert.deepEqual(stack.forward.list(), [])
+    await assert.rejects(stack.forward.start('fwd-node', { listenHost: '127.0.0.1', listenPort: await freePort(), targetPort: echoServer.port }))
   } finally {
     await stack.close()
-    await echo.close()
   }
 })
 
-test('port forwarding: stop emits terminal stopped frame and resolves event listeners cleanly without hanging', async () => {
-  const echo = await startEcho()
-  const stack = await startStack()
+test('port forwarding: foreground lease expires if unattached and holds open until final lease releases', async () => {
+  const stack = await startStack(80)
   try {
-    assert.equal(stack.ready, true)
-    const session = await stack.forward.start('fwd-node', {
-      listenHost: '127.0.0.1',
-      listenPort: await freePort(),
-      targetPort: echo.port,
-    })
-    const events: string[] = []
-    let notifyStopped: (() => void) | undefined
-    const stoppedPromise = new Promise<void>((resolve) => {
-      notifyStopped = resolve
-    })
-    const off = stack.forward.onEvent(session.forwardId, (event) => events.push(event.type))
-    const offStopped = stack.forward.onStopped(session.forwardId, () => notifyStopped?.())
-    // Subscribe first, then stop: terminal stopped frame arrives before stream closes.
-    await stack.forward.stop(session.forwardId)
-    await withTimeout(stoppedPromise, 5_000, 'onStopped was not invoked')
-    assert.deepEqual(events.filter((t) => t === 'stopped'), ['stopped'], 'stop should emit exactly one stopped frame')
-    off()
-    offStopped()
-    // Subscribing onStopped after already stopped invokes callback immediately (race-safe).
-    const immediate = new Promise<void>((resolve) => {
-      stack.forward.onStopped(session.forwardId, resolve)
-    })
-    await withTimeout(immediate, 1_000, 'onStopped after stop should resolve immediately')
-    // Subscribing onEvent after stop throws 404 (session evicted).
-    await assert.rejects(
-      new Promise(() => stack.forward.onEvent(session.forwardId, () => undefined)),
-      (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'not_found',
-    )
-  } finally {
-    await stack.close()
-    await echo.close()
-  }
-})
+    const orphan = await stack.forward.start('fwd-node', { listenHost: '127.0.0.1', listenPort: await freePort(), targetPort: echoServer.port })
+    await waitFor(() => stack.forward.get(orphan.forwardId) === undefined, { timeoutMs: 5_000, intervalMs: 10 })
+    await assert.rejects(tcRequest(orphan.listenPort, Buffer.from('x')))
 
-/** Claims an ephemeral free port (brief inherent race acceptable in local tests). */
-async function freePort(): Promise<number> {
-  return await new Promise((resolve) => {
-    const server = net.createServer()
-    server.listen(0, '127.0.0.1', () => {
-      const port = (server.address() as net.AddressInfo).port
-      server.close(() => resolve(port))
-    })
-  })
-}
-
-/** Opens concurrent TCP echo clients and collects complete echoed payloads. */
-async function tcConcurrent(port: number, payloads: Buffer[]): Promise<Buffer[]> {
-  return await Promise.all(payloads.map(
-    (payload) => new Promise<Buffer>((resolve, reject) => {
-      const socket = net.connect({ host: '127.0.0.1', port })
-      socket.on('error', reject)
-      const chunks: Buffer[] = []
-      let received = 0
-      socket.on('data', (c) => {
-        chunks.push(c)
-        received += c.length
-        if (received >= payload.length) {
-          socket.end()
-          resolve(Buffer.concat(chunks))
-        }
-      })
-      socket.write(payload)
-    }),
-  ))
-}
-
-test('port forwarding: closing multiple concurrent connections decrements activeConnections exactly once per connection', async () => {
-  const echo = await startEcho()
-  const stack = await startStack()
-  try {
-    assert.equal(stack.ready, true)
-    const session = await stack.forward.start('fwd-node', {
-      listenHost: '127.0.0.1',
-      listenPort: await freePort(),
-      targetPort: echo.port,
-    })
-    // Three concurrent connections: echo then close; socket/tunnel closing first only decrements once.
-    const payloads = ['one'.repeat(5000), 'two'.repeat(5000), 'three'.repeat(5000)].map((s) => Buffer.from(s))
-    const echoed = await tcConcurrent(session.listenPort, payloads)
-    for (let i = 0; i < payloads.length; i++) {
-      assert.ok(echoed[i]!.equals(payloads[i]!), `echo mismatch on connection ${i + 1}`)
-    }
-    await waitFor(
-      () => stack.forward.get(session.forwardId)?.activeConnections === 0,
-      { timeoutMs: 5_000, intervalMs: 10 },
-    )
-    const current = stack.forward.get(session.forwardId)
-    assert.ok(current !== undefined)
-    assert.equal(current.activeConnections, 0, 'active counter must settle back to zero without double-decrement skewing other connections')
-    assert.equal(current.totalConnections, 3, 'cumulative connection count = 3')
-    // Open two sequential connections afterwards to confirm counters stayed accurate.
-    const again = await tcConcurrent(session.listenPort, [Buffer.from('a'.repeat(3000)), Buffer.from('b'.repeat(3000))])
-    assert.equal(again.length, 2)
-    await waitFor(
-      () => stack.forward.get(session.forwardId)?.activeConnections === 0,
-      { timeoutMs: 5_000, intervalMs: 10 },
-    )
-    assert.equal(stack.forward.get(session.forwardId)?.activeConnections, 0, 'counters remain exact on subsequent connections')
-  } finally {
-    await stack.close()
-    await echo.close()
-  }
-})
-
-test('port forwarding: stop is idempotent and concurrent calls await the same close Promise', async () => {
-  const echo = await startEcho()
-  const stack = await startStack()
-  try {
-    assert.equal(stack.ready, true)
-    const session = await stack.forward.start('fwd-node', {
-      listenHost: '127.0.0.1',
-      listenPort: await freePort(),
-      targetPort: echo.port,
-    })
-    // Concurrent duplicate stops all resolve cleanly (never 404 mid-shutdown; shares teardown promise).
-    await Promise.all([
-      stack.forward.stop(session.forwardId),
-      stack.forward.stop(session.forwardId),
-      stack.forward.stop(session.forwardId),
-    ])
-    assert.equal(stack.forward.get(session.forwardId), undefined, 'evicted once close finishes')
-    // Explicit stop after close finishes rejects with not_found (HTTP layer turns repeated DELETE into idempotent 404).
-    await assert.rejects(
-      stack.forward.stop(session.forwardId),
-      (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'not_found',
-    )
-  } finally {
-    await stack.close()
-    await echo.close()
-  }
-})
-
-test('port forwarding: foreground lease expires cleanly if unattached, and holds open until final lease releases', async () => {
-  const echo = await startEcho()
-  const stack = await startStack(80) // Short 80ms lease timeout
-  try {
-    assert.equal(stack.ready, true)
-    // 1) Never attached by client: expires automatically on lease timeout (avoids leaks if CLI dies/DELETE fails).
-    const orphan = await stack.forward.start('fwd-node', {
-      listenHost: '127.0.0.1',
-      listenPort: await freePort(),
-      targetPort: echo.port,
-    })
-    await waitFor(
-      () => stack.forward.get(orphan.forwardId) === undefined,
-      { timeoutMs: 5_000, intervalMs: 10 },
-    )
-    assert.equal(stack.forward.get(orphan.forwardId), undefined, 'unattached forward stops automatically after lease expires')
-    await assert.rejects(
-      tcRequest(orphan.listenPort, Buffer.from('x')).then(() => undefined, (e) => { throw e }),
-      undefined,
-    ).catch(() => undefined) // Listener already closed.
-
-    // 2) While leases are held, stays alive beyond timeout; stops once final lease releases.
-    const session = await stack.forward.start('fwd-node', {
-      listenHost: '127.0.0.1',
-      listenPort: await freePort(),
-      targetPort: echo.port,
-    })
+    const session = await stack.forward.start('fwd-node', { listenHost: '127.0.0.1', listenPort: await freePort(), targetPort: echoServer.port })
     const release1 = stack.forward.acquireLease(session.forwardId)
-    await delay(130) // Past 80ms lease window, yet holder keeps it alive.
-    assert.ok(stack.forward.get(session.forwardId) !== undefined, 'must not expire while a lease holder remains')
+    await delay(130)
+    assert.ok(stack.forward.get(session.forwardId) !== undefined)
     const payload = Buffer.from('lease-alive')
-    assert.ok((await tcRequest(session.listenPort, payload)).equals(payload), 'forwarding works while lease held')
+    assert.ok((await tcRequest(session.listenPort, payload)).equals(payload))
     const release2 = stack.forward.acquireLease(session.forwardId)
     release1()
     await delay(30)
-    assert.ok(stack.forward.get(session.forwardId) !== undefined, 'still held by second lease')
+    assert.ok(stack.forward.get(session.forwardId) !== undefined)
     release2()
-    await waitFor(
-      () => stack.forward.get(session.forwardId) === undefined,
-      { timeoutMs: 5_000, intervalMs: 10 },
-    )
-    assert.equal(stack.forward.get(session.forwardId), undefined, 'stops immediately once final lease releases')
-    await assert.rejects(
-      stack.forward.stop(session.forwardId),
-      (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'not_found',
-    )
+    await waitFor(() => stack.forward.get(session.forwardId) === undefined, { timeoutMs: 5_000, intervalMs: 10 })
+    await assert.rejects(stack.forward.stop(session.forwardId), (e: unknown) => e instanceof Error && (e as { code?: string }).code === 'not_found')
   } finally {
     await stack.close()
-    await echo.close()
   }
 })

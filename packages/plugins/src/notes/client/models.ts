@@ -27,7 +27,6 @@ export type {
   NoteHistoryEntryItem as NoteHistoryEntry,
   NoteHistoryResult,
   NoteRevisionResult,
-  RewriteSelectionResult,
   NoteSaveResult,
   NoteRenameResult,
   CreateFolderResult,

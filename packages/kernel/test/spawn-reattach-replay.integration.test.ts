@@ -1,38 +1,31 @@
 /**
- * Cross-restart recovery integration tests for PluginToolSpec.replay and spawnAgent(requestId + reattach.conversationId).
- *
- * Covers:
- * 1. Strong reattach boundary validation and concurrency guards (mutual exclusion with resume/fork 400, invalid conversationId 400,
- *    missing/wrong-parent 404 without creating a new conversation, missing requestId 400, executionId-only 400 unsupported_runtime,
- *    concurrent reattach 409 subagent_in_use and activeSpawnExecutions slot cleanup);
- * 2. PluginToolSpec.replay: 'safe' automatically replays to finish the turn after runtime.close() and SIGKILL crashes,
- *    while replay: 'unsafe' / default tools never replay after SIGKILL and converge to an interrupted error result;
- * 3. spawnAgent with requestId + reattach.conversationId (plain text + gate, schema + gate calling tool after restart,
- *    pre-crash committed register_structured_output backfill avoiding re-prompt, :schema-heal turn crash reattach dedup)
- *    resumes and settles in-place across runtime.close() and SIGKILL with zero duplicate user messages.
+ * Cross-restart recovery integration tests for `PluginToolSpec.replay` and `spawnAgent(requestId + reattach.conversationId)`:
+ * 1. Strong reattach boundary validation & concurrent lock (`409 subagent_in_use`, `activeSpawnExecutions` cleanup);
+ * 2. `PluginToolSpec.replay: 'safe'` auto-replays across `runtime.close()` and SIGKILL while `'unsafe'` never replays;
+ * 3. `spawnAgent(requestId + reattach.conversationId)` resumes in-place across `runtime.close()` (schema+gate,
+ *    pre-crash structured backfill, `:schema-heal` dedup, settled plain text + title preservation) and SIGKILL
+ *    with zero duplicate user entries.
  */
-
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { test } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { test } from 'vitest'
 import type { TranscriptContext } from '@earendil-works/pi-ai'
-import { createModels } from '@earendil-works/pi-ai/models'
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { HelmxError, type AgentExecutionInfo, type AgentGateResult } from '@helmx/protocol'
-import { isForcedKillExit, sanitizedHostEnv, registerClosableTempDir } from '@helmx/test-kit/node'
-import { KernelRuntime } from '../src/runtime/index.js'
-import { createPlatform } from '@helmx/platform'
-import { createEnvFabric } from '@helmx/envfabric'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import type { AgentExecutionInfo, AgentGateResult } from '@helmx/protocol'
+import { isForcedKillExit, registerClosableTempDir, sanitizedHostEnv } from '@helmx/test-kit/node'
+import type { KernelRuntime } from '../src/runtime/index.js'
+import { deferred } from './helpers.js'
+import { rejectsCode } from './helpers/plugin-fixture.js'
+import { openRuntime } from './helpers/runtime-fixture.js'
+import { collectToolResultTexts } from './helpers/spawn-fixture.js'
 
 const require = createRequire(import.meta.url)
-// fileURLToPath (not URL.pathname): pathname keeps a leading '/' before the drive letter on Windows
-// ('/D:/...'), which resolves to a non-existent cwd and makes spawn fail with ENOENT.
 const KERNEL_DIR = fileURLToPath(new URL('../', import.meta.url))
 const REPO_ROOT = join(KERNEL_DIR, '..', '..')
 const SEEDER_USE_DIST =
@@ -40,446 +33,52 @@ const SEEDER_USE_DIST =
   existsSync(join(REPO_ROOT, 'packages/env-io/dist/index.js')) &&
   existsSync(join(KERNEL_DIR, 'dist/index.js'))
 const PI_AI_DIR = join(KERNEL_DIR, 'node_modules/@earendil-works/pi-ai')
-const KERNEL_RUNTIME_SRC = pathToFileURL(
-  join(KERNEL_DIR, SEEDER_USE_DIST ? 'dist/index.js' : 'src/runtime/index.ts'),
-).href
-const PLATFORM_SRC = pathToFileURL(
-  join(KERNEL_DIR, '..', 'platform', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts'),
-).href
-const ENVFABRIC_SRC = pathToFileURL(
-  join(KERNEL_DIR, '..', 'envfabric', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts'),
-).href
+const KERNEL_RUNTIME_SRC = pathToFileURL(join(KERNEL_DIR, SEEDER_USE_DIST ? 'dist/index.js' : 'src/runtime/index.ts')).href
+const PLATFORM_SRC = pathToFileURL(join(KERNEL_DIR, '..', 'platform', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts')).href
+const ENVFABRIC_SRC = pathToFileURL(join(KERNEL_DIR, '..', 'envfabric', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts')).href
 const PI_AI_MODELS_URL = pathToFileURL(join(PI_AI_DIR, 'dist/models.js')).href
 const PI_AI_FAUX_URL = pathToFileURL(join(PI_AI_DIR, 'dist/providers/faux.js')).href
 
-let cachedTsxLoaderArgs: readonly string[] | undefined
-function tsxDirectArgs(): readonly string[] {
-  if (cachedTsxLoaderArgs === undefined) {
-    cachedTsxLoaderArgs = ['--require', require.resolve('tsx/preflight'), '--import', pathToFileURL(require.resolve('tsx')).href]
-  }
-  return cachedTsxLoaderArgs
-}
-
-function createFaux(opts?: Parameters<typeof fauxProvider>[0]) {
-  const models = createModels()
-  const faux = fauxProvider(opts)
-  models.setProvider(faux.provider)
-  return { models, faux }
-}
-
-function collectToolResultTexts(context: TranscriptContext | undefined): Array<{ text: string; isError: boolean }> {
-  if (!context) return []
-  const out: Array<{ text: string; isError: boolean }> = []
-  for (const msg of context.messages) {
-    if (msg.role === 'toolResult') {
-      const text = msg.content
-        .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
-        .map((c) => c.text)
-        .join('\n')
-      out.push({ text, isError: msg.isError })
-    }
-  }
-  return out
-}
+let cachedTsxArgs: readonly string[] | undefined
+const tsxDirectArgs = () =>
+  (cachedTsxArgs ??= ['--require', require.resolve('tsx/preflight'), '--import', pathToFileURL(require.resolve('tsx')).href])
 
 async function countUserEntries(runtime: KernelRuntime, conversationId: number): Promise<number> {
-  const detail = await runtime.conversations.getConversationDetail(conversationId, { limit: 200 })
-  assert.equal(
-    detail.entries.filter((e) => e.kind === 'pi.user').length,
-    0,
-    'native spawn must persist helmx.input entries instead of bare pi.user',
-  )
-  return detail.entries.filter((e) => e.kind === 'helmx.input').length
+  const { entries } = await runtime.conversations.getConversationDetail(conversationId, { limit: 200 })
+  assert.equal(entries.filter((e) => e.kind === 'pi.user').length, 0)
+  return entries.filter((e) => e.kind === 'helmx.input').length
+}
+
+async function registerTool(
+  runtime: KernelRuntime,
+  pluginId: string,
+  tools: Array<{ name: string; replay?: 'safe' | 'unsafe'; schema?: Record<string, unknown>; execute: (input: never) => Promise<unknown> | unknown }>,
+) {
+  await runtime.plugins.register({
+    id: pluginId,
+    name: pluginId,
+    definePlugin(ctx) {
+      for (const tool of tools) {
+        ctx.tool({
+          name: tool.name,
+          description: tool.name,
+          inputSchema: tool.schema ?? { type: 'object', properties: {} },
+          ...(tool.replay !== undefined ? { replay: tool.replay } : {}),
+          execute: tool.execute as never,
+        })
+      }
+    },
+  })
 }
 
 async function runSeederUntilSigkill(
   seedDir: string,
   dataDir: string,
-  script: string,
-  waitForReady: (stdout: string) => boolean,
+  body: string,
+  readyToken: string,
 ): Promise<void> {
-  const seederPath = join(seedDir, SEEDER_USE_DIST ? 'seeder.mjs' : 'seeder.mts')
-  writeFileSync(seederPath, script, 'utf8')
-  const spawnArgs = SEEDER_USE_DIST ? [seederPath] : [...tsxDirectArgs(), seederPath]
-  const child = spawn(process.execPath, spawnArgs, {
-    cwd: KERNEL_DIR,
-    // sanitizedHostEnv (not a PATH-only env): Windows children need SystemRoot/etc. from the host
-    // environment to start at all; only host-managed HELMX_* vars are stripped.
-    env: sanitizedHostEnv({ HOME: seedDir, HELMX_DATA_DIR: dataDir }),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  try {
-    let stdout = ''
-    let stderr = ''
-    let killedByParent = false
-    const exited = new Promise<void>((resolve, reject) => {
-      child.stdout?.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString()
-        if (!killedByParent && waitForReady(stdout)) {
-          killedByParent = true
-          child.kill('SIGKILL')
-        }
-      })
-      child.stderr?.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString()
-      })
-      child.on('close', (code, signal) => {
-        // Parent-issued kill: POSIX reports SIGKILL, Windows TerminateProcess reports code=1.
-        if (killedByParent && isForcedKillExit({ code, signal }, { killedByParent: true })) {
-          resolve()
-          return
-        }
-        reject(
-          new Error(
-            `seeder exited unexpectedly (code=${code}, signal=${signal}, killedByParent=${killedByParent}): ${stdout}${stderr}`.slice(0, 2000),
-          ),
-        )
-      })
-      child.on('error', reject)
-    })
-    await Promise.race([
-      exited,
-      delay(25_000, undefined, { ref: false }).then(() => {
-        throw new Error(`seeder did not reach ready state within 25s: ${stdout}${stderr}`.slice(0, 2000))
-      }),
-    ])
-  } finally {
-    if (child.pid !== undefined) {
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // Process already exited
-      }
-    }
-    child.stdout?.destroy()
-    child.stderr?.destroy()
-  }
-}
-
-test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid ID, wrong parent, and concurrent lock', async (t) => {
-  // Runtimes are closed BEFORE the dir is removed, in one hook (Windows: EBUSY on open SQLite handles,
-  // and a failing after hook makes node:test skip the remaining hooks, leaking fs.watch handles).
-  const runtimes: KernelRuntime[] = []
-  const dir = await registerClosableTempDir(t, 'helmx-reattach-boundary-', async () => {
-    for (const runtime of runtimes) await runtime.close().catch(() => {})
-  })
-
-  const { models, faux } = createFaux()
-  const runtime = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir,
-    cwd: dir,
-    model: 'faux/faux-1',
-    models,
-  })
-  runtimes.push(runtime)
-
-  // First spawn a real child conversation
-  faux.setResponses([fauxAssistantMessage('initial child done')])
-  let childId = 0
-  await runtime.agentSpawn.spawnAgent({
-    parentConversationId: 1,
-    prompt: 'initial spawn',
-    requestId: 'req-init',
-    onResolved: (info) => {
-      childId = info.conversationId ?? 0
-    },
-  })
-  assert.ok(childId > 1)
-  const convCountBefore = runtime.conversations.listConversations().length
-  const callsBefore = faux.state.callCount
-
-  // 1) reattach mutually exclusive with resume / fork (400 validation_error)
-  await assert.rejects(
-    () =>
-      runtime.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'conflict',
-        requestId: 'req-conflict-1',
-        resume: String(childId),
-        reattach: { conversationId: childId },
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-  )
-  await assert.rejects(
-    () =>
-      runtime.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'conflict',
-        requestId: 'req-conflict-2',
-        fork: true,
-        reattach: { conversationId: childId },
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-  )
-
-  // 2) Invalid reattach shapes / non-positive or non-safe-integer conversationId / missing requestId
-  for (const badConvId of [0, -5, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
-    await assert.rejects(
-      () =>
-        runtime.agentSpawn.spawnAgent({
-          parentConversationId: 1,
-          prompt: 'invalid',
-          requestId: 'req-bad-id',
-          reattach: { conversationId: badConvId },
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-  }
-  await assert.rejects(
-    () =>
-      runtime.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'empty object',
-        requestId: 'req-empty',
-        reattach: {} as never,
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-  )
-  await assert.rejects(
-    () =>
-      runtime.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'relative path',
-        requestId: 'req-rel-cwd',
-        reattach: { conversationId: childId, effectiveCwd: 'relative/path' },
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-  )
-  await assert.rejects(
-    () =>
-      runtime.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'missing requestId',
-        reattach: { conversationId: childId },
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-  )
-
-  // 3) Missing conversation, root without parent chain, wrong parent ownership (404 not_found, never create fake child)
-  for (const [parentId, targetId] of [
-    [1, 999999],
-    [1, 1],
-    [999, childId],
-  ] as const) {
-    await assert.rejects(
-      () =>
-        runtime.agentSpawn.spawnAgent({
-          parentConversationId: parentId,
-          prompt: 'unauthorized reattach',
-          requestId: 'req-wrong-owner',
-          reattach: { conversationId: targetId },
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
-    )
-  }
-
-  // 4) unknown reattach key (executionId removed) rejects with validation_error
-  await assert.rejects(
-    () =>
-      runtime.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'external reattach',
-        requestId: 'req-exec-only',
-        reattach: { executionId: 'pane-1' } as never,
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-  )
-
-  assert.equal(runtime.conversations.listConversations().length, convCountBefore, 'rejected paths must never create conversations')
-  assert.equal(faux.state.callCount, callsBefore, 'rejected paths must never trigger model calls')
-
-  // 5) Concurrent reattach lock (activeSpawnExecutions + claimSpawnConversation): 409 subagent_in_use
-  const childWorkDir = join(dir, 'slow-child')
-  mkdirSync(childWorkDir, { recursive: true })
-  let releaseTool!: () => void
-  const gateTool = new Promise<void>((resolve) => {
-    releaseTool = resolve
-  })
-  let enteredTool!: () => void
-  const waitTool = new Promise<void>((resolve) => {
-    enteredTool = resolve
-  })
-  await runtime.plugins.register({
-    id: 'test:reattach-lock',
-    name: 'Concurrent reattach lock test plugin',
-    definePlugin(ctx) {
-      ctx.tool({
-        name: 'hold_tool',
-        description: 'blocks waiting for release',
-        inputSchema: { type: 'object', properties: {} },
-        execute: async () => {
-          enteredTool()
-          await gateTool
-          return 'released'
-        },
-      })
-    },
-  })
-
-  // Launch an in-flight child conversation; while blocked in tool, attempt concurrent reattach from outside
-  // Scenario A: also covers activeSpawnExecutions visibility and cleanup after completion
-  faux.setResponses([
-    fauxAssistantMessage([fauxToolCall('hold_tool', {}, { id: 'hold-1' })], { stopReason: 'toolUse' }),
-    fauxAssistantMessage('slow child done'),
-  ])
-  let slowChildId = 0
-  const firstRun = runtime.agentSpawn.spawnAgent({
-    parentConversationId: 1,
-    prompt: 'run blocking tool',
-    requestId: 'req-concurrent',
-    cwd: childWorkDir,
-    onResolved: (info) => {
-      slowChildId = info.conversationId ?? 0
-    },
-  })
-  await waitTool
-  assert.ok(
-    runtime.agentSpawn.listActiveSpawnExecutions().some((info) => info.conversationId === slowChildId),
-    'in-flight spawn must appear in activeSpawnExecutions',
-  )
-  await assert.rejects(
-    () =>
-      runtime.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'concurrent reattach',
-        requestId: 'req-concurrent',
-        reattach: { conversationId: slowChildId },
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'subagent_in_use' && err.status === 409,
-  )
-  releaseTool()
-  assert.equal(await firstRun, 'slow child done')
-  assert.equal(
-    runtime.agentSpawn.listActiveSpawnExecutions().some((info) => info.conversationId === slowChildId),
-    false,
-    'activeSpawnExecutions entry must be released after completion',
-  )
-})
-
-test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; unsafe never replays', async (t) => {
-  // ---- A) Replay replay: 'safe' plugin tool after graceful runtime.close() ----
-  // Runtimes are closed BEFORE the dir is removed, in one hook (Windows: EBUSY on open SQLite handles,
-  // and a failing after hook makes node:test skip the remaining hooks, leaking fs.watch handles).
-  const runtimes: KernelRuntime[] = []
-  const closeDir = await registerClosableTempDir(t, 'helmx-plugin-replay-close-', async () => {
-    for (const runtime of runtimes) await runtime.close().catch(() => {})
-  })
-
-  let firstCalls = 0
-  let enteredSafe!: () => void
-  const waitEnteredSafe = new Promise<void>((resolve) => {
-    enteredSafe = resolve
-  })
-  let releaseFirst!: () => void
-  const gateFirst = new Promise<void>((resolve) => {
-    releaseFirst = resolve
-  })
-
-  const { models: m1, faux: f1 } = createFaux()
-  const r1 = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: closeDir,
-    cwd: closeDir,
-    model: 'faux/faux-1',
-    models: m1,
-    autoResume: false,
-  })
-  await r1.plugins.register({
-    id: 'test:replay-close',
-    name: 'Replayable plugin tool',
-    definePlugin(ctx) {
-      ctx.tool({
-        name: 'safe_lookup',
-        description: 'replayable read-only plugin tool',
-        inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
-        replay: 'safe',
-        execute: async (input: { key: string }) => {
-          firstCalls += 1
-          enteredSafe()
-          await gateFirst
-          return `never:${input.key}`
-        },
-      })
-    },
-  })
-  await r1.start()
-
-  f1.setResponses([
-    fauxAssistantMessage([fauxToolCall('safe_lookup', { key: 'alpha' }, { id: 'plugin-call-1' })], {
-      stopReason: 'toolUse',
-    }),
-  ])
-  void r1.conversations.submitInput(1, 'invoke safe plugin tool').catch(() => {})
-  await waitEnteredSafe
-  const closing = r1.close()
-  await delay(60)
-  releaseFirst()
-  await closing
-  assert.equal(firstCalls, 1)
-
-  let replayCalls = 0
-  let capturedCtx: TranscriptContext | undefined
-  const { models: m2, faux: f2 } = createFaux()
-  f2.setResponses([
-    (ctx) => {
-      capturedCtx = ctx
-      return fauxAssistantMessage('safe plugin tool replayed cleanly')
-    },
-  ])
-  const r2 = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: closeDir,
-    cwd: closeDir,
-    model: 'faux/faux-1',
-    models: m2,
-    autoResume: false,
-  })
-  runtimes.push(r2)
-  await r2.plugins.register({
-    id: 'test:replay-close',
-    name: 'Replayable plugin tool',
-    definePlugin(ctx) {
-      ctx.tool({
-        name: 'safe_lookup',
-        description: 'replayable read-only plugin tool',
-        inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
-        replay: 'safe',
-        execute: async (input: { key: string }) => {
-          replayCalls += 1
-          return `SAFE_REPLAYED:${input.key}`
-        },
-      })
-    },
-  })
-  await r2.start()
-  await r2.conversations.waitForIdle(1)
-  assert.equal(replayCalls, 1)
-  assert.equal(await r2.conversations.getLastAssistantText(1), 'safe plugin tool replayed cleanly')
-  const closeResults = collectToolResultTexts(capturedCtx)
-  assert.ok(
-    closeResults.some((tr) => !tr.isError && tr.text.includes('SAFE_REPLAYED:alpha')),
-    `replay:'safe' plugin tool must replay and return real result after close() (actual: ${JSON.stringify(closeResults)})`,
-  )
-
-  // ---- B) Real SIGKILL crash: safe plugin tool auto-replays, unsafe never replays ----
-  const killDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-replay-sigkill-'))
-  const seedDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-replay-seed-'))
-  t.onTestFinished(() => {
-    rmSync(seedDir, { recursive: true, force: true })
-    rmSync(killDir, { recursive: true, force: true })
-  })
-  const safeMarker = join(killDir, 'safe_runs.txt')
-  const unsafeMarker = join(killDir, 'unsafe_runs.txt')
-
-  await runSeederUntilSigkill(
-    seedDir,
-    killDir,
-    `
-import { appendFileSync } from 'node:fs'
+  const script = `
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createEnvFabric } from ${JSON.stringify(ENVFABRIC_SRC)}
 import { KernelRuntime } from ${JSON.stringify(KERNEL_RUNTIME_SRC)}
@@ -490,113 +89,200 @@ const dataDir = process.env.HELMX_DATA_DIR
 const faux = fauxProvider()
 const models = createModels()
 models.setProvider(faux.provider)
-faux.setResponses([
-  fauxAssistantMessage(
-    [
-      fauxToolCall('plugin_safe', { item: 'k1' }, { id: 'sigkill-safe-1' }),
-      fauxToolCall('plugin_unsafe', { item: 'u1' }, { id: 'sigkill-unsafe-1' }),
-    ],
-    { stopReason: 'toolUse' },
-  ),
-])
+${body}
+`
+  const seederPath = join(seedDir, SEEDER_USE_DIST ? 'seeder.mjs' : 'seeder.mts')
+  writeFileSync(seederPath, script, 'utf8')
+  const child = spawn(process.execPath, SEEDER_USE_DIST ? [seederPath] : [...tsxDirectArgs(), seederPath], {
+    cwd: KERNEL_DIR,
+    env: sanitizedHostEnv({ HOME: seedDir, HELMX_DATA_DIR: dataDir }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  try {
+    let stdout = '', stderr = '', killedByParent = false
+    const exited = new Promise<void>((resolve, reject) => {
+      child.stdout?.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString()
+        if (!killedByParent && stdout.includes(readyToken)) {
+          killedByParent = true
+          child.kill('SIGKILL')
+        }
+      })
+      child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
+      child.on('close', (code, signal) => {
+        if (killedByParent && isForcedKillExit({ code, signal }, { killedByParent: true })) resolve()
+        else reject(new Error(`seeder exited unexpectedly (code=${code}, signal=${signal}, killed=${killedByParent}): ${stdout}${stderr}`.slice(0, 2000)))
+      })
+      child.on('error', reject)
+    })
+    await Promise.race([
+      exited,
+      delay(25_000, undefined, { ref: false }).then(() => {
+        throw new Error(`seeder timed out before ${readyToken}: ${stdout}${stderr}`.slice(0, 2000))
+      }),
+    ])
+  } finally {
+    if (child.pid !== undefined) { try { child.kill('SIGKILL') } catch {} }
+    child.stdout?.destroy()
+    child.stderr?.destroy()
+  }
+}
+
+test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid ID, wrong parent, and concurrent lock', async (t) => {
+  const runtimes: KernelRuntime[] = []
+  const dir = await registerClosableTempDir(t, 'helmx-reattach-boundary-', async () => {
+    for (const r of runtimes) await r.close().catch(() => {})
+  })
+  const runtime = await openRuntime(dir)
+  runtimes.push(runtime)
+
+  runtime.__faux.setResponses([fauxAssistantMessage('initial child done')])
+  let childId = 0
+  await runtime.agentSpawn.spawnAgent({
+    parentConversationId: 1, prompt: 'initial spawn', requestId: 'req-init',
+    onResolved: (info) => { childId = info.conversationId ?? 0 },
+  })
+  assert.ok(childId > 1)
+  const convCountBefore = runtime.conversations.listConversations().length
+  const callsBefore = runtime.__faux.state.callCount
+
+  const badValidation: Array<Record<string, unknown>> = [
+    { parentConversationId: 1, prompt: 'c1', requestId: 'r', resume: String(childId), reattach: { conversationId: childId } },
+    { parentConversationId: 1, prompt: 'c2', requestId: 'r', fork: true, reattach: { conversationId: childId } },
+    ...[0, -5, 1.5, Number.MAX_SAFE_INTEGER + 1].map((conversationId) => ({ parentConversationId: 1, prompt: 'bad', requestId: 'r', reattach: { conversationId } })),
+    { parentConversationId: 1, prompt: 'empty', requestId: 'r', reattach: {} },
+    { parentConversationId: 1, prompt: 'rel', requestId: 'r', reattach: { conversationId: childId, effectiveCwd: 'relative/path' } },
+    { parentConversationId: 1, prompt: 'no-reqid', reattach: { conversationId: childId } },
+    { parentConversationId: 1, prompt: 'exec-only', requestId: 'r', reattach: { executionId: 'pane-1' } },
+  ]
+  for (const req of badValidation) {
+    await rejectsCode(() => runtime.agentSpawn.spawnAgent(req as never), 'validation_error', 400)
+  }
+  for (const [parentConversationId, conversationId] of [[1, 999999], [1, 1], [999, childId]] as const) {
+    await rejectsCode(
+      () => runtime.agentSpawn.spawnAgent({ parentConversationId, prompt: 'unauth', requestId: 'r', reattach: { conversationId } }),
+      'not_found', 404,
+    )
+  }
+  assert.equal(runtime.conversations.listConversations().length, convCountBefore)
+  assert.equal(runtime.__faux.state.callCount, callsBefore)
+
+  // Concurrent reattach lock: 409 subagent_in_use + activeSpawnExecutions cleanup.
+  const childWorkDir = join(dir, 'slow-child')
+  mkdirSync(childWorkDir, { recursive: true })
+  const entered = deferred<void>()
+  const gate = deferred<void>()
+  await registerTool(runtime, 'test:reattach-lock', [{
+    name: 'hold_tool',
+    execute: async () => { entered.resolve(); await gate.promise; return 'released' },
+  }])
+  runtime.__faux.setResponses([
+    fauxAssistantMessage([fauxToolCall('hold_tool', {}, { id: 'hold-1' })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage('slow child done'),
+  ])
+  let slowChildId = 0
+  const firstRun = runtime.agentSpawn.spawnAgent({
+    parentConversationId: 1, prompt: 'run blocking', requestId: 'req-concurrent', cwd: childWorkDir,
+    onResolved: (info) => { slowChildId = info.conversationId ?? 0 },
+  })
+  await entered.promise
+  assert.ok(runtime.agentSpawn.listActiveSpawnExecutions().some((info) => info.conversationId === slowChildId))
+  await rejectsCode(
+    () => runtime.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'concurrent', requestId: 'req-concurrent', reattach: { conversationId: slowChildId } }),
+    'subagent_in_use', 409,
+  )
+  gate.resolve()
+  assert.equal(await firstRun, 'slow child done')
+  assert.equal(runtime.agentSpawn.listActiveSpawnExecutions().some((info) => info.conversationId === slowChildId), false)
+})
+
+test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; unsafe never replays', async (t) => {
+  const runtimes: KernelRuntime[] = []
+  const closeDir = await registerClosableTempDir(t, 'helmx-plugin-replay-close-', async () => {
+    for (const r of runtimes) await r.close().catch(() => {})
+  })
+
+  // A) Graceful runtime.close() replays replay:'safe' tool.
+  let firstCalls = 0, replayCalls = 0
+  const enteredSafe = deferred<void>()
+  const gateFirst = deferred<void>()
+  const r1 = await openRuntime(closeDir, { autoResume: false })
+  const keySchema = { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] }
+  await registerTool(r1, 'test:replay-close', [{
+    name: 'safe_lookup', replay: 'safe', schema: keySchema,
+    execute: async (input: { key: string }) => { firstCalls += 1; enteredSafe.resolve(); await gateFirst.promise; return `never:${input.key}` },
+  }])
+  await r1.start()
+  r1.__faux.setResponses([fauxAssistantMessage([fauxToolCall('safe_lookup', { key: 'alpha' }, { id: 'plugin-call-1' })], { stopReason: 'toolUse' })])
+  void r1.conversations.submitInput(1, 'invoke safe plugin tool').catch(() => {})
+  await enteredSafe.promise
+  const closing = r1.close()
+  await delay(60)
+  gateFirst.resolve()
+  await closing
+  assert.equal(firstCalls, 1)
+
+  let capturedCtx: TranscriptContext | undefined
+  const r2 = await openRuntime(closeDir, { autoResume: false })
+  runtimes.push(r2)
+  r2.__faux.setResponses([(ctx) => { capturedCtx = ctx; return fauxAssistantMessage('safe plugin tool replayed cleanly') }])
+  await registerTool(r2, 'test:replay-close', [{
+    name: 'safe_lookup', replay: 'safe', schema: keySchema,
+    execute: async (input: { key: string }) => { replayCalls += 1; return `SAFE_REPLAYED:${input.key}` },
+  }])
+  await r2.start()
+  await r2.conversations.waitForIdle(1)
+  assert.equal(replayCalls, 1)
+  assert.equal(await r2.conversations.getLastAssistantText(1), 'safe plugin tool replayed cleanly')
+  assert.ok(collectToolResultTexts(capturedCtx).some((tr) => !tr.isError && tr.text.includes('SAFE_REPLAYED:alpha')))
+
+  // B) Real SIGKILL crash: safe replays once, unsafe never replays.
+  const killDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-replay-sigkill-'))
+  const seedDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-replay-seed-'))
+  t.onTestFinished(() => { rmSync(seedDir, { recursive: true, force: true }); rmSync(killDir, { recursive: true, force: true }) })
+  const safeMarker = join(killDir, 'safe_runs.txt')
+  const unsafeMarker = join(killDir, 'unsafe_runs.txt')
+
+  await runSeederUntilSigkill(
+    seedDir, killDir,
+    `
+faux.setResponses([fauxAssistantMessage([
+  fauxToolCall('plugin_safe', { item: 'k1' }, { id: 'sigkill-safe-1' }),
+  fauxToolCall('plugin_unsafe', { item: 'u1' }, { id: 'sigkill-unsafe-1' }),
+], { stopReason: 'toolUse' })])
 const runtime = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: false })
+const itemSchema = { type: 'object', properties: { item: { type: 'string' } }, required: ['item'] }
 await runtime.plugins.register({
-  id: 'test:replay-sigkill',
-  name: 'SIGKILL plugin replay check',
+  id: 'test:replay-sigkill', name: 'SIGKILL check',
   definePlugin(ctx) {
-    ctx.tool({
-      name: 'plugin_safe',
-      description: 'replayable plugin tool',
-      inputSchema: { type: 'object', properties: { item: { type: 'string' } }, required: ['item'] },
-      replay: 'safe',
-      execute: async (input) => {
-        appendFileSync(join(dataDir, 'safe_runs.txt'), 's')
-        await new Promise(() => {})
-        return input.item
-      },
-    })
-    ctx.tool({
-      name: 'plugin_unsafe',
-      description: 'non-idempotent plugin tool',
-      inputSchema: { type: 'object', properties: { item: { type: 'string' } }, required: ['item'] },
-      replay: 'unsafe',
-      execute: async (input) => {
-        appendFileSync(join(dataDir, 'unsafe_runs.txt'), 'u')
-        await new Promise(() => {})
-        return input.item
-      },
-    })
+    ctx.tool({ name: 'plugin_safe', description: 'safe', inputSchema: itemSchema, replay: 'safe', execute: async (i) => { appendFileSync(join(dataDir, 'safe_runs.txt'), 's'); await new Promise(() => {}); return i.item } })
+    ctx.tool({ name: 'plugin_unsafe', description: 'unsafe', inputSchema: itemSchema, replay: 'unsafe', execute: async (i) => { appendFileSync(join(dataDir, 'unsafe_runs.txt'), 'u'); await new Promise(() => {}); return i.item } })
   },
 })
 await runtime.start()
-void runtime.conversations.submitInput(1, 'run safe and unsafe plugin tools in parallel').catch(() => {})
-const { existsSync } = await import('node:fs')
+void runtime.conversations.submitInput(1, 'run safe and unsafe in parallel').catch(() => {})
 const deadline = Date.now() + 15000
-while (
-  (!existsSync(join(dataDir, 'safe_runs.txt')) || !existsSync(join(dataDir, 'unsafe_runs.txt'))) &&
-  Date.now() < deadline
-) {
-  await new Promise((r) => setTimeout(r, 40))
-}
+while ((!existsSync(join(dataDir, 'safe_runs.txt')) || !existsSync(join(dataDir, 'unsafe_runs.txt'))) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 40))
 process.stdout.write('READY_PLUGIN_TOOLS\\n')
 await new Promise(() => {})
 `,
-    (stdout) => stdout.includes('READY_PLUGIN_TOOLS'),
+    'READY_PLUGIN_TOOLS',
   )
-  assert.equal(readFileSync(safeMarker, 'utf8'), 's')
-  assert.equal(readFileSync(unsafeMarker, 'utf8'), 'u')
+  assert.deepEqual([readFileSync(safeMarker, 'utf8'), readFileSync(unsafeMarker, 'utf8')], ['s', 'u'])
 
   let sigkillCtx: TranscriptContext | undefined
-  const { models: km, faux: kf } = createFaux()
-  kf.setResponses([
-    (ctx) => {
-      sigkillCtx = ctx
-      return fauxAssistantMessage('SIGKILL plugin tool replay boundary verified')
-    },
-  ])
-  const recovered = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: killDir,
-    cwd: killDir,
-    model: 'faux/faux-1',
-    models: km,
-    autoResume: false,
-  })
+  const recovered = await openRuntime(killDir, { autoResume: false })
   try {
-    await recovered.plugins.register({
-      id: 'test:replay-sigkill',
-      name: 'SIGKILL plugin replay check',
-      definePlugin(ctx) {
-        ctx.tool({
-          name: 'plugin_safe',
-          description: 'replayable plugin tool',
-          inputSchema: { type: 'object', properties: { item: { type: 'string' } }, required: ['item'] },
-          replay: 'safe',
-          execute: async (input: { item: string }) => {
-            const { appendFileSync } = await import('node:fs')
-            appendFileSync(safeMarker, 's')
-            return `SIGKILL_SAFE_OK:${input.item}`
-          },
-        })
-        ctx.tool({
-          name: 'plugin_unsafe',
-          description: 'non-idempotent plugin tool',
-          inputSchema: { type: 'object', properties: { item: { type: 'string' } }, required: ['item'] },
-          replay: 'unsafe',
-          execute: async (input: { item: string }) => {
-            const { appendFileSync } = await import('node:fs')
-            appendFileSync(unsafeMarker, 'u')
-            return `SHOULD_NOT_RUN:${input.item}`
-          },
-        })
-      },
-    })
+    recovered.__faux.setResponses([(ctx) => { sigkillCtx = ctx; return fauxAssistantMessage('SIGKILL replay verified') }])
+    const itemSchema = { type: 'object', properties: { item: { type: 'string' } }, required: ['item'] }
+    await registerTool(recovered, 'test:replay-sigkill', [
+      { name: 'plugin_safe', replay: 'safe', schema: itemSchema, execute: (i: { item: string }) => { appendFileSync(safeMarker, 's'); return `SIGKILL_SAFE_OK:${i.item}` } },
+      { name: 'plugin_unsafe', replay: 'unsafe', schema: itemSchema, execute: (i: { item: string }) => { appendFileSync(unsafeMarker, 'u'); return `SHOULD_NOT_RUN:${i.item}` } },
+    ])
     await recovered.start()
     await recovered.conversations.waitForIdle(1)
-    assert.equal(readFileSync(safeMarker, 'utf8'), 'ss', 'replay: safe must replay once after SIGKILL')
-    assert.equal(readFileSync(unsafeMarker, 'utf8'), 'u', 'replay: unsafe must never replay after SIGKILL')
-    assert.equal(await recovered.conversations.getLastAssistantText(1), 'SIGKILL plugin tool replay boundary verified')
+    assert.deepEqual([readFileSync(safeMarker, 'utf8'), readFileSync(unsafeMarker, 'utf8')], ['ss', 'u'])
+    assert.equal(await recovered.conversations.getLastAssistantText(1), 'SIGKILL replay verified')
     const results = collectToolResultTexts(sigkillCtx)
     assert.ok(results.some((tr) => !tr.isError && tr.text.includes('SIGKILL_SAFE_OK:k1')))
     assert.ok(results.some((tr) => tr.isError && /interrupted/i.test(tr.text)))
@@ -605,425 +291,179 @@ await new Promise(() => {})
   }
 })
 
-test('spawnAgent(requestId + reattach.conversationId) resumes in-place across runtime.close() (plain text / schema / pre-crash backfill / heal) with zero duplicate user messages', async (t) => {
+test('spawnAgent(requestId + reattach.conversationId) resumes in-place across runtime.close() (schema+gate / pre-crash backfill / heal / plain)', async (t) => {
   const schema = {
     type: 'object',
-    properties: {
-      status: { type: 'string' },
-      count: { type: 'integer' },
-    },
+    properties: { status: { type: 'string' }, count: { type: 'integer' } },
     required: ['status', 'count'],
     additionalProperties: false,
   } as Record<string, unknown>
 
-  // ---- Scenario 1: with schema + gate, close() while safe plugin tool runs, call register_structured_output and pass gate after restart ----
-  // Runtimes are closed BEFORE their dirs are removed, in one hook per dir (Windows: EBUSY on open
-  // SQLite handles, and a failing after hook makes node:test skip the remaining hooks).
   const runtimes: KernelRuntime[] = []
-  const closeAll = async () => {
-    for (const runtime of runtimes) await runtime.close().catch(() => {})
+  const closeAll = async () => { for (const r of runtimes) await r.close().catch(() => {}) }
+
+  async function runCloseAndReattachScenario(opts: {
+    prefix: string
+    pluginId: string
+    toolName: string
+    firstResponses: Parameters<KernelRuntime['__faux' & never]> extends never ? unknown[] : never
+    secondResponses: unknown[]
+    spawnReq: Record<string, unknown>
+    reattachBeforeStart?: boolean
+    setupDir?: (dir: string) => Record<string, unknown>
+  }) {
+    const dir = await registerClosableTempDir(t, opts.prefix, closeAll)
+    const extraReq = opts.setupDir?.(dir) ?? {}
+    const entered = deferred<void>()
+    const gate = deferred<void>()
+
+    const r1 = await openRuntime(dir, { autoResume: false })
+    runtimes.push(r1)
+    await registerTool(r1, opts.pluginId, [{
+      name: opts.toolName, replay: 'safe',
+      execute: async () => { entered.resolve(); await gate.promise; return 'paused' },
+    }])
+    await r1.start()
+    r1.__faux.setResponses(opts.firstResponses as never)
+    let childId = 0
+    const spawn1 = r1.agentSpawn.spawnAgent({
+      parentConversationId: 1,
+      ...opts.spawnReq,
+      ...extraReq,
+      onResolved: (info: AgentExecutionInfo) => { childId = info.conversationId ?? 0 },
+    } as never).catch(() => undefined)
+    await entered.promise
+    assert.ok(childId > 1)
+    const closing = r1.close()
+    await delay(60)
+    gate.resolve()
+    await closing
+    await spawn1
+
+    const r2 = await openRuntime(dir, { autoResume: false })
+    runtimes.push(r2)
+    r2.__faux.setResponses(opts.secondResponses as never)
+    await registerTool(r2, opts.pluginId, [{ name: opts.toolName, replay: 'safe', execute: () => 'resumed_ok' }])
+    let resolved: AgentExecutionInfo | undefined
+    let gateRes: AgentGateResult | undefined
+    const doReattach = () =>
+      r2.agentSpawn.spawnAgent({
+        parentConversationId: 1,
+        ...opts.spawnReq,
+        reattach: { conversationId: childId },
+        onResolved: (info: AgentExecutionInfo) => { resolved = info },
+        onGateResult: (g: AgentGateResult) => { gateRes = g },
+      } as never)
+    let result: unknown
+    if (opts.reattachBeforeStart) {
+      const p = doReattach()
+      await r2.start()
+      result = await p
+    } else {
+      await r2.start()
+      result = await doReattach()
+    }
+    return { dir, r2, childId, result, resolved, gateRes }
   }
 
-  const dir1 = await registerClosableTempDir(t, 'helmx-reattach-close-schema-', closeAll)
-  const childDir1 = join(dir1, 'work-1')
-  mkdirSync(childDir1, { recursive: true })
-  writeFileSync(join(childDir1, 'gate-ok.txt'), 'ok\n', 'utf8')
-
-  let enteredGateTool!: () => void
-  const waitGateTool = new Promise<void>((resolve) => {
-    enteredGateTool = resolve
-  })
-  let releaseGateTool!: () => void
-  const allowGateTool = new Promise<void>((resolve) => {
-    releaseGateTool = resolve
-  })
-  const { models: m1a, faux: f1a } = createFaux()
-  const r1a = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir1,
-    cwd: dir1,
-    model: 'faux/faux-1',
-    models: m1a,
-    autoResume: false,
-  })
-  runtimes.push(r1a)
-  await r1a.plugins.register({
-    id: 'test:pause-helper',
-    name: 'Pause tool',
-    definePlugin(ctx) {
-      ctx.tool({
-        name: 'safe_pause',
-        description: 'replayable pause tool',
-        inputSchema: { type: 'object', properties: {} },
-        replay: 'safe',
-        execute: async () => {
-          enteredGateTool()
-          await allowGateTool
-          return 'paused'
-        },
-      })
+  // Scenario 1: schema + gate, reattach attached before start().
+  const s1 = await runCloseAndReattachScenario({
+    prefix: 'helmx-reattach-close-schema-',
+    pluginId: 'test:pause-helper',
+    toolName: 'safe_pause',
+    firstResponses: [fauxAssistantMessage([fauxToolCall('safe_pause', {}, { id: 'p1' })], { stopReason: 'toolUse' })],
+    secondResponses: [
+      fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { status: 'resumed', count: 7 } })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('structured submission completed'),
+    ],
+    spawnReq: { prompt: 'produce structured status', requestId: 'req-close-schema-1', schema, gate: 'test -f gate-ok.txt' },
+    reattachBeforeStart: true,
+    setupDir: (dir) => {
+      const work = join(dir, 'work-1')
+      mkdirSync(work, { recursive: true })
+      writeFileSync(join(work, 'gate-ok.txt'), 'ok\n', 'utf8')
+      return { cwd: work }
     },
   })
-  await r1a.start()
+  assert.deepEqual(s1.result, { status: 'resumed', count: 7 })
+  assert.equal(s1.resolved?.conversationId, s1.childId)
+  assert.equal(s1.resolved?.effectiveCwd, join(s1.dir, 'work-1'))
+  assert.equal(s1.gateRes?.ok, true)
+  assert.equal(await countUserEntries(s1.r2, s1.childId), 1)
+  assert.equal(s1.r2.conversations.listConversations().length, 2)
 
-  let childId1 = 0
-  f1a.setResponses([
-    fauxAssistantMessage([fauxToolCall('safe_pause', {}, { id: 'p1' })], { stopReason: 'toolUse' }),
-  ])
-  const spawn1a = r1a
-    .agentSpawn.spawnAgent({
-      parentConversationId: 1,
-      prompt: 'produce structured status',
-      requestId: 'req-close-schema-1',
-      cwd: childDir1,
-      schema,
-      gate: 'test -f gate-ok.txt',
-      onResolved: (info) => {
-        childId1 = info.conversationId ?? 0
-      },
-    })
-    .catch(() => undefined)
-  await waitGateTool
-  assert.ok(childId1 > 1)
-  const close1a = r1a.close()
-  await delay(60)
-  releaseGateTool()
-  await close1a
-  await spawn1a
+  // Scenario 2: pre-crash register_structured_output backfill skips second :schema-heal turn.
+  const s2 = await runCloseAndReattachScenario({
+    prefix: 'helmx-reattach-close-prefilled-',
+    pluginId: 'test:prefill-pause',
+    toolName: 'after_structured_pause',
+    firstResponses: [
+      fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { status: 'pre-crash', count: 9 } })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxToolCall('after_structured_pause', {}, { id: 'p2' })], { stopReason: 'toolUse' }),
+    ],
+    secondResponses: [fauxAssistantMessage('closing plain text without re-calling')],
+    spawnReq: { prompt: 'submit structured output first', requestId: 'req-prefilled-1', schema },
+  })
+  assert.deepEqual(s2.result, { status: 'pre-crash', count: 9 })
+  assert.equal(s2.r2.__faux.state.callCount, 1)
+  assert.equal(await countUserEntries(s2.r2, s2.childId), 1)
 
-  // Restart (simulates pluginHost.start() ahead of harness.resume()): attach reattach before start()
-  const { models: m1b, faux: f1b } = createFaux()
-  f1b.setResponses([
-    fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { status: 'resumed', count: 7 } })], {
-      stopReason: 'toolUse',
-    }),
-    fauxAssistantMessage('structured submission completed'),
-  ])
-  const r1b = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir1,
-    cwd: dir1,
-    model: 'faux/faux-1',
-    models: m1b,
-    autoResume: false,
+  // Scenario 3: interrupted during :schema-heal follow-up turn; idempotent dedup (exactly 2 user entries).
+  const s3 = await runCloseAndReattachScenario({
+    prefix: 'helmx-reattach-close-heal-',
+    pluginId: 'test:heal-pause',
+    toolName: 'heal_pause',
+    firstResponses: [
+      fauxAssistantMessage('forgot structured tool on first turn'),
+      fauxAssistantMessage([fauxToolCall('heal_pause', {}, { id: 'hp1' })], { stopReason: 'toolUse' }),
+    ],
+    secondResponses: [
+      fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { status: 'healed', count: 2 } })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('done after heal'),
+    ],
+    spawnReq: { prompt: 'output structured JSON', requestId: 'req-heal-close', schema },
   })
-  runtimes.push(r1b)
-  await r1b.plugins.register({
-    id: 'test:pause-helper',
-    name: 'Pause tool',
-    definePlugin(ctx) {
-      ctx.tool({
-        name: 'safe_pause',
-        description: 'replayable pause tool',
-        inputSchema: { type: 'object', properties: {} },
-        replay: 'safe',
-        execute: async () => 'resumed_tool_ok',
-      })
-    },
-  })
-  let resolved1b: AgentExecutionInfo | undefined
-  let gate1b: AgentGateResult | undefined
-  const reattachPromise1b = r1b.agentSpawn.spawnAgent({
-    parentConversationId: 1,
-    prompt: 'produce structured status',
-    requestId: 'req-close-schema-1',
-    schema,
-    gate: 'test -f gate-ok.txt',
-    reattach: { conversationId: childId1 },
-    onResolved: (info) => {
-      resolved1b = info
-    },
-    onGateResult: (gate) => {
-      gate1b = gate
-    },
-  })
-  await r1b.start()
-  const result1b = await reattachPromise1b
-  assert.deepEqual(result1b, { status: 'resumed', count: 7 })
-  assert.equal(resolved1b?.conversationId, childId1)
-  assert.equal(resolved1b?.effectiveCwd, childDir1)
-  assert.equal(gate1b?.ok, true)
-  assert.equal(await countUserEntries(r1b, childId1), 1, 'reattach must not write duplicate user message')
-  assert.equal(r1b.conversations.listConversations().length, 2, 'reattach must not create an extra child conversation')
+  assert.deepEqual(s3.result, { status: 'healed', count: 2 })
+  assert.equal(await countUserEntries(s3.r2, s3.childId), 2)
 
-  // ---- Scenario 2: register_structured_output already committed before crash; post-restart emits plain text only, accepted backfill skips follow-up prompt ----
-  const dir2 = await registerClosableTempDir(t, 'helmx-reattach-close-prefilled-', closeAll)
-  let enteredSecondTool!: () => void
-  const waitSecondTool = new Promise<void>((resolve) => {
-    enteredSecondTool = resolve
-  })
-  let releaseSecondTool!: () => void
-  const allowSecondTool = new Promise<void>((resolve) => {
-    releaseSecondTool = resolve
-  })
-
-  const { models: m2a, faux: f2a } = createFaux()
-  const r2a = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir2,
-    cwd: dir2,
-    model: 'faux/faux-1',
-    models: m2a,
-    autoResume: false,
-  })
-  runtimes.push(r2a)
-  await r2a.plugins.register({
-    id: 'test:prefill-pause',
-    name: 'Post-structured pause',
-    definePlugin(ctx) {
-      ctx.tool({
-        name: 'after_structured_pause',
-        description: 'holds until shutdown',
-        inputSchema: { type: 'object', properties: {} },
-        replay: 'safe',
-        execute: async () => {
-          enteredSecondTool()
-          await allowSecondTool
-          return 'ok'
-        },
-      })
-    },
-  })
-  await r2a.start()
-
-  let childId2 = 0
-  f2a.setResponses([
-    fauxAssistantMessage(
-      [fauxToolCall('register_structured_output', { output: { status: 'pre-crash', count: 9 } })],
-      { stopReason: 'toolUse' },
-    ),
-    fauxAssistantMessage([fauxToolCall('after_structured_pause', {}, { id: 'p2' })], { stopReason: 'toolUse' }),
-  ])
-  const spawn2a = r2a
-    .agentSpawn.spawnAgent({
-      parentConversationId: 1,
-      prompt: 'submit structured output first then continue',
-      requestId: 'req-prefilled-1',
-      schema,
-      onResolved: (info) => {
-        childId2 = info.conversationId ?? 0
-      },
-    })
-    .catch(() => undefined)
-  await waitSecondTool
-  const close2a = r2a.close()
-  await delay(60)
-  releaseSecondTool()
-  await close2a
-  await spawn2a
-
-  const { models: m2b, faux: f2b } = createFaux()
-  f2b.setResponses([fauxAssistantMessage('closing plain text without re-calling register_structured_output')])
-  const r2b = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir2,
-    cwd: dir2,
-    model: 'faux/faux-1',
-    models: m2b,
-    autoResume: false,
-  })
-  runtimes.push(r2b)
-  await r2b.plugins.register({
-    id: 'test:prefill-pause',
-    name: 'Post-structured pause',
-    definePlugin(ctx) {
-      ctx.tool({
-        name: 'after_structured_pause',
-        description: 'holds until shutdown',
-        inputSchema: { type: 'object', properties: {} },
-        replay: 'safe',
-        execute: async () => 'done_after_restart',
-      })
-    },
-  })
-  await r2b.start()
-  const result2b = await r2b.agentSpawn.spawnAgent({
-    parentConversationId: 1,
-    prompt: 'submit structured output first then continue',
-    requestId: 'req-prefilled-1',
-    schema,
-    reattach: { conversationId: childId2 },
-  })
-  assert.deepEqual(result2b, { status: 'pre-crash', count: 9 })
-  assert.equal(f2b.state.callCount, 1, 'accepted backfill must skip sending a second :schema-heal follow-up')
-  assert.equal(await countUserEntries(r2b, childId2), 1)
-
-  // ---- Scenario 3: interrupted during :schema-heal follow-up turn; reattach deduplicates :schema-heal idempotently (zero duplicate prompt) ----
-  const dir3 = await registerClosableTempDir(t, 'helmx-reattach-close-heal-', closeAll)
-  let enteredHealTool!: () => void
-  const waitHealTool = new Promise<void>((resolve) => {
-    enteredHealTool = resolve
-  })
-  let releaseHealTool!: () => void
-  const allowHealTool = new Promise<void>((resolve) => {
-    releaseHealTool = resolve
-  })
-
-  const { models: m3a, faux: f3a } = createFaux()
-  const r3a = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir3,
-    cwd: dir3,
-    model: 'faux/faux-1',
-    models: m3a,
-    autoResume: false,
-  })
-  runtimes.push(r3a)
-  await r3a.plugins.register({
-    id: 'test:heal-pause',
-    name: 'Pause during heal',
-    definePlugin(ctx) {
-      ctx.tool({
-        name: 'heal_pause',
-        description: 'blocking tool during heal turn',
-        inputSchema: { type: 'object', properties: {} },
-        replay: 'safe',
-        execute: async () => {
-          enteredHealTool()
-          await allowHealTool
-          return 'heal-tool-resumed'
-        },
-      })
-    },
-  })
-  await r3a.start()
-
-  let childId3 = 0
-  f3a.setResponses([
-    fauxAssistantMessage('forgot structured tool on first turn'),
-    fauxAssistantMessage([fauxToolCall('heal_pause', {}, { id: 'hp1' })], { stopReason: 'toolUse' }),
-  ])
-  const spawn3a = r3a
-    .agentSpawn.spawnAgent({
-      parentConversationId: 1,
-      prompt: 'output structured JSON',
-      requestId: 'req-heal-close',
-      schema,
-      onResolved: (info) => {
-        childId3 = info.conversationId ?? 0
-      },
-    })
-    .catch(() => undefined)
-  await waitHealTool
-  const close3a = r3a.close()
-  await delay(60)
-  releaseHealTool()
-  await close3a
-  await spawn3a
-
-  const { models: m3b, faux: f3b } = createFaux()
-  f3b.setResponses([
-    fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { status: 'healed', count: 2 } })], {
-      stopReason: 'toolUse',
-    }),
-    fauxAssistantMessage('done after heal'),
-  ])
-  const r3b = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir3,
-    cwd: dir3,
-    model: 'faux/faux-1',
-    models: m3b,
-    autoResume: false,
-  })
-  runtimes.push(r3b)
-  await r3b.plugins.register({
-    id: 'test:heal-pause',
-    name: 'Pause during heal',
-    definePlugin(ctx) {
-      ctx.tool({
-        name: 'heal_pause',
-        description: 'blocking tool during heal turn',
-        inputSchema: { type: 'object', properties: {} },
-        replay: 'safe',
-        execute: async () => 'heal_pause_ok',
-      })
-    },
-  })
-  await r3b.start()
-  const result3b = await r3b.agentSpawn.spawnAgent({
-    parentConversationId: 1,
-    prompt: 'output structured JSON',
-    requestId: 'req-heal-close',
-    schema,
-    reattach: { conversationId: childId3 },
-  })
-  assert.deepEqual(result3b, { status: 'healed', count: 2 })
-  assert.equal(await countUserEntries(r3b, childId3), 2, 'exactly one helmx.input for initial turn and one for :schema-heal (zero duplicates)')
-
-  // ---- Scenario 4: plain-text turn already persisted before close() (in-memory lastAssistant unpopulated); reattach reads text directly and runs gate ----
+  // Scenario 4: already-settled plain text turn before close() reads persisted text, preserves title, runs gate with 0 model calls.
   const dir4 = await registerClosableTempDir(t, 'helmx-reattach-close-plain-', closeAll)
   writeFileSync(join(dir4, 'plain-gate.txt'), 'pass\n', 'utf8')
-  const { models: m4a, faux: f4a } = createFaux()
-  const r4a = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir4,
-    cwd: dir4,
-    model: 'faux/faux-1',
-    models: m4a,
-    autoResume: true,
-  })
+  const r4a = await openRuntime(dir4, { autoResume: true })
   runtimes.push(r4a)
-  f4a.setResponses([fauxAssistantMessage('PRE_RESTART_PLAIN_TEXT')])
+  r4a.__faux.setResponses([fauxAssistantMessage('PRE_RESTART_PLAIN_TEXT')])
   let childId4 = 0
-  const plainFirst = await r4a.agentSpawn.spawnAgent({
-    parentConversationId: 1,
-    prompt: 'plain text task',
-    title: 'Original plain task',
-    requestId: 'req-plain-done',
-    cwd: dir4,
-    onResolved: (info) => {
-      childId4 = info.conversationId ?? 0
-    },
-  })
-  assert.equal(plainFirst, 'PRE_RESTART_PLAIN_TEXT')
+  assert.equal(
+    await r4a.agentSpawn.spawnAgent({
+      parentConversationId: 1, prompt: 'plain text task', title: 'Original plain task', requestId: 'req-plain-done', cwd: dir4,
+      onResolved: (info) => { childId4 = info.conversationId ?? 0 },
+    }),
+    'PRE_RESTART_PLAIN_TEXT',
+  )
   assert.equal(r4a.conversations.getConversation(childId4).title, 'Original plain task')
   await r4a.close()
 
-  const { models: m4b, faux: f4b } = createFaux()
-  const r4b = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir4,
-    cwd: dir4,
-    model: 'faux/faux-1',
-    models: m4b,
-    autoResume: true,
-  })
+  const r4b = await openRuntime(dir4, { autoResume: true })
   runtimes.push(r4b)
   let plainGate: AgentGateResult | undefined
-  const reattachedPlain = await r4b.agentSpawn.spawnAgent({
-    parentConversationId: 1,
-    prompt: 'plain text task',
-    title: 'Overwrite attempt on reattach',
-    requestId: 'req-plain-done',
-    gate: 'test -f plain-gate.txt',
-    reattach: { conversationId: childId4 },
-    onGateResult: (gate) => {
-      plainGate = gate
-    },
-  })
-  assert.equal(reattachedPlain, 'PRE_RESTART_PLAIN_TEXT')
-  assert.equal(r4b.conversations.getConversation(childId4).title, 'Original plain task', 'reattach must preserve original child title')
+  assert.equal(
+    await r4b.agentSpawn.spawnAgent({
+      parentConversationId: 1, prompt: 'plain text task', title: 'Overwrite attempt', requestId: 'req-plain-done',
+      gate: 'test -f plain-gate.txt', reattach: { conversationId: childId4 },
+      onGateResult: (g) => { plainGate = g },
+    }),
+    'PRE_RESTART_PLAIN_TEXT',
+  )
+  assert.equal(r4b.conversations.getConversation(childId4).title, 'Original plain task')
   assert.equal(plainGate?.ok, true)
-  assert.equal(f4b.state.callCount, 0, 'reattach after pre-crash settled submission must not re-send model request')
+  assert.equal(r4b.__faux.state.callCount, 0)
   assert.equal(await countUserEntries(r4b, childId4), 1)
 })
 
-test('spawnAgent(requestId + reattach.conversationId) recovers in-place across SIGKILL (both before-tool and after-tool backfill, gate verification, zero duplicate messages)', async (t) => {
+test('spawnAgent(requestId + reattach.conversationId) recovers in-place across SIGKILL (before-tool & after-tool backfill + gate)', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-reattach-sigkill-'))
   const seedDir = mkdtempSync(join(tmpdir(), 'helmx-reattach-sigkill-seed-'))
-  t.onTestFinished(() => {
-    rmSync(seedDir, { recursive: true, force: true })
-    rmSync(dir, { recursive: true, force: true })
-  })
+  t.onTestFinished(() => { rmSync(seedDir, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }) })
   const childWorkDir = join(dir, 'child-workspace')
   const childWorkPost = join(dir, 'work-post')
   mkdirSync(childWorkDir, { recursive: true })
@@ -1031,176 +471,93 @@ test('spawnAgent(requestId + reattach.conversationId) recovers in-place across S
   writeFileSync(join(childWorkPost, 'post-gate.txt'), 'ok\n', 'utf8')
   const schema = {
     type: 'object',
-    properties: {
-      ok: { type: 'boolean' },
-      stage: { type: 'string' },
-    },
+    properties: { ok: { type: 'boolean' }, stage: { type: 'string' } },
     required: ['ok', 'stage'],
     additionalProperties: false,
   } as Record<string, unknown>
 
-  // Single SIGKILL seeder drives both:
-  // A) committed register_structured_output backfill before crash
-  // B) bash interrupted before calling register_structured_output, called on recovery
   await runSeederUntilSigkill(
-    seedDir,
-    dir,
+    seedDir, dir,
     `
-import { existsSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { createEnvFabric } from ${JSON.stringify(ENVFABRIC_SRC)}
-import { KernelRuntime } from ${JSON.stringify(KERNEL_RUNTIME_SRC)}
-import { createPlatform } from ${JSON.stringify(PLATFORM_SRC)}
-import { createModels } from ${JSON.stringify(PI_AI_MODELS_URL)}
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from ${JSON.stringify(PI_AI_FAUX_URL)}
-const dataDir = process.env.HELMX_DATA_DIR
 const childBeforeDir = join(dataDir, 'child-workspace')
 const childPostDir = join(dataDir, 'work-post')
-const faux = fauxProvider()
-const models = createModels()
-models.setProvider(faux.provider)
 faux.setResponses(Array.from({ length: 16 }, () => (ctx) => {
   const promptText = JSON.stringify(ctx.messages.find((m) => m.role === 'user')?.content ?? '')
-  const toolResultCount = ctx.messages.filter((m) => m.role === 'toolResult').length
+  const trCount = ctx.messages.filter((m) => m.role === 'toolResult').length
   if (promptText.includes('submit structured result')) {
-    if (toolResultCount === 0) {
-      return fauxAssistantMessage(
-        [fauxToolCall('register_structured_output', { output: { ok: true, stage: 'before-sigkill' } })],
-        { stopReason: 'toolUse' },
-      )
-    }
-    return fauxAssistantMessage(
-      [fauxToolCall('bash', { command: 'touch gate_ready.txt; printf x >> bash_runs.txt; sleep 10' })],
-      { stopReason: 'toolUse' },
-    )
+    return trCount === 0
+      ? fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { ok: true, stage: 'before-sigkill' } })], { stopReason: 'toolUse' })
+      : fauxAssistantMessage([fauxToolCall('bash', { command: 'touch gate_ready.txt; printf x >> bash_runs.txt; sleep 10' })], { stopReason: 'toolUse' })
   }
-  return fauxAssistantMessage(
-    [fauxToolCall('bash', { command: 'printf y >> step.txt; sleep 10' })],
-    { stopReason: 'toolUse' },
-  )
+  return fauxAssistantMessage([fauxToolCall('bash', { command: 'printf y >> step.txt; sleep 10' })], { stopReason: 'toolUse' })
 }))
 const runtime = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: true })
 await runtime.start()
 void runtime.agentSpawn.spawnAgent({
-  parentConversationId: 1,
-  prompt: 'submit structured result then run command',
-  requestId: 'req-sigkill-reattach',
-  cwd: childBeforeDir,
-  schema: ${JSON.stringify(schema)},
-  gate: 'test -f gate_ready.txt',
-  onResolved: (info) => {
-    writeFileSync(join(dataDir, 'child_before_id.txt'), String(info.conversationId ?? ''), 'utf8')
-  },
+  parentConversationId: 1, prompt: 'submit structured result then run command', requestId: 'req-sigkill-reattach',
+  cwd: childBeforeDir, schema: ${JSON.stringify(schema)}, gate: 'test -f gate_ready.txt',
+  onResolved: (i) => writeFileSync(join(dataDir, 'child_before_id.txt'), String(i.conversationId ?? ''), 'utf8'),
 }).catch(() => {})
 void runtime.agentSpawn.spawnAgent({
-  parentConversationId: 1,
-  prompt: 'inspect environment then submit structured output',
-  requestId: 'req-sigkill-post-tool',
-  cwd: childPostDir,
-  schema: ${JSON.stringify(schema)},
-  gate: 'test -f post-gate.txt',
-  onResolved: (info) => {
-    writeFileSync(join(dataDir, 'child_post_id.txt'), String(info.conversationId ?? ''), 'utf8')
-  },
+  parentConversationId: 1, prompt: 'inspect environment then submit structured output', requestId: 'req-sigkill-post-tool',
+  cwd: childPostDir, schema: ${JSON.stringify(schema)}, gate: 'test -f post-gate.txt',
+  onResolved: (i) => writeFileSync(join(dataDir, 'child_post_id.txt'), String(i.conversationId ?? ''), 'utf8'),
 }).catch(() => {})
 const deadline = Date.now() + 15000
-while (
-  (
-    !existsSync(join(dataDir, 'child_before_id.txt')) ||
-    !existsSync(join(dataDir, 'child_post_id.txt')) ||
-    !existsSync(join(childBeforeDir, 'bash_runs.txt')) ||
-    !existsSync(join(childPostDir, 'step.txt'))
-  ) &&
-  Date.now() < deadline
-) {
+while ((!existsSync(join(dataDir, 'child_before_id.txt')) || !existsSync(join(dataDir, 'child_post_id.txt')) || !existsSync(join(childBeforeDir, 'bash_runs.txt')) || !existsSync(join(childPostDir, 'step.txt'))) && Date.now() < deadline) {
   await new Promise((r) => setTimeout(r, 25))
 }
-if (!existsSync(join(childBeforeDir, 'bash_runs.txt')) || !existsSync(join(childPostDir, 'step.txt'))) {
-  throw new Error('seeder timed out before both children reached bash execution')
-}
+if (!existsSync(join(childBeforeDir, 'bash_runs.txt')) || !existsSync(join(childPostDir, 'step.txt'))) throw new Error('seeder timed out')
 process.stdout.write('READY_SPAWN_KILL\\n')
 await new Promise(() => {})
 `,
-    (stdout) => stdout.includes('READY_SPAWN_KILL'),
+    'READY_SPAWN_KILL',
   )
 
   const childId = Number(readFileSync(join(dir, 'child_before_id.txt'), 'utf8').trim())
   const postChildId = Number(readFileSync(join(dir, 'child_post_id.txt'), 'utf8').trim())
-  assert.ok(Number.isSafeInteger(childId) && childId > 1)
-  assert.ok(Number.isSafeInteger(postChildId) && postChildId > 1 && postChildId !== childId)
-  assert.equal(readFileSync(join(childWorkDir, 'bash_runs.txt'), 'utf8'), 'x')
-  assert.equal(readFileSync(join(childWorkPost, 'step.txt'), 'utf8'), 'y')
+  assert.ok(Number.isSafeInteger(childId) && childId > 1 && Number.isSafeInteger(postChildId) && postChildId > 1 && postChildId !== childId)
+  assert.deepEqual([readFileSync(join(childWorkDir, 'bash_runs.txt'), 'utf8'), readFileSync(join(childWorkPost, 'step.txt'), 'utf8')], ['x', 'y'])
 
-  const { models: m2, faux: f2 } = createFaux()
-  let seenInterruptedBash = false
-  let f2BeforeCallCount = 0
-  f2.setResponses(Array.from({ length: 16 }, () => (ctx) => {
+  let seenInterruptedBash = false, f2BeforeCallCount = 0
+  const recovered = await openRuntime(dir, { autoResume: false })
+  try {
+    recovered.__faux.setResponses(Array.from({ length: 16 }, () => (ctx) => {
       const promptText = JSON.stringify(ctx.messages.find((m) => m.role === 'user')?.content ?? '')
       if (promptText.includes('submit structured result')) {
         f2BeforeCallCount += 1
-        const results = collectToolResultTexts(ctx)
-        seenInterruptedBash = results.some((r) => r.isError && /interrupted/i.test(r.text))
+        seenInterruptedBash = collectToolResultTexts(ctx).some((r) => r.isError && /interrupted/i.test(r.text))
         return fauxAssistantMessage('finished wrapping up after SIGKILL')
       }
-      const alreadyRegistered = ctx.messages.some(
-        (m) => m.role === 'assistant' && JSON.stringify(m.content).includes('after-sigkill'),
-      )
-      if (!alreadyRegistered) {
-        return fauxAssistantMessage(
-          [fauxToolCall('register_structured_output', { output: { ok: true, stage: 'after-sigkill' } })],
-          { stopReason: 'toolUse' },
-        )
-      }
-      return fauxAssistantMessage('completed structured tool call after SIGKILL')
+      const alreadyReg = ctx.messages.some((m) => m.role === 'assistant' && JSON.stringify(m.content).includes('after-sigkill'))
+      return alreadyReg
+        ? fauxAssistantMessage('completed after SIGKILL')
+        : fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { ok: true, stage: 'after-sigkill' } })], { stopReason: 'toolUse' })
     }))
-  const recovered = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir,
-    cwd: dir,
-    model: 'faux/faux-1',
-    models: m2,
-    autoResume: false,
-  })
-  try {
+
     let reattachedInfo: AgentExecutionInfo | undefined
     let gateInfo: AgentGateResult | undefined
     let postGate: AgentGateResult | undefined
-    const reattachPromise = recovered.agentSpawn.spawnAgent({
-      parentConversationId: 1,
-      prompt: 'submit structured result then run command',
-      requestId: 'req-sigkill-reattach',
-      schema,
-      gate: 'test -f gate_ready.txt',
-      reattach: { conversationId: childId },
-      onResolved: (info) => {
-        reattachedInfo = info
-      },
-      onGateResult: (gate) => {
-        gateInfo = gate
-      },
+    const p1 = recovered.agentSpawn.spawnAgent({
+      parentConversationId: 1, prompt: 'submit structured result then run command', requestId: 'req-sigkill-reattach',
+      schema, gate: 'test -f gate_ready.txt', reattach: { conversationId: childId },
+      onResolved: (i) => { reattachedInfo = i }, onGateResult: (g) => { gateInfo = g },
     })
-    const postPromise = recovered.agentSpawn.spawnAgent({
-      parentConversationId: 1,
-      prompt: 'inspect environment then submit structured output',
-      requestId: 'req-sigkill-post-tool',
-      schema,
-      gate: 'test -f post-gate.txt',
-      reattach: { conversationId: postChildId },
-      onGateResult: (gate) => {
-        postGate = gate
-      },
+    const p2 = recovered.agentSpawn.spawnAgent({
+      parentConversationId: 1, prompt: 'inspect environment then submit structured output', requestId: 'req-sigkill-post-tool',
+      schema, gate: 'test -f post-gate.txt', reattach: { conversationId: postChildId },
+      onGateResult: (g) => { postGate = g },
     })
     await recovered.start()
-    const [outcome, postOutcome] = await Promise.all([reattachPromise, postPromise])
+    const [outcome, postOutcome] = await Promise.all([p1, p2])
     assert.deepEqual(outcome, { ok: true, stage: 'before-sigkill' })
-    assert.equal(seenInterruptedBash, true, 'after SIGKILL, bash must surface as interrupted for model recovery')
-    assert.equal(readFileSync(join(childWorkDir, 'bash_runs.txt'), 'utf8'), 'x', 'unsafe bash must never replay')
+    assert.equal(seenInterruptedBash, true)
+    assert.equal(readFileSync(join(childWorkDir, 'bash_runs.txt'), 'utf8'), 'x')
     assert.equal(reattachedInfo?.conversationId, childId)
     assert.equal(reattachedInfo?.effectiveCwd, childWorkDir)
     assert.equal(gateInfo?.ok, true)
-    assert.equal(f2BeforeCallCount, 1, 'pre-crash register_structured_output backfilled; must not re-prompt')
-    assert.equal(await countUserEntries(recovered, childId), 1, 'SIGKILL reattach must preserve zero duplicate user messages')
+    assert.equal(f2BeforeCallCount, 1)
+    assert.equal(await countUserEntries(recovered, childId), 1)
 
     assert.deepEqual(postOutcome, { ok: true, stage: 'after-sigkill' })
     assert.equal(postGate?.ok, true)

@@ -100,6 +100,7 @@ export function registerCoreActionsFromOperations<const TOps extends readonly Co
       description: spec.description,
       exposeToPrompt: actionSpec.exposeToPrompt ?? false,
       idempotent: actionSpec.idempotent,
+      readOnly: actionSpec.readOnly,
       scope: actionSpec.scope,
       visibility: actionSpec.visibility,
       cli: pickDefined({

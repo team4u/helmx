@@ -10,6 +10,13 @@ import {
 import { EMPTY_RIGHT_STAGE, type RightStageState } from '../src/lib/right-stage-model.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
 
+const WF_TARGET: ResolvedTarget = {
+  kind: 'screen',
+  pluginId: 'builtin:workflow',
+  screenId: 'library',
+  params: { run: 'wf_123' },
+}
+
 const WF_EVENT: NotificationEvent = {
   type: 'notification',
   level: 'info',
@@ -21,78 +28,55 @@ const WF_EVENT: NotificationEvent = {
   suppressWhenViewing: true,
 }
 
+const planDelivery = (
+  overrides: Partial<Parameters<typeof planNotificationEventDelivery>[0]> = {},
+) =>
+  planNotificationEventDelivery({
+    event: WF_EVENT,
+    locale: 'en',
+    conversations: [],
+    primaryTarget: { kind: 'overview' },
+    rightStage: EMPTY_RIGHT_STAGE,
+    rightCollapsed: false,
+    authenticated: true,
+    quietNotifyEnabled: true,
+    permission: 'granted',
+    sseConnected: true,
+    pageActive: false,
+    ...overrides,
+  })
+
 describe('notice-delivery-model', () => {
-  it('matches screen targets by subset of required params (suppressing across tab variations)', () => {
-    const target: ResolvedTarget = {
-      kind: 'screen',
-      pluginId: 'builtin:workflow',
-      screenId: 'library',
-      params: { run: 'wf_123' },
-    }
+  it.each<[Record<string, string>, boolean]>([
+    [{ run: 'wf_123' }, true],
+    [{ tab: 'runs', run: 'wf_123' }, true],
+    [{ tab: 'runs' }, false],
+    [{ run: 'wf_other' }, false],
+  ])('matches screen targets by subset of required params %j -> %s', (params, expected) => {
     assert.equal(
-      resolvedTargetMatches(
-        { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library', params: { run: 'wf_123' } },
-        target,
-      ),
-      true,
-    )
-    assert.equal(
-      resolvedTargetMatches(
-        { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library', params: { tab: 'runs', run: 'wf_123' } },
-        target,
-      ),
-      true,
-    )
-    assert.equal(
-      resolvedTargetMatches(
-        { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library', params: { tab: 'runs' } },
-        target,
-      ),
-      false,
-    )
-    assert.equal(
-      resolvedTargetMatches(
-        { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library', params: { run: 'wf_other' } },
-        target,
-      ),
-      false,
+      resolvedTargetMatches({ kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library', params }, WF_TARGET),
+      expected,
     )
   })
 
   it('respects open vs collapsed right stage when checking whether target is viewed', () => {
-    const target: ResolvedTarget = {
-      kind: 'screen',
-      pluginId: 'builtin:workflow',
-      screenId: 'library',
-      params: { run: 'wf_123' },
-    }
     const rightStage: RightStageState = {
-      tabs: [target],
+      tabs: [WF_TARGET],
       activeKey: 'views:builtin:workflow/library',
       mru: ['views:builtin:workflow/library'],
     }
     const primary: ResolvedTarget = { kind: 'conversation', conversationId: 1 }
-
-    assert.equal(isNoticeTargetCurrentlyViewed(target, primary, rightStage, false), true)
-    assert.equal(isNoticeTargetCurrentlyViewed(target, primary, rightStage, true), false)
-    assert.equal(isNoticeTargetCurrentlyViewed(target, primary, EMPTY_RIGHT_STAGE, false), false)
+    assert.equal(isNoticeTargetCurrentlyViewed(WF_TARGET, primary, rightStage, false), true)
+    assert.equal(isNoticeTargetCurrentlyViewed(WF_TARGET, primary, rightStage, true), false)
+    assert.equal(isNoticeTargetCurrentlyViewed(WF_TARGET, primary, EMPTY_RIGHT_STAGE, false), false)
   })
 
   it('resolves LocalizedText per locale, emits in-page toast when viewing elsewhere, and skips browser when pageActive', () => {
-    const plan = planNotificationEventDelivery({
-      event: WF_EVENT,
+    const plan = planDelivery({
       locale: 'zh-CN',
-      conversations: [],
       primaryTarget: { kind: 'conversation', conversationId: 5 },
-      rightStage: EMPTY_RIGHT_STAGE,
-      rightCollapsed: false,
-      authenticated: true,
-      quietNotifyEnabled: true,
-      permission: 'granted',
-      sseConnected: true,
       pageActive: true,
     })
-
     assert.deepEqual(plan.toast, {
       type: 'notification',
       level: 'info',
@@ -105,55 +89,22 @@ describe('notice-delivery-model', () => {
   })
 
   it('suppresses in-page toast while viewing the target drawer, but still delivers OS notification when page is backgrounded', () => {
-    const viewedPrimary: ResolvedTarget = {
-      kind: 'screen',
-      pluginId: 'builtin:workflow',
-      screenId: 'library',
-      params: { tab: 'runs', run: 'wf_123' },
-    }
-    const plan = planNotificationEventDelivery({
-      event: WF_EVENT,
-      locale: 'en',
-      conversations: [],
-      primaryTarget: viewedPrimary,
-      rightStage: EMPTY_RIGHT_STAGE,
-      rightCollapsed: false,
-      authenticated: true,
-      quietNotifyEnabled: true,
-      permission: 'granted',
-      sseConnected: true,
+    const plan = planDelivery({
+      primaryTarget: { ...WF_TARGET, params: { tab: 'runs', run: 'wf_123' } },
       pageActive: false,
     })
-
     assert.equal(plan.toast, null)
     assert.deepEqual(plan.browserNotification, {
       title: 'Workflow completed: deploy',
       body: 'Released v2.1.0 · 1.4s',
       tag: 'helmx-wf-run-wf_123',
       url: '/#/views/builtin:workflow/library?sp.run=wf_123',
-      target: {
-        kind: 'screen',
-        pluginId: 'builtin:workflow',
-        screenId: 'library',
-        params: { run: 'wf_123' },
-      },
+      target: WF_TARGET,
     })
   })
 
   it('gates browser notification on quietNotifyEnabled and permission', () => {
-    const disabled = planNotificationEventDelivery({
-      event: WF_EVENT,
-      locale: 'en',
-      conversations: [],
-      primaryTarget: { kind: 'overview' },
-      rightStage: EMPTY_RIGHT_STAGE,
-      rightCollapsed: false,
-      authenticated: true,
-      quietNotifyEnabled: false,
-      permission: 'granted',
-      sseConnected: true,
-      pageActive: false,
-    })
+    const disabled = planDelivery({ quietNotifyEnabled: false })
     assert.ok(disabled.toast !== null)
     assert.equal(disabled.browserNotification, null)
   })
@@ -164,21 +115,9 @@ describe('notice-delivery-model', () => {
       { infoNoticeDurationMs: 60_000 },
     )
     try {
-      store.pushNotice({
-        type: 'notification',
-        level: 'info',
-        title: 'Started deploy',
-        view: 'screen:builtin:workflow/library?run=wf_123',
-        tag: 'helmx-wf-run-wf_123',
-      })
-      store.pushNotice({
-        type: 'notification',
-        level: 'info',
-        title: 'Workflow completed: deploy',
-        body: 'Released v2.1.0 · 1.4s',
-        view: 'screen:builtin:workflow/library?run=wf_123',
-        tag: 'helmx-wf-run-wf_123',
-      })
+      const base = { type: 'notification' as const, level: 'info' as const, view: WF_EVENT.view!, tag: WF_EVENT.tag! }
+      store.pushNotice({ ...base, title: 'Started deploy' })
+      store.pushNotice({ ...base, title: 'Workflow completed: deploy', body: 'Released v2.1.0 · 1.4s' })
       const notices = store.getNotices()
       assert.equal(notices.length, 1)
       assert.equal(notices[0]?.title, 'Workflow completed: deploy')
