@@ -604,6 +604,24 @@ test('TextInput 与契约对齐：inputType 仅 text|number，password 显式报
   assert.match(bad.container.textContent ?? '', /color/)
   assert.equal(bad.container.querySelector('input') === null, true, 'no plaintext input is rendered for an unsupported type')
 
+  // #229/#271: `type` is ONLY the component-name alias — a clashing value (even `number`) is rejected by the
+  // shared contract with guidance towards `inputType`, and the flat form's `props.type` is rejected the same
+  // way (no migration mapping, no silent text coercion). The primitive reads no `type` at all, so both shapes
+  // degrade before any input could render.
+  const treeClash = normalizeSpec({ component: 'TextInput', type: 'number', value: '' }, EN)
+  assert.equal(treeClash.degraded, true, 'tree type clashing with component degrades the root')
+  assert.equal(treeClash.root!.component, '__degraded__')
+  assert.match(String(treeClash.root!.props['reason']), /inputType/, 'the diagnostic points at inputType')
+
+  const flatClash = normalizeSpec({ root: 'n', elements: { n: { type: 'TextInput', props: { type: 'number', value: '' } } } }, EN)
+  assert.equal(flatClash.degraded, true, 'flat props.type is rejected too (no compatibility mapping)')
+  assert.match(String(flatClash.root!.props['reason']), /inputType|secret/)
+
+  // The component-name alias still works when it does not clash (this is what keeps the shorthand usable).
+  const aliasOnly = normalizeSpec({ type: 'TextInput', value: '' }, EN)
+  assert.equal(aliasOnly.degraded, false, 'a standalone type is a legal component alias')
+  assert.equal(aliasOnly.root!.component, 'TextInput')
+
   // Per-control `disabled` / `readOnly` (declared in the contract) disable the input itself.
   const dis = mount(t, { component: 'Stack', children: [
     { component: 'TextInput', label: 'Locked', value: '', disabled: true },
