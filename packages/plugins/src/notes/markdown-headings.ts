@@ -1,31 +1,10 @@
 /**
- * Pure, browser-safe (zero `node:*` dependencies) Markdown ATX heading extractor,
- * line-aligned UTF-8 truncation helper, and bounded remaining-sections outline formatter
- * for `builtin:notes`.
- *
- * Mirrors the CommonMark fenced code block (` ``` ` / `~~~`)
- * state machine of `client/toc.ts` (`client/` keeps a contained copy because
- * `@helmx/plugin-build` enforces `clientRoot` containment).
- *
- * Line numbers returned by `extractRawMarkdownHeadings` are strictly 1-based line
- * numbers in the Markdown file, matching
- * `builtin:notes.read` (`offset`/`limit`), `builtin:notes.grep`, and `#L<start>-L<end>`.
+ * Pure Markdown ATX heading extractor, UTF-8 line-aligned truncation helper,
+ * and bounded remaining-sections outline formatter for `builtin:notes`.
  */
-
 export type MarkdownHeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
-
-export interface RawMarkdownHeading {
-  level: MarkdownHeadingLevel
-  text: string
-  /** 1-based line number in the Markdown string. */
-  line: number
-}
-
-export interface ExtractHeadingsOptions {
-  minLevel?: MarkdownHeadingLevel
-  maxLevel?: MarkdownHeadingLevel
-}
-
+export interface RawMarkdownHeading { level: MarkdownHeadingLevel; text: string; line: number }
+export interface ExtractHeadingsOptions { minLevel?: MarkdownHeadingLevel; maxLevel?: MarkdownHeadingLevel }
 export interface TruncatedLinesResult {
   content: string
   endLine: number
@@ -33,16 +12,11 @@ export interface TruncatedLinesResult {
   nextOffset: number
   fittedAll: boolean
 }
-
-export interface RemainingOutlineOptions {
-  maxItems?: number
-  maxBytes?: number
-}
+export interface RemainingOutlineOptions { maxItems?: number; maxBytes?: number }
 
 const DEFAULT_OUTLINE_MAX_ITEMS = 12
 const DEFAULT_OUTLINE_MAX_BYTES = 512
 
-/** Compute exact UTF-8 byte length of `text` without depending on Node `Buffer`. */
 export function utf8ByteLength(text: string): number {
   let bytes = 0
   for (let i = 0; i < text.length; ) {
@@ -53,176 +27,92 @@ export function utf8ByteLength(text: string): number {
   return bytes
 }
 
-/** Truncate `text` to at most `maxBytes` UTF-8 bytes without splitting any Unicode code point or surrogate pair. */
 export function truncateUtf8CodepointSafe(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || text.length === 0) return ''
+  if (maxBytes <= 0 || !text) return ''
   let bytes = 0
   let cutIndex = 0
   for (let i = 0; i < text.length; ) {
     const cp = text.codePointAt(i)!
-    const charLen = cp > 0xffff ? 2 : 1
     const utf8Len = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
     if (bytes + utf8Len > maxBytes) break
     bytes += utf8Len
-    i += charLen
+    i += cp > 0xffff ? 2 : 1
     cutIndex = i
   }
   return text.slice(0, cutIndex)
 }
 
-/**
- * Strip simple inline Markdown formatting so heading labels read cleanly in outlines
- * while preserving literal code/text tokens.
- */
 export function cleanHeadingDisplayText(raw: string): string {
-  let text = raw.trim()
-  // Images ![alt](url) -> alt, links [label](url) -> label
-  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-  // Inline code spans ``code`` / `code` -> code
-  text = text.replace(/``(.+?)``|`([^`]+)`/g, (_m, dbl: string | undefined, sgl: string | undefined) => dbl ?? sgl ?? '')
-  // Bold + italic, bold, and strikethrough
-  text = text.replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
-  text = text.replace(/(^|[^\p{L}\p{N}])___([^_]+)___(?=$|[^\p{L}\p{N}])/gu, '$1$2')
-  text = text.replace(/\*\*([^*]+)\*\*/g, '$1')
-  text = text.replace(/(^|[^\p{L}\p{N}])__([^_]+)__(?=$|[^\p{L}\p{N}])/gu, '$1$2')
-  text = text.replace(/~~([^~]+)~~/g, '$1')
-  // Italic emphasis (word-boundary guarded for underscores so snake_case stays intact)
-  text = text.replace(/\*([^*]+)\*/g, '$1')
-  text = text.replace(/(^|[^\p{L}\p{N}])_([^_]+)_(?=$|[^\p{L}\p{N}])/gu, '$1$2')
-  // Unescape simple backslash-escaped punctuation
-  text = text.replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
-  return text.replace(/\s+/g, ' ').trim()
+  return raw
+    .trim()
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/``(.+?)``|`([^`]+)`/g, (_m, dbl?: string, sgl?: string) => dbl ?? sgl ?? '')
+    .replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
+    .replace(/(^|[^\p{L}\p{N}])___([^_]+)___(?=$|[^\p{L}\p{N}])/gu, '$1$2')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/(^|[^\p{L}\p{N}])__([^_]+)__(?=$|[^\p{L}\p{N}])/gu, '$1$2')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/(^|[^\p{L}\p{N}])_([^_]+)_(?=$|[^\p{L}\p{N}])/gu, '$1$2')
+    .replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
-/**
- * Extract ATX headings from standard Markdown while ignoring fenced code blocks (` ``` ` / `~~~`).
- * Line numbers are strictly 1-based against the input.
- */
-export function extractRawMarkdownHeadings(
-  markdown: string,
-  options: ExtractHeadingsOptions = {},
-): RawMarkdownHeading[] {
-  if (markdown === '') return []
+export function extractRawMarkdownHeadings(markdown: string, options: ExtractHeadingsOptions = {}): RawMarkdownHeading[] {
+  if (!markdown) return []
   const minLevel = options.minLevel ?? 1
   const maxLevel = options.maxLevel ?? 3
-  const cleaned = markdown.startsWith('\uFEFF') ? markdown.slice(1) : markdown
-  const lines = cleaned.replace(/\r\n?/g, '\n').split('\n')
+  const lines = (markdown.startsWith('\uFEFF') ? markdown.slice(1) : markdown).replace(/\r\n?/g, '\n').split('\n')
 
   const headings: RawMarkdownHeading[] = []
-  let activeFenceChar: '`' | '~' | null = null
-  let activeFenceLen = 0
+  let fenceChar: '`' | '~' | null = null
+  let fenceLen = 0
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? ''
-
-    if (activeFenceChar !== null) {
-      const closeMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/)
-      if (
-        closeMatch !== null &&
-        closeMatch[1] !== undefined &&
-        closeMatch[1][0] === activeFenceChar &&
-        closeMatch[1].length >= activeFenceLen
-      ) {
-        activeFenceChar = null
-        activeFenceLen = 0
-      }
+    if (fenceChar !== null) {
+      const close = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
+      if (close && close[1]![0] === fenceChar && close[1]!.length >= fenceLen) { fenceChar = null; fenceLen = 0 }
       continue
     }
-
-    const openMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/)
-    if (openMatch !== null && openMatch[1] !== undefined) {
-      const fence = openMatch[1]
-      const fenceChar = fence[0] as '`' | '~'
-      // Per CommonMark, backtick fence info strings cannot contain backticks.
-      const rest = line.slice(openMatch[0].length)
-      if (fenceChar === '~' || !rest.includes('`')) {
-        activeFenceChar = fenceChar
-        activeFenceLen = fence.length
-        continue
-      }
-    }
-
-    const headingMatch = line.match(/^[ \t]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/)
-    if (headingMatch === null || headingMatch[1] === undefined || headingMatch[2] === undefined) {
+    const open = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line)
+    if (open && (open[1]![0] === '~' || !line.slice(open[0].length).includes('`'))) {
+      fenceChar = open[1]![0] as '`' | '~'
+      fenceLen = open[1]!.length
       continue
     }
-
-    const level = headingMatch[1].length as MarkdownHeadingLevel
+    const hm = /^[ \t]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line)
+    if (!hm) continue
+    const level = hm[1]!.length as MarkdownHeadingLevel
     if (level < minLevel || level > maxLevel) continue
-
-    const text = cleanHeadingDisplayText(headingMatch[2])
-    if (text === '') continue
-
-    headings.push({
-      level,
-      text,
-      line: i + 1,
-    })
+    const text = cleanHeadingDisplayText(hm[2]!)
+    if (text) headings.push({ level, text, line: i + 1 })
   }
-
   return headings
 }
 
-/**
- * Fit as many complete lines as possible within `<= maxBytes` UTF-8 bytes starting at
- * 1-based `startLine`. If the very first line alone exceeds `maxBytes`, safely truncates
- * that line on a UTF-8 codepoint boundary and sets `nextOffset = startLine` so resuming
- * never loses the remainder of the line.
- */
-export function truncateLinesToUtf8Budget(
-  lines: readonly string[],
-  maxBytes: number,
-  startLine: number,
-): TruncatedLinesResult {
+export function truncateLinesToUtf8Budget(lines: readonly string[], maxBytes: number, startLine: number): TruncatedLinesResult {
   if (lines.length === 0 || maxBytes <= 0) {
-    return {
-      content: '',
-      endLine: startLine - 1,
-      partialFirstLine: false,
-      nextOffset: startLine,
-      fittedAll: lines.length === 0,
-    }
+    return { content: '', endLine: startLine - 1, partialFirstLine: false, nextOffset: startLine, fittedAll: lines.length === 0 }
   }
-
-  const firstLine = lines[0]!
-  const firstBytes = utf8ByteLength(firstLine)
+  const firstBytes = utf8ByteLength(lines[0]!)
   if (firstBytes > maxBytes) {
-    return {
-      content: truncateUtf8CodepointSafe(firstLine, maxBytes),
-      endLine: startLine,
-      partialFirstLine: true,
-      nextOffset: startLine,
-      fittedAll: false,
-    }
+    return { content: truncateUtf8CodepointSafe(lines[0]!, maxBytes), endLine: startLine, partialFirstLine: true, nextOffset: startLine, fittedAll: false }
   }
-
   let usedBytes = firstBytes
   let count = 1
   for (let i = 1; i < lines.length; i += 1) {
     const lineBytes = utf8ByteLength(lines[i]!)
-    if (usedBytes + 1 + lineBytes > maxBytes) {
-      break
-    }
+    if (usedBytes + 1 + lineBytes > maxBytes) break
     usedBytes += 1 + lineBytes
     count = i + 1
   }
-
   const endLine = startLine + count - 1
-  return {
-    content: lines.slice(0, count).join('\n'),
-    endLine,
-    partialFirstLine: false,
-    nextOffset: endLine + 1,
-    fittedAll: count === lines.length,
-  }
+  return { content: lines.slice(0, count).join('\n'), endLine, partialFirstLine: false, nextOffset: endLine + 1, fittedAll: count === lines.length }
 }
 
-/**
- * Format a compact, strictly bounded single-line outline of remaining headings
- * (`line > afterLine`), capped at `maxItems` (default 12) and `maxBytes` (default 512 UTF-8 bytes).
- * Returns `''` when no remaining headings exist.
- */
 export function formatRemainingSectionsOutline(
   headings: readonly RawMarkdownHeading[],
   afterLine: number,
@@ -237,44 +127,30 @@ export function formatRemainingSectionsOutline(
   const separator = ' | '
   const prefixBytes = utf8ByteLength(prefix)
   const sepBytes = utf8ByteLength(separator)
-
   const included: string[] = []
   let currentBytes = prefixBytes
 
-  const limit = Math.min(remaining.length, maxItems)
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < Math.min(remaining.length, maxItems); i += 1) {
     const h = remaining[i]!
     const safeTitle = h.text.replace(/--/g, '- -').replace(/[\r\n]+/g, ' ').trim()
     const token = `L${h.line} ${'#'.repeat(h.level)} ${safeTitle}`
-    const tokenBytes = utf8ByteLength(token)
-    const omittedAfter = remaining.length - (i + 1)
-    const suffixIfStopHere = omittedAfter > 0 ? ` (+${omittedAfter} more)` : ''
-    const suffixBytes = utf8ByteLength(suffixIfStopHere)
+    const suffixBytes = utf8ByteLength(remaining.length - (i + 1) > 0 ? ` (+${remaining.length - (i + 1)} more)` : '')
     const extraSep = included.length > 0 ? sepBytes : 0
-
-    if (currentBytes + extraSep + tokenBytes + suffixBytes <= maxBytes) {
+    if (currentBytes + extraSep + utf8ByteLength(token) + suffixBytes <= maxBytes) {
       included.push(token)
-      currentBytes += extraSep + tokenBytes
+      currentBytes += extraSep + utf8ByteLength(token)
       continue
     }
-
     if (included.length === 0) {
       const marker = `L${h.line} ${'#'.repeat(h.level)} `
-      const ellipsis = '…'
-      const availableForTitle =
-        maxBytes - prefixBytes - utf8ByteLength(marker) - utf8ByteLength(ellipsis) - suffixBytes
-      if (availableForTitle > 0) {
-        const clipped = truncateUtf8CodepointSafe(safeTitle, availableForTitle).trimEnd()
-        included.push(`${marker}${clipped}${ellipsis}`)
-      }
+      const avail = maxBytes - prefixBytes - utf8ByteLength(marker) - utf8ByteLength('…') - suffixBytes
+      if (avail > 0) included.push(`${marker}${truncateUtf8CodepointSafe(safeTitle, avail).trimEnd()}…`)
     }
     break
   }
 
   const omitted = remaining.length - included.length
-  if (included.length === 0) {
-    return `${prefix}(+${remaining.length} more)`
-  }
+  if (included.length === 0) return `${prefix}(+${remaining.length} more)`
   const body = `${prefix}${included.join(separator)}`
   return omitted > 0 ? `${body} (+${omitted} more)` : body
 }

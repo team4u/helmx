@@ -1,26 +1,11 @@
 /**
  * Transient editor-selection AI diff rewrite card (`SelectionRewriteCard`).
- *
- * - Offers three quick presets (`concise` / `polish` / `bullets`) plus a custom
- *   `sm (28px)` instruction `<Input>`;
- * - Renders a clean line-by-line added/removed diff preview (`originalText` vs
- *   `proposedText`) inside a quiet `<Card variant="subtle">` WITHOUT mutating
- *   the editor draft until the user explicitly clicks `[采纳]` (`variant="primary" size="sm"`).
- *
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import { useMemo, type KeyboardEvent, type ReactNode } from 'react'
 import {
-  Button,
-  Callout,
-  Card,
-  DiffView,
-  HelmxIcon,
-  IconButton,
-  Input,
-  LoadingState,
-  buildTextDiffHunks,
-  resolveLocalizedText,
+  Button, Callout, Card, DiffView, HelmxIcon, IconButton, Input, LoadingState,
+  buildTextDiffHunks, resolveLocalizedText,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 
@@ -57,38 +42,22 @@ const REWRITE_COPY = {
   accept: { en: 'Accept', 'zh-CN': '采纳' },
 } as const satisfies Record<string, LocalizedText>
 
-const PRESET_DEFS: ReadonlyArray<{
-  id: SelectionRewritePresetId
-  label: LocalizedText
-}> = [
+const PRESET_DEFS: ReadonlyArray<{ id: SelectionRewritePresetId; label: LocalizedText }> = [
   { id: 'concise', label: REWRITE_COPY.presetConcise },
   { id: 'polish', label: REWRITE_COPY.presetPolish },
   { id: 'bullets', label: REWRITE_COPY.presetBullets },
 ]
 
 export function SelectionRewriteCard({
-  open,
-  originalText,
-  proposedText,
-  loading,
-  error,
-  instruction,
-  onInstructionChange,
-  onRunPreset,
-  onAccept,
-  onDiscard,
-  locale,
-  className,
+  open, originalText, proposedText, loading, error, instruction,
+  onInstructionChange, onRunPreset, onAccept, onDiscard, locale, className,
 }: SelectionRewriteCardProps): ReactNode {
   const hasProposal = typeof proposedText === 'string' && proposedText !== ''
-  const diffResult = useMemo(() => {
-    if (!hasProposal) return { hunks: [], additions: 0, deletions: 0, changed: false }
-    return buildTextDiffHunks(originalText, proposedText, { contextLines: 3 })
-  }, [hasProposal, originalText, proposedText])
-
-  if (!open) {
-    return null
-  }
+  const diffResult = useMemo(
+    () => (hasProposal ? buildTextDiffHunks(originalText, proposedText, { contextLines: 3 }) : { hunks: [], additions: 0, deletions: 0, changed: false }),
+    [hasProposal, originalText, proposedText],
+  )
+  if (!open) return null
 
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   const trimmedInstruction = instruction.trim()
@@ -98,117 +67,58 @@ export function SelectionRewriteCard({
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Enter') {
       event.preventDefault()
-      if (!loading && trimmedInstruction !== '') {
-        onRunPreset(trimmedInstruction)
-      }
+      if (!loading && trimmedInstruction !== '') onRunPreset(trimmedInstruction)
     } else if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      event.nativeEvent.stopPropagation()
-      onDiscard()
+      event.preventDefault(); event.stopPropagation(); event.nativeEvent.stopPropagation(); onDiscard()
     }
   }
-
-  const cardClass = className ? `notes-rewrite-card flex-col ${className}` : 'notes-rewrite-card flex-col'
 
   return (
     <Card
       variant="subtle"
-      className={cardClass}
-      role="region"
-      aria-label={t(REWRITE_COPY.title)}
-      data-notes-rewrite-card="true"
+      className={className ? `notes-rewrite-card flex-col ${className}` : 'notes-rewrite-card flex-col'}
+      role="region" aria-label={t(REWRITE_COPY.title)} data-notes-rewrite-card="true"
     >
       <div className="notes-rewrite-head flex-between gap-2">
         <span className="notes-rewrite-title">
           <HelmxIcon name="sparkles" size={14} />
           <span>{t(REWRITE_COPY.title)}</span>
         </span>
-        <IconButton
-          variant="ghost"
-          size="xs"
-          icon="x"
-          label={t(REWRITE_COPY.close)}
-          onClick={onDiscard}
-        />
+        <IconButton variant="ghost" size="xs" icon="x" label={t(REWRITE_COPY.close)} onClick={onDiscard} />
       </div>
-
       <div className="notes-rewrite-presets flex-row flex-wrap">
         {PRESET_DEFS.map((preset) => (
-          <Button
-            key={preset.id}
-            variant="secondary"
-            size="sm"
-            disabled={loading}
-            onClick={() => onRunPreset(preset.id)}
-          >
+          <Button key={preset.id} variant="secondary" size="sm" disabled={loading} onClick={() => onRunPreset(preset.id)}>
             {t(preset.label)}
           </Button>
         ))}
       </div>
-
       <div className="notes-rewrite-input-row flex-row">
         <Input
-          size="sm"
-          className="notes-rewrite-input-field flex-1 min-w-0"
-          value={instruction}
-          onChange={(event) => onInstructionChange(event.target.value)}
-          onKeyDown={handleInstructionKeyDown}
-          placeholder={t(REWRITE_COPY.instructionPlaceholder)}
-          aria-label={t(REWRITE_COPY.instructionAria)}
-          disabled={loading}
+          size="sm" className="notes-rewrite-input-field flex-1 min-w-0"
+          value={instruction} onChange={(e) => onInstructionChange(e.target.value)}
+          onKeyDown={handleInstructionKeyDown} placeholder={t(REWRITE_COPY.instructionPlaceholder)}
+          aria-label={t(REWRITE_COPY.instructionAria)} disabled={loading}
         />
-        <Button
-          variant="secondary"
-          size="sm"
-          icon="sparkles"
-          pending={loading}
-          disabled={loading || trimmedInstruction === ''}
-          onClick={() => onRunPreset(trimmedInstruction)}
-        >
+        <Button variant="secondary" size="sm" icon="sparkles" pending={loading} disabled={loading || trimmedInstruction === ''} onClick={() => onRunPreset(trimmedInstruction)}>
           {t(REWRITE_COPY.runCustom)}
         </Button>
       </div>
-
-      {error !== undefined && error !== null && error !== '' ? (
-        <Callout tone="err">
-          <div className="break-word">{error}</div>
-        </Callout>
-      ) : null}
-
+      {error ? <Callout tone="err"><div className="break-word">{error}</div></Callout> : null}
       {loading ? (
         <LoadingState label={t(REWRITE_COPY.loading)} />
       ) : hasProposal ? (
         hasVisibleChanges ? (
           <div className="notes-rewrite-diff-wrap">
-            <DiffView
-              hunks={diffResult.hunks}
-              wrapLines
-              showLineNumbers={false}
-              showHunkHeaders={false}
-              ariaLabel={t(REWRITE_COPY.diffAria)}
-            />
+            <DiffView hunks={diffResult.hunks} wrapLines showLineNumbers={false} showHunkHeaders={false} ariaLabel={t(REWRITE_COPY.diffAria)} />
           </div>
         ) : (
           <div className="notes-diff-unchanged">{t(REWRITE_COPY.unchanged)}</div>
         )
       ) : null}
-
       <div className="notes-rewrite-footer">
-        <Button variant="ghost" size="sm" onClick={onDiscard}>
-          {t(REWRITE_COPY.discard)}
-        </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          icon="check"
-          disabled={loading || !hasProposal}
-          onClick={() => {
-            if (typeof proposedText === 'string' && proposedText !== '') {
-              onAccept(proposedText)
-            }
-          }}
-        >
+        <Button variant="ghost" size="sm" onClick={onDiscard}>{t(REWRITE_COPY.discard)}</Button>
+        <Button variant="primary" size="sm" icon="check" disabled={loading || !hasProposal} onClick={() => { if (hasProposal) onAccept(proposedText) }}>
           {t(REWRITE_COPY.accept)}
         </Button>
       </div>

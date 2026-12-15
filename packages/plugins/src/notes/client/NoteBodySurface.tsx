@@ -1,26 +1,11 @@
 /**
- * Shared reading & editing surface for a single Vault Markdown note (`NoteBodySurface`),
- * mounted inside `NoteReaderPane` with dual-mode Headless Milkdown WYSIWYG + Source editing,
- * reading-mode `SelectionAskBar`, and quiet `NoteBacklinksSection`.
+ * Shared reading & editing surface for a single Vault Markdown note (`NoteBodySurface`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
+import { useEffect, useMemo, useRef, type MouseEvent, type ReactNode } from 'react'
 import {
-  useEffect,
-  useMemo,
-  useRef,
-  type MouseEvent,
-  type ReactNode,
-} from 'react'
-import {
-  Button,
-  Callout,
-  EmptyState,
-  LoadingState,
-  SelectionAskBar,
-  Stack,
-  useSelectionAsk,
-  type MarkdownEditorHandle,
-  type MarkdownEditorLoader,
+  Button, Callout, EmptyState, LoadingState, SelectionAskBar, Stack, useSelectionAsk,
+  type MarkdownEditorHandle, type MarkdownEditorLoader,
 } from '@helmx/ui'
 import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
@@ -81,50 +66,14 @@ export interface NoteBodySurfaceProps {
 
 export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
   const {
-    locale,
-    vaultId = NOTES_DEFAULT_VAULT_ID,
-    vaultLabels,
-    notePath,
-    sessionKey,
-    mountId,
-    note,
-    loading,
-    error,
-    editing,
-    isActiveTab = true,
-    draftContent,
-    draftTitle,
-    titleError,
-    renamingTitle = false,
-    isDirty,
-    saving,
-    saveConflict,
-    saveError,
-    reloadSeq = 0,
-    initialFocus = null,
-    portalContainer,
-    onTitleDraftChange,
-    onCommitTitleRename,
-    onDraftChange,
-    onComposingChange,
-    onSave,
-    onOverwriteSave,
-    onCompleteEdit,
-    onRetryRead,
-    onCloseTab,
-    onReloadFromDisk,
-    onLinkClick,
-    onOpenNoteTarget,
-    onAskSelection,
-    onBodyEditorReady,
-    onEditorHandleChange,
-    onSearchNotes,
-    onRewriteSelection,
-    resolveImage,
-    onDownloadAsset,
-    onUploadAsset,
-    onStageRemoveAsset,
-    editorLoader,
+    locale, vaultId = NOTES_DEFAULT_VAULT_ID, vaultLabels, notePath, sessionKey, mountId,
+    note, loading, error, editing, isActiveTab = true, draftContent, draftTitle, titleError,
+    renamingTitle = false, isDirty, saving, saveConflict, saveError, reloadSeq = 0,
+    initialFocus = null, portalContainer, onTitleDraftChange, onCommitTitleRename, onDraftChange,
+    onComposingChange, onSave, onOverwriteSave, onCompleteEdit, onRetryRead, onCloseTab,
+    onReloadFromDisk, onLinkClick, onOpenNoteTarget, onAskSelection, onBodyEditorReady,
+    onEditorHandleChange, onSearchNotes, onRewriteSelection, resolveImage, onDownloadAsset,
+    onUploadAsset, onStageRemoveAsset, editorLoader,
   } = props
 
   const t = usePluginTranslator()
@@ -133,10 +82,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     containerRef: readerProseRef,
     enabled: isActiveTab && !editing && onAskSelection !== undefined,
   })
-
-  useEffect(() => {
-    selectionAsk.clear(false)
-  }, [sessionKey, note?.path, selectionAsk.clear])
+  useEffect(() => { selectionAsk.clear(false) }, [sessionKey, note?.path, selectionAsk.clear])
 
   const attachmentLinks = useMemo(
     () => (note !== undefined ? extractNoteAssetLinks(note.path, note.content) : []),
@@ -144,13 +90,8 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
   )
 
   if (loading && note === undefined) {
-    return (
-      <div className="notes-surface-state">
-        <LoadingState label={t(NOTES_COPY.loadingNote)} />
-      </div>
-    )
+    return <div className="notes-surface-state"><LoadingState label={t(NOTES_COPY.loadingNote)} /></div>
   }
-
   if (error !== undefined && note === undefined) {
     return (
       <div className="notes-surface-state">
@@ -158,21 +99,14 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           <Stack gap="xs" align="start">
             <div className="break-word">{error}</div>
             <Stack direction="horizontal" gap="xs" wrap>
-              <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onRetryRead}>
-                {t(NOTES_COPY.retry)}
-              </Button>
-              {onCloseTab !== undefined ? (
-                <Button variant="secondary" size="xs" icon="x" onClick={onCloseTab}>
-                  {t(NOTES_COPY.closeTab)}
-                </Button>
-              ) : null}
+              <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onRetryRead}>{t(NOTES_COPY.retry)}</Button>
+              {onCloseTab !== undefined ? <Button variant="secondary" size="xs" icon="x" onClick={onCloseTab}>{t(NOTES_COPY.closeTab)}</Button> : null}
             </Stack>
           </Stack>
         </Callout>
       </div>
     )
   }
-
   if (note === undefined) return null
 
   if (editing) {
@@ -183,13 +117,9 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
             <Stack gap="xs" align="start">
               <div>{t(NOTES_COPY.saveConflictBody)}</div>
               <Stack direction="horizontal" gap="xs" wrap>
-                <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onReloadFromDisk}>
-                  {t(NOTES_COPY.reloadFromDisk)}
-                </Button>
+                <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onReloadFromDisk}>{t(NOTES_COPY.reloadFromDisk)}</Button>
                 {onOverwriteSave !== undefined ? (
-                  <Button variant="secondary" size="xs" icon="save" disabled={saving} onClick={onOverwriteSave}>
-                    {t(NOTES_COPY.overwriteSave)}
-                  </Button>
+                  <Button variant="secondary" size="xs" icon="save" disabled={saving} onClick={onOverwriteSave}>{t(NOTES_COPY.overwriteSave)}</Button>
                 ) : null}
               </Stack>
             </Stack>
@@ -199,41 +129,22 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           <Callout tone="err">
             <Stack gap="xs" align="start">
               <div className="break-word">{saveError}</div>
-              <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onSave}>
-                {t(NOTES_COPY.retrySave)}
-              </Button>
+              <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onSave}>{t(NOTES_COPY.retrySave)}</Button>
             </Stack>
           </Callout>
         ) : null}
         <NoteWysiwygEditor
           key={mountId ?? sessionKey ?? note.path}
-          vaultId={vaultId}
-          notePath={notePath}
-          noteTitle={note.title}
-          draftTitle={draftTitle}
-          titleError={titleError}
-          renamingTitle={renamingTitle}
-          originalContent={note.content}
-          draftContent={draftContent}
-          saving={saving}
-          isDirty={isDirty}
-          reloadSeq={reloadSeq}
-          initialFocus={initialFocus}
-          portalContainer={portalContainer}
-          onTitleDraftChange={onTitleDraftChange}
-          onCommitTitleRename={onCommitTitleRename}
-          onDraftChange={onDraftChange}
-          onComposingChange={onComposingChange}
-          onSave={onSave}
-          onCompleteEdit={onCompleteEdit}
-          onLinkClick={onLinkClick}
-          resolveImageSrc={resolveImage}
-          onUploadAsset={onUploadAsset}
-          onStageRemoveAsset={onStageRemoveAsset}
-          onSearchNotes={onSearchNotes}
-          onRewriteSelection={onRewriteSelection}
-          onBodyEditorReady={onBodyEditorReady}
-          onEditorHandleChange={onEditorHandleChange}
+          vaultId={vaultId} notePath={notePath} noteTitle={note.title} draftTitle={draftTitle}
+          titleError={titleError} renamingTitle={renamingTitle} originalContent={note.content}
+          draftContent={draftContent} saving={saving} isDirty={isDirty} reloadSeq={reloadSeq}
+          initialFocus={initialFocus} portalContainer={portalContainer}
+          onTitleDraftChange={onTitleDraftChange} onCommitTitleRename={onCommitTitleRename}
+          onDraftChange={onDraftChange} onComposingChange={onComposingChange} onSave={onSave}
+          onCompleteEdit={onCompleteEdit} onLinkClick={onLinkClick} resolveImageSrc={resolveImage}
+          onUploadAsset={onUploadAsset} onStageRemoveAsset={onStageRemoveAsset}
+          onSearchNotes={onSearchNotes} onRewriteSelection={onRewriteSelection}
+          onBodyEditorReady={onBodyEditorReady} onEditorHandleChange={onEditorHandleChange}
           loader={editorLoader}
         />
       </div>
@@ -242,49 +153,26 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
 
   return (
     <div className="notes-reader-wrap flex-col w-full min-w-0">
-      <div
-        ref={readerProseRef}
-        className="notes-reader-prose-host min-w-0"
-        {...selectionAsk.containerProps}
-      >
+      <div ref={readerProseRef} className="notes-reader-prose-host min-w-0" {...selectionAsk.containerProps}>
         {note.content.trim() === '' ? (
           <EmptyState compact title={t(NOTES_COPY.emptyBody)} />
         ) : (
-          <MarkdownView
-            text={note.content}
-            className="notes-markdown-body"
-            onLinkClick={onLinkClick}
-            resolveImage={resolveImage}
-          />
+          <MarkdownView text={note.content} className="notes-markdown-body" onLinkClick={onLinkClick} resolveImage={resolveImage} />
         )}
       </div>
-
       {onAskSelection !== undefined ? (
         <SelectionAskBar
-          open={selectionAsk.open}
-          selectionText={selectionAsk.text}
-          placement={selectionAsk.placement}
-          anchorRect={selectionAsk.anchorRect}
-          locale={locale}
-          askTitle={`${t(NOTES_COPY.askAi)} (A)`}
-          active={isActiveTab}
-          onAskSelection={(selected) => {
-            selectionAsk.clear(true)
-            onAskSelection(selected)
-          }}
+          open={selectionAsk.open} selectionText={selectionAsk.text} placement={selectionAsk.placement}
+          anchorRect={selectionAsk.anchorRect} locale={locale} askTitle={`${t(NOTES_COPY.askAi)} (A)`} active={isActiveTab}
+          onAskSelection={(selected) => { selectionAsk.clear(true); onAskSelection(selected) }}
           onDismiss={() => selectionAsk.clear(true)}
         />
       ) : null}
-
       <NoteAttachmentsStrip mode="read" locale={locale} items={attachmentLinks} onDownload={onDownloadAsset} />
-
       {onOpenNoteTarget !== undefined && (note.backlinks?.length ?? 0) > 0 ? (
         <NoteBacklinksSection
-          locale={locale}
-          backlinks={note.backlinks ?? []}
-          vaultLabels={vaultLabels}
-          currentVaultId={vaultId}
-          onOpenNote={onOpenNoteTarget}
+          locale={locale} backlinks={note.backlinks ?? []} vaultLabels={vaultLabels}
+          currentVaultId={vaultId} onOpenNote={onOpenNoteTarget}
         />
       ) : null}
     </div>

@@ -1,13 +1,6 @@
 /**
  * Unified composer `+` menu item (`COMPOSER_MENU_SLOT`) for silent conversation
  * distillation into `builtin:notes` (`ComposerCaptureMenuItem`).
- *
- * - Hidden when `conversation === undefined` (standby drafts have no saved
- *   conversation entries yet);
- * - On click: closes the menu immediately and invokes `capture_conversation`
- *   silently (zero blocking confirmation modal and zero split-screen interruption!),
- *   notifying the user with the captured note's title and path.
- *
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -23,7 +16,6 @@ export interface CaptureConversationResult {
 }
 
 export interface ComposerCaptureMenuItemProps extends ComposerMenuSlotProps {
-  /** Optional callback invoked after capture succeeds (useful for host hooks or tests). */
   onCaptured?: (result: CaptureConversationResult) => void
 }
 
@@ -37,76 +29,52 @@ const CAPTURE_MENU_COPY = {
 
 function parseCaptureResult(raw: unknown): CaptureConversationResult {
   if (typeof raw !== 'object' || raw === null) return {}
-  const record = raw as Record<string, unknown>
+  const r = raw as Record<string, unknown>
   return {
-    ...(typeof record.vault === 'string' ? { vault: record.vault } : {}),
-    ...(typeof record.path === 'string' ? { path: record.path } : {}),
-    ...(typeof record.title === 'string' ? { title: record.title } : {}),
-    ...(typeof record.target === 'string' ? { target: record.target } : {}),
+    ...(typeof r.vault === 'string' ? { vault: r.vault } : {}),
+    ...(typeof r.path === 'string' ? { path: r.path } : {}),
+    ...(typeof r.title === 'string' ? { title: r.title } : {}),
+    ...(typeof r.target === 'string' ? { target: r.target } : {}),
   }
 }
 
 function formatCapturedNotice(result: CaptureConversationResult, locale: HelmxLocale): string {
   const title = result.title?.trim() ?? ''
   const notePath = result.path?.trim() ?? ''
-  if (title !== '' && notePath !== '') {
-    return locale === 'zh-CN'
-      ? `已沉淀到笔记：${title} (${notePath})`
-      : `Captured to notes: ${title} (${notePath})`
-  }
-  const label = title || notePath
-  if (label === '') {
-    return resolveLocalizedText(CAPTURE_MENU_COPY.capturedFallback, locale)
-  }
-  return locale === 'zh-CN' ? `已沉淀到笔记：${label}` : `Captured to notes: ${label}`
+  const detail = title && notePath ? `${title} (${notePath})` : title || notePath
+  if (detail === '') return resolveLocalizedText(CAPTURE_MENU_COPY.capturedFallback, locale)
+  return locale === 'zh-CN' ? `已沉淀到笔记：${detail}` : `Captured to notes: ${detail}`
 }
 
-export function ComposerCaptureMenuItem(props: ComposerCaptureMenuItemProps): ReactNode {
-  const { conversation, onCloseMenu, disabled, onCaptured } = props
+export function ComposerCaptureMenuItem({
+  conversation, onCloseMenu, disabled, onCaptured,
+}: ComposerCaptureMenuItemProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const [pending, setPending] = useState(false)
   const inFlightRef = useRef(false)
   const mountedRef = useRef(true)
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
-  if (conversation === undefined) {
-    return null
-  }
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
+  if (conversation === undefined) return null
 
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
 
   const handleCapture = async (): Promise<void> => {
     if (inFlightRef.current || disabled === true) return
     inFlightRef.current = true
-    if (mountedRef.current) {
-      setPending(true)
-    }
+    if (mountedRef.current) setPending(true)
     onCloseMenu?.()
-
     try {
-      const raw = await ctx.callAction(
-        'capture_conversation',
-        { conversationId: conversation.id },
-        { conversationId: conversation.id },
-      )
+      const raw = await ctx.callAction('capture_conversation', { conversationId: conversation.id }, { conversationId: conversation.id })
       const result = parseCaptureResult(raw)
       ctx.notify(formatCapturedNotice(result, locale), 'info')
       onCaptured?.(result)
     } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err)
-      ctx.notify(`${t(CAPTURE_MENU_COPY.failedPrefix)}${detail}`, 'error')
+      ctx.notify(`${t(CAPTURE_MENU_COPY.failedPrefix)}${err instanceof Error ? err.message : String(err)}`, 'error')
     } finally {
       inFlightRef.current = false
-      if (mountedRef.current) {
-        setPending(false)
-      }
+      if (mountedRef.current) setPending(false)
     }
   }
 
@@ -117,9 +85,7 @@ export function ComposerCaptureMenuItem(props: ComposerCaptureMenuItemProps): Re
       description={pending ? t(CAPTURE_MENU_COPY.capturing) : t(CAPTURE_MENU_COPY.description)}
       disabled={disabled === true || pending}
       data-notes-capture-menu-item="true"
-      onSelect={() => {
-        void handleCapture()
-      }}
+      onSelect={() => void handleCapture()}
     >
       {t(CAPTURE_MENU_COPY.label)}
     </DropdownMenuItem>

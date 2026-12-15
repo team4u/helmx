@@ -20,38 +20,25 @@ export interface NoteAttachmentsStripProps {
 }
 
 export function NoteAttachmentsStrip({
-  mode,
-  locale,
-  items,
-  disabled = false,
-  className,
-  onDownload,
-  onRemove,
+  mode, locale, items, disabled = false, className, onDownload, onRemove,
 }: NoteAttachmentsStripProps): ReactNode {
   const t = usePluginTranslator()
   const [downloadingAssetPath, setDownloadingAssetPath] = useState<string | null>(null)
 
-  if (items.length === 0) return null
-  if (mode === 'read' && onDownload === undefined) return null
-  if (mode === 'edit' && onRemove === undefined) return null
+  if (items.length === 0 || (mode === 'read' && onDownload === undefined) || (mode === 'edit' && onRemove === undefined)) {
+    return null
+  }
 
   const handleDownloadClick = async (assetPath: string, filename: string): Promise<void> => {
     if (onDownload === undefined) return
     setDownloadingAssetPath(assetPath)
-    try {
-      await onDownload(assetPath, filename)
-    } finally {
-      setDownloadingAssetPath((prev) => (prev === assetPath ? null : prev))
-    }
+    try { await onDownload(assetPath, filename) }
+    finally { setDownloadingAssetPath((prev) => (prev === assetPath ? null : prev)) }
   }
 
   return (
     <section
-      className={
-        className !== undefined && className !== ''
-          ? `notes-attachments-strip flex-col gap-2 divider-t ${className}`
-          : 'notes-attachments-strip flex-col gap-2 divider-t'
-      }
+      className={className ? `notes-attachments-strip flex-col gap-2 divider-t ${className}` : 'notes-attachments-strip flex-col gap-2 divider-t'}
       aria-label={t(NOTES_COPY.attachmentsHeading)}
     >
       <div className="notes-attachments-head text-muted">
@@ -62,27 +49,19 @@ export function NoteAttachmentsStrip({
       <div className="notes-attachments-list flex-col" role="list">
         {items.map((item) => (
           <div key={item.assetPath} className="notes-attachment-item flex-between min-w-0" role="listitem">
-            <span className="notes-attachment-name mono truncate min-w-0" title={item.assetPath}>
-              {item.name}
-            </span>
+            <span className="notes-attachment-name mono truncate min-w-0" title={item.assetPath}>{item.name}</span>
             <div className="notes-attachment-actions shrink-0">
               {mode === 'read' ? (
                 <Button
-                  variant="secondary"
-                  size="xs"
-                  icon="download"
-                  pending={downloadingAssetPath === item.assetPath}
-                  disabled={downloadingAssetPath === item.assetPath}
+                  variant="secondary" size="xs" icon="download"
+                  pending={downloadingAssetPath === item.assetPath} disabled={downloadingAssetPath === item.assetPath}
                   onClick={() => void handleDownloadClick(item.assetPath, item.name)}
                 >
                   {t(NOTES_COPY.downloadAttachment)}
                 </Button>
               ) : (
                 <Button
-                  variant="ghost"
-                  size="xs"
-                  icon="trash-2"
-                  disabled={disabled}
+                  variant="ghost" size="xs" icon="trash-2" disabled={disabled}
                   aria-label={notesRemoveAttachmentAria(item.name, locale)}
                   onClick={() => onRemove?.(item.assetPath)}
                 >
