@@ -53,11 +53,11 @@ Expression syntax: `{$data.path.to.value}`, `{$data["dashed-key"][0]}`, or JSON 
 
 ## Validate before replying
 
-`builtin:json-render.validate_spec` runs the same validator the Web renderer uses (no side effects):
+`builtin:json-render.validate_spec` (`visibility: public`, `idempotent: true`, not exposed as a model tool) runs the same validator the Web renderer uses -- components, props, action directives, bind/scope rules and resource budgets -- with no side effects:
 
-- Agent: `run_action({ actionId: "builtin:json-render.validate_spec", input: { spec: <object> } })` or `input: { specJson: "<raw JSON text>" }` (exactly one of the two; parse errors come back as issues, not failures).
-- Terminal: the action maps to a dynamic CLI command (`helmx actions list --json` shows the exact path and flags, `helmx <group> <command> --help` the full options); pass `--input '{"spec":{...}}'` or the raw-JSON flag.
-- The result is `{ ok, issues: [{ path, code, message, severity }], stats, limits, components, actionTypes }`. `ok: true` means no `error`-level issues; warnings keep rendering but should still be fixed before replying.
+- Agent: `run_action({ actionId: "builtin:json-render.validate_spec", input: { spec: <object> } })` or `input: { specJson: "<raw JSON text>" }` (exactly one of the two; JSON parse errors come back as an issue, not a failure). `checkActions` (default `true`) also verifies `helmx:action` references against the live action catalog.
+- Terminal: `helmx json-render validate '<json>'`, `helmx json-render validate ./card.ui`, `helmx json-render validate --spec-file card.ui`, or `helmx json-render validate --input '{"spec":{...}}'`; add `--json` for the raw result. `helmx json-render validate --help` lists every flag.
+- Result: `{ ok, issues: [{ path, code, message, severity }], stats: { nodes, depth, components }, limits, components, actionTypes }` with JSON-Path diagnostics (`/children/0/props/rows`). Fix every `error` issue (unknown component, missing required prop, invalid action, dangerous navigation target, prototype bind key, budget overflow); `warning`s still render (unknown props, undeclared scopes, truncated tables/charts) but should be fixed too. Invalid subtrees degrade locally at render time (valid siblings are kept); a valid Spec is always preferable.
 
 Run it for any spec with more than a few nodes, with tables/charts, or with `bind`/`state`/`resultKey`. Fix every issue before replying; `ok: false` means the Web will show a degraded callout instead of the card.
 
@@ -97,7 +97,3 @@ Run it for any spec with more than a few nodes, with tables/charts, or with `bin
   ]
 }
 ```
-
-## Validate before emitting (recommended)
-
-Before sending a non-trivial card, validate the Spec against the shared contract (components, props, action directives, bind/scope rules, and resource budgets) with the plugin action `builtin:json-render.validate_spec` (`run_action({ actionId: "builtin:json-render.validate_spec", input: { specJson: "<raw JSON>" } })`, or `helmx json-render validate '<json>'` / `helmx json-render validate --spec-file card.ui`). It returns `{ ok, issues[{path, code, message, severity}], stats, limits, components, actionTypes }` with JSON-Path diagnostics; fix every `error` issue (unknown component, missing required prop, invalid action, dangerous navigation target, prototype bind key, budget overflow) and keep `warning`s in mind. Invalid subtrees degrade locally at render time (valid siblings are kept), but a valid Spec is always preferable.

@@ -8,31 +8,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { test } from 'vitest'
 import { fileURLToPath } from 'node:url'
-
-/**
- * 校验契约模块由 @schema 独占维护（`json-render/spec-contract.ts`，与 `validate_spec` 动作同源）。
- * 该提交尚未合入本分支时整个文件显式 skip（带理由），合入后自动生效；届时把此处的动态 import 换成静态 import。
- */
-interface SpecIssue { path: string; code: string; message: string; severity: 'error' | 'warning' }
-interface SpecContract {
-  validateSpec(spec: unknown, options?: { knownActions?: ReadonlySet<string> }): { ok: boolean; issues: SpecIssue[] }
-  SPEC_COMPONENT_NAMES: readonly string[]
-  SPEC_LIMITS: { maxTableRows: number; maxTableColumns: number; maxChartPoints: number; maxChartSeries: number }
-}
-const SPEC_CONTRACT_MODULE = '../src/json-render/spec-contract.js'
-const loadContract = async (): Promise<SpecContract | null> => {
-  try {
-    return (await import(/* @vite-ignore */ SPEC_CONTRACT_MODULE)) as SpecContract
-  } catch {
-    return null
-  }
-}
-const contract: SpecContract | null = await loadContract()
-const SKIP_REASON = 'json-render/spec-contract.ts (validate_spec 校验契约) 尚未合入本分支'
-const requireContract = (t: { skip: (reason: string) => void }): SpecContract => {
-  if (contract === null) t.skip(SKIP_REASON)
-  return contract as SpecContract
-}
+import { SPEC_COMPONENT_NAMES, SPEC_LIMITS, validateSpec } from '../src/json-render/spec-contract.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const read = (rel: string): string => readFileSync(resolve(here, '../../..', rel), 'utf8')
@@ -66,13 +42,11 @@ function extractUiBlocks(label: string, markdown: string): UiBlock[] {
 
 const allBlocks: UiBlock[] = DOC_SOURCES.flatMap(({ label, rel }) => extractUiBlocks(label, read(rel)))
 
-test('文档与技能中存在可校验的 ```ui 示例块', (t) => {
-  requireContract(t)
+test('文档与技能中存在可校验的 ```ui 示例块', () => {
   assert.ok(allBlocks.length >= 10, `expected at least 10 ui example blocks, got ${allBlocks.length}`)
 })
 
-test('每个 ```ui 示例都通过真实 validateSpec（零 error 级诊断）', (t) => {
-  const { validateSpec } = requireContract(t)
+test('每个 ```ui 示例都通过真实 validateSpec（零 error 级诊断）', () => {
   const failures: string[] = []
   for (const block of allBlocks) {
     const result = validateSpec(block.spec, { knownActions: KNOWN_ACTIONS })
@@ -84,8 +58,7 @@ test('每个 ```ui 示例都通过真实 validateSpec（零 error 级诊断）',
   assert.deepEqual(failures, [], `examples must validate:\n${failures.join('\n')}`)
 })
 
-test('示例中的 ```ui 块 JSON 可解析且非警告级诊断为零', (t) => {
-  const { validateSpec } = requireContract(t)
+test('示例中的 ```ui 块 JSON 可解析且非警告级诊断为零', () => {
   // JSON.parse 已在提取阶段执行；这里保证 warning 也为零，避免文档示例带着「未知属性」类提示。
   const warnings: string[] = []
   for (const block of allBlocks) {
@@ -97,8 +70,9 @@ test('示例中的 ```ui 块 JSON 可解析且非警告级诊断为零', (t) => 
   assert.deepEqual(warnings, [], `examples must not carry warnings:\n${warnings.join('\n')}`)
 })
 
-test('示例集合覆盖全部已注册组件', (t) => {
-  const { SPEC_COMPONENT_NAMES } = requireContract(t)
+test('示例集合覆盖全部已注册的聊天可用组件（Slot 仅插件视图可用，无聊天示例）', () => {
+  // Slot 依赖插件宿主（ctx.ui.slot 贡献），聊天 ui 块无宿主只能渲染 Callout，因此不设聊天示例；components.md 已写明。
+  const CHAT_ONLY_EXEMPT = new Set(['Slot'])
   const used = new Set<string>()
   const visit = (node: unknown): void => {
     if (node === null || typeof node !== 'object') return
@@ -109,12 +83,11 @@ test('示例集合覆盖全部已注册组件', (t) => {
     for (const value of Object.values(rec)) visit(value)
   }
   for (const block of allBlocks) visit(block.spec)
-  const missing = SPEC_COMPONENT_NAMES.filter((name) => !used.has(name))
+  const missing = SPEC_COMPONENT_NAMES.filter((name) => !used.has(name) && !CHAT_ONLY_EXEMPT.has(name))
   assert.deepEqual(missing, [], `registered components without any documented example: ${missing.join(', ')}`)
 })
 
-test('components.md 写明的限额与校验器常量一致', (t) => {
-  const { SPEC_LIMITS } = requireContract(t)
+test('components.md 写明的限额与校验器常量一致', () => {
   const components = read(`${SKILL_DIR}/references/components.md`)
   for (const [label, value] of [
     ['MAX_TABLE_ROWS', SPEC_LIMITS.maxTableRows],
