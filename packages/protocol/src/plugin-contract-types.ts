@@ -93,6 +93,7 @@ export interface ActionManifest extends PluginPromptFields {
   presentationMetaSchema?: JsonSchema
   exposeToPrompt?: boolean
   idempotent?: boolean
+  readOnly?: boolean
   cli?: PluginActionCliSpec
   scope?: ConversationScope
 }

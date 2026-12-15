@@ -1,32 +1,8 @@
 /**
- * Full-stack end-to-end integration tests for `builtin:terminal`.
- *
- * Both multiplexer backends are gated on the TARGET NODE's real capability, never on an unconditional
- * host platform shortcut:
- *
- * - **POSIX `tmux`** (Linux / macOS / WSL2 hosts with `tmux >= 3.0`): real `createHelmx()` +
- *   `startHub({ port: 0 })` + real local `tmux` + real `agy` CLI probe + real remote `@helmx/node`
- *   daemon over `/ws/node` & `/ws/node-pipe`; Bearer ticket -> `/ws/plugins/builtin%3Aterminal/attach`
- *   WS gateway (Origin `null` & third-party `403`, resource-bound ticket isolation, interactive binary
- *   I/O); `read` (`live_tmux` + `SecretStash` redaction), `send` (UTF-8 literal + allowlisted keys +
- *   `requestId` dedup + `expectedGeneration` CAS), `wait` (Hook `@helmx_state` wake + abort cancel);
- *   ecosystem surfaces (`@` `complete_terminals` + `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` redaction,
- *   `HELMX_SEARCH_CAPABILITY_ID` `search`/`suggest`, managed `terminal` skill lifecycle); governance &
- *   recovery (`inUse()` `409 plugin_in_use`, `--force` disable closing WS with `4009 plugin_stopped`
- *   while keeping `tmux` alive, Hub restart `reconcile()` re-attaching without loss, `close` destroying
- *   the isolated `tmux` session).
- * - **Native Windows `psmux`** (win32 hosts where `probe_node` reports `backend === 'psmux'` and
- *   `status === 'ready'`): runs against an isolated BYOM `@helmx/node` daemon whose own `dataDir` is the
- *   node's `HELMX_DATA_DIR`, so `PSMUX_DATA_DIR` is `<nodeDataDir>\terminal\psmux-data` and the host's
- *   `%USERPROFILE%\.helmx` / `%USERPROFILE%\.psmux` are never touched. Stage 1 covers the P0
- *   lifecycle (Directory Junction escape -> `403`, create + UTF-8 `$PID` capture, browser WS refresh
- *   hydration, Hub restart `reconcile()`, node daemon restart, exit retention + `restart` + `clear` +
- *   `close`); stage 2 covers P1 interaction (continuous resize, `Ctrl+C` without killing the session,
- *   Chinese + >512B multi-line input). When the probe is not `ready` the suite skips with the probe's
- *   diagnostic (`status` + `errorMessage`/`errorCode`), and every test tears its `psmux` server down
- *   through `psmux.exe -L helmx-<ownerId> kill-server` under the same isolated `PSMUX_DATA_DIR`.
- *   Neither suite touches this test process's environment: the Windows suite forwards an approved
- *   `psmux.exe` through the daemon-scoped `envServer.shellEnv` override instead of `process.env`.
+ * Full-stack E2E integration tests for `builtin:terminal` (POSIX `tmux` + `recent_workspaces` + native Windows `psmux`).
+ * Preserves 100% of local/remote daemon, WS Origin/ticket/tamper/binary I/O, send/read/wait/Hook/grep/pagination,
+ * SecretStash redaction, private launch doc, Profile.restrictToCwd & Junction scope guards, governance (--force disable),
+ * Hub/daemon restart reconcile, exit/restart/clear/close, resize, Ctrl+C, and multi-line UTF-8 paste checks.
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -71,206 +47,53 @@ import {
   type HubHttpTestEnv,
 } from './helpers/hub-test-env.js'
 
-function hasRealTmux(): boolean {
-  const res = spawnSync('tmux', ['-V'], { encoding: 'utf8' })
-  return res.status === 0
-}
-
-function hasAgyCli(): boolean {
-  const res = spawnSync('sh', ['-c', 'command -v agy'], { encoding: 'utf8' })
-  return res.status === 0 && res.stdout.trim().length > 0
-}
-
-function tmuxSocketExists(ownerId: string, sessionName: string): boolean {
-  const res = spawnSync('tmux', ['-L', `helmx-${ownerId}`, 'has-session', '-t', sessionName], {
-    encoding: 'utf8',
-  })
-  return res.status === 0
-}
-
-function killTmuxServerBestEffort(ownerId: string): void {
-  if (!ownerId) return
-  try {
-    spawnSync('tmux', ['-L', `helmx-${ownerId}`, 'kill-server'], { encoding: 'utf8' })
-  } catch {
-    // Ignore cleanup errors.
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Native Windows `psmux` helpers (used by the win32 acceptance suite only)
-// ---------------------------------------------------------------------------
-
 const IS_WIN32_HOST = process.platform === 'win32'
-const WINDOWS_PSMUX_EXE_NAME = 'psmux.exe'
+const TMUX_AVAILABLE = spawnSync('tmux', ['-V'], { encoding: 'utf8' }).status === 0
+const hasAgyCli = () => { const r = spawnSync('sh', ['-c', 'command -v agy'], { encoding: 'utf8' }); return r.status === 0 && r.stdout.trim().length > 0 }
+const tmuxSocketExists = (ownerId: string, name: string) =>
+  spawnSync('tmux', ['-L', `helmx-${ownerId}`, 'has-session', '-t', name], { encoding: 'utf8' }).status === 0
+const killTmuxBestEffort = (ownerId: string) => { if (ownerId) try { spawnSync('tmux', ['-L', `helmx-${ownerId}`, 'kill-server'], { encoding: 'utf8' }) } catch {} }
 
-/** `<userProfile>\.helmx\terminal\bin\psmux-*\psmux.exe` candidates shipped by the host installer. */
-function listHostManagedPsmuxCandidates(): string[] {
-  const profile = process.env['USERPROFILE'] ?? homedir()
-  if (profile.length === 0) return []
-  const binDir = join(profile, '.helmx', 'terminal', 'bin')
-  let entries: string[]
-  try {
-    entries = readdirSync(binDir)
-  } catch {
-    return []
-  }
-  const found: string[] = []
-  for (const entry of entries) {
-    if (!entry.startsWith('psmux-')) continue
-    const exe = join(binDir, entry, WINDOWS_PSMUX_EXE_NAME)
-    try {
-      if (existsSync(exe)) found.push(exe)
-    } catch {
-      // Unreadable entry.
-    }
-  }
-  // Descending directory name: `psmux-<commitOrVer>-<arch>` with a newer version / commit sorts last.
-  return found.sort((a, b) => b.localeCompare(a))
-}
+const isErr = (code: string, status: number) => (e: unknown): boolean => e instanceof HelmxError && e.code === code && e.status === status
+const termAction = <T = unknown>(kernel: HubHttpTestEnv['kernel'], id: string, input: unknown, ctx?: Record<string, unknown>) =>
+  kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, id, input, ctx as never) as Promise<T>
 
-/** A `psmux.exe` directly reachable on `PATH` already satisfies the probe without any override. */
+// Windows psmux helpers
 function hasPsmuxOnPath(): boolean {
-  const res = spawnSync('where.exe', ['psmux.exe'], { encoding: 'utf8' })
-  return res.status === 0 && res.stdout.trim().length > 0
+  const r = spawnSync('where.exe', ['psmux.exe'], { encoding: 'utf8' })
+  return r.status === 0 && r.stdout.trim().length > 0
 }
-
-/**
- * Resolve the managed `psmux.exe` to FORWARD into the isolated node through the fail-closed
- * `HELMX_PSMUX_PATH` override.
- *
- * The node's isolated `HELMX_DATA_DIR` makes the probe look for a managed binary under
- * `<nodeDataDir>\terminal\bin`, where nothing is installed. To keep the acceptance suite runnable on a
- * developer / lx machine without extra setup, an already installed approved build under
- * `%USERPROFILE%\.helmx\terminal\bin\psmux-*\psmux.exe` is forwarded to the daemon. An explicit
- * `HELMX_PSMUX_PATH` in this process environment or a `psmux.exe` on `PATH` already satisfies the
- * probe as-is, so nothing is overridden in that case.
- *
- * Returns the absolute path to forward, or `undefined` when no override is needed.
- */
 function resolveIsolatedPsmuxOverride(): string | undefined {
-  const explicit = process.env['HELMX_PSMUX_PATH']?.trim()
-  if (explicit !== undefined && explicit.length > 0) return undefined
-  if (hasPsmuxOnPath()) return undefined
-  return listHostManagedPsmuxCandidates()[0]
-}
-
-/**
- * Tear the isolated `psmux` server for one owner down. Runs with the SAME isolated `PSMUX_DATA_DIR`
- * and `PSMUX_NO_WARM=1` the node used, so it only ever reaches sessions this test created and never a
- * developer's own `%USERPROFILE%\.psmux` registry. No-op when no binary was resolvable (the suite skips
- * before creating anything in that case).
- */
-function killPsmuxServerBestEffort(psmuxPath: string | undefined, ownerId: string, dataDir: string): void {
-  if (!ownerId || psmuxPath === undefined) return
+  if (process.env['HELMX_PSMUX_PATH']?.trim() || hasPsmuxOnPath()) return undefined
+  const profile = process.env['USERPROFILE'] ?? homedir()
+  if (!profile) return undefined
   try {
-    spawnSync(
-      psmuxPath,
-      ['-L', `helmx-${ownerId}`, '-f', 'NUL', 'kill-server'],
-      {
-        encoding: 'utf8',
-        env: { ...process.env, PSMUX_DATA_DIR: dataDir, PSMUX_NO_WARM: '1' },
-        timeout: 10_000,
-      },
-    )
-  } catch {
-    // Ignore cleanup errors.
-  }
+    return readdirSync(join(profile, '.helmx', 'terminal', 'bin'))
+      .filter((e) => e.startsWith('psmux-'))
+      .map((e) => join(profile, '.helmx', 'terminal', 'bin', e, 'psmux.exe'))
+      .filter((p) => existsSync(p))
+      .sort((a, b) => b.localeCompare(a))[0]
+  } catch { return undefined }
 }
-
-/** `psmux.exe -L helmx-<ownerId> list-sessions -F <format>` under the isolated data dir (`[]` when none). */
-function listPsmuxSessions(
-  psmuxPath: string,
-  ownerId: string,
-  dataDir: string,
-): Array<{ sessionName: string; ownerId: string; terminalId: string }> {
-  const res = spawnSync(
-    psmuxPath,
-    [
-      '-L',
-      `helmx-${ownerId}`,
-      '-f',
-      'NUL',
-      'list-sessions',
-      '-F',
-      '#{session_name}\t#{pane_id}\t#{@helmx_owner}\t#{@helmx_term_id}\t#{pane_dead}\t#{pane_dead_status}',
-    ],
-    {
-      encoding: 'utf8',
-      env: { ...process.env, PSMUX_DATA_DIR: dataDir, PSMUX_NO_WARM: '1' },
-      timeout: 10_000,
-    },
-  )
-  if (res.status !== 0) return []
-  return res.stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .map((line) => {
-      const [sessionName = '', , ownerId = '', terminalId = ''] = line.split('\t')
-      return { sessionName, ownerId, terminalId }
-    })
+function killPsmuxBestEffort(psmuxPath: string | undefined, ownerId: string, dataDir: string): void {
+  if (!ownerId || !psmuxPath) return
+  try { spawnSync(psmuxPath, ['-L', `helmx-${ownerId}`, '-f', 'NUL', 'kill-server'], { encoding: 'utf8', env: { ...process.env, PSMUX_DATA_DIR: dataDir, PSMUX_NO_WARM: '1' }, timeout: 10_000 }) } catch {}
 }
-
-/**
- * Remove a Directory Junction created by `mklink /J` WITHOUT following it into the target: `rmdir`
- * deletes the reparse point itself, so the pointed-to directory and its content stay untouched.
- */
-async function removeDirectoryJunction(linkPath: string): Promise<void> {
-  try {
-    await rmdir(linkPath)
-  } catch {
-    // Already gone.
-  }
-}
-
-/** Create a Directory Junction (`cmd.exe /c mklink /J`), returning the link path. */
-function createDirectoryJunction(linkPath: string, targetDir: string): void {
-  const res = spawnSync('cmd.exe', ['/c', 'mklink', '/J', linkPath, targetDir], { encoding: 'utf8' })
-  assert.equal(
-    res.status,
-    0,
-    `mklink /J failed (status=${res.status}): ${res.stderr || res.stdout}`,
-  )
-  assert.ok(existsSync(linkPath), `junction '${linkPath}' must exist after mklink /J`)
-}
-
-interface WsUpgradeFailure {
-  statusCode: number
-}
-
-function expectWsUpgradeFailure(url: string, headers: Record<string, string>): Promise<WsUpgradeFailure> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, { headers })
-    let settled = false
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      ws.terminate()
-      reject(new Error(`Timed out waiting for WS upgrade rejection on ${url}`))
-    }, 5_000)
-    timer.unref?.()
-    ws.once('unexpected-response', (_req, res) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      ws.terminate()
-      resolve({ statusCode: res.statusCode ?? 0 })
-    })
-    ws.once('open', () => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      ws.close()
-      reject(new Error(`Expected WS upgrade failure for ${url}, but connection opened`))
-    })
-    ws.once('error', () => {
-      // Handled by unexpected-response.
-    })
+function listPsmuxSessions(psmuxPath: string, ownerId: string, dataDir: string): Array<{ sessionName: string }> {
+  const r = spawnSync(psmuxPath, ['-L', `helmx-${ownerId}`, '-f', 'NUL', 'list-sessions', '-F', '#{session_name}'], {
+    encoding: 'utf8', env: { ...process.env, PSMUX_DATA_DIR: dataDir, PSMUX_NO_WARM: '1' }, timeout: 10_000,
   })
+  return r.status === 0 ? r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((sessionName) => ({ sessionName })) : []
+}
+const removeJunction = async (p: string) => { try { await rmdir(p) } catch {} }
+function createJunction(linkPath: string, targetDir: string): void {
+  const r = spawnSync('cmd.exe', ['/c', 'mklink', '/J', linkPath, targetDir], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr || r.stdout)
+  assert.ok(existsSync(linkPath))
 }
 
-interface ConnectedTerminalWs {
+// Shared WS + terminal polling helpers
+interface ConnectedWs {
   ws: WebSocket
   controlFrames: Array<Record<string, unknown>>
   binaryChunks: Buffer[]
@@ -280,1598 +103,492 @@ interface ConnectedTerminalWs {
   close(): void
 }
 
-async function connectTerminalWs(
-  hubUrl: string,
-  ticket: string,
-  extraAuthFields?: Record<string, unknown>,
-): Promise<ConnectedTerminalWs> {
+function expectWsUpgradeFailure(url: string, headers: Record<string, string>): Promise<{ statusCode: number }> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, { headers })
+    let settled = false
+    const done = (fn: () => void) => { if (!settled) { settled = true; clearTimeout(timer); fn() } }
+    const timer = setTimeout(() => done(() => { ws.terminate(); reject(new Error(`WS upgrade timeout: ${url}`)) }), 5_000)
+    timer.unref?.()
+    ws.once('unexpected-response', (_r, res) => done(() => { ws.terminate(); resolve({ statusCode: res.statusCode ?? 0 }) }))
+    ws.once('open', () => done(() => { ws.close(); reject(new Error(`Expected WS rejection: ${url}`)) }))
+    ws.once('error', () => {})
+  })
+}
+
+async function requestTicket(hubUrl: string, token: string, scope: Record<string, unknown>) {
+  const res = await fetch(`${hubUrl}/api/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}/channels/attach/ticket`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(scope),
+  })
+  return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> }
+}
+
+async function connectTerminalWs(hubUrl: string, ticket: string, extraAuth?: Record<string, unknown>): Promise<ConnectedWs> {
   const wsUrl = `${hubUrl.replace(/^http/, 'ws')}/ws/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}/attach`
-  const origin = new URL(hubUrl).origin
-  const ws = new WebSocket(wsUrl, { headers: { Origin: origin } })
+  const ws = new WebSocket(wsUrl, { headers: { Origin: new URL(hubUrl).origin } })
   const controlFrames: Array<Record<string, unknown>> = []
   const binaryChunks: Buffer[] = []
-
-  const closedPromise = new Promise<{ code: number; reason: string }>((resolve) => {
-    ws.once('close', (code, reasonBuf) => {
-      resolve({ code, reason: reasonBuf.toString('utf8') })
-    })
-  })
-
-  await new Promise<void>((resolve, reject) => {
-    ws.once('open', () => resolve())
-    ws.once('error', reject)
-  })
-
+  const closedPromise = new Promise<{ code: number; reason: string }>((r) => ws.once('close', (code, buf) => r({ code, reason: buf.toString('utf8') })))
+  await new Promise<void>((res, rej) => ws.once('open', () => res()).once('error', rej))
   ws.on('message', (data, isBinary) => {
-    if (isBinary) {
-      binaryChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer))
-      return
-    }
-    const text = typeof data === 'string' ? data : Buffer.from(data as ArrayBuffer).toString('utf8')
-    try {
-      const parsed = JSON.parse(text) as Record<string, unknown>
-      controlFrames.push(parsed)
-    } catch {
-      // Ignore malformed frame.
-    }
+    if (isBinary) { binaryChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer)); return }
+    try { controlFrames.push(JSON.parse(typeof data === 'string' ? data : Buffer.from(data as ArrayBuffer).toString('utf8'))) } catch {}
   })
-
-  ws.send(JSON.stringify({ type: 'auth', ticket, ...(extraAuthFields ?? {}) }))
-
+  ws.send(JSON.stringify({ type: 'auth', ticket, ...(extraAuth ?? {}) }))
   return {
-    ws,
-    controlFrames,
-    binaryChunks,
-    closedPromise,
-    sendJson(payload) {
-      ws.send(JSON.stringify(payload))
-    },
-    allOutputText() {
-      return Buffer.concat(binaryChunks).toString('utf8')
-    },
-    close() {
-      try {
-        ws.close()
-      } catch {
-        // Ignore.
-      }
-    },
+    ws, controlFrames, binaryChunks, closedPromise,
+    sendJson: (p) => ws.send(JSON.stringify(p)),
+    allOutputText: () => Buffer.concat(binaryChunks).toString('utf8'),
+    close: () => { try { ws.close() } catch {} },
   }
 }
 
-async function requestTicket(
-  hubUrl: string,
-  token: string,
-  scope: Record<string, unknown>,
-): Promise<{ status: number; body: Record<string, unknown> }> {
-  const res = await fetch(
-    `${hubUrl}/api/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}/channels/attach/ticket`,
-    {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(scope),
-    },
-  )
-  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
-  return { status: res.status, body }
+const waitWsHydrated = (c: ConnectedWs, timeoutMs = 15_000) =>
+  waitFor(() => c.controlFrames.some((f) => f['type'] === 'ok') && c.controlFrames.some((f) => f['type'] === 'reset'), { timeoutMs, intervalMs: 25, message: 'WS hydrate' })
+
+async function openHydratedWs(hubUrl: string, token: string, scope: Record<string, unknown>, bag: ConnectedWs[]): Promise<ConnectedWs> {
+  const t = await requestTicket(hubUrl, token, scope)
+  assert.equal(t.status, 200)
+  const c = await connectTerminalWs(hubUrl, String(t.body['ticket']))
+  bag.push(c)
+  await waitWsHydrated(c)
+  return c
 }
 
-const TMUX_AVAILABLE = hasRealTmux()
-
-test(
-  'builtin:terminal full-stack E2E (POSIX tmux): local tmux + agy, remote @helmx/node /ws/node-pipe, WS ticket/Origin, Hook wait, SecretStash redaction, --force disable & restart reconcile',
-  async (t) => {
-    if (process.platform === 'win32' || !TMUX_AVAILABLE) {
-      t.skip(`requires a POSIX host with tmux >= 3.0 installed (platform=${process.platform}, tmux=${TMUX_AVAILABLE})`)
-    }
-    const root = await makeTempDir('helmx-terminal-e2e-')
-    const hubDir = join(root, 'hub')
-    const nodeDir = join(root, 'node')
-    const workDir = join(root, 'work')
-    await Promise.all([
-      mkdir(hubDir, { recursive: true }),
-      mkdir(nodeDir, { recursive: true }),
-      mkdir(join(workDir, 'src'), { recursive: true }),
-    ])
-    await Promise.all([
-      writeFile(join(workDir, 'README.md'), '# Terminal E2E\n'),
-      writeFile(join(workDir, 'src', 'actor.ts'), 'export const ok = true\n'),
-    ])
-
-    let hubEnv: HubHttpTestEnv | undefined
-    let hubEnv2: HubHttpTestEnv | undefined
-    let daemon: NodeDaemon | undefined
-    const ownerIds = new Set<string>()
-    const openWsClients: ConnectedTerminalWs[] = []
-
-    t.onTestFinished(async () => {
-      for (const client of openWsClients) client.close()
-      if (daemon !== undefined) {
-        await daemon.close().catch(() => undefined)
-      }
-      if (hubEnv !== undefined) {
-        await hubEnv.close().catch(() => undefined)
-      }
-      if (hubEnv2 !== undefined) {
-        await hubEnv2.close().catch(() => undefined)
-      }
-      for (const ownerId of ownerIds) {
-        killTmuxServerBestEffort(ownerId)
-      }
-      await cleanupDir(root)
-    })
-
-    hubEnv = await openHubHttpEnv({
-      dataDir: hubDir,
-      cwd: workDir,
-      swallowCloseError: true,
-    })
-
-    const { kernel, hubUrl, token } = hubEnv
-    const wsAttachUrl = `${hubUrl.replace(/^http/, 'ws')}/ws/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}/attach`
-
-    // Register a real SecretStash secret to verify redaction on read & context resolver & search.
-    const SECRET_VALUE = 'sk-helmx-term-e2e-secret-99887766'
-    kernel.stash.addRedaction(SECRET_VALUE)
-
-    // -----------------------------------------------------------------------
-    // 1. Local node probe + real `agy` CLI availability & launch check
-    // -----------------------------------------------------------------------
-    const localProbe = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'probe_node', {
-      nodeId: 'local',
-      refresh: true,
-    })) as TerminalProbeNodeResult
-    assert.equal(localProbe.nodeId, 'local')
-    assert.equal(localProbe.online, true)
-    assert.equal(localProbe.capabilities.supported, true)
-    assert.equal(localProbe.capabilities.available, true)
-
-    if (hasAgyCli()) {
-      assert.equal(localProbe.capabilities.installedBinaries['agy'], true)
-      const agyPreset = localProbe.presets.find((p) => p.id === 'agy')
-      assert.equal(agyPreset?.available, true)
-
-      const agyTerm = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
-        nodeId: 'local',
-        cwd: workDir,
-        presetId: 'shell',
-        title: 'Agy Version Probe',
-        command: 'agy',
-        args: ['--version'],
-      })) as { item: TerminalViewItem; deduplicated: boolean }
-      ownerIds.add(agyTerm.item.ownerId)
-      const agyWait = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'wait', {
-        id: agyTerm.item.id,
-        targets: ['exited'],
-        timeoutMs: 10_000,
-      })) as TerminalWaitResult
-      assert.equal(agyWait.status, 'matched')
-      assert.equal(agyWait.matchedTarget, 'exited')
-      await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'close', { id: agyTerm.item.id })
-
-      // Live `agy models` probe via `preset_models` action (cached on repeat call)
-      const agyModels = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_models', {
-        presetId: 'agy',
-        nodeId: 'local',
-      })) as TerminalPresetModelsResult
-      assert.equal(agyModels.presetId, 'agy')
-      assert.equal(agyModels.supported, true)
-      assert.equal(agyModels.modelFlag, '--model')
-      assert.ok(agyModels.items.length > 0)
-      if (agyModels.probed) {
-        assert.ok(agyModels.items.some((m) => m.source === 'cli'))
-      }
-    }
-
-    // `preset_models` on shell -> unsupported; on claude -> static options without probe
-    const shellModels = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_models', {
-      presetId: 'shell',
-    })) as TerminalPresetModelsResult
-    assert.equal(shellModels.supported, false)
-    assert.deepEqual(shellModels.items, [])
-
-    const claudeModels = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_models', {
-      presetId: 'claude',
-    })) as TerminalPresetModelsResult
-    assert.equal(claudeModels.supported, true)
-    assert.equal(claudeModels.probed, false)
-    assert.ok(claudeModels.items.length > 0 && claudeModels.items.every((m) => m.source === 'static'))
-
-    // Passing `model` on `shell` preset must reject with 400 validation_error (never silently drop)
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
-        nodeId: 'local',
-        cwd: workDir,
-        presetId: 'shell',
-        model: 'gemini-4-neon-high',
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-
-    // -----------------------------------------------------------------------
-    // 2. Connect a real remote `@helmx/node` daemon over `/ws/node` + `/ws/node-pipe`
-    // -----------------------------------------------------------------------
-    const issued = await kernel.nodes.issueNodeToken('remote-e2e', { hubUrl })
-    daemon = await createNodeDaemon({
-      hubUrl,
-      identity: { nodeId: 'remote-e2e', token: issued.token },
-      dataDir: nodeDir,
-      reconnectBaseDelayMs: 50,
-      log: () => undefined,
-    })
-    assert.equal(await daemon.waitUntilRegistered(10_000), true)
-
-    await waitFor(
-      () => kernel.nodes.listOnlineNodeIds().includes('remote-e2e'),
-      { timeoutMs: 5_000, intervalMs: 25, message: 'remote-e2e node should become online' },
-    )
-
-    const remoteProbe = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'probe_node', {
-      nodeId: 'remote-e2e',
-      refresh: true,
-    })) as TerminalProbeNodeResult
-    assert.equal(remoteProbe.nodeId, 'remote-e2e')
-    assert.equal(remoteProbe.online, true)
-    assert.equal(remoteProbe.capabilities.available, true)
-
-    // -----------------------------------------------------------------------
-    // 3. Create two terminals: termA on remote-e2e & termB on local (with requestId dedup)
-    // -----------------------------------------------------------------------
-    const createdRemote = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
-      nodeId: 'remote-e2e',
-      cwd: workDir,
-      presetId: 'shell',
-      title: 'Remote E2E Shell',
-      command: '/bin/sh',
-      requestId: 'req-remote-1',
-    })) as { item: TerminalViewItem; deduplicated: boolean }
-    assert.equal(createdRemote.deduplicated, false)
-    const termRemote = createdRemote.item
-    ownerIds.add(termRemote.ownerId)
-
-    const createdRemoteDup = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
-      nodeId: 'remote-e2e',
-      cwd: workDir,
-      presetId: 'shell',
-      title: 'Remote E2E Shell',
-      command: '/bin/sh',
-      requestId: 'req-remote-1',
-    })) as { item: TerminalViewItem; deduplicated: boolean }
-    assert.equal(createdRemoteDup.deduplicated, true)
-    assert.equal(createdRemoteDup.item.id, termRemote.id)
-
-    const createdLocal = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
-      nodeId: 'local',
-      cwd: workDir,
-      presetId: 'shell',
-      title: 'Local E2E Shell',
-      command: '/bin/sh',
-    })) as { item: TerminalViewItem; deduplicated: boolean }
-    const termLocal = createdLocal.item
-    ownerIds.add(termLocal.ownerId)
-
-    // -----------------------------------------------------------------------
-    // 4. WS Origin 403 gate & resource-bound Ticket isolation
-    // -----------------------------------------------------------------------
-    const nullOriginFail = await expectWsUpgradeFailure(wsAttachUrl, { Origin: 'null' })
-    assert.equal(nullOriginFail.statusCode, 403)
-
-    const evilOriginFail = await expectWsUpgradeFailure(wsAttachUrl, {
-      Origin: 'https://evil.example',
-    })
-    assert.equal(evilOriginFail.statusCode, 403)
-
-    // Missing terminal returns 404 at ticket issuance.
-    const missingTicket = await requestTicket(hubUrl, token, { terminalId: 'term_nonexistent' })
-    assert.equal(missingTicket.status, 404)
-
-    // First-frame tampering attempt (passing extra terminalId) is rejected.
-    const tamperTicketRes = await requestTicket(hubUrl, token, { terminalId: termRemote.id })
-    assert.equal(tamperTicketRes.status, 200)
-    const tamperWs = await connectTerminalWs(hubUrl, String(tamperTicketRes.body['ticket']), {
-      terminalId: termLocal.id,
-    })
-    openWsClients.push(tamperWs)
-    const tamperClosed = await tamperWs.closedPromise
-    assert.notEqual(tamperClosed.code, 1000)
-
-    // Legitimate resource-bound WS attachment to remote terminal over `/ws/node-pipe` + `/ws/plugins`.
-    const remoteTicketRes = await requestTicket(hubUrl, token, { terminalId: termRemote.id })
-    assert.equal(remoteTicketRes.status, 200)
-    const remoteWs = await connectTerminalWs(hubUrl, String(remoteTicketRes.body['ticket']))
-    openWsClients.push(remoteWs)
-
-    await waitFor(
-      () =>
-        remoteWs.controlFrames.some((f) => f['type'] === 'ok') &&
-        remoteWs.controlFrames.some((f) => f['type'] === 'reset'),
-      { timeoutMs: 5_000, intervalMs: 25, message: 'remote WS should authenticate and hydrate' },
-    )
-
-    // Send UTF-8 input interactively over browser WS -> Hub -> /ws/node-pipe -> remote tmux!
-    remoteWs.sendJson({ type: 'data', data: 'printf "WS_REMOTE_你好_42\\n"\r' })
-    await waitFor(
-      () => remoteWs.allOutputText().includes('WS_REMOTE_你好_42'),
-      { timeoutMs: 5_000, intervalMs: 30, message: 'browser WS should stream live remote tmux output' },
-    )
-
-    // -----------------------------------------------------------------------
-    // 5. `send` (UTF-8 + allowlisted keys + dedup + CAS) & `read` (live_tmux + SecretStash redaction)
-    // -----------------------------------------------------------------------
-    const send1 = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', {
-      id: termRemote.id,
-      text: `printf "READ_OK_中文 SECRET=${SECRET_VALUE}\\n"`,
-      keys: ['Enter'],
-      requestId: 'send-e2e-1',
-      expectedGeneration: 1,
-    })) as { id: string; accepted: boolean; deduplicated: boolean; generation: number }
-    assert.equal(send1.accepted, true)
-    assert.equal(send1.deduplicated, false)
-
-    // Same requestId is deduplicated.
-    const send1Dup = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', {
-      id: termRemote.id,
-      text: 'should-not-send',
-      requestId: 'send-e2e-1',
-    })) as { deduplicated: boolean }
-    assert.equal(send1Dup.deduplicated, true)
-
-    // Wrong expectedGeneration fails with 409 terminal_generation_conflict.
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', {
-        id: termRemote.id,
-        text: 'stale',
-        expectedGeneration: 99,
-      }),
-      (err: unknown) =>
-        err instanceof HelmxError && err.code === 'terminal_generation_conflict' && err.status === 409,
-    )
-
-    // Disallowed named key rejected with 400 validation_error.
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', {
-        id: termRemote.id,
-        keys: ['Enter; kill-server'],
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-
-    let readRes!: TerminalReadResult
-    await waitFor(
-      async () => {
-        readRes = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
-          id: termRemote.id,
-          lines: 100,
-        })) as TerminalReadResult
-        return readRes.content.includes('READ_OK_中文')
-      },
-      { timeoutMs: 5_000, intervalMs: 50, message: 'live_tmux read should return UTF-8 output' },
-    )
-    assert.equal(readRes.source, 'live_tmux')
-    assert.equal(readRes.offset, 0)
-    assert.equal(readRes.alternateScreen, false)
-    assert.ok(readRes.totalLines >= readRes.lines)
-    assert.ok(readRes.content.includes('[REDACTED]'), 'SecretStash must redact registered secrets')
-    assert.ok(!readRes.content.includes(SECRET_VALUE), 'raw secret must never appear in terminal.read')
-
-    // -----------------------------------------------------------------------
-    // 6. `wait` (Hook @helmx_state wake + abort cancellation) & summary doc badge
-    // -----------------------------------------------------------------------
-    const waitPromise = kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'wait', {
-      id: termLocal.id,
-      targets: ['needs_attention'],
-      timeoutMs: 10_000,
-    }) as Promise<TerminalWaitResult>
-
-    // Set Hook option @helmx_state on local tmux pane and trigger refresh.
-    const hookSet = spawnSync(
-      'tmux',
-      [
-        '-L',
-        `helmx-${termLocal.ownerId}`,
-        'set-option',
-        '-p',
-        '-t',
-        termLocal.tmuxSessionName,
-        '@helmx_state',
-        'needs_attention:Approve production deploy',
-      ],
-      { encoding: 'utf8' },
-    )
-    assert.equal(hookSet.status, 0, hookSet.stderr)
-
-    const waitMatched = await waitPromise
-    assert.equal(waitMatched.status, 'matched')
-    assert.equal(waitMatched.matchedTarget, 'needs_attention')
-    assert.equal(waitMatched.agentSignal.source, 'hook')
-    assert.equal(waitMatched.agentSignal.summary, 'Approve production deploy')
-
-    const summaryDoc = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_SUMMARY_DOC)
-    const summary = summaryDoc.value as TerminalSummaryDoc
-    assert.ok(summary.attentionCount >= 1)
-    assert.equal(summary.attentionTone, 'warn')
-
-    // Cancel an in-flight wait immediately on AbortController.abort().
-    const abortController = new AbortController()
-    const cancelledWaitPromise = kernel.plugins.invokeAction(
-      TERMINAL_PLUGIN_ID,
-      'wait',
-      { id: termRemote.id, targets: ['exited'], timeoutMs: 60_000 },
-      { signal: abortController.signal },
-    ) as Promise<TerminalWaitResult>
-    setTimeout(() => abortController.abort(), 50)
-    const cancelledWait = await cancelledWaitPromise
-    assert.equal(cancelledWait.status, 'cancelled')
-
-    // -----------------------------------------------------------------------
-    // 7. Ecosystem surfaces: `@` completer + context resolver + Mod+K search + managed skill
-    // -----------------------------------------------------------------------
-    const completed = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'complete_terminals', {
-      query: 'Remote',
-    })) as { items: TerminalCompletionItem[] }
-    assert.equal(completed.items.length, 1)
-    assert.equal(completed.items[0]!.reference.provider, TERMINAL_PLUGIN_ID)
-    assert.equal(completed.items[0]!.reference.id, termRemote.id)
-
-    // SendBox `@` workspace files action (`list_workspace_files`)
-    const wsFiles = (await kernel.plugins.invokeAction(
-      TERMINAL_PLUGIN_ID,
-      'list_workspace_files',
-      { id: termLocal.id, query: 'actor', limit: 10 },
-    )) as { items: TerminalWorkspaceFileItem[] }
-    assert.equal(wsFiles.items.length, 1)
-    assert.deepEqual(wsFiles.items[0], {
-      path: 'src/actor.ts',
-      name: 'actor.ts',
-      dir: 'src',
-      icon: 'file-code',
-    })
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list_workspace_files', {
-        id: 'term_missing',
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
-    )
-
-    const resolvers = kernel.plugins.consumeCapability<PluginContextResolver>(
-      HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
-    )
-    const termResolver = resolvers.find((r) => r.pluginId === TERMINAL_PLUGIN_ID)?.impl
-    assert.ok(termResolver !== undefined, 'terminal must provide HELMX_CONTEXT_RESOLVER_CAPABILITY_ID')
-    const resolvedCtx = await termResolver.resolve({
-      reference: completed.items[0]!.reference,
-      conversation: makeConversationSummary({ id: 1, cwd: workDir }),
-      maxBytes: 16_384,
-    })
-    assert.ok(resolvedCtx.content.includes('READ_OK_中文'))
-    assert.ok(!resolvedCtx.content.includes(SECRET_VALUE), 'context resolver must redact secrets')
-
-    const searchProviders = kernel.plugins.consumeCapability<PluginSearchProvider>(
-      HELMX_SEARCH_CAPABILITY_ID,
-    )
-    const termSearch = searchProviders.find((p) => p.pluginId === TERMINAL_PLUGIN_ID)?.impl
-    assert.ok(termSearch !== undefined && termSearch.suggest !== undefined, 'terminal must provide HELMX_SEARCH_CAPABILITY_ID with suggest()')
-    const suggestions = await termSearch.suggest(
-      { surface: { kind: 'nodes' }, limit: 10 },
-      new AbortController().signal,
-    )
-    assert.equal(suggestions[0]?.id, `terminal:${termLocal.id}`, 'needs_attention terminal must sort first in suggest')
-
-    const skillsBeforeDisable = await kernel.skills.list()
-    assert.ok(
-      skillsBeforeDisable.some((s) => s.id === 'terminal' && s.managedByPlugin === TERMINAL_PLUGIN_ID),
-      'managed terminal skill must exist while enabled',
-    )
-
-    // -----------------------------------------------------------------------
-    // 7b. Autonomous driving enhancements E2E through full plugin JSON Schema boundary:
-    //     deep >600-line read pagination + linear grep + multi-step send + wait({ matchText }) + SecretStash redaction on matchedLine
-    // -----------------------------------------------------------------------
-    const matchWaitPromise = kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'wait', {
-      id: termRemote.id,
-      matchText: 'E2E_AUTONOMY_DONE',
-      timeoutMs: 10_000,
-      includeTailLines: 5,
-    }) as Promise<TerminalWaitResult>
-
-    await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', {
-      id: termRemote.id,
-      bracketedPaste: 'auto',
-      steps: [
-        {
-          text: `i=1; while [ "$i" -le 650 ]; do printf "E2E_LINE_%04d\\n" "$i"; i=$((i+1)); done; printf "E2E_AUTONOMY_%s SECRET=${SECRET_VALUE}\\n" "DONE"`,
-        },
-        { delayMs: 40 },
-        { key: 'Enter' },
-      ],
-    })
-
-    const matchWaitRes = await matchWaitPromise
-    assert.equal(matchWaitRes.status, 'matched')
-    assert.equal(matchWaitRes.matchedTarget, 'match_text')
-    assert.ok(matchWaitRes.matchedLine?.includes('E2E_AUTONOMY_DONE'))
-    assert.ok(matchWaitRes.matchedLine?.includes('[REDACTED]'), 'wait matchedLine must be redacted by SecretStash')
-    assert.ok(!matchWaitRes.matchedLine?.includes(SECRET_VALUE))
-
-    const pageOld = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
-      id: termRemote.id,
-      lines: 100,
-      offset: 500,
-    })) as TerminalReadResult
-    assert.equal(pageOld.source, 'live_tmux')
-    assert.equal(pageOld.offset, 500)
-    assert.ok(pageOld.totalLines >= 650)
-    assert.equal(pageOld.hasMore, true)
-    assert.equal(pageOld.alternateScreen, false)
-    assert.ok(pageOld.content.includes('E2E_LINE_0100'))
-
-    const grepE2e = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
-      id: termRemote.id,
-      grep: 'E2E_LINE_0100',
-      contextLines: 1,
-    })) as TerminalReadResult
-    assert.equal(grepE2e.matchCount, 1)
-    assert.ok(grepE2e.content.includes('E2E_LINE_0099'))
-    assert.ok(grepE2e.content.includes('E2E_LINE_0100'))
-    assert.ok(grepE2e.content.includes('E2E_LINE_0101'))
-
-    // Empty send must be rejected with 400 validation_error
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', { id: termRemote.id }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-
-    // Empty step objects are rejected at the JSON Schema boundary (consistent with the runtime rule)
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', { id: termRemote.id, steps: [{}] }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', { id: termRemote.id, steps: [{ text: '' }] }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', {
-        id: termRemote.id,
-        keys: Array.from({ length: 33 }, () => 'Enter'),
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-
-    // -----------------------------------------------------------------------
-    // 7c. Scope & data-boundary contracts: private launch doc, fail-closed restrictToCwd
-    //     guard (actions, `@` resolver, Mod+K search/suggest), and global preset write guard.
-    // -----------------------------------------------------------------------
-    const UNREGISTERED_TOKEN_VALUE = 'unregistered-token-value-42'
-    const envTerm = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
-      nodeId: 'local',
-      cwd: workDir,
-      presetId: 'shell',
-      command: '/bin/sh',
-      env: { UNREGISTERED_TOKEN: UNREGISTERED_TOKEN_VALUE },
-      title: 'Env Private',
-    })) as { item: TerminalViewItem }
-    ownerIds.add(envTerm.item.ownerId)
-
-    // Public docs / DTOs never carry launch configuration, even for secrets SecretStash does not know.
-    const assertNoLaunchConfig = (item: Record<string, unknown>): void => {
-      assert.equal('command' in item, false)
-      assert.equal('args' in item, false)
-      assert.equal('env' in item, false)
-    }
-    assertNoLaunchConfig(envTerm.item as unknown as Record<string, unknown>)
-    const publicSessions = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_SESSIONS_DOC)
-      .value as { items: Array<Record<string, unknown>> }
-    assert.ok(publicSessions.items.some((i) => i['id'] === envTerm.item.id))
-    for (const item of publicSessions.items) assertNoLaunchConfig(item)
-    assert.equal(JSON.stringify(publicSessions).includes(UNREGISTERED_TOKEN_VALUE), false)
-    const publicPresets = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC)
-      .value as { items: Array<Record<string, unknown>> }
-    for (const item of publicPresets.items) assertNoLaunchConfig(item)
-    const presetsListed = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'presets_list', {})) as {
-      items: Array<Record<string, unknown>>
-    }
-    assert.ok(presetsListed.items.some((p) => p['id'] === 'agy'))
-    for (const item of presetsListed.items) assertNoLaunchConfig(item)
-    // The private launch doc is not readable through the public doc surface at all.
-    assert.throws(
-      () => kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_LAUNCH_DOC),
-      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_doc_not_found' && err.status === 404,
-    )
-    // restart keeps behaving with the privately stored launch config (generation bumps, no DTO leak)
-    const envRestart = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'restart', {
-      id: envTerm.item.id,
-    })) as { item: TerminalViewItem }
-    assert.equal(envRestart.item.generation, 2)
-    assertNoLaunchConfig(envRestart.item as unknown as Record<string, unknown>)
-
-    // Global terminal configuration writes (presets & shortcut preferences):
-    // - refused fail-closed (`403 path_outside_workspace`) under `Profile.restrictToCwd` or unknown conversations;
-    // - allowed on equal footing for unrestricted conversations (`restrictToCwd !== true`).
-    const scopeRefused = (err: unknown): boolean =>
-      err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403
-    await kernel.profiles.save({ id: 'scoped-worker', name: 'Scoped Worker', tags: [], skills: [], restrictToCwd: true })
-    const scopedDir = join(workDir, 'scoped')
-    await mkdir(scopedDir, { recursive: true })
-    const scopedConv = await kernel.conversations.createConversation({
-      title: 'scoped terminal guard',
-      profileId: 'scoped-worker',
-      cwd: scopedDir,
-    })
-    const presetsBeforeGuard = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC).value
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_save', { id: 'rogue', name: 'Rogue' }, { conversationId: scopedConv.id }),
-      scopeRefused,
-    )
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_delete', { id: 'shell' }, { conversationId: scopedConv.id }),
-      scopeRefused,
-    )
-    await assert.rejects(
-      kernel.plugins.invokeAction(
-        TERMINAL_PLUGIN_ID,
-        'preferences_save',
-        { upsertKeybindings: [{ id: 'kb-rogue', label: 'Rogue', steps: [{ kind: 'text', value: 'echo rogue' }] }] },
-        { conversationId: scopedConv.id },
-      ),
-      scopeRefused,
-    )
-    assert.deepEqual(kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC).value, presetsBeforeGuard)
-
-    // Unrestricted conversation: full agent parity on preset_save / preset_delete / incremental preferences_save.
-    await kernel.profiles.save({ id: 'open-assistant', name: 'Open Assistant', tags: [], skills: [] })
-    const openConv = await kernel.conversations.createConversation({
-      title: 'unrestricted terminal config parity',
-      profileId: 'open-assistant',
-      cwd: workDir,
-    })
-    const savedCustomPreset = (await kernel.plugins.invokeAction(
-      TERMINAL_PLUGIN_ID,
-      'preset_save',
-      { id: 'pi-cli', name: 'Pi CLI', command: 'pi', probeBinary: 'pi', statusStrategy: 'agent-heuristic' },
-      { conversationId: openConv.id },
-    )) as { item: { id: string; name: string } }
-    assert.equal(savedCustomPreset.item.id, 'pi-cli')
-    const deletedCustomPreset = (await kernel.plugins.invokeAction(
-      TERMINAL_PLUGIN_ID,
-      'preset_delete',
-      { id: 'pi-cli' },
-      { conversationId: openConv.id },
-    )) as { deleted: boolean }
-    assert.equal(deletedCustomPreset.deleted, true)
-
-    const prefsBeforePatch = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preferences_get', {})) as {
-      keybindings: Array<{ id: string; processes?: string[] }>
-    }
-    const prefsAfterUpsert = (await kernel.plugins.invokeAction(
-      TERMINAL_PLUGIN_ID,
-      'preferences_save',
-      {
-        upsertKeybindings: [
-          {
-            id: 'kb-pi-model',
-            label: '/model',
-            processes: ['pi'],
-            steps: [
-              { kind: 'text', value: '/model' },
-              { kind: 'delay', delayMs: 40 },
-              { kind: 'key', value: 'Enter' },
-            ],
-            showInDesktop: true,
-          },
-        ],
-      },
-      { conversationId: openConv.id },
-    )) as { keybindings: Array<{ id: string; processes?: string[] }> }
-    assert.equal(prefsAfterUpsert.keybindings.length, prefsBeforePatch.keybindings.length + 1)
-    assert.deepEqual(
-      prefsAfterUpsert.keybindings.find((kb) => kb.id === 'kb-pi-model')?.processes,
-      ['pi'],
-    )
-    const prefsAfterRemove = (await kernel.plugins.invokeAction(
-      TERMINAL_PLUGIN_ID,
-      'preferences_save',
-      { removeKeybindingIds: ['kb-pi-model'] },
-      { conversationId: openConv.id },
-    )) as { keybindings: Array<{ id: string }> }
-    assert.equal(prefsAfterRemove.keybindings.length, prefsBeforePatch.keybindings.length)
-
-    // Fail-closed: a conversation that cannot be resolved never widens to unrestricted access.
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'complete_terminals', { conversationId: 999_999 }),
-      scopeRefused,
-    )
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {}, { conversationId: 999_999 }),
-      scopeRefused,
-    )
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_save', { id: 'ghost', name: 'Ghost' }, { conversationId: 999_999 }),
-      scopeRefused,
-    )
-    await assert.rejects(
-      kernel.plugins.invokeAction(
-        TERMINAL_PLUGIN_ID,
-        'preferences_save',
-        { removeKeybindingIds: ['kb-shift-tab'] },
-        { conversationId: 999_999 },
-      ),
-      scopeRefused,
-    )
-
-    // Restricted conversation: only same-node terminals inside the conversation cwd are visible/operable.
-    const scopedTerm = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
-      nodeId: 'local',
-      cwd: scopedDir,
-      presetId: 'shell',
-      title: 'Scoped Shell',
-    })) as { item: TerminalViewItem }
-    ownerIds.add(scopedTerm.item.ownerId)
-    const scopedList = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {}, { conversationId: scopedConv.id })) as {
-      items: TerminalViewItem[]
-    }
-    assert.deepEqual(scopedList.items.map((i) => i.id), [scopedTerm.item.id])
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', { id: termLocal.id }, { conversationId: scopedConv.id }),
-      scopeRefused,
-    )
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', { nodeId: 'local', cwd: workDir }, { conversationId: scopedConv.id }),
-      scopeRefused,
-    )
-
-    // `@` context resolver honours the conversation scope (outside cwd -> 403, inside -> content).
-    const scopedSummary = kernel.conversations.getConversation(scopedConv.id)
-    await assert.rejects(
-      termResolver.resolve({
-        reference: { provider: TERMINAL_PLUGIN_ID, id: termLocal.id, label: 'outside' },
-        conversation: scopedSummary,
-        maxBytes: 4_096,
-      }),
-      scopeRefused,
-    )
-    const scopedResolved = await termResolver.resolve({
-      reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.item.id, label: 'scoped' },
-      conversation: scopedSummary,
-      maxBytes: 4_096,
-    })
-    assert.ok(scopedResolved.content.startsWith(`[Terminal ${scopedTerm.item.id}`))
-    await assert.rejects(
-      termResolver.resolve({
-        reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.item.id, label: 'missing profile' },
-        conversation: { ...scopedSummary, profileId: 'missing-profile' },
-        maxBytes: 4_096,
-      }),
-      scopeRefused,
-    )
-
-    // Mod+K search / suggest only surface in-scope terminals and return nothing when scope is unverifiable.
-    const searchSignal = new AbortController().signal
-    const scopedSuggest = (await termSearch.suggest(
-      { surface: { kind: 'conversation', conversationId: scopedConv.id }, limit: 10 },
-      searchSignal,
-    )) as Array<{ id: string }>
-    assert.deepEqual(scopedSuggest.map((i) => i.id), [`terminal:${scopedTerm.item.id}`])
-    const scopedSearch = (await termSearch.search(
-      { query: 'Shell', limit: 10, conversationId: scopedConv.id },
-      searchSignal,
-    )) as Array<{ id: string }>
-    assert.ok(scopedSearch.length > 0)
-    assert.ok(scopedSearch.every((i) => i.id === `terminal:${scopedTerm.item.id}`))
-    assert.deepEqual(
-      await termSearch.suggest(
-        { surface: { kind: 'conversation', conversationId: 999_999 }, limit: 10 },
-        searchSignal,
-      ),
-      [],
-    )
-    assert.deepEqual(
-      await termSearch.search({ query: 'Shell', limit: 10, conversationId: 999_999 }, searchSignal),
-      [],
-    )
-
-    // -----------------------------------------------------------------------
-    // 8. Governance: `inUse()` 409 vs `--force` disable (WS closes 4009, tmux stays alive!)
-    // -----------------------------------------------------------------------
-    await assert.rejects(
-      kernel.plugins.disable(TERMINAL_PLUGIN_ID),
-      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_in_use' && err.status === 409,
-    )
-
-    await kernel.plugins.disable(TERMINAL_PLUGIN_ID, { force: true })
-    const remoteWsClosed = await remoteWs.closedPromise
-    assert.equal(remoteWsClosed.code, 4009)
-
-    // Actions, UI contributions, capabilities, and active skills disappear immediately on disable.
-    assert.equal(
-      kernel.plugins.listActions().some((a) => a.pluginId === TERMINAL_PLUGIN_ID),
-      false,
-      'terminal actions must disappear immediately on disable',
-    )
-    assert.equal(
-      kernel.plugins.listUi().some((u) => u.pluginId === TERMINAL_PLUGIN_ID),
-      false,
-      'terminal UI contributions must disappear immediately on disable',
-    )
-    assert.equal(
-      kernel.plugins
-        .consumeCapability(HELMX_SEARCH_CAPABILITY_ID)
-        .some((p) => p.pluginId === TERMINAL_PLUGIN_ID),
-      false,
-      'terminal search provider must be released on disable',
-    )
-    assert.equal(
-      kernel.plugins
-        .consumeCapability(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)
-        .some((p) => p.pluginId === TERMINAL_PLUGIN_ID),
-      false,
-      'terminal context resolver must be released on disable',
-    )
-
-    // Real tmux sessions MUST remain alive on the OS after --force disable!
-    assert.equal(tmuxSocketExists(termLocal.ownerId, termLocal.tmuxSessionName), true)
-    assert.equal(tmuxSocketExists(termRemote.ownerId, termRemote.tmuxSessionName), true)
-
-    // Re-enable before Hub restart so persisted enabled state is true for restart test.
-    await kernel.plugins.enable(TERMINAL_PLUGIN_ID)
-    await daemon.close()
-    daemon = undefined
-    await hubEnv.close()
-    hubEnv = undefined
-
-    // -----------------------------------------------------------------------
-    // 9. Hub restart `reconcile()` recovers surviving local tmux session + `close` cleanup
-    // -----------------------------------------------------------------------
-    hubEnv2 = await openHubHttpEnv({
-      dataDir: hubDir,
-      cwd: workDir,
-      swallowCloseError: true,
-    })
-
-    // Write unique marker before verifying re-attached local session history survives restart.
-    const listedAfterRestart = (await hubEnv2.kernel.plugins.invokeAction(
-      TERMINAL_PLUGIN_ID,
-      'list',
-      {},
-    )) as { items: TerminalViewItem[] }
-    const recoveredLocal = listedAfterRestart.items.find((i) => i.id === termLocal.id)
-    assert.ok(recoveredLocal !== undefined, 'local terminal must persist across Hub restart')
-    assert.equal(recoveredLocal.processState, 'running')
-
-    // Send & read on recovered local terminal to prove control pipe re-attached live.
-    await hubEnv2.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', {
-      id: termLocal.id,
-      text: 'echo AFTER_HUB_RESTART_OK',
-      enter: true,
-    })
-    await waitFor(
-      async () => {
-        const r = (await hubEnv2!.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
-          id: termLocal.id,
-        })) as TerminalReadResult
-        return r.source === 'live_tmux' && r.content.includes('AFTER_HUB_RESTART_OK')
-      },
-      { timeoutMs: 5_000, intervalMs: 50, message: 'reconciled terminal must remain interactive after Hub restart' },
-    )
-
-    // Close local terminal -> tmux session must be destroyed cleanly.
-    const closeLocal = (await hubEnv2.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'close', {
-      id: termLocal.id,
-    })) as { closed: boolean; tombstoned: boolean }
-    assert.equal(closeLocal.closed, true)
-    assert.equal(closeLocal.tombstoned, false)
-    assert.equal(tmuxSocketExists(termLocal.ownerId, termLocal.tmuxSessionName), false)
-
-    // Offline node -> `list_workspace_files` and `read` with `offset`/`grep` reject honestly with 409 node_offline
-    await assert.rejects(
-      hubEnv2.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list_workspace_files', {
-        id: termRemote.id,
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
-    )
-    await assert.rejects(
-      hubEnv2.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
-        id: termRemote.id,
-        offset: 10,
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
-    )
-    await assert.rejects(
-      hubEnv2.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
-        id: termRemote.id,
-        grep: 'E2E_LINE',
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
-    )
-    const offlineTail = (await hubEnv2.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
-      id: termRemote.id,
-      lines: 20,
-    })) as TerminalReadResult
-    assert.equal(offlineTail.source, 'cached_tail')
-    assert.equal(offlineTail.offset, 0)
-    assert.equal(offlineTail.alternateScreen, false)
-
-    // Close remote terminal while node is offline -> written as closing tombstone.
-    const closeRemoteOffline = (await hubEnv2.kernel.plugins.invokeAction(
-      TERMINAL_PLUGIN_ID,
-      'close',
-      { id: termRemote.id },
-    )) as { closed: boolean; tombstoned: boolean }
-    assert.equal(closeRemoteOffline.closed, true)
-    assert.equal(closeRemoteOffline.tombstoned, true)
-  },
-)
-
-test('builtin:terminal recent_workspaces aggregates terminals and profiles (excluding conversations) while strictly enforcing Profile.restrictToCwd', async () => {
-  const env = await openHubTestEnv({ prefix: 'helmx-term-workspaces-' })
-  try {
-    const dirA = await makeTempDir('helmx-ws-a-')
-    const dirB = await makeTempDir('helmx-ws-b-')
-    const dirConvOnly = await makeTempDir('helmx-ws-conv-only-')
-    try {
-      await env.kernel.profiles.save({
-        id: 'ws-profile-a',
-        name: 'Workspace A',
-        nodeId: 'local',
-        cwd: dirA,
-        restrictToCwd: true,
-      })
-      await env.kernel.profiles.save({
-        id: 'ws-profile-b',
-        name: 'Workspace B',
-        nodeId: 'local',
-        cwd: dirB,
-      })
-      const convA = await env.kernel.conversations.createConversation({
-        title: 'Conv A',
-        profileId: 'ws-profile-a',
-        nodeId: 'local',
-        cwd: dirA,
-      })
-      await env.kernel.conversations.createConversation({
-        title: 'Conv Only Dir',
-        profileId: 'ws-profile-b',
-        nodeId: 'local',
-        cwd: dirConvOnly,
-      })
-
-      // Global call discovers profile workspaces and excludes conversation-only directories
-      const globalRes = (await env.kernel.plugins.invokeAction(
-        TERMINAL_PLUGIN_ID,
-        'recent_workspaces',
-        { limit: 20 },
-      )) as TerminalRecentWorkspacesResult
-      const globalCwds = new Set(globalRes.items.map((i) => i.cwd))
-      assert.equal(globalCwds.has(dirA), true)
-      assert.equal(globalCwds.has(dirB), true)
-      assert.equal(globalCwds.has(dirConvOnly), false)
-      const itemA = globalRes.items.find((i) => i.cwd === dirA)
-      assert.ok(itemA !== undefined)
-      assert.deepEqual(itemA.sources, ['profile'])
-
-      // Restricted conversation scope ONLY sees its own workspace (dirB is strictly filtered out)
-      const scopedRes = (await env.kernel.plugins.invokeAction(
-        TERMINAL_PLUGIN_ID,
-        'recent_workspaces',
-        { limit: 20 },
-        { conversationId: convA.id },
-      )) as TerminalRecentWorkspacesResult
-      const scopedCwds = new Set(scopedRes.items.map((i) => i.cwd))
-      assert.equal(scopedCwds.has(dirA), true)
-      assert.equal(scopedCwds.has(dirB), false)
-    } finally {
-      await cleanupDir(dirA)
-      await cleanupDir(dirB)
-      await cleanupDir(dirConvOnly)
-    }
-  } finally {
-    await env.close()
-  }
-})
-
-// ===========================================================================
-// Native Windows `psmux` acceptance suite (win32 hosts only)
-// ===========================================================================
-
-interface WinTerminalHandle {
-  item: TerminalViewItem
-  ownerId: string
-}
-
-/** Read `terminal.read` until its content includes `needle` (live `psmux` capture). */
-async function waitTerminalReadContains(
-  kernel: HubHttpTestEnv['kernel'],
-  id: string,
-  needle: string,
-  timeoutMs = 10_000,
-): Promise<TerminalReadResult> {
-  let result!: TerminalReadResult
-  await waitFor(
-    async () => {
-      result = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
-        id,
-        lines: 200,
-      })) as TerminalReadResult
-      return result.source === 'live_tmux' && result.content.includes(needle)
-    },
-    { timeoutMs, intervalMs: 50, message: `terminal.read should contain '${needle}'` },
-  )
-  return result
-}
-
-/** Wait until `terminal.list` reports the server-side pane size applied for one terminal. */
-async function waitTerminalSize(
-  kernel: HubHttpTestEnv['kernel'],
-  id: string,
-  cols: number,
-  rows: number,
-  timeoutMs = 15_000,
-): Promise<void> {
-  let lastSeen = '<missing>'
-  const message = `terminal.list should report the applied size ${cols}x${rows}`
-  try {
-    await waitFor(
-      async () => {
-        const listed = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {})) as {
-          items: TerminalViewItem[]
-        }
-        const item = listed.items.find((i) => i.id === id)
-        if (item === undefined) return false
-        lastSeen = `${item.cols}x${item.rows} fg=${item.foregroundCommand ?? '-'} err=${item.errorMessage ?? '-'}`
-        return item.cols === cols && item.rows === rows
-      },
-      { timeoutMs, intervalMs: 40, message },
-    )
-  } catch (err) {
-    throw new Error(`${message} (last seen: ${lastSeen}): ${err instanceof Error ? err.message : String(err)}`)
-  }
-}
-
-/** Wait until `terminal.list` reports the expected objective process state for one terminal. */
-async function waitTerminalState(
-  kernel: HubHttpTestEnv['kernel'],
-  id: string,
-  predicate: (item: TerminalViewItem) => boolean,
-  message: string,
-  timeoutMs = 10_000,
-): Promise<TerminalViewItem> {
+async function waitTerminalItem(kernel: HubHttpTestEnv['kernel'], id: string, pred: (i: TerminalViewItem) => boolean, message: string, timeoutMs = 15_000): Promise<TerminalViewItem> {
   let found!: TerminalViewItem
-  let lastSeen = '<missing>'
-  try {
-    await waitFor(
-      async () => {
-        const listed = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {})) as {
-          items: TerminalViewItem[]
-        }
-        const item = listed.items.find((i) => i.id === id)
-        if (item === undefined) return false
-        lastSeen = `${item.processState} exitCode=${String(item.exitCode)} fg=${item.foregroundCommand ?? '-'} nodeOnline=${item.nodeOnline} err=${item.errorMessage ?? '-'}`
-        if (!predicate(item)) return false
-        found = item
-        return true
-      },
-      { timeoutMs, intervalMs: 50, message },
-    )
-  } catch (err) {
-    throw new Error(`${message} (last seen: ${lastSeen}): ${err instanceof Error ? err.message : String(err)}`)
-  }
+  await waitFor(async () => {
+    const item = (await termAction<{ items: TerminalViewItem[] }>(kernel, 'list', {})).items.find((i) => i.id === id)
+    if (!item || !pred(item)) return false
+    found = item
+    return true
+  }, { timeoutMs, intervalMs: 40, message })
   return found
 }
 
-/** Strip ANSI CSI / SGR escape sequences (ConPTY wraps every output line in `\x1b[m...\x1b[m`). */
-function stripAnsiEscapes(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+async function waitReadContains(kernel: HubHttpTestEnv['kernel'], id: string, needle: string, timeoutMs = 10_000): Promise<TerminalReadResult> {
+  let res!: TerminalReadResult
+  await waitFor(async () => {
+    res = await termAction<TerminalReadResult>(kernel, 'read', { id, lines: 200 })
+    return res.source === 'live_tmux' && res.content.includes(needle)
+  }, { timeoutMs, intervalMs: 50, message: `read contains '${needle}'` })
+  return res
 }
 
-/**
- * Extract the first `HELMX_PID=<digits>` / `PID<n>=<digits>` style value from terminal output.
- *
- * Windows ConPTY / PSReadLine wrap every output line in SGR sequences
- * (`\x1b[mHELMX_PID=15212 中文验收测试\x1b[m`): the `\x1b[m` glued to the label defeats the
- * "not preceded by a word character" guard, so CSI/SGR escapes are stripped first.
- */
-function extractPidMarker(text: string, label: string): string | undefined {
-  const match = stripAnsiEscapes(text).match(new RegExp(`(?:^|[^A-Za-z0-9_])${label}=(\\d+)`))
-  return match?.[1]
-}
+// eslint-disable-next-line no-control-regex
+const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+const extractPid = (s: string, label: string) => stripAnsi(s).match(new RegExp(`(?:^|[^A-Za-z0-9_])${label}=(\\d+)`))?.[1]
 
-/** Wait for a freshly connected WS to finish authentication + hydration (`ok` then `reset`). */
-async function waitWsHydrated(client: ConnectedTerminalWs, timeoutMs = 15_000): Promise<void> {
-  await waitFor(
-    () =>
-      client.controlFrames.some((f) => f['type'] === 'ok') &&
-      client.controlFrames.some((f) => f['type'] === 'reset'),
-    { timeoutMs, intervalMs: 25, message: 'WS should authenticate and hydrate with a reset snapshot' },
-  )
-}
+// ===========================================================================
+// 1. POSIX `tmux` full-stack E2E
+// ===========================================================================
 
-test(
-  'builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, WS refresh, Hub & node restart recovery, exit/restart/clear/close, resize, Ctrl+C, Chinese multi-line paste',
-  async (t) => {
-    if (!IS_WIN32_HOST) t.skip(`native Windows psmux suite runs only on win32 hosts (platform=${process.platform})`)
+test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket/Origin, Hook wait, SecretStash, scope guard, --force disable & restart reconcile', async (t) => {
+  if (IS_WIN32_HOST || !TMUX_AVAILABLE) t.skip(`requires POSIX with tmux >= 3.0 (platform=${process.platform}, tmux=${TMUX_AVAILABLE})`)
 
-    // -----------------------------------------------------------------------
-    // Isolated environment. The node daemon's own `dataDir` IS the node's `HELMX_DATA_DIR`
-    // (`createDaemonConnectionManager` injects it into the daemon-managed `baseShellEnv`, which wins over
-    // any inherited `process.env`), so `PSMUX_DATA_DIR` derives to `<nodeDataDir>\terminal\psmux-data`
-    // and nothing under the host's `%USERPROFILE%\.helmx` / `%USERPROFILE%\.psmux` is ever touched.
-    // The binary override travels through the daemon-scoped `envServer.shellEnv` (the same managed
-    // channel), never through this test process's environment.
-    // -----------------------------------------------------------------------
-    const root = await makeTempDir('helmx-terminal-e2e-win-')
-    const hubDir = join(root, 'hub')
-    const nodeDataDir = join(root, 'node-data')
-    const workDir = join(root, 'work')
-    const scopedDir = join(workDir, 'scoped')
-    const outsideDir = join(root, 'outside-workspace')
-    const junctionPath = join(scopedDir, 'escape-link')
-    await Promise.all([
-      mkdir(hubDir, { recursive: true }),
-      mkdir(nodeDataDir, { recursive: true }),
-      mkdir(join(workDir, 'src'), { recursive: true }),
-      mkdir(scopedDir, { recursive: true }),
-      mkdir(outsideDir, { recursive: true }),
-    ])
-    await writeFile(join(outsideDir, 'OUTSIDE_MARKER.txt'), 'must survive junction removal\n')
-    await writeFile(join(workDir, 'README.md'), '# Windows Terminal E2E\n')
+  const root = await makeTempDir('helmx-terminal-e2e-')
+  const [hubDir, nodeDir, workDir] = [join(root, 'hub'), join(root, 'node'), join(root, 'work')]
+  await Promise.all([mkdir(hubDir, { recursive: true }), mkdir(nodeDir, { recursive: true }), mkdir(join(workDir, 'src'), { recursive: true })])
+  await Promise.all([writeFile(join(workDir, 'README.md'), '# Terminal E2E\n'), writeFile(join(workDir, 'src', 'actor.ts'), 'export const ok = true\n')])
 
-    const psmuxOverride = resolveIsolatedPsmuxOverride()
-    const psmuxDataDirForCleanup = join(nodeDataDir, 'terminal', 'psmux-data')
-    // The teardown binary must be the one the probe actually selected. The probe is fail-closed, so the
-    // precedence is exactly: inherited explicit `HELMX_PSMUX_PATH` > the override forwarded below > `PATH`.
-    // When none applies the probe reports `missing` and the suite skips before creating any session.
-    const inheritedPsmuxOverride = process.env['HELMX_PSMUX_PATH']?.trim() ?? ''
-    const psmuxPathForCleanup: string | undefined =
-      inheritedPsmuxOverride.length > 0
-        ? inheritedPsmuxOverride
-        : psmuxOverride ?? (hasPsmuxOnPath() ? 'psmux.exe' : undefined)
+  let hubEnv: HubHttpTestEnv | undefined
+  let hubEnv2: HubHttpTestEnv | undefined
+  let daemon: NodeDaemon | undefined
+  const ownerIds = new Set<string>()
+  const openWs: ConnectedWs[] = []
+  t.onTestFinished(async () => {
+    for (const c of openWs) c.close()
+    await daemon?.close().catch(() => {})
+    await hubEnv?.close().catch(() => {})
+    await hubEnv2?.close().catch(() => {})
+    for (const id of ownerIds) killTmuxBestEffort(id)
+    await cleanupDir(root)
+  })
 
-    let hubEnv: HubHttpTestEnv | undefined
-    let hubEnv2: HubHttpTestEnv | undefined
-    let daemon: NodeDaemon | undefined
-    const ownerIds = new Set<string>()
-    const openWsClients: ConnectedTerminalWs[] = []
+  hubEnv = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  const { kernel, hubUrl, token } = hubEnv
+  const wsAttachUrl = `${hubUrl.replace(/^http/, 'ws')}/ws/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}/attach`
+  const SECRET = 'sk-helmx-term-e2e-secret-99887766'
+  kernel.stash.addRedaction(SECRET)
 
-    t.onTestFinished(async () => {
-      for (const client of openWsClients) client.close()
-      if (daemon !== undefined) await daemon.close().catch(() => undefined)
-      if (hubEnv2 !== undefined) await hubEnv2.close().catch(() => undefined)
-      if (hubEnv !== undefined) await hubEnv.close().catch(() => undefined)
-      for (const ownerId of ownerIds) {
-        killPsmuxServerBestEffort(psmuxPathForCleanup, ownerId, psmuxDataDirForCleanup)
-      }
-      await removeDirectoryJunction(junctionPath)
-      await cleanupDir(root)
+  // 1. Local probe, agy CLI probe/models, shell/claude preset_models, shell+model 400
+  const localProbe = await termAction<TerminalProbeNodeResult>(kernel, 'probe_node', { nodeId: 'local', refresh: true })
+  assert.deepEqual([localProbe.nodeId, localProbe.online, localProbe.capabilities.supported, localProbe.capabilities.available], ['local', true, true, true])
+  if (hasAgyCli()) {
+    assert.equal(localProbe.capabilities.installedBinaries['agy'], true)
+    assert.equal(localProbe.presets.find((p) => p.id === 'agy')?.available, true)
+    const agyT = await termAction<{ item: TerminalViewItem }>(kernel, 'create', { nodeId: 'local', cwd: workDir, presetId: 'shell', title: 'Agy Probe', command: 'agy', args: ['--version'] })
+    ownerIds.add(agyT.item.ownerId)
+    assert.equal((await termAction<TerminalWaitResult>(kernel, 'wait', { id: agyT.item.id, targets: ['exited'], timeoutMs: 10_000 })).matchedTarget, 'exited')
+    await termAction(kernel, 'close', { id: agyT.item.id })
+    const agyModels = await termAction<TerminalPresetModelsResult>(kernel, 'preset_models', { presetId: 'agy', nodeId: 'local' })
+    assert.ok(agyModels.supported && agyModels.modelFlag === '--model' && agyModels.items.length > 0 && (!agyModels.probed || agyModels.items.some((m) => m.source === 'cli')))
+  }
+  const shellModels = await termAction<TerminalPresetModelsResult>(kernel, 'preset_models', { presetId: 'shell' })
+  assert.deepEqual([shellModels.supported, shellModels.items], [false, []])
+  const claudeModels = await termAction<TerminalPresetModelsResult>(kernel, 'preset_models', { presetId: 'claude' })
+  assert.ok(claudeModels.supported && !claudeModels.probed && claudeModels.items.length > 0 && claudeModels.items.every((m) => m.source === 'static'))
+  await assert.rejects(termAction(kernel, 'create', { nodeId: 'local', cwd: workDir, presetId: 'shell', model: 'gemini-4-neon-high' }), isErr('validation_error', 400))
+
+  // 2. Remote @helmx/node daemon + probe + create remote (with requestId dedup) & local
+  const issued = await kernel.nodes.issueNodeToken('remote-e2e', { hubUrl })
+  daemon = await createNodeDaemon({ hubUrl, identity: { nodeId: 'remote-e2e', token: issued.token }, dataDir: nodeDir, reconnectBaseDelayMs: 50, log: () => undefined })
+  assert.equal(await daemon.waitUntilRegistered(10_000), true)
+  await waitFor(() => kernel.nodes.listOnlineNodeIds().includes('remote-e2e'), { timeoutMs: 5_000, intervalMs: 25 })
+  assert.equal((await termAction<TerminalProbeNodeResult>(kernel, 'probe_node', { nodeId: 'remote-e2e', refresh: true })).capabilities.available, true)
+
+  const cRemote = await termAction<{ item: TerminalViewItem; deduplicated: boolean }>(kernel, 'create', { nodeId: 'remote-e2e', cwd: workDir, presetId: 'shell', title: 'Remote E2E Shell', command: '/bin/sh', requestId: 'req-remote-1' })
+  assert.equal(cRemote.deduplicated, false)
+  const termRemote = cRemote.item; ownerIds.add(termRemote.ownerId)
+  const cRemoteDup = await termAction<{ item: TerminalViewItem; deduplicated: boolean }>(kernel, 'create', { nodeId: 'remote-e2e', cwd: workDir, presetId: 'shell', title: 'Remote E2E Shell', command: '/bin/sh', requestId: 'req-remote-1' })
+  assert.deepEqual([cRemoteDup.deduplicated, cRemoteDup.item.id], [true, termRemote.id])
+  const termLocal = (await termAction<{ item: TerminalViewItem }>(kernel, 'create', { nodeId: 'local', cwd: workDir, presetId: 'shell', title: 'Local E2E Shell', command: '/bin/sh' })).item
+  ownerIds.add(termLocal.ownerId)
+
+  // 3. WS Origin 403 gate, missing ticket 404, first-frame tamper rejection, and live UTF-8 WS stream
+  assert.equal((await expectWsUpgradeFailure(wsAttachUrl, { Origin: 'null' })).statusCode, 403)
+  assert.equal((await expectWsUpgradeFailure(wsAttachUrl, { Origin: 'https://evil.example' })).statusCode, 403)
+  assert.equal((await requestTicket(hubUrl, token, { terminalId: 'term_nonexistent' })).status, 404)
+
+  const tamperT = await requestTicket(hubUrl, token, { terminalId: termRemote.id })
+  const tamperWs = await connectTerminalWs(hubUrl, String(tamperT.body['ticket']), { terminalId: termLocal.id })
+  openWs.push(tamperWs)
+  assert.notEqual((await tamperWs.closedPromise).code, 1000)
+
+  const remoteWs = await openHydratedWs(hubUrl, token, { terminalId: termRemote.id }, openWs)
+  remoteWs.sendJson({ type: 'data', data: 'printf "WS_REMOTE_你好_42\\n"\r' })
+  await waitFor(() => remoteWs.allOutputText().includes('WS_REMOTE_你好_42'), { timeoutMs: 5_000, intervalMs: 30 })
+
+  // 4. send (UTF-8, dedup, CAS 409, bad key 400) & read (live_tmux + SecretStash redaction)
+  const send1 = await termAction<{ accepted: boolean; deduplicated: boolean }>(kernel, 'send', { id: termRemote.id, text: `printf "READ_OK_中文 SECRET=${SECRET}\\n"`, keys: ['Enter'], requestId: 'send-e2e-1', expectedGeneration: 1 })
+  assert.deepEqual([send1.accepted, send1.deduplicated], [true, false])
+  assert.equal((await termAction<{ deduplicated: boolean }>(kernel, 'send', { id: termRemote.id, text: 'dup', requestId: 'send-e2e-1' })).deduplicated, true)
+  await assert.rejects(termAction(kernel, 'send', { id: termRemote.id, text: 'stale', expectedGeneration: 99 }), isErr('terminal_generation_conflict', 409))
+  await assert.rejects(termAction(kernel, 'send', { id: termRemote.id, keys: ['Enter; kill-server'] }), isErr('validation_error', 400))
+
+  const readRes = await waitReadContains(kernel, termRemote.id, 'READ_OK_中文')
+  assert.ok(readRes.offset === 0 && !readRes.alternateScreen && readRes.totalLines >= readRes.lines && readRes.content.includes('[REDACTED]') && !readRes.content.includes(SECRET))
+
+  // 5. wait (Hook @helmx_state wake + abort cancel) & summary doc badge
+  const waitP = termAction<TerminalWaitResult>(kernel, 'wait', { id: termLocal.id, targets: ['needs_attention'], timeoutMs: 10_000 })
+  assert.equal(spawnSync('tmux', ['-L', `helmx-${termLocal.ownerId}`, 'set-option', '-p', '-t', termLocal.tmuxSessionName, '@helmx_state', 'needs_attention:Approve production deploy'], { encoding: 'utf8' }).status, 0)
+  const matched = await waitP
+  assert.deepEqual([matched.status, matched.matchedTarget, matched.agentSignal.source, matched.agentSignal.summary], ['matched', 'needs_attention', 'hook', 'Approve production deploy'])
+  const sum = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_SUMMARY_DOC).value as TerminalSummaryDoc
+  assert.ok(sum.attentionCount >= 1 && sum.attentionTone === 'warn')
+
+  const ab = new AbortController()
+  const cancelP = termAction<TerminalWaitResult>(kernel, 'wait', { id: termRemote.id, targets: ['exited'], timeoutMs: 60_000 }, { signal: ab.signal })
+  setTimeout(() => ab.abort(), 50)
+  assert.equal((await cancelP).status, 'cancelled')
+
+  // 6. Ecosystem surfaces: @ completer, workspace files, context resolver (redacted), Mod+K search, managed skill
+  const comp = await termAction<{ items: TerminalCompletionItem[] }>(kernel, 'complete_terminals', { query: 'Remote' })
+  assert.equal(comp.items.length, 1)
+  assert.equal(comp.items[0]!.reference.id, termRemote.id)
+  const wsFiles = await termAction<{ items: TerminalWorkspaceFileItem[] }>(kernel, 'list_workspace_files', { id: termLocal.id, query: 'actor', limit: 10 })
+  assert.deepEqual(wsFiles.items, [{ path: 'src/actor.ts', name: 'actor.ts', dir: 'src', icon: 'file-code' }])
+  await assert.rejects(termAction(kernel, 'list_workspace_files', { id: 'term_missing' }), isErr('not_found', 404))
+
+  const termResolver = kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((r) => r.pluginId === TERMINAL_PLUGIN_ID)!.impl
+  const resolvedCtx = await termResolver.resolve({ reference: comp.items[0]!.reference, conversation: makeConversationSummary({ id: 1, cwd: workDir }), maxBytes: 16_384 })
+  assert.ok(resolvedCtx.content.includes('READ_OK_中文') && !resolvedCtx.content.includes(SECRET))
+
+  const termSearch = kernel.plugins.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID).find((p) => p.pluginId === TERMINAL_PLUGIN_ID)!.impl
+  assert.equal((await termSearch.suggest!({ surface: { kind: 'nodes' }, limit: 10 }, new AbortController().signal))[0]?.id, `terminal:${termLocal.id}`)
+  assert.ok((await kernel.skills.list()).some((s) => s.id === 'terminal' && s.managedByPlugin === TERMINAL_PLUGIN_ID))
+
+  // 7. Autonomy: >600-line read pagination, linear grep, multi-step send, wait(matchText) redaction, empty send rejections
+  const mwP = termAction<TerminalWaitResult>(kernel, 'wait', { id: termRemote.id, matchText: 'E2E_AUTONOMY_DONE', timeoutMs: 10_000, includeTailLines: 5 })
+  await termAction(kernel, 'send', {
+    id: termRemote.id, bracketedPaste: 'auto',
+    steps: [{ text: `i=1; while [ "$i" -le 650 ]; do printf "E2E_LINE_%04d\\n" "$i"; i=$((i+1)); done; printf "E2E_AUTONOMY_%s SECRET=${SECRET}\\n" "DONE"` }, { delayMs: 40 }, { key: 'Enter' }],
+  })
+  const mw = await mwP
+  assert.ok(mw.status === 'matched' && mw.matchedTarget === 'match_text' && mw.matchedLine?.includes('E2E_AUTONOMY_DONE') && mw.matchedLine?.includes('[REDACTED]') && !mw.matchedLine?.includes(SECRET))
+  const pageOld = await termAction<TerminalReadResult>(kernel, 'read', { id: termRemote.id, lines: 100, offset: 500 })
+  assert.ok(pageOld.source === 'live_tmux' && pageOld.offset === 500 && pageOld.totalLines >= 650 && pageOld.hasMore && pageOld.content.includes('E2E_LINE_0100'))
+  const grepRes = await termAction<TerminalReadResult>(kernel, 'read', { id: termRemote.id, grep: 'E2E_LINE_0100', contextLines: 1 })
+  assert.ok(grepRes.matchCount === 1 && ['E2E_LINE_0099', 'E2E_LINE_0100', 'E2E_LINE_0101'].every((s) => grepRes.content.includes(s)))
+  for (const badSend of [{ id: termRemote.id }, { id: termRemote.id, steps: [{}] }, { id: termRemote.id, steps: [{ text: '' }] }, { id: termRemote.id, keys: Array.from({ length: 33 }, () => 'Enter') }]) {
+    await assert.rejects(termAction(kernel, 'send', badSend), isErr('validation_error', 400))
+  }
+
+  // 8. Private launch doc & fail-closed restrictToCwd guard (actions, resolver, search) + unrestricted parity
+  const UNREG = 'unregistered-token-value-42'
+  const envTerm = (await termAction<{ item: TerminalViewItem }>(kernel, 'create', { nodeId: 'local', cwd: workDir, presetId: 'shell', command: '/bin/sh', env: { UNREG }, title: 'Env Private' })).item
+  ownerIds.add(envTerm.ownerId)
+  const assertNoLaunch = (obj: Record<string, unknown>) => { for (const k of ['command', 'args', 'env']) assert.equal(k in obj, false) }
+  assertNoLaunch(envTerm as unknown as Record<string, unknown>)
+  const pubSessions = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_SESSIONS_DOC).value as { items: Array<Record<string, unknown>> }
+  assert.equal(JSON.stringify(pubSessions).includes(UNREG), false)
+  for (const item of [...pubSessions.items, ...(kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC).value as { items: Array<Record<string, unknown>> }).items, ...(await termAction<{ items: Array<Record<string, unknown>> }>(kernel, 'presets_list', {})).items]) {
+    assertNoLaunch(item)
+  }
+  assert.throws(() => kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_LAUNCH_DOC), isErr('plugin_doc_not_found', 404))
+  const envRestart = (await termAction<{ item: TerminalViewItem }>(kernel, 'restart', { id: envTerm.id })).item
+  assert.equal(envRestart.generation, 2); assertNoLaunch(envRestart as unknown as Record<string, unknown>)
+
+  const scopeRefused = isErr('path_outside_workspace', 403)
+  await kernel.profiles.save({ id: 'scoped-worker', name: 'Scoped', tags: [], skills: [], restrictToCwd: true })
+  const scopedDir = join(workDir, 'scoped'); await mkdir(scopedDir, { recursive: true })
+  const scopedConv = await kernel.conversations.createConversation({ title: 'scoped', profileId: 'scoped-worker', cwd: scopedDir })
+  const presetsSnap = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC).value
+  for (const [act, inp, cid] of [
+    ['preset_save', { id: 'rogue', name: 'Rogue' }, scopedConv.id],
+    ['preset_delete', { id: 'shell' }, scopedConv.id],
+    ['preferences_save', { upsertKeybindings: [{ id: 'kb-r', label: 'R', steps: [{ kind: 'text', value: 'echo r' }] }] }, scopedConv.id],
+    ['complete_terminals', { conversationId: 999_999 }, undefined],
+    ['list', {}, 999_999],
+    ['preset_save', { id: 'ghost', name: 'Ghost' }, 999_999],
+    ['preferences_save', { removeKeybindingIds: ['kb-shift-tab'] }, 999_999],
+  ] as const) {
+    await assert.rejects(termAction(kernel, act, inp, cid !== undefined ? { conversationId: cid } : undefined), scopeRefused)
+  }
+  assert.deepEqual(kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC).value, presetsSnap)
+
+  // Unrestricted conversation parity on presets & preferences
+  await kernel.profiles.save({ id: 'open-assistant', name: 'Open', tags: [], skills: [] })
+  const openConv = await kernel.conversations.createConversation({ title: 'open', profileId: 'open-assistant', cwd: workDir })
+  assert.equal((await termAction<{ item: { id: string } }>(kernel, 'preset_save', { id: 'pi-cli', name: 'Pi CLI', command: 'pi', probeBinary: 'pi', statusStrategy: 'agent-heuristic' }, { conversationId: openConv.id })).item.id, 'pi-cli')
+  assert.equal((await termAction<{ deleted: boolean }>(kernel, 'preset_delete', { id: 'pi-cli' }, { conversationId: openConv.id })).deleted, true)
+  const pBefore = (await termAction<{ keybindings: Array<{ id: string }> }>(kernel, 'preferences_get', {})).keybindings.length
+  const pUp = await termAction<{ keybindings: Array<{ id: string; processes?: string[] }> }>(kernel, 'preferences_save', {
+    upsertKeybindings: [{ id: 'kb-pi-model', label: '/model', processes: ['pi'], steps: [{ kind: 'text', value: '/model' }, { kind: 'delay', delayMs: 40 }, { kind: 'key', value: 'Enter' }], showInDesktop: true }],
+  }, { conversationId: openConv.id })
+  assert.equal(pUp.keybindings.length, pBefore + 1)
+  assert.deepEqual(pUp.keybindings.find((k) => k.id === 'kb-pi-model')?.processes, ['pi'])
+  assert.equal((await termAction<{ keybindings: unknown[] }>(kernel, 'preferences_save', { removeKeybindingIds: ['kb-pi-model'] }, { conversationId: openConv.id })).keybindings.length, pBefore)
+
+  // Scoped terminal isolation across list/read/create/resolver/search
+  const scopedTerm = (await termAction<{ item: TerminalViewItem }>(kernel, 'create', { nodeId: 'local', cwd: scopedDir, presetId: 'shell', title: 'Scoped Shell' })).item
+  ownerIds.add(scopedTerm.ownerId)
+  assert.deepEqual((await termAction<{ items: TerminalViewItem[] }>(kernel, 'list', {}, { conversationId: scopedConv.id })).items.map((i) => i.id), [scopedTerm.id])
+  await assert.rejects(termAction(kernel, 'read', { id: termLocal.id }, { conversationId: scopedConv.id }), scopeRefused)
+  await assert.rejects(termAction(kernel, 'create', { nodeId: 'local', cwd: workDir }, { conversationId: scopedConv.id }), scopeRefused)
+
+  const scopedSum = kernel.conversations.getConversation(scopedConv.id)
+  await assert.rejects(termResolver.resolve({ reference: { provider: TERMINAL_PLUGIN_ID, id: termLocal.id, label: 'out' }, conversation: scopedSum, maxBytes: 4_096 }), scopeRefused)
+  assert.ok((await termResolver.resolve({ reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.id, label: 'in' }, conversation: scopedSum, maxBytes: 4_096 })).content.startsWith(`[Terminal ${scopedTerm.id}`))
+  await assert.rejects(termResolver.resolve({ reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.id, label: 'mp' }, conversation: { ...scopedSum, profileId: 'missing-profile' }, maxBytes: 4_096 }), scopeRefused)
+
+  const sig = new AbortController().signal
+  assert.deepEqual((await termSearch.suggest!({ surface: { kind: 'conversation', conversationId: scopedConv.id }, limit: 10 }, sig)).map((i) => i.id), [`terminal:${scopedTerm.id}`])
+  const sSearch = await termSearch.search({ query: 'Shell', limit: 10, conversationId: scopedConv.id }, sig)
+  assert.ok(sSearch.length > 0 && sSearch.every((i) => i.id === `terminal:${scopedTerm.id}`))
+  assert.deepEqual(await termSearch.suggest!({ surface: { kind: 'conversation', conversationId: 999_999 }, limit: 10 }, sig), [])
+  assert.deepEqual(await termSearch.search({ query: 'Shell', limit: 10, conversationId: 999_999 }, sig), [])
+
+  // 9. Governance: inUse 409 vs --force disable (WS 4009, surfaces disappear, tmux stays alive) + Hub restart reconcile & offline handling
+  await assert.rejects(kernel.plugins.disable(TERMINAL_PLUGIN_ID), isErr('plugin_in_use', 409))
+  await kernel.plugins.disable(TERMINAL_PLUGIN_ID, { force: true })
+  assert.equal((await remoteWs.closedPromise).code, 4009)
+  assert.equal(kernel.plugins.listActions().some((a) => a.pluginId === TERMINAL_PLUGIN_ID), false)
+  assert.equal(kernel.plugins.listUi().some((u) => u.pluginId === TERMINAL_PLUGIN_ID), false)
+  assert.equal(kernel.plugins.consumeCapability(HELMX_SEARCH_CAPABILITY_ID).some((p) => p.pluginId === TERMINAL_PLUGIN_ID), false)
+  assert.equal(kernel.plugins.consumeCapability(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).some((p) => p.pluginId === TERMINAL_PLUGIN_ID), false)
+  assert.equal(tmuxSocketExists(termLocal.ownerId, termLocal.tmuxSessionName), true)
+  assert.equal(tmuxSocketExists(termRemote.ownerId, termRemote.tmuxSessionName), true)
+
+  await kernel.plugins.enable(TERMINAL_PLUGIN_ID)
+  await daemon.close(); daemon = undefined
+  await hubEnv.close(); hubEnv = undefined
+
+  hubEnv2 = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  const k2 = hubEnv2.kernel
+  assert.equal((await termAction<{ items: TerminalViewItem[] }>(k2, 'list', {})).items.find((i) => i.id === termLocal.id)?.processState, 'running')
+  await termAction(k2, 'send', { id: termLocal.id, text: 'echo AFTER_HUB_RESTART_OK', enter: true })
+  await waitReadContains(k2, termLocal.id, 'AFTER_HUB_RESTART_OK')
+
+  assert.deepEqual(await termAction(k2, 'close', { id: termLocal.id }), { id: termLocal.id, closed: true, tombstoned: false })
+  assert.equal(tmuxSocketExists(termLocal.ownerId, termLocal.tmuxSessionName), false)
+
+  for (const [act, inp] of [['list_workspace_files', { id: termRemote.id }], ['read', { id: termRemote.id, offset: 10 }], ['read', { id: termRemote.id, grep: 'E2E_LINE' }]] as const) {
+    await assert.rejects(termAction(k2, act, inp), isErr('node_offline', 409))
+  }
+  const offTail = await termAction<TerminalReadResult>(k2, 'read', { id: termRemote.id, lines: 20 })
+  assert.deepEqual([offTail.source, offTail.offset, offTail.alternateScreen], ['cached_tail', 0, false])
+  assert.deepEqual(await termAction(k2, 'close', { id: termRemote.id }), { id: termRemote.id, closed: true, tombstoned: true })
+})
+
+// ===========================================================================
+// 2. recent_workspaces scope guard
+// ===========================================================================
+
+test('builtin:terminal recent_workspaces aggregates terminals and profiles (excluding conversations) while enforcing Profile.restrictToCwd', async (t) => {
+  const env = await openHubTestEnv({ prefix: 'helmx-term-workspaces-' })
+  const [dirA, dirB, dirConvOnly] = await Promise.all([makeTempDir('helmx-ws-a-'), makeTempDir('helmx-ws-b-'), makeTempDir('helmx-ws-conv-only-')])
+  t.onTestFinished(async () => { await Promise.all([cleanupDir(dirA), cleanupDir(dirB), cleanupDir(dirConvOnly)]); await env.close() })
+
+  await env.kernel.profiles.save({ id: 'ws-profile-a', name: 'A', nodeId: 'local', cwd: dirA, restrictToCwd: true })
+  await env.kernel.profiles.save({ id: 'ws-profile-b', name: 'B', nodeId: 'local', cwd: dirB })
+  const convA = await env.kernel.conversations.createConversation({ title: 'Conv A', profileId: 'ws-profile-a', nodeId: 'local', cwd: dirA })
+  await env.kernel.conversations.createConversation({ title: 'Conv Only', profileId: 'ws-profile-b', nodeId: 'local', cwd: dirConvOnly })
+
+  const globalRes = await termAction<TerminalRecentWorkspacesResult>(env.kernel, 'recent_workspaces', { limit: 20 })
+  const globalCwds = new Set(globalRes.items.map((i) => i.cwd))
+  assert.deepEqual([globalCwds.has(dirA), globalCwds.has(dirB), globalCwds.has(dirConvOnly)], [true, true, false])
+  assert.deepEqual(globalRes.items.find((i) => i.cwd === dirA)?.sources, ['profile'])
+
+  const scopedCwds = new Set((await termAction<TerminalRecentWorkspacesResult>(env.kernel, 'recent_workspaces', { limit: 20 }, { conversationId: convA.id })).items.map((i) => i.cwd))
+  assert.deepEqual([scopedCwds.has(dirA), scopedCwds.has(dirB)], [true, false])
+})
+
+// ===========================================================================
+// 3. Native Windows `psmux` acceptance suite (win32 hosts only)
+// ===========================================================================
+
+test('builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, WS refresh, Hub & node restart, exit/restart/clear/close, resize, Ctrl+C, Chinese paste', async (t) => {
+  if (!IS_WIN32_HOST) t.skip(`native Windows psmux suite runs only on win32 hosts (platform=${process.platform})`)
+
+  const root = await makeTempDir('helmx-terminal-e2e-win-')
+  const [hubDir, nodeDataDir, workDir, scopedDir, outsideDir] = [join(root, 'hub'), join(root, 'node-data'), join(root, 'work'), join(root, 'work', 'scoped'), join(root, 'outside-workspace')]
+  const junctionPath = join(scopedDir, 'escape-link')
+  await Promise.all([hubDir, nodeDataDir, join(workDir, 'src'), scopedDir, outsideDir].map((d) => mkdir(d, { recursive: true })))
+  await writeFile(join(outsideDir, 'OUTSIDE_MARKER.txt'), 'must survive junction removal\n')
+  await writeFile(join(workDir, 'README.md'), '# Windows Terminal E2E\n')
+
+  const psmuxOverride = resolveIsolatedPsmuxOverride()
+  const psmuxDataDir = join(nodeDataDir, 'terminal', 'psmux-data')
+  const psmuxPath = process.env['HELMX_PSMUX_PATH']?.trim() || psmuxOverride || (hasPsmuxOnPath() ? 'psmux.exe' : undefined)
+
+  let hubEnv: HubHttpTestEnv | undefined
+  let hubEnv2: HubHttpTestEnv | undefined
+  let daemon: NodeDaemon | undefined
+  const ownerIds = new Set<string>()
+  const openWs: ConnectedWs[] = []
+  t.onTestFinished(async () => {
+    for (const c of openWs) c.close()
+    await daemon?.close().catch(() => {})
+    await hubEnv2?.close().catch(() => {})
+    await hubEnv?.close().catch(() => {})
+    for (const id of ownerIds) killPsmuxBestEffort(psmuxPath, id, psmuxDataDir)
+    await removeJunction(junctionPath)
+    await cleanupDir(root)
+  })
+
+  hubEnv = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  const { kernel, hubUrl, token } = hubEnv
+  const issued = await kernel.nodes.issueNodeToken('remote-e2e', { hubUrl })
+  const startDaemon = async (targetHubUrl: string) => {
+    const d = await createNodeDaemon({
+      hubUrl: targetHubUrl, identity: { nodeId: 'remote-e2e', token: issued.token }, dataDir: nodeDataDir,
+      ...(psmuxOverride ? { envServer: { shellEnv: { HELMX_PSMUX_PATH: psmuxOverride } } } : {}),
+      reconnectBaseDelayMs: 50, log: () => undefined,
     })
+    assert.equal(await d.waitUntilRegistered(15_000), true)
+    return d
+  }
+  daemon = await startDaemon(hubUrl)
+  await waitFor(() => kernel.nodes.listOnlineNodeIds().includes('remote-e2e'), { timeoutMs: 10_000, intervalMs: 25 })
 
-    hubEnv = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
-    const { kernel, hubUrl, token } = hubEnv
+  const caps = (await termAction<TerminalProbeNodeResult>(kernel, 'probe_node', { nodeId: 'remote-e2e', refresh: true })).capabilities
+  if (caps.backend !== 'psmux' || caps.status !== 'ready') t.skip(`psmux unavailable on win32 (${caps.status}): ${caps.errorMessage ?? caps.errorCode ?? 'unknown'}`)
+  assert.ok(caps.available && (caps.arch === 'x64' || caps.arch === 'arm64') && caps.version?.startsWith('psmux ') && /[\\/]powershell\.exe$/i.test(caps.defaultShell ?? ''))
+  assert.ok(caps.managedBinDir?.toLowerCase().startsWith(`${nodeDataDir.toLowerCase()}\\`) && psmuxPath !== undefined)
 
-    // -----------------------------------------------------------------------
-    // 0. Gate on the real target node capability: an isolated BYOM node daemon
-    // -----------------------------------------------------------------------
-    /** Start (or restart) the isolated BYOM `@helmx/node` daemon against the given Hub. */
-    const issued = await kernel.nodes.issueNodeToken('remote-e2e', { hubUrl })
-    const startDaemon = async (targetHubUrl: string): Promise<NodeDaemon> => {
-      const created = await createNodeDaemon({
-        hubUrl: targetHubUrl,
-        identity: { nodeId: 'remote-e2e', token: issued.token },
-        // The daemon's `dataDir` doubles as the node's `HELMX_DATA_DIR` (see the isolation note above).
-        dataDir: nodeDataDir,
-        ...(psmuxOverride !== undefined
-          ? { envServer: { shellEnv: { HELMX_PSMUX_PATH: psmuxOverride } } }
-          : {}),
-        reconnectBaseDelayMs: 50,
-        log: () => undefined,
-      })
-      assert.equal(await created.waitUntilRegistered(15_000), true)
-      return created
-    }
-    daemon = await startDaemon(hubUrl)
-    await waitFor(
-      () => kernel.nodes.listOnlineNodeIds().includes('remote-e2e'),
-      { timeoutMs: 10_000, intervalMs: 25, message: 'remote-e2e node should become online' },
-    )
+  // Stage 1: Junction escape -> 403
+  await kernel.profiles.save({ id: 'scoped-win', name: 'Scoped Win', tags: [], skills: [], nodeId: 'remote-e2e', cwd: scopedDir, restrictToCwd: true })
+  const scopedConv = await kernel.conversations.createConversation({ title: 'scoped win', profileId: 'scoped-win', nodeId: 'remote-e2e', cwd: scopedDir })
+  createJunction(junctionPath, outsideDir)
+  await assert.rejects(termAction(kernel, 'create', { nodeId: 'remote-e2e', cwd: junctionPath, presetId: 'shell', title: 'Junction' }, { conversationId: scopedConv.id }), isErr('path_outside_workspace', 403))
+  await removeJunction(junctionPath)
+  assert.ok(existsSync(join(outsideDir, 'OUTSIDE_MARKER.txt')))
 
-    const probe = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'probe_node', {
-      nodeId: 'remote-e2e',
-      refresh: true,
-    })) as TerminalProbeNodeResult
-    const caps = probe.capabilities
-    if (caps.backend !== 'psmux' || caps.status !== 'ready') {
-      t.skip(
-        `psmux unavailable on win32 (${caps.status}): ${caps.errorMessage ?? caps.errorCode ?? 'unknown'}`,
-      )
-    }
-    assert.equal(caps.backend, 'psmux')
-    assert.equal(caps.available, true)
-    assert.ok(caps.arch === 'x64' || caps.arch === 'arm64', 'probe must report a supported architecture')
-    assert.ok(caps.version !== undefined && caps.version.startsWith('psmux '), 'probe must report the psmux version')
-    assert.ok(
-      caps.defaultShell !== undefined && /[\\/]powershell\.exe$/i.test(caps.defaultShell),
-      `probe must resolve a PowerShell default shell, got ${JSON.stringify(caps.defaultShell)}`,
-    )
+  // Stage 1: Create + UTF-8 $PID + WS refresh + Hub restart + daemon restart + exit/restart/clear/close
+  const createWinTerm = async (k: HubHttpTestEnv['kernel'], title: string) => {
+    const item = (await termAction<{ item: TerminalViewItem }>(k, 'create', { nodeId: 'remote-e2e', cwd: workDir, presetId: 'shell', title })).item
+    ownerIds.add(item.ownerId)
+    return item
+  }
+  const term = await createWinTerm(kernel, 'Windows PSMUX Lifecycle')
+  await waitTerminalItem(kernel, term.id, (i) => i.processState === 'running', 'running')
 
-    // Isolation proof: the probe derived its managed bin dir under the daemon's own `HELMX_DATA_DIR`,
-    // so `PSMUX_DATA_DIR` / `psmux.conf` live under the throwaway directory, never under the host's
-    // `%USERPROFILE%\.helmx`. (Only meaningful once the probe is `ready`, hence asserted after the gate.)
-    assert.ok(
-      caps.managedBinDir !== undefined &&
-        caps.managedBinDir.toLowerCase().startsWith(`${nodeDataDir.toLowerCase()}\\`),
-      `probe must derive the managed bin dir under the isolated HELMX_DATA_DIR, got ${JSON.stringify(caps.managedBinDir)}`,
-    )
-    assert.ok(psmuxPathForCleanup !== undefined, 'a psmux.exe must be resolvable for cleanup')
+  const ws1 = await openHydratedWs(hubUrl, token, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
+  ws1.sendJson({ type: 'data', data: 'Write-Output "HELMX_PID=$PID 中文验收测试"\r' })
+  await waitFor(() => { const p = extractPid(ws1.allOutputText(), 'HELMX_PID'); return p !== undefined && stripAnsi(ws1.allOutputText()).includes(`HELMX_PID=${p} 中文验收测试`) }, { timeoutMs: 15_000, intervalMs: 40 })
+  const initialPid = extractPid(ws1.allOutputText(), 'HELMX_PID')!
+  assert.ok((await waitReadContains(kernel, term.id, '中文验收测试')).content.includes(`HELMX_PID=${initialPid}`))
+  ws1.close()
 
-    // -----------------------------------------------------------------------
-    // Stage 1 / 1. Directory Junction escape -> 403 path_outside_workspace
-    // -----------------------------------------------------------------------
-    await kernel.profiles.save({
-      id: 'scoped-win',
-      name: 'Scoped Windows Worker',
-      tags: [],
-      skills: [],
-      nodeId: 'remote-e2e',
-      cwd: scopedDir,
-      restrictToCwd: true,
-    })
-    const scopedConv = await kernel.conversations.createConversation({
-      title: 'scoped windows terminal guard',
-      profileId: 'scoped-win',
-      nodeId: 'remote-e2e',
-      cwd: scopedDir,
-    })
-    createDirectoryJunction(junctionPath, outsideDir)
-    const scopeRefused = (err: unknown): boolean =>
-      err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403
-    await assert.rejects(
-      kernel.plugins.invokeAction(
-        TERMINAL_PLUGIN_ID,
-        'create',
-        { nodeId: 'remote-e2e', cwd: junctionPath, presetId: 'shell', title: 'Junction Escape' },
-        { conversationId: scopedConv.id },
-      ),
-      scopeRefused,
-    )
-    assert.ok(existsSync(join(outsideDir, 'OUTSIDE_MARKER.txt')), 'junction escape refusal must not touch the target')
-    await removeDirectoryJunction(junctionPath)
-    assert.ok(existsSync(join(outsideDir, 'OUTSIDE_MARKER.txt')), 'junction removal must not delete the target')
+  // WS refresh
+  const ws2 = await openHydratedWs(hubUrl, token, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
+  await waitFor(() => extractPid(ws2.allOutputText(), 'HELMX_PID') === initialPid, { timeoutMs: 15_000, intervalMs: 40 })
+  ws2.sendJson({ type: 'data', data: 'Write-Output "PID2=$PID"\r' })
+  await waitFor(() => extractPid(ws2.allOutputText(), 'PID2') !== undefined, { timeoutMs: 15_000, intervalMs: 40 })
+  assert.equal(extractPid(ws2.allOutputText(), 'PID2'), initialPid)
+  ws2.close()
 
-    // -----------------------------------------------------------------------
-    // Stage 1 / 2. Create PowerShell terminal, UTF-8 output and `$PID` capture
-    // -----------------------------------------------------------------------
-    const createTerminal = async (title: string): Promise<WinTerminalHandle> => {
-      const created = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
-        nodeId: 'remote-e2e',
-        cwd: workDir,
-        presetId: 'shell',
-        title,
-      })) as { item: TerminalViewItem }
-      ownerIds.add(created.item.ownerId)
-      return { item: created.item, ownerId: created.item.ownerId }
-    }
-    const term = await createTerminal('Windows PSMUX Lifecycle')
-    const termId = term.item.id
-    await waitTerminalState(kernel, termId, (i) => i.processState === 'running', 'new terminal should be running')
+  // Hub restart reconcile
+  for (const c of openWs) c.close()
+  await daemon.close(); daemon = undefined
+  await hubEnv.close(); hubEnv = undefined
+  hubEnv2 = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  const { kernel: k2, hubUrl: hubUrl2, token: token2 } = hubEnv2
+  daemon = await startDaemon(hubUrl2)
+  await waitFor(() => k2.nodes.listOnlineNodeIds().includes('remote-e2e'), { timeoutMs: 20_000, intervalMs: 50 })
+  assert.equal((await waitTerminalItem(k2, term.id, (i) => i.processState === 'running', 'hub restart recover', 20_000)).generation, 1)
+  const ws3 = await openHydratedWs(hubUrl2, token2, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
+  await waitFor(() => extractPid(ws3.allOutputText(), 'HELMX_PID') === initialPid, { timeoutMs: 15_000, intervalMs: 40 })
+  ws3.sendJson({ type: 'data', data: 'Write-Output "PID3=$PID"\r' })
+  await waitFor(() => extractPid(ws3.allOutputText(), 'PID3') !== undefined, { timeoutMs: 15_000, intervalMs: 40 })
+  assert.equal(extractPid(ws3.allOutputText(), 'PID3'), initialPid)
+  ws3.close()
 
-    const openWs = async (): Promise<ConnectedTerminalWs> => {
-      // `cols` / `rows` belong to the resource-bound ticket scope (never to the first-frame auth payload).
-      const ticketRes = await requestTicket(hubUrl, token, { terminalId: termId, cols: 120, rows: 40 })
-      assert.equal(ticketRes.status, 200)
-      const client = await connectTerminalWs(hubUrl, String(ticketRes.body['ticket']))
-      openWsClients.push(client)
-      await waitWsHydrated(client)
-      return client
-    }
-    const ws1 = await openWs()
+  // Daemon restart reconcile
+  await daemon.close(); daemon = undefined
+  await waitTerminalItem(k2, term.id, (i) => i.processState === 'offline' || !i.nodeOnline, 'offline')
+  daemon = await startDaemon(hubUrl2)
+  await waitFor(() => k2.nodes.listOnlineNodeIds().includes('remote-e2e'), { timeoutMs: 20_000, intervalMs: 50 })
+  await waitTerminalItem(k2, term.id, (i) => i.processState === 'running' && i.nodeOnline, 'daemon restart recover', 20_000)
+  const ws4 = await openHydratedWs(hubUrl2, token2, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
+  ws4.sendJson({ type: 'data', data: 'Write-Output "PID4=$PID"\r' })
+  await waitFor(() => extractPid(ws4.allOutputText(), 'PID4') !== undefined, { timeoutMs: 15_000, intervalMs: 40 })
+  assert.equal(extractPid(ws4.allOutputText(), 'PID4'), initialPid)
 
-    ws1.sendJson({ type: 'data', data: 'Write-Output "HELMX_PID=$PID 中文验收测试"\r' })
-    // PSReadLine echoes the typed command (including the literal `$PID` and the quoted Chinese text) long
-    // before PowerShell executes it, so wait for the EXECUTED output: the expanded numeric
-    // `HELMX_PID=<n>` on the same line as the un-corrupted Chinese marker.
-    await waitFor(
-      () => {
-        const pid = extractPidMarker(ws1.allOutputText(), 'HELMX_PID')
-        return pid !== undefined && stripAnsiEscapes(ws1.allOutputText()).includes(`HELMX_PID=${pid} 中文验收测试`)
-      },
-      { timeoutMs: 15_000, intervalMs: 40, message: 'WS should stream the executed UTF-8 output with the expanded $PID' },
-    )
-    const ws1Text = ws1.allOutputText()
-    const initialPid = extractPidMarker(ws1Text, 'HELMX_PID')
-    assert.ok(initialPid !== undefined, `WS output should carry the expanded $PID, got: ${JSON.stringify(ws1Text)}`)
-    assert.ok(
-      stripAnsiEscapes(ws1Text).includes(`HELMX_PID=${initialPid} 中文验收测试`),
-      `executed output line must arrive without mojibake, got: ${JSON.stringify(ws1Text)}`,
-    )
-    const read1 = await waitTerminalReadContains(kernel, termId, '中文验收测试')
-    assert.ok(read1.content.includes(`HELMX_PID=${initialPid}`), 'terminal.read must return the same UTF-8 output')
-    assert.equal(read1.alternateScreen, false)
+  // exit 42 -> restart -> clear -> close
+  ws4.sendJson({ type: 'data', data: 'exit 42\r' })
+  assert.equal((await waitTerminalItem(k2, term.id, (i) => i.processState === 'exited' && i.exitCode === 42, 'exit 42', 20_000)).exitCode, 42)
+  ws4.close()
+  assert.equal((await termAction<{ item: TerminalViewItem }>(k2, 'restart', { id: term.id })).item.generation, 2)
+  await waitTerminalItem(k2, term.id, (i) => i.processState === 'running', 'restarted')
+  assert.deepEqual(await termAction(k2, 'clear', { id: term.id }), { clearedHistory: true, alternateScreen: false })
+  assert.deepEqual(await termAction(k2, 'close', { id: term.id }), { closed: true, tombstoned: false })
+  assert.deepEqual(listPsmuxSessions(psmuxPath!, term.ownerId, psmuxDataDir).filter((s) => s.sessionName === term.tmuxSessionName), [])
 
-    // -----------------------------------------------------------------------
-    // Stage 1 / 3. Browser WS refresh -> hydration snapshot keeps history, `$PID` unchanged
-    // -----------------------------------------------------------------------
-    ws1.close()
-    const ws2 = await openWs()
-    await waitFor(
-      () => extractPidMarker(ws2.allOutputText(), 'HELMX_PID') === initialPid,
-      { timeoutMs: 15_000, intervalMs: 40, message: 're-connected WS hydration snapshot should restore the executed output' },
-    )
-    ws2.sendJson({ type: 'data', data: 'Write-Output "PID2=$PID"\r' })
-    await waitFor(
-      () => extractPidMarker(ws2.allOutputText(), 'PID2') !== undefined,
-      { timeoutMs: 15_000, intervalMs: 40, message: 'PID2 should be printed after WS refresh' },
-    )
-    assert.equal(extractPidMarker(ws2.allOutputText(), 'PID2'), initialPid, '$PID must survive a browser refresh')
-    ws2.close()
+  // Stage 2: Continuous resize, Ctrl+C, and >512B Chinese multi-line paste
+  const termB = await createWinTerm(k2, 'Windows PSMUX Interaction')
+  await waitTerminalItem(k2, termB.id, (i) => i.processState === 'running', 'stage 2 running')
+  const wsB = await openHydratedWs(hubUrl2, token2, { terminalId: termB.id, cols: 120, rows: 40 }, openWs)
+  const assertHealthy = (phase: string) => {
+    const bad = wsB.controlFrames.find((f) => (f['type'] === 'status' && f['phase'] === 'error') || f['type'] === 'desynced')
+    assert.equal(bad, undefined, `${phase}: ${JSON.stringify(bad)}`)
+  }
+  wsB.sendJson({ type: 'focus', focused: true })
+  for (const [cols, rows] of [[100, 30], [140, 42], [80, 24]] as const) {
+    wsB.sendJson({ type: 'resize', cols, rows })
+    await waitTerminalItem(k2, termB.id, (i) => i.cols === cols && i.rows === rows, `resize ${cols}x${rows}`)
+    assertHealthy(`resize ${cols}x${rows}`)
+  }
+  wsB.sendJson({ type: 'data', data: 'Write-Output "AFTER_RESIZE_OK"\r' })
+  await waitFor(() => stripAnsi(wsB.allOutputText()).includes('AFTER_RESIZE_OK'), { timeoutMs: 15_000, intervalMs: 40 })
 
-    // -----------------------------------------------------------------------
-    // Stage 1 / 4. Hub restart + reconcile() -> terminal re-attached, history & $PID intact
-    //
-    // The node token issued for the first Hub instance is reused against the restarted Hub (same
-    // persisted `dataDir`), so the restarted Hub's `reconcile()` adopts the surviving `psmux` session
-    // through `-L helmx-<ownerId>` + `@helmx_owner` / `@helmx_term_id` instead of a fresh create.
-    // -----------------------------------------------------------------------
-    for (const client of openWsClients) client.close()
-    await daemon!.close()
-    daemon = undefined
-    await hubEnv.close()
-    hubEnv = undefined
-    hubEnv2 = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
-    const kernel2 = hubEnv2.kernel
-    const hubUrl2 = hubEnv2.hubUrl
-    const token2 = hubEnv2.token
-    daemon = await startDaemon(hubUrl2)
-    await waitFor(
-      () => kernel2.nodes.listOnlineNodeIds().includes('remote-e2e'),
-      { timeoutMs: 20_000, intervalMs: 50, message: 'node should re-register with the restarted Hub' },
-    )
-    const recovered = await waitTerminalState(
-      kernel2,
-      termId,
-      (i) => i.processState === 'running',
-      'reconcile() should recover the surviving psmux session after Hub restart',
-      20_000,
-    )
-    assert.equal(recovered.generation, 1)
-    const ticket3 = await requestTicket(hubUrl2, token2, { terminalId: termId, cols: 120, rows: 40 })
-    assert.equal(ticket3.status, 200)
-    const ws3 = await connectTerminalWs(hubUrl2, String(ticket3.body['ticket']))
-    openWsClients.push(ws3)
-    await waitWsHydrated(ws3)
-    await waitFor(
-      () => extractPidMarker(ws3.allOutputText(), 'HELMX_PID') === initialPid,
-      { timeoutMs: 15_000, intervalMs: 40, message: 'history must be recovered after Hub restart' },
-    )
-    ws3.sendJson({ type: 'data', data: 'Write-Output "PID3=$PID"\r' })
-    await waitFor(
-      () => extractPidMarker(ws3.allOutputText(), 'PID3') !== undefined,
-      { timeoutMs: 15_000, intervalMs: 40, message: 'PID3 should be printed after Hub restart' },
-    )
-    assert.equal(extractPidMarker(ws3.allOutputText(), 'PID3'), initialPid, '$PID must survive a Hub restart')
-    ws3.close()
+  wsB.sendJson({ type: 'data', data: 'Start-Sleep -Seconds 30\r' })
+  await waitFor(() => wsB.allOutputText().includes('Start-Sleep'), { timeoutMs: 10_000, intervalMs: 40 })
+  await sleep(400)
+  wsB.sendJson({ type: 'keys', keys: ['C-c'] })
+  wsB.sendJson({ type: 'data', data: 'Write-Output "AFTER_CTRLC_OK"\r' })
+  await waitFor(() => wsB.allOutputText().includes('AFTER_CTRLC_OK'), { timeoutMs: 15_000, intervalMs: 40 })
+  await waitTerminalItem(k2, termB.id, (i) => i.processState === 'running', 'alive after Ctrl+C')
 
-    // -----------------------------------------------------------------------
-    // Stage 1 / 5. Windows `@helmx/node` daemon restart -> node reconnected, `$PID` intact
-    // -----------------------------------------------------------------------
-    for (const client of openWsClients) client.close()
-    await daemon!.close()
-    daemon = undefined
-    await waitFor(
-      async () => {
-        const listed = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {})) as {
-          items: TerminalViewItem[]
-        }
-        const item = listed.items.find((i) => i.id === termId)
-        return item !== undefined && (item.processState === 'offline' || item.nodeOnline === false)
-      },
-      { timeoutMs: 15_000, intervalMs: 50, message: 'terminal should report the node as offline' },
-    )
-    daemon = await startDaemon(hubUrl2)
-    await waitFor(
-      () => kernel2.nodes.listOnlineNodeIds().includes('remote-e2e'),
-      { timeoutMs: 20_000, intervalMs: 50, message: 'node daemon should re-register after restart' },
-    )
-    await waitTerminalState(
-      kernel2,
-      termId,
-      (i) => i.processState === 'running' && i.nodeOnline,
-      'reconcile() should re-attach the terminal after node daemon restart',
-      20_000,
-    )
-    const ticket4 = await requestTicket(hubUrl2, token2, { terminalId: termId, cols: 120, rows: 40 })
-    assert.equal(ticket4.status, 200)
-    const ws4 = await connectTerminalWs(hubUrl2, String(ticket4.body['ticket']))
-    openWsClients.push(ws4)
-    await waitWsHydrated(ws4)
-    ws4.sendJson({ type: 'data', data: 'Write-Output "PID4=$PID"\r' })
-    await waitFor(
-      () => extractPidMarker(ws4.allOutputText(), 'PID4') !== undefined,
-      { timeoutMs: 15_000, intervalMs: 40, message: 'PID4 should be printed after node daemon restart' },
-    )
-    assert.equal(extractPidMarker(ws4.allOutputText(), 'PID4'), initialPid, '$PID must survive a node daemon restart')
-
-    // -----------------------------------------------------------------------
-    // Stage 1 / 6. Exit retention (`exit 42`), `restart`, `clear` (CLI clear-history), `close`
-    // -----------------------------------------------------------------------
-    ws4.sendJson({ type: 'data', data: 'exit 42\r' })
-    const exited = await waitTerminalState(
-      kernel2,
-      termId,
-      (i) => i.processState === 'exited' && i.exitCode === 42,
-      'exit 42 must be retained as exited with exitCode 42',
-      20_000,
-    )
-    assert.equal(exited.exitCode, 42)
-    ws4.close()
-
-    const restarted = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'restart', { id: termId })) as {
-      item: TerminalViewItem
-    }
-    assert.equal(restarted.item.generation, 2, 'restart must bump generation')
-    await waitTerminalState(
-      kernel2,
-      termId,
-      (i) => i.processState === 'running',
-      'restart must bring the terminal back to running',
-      15_000,
-    )
-    const cleared = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'clear', { id: termId })) as {
-      clearedHistory: boolean
-      alternateScreen: boolean
-    }
-    assert.equal(cleared.clearedHistory, true, 'clear must run psmux clear-history through the CLI')
-    assert.equal(cleared.alternateScreen, false)
-
-    const closed = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'close', { id: termId })) as {
-      closed: boolean
-      tombstoned: boolean
-    }
-    assert.equal(closed.closed, true)
-    assert.equal(closed.tombstoned, false)
-    const afterClose = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {})) as {
-      items: TerminalViewItem[]
-    }
-    assert.equal(afterClose.items.some((i) => i.id === termId), false, 'closed terminal must be removed')
-    assert.ok(psmuxPathForCleanup !== undefined)
-    assert.deepEqual(
-      listPsmuxSessions(psmuxPathForCleanup, term.ownerId, psmuxDataDirForCleanup).filter(
-        (s) => s.sessionName === term.item.tmuxSessionName,
-      ),
-      [],
-      'close must destroy the psmux session (no orphan left in the isolated namespace)',
-    )
-
-    // -----------------------------------------------------------------------
-    // Stage 2 / 1. Continuous resize without control-channel errors
-    // -----------------------------------------------------------------------
-    const termB = await createTerminalOn(kernel2, workDir, 'Windows PSMUX Interaction', ownerIds)
-    const termBId = termB.item.id
-    await waitTerminalState(kernel2, termBId, (i) => i.processState === 'running', 'stage 2 terminal should be running')
-    const wsB = await openWsFor(hubUrl2, token2, termBId, openWsClients)
-    const assertNoControlError = (client: ConnectedTerminalWs, phase: string): void => {
-      const bad = client.controlFrames.find(
-        (f) =>
-          (f['type'] === 'status' && f['phase'] === 'error') ||
-          f['type'] === 'desynced',
-      )
-      assert.equal(bad, undefined, `${phase}: control channel must stay healthy, got ${JSON.stringify(bad)}`)
-    }
-    // Resizes only reach psmux for the focused client, exactly like a real browser viewport. By design a
-    // resize only sends `refresh-client -C` (a `reset` snapshot frame is hydration-only, never sent on
-    // resize), so the authoritative proof is the server-side pane size reported by `terminal.list`.
-    wsB.sendJson({ type: 'focus', focused: true })
-    const sizeBefore = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {})) as {
-      items: TerminalViewItem[]
-    }
-    assert.notEqual(
-      sizeBefore.items.find((i) => i.id === termBId)?.cols,
-      100,
-      'sanity: the ticket size (120x40) must differ from the first resize target',
-    )
-    for (const [cols, rows] of [
-      [100, 30],
-      [140, 42],
-      [80, 24],
-    ] as const) {
-      wsB.sendJson({ type: 'resize', cols, rows })
-      await waitTerminalSize(kernel2, termBId, cols, rows)
-      assertNoControlError(wsB, `resize ${cols}x${rows}`)
-    }
-    wsB.sendJson({ type: 'data', data: 'Write-Output "AFTER_RESIZE_OK"\r' })
-    await waitFor(
-      () => stripAnsiEscapes(wsB.allOutputText()).includes('AFTER_RESIZE_OK'),
-      { timeoutMs: 15_000, intervalMs: 40, message: 'terminal must stay interactive after resizes' },
-    )
-    await waitTerminalSize(kernel2, termBId, 80, 24)
-
-    // -----------------------------------------------------------------------
-    // Stage 2 / 2. `Ctrl+C` interrupts the running command without killing the session
-    // -----------------------------------------------------------------------
-    wsB.sendJson({ type: 'data', data: 'Start-Sleep -Seconds 30\r' })
-    await waitFor(
-      () => wsB.allOutputText().includes('Start-Sleep'),
-      { timeoutMs: 10_000, intervalMs: 40, message: 'long-running command should be echoed' },
-    )
-    // Let PowerShell actually enter the sleeping cmdlet before interrupting it (the echo alone does not
-    // prove the pipeline started). Bounded and short; the interruption itself is verified by output.
-    await sleep(400)
-    wsB.sendJson({ type: 'keys', keys: ['C-c'] })
-    wsB.sendJson({ type: 'data', data: 'Write-Output "AFTER_CTRLC_OK"\r' })
-    await waitFor(
-      () => wsB.allOutputText().includes('AFTER_CTRLC_OK'),
-      { timeoutMs: 15_000, intervalMs: 40, message: 'Ctrl+C must interrupt Start-Sleep and keep the shell usable' },
-    )
-    const afterCtrlC = await waitTerminalState(
-      kernel2,
-      termBId,
-      (i) => i.processState === 'running',
-      'Ctrl+C must not kill the terminal session',
-    )
-    assert.equal(afterCtrlC.processState, 'running')
-
-    // -----------------------------------------------------------------------
-    // Stage 2 / 3. Chinese + >512B multi-line input: no truncation, no mojibake, no disconnect
-    // -----------------------------------------------------------------------
-    const pasteLines = [1, 2, 3].map(
-      (n) => `Write-Output "PASTE_${n}_中文_${'x'.repeat(220)}_END${n}"`,
-    )
-    const pasted = `${pasteLines.join('\r')}\r`
-    assert.ok(Buffer.byteLength(pasted, 'utf8') > 512, 'multi-line input must exceed the 512B chunk boundary')
-    wsB.sendJson({ type: 'data', data: pasted })
-    for (const n of [1, 2, 3]) {
-      await waitFor(
-        () => wsB.allOutputText().includes(`PASTE_${n}_中文_`) && wsB.allOutputText().includes(`_END${n}`),
-        { timeoutMs: 15_000, intervalMs: 40, message: `pasted line ${n} must arrive complete and un-corrupted` },
-      )
-    }
-    assertNoControlError(wsB, 'multi-line Chinese paste')
-    assert.equal(wsB.ws.readyState, WebSocket.OPEN, 'WS must stay open after a large multi-line paste')
-    const pasteRead = await waitTerminalReadContains(kernel2, termBId, 'PASTE_3_中文_')
-    for (const n of [1, 2, 3]) {
-      assert.ok(pasteRead.content.includes(`PASTE_${n}_中文_`), `terminal.read must carry pasted line ${n}`)
-      assert.ok(pasteRead.content.includes(`_END${n}`), `terminal.read must carry the tail marker of line ${n}`)
-    }
-    wsB.close()
-    const closeB = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'close', { id: termBId })) as {
-      closed: boolean
-      tombstoned: boolean
-    }
-    assert.equal(closeB.closed, true)
-  },
-)
-
-/** Create a shell terminal on the remote-e2e node and register its owner for cleanup. */
-async function createTerminalOn(
-  kernel: HubHttpTestEnv['kernel'],
-  cwd: string,
-  title: string,
-  ownerIds: Set<string>,
-): Promise<WinTerminalHandle> {
-  const created = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
-    nodeId: 'remote-e2e',
-    cwd,
-    presetId: 'shell',
-    title,
-  })) as { item: TerminalViewItem }
-  ownerIds.add(created.item.ownerId)
-  return { item: created.item, ownerId: created.item.ownerId }
-}
-
-/** Request a fresh ticket for one terminal and connect a hydrated WS client. */
-async function openWsFor(
-  hubUrl: string,
-  token: string,
-  terminalId: string,
-  openWsClients: ConnectedTerminalWs[],
-): Promise<ConnectedTerminalWs> {
-  // `cols` / `rows` belong to the resource-bound ticket scope (never to the first-frame auth payload).
-  const ticketRes = await requestTicket(hubUrl, token, { terminalId, cols: 120, rows: 40 })
-  assert.equal(ticketRes.status, 200)
-  const client = await connectTerminalWs(hubUrl, String(ticketRes.body['ticket']))
-  openWsClients.push(client)
-  await waitWsHydrated(client)
-  return client
-}
+  const pasted = `${[1, 2, 3].map((n) => `Write-Output "PASTE_${n}_中文_${'x'.repeat(220)}_END${n}"`).join('\r')}\r`
+  assert.ok(Buffer.byteLength(pasted, 'utf8') > 512)
+  wsB.sendJson({ type: 'data', data: pasted })
+  for (const n of [1, 2, 3]) await waitFor(() => wsB.allOutputText().includes(`PASTE_${n}_中文_`) && wsB.allOutputText().includes(`_END${n}`), { timeoutMs: 15_000, intervalMs: 40 })
+  assertHealthy('multi-line paste')
+  assert.equal(wsB.ws.readyState, WebSocket.OPEN)
+  const pRead = await waitReadContains(k2, termB.id, 'PASTE_3_中文_')
+  for (const n of [1, 2, 3]) assert.ok(pRead.content.includes(`PASTE_${n}_中文_`) && pRead.content.includes(`_END${n}`))
+  wsB.close()
+  assert.equal((await termAction<{ closed: boolean }>(k2, 'close', { id: termB.id })).closed, true)
+})

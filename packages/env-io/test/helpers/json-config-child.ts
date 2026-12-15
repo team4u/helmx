@@ -1,11 +1,3 @@
-/**
- * Child-process body for the cross-process `JsonConfigFile` race in `../json-config-file.test.ts`: waits for the
- * parent's `go` marker so every racer starts together, then performs `updates` read-modify-writes of one distinct
- * key each against `configFile` through the given `JsonConfigFile` module, and prints one JSON line with the
- * number of keys it observed after its last write. Never exits through an unhandled rejection.
- *
- * Usage: node [--import tsx] json-config-child.ts <configFile> <barrierDir> <keyPrefix> <updates> <envIoModuleUrl>
- */
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -13,15 +5,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 const [configFile, barrierDir, keyPrefix, rawUpdates, envIoModuleUrl] = process.argv.slice(2)
 const updates = Number(rawUpdates)
-if (
-  configFile === undefined ||
-  barrierDir === undefined ||
-  keyPrefix === undefined ||
-  !Number.isSafeInteger(updates) ||
-  updates < 1 ||
-  envIoModuleUrl === undefined
-) {
-  process.stdout.write(`${JSON.stringify({ ok: false, message: 'usage: json-config-child.ts <configFile> <barrierDir> <keyPrefix> <updates> <envIoModuleUrl>' })}\n`)
+const out = (payload: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(payload)}\n`)
+
+if (!configFile || !barrierDir || !keyPrefix || !Number.isSafeInteger(updates) || updates < 1 || !envIoModuleUrl) {
+  out({ ok: false, message: 'usage: json-config-child.ts <configFile> <barrierDir> <keyPrefix> <updates> <envIoModuleUrl>' })
   process.exit(2)
 }
 
@@ -30,7 +17,7 @@ const goMarker = join(barrierDir, 'go')
 const deadline = Date.now() + 20_000
 while (!existsSync(goMarker)) {
   if (Date.now() > deadline) {
-    process.stdout.write(`${JSON.stringify({ ok: false, message: 'barrier timeout: go marker never appeared' })}\n`)
+    out({ ok: false, message: 'barrier timeout: go marker never appeared' })
     process.exit(3)
   }
   await delay(5)
@@ -43,7 +30,7 @@ try {
   for (let i = 0; i < updates; i += 1) {
     last = await file.updateBy((current) => ({ ...current, [`${keyPrefix}-${i}`]: i }))
   }
-  process.stdout.write(`${JSON.stringify({ ok: true, pid: process.pid, keys: Object.keys(last).length })}\n`)
+  out({ ok: true, pid: process.pid, keys: Object.keys(last).length })
 } catch (error) {
-  process.stdout.write(`${JSON.stringify({ ok: false, pid: process.pid, message: error instanceof Error ? error.message : String(error) })}\n`)
+  out({ ok: false, pid: process.pid, message: error instanceof Error ? error.message : String(error) })
 }

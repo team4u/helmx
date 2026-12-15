@@ -46,13 +46,9 @@
 .notes-backlink-path { font-size: 11px; }
 .notes-backlink-excerpt { font-size: 12px; color: var(--fg-secondary); line-height: 1.45; }
 
-/* ---- [[ Link Completer & Selection AI Rewrite Card ---- */
+/* ---- [[ Link Completer & History Diff Stats ---- */
 .helmx-popover-content.notes-link-completer { width: min(360px, calc(100vw - 24px)); }
-.notes-rewrite-card { gap: 10px; }
-.notes-rewrite-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: var(--fg); }
-.notes-rewrite-presets, .notes-rewrite-input-row, .notes-history-diff-stats { gap: 6px; }
-.notes-rewrite-footer { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line-2); }
-.notes-rewrite-diff-wrap { max-height: 280px; overflow: auto; }
+.notes-history-diff-stats { gap: 6px; }
 .notes-diff-stat-add { color: var(--code-token-addition); }
 .notes-diff-stat-del { color: var(--code-token-deletion); }
 .notes-diff-unchanged { padding: 10px 12px; font-size: 12px; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--bg-subtle); }

@@ -175,26 +175,48 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     [model.startEdit],
   )
 
+  const captureExitViewportForTab = useCallback(
+    (sourceTabKey: string, finalTabKey: string): NoteViewportSnapshot | null => {
+      const scroller = readerBodyElementsRef.current.get(finalTabKey) ?? readerBodyElementsRef.current.get(sourceTabKey) ?? null
+      const snap = captureNoteViewportSnapshot(scroller, 'edit')
+      if (snap !== null) pendingViewportSnapshotsRef.current.set(finalTabKey, snap)
+      else pendingViewportSnapshotsRef.current.delete(finalTabKey)
+      return snap
+    },
+    [],
+  )
+
   const completeEditWithViewport = useCallback(
     (tabKey: string): void => {
       if (tabKey === '') return
       void model.completeEdit(tabKey, {
-        onBeforeExitEdit: (finalTabKey) => {
-          const scroller = readerBodyElementsRef.current.get(finalTabKey) ?? readerBodyElementsRef.current.get(tabKey) ?? null
-          const snap = captureNoteViewportSnapshot(scroller, 'edit')
-          if (snap !== null) pendingViewportSnapshotsRef.current.set(finalTabKey, snap)
-          else pendingViewportSnapshotsRef.current.delete(finalTabKey)
-        },
+        onBeforeExitEdit: (finalTabKey) => captureExitViewportForTab(tabKey, finalTabKey),
       })
     },
-    [model.completeEdit],
+    [captureExitViewportForTab, model.completeEdit],
   )
 
-  const consumePendingViewportSnapshot = useCallback((tabKey: string): NoteViewportSnapshot | null => {
-    const snap = pendingViewportSnapshotsRef.current.get(tabKey) ?? null
-    if (snap !== null) pendingViewportSnapshotsRef.current.delete(tabKey)
-    return snap
-  }, [])
+  const askAiForSelectionWithViewport = useCallback(
+    (tabKey: string, selectedText: string): void => {
+      if (tabKey === '') return
+      void model.askAiForSelection(tabKey, selectedText, {
+        onBeforeExitEdit: (finalTabKey) => captureExitViewportForTab(tabKey, finalTabKey),
+      })
+    },
+    [captureExitViewportForTab, model.askAiForSelection],
+  )
+
+  const consumePendingViewportSnapshot = useCallback(
+    (tabKey: string): NoteViewportSnapshot | null => {
+      const snap = pendingViewportSnapshotsRef.current.get(tabKey) ?? null
+      if (snap !== null) {
+        pendingViewportSnapshotsRef.current.delete(tabKey)
+        return snap
+      }
+      return model.consumeInitialReadViewportSnapshot(tabKey)
+    },
+    [model.consumeInitialReadViewportSnapshot],
+  )
 
   const activeContentForDerived =
     activeNoteTabKey === '' ? undefined : docEditing ? activeSession?.draftContent : activeNote?.content
@@ -222,7 +244,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       if (selectedProse !== '') {
         window.getSelection?.()?.removeAllRanges()
         if (typeof document !== 'undefined') document.dispatchEvent(new Event('selectionchange'))
-        model.askAiForSelection(activeNoteTabKey, selectedProse)
+        void model.askAiForSelection(activeNoteTabKey, selectedProse)
       } else {
         model.askAiForNote(activeNoteTabKey)
       }
@@ -445,7 +467,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         editing={session?.editing ?? false} isActiveTab={isActiveTab}
         draftContent={session?.draftContent ?? ''} draftTitle={session?.draftTitle}
         titleError={session?.titleError} renamingTitle={session?.renamingTitle === true}
-        isDirty={isNoteSessionDirty(session)} saving={session?.saving === true}
+        isDirty={isNoteSessionDirty(session)} saving={session?.saving === true} completing={session?.completing === true}
         saveConflict={session?.saveConflict ?? false} saveError={session?.saveError}
         reloadSeq={session?.reloadSeq ?? 0} initialFocus={session?.initialEditFocus ?? null}
         portalContainer={portalContainer}
@@ -453,10 +475,9 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         onEditorHandleChange={(handle) => setEditorHandleForTab(tabKey, handle)}
         consumePendingViewportSnapshot={() => consumePendingViewportSnapshot(tabKey)}
         onSelectFolder={model.selectFolder}
-        onAskSelection={(selectedText) => model.askAiForSelection(tabKey, selectedText)}
+        onAskSelection={(selectedText) => askAiForSelectionWithViewport(tabKey, selectedText)}
         onOpenNoteTarget={model.openNoteTarget}
         onSearchNotes={model.searchNotesForLink}
-        onRewriteSelection={(request) => model.rewriteSelectionForNote(tabKey, request)}
         onTitleDraftChange={(nextTitle) => model.setDraftTitle(tabKey, nextTitle)}
         onCommitTitleRename={(opts) => model.commitTitleRename(tabKey, opts)}
         onDraftChange={(value) => model.setDraftContent(tabKey, value)}

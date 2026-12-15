@@ -26,6 +26,7 @@ const enT = createWebTranslator('en')
 const COMPLETED_TITLE = enT('shell.quiet.completedTitle')
 const ENDED_TITLE = enT('shell.quiet.endedTitle')
 const WAITING_TITLE = enT('shell.quiet.waitingTitle')
+const NO_BG: ConversationBackgroundIndex = new Map()
 
 const conv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
   makeConversation({
@@ -37,303 +38,194 @@ const conv = (partial: Partial<ConversationSummary> & { id: number }): Conversat
     ...partial,
   })
 
-const NO_BG: ConversationBackgroundIndex = new Map()
+const snap = (
+  conversations: ConversationSummary[],
+  background: ConversationBackgroundIndex = NO_BG,
+  pendingBadgeDocs?: Set<string>,
+) => resolveActivitySnapshot({ conversations, background, ...(pendingBadgeDocs ? { pendingBadgeDocs } : {}) })
 
-test('all idle/done with no background in flight -> empty activity-tree set and badgeUnknown=false', () => {
-  const snap = resolveActivitySnapshot({ conversations: [conv({ id: 1 }), conv({ id: 2, status: 'done' })],
-    background: NO_BG })
-  assert.ok(snap.trees.size === 0 && snap.badgeUnknown === false)
-})
+const complete = (
+  rootId: number,
+  ids: number[],
+  conversations: ConversationSummary[],
+  extra: { rootOwnedByHelmx?: boolean } = {},
+) => composeTreeCompletionNotification({ rootId, accumulatedConversationIds: new Set(ids), conversations, t: enT, ...extra })
 
-test('multi-root isolation: working and blocked merge into their own root trees; blocked never counts as machine activity', () => {
-  const snap = resolveActivitySnapshot({
-    conversations: [
-      conv({ id: 1, status: 'working' }),
-      conv({ id: 11, parentConversationId: 1, status: 'idle' }),
-      conv({ id: 2, status: 'idle' }),
-      conv({ id: 21, parentConversationId: 2, status: 'blocked', pendingAskCount: 1 }),
-      conv({ id: 3, status: 'done' }),
-    ],
-    background: NO_BG,
+const blocked = (
+  rootId: number,
+  blockedIds: number[],
+  conversations: ConversationSummary[],
+  accIds?: number[],
+) =>
+  composeTreeBlockedNotification({
+    rootId,
+    blockedConversationIds: new Set(blockedIds),
+    ...(accIds ? { accumulatedConversationIds: new Set(accIds) } : {}),
+    conversations,
+    t: enT,
   })
-  assert.equal(snap.trees.size, 2)
-  assert.deepEqual([...snap.trees.get(1)!.activeConversationIds], [1])
-  assert.deepEqual([...snap.trees.get(1)!.blockedConversationIds], [])
-  assert.deepEqual([...snap.trees.get(2)!.activeConversationIds], [])
-  assert.deepEqual([...snap.trees.get(2)!.blockedConversationIds], [21])
-  assert.equal(snap.trees.has(3), false)
-})
 
-test('an idle parent with background in flight (accent badge) under it merges as that root tree machine activity', () => {
-  const background: ConversationBackgroundIndex = new Map([[7, { active: true, summary: '2 运行中' }]])
-  const tree7 = resolveActivitySnapshot({ conversations: [conv({ id: 7, status: 'idle' })], background }).trees.get(7)!
-  assert.deepEqual([...tree7.activeConversationIds], [7])
-  assert.deepEqual([...tree7.blockedConversationIds], [])
-})
+test('resolveActivitySnapshot: idle/done, multi-root isolation, background accent, blocked+bg, error/inactive bg, and badgeUnknown', () => {
+  const empty = snap([conv({ id: 1 }), conv({ id: 2, status: 'done' })])
+  assert.ok(empty.trees.size === 0 && empty.badgeUnknown === false)
 
-test('background still running under a blocked conversation (accent): the same tree records both active and blocked', () => {
-  const background: ConversationBackgroundIndex = new Map([[4, { active: true, summary: '1 运行中' }]])
-  const tree4 = resolveActivitySnapshot({ conversations: [conv({ id: 4, status: 'blocked' })],
-    background }).trees.get(4)!
-  assert.deepEqual([...tree4.activeConversationIds], [4])
-  assert.deepEqual([...tree4.blockedConversationIds], [4])
-})
+  const multi = snap([
+    conv({ id: 1, status: 'working' }),
+    conv({ id: 11, parentConversationId: 1, status: 'idle' }),
+    conv({ id: 2, status: 'idle' }),
+    conv({ id: 21, parentConversationId: 2, status: 'blocked', pendingAskCount: 1 }),
+    conv({ id: 3, status: 'done' }),
+  ])
+  assert.equal(multi.trees.size, 2)
+  assert.deepEqual([...multi.trees.get(1)!.activeConversationIds], [1])
+  assert.deepEqual([...multi.trees.get(1)!.blockedConversationIds], [])
+  assert.deepEqual([...multi.trees.get(2)!.activeConversationIds], [])
+  assert.deepEqual([...multi.trees.get(2)!.blockedConversationIds], [21])
+  assert.equal(multi.trees.has(3), false)
 
-test('error / done conversations never count as machine activity; background index active=false is not in flight', () => {
-  const background: ConversationBackgroundIndex = new Map([[3, { active: false, summary: '3 失败' }]])
-  const snap = resolveActivitySnapshot({
-    conversations: [conv({ id: 1, status: 'error', lastError: 'model_error' }), conv({ id: 2, status: 'done' }),
-      conv({ id: 3 })],
-    background,
-  })
-  assert.equal(snap.trees.size, 0)
-})
+  const bg7 = snap([conv({ id: 7 })], new Map([[7, { active: true, summary: '2 运行中' }]])).trees.get(7)!
+  assert.deepEqual([[...bg7.activeConversationIds], [...bg7.blockedConversationIds]], [[7], []])
 
-test('with a badge doc still awaiting its first load, badgeUnknown=true (trees still honestly reflect observed facts)', () => {
-  const snap = resolveActivitySnapshot({ conversations: [conv({ id: 1 })], background: NO_BG,
-    pendingBadgeDocs: new Set(['builtin:workflow/run-badges']) })
-  assert.ok(snap.badgeUnknown === true && snap.trees.size === 0)
+  const bg4 = snap([conv({ id: 4, status: 'blocked' })], new Map([[4, { active: true, summary: '1 运行中' }]])).trees.get(4)!
+  assert.deepEqual([[...bg4.activeConversationIds], [...bg4.blockedConversationIds]], [[4], [4]])
 
-  const known = resolveActivitySnapshot({ conversations: [conv({ id: 1 })], background: NO_BG,
-    pendingBadgeDocs: new Set() })
+  assert.equal(
+    snap(
+      [conv({ id: 1, status: 'error', lastError: 'model_error' }), conv({ id: 2, status: 'done' }), conv({ id: 3 })],
+      new Map([[3, { active: false, summary: '3 失败' }]]),
+    ).trees.size,
+    0,
+  )
+
+  const unknown = snap([conv({ id: 1 })], NO_BG, new Set(['builtin:workflow/run-badges']))
+  assert.ok(unknown.badgeUnknown === true && unknown.trees.size === 0)
+  const known = snap([conv({ id: 1 })], NO_BG, new Set())
   assert.ok(known.badgeUnknown === false && known.trees.size === 0)
-
-  const working = resolveActivitySnapshot({
-    conversations: [conv({ id: 1, status: 'working' })],
-    background: NO_BG,
-    pendingBadgeDocs: new Set(['builtin:workflow/run-badges']),
-  })
-  assert.equal(working.badgeUnknown, true)
-  assert.deepEqual([...(working.trees.get(1)?.activeConversationIds ?? [])], [1])
+  const workingUnknown = snap([conv({ id: 1, status: 'working' })], NO_BG, new Set(['builtin:workflow/run-badges']))
+  assert.equal(workingUnknown.badgeUnknown, true)
+  assert.deepEqual([...(workingUnknown.trees.get(1)?.activeConversationIds ?? [])], [1])
 })
 
-test('contextUsage.compacting=true counts as that root tree machine activity; once compaction ends it leaves the activity tree and a completion notice can be composed', () => {
-  const snapFor = (conversations: ConversationSummary[]) =>
-    resolveActivitySnapshot({
-      conversations,
-      background: summarizeConversationBackgroundActivity({ panels: [], conversations, pluginDocs: {}, t: enT }),
-    })
+test('contextUsage.compacting=true counts as machine activity and settles into a completion notice once finished', () => {
+  const snapWithBg = (conversations: ConversationSummary[]) =>
+    snap(conversations, summarizeConversationBackgroundActivity({ panels: [], conversations, pluginDocs: {}, t: enT }))
 
-  const busySnap = snapFor([conv({ id: 7, title: '长会话', status: 'idle',
-    contextUsage: { tokens: 4000, compacting: true }, updatedAt: 1000 })])
-  assert.deepEqual([...(busySnap.trees.get(7)?.activeConversationIds ?? [])], [7])
+  const busy = snapWithBg([conv({ id: 7, title: '长会话', contextUsage: { tokens: 4000, compacting: true }, updatedAt: 1000 })])
+  assert.deepEqual([...(busy.trees.get(7)?.activeConversationIds ?? [])], [7])
 
-  const blockedSnap = snapFor([conv({ id: 8, title: '待审批且精简', status: 'blocked',
-    contextUsage: { tokens: 4000, compacting: true } })])
-  assert.deepEqual([...(blockedSnap.trees.get(8)?.activeConversationIds ?? [])], [8])
-  assert.deepEqual([...(blockedSnap.trees.get(8)?.blockedConversationIds ?? [])], [8])
+  const blockedCompacting = snapWithBg([conv({ id: 8, title: '待审批且精简', status: 'blocked', contextUsage: { tokens: 4000, compacting: true } })]).trees.get(8)!
+  assert.deepEqual([[...blockedCompacting.activeConversationIds], [...blockedCompacting.blockedConversationIds]], [[8], [8]])
 
-  const finishedConvs = [conv({ id: 7, title: '长会话', status: 'idle', contextUsage: { tokens: 1200, compacting: false },
-    updatedAt: 2000 })]
-  assert.equal(snapFor(finishedConvs).trees.size, 0)
-
+  const finished = [conv({ id: 7, title: '长会话', contextUsage: { tokens: 1200, compacting: false }, updatedAt: 2000 })]
+  assert.equal(snapWithBg(finished).trees.size, 0)
   assert.deepEqual(
-    composeTreeCompletionNotification({ rootId: 7,
-      accumulatedConversationIds: busySnap.trees.get(7)!.activeConversationIds, conversations: finishedConvs, t: enT }),
+    composeTreeCompletionNotification({ rootId: 7, accumulatedConversationIds: busy.trees.get(7)!.activeConversationIds, conversations: finished, t: enT }),
     { title: COMPLETED_TITLE, body: '#7 长会话', primaryConversationId: 7 },
   )
 })
 
-test('an empty accumulated participant set (machine never active) produces no completion notice', () => {
-  assert.equal(
-    composeTreeCompletionNotification({ rootId: 1, accumulatedConversationIds: new Set(),
-      conversations: [conv({ id: 1 })], t: enT }),
-    null,
+test('composeTreeCompletionNotification: empty, single-tree, pure-background, child merge, failure flags, orphan/cycle/deleted, and helmx silence', () => {
+  assert.equal(complete(1, [], [conv({ id: 1 })]), null)
+
+  assert.deepEqual(
+    complete(2, [2], [
+      conv({ id: 2, title: '重构侧栏', updatedAt: 9_000, status: 'done' }),
+      conv({ id: 1, title: '并行中的另一棵树', updatedAt: 5_000, status: 'working' }),
+    ]),
+    { title: 'Helmx conversation completed', body: '#2 重构侧栏', primaryConversationId: 2 },
   )
-})
-
-test('single-tree successful completion: title "Helmx conversation completed", body "#id title", jumps to the root conversation', () => {
-  const draft = composeTreeCompletionNotification({
-    rootId: 2,
-    accumulatedConversationIds: new Set([2]),
-    conversations: [conv({ id: 2, title: '重构侧栏', updatedAt: 9_000, status: 'done' }),
-      conv({ id: 1, title: '并行中的另一棵树', updatedAt: 5_000, status: 'working' })],
-    t: enT,
-  })
-  assert.deepEqual(draft, { title: 'Helmx conversation completed', body: '#2 重构侧栏', primaryConversationId: 2 })
-})
-
-test('a purely-background cycle ending (parent idle throughout) still produces a completion notice listing the root conversation', () => {
-  const draft = composeTreeCompletionNotification({
-    rootId: 7,
-    accumulatedConversationIds: new Set([7]),
-    conversations: [conv({ id: 7, title: '大规模重构', status: 'idle' })],
-    t: enT,
-  })
-  assert.deepEqual(draft, { title: COMPLETED_TITLE, body: '#7 大规模重构', primaryConversationId: 7 })
-})
-
-test('spawned child conversations merge into the root: children are neither listed separately nor steal the primary jump', () => {
-  const draft = composeTreeCompletionNotification({
-    rootId: 5,
-    accumulatedConversationIds: new Set([12, 13, 131]),
-    conversations: [
+  assert.deepEqual(
+    complete(7, [7], [conv({ id: 7, title: '大规模重构' })]),
+    { title: COMPLETED_TITLE, body: '#7 大规模重构', primaryConversationId: 7 },
+  )
+  assert.deepEqual(
+    complete(5, [12, 13, 131], [
       conv({ id: 5, title: '大规模重构', updatedAt: 100 }),
       conv({ id: 12, parentConversationId: 5, updatedAt: 900, title: '子代理 12', status: 'done' }),
       conv({ id: 13, parentConversationId: 5, updatedAt: 800, title: '子代理 13', status: 'done' }),
       conv({ id: 131, parentConversationId: 13, updatedAt: 700, title: '孙代理 131', status: 'done' }),
-    ],
-    t: enT,
-  })
-  assert.deepEqual(draft, { title: COMPLETED_TITLE, body: '#5 大规模重构', primaryConversationId: 5 })
-})
+    ]),
+    { title: COMPLETED_TITLE, body: '#5 大规模重构', primaryConversationId: 5 },
+  )
 
-test('any accumulated participant (root or child) in error: the title becomes "Helmx conversation finished" flagged "Has failures"', () => {
+  // Error in child or root flags Has failures
   assert.deepEqual(
-    composeTreeCompletionNotification({
-      rootId: 1,
-      accumulatedConversationIds: new Set([1, 12]),
-      conversations: [
-        conv({ id: 1, title: '父会话', status: 'done', updatedAt: 100 }),
-        conv({ id: 12, parentConversationId: 1, title: '失败子代理', status: 'error', updatedAt: 200 }),
-      ],
-      t: enT,
-    }),
+    complete(1, [1, 12], [
+      conv({ id: 1, title: '父会话', status: 'done', updatedAt: 100 }),
+      conv({ id: 12, parentConversationId: 1, title: '失败子代理', status: 'error', updatedAt: 200 }),
+    ]),
     { title: 'Helmx conversation finished', body: '#1 父会话 · Has failures', primaryConversationId: 1 },
   )
   assert.deepEqual(
-    composeTreeCompletionNotification({
-      rootId: 2,
-      accumulatedConversationIds: new Set([2]),
-      conversations: [conv({ id: 2, title: '失败主会话', status: 'error', updatedAt: 300 })],
-      t: enT,
-    }),
+    complete(2, [2], [conv({ id: 2, title: '失败主会话', status: 'error', updatedAt: 300 })]),
     { title: ENDED_TITLE, body: '#2 失败主会话 · Has failures', primaryConversationId: 2 },
   )
-})
 
-test('mid-chain deleted parents and parent cycles: finite merging along surviving ancestors; a fully deleted tree leaves primary null', () => {
+  // Mid-chain deleted parent, parent cycle, fully deleted tree
   const partial = [
     conv({ id: 11, title: '中间层', updatedAt: 50 }),
     conv({ id: 111, parentConversationId: 11, title: '孤儿链', updatedAt: 60 }),
   ]
-  assert.ok(resolveActivitySnapshot({ conversations: [partial[0]!, { ...partial[1]!, status: 'working' }],
-    background: NO_BG }).trees.has(11))
-  assert.deepEqual(
-    composeTreeCompletionNotification({ rootId: 5, accumulatedConversationIds: new Set([111]), conversations: partial,
-      t: enT }),
-    { title: COMPLETED_TITLE, body: '#11 中间层', primaryConversationId: 11 },
+  assert.ok(snap([partial[0]!, { ...partial[1]!, status: 'working' }]).trees.has(11))
+  assert.deepEqual(complete(5, [111], partial), { title: COMPLETED_TITLE, body: '#11 中间层', primaryConversationId: 11 })
+  assert.ok(
+    snap([
+      conv({ id: 1, parentConversationId: 2, title: '环 A', status: 'working' }),
+      conv({ id: 2, parentConversationId: 1, title: '环 B' }),
+      conv({ id: 3, parentConversationId: 2, title: '环外会话', status: 'working' }),
+    ]).trees.size > 0,
   )
+  assert.deepEqual(complete(9, [9], []), { title: COMPLETED_TITLE, body: 'Conversation finished', primaryConversationId: null })
 
-  const cyclic = [
-    conv({ id: 1, parentConversationId: 2, title: '环 A', status: 'working' }),
-    conv({ id: 2, parentConversationId: 1, title: '环 B' }),
-    conv({ id: 3, parentConversationId: 2, title: '环外会话', status: 'working' }),
-  ]
-  assert.ok(resolveActivitySnapshot({ conversations: cyclic, background: NO_BG }).trees.size > 0)
-
-  assert.deepEqual(
-    composeTreeCompletionNotification({ rootId: 9, accumulatedConversationIds: new Set([9]), conversations: [],
-      t: enT }),
-    { title: COMPLETED_TITLE, body: 'Conversation finished', primaryConversationId: null },
-  )
-})
-
-test('automated helmx top-level trees stay silent on normal completion but still notify on failure or blocked approval', () => {
-  assert.equal(
-    composeTreeCompletionNotification({
-      rootId: 30,
-      accumulatedConversationIds: new Set([30]),
-      conversations: [conv({ id: 30, title: 'Cron · nightly', ownedBy: 'helmx', status: 'done' })],
-      t: enT,
-    }),
-    null,
-  )
-  const autoError = composeTreeCompletionNotification({
-    rootId: 31,
-    accumulatedConversationIds: new Set([31]),
-    conversations: [conv({ id: 31, title: 'Cron · nightly', ownedBy: 'helmx', status: 'error' })],
-    t: enT,
-  })
-  assert.ok(autoError?.title === ENDED_TITLE && autoError.primaryConversationId === 31)
-
-  const autoBlocked = composeTreeBlockedNotification({
-    rootId: 32,
-    blockedConversationIds: new Set([32]),
-    conversations: [conv({ id: 32, title: 'Cron · deploy', ownedBy: 'helmx', status: 'blocked', pendingAskCount: 1 })],
-    t: enT,
-  })
+  // Automated helmx top-level trees: silent on normal completion (or deleted), alert on failure or blocked
+  assert.equal(complete(30, [30], [conv({ id: 30, title: 'Cron · nightly', ownedBy: 'helmx', status: 'done' })]), null)
+  assert.equal(complete(33, [33], [], { rootOwnedByHelmx: true }), null)
+  const autoErr = complete(31, [31], [conv({ id: 31, title: 'Cron · nightly', ownedBy: 'helmx', status: 'error' })])
+  assert.ok(autoErr?.title === ENDED_TITLE && autoErr.primaryConversationId === 31)
+  const autoBlocked = blocked(32, [32], [conv({ id: 32, title: 'Cron · deploy', ownedBy: 'helmx', status: 'blocked', pendingAskCount: 1 })])
   assert.ok(autoBlocked?.title === WAITING_TITLE && autoBlocked.primaryConversationId === 32)
-
-  assert.equal(
-    composeTreeCompletionNotification({
-      rootId: 33,
-      accumulatedConversationIds: new Set([33]),
-      rootOwnedByHelmx: true,
-      conversations: [],
-      t: enT,
-    }),
-    null,
-  )
 })
 
-test('getBlockedWatermark: any advance of stateChangeSeq or pendingAskCount yields a new watermark', () => {
+test('blocked watermarks & composeTreeBlockedNotification: single, child, multi-blocked dedupe with failures, and deleted', () => {
   const base = getBlockedWatermark({ stateChangeSeq: 3, pendingAskCount: 1 })
   assert.equal(base, '3:1')
   assert.notEqual(getBlockedWatermark({ stateChangeSeq: 4, pendingAskCount: 1 }), base)
   assert.notEqual(getBlockedWatermark({ stateChangeSeq: 3, pendingAskCount: 2 }), base)
-})
 
-test('one blocked conversation in a tree: title "Helmx is waiting for you", jumps to that conversation', () => {
   assert.deepEqual(
-    composeTreeBlockedNotification({
-      rootId: 1,
-      blockedConversationIds: new Set([1]),
-      conversations: [conv({ id: 1, title: '部署检查', status: 'blocked', pendingAskCount: 1, updatedAt: 500 })],
-      t: enT,
-    }),
+    blocked(1, [1], [conv({ id: 1, title: '部署检查', status: 'blocked', pendingAskCount: 1, updatedAt: 500 })]),
     { title: WAITING_TITLE, body: 'Pending input/approvals: #1 部署检查', primaryConversationId: 1 },
   )
-})
-
-test('a blocked child agent conversation: the body lists the root title while the jump goes straight to the child itself', () => {
   assert.deepEqual(
-    composeTreeBlockedNotification({
-      rootId: 5,
-      blockedConversationIds: new Set([12]),
-      accumulatedConversationIds: new Set([5, 12]),
-      conversations: [
-        conv({ id: 5, title: '大规模重构', status: 'idle', updatedAt: 100 }),
-        conv({ id: 12, parentConversationId: 5, title: '审批子代理', status: 'blocked', pendingAskCount: 1,
-          updatedAt: 900 }),
+    blocked(
+      5,
+      [12],
+      [
+        conv({ id: 5, title: '大规模重构', updatedAt: 100 }),
+        conv({ id: 12, parentConversationId: 5, title: '审批子代理', status: 'blocked', pendingAskCount: 1, updatedAt: 900 }),
       ],
-      t: enT,
-    }),
+      [5, 12],
+    ),
     { title: WAITING_TITLE, body: 'Pending input/approvals: #5 大规模重构', primaryConversationId: 12 },
   )
-})
-
-test('multiple blocked conversations in one tree dedupe by root; jump to the most recently updated blocked one; accumulated errors flagged honestly', () => {
   assert.deepEqual(
-    composeTreeBlockedNotification({
-      rootId: 5,
-      blockedConversationIds: new Set([51, 52]),
-      accumulatedConversationIds: new Set([5, 51, 52, 53]),
-      conversations: [
-        conv({ id: 5, title: '大规模重构', status: 'idle', updatedAt: 100 }),
+    blocked(
+      5,
+      [51, 52],
+      [
+        conv({ id: 5, title: '大规模重构', updatedAt: 100 }),
         conv({ id: 51, parentConversationId: 5, title: '子代理甲', status: 'blocked', pendingAskCount: 1, updatedAt: 800 }),
         conv({ id: 52, parentConversationId: 5, title: '子代理乙', status: 'blocked', pendingAskCount: 1, updatedAt: 950 }),
         conv({ id: 53, parentConversationId: 5, title: '失败子代理', status: 'error', updatedAt: 700 }),
       ],
-      t: enT,
-    }),
+      [5, 51, 52, 53],
+    ),
     { title: WAITING_TITLE, body: 'Pending input/approvals: #5 大规模重构 · Has failures', primaryConversationId: 52 },
   )
+  assert.equal(blocked(1, [2], [conv({ id: 1, title: '正常根会话', status: 'done' })]), null)
 })
 
-test('returns null when every blocked conversation was already deleted', () => {
-  assert.equal(
-    composeTreeBlockedNotification({
-      rootId: 1,
-      blockedConversationIds: new Set([2]),
-      conversations: [conv({ id: 1, title: '正常根会话', status: 'done' })],
-      t: enT,
-    }),
-    null,
-  )
-})
-
-const GRANTED_INPUT = {
+const GRANTED = {
   authenticated: true,
   preferenceEnabled: true,
   permission: 'granted' as const,
@@ -341,8 +233,8 @@ const GRANTED_INPUT = {
   pageActive: false,
 }
 
-test('gate matrix: any missing auth/preference/permission/connection denies delivery', () => {
-  assert.equal(shouldDeliverQuietNotification(GRANTED_INPUT), true)
+test('shouldDeliverQuietNotification gate matrix & pageActive gating', () => {
+  assert.equal(shouldDeliverQuietNotification(GRANTED), true)
   for (const override of [
     { authenticated: false },
     { preferenceEnabled: false },
@@ -350,14 +242,10 @@ test('gate matrix: any missing auth/preference/permission/connection denies deli
     { permission: 'default' as const },
     { permission: 'unsupported' as const },
     { connected: false },
+    { pageActive: true },
   ]) {
-    assert.equal(shouldDeliverQuietNotification({ ...GRANTED_INPUT, ...override }), false)
+    assert.equal(shouldDeliverQuietNotification({ ...GRANTED, ...override }), false)
   }
-})
-
-test('page foreground-active and focused (pageActive=true) delivers nothing; leaving the foreground or losing focus (pageActive=false) delivers', () => {
-  assert.equal(shouldDeliverQuietNotification({ ...GRANTED_INPUT, pageActive: true }), false)
-  assert.equal(shouldDeliverQuietNotification({ ...GRANTED_INPUT, pageActive: false }), true)
 })
 
 const TERMINAL_SCREEN: QualifiedUiSpec<ScreenSpec> = {
@@ -373,20 +261,18 @@ const TERMINAL_SCREEN: QualifiedUiSpec<ScreenSpec> = {
   },
 }
 
-test('collectScreenItemStatusDocs and resolveScreenItemActivitySnapshot project declarative screen items without plugin-id branching', () => {
+test('collectScreenItemStatusDocs & resolveScreenItemActivitySnapshot project declarative screen items without plugin-id branching', () => {
   assert.deepEqual(collectScreenItemStatusDocs([TERMINAL_SCREEN]), [{ pluginId: 'builtin:terminal', doc: 'summary' }])
 
   const unloaded = resolveScreenItemActivitySnapshot({ screens: [TERMINAL_SCREEN], pluginDocs: {} })
-  assert.ok(unloaded.declaredDocKeys.has('builtin:terminal/summary') &&
-    !unloaded.loadedDocKeys.has('builtin:terminal/summary') && unloaded.items.size === 0)
+  assert.ok(unloaded.declaredDocKeys.has('builtin:terminal/summary') && !unloaded.loadedDocKeys.has('builtin:terminal/summary') && unloaded.items.size === 0)
 
   const loaded = resolveScreenItemActivitySnapshot({
     screens: [TERMINAL_SCREEN],
     pluginDocs: {
       'builtin:terminal/summary': {
         terminals: [
-          { id: 'term-1', title: 'claude-main', statusTone: 'blocked',
-            statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' } },
+          { id: 'term-1', title: 'claude-main', statusTone: 'blocked', statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' } },
           { id: 'term-2', statusTone: 'done' },
         ],
       },
@@ -396,16 +282,13 @@ test('collectScreenItemStatusDocs and resolveScreenItemActivitySnapshot project 
   const item1 = loaded.items.get('builtin:terminal/workspace:term-1')!
   assert.ok(item1.itemTitle === 'claude-main' && item1.statusTone === 'blocked')
 
-  const blockedDraft = composeScreenItemNotification({ item: item1, tone: 'blocked', locale: 'zh-CN',
-    t: createWebTranslator('zh-CN') })
+  const blockedDraft = composeScreenItemNotification({ item: item1, tone: 'blocked', locale: 'zh-CN', t: createWebTranslator('zh-CN') })
   assert.ok(blockedDraft.title === '终端 等待你的处理' && blockedDraft.body === 'claude-main · 待确认')
   assert.equal(blockedDraft.tag, 'helmx-screen-builtin:terminal-workspace-term-1')
-  assert.deepEqual(blockedDraft.target,
-    { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace', params: { id: 'term-1' } })
+  assert.deepEqual(blockedDraft.target, { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace', params: { id: 'term-1' } })
   assert.equal(blockedDraft.url, '/#/views/builtin:terminal/workspace?sp.id=term-1')
   assert.deepEqual(parseLocationHash(blockedDraft.url.slice(1)).primaryTarget, blockedDraft.target)
 
-  const doneDraft = composeScreenItemNotification({ item: loaded.items.get('builtin:terminal/workspace:term-2')!,
-    tone: 'done', locale: 'en', t: enT })
+  const doneDraft = composeScreenItemNotification({ item: loaded.items.get('builtin:terminal/workspace:term-2')!, tone: 'done', locale: 'en', t: enT })
   assert.ok(doneDraft.title === 'Terminals completed' && doneDraft.body === 'term-2')
 })

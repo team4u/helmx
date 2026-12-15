@@ -1,39 +1,19 @@
 /**
- * builtin:workflow runs 会话分片投影契约测试：
- * - 跨会话隔离：每父会话分片只含自己的 run，绝不串台；
- * - 全局 run-badges 只含 count/tone/footerText 导航元数据，无完整 run 摘要，
- *   且摘要不变不写（无重复 plugin.doc.updated 事件）；
- * - 分片值不变不发 plugin.session_doc.updated（无写放大）；
- * - 删除的父会话不重建孤儿 doc（会话不存在时跳过；已持久分片在会话仍存在
- *   但无 runs 时清到空）；
- * - 祖先聚合：每个会话分片含自身及后代发起的 runs（run.conversationId
- *   保持原始归属），角标同步聚合、按 run.id 去重；父链环/缺父不虚构投影；
- *   会话删除/树变化经宿主事件触发重投影；
- * - 重启（新 host 同持久层）start 后最终投影与会话分片一致。
- * runner: tsx --test；每项显式 timeout: 60_000。
+ * builtin:workflow runs 会话分片投影、角标裁剪、字节预算与清理契约测试。
  */
-import {
-  test,
-  vi,
-  beforeEach,
-  afterEach } from 'vitest'
+import { test, vi, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtempSync,
-} from 'node:fs'
+import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  HelmxError,
-  type ConversationSummary,
-  type PluginSessionDocHandle,
-} from '@helmx/protocol'
+import { HelmxError, type ConversationSummary, type PluginSessionDocHandle } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
+import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
   type ConversationDepthCapability,
   type WorkflowRunSessionDocState,
   type WorkflowRunSummary,
-  type WorkflowRunsSignalDocState,
 } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
@@ -42,20 +22,31 @@ import {
   enforceRunsShardByteBudget,
   MAX_PROJECTED_RUNS_PER_CONVERSATION,
   MAX_RUN_BADGE_ENTRIES,
+  MAX_RUNS_SHARD_BYTES,
+  slimProjectedRun,
   type WorkflowLocalizedBadgesDocState,
 } from '../src/workflow/projection.js'
+import {
+  formatResultPreview,
+  MAX_HEADER_NODES,
+  MAX_HEADER_PROGRESS,
+  slimNodeForHeader,
+} from '../src/workflow/runs/index.js'
+import { runWorkflow } from '../src/workflow/dsl/index.js'
 import { createHelmx } from '../../hub/src/app.js'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, makeConversationSummary,
+import {
+  MemoryDocStore,
+  MemoryKvStore,
+  MemorySessionDocStore,
+  makeConversationSummary,
   cleanupDir,
 } from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
-const makeConversation = (id: number, parent?: number): ConversationSummary =>
-  makeConversationSummary({
-    id,
-    ...(parent !== undefined ? { parentConversationId: parent } : {}),
-  })
+const makeConv = (id: number, parent?: number): ConversationSummary =>
+  makeConversationSummary({ id, ...(parent !== undefined ? { parentConversationId: parent } : {}) })
+const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
+const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms))
 
 let dataDir: string
 let backend: WorkflowPluginBackendStub
@@ -63,11 +54,48 @@ let docs: MemoryDocStore
 let sessionDocs: MemorySessionDocStore
 let kv: MemoryKvStore
 
-function makeHost(): PluginHost {
-  return new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs, sessionDocs, kv })
+const makeHost = () =>
+  new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs, sessionDocs, kv })
+
+async function withHost<T>(fn: (host: PluginHost) => Promise<T>, extraPlugins: Array<() => ReturnType<typeof createWorktreePlugin>> = []): Promise<T> {
+  const host = makeHost()
+  await host.register(createWorkflowPlugin())
+  for (const p of extraPlugins) await host.register(p())
+  try { return await fn(host) } finally { await host.dispose() }
 }
 
-const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
+const runWf = (host: PluginHost, name: string, body: string, opts: { conversationId?: number; wait?: boolean } = {}) =>
+  host.invokeAction(
+    'builtin:workflow',
+    'run',
+    { ...(opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}), script: `${META(name)}${body}`, ...(opts.wait ? { wait: true } : {}) },
+    opts.conversationId !== undefined ? { conversationId: opts.conversationId } : undefined,
+  ) as Promise<{ run: WorkflowRunSummary }>
+
+const readShard = (host: PluginHost, convId: number) =>
+  host.getPublicSessionDoc('builtin:workflow', 'runs', convId).value as { runs: WorkflowRunSummary[] }
+const readBadges = (host: PluginHost) =>
+  host.getPublicDoc('builtin:workflow', 'run-badges').value as { byConversation: Record<string, Record<string, unknown>> }
+const sessionDocEvents = () =>
+  backend.events.filter((e) => e.type === 'plugin.session_doc.updated').map((e) => e.payload as { doc: { conversationId: number } })
+const badgeDocEvents = () =>
+  backend.events.filter((e) => e.type === 'plugin.doc.updated' && (e.payload as { doc: { name: string } }).doc.name === 'run-badges')
+
+function makeProjectionHandles() {
+  let shard: WorkflowRunSessionDocState | undefined
+  let badges: WorkflowLocalizedBadgesDocState = { byConversation: {} }
+  const runsDoc = {
+    set: (_id: number, v: WorkflowRunSessionDocState) => { shard = v },
+    get: () => shard ?? { runs: [] },
+    update: () => {}, delete: () => {}, listConversationIds: () => [], flush: async () => {},
+  } as unknown as PluginSessionDocHandle<WorkflowRunSessionDocState>
+  const badgesDoc = {
+    get: () => badges,
+    set: (v: WorkflowLocalizedBadgesDocState) => { badges = v },
+    update: () => {}, flush: async () => {},
+  }
+  return { runsDoc, badgesDoc, getShard: () => shard, getBadges: () => badges }
+}
 
 beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-shard-'))
@@ -76,533 +104,269 @@ beforeEach(() => {
   sessionDocs = new MemorySessionDocStore()
   kv = new MemoryKvStore()
 })
-
 afterEach(async () => { if (dataDir) await cleanupDir(dataDir) })
-
-/** 读公开会话分片（内存瞬态投影）。 */
-function readShard(host: PluginHost, convId: number): { runs: Array<{ id: string; status: string; conversationId: number }> } {
-  return host.getPublicSessionDoc('builtin:workflow', 'runs', convId).value as {
-    runs: Array<{ id: string; status: string; conversationId: number }>
-  }
-}
-
-function readBadges(host: PluginHost): { byConversation: Record<string, Record<string, unknown>> } {
-  return host.getPublicDoc('builtin:workflow', 'run-badges').value as {
-    byConversation: Record<string, Record<string, unknown>>
-  }
-}
-
-function sessionDocEvents(): Array<{ doc: { conversationId: number } }> {
-  return backend.events
-    .filter((e) => e.type === 'plugin.session_doc.updated')
-    .map((e) => (e.payload as { doc: { conversationId: number } }))
-}
-
-function badgeDocEvents(): unknown[] {
-  return backend.events.filter((e) => e.type === 'plugin.doc.updated' &&
-    (e.payload as { doc: { name: string } }).doc.name === 'run-badges')
-}
 
 test('真实内核全局流不旁路广播 workflow.updated/settled 的完整输出，内部监听器仍收到终态', async () => {
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir })
   const frames: unknown[] = []
-  const release = app.kernel.events.subscribe((frame) => frames.push(frame))
   const settled: unknown[] = []
-  const offSettled = app.kernel.onEvent('workflow.settled', (payload) => { settled.push(payload) })
+  const release = app.kernel.events.subscribe((f) => frames.push(f))
+  const offSettled = app.kernel.onEvent('workflow.settled', (p) => { settled.push(p) })
   try {
     await app.kernel.plugins.invokeAction('builtin:workflow', 'run', {
-      script: `${META('private-output')}return { privateMarker: 'only-session-projection' }`,
-      wait: true,
+      script: `${META('private-output')}return { privateMarker: 'only-session-projection' }`, wait: true,
     }, { conversationId: 1 })
-    const doc = app.kernel.plugins.getPublicSessionDoc('builtin:workflow', 'runs', 1)
-    assert.match(JSON.stringify(doc.value), /only-session-projection/)
-    assert.match(JSON.stringify(settled), /only-session-projection/, '进程内终态监听器收到完整记录')
-    assert.doesNotMatch(JSON.stringify(frames), /only-session-projection/, '全局 SSE 不泄露完整运行输出')
-    const updates = frames.filter((frame) => (frame as { event: { type: string } }).event.type === 'workflow.updated')
-    assert.ok(updates.length > 0, '保留紧凑状态提示')
-    for (const frame of updates) {
-      const run = (frame as { event: { payload: { run: Record<string, unknown> } } }).event.payload.run
-      assert.deepEqual(Object.keys(run).sort(), ['conversationId', 'id', 'status'])
+    assert.match(JSON.stringify(app.kernel.plugins.getPublicSessionDoc('builtin:workflow', 'runs', 1).value), /only-session-projection/)
+    assert.match(JSON.stringify(settled), /only-session-projection/)
+    assert.doesNotMatch(JSON.stringify(frames), /only-session-projection/)
+    const updates = frames.filter((f) => (f as { event: { type: string } }).event.type === 'workflow.updated')
+    assert.ok(updates.length > 0)
+    for (const f of updates) {
+      assert.deepEqual(Object.keys((f as { event: { payload: { run: Record<string, unknown> } } }).event.payload.run).sort(), ['conversationId', 'id', 'status'])
     }
-    assert.equal(frames.some((frame) => (frame as { event: { type: string } }).event.type === 'workflow.settled'), false)
+    assert.equal(frames.some((f) => (f as { event: { type: string } }).event.type === 'workflow.settled'), false)
   } finally {
-    release()
-    offSettled()
-    await app.close()
+    release(); offSettled(); await app.close()
   }
 })
 
-test('跨会话隔离：每父会话分片只含自己的 run；瞬态投影零持久写入且无全局 runs 文档', async () => {
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
-  const runIn = async (conversationId: number, name: string) =>
-    (await host.invokeAction('builtin:workflow', 'run', { conversationId, script: `${META(name)}return 1` }, { conversationId })) as { run: { id: string } }
-  await runIn(1, 'conv-one')
-  await runIn(2, 'conv-two')
+test('跨会话隔离、瞬态零持久写入、全局角标字段约束、无写放大及命名空间隔离', async () => {
+  await withHost(async (host) => {
+    const badgeBefore = badgeDocEvents().length
+    await runWf(host, 'conv-one', 'return 1', { conversationId: 1 })
+    await runWf(host, 'conv-two', 'return 2', { conversationId: 2 })
+    assert.equal(readShard(host, 1).runs.length, 1)
+    assert.equal(readShard(host, 2).runs.length, 1)
+    assert.equal(readShard(host, 1).runs[0]!.conversationId, 1)
+    assert.equal(readShard(host, 2).runs[0]!.conversationId, 2)
+    assert.equal(sessionDocs.writes.length, 0)
+    assert.equal(docs.store.has('builtin:workflow:runs'), false)
+    assert.equal(docs.store.has('builtin:workflow:run-badges'), false)
 
-  const shard1 = readShard(host, 1)
-  const shard2 = readShard(host, 2)
-  assert.equal(shard1.runs.length, 1, `会话 1 分片恰一条（实际 ${JSON.stringify(shard1)}）`)
-  assert.equal(shard2.runs.length, 1, `会话 2 分片恰一条（实际 ${JSON.stringify(shard2)}）`)
-  assert.equal(shard1.runs[0]!.conversationId, 1)
-  assert.equal(shard2.runs[0]!.conversationId, 2)
-  assert.equal(sessionDocs.writes.length, 0, 'runs 为 durable:false 瞬态会话文档，零持久写入')
-  assert.equal(docs.store.has('builtin:workflow:runs'), false, '不得写全局 runs 文档')
-  assert.equal(docs.store.has('builtin:workflow:run-badges'), false, 'run-badges 为 durable:false 瞬态文档，零持久写入')
-  await host.dispose()
+    await runWf(host, 'badge2', 'return 2', { conversationId: 1 })
+    const badges = readBadges(host)
+    const entry = badges.byConversation['1']!
+    assert.equal(entry['count'], 2)
+    for (const key of Object.keys(entry)) assert.ok(['count', 'tone', 'footerText'].includes(key), `unexpected badge key: ${key}`)
+    assert.ok(!JSON.stringify(badges).includes('nodes') && !JSON.stringify(badges).includes('output'))
+
+    const stable = await runWf(host, 'stable', 'return 3', { conversationId: 1, wait: true })
+    assert.equal(stable.run.status, 'completed')
+    const badgeStable = badgeDocEvents().length
+    const shardStable = sessionDocEvents().length
+    assert.ok(badgeStable > badgeBefore)
+    await host.invokeAction('builtin:workflow', 'abort', { runId: stable.run.id })
+    assert.equal(badgeDocEvents().length, badgeStable, '摘要不变不重发角标事件')
+    assert.equal(sessionDocEvents().length, shardStable, '值不变不重发会话文档事件')
+    assert.equal(docs.writes.includes('builtin:workflow:run-badges'), false)
+    assert.equal(sessionDocs.writes.length, 0)
+
+    const globalKeys = [...docs.store.keys()].filter((k) => k.startsWith('builtin:workflow:'))
+    assert.deepEqual(globalKeys.filter((k) => !k.endsWith(':records') && !k.endsWith(':subagent-conversations')), [])
+    assert.ok(host.getPublicDoc('builtin:workflow', 'run-badges'))
+    assert.ok(host.getPublicSessionDoc('builtin:workflow', 'runs', 1))
+  })
 })
 
-test('run-badges 全局角标只含导航元数据；摘要不变不重复广播', async () => {
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
-  const badgeEventsBefore = badgeDocEvents().length
-  await host.invokeAction('builtin:workflow', 'run', { script: `${META('badge')}return 1` }, { conversationId: 1 })
-  await host.invokeAction('builtin:workflow', 'run', { script: `${META('badge2')}return 2` }, { conversationId: 1 })
+test('删除父会话不重建孤儿 doc、存活无 runs 清空，且重启同持久层恢复分片与角标', async () => {
+  let startedId = ''
+  let startedStatus = ''
+  await withHost(async (host) => {
+    await runWf(host, 'orphan', 'return 1', { conversationId: 2 })
+    assert.equal(readShard(host, 2).runs.length, 1)
+    backend.conversations.delete(2)
+    assert.throws(() => host.getPublicSessionDoc('builtin:workflow', 'runs', 2), (e: unknown) => e instanceof HelmxError && e.code === 'not_found')
+    const started = await runWf(host, 'after-del', 'return 1', { conversationId: 1, wait: true })
+    startedId = started.run.id
+    startedStatus = started.run.status
+    assert.equal(sessionDocEvents().filter((e) => e.doc.conversationId === 2).length, 1)
+  })
 
-  const badges = readBadges(host)
-  const entry = badges.byConversation['1']
-  assert.ok(entry, `角标含会话 1（实际 ${JSON.stringify(badges)}）`)
-  assert.equal(entry!['count'], 2, '计数为 2')
-  // 只允许导航元数据字段：完整 run 摘要（nodes/output/summary）绝不进入全局层。
-  for (const key of Object.keys(entry!)) {
-    assert.ok(
-      key === 'count' || key === 'tone' || key === 'footerText',
-      `run-badges 条目只允许 count/tone/footerText，发现 ${key}`,
-    )
-  }
-  const badgeJson = JSON.stringify(badges)
-  assert.ok(!badgeJson.includes('nodes'), '角标不得含节点详情')
-  assert.ok(!badgeJson.includes('output'), '角标不得含节点产出')
+  // 重启同持久层：恢复分片与角标
+  await withHost(async (host2) => {
+    const restored = readShard(host2, 1).runs.find((r) => r.id === startedId)
+    assert.equal(restored?.status, startedStatus)
+    assert.equal(readBadges(host2).byConversation['1']?.['count'], 1)
+  })
 
-  // 摘要不变不发事件：第三个 run 到终态后取基线，幂等 abort 不改变投影。
-  const stable = (await host.invokeAction('builtin:workflow', 'run', { script: `${META('badge3')}return 3`, wait: true }, { conversationId: 1 })) as { run: { id: string } }
-  const badgeEventsStable = badgeDocEvents().length
-  assert.ok(badgeEventsStable > badgeEventsBefore, 'run 变更后角标事件真实广播')
-  await host.invokeAction('builtin:workflow', 'abort', { runId: stable.run.id })
-  assert.equal(badgeDocEvents().length, badgeEventsStable, '摘要不变不得再发角标事件')
-  assert.equal(docs.writes.includes('builtin:workflow:run-badges'), false, '瞬态角标零持久写入')
-  await host.dispose()
-})
-
-test('分片值不变不发 plugin.session_doc.updated（无事件/写放大）', async () => {
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
-  // wait: true —— run 到终态后才返回，后续 sync 都是同值投影。
-  const { run } = (await host.invokeAction('builtin:workflow', 'run', { script: `${META('stable')}return 1`, wait: true }, { conversationId: 1 })) as { run: { id: string; status: string } }
-  assert.equal(run.status, 'completed')
-  const eventsAfterRun = sessionDocEvents().length
-
-  // 同值投影：对已终态 run 的 abort 是幂等 no-op；handler 尾部的 syncRunsDoc
-  // 必须经值比对跳过写入与事件。
-  await host.invokeAction('builtin:workflow', 'abort', { runId: run.id })
-  assert.equal(sessionDocEvents().length, eventsAfterRun, '值不变不得再发会话文档事件')
-  assert.equal(sessionDocs.writes.length, 0, '瞬态分片零持久写入')
-  await host.dispose()
-})
-
-test('删除的父会话不重建孤儿 doc；存活会话无 runs 时清到空', async () => {
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
-  await host.invokeAction('builtin:workflow', 'run', { script: `${META('orphan')}return 1` }, { conversationId: 2 })
-  assert.equal(readShard(host, 2).runs.length, 1, '会话 2 分片已写入')
-
-  backend.conversations.delete(2)
-  assert.throws(
-    () => host.getPublicSessionDoc('builtin:workflow', 'runs', 2),
-    (err: unknown) => err instanceof HelmxError && err.code === 'not_found',
-  )
-  // 触发一次投影（会话 1 新 run）：会话 2 的孤儿分片不得被重建。
-  await host.invokeAction('builtin:workflow', 'run', { script: `${META('after-del')}return 1` }, { conversationId: 1 })
-  assert.equal(
-    sessionDocEvents().filter((e) => e.doc.conversationId === 2).length,
-    1,
-    '删除会话 2 后不得再向会话 2 推送重投影事件',
-  )
-
-  await host.dispose()
-  const host2 = makeHost()
+  // 清空 KV 后重启：存活会话无 runs 清到空
   kv.clearNamespace('builtin:workflow', 'runs')
-  await host2.register(createWorkflowPlugin())
-  const shard1 = readShard(host2, 1)
-  assert.deepEqual(shard1.runs, [], '会话存在但无 runs：分片为空（不保留旧投影）')
-  await host2.dispose()
+  await withHost(async (host3) => { assert.deepEqual(readShard(host3, 1).runs, []) })
 })
 
-test('重启（同持久层新 host）：start 后最终投影一致，分片与角标在内存中真实恢复', async () => {
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
-  const started = (await host.invokeAction('builtin:workflow', 'run', { script: `${META('restart')}return 1`, wait: true }, { conversationId: 1 })) as { run: { id: string; status: string } }
-  await host.dispose()
+test('祖先聚合：后代 run 进祖先分片保留原始归属、角标一级口径、环/缺父有界完成、删除与 upsert 重投影', async () => {
+  backend.conversations.set(11, makeConv(11, 1))
+  backend.conversations.set(4, makeConv(4, 5))
+  backend.conversations.set(5, makeConv(5, 4))
+  backend.conversations.set(6, makeConv(6, 999))
+  await withHost(async (host) => {
+    const rootRun = await runWf(host, 'root-run', 'return 1', { conversationId: 1 })
+    const childRun = await runWf(host, 'child-run', 'return 1', { conversationId: 11 })
+    const shard1 = readShard(host, 1)
+    assert.equal(shard1.runs.length, 2)
+    assert.equal(readShard(host, 11).runs.length, 1)
+    assert.equal(shard1.runs.find((r) => r.id === childRun.run.id)?.conversationId, 11)
+    assert.equal(shard1.runs.some((r) => r.id === rootRun.run.id), true)
+    assert.equal(readShard(host, 2).runs.length, 0)
+    const badges = readBadges(host)
+    assert.equal(badges.byConversation['1']?.['count'], 1)
+    assert.equal(badges.byConversation['11']?.['count'], 1)
+    assert.equal(badges.byConversation['2'], undefined)
 
-  const host2 = makeHost()
-  await host2.register(createWorkflowPlugin())
-  const shard = readShard(host2, 1)
-  const restored = shard.runs.find((r) => r.id === started.run.id)
-  assert.ok(restored, `重启后分片含该 run（实际 ${JSON.stringify(shard)}）`)
-  assert.equal(restored!.status, started.run.status, '重启后投影状态一致')
-  const badges = readBadges(host2)
-  assert.equal(badges.byConversation['1']?.['count'], 1, '重启后角标恢复')
-  await host2.dispose()
+    // 环与缺父：有界完成且不虚构 999
+    await runWf(host, 'cycle-run', 'return 1', { conversationId: 4 })
+    await runWf(host, 'orphan-run', 'return 1', { conversationId: 6 })
+    assert.equal(readShard(host, 4).runs.length, 1)
+    assert.equal(readShard(host, 5).runs.length, 1)
+    assert.equal(readShard(host, 4).runs[0]!.conversationId, 4)
+    assert.equal(readShard(host, 6).runs.length, 1)
+    assert.equal(sessionDocEvents().some((e) => e.doc.conversationId === 999), false)
+
+    // 树未变 upsert 不重推事件
+    const eventsBefore = sessionDocEvents().filter((e) => e.doc.conversationId === 1).length
+    const conv1 = backend.conversations.get(1)!
+    backend.conversations.set(1, { ...conv1, status: 'working', stateChangeSeq: conv1.stateChangeSeq + 1 })
+    backend.emit('conversation.upsert', { conversation: backend.conversations.get(1) })
+    await tick()
+    assert.equal(sessionDocEvents().filter((e) => e.doc.conversationId === 1).length, eventsBefore)
+
+    // 会话删除触发重投影：失去后代 run 且不重建 11
+    const events11 = sessionDocEvents().filter((e) => e.doc.conversationId === 11).length
+    backend.conversations.delete(11)
+    backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 11 })
+    await tick()
+    assert.equal(readShard(host, 1).runs.length, 1)
+    assert.equal(sessionDocEvents().filter((e) => e.doc.conversationId === 11).length, events11)
+
+    // 新增后代会话 upsert 后新 run 进根分片
+    backend.conversations.set(12, makeConv(12, 1))
+    backend.emit('conversation.upsert', { conversation: backend.conversations.get(12) })
+    await tick()
+    await runWf(host, 'upsert-child', 'return 2', { conversationId: 12 })
+    assert.equal(readShard(host, 1).runs.length, 2)
+    assert.equal(readShard(host, 12).runs.length, 1)
+  })
 })
 
-test('sessionDoc 声明与 docs 命名空间隔离：runs 与 run-badges 为瞬态公开文档，持久层只存私有记录', async () => {
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
-  await host.invokeAction('builtin:workflow', 'run', { script: `${META('ns-check')}return 1`, wait: true }, { conversationId: 1 })
-  const globalKeys = [...docs.store.keys()].filter((k) => k.startsWith('builtin:workflow:'))
-  assert.equal(globalKeys.includes('builtin:workflow:runs'), false)
-  assert.equal(globalKeys.includes('builtin:workflow:run-badges'), false, 'run-badges 为 durable:false 瞬态文档，不落持久层')
-  assert.deepEqual(
-    globalKeys.filter((k) => !k.endsWith(':records') && !k.endsWith(':subagent-conversations')),
-    [],
-    `持久层全局命名空间只存私有记录（实际 ${JSON.stringify(globalKeys)}）`,
-  )
-  assert.ok(host.getPublicDoc('builtin:workflow', 'run-badges'), 'run-badges 仍作为公开瞬态文档可读')
-  assert.ok(host.getPublicSessionDoc('builtin:workflow', 'runs', 1), 'runs 仍作为公开瞬态会话文档可读')
-  await host.dispose()
-})
-
-// ---------------------------------------------------------------------------
-// 祖先聚合：分片含自身 + 后代发起的 runs（原始归属保留）；角标一级口径
-// ---------------------------------------------------------------------------
-
-/** 事件回调经 PluginHost 任务包装异步执行：等一个微任务 + timer 刻。 */
-async function tick(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 5))
-}
-
-test('祖先聚合：后代发起的 run 进入祖先分片且保留原始归属；角标聚合去重；无关会话不串台', async () => {
-  // 树：1 ← 11（受管子会话）；2 独立。
-  backend.conversations.set(11, makeConversation(11, 1))
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
-  const runIn = async (conversationId: number, name: string) =>
-    (await host.invokeAction('builtin:workflow', 'run', { conversationId, script: `${META(name)}return 1` }, { conversationId })) as { run: { id: string; conversationId: number } }
-
-  const rootRun = await runIn(1, 'root-run')
-  const childRun = await runIn(11, 'child-run')
-
-  // 后代 run 进入祖先分片；conversationId 保持原始归属（11，不改写为 1）。
-  const shard1 = readShard(host, 1)
-  const shard11 = readShard(host, 11)
-  assert.equal(shard1.runs.length, 2, `根会话分片含自身 + 后代 run（实际 ${JSON.stringify(shard1.runs.map((r) => r.id))}）`)
-  assert.equal(shard11.runs.length, 1, '子会话分片只含自己的 run')
-  const projectedChild = shard1.runs.find((r) => r.id === childRun.run.id)
-  assert.ok(projectedChild, '后代 run 在根分片中')
-  assert.equal(projectedChild!.conversationId, 11, 'run.conversationId 保持原始归属（不改写为投影目标）')
-  assert.equal(shard11.runs[0]!.conversationId, 11)
-  assert.equal(shard1.runs.some((r) => r.id === rootRun.run.id), true, '自身 run 仍在根分片')
-
-  // 无关会话不串台。
-  assert.equal(readShard(host, 2).runs.length, 0, '无关会话分片不含该子树 run')
-
-  // 角标一级口径：每个会话只统计自己直接发起的 run——根会话不含后代 run，
-  // 后代 run 归其发起会话（#11）自己的角标（父 run 存活期覆盖后代在途期）。
-  const badges = readBadges(host)
-  assert.equal(badges.byConversation['1']?.['count'], 1, `根会话角标只计直接发起的 run（实际 ${JSON.stringify(badges)}）`)
-  assert.equal(badges.byConversation['11']?.['count'], 1, '子会话角标只计自己')
-  assert.equal(badges.byConversation['2'], undefined, '无关会话无角标')
-  await host.dispose()
-})
-
-test('父链环与缺父：不虚构祖先投影，投影有界完成', async () => {
-  // 环：4 → 5 → 4；缺父：6 → 999（不存在）。
-  backend.conversations.set(4, makeConversation(4, 5))
-  backend.conversations.set(5, makeConversation(5, 4))
-  backend.conversations.set(6, makeConversation(6, 999))
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
-
-  await host.invokeAction('builtin:workflow', 'run', { conversationId: 4, script: `${META('cycle-run')}return 1` }, { conversationId: 4 })
-  await host.invokeAction('builtin:workflow', 'run', { conversationId: 6, script: `${META('orphan-run')}return 1` }, { conversationId: 6 })
-
-  // 环：有界完成；4 与 5 互为投影目标（各自的 run 各自可见，不重复、不悬挂）。
-  const shard4 = readShard(host, 4)
-  const shard5 = readShard(host, 5)
-  assert.equal(shard4.runs.length, 1, '环上会话 4 分片有界完成（含自己发起的 run）')
-  assert.equal(shard5.runs.length, 1, '环上会话 5 分片有界完成（4 视为其祖先）')
-  assert.equal(shard4.runs[0]!.conversationId, 4, '原始归属保留')
-  // 缺父：只投自己的分片，不虚构 999 的投影。
-  const shard6 = readShard(host, 6)
-  assert.equal(shard6.runs.length, 1, '缺父会话分片含自己的 run')
-  assert.equal(
-    sessionDocEvents().some((e) => e.doc.conversationId === 999),
-    false,
-    '不虚构缺失祖先的分片事件',
-  )
-  await host.dispose()
-})
-
-test('会话删除事件触发重投影：祖先分片失去该子树 run，孤儿分片不重建', async () => {
-  backend.conversations.set(11, makeConversation(11, 1))
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
-  await host.invokeAction('builtin:workflow', 'run', { conversationId: 11, script: `${META('del-run')}return 1` }, { conversationId: 11 })
-  assert.equal(readShard(host, 1).runs.length, 1, '删除前根分片含后代 run')
-
-  // 会话 11 删除 → conversation.deleted 事件 → 重投影。
-  backend.conversations.delete(11)
-  const eventsFor11Before = sessionDocEvents().filter((e) => e.doc.conversationId === 11).length
-  backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 11 })
-  await tick()
-
-  assert.equal(readShard(host, 1).runs.length, 0, `删除后根分片失去该子树 run（实际 ${JSON.stringify(readShard(host, 1))}）`)
-  assert.equal(
-    sessionDocEvents().filter((e) => e.doc.conversationId === 11).length,
-    eventsFor11Before,
-    '孤儿分片不重建',
-  )
-  assert.equal(readBadges(host).byConversation['1'], undefined, '角标不再计数已删子树 run')
-  await host.dispose()
-})
-
-test('conversation.upsert 树未变不重写（无事件放大）；树变化（新增后代会话）后重投影', async () => {
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
-  await host.invokeAction('builtin:workflow', 'run', { script: `${META('upsert-run')}return 1` }, { conversationId: 1 })
-  const eventsBefore = sessionDocEvents().filter((e) => e.doc.conversationId === 1).length
-
-  // 树未变化（仅状态字段更新）：指纹不变，跳过重投影。
-  const conv1 = backend.conversations.get(1)!
-  backend.conversations.set(1, { ...conv1, status: 'working', stateChangeSeq: conv1.stateChangeSeq + 1 })
-  backend.emit('conversation.upsert', { conversation: backend.conversations.get(1) })
-  await tick()
-  assert.equal(
-    sessionDocEvents().filter((e) => e.doc.conversationId === 1).length,
-    eventsBefore,
-    '树未变不得重复推送分片事件',
-  )
-
-  // 新增后代会话（树变化）：重投影执行（幂等——无新 run，值不变不推事件），
-  // 但指纹前进；随后该后代的 run 会正确进入根分片。
-  backend.conversations.set(11, makeConversation(11, 1))
-  backend.emit('conversation.upsert', { conversation: backend.conversations.get(11) })
-  await tick()
-  await host.invokeAction('builtin:workflow', 'run', { conversationId: 11, script: `${META('upsert-child')}return 2` }, { conversationId: 11 })
-  assert.equal(readShard(host, 1).runs.length, 2, '新增后代会话发起的 run 进入根分片')
-  assert.equal(readShard(host, 11).runs.length, 1)
-  await host.dispose()
-})
-
-test('分片瘦身：runs 会话分片剥离大体积 result 并保留 hasResult/resultPreview，inspect 与 runs 动作仍返回完整 result', async () => {
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
+test('分片瘦身与预览脱敏：剥离大 result、保留 preview，inspect 懒加载原文，跨边界 secret 先脱敏后截断', async () => {
   const bigLine = `first-line-${'x'.repeat(260)}\nsecond-line-hidden`
-  const started = (await host.invokeAction(
-    'builtin:workflow',
-    'run',
-    { conversationId: 1, script: `${META('slim-str')}return ${JSON.stringify(bigLine)}`, wait: true },
-    { conversationId: 1 },
-  )) as { run: WorkflowRunSummary }
+  await withHost(async (host) => {
+    const { run } = await runWf(host, 'slim-str', `return ${JSON.stringify(bigLine)}`, { conversationId: 1, wait: true })
+    const projected = readShard(host, 1).runs.find((r) => r.id === run.id)!
+    assert.equal('result' in projected, false)
+    assert.equal(projected.hasResult, true)
+    assert.equal(projected.resultPreview?.includes('\n'), false)
+    assert.equal(projected.resultPreview?.length, 200)
+    assert.equal(projected.resultPreview?.includes('second-line-hidden'), false)
 
-  const shard = host.getPublicSessionDoc('builtin:workflow', 'runs', 1).value as { runs: WorkflowRunSummary[] }
-  const projected = shard.runs.find((r) => r.id === started.run.id)
-  assert.ok(projected)
-  assert.equal('result' in projected, false, 'runs 分片必须剥离原始 result')
-  assert.equal(projected.hasResult, true)
-  assert.equal(projected.resultPreview?.includes('\n'), false, 'resultPreview 必须单行')
-  assert.equal(projected.resultPreview?.length, 200, '超长预览截断至 200 字符')
-  assert.equal(projected.resultPreview?.includes('second-line-hidden'), false)
+    const inspected = (await host.invokeAction('builtin:workflow', 'inspect', { runId: run.id })) as { run: WorkflowRunSummary }
+    assert.equal(inspected.run.result, bigLine)
+    const listed = ((await host.invokeAction('builtin:workflow', 'runs', { conversationId: 1 })) as { runs: WorkflowRunSummary[] }).runs.find((r) => r.id === run.id)!
+    assert.equal(listed.hasResult, true)
+    assert.equal(listed.resultPreview?.length, 200)
+  })
 
-  const inspected = (await host.invokeAction('builtin:workflow', 'inspect', { runId: started.run.id })) as { run: WorkflowRunSummary }
-  assert.equal(inspected.run.result, bigLine, 'inspect 按需懒加载返回完整原始 result')
-  const listed = (await host.invokeAction('builtin:workflow', 'runs', { conversationId: 1 })) as { runs: WorkflowRunSummary[] }
-  const listedRun = listed.runs.find((r) => r.id === started.run.id)
-  assert.ok(listedRun, 'runs 列表包含该 run')
-  assert.equal(listedRun.hasResult, true, 'runs 列表零盘读返回紧凑摘要（hasResult=true）')
-  assert.equal(listedRun.resultPreview?.length, 200, 'runs 列表返回截断 resultPreview')
-  await host.dispose()
-})
-
-test('预览提取与节点瘦身脱敏：跳过 Markdown 标题/代码围栏提取正文摘要，且先脱敏后截断（含跨边界 secret 与纯标题/代码块兜底）', async () => {
-  const { formatResultPreview, slimNodeForHeader } = await import('../src/workflow/runs/index.js')
-  assert.equal(
-    formatResultPreview('## 验收摘要\n\n- **通过**：核心接口已对齐'),
-    '通过：核心接口已对齐',
-  )
-  assert.equal(
-    formatResultPreview('```json\n{"ok":true}\n```\n\n实质结论行'),
-    '实质结论行',
-  )
-  assert.equal(formatResultPreview('### 仅标题结果'), '仅标题结果')
-  assert.equal(formatResultPreview('```ts\nconst a = 1\n```'), 'const a = 1')
-
-  // 跨 160 字符截断边界的 secret：必须先 redact 再截断，绝不能将未脱敏 token 切半残留
-  const longWithTailSecret = `${'a'.repeat(145)} SECRET_TAIL_TOKEN_12345_END`
+  for (const [input, expected] of [
+    ['## 验收摘要\n\n- **通过**：核心接口已对齐', '通过：核心接口已对齐'],
+    ['```json\n{"ok":true}\n```\n\n实质结论行', '实质结论行'],
+    ['### 仅标题结果', '仅标题结果'],
+    ['```ts\nconst a = 1\n```', 'const a = 1'],
+  ] as const) {
+    assert.equal(formatResultPreview(input), expected)
+  }
   const slimmed = slimNodeForHeader(
-    {
-      id: 'n-secret',
-      kind: 'agent',
-      status: 'done',
-      schema: { type: 'object' },
-      output: longWithTailSecret,
-    },
-    (text) => text.replaceAll('SECRET_TAIL_TOKEN_12345_END', '***'),
+    { id: 'n-secret', kind: 'agent', status: 'done', schema: { type: 'object' }, output: `${'a'.repeat(145)} SECRET_TAIL_TOKEN_12345_END` },
+    (t) => t.replaceAll('SECRET_TAIL_TOKEN_12345_END', '***'),
   )
-  assert.equal('output' in slimmed, false, 'slimNodeForHeader 必须剥离原始 output')
-  assert.equal('schema' in slimmed, false, 'slimNodeForHeader 必须剥离 schema')
-  assert.ok(slimmed.outputPreview !== undefined)
-  assert.ok(slimmed.outputPreview.length <= 160, 'outputPreview 不得超过 160 字符')
-  assert.equal(slimmed.outputPreview.includes('SECRET_TAIL'), false, '跨边界 secret 必须在截断前被脱敏')
+  assert.equal('output' in slimmed, false)
+  assert.equal('schema' in slimmed, false)
+  assert.ok(slimmed.outputPreview !== undefined && slimmed.outputPreview.length <= 160)
+  assert.equal(slimmed.outputPreview.includes('SECRET_TAIL'), false)
   assert.ok(slimmed.outputPreview.includes('***'))
 })
 
-test('增量投影与 100 条滑窗：upsertRun 零 listRuns 磁盘读，超出 100 条时保留全部 running + 最新终态且角标计数精确', () => {
+test('增量投影 100 条滑窗与 run-badges 上限裁剪：零磁盘重读、保留全部 running 与最新终态', () => {
   let listRunsCalls = 0
   const initialRuns: WorkflowRunSummary[] = [
-    {
-      id: 'wf_old_running_1',
-      name: 'old-running-1',
-      conversationId: 1,
-      status: 'running',
-      createdAt: 1,
-      updatedAt: 1,
-    },
-    {
-      id: 'wf_old_running_2',
-      name: 'old-running-2',
-      conversationId: 1,
-      status: 'running',
-      createdAt: 2,
-      updatedAt: 2,
-    },
+    { id: 'wf_old_running_1', name: 'old-1', conversationId: 1, status: 'running', createdAt: 1, updatedAt: 1 },
+    { id: 'wf_old_running_2', name: 'old-2', conversationId: 1, status: 'running', createdAt: 2, updatedAt: 2 },
+    ...Array.from({ length: 108 }, (_, idx): WorkflowRunSummary => {
+      const i = idx + 1
+      return {
+        id: `wf_done_${i}`, name: `done-${i}`, conversationId: 1, status: i === 108 ? 'failed' : 'completed',
+        createdAt: 10 + i, updatedAt: 10 + i, result: { idx: i },
+        ...(i === 108 ? { error: 'boom', errorCode: 'workflow_failed', resumable: true } : {}),
+      }
+    }),
   ]
-  for (let i = 1; i <= 108; i++) {
-    initialRuns.push({
-      id: `wf_done_${i}`,
-      name: `done-${i}`,
-      conversationId: 1,
-      status: i === 108 ? 'failed' : 'completed',
-      createdAt: 10 + i,
-      updatedAt: 10 + i,
-      result: { idx: i },
-      ...(i === 108 ? { error: 'boom', errorCode: 'workflow_failed', resumable: true } : {}),
-    })
-  }
-
-  let latestSessionDoc: WorkflowRunSessionDocState | undefined
-  let latestBadges: WorkflowLocalizedBadgesDocState = { byConversation: {} }
-  const runsDoc = {
-    set(_convId: number, value: WorkflowRunSessionDocState) {
-      latestSessionDoc = value
-    },
-    get: () => latestSessionDoc ?? { runs: [] },
-    update: () => {},
-    delete: () => {},
-    listConversationIds: () => [],
-    flush: async () => {},
-  } as unknown as PluginSessionDocHandle<WorkflowRunSessionDocState>
-
-  const projection = createRunsProjection({
-    runsDoc,
-    badgesDoc: {
-      get: () => latestBadges,
-      set: (value: WorkflowLocalizedBadgesDocState) => { latestBadges = value },
-      update: () => {},
-      flush: async () => {},
-    },
-    listRuns: () => {
-      listRunsCalls += 1
-      return initialRuns
-    },
-    listConversations: () => [makeConversationSummary({ id: 1 })],
+  const h1 = makeProjectionHandles()
+  const p1 = createRunsProjection({
+    runsDoc: h1.runsDoc, badgesDoc: h1.badgesDoc,
+    listRuns: () => { listRunsCalls += 1; return initialRuns },
+    listConversations: () => [makeConv(1)],
   })
-
-  projection.sync()
+  p1.sync()
   assert.equal(listRunsCalls, 1)
-  assert.ok(latestSessionDoc)
-  assert.equal(latestSessionDoc.runs.length, MAX_PROJECTED_RUNS_PER_CONVERSATION)
-  // 2 条最旧的 running 必须被保留在 100 条分片内
-  assert.equal(latestSessionDoc.runs.some((r) => r.id === 'wf_old_running_1'), true)
-  assert.equal(latestSessionDoc.runs.some((r) => r.id === 'wf_old_running_2'), true)
-  // 最旧的 10 条 completed（done_1..done_10）滑出窗口，最新的 done_108 仍在窗口首位
-  assert.equal(latestSessionDoc.runs[0]?.id, 'wf_done_108')
-  assert.equal(latestSessionDoc.runs.some((r) => r.id === 'wf_done_1'), false)
-  assert.equal(latestSessionDoc.runs.some((r) => r.id === 'wf_done_10'), false)
-  assert.equal(latestSessionDoc.runs.some((r) => r.id === 'wf_done_11'), true)
-  // 角标基于全量会话聚合计算，不受 100 条分片截断影响
-  assert.equal(latestBadges.byConversation['1']?.count, 110)
-  assert.deepEqual(latestBadges.byConversation['1']?.footerText, {
-    en: '2 running · 1 failed',
-    'zh-CN': '2 运行中 · 1 失败',
-  })
+  assert.equal(h1.getShard()!.runs.length, MAX_PROJECTED_RUNS_PER_CONVERSATION)
+  assert.equal(h1.getShard()!.runs[0]?.id, 'wf_done_108')
+  for (const [id, present] of [['wf_old_running_1', true], ['wf_old_running_2', true], ['wf_done_1', false], ['wf_done_10', false], ['wf_done_11', true]] as const) {
+    assert.equal(h1.getShard()!.runs.some((r) => r.id === id), present)
+  }
+  assert.equal(h1.getBadges().byConversation['1']?.count, 110)
+  assert.deepEqual(h1.getBadges().byConversation['1']?.footerText, { en: '2 running · 1 failed', 'zh-CN': '2 运行中 · 1 失败' })
 
-  // 运行期 upsertRun 单条增量更新：零 listRuns 调用
-  projection.upsertRun({
-    id: 'wf_old_running_1',
-    name: 'old-running-1',
-    conversationId: 1,
-    status: 'completed',
-    createdAt: 1,
-    updatedAt: 999,
-    result: 'now-settled',
-  })
-  assert.equal(listRunsCalls, 1, 'upsertRun 绝不得触发 listRuns 全量磁盘重读')
-  assert.deepEqual(latestBadges.byConversation['1']?.footerText, {
-    en: '1 running · 1 failed',
-    'zh-CN': '1 运行中 · 1 失败',
-  })
-  // wf_old_running_1 变为 createdAt=1 的终态后自然滑出 100 窗口，done_10 补位进入
-  assert.equal(latestSessionDoc.runs.length, MAX_PROJECTED_RUNS_PER_CONVERSATION)
-  assert.equal(latestSessionDoc.runs.some((r) => r.id === 'wf_old_running_1'), false)
-  assert.equal(latestSessionDoc.runs.some((r) => r.id === 'wf_done_10'), true)
+  p1.upsertRun({ id: 'wf_old_running_1', name: 'old-1', conversationId: 1, status: 'completed', createdAt: 1, updatedAt: 999, result: 'now-settled' })
+  assert.equal(listRunsCalls, 1)
+  assert.deepEqual(h1.getBadges().byConversation['1']?.footerText, { en: '1 running · 1 failed', 'zh-CN': '1 运行中 · 1 失败' })
+  assert.equal(h1.getShard()!.runs.some((r) => r.id === 'wf_old_running_1'), false)
+  assert.equal(h1.getShard()!.runs.some((r) => r.id === 'wf_done_10'), true)
+
+  // run-badges 上限裁剪
+  const total = MAX_RUN_BADGE_ENTRIES + 12
+  const h2 = makeProjectionHandles()
+  createRunsProjection({
+    runsDoc: h2.runsDoc, badgesDoc: h2.badgesDoc,
+    listRuns: () => [
+      { id: 'wf_active_running', name: 'active', conversationId: 1, status: 'running', createdAt: 1, updatedAt: 1 },
+      ...Array.from({ length: total - 1 }, (_, idx) => ({
+        id: `wf_done_${idx + 2}`, name: `d-${idx + 2}`, conversationId: idx + 2, status: 'completed' as const, createdAt: idx + 2, updatedAt: idx + 2,
+      })),
+    ],
+    listConversations: () => Array.from({ length: total }, (_, idx) => makeConv(idx + 1)),
+  }).sync()
+  assert.equal(Object.keys(h2.getBadges().byConversation).length, MAX_RUN_BADGE_ENTRIES)
+  assert.equal(h2.getBadges().byConversation['1']?.tone, 'accent')
+  assert.equal(h2.getBadges().byConversation['2'], undefined)
+  assert.equal(h2.getBadges().byConversation[String(total)]?.tone, 'neutral')
+  assert.equal(h2.getBadges().byConversation[String(total)]?.footerText, undefined)
 })
 
-test('runs-signal 节流心跳晚于 PluginHost dispose 触发：视为停机而非未处理异常，且不再续写', () => {
+test('runs-signal 节流心跳晚于 PluginHost dispose 触发：视为停机且不再续写', () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     let hostDisposed = false
     let signalWrites = 0
-    const runningRun: WorkflowRunSummary = {
-      id: 'wf_signal_running',
-      name: 'signal-running',
-      conversationId: 1,
-      status: 'running',
-      createdAt: 1,
-      updatedAt: 1,
-    }
+    const runningRun: WorkflowRunSummary = { id: 'wf_sig', name: 'sig', conversationId: 1, status: 'running', createdAt: 1, updatedAt: 1 }
+    const h = makeProjectionHandles()
     const projection = createRunsProjection({
-      runsDoc: {
-        set: () => {},
-        get: () => ({ runs: [] }),
-        update: () => {},
-        delete: () => {},
-        listConversationIds: () => [],
-        flush: async () => {},
-      } as unknown as PluginSessionDocHandle<WorkflowRunSessionDocState>,
-      badgesDoc: {
-        get: () => ({ byConversation: {} }),
-        set: () => {},
-        update: () => {},
-        flush: async () => {},
-      },
+      runsDoc: h.runsDoc, badgesDoc: h.badgesDoc,
       runsSignalDoc: {
-        get: () => { throw new Error('not used') },
+        get: () => { throw new Error('unused') },
         set: () => {
-          // 模拟 `PluginHost.dispose()` 已置 disposed 而服务 `stop()` 尚未执行 `beginStopping`：doc 句柄拒绝写入。
           if (hostDisposed) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409)
           signalWrites += 1
         },
-        update: () => {},
-        flush: async () => {},
+        update: () => {}, flush: async () => {},
       },
-      listRuns: () => [runningRun],
-      listConversations: () => [makeConversation(1)],
+      listRuns: () => [runningRun], listConversations: () => [makeConv(1)],
     })
-
     projection.sync()
-    assert.equal(signalWrites, 1, 'sync 立即写一次信号')
-
-    // 状态未变、仍有 running 且节流窗口未到：只挂起 1s 心跳定时器，不立即写。
+    assert.equal(signalWrites, 1)
     projection.upsertRun({ ...runningRun, updatedAt: 2 })
     assert.equal(signalWrites, 1)
-
-    // 宿主销毁发生在心跳到期之前（CI 慢机下 `gate.drain()` 等待窗口被放大）。
     hostDisposed = true
     vi.advanceTimersByTime(1_000)
-    assert.equal(signalWrites, 1, '宿主已销毁后心跳不得再写入，也不得抛出未处理异常')
-
-    // 已视为停机：后续任何触发都不再触碰 runs-signal 文档。
+    assert.equal(signalWrites, 1)
     hostDisposed = false
     projection.upsertRun({ ...runningRun, status: 'completed', updatedAt: 3 })
     projection.markAllStandaloneRunsRead()
@@ -614,388 +378,149 @@ test('runs-signal 节流心跳晚于 PluginHost dispose 触发：视为停机而
   }
 })
 
-test('run-badges 上限裁剪：超限优先保留 running/failed 活跃会话并按时间淘汰最早 completed 会话', () => {
-  const total = MAX_RUN_BADGE_ENTRIES + 12
-  const conversations = Array.from({ length: total }, (_, idx) => makeConversationSummary({ id: idx + 1 }))
-  const runs: WorkflowRunSummary[] = [
-    {
-      id: 'wf_active_running',
-      name: 'active-run',
-      conversationId: 1,
-      status: 'running',
-      createdAt: 1,
-      updatedAt: 1,
-    },
-    ...Array.from({ length: total - 1 }, (_, idx) => {
-      const convId = idx + 2
-      return {
-        id: `wf_done_${convId}`,
-        name: `done-${convId}`,
-        conversationId: convId,
-        status: 'completed' as const,
-        createdAt: convId,
-        updatedAt: convId,
-      }
-    }),
-  ]
-
-  let badgesState: WorkflowLocalizedBadgesDocState = { byConversation: {} }
-  const projection = createRunsProjection({
-    runsDoc: {
-      set: () => {},
-      get: () => ({ runs: [] }),
-      update: () => {},
-      delete: () => {},
-      listConversationIds: () => [],
-      flush: async () => {},
-    } as unknown as PluginSessionDocHandle<WorkflowRunSessionDocState>,
-    badgesDoc: {
-      get: () => badgesState,
-      set: (value) => {
-        badgesState = value
-      },
-      update: () => {},
-      flush: async () => {},
-    },
-    listRuns: () => runs,
-    listConversations: () => conversations,
-  })
-
-  projection.sync()
-  assert.equal(Object.keys(badgesState.byConversation).length, MAX_RUN_BADGE_ENTRIES)
-  assert.equal(badgesState.byConversation['1']?.tone, 'accent')
-  assert.equal(badgesState.byConversation['2'], undefined, 'oldest completed badge evicted first')
-  assert.equal(badgesState.byConversation[String(total)]?.tone, 'neutral')
-  assert.equal(badgesState.byConversation[String(total)]?.footerText, undefined)
-})
-
-test('conversation.deleted 同时清理受管子代理登记表与已移除 worktree 绑定元数据（保留 active worktree；worktree 绑定归 builtin:worktree 裁剪）', async () => {
-  backend.conversations.set(21, makeConversation(21, 1))
-  sessionDocs.setParsed('builtin:workflow', 'depth', 21, {
-    depth: 1,
-    parentConversationId: 1,
-    maxSubagentDepth: 2,
-    createdAt: 1,
-  })
+test('conversation.deleted 清理 depth/worktree 绑定与被删会话终态 run 文件，保留存活会话与 active worktree', async () => {
+  backend.conversations.set(21, makeConv(21, 1))
+  backend.conversations.set(31, makeConv(31))
+  sessionDocs.setParsed('builtin:workflow', 'depth', 21, { depth: 1, parentConversationId: 1, maxSubagentDepth: 2, createdAt: 1 })
   kv.setParsed('builtin:worktree', 'agent-bindings', 'agent-21', { childId: 21, parentConversationId: 1 })
   kv.setParsed('builtin:worktree', 'agent-bindings', 'agent-keep', { childId: 22, parentConversationId: 1 })
-  kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/removed-21', {
-    id: 'local:/wt/removed-21',
-    nodeId: 'local',
-    repoRoot: '/repo',
-    path: '/wt/removed-21',
-    branch: 'helmx/spawn-21',
-    baseBranch: 'main',
-    baseCommit: 'abc1234',
-    conversationId: 21,
-    status: 'removed',
-    createdAt: 1,
-    removedAt: 2,
-  })
-  kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/active-21', {
-    id: 'local:/wt/active-21',
-    nodeId: 'local',
-    repoRoot: '/repo',
-    path: '/wt/active-21',
-    branch: 'helmx/spawn-active-21',
-    baseBranch: 'main',
-    baseCommit: 'abc1234',
-    conversationId: 21,
-    status: 'active',
-    createdAt: 1,
-  })
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
-  await host.register(createWorktreePlugin())
-  assert.ok(sessionDocs.get('builtin:workflow', 'depth', 21) !== undefined, '派生子会话 21 已存在于 depth sessionDoc')
+  const wtBase = { nodeId: 'local', repoRoot: '/repo', baseBranch: 'main', baseCommit: 'abc1234', conversationId: 21, createdAt: 1 }
+  kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/removed-21', { ...wtBase, id: 'local:/wt/removed-21', path: '/wt/removed-21', branch: 'helmx/spawn-21', status: 'removed', removedAt: 2 })
+  kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/active-21', { ...wtBase, id: 'local:/wt/active-21', path: '/wt/active-21', branch: 'helmx/spawn-active-21', status: 'active' })
 
-  backend.conversations.delete(21)
-  sessionDocs.deleteConversation(21)
-  backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 21 })
-  await tick()
+  await withHost(async (host) => {
+    const liveDone = await runWf(host, 'keep-live', 'return "keep"', { conversationId: 1, wait: true })
+    const doomedDone = await runWf(host, 'purge-del', 'await agent("step-1"); return "gone"', { conversationId: 31, wait: true })
+    const doomedHeader = kv.getParsed<{ journalPath?: string }>('builtin:workflow', 'runs', doomedDone.run.id)
+    const doomedDetailPath = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', `${doomedDone.run.id}.detail.json`)
+    assert.ok(doomedHeader?.journalPath && existsSync(doomedHeader.journalPath))
+    assert.ok(existsSync(doomedDetailPath))
 
-  assert.equal(sessionDocs.get('builtin:workflow', 'depth', 21), undefined, '会话删除后必须回收 depth sessionDoc 中的孤儿条目')
-  assert.equal(kv.getParsed('builtin:worktree', 'agent-bindings', 'agent-21'), undefined, '会话删除后必须回收 agent-bindings 中指向 21 的绑定')
-  assert.notEqual(kv.getParsed('builtin:worktree', 'agent-bindings', 'agent-keep'), undefined, '无关会话绑定保持不变')
-  const recordsAfter = kv.listParsed<{ id: string }>('builtin:worktree', 'worktrees').map((e) => e.value)
-  assert.deepEqual(
-    recordsAfter.map((r) => r.id),
-    ['local:/wt/active-21'],
-    '已 removed 记录应被裁剪，active 记录必须保留',
-  )
-  await host.dispose()
+    backend.conversations.delete(21); sessionDocs.deleteConversation(21)
+    backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 21 })
+    backend.conversations.delete(31)
+    backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 31 })
+    await tick(80)
+
+    assert.equal(sessionDocs.get('builtin:workflow', 'depth', 21), undefined)
+    assert.equal(kv.getParsed('builtin:worktree', 'agent-bindings', 'agent-21'), undefined)
+    assert.notEqual(kv.getParsed('builtin:worktree', 'agent-bindings', 'agent-keep'), undefined)
+    assert.deepEqual(kv.listParsed<{ id: string }>('builtin:worktree', 'worktrees').map((e) => e.value.id), ['local:/wt/active-21'])
+    assert.equal(kv.get('builtin:workflow', 'runs', doomedDone.run.id), undefined)
+    assert.equal(existsSync(doomedHeader!.journalPath!), false)
+    assert.equal(existsSync(doomedDetailPath), false)
+    assert.ok(kv.get('builtin:workflow', 'runs', liveDone.run.id) !== undefined)
+  }, [createWorktreePlugin])
 })
 
-test('runs 分片节点/进度瘦身与 1.5 MiB 字节预算保护、conversation.deleted 终态清理及 DSL timelineCap/actionCap 上限', async () => {
-  const { existsSync } = await import('node:fs')
-  const { join: joinPath } = await import('node:path')
-  const { slimProjectedRun, MAX_RUNS_SHARD_BYTES } = await import('../src/workflow/projection.js')
-  const { MAX_HEADER_NODES, MAX_HEADER_PROGRESS } = await import('../src/workflow/runs/index.js')
-  const { runWorkflow } = await import('../src/workflow/dsl/index.js')
-
-  // 1) slimProjectedRun 裁剪大体积 nodes / progress，防止单分片突破 2 MiB
-  const fatRun: WorkflowRunSummary = {
-    id: 'wf_fat_1',
-    name: 'fat-run',
-    conversationId: 1,
-    status: 'running',
-    createdAt: 100,
-    updatedAt: 200,
-    nodes: Array.from({ length: MAX_HEADER_NODES + 80 }, (_, i) => ({
-      id: `n-${i}`,
-      kind: 'agent' as const,
-      label: `node-${i}`,
-      status: i === 0 ? ('running' as const) : ('done' as const),
-      prompt: 'P'.repeat(5_000),
-      outputPreview: 'O'.repeat(5_000),
-      startedAt: i,
+function makeFatRun(index: number, status: 'running' | 'completed' | 'failed', nodeCount = 24, progCount = 20): WorkflowRunSummary {
+  return {
+    id: `wf_budget_${String(index).padStart(3, '0')}`, name: `budget-${index}`, conversationId: 1, status,
+    createdAt: 100 + index, updatedAt: 200 + index,
+    nodes: Array.from({ length: nodeCount }, (_, i) => ({
+      id: `n-${i}`, kind: 'agent' as const, label: `node-${i}`,
+      status: i === 0 && status === 'running' ? ('running' as const) : ('done' as const),
+      prompt: `P${index}`.repeat(60), outputPreview: 'O'.repeat(60), startedAt: i,
     })),
-    progress: Array.from({ length: MAX_HEADER_PROGRESS + 60 }, (_, i) => ({
-      kind: 'log' as const,
-      message: `log-${i}-${'L'.repeat(2_000)}`,
-      at: i,
-    })),
+    progress: Array.from({ length: progCount }, (_, i) => ({ kind: 'log' as const, message: `log-${index}-${i}-${'L'.repeat(80)}`, at: i })),
   }
-  const slimmed = slimProjectedRun(fatRun)
-  assert.ok((slimmed.nodes?.length ?? 0) <= MAX_HEADER_NODES, 'projected run nodes capped to MAX_HEADER_NODES')
-  assert.ok((slimmed.progress?.length ?? 0) <= MAX_HEADER_PROGRESS, 'projected run progress capped to MAX_HEADER_PROGRESS')
-  assert.ok((slimmed.nodes?.[0]?.prompt?.length ?? 0) <= 256, 'projected node prompt truncated to MAX_HEADER_PROMPT_CHARS')
+}
 
-  let capturedShard: WorkflowRunSessionDocState | undefined
-  const budgetProjection = createRunsProjection({
-    runsDoc: {
-      set(_cid: number, val: WorkflowRunSessionDocState) {
-        capturedShard = val
-      },
-      get: () => capturedShard ?? { runs: [] },
-      update: () => {},
-      delete: () => {},
-      listConversationIds: () => [],
-      flush: async () => {},
-    } as unknown as PluginSessionDocHandle<WorkflowRunSessionDocState>,
-    badgesDoc: {
-      get: () => ({ byConversation: {} }),
-      set: () => {},
-      update: () => {},
-      flush: async () => {},
-    },
-    listRuns: () =>
-      Array.from({ length: 100 }, (_, i) => ({
-        ...fatRun,
-        id: `wf_huge_${i}`,
-        createdAt: 100 + i,
-        updatedAt: 200 + i,
-      })),
-    listConversations: () => [makeConversationSummary({ id: 1 })],
-  })
-  budgetProjection.sync()
-  assert.ok(capturedShard)
-  assert.ok(
-    Buffer.byteLength(JSON.stringify(capturedShard), 'utf8') <= MAX_RUNS_SHARD_BYTES,
-    'runs sessionDoc shard strictly bounded under MAX_RUNS_SHARD_BYTES (< 2 MiB)',
-  )
+function legacyShardBudget(runs: WorkflowRunSummary[], maxBytes: number): { runs: WorkflowRunSummary[]; json: string } {
+  let json = JSON.stringify({ runs })
+  if (Buffer.byteLength(json, 'utf8') <= maxBytes) return { runs, json }
+  const trimmed = [...runs]
+  for (let i = trimmed.length - 1; i >= 0 && Buffer.byteLength(json, 'utf8') > maxBytes; i--) {
+    if (trimmed[i]!.status !== 'running') { trimmed.splice(i, 1); json = JSON.stringify({ runs: trimmed }) }
+  }
+  if (Buffer.byteLength(json, 'utf8') <= maxBytes) return { runs: trimmed, json }
+  const compact = trimmed.map((r) => ({ ...r }))
+  for (let i = compact.length - 1; i >= 0 && Buffer.byteLength(json, 'utf8') > maxBytes; i--) {
+    delete compact[i]!.progress
+    if (compact[i]!.nodes && compact[i]!.nodes!.length > 16) compact[i]!.nodes = compact[i]!.nodes!.slice(-16)
+    json = JSON.stringify({ runs: compact })
+  }
+  for (let i = compact.length - 1; i >= 0 && Buffer.byteLength(json, 'utf8') > maxBytes; i--) {
+    delete compact[i]!.nodes; json = JSON.stringify({ runs: compact })
+  }
+  while (compact.length > 0 && Buffer.byteLength(json, 'utf8') > maxBytes) { compact.pop(); json = JSON.stringify({ runs: compact }) }
+  return { runs: compact, json }
+}
 
-  // 2) conversation.deleted 级联清理被删会话的终态 run（KV + detail + journal），同时保留存活会话的终态历史
-  backend.conversations.set(31, makeConversation(31))
-  const host = makeHost()
-  await host.register(createWorkflowPlugin())
+test('分片字节预算、节点/进度瘦身、线性序列化复杂度与 DSL timelineCap/actionCap 上限', async () => {
+  const giant = makeFatRun(0, 'running', MAX_HEADER_NODES + 80, MAX_HEADER_PROGRESS + 60)
+  const slimmed = slimProjectedRun(giant)
+  assert.ok((slimmed.nodes?.length ?? 0) <= MAX_HEADER_NODES)
+  assert.ok((slimmed.progress?.length ?? 0) <= MAX_HEADER_PROGRESS)
+  assert.ok((slimmed.nodes?.[0]?.prompt?.length ?? 0) <= 256)
 
-  const liveDone = (await host.invokeAction(
-    'builtin:workflow',
-    'run',
-    { conversationId: 1, script: `${META('keep-live')}return "keep"`, wait: true },
-    { conversationId: 1 },
-  )) as { run: WorkflowRunSummary }
-  const doomedDone = (await host.invokeAction(
-    'builtin:workflow',
-    'run',
-    { conversationId: 31, script: `${META('purge-deleted')}await agent('step-1'); return "gone"`, wait: true },
-    { conversationId: 31 },
-  )) as { run: WorkflowRunSummary }
+  const h = makeProjectionHandles()
+  createRunsProjection({
+    runsDoc: h.runsDoc, badgesDoc: h.badgesDoc,
+    listRuns: () => Array.from({ length: 100 }, (_, i) => ({ ...giant, id: `wf_huge_${i}`, createdAt: 100 + i, updatedAt: 200 + i })),
+    listConversations: () => [makeConv(1)],
+  }).sync()
+  assert.ok(Buffer.byteLength(JSON.stringify(h.getShard()), 'utf8') <= MAX_RUNS_SHARD_BYTES)
 
-  const doomedHeader = kv.getParsed<{ journalPath?: string }>('builtin:workflow', 'runs', doomedDone.run.id)
-  assert.ok(doomedHeader?.journalPath && existsSync(doomedHeader.journalPath))
-  const doomedDetailPath = joinPath(
-    dataDir,
-    'plugins',
-    'builtin%3Aworkflow',
-    'runs',
-    `${doomedDone.run.id}.detail.json`,
-  )
-  assert.ok(existsSync(doomedDetailPath), '异步 saveDetail 已落盘终态详情文件')
+  for (const [label, runs, maxBytes] of [
+    ['空分片', [], 1024],
+    ['预算内', [makeFatRun(0, 'running'), makeFatRun(1, 'completed')], 1 << 20],
+    ['全 running', Array.from({ length: 40 }, (_, i) => makeFatRun(i, 'running')), 16 * 1024],
+    ['混合终态', Array.from({ length: 40 }, (_, i) => makeFatRun(i, i % 4 === 0 ? 'running' : i % 2 === 0 ? 'failed' : 'completed')), 16 * 1024],
+    ['极小预算', Array.from({ length: 12 }, (_, i) => makeFatRun(i, 'running')), 64],
+  ] as Array<[string, WorkflowRunSummary[], number]>) {
+    const snap = JSON.stringify(runs)
+    const actual = enforceRunsShardByteBudget(runs, maxBytes)
+    const expected = legacyShardBudget(runs, maxBytes)
+    assert.equal(JSON.stringify(runs), snap, `${label}: 不改入参`)
+    assert.equal(actual.json, expected.json, `${label}: json 一致`)
+    assert.equal(JSON.stringify(actual.runs), JSON.stringify(expected.runs), `${label}: runs 一致`)
+    assert.equal(actual.json, JSON.stringify({ runs: actual.runs }))
+    assert.ok(Buffer.byteLength(actual.json, 'utf8') <= Math.max(maxBytes, Buffer.byteLength('{"runs":[]}', 'utf8')))
+  }
 
-  backend.conversations.delete(31)
-  backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 31 })
-  await new Promise((r) => setTimeout(r, 80))
+  const runs = Array.from({ length: 60 }, (_, i) => makeFatRun(i, 'running'))
+  const totalBytes = runs.reduce((s, r) => s + Buffer.byteLength(JSON.stringify(r), 'utf8'), 0)
+  const measure = (fn: () => unknown): number => {
+    const orig = JSON.stringify
+    let bytes = 0
+    ;(JSON as { stringify: typeof JSON.stringify }).stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+      const out = orig(...args); if (typeof out === 'string') bytes += out.length; return out
+    }) as typeof JSON.stringify
+    try { fn() } finally { JSON.stringify = orig }
+    return bytes
+  }
+  const linear = measure(() => enforceRunsShardByteBudget(runs, 8 * 1024))
+  const quadratic = measure(() => legacyShardBudget(runs, 8 * 1024))
+  assert.ok(quadratic > 10 * totalBytes && linear <= 4 * totalBytes + 4096)
 
-  assert.equal(kv.get('builtin:workflow', 'runs', doomedDone.run.id), undefined, '已删会话终态 run 从 KV 移除')
-  assert.equal(existsSync(doomedHeader!.journalPath!), false, '已删会话终态 run 账本文件同步清理')
-  assert.equal(existsSync(doomedDetailPath), false, '已删会话终态 run 详情文件同步清理')
-  assert.ok(kv.get('builtin:workflow', 'runs', liveDone.run.id) !== undefined, '存活会话终态 run 严格保留供审计与 resume')
-  await host.dispose()
-
-  // 3) DSL runtime 强制 timelineCap 环形上限与 actionCap 调用上限
+  // DSL timelineCap & actionCap
   let actionCount = 0
-  const timelineRes = await runWorkflow({
-    runId: 'wf_caps_ok',
+  const host = {
+    spawnAgent: async () => ({ ok: true, text: '' }), abortAgent: () => {},
+    invokeAction: async () => ({ pluginId: 'test', actionId: 'noop', result: { ok: true, n: ++actionCount } }),
+  }
+  const okRes = await runWorkflow({
+    runId: 'wf_caps_ok', timelineCap: 10, actionCap: 50, redact: (t) => t, host,
     script: `${META('caps-ok')}for (let i = 0; i < 30; i++) { log('line-' + i); await action('test:noop', { i }); } return 'done'`,
-    timelineCap: 10,
-    actionCap: 50,
-    redact: (txt: string) => txt,
-    host: {
-      spawnAgent: async () => ({ ok: true, text: '' }),
-      abortAgent: () => {},
-      invokeAction: async () => {
-        actionCount += 1
-        return { pluginId: 'test', actionId: 'noop', result: { ok: true } }
-      },
-    },
   })
-  assert.equal(timelineRes.status, 'completed')
+  assert.equal(okRes.status, 'completed')
   assert.equal(actionCount, 30)
-  assert.equal(timelineRes.timeline.length, 10, 'timeline strictly bounded to timelineCap tail')
-  assert.deepEqual(
-    timelineRes.timeline.map((e) => (e.kind === 'log' ? e.message : '')),
-    Array.from({ length: 10 }, (_, i) => `line-${20 + i}`),
-    'ring buffer retains newest tail entries in exact chronological order',
-  )
+  assert.deepEqual(okRes.timeline.map((e) => (e.kind === 'log' ? e.message : '')), Array.from({ length: 10 }, (_, i) => `line-${20 + i}`))
 
   const exceedRes = await runWorkflow({
-    runId: 'wf_caps_exceed',
+    runId: 'wf_caps_exceed', actionCap: 3, redact: (t) => t, host,
     script: `${META('caps-exceed')}for (let i = 0; i < 6; i++) { await action('test:noop', { i }); }`,
-    actionCap: 3,
-    redact: (txt: string) => txt,
-    host: {
-      spawnAgent: async () => ({ ok: true, text: '' }),
-      abortAgent: () => {},
-      invokeAction: async () => ({ pluginId: 'test', actionId: 'noop', result: { ok: true } }),
-    },
   })
   assert.equal(exceedRes.status, 'failed')
   assert.match(exceedRes.error ?? '', /actionCap|exceeded|3/i)
 })
 
-// ---------------------------------------------------------------------------
-// 分片字节预算的算法复杂度：字节账本 vs 朴素整体重序列化
-// ---------------------------------------------------------------------------
-
-/** 旧实现（参考）：每个阶段每处理一个 run 就重新 stringify 整个分片。 */
-function legacyShardBudget(runs: WorkflowRunSummary[], maxBytes: number): { runs: WorkflowRunSummary[]; json: string } {
-  let current = runs
-  let json = JSON.stringify({ runs: current })
-  if (Buffer.byteLength(json, 'utf8') <= maxBytes) return { runs: current, json }
-  const trimmed = [...current]
-  for (let i = trimmed.length - 1; i >= 0 && Buffer.byteLength(json, 'utf8') > maxBytes; i--) {
-    if (trimmed[i]!.status !== 'running') {
-      trimmed.splice(i, 1)
-      json = JSON.stringify({ runs: trimmed })
-    }
-  }
-  current = trimmed
-  if (Buffer.byteLength(json, 'utf8') <= maxBytes) return { runs: current, json }
-  const compact = current.map((r) => ({ ...r }))
-  for (let i = compact.length - 1; i >= 0 && Buffer.byteLength(json, 'utf8') > maxBytes; i--) {
-    const r = compact[i]!
-    delete r.progress
-    if (r.nodes !== undefined && r.nodes.length > 16) r.nodes = r.nodes.slice(-16)
-    json = JSON.stringify({ runs: compact })
-  }
-  for (let i = compact.length - 1; i >= 0 && Buffer.byteLength(json, 'utf8') > maxBytes; i--) {
-    delete compact[i]!.nodes
-    json = JSON.stringify({ runs: compact })
-  }
-  while (compact.length > 0 && Buffer.byteLength(json, 'utf8') > maxBytes) {
-    compact.pop()
-    json = JSON.stringify({ runs: compact })
-  }
-  return { runs: compact, json }
-}
-
-function makeFatRun(index: number, status: 'running' | 'completed' | 'failed'): WorkflowRunSummary {
-  return {
-    id: `wf_budget_${String(index).padStart(3, '0')}`,
-    name: `budget-${index}`,
-    conversationId: 1,
-    status,
-    createdAt: 100 + index,
-    updatedAt: 200 + index,
-    nodes: Array.from({ length: 24 }, (_, i) => ({
-      id: `n-${i}`,
-      kind: 'agent',
-      label: `node-${i}`,
-      status: i === 0 && status === 'running' ? ('running' as const) : ('done' as const),
-      prompt: `P${index}`.repeat(60),
-      startedAt: i,
-    })),
-    progress: Array.from({ length: 20 }, (_, i) => ({ kind: 'log' as const, message: `log-${index}-${i}-${'L'.repeat(80)}`, at: i })),
-  }
-}
-
-test('分片字节预算：字节账本实现在预算内/超界的每条路径上都与朴素整体重序列化逐字节一致，且序列化总量与分片大小线性相关', () => {
-  const scenarios: Array<{ label: string; runs: WorkflowRunSummary[]; maxBytes: number }> = [
-    { label: '空分片', runs: [], maxBytes: 1024 },
-    { label: '预算内直接返回', runs: [makeFatRun(0, 'running'), makeFatRun(1, 'completed')], maxBytes: 1 << 20 },
-    {
-      label: '全部 running → 走压缩 progress/nodes 路径',
-      runs: Array.from({ length: 40 }, (_, i) => makeFatRun(i, 'running')),
-      maxBytes: 16 * 1024,
-    },
-    {
-      label: '终态为主 → 先丢最旧终态',
-      runs: Array.from({ length: 40 }, (_, i) => makeFatRun(i, i % 4 === 0 ? 'running' : i % 2 === 0 ? 'failed' : 'completed')),
-      maxBytes: 16 * 1024,
-    },
-    {
-      label: '极端小预算 → 删 nodes 直到 pop 空',
-      runs: Array.from({ length: 12 }, (_, i) => makeFatRun(i, 'running')),
-      maxBytes: 64,
-    },
-  ]
-
-  for (const { label, runs, maxBytes } of scenarios) {
-    const inputSnapshot = JSON.stringify(runs)
-    const actual = enforceRunsShardByteBudget(runs, maxBytes)
-    const expected = legacyShardBudget(runs, maxBytes)
-    assert.equal(JSON.stringify(runs), inputSnapshot, `${label}: 输入 runs 及其元素不得被修改`)
-    assert.equal(actual.json, expected.json, `${label}: json 必须与朴素实现逐字节一致`)
-    assert.equal(JSON.stringify(actual.runs), JSON.stringify(expected.runs), `${label}: 返回的 runs 必须一致`)
-    assert.equal(actual.json, JSON.stringify({ runs: actual.runs }), `${label}: json 必须就是返回 runs 的序列化`)
-    assert.ok(Buffer.byteLength(actual.json, 'utf8') <= Math.max(maxBytes, Buffer.byteLength('{"runs":[]}', 'utf8')), `${label}: 结果必须落在预算内`)
-  }
-
-  // 复杂度用“实际序列化字节总量”度量（确定性，不看墙钟）：朴素实现是 O(runs × 总量)，
-  // 字节账本每个 run 最多重算两次（压缩 progress/nodes、删 nodes），总量与分片大小线性相关。
-  const runs = Array.from({ length: 60 }, (_, i) => makeFatRun(i, 'running'))
-  const totalBytes = runs.reduce((sum, r) => sum + Buffer.byteLength(JSON.stringify(r), 'utf8'), 0)
-  const measureSerializedBytes = (fn: () => unknown): number => {
-    const original = JSON.stringify
-    let serialized = 0
-    ;(JSON as { stringify: typeof JSON.stringify }).stringify = ((...args: Parameters<typeof JSON.stringify>) => {
-      const out = original(...args)
-      if (typeof out === 'string') serialized += out.length
-      return out
-    }) as typeof JSON.stringify
-    try {
-      fn()
-    } finally {
-      JSON.stringify = original
-    }
-    return serialized
-  }
-  const budget = 8 * 1024
-  const linear = measureSerializedBytes(() => enforceRunsShardByteBudget(runs, budget))
-  const quadratic = measureSerializedBytes(() => legacyShardBudget(runs, budget))
-  assert.ok(quadratic > 10 * totalBytes, `参考实现应体现重复整体序列化（quadratic=${quadratic}, total=${totalBytes}）`)
-  assert.ok(linear <= 4 * totalBytes + 4096, `字节账本序列化总量必须与分片大小线性相关（linear=${linear}, total=${totalBytes}）`)
-  assert.equal(enforceRunsShardByteBudget(runs, budget).json, legacyShardBudget(runs, budget).json)
-})
-
-test('外部 helmx.conversation-depth 提供方返回非法深度事实时显式抛 500 subagent_record_invalid，绝不静默退回 depth 0', async () => {
+test('外部 helmx.conversation-depth 提供方返回非法深度事实时抛 500 subagent_record_invalid', async () => {
   const host = makeHost()
   let badFact: unknown = { depth: 0 }
   await host.register({
-    id: 'test:bad-depth-provider',
-    name: 'bad depth provider',
+    id: 'test:bad-depth-provider', name: 'bad depth provider',
     definePlugin(ctx) {
       ctx.provide<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID, {
         depthOf: (id) => (id === 1 ? (badFact as { depth: number; leaf?: boolean }) : undefined),
@@ -1003,24 +528,15 @@ test('外部 helmx.conversation-depth 提供方返回非法深度事实时显式
     },
   })
   await host.register(createWorkflowPlugin())
-
-  for (const invalid of [
-    { depth: 0 },
-    { depth: 6 },
-    { depth: 1.5 },
-    { depth: 1, leaf: 'yes' },
-    'corrupt',
-  ]) {
-    badFact = invalid
-    await assert.rejects(
-      () =>
-        host.invokeAction('builtin:workflow', 'run', {
-          script: `${META('bad-depth')}return 1`,
-          conversationId: 1,
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'subagent_record_invalid' && err.status === 500,
-    )
+  try {
+    for (const invalid of [{ depth: 0 }, { depth: 6 }, { depth: 1.5 }, { depth: 1, leaf: 'yes' }, 'corrupt']) {
+      badFact = invalid
+      await assert.rejects(
+        () => host.invokeAction('builtin:workflow', 'run', { script: `${META('bad-depth')}return 1`, conversationId: 1 }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'subagent_record_invalid' && err.status === 500,
+      )
+    }
+  } finally {
+    await host.dispose()
   }
-
-  await host.dispose()
 })

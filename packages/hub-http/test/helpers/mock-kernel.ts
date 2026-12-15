@@ -368,3 +368,28 @@ export async function expectMock400(kernel: CoreRoutesTarget, method: string, pa
 export async function expectAll400(kernel: CoreRoutesTarget, method: string, path: string, bodies: readonly unknown[]): Promise<void> {
   for (const body of bodies) await expectMock400(kernel, method, path, body)
 }
+
+export const isHelmxErr = (code: string, status?: number) => (err: unknown): boolean =>
+  err instanceof HelmxError && err.code === code && (status === undefined || err.status === status)
+
+/** Read until the stream yields a complete SSE block ending with `\n\n`. */
+export async function readSseBlock(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder()
+  let out = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    assert.equal(done, false, 'stream ended unexpectedly')
+    out += decoder.decode(value, { stream: true })
+    if (out.includes('\n\n')) return out
+  }
+}
+
+export async function readStreamToDone(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder()
+  let text = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return text
+    text += decoder.decode(value, { stream: true })
+  }
+}

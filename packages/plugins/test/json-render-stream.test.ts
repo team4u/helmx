@@ -182,6 +182,21 @@ test('scanPartialJson：标量、字面量、数字与转义跨帧边界', () =>
   assert.deepEqual(scanPartialJson('"abc'), { kind: 'partial', value: 'abc…', completedValues: 0, pendingText: 'abc' })
 })
 
+test('scanPartialJson：`__proto__` 等键只写自有属性，不改前缀树原型', () => {
+  const r = scanPartialJson('{"__proto__":{"polluted":true},"component":"Card","a":{"__proto__":{"x":1}')
+  assert.ok(r.kind === 'partial')
+  const value = r.value as Record<string, unknown>
+  assert.ok(Object.getPrototypeOf(value) === Object.prototype)
+  assert.ok(Object.prototype.hasOwnProperty.call(value, '__proto__'))
+  assert.deepEqual(Object.getOwnPropertyDescriptor(value, '__proto__')?.value, { polluted: true })
+  assert.equal(({} as Record<string, unknown>)['polluted'], undefined)
+  const nested = value['a'] as Record<string, unknown>
+  assert.ok(Object.getPrototypeOf(nested) === Object.prototype)
+  assert.deepEqual(Object.getOwnPropertyDescriptor(nested, '__proto__')?.value, { x: 1 })
+  // 原有正常字段照常可读
+  assert.equal(value['component'], 'Card')
+})
+
 test('scanPartialJson：非法前缀显式 invalid，不伪造回退', () => {
   for (const bad of ['{"a":1} x', '{"a":01}', '{"a":1,}', '{a:1}', '{"a":tru3}', '{"a":"\\q"}', '[1 2]', '{"a":1e}', '[,]', "{'a':1}"]) {
     const r = scanPartialJson(bad)

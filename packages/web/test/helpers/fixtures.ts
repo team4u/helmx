@@ -34,7 +34,7 @@ import {
   type WaitForOptions,
 } from '@helmx/test-kit'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
-import { disposeTestStores, makeTestStore, type TestStoreOverrides } from './store.js'
+import { disposeTestStores, makeTestStore, stubStoreActions, type TestStoreOverrides } from './store.js'
 
 export {
   deferred,
@@ -44,6 +44,7 @@ export {
   makePluginSummary,
   makeProfile,
   makeTestStore,
+  stubStoreActions,
   waitFor,
   type Deferred,
   type Profile,

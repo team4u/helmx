@@ -3,6 +3,7 @@
  * stored on `globalThis` via `Symbol.for(...)` so multi-doc tabs share vaults & index in 0ms.
  */
 import type { PluginClientContext } from '@helmx/protocol/browser'
+import type { NoteViewportSnapshot } from './viewport-anchor.ts'
 import {
   isNodeOfflineError,
   vaultActionParam,
@@ -30,7 +31,13 @@ export interface CachedVaultsSnapshot {
   readonly fetchedAt: number
 }
 
-interface PendingTabSeed { shouldEdit: boolean; seedNote?: NoteReadResult; initialFocus?: 'title' | 'body' | null }
+interface PendingTabSeed {
+  shouldEdit: boolean
+  seedNote?: NoteReadResult
+  draftContent?: string
+  initialFocus?: 'title' | 'body' | null
+  viewportSnapshot?: NoteViewportSnapshot | null
+}
 
 interface NotesSharedCacheStore {
   vaults: NotesVaultInfo[] | null
@@ -197,13 +204,20 @@ export function clearNotesVaultIndexOfflineState(vaultId: string): void {
 export function markPendingInitialEdit(
   tabKey: string,
   seedNote?: NoteReadResult,
-  options?: { editing?: boolean; initialFocus?: 'title' | 'body' | null },
+  options?: {
+    editing?: boolean
+    draftContent?: string
+    initialFocus?: 'title' | 'body' | null
+    viewportSnapshot?: NoteViewportSnapshot | null
+  },
 ): void {
   if (!tabKey) return
   getStore().pendingSeedByTabKey.set(tabKey, {
     shouldEdit: options?.editing ?? true,
     ...(seedNote !== undefined ? { seedNote } : {}),
+    ...(options?.draftContent !== undefined ? { draftContent: options.draftContent } : {}),
     initialFocus: options?.initialFocus !== undefined ? options.initialFocus : 'title',
+    ...(options?.viewportSnapshot !== undefined ? { viewportSnapshot: options.viewportSnapshot } : {}),
   })
 }
 
