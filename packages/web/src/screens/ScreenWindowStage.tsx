@@ -59,10 +59,24 @@ export function ScreenWindowStage({
     setWindows((c) => (c.length === 0 ? c : []))
   }, [authenticated])
 
+  const lastReplacedTab = workspaceTabs.lastReplacedTab
+  const replaceFromKey =
+    lastReplacedTab !== undefined && lastReplacedTab.toKey === activeTabKey
+      ? lastReplacedTab.fromKey
+      : undefined
+
   useIsomorphicLayoutEffect(() => {
     if (!authenticated || activeScreenTarget === null || activeTabKey === null) return
-    setWindows((c) => touchScreenWindows(c, { tabKey: activeTabKey, target: activeScreenTarget }, limit, dirtyKeys, busyKeysRef.current))
-  }, [authenticated, activeScreenTarget, activeTabKey, limit, dirtyKeys])
+    setWindows((c) =>
+      touchScreenWindows(
+        c,
+        { tabKey: activeTabKey, target: activeScreenTarget, ...(replaceFromKey !== undefined ? { replaceFromKey } : {}) },
+        limit,
+        dirtyKeys,
+        busyKeysRef.current,
+      ),
+    )
+  }, [authenticated, activeScreenTarget, activeTabKey, replaceFromKey, limit, dirtyKeys])
 
   useIsomorphicLayoutEffect(() => {
     if (!authenticated) return
@@ -76,7 +90,7 @@ export function ScreenWindowStage({
       data-screen-windows={windows.length}
     >
       {windows.map((entry) => (
-        <ScreenWindowFrame key={entry.tabKey} entry={entry} visible={entry.tabKey === activeTabKey} />
+        <ScreenWindowFrame key={entry.frameId} entry={entry} visible={entry.tabKey === activeTabKey} />
       ))}
     </div>
   )

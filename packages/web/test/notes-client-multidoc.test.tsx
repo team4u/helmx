@@ -292,12 +292,16 @@ describe('notes-client-multidoc', () => {
         target: 'screen:builtin:notes/library?path=topics%2FChrome%20Repro%20Note.md',
         options: { tabMode: 'pinned', history: 'replace', replaceTarget: 'screen:builtin:notes/library?path=topics%2Foverview.md' },
       })
+      // In-place live editor stayed mounted and focus remained in body (did NOT jump back to title input).
+      assert.ok(document.activeElement === pm1 && document.activeElement !== titleInput)
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'save' && a.input['path'] === 'topics/overview.md').length, 0)
     })
 
-    // Mount the replacement host tab -> carried draft is still editable and auto-saves to the renamed path
+    // Cold-mount fallback for the replacement host tab -> carried draft auto-saves AND does NOT jump focus back to title input
     await withNotesMounted({ locale: 'en', multiDocHosted: true, autoSaveDelayMs: 25, metaRev: 1, editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }), onAction: mem.onAction }, { path: 'topics/Chrome Repro Note.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
       const pm = await waitForProseMirror(stageHost)
+      const replacementTitle = stageHost.querySelector<HTMLTextAreaElement>('textarea.notes-wysiwyg-title-input')!
+      assert.ok(document.activeElement !== replacementTitle, 'cold-mounted replacement tab after blur rename must not steal focus back to title')
       assert.equal(pm.getAttribute('data-markdown'), '# Chrome Repro Note\n\nMust survive multiDoc tab replacement.')
       assert.ok(buttonByText(topbarActionsSlot, 'Done') !== null)
       await waitForCondition(() => mem.noteStore['topics/Chrome Repro Note.md']?.content.includes('Must survive multiDoc tab replacement.') === true)

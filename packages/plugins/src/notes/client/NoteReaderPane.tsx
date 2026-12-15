@@ -85,6 +85,13 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     onReaderBodyRefRef.current?.(el)
   }, [])
 
+  useIsomorphicLayoutEffect(() => {
+    const callback = onReaderBodyRefRef.current
+    if (callback === undefined) return
+    if (readerBodyRef.current !== null) callback(readerBodyRef.current)
+    return () => { callback(null) }
+  }, [sessionKey])
+
   const activeEnterSnapshotRef = useRef<NoteViewportSnapshot | null>(null)
   const bodyReadyHandledForCycleRef = useRef(false)
   const pendingReadRestoreRafRef = useRef<number | null>(null)

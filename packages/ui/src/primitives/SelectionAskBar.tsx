@@ -6,8 +6,9 @@ import { resolveLocalizedText, useUiLocale, type HelmxLocale } from '../ui-local
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { Button, IconButton } from './Button.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
+import { computeTouchSelectionLayout, readSelectionVisualViewport } from './use-selection-ask.js'
 
-export type SelectionAskBarPlacement = 'floating' | 'bottom-dock'
+export type SelectionAskBarPlacement = 'floating' | 'touch-floating' | 'bottom-dock'
 
 export interface SelectionAnchorRect {
   top: number
@@ -15,6 +16,8 @@ export interface SelectionAnchorRect {
   left: number
   width?: number
   height?: number
+  endBottom?: number
+  centerX?: number
 }
 
 export interface SelectionAskBarProps {
@@ -100,19 +103,34 @@ export function SelectionAskBar({
   const effectiveActive = active && screenActive
   const barRef = useRef<HTMLDivElement | null>(null)
   const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null)
+  const [, setViewportTick] = useState(0)
 
   const trimmed = selectionText.trim()
   const visible = open && trimmed !== ''
-  const isBottomDock = placement === 'bottom-dock'
-  const isFloating = !isBottomDock && anchorRect !== null
+  const isTouchPlacement = placement === 'touch-floating' || placement === 'bottom-dock'
+  const isDesktopFloating = placement === 'floating' && anchorRect !== null
+  const needsMeasure = isDesktopFloating || isTouchPlacement
 
   useIsomorphicLayoutEffect(() => {
     const el = barRef.current
-    if (!visible || !isFloating || !el || el.offsetWidth <= 0 || el.offsetHeight <= 0) return
+    if (!visible || !needsMeasure || !el || el.offsetWidth <= 0 || el.offsetHeight <= 0) return
     const width = el.offsetWidth
     const height = el.offsetHeight
     setMeasuredSize((prev) => (prev && prev.width === width && prev.height === height ? prev : { width, height }))
-  }, [visible, isFloating, locale, askLabel])
+  }, [visible, needsMeasure, locale, askLabel])
+
+  useEffect(() => {
+    if (!visible || !isTouchPlacement || typeof window === 'undefined') return
+    const vv = window.visualViewport
+    if (!vv) return
+    const onChange = () => setViewportTick((n) => n + 1)
+    vv.addEventListener('resize', onChange)
+    vv.addEventListener('scroll', onChange)
+    return () => {
+      vv.removeEventListener('resize', onChange)
+      vv.removeEventListener('scroll', onChange)
+    }
+  }, [visible, isTouchPlacement])
 
   useEffect(() => {
     if (!visible || !effectiveActive || onDismiss === undefined || typeof document === 'undefined') return
@@ -133,12 +151,36 @@ export function SelectionAskBar({
   if (!visible) return null
 
   const label = askLabel ?? resolveLocalizedText(uiCopy.askAi, locale)
-  const effectivePlacement = isBottomDock ? 'bottom-dock' : isFloating ? 'floating' : 'inline'
-  const placementClass = isBottomDock
-    ? 'helmx-selection-ask-bar--bottom-dock'
-    : isFloating
-      ? 'helmx-selection-ask-bar--floating'
-      : 'helmx-selection-ask-bar--inline'
+  const touchLayout = isTouchPlacement
+    ? computeTouchSelectionLayout(
+        anchorRect,
+        readSelectionVisualViewport(typeof window !== 'undefined' ? window : null),
+        measuredSize,
+        placement === 'bottom-dock',
+      )
+    : null
+  const effectivePlacement = touchLayout
+    ? touchLayout.mode
+    : isDesktopFloating
+      ? 'floating'
+      : 'inline'
+  const placementClass =
+    effectivePlacement === 'bottom-dock'
+      ? joinClass(
+          'helmx-selection-ask-bar--bottom-dock',
+          touchLayout?.useVisualViewportVars ? 'helmx-selection-ask-bar--bottom-dock-vv' : undefined,
+        )
+      : effectivePlacement === 'touch-floating'
+        ? 'helmx-selection-ask-bar--touch-floating'
+        : effectivePlacement === 'floating'
+          ? 'helmx-selection-ask-bar--floating'
+          : 'helmx-selection-ask-bar--inline'
+  const barStyle = touchLayout
+    ? touchLayout.vars
+    : isDesktopFloating
+      ? computeFloatingCssVars(anchorRect, measuredSize)
+      : undefined
+  const showDismissButton = isTouchPlacement && onDismiss !== undefined
 
   return (
     <div
@@ -146,7 +188,7 @@ export function SelectionAskBar({
       role="toolbar"
       aria-label={resolveLocalizedText(uiCopy.selectionActions, locale)}
       className={joinClass('helmx-selection-ask-bar', placementClass, className)}
-      style={isFloating ? computeFloatingCssVars(anchorRect, measuredSize) : undefined}
+      style={barStyle}
       data-helmx-selection-bar="true"
       data-placement={effectivePlacement}
     >
@@ -161,7 +203,7 @@ export function SelectionAskBar({
       >
         {label}
       </Button>
-      {isBottomDock && onDismiss !== undefined ? (
+      {showDismissButton ? (
         <IconButton
           variant="ghost"
           size="sm"

@@ -343,4 +343,54 @@ describe('screen-window-keepalive', () => {
     await openNote(store, 'd.md')
     assert.deepEqual(cleanups, ['a.md', 'b.md'])
   })
+
+  test('explicit replaceTarget on the same screen rebinds ScreenWindowFrame in-place without unmounting DOM or losing editor focus', async () => {
+    let mountCount = 0
+    seedNotes(() => {
+      const path = useScreenParams()?.params.path ?? ''
+      const [instanceId] = useState(() => ++mountCount)
+      const [draft, setDraft] = useState('unsaved body draft')
+      return (
+        <Screen title={path} tabTitle={`Doc ${path}`}>
+          <div data-instance-id={String(instanceId)} data-note-path={path}>
+            <textarea className="live-body-editor" value={draft} onChange={(e) => setDraft(e.target.value)} />
+          </div>
+        </Screen>
+      )
+    }, 'notes-replace-inplace-hash-1')
+
+    const store = makeNotesStore({ primaryTarget: noteTarget('topics/old.md') })
+    const host = await mount(<HostStoreProviders value={store}><ScreenStageHarness withTabBar /></HostStoreProviders>)
+    const oldKey = noteKey('topics/old.md')
+    const newKey = noteKey('topics/renamed.md')
+
+    const oldFrame = host.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${oldKey}"]`)!
+    const editor = oldFrame.querySelector<HTMLTextAreaElement>('textarea.live-body-editor')!
+    editor.focus()
+    assert.ok(document.activeElement === editor && mountCount === 1)
+
+    await act(async () => {
+      store.actions.openTarget(noteTarget('topics/renamed.md'), {
+        tabMode: 'pinned',
+        history: 'replace',
+        replaceTarget: noteTarget('topics/old.md'),
+      })
+    })
+    await flushMacrotask(0)
+
+    const reboundFrame = host.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${newKey}"]`)!
+    assert.ok(reboundFrame === oldFrame, 'expected same ScreenWindowFrame DOM element to stay mounted')
+    assert.ok(reboundFrame.querySelector<HTMLTextAreaElement>('textarea.live-body-editor') === editor)
+    assert.ok(document.activeElement === editor, 'expected body editor focus to remain untouched across replaceTarget')
+    assert.equal(mountCount, 1)
+    assert.equal(reboundFrame.querySelector('[data-note-path]')?.getAttribute('data-note-path'), 'topics/renamed.md')
+    assert.equal(host.querySelectorAll('.screen-window-frame').length, 1)
+
+    // Opening a brand-new tab at the old path later must allocate a distinct frameId without key collision.
+    await openNote(store, 'topics/old.md')
+    assert.equal(host.querySelectorAll('.screen-window-frame').length, 2)
+    assert.equal(mountCount, 2)
+    const freshOldFrame = host.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${oldKey}"]`)!
+    assert.ok(freshOldFrame !== reboundFrame)
+  })
 })

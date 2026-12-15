@@ -135,7 +135,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
         ) : null}
         <NoteWysiwygEditor
           key={mountId ?? sessionKey ?? note.path}
-          vaultId={vaultId} notePath={notePath} noteTitle={note.title} draftTitle={draftTitle}
+          vaultId={vaultId} notePath={notePath} sessionKey={sessionKey} noteTitle={note.title} draftTitle={draftTitle}
           titleError={titleError} renamingTitle={renamingTitle} originalContent={note.content}
           draftContent={draftContent} saving={saving} completing={completing} isActiveTab={isActiveTab} isDirty={isDirty} reloadSeq={reloadSeq}
           initialFocus={initialFocus} portalContainer={portalContainer}

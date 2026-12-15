@@ -128,6 +128,12 @@ export interface ClosedWorkspaceTabEntry {
   right?: RememberedTabRightStage
 }
 
+export interface WorkspaceTabReplacement {
+  readonly fromKey: string
+  readonly toKey: string
+  readonly seq: number
+}
+
 export interface WorkspaceTabsControllerState {
   strip: TabStripState
   targetByKey: Readonly<Record<string, ResolvedTarget>>
@@ -135,6 +141,7 @@ export interface WorkspaceTabsControllerState {
   conversationBaselines: Readonly<Record<number, ConversationActivityBaseline>>
   suppressedAutoPinKeys: ReadonlyArray<string>
   recentlyClosed: ReadonlyArray<ClosedWorkspaceTabEntry>
+  lastReplacedTab?: WorkspaceTabReplacement
 }
 
 export interface ConversationTabStatus {
@@ -850,15 +857,25 @@ function finalizeControllerState(
     : nextBaselines
   const suppressedAutoPinKeys = sameArray(prev.suppressedAutoPinKeys, nextSuppressed, eqSame) ? prev.suppressedAutoPinKeys : nextSuppressed
   const recentlyClosed = sameClosedTabs(prev.recentlyClosed, nextClosed) ? prev.recentlyClosed : nextClosed
+  const lastReplacedTab = patch.lastReplacedTab !== undefined ? patch.lastReplacedTab : prev.lastReplacedTab
 
   return prev.strip === strip &&
     targetByKey === prev.targetByKey &&
     persistedLabels === prev.persistedLabels &&
     conversationBaselines === prev.conversationBaselines &&
     suppressedAutoPinKeys === prev.suppressedAutoPinKeys &&
-    recentlyClosed === prev.recentlyClosed
+    recentlyClosed === prev.recentlyClosed &&
+    lastReplacedTab === prev.lastReplacedTab
     ? prev
-    : { strip, targetByKey, persistedLabels, conversationBaselines, suppressedAutoPinKeys, recentlyClosed }
+    : {
+        strip,
+        targetByKey,
+        persistedLabels,
+        conversationBaselines,
+        suppressedAutoPinKeys,
+        recentlyClosed,
+        ...(lastReplacedTab !== undefined ? { lastReplacedTab } : {}),
+      }
 }
 
 function resolveTargetOpenMode(
@@ -1053,6 +1070,7 @@ export function syncWorkspacePrimaryTarget(
 
   let nextStrip: TabStripState
   let replacedKey: string | null = null
+  let explicitReplaceFromKey: string | null = null
 
   if (options?.replaceTabKey !== undefined) {
     const fromKey = options.replaceTabKey
@@ -1067,6 +1085,7 @@ export function syncWorkspacePrimaryTarget(
           ? replaceTabAtIndexInPlace(state.strip, fromIdx, { ...item, preview: !(mode === 'pinned' || item.dirty === true || fromWasPinned) })
           : openTab(closeTab(state.strip, fromKey), item, { mode: mode === 'pinned' || fromWasPinned ? 'pinned' : 'preview' })
       replacedKey = fromKey
+      if (existingIdx === -1) explicitReplaceFromKey = fromKey
     }
   } else {
     const activeIdx = state.strip.tabs.findIndex((t) => t.key === state.strip.activeKey)
@@ -1123,7 +1142,15 @@ export function syncWorkspacePrimaryTarget(
   return finalizeControllerState(
     state,
     refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, options?.dynamicMetaByKey),
-    { targetByKey: nextTargets, conversationBaselines: nextBaselines, suppressedAutoPinKeys: nextSuppressed, recentlyClosed: state.recentlyClosed.filter((e) => e.key !== key) },
+    {
+      targetByKey: nextTargets,
+      conversationBaselines: nextBaselines,
+      suppressedAutoPinKeys: nextSuppressed,
+      recentlyClosed: state.recentlyClosed.filter((e) => e.key !== key),
+      ...(explicitReplaceFromKey !== null
+        ? { lastReplacedTab: { fromKey: explicitReplaceFromKey, toKey: key, seq: (state.lastReplacedTab?.seq ?? 0) + 1 } }
+        : {}),
+    },
     catalogHasFallbackProfile(catalog),
   )
 }
