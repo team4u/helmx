@@ -34,7 +34,7 @@ const parseSpecOptions = (raw: unknown): Array<{ label: string; value: string }>
   Array.isArray(raw) ? (raw as Array<Record<string, unknown>>).map((o) => ({ label: str(o['label']), value: str(o['value']) })) : []
 
 function useActionConfirm(ctx: SpecRenderContext, node: NormalizedSpecNode, fallbackTitle: string) {
-  const confirm = resolveDangerConfirm({ variant: node.props['variant'], action: node.props['action'], label: propStr(node, ctx, 'label') }, fallbackTitle)
+  const confirm = resolveDangerConfirm({ variant: node.props['variant'], action: node.props['action'], label: propStr(node, ctx, 'label'), confirm: node.props['confirm'] }, fallbackTitle)
   const [open, setOpen] = useState(false)
   const pendingConfirmRef = useRef<(() => void) | undefined>(undefined)
   const gate = (run: () => void): void => {
@@ -341,14 +341,14 @@ export function ActionBarImpl({ node, ctx }: PrimitiveProps): ReactNode {
     return <Stack direction="horizontal" gap="xs" wrap align="center">{ctx.renderChildren(node.children)}</Stack>
   }
   const confirmed = actions[confirmIdx ?? -1]
-  const confirmCopy = confirmed !== undefined ? resolveDangerConfirm({ variant: confirmed['variant'], action: confirmed['action'], label: str(evalIn(confirmed['label'], ctx.scope)) }, jrCopy('confirmTitle', ctx.locale)) : undefined
+  const confirmCopy = confirmed !== undefined ? resolveDangerConfirm({ variant: confirmed['variant'], action: confirmed['action'], label: str(evalIn(confirmed['label'], ctx.scope)), confirm: confirmed['confirm'] }, jrCopy('confirmTitle', ctx.locale)) : undefined
   return (
     <>
       <Stack direction="horizontal" gap="xs" wrap align="center" className="jr-action-bar">
         {actions.map((a, i) => {
           const key = `${actionBarId}-${i}`
           const icon = str(evalIn(a['icon'], ctx.scope))
-          const needsConfirm = resolveDangerConfirm({ variant: a['variant'], action: a['action'], label: str(evalIn(a['label'], ctx.scope)) }, '') !== undefined
+          const needsConfirm = resolveDangerConfirm({ variant: a['variant'], action: a['action'], label: str(evalIn(a['label'], ctx.scope)), confirm: a['confirm'] }, '') !== undefined
           return (
             <Button
               key={i} size="sm"

@@ -96,13 +96,15 @@ export function resolveCheckboxSubmitMode(raw: unknown): CheckboxSubmitMode {
 }
 
 /**
- * Danger gating: `variant: "danger"` on Button/ActionBar or `confirm: "<text>"` (or `confirm: true`) on
- * the action directive. Returns the confirmation copy to show, or `undefined` when no confirmation is needed.
+ * Danger gating: `variant: "danger"` on Button/ActionBar/rowActions/batchActions, or a confirmation declared on the
+ * entry (`confirm: "<text>"`, the contract's spelling for Button / ActionBar items / Table row & batch actions) or on
+ * the action directive itself (`action.confirm`). Returns the confirmation copy to show, or `undefined` when no
+ * confirmation is needed. An explicit `false` on either level turns the gate off.
  */
-export function resolveDangerConfirm(input: { variant?: unknown; action?: unknown; label?: string }, fallbackTitle: string): { title: string; description?: string } | undefined {
+export function resolveDangerConfirm(input: { variant?: unknown; action?: unknown; label?: string; confirm?: unknown }, fallbackTitle: string): { title: string; description?: string } | undefined {
   const action = input.action
   const actionRecord = action !== null && typeof action === 'object' && !Array.isArray(action) ? (action as Record<string, unknown>) : undefined
-  const confirmRaw = actionRecord?.['confirm'] ?? actionRecord?.['dangerConfirm']
+  const confirmRaw = input.confirm ?? actionRecord?.['confirm'] ?? actionRecord?.['dangerConfirm']
   const isDangerVariant = input.variant === 'danger'
   if (confirmRaw === undefined && !isDangerVariant) return undefined
   if (confirmRaw === false) return undefined

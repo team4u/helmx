@@ -188,7 +188,6 @@ test('只读预览：表格的排序/选择/筛选/行操作/批量与表单输�
 })
 
 test('只读预览：表格即时搜索框也应禁用（@table #210 在途）', async (t) => {
-  t.skip('@table #210 第 2 条在途：table.tsx 的 SearchBox 在 ctx.readOnly 下尚未 disabled；合入其最终提交后移除本 skip 并启用断言')
   const h = mount(t, true)
   await h.render(JSON.stringify({ component: 'Table', rowKey: 'id', searchable: true, columns: [{ key: 'id', label: 'ID' }], rows: REGIONS }))
   const search = h.container.querySelector('input[placeholder="Search…"]') as HTMLInputElement | null
@@ -196,7 +195,6 @@ test('只读预览：表格即时搜索框也应禁用（@table #210 在途）',
 })
 
 test('危险动作：rowActions 与批量带 confirm 时先弹 ConfirmDialog，取消不派发、确认后以同一作用域派发', async (t) => {
-  t.skip('@table #210 在途：table.tsx 的 rowActions/batchActions 尚未消费 confirm 弹 ConfirmDialog（当前直接 ctx.runAction）；合入其最终提交后移除本 skip')
   const h = mount(t)
   await h.render(JSON.stringify({
     component: 'Stack', children: [
@@ -225,6 +223,47 @@ test('危险动作：rowActions 与批量带 confirm 时先弹 ConfirmDialog，�
   await React.act(async () => { confirm!.click() })
   await settle()
   assert.deepEqual(h.dispatched, [{ actionId: 'builtin:json-render:rows.delete', input: { id: 'w1' }, conversationId: 19 }], 'confirming dispatches with the same $row scope')
+})
+
+test('Button / ActionBar 条目级 confirm（契约拼写）同样弹 ConfirmDialog；confirm:false 显式关闭', async (t) => {
+  const h = mount(t)
+  await h.render(JSON.stringify({
+    component: 'Stack', children: [
+      { component: 'Button', label: 'Publish', confirm: 'Publish to production?', action: { type: 'helmx:action', actionId: 'publish', input: {} } },
+      { component: 'ActionBar', actions: [
+        { label: 'Archive', confirm: 'Archive the record?', action: { type: 'helmx:action', actionId: 'archive', input: {} } },
+        { label: 'Skip Gate', confirm: false, variant: 'danger', action: { type: 'helmx:action', actionId: 'skip', input: {} } },
+      ] },
+    ],
+  }))
+  assert.equal(h.dispatched.length, 0, 'mounting dispatches nothing')
+
+  const publish = buttonByText(h.container, 'Publish')[0]!
+  await React.act(async () => { publish.click() })
+  await settle()
+  assert.equal(h.dispatched.length, 0, 'entry-level confirm gates the dispatch')
+  const dialog = () => document.querySelector('[role="alertdialog"], [role="dialog"]') as HTMLElement | null
+  assert.ok(dialog() !== null && /Publish to production\?/.test(dialog()!.textContent ?? ''), 'the declared copy is shown')
+  const confirmIn = (d: HTMLElement) => [...d.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm') as HTMLButtonElement | undefined
+  assert.ok(confirmIn(dialog()!) !== undefined, 'the dialog offers Confirm')
+  await React.act(async () => { confirmIn(dialog()!)!.click() })
+  await settle()
+  assert.equal(h.dispatched[0]?.actionId, 'builtin:json-render:publish', 'confirming dispatches once')
+
+  const archive = buttonByText(h.container, 'Archive')[0]!
+  await React.act(async () => { archive.click() })
+  await settle()
+  assert.ok(dialog() !== null && /Archive the record\?/.test(dialog()!.textContent ?? ''), 'ActionBar items honour their entry-level confirm')
+  await React.act(async () => { confirmIn(dialog()!)!.click() })
+  await settle()
+  assert.equal(h.dispatched[1]?.actionId, 'builtin:json-render:archive')
+
+  // `confirm: false` on a danger variant is an explicit opt-out: dispatches immediately, no dialog.
+  const skip = buttonByText(h.container, 'Skip Gate')[0]!
+  await React.act(async () => { skip.click() })
+  await settle()
+  assert.equal(h.dispatched[2]?.actionId, 'builtin:json-render:skip', 'confirm:false turns the gate off')
+  assert.equal(dialog(), null, 'no dialog for the explicit opt-out')
 })
 
 test('tearDown: happy-dom reset', () => { resetHappyDom() })
