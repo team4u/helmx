@@ -254,6 +254,39 @@ test('workbench: deep link params.entryId opens the entry directly; unknown id f
   assert.ok(host.querySelector('[data-testid="jr-pinned-list"]') !== null, 'unknown entry id falls back to the list')
 })
 
+test('workbench: switching the deep-linked entry remounts the card so the previous entry’s $state never bleeds into the next', async (t) => {
+  const local = makeMemoryStorage()
+  const codeA = JSON.stringify({ component: 'Stack', title: 'Card A', state: { env: 'dev' }, children: [{ component: 'Text', text: 'A:{$state.env}' }] })
+  const codeB = JSON.stringify({ component: 'Stack', title: 'Card B', state: { env: 'prod' }, children: [{ component: 'Text', text: 'B:{$state.env}' }] })
+  seedPinned(local, [
+    { id: 'jr-a', title: 'Card A', code: codeA, params: { env: 'dev' }, createdAt: 2, conversationId: 7 },
+    { id: 'jr-b', title: 'Card B', code: codeB, params: { env: 'prod' }, createdAt: 1, conversationId: 7 },
+  ])
+  const uiStore = new HelmxUi.UiStateStore({ localStorage: local, sessionStorage: makeMemoryStorage(), autoBindUnload: false })
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = ReactDOMClient.createRoot(host)
+  t.onTestFinished(() => { React.act(() => root.unmount()); host.remove() })
+  const port = makePort([])
+  const ctx = HelmxPluginClient.createPluginClientContext(port, 'builtin:json-render', 7)
+  const render = (params: Record<string, unknown>) => React.createElement(
+    HelmxUi.UiLocaleProvider, { locale: 'en' },
+    React.createElement(HelmxUi.UiStateProvider, { store: uiStore },
+      React.createElement(HelmxUi.UiStateScope, { owner: 'plugin:builtin:json-render', lockOwner: true },
+        React.createElement(HelmxPluginClient.PluginClientHostContext.Provider, { value: port },
+          React.createElement(HelmxPluginClient.PluginClientContext.Provider, { value: ctx },
+            React.createElement(JsonRenderWorkbenchPanel, { conversation: makeConversationSummary({ id: 7, title: 'Conv 7' }), params }))))),
+  )
+  await React.act(async () => { root.render(render({ entryId: 'jr-a' })) })
+  assert.ok(host.textContent?.includes('A:dev'), 'card A renders with its own params')
+
+  // Same mounted panel instance, deep link now points at B: the runtime must remount, not keep A’s state.
+  await React.act(async () => { root.render(render({ entryId: 'jr-b' })) })
+  assert.ok(host.textContent?.includes('B:prod'), 'card B renders with its own params')
+  assert.equal(host.textContent?.includes('A:dev'), false, 'card A state does not bleed into card B')
+  assert.equal(host.querySelector('[data-entry-id="jr-b"]') !== null, true, 'detail is bound to entry B')
+})
+
 test('workbench: save parameters persists only safe scalars and applies them on the next reopen', async (t) => {
   const local = makeMemoryStorage()
   seedPinned(local, [{ id: 'jr-a', title: 'Card A', code: cardCode, params: { env: 'dev', retries: 1 }, createdAt: 1, conversationId: 7 }])
