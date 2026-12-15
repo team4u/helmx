@@ -701,7 +701,7 @@ export function TrendImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const showDelta = propBool(node, ctx, 'showDelta', true)
   const fmt = makeFormatter('number', locale)
   const decimals = readLimit(node, ctx, 'decimals', 1, 6)
-  const t = trendText(value, baseline, decimals, locale)
+  const t = trendText(value, baseline, decimals)
   const good = invert ? t.direction === 'down' : t.direction === 'up'
   const flat = t.direction === 'flat'
   const effectiveTone: ChartTone | null = flat ? null : tone === 'auto' ? (good ? 'ok' : 'err') : tone
