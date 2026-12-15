@@ -38,10 +38,7 @@ export function createSwarmDispatchGuard(): SwarmDispatchGuard {
     endClosing: (id) => void closing.delete(id),
     hasPendingMember: (id, name) => pending.get(id)?.has(name) === true,
     pendingCount: (id) => pending.get(id)?.size ?? 0,
-    getPendingByKey: (id, key) => {
-      for (const e of pending.get(id)?.values() ?? []) if (e.key === key) return e.promise
-      return undefined
-    },
+    getPendingByKey: (id, key) => { for (const e of pending.get(id)?.values() ?? []) if (e.key === key) return e.promise; return undefined },
     reserve: (id, name, key, promise) => {
       const map = pending.get(id) ?? new Map()
       pending.set(id, map)
@@ -52,16 +49,11 @@ export function createSwarmDispatchGuard(): SwarmDispatchGuard {
         if (done) return
         done = true
         const cur = pending.get(id)
-        if (cur?.get(name) === entry) {
-          cur.delete(name)
-          if (cur.size === 0) pending.delete(id)
-        }
+        if (cur?.get(name) === entry) { cur.delete(name); if (cur.size === 0) pending.delete(id) }
       }
     },
     awaitInflight: async (id) => {
-      for (;;) {
-        const map = pending.get(id)
-        if (!map || map.size === 0) return
+      for (let map = pending.get(id); map && map.size > 0; map = pending.get(id)) {
         await Promise.allSettled([...map.values()].map((e) => e.promise))
       }
     },
@@ -73,7 +65,6 @@ export interface EnsureCoordinatorGroupInput {
 }
 
 const inflightGroupCreations = new WeakMap<SwarmCoordinator, Map<number, Promise<unknown>>>()
-
 export const getInflightGroupCreation = (coordinator: SwarmCoordinator, conversationId: number): Promise<unknown> | undefined =>
   inflightGroupCreations.get(coordinator)?.get(conversationId)
 
@@ -97,10 +88,8 @@ export const computeActiveStallWatermark = (
     headSeq,
     activeMembers.map((m) => ({
       name: m.name,
-      completionSeq:
-        override !== undefined && memberRuntimeKeyOf(m) === override.memberKey
-          ? override.completionSeq
-          : (readMemberRuntime(m)?.completionSeq ?? 0),
+      completionSeq: override !== undefined && memberRuntimeKeyOf(m) === override.memberKey
+        ? override.completionSeq : (readMemberRuntime(m)?.completionSeq ?? 0),
     })),
   )
 
@@ -126,34 +115,24 @@ export function archiveMemberDraft(
   delete m.nudgeRecovery
   if (options?.clearTaskState) {
     m.readCursorSeq = Math.max(m.readCursorSeq, m.pendingWakeupSeq)
-    delete m.lastWakeTaskSeq
-    delete m.silentExitNudgeSeq
-    delete m.lastWakeCompletionSeq
-    delete m.lastWakeRequestId
-    delete m.inflightWakeup
-    delete m.inflightNudge
+    delete m.lastWakeTaskSeq; delete m.silentExitNudgeSeq; delete m.lastWakeCompletionSeq
+    delete m.lastWakeRequestId; delete m.inflightWakeup; delete m.inflightNudge
   }
 }
 
-export function assertCoordinatorAuthority(
-  conversationId: number | undefined,
-  group: CollabGroupRecord,
-  callerPrincipal?: string,
-): void {
+export function assertCoordinatorAuthority(conversationId: number | undefined, group: CollabGroupRecord, callerPrincipal?: string): void {
   if (conversationId === undefined && callerPrincipal !== undefined) {
     throw swarmError(
       'conversation_scope_violation',
       `该操作仅允许协作组 '${group.id}' 的主控会话 #${group.coordinatorConversationId} 执行（受限主体 '${callerPrincipal}' 未绑定会话，无权调用）`,
-      403,
-      { groupId: group.id, coordinatorConversationId: group.coordinatorConversationId, callerPrincipal },
+      403, { groupId: group.id, coordinatorConversationId: group.coordinatorConversationId, callerPrincipal },
     )
   }
   if (conversationId !== undefined && conversationId !== group.coordinatorConversationId) {
     throw swarmError(
       'conversation_scope_violation',
       `该操作仅允许协作组 '${group.id}' 的主控会话 #${group.coordinatorConversationId} 执行（当前会话 #${conversationId}）`,
-      403,
-      { groupId: group.id, coordinatorConversationId: group.coordinatorConversationId, conversationId },
+      403, { groupId: group.id, coordinatorConversationId: group.coordinatorConversationId, conversationId },
     )
   }
 }
@@ -163,14 +142,10 @@ export const isWorkerBusy = (
   member: Pick<GroupMemberState, 'name' | 'conversationId'>,
   status?: string,
   groupId?: string,
-): boolean => {
-  const s = status ?? coordinator.readMemberRuntime(member)?.status
-  return (
-    isStatusActiveRun(s) ||
-    coordinator.settlingWorkers.has(memberRuntimeKeyOf(member)) ||
-    (groupId !== undefined && coordinator.groups.hasInflightWakeup(groupId, member.name))
-  )
-}
+): boolean =>
+  isStatusActiveRun(status ?? coordinator.readMemberRuntime(member)?.status) ||
+  coordinator.settlingWorkers.has(memberRuntimeKeyOf(member)) ||
+  (groupId !== undefined && coordinator.groups.hasInflightWakeup(groupId, member.name))
 
 export function resolveCoordinatorGroup(
   groups: SwarmCoordinator['groups'],
@@ -187,12 +162,7 @@ export function resolveCoordinatorGroup(
     return group
   }
   if (conversationId === undefined && callerPrincipal !== undefined) {
-    throw swarmError(
-      'conversation_scope_violation',
-      `受限主体 '${callerPrincipal}' 未绑定会话，无权执行主控操作`,
-      403,
-      { callerPrincipal },
-    )
+    throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 未绑定会话，无权执行主控操作`, 403, { callerPrincipal })
   }
   if (conversationId !== undefined) {
     const active = groups.findActiveGroupByCoordinator(conversationId)
@@ -205,8 +175,7 @@ export function resolveCoordinatorGroup(
   throw swarmError(
     'swarm_group_not_found',
     '未找到关联的活跃协作组；请显式指定 groupId 或先调用 create_group 建组',
-    404,
-    conversationId !== undefined ? { conversationId } : undefined,
+    404, conversationId !== undefined ? { conversationId } : undefined,
   )
 }
 
@@ -216,19 +185,13 @@ export function checkCoordinatorEligibility(
 ): { code: 'validation_error' | 'conversation_scope_violation'; message: string; status: 400 | 403; details: Record<string, unknown> } | undefined {
   if (conv.parentConversationId !== undefined) {
     return {
-      code: 'validation_error',
+      code: 'validation_error', status: 400,
       message: `仅允许在顶层会话创建协作组（会话 #${conv.id} 是子会话，父会话 #${conv.parentConversationId}）`,
-      status: 400,
       details: { conversationId: conv.id, parentConversationId: conv.parentConversationId },
     }
   }
   if (ownership !== 'human' || conv.tags.includes(WORKER_TAG) || conv.tags.includes(ARCHIVED_WORKER_TAG)) {
-    return {
-      code: 'conversation_scope_violation',
-      message: `禁止在后台会话或 Worker 会话 #${conv.id} 上创建协作组`,
-      status: 403,
-      details: { conversationId: conv.id },
-    }
+    return { code: 'conversation_scope_violation', status: 403, message: `禁止在后台会话或 Worker 会话 #${conv.id} 上创建协作组`, details: { conversationId: conv.id } }
   }
   return undefined
 }
@@ -257,8 +220,7 @@ export async function ensureCoordinatorGroup(
       if (existing && (input.reuseExisting || existing.createKey === input.createKey)) return syncAndReturn(existing.id)
     }
     const created = await groups.createGroup({
-      coordinatorConversationId: targetId,
-      title: input.title.trim().slice(0, 120),
+      coordinatorConversationId: targetId, title: input.title.trim().slice(0, 120),
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
       ...(input.createKey !== undefined ? { createKey: input.createKey } : {}),
     })
@@ -273,22 +235,15 @@ export async function ensureCoordinatorGroup(
 }
 
 interface GroupClosing {
-  ctx: HelmxPluginContext
-  coordinator: SwarmCoordinator
-  signal: AbortSignal | undefined
-  abortRunning: boolean
-  keepWorktree: boolean
-  force: boolean
-  allowUnverifiedUsage: boolean
-  summary: string | undefined
+  ctx: HelmxPluginContext; coordinator: SwarmCoordinator; signal: AbortSignal | undefined
+  abortRunning: boolean; keepWorktree: boolean; force: boolean; allowUnverifiedUsage: boolean; summary: string | undefined
 }
 
 const MAX_ABORT_CAS_RETRIES = 2
 const CLOSE_ABORT_SETTLE_TIMEOUT_MS = 5_000
 
 export interface AbortAttemptResult {
-  aborted: boolean
-  beforeCompletionSeq: number
+  aborted: boolean; beforeCompletionSeq: number
   /** True when a newer turn (completionSeq > beforeCompletionSeq) was observed already running on CAS conflict; must NOT be killed behind CAS's back. */
   newerTurnStarted?: boolean
 }
@@ -304,35 +259,19 @@ export async function abortWorkerTurnWithCasRetry(
   const memberKey = memberRuntimeKeyOf(member)
   const requireSummary = (): MemberRuntimeSummary => {
     const s = readMemberRuntime(member)
-    if (!s) {
-      throw new HelmxError(
-        'not_found',
-        `会话 #${member.conversationId} 不存在`,
-        404,
-        { workerConversationId: member.conversationId },
-      )
-    }
+    if (!s) throw new HelmxError('not_found', `会话 #${member.conversationId} 不存在`, 404, { workerConversationId: member.conversationId })
     return s
   }
   let summary = requireSummary()
 
-  if (
-    !options?.skipPreDrain &&
-    !isStatusActiveRun(summary.status) &&
-    (settlingWorkers.has(memberKey) || groups.hasInflightWakeup(groupId, member.name))
-  ) {
+  if (!options?.skipPreDrain && !isStatusActiveRun(summary.status) && (settlingWorkers.has(memberKey) || groups.hasInflightWakeup(groupId, member.name))) {
     if (waitForWorkerSettled) {
-      await waitForWorkerSettled({
-        groupId, memberName: member.name, memberKey,
-        conversationId: member.conversationId,
-        ...(options?.signal ? { signal: options.signal } : {}),
-      })
+      await waitForWorkerSettled({ groupId, memberName: member.name, memberKey, conversationId: member.conversationId, ...(options?.signal ? { signal: options.signal } : {}) })
     } else {
       await groups.awaitInflightWakeup(groupId, member.name)
     }
     summary = requireSummary()
   }
-
   if (!isStatusActiveRun(summary.status)) return { aborted: false, beforeCompletionSeq: summary.completionSeq }
 
   const beforeCompletionSeq = summary.completionSeq
@@ -340,8 +279,7 @@ export async function abortWorkerTurnWithCasRetry(
     const attemptedSeq = summary.stateChangeSeq
     try {
       await ctx.host.abortConversationGuarded(member.conversationId, {
-        expectedOwnership: 'helmx',
-        ...(attemptedSeq !== undefined ? { expectedStateSeq: attemptedSeq } : {}),
+        expectedOwnership: 'helmx', ...(attemptedSeq !== undefined ? { expectedStateSeq: attemptedSeq } : {}),
       })
       return { aborted: true, beforeCompletionSeq }
     } catch (err) {
@@ -351,8 +289,7 @@ export async function abortWorkerTurnWithCasRetry(
       if (!isStatusActiveRun(fresh.status)) return { aborted: false, beforeCompletionSeq }
       if (fresh.completionSeq > beforeCompletionSeq) return { aborted: false, beforeCompletionSeq, newerTurnStarted: true }
       if (attempt < MAX_ABORT_CAS_RETRIES && fresh.stateChangeSeq !== undefined && fresh.stateChangeSeq !== attemptedSeq) {
-        summary = fresh
-        continue
+        summary = fresh; continue
       }
       throw err
     }
@@ -369,46 +306,29 @@ export async function abortAndWaitForWorkerSettled(
   const attempt = await abortWorkerTurnWithCasRetry(ctx, coordinator, groupId, member, signal ? { signal } : undefined)
   if (attempt.newerTurnStarted) return { attempt, settled: false }
   const afterSummary = coordinator.readMemberRuntime(member)
-  const minCompletionSeq =
-    afterSummary !== undefined && afterSummary.completionSeq > attempt.beforeCompletionSeq ? afterSummary.completionSeq : undefined
+  const minCompletionSeq = afterSummary !== undefined && afterSummary.completionSeq > attempt.beforeCompletionSeq ? afterSummary.completionSeq : undefined
   const busy = isWorkerBusy(coordinator, member, afterSummary?.status, groupId)
-  const memberKey = memberRuntimeKeyOf(member)
   const settled =
     coordinator.waitForWorkerSettled && (minCompletionSeq !== undefined || busy)
       ? await coordinator.waitForWorkerSettled({
-          groupId, memberName: member.name, memberKey,
-          conversationId: member.conversationId,
-          ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}),
-          ...(signal ? { signal } : {}),
+          groupId, memberName: member.name, memberKey: memberRuntimeKeyOf(member), conversationId: member.conversationId,
+          ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}), ...(signal ? { signal } : {}),
         })
       : !busy
   return { attempt, settled }
 }
 
-function busyMemberError(freshGroup: CollabGroupRecord, m: GroupMemberState, msg?: string, extra?: Record<string, unknown>): HelmxError {
-  return swarmError(
+const busyMemberError = (freshGroup: CollabGroupRecord, m: GroupMemberState, msg?: string, extra?: Record<string, unknown>): HelmxError =>
+  swarmError(
     'swarm_worker_busy',
     msg ?? `协作组 '${freshGroup.id}' 成员 @${m.name} (${memberDisplayRef(m)}) 仍在运行中；请等待完工或传 abortRunning: true`,
-    409,
-    {
-      groupId: freshGroup.id, memberName: m.name,
-      workerConversationId: m.conversationId,
-      ...extra,
-    },
+    409, { groupId: freshGroup.id, memberName: m.name, workerConversationId: m.conversationId, ...extra },
   )
-}
 
-async function abortOrRejectBusyMembers(
-  closing: GroupClosing,
-  freshGroup: CollabGroupRecord,
-  activeMembers: GroupMemberState[],
-): Promise<void> {
+async function abortOrRejectBusyMembers(closing: GroupClosing, freshGroup: CollabGroupRecord, activeMembers: GroupMemberState[]): Promise<void> {
   const { ctx, coordinator } = closing
   const { readMemberRuntime, groups, waitForWorkerSettled } = coordinator
-  const busyMembers = activeMembers.filter((m) => {
-    const s = readMemberRuntime(m)
-    return s !== undefined && isWorkerBusy(coordinator, m, s.status, freshGroup.id)
-  })
+  const busyMembers = activeMembers.filter((m) => { const s = readMemberRuntime(m); return s !== undefined && isWorkerBusy(coordinator, m, s.status, freshGroup.id) })
   if (busyMembers.length === 0) return
   if (!closing.abortRunning) throw busyMemberError(freshGroup, busyMembers[0]!)
 
@@ -428,37 +348,27 @@ async function abortOrRejectBusyMembers(
   }
 
   for (const m of busyMembers) await abortIfRunning(m, () => deferredMembers.push(m))
-
   if (deferredMembers.length > 0) {
-    await Promise.all(
-      deferredMembers.map((m) =>
-        groups.hasInflightWakeup(freshGroup.id, m.name) ? groups.awaitInflightWakeup(freshGroup.id, m.name) : Promise.resolve(),
-      ),
-    )
+    await Promise.all(deferredMembers.map((m) => groups.hasInflightWakeup(freshGroup.id, m.name) ? groups.awaitInflightWakeup(freshGroup.id, m.name) : Promise.resolve()))
     for (const m of deferredMembers) await abortIfRunning(m, () => toWait.push({ member: m }))
   }
 
   if (waitForWorkerSettled && toWait.length > 0) {
     const deadline = Date.now() + CLOSE_ABORT_SETTLE_TIMEOUT_MS
-    await Promise.all(
-      toWait.map(({ member, minCompletionSeq }) =>
-        waitForWorkerSettled({
-          groupId: freshGroup.id, memberName: member.name, memberKey: memberRuntimeKeyOf(member),
-          conversationId: member.conversationId,
-          ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}),
-          timeoutMs: Math.max(0, deadline - Date.now()),
-          ...(closing.signal ? { signal: closing.signal } : {}),
-        }),
-      ),
-    )
+    await Promise.all(toWait.map(({ member, minCompletionSeq }) =>
+      waitForWorkerSettled({
+        groupId: freshGroup.id, memberName: member.name, memberKey: memberRuntimeKeyOf(member), conversationId: member.conversationId,
+        ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}),
+        timeoutMs: Math.max(0, deadline - Date.now()), ...(closing.signal ? { signal: closing.signal } : {}),
+      }),
+    ))
   }
 
   for (const m of activeMembers) {
     const s = readMemberRuntime(m)
     if (s && isWorkerBusy(coordinator, m, s.status, freshGroup.id)) {
       throw busyMemberError(
-        freshGroup,
-        m,
+        freshGroup, m,
         `协作组 '${freshGroup.id}' 成员 @${m.name} (${memberDisplayRef(m)}) 在中止后仍未进入空闲状态（${s.status}），无法安全结单`,
         { status: s.status },
       )
@@ -468,9 +378,7 @@ async function abortOrRejectBusyMembers(
 
 async function inspectRetainedWorktree(closing: GroupClosing, prev: RetainedWorktreeInfo): Promise<RetainedWorktreeInfo | undefined> {
   let inspected: WorktreeInspectResult
-  try {
-    inspected = await inspectManagedWorktree(closing.ctx, prev.worktreeId, closing.signal)
-  } catch (err) {
+  try { inspected = await inspectManagedWorktree(closing.ctx, prev.worktreeId, closing.signal) } catch (err) {
     if (!isIgnorableWorktreeError(err)) throw err
     return undefined
   }
@@ -507,10 +415,7 @@ export function createGroupHandlers(
   const { enqueueDispatch, groups, readConversationOrUndefined, readMemberRuntime } = coordinator
 
   const createGroup = async (
-    input: CreateGroupInput,
-    contextConvId: number | undefined,
-    idempotencyKey?: string,
-    callerPrincipal?: string,
+    input: CreateGroupInput, contextConvId: number | undefined, idempotencyKey?: string, callerPrincipal?: string,
   ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
     if (contextConvId === undefined && callerPrincipal !== undefined) {
       throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 未绑定会话，无权创建协作组`, 403, { callerPrincipal })
@@ -529,17 +434,11 @@ export function createGroupHandlers(
   }
 
   const updateGroup = async (
-    input: UpdateGroupInput,
-    conversationId: number | undefined,
-    callerPrincipal?: string,
+    input: UpdateGroupInput, conversationId: number | undefined, callerPrincipal?: string,
   ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, true, callerPrincipal)
-    if (input.title !== undefined && (typeof input.title !== 'string' || !input.title.trim())) {
-      throw new HelmxError('validation_error', 'title 必须是非空字符串', 400, {})
-    }
-    if (input.objective !== undefined && typeof input.objective !== 'string') {
-      throw new HelmxError('validation_error', 'objective 必须是字符串', 400, {})
-    }
+    if (input.title !== undefined && (typeof input.title !== 'string' || !input.title.trim())) throw new HelmxError('validation_error', 'title 必须是非空字符串', 400, {})
+    if (input.objective !== undefined && typeof input.objective !== 'string') throw new HelmxError('validation_error', 'objective 必须是字符串', 400, {})
     await groups.updateGroup(group.id, {
       ...(input.title !== undefined ? { title: input.title.trim().slice(0, 120) } : {}),
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
@@ -548,10 +447,7 @@ export function createGroupHandlers(
   }
 
   const closeGroup = async (
-    input: CloseGroupInput,
-    conversationId: number | undefined,
-    signal?: AbortSignal,
-    callerPrincipal?: string,
+    input: CloseGroupInput, conversationId: number | undefined, signal?: AbortSignal, callerPrincipal?: string,
   ): Promise<{ closed: true; groupId: string; retainedWorktrees: RetainedWorktreeInfo[]; uncleanedWorktrees?: UncleanedWorktreeInfo[] }> => {
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, false, callerPrincipal)
     if (group.status === 'closed') return { closed: true, groupId: group.id, retainedWorktrees: group.retainedWorktrees ?? [] }
@@ -565,12 +461,9 @@ export function createGroupHandlers(
         if (freshGroup.status === 'closed') return { closed: true, groupId: freshGroup.id, retainedWorktrees: freshGroup.retainedWorktrees ?? [] }
 
         const closing: GroupClosing = {
-          ctx, coordinator, signal,
-          abortRunning: input.abortRunning === true,
-          keepWorktree: input.keepWorktree === true,
-          force: input.force === true,
-          allowUnverifiedUsage: input.allowUnverifiedUsage === true,
-          summary: input.summary,
+          ctx, coordinator, signal, abortRunning: input.abortRunning === true,
+          keepWorktree: input.keepWorktree === true, force: input.force === true,
+          allowUnverifiedUsage: input.allowUnverifiedUsage === true, summary: input.summary,
         }
         const activeMembers = freshGroup.members.filter((m) => m.lifecycle === 'active')
         await abortOrRejectBusyMembers(closing, freshGroup, activeMembers)
@@ -584,8 +477,8 @@ export function createGroupHandlers(
 
         const retainedById = new Map<string, RetainedWorktreeInfo>()
         for (const prev of freshGroup.retainedWorktrees ?? []) {
-          const stillRetained = await inspectRetainedWorktree(closing, prev)
-          if (stillRetained) retainedById.set(prev.worktreeId, stillRetained)
+          const still = await inspectRetainedWorktree(closing, prev)
+          if (still) retainedById.set(prev.worktreeId, still)
         }
         const uncleanedWorktrees: UncleanedWorktreeInfo[] = []
         for (const item of worktreeChecks) {
@@ -599,14 +492,8 @@ export function createGroupHandlers(
         const retainedWorktrees = [...retainedById.values()]
         const now = Date.now()
         await groups.mutateGroup(freshGroup.id, (draft) => {
-          draft.status = 'closed'
-          draft.closedAt = now
-          draft.updatedAt = now
-          draft.retainedWorktrees = retainedWorktrees
-          delete draft.lastReportHadActiveWorkers
-          delete draft.inflightReport
-          delete draft.reportRecovery
-          delete draft.peerHopsSinceCoordinator
+          draft.status = 'closed'; draft.closedAt = now; draft.updatedAt = now; draft.retainedWorktrees = retainedWorktrees
+          delete draft.lastReportHadActiveWorkers; delete draft.inflightReport; delete draft.reportRecovery; delete draft.peerHopsSinceCoordinator
           if (closing.summary?.trim()) draft.closeSummary = closing.summary.trim()
           for (const m of draft.members) archiveMemberDraft(m, now, readMemberRuntime)
           return { group: draft, result: undefined }
@@ -639,14 +526,12 @@ export function createGroupHandlers(
       if (input.coordinatorConversationId !== undefined && g.coordinatorConversationId !== input.coordinatorConversationId) continue
       const activeMembers = g.status === 'active' ? g.members.filter((m) => m.lifecycle === 'active') : []
       summaries.push({
-        groupId: g.id, title: g.title,
-        ...(g.objective !== undefined ? { objective: g.objective } : {}),
+        groupId: g.id, title: g.title, ...(g.objective !== undefined ? { objective: g.objective } : {}),
         status: g.status, coordinatorConversationId: g.coordinatorConversationId, headSeq: g.headSeq,
         memberCount: g.members.length, activeMemberCount: activeMembers.length,
         activeWorkingMembers: activeMembers.filter((m) => isWorkerBusy(coordinator, m, undefined, g.id)).map((m) => m.name),
         retainedWorktreeCount: g.retainedWorktrees?.length ?? 0,
-        createdAt: g.createdAt,
-        ...(g.closedAt !== undefined ? { closedAt: g.closedAt } : {}),
+        createdAt: g.createdAt, ...(g.closedAt !== undefined ? { closedAt: g.closedAt } : {}),
       })
     }
     return { groups: summaries }

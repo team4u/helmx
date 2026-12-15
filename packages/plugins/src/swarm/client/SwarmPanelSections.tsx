@@ -8,9 +8,7 @@ import {
   Stack, StatusLight, Tooltip, resolveLocalizedText, type LocalizedText, type StatusLightTone,
 } from '@helmx/ui'
 import { PluginSlot } from '@helmx/plugin-client'
-import {
-  extractPostRefs, postDigestLine, postKindBadgeTone, shouldCollapsePostBody, type BoardPost, type BoardViewDoc,
-} from './board-model.ts'
+import { extractPostRefs, postDigestLine, postKindBadgeTone, shouldCollapsePostBody, type BoardPost, type BoardViewDoc } from './board-model.ts'
 import type { SwarmPanelModel } from './model-panel.ts'
 import { resolvePanelMemberTimingView, resolvePostTimeDisplay } from './model-timing.ts'
 import type { PostPeekState } from './model-post-nav.ts'
@@ -28,11 +26,8 @@ export interface SwarmMembersSectionProps {
   nowMs: number | undefined; onOpenConversation: (conversationId: number) => void
 }
 
-export function SwarmMembersSection({
-  locale, effectiveBoard, model, nowMs, onOpenConversation,
-}: SwarmMembersSectionProps): ReactNode {
+export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOpenConversation }: SwarmMembersSectionProps): ReactNode {
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-
   return (
     <div className="sw-panel-section flex-col">
       <div className="sw-panel-section-head flex-between">
@@ -45,68 +40,35 @@ export function SwarmMembersSection({
         <div className="sw-panel-members flex-col" role="list" aria-label={t(C.PANEL_MEMBERS_TITLE)}>
           {model.rows.map((row) => {
             const activityText = row.latestActivity
-              ? `${t(row.latestActivity.direction === 'received' ? C.PANEL_ACTIVITY_RECEIVED : C.PANEL_ACTIVITY_AUTHORED)} · ${C.postKindLabel(row.latestActivity.post.kind, locale)}: ${postDigestLine(row.latestActivity.post.body, 90)}`
-              : undefined
+              ? `${t(row.latestActivity.direction === 'received' ? C.PANEL_ACTIVITY_RECEIVED : C.PANEL_ACTIVITY_AUTHORED)} · ${C.postKindLabel(row.latestActivity.post.kind, locale)}: ${postDigestLine(row.latestActivity.post.body, 90)}` : undefined
             const timing = resolvePanelMemberTimingView(row, effectiveBoard.group.status, nowMs, locale)
-            const cardTone = row.liveState === 'error' ? 'error' : row.liveState === 'blocked' ? 'warn' : 'default'
             const liveText = row.doing ?? activityText
             return (
               <ExecutionCard
-                key={row.name}
-                className="sw-panel-member-item"
-                tone={cardTone}
-                status={
-                  <StatusLight
-                    tone={LIVE_STATE_LIGHT[row.liveState] ?? 'pending'}
-                    label={row.standby ? t(C.PANEL_MEMBER_STANDBY) : C.memberLiveStateLabel(row.liveState, locale)}
-                  />
-                }
-                title={`@${row.name}`}
-                idTag={`#${row.conversationId}`}
-                badges={(
-                  <>
-                    {row.lifecycle === 'archived' ? <Badge tone="neutral">{t(C.PANEL_MEMBER_ARCHIVED)}</Badge> : null}
-                    {row.standby ? <Badge tone="neutral">{t(C.PANEL_MEMBER_STANDBY)}</Badge> : null}
-                    <Badge tone="neutral">{C.memberAccessLabel(row.access, locale)}</Badge>
-                  </>
-                )}
-                timing={
-                  timing ? (
-                    <Tooltip content={timing.tooltip} className="sw-timing-tooltip">
-                      <span className={`sw-panel-member-elapsed truncate text-xs mono tabular-nums${timing.tone === 'warn' ? ' sw-panel-member-elapsed-warn' : ''}`}>
-                        {timing.label}
-                      </span>
-                    </Tooltip>
-                  ) : undefined
-                }
+                key={row.name} className="sw-panel-member-item"
+                tone={row.liveState === 'error' ? 'error' : row.liveState === 'blocked' ? 'warn' : 'default'}
+                status={<StatusLight tone={LIVE_STATE_LIGHT[row.liveState] ?? 'pending'} label={row.standby ? t(C.PANEL_MEMBER_STANDBY) : C.memberLiveStateLabel(row.liveState, locale)} />}
+                title={`@${row.name}`} idTag={`#${row.conversationId}`}
+                badges={<>{row.lifecycle === 'archived' ? <Badge tone="neutral">{t(C.PANEL_MEMBER_ARCHIVED)}</Badge> : null}{row.standby ? <Badge tone="neutral">{t(C.PANEL_MEMBER_STANDBY)}</Badge> : null}<Badge tone="neutral">{C.memberAccessLabel(row.access, locale)}</Badge></>}
+                timing={timing ? (
+                  <Tooltip content={timing.tooltip} className="sw-timing-tooltip">
+                    <span className={`sw-panel-member-elapsed truncate text-xs mono tabular-nums${timing.tone === 'warn' ? ' sw-panel-member-elapsed-warn' : ''}`}>{timing.label}</span>
+                  </Tooltip>
+                ) : undefined}
                 navigation={{ label: C.panelRowOpenLabel(row.name, locale), onClick: () => onOpenConversation(row.conversationId) }}
-                actions={
-                  row.worktreeId !== undefined ? (
-                    <PluginSlot
-                      name="worktree-actions" inline
-                      slotProps={{
-                        worktreeId: row.worktreeId, ...(row.worktree?.branch !== undefined ? { branch: row.worktree.branch } : {}),
-                        nodeId: row.nodeId, parentConversationId: effectiveBoard.group.coordinatorConversationId, mode: 'member',
-                      }}
-                    />
-                  ) : undefined
-                }
-                meta={
-                  row.model !== undefined || row.worktree !== undefined ? (
-                    <>
-                      <ModelBadge model={row.model} thinkingLevel={row.thinkingLevel} />
-                      {row.worktree ? (
-                        <span
-                          className="sw-panel-member-worktree truncate text-xs"
-                          title={[row.worktree.worktreeId, C.panelWorktreeSummary(row.worktree, locale)].filter(Boolean).join(' · ')}
-                        >
-                          <HelmxIcon name="git-branch" size={11} />
-                          <span className="truncate">{C.panelMemberWorktreeSummary(row.worktree, locale)}</span>
-                        </span>
-                      ) : null}
-                    </>
-                  ) : undefined
-                }
+                actions={row.worktreeId !== undefined ? (
+                  <PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: row.worktreeId, ...(row.worktree?.branch !== undefined ? { branch: row.worktree.branch } : {}), nodeId: row.nodeId, parentConversationId: effectiveBoard.group.coordinatorConversationId, mode: 'member' }} />
+                ) : undefined}
+                meta={row.model !== undefined || row.worktree !== undefined ? (
+                  <>
+                    <ModelBadge model={row.model} thinkingLevel={row.thinkingLevel} />
+                    {row.worktree ? (
+                      <span className="sw-panel-member-worktree truncate text-xs" title={[row.worktree.worktreeId, C.panelWorktreeSummary(row.worktree, locale)].filter(Boolean).join(' · ')}>
+                        <HelmxIcon name="git-branch" size={11} /><span className="truncate">{C.panelMemberWorktreeSummary(row.worktree, locale)}</span>
+                      </span>
+                    ) : null}
+                  </>
+                ) : undefined}
                 live={liveText !== undefined ? <span title={liveText}>{liveText}</span> : undefined}
               />
             )
@@ -123,7 +85,6 @@ export interface SwarmRetainedWorktreesSectionProps {
 
 export function SwarmRetainedWorktreesSection({ locale, items, coordinatorConversationId }: SwarmRetainedWorktreesSectionProps): ReactNode {
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-
   return (
     <div className="sw-panel-section flex-col">
       <div className="sw-panel-section-head flex-between">
@@ -134,18 +95,9 @@ export function SwarmRetainedWorktreesSection({ locale, items, coordinatorConver
         {items.map((item) => (
           <li key={item.worktreeId} className="sw-panel-retained-item flex-row min-w-0 text-sm">
             <HelmxIcon name="git-branch" size={11} />
-            <span className="sw-panel-retained-label flex-1 truncate" title={`${item.path} · ${item.worktreeId}`}>
-              {C.panelRetainedSummary(item, locale)}
-            </span>
+            <span className="sw-panel-retained-label flex-1 truncate" title={`${item.path} · ${item.worktreeId}`}>{C.panelRetainedSummary(item, locale)}</span>
             <span className="sw-panel-retained-actions shrink-0">
-              <PluginSlot
-                name="worktree-actions" inline
-                slotProps={{
-                  worktreeId: item.worktreeId, path: item.path, branch: item.branch, nodeId: item.nodeId,
-                  ...(coordinatorConversationId !== undefined ? { parentConversationId: coordinatorConversationId } : {}),
-                  mode: 'retained',
-                }}
-              />
+              <PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: item.worktreeId, path: item.path, branch: item.branch, nodeId: item.nodeId, ...(coordinatorConversationId !== undefined ? { parentConversationId: coordinatorConversationId } : {}), mode: 'retained' }} />
             </span>
           </li>
         ))}
@@ -159,10 +111,8 @@ export interface SwarmBoardPostsSectionProps {
   historyExpanded: boolean; highlightedSeq: number | undefined; jumpBackStack: number[]
   peekState: PostPeekState | undefined; peekPost: BoardPost | undefined; peekAnchorRef: MutableRefObject<HTMLElement | null>
   peekLoading: boolean; peekError: string | undefined; hasEarlier: boolean; loadingEarlier: boolean
-  readLoading: boolean; readError: string | undefined
-  resolvePostConversationId: (post: { from: string }) => number
-  onToggleHistory: () => void; onJumpBack: () => void; onDismissJumpBack: () => void
-  onLoadEarlier: () => void; onRetryRead: () => void
+  readLoading: boolean; readError: string | undefined; resolvePostConversationId: (post: { from: string }) => number
+  onToggleHistory: () => void; onJumpBack: () => void; onDismissJumpBack: () => void; onLoadEarlier: () => void; onRetryRead: () => void
   onOpenPeek: (originSeq: number, targetSeq: number, anchorEl: HTMLElement) => void
   onPushPeekRef: (seq: number) => void; onPopPeekRef: () => void; onLocateFromPeek: (seq: number) => void
   onRetryPeek: () => void; onClosePeek: () => void
@@ -177,19 +127,14 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
   } = props
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   const jumpBackTop = jumpBackStack[jumpBackStack.length - 1]
-
   return (
     <div className="sw-panel-section flex-col">
       <div className="sw-panel-section-head flex-between">
         <span className="sw-panel-section-title text-sm">{t(C.PANEL_ACTIVITY_TITLE)}</span>
-        <Button
-          variant="ghost" size="xs" icon={historyExpanded ? 'chevron-up' : 'chevron-down'}
-          className="sw-panel-history-toggle shrink-0" aria-expanded={historyExpanded} onClick={onToggleHistory}
-        >
+        <Button variant="ghost" size="xs" icon={historyExpanded ? 'chevron-up' : 'chevron-down'} className="sw-panel-history-toggle shrink-0" aria-expanded={historyExpanded} onClick={onToggleHistory}>
           {t(historyExpanded ? C.PANEL_HISTORY_COLLAPSE : C.PANEL_HISTORY_TOGGLE)}
         </Button>
       </div>
-
       {jumpBackTop !== undefined ? (
         <div className="sw-panel-jump-back flex-between" role="status">
           <Button variant="ghost" size="xs" icon="arrow-left" className="sw-panel-jump-back-btn font-medium" onClick={onJumpBack}>
@@ -199,47 +144,29 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
           <IconButton variant="ghost" size="xs" icon="x" className="sw-panel-jump-back-clear" label={t(C.JUMP_BACK_DISMISS)} onClick={onDismissJumpBack} />
         </div>
       ) : null}
-
       {hasEarlier ? (
-        <Button
-          variant="ghost" size="xs" icon="chevron-up" className="sw-panel-load-earlier"
-          disabled={loadingEarlier || readLoading} onClick={onLoadEarlier}
-        >
+        <Button variant="ghost" size="xs" icon="chevron-up" className="sw-panel-load-earlier" disabled={loadingEarlier || readLoading} onClick={onLoadEarlier}>
           {t(loadingEarlier ? C.PANEL_LOADING_EARLIER : C.PANEL_LOAD_EARLIER)}
         </Button>
       ) : null}
-
       {model.recentPosts.length === 0 ? (
         <div className="sw-panel-empty-hint text-muted">{t(C.PANEL_POSTS_EMPTY)}</div>
       ) : (
         <ol className="sw-panel-posts flex-col">
           {model.recentPosts.map((post) => {
-            const refs = extractPostRefs(post)
-            const postTime = resolvePostTimeDisplay(post.createdAt, effectiveBoard.group.createdAt)
+            const refs = extractPostRefs(post), postTime = resolvePostTimeDisplay(post.createdAt, effectiveBoard.group.createdAt)
             return (
-              <li
-                key={post.seq} data-post-seq={post.seq}
-                className={`sw-panel-post flex-col${highlightedSeq === post.seq ? ' sw-panel-post-highlighted' : ''}`}
-              >
+              <li key={post.seq} data-post-seq={post.seq} className={`sw-panel-post flex-col${highlightedSeq === post.seq ? ' sw-panel-post-highlighted' : ''}`}>
                 <div className="sw-panel-post-head flex-row flex-wrap min-w-0">
                   <Badge tone={postKindBadgeTone(post.kind)}>{C.postKindLabel(post.kind, locale)}</Badge>
                   <PostWakeBadge post={post} locale={locale} />
-                  <span className="sw-panel-post-from truncate">
-                    {`${post.from === 'coordinator' ? 'coordinator' : `@${post.from}`} -> ${C.panelPostTargets(post)}`}
-                  </span>
+                  <span className="sw-panel-post-from truncate">{`${post.from === 'coordinator' ? 'coordinator' : `@${post.from}`} -> ${C.panelPostTargets(post)}`}</span>
                   <span className="sw-panel-post-meta shrink-0">
-                    {postTime ? (
-                      <Tooltip content={postTime.fullTimestamp} className="sw-timing-tooltip">
-                        <span className="sw-panel-post-time mono nowrap tabular-nums" aria-label={postTime.fullTimestamp}>{postTime.label}</span>
-                      </Tooltip>
-                    ) : null}
+                    {postTime ? <Tooltip content={postTime.fullTimestamp} className="sw-timing-tooltip"><span className="sw-panel-post-time mono nowrap tabular-nums" aria-label={postTime.fullTimestamp}>{postTime.label}</span></Tooltip> : null}
                     <span className="sw-panel-post-seq shrink-0 tabular-nums">{`#${post.seq}`}</span>
                   </span>
                 </div>
-                <PostBodyText
-                  body={post.body} collapsible={shouldCollapsePostBody(post.body)} selfSeq={post.seq}
-                  conversationId={resolvePostConversationId(post)} onRefClick={(refSeq, el) => onOpenPeek(post.seq, refSeq, el)}
-                />
+                <PostBodyText body={post.body} collapsible={shouldCollapsePostBody(post.body)} selfSeq={post.seq} conversationId={resolvePostConversationId(post)} onRefClick={(refSeq, el) => onOpenPeek(post.seq, refSeq, el)} />
                 <PostRefButtons refs={refs} locale={locale} onPick={(refSeq, anchor) => onOpenPeek(post.seq, refSeq, anchor)} />
                 <PostWorktreeLine snapshot={post.worktreeSnapshot} locale={locale} />
               </li>
@@ -247,17 +174,14 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
           })}
         </ol>
       )}
-
       {peekState ? (
         <SwarmPostPeekPopover
           peekState={peekState} anchorRef={peekAnchorRef} post={peekPost}
           conversationId={peekPost ? resolvePostConversationId(peekPost) : conversationId}
           loading={peekLoading && !peekPost} error={peekPost ? undefined : peekError}
-          onPushRef={onPushPeekRef} onBack={onPopPeekRef} onLocate={onLocateFromPeek}
-          onRetry={onRetryPeek} onClose={onClosePeek}
+          onPushRef={onPushPeekRef} onBack={onPopPeekRef} onLocate={onLocateFromPeek} onRetry={onRetryPeek} onClose={onClosePeek}
         />
       ) : null}
-
       {readError ? (
         <Stack direction="horizontal" gap="sm" align="center" className="sw-panel-empty-hint text-muted">
           <span>{readError}</span>
@@ -271,8 +195,7 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
 export interface SwarmCloseGroupDialogProps {
   locale: HelmxLocale; open: boolean; closing: boolean; keepWorktree: boolean; abortRunning: boolean
   hasActiveWorkingMembers: boolean; error: string | undefined
-  onKeepWorktreeChange: (value: boolean) => void; onAbortRunningChange: (value: boolean) => void
-  onClose: () => void; onConfirm: () => void
+  onKeepWorktreeChange: (value: boolean) => void; onAbortRunningChange: (value: boolean) => void; onClose: () => void; onConfirm: () => void
 }
 
 export function SwarmCloseGroupDialog({
@@ -280,25 +203,15 @@ export function SwarmCloseGroupDialog({
   onKeepWorktreeChange, onAbortRunningChange, onClose, onConfirm,
 }: SwarmCloseGroupDialogProps): ReactNode {
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-
   return (
     <ModalDialog
-      open={open} onClose={onClose} size="sm" title={t(C.PANEL_CLOSE_DIALOG_TITLE)}
-      description={t(C.PANEL_CLOSE_DIALOG_DESC)} closeDisabled={closing} className="sw-close-dialog"
-      footer={
-        <>
-          <Button variant="ghost" size="sm" disabled={closing} onClick={onClose}>{t(C.PANEL_CANCEL)}</Button>
-          <Button variant="primary" size="sm" pending={closing} className="sw-close-dialog-confirm" onClick={onConfirm}>
-            {t(C.PANEL_CLOSE_CONFIRM)}
-          </Button>
-        </>
-      }
+      open={open} onClose={onClose} size="sm" title={t(C.PANEL_CLOSE_DIALOG_TITLE)} description={t(C.PANEL_CLOSE_DIALOG_DESC)}
+      closeDisabled={closing} className="sw-close-dialog"
+      footer={<><Button variant="ghost" size="sm" disabled={closing} onClick={onClose}>{t(C.PANEL_CANCEL)}</Button><Button variant="primary" size="sm" pending={closing} className="sw-close-dialog-confirm" onClick={onConfirm}>{t(C.PANEL_CLOSE_CONFIRM)}</Button></>}
     >
       <Stack gap="sm">
         <Checkbox checked={keepWorktree} onChange={onKeepWorktreeChange} disabled={closing} label={t(C.PANEL_CLOSE_KEEP_WORKTREE)} />
-        {hasActiveWorkingMembers ? (
-          <Checkbox checked={abortRunning} onChange={onAbortRunningChange} disabled={closing} label={t(C.PANEL_CLOSE_ABORT_RUNNING)} />
-        ) : null}
+        {hasActiveWorkingMembers ? <Checkbox checked={abortRunning} onChange={onAbortRunningChange} disabled={closing} label={t(C.PANEL_CLOSE_ABORT_RUNNING)} /> : null}
       </Stack>
       {error ? <Callout tone="err" title={t(C.PANEL_CLOSE_DIALOG_TITLE)}><p className="sw-panel-error-text break-word">{error}</p></Callout> : null}
     </ModalDialog>

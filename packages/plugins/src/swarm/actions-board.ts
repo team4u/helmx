@@ -1,7 +1,6 @@
 import { HelmxError, matchesSearchQuery, type HelmxPluginContext } from '@helmx/protocol'
 import {
-  MAX_BOARD_POST_BODY_CHARS, assertBoardPostKind, assertGroupId, groupClosedError, groupNotFoundError, isPosIntId,
-  swarmError,
+  MAX_BOARD_POST_BODY_CHARS, assertBoardPostKind, assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, swarmError,
   type BoardPost, type BoardPostKind, type BoardViewDoc, type CollabGroupRecord, type GroupMemberState, type SwarmCoordinator, type WorktreeHandoffSnapshot,
 } from './contracts.js'
 import { resolveBoardTargets, resolveDefaultWake, type BoardCallerIdentity } from './board-router.js'
@@ -13,10 +12,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
 
   const boardPost = async (
     input: Omit<BoardPostInput, 'kind'> & { kind: BoardPostKind },
-    conversationId: number | undefined,
-    signal?: AbortSignal,
-    idempotencyKey?: string,
-    callerPrincipal?: string,
+    conversationId: number | undefined, signal?: AbortSignal, idempotencyKey?: string, callerPrincipal?: string,
   ): Promise<{ post: BoardPost }> => {
     if (typeof input.body !== 'string' || !input.body.trim()) throw new HelmxError('validation_error', 'board_post.body 必须是非空文本', 400, {})
     if (input.body.length > MAX_BOARD_POST_BODY_CHARS) {
@@ -25,10 +21,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     const kind = assertBoardPostKind(input.kind)
     if (kind === 'stall') throw new HelmxError('validation_error', "kind='stall' 为系统保留静默告警类型，禁止手动发布", 400, {})
 
-    let group: CollabGroupRecord | undefined
-    let caller: BoardCallerIdentity
-    let senderMember: GroupMemberState | undefined
-
+    let group: CollabGroupRecord | undefined, caller: BoardCallerIdentity, senderMember: GroupMemberState | undefined
     if (conversationId !== undefined) {
       const participant = groups.findGroupByParticipant(conversationId)
       if (!participant) throw swarmError('conversation_scope_violation', `当前会话 #${conversationId} 未关联任何活跃协作组`, 403, { conversationId })
@@ -36,12 +29,8 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
         throw swarmError('conversation_scope_violation', `会话 #${conversationId} 属于协作组 '${participant.group.id}'，无权写入 '${input.groupId}'`, 403, { conversationId, groupId: input.groupId })
       }
       group = participant.group
-      if (participant.role === 'worker') {
-        senderMember = participant.member
-        caller = { role: 'worker', from: senderMember.name }
-      } else {
-        caller = { role: 'coordinator', from: 'coordinator' }
-      }
+      if (participant.role === 'worker') { senderMember = participant.member; caller = { role: 'worker', from: senderMember.name } }
+      else caller = { role: 'coordinator', from: 'coordinator' }
     } else if (callerPrincipal !== undefined) {
       throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 未绑定会话，无权写入 Swarm 黑板`, 403, { callerPrincipal })
     } else {
@@ -73,9 +62,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
 
     let worktreeSnapshot: WorktreeHandoffSnapshot | undefined
     if (senderMember?.worktreeId !== undefined && (kind === 'handoff' || kind === 'done')) {
-      try {
-        worktreeSnapshot = toWorktreeHandoffSnapshot(senderMember.worktreeId, await inspectManagedWorktree(ctx, senderMember.worktreeId, signal))
-      } catch (err) {
+      try { worktreeSnapshot = toWorktreeHandoffSnapshot(senderMember.worktreeId, await inspectManagedWorktree(ctx, senderMember.worktreeId, signal)) } catch (err) {
         if (!isIgnorableWorktreeError(err)) throw err
       }
     }
@@ -88,11 +75,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     return { post }
   }
 
-  const resolveReadableGroup = (
-    explicitGroupId: string | undefined,
-    conversationId: number | undefined,
-    callerPrincipal?: string,
-  ): CollabGroupRecord => {
+  const resolveReadableGroup = (explicitGroupId: string | undefined, conversationId: number | undefined, callerPrincipal?: string): CollabGroupRecord => {
     if (conversationId === undefined && callerPrincipal !== undefined) {
       throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 未绑定会话，无权读取 Swarm 黑板`, 403, { callerPrincipal })
     }
@@ -110,25 +93,12 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     throw swarmError('swarm_group_not_found', '未找到关联协作组；请显式传入 groupId', 404)
   }
 
-  const boardRead = async (
-    input: BoardReadInput,
-    conversationId: number | undefined,
-    callerPrincipal?: string,
-  ): Promise<{ groupId: string; headSeq: number; posts: BoardPost[] }> => {
+  const boardRead = async (input: BoardReadInput, conversationId: number | undefined, callerPrincipal?: string): Promise<{ groupId: string; headSeq: number; posts: BoardPost[] }> => {
     const group = resolveReadableGroup(input.groupId, conversationId, callerPrincipal)
     let posts = await groups.ensurePostsLoaded(group.id)
-    if (input.from !== undefined) {
-      posts = posts.filter((p) => p.from === input.from)
-    }
-    if (input.kind !== undefined) {
-      const kind = assertBoardPostKind(input.kind)
-      posts = posts.filter((p) => p.kind === kind)
-    }
-    if (input.q !== undefined && input.q.trim() !== '') {
-      posts = posts.filter((p) =>
-        matchesSearchQuery([p.body, p.from, p.kind, ...p.to], input.q),
-      )
-    }
+    if (input.from !== undefined) posts = posts.filter((p) => p.from === input.from)
+    if (input.kind !== undefined) { const kind = assertBoardPostKind(input.kind); posts = posts.filter((p) => p.kind === kind) }
+    if (input.q !== undefined && input.q.trim() !== '') posts = posts.filter((p) => matchesSearchQuery([p.body, p.from, p.kind, ...p.to], input.q))
     if (input.seqs !== undefined) {
       if (!Array.isArray(input.seqs) || !input.seqs.every(isPosIntId)) throw new HelmxError('validation_error', 'seqs 必须是正整数数组', 400, {})
       const wanted = new Set(input.seqs)
@@ -147,11 +117,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     return { groupId: group.id, headSeq: group.headSeq, posts: posts.slice(-limit) }
   }
 
-  const boardStatus = async (
-    input: BoardStatusInput,
-    conversationId: number | undefined,
-    callerPrincipal?: string,
-  ): Promise<BoardViewDoc> => {
+  const boardStatus = async (input: BoardStatusInput, conversationId: number | undefined, callerPrincipal?: string): Promise<BoardViewDoc> => {
     const group = resolveReadableGroup(input.groupId, conversationId, callerPrincipal)
     return groups.buildBoardView(group.id, await groups.ensurePostsLoaded(group.id))
   }
@@ -160,7 +126,6 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     const targetConvId = input.conversationId ?? contextConversationId
     const participant = targetConvId !== undefined ? groups.findGroupByParticipant(targetConvId) : undefined
     if (!participant) return { items: [] }
-
     const q = (input.query ?? '').trim().replace(/^@+/, '').toLowerCase()
     const items: Array<{ id: string; label: string; insertText: string; hint?: string; icon?: string }> = [
       participant.role === 'worker'

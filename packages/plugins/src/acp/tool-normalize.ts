@@ -1,22 +1,13 @@
 /**
  * Pure ACP tool-call semantic normalization for Helmx's native timeline (`ToolExpandedBody` & `TurnTouchedFilesBar`).
- *
- * Normalizes raw ACP `tool_call` / `tool_call_update` payloads into honest, native-aligned tool steps:
- * - Safely parses JSON string `rawInput` / `rawOutput` without double-stringifying;
- * - Unwraps common JSON output envelopes (`{"output":"..."}`, `{"content":"..."}`, ACP content block arrays)
- *   into clean plain-text `resultText`;
- * - Maps `execute` -> `bash` (with `{ command }` + honest `presentationMeta.exitCode`),
- *   `read` -> `read` (with `{ path, offset? }`),
- *   file write -> `write` (with `{ path, content }` + `bytesWritten`),
- *   file edit -> `edit` (with `{ path, oldText/newText | edits }` + validated `ToolEditDiff` when diff data exists),
- *   and MCP/other tools -> clean explicit tool name + structured object input + unwrapped output;
- * - Strictly redacts all string values and bounds payload sizes without fabricating missing fields.
  */
 import {
   isJsonObject,
+  redactJsonValue,
   validateEditToolResult,
   type EditToolResult,
   type ExternalTurnToolStep,
+  type ToolEditDiff,
 } from '@helmx/protocol'
 import {
   MAX_SPLIT_EDIT_FILES,
@@ -63,96 +54,64 @@ const MAX_INPUT_ARRAY_ITEMS = 64
 const MAX_INPUT_OBJECT_KEYS = 48
 const MAX_INPUT_DEPTH = 6
 
-const BASH_TOOL_NAMES = new Set([
-  'bash',
-  'execute',
-  'shell',
-  'run_command',
-  'run_terminal_cmd',
-  'run_shell_command',
-  'terminal',
-  'exec_command',
-])
-const READ_TOOL_NAMES = new Set([
-  'read',
-  'read_file',
-  'view_file',
-  'read_text_file',
-  'cat',
-])
-const WRITE_TOOL_NAMES = new Set([
-  'write',
-  'write_file',
-  'write_to_file',
-  'create_file',
-  'write_text_file',
-])
-const EDIT_TOOL_NAMES = new Set([
-  'edit',
-  'edit_file',
-  'replace_file_content',
-  'multi_replace_file_content',
-  'str_replace',
-  'str_replace_editor',
-  'apply_patch',
-  'patch_file',
-])
+const BASH_TOOL_NAMES = new Set(['bash', 'execute', 'shell', 'run_command', 'run_terminal_cmd', 'run_shell_command', 'terminal', 'exec_command'])
+const READ_TOOL_NAMES = new Set(['read', 'read_file', 'view_file', 'read_text_file', 'cat'])
+const WRITE_TOOL_NAMES = new Set(['write', 'write_file', 'write_to_file', 'create_file', 'write_text_file'])
+const EDIT_TOOL_NAMES = new Set(['edit', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'str_replace', 'str_replace_editor', 'apply_patch', 'patch_file'])
+const RUNNING_STATUSES = new Set(['', 'pending', 'running', 'in_progress', 'working'])
+const ERROR_STATUSES = new Set(['failed', 'error', 'rejected', 'denied', 'aborted', 'cancelled', 'canceled'])
+
+const OLD_TEXT_KEYS = ['oldText', 'old_text', 'old_string', 'oldString', 'Target', 'TargetContent'] as const
+const NEW_TEXT_KEYS = ['newText', 'new_text', 'new_string', 'newString', 'Replacement', 'ReplacementContent'] as const
+const START_LINE_KEYS = ['StartLine', 'startLine', 'start_line', 'line'] as const
+const PATH_KEYS = ['path', 'Path', 'file_path', 'filePath', 'filepath', 'TargetFile', 'AbsolutePath', 'file', 'filename'] as const
+const SKIP_EDIT_INPUT_KEYS = new Set(['path', 'Path', 'file_path', 'filePath', 'filepath', 'TargetFile'])
+const CONTENT_KEYS = ['content', 'Content', 'CodeContent', 'file_text', 'text'] as const
 
 const IDENTIFIER_TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_.:/-]{0,79}$/
 const TITLE_PREFIX_TOOL_RE = /^([A-Za-z][A-Za-z0-9_.-]{1,63})\s*(?::|\()/
 const BASH_EXIT_HEADER_RE = /^Command exited with code (-?\d+)\.(?:\r?\n\r?\nCommand output:\r?\n([\s\S]*)|\r?\n([\s\S]*)|$)/
 const EXIT_CODE_PREFIX_RE = /^Exit code:\s*(-?\d+)(?:\r?\n([\s\S]*)|$)/i
 
-function clampString(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text
-  return `${text.slice(0, maxChars - 3)}...`
+const clampString = (text: string, maxChars: number): string =>
+  text.length <= maxChars ? text : `${text.slice(0, maxChars - 3)}...`
+
+const safeStringify = (value: unknown, pretty = false): string => {
+  try {
+    return pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
 }
 
-function readString(obj: Record<string, unknown> | undefined, ...keys: string[]): string | undefined {
+function readProp<T>(
+  obj: Record<string, unknown> | undefined,
+  keys: readonly string[],
+  check: (v: unknown) => v is T,
+): T | undefined {
   if (!obj) return undefined
   for (const key of keys) {
     const val = obj[key]
-    if (typeof val === 'string' && val !== '') return val
+    if (check(val)) return val
   }
   return undefined
 }
 
-function readRawString(obj: Record<string, unknown> | undefined, ...keys: string[]): string | undefined {
-  if (!obj) return undefined
-  for (const key of keys) {
-    const val = obj[key]
-    if (typeof val === 'string') return val
-  }
-  return undefined
-}
+const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v !== ''
+const isStr = (v: unknown): v is string => typeof v === 'string'
+const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+const isSafeInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v)
 
-function readPositiveInt(obj: Record<string, unknown> | undefined, ...keys: string[]): number | undefined {
-  if (!obj) return undefined
-  for (const key of keys) {
-    const val = obj[key]
-    if (typeof val === 'number' && Number.isSafeInteger(val) && val > 0) return val
-  }
-  return undefined
-}
+const readString = (obj: Record<string, unknown> | undefined, ...keys: string[]) => readProp(obj, keys, isNonEmptyStr)
+const readRawString = (obj: Record<string, unknown> | undefined, ...keys: string[]) => readProp(obj, keys, isStr)
+const readPositiveInt = (obj: Record<string, unknown> | undefined, ...keys: string[]) => readProp(obj, keys, isPosInt)
+const readSafeInt = (obj: Record<string, unknown> | undefined, ...keys: string[]) => readProp(obj, keys, isSafeInt)
 
-function readSafeInt(obj: Record<string, unknown> | undefined, ...keys: string[]): number | undefined {
-  if (!obj) return undefined
-  for (const key of keys) {
-    const val = obj[key]
-    if (typeof val === 'number' && Number.isSafeInteger(val)) return val
-  }
-  return undefined
-}
-
-/**
- * Safely parse a JSON object/array string without throwing or double-stringifying.
- */
+/** Safely parse a JSON object/array string without throwing or double-stringifying. */
 export function parseMaybeJson(value: unknown): unknown {
   if (typeof value !== 'string') return value
   const trimmed = value.trim()
-  if (trimmed === '') return value
-  const first = trimmed[0]
-  if (first !== '{' && first !== '[') return value
+  if (trimmed === '' || (trimmed[0] !== '{' && trimmed[0] !== '[')) return value
   try {
     return JSON.parse(trimmed)
   } catch {
@@ -160,34 +119,33 @@ export function parseMaybeJson(value: unknown): unknown {
   }
 }
 
-function redactAndBoundValue(value: unknown, redact: (s: string) => string, depth = 0): unknown {
-  if (typeof value === 'string') {
-    return clampString(redact(value), MAX_INPUT_STRING_CHARS)
-  }
-  if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
-    return value
-  }
+function boundJsonValue(value: unknown, depth = 0): unknown {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : String(value)
   if (value === undefined) return undefined
-  if (depth >= MAX_INPUT_DEPTH) {
-    try {
-      return clampString(redact(JSON.stringify(value)), 512)
-    } catch {
-      return clampString(redact(String(value)), 512)
-    }
-  }
+  if (depth >= MAX_INPUT_DEPTH) return clampString(safeStringify(value), 512)
   if (Array.isArray(value)) {
-    return value.slice(0, MAX_INPUT_ARRAY_ITEMS).map((item) => redactAndBoundValue(item, redact, depth + 1))
+    return value.slice(0, MAX_INPUT_ARRAY_ITEMS).map((item) => (item === undefined ? null : boundJsonValue(item, depth + 1)))
   }
   if (isJsonObject(value)) {
     const out: Record<string, unknown> = {}
-    const entries = Object.entries(value).slice(0, MAX_INPUT_OBJECT_KEYS)
-    for (const [k, v] of entries) {
-      if (v === undefined) continue
-      out[k] = redactAndBoundValue(v, redact, depth + 1)
+    for (const [k, v] of Object.entries(value).slice(0, MAX_INPUT_OBJECT_KEYS)) {
+      if (v !== undefined) out[k] = boundJsonValue(v, depth + 1)
     }
     return out
   }
-  return clampString(redact(String(value)), 512)
+  return clampString(String(value), 512)
+}
+
+function redactAndBoundValue(value: unknown, redact: (s: string) => string): unknown {
+  if (value === undefined) return undefined
+  const bounded = boundJsonValue(value)
+  const boundedRedact = (s: string) => clampString(redact(s), MAX_INPUT_STRING_CHARS)
+  try {
+    return redactJsonValue(bounded, boundedRedact, { stripUndefined: 'plain' })
+  } catch {
+    return clampString(redact(safeStringify(bounded)), 512)
+  }
 }
 
 interface ExtractedDiffBlock {
@@ -196,107 +154,79 @@ interface ExtractedDiffBlock {
   newText: string
 }
 
-interface ExtractedOutputEnvelope {
+interface TextEnvelope {
   text?: string
   exitCode?: number
   timedOut?: boolean
+}
+
+interface ExtractedOutputEnvelope extends TextEnvelope {
   diffs: ExtractedDiffBlock[]
   unifiedDiffs: string[]
+}
+
+const mergeEnvelope = (
+  text: string | undefined,
+  exitCode: number | undefined,
+  timedOut: boolean | undefined,
+  nested?: TextEnvelope,
+): TextEnvelope => {
+  const ec = exitCode ?? nested?.exitCode
+  const to = timedOut || nested?.timedOut || undefined
+  return {
+    ...(text !== undefined ? { text } : {}),
+    ...(ec !== undefined ? { exitCode: ec } : {}),
+    ...(to ? { timedOut: true } : {}),
+  }
 }
 
 function unwrapTextOrJsonString(raw: string, depth = 0): { text: string; exitCode?: number; timedOut?: boolean } {
   if (depth >= 2) return { text: raw }
   const parsed = parseMaybeJson(raw)
-  if (parsed === raw || !isJsonObject(parsed)) {
-    return { text: raw }
-  }
+  if (parsed === raw || !isJsonObject(parsed)) return { text: raw }
   const extracted = extractFromObjectEnvelope(parsed, depth + 1)
-  if (extracted !== undefined) return { ...extracted, text: extracted.text ?? '' }
-  return { text: raw }
+  return extracted !== undefined ? { ...extracted, text: extracted.text ?? '' } : { text: raw }
 }
 
-function extractFromObjectEnvelope(
-  obj: Record<string, unknown>,
-  depth = 0,
-): { text?: string; exitCode?: number; timedOut?: boolean } | undefined {
+function extractFromObjectEnvelope(obj: Record<string, unknown>, depth = 0): TextEnvelope | undefined {
   const exitCode =
     readSafeInt(obj, 'exitCode', 'exit_code', 'exitStatus', 'exit_status') ??
-    (('output' in obj || 'stdout' in obj || 'stderr' in obj) ? readSafeInt(obj, 'code') : undefined)
+    ('output' in obj || 'stdout' in obj || 'stderr' in obj ? readSafeInt(obj, 'code') : undefined)
   const timedOut = obj['timedOut'] === true || obj['timed_out'] === true ? true : undefined
+  const unwrapStr = (key: string): TextEnvelope | undefined => {
+    const val = obj[key]
+    if (typeof val !== 'string') return undefined
+    const nested = unwrapTextOrJsonString(val, depth)
+    return mergeEnvelope(nested.text, exitCode, timedOut, nested)
+  }
 
-  if (typeof obj['output'] === 'string') {
-    const nested = unwrapTextOrJsonString(obj['output'], depth)
-    return {
-      text: nested.text,
-      ...(exitCode !== undefined ? { exitCode } : nested.exitCode !== undefined ? { exitCode: nested.exitCode } : {}),
-      ...(timedOut ? { timedOut } : nested.timedOut ? { timedOut: nested.timedOut } : {}),
-    }
-  }
+  const fromOutput = unwrapStr('output')
+  if (fromOutput) return fromOutput
+
   if (typeof obj['stdout'] === 'string' || typeof obj['stderr'] === 'string') {
-    const parts: string[] = []
-    if (typeof obj['stdout'] === 'string' && obj['stdout'] !== '') parts.push(obj['stdout'])
-    if (typeof obj['stderr'] === 'string' && obj['stderr'] !== '') parts.push(obj['stderr'])
-    return {
-      ...(parts.length > 0 ? { text: parts.join('\n') } : {}),
-      ...(exitCode !== undefined ? { exitCode } : {}),
-      ...(timedOut ? { timedOut } : {}),
-    }
+    const parts = [obj['stdout'], obj['stderr']].filter(isNonEmptyStr)
+    return mergeEnvelope(parts.length > 0 ? parts.join('\n') : undefined, exitCode, timedOut)
   }
-  if (typeof obj['content'] === 'string') {
-    const nested = unwrapTextOrJsonString(obj['content'], depth)
-    return {
-      text: nested.text,
-      ...(exitCode !== undefined ? { exitCode } : nested.exitCode !== undefined ? { exitCode: nested.exitCode } : {}),
-      ...(timedOut ? { timedOut } : nested.timedOut ? { timedOut: nested.timedOut } : {}),
-    }
-  }
+
+  const fromContent = unwrapStr('content')
+  if (fromContent) return fromContent
+
   if (Array.isArray(obj['content'])) {
     const fromBlocks = extractFromContentBlocks(obj['content'], depth)
     if (fromBlocks.text !== undefined || exitCode !== undefined || timedOut) {
-      return {
-        ...(fromBlocks.text !== undefined ? { text: fromBlocks.text } : {}),
-        ...(exitCode !== undefined ? { exitCode } : fromBlocks.exitCode !== undefined ? { exitCode: fromBlocks.exitCode } : {}),
-        ...(timedOut ? { timedOut } : fromBlocks.timedOut ? { timedOut: fromBlocks.timedOut } : {}),
-      }
+      return mergeEnvelope(fromBlocks.text, exitCode, timedOut, fromBlocks)
     }
   }
-  if (typeof obj['text'] === 'string') {
-    const nested = unwrapTextOrJsonString(obj['text'], depth)
-    return {
-      text: nested.text,
-      ...(exitCode !== undefined ? { exitCode } : nested.exitCode !== undefined ? { exitCode: nested.exitCode } : {}),
-      ...(timedOut ? { timedOut } : nested.timedOut ? { timedOut: nested.timedOut } : {}),
-    }
+
+  for (const key of ['text', 'result'] as const) {
+    const res = unwrapStr(key)
+    if (res) return res
   }
-  if (typeof obj['result'] === 'string') {
-    const nested = unwrapTextOrJsonString(obj['result'], depth)
-    return {
-      text: nested.text,
-      ...(exitCode !== undefined ? { exitCode } : nested.exitCode !== undefined ? { exitCode: nested.exitCode } : {}),
-      ...(timedOut ? { timedOut } : nested.timedOut ? { timedOut: nested.timedOut } : {}),
-    }
-  }
-  if (typeof obj['error'] === 'string') {
-    return {
-      text: obj['error'],
-      ...(exitCode !== undefined ? { exitCode } : {}),
-      ...(timedOut ? { timedOut } : {}),
-    }
-  }
+  if (typeof obj['error'] === 'string') return mergeEnvelope(obj['error'], exitCode, timedOut)
   if (typeof obj['message'] === 'string' && Object.keys(obj).length <= 3) {
-    return {
-      text: obj['message'],
-      ...(exitCode !== undefined ? { exitCode } : {}),
-      ...(timedOut ? { timedOut } : {}),
-    }
+    return mergeEnvelope(obj['message'], exitCode, timedOut)
   }
-  if (exitCode !== undefined || timedOut) {
-    return {
-      ...(exitCode !== undefined ? { exitCode } : {}),
-      ...(timedOut ? { timedOut } : {}),
-    }
-  }
-  return undefined
+  return exitCode !== undefined || timedOut ? mergeEnvelope(undefined, exitCode, timedOut) : undefined
 }
 
 function extractFromContentBlocks(raw: unknown, depth = 0): ExtractedOutputEnvelope {
@@ -306,13 +236,16 @@ function extractFromContentBlocks(raw: unknown, depth = 0): ExtractedOutputEnvel
   const texts: string[] = []
   let exitCode: number | undefined
   let timedOut: boolean | undefined
+  const pushText = (rawText: string) => {
+    const u = unwrapTextOrJsonString(rawText, depth)
+    if (u.text !== '') texts.push(u.text)
+    exitCode ??= u.exitCode
+    if (u.timedOut) timedOut = true
+  }
 
   for (const item of raw) {
     if (typeof item === 'string') {
-      const unwrapped = unwrapTextOrJsonString(item, depth)
-      if (unwrapped.text !== '') texts.push(unwrapped.text)
-      if (exitCode === undefined && unwrapped.exitCode !== undefined) exitCode = unwrapped.exitCode
-      if (!timedOut && unwrapped.timedOut) timedOut = true
+      pushText(item)
       continue
     }
     if (!isJsonObject(item)) continue
@@ -321,124 +254,71 @@ function extractFromContentBlocks(raw: unknown, depth = 0): ExtractedOutputEnvel
       const oldText = typeof item['oldText'] === 'string' ? item['oldText'] : ''
       const newText = typeof item['newText'] === 'string' ? item['newText'] : ''
       const path = readString(item, 'path', 'filePath', 'file_path')
-      if (oldText !== '' || newText !== '') {
-        diffs.push({ ...(path !== undefined ? { path } : {}), oldText, newText })
-      }
-      continue
-    }
-    if (blockType === 'text' && typeof item['text'] === 'string') {
-      const unwrapped = unwrapTextOrJsonString(item['text'], depth)
-      if (unwrapped.text !== '') texts.push(unwrapped.text)
-      if (exitCode === undefined && unwrapped.exitCode !== undefined) exitCode = unwrapped.exitCode
-      if (!timedOut && unwrapped.timedOut) timedOut = true
-      continue
-    }
-    if (blockType === 'content' && isJsonObject(item['content'])) {
+      if (oldText !== '' || newText !== '') diffs.push({ ...(path !== undefined ? { path } : {}), oldText, newText })
+    } else if (blockType === 'text' && typeof item['text'] === 'string') {
+      pushText(item['text'])
+    } else if (blockType === 'content' && isJsonObject(item['content'])) {
       const inner = item['content']
-      if (inner['type'] === 'text' && typeof inner['text'] === 'string') {
-        const unwrapped = unwrapTextOrJsonString(inner['text'], depth)
-        if (unwrapped.text !== '') texts.push(unwrapped.text)
-        if (exitCode === undefined && unwrapped.exitCode !== undefined) exitCode = unwrapped.exitCode
-        if (!timedOut && unwrapped.timedOut) timedOut = true
-      }
-      continue
+      if (inner['type'] === 'text' && typeof inner['text'] === 'string') pushText(inner['text'])
     }
   }
 
   return {
-    ...(texts.length > 0 ? { text: texts.join('\n') } : {}),
-    ...(exitCode !== undefined ? { exitCode } : {}),
-    ...(timedOut ? { timedOut } : {}),
+    ...mergeEnvelope(texts.length > 0 ? texts.join('\n') : undefined, exitCode, timedOut),
     diffs,
     unifiedDiffs: [],
   }
 }
 
-/**
- * Unwrap ACP `rawOutput` / `content` / `outputPreview` into clean plain text plus optional exitCode / diff blocks.
- */
+/** Unwrap ACP `rawOutput` / `content` / `outputPreview` into clean plain text plus optional exitCode / diff blocks. */
 export function unwrapAcpToolOutput(
   rawOutput: unknown,
   content: unknown,
   fallbackPreview?: string,
 ): ExtractedOutputEnvelope {
   const fromContent = extractFromContentBlocks(content)
-  let text = fromContent.text
-  let exitCode = fromContent.exitCode
-  let timedOut = fromContent.timedOut
+  let { text, exitCode, timedOut } = fromContent
   const diffs = [...fromContent.diffs]
-  const unifiedDiffs: string[] = [...fromContent.unifiedDiffs]
+  const unifiedDiffs = [...fromContent.unifiedDiffs]
+  const absorb = (env: TextEnvelope) => {
+    if (text === undefined && env.text !== undefined) text = env.text
+    exitCode ??= env.exitCode
+    if (env.timedOut) timedOut = true
+  }
 
   const source = rawOutput !== undefined ? rawOutput : text === undefined ? fallbackPreview : undefined
   if (source !== undefined && source !== null) {
     const parsed = parseMaybeJson(source)
     if (typeof parsed === 'string') {
-      if (text === undefined && parsed !== '') {
-        text = parsed
-      }
+      if (text === undefined && parsed !== '') text = parsed
     } else if (Array.isArray(parsed)) {
       const fromArr = extractFromContentBlocks(parsed)
       if (fromArr.diffs.length > 0) diffs.push(...fromArr.diffs)
-      if (text === undefined && fromArr.text !== undefined) text = fromArr.text
-      else if (text === undefined && parsed.length > 0 && fromArr.diffs.length === 0) {
-        try {
-          text = JSON.stringify(parsed, null, 2)
-        } catch {
-          text = String(parsed)
-        }
-      }
-      if (exitCode === undefined && fromArr.exitCode !== undefined) exitCode = fromArr.exitCode
-      if (!timedOut && fromArr.timedOut) timedOut = true
+      absorb(fromArr)
+      if (text === undefined && parsed.length > 0 && fromArr.diffs.length === 0) text = safeStringify(parsed, true)
     } else if (isJsonObject(parsed)) {
-      // Always harvest embedded unified diff / patch strings (e.g. `metadata.diff`, `metadata.filediff.patch`)
-      // even when `output` is a short summary string like `"Edit applied successfully."`.
+      // Always harvest embedded unified diff / patch strings even when `output` is a short summary string.
       unifiedDiffs.push(...extractUnifiedDiffTextsFromObject(parsed))
       const env = extractFromObjectEnvelope(parsed)
-      if (env !== undefined) {
-        if (text === undefined && env.text !== undefined) text = env.text
-        if (exitCode === undefined && env.exitCode !== undefined) exitCode = env.exitCode
-        if (!timedOut && env.timedOut) timedOut = true
-      } else if (text === undefined && Object.keys(parsed).length > 0) {
-        try {
-          text = JSON.stringify(parsed, null, 2)
-        } catch {
-          text = String(parsed)
-        }
-      }
+      if (env !== undefined) absorb(env)
+      else if (text === undefined && Object.keys(parsed).length > 0) text = safeStringify(parsed, true)
     } else if (text === undefined) {
       text = String(parsed)
     }
   }
 
-  return {
-    ...(text !== undefined ? { text } : {}),
-    ...(exitCode !== undefined ? { exitCode } : {}),
-    ...(timedOut ? { timedOut } : {}),
-    diffs,
-    unifiedDiffs,
-  }
+  return { ...mergeEnvelope(text, exitCode, timedOut), diffs, unifiedDiffs }
 }
 
 export function extractBashExitHeader(text: string): { exitCode?: number; output?: string } {
-  const m1 = BASH_EXIT_HEADER_RE.exec(text)
-  if (m1) {
-    const code = Number(m1[1])
-    const body = m1[2] ?? m1[3]
-    return {
-      ...(Number.isSafeInteger(code) ? { exitCode: code } : {}),
-      ...(body !== undefined && body !== '' ? { output: body } : {}),
-    }
+  const m = BASH_EXIT_HEADER_RE.exec(text) ?? EXIT_CODE_PREFIX_RE.exec(text)
+  if (!m) return { output: text }
+  const code = Number(m[1])
+  const body = m[2] ?? m[3]
+  return {
+    ...(Number.isSafeInteger(code) ? { exitCode: code } : {}),
+    ...(body !== undefined && body !== '' ? { output: body } : {}),
   }
-  const m2 = EXIT_CODE_PREFIX_RE.exec(text)
-  if (m2) {
-    const code = Number(m2[1])
-    const body = m2[2]
-    return {
-      ...(Number.isSafeInteger(code) ? { exitCode: code } : {}),
-      ...(body !== undefined && body !== '' ? { output: body } : {}),
-    }
-  }
-  return { output: text }
 }
 
 function extractLocationPathAndLine(locations: unknown): { path?: string; line?: number } {
@@ -461,65 +341,37 @@ function extractCommandFromInput(inputObj: Record<string, unknown> | undefined):
   if (!inputObj) return undefined
   const direct = readString(inputObj, 'command', 'CommandLine', 'cmd', 'commandLine', 'script')
   if (direct !== undefined) return direct
-  const rawArr = Array.isArray(inputObj['command'])
-    ? inputObj['command']
-    : Array.isArray(inputObj['cmd'])
-      ? inputObj['cmd']
-      : Array.isArray(inputObj['argv'])
-        ? inputObj['argv']
-        : undefined
-  if (rawArr && rawArr.every((v): v is string => typeof v === 'string') && rawArr.length > 0) {
+  const rawArr = [inputObj['command'], inputObj['cmd'], inputObj['argv']].find(Array.isArray)
+  if (rawArr && rawArr.length > 0 && rawArr.every(isStr)) {
     return rawArr.map((arg) => (/[\s"'\\]/.test(arg) ? JSON.stringify(arg) : arg)).join(' ')
   }
   return undefined
 }
 
-function extractPathFromInput(
-  inputObj: Record<string, unknown> | undefined,
-  locPath: string | undefined,
-): string | undefined {
-  return (
-    readString(
-      inputObj,
-      'path',
-      'Path',
-      'file_path',
-      'filePath',
-      'filepath',
-      'TargetFile',
-      'AbsolutePath',
-      'file',
-      'filename',
-    ) ?? locPath
-  )
+const extractPathFromInput = (inputObj: Record<string, unknown> | undefined, locPath: string | undefined) =>
+  readProp(inputObj, PATH_KEYS, isNonEmptyStr) ?? locPath
+
+function readEditPair(obj: Record<string, unknown>): EditPair | undefined {
+  const oldText = readProp(obj, OLD_TEXT_KEYS, isStr)
+  const newText = readProp(obj, NEW_TEXT_KEYS, isStr)
+  if (oldText === undefined || newText === undefined) return undefined
+  const startLine = readProp(obj, START_LINE_KEYS, isPosInt)
+  return { oldText, newText, ...(startLine !== undefined ? { startLine } : {}) }
 }
 
 function extractInputEditPairs(inputObj: Record<string, unknown> | undefined): EditPair[] {
   if (!inputObj) return []
-
-  const directOld = readRawString(inputObj, 'oldText', 'old_text', 'old_string', 'oldString', 'Target', 'TargetContent')
-  const directNew = readRawString(inputObj, 'newText', 'new_text', 'new_string', 'newString', 'Replacement', 'ReplacementContent')
-  if (directOld !== undefined && directNew !== undefined) {
-    const startLine = readPositiveInt(inputObj, 'StartLine', 'startLine', 'start_line', 'line')
-    return [{ oldText: directOld, newText: directNew, ...(startLine !== undefined ? { startLine } : {}) }]
-  }
-
+  const direct = readEditPair(inputObj)
+  if (direct) return [direct]
   const rawEdits = parseMaybeJson(inputObj['edits'] ?? inputObj['Edits'] ?? inputObj['ReplacementChunks'])
-  if (Array.isArray(rawEdits)) {
-    const pairs: EditPair[] = []
-    for (const item of rawEdits) {
-      if (!isJsonObject(item)) continue
-      const oldText = readRawString(item, 'oldText', 'old_text', 'old_string', 'oldString', 'Target', 'TargetContent')
-      const newText = readRawString(item, 'newText', 'new_text', 'new_string', 'newString', 'Replacement', 'ReplacementContent')
-      if (oldText !== undefined && newText !== undefined) {
-        const startLine = readPositiveInt(item, 'StartLine', 'startLine', 'start_line', 'line')
-        pairs.push({ oldText, newText, ...(startLine !== undefined ? { startLine } : {}) })
-      }
-    }
-    return pairs
+  if (!Array.isArray(rawEdits)) return []
+  const pairs: EditPair[] = []
+  for (const item of rawEdits) {
+    if (!isJsonObject(item)) continue
+    const pair = readEditPair(item)
+    if (pair) pairs.push(pair)
   }
-
-  return []
+  return pairs
 }
 
 function resolveEditFilesForCall(
@@ -529,41 +381,31 @@ function resolveEditFilesForCall(
   fallbackStartLine: number | undefined,
   redact: (s: string) => string,
 ): ResolvedFileEditDiff[] {
-  // 1. Structured Codex `changes[]` array (exact per-file unified diff or add/delete content).
   if (inputObj && Array.isArray(inputObj['changes'])) {
     const codexFiles = parseCodexChangesFiles(inputObj['changes'], redact)
     if (codexFiles.length > 0) return codexFiles
   }
 
-  // 2. `*** Begin Patch` envelopes (`apply_patch` / patch tools).
-  const beginPatchCandidates: string[] = []
-  if (inputObj) {
-    for (const key of ['patch', 'input', 'diff', 'text']) {
-      const val = inputObj[key]
-      if (typeof val === 'string' && val.includes('*** Begin Patch')) beginPatchCandidates.push(val)
-    }
-  }
-  for (const candidate of envelope.unifiedDiffs) {
-    if (candidate.includes('*** Begin Patch')) beginPatchCandidates.push(candidate)
-  }
-  if (envelope.text?.includes('*** Begin Patch')) beginPatchCandidates.push(envelope.text)
+  const beginPatchCandidates = [
+    ...(inputObj ? ['patch', 'input', 'diff', 'text'].map((k) => inputObj[k]).filter(isStr) : []),
+    ...envelope.unifiedDiffs,
+    ...(envelope.text !== undefined ? [envelope.text] : []),
+  ].filter((s) => s.includes('*** Begin Patch'))
   for (const rawPatch of beginPatchCandidates) {
     const parsed = parseBeginPatchFiles(rawPatch, redact)
     if (parsed.length > 0) return parsed
   }
 
-  // 3. Explicit unified diffs with real `@@` hunks (prefer output metadata, then input, then output text).
-  const unifiedCandidates: string[] = [
+  const unifiedCandidates = [
     ...envelope.unifiedDiffs,
     ...extractUnifiedDiffTextsFromObject(inputObj),
-    ...(envelope.text !== undefined && envelope.text.includes('@@') ? [envelope.text] : []),
+    ...(envelope.text?.includes('@@') ? [envelope.text] : []),
   ]
   for (const candidate of unifiedCandidates) {
     const parsed = parseUnifiedDiffByFile(candidate, fallbackPath, redact)
     if (parsed.length > 0) return parsed
   }
 
-  // 4. Standard ACP `content[type='diff']` whole-file snapshots (bounded `±3` context with real line numbers).
   if (envelope.diffs.length > 0) {
     const resolved: ResolvedFileEditDiff[] = []
     for (const block of envelope.diffs) {
@@ -571,26 +413,15 @@ function resolveEditFilesForCall(
       const built = buildWholeFileEditDiff(block.oldText, block.newText, redact)
       if (!built) continue
       const path = block.path ?? fallbackPath
-      resolved.push({
-        ...(path !== undefined ? { path } : {}),
-        diff: built,
-      })
+      resolved.push({ ...(path !== undefined ? { path } : {}), diff: built })
     }
     if (resolved.length > 0) return resolved
   }
 
-  // 5. Snippet-only `old_string` / `new_string` / `edits[]` fallback (honest `lineNumbersKnown: false` unless anchored).
   const inputPairs = extractInputEditPairs(inputObj)
   if (inputPairs.length > 0) {
     const built = buildSnippetEditDiffFromPairs(inputPairs, fallbackStartLine, redact)
-    if (built) {
-      return [
-        {
-          ...(fallbackPath !== undefined ? { path: fallbackPath } : {}),
-          diff: built,
-        },
-      ]
-    }
+    if (built) return [{ ...(fallbackPath !== undefined ? { path: fallbackPath } : {}), diff: built }]
   }
 
   return []
@@ -598,20 +429,8 @@ function resolveEditFilesForCall(
 
 function normalizeStatus(rawStatus: string | undefined): { status: 'running' | 'done' | 'error'; isError: boolean } {
   const norm = rawStatus?.trim().toLowerCase() ?? ''
-  if (norm === '' || norm === 'pending' || norm === 'running' || norm === 'in_progress' || norm === 'working') {
-    return { status: 'running', isError: false }
-  }
-  if (
-    norm === 'failed' ||
-    norm === 'error' ||
-    norm === 'rejected' ||
-    norm === 'denied' ||
-    norm === 'aborted' ||
-    norm === 'cancelled' ||
-    norm === 'canceled'
-  ) {
-    return { status: 'error', isError: true }
-  }
+  if (RUNNING_STATUSES.has(norm)) return { status: 'running', isError: false }
+  if (ERROR_STATUSES.has(norm)) return { status: 'error', isError: true }
   return { status: 'done', isError: false }
 }
 
@@ -625,34 +444,17 @@ function classifyCanonicalTool(
   const titleLower = raw.title?.trim().toLowerCase() ?? ''
 
   if (explicitName === 'read_artifact') return 'other'
-
-  if (kind === 'execute' || BASH_TOOL_NAMES.has(explicitName) || BASH_TOOL_NAMES.has(titleLower)) {
-    return 'bash'
-  }
-  if (kind === 'read' || READ_TOOL_NAMES.has(explicitName) || READ_TOOL_NAMES.has(titleLower)) {
-    return 'read'
-  }
-  if (WRITE_TOOL_NAMES.has(explicitName) || WRITE_TOOL_NAMES.has(titleLower)) {
-    return 'write'
-  }
-  if (EDIT_TOOL_NAMES.has(explicitName) || EDIT_TOOL_NAMES.has(titleLower) || diffs.length > 0) {
-    return 'edit'
-  }
+  if (kind === 'execute' || BASH_TOOL_NAMES.has(explicitName) || BASH_TOOL_NAMES.has(titleLower)) return 'bash'
+  if (kind === 'read' || READ_TOOL_NAMES.has(explicitName) || READ_TOOL_NAMES.has(titleLower)) return 'read'
+  if (WRITE_TOOL_NAMES.has(explicitName) || WRITE_TOOL_NAMES.has(titleLower)) return 'write'
+  if (EDIT_TOOL_NAMES.has(explicitName) || EDIT_TOOL_NAMES.has(titleLower) || diffs.length > 0) return 'edit'
   if (kind === 'edit') {
     const hasEditArgs =
       inputObj !== undefined &&
-      (readRawString(inputObj, 'oldText', 'old_text', 'old_string', 'oldString', 'Target', 'TargetContent') !== undefined ||
-        'edits' in inputObj ||
-        'Edits' in inputObj ||
-        'ReplacementChunks' in inputObj ||
-        'changes' in inputObj ||
-        'patch' in inputObj ||
-        'diff' in inputObj)
-    const hasWriteContent =
-      inputObj !== undefined &&
-      readRawString(inputObj, 'content', 'Content', 'CodeContent', 'file_text', 'text') !== undefined
-    if (hasWriteContent && !hasEditArgs) return 'write'
-    return 'edit'
+      (readProp(inputObj, OLD_TEXT_KEYS, isStr) !== undefined ||
+        ['edits', 'Edits', 'ReplacementChunks', 'changes', 'patch', 'diff'].some((k) => k in inputObj))
+    const hasWriteContent = inputObj !== undefined && readProp(inputObj, CONTENT_KEYS, isStr) !== undefined
+    return hasWriteContent && !hasEditArgs ? 'write' : 'edit'
   }
 
   // Fallback heuristics only when kind is omitted or generic `'other'`.
@@ -666,41 +468,25 @@ function classifyCanonicalTool(
       return 'edit'
     }
     if (extractCommandFromInput(inputObj) !== undefined) return 'bash'
-    if (
-      inputObj !== undefined &&
-      extractPathFromInput(inputObj, undefined) !== undefined &&
-      readRawString(inputObj, 'oldText', 'old_text', 'old_string', 'oldString', 'Target', 'TargetContent') !== undefined &&
-      readRawString(inputObj, 'newText', 'new_text', 'new_string', 'newString', 'Replacement', 'ReplacementContent') !== undefined
-    ) {
+    if (inputObj !== undefined && extractPathFromInput(inputObj, undefined) !== undefined && readEditPair(inputObj) !== undefined) {
       return 'edit'
     }
   }
-
   return 'other'
 }
 
 function resolveGenericToolName(raw: AcpRawToolCallState, redact: (s: string) => string): string {
   const explicitName = raw.toolName?.trim()
-  if (explicitName && explicitName.toLowerCase() !== 'other') {
-    return clampString(redact(explicitName), 80)
-  }
+  if (explicitName && explicitName.toLowerCase() !== 'other') return clampString(redact(explicitName), 80)
   const title = raw.title?.trim()
   if (title && title.toLowerCase() !== 'other') {
-    if (IDENTIFIER_TOOL_NAME_RE.test(title)) {
-      return clampString(redact(title), 80)
-    }
+    if (IDENTIFIER_TOOL_NAME_RE.test(title)) return clampString(redact(title), 80)
     const prefixMatch = TITLE_PREFIX_TOOL_RE.exec(title)
-    if (prefixMatch && prefixMatch[1]!.toLowerCase() !== 'other') {
-      return clampString(redact(prefixMatch[1]!), 80)
-    }
+    if (prefixMatch && prefixMatch[1]!.toLowerCase() !== 'other') return clampString(redact(prefixMatch[1]!), 80)
   }
   const kind = raw.kind?.trim()
-  if (kind && kind.toLowerCase() !== 'other') {
-    return clampString(redact(kind), 80)
-  }
-  if (title && title.toLowerCase() !== 'other') {
-    return clampString(redact(title), 64)
-  }
+  if (kind && kind.toLowerCase() !== 'other') return clampString(redact(kind), 80)
+  if (title && title.toLowerCase() !== 'other') return clampString(redact(title), 64)
   return 'tool'
 }
 
@@ -708,21 +494,11 @@ function timingFields(
   raw: AcpRawToolCallState,
   status: 'running' | 'done' | 'error',
 ): { startedAt?: number; endedAt?: number; durationMs?: number } {
-  const startedAt =
-    typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) && raw.startedAt > 0
-      ? raw.startedAt
-      : undefined
-  if (status === 'running') {
-    return startedAt !== undefined ? { startedAt } : {}
-  }
-  const endedAt =
-    typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0
-      ? raw.updatedAt
-      : undefined
-  const durationMs =
-    startedAt !== undefined && endedAt !== undefined && endedAt >= startedAt
-      ? endedAt - startedAt
-      : undefined
+  const validTs = (v: number | undefined) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined)
+  const startedAt = validTs(raw.startedAt)
+  if (status === 'running') return startedAt !== undefined ? { startedAt } : {}
+  const endedAt = validTs(raw.updatedAt)
+  const durationMs = startedAt !== undefined && endedAt !== undefined && endedAt >= startedAt ? endedAt - startedAt : undefined
   return {
     ...(startedAt !== undefined ? { startedAt } : {}),
     ...(endedAt !== undefined ? { endedAt } : {}),
@@ -730,10 +506,14 @@ function timingFields(
   }
 }
 
+function buildValidatedEditMeta(path: string, nodeId: string, diff: ToolEditDiff): Record<string, unknown> | undefined {
+  const candidate: EditToolResult = { path, nodeId, replaced: true, diff }
+  return validateEditToolResult(candidate).ok ? (candidate as unknown as Record<string, unknown>) : undefined
+}
+
 /**
  * Normalize a single ACP tool call into one or more native-aligned `AcpNormalizedToolStep` entries.
- * Multi-file edits (`content[type='diff']`, `*** Begin Patch`, Codex `changes[]`, multi-file unified diffs)
- * split into one `edit` step per touched file (capped at `MAX_SPLIT_EDIT_FILES`) sharing `afterContentIndex`.
+ * Multi-file edits split into one `edit` step per touched file (capped at `MAX_SPLIT_EDIT_FILES`) sharing `afterContentIndex`.
  */
 export function normalizeAcpToolCallSteps(
   raw: AcpRawToolCallState,
@@ -744,78 +524,64 @@ export function normalizeAcpToolCallSteps(
   const inputObj = isJsonObject(parsedInput) ? parsedInput : undefined
   const loc = extractLocationPathAndLine(raw.locations)
   const envelope = unwrapAcpToolOutput(raw.rawOutput, raw.content, raw.outputPreview)
-  const baseStatus = normalizeStatus(raw.status)
-  let status = baseStatus.status
-  let isError = baseStatus.isError
+  let { status, isError } = normalizeStatus(raw.status)
 
   const category = classifyCanonicalTool(raw, inputObj, envelope.diffs)
   const redactedTitle = raw.title?.trim() ? clampString(redact(raw.title.trim()), 200) : undefined
+  const clampResult = (t: string | undefined) =>
+    t !== undefined && t !== '' ? clampString(redact(t), MAX_RESULT_TEXT_CHARS) : undefined
+
+  const makeStep = (
+    toolName: string,
+    input: unknown,
+    resultText: string | undefined,
+    presentationMeta?: Record<string, unknown>,
+    callId = raw.toolCallId,
+  ): AcpNormalizedToolStep => ({
+    callId,
+    toolName,
+    ...(input !== undefined && (!isJsonObject(input) || Object.keys(input).length > 0) ? { input } : {}),
+    status,
+    isError,
+    ...(resultText !== undefined ? { resultText } : {}),
+    ...(presentationMeta !== undefined && Object.keys(presentationMeta).length > 0 ? { presentationMeta } : {}),
+    ...timingFields(raw, status),
+    afterContentIndex,
+  })
 
   if (category === 'bash') {
     const command = extractCommandFromInput(inputObj)
     const cwd = readString(inputObj, 'cwd', 'Cwd', 'workingDirectory', 'working_directory')
     const normalizedInput: Record<string, unknown> = {}
-    if (command !== undefined) {
-      normalizedInput['command'] = clampString(redact(command), MAX_INPUT_STRING_CHARS)
-    } else if (redactedTitle !== undefined) {
-      normalizedInput['title'] = redactedTitle
-    }
-    if (cwd !== undefined) {
-      normalizedInput['cwd'] = clampString(redact(cwd), 512)
-    }
+    if (command !== undefined) normalizedInput['command'] = clampString(redact(command), MAX_INPUT_STRING_CHARS)
+    else if (redactedTitle !== undefined) normalizedInput['title'] = redactedTitle
+    if (cwd !== undefined) normalizedInput['cwd'] = clampString(redact(cwd), 512)
 
-    let exitCode = envelope.exitCode
-    let resultText = envelope.text
+    let { exitCode, text: resultText } = envelope
     if (resultText !== undefined) {
       const header = extractBashExitHeader(resultText)
-      if (exitCode === undefined && header.exitCode !== undefined) {
-        exitCode = header.exitCode
-      }
+      exitCode ??= header.exitCode
       resultText = header.output
     }
-
     if (status !== 'running' && exitCode !== undefined && exitCode !== 0) {
       status = 'error'
       isError = true
     }
 
     const presentationMeta: Record<string, unknown> = {}
-    if (exitCode !== undefined) {
-      presentationMeta['exitCode'] = exitCode
-    }
-    if (envelope.timedOut) {
-      presentationMeta['timedOut'] = true
-    }
-
-    const cleanResult =
-      resultText !== undefined && resultText !== ''
-        ? clampString(redact(resultText), MAX_RESULT_TEXT_CHARS)
-        : undefined
-
-    return [
-      {
-        callId: raw.toolCallId,
-        toolName: 'bash',
-        ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
-        status,
-        isError,
-        ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
-        ...(Object.keys(presentationMeta).length > 0 ? { presentationMeta } : {}),
-        ...timingFields(raw, status),
-        afterContentIndex,
-      },
-    ]
+    if (exitCode !== undefined) presentationMeta['exitCode'] = exitCode
+    if (envelope.timedOut) presentationMeta['timedOut'] = true
+    return [makeStep('bash', normalizedInput, clampResult(resultText), presentationMeta)]
   }
 
   if (category === 'read') {
     const rawPath = extractPathFromInput(inputObj, loc.path)
     const path = rawPath !== undefined ? clampString(redact(rawPath), 1024) : undefined
-    const offset = readPositiveInt(inputObj, 'offset', 'StartLine', 'startLine', 'start_line', 'line') ?? loc.line
+    const offset = readPositiveInt(inputObj, 'offset', ...START_LINE_KEYS) ?? loc.line
     const endLine = readPositiveInt(inputObj, 'EndLine', 'endLine', 'end_line')
     const explicitLimit = readPositiveInt(inputObj, 'limit', 'Limit', 'maxLines', 'max_lines')
     const limit =
-      explicitLimit ??
-      (offset !== undefined && endLine !== undefined && endLine >= offset ? endLine - offset + 1 : undefined)
+      explicitLimit ?? (offset !== undefined && endLine !== undefined && endLine >= offset ? endLine - offset + 1 : undefined)
 
     const normalizedInput: Record<string, unknown> = {}
     if (path !== undefined) normalizedInput['path'] = path
@@ -823,63 +589,24 @@ export function normalizeAcpToolCallSteps(
     if (offset !== undefined) normalizedInput['offset'] = offset
     if (limit !== undefined) normalizedInput['limit'] = limit
 
-    const presentationMeta: Record<string, unknown> | undefined =
-      path !== undefined && nodeId !== undefined ? { path, nodeId } : undefined
-
-    const cleanResult =
-      envelope.text !== undefined && envelope.text !== ''
-        ? clampString(redact(envelope.text), MAX_RESULT_TEXT_CHARS)
-        : undefined
-
-    return [
-      {
-        callId: raw.toolCallId,
-        toolName: 'read',
-        ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
-        status,
-        isError,
-        ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
-        ...(presentationMeta !== undefined ? { presentationMeta } : {}),
-        ...timingFields(raw, status),
-        afterContentIndex,
-      },
-    ]
+    const meta = path !== undefined && nodeId !== undefined ? { path, nodeId } : undefined
+    return [makeStep('read', normalizedInput, clampResult(envelope.text), meta)]
   }
 
   if (category === 'write') {
     const rawPath = extractPathFromInput(inputObj, loc.path)
     const path = rawPath !== undefined ? clampString(redact(rawPath), 1024) : undefined
-    const rawContent = readRawString(inputObj, 'content', 'Content', 'CodeContent', 'file_text', 'text')
-    const content = rawContent !== undefined ? clampString(redact(rawContent), MAX_INPUT_STRING_CHARS) : undefined
-
+    const rawContent = readProp(inputObj, CONTENT_KEYS, isStr)
     const normalizedInput: Record<string, unknown> = {}
     if (path !== undefined) normalizedInput['path'] = path
     else if (redactedTitle !== undefined) normalizedInput['title'] = redactedTitle
-    if (content !== undefined) normalizedInput['content'] = content
+    if (rawContent !== undefined) normalizedInput['content'] = clampString(redact(rawContent), MAX_INPUT_STRING_CHARS)
 
-    const presentationMeta: Record<string, unknown> | undefined =
+    const meta =
       status === 'done' && !isError && path !== undefined && nodeId !== undefined && rawContent !== undefined
         ? { path, nodeId, bytesWritten: Buffer.byteLength(rawContent, 'utf8') }
         : undefined
-
-    const cleanResult =
-      envelope.text !== undefined && envelope.text !== ''
-        ? clampString(redact(envelope.text), MAX_RESULT_TEXT_CHARS)
-        : undefined
-
-    return [
-      {
-        callId: raw.toolCallId,
-        toolName: 'write',
-        ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
-        status,
-        isError,
-        ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
-        ...(presentationMeta !== undefined ? { presentationMeta } : {}),
-        ...timingFields(raw, status),
-        afterContentIndex,
-      },
-    ]
+    return [makeStep('write', normalizedInput, clampResult(envelope.text), meta)]
   }
 
   if (category === 'edit') {
@@ -887,72 +614,44 @@ export function normalizeAcpToolCallSteps(
     const rawPath = extractPathFromInput(inputObj, diffPath ?? loc.path)
     const defaultPath = rawPath !== undefined ? clampString(redact(rawPath), 1024) : undefined
     const inputPairs = extractInputEditPairs(inputObj)
-    const timing = timingFields(raw, status)
-    const cleanResult =
-      envelope.text !== undefined && envelope.text !== ''
-        ? clampString(redact(envelope.text), MAX_RESULT_TEXT_CHARS)
-        : undefined
+    const cleanResult = clampResult(envelope.text)
 
     const resolvedFiles =
       status === 'done' && !isError && nodeId !== undefined
         ? resolveEditFilesForCall(inputObj, envelope, rawPath, loc.line, redact)
         : []
 
-    // Multi-file edits split into one validated `edit` step per touched file (keeping TurnTouchedFilesBar accurate).
     if (resolvedFiles.length > 1 && nodeId !== undefined) {
       const steps: AcpNormalizedToolStep[] = []
       for (let i = 0; i < resolvedFiles.length; i += 1) {
         const entry = resolvedFiles[i]!
-        const stepPath =
-          entry.path !== undefined ? clampString(redact(entry.path), 1024) : defaultPath
+        const stepPath = entry.path !== undefined ? clampString(redact(entry.path), 1024) : defaultPath
         if (stepPath === undefined) continue
-        const candidate: EditToolResult = {
-          path: stepPath,
-          nodeId,
-          replaced: true,
-          diff: entry.diff,
-        }
-        const presentationMeta = validateEditToolResult(candidate).ok
-          ? (candidate as unknown as Record<string, unknown>)
-          : undefined
-        steps.push({
-          callId: `${raw.toolCallId}#${i}`,
-          toolName: 'edit',
-          input: { path: stepPath },
-          status,
-          isError,
-          ...(i === 0 && cleanResult !== undefined ? { resultText: cleanResult } : {}),
-          ...(presentationMeta !== undefined ? { presentationMeta } : {}),
-          ...timing,
-          afterContentIndex,
-        })
+        steps.push(
+          makeStep(
+            'edit',
+            { path: stepPath },
+            i === 0 ? cleanResult : undefined,
+            buildValidatedEditMeta(stepPath, nodeId, entry.diff),
+            `${raw.toolCallId}#${i}`,
+          ),
+        )
       }
       if (steps.length > 0) return steps
     }
 
     const singleFile = resolvedFiles[0]
-    const resolvedPath =
-      singleFile?.path !== undefined ? clampString(redact(singleFile.path), 1024) : defaultPath
-
-    let presentationMeta: Record<string, unknown> | undefined
-    if (status === 'done' && !isError && resolvedPath !== undefined && nodeId !== undefined && singleFile !== undefined) {
-      const candidate: EditToolResult = {
-        path: resolvedPath,
-        nodeId,
-        replaced: true,
-        diff: singleFile.diff,
-      }
-      if (validateEditToolResult(candidate).ok) {
-        presentationMeta = candidate as unknown as Record<string, unknown>
-      }
-    }
+    const resolvedPath = singleFile?.path !== undefined ? clampString(redact(singleFile.path), 1024) : defaultPath
+    const presentationMeta =
+      status === 'done' && !isError && resolvedPath !== undefined && nodeId !== undefined && singleFile !== undefined
+        ? buildValidatedEditMeta(resolvedPath, nodeId, singleFile.diff)
+        : undefined
 
     const normalizedInput: Record<string, unknown> = {}
     if (resolvedPath !== undefined) normalizedInput['path'] = resolvedPath
     else if (redactedTitle !== undefined) normalizedInput['title'] = redactedTitle
 
-    // Keep compact snippet pairs in `input` for pending/error previews; never bloat `input` with whole-file diff snapshots
-    // once a validated `presentationMeta.diff` already carries the exact hunks.
+    // Keep compact snippet pairs in `input` for pending/error previews; avoid bloating once `presentationMeta.diff` exists.
     if (inputPairs.length === 1) {
       normalizedInput['oldText'] = clampString(redact(inputPairs[0]!.oldText), MAX_INPUT_STRING_CHARS)
       normalizedInput['newText'] = clampString(redact(inputPairs[0]!.newText), MAX_INPUT_STRING_CHARS)
@@ -966,25 +665,11 @@ export function normalizeAcpToolCallSteps(
       normalizedInput['newText'] = clampString(redact(envelope.diffs[0]!.newText), MAX_INPUT_STRING_CHARS)
     } else if (presentationMeta === undefined && inputObj !== undefined) {
       for (const [k, v] of Object.entries(inputObj).slice(0, 12)) {
-        if (k === 'path' || k === 'Path' || k === 'file_path' || k === 'filePath' || k === 'filepath' || k === 'TargetFile') continue
-        if (v === undefined) continue
-        normalizedInput[k] = redactAndBoundValue(v, redact)
+        if (!SKIP_EDIT_INPUT_KEYS.has(k) && v !== undefined) normalizedInput[k] = redactAndBoundValue(v, redact)
       }
     }
 
-    return [
-      {
-        callId: raw.toolCallId,
-        toolName: 'edit',
-        ...(Object.keys(normalizedInput).length > 0 ? { input: normalizedInput } : {}),
-        status,
-        isError,
-        ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
-        ...(presentationMeta !== undefined ? { presentationMeta } : {}),
-        ...timing,
-        afterContentIndex,
-      },
-    ]
+    return [makeStep('edit', normalizedInput, cleanResult, presentationMeta)]
   }
 
   // Generic / MCP / search / fetch tools
@@ -997,29 +682,10 @@ export function normalizeAcpToolCallSteps(
   } else if (redactedTitle !== undefined && redactedTitle !== toolName) {
     normalizedInput = { title: redactedTitle }
   }
-
-  const cleanResult =
-    envelope.text !== undefined && envelope.text !== ''
-      ? clampString(redact(envelope.text), MAX_RESULT_TEXT_CHARS)
-      : undefined
-
-  return [
-    {
-      callId: raw.toolCallId,
-      toolName,
-      ...(normalizedInput !== undefined ? { input: normalizedInput } : {}),
-      status,
-      isError,
-      ...(cleanResult !== undefined ? { resultText: cleanResult } : {}),
-      ...timingFields(raw, status),
-      afterContentIndex,
-    },
-  ]
+  return [makeStep(toolName, normalizedInput, clampResult(envelope.text))]
 }
 
-/**
- * Normalize a single ACP tool call into its primary `AcpNormalizedToolStep`.
- */
+/** Normalize a single ACP tool call into its primary `AcpNormalizedToolStep`. */
 export function normalizeAcpToolCall(
   raw: AcpRawToolCallState,
   opts: NormalizeAcpToolCallOptions,

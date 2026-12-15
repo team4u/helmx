@@ -3,105 +3,43 @@
  */
 import type { AskSpec, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
-import {
-  boardProgressOf,
-  isMemberInFlight,
-  isPlainObject,
-  postDigestLine,
-  type BoardMemberView,
-  type BoardViewDoc,
-} from './board-model.ts'
+import { boardProgressOf, isMemberInFlight, isPlainObject, postDigestLine, type BoardMemberView, type BoardViewDoc } from './board-model.ts'
 import { extractMemberTimingFields } from './model-timing.ts'
 import {
-  TRAY_AWAITING_APPROVAL,
-  TRAY_AWAITING_HUMAN,
-  TRAY_LOAD_FAILED_TAG,
-  TRAY_OUTPUT_TAG,
-  TRAY_THINKING_TAG,
-  trayParallelToolsTag,
+  TRAY_AWAITING_APPROVAL, TRAY_AWAITING_HUMAN, TRAY_LOAD_FAILED_TAG, TRAY_OUTPUT_TAG, TRAY_THINKING_TAG, trayParallelToolsTag,
 } from './copy.ts'
 
 export interface SwarmTrayItem {
-  key: string
-  name: string
-  conversationId: number
-  liveState: BoardMemberView['liveState']
-  isBlocked: boolean
-  doing?: string
-  runDurationMs?: number
-  runStartedAt?: number
-  pendingAskSince?: number
-  pendingAskCount?: number
-  turnCount?: number
-  createdAt: number
+  key: string; name: string; conversationId: number; liveState: BoardMemberView['liveState']; isBlocked: boolean
+  doing?: string; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; pendingAskCount?: number
+  turnCount?: number; createdAt: number
 }
-
-export interface SwarmTrayFrontline {
-  from: string
-  to: string
-  kind: string
-  digest: string
-  seq: number
-}
-
+export interface SwarmTrayFrontline { from: string; to: string; kind: string; digest: string; seq: number }
 export interface SwarmTraySummary {
-  items: SwarmTrayItem[]
-  workingCount: number
-  blockedCount: number
-  frontline: SwarmTrayFrontline | undefined
-  groupStartedAt?: number
-  doneCount: number
-  activeCount: number
+  items: SwarmTrayItem[]; workingCount: number; blockedCount: number; frontline: SwarmTrayFrontline | undefined
+  groupStartedAt?: number; doneCount: number; activeCount: number
 }
 
-function sortInFlightMembersById<T extends BoardMemberView>(members: readonly T[]): T[] {
-  return [...members].sort(
-    (a, b) =>
-      a.conversationId - b.conversationId ||
-      (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-  )
-}
-
-export function buildSwarmTraySummary(
-  view: BoardViewDoc,
-  conversations: ReadonlyArray<ConversationSummary>,
-): SwarmTraySummary {
+export function buildSwarmTraySummary(view: BoardViewDoc, conversations: ReadonlyArray<ConversationSummary>): SwarmTraySummary {
   const summaryById = new Map(conversations.map((c) => [c.id, c]))
-  const items: SwarmTrayItem[] = sortInFlightMembersById(view.members.filter(isMemberInFlight)).map((member) => {
-    const summary = summaryById.get(member.conversationId)
-    const doing = summary?.doing?.trim() || (typeof member.doing === 'string' ? member.doing.trim() : '') || undefined
-    return {
-      key: member.name,
-      name: member.name,
-      conversationId: member.conversationId,
-      liveState: member.liveState,
-      isBlocked: member.liveState === 'blocked',
-      ...(doing !== undefined ? { doing } : {}),
-      ...extractMemberTimingFields(member, summary, view.group.status),
-      createdAt: member.createdAt,
-    }
-  })
-
+  const items: SwarmTrayItem[] = [...view.members.filter(isMemberInFlight)]
+    .sort((a, b) => a.conversationId - b.conversationId || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((member) => {
+      const summary = summaryById.get(member.conversationId)
+      const doing = summary?.doing?.trim() || (typeof member.doing === 'string' ? member.doing.trim() : '') || undefined
+      return {
+        key: member.name, name: member.name, conversationId: member.conversationId, liveState: member.liveState,
+        isBlocked: member.liveState === 'blocked', ...(doing !== undefined ? { doing } : {}),
+        ...extractMemberTimingFields(member, summary, view.group.status), createdAt: member.createdAt,
+      }
+    })
   const latest = view.posts[view.posts.length - 1]
   const frontline: SwarmTrayFrontline | undefined = latest
-    ? {
-        from: latest.from,
-        to: latest.resolvedTargets[0] ?? latest.to[0] ?? '',
-        kind: latest.kind,
-        digest: postDigestLine(latest.body, 90),
-        seq: latest.seq,
-      }
-    : undefined
-
+    ? { from: latest.from, to: latest.resolvedTargets[0] ?? latest.to[0] ?? '', kind: latest.kind, digest: postDigestLine(latest.body, 90), seq: latest.seq } : undefined
   const progress = boardProgressOf(view.members)
   return {
-    items,
-    workingCount: items.filter((i) => !i.isBlocked).length,
-    blockedCount: items.filter((i) => i.isBlocked).length,
-    frontline,
-    ...(view.group.createdAt > 0 ? { groupStartedAt: view.group.createdAt } : {}),
-    doneCount: progress.done,
-    activeCount: progress.total,
+    items, workingCount: items.filter((i) => !i.isBlocked).length, blockedCount: items.filter((i) => i.isBlocked).length,
+    frontline, ...(view.group.createdAt > 0 ? { groupStartedAt: view.group.createdAt } : {}), doneCount: progress.done, activeCount: progress.total,
   }
 }
 
@@ -112,10 +50,7 @@ const firstLineCompact = (text: string, maxChars = 100): string => {
 
 function lastMeaningfulLine(text: string): string | undefined {
   const lines = text.split('\n')
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = (lines[i] ?? '').trim()
-    if (line !== '') return line.replace(/^[#-]+\s+/, '')
-  }
+  for (let i = lines.length - 1; i >= 0; i -= 1) { const line = (lines[i] ?? '').trim(); if (line !== '') return line.replace(/^[#-]+\s+/, '') }
   return undefined
 }
 
@@ -128,54 +63,23 @@ function formatRunningToolSnippet(toolName: string, input: unknown): string {
 }
 
 export function resolveSwarmTrayLiveSnippet(
-  input: {
-    isBlocked: boolean
-    summary?: ConversationSummary
-    live?: ConversationLive
-    pendingAsk?: Pick<AskSpec, 'title' | 'description'>
-    detailError?: string
-    fallbackDoing?: string
-  },
+  input: { isBlocked: boolean; summary?: ConversationSummary; live?: ConversationLive; pendingAsk?: Pick<AskSpec, 'title' | 'description'>; detailError?: string; fallbackDoing?: string },
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): string | undefined {
-  if (input.detailError !== undefined) {
-    return `${resolveLocalizedText(TRAY_LOAD_FAILED_TAG, locale)}: ${firstLineCompact(input.detailError)}`
-  }
-  if (
-    input.isBlocked ||
-    input.pendingAsk !== undefined ||
-    (input.summary?.pendingAskCount ?? 0) > 0 ||
-    input.summary?.status === 'blocked'
-  ) {
-    const askTitle =
-      input.pendingAsk?.title !== undefined
-        ? resolveLocalizedText(input.pendingAsk.title, locale).trim()
-        : ''
-    const askDesc =
-      input.pendingAsk?.description !== undefined
-        ? resolveLocalizedText(input.pendingAsk.description, locale).trim()
-        : ''
-    const raw =
-      askTitle ||
-      askDesc ||
-      input.summary?.doing ||
-      input.fallbackDoing ||
-      resolveLocalizedText(TRAY_AWAITING_HUMAN, locale)
+  if (input.detailError !== undefined) return `${resolveLocalizedText(TRAY_LOAD_FAILED_TAG, locale)}: ${firstLineCompact(input.detailError)}`
+  if (input.isBlocked || input.pendingAsk !== undefined || (input.summary?.pendingAskCount ?? 0) > 0 || input.summary?.status === 'blocked') {
+    const raw = (input.pendingAsk?.title !== undefined ? resolveLocalizedText(input.pendingAsk.title, locale).trim() : '') ||
+      (input.pendingAsk?.description !== undefined ? resolveLocalizedText(input.pendingAsk.description, locale).trim() : '') ||
+      input.summary?.doing || input.fallbackDoing || resolveLocalizedText(TRAY_AWAITING_HUMAN, locale)
     return `${resolveLocalizedText(TRAY_AWAITING_APPROVAL, locale)}: ${firstLineCompact(raw)}`
   }
-
   const runningTools = (input.live?.tools ?? []).filter((t) => t.status === 'running')
   if (runningTools.length === 1) return formatRunningToolSnippet(runningTools[0]!.toolName, runningTools[0]!.input)
-  if (runningTools.length > 1) {
-    const names = runningTools.slice(0, 2).map((t) => formatRunningToolSnippet(t.toolName, t.input)).join(' · ')
-    return `${trayParallelToolsTag(runningTools.length, locale)}: ${names}`
-  }
-
+  if (runningTools.length > 1) return `${trayParallelToolsTag(runningTools.length, locale)}: ${runningTools.slice(0, 2).map((t) => formatRunningToolSnippet(t.toolName, t.input)).join(' · ')}`
   const liveText = input.live?.text ? lastMeaningfulLine(input.live.text) : undefined
   if (liveText) return `${resolveLocalizedText(TRAY_OUTPUT_TAG, locale)}: ${firstLineCompact(liveText)}`
   const liveThinking = input.live?.thinking ? lastMeaningfulLine(input.live.thinking) : undefined
   if (liveThinking) return `${resolveLocalizedText(TRAY_THINKING_TAG, locale)}: ${firstLineCompact(liveThinking)}`
-
   const doing = input.summary?.doing?.trim() || input.fallbackDoing?.trim()
   return doing ? firstLineCompact(doing) : undefined
 }

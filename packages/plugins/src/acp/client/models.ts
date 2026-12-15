@@ -97,10 +97,8 @@ export const ACP_AGENT_PRESETS: ReadonlyArray<AcpAgentPreset> = [
   },
 ]
 
-export function findAcpAgentPreset(presetId: string | undefined): AcpAgentPreset | undefined {
-  if (!presetId) return undefined
-  return ACP_AGENT_PRESETS.find((p) => p.presetId === presetId)
-}
+export const findAcpAgentPreset = (presetId: string | undefined): AcpAgentPreset | undefined =>
+  presetId ? ACP_AGENT_PRESETS.find((p) => p.presetId === presetId) : undefined
 
 export function allocateUniqueAgentId(baseId: string, existingIds: ReadonlyArray<string>): string {
   const taken = new Set(existingIds)
@@ -132,61 +130,38 @@ export interface AcpAgentDraft {
   command: string
   argsText: string
   envRows: EnvRowDraft[]
-  /** Write-only new/updated secret env inputs (never populated with existing secret values). */
   secretWriteRows: EnvRowDraft[]
-  /** Existing stored secret key names marked for deletion (`null` on save). */
   secretDeleteKeys: string[]
   approvalMode: AcpApprovalMode
   idleTimeoutSec: string
   maxConcurrentSessions: string
-  /** Union of probed models and currently selected models available for checkbox toggling. */
   candidateModels: AcpModelOption[]
   selectedModelIds: string[]
   defaultModelId: string
   defaultThinkingLevel: string
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v)
-
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const asStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
-const asNum = (v: unknown): number | undefined =>
-  typeof v === 'number' && Number.isFinite(v) ? v : undefined
+const asTrim = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined)
+const asNum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 
 export const AGENT_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,31}$/
-
-export function isAbsolutePathInput(value: string): boolean {
-  if (value.startsWith('/')) return true
-  if (/^[A-Za-z]:[\\/]/.test(value)) return true
-  if (/^\\\\[^\\]+\\[^\\]+/.test(value)) return true
-  return false
-}
-
-export function parseArgsText(text: string): string[] {
-  return text
-    .split(/\s+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0)
-}
-
 const INLINE_MODEL_EFFORT_RE = /^(.+)-(minimal|low|medium|high|xhigh|max)$/i
 
+export const isAbsolutePathInput = (value: string): boolean =>
+  value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\]+\\[^\\]+/.test(value)
+
+export const parseArgsText = (text: string): string[] => text.split(/\s+/).map((s) => s.trim()).filter(Boolean)
+
 export function hasInlineModelEffort(modelId: string): boolean {
-  const trimmed = modelId.trim()
-  if (trimmed === '') return false
-  const match = INLINE_MODEL_EFFORT_RE.exec(trimmed)
-  if (!match) return false
-  return match[1]!.trim() !== ''
+  const match = INLINE_MODEL_EFFORT_RE.exec(modelId.trim())
+  return Boolean(match?.[1]?.trim())
 }
 
-export function isLockedInlineModelOption(
-  model: Pick<AcpModelOption, 'id' | 'effortModelIds'>,
-): boolean {
+export function isLockedInlineModelOption(model: Pick<AcpModelOption, 'id' | 'effortModelIds'>): boolean {
   if (!hasInlineModelEffort(model.id)) return false
-  if (!model.effortModelIds) return true
-  return !Object.entries(model.effortModelIds).some(
-    ([k, v]) => k.trim() !== '' && typeof v === 'string' && v.trim() !== '',
-  )
+  return !model.effortModelIds || !Object.entries(model.effortModelIds).some(([k, v]) => k.trim() !== '' && typeof v === 'string' && v.trim() !== '')
 }
 
 export function parseModelOptions(raw: unknown): AcpModelOption[] {
@@ -195,68 +170,38 @@ export function parseModelOptions(raw: unknown): AcpModelOption[] {
   const out: AcpModelOption[] = []
   for (const item of raw) {
     if (!isRecord(item)) continue
-    const id = asStr(item['id'])?.trim() ?? ''
-    if (id === '' || seen.has(id)) continue
+    const id = asTrim(item['id'])
+    if (!id || seen.has(id)) continue
     seen.add(id)
-
-    const rawDisplayName = asStr(item['displayName'])?.trim()
-    const displayName = rawDisplayName && rawDisplayName !== '' ? rawDisplayName : undefined
 
     let effortModelIds: Record<string, string> | undefined
     if (isRecord(item['effortModelIds'])) {
-      const sanitizedMap: Record<string, string> = {}
+      const map: Record<string, string> = {}
       for (const [k, v] of Object.entries(item['effortModelIds'])) {
         const key = k.trim().toLowerCase()
         const val = typeof v === 'string' ? v.trim() : ''
-        if (key !== '' && val !== '') {
-          sanitizedMap[key] = val
-        }
+        if (key && val) map[key] = val
       }
-      if (Object.keys(sanitizedMap).length > 0) {
-        effortModelIds = sanitizedMap
-      }
+      if (Object.keys(map).length > 0) effortModelIds = map
     }
 
-    const lockedInline = hasInlineModelEffort(id) && effortModelIds === undefined
-
-    const rawThinkingOptionId = asStr(item['thinkingOptionId'])?.trim()
-    const thinkingOptionId =
-      !lockedInline && rawThinkingOptionId && rawThinkingOptionId !== '' ? rawThinkingOptionId : undefined
-
+    const lockedInline = hasInlineModelEffort(id) && !effortModelIds
+    const thinkingOptionId = !lockedInline ? asTrim(item['thinkingOptionId']) : undefined
     const supportedThinkingValues =
       !lockedInline && Array.isArray(item['supportedThinkingValues'])
-        ? [
-            ...new Set(
-              item['supportedThinkingValues']
-                .filter((v): v is string => typeof v === 'string')
-                .map((v) => v.trim())
-                .filter((v) => v.length > 0),
-            ),
-          ]
+        ? [...new Set(item['supportedThinkingValues'].filter((v): v is string => typeof v === 'string').map((v) => v.trim()).filter(Boolean))]
         : undefined
-
-    const rawDefaultEffort = asStr(item['defaultEffort'])?.trim()
-    const normalizedDefaultEffort =
-      !lockedInline && rawDefaultEffort && rawDefaultEffort !== '' ? rawDefaultEffort.toLowerCase() : undefined
-    const validEffortValues =
-      supportedThinkingValues && supportedThinkingValues.length > 0
-        ? supportedThinkingValues
-        : effortModelIds
-          ? Object.keys(effortModelIds)
-          : undefined
-    const defaultEffort =
-      normalizedDefaultEffort !== undefined &&
-      validEffortValues !== undefined &&
-      validEffortValues.some((v) => v.toLowerCase() === normalizedDefaultEffort)
-        ? normalizedDefaultEffort
-        : undefined
-
+    const normDefault = !lockedInline ? asTrim(item['defaultEffort'])?.toLowerCase() : undefined
+    const validEfforts = supportedThinkingValues?.length ? supportedThinkingValues : effortModelIds ? Object.keys(effortModelIds) : undefined
+    const defaultEffort = normDefault && validEfforts?.some((v) => v.toLowerCase() === normDefault) ? normDefault : undefined
     const contextWindow = asNum(item['contextWindow'])
+    const displayName = asTrim(item['displayName'])
+
     out.push({
       id,
       ...(displayName ? { displayName } : {}),
       ...(thinkingOptionId ? { thinkingOptionId } : {}),
-      ...(supportedThinkingValues && supportedThinkingValues.length > 0 ? { supportedThinkingValues } : {}),
+      ...(supportedThinkingValues?.length ? { supportedThinkingValues } : {}),
       ...(effortModelIds ? { effortModelIds } : {}),
       ...(defaultEffort ? { defaultEffort } : {}),
       ...(contextWindow !== undefined && contextWindow > 0 ? { contextWindow } : {}),
@@ -276,34 +221,22 @@ export function parseAgentsDoc(raw: unknown): AcpAgentConfig[] {
     if (!id || !name || !command) continue
     const env: Record<string, string> = {}
     if (isRecord(item['env'])) {
-      for (const [k, v] of Object.entries(item['env'])) {
-        if (typeof v === 'string') env[k] = v
-      }
+      for (const [k, v] of Object.entries(item['env'])) if (typeof v === 'string') env[k] = v
     }
-    const secretEnvKeys = Array.isArray(item['secretEnvKeys'])
-      ? item['secretEnvKeys'].filter((k): k is string => typeof k === 'string')
-      : []
-    const lastProbeRaw = isRecord(item['lastProbe']) ? item['lastProbe'] : undefined
+    const lp = isRecord(item['lastProbe']) ? item['lastProbe'] : undefined
     const lastProbe: AcpProbeSnapshot | undefined =
-      lastProbeRaw &&
-      typeof lastProbeRaw['at'] === 'number' &&
-      typeof lastProbeRaw['nodeId'] === 'string' &&
-      typeof lastProbeRaw['ok'] === 'boolean'
+      lp && typeof lp['at'] === 'number' && typeof lp['nodeId'] === 'string' && typeof lp['ok'] === 'boolean'
         ? {
-            at: lastProbeRaw['at'],
-            nodeId: lastProbeRaw['nodeId'],
-            ok: lastProbeRaw['ok'],
-            ...(asStr(lastProbeRaw['agentVersion']) ? { agentVersion: asStr(lastProbeRaw['agentVersion']) } : {}),
-            ...(typeof lastProbeRaw['resumable'] === 'boolean' ? { resumable: lastProbeRaw['resumable'] } : {}),
-            ...(typeof lastProbeRaw['loadable'] === 'boolean' ? { loadable: lastProbeRaw['loadable'] } : {}),
-            ...(typeof lastProbeRaw['supportsImages'] === 'boolean'
-              ? { supportsImages: lastProbeRaw['supportsImages'] }
-              : {}),
-            ...(typeof lastProbeRaw['supportsMcpHttp'] === 'boolean'
-              ? { supportsMcpHttp: lastProbeRaw['supportsMcpHttp'] }
-              : {}),
-            availableModels: parseModelOptions(lastProbeRaw['availableModels']),
-            ...(asStr(lastProbeRaw['error']) ? { error: asStr(lastProbeRaw['error']) } : {}),
+            at: lp['at'],
+            nodeId: lp['nodeId'],
+            ok: lp['ok'],
+            ...(asStr(lp['agentVersion']) ? { agentVersion: asStr(lp['agentVersion']) } : {}),
+            ...(typeof lp['resumable'] === 'boolean' ? { resumable: lp['resumable'] } : {}),
+            ...(typeof lp['loadable'] === 'boolean' ? { loadable: lp['loadable'] } : {}),
+            ...(typeof lp['supportsImages'] === 'boolean' ? { supportsImages: lp['supportsImages'] } : {}),
+            ...(typeof lp['supportsMcpHttp'] === 'boolean' ? { supportsMcpHttp: lp['supportsMcpHttp'] } : {}),
+            availableModels: parseModelOptions(lp['availableModels']),
+            ...(asStr(lp['error']) ? { error: asStr(lp['error']) } : {}),
           }
         : undefined
 
@@ -312,13 +245,11 @@ export function parseAgentsDoc(raw: unknown): AcpAgentConfig[] {
       name,
       enabled: item['enabled'] === true,
       defaultNodeId: asStr(item['defaultNodeId']) ?? 'local',
-      ...(asStr(item['defaultCwd'])?.trim() ? { defaultCwd: asStr(item['defaultCwd'])!.trim() } : {}),
+      ...(asTrim(item['defaultCwd']) ? { defaultCwd: asTrim(item['defaultCwd']) } : {}),
       command,
-      args: Array.isArray(item['args'])
-        ? item['args'].filter((a): a is string => typeof a === 'string')
-        : [],
+      args: Array.isArray(item['args']) ? item['args'].filter((a): a is string => typeof a === 'string') : [],
       env,
-      secretEnvKeys,
+      secretEnvKeys: Array.isArray(item['secretEnvKeys']) ? item['secretEnvKeys'].filter((k): k is string => typeof k === 'string') : [],
       approvalMode: item['approvalMode'] === 'ask' ? 'ask' : 'auto',
       idleTimeoutSec: asNum(item['idleTimeoutSec']) ?? 600,
       maxConcurrentSessions: asNum(item['maxConcurrentSessions']) ?? 4,
@@ -335,117 +266,77 @@ export function parseStatusDoc(raw: unknown): Record<string, AcpStatusCounts> {
   if (!isRecord(raw) || !isRecord(raw['byAgent'])) return {}
   const out: Record<string, AcpStatusCounts> = {}
   for (const [id, entry] of Object.entries(raw['byAgent'])) {
-    if (!isRecord(entry)) continue
-    out[id] = {
-      active: asNum(entry['active']) ?? 0,
-      idle: asNum(entry['idle']) ?? 0,
-    }
+    if (isRecord(entry)) out[id] = { active: asNum(entry['active']) ?? 0, idle: asNum(entry['idle']) ?? 0 }
   }
   return out
 }
 
-export function synthesizeAgentRows(
-  agents: readonly AcpAgentConfig[],
-  statusByAgent: Record<string, AcpStatusCounts>,
-): AcpAgentRow[] {
+export function synthesizeAgentRows(agents: readonly AcpAgentConfig[], statusByAgent: Record<string, AcpStatusCounts>): AcpAgentRow[] {
   return agents.map((agent) => {
     const counts = statusByAgent[agent.id] ?? { active: 0, idle: 0 }
-    const statusTone: StatusLightTone = !agent.enabled
-      ? 'idle'
-      : counts.active > 0
-        ? 'working'
-        : agent.selectedModels.length === 0
-          ? 'blocked'
-          : 'done'
-    return {
-      ...agent,
-      activeExecutions: counts.active,
-      warmIdleProcesses: counts.idle,
-      statusTone,
-    }
+    const statusTone: StatusLightTone = !agent.enabled ? 'idle' : counts.active > 0 ? 'working' : agent.selectedModels.length === 0 ? 'blocked' : 'done'
+    return { ...agent, activeExecutions: counts.active, warmIdleProcesses: counts.idle, statusTone }
   })
 }
 
-export function mergeCandidateModels(
-  existing: readonly AcpModelOption[],
-  incoming: readonly AcpModelOption[],
-): AcpModelOption[] {
+export function mergeCandidateModels(existing: readonly AcpModelOption[], incoming: readonly AcpModelOption[]): AcpModelOption[] {
   const byId = new Map<string, AcpModelOption>()
   for (const m of existing) byId.set(m.id, m)
   for (const m of incoming) byId.set(m.id, m)
   return [...byId.values()]
 }
 
-export function createEmptyDraft(): AcpAgentDraft {
-  return {
-    id: '',
-    name: '',
-    enabled: true,
-    defaultNodeId: 'local',
-    defaultCwd: '',
-    command: '',
-    argsText: '',
-    envRows: [],
-    secretWriteRows: [],
-    secretDeleteKeys: [],
-    approvalMode: 'auto',
-    idleTimeoutSec: '600',
-    maxConcurrentSessions: '4',
-    candidateModels: [],
-    selectedModelIds: [],
-    defaultModelId: '',
-    defaultThinkingLevel: '',
-  }
-}
+export const createEmptyDraft = (): AcpAgentDraft => ({
+  id: '',
+  name: '',
+  enabled: true,
+  defaultNodeId: 'local',
+  defaultCwd: '',
+  command: '',
+  argsText: '',
+  envRows: [],
+  secretWriteRows: [],
+  secretDeleteKeys: [],
+  approvalMode: 'auto',
+  idleTimeoutSec: '600',
+  maxConcurrentSessions: '4',
+  candidateModels: [],
+  selectedModelIds: [],
+  defaultModelId: '',
+  defaultThinkingLevel: '',
+})
 
-export function applyPresetToDraft(
-  base: AcpAgentDraft,
-  preset: AcpAgentPreset,
-  existingIds: ReadonlyArray<string>,
-): AcpAgentDraft {
-  return {
-    ...base,
-    id: allocateUniqueAgentId(preset.defaultId, existingIds),
-    name: preset.defaultName,
-    command: preset.command,
-    argsText: preset.argsText,
-    envRows: preset.envRows.map((row) => ({ ...row })),
-    secretWriteRows: [],
-    secretDeleteKeys: [],
-    candidateModels: [],
-    selectedModelIds: [],
-    defaultModelId: '',
-    defaultThinkingLevel: '',
-  }
-}
+export const applyPresetToDraft = (base: AcpAgentDraft, preset: AcpAgentPreset, existingIds: ReadonlyArray<string>): AcpAgentDraft => ({
+  ...base,
+  id: allocateUniqueAgentId(preset.defaultId, existingIds),
+  name: preset.defaultName,
+  command: preset.command,
+  argsText: preset.argsText,
+  envRows: preset.envRows.map((r) => ({ ...r })),
+  secretWriteRows: [],
+  secretDeleteKeys: [],
+  candidateModels: [],
+  selectedModelIds: [],
+  defaultModelId: '',
+  defaultThinkingLevel: '',
+})
 
-export function createDraftFromPreset(
-  presetId: string | undefined,
-  existingIds: ReadonlyArray<string>,
-): AcpAgentDraft {
+export function createDraftFromPreset(presetId: string | undefined, existingIds: ReadonlyArray<string>): AcpAgentDraft {
   const preset = findAcpAgentPreset(presetId)
-  if (!preset) return createEmptyDraft()
-  return applyPresetToDraft(createEmptyDraft(), preset, existingIds)
+  return preset ? applyPresetToDraft(createEmptyDraft(), preset, existingIds) : createEmptyDraft()
 }
 
 export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {
   const sanitizedProbed = parseModelOptions(agent.lastProbe?.availableModels ?? [])
   const sanitizedSelected = parseModelOptions(agent.selectedModels)
-  const probedById = new Map(sanitizedProbed.map((m) => [m.id, m]))
-  const candidates = [
-    ...sanitizedProbed,
-    ...sanitizedSelected.filter((m) => !probedById.has(m.id)),
-  ]
-  const selectedIdSet = new Set(sanitizedSelected.map((m) => m.id))
+  const probedIds = new Set(sanitizedProbed.map((m) => m.id))
+  const candidates = [...sanitizedProbed, ...sanitizedSelected.filter((m) => !probedIds.has(m.id))]
+  const selectedIds = new Set(sanitizedSelected.map((m) => m.id))
   const defaultModelId = agent.defaultModelId ?? sanitizedSelected[0]?.id ?? ''
-  const activeDefaultModel =
-    candidates.find((m) => m.id === defaultModelId && selectedIdSet.has(m.id)) ??
-    candidates.find((m) => selectedIdSet.has(m.id))
-  const supported = activeDefaultModel?.supportedThinkingValues ?? []
-  const nextDefaultThinkingLevel =
-    supported.length > 0 &&
-    agent.defaultThinkingLevel !== undefined &&
-    supported.some((v) => v.toLowerCase() === agent.defaultThinkingLevel!.toLowerCase())
+  const activeDefault = candidates.find((m) => m.id === defaultModelId && selectedIds.has(m.id)) ?? candidates.find((m) => selectedIds.has(m.id))
+  const supported = activeDefault?.supportedThinkingValues ?? []
+  const nextThinking =
+    supported.length > 0 && agent.defaultThinkingLevel && supported.some((v) => v.toLowerCase() === agent.defaultThinkingLevel!.toLowerCase())
       ? agent.defaultThinkingLevel
       : ''
   return {
@@ -465,61 +356,35 @@ export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {
     candidateModels: candidates,
     selectedModelIds: sanitizedSelected.map((m) => m.id),
     defaultModelId,
-    defaultThinkingLevel: nextDefaultThinkingLevel,
+    defaultThinkingLevel: nextThinking,
   }
 }
 
-export function buildNodeOptions(
-  nodes: HostNodesSlice | undefined,
-  currentNodeId: string,
-  locale: HelmxLocale,
-): SelectOption[] {
+export function buildNodeOptions(nodes: HostNodesSlice | undefined, currentNodeId: string, locale: HelmxLocale): SelectOption[] {
   const seen = new Set<string>()
   const options: SelectOption[] = []
-  const list = nodes ?? []
-  for (const n of list) {
+  for (const n of nodes ?? []) {
     seen.add(n.id)
-    const statusText = n.online
-      ? (locale === 'zh-CN' ? '在线' : 'online')
-      : (locale === 'zh-CN' ? '离线' : 'offline')
-    options.push({
-      value: n.id,
-      label: n.id === 'local' ? `local (${statusText})` : `${n.id} (${statusText})`,
-    })
+    const statusText = n.online ? (locale === 'zh-CN' ? '在线' : 'online') : locale === 'zh-CN' ? '离线' : 'offline'
+    options.push({ value: n.id, label: `${n.id} (${statusText})` })
   }
   if (!seen.has('local')) {
     options.unshift({ value: 'local', label: 'local' })
     seen.add('local')
   }
-  if (currentNodeId !== '' && !seen.has(currentNodeId)) {
-    options.push({ value: currentNodeId, label: currentNodeId })
-  }
+  if (currentNodeId && !seen.has(currentNodeId)) options.push({ value: currentNodeId, label: currentNodeId })
   return options
 }
 
-export function buildSavePayloadFromDraft(draft: AcpAgentDraft): {
-  ok: true
-  payload: Record<string, unknown>
-} | {
-  ok: false
-  error: string
-} {
+export function buildSavePayloadFromDraft(draft: AcpAgentDraft): { ok: true; payload: Record<string, unknown> } | { ok: false; error: string } {
   const id = draft.id.trim()
-  if (!AGENT_ID_REGEX.test(id)) {
-    return { ok: false, error: 'Invalid agent ID (use lowercase a-z, 0-9, -, _ starting with a-z/0-9).' }
-  }
+  if (!AGENT_ID_REGEX.test(id)) return { ok: false, error: 'Invalid agent ID (use lowercase a-z, 0-9, -, _ starting with a-z/0-9).' }
   const name = draft.name.trim()
-  if (name === '') {
-    return { ok: false, error: 'Display name is required.' }
-  }
+  if (!name) return { ok: false, error: 'Display name is required.' }
   const command = draft.command.trim()
-  if (command === '') {
-    return { ok: false, error: 'CLI command is required.' }
-  }
+  if (!command) return { ok: false, error: 'CLI command is required.' }
   const defaultCwd = draft.defaultCwd.trim()
-  if (defaultCwd !== '' && !isAbsolutePathInput(defaultCwd)) {
-    return { ok: false, error: 'Default working directory must be an absolute path (or leave empty).' }
-  }
+  if (defaultCwd && !isAbsolutePathInput(defaultCwd)) return { ok: false, error: 'Default working directory must be an absolute path (or leave empty).' }
   const idleTimeoutSec = Number.parseInt(draft.idleTimeoutSec, 10)
   if (!Number.isSafeInteger(idleTimeoutSec) || idleTimeoutSec < 30 || idleTimeoutSec > 7200) {
     return { ok: false, error: 'Idle timeout must be an integer between 30 and 7200 seconds.' }
@@ -530,42 +395,23 @@ export function buildSavePayloadFromDraft(draft: AcpAgentDraft): {
   }
 
   const env: Record<string, string> = {}
-  for (const row of draft.envRows) {
-    const k = row.key.trim()
-    if (k !== '') env[k] = row.value
-  }
+  for (const row of draft.envRows) if (row.key.trim()) env[row.key.trim()] = row.value
 
   const secretEnv: Record<string, string | null> = {}
-  for (const delKey of draft.secretDeleteKeys) {
-    secretEnv[delKey] = null
-  }
-  for (const row of draft.secretWriteRows) {
-    const k = row.key.trim()
-    if (k !== '' && row.value !== '') {
-      secretEnv[k] = row.value
-    }
-  }
+  for (const delKey of draft.secretDeleteKeys) secretEnv[delKey] = null
+  for (const row of draft.secretWriteRows) if (row.key.trim() && row.value !== '') secretEnv[row.key.trim()] = row.value
 
   const candidateById = new Map(parseModelOptions(draft.candidateModels).map((m) => [m.id, m]))
   const selectedModels: AcpModelOption[] = []
   for (const modelId of draft.selectedModelIds) {
     const found = candidateById.get(modelId)
     if (found) selectedModels.push(found)
-    else if (modelId.trim() !== '') selectedModels.push({ id: modelId.trim() })
+    else if (modelId.trim()) selectedModels.push({ id: modelId.trim() })
   }
 
-  const defaultModelId =
-    draft.defaultModelId !== '' && selectedModels.some((m) => m.id === draft.defaultModelId)
-      ? draft.defaultModelId
-      : selectedModels[0]?.id
-
-  const activeDefaultModel = defaultModelId
-    ? selectedModels.find((m) => m.id === defaultModelId)
-    : undefined
-  const activeSupportsThinking =
-    activeDefaultModel?.supportedThinkingValues !== undefined &&
-    activeDefaultModel.supportedThinkingValues.length > 0
-  const defaultThinkingLevel = activeSupportsThinking ? draft.defaultThinkingLevel.trim() : ''
+  const defaultModelId = draft.defaultModelId && selectedModels.some((m) => m.id === draft.defaultModelId) ? draft.defaultModelId : selectedModels[0]?.id
+  const activeDefault = defaultModelId ? selectedModels.find((m) => m.id === defaultModelId) : undefined
+  const defaultThinkingLevel = activeDefault?.supportedThinkingValues?.length ? draft.defaultThinkingLevel.trim() : ''
 
   return {
     ok: true,
@@ -574,7 +420,7 @@ export function buildSavePayloadFromDraft(draft: AcpAgentDraft): {
       name,
       enabled: draft.enabled,
       defaultNodeId: draft.defaultNodeId || 'local',
-      ...(defaultCwd !== '' ? { defaultCwd } : {}),
+      ...(defaultCwd ? { defaultCwd } : {}),
       command,
       args: parseArgsText(draft.argsText),
       env,
@@ -584,7 +430,7 @@ export function buildSavePayloadFromDraft(draft: AcpAgentDraft): {
       maxConcurrentSessions,
       selectedModels,
       ...(defaultModelId ? { defaultModelId } : {}),
-      ...(defaultThinkingLevel !== '' ? { defaultThinkingLevel } : {}),
+      ...(defaultThinkingLevel ? { defaultThinkingLevel } : {}),
     },
   }
 }

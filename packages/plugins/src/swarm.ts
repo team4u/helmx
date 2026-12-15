@@ -2,47 +2,33 @@
  * builtin:swarm — on-demand single-board multi-agent peer collaboration plugin.
  */
 import {
-  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
-  HelmxError,
-  type ConversationSummary,
-  type DispatchToolsCapability,
-  type ExternalAgentContextCapability,
-  type MaybePromise,
-  type PluginDefinition,
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError,
+  type ConversationSummary, type DispatchToolsCapability, type ExternalAgentContextCapability,
+  type MaybePromise, type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { asDeletedConversationId, createKeyedQueue, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID,
-  EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
-  WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID,
+  EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID,
   type ConversationDepthCapability, type ConversationSpawnGuardCapability, type ExternalMcpExtraActionsCapability,
   type PlanningOrchestrationToolsCapability,
 } from './contracts.js'
 import {
-  ACTIVE_SWARM_GROUP_SECTION_ID,
-  BOARD_BADGES_DOC_NAME, BOARD_VIEW_DOC_NAME, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
-  asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError,
-  memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
+  ACTIVE_SWARM_GROUP_SECTION_ID, BOARD_BADGES_DOC_NAME, BOARD_VIEW_DOC_NAME, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
+  asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError, memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
   type BoardBadgesDoc, type BoardViewDoc, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
   type SwarmConfig, type SwarmCoordinator, type SwarmDocs, type SwarmIndexDoc, type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
 import { registerSwarmActions } from './swarm/actions.js'
 import { isWorkerBusy } from './swarm/actions-group.js'
-import {
-  activeSwarmGroupExternalCoordinatorSection,
-  activeSwarmGroupExternalWorkerSection,
-  registerSwarmHooks,
-} from './swarm/hooks.js'
+import { activeSwarmGroupExternalCoordinatorSection, activeSwarmGroupExternalWorkerSection, registerSwarmHooks } from './swarm/hooks.js'
 import { registerSwarmUi } from './swarm/ui.js'
 
 const DEFAULT_ABORT_SETTLE_TIMEOUT_MS = 5_000
 const SWARM_WORKER_EXTRA_MCP_ACTIONS = [
-  `${SWARM_PLUGIN_ID}.board_read`,
-  `${SWARM_PLUGIN_ID}.board_post`,
-  `${SWARM_PLUGIN_ID}.board_status`,
-  `${SWARM_PLUGIN_ID}.inspect_worker`,
+  `${SWARM_PLUGIN_ID}.board_read`, `${SWARM_PLUGIN_ID}.board_post`, `${SWARM_PLUGIN_ID}.board_status`, `${SWARM_PLUGIN_ID}.inspect_worker`,
 ] as const
 
 export function createSwarmPlugin(): PluginDefinition {
@@ -53,26 +39,21 @@ export function createSwarmPlugin(): PluginDefinition {
       en: 'On-demand multi-agent peer collaboration inside a conversation: dynamic author/verifier squads, worktree-isolated handoffs, event-driven stall recovery, and a per-conversation orchestration panel.',
       'zh-CN': '会话内按需多智能体对等协同：动态拆分执行与审阅小队、工作树隔离交接、事件驱动防掉棒自愈与按会话的编排面板。',
     },
-    icon: 'network',
-    version: '0.1.0',
+    icon: 'network', version: '0.1.0',
     ...resolvePluginClientAssets(SWARM_PLUGIN_ID, 'swarm', 'swarm_plugin_client_missing'),
     definePlugin(ctx) {
-      let active = false
-      let shutdown = false
+      let active = false, shutdown = false
       const dispatchQueue = createKeyedQueue()
       const liveTasks = new Map<string, number>()
       const settlingWorkers = new Map<MemberRuntimeKey, number>()
       const settledCompletionSeq = new Map<MemberRuntimeKey, number>()
       const settleWaiters = new Map<MemberRuntimeKey, Set<() => void>>()
-      let upsertUnsub: (() => void) | undefined
-      let deletedUnsub: (() => void) | undefined
-      let reconcilePromise: Promise<void> | undefined
+      let upsertUnsub: (() => void) | undefined, deletedUnsub: (() => void) | undefined, reconcilePromise: Promise<void> | undefined
 
       const notifySettleWaiters = (memberKey?: MemberRuntimeKey): void => {
         if (memberKey === undefined) {
           for (const waiters of settleWaiters.values()) for (const wake of waiters) wake()
-          settleWaiters.clear()
-          return
+          settleWaiters.clear(); return
         }
         const waiters = settleWaiters.get(memberKey)
         if (!waiters) return
@@ -89,9 +70,7 @@ export function createSwarmPlugin(): PluginDefinition {
       async function track<T>(label: string, task: () => MaybePromise<T>): Promise<T> {
         if (shutdown) throw new HelmxError('plugin_disabled', `${SWARM_PLUGIN_ID} 已停用，拒绝后台任务 ${label}`, 409, { pluginId: SWARM_PLUGIN_ID })
         liveTasks.set(label, (liveTasks.get(label) ?? 0) + 1)
-        try {
-          return await task()
-        } finally {
+        try { return await task() } finally {
           const next = (liveTasks.get(label) ?? 1) - 1
           if (next > 0) liveTasks.set(label, next)
           else liveTasks.delete(label)
@@ -113,18 +92,13 @@ export function createSwarmPlugin(): PluginDefinition {
       let coordinatorRef!: SwarmCoordinator
       const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinatorRef)
 
-      const readMemberRuntime = (
-        member: Pick<GroupMemberState, 'conversationId'>,
-      ): MemberRuntimeSummary | undefined => {
+      const readMemberRuntime = (member: Pick<GroupMemberState, 'conversationId'>): MemberRuntimeSummary | undefined => {
         const s = readConversationOrUndefined(member.conversationId)
         if (!s) return undefined
         return {
-          status: s.status,
+          status: s.status, completionSeq: s.completionSeq, model: s.model, doing: s.doing ?? null,
           ...(s.stateChangeSeq !== undefined ? { stateChangeSeq: s.stateChangeSeq } : {}),
-          completionSeq: s.completionSeq,
-          model: s.model,
           ...(s.thinkingLevel !== undefined ? { thinkingLevel: s.thinkingLevel } : {}),
-          doing: s.doing ?? null,
           ...(s.lastError !== undefined ? { lastError: s.lastError } : {}),
           ...(s.runDurationMs !== undefined ? { runDurationMs: s.runDurationMs } : {}),
           ...(s.runStartedAt !== undefined ? { runStartedAt: s.runStartedAt } : {}),
@@ -154,18 +128,12 @@ export function createSwarmPlugin(): PluginDefinition {
             let done = false
             const finish = (): void => {
               if (done) return
-              done = true
-              clearTimeout(timer)
-              input.signal?.removeEventListener('abort', finish)
+              done = true; clearTimeout(timer); input.signal?.removeEventListener('abort', finish)
               const set = settleWaiters.get(input.memberKey)
-              if (set !== undefined) {
-                set.delete(finish)
-                if (set.size === 0) settleWaiters.delete(input.memberKey)
-              }
+              if (set !== undefined) { set.delete(finish); if (set.size === 0) settleWaiters.delete(input.memberKey) }
               resolve()
             }
-            const timer = setTimeout(finish, remaining)
-            timer.unref?.()
+            const timer = setTimeout(finish, remaining); timer.unref?.()
             input.signal?.addEventListener('abort', finish, { once: true })
             let set = settleWaiters.get(input.memberKey)
             if (!set) settleWaiters.set(input.memberKey, (set = new Set()))
@@ -204,8 +172,7 @@ export function createSwarmPlugin(): PluginDefinition {
       ctx.provide<ExternalMcpExtraActionsCapability>(EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, {
         resolveExtraActions({ conversationId }) {
           if (!active) return []
-          const participant = groupsRuntime.findGroupByParticipant(conversationId)
-          return participant?.role === 'worker' ? SWARM_WORKER_EXTRA_MCP_ACTIONS : []
+          return groupsRuntime.findGroupByParticipant(conversationId)?.role === 'worker' ? SWARM_WORKER_EXTRA_MCP_ACTIONS : []
         },
       })
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
@@ -213,49 +180,31 @@ export function createSwarmPlugin(): PluginDefinition {
           if (!active) return []
           const activeCoordGroup = groupsRuntime.findActiveGroupByCoordinator(input.conversation.id)
           if (activeCoordGroup !== undefined) {
-            return [
-              {
-                id: ACTIVE_SWARM_GROUP_SECTION_ID,
-                scope: 'turn_constraint',
-                priority: 80,
-                text: activeSwarmGroupExternalCoordinatorSection(activeCoordGroup.id, {
-                  maxWorkers: getConfig().maxWorkersPerGroup,
-                  ...(input.mcp.connected
-                    ? {
-                        skillsReadTool: input.mcp.resolveActionTool('core:skills.read'),
-                        dispatchTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.dispatch_worker`),
-                        archiveTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.archive_worker`),
-                        closeTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.close_group`),
-                        boardReadTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.board_read`),
-                        boardStatusTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.board_status`),
-                        inspectTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.inspect_worker`),
-                      }
-                    : {}),
-                }),
-              },
-            ]
+            return [{
+              id: ACTIVE_SWARM_GROUP_SECTION_ID, scope: 'turn_constraint', priority: 80,
+              text: activeSwarmGroupExternalCoordinatorSection(activeCoordGroup.id, {
+                maxWorkers: getConfig().maxWorkersPerGroup,
+                ...(input.mcp.connected ? {
+                  skillsReadTool: input.mcp.resolveActionTool('core:skills.read'),
+                  dispatchTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.dispatch_worker`),
+                  archiveTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.archive_worker`),
+                  closeTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.close_group`),
+                  boardReadTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.board_read`),
+                  boardStatusTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.board_status`),
+                  inspectTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.inspect_worker`),
+                } : {}),
+              }),
+            }]
           }
           const participant = groupsRuntime.findGroupByParticipant(input.conversation.id)
           if (participant?.role === 'worker') {
-            return [
-              {
-                id: ACTIVE_SWARM_GROUP_SECTION_ID,
-                scope: 'session_open',
-                priority: 80,
-                text: activeSwarmGroupExternalWorkerSection(
-                  participant.group.id,
-                  participant.member.name,
-                  participant.member.access,
-                  participant.member.isolation,
-                  {
-                    forked: participant.member.forked === true,
-                    ...(input.mcp.connected
-                      ? { boardPostTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.board_post`) }
-                      : {}),
-                  },
-                ),
-              },
-            ]
+            return [{
+              id: ACTIVE_SWARM_GROUP_SECTION_ID, scope: 'session_open', priority: 80,
+              text: activeSwarmGroupExternalWorkerSection(
+                participant.group.id, participant.member.name, participant.member.access, participant.member.isolation,
+                { forked: participant.member.forked === true, ...(input.mcp.connected ? { boardPostTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.board_post`) } : {}) },
+              ),
+            }]
           }
           return []
         },
@@ -264,24 +213,9 @@ export function createSwarmPlugin(): PluginDefinition {
       registerSwarmUi(ctx)
 
       ctx.configSchema({
-        maxWorkersPerGroup: {
-          type: 'number',
-          label: { en: 'Max workers per group', 'zh-CN': '单组最大成员数' },
-          description: { en: 'Maximum active peer members allowed in a single collaboration group (integer 2..32)', 'zh-CN': '单个协作组同时处于活跃生命周期的对等成员上限（整数 2..32）' },
-          default: 12,
-        },
-        boardPreviewLimit: {
-          type: 'number',
-          label: { en: 'Board preview limit', 'zh-CN': '看板预览消息上限' },
-          description: { en: 'Maximum recent board posts retained in the board-view session document (integer 20..200)', 'zh-CN': '看板实时会话文档保留的最近流转消息条数上限（整数 20..200）' },
-          default: 80,
-        },
-        maxPeerHopsWithoutCoordinator: {
-          type: 'number',
-          label: { en: 'Max peer hops without coordinator', 'zh-CN': '主控未介入最大互唤跳数' },
-          description: { en: 'Maximum consecutive peer-to-peer wakeups allowed before tripping a blocker circuit breaker to the coordinator (integer 2..100)', 'zh-CN': '自上次主控介入起允许的连续对等成员互唤上限，超限自动熔断并向主控上报受阻（整数 2..100）' },
-          default: 16,
-        },
+        maxWorkersPerGroup: { type: 'number', label: { en: 'Max workers per group', 'zh-CN': '单组最大成员数' }, description: { en: 'Maximum active peer members allowed in a single collaboration group (integer 2..32)', 'zh-CN': '单个协作组同时处于活跃生命周期的对等成员上限（整数 2..32）' }, default: 12 },
+        boardPreviewLimit: { type: 'number', label: { en: 'Board preview limit', 'zh-CN': '看板预览消息上限' }, description: { en: 'Maximum recent board posts retained in the board-view session document (integer 20..200)', 'zh-CN': '看板实时会话文档保留的最近流转消息条数上限（整数 20..200）' }, default: 80 },
+        maxPeerHopsWithoutCoordinator: { type: 'number', label: { en: 'Max peer hops without coordinator', 'zh-CN': '主控未介入最大互唤跳数' }, description: { en: 'Maximum consecutive peer-to-peer wakeups allowed before tripping a blocker circuit breaker to the coordinator (integer 2..100)', 'zh-CN': '自上次主控介入起允许的连续对等成员互唤上限，超限自动熔断并向主控上报受阻（整数 2..100）' }, default: 16 },
       })
 
       ctx.service({
@@ -306,17 +240,10 @@ export function createSwarmPlugin(): PluginDefinition {
           return labels
         },
         inUse: () => (active ? groupsRuntime.inUseItems() : []),
-        async prepare() {
-          shutdown = false
-          getConfig()
-          readIndex()
-          await groupsRuntime.hydrateFromDisk()
-        },
+        async prepare() { shutdown = false; getConfig(); readIndex(); await groupsRuntime.hydrateFromDisk() },
         recoveryNodeIds: () => groupsRuntime.collectRecoveryNodeIds(),
         async start() {
-          shutdown = false
-          getConfig()
-          readIndex()
+          shutdown = false; getConfig(); readIndex()
           await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
             pluginId: SWARM_PLUGIN_ID, skillId: SWARM_SKILL_ID, relativeDir: `swarm/assets/${SWARM_SKILL_ID}`, missingErrorCode: 'swarm_asset_missing',
           }))
@@ -328,12 +255,7 @@ export function createSwarmPlugin(): PluginDefinition {
           deletedUnsub = ctx.host.onEvent('conversation.deleted', async (p) => {
             if (!active || shutdown) return
             const id = asDeletedConversationId(p)
-            if (id !== undefined) {
-              const key = nativeRuntimeKey(id)
-              settledCompletionSeq.delete(key)
-              notifySettleWaiters(key)
-              await groupsRuntime.onConversationDeleted(id)
-            }
+            if (id !== undefined) { const key = nativeRuntimeKey(id); settledCompletionSeq.delete(key); notifySettleWaiters(key); await groupsRuntime.onConversationDeleted(id) }
           })
           active = true
           await groupsRuntime.loadAllFromDisk()
@@ -341,22 +263,16 @@ export function createSwarmPlugin(): PluginDefinition {
         },
         async reconcile() {
           if (!active || shutdown) return
-          const task = track('reconcile-recovered-groups', () => groupsRuntime.reconcileRecoveredGroups()).catch((err) => {
-            if (!shutdown) reportError('Swarm 启动恢复对账失败', err)
-          })
+          const task = track('reconcile-recovered-groups', () => groupsRuntime.reconcileRecoveredGroups()).catch((err) => { if (!shutdown) reportError('Swarm 启动恢复对账失败', err) })
           reconcilePromise = task
           try { await task } finally { if (reconcilePromise === task) reconcilePromise = undefined }
         },
         async stop() {
-          shutdown = true
-          active = false
-          upsertUnsub?.(); upsertUnsub = undefined
-          deletedUnsub?.(); deletedUnsub = undefined
+          shutdown = true; active = false
+          upsertUnsub?.(); upsertUnsub = undefined; deletedUnsub?.(); deletedUnsub = undefined
           await groupsRuntime.stopAndClear()
           if (reconcilePromise) { await Promise.allSettled([reconcilePromise]); reconcilePromise = undefined }
-          settlingWorkers.clear()
-          settledCompletionSeq.clear()
-          notifySettleWaiters()
+          settlingWorkers.clear(); settledCompletionSeq.clear(); notifySettleWaiters()
         },
       })
     },
@@ -381,9 +297,7 @@ export {
 } from './swarm/board-router.js'
 export { evaluateSilentExit, diagnoseStallRootCause, computeStallWatermark, evaluateGroupQuiescence } from './swarm/board-stall.js'
 export {
-  activeSwarmGroupCoordinatorSection,
-  activeSwarmGroupExternalCoordinatorSection,
-  activeSwarmGroupExternalWorkerSection,
-  activeSwarmGroupWorkerSection,
+  activeSwarmGroupCoordinatorSection, activeSwarmGroupExternalCoordinatorSection,
+  activeSwarmGroupExternalWorkerSection, activeSwarmGroupWorkerSection,
 } from './swarm/hooks.js'
 export { registerSwarmUi } from './swarm/ui.js'
