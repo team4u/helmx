@@ -40,19 +40,24 @@ g['IS_REACT_ACT_ENVIRONMENT'] = true
 
 const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
 const cacheDir = mkdtempSync(join(tmpdir(), 'helmx-jr-card-runtime-'))
-const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'index.tsx', cacheDir)
-const modPath = join(cacheDir, 'index.mjs')
-writeFileSync(modPath, compiled.code, 'utf8')
 interface CardViewProps {
   spec: Record<string, unknown>; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean
   initialState?: Record<string, unknown>; onStateChange?: (state: Record<string, unknown>) => void
   onRefreshStateChange?: (state: { available: boolean; refreshing: boolean; error?: string }) => void
   refreshHandleRef?: React.MutableRefObject<(() => Promise<boolean>) | null>
 }
-const { JsonRenderCodeBlock, JsonCardView } = (await import(pathToFileURL(modPath).href)) as {
-  JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean }>
-  JsonCardView: React.ComponentType<CardViewProps>
+/** Compile one client entry to an importable module (index.tsx = chat shell path, card-view.tsx = workbench path). */
+async function loadClientModule<T>(entry: string, outName: string): Promise<T> {
+  const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, entry, cacheDir)
+  const modPath = join(cacheDir, outName)
+  writeFileSync(modPath, compiled.code, 'utf8')
+  return (await import(pathToFileURL(modPath).href)) as T
 }
+// The chat shell (`index.tsx`) no longer re-exports the card (workspace owns it); the workbench mounts `JsonCardView` directly.
+const { JsonRenderCodeBlock } = await loadClientModule<{
+  JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean }>
+}>('index.tsx', 'index.mjs')
+const { JsonCardView } = await loadClientModule<{ JsonCardView: React.ComponentType<CardViewProps> }>('card-view.tsx', 'card-view.mjs')
 process.on('exit', () => { try { rmSync(cacheDir, { recursive: true, force: true }) } catch { /* ignore */ } })
 
 type ActionCall = { pluginId: string; actionId: string; input: unknown; conversationId?: number; deferred: ReturnType<typeof deferred<unknown>> }
@@ -102,7 +107,16 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
 }
 
 const click = (el: Element) => React.act(async () => { (el as HTMLButtonElement).click() })
-const btn = (container: HTMLElement, label: string) => [...container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes(label))
+const btn = (container: HTMLElement, label: string, optional = false): HTMLButtonElement | undefined => {
+  const all = [...container.querySelectorAll('button')]
+  const found = all.find((b) => (b.textContent ?? '').includes(label))
+  if (found === undefined && optional) return undefined
+  if (found === undefined) {
+    const labels = all.map((b) => b.textContent ?? '').join(' | ')
+    throw new Error('button not found: ' + label + '; have: ' + labels + '; html: ' + container.innerHTML.slice(0, 400))
+  }
+  return found
+}
 const flush = () => React.act(async () => { await new Promise((r) => setTimeout(r, 0)) })
 
 // ---------------------------------------------------------------------------
@@ -180,7 +194,8 @@ test('card-runtime: 初始快照装配、安全写入、重置与原型链/循�
   assert.deepEqual(sanitizeStateObject('str'), {})
   assert.deepEqual(sanitizeStateObject({ u: undefined, nan: NaN, inf: Infinity, big: BigInt(4), nested: { deep: { ok: 1 } } }), { big: '4', nested: { deep: { ok: 1 } } })
 
-  const initial = buildInitialScope({ state: { a: 1, b: 2 } }).$state!
+  // @data 的 EvalScope 以索引签名声明 `$state`，这里显式取回类型化的状态表。
+  const initial = buildInitialScope({ state: { a: 1, b: 2 } }).$state as Record<string, unknown>
   const set = writeState(initial, 'a', 9)
   assert.equal(set.ok, true)
   if (set.ok) {
@@ -279,9 +294,12 @@ test('运行时：state:set 本地写入驱动卡片原位更新，state:reset �
   assert.equal(h.actions.length, 0, '本地指令不触发宿主 action')
   await click(btn(h.container, 'Reset')!)
   assert.match(h.container.textContent ?? '', /env=prod/)
-  await click(btn(h.container, 'Bad')!)
+  // 非法 key（__proto__）在声明期即被 spec-normalize 局部降级为警告 Callout（#76），不再渲染为可点击按钮；
+  // 兄弟节点保留，且本地指令始终不触发宿主调用。解析层拒绝由上面的纯函数用例锁定。
+  assert.equal(btn(h.container, 'Bad', true), undefined, '非法 state:set 不得渲染为可点击按钮')
+  assert.equal(h.container.querySelectorAll('.callout-warn').length, 1)
   assert.match(h.container.textContent ?? '', /env=prod/)
-  assert.ok(h.notices.some((n) => /Invalid declarative action/.test(n.message) && /key is invalid/.test(n.message)))
+  assert.ok(h.notices.every((n) => !/Invalid declarative action/.test(n.message)), '声明期降级不应产生点击期通知')
 })
 
 test('运行时：resultKey 用户点击后原位更新 $result 与 snapshotAt，初始快照先显示', async (t) => {
@@ -418,10 +436,15 @@ test('运行时：非法 input / 缺失模板不得误提交（send text 为空�
       { component: 'Button', label: 'Unknown', action: { type: 'helmx:exec', code: 'rm -rf' } },
     ],
   }))
-  for (const label of ['Empty', 'BadTarget', 'NoId', 'Unknown']) await click(btn(h.container, label)!)
+  // 声明期可判定的非法指令（缺 actionId / 未知 type）由 spec-normalize 局部降级，不渲染为按钮（#76）。
+  assert.equal(btn(h.container, 'NoId', true), undefined)
+  assert.equal(btn(h.container, 'Unknown', true), undefined)
+  assert.equal(h.container.querySelectorAll('.callout-warn').length, 2)
+  // 模板求值后才能判定的（text 为空 / target 求值失败）仍是按钮，由运行时在点击时拒绝，绝不误提交。
+  for (const label of ['Empty', 'BadTarget']) await click(btn(h.container, label)!)
   assert.equal(h.inputs.length, 0)
   assert.equal(h.actions.length, 0)
-  assert.equal(h.notices.filter((n) => n.tone === 'warning').length, 4)
+  assert.equal(h.notices.filter((n) => n.tone === 'warning').length, 2)
 })
 
 test('运行时：卸载后迟到结果不更新状态、不通知', async (t) => {
@@ -618,8 +641,9 @@ test('spec-action: data:export 解析（data 求值含计算表达式、format �
     [{ type: 'data:export', data: [1], format: 'csv', secret: true }, 'export'],
   ] as const) {
     const r = resolveSpecAction(raw as Record<string, unknown>, scope, 19)
+    // `kind` 的字面量类型已排除 'invalid'，assert.equal 之后 r 即收窄为对应指令分支。
     assert.equal(r.kind, kind, JSON.stringify(raw))
-    if (r.kind !== 'invalid') assert.equal(r.secret, true, `${kind} 应透传 secret 标记`)
+    if (r.kind !== ('invalid' as typeof r.kind)) assert.equal(r.secret, true, `${kind} 应透传 secret 标记`)
   }
   // 未声明 secret 的指令不带该字段（既有契约形状不变）
   assert.equal('secret' in (resolveSpecAction({ type: 'state:set', key: 'k', value: 1 }, {}) as Record<string, unknown>), false)
@@ -707,11 +731,12 @@ test('运行时：data:export 预算超限（ExportError）转为原位错误与
     data: { rows },
     children: [{ component: 'Button', label: 'Download', action: { type: 'data:export', data: '{$data.rows}', format: 'csv' } }],
   }))
-  await click(btn(h.container, 'Download')!)
-  await flush()
+  // 超限 Spec 在声明期即被预算校验降级（#76：maxSpecBytes / maxCellChars），根本不会渲染出下载按钮，
+  // 用户无从点击；序列化层的 ExportError 仍由运行时兜底（见上方纯函数与点击期用例）。
+  assert.equal(btn(h.container, 'Download', true), undefined)
+  assert.ok(h.container.querySelector('.callout-warn, .callout-error') !== null, '超限须显式降级而非静默')
   assert.equal(downloads, 0)
   assert.equal(h.actions.length, 0)
-  // 失败结果由 runActionAsync 以 { ok:false, error } 返回并记入 actionError（原语原位渲染）；通知不含 payload。
   assert.equal(JSON.stringify(h.notices).includes(cell), false)
 })
 
