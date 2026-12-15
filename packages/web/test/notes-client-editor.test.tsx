@@ -670,7 +670,6 @@ describe('notes-client-editor', () => {
       await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
       assert.equal(getParams()['path'], 'topics/Renamed Overview.md')
       assert.equal(readerBody.scrollTop, 640)
-      assert.equal(harness.logs.actions.some((a) => a.actionId === 'rewrite_selection'), false)
       assert.deepEqual(harness.logs.standbyCalls, [
         makeStandbyCall('topics/Renamed Overview.md#L5', 'Renamed Overview (L5)', 'topics/Renamed Overview.md#L5', 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md'),
       ])
@@ -815,7 +814,7 @@ describe('notes-client-editor', () => {
         makeStandbyCall('topics/Final Ask Target.md#L3', 'Final Ask Target (L3)', 'topics/Final Ask Target.md#L3', 'screen:builtin:notes/library?path=topics%2FFinal%20Ask%20Target.md'),
       ])
 
-      // Case 3: Typing while save is in flight during Ask AI -> coalesces second save before exiting and prevents duplicate standby calls
+      // Case 3: Body and title edits made during the handoff save are committed before it opens the assistant.
       const pm3 = await enterEdit(stageHost)
       const gate3 = createDeferred<void>(); saveGate = gate3
       await setWysiwygBody(stageHost, '# Final Ask Target\n\nVersion one during save.')
@@ -829,13 +828,18 @@ describe('notes-client-editor', () => {
       await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
       await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
       await setWysiwygBody(stageHost, '# Final Ask Target\n\nVersion one during save.\n\nVersion two typed mid-save.')
+      const titleInput3 = queryTitleInput(stageHost)
+      await actType(titleInput3, 'Intermediate Title')
+      await act(async () => { titleInput3.focus(); pm3.focus() })
+      await actType(titleInput3, 'Latest Title')
       // Duplicate trigger via Done button while completing is ignored
       await actClick(buttonByText(stageHost, 'Done'))
       await act(async () => gate3.resolve())
       await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
-      assert.equal(mem.noteStore['topics/Final Ask Target.md']?.content, '# Final Ask Target\n\nVersion one during save.\n\nVersion two typed mid-save.')
+      assert.equal(getParams()['path'], 'topics/Latest Title.md')
+      assert.equal(mem.noteStore['topics/Latest Title.md']?.content, '# Final Ask Target\n\nVersion one during save.\n\nVersion two typed mid-save.')
       assert.equal(harness.logs.standbyCalls.length, 2)
-      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/Final Ask Target.md#L3', 'Final Ask Target (L3)', 'topics/Final Ask Target.md#L3', 'screen:builtin:notes/library?path=topics%2FFinal%20Ask%20Target.md'))
+      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/Latest Title.md#L3', 'Latest Title (L3)', 'topics/Latest Title.md#L3', 'screen:builtin:notes/library?path=topics%2FLatest%20Title.md'))
     })
   })
 

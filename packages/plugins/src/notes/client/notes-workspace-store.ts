@@ -144,6 +144,12 @@ export interface CompleteEditOptions {
   onBeforeExitEdit?: (finalTabKey: string) => NoteViewportSnapshot | null | void
 }
 
+interface TitleRenameOptions {
+  keepEditing?: boolean
+  nextFocus?: 'title' | 'body' | null
+  skipNavigation?: boolean
+}
+
 interface HistoryState {
   open: boolean; tabKey: string; gitAvailable: boolean; canInitGit: boolean; initializingGit: boolean
   entries: NoteHistoryEntry[]; selectedRev: string | null; selectedContent: string | null
@@ -1204,10 +1210,13 @@ export class NotesWorkspaceStore {
     return newTabKey
   }
 
-  commitTitleRename = async (
-    tabKey: string,
-    options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null; skipNavigation?: boolean },
-  ): Promise<string | null> => {
+  commitTitleRename = async (tabKey: string, options?: TitleRenameOptions): Promise<string | null> => {
+    // Completion owns the title commit once it starts flushing the body.
+    if (this.completingPaths.has(tabKey)) return null
+    return this.renameTitle(tabKey, options)
+  }
+
+  private async renameTitle(tabKey: string, options?: TitleRenameOptions): Promise<string | null> {
     const existingInFlight = this.renameInFlight.get(tabKey)
     if (existingInFlight) return existingInFlight
     const cur = this.state.sessionsByPath[tabKey]
@@ -1326,7 +1335,7 @@ export class NotesWorkspaceStore {
         if (hasPendingTitleRename(afterSave)) {
           const beforePath = afterSave.note.path
           const beforeVault = afterSave.vaultId
-          const renamedKey = await this.commitTitleRename(currentKey, { keepEditing: true, nextFocus: null, skipNavigation: true })
+          const renamedKey = await this.renameTitle(currentKey, { keepEditing: true, nextFocus: null, skipNavigation: true })
           if (!this.mounted || renamedKey === null) return { ok: false }
           moveCompletingKey(currentKey, renamedKey, beforePath, beforeVault)
         }
