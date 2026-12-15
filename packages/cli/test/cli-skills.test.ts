@@ -1,33 +1,15 @@
 /**
- * CLI tests for `skills list/read` scoping flags (`--current`, `--node`+`--cwd`):
- * - No scope flags keeps the Hub global semantics (GET /api/skills).
- * - --current reads HELMX_CONVERSATION_ID, resolves the conversation's (nodeId, cwd) via
- *   GET /api/conversations/:id, then calls GET /api/skills/scoped/catalog or GET /api/skills/:id
- *   with explicit coordinates only; missing env / missing workspace cwd fail explicitly.
- * - Explicit --node+--cwd travel in query parameters verbatim (trusted CLI surface).
- * - Local validation: --node/--cwd pair enforcement, mutual exclusion with --current, empty values.
- * - Boundary validation: malformed scoped catalog / read responses fail explicitly.
- * - Human vs --json rendering for the scoped catalog (scope line, shadowed ids, nodeUnavailable).
+ * CLI tests for `skills list/read` scoping (`--current`, `--node`+`--cwd`),
+ * `skills save/delete`, and `skills kits/kits-record/export-kit` (plus `plugin_disabled` surface).
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import {
-  makeCliEnv,
-  openMockHubCli,
-  parseCliError,
-  runCliCaptured,
-  startMockHub,
-  useTempDir,
-} from './helpers/cli-harness.js'
-
-const CONVERSATION_42 = 'GET /api/conversations/42?limit=1'
-const CONVERSATION_42_BODY = { id: 42, title: 'work', nodeId: 'node-a', cwd: '/srv/work' }
+import { assertMatches, openMockHubCli, useTempDir } from './helpers/cli-harness.js'
 
 const CATALOG_OK = {
-  nodeId: 'local',
-  cwd: '/srv/work',
+  nodeId: 'local', cwd: '/srv/work',
   skills: [
     { id: 'helmx-cli', name: 'Helmx CLI', references: [], source: 'data' },
     { id: 'deploy', name: 'Deploy', references: ['refs/runbook.md'], source: 'node' },
@@ -35,485 +17,179 @@ const CATALOG_OK = {
   shadowedNodeSkillIds: ['demo'],
 }
 
-test('skills list without scope flags keeps Hub global GET semantics', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/skills': () => ({ body: [{ id: 'helmx-cli', name: 'Helmx CLI', references: [] }] }),
-    }, { env: { HELMX_CONVERSATION_ID: '7' } })
-  // HELMX_CONVERSATION_ID present must NOT reroute an unflagged call
-  const r = await run(['skills', 'list', '--json'])
-  assert.equal(r.code, 0, r.err)
-  assert.equal(hub.hits.filter((h) => h.path.includes('/api/skills/scoped/catalog')).length, 0)
+test('skills list/read scoping: global, --current, --node, --node+--cwd, local guards, human diagnostics, malformed responses', async (t) => {
+  const catalogNodeOnly = { nodeId: 'node-a', skills: [{ id: 'node-shared', name: 'Node Shared', references: [], source: 'node' }], shadowedNodeSkillIds: [] }
+  let catalogOverride: unknown = CATALOG_OK
+  let readOverride: unknown = { text: '# node skill manual' }
+
+  const { hub, ok, json, fail, lastHit } = await openMockHubCli(t, {
+    'GET /api/skills': () => ({ body: [{ id: 'helmx-cli', name: 'Helmx CLI', references: [] }] }),
+    'GET /api/skills/demo': () => ({ body: { text: 'hub skill' } }),
+    'GET /api/conversations/42?limit=1': () => ({ body: { id: 42, title: 'work', nodeId: 'node-a', cwd: '/srv/work' } }),
+    'GET /api/conversations/5?limit=1': () => ({ body: { id: 5, title: 'local chat', cwd: '/home/me/proj' } }),
+    'GET /api/conversations/7?limit=1': () => ({ body: { id: 7, title: 'bare', cwd: '' } }),
+    'GET /api/skills/scoped/catalog?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: catalogOverride }),
+    'GET /api/skills/scoped/catalog?nodeId=local&cwd=%2Fhome%2Fme%2Fproj': () => ({ body: CATALOG_OK }),
+    'GET /api/skills/scoped/catalog?nodeId=node-a': () => ({ body: catalogNodeOnly }),
+    'GET /api/skills/node-shared?nodeId=node-a': () => ({ body: { text: '# node machine manual' } }),
+    'GET /api/skills/deploy?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: readOverride }),
+    'GET /api/skills/deploy?path=refs%2Frunbook.md&nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: { text: 'runbook content' } }),
+  })
+  const cur = (id: string) => ({ extraEnv: { HELMX_CONVERSATION_ID: id } })
+  const lastParams = () => new URL(`http://hub${lastHit()!.path}`).searchParams
+
+  // Global unflagged list/read ignore HELMX_CONVERSATION_ID
+  assert.deepEqual(await json(['skills', 'list'], cur('7')), [{ id: 'helmx-cli', name: 'Helmx CLI', references: [] }])
+  assert.equal(lastHit()?.path, '/api/skills')
+  assert.ok((await ok(['skills', 'read', 'demo'], cur('42'))).out.startsWith('hub skill'))
   assert.equal(hub.hits.filter((h) => h.path.includes('/api/actions/')).length, 0)
-  assert.deepEqual(JSON.parse(r.out), [{ id: 'helmx-cli', name: 'Helmx CLI', references: [] }])
+
+  // --current resolves conversation (nodeId, cwd) and defaults missing nodeId to local
+  assert.deepEqual(await json(['skills', 'list', '--current'], cur('42')), CATALOG_OK)
+  assert.deepEqual([lastParams().get('nodeId'), lastParams().get('cwd')], ['node-a', '/srv/work'])
+
+  await json(['skills', 'list', '--current'], cur('5'))
+  assert.deepEqual([lastParams().get('nodeId'), lastParams().get('cwd')], ['local', '/home/me/proj'])
+
+  // --node+--cwd never attaches conversationId; --node standalone works
+  await json(['skills', 'list', '--node', 'node-a', '--cwd', '/srv/work'], cur('9'))
+  assert.deepEqual([lastParams().get('nodeId'), lastParams().get('cwd'), lastParams().get('conversationId')], ['node-a', '/srv/work', null])
+
+  assert.deepEqual(await json(['skills', 'list', '--node', 'node-a']), catalogNodeOnly)
+  assert.deepEqual([lastParams().get('nodeId'), lastParams().get('cwd')], ['node-a', null])
+  assert.ok((await ok(['skills', 'list', '--node', 'node-a'])).out.includes('scope: node=node-a\n'))
+
+  assert.ok((await ok(['skills', 'read', 'node-shared', '--node', 'node-a'])).out.startsWith('# node machine manual'))
+  assert.deepEqual([lastParams().get('nodeId'), lastParams().get('cwd')], ['node-a', null])
+
+  // scoped read with --current and --path
+  assert.ok((await ok(['skills', 'read', 'deploy', '--current'], cur('42'))).out.startsWith('# node skill manual'))
+  assert.deepEqual([lastParams().get('nodeId'), lastParams().get('cwd')], ['node-a', '/srv/work'])
+
+  assert.deepEqual(await json(['skills', 'read', 'deploy', '--path', 'refs/runbook.md', '--node', 'node-a', '--cwd', '/srv/work']), { text: 'runbook content' })
+  assert.deepEqual([lastParams().get('nodeId'), lastParams().get('cwd'), lastParams().get('path')], ['node-a', '/srv/work', 'refs/runbook.md'])
+
+  // human output diagnostics (scope, shadowed, nodeUnavailable)
+  catalogOverride = { ...CATALOG_OK, nodeUnavailable: 'node node-a is offline' }
+  assertMatches((await ok(['skills', 'list', '--current'], cur('42'))).out, [
+    'scope: node=local cwd=/srv/work', 'deploy',
+    'node skills shadowed by same-name Hub/agents versions: demo',
+    'node skill library unavailable: node node-a is offline',
+  ])
+
+  // malformed server responses fail explicitly
+  catalogOverride = { nodeId: 'local', cwd: '/w', skills: 'nope', shadowedNodeSkillIds: [] }
+  await fail(['skills', 'list', '--current'], 'invalid_response', cur('42'))
+  readOverride = { text: 42 }
+  await fail(['skills', 'read', 'deploy', '--current'], 'invalid_response', cur('42'))
+
+  // conversation without cwd
+  const hitsBeforeNoCwd = hub.hits.length
+  await fail(['skills', 'list', '--current'], 'conversation_without_cwd', cur('7'))
+  assert.equal(hub.hits.slice(hitsBeforeNoCwd).filter((h) => h.path.includes('/api/skills/')).length, 0)
+
+  // local guards (zero Hub requests)
+  const hitsBeforeLocal = hub.hits.length
+  for (const [argv, code, opts] of [
+    [['skills', 'list', '--current'], 'current_conversation_missing'],
+    [['skills', 'list', '--cwd', '/srv/work'], 'missing_required_flag'],
+    [['skills', 'list', '--current', '--node', 'node-a', '--cwd', '/srv/work'], 'conflicting_flags', cur('7')],
+    [['skills', 'list', '--node', '  ', '--cwd', '/srv/work'], 'invalid_flag_value'],
+  ] as const) await fail(argv, code, opts)
+  assert.equal(hub.hits.length, hitsBeforeLocal)
 })
 
-test('skills list --current resolves conversation coordinates and requests scoped catalog explicitly', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/conversations/42?limit=1': () => ({ body: { id: 42, title: 'work', nodeId: 'node-a', cwd: '/srv/work' } }),
-      'GET /api/skills/scoped/catalog?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: CATALOG_OK }),
-    }, { env: { HELMX_CONVERSATION_ID: '42' } })
-  const r = await run(['skills', 'list', '--current', '--json'])
-  assert.equal(r.code, 0, r.err)
-  const hit = hub.hits.find((h) => h.method === 'GET' && h.path.startsWith('/api/skills/scoped/catalog?'))
-  assert.ok(hit, 'GET /api/skills/scoped/catalog must be called')
-  const params = new URL(`http://hub${hit!.path}`).searchParams
-  assert.equal(params.get('nodeId'), 'node-a')
-  assert.equal(params.get('cwd'), '/srv/work')
-  assert.deepEqual(JSON.parse(r.out), CATALOG_OK)
-})
-
-test('skills list --current defaults a missing conversation nodeId to local', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/conversations/5?limit=1': () => ({ body: { id: 5, title: 'local chat', cwd: '/home/me/proj' } }),
-      'GET /api/skills/scoped/catalog?nodeId=local&cwd=%2Fhome%2Fme%2Fproj': () => ({ body: CATALOG_OK }),
-    }, { env: { HELMX_CONVERSATION_ID: '5' } })
-  const r = await run(['skills', 'list', '--current', '--json'])
-  assert.equal(r.code, 0, r.err)
-  const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/scoped/catalog?'))!
-  const params = new URL(`http://hub${hit.path}`).searchParams
-  assert.equal(params.get('nodeId'), 'local')
-  assert.equal(params.get('cwd'), '/home/me/proj')
-})
-
-test('skills list --current fails explicitly when the conversation has no bound cwd', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/conversations/7?limit=1': () => ({ body: { id: 7, title: 'bare', cwd: '' } }),
-    }, { env: { HELMX_CONVERSATION_ID: '7' } })
-  const r = await run(['skills', 'list', '--current', '--json'])
-  assert.notEqual(r.code, 0)
-  assert.equal(parseCliError(r).code, 'conversation_without_cwd')
-  assert.equal(hub.hits.filter((h) => h.path.includes('/api/skills/')).length, 0)
-})
-
-test('skills list --current without HELMX_CONVERSATION_ID fails explicitly', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {})
-  const r = await run(['skills', 'list', '--current', '--json'])
-  assert.notEqual(r.code, 0)
-  assert.equal(parseCliError(r).code, 'current_conversation_missing')
-  assert.equal(hub.hits.length, 0)
-})
-
-test('skills list --node+--cwd sends explicit query coordinates without conversationId', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/skills/scoped/catalog?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: CATALOG_OK }),
-    }, { env: { HELMX_CONVERSATION_ID: '9' } })
-  // Even inside a managed turn, explicit coordinates never attach conversation context
-  const r = await run(['skills', 'list', '--node', 'node-a', '--cwd', '/srv/work', '--json'])
-  assert.equal(r.code, 0, r.err)
-  const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/scoped/catalog?'))!
-  const params = new URL(`http://hub${hit.path}`).searchParams
-  assert.equal(params.get('nodeId'), 'node-a')
-  assert.equal(params.get('cwd'), '/srv/work')
-  assert.equal(params.get('conversationId'), null)
-})
-
-test('skills list --node works standalone without --cwd; --cwd alone without --node fails explicitly', async (t) => {
-  const catalogNodeOnly = {
-    nodeId: 'node-a',
-    skills: [{ id: 'node-shared', name: 'Node Shared', references: [], source: 'node' }],
-    shadowedNodeSkillIds: [],
-  }
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/skills/scoped/catalog?nodeId=node-a': () => ({ body: catalogNodeOnly }),
-    })
-  const onlyNode = await run(['skills', 'list', '--node', 'node-a', '--json'])
-  assert.equal(onlyNode.code, 0, onlyNode.err)
-  const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/scoped/catalog?'))!
-  const params = new URL(`http://hub${hit.path}`).searchParams
-  assert.equal(params.get('nodeId'), 'node-a')
-  assert.equal(params.get('cwd'), null)
-  assert.deepEqual(JSON.parse(onlyNode.out), catalogNodeOnly)
-
-  const humanNode = await run(['skills', 'list', '--node', 'node-a'])
-  assert.equal(humanNode.code, 0, humanNode.err)
-  assert.ok(humanNode.out.includes('scope: node=node-a\n'), humanNode.out)
-
-  const onlyCwd = await run(['skills', 'list', '--cwd', '/srv/work', '--json'])
-  assert.equal(parseCliError(onlyCwd).code, 'missing_required_flag')
-  assert.equal(hub.hits.length, 2, '--cwd without --node never hits the server')
-})
-
-test('skills read --node works standalone without --cwd', async (t) => {
-  const { hub, run } = await openMockHubCli(t, { 'GET /api/skills/node-shared?nodeId=node-a': () => ({ body: { text: '# node machine manual' } }) })
-  const r = await run(['skills', 'read', 'node-shared', '--node', 'node-a'])
-  assert.equal(r.code, 0, r.err)
-  assert.ok(r.out.startsWith('# node machine manual'))
-  const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/node-shared'))!
-  const params = new URL(`http://hub${hit.path}`).searchParams
-  assert.equal(params.get('nodeId'), 'node-a')
-  assert.equal(params.get('cwd'), null)
-})
-
-test('skills list --current conflicts with explicit --node/--cwd', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {}, { env: { HELMX_CONVERSATION_ID: '7' } })
-  const r = await run(['skills', 'list', '--current', '--node', 'node-a', '--cwd', '/srv/work', '--json'])
-  assert.equal(parseCliError(r).code, 'conflicting_flags')
-  assert.equal(hub.hits.length, 0)
-})
-
-test('skills list rejects empty --node/--cwd values locally', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {})
-  const r = await run(['skills', 'list', '--node', '  ', '--cwd', '/srv/work', '--json'])
-  assert.equal(parseCliError(r).code, 'invalid_flag_value')
-  assert.equal(hub.hits.length, 0)
-})
-
-test('skills list human output renders scope, shadowed ids, and nodeUnavailable diagnostics', async (t) => {
-  const { run } = await openMockHubCli(t, {
-      [CONVERSATION_42]: () => ({ body: CONVERSATION_42_BODY }),
-      'GET /api/skills/scoped/catalog?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({
-        body: { ...CATALOG_OK, nodeUnavailable: 'node node-a is offline' },
-      }),
-    }, { env: { HELMX_CONVERSATION_ID: '42' } })
-  const r = await run(['skills', 'list', '--current'])
-  assert.equal(r.code, 0, r.err)
-  assert.ok(r.out.includes('scope: node=local cwd=/srv/work'), r.out)
-  assert.ok(r.out.includes('deploy'), 'merged skill table must list node skills')
-  assert.ok(r.out.includes('node skills shadowed by same-name Hub/agents versions: demo'), r.out)
-  assert.ok(r.out.includes('node skill library unavailable: node node-a is offline'), r.out)
-})
-
-test('skills list fails explicitly on malformed scoped catalog responses', async (t) => {
-  const { run } = await openMockHubCli(t, {
-      [CONVERSATION_42]: () => ({ body: CONVERSATION_42_BODY }),
-      'GET /api/skills/scoped/catalog?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({
-        body: { nodeId: 'local', cwd: '/w', skills: 'nope', shadowedNodeSkillIds: [] },
-      }),
-    }, { env: { HELMX_CONVERSATION_ID: '42' } })
-  const r = await run(['skills', 'list', '--current', '--json'])
-  assert.notEqual(r.code, 0)
-  assert.equal(parseCliError(r).code, 'invalid_response')
-})
-
-test('skills read --current requests GET /api/skills/:id with resolved coordinates and prints text', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/conversations/42?limit=1': () => ({ body: { id: 42, title: 'work', nodeId: 'node-a', cwd: '/srv/work' } }),
-      'GET /api/skills/deploy?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: { text: '# node skill manual' } }),
-    }, { env: { HELMX_CONVERSATION_ID: '42' } })
-  const r = await run(['skills', 'read', 'deploy', '--current'])
-  assert.equal(r.code, 0, r.err)
-  assert.ok(r.out.startsWith('# node skill manual'))
-  const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/deploy'))!
-  const params = new URL(`http://hub${hit.path}`).searchParams
-  assert.equal(params.get('nodeId'), 'node-a')
-  assert.equal(params.get('cwd'), '/srv/work')
-})
-
-test('skills read --node+--cwd passes path in query params; --json echoes {text}', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/skills/deploy?path=refs%2Frunbook.md&nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({
-        body: { text: 'runbook content' },
-      }),
-    })
-  const r = await run(['skills', 'read', 'deploy', '--path', 'refs/runbook.md', '--node', 'node-a', '--cwd', '/srv/work', '--json'])
-  assert.equal(r.code, 0, r.err)
-  const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/deploy'))!
-  const params = new URL(`http://hub${hit.path}`).searchParams
-  assert.equal(params.get('nodeId'), 'node-a')
-  assert.equal(params.get('cwd'), '/srv/work')
-  assert.equal(params.get('path'), 'refs/runbook.md')
-  assert.deepEqual(JSON.parse(r.out), { text: 'runbook content' })
-})
-
-test('skills read scoped fails explicitly on malformed responses', async (t) => {
-  const { run } = await openMockHubCli(t, {
-      [CONVERSATION_42]: () => ({ body: CONVERSATION_42_BODY }),
-      'GET /api/skills/deploy?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: { text: 42 } }),
-    }, { env: { HELMX_CONVERSATION_ID: '42' } })
-  const r = await run(['skills', 'read', 'deploy', '--current', '--json'])
-  assert.notEqual(r.code, 0)
-  assert.equal(parseCliError(r).code, 'invalid_response')
-})
-
-test('skills read stays on GET /api/skills/:id when no scope flags are passed', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/skills/demo': () => ({ body: { text: 'hub skill' } }),
-    }, { env: { HELMX_CONVERSATION_ID: '42' } })
-  const r = await run(['skills', 'read', 'demo'])
-  assert.equal(r.code, 0, r.err)
-  assert.ok(r.out.startsWith('hub skill'))
-  assert.equal(hub.hits.filter((h) => h.path.includes('/api/actions/')).length, 0)
-})
-
-test('skills save & delete CLI: sends PUT/DELETE /api/skills/:id, loads local files relative to cwd, and rejects bad flags client-side', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-crud-')
+test('skills save/delete, skills kits/kits-record/export-kit, and plugin_disabled surface', async (t) => {
   const workDir = useTempDir(t, 'helmx-cli-skills-cwd-')
-  await fsp.writeFile(path.join(workDir, 'SKILL.md'), '---\nname: local-skill\ndescription: from file\n---\n# Body\n', 'utf8')
-  await fsp.writeFile(path.join(workDir, 'guide.md'), '# Guide\n', 'utf8')
+  await fsp.writeFile(path.join(workDir, 'SKILL.md'), '---\nname: local-skill\ndescription: from file\n---\n# Body\n')
+  await fsp.writeFile(path.join(workDir, 'guide.md'), '# Guide\n')
 
-  const hub = await startMockHub(
-    {
-      'PUT /api/skills/my-skill': (body) => ({
-        body: {
-          id: 'my-skill',
-          name: 'my-skill',
-          references: Object.keys(((body as { references?: Record<string, string> }).references) ?? {}).sort(),
-        },
-      }),
-      'DELETE /api/skills/my-skill': () => ({ body: { ok: true } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
-
-  // 1. Inline --skill-md + --references JSON
-  const inlineRes = await runCliCaptured(
-    [
-      'skills',
-      'save',
-      'my-skill',
-      '--skill-md',
-      '---\nname: my-skill\n---\n# Inline\n',
-      '--references',
-      '{"references/a.md":"alpha"}',
-      '--json',
-    ],
-    env,
-    { cwd: workDir },
-  )
-  assert.equal(inlineRes.code, 0, inlineRes.err)
-  assert.deepEqual(hub.hits[0]?.body, {
-    skillMd: '---\nname: my-skill\n---\n# Inline\n',
-    references: { 'references/a.md': 'alpha' },
-  })
-
-  // 2. Local files via --skill-md-file + --reference-file resolved against ctx.cwd
-  const fileRes = await runCliCaptured(
-    [
-      'skills',
-      'save',
-      'my-skill',
-      '--skill-md-file',
-      'SKILL.md',
-      '--reference-file',
-      'references/guide.md=guide.md',
-      '--json',
-    ],
-    env,
-    { cwd: workDir },
-  )
-  assert.equal(fileRes.code, 0, fileRes.err)
-  assert.deepEqual(hub.hits[1]?.body, {
-    skillMd: '---\nname: local-skill\ndescription: from file\n---\n# Body\n',
-    references: { 'references/guide.md': '# Guide\n' },
-  })
-
-  // 3. DELETE /api/skills/my-skill
-  const delRes = await runCliCaptured(['skills', 'delete', 'my-skill', '--json'], env, { cwd: workDir })
-  assert.equal(delRes.code, 0, delRes.err)
-  assert.deepEqual(JSON.parse(delRes.out), { ok: true })
-  assert.equal(hub.hits[2]?.method, 'DELETE')
-  assert.equal(hub.hits[2]?.path, '/api/skills/my-skill')
-
-  // 4. Client-side validation rejects conflicting / missing / malformed flags without contacting Hub
-  const hitsBeforeBad = hub.hits.length
-  const badCases: Array<{ argv: string[]; code: string }> = [
-    { argv: ['skills', 'save', 'my-skill'], code: 'missing_required_flag' },
-    { argv: ['skills', 'save', 'my-skill', '--skill-md', '--references', '{}'], code: 'missing_value' },
-    { argv: ['skills', 'save', 'my-skill', '--skill-md', 'a', '--skill-md-file', 'SKILL.md'], code: 'conflicting_flags' },
-    { argv: ['skills', 'save', 'my-skill', '--skill-md', 'a', '--references', '["not-obj"]'], code: 'invalid_flag_value' },
-    { argv: ['skills', 'save', 'my-skill', '--skill-md', 'a', '--reference-file', 'no-equals-sign'], code: 'invalid_flag_value' },
-  ]
-  for (const tc of badCases) {
-    const res = await runCliCaptured([...tc.argv, '--json'], env, { cwd: workDir })
-    assert.equal(res.code, 1, `expected failure for ${tc.argv.join(' ')}`)
-    assert.equal(parseCliError(res).code, tc.code)
-  }
-  assert.equal(hub.hits.length, hitsBeforeBad)
-})
-
-test('skills kits / kits-record / export-kit CLI: queries kits, records baselines, writes exported UTF-8 files atomically, and enforces client-side guards', async (t) => {
-  // The CLI still calls `/api/skills/kits*`; the Hub routes delegate through `core:skills.kits_*`.
-  // These HTTP fixtures exercise the CLI contract independently of the plugin implementation.
-  const dir = useTempDir(t, 'helmx-cli-kits-')
-  const workDir = useTempDir(t, 'helmx-cli-kits-out-')
   const exportedFiles: Record<string, string> = {
     'SKILL.md': '---\nname: "team-kit"\ndescription: "exported"\n---\n# Team Kit\n',
-    'helmx/kit.json': JSON.stringify({ schemaVersion: 1, profiles: [{ id: 'reviewer', path: 'helmx/profiles/reviewer' }] }, null, 2) + '\n',
-    'helmx/profiles/reviewer/profile.json': JSON.stringify({ id: 'reviewer', name: 'Reviewer' }, null, 2) + '\n',
+    'helmx/kit.json': `${JSON.stringify({ schemaVersion: 1, profiles: [{ id: 'reviewer', path: 'helmx/profiles/reviewer' }] }, null, 2)}\n`,
+    'helmx/profiles/reviewer/profile.json': `${JSON.stringify({ id: 'reviewer', name: 'Reviewer' }, null, 2)}\n`,
     'helmx/profiles/reviewer/SYSTEM.md': '# Reviewer\n',
   }
   const kitsResponse = {
     kits: [
-      {
-        skillId: 'team-kit',
-        source: 'agents',
-        version: '1.0.0',
-        status: 'outdated',
-        profiles: [{ id: 'reviewer', status: 'clean_update' }],
-        templates: [{ id: 'triage', status: 'uninstalled' }],
-        plugins: [{ id: 'review-panel', status: 'missing', sourceKey: 'path:helmx/plugins/review-panel' }],
-      },
-      {
-        skillId: 'broken-kit',
-        source: 'agents',
-        status: 'invalid_manifest',
-        error: 'bad kit.json',
-        profiles: [],
-        templates: [],
-        plugins: [],
-      },
+      { skillId: 'team-kit', source: 'agents', version: '1.0.0', status: 'outdated', profiles: [{ id: 'reviewer', status: 'clean_update' }], templates: [{ id: 'triage', status: 'uninstalled' }], plugins: [{ id: 'review-panel', status: 'missing', sourceKey: 'path:helmx/plugins/review-panel' }] },
+      { skillId: 'broken-kit', source: 'agents', status: 'invalid_manifest', error: 'bad kit.json', profiles: [], templates: [], plugins: [] },
     ],
   }
+  const { hub, ok, json, fail, lastHit } = await openMockHubCli(t, {
+    'PUT /api/skills/my-skill': (body) => ({ body: { id: 'my-skill', name: 'my-skill', references: Object.keys(((body as { references?: Record<string, string> }).references) ?? {}).sort() } }),
+    'DELETE /api/skills/my-skill': () => ({ body: { ok: true } }),
+    'GET /api/skills/kits': () => ({ body: kitsResponse }),
+    'GET /api/skills/kits?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: kitsResponse }),
+    'POST /api/skills/kits/team-kit/record': (body) => ({ body: { ok: true, skillId: 'team-kit', ...(body as object) } }),
+    'POST /api/skills/kits/export': () => ({ body: { files: exportedFiles, totalBytes: Object.values(exportedFiles).reduce((a, v) => a + Buffer.byteLength(v, 'utf8'), 0), warnings: ['profile reviewer downgraded concrete model to modelHint'] } }),
+  }, { defaultRunOptions: { cwd: workDir } })
 
-  const hub = await startMockHub(
-    {
-      'GET /api/skills/kits': () => ({ body: kitsResponse }),
-      'GET /api/skills/kits?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: kitsResponse }),
-      'POST /api/skills/kits/team-kit/record': (body) => ({
-        body: { ok: true, skillId: 'team-kit', ...(body as Record<string, unknown>) },
-      }),
-      'POST /api/skills/kits/export': () => ({
-        body: {
-          files: exportedFiles,
-          totalBytes: Object.values(exportedFiles).reduce((acc, v) => acc + Buffer.byteLength(v, 'utf8'), 0),
-          warnings: ['profile reviewer downgraded concrete model to modelHint'],
-        },
-      }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+  // skills save & delete
+  await json(['skills', 'save', 'my-skill', '--skill-md', '---\nname: my-skill\n---\n# Inline\n', '--references', '{"references/a.md":"alpha"}'])
+  assert.deepEqual(lastHit()?.body, { skillMd: '---\nname: my-skill\n---\n# Inline\n', references: { 'references/a.md': 'alpha' } })
+  await json(['skills', 'save', 'my-skill', '--skill-md-file', 'SKILL.md', '--reference-file', 'references/guide.md=guide.md'])
+  assert.deepEqual(lastHit()?.body, { skillMd: '---\nname: local-skill\ndescription: from file\n---\n# Body\n', references: { 'references/guide.md': '# Guide\n' } })
+  assert.deepEqual(await json(['skills', 'delete', 'my-skill']), { ok: true })
+  assert.equal(lastHit()?.method, 'DELETE')
 
-  // 1. skills kits (JSON & human & scoped)
-  const kitsJson = await runCliCaptured(['skills', 'kits', '--json'], env)
-  assert.equal(kitsJson.code, 0, kitsJson.err)
-  assert.deepEqual(JSON.parse(kitsJson.out), kitsResponse)
+  const hitsBeforeBadSave = hub.hits.length
+  for (const [argv, code] of [
+    [['skills', 'save', 'my-skill'], 'missing_required_flag'],
+    [['skills', 'save', 'my-skill', '--skill-md', '--references', '{}'], 'missing_value'],
+    [['skills', 'save', 'my-skill', '--skill-md', 'a', '--skill-md-file', 'SKILL.md'], 'conflicting_flags'],
+    [['skills', 'save', 'my-skill', '--skill-md', 'a', '--references', '["not-obj"]'], 'invalid_flag_value'],
+    [['skills', 'save', 'my-skill', '--skill-md', 'a', '--reference-file', 'no-equals-sign'], 'invalid_flag_value'],
+  ] as const) await fail(argv, code)
+  assert.equal(hub.hits.length, hitsBeforeBadSave)
 
-  const kitsHuman = await runCliCaptured(['skills', 'kits', '--node', 'node-a', '--cwd', '/srv/work'], env)
-  assert.equal(kitsHuman.code, 0, kitsHuman.err)
-  assert.ok(kitsHuman.out.includes('team-kit v1.0.0 [agents]: outdated'), kitsHuman.out)
-  assert.ok(kitsHuman.out.includes('broken-kit [agents]: invalid_manifest (bad kit.json)'), kitsHuman.out)
+  // skills kits / kits-record / export-kit
+  assert.deepEqual(await json(['skills', 'kits']), kitsResponse)
+  assertMatches((await ok(['skills', 'kits', '--node', 'node-a', '--cwd', '/srv/work'])).out, [
+    'team-kit v1.0.0 [agents]: outdated',
+    'broken-kit [agents]: invalid_manifest (bad kit.json)',
+  ])
+  await json(['skills', 'kits-record', 'team-kit', '--profile', 'reviewer', '--template', 'triage', '--plugin', 'review-panel'])
+  assert.deepEqual(lastHit()?.body, { profiles: ['reviewer'], templates: ['triage'], plugins: ['review-panel'] })
+  await json(['skills', 'kits-record', 'team-kit', '--remove'])
+  assert.deepEqual(lastHit()?.body, { remove: true })
 
-  // 2. skills kits-record (filters + --remove)
-  const recRes = await runCliCaptured(
-    ['skills', 'kits-record', 'team-kit', '--profile', 'reviewer', '--template', 'triage', '--plugin', 'review-panel', '--json'],
-    env,
-  )
-  assert.equal(recRes.code, 0, recRes.err)
-  const recHit = hub.hits.find((h) => h.path === '/api/skills/kits/team-kit/record')!
-  assert.deepEqual(recHit.body, {
-    profiles: ['reviewer'],
-    templates: ['triage'],
-    plugins: ['review-panel'],
-  })
-
-  const removeRes = await runCliCaptured(['skills', 'kits-record', 'team-kit', '--remove', '--json'], env)
-  assert.equal(removeRes.code, 0, removeRes.err)
-  assert.deepEqual(hub.hits.at(-1)?.body, { remove: true })
-
-  // 3. skills export-kit writes all UTF-8 files locally into <outDir>
   const outDir = path.join(workDir, 'team-kit')
-  const exportRes = await runCliCaptured(
-    [
-      'skills',
-      'export-kit',
-      'team-kit',
-      '--profile',
-      'reviewer',
-      '--template',
-      'triage',
-      '--plugin',
-      'panel-a:bundle',
-      '--plugin',
-      'panel-b:source',
-      '--plugin',
-      'panel-c:reference=npm:panel-c@^1.0.0',
-      '--plugin',
-      'panel-d',
-      '--with-skills',
-      '--allow-suspected-secrets',
-      '--json',
-    ],
-    env,
-    { cwd: workDir },
-  )
-  assert.equal(exportRes.code, 0, exportRes.err)
-  const exportHit = hub.hits.find((h) => h.path === '/api/skills/kits/export')!
-  assert.deepEqual(exportHit.body, {
-    skillId: 'team-kit',
-    profiles: ['reviewer'],
-    templates: ['triage'],
-    plugins: [
-      { id: 'panel-a', mode: 'bundle' },
-      { id: 'panel-b', mode: 'source' },
-      { id: 'panel-c', mode: 'reference', source: 'npm:panel-c@^1.0.0' },
-      { id: 'panel-d', mode: 'bundle' },
-    ],
-    includeReferencedSkills: true,
-    allowSuspectedSecrets: true,
+  const exportOut = await json<{ outDir: string; fileCount: number; warnings: string[] }>([
+    'skills', 'export-kit', 'team-kit', '--profile', 'reviewer', '--template', 'triage',
+    '--plugin', 'panel-a:bundle', '--plugin', 'panel-b:source', '--plugin', 'panel-c:reference=npm:panel-c@^1.0.0', '--plugin', 'panel-d',
+    '--with-skills', '--allow-suspected-secrets',
+  ])
+  assert.deepEqual(lastHit()?.body, {
+    skillId: 'team-kit', profiles: ['reviewer'], templates: ['triage'],
+    plugins: [{ id: 'panel-a', mode: 'bundle' }, { id: 'panel-b', mode: 'source' }, { id: 'panel-c', mode: 'reference', source: 'npm:panel-c@^1.0.0' }, { id: 'panel-d', mode: 'bundle' }],
+    includeReferencedSkills: true, allowSuspectedSecrets: true,
   })
-  const exportOut = JSON.parse(exportRes.out) as { outDir: string; fileCount: number; warnings: string[] }
-  assert.equal(exportOut.outDir, outDir)
-  assert.equal(exportOut.fileCount, 4)
-  assert.equal(exportOut.warnings.length, 1)
+  assert.deepEqual([exportOut.outDir, exportOut.fileCount, exportOut.warnings.length], [outDir, 4, 1])
   assert.equal(await fsp.readFile(path.join(outDir, 'helmx/profiles/reviewer/SYSTEM.md'), 'utf8'), '# Reviewer\n')
   assert.equal(await fsp.readFile(path.join(outDir, 'SKILL.md'), 'utf8'), exportedFiles['SKILL.md'])
 
-  // 4. Client-side validation rejects invalid --plugin modes & symlinked outDir before hitting Hub
-  const hitsBeforeBad = hub.hits.length
-  const badPlugin = await runCliCaptured(
-    ['skills', 'export-kit', 'bad-kit', '--plugin', 'panel-a:zip', '--json'],
-    env,
-    { cwd: workDir },
-  )
-  assert.equal(badPlugin.code, 1)
-  assert.equal(parseCliError(badPlugin).code, 'invalid_flag_value')
+  const hitsBeforeBadExport = hub.hits.length
+  await fail(['skills', 'export-kit', 'bad-kit', '--plugin', 'panel-a:zip'], 'invalid_flag_value')
+  await fail(['skills', 'export-kit', 'bad-kit', '--plugin', 'panel-a:source=npm:foo'], 'invalid_flag_value')
+  await fsp.symlink(outDir, path.join(workDir, 'sym-out'))
+  await fail(['skills', 'export-kit', 'sym-out'], 'invalid_target_dir')
+  assert.equal(hub.hits.length, hitsBeforeBadExport)
 
-  const badSourceMode = await runCliCaptured(
-    ['skills', 'export-kit', 'bad-kit', '--plugin', 'panel-a:source=npm:foo', '--json'],
-    env,
-    { cwd: workDir },
-  )
-  assert.equal(badSourceMode.code, 1)
-  assert.equal(parseCliError(badSourceMode).code, 'invalid_flag_value')
-
-  const symlinkOut = path.join(workDir, 'sym-out')
-  await fsp.symlink(outDir, symlinkOut)
-  const symRes = await runCliCaptured(['skills', 'export-kit', 'sym-out', '--json'], env, { cwd: workDir })
-  assert.equal(symRes.code, 1)
-  assert.equal(parseCliError(symRes).code, 'invalid_target_dir')
-  assert.equal(hub.hits.length, hitsBeforeBad)
-})
-
-test('skills kits* commands surface the Hub `plugin_disabled` rejection verbatim while builtin:skill-kits is disabled (no ghost success)', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-kits-off-')
-  const workDir = useTempDir(t, 'helmx-cli-kits-off-out-')
-  const disabledBody = {
-    error: { code: 'plugin_disabled', message: 'Plugin builtin:skill-kits is disabled or transitioning', details: { pluginId: 'builtin:skill-kits', phase: 'idle' } },
-  }
-  const hub = await startMockHub(
-    {
-      'GET /api/skills/kits': () => ({ status: 409, body: disabledBody }),
-      'POST /api/skills/kits/team-kit/record': () => ({ status: 409, body: disabledBody }),
-      'POST /api/skills/kits/export': () => ({ status: 409, body: disabledBody }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
-  const outDir = path.join(workDir, 'team-kit')
-
-  // 1. status
-  const kitsRes = await runCliCaptured(['skills', 'kits', '--json'], env)
-  assert.equal(kitsRes.code, 1)
-  const kitsErr = parseCliError(kitsRes)
-  assert.equal(kitsErr.code, 'plugin_disabled')
-  assert.match(kitsErr.message, /builtin:skill-kits/)
-
-  // 2. record
-  const recRes = await runCliCaptured(['skills', 'kits-record', 'team-kit', '--json'], env)
-  assert.equal(recRes.code, 1)
-  assert.equal(parseCliError(recRes).code, 'plugin_disabled')
-
-  // 3. export: the Hub rejection is surfaced before any file is written locally
-  const exportRes = await runCliCaptured(['skills', 'export-kit', 'team-kit', '--skill-id', 'team-kit', '--json'], env, { cwd: workDir })
-  assert.equal(exportRes.code, 1)
-  assert.equal(parseCliError(exportRes).code, 'plugin_disabled')
-  await assert.rejects(() => fsp.access(path.join(outDir, 'SKILL.md')))
-
-  // 4. The original command table stays registered (parsing happens client-side) and the request paths are the original ones
+  // plugin_disabled rejection verbatim when builtin:skill-kits is disabled
+  const offWork = useTempDir(t, 'helmx-cli-kits-off-')
+  const disabled = { status: 409, body: { error: { code: 'plugin_disabled', message: 'Plugin builtin:skill-kits is disabled or transitioning', details: { pluginId: 'builtin:skill-kits', phase: 'idle' } } } }
+  const offCli = await openMockHubCli(t, {
+    'GET /api/skills/kits': () => disabled,
+    'POST /api/skills/kits/team-kit/record': () => disabled,
+    'POST /api/skills/kits/export': () => disabled,
+  }, { defaultRunOptions: { cwd: offWork } })
+  await offCli.fail(['skills', 'kits'], 'plugin_disabled', { match: /builtin:skill-kits/ })
+  await offCli.fail(['skills', 'kits-record', 'team-kit'], 'plugin_disabled')
+  await offCli.fail(['skills', 'export-kit', 'team-kit', '--skill-id', 'team-kit'], 'plugin_disabled')
+  await assert.rejects(() => fsp.access(path.join(offWork, 'team-kit', 'SKILL.md')))
   assert.deepEqual(
-    hub.hits.map((h) => `${h.method} ${h.path}`).filter((h) => h.includes('/api/skills/kits')),
+    offCli.hits.map((h) => `${h.method} ${h.path}`).filter((h) => h.includes('/api/skills/kits')),
     ['GET /api/skills/kits', 'POST /api/skills/kits/team-kit/record', 'POST /api/skills/kits/export'],
   )
 })

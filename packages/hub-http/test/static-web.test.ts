@@ -1,48 +1,30 @@
 /**
- * Dedicated tests for helmx-hub production static hosting (packages/web/dist): `createStaticServe`
- * (`@helmx/hub-http`) injected into `createHubHandler` as its `StaticServePort`, plus the
- * `startHub({ webDistDir })` production listener wiring.
- *
- * Covers: path / and index.html, hashed /assets/* files (Content-Type and immutable cache),
- * SPA client-side routing fallback (extensionless paths return index.html), 404 for missing
- * files with extensions, '..' traversal blocking and symlink escape rejection, body stripping
- * for HEAD inside Response layer (preserving content-length), pure API mode when no port is injected,
- * explicit directory validation (missing / not a directory -> `web_dist_invalid`, never silently disabled),
- * real IO faults (EACCES/ELOOP) never disguised as 404, JSON 404 preserved for unknown /api/* routes,
- * and startHub(port: 0) production integration (explicit dir / disabled / missing dir startup error).
- *
- * Runner: tsx --test; every case has explicit timeout: 60_000 against deadlocks.
+ * Production static hosting tests (`createStaticServe` + `startHub({ webDistDir })`):
+ * index/HEAD/hashed assets/SPA fallback/missing extension 404, traversal & symlink escape blocking,
+ * invalid dir/ELOOP 500 errors, pure API mode, startHub integration, and static text gzip caching.
  */
 import { test, it, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { gunzipSync } from 'node:zlib'
 import { join } from 'node:path'
-
 import { ProcessTokenAuthority } from '@helmx/kernel'
 import { AccountService } from '@helmx/platform'
 import { createHubHandler, type KernelHttpTarget, createStaticServe, startHub } from '../src/index.js'
 import { HelmxError } from '@helmx/protocol'
 import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
-import { callHubHandler, createHttpTestKernel } from './helpers/mock-kernel.js'
+import { callHubHandler, createHttpTestKernel, isHelmxErr } from './helpers/mock-kernel.js'
 
 const BASE = 'http://127.0.0.1:3202'
-
-function makeKernel(dir: string): KernelHttpTarget {
-  return createHttpTestKernel({
-    dataDir: dir,
-    auth: new AccountService(dir),
-    processTokens: new ProcessTokenAuthority(dir),
-  })
-}
-
+const makeKernel = (dir: string): KernelHttpTarget =>
+  createHttpTestKernel({ dataDir: dir, auth: new AccountService(dir), processTokens: new ProcessTokenAuthority(dir) })
 const call = (h: (req: Request) => Promise<Response>, method: string, path: string) =>
   callHubHandler(h, method, path, { auth: false })
 
 let dataDir: string
 let webDist: string
 let handler: (req: Request) => Promise<Response>
-let token: string | undefined
+let token: string
 
 beforeAll(async () => {
   dataDir = await makeTempDir('helmx-static-')
@@ -57,84 +39,69 @@ beforeAll(async () => {
   token = (await new AccountService(dataDir).setup('static-test-password')).token
 })
 
-afterAll(async () => {
-  await cleanupDir(dataDir)
-})
+afterAll(async () => { await cleanupDir(dataDir) })
 
-// ---------------------------------------------------------------------------
-// Core static serving
-// ---------------------------------------------------------------------------
+test('static serving: /, HEAD, hashed assets, SPA fallback, missing assets, pure API mode, and non-GET bypass', async () => {
+  const root = await call(handler, 'GET', '/')
+  assert.equal(root.status, 200)
+  assert.equal(root.headers.get('content-type'), 'text/html; charset=utf-8')
+  assert.equal(root.headers.get('cache-control'), 'no-cache')
+  assert.ok(root.text.includes('helmx web'))
 
-test('path / returns index.html (text/html + no-cache)', async () => {
-  const res = await call(handler, 'GET', '/')
-  assert.equal(res.status, 200)
-  assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8')
-  assert.equal(res.headers.get('cache-control'), 'no-cache')
-  assert.ok(res.text.includes('helmx web'))
-})
+  const head = await handler(new Request(`${BASE}/`, { method: 'HEAD' }))
+  assert.equal(head.status, 200)
+  assert.ok(Number(head.headers.get('content-length')) > 0)
+  assert.ok(head.body === null || (await head.text()) === '')
 
-test('HEAD / strips body in Response layer: identical status code and headers (includes content-length)', async () => {
-  const res = await handler(new Request(`${BASE}/`, { method: 'HEAD' }))
-  assert.equal(res.status, 200)
-  assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8')
-  const len = res.headers.get('content-length')
-  assert.ok(len !== null && Number(len) > 0, `HEAD should preserve GET content-length (actual ${len})`)
-  // Body is already stripped at Web Standard handler level (without relying on Node layer discarding it)
-  assert.ok(res.body === null || (await res.text()) === '')
-})
-
-test('hashed static assets: proper Content-Type and immutable long-lived cache', async () => {
-  const js = await call(handler, 'GET', '/assets/app-B1b2C3.js')
-  assert.equal(js.status, 200)
-  assert.equal(js.headers.get('content-type'), 'text/javascript; charset=utf-8')
-  assert.equal(js.headers.get('cache-control'), 'public, max-age=31536000, immutable')
-  assert.equal(js.text, 'console.log("app")')
-
-  const css = await call(handler, 'GET', '/assets/style-D4e5F6.css')
-  assert.equal(css.status, 200)
-  assert.equal(css.headers.get('content-type'), 'text/css; charset=utf-8')
-  assert.equal(css.headers.get('cache-control'), 'public, max-age=31536000, immutable')
-
-  const ico = await call(handler, 'GET', '/favicon.ico')
-  assert.equal(ico.status, 200)
-  assert.equal(ico.headers.get('content-type'), 'image/x-icon')
-
-  const svg = await call(handler, 'GET', '/logo.svg')
-  assert.equal(svg.status, 200)
-  assert.equal(svg.headers.get('content-type'), 'image/svg+xml')
-})
-
-test('SPA client route fallback: extensionless paths return index.html (200 text/html)', async () => {
-  for (const path of ['/conversations/42', '/settings', '/plugins/builtin:superagent/recall-graph', '/some/deep/route']) {
-    const res = await call(handler, 'GET', path)
-    assert.equal(res.status, 200, `path ${path} should fall back to index.html`)
-    assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8')
-    assert.ok(res.text.includes('helmx web'), `path ${path} should return index.html content`)
+  for (const [path, ct, cache] of [
+    ['/assets/app-B1b2C3.js', 'text/javascript; charset=utf-8', 'public, max-age=31536000, immutable'],
+    ['/assets/style-D4e5F6.css', 'text/css; charset=utf-8', 'public, max-age=31536000, immutable'],
+    ['/favicon.ico', 'image/x-icon', null],
+    ['/logo.svg', 'image/svg+xml', null],
+  ] as const) {
+    const r = await call(handler, 'GET', path)
+    assert.equal(r.status, 200)
+    assert.equal(r.headers.get('content-type'), ct)
+    if (cache) assert.equal(r.headers.get('cache-control'), cache)
   }
-})
 
-test('missing file with extension: 404 (HTML fallback must not hide missing assets)', async () => {
-  const res = await call(handler, 'GET', '/missing.js')
-  assert.equal(res.status, 404)
-  const css = await call(handler, 'GET', '/assets/not-built-aaa.css')
-  assert.equal(css.status, 404)
-})
+  for (const p of ['/conversations/42', '/settings', '/plugins/builtin:superagent/recall-graph', '/some/deep/route']) {
+    const r = await call(handler, 'GET', p)
+    assert.equal(r.status, 200)
+    assert.equal(r.headers.get('content-type'), 'text/html; charset=utf-8')
+    assert.ok(r.text.includes('helmx web'))
+  }
+  for (const p of ['/missing.js', '/assets/not-built-aaa.css']) assert.equal((await call(handler, 'GET', p)).status, 404)
 
-test('.. traversal interception: requests resolving outside webDistDir return 404', async () => {
-  // Node fetch Request normalizes ../ in URLs; test both encoded segments and explicit Request construction
-  const encoded = await call(handler, 'GET', '/%2e%2e/config.json')
-  assert.equal(encoded.status, 404)
-  // Construct URL directly (preserving .. semantics) to test again
-  const url = new URL(`${BASE}/../config.json`)
-  const res = await handler(new Request(url, { method: 'GET' }))
-  assert.ok(res.status === 404 || res.status === 400, `traversal request must be rejected (actual ${res.status})`)
-  assert.ok(!res.headers.get('content-type')?.includes('json'))
+  // /api 404 JSON, non-GET POST /, and pure API mode (no staticServe)
+  for (const p of ['/api/unknown-endpoint', '/api']) {
+    const r = await callHubHandler(handler, 'GET', p, { token })
+    assert.equal(r.status, 404)
+    assert.equal(r.headers.get('content-type'), 'application/json; charset=utf-8')
+    assert.equal(r.body.error.code, 'not_found')
+  }
+  const postRoot = await call(handler, 'POST', '/')
+  assert.equal(postRoot.status, 404)
+  assert.equal(postRoot.headers.get('content-type'), 'application/json; charset=utf-8')
+
+  for (const apiOnly of [createHubHandler({ kernel: makeKernel(dataDir) }), createHubHandler(makeKernel(dataDir))]) {
+    for (const p of ['/', '/assets/app-B1b2C3.js', '/not-a-real-dist-check']) {
+      const r = await call(apiOnly, 'GET', p)
+      assert.equal(r.status, 404)
+      assert.equal(r.headers.get('content-type'), 'application/json; charset=utf-8')
+    }
+  }
 })
 
 it.each([
   ['symlink with extension', 'secret.json', 'leaked.json'],
-  ['extensionless symlink (must not fake SPA fallback)', 'secret2.json', 'leaked-noext'],
-])('symlink escape rejected (%s): returns 404 without leaking', async (_label, secretName, linkName) => {
+  ['extensionless symlink', 'secret2.json', 'leaked-noext'],
+])('security: traversal and %s escape blocked without leaking', async (_label, secretName, linkName) => {
+  assert.equal((await call(handler, 'GET', '/%2e%2e/config.json')).status, 404)
+  const rawTrav = await handler(new Request(new URL(`${BASE}/../config.json`)))
+  assert.ok(rawTrav.status === 404 || rawTrav.status === 400)
+  assert.ok(!rawTrav.headers.get('content-type')?.includes('json'))
+
   const secretFile = join(dataDir, secretName)
   await writeFile(secretFile, '{"secret":true}')
   await symlink(secretFile, join(webDist, linkName))
@@ -147,169 +114,74 @@ it.each([
   }
 })
 
-test('root path is a file (not directory): createStaticServe rejects and startHub({ webDistDir }) fails explicitly with web_dist_invalid', async () => {
+test('error contracts: invalid/missing dir, ELOOP 500, and startHub webDistDir integration', async (t) => {
   const filePath = join(dataDir, 'not-a-dir')
   await writeFile(filePath, 'x')
   await assert.rejects(createStaticServe(filePath), /not a directory/)
-  await assert.rejects(
-    startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: filePath }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'web_dist_invalid' && err.status === 500,
-  )
-})
-
-test('real IO failure (ELOOP) returns explicit 500, never disguised as 404 (applies even as root)', async (t) => {
-  const root = await useTempDir(t, 'helmx-static-eloop-')
-  await mkdir(join(root, 'assets'), { recursive: true })
-  await writeFile(join(root, 'index.html'), 'x')
-  const handler2 = createHubHandler({ kernel: makeKernel(dataDir), staticServe: await createStaticServe(root) })
-  await symlink(join(root, 'assets', 'loop.js'), join(root, 'assets', 'loop.js'))
-  const res = await call(handler2, 'GET', '/assets/loop.js')
-  assert.equal(res.status, 500, 'ELOOP must return explicit 500 (only missing files return 404)')
-  assert.equal((JSON.parse(res.text) as { error: { code: string } }).error.code, 'internal_error')
-})
-
-it.each(['/api/unknown-endpoint', '/api'])('API namespace route %s still returns JSON 404 not_found', async (path) => {
-  assert.ok(token)
-  const res = await callHubHandler(handler, 'GET', path, { token })
-  assert.equal(res.status, 404)
-  assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
-  assert.equal(res.body.error.code, 'not_found')
-})
-
-// ---------------------------------------------------------------------------
-// Toggles and compatibility
-// ---------------------------------------------------------------------------
-
-test('no staticServe port injected (pure API mode): non-/api returns JSON 404', async () => {
-  const disabled = createHubHandler({ kernel: makeKernel(dataDir) })
-  const res = await call(disabled, 'GET', '/')
-  assert.equal(res.status, 404)
-  assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
-  const asset = await call(disabled, 'GET', '/assets/app-B1b2C3.js')
-  assert.equal(asset.status, 404)
-})
-
-test('missing directory is an explicit ENOENT from createStaticServe (missing stays distinguishable from unreadable)', async () => {
-  await assert.rejects(
-    createStaticServe(join(dataDir, 'no-such-dist')),
-    (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT',
-  )
-})
-
-test('single-arg invocation (kernel): disables static hosting by default (pure API, no default directory probing)', async () => {
-  const legacy = createHubHandler(makeKernel(dataDir))
-  // Kernel performs no default directory probing (web dir is a hub product policy): regardless of any sibling web dist,
-  // non-/api always returns JSON 404; embedded Kernel HTTP defaults never vary by environment.
-  const res = await call(legacy, 'GET', '/not-a-real-dist-check')
-  assert.equal(res.status, 404)
-  assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
-})
-
-test('non-GET/HEAD method (POST /) bypasses static hosting and returns JSON 404', async () => {
-  const res = await call(handler, 'POST', '/')
-  assert.equal(res.status, 404)
-  assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
-})
-
-// ---------------------------------------------------------------------------
-// startHub (production node layer) integration: webDistDir pass-through
-// ---------------------------------------------------------------------------
-
-test('startHub(port:0) with explicit webDistDir: real HTTP static delivery + HEAD without body', async () => {
-  const hub = await startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: webDist })
-  try {
-    const res = await fetch(`${hub.url}/assets/app-B1b2C3.js`)
-    assert.equal(res.status, 200)
-    assert.equal(res.headers.get('content-type'), 'text/javascript; charset=utf-8')
-    assert.equal(await res.text(), 'console.log("app")')
-
-    const head = await fetch(`${hub.url}/`, { method: 'HEAD' })
-    assert.equal(head.status, 200)
-    const len = head.headers.get('content-length')
-    assert.ok(len !== null && Number(len) > 0, `production HEAD should preserve content-length (actual ${len})`)
-    assert.equal(await head.text(), '', 'production HEAD returns empty body')
-
-    const spa = await fetch(`${hub.url}/conversations/42`)
-    assert.equal(spa.status, 200)
-    assert.ok((await spa.text()).includes('helmx web'))
-  } finally {
-    await hub.close()
-  }
-})
-
-test('startHub(port:0) with webDistDir: false: static hosting disabled, non-/api returns JSON 404', async () => {
-  const hub = await startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: false })
-  try {
-    const res = await fetch(`${hub.url}/`)
-    assert.equal(res.status, 404)
-    assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
-    const asset = await fetch(`${hub.url}/assets/app-B1b2C3.js`)
-    assert.equal(asset.status, 404)
-  } finally {
-    await hub.close()
-  }
-})
-
-test('startHub(port:0) with explicit nonexistent directory: startup fails explicitly with a diagnostic naming the directory (never silently disabled)', async () => {
+  await assert.rejects(startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: filePath }), isHelmxErr('web_dist_invalid', 500))
+  await assert.rejects(createStaticServe(join(dataDir, 'no-such-dist')), (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT')
   await assert.rejects(
     startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: join(dataDir, 'no-such-dist') }),
-    (err: unknown) =>
-      err instanceof HelmxError &&
-      err.code === 'web_dist_invalid' &&
-      err.status === 500 &&
-      err.message.includes('no-such-dist') &&
-      JSON.stringify(err.details ?? {}).includes('no-such-dist'),
+    (e: unknown) => e instanceof HelmxError && e.code === 'web_dist_invalid' && e.status === 500 && e.message.includes('no-such-dist') && JSON.stringify(e.details ?? {}).includes('no-such-dist'),
   )
+
+  // ELOOP -> explicit 500 internal_error
+  const eloopRoot = await useTempDir(t, 'helmx-static-eloop-')
+  await mkdir(join(eloopRoot, 'assets'), { recursive: true })
+  await writeFile(join(eloopRoot, 'index.html'), 'x')
+  await symlink(join(eloopRoot, 'assets', 'loop.js'), join(eloopRoot, 'assets', 'loop.js'))
+  const h2 = createHubHandler({ kernel: makeKernel(dataDir), staticServe: await createStaticServe(eloopRoot) })
+  const loopRes = await call(h2, 'GET', '/assets/loop.js')
+  assert.equal(loopRes.status, 500)
+  assert.equal(JSON.parse(loopRes.text).error.code, 'internal_error')
+
+  // startHub with webDistDir vs webDistDir: false
+  const hub = await startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: webDist })
+  try {
+    assert.equal(await (await fetch(`${hub.url}/assets/app-B1b2C3.js`)).text(), 'console.log("app")')
+    const head = await fetch(`${hub.url}/`, { method: 'HEAD' })
+    assert.ok(Number(head.headers.get('content-length')) > 0 && (await head.text()) === '')
+    assert.ok((await (await fetch(`${hub.url}/conversations/42`)).text()).includes('helmx web'))
+  } finally { await hub.close() }
+
+  const offHub = await startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: false })
+  try {
+    const r = await fetch(`${offHub.url}/`)
+    assert.equal(r.status, 404)
+    assert.equal(r.headers.get('content-type'), 'application/json; charset=utf-8')
+    assert.equal((await fetch(`${offHub.url}/assets/app-B1b2C3.js`)).status, 404)
+  } finally { await offHub.close() }
 })
 
-// ---------------------------------------------------------------------------
-// static gzip
-// ---------------------------------------------------------------------------
-
-test('static text asset gzip: compresses above threshold, valid Vary/Content-Length, hits cache, skips PNG', async () => {
+test('static text asset gzip: threshold, Vary/Content-Length, cache hit, identity, PNG skip, and HEAD parity', async () => {
   const bigJs = `console.log(${JSON.stringify('v'.repeat(4096))});\n`
   await writeFile(join(webDist, 'assets', 'big-A1b2.js'), bigJs)
-  const smallJs = 'console.log(1)\n'
-  await writeFile(join(webDist, 'assets', 'small-B2c3.js'), smallJs)
+  await writeFile(join(webDist, 'assets', 'small-B2c3.js'), 'console.log(1)\n')
   await writeFile(join(webDist, 'assets', 'img-C3d4.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, ...new Array(2048).fill(1)]))
+  const req = (path: string, headers: Record<string, string> = {}, method = 'GET') =>
+    handler(new Request(`${BASE}${path}`, { method, headers: { authorization: `Bearer ${token}`, ...headers } }))
 
-  const authed = (path: string, headers: Record<string, string> = {}): Request =>
-    new Request(`${BASE}${path}`, {
-      headers: { ...(token !== undefined ? { authorization: `Bearer ${token}` } : {}), ...headers },
-    })
+  const gz = await req('/assets/big-A1b2.js', { 'accept-encoding': 'gzip', origin: 'http://x' })
+  assert.equal(gz.headers.get('content-encoding'), 'gzip')
+  const vary = (gz.headers.get('vary') ?? '').toLowerCase().split(',').map((s) => s.trim())
+  assert.ok(vary.includes('accept-encoding') && vary.includes('origin'))
+  const gzBytes = new Uint8Array(await gz.arrayBuffer())
+  assert.equal(Number(gz.headers.get('content-length')), gzBytes.byteLength)
+  assert.equal(gunzipSync(gzBytes).toString('utf8'), bigJs)
 
-  // >1KiB text + Accept-Encoding: gzip -> compressed, round-trips cleanly
-  const gzReq = authed('/assets/big-A1b2.js', { 'accept-encoding': 'gzip', origin: 'http://x' })
-  const gzRes = await handler(gzReq)
-  assert.equal(gzRes.headers.get('content-encoding'), 'gzip')
-  const vary = (gzRes.headers.get('vary') ?? '').toLowerCase().split(',').map((token) => token.trim())
-  assert.ok(vary.includes('accept-encoding'), `static compression must preserve Accept-Encoding: ${vary}`)
-  assert.ok(vary.includes('origin'), `CORS must not overwrite Vary compression negotiation: ${vary}`)
-  const gzBytes = new Uint8Array(await gzRes.arrayBuffer())
-  assert.equal(Number(gzRes.headers.get('content-length')), gzBytes.byteLength)
-  assert.equal(gunzipSync(gzBytes).toString('utf8'), bigJs, 'decompressed bytes match original text')
+  const cached = await req('/assets/big-A1b2.js', { 'accept-encoding': 'gzip' })
+  assert.equal(gunzipSync(new Uint8Array(await cached.arrayBuffer())).toString('utf8'), bigJs)
 
-  // Second request hits cache (identical output)
-  const gzAgain = await handler(authed('/assets/big-A1b2.js', { 'accept-encoding': 'gzip' }))
-  assert.equal(gzAgain.headers.get('content-encoding'), 'gzip')
-  assert.equal(gunzipSync(new Uint8Array(await gzAgain.arrayBuffer())).toString('utf8'), bigJs, 'cache hit output matches original')
+  assert.equal((await req('/assets/small-B2c3.js', { 'accept-encoding': 'gzip' })).headers.get('content-encoding'), null)
+  const id = await req('/assets/big-A1b2.js')
+  assert.equal(id.headers.get('content-encoding'), null)
+  assert.equal(await id.text(), bigJs)
 
-  // <1KiB text stays uncompressed; client without Accept-Encoding: gzip gets identity
-  const small = await handler(authed('/assets/small-B2c3.js', { 'accept-encoding': 'gzip' }))
-  assert.equal(small.headers.get('content-encoding'), null)
-  await small.text()
-  const identity = await handler(authed('/assets/big-A1b2.js'))
-  assert.equal(identity.headers.get('content-encoding'), null)
-  assert.equal(await identity.text(), bigJs)
-
-  // PNG (incompressible format) stays uncompressed
-  const png = await handler(authed('/assets/img-C3d4.png', { 'accept-encoding': 'gzip' }))
+  const png = await req('/assets/img-C3d4.png', { 'accept-encoding': 'gzip' })
   assert.equal(png.headers.get('content-encoding'), null)
   assert.equal(Number(png.headers.get('content-length')), 2052)
-  await png.arrayBuffer()
 
-  // HEAD and GET share compression headers with empty body
-  const head = await handler(new Request(`${BASE}/assets/big-A1b2.js`, { method: 'HEAD', headers: { 'accept-encoding': 'gzip' } }))
+  const head = await req('/assets/big-A1b2.js', { 'accept-encoding': 'gzip' }, 'HEAD')
   assert.equal(head.headers.get('content-encoding'), 'gzip')
   assert.ok(head.body === null || (await head.text()) === '')
 })

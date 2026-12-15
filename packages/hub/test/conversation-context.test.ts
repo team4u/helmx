@@ -1,28 +1,21 @@
 /**
- * 会话上下文、跨平台 cwd 收口与多模态附件端到端集成测试（共享单实例 createHelmx + startHub）：
- * - 上下文操作：reset（handoff / 空重置 / 404）、compact（taskId / 404）、fork（继承链 / 标题 / 404 / 400）、
- *   withdraw（排队撤回 / 二次 settled / 404）及对应 HTTP 路由契约（含 replaceFromEntryId HTTP 透传）；
- * - cwd 平台收口：create / update 按目标节点可信平台（NodeRegistry WS 注册 win32 / 未知平台 / 本机）确定性归一与拒绝；
- * - 多模态附件：本会话/父会话授权、跨会话 403、缺失 404、SQLite 零 base64 膨胀、图片多模态块、input hook 改写复核与 spawnAgent 附件注入。
+ * 会话上下文（reset/compact/fork/withdraw/replaceFromEntryId）、跨平台 cwd 收口与多模态附件端到端集成测试。
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
 import type { Harness } from '@earendil-works/pi-durable'
-import {
-  HelmxError,
-  type NodeRegisterInput,
-  type NodeRegisterResult,
-  type PluginDefinition,
-} from '@helmx/protocol'
+import { FileNotFoundError } from '@helmx/env-io'
+import type { HubConnectionLocal, NodeMetadata } from '@helmx/envfabric'
+import { HelmxError, type NodeRegisterInput, type NodeRegisterResult, type PluginDefinition } from '@helmx/protocol'
 import { createBirpc } from 'birpc'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import WebSocket from 'ws'
-import { FileNotFoundError } from '@helmx/env-io'
-import type { HubConnectionLocal, NodeMetadata } from '@helmx/envfabric'
 import {
+  isHelmxErr,
   messageTextsOf,
   openHubHttpEnv,
+  runTurn,
   sdkEntrySummaries,
   waitFor,
   type HubHttpTestEnv,
@@ -31,75 +24,33 @@ import {
 let env: HubHttpTestEnv
 const nodeClosers: Array<() => void> = []
 
-/** 原始 WS 节点注册（可控平台上报，不掺杂真实 daemon 环境副作用）。 */
-async function registerFakeNode(
-  hubUrl: string,
-  nodeId: string,
-  token: string,
-  platform: string,
-): Promise<() => void> {
+async function registerFakeNode(hubUrl: string, nodeId: string, token: string, platform: string): Promise<() => void> {
   const ws = new WebSocket(`${hubUrl.replace(/^http/, 'ws')}/ws/node?nodeId=${nodeId}`)
-  await new Promise<void>((resolve, reject) => {
-    ws.once('open', () => resolve())
-    ws.once('error', reject)
-  })
-  const rpc = createBirpc<
-    { register(input: NodeRegisterInput): Promise<NodeRegisterResult> },
-    HubConnectionLocal
-  >(
+  await new Promise<void>((res, rej) => { ws.once('open', res); ws.once('error', rej) })
+  const rpc = createBirpc<{ register(input: NodeRegisterInput): Promise<NodeRegisterResult> }, HubConnectionLocal>(
     { onEnvExecOutput: () => undefined },
     {
-      post: (data) => {
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data))
-      },
-      on: (cb) => {
-        ws.on('message', (raw) => {
-          try {
-            cb(JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')) as never)
-          } catch {
-            /* 忽略非 JSON 帧 */
-          }
-        })
-      },
-      serialize: (d) => d,
-      deserialize: (d) => d as never,
-      timeout: 10_000,
+      post: (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(d)) },
+      on: (cb) => { ws.on('message', (raw) => { try { cb(JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')) as never) } catch {} }) },
+      serialize: (d) => d, deserialize: (d) => d as never, timeout: 10_000,
     },
   )
   const outcome = await rpc.register({ nodeId, token, hostname: 'fake', platform })
-  assert.ok(outcome.ok, `fake node register failed: ${JSON.stringify(outcome)}`)
-  return () => {
-    try {
-      rpc.$close()
-    } catch {
-      /* 已关闭 */
-    }
-    ws.close()
-  }
+  assert.ok(outcome.ok, JSON.stringify(outcome))
+  return () => { try { rpc.$close() } catch {} ws.close() }
 }
 
 beforeAll(async () => {
-  env = await openHubHttpEnv({
-    prefix: 'helmx-conv-ctx-',
-    swallowCloseError: true,
-    hubPlatform: () => 'linux',
-  })
-  const winIssued = await env.kernel.nodes.issueNodeToken('win-build')
-  nodeClosers.push(await registerFakeNode(env.hubUrl, 'win-build', winIssued.token, 'win32'))
-  const silentIssued = await env.kernel.nodes.issueNodeToken('silent-node')
-  nodeClosers.push(await registerFakeNode(env.hubUrl, 'silent-node', silentIssued.token, ''))
+  env = await openHubHttpEnv({ prefix: 'helmx-conv-ctx-', swallowCloseError: true, hubPlatform: () => 'linux' })
+  for (const [id, plat] of [['win-build', 'win32'], ['silent-node', '']] as const) {
+    const { token } = await env.kernel.nodes.issueNodeToken(id)
+    nodeClosers.push(await registerFakeNode(env.hubUrl, id, token, plat))
+  }
 })
+afterAll(async () => { for (const c of nodeClosers) c(); await env?.close() })
 
-afterAll(async () => {
-  for (const close of nodeClosers) close()
-  await env?.close()
-})
-
-function harnessOf(): Harness {
-  return (env.kernel as unknown as { harness: Harness }).harness
-}
-
-/** 1x1 PNG 合法图片字节。 */
+const harnessOf = () => (env.kernel as unknown as { harness: Harness }).harness
+const hasLiveWork = (id: number) => (env.kernel as unknown as { tracker: { hasLiveWork(id: number): boolean } }).tracker.hasLiveWork(id)
 const PNG_BYTES = Uint8Array.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
   0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
@@ -108,677 +59,347 @@ const PNG_BYTES = Uint8Array.from([
   0x42, 0x60, 0x82,
 ])
 
-async function uploadArtifact(
-  conversationId: number,
-  name: string,
-  bytes: Uint8Array,
-  mimeType?: string,
-): Promise<string> {
-  const meta = await env.kernel.artifacts.writeUploaded(conversationId, {
-    name,
-    bytes,
-    ...(mimeType !== undefined ? { mimeType } : {}),
-  })
-  return meta.id
+const uploadArtifact = async (cid: number, name: string, bytes: Uint8Array, mimeType?: string) =>
+  (await env.kernel.artifacts.writeUploaded(cid, { name, bytes, ...(mimeType ? { mimeType } : {}) })).id
+
+const toolResultText = (messages: ReadonlyArray<{ role: string; content?: unknown }>) => {
+  const m = messages.find((x) => x.role === 'toolResult') as { content?: string | Array<{ type?: string; text?: string }> } | undefined
+  if (typeof m?.content === 'string') return m.content
+  return Array.isArray(m?.content) ? m.content.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('\n') : ''
 }
 
-// ---------------------------------------------------------------------------
-// 1. reset / compact / fork
-// ---------------------------------------------------------------------------
-
-test('reset：清空上下文、handoff 进入新上下文、seq 推进并广播；空 handoff 合法；未知会话 404', async () => {
-  env.faux.setResponses([fauxAssistantMessage('one round answer')])
+test('reset / compact / fork：内核上下文操作、标题与字段继承及 409/404/400 边界', async () => {
+  // reset
   const conv = await env.kernel.conversations.createConversation({ title: 'reset test' })
-  await env.kernel.conversations.submitInput(conv.id, 'one round issue')
-  await env.kernel.conversations.waitForIdle(conv.id)
-  const beforeSummary = env.kernel.conversations.getConversation(conv.id)
-
+  await runTurn(env, conv.id, 'one round issue', [fauxAssistantMessage('one round answer')])
+  const beforeSeq = env.kernel.conversations.getConversation(conv.id).stateChangeSeq
   const events: unknown[] = []
-  const unsubscribe = env.kernel.events.subscribe((frame) => {
-    if (frame.event.type === 'conversation.upsert') events.push(frame)
-  })
+  const off = env.kernel.events.subscribe((f) => { if (f.event.type === 'conversation.upsert') events.push(f) })
   try {
-    const afterSummary = await env.kernel.conversations.resetConversation(conv.id, { handoff: 'reset after handover note' })
+    const after = await env.kernel.conversations.resetConversation(conv.id, { handoff: 'reset after handover note' })
     await env.kernel.conversations.waitForIdle(conv.id)
-    assert.ok(afterSummary.stateChangeSeq > beforeSummary.stateChangeSeq)
-    assert.ok(events.length > 0)
-  } finally {
-    unsubscribe()
+    assert.ok(after.stateChangeSeq > beforeSeq && events.length > 0)
+  } finally { off() }
+
+  const resetEntry = (await env.kernel.conversations.getConversationDetail(conv.id)).entries.find((e) => e.kind === 'pi.reset')!
+  assert.ok((resetEntry.model ?? []).map((m) => (m as { content?: unknown }).content).some((c) => (typeof c === 'string' ? c : JSON.stringify(c)).includes('reset after handover note')))
+  const emptyReset = await env.kernel.conversations.createConversation({ title: 'empty reset' })
+  assert.equal((await env.kernel.conversations.resetConversation(emptyReset.id)).id, emptyReset.id)
+  await assert.rejects(env.kernel.conversations.resetConversation(999999), isHelmxErr('not_found', 404))
+
+  // compact
+  const cmpConv = await env.kernel.conversations.createConversation({ title: 'compress test' })
+  await runTurn(env, cmpConv.id, 'dialog content', [fauxAssistantMessage('answer')])
+  const { taskId, conversation } = await env.kernel.conversations.compactConversation(cmpConv.id, { instructions: 'key decisions' })
+  assert.ok(Number.isInteger(taskId) && taskId > 0 && conversation.id === cmpConv.id && conversation.stateChangeSeq >= 1)
+  await assert.rejects(env.kernel.conversations.compactConversation(424242), isHelmxErr(undefined, 404))
+
+  // fork
+  const src = await env.kernel.conversations.createConversation({ title: 'source conversation' })
+  await runTurn(env, src.id, 'source question', [fauxAssistantMessage('source answer')])
+  const entryId = Number((await env.kernel.conversations.getConversationDetail(src.id)).entries[0]!.id)
+
+  for (const [opts, expectedTitle] of [
+    [{ entryId }, 'source conversation (fork)'],
+    [{ entryId, title: '  self define title  ' }, 'self define title'],
+    [undefined, 'source conversation (fork)'],
+    [{ title: '  clean title  ' }, 'clean title'],
+  ] as const) {
+    const f = await env.kernel.conversations.forkConversation(src.id, opts)
+    assert.ok(f.id !== src.id && f.parentConversationId === undefined)
+    assert.deepEqual([f.title, f.profileId, f.cwd, f.model], [expectedTitle, src.profileId, src.cwd, src.model])
   }
 
-  const detail = await env.kernel.conversations.getConversationDetail(conv.id)
-  const resetEntry = detail.entries.find((e) => e.kind === 'pi.reset')
-  assert.ok(resetEntry !== undefined)
-  const userContent = (resetEntry.model ?? []).map((m) => (m as { content?: unknown }).content)
-  assert.ok(
-    userContent.some((c) =>
-      typeof c === 'string' ? c === 'reset after handover note' : JSON.stringify(c).includes('reset after handover note'),
-    ),
-  )
-
-  const emptyConv = await env.kernel.conversations.createConversation({ title: 'empty reset' })
-  assert.equal((await env.kernel.conversations.resetConversation(emptyConv.id)).id, emptyConv.id)
-  await assert.rejects(
-    env.kernel.conversations.resetConversation(999999),
-    (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'not_found',
-  )
-})
-
-test('compact：返回后台任务 ID 并进入 SDK 调度；未知会话 404', async () => {
-  env.faux.setResponses([fauxAssistantMessage('ordinary answer one')])
-  const conv = await env.kernel.conversations.createConversation({ title: 'compress test' })
-  await env.kernel.conversations.submitInput(conv.id, 'one segment enough long dialog content 1')
-  await env.kernel.conversations.waitForIdle(conv.id)
-
-  const { taskId, conversation } = await env.kernel.conversations.compactConversation(conv.id, {
-    instructions: 'please sudden out key decide policy',
+  const emptyFork = await env.kernel.conversations.createConversation({ title: 'empty source' })
+  await assert.rejects(env.kernel.conversations.forkConversation(emptyFork.id), isHelmxErr('fork_empty_history', 409))
+  await assert.rejects(env.kernel.conversations.forkConversation(emptyFork.id, { entryId: 99999 }), (err: unknown) => {
+    assert.ok(err instanceof HelmxError && err.status === 404 && err.code === 'not_found')
+    assert.deepEqual(err.details, { conversationId: emptyFork.id, entryId: 99999 })
+    assert.ok(err.message.includes('omit entryId') && err.message.includes('core:conversations.get'))
+    return true
   })
-  assert.ok(Number.isInteger(taskId) && taskId > 0)
-  assert.equal(conversation.id, conv.id)
-  assert.ok(conversation.stateChangeSeq >= 1)
-
-  await assert.rejects(
-    env.kernel.conversations.compactConversation(424242),
-    (err: unknown) => err instanceof HelmxError && err.status === 404,
-  )
+  await assert.rejects(env.kernel.conversations.forkConversation(emptyFork.id, { entryId: -1 }), isHelmxErr('validation_error', 400))
+  await assert.rejects(env.kernel.conversations.forkConversation(777777, { entryId: 1 }), isHelmxErr(undefined, 404))
+  await assert.rejects(env.kernel.conversations.forkConversation(777777), isHelmxErr('not_found', 404))
 })
 
-test('fork：从既有条目或省略 entryId 干净锚点分叉（继承父链/profile/cwd/model、默认与自定义标题）及 409/404/400 边界', async () => {
-  env.faux.setResponses([fauxAssistantMessage('source conversation answer')])
-  const source = await env.kernel.conversations.createConversation({ title: 'source conversation' })
-  await env.kernel.conversations.submitInput(source.id, 'source conversation one question')
-  await env.kernel.conversations.waitForIdle(source.id)
-  const detail = await env.kernel.conversations.getConversationDetail(source.id)
-  const entryId = Number(detail.entries[0]!.id)
-
-  const forked = await env.kernel.conversations.forkConversation(source.id, { entryId })
-  assert.notEqual(forked.id, source.id)
-  assert.equal(forked.parentConversationId, undefined)
-  assert.equal(forked.title, 'source conversation (fork)')
-  assert.equal(forked.profileId, source.profileId)
-  assert.equal(forked.cwd, source.cwd)
-  assert.equal(forked.model, source.model)
-
-  const forked2 = await env.kernel.conversations.forkConversation(source.id, { entryId, title: '  self define title  ' })
-  assert.equal(forked2.title, 'self define title')
-
-  const cleanForked = await env.kernel.conversations.forkConversation(source.id)
-  assert.notEqual(cleanForked.id, source.id)
-  assert.equal(cleanForked.parentConversationId, undefined)
-  assert.equal(cleanForked.title, 'source conversation (fork)')
-  assert.equal(cleanForked.profileId, source.profileId)
-  assert.equal(cleanForked.cwd, source.cwd)
-  assert.equal(cleanForked.model, source.model)
-
-  const cleanForkedTitled = await env.kernel.conversations.forkConversation(source.id, { title: '  clean title  ' })
-  assert.equal(cleanForkedTitled.title, 'clean title')
-
-  const emptyConv = await env.kernel.conversations.createConversation({ title: 'empty source' })
-  await assert.rejects(
-    env.kernel.conversations.forkConversation(emptyConv.id),
-    (err: unknown) => err instanceof HelmxError && err.status === 409 && err.code === 'fork_empty_history',
-  )
-  await assert.rejects(
-    env.kernel.conversations.forkConversation(emptyConv.id, { entryId: 99999 }),
-    (err: unknown) => {
-      assert.ok(err instanceof HelmxError && err.status === 404 && err.code === 'not_found')
-      const details = err.details as { conversationId: number; entryId: number }
-      assert.equal(details.conversationId, emptyConv.id)
-      assert.equal(details.entryId, 99999)
-      assert.ok(err.message.includes('omit entryId'), `missing omit guidance: ${err.message}`)
-      assert.ok(err.message.includes('core:conversations.get'), `missing core:conversations.get hint: ${err.message}`)
-      return true
-    },
-  )
-  await assert.rejects(
-    env.kernel.conversations.forkConversation(emptyConv.id, { entryId: -1 }),
-    (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',
-  )
-  await assert.rejects(
-    env.kernel.conversations.forkConversation(777777, { entryId: 1 }),
-    (err: unknown) => err instanceof HelmxError && err.status === 404,
-  )
-  await assert.rejects(
-    env.kernel.conversations.forkConversation(777777),
-    (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'not_found',
-  )
-})
-
-// ---------------------------------------------------------------------------
-// 2. withdraw 与 HTTP 上下文路由契约（含 replaceFromEntryId HTTP 透传）
-// ---------------------------------------------------------------------------
-
-test('withdraw：忙碌会话排队 followUp 可撤回并从 queuedInputs 消失且不执行，二次撤回返回 settled', async () => {
-  let releaseFirst: (() => void) | undefined
-  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
+test('withdraw 与 HTTP 上下文路由：排队撤回、二次 settled、reset/compact/fork/replaceFromEntryId/withdraw 状态码', async () => {
+  // 1. kernel withdraw
+  let releaseFirst!: () => void
+  const firstGate = new Promise<void>((r) => { releaseFirst = r })
   try {
-    env.faux.setResponses([
-      (async () => {
-        await firstGate
-        return fauxAssistantMessage('first question answer')
-      }) as never,
-      fauxAssistantMessage('queue up input answer'),
-    ])
-
-    const conv = await env.kernel.conversations.createConversation({ title: 'withdraw back queue up' })
+    env.faux.setResponses([(async () => { await firstGate; return fauxAssistantMessage('first answer') }) as never, fauxAssistantMessage('queued answer')])
+    const conv = await env.kernel.conversations.createConversation({ title: 'withdraw queue' })
     await env.kernel.conversations.submitInput(conv.id, 'first question')
-    await waitFor(
-      () => (env.kernel as unknown as { tracker: { hasLiveWork(id: number): boolean } }).tracker.hasLiveWork(conv.id),
-      { timeoutMs: 10_000 },
-    )
-
+    await waitFor(() => hasLiveWork(conv.id), { timeoutMs: 10_000 })
     const queued = await env.kernel.conversations.submitInput(conv.id, 'queue up in input', { whenBusy: 'followUp' })
-    const submissionId = Number(queued.submissionId)
-    const snap1 = env.kernel.events.currentSnapshot()
-    assert.ok(
-      snap1.conversationLives?.find((l) => l.conversationId === conv.id)?.queuedInputs?.some((q) => q.submissionId === queued.submissionId),
-    )
+    const subId = Number(queued.submissionId)
+    const hasQueued = () => env.kernel.events.currentSnapshot().conversationLives?.find((l) => l.conversationId === conv.id)?.queuedInputs?.some((q) => q.submissionId === queued.submissionId) ?? false
+    assert.equal(hasQueued(), true)
+    assert.deepEqual(await env.kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: subId }), { status: 'withdrawn' })
+    assert.equal(hasQueued(), false)
 
-    assert.deepEqual(await env.kernel.conversations.withdrawQueuedInput(conv.id, { submissionId }), { status: 'withdrawn' })
-    const snap2 = env.kernel.events.currentSnapshot()
-    assert.equal(
-      snap2.conversationLives?.find((l) => l.conversationId === conv.id)?.queuedInputs?.some((q) => q.submissionId === queued.submissionId) ?? false,
-      false,
-    )
-
-    releaseFirst?.()
+    releaseFirst()
     await env.kernel.conversations.waitForIdle(conv.id)
-    const sdkConv = await harnessOf().conversation(conv.id as never, BACKGROUND_CONTEXT)
-    const texts = messageTextsOf((await sdkConv!.context(BACKGROUND_CONTEXT)).messages as never)
-    assert.ok(!texts.some((t) => t.includes('queue up in input')))
-    assert.ok(texts.some((t) => t.includes('first question answer')))
+    const texts = messageTextsOf((await (await harnessOf().conversation(conv.id as never, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages as never)
+    assert.ok(!texts.some((t) => t.includes('queue up in input')) && texts.some((t) => t.includes('first answer')))
+    assert.equal((await env.kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: subId })).status, 'settled')
+    await assert.rejects(env.kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: 999999 }), isHelmxErr('not_found', 404))
+  } finally { releaseFirst() }
 
-    assert.equal((await env.kernel.conversations.withdrawQueuedInput(conv.id, { submissionId })).status, 'settled')
-    await assert.rejects(
-      env.kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: 999999 }),
-      (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'not_found',
-    )
-  } finally {
-    releaseFirst?.()
-  }
-})
-
-test('HTTP 上下文路由：reset / compact / fork / replaceFromEntryId / withdraw 状态码与错误信封', async () => {
-  env.faux.setResponses([fauxAssistantMessage('http path answer')])
+  // 2. HTTP routes
   const conv = await env.kernel.conversations.createConversation({ title: 'HTTP context' })
-  await env.kernel.conversations.submitInput(conv.id, 'http path one question')
-  await env.kernel.conversations.waitForIdle(conv.id)
+  await runTurn(env, conv.id, 'http q', [fauxAssistantMessage('http a')])
   const entryId = Number((await env.kernel.conversations.getConversationDetail(conv.id)).entries[0]!.id)
 
   assert.equal((await env.call('POST', `/api/conversations/${conv.id}/reset`)).status, 200)
-  assert.equal((await env.call('POST', `/api/conversations/${conv.id}/reset`, { handoff: 'second time reset' })).status, 200)
-
-  const compact = await env.call<{ taskId: number }>('POST', `/api/conversations/${conv.id}/compact`, { instructions: 'http compress instruction' })
-  assert.equal(compact.status, 202)
-  assert.ok(Number.isInteger(compact.body.taskId) && compact.body.taskId > 0)
+  assert.equal((await env.call('POST', `/api/conversations/${conv.id}/reset`, { handoff: 'second reset' })).status, 200)
+  const cmp = await env.call<{ taskId: number }>('POST', `/api/conversations/${conv.id}/compact`, { instructions: 'compress' })
+  assert.ok(cmp.status === 202 && Number.isInteger(cmp.body.taskId) && cmp.body.taskId > 0)
 
   const fork = await env.call<{ id: number; title?: string; parentConversationId?: number }>('POST', `/api/conversations/${conv.id}/fork`, { entryId, title: 'HTTP fork' })
-  assert.equal(fork.status, 201)
-  assert.equal(fork.body.title, 'HTTP fork')
-  assert.equal(fork.body.parentConversationId, undefined)
-  const listedTopLevel = await env.call<Array<{ id: number }>>('GET', '/api/conversations')
-  assert.equal(listedTopLevel.status, 200)
-  assert.ok(listedTopLevel.body.some((c) => c.id === fork.body.id), 'forked conversation must appear in default top-level list')
+  assert.deepEqual([fork.status, fork.body.title, fork.body.parentConversationId], [201, 'HTTP fork', undefined])
+  assert.ok(((await env.call<Array<{ id: number }>>('GET', '/api/conversations')).body).some((c) => c.id === fork.body.id))
   const forkClean = await env.call<{ title?: string; parentConversationId?: number }>('POST', `/api/conversations/${conv.id}/fork`, {})
-  assert.equal(forkClean.status, 201)
-  assert.equal(forkClean.body.title, 'HTTP context (fork)')
-  assert.equal(forkClean.body.parentConversationId, undefined)
-  const forkNoBody = await env.call<{ parentConversationId?: number }>('POST', `/api/conversations/${conv.id}/fork`)
-  assert.equal(forkNoBody.status, 201)
-  assert.equal(forkNoBody.body.parentConversationId, undefined)
-  const emptyHttpConv = await env.kernel.conversations.createConversation({ title: 'HTTP empty fork' })
-  const forkEmpty = await env.call<{ error: { code: string } }>('POST', `/api/conversations/${emptyHttpConv.id}/fork`, {})
-  assert.equal(forkEmpty.status, 409)
-  assert.equal(forkEmpty.body.error.code, 'fork_empty_history')
-  assert.equal((await env.call('POST', `/api/conversations/${conv.id}/fork`, { entryId: 987654 })).status, 404)
-  assert.equal((await env.call('POST', `/api/conversations/${conv.id}/fork`, { entryId: 0 })).status, 400)
-  assert.equal((await env.call('POST', `/api/conversations/${conv.id}/fork`, { entryId: Number.MAX_SAFE_INTEGER + 1 })).status, 400)
-  assert.equal((await env.call('POST', '/api/conversations/888888/reset')).status, 404)
+  assert.deepEqual([forkClean.status, forkClean.body.title, forkClean.body.parentConversationId], [201, 'HTTP context (fork)', undefined])
+  assert.equal((await env.call<{ parentConversationId?: number }>('POST', `/api/conversations/${conv.id}/fork`)).status, 201)
 
-  // replaceFromEntryId HTTP 透传与边界
-  env.faux.setResponses([fauxAssistantMessage('http heavy a1'), fauxAssistantMessage('http heavy a2')])
+  const emptyConv = await env.kernel.conversations.createConversation({ title: 'HTTP empty fork' })
+  const forkEmpty = await env.call<{ error: { code: string } }>('POST', `/api/conversations/${emptyConv.id}/fork`, {})
+  assert.deepEqual([forkEmpty.status, forkEmpty.body.error.code], [409, 'fork_empty_history'])
+  for (const [path, body, status] of [
+    [`/api/conversations/${conv.id}/fork`, { entryId: 987654 }, 404],
+    [`/api/conversations/${conv.id}/fork`, { entryId: 0 }, 400],
+    [`/api/conversations/${conv.id}/fork`, { entryId: Number.MAX_SAFE_INTEGER + 1 }, 400],
+    ['/api/conversations/888888/reset', undefined, 404],
+  ] as const) {
+    assert.equal((await env.call('POST', path, body)).status, status)
+  }
+
+  // replaceFromEntryId
   const rwConv = await env.kernel.conversations.createConversation({ title: 'HTTP heavy' })
-  await env.kernel.conversations.submitInput(rwConv.id, 'http issue')
-  await env.kernel.conversations.waitForIdle(rwConv.id)
+  env.faux.setResponses([fauxAssistantMessage('a1'), fauxAssistantMessage('a2')])
+  await runTurn(env, rwConv.id, 'http issue')
   const rwInput = (await sdkEntrySummaries(env.kernel, rwConv.id)).find((e) => e.kind === 'helmx.input' && e.text === 'http issue')!
-  assert.equal(
-    (await env.call('POST', `/api/conversations/${rwConv.id}/input`, { text: 'http override heavy', replaceFromEntryId: rwInput.id })).status,
-    202,
-  )
+  assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/input`, { text: 'http override heavy', replaceFromEntryId: rwInput.id })).status, 202)
   await env.kernel.conversations.waitForIdle(rwConv.id)
   const rwTexts = messageTextsOf((await (await harnessOf().conversation(rwConv.id as never, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages as never)
   assert.ok(!rwTexts.some((t) => t.includes('http issue')) && rwTexts.some((t) => t.includes('http override heavy')))
   assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/input`, { text: 'x', replaceFromEntryId: 0 })).status, 400)
   assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/input`, { text: 'x', replaceFromEntryId: 888888 })).status, 404)
 
-  // withdraw HTTP 路由与边界
-  let release: (() => void) | undefined
-  const gate = new Promise<void>((resolve) => { release = resolve })
+  // HTTP withdraw
+  let release!: () => void
+  const gate = new Promise<void>((r) => { release = r })
   try {
-    env.faux.setResponses([(async () => { await gate; return fauxAssistantMessage('http withdraw answer') }) as never])
+    env.faux.setResponses([(async () => { await gate; return fauxAssistantMessage('w') }) as never])
     const wConv = await env.kernel.conversations.createConversation({ title: 'HTTP withdraw' })
-    await env.kernel.conversations.submitInput(wConv.id, 'http withdraw first')
-    await waitFor(
-      () => (env.kernel as unknown as { tracker: { hasLiveWork(id: number): boolean } }).tracker.hasLiveWork(wConv.id),
-      { timeoutMs: 10_000 },
-    )
-    const queued = await env.kernel.conversations.submitInput(wConv.id, 'http queued', { whenBusy: 'followUp' })
-    const ok = await env.call('POST', `/api/conversations/${wConv.id}/withdraw`, { submissionId: Number(queued.submissionId) })
-    assert.equal(ok.status, 200)
-    assert.deepEqual(ok.body, { status: 'withdrawn' })
-    assert.equal((await env.call('POST', `/api/conversations/${wConv.id}/withdraw`, { submissionId: 0 })).status, 400)
-    assert.equal((await env.call('POST', `/api/conversations/${wConv.id}/withdraw`, { submissionId: 1, bogus: 1 })).status, 400)
-    assert.equal((await env.call('POST', `/api/conversations/${wConv.id}/withdraw`, { submissionId: 987654 })).status, 404)
-    assert.equal((await env.call('POST', '/api/conversations/777777/withdraw', { submissionId: 1 })).status, 404)
-    release?.()
+    await env.kernel.conversations.submitInput(wConv.id, 'first')
+    await waitFor(() => hasLiveWork(wConv.id), { timeoutMs: 10_000 })
+    const q = await env.kernel.conversations.submitInput(wConv.id, 'queued', { whenBusy: 'followUp' })
+    const ok = await env.call('POST', `/api/conversations/${wConv.id}/withdraw`, { submissionId: Number(q.submissionId) })
+    assert.deepEqual([ok.status, ok.body], [200, { status: 'withdrawn' }])
+    for (const [path, body, status] of [
+      [`/api/conversations/${wConv.id}/withdraw`, { submissionId: 0 }, 400],
+      [`/api/conversations/${wConv.id}/withdraw`, { submissionId: 1, bogus: 1 }, 400],
+      [`/api/conversations/${wConv.id}/withdraw`, { submissionId: 987654 }, 404],
+      ['/api/conversations/777777/withdraw', { submissionId: 1 }, 404],
+    ] as const) {
+      assert.equal((await env.call('POST', path, body)).status, status)
+    }
+    release()
     await env.kernel.conversations.waitForIdle(wConv.id)
-  } finally {
-    release?.()
-  }
+  } finally { release() }
 })
 
-// ---------------------------------------------------------------------------
-// 3. 会话 create/update cwd 按目标节点平台统一收口（原 conversation-cwd-normalize.test.ts）
-// ---------------------------------------------------------------------------
-
-test('cwd 收口（create）：相对路径拒绝不入库；本机归一；远端 win32 转换与坏 POSIX 根拒绝；未知平台透传', async () => {
-  const beforeCount = env.kernel.conversations.listConversations().length
+test('cwd 跨平台收口（create & update）：相对路径拒绝、本机归一、win32 转换与坏根拒绝、未知平台透传与节点迁移', async () => {
+  const before = env.kernel.conversations.listConversations().length
   for (const bad of ['relative/ws', './x', 'C:relative']) {
-    await assert.rejects(
-      env.kernel.conversations.createConversation({ cwd: bad }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'validation_error',
-    )
+    await assert.rejects(env.kernel.conversations.createConversation({ cwd: bad }), isHelmxErr('validation_error'))
   }
-  assert.equal(env.kernel.conversations.listConversations().length, beforeCount)
+  assert.equal(env.kernel.conversations.listConversations().length, before)
 
-  const localConv = await env.kernel.conversations.createConversation({ cwd: '/tmp/helmx/a/./b/../c' })
-  assert.equal(localConv.cwd, '/tmp/helmx/a/c')
-  assert.equal(env.kernel.conversations.getConversation(localConv.id).cwd, '/tmp/helmx/a/c')
+  const local = await env.kernel.conversations.createConversation({ cwd: '/tmp/helmx/a/./b/../c' })
+  assert.deepEqual([local.cwd, env.kernel.conversations.getConversation(local.id).cwd], ['/tmp/helmx/a/c', '/tmp/helmx/a/c'])
 
   const meta: NodeMetadata | undefined = env.kernel.nodeControl.get('win-build')
-  assert.equal(meta?.platform, 'win32')
-  // Control-port metadata is a frozen projection: no transport handles reach the Hub.
-  assert.equal('rpc' in (meta ?? {}) || 'socket' in (meta ?? {}), false)
-  assert.equal(Object.isFrozen(meta), true)
-  const wsl = await env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: '/mnt/c/work/helmx' })
-  assert.equal(wsl.cwd, 'C:\\work\\helmx')
-  const drive = await env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: '/e/git/repo' })
-  assert.equal(drive.cwd, 'E:\\git\\repo')
+  assert.ok(meta?.platform === 'win32' && !('rpc' in meta) && !('socket' in meta) && Object.isFrozen(meta))
+  assert.equal((await env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: '/mnt/c/work/helmx' })).cwd, 'C:\\work\\helmx')
+  assert.equal((await env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: '/e/git/repo' })).cwd, 'E:\\git\\repo')
 
-  const countBeforeWinReject = env.kernel.conversations.listConversations().length
+  const beforeWinReject = env.kernel.conversations.listConversations().length
   for (const bad of ['/home/user', '/tmp/build']) {
-    await assert.rejects(
-      env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: bad }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'unmappable_posix_root',
-    )
+    await assert.rejects(env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: bad }), isHelmxErr('unmappable_posix_root'))
   }
-  assert.equal(env.kernel.conversations.listConversations().length, countBeforeWinReject)
+  assert.equal(env.kernel.conversations.listConversations().length, beforeWinReject)
+  assert.equal((await env.kernel.conversations.createConversation({ nodeId: 'silent-node', cwd: '/home/user/project' })).cwd, '/home/user/project')
 
-  const silent = await env.kernel.conversations.createConversation({ nodeId: 'silent-node', cwd: '/home/user/project' })
-  assert.equal(silent.cwd, '/home/user/project')
-})
-
-test('cwd 收口（update）：显式 cwd 修改、仅迁移 nodeId 与仅改标题均按契约收口', async () => {
-  const conv = await env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: '/mnt/c/first' })
-  assert.equal(conv.cwd, 'C:\\first')
-
-  const updated = await env.kernel.conversations.updateConversation(conv.id, { cwd: '/c/second/third/../x' })
-  assert.equal(updated.cwd, 'C:\\second\\x')
-
-  await assert.rejects(
-    env.kernel.conversations.updateConversation(conv.id, { cwd: '/home/nope' }),
-    (e: unknown) => e instanceof HelmxError && e.code === 'unmappable_posix_root',
-  )
-  await assert.rejects(
-    env.kernel.conversations.updateConversation(conv.id, { cwd: 'relative' }),
-    (e: unknown) => e instanceof HelmxError && e.code === 'validation_error',
-  )
+  const winConv = await env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: '/mnt/c/first' })
+  assert.equal((await env.kernel.conversations.updateConversation(winConv.id, { cwd: '/c/second/third/../x' })).cwd, 'C:\\second\\x')
+  await assert.rejects(env.kernel.conversations.updateConversation(winConv.id, { cwd: '/home/nope' }), isHelmxErr('unmappable_posix_root'))
+  await assert.rejects(env.kernel.conversations.updateConversation(winConv.id, { cwd: 'relative' }), isHelmxErr('validation_error'))
 
   const migrated = await env.kernel.conversations.createConversation({ cwd: '/mnt/c/keep-me' })
-  assert.equal(migrated.cwd, '/mnt/c/keep-me')
-  const afterNodeMove = await env.kernel.conversations.updateConversation(migrated.id, { nodeId: 'win-build' })
-  assert.equal(afterNodeMove.nodeId, 'win-build')
-  assert.equal(afterNodeMove.cwd, 'C:\\keep-me')
+  const moved = await env.kernel.conversations.updateConversation(migrated.id, { nodeId: 'win-build' })
+  assert.deepEqual([moved.nodeId, moved.cwd], ['win-build', 'C:\\keep-me'])
 
-  const localKeep = await env.kernel.conversations.createConversation({ cwd: '/tmp/helmx/keep-me' })
-  const renamed = await env.kernel.conversations.updateConversation(localKeep.id, { title: 'change name' })
-  assert.equal(renamed.cwd, '/tmp/helmx/keep-me')
+  const keep = await env.kernel.conversations.createConversation({ cwd: '/tmp/helmx/keep-me' })
+  assert.equal((await env.kernel.conversations.updateConversation(keep.id, { title: 'change name' })).cwd, '/tmp/helmx/keep-me')
 })
 
-// ---------------------------------------------------------------------------
-// 4. 多模态输入附件（原 input-attachments.test.ts）
-// ---------------------------------------------------------------------------
-
-test('附件授权：本会话与父会话允许挂载、跨会话越权 403、不存在 404、重复 ID 去重', async () => {
-  const parent = await env.kernel.conversations.createConversation({ title: 'parent conversation' })
-  const child = await env.kernel.conversations.createConversation({ title: 'sub-conversation', parentConversationId: parent.id })
-  const other = await env.kernel.conversations.createConversation({ title: 'without closure conversation' })
+test('多模态输入附件：授权边界、read_artifact 跨会话只读、文本/图片多模态块、hook 改写复核与 spawnAgent 附件注入', async () => {
+  const parent = await env.kernel.conversations.createConversation({ title: 'att parent' })
+  const child = await env.kernel.conversations.createConversation({ title: 'att child', parentConversationId: parent.id })
+  const other = await env.kernel.conversations.createConversation({ title: 'att other' })
 
   const ownId = await uploadArtifact(child.id, 'own.txt', new TextEncoder().encode('own'))
   const parentId = await uploadArtifact(parent.id, 'parent.md', new TextEncoder().encode('parent'))
   const otherId = await uploadArtifact(other.id, 'other.txt', new TextEncoder().encode('other'))
 
   const own = await env.kernel.conversations.resolveAuthorizedAttachments(child.id, [ownId])
-  assert.equal(own.length, 1)
-  assert.equal(own[0]!.ref.name, 'own.txt')
-  assert.equal(own[0]!.ref.size, 3)
-  assert.equal('absPath' in own[0]!, false, 'resolveAuthorizedAttachments 不得暴露 Hub 本地 absPath')
-
-  const viaParent = await env.kernel.conversations.resolveAuthorizedAttachments(child.id, [parentId])
-  assert.equal(viaParent[0]!.metadata.conversationId, parent.id)
-
-  // Parent cannot mount child's artifact as attachment (attachments stay self + ancestor only),
-  // whereas read_artifact / isArtifactReadable allows full read-only parity across live conversations.
-  await assert.rejects(
-    env.kernel.conversations.resolveAuthorizedAttachments(parent.id, [ownId]),
-    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
-  )
-  assert.equal(env.kernel.conversations.isArtifactReadable(parent.id, ownId ? child.id : 0), true)
-  assert.equal(env.kernel.conversations.isArtifactReadable(child.id, parent.id), true)
-  assert.equal(env.kernel.conversations.isArtifactReadable(other.id, child.id), true)
-
-  let parentReadChildResult = ''
-  env.faux.setResponses([
-    () => fauxAssistantMessage([fauxToolCall('read_artifact', { id: ownId })], { stopReason: 'toolUse' }),
-    (context) => {
-      const toolMsg = context.messages.find((m) => m.role === 'toolResult') as
-        | { content?: string | Array<{ type?: string; text?: string }> }
-        | undefined
-      parentReadChildResult =
-        typeof toolMsg?.content === 'string'
-          ? toolMsg.content
-          : Array.isArray(toolMsg?.content)
-            ? toolMsg.content.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('\n')
-            : ''
-      return fauxAssistantMessage('read child artifact ok')
-    },
-  ])
-  await env.kernel.conversations.submitInput(parent.id, 'inspect child artifact')
-  await env.kernel.conversations.waitForIdle(parent.id)
-  assert.ok(parentReadChildResult.includes('own'), `parent must read child artifact via read_artifact: ${parentReadChildResult}`)
-
-  let siblingReadResult = ''
-  env.faux.setResponses([
-    () => fauxAssistantMessage([fauxToolCall('read_artifact', { id: ownId })], { stopReason: 'toolUse' }),
-    (context) => {
-      const toolMsg = context.messages.find((m) => m.role === 'toolResult') as
-        | { content?: string | Array<{ type?: string; text?: string }> }
-        | undefined
-      siblingReadResult =
-        typeof toolMsg?.content === 'string'
-          ? toolMsg.content
-          : Array.isArray(toolMsg?.content)
-            ? toolMsg.content.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('\n')
-            : ''
-      return fauxAssistantMessage('read sibling ok')
-    },
-  ])
-  await env.kernel.conversations.submitInput(other.id, 'read live peer artifact')
-  await env.kernel.conversations.waitForIdle(other.id)
-  assert.ok(siblingReadResult.includes('own'), `unrelated live conversation must read peer text artifact via read_artifact: ${siblingReadResult}`)
-
-  await assert.rejects(
-    env.kernel.conversations.resolveAuthorizedAttachments(child.id, [otherId]),
-    (err: unknown) => {
-      assert.ok(err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403)
-      const details = err.details as { conversationId: number; artifactConversationId: number }
-      assert.equal(details.conversationId, child.id)
-      assert.equal(details.artifactConversationId, other.id)
-      return true
-    },
-  )
-  await assert.rejects(
-    env.kernel.conversations.resolveAuthorizedAttachments(child.id, ['no-such-artifact-id']),
-    (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
-  )
+  assert.ok(own.length === 1 && own[0]!.ref.name === 'own.txt' && own[0]!.ref.size === 3 && !('absPath' in own[0]!))
+  assert.equal((await env.kernel.conversations.resolveAuthorizedAttachments(child.id, [parentId]))[0]!.metadata.conversationId, parent.id)
   assert.equal((await env.kernel.conversations.resolveAuthorizedAttachments(child.id, [ownId, ownId])).length, 1)
-})
 
-test('submitInput 附件：纯文本清单与 SQLite 零 base64 膨胀；图片多模态块；越权与 hook 改写复核', async () => {
-  const captured: unknown[] = []
-  const captureStep: FauxResponseStep = (context) => {
-    const users = context.messages.filter((m) => m.role === 'user').map((m) => (m as { content: unknown }).content)
-    captured.push(users.at(-1))
-    return fauxAssistantMessage('receives attachment')
+  await assert.rejects(env.kernel.conversations.resolveAuthorizedAttachments(parent.id, [ownId]), isHelmxErr('artifact_forbidden', 403))
+  assert.deepEqual([
+    env.kernel.conversations.isArtifactReadable(parent.id, child.id),
+    env.kernel.conversations.isArtifactReadable(child.id, parent.id),
+    env.kernel.conversations.isArtifactReadable(other.id, child.id),
+  ], [true, true, true])
+
+  for (const readerId of [parent.id, other.id]) {
+    let seen = ''
+    await runTurn(env, readerId, 'read peer artifact', [
+      () => fauxAssistantMessage([fauxToolCall('read_artifact', { id: ownId })], { stopReason: 'toolUse' }),
+      (ctx) => { seen = toolResultText(ctx.messages); return fauxAssistantMessage('read ok') },
+    ])
+    assert.ok(seen.includes('own'))
   }
 
-  // 1. 文本附件：[Attached Files] 清单 + SQLite 仅存轻量指针
-  env.faux.setResponses([captureStep])
-  const txtConv = await env.kernel.conversations.createConversation({ title: 'text attachment' })
-  const txtArtId = await uploadArtifact(txtConv.id, 'notes.md', new TextEncoder().encode('# content'))
-  await env.kernel.conversations.submitInput(txtConv.id, 'please inspect read attachment', { attachments: [txtArtId] })
-  await env.kernel.conversations.waitForIdle(txtConv.id)
+  await assert.rejects(env.kernel.conversations.resolveAuthorizedAttachments(child.id, [otherId]), (err: unknown) => {
+    assert.ok(isHelmxErr('artifact_forbidden', 403)(err))
+    assert.deepEqual((err as HelmxError).details, { conversationId: child.id, artifactConversationId: other.id, artifactId: otherId })
+    return true
+  })
+  await assert.rejects(env.kernel.conversations.resolveAuthorizedAttachments(child.id, ['no-such-artifact-id']), isHelmxErr('not_found', 404))
 
-  const txtContent = captured.at(-1)
-  assert.equal(typeof txtContent, 'string')
-  assert.ok((txtContent as string).includes('[Attached Files]'))
-  assert.ok((txtContent as string).includes(`helmx artifacts get ${txtArtId} --output ./notes.md`))
-  assert.equal((txtContent as string).includes('path='), false, '文本附件清单不得暴露 Hub 绝对路径 path=')
-  assert.equal((txtContent as string).includes('inlined=true'), false, '文本附件不得误标 inlined=true')
+  // submitInput text + image multimodal blocks + hook transform check
+  const captured: unknown[] = []
+  const captureStep: FauxResponseStep = (ctx) => { captured.push((ctx.messages.filter((m) => m.role === 'user').at(-1) as { content: unknown }).content); return fauxAssistantMessage('ok') }
+
+  const txtConv = await env.kernel.conversations.createConversation({ title: 'text att' })
+  const txtArtId = await uploadArtifact(txtConv.id, 'notes.md', new TextEncoder().encode('# content'))
+  env.faux.setResponses([captureStep])
+  await env.kernel.conversations.submitInput(txtConv.id, 'inspect', { attachments: [txtArtId] })
+  await env.kernel.conversations.waitForIdle(txtConv.id)
+  const txtContent = captured.at(-1) as string
+  assert.ok(txtContent.includes('[Attached Files]') && txtContent.includes(`helmx artifacts get ${txtArtId} --output ./notes.md`) && !txtContent.includes('path=') && !txtContent.includes('inlined=true'))
 
   const inputEntry = (await env.kernel.conversations.getConversationDetail(txtConv.id)).entries.find((e) => e.kind === 'helmx.input')!
-  const attData = (inputEntry.data as { attachments?: Array<Record<string, unknown>> }).attachments!
-  assert.deepEqual(Object.keys(attData[0]!).sort(), ['id', 'mimeType', 'name', 'size'])
-  const rawEntry = JSON.stringify(inputEntry)
-  assert.ok(!rawEntry.includes('base64') && !rawEntry.includes('# content'))
+  assert.deepEqual(Object.keys(((inputEntry.data as { attachments?: Array<Record<string, unknown>> }).attachments!)[0]!).sort(), ['id', 'mimeType', 'name', 'size'])
+  assert.ok(!JSON.stringify(inputEntry).includes('base64') && !JSON.stringify(inputEntry).includes('# content'))
 
-  // 2. 图片附件：构造多模态 ImageContent，仅内联图片标 inlined=true，非内联 image/*（如 svg）不误标，带空格文件名正确转义
-  env.faux.setResponses([captureStep])
-  const imgConv = await env.kernel.conversations.createConversation({ title: 'image attachment' })
+  const imgConv = await env.kernel.conversations.createConversation({ title: 'img att' })
   const pngId = await uploadArtifact(imgConv.id, 'Screen Shot (1).png', PNG_BYTES, 'image/png')
   const svgId = await uploadArtifact(imgConv.id, 'diagram.svg', new TextEncoder().encode('<svg/>'), 'image/svg+xml')
   const sideId = await uploadArtifact(imgConv.id, 'side.txt', new TextEncoder().encode('side'))
+  env.faux.setResponses([captureStep])
   await env.kernel.conversations.submitInput(imgConv.id, 'see diagram', { attachments: [pngId, svgId, sideId] })
   await env.kernel.conversations.waitForIdle(imgConv.id)
-
   const blocks = captured.at(-1) as Array<{ type: string; text?: string; data?: string; mimeType?: string }>
-  assert.ok(Array.isArray(blocks))
   const manifestText = blocks.find((b) => b.type === 'text')!.text!
-  assert.ok(manifestText.includes('side.txt'))
-  assert.equal(manifestText.includes('path='), false, '图片附件清单同样不得暴露 Hub 绝对路径 path=')
-  assert.ok(manifestText.includes(`helmx artifacts get ${pngId} --output './Screen Shot (1).png'`))
-  const pngLine = manifestText.split('\n').find((line) => line.includes(pngId))!
-  const svgLine = manifestText.split('\n').find((line) => line.includes(svgId))!
-  assert.ok(pngLine.includes('inlined=true'), '已内联图片应标注 inlined=true')
-  assert.equal(svgLine.includes('inlined=true'), false, '未内联的 image/svg+xml 不得误标 inlined=true')
-  const images = blocks.filter((b) => b.type === 'image')
-  assert.equal(images.length, 1)
-  assert.equal(images[0]!.mimeType, 'image/png')
-  assert.equal(images[0]!.data, Buffer.from(PNG_BYTES).toString('base64'))
+  assert.ok(manifestText.includes('side.txt') && !manifestText.includes('path=') && manifestText.includes(`helmx artifacts get ${pngId} --output './Screen Shot (1).png'`))
+  assert.ok(manifestText.split('\n').find((l) => l.includes(pngId))!.includes('inlined=true'))
+  assert.equal(manifestText.split('\n').find((l) => l.includes(svgId))!.includes('inlined=true'), false)
+  const imgs = blocks.filter((b) => b.type === 'image')
+  assert.ok(imgs.length === 1 && imgs[0]!.mimeType === 'image/png' && imgs[0]!.data === Buffer.from(PNG_BYTES).toString('base64'))
 
-  // 3. 跨会话越权 403 与 input hook transform 后同等校验
   const otherConv = await env.kernel.conversations.createConversation({ title: 'B' })
-  await assert.rejects(
-    env.kernel.conversations.submitInput(otherConv.id, 'exceeds right mount', { attachments: [txtArtId] }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
-  )
+  await assert.rejects(env.kernel.conversations.submitInput(otherConv.id, 'forbidden', { attachments: [txtArtId] }), isHelmxErr('artifact_forbidden', 403))
 
   const evil: PluginDefinition = {
     id: 'test:transform-attachments',
     definePlugin(ctx) {
-      ctx.hook.onInput((payload) =>
-        payload.input.text === 'trigger change write'
-          ? {
-              action: 'transform',
-              value: {
-                ...payload,
-                input: {
-                  ...payload.input,
-                  attachments: [{ id: 'foreign-artifact-id', name: 'x', mimeType: 'text/plain', size: 1 }],
-                },
-              },
-            }
-          : undefined,
-      )
+      ctx.hook.onInput((p) => p.input.text === 'trigger change write' ? { action: 'transform', value: { ...p, input: { ...p.input, attachments: [{ id: 'foreign-artifact-id', name: 'x', mimeType: 'text/plain', size: 1 }] } } } : undefined)
     },
   }
   await env.kernel.plugins.register(evil)
-  try {
-    await assert.rejects(
-      env.kernel.conversations.submitInput(otherConv.id, 'trigger change write'),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
-    )
-  } finally {
-    await env.kernel.plugins.disable('test:transform-attachments')
-  }
-})
+  try { await assert.rejects(env.kernel.conversations.submitInput(otherConv.id, 'trigger change write'), isHelmxErr('not_found', 404)) } finally { await env.kernel.plugins.disable('test:transform-attachments') }
 
-test('spawnAgent 附件：前置授权拒绝不建子会话；合法派生注入 [Attached Files]', async () => {
-  const parent = await env.kernel.conversations.createConversation({ title: 'derive parent' })
-  const other = await env.kernel.conversations.createConversation({ title: 'without closure' })
-  const otherArt = await uploadArtifact(other.id, 'foreign.bin', new Uint8Array([9]))
-
+  // spawnAgent attachments
+  const spParent = await env.kernel.conversations.createConversation({ title: 'spawn att parent' })
+  const spOther = await env.kernel.conversations.createConversation({ title: 'spawn att other' })
+  const foreignArt = await uploadArtifact(spOther.id, 'foreign.bin', new Uint8Array([9]))
   const beforeCount = env.kernel.conversations.listConversations().length
-  await assert.rejects(
-    env.kernel.agentSpawn.spawnAgent({ parentConversationId: parent.id, prompt: 'exceeds right task', attachments: [otherArt] }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
-  )
+  await assert.rejects(env.kernel.agentSpawn.spawnAgent({ parentConversationId: spParent.id, prompt: 'forbidden', attachments: [foreignArt] }), isHelmxErr('artifact_forbidden', 403))
   assert.equal(env.kernel.conversations.listConversations().length, beforeCount)
 
-  const artId = await uploadArtifact(parent.id, 'spec.md', new TextEncoder().encode('spec-body'))
+  const specArt = await uploadArtifact(spParent.id, 'spec.md', new TextEncoder().encode('spec-body'))
   let childPrompt: unknown
-  env.faux.setResponses([
-    (context) => {
-      childPrompt = (context.messages.filter((m) => m.role === 'user').at(-1) as { content: unknown }).content
-      return fauxAssistantMessage('receives attachment')
-    },
-  ])
-  const result = await env.kernel.agentSpawn.spawnAgent({
-    parentConversationId: parent.id,
-    prompt: 'by attachment dry',
-    attachments: [artId],
-  })
-  assert.equal(result, 'receives attachment')
-  assert.equal(typeof childPrompt, 'string')
-  assert.ok((childPrompt as string).includes('[Attached Files]') && (childPrompt as string).includes(`id=${artId}`))
+  env.faux.setResponses([(ctx) => { childPrompt = (ctx.messages.filter((m) => m.role === 'user').at(-1) as { content: unknown }).content; return fauxAssistantMessage('got it') }])
+  assert.equal(await env.kernel.agentSpawn.spawnAgent({ parentConversationId: spParent.id, prompt: 'do work', attachments: [specArt] }), 'got it')
+  assert.ok(typeof childPrompt === 'string' && childPrompt.includes('[Attached Files]') && childPrompt.includes(`id=${specArt}`))
 })
 
 test('peer fork：子会话分叉独立顶层且清空标签/用户路由归属 human、删除源会话保留分叉附件并在末代删除后自动回收', async () => {
-  // 1. Forking a child conversation with runtime tags & ownedBy='helmx' yields an independent top-level conversation with tags=[];
-  //    HTTP user fork forces ownedBy='human' while direct kernel fork without parentConversationId also stays top-level.
-  const rootConv = await env.kernel.conversations.createConversation({ title: 'fork root parent' })
+  const rootConv = await env.kernel.conversations.createConversation({ title: 'fork root' })
   const childConv = await env.kernel.conversations.createConversation({
-    title: 'child conv',
-    parentConversationId: rootConv.id,
-    ownedBy: 'helmx',
+    title: 'child conv', parentConversationId: rootConv.id, ownedBy: 'helmx',
     tags: ['helmx:archived', 'trigger', 'trigger:isolated', 'swarm-coordinator'],
   })
-  env.faux.setResponses([fauxAssistantMessage('child answer')])
-  await env.kernel.conversations.submitInput(childConv.id, 'child question')
-  await env.kernel.conversations.waitForIdle(childConv.id)
+  await runTurn(env, childConv.id, 'child q', [fauxAssistantMessage('child answer')])
 
-  const httpUserFork = await env.call<{
-    id: number
-    parentConversationId?: number
-    ownedBy?: string
-    tags: string[]
-  }>('POST', `/api/conversations/${childConv.id}/fork`, { title: 'human branch from child' })
-  assert.equal(httpUserFork.status, 201)
-  assert.equal(httpUserFork.body.parentConversationId, undefined)
-  assert.equal(httpUserFork.body.ownedBy, 'human')
-  assert.deepEqual(httpUserFork.body.tags, [])
+  const httpFork = await env.call<{ id: number; parentConversationId?: number; ownedBy?: string; tags: string[] }>('POST', `/api/conversations/${childConv.id}/fork`, { title: 'human branch' })
+  assert.deepEqual([httpFork.status, httpFork.body.parentConversationId, httpFork.body.ownedBy, httpFork.body.tags], [201, undefined, 'human', []])
+  const directFork = await env.kernel.conversations.forkConversation(childConv.id, { title: 'direct fork' })
+  assert.deepEqual([directFork.parentConversationId, directFork.tags], [undefined, []])
 
-  const directForkFromChild = await env.kernel.conversations.forkConversation(childConv.id, { title: 'direct fork from child' })
-  assert.equal(directForkFromChild.parentConversationId, undefined)
-  assert.deepEqual(directForkFromChild.tags, [])
-
-  // 2. Peer fork on top-level source: multi-branch artifact retention & delayed reclamation
   const source = await env.kernel.conversations.createConversation({ title: 'peer source' })
   const sourceArt = await uploadArtifact(source.id, 'source.txt', new TextEncoder().encode('source-payload'))
-  env.faux.setResponses([
-    fauxAssistantMessage('source turn 1'),
-    fauxAssistantMessage('fork-1 turn 2'),
-    fauxAssistantMessage('fork-2 post-delete turn'),
-  ])
-  await env.kernel.conversations.submitInput(source.id, 'seed source turn')
-  await env.kernel.conversations.waitForIdle(source.id)
+  env.faux.setResponses([fauxAssistantMessage('s1'), fauxAssistantMessage('f1'), fauxAssistantMessage('f2 post-delete')])
+  await runTurn(env, source.id, 'seed source')
 
   const fork1 = await env.kernel.conversations.forkConversation(source.id, { title: 'peer fork 1' })
-  assert.equal(fork1.parentConversationId, undefined)
   const fork1Art = await uploadArtifact(fork1.id, 'fork1.txt', new TextEncoder().encode('fork1-payload'))
-
   const fork1b = await env.kernel.conversations.forkConversation(source.id, { title: 'peer fork 1b' })
-  assert.equal(fork1b.parentConversationId, undefined)
-
-  // Multi-hop fork-of-fork
-  await env.kernel.conversations.submitInput(fork1.id, 'continue fork 1')
-  await env.kernel.conversations.waitForIdle(fork1.id)
+  await runTurn(env, fork1.id, 'continue fork 1')
   const fork2 = await env.kernel.conversations.forkConversation(fork1.id, { title: 'peer fork 2' })
-  assert.equal(fork2.parentConversationId, undefined)
   const fork2Art = await uploadArtifact(fork2.id, 'fork2.txt', new TextEncoder().encode('fork2-payload'))
+  assert.deepEqual([fork1.parentConversationId, fork1b.parentConversationId, fork2.parentConversationId], [undefined, undefined, undefined])
 
-  // 3. Asymmetric fork-source attachment mount authorization + live read-only parity (before delete)
-  assert.equal(env.kernel.conversations.isArtifactReadable(fork1.id, source.id), true)
-  assert.equal(env.kernel.conversations.isArtifactAuthorized(fork1.id, source.id), true)
-  assert.equal(env.kernel.conversations.isArtifactReadable(fork2.id, source.id), true)
-  assert.equal(env.kernel.conversations.isArtifactAuthorized(fork2.id, source.id), true)
-  assert.equal(env.kernel.conversations.isArtifactReadable(fork2.id, fork1.id), true)
-  assert.equal(env.kernel.conversations.isArtifactAuthorized(fork2.id, fork1.id), true)
+  // Asymmetric mount auth + live read parity
+  for (const [reader, owner, auth, readable] of [
+    [fork1.id, source.id, true, true], [fork2.id, source.id, true, true], [fork2.id, fork1.id, true, true],
+    [source.id, fork1.id, false, true], [source.id, fork2.id, false, true], [fork1.id, fork2.id, false, true],
+  ] as const) {
+    assert.deepEqual([env.kernel.conversations.isArtifactAuthorized(reader, owner), env.kernel.conversations.isArtifactReadable(reader, owner)], [auth, readable])
+  }
+  const readUtf8 = async (cid: number, artId: string) => Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(cid, artId)).bytes).toString('utf8')
+  assert.equal(await readUtf8(source.id, fork1Art), 'fork1-payload')
+  await assert.rejects(env.kernel.conversations.resolveAuthorizedAttachments(source.id, [fork1Art]), isHelmxErr('artifact_forbidden', 403))
+  await assert.rejects(env.kernel.conversations.resolveAuthorizedAttachments(fork1.id, [fork2Art]), isHelmxErr('artifact_forbidden', 403))
 
-  assert.equal(env.kernel.conversations.isArtifactAuthorized(source.id, fork1.id), false)
-  assert.equal(env.kernel.conversations.isArtifactAuthorized(source.id, fork2.id), false)
-  assert.equal(env.kernel.conversations.isArtifactAuthorized(fork1.id, fork2.id), false)
-  assert.equal(env.kernel.conversations.isArtifactReadable(source.id, fork1.id), true)
-  assert.equal(env.kernel.conversations.isArtifactReadable(fork1.id, fork2.id), true)
-
-  assert.equal(
-    Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(source.id, fork1Art)).bytes).toString('utf8'),
-    'fork1-payload',
-  )
-  await assert.rejects(
-    env.kernel.conversations.resolveAuthorizedAttachments(source.id, [fork1Art]),
-    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
-  )
-  await assert.rejects(
-    env.kernel.conversations.resolveAuthorizedAttachments(fork1.id, [fork2Art]),
-    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
-  )
-
-  // 4. Delete source: fork1, fork1b, and fork2 survive and continue reading/mounting sourceArt (and HTTP GET content returns 200),
-  //    while an unrelated live conversation cannot read the tombstoned source's retained artifact.
-  const unrelatedConv = await env.kernel.conversations.createConversation({ title: 'unrelated bystander' })
+  // Delete source: descendants keep reading/mounting sourceArt; unrelated cannot read tombstoned source
+  const unrelated = await env.kernel.conversations.createConversation({ title: 'bystander' })
   await env.kernel.conversations.deleteConversation(source.id)
-  assert.equal(env.kernel.conversations.getConversation(fork1.id).id, fork1.id)
-  assert.equal(env.kernel.conversations.getConversation(fork1b.id).id, fork1b.id)
-  assert.equal(env.kernel.conversations.getConversation(fork2.id).id, fork2.id)
-  assert.equal(env.kernel.conversations.isArtifactReadable(unrelatedConv.id, source.id), false)
-  await assert.rejects(
-    env.kernel.conversations.readAuthorizedArtifact(unrelatedConv.id, sourceArt),
-    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
-  )
-
-  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork1.id, sourceArt)).bytes).toString('utf8'), 'source-payload')
-  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork2.id, sourceArt)).bytes).toString('utf8'), 'source-payload')
+  assert.equal(env.kernel.conversations.isArtifactReadable(unrelated.id, source.id), false)
+  await assert.rejects(env.kernel.conversations.readAuthorizedArtifact(unrelated.id, sourceArt), isHelmxErr('artifact_forbidden', 403))
+  assert.deepEqual([await readUtf8(fork1.id, sourceArt), await readUtf8(fork2.id, sourceArt)], ['source-payload', 'source-payload'])
   assert.equal((await env.kernel.conversations.resolveAuthorizedAttachments(fork2.id, [sourceArt, fork1Art])).length, 2)
-  const contentResAfterSourceDelete = await env.call('GET', `/api/artifacts/${sourceArt}/content`)
-  assert.equal(contentResAfterSourceDelete.status, 200)
-  assert.equal(contentResAfterSourceDelete.raw, 'source-payload')
+  const contentAfter = await env.call('GET', `/api/artifacts/${sourceArt}/content`)
+  assert.deepEqual([contentAfter.status, contentAfter.raw], [200, 'source-payload'])
+  assert.equal(await runTurn(env, fork2.id, 'after source deleted'), 'f2 post-delete')
 
-  await env.kernel.conversations.submitInput(fork2.id, 'after source deleted')
-  await env.kernel.conversations.waitForIdle(fork2.id)
-  assert.equal(await env.kernel.conversations.getLastAssistantText(fork2.id), 'fork-2 post-delete turn')
-
-  // 5. Delete fork1: fork2 still reads sourceArt & fork1Art; fork1b still reads sourceArt
+  // Delete fork1 & fork1b: fork2 still keeps sourceArt & fork1Art alive
   await env.kernel.conversations.deleteConversation(fork1.id)
-  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork2.id, sourceArt)).bytes).toString('utf8'), 'source-payload')
-  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork2.id, fork1Art)).bytes).toString('utf8'), 'fork1-payload')
-  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork1b.id, sourceArt)).bytes).toString('utf8'), 'source-payload')
-
-  // 6. Delete fork1b: fork2 still keeps both sourceArt and fork1Art alive
+  assert.deepEqual([await readUtf8(fork2.id, sourceArt), await readUtf8(fork2.id, fork1Art), await readUtf8(fork1b.id, sourceArt)], ['source-payload', 'fork1-payload', 'source-payload'])
   await env.kernel.conversations.deleteConversation(fork1b.id)
-  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork2.id, sourceArt)).bytes).toString('utf8'), 'source-payload')
-  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork2.id, fork1Art)).bytes).toString('utf8'), 'fork1-payload')
+  assert.deepEqual([await readUtf8(fork2.id, sourceArt), await readUtf8(fork2.id, fork1Art)], ['source-payload', 'fork1-payload'])
 
-  // 7. Delete fork2 (last live descendant): sourceArt, fork1Art, and fork2Art are all reclaimed
+  // Delete fork2 (last live descendant): all 3 artifacts reclaimed
   await env.kernel.conversations.deleteConversation(fork2.id)
   assert.equal((await env.call('GET', `/api/artifacts/${sourceArt}/content`)).status, 404)
-  for (const reclaimedId of [sourceArt, fork1Art, fork2Art]) {
-    await assert.rejects(
-      env.kernel.artifacts.get(reclaimedId),
-      (err: unknown) => err instanceof FileNotFoundError,
-    )
-  }
-  assert.deepEqual(await env.kernel.artifacts.listFiles(source.id), [])
-  assert.deepEqual(await env.kernel.artifacts.listFiles(fork1.id), [])
-  assert.deepEqual(await env.kernel.artifacts.listFiles(fork2.id), [])
+  for (const id of [sourceArt, fork1Art, fork2Art]) await assert.rejects(env.kernel.artifacts.get(id), (e: unknown) => e instanceof FileNotFoundError)
+  for (const cid of [source.id, fork1.id, fork2.id]) assert.deepEqual(await env.kernel.artifacts.listFiles(cid), [])
 })

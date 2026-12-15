@@ -1,110 +1,92 @@
 /**
- * Contract tests for `helmx nodes forward`: mock HTTP server simulating Hub
- * (same pattern as cli-nodes-env.test.ts), verifying POST/DELETE routes,
- * request bodies, argument validation (host:port parsing / IPv6 brackets / bare port),
- * error exit codes, and --json.
- * End-to-end forwarding (real Hub + daemon + byte relay) lives in kernel integration tests.
+ * Contract tests for `helmx nodes forward`, `nodes forwards`, `nodes forward-inspect`, and `nodes forward-stop`.
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import {
-  makeCliEnv,
-  openMockHubCli,
-  runCliCaptured,
-  startMockHub,
-  type MockRouteHandler,
-  useTempDir,
-} from './helpers/cli-harness.js'
+import { openMockHubCli, type MockRouteHandler } from './helpers/cli-harness.js'
 
-/** Complete forward session shape shared across mocks. */
 const SESSION = {
   forwardId: 'fwd-11111111-2222-3333-4444-555555555555',
-  nodeId: 'node-a',
-  listenHost: '127.0.0.1',
-  listenPort: 18080,
-  targetHost: 'db.internal',
-  targetPort: 5432,
-  activeConnections: 0,
-  totalConnections: 0,
+  nodeId: 'node-a', listenHost: '127.0.0.1', listenPort: 18080,
+  targetHost: 'db.internal', targetPort: 5432, activeConnections: 0, totalConnections: 0,
 } as const
 
-/** Default forward event stream (started + stopped clean exit; overridden by explicit routes when needed). */
-const defaultForwardEventsRoute: Record<string, MockRouteHandler> = {
+const ndjsonBody = (frames: unknown[]) => frames.map((f) => `${JSON.stringify(f)}\n`).join('')
+
+const okEventsRoute = (includeStopped = true): Record<string, MockRouteHandler> => ({
   [`GET /api/nodes/forward/${SESSION.forwardId}/events`]: () => ({
     headers: { 'content-type': 'application/x-ndjson; charset=utf-8' },
-    body: [
-      JSON.stringify({ type: 'started', listenHost: '127.0.0.1', listenPort: 18080 }),
-      JSON.stringify({ type: 'stopped' }),
-    ]
-      .map((line) => `${line}\n`)
-      .join(''),
+    body: ndjsonBody(includeStopped ? [{ type: 'started', listenHost: '127.0.0.1', listenPort: 18080 }, { type: 'stopped' }] : [{ type: 'started', listenHost: '127.0.0.1', listenPort: 18080 }]),
   }),
-}
-
-test('nodes forward: POST creates forward with exact body mapping; unexpected stream drop exits non-zero', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'POST /api/nodes/node-a/forward': (body) => {
-        assert.deepEqual(body, { listenHost: '127.0.0.1', listenPort: 18080, targetHost: 'db.internal', targetPort: 5432 })
-        return { status: 201, body: { ...SESSION } }
-      },
-      // Override events route: ends right after started frame with no stopped terminal event.
-      [`GET /api/nodes/forward/${SESSION.forwardId}/events`]: () => ({
-        status: 200,
-        headers: { 'content-type': 'application/x-ndjson; charset=utf-8' },
-        body: `${JSON.stringify({ type: 'started', listenHost: '127.0.0.1', listenPort: 18080 })}\n`,
-      }),
-      [`DELETE /api/nodes/forward/${SESSION.forwardId}`]: () => ({ status: 200, body: { ok: true } }),
-    })
-  const result = await run(['nodes', 'forward', 'node-a', '127.0.0.1:18080', 'db.internal:5432'])
-  assert.equal(result.code, 1, 'unexpected stream drop without stopped frame must exit non-zero')
-  assert.match(result.err, /forwarding event stream ended/)
-  const post = hub.hits.find((h) => h.method === 'POST')
-  assert.ok(post !== undefined, 'should send POST to create forward')
-  const del = hub.hits.find((h) => h.method === 'DELETE')
-  assert.ok(del !== undefined, 'should explicitly DELETE forward after stream drop')
 })
 
-test('nodes forward: bare listen port defaults listenHost to 127.0.0.1; bare target port defaults targetHost to 127.0.0.1; IPv6 bracketed listen address parsed', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      ...defaultForwardEventsRoute,
-      'POST /api/nodes/node-b/forward': (body) => {
-        assert.deepEqual(body, { listenHost: '::1', listenPort: 19090, targetPort: 8080 })
-        return { status: 201, body: { ...SESSION, nodeId: 'node-b', listenHost: '::1', listenPort: 19090, targetHost: '127.0.0.1', targetPort: 8080 } }
-      },
-      'POST /api/nodes/node-bare/forward': (body) => {
-        assert.deepEqual(body, { listenHost: '127.0.0.1', listenPort: 18080, targetPort: 8080 })
-        return { status: 201, body: { ...SESSION, nodeId: 'node-bare', listenHost: '127.0.0.1', listenPort: 18080, targetHost: '127.0.0.1', targetPort: 8080 } }
-      },
-      [`DELETE /api/nodes/forward/${SESSION.forwardId}`]: () => ({ status: 200, body: { ok: true } }),
-    })
-  const result = await run(['nodes', 'forward', 'node-b', '[::1]:19090', '8080'])
-  assert.equal(result.code, 0, 'IPv6 listen + default stopped terminal frame exits 0')
-  assert.match(result.out, /Hub host/)
+test('nodes forward: body mapping, IPv6/bare/numeric nodeId, stream drop vs stopped, cleanup 404/502, --current, and validation', async (t) => {
+  let includeStopped = true
+  let deleteMode: 'ok' | '404' | '502' = 'ok'
+  const { hub, ok, run } = await openMockHubCli(t, {
+    'POST /api/nodes/node-a/forward': (body) => {
+      assert.deepEqual(body, { listenHost: '127.0.0.1', listenPort: 18080, targetHost: 'db.internal', targetPort: 5432 })
+      return { status: 201, body: { ...SESSION } }
+    },
+    'POST /api/nodes/node-b/forward': (body) => {
+      assert.deepEqual(body, { listenHost: '::1', listenPort: 19090, targetPort: 8080 })
+      return { status: 201, body: { ...SESSION, nodeId: 'node-b', listenHost: '::1', listenPort: 19090, targetHost: '127.0.0.1', targetPort: 8080 } }
+    },
+    'POST /api/nodes/node-bare/forward': (body) => {
+      assert.deepEqual(body, { listenHost: '127.0.0.1', listenPort: 18080, targetPort: 8080 })
+      return { status: 201, body: { ...SESSION, nodeId: 'node-bare', targetHost: '127.0.0.1', targetPort: 8080 } }
+    },
+    'POST /api/nodes/12345/forward': (body) => {
+      assert.deepEqual(body, { listenHost: '127.0.0.1', listenPort: 18080, targetPort: 8080 })
+      return { status: 201, body: { ...SESSION, nodeId: '12345', targetHost: '127.0.0.1', targetPort: 8080 } }
+    },
+    'POST /api/nodes/from-env/forward': () => ({ status: 201, body: { ...SESSION, nodeId: 'from-env' } }),
+    'POST /api/nodes/node-c/forward': () => ({ status: 400, body: { error: { code: 'validation_error', message: 'listenPort must be a safe integer in 1..65535' } } }),
+    [`GET /api/nodes/forward/${SESSION.forwardId}/events`]: (b, req, res) => okEventsRoute(includeStopped)[`GET /api/nodes/forward/${SESSION.forwardId}/events`]!(b, req, res),
+    [`DELETE /api/nodes/forward/${SESSION.forwardId}`]: () =>
+      deleteMode === '404' ? { status: 404, body: { error: { code: 'not_found', message: 'already stopped' } } }
+        : deleteMode === '502' ? { status: 502, body: { error: { code: 'node_tunnel_connect_failed', message: 'node disconnected' } } }
+          : { status: 200, body: { ok: true } },
+    'GET /api/nodes/forward': () => ({ status: 200, body: [{ ...SESSION }] }),
+    [`GET /api/nodes/forward/${SESSION.forwardId}`]: () => ({ status: 200, body: { ...SESSION } }),
+  })
 
-  const bare = await run(['nodes', 'forward', 'node-bare', '18080', '8080'])
-  assert.equal(bare.code, 0, `bare listen port should default to 127.0.0.1 (${bare.err})`)
-  assert.ok(hub.hits.some((h) => h.method === 'POST' && h.path === '/api/nodes/node-bare/forward'))
-})
+  // IPv6, bare listen/target ports, numeric 3-positional nodeId, --current
+  assert.match((await ok(['nodes', 'forward', 'node-b', '[::1]:19090', '8080'])).out, /Hub host/)
+  await ok(['nodes', 'forward', 'node-bare', '18080', '8080'])
+  await ok(['nodes', 'forward', '12345', '18080', '8080'])
+  await ok(['nodes', 'forward', '--current', '127.0.0.1:18080', 'db.internal:5432'], { extraEnv: { HELMX_NODE_ID: 'from-env' } })
+  assert.ok(hub.hits.some((h) => h.method === 'POST' && h.path.includes('from-env')))
 
-test('nodes forward: purely numeric 3-positional nodeId resolves as target node while 2-positional stays missing node target', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      ...defaultForwardEventsRoute,
-      'POST /api/nodes/12345/forward': (body) => {
-        assert.deepEqual(body, { listenHost: '127.0.0.1', listenPort: 18080, targetPort: 8080 })
-        return { status: 201, body: { ...SESSION, nodeId: '12345', listenHost: '127.0.0.1', listenPort: 18080, targetHost: '127.0.0.1', targetPort: 8080 } }
-      },
-      [`DELETE /api/nodes/forward/${SESSION.forwardId}`]: () => ({ status: 200, body: { ok: true } }),
-    })
-  const ok = await run(['nodes', 'forward', '12345', '18080', '8080'])
-  assert.equal(ok.code, 0, ok.err)
-  assert.ok(hub.hits.some((h) => h.method === 'POST' && h.path === '/api/nodes/12345/forward'))
-})
+  // Stopped terminal event + 404 cleanup tolerance (human & --json)
+  deleteMode = '404'
+  await ok(['nodes', 'forward', 'node-a', '127.0.0.1:18080', 'db.internal:5432'])
+  assert.match((await ok(['nodes', 'forward', 'node-a', '127.0.0.1:18080', 'db.internal:5432', '--json'])).out, /"type":"stopped"/)
 
-test('nodes forward: argument validation rejects missing positionals and bad ports', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {})
-  for (const [argv, pattern] of [
+  // Non-404 cleanup failure exits 1
+  deleteMode = '502'
+  const cleanFail = await run(['nodes', 'forward', 'node-a', '127.0.0.1:18080', 'db.internal:5432'])
+  assert.equal(cleanFail.code, 1)
+  assert.match(cleanFail.err, /forward_cleanup_failed|cleanup failed/)
+
+  // Unexpected stream drop without stopped exits 1 and still sends DELETE
+  deleteMode = 'ok'
+  includeStopped = false
+  const hitsBeforeDrop = hub.hits.length
+  const dropped = await run(['nodes', 'forward', 'node-a', '127.0.0.1:18080', 'db.internal:5432'])
+  assert.equal(dropped.code, 1)
+  assert.match(dropped.err, /forwarding event stream ended/)
+  assert.ok(hub.hits.slice(hitsBeforeDrop).some((h) => h.method === 'DELETE'))
+
+  // Hub 400 validation error
+  const hubErr = await run(['nodes', 'forward', 'node-c', '127.0.0.1:18080', '8080'])
+  assert.equal(hubErr.code, 1)
+  assert.match(hubErr.err, /validation_error|listenPort/)
+
+  // Client-side validation rejects with zero Hub requests
+  const hitsBeforeBad = hub.hits.length
+  for (const [argv, pattern, extraEnv] of [
     [['nodes', 'forward'], /missing node target|positional argument/],
-    // No nodeId and no --current (first arg is listen address or bare port) -> missing node target.
     [['nodes', 'forward', '127.0.0.1:18080', '8080'], /missing node target|--current/],
     [['nodes', 'forward', '18080', '8080'], /missing node target|--current/],
     [['nodes', 'forward', 'node-a'], /missing.*listenHost/],
@@ -112,116 +94,22 @@ test('nodes forward: argument validation rejects missing positionals and bad por
     [['nodes', 'forward', 'node-a', '127.0.0.1:0', '8080'], /port must be in 1\.\.65535/],
     [['nodes', 'forward', 'node-a', '127.0.0.1:99999', '8080'], /port must be in 1\.\.65535/],
     [['nodes', 'forward', 'node-a', '127.0.0.1:18080', 'abc'], /port number|host:port/],
-  ] as [string[], RegExp][]) {
-    const result = await run(argv)
-    assert.equal(result.code, 1, `${argv.join(' ')} should exit non-zero`)
-    assert.match(result.err, pattern, `${argv.join(' ')} error message`)
+    [['nodes', 'forward', 'node-a', '--current', '127.0.0.1:18080', '5432'], /mutually exclusive/, { HELMX_NODE_ID: 'from-env' }],
+    [['nodes', 'forward', '--current', '127.0.0.1:18080', '5432'], /HELMX_NODE_ID/],
+    [['nodes', 'forward-stop', 'not-a-uuid'], /fwd-<uuid>/],
+  ] as Array<[string[], RegExp, Record<string, string>?]>) {
+    const r = await run(argv, extraEnv ? { extraEnv } : undefined)
+    assert.equal(r.code, 1, argv.join(' '))
+    assert.match(r.err, pattern)
   }
-  assert.equal(hub.hits.length, 0, 'all validation failures must happen on CLI before hitting Hub')
-})
+  assert.equal(hub.hits.length, hitsBeforeBad)
 
-test('nodes forward: Hub validation error (400 validation_error) exits non-zero', async (t) => {
-  const { run } = await openMockHubCli(t, {
-      'POST /api/nodes/node-c/forward': () => ({
-        status: 400,
-        body: { error: { code: 'validation_error', message: 'listenPort must be a safe integer in 1..65535' } },
-      }),
-    })
-  const result = await run(['nodes', 'forward', 'node-c', '127.0.0.1:18080', '8080'])
-  assert.equal(result.code, 1)
-  assert.match(result.err, /validation_error|listenPort/)
-})
-
-test('nodes forward: exits 0 on stopped terminal event (both human and --json modes)', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-forward-')
-  for (const json of [false, true]) {
-    const hub = await startMockHub({
-      ...defaultForwardEventsRoute,
-      'POST /api/nodes/node-a/forward': () => ({ status: 201, body: { ...SESSION } }),
-      // DELETE returning 404 (Hub already stopped forwarding, idempotent): CLI must tolerate it.
-      [`DELETE /api/nodes/forward/${SESSION.forwardId}`]: () => ({
-        status: 404,
-        body: { error: { code: 'not_found', message: 'forward does not exist or already stopped' } },
-      }),
-    })
-    try {
-      const argv = ['nodes', 'forward', 'node-a', '127.0.0.1:18080', 'db.internal:5432', ...(json ? ['--json'] : [])]
-      const result = await runCliCaptured(argv, makeCliEnv(hub.url, dir))
-      assert.equal(result.code, 0, `stopped terminal state should exit 0 (json=${json})`)
-      if (json) assert.match(result.out, /"type":"stopped"/, '--json still outputs stopped frame')
-    } finally {
-      await hub.close()
-    }
-  }
-})
-
-test('nodes forward: non-404 cleanup failure exits non-zero without falsely reporting success', async (t) => {
-  const { run } = await openMockHubCli(t, {
-      ...defaultForwardEventsRoute,
-      'POST /api/nodes/node-a/forward': () => ({ status: 201, body: { ...SESSION } }),
-      [`DELETE /api/nodes/forward/${SESSION.forwardId}`]: () => ({
-        status: 502,
-        body: { error: { code: 'node_tunnel_connect_failed', message: 'node disconnected' } },
-      }),
-    })
-  const result = await run(['nodes', 'forward', 'node-a', '127.0.0.1:18080', 'db.internal:5432'])
-  assert.equal(result.code, 1, 'cleanup failure must exit non-zero')
-  assert.match(result.err, /forward_cleanup_failed|cleanup failed/, 'explicitly reports cleanup failure')
-})
-
-test('nodes forward: --current resolves HELMX_NODE_ID; mutually exclusive with explicit nodeId', async (t) => {
-  const { hub, env: base, run } = await openMockHubCli(t, {
-      ...defaultForwardEventsRoute,
-      'POST /api/nodes/from-env/forward': () => ({ status: 201, body: { ...SESSION, nodeId: 'from-env' } }),
-      [`DELETE /api/nodes/forward/${SESSION.forwardId}`]: () => ({ status: 200, body: { ok: true } }),
-    })
-  const env = { ...base, HELMX_NODE_ID: 'from-env' }
-  const result = await runCliCaptured(['nodes', 'forward', '--current', '127.0.0.1:18080', 'db.internal:5432'], env)
-  const post = hub.hits.find((h) => h.method === 'POST')
-  assert.ok(post !== undefined && post.path.includes('from-env'), '--current resolves HELMX_NODE_ID')
-  void result
-  // Mutual exclusion: explicit nodeId and --current.
-  const both = await runCliCaptured(['nodes', 'forward', 'node-a', '--current', '127.0.0.1:18080', '5432'], env)
-  assert.equal(both.code, 1)
-  assert.match(both.err, /mutually exclusive/)
-  // Missing HELMX_NODE_ID.
-  const missing = await run(['nodes', 'forward', '--current', '127.0.0.1:18080', '5432'])
-  assert.equal(missing.code, 1)
-  assert.match(missing.err, /HELMX_NODE_ID/)
-})
-
-test('nodes forwards / forward-inspect / forward-stop: human output and --json', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/nodes/forward': () => ({ status: 200, body: [{ ...SESSION }] }),
-      [`GET /api/nodes/forward/${SESSION.forwardId}`]: () => ({ status: 200, body: { ...SESSION } }),
-      [`DELETE /api/nodes/forward/${SESSION.forwardId}`]: () => ({ status: 200, body: { ok: true } }),
-    })
-
-  // forwards list.
-  const listJson = await run(['nodes', 'forwards', '--json'])
-  assert.equal(listJson.code, 0)
-  assert.match(listJson.out, /fwd-11111111/)
-  const listHuman = await run(['nodes', 'forwards'])
-  assert.equal(listHuman.code, 0)
-  assert.match(listHuman.out, /forwardId/)
-
-  // forward-inspect details.
-  const inspectJson = await run(['nodes', 'forward-inspect', SESSION.forwardId, '--json'])
-  assert.equal(inspectJson.code, 0)
-  assert.match(inspectJson.out, /"forwardId"/)
-  const inspectHuman = await run(['nodes', 'forward-inspect', SESSION.forwardId])
-  assert.equal(inspectHuman.code, 0)
-  assert.match(inspectHuman.err, /^$/)
-  assert.match(inspectHuman.out, /db\.internal:5432/)
-
-  // forward-stop.
-  const stop = await run(['nodes', 'forward-stop', SESSION.forwardId])
-  assert.equal(stop.code, 0)
-  const del = hub.hits.find((h) => h.method === 'DELETE')
-  assert.ok(del !== undefined)
-
-  // Invalid forwardId format rejected on CLI side.
-  const bad = await run(['nodes', 'forward-stop', 'not-a-uuid'])
-  assert.equal(bad.code, 1)
-  assert.match(bad.err, /fwd-<uuid>/)
+  // forwards list / inspect / stop
+  assert.match((await ok(['nodes', 'forwards', '--json'])).out, /fwd-11111111/)
+  assert.match((await ok(['nodes', 'forwards'])).out, /forwardId/)
+  assert.match((await ok(['nodes', 'forward-inspect', SESSION.forwardId, '--json'])).out, /"forwardId"/)
+  const inspHuman = await ok(['nodes', 'forward-inspect', SESSION.forwardId])
+  assert.equal(inspHuman.err, '')
+  assert.match(inspHuman.out, /db\.internal:5432/)
+  await ok(['nodes', 'forward-stop', SESSION.forwardId])
 })

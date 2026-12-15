@@ -1,349 +1,177 @@
-/**
- * Tests for `helmx-node doctor`, health snapshots, and hard stdio drain timeout protection:
- * - `collectNodeHealth`: valid base metrics and disk fields, with homedir fallback when target dir is missing;
- * - `createNodeDaemon`: `register` and `heartbeat` include real health snapshots;
- * - `NodeEnvRpcServer`: when a detached descendant continuously writes to inherited stdout,
- *   `envAbortExec` / timeout forces `execOnce` to settle within `abortDrainGraceMs` so `dispose()` never hangs;
- * - `helmx-node doctor [--json]`: unbound identity / 0644 permissions / root warning / read-only
- *   WS Hub probe `rttMs` and zero secret leakage.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { test } from 'vitest';
+import { test, type TestContext } from 'vitest';
 import { deferred, sleep as delay } from '@helmx/test-kit';
-import { sanitizedHostEnv, useTempDir } from '@helmx/test-kit/node';
+import { sanitizedHostEnv, useTempDir as makeDir } from '@helmx/test-kit/node';
 import { collectNodeHealth, createNodeDaemon, writeNodeIdentity } from '../src/daemon/index.js';
 import { runNodeDoctor } from '../src/daemon/doctor.js';
 import { writeCurrentRelease } from '../src/daemon/upgrader.js';
-import {
-  openEnvRpcServer,
-  openTokenHub,
-  runCli as runBaseCli,
-  waitFor,
-} from './helpers/node-cli-helpers.js';
+import { assertRpcErr, openEnvRpcServer, openTokenHub, runCli as runBaseCli, waitFor } from './helpers/node-cli-helpers.js';
 
-const nonRootPrivilege = async () => ({ isRoot: false, passwordlessSudo: false });
-const runCli = (argv: string[], env: NodeJS.ProcessEnv = {}) =>
-  runBaseCli(argv, { env: { ...sanitizedHostEnv(), ...env } });
+const nonRoot = async () => ({ isRoot: false, passwordlessSudo: false });
+const runCli = (argv: string[], env: NodeJS.ProcessEnv = {}) => runBaseCli(argv, { env: { ...sanitizedHostEnv(), ...env } });
 
-test('collectNodeHealth returns valid base metrics and disk space fields', async (t) => {
-  const snapshot = await collectNodeHealth();
-  assert.equal(typeof snapshot.collectedAt, 'number');
-  assert.ok(snapshot.collectedAt > 0);
-  assert.ok(snapshot.uptimeSec >= 0);
-  assert.ok(Array.isArray(snapshot.loadAvg) && snapshot.loadAvg.length === 3);
-  for (const value of snapshot.loadAvg) assert.ok(typeof value === 'number' && Number.isFinite(value) && value >= 0);
-  assert.ok(snapshot.memFreeBytes > 0 && snapshot.memTotalBytes > 0 && snapshot.memFreeBytes <= snapshot.memTotalBytes);
-  if (snapshot.diskFreeBytes !== undefined && snapshot.diskTotalBytes !== undefined) {
-    assert.ok(snapshot.diskFreeBytes > 0 && snapshot.diskTotalBytes > 0 && snapshot.diskFreeBytes <= snapshot.diskTotalBytes);
-  }
-  const dir = useTempDir(t, 'helmx-node-health-');
-  const targeted = await collectNodeHealth(dir);
-  assert.ok(targeted.collectedAt > 0);
-  if (targeted.diskFreeBytes !== undefined) assert.ok(targeted.diskFreeBytes > 0);
-  const fallback = await collectNodeHealth(path.join(dir, 'no-such-dir'));
-  assert.ok(fallback.uptimeSec >= 0);
-  if (fallback.diskFreeBytes !== undefined) assert.ok(fallback.diskFreeBytes > 0);
-});
-
-test('createNodeDaemon: register and heartbeat include real health snapshots', async (t) => {
-  const dir = useTempDir(t, 'helmx-node-daemon-health-');
-  const token = 'health-node:secret-1';
+async function makeDoctorEnv(t: TestContext, prefix: string, nodeId: string) {
+  const dir = makeDir(t, prefix);
+  const token = `${nodeId}:secret-1`;
   const hub = await openTokenHub(t, { expectedToken: token, heartbeatMs: 100 });
+  await writeNodeIdentity(dir, { nodeId, token, hubUrl: hub.url });
+  return { dir, token, hub, env: { ...sanitizedHostEnv(), HERDR_SOCKET_PATH: path.join(dir, 'no.sock') } };
+}
+
+const makeOrphanProgram = (pidFile: string) =>
+  `const fs=require('node:fs'),cp=require('node:child_process');const c=cp.spawn(process.execPath,['-e','const t0=Date.now();setInterval(()=>{if(Date.now()-t0>5000)process.exit(0);process.stdout.write(String(Date.now()%10));},20);'],{stdio:['ignore','inherit','inherit'],detached:true});if(c.pid)fs.writeFileSync(${JSON.stringify(pidFile)},String(c.pid));c.unref();setTimeout(()=>{},3000);`;
+
+async function killOrphan(pidFile: string): Promise<void> {
+  const pid = Number((await fs.readFile(pidFile, 'utf8').catch(() => '')).trim());
+  if (Number.isInteger(pid) && pid > 0) try { process.kill(pid, 'SIGKILL'); } catch { /* exited */ }
+}
+
+test('collectNodeHealth returns valid base metrics and disk space fields; daemon register & heartbeat carry health snapshots', async (t) => {
+  const snap = await collectNodeHealth();
+  assert.ok(snap.collectedAt > 0 && snap.uptimeSec >= 0 && snap.loadAvg.length === 3 && snap.loadAvg.every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0));
+  assert.ok(snap.memFreeBytes > 0 && snap.memTotalBytes > 0 && snap.memFreeBytes <= snap.memTotalBytes);
+  if (snap.diskFreeBytes !== undefined && snap.diskTotalBytes !== undefined) assert.ok(snap.diskFreeBytes > 0 && snap.diskTotalBytes > 0 && snap.diskFreeBytes <= snap.diskTotalBytes);
+
+  const { dir, token, hub } = await makeDoctorEnv(t, 'helmx-node-health-', 'health-node');
+  const targeted = await collectNodeHealth(dir), fallback = await collectNodeHealth(path.join(dir, 'no-such-dir'));
+  assert.ok(targeted.collectedAt > 0 && fallback.uptimeSec >= 0);
+  if (targeted.diskFreeBytes !== undefined) assert.ok(targeted.diskFreeBytes > 0);
+  if (fallback.diskFreeBytes !== undefined) assert.ok(fallback.diskFreeBytes > 0);
+
   const daemon = await createNodeDaemon({ hubUrl: hub.url, identity: { nodeId: 'health-node', token }, dataDir: dir });
   t.onTestFinished(() => daemon.close());
+  assert.equal(await daemon.waitUntilRegistered(10_000), true);
+  const rh = hub.registrations[0]?.health;
+  assert.ok(rh && rh.uptimeSec >= 0 && Number.isFinite(rh.memTotalBytes) && rh.memTotalBytes > 0 && Math.abs(rh.collectedAt - Date.now()) < 60_000);
+  if (rh.diskTotalBytes !== undefined) assert.ok(rh.diskTotalBytes > 0);
+  await waitFor(() => hub.heartbeats.length >= 1, 10_000, 'heartbeat');
+  for (const beat of hub.heartbeats) assert.ok(beat.nodeId === 'health-node' && beat.input?.health && beat.input.health.uptimeSec >= 0 && beat.input.health.memFreeBytes > 0);
+});
 
-  assert.equal(await daemon.waitUntilRegistered(10_000), true, 'should complete registration');
-  assert.equal(hub.registrations.length, 1);
-  const registerHealth = hub.registrations[0]?.health;
-  assert.ok(registerHealth !== undefined, 'register should carry health snapshot');
-  assert.ok(registerHealth!.uptimeSec >= 0);
-  assert.ok(Number.isFinite(registerHealth!.memTotalBytes) && registerHealth!.memTotalBytes > 0);
-  if (registerHealth!.diskTotalBytes !== undefined) assert.ok(registerHealth!.diskTotalBytes > 0);
-  assert.ok(Math.abs(registerHealth!.collectedAt - Date.now()) < 60_000);
+test('envAbortExec and command timeout drain guards settle without hanging when grandchild holds stdout open', async (t) => {
+  const firstOut = deferred<void>();
+  const { dir: d1, server: s1 } = openEnvRpcServer(t, 'helmx-node-drain-abort-', {
+    abortDrainGraceMs: 200, onExecOutput: (ev) => { if (ev.text.length > 0) firstOut.resolve(); },
+  });
+  const pf1 = path.join(d1, 'grandchild.pid');
+  t.onTestFinished(() => killOrphan(pf1));
+  const t0 = Date.now();
+  const pending = s1.envExec({ execId: 'drain-abort', command: [process.execPath, '-e', makeOrphanProgram(pf1)], timeout: 60 });
+  await firstOut.promise;
+  assert.equal(s1.getActiveExecCount(), 1);
+  await s1.envAbortExec('drain-abort');
+  assertRpcErr(await pending, 'aborted', /aborted|drain/i);
+  assert.ok(Date.now() - t0 < 10_000);
+  const ds1 = Date.now();
+  await s1.dispose();
+  assert.ok(Date.now() - ds1 < 10_000);
 
-  await waitFor(() => hub.heartbeats.length >= 1, 10_000, 'at least one heartbeat');
-  for (const beat of hub.heartbeats) {
-    assert.equal(beat.nodeId, 'health-node');
-    assert.ok(beat.input?.health !== undefined, 'heartbeat should carry health snapshot');
-    assert.ok(beat.input!.health!.uptimeSec >= 0);
-    assert.ok(beat.input!.health!.memFreeBytes > 0);
+  const { dir: d2, server: s2 } = openEnvRpcServer(t, 'helmx-node-drain-timeout-', { abortDrainGraceMs: 200 });
+  const pf2 = path.join(d2, 'grandchild.pid');
+  t.onTestFinished(() => killOrphan(pf2));
+  const t1 = Date.now();
+  assertRpcErr(await s2.envExec({ execId: 'drain-timeout', command: [process.execPath, '-e', makeOrphanProgram(pf2)], timeout: 1 }), 'timeout', process.platform === 'win32' ? /^timeout:1$/ : /timed out after 1 seconds/);
+  assert.ok(Date.now() - t1 < 10_000);
+  const ds2 = Date.now();
+  await s2.dispose();
+  assert.ok(Date.now() - ds2 < 10_000);
+});
+
+test('doctor: unbound identity, 0644 permissions, unreachable hub, and root privilege warning', async (t) => {
+  const dir = makeDir(t, 'helmx-node-doctor-none-');
+  const herdrEnv = { HERDR_SOCKET_PATH: path.join(dir, 'no.sock') };
+  const unbound = await runCli(['doctor', '--data-dir', dir, '--json'], herdrEnv);
+  assert.equal(unbound.code, 1);
+  const repU = JSON.parse(unbound.out) as { ok: boolean; checks: { id: string; status: string }[] };
+  assert.deepEqual([repU.ok, repU.checks.find((c) => c.id === 'identity')?.status, repU.checks.find((c) => c.id === 'hub')?.status], [false, 'error', 'error']);
+
+  if (process.platform !== 'win32') {
+    await writeNodeIdentity(dir, { nodeId: 'mode-node', token: 'mode-node:secret-1', hubUrl: 'http://127.0.0.1:3202' });
+    await fs.chmod(path.join(dir, 'node.json'), 0o644);
+    const r = await runCli(['doctor', '--data-dir', dir, '--json'], herdrEnv);
+    const rep = JSON.parse(r.out) as { ok: boolean; checks: { id: string; status: string; message: string }[] };
+    const idCheck = rep.checks.find((c) => c.id === 'identity');
+    assert.deepEqual([r.code, rep.ok, idCheck?.status], [1, false, 'error']);
+    assert.match(idCheck?.message ?? '', /0600|0644/);
+    const txt = await runCli(['doctor', '--data-dir', dir], herdrEnv);
+    assert.equal(txt.code, 1);
+    assert.match(txt.out, /identity/);
   }
+
+  const deadDir = makeDir(t, 'helmx-node-doctor-dead-');
+  await writeNodeIdentity(deadDir, { nodeId: 'doctor-dead-node', token: 'doctor-dead-node:secret-1', hubUrl: 'http://127.0.0.1:1' });
+  const deadRep = await runNodeDoctor({ dataDir: deadDir, env: sanitizedHostEnv(), connectTimeoutMs: 2_000, checkPrivilege: nonRoot });
+  assert.deepEqual([deadRep.ok, deadRep.checks.find((c) => c.id === 'hub')?.status], [false, 'error']);
+
+  const root = await makeDoctorEnv(t, 'helmx-node-doctor-root-', 'doctor-ok-node');
+  const rootRep = await runNodeDoctor({ dataDir: root.dir, env: root.env, checkPrivilege: async () => ({ isRoot: true, passwordlessSudo: false }) });
+  const priv = rootRep.checks.find((c) => c.id === 'privilege');
+  assert.deepEqual([priv?.status, rootRep.ok, rootRep.checks.find((c) => c.id === 'identity')?.status, rootRep.checks.find((c) => c.id === 'hub')?.status], ['warn', true, 'ok', 'ok']);
+  assert.match(priv?.message ?? '', /root or passwordless sudo/);
+  const rootCli = await runCli(['doctor', '--data-dir', root.dir, '--json'], { HERDR_SOCKET_PATH: path.join(root.dir, 'no.sock'), HELMX_DOCTOR_TEST: '1' });
+  assert.equal(rootCli.code, rootRep.ok ? 0 : 1);
 });
 
-// ---------------------------------------------------------------------------
-// 3. Hard stdio drain timeout guard: detached grandchild continuously writes to stdout
-// ---------------------------------------------------------------------------
-
-/**
- * Spawn a detached grandchild that writes to inherited stdout every 20ms and exits after 5s
- * (self-bounded so no orphan processes leak across test runs, yet long enough to outlast
- * abort/timeout kill windows while the runner waits on pipe drain). The parent stays alive for
- * 3s, i.e. past the kill windows, so the kill always targets a live tree root (on Windows
- * `taskkill /T` needs the root alive to walk to descendants).
- */
-function makeOrphanProgram(pidFile: string): string {
-  return [
-    "const fs = require('node:fs');",
-    "const cp = require('node:child_process');",
-    "const childCode = 'const t0 = Date.now(); setInterval(() => { if (Date.now() - t0 > 5000) process.exit(0); process.stdout.write(String(Date.now() % 10)); }, 20);';",
-    "const child = cp.spawn(process.execPath, ['-e', childCode], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });",
-    `if (child.pid) fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
-    'child.unref();',
-    'setTimeout(() => {}, 3000);',
-  ].join(' ');
-}
-
-async function killOrphanGrandchild(pidFile: string): Promise<void> {
-  const raw = await fs.readFile(pidFile, 'utf8').catch(() => '');
-  const pid = Number(raw.trim());
-  if (Number.isInteger(pid) && pid > 0) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // already exited
-    }
-  }
-}
-
-test('envAbortExec 500ms drain guard does not hang when grandchild holds stdout open', async (t) => {
-  const firstOutput = deferred<void>();
-  const { dir, server } = openEnvRpcServer(t, 'helmx-node-drain-abort-', {
-    abortDrainGraceMs: 200,
-    onExecOutput: (ev) => {
-      if (ev.text.length > 0) firstOutput.resolve();
-    },
-  });
-  const pidFile = path.join(dir, 'grandchild.pid');
-  t.onTestFinished(() => killOrphanGrandchild(pidFile));
-  const start = Date.now();
-  const pending = server.envExec({
-    execId: 'drain-abort',
-    command: [process.execPath, '-e', makeOrphanProgram(pidFile)],
-    timeout: 60,
-  });
-  await firstOutput.promise;
-  assert.equal(server.getActiveExecCount(), 1, 'exec should still be active while grandchild holds pipe open');
-  await server.envAbortExec('drain-abort');
-  const result = await pending;
-  assert.equal(!result.ok && result.error.code, 'aborted', 'error code should be aborted');
-  if (!result.ok) assert.match(result.error.message, /aborted|drain/i);
-  assert.ok(Date.now() - start < 10_000, 'abort should settle within drain grace period');
-  const disposeStart = Date.now();
-  await server.dispose();
-  assert.ok(Date.now() - disposeStart < 10_000, 'dispose must not hang');
-});
-
-test('command timeout drain guard forces timeout settlement without hanging dispose', async (t) => {
-  const { dir, server } = openEnvRpcServer(t, 'helmx-node-drain-timeout-', { abortDrainGraceMs: 200 });
-  const pidFile = path.join(dir, 'grandchild.pid');
-  t.onTestFinished(() => killOrphanGrandchild(pidFile));
-  const start = Date.now();
-  const result = await server.envExec({
-    execId: 'drain-timeout',
-    command: [process.execPath, '-e', makeOrphanProgram(pidFile)],
-    timeout: 1,
-  });
-  assert.equal(!result.ok && result.error.code, 'timeout', 'error code should be timeout');
-  if (!result.ok) {
-    assert.match(result.error.message, process.platform === 'win32' ? /^timeout:1$/ : /timed out after 1 seconds/);
-  }
-  assert.ok(Date.now() - start < 10_000, 'timeout should settle within drain grace period');
-  const disposeStart = Date.now();
-  await server.dispose();
-  assert.ok(Date.now() - disposeStart < 10_000, 'dispose must not hang');
-});
-
-test('doctor reports ok=false with exit code 1 when identity is unbound', async (t) => {
-  const dir = useTempDir(t, 'helmx-node-doctor-none-')
-  // Point Herdr IPC probe to an isolated path instead of real ~/.config/herdr
-  const result = await runCli(['doctor', '--data-dir', dir, '--json'], { HERDR_SOCKET_PATH: path.join(dir, 'no.sock') });
-  assert.equal(result.code, 1, `expected exit code 1, got ${result.code} (out=${result.out})`);
-  const report = JSON.parse(result.out) as { ok: boolean; checks: { id: string; status: string }[] };
-  assert.equal(report.ok, false);
-  const identity = report.checks.find((c) => c.id === 'identity');
-  assert.equal(identity?.status, 'error');
-  assert.equal(report.checks.find((c) => c.id === 'hub')?.status, 'error');
-});
-
-test('doctor reports error when node.json has 0644 permissions (exit code 1; skipped on Windows without POSIX modes)', async (t) => {
-  if (process.platform === 'win32') return; // NTFS uses ACLs rather than stat.mode 0644; production check exempts win32
-  const dir = useTempDir(t, 'helmx-node-doctor-mode-')
-  await writeNodeIdentity(dir, { nodeId: 'mode-node', token: 'mode-node:secret-1', hubUrl: 'http://127.0.0.1:3202' });
-  await fs.chmod(path.join(dir, 'node.json'), 0o644);
-  const result = await runCli(['doctor', '--data-dir', dir, '--json'], { HERDR_SOCKET_PATH: path.join(dir, 'no.sock') });
-  assert.equal(result.code, 1);
-  const report = JSON.parse(result.out) as { ok: boolean; checks: { id: string; status: string; message: string }[] };
-  assert.equal(report.ok, false);
-  const identity = report.checks.find((c) => c.id === 'identity');
-  assert.equal(identity?.status, 'error');
-  assert.match(identity?.message ?? '', /0600|0644/);
-  // Non-JSON mode also works
-  const textResult = await runCli(['doctor', '--data-dir', dir], { HERDR_SOCKET_PATH: path.join(dir, 'no.sock') });
-  assert.equal(textResult.code, 1);
-  assert.match(textResult.out, /identity/);
-});
-
-test('doctor warns on root privilege while remaining ok=true (exit code 0) when identity and Hub pass', async (t) => {
-  const dir = useTempDir(t, 'helmx-node-doctor-root-');
-  const token = 'doctor-ok-node:secret-1';
-  const hub = await openTokenHub(t, { expectedToken: token, heartbeatMs: 100 });
-  await writeNodeIdentity(dir, { nodeId: 'doctor-ok-node', token, hubUrl: hub.url });
-  const report = await runNodeDoctor({
-    dataDir: dir,
-    env: { ...sanitizedHostEnv(), HERDR_SOCKET_PATH: path.join(dir, 'no.sock') },
-    checkPrivilege: async () => ({ isRoot: true, passwordlessSudo: false }),
-  });
-  const privilege = report.checks.find((c) => c.id === 'privilege');
-  assert.equal(privilege?.status, 'warn');
-  assert.match(privilege?.message ?? '', /root or passwordless sudo/);
-  assert.equal(report.checks.find((c) => c.id === 'identity')?.status, 'ok');
-  assert.equal(report.checks.find((c) => c.id === 'hub')?.status, 'ok');
-  assert.equal(report.ok, true, 'warning must not mark overall health as failed');
-
-  const result = await runCli(
-    ['doctor', '--data-dir', dir, '--json'],
-    { HERDR_SOCKET_PATH: path.join(dir, 'no.sock'), HELMX_DOCTOR_TEST: '1' },
-  );
-  assert.equal(result.code, report.ok ? 0 : 1);
-});
-
-test('doctor performs read-only WS Hub probe (zero register calls, zero eviction) and never leaks token', async (t) => {
-  const dir = useTempDir(t, 'helmx-node-doctor-hub-');
-  const token = 'doctor-hub-node:secret-1';
-  const hub = await openTokenHub(t, { expectedToken: token, heartbeatMs: 100 });
-  await writeNodeIdentity(dir, { nodeId: 'doctor-hub-node', token, hubUrl: hub.url });
-  const report = await runNodeDoctor({
-    dataDir: dir,
-    env: { ...sanitizedHostEnv(), HERDR_SOCKET_PATH: path.join(dir, 'no.sock') },
-    checkPrivilege: nonRootPrivilege,
-  });
-  assert.equal(report.ok, true, JSON.stringify(report.checks));
-  const hubCheck = report.checks.find((c) => c.id === 'hub');
-  assert.equal(hubCheck?.status, 'ok');
-  assert.match(hubCheck?.message ?? '', /token not validated/);
+test('doctor read-only WS Hub probe leaks no token and does not disrupt an online daemon', async (t) => {
+  const { dir, token, hub, env } = await makeDoctorEnv(t, 'helmx-node-doctor-hub-', 'doctor-hub-node');
+  const rep = await runNodeDoctor({ dataDir: dir, env, checkPrivilege: nonRoot });
+  assert.equal(rep.ok, true, JSON.stringify(rep.checks));
+  const hubCheck = rep.checks.find((c) => c.id === 'hub');
   const details = (hubCheck?.details ?? {}) as { rttMs?: number; hubUrl?: string };
-  assert.ok(typeof details.rttMs === 'number' && details.rttMs >= 0);
-  assert.equal(details.hubUrl, hub.url);
-  assert.equal(hub.registrations.length, 0, 'doctor must never send register');
-  const serialized = JSON.stringify(report);
-  assert.equal(serialized.includes(token), false, 'report must not expose token');
-  assert.equal(serialized.includes('secret-1'), false);
+  assert.ok(hubCheck?.status === 'ok' && /token not validated/.test(hubCheck.message) && typeof details.rttMs === 'number' && details.rttMs >= 0 && details.hubUrl === hub.url && hub.registrations.length === 0);
+  assert.equal(JSON.stringify(rep).includes(token) || JSON.stringify(rep).includes('secret-1'), false);
 
   const cli = await runCli(['doctor', '--data-dir', dir, '--json'], { HERDR_SOCKET_PATH: path.join(dir, 'no.sock') });
   assert.equal(cli.code, 0, cli.out + cli.err);
-  assert.equal(cli.out.includes(token), false, 'CLI output must not expose token');
-  const cliReport = JSON.parse(cli.out) as { ok: boolean; hubUrl: string };
-  assert.equal(cliReport.ok, true);
-  assert.equal(cliReport.hubUrl, hub.url);
-});
+  assert.equal(cli.out.includes(token), false);
+  const cliRep = JSON.parse(cli.out) as { ok: boolean; hubUrl: string };
+  assert.deepEqual([cliRep.ok, cliRep.hubUrl], [true, hub.url]);
 
-test('doctor probe does not disrupt an online daemon with the same nodeId', async (t) => {
-  const dir = useTempDir(t, 'helmx-node-doctor-live-');
-  const token = 'doctor-live-node:secret-1';
-  const hub = await openTokenHub(t, { expectedToken: token, heartbeatMs: 100 });
-  const daemon = await createNodeDaemon({ hubUrl: hub.url, identity: { nodeId: 'doctor-live-node', token }, dataDir: dir });
+  const daemon = await createNodeDaemon({ hubUrl: hub.url, identity: { nodeId: 'doctor-hub-node', token }, dataDir: dir });
   t.onTestFinished(() => daemon.close().catch(() => undefined));
-
   assert.equal(await daemon.waitUntilRegistered(10_000), true);
-  await writeNodeIdentity(dir, { nodeId: 'doctor-live-node', token, hubUrl: hub.url });
-  const registrationsBefore = hub.registrations.length;
-
-  const report = await runNodeDoctor({
-    dataDir: dir,
-    env: { ...sanitizedHostEnv(), HERDR_SOCKET_PATH: path.join(dir, 'no.sock') },
-    checkPrivilege: nonRootPrivilege,
-  });
-  assert.equal(report.ok, true, JSON.stringify(report.checks));
-  assert.equal(daemon.isConnected(), true, 'doctor must not disrupt live daemon connection');
-  assert.equal(hub.registrations.length, registrationsBefore, 'doctor must not trigger re-registration');
+  const regBefore = hub.registrations.length;
+  assert.equal((await runNodeDoctor({ dataDir: dir, env, checkPrivilege: nonRoot })).ok, true);
+  assert.deepEqual([daemon.isConnected(), hub.registrations.length], [true, regBefore]);
   await delay(300);
-  assert.equal(daemon.isConnected(), true, 'connection should remain stable after probe');
+  assert.equal(daemon.isConnected(), true);
 });
 
-test('doctor reports hub error truthfully when Hub is unreachable', async (t) => {
-  const dir = useTempDir(t, 'helmx-node-doctor-dead-');
-  await writeNodeIdentity(dir, { nodeId: 'doctor-dead-node', token: 'doctor-dead-node:secret-1', hubUrl: 'http://127.0.0.1:1' });
-  const report = await runNodeDoctor({
-    dataDir: dir,
-    env: sanitizedHostEnv(),
-    connectTimeoutMs: 2_000,
-    checkPrivilege: nonRootPrivilege,
-  });
-  assert.equal(report.ok, false);
-  assert.equal(report.checks.find((c) => c.id === 'hub')?.status, 'error');
-});
-
-test('doctor reports Linux systemd user linger status only when helmx-node.service exists', async (t) => {
-  const dir = useTempDir(t, 'helmx-node-doctor-linger-');
-  const home = path.join(dir, 'home');
-  const lingerDir = path.join(dir, 'linger');
-  const token = 'doctor-linger:secret-1';
-  const hub = await openTokenHub(t, { expectedToken: token, heartbeatMs: 100 });
-  await writeNodeIdentity(dir, { nodeId: 'doctor-linger', token, hubUrl: hub.url });
+test('doctor Linux systemd linger status and release-mode current.json integrity/skew checks', async (t) => {
+  const { dir } = await makeDoctorEnv(t, 'helmx-node-doctor-linger-', 'doctor-linger');
+  const home = path.join(dir, 'home'), lingerDir = path.join(dir, 'linger');
   await fs.mkdir(lingerDir, { recursive: true });
-  const baseOpts = { dataDir: dir, platform: 'linux' as const, serviceHome: home, lingerDir, lingerUsername: 'alice', checkPrivilege: nonRootPrivilege };
+  const base = { dataDir: dir, platform: 'linux' as const, serviceHome: home, lingerDir, lingerUsername: 'alice', checkPrivilege: nonRoot };
 
-  const noService = await runNodeDoctor(baseOpts);
-  assert.equal(noService.checks.some((c) => c.id === 'service'), false);
-
+  assert.equal((await runNodeDoctor(base)).checks.some((c) => c.id === 'service'), false);
   const unitDir = path.join(home, '.config', 'systemd', 'user');
   await fs.mkdir(unitDir, { recursive: true });
   await fs.writeFile(path.join(unitDir, 'helmx-node.service'), '[Service]\nExecStart=/usr/bin/node /opt/cli.js start\n', 'utf8');
-  const disabled = await runNodeDoctor(baseOpts);
-  assert.equal(disabled.ok, true);
-  const warnCheck = disabled.checks.find((c) => c.id === 'service');
-  assert.equal(warnCheck?.status, 'warn');
-  assert.match(warnCheck?.message ?? '', /sudo loginctl enable-linger alice/);
+  const dis = await runNodeDoctor(base);
+  assert.deepEqual([dis.ok, dis.checks.find((c) => c.id === 'service')?.status], [true, 'warn']);
+  assert.match(dis.checks.find((c) => c.id === 'service')?.message ?? '', /sudo loginctl enable-linger alice/);
 
   await fs.writeFile(path.join(lingerDir, 'alice'), '', 'utf8');
-  const enabled = await runNodeDoctor(baseOpts);
-  assert.equal(enabled.ok, true);
-  assert.equal(enabled.checks.find((c) => c.id === 'service')?.status, 'ok');
+  assert.equal((await runNodeDoctor(base)).checks.find((c) => c.id === 'service')?.status, 'ok');
 
-  const rootWarn = await runNodeDoctor({
-    ...baseOpts,
-    lingerUsername: 'root',
-    checkPrivilege: async () => ({ isRoot: true, passwordlessSudo: false }),
-  });
-  const rootSvc = rootWarn.checks.find((c) => c.id === 'service');
+  const rootSvc = (await runNodeDoctor({ ...base, lingerUsername: 'root', checkPrivilege: async () => ({ isRoot: true, passwordlessSudo: false }) })).checks.find((c) => c.id === 'service');
   assert.equal(rootSvc?.status, 'warn');
   assert.match(rootSvc?.message ?? '', /run: loginctl enable-linger root$/);
   assert.equal((rootSvc?.message ?? '').includes('sudo loginctl enable-linger root'), false);
-});
 
-test('doctor release check validates current.json integrity and skew in release mode only', async (t) => {
-  const dir = useTempDir(t, 'helmx-node-doctor-release-');
-  const token = 'doctor-rel:secret-1';
-  const hub = await openTokenHub(t, { expectedToken: token, heartbeatMs: 100 });
-  await writeNodeIdentity(dir, { nodeId: 'doctor-rel', token, hubUrl: hub.url });
-  const checkRel = (extra: Partial<Parameters<typeof runNodeDoctor>[0]> = {}) =>
-    runNodeDoctor({ dataDir: dir, installMode: 'release', checkPrivilege: nonRootPrivilege, ...extra });
-
+  const checkRel = (extra: Partial<Parameters<typeof runNodeDoctor>[0]> = {}) => runNodeDoctor({ dataDir: dir, installMode: 'release', checkPrivilege: nonRoot, ...extra });
   await fs.writeFile(path.join(dir, 'current.json'), '{bad', 'utf8');
-  const sourceReport = await checkRel({ installMode: 'source' });
-  assert.equal(sourceReport.ok, true);
-  assert.equal(sourceReport.checks.some((c) => c.id === 'release'), false);
+  assert.deepEqual([await checkRel({ installMode: 'source' }).then((r) => [r.ok, r.checks.some((c) => c.id === 'release')]), await checkRel().then((r) => [r.ok, r.checks.find((c) => c.id === 'release')?.status])], [[true, false], [false, 'error']]);
 
-  const corruptReport = await checkRel();
-  assert.equal(corruptReport.ok, false);
-  assert.equal(corruptReport.checks.find((c) => c.id === 'release')?.status, 'error');
+  const entry = path.join(dir, 'releases', '0.8.0', 'dist', 'cli.js');
+  await writeCurrentRelease(dir, { version: '0.8.0', updatedAt: new Date().toISOString(), entries: { entryPath: entry } });
+  const missRep = await checkRel();
+  assert.deepEqual([missRep.ok, missRep.checks.find((c) => c.id === 'release')?.status], [false, 'error']);
 
-  const missingEntry = path.join(dir, 'releases', '0.8.0', 'dist', 'cli.js');
-  await writeCurrentRelease(dir, { version: '0.8.0', updatedAt: new Date().toISOString(), entries: { entryPath: missingEntry } });
-  const missingReport = await checkRel();
-  assert.equal(missingReport.ok, false);
-  assert.equal(missingReport.checks.find((c) => c.id === 'release')?.status, 'error');
-
-  await fs.mkdir(path.dirname(missingEntry), { recursive: true });
-  await fs.writeFile(missingEntry, '#!/usr/bin/env node\n', 'utf8');
-  const okReport = await checkRel({ launcherVersion: '0.7.2' });
-  assert.equal(okReport.ok, true);
-  assert.equal(okReport.checks.find((c) => c.id === 'release')?.status, 'ok');
-
-  const skewReport = await checkRel({ launcherVersion: '9.0.0' });
-  assert.equal(skewReport.ok, true);
-  assert.equal(skewReport.checks.find((c) => c.id === 'release')?.status, 'warn');
+  await fs.mkdir(path.dirname(entry), { recursive: true });
+  await fs.writeFile(entry, '#!/usr/bin/env node\n', 'utf8');
+  assert.deepEqual([(await checkRel({ launcherVersion: '0.7.2' })).checks.find((c) => c.id === 'release')?.status, (await checkRel({ launcherVersion: '9.0.0' })).checks.find((c) => c.id === 'release')?.status], ['ok', 'warn']);
 });

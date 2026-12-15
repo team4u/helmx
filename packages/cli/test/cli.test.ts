@@ -1,731 +1,227 @@
 /**
- * End-to-end core CLI tests against an in-process HTTP mock Hub (real fetch boundary):
+ * End-to-end core CLI tests against an in-process HTTP mock Hub:
  * conversations CRUD, thinkingLevel, asks, skills, providers/credentials, artifacts, search, models & filter.
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import path from 'node:path'
 import {
-  makeCliEnv,
+  assertMatches,
   makeConversationSummary,
   makePluginSummary,
   openMockHubCli,
-  parseCliError,
-  runCliCaptured,
-  startMockHub,
-  useTempDir,
 } from './helpers/cli-harness.js'
 
-test('conversations list (protocol-driven): omits default params, --all/--parent/--top-level map to queryParams, rejects invalid combinations client-side', async (t) => {
-  const listBody: unknown[] = []
-  // Query keys and their order come from the protocol `queryParams` declaration; booleans serialize as true/false.
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/conversations': () => ({ body: listBody }),
-      'GET /api/conversations?all=true': () => ({ body: listBody }),
-      'GET /api/conversations?parent=3': () => ({ body: listBody }),
-      'GET /api/conversations?profileId=worker&parent=3': () => ({ body: listBody }),
-      'GET /api/conversations?ownedBy=helmx': () => ({ body: listBody }),
-      'GET /api/conversations?ownedBy=human&all=true': () => ({ body: listBody }),
-      'GET /api/conversations?topLevelOnly=true': () => ({ body: listBody }),
-      'GET /api/conversations?topLevelOnly=false': () => ({ body: listBody }),
-      'GET /api/conversations?parent=3&topLevelOnly=false': () => ({ body: listBody }),
-    })
-  // Default: sends no query params (server defaults to top-level conversations)
-  const top = await run(['conversations', 'list', '--json'])
-  assert.equal(top.code, 0, top.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations')
-  // `--all=false` is the server default and is omitted rather than sent as noise
-  const allFalse = await run(['conversations', 'list', '--all=false', '--json'])
-  assert.equal(allFalse.code, 0, allFalse.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations')
-  // --all: requests all conversations
-  const all = await run(['conversations', 'list', '--all', '--json'])
-  assert.equal(all.code, 0, all.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?all=true')
-  // --parent: requests direct child conversations
-  const parent = await run(['conversations', 'list', '--parent', '3', '--json'])
-  assert.equal(parent.code, 0, parent.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?parent=3')
-  // Composes with existing filters (query key order follows protocol queryParams: profileId before parent)
-  const combo = await run(['conversations', 'list', '--parent', '3', '--profile', 'worker', '--json'])
-  assert.equal(combo.code, 0, combo.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?profileId=worker&parent=3')
-  // Invalid --parent: rejected client-side without sending requests
+test('conversations list (protocol-driven): queryParams mapping and client-side validation', async (t) => {
+  const paths = [
+    '/api/conversations', '/api/conversations?all=true', '/api/conversations?parent=3',
+    '/api/conversations?profileId=worker&parent=3', '/api/conversations?ownedBy=helmx',
+    '/api/conversations?ownedBy=human&all=true', '/api/conversations?topLevelOnly=true',
+    '/api/conversations?topLevelOnly=false', '/api/conversations?parent=3&topLevelOnly=false',
+  ]
+  const { hub, json, fail, run, lastHit } = await openMockHubCli(
+    t,
+    Object.fromEntries(paths.map((p) => [`GET ${p}`, () => ({ body: [] })])),
+  )
+
+  for (const [argv, expectedPath] of [
+    [['conversations', 'list'], '/api/conversations'],
+    [['conversations', 'list', '--all=false'], '/api/conversations'],
+    [['conversations', 'list', '--all'], '/api/conversations?all=true'],
+    [['conversations', 'list', '--parent', '3'], '/api/conversations?parent=3'],
+    [['conversations', 'list', '--parent', '3', '--profile', 'worker'], '/api/conversations?profileId=worker&parent=3'],
+    [['conversations', 'list', '--owned-by', 'helmx'], '/api/conversations?ownedBy=helmx'],
+    [['conversations', 'list', '--all', '--owned-by', 'human'], '/api/conversations?ownedBy=human&all=true'],
+    [['conversations', 'list', '--top-level'], '/api/conversations?topLevelOnly=true'],
+    [['conversations', 'list', '--top-level=false'], '/api/conversations?topLevelOnly=false'],
+    [['conversations', 'list', '--top-level=false', '--parent', '3'], '/api/conversations?parent=3&topLevelOnly=false'],
+  ] as const) {
+    await json(argv)
+    assert.equal(lastHit()?.path, expectedPath)
+  }
+
   for (const bad of ['abc', '0', '-1', '2.5']) {
-    const res = await run(['conversations', 'list', '--parent', bad, '--json'])
-    assert.equal(res.code, 1, `--parent ${bad} should fail`)
-    assert.ok(res.err.includes('parent'), `error should mention parent: ${res.err}`)
+    const r = await run(['conversations', 'list', '--parent', bad, '--json'])
+    assert.equal(r.code, 1)
+    assert.ok(r.err.includes('parent'))
   }
-  assert.equal(hub.hits.filter((h) => h.path.includes('parent=')).length, 2, 'invalid --parent must not trigger a request')
-  // --all and --parent are mutually exclusive: rejected client-side
-  const conflict = await run(['conversations', 'list', '--all', '--parent', '3', '--json'])
-  assert.equal(conflict.code, 1)
-  assert.ok(conflict.err.includes('mutually exclusive'), `error should note mutual exclusivity: ${conflict.err}`)
-  // --owned-by passes through and validates enum client-side
-  const autoOnly = await run(['conversations', 'list', '--owned-by', 'helmx', '--json'])
-  assert.equal(autoOnly.code, 0, autoOnly.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?ownedBy=helmx')
-  const allHuman = await run(['conversations', 'list', '--all', '--owned-by', 'human', '--json'])
-  assert.equal(allHuman.code, 0, allHuman.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?ownedBy=human&all=true')
-  const badOwner = await run(['conversations', 'list', '--owned-by', 'bot', '--json'])
-  assert.equal(badOwner.code, 1)
-  assert.equal(parseCliError(badOwner).code, 'invalid_flag_value')
-  assert.ok(badOwner.err.includes('owned-by'), `error should mention owned-by: ${badOwner.err}`)
-  // --top-level passes topLevelOnly=true/false and rejects mutual exclusion with --all / --parent
-  const topTrue = await run(['conversations', 'list', '--top-level', '--json'])
-  assert.equal(topTrue.code, 0, topTrue.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?topLevelOnly=true')
-  const topFalse = await run(['conversations', 'list', '--top-level=false', '--json'])
-  assert.equal(topFalse.code, 0, topFalse.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?topLevelOnly=false')
-  const topAllConflict = await run(['conversations', 'list', '--top-level', '--all', '--json'])
-  assert.equal(topAllConflict.code, 1)
-  assert.ok(topAllConflict.err.includes('mutually exclusive'))
-  const topParentConflict = await run(['conversations', 'list', '--top-level', '--parent', '3', '--json'])
-  assert.equal(topParentConflict.code, 1)
-  assert.ok(topParentConflict.err.includes('mutually exclusive'))
-  // Only an explicit `--top-level` (=true) conflicts with --parent; `--top-level=false` composes with it
-  const topFalseParent = await run(['conversations', 'list', '--top-level=false', '--parent', '3', '--json'])
-  assert.equal(topFalseParent.code, 0, topFalseParent.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?parent=3&topLevelOnly=false')
-  // The generated command accepts no positionals
-  const stray = await run(['conversations', 'list', 'extra', '--json'])
-  assert.equal(stray.code, 1)
-  assert.equal(parseCliError(stray).code, 'unexpected_positional')
-})
+  assert.equal(hub.hits.filter((h) => h.path.includes('parent=')).length, 3)
 
-test('thinkingLevel CLI passthrough: global default, current conversation override, and Profile merge', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'PUT /api/models/default': (body) => ({ body }),
-      'PATCH /api/conversations/7': (body) => ({ body }),
-      'GET /api/profiles/worker': () => ({ body: { id: 'worker', model: 'faux/model', name: 'Worker' } }),
-      'PUT /api/profiles/worker': (body) => ({ body }),
-    }, { env: { HELMX_CONVERSATION_ID: '7' } })
-
-  const defaults = await run(['models', 'default', '--thinking', 'high', '--json'])
-  assert.equal(defaults.code, 0, defaults.err)
-  assert.deepEqual(JSON.parse(defaults.out), { thinkingLevel: 'high' })
-
-  const compaction = await run(['models', 'default', '--compaction', 'faux/compact-model', '--compaction-thinking', 'low', '--json'])
-  assert.equal(compaction.code, 0, compaction.err)
-  assert.deepEqual(JSON.parse(compaction.out), { compactionModel: 'faux/compact-model', compactionThinkingLevel: 'low' })
-
-  const clearCompaction = await run(['models', 'default', '--compaction=', '--compaction-thinking=', '--json'])
-  assert.equal(clearCompaction.code, 0, clearCompaction.err)
-  assert.deepEqual(JSON.parse(clearCompaction.out), { compactionModel: '', compactionThinkingLevel: '' })
-
-  // Per-model thinking defaults: provider/model=level (modelId may itself contain slashes); empty level clears.
-  const perModel = await run(['models', 'default', '--model-thinking', 'openrouter/vendor/nested-model=high', '--json'])
-  assert.equal(perModel.code, 0, perModel.err)
-  assert.deepEqual(JSON.parse(perModel.out), { modelThinking: 'openrouter/vendor/nested-model', modelThinkingLevel: 'high' })
-
-  const perModelClear = await run(['models', 'default', '--model-thinking', 'openrouter/vendor/nested-model=', '--json'])
-  assert.equal(perModelClear.code, 0, perModelClear.err)
-  assert.deepEqual(JSON.parse(perModelClear.out), { modelThinking: 'openrouter/vendor/nested-model', modelThinkingLevel: '' })
-
-  const perModelCombined = await run(['models', 'default', '--thinking', 'low', '--model-thinking', 'faux/faux-1=max', '--json'])
-  assert.equal(perModelCombined.code, 0, perModelCombined.err)
-  assert.deepEqual(JSON.parse(perModelCombined.out), { thinkingLevel: 'low', modelThinking: 'faux/faux-1', modelThinkingLevel: 'max' })
-
-  // Missing '=' is rejected client-side without sending a request.
-  const beforeHits = hub.hits.length
-  const perModelBad = await run(['models', 'default', '--model-thinking', 'faux/faux-1', '--json'])
-  assert.equal(perModelBad.code, 1)
-  assert.ok(perModelBad.err.includes('model-thinking'), `error should mention model-thinking: ${perModelBad.err}`)
-  assert.equal(hub.hits.length, beforeHits, 'invalid --model-thinking must not trigger a request')
-
-  const conversation = await run(['conversations', 'update', '--current', '--thinking=', '--json'])
-  assert.equal(conversation.code, 0, conversation.err)
-  assert.deepEqual(JSON.parse(conversation.out), { thinkingLevel: '' })
-
-  const profile = await run(['profiles', 'update', 'worker', '--thinking', 'high', '--json'])
-  assert.equal(profile.code, 0, profile.err)
-  assert.deepEqual(JSON.parse(profile.out), { id: 'worker', model: 'faux/model', name: 'Worker', thinkingLevel: 'high' })
-})
-
-test('conversations create/send/abort/update/delete paths, bodies, and --current', async (t) => {
-  const { hub, env, run } = await openMockHubCli(t, {
-      'POST /api/conversations': (body) => ({ body: { id: 7, ...(body as object) } }),
-      'POST /api/conversations/7/input': (body) => ({ body: { ok: true, echo: body } }),
-      'POST /api/conversations/7/abort': () => ({ body: { ok: true } }),
-      'PATCH /api/conversations/7': (body) => ({ body: { id: 7, ...(body as object) } }),
-      'POST /api/conversations/bulk-delete': (body) => {
-        const ids = (body as { ids: number[] }).ids
-        const blocked = new Set([1])
-        return {
-          body: {
-            deleted: ids.filter((id) => !blocked.has(id)),
-            failures: ids
-              .filter((id) => blocked.has(id))
-              .map((id) => ({ id, code: 'conversation_managed_by_plugin', message: 'conversation is managed by an enabled plugin and cannot be deleted' })),
-          },
-        }
-      },
-    })
-
-  const created = await run(['conversations', 'create', '--title', 'task', '--tags', 'a,b', '--model', 'openai/gpt', '--json'])
-  assert.equal(created.code, 0, created.err)
-  assert.equal(JSON.parse(created.out).id, 7)
-  const createHit = hub.recorded.hits.find((h) => h.path === '/api/conversations')!
-  assert.deepEqual(createHit.body, { title: 'task', tags: ['a', 'b'], model: 'openai/gpt' })
-
-  // --parent-conversation-id forwards parentConversationId and rejects invalid values client-side
-  const createdChild = await run(['conversations', 'create', '--title', 'child', '--parent-conversation-id', '7', '--json'])
-  assert.equal(createdChild.code, 0, createdChild.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { title: 'child', parentConversationId: 7 })
-  const createHitsBeforeBadParent = hub.recorded.hits.length
-  for (const badParent of ['0', '-1', '1.5', 'abc', '9007199254740992']) {
-    const bad = await run(['conversations', 'create', '--parent-conversation-id', badParent, '--json'])
-    assert.equal(bad.code, 1, `expected rejection for --parent-conversation-id ${badParent}`)
-    assert.equal(parseCliError(bad).code, 'invalid_flag_value')
+  for (const conflict of [
+    ['conversations', 'list', '--all', '--parent', '3', '--json'],
+    ['conversations', 'list', '--top-level', '--all', '--json'],
+    ['conversations', 'list', '--top-level', '--parent', '3', '--json'],
+  ]) {
+    const r = await run(conflict)
+    assert.equal(r.code, 1)
+    assert.ok(r.err.includes('mutually exclusive'))
   }
-  assert.equal(hub.recorded.hits.length, createHitsBeforeBadParent, 'invalid --parent-conversation-id must not hit Hub')
-
-  const sent = await run(['send', '7', '你好 世界', '--when-busy', 'followUp', '--origin', 'agent', '--json'])
-  assert.equal(sent.code, 0, sent.err)
-  const sendHit = hub.recorded.hits.find((h) => h.path === '/api/conversations/7/input')!
-  assert.deepEqual(sendHit.body, { text: '你好 世界', whenBusy: 'followUp', origin: 'agent' })
-
-  const sentWithModel = await run(['send', '7', 'think once', '--model', 'tier/deep', '--thinking', 'high', '--json'])
-  assert.equal(sentWithModel.code, 0, sentWithModel.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, {
-    text: 'think once',
-    model: 'tier/deep',
-    thinkingLevel: 'high',
-  })
-
-  const sentWithSessionScope = await run(['send', '7', 'switch session', '--model', 'tier/deep', '--model-scope', 'session', '--json'])
-  assert.equal(sentWithSessionScope.code, 0, sentWithSessionScope.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, {
-    text: 'switch session',
-    model: 'tier/deep',
-    modelScope: 'session',
-  })
-
-  const badSendModelScopeNoModel = await run(['send', '7', 'x', '--model-scope', 'session', '--json'])
-  assert.equal(badSendModelScopeNoModel.code, 1)
-  assert.equal(parseCliError(badSendModelScopeNoModel).code, 'invalid_flag_value')
-
-  const badSendModelScopeValue = await run(['send', '7', 'x', '--model', 'tier/deep', '--model-scope', 'forever', '--json'])
-  assert.equal(badSendModelScopeValue.code, 1)
-  assert.equal(parseCliError(badSendModelScopeValue).code, 'invalid_flag_value')
-
-  const badSendModel = await run(['send', '7', 'x', '--model', 'noslash', '--json'])
-  assert.equal(badSendModel.code, 1)
-  assert.equal(parseCliError(badSendModel).code, 'invalid_flag_value')
-
-  const badSendThinking = await run(['send', '7', 'x', '--thinking', 'ultra', '--json'])
-  assert.equal(badSendThinking.code, 1)
-  assert.equal(parseCliError(badSendThinking).code, 'invalid_flag_value')
-
-  const sentCurrent = await runCliCaptured(['send', '--current', 'hi', '--json'], { ...env, HELMX_CONVERSATION_ID: '7' })
-  assert.equal(sentCurrent.code, 0, sentCurrent.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/conversations/7/input')
-
-  const aborted = await runCliCaptured(['abort', '--current', '--json'], { ...env, HELMX_CONVERSATION_ID: '7' })
-  assert.equal(aborted.code, 0, aborted.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/conversations/7/abort')
-
-  const updated = await run(['conversations', 'update', '7', '--pinned', '--unread=false', '--json'])
-  assert.equal(updated.code, 0, updated.err)
-  const patchHit = hub.recorded.hits.find((h) => h.method === 'PATCH')!
-  assert.deepEqual(patchHit.body, { pinned: true, unread: false })
-
-  // --clear-error acknowledges the latest turn failure (PATCH { clearError: true }); =false restores reporting
-  const acknowledged = await run(['conversations', 'update', '7', '--clear-error', '--json'])
-  assert.equal(acknowledged.code, 0, acknowledged.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { clearError: true })
-  const unacknowledged = await run(['conversations', 'update', '7', '--clear-error=false', '--json'])
-  assert.equal(unacknowledged.code, 0, unacknowledged.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { clearError: false })
-
-  // --tags on conversations update supports comma-separated, JSON array, and empty-array clearing
-  const tagged = await run(['conversations', 'update', '7', '--tags', 'archived, review', '--json'])
-  assert.equal(tagged.code, 0, tagged.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { tags: ['archived', 'review'] })
-  const clearedTags = await run(['conversations', 'update', '7', '--tags', '[]', '--json'])
-  assert.equal(clearedTags.code, 0, clearedTags.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { tags: [] })
-
-  // Empty --model clears model override (PATCH { model: '' }); CLI must support both forms
-  const cleared = await run(['conversations', 'update', '7', '--model', '', '--json'])
-  assert.equal(cleared.code, 0, cleared.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { model: '' })
-  const clearedInline = await run(['conversations', 'update', '7', '--model=', '--json'])
-  assert.equal(clearedInline.code, 0, clearedInline.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { model: '' })
-  // Normal overrides pass through verbatim
-  const overridden = await run(['conversations', 'update', '7', '--model', 'openai/gpt-4o', '--json'])
-  assert.equal(overridden.code, 0, overridden.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { model: 'openai/gpt-4o' })
-
-  // Single delete rides the same bulk endpoint with a one-element ids body
-  const deleted = await run(['conversations', 'delete', '7', '--json'])
-  assert.equal(deleted.code, 0, deleted.err)
-  assert.deepEqual(JSON.parse(deleted.out), { deleted: [7], failures: [] })
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { ids: [7] })
-
-  // Plugin-managed per-item failure: full partial-success result stays on stdout + exit 1
-  const forbidden = await run(['conversations', 'delete', '1', '7', '--json'])
-  assert.equal(forbidden.code, 1)
-  const forbiddenResult = JSON.parse(forbidden.out)
-  assert.deepEqual(forbiddenResult.deleted, [7])
-  assert.equal(forbiddenResult.failures.length, 1)
-  assert.equal(forbiddenResult.failures[0].code, 'conversation_managed_by_plugin')
-
-  // Human mode: per-item lines + final aggregate; duplicates are collapsed client-side
-  const human = await run(['conversations', 'delete', '7', '7'])
-  assert.equal(human.code, 0, human.err)
-  assert.ok(human.out.includes('#7 deleted'))
-  assert.ok(human.out.includes('deleted 1, failed 0'))
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { ids: [7] })
-
-  // Managed-turn self-delete guard (same fail-closed shape as self_watch_forbidden)
-  const selfDelete = await runCliCaptured(['conversations', 'delete', '42', '7', '--json'], {
-    ...env,
-    HELMX_ENV: '1',
-    HELMX_CONVERSATION_ID: '42',
-  })
-  assert.equal(selfDelete.code, 1)
-  assert.equal(parseCliError(selfDelete).code, 'self_delete_forbidden')
-
-  // --current + explicit ids stay mutually exclusive; a bare delete requires a target
-  const conflict = await runCliCaptured(['conversations', 'delete', '7', '--current', '--json'], { ...env, HELMX_CONVERSATION_ID: '7' })
-  assert.equal(conflict.code, 1)
-  assert.equal(parseCliError(conflict).code, 'conflicting_flags')
-  const bare = await run(['conversations', 'delete', '--json'])
-  assert.equal(bare.code, 1)
-  assert.equal(parseCliError(bare).code, 'missing_conversation_target')
-
-  const deletedCurrent = await runCliCaptured(['conversations', 'delete', '--current', '--json'], { ...env, HELMX_CONVERSATION_ID: '7' })
-  assert.equal(deletedCurrent.code, 0, deletedCurrent.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { ids: [7] })
+  await fail(['conversations', 'list', '--owned-by', 'bot'], 'invalid_flag_value', { match: /owned-by/ })
+  await fail(['conversations', 'list', 'extra'], 'unexpected_positional')
 })
 
-test('--current missing/invalid and explicit missing IDs fail explicitly', async (t) => {
-  const { run } = await openMockHubCli(t, {})
+test('thinkingLevel CLI passthrough: global default, per-model, conversation override, and Profile merge', async (t) => {
+  const { hub, json, run } = await openMockHubCli(t, {
+    'PUT /api/models/default': (body) => ({ body }),
+    'PATCH /api/conversations/7': (body) => ({ body }),
+    'GET /api/profiles/worker': () => ({ body: { id: 'worker', model: 'faux/model', name: 'Worker' } }),
+    'PUT /api/profiles/worker': (body) => ({ body }),
+  }, { env: { HELMX_CONVERSATION_ID: '7' } })
 
-  const missing = await run(['send', '--current', 'x', '--json'])
-  assert.equal(missing.code, 1)
-  assert.equal(parseCliError(missing).code, 'current_conversation_missing')
+  for (const [argv, expected] of [
+    [['models', 'default', '--thinking', 'high'], { thinkingLevel: 'high' }],
+    [['models', 'default', '--compaction', 'faux/compact-model', '--compaction-thinking', 'low'], { compactionModel: 'faux/compact-model', compactionThinkingLevel: 'low' }],
+    [['models', 'default', '--compaction=', '--compaction-thinking='], { compactionModel: '', compactionThinkingLevel: '' }],
+    [['models', 'default', '--model-thinking', 'openrouter/vendor/nested-model=high'], { modelThinking: 'openrouter/vendor/nested-model', modelThinkingLevel: 'high' }],
+    [['models', 'default', '--model-thinking', 'openrouter/vendor/nested-model='], { modelThinking: 'openrouter/vendor/nested-model', modelThinkingLevel: '' }],
+    [['models', 'default', '--thinking', 'low', '--model-thinking', 'faux/faux-1=max'], { thinkingLevel: 'low', modelThinking: 'faux/faux-1', modelThinkingLevel: 'max' }],
+    [['conversations', 'update', '--current', '--thinking='], { thinkingLevel: '' }],
+    [['profiles', 'update', 'worker', '--thinking', 'high'], { id: 'worker', model: 'faux/model', name: 'Worker', thinkingLevel: 'high' }],
+  ] as const) {
+    assert.deepEqual(await json(argv), expected)
+  }
 
-  const bad = await run(['send', 'abc', 'x', '--json'])
+  const hitsBefore = hub.hits.length
+  const bad = await run(['models', 'default', '--model-thinking', 'faux/faux-1', '--json'])
   assert.equal(bad.code, 1)
-  assert.equal(parseCliError(bad).code, 'invalid_id')
-
-  const none = await run(['abort', '--json'])
-  assert.equal(none.code, 1)
-  assert.equal(parseCliError(none).code, 'missing_conversation_target')
+  assert.ok(bad.err.includes('model-thinking'))
+  assert.equal(hub.hits.length, hitsBefore)
 })
 
-test('asks answer sends answers JSON and expectedStateSeq', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'POST /api/asks/ask-1/answer': () => ({ body: { askId: 'ask-1', answers: {}, answeredAt: 1 } }),
-      'GET /api/asks': () => ({ body: [] }),
-    })
-  const r = await run(['asks', 'answer', 'ask-1', '--answers', '{"field":"value","tags":["a","b"]}', '--expected-state-seq', '10', '--json'])
-  assert.equal(r.code, 0, r.err)
-  const hit = hub.recorded.hits.find((h) => h.path === '/api/asks/ask-1/answer')!
-  assert.deepEqual(hit.body, { answers: { field: 'value', tags: ['a', 'b'] }, expectedStateSeq: 10 })
-})
-
-test('asks list supports --conversation, --current, and --status filters while keeping bare invocation unchanged', async (t) => {
-  const { hub, env, run } = await openMockHubCli(t, {
-      'GET /api/asks': () => ({ body: [] }),
-      'GET /api/asks?conversationId=21&status=pending': () => ({ body: [] }),
-      'GET /api/asks?conversationId=7&status=answered': () => ({ body: [] }),
-      'POST /api/conversations/1/input': () => ({ body: { submissionId: 'sub-1' }, status: 202 }),
-    })
-
-  const bare = await run(['asks', 'list', '--json'])
-  assert.equal(bare.code, 0, bare.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/asks')
-
-  const filtered = await run(['asks', 'list', '--conversation', '21', '--status', 'pending', '--json'])
-  assert.equal(filtered.code, 0, filtered.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/asks?conversationId=21&status=pending')
-
-  const byCurrent = await runCliCaptured(['asks', 'list', '--current', '--status', 'answered', '--json'], {
-    ...env,
-    HELMX_CONVERSATION_ID: '7',
+test('conversations create/send/abort/update/delete paths, bodies, validation, and --current', async (t) => {
+  const { hub, ok, json, fail, run, lastHit } = await openMockHubCli(t, {
+    'POST /api/conversations': (body) => ({ body: { id: 7, ...(body as object) } }),
+    'POST /api/conversations/7/input': (body) => ({ body: { ok: true, echo: body } }),
+    'POST /api/conversations/7/abort': () => ({ body: { ok: true } }),
+    'PATCH /api/conversations/7': (body) => ({ body: { id: 7, ...(body as object) } }),
+    'POST /api/conversations/bulk-delete': (body) => {
+      const ids = (body as { ids: number[] }).ids
+      const blocked = new Set([1])
+      return {
+        body: {
+          deleted: ids.filter((id) => !blocked.has(id)),
+          failures: ids.filter((id) => blocked.has(id)).map((id) => ({ id, code: 'conversation_managed_by_plugin', message: 'conversation is managed by an enabled plugin and cannot be deleted' })),
+        },
+      }
+    },
   })
-  assert.equal(byCurrent.code, 0, byCurrent.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/asks?conversationId=7&status=answered')
+  const cur7 = { extraEnv: { HELMX_CONVERSATION_ID: '7' } }
 
-  const conflict = await runCliCaptured(['asks', 'list', '--conversation', '1', '--current', '--json'], {
-    ...env,
-    HELMX_CONVERSATION_ID: '7',
+  assert.equal((await json<{ id: number }>(['conversations', 'create', '--title', 'task', '--tags', 'a,b', '--model', 'openai/gpt'])).id, 7)
+  assert.deepEqual(lastHit()?.body, { title: 'task', tags: ['a', 'b'], model: 'openai/gpt' })
+  await json(['conversations', 'create', '--title', 'child', '--parent-conversation-id', '7'])
+  assert.deepEqual(lastHit()?.body, { title: 'child', parentConversationId: 7 })
+  const hitsBeforeBad = hub.hits.length
+  for (const bad of ['0', '-1', '1.5', 'abc', '9007199254740992']) await fail(['conversations', 'create', '--parent-conversation-id', bad], 'invalid_flag_value')
+  assert.equal(hub.hits.length, hitsBeforeBad)
+
+  for (const [argv, expectedBody] of [
+    [['send', '7', '你好 世界', '--when-busy', 'followUp', '--origin', 'agent'], { text: '你好 世界', whenBusy: 'followUp', origin: 'agent' }],
+    [['send', '7', 'think once', '--model', 'tier/deep', '--thinking', 'high'], { text: 'think once', model: 'tier/deep', thinkingLevel: 'high' }],
+    [['send', '7', 'switch session', '--model', 'tier/deep', '--model-scope', 'session'], { text: 'switch session', model: 'tier/deep', modelScope: 'session' }],
+  ] as const) {
+    await json(argv)
+    assert.deepEqual(lastHit()?.body, expectedBody)
+  }
+  for (const argv of [
+    ['send', '7', 'x', '--model-scope', 'session'],
+    ['send', '7', 'x', '--model', 'tier/deep', '--model-scope', 'forever'],
+    ['send', '7', 'x', '--model', 'noslash'],
+    ['send', '7', 'x', '--thinking', 'ultra'],
+  ]) await fail(argv, 'invalid_flag_value')
+
+  await json(['send', '--current', 'hi'], cur7)
+  assert.equal(lastHit()?.path, '/api/conversations/7/input')
+  await json(['abort', '--current'], cur7)
+  assert.equal(lastHit()?.path, '/api/conversations/7/abort')
+
+  for (const [argv, expectedBody] of [
+    [['conversations', 'update', '7', '--pinned', '--unread=false'], { pinned: true, unread: false }],
+    [['conversations', 'update', '7', '--clear-error'], { clearError: true }],
+    [['conversations', 'update', '7', '--clear-error=false'], { clearError: false }],
+    [['conversations', 'update', '7', '--tags', 'archived, review'], { tags: ['archived', 'review'] }],
+    [['conversations', 'update', '7', '--tags', '[]'], { tags: [] }],
+    [['conversations', 'update', '7', '--model', ''], { model: '' }],
+    [['conversations', 'update', '7', '--model='], { model: '' }],
+    [['conversations', 'update', '7', '--model', 'openai/gpt-4o'], { model: 'openai/gpt-4o' }],
+  ] as const) {
+    await json(argv)
+    assert.deepEqual(lastHit()?.body, expectedBody)
+  }
+
+  assert.deepEqual(await json(['conversations', 'delete', '7']), { deleted: [7], failures: [] })
+  assert.deepEqual(lastHit()?.body, { ids: [7] })
+
+  const partial = await run(['conversations', 'delete', '1', '7', '--json'])
+  assert.equal(partial.code, 1)
+  const partialJson = JSON.parse(partial.out) as { deleted: number[]; failures: Array<{ code: string }> }
+  assert.deepEqual(partialJson.deleted, [7])
+  assert.equal(partialJson.failures[0]?.code, 'conversation_managed_by_plugin')
+
+  assertMatches((await ok(['conversations', 'delete', '7', '7'])).out, ['#7 deleted', 'deleted 1, failed 0'])
+  assert.deepEqual(lastHit()?.body, { ids: [7] })
+
+  await fail(['conversations', 'delete', '42', '7'], 'self_delete_forbidden', { extraEnv: { HELMX_ENV: '1', HELMX_CONVERSATION_ID: '42' } })
+  await fail(['conversations', 'delete', '7', '--current'], 'conflicting_flags', cur7)
+  await fail(['conversations', 'delete'], 'missing_conversation_target')
+  await json(['conversations', 'delete', '--current'], cur7)
+  assert.deepEqual(lastHit()?.body, { ids: [7] })
+
+  await fail(['send', '--current', 'x'], 'current_conversation_missing')
+  await fail(['send', 'abc', 'x'], 'invalid_id')
+  await fail(['abort'], 'missing_conversation_target')
+})
+
+test('asks, skills read, providers/credentials, and artifacts', async (t) => {
+  const { ok, json, fail, lastHit } = await openMockHubCli(t, {
+    'POST /api/asks/ask-1/answer': () => ({ body: { askId: 'ask-1', answers: {}, answeredAt: 1 } }),
+    'GET /api/asks': () => ({ body: [] }),
+    'GET /api/asks?conversationId=21&status=pending': () => ({ body: [] }),
+    'GET /api/asks?conversationId=7&status=answered': () => ({ body: [] }),
+    'POST /api/conversations/1/input': () => ({ body: { submissionId: 'sub-1' }, status: 202 }),
+    'GET /api/skills/demo': () => ({ body: { text: '# title\ncontent' } }),
+    'GET /api/skills/demo?path=references%2Fguide.md': () => ({ body: { text: 'manual content' } }),
+    'GET /api/providers': () => ({ body: [] }),
+    'PUT /api/providers': () => ({ body: [] }),
+    'GET /api/credentials': () => ({ body: [{ id: 'openai', configured: true }] }),
+    'PUT /api/credentials/openai': () => ({ body: { ok: true } }),
+    'DELETE /api/credentials/openai': () => ({ status: 204 }),
+    'GET /api/conversations/3/artifacts': () => ({ body: [{ id: 'a1', conversationId: 3, kind: 'upload', name: 'out.txt', path: 'artifacts/3/out.txt', mimeType: 'text/plain', size: 3, createdAt: 0 }] }),
+    'GET /api/artifacts/a1/content': () => ({ body: 'abc' }),
   })
-  assert.equal(conflict.code, 1)
-  assert.equal(parseCliError(conflict).code, 'conflicting_flags')
 
-  const badConv = await run(['asks', 'list', '--conversation', '0', '--json'])
-  assert.equal(badConv.code, 1)
-  assert.equal(parseCliError(badConv).code, 'invalid_flag_value')
+  await json(['asks', 'answer', 'ask-1', '--answers', '{"field":"value","tags":["a","b"]}', '--expected-state-seq', '10'])
+  assert.deepEqual(lastHit()?.body, { answers: { field: 'value', tags: ['a', 'b'] }, expectedStateSeq: 10 })
 
-  const badStatus = await run(['asks', 'list', '--status', 'done', '--json'])
-  assert.equal(badStatus.code, 1)
-  assert.equal(parseCliError(badStatus).code, 'invalid_flag_value')
+  await json(['asks', 'list'])
+  assert.equal(lastHit()?.path, '/api/asks')
+  await json(['asks', 'list', '--conversation', '21', '--status', 'pending'])
+  assert.equal(lastHit()?.path, '/api/asks?conversationId=21&status=pending')
+  await json(['asks', 'list', '--current', '--status', 'answered'], { extraEnv: { HELMX_CONVERSATION_ID: '7' } })
+  assert.equal(lastHit()?.path, '/api/asks?conversationId=7&status=answered')
+  await fail(['asks', 'list', '--conversation', '1', '--current'], 'conflicting_flags', { extraEnv: { HELMX_CONVERSATION_ID: '7' } })
+  await fail(['asks', 'list', '--conversation', '0'], 'invalid_flag_value')
+  await fail(['asks', 'list', '--status', 'done'], 'invalid_flag_value')
 
-  const sendRejectAsk = await run(['send', '1', 'hello', '--when-pending-ask', 'reject', '--json'])
-  assert.equal(sendRejectAsk.code, 0, sendRejectAsk.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { text: 'hello', whenPendingAsk: 'reject' })
+  await json(['send', '1', 'hello', '--when-pending-ask', 'reject'])
+  assert.deepEqual(lastHit()?.body, { text: 'hello', whenPendingAsk: 'reject' })
+  await fail(['send', '1', 'hello', '--when-pending-ask', 'answer'], 'invalid_flag_value')
 
-  const badPendingAsk = await run(['send', '1', 'hello', '--when-pending-ask', 'answer', '--json'])
-  assert.equal(badPendingAsk.code, 1)
-  assert.equal(parseCliError(badPendingAsk).code, 'invalid_flag_value')
+  assert.ok((await ok(['skills', 'read', 'demo'])).out.startsWith('# title'))
+  assert.deepEqual(await json(['skills', 'read', 'demo', '--path', 'references/guide.md']), { text: 'manual content' })
+  assert.equal(lastHit()?.path, '/api/skills/demo?path=references%2Fguide.md')
+
+  await json(['providers', 'set', '--input', '[{"id":"gw","protocol":"openai","baseUrl":"https://x","models":["m"],"enabled":true}]'])
+  assert.ok(Array.isArray((lastHit()?.body as { providers?: unknown }).providers))
+  await json(['credentials', 'set', 'openai', '--value', 'sk-1'])
+  assert.deepEqual(lastHit()?.body, { value: 'sk-1' })
+  await json(['credentials', 'delete', 'openai'])
+
+  assert.equal((await json<Array<{ id: string }>>(['artifacts', 'list', '--current'], { extraEnv: { HELMX_CONVERSATION_ID: '3' } }))[0]?.id, 'a1')
+  assert.equal(lastHit()?.path, '/api/conversations/3/artifacts')
+  assert.equal((await ok(['artifacts', 'get', 'a1'])).out, 'abc\n')
 })
 
-test('skills read prints {text} directly as raw text in non-JSON mode', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/skills/demo': () => ({ body: { text: '# title\ncontent' } }),
-      'GET /api/skills/demo?path=references%2Fguide.md': () => ({ body: { text: 'manual content' } }),
-    })
-  const text = await run(['skills', 'read', 'demo'])
-  assert.equal(text.code, 0, text.err)
-  assert.ok(text.out.startsWith('# title'))
-
-  const sub = await run(['skills', 'read', 'demo', '--path', 'references/guide.md', '--json'])
-  assert.equal(sub.code, 0, sub.err)
-  const hit = hub.recorded.hits.at(-1)!
-  assert.equal(hit.path, '/api/skills/demo?path=references%2Fguide.md')
-  assert.deepEqual(JSON.parse(sub.out), { text: 'manual content' })
-})
-
-test('providers set sends full array; credentials set/delete use REST paths', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/providers': () => ({ body: [] }),
-      'PUT /api/providers': () => ({ body: [] }),
-      'GET /api/credentials': () => ({ body: [{ id: 'openai', configured: true }] }),
-      'PUT /api/credentials/openai': () => ({ body: { ok: true } }),
-      'DELETE /api/credentials/openai': () => ({ status: 204 }),
-    })
-  const providers = '[{"id":"gw","protocol":"openai","baseUrl":"https://x","models":["m"],"enabled":true}]'
-  const set = await run(['providers', 'set', '--input', providers, '--json'])
-  assert.equal(set.code, 0, set.err)
-  const hit = hub.recorded.hits.find((h) => h.method === 'PUT' && h.path === '/api/providers')!
-  assert.ok(hit.body !== null && typeof hit.body === 'object' && Array.isArray((hit.body as { providers?: unknown }).providers))
-
-  const cred = await run(['credentials', 'set', 'openai', '--value', 'sk-1', '--json'])
-  assert.equal(cred.code, 0, cred.err)
-  assert.deepEqual(hub.recorded.hits.find((h) => h.path === '/api/credentials/openai')?.body, { value: 'sk-1' })
-
-  const del = await run(['credentials', 'delete', 'openai', '--json'])
-  assert.equal(del.code, 0, del.err)
-})
-
-test('artifacts: streams text directly, requires --output for binary, lists via conversation endpoint', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/conversations/3/artifacts': () => ({ body: [{ id: 'a1', conversationId: 3, kind: 'upload', name: 'out.txt', path: 'artifacts/3/out.txt', mimeType: 'text/plain', size: 3, createdAt: 0 }] }),
-      'GET /api/artifacts/a1/content': (_body, req) => {
-        const accept = req.headers['accept'] ?? ''
-        void accept
-        return { body: 'abc' }
-      },
-      'GET /api/artifacts/a2/content': () => ({ body: '' }),
-    }, { env: { HELMX_CONVERSATION_ID: '3' } })
-
-  const list = await run(['artifacts', 'list', '--current', '--json'])
-  assert.equal(list.code, 0, list.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/conversations/3/artifacts')
-  assert.equal(JSON.parse(list.out)[0]?.id, 'a1')
-
-  const text = await run(['artifacts', 'get', 'a1'])
-  assert.equal(text.code, 0, text.err)
-  assert.equal(text.out, 'abc\n')
-})
-
-test('search,models,plugins,actions list,status', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/search?q=hello+world': () => ({
-        body: {
-          hits: [
-            {
-              conversationId: 1,
-              entryId: 2,
-              title: 'Greeting',
-              snippet: 'hello world snippet',
-              highlights: [
-                { start: 0, end: 5 },
-                { start: 6, end: 11 },
-              ],
-            },
-          ],
-          hasMore: false,
-        },
-      }),
-      'GET /api/search?q=hello+world&limit=10&profileId=worker&ownedBy=helmx&topLevelOnly=true': () => ({
-        body: {
-          hits: [
-            {
-              conversationId: 2,
-              entryId: 5,
-              title: 'Worker',
-              snippet: 'hello world worker',
-              highlights: [{ start: 0, end: 11 }],
-            },
-          ],
-          hasMore: false,
-        },
-      }),
-      'GET /api/search?q=hello+world&limit=10&maxPerConversation=3&profileId=worker&ownedBy=helmx&topLevelOnly=true': () => ({
-        body: {
-          hits: [
-            {
-              conversationId: 2,
-              entryId: 5,
-              title: 'Worker',
-              snippet: 'hello world worker',
-              highlights: [{ start: 0, end: 11 }],
-            },
-          ],
-          hasMore: false,
-        },
-      }),
-      'GET /api/search?q=hello&limit=5&ownedBy=human': () => ({
-        body: { hits: [], hasMore: false },
-      }),
-      'GET /api/search?q=hello&maxPerConversation=20': () => ({
-        body: { hits: [], hasMore: false },
-      }),
-      'GET /api/models': () => ({ body: { models: [{ provider: 'openai', modelId: 'gpt', available: true }, { provider: 'anthropic', modelId: 'sonnet', available: true }], thinkingLevels: {} } }),
-      'GET /api/models/providers': () => ({ body: [{ id: 'deepseek', name: 'DeepSeek', modelCount: 2, authMethods: [{ type: 'api_key', label: 'API Key' }] }] }),
-      'POST /api/models/refresh': (body) => {
-        const payload = body as { provider?: string; providers?: string[]; force?: boolean }
-        const providers =
-          payload.providers !== undefined
-            ? payload.providers
-            : payload.provider !== undefined
-              ? [payload.provider]
-              : []
-        return {
-          body: {
-            providers,
-            aborted: false,
-            errors: {},
-            models: [{ provider: 'magpie', modelId: 'magpie-1', available: true }],
-            providerCatalog: [],
-          },
-        }
-      },
-      'POST /api/models/test': (body) => {
-        const payload = body as { provider: string }
-        return {
-          body: {
-            provider: payload.provider,
-            ok: true,
-            status: 'ok',
-            reachable: true,
-            authenticated: true,
-            modelCount: 2,
-            latencyMs: 12,
-            protocol: 'openai-responses',
-            message: 'Connected; 2 models listed by provider catalog.',
-          },
-        }
-      },
-      'GET /api/plugins': () => ({ body: [makePluginSummary({ id: 'builtin:mentions', name: 'Role Mentions' })] }),
-      'POST /api/plugins/builtin%3Aherdr/disable': () => ({ body: { ok: 1 } }),
-      'GET /api/plugins/builtin%3Aherdr/config': () => ({ body: { values: { a: 1 }, schema: {} } }),
-      'PUT /api/plugins/builtin%3Aherdr/config': (body) => {
-        assert.deepEqual((body as { values: unknown }).values, { a: 2 })
-        return { body: { values: { a: 2 }, schema: {} } }
-      },
-      'GET /api/auth/status': () => ({ body: { configured: true, authenticated: false } }),
-      'GET /api/conversations/1': () => ({
-        body: makeConversationSummary({ id: 1, title: 'assist', cwd: '/', model: 'm', completionSeq: 1, createdAt: 0, updatedAt: 0 }),
-      }),
-    })
-
-  const s = await run(['search', 'hello', 'world', '--json'])
-  assert.equal(s.code, 0, s.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/search?q=hello+world')
-  const parsedSearchJson = JSON.parse(s.out) as {
-    hits: Array<{ entryId?: unknown; highlights?: unknown }>
-    hasMore: boolean
-  }
-  assert.equal(parsedSearchJson.hasMore, false)
-  assert.equal(parsedSearchJson.hits[0]?.entryId, 2)
-  assert.deepEqual(parsedSearchJson.hits[0]?.highlights, [
-    { start: 0, end: 5 },
-    { start: 6, end: 11 },
-  ])
-
-  const sHuman = await run(['search', 'hello', 'world'])
-  assert.equal(sHuman.code, 0, sHuman.err)
-  assert.ok(sHuman.out.includes('Greeting') && sHuman.out.includes('hello world snippet'))
-  assert.ok(!sHuman.out.includes('highlights'), 'human search table should omit raw UTF-16 offset arrays')
-
-  const sFiltered = await run(['search', 'hello', 'world', '--profile', 'worker', '--owned-by', 'helmx', '--top-level', '--limit', '10', '--json'])
-  assert.equal(sFiltered.code, 0, sFiltered.err)
-  assert.equal(
-    hub.recorded.hits.at(-1)?.path,
-    '/api/search?q=hello+world&limit=10&profileId=worker&ownedBy=helmx&topLevelOnly=true',
-  )
-  assert.equal(JSON.parse(sFiltered.out).hits[0]?.conversationId, 2)
-
-  const sHumanOwned = await run(['search', 'hello', '--owned-by', 'human', '--limit', '5', '--json'])
-  assert.equal(sHumanOwned.code, 0, sHumanOwned.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/search?q=hello&limit=5&ownedBy=human')
-
-  const sMaxPerConvCombo = await run([
-      'search',
-      'hello',
-      'world',
-      '--profile',
-      'worker',
-      '--owned-by',
-      'helmx',
-      '--top-level',
-      '--limit',
-      '10',
-      '--max-per-conversation',
-      '3',
-      '--json',
-    ])
-  assert.equal(sMaxPerConvCombo.code, 0, sMaxPerConvCombo.err)
-  assert.equal(
-    hub.recorded.hits.at(-1)?.path,
-    '/api/search?q=hello+world&limit=10&maxPerConversation=3&profileId=worker&ownedBy=helmx&topLevelOnly=true',
-  )
-
-  const sMaxPerConvInline = await run(['search', 'hello', '--max-per-conversation=20', '--json'])
-  assert.equal(sMaxPerConvInline.code, 0, sMaxPerConvInline.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/search?q=hello&maxPerConversation=20')
-
-  const searchHitsBeforeBad = hub.recorded.hits.length
-  const badSearchCases: string[][] = [
-    ['search', '--json'],
-    ['search', '   ', '--json'],
-    ['search', 'hello', '--profile', '', '--json'],
-    ['search', 'hello', '--profile', '   ', '--json'],
-    ['search', 'hello', '--owned-by', 'bot', '--json'],
-    ['search', 'hello', '--limit', '0', '--json'],
-    ['search', 'hello', '--limit', '-1', '--json'],
-    ['search', 'hello', '--limit', '101', '--json'],
-    ['search', 'hello', '--limit', '1.5', '--json'],
-    ['search', 'hello', '--limit', 'abc', '--json'],
-    ['search', 'hello', '--max-per-conversation', '0', '--json'],
-    ['search', 'hello', '--max-per-conversation', '-1', '--json'],
-    ['search', 'hello', '--max-per-conversation', '21', '--json'],
-    ['search', 'hello', '--max-per-conversation', '1.5', '--json'],
-    ['search', 'hello', '--max-per-conversation', 'abc', '--json'],
-    ['search', 'hello', '--max-per-conversation=', '--json'],
-    ['search', 'hello', '--updated-after', '200', '--updated-before', '100', '--json'],
-  ]
-  for (const argv of badSearchCases) {
-    const bad = await run(argv)
-    assert.equal(bad.code, 1, `expected failure for argv: ${argv.join(' ')}`)
-  }
-  const missingQuery = await run(['search', '   ', '--json'])
-  assert.equal(parseCliError(missingQuery).code, 'missing_query')
-  assert.equal(hub.recorded.hits.length, searchHitsBeforeBad, 'invalid search flags must reject client-side without hitting Hub')
-
-  const m = await run(['models', 'list', '--json'])
-  assert.equal(m.code, 0, m.err)
-  assert.deepEqual(JSON.parse(m.out), { models: [{ provider: 'openai', modelId: 'gpt', available: true }, { provider: 'anthropic', modelId: 'sonnet', available: true }], thinkingLevels: {} })
-
-  const providers = await run(['models', 'providers', '--json'])
-  assert.equal(providers.code, 0, providers.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/models/providers')
-  assert.equal(JSON.parse(providers.out)[0]?.id, 'deepseek')
-
-  const refreshAll = await run(['models', 'refresh', '--json'])
-  assert.equal(refreshAll.code, 0, refreshAll.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/models/refresh')
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, {})
-  assert.deepEqual(JSON.parse(refreshAll.out).providers, [])
-
-  const refreshOne = await run(['models', 'refresh', '--provider', 'magpie', '--json'])
-  assert.equal(refreshOne.code, 0, refreshOne.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/models/refresh')
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { provider: 'magpie' })
-  assert.deepEqual(JSON.parse(refreshOne.out).providers, ['magpie'])
-  assert.deepEqual(JSON.parse(refreshOne.out).models, [{ provider: 'magpie', modelId: 'magpie-1', available: true }])
-
-  const refreshManyCsv = await run(['models', 'refresh', '--providers', 'magpie, openrouter', '--force', '--json'])
-  assert.equal(refreshManyCsv.code, 0, refreshManyCsv.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { providers: ['magpie', 'openrouter'], force: true })
-  assert.deepEqual(JSON.parse(refreshManyCsv.out).providers, ['magpie', 'openrouter'])
-
-  const refreshManyJson = await run(['models', 'refresh', '--providers', '["magpie", "deepseek"]', '--force=false', '--json'])
-  assert.equal(refreshManyJson.code, 0, refreshManyJson.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { providers: ['magpie', 'deepseek'], force: false })
-
-  const refreshForceOnly = await run(['models', 'refresh', '--force', '--json'])
-  assert.equal(refreshForceOnly.code, 0, refreshForceOnly.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { force: true })
-
-  const refreshHitsBeforeBad = hub.recorded.hits.length
-  const badRefreshCases: Array<[string[], string]> = [
-    [['models', 'refresh', '--provider', 'magpie', '--providers', 'magpie,openai', '--json'], 'conflicting_flags'],
-    [['models', 'refresh', '--provider', '', '--json'], 'invalid_flag_value'],
-    [['models', 'refresh', '--provider', '   ', '--json'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '', '--json'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '   ', '--json'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', 'magpie,,openai', '--json'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', 'magpie,', '--json'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '[]', '--json'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '[""]', '--json'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '["magpie", "  "]', '--json'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '[123]', '--json'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '[invalid', '--json'], 'invalid_flag_value'],
-  ]
-  for (const [argv, expectedCode] of badRefreshCases) {
-    const bad = await run(argv)
-    assert.equal(bad.code, 1, `expected failure for argv: ${argv.join(' ')}`)
-    assert.equal(parseCliError(bad).code, expectedCode, `unexpected error code for argv: ${argv.join(' ')}`)
-  }
-  assert.equal(hub.recorded.hits.length, refreshHitsBeforeBad, 'invalid models refresh flags must reject client-side without hitting Hub')
-
-  const modelTestOk = await run(['models', 'test', 'openai', '--json'])
-  assert.equal(modelTestOk.code, 0, modelTestOk.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.path, '/api/models/test')
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { provider: 'openai' })
-  assert.equal(JSON.parse(modelTestOk.out).provider, 'openai')
-
-  const modelTestHitsBeforeBad = hub.recorded.hits.length
-  const badModelTest = await run(['models', 'test', '--json'])
-  assert.equal(badModelTest.code, 1)
-  assert.equal(parseCliError(badModelTest).code, 'missing_id')
-  assert.equal(hub.recorded.hits.length, modelTestHitsBeforeBad, 'missing provider arg must fail client-side without hitting Hub')
-
-  const p = await run(['plugins', 'list', '--json'])
-  assert.equal(p.code, 0, p.err)
-  assert.equal(JSON.parse(p.out)[0]?.id, 'builtin:mentions')
-
-  const d = await run(['plugins', 'disable', 'builtin:herdr', '--json'])
-  assert.equal(d.code, 0, d.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/plugins/builtin%3Aherdr/disable')
-
-  const cfg = await run(['plugins', 'config', 'builtin:herdr', '--input', '{"a":2}', '--json'])
-  assert.equal(cfg.code, 0, cfg.err)
-  assert.equal(hub.recorded.hits.at(-1)?.method, 'PUT')
-  assert.deepEqual(JSON.parse(cfg.out), { values: { a: 2 }, schema: {} })
-
-  const cfgGet = await run(['plugins', 'config', 'builtin:herdr', '--json'])
-  assert.equal(cfgGet.code, 0, cfgGet.err)
-  assert.deepEqual(JSON.parse(cfgGet.out), { values: { a: 1 }, schema: {} })
-
-  const convGet = await run(['conversations', 'get', '1', '--json'])
-  assert.equal(convGet.code, 0, convGet.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/conversations/1')
-
-  const st = await run(['status', '--json'])
-  assert.equal(st.code, 0, st.err)
-  assert.equal(JSON.parse(st.out).configured, true)
-  assert.equal(JSON.parse(st.out).authenticated, false)
-
-  // Human-readable table output (non-JSON)
-  const human = await run(['models', 'list'])
-  assert.equal(human.code, 0, human.err)
-  assert.match(human.out, /provider\s+modelId\s+available/)
-  assert.match(human.out, /openai\s+gpt\s+true/)
-})
-
-test('models filter: lists disabled models / --disable full-replace / --clear resets (PUT /api/models/filter)', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
+test('search, models list/providers/refresh/test/filter, plugins, status, and strict numeric/value parsing', async (t) => {
   const catalog = {
     models: [
       { provider: 'faux', modelId: 'faux-1', available: true },
@@ -733,114 +229,143 @@ test('models filter: lists disabled models / --disable full-replace / --clear re
     ],
     thinkingLevels: {},
   }
-  const hub = await startMockHub(
-    {
-      'GET /api/models': () => ({ body: catalog }),
-      'PUT /api/models/filter': () => ({ body: { ok: true, catalog } }),
+  const { hub, ok, json, fail, run, lastHit } = await openMockHubCli(t, {
+    'GET /api/search?q=hello+world': () => ({ body: { hits: [{ conversationId: 1, entryId: 2, title: 'Greeting', snippet: 'hello world snippet', highlights: [{ start: 0, end: 5 }, { start: 6, end: 11 }] }], hasMore: false } }),
+    'GET /api/search?q=hello+world&limit=10&profileId=worker&ownedBy=helmx&topLevelOnly=true': () => ({ body: { hits: [{ conversationId: 2, entryId: 5, title: 'Worker', snippet: 'hello world worker', highlights: [{ start: 0, end: 11 }] }], hasMore: false } }),
+    'GET /api/search?q=hello+world&limit=10&maxPerConversation=3&profileId=worker&ownedBy=helmx&topLevelOnly=true': () => ({ body: { hits: [{ conversationId: 2, entryId: 5, title: 'Worker', snippet: 'hello world worker', highlights: [{ start: 0, end: 11 }] }], hasMore: false } }),
+    'GET /api/search?q=hello&limit=5&ownedBy=human': () => ({ body: { hits: [], hasMore: false } }),
+    'GET /api/search?q=hello&maxPerConversation=20': () => ({ body: { hits: [], hasMore: false } }),
+    'GET /api/search?q=q&limit=25': () => ({ body: { hits: [], hasMore: false } }),
+    'GET /api/models': () => ({ body: { models: [{ provider: 'openai', modelId: 'gpt', available: true }, { provider: 'anthropic', modelId: 'sonnet', available: true }], thinkingLevels: {} } }),
+    'GET /api/models/providers': () => ({ body: [{ id: 'deepseek', name: 'DeepSeek', modelCount: 2, authMethods: [{ type: 'api_key', label: 'API Key' }] }] }),
+    'POST /api/models/refresh': (body) => {
+      const p = body as { provider?: string; providers?: string[] }
+      const providers = p.providers ?? (p.provider !== undefined ? [p.provider] : [])
+      return { body: { providers, aborted: false, errors: {}, models: [{ provider: 'magpie', modelId: 'magpie-1', available: true }], providerCatalog: [] } }
     },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
-
-  // No arguments: shows currently disabled models (human-readable grouped formatting).
-  const listHuman = await runCliCaptured(['models', 'filter'], env)
-  assert.equal(listHuman.code, 0, listHuman.err)
-  assert.match(listHuman.out, /faux\/faux-2/)
-
-  // No arguments with --json: outputs full catalog.
-  const listJson = await runCliCaptured(['models', 'filter', '--json'], env)
-  assert.equal(listJson.code, 0, listJson.err)
-  assert.deepEqual(JSON.parse(listJson.out), catalog)
-
-  // --provider alone (no --disable/--clear): enters read mode filtered by provider (NEVER wipes disabled models via PUT).
-  const multiProviderCatalog = {
-    models: [
-      { provider: 'faux', modelId: 'faux-1', available: true },
-      { provider: 'faux', modelId: 'faux-2', available: true, disabled: true },
-      { provider: 'other', modelId: 'other-1', available: true, disabled: true },
-    ],
-    thinkingLevels: {},
-  }
-  const readHub = await startMockHub(
-    {
-      'GET /api/models': () => ({ body: multiProviderCatalog }),
-      'PUT /api/models/filter': () => {
-        throw new Error('PUT /api/models/filter must not be called in read mode')
-      },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const readEnv = makeCliEnv(readHub.url, dir)
-  const providerHuman = await runCliCaptured(['models', 'filter', '--provider', 'faux'], readEnv)
-  assert.equal(providerHuman.code, 0, providerHuman.err)
-  assert.match(providerHuman.out, /faux\/faux-2/)
-  assert.doesNotMatch(providerHuman.out, /other\/other-1/)
-  const providerJson = await runCliCaptured(['models', 'filter', '--provider', 'faux', '--json'], readEnv)
-  assert.equal(providerJson.code, 0, providerJson.err)
-  assert.deepEqual(JSON.parse(providerJson.out), {
-    models: [
-      { provider: 'faux', modelId: 'faux-1', available: true },
-      { provider: 'faux', modelId: 'faux-2', available: true, disabled: true },
-    ],
-    thinkingLevels: {},
+    'POST /api/models/test': (body) => ({ body: { provider: (body as { provider: string }).provider, ok: true, status: 'ok', reachable: true, authenticated: true, modelCount: 2, latencyMs: 12, protocol: 'openai-responses', message: 'Connected; 2 models listed by provider catalog.' } }),
+    'GET /api/plugins': () => ({ body: [makePluginSummary({ id: 'builtin:mentions', name: 'Role Mentions' })] }),
+    'POST /api/plugins/builtin%3Aherdr/disable': () => ({ body: { ok: 1 } }),
+    'GET /api/plugins/builtin%3Aherdr/config': () => ({ body: { values: { a: 1 }, schema: {} } }),
+    'PUT /api/plugins/builtin%3Aherdr/config': (body) => { assert.deepEqual((body as { values: unknown }).values, { a: 2 }); return { body: { values: { a: 2 }, schema: {} } } },
+    'GET /api/auth/status': () => ({ body: { configured: true, authenticated: false } }),
+    'GET /api/conversations/1': () => ({ body: makeConversationSummary({ id: 1, title: 'assist', cwd: '/', model: 'm', completionSeq: 1, createdAt: 0, updatedAt: 0 }) }),
+    'POST /api/conversations': (body) => ({ body: { id: 42, ...(body as object) } }),
   })
-  assert.equal(readHub.recorded.hits.every((h) => h.method === 'GET'), true)
 
-  // --provider + --disable (repeatable): replaces disabled models for that provider.
-  const disable = await runCliCaptured(
-    ['models', 'filter', '--provider', 'faux', '--disable', 'faux-2', '--disable', 'faux-1', '--json'],
-    env,
-  )
-  assert.equal(disable.code, 0, disable.err)
-  const lastPut = hub.recorded.hits.at(-1)
-  assert.equal(lastPut?.method, 'PUT')
-  assert.equal(lastPut?.path, '/api/models/filter')
-  assert.deepEqual(lastPut?.body, { provider: 'faux', disabledModels: ['faux-2', 'faux-1'] })
+  // search
+  const s = await json<{ hits: Array<{ entryId?: unknown; highlights?: unknown }>; hasMore: boolean }>(['search', 'hello', 'world'])
+  assert.equal(lastHit()?.path, '/api/search?q=hello+world')
+  assert.equal(s.hasMore, false)
+  assert.equal(s.hits[0]?.entryId, 2)
+  assert.deepEqual(s.hits[0]?.highlights, [{ start: 0, end: 5 }, { start: 6, end: 11 }])
 
-  // --provider + --clear: clears disabled models for that provider.
-  const clear = await runCliCaptured(['models', 'filter', '--provider', 'faux', '--clear', '--json'], env)
-  assert.equal(clear.code, 0, clear.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { provider: 'faux', disabledModels: [] })
+  const sHuman = (await ok(['search', 'hello', 'world'])).out
+  assertMatches(sHuman, ['Greeting', 'hello world snippet'])
+  assert.ok(!sHuman.includes('highlights'))
 
-  // Standalone --clear: clears all disabled models (omits provider key).
-  const clearAll = await runCliCaptured(['models', 'filter', '--clear', '--json'], env)
-  assert.equal(clearAll.code, 0, clearAll.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { disabledModels: [] })
-
-  // --disable without --provider: explicitly rejected client-side (server also returns 400).
-  const noProvider = await runCliCaptured(['models', 'filter', '--disable', 'faux-1'], env)
-  assert.notEqual(noProvider.code, 0)
-
-  // --clear and --disable are mutually exclusive.
-  const mutex = await runCliCaptured(['models', 'filter', '--provider', 'faux', '--clear', '--disable', 'faux-1'], env)
-  assert.notEqual(mutex.code, 0)
-})
-
-test('strict decimal numeric flags and command-aware --json/--help value preservation', async (t) => {
-  const { run } = await openMockHubCli(t, {
-      'POST /api/conversations': (body) => ({ body: { id: 42, ...(body as Record<string, unknown>) } }),
-      'GET /api/search?q=q&limit=25': () => ({ body: { hits: [], hasMore: false } }),
-    })
-
-  // Empty, hex, scientific, leading-zero numeric literals must fail at CLI boundary
-  for (const rawLimit of ['', '   ', '0x10', ' 1e3 ', '010', '+5', 'Infinity']) {
-    const bad = await run(['search', 'q', `--limit=${rawLimit}`, '--json'])
-    assert.equal(bad.code, 1, `expected numeric flag rejection for "${rawLimit}"`)
-    assert.equal(parseCliError(bad).code, 'invalid_flag_value')
+  for (const [argv, expectedPath] of [
+    [['search', 'hello', 'world', '--profile', 'worker', '--owned-by', 'helmx', '--top-level', '--limit', '10'], '/api/search?q=hello+world&limit=10&profileId=worker&ownedBy=helmx&topLevelOnly=true'],
+    [['search', 'hello', '--owned-by', 'human', '--limit', '5'], '/api/search?q=hello&limit=5&ownedBy=human'],
+    [['search', 'hello', 'world', '--profile', 'worker', '--owned-by', 'helmx', '--top-level', '--limit', '10', '--max-per-conversation', '3'], '/api/search?q=hello+world&limit=10&maxPerConversation=3&profileId=worker&ownedBy=helmx&topLevelOnly=true'],
+    [['search', 'hello', '--max-per-conversation=20'], '/api/search?q=hello&maxPerConversation=20'],
+  ] as const) {
+    await json(argv)
+    assert.equal(lastHit()?.path, expectedPath)
   }
-  const okLimit = await run(['search', 'q', '--limit', '25', '--json'])
-  assert.equal(okLimit.code, 0, okLimit.err)
 
-  // Non-boolean option values (-h / --help / --json) are not swallowed as global flags
-  const titleShortHelp = await run(['conversations', 'create', '--title', '-h', '--json'])
-  assert.equal(titleShortHelp.code, 0, titleShortHelp.err)
-  assert.equal(JSON.parse(titleShortHelp.out).title, '-h')
+  const hitsBeforeBadSearch = hub.hits.length
+  for (const argv of [
+    ['search', '--json'], ['search', '   ', '--json'], ['search', 'hello', '--profile', '', '--json'], ['search', 'hello', '--profile', '   ', '--json'],
+    ['search', 'hello', '--owned-by', 'bot', '--json'], ['search', 'hello', '--limit', '0', '--json'], ['search', 'hello', '--limit', '-1', '--json'],
+    ['search', 'hello', '--limit', '101', '--json'], ['search', 'hello', '--limit', '1.5', '--json'], ['search', 'hello', '--limit', 'abc', '--json'],
+    ['search', 'hello', '--max-per-conversation', '0', '--json'], ['search', 'hello', '--max-per-conversation', '-1', '--json'],
+    ['search', 'hello', '--max-per-conversation', '21', '--json'], ['search', 'hello', '--max-per-conversation', '1.5', '--json'],
+    ['search', 'hello', '--max-per-conversation', 'abc', '--json'], ['search', 'hello', '--max-per-conversation=', '--json'],
+    ['search', 'hello', '--updated-after', '200', '--updated-before', '100', '--json'],
+  ]) assert.equal((await run(argv)).code, 1, argv.join(' '))
+  await fail(['search', '   '], 'missing_query')
+  assert.equal(hub.hits.length, hitsBeforeBadSearch)
 
-  const titleLongHelp = await run(['conversations', 'create', '--title', '--help'])
-  assert.equal(titleLongHelp.code, 1)
-  assert.match(titleLongHelp.err, /--title is missing a value/)
+  // models list/providers/refresh/test
+  assert.deepEqual(await json(['models', 'list']), { models: [{ provider: 'openai', modelId: 'gpt', available: true }, { provider: 'anthropic', modelId: 'sonnet', available: true }], thinkingLevels: {} })
+  assertMatches((await ok(['models', 'list'])).out, [/provider\s+modelId\s+available/, /openai\s+gpt\s+true/])
+  assert.equal((await json<Array<{ id: string }>>(['models', 'providers']))[0]?.id, 'deepseek')
 
-  const titleJson = await run(['conversations', 'create', '--title', '--json', '--json'])
-  assert.equal(titleJson.code, 1)
-  assert.equal(parseCliError(titleJson).code, 'missing_value')
+  for (const [argv, expectedBody, expectedProviders] of [
+    [['models', 'refresh'], {}, []],
+    [['models', 'refresh', '--provider', 'magpie'], { provider: 'magpie' }, ['magpie']],
+    [['models', 'refresh', '--providers', 'magpie, openrouter', '--force'], { providers: ['magpie', 'openrouter'], force: true }, ['magpie', 'openrouter']],
+    [['models', 'refresh', '--providers', '["magpie", "deepseek"]', '--force=false'], { providers: ['magpie', 'deepseek'], force: false }, ['magpie', 'deepseek']],
+    [['models', 'refresh', '--force'], { force: true }, []],
+  ] as const) {
+    assert.deepEqual((await json<{ providers: string[] }>(argv)).providers, expectedProviders)
+    assert.deepEqual(lastHit()?.body, expectedBody)
+  }
+
+  const hitsBeforeBadRefresh = hub.hits.length
+  for (const [argv, code] of [
+    [['models', 'refresh', '--provider', 'magpie', '--providers', 'magpie,openai'], 'conflicting_flags'],
+    [['models', 'refresh', '--provider', ''], 'invalid_flag_value'],
+    [['models', 'refresh', '--provider', '   '], 'invalid_flag_value'],
+    [['models', 'refresh', '--providers', ''], 'invalid_flag_value'],
+    [['models', 'refresh', '--providers', '   '], 'invalid_flag_value'],
+    [['models', 'refresh', '--providers', 'magpie,,openai'], 'invalid_flag_value'],
+    [['models', 'refresh', '--providers', 'magpie,'], 'invalid_flag_value'],
+    [['models', 'refresh', '--providers', '[]'], 'invalid_flag_value'],
+    [['models', 'refresh', '--providers', '[""]'], 'invalid_flag_value'],
+    [['models', 'refresh', '--providers', '["magpie", "  "]'], 'invalid_flag_value'],
+    [['models', 'refresh', '--providers', '[123]'], 'invalid_flag_value'],
+    [['models', 'refresh', '--providers', '[invalid'], 'invalid_flag_value'],
+  ] as const) await fail(argv, code)
+  assert.equal(hub.hits.length, hitsBeforeBadRefresh)
+
+  assert.equal((await json<{ provider: string }>(['models', 'test', 'openai'])).provider, 'openai')
+  assert.deepEqual(lastHit()?.body, { provider: 'openai' })
+  await fail(['models', 'test'], 'missing_id')
+
+  // plugins, conv get, status
+  assert.equal((await json<Array<{ id: string }>>(['plugins', 'list']))[0]?.id, 'builtin:mentions')
+  await json(['plugins', 'disable', 'builtin:herdr'])
+  assert.equal(lastHit()?.path, '/api/plugins/builtin%3Aherdr/disable')
+  assert.deepEqual(await json(['plugins', 'config', 'builtin:herdr', '--input', '{"a":2}']), { values: { a: 2 }, schema: {} })
+  assert.deepEqual(await json(['plugins', 'config', 'builtin:herdr']), { values: { a: 1 }, schema: {} })
+  await json(['conversations', 'get', '1'])
+  assert.equal(lastHit()?.path, '/api/conversations/1')
+  assert.deepEqual(await json(['status']), { configured: true, authenticated: false })
+
+  // strict numeric & value preservation
+  for (const raw of ['', '   ', '0x10', ' 1e3 ', '010', '+5', 'Infinity']) await fail(['search', 'q', `--limit=${raw}`], 'invalid_flag_value')
+  await json(['search', 'q', '--limit', '25'])
+  assert.equal((await json<{ title: string }>(['conversations', 'create', '--title', '-h'])).title, '-h')
+  const titleHelp = await run(['conversations', 'create', '--title', '--help'])
+  assert.equal(titleHelp.code, 1)
+  assert.match(titleHelp.err, /--title is missing a value/)
+  await fail(['conversations', 'create', '--title', '--json', '--json'], 'missing_value')
+
+  // models filter (read/write/clear/guards)
+  const filterCli = await openMockHubCli(t, {
+    'GET /api/models': () => ({ body: catalog }),
+    'PUT /api/models/filter': () => ({ body: { ok: true, catalog } }),
+  })
+  assert.match((await filterCli.ok(['models', 'filter'])).out, /faux\/faux-2/)
+  assert.deepEqual(await filterCli.json(['models', 'filter']), catalog)
+
+  const readCli = await openMockHubCli(t, {
+    'GET /api/models': () => ({ body: { models: [...catalog.models, { provider: 'other', modelId: 'other-1', available: true, disabled: true }], thinkingLevels: {} } }),
+    'PUT /api/models/filter': () => { throw new Error('PUT must not be called in read mode') },
+  })
+  const provHuman = (await readCli.ok(['models', 'filter', '--provider', 'faux'])).out
+  assert.ok(provHuman.includes('faux/faux-2') && !provHuman.includes('other/other-1'))
+  assert.deepEqual(await readCli.json(['models', 'filter', '--provider', 'faux']), catalog)
+  assert.equal(readCli.hits.every((h) => h.method === 'GET'), true)
+
+  await filterCli.json(['models', 'filter', '--provider', 'faux', '--disable', 'faux-2', '--disable', 'faux-1'])
+  assert.deepEqual(filterCli.lastHit()?.body, { provider: 'faux', disabledModels: ['faux-2', 'faux-1'] })
+  await filterCli.json(['models', 'filter', '--provider', 'faux', '--clear'])
+  assert.deepEqual(filterCli.lastHit()?.body, { provider: 'faux', disabledModels: [] })
+  await filterCli.json(['models', 'filter', '--clear'])
+  assert.deepEqual(filterCli.lastHit()?.body, { disabledModels: [] })
+  assert.notEqual((await filterCli.run(['models', 'filter', '--disable', 'faux-1'])).code, 0)
+  assert.notEqual((await filterCli.run(['models', 'filter', '--provider', 'faux', '--clear', '--disable', 'faux-1'])).code, 0)
 })
