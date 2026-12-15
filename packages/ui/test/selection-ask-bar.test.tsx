@@ -239,7 +239,7 @@ test('useSelectionAsk & SelectionAskBar support contenteditable with IME guard, 
     await actKey(editor, 'Escape')
     assert.equal(dismissed, 1)
 
-    // 5. Touch pointer switches to bottom-dock with debounce and Ask AI click delivers captured text
+    // 5. Touch pointer uses touch-floating below the selection with handle clearance, debounce, and dismiss button
     await act(async () => {
       const pd = new MouseEvent('pointerdown', { bubbles: true, button: 0 })
       Object.defineProperty(pd, 'pointerType', { value: 'touch' })
@@ -247,9 +247,119 @@ test('useSelectionAsk & SelectionAskBar support contenteditable with IME guard, 
       selectWord()
       document.dispatchEvent(new Event('selectionchange'))
     })
-    await act(async () => { await new Promise((r) => setTimeout(r, 180)) })
-    assert.equal(host.querySelector(SEL_BAR)?.getAttribute('data-placement'), 'bottom-dock')
+    await act(async () => { await new Promise((r) => setTimeout(r, 210)) })
+    const touchBar = mustQuery<HTMLElement>(host, SEL_BAR)
+    assert.equal(touchBar.getAttribute('data-placement'), 'touch-floating')
+    // Selection is top: 140..160 (>= 100px from top) -> 40px below endBottom = 200px
+    assert.equal(touchBar.style.getPropertyValue('--helmx-sel-top'), '200px')
+    assert.equal(touchBar.querySelectorAll('button').length, 2)
     await actClick(mustQuery<HTMLButtonElement>(host, `${SEL_BAR} button`))
     assert.deepEqual(asked, ['Editable prose'])
   }))
+})
+
+test('Mobile/touch SelectionAskBar: avoids native handles & flipped top menu, tracks multi-line endBottom, and pins above soft keyboard via visualViewport', async () => {
+  type Listener = () => void
+  function createMockVisualViewport(initial: { width: number; height: number; offsetTop?: number; offsetLeft?: number }) {
+    const listeners = new Map<string, Set<Listener>>()
+    const vv = {
+      width: initial.width,
+      height: initial.height,
+      offsetTop: initial.offsetTop ?? 0,
+      offsetLeft: initial.offsetLeft ?? 0,
+      scale: 1,
+      addEventListener(type: string, fn: Listener) {
+        let set = listeners.get(type)
+        if (!set) { set = new Set(); listeners.set(type, set) }
+        set.add(fn)
+      },
+      removeEventListener(type: string, fn: Listener) { listeners.get(type)?.delete(fn) },
+      emit(type: string) { for (const fn of [...(listeners.get(type) ?? [])]) fn() },
+    }
+    return vv
+  }
+
+  function MobileHarness() {
+    const containerRef = useRef<HTMLDivElement | null>(null)
+    const sa = useSelectionAsk({ containerRef, enabled: true })
+    return (
+      <div>
+        <div ref={containerRef} id="mobile-prose" {...sa.containerProps}>
+          <p id="m-line-1">First mobile line</p>
+          <p id="m-line-2">Second mobile line</p>
+        </div>
+        <SelectionAskBar
+          open={sa.open}
+          selectionText={sa.text}
+          placement={sa.placement}
+          anchorRect={sa.anchorRect}
+          locale="zh-CN"
+          onAskSelection={() => sa.clear(false)}
+          onDismiss={() => sa.clear(false)}
+        />
+      </div>
+    )
+  }
+
+  const origVv = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+  const mockVv = createMockVisualViewport({ width: 390, height: 844 })
+  Object.defineProperty(window, 'visualViewport', { value: mockVv, configurable: true })
+
+  try {
+    await withViewportSize(390, 844, () => withMountedRoot(<MobileHarness />, async ({ host }) => {
+      const prose = mustQuery<HTMLElement>(host, '#mobile-prose')
+      prose.getBoundingClientRect = () => makeRect({ top: 48, left: 0, width: 390, height: 780 })
+      const sel = window.getSelection()!
+      const selectRects = async (rects: DOMRect[]) => {
+        const range = document.createRange()
+        range.setStart(mustQuery(host, '#m-line-1').firstChild!, 0)
+        range.setEnd(mustQuery(host, '#m-line-2').firstChild!, 6)
+        range.getClientRects = () => ({ length: rects.length, item: (i: number) => rects[i] ?? null, [Symbol.iterator]: function* () { yield* rects } }) as unknown as DOMRectList
+        range.getBoundingClientRect = () => rects[0]!
+        await act(async () => {
+          sel.removeAllRanges()
+          sel.addRange(range)
+          document.dispatchEvent(new Event('selectionchange'))
+        })
+        await act(async () => { await new Promise((r) => setTimeout(r, 210)) })
+      }
+
+      // 1. Multi-line mid-screen selection: anchors 40px below LAST visible line (264 + 40 = 304px), horizontally centered & clamped
+      await selectRects([makeRect({ top: 200, left: 20, width: 340, height: 22 }), makeRect({ top: 242, left: 20, width: 120, height: 22 })])
+      const midBar = mustQuery<HTMLElement>(host, SEL_BAR)
+      assert.equal(midBar.getAttribute('data-placement'), 'touch-floating')
+      assert.equal(midBar.style.getPropertyValue('--helmx-sel-top'), '304px')
+      assert.equal(midBar.style.getPropertyValue('--helmx-sel-left'), '12px')
+
+      // 2. Top-edge selection (top: 64 < 100px): native menu flips below selection -> clears flipped menu with 76px gap (86 + 76 = 162px)
+      await selectRects([makeRect({ top: 64, left: 160, width: 100, height: 22 })])
+      const topBar = mustQuery<HTMLElement>(host, SEL_BAR)
+      assert.equal(topBar.getAttribute('data-placement'), 'touch-floating')
+      assert.equal(topBar.style.getPropertyValue('--helmx-sel-top'), '162px')
+      assert.equal(topBar.style.getPropertyValue('--helmx-sel-left'), '140px')
+
+      // 3. Oversized selection spanning past bottom edge -> falls back to bottom-dock
+      await selectRects([makeRect({ top: 120, left: 20, width: 340, height: 22 }), makeRect({ top: 760, left: 20, width: 200, height: 22 })])
+      const fallbackBar = mustQuery<HTMLElement>(host, SEL_BAR)
+      assert.equal(fallbackBar.getAttribute('data-placement'), 'bottom-dock')
+      assert.equal(fallbackBar.className.includes('helmx-selection-ask-bar--bottom-dock-vv'), false)
+
+      // 4. Soft keyboard opens (visualViewport shrinks from 844 -> 460) -> pins above keyboard at 460 - 40 - 10 = 410px
+      await selectRects([makeRect({ top: 200, left: 120, width: 120, height: 22 })])
+      assert.equal(mustQuery<HTMLElement>(host, SEL_BAR).getAttribute('data-placement'), 'touch-floating')
+      await act(async () => {
+        mockVv.height = 460
+        mockVv.emit('resize')
+        await new Promise((r) => setTimeout(r, 30))
+      })
+      const kbBar = mustQuery<HTMLElement>(host, SEL_BAR)
+      assert.equal(kbBar.getAttribute('data-placement'), 'bottom-dock')
+      assert.ok(kbBar.className.includes('helmx-selection-ask-bar--bottom-dock-vv'))
+      assert.equal(kbBar.style.getPropertyValue('--helmx-sel-top'), '410px')
+      assert.equal(kbBar.style.getPropertyValue('--helmx-sel-left'), '125px')
+    }))
+  } finally {
+    if (origVv) Object.defineProperty(window, 'visualViewport', origVv)
+    else delete (window as unknown as { visualViewport?: unknown }).visualViewport
+  }
 })
