@@ -1,18 +1,13 @@
 /**
- * Shared PopoverItem renderer for terminal `SendBox` `/` shortcut completion,
- * rendering icons, summaries, Kbd caps, and SendBox badges.
+ * Shared PopoverItem renderer for terminal `SendBox` `/` shortcut completion.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import type { ReactNode } from 'react'
 import { Badge, HelmxIcon, Kbd, PopoverItem } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import {
-  TERMINAL_INPUT_COPY,
-  formatKeybindingStepsSummary,
-  isCompactShortcutKbd,
-  isShortcutSummaryRedundant,
-  resolveShortcutIcon,
-  type TerminalKeybinding,
+  TERMINAL_INPUT_COPY, formatKeybindingStepsSummary, isCompactShortcutKbd,
+  isShortcutSummaryRedundant, resolveShortcutIcon, type TerminalKeybinding,
 } from './keybindings.ts'
 
 export interface ShortcutPopoverItemProps {
@@ -28,24 +23,25 @@ export interface ShortcutPopoverItemProps {
 }
 
 export function ShortcutPopoverItem({
-  binding,
-  active,
-  disabled = false,
-  running = false,
-  optionRole = false,
-  showProcessBadges = false,
-  itemRef,
-  onSelect,
-  onHover,
+  binding, active, disabled = false, running = false, optionRole = false,
+  showProcessBadges = false, itemRef, onSelect, onHover,
 }: ShortcutPopoverItemProps): ReactNode {
   const t = usePluginTranslator()
   const summary = formatKeybindingStepsSummary(binding.steps)
   const redundant = isShortcutSummaryRedundant(binding.label, summary)
   const compactKbd = !redundant && isCompactShortcutKbd(binding.steps, summary)
-  const processLabel =
-    showProcessBadges && binding.processes && binding.processes.length > 0
-      ? binding.processes.slice(0, 2).join(', ')
-      : undefined
+  const processLabel = showProcessBadges && binding.processes?.length ? binding.processes.slice(0, 2).join(', ') : undefined
+
+  const trailing = running ? (
+    <Badge tone="accent">{t(TERMINAL_INPUT_COPY.runningMacro)}</Badge>
+  ) : processLabel || binding.target === 'sendbox' || compactKbd ? (
+    <div className="flex-row-sm shrink-0">
+      {processLabel ? <Badge tone="neutral" className="mono">{processLabel}</Badge> : null}
+      {binding.target === 'sendbox' ? (
+        <Badge tone="neutral">{t(TERMINAL_INPUT_COPY.kbInsertIntoSendBoxBadge)}</Badge>
+      ) : compactKbd ? <Kbd size="sm">{summary}</Kbd> : null}
+    </div>
+  ) : undefined
 
   return (
     <PopoverItem
@@ -55,32 +51,9 @@ export function ShortcutPopoverItem({
       disabled={disabled}
       active={running || active}
       title={redundant ? binding.label : `${binding.label} — ${summary}`}
-      icon={
-        running ? (
-          <HelmxIcon name="loader" size={14} className="term-shortcut-running-spin" />
-        ) : (
-          resolveShortcutIcon(binding.icon)
-        )
-      }
+      icon={running ? <HelmxIcon name="loader" size={14} className="term-shortcut-running-spin" /> : resolveShortcutIcon(binding.icon)}
       meta={!compactKbd && !redundant ? summary : undefined}
-      trailing={
-        running ? (
-          <Badge tone="accent">{t(TERMINAL_INPUT_COPY.runningMacro)}</Badge>
-        ) : processLabel || binding.target === 'sendbox' || compactKbd ? (
-          <div className="flex-row-sm shrink-0">
-            {processLabel ? (
-              <Badge tone="neutral" className="mono">
-                {processLabel}
-              </Badge>
-            ) : null}
-            {binding.target === 'sendbox' ? (
-              <Badge tone="neutral">{t(TERMINAL_INPUT_COPY.kbInsertIntoSendBoxBadge)}</Badge>
-            ) : compactKbd ? (
-              <Kbd size="sm">{summary}</Kbd>
-            ) : null}
-          </div>
-        ) : undefined
-      }
+      trailing={trailing}
       onMouseDown={(e) => e.preventDefault()}
       onMouseEnter={onHover}
       onClick={() => onSelect(binding)}
