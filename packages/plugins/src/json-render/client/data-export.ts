@@ -101,12 +101,14 @@ function toFlatTable(data: unknown, declared?: ReadonlyArray<ExportColumn | null
   return { columns, rows }
 }
 
-/** Nested object -> single row; nested objects/arrays are JSON-encoded so CSV stays rectangular. */
+/** Nested object -> single row: only *leaf* objects (no nested object/array values) are expanded to dotted keys, so recursion
+ * is bounded at 2 levels; anything deeper is JSON-encoded so CSV stays rectangular. */
 function flattenObject(obj: Record<string, unknown>, prefix = ''): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(obj)) {
     const key = prefix === '' ? k : `${prefix}.${k}`
-    if (isRecord(v) && Object.keys(v).length > 0 && !Object.values(v).some((x) => isRecord(x) || Array.isArray(x))) Object.assign(out, flattenObject(v, key))
+    const isLeafObject = isRecord(v) && Object.keys(v).length > 0 && !Object.values(v).some((x) => isRecord(x) || Array.isArray(x))
+    if (isLeafObject) Object.assign(out, flattenObject(v, key))
     else out[key] = v
   }
   return out
@@ -131,7 +133,10 @@ export function csvQuote(text: string): string {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 
-export function toCsv(table: FlatTable, options: { locale?: 'en' | 'zh-CN'; formulaGuard?: boolean } = {}): string {
+/** UTF-8 BOM so Excel opens CJK/CSV text correctly; `parseCsv` strips it. */
+export const CSV_BOM = '\uFEFF'
+
+export function toCsv(table: FlatTable, options: { locale?: 'en' | 'zh-CN'; formulaGuard?: boolean; bom?: boolean } = {}): string {
   const locale = options.locale ?? 'en'
   const guard = options.formulaGuard !== false
   const header = table.columns.map((c) => csvQuote(c.label)).join(',')
@@ -144,7 +149,7 @@ export function toCsv(table: FlatTable, options: { locale?: 'en' | 'zh-CN'; form
     })
     lines.push(cells.join(','))
   }
-  const csv = lines.join('\r\n')
+  const csv = `${options.bom === false ? '' : CSV_BOM}${lines.join('\r\n')}`
   assertExportSize(csv)
   return csv
 }
@@ -156,15 +161,16 @@ export function parseCsv(text: string, _options: CsvParseOptions = {}): string[]
   let row: string[] = []
   let cell = ''
   let inQuotes = false
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!
+  const src = text.startsWith(CSV_BOM) ? text.slice(1) : text
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!
     if (inQuotes) {
-      if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++ } else inQuotes = false }
+      if (ch === '"') { if (src[i + 1] === '"') { cell += '"'; i++ } else inQuotes = false }
       else cell += ch
     } else if (ch === '"') inQuotes = true
     else if (ch === ',') { row.push(cell); cell = '' }
     else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = '' }
-    else if (ch === '\r') { if (text[i + 1] !== '\n') { row.push(cell); rows.push(row); row = []; cell = '' } }
+    else if (ch === '\r') { if (src[i + 1] !== '\n') { row.push(cell); rows.push(row); row = []; cell = '' } }
     else cell += ch
   }
   if (cell !== '' || row.length > 0) { row.push(cell); rows.push(row) }

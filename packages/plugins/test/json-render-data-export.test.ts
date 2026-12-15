@@ -5,10 +5,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
-  formatChartValue, formatGroupedNumber, formatSignedDelta, formatSpecValue, isSpecValueFormat, toEpochMs, toFiniteNumber,
+  formatChartValue, formatGroupedNumber, formatSignedDelta, formatSpecValue, formatSpecValueBy, isSpecValueFormat, toEpochMs, toFiniteNumber,
 } from '../src/json-render/client/data-format.js'
 import {
-  ExportError, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, copyExportText, csvQuote, escapeCsvFormula, extensionFor,
+  CSV_BOM, ExportError, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, copyExportText, csvQuote, escapeCsvFormula, extensionFor,
   flattenExportData, isExportFormat, mimeTypeFor, parseCsv, safeExportFilename, serializeExport, toCsv, toJson, toMarkdown,
 } from '../src/json-render/client/data-export.js'
 
@@ -19,25 +19,35 @@ test('data-format: 数值/整数/紧凑/千分位与缺省占位', () => {
   assert.equal(toFiniteNumber('—'), null)
   assert.equal(toFiniteNumber(null), null)
   assert.equal(toFiniteNumber('abc'), null)
-  assert.equal(formatSpecValue(1234.567, { format: 'number', decimals: 1 }), '1234.6')
-  assert.equal(formatSpecValue(1234.567, { format: 'number' }), '1234.57')
-  assert.equal(formatSpecValue(1234.567, { format: 'integer' }), '1235')
+  // number：按 locale 千分位分组，小数位固定（与表格列同一规则）
+  assert.equal(formatSpecValue(1234.567, { format: 'number', decimals: 1 }), '1,234.6')
+  assert.equal(formatSpecValue(1234.567, { format: 'number' }), '1,234.57')
+  assert.equal(formatSpecValue(10, { format: 'number' }), '10.00')
+  assert.equal(formatSpecValue(1234567.5, { format: 'number', locale: 'zh-CN' }), '1,234,567.50')
+  assert.equal(formatSpecValue(1234.567, { format: 'integer' }), '1,235')
   assert.equal(formatSpecValue(-0.5, { format: 'integer' }), '0')
   assert.equal(formatSpecValue(-0.6, { format: 'integer' }), '-1')
-  assert.equal(formatSpecValue(1234.567, { format: 'number', decimals: 99 }), '1234.567000')
-  assert.equal(formatSpecValue(1234.567, { format: 'number', decimals: -3 }), '1235')
-  assert.equal(formatSpecValue('1234.5', { format: 'number', decimals: 0 }), '1235')
+  assert.equal(formatSpecValue(1234.567891, { format: 'number', decimals: 99 }), '1,234.567891')
+  assert.equal(formatSpecValue(1234.567, { format: 'number', decimals: -3 }), '1,235')
+  assert.equal(formatSpecValue('1234.5', { format: 'number', decimals: 0 }), '1,235')
+  // text：字符串原样、对象 JSON、缺省空串（导出友好），位置形式 formatSpecValueBy 供表格/图表直接复用
+  assert.equal(formatSpecValue('plain', { format: 'text' }), 'plain')
+  assert.equal(formatSpecValue({ a: 1 }, { format: 'text' }), '{"a":1}')
+  assert.equal(formatSpecValue(undefined, { format: 'text' }), '')
+  assert.equal(formatSpecValue(null, { format: 'text' }), '')
+  assert.equal(formatSpecValueBy(0.42, 'percent'), '42.0%')
+  assert.equal(formatSpecValueBy(1234.5, 'currency', { unit: 'EUR', decimals: 0 }), 'EUR 1,235')
+  assert.equal(formatSpecValueBy(5, 'integer', { prefix: '≈', suffix: ' 个' }), '≈5 个')
   // 千分位
   assert.equal(formatGroupedNumber(1234567.891), '1,234,567.89')
   assert.equal(formatGroupedNumber(1234567, 'zh-CN'), '1,234,567')
+  assert.equal(formatGroupedNumber(12), '12')
   assert.equal(formatGroupedNumber('x'), '—')
   // 紧凑
   assert.equal(formatSpecValue(12_345, { format: 'compact' }), '12.3K')
   assert.equal(formatSpecValue(-2_500_000, { format: 'compact', decimals: 0 }), '-3M')
   assert.equal(formatSpecValue(999, { format: 'compact' }), '999.0')
   assert.equal(formatSpecValue(1e12, { format: 'compact' }), '1.0T')
-  // 前后缀纯文本
-  assert.equal(formatSpecValue(5, { format: 'integer', prefix: '≈', suffix: ' 个' }), '≈5 个')
   // 无 format：类型保真
   assert.equal(formatSpecValue('text'), 'text')
   assert.equal(formatSpecValue(true), 'true')
@@ -57,6 +67,7 @@ test('data-format: 金额（符号/ISO 代码/千分位/负数）、百分比（
   assert.equal(formatSpecValue(1234.5, { format: 'currency', locale: 'zh-CN' }), '¥1,234.50')
   assert.equal(formatSpecValue(-1234.5, { format: 'currency', locale: 'en' }), '-$1,234.50')
   assert.equal(formatSpecValue(0, { format: 'currency', decimals: 0 }), '$0')
+  assert.equal(formatSpecValue(1234.5, { format: 'currency', unit: '€', locale: 'en' }), '€1,234.50')
   assert.equal(formatSpecValue(1234567.891, { format: 'currency', locale: 'zh-CN' }), '¥1,234,567.89')
   assert.equal(formatSpecValue(99, { format: 'currency', currency: 'USD' }), 'USD 99.00')
   assert.equal(formatSpecValue(99, { format: 'currency', currency: 'EUR', decimals: 0 }), 'EUR 99')
@@ -68,6 +79,10 @@ test('data-format: 金额（符号/ISO 代码/千分位/负数）、百分比（
   assert.equal(formatSpecValue(1, { format: 'percent', decimals: 0 }), '100%')
   assert.equal(formatSpecValue(-0.1, { format: 'percent', decimals: 0 }), '-10%')
   assert.equal(formatSpecValue('0.5', { format: 'percent' }), '50.0%')
+  // 已带 % 的字符串不再乘 100
+  assert.equal(formatSpecValue('42%', { format: 'percent' }), '42.0%')
+  assert.equal(formatSpecValue('42.5 %', { format: 'percent', decimals: 0 }), '43%')
+  assert.equal(formatSpecValue('4a%', { format: 'percent' }), '—')
 })
 
 test('data-format: 日期/日期时间（数字、ISO、YYYY-MM-DD、本地化）、字节与耗时', () => {
@@ -154,13 +169,16 @@ test('data-export: CSV 公式注入防护、引号转义、CRLF 与格式化列'
     [{ name: '=HYPERLINK("http://evil")', amount: 1234.5, when: '2024-05-01' }, { name: 'ok', amount: -2, when: null }],
     [{ key: 'name', label: '名称' }, { key: 'amount', label: '金额', format: 'currency' }, { key: 'when', label: '日期', format: 'date' }],
   )
+  // 带 UTF-8 BOM 便于 Excel 识别中文；可用 bom:false 关闭
   const csv = toCsv(table, { locale: 'zh-CN' })
-  const lines = csv.split('\r\n')
+  assert.ok(csv.startsWith(CSV_BOM))
+  assert.equal(toCsv(table, { bom: false }).startsWith('\uFEFF'), false)
+  const lines = csv.slice(1).split('\r\n')
   assert.equal(lines[0], '名称,金额,日期')
   assert.equal(lines[1], `"'=HYPERLINK(""http://evil"")","¥1,234.50",2024-05-01`)
   // 负数金额以 '-' 开头也会被 OWASP 公式防护前置单引号（表格软件对 '-x+y' 会求值）
   assert.equal(lines[2], "ok,'-¥2.00,")
-  assert.equal(toCsv(table, { formulaGuard: false }).split('\r\n')[1]!.startsWith('"=HYPERLINK'), true)
+  assert.equal(toCsv(table, { formulaGuard: false }).slice(1).split('\r\n')[1]!.startsWith('"=HYPERLINK'), true)
   // parseCsv 往返一致
   const parsed = parseCsv(csv)
   assert.equal(parsed[0]!.length, 3)
@@ -221,7 +239,7 @@ test('data-export: 复制序列化（注入写入器、剪贴板缺失返回 fal
   const result = serializeExport([{ a: 1 }], { format: 'csv' })
   let captured = ''
   assert.equal(await copyExportText(result, async (text) => { captured = text }), true)
-  assert.equal(captured, 'a\r\n1')
+  assert.equal(captured, '\uFEFFa\r\n1')
   assert.equal(await copyExportText(result, async () => { throw new Error('denied') }), false)
   assert.equal(await copyExportText(result), false)
 })
