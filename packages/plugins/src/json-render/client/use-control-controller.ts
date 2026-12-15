@@ -201,7 +201,9 @@ export function useVisible(node: { props: Record<string, unknown> }, ctx: Contro
   return evalVisibleProp(
     node.props['visible'], ctx.scope,
     (expr, scope) => evaluateSpecValue(expr, scope),
-    (expr, scope) => evaluateCondition(expr as never, scope),
+    // Only plain objects/booleans/strings are condition-shaped; guard instead of casting so a future
+    // `ConditionExpr` tightening cannot silently mismatch (#172).
+    (expr, scope) => evaluateCondition(expr as Parameters<typeof evaluateCondition>[0], scope),
     (message) => ctx.notify?.(jrTr(ctx.locale, `Invalid visible condition: ${message}`, `visible 条件无效：${message}`), 'warning'),
   )
 }
