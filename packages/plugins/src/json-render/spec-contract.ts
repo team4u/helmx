@@ -640,7 +640,7 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     // 否则未知类型可能被实现当作明文 text 渲染（AGENTS §3 反例）。密码统一 secret:true。
     if (component === 'TextInput' && (path.endsWith('/inputType') || path.endsWith('/type'))) {
       const hint = value === 'password'
-        ? '; declare passwords with "secret": true (the value never enters bind, notifications or results)'
+        ? '; declare passwords with secret: true (the value never enters bind, notifications or results)'
         : ''
       return ctx.report({ path, code: 'unsafe_input_type', message: `Unsupported input type "${value}" (expected ${rule.enum.join('|')})${hint}`, severity: 'error' })
     }
@@ -825,7 +825,11 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
         if (declared === 'TextInput') {
           const typePath = joinPath(path, 'type')
           const rule = Object.hasOwn(contract.props, 'inputType') ? contract.props['inputType'] : undefined
+          const before = ctx.issues.length
           checkProp(ctx, typePath, rule, aliasValue, declared)
+          // 合法值（text|number）仍给 warning：`type` 是组件名别名，树状主形态应写 `inputType`。
+          // normalize 会把合法值映射为 inputType 使其真实生效（不静默丢失语义），warning 只引导规范写法。
+          if (ctx.issues.length === before) pushWarning(ctx, typePath, 'unknown_prop', `"type" is the component-name alias; write "inputType" for input semantics (the value is honored for compatibility, but "type" may collide with the component alias)`)
         } else {
           pushWarning(ctx, joinPath(path, 'type'), 'unknown_prop', `"type" is the component-name alias and is ignored when "component" is present; move input semantics to a declared prop`)
         }
@@ -875,19 +879,21 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
     if (Array.isArray(props['series']) && (props['series'] as unknown[]).length > SPEC_LIMITS.maxChartSeries) {
       ok = ctx.report({ path: joinPath(path, 'series'), code: 'chart_series_exceeded', message: `${component} has ${(props['series'] as unknown[]).length} series (max ${SPEC_LIMITS.maxChartSeries})`, severity: 'error' }) && ok
     }
+    // 与图表点数 / 表格行数同口径：超限由实现截断并显式 Callout（@charts #11「仅显示前 N 项」），契约只 warning。
     if (component === 'Heatmap' && Array.isArray(data) && data.length > SPEC_LIMITS.maxHeatmapCells) {
-      ok = ctx.report({ path: joinPath(path, 'data'), code: 'heatmap_cells_exceeded', message: `Heatmap has ${data.length} cells (max ${SPEC_LIMITS.maxHeatmapCells})`, severity: 'error' }) && ok
+      pushWarning(ctx, joinPath(path, 'data'), 'heatmap_cells_exceeded', `Heatmap has ${data.length} cells (max ${SPEC_LIMITS.maxHeatmapCells}); excess cells are truncated`)
     }
   }
 
-  // 表格联动回调只允许本地指令（#30/#201）：挂载/刷新/受控回显不派发，仅用户交互时写 $state，不发宿主请求。
+  // 表格联动回调只接受本地指令（#30/#201）：挂载/刷新/受控回显不派发，仅用户交互时写 $state，不发宿主请求。
+  // 契约层给 warning 引导（实现侧在用户交互时对非本地指令硬拒并 notify，是真实门禁；声明期不抢跑以免该路径失去覆盖）。
   if (component === 'Table') {
     for (const cb of ['onFilterChange', 'onSelectionChange']) {
       const raw = props[cb]
       if (raw === undefined || isExprLike(raw)) continue
       const rec = asRecord(raw)
       if (rec && rec['type'] !== 'state:set' && rec['type'] !== 'state:reset') {
-        ok = ctx.report({ path: joinPath(path, cb, 'type'), code: 'invalid_action', message: `${cb} only accepts local state:set / state:reset directives (never a host action or conversation send)`, severity: 'error' }) && ok
+        pushWarning(ctx, joinPath(path, cb, 'type'), 'invalid_action', `${cb} only accepts local state:set / state:reset directives (never a host action or conversation send)`)
       }
     }
   }
