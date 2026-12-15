@@ -260,3 +260,22 @@ test('样式边界：@helmx/ui、Web 宿主、SDK 与内置插件客户端内全
     assert.ok(reason.trim().length > 0 && referenced.has(name), `runtime var allowlist drift: ${name}`)
   }
 })
+
+test('输入区浮层契约：ComposerPopover 仅经 CompletionPopoverShell 构建，零裸 Popover 壳与历史独立样式', () => {
+  const file = join(__dirname, '../src/conversation/ComposerPopover.tsx')
+  const sf = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX)
+  const uiImports = new Set<string>()
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier) || stmt.moduleSpecifier.text !== '@helmx/ui') continue
+    const bindings = stmt.importClause?.namedBindings
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const el of bindings.elements) uiImports.add((el.propertyName ?? el.name).text)
+    }
+  }
+  assert.ok(uiImports.has('CompletionPopoverShell'), 'ComposerPopover.tsx must use CompletionPopoverShell')
+  for (const forbidden of ['Popover', 'PopoverRoot', 'PopoverTrigger', 'PopoverAnchor', 'PopoverContent']) {
+    assert.ok(!uiImports.has(forbidden), `ComposerPopover.tsx must not hand-roll raw @helmx/ui ${forbidden}`)
+  }
+  const widgetsCss = stripCssComments(readFileSync(join(STYLES_DIR, 'composer-widgets.css'), 'utf8'))
+  assert.ok(!widgetsCss.includes('.composer-history-popover'), 'composer-widgets.css must not define parallel .composer-history-popover shell styles')
+})

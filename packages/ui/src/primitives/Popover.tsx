@@ -88,15 +88,16 @@ export interface PopoverItemProps extends React.ButtonHTMLAttributes<HTMLButtonE
   selected?: boolean
   danger?: boolean
   icon?: string | React.ReactNode
+  badge?: React.ReactNode
   meta?: React.ReactNode
   trailing?: React.ReactNode
 }
 
 export const PopoverItem = React.forwardRef<HTMLButtonElement, PopoverItemProps>(function PopoverItem(
-  { className, type = 'button', active = false, selected = false, danger = false, icon, meta, trailing, children, ...rest },
+  { className, type = 'button', active = false, selected = false, danger = false, icon, badge, meta, trailing, children, ...rest },
   ref,
 ) {
-  const hasStructured = hasRenderable(icon) || hasRenderable(meta) || hasRenderable(trailing)
+  const hasStructured = hasRenderable(icon) || hasRenderable(badge) || hasRenderable(meta) || hasRenderable(trailing)
   return (
     <button
       ref={ref}
@@ -114,7 +115,12 @@ export const PopoverItem = React.forwardRef<HTMLButtonElement, PopoverItemProps>
             </span>
           )}
           <span className="popover-item-body">
-            {children}
+            {hasRenderable(badge) ? (
+              <span className="popover-item-leading">
+                {children}
+                <span className="popover-item-badge">{badge}</span>
+              </span>
+            ) : children}
             {hasRenderable(meta) && <span className="popover-item-meta">{meta}</span>}
           </span>
           {hasRenderable(trailing) && <span className="popover-item-trailing">{trailing}</span>}

@@ -448,25 +448,14 @@ export function SavePresetModal({ open, saving, activeMode, onModeChange, onSave
             <IconButton icon="more-horizontal" size="sm" variant="ghost" label="Preset options" />
           </DropdownMenuTrigger>
           <DropdownMenuContent portalled align="end">
-            <DropdownMenuItem icon="layout-list" description="Dense single-line rows" shortcut={<Kbd size="sm" desktopOnly>1</Kbd>} checked={activeMode === 'compact'} onSelect={() => onModeChange('compact')}>
-              Compact density
-            </DropdownMenuItem>
-            <DropdownMenuItem icon="rows-3" description="Show descriptions and tags" shortcut={<Kbd size="sm" desktopOnly>2</Kbd>} checked={activeMode === 'detailed'} onSelect={() => onModeChange('detailed')}>
-              Detailed density
-            </DropdownMenuItem>
+            <DropdownMenuItem icon="layout-list" description="Dense single-line rows" shortcut={<Kbd size="sm" desktopOnly>1</Kbd>} checked={activeMode === 'compact'} onSelect={() => onModeChange('compact')}>Compact density</DropdownMenuItem>
+            <DropdownMenuItem icon="rows-3" description="Show descriptions and tags" shortcut={<Kbd size="sm" desktopOnly>2</Kbd>} checked={activeMode === 'detailed'} onSelect={() => onModeChange('detailed')}>Detailed density</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem icon="rotate-ccw" danger onSelect={onReset}>Reset to defaults</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       }
-      footer={
-        <>
-          <span className="text-muted">Press <Kbd size="sm" desktopOnly>Esc</Kbd> to close</span>
-          <div className="flex-1" />
-          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>Cancel</Button>
-          <Button variant="primary" size="sm" icon="check" pending={saving} disabled={name.trim() === ''} onClick={() => onSave(name.trim())}>Save</Button>
-        </>
-      }
+      footer={<><span className="text-muted">Press <Kbd size="sm" desktopOnly>Esc</Kbd> to close</span><div className="flex-1" /><Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>Cancel</Button><Button variant="primary" size="sm" icon="check" pending={saving} disabled={name.trim() === ''} onClick={() => onSave(name.trim())}>Save</Button></>}
     >
       <Stack gap="md">
         <Tabs value={tab} onValueChange={(next) => setTab(next === 'browse' ? 'browse' : 'save')} variant="underline">
@@ -476,9 +465,7 @@ export function SavePresetModal({ open, saving, activeMode, onModeChange, onSave
           </TabsList>
         </Tabs>
         {tab === 'save' ? (
-          <Field label="Preset Name" required>
-            <Input value={name} disabled={saving} placeholder="e.g. active-errors" onChange={(e) => setName(e.target.value)} />
-          </Field>
+          <Field label="Preset Name" required><Input value={name} disabled={saving} placeholder="e.g. active-errors" onChange={(e) => setName(e.target.value)} /></Field>
         ) : (
           <SearchBox size="sm" surface="subtle" value={filter} onChange={setFilter} placeholder="Filter saved presets..." ariaLabel="Filter saved presets" />
         )}
@@ -488,99 +475,61 @@ export function SavePresetModal({ open, saving, activeMode, onModeChange, onSave
 }
 ```
 
-## 6. Interactive Popover List, Collapsible Sections, `BatchBar`, and `MasterDetail`
+## 6. Interactive List Popover (`CompletionPopoverShell`), Collapsible Sections, `BatchBar`, and `MasterDetail`
 
-Compose `<MasterDetail>` inside `<Screen layout="full-bleed">`, collapsible `<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>` + `<BatchBar>`, and `<PopoverHeader>` + `<PopoverItem>` + `useListKeyboardNav`.
+Compose `<MasterDetail>` inside `<Screen layout="full-bleed">`, collapsible `<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>` + `<BatchBar>`, and `<CompletionPopoverShell header search triggerRef>` + `<PopoverItem>` + `.helmx-completion-row` + `useListKeyboardNav` (mandatory for all composer/input list popovers; never hand-roll raw `<PopoverRoot>`/`<PopoverContent>`).
 
 ```tsx
-import { useState, type ReactNode } from 'react'
-import {
-  BatchBar, Button, EmptyState, Kbd, List, ListRow, MasterDetail, Popover, PopoverContent,
-  PopoverHeader, PopoverItem, PopoverTrigger, Screen, ScreenSection, ScreenToolbar,
-  SearchBox, useListKeyboardNav,
-} from '@helmx/ui'
+import { useRef, useState, type ReactNode } from 'react'
+import { BatchBar, Button, CompletionPopoverShell, EmptyState, IconButton, Kbd, List, ListRow, MasterDetail, PopoverHeader, PopoverItem, Screen, ScreenSection, ScreenToolbar, useListKeyboardNav } from '@helmx/ui'
 
 interface WorkspaceItem { id: string; name: string; path: string }
 
 export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): ReactNode {
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [activeId, setActiveId] = useState<string | null>(items[0]?.id ?? null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [query, setQuery] = useState('')
-
   const filtered = items.filter((item) => item.name.toLowerCase().includes(query.toLowerCase()))
-  const pickItem = (id: string): void => { setActiveId(id); setPickerOpen(false) }
-  const nav = useListKeyboardNav({
-    count: filtered.length,
-    enabled: pickerOpen,
-    onSelect: (idx) => { const picked = filtered[idx]; if (picked !== undefined) pickItem(picked.id) },
-  })
+  const closePicker = (): void => { setQuery(''); setPickerOpen(false) }
+  const pickItem = (id: string): void => { setActiveId(id); closePicker() }
+  const nav = useListKeyboardNav({ count: filtered.length, initialIndex: 0, enabled: pickerOpen, onSelect: (i) => { const hit = filtered[i]; if (hit) pickItem(hit.id) } })
   const selectedItem = items.find((item) => item.id === activeId)
+  const search = { value: query, onChange: setQuery, placeholder: 'Filter files...', onKeyDown: nav.onKeyDown }
 
   return (
-    <Screen
-      layout="full-bleed"
-      title="Workspace Files"
-      toolbar={
-        <ScreenToolbar
-          actions={
-            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-              <PopoverTrigger asChild><Button size="sm">Quick jump</Button></PopoverTrigger>
-              <PopoverContent align="end">
-                <PopoverHeader divider title="Jump to file" trailing={<Kbd size="sm">Enter</Kbd>} />
-                <SearchBox size="sm" surface="subtle" value={query} onChange={setQuery} onKeyDown={nav.onKeyDown} placeholder="Filter files..." ariaLabel="Filter files" />
-                {filtered.map((item, idx) => (
-                  <PopoverItem
-                    key={item.id}
-                    ref={nav.getItemRef(idx)}
-                    icon="file-text"
-                    meta={item.path}
-                    active={idx === nav.activeIndex}
-                    selected={item.id === activeId}
-                    onMouseEnter={() => nav.setActiveIndex(idx)}
-                    onClick={() => pickItem(item.id)}
-                  >
-                    {item.name}
+    <Screen layout="full-bleed" title="Workspace Files" toolbar={
+      <ScreenToolbar actions={<>
+        <Button ref={triggerRef} size="sm" data-state={pickerOpen ? 'open' : 'closed'} aria-expanded={pickerOpen} onClick={() => setPickerOpen((v) => !v)}>Quick jump</Button>
+        <CompletionPopoverShell open={pickerOpen} anchor={triggerRef.current} triggerRef={triggerRef} align="end" preserveFocus={false} ariaLabel="Jump to file" header={<PopoverHeader trailing={<Kbd size="sm" desktopOnly>Enter</Kbd>}>Jump to file</PopoverHeader>} search={search} onClose={closePicker}>
+          <div className="helmx-completion-list" role="listbox" aria-label="Jump to file">
+            {filtered.map((item, idx) => {
+              const isActive = idx === nav.activeIndex
+              return (
+                <div key={item.id} className="helmx-completion-row">
+                  <PopoverItem ref={nav.getItemRef(idx)} role="option" tabIndex={-1} icon="file-text" meta={item.path} active={isActive} selected={item.id === activeId} onMouseEnter={() => nav.setActiveIndex(idx)} onClick={() => pickItem(item.id)}>
+                    <span className="popover-item-label">{item.name}</span>
                   </PopoverItem>
-                ))}
-              </PopoverContent>
-            </Popover>
-          }
-        >
-          {selectedIds.length > 0 && (
-            <BatchBar
-              selectedCount={selectedIds.length}
-              selectedLabel={`${selectedIds.length} selected`}
-              onExit={() => setSelectedIds([])}
-              actions={<Button size="sm" onClick={() => setSelectedIds([])}>Clear</Button>}
-            />
-          )}
-        </ScreenToolbar>
-      }
-    >
-      <MasterDetail
-        masterWidth={300}
-        masterLabel="File list"
-        detailLabel="File details"
-        mobilePane={selectedItem ? 'detail' : 'master'}
+                  <div className="helmx-completion-row-actions">
+                    <IconButton size="xs" variant="ghost" icon="plus" tabIndex={isActive ? 0 : -1} label="Select file" onClick={() => setSelectedIds((p) => (p.includes(item.id) ? p : [...p, item.id]))} />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </CompletionPopoverShell>
+      </>}>
+        {selectedIds.length > 0 && <BatchBar selectedCount={selectedIds.length} selectedLabel={`${selectedIds.length} selected`} onExit={() => setSelectedIds([])} actions={<Button size="sm" onClick={() => setSelectedIds([])}>Clear</Button>} />}
+      </ScreenToolbar>
+    }>
+      <MasterDetail masterWidth={300} masterLabel="File list" detailLabel="File details" mobilePane={selectedItem ? 'detail' : 'master'}
         master={
           <ScreenSection collapsible persistKey="changed-files" persistTier="local" rule title="Changed files" count={filtered.length}>
-            <List density="compact">
-              {filtered.map((item) => (
-                <ListRow key={item.id} title={item.name} meta={item.path} selected={item.id === activeId} onSelect={() => setActiveId(item.id)} />
-              ))}
-            </List>
+            <List density="compact">{filtered.map((item) => <ListRow key={item.id} title={item.name} meta={item.path} selected={item.id === activeId} onSelect={() => setActiveId(item.id)} />)}</List>
           </ScreenSection>
         }
-        detail={
-          selectedItem ? (
-            <ScreenSection title={selectedItem.name}>
-              <div className="mono text-muted">{selectedItem.path}</div>
-            </ScreenSection>
-          ) : (
-            <EmptyState compact title="Select a file" />
-          )
-        }
+        detail={selectedItem ? <ScreenSection title={selectedItem.name}><div className="mono text-muted">{selectedItem.path}</div></ScreenSection> : <EmptyState compact title="Select a file" />}
       />
     </Screen>
   )
@@ -600,17 +549,11 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
   const running = props.status === 'running'
   const failed = props.status === 'error' || props.isError === true
   return (
-    <TimelineRow
-      title="Update steps"
-      icon={running ? 'loader' : 'check-square'}
-      spinning={running}
-      error={failed}
-      summary={failed ? String(props.result ?? '').split(/\r?\n/, 1)[0] : '2 of 3 done'}
-      disclosure={props.disclosure}
+    <TimelineRow title="Update steps" icon={running ? 'loader' : 'check-square'} spinning={running} error={failed}
+      summary={failed ? String(props.result ?? '').split(/\r?\n/, 1)[0] : '2 of 3 done'} disclosure={props.disclosure}
       status={<Badge tone="accent" mono>2/3</Badge>}
       statusLight={<StatusLight tone={failed ? 'failed' : running ? 'working' : 'done'} label={failed ? 'Failed' : running ? 'Running' : 'Done'} />}
-      trailing={props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined}
-    />
+      trailing={props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined} />
   )
 }
 ```
@@ -626,43 +569,15 @@ Use `<PaneToolbar start meta actions />` for secondary, reader, preview, modal (
 import { useState, type ReactNode } from 'react'
 import { Badge, Button, CopyButton, PaneToolbar, SegmentedControl, formatBytes } from '@helmx/ui'
 
-interface DocumentReaderHeaderProps {
-  filePath: string; content: string; byteLength: number; lineCount: number; onDownload: () => void
-}
+interface DocumentReaderHeaderProps { filePath: string; content: string; byteLength: number; lineCount: number; onDownload: () => void }
 
 export function DocumentReaderHeader({ filePath, content, byteLength, lineCount, onDownload }: DocumentReaderHeaderProps): ReactNode {
   const [mode, setMode] = useState<'rendered' | 'source'>('rendered')
-
   return (
-    <PaneToolbar
-      label="Document actions"
-      surface="subtle"
-      border="bottom"
-      start={
-        <SegmentedControl
-          size="sm"
-          aria-label="View mode"
-          value={mode}
-          onValueChange={(next) => setMode(next === 'source' ? 'source' : 'rendered')}
-          items={[{ value: 'rendered', label: 'Rendered' }, { value: 'source', label: 'Source' }]}
-        />
-      }
-      meta={
-        <>
-          <span className="helmx-pane-toolbar-title mono" title={filePath}>{filePath}</span>
-          <Badge tone="neutral" mono>{formatBytes(byteLength)}</Badge>
-          <Badge tone="neutral" mono>{lineCount} lines</Badge>
-        </>
-      }
-      actions={
-        <>
-          <CopyButton text={content} label="Copy" responsiveLabel />
-          <Button variant="secondary" size="sm" icon="download" aria-label="Download file" onClick={onDownload}>
-            <span className="pane-action-label">Download</span>
-          </Button>
-        </>
-      }
-    />
+    <PaneToolbar label="Document actions" surface="subtle" border="bottom"
+      start={<SegmentedControl size="sm" aria-label="View mode" value={mode} onValueChange={(n) => setMode(n === 'source' ? 'source' : 'rendered')} items={[{ value: 'rendered', label: 'Rendered' }, { value: 'source', label: 'Source' }]} />}
+      meta={<><span className="helmx-pane-toolbar-title mono" title={filePath}>{filePath}</span><Badge tone="neutral" mono>{formatBytes(byteLength)}</Badge><Badge tone="neutral" mono>{lineCount} lines</Badge></>}
+      actions={<><CopyButton text={content} label="Copy" responsiveLabel /><Button variant="secondary" size="sm" icon="download" aria-label="Download file" onClick={onDownload}><span className="pane-action-label">Download</span></Button></>} />
   )
 }
 ```
@@ -678,45 +593,18 @@ Use `<SelectionAskBar>` + `useSelectionAsk` on every read-only prose, Markdown/f
 import { useEffect, useRef, type ReactNode } from 'react'
 import { SelectionAskBar, useSelectionAsk } from '@helmx/ui'
 
-interface ReaderSelectionSurfaceProps {
-  docKey: string
-  active?: boolean
-  onAskSelection: (text: string) => void
-  children: ReactNode
-}
+interface ReaderSelectionSurfaceProps { docKey: string; active?: boolean; onAskSelection: (text: string) => void; children: ReactNode }
 
-export function ReaderSelectionSurface({
-  docKey,
-  active = true,
-  onAskSelection,
-  children,
-}: ReaderSelectionSurfaceProps): ReactNode {
+export function ReaderSelectionSurface({ docKey, active = true, onAskSelection, children }: ReaderSelectionSurfaceProps): ReactNode {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const selectionAsk = useSelectionAsk({ containerRef, enabled: active })
-
-  useEffect(() => {
-    selectionAsk.clear(false)
-  }, [docKey, selectionAsk.clear])
-
-  const handleAsk = (selected: string): void => {
-    selectionAsk.clear(true)
-    onAskSelection(selected)
-  }
+  useEffect(() => { selectionAsk.clear(false) }, [docKey, selectionAsk.clear])
+  const handleAsk = (selected: string): void => { selectionAsk.clear(true); onAskSelection(selected) }
 
   return (
     <>
-      <div ref={containerRef} {...selectionAsk.containerProps}>
-        {children}
-      </div>
-      <SelectionAskBar
-        open={selectionAsk.open}
-        selectionText={selectionAsk.text}
-        placement={selectionAsk.placement}
-        anchorRect={selectionAsk.anchorRect}
-        active={active}
-        onAskSelection={handleAsk}
-        onDismiss={() => selectionAsk.clear(true)}
-      />
+      <div ref={containerRef} {...selectionAsk.containerProps}>{children}</div>
+      <SelectionAskBar open={selectionAsk.open} selectionText={selectionAsk.text} placement={selectionAsk.placement} anchorRect={selectionAsk.anchorRect} active={active} onAskSelection={handleAsk} onDismiss={() => selectionAsk.clear(true)} />
     </>
   )
 }

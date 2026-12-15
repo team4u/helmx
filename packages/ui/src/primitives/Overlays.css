@@ -75,6 +75,8 @@
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--fg-muted);
 }
 .popover-item-body { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.popover-item-leading { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; overflow-x: clip; }
+.popover-item-badge { display: inline-flex; align-items: center; flex-shrink: 0; font-size: 10px; }
 .popover-item-meta {
   max-width: 100%; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap;
   font-size: 11px; color: var(--fg-muted); line-height: 1.35;
@@ -97,6 +99,7 @@
   padding: 4px; overflow: hidden;
 }
 .helmx-completion-popover > .popover-header { flex-shrink: 0; padding: 5px 8px 4px; gap: 8px; }
+.helmx-completion-search { padding: 4px 4px 6px; flex-shrink: 0; }
 .helmx-completion-header-title {
   display: inline-flex; align-items: center; gap: 6px; min-width: 0;
   overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35;
@@ -104,6 +107,10 @@
 .helmx-completion-query { color: var(--fg-secondary); font-weight: 500; }
 .helmx-completion-list { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .helmx-completion-list > * { flex-shrink: 0; }
+.helmx-completion-row { display: flex; align-items: center; gap: 2px; min-width: 0; border-radius: var(--radius-xs); }
+.helmx-completion-row:has(.popover-item:focus-visible) { box-shadow: inset 0 0 0 1px var(--border-focus); }
+.helmx-completion-row > .popover-item { flex: 1 1 auto; min-width: 0; }
+.helmx-completion-row-actions { display: inline-flex; align-items: center; gap: 1px; flex-shrink: 0; padding-right: 4px; }
 .helmx-completion-group { display: flex; flex-direction: column; }
 .helmx-completion-group + .helmx-completion-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line-2); }
 .helmx-completion-group-header { padding: 4px 8px 3px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--fg-muted); user-select: none; }
@@ -167,4 +174,5 @@
 
 @media (pointer: coarse) {
   .helmx-dropdown-item, .popover-item, .helmx-completion-popover .popover-item { min-height: 36px; }
+  .helmx-completion-row-actions .btn-icon-xs { min-width: 32px; min-height: 32px; }
 }

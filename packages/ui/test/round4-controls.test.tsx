@@ -8,8 +8,8 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { actClick, actKey, actRender, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
-import { BatchBar, MasterDetail, Popover, PopoverHeader, PopoverItem, ScreenSection, UiLocaleProvider, useListKeyboardNav } from '../src/index.js'
+import { actClick, actKey, actRender, actType, mockViewport, mustQuery, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { BatchBar, CompletionPopoverShell, MasterDetail, Popover, PopoverHeader, PopoverItem, ScreenSection, UiLocaleProvider, useListKeyboardNav } from '../src/index.js'
 
 const e = React.createElement
 afterEach(() => resetHappyDom())
@@ -99,19 +99,90 @@ test('BatchBar renders count attribute, localized close label, exitDisabled, and
     })
 })
 
-test('PopoverHeader and PopoverItem render structured slots, divider, and Popover namespace', () => {
+test('PopoverHeader and PopoverItem render structured slots, badge, divider, and Popover namespace', () => {
   assert.ok(Popover.Header === PopoverHeader && Popover.Item === PopoverItem)
   const html = renderToString(e('div', null,
     e(PopoverHeader, { title: 'Switch profile', subtitle: 'Choose default agent', trailing: e('span', { className: 'hint' }, 'Esc'), divider: true }),
-    e(PopoverItem, { active: true, selected: true, danger: true, icon: 'bot', meta: 'claude-sonnet-4', trailing: e('span', { className: 'check' }, 'OK') }, 'Architect'),
+    e(PopoverItem, { active: true, selected: true, danger: true, icon: 'bot', badge: e('span', { className: 'tag' }, 'plugin'), meta: 'claude-sonnet-4', trailing: e('span', { className: 'check' }, 'OK') }, 'Architect'),
   ))
   assertMatchesAll(html, [
     /class="popover-header popover-header-divider"/, /class="popover-header-main"/, /class="popover-header-title">Switch profile</,
     /class="popover-header-subtitle">Choose default agent</, /class="popover-header-trailing"><span class="hint">Esc</,
     /class="popover-item popover-item-active popover-item-danger"/, /data-active="true"/, /data-selected="true"/,
-    /class="popover-item-icon"/, /class="popover-item-body">Architect<span class="popover-item-meta">claude-sonnet-4</,
+    /class="popover-item-icon"/, /class="popover-item-body"><span class="popover-item-leading">Architect<span class="popover-item-badge"><span class="tag">plugin<\/span><\/span><\/span><span class="popover-item-meta">claude-sonnet-4</,
     /class="popover-item-trailing"><span class="check">OK</,
   ])
+})
+
+test('CompletionPopoverShell interactive search mode handles subtle SearchBox, desktop/touch focus, two-stage Esc, and trigger toggle', async () => {
+  let restoreViewport = mockViewport({ coarse: false })
+
+  function SearchableHarness() {
+    const anchorRef = React.useRef<HTMLDivElement | null>(null)
+    const triggerRef = React.useRef<HTMLButtonElement | null>(null)
+    const [open, setOpen] = React.useState(false)
+    const [query, setQuery] = React.useState('')
+    return e('div', { ref: anchorRef, className: 'anchor-box' },
+      e('button', {
+        ref: triggerRef,
+        type: 'button',
+        className: 'shell-trigger',
+        'data-state': open ? 'open' : 'closed',
+        onClick: () => setOpen((prev) => !prev),
+      }, 'History'),
+      e(CompletionPopoverShell, {
+        open,
+        anchor: anchorRef.current,
+        triggerRef,
+        side: 'top',
+        align: 'start',
+        preserveFocus: false,
+        ariaLabel: 'History',
+        header: e(PopoverHeader, null, 'History'),
+        search: { value: query, onChange: setQuery, placeholder: 'Filter...' },
+        onClose: () => { setQuery(''); setOpen(false) },
+        children: e('div', { className: 'helmx-completion-list', role: 'listbox' },
+          e(PopoverItem, { role: 'option', active: true }, 'Entry A')),
+      }),
+    )
+  }
+
+  try {
+    await withMountedRoot(e(SearchableHarness), async ({ host }) => {
+      const trigger = mustQuery<HTMLButtonElement>(host, '.shell-trigger')
+      await actClick(trigger)
+      const popover = mustQuery<HTMLElement>(document.body, '.helmx-completion-popover')
+      const searchWrap = mustQuery<HTMLElement>(popover, '.helmx-completion-search .search-box')
+      const searchInput = mustQuery<HTMLInputElement>(searchWrap, 'input')
+      assert.ok(searchWrap.classList.contains('search-box-subtle') && searchWrap.classList.contains('search-box-sm'))
+      assert.ok(document.activeElement === searchInput)
+
+      // First Esc clears non-empty query without closing; second Esc closes and restores focus to trigger
+      await actType(searchInput, 'abc')
+      assert.equal(String(searchInput.value), 'abc')
+      await actKey(searchInput, 'Escape')
+      assert.ok(document.body.querySelector('.helmx-completion-popover') !== null)
+      assert.equal(String(searchInput.value), '')
+      await actKey(searchInput, 'Escape')
+      await waitForCondition(() => document.body.querySelector('.helmx-completion-popover') === null && document.activeElement === trigger)
+
+      // Clicking trigger while open cleanly toggles closed (triggerRef excluded from onInteractOutside)
+      await actClick(trigger)
+      assert.ok(document.body.querySelector('.helmx-completion-popover') !== null)
+      await actClick(trigger)
+      await waitForCondition(() => document.body.querySelector('.helmx-completion-popover') === null)
+
+      // Coarse touch focuses popover shell instead of search input
+      restoreViewport()
+      restoreViewport = mockViewport({ coarse: true })
+      await actClick(trigger)
+      const touchPopover = mustQuery<HTMLElement>(document.body, '.helmx-completion-popover')
+      const touchInput = mustQuery<HTMLInputElement>(touchPopover, 'input')
+      assert.ok(document.activeElement === touchPopover && document.activeElement !== touchInput)
+    })
+  } finally {
+    restoreViewport()
+  }
 })
 
 test('useListKeyboardNav: wrapping, clamping, Home/End, Enter, IME, shrinking, disabled, scroll', async () => {

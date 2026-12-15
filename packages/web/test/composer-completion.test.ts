@@ -556,20 +556,23 @@ test('CSS cascade, CommandPopover/CompletionPopover shared primitives, null-anch
   const wrapper = document.createElement('div')
   wrapper.setAttribute('data-radix-popper-content-wrapper', '')
   const mkDiv = (className: string) => Object.assign(document.createElement('div'), { className })
-  const [completion, model, standby, baseOnly] = [
-    mkDiv('helmx-popover-content composer-popover composer-completion-popover'),
+  const [completion, history, model, standby, baseOnly] = [
+    mkDiv('helmx-popover-content helmx-completion-popover composer-popover composer-completion-popover'),
+    mkDiv('helmx-popover-content helmx-completion-popover composer-popover composer-completion-popover composer-history-popover'),
     mkDiv('helmx-popover-content composer-popover composer-model-popover'),
     mkDiv('helmx-popover-content composer-popover agent-standby-profile-popover'),
     mkDiv('helmx-popover-content composer-popover'),
   ]
-  wrapper.append(completion, model, standby, baseOnly)
+  wrapper.append(completion, history, model, standby, baseOnly)
   const expectedMaxW = Object.assign(document.createElement('div'), { style: 'max-width: calc(100vw - 16px)' })
   const dropdown = mkDiv('helmx-dropdown-content')
   document.body.append(wrapper, expectedMaxW, dropdown)
   try {
     const cs = getComputedStyle(completion)
+    const hs = getComputedStyle(history)
     assert.deepEqual([cs.position, cs.maxWidth, getComputedStyle(model).position, getComputedStyle(standby).position, getComputedStyle(dropdown).overflowY],
       ['static', getComputedStyle(expectedMaxW).maxWidth, 'static', 'static', 'auto'])
+    assert.deepEqual([hs.position, hs.width, hs.maxWidth, hs.maxHeight], [cs.position, cs.width, cs.maxWidth, cs.maxHeight])
     assert.notEqual(cs.maxWidth, getComputedStyle(baseOnly).maxWidth)
   } finally {
     for (const el of [wrapper, expectedMaxW, dropdown, style]) el.remove()
@@ -646,7 +649,7 @@ test('CSS cascade, CommandPopover/CompletionPopover shared primitives, null-anch
       const atHeader = atLayer.firstElementChild as HTMLElement
       assert.ok(atHeader.classList.contains('popover-header') && atHeader.querySelector('.popover-header-trailing .helmx-kbd')?.textContent === enT('composer.kbd.navConfirmClose'))
       const atOpts = [...atLayer.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-      assert.ok(atOpts.length === 1 && atOpts[0]!.classList.contains('popover-item') && atOpts[0]!.dataset.active === 'true' && atOpts[0]!.querySelector('svg.popover-item-icon') !== null && atOpts[0]!.querySelector('.popover-item-meta')?.textContent === 'memory')
+      assert.ok(atOpts.length === 1 && atOpts[0]!.classList.contains('popover-item') && atOpts[0]!.dataset.active === 'true' && atOpts[0]!.querySelector('.popover-item-icon svg') !== null && atOpts[0]!.querySelector('.popover-item-meta')?.textContent === 'memory')
       await actKey(window, 'Enter')
       assert.deepEqual(completed, ['@alpha '])
 

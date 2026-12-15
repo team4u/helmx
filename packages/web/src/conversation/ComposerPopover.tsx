@@ -1,6 +1,6 @@
 /**
  * Unified composer popovers: CommandPopover (`/`), CompletionPopover (`@`/`#`/`:`),
- * and ComposerHistoryPopover, sharing listbox keyboard nav and Radix Popover shells.
+ * and ComposerHistoryPopover, all built on `@helmx/ui` `<CompletionPopoverShell>`.
  * Exports only components and TS types (Fast Refresh safe).
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
@@ -14,13 +14,9 @@ import {
   IconButton,
   Kbd,
   LoadingState,
-  PopoverAnchor,
-  PopoverContent,
   PopoverHeader,
   PopoverItem as UiPopoverItem,
-  PopoverRoot,
-  PopoverTrigger,
-  SearchBox,
+  useListKeyboardNav,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -31,7 +27,6 @@ import {
   type MergedCompletionItem,
 } from './composer-completion-model.js'
 import {
-  isCoarseTouchViewport,
   partitionSlashMenuItems,
   useComposerSlashPrefs,
   type InputHistoryItem,
@@ -211,7 +206,7 @@ export function CommandPopover({
           <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
             {t('composer.command.header')}
           </PopoverHeader>
-          <div id={effectiveListboxId} ref={listRef} role="listbox" aria-label={t('composer.command.header')} className="composer-completion-list">
+          <div id={effectiveListboxId} ref={listRef} role="listbox" aria-label={t('composer.command.header')} className="helmx-completion-list">
             {visibleSections.map((section) => {
               const sectionLabel = t(
                 section.kind === 'favorites' ? 'composer.command.favoritesGroup'
@@ -219,7 +214,7 @@ export function CommandPopover({
                   : 'composer.command.allGroup',
               )
               return (
-                <div key={section.kind} className="composer-command-section">
+                <div key={section.kind} className="helmx-completion-group">
                   {showHeaders ? <div className="composer-completion-group-header" role="presentation">{sectionLabel}</div> : null}
                   {section.items.map(({ item, index: idx }) => {
                     const isFav = favoriteSet.has(item.id)
@@ -227,24 +222,22 @@ export function CommandPopover({
                     const favLabel = t(isFav ? 'composer.command.favoriteRemove' : 'composer.command.favoriteAdd', { name: item.label })
                     const pinLabel = t(isPinned ? 'composer.command.pinRemove' : 'composer.command.pinAdd', { name: item.label })
                     return (
-                      <div key={`${section.kind}:${item.id}`} className="composer-command-row">
+                      <div key={`${section.kind}:${item.id}`} className="helmx-completion-row">
                         <UiPopoverItem
                           id={`${effectiveListboxId}-opt-${idx}`}
                           role="option"
                           aria-selected={idx === active}
                           active={idx === active}
+                          icon={item.icon !== undefined ? <HelmxIcon name={item.icon} size={12} /> : undefined}
+                          badge={item.badge !== undefined ? <Badge tone="neutral">{item.badge}</Badge> : undefined}
+                          trailing={item.hint !== undefined ? <span className="popover-item-meta">{item.hint}</span> : undefined}
                           onMouseEnter={() => setActive(idx)}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => commitItem(item)}
                         >
-                          <span className="popover-item-leading">
-                            {item.icon !== undefined ? <HelmxIcon name={item.icon} size={12} className="popover-item-icon" /> : null}
-                            <span className={item.plainLabel ? 'popover-item-label' : 'mono'}>{item.label}</span>
-                            {item.badge !== undefined ? <Badge tone="neutral" className="popover-item-badge">{item.badge}</Badge> : null}
-                          </span>
-                          {item.hint !== undefined ? <span className="popover-item-meta">{item.hint}</span> : null}
+                          <span className={item.plainLabel ? 'popover-item-label' : 'popover-item-label mono'}>{item.label}</span>
                         </UiPopoverItem>
-                        <div className="composer-command-row-actions">
+                        <div className="helmx-completion-row-actions">
                           <IconButton size="xs" variant="ghost" active={isFav} icon="star" label={favLabel} title={favLabel} className="composer-command-fav-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => prefs.toggleFavorite(item.id)} />
                           <IconButton size="xs" variant="ghost" active={isPinned} icon="pin" label={pinLabel} title={pinLabel} className="composer-command-pin-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => prefs.togglePinned(item.id)} />
                         </div>
@@ -447,15 +440,23 @@ export function CompletionPopover({
           {isCategoryDirectory ? t('composer.completion.chooseCategory') : triggerTitle}
         </PopoverHeader>
       )}
-      <div id={effectiveListboxId} ref={listRef} role="listbox" aria-label={t('composer.completion.listAria', { title: lockedCategory?.label ?? triggerTitle })} className="composer-completion-list">
+      <div id={effectiveListboxId} ref={listRef} role="listbox" aria-label={t('composer.completion.listAria', { title: lockedCategory?.label ?? triggerTitle })} className="helmx-completion-list">
         {isCategoryDirectory ? (
           categories.map((category, index) => (
-            <UiPopoverItem key={category.key} id={`${effectiveListboxId}-opt-${index}`} role="option" aria-selected={index === safeActiveIndex} active={index === safeActiveIndex} data-completion-category={category.key} onMouseEnter={() => setActiveIndex(index)} onMouseDown={(e) => e.preventDefault()} onClick={() => onSelectCategory?.(category.key, { clearQuery: false })}>
-              <span className="popover-item-leading">
-                <HelmxIcon name={category.icon ?? defaultIcon} size={13} className="popover-item-icon" />
-                <span className="popover-item-label">{category.label}</span>
-              </span>
-              <HelmxIcon name="chevron-right" size={13} className="composer-completion-chevron" />
+            <UiPopoverItem
+              key={category.key}
+              id={`${effectiveListboxId}-opt-${index}`}
+              role="option"
+              aria-selected={index === safeActiveIndex}
+              active={index === safeActiveIndex}
+              data-completion-category={category.key}
+              icon={category.icon ?? defaultIcon}
+              trailing={<HelmxIcon name="chevron-right" size={13} className="composer-completion-chevron" />}
+              onMouseEnter={() => setActiveIndex(index)}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onSelectCategory?.(category.key, { clearQuery: false })}
+            >
+              <span className="popover-item-label">{category.label}</span>
             </UiPopoverItem>
           ))
         ) : (
@@ -468,15 +469,25 @@ export function CompletionPopover({
                 {matchedCategories.map((category) => {
                   const idx = flatCursor++
                   return (
-                    <UiPopoverItem key={`jump:${category.key}`} id={`${effectiveListboxId}-opt-${idx}`} role="option" aria-selected={idx === safeActiveIndex} active={idx === safeActiveIndex} data-completion-category={category.key} onMouseEnter={() => setActiveIndex(idx)} onMouseDown={(e) => e.preventDefault()} onClick={() => onSelectCategory?.(category.key, { clearQuery: true })}>
-                      <span className="popover-item-leading">
-                        <HelmxIcon name={category.icon ?? defaultIcon} size={13} className="popover-item-icon" />
-                        <span className="popover-item-label">{category.label}</span>
-                      </span>
-                      <span className="composer-completion-category-trailing">
-                        <span className="popover-item-meta">{t('composer.completion.enterGroupHint')}</span>
-                        <HelmxIcon name="chevron-right" size={13} className="composer-completion-chevron" />
-                      </span>
+                    <UiPopoverItem
+                      key={`jump:${category.key}`}
+                      id={`${effectiveListboxId}-opt-${idx}`}
+                      role="option"
+                      aria-selected={idx === safeActiveIndex}
+                      active={idx === safeActiveIndex}
+                      data-completion-category={category.key}
+                      icon={category.icon ?? defaultIcon}
+                      trailing={
+                        <span className="composer-completion-category-trailing">
+                          <span className="popover-item-meta">{t('composer.completion.enterGroupHint')}</span>
+                          <HelmxIcon name="chevron-right" size={13} className="composer-completion-chevron" />
+                        </span>
+                      }
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => onSelectCategory?.(category.key, { clearQuery: true })}
+                    >
+                      <span className="popover-item-label">{category.label}</span>
                     </UiPopoverItem>
                   )
                 })}
@@ -504,12 +515,19 @@ export function CompletionPopover({
                   {group.items.map((entry) => {
                     const idx = flatCursor++
                     return (
-                      <UiPopoverItem key={entry.key} id={`${effectiveListboxId}-opt-${idx}`} role="option" aria-selected={idx === safeActiveIndex} active={idx === safeActiveIndex} onMouseEnter={() => setActiveIndex(idx)} onMouseDown={(e) => e.preventDefault()} onClick={() => onPick(entry)}>
-                        <span className="popover-item-leading">
-                          <HelmxIcon name={entry.item.icon ?? defaultIcon} size={13} className="popover-item-icon" />
-                          <span className="popover-item-label mono">{entry.item.label}</span>
-                        </span>
-                        {entry.item.hint !== undefined ? <span className="popover-item-meta">{entry.item.hint}</span> : null}
+                      <UiPopoverItem
+                        key={entry.key}
+                        id={`${effectiveListboxId}-opt-${idx}`}
+                        role="option"
+                        aria-selected={idx === safeActiveIndex}
+                        active={idx === safeActiveIndex}
+                        icon={entry.item.icon ?? defaultIcon}
+                        trailing={entry.item.hint !== undefined ? <span className="popover-item-meta">{entry.item.hint}</span> : undefined}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => onPick(entry)}
+                      >
+                        <span className="popover-item-label mono">{entry.item.label}</span>
                       </UiPopoverItem>
                     )
                   })}
@@ -559,95 +577,148 @@ export interface ComposerHistorySlotProps {
 interface ComposerHistoryPopoverProps extends ComposerHistorySlotProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  anchorRef?: React.RefObject<HTMLElement | null>
+  anchorRef: React.RefObject<HTMLElement | null>
+  triggerRef?: React.RefObject<HTMLElement | null>
   onReturnFocus: () => boolean
 }
 
-export function ComposerHistoryPopover({ items, disabled = false, open, onOpenChange, anchorRef, onReturnFocus, onSelect }: ComposerHistoryPopoverProps) {
+export function ComposerHistoryPopover({
+  items,
+  open,
+  onOpenChange,
+  anchorRef,
+  triggerRef,
+  onReturnFocus,
+  onSelect,
+}: ComposerHistoryPopoverProps) {
   const { t } = useWebLocale()
+  const listboxId = useId()
   const [query, setQuery] = useState('')
-  const contentRef = useRef<HTMLDivElement | null>(null)
-  const searchInputRef = useRef<HTMLInputElement | null>(null)
-  const interactedOutsideRef = useRef(false)
-  const selectedRef = useRef(false)
 
   const filtered = useMemo(() => {
     const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
     return tokens.length === 0 ? items : items.filter((item) => { const hay = item.text.toLowerCase(); return tokens.every((tok) => hay.includes(tok)) })
   }, [items, query])
 
-  const setOpen = (next: boolean): void => { if (!next) setQuery(''); onOpenChange(next) }
+  const close = useCallback((): void => {
+    setQuery('')
+    onOpenChange(false)
+  }, [onOpenChange])
+
+  const pick = useCallback((item: InputHistoryItem, mode: 'replace' | 'append'): void => {
+    onSelect(item.text, item.references, mode)
+    close()
+  }, [close, onSelect])
+
+  const nav = useListKeyboardNav({
+    count: filtered.length,
+    initialIndex: 0,
+    enabled: open && filtered.length > 0,
+    onSelect: (index) => {
+      const hit = filtered[index]
+      if (hit !== undefined) pick(hit, 'replace')
+    },
+  })
+
+  useEffect(() => {
+    if (open) nav.setActiveIndex(filtered.length > 0 ? 0 : -1)
+    // Reset active option to the top match whenever the popover opens or search query changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, query, filtered.length])
+
+  const activeOptionId = open && filtered.length > 0 && nav.activeIndex >= 0 && nav.activeIndex < filtered.length
+    ? `${listboxId}-opt-${nav.activeIndex}`
+    : undefined
+
+  const handleContainerKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.target instanceof Element && event.target.closest('input, textarea, button') !== null) return
+    nav.onKeyDown(event)
+  }, [nav])
 
   return (
-    <PopoverRoot open={open} onOpenChange={setOpen}>
-      {anchorRef === undefined ? (
-        <PopoverTrigger asChild>
-          <IconButton size="md" variant="ghost" icon="history" disabled={disabled} active={open} label={t('composer.history.buttonTitle')} title={t('composer.history.buttonTitle')} className="composer-history-trigger" />
-        </PopoverTrigger>
+    <CompletionPopoverShell
+      open={open}
+      anchor={anchorRef.current}
+      triggerRef={triggerRef}
+      side="top"
+      align="start"
+      sideOffset={8}
+      collisionPadding={12}
+      preserveFocus={false}
+      className="composer-popover composer-completion-popover composer-history-popover"
+      ariaLabel={t('composer.history.header')}
+      header={
+        <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
+          {t('composer.history.header')}
+        </PopoverHeader>
+      }
+      search={
+        items.length > 0
+          ? {
+              value: query,
+              onChange: setQuery,
+              placeholder: t('composer.history.searchPlaceholder'),
+              ariaLabel: t('composer.history.searchPlaceholder'),
+              onKeyDown: nav.onKeyDown,
+              inputRole: 'combobox',
+              ariaAutocomplete: 'list',
+              ariaControls: listboxId,
+              ariaExpanded: open,
+              ariaActiveDescendant: activeOptionId,
+            }
+          : undefined
+      }
+      contentProps={{ onKeyDown: handleContainerKeyDown }}
+      onReturnFocus={onReturnFocus}
+      onClose={close}
+    >
+      {items.length === 0 || filtered.length === 0 ? (
+        <div id={listboxId} className="helmx-completion-state composer-completion-state" role="status">
+          <EmptyState compact title={t(items.length === 0 ? 'composer.history.empty' : 'composer.history.noMatches')} />
+        </div>
       ) : (
-        <PopoverAnchor virtualRef={anchorRef} />
-      )}
-      <PopoverContent
-        ref={contentRef}
-        tabIndex={-1}
-        portalled
-        side="top"
-        align="start"
-        sideOffset={8}
-        collisionPadding={12}
-        className="composer-popover composer-history-popover"
-        aria-label={t('composer.history.header')}
-        onOpenAutoFocus={(event) => {
-          selectedRef.current = false
-          interactedOutsideRef.current = false
-          event.preventDefault()
-          if (!isCoarseTouchViewport() && items.length > 0) searchInputRef.current?.focus({ preventScroll: true })
-          else contentRef.current?.focus({ preventScroll: true })
-        }}
-        onInteractOutside={() => { interactedOutsideRef.current = true }}
-        onCloseAutoFocus={(event) => {
-          if (interactedOutsideRef.current) { interactedOutsideRef.current = false; return }
-          if (selectedRef.current) { selectedRef.current = false; event.preventDefault(); return }
-          if (anchorRef !== undefined && onReturnFocus()) { event.preventDefault(); return }
-          const active = typeof document !== 'undefined' ? document.activeElement : null
-          if (active !== null && active !== document.body && active !== document.documentElement) event.preventDefault()
-        }}
-        onEscapeKeyDown={(event) => {
-          event.stopPropagation()
-          if (isImeComposing(event)) { event.preventDefault(); return }
-          if (query !== '') { event.preventDefault(); setQuery(''); searchInputRef.current?.focus({ preventScroll: true }) }
-        }}
-      >
-        <PopoverHeader>{t('composer.history.header')}</PopoverHeader>
-        {items.length > 0 ? (
-          <div className="composer-history-search">
-            <SearchBox inputRef={searchInputRef} value={query} onChange={setQuery} clearOnEscape={query !== ''} onCleared={() => searchInputRef.current?.focus({ preventScroll: true })} placeholder={t('composer.history.searchPlaceholder')} aria-label={t('composer.history.searchPlaceholder')} size="sm" />
-          </div>
-        ) : null}
-        {items.length === 0 || filtered.length === 0 ? (
-          <div className="composer-completion-state">
-            <EmptyState compact title={t(items.length === 0 ? 'composer.history.empty' : 'composer.history.noMatches')} />
-          </div>
-        ) : (
-          <div className="composer-history-list" role="list" aria-label={t('composer.history.header')}>
-            {filtered.map((item) => {
-              const refCount = item.references?.length ?? 0
-              const singleLine = item.text.replace(/\s+/g, ' ').trim()
-              const preview = singleLine.length > 120 ? `${singleLine.slice(0, 120)}…` : singleLine
-              const pick = (mode: 'replace' | 'append') => { selectedRef.current = true; onSelect(item.text, item.references, mode); setOpen(false) }
-              return (
-                <div key={item.id} className="composer-history-row" role="listitem">
-                  <UiPopoverItem className="composer-history-item" title={item.text} onClick={() => pick('replace')}>
-                    <span className="composer-history-preview">{preview}</span>
-                    {refCount > 0 ? <Badge tone="neutral" className="popover-item-badge">{t('composer.queue.referencesCount', { count: refCount })}</Badge> : null}
-                  </UiPopoverItem>
-                  <IconButton size="xs" variant="ghost" icon="plus" label={t('composer.history.appendEntry')} title={t('composer.history.appendEntry')} className="composer-history-append-btn" onClick={() => pick('append')} />
+        <div id={listboxId} className="helmx-completion-list" role="listbox" aria-label={t('composer.history.header')}>
+          {filtered.map((item, idx) => {
+            const refCount = item.references?.length ?? 0
+            const singleLine = item.text.replace(/\s+/g, ' ').trim()
+            const preview = singleLine.length > 120 ? `${singleLine.slice(0, 120)}…` : singleLine
+            const isActive = idx === nav.activeIndex
+            return (
+              <div key={item.id} className="helmx-completion-row">
+                <UiPopoverItem
+                  ref={nav.getItemRef(idx)}
+                  id={`${listboxId}-opt-${idx}`}
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={isActive}
+                  active={isActive}
+                  className="composer-history-item"
+                  title={item.text}
+                  trailing={refCount > 0 ? <Badge tone="neutral">{t('composer.queue.referencesCount', { count: refCount })}</Badge> : undefined}
+                  onMouseEnter={() => nav.setActiveIndex(idx)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => pick(item, 'replace')}
+                >
+                  <span className="popover-item-label">{preview}</span>
+                </UiPopoverItem>
+                <div className="helmx-completion-row-actions">
+                  <IconButton
+                    size="xs"
+                    variant="ghost"
+                    icon="plus"
+                    tabIndex={isActive ? 0 : -1}
+                    label={t('composer.history.appendEntry')}
+                    title={t('composer.history.appendEntry')}
+                    className="composer-history-append-btn"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => pick(item, 'append')}
+                  />
                 </div>
-              )
-            })}
-          </div>
-        )}
-      </PopoverContent>
-    </PopoverRoot>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </CompletionPopoverShell>
   )
 }

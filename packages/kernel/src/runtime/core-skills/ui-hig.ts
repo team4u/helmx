@@ -81,14 +81,14 @@ Choose strictly by placement and cardinality. \`TabsVariant\` is \`'underline' |
 
 ### Overlays, Modals, Shortcuts, Composer Pills, and Empty / Loading States
 
-- **Unified Overlay Surface**: \`Popover\`, \`CompletionPopoverShell\`, \`DropdownMenu\`, \`Select\`, \`ModelPicker\` share one surface (\`var(--pop-bg)\`, \`1px solid var(--border)\`, \`--radius-md\`, \`--shadow-lg\`). Use \`<CompletionPopoverShell>\` for non-focus-stealing inline slash/completion popovers (chat composer, Markdown editor, Notes \`[[\`, terminal SendBox), \`<DropdownMenuItem icon description shortcut trailing checked danger>\`, \`<PopoverHeader title subtitle trailing divider>\` + \`<PopoverItem active selected danger icon meta trailing>\`, and \`useListKeyboardNav\`.
+- **Unified Overlay Surface & Input-Attached List Popovers**: \`Popover\`, \`CompletionPopoverShell\`, \`DropdownMenu\`, \`Select\`, \`ModelPicker\` share one surface (\`var(--pop-bg)\`, \`1px solid var(--border)\`, \`--radius-md\`, \`--shadow-lg\`). **Every input/composer-attached list popover**—both non-focus-stealing inline slash/mention/completion menus (chat composer \`/\` & \`@\`/\`#\`/\`:\`, Markdown editor \`/\`, Notes \`[[\`, terminal SendBox) AND interactive searchable pickers attached to an input (such as composer input history)—**MUST use \`@helmx/ui\` \`<CompletionPopoverShell>\`** + \`<PopoverHeader>\` + \`<PopoverItem active selected danger icon badge meta trailing>\` + \`useListKeyboardNav\` (never hand-roll parallel \`<PopoverRoot>\`/\`<PopoverContent>\` shells, private popover sizes, or custom focus/\`Esc\`/touch state machines). Anchor composer popovers uniformly to the input container (\`side="top" align="start"\`). For searchable pickers, pass declarative \`header\`, \`search\` (\`value\`, \`onChange\`, \`placeholder\`, \`onKeyDown\`; renders \`.helmx-completion-search\` + \`<SearchBox size="sm" surface="subtle" />\` and owns desktop vs coarse-touch auto-focus, IME-guarded two-stage \`Esc\`, trigger click-outside toggle, and focus return), \`triggerRef\`, and \`onReturnFocus\`. Use \`.helmx-completion-list\`, \`.helmx-completion-row\` + \`.helmx-completion-row-actions\` for rows with trailing \`xs\` micro-actions (\`tabIndex={-1}\` on \`role="option"\`, \`tabIndex={isActive ? 0 : -1}\` on row actions for single-stop Tab), and \`<DropdownMenuItem icon description shortcut trailing checked danger>\`. Recipe: \`references/patterns.md\` §6.
 - **Desktop Context Menu Alias (\`<PointDropdownMenu>\` + \`useContextMenuTrigger\`)**: For tabs, conversation rows/cards, and collection items that expose a visible \`...\` menu, desktop right-click and keyboard \`ContextMenu\` / \`Shift+F10\` act as a unified shortcut alias sharing the **exact same menu JSX and business state** (import \`PointDropdownMenu\` and \`useContextMenuTrigger\` directly from \`@helmx/ui\`; zero extra DOM when closed, stamps \`data-context-menu-open="true"\` on the active surface without relying on \`:hover\`, restores focus to the primary focusable trigger on \`Esc\` while yielding automatically to follow-up \`<Dialog>\` / \`<ConfirmDialog>\`, and disables interception in batch-selection mode or when zero menu items render). Built-in passthrough guardrails MUST stay intact: (1) editable targets (\`<input>\`, \`<textarea>\`, \`[contenteditable]\`) pass through to the browser native menu; (2) non-empty text selections (\`window.getSelection()\`) inside the surface pass through; (3) pointer \`Shift+Right-click\` always escapes to the native menu (while keyboard \`Shift+F10\` / \`ContextMenu\` anchors to \`getBoundingClientRect()\` bottom-left instead of \`(0, 0)\`); (4) nested rows/trees stop propagation on interception so child right-click never triggers a parent menu, and React synthetic events bubbling from portalled overlays (\`!currentTarget.contains(target)\`) are bypassed automatically.
 - **Text Selection Action Bar (\`<SelectionAskBar>\` + \`useSelectionAsk\`)**: Read-only prose, Markdown/file/artifact previews, and diff surfaces that support asking AI about highlighted text MUST use \`@helmx/ui\` \`<SelectionAskBar>\` + \`useSelectionAsk\`—**never inject in-flow top selection banners that shift document layout**. Renders a single minimal \`sm (28px)\` \`primary\` \`sparkles\` \`"Ask AI"\` / \`"问 AI"\` button inside a Quiet Surface floating bar (\`--pop-bg\`, \`blur(12px)\`, \`1px var(--border)\`, \`--shadow-md\`) anchored to the first visible \`Range.getClientRects()\` fragment above the selection (auto-flips below near top edge, measures actual width/height for viewport clamping, suppresses during mouse drag, auto-dismisses on ancestor scroll, preserves selection on \`pointerdown\`/\`mousedown\`, and clears DOM selection on action or stack-aware \`Esc\` that yields to higher overlays/popovers/foreign panels without closing an owning \`<ModalDialog>\`). On touch/pen or \`<= 680px\` viewports, switches automatically with 180ms debounce and a \`sm\` \`ghost\` \`×\` dismiss \`<IconButton>\` to \`'touch-floating'\` below the last visible line (clearing native OS selection handles with 40px gap, or 76px when the OS flips its callout menu below a top-edge selection), falling back to \`visualViewport\`-aware \`'bottom-dock'\` when the soft keyboard is open or an oversized selection leaves no room below. Recipe: \`references/patterns.md\` §9.
 - **Focus hand-off**: \`DialogContent\` / \`ModalDialog\` restores prior focus on close; call \`preventDefault()\` in \`onCloseAutoFocus\` when moving focus elsewhere, never leaving focus on \`<body>\`.
 - **Roving lists, card grids & zoomable canvases**: \`<List>\`, \`<CardGrid>\`, \`<TriageCardGrid>\`, and \`<WorkingSetList>\` enable single-stop WAI-ARIA roving by default (\`keyboardNav = true\`): Tab lands once, \`ArrowUp\`/\`ArrowDown\` (4-way in \`CardGrid\`/\`TriageCardGrid\`) move across triggers, \`ArrowRight\`/\`ArrowLeft\` step into/back from trailing actions (\`tabIndex={-1}\`). Never nest interactive elements, set positive \`tabIndex > 0\`, or unconditionally call \`e.stopPropagation()\` in \`onKeyDown\`. \`<ZoomPanStage>\` exposes \`tabIndex={0}\` + \`role="region"\` for arrow-key panning and \`+\`/\`-\`/\`0\` zoom.
 - **Plugin keyboard commands**: Register via \`ctx.ui.command({ id, title, shortcut, screenIds?, target: 'command:<id>' })\` and consume with \`usePluginCommand(commandId, handler, { enabled?, containerRef? })\` (auto-gated on \`useScreenTabHost().active\` and \`[data-helmx-panel]\`), or use container \`onKeyDown\`. Raw \`window\`/\`document\`/\`globalThis.addEventListener('keydown'|'keyup', ...)\` is forbidden in plugins (sole narrow opt-out \`// helmx-hygiene-allow(no-raw-global-keydown-in-plugin): <reason>\` for capture recorders / non-focusable overlays gating \`screenActive\`, visibility, and IME).
 - **\`<ModalDialog>\` & \`<Kbd>\`**: Use \`<ModalDialog size="sm|md|lg|fullscreen">\` (never retired \`.modal-*\`: \`.modal-backdrop\`, \`.modal-confirm\`, \`.modal-header\`, \`.modal-title\`, \`.modal-body\`, \`.modal-footer\`, \`.modal-fullscreen\`); pass \`dockable\` on read-only previews, omit on forms/confirmations. Use \`<Kbd size="sm|md" desktopOnly?>\` instead of \`.kbd-hint\`.
-- **Composer Status Row & Toolbar Pills**: In \`.composer-status-row\` (\`COMPOSER_STATUS_SLOT\`), read-only telemetry stays plain text; clickable indicators use \`22px\` \`.helmx-toolbar-pill\` (\`--accent|--warn|--err\`, \`-main\`, \`-clear\`; \`--accent\` for active mode toggles in \`COMPOSER_TOOLBAR_SLOT\`).
+- **Composer Status Row, Quick Triggers & Toolbar Pills**: Side-by-side composer toolbar icon triggers (\`+\`, \`@\`, \`/\`, history, expand) MUST share \`size="sm"\` (\`28px\`) and use neutral \`data-state="open"\` (\`--bg-muted\` + \`--fg\`) while their menu/popover is open—never pass \`active\` (\`--accent\`) for transient popover open state. In \`.composer-status-row\` (\`COMPOSER_STATUS_SLOT\`), read-only telemetry stays plain text; clickable indicators use \`22px\` \`.helmx-toolbar-pill\` (\`--accent|--warn|--err\`, \`-main\`, \`-clear\`; \`--accent\` reserved for persistent active mode toggles in \`COMPOSER_TOOLBAR_SLOT\`).
 - **Empty, Loading & View-State Persistence**: Always use \`<EmptyState compact|prominent>\` and \`<LoadingState>\`. Raw \`localStorage\`/\`sessionStorage\` is forbidden—use \`usePersistedState<T>(key, initialValue, { tier, scopeKey, parse, debounceMs })\` (\`'local'\` durable, \`'session'\` per-tab, \`'hybrid'\` host \`WorkspaceScene\` only; \`scopeKey: 'conv:<id>'\` for auto-GC) or \`<ScreenSection collapsible persistKey="..." persistTier?="local|session">\`.
 
 ## 4. Stage and List Archetypes (5 First-Class + Domain-Extensible)
@@ -145,7 +145,7 @@ Core System Centers, Conversation Overview, and Plugin Screens share ONE \`<Scre
 - [ ] **Buttons & Tabs**: zero \`variant="default"\`; max 1 \`primary\` per focus zone (rightmost); \`<TabStrip variant="workspace|panel">\` for closable tabs (\`useScreenTabHost()\` on \`workspaceTabs\`); \`underline\` + \`<TabsList scrollable>\` ONLY for static dividers; \`segmented\` (\`flex-shrink: 0\`) for 2–5 modes; \`pills\` + \`<TabCount>\` for filters.
 - [ ] **Compact toolbars (\`<PaneToolbar>\`), selection bar (\`<SelectionAskBar>\`) & \`<Screen>\` shell**: \`<ScreenToolbar>\` ONLY for full-screen \`<Screen toolbar>\` (left filter, right \`SearchBox\`; view actions in \`<Screen actions>\`); reader/preview/modal (\`<ModalDialog toolbar>\`)/workbench toolbars use \`<PaneToolbar start meta actions />\` (zero bespoke CSS / \`ResizeObserver\`), enforcing \`@container (max-width: 680px)\` P0–P3 priority (\`start\` \`SegmentedControl\` \`flex-shrink: 0\`, P1 \`actions\` \`.pane-action-label\` / \`<CopyButton responsiveLabel />\` \`28×28\` collapse, P2 \`.helmx-pane-toolbar-title\`, P3 \`meta\` Row 2 drop only when \`start\` exists); read-only text-selection Ask AI uses \`<SelectionAskBar>\` + \`useSelectionAsk\` (floating above selection on desktop, \`'touch-floating'\` below selection / \`visualViewport\` \`'bottom-dock'\` on touch/\`<= 680px\`; never in-flow top banners).
 - [ ] **Timeline & Execution Cards**: single-line timeline cards use \`<TimelineRow>\` (\`disclosure={props.disclosure}\`, jumps via \`navigation\`, \`<TimelineRowAction>\` in \`actions\`, no \`.trace-row*\`); workbench units use \`<ExecutionCard>\` + \`<ModelBadge>\` (zero header/tray Abort buttons).
-- [ ] **SDK primitives & zero retired classes**: zero native \`<select>\`, \`<input type="search">\`, or hand-rolled overlays; zero legacy \`.btn*\`, \`.input*\`, \`.section-flat\`, \`.form-grid\`, \`.kv-list\`, \`.card\`, \`.tabs-bar\`, \`.tab-btn\`, \`modal\`/\`modal-*\`, \`.dropdown-panel\`, \`.kbd-hint\`, \`.primary-drawer-icon-wrap\`; use \`<EmptyState compact|prominent>\` and \`<LoadingState>\`.
+- [ ] **SDK primitives, input popovers & zero retired classes**: zero native \`<select>\`, \`<input type="search">\`, or hand-rolled overlays; every input/composer-attached list popover (inline completion and searchable history/pickers) uses \`<CompletionPopoverShell>\` + \`<PopoverHeader>\` + \`<PopoverItem icon? badge? meta? trailing?>\` + \`useListKeyboardNav\` (never raw \`<PopoverRoot>/<PopoverContent>\` or private \`.composer-history-*\` layout CSS); composer toolbar icon triggers share \`size="sm"\` with neutral \`data-state="open"\`; zero legacy \`.btn*\`, \`.input*\`, \`.section-flat\`, \`.form-grid\`, \`.kv-list\`, \`.card\`, \`.tabs-bar\`, \`.tab-btn\`, \`modal\`/\`modal-*\`, \`.dropdown-panel\`, \`.kbd-hint\`, \`.primary-drawer-icon-wrap\`; use \`<EmptyState compact|prominent>\` and \`<LoadingState>\`.
 - [ ] **Height parity, status & \`DetailDrawer\`**: \`md (32px)\` forms, \`sm (28px)\` topbars/toolbars/narrow panels, \`xs (22px)\` row micro-actions / \`SelectCard\` footers / \`.helmx-toolbar-pill\`; constant right-side \`StatusLight\` (6px); \`DetailDrawer\` + \`useScreenDrawer\` (\`46px\` icon-free header, \`initialFocus="first-field"\` + \`onSubmit\` on forms, \`size="sm"\` footer with \`danger\` + \`<ConfirmDialog danger>\`); \`< 560px\` panels forbid \`CardGrid\` and \`> 3\` \`DataTable\` columns.
 - [ ] **Keyboard, persistence & CSS hygiene**: 2-token subtle focus rings (zero \`focus-ring-erasure\`), zero \`tabIndex > 0\` / nested interactive / unconditional \`stopPropagation()\` in \`onKeyDown\` / raw global plugin \`keydown\`; \`ctx.ui.command\` + \`usePluginCommand\`; zero raw \`localStorage\`/\`sessionStorage\` (use \`usePersistedState\` / \`<ScreenSection persistKey>\`); \`:hover\` inside \`@media (hover: hover)\`; semantic tokens, Fast Refresh, SSR safe.
 - [ ] **Verification**: \`helmx plugins doctor <dir> --json\` (external) or \`pnpm verify\` (in-repo).
@@ -603,25 +603,14 @@ export function SavePresetModal({ open, saving, activeMode, onModeChange, onSave
             <IconButton icon="more-horizontal" size="sm" variant="ghost" label="Preset options" />
           </DropdownMenuTrigger>
           <DropdownMenuContent portalled align="end">
-            <DropdownMenuItem icon="layout-list" description="Dense single-line rows" shortcut={<Kbd size="sm" desktopOnly>1</Kbd>} checked={activeMode === 'compact'} onSelect={() => onModeChange('compact')}>
-              Compact density
-            </DropdownMenuItem>
-            <DropdownMenuItem icon="rows-3" description="Show descriptions and tags" shortcut={<Kbd size="sm" desktopOnly>2</Kbd>} checked={activeMode === 'detailed'} onSelect={() => onModeChange('detailed')}>
-              Detailed density
-            </DropdownMenuItem>
+            <DropdownMenuItem icon="layout-list" description="Dense single-line rows" shortcut={<Kbd size="sm" desktopOnly>1</Kbd>} checked={activeMode === 'compact'} onSelect={() => onModeChange('compact')}>Compact density</DropdownMenuItem>
+            <DropdownMenuItem icon="rows-3" description="Show descriptions and tags" shortcut={<Kbd size="sm" desktopOnly>2</Kbd>} checked={activeMode === 'detailed'} onSelect={() => onModeChange('detailed')}>Detailed density</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem icon="rotate-ccw" danger onSelect={onReset}>Reset to defaults</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       }
-      footer={
-        <>
-          <span className="text-muted">Press <Kbd size="sm" desktopOnly>Esc</Kbd> to close</span>
-          <div className="flex-1" />
-          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>Cancel</Button>
-          <Button variant="primary" size="sm" icon="check" pending={saving} disabled={name.trim() === ''} onClick={() => onSave(name.trim())}>Save</Button>
-        </>
-      }
+      footer={<><span className="text-muted">Press <Kbd size="sm" desktopOnly>Esc</Kbd> to close</span><div className="flex-1" /><Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>Cancel</Button><Button variant="primary" size="sm" icon="check" pending={saving} disabled={name.trim() === ''} onClick={() => onSave(name.trim())}>Save</Button></>}
     >
       <Stack gap="md">
         <Tabs value={tab} onValueChange={(next) => setTab(next === 'browse' ? 'browse' : 'save')} variant="underline">
@@ -631,9 +620,7 @@ export function SavePresetModal({ open, saving, activeMode, onModeChange, onSave
           </TabsList>
         </Tabs>
         {tab === 'save' ? (
-          <Field label="Preset Name" required>
-            <Input value={name} disabled={saving} placeholder="e.g. active-errors" onChange={(e) => setName(e.target.value)} />
-          </Field>
+          <Field label="Preset Name" required><Input value={name} disabled={saving} placeholder="e.g. active-errors" onChange={(e) => setName(e.target.value)} /></Field>
         ) : (
           <SearchBox size="sm" surface="subtle" value={filter} onChange={setFilter} placeholder="Filter saved presets..." ariaLabel="Filter saved presets" />
         )}
@@ -643,99 +630,61 @@ export function SavePresetModal({ open, saving, activeMode, onModeChange, onSave
 }
 \`\`\`
 
-## 6. Interactive Popover List, Collapsible Sections, \`BatchBar\`, and \`MasterDetail\`
+## 6. Interactive List Popover (\`CompletionPopoverShell\`), Collapsible Sections, \`BatchBar\`, and \`MasterDetail\`
 
-Compose \`<MasterDetail>\` inside \`<Screen layout="full-bleed">\`, collapsible \`<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>\` + \`<BatchBar>\`, and \`<PopoverHeader>\` + \`<PopoverItem>\` + \`useListKeyboardNav\`.
+Compose \`<MasterDetail>\` inside \`<Screen layout="full-bleed">\`, collapsible \`<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>\` + \`<BatchBar>\`, and \`<CompletionPopoverShell header search triggerRef>\` + \`<PopoverItem>\` + \`.helmx-completion-row\` + \`useListKeyboardNav\` (mandatory for all composer/input list popovers; never hand-roll raw \`<PopoverRoot>\`/\`<PopoverContent>\`).
 
 \`\`\`tsx
-import { useState, type ReactNode } from 'react'
-import {
-  BatchBar, Button, EmptyState, Kbd, List, ListRow, MasterDetail, Popover, PopoverContent,
-  PopoverHeader, PopoverItem, PopoverTrigger, Screen, ScreenSection, ScreenToolbar,
-  SearchBox, useListKeyboardNav,
-} from '@helmx/ui'
+import { useRef, useState, type ReactNode } from 'react'
+import { BatchBar, Button, CompletionPopoverShell, EmptyState, IconButton, Kbd, List, ListRow, MasterDetail, PopoverHeader, PopoverItem, Screen, ScreenSection, ScreenToolbar, useListKeyboardNav } from '@helmx/ui'
 
 interface WorkspaceItem { id: string; name: string; path: string }
 
 export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): ReactNode {
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [activeId, setActiveId] = useState<string | null>(items[0]?.id ?? null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [query, setQuery] = useState('')
-
   const filtered = items.filter((item) => item.name.toLowerCase().includes(query.toLowerCase()))
-  const pickItem = (id: string): void => { setActiveId(id); setPickerOpen(false) }
-  const nav = useListKeyboardNav({
-    count: filtered.length,
-    enabled: pickerOpen,
-    onSelect: (idx) => { const picked = filtered[idx]; if (picked !== undefined) pickItem(picked.id) },
-  })
+  const closePicker = (): void => { setQuery(''); setPickerOpen(false) }
+  const pickItem = (id: string): void => { setActiveId(id); closePicker() }
+  const nav = useListKeyboardNav({ count: filtered.length, initialIndex: 0, enabled: pickerOpen, onSelect: (i) => { const hit = filtered[i]; if (hit) pickItem(hit.id) } })
   const selectedItem = items.find((item) => item.id === activeId)
+  const search = { value: query, onChange: setQuery, placeholder: 'Filter files...', onKeyDown: nav.onKeyDown }
 
   return (
-    <Screen
-      layout="full-bleed"
-      title="Workspace Files"
-      toolbar={
-        <ScreenToolbar
-          actions={
-            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-              <PopoverTrigger asChild><Button size="sm">Quick jump</Button></PopoverTrigger>
-              <PopoverContent align="end">
-                <PopoverHeader divider title="Jump to file" trailing={<Kbd size="sm">Enter</Kbd>} />
-                <SearchBox size="sm" surface="subtle" value={query} onChange={setQuery} onKeyDown={nav.onKeyDown} placeholder="Filter files..." ariaLabel="Filter files" />
-                {filtered.map((item, idx) => (
-                  <PopoverItem
-                    key={item.id}
-                    ref={nav.getItemRef(idx)}
-                    icon="file-text"
-                    meta={item.path}
-                    active={idx === nav.activeIndex}
-                    selected={item.id === activeId}
-                    onMouseEnter={() => nav.setActiveIndex(idx)}
-                    onClick={() => pickItem(item.id)}
-                  >
-                    {item.name}
+    <Screen layout="full-bleed" title="Workspace Files" toolbar={
+      <ScreenToolbar actions={<>
+        <Button ref={triggerRef} size="sm" data-state={pickerOpen ? 'open' : 'closed'} aria-expanded={pickerOpen} onClick={() => setPickerOpen((v) => !v)}>Quick jump</Button>
+        <CompletionPopoverShell open={pickerOpen} anchor={triggerRef.current} triggerRef={triggerRef} align="end" preserveFocus={false} ariaLabel="Jump to file" header={<PopoverHeader trailing={<Kbd size="sm" desktopOnly>Enter</Kbd>}>Jump to file</PopoverHeader>} search={search} onClose={closePicker}>
+          <div className="helmx-completion-list" role="listbox" aria-label="Jump to file">
+            {filtered.map((item, idx) => {
+              const isActive = idx === nav.activeIndex
+              return (
+                <div key={item.id} className="helmx-completion-row">
+                  <PopoverItem ref={nav.getItemRef(idx)} role="option" tabIndex={-1} icon="file-text" meta={item.path} active={isActive} selected={item.id === activeId} onMouseEnter={() => nav.setActiveIndex(idx)} onClick={() => pickItem(item.id)}>
+                    <span className="popover-item-label">{item.name}</span>
                   </PopoverItem>
-                ))}
-              </PopoverContent>
-            </Popover>
-          }
-        >
-          {selectedIds.length > 0 && (
-            <BatchBar
-              selectedCount={selectedIds.length}
-              selectedLabel={\`\${selectedIds.length} selected\`}
-              onExit={() => setSelectedIds([])}
-              actions={<Button size="sm" onClick={() => setSelectedIds([])}>Clear</Button>}
-            />
-          )}
-        </ScreenToolbar>
-      }
-    >
-      <MasterDetail
-        masterWidth={300}
-        masterLabel="File list"
-        detailLabel="File details"
-        mobilePane={selectedItem ? 'detail' : 'master'}
+                  <div className="helmx-completion-row-actions">
+                    <IconButton size="xs" variant="ghost" icon="plus" tabIndex={isActive ? 0 : -1} label="Select file" onClick={() => setSelectedIds((p) => (p.includes(item.id) ? p : [...p, item.id]))} />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </CompletionPopoverShell>
+      </>}>
+        {selectedIds.length > 0 && <BatchBar selectedCount={selectedIds.length} selectedLabel={\`\${selectedIds.length} selected\`} onExit={() => setSelectedIds([])} actions={<Button size="sm" onClick={() => setSelectedIds([])}>Clear</Button>} />}
+      </ScreenToolbar>
+    }>
+      <MasterDetail masterWidth={300} masterLabel="File list" detailLabel="File details" mobilePane={selectedItem ? 'detail' : 'master'}
         master={
           <ScreenSection collapsible persistKey="changed-files" persistTier="local" rule title="Changed files" count={filtered.length}>
-            <List density="compact">
-              {filtered.map((item) => (
-                <ListRow key={item.id} title={item.name} meta={item.path} selected={item.id === activeId} onSelect={() => setActiveId(item.id)} />
-              ))}
-            </List>
+            <List density="compact">{filtered.map((item) => <ListRow key={item.id} title={item.name} meta={item.path} selected={item.id === activeId} onSelect={() => setActiveId(item.id)} />)}</List>
           </ScreenSection>
         }
-        detail={
-          selectedItem ? (
-            <ScreenSection title={selectedItem.name}>
-              <div className="mono text-muted">{selectedItem.path}</div>
-            </ScreenSection>
-          ) : (
-            <EmptyState compact title="Select a file" />
-          )
-        }
+        detail={selectedItem ? <ScreenSection title={selectedItem.name}><div className="mono text-muted">{selectedItem.path}</div></ScreenSection> : <EmptyState compact title="Select a file" />}
       />
     </Screen>
   )
@@ -755,17 +704,11 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
   const running = props.status === 'running'
   const failed = props.status === 'error' || props.isError === true
   return (
-    <TimelineRow
-      title="Update steps"
-      icon={running ? 'loader' : 'check-square'}
-      spinning={running}
-      error={failed}
-      summary={failed ? String(props.result ?? '').split(/\\r?\\n/, 1)[0] : '2 of 3 done'}
-      disclosure={props.disclosure}
+    <TimelineRow title="Update steps" icon={running ? 'loader' : 'check-square'} spinning={running} error={failed}
+      summary={failed ? String(props.result ?? '').split(/\\r?\\n/, 1)[0] : '2 of 3 done'} disclosure={props.disclosure}
       status={<Badge tone="accent" mono>2/3</Badge>}
       statusLight={<StatusLight tone={failed ? 'failed' : running ? 'working' : 'done'} label={failed ? 'Failed' : running ? 'Running' : 'Done'} />}
-      trailing={props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined}
-    />
+      trailing={props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined} />
   )
 }
 \`\`\`
@@ -781,43 +724,15 @@ Use \`<PaneToolbar start meta actions />\` for secondary, reader, preview, modal
 import { useState, type ReactNode } from 'react'
 import { Badge, Button, CopyButton, PaneToolbar, SegmentedControl, formatBytes } from '@helmx/ui'
 
-interface DocumentReaderHeaderProps {
-  filePath: string; content: string; byteLength: number; lineCount: number; onDownload: () => void
-}
+interface DocumentReaderHeaderProps { filePath: string; content: string; byteLength: number; lineCount: number; onDownload: () => void }
 
 export function DocumentReaderHeader({ filePath, content, byteLength, lineCount, onDownload }: DocumentReaderHeaderProps): ReactNode {
   const [mode, setMode] = useState<'rendered' | 'source'>('rendered')
-
   return (
-    <PaneToolbar
-      label="Document actions"
-      surface="subtle"
-      border="bottom"
-      start={
-        <SegmentedControl
-          size="sm"
-          aria-label="View mode"
-          value={mode}
-          onValueChange={(next) => setMode(next === 'source' ? 'source' : 'rendered')}
-          items={[{ value: 'rendered', label: 'Rendered' }, { value: 'source', label: 'Source' }]}
-        />
-      }
-      meta={
-        <>
-          <span className="helmx-pane-toolbar-title mono" title={filePath}>{filePath}</span>
-          <Badge tone="neutral" mono>{formatBytes(byteLength)}</Badge>
-          <Badge tone="neutral" mono>{lineCount} lines</Badge>
-        </>
-      }
-      actions={
-        <>
-          <CopyButton text={content} label="Copy" responsiveLabel />
-          <Button variant="secondary" size="sm" icon="download" aria-label="Download file" onClick={onDownload}>
-            <span className="pane-action-label">Download</span>
-          </Button>
-        </>
-      }
-    />
+    <PaneToolbar label="Document actions" surface="subtle" border="bottom"
+      start={<SegmentedControl size="sm" aria-label="View mode" value={mode} onValueChange={(n) => setMode(n === 'source' ? 'source' : 'rendered')} items={[{ value: 'rendered', label: 'Rendered' }, { value: 'source', label: 'Source' }]} />}
+      meta={<><span className="helmx-pane-toolbar-title mono" title={filePath}>{filePath}</span><Badge tone="neutral" mono>{formatBytes(byteLength)}</Badge><Badge tone="neutral" mono>{lineCount} lines</Badge></>}
+      actions={<><CopyButton text={content} label="Copy" responsiveLabel /><Button variant="secondary" size="sm" icon="download" aria-label="Download file" onClick={onDownload}><span className="pane-action-label">Download</span></Button></>} />
   )
 }
 \`\`\`
@@ -833,45 +748,18 @@ Use \`<SelectionAskBar>\` + \`useSelectionAsk\` on every read-only prose, Markdo
 import { useEffect, useRef, type ReactNode } from 'react'
 import { SelectionAskBar, useSelectionAsk } from '@helmx/ui'
 
-interface ReaderSelectionSurfaceProps {
-  docKey: string
-  active?: boolean
-  onAskSelection: (text: string) => void
-  children: ReactNode
-}
+interface ReaderSelectionSurfaceProps { docKey: string; active?: boolean; onAskSelection: (text: string) => void; children: ReactNode }
 
-export function ReaderSelectionSurface({
-  docKey,
-  active = true,
-  onAskSelection,
-  children,
-}: ReaderSelectionSurfaceProps): ReactNode {
+export function ReaderSelectionSurface({ docKey, active = true, onAskSelection, children }: ReaderSelectionSurfaceProps): ReactNode {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const selectionAsk = useSelectionAsk({ containerRef, enabled: active })
-
-  useEffect(() => {
-    selectionAsk.clear(false)
-  }, [docKey, selectionAsk.clear])
-
-  const handleAsk = (selected: string): void => {
-    selectionAsk.clear(true)
-    onAskSelection(selected)
-  }
+  useEffect(() => { selectionAsk.clear(false) }, [docKey, selectionAsk.clear])
+  const handleAsk = (selected: string): void => { selectionAsk.clear(true); onAskSelection(selected) }
 
   return (
     <>
-      <div ref={containerRef} {...selectionAsk.containerProps}>
-        {children}
-      </div>
-      <SelectionAskBar
-        open={selectionAsk.open}
-        selectionText={selectionAsk.text}
-        placement={selectionAsk.placement}
-        anchorRect={selectionAsk.anchorRect}
-        active={active}
-        onAskSelection={handleAsk}
-        onDismiss={() => selectionAsk.clear(true)}
-      />
+      <div ref={containerRef} {...selectionAsk.containerProps}>{children}</div>
+      <SelectionAskBar open={selectionAsk.open} selectionText={selectionAsk.text} placement={selectionAsk.placement} anchorRect={selectionAsk.anchorRect} active={active} onAskSelection={handleAsk} onDismiss={() => selectionAsk.clear(true)} />
     </>
   )
 }
