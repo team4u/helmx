@@ -1,15 +1,18 @@
-/** Declarative action directive resolution (pure logic): `helmx:action`, `helmx:open`, `helmx:send`. */
+/** Declarative action directive resolution (pure logic): `helmx:action`, `helmx:open`, `helmx:send`, `state:set`, `state:reset`. */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import { evaluateSpecValue, type EvalScope } from './evaluator.js'
+import { isSafeStateKey } from './primitive-context.ts'
 import { jrCopy, jrTr } from './copy.ts'
 
 type WhenBusyMode = 'steer' | 'followUp' | 'reject'
 const WHEN_BUSY_MODES = new Set<string>(['steer', 'followUp', 'reject'])
 
-type ResolvedSpecDirective =
-  | { kind: 'action'; actionId: string; pluginId?: string; input: Record<string, unknown> }
+export type ResolvedSpecDirective =
+  | { kind: 'action'; actionId: string; pluginId?: string; input: Record<string, unknown>; resultKey?: string; secret?: boolean }
   | { kind: 'open'; target: string; split: boolean }
-  | { kind: 'send'; conversationId: number; text: string; whenBusy?: WhenBusyMode }
+  | { kind: 'send'; conversationId: number; text: string; whenBusy?: WhenBusyMode; secret?: boolean }
+  | { kind: 'state:set'; key: string; value: unknown }
+  | { kind: 'state:reset'; key?: string }
 
 const safeConversationId = (v: unknown): number | null =>
   typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null
@@ -38,13 +41,21 @@ export function resolveSpecAction(
   const action = raw as Record<string, unknown>
   const type = action['type']
 
+  if (type === 'state:set' || type === 'state:reset') return resolveStateDirective(action, scope, locale)
+
   if (type === 'helmx:action') {
     const actionId = action['actionId']
     if (typeof actionId !== 'string' || !actionId.trim()) return { kind: 'invalid', message: jrCopy('actionMissingId', locale) }
     const inputRaw = evaluateSpecValue(action['input'] ?? {}, scope)
     const input = inputRaw !== null && typeof inputRaw === 'object' && !Array.isArray(inputRaw) ? (inputRaw as Record<string, unknown>) : {}
     const pluginId = typeof action['pluginId'] === 'string' && action['pluginId'] !== '' ? action['pluginId'] : undefined
-    return { kind: 'action', actionId, ...(pluginId ? { pluginId } : {}), input }
+    let resultKey: string | undefined
+    if (action['resultKey'] !== undefined) {
+      // A resultKey must be a safe top-level name: it becomes `$result.<key>` and is read by every binding.
+      if (!isSafeStateKey(action['resultKey'])) return { kind: 'invalid', message: jrTr(locale, `helmx:action resultKey is invalid (${String(action['resultKey'])}); expected a top-level identifier`, `helmx:action 的 resultKey 无效（${String(action['resultKey'])}）：应为顶层标识符`) }
+      resultKey = action['resultKey']
+    }
+    return { kind: 'action', actionId, ...(pluginId ? { pluginId } : {}), input, ...(resultKey !== undefined ? { resultKey } : {}), ...(action['secret'] === true ? { secret: true } : {}) }
   }
 
   if (type === 'helmx:open') {
@@ -81,8 +92,59 @@ export function resolveSpecAction(
     return {
       kind: 'send', conversationId, text,
       ...(typeof whenBusyRaw === 'string' && WHEN_BUSY_MODES.has(whenBusyRaw) ? { whenBusy: whenBusyRaw as WhenBusyMode } : {}),
+      ...(action['secret'] === true ? { secret: true } : {}),
     }
   }
 
   return { kind: 'invalid', message: jrTr(locale, `Unknown action type: ${String(type)}`, `未知的动作类型: ${String(type)}`) }
+}
+
+/** Local state directives: evaluated against the current scope, no host round trip. */
+function resolveStateDirective(
+  action: Record<string, unknown>,
+  scope: EvalScope,
+  locale: HelmxLocale,
+): ResolvedSpecDirective | { kind: 'invalid'; message: string } {
+  const key = action['key']
+  if (action['type'] === 'state:reset' && (key === undefined || key === null)) return { kind: 'state:reset' }
+  if (!isSafeStateKey(key)) {
+    return { kind: 'invalid', message: jrTr(locale, `${String(action['type'])} key is invalid (${String(key)}); expected a top-level identifier`, `${String(action['type'])} 的 key 无效（${String(key)}）：应为顶层标识符`) }
+  }
+  if (action['type'] === 'state:reset') return { kind: 'state:reset', key }
+  if (!Object.prototype.hasOwnProperty.call(action, 'value')) {
+    return { kind: 'invalid', message: jrTr(locale, 'state:set requires a value', 'state:set 缺少 value') }
+  }
+  // A missing template path evaluates to undefined; writing `undefined` would silently erase the key, so reject it.
+  const value = evaluateSpecValue(action['value'], scope)
+  if (value === undefined) {
+    return { kind: 'invalid', message: jrTr(locale, `state:set value for "${key}" evaluated to undefined (a template path is missing)`, `state:set 的 "${key}" 的 value 求值为 undefined（模板路径缺失）`) }
+  }
+  return { kind: 'state:set', key, value }
+}
+
+export interface RefreshDirective {
+  kind: 'refresh'
+  actionId: string
+  pluginId?: string
+  input: Record<string, unknown>
+  resultKey: string
+}
+
+/**
+ * Root `refresh: { type:'helmx:action', actionId, pluginId?, input?, resultKey }` (#38): only `helmx:action` with a
+ * `resultKey` is accepted. `helmx:send`, arrays and missing `resultKey` are rejected so the toolbar never shows a
+ * refresh button that cannot produce an in-place snapshot update.
+ */
+export function resolveRefreshDirective(
+  raw: unknown,
+  scope: EvalScope,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): RefreshDirective | { kind: 'invalid'; message: string } | null {
+  if (raw === undefined || raw === null) return null
+  const resolved = resolveSpecAction(raw, scope, undefined, locale)
+  if (resolved.kind === 'invalid') return resolved
+  if (resolved.kind !== 'action' || resolved.resultKey === undefined) {
+    return { kind: 'invalid', message: jrTr(locale, 'refresh must be a helmx:action directive with resultKey', 'refresh 必须是带 resultKey 的 helmx:action 指令') }
+  }
+  return { kind: 'refresh', actionId: resolved.actionId, ...(resolved.pluginId !== undefined ? { pluginId: resolved.pluginId } : {}), input: resolved.input, resultKey: resolved.resultKey }
 }
