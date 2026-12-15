@@ -1416,6 +1416,15 @@
       ]
     },
     {
+      "qualifiedId": "builtin:json-render:validate_spec",
+      "visibility": "public",
+      "inputFields": [
+        "checkActions",
+        "spec",
+        "specJson"
+      ]
+    },
+    {
       "qualifiedId": "builtin:magpie:quota",
       "visibility": "public",
       "inputFields": [

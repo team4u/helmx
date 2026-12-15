@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { PLUGIN_CLIENT_CSS_EXPORT, isAbsoluteTargetPath, type PluginClientNpmRoot } from '@helmx/protocol';
 import type { OnResolveResult, Plugin as EsbuildPlugin } from 'esbuild';
-import { findPackageDirOf, isInside, isInsideClientSource, isRegularFile, realpathOrNull } from './client-paths.js';
+import { findPackageDirOf, isInside, isInsideClientNodeModules, isInsideClientSource, isRegularFile, realpathOrNull } from './client-paths.js';
 
 export const CLIENT_SHARED_EXTERNALS = [
   'react',
@@ -92,6 +92,21 @@ function readExportTarget(val: unknown): string | null {
     return typeof def === 'string' ? def : null;
   }
   return null;
+}
+
+/**
+ * Plugin-level shared contract files: `clientRoot` is `<pluginDir>/client`; a client module may import a
+ * **direct child `.ts`/`.js` file of `<pluginDir>`** (e.g. `../contracts.js`; `.js` covers compiled dist layout) so that the
+ * browser bundle and the server-side plugin entry share one pure-TS contract (no React, no CSS). Restricted to direct
+ * children to keep the boundary tight: no deeper `../`, no `node_modules`, no `.tsx`/`.css`, and only when the importer
+ * itself lives inside `clientRoot`. Symlink escapes still resolve through realpath and therefore fall outside `<pluginDir>`.
+ */
+const SHARED_CONTRACT_EXT = /\.(?:ts|js)$/i;
+function isPluginSharedContract(rootReal: string, real: string | null): boolean {
+  if (!real) return false;
+  const pluginDir = dirname(rootReal);
+  if (pluginDir === rootReal || pluginDir === dirname(pluginDir)) return false;
+  return dirname(real) === pluginDir && isRegularFile(real) && !isInsideClientNodeModules(pluginDir, real) && SHARED_CONTRACT_EXT.test(real);
 }
 
 export function containmentPlugin(
@@ -239,6 +254,7 @@ export function containmentPlugin(
           if (resolved.errors.length || !resolved.path || resolved.external || (resolved.namespace && resolved.namespace !== 'file') || !isAbsolute(resolved.path)) return null;
           const real = realpathOf(resolved.path);
           if (real && isInsideClientSource(importerNpmDir ?? rootReal, real)) return null;
+          if (importerNpmDir === null && importerReal && isInsideClientSource(rootReal, importerReal) && isPluginSharedContract(rootReal, real)) return null;
           return esbuildErr(
             importerNpmDir
               ? `plugin ${pluginId} rejected out of bounds relative import (escapes authorized npm package via ../ or symlink): ${real ?? resolved.path}`
@@ -296,7 +312,7 @@ export function containmentPlugin(
       b.onLoad({ filter: /.*/ }, (args) => {
         if (args.namespace !== 'file') return null;
         const real = realpathOf(args.path);
-        return real && !isInsideClientSource(rootReal, real) && authorizedDirOf(real) === null
+        return real && !isInsideClientSource(rootReal, real) && authorizedDirOf(real) === null && !isPluginSharedContract(rootReal, real)
           ? esbuildErr(`plugin ${pluginId} rejected out of bounds file (escapes root via ../, symlink escape, or undeclared npm resolution): ${real}`)
           : null;
       });
