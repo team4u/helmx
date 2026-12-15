@@ -213,8 +213,15 @@ describe('notes-client-editor', () => {
     })
 
     await mountNote('topics/overview.md', { onAction: mem.onAction }, async ({ stageHost, harness }) => {
-      const [newBtn, editBtn] = [buttonByText(stageHost, 'New Note'), buttonByText(stageHost, 'Edit')]
-      assert.ok(newBtn.textContent?.trim() === 'New Note' && editBtn.textContent?.trim() === 'Edit' && newBtn.title.includes('(N)') && editBtn.title.includes('(E)'))
+      // With a note open the header carries reader chrome: Edit inline, New Note (N) inside the note actions menu.
+      const editBtn = buttonByText(stageHost, 'Edit')
+      assert.ok(editBtn.closest('.screen-header') !== null && editBtn.textContent?.trim() === 'Edit' && editBtn.title.includes('(E)'))
+      const moreBtn = stageHost.querySelector<HTMLButtonElement>('.screen-header button[aria-label="Note actions"]')!
+      await openDropdownMenu(moreBtn)
+      const newNoteItem = [...stageHost.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => (el.textContent ?? '').includes('New Note'))!
+      assert.equal(newNoteItem.querySelector('kbd')?.textContent?.trim(), 'N')
+      await actKey(document.activeElement, 'Escape'); await settle()
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
 
       await act(async () => dispatchNotesCommand('ask-ai-note'))
       assert.deepEqual(harness.logs.standbyCalls[0], makeStandbyCall('topics/overview.md', 'Vault Overview', 'topics/overview.md', 'screen:builtin:notes/library?path=topics%2Foverview.md'))

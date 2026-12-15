@@ -615,9 +615,11 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       titlePopoverOpen={activeTerminal ? titlePopoverOpen : undefined}
       onTitlePopoverOpenChange={activeTerminal ? setTitlePopoverOpen : undefined}
       sidebar={sidebarElement} sidebarTitle={t(TERMINAL_COPY.screenTitle)}
-      tabTitle={isMultiDocTerminalTab ? activeTerminal?.title ?? paramId : isOverviewMode ? t(TERMINAL_COPY.allTerminalsOverview) : undefined}
-      tabIcon={isMultiDocTerminalTab ? (activeTerminal ? resolvePresetIcon(activeTerminal.presetId, presets) : 'terminal') : undefined}
-      tabTooltip={isMultiDocTerminalTab && activeTerminal ? `${activeTerminal.nodeId} · ${activeTerminal.cwd}` : undefined}
+      // Header title follows the open terminal in every hosting mode: the split pane is hosted
+      // (title slot) but never `multiDocHosted`, so keying on it left the screen name there.
+      tabTitle={activeTerminal ? activeTerminal.title : isMultiDocTerminalTab ? paramId : isOverviewMode ? t(TERMINAL_COPY.allTerminalsOverview) : undefined}
+      tabIcon={activeTerminal ? resolvePresetIcon(activeTerminal.presetId, presets) : isMissingTerminal ? 'terminal' : undefined}
+      tabTooltip={activeTerminal ? `${activeTerminal.nodeId} · ${activeTerminal.cwd}` : undefined}
       actions={topbarActions}
     >
       <div className={`term-workspace${isOverviewMode ? ' term-workspace--overview' : ''}`}>

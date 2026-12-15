@@ -11,7 +11,7 @@ import { setBuiltinClientStub } from './helpers/builtin-clients.js'
 import {
   MODIFIED_OVERVIEW_MS, SAMPLE_INDEX, SAMPLE_NOTES, actClick, actKey, actType, buttonByText,
   clickAndSettle, clickMenuItemByText, createDeferred, createDomWysiwygLoader, createHarness,
-  createNotesMemoryActions, dispatchNotesCommand, findCardMain, findSidebarFile, makeNoteFixture,
+  createNotesMemoryActions, dispatchNotesCommand, findCardMain, findSidebarFile, findTabTrigger, makeNoteFixture,
   makePngResponse, makeVault, noteLineMeta, openDropdownMenu, setWysiwygBody, settle,
   setupNotesTestSuite, waitForCondition, waitForProseMirror, withBlobUrlMock, withMockClipboard,
   withNotesMounted,
@@ -168,6 +168,26 @@ describe('notes-client-multidoc', () => {
     })
     await withNotesMounted({ locale: 'en', isSplit: true, hostedSidebar: false, onAction: mem.onAction }, { path: 'topics/overview.md' }, ({ stageHost }) => {
       assert.ok(stageHost.querySelector('.notes-tabstrip') !== null && stageHost.querySelector('.notes-folders-popover-trigger') !== null)
+    })
+  })
+
+  test('split pane (hosted, multiDocHosted: false): open note drives header chrome from the note rather than the library; list view restores the library toolbar', async () => {
+    const mem = createNotesMemoryActions()
+    const outlineBody = '# Vault Overview\n\n## Details\n\nSee the spec.\n\n## More\n\nBody.'
+    mem.noteStore['topics/overview.md'] = { ...mem.noteStore['topics/overview.md']!, content: outlineBody, ...noteLineMeta(outlineBody) }
+    await withNotesMounted({ locale: 'en', isSplit: true, multiDocHosted: false, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
+      await waitForCondition(() => buttonByText(topbarActionsSlot, 'Edit') !== null && stageHost.querySelector('h1.notes-doc-title') !== null)
+      assert.ok(harness.logs.tabMetaUpdates.some((m) => m.title === 'Vault Overview' && m.icon === 'file-text' && m.tooltip === 'topics/overview.md'))
+      assert.ok(topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') !== null && topbarActionsSlot.querySelector('button[aria-label="Note actions"]') !== null)
+      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') === null && topbarActionsSlot.querySelector('button[aria-label="Open Notes Assistant"]') === null && topbarActionsSlot.querySelector('button[aria-label="New Note"]') === null)
+      const strip = stageHost.querySelector('.notes-tabstrip')!
+      assert.ok(strip !== null && strip.querySelector('.notes-folders-popover-trigger') !== null && findTabTrigger(strip, 'Vault Overview') !== null)
+      assert.ok(strip.querySelector('.helmx-tab-strip-trailing') === null && [...strip.querySelectorAll('button')].every((b) => b.getAttribute('aria-label') !== 'Edit'))
+
+      await actClick(stageHost.querySelector('.notes-list-tab-btn')); await settle()
+      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') !== null && buttonByText(topbarActionsSlot, 'New Note') !== null)
+      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Edit"]') === null && topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') === null && topbarActionsSlot.querySelector('button[aria-label="Note actions"]') === null)
+      assert.equal(harness.logs.tabMetaUpdates.at(-1)?.title, undefined)
     })
   })
 

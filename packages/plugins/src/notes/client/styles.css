@@ -14,7 +14,6 @@
 .notes-tabstrip-leading { display: inline-flex; align-items: center; gap: 2px; height: 100%; padding: 0 6px 0 4px; border-right: 1px solid var(--border); flex-shrink: 0; }
 .notes-list-tab-btn, .notes-folders-popover-trigger { flex-shrink: 0; }
 .notes-folders-popover { width: 264px; max-height: min(68vh, 480px); padding: 0; overflow: hidden; }
-.notes-tabstrip-actions { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; flex-shrink: 0; }
 .notes-autosave-status { font-size: 11.5px; line-height: 1; color: var(--fg-muted); padding: 0 4px; }
 .notes-autosave-status.is-warn { color: var(--warn); }
 .notes-autosave-status.is-err { color: var(--err); }
@@ -268,10 +267,10 @@
 }
 
 /* ---- Narrow / 50% split-screen & mobile (<= 680px) ---- */
+/* Reader controls live in the host header (workspace tab or split frame), so shrink by pane width. */
 @container (max-width: 680px) {
-  .notes-tabstrip .notes-outline-count, .notes-tabstrip .notes-autosave-status:not(.is-warn):not(.is-err) { display: none; }
-  .notes-tabstrip .notes-outline-trigger { width: var(--control-h-sm); padding: 0; gap: 0; }
-  .notes-tabstrip-actions { gap: 4px; padding: 0 2px; }
+  .notes-outline-count, .notes-autosave-status:not(.is-warn):not(.is-err) { display: none; }
+  .notes-outline-trigger { width: var(--control-h-sm); padding: 0; gap: 0; }
   .notes-stream-stage { padding: 14px 14px 28px; }
   .notes-stream-filters { width: 100%; justify-content: flex-end; }
   .notes-stream-search { flex: 1 1 180px; width: auto; min-width: 0; }
@@ -286,7 +285,6 @@
   .notes-tree-chevron { width: 28px; height: 28px; }
 }
 @media (max-width: 680px) {
-  .notes-tabstrip .notes-outline-count, .notes-tabstrip .notes-autosave-status:not(.is-warn):not(.is-err) { display: none; }
-  .notes-tabstrip .notes-outline-trigger { width: var(--control-h-sm); padding: 0; gap: 0; }
-  .notes-tabstrip-actions { gap: 4px; padding: 0 2px; }
+  .notes-outline-count, .notes-autosave-status:not(.is-warn):not(.is-err) { display: none; }
+  .notes-outline-trigger { width: var(--control-h-sm); padding: 0; gap: 0; }
 }

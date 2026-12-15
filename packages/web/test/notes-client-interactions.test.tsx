@@ -182,8 +182,9 @@ describe('notes-client-interactions', () => {
       assert.ok(getParams()['path'] === 'topics/overview.md' && harness.logs.paramUpdates.at(-1)?.push === true)
       for (const sel of ['.notes-reader-head', '.helmx-mono-id', '.notes-doc-header-controls', '.notes-doc-menu-trigger']) assert.ok(stageHost.querySelector(sel) === null)
 
-      const trailing = stageHost.querySelector('.helmx-tab-strip-trailing')!
-      assert.ok((trailing.textContent ?? '').includes('Edit') && trailing.querySelector('.pane-action-label')?.textContent?.includes('Edit') && trailing.querySelector('button[aria-label="Copy full note"]') === null && !(trailing.textContent ?? '').includes('Ask AI') && !(trailing.textContent ?? '').includes('Delete'))
+      assert.ok(stageHost.querySelector('.helmx-tab-strip-trailing') === null)
+      const headerActions = stageHost.querySelector('.screen-header .stack-row')!
+      assert.ok((headerActions.textContent ?? '').includes('Edit') && headerActions.querySelector('.pane-action-label')?.textContent?.includes('Edit') && headerActions.querySelector('button[aria-label="Copy full note"]') === null && !(headerActions.textContent ?? '').includes('Ask AI') && !(headerActions.textContent ?? '').includes('Delete'))
       assert.ok(stageHost.querySelector('h1.notes-doc-title')?.textContent?.includes('Vault Overview'))
 
       const mdBody = stageHost.querySelector<HTMLElement>('.notes-markdown-body')!
@@ -328,7 +329,9 @@ describe('notes-client-interactions', () => {
     })
 
     await withNotesMounted({ locale: 'en', isSplit: true, hostedSidebar: false, autoSaveDelayMs: 60_000, conversations: [notesConv], metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, rerender, harness }) => {
-      await actClick(buttonByText(stageHost, 'Assistant'))
+      // Split pane with a note open shows reader chrome; the Assistant CTA lives in the note actions menu.
+      await openDropdownMenu(stageHost.querySelector<HTMLButtonElement>('.screen-header button[aria-label="Note actions"]')!)
+      await clickMenuItemByText(stageHost, 'Open Notes Assistant')
       assert.deepEqual(harness.logs.screens, ['conversation:profile:notes']); assert.equal(harness.logs.splitScreens.length, 0)
 
       const idxBefore = harness.logs.actions.filter((a) => a.actionId === 'index').length
@@ -342,9 +345,10 @@ describe('notes-client-interactions', () => {
       await waitForCondition(() => getWysiwygBody(stageHost).includes('Disk changed while clean editor is open.'))
       assert.ok(stageHost.querySelector('.notes-autosave-status') === null && !buttonByText(stageHost, 'Done').disabled)
 
-      serverBody = '# Vault Overview\n\nUpdated via manual Refresh in clean edit mode.'; serverSha = 'sha-overview-4'
-      await actClick(stageHost.querySelector('button[aria-label="Refresh"]'))
-      await waitForCondition(() => getWysiwygBody(stageHost).includes('Updated via manual Refresh in clean edit mode.'))
+      serverBody = '# Vault Overview\n\nUpdated via manual Reload from disk in clean edit mode.'; serverSha = 'sha-overview-4'
+      await openDropdownMenu(stageHost.querySelector<HTMLButtonElement>('.screen-header button[aria-label="Note actions"]')!)
+      await clickMenuItemByText(stageHost, 'Reload from disk')
+      await waitForCondition(() => getWysiwygBody(stageHost).includes('Updated via manual Reload from disk in clean edit mode.'))
 
       await setWysiwygBody(stageHost, 'My unsaved local draft text')
       setBuiltinClientStub({ docs: { meta: { rev: 4 } }, conversations: [notesConv] }); await rerender()

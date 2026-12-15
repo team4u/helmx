@@ -123,12 +123,17 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const completingActive = activeSession?.completing === true
   const docEditing = activeSession?.editing === true
 
+  // Header chrome follows "a note is open" rather than workspace-tab hosting: the split pane is
+  // hosted too (title slot + actions portal) but is never `multiDocHosted`, so keying on
+  // `isMultiDocNoteTab` there leaves list toolbar over a reader.
+  const isReading = activeNoteTabKey !== ''
+  const readingPath = activeSession?.path ?? (isReading ? parseNoteTabKey(activeNoteTabKey).relPath : model.selectedPath)
   const activeSummaryTitle = useMemo(
-    () => (isMultiDocNoteTab ? model.index?.notes.find((n) => n.path === model.selectedPath)?.title : undefined),
-    [isMultiDocNoteTab, model.index, model.selectedPath],
+    () => (isReading ? model.index?.notes.find((n) => n.path === readingPath)?.title : undefined),
+    [isReading, model.index, readingPath],
   )
-  const hostDocTabTitle = isMultiDocNoteTab
-    ? activeNote?.title || activeSummaryTitle || getNoteBasenameTitle(model.selectedPath)
+  const readerTitle = isReading
+    ? activeNote?.title || activeSummaryTitle || getNoteBasenameTitle(readingPath)
     : undefined
 
   const activeNoteTabKeyRef = useRef(activeNoteTabKey)
@@ -413,7 +418,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     : null
   const autoSaveToneClass = activeSession?.saveConflict ? ' is-warn' : activeSession?.saveError !== undefined ? ' is-err' : ''
 
-  const renderActiveNoteControls = (disableWhenLoading: boolean): ReactNode => (
+  const renderActiveNoteControls = (): ReactNode => (
     <>
       {activeNote !== undefined ? (
         <NoteOutlinePopover
@@ -446,7 +451,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         <Button
           variant="secondary" size="sm" icon="edit"
           title={notesEditShortcutTitle(model.locale)} aria-label={t(NOTES_COPY.edit)}
-          disabled={disableWhenLoading && activeNote === undefined}
+          disabled={activeNote === undefined}
           onClick={() => startBodyEditWithViewport(activeNoteTabKey)}
         >
           <span className="pane-action-label">{t(NOTES_COPY.edit)}</span>
@@ -523,9 +528,9 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     </>
   )
 
-  const docTopbarActions = isMultiDocNoteTab ? (
+  const docTopbarActions = isReading ? (
     <>
-      {renderActiveNoteControls(true)}
+      {renderActiveNoteControls()}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <IconButton variant="ghost" size="sm" icon="more-horizontal" label={t(NOTES_COPY.noteActions)} />
@@ -543,8 +548,8 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           >
             {renderNoteMenuItems({
               tabKey: activeNoteTabKey,
-              notePath: activeNote?.path ?? model.selectedPath,
-              noteTitle: activeNote?.title ?? hostDocTabTitle ?? model.selectedPath,
+              notePath: activeNote?.path ?? readingPath,
+              noteTitle: activeNote?.title ?? readerTitle ?? readingPath,
               vaultId: activeSession?.vaultId ?? model.activeVaultId,
               isEditing: docEditing,
               hasNote: activeNote !== undefined,
@@ -604,12 +609,12 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       title={t(NOTES_COPY.screenTitle)}
       sidebar={<NotesSidebar {...sidebarProps} />}
       sidebarTitle={t(NOTES_COPY.screenTitle)}
-      tabTitle={isMultiDocNoteTab ? hostDocTabTitle : undefined}
-      tabIcon={isMultiDocNoteTab ? 'file-text' : isMultiDocListTab ? 'book-open' : undefined}
-      tabTooltip={isMultiDocNoteTab ? model.selectedPath : undefined}
+      tabTitle={isReading ? readerTitle : undefined}
+      tabIcon={isReading ? 'file-text' : isMultiDocListTab ? 'book-open' : undefined}
+      tabTooltip={isReading ? readingPath : undefined}
       tabDirty={isMultiDocNoteTab ? model.activeIsDirty : model.hasAnyDirtyTab}
       onBeforeTabClose={isMultiDocNoteTab ? model.handleBeforeHostTabClose : undefined}
-      actions={isMultiDocNoteTab ? docTopbarActions : listTopbarActions}
+      actions={isReading ? docTopbarActions : listTopbarActions}
     >
       <div ref={assignWorkspaceRef} className="notes-workspace flex-col flex-1">
         {showTabStrip ? (
@@ -630,11 +635,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
                 />
                 {foldersPopover}
               </div>
-            }
-            trailing={
-              activeNoteTabKey !== '' && activeNote !== undefined ? (
-                <div className="notes-tabstrip-actions shrink-0">{renderActiveNoteControls(false)}</div>
-              ) : null
             }
           />
         ) : null}

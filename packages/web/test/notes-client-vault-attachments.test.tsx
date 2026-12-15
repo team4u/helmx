@@ -312,7 +312,7 @@ describe('notes-client-vault-attachments', () => {
       await actClick([...stageHost.querySelectorAll('a')].find((a) => a.getAttribute('href') === 'conversation:42'))
       assert.equal(harness.logs.splitScreens.at(-1), 'conversation:42')
       assert.ok(stageHost.querySelector('.notes-doc-header-controls') === null && stageHost.querySelector('.notes-reader-body [data-notes-outline-trigger="true"]') === null)
-      assert.ok(stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-trailing [data-notes-outline-trigger="true"] .notes-outline-count') !== null)
+      assert.ok(stageHost.querySelector('.screen-header [data-notes-outline-trigger="true"] .notes-outline-count') !== null)
 
       const backlinks = stageHost.querySelector('.notes-backlinks-section')!
       assert.ok((backlinks.textContent ?? '').includes('Mentioned by (1)') && (backlinks.textContent ?? '').includes('Linked Reference'))
@@ -388,7 +388,7 @@ describe('notes-client-vault-attachments', () => {
       const alphaH2 = addH2(alphaSurface!, 'Shared Section'); addH2(alphaSurface!, 'Alpha Deep')
       const betaH2 = addH2(betaSurface!, 'Shared Section'); addH2(betaSurface!, 'Beta Deep')
       const clickOutlineShared = async (doc: string) => {
-        await actClick(stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-trailing [data-notes-outline-trigger="true"]'))
+        await actClick(stageHost.querySelector('.screen-header [data-notes-outline-trigger="true"]'))
         assert.ok((stageHost.querySelector('[data-outline-top="true"]')?.textContent ?? '').includes(doc))
         await actClick(findByText(stageHost, '.notes-outline-item[data-heading-id]', 'Shared Section'))
       }

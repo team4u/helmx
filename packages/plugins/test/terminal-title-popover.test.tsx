@@ -177,4 +177,36 @@ describe('TerminalTitlePopover & topbar title popover', () => {
       },
     )
   })
+
+  test('split pane (hosted, multiDocHosted: false): header title follows the open terminal instead of the screen name', async () => {
+    const harness = createHarness({
+      locale: 'zh-CN',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: {
+          items: [makeTerminalSession({ id: 'term-1', nodeId: 'gpu-1', cwd: '/srv/app', title: 'API Server', presetId: 'agy', model: 'gemini-4-neon-high', tmuxSessionName: 'helmx_api_1', createdAt: 0 })],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
+          attentionCount: 0, attentionTone: 'neutral', hasWorking: true,
+          items: [{ id: 'term-1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 1 }],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
+      },
+    })
+
+    await withMountedTerminal(
+      <HostedScreenShell title="终端" multiDocHosted={false}>
+        <TerminalWorkspaceScreen
+          params={{ id: 'term-1' }} isSplit inlineDrawer xtermCtors={createMinimalXtermCtors()}
+          wsOptionsOverride={{ fetchTicket: async () => { throw new Error('offline-test') }, reconnect: false }}
+        />
+      </HostedScreenShell>,
+      harness,
+      async ({ container: host }) => {
+        await actFlush(15)
+        const titleGroup = mustQuery(host, '.pane-topbar .pane-title-group')
+        assert.equal(mustQuery(titleGroup, 'button.pane-title-btn[data-testid="screen-title-popover-trigger"]').textContent, 'API Server')
+        assert.ok(host.querySelector('.helmx-tab-strip') !== null)
+      },
+    )
+  })
 })
