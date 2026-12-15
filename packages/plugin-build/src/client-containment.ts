@@ -103,7 +103,8 @@ function readExportTarget(val: unknown): string | null {
  * Symlink escapes still resolve through realpath and therefore fall outside `<pluginDir>`.
  */
 const SHARED_CONTRACT_EXT = /\.(?:ts|js)$/i;
-function isPluginSharedContract(rootReal: string, real: string | null): boolean {
+/** Whether `real` is a plugin-level shared contract: a direct child `.ts`/`.js` of `dirname(clientRoot)` (exported for client-cache hashing). */
+export function isPluginSharedContract(rootReal: string, real: string | null): boolean {
   if (!real) return false;
   const pluginDir = dirname(rootReal);
   if (pluginDir === rootReal || pluginDir === dirname(pluginDir)) return false;
