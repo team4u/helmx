@@ -420,6 +420,16 @@ test('Sidebar Rail 底部偏好设置按钮：统一面板（主题/密度/字�
   assert.equal(
     document.body.querySelector(
       '.activity-rail-footer button.sidebar-appearance-toggle')?.getAttribute('aria-label'), '偏好设置')
+  // Shortcuts cheat-sheet entry lives in the rail footer (global, not only on the standby page) and is localized
+  const shortcutsBtn = document.body.querySelector<HTMLButtonElement>(
+    '.activity-rail-footer button.sidebar-shortcuts-toggle',
+  )!
+  assert.ok(shortcutsBtn !== null)
+  assert.match(shortcutsBtn.getAttribute('aria-label') ?? '', /^全部快捷键 \(/)
+  await actClick(shortcutsBtn)
+  await flushMicrotasks()
+  assert.equal(store.getActiveModal()?.kind, 'shortcuts')
+  await act(async () => store.actions.setActiveModal(null))
   assert.ok(document.body.querySelector('.sidebar-overview-open-btn') === null)
   assert.equal(document.body.querySelector('.sidebar-context-title')?.textContent, '会话')
   assert.equal(document.body.querySelector('.sidebar-group-by-label')?.textContent, '按状态')

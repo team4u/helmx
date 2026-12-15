@@ -338,7 +338,6 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
               onAddFiles={addFiles}
               onApplyStarter={applyStarter}
               onApplySlashTemplate={applySlashTemplate}
-              showShortcuts={modelReadiness === 'ready'}
             />
           </ComposerCommandContext.Provider>
         ) : null}

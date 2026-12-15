@@ -1,7 +1,7 @@
 /**
  * Standby composer: the input shell (shared with active-conversation `Composer` via
  * `useComposerShellWiring`) bound to the standby draft store — attachment chips, plugin
- * menu / toolbar / status slots, quick actions, anchored/retry notices, model picker and send control.
+ * menu / toolbar / status slots, anchored/retry notices, model picker and send control.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
@@ -16,8 +16,8 @@ import {
   type ConversationSummary,
   type Profile,
 } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, IconButton, Kbd, Tooltip } from '@helmx/ui'
-import { PluginSlot, type ComposerCommandInvokeMeta, type ComposerCommandRegistry, type HelmxShortcutEventDetail } from '@helmx/plugin-client'
+import { Button, HelmxIcon, IconButton, Tooltip } from '@helmx/ui'
+import { PluginSlot, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import type { QualifiedCommand } from '../../lib/commands-model.js'
@@ -87,7 +87,6 @@ interface StandbyComposerProps {
     preset?: PromptTemplateModelPreset,
     options?: { autoSend?: boolean },
   ) => void
-  showShortcuts: boolean
 }
 
 export function StandbyComposer({
@@ -113,12 +112,11 @@ export function StandbyComposer({
   onAddFiles,
   onApplyStarter,
   onApplySlashTemplate,
-  showShortcuts,
 }: StandbyComposerProps) {
   const { t } = useWebLocale()
   const hideShortcutHints = useHideKeyboardHints()
   const externalStore = useHelmxExternalStore()
-  const { loadConversationArtifacts, openTarget, pushNotice, setActiveModal } = useStoreActions()
+  const { loadConversationArtifacts, openTarget, pushNotice } = useStoreActions()
   const conversations = useConversations()
   const activeDraftKeyRef = useRef(draftKey)
   activeDraftKeyRef.current = draftKey
@@ -573,70 +571,5 @@ export function StandbyComposer({
     />
   )
 
-  const showAllStandbyShortcuts = !hideShortcutHints
-  const searchShortcutHint = showAllStandbyShortcuts
-    ? `${t('composer.standby.shortcutSearch')} (${formatModShortcut('K')})`
-    : undefined
-  const { plusMenu, draft: input } = wiring.shellProps
-  return (
-    <>
-      {composer}
-      {showShortcuts && (
-        <div className="agent-standby-shortcuts" role="group" aria-label={t('composer.standby.shortcutsAria')}>
-          {showAllStandbyShortcuts ? (
-            <>
-              <Button
-                size="sm"
-                variant="ghost"
-                icon="paperclip"
-                className="agent-standby-shortcuts-secondary"
-                disabled={busy}
-                onClick={plusMenu.onOpenFilePicker}
-              >
-                {plusMenu.uploadButtonLabel}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                icon="terminal"
-                className="agent-standby-shortcuts-secondary"
-                disabled={inFlight || draft.text !== '' || draft.templateSession !== undefined}
-                onClick={() => {
-                  input.onTextChange('/', 1)
-                  wiring.returnFocusToTextarea()
-                }}
-              >
-                {t('composer.standby.shortcutCommands')}
-                <Kbd size="sm" desktopOnly>/</Kbd>
-              </Button>
-            </>
-          ) : null}
-          <Button
-            size="sm"
-            variant="ghost"
-            icon="search"
-            aria-label={searchShortcutHint}
-            title={searchShortcutHint}
-            onClick={() => setActiveModal({ kind: 'command-palette' })}
-          >
-            {t('composer.standby.shortcutSearch')}
-          </Button>
-          {showAllStandbyShortcuts ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              icon="keyboard"
-              className="agent-standby-shortcuts-all"
-              onClick={() => window.dispatchEvent(new CustomEvent<HelmxShortcutEventDetail>('helmx:shortcut', {
-                detail: { action: 'open-shortcuts', panel: isSplit ? 'split' : 'primary' },
-              }))}
-            >
-              {t('composer.standby.shortcutAll')}
-              <Kbd size="sm" desktopOnly>{formatModShortcut('/')}</Kbd>
-            </Button>
-          ) : null}
-        </div>
-      )}
-    </>
-  )
+  return composer
 }

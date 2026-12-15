@@ -140,20 +140,6 @@ async function openPickerAndPick(host: HTMLElement, profileId: string): Promise<
   await flushMacrotask(0)
 }
 
-async function captureShortcutEvents(fn: () => Promise<void>): Promise<Array<{ action?: string; panel?: string }>> {
-  const events: Array<{ action?: string; panel?: string }> = []
-  const onShortcut = (ev: Event): void => {
-    events.push((ev as CustomEvent<{ action?: string; panel?: string }>).detail)
-  }
-  window.addEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
-  try {
-    await fn()
-    return events
-  } finally {
-    window.removeEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
-  }
-}
-
 describe('standby-pane UX', () => {
   afterEach(cleanup)
 
@@ -500,83 +486,7 @@ describe('standby-pane UX', () => {
     assert.ok(document.activeElement === lockedPm)
   })
 
-  test('quick actions reuse the file picker, open slash completions only for an empty draft and preserve text on search', async () => {
-    stubMatchMedia(() => false)
-    const store = makeStandbyStore()
-    const { host } = await mountStandby(store)
-    const input = await waitForManagedEditable(host)
-    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.agent-standby-shortcuts button')]
-    const action = (label: string) => buttons.find((button) => button.textContent?.includes(label))!
-    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!
-    let picked = false
-    fileInput.addEventListener('click', () => { picked = true })
-    await actClick(action('Upload attachment'))
-    assert.ok(picked)
-    const commands = action('Commands & skills')
-    await actClick(commands)
-    assert.ok(document.activeElement === input)
-    assert.equal(input.value, '/')
-    assert.ok(host.querySelector('.composer-completion-popover') !== null)
-    await actType(input, 'unsent text')
-    assert.ok(commands.disabled)
-    await actClick(action('Global search'))
-    assert.deepEqual(store.getActiveModal(), { kind: 'command-palette' })
-    assert.equal(input.value, 'unsent text')
-  })
-
-  test('quick actions are localized, respect model readiness and dispatch shortcuts for the current panel', async () => {
-    stubMatchMedia(() => false)
-    const root = await mountStandby(makeStandbyStore())
-    const allBtn = root.host.querySelector<HTMLButtonElement>('button.agent-standby-shortcuts-all')!
-    assert.ok(allBtn !== null && /All shortcuts/.test(allBtn.textContent ?? ''))
-    const searchBtn = [...root.host.querySelectorAll<HTMLButtonElement>('.agent-standby-shortcuts button')].find(
-      (b) => b.textContent?.includes('Global search'),
-    )!
-    assert.equal(searchBtn.textContent?.trim(), 'Global search')
-    assert.match(searchBtn.title, /Global search \((?:Ctrl|⌘)\+?K\)/)
-    assert.match(searchBtn.getAttribute('aria-label') ?? '', /Global search \((?:Ctrl|⌘)\+?K\)/)
-    const dispatched = await captureShortcutEvents(() => actClick(allBtn))
-    assert.deepEqual(dispatched, [{ action: 'open-shortcuts', panel: 'primary' }])
-    cleanup()
-
-    // Mobile <= 860px retains only Global search below the composer (omits paperclip, commands, all-shortcuts, and Mod+K)
-    stubMatchMedia((q) => q.includes('860px'))
-    const mobileRoot = await mountStandby(makeStandbyStore())
-    const mobileShortcutBtns = [
-      ...mobileRoot.host.querySelectorAll<HTMLButtonElement>('.agent-standby-shortcuts button'),
-    ]
-    assert.equal(mobileShortcutBtns.length, 1)
-    assert.equal(mobileShortcutBtns[0]!.textContent?.trim(), 'Global search')
-    assert.equal(mobileShortcutBtns[0]!.title, '')
-    assert.equal(mobileShortcutBtns[0]!.getAttribute('aria-label'), null)
-    cleanup()
-
-    // zh-CN copy
-    stubMatchMedia(() => false)
-    const zhRoot = await mountStandby(makeStandbyStore({ locale: 'zh-CN' }))
-    const zhText = zhRoot.host.querySelector('.agent-standby-shortcuts')?.textContent ?? ''
-    for (const pat of [/上传附件/, /全局搜索/, /命令与技能/, /全部快捷键/]) {
-      assert.match(zhText, pat)
-    }
-    cleanup()
-
-    // Zero usable models -> hides hints strip while showing onboarding CTA
-    stubMatchMedia(() => false)
-    const zeroRoot = await mountStandby(makeStandbyStore({ models: [], modelDefaults: {} }))
-    assert.ok(zeroRoot.host.querySelector('.callout-warn') !== null)
-    assert.match(zeroRoot.host.querySelector('.callout-warn')?.textContent ?? '', /No available models configured yet/)
-    assert.ok(zeroRoot.host.querySelector('.agent-standby-shortcuts') === null)
-    cleanup()
-
-    // Usable models exist but no default model selected -> shows default-model CTA and hides hints strip
-    stubMatchMedia(() => false)
-    const noDefaultRoot = await mountStandby(makeStandbyStore({ models: defaultModels, modelDefaults: {} }))
-    assert.ok(noDefaultRoot.host.querySelector('.callout-warn') !== null)
-    assert.match(noDefaultRoot.host.querySelector('.callout-warn')?.textContent ?? '', /No default model selected yet/)
-    assert.ok(noDefaultRoot.host.querySelector('.agent-standby-shortcuts') === null)
-    cleanup()
-
-    // Split panel dispatches open-shortcuts with panel='split' and switches profile within split pane
+  test('split standby pane switches profile within the split pane', async () => {
     stubMatchMedia(() => false)
     const splitAssistantKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
     const splitCoderKey = standbyDraftKey({ panel: 'split', profileId: 'coder' })
@@ -587,10 +497,6 @@ describe('standby-pane UX', () => {
       focusedPanel: 'split',
     })
     const splitRoot = await mountStandby(splitStore, 'assistant', { isSplit: true, panelWrap: true })
-    const splitEvents = await captureShortcutEvents(() =>
-      actClick(splitRoot.host.querySelector<HTMLButtonElement>('button.agent-standby-shortcuts-all')!),
-    )
-    assert.deepEqual(splitEvents, [{ action: 'open-shortcuts', panel: 'split' }])
     await openPickerAndPick(splitRoot.host, 'coder')
     assert.deepEqual(splitStore.getRightTarget(), { kind: 'agent', profileId: 'coder' })
     assert.deepEqual(

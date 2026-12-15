@@ -708,6 +708,7 @@ export const shellMessages = {
     'zh-CN': '展开导航栏 ({shortcut})',
   },
   'shell.sidebar.collapseNav': { en: 'Collapse navigation bar', 'zh-CN': '收起导航栏' },
+  'shell.sidebar.openShortcutsWithShortcut': { en: 'All shortcuts ({shortcut})', 'zh-CN': '全部快捷键 ({shortcut})' },
   'shell.sidebar.collapseNavWithShortcut': {
     en: 'Collapse navigation bar ({shortcut})',
     'zh-CN': '收起导航栏 ({shortcut})',

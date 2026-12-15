@@ -651,12 +651,12 @@ describe('helmx-store-shortcuts', () => {
       },
     ]
     const readyStandby = () =>
-      harness.getHost()?.querySelector('button.agent-standby-shortcuts-all') !== null &&
+      harness.getHost()?.querySelector('button.sidebar-shortcuts-toggle') !== null &&
       harness.getSendEvent() !== undefined
 
     await harness.mountApp('#/a/assistant', readyStandby, { ui: planUi })
     const host = harness.getHost()!
-    await actClick(host.querySelector<HTMLButtonElement>('button.agent-standby-shortcuts-all')!)
+    await actClick(host.querySelector<HTMLButtonElement>('button.sidebar-shortcuts-toggle')!)
     await waitForCondition(
       () => (document.querySelector('.shortcuts-modal')?.textContent ?? '').includes('Toggle Plan mode'))
     const textWithPlan = document.querySelector<HTMLElement>('.shortcuts-modal')!.textContent ?? ''
@@ -677,7 +677,7 @@ describe('helmx-store-shortcuts', () => {
     // Remount without builtin:plan -> ShortcutsModal omits Ctrl+.
     harness.unmountOnly()
     await harness.mountApp('#/a/assistant', readyStandby, { ui: [] })
-    await actClick(harness.getHost()!.querySelector<HTMLButtonElement>('button.agent-standby-shortcuts-all')!)
+    await actClick(harness.getHost()!.querySelector<HTMLButtonElement>('button.sidebar-shortcuts-toggle')!)
     await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
     const textNoPlan = document.querySelector<HTMLElement>('.shortcuts-modal')!.textContent ?? ''
     assert.ok(textNoPlan.includes('Keyboard shortcuts'))

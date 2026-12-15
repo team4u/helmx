@@ -354,6 +354,25 @@ function RailChangelogButton(): ReactNode {
   )
 }
 
+/** Global keyboard-shortcut cheat sheet entry; the keyboard shortcut alone is undiscoverable on touch layouts. */
+function RailShortcutsButton(): ReactNode {
+  const { t } = useWebLocale()
+  const { setActiveModal } = useStoreActions()
+  const label = t('shell.sidebar.openShortcutsWithShortcut', { shortcut: formatModShortcut('/') })
+  return (
+    <Tooltip content={label} side="right">
+      <IconButton
+        variant="ghost"
+        size="sm"
+        className="sidebar-shortcuts-toggle"
+        icon={<HelmxIcon name="keyboard" size={16} />}
+        aria-label={label}
+        onClick={() => setActiveModal({ kind: 'shortcuts' })}
+      />
+    </Tooltip>
+  )
+}
+
 function ActivityRail({
   sseConnected,
   onToggleSidebarCollapsed,
@@ -583,6 +602,7 @@ function ActivityRail({
         </div>
       )}
       <div className="activity-rail-footer">
+        <RailShortcutsButton />
         <AppearanceMenuButton tooltipSide="right" menuSide="right" menuAlign="end" />
         <RailChangelogButton />
       </div>

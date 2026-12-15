@@ -835,10 +835,8 @@ describe('composer experience upgrades', () => {
       assert.equal(plusBtn.title, '附件与模式')
       assert.equal(sendBtn.title, '发送；会话将在首次发送时创建')
       assert.equal(ta.placeholder, '输入消息开始新话题…')
-      assert.equal(m.host.querySelectorAll('.agent-standby-shortcuts .helmx-kbd').length, 0)
-      const mobileShortcutBtns = [...m.host.querySelectorAll<HTMLButtonElement>('.agent-standby-shortcuts button')]
-      assert.equal(mobileShortcutBtns.length, 1)
-      assert.equal(mobileShortcutBtns[0]!.textContent?.trim(), '全局搜索')
+      // No quick-action strip below the composer on any layout (shortcuts live in the rail footer)
+      assert.ok(m.host.querySelector('.agent-standby-shortcuts') === null)
 
       // Typing long text (>= 4 lines or >= 120 chars) auto-reveals expand button on mobile toolbar and omits expand item from + menu
       await act(async () => setComposerText(ta, 'line 1\nline 2\nline 3\nline 4'))
@@ -898,7 +896,7 @@ describe('composer experience upgrades', () => {
       await act(async () => setComposerText(ta, ''))
       await flushAct()
 
-      // Switch to desktop (> 860px) wide: restores quick triggers, history button, expand button, all 4 standby shortcuts, and shortcut hints (Mod+K in tooltip/aria, not label)
+      // Switch to desktop (> 860px) wide: restores quick triggers, history button, expand button, and shortcut hints (Mod+K in tooltip/aria, not label)
       matches860 = false
       await m.rerender(
         e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'coder' })),
@@ -907,13 +905,7 @@ describe('composer experience upgrades', () => {
       assert.equal(m.host.querySelectorAll('.composer-quick-trigger-btn').length, 2)
       assert.ok(m.host.querySelector('.composer-history-trigger') !== null)
       assert.ok(m.host.querySelector('.composer-expand-btn') !== null)
-      const desktopShortcutBtns = [...m.host.querySelectorAll<HTMLButtonElement>('.agent-standby-shortcuts button')]
-      assert.equal(desktopShortcutBtns.length, 4)
-      const desktopSearchBtn = desktopShortcutBtns.find((b) => b.textContent?.includes('全局搜索'))!
-      assert.equal(desktopSearchBtn.textContent?.trim(), '全局搜索')
-      assert.match(desktopSearchBtn.title, /全局搜索 \((?:Ctrl|⌘)\+?K\)/)
-      assert.match(desktopSearchBtn.getAttribute('aria-label') ?? '', /全局搜索 \((?:Ctrl|⌘)\+?K\)/)
-      assert.ok(m.host.querySelectorAll('.agent-standby-shortcuts .helmx-kbd').length > 0)
+      assert.ok(m.host.querySelector('.agent-standby-shortcuts') === null)
       assert.ok(m.host.querySelector<HTMLButtonElement>('.composer-expand-btn')!.title.includes('Shift+E'))
     } finally {
       window.matchMedia = origMatchMedia
