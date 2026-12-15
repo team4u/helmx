@@ -716,14 +716,16 @@ test('运行时：data:export 在只读预览下被运行时拒绝，不下载',
   assert.ok(h.notices.some((n) => /Preview only/.test(n.message)))
 })
 
-test('运行时：data:export 预算超限（ExportError）转为原位错误与失败结果，不抛出、不下载', async (t) => {
+test('运行时：超限导出数据在声明期即被 Spec 预算降级（512KiB 严于 200k cells），不会渲染出可点击的下载按钮', async (t) => {
   const h = mount(t)
   let downloads = 0
   const origClick = HTMLAnchorElement.prototype.click
   HTMLAnchorElement.prototype.click = function () { downloads += 1 }
   t.onTestFinished(() => { HTMLAnchorElement.prototype.click = origClick })
-  // 单元格超长（> MAX_EXPORT_CELL_LENGTH）由序列化器截断加省略号而非报错；真正抛 ExportError 的是总字节上限
-  // （MAX_EXPORT_BYTES = 4 MiB）：430 行 × 10_000 字符 ≈ 4.3 MB。
+  // 两条预算都真实且有序：Spec 预算（maxSpecBytes 512KiB / maxCellChars）先于导出预算（MAX_EXPORT_CELLS 200k ≈ 1.4MB JSON）
+  // 生效，因此任何能塞进 Spec 的 data 都不可能在点击时触发 ExportError——用户根本看不到按钮，而不是点了才失败。
+  // 这使「点击期 ExportError → 原位错误」在真实 Spec 路径上不可达；该契约由 resolveExportDirective 的纯函数用例
+  // 与 @data 的 serializeExport 测试覆盖，此处锁定端到端的声明期诚实降级。
   const cell = 'x'.repeat(10_000)
   const rows = Array.from({ length: 430 }, () => ({ v: cell }))
   await h.render(JSON.stringify({
@@ -731,9 +733,7 @@ test('运行时：data:export 预算超限（ExportError）转为原位错误与
     data: { rows },
     children: [{ component: 'Button', label: 'Download', action: { type: 'data:export', data: '{$data.rows}', format: 'csv' } }],
   }))
-  // 超限 Spec 在声明期即被预算校验降级（#76：maxSpecBytes / maxCellChars），根本不会渲染出下载按钮，
-  // 用户无从点击；序列化层的 ExportError 仍由运行时兜底（见上方纯函数与点击期用例）。
-  assert.equal(btn(h.container, 'Download', true), undefined)
+  assert.equal(btn(h.container, 'Download', true), undefined, '超限 Spec 不得渲染出下载按钮')
   assert.ok(h.container.querySelector('.callout-warn, .callout-error') !== null, '超限须显式降级而非静默')
   assert.equal(downloads, 0)
   assert.equal(h.actions.length, 0)
