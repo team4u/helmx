@@ -24,8 +24,8 @@ const DOC_SOURCES: ReadonlyArray<{ label: string; rel: string }> = [
   { label: 'docs/plugins/json-render.md', rel: 'docs/plugins/json-render.md' },
 ]
 
-/** 示例里引用的插件动作（`builtin:nodes.list` 为文档示例占位）；校验器需能识别它们才不会误报 `invalid_action`。 */
-const KNOWN_ACTIONS = new Set(['builtin:nodes.list'])
+/** 示例里引用的插件动作（`builtin:nodes:list` 为文档示例占位，限定名格式 `pluginId:actionId`）；校验器据此不误报 `path_not_found`。 */
+const KNOWN_ACTIONS = new Set(['builtin:nodes:list'])
 
 interface UiBlock { label: string; index: number; text: string; spec: unknown }
 

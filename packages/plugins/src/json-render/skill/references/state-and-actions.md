@@ -76,11 +76,11 @@ Local directives (`state:set`, `state:reset`, `data:export`) are handled by the 
 - Per control: pending state disables the control; failure shows the message next to the control with a retry button; the previous successful state/result is kept. Retry re-runs from the control's current value.
 - Per card: an invalid spec renders a callout with the first validation issue; an invalid action directive shows a warning notification and runs nothing.
 - Concurrency: each control has its own in-flight lock (repeat clicks are dropped); results are written back in dispatch order and a late response never overwrites a newer one.
-- Secret failures: when a `secret` input's action fails, the runtime redacts the submitted value from the error text and from the success notification; the failure snapshot stores no payload.
+- Secrets are hard-rejected outside `helmx:action`: a `secret` value attached to `helmx:send`, `helmx:open`, `state:set`, `state:reset`, or `data:export` is refused (`Refused: a secret value can only be submitted through helmx:action`), nothing runs, and the notification does not echo the value. A failed secret action is not kept in the retry map -- retry must be a fresh explicit submit from the control's current value; error text stays redacted.
 
 ## Safety boundaries
 
 - Pure display components (Text/Markdown/Badge/Metric/charts without `onSelect`) never invoke actions.
-- `secret` inputs: the value goes only into the `helmx:action` input of the control it is attached to; it is excluded from `bind`, `$state`, `$result`, notifications, exported data, copied data, and failure messages. A password style is not a credential store.
+- `secret` inputs: the value goes only into the `helmx:action` input of the control it is attached to; every other directive type refuses it outright (no execution). It is excluded from `bind`, `$state`, `$result`, notifications, exported data, copied data, and failure messages, and is never reused by retry. A password style is not a credential store.
 - Read-only previews (editing a message that contains a card, or a plugin view preview) render the card with all controls disabled and every action entry point rejected by the runtime.
 - The evaluator parses paths only; there is no `eval`, `Function`, arbitrary URL, or script execution.
