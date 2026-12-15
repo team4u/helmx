@@ -128,8 +128,35 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
       const atItems = (await swarmInvoke(kernel, 'complete_board_members',
         { query: 'cod', conversationId: coord.id }, coord.id,
-      )) as { items: Array<{ id: string }> }
+      )) as {
+        items: Array<{
+          id: string
+          label: string
+          insertText: string
+          reference: { provider: string; id: string; label: string; icon: string; target: string }
+        }>
+      }
       assert.deepEqual(atItems.items.map((i) => i.id), ['coder'])
+      assert.equal(atItems.items[0]!.insertText, '')
+      assert.equal(atItems.items[0]!.reference.provider, SWARM_PLUGIN_ID)
+      assert.equal(atItems.items[0]!.reference.id, 'member:coder')
+      assert.equal(atItems.items[0]!.reference.target, `conversation:${coder.workerConversationId}`)
+
+      const coordAllItems = (await swarmInvoke(kernel, 'complete_board_members',
+        { query: '', conversationId: coord.id }, coord.id,
+      )) as typeof atItems
+      const allItem = coordAllItems.items.find((i) => i.id === 'all')!
+      assert.equal(allItem.insertText, '')
+      assert.equal(allItem.reference.id, 'member:all')
+      assert.equal(allItem.reference.target, `plugin:${SWARM_PLUGIN_ID}/groups`)
+
+      const workerAtItems = (await swarmInvoke(kernel, 'complete_board_members',
+        { query: '', conversationId: coder.workerConversationId }, coder.workerConversationId,
+      )) as typeof atItems
+      const coordItem = workerAtItems.items.find((i) => i.id === 'coordinator')!
+      assert.equal(coordItem.insertText, '')
+      assert.equal(coordItem.reference.id, 'member:coordinator')
+      assert.equal(coordItem.reference.target, `plugin:${SWARM_PLUGIN_ID}/groups`)
 
       // Passive comment (wake: false default) MUST NOT wake idle coder
       const beforeCompletionSeq = kernel.conversations.getConversation(coder.workerConversationId).completionSeq
@@ -1885,6 +1912,146 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     assert.match(coordReports[0]!, /idleMembers: .*@verifier/)
     assert.match(coordReports[0]!, /idleMembers: .*@author/)
     assert.doesNotMatch(coordReports[0]!, /@verifier \(standby\)/, 'woken verifier is no longer standby')
+
+    await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
+  })
+
+  test('Swarm member ContextReference: resolves live member/@all/@coordinator directives and enforces group scope & broadcast rules', async (t) => {
+    const root = useTempDir(t, 'helmx-swarm-member-ref-it-')
+    const dataDir = join(root, 'data')
+    const repoDir = join(root, 'repo')
+    gitTemplate.cloneTo(repoDir)
+
+    const faux = makeFauxProvider()
+    const app = await openSwarmRuntime({
+      dataDir,
+      cwd: repoDir,
+      faux,
+    })
+    t.onTestFinished(() => app.close())
+
+    const { kernel } = app
+    const coord = await kernel.conversations.createConversation({ title: 'Swarm Ref Coord', profileId: 'assistant', cwd: repoDir })
+    const outsider = await kernel.conversations.createConversation({ title: 'Outsider Conv', profileId: 'assistant', cwd: repoDir })
+    const { groupId } = (await swarmInvoke(kernel, 'create_group', { title: 'Ref Group' }, coord.id)) as { groupId: string }
+
+    const coordCapturedPrompts: string[] = []
+    const workerCapturedPrompts: string[] = []
+    setSwarmRoleResponses(faux, {
+      coordinator: [
+        () => fauxAssistantMessage('Coordinator noted initial done'),
+        (ctx) => {
+          coordCapturedPrompts.push(JSON.stringify(ctx.messages.slice(-1)))
+          return fauxAssistantMessage('Coordinator noted member ref')
+        },
+        (ctx) => {
+          coordCapturedPrompts.push(JSON.stringify(ctx.messages.slice(-1)))
+          return fauxAssistantMessage('Coordinator noted @all ref')
+        },
+      ],
+      coder: [
+        () => fauxToolMsg('swarm_board_post', { groupId, to: ['coordinator'], kind: 'done', body: 'Initial work done' }),
+        () => fauxAssistantMessage('Initial turn complete'),
+        (ctx) => {
+          workerCapturedPrompts.push(JSON.stringify(ctx.messages.slice(-1)))
+          return fauxAssistantMessage('Worker noted @coordinator ref')
+        },
+      ],
+    })
+
+    const coder = (await kernel.plugins.invokeAction(
+      SWARM_PLUGIN_ID,
+      'dispatch_worker',
+      { groupId, name: 'coder', access: 'readwrite', isolation: 'inherit', prompt: 'Start' },
+      { conversationId: coord.id },
+    )) as { workerConversationId: number }
+    await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, { timeoutMs: CHAIN_WAIT_MS })
+    await kernel.conversations.waitForIdle(coder.workerConversationId)
+    await kernel.conversations.waitForIdle(coord.id)
+    coordCapturedPrompts.length = 0
+
+    // 1. Coordinator submits member:coder reference -> injected into <referenced_context>
+    await kernel.conversations.submitInput(coord.id, '请复查单元测试覆盖率', {
+      references: [
+        {
+          provider: SWARM_PLUGIN_ID,
+          id: 'member:coder',
+          label: '@coder',
+          icon: 'bot',
+          target: `conversation:${coder.workerConversationId}`,
+        },
+      ],
+    })
+    await kernel.conversations.waitForIdle(coord.id)
+    assert.equal(coordCapturedPrompts.length, 1)
+    assert.ok(coordCapturedPrompts[0]!.includes(`provider=\\"${SWARM_PLUGIN_ID}\\" id=\\"member:coder\\"`))
+    assert.ok(coordCapturedPrompts[0]!.includes(`conversation:${coder.workerConversationId}`))
+    assert.ok(coordCapturedPrompts[0]!.includes('swarm_board_post'))
+
+    // 2. Coordinator submits member:all reference -> lists active member @coder
+    await kernel.conversations.submitInput(coord.id, '全员暂停提交', {
+      references: [
+        {
+          provider: SWARM_PLUGIN_ID,
+          id: 'member:all',
+          label: '@all',
+          icon: 'users',
+          target: `plugin:${SWARM_PLUGIN_ID}/groups`,
+        },
+      ],
+    })
+    await kernel.conversations.waitForIdle(coord.id)
+    assert.equal(coordCapturedPrompts.length, 2)
+    assert.ok(coordCapturedPrompts[1]!.includes('Explicitly Mentioned Swarm Target: @all'))
+    assert.ok(coordCapturedPrompts[1]!.includes('@coder'))
+
+    // 3. Worker submits member:coordinator -> succeeds; member:all -> 403 swarm_broadcast_forbidden
+    await kernel.conversations.submitInput(coder.workerConversationId, '汇报最新阻塞点', {
+      references: [
+        {
+          provider: SWARM_PLUGIN_ID,
+          id: 'member:coordinator',
+          label: '@coordinator',
+          icon: 'shield',
+          target: `plugin:${SWARM_PLUGIN_ID}/groups`,
+        },
+      ],
+    })
+    await kernel.conversations.waitForIdle(coder.workerConversationId)
+    assert.equal(workerCapturedPrompts.length, 1)
+    assert.ok(workerCapturedPrompts[0]!.includes('Explicitly Mentioned Swarm Target: @coordinator'))
+    assert.ok(workerCapturedPrompts[0]!.includes(`conversation:${coord.id}`))
+
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(coder.workerConversationId, '越权广播', {
+          references: [{ provider: SWARM_PLUGIN_ID, id: 'member:all', label: '@all' }],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'swarm_broadcast_forbidden' && err.status === 403,
+    )
+
+    // 4. Unknown member -> 404 swarm_unknown_target; non-participant -> 404 swarm_group_not_found; bad syntax -> 400
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(coord.id, '未知成员', {
+          references: [{ provider: SWARM_PLUGIN_ID, id: 'member:ghost', label: '@ghost' }],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'swarm_unknown_target' && err.status === 404,
+    )
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(outsider.id, '非参与者引用', {
+          references: [{ provider: SWARM_PLUGIN_ID, id: 'member:coder', label: '@coder' }],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'swarm_group_not_found' && err.status === 404,
+    )
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(coord.id, '非法语法', {
+          references: [{ provider: SWARM_PLUGIN_ID, id: 'member:../bad', label: '@bad' }],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
 
     await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
   })

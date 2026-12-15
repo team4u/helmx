@@ -97,7 +97,7 @@ flowchart LR
 | `archive_worker` | `swarm_archive_worker` | `helmx swarm archive-worker` | 归档闲置成员并处理工作树租约（支持 `keepWorktree`/`force`/`allowUnverifiedUsage`）（主控） |
 | `close_group` | `swarm_close_group` | `helmx swarm close-group` | 结单、归档全员并清理或保留工作树（支持 `keepWorktree`/`abortRunning`/`force`/`allowUnverifiedUsage`/`summary`）（主控） |
 | `list_groups` | —（经 `run_action`） | `helmx swarm list-groups` | 列出活跃或已结单协作组有界摘要（可按 `status` / `coordinatorConversationId` 过滤，`exposeToPrompt: false`，`idempotent: true`） |
-| `complete_board_members` | —（`visibility: 'ui'`） | — | 为输入框 `@` 补全返回活跃协同角色候选（`idempotent: true`） |
+| `complete_board_members` | —（`visibility: 'ui'`） | — | 为输入框 `@` 补全返回活跃协同成员的结构化 `ContextReference` 候选（`idempotent: true`；`member:<name>` / `member:all` / `member:coordinator`，并由本插件 `helmx.context-resolver` 解析成员实时状态与看板发帖规约） |
 
 工具可见性随当前会话的组内身份自动收敛（主控端开放统筹与派工工具，成员端开放 `swarm_board_read` / `swarm_board_post` / `swarm_board_status` / `swarm_inspect_worker`）。
 

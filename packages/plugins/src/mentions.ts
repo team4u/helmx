@@ -1,4 +1,4 @@
-/** builtin:mentions: cross-Profile `@` collaboration, workspace file, conversation & artifact completion plugin. */
+/** builtin:mentions: unified `@` completion (roles, workspace files, conversations & artifacts) and context-reference resolution plugin. */
 import {
   CORE_CONVERSATION_REF_PROVIDER,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
@@ -21,13 +21,18 @@ import {
   type ArtifactCompletionItem,
 } from './mentions/artifacts.js'
 import {
-  describeHint,
   extractSystemSummary,
   isCollaborationCandidate,
   renderProfileCatalogSection,
   toCatalogEntry,
   type ProfileCatalogEntry,
 } from './mentions/catalog.js'
+import {
+  PROFILE_REF_PREFIX,
+  resolveProfileContextReference,
+  toProfileCompletionItem,
+  type ProfileCompletionItem,
+} from './mentions/profiles.js'
 import {
   WORKSPACE_FILES_MAX_RESULTS,
   createWorkspaceFileCache,
@@ -46,6 +51,7 @@ export const CONVERSATION_AT_MENTIONS_COMPLETER_ID = 'conversation-at-mentions'
 const CATALOG_HOOK_PRIORITY = -100
 
 export * from './mentions/artifacts.js'
+export * from './mentions/profiles.js'
 export * from './mentions/catalog.js'
 export * from './mentions/workspace-files.js'
 
@@ -79,6 +85,7 @@ function createMentionsRuntimeHelpers(ctx: HelmxPluginContext) {
           .map(async (p) => ({ ...toCatalogEntry(p), summary: await readCandidateSummary(p.id) })),
       )
     },
+    collectProvidedDispatchTools,
     dispatchToolNames: (tools: readonly { name: string }[]): string[] =>
       collectProvidedDispatchTools().filter((name) => tools.some((t) => t.name === name)),
   }
@@ -88,7 +95,6 @@ const baseItemFields = { id: s.string(), label: s.string(), insertText: s.string
 const plainRefSchema = s.object({ provider: s.string(), id: s.string(), label: s.string(), hint: s.string(), icon: s.string() })
 const targetedRefSchema = s.object({ provider: s.string(), id: s.string(), label: s.string(), hint: s.string(), icon: s.string(), target: s.string() })
 
-const listMentionableOutputSchema = s.object({ items: s.array(s.object(baseItemFields)) })
 const listWorkspaceFilesOutputSchema = s.object({ items: s.array(s.object({ ...baseItemFields, reference: plainRefSchema })) })
 const listTargetedRefOutputSchema = s.object({ items: s.array(s.object({ ...baseItemFields, reference: targetedRefSchema })) })
 
@@ -97,10 +103,10 @@ const CONV_ID_DESC = 'Explicit target conversation (used when the CLI has no cal
 export function createMentionsPlugin(): PluginDefinition {
   return {
     id: MENTIONS_PLUGIN_ID,
-    name: { en: 'Role Mentions', 'zh-CN': '角色点名' },
+    name: { en: 'Mentions & References', 'zh-CN': '提及与引用' },
     description: {
-      en: 'Provides @ (roles, workspace files, artifacts, conversations) completion in the composer, resolves artifact context references safely, and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
-      'zh-CN': '在输入框提供 @（角色点名、工作区文件、当前会话产物、会话引用）补全，安全解析产物上下文引用，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
+      en: 'Provides unified @ completion (roles, workspace files, artifacts, conversations) in the composer, resolves role and artifact context references safely, and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
+      'zh-CN': '在输入框提供统一的 @ 补全（角色点名、工作区文件、当前会话产物、引用会话），安全解析角色与产物上下文引用，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
     },
     icon: 'bot',
     version: '0.1.0',
@@ -146,11 +152,11 @@ export function createMentionsPlugin(): PluginDefinition {
         profileId: s.optional(s.string({ minLength: 1, description: "Explicit target role (used with no conversation context, e.g. standby draft mode; with conversation context, the server conversation's role wins)" })),
       })
 
-      ctx.action<Infer<typeof listMentionableInputSchema>, Infer<typeof listMentionableOutputSchema>>({
+      ctx.action<Infer<typeof listMentionableInputSchema>, { items: ProfileCompletionItem[] }>({
         id: 'list_mentionable',
-        description: 'List Profile candidates that the current conversation or a standby role can @ mention for collaboration (the @ completion source; --current / --conversation-id / --profile-id pick the context)',
+        description: 'List Profile candidates that the current conversation or a standby role can @ mention for collaboration as structured context reference items (--current / --conversation-id / --profile-id pick the context)',
         inputSchema: listMentionableInputSchema,
-        outputSchema: listMentionableOutputSchema,
+        outputSchema: listTargetedRefOutputSchema,
         exposeToPrompt: false,
         idempotent: true,
         async handler(input, context) {
@@ -160,12 +166,16 @@ export function createMentionsPlugin(): PluginDefinition {
             : input.profileId !== undefined
               ? requireProfile(await profiles.get(input.profileId), input.profileId).id
               : rejectMissingContext()
-          const query = (input.query ?? '').trim().toLowerCase()
+          const query = (input.query ?? '').trim().replace(/^@+/, '').toLowerCase()
           const entries = await helpers.computeCatalog(targetProfileId)
           return {
             items: entries
-              .filter((e) => query === '' || `${e.id}\n${e.name}\n${e.summary ?? ''}`.toLowerCase().includes(query))
-              .map((e) => ({ id: e.id, label: `@${e.id} · ${e.name}`, insertText: `@${e.id} `, hint: describeHint(e), icon: 'bot' })),
+              .filter((e) => {
+                if (query === '') return true
+                const haystack = `${redact(e.id)}\n${redact(e.name)}\n${e.summary !== undefined ? redact(e.summary) : ''}`.toLowerCase()
+                return haystack.includes(query)
+              })
+              .map((e) => toProfileCompletionItem(e, MENTIONS_PLUGIN_ID, redact)),
           }
         },
       })
@@ -297,8 +307,21 @@ export function createMentionsPlugin(): PluginDefinition {
       ctx.ui.composerCompleter({ id: ARTIFACT_MENTIONS_COMPLETER_ID, label: { en: 'Artifacts', 'zh-CN': '当前会话产物' }, icon: 'paperclip', trigger: '@', priority: 50, source: { kind: 'action', actionId: 'list_artifacts' } })
 
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
-        resolve: ({ reference, conversation, maxBytes, signal }) =>
-          resolveArtifactContextReference({
+        resolve({ reference, conversation, maxBytes, signal }) {
+          const refId = typeof reference.id === 'string' ? reference.id.trim() : ''
+          if (refId.startsWith(PROFILE_REF_PREFIX)) {
+            return resolveProfileContextReference({
+              reference, conversation, maxBytes, signal,
+              host: {
+                getProfile: (id) => profiles.get(id),
+                getProfileSystem: (id) => profiles.getSystem(id),
+                listPlugins: () => ctx.host.listPlugins(),
+                collectDispatchToolNames: (activePluginIds) => helpers.collectProvidedDispatchTools(activePluginIds),
+                redact,
+              },
+            })
+          }
+          return resolveArtifactContextReference({
             reference, conversation, maxBytes, signal,
             host: {
               getConversation: (id) => ctx.host.getConversation(id),
@@ -306,7 +329,8 @@ export function createMentionsPlugin(): PluginDefinition {
               readArtifact: (cid, aid, opts) => ctx.host.readArtifact(cid, aid, opts),
               redact,
             },
-          }),
+          })
+        },
       })
     },
   }

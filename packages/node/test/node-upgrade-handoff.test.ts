@@ -148,6 +148,7 @@ if (mode === 'starting' || mode === 'exit') {
     // Stay alive waiting for parent to reject 'starting' and terminate candidate.
   }
 }
+let activated = false;
 process.on('message', (message) => {
   if (!message || message.type !== 'helmx-node.activate') return;
   if (message.pid !== process.pid || message.attemptId !== attempt) {
@@ -155,11 +156,15 @@ process.on('message', (message) => {
     return;
   }
   if (mode === 'no-ack' || mode === 'vanish') return; // Drop ACK (no-ack simulates lost receipt; vanish simulates dead IPC)
+  activated = true;
   try { process.send({ type: 'helmx-node.activated', attemptId: message.attemptId }); } catch {}
   try { if (process.connected) process.disconnect(); } catch {}
 });
-// Parent disconnect before activation terminates candidate per protocol.
+// Parent disconnect before activation terminates candidate per protocol (no orphan candidates).
+// After activation the candidate owns its lifecycle: the parent may win the race and close IPC first,
+// which must not take down the freshly committed replacement.
 process.on('disconnect', () => {
+  if (activated) return;
   if (mode === 'no-ack') { /* Lost ACK case: parent may disconnect while candidate stays alive without rollback */ }
   else if (mode === 'vanish') { /* Self-disconnect staying alive to test parent safe rollback killing candidate */ }
   else process.exit(0);

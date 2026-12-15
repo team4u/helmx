@@ -219,6 +219,7 @@ export const listGroupsOutputSchema = s.object({ groups: s.array(listGroupSummar
 export const completerOutputSchema = s.object({
   items: s.array(s.object({
     id: s.string(), label: s.string(), insertText: s.string(), hint: s.optional(s.string()), icon: s.optional(s.string()),
+    reference: s.object({ provider: s.string(), id: s.string(), label: s.string(), hint: s.string(), icon: s.string(), target: s.string() }),
   })),
 })
 

@@ -192,6 +192,14 @@ interface MentionItem {
   insertText: string
   hint?: unknown
   icon?: unknown
+  reference?: {
+    provider: string
+    id: string
+    label: string
+    hint?: string
+    icon?: string
+    target?: string
+  }
 }
 
 function parseItems(raw: string): MentionItem[] {
@@ -283,20 +291,23 @@ test('协作1: builtin:mentions 注册 @ 补全源（role-mentions、workspace-f
 // 2. 真 HTTP 动作：过滤 / insertText / 只读 / 会话校验 / 上下文冲突
 // ---------------------------------------------------------------------------
 
-test('协作2: HTTP list_mentionable——query 过滤/insertText 尾随空格/只读零副作用/会话校验/上下文身份优先', async () => {
+test('协作2: HTTP list_mentionable——query 过滤/结构化 reference/只读零副作用/会话校验/上下文身份优先', async () => {
   const env = await makeCollabHttpEnv()
   try {
     const kernel = env.app.kernel
     const convCountBefore = kernel.conversations.listConversations().length
     const modelCallsBefore = env.faux.state.callCount
 
-    // --- query 'review'：只匹配 reviewer；insertText '@reviewer '（尾随空格）
+    // --- query 'review'：只匹配 reviewer；返回空 insertText + 结构化 profile ContextReference
     const review = await env.call({ input: { query: 'review', conversationId: env.rootId } })
     assert.equal(review.status, 200, review.body)
     const reviewItems = parseItems(review.body)
     assert.equal(reviewItems.length, 1, `query 'review' 应只匹配 reviewer：${JSON.stringify(reviewItems)}`)
     assert.equal(reviewItems[0]!.id, 'reviewer')
-    assert.equal(reviewItems[0]!.insertText, '@reviewer ', "insertText 应为 '@reviewer '（尾随空格，选中后接续输入）")
+    assert.equal(reviewItems[0]!.insertText, '', '统一走 ContextReference 胶囊，正文不残留纯文本')
+    assert.equal(reviewItems[0]!.reference?.provider, 'builtin:mentions')
+    assert.equal(reviewItems[0]!.reference?.id, 'profile:reviewer')
+    assert.equal(reviewItems[0]!.reference?.target, 'agent:reviewer')
     assert.ok(reviewItems[0]!.label.length > 0, '候选 label 应非空')
 
     // --- query 'test'：只匹配 tester（同一过滤规则，非前缀巧合）
@@ -305,7 +316,9 @@ test('协作2: HTTP list_mentionable——query 过滤/insertText 尾随空格/�
     const testItems = parseItems(tested.body)
     assert.equal(testItems.length, 1, `query 'test' 应只匹配 tester：${JSON.stringify(testItems)}`)
     assert.equal(testItems[0]!.id, 'tester')
-    assert.equal(testItems[0]!.insertText, '@tester ')
+    assert.equal(testItems[0]!.insertText, '')
+    assert.equal(testItems[0]!.reference?.id, 'profile:tester')
+    assert.equal(testItems[0]!.reference?.target, 'agent:tester')
 
     // --- 只读性：不派生会话、零模型调用
     assert.equal(kernel.conversations.listConversations().length, convCountBefore, 'list_mentionable 不得派生新会话')
@@ -340,7 +353,8 @@ test('协作2: HTTP list_mentionable——query 过滤/insertText 尾随空格/�
     assert.equal(standby.status, 200, standby.body)
     const standbyItems = parseItems(standby.body)
     assert.deepEqual(standbyItems.map((i) => i.id), ['reviewer'])
-    assert.equal(standbyItems[0]!.insertText, '@reviewer ')
+    assert.equal(standbyItems[0]!.insertText, '')
+    assert.equal(standbyItems[0]!.reference?.id, 'profile:reviewer')
     const missingProfile = await env.call({ input: { query: '', profileId: 'no-such-profile' } })
     assert.equal(missingProfile.status, 404, missingProfile.body)
     assert.equal(kernel.conversations.listConversations().length, convCountBefore, '待命态 list_mentionable 不得派生新会话')
@@ -384,7 +398,8 @@ test('协作3: CLI 动态命令 helmx mentions list_mentionable——--current/�
     const currentItems = parseItems(current.out)
     assert.equal(currentItems.length, 1, `--current + --query review 应只匹配 reviewer：${current.out}`)
     assert.equal(currentItems[0]!.id, 'reviewer')
-    assert.equal(currentItems[0]!.insertText, '@reviewer ')
+    assert.equal(currentItems[0]!.insertText, '')
+    assert.equal(currentItems[0]!.reference?.id, 'profile:reviewer')
 
     // --- 无会话上下文：input.conversationId 显式指定同样正确
     const explicit = await run([
@@ -395,7 +410,8 @@ test('协作3: CLI 动态命令 helmx mentions list_mentionable——--current/�
     const explicitItems = parseItems(explicit.out)
     assert.equal(explicitItems.length, 1)
     assert.equal(explicitItems[0]!.id, 'reviewer')
-    assert.equal(explicitItems[0]!.insertText, '@reviewer ')
+    assert.equal(explicitItems[0]!.insertText, '')
+    assert.equal(explicitItems[0]!.reference?.id, 'profile:reviewer')
 
     // --- 空查询：完整目录排除规则（当前 Profile / 内部角色 / 停用插件托管角色；含默认启用的 builtin:notes 托管角色）
     const broad = await run([
@@ -931,6 +947,69 @@ test('协作7: ContextResolver 产物读取硬上限——精确边界、登记�
       (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
     )
     assert.equal(observedReadCalls.length, readCountBeforeCross, '跨会话拒绝前不得触发底层文件读取')
+  } finally {
+    await env.close()
+  }
+})
+
+test('协作9: 角色 ContextReference 真链路注入——提交 profile:<id> 注入显式角色委派块，缺失角色报 404，停用插件报 404', async () => {
+  const env = await makeCollabEnv()
+  try {
+    const kernel = env.app.kernel
+    env.faux.setResponses([env.scriptedStep(() => fauxAssistantMessage('已按显式点名处理'))])
+
+    await kernel.conversations.submitInput(env.rootId, '帮我审查当前分支的并发安全边界', {
+      references: [
+        {
+          provider: 'builtin:mentions',
+          id: 'profile:reviewer',
+          label: '@reviewer · 代码审查员',
+          icon: 'bot',
+          target: 'agent:reviewer',
+        },
+      ],
+    })
+    await kernel.conversations.waitForIdle(env.rootId)
+
+    const userPrompt = env.requests[env.requests.length - 1]!.userTexts.at(-1) ?? ''
+    assert.ok(userPrompt.includes('<referenced_context>'))
+    assert.ok(userPrompt.includes('provider="builtin:mentions" id="profile:reviewer"'))
+    assert.ok(userPrompt.includes('Explicitly Mentioned Role: @reviewer'))
+    assert.ok(userPrompt.includes('agentType="reviewer"'))
+    assert.ok(userPrompt.includes('帮我审查当前分支的并发安全边界'))
+
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(env.rootId, '点名不存在角色', {
+          references: [
+            {
+              provider: 'builtin:mentions',
+              id: 'profile:nonexistent-role',
+              label: '@nonexistent-role',
+              icon: 'bot',
+              target: 'agent:nonexistent-role',
+            },
+          ],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+    )
+
+    await kernel.plugins!.disable('builtin:mentions')
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(env.rootId, '停用插件后提交角色引用', {
+          references: [
+            {
+              provider: 'builtin:mentions',
+              id: 'profile:reviewer',
+              label: '@reviewer · 代码审查员',
+              icon: 'bot',
+              target: 'agent:reviewer',
+            },
+          ],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'reference_provider_unavailable' && err.status === 404,
+    )
   } finally {
     await env.close()
   }

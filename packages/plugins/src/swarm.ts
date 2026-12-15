@@ -2,9 +2,9 @@
  * builtin:swarm — on-demand single-board multi-agent peer collaboration plugin.
  */
 import {
-  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError,
+  HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError,
   type ConversationSummary, type DispatchToolsCapability, type ExternalAgentContextCapability,
-  type MaybePromise, type PluginDefinition,
+  type MaybePromise, type PluginContextResolver, type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { asDeletedConversationId, createKeyedQueue, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
@@ -25,6 +25,7 @@ import { registerSwarmActions } from './swarm/actions.js'
 import { isWorkerBusy } from './swarm/actions-group.js'
 import { activeSwarmGroupExternalCoordinatorSection, activeSwarmGroupExternalWorkerSection, registerSwarmHooks } from './swarm/hooks.js'
 import { registerSwarmUi } from './swarm/ui.js'
+import { resolveSwarmMemberContextReference } from './swarm/context-reference.js'
 
 const DEFAULT_ABORT_SETTLE_TIMEOUT_MS = 5_000
 const SWARM_WORKER_EXTRA_MCP_ACTIONS = [
@@ -153,6 +154,20 @@ export function createSwarmPlugin(): PluginDefinition {
       coordinatorRef = coordinator
 
       registerSwarmActions(ctx, coordinator)
+      ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+        resolve({ reference, conversation, maxBytes, signal }) {
+          return Promise.resolve(
+            resolveSwarmMemberContextReference({
+              reference,
+              conversation,
+              maxBytes,
+              signal,
+              coordinator,
+              redact: (text) => (typeof ctx.host.redact === 'function' ? ctx.host.redact(text) : text),
+            }),
+          )
+        },
+      })
       ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['swarm_dispatch_worker'] })
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, { toolNames: [...SWARM_TOOL_NAMES] })
       ctx.provide<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID, {
