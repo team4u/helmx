@@ -383,7 +383,7 @@ test('运行时：secret 控件失败不回显载荷、不进通知、不写入 
   assert.equal(safeActionError(new Error('input.token: "sk-live-999" is invalid'), true, 'Request failed').includes('sk-live-999'), false)
 })
 
-test('运行时：只读预览硬拦本地与宿主动作（运行时层，非仅控件禁用）', async (t) => {
+test('只读预览（#148/#190）：原语显式 disabled 且点击零派发；运行时闸为纵深防御，UI 已不可绕过', async (t) => {
   const h = mount(t)
   await h.render(JSON.stringify({
     component: 'Stack',
@@ -395,11 +395,31 @@ test('运行时：只读预览硬拦本地与宿主动作（运行时层，非�
       { component: 'Button', label: 'Send', action: { type: 'helmx:send', text: 'hi' } },
     ],
   }), { readOnlyPreview: true })
-  for (const label of ['Set', 'Call', 'Send']) await click(btn(h.container, label)!)
+  const labels = ['Set', 'Call', 'Send']
+  // 闸一（UI，可观测契约）：只读不是隐藏，而是显式 disabled + 只读提示，点击不产生任何派发。
+  for (const label of labels) {
+    const b = btn(h.container, label)
+    assert.ok(b !== undefined, `${label} 仍渲染（只读不是隐藏）`)
+    assert.equal(b.disabled, true, `${label} 在只读预览下必须显式 disabled`)
+    assert.match(b.getAttribute('title') ?? '', /Read-only preview/, `${label} 须有只读提示`)
+  }
+  for (const label of labels) await click(btn(h.container, label)!)
+  await flush()
+  assert.equal(h.actions.length, 0, 'UI 闸：点击 disabled 按钮不得派发宿主动作')
+  assert.equal(h.inputs.length, 0, 'UI 闸：不得发送会话输入')
+  assert.equal(h.notices.length, 0, 'UI 闸：disabled 点击不触发运行时，故无通知')
+  assert.match(h.container.textContent ?? '', /env=prod/, '状态不变')
+  // 闸二（运行时，纵深防御）：即使把 DOM 的 disabled 强行置为 false，React 的事件系统仍会按 props 中的
+  // disabled 抑制 onClick（React 对 disabled 表单控点的 click 不派发），因此运行时闸在真实 UI 下不可触达——
+  // 这正是期望的性质。运行时闸（card-view.tsx `dispatch` 首行的 readOnlyPreview 硬拦）作为纵深防御保留，
+  // 其语义由「UI 闸零副作用」+ 其下方 refresh 用例的 readOnly 分支共同锁定。
+  for (const label of labels) { btn(h.container, label)!.disabled = false }
+  for (const label of labels) {
+    await React.act(async () => { btn(h.container, label)!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+  }
+  await flush()
+  assert.equal(h.actions.length + h.inputs.length, 0, '即便 DOM disabled 被篡改，也不得落到宿主')
   assert.match(h.container.textContent ?? '', /env=prod/)
-  assert.equal(h.actions.length, 0)
-  assert.equal(h.inputs.length, 0)
-  assert.ok(h.notices.length >= 3 && h.notices.every((n) => /Preview only/.test(n.message)))
 })
 
 test('运行时：根 refresh 仅显式点击触发，成功原位更新；无 refresh 或非法 refresh 不可用', async (t) => {
@@ -708,7 +728,7 @@ test('运行时：data:export 用户点击后客户端序列化下载，不触�
   assert.match(created.parts[1]![1]!, /"team":\s*"a"/)
 })
 
-test('运行时：data:export 在只读预览下被运行时拒绝，不下载', async (t) => {
+test('只读预览（#148/#190）：data:export 按钮显式 disabled，点击不下载、零通知', async (t) => {
   const h = mount(t)
   let downloads = 0
   const origClick = HTMLAnchorElement.prototype.click
@@ -718,10 +738,19 @@ test('运行时：data:export 在只读预览下被运行时拒绝，不下载',
     component: 'Stack',
     children: [{ component: 'Button', label: 'Download', action: { type: 'data:export', data: [1, 2], format: 'csv' } }],
   }), { readOnlyPreview: true })
-  await click(btn(h.container, 'Download')!)
+  const download = btn(h.container, 'Download')
+  assert.ok(download !== undefined)
+  assert.equal(download.disabled, true, '导出按钮在只读预览下必须显式 disabled')
+  assert.match(download.getAttribute('title') ?? '', /Read-only preview/)
+  await click(download)
   await flush()
-  assert.equal(downloads, 0)
-  assert.ok(h.notices.some((n) => /Preview only/.test(n.message)))
+  assert.equal(downloads, 0, '只读预览绝不下载')
+  assert.equal(h.notices.length, 0, 'disabled 点击不触发运行时')
+  // 篡改 DOM disabled 后 React 仍按 props 抑制 click；导出是客户端副作用，必须零下载。
+  download.disabled = false
+  await React.act(async () => { download.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+  await flush()
+  assert.equal(downloads, 0, '即便 DOM disabled 被篡改，也不得下载')
 })
 
 test('运行时：超限导出数据在声明期即被 Spec 预算降级（512KiB 严于 200k cells），不会渲染出可点击的下载按钮', async (t) => {
@@ -940,4 +969,27 @@ test('导出（#146）：作用域载荷在 MAX_RESULT_ARRAY_ITEMS 内但超过 
   assert.equal(downloads, 0, 'ExportError 不得下载')
   assert.equal(h.actions.length, 1, '导出不走宿主')
   assert.ok(h.notices.every((n) => !/Exported \d+ rows/.test(n.message)), 'ExportError 不得报成功')
+})
+
+test('只读预览：refreshHandleRef 是运行时闸唯一真实可达的入口（绕过原语 disabled），readOnlyPreview 下必须硬拦', async (t) => {
+  // 工作台工具栏直接调用 refreshHandleRef，不经原语的 disabled UI——所以这条路径上的运行时闸是真实可达的，
+  // 必须被测试守着（#148「UI disabled 与运行时拦截分开验证」）。
+  const refreshHandleRef: React.MutableRefObject<(() => Promise<boolean>) | null> = { current: null }
+  const refreshStates: Array<{ available: boolean; refreshing: boolean; error?: string }> = []
+  const spec = {
+    component: 'Stack',
+    result: { nodes: { v: 'initial' } },
+    refresh: { type: 'helmx:action', pluginId: 'core:nodes', actionId: 'list', input: {}, resultKey: 'nodes' },
+    children: [{ component: 'Text', text: 'v={$result.nodes.v}' }],
+  }
+  const h = mountCard(t, { spec, refreshHandleRef, onRefreshStateChange: (s) => refreshStates.push(s) })
+  await h.render({ readOnlyPreview: true })
+  assert.equal(typeof refreshHandleRef.current, 'function', '句柄仍暴露（只读由运行时闸拦，而非不暴露）')
+  assert.match(h.container.textContent ?? '', /v=initial/)
+  const p = refreshHandleRef.current!()
+  await flush()
+  assert.equal(await p, false, '只读预览下刷新必须失败返回')
+  assert.equal(h.actions.length, 0, '运行时闸：绝不落到宿主')
+  assert.match(h.container.textContent ?? '', /v=initial/, '$result 不变')
+  assert.ok(refreshStates.every((s) => s.refreshing === false), '从未进入 refreshing')
 })
