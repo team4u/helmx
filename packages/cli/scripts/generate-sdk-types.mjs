@@ -23,9 +23,7 @@
 import { createHash } from 'node:crypto';
 import {
   existsSync,
-  lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -36,6 +34,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import ts from 'typescript';
+import {
+  collectFilesSorted,
+  compareAscii,
+  hashDirectoryInto,
+  hashFileInto,
+  isRegularFile,
+} from '../../../scripts/lib/fs-hash.mjs';
 import {
   resolveSharedCasRoot,
   restoreFileFromCas,
@@ -48,73 +53,7 @@ const PEERS_REFERENCE = '/// <reference path="../shims/peers.d.ts" />\n';
 const defaultCliPkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const defaultRepoRoot = path.resolve(defaultCliPkgRoot, '../..');
 
-function compareAscii(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function isRegularFile(filePath) {
-  try {
-    return lstatSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function isRealDirectory(dirPath) {
-  try {
-    return lstatSync(dirPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-/** Recursively collects regular files under `rootDir` as sorted POSIX relative paths. */
-function collectFilesSorted(rootDir, extensionFilter = null) {
-  if (!isRealDirectory(rootDir)) return [];
-  const results = [];
-  const walk = (dir, prefix) => {
-    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareAscii(a.name, b.name));
-    for (const ent of entries) {
-      if (ent.isSymbolicLink()) continue;
-      const rel = prefix === '' ? ent.name : `${prefix}/${ent.name}`;
-      if (ent.isDirectory()) {
-        walk(path.join(dir, ent.name), rel);
-      } else if (ent.isFile()) {
-        if (extensionFilter && !extensionFilter.some((ext) => ent.name.endsWith(ext))) continue;
-        results.push(rel);
-      }
-    }
-  };
-  walk(rootDir, '');
-  return results.sort(compareAscii);
-}
-
-function hashFileInto(hash, label, absPath) {
-  if (!isRegularFile(absPath)) {
-    hash.update(`missing:${label}\0`);
-    return;
-  }
-  const bytes = readFileSync(absPath);
-  hash.update(`file:${label}:${bytes.byteLength}\0`);
-  hash.update(bytes);
-  hash.update('\0');
-}
-
-function hashDirectoryInto(hash, label, rootDir, extensionFilter = null) {
-  if (!isRealDirectory(rootDir)) {
-    hash.update(`missing-dir:${label}\0`);
-    return;
-  }
-  const files = collectFilesSorted(rootDir, extensionFilter);
-  hash.update(`dir:${label}:${files.length}\0`);
-  for (const rel of files) {
-    hashFileInto(hash, `${label}/${rel}`, path.join(rootDir, rel));
-  }
-}
-
-function normalizeLineEndings(text) {
-  return text.replace(/\r\n/g, '\n');
-}
+const normalizeLineEndings = (text) => text.replace(/\r\n/g, '\n');
 
 /**
  * Minimal ambient declarations for internal/peer packages referenced by `@helmx/protocol`,
@@ -940,36 +879,28 @@ export declare function jsxs(type: unknown, props: unknown, key?: Key): JSX.Elem
 /** Collects compiled `.d.ts` files from `packages/protocol/dist/`. */
 function collectProtocolDeclarations(repoRoot) {
   const protocolDist = path.join(repoRoot, 'packages/protocol/dist');
-  const required = ['index.d.ts', 'browser.d.ts'];
-  const missing = required.filter((rel) => !isRegularFile(path.join(protocolDist, rel)));
+  const missing = ['index.d.ts', 'browser.d.ts'].filter((rel) => !isRegularFile(path.join(protocolDist, rel)));
   if (missing.length > 0) {
     throw new Error(
       `[cli] missing @helmx/protocol declaration artifacts (${missing.join(', ')}) in ${protocolDist}; build @helmx/protocol first`,
     );
   }
   const files = {};
-  for (const rel of collectFilesSorted(protocolDist, ['.d.ts'])) {
-    let content = normalizeLineEndings(readFileSync(path.join(protocolDist, rel), 'utf8'));
-    if (rel === 'index.d.ts' || rel === 'browser.d.ts') {
-      content = `${PEERS_REFERENCE}${content}`;
-    }
-    files[`protocol/${rel}`] = content;
+  for (const rel of collectFilesSorted(protocolDist, { extensions: ['.d.ts'] })) {
+    const raw = normalizeLineEndings(readFileSync(path.join(protocolDist, rel), 'utf8'));
+    files[`protocol/${rel}`] = rel === 'index.d.ts' || rel === 'browser.d.ts' ? `${PEERS_REFERENCE}${raw}` : raw;
   }
   return files;
 }
 
-/** Emits `.d.ts` files for `packages/ui` in memory without touching its package tree. */
-function emitUiDeclarations(repoRoot) {
-  const pkgDir = path.join(repoRoot, 'packages/ui');
+/** Emits `.d.ts` files for `packages/<pkgName>` in memory, optionally overlaying virtual `.d.ts` paths. */
+function emitPackageDeclarations(repoRoot, pkgName, virtualOverlay = null) {
+  const pkgDir = path.join(repoRoot, 'packages', pkgName);
   const tsconfigPath = path.join(pkgDir, 'tsconfig.json');
-  if (!isRegularFile(tsconfigPath)) {
-    throw new Error(`[cli] missing @helmx/ui tsconfig at ${tsconfigPath}`);
-  }
+  if (!isRegularFile(tsconfigPath)) throw new Error(`[cli] missing @helmx/${pkgName} tsconfig at ${tsconfigPath}`);
   const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
   if (configFile.error) {
-    throw new Error(
-      `[cli] failed to read ${tsconfigPath}: ${ts.flattenDiagnosticMessageText(configFile.error.messageText, '\n')}`,
-    );
+    throw new Error(`[cli] failed to read ${tsconfigPath}: ${ts.flattenDiagnosticMessageText(configFile.error.messageText, '\n')}`);
   }
   const virtualOutDir = path.join(pkgDir, '.virtual-dts-out');
   const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, pkgDir, {
@@ -982,9 +913,26 @@ function emitUiDeclarations(repoRoot) {
     noEmitOnError: false,
     rootDir: path.join(pkgDir, 'src'),
     outDir: virtualOutDir,
+    ...(virtualOverlay ? { baseUrl: pkgDir, paths: virtualOverlay.paths } : {}),
   });
   const effectiveOutDir = parsed.options.outDir ?? virtualOutDir;
   const host = ts.createCompilerHost(parsed.options);
+  if (virtualOverlay) {
+    const virtualFiles = new Map();
+    const virtualRoot = path.join(pkgDir, virtualOverlay.dirName);
+    for (const [rel, content] of virtualOverlay.emitted.entries()) {
+      virtualFiles.set(path.resolve(virtualRoot, rel), content);
+    }
+    const origExists = host.fileExists.bind(host);
+    const origRead = host.readFile.bind(host);
+    const origSource = host.getSourceFile.bind(host);
+    host.fileExists = (f) => virtualFiles.has(path.resolve(f)) || origExists(f);
+    host.readFile = (f) => virtualFiles.get(path.resolve(f)) ?? origRead(f);
+    host.getSourceFile = (f, lang, onErr, createNew) => {
+      const txt = virtualFiles.get(path.resolve(f));
+      return txt !== undefined ? ts.createSourceFile(f, txt, lang) : origSource(f, lang, onErr, createNew);
+    };
+  }
   const emitted = new Map();
   host.writeFile = (fileName, text) => {
     if (!fileName.endsWith('.d.ts')) return;
@@ -993,128 +941,39 @@ function emitUiDeclarations(repoRoot) {
     if (rel === '' || rel === '..' || rel.startsWith('../') || path.isAbsolute(rawRel)) return;
     emitted.set(rel, normalizeLineEndings(text));
   };
-  const program = ts.createProgram(parsed.fileNames, parsed.options, host);
-  program.emit();
-
-  if (!emitted.has('index.d.ts')) {
-    throw new Error('[cli] failed to emit @helmx/ui/index.d.ts');
-  }
+  ts.createProgram(parsed.fileNames, parsed.options, host).emit();
+  if (!emitted.has('index.d.ts')) throw new Error(`[cli] failed to emit @helmx/${pkgName}/index.d.ts`);
   const files = {};
   for (const rel of [...emitted.keys()].sort(compareAscii)) {
-    let content = emitted.get(rel);
-    if (rel === 'index.d.ts') {
-      content = `${PEERS_REFERENCE}${content}`;
-    }
-    files[`ui/${rel}`] = content;
+    const content = emitted.get(rel);
+    files[`${pkgName}/${rel}`] = rel === 'index.d.ts' ? `${PEERS_REFERENCE}${content}` : content;
   }
   return { files, emitted };
-}
-
-/**
- * Emits `.d.ts` files for `packages/plugin-client` in memory without touching its package tree.
- * Resolves `@helmx/ui` against the in-memory `.d.ts` map emitted by `emitUiDeclarations` so
- * `plugin-client` keeps `rootDir = packages/plugin-client/src` and preserves clean `'@helmx/ui'`
- * import specifiers in its emitted declarations.
- */
-function emitPluginClientDeclarations(repoRoot, uiEmitted) {
-  const pkgDir = path.join(repoRoot, 'packages/plugin-client');
-  const tsconfigPath = path.join(pkgDir, 'tsconfig.json');
-  if (!isRegularFile(tsconfigPath)) {
-    throw new Error(`[cli] missing @helmx/plugin-client tsconfig at ${tsconfigPath}`);
-  }
-  const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-  if (configFile.error) {
-    throw new Error(
-      `[cli] failed to read ${tsconfigPath}: ${ts.flattenDiagnosticMessageText(configFile.error.messageText, '\n')}`,
-    );
-  }
-  const virtualOutDir = path.join(pkgDir, '.virtual-dts-out');
-  const virtualUiDir = path.join(pkgDir, '.virtual-ui-dts');
-  const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, pkgDir, {
-    noEmit: false,
-    emitDeclarationOnly: true,
-    declaration: true,
-    declarationMap: false,
-    sourceMap: false,
-    incremental: false,
-    noEmitOnError: false,
-    rootDir: path.join(pkgDir, 'src'),
-    baseUrl: pkgDir,
-    paths: {
-      '@helmx/ui': ['./.virtual-ui-dts/index.d.ts'],
-    },
-    outDir: virtualOutDir,
-  });
-  const effectiveOutDir = parsed.options.outDir ?? virtualOutDir;
-  const host = ts.createCompilerHost(parsed.options);
-  const virtualUiFiles = new Map();
-  for (const [rel, content] of uiEmitted.entries()) {
-    virtualUiFiles.set(path.resolve(virtualUiDir, rel), content);
-  }
-  const origFileExists = host.fileExists.bind(host);
-  const origReadFile = host.readFile.bind(host);
-  const origGetSourceFile = host.getSourceFile.bind(host);
-  host.fileExists = (fileName) => virtualUiFiles.has(path.resolve(fileName)) || origFileExists(fileName);
-  host.readFile = (fileName) => virtualUiFiles.get(path.resolve(fileName)) ?? origReadFile(fileName);
-  host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) => {
-    const virtualText = virtualUiFiles.get(path.resolve(fileName));
-    if (virtualText !== undefined) {
-      return ts.createSourceFile(fileName, virtualText, languageVersionOrOptions);
-    }
-    return origGetSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile);
-  };
-  const emitted = new Map();
-  host.writeFile = (fileName, text) => {
-    if (!fileName.endsWith('.d.ts')) return;
-    const rawRel = path.relative(effectiveOutDir, fileName);
-    const rel = rawRel.replace(/\\/g, '/');
-    if (rel === '' || rel === '..' || rel.startsWith('../') || path.isAbsolute(rawRel)) return;
-    emitted.set(rel, normalizeLineEndings(text));
-  };
-  const program = ts.createProgram(parsed.fileNames, parsed.options, host);
-  program.emit();
-
-  if (!emitted.has('index.d.ts')) {
-    throw new Error('[cli] failed to emit @helmx/plugin-client/index.d.ts');
-  }
-  const files = {};
-  for (const rel of [...emitted.keys()].sort(compareAscii)) {
-    let content = emitted.get(rel);
-    if (rel === 'index.d.ts') {
-      content = `${PEERS_REFERENCE}${content}`;
-    }
-    files[`plugin-client/${rel}`] = content;
-  }
-  return files;
 }
 
 /** Builds the complete deterministic SDK types bundle object. */
 export function buildSdkTypesBundle(options = {}) {
   const repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot);
-  const cliPkgPath = path.join(repoRoot, 'packages/cli/package.json');
-  const cliPkg = JSON.parse(readFileSync(cliPkgPath, 'utf8'));
+  const cliPkg = JSON.parse(readFileSync(path.join(repoRoot, 'packages/cli/package.json'), 'utf8'));
   const sdkVersion = typeof cliPkg.version === 'string' && cliPkg.version.length > 0 ? cliPkg.version : '0.0.0';
 
-  const uiDeclarations = emitUiDeclarations(repoRoot);
+  const uiDeclarations = emitPackageDeclarations(repoRoot, 'ui');
+  const pluginClient = emitPackageDeclarations(repoRoot, 'plugin-client', {
+    dirName: '.virtual-ui-dts',
+    paths: { '@helmx/ui': ['./.virtual-ui-dts/index.d.ts'] },
+    emitted: uiDeclarations.emitted,
+  });
   const rawFiles = {
     ...collectProtocolDeclarations(repoRoot),
     ...uiDeclarations.files,
-    ...emitPluginClientDeclarations(repoRoot, uiDeclarations.emitted),
+    ...pluginClient.files,
     'shims/peers.d.ts': normalizeLineEndings(SHIM_PEERS_DTS),
     'shims/react.d.ts': normalizeLineEndings(SHIM_REACT_DTS),
     'shims/react-jsx-runtime.d.ts': normalizeLineEndings(SHIM_REACT_JSX_RUNTIME_DTS),
   };
 
-  const files = {};
-  for (const key of Object.keys(rawFiles).sort(compareAscii)) {
-    files[key] = rawFiles[key];
-  }
-
-  return {
-    formatVersion: SCHEMA_VERSION,
-    sdkVersion,
-    files,
-  };
+  const files = Object.fromEntries(Object.keys(rawFiles).sort(compareAscii).map((k) => [k, rawFiles[k]]));
+  return { formatVersion: SCHEMA_VERSION, sdkVersion, files };
 }
 
 /** Workspace locations a snapshot verification or build operates on (all derived from `cliPkgRoot` unless given). */
@@ -1145,9 +1004,9 @@ export function computeInputsFingerprint({ repoRoot, cliPkgRoot, scriptPath }) {
   hashFileInto(hash, 'ui/package.json', path.join(repoRoot, 'packages/ui/package.json'));
   hashFileInto(hash, 'plugin-client/tsconfig.json', path.join(repoRoot, 'packages/plugin-client/tsconfig.json'));
   hashFileInto(hash, 'plugin-client/package.json', path.join(repoRoot, 'packages/plugin-client/package.json'));
-  hashDirectoryInto(hash, 'protocol/dist-dts', path.join(repoRoot, 'packages/protocol/dist'), ['.d.ts']);
-  hashDirectoryInto(hash, 'ui/src', path.join(repoRoot, 'packages/ui/src'), ['.ts', '.tsx']);
-  hashDirectoryInto(hash, 'plugin-client/src', path.join(repoRoot, 'packages/plugin-client/src'), ['.ts', '.tsx']);
+  hashDirectoryInto(hash, 'protocol/dist-dts', path.join(repoRoot, 'packages/protocol/dist'), { extensions: ['.d.ts'] });
+  hashDirectoryInto(hash, 'ui/src', path.join(repoRoot, 'packages/ui/src'), { extensions: ['.ts', '.tsx'] });
+  hashDirectoryInto(hash, 'plugin-client/src', path.join(repoRoot, 'packages/plugin-client/src'), { extensions: ['.ts', '.tsx'] });
   return hash.digest('hex');
 }
 

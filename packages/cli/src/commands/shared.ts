@@ -1,6 +1,5 @@
 /**
  * Shared foundation for static core commands: CommandSpec/CommandContext contracts and cross-domain helpers.
- * Depends only on base layers (hub-client / args / output / errors / options / credentials).
  */
 import { checkSchema, type JsonSchema } from '@helmx/protocol'
 import type { FileHandle } from 'node:fs/promises'
@@ -20,7 +19,6 @@ export interface CommandContext {
   positionals: string[]
   doubleDashIndex?: number
   dataDir: string
-  /** CLI process working directory: sole base for resolving local relative paths (never silently switched by HELMX_CWD). */
   cwd: string
   hub(): Promise<HubClient>
 }
@@ -43,35 +41,21 @@ export const errMessage = (err: unknown): string => (err instanceof Error ? err.
 
 export function parsePositiveInt(raw: string, what: string, code = 'invalid_id'): number {
   const trimmed = raw.trim()
-  if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed)) || Number(trimmed) <= 0) {
-    throw new CliError(`${what} must be a positive integer, got "${raw}"`, code)
-  }
-  return Number(trimmed)
+  const n = /^\d+$/.test(trimmed) ? Number(trimmed) : 0
+  if (!Number.isSafeInteger(n) || n <= 0) throw new CliError(`${what} must be a positive integer, got "${raw}"`, code)
+  return n
 }
 
-export function requirePositional(
-  positionals: readonly string[],
-  index: number,
-  what: string,
-  code = 'missing_id',
-): string {
+export function requirePositional(positionals: readonly string[], index: number, what: string, code = 'missing_id'): string {
   const value = positionals[index]
   if (value === undefined) throw new CliError(`missing <${what}> positional argument`, code)
   return value
 }
 
-/** Ensure no extra positional arguments appear starting at fromIndex (never silently drop excess arguments). */
-export function assertNoExtraPositionals(
-  positionals: readonly string[],
-  fromIndex: number,
-  what = 'positional argument(s)',
-): void {
+export function assertNoExtraPositionals(positionals: readonly string[], fromIndex: number, what = 'positional argument(s)'): void {
   if (positionals.length > fromIndex) {
     const extra = positionals.slice(fromIndex)
-    throw new CliError(
-      `unexpected ${what}: ${extra.join(' ')}${booleanPositionalHint(extra)}`,
-      'unexpected_positional',
-    )
+    throw new CliError(`unexpected ${what}: ${extra.join(' ')}${booleanPositionalHint(extra)}`, 'unexpected_positional')
   }
 }
 
@@ -88,58 +72,30 @@ export function resolveDirArgument(ctx: CommandContext): string {
 
 function readCurrentConversationId(env: NodeJS.ProcessEnv): number {
   const raw = env['HELMX_CONVERSATION_ID']
-  if (!raw?.trim()) {
-    throw new CliError('--current requires HELMX_CONVERSATION_ID to be set', 'current_conversation_missing')
-  }
+  if (!raw?.trim()) throw new CliError('--current requires HELMX_CONVERSATION_ID to be set', 'current_conversation_missing')
   return parsePositiveInt(raw, 'HELMX_CONVERSATION_ID')
 }
 
-export function resolveConversationTarget(
-  flags: Map<string, unknown>,
-  positionalId: string | undefined,
-  env: NodeJS.ProcessEnv,
-): number {
+export function resolveConversationTarget(flags: Map<string, unknown>, positionalId: string | undefined, env: NodeJS.ProcessEnv): number {
   const current = flags.get('current') === true
-  if (positionalId !== undefined && current) {
-    throw new CliError('conversation ID and --current are mutually exclusive', 'conflicting_flags')
-  }
+  if (positionalId !== undefined && current) throw new CliError('conversation ID and --current are mutually exclusive', 'conflicting_flags')
   if (positionalId !== undefined) return parsePositiveInt(positionalId, 'conversation ID')
   if (current) return readCurrentConversationId(env)
-  throw new CliError(
-    'missing conversation target: pass an explicit <id> or --current (reads HELMX_CONVERSATION_ID)',
-    'missing_conversation_target',
-  )
+  throw new CliError('missing conversation target: pass an explicit <id> or --current (reads HELMX_CONVERSATION_ID)', 'missing_conversation_target')
 }
 
-export function resolveConversationTargets(
-  flags: Map<string, unknown>,
-  positionalIds: readonly string[],
-  env: NodeJS.ProcessEnv,
-): number[] {
+export function resolveConversationTargets(flags: Map<string, unknown>, positionalIds: readonly string[], env: NodeJS.ProcessEnv): number[] {
   const current = flags.get('current') === true
-  if (positionalIds.length > 0 && current) {
-    throw new CliError('conversation IDs and --current are mutually exclusive', 'conflicting_flags')
-  }
-  if (positionalIds.length > 0) {
-    return [...new Set(positionalIds.map((raw) => parsePositiveInt(raw, 'conversation ID')))]
-  }
+  if (positionalIds.length > 0 && current) throw new CliError('conversation IDs and --current are mutually exclusive', 'conflicting_flags')
+  if (positionalIds.length > 0) return [...new Set(positionalIds.map((raw) => parsePositiveInt(raw, 'conversation ID')))]
   if (current) return [readCurrentConversationId(env)]
-  throw new CliError(
-    'missing conversation target: pass one or more <id> arguments or --current (reads HELMX_CONVERSATION_ID)',
-    'missing_conversation_target',
-  )
+  throw new CliError('missing conversation target: pass one or more <id> arguments or --current (reads HELMX_CONVERSATION_ID)', 'missing_conversation_target')
 }
 
-export function resolveConversationFlag(
-  flags: Map<string, unknown>,
-  env: NodeJS.ProcessEnv,
-  validateExplicit = true,
-): number | undefined {
+export function resolveConversationFlag(flags: Map<string, unknown>, env: NodeJS.ProcessEnv, validateExplicit = true): number | undefined {
   const hasConv = flags.has('conversation')
   const useCurrent = flags.get('current') === true
-  if (hasConv && useCurrent) {
-    throw new CliError('--conversation and --current are mutually exclusive', 'conflicting_flags')
-  }
+  if (hasConv && useCurrent) throw new CliError('--conversation and --current are mutually exclusive', 'conflicting_flags')
   if (hasConv) {
     const val = flags.get('conversation')
     if (validateExplicit && (typeof val !== 'number' || !Number.isSafeInteger(val) || val <= 0)) {
@@ -158,9 +114,7 @@ export function assertNotSelfTarget(
 ): void {
   if (env['HELMX_ENV'] !== '1') return
   const selfId = Number(env['HELMX_CONVERSATION_ID'])
-  if (Number.isSafeInteger(selfId) && selfId > 0 && targetIds.includes(selfId)) {
-    throw new CliError(messageFor(selfId), code)
-  }
+  if (Number.isSafeInteger(selfId) && selfId > 0 && targetIds.includes(selfId)) throw new CliError(messageFor(selfId), code)
 }
 
 export function assertResponseSchema<T>(schema: JsonSchema, value: unknown, message: string): T {
@@ -182,43 +136,28 @@ export function parseStringListFlag(
   options?: { readonly strictNonEmpty?: boolean; readonly allowJson?: boolean },
 ): string[] {
   const strict = options?.strictNonEmpty === true
-  if (typeof raw !== 'string') {
-    throw new CliError(`--${flagName} must be a JSON array or comma-separated string`, 'invalid_flag_value')
-  }
+  if (typeof raw !== 'string') throw new CliError(`--${flagName} must be a JSON array or comma-separated string`, 'invalid_flag_value')
   const trimmed = raw.trim()
   if (strict && trimmed === '') {
-    throw new CliError(
-      `--${flagName} must be a non-empty comma-separated list or JSON string array`,
-      'invalid_flag_value',
-    )
+    throw new CliError(`--${flagName} must be a non-empty comma-separated list or JSON string array`, 'invalid_flag_value')
   }
   if (options?.allowJson !== false && trimmed.startsWith('[')) {
     let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch (err) {
+    try { parsed = JSON.parse(trimmed) } catch (err) {
       throw new CliError(`--${flagName} invalid JSON: ${errMessage(err)}`, 'invalid_flag_value')
     }
     if (!Array.isArray(parsed) || !parsed.every((x) => typeof x === 'string')) {
       throw new CliError(`--${flagName} JSON must be a string array`, 'invalid_flag_value')
     }
     if (strict && (parsed.length === 0 || parsed.some((x) => x.trim() === ''))) {
-      throw new CliError(
-        `--${flagName} JSON array must be non-empty and contain only non-empty strings`,
-        'invalid_flag_value',
-      )
+      throw new CliError(`--${flagName} JSON array must be non-empty and contain only non-empty strings`, 'invalid_flag_value')
     }
     return strict ? parsed.map((x) => x.trim()) : (parsed as string[])
   }
   if (!strict && trimmed === '') return []
   const items = raw.split(',').map((s) => s.trim())
-  if (strict) {
-    if (items.some((s) => s.length === 0)) {
-      throw new CliError(`--${flagName} must not contain empty items`, 'invalid_flag_value')
-    }
-    return items
-  }
-  return items.filter((s) => s.length > 0)
+  if (strict && items.some((s) => s.length === 0)) throw new CliError(`--${flagName} must not contain empty items`, 'invalid_flag_value')
+  return strict ? items : items.filter((s) => s.length > 0)
 }
 
 export const coerceTags = (raw: unknown): string[] => parseStringListFlag(raw, 'tags')
@@ -239,25 +178,23 @@ export function requireJsonInput(flags: Map<string, unknown>): unknown {
   return value
 }
 
-export function repeatedValues(flags: Map<string, unknown>, name: string): string[] {
-  const v = flags.get(name)
-  return Array.isArray(v) ? (v as string[]) : []
-}
+export const repeatedValues = (flags: Map<string, unknown>, name: string): string[] =>
+  Array.isArray(flags.get(name)) ? (flags.get(name) as string[]) : []
 
 export function parseKeyValues(rawItems: readonly string[], flagName: string): Record<string, unknown> {
   const out: Record<string, unknown> = Object.create(null)
   for (const item of rawItems) {
     const eq = item.indexOf('=')
-    if (eq <= 0) {
-      throw new CliError(`--${flagName} must be in key=value format, got "${item}"`, 'invalid_flag_value')
-    }
+    if (eq <= 0) throw new CliError(`--${flagName} must be in key=value format, got "${item}"`, 'invalid_flag_value')
     const raw = item.slice(eq + 1)
-    let val: string | number | boolean = raw
-    if (raw === 'true') val = true
-    else if (raw === 'false') val = false
-    else if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(raw) && Number.isFinite(Number(raw))) {
-      val = Number(raw)
-    }
+    const val =
+      raw === 'true'
+        ? true
+        : raw === 'false'
+          ? false
+          : /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(raw) && Number.isFinite(Number(raw))
+            ? Number(raw)
+            : raw
     defineSafeProperty(out, item.slice(0, eq), val)
   }
   return out
@@ -266,18 +203,11 @@ export function parseKeyValues(rawItems: readonly string[], flagName: string): R
 export function expandHome(raw: string, env: NodeJS.ProcessEnv): string {
   const home = env['HOME'] ?? env['USERPROFILE']
   if (raw === '~') return home ?? raw
-  if ((raw.startsWith('~/') || raw.startsWith('~\\')) && home !== undefined) {
-    return path.join(home, raw.slice(2))
-  }
+  if ((raw.startsWith('~/') || raw.startsWith('~\\')) && home !== undefined) return path.join(home, raw.slice(2))
   return raw
 }
 
-export async function readLocalTextFile(
-  flagName: string,
-  rawPath: string,
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-): Promise<string> {
+export async function readLocalTextFile(flagName: string, rawPath: string, cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
   const fsp = await import('node:fs/promises')
   const target = path.resolve(cwd, expandHome(rawPath, env))
   let stat: Awaited<ReturnType<typeof fsp.stat>>
@@ -290,10 +220,7 @@ export async function readLocalTextFile(
     throw new CliError(`--${flagName} failed to stat ${rawPath}: ${errMessage(err)}`, 'flag_file_unreadable')
   }
   if (!stat.isFile()) {
-    throw new CliError(
-      `--${flagName} does not point to a regular file (${rawPath}${stat.isDirectory() ? ', is a directory' : ''})`,
-      'flag_not_a_file',
-    )
+    throw new CliError(`--${flagName} does not point to a regular file (${rawPath}${stat.isDirectory() ? ', is a directory' : ''})`, 'flag_not_a_file')
   }
   try {
     return await fsp.readFile(target, 'utf-8')
@@ -302,16 +229,10 @@ export async function readLocalTextFile(
   }
 }
 
-export async function readJsonFileOrStdin(
-  flagName: string,
-  rawPath: string,
-  ctx: CommandContext,
-): Promise<unknown> {
+export async function readJsonFileOrStdin(flagName: string, rawPath: string, ctx: CommandContext): Promise<unknown> {
   let rawText: string
   if (rawPath === '-') {
-    if (ctx.io.stdin.isTTY) {
-      throw new CliError(`--${flagName} - requires piped stdin (stdin is a TTY)`, 'missing_stdin')
-    }
+    if (ctx.io.stdin.isTTY) throw new CliError(`--${flagName} - requires piped stdin (stdin is a TTY)`, 'missing_stdin')
     rawText = await ctx.io.stdin.readAll()
   } else {
     rawText = await readLocalTextFile(flagName, rawPath, ctx.cwd, ctx.env)
@@ -323,11 +244,6 @@ export async function readJsonFileOrStdin(
   }
 }
 
-/**
- * Resolve a secret value without requiring it in argv (avoiding `ps` / shell-history leaks):
- * explicit flag > masked TTY prompt > first line of piped stdin.
- * Do not trim whitespace since secrets/passwords may contain intentional spaces.
- */
 export async function resolveSecretValue(
   ctx: CommandContext,
   explicit: string | undefined,
@@ -338,15 +254,10 @@ export async function resolveSecretValue(
     return explicit
   }
   const value = ctx.io.stdin.isTTY
-    ? ctx.io.stdin.readSecret !== undefined
-      ? await ctx.io.stdin.readSecret(options.prompt)
-      : undefined
+    ? ctx.io.stdin.readSecret ? await ctx.io.stdin.readSecret(options.prompt) : undefined
     : (await ctx.io.stdin.readAll()).split(/\r?\n/, 1)[0]
   if (!value) {
-    throw new CliError(
-      `missing ${options.flagName}: enter interactively in a TTY, pipe via stdin, or pass --${options.flagName} <value>`,
-      options.missingCode,
-    )
+    throw new CliError(`missing ${options.flagName}: enter interactively in a TTY, pipe via stdin, or pass --${options.flagName} <value>`, options.missingCode)
   }
   return value
 }
@@ -361,40 +272,25 @@ export function validateEnum(raw: unknown, values: readonly string[], flagName: 
   return raw
 }
 
-/** Resolve a path against the CLI caller's cwd (never silently switched to HELMX_CWD). */
-export function resolveCallerPath(
-  ctx: CommandContext,
-  requested: string,
-): { resolvedPath: string; sessionCwd?: string } {
+export function resolveCallerPath(ctx: CommandContext, requested: string): { resolvedPath: string; sessionCwd?: string } {
   const resolvedPath = path.resolve(ctx.cwd, requested)
   const managed = ctx.env['HELMX_ENV'] === '1' ? ctx.env['HELMX_CWD'] : undefined
   return { resolvedPath, sessionCwd: managed && managed !== ctx.cwd ? managed : undefined }
 }
 
-export const pathDetails = (
-  requested: string,
-  resolvedPath: string,
-  ctx: CommandContext,
-  sessionCwd?: string,
-): Record<string, string> => ({
+export const pathDetails = (requested: string, resolvedPath: string, ctx: CommandContext, sessionCwd?: string): Record<string, string> => ({
   requestedPath: requested,
   resolvedPath,
   cliCwd: ctx.cwd,
   ...(sessionCwd !== undefined ? { sessionCwd } : {}),
 })
 
-export function pathDiagLines(
-  requested: string,
-  resolvedPath: string,
-  ctx: CommandContext,
-  sessionCwd?: string,
-): string {
-  const hint =
+export const pathDiagLines = (requested: string, resolvedPath: string, ctx: CommandContext, sessionCwd?: string): string =>
+  `\n  requested path=${requested}\n  resolved path=${resolvedPath}\n  CLI cwd=${ctx.cwd}${
     sessionCwd !== undefined
       ? `\n  conversation cwd (HELMX_CWD)=${sessionCwd} (directory difference is normal when cd'ing; relative paths still resolve against CLI cwd)`
       : ''
-  return `\n  requested path=${requested}\n  resolved path=${resolvedPath}\n  CLI cwd=${ctx.cwd}${hint}`
-}
+  }`
 
 const WRITE_ERRNO_HINTS: Readonly<Record<string, string>> = {
   EEXIST: ' (parent path exists and is not a directory)',
@@ -406,34 +302,22 @@ const WRITE_ERRNO_HINTS: Readonly<Record<string, string>> = {
   ENOENT: ' (target parent directory does not exist)',
 }
 
-async function writeDownloadedOutput(
-  ctx: CommandContext,
-  response: Response,
-  output: string,
-  what: string,
-): Promise<void> {
+async function writeDownloadedOutput(ctx: CommandContext, response: Response, output: string, what: string): Promise<void> {
   const fsp = await import('node:fs/promises')
   const { randomUUID } = await import('node:crypto')
   const { resolvedPath, sessionCwd } = resolveCallerPath(ctx, output)
   const diag = pathDiagLines(output, resolvedPath, ctx, sessionCwd)
   const details = pathDetails(output, resolvedPath, ctx, sessionCwd)
   const writeFailure = (err: unknown): CliError => {
-    const code = err !== null && typeof err === 'object' ? (err as NodeJS.ErrnoException).code : undefined
-    const hint = code ? (WRITE_ERRNO_HINTS[code] ?? '') : ''
-    return new CliError(`failed to write ${what} file (${errMessage(err)})${hint}${diag}`, 'write_failed', 1, details)
+    const code = err && typeof err === 'object' ? (err as NodeJS.ErrnoException).code : undefined
+    return new CliError(`failed to write ${what} file (${errMessage(err)})${code ? (WRITE_ERRNO_HINTS[code] ?? '') : ''}${diag}`, 'write_failed', 1, details)
   }
   const tmpPath = path.join(path.dirname(resolvedPath), `.helmx-dl-${process.pid}-${randomUUID().slice(0, 8)}.tmp`)
   let handle: FileHandle | undefined
   try {
     await fsp.mkdir(path.dirname(resolvedPath), { recursive: true })
-    const existing = await fsp.stat(resolvedPath).catch((e: unknown) =>
-      (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? undefined : Promise.reject(e),
-    )
-    if (existing?.isDirectory()) {
-      throw Object.assign(new Error(`EISDIR: illegal operation on a directory, open '${resolvedPath}'`), {
-        code: 'EISDIR',
-      })
-    }
+    const existing = await fsp.stat(resolvedPath).catch((e: unknown) => ((e as NodeJS.ErrnoException)?.code === 'ENOENT' ? undefined : Promise.reject(e)))
+    if (existing?.isDirectory()) throw Object.assign(new Error(`EISDIR: illegal operation on a directory, open '${resolvedPath}'`), { code: 'EISDIR' })
     handle = await fsp.open(tmpPath, 'w')
   } catch (err) {
     await response.body?.cancel().catch(() => {})
@@ -442,7 +326,7 @@ async function writeDownloadedOutput(
   let phase: 'download' | 'write' = 'download'
   let totalBytes = 0
   try {
-    if (response.body !== null) {
+    if (response.body) {
       const reader = response.body.getReader()
       try {
         for (;;) {
@@ -465,11 +349,9 @@ async function writeDownloadedOutput(
     handle = undefined
     await fsp.rename(tmpPath, resolvedPath)
   } catch (err) {
-    if (handle !== undefined) await handle.close().catch(() => {})
+    if (handle) await handle.close().catch(() => {})
     await fsp.rm(tmpPath, { force: true }).catch(() => {})
-    throw phase === 'download'
-      ? new CliError(`failed to download ${what} content (${errMessage(err)})${diag}`, 'download_failed', 1, details)
-      : writeFailure(err)
+    throw phase === 'download' ? new CliError(`failed to download ${what} content (${errMessage(err)})${diag}`, 'download_failed', 1, details) : writeFailure(err)
   }
   if (ctx.json) printValue(ctx.io, { written: resolvedPath, bytes: totalBytes }, true)
   else ctx.io.out(`wrote ${resolvedPath} (${totalBytes} bytes)\n`)
@@ -478,31 +360,19 @@ async function writeDownloadedOutput(
 export async function downloadOrReadText(
   ctx: CommandContext,
   reqPath: string,
-  opts: {
-    what: string
-    isText: (contentType: string) => boolean
-    formatJson: (text: string, contentType: string) => unknown
-  },
+  opts: { what: string; isText: (contentType: string) => boolean; formatJson: (text: string, contentType: string) => unknown },
 ): Promise<void> {
   const output = flagValue<string>(ctx.flags, 'output')
   if (output !== undefined) {
     if (output.trim() === '') throw new CliError('--output path cannot be empty', 'invalid_flag_value')
-    if (output.endsWith('/') || output.endsWith('\\')) {
-      throw new CliError(`--output must be a file path, not a directory: "${output}"`, 'invalid_flag_value')
-    }
+    if (output.endsWith('/') || output.endsWith('\\')) throw new CliError(`--output must be a file path, not a directory: "${output}"`, 'invalid_flag_value')
   }
   const response = await (await ctx.hub()).raw(reqPath)
-  if (output !== undefined) {
-    await writeDownloadedOutput(ctx, response, output, opts.what)
-    return
-  }
+  if (output !== undefined) return writeDownloadedOutput(ctx, response, output, opts.what)
   const contentType = response.headers.get('content-type') ?? ''
   if (!opts.isText(contentType)) {
     await response.body?.cancel().catch(() => {})
-    throw new CliError(
-      `${opts.what} is binary (${contentType || 'unknown type'}): use --output <path>`,
-      'binary_content_requires_output',
-    )
+    throw new CliError(`${opts.what} is binary (${contentType || 'unknown type'}): use --output <path>`, 'binary_content_requires_output')
   }
   const text = await response.text()
   if (ctx.json) printValue(ctx.io, opts.formatJson(text, contentType), true)

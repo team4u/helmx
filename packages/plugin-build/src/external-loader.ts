@@ -1,30 +1,6 @@
 /**
- * Automatic discovery and dynamic loading of external plugin directories.
- *
- * Part of `@helmx/plugin-build` (external plugin management); drives the live host only through
- * the `@helmx/protocol` `PluginManagementHost` port and never imports `@helmx/kernel`.
- *
- * Module layout: manifest parsing (`plugin.json` / `package.json#helmx` field) lives in
- * `plugin-manifest.ts`; startup full scans and incremental rescans live in `scan-visitor.ts`; this
- * module owns entrypoint resolution, module import & definition boundary validation, definition
- * normalization, controlled hot reload (`reload`), and source directory lookup. Backend TS
- * transpilation uses the shared `@helmx/env-io` loader (the same ref-counted hook instance the
- * kernel host binds to each registered external plugin instance via `register({ tsRoot })`).
- *
- * Physical directory separation (eliminates `ctx.dataDir` blind-probe execution risk):
- * 1. `<dataDir>/plugins/<pluginDataDirName(pluginId)>` is strictly per-plugin runtime data
- *    (`ctx.dataDir`) and is NEVER scanned for executable code;
- * 2. `<dataDir>/installed-plugins/<dir>` is the sole external plugin code root (both managed
- *    package installs and hand-placed dev plugins).
- *
- * Explicit manifest rules (no blind convention probing of `index.js`/`index.ts` or plain `package.json`):
- * - Every external plugin directory MUST contain either `plugin.json` (with a non-empty string
- *   `main`) or `package.json` with an explicit `"helmx"` object declaring `helmx.main`.
- * - Missing manifests fail explicitly with `plugin_manifest_missing` without importing any file;
- *   corrupt manifests, non-objects, missing/invalid `main`, path traversal, symlink escapes, or
- *   missing entry files throw explicit `HelmxError`s (`plugin_manifest_invalid` / `plugin_entry_missing`).
- * - `.ts` / `.tsx` / `.mts` / `.cts` entrypoints are transpiled in-process by the shared `@helmx/env-io` TS loader.
- * - IO errors: only ENOENT / ENOTDIR count as missing files; EACCES and other IO errors throw explicitly.
+ * External plugin entrypoint resolution, dynamic import & definition validation, normalization,
+ * source-directory lookup, and controlled hot reload with rollback.
  */
 import { readdirSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
@@ -47,7 +23,7 @@ import {
   verifyPrebuiltClientDir,
   type BackendTsTransformFn,
 } from '@helmx/env-io';
-import { assertContainedInPluginDir } from './client-paths.js';
+import { assertContainedInPluginDir, describeError } from './client-paths.js';
 import { externalPluginsDir } from './installed-plugins-dir.js';
 import {
   MANIFEST_PLUGIN_ID_PATTERN,
@@ -60,25 +36,16 @@ import {
   type InspectedPluginDirManifest,
 } from './plugin-manifest.js';
 
-/**
- * Minimal host surface required for loading (structurally satisfied by `PluginManagementHost`;
- * `registerFailed` is optional so isolated test stubs without it keep throwing instead of recording placeholders).
- */
 export interface ExternalPluginHost {
-  register(
-    definition: PluginDefinition,
-    options?: { enabled?: boolean; isolateFailure?: boolean; tsRoot?: string },
-  ): Promise<void>;
+  register(definition: PluginDefinition, options?: { enabled?: boolean; isolateFailure?: boolean; tsRoot?: string }): Promise<void>;
   list(): PluginSummary[] | Promise<PluginSummary[]>;
   registerFailed?(spec: PluginRegisterFailedSpec): void;
 }
 
-/** Full host surface required for reload/rescan (adds unregister; structurally satisfied by `PluginManagementHost`). */
 export interface ReloadablePluginHost extends ExternalPluginHost {
   unregister(pluginId: string, options?: { force?: boolean; skipInUse?: boolean }): Promise<void>;
 }
 
-/** Host manifest invariant: after a completed lifecycle operation the plugin must be in `list()`; otherwise internal state is inconsistent (500). */
 export async function requirePluginSummary(
   host: Pick<ReloadablePluginHost, 'list'>,
   pluginId: string,
@@ -89,127 +56,61 @@ export async function requirePluginSummary(
   return summary;
 }
 
-// ---------------------------------------------------------------------------
-// Entrypoint resolution (explicit manifest required; zero blind probing)
-// ---------------------------------------------------------------------------
-
-/**
- * Resolve a plugin directory's explicit entrypoint file from `plugin.json` (`main`) or
- * `package.json#helmx` (`helmx.main`). Directories without an explicit Helmx manifest reject
- * loudly with `plugin_manifest_missing` (never blindly probing `index.*` or plain `package.json`).
- */
 export async function resolvePluginEntry(dirPath: string): Promise<string> {
-  return resolvePluginEntryFromManifest(
-    inspectPluginDirManifest(dirPath, { readPackageJson: 'when-no-plugin-json' }),
-    {
-      missingStatus: 500,
-      readFailureCode: 'plugin_scan_failed',
-      dirDetailKey: 'dirPath',
-    },
-  );
+  return resolvePluginEntryFromManifest(inspectPluginDirManifest(dirPath, { readPackageJson: 'when-no-plugin-json' }), {
+    missingStatus: 500,
+    readFailureCode: 'plugin_scan_failed',
+    dirDetailKey: 'dirPath',
+  });
 }
 
-/** Validates plugin dependencies declared in JS definition (invalid shapes fail explicitly). */
-function normalizeCodeDependencies(
-  dirPath: string,
-  pluginId: string,
-  values: unknown,
-): string[] {
-  if (values === undefined) return [];
-  if (!Array.isArray(values) || values.some((value) => typeof value !== 'string' || !MANIFEST_PLUGIN_ID_PATTERN.test(value))) {
-    throw new HelmxError(
-      'invalid_plugin_definition',
-      `External plugin ${dirPath} definition ${pluginId}.dependencies must be an array of plugin IDs (letters, digits, :, _, - only)`,
-      400,
-      { dirPath, pluginId, dependencies: Array.isArray(values) ? values.map((value) => String(value)) : String(values) },
-    );
-  }
-  return [...new Set(values as string[])];
-
-}
-
-// ---------------------------------------------------------------------------
-// Module import & definition validation
-// ---------------------------------------------------------------------------
-
-/** Dynamically imports plugin entrypoint (with optional generation cache-buster) and extracts `default`/`plugin` export. */
 export async function importPluginDefinition(
   dirPath: string,
   entryPath: string,
   options: { generation?: number } = {},
 ): Promise<PluginDefinition> {
-  const entryUrl =
-    options.generation === undefined
-      ? pathToFileURL(entryPath).href
-      : `${pathToFileURL(entryPath).href}?helmxgen=${options.generation}`;
+  const href = pathToFileURL(entryPath).href;
+  const entryUrl = options.generation === undefined ? href : `${href}?helmxgen=${options.generation}`;
   let mod: { default?: unknown; plugin?: unknown };
   try {
     mod = (await import(entryUrl)) as { default?: unknown; plugin?: unknown };
   } catch (err) {
-    if (err instanceof HelmxError) throw err; // Transpilation error already carries file/line diagnostics.
+    if (err instanceof HelmxError) throw err;
     throw new HelmxError(
       'plugin_load_failed',
-      `Failed to load external plugin module: ${entryPath}${options.generation !== undefined ? ` (generation ${options.generation})` : ''} (${err instanceof Error ? err.message : String(err)})`,
+      `Failed to load external plugin module: ${entryPath}${options.generation !== undefined ? ` (generation ${options.generation})` : ''} (${describeError(err)})`,
       500,
       { dirPath, entryPath, cause: err instanceof Error ? { message: err.message, stack: err.stack } : undefined },
     );
   }
-  const candidate = mod.default ?? mod.plugin;
-  return assertExternalDefinition(candidate, dirPath);
+  return assertExternalDefinition(mod.default ?? mod.plugin, dirPath);
 }
 
-/**
- * Validates an external plugin module's exported definition: requires non-empty `id` (no `builtin:` prefix or `:`),
- * optional localized `name`, and `definePlugin` function.
- */
 export function assertExternalDefinition(candidate: unknown, dirPath: string): PluginDefinition {
-  const fail = (detail: string): HelmxError =>
-    new HelmxError('invalid_plugin_definition', `Invalid external plugin export in ${dirPath}: ${detail}`, 400, { dirPath });
-  if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) {
-    throw fail('did not export a default or plugin definition object');
-  }
+  const fail = (detail: string) => new HelmxError('invalid_plugin_definition', `Invalid external plugin export in ${dirPath}: ${detail}`, 400, { dirPath });
+  if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) throw fail('did not export a default or plugin definition object');
   const def = candidate as Record<string, unknown>;
-  if (typeof def.id !== 'string' || def.id.length === 0) throw fail('missing non-empty string id');
+  if (typeof def.id !== 'string' || !def.id) throw fail('missing non-empty string id');
   if (def.name !== undefined && parseNonEmptyLocalizedText(def.name) === undefined) {
     throw fail(`name must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values) when provided`);
   }
-  if (def.icon !== undefined && (typeof def.icon !== 'string' || def.icon.trim().length === 0)) {
-    throw fail('icon must be a non-empty string when provided');
-  }
+  if (def.icon !== undefined && (typeof def.icon !== 'string' || !def.icon.trim())) throw fail('icon must be a non-empty string when provided');
   if (isReservedPluginNamespace(def.id)) {
-    const reservedPrefix = isCoreNamespace(def.id) ? 'core:' : 'builtin:';
-    throw new HelmxError(
-      'invalid_plugin_definition',
-      `External plugin ${dirPath} id cannot start with '${reservedPrefix}': ${def.id}`,
-      400,
-      { dirPath, id: def.id },
-    );
+    throw new HelmxError('invalid_plugin_definition', `External plugin ${dirPath} id cannot start with '${isCoreNamespace(def.id) ? 'core:' : 'builtin:'}': ${def.id}`, 400, {
+      dirPath,
+      id: def.id,
+    });
   }
   if (def.id.includes(':')) {
-    throw new HelmxError(
-      'invalid_plugin_definition',
-      `External plugin ${dirPath} id cannot contain ':' (colons are reserved for builtin: and core: namespaces): ${def.id}`,
-      400,
-      { dirPath, id: def.id },
-    );
+    throw new HelmxError('invalid_plugin_definition', `External plugin ${dirPath} id cannot contain ':' (colons are reserved for builtin: and core: namespaces): ${def.id}`, 400, {
+      dirPath,
+      id: def.id,
+    });
   }
-  if (typeof def.definePlugin !== 'function') {
-    throw fail('missing definePlugin function (external plugins must implement PluginDefinition)');
-  }
+  if (typeof def.definePlugin !== 'function') throw fail('missing definePlugin function (external plugins must implement PluginDefinition)');
   return def as unknown as PluginDefinition;
 }
 
-/**
- * External plugin definition normalization:
- * - Cross-plugin dependencies: merge & deduplicate code and manifest (`plugin.json` `dependencies` /
- *   `package.json#helmx.dependencies`); invalid manifest values already fail when read;
- * - Frontend controlled npm dependencies: normalize manifest specifiers (`plugin.json` `clientDependencies` /
- *   `package.json#helmx.clientDependencies`) into `npmDependencies` anchored at the plugin directory itself
- *   while stripping code-declared `npmDependencies` so external plugins cannot open arbitrary bare dependencies;
- * - Default missing `clientRoot` to the plugin directory itself; require a string when provided; resolve
- *   relative paths inside the plugin directory (escapes reject explicitly); preserve absolute paths.
- *   Path bounds enforce a convention only and do not constitute a security sandbox.
- */
 function resolveExternalPrebuiltClientDir(
   dirPath: string,
   inspected: InspectedPluginDirManifest,
@@ -218,97 +119,66 @@ function resolveExternalPrebuiltClientDir(
 ): string | undefined {
   if (codePrebuiltDir !== undefined && codePrebuiltDir !== '') {
     if (typeof codePrebuiltDir !== 'string') {
-      throw new HelmxError(
-        'invalid_plugin_definition',
-        `External plugin ${dirPath} prebuiltClientDir must be a non-empty string`,
-        400,
-        { dirPath, prebuiltClientDir: String(codePrebuiltDir) },
-      );
+      throw new HelmxError('invalid_plugin_definition', `External plugin ${dirPath} prebuiltClientDir must be a non-empty string`, 400, {
+        dirPath,
+        prebuiltClientDir: String(codePrebuiltDir),
+      });
     }
     const resolvedPrebuilt = resolve(dirPath, codePrebuiltDir);
-    assertContainedInPluginDir(
-      dirPath,
-      inspected.dirAbs,
-      inspected.dirReal,
-      codePrebuiltDir,
-      resolvedPrebuilt,
-      'prebuiltClientDir',
-    );
+    assertContainedInPluginDir(dirPath, inspected.dirAbs, inspected.dirReal, codePrebuiltDir, resolvedPrebuilt, 'prebuiltClientDir');
     return readPrebuiltClientManifest(resolvedPrebuilt, pluginId).rootReal;
   }
   const declaredDist = resolveDeclaredPrebuiltClientPath(inspected, { validateHelmxFallback: true });
   return declaredDist !== undefined ? readPrebuiltClientManifest(declaredDist, pluginId).rootReal : undefined;
 }
 
-/**
- * Checks whether `dirPath` contains a valid manifest-declared or conventional prebuilt frontend
- * bundle (`clientDist` / `dist-client/`). Throws explicitly on invalid/escaping bundles; returns
- * `undefined` only when no prebuilt client directory is declared or present on disk.
- */
-export function verifyDeclaredPrebuiltDir(
-  dirPath: string,
-  inspected: InspectedPluginDirManifest = inspectPluginDirManifest(dirPath),
-): string | undefined {
+export function verifyDeclaredPrebuiltDir(dirPath: string, inspected: InspectedPluginDirManifest = inspectPluginDirManifest(dirPath)): string | undefined {
   const prebuiltRoot = resolveExternalPrebuiltClientDir(dirPath, inspected, dirPath, undefined);
-  if (prebuiltRoot === undefined) return undefined;
-  return verifyPrebuiltClientDir(prebuiltRoot, dirPath).rootReal;
+  return prebuiltRoot !== undefined ? verifyPrebuiltClientDir(prebuiltRoot, dirPath).rootReal : undefined;
 }
 
 export function normalizeDefinition(definition: PluginDefinition, dirPath: string): PluginDefinition {
   const normalized = { ...definition };
   const inspected = inspectPluginDirManifest(dirPath);
   const { dirAbs, dirReal } = inspected;
-  // Frontend controlled npm dependencies & full package.json#helmx validation (matches loader contract even when code overrides clientRoot).
   const { clientDependencies: clientDeps, dependencies: manifestDeps } = readLoaderManifestLists(inspected);
+
   delete normalized.npmDependencies;
-  if (clientDeps.length > 0) {
-    normalized.npmDependencies = Object.fromEntries(clientDeps.map((spec) => [spec, dirPath]));
+  if (clientDeps.length) normalized.npmDependencies = Object.fromEntries(clientDeps.map((spec) => [spec, dirPath]));
+
+  const rawDeps = definition.dependencies;
+  if (rawDeps !== undefined && (!Array.isArray(rawDeps) || rawDeps.some((v) => typeof v !== 'string' || !MANIFEST_PLUGIN_ID_PATTERN.test(v)))) {
+    throw new HelmxError(
+      'invalid_plugin_definition',
+      `External plugin ${dirPath} definition ${definition.id}.dependencies must be an array of plugin IDs (letters, digits, :, _, - only)`,
+      400,
+      { dirPath, pluginId: definition.id, dependencies: Array.isArray(rawDeps) ? rawDeps.map(String) : String(rawDeps) },
+    );
   }
-  // Cross-plugin dependencies: merge & deduplicate code and manifest (`plugin.json` and `package.json#helmx`);
-  // self-dependencies are rejected at the host registration boundary.
-  const codeDeps = normalizeCodeDependencies(dirPath, definition.id, definition.dependencies);
-  const mergedDeps = dedupePreserveOrder([...codeDeps, ...manifestDeps]);
-  if (mergedDeps.length > 0) {
-    normalized.dependencies = mergedDeps;
-  } else {
-    delete normalized.dependencies;
-  }
-  const resolvedPrebuilt = resolveExternalPrebuiltClientDir(
-    dirPath,
-    inspected,
-    definition.id,
-    normalized.prebuiltClientDir,
-  );
-  if (resolvedPrebuilt !== undefined) {
-    normalized.prebuiltClientDir = resolvedPrebuilt;
-  } else {
-    delete normalized.prebuiltClientDir;
-  }
+  const mergedDeps = dedupePreserveOrder([...(rawDeps ?? []), ...manifestDeps]);
+  if (mergedDeps.length) normalized.dependencies = mergedDeps;
+  else delete normalized.dependencies;
+
+  const resolvedPrebuilt = resolveExternalPrebuiltClientDir(dirPath, inspected, definition.id, normalized.prebuiltClientDir);
+  if (resolvedPrebuilt !== undefined) normalized.prebuiltClientDir = resolvedPrebuilt;
+  else delete normalized.prebuiltClientDir;
+
   const clientRoot = normalized.clientRoot;
   if (clientRoot === undefined || clientRoot === '') {
-    // When not explicitly declared, read `plugin.json` / `package.json#helmx.clientRoot`;
-    // only default to the plugin directory itself if no prebuilt `dist-client` bundle exists.
-    const helmxClientRoot = readManifestStringField(inspected, 'clientRoot');
-    if (helmxClientRoot !== undefined) {
-      const resolvedRoot = resolve(dirPath, helmxClientRoot);
-      assertContainedInPluginDir(dirPath, dirAbs, dirReal, helmxClientRoot, resolvedRoot, 'clientRoot');
+    const manifestRoot = readManifestStringField(inspected, 'clientRoot');
+    if (manifestRoot !== undefined) {
+      const resolvedRoot = resolve(dirPath, manifestRoot);
+      assertContainedInPluginDir(dirPath, dirAbs, dirReal, manifestRoot, resolvedRoot, 'clientRoot');
       normalized.clientRoot = resolvedRoot;
-      return normalized;
-    }
-    if (normalized.prebuiltClientDir === undefined) {
+    } else if (normalized.prebuiltClientDir === undefined) {
       normalized.clientRoot = dirPath;
     } else {
       delete normalized.clientRoot;
     }
     return normalized;
   }
-  if (typeof clientRoot !== 'string' || clientRoot.length === 0) {
-    throw new HelmxError(
-      'invalid_plugin_definition',
-      `External plugin ${dirPath} clientRoot must be a non-empty string`,
-      400,
-      { dirPath, clientRoot: String(clientRoot) },
-    );
+  if (typeof clientRoot !== 'string') {
+    throw new HelmxError('invalid_plugin_definition', `External plugin ${dirPath} clientRoot must be a non-empty string`, 400, { dirPath, clientRoot: String(clientRoot) });
   }
   if (!isAbsolute(clientRoot)) {
     const resolvedRoot = resolve(dirPath, clientRoot);
@@ -318,61 +188,28 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
   return normalized;
 }
 
-// ---------------------------------------------------------------------------
-// DX loop: controlled hot reload (reload) and incremental rescan (rescan)
-// ---------------------------------------------------------------------------
-
-/**
- * Scan plugin directories and return the absolute path of the source directory whose definition id
- * equals the target `pluginId`. Follows the same resolution chain as startup scan (resolvePluginEntry
- * + import definition to inspect real id), so directory names differing from plugin id still match.
- * Returns undefined when absent (multiple hits indicate conflicting directories and throw explicitly).
- * Note: probing initializes modules (without cache-busting query strings for normal imports, consistent
- * with startup scan); registered plugins hit ESM cache and yield the old proxy definition object, which
- * reload keeps for rollback on switch failure.
- */
-export async function findSourceDirByPluginId(
-  dataDir: string,
-  pluginId: string,
-  options: { transform?: BackendTsTransformFn } = {},
-): Promise<string | undefined> {
-  const found = await findPluginSource(dataDir, pluginId, options);
-  return found?.dir;
-}
-
-/** Scan hit: source directory path plus imported definition (for registered plugins, hits ESM cache with old proxy def). */
-interface PluginSourceLocation {
-  dir: string;
-  definition: PluginDefinition;
-}
-
 async function findPluginSource(
   dataDir: string,
   pluginId: string,
   options: { transform?: BackendTsTransformFn } = {},
-): Promise<PluginSourceLocation | undefined> {
+): Promise<{ dir: string; definition: PluginDefinition } | undefined> {
   const pluginsDir = externalPluginsDir(dataDir);
-  let entries: Array<{ name: string; isDirectory(): boolean }>;
+  let entries;
   try {
     entries = readdirSync(pluginsDir, { withFileTypes: true });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw err;
   }
-  const hits: PluginSourceLocation[] = [];
+  const hits: Array<{ dir: string; definition: PluginDefinition }> = [];
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    if (entry.name.startsWith('.')) continue;
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
     const dirPath = resolve(pluginsDir, entry.name);
-    // Corruption in unrelated directories must not break the whole scan; if the target's own directory
-    // fails to parse, its source itself is broken and the caller receives missing-source error.
     const releaseTsRoot = registerPluginTsRoot(dirPath, { transform: options.transform });
     try {
-      const entryPath = await resolvePluginEntry(dirPath);
-      const definition = await importPluginDefinition(dirPath, entryPath);
+      const definition = await importPluginDefinition(dirPath, await resolvePluginEntry(dirPath));
       if (definition.id === pluginId) hits.push({ dir: dirPath, definition });
     } catch {
-      // Corrupt directory or unimportable entry: skip and continue scanning (valid targets still resolve).
       continue;
     } finally {
       releaseTsRoot();
@@ -389,17 +226,14 @@ async function findPluginSource(
   return hits[0];
 }
 
-/**
- * Controlled hot reload for external plugins:
- * 1. Restricted to external plugins (`builtin:*` prefix always rejected with 403);
- * 2. Dry-run preflight via doctor (cache-busting import + temp-host register + client compile): any failure
- *    throws explicitly and leaves the live instance untouched;
- * 3. Atomic swap: unregister old instance (live-task guard rejects with 409 unless ready), then re-register
- *    with a fresh cache-busting import; enabled state is preserved across reload via persisted `pluginEnabled`.
- *
- * The re-registered instance keeps its TS root for its own lifetime through the host's `register({ tsRoot })`
- * binding; the import-time root held here is released in `finally`.
- */
+export async function findSourceDirByPluginId(
+  dataDir: string,
+  pluginId: string,
+  options: { transform?: BackendTsTransformFn } = {},
+): Promise<string | undefined> {
+  return (await findPluginSource(dataDir, pluginId, options))?.dir;
+}
+
 export async function reloadExternalPlugin(
   dataDir: string,
   pluginId: string,
@@ -408,158 +242,84 @@ export async function reloadExternalPlugin(
 ): Promise<{ pluginId: string; wasEnabled: boolean; generation: number }> {
   const transform = options.buildProvider?.transformBackendTs;
   if (isBuiltinNamespace(pluginId)) {
-    throw new HelmxError(
-      'plugin_locked',
-      `built-in plugin ${pluginId} cannot be hot-reloaded (restart Hub to apply built-in plugin changes)`,
-      403,
-      { pluginId },
-    );
+    throw new HelmxError('plugin_locked', `built-in plugin ${pluginId} cannot be hot-reloaded (restart Hub to apply built-in plugin changes)`, 403, { pluginId });
   }
   const current = (await plugins.list()).find((s) => s.id === pluginId);
-  if (!current) {
-    throw new HelmxError('unknown_plugin', `unregistered plugin: ${pluginId}`, 404, { pluginId });
-  }
+  if (!current) throw new HelmxError('unknown_plugin', `unregistered plugin: ${pluginId}`, 404, { pluginId });
   const wasEnabled = current.enabled;
   const source = await findPluginSource(dataDir, pluginId, { transform });
-  if (source === undefined) {
+  if (!source) {
     const codeRoot = externalPluginsDir(dataDir);
-    throw new HelmxError(
-      'plugin_source_missing',
-      `no external plugin source directory with id ${pluginId} found under ${codeRoot}`,
-      404,
-      { pluginId, pluginsDir: codeRoot },
-    );
+    throw new HelmxError('plugin_source_missing', `no external plugin source directory with id ${pluginId} found under ${codeRoot}`, 404, { pluginId, pluginsDir: codeRoot });
   }
-  const sourceDir = source.dir;
-  // Probe import returned the old cached definition object; reuse it to roll back on swap failure.
-  const rollbackDefinition = source.definition;
-  // Dry-run preflight: keep the old instance untouched on failure.
+  const { dir: sourceDir, definition: rollbackDefinition } = source;
   await options.doctor?.(sourceDir);
 
-  // Obtain a fresh cache-busting generation for the actual reload import.
-  const entryPath = await resolveReloadEntryPath(sourceDir, pluginId);
-  const releaseTsRoot = registerPluginTsRoot(sourceDir, { transform });
+  let entryPath: string;
   try {
-    const generation = nextPluginGeneration(sourceDir);
-    const definition = await importReloadedDefinition(sourceDir, entryPath, pluginId, generation);
-    try {
-      await plugins.unregister(pluginId, { skipInUse: true });
-    } catch (err) {
-      const stillPresent = (await plugins.list()).some((s) => s.id === pluginId);
-      if (!stillPresent) {
-        await rollbackReload(plugins, {
-          pluginId,
-          sourceDir,
-          wasEnabled,
-          generation,
-          definition,
-          rollbackDefinition,
-        });
-      }
-      throw err;
-    }
-    await registerReloadedDefinition(plugins, {
-      pluginId,
-      sourceDir,
-      wasEnabled,
-      generation,
-      definition,
-      rollbackDefinition,
-    });
-    const after = (await plugins.list()).find((s) => s.id === pluginId);
-    if (!after) {
-      throw new HelmxError(
-        'plugin_reload_failed',
-        `plugin ${pluginId} missing from host list after reload (inconsistent internal state)`,
-        500,
-        { pluginId },
-      );
-    }
-    return { pluginId, wasEnabled, generation };
-  } finally {
-    releaseTsRoot();
-  }
-}
-
-/** Resolve the source entrypoint for the swap import; a failure here means the source changed after preflight. */
-async function resolveReloadEntryPath(sourceDir: string, pluginId: string): Promise<string> {
-  try {
-    return await resolvePluginEntry(sourceDir);
+    entryPath = await resolvePluginEntry(sourceDir);
   } catch (err) {
     throw new HelmxError(
       'plugin_reload_failed',
-      `plugin entrypoint became unavailable during reload (source changed between preflight and swap): ${sourceDir} (${err instanceof Error ? err.message : String(err)})`,
+      `plugin entrypoint became unavailable during reload (source changed between preflight and swap): ${sourceDir} (${describeError(err)})`,
       500,
       { pluginId, sourceDir },
     );
   }
-}
 
-/** Fresh cache-busting import for the swap; a changed plugin id aborts before the live instance is touched. */
-async function importReloadedDefinition(
-  sourceDir: string,
-  entryPath: string,
-  pluginId: string,
-  generation: number,
-): Promise<PluginDefinition> {
-  const definition = normalizeDefinition(
-    await importPluginDefinition(sourceDir, entryPath, { generation }),
-    sourceDir,
-  );
-  if (definition.id !== pluginId) {
-    throw new HelmxError(
-      'plugin_reload_failed',
-      `plugin id changed during reload (preflight ${pluginId} -> actual ${definition.id}); aborting swap`,
-      409,
-      { pluginId, actualId: definition.id, sourceDir },
-    );
-  }
-  return definition;
-}
+  const rollback = async (): Promise<unknown> => {
+    try {
+      await plugins.register(normalizeDefinition(rollbackDefinition, sourceDir), { enabled: wasEnabled, tsRoot: sourceDir });
+      return undefined;
+    } catch (rollbackErr) {
+      return rollbackErr;
+    }
+  };
 
-/** Everything the swap needs to register the reloaded definition and to roll back to the pre-reload one. */
-interface ReloadSwap {
-  readonly pluginId: string;
-  readonly sourceDir: string;
-  readonly wasEnabled: boolean;
-  readonly generation: number;
-  readonly definition: PluginDefinition;
-  readonly rollbackDefinition: PluginDefinition;
-}
-
-/** Register the reloaded definition; on failure roll back to the pre-reload definition without masking the root error. */
-async function registerReloadedDefinition(plugins: ReloadablePluginHost, swap: ReloadSwap): Promise<void> {
+  const releaseTsRoot = registerPluginTsRoot(sourceDir, { transform });
   try {
-    await plugins.register(swap.definition, { enabled: swap.wasEnabled, tsRoot: swap.sourceDir });
-  } catch (err) {
-    const rollbackError = await rollbackReload(plugins, swap);
-    throw new HelmxError(
-      'plugin_reload_failed',
-      `re-registration failed during reload ${rollbackError === undefined ? '(rolled back to pre-reload instance; previous definition remains active)' : '(rollback also failed; plugin is currently unregistered — fix manually and retry)'}: ${err instanceof Error ? err.message : String(err)}`,
-      500,
-      {
-        pluginId: swap.pluginId,
-        sourceDir: swap.sourceDir,
-        generation: swap.generation,
-        rolledBack: rollbackError === undefined,
-        ...(rollbackError !== undefined
-          ? { rollbackError: rollbackError instanceof Error ? { message: rollbackError.message, stack: rollbackError.stack } : String(rollbackError) }
-          : {}),
-        cause: err instanceof Error ? { message: err.message, stack: err.stack } : undefined,
-      },
-    );
-  }
-}
-
-/** Best-effort rollback to the pre-reload definition; resolves to the rollback failure, or `undefined` once the previous instance is active again. */
-async function rollbackReload(plugins: ReloadablePluginHost, swap: ReloadSwap): Promise<unknown> {
-  try {
-    await plugins.register(normalizeDefinition(swap.rollbackDefinition, swap.sourceDir), {
-      enabled: swap.wasEnabled,
-      tsRoot: swap.sourceDir,
+    const generation = nextPluginGeneration(sourceDir);
+    const definition = normalizeDefinition(await importPluginDefinition(sourceDir, entryPath, { generation }), sourceDir);
+    if (definition.id !== pluginId) {
+      throw new HelmxError('plugin_reload_failed', `plugin id changed during reload (preflight ${pluginId} -> actual ${definition.id}); aborting swap`, 409, {
+        pluginId,
+        actualId: definition.id,
+        sourceDir,
+      });
+    }
+    try {
+      await plugins.unregister(pluginId, { skipInUse: true });
+    } catch (err) {
+      if (!(await plugins.list()).some((s) => s.id === pluginId)) await rollback();
+      throw err;
+    }
+    try {
+      await plugins.register(definition, { enabled: wasEnabled, tsRoot: sourceDir });
+    } catch (err) {
+      const rollbackError = await rollback();
+      throw new HelmxError(
+        'plugin_reload_failed',
+        `re-registration failed during reload ${rollbackError === undefined ? '(rolled back to pre-reload instance; previous definition remains active)' : '(rollback also failed; plugin is currently unregistered — fix manually and retry)'}: ${describeError(err)}`,
+        500,
+        {
+          pluginId,
+          sourceDir,
+          generation,
+          rolledBack: rollbackError === undefined,
+          ...(rollbackError !== undefined
+            ? { rollbackError: rollbackError instanceof Error ? { message: rollbackError.message, stack: rollbackError.stack } : String(rollbackError) }
+            : {}),
+          cause: err instanceof Error ? { message: err.message, stack: err.stack } : undefined,
+        },
+      );
+    }
+    await requirePluginSummary(plugins, pluginId, {
+      code: 'plugin_reload_failed',
+      message: `plugin ${pluginId} missing from host list after reload (inconsistent internal state)`,
+      details: { pluginId },
     });
-  } catch (rollbackErr) {
-    return rollbackErr;
+    return { pluginId, wasEnabled, generation };
+  } finally {
+    releaseTsRoot();
   }
-  return undefined;
 }

@@ -1,8 +1,4 @@
-/**
- * Local offline SDK type snapshot sync (`helmx plugins types [dir]`):
- * writes `.helmx/types/` declarations into an external plugin directory without contacting Hub
- * and without destructively modifying existing `tsconfig.json`.
- */
+/** Local offline SDK type snapshot sync (`helmx plugins types [dir]`). */
 import { isOutsideBase, swapDirectoryAtomically } from '@helmx/env-io'
 import { isPlainObject } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
@@ -33,53 +29,26 @@ export interface SyncPluginTypesResult {
   readonly files: readonly string[]
   readonly tsconfigPath: string
   readonly tsconfigStatus: TsconfigTypesStatus
-  readonly recommendedCompilerOptions: {
-    readonly baseUrl: '.'
-    readonly paths: Readonly<Record<string, readonly string[]>>
-  }
+  readonly recommendedCompilerOptions: { readonly baseUrl: '.'; readonly paths: Readonly<Record<string, readonly string[]>> }
 }
 
 let cachedBundle: SdkTypesBundle | undefined
-const REQUIRED_DECLARATIONS = [
-  'protocol/index.d.ts',
-  'protocol/browser.d.ts',
-  'ui/index.d.ts',
-  'plugin-client/index.d.ts',
-] as const
+const REQUIRED_DECLARATIONS = ['protocol/index.d.ts', 'protocol/browser.d.ts', 'ui/index.d.ts', 'plugin-client/index.d.ts'] as const
 const isNotFoundErrno = (err: unknown): boolean => err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT'
-
-function isSafeRelativePosixPath(rel: string): boolean {
-  return (
-    rel.length > 0 &&
-    !rel.startsWith('/') &&
-    !rel.includes('\\') &&
-    !rel.includes('\0') &&
-    rel.split('/').every((seg) => seg.length > 0 && seg !== '.' && seg !== '..')
-  )
-}
+const isSafeRelPosix = (rel: string): boolean =>
+  rel.length > 0 && !rel.startsWith('/') && !rel.includes('\\') && !rel.includes('\0') && rel.split('/').every((s) => s.length > 0 && s !== '.' && s !== '..')
 
 function validateSdkTypesBundle(raw: unknown): SdkTypesBundle {
-  if (!isPlainObject(raw)) {
-    throw new CliError('embedded SDK types bundle is corrupt (expected object)', 'sdk_types_corrupt')
-  }
-  if (raw['formatVersion'] !== 2 || typeof raw['sdkVersion'] !== 'string') {
-    throw new CliError('embedded SDK types bundle has unsupported format or version', 'sdk_types_corrupt')
-  }
-  const filesRaw = raw['files']
-  if (!isPlainObject(filesRaw)) {
-    throw new CliError('embedded SDK types bundle is missing files map', 'sdk_types_corrupt')
+  if (!isPlainObject(raw) || raw['formatVersion'] !== 2 || typeof raw['sdkVersion'] !== 'string' || !isPlainObject(raw['files'])) {
+    throw new CliError('embedded SDK types bundle is corrupt or unsupported', 'sdk_types_corrupt')
   }
   const files: Record<string, string> = {}
-  for (const [rel, content] of Object.entries(filesRaw)) {
-    if (!isSafeRelativePosixPath(rel) || typeof content !== 'string') {
-      throw new CliError(`embedded SDK types bundle contains invalid entry: ${rel}`, 'sdk_types_corrupt')
-    }
+  for (const [rel, content] of Object.entries(raw['files'])) {
+    if (!isSafeRelPosix(rel) || typeof content !== 'string') throw new CliError(`embedded SDK types bundle contains invalid entry: ${rel}`, 'sdk_types_corrupt')
     files[rel] = content
   }
-  for (const required of REQUIRED_DECLARATIONS) {
-    if (!(required in files)) {
-      throw new CliError(`embedded SDK types bundle is missing required declaration: ${required}`, 'sdk_types_corrupt')
-    }
+  for (const req of REQUIRED_DECLARATIONS) {
+    if (!(req in files)) throw new CliError(`embedded SDK types bundle is missing required declaration: ${req}`, 'sdk_types_corrupt')
   }
   return { formatVersion: 2, sdkVersion: raw['sdkVersion'], files }
 }
@@ -93,48 +62,29 @@ function decodeSdkTypesPayload(payload: string, source: 'embedded' | 'built'): S
   }
 }
 
-/**
- * Load the SDK declaration bundle: built CLI decodes the inlined payload; source-execution mode
- * delegates to the workspace generator via a computed dynamic URL so esbuild never pulls
- * `typescript` into the single-file CLI artifact.
- */
 export async function loadSdkTypesBundle(): Promise<SdkTypesBundle> {
-  if (cachedBundle !== undefined) return cachedBundle
+  if (cachedBundle) return cachedBundle
   const { EMBEDDED_SDK_TYPES_PAYLOAD } = await import('../sdk-types-snapshot.js')
   if (typeof EMBEDDED_SDK_TYPES_PAYLOAD === 'string' && EMBEDDED_SDK_TYPES_PAYLOAD.length > 0) {
-    cachedBundle = decodeSdkTypesPayload(EMBEDDED_SDK_TYPES_PAYLOAD, 'embedded')
-    return cachedBundle
+    return (cachedBundle = decodeSdkTypesPayload(EMBEDDED_SDK_TYPES_PAYLOAD, 'embedded'))
   }
   const generatorUrl = new URL(['..', '..', 'scripts', 'generate-sdk-types.mjs'].join('/'), import.meta.url).href
   try {
-    const gen = (await import(generatorUrl)) as {
-      verifyBuiltSdkTypesSnapshot?: () => { outFile: string } | null
-      buildSdkTypesBundle?: () => unknown
-    }
+    const gen = (await import(generatorUrl)) as { verifyBuiltSdkTypesSnapshot?: () => { outFile: string } | null; buildSdkTypesBundle?: () => unknown }
     if (typeof gen.verifyBuiltSdkTypesSnapshot !== 'function' || typeof gen.buildSdkTypesBundle !== 'function') {
-      throw new CliError(
-        'workspace SDK types generator does not export verifyBuiltSdkTypesSnapshot/buildSdkTypesBundle',
-        'sdk_types_unavailable',
-      )
+      throw new CliError('workspace SDK types generator does not export verifyBuiltSdkTypesSnapshot/buildSdkTypesBundle', 'sdk_types_unavailable')
     }
     const verified = gen.verifyBuiltSdkTypesSnapshot()
-    if (verified === null) {
-      cachedBundle = validateSdkTypesBundle(gen.buildSdkTypesBundle())
-      return cachedBundle
-    }
+    if (!verified) return (cachedBundle = validateSdkTypesBundle(gen.buildSdkTypesBundle()))
     try {
       const mod = (await import(pathToFileURL(verified.outFile).href)) as { EMBEDDED_SDK_TYPES_PAYLOAD?: unknown }
-      if (typeof mod.EMBEDDED_SDK_TYPES_PAYLOAD !== 'string' || mod.EMBEDDED_SDK_TYPES_PAYLOAD.length === 0) {
+      if (typeof mod.EMBEDDED_SDK_TYPES_PAYLOAD !== 'string' || !mod.EMBEDDED_SDK_TYPES_PAYLOAD) {
         throw new CliError(`built SDK types snapshot (${verified.outFile}) carries no payload`, 'sdk_types_corrupt')
       }
-      cachedBundle = decodeSdkTypesPayload(mod.EMBEDDED_SDK_TYPES_PAYLOAD, 'built')
-      return cachedBundle
+      return (cachedBundle = decodeSdkTypesPayload(mod.EMBEDDED_SDK_TYPES_PAYLOAD, 'built'))
     } catch (err) {
       if (err instanceof CliError) throw err
-      throw new CliError(
-        `built SDK types snapshot (${verified.outFile}) is unreadable or corrupt: ${errMessage(err)}`,
-        'sdk_types_corrupt',
-      )
+      throw new CliError(`built SDK types snapshot (${verified.outFile}) is unreadable or corrupt: ${errMessage(err)}`, 'sdk_types_corrupt')
     }
   } catch (err) {
     if (err instanceof CliError) throw err
@@ -143,39 +93,24 @@ export async function loadSdkTypesBundle(): Promise<SdkTypesBundle> {
 }
 
 function stripJsonCommentsAndTrailingCommas(text: string): string {
-  // Single pass for comments (leaving string literals untouched); unclosed /* returns raw text to fail JSON.parse.
   let unclosedBlock = false
-  const noComments = text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g, (match) => {
-    if (match[0] === '"') return match
-    if (match.startsWith('/*') && !match.endsWith('*/')) {
-      unclosedBlock = true
-      return match
-    }
+  const noComments = text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g, (m) => {
+    if (m[0] === '"') return m
+    if (m.startsWith('/*') && !m.endsWith('*/')) { unclosedBlock = true; return m }
     return ''
   })
-  if (unclosedBlock) return text
-  return noComments.replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (match, closer: string | undefined) =>
-    closer !== undefined ? closer : match,
-  )
+  return unclosedBlock ? text : noComments.replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (m, closer: string | undefined) => closer ?? m)
 }
 
 async function assertSafeManagedSubdir(dirReal: string, subPath: string, label: string): Promise<void> {
   try {
     const st = await fsp.lstat(subPath)
-    if (st.isSymbolicLink()) {
-      throw new CliError(`refusing to write through symlink at ${label}: ${subPath}`, 'invalid_target_dir')
-    }
-    if (!st.isDirectory()) {
-      throw new CliError(`expected directory at ${label}, found non-directory: ${subPath}`, 'invalid_target_dir')
-    }
-    if (isOutsideBase(dirReal, await fsp.realpath(subPath))) {
-      throw new CliError(`${label} resolves outside target directory: ${subPath}`, 'invalid_target_dir')
-    }
+    if (st.isSymbolicLink()) throw new CliError(`refusing to write through symlink at ${label}: ${subPath}`, 'invalid_target_dir')
+    if (!st.isDirectory()) throw new CliError(`expected directory at ${label}, found non-directory: ${subPath}`, 'invalid_target_dir')
+    if (isOutsideBase(dirReal, await fsp.realpath(subPath))) throw new CliError(`${label} resolves outside target directory: ${subPath}`, 'invalid_target_dir')
   } catch (err) {
     if (err instanceof CliError) throw err
-    if (!isNotFoundErrno(err)) {
-      throw new CliError(`failed to inspect ${label} (${subPath}): ${errMessage(err)}`, 'read_failed')
-    }
+    if (!isNotFoundErrno(err)) throw new CliError(`failed to inspect ${label} (${subPath}): ${errMessage(err)}`, 'read_failed')
   }
 }
 
@@ -183,49 +118,29 @@ const normalizeTsconfigTarget = (p: string): string => p.replace(/\\/g, '/').rep
 
 async function inspectTsconfigStatus(pluginDir: string): Promise<TsconfigTypesStatus> {
   let text: string
-  try {
-    text = await fsp.readFile(path.join(pluginDir, 'tsconfig.json'), 'utf8')
-  } catch (err) {
-    return isNotFoundErrno(err) ? 'missing' : 'unreadable'
-  }
+  try { text = await fsp.readFile(path.join(pluginDir, 'tsconfig.json'), 'utf8') } catch (err) { return isNotFoundErrno(err) ? 'missing' : 'unreadable' }
   let parsed: unknown
-  try {
-    parsed = JSON.parse(stripJsonCommentsAndTrailingCommas(text))
-  } catch {
-    return 'unreadable'
-  }
+  try { parsed = JSON.parse(stripJsonCommentsAndTrailingCommas(text)) } catch { return 'unreadable' }
   if (!isPlainObject(parsed)) return 'unreadable'
-  const compilerOptions = parsed['compilerOptions']
-  if (!isPlainObject(compilerOptions) || !isPlainObject(compilerOptions['paths'])) return 'needs_paths'
-  const pathsMap = compilerOptions['paths']
-  for (const [specifier, targets] of Object.entries(HELMX_SDK_TSCONFIG_PATHS)) {
-    const entries = pathsMap[specifier]
+  const co = parsed['compilerOptions']
+  if (!isPlainObject(co) || !isPlainObject(co['paths'])) return 'needs_paths'
+  for (const [spec, targets] of Object.entries(HELMX_SDK_TSCONFIG_PATHS)) {
+    const entries = co['paths'][spec]
     if (!Array.isArray(entries)) return 'needs_paths'
     const expected = new Set(targets.map(normalizeTsconfigTarget))
-    const matched = entries.some((item) => typeof item === 'string' && expected.has(normalizeTsconfigTarget(item)))
-    if (!matched) return 'needs_paths'
+    if (!entries.some((item) => typeof item === 'string' && expected.has(normalizeTsconfigTarget(item)))) return 'needs_paths'
   }
   return 'configured'
 }
 
-/**
- * Write or refresh `.helmx/types/` inside `pluginDir` from the embedded SDK declaration bundle.
- * Never modifies existing `tsconfig.json`; inspects it read-only and reports status + snippet.
- */
-export async function writeSdkTypesToDir(
-  pluginDir: string,
-  ops?: { rename?: (src: string, dest: string) => Promise<void> },
-): Promise<SyncPluginTypesResult> {
+export async function writeSdkTypesToDir(pluginDir: string, ops?: { rename?: (src: string, dest: string) => Promise<void> }): Promise<SyncPluginTypesResult> {
   const resolvedDir = path.resolve(pluginDir)
   let dirStat
-  try {
-    dirStat = await fsp.stat(resolvedDir)
-  } catch (err) {
+  try { dirStat = await fsp.stat(resolvedDir) } catch (err) {
     throw new CliError(`target directory not accessible (${resolvedDir}): ${errMessage(err)}`, 'invalid_target_dir')
   }
   if (!dirStat.isDirectory()) throw new CliError(`target path is not a directory: ${resolvedDir}`, 'invalid_target_dir')
   const dirReal = await fsp.realpath(resolvedDir)
-
   const helmxDir = path.join(resolvedDir, '.helmx')
   const typesDir = path.join(helmxDir, 'types')
   await assertSafeManagedSubdir(dirReal, helmxDir, '.helmx')
@@ -233,7 +148,6 @@ export async function writeSdkTypesToDir(
 
   const bundle = await loadSdkTypesBundle()
   const sortedRelPaths = Object.keys(bundle.files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-
   await fsp.mkdir(helmxDir, { recursive: true })
   const runSuffix = `${process.pid}-${randomUUID().slice(0, 8)}`
   const stagingDir = path.join(helmxDir, `.types-staging-${runSuffix}`)
@@ -244,31 +158,20 @@ export async function writeSdkTypesToDir(
     for (const rel of sortedRelPaths) {
       const dest = path.join(stagingDir, ...rel.split('/'))
       const parent = path.dirname(dest)
-      if (!createdDirs.has(parent)) {
-        await fsp.mkdir(parent, { recursive: true })
-        createdDirs.add(parent)
-      }
+      if (!createdDirs.has(parent)) { await fsp.mkdir(parent, { recursive: true }); createdDirs.add(parent) }
       await fsp.writeFile(dest, bundle.files[rel]!, 'utf8')
     }
     await swapDirectoryAtomically(stagingDir, typesDir, backupDir, {
-      ...(ops?.rename !== undefined ? { rename: ops.rename } : {}),
+      ...(ops?.rename ? { rename: ops.rename } : {}),
       formatRestoreError: ({ swapError, restoreError }) =>
-        new CliError(
-          `failed to replace SDK types in ${typesDir} (${errMessage(swapError)}) and failed to restore backup at ${backupDir} (${errMessage(restoreError)})`,
-          'write_failed',
-        ),
+        new CliError(`failed to replace SDK types in ${typesDir} (${errMessage(swapError)}) and failed to restore backup at ${backupDir} (${errMessage(restoreError)})`, 'write_failed'),
     })
   } catch (err) {
-    let cleanupDiagnostic = ''
-    try {
-      await fsp.rm(stagingDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
-    } catch (cleanupErr) {
-      cleanupDiagnostic = ` (staging cleanup also failed: ${errMessage(cleanupErr)})`
-    }
+    let cleanupDiag = ''
+    try { await fsp.rm(stagingDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) } catch (e) { cleanupDiag = ` (staging cleanup also failed: ${errMessage(e)})` }
     if (err instanceof CliError) throw err
-    throw new CliError(`failed to write SDK types into ${typesDir}: ${errMessage(err)}${cleanupDiagnostic}`, 'write_failed')
+    throw new CliError(`failed to write SDK types into ${typesDir}: ${errMessage(err)}${cleanupDiag}`, 'write_failed')
   }
-
   return {
     dir: resolvedDir,
     typesDir,
@@ -283,20 +186,15 @@ export async function writeSdkTypesToDir(
 
 export const pluginsTypesCommand: CommandSpec = {
   path: ['plugins', 'types'],
-  description:
-    'Local types: write or refresh offline .helmx/types/ TypeScript declarations (@helmx/protocol, @helmx/ui, @helmx/plugin-client, and standalone shims) without contacting Hub',
+  description: 'Local types: write or refresh offline .helmx/types/ TypeScript declarations without contacting Hub',
   flags: [{ name: 'dir', type: 'string', help: 'target plugin directory (defaults to current working directory)' }],
   positional: '[dir]',
   async run(ctx: CommandContext) {
     const result = await writeSdkTypesToDir(resolveDirArgument(ctx))
-    if (ctx.json) {
-      printResult(ctx, result)
-      return
-    }
-    const tsconfigNote =
-      result.tsconfigStatus === 'configured'
-        ? 'tsconfig.json already configures Helmx SDK paths.'
-        : `tsconfig.json was not modified (status: ${result.tsconfigStatus}). Add to tsconfig.json if needed:\n${JSON.stringify({ compilerOptions: result.recommendedCompilerOptions }, null, 2)}`
+    if (ctx.json) return printResult(ctx, result)
+    const tsconfigNote = result.tsconfigStatus === 'configured'
+      ? 'tsconfig.json already configures Helmx SDK paths.'
+      : `tsconfig.json was not modified (status: ${result.tsconfigStatus}). Add to tsconfig.json if needed:\n${JSON.stringify({ compilerOptions: result.recommendedCompilerOptions }, null, 2)}`
     ctx.io.out(
       [
         `Synced Helmx SDK types (v${result.sdkVersion}, ${result.filesWritten} file(s)) -> ${result.typesDir}`,

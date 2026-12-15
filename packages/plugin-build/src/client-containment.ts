@@ -1,29 +1,13 @@
 /**
  * Esbuild plugins and containment/resolution policy for `client.tsx` compilation:
- * - `sharedShimPlugin`: virtualizes host-shared dependencies onto `globalThis.__helmx_shared_*`;
- * - `containmentPlugin`: enforces `clientRoot` and controlled-npm realpath containment at resolve & load time;
- * - `cssPolicyPlugin` & `appendCssExport`: enforces safe CSS asset/import rules and exports pre-scoped merged CSS via `__helmxClientCss`.
+ * shared dependency shims, `clientRoot`/controlled-npm realpath containment, and CSS asset policy.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
-import {
-  PLUGIN_CLIENT_CSS_EXPORT,
-  isAbsoluteTargetPath,
-  type PluginClientNpmRoot,
-} from '@helmx/protocol';
-import type { OnResolveArgs, OnResolveResult, Plugin as EsbuildPlugin, PluginBuild } from 'esbuild';
-import {
-  findPackageDirOf,
-  isInside,
-  isInsideClientSource,
-  isRegularFile,
-  realpathOrNull,
-} from './client-paths.js';
+import { PLUGIN_CLIENT_CSS_EXPORT, isAbsoluteTargetPath, type PluginClientNpmRoot } from '@helmx/protocol';
+import type { OnResolveResult, Plugin as EsbuildPlugin } from 'esbuild';
+import { findPackageDirOf, isInside, isInsideClientSource, isRegularFile, realpathOrNull } from './client-paths.js';
 
-/**
- * Host-shared browser runtime dependencies: resolved at compile time to virtual shims (never reading
- * plugin `node_modules`) and backed at runtime by `globalThis.__helmx_shared_*`.
- */
 export const CLIENT_SHARED_EXTERNALS = [
   'react',
   'react-dom',
@@ -34,7 +18,6 @@ export const CLIENT_SHARED_EXTERNALS = [
   '@helmx/plugin-client',
 ] as const;
 
-/** Mapping from shared specifier to host global property name (mounted by host page or test harness). */
 export const CLIENT_SHARED_GLOBALS: Readonly<Record<string, string>> = Object.freeze({
   react: '__helmx_shared_react',
   'react-dom': '__helmx_shared_react_dom',
@@ -45,107 +28,42 @@ export const CLIENT_SHARED_GLOBALS: Readonly<Record<string, string>> = Object.fr
   '@helmx/plugin-client': '__helmx_shared_plugin_client',
 });
 
-/** Picks a non-colliding local identifier before exporting the merged CSS via `__helmxClientCss`. */
+const esbuildErr = (text: string): OnResolveResult => ({ errors: [{ text }] });
+const isRelativeSpec = (s: string) => s === '.' || s === '..' || /^\.\.?[\\/]/.test(s);
+const isSimpleInternalRelative = (s: string) => (s.startsWith('./') || s.startsWith('.\\')) && !s.split(/[\\/]/).some((p) => p === '..' || p === 'node_modules');
+
 export function appendCssExport(js: string, css: string): string {
-  if (css.length === 0) return js;
+  if (!css.length) return js;
   let binding = '__helmxCssText';
   while (js.includes(binding)) binding += '_';
   return `${js}\nconst ${binding} = ${JSON.stringify(css)};\nexport { ${binding} as ${PLUGIN_CLIENT_CSS_EXPORT} };\n`;
 }
 
-function exactLiteralFilter(spec: string): RegExp {
-  return new RegExp(`^${spec.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
-}
-
-/**
- * Resolves host-shared bare specifiers to virtual `helmx-shared` modules backed by
- * `module.exports = globalThis.__helmx_shared_*`, delegating CJS/ESM interop to esbuild.
- */
 export function sharedShimPlugin(): EsbuildPlugin {
   return {
     name: 'helmx-shared-shim',
     setup(b) {
       for (const spec of CLIENT_SHARED_EXTERNALS) {
-        b.onResolve({ filter: exactLiteralFilter(spec) }, () => ({
-          path: spec,
-          namespace: 'helmx-shared',
-        }));
+        b.onResolve({ filter: new RegExp(`^${spec.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }, () => ({ path: spec, namespace: 'helmx-shared' }));
       }
       b.onLoad({ filter: /.*/, namespace: 'helmx-shared' }, (args) => {
-        const globalName = CLIENT_SHARED_GLOBALS[args.path];
-        if (globalName === undefined) {
-          return { errors: [{ text: `unknown shared dependency specifier: ${args.path}` }] };
-        }
-        return {
-          contents: `module.exports = (globalThis.${globalName});`,
-          loader: 'js',
-        };
+        const g = CLIENT_SHARED_GLOBALS[args.path];
+        return g ? { contents: `module.exports = (globalThis.${g});`, loader: 'js' } : { errors: [{ text: `unknown shared dependency specifier: ${args.path}` }] };
       });
     },
   };
 }
 
-// ---------------------------------------------------------------------------
-// Controlled npm dependency resolution & containment
-// ---------------------------------------------------------------------------
-
-interface ContainmentBuildCache {
-  readonly realpath: Map<string, string | null>;
-  readonly packageDirOf: Map<string, string | null>;
-  readonly packageJson: Map<string, Record<string, unknown> | null>;
-  readonly regularFile: Map<string, boolean>;
-  readonly cleanSymlinkFreePkg: Map<string, boolean>;
-}
-
-function createContainmentBuildCache(): ContainmentBuildCache {
-  return {
-    realpath: new Map(),
-    packageDirOf: new Map(),
-    packageJson: new Map(),
-    regularFile: new Map(),
-    cleanSymlinkFreePkg: new Map(),
-  };
-}
-
-function cachedRealpath(cache: ContainmentBuildCache, targetPath: string): string | null {
-  if (cache.realpath.has(targetPath)) return cache.realpath.get(targetPath)!;
-  const resolved = realpathOrNull(targetPath);
-  cache.realpath.set(targetPath, resolved);
-  return resolved;
-}
-
-function cachedFindPackageDirOf(cache: ContainmentBuildCache, filePath: string): string | null {
-  if (cache.packageDirOf.has(filePath)) return cache.packageDirOf.get(filePath)!;
-  const pkgDir = findPackageDirOf(filePath);
-  cache.packageDirOf.set(filePath, pkgDir);
-  return pkgDir;
-}
-
-function cachedPackageJson(cache: ContainmentBuildCache, pkgDir: string): Record<string, unknown> | null {
-  if (cache.packageJson.has(pkgDir)) return cache.packageJson.get(pkgDir)!;
-  let parsed: Record<string, unknown> | null = null;
-  try {
-    const raw = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as unknown;
-    if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
-      parsed = raw as Record<string, unknown>;
-    }
-  } catch {
-    parsed = null;
-  }
-  cache.packageJson.set(pkgDir, parsed);
-  return parsed;
-}
-
-function cachedIsRegularFile(cache: ContainmentBuildCache, filePath: string): boolean {
-  if (cache.regularFile.has(filePath)) return cache.regularFile.get(filePath)!;
-  const ok = isRegularFile(filePath);
-  cache.regularFile.set(filePath, ok);
-  return ok;
+function memo<V>(map: Map<string, V>, key: string, compute: (k: string) => V): V {
+  if (map.has(key)) return map.get(key)!;
+  const val = compute(key);
+  map.set(key, val);
+  return val;
 }
 
 function isSymlinkFreePackageDir(pkgReal: string): boolean {
-  const stack: string[] = [pkgReal];
-  while (stack.length > 0) {
+  const stack = [pkgReal];
+  while (stack.length) {
     const dir = stack.pop()!;
     let entries;
     try {
@@ -155,427 +73,235 @@ function isSymlinkFreePackageDir(pkgReal: string): boolean {
     }
     for (const ent of entries) {
       if (ent.isSymbolicLink()) return false;
-      if (ent.isDirectory()) {
-        if (ent.name === 'node_modules') continue;
-        stack.push(join(dir, ent.name));
-      }
+      if (ent.isDirectory() && ent.name !== 'node_modules') stack.push(join(dir, ent.name));
     }
   }
   return true;
 }
 
-function cachedIsSymlinkFreePkg(cache: ContainmentBuildCache, pkgReal: string): boolean {
-  const cached = cache.cleanSymlinkFreePkg.get(pkgReal);
-  if (cached !== undefined) return cached;
-  const clean = isSymlinkFreePackageDir(pkgReal);
-  cache.cleanSymlinkFreePkg.set(pkgReal, clean);
-  return clean;
-}
-
-function isSimplePackageInternalRelative(spec: string): boolean {
-  if (!spec.startsWith('./') && !spec.startsWith('.\\')) return false;
-  const parts = spec.split(/[\\/]/);
-  return !parts.includes('..') && !parts.includes('node_modules');
-}
-
 function splitNpmSpecifier(spec: string): { pkg: string; sub: string } {
   const parts = spec.split('/');
-  if (spec.startsWith('@')) {
-    return { pkg: parts.slice(0, 2).join('/'), sub: parts.slice(2).join('/') };
-  }
-  return { pkg: parts[0] ?? spec, sub: parts.slice(1).join('/') };
+  const n = spec.startsWith('@') ? 2 : 1;
+  return { pkg: parts.slice(0, n).join('/'), sub: parts.slice(n).join('/') };
 }
 
-function resolveNpmPackageEntry(pkgDir: string, spec: string, cache: ContainmentBuildCache): string | null {
-  const pkg = cachedPackageJson(cache, pkgDir);
-  if (pkg === null) return null;
-  const { sub } = splitNpmSpecifier(spec);
-  const exportKey = sub === '' ? '.' : `./${sub}`;
-  const candidates: string[] = [];
-  const exp = pkg['exports'];
-  if (exp !== null && typeof exp === 'object' && !Array.isArray(exp)) {
-    const entry = (exp as Record<string, unknown>)[exportKey];
-    if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
-      const readCond = (value: unknown): string | null => {
-        if (typeof value === 'string') return value;
-        if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-          const inner = (value as Record<string, unknown>)['default'];
-          return typeof inner === 'string' ? inner : null;
-        }
-        return null;
-      };
-      const fromImport = readCond((entry as Record<string, unknown>)['import']);
-      const fromDefault = readCond((entry as Record<string, unknown>)['default']);
-      if (fromImport !== null) candidates.push(fromImport);
-      if (fromDefault !== null) candidates.push(fromDefault);
-    } else if (typeof entry === 'string') {
-      candidates.push(entry);
-    }
-  }
-  if (sub === '') {
-    if (typeof pkg['module'] === 'string') candidates.push(pkg['module']);
-    if (typeof pkg['main'] === 'string') candidates.push(pkg['main']);
-  } else {
-    candidates.push(`./${sub}`);
-  }
-  for (const rel of candidates) {
-    if (typeof rel !== 'string' || rel === '') continue;
-    const abs = rel.startsWith('./') ? join(pkgDir, rel.slice(2)) : join(pkgDir, rel);
-    const real = cachedRealpath(cache, abs);
-    if (real !== null && isInside(pkgDir, real) && existsSync(real)) return real;
+function readExportTarget(val: unknown): string | null {
+  if (typeof val === 'string') return val;
+  if (val && typeof val === 'object' && !Array.isArray(val)) {
+    const def = (val as Record<string, unknown>)['default'];
+    return typeof def === 'string' ? def : null;
   }
   return null;
 }
 
-/**
- * Resolves a declared controlled npm specifier from its authorized `packageRoot/node_modules`.
- * Subpath specifiers must be declared explicitly; returns `null` when undeclared or unresolvable.
- */
-function resolveNpmSpecifier(
-  spec: string,
-  npmRoots: ReadonlyArray<PluginClientNpmRoot>,
-  cache: ContainmentBuildCache,
-): { path: string; pkgDir: string } | null {
-  for (const root of npmRoots) {
-    if (!root.specifiers.includes(spec)) continue;
-    const nmReal = cachedRealpath(cache, join(root.packageRoot, 'node_modules'));
-    if (nmReal === null) continue;
-    const { pkg, sub } = splitNpmSpecifier(spec);
-    const pkgCandidate = resolve(nmReal, pkg);
-    if (!isInside(nmReal, pkgCandidate)) continue;
-    const pkgReal = cachedRealpath(cache, pkgCandidate);
-    if (pkgReal === null) continue;
-    const entry = resolveNpmPackageEntry(pkgReal, sub === '' ? pkg : `${pkg}/${sub}`, cache);
-    if (entry === null) continue;
-    return { path: entry, pkgDir: pkgReal };
-  }
-  return null;
-}
-
-function isRelativeSpecifier(spec: string): boolean {
-  return (
-    spec === '.' ||
-    spec === '..' ||
-    spec.startsWith('./') ||
-    spec.startsWith('../') ||
-    spec.startsWith('.\\') ||
-    spec.startsWith('..\\')
-  );
-}
-
-function isAbsoluteImport(spec: string): boolean {
-  return isAbsolute(spec) || isAbsoluteTargetPath(spec);
-}
-
-function isValidOwningPackage(pkgReal: string | null, fileReal: string, cache: ContainmentBuildCache): pkgReal is string {
-  return pkgReal !== null && isInsideClientSource(pkgReal, fileReal) && cachedIsRegularFile(cache, join(pkgReal, 'package.json'));
-}
-
-/**
- * Validates and resolves the canonical package directory of a transitive npm dependency imported by an
- * already-authorized npm package. Rejects resolutions outside `node_modules`, missing `package.json`,
- * or files escaping their owning package directory via symlinks.
- */
-function resolveTransitiveNpmPackageDir(
-  specifier: string,
-  resolveDir: string,
-  resolvedPath: string,
-  fileReal: string,
-  cache: ContainmentBuildCache,
-): string | null {
-  // 1. Verify via the lexical `node_modules/<pkg>` slot reachable from `resolveDir`.
-  if (!specifier.startsWith('#') && resolveDir !== '') {
-    const { pkg } = splitNpmSpecifier(specifier);
-    const pkgParts = pkg.split('/').filter(Boolean);
-    const validPkg =
-      pkgParts.length > 0 &&
-      !pkgParts.some((part) => part === '.' || part === '..') &&
-      (pkg.startsWith('@') ? pkgParts.length === 2 && pkgParts[0]!.length > 1 : pkgParts.length === 1);
-    if (validPkg) {
-      let dir = resolve(resolveDir);
-      for (;;) {
-        const nmDir = join(dir, 'node_modules');
-        const pkgCandidate = resolve(nmDir, ...pkgParts);
-        if (isInside(nmDir, pkgCandidate)) {
-          const pkgReal = cachedRealpath(cache, pkgCandidate);
-          if (isValidOwningPackage(pkgReal, fileReal, cache)) return pkgReal;
-        }
-        const parent = dirname(dir);
-        if (parent === dir) break;
-        dir = parent;
-      }
-    }
-  }
-  // 2. Fallback for `#imports` or `browser`-field remapped bare specifiers resolving inside `node_modules`.
-  const normalizedResolved = resolve(resolvedPath);
-  const nmMarker = `${sep}node_modules${sep}`;
-  if (!normalizedResolved.includes(nmMarker) && !fileReal.includes(nmMarker)) {
-    return null;
-  }
-  if (normalizedResolved.includes(nmMarker)) {
-    const lexicalPkgDir = cachedFindPackageDirOf(cache, normalizedResolved);
-    const pkgReal = lexicalPkgDir !== null ? cachedRealpath(cache, lexicalPkgDir) : null;
-    return isValidOwningPackage(pkgReal, fileReal, cache) ? pkgReal : null;
-  }
-  const realPkgDir = cachedFindPackageDirOf(cache, fileReal);
-  return isValidOwningPackage(realPkgDir, fileReal, cache) ? realPkgDir : null;
-}
-
-function resolveInternal(b: PluginBuild, args: OnResolveArgs) {
-  return b.resolve(args.path, {
-    kind: args.kind,
-    importer: args.importer,
-    resolveDir: args.resolveDir,
-    namespace: args.namespace,
-    pluginData: { helmxContainmentInternal: true },
-  });
-}
-
-interface ContainmentContext {
-  pluginId: string;
-  rootReal: string;
-  entryReal: string;
-  npmRoots: ReadonlyArray<PluginClientNpmRoot>;
-  cache: ContainmentBuildCache;
-  authorizeNpmPackageDir: (pkgDir: string) => string | null;
-  authorizedNpmDirOf: (realPath: string) => string | null;
-  isNpmAuthorized: (realPath: string) => boolean;
-}
-
-function resolveEntryPoint(ctx: ContainmentContext, args: OnResolveArgs): OnResolveResult | null {
-  const real = cachedRealpath(ctx.cache, args.path);
-  if (real !== null && real === ctx.entryReal && isInsideClientSource(ctx.rootReal, real)) {
-    return null;
-  }
-  return {
-    errors: [{
-      text: `plugin ${ctx.pluginId} rejected unauthorized entry point (out of bounds): ${args.path}`,
-    }],
-  };
-}
-
-function isBypassedResolve(args: OnResolveArgs): boolean {
-  if (args.kind === 'url-token') return true;
-  if (args.kind === 'import-rule' && (/^(https?:)?\/\//i.test(args.path) || /^data:/i.test(args.path))) {
-    return true;
-  }
-  return (CLIENT_SHARED_EXTERNALS as readonly string[]).includes(args.path);
-}
-
-async function resolveRelativeSpec(
-  ctx: ContainmentContext,
-  b: PluginBuild,
-  args: OnResolveArgs,
-  importerNpmDir: string | null,
-): Promise<OnResolveResult | null> {
-  // Equivalent pruning: when an authorized package directory contains zero symlinks
-  // (outside nested node_modules) and the import is a simple `./...` path without
-  // `..` or `node_modules` segments, esbuild's native resolver cannot escape `importerNpmDir`.
-  if (
-    importerNpmDir !== null &&
-    args.resolveDir !== '' &&
-    isSimplePackageInternalRelative(args.path) &&
-    cachedIsSymlinkFreePkg(ctx.cache, importerNpmDir)
-  ) {
-    const resolveDirReal = cachedRealpath(ctx.cache, args.resolveDir);
-    if (resolveDirReal !== null && isInsideClientSource(importerNpmDir, resolveDirReal)) {
-      return null;
-    }
-  }
-  const resolved = await resolveInternal(b, args);
-  if (resolved.errors.length > 0 || !resolved.path) return null;
-  if (resolved.external || (resolved.namespace !== '' && resolved.namespace !== 'file') || !isAbsolute(resolved.path)) {
-    return null;
-  }
-  const real = cachedRealpath(ctx.cache, resolved.path);
-  if (importerNpmDir !== null) {
-    if (real !== null && isInsideClientSource(importerNpmDir, real)) return null;
-    return {
-      errors: [{
-        text: `plugin ${ctx.pluginId} rejected out of bounds relative import (escapes authorized npm package via ../ or symlink): ${real ?? resolved.path}`,
-      }],
-    };
-  }
-  if (real !== null && isInsideClientSource(ctx.rootReal, real)) return null;
-  return {
-    errors: [{
-      text: `plugin ${ctx.pluginId} rejected out of bounds relative import (escapes root via ../, symlink, or points to an undeclared npm file): ${real ?? resolved.path}`,
-    }],
-  };
-}
-
-async function resolveFromAuthorizedPackage(
-  ctx: ContainmentContext,
-  b: PluginBuild,
-  args: OnResolveArgs,
-  importer: string,
-  importerNpmDir: string,
-): Promise<OnResolveResult | null> {
-  const resolved = await resolveInternal(b, args);
-  if (resolved.errors.length > 0 || !resolved.path) {
-    const peerNpm = resolveNpmSpecifier(args.path, ctx.npmRoots, ctx.cache);
-    if (peerNpm !== null) {
-      ctx.authorizeNpmPackageDir(peerNpm.pkgDir);
-      return { path: peerNpm.path };
-    }
-    return null;
-  }
-  if (resolved.external || (resolved.namespace !== '' && resolved.namespace !== 'file') || !isAbsolute(resolved.path)) {
-    return null;
-  }
-  const real = cachedRealpath(ctx.cache, resolved.path);
-  if (real === null) {
-    return {
-      errors: [{
-        text: `plugin ${ctx.pluginId} rejected out of bounds transitive dependency "${args.path}" (imported by ${importer}): ${resolved.path}`,
-      }],
-    };
-  }
-  const transitivePkgDir = resolveTransitiveNpmPackageDir(args.path, args.resolveDir, resolved.path, real, ctx.cache);
-  if (transitivePkgDir !== null) {
-    ctx.authorizeNpmPackageDir(transitivePkgDir);
-    return null;
-  }
-  if (isInsideClientSource(importerNpmDir, real) || ctx.isNpmAuthorized(real)) return null;
-  return {
-    errors: [{
-      text: `plugin ${ctx.pluginId} rejected unauthorized transitive dependency "${args.path}" (imported by ${importer}, resolved to ${real}): resolved outside a valid node_modules package`,
-    }],
-  };
-}
-
-async function resolveFromClientRoot(
-  ctx: ContainmentContext,
-  b: PluginBuild,
-  args: OnResolveArgs,
-  importer: string,
-): Promise<OnResolveResult | null> {
-  const npm = resolveNpmSpecifier(args.path, ctx.npmRoots, ctx.cache);
-  if (npm !== null) {
-    ctx.authorizeNpmPackageDir(npm.pkgDir);
-    return { path: npm.path };
-  }
-  const declaredRoot = ctx.npmRoots.find((r) => r.specifiers.includes(args.path));
-  if (declaredRoot !== undefined) {
-    return {
-      errors: [{
-        text:
-          `plugin ${ctx.pluginId} cannot parse declared frontend dependency "${args.path}" inside ${join(declaredRoot.packageRoot, 'node_modules')} ` +
-          '(dependency not installed or package entry missing); install this dependency in the plugin directory and retry (managed installs add it automatically during install/update)',
-      }],
-    };
-  }
-  if (args.kind === 'import-rule') {
-    const resolved = await resolveInternal(b, args);
-    if (resolved.errors.length > 0 || !resolved.path) return null;
-    const real = cachedRealpath(ctx.cache, resolved.path);
-    if (real !== null && isInsideClientSource(ctx.rootReal, real)) return null;
-    return {
-      errors: [{
-        text: `plugin ${ctx.pluginId} rejected out of bounds stylesheet @import "${args.path}" (imported by ${importer}): ${real ?? resolved.path}`,
-      }],
-    };
-  }
-  return {
-    errors: [{
-      text:
-        `plugin ${ctx.pluginId} must reject bare dependency "${args.path}" (imported by ${importer}): ` +
-        `undeclared controlled npm dependency; clientRoot only permits relative imports, shared dependencies (${CLIENT_SHARED_EXTERNALS.join(', ')}), and declared npm specifiers`,
-    }],
-  };
-}
-
-/**
- * Enforces `clientRoot` and controlled-npm realpath containment at resolve and load time.
- */
 export function containmentPlugin(
   pluginId: string,
   rootReal: string,
   entryReal: string,
   npmRoots: ReadonlyArray<PluginClientNpmRoot> = [],
 ): EsbuildPlugin {
-  const cache = createContainmentBuildCache();
-  cache.realpath.set(rootReal, rootReal);
-  cache.realpath.set(entryReal, entryReal);
+  const realpaths = new Map<string, string | null>([
+    [rootReal, rootReal],
+    [entryReal, entryReal],
+  ]);
+  const pkgDirs = new Map<string, string | null>();
+  const pkgJsons = new Map<string, Record<string, unknown> | null>();
+  const regFiles = new Map<string, boolean>();
+  const cleanPkgs = new Map<string, boolean>();
   const authorizedNpmDirs = new Set<string>();
-  const authorizeNpmPackageDir = (pkgDir: string): string | null => {
-    const real = cachedRealpath(cache, pkgDir);
-    if (real === null) return null;
-    authorizedNpmDirs.add(real);
+
+  const realpathOf = (p: string) => memo(realpaths, p, realpathOrNull);
+  const pkgDirOf = (p: string) => memo(pkgDirs, p, findPackageDirOf);
+  const isRegFile = (p: string) => memo(regFiles, p, isRegularFile);
+  const isCleanPkg = (p: string) => memo(cleanPkgs, p, isSymlinkFreePackageDir);
+  const pkgJsonOf = (p: string) =>
+    memo(pkgJsons, p, (dir) => {
+      try {
+        const raw = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as unknown;
+        return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+      } catch {
+        return null;
+      }
+    });
+  const isValidOwner = (pkgReal: string | null, fileReal: string): pkgReal is string =>
+    pkgReal !== null && isInsideClientSource(pkgReal, fileReal) && isRegFile(join(pkgReal, 'package.json'));
+
+  const authorizeDir = (pkgDir: string) => {
+    const real = realpathOf(pkgDir);
+    if (real) authorizedNpmDirs.add(real);
     return real;
   };
-  const authorizedNpmDirOf = (realPath: string): string | null => {
+  const authorizedDirOf = (realPath: string): string | null => {
     let best: string | null = null;
     for (const dir of authorizedNpmDirs) {
-      if (isInsideClientSource(dir, realPath) && (best === null || dir.length > best.length)) {
-        best = dir;
-      }
+      if (isInsideClientSource(dir, realPath) && (!best || dir.length > best.length)) best = dir;
     }
     return best;
   };
-  const isNpmAuthorized = (realPath: string): boolean => authorizedNpmDirOf(realPath) !== null;
-  const ctx: ContainmentContext = {
-    pluginId,
-    rootReal,
-    entryReal,
-    npmRoots,
-    cache,
-    authorizeNpmPackageDir,
-    authorizedNpmDirOf,
-    isNpmAuthorized,
+
+  const resolveDeclaredNpm = (spec: string): { path: string; pkgDir: string } | null => {
+    for (const root of npmRoots) {
+      if (!root.specifiers.includes(spec)) continue;
+      const nmReal = realpathOf(join(root.packageRoot, 'node_modules'));
+      if (!nmReal) continue;
+      const { pkg, sub } = splitNpmSpecifier(spec);
+      const pkgCandidate = resolve(nmReal, pkg);
+      const pkgReal = isInside(nmReal, pkgCandidate) ? realpathOf(pkgCandidate) : null;
+      const pkgJson = pkgReal ? pkgJsonOf(pkgReal) : null;
+      if (!pkgReal || !pkgJson) continue;
+      const candidates: string[] = [];
+      const exp = pkgJson['exports'];
+      if (exp && typeof exp === 'object' && !Array.isArray(exp)) {
+        const entry = (exp as Record<string, unknown>)[sub ? `./${sub}` : '.'];
+        if (typeof entry === 'string') candidates.push(entry);
+        else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+          for (const key of ['import', 'default']) {
+            const hit = readExportTarget((entry as Record<string, unknown>)[key]);
+            if (hit) candidates.push(hit);
+          }
+        }
+      }
+      if (!sub) {
+        if (typeof pkgJson['module'] === 'string') candidates.push(pkgJson['module']);
+        if (typeof pkgJson['main'] === 'string') candidates.push(pkgJson['main']);
+      } else candidates.push(`./${sub}`);
+      for (const rel of candidates) {
+        if (!rel) continue;
+        const real = realpathOf(join(pkgReal, rel.startsWith('./') ? rel.slice(2) : rel));
+        if (real && isInside(pkgReal, real) && existsSync(real)) return { path: real, pkgDir: pkgReal };
+      }
+    }
+    return null;
+  };
+
+  const resolveTransitivePkg = (spec: string, resolveDir: string, resolvedPath: string, fileReal: string): string | null => {
+    if (!spec.startsWith('#') && resolveDir) {
+      const { pkg } = splitNpmSpecifier(spec);
+      const parts = pkg.split('/').filter(Boolean);
+      const valid = parts.length > 0 && !parts.some((p) => p === '.' || p === '..') && (pkg.startsWith('@') ? parts.length === 2 && parts[0]!.length > 1 : parts.length === 1);
+      if (valid) {
+        for (let dir = resolve(resolveDir); ; ) {
+          const nmDir = join(dir, 'node_modules');
+          const cand = resolve(nmDir, ...parts);
+          const pkgReal = isInside(nmDir, cand) ? realpathOf(cand) : null;
+          if (isValidOwner(pkgReal, fileReal)) return pkgReal;
+          const parent = dirname(dir);
+          if (parent === dir) break;
+          dir = parent;
+        }
+      }
+    }
+    const normResolved = resolve(resolvedPath);
+    const nmMarker = `${sep}node_modules${sep}`;
+    if (!normResolved.includes(nmMarker) && !fileReal.includes(nmMarker)) return null;
+    const pkgDir = normResolved.includes(nmMarker) ? ((lex) => (lex ? realpathOf(lex) : null))(pkgDirOf(normResolved)) : pkgDirOf(fileReal);
+    return isValidOwner(pkgDir, fileReal) ? pkgDir : null;
   };
 
   return {
     name: 'helmx-containment',
     setup(b) {
+      const resolveInternal = (args: Parameters<Parameters<typeof b.onResolve>[1]>[0]) =>
+        b.resolve(args.path, { kind: args.kind, importer: args.importer, resolveDir: args.resolveDir, namespace: args.namespace, pluginData: { helmxContainmentInternal: true } });
+
       b.onResolve({ filter: /.*/ }, async (args) => {
-        if ((args.pluginData as { helmxContainmentInternal?: boolean } | undefined)?.helmxContainmentInternal === true) {
+        if ((args.pluginData as { helmxContainmentInternal?: boolean } | undefined)?.helmxContainmentInternal) return null;
+        const importer = args.importer || 'entry';
+
+        if (args.kind === 'entry-point') {
+          const real = realpathOf(args.path);
+          return real === entryReal && isInsideClientSource(rootReal, real)
+            ? null
+            : esbuildErr(`plugin ${pluginId} rejected unauthorized entry point (out of bounds): ${args.path}`);
+        }
+        if (
+          args.kind === 'url-token' ||
+          (args.kind === 'import-rule' && (/^(https?:)?\/\//i.test(args.path) || /^data:/i.test(args.path))) ||
+          (CLIENT_SHARED_EXTERNALS as readonly string[]).includes(args.path)
+        ) {
           return null;
         }
-        const importer = args.importer || 'entry';
-        if (args.kind === 'entry-point') return resolveEntryPoint(ctx, args);
-        if (isBypassedResolve(args)) return null;
-        if (isAbsoluteImport(args.path)) {
-          return {
-            errors: [{
-              text:
-                `plugin ${pluginId} rejected unauthorized absolute import "${args.path}" (imported by ${importer}): ` +
-                `out of bounds absolute paths are not permitted; clientRoot only permits relative imports, ` +
-                `shared dependencies (${CLIENT_SHARED_EXTERNALS.join(', ')}), and declared npm specifiers`,
-            }],
-          };
+        if (isAbsolute(args.path) || isAbsoluteTargetPath(args.path)) {
+          return esbuildErr(
+            `plugin ${pluginId} rejected unauthorized absolute import "${args.path}" (imported by ${importer}): out of bounds absolute paths are not permitted; clientRoot only permits relative imports, shared dependencies (${CLIENT_SHARED_EXTERNALS.join(', ')}), and declared npm specifiers`,
+          );
         }
-        const importerReal = args.importer !== '' ? cachedRealpath(cache, args.importer) : null;
-        const importerNpmDir = importerReal !== null ? authorizedNpmDirOf(importerReal) : null;
-        if (isRelativeSpecifier(args.path)) return resolveRelativeSpec(ctx, b, args, importerNpmDir);
-        if (importerNpmDir !== null) return resolveFromAuthorizedPackage(ctx, b, args, importer, importerNpmDir);
-        return resolveFromClientRoot(ctx, b, args, importer);
+
+        const importerReal = args.importer ? realpathOf(args.importer) : null;
+        const importerNpmDir = importerReal ? authorizedDirOf(importerReal) : null;
+
+        if (isRelativeSpec(args.path)) {
+          if (importerNpmDir && args.resolveDir && isSimpleInternalRelative(args.path) && isCleanPkg(importerNpmDir)) {
+            const rdReal = realpathOf(args.resolveDir);
+            if (rdReal && isInsideClientSource(importerNpmDir, rdReal)) return null;
+          }
+          const resolved = await resolveInternal(args);
+          if (resolved.errors.length || !resolved.path || resolved.external || (resolved.namespace && resolved.namespace !== 'file') || !isAbsolute(resolved.path)) return null;
+          const real = realpathOf(resolved.path);
+          if (real && isInsideClientSource(importerNpmDir ?? rootReal, real)) return null;
+          return esbuildErr(
+            importerNpmDir
+              ? `plugin ${pluginId} rejected out of bounds relative import (escapes authorized npm package via ../ or symlink): ${real ?? resolved.path}`
+              : `plugin ${pluginId} rejected out of bounds relative import (escapes root via ../, symlink, or points to an undeclared npm file): ${real ?? resolved.path}`,
+          );
+        }
+
+        if (importerNpmDir) {
+          const resolved = await resolveInternal(args);
+          if (resolved.errors.length || !resolved.path) {
+            const peer = resolveDeclaredNpm(args.path);
+            if (peer) {
+              authorizeDir(peer.pkgDir);
+              return { path: peer.path };
+            }
+            return null;
+          }
+          if (resolved.external || (resolved.namespace && resolved.namespace !== 'file') || !isAbsolute(resolved.path)) return null;
+          const real = realpathOf(resolved.path);
+          if (!real) return esbuildErr(`plugin ${pluginId} rejected out of bounds transitive dependency "${args.path}" (imported by ${importer}): ${resolved.path}`);
+          const transitive = resolveTransitivePkg(args.path, args.resolveDir, resolved.path, real);
+          if (transitive) {
+            authorizeDir(transitive);
+            return null;
+          }
+          if (isInsideClientSource(importerNpmDir, real) || authorizedDirOf(real) !== null) return null;
+          return esbuildErr(
+            `plugin ${pluginId} rejected unauthorized transitive dependency "${args.path}" (imported by ${importer}, resolved to ${real}): resolved outside a valid node_modules package`,
+          );
+        }
+
+        const npm = resolveDeclaredNpm(args.path);
+        if (npm) {
+          authorizeDir(npm.pkgDir);
+          return { path: npm.path };
+        }
+        const declared = npmRoots.find((r) => r.specifiers.includes(args.path));
+        if (declared) {
+          return esbuildErr(
+            `plugin ${pluginId} cannot parse declared frontend dependency "${args.path}" inside ${join(declared.packageRoot, 'node_modules')} (dependency not installed or package entry missing); install this dependency in the plugin directory and retry (managed installs add it automatically during install/update)`,
+          );
+        }
+        if (args.kind === 'import-rule') {
+          const resolved = await resolveInternal(args);
+          if (resolved.errors.length || !resolved.path) return null;
+          const real = realpathOf(resolved.path);
+          if (real && isInsideClientSource(rootReal, real)) return null;
+          return esbuildErr(`plugin ${pluginId} rejected out of bounds stylesheet @import "${args.path}" (imported by ${importer}): ${real ?? resolved.path}`);
+        }
+        return esbuildErr(
+          `plugin ${pluginId} must reject bare dependency "${args.path}" (imported by ${importer}): undeclared controlled npm dependency; clientRoot only permits relative imports, shared dependencies (${CLIENT_SHARED_EXTERNALS.join(', ')}), and declared npm specifiers`,
+        );
       });
 
       b.onLoad({ filter: /.*/ }, (args) => {
         if (args.namespace !== 'file') return null;
-        const real = cachedRealpath(cache, args.path);
-        if (real === null) return null;
-        if (!isInsideClientSource(rootReal, real) && !isNpmAuthorized(real)) {
-          return {
-            errors: [{
-              text: `plugin ${pluginId} rejected out of bounds file (escapes root via ../, symlink escape, or undeclared npm resolution): ${real}`,
-            }],
-          };
-        }
-        return null;
+        const real = realpathOf(args.path);
+        return real && !isInsideClientSource(rootReal, real) && authorizedDirOf(real) === null
+          ? esbuildErr(`plugin ${pluginId} rejected out of bounds file (escapes root via ../, symlink escape, or undeclared npm resolution): ${real}`)
+          : null;
       });
     },
   };
-}
-
-// ---------------------------------------------------------------------------
-// CSS asset policy
-// ---------------------------------------------------------------------------
-
-function isAllowedCssAssetUrl(rawUrl: string): boolean {
-  const url = rawUrl.trim();
-  return url.length === 0 || /^data:/i.test(url) || /^https?:\/\//i.test(url) || url.startsWith('//');
 }
 
 export function cssPolicyPlugin(pluginId: string): EsbuildPlugin {
@@ -583,25 +309,15 @@ export function cssPolicyPlugin(pluginId: string): EsbuildPlugin {
     name: 'helmx-css-policy',
     setup(b) {
       b.onResolve({ filter: /.*/ }, (args) => {
-        if (args.kind === 'url-token') {
-          if (isAllowedCssAssetUrl(args.path)) return null;
-          return {
-            errors: [{
-              text:
-                `plugin ${pluginId} stylesheet ${args.importer} asset reference "${args.path}" was rejected: ` +
-                'local relative, root-relative, or fragment URLs resolve against the wrong host page base URL (plugins have no static asset endpoint); ' +
-                'use an inline data: URL or an explicit https:// absolute URL instead',
-            }],
-          };
+        if (args.kind === 'url-token' && args.path.trim() && !/^(?:data:|https?:\/\/|\/\/)/i.test(args.path.trim())) {
+          return esbuildErr(
+            `plugin ${pluginId} stylesheet ${args.importer} asset reference "${args.path}" was rejected: local relative, root-relative, or fragment URLs resolve against the wrong host page base URL (plugins have no static asset endpoint); use an inline data: URL or an explicit https:// absolute URL instead`,
+          );
         }
         if (args.kind === 'import-rule' && /^(https?:)?\/\//i.test(args.path)) {
-          return {
-            errors: [{
-              text:
-                `plugin ${pluginId} stylesheet ${args.importer} remote @import "${args.path}" was rejected: ` +
-                'remote stylesheets are outside local dependency validation and cache management; copy the stylesheet into clientRoot and import it relatively',
-            }],
-          };
+          return esbuildErr(
+            `plugin ${pluginId} stylesheet ${args.importer} remote @import "${args.path}" was rejected: remote stylesheets are outside local dependency validation and cache management; copy the stylesheet into clientRoot and import it relatively`,
+          );
         }
         return null;
       });

@@ -1,13 +1,9 @@
 /**
- * Client compiler cache layer:
- * - bounded LRU in-memory mtime/size fast cache + disk `deps.json` sha256 revalidation;
- * - artifacts on disk use the standard prebuilt `dist-client` layout (per module directory with
- *   `manifest.json`), read through the shared `@helmx/env-io` prebuilt reader and written atomically
- *   with stale-file pruning;
- * - workspace built-in shared cache directory discovery (`resolveProviderCacheDir`).
+ * Client compiler cache layer: bounded LRU in-memory mtime/size cache, disk `deps.json` sha256
+ * revalidation over the prebuilt `dist-client` layout, and workspace built-in cache discovery.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, type Stats } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -23,55 +19,19 @@ import {
 } from '@helmx/protocol';
 import { atomicWriteFileSync, readPrebuiltClientBundle } from '@helmx/env-io';
 import { writePrebuiltModuleArtifacts } from './client-artifacts.js';
-import { isInside, realpathOrNull, safeFileName, sha256 } from './client-paths.js';
+import { isInside, isMissingErrno, realpathOrNull, safeFileName, sha256 } from './client-paths.js';
 
-/**
- * Dependency manifest (`deps.json`) schema version. The file is the cache's invalidation record and commit
- * point: it lists every compile input with its content hash; the artifacts it points at live next to it in
- * the prebuilt layout and carry `exports` / chunk names in their own `manifest.json`.
- * v3: native esbuild CSS bundling; v4: controlled npm dependencies; v5: minify + pre-gzip;
- * v6: code splitting + async chunk bridge; v7: isolated `__helmx_chunk_share` namespace bridge;
- * v8: controlled npm declaration set recorded in cache credentials;
- * v9: mtime/size stat fast-path on `npmDependencies` outside the 2s filesystem race window;
- * v10: add `@helmx/ui` shared external virtualization (`globalThis.__helmx_shared_ui`).
- * v11: add PopoverHeader, PopoverItem, useListKeyboardNav, MasterDetail, BatchBar to `UI_SHARED_EXPORTS`;
- * v12: build-time plugin CSS scoping under `@layer plugin-ui` and `:where([data-plugin-id="..."])`;
- * v13: add `ZoomPanStage` to `UI_SHARED_EXPORTS`;
- * v14: add `TabStrip`, `tab-strip-model` helpers, and `useScreenSidebarHosted` to `UI_SHARED_EXPORTS`;
- * v15: add MarkdownEditor and preloadMarkdownEditorRuntime to UI_SHARED_EXPORTS`;
- * v16: add `UiStateScope` and `usePersistedState` to `UI_SHARED_EXPORTS`;
- * v17: add `STATUS_LIGHT_PRIORITY` to `UI_SHARED_EXPORTS`;
- * v18: add `KeepAliveBoundary`, `useKeepAliveBoundary`, `useKeepAliveCleanup` to `UI_SHARED_EXPORTS`;
- * v19: add `formatShortcutDisplay` to `UI_SHARED_EXPORTS`;
- * v20: add `reorderTab` to `UI_SHARED_EXPORTS`;
- * v21: add `ToggleChip` and `ToggleChipGroup` to `UI_SHARED_EXPORTS`;
- * v22: add `SplitButton` to `UI_SHARED_EXPORTS`;
- * v23: artifacts move into the prebuilt `dist-client` layout (`exports` / `chunks` live in `manifest.json`).
- * v24: add `MarkdownFrontmatterCard`, `extractMarkdownFrontmatter`, `composeMarkdownWithFrontmatter` to `UI_SHARED_EXPORTS`;
- * v25: add `PaneToolbar` to `UI_SHARED_EXPORTS`;
- * v26: add `isPinnedOpenClick`, `isSplitOpenClick`, `isSplitOpenKey`, `createNavigableItemHandlers` to `UI_SHARED_EXPORTS`;
- * v27: add `PointDropdownMenu`, `useContextMenuTrigger`, and context-menu guardrail helpers to `UI_SHARED_EXPORTS`;
- * v28: add `isImeComposingEvent` to `UI_SHARED_EXPORTS`;
- * v29: add `DiffView`, `buildTextDiffHunks`, `computeWordDiffSegments`, and `decorateDiffHunks` to `UI_SHARED_EXPORTS`;
- * v30: add `SelectionAskBar` and `useSelectionAsk` to `UI_SHARED_EXPORTS`;
- * v31: add `CompletionPopoverShell` to `UI_SHARED_EXPORTS`.
- */
 export const DEPS_LIST_VERSION = 31;
 const MAX_MEMORY_COMPILED_CACHE = 128;
 const CONTENT_HASH_PATTERN = /^[a-f0-9]{16,64}$/i;
 
-/** Disk dependency manifest (`deps.json`): the invalidation record of one cached module compile. */
 export interface DepsListFile {
   version: typeof DEPS_LIST_VERSION;
   module: string;
-  /** Canonical `clientRoot` realpath (invalidates stale cache if moved/re-rooted). */
   root: string;
   contentHash: string;
-  /** Local dependencies relative to `root` with content sha256 (includes entry). */
   dependencies: Array<{ path: string; sha256: string }>;
-  /** Controlled npm dependency files with absolute realpath, content sha256, and stat fingerprint. */
   npmDependencies?: Array<{ root: string; path: string; sha256: string; mtimeMs?: number; size?: number }>;
-  /** Declared controlled npm specifiers (prevents reusing stale bundles after removing declarations). */
   npmSpecifiers?: string[];
 }
 
@@ -82,276 +42,96 @@ export interface CachedDiskHit {
 
 interface MemoryCompiledEntry {
   result: PluginClientBundle;
-  localMtimes: Map<string, number>;
-  npmStats?: Map<string, { mtimeMs: number; size: number }>;
+  stats: Array<[string, number, number | undefined]>;
   root: string;
 }
 
 const memoryCompiledCache = new Map<string, MemoryCompiledEntry>();
 
-function isAbsentFsError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
+export const clearClientCompilerMemoryCache = (): void => memoryCompiledCache.clear();
+export const npmRootsKey = (roots: ReadonlyArray<PluginClientNpmRoot>): string =>
+  roots.map((r) => `${r.packageRoot}:${[...r.specifiers].sort().join(',')}`).sort().join(';');
+export const npmSpecifiersKey = (roots: ReadonlyArray<PluginClientNpmRoot>): string[] =>
+  roots.flatMap((r) => r.specifiers.map((s) => `${r.packageRoot}\0${s}`)).sort();
+export const moduleArtifactDir = (stagingDir: string, moduleRef: string): string => join(stagingDir, safeFileName(moduleRef));
+
+function tryFs<T>(fn: () => T): T | undefined {
+  try {
+    return fn();
+  } catch (err) {
+    if (isMissingErrno(err)) return undefined;
+    throw err;
+  }
 }
 
-function isValidStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
-
-export function clearClientCompilerMemoryCache(): void {
-  memoryCompiledCache.clear();
-}
-
-export function npmRootsKey(roots: ReadonlyArray<PluginClientNpmRoot>): string {
-  return roots
-    .map((root) => `${root.packageRoot}:${[...root.specifiers].sort().join(',')}`)
-    .sort()
-    .join(';');
-}
-
-export function npmSpecifiersKey(roots: ReadonlyArray<PluginClientNpmRoot>): string[] {
-  return roots.flatMap((root) => root.specifiers.map((specifier) => `${root.packageRoot}\0${specifier}`)).sort();
-}
-
-/** Checks the in-memory mtime/size snapshot; evicts stale entries and returns `undefined` on miss. */
 export function lookupMemoryCache(memKey: string, rootReal: string): PluginClientBundle | undefined {
-  const memEntry = memoryCompiledCache.get(memKey);
-  if (!memEntry || memEntry.root !== rootReal) return undefined;
-  for (const [abs, mtime] of memEntry.localMtimes) {
-    try {
-      if (statSync(abs).mtimeMs !== mtime) {
-        memoryCompiledCache.delete(memKey);
-        return undefined;
-      }
-    } catch (err) {
+  const entry = memoryCompiledCache.get(memKey);
+  if (!entry || entry.root !== rootReal) return undefined;
+  for (const [abs, mtimeMs, size] of entry.stats) {
+    const cur = tryFs(() => statSync(abs));
+    if (!cur || cur.mtimeMs !== mtimeMs || (size !== undefined && cur.size !== size)) {
       memoryCompiledCache.delete(memKey);
-      if (isAbsentFsError(err)) return undefined;
-      throw err;
+      return undefined;
     }
   }
-  if (memEntry.npmStats) {
-    for (const [depPath, st] of memEntry.npmStats) {
-      try {
-        const cur = statSync(depPath);
-        if (cur.mtimeMs !== st.mtimeMs || cur.size !== st.size) {
-          memoryCompiledCache.delete(memKey);
-          return undefined;
-        }
-      } catch (err) {
-        memoryCompiledCache.delete(memKey);
-        if (isAbsentFsError(err)) return undefined;
-        throw err;
-      }
-    }
-  }
-  // Touch LRU position on hit.
   memoryCompiledCache.delete(memKey);
-  memoryCompiledCache.set(memKey, memEntry);
-  return memEntry.result;
+  memoryCompiledCache.set(memKey, entry);
+  return entry.result;
 }
 
-export function recordMemoryCache(
-  memKey: string,
-  rootReal: string,
-  list: DepsListFile,
-  result: PluginClientBundle,
-): void {
-  const localMtimes = new Map<string, number>();
+export function recordMemoryCache(memKey: string, rootReal: string, list: DepsListFile, result: PluginClientBundle): void {
+  const stats: Array<[string, number, number | undefined]> = [];
   for (const dep of list.dependencies) {
     const abs = join(rootReal, dep.path);
-    try {
-      localMtimes.set(abs, statSync(abs).mtimeMs);
-    } catch (err) {
-      if (isAbsentFsError(err)) return;
-      throw err;
-    }
+    const st = tryFs(() => statSync(abs));
+    if (!st) return;
+    stats.push([abs, st.mtimeMs, undefined]);
   }
-  const npmStats = new Map<string, { mtimeMs: number; size: number }>();
   for (const dep of list.npmDependencies ?? []) {
-    try {
-      const st = statSync(dep.path);
-      npmStats.set(dep.path, { mtimeMs: st.mtimeMs, size: st.size });
-    } catch (err) {
-      if (isAbsentFsError(err)) return;
-      throw err;
-    }
+    const st = tryFs(() => statSync(dep.path));
+    if (!st) return;
+    stats.push([dep.path, st.mtimeMs, st.size]);
   }
-  if (memoryCompiledCache.has(memKey)) {
-    memoryCompiledCache.delete(memKey);
-  }
+  memoryCompiledCache.delete(memKey);
   while (memoryCompiledCache.size >= MAX_MEMORY_COMPILED_CACHE) {
     const oldest = memoryCompiledCache.keys().next().value;
     if (oldest === undefined) break;
     memoryCompiledCache.delete(oldest);
   }
-  memoryCompiledCache.set(memKey, {
-    result,
-    localMtimes,
-    ...(npmStats.size > 0 ? { npmStats } : {}),
-    root: rootReal,
-  });
+  memoryCompiledCache.set(memKey, { result, stats, root: rootReal });
 }
 
-function readDepsListOrMiss(depsListPath: string): DepsListFile | undefined {
-  let rawText: string;
-  try {
-    rawText = readFileSync(depsListPath, 'utf8');
-  } catch (err) {
-    if (isAbsentFsError(err)) return undefined;
-    throw err;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch (err) {
-    if (err instanceof SyntaxError) return undefined;
-    throw err;
-  }
-  if (!isJsonObject(parsed)) return undefined;
-  return parsed as unknown as DepsListFile;
-}
-
-function readTextIfPresent(filePath: string): string | undefined {
-  try {
-    return readFileSync(filePath, 'utf8');
-  } catch (err) {
-    if (isAbsentFsError(err)) return undefined;
-    throw err;
-  }
-}
-
-/**
- * Header/shape validation of a `deps.json` against the current request; any mismatch is an ordinary
- * stale-cache condition (rebuild), never an error: version bumps, moved roots, a changed npm
- * specifier set and malformed optional fields all simply miss.
- */
-function isDepsListStale(
-  list: DepsListFile,
-  moduleRef: string,
-  rootReal: string,
-  npmRoots: ReadonlyArray<PluginClientNpmRoot>,
-): boolean {
-  return (
+function isDepsListValid(list: DepsListFile, moduleRef: string, rootReal: string, npmRoots: ReadonlyArray<PluginClientNpmRoot>): boolean {
+  if (
     list.version !== DEPS_LIST_VERSION ||
     list.module !== moduleRef ||
     list.root !== rootReal ||
     typeof list.contentHash !== 'string' ||
     !CONTENT_HASH_PATTERN.test(list.contentHash) ||
     !Array.isArray(list.dependencies) ||
-    (list.npmSpecifiers !== undefined && !isValidStringArray(list.npmSpecifiers)) ||
+    (list.npmSpecifiers !== undefined && (!Array.isArray(list.npmSpecifiers) || !list.npmSpecifiers.every((s) => typeof s === 'string'))) ||
     (list.npmDependencies !== undefined && !Array.isArray(list.npmDependencies)) ||
     JSON.stringify(list.npmSpecifiers ?? []) !== JSON.stringify(npmSpecifiersKey(npmRoots))
-  );
-}
-
-function statIfPresent(path: string): Stats | undefined {
-  try {
-    return statSync(path);
-  } catch (err) {
-    if (isAbsentFsError(err)) return undefined;
-    throw err;
+  ) {
+    return false;
   }
-}
-
-/**
- * Local dependency check: every recorded file must still resolve inside `rootReal` (no symlink escape)
- * and hash to its recorded content sha256.
- */
-function localDependenciesMatch(list: DepsListFile, rootReal: string): boolean {
   for (const dep of list.dependencies) {
-    if (
-      !isJsonObject(dep) ||
-      typeof dep.path !== 'string' ||
-      dep.path.length === 0 ||
-      isAbsolute(dep.path) ||
-      typeof dep.sha256 !== 'string' ||
-      dep.sha256.length === 0
-    ) {
-      return false;
-    }
+    if (!isJsonObject(dep) || typeof dep.path !== 'string' || !dep.path || isAbsolute(dep.path) || typeof dep.sha256 !== 'string' || !dep.sha256) return false;
     const abs = resolve(rootReal, dep.path);
-    if (!isInside(rootReal, abs)) return false;
-    const real = realpathOrNull(abs);
-    if (real === null || !isInside(rootReal, real)) return false;
-    const source = readTextIfPresent(abs);
-    if (source === undefined || sha256(source) !== dep.sha256) return false;
+    const real = isInside(rootReal, abs) ? realpathOrNull(abs) : null;
+    const src = real && isInside(rootReal, real) ? tryFs(() => readFileSync(abs, 'utf8')) : undefined;
+    if (src === undefined || sha256(src) !== dep.sha256) return false;
   }
-  return true;
-}
-
-/** mtime/size fast path: valid only with a fully recorded fingerprint on a file older than the 2s filesystem race window. */
-function hasStableStatFingerprint(dep: { mtimeMs?: number; size?: number }, st: Stats, now: number): boolean {
-  return (
-    typeof dep.mtimeMs === 'number' &&
-    typeof dep.size === 'number' &&
-    st.mtimeMs === dep.mtimeMs &&
-    st.size === dep.size &&
-    now - st.mtimeMs > 2_000
-  );
-}
-
-/**
- * npm dependency check: an unchanged mtime/size fingerprint outside the race window skips the content
- * hash; otherwise (fingerprint absent, changed, or too fresh) the content sha256 must still match.
- */
-function npmDependenciesMatch(list: DepsListFile): boolean {
   const now = Date.now();
   for (const dep of list.npmDependencies ?? []) {
-    if (!isJsonObject(dep) || typeof dep.path !== 'string' || !isAbsolute(dep.path) || typeof dep.sha256 !== 'string' || dep.sha256.length === 0) {
-      return false;
-    }
-    const st = statIfPresent(dep.path);
-    if (st === undefined) return false;
-    if (hasStableStatFingerprint(dep, st, now)) continue;
-    const source = readTextIfPresent(dep.path);
-    if (source === undefined || sha256(source) !== dep.sha256) return false;
+    if (!isJsonObject(dep) || typeof dep.path !== 'string' || !isAbsolute(dep.path) || typeof dep.sha256 !== 'string' || !dep.sha256) return false;
+    const st = tryFs(() => statSync(dep.path));
+    if (!st) return false;
+    if (typeof dep.mtimeMs === 'number' && typeof dep.size === 'number' && st.mtimeMs === dep.mtimeMs && st.size === dep.size && now - st.mtimeMs > 2_000) continue;
+    const src = tryFs(() => readFileSync(dep.path, 'utf8'));
+    if (src === undefined || sha256(src) !== dep.sha256) return false;
   }
   return true;
-}
-
-/** Per-module artifact directory (`<stagingDir>/<baseName>`): a standard prebuilt `dist-client` layout. */
-export function moduleArtifactDir(stagingDir: string, moduleRef: string): string {
-  return join(stagingDir, safeFileName(moduleRef));
-}
-
-/**
- * Reads a cached module's artifacts through the shared prebuilt reader. Any missing, escaping or
- * inconsistent file is an ordinary stale-cache miss (rebuild), never a late runtime 404.
- */
-function readCachedModuleBundle(artifactDir: string, moduleRef: string, contentHash: string): PluginClientBundle | undefined {
-  let bundle: PluginClientBundle;
-  try {
-    bundle = readPrebuiltClientBundle(artifactDir, moduleRef, undefined, moduleRef);
-  } catch (err) {
-    // A cached manifest that no longer validates (bad shape, traversal chunk name) is garbage to rebuild,
-    // never an error surfaced to the plugin author.
-    if (err instanceof HelmxError && (err.code === 'prebuilt_client_invalid' || err.code === 'invalid_client_module')) return undefined;
-    throw err;
-  }
-  if (bundle.contentHash !== contentHash) return undefined;
-  if (bundle.chunks === undefined) return bundle;
-  // Chunks stay lazy, but a chunk deleted after this hit is a hard late error rather than a silent miss.
-  const chunks: Record<string, { code: string; gzipped?: Uint8Array }> = {};
-  for (const chunkName of Object.keys(bundle.chunks)) {
-    Object.defineProperty(chunks, chunkName, {
-      enumerable: true,
-      get: () => {
-        try {
-          return bundle.chunks![chunkName]!;
-        } catch (err) {
-          if (isAbsentFsError(err)) {
-            throw new HelmxError('client_chunk_not_found', `Cached client chunk ${chunkName} (${contentHash}) is missing for ${moduleRef}`, 404, {
-              module: moduleRef,
-              contentHash,
-              chunkName,
-            });
-          }
-          throw err;
-        }
-      },
-    });
-  }
-  return { ...bundle, chunks };
 }
 
 export function readCachedResult(
@@ -361,75 +141,90 @@ export function readCachedResult(
   moduleRef: string,
   npmRoots: ReadonlyArray<PluginClientNpmRoot>,
 ): CachedDiskHit | undefined {
-  const list = readDepsListOrMiss(depsListPath);
-  if (list === undefined || isDepsListStale(list, moduleRef, rootReal, npmRoots)) return undefined;
-  if (!localDependenciesMatch(list, rootReal) || !npmDependenciesMatch(list)) return undefined;
-  const result = readCachedModuleBundle(moduleArtifactDir(stagingDir, moduleRef), moduleRef, list.contentHash);
-  return result === undefined ? undefined : { result, list };
+  const raw = tryFs(() => readFileSync(depsListPath, 'utf8'));
+  if (raw === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    if (err instanceof SyntaxError) return undefined;
+    throw err;
+  }
+  if (!isJsonObject(parsed)) return undefined;
+  const list = parsed as unknown as DepsListFile;
+  if (!isDepsListValid(list, moduleRef, rootReal, npmRoots)) return undefined;
+
+  let bundle: PluginClientBundle;
+  try {
+    bundle = readPrebuiltClientBundle(moduleArtifactDir(stagingDir, moduleRef), moduleRef, undefined, moduleRef);
+  } catch (err) {
+    if (err instanceof HelmxError && (err.code === 'prebuilt_client_invalid' || err.code === 'invalid_client_module')) return undefined;
+    throw err;
+  }
+  if (bundle.contentHash !== list.contentHash) return undefined;
+  if (!bundle.chunks) return { result: bundle, list };
+
+  const chunks: Record<string, { code: string; gzipped?: Uint8Array }> = {};
+  for (const chunkName of Object.keys(bundle.chunks)) {
+    Object.defineProperty(chunks, chunkName, {
+      enumerable: true,
+      get: () => {
+        try {
+          return bundle.chunks![chunkName]!;
+        } catch (err) {
+          if (isMissingErrno(err)) {
+            throw new HelmxError('client_chunk_not_found', `Cached client chunk ${chunkName} (${list.contentHash}) is missing for ${moduleRef}`, 404, {
+              module: moduleRef,
+              contentHash: list.contentHash,
+              chunkName,
+            });
+          }
+          throw err;
+        }
+      },
+    });
+  }
+  return { result: { ...bundle, chunks }, list };
 }
 
-export function collectLocalDependencies(
-  metafile: { inputs: Record<string, unknown> } | undefined,
-  rootReal: string,
-): string[] {
+function collectMetafileInputs(metafile: { inputs: Record<string, unknown> } | undefined, rootReal: string, wantInside: boolean): string[] {
   if (!metafile) return [];
   const out = new Set<string>();
   for (const inputKey of Object.keys(metafile.inputs)) {
-    const abs = isAbsolute(inputKey) ? inputKey : join(rootReal, inputKey);
-    const real = realpathOrNull(abs);
-    if (real !== null && isInside(rootReal, real)) out.add(real);
+    const real = realpathOrNull(isAbsolute(inputKey) ? inputKey : join(rootReal, inputKey));
+    if (real !== null && isInside(rootReal, real) === wantInside) out.add(real);
   }
   return [...out].sort();
 }
+
+export const collectLocalDependencies = (metafile: { inputs: Record<string, unknown> } | undefined, rootReal: string): string[] =>
+  collectMetafileInputs(metafile, rootReal, true);
 
 export function collectNpmDependencies(
   metafile: { inputs: Record<string, unknown> } | undefined,
   rootReal: string,
   npmRoots: ReadonlyArray<PluginClientNpmRoot>,
 ): Array<{ root: string; files: string[] }> {
-  if (!metafile || npmRoots.length === 0) return [];
-  const files = new Set<string>();
-  for (const inputKey of Object.keys(metafile.inputs)) {
-    const abs = isAbsolute(inputKey) ? inputKey : join(rootReal, inputKey);
-    const real = realpathOrNull(abs);
-    if (real !== null && !isInside(rootReal, real)) files.add(real);
-  }
-  return files.size === 0 ? [] : [{ root: 'authorized-npm-closure', files: [...files].sort() }];
+  const files = metafile && npmRoots.length > 0 ? collectMetafileInputs(metafile, rootReal, false) : [];
+  return files.length ? [{ root: 'authorized-npm-closure', files }] : [];
 }
 
-export interface BuildDepsListOptions {
+export function buildDepsList(options: {
   pluginId?: string;
   rootReal: string;
   moduleRef: string;
   dependencies: string[];
   npmDeps?: Array<{ root: string; files: string[] }>;
   npmRoots?: ReadonlyArray<PluginClientNpmRoot>;
-  /** Async/shared chunk names (hash input only; the artifact manifest records them). */
   chunks?: string[];
   hasCss?: boolean;
-}
-
-export function buildDepsList(options: BuildDepsListOptions): DepsListFile {
-  const {
-    pluginId,
-    rootReal,
-    moduleRef,
-    dependencies,
-    npmDeps = [],
-    npmRoots = [],
-    chunks,
-    hasCss = false,
-  } = options;
+}): DepsListFile {
+  const { pluginId, rootReal, moduleRef, dependencies, npmDeps = [], npmRoots = [], chunks, hasCss = false } = options;
   const npmSpecifiers = npmSpecifiersKey(npmRoots);
-  const hash = createHash('sha256');
-  hash.update(`helmx-plugin-client-v${DEPS_LIST_VERSION}\n`);
-  hash.update(`module:${moduleRef}\n`);
-  if (hasCss && pluginId !== undefined) {
-    hash.update(`--css-plugin-id:${pluginId}\n`);
-  }
-  for (const specifier of npmSpecifiers) {
-    hash.update(`--npm-spec:${specifier}\n`);
-  }
+  const hash = createHash('sha256').update(`helmx-plugin-client-v${DEPS_LIST_VERSION}\nmodule:${moduleRef}\n`);
+  if (hasCss && pluginId !== undefined) hash.update(`--css-plugin-id:${pluginId}\n`);
+  for (const spec of npmSpecifiers) hash.update(`--npm-spec:${spec}\n`);
+
   const entries = dependencies.map((abs) => {
     const rel = relative(rootReal, abs);
     const sha = sha256(readFileSync(abs, 'utf8'));
@@ -444,49 +239,18 @@ export function buildDepsList(options: BuildDepsListOptions): DepsListFile {
       return { root, path: abs, sha256: sha, mtimeMs: st.mtimeMs, size: st.size };
     }),
   );
-  const sortedChunks = chunks && chunks.length > 0 ? [...chunks].sort() : undefined;
-  if (sortedChunks) {
-    for (const c of sortedChunks) hash.update(`--chunk:${c}\n`);
-  }
+  for (const c of [...(chunks ?? [])].sort()) hash.update(`--chunk:${c}\n`);
   return {
     version: DEPS_LIST_VERSION,
     module: moduleRef,
     root: rootReal,
     contentHash: hash.digest('hex').slice(0, 24),
     dependencies: entries,
-    ...(npmEntries.length > 0 ? { npmDependencies: npmEntries } : {}),
+    ...(npmEntries.length ? { npmDependencies: npmEntries } : {}),
     npmSpecifiers,
   };
 }
 
-/**
- * Deletes every other artifact of this module: files from the former flat layout next to `deps.json`,
- * and stale files inside the module's artifact directory. `manifest.json` and `deps.json` are kept.
- */
-function pruneSupersededArtifacts(stagingDir: string, artifactDir: string, baseName: string, keep: ReadonlySet<string>): void {
-  const flatPrefix = `${baseName}.`;
-  for (const name of readdirSync(stagingDir)) {
-    if (!name.startsWith(flatPrefix) || name === `${baseName}.deps.json`) continue;
-    unlinkIfPresent(join(stagingDir, name));
-  }
-  for (const name of readdirSync(artifactDir)) {
-    if (name === PREBUILT_CLIENT_MANIFEST_FILE || keep.has(name)) continue;
-    unlinkIfPresent(join(artifactDir, name));
-  }
-}
-
-function unlinkIfPresent(filePath: string): void {
-  try {
-    unlinkSync(filePath);
-  } catch (err) {
-    if (!isAbsentFsError(err)) throw err;
-  }
-}
-
-/**
- * Atomically persists one module's artifacts in the prebuilt layout, then `manifest.json`, then `deps.json`
- * (the commit point a lock-free reader validates first), prunes superseded files and fills the memory cache.
- */
 export async function persistCompiledBundle(params: {
   stagingDir: string;
   baseName: string;
@@ -512,14 +276,22 @@ export async function persistCompiledBundle(params: {
     chunks,
     emitGzip: true,
   });
-  atomicWriteFileSync(join(artifactDir, PREBUILT_CLIENT_MANIFEST_FILE), `${JSON.stringify(assertPrebuiltClientManifest({ version: PREBUILT_CLIENT_MANIFEST_VERSION, modules: { [list.module]: entry } } satisfies PrebuiltClientManifest, artifactDir))}\n`);
+  const manifest: PrebuiltClientManifest = { version: PREBUILT_CLIENT_MANIFEST_VERSION, modules: { [list.module]: entry } };
+  atomicWriteFileSync(join(artifactDir, PREBUILT_CLIENT_MANIFEST_FILE), `${JSON.stringify(assertPrebuiltClientManifest(manifest, artifactDir))}\n`);
   atomicWriteFileSync(depsListPath, `${JSON.stringify(list)}\n`);
-  pruneSupersededArtifacts(stagingDir, artifactDir, baseName, new Set(files));
-  const gzipped = readFileSync(join(artifactDir, `${entry.entryFile}.gz`));
+
+  const keep = new Set(files);
+  for (const name of readdirSync(stagingDir)) {
+    if (name.startsWith(`${baseName}.`) && name !== `${baseName}.deps.json`) tryFs(() => unlinkSync(join(stagingDir, name)));
+  }
+  for (const name of readdirSync(artifactDir)) {
+    if (name !== PREBUILT_CLIENT_MANIFEST_FILE && !keep.has(name)) tryFs(() => unlinkSync(join(artifactDir, name)));
+  }
+
   const result: PluginClientBundle = {
     code: mainJs,
     contentHash: list.contentHash,
-    gzipped,
+    gzipped: readFileSync(join(artifactDir, `${entry.entryFile}.gz`)),
     exports: entryExports,
     chunks: { ...chunks },
   };
@@ -527,88 +299,33 @@ export async function persistCompiledBundle(params: {
   return result;
 }
 
-// ---------------------------------------------------------------------------
-// Workspace built-in shared cache directory discovery
-// ---------------------------------------------------------------------------
+let cachedWorkspaceBuiltinTarget: { pluginsSrcRoot: string; cacheDir: string } | null | undefined;
 
-interface WorkspaceBuiltinCacheTarget {
-  pluginsSrcRoot: string;
-  cacheDir: string;
-}
-
-let cachedWorkspaceBuiltinTarget: WorkspaceBuiltinCacheTarget | null | undefined;
-
-function resolveWorkspaceBuiltinCacheTarget(): WorkspaceBuiltinCacheTarget | undefined {
-  if (cachedWorkspaceBuiltinTarget !== undefined) {
-    return cachedWorkspaceBuiltinTarget ?? undefined;
-  }
+function resolveWorkspaceBuiltinCacheTarget() {
+  if (cachedWorkspaceBuiltinTarget !== undefined) return cachedWorkspaceBuiltinTarget ?? undefined;
   let dir = dirname(fileURLToPath(import.meta.url));
   for (let depth = 0; depth < 6; depth += 1) {
     const pluginsSrc = join(dir, 'packages', 'plugins', 'src');
-    if (
-      readdirExists(join(dir, 'pnpm-workspace.yaml')) &&
-      readdirExists(join(dir, 'packages', 'plugins', 'package.json')) &&
-      readdirExists(pluginsSrc) &&
-      readdirExists(join(dir, 'node_modules'))
-    ) {
+    if (['pnpm-workspace.yaml', join('packages', 'plugins', 'package.json'), join('packages', 'plugins', 'src'), 'node_modules'].every((p) => tryFs(() => statSync(join(dir, p))) !== undefined)) {
       const rootReal = realpathOrNull(dir);
       const pluginsSrcReal = realpathOrNull(pluginsSrc);
-      if (rootReal !== null && pluginsSrcReal !== null) {
-        cachedWorkspaceBuiltinTarget = {
-          pluginsSrcRoot: pluginsSrcReal,
-          cacheDir: join(rootReal, 'node_modules', '.cache', 'helmx-plugin-clients'),
-        };
-        return cachedWorkspaceBuiltinTarget;
+      if (rootReal && pluginsSrcReal) {
+        return (cachedWorkspaceBuiltinTarget = { pluginsSrcRoot: pluginsSrcReal, cacheDir: join(rootReal, 'node_modules', '.cache', 'helmx-plugin-clients') });
       }
     }
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  cachedWorkspaceBuiltinTarget = null;
-  return undefined;
+  return (cachedWorkspaceBuiltinTarget = null), undefined;
 }
 
-function readdirExists(targetPath: string): boolean {
-  try {
-    statSync(targetPath);
-    return true;
-  } catch (err) {
-    if (isAbsentFsError(err)) return false;
-    throw err;
-  }
-}
+export const resolveDefaultBuiltinClientCacheDir = (): string | undefined => resolveWorkspaceBuiltinCacheTarget()?.cacheDir;
 
-/**
- * Returns the default shared disk cache directory used for workspace built-in plugins (`builtin:*`)
- * in source-compile mode, or `undefined` outside a monorepo checkout.
- */
-export function resolveDefaultBuiltinClientCacheDir(): string | undefined {
-  return resolveWorkspaceBuiltinCacheTarget()?.cacheDir;
-}
-
-/**
- * Resolves the effective disk cache root for a compile request dispatched via `createPluginBuildProvider`.
- */
-export function resolveProviderCacheDir(
-  pluginId: string,
-  clientRoot: string,
-  fallbackCacheDir: string,
-  builtinCacheDir?: string | false,
-): string {
-  if (!isBuiltinNamespace(pluginId) || builtinCacheDir === false) {
-    return fallbackCacheDir;
-  }
-  if (typeof builtinCacheDir === 'string') {
-    return builtinCacheDir;
-  }
+export function resolveProviderCacheDir(pluginId: string, clientRoot: string, fallbackCacheDir: string, builtinCacheDir?: string | false): string {
+  if (!isBuiltinNamespace(pluginId) || builtinCacheDir === false) return fallbackCacheDir;
+  if (typeof builtinCacheDir === 'string') return builtinCacheDir;
   const target = resolveWorkspaceBuiltinCacheTarget();
-  if (target === undefined) {
-    return fallbackCacheDir;
-  }
-  const clientRootReal = realpathOrNull(clientRoot);
-  if (clientRootReal !== null && isInside(target.pluginsSrcRoot, clientRootReal)) {
-    return target.cacheDir;
-  }
-  return fallbackCacheDir;
+  const clientRootReal = target ? realpathOrNull(clientRoot) : null;
+  return target && clientRootReal && isInside(target.pluginsSrcRoot, clientRootReal) ? target.cacheDir : fallbackCacheDir;
 }
