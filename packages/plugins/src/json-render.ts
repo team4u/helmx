@@ -12,6 +12,14 @@ import {
 
 const JSON_RENDER_PLUGIN_ID = 'builtin:json-render'
 export const JSON_RENDER_VALIDATE_ACTION_ID = 'validate_spec' as const
+/** 右侧工作台「固定卡片」面板（@workspace 实现 client/workspace/workbench.tsx）。 */
+export const JSON_RENDER_WORKBENCH_PANEL = Object.freeze({
+  id: 'pinned-cards',
+  label: { en: 'JSON Cards', 'zh-CN': 'JSON 卡片' } as const,
+  icon: 'layout',
+  order: 18,
+  client: { module: 'workspace/workbench.tsx', export: 'JsonRenderWorkbenchPanel' } as const,
+})
 
 export const JSON_RENDER_VALIDATE_INPUT_SCHEMA = s.object({
   /** Parsed Spec object (tree shorthand or flat form). CLI: `--spec-file <path>` reads a JSON file into this field. */
@@ -112,6 +120,7 @@ export function createJsonRenderPlugin(): PluginDefinition {
         languages: ['ui', 'json-render'],
         client: { module: 'index.tsx', export: 'JsonRenderCodeBlock' },
       })
+      ctx.ui.workbenchPanel({ ...JSON_RENDER_WORKBENCH_PANEL })
       ctx.service({
         id: 'generative-ui-skill',
         async start() {

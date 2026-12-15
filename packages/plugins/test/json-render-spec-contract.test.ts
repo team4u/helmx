@@ -14,29 +14,35 @@ import {
   BIND_KEY_PATTERN,
   SPEC_ACTION_TYPES,
   SPEC_COMPONENT_NAMES,
+  SPEC_FORMATS,
   SPEC_LIMITS,
+  SPEC_SCOPE_ROOTS,
+  SPEC_VALUE_FORMATS,
   collectResultKeys,
   isDangerousNavigationTarget,
   isFlatSpec,
   isValidBindKey,
   validateSpec,
 } from '../src/json-render/spec-contract.js'
+import * as dataContract from '../src/json-render/data-contract.js'
+
+const here = dirname(fileURLToPath(import.meta.url))
 
 const errorsOf = (spec: unknown, opts?: Parameters<typeof validateSpec>[1]) =>
   validateSpec(spec, opts).issues.filter((i) => i.severity === 'error')
 const codesOf = (spec: unknown, opts?: Parameters<typeof validateSpec>[1]) =>
   errorsOf(spec, opts).map((i) => i.code)
 
-test('契约模块为纯 TS：服务端 json-render.ts 可直接 import，且源码零 React / @helmx/ui 依赖', () => {
-  const here = dirname(fileURLToPath(import.meta.url))
+test('契约模块为纯 TS：服务端 json-render.ts 可直接 import，仅依赖零依赖的 data-contract，且零 React / @helmx/ui', () => {
   const src = readFileSync(resolve(here, '../src/json-render/spec-contract.ts'), 'utf8')
   assert.doesNotMatch(src, /from\s+['"]react['"]/)
   assert.doesNotMatch(src, /from\s+['"]@helmx\/ui['"]/)
   assert.doesNotMatch(src, /from\s+['"]@helmx\/plugin-client['"]/)
+  assert.doesNotMatch(src, /from\s+['"]\.\/client\//)
   assert.doesNotMatch(src, /\bjsx\b/)
-  // 唯一允许的依赖是标准库（无）
-  const imports = [...src.matchAll(/^import\s.*$/gm)].map((m) => m[0])
-  assert.deepEqual(imports, [])
+  // 唯一允许的依赖：同目录零依赖 data-contract（@data 真源）；不得再引任何 client/ 模块或第三方包
+  const imports = [...src.matchAll(/^import\s[^;]*from\s+['"]([^'"]+)['"]/gm)].map((m) => m[1])
+  assert.deepEqual(imports, ['./data-contract.js'])
 })
 
 test('组件注册表：29 个组件名称稳定、分类齐全、全部契约含 props 与说明', () => {
@@ -355,6 +361,79 @@ test('根作用域与刷新契约：result 为 $result 初值（安全键）、r
   // refresh 引用 internal 动作同样阻断
   const forbidden = validateSpec({ component: 'Text', text: 'x', refresh: { type: 'helmx:action', pluginId: 'p', actionId: 'x', resultKey: 'k' } }, { forbiddenActions: new Set(['p:x']) })
   assert.ok(forbidden.issues.some((i) => i.code === 'dangerous_input' && i.path === '/refresh/actionId'))
+})
+
+test('枚举/作用域/状态键/导出格式单一真源：spec-contract 仅再导出 data-contract，不复制', () => {
+  assert.equal(SPEC_FORMATS, SPEC_VALUE_FORMATS)
+  assert.equal(SPEC_SCOPE_ROOTS, dataContract.SCOPE_ROOTS)
+  assert.equal(BIND_KEY_PATTERN, dataContract.STATE_KEY_RE)
+  assert.equal(isValidBindKey, dataContract.isSafeStateKey)
+  for (const root of ['$data', '$state', '$result', '$row', '$value', '$form', '$category', '$series', '$item', '$filter', '$selection', '$rows']) {
+    assert.ok(dataContract.isScopeRoot(root as never), `scope root ${root}`)
+  }
+  assert.equal(SPEC_LIMITS.maxExprDepth, dataContract.MAX_EXPR_DEPTH)
+  assert.equal(SPEC_LIMITS.maxExportBytes, dataContract.MAX_EXPORT_BYTES)
+  assert.equal(SPEC_LIMITS.maxAggregateRows, dataContract.MAX_AGGREGATE_ROWS)
+  // data-contract 零依赖（服务端可 import）
+  const src = readFileSync(resolve(here, '../src/json-render/data-contract.ts'), 'utf8')
+  assert.doesNotMatch(src, /^import\s/m)
+})
+
+test('@data 表达式形态：visible 条件对象、MetricCard 计算对象、data:export.columns 结构校验', () => {
+  // visible：布尔 / $path 字符串 / {$...} / {$ref} / 比较 / and|or|not 嵌套
+  for (const visible of [true, '$state.show', '{$data.flags.on}', { $ref: '$state.mode' },
+    { op: 'eq', left: { $ref: '$state.mode' }, right: 'advanced' },
+    { op: 'gt', left: { $ref: '$data.total' }, right: 10 },
+    { and: [{ op: 'isEmpty', left: { $ref: '$state.q' } }, { not: { op: 'eq', left: 'x', right: 'y' } }] },
+    { or: [{ op: 'in', left: { $ref: '$state.role' }, right: ['a', 'b'] }] },
+  ]) {
+    const r = validateSpec({ component: 'Text', text: 'x', visible })
+    assert.equal(r.ok, true, `${JSON.stringify(visible)} → ${JSON.stringify(r.issues)}`)
+  }
+  // 形态错误在属性级报告（路径 /visible），运行时由 data-expr 给出更细诊断
+  for (const visible of [
+    { op: 'eq' },
+    { op: 'nope', left: 1, right: 2 },
+    { and: [] },
+    { and: [true], or: [false] },
+    { op: 'eq', left: 1, right: 2, extra: 1 },
+    42,
+    { $ref: 'state' },
+    { and: [{ op: 'gt', left: 1 }] },
+  ] as const) {
+    const r = validateSpec({ component: 'Text', text: 'x', visible })
+    assert.equal(r.ok, false, JSON.stringify(visible))
+    assert.ok(r.issues.some((i) => i.code === 'invalid_prop_type' && i.path === '/visible'), `${JSON.stringify(visible)} → ${JSON.stringify(r.issues)}`)
+  }
+
+  // MetricCard.value：字面量 / 表达式 / {$ref} / {value,default} / 算术 / 聚合
+  for (const value of ['通过', 42, true, '{$data.total}', { $ref: '$data.total' },
+    { value: { $ref: '$data.missing' }, default: 0 },
+    { op: 'sub', args: [{ $ref: '$data.budget' }, { $ref: '$data.spent' }] },
+    { data: { $ref: '$data.rows' }, op: 'sum', field: 'amount', where: { op: 'eq', left: { $ref: '$row.status' }, right: 'paid' }, empty: 0 },
+  ]) {
+    const r = validateSpec({ component: 'MetricCard', label: 'L', value, decimals: 2, prefix: '$', suffix: ' USD' })
+    assert.equal(r.ok, true, `${JSON.stringify(value)} → ${JSON.stringify(r.issues)}`)
+  }
+  for (const value of [{ op: 'div', args: [] }, { op: 'nope', args: [1] }, { op: 'add', args: [1], extra: 1 }, { data: [], op: 'sum', bogus: 1 }, { value: 1, other: 2 }]) {
+    assert.equal(validateSpec({ component: 'MetricCard', label: 'L', value }).issues.some((i) => i.code === 'invalid_prop_type' && i.path === '/value'), true, JSON.stringify(value))
+  }
+  assert.equal(validateSpec({ component: 'MetricCard', label: 'L', value: 1, decimals: 9 }).issues.some((i) => i.code === 'invalid_prop_value'), true)
+
+  // data:export.columns
+  const okExport = validateSpec({ component: 'Button', label: 'x', action: { type: 'data:export', data: '{$data.rows}', format: 'csv', filename: 'r', title: 'Rows', columns: ['name', { key: 'amount', label: 'Amount', format: 'currency', decimals: 2 }] } })
+  assert.equal(okExport.ok, true, JSON.stringify(okExport.issues))
+  for (const [columns, path] of [
+    ['name', '/action/columns'],
+    [[{ label: 'no key' }], '/action/columns/0'],
+    [[{ key: 'a', format: 'hex' }], '/action/columns/0/format'],
+    [[{ key: 'a', decimals: 7 }], '/action/columns/0/decimals'],
+  ] as const) {
+    const r = validateSpec({ component: 'Button', label: 'x', action: { type: 'data:export', data: [], format: 'csv', columns } })
+    assert.equal(r.ok, false, JSON.stringify(columns))
+    assert.ok(r.issues.some((i) => i.path === path && i.severity === 'error'), `${JSON.stringify(columns)} → ${JSON.stringify(r.issues)}`)
+  }
+  assert.equal(validateSpec({ component: 'Button', label: 'x', action: { type: 'data:export', data: [], format: 'pdf' } }).issues.some((i) => i.code === 'invalid_action' && i.path === '/action/format'), true)
 })
 
 test('Table 预算常量与 client/table-model.ts 单一真源同步（行/列/枚举筛选/分页/批量动作）', async () => {

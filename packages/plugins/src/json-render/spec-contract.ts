@@ -1,9 +1,37 @@
 /**
  * builtin:json-render 同源 Spec 契约（纯 TS、零 React、零 `@helmx/ui`，服务端 `validate_spec` 与客户端 `spec-normalize.ts` 共用）。
  *
- * 单一真源：组件注册表（名称 + Props 契约）、动作指令契约、作用域与 bind 键规则、资源预算与 `validateSpec` 诊断。
- * 诊断按 JSON Path 定位，无效子树显式降级而保留有效兄弟节点（见 `validateSpec` 的 `issues` 与 `normalization`）。
+ * 单一真源：组件注册表（名称 + Props 契约）与动作指令契约在本文件；格式化/表达式/作用域/状态键/导出枚举与
+ * 数据预算来自同目录 `data-contract.ts`（@data 维护，零依赖），此处仅再导出，绝不复制。
+ * 诊断按 JSON Path 定位，无效子树显式降级而保留有效兄弟节点（见 `validateSpec` 的 `issues`）。
  */
+import {
+  AGGREGATE_OPS,
+  ARITH_OPS,
+  COMPARE_OPS,
+  EXPORT_FORMATS,
+  MAX_AGGREGATE_ROWS,
+  MAX_EXPORT_BYTES,
+  MAX_EXPORT_CELL_LENGTH,
+  MAX_EXPORT_CELLS,
+  MAX_EXPR_DEPTH,
+  MAX_EXPR_NODES,
+  SCOPE_ROOTS,
+  SPEC_VALUE_FORMATS,
+  STATE_KEY_RE,
+  isAggregateOp,
+  isArithOp,
+  isCompareOp,
+  isExportFormat,
+  isSafeStateKey,
+  isScopeRoot,
+  isSpecValueFormat,
+} from './data-contract.js'
+
+export {
+  AGGREGATE_OPS, ARITH_OPS, COMPARE_OPS, EXPORT_FORMATS, SCOPE_ROOTS, SPEC_VALUE_FORMATS, STATE_KEY_RE,
+  isAggregateOp, isArithOp, isCompareOp, isExportFormat, isSafeStateKey, isScopeRoot, isSpecValueFormat,
+} from './data-contract.js'
 
 // ---------------------------------------------------------------------------
 // 资源预算（单一真源；文档 / validate_spec / 运行时共用）
@@ -46,35 +74,34 @@ export const SPEC_LIMITS = Object.freeze({
   maxFlatElements: 1_000,
   /** Spec 原始 JSON 文本最大字节数。 */
   maxSpecBytes: 512 * 1024,
+  /** 以下为 @data 真源（data-contract.ts）预算的只读镜像，validate_spec 输出统一暴露。 */
+  maxExprDepth: MAX_EXPR_DEPTH,
+  maxExprNodes: MAX_EXPR_NODES,
+  maxAggregateRows: MAX_AGGREGATE_ROWS,
+  maxExportCells: MAX_EXPORT_CELLS,
+  maxExportCellLength: MAX_EXPORT_CELL_LENGTH,
+  maxExportBytes: MAX_EXPORT_BYTES,
 } as const)
 
 // ---------------------------------------------------------------------------
-// 作用域、bind 键与安全名
+// 作用域、bind 键与安全名（真源 data-contract.ts；此处仅别名与再导出）
 // ---------------------------------------------------------------------------
 
-/** 求值作用域根名（单真源；evaluator 读取、validator 诊断“绑定作用域未声明”）。 */
-export const SPEC_SCOPE_ROOTS = Object.freeze([
-  '$data', '$state', '$result', // 卡片根作用域源（data / state / result）
-  '$row', '$value', '$form', // 行 / 单控件 / SchemaForm 提交
-  '$category', '$series', '$item', // 图表 onSelect（@charts）
-  '$filter', '$selection', '$rows', // 表格 onFilterChange / onSelectionChange / batchActions（@table）
-  '$docs', '$sessionDocs', // 插件公开文档（插件视图内）
-] as const)
-export type SpecScopeRoot = (typeof SPEC_SCOPE_ROOTS)[number]
-const SCOPE_ROOT_SET: ReadonlySet<string> = new Set(SPEC_SCOPE_ROOTS)
+/** 求值作用域根名（真源 `SCOPE_ROOTS`；evaluator 读取、validator 诊断“绑定作用域未声明”）。 */
+export const SPEC_SCOPE_ROOTS = SCOPE_ROOTS
+export type SpecScopeRoot = (typeof SCOPE_ROOTS)[number]
 
 /** 卡片根可声明的作用域对象：`data` → `$data`（不可变初始快照）、`state` → `$state`（初始状态）、`result` → `$result`（初始结果快照，须安全顶层键）。 */
 export const SPEC_ROOT_SCOPE_KEYS = Object.freeze(['data', 'state', 'result'] as const)
 /** 根级刷新声明：必须是单条 `helmx:action` 且带 `resultKey`（#38 收敛：禁止 helmx:send 与动作数组）。 */
 export const SPEC_ROOT_REFRESH_KEYS = Object.freeze(['refresh'] as const)
 
-/** `bind` 安全顶层状态名：字母/下划线开头，禁止原型链键。 */
-export const BIND_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
+/** `bind` 安全顶层状态名（真源 `STATE_KEY_RE`）：字母/下划线开头，禁止原型链键。 */
+export const BIND_KEY_PATTERN = STATE_KEY_RE
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
 
-export const SAFE_STATE_KEY_PATTERN = BIND_KEY_PATTERN
-export const isValidBindKey = (key: unknown): key is string =>
-  typeof key === 'string' && BIND_KEY_PATTERN.test(key) && !FORBIDDEN_KEYS.has(key)
+export const SAFE_STATE_KEY_PATTERN = STATE_KEY_RE
+export const isValidBindKey = isSafeStateKey
 
 // ---------------------------------------------------------------------------
 // 组件注册表（名称单一真源；Props 契约驱动校验与文档）
@@ -83,6 +110,10 @@ export const isValidBindKey = (key: unknown): key is string =>
 /** 属性值类型（用于校验；`expr` 表示可为绑定表达式字符串，求值后需匹配 `valueType`）。 */
 export type PropKind =
   | 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object' | 'action' | 'children' | 'unknown' | 'expr'
+  /** @data `evaluateCondition` 条件对象：boolean | 路径/表达式字符串 | {op,left,right,not} | {and|or|not}。 */
+  | 'condition'
+  /** @data `evaluateComputedValue` 计算对象：{$ref} | {value,default} | {op,args} | {data,op,field,where,empty} | {data,where,select,limit}。 */
+  | 'computed'
 
 export interface PropRule {
   /** 允许的属性值形状；`'expr'` 表示任意绑定表达式字符串均放行（运行时求值）。 */
@@ -115,7 +146,7 @@ export interface ComponentContract {
 
 /** 通用属性：任何组件均可带（visible 条件展示、密度）。 */
 const COMMON_PROPS: Readonly<Record<string, PropRule>> = {
-  visible: { kind: ['boolean', 'expr'] },
+  visible: { kind: 'condition' },
   density: { kind: 'string', enum: ['compact', 'comfortable'] },
 }
 
@@ -126,8 +157,8 @@ const NUMBER_OR_EXPR: PropRule = { kind: ['number', 'expr'] }
 const BOOL_OR_EXPR: PropRule = { kind: ['boolean', 'expr'] }
 const ACTION: PropRule = { kind: 'action' }
 const TONE_RULE: PropRule = { kind: 'string', enum: ['neutral', 'accent', 'ok', 'warn', 'err'] }
-/** 格式化闭集（@data `data-format.ts` 为真源；`text` 仅供表格列显式声明纯文本）。 */
-export const SPEC_FORMATS = Object.freeze(['number', 'integer', 'currency', 'percent', 'date', 'datetime', 'bytes', 'duration', 'compact', 'text'] as const)
+/** 格式化闭集（真源 `SPEC_VALUE_FORMATS`，@data 维护）。 */
+export const SPEC_FORMATS = SPEC_VALUE_FORMATS
 const FORMAT_ENUM: readonly string[] = SPEC_FORMATS
 const CHART_TONE: PropRule = { kind: 'string', enum: ['accent', 'ok', 'warn', 'err'] }
 const SERIES_RULE: PropRule = { kind: 'array', itemKeys: ['field', 'label', 'tone'], budget: 'chart' }
@@ -168,7 +199,10 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
   },
   MetricCard: {
     category: 'display', description: 'Single metric tile.',
-    props: { label: STRING_OR_EXPR, value: { kind: ['string', 'number', 'boolean', 'expr'], required: true }, hint: STRING_OR_EXPR, tone: CHART_TONE, format: { kind: 'string', enum: FORMAT_ENUM } },
+    props: {
+      label: STRING_OR_EXPR, value: { kind: ['string', 'number', 'boolean', 'computed'], required: true }, hint: STRING_OR_EXPR, tone: CHART_TONE,
+      format: { kind: 'string', enum: FORMAT_ENUM }, decimals: { kind: 'integer', min: 0, max: 6 }, prefix: STRING, suffix: STRING,
+    },
     required: ['value'],
     children: 'none',
   },
@@ -342,7 +376,7 @@ export const isSpecComponentName = (name: string): boolean => Object.hasOwn(SPEC
 
 export const SPEC_ACTION_TYPES = Object.freeze(['helmx:action', 'helmx:open', 'helmx:send', 'state:set', 'state:reset', 'data:export'] as const)
 export type SpecActionType = (typeof SPEC_ACTION_TYPES)[number]
-export const SPEC_EXPORT_FORMATS = Object.freeze(['csv', 'json', 'markdown'] as const)
+export const SPEC_EXPORT_FORMATS = EXPORT_FORMATS
 export type SpecExportFormat = (typeof SPEC_EXPORT_FORMATS)[number]
 export const SPEC_WHEN_BUSY = Object.freeze(['steer', 'followUp', 'reject'] as const)
 
@@ -352,7 +386,7 @@ const ACTION_SPECS: Readonly<Record<string, { required: readonly string[]; allow
   'helmx:send': { required: ['text'], allowed: ['type', 'target', 'text', 'whenBusy'] },
   'state:set': { required: ['key', 'value'], allowed: ['type', 'key', 'value'] },
   'state:reset': { required: [], allowed: ['type', 'key'] },
-  'data:export': { required: ['data', 'format'], allowed: ['type', 'data', 'format', 'filename'] },
+  'data:export': { required: ['data', 'format'], allowed: ['type', 'data', 'format', 'filename', 'title', 'columns'] },
 })
 
 const DANGEROUS_NAVIGATION_SCHEMES = /^(javascript|data|vbscript|file):/i
@@ -493,6 +527,59 @@ const pushWarning = (ctx: ValidationCtx, path: string, code: SpecIssueCode, mess
   ctx.issues.push({ path, code, message, severity: 'warning' })
 }
 
+// ---------------------------------------------------------------------------
+// @data 表达式形态（结构校验；求值语义与上限由 data-expr.ts 在运行时执行）
+// ---------------------------------------------------------------------------
+
+const REF_RE = /^\$[A-Za-z_][\w$]*(?:[.\[].*)?$/
+
+/** 条件对象：boolean | `$path`/`{$...}`/`/$...` 字符串 | {op,left,right?,not?} | {and|or:[...]} | {not}。 */
+function checkConditionShape(value: unknown, depth = 0): boolean {
+  if (depth > MAX_EXPR_DEPTH) return false
+  if (typeof value === 'boolean') return true
+  if (typeof value === 'string') return isExprLike(value) || REF_RE.test(value)
+  const rec = asRecord(value)
+  if (!rec) return false
+  if (isRefObject(rec)) return true // 裸 { $ref } 作为真值条件（路径存在且非假值）
+  if ('and' in rec || 'or' in rec) {
+    const list = rec['and'] ?? rec['or']
+    return Array.isArray(list) && list.length > 0 && Object.keys(rec).length === 1 && list.every((item) => checkConditionShape(item, depth + 1))
+  }
+  if ('not' in rec) return Object.keys(rec).length === 1 && checkConditionShape(rec['not'], depth + 1)
+  if (isCompareOp(rec['op'])) {
+    const allowed = new Set(['op', 'left', 'right', 'not'])
+    if (Object.keys(rec).some((k) => !allowed.has(k))) return false
+    if (rec['left'] === undefined) return false
+    if (rec['not'] !== undefined && typeof rec['not'] !== 'boolean') return false
+    const unary = rec['op'] === 'isEmpty' || rec['op'] === 'notEmpty'
+    return isConditionOperand(rec['left']) && (unary || isConditionOperand(rec['right']))
+  }
+  return false
+}
+
+// 条件操作数：任意字面量（字符串可为字面量、$path 或 {$...} 表达式）、数组（in/notIn 右值）或裸 { $ref }。
+const isConditionOperand = (v: unknown): boolean =>
+  v === null || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string' || Array.isArray(v) || isRefObject(v)
+
+const isRefObject = (v: unknown): boolean => {
+  const rec = asRecord(v)
+  return rec !== null && Object.keys(rec).length === 1 && typeof rec['$ref'] === 'string' && REF_RE.test(rec['$ref'])
+}
+
+/** 计算对象：{$ref} | {value,default} | {op,args} | {data,op,field?,where?,empty?} | {data,where,select?,limit?}；或表达式字符串/字面量。 */
+function checkComputedShape(value: unknown, depth = 0): boolean {
+  if (depth > MAX_EXPR_DEPTH) return false
+  if (typeof value === 'string') return true // 字面量或 {$...} 表达式
+  const rec = asRecord(value)
+  if (!rec) return typeof value === 'number' || typeof value === 'boolean'
+  if (isRefObject(rec)) return true
+  if ('value' in rec) return Object.keys(rec).every((k) => k === 'value' || k === 'default')
+  if (isArithOp(rec['op'])) return Array.isArray(rec['args']) && rec['args'].length >= 1 && (rec['args'] as unknown[]).length <= MAX_EXPR_NODES && Object.keys(rec).every((k) => k === 'op' || k === 'args') && (rec['args'] as unknown[]).every((a) => checkComputedShape(a, depth + 1))
+  if (isAggregateOp(rec['op']) && 'data' in rec) return Object.keys(rec).every((k) => ['data', 'op', 'field', 'where', 'empty'].includes(k))
+  if ('where' in rec && 'data' in rec) return Object.keys(rec).every((k) => ['data', 'where', 'select', 'limit'].includes(k))
+  return false
+}
+
 /** 校验单个属性值；返回 `true` 表示值合法（或为表达式，运行时再查）。 */
 function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined, value: unknown, component: string): boolean {
   if (rule === undefined) {
@@ -510,6 +597,8 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
   const typeOf = (v: unknown): string => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v)
   const actual = typeOf(value)
   const ok = kinds.some((k): boolean => {
+    if (k === 'condition') return checkConditionShape(value)
+    if (k === 'computed') return checkComputedShape(value)
     if (k === 'number') return actual === 'number' && Number.isFinite(value as number)
     if (k === 'integer') return actual === 'number' && Number.isInteger(value as number)
     if (k === 'string') return actual === 'string'
@@ -520,7 +609,7 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     return false
   })
   if (!ok) {
-    return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${kinds.filter((k) => k !== 'expr').join('|') || 'any'} but received ${actual}`, severity: 'error' })
+    return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${kinds.filter((k) => k !== 'expr' && k !== 'condition' && k !== 'computed').join('|') || 'any'} but received ${actual}`, severity: 'error' })
   }
   if (rule.enum && actual === 'string' && !rule.enum.includes(value as string)) {
     return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}`, severity: 'error' })
@@ -608,8 +697,32 @@ function checkAction(ctx: ValidationCtx, path: string, raw: unknown, report: (is
   }
   if (type === 'data:export') {
     const format = action['format']
-    if (format !== undefined && !(SPEC_EXPORT_FORMATS as readonly unknown[]).includes(format)) {
+    if (format !== undefined && !isExportFormat(format)) {
       ok = report({ path: joinPath(path, 'format'), code: 'invalid_action', message: `format "${String(format)}" must be one of ${SPEC_EXPORT_FORMATS.join('|')}`, severity: 'error' }) && ok
+    }
+    // columns: (string | { key, label?, format?, decimals? })[]（@data serializeExport 契约）
+    const columns = action['columns']
+    if (columns !== undefined && !isExprLike(columns)) {
+      if (!Array.isArray(columns)) {
+        ok = report({ path: joinPath(path, 'columns'), code: 'invalid_action', message: 'columns must be an array of "key" strings or { key, label?, format?, decimals? } objects', severity: 'error' }) && ok
+      } else {
+        columns.forEach((col, i) => {
+          if (typeof col === 'string') return
+          const rec = asRecord(col)
+          const colPath = joinPath(path, 'columns', i)
+          if (!rec || typeof rec['key'] !== 'string' || rec['key'] === '') {
+            ok = report({ path: colPath, code: 'invalid_action', message: 'columns[] entries must be "key" strings or objects with a non-empty "key"', severity: 'error' }) && ok
+            return
+          }
+          for (const extra of Object.keys(rec)) if (!['key', 'label', 'format', 'decimals'].includes(extra)) pushWarning(ctx, joinPath(colPath, extra), 'unknown_prop', `"${extra}" is not a recognized export column field`)
+          if (rec['format'] !== undefined && !isSpecValueFormat(rec['format'])) {
+            ok = report({ path: joinPath(colPath, 'format'), code: 'invalid_action', message: `column format "${String(rec['format'])}" must be one of ${SPEC_FORMATS.join('|')}`, severity: 'error' }) && ok
+          }
+          if (rec['decimals'] !== undefined && (typeof rec['decimals'] !== 'number' || !Number.isInteger(rec['decimals']) || rec['decimals'] < 0 || rec['decimals'] > 6)) {
+            ok = report({ path: joinPath(colPath, 'decimals'), code: 'invalid_action', message: 'column decimals must be an integer 0..6', severity: 'error' }) && ok
+          }
+        })
+      }
     }
   }
   return ok
@@ -798,7 +911,7 @@ function checkScopeReferences(ctx: ValidationCtx, root: Record<string, unknown>,
       const m = /^\s*(?:\/\$|\{\$)([A-Za-z_][\w$]*)/.exec(value)
       if (!m?.[1]) return
       const scope = `$${m[1]}`
-      if (!SCOPE_ROOT_SET.has(scope)) {
+      if (!isScopeRoot(scope)) {
         pushWarning(ctx, path, 'scope_not_declared', `Scope "${scope}" is not a known scope root (expected ${SPEC_SCOPE_ROOTS.join('|')})`)
       } else if (CARD_ROOT_SCOPES.has(scope) && !declared.has(scope)) {
         pushWarning(ctx, path, 'scope_not_declared', `Scope "${scope}" is referenced but the card declares no "${scope.slice(1)}" source`)

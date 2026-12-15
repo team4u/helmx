@@ -3389,6 +3389,7 @@
     "builtin:changes:workbench.panel:changes",
     "builtin:context-receipt:plugin.slot:context-receipt-pill",
     "builtin:json-render:markdown.codeBlock:json-cards",
+    "builtin:json-render:workbench.panel:pinned-cards",
     "builtin:magpie:commandPalette:magpie-refresh",
     "builtin:magpie:plugin.slot:magpie-composer-quota",
     "builtin:magpie:plugin.slot:magpie-provider-detail",

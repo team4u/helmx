@@ -12,7 +12,7 @@ import { evaluateSpecValue, isSafeStateKey, SCOPE_ROOTS, type EvalScope } from '
 import {
   ARITH_OPS, COMPARE_OPS, MAX_EXPR_DEPTH as CONTRACT_DEPTH, MAX_EXPR_NODES as CONTRACT_NODES, NUMERIC_VALUE_FORMATS, SPEC_VALUE_FORMATS,
   isAggregateOp, isArithOp, isCompareOp, isExportFormat, isSafeStateKey as contractIsSafeStateKey, isScopeRoot, isSpecValueFormat,
-} from '../src/json-render/client/data-contract.js'
+} from '../src/json-render/data-contract.js'
 
 const scope: EvalScope = {
   $data: {
@@ -72,7 +72,7 @@ test('data-expr: $state/$result/$data 作用域读取、$ref 校验与原型链�
 
 test('data-contract: 纯模块零依赖、枚举/上限单一真源且与 data-expr/data-format 再导出一致', async () => {
   // 纯模块不得引入 @helmx/ui（其根会拉起 React），服务端 validate_spec 可直接 import
-  const src = await import('node:fs').then((fs) => fs.readFileSync(new URL('../src/json-render/client/data-contract.ts', import.meta.url), 'utf8'))
+  const src = await import('node:fs').then((fs) => fs.readFileSync(new URL('../src/json-render/data-contract.ts', import.meta.url), 'utf8'))
   assert.equal(/from\s+['"]@helmx\/ui['"]/.test(src), false)
   assert.equal(/^import\s/m.test(src), false)
   assert.deepEqual([...SPEC_VALUE_FORMATS], ['text', 'number', 'integer', 'currency', 'percent', 'date', 'datetime', 'bytes', 'duration', 'compact'])
