@@ -310,6 +310,11 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     withStatefulEditor('```ts\nexport const answer: number = 42\n```', { variant: 'document' }, async ({ host, ref, getVal }) => {
       const langBtn = q<HTMLButtonElement>(host, '.helmx-md-codeblock-lang-btn')!, wrapBtn = q<HTMLButtonElement>(host, '.helmx-md-codeblock-wrap-btn')!
       const copyBtn = q<HTMLButtonElement>(host, '.helmx-md-codeblock-copy-btn')!, pre = q(host, '.helmx-md-codeblock-pre')!
+      assert.ok(q(host, '.helmx-md-codeblock-mode-btn') === null)
+      assert.deepEqual(
+        qa(host, '.helmx-md-codeblock-actions > button').map((b) => b.className),
+        ['helmx-md-codeblock-action-btn helmx-md-codeblock-wrap-btn', 'helmx-md-codeblock-action-btn helmx-md-codeblock-copy-btn'],
+      )
       assert.ok(langBtn.textContent === 'ts' && wrapBtn.getAttribute('aria-pressed') === 'false' && q(host, '.helmx-md-hljs-keyword') && q(host, '.helmx-md-hljs-number'))
 
       await actClick(wrapBtn); assert.ok(wrapBtn.getAttribute('aria-pressed') === 'true' && pre.classList.contains('helmx-md-codeblock-pre--wrap'))
@@ -328,14 +333,24 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
 
   test('MarkdownEditorHostProvider renders embedded mermaid preview and decorates GitHub Alerts', () =>
     withMermaidEditor('Intro paragraph.\n\n> [!WARNING]\n> Watch out for cycles.\n\n```mermaid\ngraph TD\n  A --> B\n```', { readySelector: '.test-mermaid-diagram' }, async ({ host, ref }) => {
+      const actionClasses = () => qa(host, '.helmx-md-codeblock-actions > button').map((b) => b.className)
       assert.equal(q(host, 'blockquote.helmx-md-alert--warning')!.getAttribute('data-alert-type'), 'warning')
       const pre = q(host, '.helmx-md-codeblock-pre')!, modeBtn = q<HTMLButtonElement>(host, '.helmx-md-codeblock-mode-btn')!
       assert.ok(q(host, '.helmx-md-codeblock-code')!.isConnected && pre.classList.contains('helmx-md-codeblock-pre--collapsed') && q(host, '.test-mermaid-diagram')?.textContent === 'DIAGRAM:graph TD\n  A --> B'); assert.equal(modeBtn.textContent, 'Code')
+      assert.deepEqual(actionClasses(), ['helmx-md-codeblock-mode-btn', 'helmx-md-codeblock-action-btn helmx-md-codeblock-copy-btn'])
       await actClick(modeBtn); assert.ok(!pre.classList.contains('helmx-md-codeblock-pre--collapsed') && q(host, '.helmx-md-code-preview--split') !== null); assert.equal(modeBtn.textContent, 'Preview')
+      assert.deepEqual(actionClasses(), ['helmx-md-codeblock-mode-btn', 'helmx-md-codeblock-action-btn helmx-md-codeblock-wrap-btn', 'helmx-md-codeblock-action-btn helmx-md-codeblock-copy-btn'])
+      const wrapBtn = q<HTMLButtonElement>(host, '.helmx-md-codeblock-wrap-btn')!
+      await actClick(wrapBtn); assert.ok(wrapBtn.getAttribute('aria-pressed') === 'true' && pre.classList.contains('helmx-md-codeblock-pre--wrap'))
       await actClick(modeBtn); assert.ok(pre.classList.contains('helmx-md-codeblock-pre--collapsed')); assert.equal(modeBtn.textContent, 'Code')
+      assert.deepEqual(actionClasses(), ['helmx-md-codeblock-mode-btn', 'helmx-md-codeblock-action-btn helmx-md-codeblock-copy-btn'])
       await actRender(() => ref.current?.focus('end'))
       await waitForCondition(() => !pre.classList.contains('helmx-md-codeblock-pre--collapsed'))
       assert.equal(modeBtn.textContent, 'Preview')
+      await actRender(() => ref.current?.setCodeBlockLanguage(undefined, 'ts'))
+      assert.deepEqual(actionClasses(), ['helmx-md-codeblock-action-btn helmx-md-codeblock-wrap-btn', 'helmx-md-codeblock-action-btn helmx-md-codeblock-copy-btn'])
+      await actRender(() => ref.current?.setCodeBlockLanguage(undefined, 'mermaid'))
+      assert.deepEqual(actionClasses(), ['helmx-md-codeblock-mode-btn', 'helmx-md-codeblock-action-btn helmx-md-codeblock-wrap-btn', 'helmx-md-codeblock-action-btn helmx-md-codeblock-copy-btn'])
     }),
   )
 

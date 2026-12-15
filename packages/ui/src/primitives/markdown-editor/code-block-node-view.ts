@@ -100,13 +100,13 @@ export function createCodeBlockNodeView(params: {
   langBtn.append(langTextEl, createVectorIcon(doc, 11, ICONS.chevron))
 
   const actionsEl = makeEl(doc, 'div', 'helmx-md-codeblock-actions')
-  const modeBtn = makeEl(doc, 'button', 'helmx-md-codeblock-mode-btn helmx-md-codeblock-mode-btn--hidden', { type: 'button' })
+  const modeBtn = makeEl(doc, 'button', 'helmx-md-codeblock-mode-btn', { type: 'button' })
   const wrapBtn = makeEl(doc, 'button', 'helmx-md-codeblock-action-btn helmx-md-codeblock-wrap-btn', { type: 'button', 'aria-pressed': 'false' })
   wrapBtn.appendChild(createVectorIcon(doc, 12, ICONS.wrap))
   const copyBtn = makeEl(doc, 'button', 'helmx-md-codeblock-action-btn helmx-md-codeblock-copy-btn', { type: 'button' })
   const renderCopyIcon = (ok: boolean): void => copyBtn.replaceChildren(createVectorIcon(doc, 12, ok ? ICONS.check : ICONS.copy))
   renderCopyIcon(false)
-  actionsEl.append(modeBtn, wrapBtn, copyBtn)
+  actionsEl.append(copyBtn)
   headerEl.append(langBtn, actionsEl)
 
   const preEl = makeEl(doc, 'pre', 'helmx-md-codeblock-pre')
@@ -129,20 +129,24 @@ export function createCodeBlockNodeView(params: {
     langBtn.title = labels.selectLanguage
 
     if (previewable) {
-      modeBtn.className = 'helmx-md-codeblock-mode-btn'
       modeBtn.textContent = editExpanded ? labels.collapseCode : labels.editCode
       modeBtn.setAttribute('aria-pressed', String(editExpanded))
+      if (modeBtn.parentNode !== actionsEl) actionsEl.prepend(modeBtn)
       previewEl.className = editExpanded ? 'helmx-md-code-preview helmx-md-code-preview--split' : 'helmx-md-code-preview'
       upsertPreviewSlot({ id: slotId, container: previewEl, language: normalizedLanguage, code: currentNode.textContent })
     } else {
-      modeBtn.className = 'helmx-md-codeblock-mode-btn helmx-md-codeblock-mode-btn--hidden'
+      if (modeBtn.parentNode === actionsEl) modeBtn.remove()
       previewEl.className = 'helmx-md-code-preview helmx-md-code-preview--hidden'
       removePreviewSlot(slotId)
     }
 
     const collapsed = previewable && !editExpanded
     preEl.className = collapsed ? 'helmx-md-codeblock-pre helmx-md-codeblock-pre--collapsed' : wrapped ? 'helmx-md-codeblock-pre helmx-md-codeblock-pre--wrap' : 'helmx-md-codeblock-pre'
-    wrapBtn.className = collapsed ? 'helmx-md-codeblock-action-btn helmx-md-codeblock-wrap-btn helmx-md-codeblock-wrap-btn--hidden' : 'helmx-md-codeblock-action-btn helmx-md-codeblock-wrap-btn'
+    if (collapsed) {
+      if (wrapBtn.parentNode === actionsEl) wrapBtn.remove()
+    } else if (wrapBtn.parentNode !== actionsEl) {
+      actionsEl.insertBefore(wrapBtn, copyBtn)
+    }
     const wrapLabel = wrapped ? labels.disableWrap : labels.enableWrap
     wrapBtn.setAttribute('aria-label', wrapLabel); wrapBtn.title = wrapLabel; wrapBtn.setAttribute('aria-pressed', String(wrapped))
     const copyLabel = copied ? labels.copied : labels.copy

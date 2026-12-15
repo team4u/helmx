@@ -4,12 +4,6 @@
  * ========================================================================== */
 
 .helmx-md-root { --helmx-md-min-rows: 4; --helmx-md-max-height: none; display: flex; flex-direction: column; min-width: 0; box-sizing: border-box; }
-.helmx-md-file-input,
-.helmx-md-host--hidden,
-.helmx-md-codeblock-mode-btn--hidden,
-.helmx-md-codeblock-wrap-btn--hidden,
-.helmx-md-code-preview--hidden,
-.helmx-md-find-count:empty { display: none; }
 
 /* ---- Variants: document / field / composer ---- */
 .helmx-md-root--document { gap: 10px; flex: 1 1 auto; min-height: 280px; }
@@ -338,3 +332,9 @@
 .helmx-md-prosemirror .helmx-md-find-match { background: color-mix(in srgb, var(--warn-bg) 72%, var(--warn) 18%); border-radius: 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .helmx-md-prosemirror .helmx-md-find-match--active { background: color-mix(in srgb, var(--accent-bg) 55%, var(--accent) 30%); box-shadow: 0 0 0 1px var(--accent-border); }
 .helmx-popover-content.helmx-md-slash-menu { width: min(360px, calc(100vw - 16px)); }
+
+/* Keep hidden-state rules last so base display rules cannot override display: none. */
+.helmx-md-file-input,
+.helmx-md-host--hidden,
+.helmx-md-code-preview--hidden,
+.helmx-md-find-count:empty { display: none; }
