@@ -1,658 +1,291 @@
 /**
- * ConversationTracker input tracking uniqueness and settlement precision regression tests.
- *
- * Bug background (fixed and locked by this file):
- * - Previous rebuildFromEntries created `req:` entries for every historical helmx.input in the window
- *   and re-scanned history on every snapshot; turn settlement (takeConsumed) only cleared numeric keys,
- *   keeping historical `req:` keys resident indefinitely; takeAllInputs on abort scanned the entire map,
- *   polluting aborted payload origins and input lists with old historical inputs.
- * - Previous tests only made weak assertions like `assert.notEqual(reqKey, -2147483648)`, which failed
- *   to catch the bug when strings and numbers coexisted.
- *
- * Current contract:
- * 1. trackedInputs is keyed solely by durable input.id (requestId): normal register/bind
- *    and entry/inbox rebuild merge into a single record with no duplicates; submissionId lives only in
- *    submissionIndex (mapping side for SDK run.inputs/failure.inputs);
- * 2. Entry rebuild only covers the current run range (run.first and onward) and current inbox, never
- *    resurrecting settled historical helmx.input entries: aborting after prior completed rounds contains only current run inputs;
- * 3. Repeated requestIds in the same conversation (SDK per-conversation dedup) rebuild cleanly without duplication;
- * 4. Restart recovery across an active run: observe reconciles missing origin/meta/attachments and index mappings
- *    using authoritative live.run.inputs + submission queries;
- *    Timing window lock: bindSubmission (submit promise continuation) runs before generation task's request-phase
- *    pi.live.generation write commits, so even instantaneously settled/failed turns include the input once
- *    with zero leftover index entries (guaranteed by SDK ordering; see inline comments);
- * 5. In-flight async adoptInitial never repopulates maps after stopObserving;
- * 6. settledRuns capacity eviction (64) and full cleanup on deleteConversation remain intact.
- *
- * Driven through real KernelRuntime (faux provider + real SQLite); internal state inspected via type casts
- * (test and implementation live in the same package; test-only inspection).
+ * ConversationTracker input tracking uniqueness, settlement precision, restart recovery,
+ * instant-settle SDK ordering lock, settledRuns capacity eviction (64), and stopObserving cleanup.
  */
-
-import { strict as assert } from 'node:assert'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import { join } from 'node:path'
+import assert from 'node:assert/strict'
+import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ConversationInput, TurnSettledPayload } from '@helmx/protocol'
-import { KernelRuntime } from '../src/runtime/index.js'
-import { createPlatform } from '@helmx/platform'
-import { ConversationTracker, type TrackerEvents } from '../src/runtime/conversations.js'
-import type { TrackerSettlement } from '../src/runtime/tracker/tracker-settlement.js'
+import type { KernelRuntime } from '../src/runtime/index.js'
+import { ConversationTracker } from '../src/runtime/conversations.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
-import { cleanupDir, deferred, makeFauxModels, makeTempDir, sleep, waitFor } from './helpers.js'
-import { createEnvFabric } from '@helmx/envfabric'
+import { deferred, makeFauxModels, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { collectSettled, holdNextTurn, makeConvMeta } from './helpers/conv-fixture.js'
+import { openTestRuntime } from './helpers/runtime-fixture.js'
 
-type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
-
-/** Subset of per-conversation aggregate mirror exposed for observability (matches ConversationMirror fields). */
-interface MirrorLike {
-  trackedInputs: Map<string, ConversationInput>
-  submissionIndex: Map<number, string>
-  consumedInputs: Set<string> | undefined
-  runFirstEntry: number | undefined
-  runTaskId: number | undefined
-  lastSettledRun: number | undefined
-  settledRunOrder: string[]
-  live: unknown
-  observeGeneration: symbol | undefined
-  settledInflight: number
-  settledError: unknown
-}
-
-/**
- * Tracker internals used for observability: the facade exposes its collaborator modules as readonly fields, so the
- * view below is a plain projection (mirrors / settledRuns / events by reference, settlement entry points as functions).
- */
-interface TrackerInternals {
-  mirrors: Map<number, MirrorLike>
-  settledRuns: Set<string>
-  events: TrackerEvents
-  emitSettled: TrackerSettlement['emitSettled']
-  stopObserving(id: number): void
-  noteSettledRun(conversationId: number, runKey: string): void
-}
-
-function trackerOf(kernel: KernelRuntime): TrackerInternals {
-  const tracker = (kernel as unknown as { tracker: ConversationTracker }).tracker
+function trackerOf(kernel: KernelRuntime) {
+  const t = (kernel as unknown as { tracker: ConversationTracker }).tracker
   return {
-    mirrors: tracker.core.mirrors,
-    settledRuns: tracker.settlement.settledRuns,
-    events: tracker.core.events,
-    emitSettled: (id, outcome, inputs, error) => tracker.settlement.emitSettled(id, outcome, inputs, error),
-    stopObserving: (id) => tracker.stopObserving(id),
-    noteSettledRun: (conversationId, runKey) => tracker.settlement.noteSettledRun(conversationId, runKey),
+    mirrors: t.core.mirrors,
+    settledRuns: t.settlement.settledRuns,
+    events: t.core.events,
+    emitSettled: (id: number, outcome: 'completed' | 'aborted' | 'failed', inputs: ConversationInput[], error?: string) =>
+      t.settlement.emitSettled(id, outcome, inputs, error),
+    stopObserving: (id: number) => t.stopObserving(id),
+    noteSettledRun: (cid: number, runKey: string) => t.settlement.noteSettledRun(cid, runKey),
   }
 }
 
-let root: string
+const openNoResume = (t: CleanupRegistrar, prefix = 'helmx-tracker-') => openTestRuntime(t, { prefix, autoResume: false })
 
-beforeAll(async () => {
-  root = await makeTempDir('helmx-tracker-')
-})
-
-afterAll(async () => {
-  await cleanupDir(root)
-})
-
-async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
+async function openRawHarness(dir: string) {
+  const database = await openHelmxDatabase(dir)
+  const store = new HelmxStore(database)
+  await store.load()
   const { models, faux } = makeFauxModels()
-  const runtime = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir,
-    cwd: dir,
-    model: 'faux/faux-1',
-    models,
-    autoResume: false,
-  })
-  return Object.assign(runtime, { __faux: faux })
-}
-
-/** Registers a plugin collecting turn_settled payloads per conversation. */
-function collectSettled(kernel: KernelRuntime): TurnSettledPayload[] {
-  const settled: TurnSettledPayload[] = []
-  void kernel.plugins.register({
-    id: 'test:settled-collector',
-    definePlugin(ctx) {
-      ctx.hook.onTurnSettled((payload) => {
-        settled.push(payload)
+  const harness = await Harness.open(database.storage, { models: () => models, registry: createRegistry(), settings: { followUpMode: 'all' } }, BACKGROUND_CONTEXT)
+  const trackers: ConversationTracker[] = []
+  return {
+    database,
+    store,
+    harness,
+    faux,
+    makeTracker: (onSettled?: (p: TurnSettledPayload) => void) => {
+      const tr = new ConversationTracker({
+        harness,
+        store,
+        events: { onSummaryChanged: () => {}, onInputCommitted: () => {}, onAssistantText: () => {}, onTurnSettled: (p) => { onSettled?.(p as TurnSettledPayload) } },
       })
+      trackers.push(tr)
+      return tr
     },
-  })
-  return settled
+    close: async () => {
+      for (const tr of trackers) tr.close()
+      await harness.close(BACKGROUND_CONTEXT)
+      await store.close()
+      await database.close()
+    },
+  }
 }
 
 describe('input uniqueness and no resurrection of history', () => {
-  it('abort after completed turns: aborted payload includes only current run input, never historical trigger inputs', async () => {
-    const kernel = await openRuntime(join(root, 'abort-current-only'))
-    try {
-      const settled = collectSettled(kernel)
-      // Two completed turns: turn 1 from trigger origin, turn 2 from human origin.
-      kernel.__faux.setResponses([
-        fauxAssistantMessage('round 1 answer'),
-        fauxAssistantMessage('round 2 answer'),
-      ])
-      await kernel.conversations.submitInput(1, 'round 1 task', { origin: 'trigger' })
-      await kernel.conversations.waitForIdle(1)
-      await kernel.conversations.submitInput(1, 'round 2 task', { origin: 'human' })
-      await kernel.conversations.waitForIdle(1)
-      assert.equal(settled.length, 2)
-      assert.equal(settled[0]!.outcome, 'completed')
-      assert.equal(settled[0]!.inputs.length, 1)
-      assert.equal(settled[0]!.inputs[0]!.origin, 'trigger')
-      assert.equal(settled[1]!.inputs.length, 1)
-      assert.equal(settled[1]!.inputs[0]!.origin, 'human')
-      // After two settled turns, trackedInputs holds zero historical req: entries.
-      const mapAfter = trackerOf(kernel).mirrors.get(1)?.trackedInputs
-      assert.equal(mapAfter?.size ?? 0, 0, 'settled inputs must leave zero historical leftovers')
+  it('abort after completed turns includes only current run input; history never resurrects', async (t) => {
+    const k = await openNoResume(t, 'helmx-tracker-abort-')
+    const settled = await collectSettled(k)
+    k.__faux.setResponses([fauxAssistantMessage('r1'), fauxAssistantMessage('r2'), fauxAssistantMessage('r3')])
+    await k.conversations.submitInput(1, 'round 1 task', { origin: 'trigger' })
+    await k.conversations.waitForIdle(1)
+    await k.conversations.submitInput(1, 'round 2 task', { origin: 'human' })
+    await k.conversations.waitForIdle(1)
+    await k.conversations.submitInput(1, 'round 3 task', { origin: 'human' })
+    await k.conversations.waitForIdle(1)
 
-      // Third turn aborted in-flight: must contain only current input without pollution from older turns' origins.
-      const started = deferred()
-      const gate = deferred()
-      kernel.__faux.setResponses([
-        async (_ctx, opts) => {
-          started.resolve()
-          opts?.signal?.addEventListener('abort', () => gate.resolve(), { once: true })
-          if (!opts?.signal?.aborted) await gate.promise
-          return fauxAssistantMessage('unused')
-        },
-      ])
-      try {
-        void kernel.conversations.submitInput(1, 'current question to abort', { origin: 'human' }).catch(() => {})
-        await started.promise
-        await waitFor(() => kernel.conversations.getConversation(1).status === 'working')
-        assert.equal(kernel.conversations.getConversation(1).status, 'working')
-        await kernel.conversations.abortConversation(1)
-        await kernel.conversations.waitForIdle(1).catch(() => {})
-        assert.equal(settled.length, 3)
-        const aborted = settled[2]!
-        assert.equal(aborted.outcome, 'aborted')
-        assert.equal(
-          aborted.inputs.length,
-          1,
-          `aborted payload must contain only current run input, actual: ${JSON.stringify(aborted.inputs.map((i) => [i.id, i.origin]))}`,
-        )
-        assert.equal(aborted.inputs[0]!.text, 'current question to abort')
-        assert.equal(aborted.inputs[0]!.origin, 'human', 'current input origin must not be polluted by historical triggers')
-      } finally {
-        gate.resolve()
-      }
-    } finally {
-      await kernel.close()
-    }
+    assert.equal(settled.length, 3)
+    assert.ok(settled[0]!.outcome === 'completed' && settled[0]!.inputs.length === 1 && settled[0]!.inputs[0]!.origin === 'trigger')
+    assert.ok(settled[1]!.inputs.length === 1 && settled[1]!.inputs[0]!.origin === 'human')
+    assert.equal(trackerOf(k).mirrors.get(1)?.trackedInputs.size ?? 0, 0)
+    await sleep(30)
+    assert.equal(trackerOf(k).mirrors.get(1)?.trackedInputs.size ?? 0, 0)
+
+    const turn = holdNextTurn(k, t)
+    void k.conversations.submitInput(1, 'current question to abort', { origin: 'human' }).catch(() => {})
+    await turn.started
+    await waitFor(() => k.conversations.getConversation(1).status === 'working')
+    await k.conversations.abortConversation(1)
+    await k.conversations.waitForIdle(1).catch(() => {})
+
+    assert.equal(settled.length, 4)
+    const aborted = settled[3]!
+    assert.ok(aborted.outcome === 'aborted' && aborted.inputs.length === 1 && aborted.inputs[0]!.text === 'current question to abort' && aborted.inputs[0]!.origin === 'human')
   })
 
-  it('historical helmx.input never resurrects on subsequent scans: trackedInputs returns to zero after several turns', async () => {
-    const kernel = await openRuntime(join(root, 'no-resurrect'))
-    try {
-      kernel.__faux.setResponses([
-        fauxAssistantMessage('answer one'),
-        fauxAssistantMessage('answer two'),
-        fauxAssistantMessage('answer three'),
-      ])
-      for (const text of ['question one', 'question two', 'question three']) {
-        await kernel.conversations.submitInput(1, text)
-        await kernel.conversations.waitForIdle(1)
-      }
-      const tracker = trackerOf(kernel)
-      const map = tracker.mirrors.get(1)?.trackedInputs
-      assert.equal(map?.size ?? 0, 0, 'no historical req: leftovers remain after three completed turns')
-      // Wait briefly for any trailing observer snapshots to verify history is not resurrected.
-      await sleep(30)
-      assert.equal(tracker.mirrors.get(1)?.trackedInputs.size ?? 0, 0, 'subsequent snapshots must not resurrect history inputs')
-    } finally {
-      await kernel.close()
-    }
-  })
+  it('followUp queued while busy: every input settles exactly once, never duplicated or dropped', async (t) => {
+    const k = await openNoResume(t, 'helmx-tracker-fu-')
+    const settled = await collectSettled(k)
+    const firstInFlight = deferred<void>()
+    const releaseFirst = deferred<void>()
+    t.onTestFinished(() => releaseFirst.resolve())
+    k.__faux.setResponses([
+      async () => { firstInFlight.resolve(); await releaseFirst.promise; return fauxAssistantMessage([fauxToolCall('bash', { command: 'true' })], { stopReason: 'toolUse' }) },
+      fauxAssistantMessage('tool round answer'),
+      fauxAssistantMessage('queued input answer'),
+    ])
+    await k.conversations.submitInput(1, 'first input', { origin: 'human' })
+    await firstInFlight.promise
+    await k.conversations.submitInput(1, 'queued second', { origin: 'agent', whenBusy: 'followUp' })
+    releaseFirst.resolve()
+    await k.conversations.waitForIdle(1)
 
-  it('followUp queued while busy: every input settles exactly once, never duplicated or dropped', async () => {
-    const kernel = await openRuntime(join(root, 'followup-unique'))
-    const releaseFirst = deferred()
-    try {
-      const settled = collectSettled(kernel)
-      const firstInFlight = deferred()
-      kernel.__faux.setResponses([
-        async () => {
-          firstInFlight.resolve()
-          await releaseFirst.promise
-          return fauxAssistantMessage([fauxToolCall('bash', { command: 'true' })], { stopReason: 'toolUse' })
-        },
-        fauxAssistantMessage('tool round answer'),
-        fauxAssistantMessage('queued input answer'),
-      ])
-      await kernel.conversations.submitInput(1, 'first input', { origin: 'human' })
-      await firstInFlight.promise
-      // Queued via followUp while busy: consumed by SDK in subsequent run (no inputs added mid-turn).
-      await kernel.conversations.submitInput(1, 'queued second', { origin: 'agent', whenBusy: 'followUp' })
-      releaseFirst.resolve()
-      await kernel.conversations.waitForIdle(1)
-      assert.ok(settled.length >= 1)
-      // Across all settlement payloads: both inputs appear exactly once without duplicates.
-      const allInputs = settled.flatMap((s) => s.inputs)
-      const texts = allInputs.map((i) => i.text)
-      const byText = new Map<string, number>()
-      for (const text of texts) byText.set(text, (byText.get(text) ?? 0) + 1)
-      assert.equal(byText.get('first input'), 1, `first settled exactly once: ${JSON.stringify([...byText])}`)
-      assert.equal(byText.get('queued second'), 1, `queued input settled exactly once: ${JSON.stringify([...byText])}`)
-      // Zero fabricated history inputs (only the two genuinely submitted inputs).
-      assert.equal(allInputs.length, 2, `total settled input count matches submitted count: ${JSON.stringify(texts)}`)
-    } finally {
-      releaseFirst.resolve()
-      await kernel.close()
-    }
+    const texts = settled.flatMap((s) => s.inputs).map((i) => i.text)
+    assert.ok(texts.length === 2 && texts.filter((x) => x === 'first input').length === 1 && texts.filter((x) => x === 'queued second').length === 1)
   })
 })
 
-describe('duplicate requestId submission and restart recovery', () => {
-  it('second submission with same requestId (SDK per-conversation dedup): rebuilds cleanly with zero duplicates in trackedInputs', async () => {
-    const kernel = await openRuntime(join(root, 'dup-request-id'))
-    try {
-      // Two requestIds differing only in case (guards against legacy 32-bit hash collisions like 'Aa'/'BB').
-      kernel.__faux.setResponses([fauxAssistantMessage('answer')])
-      await kernel.conversations.submitInput(1, 'a')
-      await kernel.conversations.waitForIdle(1)
-      kernel.__faux.setResponses([fauxAssistantMessage('answer two')])
-      await kernel.conversations.submitInput(1, 'second')
-      await kernel.conversations.waitForIdle(1)
-      const tracker = trackerOf(kernel)
-      // History leaves zero residue after settlement (verified above); verify key domain during runs:
-      // entries in trackedInputs must remain unique and keyed by requestId strings.
-      const map = tracker.mirrors.get(1)?.trackedInputs
-      const keys = [...(map?.keys() ?? [])]
-      for (const key of keys) {
-        assert.equal(typeof key, 'string', `tracking key must be requestId string: ${String(key)}`)
-      }
-      // Every tracked input.id is unique.
-      const ids = [...(map?.values() ?? [])].map((t) => t.id)
-      assert.equal(new Set(ids).size, ids.length, 'input.id must have no duplicate entries')
-    } finally {
-      await kernel.close()
+describe('duplicate requestId, restart recovery, and instant-settle SDK ordering', () => {
+  it('trackedInputs keys stay requestId strings with unique ids; restart mid-run reconciles origin/meta & submissionIndex', async (t) => {
+    const k = await openNoResume(t, 'helmx-tracker-dup-')
+    k.__faux.setResponses([fauxAssistantMessage('a1'), fauxAssistantMessage('a2')])
+    for (const text of ['a', 'second']) {
+      await k.conversations.submitInput(1, text)
+      await k.conversations.waitForIdle(1)
     }
-  })
+    const map = trackerOf(k).mirrors.get(1)?.trackedInputs
+    for (const key of map?.keys() ?? []) assert.equal(typeof key, 'string')
+    const ids = [...(map?.values() ?? [])].map((x) => x.id)
+    assert.equal(new Set(ids).size, ids.length)
 
-  it('restart recovery mid-run: reconciles missing origin/meta via authoritative mapping without losing settlement', async () => {
-    // Drive real Harness + ConversationTracker directly (cannot use KernelRuntime: runtime.close
-    // explicitly aborts in-flight conversations, preventing a crash-mid-run restart setup).
-    const dir = join(root, 'restart-active-run')
-    const mkHarness = async () => {
-      const database = await openHelmxDatabase(dir)
-      const store = new HelmxStore(database)
-      await store.load()
-      const { models, faux } = makeFauxModels()
-      const harness = await Harness.open(
-        database.storage,
-        { models: () => models, registry: createRegistry(), settings: { followUpMode: 'all' } },
-        BACKGROUND_CONTEXT,
-      )
-      return { harness, store, database, faux }
-    }
-    const settled: TurnSettledPayload[] = []
-    const trackerOfHarness = (harness: Harness, store: HelmxStore) =>
-      new ConversationTracker({
-        harness,
-        store,
-        events: {
-          onSummaryChanged: () => {},
-          onInputCommitted: () => {},
-          onAssistantText: () => {},
-          onTurnSettled: (payload) => {
-            settled.push(payload as TurnSettledPayload)
-          },
-        },
-      })
-
-    // Phase 1: submit an agent input carrying meta, wait for generator request in-flight, then close storage abruptly (simulated crash).
-    let convId = 0
+    // Mid-run crash recovery via raw Harness.
+    const dir = useTempDir(t, 'helmx-tracker-restart-')
+    let cid = 0
     {
-      const { harness, store, database, faux } = await mkHarness()
-      harness.resume()
-      const conv = await harness.createConversation(
-        { ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } },
-        BACKGROUND_CONTEXT,
-      )
-      const id = conv.id as number
-      convId = id
-      store.upsertConv({
-        id,
-        title: 'conversation',
-        profileId: 'assistant',
-        nodeId: 'local',
-        tags: [],
-        cwd: dir,
-        model: 'faux/faux-1',
-        thinkingLevel: '',
-        unread: false,
-        pinned: false,
-        stateChangeSeq: 1,
-        completionSeq: 0,
-        runDurationMs: 0,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      })
-      const tracker = trackerOfHarness(harness, store)
-      await tracker.observe(id)
-      const entered = deferred()
-      faux.setResponses([
-        async () => {
-          entered.resolve()
-          // Stay in-flight long enough that it hasn't settled before closing db (simulates crash while active run is mid-flight).
-          await sleep(150)
-          return fauxAssistantMessage('post-restart answer')
-        },
-      ])
+      const p1 = await openRawHarness(dir)
+      p1.harness.resume()
+      const conv = await p1.harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
+      cid = conv.id as number
+      p1.store.upsertConv(makeConvMeta(cid, { cwd: dir }))
+      await p1.makeTracker().observe(cid)
+      const entered = deferred<void>()
+      p1.faux.setResponses([async () => { entered.resolve(); await sleep(150); return fauxAssistantMessage('post-restart') }])
       await conv.submit(
         {
           type: 'input',
           content: 'in-flight question before restart',
-          entry: {
-            kind: 'helmx.input',
-            data: { id: 'restart-1', text: 'in-flight question before restart', origin: 'agent', createdAt: 5, meta: { from: 'test', seq: 7 } },
-          },
+          entry: { kind: 'helmx.input', data: { id: 'restart-1', text: 'in-flight question before restart', origin: 'agent', createdAt: 5, meta: { from: 'test', seq: 7 } } },
           requestId: 'restart-1',
         },
         BACKGROUND_CONTEXT,
       )
       await entered.promise
-      // Simulated crash: close db directly without harness.close (which would abort in-flight runs)
-      // (SQLite crash-safe; pi.live.run state is already committed).
-      await database.close()
+      await p1.database.close()
     }
-
-    // Phase 2: reopen (simulated restart). Active run is still incomplete; observe must reconcile missing input fields from authoritative mapping.
     {
-      const { harness, store, database, faux } = await mkHarness()
-      harness.resume()
+      const p2 = await openRawHarness(dir)
+      p2.harness.resume()
       try {
-        const conv = await harness.conversation(convId as never, BACKGROUND_CONTEXT)
-        assert.ok(conv !== undefined)
-        const id = conv.id as number
-        const tracker = trackerOfHarness(harness, store)
-        await tracker.observe(id)
-        const map = tracker.core.mirrors.get(id)?.trackedInputs
-        assert.ok(map !== undefined && map.size >= 1, 'tracked input must exist after mid-run restart recovery')
-        const tracked = [...map.values()][0]!
-        assert.equal(tracked.text, 'in-flight question before restart')
-        assert.equal(tracked.origin, 'agent', 'origin should be reconciled authoritatively after restart')
-        assert.deepEqual(tracked.meta, { from: 'test', seq: 7 }, 'meta should be reconciled authoritatively after restart')
-        // submissionId->requestId index must be registered after restart recovery (so markConsumed hits without dropping inputs).
-        const index = tracker.core.mirrors.get(id)?.submissionIndex
-        assert.ok(index !== undefined && index.size >= 1, 'submissionId->requestId index must be registered after restart')
-        // Phase 2 sets response provider (run continues executing post-restart).
-        faux.setResponses([fauxAssistantMessage('post-recovery answer')])
+        const conv = await p2.harness.conversation(cid as never, BACKGROUND_CONTEXT)
+        assert.ok(conv)
+        const settled: TurnSettledPayload[] = []
+        const tracker = p2.makeTracker((p) => settled.push(p))
+        await tracker.observe(cid)
+
+        const mirror = tracker.core.mirrors.get(cid)
+        assert.ok(mirror && mirror.trackedInputs.size >= 1 && mirror.submissionIndex.size >= 1)
+        const tracked = [...mirror.trackedInputs.values()][0]!
+        assert.ok(tracked.text === 'in-flight question before restart' && tracked.origin === 'agent')
+        assert.deepEqual(tracked.meta, { from: 'test', seq: 7 })
+
+        p2.faux.setResponses([fauxAssistantMessage('post-recovery answer')])
         await conv.waitForIdle(BACKGROUND_CONTEXT).catch(() => {})
-        await tracker.waitTurnSettled(id)
-        await waitFor(() => settled.some((s) => s.conversation.id === id))
-        const settledPayload = settled.find((s) => s.conversation.id === id)
-        assert.ok(settledPayload !== undefined, 'post-restart run settlement arrived')
-        assert.equal(settledPayload.inputs.length, 1)
-        assert.equal(settledPayload.inputs[0]!.origin, 'agent')
-        assert.deepEqual(settledPayload.inputs[0]!.meta, { from: 'test', seq: 7 })
+        await tracker.waitTurnSettled(cid)
+        await waitFor(() => settled.some((s) => s.conversation.id === cid))
+        const payload = settled.find((s) => s.conversation.id === cid)!
+        assert.ok(payload.inputs.length === 1 && payload.inputs[0]!.origin === 'agent')
+        assert.deepEqual(payload.inputs[0]!.meta, { from: 'test', seq: 7 })
       } finally {
-        await harness.close(BACKGROUND_CONTEXT)
-        await store.close()
-        await database.close()
+        await p2.close()
       }
     }
   })
 
-  it('idle submission settling immediately on completion/failure: binds later than run start snapshot yet still includes input once with no leftover index (SDK ordering lock)', async () => {
-    // Timing fact (verified in real pi-durable 1.5.0): the run-start observer advance fires synchronously
-    // before submit resolves (so markConsumed skips because index isn't registered yet);
-    // bindSubmission runs in submit continuation microtasks ahead of the generation task committing
-    // `pi.live.generation={attempt}` in its request phase (generation.js: before model call & failNoModel),
-    // so that generation commit triggers another advance while run is still active -- re-scanning run.inputs hits markConsumed.
-    // On instant failure, settlement snapshot also checks failure.inputs. If SDK ordering ever violates this
-    // (task commits before submit continuation), this case turns red immediately instead of dropping input ownership on fast turns.
-    const dir = join(root, 'instant-settle-window')
-    const mkHarness = async () => {
-      const database = await openHelmxDatabase(dir)
-      const store = new HelmxStore(database)
-      await store.load()
-      const { models, faux } = makeFauxModels()
-      const harness = await Harness.open(
-        database.storage,
-        { models: () => models, registry: createRegistry(), settings: { followUpMode: 'all' } },
-        BACKGROUND_CONTEXT,
-      )
-      return { harness, store, database, faux }
-    }
-
-    const runCase = async (
-      caseDir: string,
-      response: ReturnType<typeof fauxAssistantMessage>,
-      expectedOutcome: 'completed' | 'failed',
-    ): Promise<void> => {
-      const { harness, store, database, faux } = await mkHarness()
+  it('instant completion/failure binds later than run-start snapshot yet settles input once with zero leftovers', async (t) => {
+    const dir = useTempDir(t, 'helmx-tracker-instant-')
+    for (const [label, response, expectedOutcome] of [
+      ['ok', fauxAssistantMessage('instant answer'), 'completed'],
+      ['fail', fauxAssistantMessage('x', { errorMessage: 'boom', stopReason: 'error' }), 'failed'],
+    ] as const) {
+      const raw = await openRawHarness(dir)
       try {
-        harness.resume()
-        const conv = await harness.createConversation(
-          { ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } },
-          BACKGROUND_CONTEXT,
-        )
+        raw.harness.resume()
+        const conv = await raw.harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
         const id = conv.id as number
-        store.upsertConv({
-          id,
-          title: 'conversation',
-          profileId: 'assistant',
-          nodeId: 'local',
-          tags: [],
-          cwd: dir,
-          model: 'faux/faux-1',
-          thinkingLevel: '',
-          unread: false,
-          pinned: false,
-          stateChangeSeq: 1,
-          completionSeq: 0,
-          runDurationMs: 0,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        } as never)
+        raw.store.upsertConv(makeConvMeta(id, { cwd: dir }))
         const settled: TurnSettledPayload[] = []
-        const tracker = new ConversationTracker({
-          harness,
-          store,
-          events: {
-            onSummaryChanged: () => {},
-            onInputCommitted: () => {},
-            onAssistantText: () => {},
-            onTurnSettled: (payload) => {
-              settled.push(payload as TurnSettledPayload)
-            },
-          },
-        })
+        const tracker = raw.makeTracker((p) => settled.push(p))
         await tracker.observe(id)
-        const input: ConversationInput = {
-          id: `instant-${caseDir}`,
-          text: 'instant turn question',
-          origin: 'human',
-          createdAt: 1,
-        }
-        faux.setResponses([response])
+
+        const input: ConversationInput = { id: `instant-${label}`, text: 'instant turn question', origin: 'human', createdAt: 1 }
+        raw.faux.setResponses([response])
         tracker.registerInput(id, input)
-        // Same ordering as ConversationInputPipeline.submitFreshInput: register index in submit's
-        // promise continuation (creates tightest possible race against instantaneous settlement).
         const submitted = conv.submit(
-          {
-            type: 'input',
-            content: input.text,
-            entry: { kind: 'helmx.input', data: { id: input.id, text: input.text, origin: 'human', createdAt: 1 } },
-            requestId: input.id,
-          },
+          { type: 'input', content: input.text, entry: { kind: 'helmx.input', data: { id: input.id, text: input.text, origin: 'human', createdAt: 1 } }, requestId: input.id },
           BACKGROUND_CONTEXT,
         )
-        const bound = submitted.then((sub) => tracker.bindSubmission(id, input.id, sub.id as number))
-        await Promise.all([submitted.catch(() => {}), bound])
+        await Promise.all([submitted.catch(() => {}), submitted.then((sub) => tracker.bindSubmission(id, input.id, sub.id as number))])
         await conv.waitForIdle(BACKGROUND_CONTEXT).catch(() => {})
         await tracker.waitTurnSettled(id)
 
         const outcomes = settled.filter((s) => s.conversation.id === id)
-        assert.equal(outcomes.length, 1, `${caseDir}: turn settled exactly once`)
-        const payload = outcomes[0]!
-        assert.ok(payload !== undefined, `${caseDir}: settlement arrived`)
-        assert.equal(payload.outcome, expectedOutcome)
-        assert.deepEqual(
-          payload.inputs.map((i) => i.id),
-          [input.id],
-          `${caseDir}: instantaneous ${expectedOutcome} turn must include this input once (no loss, no duplication)`,
-        )
-        // Zero leftover indices or tracking entries after settlement (late bind must not taint takeConsumed).
-        const { mirrors } = tracker.core
-        assert.equal(mirrors.get(id)?.trackedInputs.size ?? 0, 0, `${caseDir}: tracking entries cleaned up`)
-        assert.equal(mirrors.get(id)?.submissionIndex.size ?? 0, 0, `${caseDir}: index entries cleaned up`)
-        assert.equal(mirrors.get(id)?.consumedInputs === undefined, true, `${caseDir}: consumed set cleaned up`)
+        assert.ok(outcomes.length === 1 && outcomes[0]!.outcome === expectedOutcome)
+        assert.deepEqual(outcomes[0]!.inputs.map((i) => i.id), [input.id])
+        const mirror = tracker.core.mirrors.get(id)
+        assert.ok((mirror?.trackedInputs.size ?? 0) === 0 && (mirror?.submissionIndex.size ?? 0) === 0 && mirror?.consumedInputs === undefined)
       } finally {
-        await harness.close(BACKGROUND_CONTEXT)
-        await store.close()
-        await database.close()
+        await raw.close()
       }
     }
-
-    // Instant completion (no streaming deltas): only the generator request-phase generation commit happens between run start and end -- worst-case window.
-    await runCase('ok', fauxAssistantMessage('instant answer'), 'completed')
-    // Instant failure (like failNoModel on external model error paths: settled snapshot also checks failure.inputs).
-    await runCase('fail', fauxAssistantMessage('x', { errorMessage: 'boom', stopReason: 'error' }), 'failed')
   })
 
-  it('in-flight async adoptInitial never repopulates maps after stopObserving', async () => {
-    const kernel = await openRuntime(join(root, 'stop-no-ghost'))
-    const gate = deferred()
-    try {
-      const started = deferred()
-      kernel.__faux.setResponses([
-        async (_ctx, opts) => {
-          started.resolve()
-          opts?.signal?.addEventListener('abort', () => gate.resolve(), { once: true })
-          if (!opts?.signal?.aborted) await gate.promise
-          return fauxAssistantMessage('unused')
-        },
-      ])
-      void kernel.conversations.submitInput(1, 'in-flight question before stopObserving').catch(() => {})
-      await started.promise
-      await waitFor(() => kernel.conversations.getConversation(1).status === 'working')
-      assert.equal(kernel.conversations.getConversation(1).status, 'working')
-      // Delete conversation (calls stopObserving internally): rotates token so in-flight reads discard results.
-      const conv = await kernel.conversations.createConversation({})
-      await kernel.conversations.deleteConversation(conv.id)
-      const tracker = trackerOf(kernel)
-      assert.equal(tracker.mirrors.has(conv.id), false)
-      assert.equal(tracker.mirrors.get(conv.id)?.runFirstEntry === undefined, true)
-      assert.equal(tracker.mirrors.has(conv.id), false)
-      // Abort must not replace observe token of conversation 1 while still observed.
-      const genBefore = tracker.mirrors.get(1)?.observeGeneration
-      await kernel.conversations.abortConversation(1)
-      await kernel.conversations.waitForIdle(1).catch(() => {})
-      assert.equal(tracker.mirrors.get(1)?.observeGeneration, genBefore)
-    } finally {
-      gate.resolve()
-      await kernel.close()
-    }
+  it('in-flight async adoptInitial never repopulates maps after stopObserving; abort preserves observeGeneration', async (t) => {
+    const k = await openNoResume(t, 'helmx-tracker-noghost-')
+    const turn = holdNextTurn(k, t)
+    void k.conversations.submitInput(1, 'in-flight question before stopObserving').catch(() => {})
+    await turn.started
+    await waitFor(() => k.conversations.getConversation(1).status === 'working')
+
+    const conv = await k.conversations.createConversation({})
+    await k.conversations.deleteConversation(conv.id)
+    const tracker = trackerOf(k)
+    assert.ok(!tracker.mirrors.has(conv.id) && tracker.mirrors.get(conv.id)?.runFirstEntry === undefined)
+
+    const genBefore = tracker.mirrors.get(1)?.observeGeneration
+    await k.conversations.abortConversation(1)
+    await k.conversations.waitForIdle(1).catch(() => {})
+    assert.equal(tracker.mirrors.get(1)?.observeGeneration, genBefore)
   })
 })
 
 describe('settledRuns capacity eviction and stopObserving cleanup', () => {
-  it('late settlement failure after stopObserving does not resurrect counters, errors, or observe tokens', async () => {
-    const kernel = await openRuntime(join(root, 'late-settlement'))
-    try {
-      const conv = await kernel.conversations.createConversation({})
-      const tracker = trackerOf(kernel)
-      let fail!: (error: Error) => void
-      const pending = new Promise<void>((_resolve, reject) => { fail = reject })
-      const original = tracker.events.onTurnSettled
-      tracker.events.onTurnSettled = () => pending
-      try {
-        tracker.emitSettled(conv.id, 'completed', [], undefined)
-        assert.equal((tracker.mirrors.get(conv.id)?.settledInflight ?? 0) > 0, true)
-        tracker.stopObserving(conv.id)
-        fail(new Error('late callback failure'))
-        await pending.catch(() => {})
-        await Promise.resolve()
-        assert.equal(tracker.mirrors.has(conv.id), false)
-        assert.equal(tracker.mirrors.has(conv.id), false)
-        assert.equal(tracker.mirrors.has(conv.id), false)
-      } finally {
-        tracker.events.onTurnSettled = original
-      }
-      await kernel.conversations.deleteConversation(conv.id)
-    } finally {
-      await kernel.close()
-    }
-  })
+  it('late settlement failure after stopObserving never resurrects mirror; capacity 64 eviction & 50x delete leave zero leakage', async (t) => {
+    const k = await openNoResume(t, 'helmx-tracker-cleanup-')
+    const tracker = trackerOf(k)
 
-  it('evicts oldest runKeys synchronously from settledRuns when single-conversation settledRunOrder exceeds 64', async () => {
-    const kernel = await openRuntime(join(root, 'cap-1'))
+    // 1. Late settlement rejection after stopObserving.
+    const lateConv = await k.conversations.createConversation({})
+    let fail!: (err: Error) => void
+    const pending = new Promise<void>((_res, rej) => { fail = rej })
+    const orig = tracker.events.onTurnSettled
+    tracker.events.onTurnSettled = () => pending
     try {
-      const tracker = trackerOf(kernel)
-      const conv = await kernel.conversations.createConversation({})
-      const note = tracker.noteSettledRun
-      for (let taskId = 1; taskId <= 70; taskId += 1) {
-        note(conv.id, `${conv.id}:${taskId}`)
-      }
-      const order = tracker.mirrors.get(conv.id)?.settledRunOrder
-      assert.ok(order !== undefined)
-      assert.equal(order.length, 64, 'capacity capped at 64')
-      assert.equal(order[0], `${conv.id}:7`, 'oldest keys (taskId=1..6) were evicted')
-      assert.equal(order[order.length - 1], `${conv.id}:70`, 'newest key preserved')
-      for (let taskId = 1; taskId <= 6; taskId += 1) {
-        assert.equal(
-          tracker.settledRuns.has(`${conv.id}:${taskId}`),
-          false,
-          `evicted key ${taskId} must not remain in settledRuns`,
-        )
-      }
-      assert.equal(tracker.settledRuns.has(`${conv.id}:7`), true)
-      await kernel.conversations.deleteConversation(conv.id)
+      tracker.emitSettled(lateConv.id, 'completed', [], undefined)
+      assert.ok((tracker.mirrors.get(lateConv.id)?.settledInflight ?? 0) > 0)
+      tracker.stopObserving(lateConv.id)
+      fail(new Error('late callback failure'))
+      await pending.catch(() => {})
+      await Promise.resolve()
+      assert.equal(tracker.mirrors.has(lateConv.id), false)
     } finally {
-      await kernel.close()
+      tracker.events.onTurnSettled = orig
     }
-  })
+    await k.conversations.deleteConversation(lateConv.id)
 
-  it('deleteConversation (stopObserving) cleans up all in-memory mirror state for the conversation', async () => {
-    const kernel = await openRuntime(join(root, 'stop-1'))
-    try {
-      const tracker = trackerOf(kernel)
-      const conv = await kernel.conversations.createConversation({})
-      kernel.__faux.setResponses([fauxAssistantMessage('answer text')])
-      await kernel.conversations.submitInput(conv.id, 'question')
-      await kernel.conversations.waitForIdle(conv.id)
-      assert.ok(tracker.settledRuns.size >= 1, 'settledRuns should contain entry after turn completes')
-      assert.ok(tracker.mirrors.get(conv.id)?.lastSettledRun !== undefined)
-      await kernel.conversations.deleteConversation(conv.id)
-      assert.equal(tracker.settledRuns.size, 0, 'all settledRuns keys for conversation prefix cleaned up')
-      assert.equal(tracker.mirrors.has(conv.id), false)
-      assert.equal(tracker.mirrors.has(conv.id), false)
-      assert.equal(tracker.mirrors.has(conv.id), false)
-      assert.equal(tracker.mirrors.has(conv.id), false)
-      assert.equal(tracker.mirrors.has(conv.id), false)
-      assert.equal(tracker.mirrors.has(conv.id), false)
-      assert.equal(tracker.mirrors.has(conv.id), false)
-      assert.equal(tracker.mirrors.has(conv.id), false)
-    } finally {
-      await kernel.close()
-    }
-  })
+    // 2. Capacity eviction at 64.
+    const capConv = await k.conversations.createConversation({})
+    for (let taskId = 1; taskId <= 70; taskId += 1) tracker.noteSettledRun(capConv.id, `${capConv.id}:${taskId}`)
+    const order = tracker.mirrors.get(capConv.id)?.settledRunOrder
+    assert.ok(order && order.length === 64 && order[0] === `${capConv.id}:7` && order.at(-1) === `${capConv.id}:70`)
+    for (let taskId = 1; taskId <= 6; taskId += 1) assert.equal(tracker.settledRuns.has(`${capConv.id}:${taskId}`), false)
+    assert.equal(tracker.settledRuns.has(`${capConv.id}:7`), true)
+    await k.conversations.deleteConversation(capConv.id)
 
-  it('creating and deleting 50 conversations repeatedly leaves zero residual keys across tracker Maps', async () => {
-    const kernel = await openRuntime(join(root, 'stop-50'))
-    try {
-      const tracker = trackerOf(kernel)
-      for (let i = 0; i < 50; i += 1) {
-        const conv = await kernel.conversations.createConversation({})
-        const note = tracker.noteSettledRun
-        note(conv.id, `${conv.id}:1`)
-        await kernel.conversations.deleteConversation(conv.id)
-      }
-      assert.equal(tracker.settledRuns.size, 0)
-      // All per-conversation Maps are consolidated in mirrors: only observed conversation 1 remains with zero leakage.
-      assert.equal(tracker.mirrors.size, 1)
-      assert.deepEqual(
-        [...tracker.mirrors.keys()],
-        [1],
-        'only conversation 1 remains observed; all 50 deleted conversation mirrors reclaimed',
-      )
-    } finally {
-      await kernel.close()
+    // 3. Completed turn + deleteConversation cleans settledRuns & mirror.
+    const conv = await k.conversations.createConversation({})
+    k.__faux.setResponses([fauxAssistantMessage('answer text')])
+    await k.conversations.submitInput(conv.id, 'question')
+    await k.conversations.waitForIdle(conv.id)
+    assert.ok(tracker.settledRuns.size >= 1 && tracker.mirrors.get(conv.id)?.lastSettledRun !== undefined)
+    await k.conversations.deleteConversation(conv.id)
+    assert.ok(tracker.settledRuns.size === 0 && !tracker.mirrors.has(conv.id))
+
+    // 4. 50 create/delete cycles leave zero residual keys.
+    for (let i = 0; i < 50; i += 1) {
+      const c = await k.conversations.createConversation({})
+      tracker.noteSettledRun(c.id, `${c.id}:1`)
+      await k.conversations.deleteConversation(c.id)
     }
+    assert.equal(tracker.settledRuns.size, 0)
+    assert.deepEqual([...tracker.mirrors.keys()], [1])
   })
 })

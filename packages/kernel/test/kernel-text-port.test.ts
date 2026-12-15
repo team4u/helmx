@@ -1,93 +1,29 @@
-/**
- * Contract tests for KernelRuntime.completeConversationText generic model port:
- * Real KernelRuntime + real SDK (wraps faux provider streamSimple to capture actual
- * requests (context, options); verifies Models.completeSimple internally collapses
- * systemPrompt/tools into the leading system message before calling
- * provider.streamSimple(model, transcript, options), keeping maxTokens in options).
- *
- * Coverage:
- * - maxTokens passes in request options (provider arg 3) while transcript (Context) omits
- *   maxTokens and tools (single-shot request with no tools);
- * - both systemPrompt and user text are globally redacted (stash secrets never reach model input);
- * - returned output is also globally redacted;
- * - conversation model override takes precedence over global model (distinct providers confirm routing);
- * - non-'stop' stopReason (error/length) rejects explicitly;
- * - missing conversation / unconfigured model throws as expected; pre-aborted signal rejects immediately.
- *
- * Runner: tsx --test; every test specifies timeout: 60_000 to guard against deadlocks.
- */
-
-import { createModels } from '@earendil-works/pi-ai/models'
+import { createModels, type Provider } from '@earendil-works/pi-ai/models'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
-import type { Provider } from '@earendil-works/pi-ai/models'
 import type { TranscriptContext } from '@earendil-works/pi-ai'
 import { HelmxError } from '@helmx/protocol'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import { KernelRuntime } from '../src/runtime/index.js'
-import { createPlatform } from '@helmx/platform'
-import { createEnvFabric } from '@helmx/envfabric'
+import { type CleanupRegistrar } from './helpers.js'
+import { openTestRuntime } from './helpers/runtime-fixture.js'
 
-let rootDir: string
+interface Captured { context: TranscriptContext; maxTokens: number | undefined; signal: AbortSignal | undefined }
 
-beforeAll(() => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-kernel-text-port-'))
-})
+const transcriptText = (ctx: TranscriptContext) =>
+  ctx.messages.map((m) => (typeof m.content === 'string' ? m.content : m.content.map((b) => (b.type === 'text' ? b.text : '')).join(''))).join('\n')
 
-afterAll(() => {
-  rmSync(rootDir, { recursive: true, force: true })
-})
-
-/** Captures arguments passed to provider.streamSimple (actual SDK invocation path). */
-interface Captured {
-  context: TranscriptContext
-  maxTokens: number | undefined
-  signal: AbortSignal | undefined
-}
-
-/** Extracts all text across transcript messages (system + message text blocks). */
-function transcriptText(context: TranscriptContext): string {
-  return context.messages
-    .map((m) =>
-      typeof m.content === 'string'
-        ? m.content
-        : m.content.map((b) => (b.type === 'text' ? b.text : '')).join(''),
-    )
-    .join('\n')
-}
-
-/**
- * Wraps faux provider to capture (context, options) on streamSimple before delegating.
- * Infers types directly from the original method (Parameters<typeof original>) without `as never`.
- */
 function captureProvider(base: Provider, sink: Captured[]): Provider {
   const original = base.streamSimple.bind(base)
-  const streamSimple = (...args: Parameters<typeof original>) => {
-    sink.push({
-      context: args[1]!,
-      maxTokens: args[2]?.maxTokens,
-      signal: args[2]?.signal,
-    })
-    return original(...args)
+  return {
+    ...base,
+    streamSimple: (...args: Parameters<typeof original>) => {
+      sink.push({ context: args[1]!, maxTokens: args[2]?.maxTokens, signal: args[2]?.signal })
+      return original(...args)
+    },
   }
-  return { ...base, streamSimple }
 }
 
-interface Env {
-  kernel: KernelRuntime
-  /** Captured requests for fauxA (global model). */
-  capturedA: Captured[]
-  /** Captured requests for fauxB (conversation override). */
-  capturedB: Captured[]
-  fauxA: ReturnType<typeof fauxProvider>
-  fauxB: ReturnType<typeof fauxProvider>
-  close(): Promise<void>
-}
-
-async function openEnv(options: { model?: string } = {}): Promise<Env> {
+async function openEnv(t: CleanupRegistrar, model = 'faux/faux-1') {
   const models = createModels()
   const capturedA: Captured[] = []
   const capturedB: Captured[] = []
@@ -95,212 +31,88 @@ async function openEnv(options: { model?: string } = {}): Promise<Env> {
   const fauxB = fauxProvider({ provider: 'faux-b', models: [{ id: 'override-model' }] })
   models.setProvider(captureProvider(fauxA.provider, capturedA))
   models.setProvider(captureProvider(fauxB.provider, capturedB))
-  const kernel = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: join(rootDir, `d-${Math.random().toString(36).slice(2)}`),
-    cwd: rootDir,
-    model: options.model ?? 'faux/faux-1',
-    models: models as never,
-    autoResume: false,
-  })
-  return {
-    kernel,
-    capturedA,
-    capturedB,
-    fauxA,
-    fauxB,
-    async close() {
-      await kernel.close()
-    },
-  }
+  const kernel = await openTestRuntime(t, { prefix: 'helmx-kernel-text-port-', model, models: models as never, autoResume: false })
+  return { kernel, capturedA, capturedB, fauxA, fauxB }
 }
 
 describe('completeConversationText (generic kernel model port)', () => {
-  it('passes maxTokens in request options; transcript omits maxTokens/tools; systemPrompt and text reach model input', async () => {
-    const env = await openEnv()
-    try {
-      env.fauxA.setResponses([fauxAssistantMessage('plain output')])
-      const text = await env.kernel.conversations.completeConversationText({
-        conversationId: 1,
-        systemPrompt: 'SYS-PROMPT-MARKER',
-        text: 'USER-TEXT-MARKER',
-        maxTokens: 640,
-      })
-      assert.equal(text, 'plain output')
-      assert.equal(env.capturedA.length, 1)
-      const captured = env.capturedA[0]!
-      // maxTokens passes through provider options (3rd arg), not Context fields.
-      assert.equal(captured.maxTokens, 640)
-      // normalizeContext output contains messages only, without maxTokens or tools.
-      const contextRecord = captured.context as unknown as Record<string, unknown>
-      assert.equal('maxTokens' in contextRecord, false, 'Context must not contain maxTokens')
-      assert.equal('tools' in contextRecord, false, 'Context must not contain tools (toolless single-shot request)')
-      // systemPrompt collapses into leading system message; user text follows in subsequent message.
-      const full = transcriptText(captured.context)
-      assert.ok(full.includes('SYS-PROMPT-MARKER'), 'systemPrompt reaches model input')
-      assert.ok(full.includes('USER-TEXT-MARKER'), 'user text reaches model input')
-    } finally {
-      await env.close()
-    }
+  it('passes maxTokens in options (omitted from Context along with tools), routes systemPrompt/text, and redacts input+output', async (t) => {
+    const env = await openEnv(t)
+    env.fauxA.setResponses([fauxAssistantMessage('plain output')])
+    assert.equal(await env.kernel.conversations.completeConversationText({
+      conversationId: 1, systemPrompt: 'SYS-PROMPT-MARKER', text: 'USER-TEXT-MARKER', maxTokens: 640,
+    }), 'plain output')
+    const c0 = env.capturedA[0]!
+    assert.equal(c0.maxTokens, 640)
+    const ctxRec = c0.context as unknown as Record<string, unknown>
+    assert.equal('maxTokens' in ctxRec, false)
+    assert.equal('tools' in ctxRec, false)
+    const full0 = transcriptText(c0.context)
+    assert.ok(full0.includes('SYS-PROMPT-MARKER') && full0.includes('USER-TEXT-MARKER'))
+
+    // Redaction on both input and output
+    env.kernel.stash.addRedaction('SECRET-INPUT-42')
+    env.kernel.stash.addRedaction('SECRET-OUTPUT-99')
+    env.fauxA.setResponses([fauxAssistantMessage('result contains SECRET-OUTPUT-99')])
+    const redacted = await env.kernel.conversations.completeConversationText({
+      conversationId: 1, systemPrompt: 'hint SECRET-INPUT-42', text: 'snap SECRET-INPUT-42',
+    })
+    assert.ok(!redacted.includes('SECRET-OUTPUT-99') && redacted.includes('[REDACTED'))
+    const full1 = transcriptText(env.capturedA[1]!.context)
+    assert.ok(!full1.includes('SECRET-INPUT-42') && full1.includes('[REDACTED'))
   })
 
-  it('input/output redaction: secrets in systemPrompt/text never enter model; output secrets are redacted', async () => {
-    const env = await openEnv()
-    try {
-      env.kernel.stash.addRedaction('SECRET-INPUT-42')
-      env.kernel.stash.addRedaction('SECRET-OUTPUT-99')
-      env.fauxA.setResponses([fauxAssistantMessage('result contains SECRET-OUTPUT-99')])
-      const text = await env.kernel.conversations.completeConversationText({
-        conversationId: 1,
-        systemPrompt: 'system hint contains SECRET-INPUT-42',
-        text: 'snapshot contains SECRET-INPUT-42',
-      })
-      assert.ok(!text.includes('SECRET-OUTPUT-99'), 'returned output undergoes global redaction')
-      assert.ok(text.includes('[REDACTED') || !text.includes('SECRET'), 'output retains redaction marker')
-      const full = transcriptText(env.capturedA[0]!.context)
-      assert.ok(!full.includes('SECRET-INPUT-42'), 'secrets in systemPrompt and text never enter model input')
-      assert.ok(full.includes('[REDACTED') || !full.includes('SECRET-INPUT'), 'model input contains redaction marker')
-    } finally {
-      await env.close()
-    }
+  it('routes conversation & explicit model overrides and enforces disabled-model checks', async (t) => {
+    const env = await openEnv(t)
+    const conv = await env.kernel.conversations.createConversation({ title: 'override' })
+    await env.kernel.conversations.updateConversation(conv.id, { model: 'faux-b/override-model' })
+    env.fauxB.setResponses([fauxAssistantMessage('from override model'), fauxAssistantMessage('from explicit model')])
+
+    assert.equal(await env.kernel.conversations.completeConversationText({ conversationId: conv.id, systemPrompt: 's', text: 't', maxTokens: 512 }), 'from override model')
+    assert.equal(env.capturedB.length, 1)
+    assert.equal(env.capturedB[0]!.maxTokens, 512)
+    assert.equal(env.capturedA.length, 0)
+
+    assert.equal(await env.kernel.conversations.completeConversationText({ conversationId: 1, model: 'faux-b/override-model', systemPrompt: 's', text: 't' }), 'from explicit model')
+    assert.equal(env.capturedB.length, 2)
+    assert.equal(env.capturedA.length, 0)
+
+    await env.kernel.models.setDisabledModels('faux-b', ['override-model'])
+    await assert.rejects(
+      env.kernel.conversations.completeConversationText({ conversationId: 1, model: 'faux-b/override-model', systemPrompt: 's', text: 't' }),
+      (e: unknown) => e instanceof HelmxError && e.code === 'model_disabled',
+    )
   })
 
-  it('conversation model override takes precedence over global model and routes to override provider', async () => {
-    const env = await openEnv()
-    try {
-      const conv = await env.kernel.conversations.createConversation({ title: 'override' })
-      await env.kernel.conversations.updateConversation(conv.id, { model: 'faux-b/override-model' })
-      env.fauxB.setResponses([fauxAssistantMessage('from override model')])
-      const text = await env.kernel.conversations.completeConversationText({
-        conversationId: conv.id,
-        systemPrompt: 's',
-        text: 't',
-        maxTokens: 512,
-      })
-      assert.equal(text, 'from override model')
-      assert.equal(env.capturedB.length, 1, 'request hits override provider')
-      assert.equal(env.capturedB[0]!.maxTokens, 512)
-      assert.equal(env.capturedA.length, 0, 'does not fall back to global model')
-    } finally {
-      await env.close()
-    }
-  })
-
-  it('rejects stopReason=error explicitly without returning partial text', async () => {
-    const env = await openEnv()
-    try {
-      env.fauxA.setResponses([fauxAssistantMessage('partial text', { stopReason: 'error' })])
+  it('rejects error/length stopReasons, missing conv (404), pre-aborted signal, and unconfigured global model', async (t) => {
+    const env = await openEnv(t)
+    for (const stopReason of ['error', 'length'] as const) {
+      env.fauxA.setResponses([fauxAssistantMessage('partial', { stopReason })])
       await assert.rejects(
         env.kernel.conversations.completeConversationText({ conversationId: 1, systemPrompt: 's', text: 't' }),
-        (e: unknown) => {
-          assert.ok(e instanceof HelmxError)
-          assert.equal(e.code, 'model_completion_unavailable')
-          assert.ok(e.message.includes('error'))
-          return true
-        },
+        (e: unknown) => e instanceof HelmxError && e.code === 'model_completion_unavailable' && (stopReason !== 'error' || e.message.includes('error')),
       )
-    } finally {
-      await env.close()
     }
-  })
 
-  it('rejects stopReason=length identically', async () => {
-    const env = await openEnv()
-    try {
-      env.fauxA.setResponses([fauxAssistantMessage('truncated text', { stopReason: 'length' })])
-      await assert.rejects(
-        env.kernel.conversations.completeConversationText({ conversationId: 1, systemPrompt: 's', text: 't' }),
-        (e: unknown) => {
-          assert.ok(e instanceof HelmxError)
-          assert.equal(e.code, 'model_completion_unavailable')
-          return true
-        },
-      )
-    } finally {
-      await env.close()
-    }
-  })
+    await assert.rejects(
+      env.kernel.conversations.completeConversationText({ conversationId: 999_999, systemPrompt: 's', text: 't' }),
+      (e: unknown) => e instanceof HelmxError && e.code === 'not_found',
+    )
+    const callsBefore = env.capturedA.length
+    const ac = new AbortController()
+    ac.abort()
+    await assert.rejects(env.kernel.conversations.completeConversationText({ conversationId: 1, systemPrompt: 's', text: 't', signal: ac.signal }))
+    assert.equal(env.capturedA.length, callsBefore)
 
-  it('missing conversation returns 404; pre-aborted signal rejects immediately without sending request', async () => {
-    const env = await openEnv()
-    try {
-      await assert.rejects(
-        env.kernel.conversations.completeConversationText({ conversationId: 999_999, systemPrompt: 's', text: 't' }),
-        (e: unknown) => {
-          assert.ok(e instanceof HelmxError)
-          assert.equal(e.code, 'not_found')
-          return true
-        },
-      )
-      const controller = new AbortController()
-      controller.abort()
-      await assert.rejects(
-        env.kernel.conversations.completeConversationText({ conversationId: 1, systemPrompt: 's', text: 't', signal: controller.signal }),
-        () => true,
-      )
-      assert.equal(env.capturedA.length, 0, 'pre-aborted signal must not start any request')
-    } finally {
-      await env.close()
-    }
-  })
-
-  it('explicit model parameter overrides conversation/Profile/global model and enforces model lookup/disabled checks', async () => {
-    const env = await openEnv()
-    try {
-      env.fauxB.setResponses([fauxAssistantMessage('from explicit model')])
-      const text = await env.kernel.conversations.completeConversationText({
-        conversationId: 1,
-        model: 'faux-b/override-model',
-        systemPrompt: 's',
-        text: 't',
-      })
-      assert.equal(text, 'from explicit model')
-      assert.equal(env.capturedA.length, 0, 'global/conversation model must not be called when explicit model is given')
-      assert.equal(env.capturedB.length, 1, 'explicit model provider receives the call')
-      await env.kernel.models.setDisabledModels('faux-b', ['override-model'])
-      await assert.rejects(
-        env.kernel.conversations.completeConversationText({
-          conversationId: 1,
-          model: 'faux-b/override-model',
-          systemPrompt: 's',
-          text: 't',
-        }),
-        (e: unknown) => {
-          assert.ok(e instanceof HelmxError)
-          assert.equal(e.code, 'model_disabled')
-          return true
-        },
-      )
-    } finally {
-      await env.close()
-    }
-  })
-
-  it('throws as expected when global model is unconfigured without silently switching to another registered model', async () => {
+    // Unconfigured global model never falls back to another registered provider
     const models = createModels()
     const fauxB = fauxProvider({ provider: 'faux-b', models: [{ id: 'other' }] })
     models.setProvider(fauxB.provider)
-    const kernel = await KernelRuntime.open({
-      execution: createEnvFabric,
-      platform: createPlatform,
-      dataDir: join(rootDir, `bare-${Math.random().toString(36).slice(2)}`),
-      cwd: rootDir,
-      models: models as never,
-      autoResume: false,
-    })
-    try {
-      await assert.rejects(
-        kernel.conversations.completeConversationText({ conversationId: 1, systemPrompt: 's', text: 't' }),
-        (e: unknown) => {
-          assert.ok(e instanceof HelmxError)
-          assert.equal(e.code, 'model_not_configured')
-          return true
-        },
-      )
-      assert.equal(fauxB.state.callCount, 0, 'never silently falls back to another registered model')
-    } finally {
-      await kernel.close()
-    }
+    const bare = await openTestRuntime(t, { prefix: 'helmx-kernel-text-bare-', models: models as never, autoResume: false })
+    await assert.rejects(
+      bare.conversations.completeConversationText({ conversationId: 1, systemPrompt: 's', text: 't' }),
+      (e: unknown) => e instanceof HelmxError && e.code === 'model_not_configured',
+    )
+    assert.equal(fauxB.state.callCount, 0)
   })
 })

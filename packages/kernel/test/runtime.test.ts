@@ -1,403 +1,292 @@
 /**
  * KernelRuntime core lifecycle integration tests: completion/failure/abort states, busy followUp,
  * restart recovery, SSE snapshot + seq ordering, start/close concurrency, FTS migration,
- * node cwd isolation, SQLite turns pagination, and LateBound forward-reference contract.
+ * node cwd isolation, SQLite turns pagination, fork lineage, and LateBound contract.
  */
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { HelmxError, type HelmxEventFrame, type HelmxSnapshot, type TurnSettledPayload } from '@helmx/protocol'
+import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'vitest'
-import assert from 'node:assert/strict'
-import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase } from '../src/runtime/sqlite.js'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { FileNotFoundError } from '@helmx/env-io'
-import { HelmxStore } from '../src/runtime/store.js'
+import { HelmxError, type HelmxEventFrame, type HelmxSnapshot } from '@helmx/protocol'
 import { LateBound } from '../src/runtime/late-bound.js'
+import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase } from '../src/runtime/sqlite.js'
+import { HelmxStore } from '../src/runtime/store.js'
 import { assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
-import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { collectSettled } from './helpers/conv-fixture.js'
 import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
+import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 
 function withRawDb<T>(dbPath: string, fn: (db: DatabaseSync) => T, readOnly = false): T {
   const db = readOnly ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath)
-  try {
-    return fn(db)
-  } finally {
-    db.close()
-  }
+  try { return fn(db) } finally { db.close() }
 }
 
 describe('KernelRuntime basic lifecycle', () => {
-  it('auto-creates root #1 (deletable); 5-state idle; profiles ensureDefault ready', async (t) => {
+  it('auto-creates root #1 (deletable), ensures assistant profile, handles completion/auto-title/attachments/error', async (t) => {
     const kernel = await openTestRuntime(t)
     const convs = kernel.conversations.listConversations()
     assert.equal(convs.length, 1)
-    assert.ok(convs[0])
-    assert.equal(convs[0].id, 1)
-    assert.equal(convs[0].profileId, 'assistant')
-    assert.equal(convs[0].status, 'idle')
-    // Standard conversation semantics: no ID-level deletion exemption
-    await kernel.conversations.deleteConversation(1)
-    assert.equal(kernel.conversations.listConversations().length, 0)
-    // ensureDefault created the assistant profile
-    const profiles = await kernel.services.profiles.list()
-    assert.ok(profiles.some((p) => p.id === 'assistant'))
-  })
+    assert.deepEqual([convs[0]!.id, convs[0]!.profileId, convs[0]!.status], [1, 'assistant', 'idle'])
+    assert.ok((await kernel.services.profiles.list()).some((p) => p.id === 'assistant'))
 
-  it('faux completion path: turn_settled completed, unread/done, auto-generated title', async (t) => {
-    const kernel = await openTestRuntime(t)
+    // Completion, unread/done, auto-title
     kernel.__faux.setResponses([
       fauxAssistantMessage('你好, here is the answer.'),
       fauxAssistantMessage('new conversation answer'),
+      fauxAssistantMessage('received image'),
+      fauxAssistantMessage('x', { errorMessage: 'boom', stopReason: 'error' }),
     ])
-    const { submissionId } = await kernel.conversations.submitInput(1, 'please say hello')
-    assert.ok(submissionId)
+    assert.ok((await kernel.conversations.submitInput(1, 'please say hello')).submissionId)
     await kernel.conversations.waitForIdle(1)
+    const conv1 = kernel.conversations.getConversation(1)
+    assert.deepEqual([conv1.status, conv1.unread, conv1.title], ['done', true, 'person assist'])
+    assert.equal(await kernel.conversations.getLastAssistantText(1), '你好, here is the answer.')
+
     const fresh = await kernel.conversations.createConversation({})
     await kernel.conversations.submitInput(fresh.id, '```code```\nplease say hello\nline two')
     await kernel.conversations.waitForIdle(fresh.id)
-    const conv = kernel.conversations.getConversation(1)
-    assert.equal(conv.status, 'done')
-    assert.equal(conv.unread, true)
-    assert.equal(conv.title, 'person assist')
     const freshConv = kernel.conversations.getConversation(fresh.id)
     assert.equal(freshConv.title, 'please say hello line two'.slice(0, 36))
     assert.equal(freshConv.completionSeq, 1)
-    assert.equal(await kernel.conversations.getLastAssistantText(1), '你好, here is the answer.')
-  })
 
-  it('attachment-only first input derives conversation title from first attachment filename', async (t) => {
-    const kernel = await openTestRuntime(t)
-    kernel.__faux.setResponses([fauxAssistantMessage('received image')])
-    const created = await kernel.conversations.createConversation({ title: '' })
-    const art = await kernel.artifacts.writeUploaded(created.id, {
-      name: 'screenshot-ux.png',
-      mimeType: 'image/png',
-      bytes: Uint8Array.from([137, 80, 78, 71]),
+    // Attachment-only first input derives title from filename
+    const attConv = await kernel.conversations.createConversation({ title: '' })
+    const art = await kernel.artifacts.writeUploaded(attConv.id, {
+      name: 'screenshot-ux.png', mimeType: 'image/png', bytes: Uint8Array.from([137, 80, 78, 71]),
     })
-    await kernel.conversations.submitInput(created.id, '', { attachments: [art.id] })
-    await kernel.conversations.waitForIdle(created.id)
-    assert.equal(kernel.conversations.getConversation(created.id)?.title, 'screenshot-ux.png')
+    await kernel.conversations.submitInput(attConv.id, '', { attachments: [art.id] })
+    await kernel.conversations.waitForIdle(attConv.id)
+    assert.equal(kernel.conversations.getConversation(attConv.id)?.title, 'screenshot-ux.png')
+
+    // Failure path maps to error status
+    await kernel.conversations.submitInput(fresh.id, 'trigger failure')
+    await kernel.conversations.waitForIdle(fresh.id).catch(() => {})
+    assert.equal(kernel.conversations.getConversation(fresh.id).status, 'error')
+
+    // Root #1 has no deletion exemption
+    await kernel.conversations.deleteConversation(1)
+    assert.equal(kernel.conversations.listConversations().some((c) => c.id === 1), false)
   })
 
-  it('failure path: runFailure maps to error status; turn_settled failed keeps exact inputs', async (t) => {
+  it('abort path settles once and idle abort is no-op; followUp while busy keeps inputs and FTS entryId', async (t) => {
     const kernel = await openTestRuntime(t)
-    kernel.__faux.setResponses([fauxAssistantMessage('x', { errorMessage: 'boom', stopReason: 'error' })])
-    await kernel.conversations.submitInput(1, 'trigger failure')
-    await kernel.conversations.waitForIdle(1).catch(() => {})
-    assert.equal(kernel.conversations.getConversation(1).status, 'error')
-  })
-
-  it('abort path: aborting in-flight tool settles once; idle abort never fabricates settlement', async (t) => {
-    const kernel = await openTestRuntime(t)
+    const settled = await collectSettled(kernel, 'test:abort')
     kernel.__faux.setResponses([
       fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 5 && echo done' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('unneeded second answer'),
     ])
-    const settled: TurnSettledPayload[] = []
-    await kernel.plugins.register({
-      id: 'test:abort',
-      definePlugin(ctx) {
-        ctx.hook.onTurnSettled((p) => { settled.push(p) })
-      },
-    })
     void kernel.conversations.submitInput(1, 'question to abort').catch(() => {})
-    await waitFor(() => kernel.conversations.getConversation(1).status === 'working', {
-      timeoutMs: 5_000,
-      intervalMs: 10,
-    })
-    assert.equal(kernel.conversations.getConversation(1).status, 'working')
+    await waitFor(() => kernel.conversations.getConversation(1).status === 'working', { timeoutMs: 5_000, intervalMs: 10 })
     await kernel.conversations.abortConversation(1)
     await kernel.conversations.waitForIdle(1).catch(() => {})
-    const conv = kernel.conversations.getConversation(1)
-    assert.equal(conv.status, 'idle')
-    assert.equal(conv.completionSeq, 1)
+    assert.deepEqual([kernel.conversations.getConversation(1).status, kernel.conversations.getConversation(1).completionSeq], ['idle', 1])
     assert.equal(settled.length, 1)
     assert.equal(settled[0]?.outcome, 'aborted')
-    // Aborting again while idle triggers no second settlement.
+
     await kernel.conversations.abortConversation(1)
     assert.equal(kernel.conversations.getConversation(1).completionSeq, 1)
     assert.equal(settled.length, 1)
-  })
-})
 
-describe('busy origins and followUp', () => {
-  it('followUp while busy never drops input; turn_settled inputs match origins accurately', async (t) => {
-    const kernel = await openTestRuntime(t)
+    // followUp while busy never drops input & FTS records valid entryId
     kernel.__faux.setResponses([fauxAssistantMessage('answer a'), fauxAssistantMessage('answer second')])
     await kernel.conversations.submitInput(1, 'a', { origin: 'human' })
-    const second = await kernel.conversations.submitInput(1, 'second', { origin: 'agent' })
-    assert.ok(second.submissionId)
+    assert.ok((await kernel.conversations.submitInput(1, 'second', { origin: 'agent' })).submissionId)
     await kernel.conversations.waitForIdle(1)
     assert.equal(kernel.conversations.getConversation(1).status, 'done')
     const { hits } = await kernel.conversations.search('second')
-    assert.ok(hits.length >= 1)
-    assert.equal(typeof hits[0]?.entryId, 'number')
-    assert.ok(Number.isSafeInteger(hits[0]?.entryId) && hits[0]!.entryId! > 0)
+    assert.ok(hits.length >= 1 && Number.isSafeInteger(hits[0]?.entryId) && hits[0]!.entryId! > 0)
   })
 })
 
-describe('restart recovery', () => {
-  it('reopening preserves conversations/titles/seq/event seq; deleted #1 stays tombstoned', async (t) => {
-    const dir = await useTempDir(t, 'helmx-runtime-restart-')
-    const kernel = await openRuntime(dir)
-    kernel.__faux.setResponses([fauxAssistantMessage('pre-restart answer')])
-    const fresh = await kernel.conversations.createConversation({})
-    await kernel.conversations.submitInput(fresh.id, 'pre-restart question')
-    await kernel.conversations.waitForIdle(fresh.id)
-    const seqBefore = kernel.conversations.getConversation(fresh.id).stateChangeSeq
-    const eventSeqBefore = kernel.events.seq
-    await kernel.close()
+describe('restart recovery & event stream', () => {
+  it('reopening preserves conversations/titles/seq/FTS; deleted #1 stays tombstoned', async (t) => {
+    const dir = useTempDir(t, 'helmx-runtime-restart-')
+    const k1 = await openRuntime(dir)
+    k1.__faux.setResponses([fauxAssistantMessage('pre-restart answer')])
+    const fresh = await k1.conversations.createConversation({})
+    await k1.conversations.submitInput(fresh.id, 'pre-restart question')
+    await k1.conversations.waitForIdle(fresh.id)
+    const seqBefore = k1.conversations.getConversation(fresh.id).stateChangeSeq
+    const eventSeqBefore = k1.events.seq
+    await k1.close()
 
-    const kernel2 = await openTestRuntime(t, { dir })
-    const conv = kernel2.conversations.getConversation(fresh.id)
-    assert.equal(conv.title, 'pre-restart question')
-    assert.equal(conv.stateChangeSeq, seqBefore)
-    assert.ok(kernel2.events.seq >= eventSeqBefore)
-    // Initial conversation #1 does not resurrect after deletion + restart (tombstone works; no ID exemption)
-    await kernel2.conversations.deleteConversation(1)
-    const kernel3 = await openRuntime(dir)
+    const k2 = await openTestRuntime(t, { dir })
+    assert.equal(k2.conversations.getConversation(fresh.id).title, 'pre-restart question')
+    assert.equal(k2.conversations.getConversation(fresh.id).stateChangeSeq, seqBefore)
+    assert.ok(k2.events.seq >= eventSeqBefore)
+
+    await k2.conversations.deleteConversation(1)
+    const k3 = await openRuntime(dir)
     try {
-      assert.equal(
-        kernel3.conversations.listConversations().some((c) => c.id === 1),
-        false,
-        'deleted initial conversation must not reappear after restart',
-      )
-      assert.equal(
-        kernel3.conversations.listConversations().some((c) => c.id === fresh.id),
-        true,
-        'normal conversations remain intact',
-      )
+      const ids = k3.conversations.listConversations().map((c) => c.id)
+      assert.equal(ids.includes(1), false)
+      assert.equal(ids.includes(fresh.id), true)
     } finally {
-      await kernel3.close()
+      await k3.close()
     }
-    // FTS remains searchable across restarts
-    const { hits } = await kernel2.conversations.search('pre-restart question')
-    assert.ok(hits.length >= 1)
-    assert.equal(typeof hits[0]?.entryId, 'number')
-    assert.ok(Number.isSafeInteger(hits[0]?.entryId) && hits[0]!.entryId! > 0)
-    // Non-root conversations remain submittable after recovery.
-    kernel2.__faux.setResponses([fauxAssistantMessage('post-restart answer')])
-    await kernel2.conversations.submitInput(fresh.id, 'post-restart question')
-    await kernel2.conversations.waitForIdle(fresh.id)
-    assert.equal(await kernel2.conversations.getLastAssistantText(fresh.id), 'post-restart answer')
-  })
-})
 
-describe('Event stream snapshot + seq race (real kernel)', () => {
-  it('handshake snapshot frame comes first followed strictly by deltas with seq > snapshot.seq', async (t) => {
+    const { hits } = await k2.conversations.search('pre-restart question')
+    assert.ok(hits.length >= 1 && Number.isSafeInteger(hits[0]?.entryId) && hits[0]!.entryId! > 0)
+    k2.__faux.setResponses([fauxAssistantMessage('post-restart answer')])
+    await k2.conversations.submitInput(fresh.id, 'post-restart question')
+    await k2.conversations.waitForIdle(fresh.id)
+    assert.equal(await k2.conversations.getLastAssistantText(fresh.id), 'post-restart answer')
+  })
+
+  it('event stream handshake snapshot comes first followed strictly by deltas with seq > snapshot.seq', async (t) => {
     const kernel = await openTestRuntime(t)
     const sink = new RecordingEventSink()
     const handle = kernel.events.openStream(sink)
     kernel.events.publish('notification', { level: 'info', title: 'race event' })
-    assert.equal(sink.frames.length, 0, 'nothing reaches the sink before the handshake is written')
+    assert.equal(sink.frames.length, 0)
     assert.equal(startStream(handle, sink), true)
     assert.deepEqual(sink.names(), ['snapshot', 'notification'])
     const snapshot = sink.frames[0]!.data as HelmxSnapshot
-    assert.ok(Array.isArray(snapshot.conversations))
     const delta = sink.frames[1]!.data as HelmxEventFrame
-    assert.ok(delta.seq > snapshot.seq)
-    assert.equal(delta.event.type, 'notification')
+    assert.ok(Array.isArray(snapshot.conversations) && delta.seq > snapshot.seq && delta.event.type === 'notification')
     handle.close()
   })
 })
 
-describe('KernelRuntime start and close concurrency', () => {
-  it('start() clears single-flight promise on failure so retries start a fresh attempt', async (t) => {
-    const kernel = await openTestRuntime(t, { useFaux: false, autoResume: false })
+describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node isolation', () => {
+  it('start() clears single-flight promise on failure; close() awaits in-flight start()', async (t) => {
+    const k1 = await openTestRuntime(t, { useFaux: false, autoResume: false })
     let startCalls = 0
-    const host = kernel.plugins as unknown as { start: () => Promise<void> }
-    const origStart = host.start.bind(kernel.plugins)
+    const host = k1.plugins as unknown as { start: () => Promise<void> }
+    const origStart = host.start.bind(k1.plugins)
     host.start = async () => {
-      startCalls += 1
-      if (startCalls === 1) throw new Error('first startup failure')
+      if (++startCalls === 1) throw new Error('first startup failure')
       await origStart()
     }
-    await assert.rejects(kernel.start(), /first startup failure/)
-    assert.equal(startCalls, 1)
-    await kernel.start()
-    assert.equal(startCalls, 2, 'retry must invoke pluginHost.start again rather than returning cached rejection')
-  })
+    await assert.rejects(k1.start(), /first startup failure/)
+    await k1.start()
+    assert.equal(startCalls, 2)
 
-  it('close() awaits in-flight start() convergence before stopping services', async (t) => {
-    const kernel = await openTestRuntime(t, { useFaux: false, autoResume: false })
+    const k2 = await openTestRuntime(t, { useFaux: false, autoResume: false })
     const order: string[] = []
-    const startEntered = deferred()
-    const startGate = deferred()
-    await kernel.plugins.register({
+    const startEntered = deferred(), startGate = deferred()
+    await k2.plugins.register({
       id: 'test:slow-start',
       definePlugin(ctx) {
         ctx.service({
           id: 'svc',
-          async start() {
-            order.push('start-begin')
-            startEntered.resolve()
-            await startGate.promise
-            order.push('start-end')
-          },
+          async start() { order.push('start-begin'); startEntered.resolve(); await startGate.promise; order.push('start-end') },
           stop() { order.push('stop') },
         })
       },
     })
-    const starting = kernel.start()
+    const starting = k2.start()
     await startEntered.promise
-    const closing = kernel.close()
+    const closing = k2.close()
     startGate.resolve()
     await assertRejectsCode(() => starting, 'runtime_closed', 503)
     await closing
-    assert.equal(kernel.started, false, 'a start() that raced close() must never report started')
-    assert.deepEqual(
-      order,
-      ['start-begin', 'start-end', 'stop'],
-      'teardown must wait for start to finish before stopping services',
-    )
+    assert.equal(k2.started, false)
+    assert.deepEqual(order, ['start-begin', 'start-end', 'stop'])
   })
 
-  it('startup auto-rebuilds FTS once on legacy DDL and skips rebuild on steady-state restarts', async (t) => {
-    const dir = await useTempDir(t, 'helmx-runtime-fts-')
+  it('startup auto-rebuilds FTS once on legacy DDL, skips steady-state rebuild, and fails closed on missing mirror', async (t) => {
+    const dir = useTempDir(t, 'helmx-runtime-fts-')
     const dbPath = join(dir, 'state.sqlite')
-    // 1. Create real conversations with Chinese messages and close cleanly.
     const k1 = await openRuntime(dir)
     let convId = 0
     try {
-      const conv = await k1.conversations.createConversation({ title: '数据库排障指南' })
-      convId = conv.id
-      k1.__faux.setResponses([
-        fauxAssistantMessage('排查确认是数据库连接池超时导致登录失败，建议调大上限。'),
-      ])
+      convId = (await k1.conversations.createConversation({ title: '数据库排障指南' })).id
+      k1.__faux.setResponses([fauxAssistantMessage('排查确认是数据库连接池超时导致登录失败，建议调大上限。')])
       await k1.conversations.submitInput(convId, '帮我定位数据库连接池和登录报错原因')
       await k1.conversations.waitForIdle(convId)
     } finally {
       await k1.close()
     }
 
-    // 2. Drop only the derived helmx_conversation_fts table (leaving pi_* tables untouched).
     withRawDb(dbPath, (raw) => {
       raw.exec('DROP TABLE helmx_conversation_fts')
       raw.exec(`DELETE FROM helmx_seq WHERE key = '${FTS_SCHEMA_VERSION_KEY}'`)
     })
 
-    // 3. Reopen KernelRuntime: must recreate trigram table and rebuild FTS once from pi history.
     const k2 = await openRuntime(dir)
     try {
       const { hits: triHits } = await k2.conversations.search('连接池')
-      assert.ok(triHits.some((h) => h.conversationId === convId), 'rebuilt trigram index must match 3+ char query')
       const firstHit = triHits.find((h) => h.conversationId === convId)!
-      assert.equal(firstHit.title, '数据库排障指南')
-      assert.ok(Array.isArray(firstHit.highlights) && firstHit.highlights.length >= 1)
+      assert.ok(firstHit && firstHit.title === '数据库排障指南' && Array.isArray(firstHit.highlights) && firstHit.highlights.length >= 1)
       assert.equal(firstHit.snippet.slice(firstHit.highlights[0]!.start, firstHit.highlights[0]!.end), '连接池')
-
-      const { hits: shortHits } = await k2.conversations.search('登录')
-      assert.ok(shortHits.some((h) => h.conversationId === convId), '2-char Chinese query must match')
-      const { hits: mixedHits } = await k2.conversations.search('数据库 登录')
-      assert.ok(mixedHits.some((h) => h.conversationId === convId), 'mixed 3-char + 2-char AND query must match')
+      assert.ok((await k2.conversations.search('登录')).hits.some((h) => h.conversationId === convId))
+      assert.ok((await k2.conversations.search('数据库 登录')).hits.some((h) => h.conversationId === convId))
       assert.equal((await k2.conversations.search('数据库 绝无')).hits.length, 0)
 
-      withRawDb(
-        dbPath,
-        (inspectDb) => {
-          const ver = inspectDb
-            .prepare(`SELECT value FROM helmx_seq WHERE key = '${FTS_SCHEMA_VERSION_KEY}'`)
-            .get() as { value: number } | undefined
-          assert.equal(ver?.value, FTS_SCHEMA_VERSION)
-          const ddl = inspectDb
-            .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'helmx_conversation_fts'")
-            .get() as { sql: string } | undefined
-          assert.match(ddl?.sql ?? '', /tokenize\s*=\s*['"]?trigram/i)
-          const ftsRows = inspectDb
-            .prepare('SELECT entry_id, body FROM helmx_conversation_fts WHERE conversation_id = ?')
-            .all(convId) as Array<{ entry_id: number; body: string }>
-          assert.equal(ftsRows.length, 2, 'rebuilt FTS must exclude pi.system')
-          for (const row of ftsRows) {
-            assert.equal(typeof row.entry_id, 'number')
-            assert.ok(Number.isSafeInteger(row.entry_id) && row.entry_id > 0)
-          }
-          const userRow = ftsRows.find((r) => r.body.includes('连接池'))
-          const assistantRow = ftsRows.find((r) => r.body.includes('登录失败'))
-          assert.ok(userRow !== undefined && assistantRow !== undefined)
-          assert.notEqual(userRow.entry_id, assistantRow.entry_id)
-        },
-        true,
-      )
+      withRawDb(dbPath, (db) => {
+        const ver = db.prepare(`SELECT value FROM helmx_seq WHERE key = '${FTS_SCHEMA_VERSION_KEY}'`).get() as { value: number } | undefined
+        assert.equal(ver?.value, FTS_SCHEMA_VERSION)
+        const ddl = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'helmx_conversation_fts'").get() as { sql: string } | undefined
+        assert.match(ddl?.sql ?? '', /tokenize\s*=\s*['"]?trigram/i)
+        const rows = db.prepare('SELECT entry_id, body FROM helmx_conversation_fts WHERE conversation_id = ?').all(convId) as Array<{ entry_id: number; body: string }>
+        assert.equal(rows.length, 2)
+        assert.ok(rows.every((r) => Number.isSafeInteger(r.entry_id) && r.entry_id > 0))
+        const u = rows.find((r) => r.body.includes('连接池')), a = rows.find((r) => r.body.includes('登录失败'))
+        assert.ok(u && a && u.entry_id !== a.entry_id)
+      }, true)
     } finally {
       await k2.close()
     }
 
-    // 4. Plant a sentinel row before a steady-state restart to confirm redundant rebuilds are skipped.
-    withRawDb(dbPath, (probeDb) => {
-      probeDb
-        .prepare('INSERT INTO helmx_conversation_fts (conversation_id, entry_id, title, body) VALUES (?, ?, ?, ?)')
-        .run(convId, 999999, 'probe', 'sentinel_no_repeat_rebuild_marker')
+    // Sentinel row confirms steady-state restart skips redundant rebuild
+    withRawDb(dbPath, (db) => {
+      db.prepare('INSERT INTO helmx_conversation_fts (conversation_id, entry_id, title, body) VALUES (?, ?, ?, ?)').run(
+        convId, 999999, 'probe', 'sentinel_no_repeat_rebuild_marker',
+      )
     })
-
     const k3 = await openRuntime(dir)
     try {
-      const { hits: probeHits } = await k3.conversations.search('sentinel_no_repeat_rebuild_marker')
-      assert.equal(probeHits.length, 1, 'steady-state restart must NOT redundantly wipe and rebuild FTS')
-      assert.equal(probeHits[0]?.entryId, 999999)
+      const { hits } = await k3.conversations.search('sentinel_no_repeat_rebuild_marker')
+      assert.equal(hits.length, 1)
+      assert.equal(hits[0]?.entryId, 999999)
     } finally {
       await k3.close()
     }
 
-    // 5. Missing FTS + empty helmx_conversations + existing pi history: fail closed until mirror is restored.
+    // Missing FTS + empty mirror + existing pi history fails closed until mirror restored
     const backupRows = withRawDb(dbPath, (raw) => {
       const rows = raw.prepare('SELECT * FROM helmx_conversations').all() as Array<Record<string, unknown>>
-      raw.exec('DROP TABLE helmx_conversation_fts')
-      raw.exec('DELETE FROM helmx_conversations')
-      raw.exec('DELETE FROM helmx_seq')
+      raw.exec('DROP TABLE helmx_conversation_fts; DELETE FROM helmx_conversations; DELETE FROM helmx_seq')
       return rows
     })
-
-    const preCrashDb = await openHelmxDatabase(dir)
-    const preCrashStore = new HelmxStore(preCrashDb)
+    const preDb = await openHelmxDatabase(dir)
+    const preStore = new HelmxStore(preDb)
     try {
-      await preCrashStore.load()
-      assert.equal(preCrashStore.needsFtsRebuild, true, 'missing FTS with existing pi history must mark rebuild')
+      await preStore.load()
+      assert.equal(preStore.needsFtsRebuild, true)
     } finally {
-      await preCrashStore.close()
-      await preCrashDb.close()
+      await preStore.close()
+      await preDb.close()
     }
-
     await assertRejectsCode(() => openRuntime(dir), 'store_data_corrupted')
 
-    withRawDb(dbPath, (restoreDb) => {
+    withRawDb(dbPath, (db) => {
       for (const row of backupRows) {
         const cols = Object.keys(row)
-        const placeholders = cols.map(() => '?').join(', ')
-        restoreDb
-          .prepare(`INSERT OR REPLACE INTO helmx_conversations (${cols.join(', ')}) VALUES (${placeholders})`)
-          .run(...cols.map((c) => row[c] as never))
+        db.prepare(`INSERT OR REPLACE INTO helmx_conversations (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(
+          ...cols.map((c) => row[c] as never),
+        )
       }
     })
-
     const k4 = await openTestRuntime(t, { dir })
-    const { hits: recoveredHits } = await k4.conversations.search('连接池')
-    assert.ok(recoveredHits.some((h) => h.conversationId === convId), 'startup must rebuild FTS from pi history')
+    assert.ok((await k4.conversations.search('连接池')).hits.some((h) => h.conversationId === convId))
   })
 
   it('recoverExistingConversations tombstones 0-own-entry unmirrored orphan SDK conversations', async (t) => {
-    const dir = await useTempDir(t, 'helmx-runtime-orphan-')
+    const dir = useTempDir(t, 'helmx-runtime-orphan-')
     const k1 = await openRuntime(dir)
-    let orphanId = 0
-    let forkOrphanId = 0
+    let orphanId = 0, forkOrphanId = 0
     try {
       const parent = await k1.conversations.createConversation({ title: 'Parent with turn', ownedBy: 'helmx' })
       k1.__faux.setResponses([fauxAssistantMessage('parent turn ok')])
       await k1.conversations.submitInput(parent.id, 'seed parent')
       await k1.conversations.waitForIdle(parent.id)
 
-      const orphan = await k1.conversations.createConversation({
-        title: 'Remote Helmx Orphan',
-        nodeId: 'remote-orphan',
-        cwd: '/remote/work',
-        ownedBy: 'helmx',
-      })
-      orphanId = orphan.id
-
-      const forkedOrphan = await k1.conversations.forkConversation(parent.id, {
-        title: 'Forked Zero Own Entry Orphan',
-        ownedBy: 'helmx',
-      })
-      forkOrphanId = forkedOrphan.id
+      orphanId = (await k1.conversations.createConversation({ title: 'Remote Helmx Orphan', nodeId: 'remote-orphan', cwd: '/remote/work', ownedBy: 'helmx' })).id
+      forkOrphanId = (await k1.conversations.forkConversation(parent.id, { title: 'Forked Zero Own Entry Orphan', ownedBy: 'helmx' })).id
     } finally {
       await k1.close()
     }
@@ -405,47 +294,25 @@ describe('KernelRuntime start and close concurrency', () => {
     withRawDb(join(dir, 'state.sqlite'), (raw) => {
       raw.prepare('DELETE FROM helmx_conversations WHERE id IN (?, ?)').run(orphanId, forkOrphanId)
     })
-
     const k2 = await openTestRuntime(t, { dir })
     const listedIds = k2.conversations.listConversations().map((c) => c.id)
-    assert.equal(listedIds.includes(orphanId), false, '0-entry orphan must be tombstoned')
-    assert.equal(listedIds.includes(forkOrphanId), false, '0-own-entry fork orphan must be tombstoned')
-
+    assert.equal(listedIds.includes(orphanId), false)
+    assert.equal(listedIds.includes(forkOrphanId), false)
     const deletedRows = withRawDb(
       join(dir, 'state.sqlite'),
-      (db) =>
-        db.prepare('SELECT id FROM helmx_tombstones WHERE id IN (?, ?)').all(orphanId, forkOrphanId) as Array<{
-          id: number
-        }>,
+      (db) => db.prepare('SELECT id FROM helmx_tombstones WHERE id IN (?, ?)').all(orphanId, forkOrphanId) as Array<{ id: number }>,
       true,
     )
-    assert.deepEqual(
-      deletedRows.map((r) => r.id).sort((a, b) => a - b),
-      [orphanId, forkOrphanId].sort((a, b) => a - b),
-    )
+    assert.deepEqual(deletedRows.map((r) => r.id).sort((a, b) => a - b), [orphanId, forkOrphanId].sort((a, b) => a - b))
   })
 
-  it('createConversation isolates cwd across nodes and allows node-agnostic profile / local fallback', async (t) => {
-    const dir = await useTempDir(t, 'helmx-runtime-cross-node-')
+  it('createConversation isolates cwd across nodes and supports portable profile / local fallback', async (t) => {
+    const dir = useTempDir(t, 'helmx-runtime-cross-node-')
     const kernel = await openTestRuntime(t, { dir })
-    await kernel.services.profiles.save({
-      id: 'node-a-prof',
-      name: 'node A profile',
-      nodeId: 'node-a',
-      cwd: '/node-a/prof',
-    })
-    await kernel.services.profiles.save({
-      id: 'portable-prof',
-      name: 'portable profile',
-      cwd: '/portable/ws',
-    })
-
+    await kernel.services.profiles.save({ id: 'node-a-prof', name: 'node A profile', nodeId: 'node-a', cwd: '/node-a/prof' })
+    await kernel.services.profiles.save({ id: 'portable-prof', name: 'portable profile', cwd: '/portable/ws' })
     const localParent = await kernel.conversations.createConversation({ title: 'local parent', cwd: dir })
-    const remoteParent = await kernel.conversations.createConversation({
-      title: 'remote parent',
-      nodeId: 'node-a',
-      cwd: '/node-a/parent',
-    })
+    const remoteParent = await kernel.conversations.createConversation({ title: 'remote parent', nodeId: 'node-a', cwd: '/node-a/parent' })
 
     for (const badInit of [
       { nodeId: '../bad', cwd: '/work' },
@@ -455,374 +322,213 @@ describe('KernelRuntime start and close concurrency', () => {
       await assertRejectsCode(() => kernel.conversations.createConversation(badInit), 'validation_error', 400)
     }
 
-    const portable = await kernel.conversations.createConversation({
-      profileId: 'portable-prof',
-      parentConversationId: localParent.id,
-      nodeId: 'node-b',
-    })
-    assert.equal(portable.nodeId, 'node-b')
-    assert.equal(portable.cwd, '/portable/ws')
-
-    const sameNodeChild = await kernel.conversations.createConversation({
-      parentConversationId: remoteParent.id,
-      nodeId: 'node-a',
-    })
-    assert.equal(sameNodeChild.nodeId, 'node-a')
-    assert.equal(sameNodeChild.cwd, '/node-a/parent')
-
-    const localOverride = await kernel.conversations.createConversation({
-      profileId: 'node-a-prof',
-      parentConversationId: remoteParent.id,
-      nodeId: 'local',
-    })
-    assert.equal(localOverride.nodeId, 'local')
-    assert.equal(localOverride.cwd, dir)
+    const checks: Array<[Parameters<typeof kernel.conversations.createConversation>[0], string, string]> = [
+      [{ profileId: 'portable-prof', parentConversationId: localParent.id, nodeId: 'node-b' }, 'node-b', '/portable/ws'],
+      [{ parentConversationId: remoteParent.id, nodeId: 'node-a' }, 'node-a', '/node-a/parent'],
+      [{ profileId: 'node-a-prof', parentConversationId: remoteParent.id, nodeId: 'local' }, 'local', dir],
+    ]
+    for (const [init, nodeId, cwd] of checks) {
+      const c = await kernel.conversations.createConversation(init)
+      assert.deepEqual([c.nodeId, c.cwd], [nodeId, cwd])
+    }
   })
 
   it('reconcile failure leaves runtime.started false until retry converges', async (t) => {
     const runtime = await openTestRuntime(t, { autoResume: false })
-    let firstReconciles = 0
-    let flakyReconciles = 0
-    let lastReconciles = 0
-    let failFlakyOnce = true
-    const startedObservedInReconcile: boolean[] = []
-
+    let first = 0, flaky = 0, last = 0, failOnce = true
+    const observed: boolean[] = []
     const registerRec = (id: string, svcId: string, reconcileAfter: string[] | undefined, onRec: () => void) =>
       runtime.plugins.register({
         id,
         definePlugin: (ctx) => {
           ctx.service({
-            id: svcId,
-            ...(reconcileAfter ? { reconcileAfter } : {}),
-            start() {},
-            stop() {},
-            reconcile() {
-              startedObservedInReconcile.push(runtime.started)
-              onRec()
-            },
+            id: svcId, ...(reconcileAfter ? { reconcileAfter } : {}), start() {}, stop() {},
+            reconcile() { observed.push(runtime.started); onRec() },
           })
         },
       })
-
-    await registerRec('builtin:rec-first', 'first-svc', undefined, () => { firstReconciles += 1 })
+    await registerRec('builtin:rec-first', 'first-svc', undefined, () => { first += 1 })
     await registerRec('builtin:rec-flaky', 'flaky-svc', ['builtin:rec-first'], () => {
-      flakyReconciles += 1
-      if (failFlakyOnce) {
-        failFlakyOnce = false
-        throw new Error('transient reconcile error')
-      }
+      flaky += 1
+      if (failOnce) { failOnce = false; throw new Error('transient reconcile error') }
     })
-    await registerRec('builtin:rec-last', 'last-svc', ['builtin:rec-flaky'], () => { lastReconciles += 1 })
+    await registerRec('builtin:rec-last', 'last-svc', ['builtin:rec-flaky'], () => { last += 1 })
 
     assert.equal(runtime.started, false)
     await assertRejectsCode(() => runtime.start(), 'plugin_service_reconcile_failed')
-    assert.equal(runtime.started, false, 'failed reconcile must leave runtime.started false')
-    assert.equal(firstReconciles, 1)
-    assert.equal(flakyReconciles, 1)
-    assert.equal(lastReconciles, 0)
+    assert.deepEqual([runtime.started, first, flaky, last], [false, 1, 1, 0])
 
     await runtime.start()
-    assert.equal(runtime.started, true, 'runtime.started flips true only once reconcile succeeds')
-    assert.equal(firstReconciles, 1, 'already-reconciled service must not re-run on retry')
-    assert.equal(flakyReconciles, 2, 'failed service must re-run on retry')
-    assert.equal(lastReconciles, 1, 'downstream service must run once upstream reconcile succeeds')
-    assert.deepEqual(startedObservedInReconcile, [false, false, false, false])
+    assert.deepEqual([runtime.started, first, flaky, last], [true, 1, 2, 1])
+    assert.deepEqual(observed, [false, false, false, false])
 
-    // Subsequent start() after convergence is an idempotent no-op.
     await runtime.start()
-    assert.equal(firstReconciles, 1)
-    assert.equal(flakyReconciles, 2)
-    assert.equal(lastReconciles, 1)
+    assert.deepEqual([first, flaky, last], [1, 2, 1])
   })
 
-  it('real pi-durable SQLite turns pagination aligns multi-step tool runs and forked chains', async (t) => {
+  it('SQLite turns pagination aligns multi-step tool runs and forked chains', async (t) => {
     const kernel = await openTestRuntime(t)
     await kernel.plugins.register({
       id: 'test:turns-tool',
-      name: 'Turns Tool Plugin',
       definePlugin: (ctx) => {
         ctx.tool({
-          name: 'step_tool',
-          description: 'records a tool step',
-          inputSchema: {
-            type: 'object',
-            properties: { step: { type: 'string' } },
-            required: ['step'],
-          },
+          name: 'step_tool', description: 'records a tool step',
+          inputSchema: { type: 'object', properties: { step: { type: 'string' } }, required: ['step'] },
           execute: (input: { step: string }) => ({ output: `done:${input.step}` }),
         })
       },
     })
     kernel.refreshPluginTools()
-
     const hasData = (entries: Array<{ kind: string; data?: unknown }>, text: string, kind?: string) =>
       entries.some((e) => (kind === undefined || e.kind === kind) && (JSON.stringify(e.data) ?? '').includes(text))
     const hasToolOut = (entries: Array<{ kind: string; model?: unknown }>, text: string) =>
       entries.some((e) => e.kind === 'pi.tool-result' && (JSON.stringify(e.model) ?? '').includes(text))
 
-    // Turn 1 (2 tool steps + final answer)
-    kernel.__faux.setResponses([
+    const runTurn = async (convId: number, prompt: string, responses: ReturnType<typeof fauxAssistantMessage>[]) => {
+      kernel.__faux.setResponses(responses)
+      await kernel.conversations.submitInput(convId, prompt)
+      await kernel.conversations.waitForIdle(convId)
+    }
+    await runTurn(1, 'turn 1 prompt', [
       fauxAssistantMessage([fauxToolCall('step_tool', { step: '1a' }, { id: 'tc-1a' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage([fauxToolCall('step_tool', { step: '1b' }, { id: 'tc-1b' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('turn 1 answer'),
     ])
-    await kernel.conversations.submitInput(1, 'turn 1 prompt')
-    await kernel.conversations.waitForIdle(1)
-
-    // Turn 2 (1 tool step + final answer)
-    kernel.__faux.setResponses([
+    await runTurn(1, 'turn 2 prompt', [
       fauxAssistantMessage([fauxToolCall('step_tool', { step: '2a' }, { id: 'tc-2a' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('turn 2 answer'),
     ])
-    await kernel.conversations.submitInput(1, 'turn 2 prompt')
-    await kernel.conversations.waitForIdle(1)
+    await runTurn(1, 'turn 3 prompt', [fauxAssistantMessage('turn 3 answer')])
 
-    // Turn 3 (plain reply)
-    kernel.__faux.setResponses([fauxAssistantMessage('turn 3 answer')])
-    await kernel.conversations.submitInput(1, 'turn 3 prompt')
-    await kernel.conversations.waitForIdle(1)
-
-    // 1. Page through root conversation 1 turn at a time
     const p1 = await kernel.conversations.getConversationDetail(1, { turns: 1 })
-    assert.ok(p1.nextCursor !== undefined)
-    assert.ok(hasData(p1.entries, 'turn 3 prompt', 'helmx.input'))
-    assert.equal(hasData(p1.entries, 'turn 2 prompt'), false)
-
     const p2 = await kernel.conversations.getConversationDetail(1, { turns: 1, cursor: p1.nextCursor })
-    assert.ok(p2.nextCursor !== undefined)
-    assert.ok(hasData(p2.entries, 'turn 2 prompt', 'helmx.input'))
-    assert.ok(hasToolOut(p2.entries, 'done:2a'))
-    assert.equal(hasData(p2.entries, 'turn 1 prompt'), false)
-
     const p3 = await kernel.conversations.getConversationDetail(1, { turns: 1, cursor: p2.nextCursor })
-    assert.equal(p3.nextCursor, undefined)
-    assert.ok(hasData(p3.entries, 'turn 1 prompt', 'helmx.input'))
-    assert.ok(hasToolOut(p3.entries, 'done:1a'))
-    assert.ok(hasToolOut(p3.entries, 'done:1b'))
+    assert.ok(p1.nextCursor && p2.nextCursor && p3.nextCursor === undefined)
+    assert.ok(hasData(p1.entries, 'turn 3 prompt', 'helmx.input') && !hasData(p1.entries, 'turn 2 prompt'))
+    assert.ok(hasData(p2.entries, 'turn 2 prompt', 'helmx.input') && hasToolOut(p2.entries, 'done:2a') && !hasData(p2.entries, 'turn 1 prompt'))
+    assert.ok(hasData(p3.entries, 'turn 1 prompt', 'helmx.input') && hasToolOut(p3.entries, 'done:1a') && hasToolOut(p3.entries, 'done:1b'))
 
     const full = await kernel.conversations.getConversationDetail(1, { limit: 100 })
-    assert.deepEqual(
-      [...p3.entries, ...p2.entries, ...p1.entries].map((e) => e.id),
-      full.entries.map((e) => e.id),
-      '1-turn pages concatenated old->new must equal full entries without gaps or duplicates',
-    )
+    assert.deepEqual([...p3.entries, ...p2.entries, ...p1.entries].map((e) => e.id), full.entries.map((e) => e.id))
 
-    // 2. Fork from Turn 2's final entry, add Turn 4 on the fork, and verify turns pagination
-    const turn2LastEntryId = Number(p2.entries.at(-1)!.id)
-    const forked = await kernel.conversations.forkConversation(1, {
-      entryId: turn2LastEntryId,
-      title: 'forked turns check',
-    })
-    kernel.__faux.setResponses([
+    const forked = await kernel.conversations.forkConversation(1, { entryId: Number(p2.entries.at(-1)!.id), title: 'forked turns check' })
+    await runTurn(forked.id, 'fork turn 4 prompt', [
       fauxAssistantMessage([fauxToolCall('step_tool', { step: '4a' }, { id: 'tc-4a' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('fork turn 4 answer'),
     ])
-    await kernel.conversations.submitInput(forked.id, 'fork turn 4 prompt')
-    await kernel.conversations.waitForIdle(forked.id)
-
     const fp1 = await kernel.conversations.getConversationDetail(forked.id, { turns: 1 })
-    assert.ok(fp1.nextCursor !== undefined)
-    assert.ok(hasData(fp1.entries, 'fork turn 4 prompt'))
-    assert.equal(hasData(fp1.entries, 'turn 2 prompt'), false)
-
     const fp2 = await kernel.conversations.getConversationDetail(forked.id, { turns: 1, cursor: fp1.nextCursor })
-    assert.ok(fp2.nextCursor !== undefined)
-    assert.ok(hasData(fp2.entries, 'turn 2 prompt'))
-    assert.equal(hasData(fp2.entries, 'turn 3 prompt'), false, 'fork must exclude unbranched parent turn 3')
-
     const fp3 = await kernel.conversations.getConversationDetail(forked.id, { turns: 1, cursor: fp2.nextCursor })
-    assert.equal(fp3.nextCursor, undefined)
-    assert.ok(hasData(fp3.entries, 'turn 1 prompt'))
-    assert.ok(hasToolOut(fp3.entries, 'done:1b'))
+    assert.ok(fp1.nextCursor && fp2.nextCursor && fp3.nextCursor === undefined)
+    assert.ok(hasData(fp1.entries, 'fork turn 4 prompt') && !hasData(fp1.entries, 'turn 2 prompt'))
+    assert.ok(hasData(fp2.entries, 'turn 2 prompt') && !hasData(fp2.entries, 'turn 3 prompt'))
+    assert.ok(hasData(fp3.entries, 'turn 1 prompt') && hasToolOut(fp3.entries, 'done:1b'))
   })
 
   it('offline remote node: Hub tools (read_artifact) succeed while node-bound tools (read) reject', async (t) => {
     const kernel = await openTestRuntime(t)
-    const conv = await kernel.conversations.createConversation({
-      nodeId: 'offline-worker',
-      cwd: '/remote/proj',
-    })
+    const conv = await kernel.conversations.createConversation({ nodeId: 'offline-worker', cwd: '/remote/proj' })
     const art = await kernel.artifacts.writeUploaded(conv.id, {
-      name: 'notes.txt',
-      mimeType: 'text/plain',
-      bytes: Buffer.from('hub-artifact-ok', 'utf8'),
+      name: 'notes.txt', mimeType: 'text/plain', bytes: Buffer.from('hub-artifact-ok', 'utf8'),
     })
     kernel.__faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall('read_artifact', { id: art.id }, { id: 'tc-art' })],
-        { stopReason: 'toolUse' },
-      ),
-      fauxAssistantMessage(
-        [fauxToolCall('read', { path: 'remote.txt' }, { id: 'tc-read' })],
-        { stopReason: 'toolUse' },
-      ),
+      fauxAssistantMessage([fauxToolCall('read_artifact', { id: art.id }, { id: 'tc-art' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxToolCall('read', { path: 'remote.txt' }, { id: 'tc-read' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('completed despite offline node'),
     ])
     await kernel.conversations.submitInput(conv.id, 'check artifact then remote file')
     await kernel.conversations.waitForIdle(conv.id)
 
-    const detail = await kernel.conversations.getConversationDetail(conv.id)
-    const toolMsgs = detail.entries
+    const toolMsgs = (await kernel.conversations.getConversationDetail(conv.id)).entries
       .filter((e) => e.kind === 'pi.tool-result')
       .flatMap((e) => (e.model ?? []) as Array<Record<string, unknown>>)
-    const artMsg = toolMsgs.find((m) => m['toolName'] === 'read_artifact')
-    const readMsg = toolMsgs.find((m) => m['toolName'] === 'read')
-    assert.ok(artMsg, 'read_artifact tool result should be recorded')
-    assert.equal(artMsg!['isError'], false, 'pure Hub tool must succeed even when bound node is offline')
-    assert.ok(JSON.stringify(artMsg!['content']).includes('hub-artifact-ok'))
-    assert.ok(readMsg, 'read tool result should be recorded')
-    assert.equal(readMsg!['isError'], true, 'node-bound tool must fail explicitly when node is offline')
-    assert.ok(JSON.stringify(readMsg!['content']).includes('node_offline'))
+    const artMsg = toolMsgs.find((m) => m['toolName'] === 'read_artifact')!
+    const readMsg = toolMsgs.find((m) => m['toolName'] === 'read')!
+    assert.ok(artMsg && artMsg['isError'] === false && JSON.stringify(artMsg['content']).includes('hub-artifact-ok'))
+    assert.ok(readMsg && readMsg['isError'] === true && JSON.stringify(readMsg['content']).includes('node_offline'))
   })
 
-  it('peer fork artifact lineage survives KernelRuntime restart across multi-hop forks', async (t) => {
-    const dir = await useTempDir(t, 'helmx-runtime-fork-lineage-')
-    let convSId = 0
-    let fork1Id = 0
-    let fork2Id = 0
-    let artSId = ''
-    let artF1Id = ''
+  it('peer fork artifact lineage survives restart & GC on last live descendant; missing fork mirror fails closed', async (t) => {
+    const dir = useTempDir(t, 'helmx-runtime-fork-lineage-')
+    let convSId = 0, fork1Id = 0, fork2Id = 0, artSId = '', artF1Id = ''
 
-    const kernel1 = await openRuntime(dir)
+    const k1 = await openRuntime(dir)
     try {
-      const convS = await kernel1.conversations.createConversation({ title: 'source S' })
+      const convS = await k1.conversations.createConversation({ title: 'source S' })
       convSId = convS.id
-      artSId = (
-        await kernel1.artifacts.writeUploaded(convS.id, {
-          name: 's.txt',
-          mimeType: 'text/plain',
-          bytes: Buffer.from('from-source-S', 'utf8'),
-        })
-      ).id
-      kernel1.__faux.setResponses([
-        fauxAssistantMessage('reply from S'),
-        fauxAssistantMessage('reply from F1'),
-      ])
-      await kernel1.conversations.submitInput(convS.id, 'seed S')
-      await kernel1.conversations.waitForIdle(convS.id)
+      artSId = (await k1.artifacts.writeUploaded(convS.id, { name: 's.txt', mimeType: 'text/plain', bytes: Buffer.from('from-source-S', 'utf8') })).id
+      k1.__faux.setResponses([fauxAssistantMessage('reply from S'), fauxAssistantMessage('reply from F1'), fauxAssistantMessage('fork2 reply')])
+      await k1.conversations.submitInput(convS.id, 'seed S')
+      await k1.conversations.waitForIdle(convS.id)
 
-      const fork1 = await kernel1.conversations.forkConversation(convS.id, { title: 'fork F1' })
+      const fork1 = await k1.conversations.forkConversation(convS.id, { title: 'fork F1' })
       fork1Id = fork1.id
       assert.equal(fork1.parentConversationId, undefined)
-      artF1Id = (
-        await kernel1.artifacts.writeUploaded(fork1.id, {
-          name: 'f1.txt',
-          mimeType: 'text/plain',
-          bytes: Buffer.from('from-fork-F1', 'utf8'),
-        })
-      ).id
-      await kernel1.conversations.submitInput(fork1.id, 'seed F1')
-      await kernel1.conversations.waitForIdle(fork1.id)
+      artF1Id = (await k1.artifacts.writeUploaded(fork1.id, { name: 'f1.txt', mimeType: 'text/plain', bytes: Buffer.from('from-fork-F1', 'utf8') })).id
+      await k1.conversations.submitInput(fork1.id, 'seed F1')
+      await k1.conversations.waitForIdle(fork1.id)
 
-      const fork2 = await kernel1.conversations.forkConversation(fork1.id, { title: 'fork F2' })
+      const fork2 = await k1.conversations.forkConversation(fork1.id, { title: 'fork F2' })
       fork2Id = fork2.id
       assert.equal(fork2.parentConversationId, undefined)
+      await k1.conversations.submitInput(fork2.id, 'seed F2')
+      await k1.conversations.waitForIdle(fork2.id)
 
-      // Delete both convS and fork1 while fork2 remains live: artifacts must stay retained across restart
-      await kernel1.conversations.deleteConversation(convS.id)
-      await kernel1.conversations.deleteConversation(fork1.id)
+      await k1.conversations.deleteConversation(convS.id)
+      await k1.conversations.deleteConversation(fork1.id)
     } finally {
-      await kernel1.close()
+      await k1.close()
     }
 
-    const kernel2 = await openTestRuntime(t, { dir })
-    assert.equal(kernel2.conversations.getConversation(fork2Id).parentConversationId, undefined)
-    assert.equal(
-      Buffer.from((await kernel2.conversations.readAuthorizedArtifact(fork2Id, artSId)).bytes).toString('utf8'),
-      'from-source-S',
-    )
-    assert.equal(
-      Buffer.from((await kernel2.conversations.readAuthorizedArtifact(fork2Id, artF1Id)).bytes).toString('utf8'),
-      'from-fork-F1',
-    )
-    assert.equal((await kernel2.conversations.resolveAuthorizedAttachments(fork2Id, [artSId, artF1Id])).length, 2)
-
-    // Deleting the last live descendant fork2 reclaims tombstoned ancestors' artifacts
-    await kernel2.conversations.deleteConversation(fork2Id)
-    await assert.rejects(() => kernel2.artifacts.get(artSId), (err: unknown) => err instanceof FileNotFoundError)
-    await assert.rejects(() => kernel2.artifacts.get(artF1Id), (err: unknown) => err instanceof FileNotFoundError)
-    assert.deepEqual(await kernel2.artifacts.listFiles(convSId), [])
-    assert.deepEqual(await kernel2.artifacts.listFiles(fork1Id), [])
-  })
-
-  it('cold restart preserves peer fork independence and fails closed on missing mirror rows', async (t) => {
-    const dir = await useTempDir(t, 'helmx-runtime-fork-cold-')
-    let peerForkId = 0
-
-    const kernel1 = await openRuntime(dir)
+    const k2 = await openRuntime(dir)
     try {
-      const source = await kernel1.conversations.createConversation({ title: 'cold source' })
-      kernel1.__faux.setResponses([fauxAssistantMessage('seed reply')])
-      await kernel1.conversations.submitInput(source.id, 'seed question')
-      await kernel1.conversations.waitForIdle(source.id)
-
-      const peerFork = await kernel1.conversations.forkConversation(source.id, { title: 'cold peer fork' })
-      peerForkId = peerFork.id
-      assert.equal(peerFork.parentConversationId, undefined)
-
-      kernel1.__faux.setResponses([fauxAssistantMessage('fork own reply')])
-      await kernel1.conversations.submitInput(peerForkId, 'fork own turn')
-      await kernel1.conversations.waitForIdle(peerForkId)
+      assert.equal(k2.conversations.getConversation(fork2Id).parentConversationId, undefined)
+      assert.equal(Buffer.from((await k2.conversations.readAuthorizedArtifact(fork2Id, artSId)).bytes).toString('utf8'), 'from-source-S')
+      assert.equal(Buffer.from((await k2.conversations.readAuthorizedArtifact(fork2Id, artF1Id)).bytes).toString('utf8'), 'from-fork-F1')
+      assert.equal((await k2.conversations.resolveAuthorizedAttachments(fork2Id, [artSId, artF1Id])).length, 2)
     } finally {
-      await kernel1.close()
+      await k2.close()
     }
 
-    const kernel2 = await openRuntime(dir)
-    try {
-      assert.equal(kernel2.conversations.getConversation(peerForkId).parentConversationId, undefined)
-    } finally {
-      await kernel2.close()
-    }
-
-    withRawDb(join(dir, 'state.sqlite'), (rawDb) => {
-      rawDb.prepare('DELETE FROM helmx_conversations WHERE id = ?').run(peerForkId)
+    // Missing mirror row for live peer fork fails closed
+    const backup = withRawDb(join(dir, 'state.sqlite'), (db) => {
+      const row = db.prepare('SELECT * FROM helmx_conversations WHERE id = ?').get(fork2Id) as Record<string, unknown>
+      db.prepare('DELETE FROM helmx_conversations WHERE id = ?').run(fork2Id)
+      return row
     })
-
     await assertRejectsCode(() => openRuntime(dir), 'store_data_corrupted')
+
+    // Restore mirror and confirm deleting last live descendant reclaims tombstoned ancestors' artifacts
+    withRawDb(join(dir, 'state.sqlite'), (db) => {
+      const cols = Object.keys(backup)
+      db.prepare(`INSERT INTO helmx_conversations (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(
+        ...cols.map((c) => backup[c] as never),
+      )
+    })
+    const k3 = await openTestRuntime(t, { dir })
+    await k3.conversations.deleteConversation(fork2Id)
+    for (const id of [artSId, artF1Id]) {
+      await assert.rejects(() => k3.artifacts.get(id), (err: unknown) => err instanceof FileNotFoundError)
+    }
+    assert.deepEqual(await k3.artifacts.listFiles(convSId), [])
+    assert.deepEqual(await k3.artifacts.listFiles(fork1Id), [])
   })
 })
 
 describe('LateBound forward-reference contract', () => {
-  interface Probe {
-    readonly id: string
-  }
-  const isInternalError = (error: unknown, slotName: string): boolean =>
-    error instanceof HelmxError &&
-    error.code === 'internal_error' &&
-    error.status === 500 &&
-    error.message.includes(`'${slotName}'`)
+  interface Probe { readonly id: string }
+  const isInternal = (err: unknown, slot: string, pat: RegExp) =>
+    err instanceof HelmxError && err.code === 'internal_error' && err.status === 500 && err.message.includes(`'${slot}'`) && pat.test(err.message)
 
-  it('reads before bind fail loudly with the slot name (never a silent undefined)', () => {
-    const slot = new LateBound<Probe>('nodes')
-    assert.throws(
-      () => slot.get(),
-      (error: unknown) => isInternalError(error, 'nodes') && /read before bind/.test((error as HelmxError).message),
-    )
-  })
+  it('fails before bind, binds once stably, and resolves forward closures', () => {
+    const s1 = new LateBound<Probe>('nodes')
+    assert.throws(() => s1.get(), (e: unknown) => isInternal(e, 'nodes', /read before bind/))
 
-  it('bind returns the instance and subsequent reads resolve it stably', () => {
-    const slot = new LateBound<Probe>('conversations')
-    const instance: Probe = { id: 'svc' }
-    assert.ok(slot.bind(instance) === instance)
-    assert.ok(slot.get() === instance)
-    assert.ok(slot.get() === instance)
-  })
-
-  it('is bind-once: rejects a second bind and preserves the live binding', () => {
-    const slot = new LateBound<Probe>('tracker')
+    const s2 = new LateBound<Probe>('tracker')
     const first: Probe = { id: 'first' }
-    slot.bind(first)
-    assert.throws(
-      () => slot.bind({ id: 'second' }),
-      (error: unknown) => isInternalError(error, 'tracker') && /already bound/.test((error as HelmxError).message),
-    )
-    assert.ok(slot.get() === first)
-  })
-
-  it('closures declared before bind resolve the bound instance once assembly fills the slot', () => {
-    const slot = new LateBound<Probe>('asks')
-    const forwardRead = (): string => slot.get().id
-    slot.bind({ id: 'bound-later' })
-    assert.equal(forwardRead(), 'bound-later')
+    const forwardRead = (): string => s2.get().id
+    assert.ok(s2.bind(first) === first && s2.get() === first && forwardRead() === 'first')
+    assert.throws(() => s2.bind({ id: 'second' }), (e: unknown) => isInternal(e, 'tracker', /already bound/))
+    assert.ok(s2.get() === first)
   })
 })

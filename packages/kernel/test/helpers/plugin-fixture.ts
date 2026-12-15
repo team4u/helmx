@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   HelmxError,
+  type ConversationSummary,
   type InputHookPayload,
   type PluginBuildProvider,
   type PluginDefinition,
@@ -64,8 +65,11 @@ export class MemorySessionDocStore implements PluginSessionDocStore {
   }
 }
 
-export function makeConversation(id: number) {
-  return makeConversationSummary({ id, profileId: 'default' })
+export function makeConversation(
+  id: number,
+  overrides: Partial<ConversationSummary> = {},
+): ConversationSummary {
+  return makeConversationSummary({ id, profileId: 'default', ...overrides })
 }
 
 /**
@@ -115,14 +119,59 @@ export function makeInput(over: Partial<InputHookPayload> = {}): InputHookPayloa
   }
 }
 
-/** Assert a synchronous callback throws a `HelmxError` with the expected error code (and optional HTTP status). */
-export function throwsCode(fn: () => unknown, code: string, status?: number): HelmxError {
+function matchesHelmxError(
+  err: unknown,
+  code: string,
+  status?: number,
+  messageIncludes?: string | RegExp,
+): err is HelmxError {
+  assert.ok(err instanceof HelmxError, `expected HelmxError(${code}), got: ${String(err)}`)
+  assert.equal(err.code, code)
+  if (status !== undefined) assert.equal(err.status, status)
+  if (typeof messageIncludes === 'string') {
+    assert.ok(err.message.includes(messageIncludes), `expected message to include "${messageIncludes}", got "${err.message}"`)
+  } else if (messageIncludes instanceof RegExp) {
+    assert.match(err.message, messageIncludes)
+  }
+  return true
+}
+
+/** Predicate for `assert.throws` / `assert.rejects` checking `HelmxError` code, optional status, and optional message substring/regex. */
+export function isHelmxError(
+  code: string,
+  status?: number,
+  messageIncludes?: string | RegExp,
+): (err: unknown) => boolean {
+  return (err) => matchesHelmxError(err, code, status, messageIncludes)
+}
+
+/** Assert a synchronous callback throws a `HelmxError` with the expected error code, optional HTTP status, and optional message check. */
+export function throwsCode(
+  fn: () => unknown,
+  code: string,
+  status?: number,
+  messageIncludes?: string | RegExp,
+): HelmxError {
   let caught: HelmxError | undefined
   assert.throws(fn, (err: unknown) => {
-    assert.ok(err instanceof HelmxError, `expectation HelmxError, actual:${String(err)}`)
-    assert.equal(err.code, code)
-    if (status !== undefined) assert.equal(err.status, status)
-    caught = err
+    matchesHelmxError(err, code, status, messageIncludes)
+    caught = err as HelmxError
+    return true
+  })
+  return caught!
+}
+
+/** Assert an async callback/promise rejects with a `HelmxError` matching code, optional HTTP status, and optional message check. */
+export async function rejectsCode(
+  fn: (() => Promise<unknown>) | Promise<unknown>,
+  code: string,
+  status?: number,
+  messageIncludes?: string | RegExp,
+): Promise<HelmxError> {
+  let caught: HelmxError | undefined
+  await assert.rejects(fn, (err: unknown) => {
+    matchesHelmxError(err, code, status, messageIncludes)
+    caught = err as HelmxError
     return true
   })
   return caught!

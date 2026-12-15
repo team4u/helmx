@@ -1,319 +1,139 @@
 /**
- * Conversation unread governance integration tests: turn-settled unread policy distinguishes human vs background spawned sub-conversations.
- *
- * Contract (emitSettled):
- * - Top-level human direct conversation completed -> unread=true / status=done (existing semantics unchanged);
- * - Background spawned sub-conversation (ownedBy=helmx/bot and parentConversationId present, such as managed
- *   subagent / SuperAgent Worker) completed -> unread=false / status=idle,
- *   never fabricating human unread noise; completion state stays consistent with turn_settled event semantics;
- * - Human fork (has parent chain, human ownership) completed -> unread=true (not treated uniformly as background);
- * - failed -> unread=false / status=error; aborted -> unread=false / status=idle
- *   (failure/abort contract locked).
- *
- * Full real execution: real pi-durable SDK + SQLite + faux provider + real native spawn pipeline.
+ * Conversation unread governance & native spawn shared-primitive integration tests:
+ * top-level human vs background helmx subagent unread/status policy, human fork/child,
+ * failure/abort unread contracts, and native spawn input/attachment/schema-heal/redaction.
  */
-
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import type { ConversationSummary, TurnSettledPayload } from '@helmx/protocol'
-import { join } from 'node:path'
-import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import { KernelRuntime } from '../src/runtime/index.js'
-import { createPlatform } from '@helmx/platform'
-import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
-import { createEnvFabric } from '@helmx/envfabric'
+import { describe, it } from 'vitest'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import type { ConversationSummary } from '@helmx/protocol'
+import { openTestRuntime, waitForConversationStatus } from './helpers/runtime-fixture.js'
+import { collectSettled } from './helpers/conv-fixture.js'
 
-type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
-
-async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
-  const { models, faux } = makeFauxModels()
-  const runtime = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir: dir, cwd: dir, model: 'faux/faux-1', models })
-  return Object.assign(runtime, { __faux: faux })
-}
-
-/** Registers a turn_settled collector plugin and returns the payload array ordered by settlement. */
-async function collectSettled(kernel: KernelRuntime): Promise<TurnSettledPayload[]> {
-  const settled: TurnSettledPayload[] = []
-  await kernel.plugins.register({
-    id: 'test:settled-collector',
-    definePlugin(ctx) {
-      ctx.hook.onTurnSettled((payload) => {
-        settled.push(payload)
-      })
-    },
-  })
-  return settled
-}
-
-let root: string
-
-beforeAll(async () => {
-  root = await makeTempDir('helmx-unread-governance-')
-})
-
-afterAll(async () => {
-  await cleanupDir(root)
-})
+const stateOf = (c: ConversationSummary) => ({ ownedBy: (c as ConversationSummary & { ownedBy?: string }).ownedBy, unread: c.unread, status: c.status, completionSeq: c.completionSeq })
 
 describe('turn settlement unread governance', () => {
-  it('top-level human conversation completed: unread=true / done (existing semantics unchanged)', async () => {
-    const kernel = await openRuntime(join(root, 't1'))
-    try {
-      kernel.__faux.setResponses([fauxAssistantMessage('top-level answer')])
-      await kernel.conversations.submitInput(1, 'top-level question')
-      await kernel.conversations.waitForIdle(1)
-      const conv = kernel.conversations.getConversation(1)
-      assert.equal(conv.unread, true)
-      assert.equal(conv.status, 'done')
-      assert.equal(conv.completionSeq, 1)
-    } finally {
-      await kernel.close()
-    }
+  it('top-level human -> unread/done; autonomous subagent -> !unread/idle with matching turn_settled and list filters', async (t) => {
+    const k = await openTestRuntime(t)
+    const settled = await collectSettled(k)
+    k.__faux.setResponses([fauxAssistantMessage('subagent answer'), fauxAssistantMessage('top-level answer')])
+
+    assert.ok((await k.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'subtask' })) !== undefined)
+    const child = k.conversations.listConversations().find((c) => c.parentConversationId === 1)!
+    await k.conversations.waitForIdle(child.id)
+
+    const fresh = k.conversations.getConversation(child.id)
+    assert.deepEqual(stateOf(fresh), { ownedBy: 'helmx', unread: false, status: 'idle', completionSeq: 1 })
+    assert.equal(fresh.parentConversationId, 1)
+
+    const cs = settled.find((p) => p.conversation.id === child.id)!
+    assert.deepEqual([cs.outcome, cs.conversation.unread, cs.conversation.status, k.conversations.getConversation(1).unread], ['completed', false, 'idle', false])
+    assert.ok(k.conversations.listConversations().some((c) => c.id === child.id))
+    assert.ok(k.conversations.listConversations({ topLevelOnly: true }).every((c) => c.parentConversationId === undefined))
+    assert.deepEqual(k.conversations.listConversations({ parentConversationId: 1 }).map((c) => c.id), [child.id])
+
+    await k.conversations.submitInput(1, 'top-level question')
+    await k.conversations.waitForIdle(1)
+    assert.deepEqual(stateOf(k.conversations.getConversation(1)), { ownedBy: 'human', unread: true, status: 'done', completionSeq: 1 })
   })
 
-  it('autonomous subagent completed: unread=false / idle, state consistent with events; list filters take effect', async () => {
-    const kernel = await openRuntime(join(root, 't2'))
-    try {
-      const settled = await collectSettled(kernel)
-      kernel.__faux.setResponses([fauxAssistantMessage('subagent answer')])
-      const result = await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'subtask' })
-      assert.ok(result !== undefined)
-      const child = kernel
-        .conversations.listConversations()
-        .find((c) => c.parentConversationId === 1)
-      assert.ok(child, 'native spawn should create child conversation')
-      await kernel.conversations.waitForIdle(child.id)
+  it('human peer fork and human-owned child conversation still mark unread=true / done', async (t) => {
+    const k = await openTestRuntime(t)
+    k.__faux.setResponses([fauxAssistantMessage('original'), fauxAssistantMessage('post-fork'), fauxAssistantMessage('human child')])
+    await k.conversations.submitInput(1, 'original question')
+    await k.conversations.waitForIdle(1)
+    const entryId = Number((await k.conversations.getConversationDetail(1)).entries[0]!.id)
 
-      const fresh = kernel.conversations.getConversation(child.id) as ConversationSummary & { ownedBy?: string }
-      assert.equal(fresh.ownedBy, 'helmx', 'native subagent is owned by helmx')
-      assert.equal(fresh.parentConversationId, 1)
-      assert.equal(fresh.unread, false, 'background subagent completion must not fabricate human unread state')
-      assert.equal(fresh.status, 'idle', 'completion status when unread=false should be idle (matching unread semantics)')
-      assert.equal(fresh.completionSeq, 1, 'completion sequence increments as normal')
+    const forked = await k.conversations.forkConversation(1, { entryId })
+    assert.equal(forked.parentConversationId, undefined)
+    await k.conversations.submitInput(forked.id, 'post-fork question')
+    await k.conversations.waitForIdle(forked.id)
+    const fState = stateOf(k.conversations.getConversation(forked.id))
+    assert.ok(fState.ownedBy !== 'helmx' && String(fState.ownedBy) !== 'bot' && fState.unread === true && fState.status === 'done')
 
-      // Event semantics stay consistent: turn_settled payload terminal state matches the query interface.
-      const childSettled = settled.find((p) => p.conversation.id === child.id)
-      assert.ok(childSettled, 'subagent turn should settle once')
-      assert.equal(childSettled.outcome, 'completed')
-      assert.equal(childSettled.conversation.unread, false)
-      assert.equal(childSettled.conversation.status, 'idle')
-
-      // Parent conversation is unaffected (no turn executed): remains unread=false.
-      const parent = kernel.conversations.getConversation(1)
-      assert.equal(parent.unread, false)
-
-      // In-process list filtering dimensions (backend implementation for HTTP noise reduction):
-      assert.ok(kernel.conversations.listConversations().some((c) => c.id === child.id), 'in-process list without filter returns all conversations')
-      assert.ok(
-        kernel.conversations.listConversations({ topLevelOnly: true }).every((c) => c.parentConversationId === undefined),
-        'topLevelOnly should exclude child conversations',
-      )
-      assert.deepEqual(
-        kernel.conversations.listConversations({ parentConversationId: 1 }).map((c) => c.id),
-        [child.id],
-        'parentConversationId should match direct child conversations exactly',
-      )
-    } finally {
-      await kernel.close()
-    }
+    const humanChild = await k.conversations.forkConversation(1, { entryId, parentConversationId: 1 })
+    assert.equal(humanChild.parentConversationId, 1)
+    await k.conversations.submitInput(humanChild.id, 'human child question')
+    await k.conversations.waitForIdle(humanChild.id)
+    assert.deepEqual(stateOf(k.conversations.getConversation(humanChild.id)), { ownedBy: 'human', unread: true, status: 'done', completionSeq: 1 })
   })
 
-  it('human peer fork and human-owned child conversation completed: unread=true (not uniformly suppressed)', async () => {
-    const kernel = await openRuntime(join(root, 't3'))
-    try {
-      kernel.__faux.setResponses([
-        fauxAssistantMessage('original conversation answer'),
-        fauxAssistantMessage('post-fork answer'),
-        fauxAssistantMessage('human child answer'),
-      ])
-      await kernel.conversations.submitInput(1, 'original conversation question')
-      await kernel.conversations.waitForIdle(1)
-      const detail = await kernel.conversations.getConversationDetail(1)
-      const entryId = Number(detail.entries[0]!.id)
-      const forked = await kernel.conversations.forkConversation(1, { entryId })
-      assert.equal(forked.parentConversationId, undefined, 'peer fork stays top-level without parentConversationId')
+  it('failure -> unread=false / error; abort -> unread=false / idle', async (t) => {
+    const k = await openTestRuntime(t)
+    k.__faux.setResponses([fauxAssistantMessage('x', { errorMessage: 'boom', stopReason: 'error' })])
+    await k.conversations.submitInput(1, 'trigger failure')
+    await k.conversations.waitForIdle(1).catch(() => {})
+    assert.deepEqual([k.conversations.getConversation(1).status, k.conversations.getConversation(1).unread], ['error', false])
 
-      await kernel.conversations.submitInput(forked.id, 'post-fork question')
-      await kernel.conversations.waitForIdle(forked.id)
-      const fresh = kernel.conversations.getConversation(forked.id) as ConversationSummary & { ownedBy?: string }
-      assert.notEqual(fresh.ownedBy, 'helmx')
-      assert.notEqual(fresh.ownedBy, 'bot')
-      assert.equal(fresh.unread, true, 'human fork completion still marks conversation unread')
-      assert.equal(fresh.status, 'done')
-
-      const humanChild = await kernel.conversations.forkConversation(1, { entryId, parentConversationId: 1 })
-      assert.equal(humanChild.parentConversationId, 1, 'explicit parentConversationId retains parent chain')
-      await kernel.conversations.submitInput(humanChild.id, 'human child question')
-      await kernel.conversations.waitForIdle(humanChild.id)
-      const freshChild = kernel.conversations.getConversation(humanChild.id) as ConversationSummary & { ownedBy?: string }
-      assert.equal(freshChild.ownedBy, 'human')
-      assert.equal(freshChild.unread, true, 'human-owned child completion still marks conversation unread')
-      assert.equal(freshChild.status, 'done')
-    } finally {
-      await kernel.close()
-    }
+    const c2 = await k.conversations.createConversation({ title: 'abort' })
+    k.__faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 5 && echo done' })], { stopReason: 'toolUse' }), fauxAssistantMessage('unneeded')])
+    void k.conversations.submitInput(c2.id, 'question to be aborted').catch(() => {})
+    await waitForConversationStatus(k, c2.id, 'working')
+    await k.conversations.abortConversation(c2.id)
+    await k.conversations.waitForIdle(c2.id).catch(() => {})
+    assert.deepEqual([k.conversations.getConversation(c2.id).status, k.conversations.getConversation(c2.id).unread], ['idle', false])
   })
 
-  it('failure contract: failed -> unread=false / error', async () => {
-    const kernel = await openRuntime(join(root, 't4'))
-    try {
-      kernel.__faux.setResponses([
-        fauxAssistantMessage('x', { errorMessage: 'boom', stopReason: 'error' }),
-      ])
-      await kernel.conversations.submitInput(1, 'trigger failure')
-      await kernel.conversations.waitForIdle(1).catch(() => {})
-      const conv = kernel.conversations.getConversation(1)
-      assert.equal(conv.status, 'error')
-      assert.equal(conv.unread, false, 'failed turn does not mark unread')
-    } finally {
-      await kernel.close()
-    }
-  })
+  it('native spawn persists helmx.input (origin=agent), bypasses input hooks, supports attachments, schema-heal, and redaction', async (t) => {
+    const k = await openTestRuntime(t)
+    const settled = await collectSettled(k)
+    const inputHookCalls: Array<{ conversationId: number; text: string }> = []
+    await k.plugins.register({
+      id: 'test:input-hook-sentinel',
+      definePlugin(ctx) {
+        ctx.hook.onInput((p) => { inputHookCalls.push({ conversationId: p.conversationId, text: p.input.text }); return { action: 'block', reason: 'must never intercept spawn' } })
+      },
+    })
 
-  it('abort contract: aborted -> unread=false / idle', async () => {
-    const kernel = await openRuntime(join(root, 't5'))
-    try {
-      kernel.__faux.setResponses([
-        fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 5 && echo done' })], {
-          stopReason: 'toolUse',
-        }),
-        fauxAssistantMessage('unneeded second answer'),
-      ])
-      void kernel.conversations.submitInput(1, 'question to be aborted').catch(() => {})
-      await new Promise((r) => setTimeout(r, 150))
-      assert.equal(kernel.conversations.getConversation(1).status, 'working')
-      await kernel.conversations.abortConversation(1)
-      await kernel.conversations.waitForIdle(1).catch(() => {})
-      const conv = kernel.conversations.getConversation(1)
-      assert.equal(conv.status, 'idle')
-      assert.equal(conv.unread, false, 'aborted turn does not mark unread')
-    } finally {
-      await kernel.close()
-    }
-  })
+    const secretVal = 'sk-spawn-secret-value-42'
+    k.stash.addRedaction(secretVal)
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const pngMeta = await k.artifacts.writeUploaded(1, { name: 'diagram.png', mimeType: 'image/png', bytes: pngBytes })
 
-  it('native spawn persists helmx.input (origin=agent) with tracker turn_settled inputs, bypasses input hooks, supports image attachments, structured output, and redaction', async () => {
-    const kernel = await openRuntime(join(root, 't6-spawn-shared-primitives'))
-    try {
-      const settled = await collectSettled(kernel)
-      const inputHookCalls: Array<{ conversationId: number; text: string }> = []
-      await kernel.plugins.register({
-        id: 'test:input-hook-sentinel',
-        definePlugin(ctx) {
-          ctx.hook.onInput((payload) => {
-            inputHookCalls.push({ conversationId: payload.conversationId, text: payload.input.text })
-            return { action: 'block', reason: 'top-level input hook must never intercept subagent spawns' }
-          })
-        },
-      })
+    const seenContents: unknown[] = []
+    const recordUser = (ctx: { messages: ReadonlyArray<{ role: string; content?: unknown }> }) => seenContents.push(ctx.messages.filter((m) => m.role === 'user').at(-1)?.content)
+    k.__faux.setResponses([
+      (ctx) => { recordUser(ctx); return fauxAssistantMessage(`not json yet ${secretVal}`) },
+      (ctx) => { recordUser(ctx); return fauxAssistantMessage(JSON.stringify({ ok: true, note: `done ${secretVal}` })) },
+    ])
 
-      // Register a secret in redactor + upload a PNG image attachment on parent conversation.
-      const secretVal = 'sk-spawn-secret-value-42'
-      kernel.stash.addRedaction(secretVal)
-      const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-      const pngMeta = await kernel.artifacts.writeUploaded(1, {
-        name: 'diagram.png',
-        mimeType: 'image/png',
-        bytes: pngBytes,
-      })
+    let childId = 0
+    const parsed = (await k.agentSpawn.spawnAgent({
+      parentConversationId: 1,
+      prompt: `inspect image with ${secretVal}`,
+      attachments: [pngMeta.id],
+      requestId: 'req-spawn-img-schema',
+      schema: { type: 'object', properties: { ok: { type: 'boolean' }, note: { type: 'string' } }, required: ['ok', 'note'], additionalProperties: false },
+      onResolved: (info) => { childId = info.conversationId ?? 0 },
+    })) as { ok: boolean; note: string }
 
-      const seenContents: unknown[] = []
-      kernel.__faux.setResponses([
-        // First turn (schema spawn): returns plain text without tool call to also exercise :schema-heal
-        (ctx) => {
-          const userMsg = ctx.messages.filter((m) => m.role === 'user').at(-1) as { content?: unknown } | undefined
-          seenContents.push(userMsg?.content)
-          return fauxAssistantMessage(`not json yet ${secretVal}`)
-        },
-        // Heal turn: returns valid JSON via text fallback (also containing secret to verify answer redaction? no, JSON value)
-        (ctx) => {
-          const userMsg = ctx.messages.filter((m) => m.role === 'user').at(-1) as { content?: unknown } | undefined
-          seenContents.push(userMsg?.content)
-          return fauxAssistantMessage(JSON.stringify({ ok: true, note: `done ${secretVal}` }))
-        },
-      ])
+    assert.ok(childId > 0)
+    await k.conversations.waitForIdle(childId)
+    assert.deepEqual(inputHookCalls, [])
 
-      let childId = 0
-      const structuredResult = await kernel.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: `inspect image with ${secretVal}`,
-        attachments: [pngMeta.id],
-        requestId: 'req-spawn-img-schema',
-        schema: {
-          type: 'object',
-          properties: { ok: { type: 'boolean' }, note: { type: 'string' } },
-          required: ['ok', 'note'],
-          additionalProperties: false,
-        },
-        onResolved: (info) => { childId = info.conversationId ?? 0 },
-      })
+    const firstContent = seenContents[0] as Array<{ type: string; text?: string; data?: string; mimeType?: string }>
+    assert.ok(Array.isArray(firstContent))
+    const textBlock = firstContent.find((b) => b.type === 'text')!.text!
+    assert.ok(textBlock.includes('[Attached Files]') && textBlock.includes('<structured_output_contract>') && textBlock.indexOf('[Attached Files]') < textBlock.indexOf('<structured_output_contract>') && !textBlock.includes(secretVal))
+    const imgBlock = firstContent.find((b) => b.type === 'image')
+    assert.deepEqual([imgBlock?.mimeType, imgBlock?.data], ['image/png', Buffer.from(pngBytes).toString('base64')])
+    assert.ok(parsed.ok === true && !parsed.note.includes(secretVal))
 
-      assert.ok(childId > 0)
-      await kernel.conversations.waitForIdle(childId)
+    const detail = await k.conversations.getConversationDetail(childId, { limit: 100 })
+    assert.equal(detail.entries.filter((e) => e.kind === 'pi.user').length, 0)
+    const inputs = detail.entries.filter((e) => e.kind === 'helmx.input')
+    assert.equal(inputs.length, 2)
+    const d0 = inputs[0]!.data as { id?: string; text?: string; origin?: string; attachments?: Array<Record<string, unknown>> }
+    const d1 = inputs[1]!.data as { id?: string; origin?: string }
+    assert.deepEqual([d0.id, d0.origin, d1.id, d1.origin], ['req-spawn-img-schema', 'agent', 'req-spawn-img-schema:schema-heal', 'agent'])
+    assert.ok(d0.text && !d0.text.includes(secretVal))
+    assert.deepEqual(d0.attachments?.map((a) => ({ id: a['id'], name: a['name'], mimeType: a['mimeType'], size: a['size'] })), [{ id: pngMeta.id, name: 'diagram.png', mimeType: 'image/png', size: pngBytes.byteLength }])
 
-      // 1. Top-level input hook was NEVER invoked for subagent prompt or schema-heal prompt.
-      assert.deepEqual(inputHookCalls, [], 'native spawn must never route through top-level input hooks')
-
-      // 2. Multimodal image attachment + [Attached Files] + <structured_output_contract> reached model, with secret redacted.
-      const firstContent = seenContents[0] as Array<{ type: string; text?: string; data?: string; mimeType?: string }>
-      assert.ok(Array.isArray(firstContent), 'image attachment must produce multimodal content blocks in native spawn')
-      const textBlock = firstContent.find((b) => b.type === 'text')
-      assert.ok(textBlock?.text?.includes('[Attached Files]'), 'multimodal text block must include [Attached Files]')
-      assert.ok(textBlock?.text?.includes('<structured_output_contract>'), 'structured output contract must remain attached')
-      assert.ok(
-        textBlock!.text!.indexOf('[Attached Files]') < textBlock!.text!.indexOf('<structured_output_contract>'),
-        '[Attached Files] must precede <structured_output_contract>',
-      )
-      assert.ok(!textBlock!.text!.includes(secretVal), 'spawn prompt sent to model must redact registered secrets')
-      const imgBlock = firstContent.find((b) => b.type === 'image')
-      assert.equal(imgBlock?.mimeType, 'image/png')
-      assert.equal(imgBlock?.data, Buffer.from(pngBytes).toString('base64'))
-
-      // 3. Structured output succeeded (with secret redacted in answer extraction).
-      const parsed = structuredResult as { ok: boolean; note: string }
-      assert.equal(parsed.ok, true)
-      assert.ok(!parsed.note.includes(secretVal), 'extracted answer text must redact secrets')
-
-      // 4. Child timeline persisted helmx.input entries (zero bare pi.user), carrying origin='agent', redacted text, and lightweight attachment refs.
-      const detail = await kernel.conversations.getConversationDetail(childId, { limit: 100 })
-      const piUsers = detail.entries.filter((e) => e.kind === 'pi.user')
-      const helmxInputs = detail.entries.filter((e) => e.kind === 'helmx.input')
-      assert.equal(piUsers.length, 0, 'spawn must persist helmx.input rather than bare pi.user')
-      assert.equal(helmxInputs.length, 2, 'initial turn + schema-heal turn must both persist as helmx.input')
-      const firstData = helmxInputs[0]!.data as {
-        id?: string
-        text?: string
-        origin?: string
-        attachments?: Array<Record<string, unknown>>
-      }
-      assert.equal(firstData.id, 'req-spawn-img-schema')
-      assert.equal(firstData.origin, 'agent')
-      assert.ok(firstData.text && !firstData.text.includes(secretVal), 'helmx.input.data.text must be redacted')
-      assert.deepEqual(
-        firstData.attachments?.map((a) => ({ id: a['id'], name: a['name'], mimeType: a['mimeType'], size: a['size'] })),
-        [{ id: pngMeta.id, name: 'diagram.png', mimeType: 'image/png', size: pngBytes.byteLength }],
-      )
-      const healData = helmxInputs[1]!.data as { id?: string; origin?: string }
-      assert.equal(healData.id, 'req-spawn-img-schema:schema-heal')
-      assert.equal(healData.origin, 'agent')
-
-      // 5. turn_settled emitted cleanly with exact tracked inputs (origin='agent', unread=false, status='idle').
-      const childSettled = settled.filter((p) => p.conversation.id === childId)
-      assert.equal(childSettled.length, 2, 'initial turn and schema-heal turn each settle once')
-      assert.equal(childSettled[0]!.outcome, 'completed')
-      assert.equal(childSettled[0]!.conversation.unread, false)
-      assert.equal(childSettled[0]!.conversation.status, 'idle')
-      assert.deepEqual(
-        childSettled[0]!.inputs.map((i) => ({ id: i.id, origin: i.origin })),
-        [{ id: 'req-spawn-img-schema', origin: 'agent' }],
-      )
-      assert.ok(!childSettled[0]!.inputs[0]!.text.includes(secretVal), 'turn_settled inputs text must be redacted')
-      assert.deepEqual(
-        childSettled[1]!.inputs.map((i) => ({ id: i.id, origin: i.origin })),
-        [{ id: 'req-spawn-img-schema:schema-heal', origin: 'agent' }],
-      )
-    } finally {
-      await kernel.close()
-    }
+    const childSettled = settled.filter((p) => p.conversation.id === childId)
+    assert.equal(childSettled.length, 2)
+    assert.deepEqual([childSettled[0]!.outcome, childSettled[0]!.conversation.unread, childSettled[0]!.conversation.status], ['completed', false, 'idle'])
+    assert.deepEqual(childSettled[0]!.inputs.map((i) => ({ id: i.id, origin: i.origin })), [{ id: 'req-spawn-img-schema', origin: 'agent' }])
+    assert.ok(!childSettled[0]!.inputs[0]!.text.includes(secretVal))
+    assert.deepEqual(childSettled[1]!.inputs.map((i) => ({ id: i.id, origin: i.origin })), [{ id: 'req-spawn-img-schema:schema-heal', origin: 'agent' }])
   })
 })

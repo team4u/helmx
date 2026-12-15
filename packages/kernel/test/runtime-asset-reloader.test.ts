@@ -1,479 +1,265 @@
+/**
+ * Unit tests for `AssetReloader`: debounce, serialization, shutdown barrier, error reporting, and targeted watching.
+ */
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { describe, it, vi } from 'vitest'
+import { describe, it, vi, type TestContext } from 'vitest'
 import { AssetReloader } from '../src/runtime/asset-reloader.js'
+import { deferred, useTempDir } from './helpers.js'
 
-function createDeferred<T = void>() {
-  let resolve!: (value: T | PromiseLike<T>) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
+type AssetReloaderOptions = ConstructorParameters<typeof AssetReloader>[0]
+
+function useFakeTimeout(t: TestContext): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  t.onTestFinished(() => { vi.useRealTimers() })
+}
+
+function makeReloader(opts: Partial<AssetReloaderOptions> = {}) {
+  const notifications: Array<{ title: string; error: unknown }> = []
+  let reloadModelsCount = 0
+  let reloadConfigCount = 0
+  const reloader = new AssetReloader({
+    dataDir: '/mock/data-dir',
+    reloadModels: async () => { reloadModelsCount += 1 },
+    reloadPluginConfig: async () => { reloadConfigCount += 1 },
+    notifyError: (title, error) => { notifications.push({ title, error }) },
+    ...opts,
   })
-  return { promise, resolve, reject }
+  return {
+    reloader,
+    notifications,
+    get reloadModelsCount() { return reloadModelsCount },
+    get reloadConfigCount() { return reloadConfigCount },
+  }
 }
 
 describe('AssetReloader unit tests', () => {
-  it('refreshes plugin config mirror on config.json change and explicitly reports errors via notifyError', async () => {
-    const notifications: Array<{ title: string; error: unknown }> = []
-    const errorDeferred = createDeferred<void>()
-
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
-      reloadModels: async () => {},
-      reloadPluginConfig: async () => {
-        throw new Error('config syntax error')
-      },
+  it('reports plugin config hot-reload errors via notifyError', async () => {
+    const done = deferred<void>()
+    const { reloader, notifications } = makeReloader({
+      reloadPluginConfig: async () => { throw new Error('config syntax error') },
       notifyError: (title, error) => {
         notifications.push({ title, error })
-        errorDeferred.resolve()
+        done.resolve()
       },
     })
-
     reloader.onAssetsChanged(['config.json'])
-    await errorDeferred.promise
-
+    await done.promise
     assert.equal(notifications.length, 1)
     assert.equal(notifications[0]!.title, 'Plugin config hot reload failed')
     assert.ok(String(notifications[0]!.error).includes('config syntax error'))
-
     await reloader.close()
   })
 
   it('debounces providers/credentials changes over 200ms into a single reloadModels call', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    t.onTestFinished(() => { vi.useRealTimers() })
-
-    let reloadCount = 0
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
-      reloadModels: async () => {
-        reloadCount++
-      },
-      reloadPluginConfig: async () => {},
-      notifyError: () => {},
-    })
-
-    // t = 0: first change starts the debounce timer
-    reloader.onAssetsChanged(['providers.json'])
+    useFakeTimeout(t)
+    const state = makeReloader()
+    state.reloader.onAssetsChanged(['providers.json'])
     vi.advanceTimersByTime(100)
     await Promise.resolve()
-    assert.equal(reloadCount, 0, 'debounce window must not trigger at 100ms')
+    assert.equal(state.reloadModelsCount, 0)
 
-    // t = 100: second change resets the 200ms debounce window
-    reloader.onAssetsChanged(['credentials.json'])
+    state.reloader.onAssetsChanged(['credentials.json'])
     vi.advanceTimersByTime(150)
     await Promise.resolve()
-    assert.equal(reloadCount, 0, 'only 150ms since second change; must not trigger yet')
+    assert.equal(state.reloadModelsCount, 0)
 
-    // t = 300: 200ms elapsed since second change
     vi.advanceTimersByTime(50)
-    await reloader.waitForInflight()
-    assert.equal(reloadCount, 1, 'should trigger exactly one reload after debounce window completes')
-
-    await reloader.close()
+    await state.reloader.waitForInflight()
+    assert.equal(state.reloadModelsCount, 1)
+    await state.reloader.close()
   })
 
   it('serializes two reloadModels calls so max concurrency is 1', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    t.onTestFinished(() => { vi.useRealTimers() })
-
+    useFakeTimeout(t)
     let concurrency = 0
     let maxConcurrency = 0
-    let startedCount = 0
-    const gate1Started = createDeferred<void>()
-    const gate1 = createDeferred<void>()
-    const gate2Started = createDeferred<void>()
-    const gate2 = createDeferred<void>()
-
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
+    let started = 0
+    const s1 = deferred<void>(), g1 = deferred<void>(), s2 = deferred<void>(), g2 = deferred<void>()
+    const { reloader } = makeReloader({
       reloadModels: async () => {
-        const idx = startedCount++
-        concurrency++
-        maxConcurrency = Math.max(maxConcurrency, concurrency)
-        if (idx === 0) {
-          gate1Started.resolve()
-          await gate1.promise
-        } else {
-          gate2Started.resolve()
-          await gate2.promise
-        }
-        concurrency--
+        const idx = started++
+        maxConcurrency = Math.max(maxConcurrency, ++concurrency)
+        if (idx === 0) { s1.resolve(); await g1.promise } else { s2.resolve(); await g2.promise }
+        concurrency -= 1
       },
-      reloadPluginConfig: async () => {},
-      notifyError: () => {},
     })
 
-    // Trigger first reload
     reloader.onAssetsChanged(['providers.json'])
     vi.advanceTimersByTime(200)
-    await gate1Started.promise
-    assert.equal(startedCount, 1)
-    assert.equal(concurrency, 1)
-    assert.equal(maxConcurrency, 1)
+    await s1.promise
+    assert.deepEqual([started, concurrency, maxConcurrency], [1, 1, 1])
 
-    // Trigger second reload while first reload is blocked
     reloader.onAssetsChanged(['credentials.json'])
     vi.advanceTimersByTime(200)
-    // Timer fired and queued onto reloadChain, but blocked behind first reload
-    assert.equal(startedCount, 1)
-    assert.equal(concurrency, 1)
+    assert.deepEqual([started, concurrency], [1, 1])
 
-    // Unblock first reload
-    gate1.resolve()
-    // Wait for second reload to start and block on gate2
-    await gate2Started.promise
-    assert.equal(startedCount, 2)
-    assert.equal(concurrency, 1)
-    assert.equal(maxConcurrency, 1, 'two reloads execute serially with max concurrency 1')
+    g1.resolve()
+    await s2.promise
+    assert.deepEqual([started, concurrency, maxConcurrency], [2, 1, 1])
 
-    // Unblock second reload
-    gate2.resolve()
+    g2.resolve()
     await reloader.waitForInflight()
-    assert.equal(concurrency, 0)
-    assert.equal(maxConcurrency, 1)
-    assert.equal(startedCount, 2)
-
+    assert.deepEqual([started, concurrency, maxConcurrency], [2, 0, 1])
     await reloader.close()
   })
 
-  it('respects external ownership when externalModels is true and never triggers reloadModels', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    t.onTestFinished(() => { vi.useRealTimers() })
-
-    let reloadCount = 0
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
-      externalModels: true,
-      reloadModels: async () => {
-        reloadCount++
-      },
-      reloadPluginConfig: async () => {},
-      notifyError: () => {},
-    })
-
-    reloader.onAssetsChanged(['providers.json'])
-    reloader.onAssetsChanged(['credentials.json'])
-    vi.advanceTimersByTime(500)
-
-    assert.equal(reloadCount, 0, 'when external models are injected, reloadModels must not overwrite them')
-
-    await reloader.close()
+  it('suppresses reload for externalModels, non-hot-reloadable paths, and post-stop events', async (t) => {
+    useFakeTimeout(t)
+    const cases: Array<[Partial<AssetReloaderOptions>, string[], boolean]> = [
+      [{ externalModels: true }, ['providers.json', 'credentials.json'], false],
+      [{}, ['profiles/assistant/MEMORY.md', 'skills/web/SKILL.md', 'state.sqlite', 'other.txt'], false],
+      [{}, ['providers.json', 'credentials.json', 'config.json'], true],
+    ]
+    for (const [opts, paths, stopFirst] of cases) {
+      const state = makeReloader(opts)
+      if (stopFirst) state.reloader.stop()
+      state.reloader.onAssetsChanged(paths)
+      vi.advanceTimersByTime(500)
+      assert.equal(state.reloadModelsCount, 0)
+      assert.equal(state.reloadConfigCount, 0)
+      await state.reloader.close()
+    }
   })
 
-  it('ignores non-hot-reloadable paths such as profiles and skills', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    t.onTestFinished(() => { vi.useRealTimers() })
-
-    let reloadModelsCount = 0
-    let reloadConfigCount = 0
-
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
-      reloadModels: async () => {
-        reloadModelsCount++
-      },
-      reloadPluginConfig: async () => {
-        reloadConfigCount++
-      },
-      notifyError: () => {},
-    })
-
-    reloader.onAssetsChanged([
-      'profiles/assistant/MEMORY.md',
-      'skills/web/SKILL.md',
-      'state.sqlite',
-      'other.txt',
-    ])
-    vi.advanceTimersByTime(500)
-
-    assert.equal(reloadModelsCount, 0)
-    assert.equal(reloadConfigCount, 0)
-
-    await reloader.close()
-  })
-
-  it('cancels pending debounce timer on stop without triggering reload', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    t.onTestFinished(() => { vi.useRealTimers() })
-
-    let reloadCount = 0
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
-      reloadModels: async () => {
-        reloadCount++
-      },
-      reloadPluginConfig: async () => {},
-      notifyError: () => {},
-    })
-
-    reloader.onAssetsChanged(['providers.json'])
+  it('stop cancels pending debounce timer without triggering reload', async (t) => {
+    useFakeTimeout(t)
+    const state = makeReloader()
+    state.reloader.onAssetsChanged(['providers.json'])
     vi.advanceTimersByTime(100)
-
-    // Stop before the 200ms debounce expires
-    reloader.stop()
+    state.reloader.stop()
     vi.advanceTimersByTime(500)
-
-    assert.equal(reloadCount, 0, 'stop should cancel pending debounce timer without reloading')
-    await reloader.waitForInflight()
-    assert.equal(reloadCount, 0)
+    await state.reloader.waitForInflight()
+    assert.equal(state.reloadModelsCount, 0)
   })
 
-  it('ignores new asset events after stop', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    t.onTestFinished(() => { vi.useRealTimers() })
-
-    let reloadModelsCount = 0
-    let reloadConfigCount = 0
-
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
-      reloadModels: async () => {
-        reloadModelsCount++
-      },
-      reloadPluginConfig: async () => {
-        reloadConfigCount++
-      },
-      notifyError: () => {},
+  it('waitForInflight awaits already-started model & config reloads after stop', async (t) => {
+    useFakeTimeout(t)
+    const mStart = deferred<void>(), mGate = deferred<void>()
+    let modelDone = false
+    const { reloader } = makeReloader({
+      reloadModels: async () => { mStart.resolve(); await mGate.promise; modelDone = true },
     })
-
-    reloader.stop()
-    reloader.onAssetsChanged(['providers.json', 'credentials.json', 'config.json'])
-    vi.advanceTimersByTime(500)
-
-    assert.equal(reloadModelsCount, 0, 'model asset events after stop must be discarded')
-    assert.equal(reloadConfigCount, 0, 'config events after stop must be discarded')
-
-    await reloader.waitForInflight()
-  })
-
-  it('waits for in-flight reload completion after stop via waitForInflight', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    t.onTestFinished(() => { vi.useRealTimers() })
-
-    const gateStarted = createDeferred<void>()
-    const gate = createDeferred<void>()
-    let finished = false
-
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
-      reloadModels: async () => {
-        gateStarted.resolve()
-        await gate.promise
-        finished = true
-      },
-      reloadPluginConfig: async () => {},
-      notifyError: () => {},
-    })
-
     reloader.onAssetsChanged(['providers.json'])
     vi.advanceTimersByTime(200)
-    await gateStarted.promise
-    assert.equal(finished, false, 'reload is currently in progress')
-
+    await mStart.promise
+    assert.equal(modelDone, false)
     reloader.stop()
-    gate.resolve()
+    mGate.resolve()
     await reloader.waitForInflight()
+    assert.equal(modelDone, true)
 
-    assert.equal(finished, true, 'waitForInflight must await full convergence of in-flight reloads')
-  })
-
-  it('notifies original error without unhandled rejections when in-flight reload fails after stop', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    t.onTestFinished(() => { vi.useRealTimers() })
-
-    const notifications: Array<{ title: string; error: unknown }> = []
-    const gateStarted = createDeferred<void>()
-    const gate = createDeferred<void>()
-
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
-      reloadModels: async () => {
-        gateStarted.resolve()
-        await gate.promise
-      },
-      reloadPluginConfig: async () => {},
-      notifyError: (title, error) => {
-        notifications.push({ title, error })
-      },
+    const cStart = deferred<void>(), cGate = deferred<void>()
+    const { reloader: cfgReloader } = makeReloader({
+      reloadPluginConfig: async () => { cStart.resolve(); await cGate.promise },
     })
-
-    reloader.onAssetsChanged(['providers.json'])
-    vi.advanceTimersByTime(200)
-    await gateStarted.promise
-
-    // Reload has started and is in-flight; call stop now
-    reloader.stop()
-
-    // Unblock rejection, simulating a hot-reload execution failure
-    const failure = new Error('simulated reload failure during shutdown')
-    gate.reject(failure)
-
-    // waitForInflight awaits in-flight chain convergence; error is caught and reported without leaving unhandled rejections
-    await reloader.waitForInflight()
-
-    assert.equal(notifications.length, 1, 'in-flight reload failure must notify explicitly instead of being swallowed on stop')
-    assert.equal(notifications[0]!.title, 'Model config hot reload failed')
-    assert.equal(notifications[0]!.error, failure)
-  })
-
-  it('also awaits already-started plugin config mirror refresh after stop to avoid writes after closing persistence', async () => {
-    const started = createDeferred()
-    const gate = createDeferred()
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
-      reloadModels: async () => {},
-      reloadPluginConfig: async () => {
-        started.resolve()
-        await gate.promise
-      },
-      notifyError: () => {},
-    })
-
-    reloader.onAssetsChanged(['config.json'])
-    await started.promise
-    reloader.stop()
+    cfgReloader.onAssetsChanged(['config.json'])
+    await cStart.promise
+    cfgReloader.stop()
     let drained = false
-    const waiting = reloader.waitForInflight().then(() => { drained = true })
+    const waiting = cfgReloader.waitForInflight().then(() => { drained = true })
     await Promise.resolve()
-    assert.equal(drained, false, 'shutdown barrier must not resolve before config refresh finishes')
-
-    gate.resolve()
+    assert.equal(drained, false)
+    cGate.resolve()
     await waiting
     assert.equal(drained, true)
   })
 
-  it('explicitly rejects shutdown barrier instead of pretending success if notifyError throws', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    t.onTestFinished(() => { vi.useRealTimers() })
-    const started = createDeferred()
-    const gate = createDeferred()
-    const reloadFailure = new Error('reload failed')
+  it('in-flight reload failure after stop notifies error, and rejects barrier if notifyError throws', async (t) => {
+    useFakeTimeout(t)
+    const failure = new Error('simulated reload failure during shutdown')
+    const s1 = deferred<void>(), g1 = deferred<void>()
+    const { reloader: r1, notifications } = makeReloader({
+      reloadModels: async () => { s1.resolve(); await g1.promise },
+    })
+    r1.onAssetsChanged(['providers.json'])
+    vi.advanceTimersByTime(200)
+    await s1.promise
+    r1.stop()
+    g1.reject(failure)
+    await r1.waitForInflight()
+    assert.deepEqual(notifications, [{ title: 'Model config hot reload failed', error: failure }])
+
     const reportFailure = new Error('notification publish failed')
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
-      reloadModels: async () => {
-        started.resolve()
-        await gate.promise
-      },
-      reloadPluginConfig: async () => {},
+    const s2 = deferred<void>(), g2 = deferred<void>()
+    const { reloader: r2 } = makeReloader({
+      reloadModels: async () => { s2.resolve(); await g2.promise },
       notifyError: (title, error) => {
         assert.equal(title, 'Model config hot reload failed')
-        assert.equal(error, reloadFailure)
+        assert.equal(error, failure)
         throw reportFailure
       },
     })
-
-    reloader.onAssetsChanged(['providers.json'])
+    r2.onAssetsChanged(['providers.json'])
     vi.advanceTimersByTime(200)
-    await started.promise
-    reloader.stop()
-    const rejected = assert.rejects(reloader.waitForInflight(), (error) => error === reportFailure)
-    gate.reject(reloadFailure)
+    await s2.promise
+    r2.stop()
+    const rejected = assert.rejects(r2.waitForInflight(), (err) => err === reportFailure)
+    g2.reject(failure)
     await rejected
   })
 
-  it('explicitly reports watcher errors via notifyError rather than failing silently', async () => {
-    const notifications: Array<{ title: string; error: unknown }> = []
-    let watcherOnError: ((err: Error) => void) | undefined
-
-    const reloader = new AssetReloader({
-      dataDir: '/mock/data-dir',
-      reloadModels: async () => {},
-      reloadPluginConfig: async () => {},
-      notifyError: (title, error) => {
-        notifications.push({ title, error })
-      },
+  it('reports watcher errors via notifyError rather than failing silently', async () => {
+    let onError: ((err: Error) => void) | undefined
+    const { reloader, notifications } = makeReloader({
       createWatcher: (_dir, _onChange, opts) => {
-        watcherOnError = opts.onError
-        return {
-          start() {},
-          close() {},
-        }
+        onError = opts.onError
+        return { start() {}, close() {} }
       },
     })
-
     reloader.start()
-    assert.ok(watcherOnError)
+    assert.ok(onError)
     const watcherErr = new Error('inotify watch limit reached')
-    watcherOnError!(watcherErr)
-
-    assert.equal(notifications.length, 1)
-    assert.equal(notifications[0]!.title, 'Asset hot-reload watcher failed')
-    assert.equal(notifications[0]!.error, watcherErr)
-
+    onError(watcherErr)
+    assert.deepEqual(notifications, [{ title: 'Asset hot-reload watcher failed', error: watcherErr }])
     await reloader.close()
   })
 
-  it('watches top-level dataDir non-recursively and attaches the only recursive watcher to profiles/ (never to skills/)', async (t) => {
-    const dir = await mkdtemp(join(tmpdir(), 'helmx-asset-reloader-targeted-'))
-    t.onTestFinished(() => rm(dir, { recursive: true, force: true }))
-    await mkdir(join(dir, 'profiles'), { recursive: true })
-    await mkdir(join(dir, 'skills'), { recursive: true }) // exists on disk but is never watched
+  it('watches top-level dataDir non-recursively and attaches recursive watcher only to profiles/ (lazily once)', async (t) => {
+    const dir = useTempDir(t, 'helmx-asset-reloader-targeted-')
+    const profileDir = join(dir, 'profiles')
+    await mkdir(profileDir, { recursive: true })
+    await mkdir(join(dir, 'skills'), { recursive: true })
     await mkdir(join(dir, 'artifacts', '1'), { recursive: true })
     await mkdir(join(dir, 'installed-plugins', 'demo', 'node_modules'), { recursive: true })
 
     const created: Array<{ dir: string; recursive: boolean | undefined; onChange: (paths: string[]) => void }> = []
     let profileInvalidations = 0
-    let reloadModelsCount = 0
-
-    const reloader = new AssetReloader({
+    const createWatcher: AssetReloaderOptions['createWatcher'] = (watchDir, onChange, opts) => {
+      created.push({ dir: watchDir, recursive: opts.recursive, onChange })
+      return { start() {}, close() {} }
+    }
+    const state = makeReloader({
       dataDir: dir,
-      reloadModels: async () => {
-        reloadModelsCount += 1
-      },
-      invalidateProfiles: () => {
-        profileInvalidations += 1
-      },
-      reloadPluginConfig: async () => {},
-      notifyError: () => {},
-      createWatcher: (watchDir, onChange, opts) => {
-        created.push({ dir: watchDir, recursive: opts.recursive, onChange })
-        return { start() {}, close() {} }
-      },
+      invalidateProfiles: () => { profileInvalidations += 1 },
+      createWatcher,
     })
 
-    reloader.start()
+    state.reloader.start()
     assert.equal(created.length, 2)
-    const rootWatch = created.find((w) => w.dir === dir)
-    const profilesWatch = created.find((w) => w.dir === join(dir, 'profiles'))
-    assert.equal(rootWatch?.recursive, false)
+    assert.equal(created.find((w) => w.dir === dir)?.recursive, false)
+    const profilesWatch = created.find((w) => w.dir === profileDir)
     assert.equal(profilesWatch?.recursive, true)
-    assert.equal(created.some((w) => w.dir === join(dir, 'skills')), false, 'skills/ is not watched')
+    assert.equal(created.some((w) => w.dir === join(dir, 'skills')), false)
 
     profilesWatch!.onChange(['assistant/profile.json'])
     assert.equal(profileInvalidations, 1)
-    assert.equal(reloadModelsCount, 0)
+    assert.equal(state.reloadModelsCount, 0)
+    await state.reloader.close()
 
-    // Root-level creation of profiles/ (reported by the non-recursive watcher) attaches the recursive watcher lazily.
-    await reloader.close()
-    const lazy = new AssetReloader({
-      dataDir: dir,
-      reloadModels: async () => {},
-      reloadPluginConfig: async () => {},
-      notifyError: () => {},
-      createWatcher: (watchDir, onChange, opts) => {
-        created.push({ dir: watchDir, recursive: opts.recursive, onChange })
-        return { start() {}, close() {} }
-      },
-    })
-    const profileDir = join(dir, 'profiles')
     await rm(profileDir, { recursive: true, force: true })
     created.length = 0
+    const { reloader: lazy } = makeReloader({ dataDir: dir, createWatcher })
     lazy.start()
-    const lazyRootWatch = created.find((w) => w.dir === dir)
-    assert.ok(lazyRootWatch)
-    assert.equal(created.some((w) => w.dir === profileDir), false, 'missing profiles/ is not watched at start')
+    const lazyRoot = created.find((w) => w.dir === dir)
+    assert.ok(lazyRoot)
+    assert.equal(created.some((w) => w.dir === profileDir), false)
     await mkdir(profileDir, { recursive: true })
-    lazyRootWatch.onChange(['profiles'])
-    assert.equal(created.filter((w) => w.dir === profileDir).length, 1, 'profiles/ created after start() attaches the recursive watcher exactly once')
-    lazyRootWatch.onChange(['profiles'])
-    assert.equal(created.filter((w) => w.dir === profileDir).length, 1, 'an attached profiles/ watcher is never duplicated')
+    lazyRoot.onChange(['profiles'])
+    assert.equal(created.filter((w) => w.dir === profileDir).length, 1)
+    lazyRoot.onChange(['profiles'])
+    assert.equal(created.filter((w) => w.dir === profileDir).length, 1)
     await lazy.close()
-
-    await reloader.close()
   })
 })
