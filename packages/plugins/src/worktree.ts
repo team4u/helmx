@@ -70,7 +70,7 @@ export function createWorktreePlugin(): PluginDefinition {
       const activeFor = (conversationId: number, nodeId: string, cwd: string) =>
         isolation.allocator.findActive({ conversationId }) ?? isolation.allocator.findActiveByLocation(nodeId, cwd)
 
-      ctx.hook.onAgentSpawn((request, next) => isolation.aroundSpawn(request, next) as Promise<void>, { priority: 200 })
+      ctx.hook.onAgentSpawn(async (request, next) => { await isolation.aroundSpawn(request, next) }, { priority: 200 })
       ctx.hook.onBeforeTurn((turn) => {
         const contextSection = resolveWorktreeContextSection(activeFor(turn.conversation.id, turn.conversation.nodeId ?? 'local', turn.conversation.cwd))
         const sections = turn.sections.filter((s) => s.id !== WORKTREE_CONTEXT_SECTION_ID)

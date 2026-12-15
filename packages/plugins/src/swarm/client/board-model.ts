@@ -37,7 +37,7 @@ const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number
 const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v !== ''
 const isFinNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const isNonEmptyStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every(isNonEmptyStr)
-const opt = <T>(v: unknown, pred: (x: unknown) => x is T): boolean => v === undefined || pred(v)
+const opt = <T>(v: unknown, pred: (x: unknown) => x is T): v is T | undefined => v === undefined || pred(v)
 const optNonNegFin = (v: unknown): number | undefined => (isFinNum(v) && v >= 0 ? v : undefined)
 const optNonNegInt = (v: unknown): number | undefined => (isNonNegInt(v) ? v : undefined)
 const readStr = (r: Record<string, unknown> | undefined, k: string): string | undefined => (isNonEmptyStr(r?.[k]) ? (r![k] as string) : undefined)

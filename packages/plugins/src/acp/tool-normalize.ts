@@ -103,7 +103,6 @@ const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.is
 const isSafeInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v)
 
 const readString = (obj: Record<string, unknown> | undefined, ...keys: string[]) => readProp(obj, keys, isNonEmptyStr)
-const readRawString = (obj: Record<string, unknown> | undefined, ...keys: string[]) => readProp(obj, keys, isStr)
 const readPositiveInt = (obj: Record<string, unknown> | undefined, ...keys: string[]) => readProp(obj, keys, isPosInt)
 const readSafeInt = (obj: Record<string, unknown> | undefined, ...keys: string[]) => readProp(obj, keys, isSafeInt)
 

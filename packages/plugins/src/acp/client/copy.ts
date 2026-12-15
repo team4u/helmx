@@ -1,9 +1,10 @@
 /**
  * Localized UI copy for `builtin:acp` (zero Emoji, strict Quiet Surface prose).
  */
-import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
+import type { HelmxLocale } from '@helmx/protocol/browser'
 
-const loc = (en: string, zh: string): LocalizedText => ({ en, 'zh-CN': zh })
+type BilingualText = { readonly en: string; readonly 'zh-CN': string }
+const loc = (en: string, zh: string): BilingualText => ({ en, 'zh-CN': zh })
 
 export const ACP_TITLE = loc('ACP Agents', 'ACP 代理')
 export const ACP_LOADING = loc('Loading ACP agents...', '正在加载 ACP 代理...')
@@ -137,7 +138,7 @@ export const acpContextPillAriaLabel = (opts: {
     ...(opts.mcpStatusLabel !== undefined ? [opts.mcpStatusLabel] : []),
   ].join(' · ')
 
-const MCP_STATUS_LABELS: Record<'mounted' | 'unsupported' | 'hub_url_missing', LocalizedText> = {
+const MCP_STATUS_LABELS: Record<'mounted' | 'unsupported' | 'hub_url_missing', BilingualText> = {
   mounted: loc('MCP mounted', 'MCP 已挂载'),
   unsupported: loc('Native tools only', '仅原生工具'),
   hub_url_missing: loc('Hub URL not configured', '远端未配置 Hub URL'),
@@ -145,7 +146,7 @@ const MCP_STATUS_LABELS: Record<'mounted' | 'unsupported' | 'hub_url_missing', L
 export const acpMcpStatusLabel = (status: keyof typeof MCP_STATUS_LABELS, locale: HelmxLocale): string =>
   MCP_STATUS_LABELS[status][locale === 'zh-CN' ? 'zh-CN' : 'en']
 
-const PROCESS_STATE_LABELS: Record<'running' | 'awaiting_ask' | 'warm' | 'standby', LocalizedText> = {
+const PROCESS_STATE_LABELS: Record<'running' | 'awaiting_ask' | 'warm' | 'standby', BilingualText> = {
   running: loc('Running', '运行中'),
   awaiting_ask: loc('Awaiting approval', '等待确认'),
   warm: loc('Warm', '热保活'),

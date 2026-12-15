@@ -211,7 +211,7 @@ export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
             <span className="acp-context-section-heading text-xs">{t(ACP_CONTEXT_USAGE_HEADING)}</span>
             <div className="acp-context-usage-row mono tabular-nums">
               {usageItems.map(([label, val]) => (
-                <span key={label.en} className="acp-context-usage-item" title={val.toLocaleString()}>
+                <span key={typeof label === 'string' ? label : label.en} className="acp-context-usage-item" title={val.toLocaleString()}>
                   <span className="text-muted">{t(label)}</span>{' '}
                   <span className="acp-context-usage-val">{formatAcpContextTokens(val)}</span>
                 </span>

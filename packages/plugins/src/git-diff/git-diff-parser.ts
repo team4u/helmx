@@ -196,7 +196,7 @@ export function mergeDiffFileEntries(
       existing.additions = st.additions
       existing.deletions = st.deletions
       existing.binary = st.binary
-      existing.oldPath ??= st.oldPath
+      if (existing.oldPath === undefined && st.oldPath !== undefined) existing.oldPath = st.oldPath
     } else {
       byPath.set(st.path, {
         path: st.path, ...(st.oldPath !== undefined ? { oldPath: st.oldPath } : {}),
