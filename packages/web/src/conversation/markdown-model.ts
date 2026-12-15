@@ -239,6 +239,26 @@ function stripContainerPrefixes(line: string): string {
   }
 }
 
+export interface MarkdownNodePosition { start: { line: number; column: number }; end: { line: number; column: number } }
+
+const CLOSING_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
+
+/**
+ * 判断 react-markdown 交给 `pre` 的围栏代码块节点是否已闭合。
+ * mdast 把闭合围栏行计入 code 节点，因此 `end` 行本身必须是纯围栏行才算闭合；
+ * 流式截断时 `end` 落在内容行（或尾随空行）上。
+ */
+export function isFencedCodeBlockClosed(blockText: string, position: MarkdownNodePosition): boolean {
+  const lines = blockText.split('\n')
+  const openLine = lines[position.start.line - 1]
+  const endLine = lines[position.end.line - 1]
+  if (openLine === undefined || endLine === undefined) return true
+  const openMarker = FENCE_MARKER_RE.exec(openLine)?.[1]
+  const closeMarker = CLOSING_FENCE_RE.exec(endLine)?.[1]
+  if (openMarker === undefined || closeMarker === undefined) return false
+  return closeMarker[0] === openMarker[0] && closeMarker.length >= openMarker.length
+}
+
 export function splitStreamingMarkdownBlocks(text: string): string[] {
   if (text.includes('\r')) return [text]
   const blocks: string[] = []
