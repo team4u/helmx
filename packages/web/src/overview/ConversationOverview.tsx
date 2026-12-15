@@ -24,25 +24,18 @@ import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import { useGlobalAttention } from '../shell/use-attention-indicator.js'
 import { useBulkArchive } from '../shell/use-bulk-archive.js'
 import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
-import {
-  ConversationBatchCheckbox,
-  ConversationUpdatedTime,
-  ConversationViewActionsMenu,
-} from '../ui/ConversationItemPrimitives.js'
+import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
-import { hasConversationRowActions } from './conversation-item-model.js'
 import {
-  acknowledgeConversationErrors, clearErrorBatchNotice, markConversationsRead, markReadBatchNotice,
-  resolveErrorJumpTarget, resolveUnreadFinalResultTarget, type ConversationOpenRequest,
-} from './overview-actions-model.js'
-import {
-  OVERVIEW_DESCENDANT_LIMIT, batchModeToggleLabel, batchToggleLabel, buildArchivedOverviewCards,
-  buildConversationDescendantModel, buildConversationTreeItemModel, buildOverviewCards,
-  filterOverviewCards, getOverviewSearchDebounceMs, groupOverviewCards, isOverviewLongRunning,
-  isOverviewLongWaiting, overviewBucketCounts, overviewFilterParamsRepair, overviewNodeOptions,
+  OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchModeToggleLabel, batchToggleLabel,
+  buildArchivedOverviewCards, buildConversationDescendantModel, buildConversationTreeItemModel, buildOverviewCards,
+  clearErrorBatchNotice, filterOverviewCards, getOverviewSearchDebounceMs, groupOverviewCards,
+  hasConversationRowActions, isOverviewLongRunning, isOverviewLongWaiting, markConversationsRead,
+  markReadBatchNotice, overviewBucketCounts, overviewFilterParamsRepair, overviewNodeOptions,
   overviewProfileOptions, overviewProjectKey, overviewProjectLabel, overviewProjectOptions,
-  overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveOverviewCardTiming,
-  type OverviewBucketFilter, type OverviewCard, type OverviewCardBucket,
+  overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
+  resolveOverviewCardTiming, resolveUnreadFinalResultTarget,
+  type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardBucket,
   type OverviewFilterParamKey, type OverviewGroupBy, type OverviewSourceFilter,
 } from './overview-model.js'
 
@@ -50,34 +43,33 @@ export interface ConversationOverviewProps { isSplit?: boolean }
 
 const EMPTY_EXPANDED_IDS: number[] = []
 const EMPTY_EXPANDED_ID_SET: ReadonlySet<number> = new Set()
-/**
- * Status lights for bucket headers: active attention buckets map to semantic tones, quiet uses neutral idle.
- * `archived` is a lifecycle filter rather than a live run state, so archived sections omit status lights.
- */
+const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
 const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, StatusLightTone> = {
   needs_attention: 'blocked', running: 'working', unread_done: 'done', quiet: 'idle',
 }
 
-const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
-
-function resolveOverviewCardTone(bucket: OverviewCardBucket): TriageCardTone {
-  if (bucket === 'needs_attention') return 'attention'
-  if (bucket === 'running') return 'running'
-  return 'default'
+interface OverviewCardCtx {
+  isSplit: boolean
+  batchMode: boolean
+  viewedConversationIds: ReadonlySet<number>
+  getDetail?: (id: number) => ConversationDetail | undefined
+  onOpenConversation: (id: number) => void
+  onOpenTarget: (req: ConversationOpenRequest) => void
+  onOpenSplit: (id: number) => void
+  onSelectProject: (projectKey: string) => void
+  onClearErrors: (members: ReadonlyArray<ConversationSummary>) => Promise<void>
+  onMarkRead: (conv: ConversationSummary) => Promise<void>
+  onToggleSelect: (id: number) => void
+  onToggleExpanded: (rootId: number) => void
 }
 
+const cardToneOf = (bucket: OverviewCardBucket): TriageCardTone =>
+  bucket === 'needs_attention' ? 'attention' : bucket === 'running' ? 'running' : 'default'
+
 function OverviewLiveDurationReadout({
-  waitingSince,
-  runningSince,
-  priorRunDurationMs,
-  leadingSeparator,
-  trailingSeparator,
+  waitingSince, runningSince, priorRunDurationMs, leadingSeparator, trailingSeparator,
 }: {
-  waitingSince?: number
-  runningSince?: number
-  priorRunDurationMs?: number
-  leadingSeparator: boolean
-  trailingSeparator: boolean
+  waitingSince?: number; runningSince?: number; priorRunDurationMs?: number; leadingSeparator: boolean; trailingSeparator: boolean
 }): ReactNode {
   const { t } = useWebLocale()
   const since = waitingSince ?? runningSince
@@ -88,178 +80,91 @@ function OverviewLiveDurationReadout({
   const isWaiting = waitingSince !== undefined
   const isLong = isWaiting ? isOverviewLongWaiting(elapsedMs) : isOverviewLongRunning(elapsedMs)
   const startedLabel = formatFullTimestamp(since)
-  const tipParts: string[] = []
-  if (startedLabel) {
-    tipParts.push(t(isWaiting ? 'shell.overview.waitingSince' : 'shell.overview.startedAt', { time: startedLabel }))
-  }
-  if (!isWaiting && typeof priorRunDurationMs === 'number' && priorRunDurationMs > 0) {
-    tipParts.push(t('shell.overview.priorTotalRun', { duration: formatDurationMs(priorRunDurationMs) }))
-  }
-  if (!isWaiting && isLong) {
-    tipParts.push(t('shell.overview.longTaskHint'))
-  }
-  const className = isWaiting
-    ? `overview-card-sub-time overview-card-sub-time-warn${isLong ? ' overview-card-sub-time-long-warn' : ''} mono tabular-nums`
-    : `overview-card-sub-time${isLong ? ' overview-card-sub-time-long' : ''} mono tabular-nums`
-  const text = isWaiting
-    ? t('shell.overview.waited', { duration: formatted })
-    : t('shell.overview.runningElapsed', { duration: formatted })
+  const tips = [
+    startedLabel && t(isWaiting ? 'shell.overview.waitingSince' : 'shell.overview.startedAt', { time: startedLabel }),
+    !isWaiting && typeof priorRunDurationMs === 'number' && priorRunDurationMs > 0 && t('shell.overview.priorTotalRun', { duration: formatDurationMs(priorRunDurationMs) }),
+    !isWaiting && isLong && t('shell.overview.longTaskHint'),
+  ].filter(Boolean)
   return (
     <>
-      {leadingSeparator && (
-        <span className="overview-card-sub-sep" aria-hidden="true">·</span>
-      )}
+      {leadingSeparator && <span className="overview-card-sub-sep" aria-hidden="true">·</span>}
       <span
-        className={className}
+        className={isWaiting ? `overview-card-sub-time overview-card-sub-time-warn${isLong ? ' overview-card-sub-time-long-warn' : ''} mono tabular-nums` : `overview-card-sub-time${isLong ? ' overview-card-sub-time-long' : ''} mono tabular-nums`}
         data-long={isLong ? 'true' : undefined}
-        title={tipParts.length > 0 ? tipParts.join('\n') : undefined}
+        title={tips.length ? tips.join('\n') : undefined}
       >
-        {text}
+        {t(isWaiting ? 'shell.overview.waited' : 'shell.overview.runningElapsed', { duration: formatted })}
       </span>
-      {trailingSeparator && (
-        <span className="overview-card-sub-sep" aria-hidden="true">·</span>
-      )}
+      {trailingSeparator && <span className="overview-card-sub-sep" aria-hidden="true">·</span>}
     </>
   )
 }
 
 const OverviewCardView = memo(function OverviewCardView({
-  card,
-  cardPendingAsks = EMPTY_PENDING_ASKS,
-  projectLabel,
-  hideProject = false,
-  isSplit = false,
-  onOpenConversation,
-  onOpenTarget,
-  onOpenSplit,
-  onSelectProject,
-  onClearErrors,
-  onMarkRead,
-  getDetail,
-  viewedConversationIds,
-  batchMode = false,
-  selected = false,
-  expanded = false,
-  onToggleSelect,
-  onToggleExpanded,
+  card, cardPendingAsks = EMPTY_PENDING_ASKS, projectLabel, hideProject = false, selected = false, expanded = false, ctx,
 }: {
   card: OverviewCard
   cardPendingAsks?: ReadonlyArray<AskSpec>
   projectLabel?: string
   hideProject?: boolean
-  isSplit?: boolean
-  onOpenConversation: (id: number) => void
-  onOpenTarget: (req: ConversationOpenRequest) => void
-  onOpenSplit: (id: number) => void
-  onSelectProject?: (projectKey: string) => void
-  onClearErrors?: (members: ReadonlyArray<ConversationSummary>) => Promise<void>
-  onMarkRead?: (conv: ConversationSummary) => Promise<void>
-  getDetail?: (conversationId: number) => ConversationDetail | undefined
-  viewedConversationIds: ReadonlySet<number>
-  batchMode?: boolean
   selected?: boolean
   expanded?: boolean
-  onToggleSelect: (id: number) => void
-  onToggleExpanded?: (rootId: number) => void
+  ctx: OverviewCardCtx
 }): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
   const [asksExpanded, setAsksExpanded] = useState(false)
   const [clearingError, setClearingError] = useState(false)
   const [markingRead, setMarkingRead] = useState(false)
+  const { isSplit, batchMode, viewedConversationIds, getDetail } = ctx
+
   const needsAttention = card.bucket === 'needs_attention'
   const isUnreadDone = card.bucket === 'unread_done'
-  const unreadResultTarget = isUnreadDone
-    ? resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id))
-    : undefined
-  const { titleText: cardTitleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } =
-    buildConversationTreeItemModel(card, viewedConversationIds, t)
+  const unreadResultTarget = isUnreadDone ? resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)) : undefined
+  const { titleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
   const staticTiming = waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
   const projectKey = overviewProjectKey(card.root)
-  const showProjectTag = !hideProject && projectKey !== '' && projectLabel !== undefined && projectLabel !== ''
+  const showProjectTag = !hideProject && projectKey !== '' && Boolean(projectLabel)
 
   const leadingParts: ReactNode[] = []
-  if (card.profileLabel !== '') {
-    leadingParts.push(<span key="profile" className="overview-card-sub-profile">{card.profileLabel}</span>)
-  }
+  if (card.profileLabel) leadingParts.push(<span key="profile" className="overview-card-sub-profile">{card.profileLabel}</span>)
   if (remoteNodeId !== null) {
-    leadingParts.push(
-      <span key="node" className="overview-card-sub-node mono" title={t('shell.node.title', { id: remoteNodeId })}>
-        @{remoteNodeId}
-      </span>,
-    )
+    leadingParts.push(<span key="node" className="overview-card-sub-node mono" title={t('shell.node.title', { id: remoteNodeId })}>@{remoteNodeId}</span>)
   }
   if (staticTiming?.settledRunMs !== undefined) {
     const cAt = formatFullTimestamp(card.root.createdAt)
     const uAt = formatFullTimestamp(card.root.updatedAt)
-    const tip = [
-      cAt && t('shell.overview.createdAt', { time: cAt }),
-      uAt && t('shell.overview.updatedAt', { time: uAt }),
-    ]
-      .filter(Boolean)
-      .join('\n')
-    leadingParts.push(
-      <span key="timing" className="overview-card-sub-time mono tabular-nums" title={tip || undefined}>
-        {t('shell.overview.totalRun', { duration: formatDurationMs(staticTiming.settledRunMs) })}
-      </span>,
-    )
+    const tip = [cAt && t('shell.overview.createdAt', { time: cAt }), uAt && t('shell.overview.updatedAt', { time: uAt })].filter(Boolean).join('\n')
+    leadingParts.push(<span key="timing" className="overview-card-sub-time mono tabular-nums" title={tip || undefined}>{t('shell.overview.totalRun', { duration: formatDurationMs(staticTiming.settledRunMs) })}</span>)
   }
-  const trailingSummary = !needsAttention && card.summaryText !== '' ? (
-    <span key="summary" className="overview-card-sub-summary" title={card.summaryText}>
-      {card.summaryText}
-    </span>
-  ) : null
-  const timerSince = waitingSince ?? runningSince
-  const liveTimerNode = timerSince !== undefined ? (
-    <OverviewLiveDurationReadout
-      waitingSince={waitingSince}
-      runningSince={runningSince}
-      priorRunDurationMs={card.root.runDurationMs}
-      leadingSeparator={leadingParts.length > 0}
-      trailingSeparator={trailingSummary !== null}
-    />
+  const trailingSummary = !needsAttention && card.summaryText ? <span key="summary" className="overview-card-sub-summary" title={card.summaryText}>{card.summaryText}</span> : null
+  const liveTimerNode = waitingSince !== undefined || runningSince !== undefined ? (
+    <OverviewLiveDurationReadout waitingSince={waitingSince} runningSince={runningSince} priorRunDurationMs={card.root.runDurationMs} leadingSeparator={leadingParts.length > 0} trailingSeparator={trailingSummary !== null} />
   ) : null
 
-  const toggleCardSelect = () => { if (selectable) onToggleSelect(card.root.id) }
-  const openPrimaryCardTarget = () => {
-    if (isUnreadDone) {
-      onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))
-      return
-    }
+  const toggleCardSelect = () => { if (selectable) ctx.onToggleSelect(card.root.id) }
+  const openPrimary = () => {
+    if (isUnreadDone) return ctx.onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))
     if (card.hasError && !card.hasWaiting && card.errorMembers.length > 0) {
-      const errTarget = card.errorMembers[0]!
-      onOpenTarget(resolveErrorJumpTarget(errTarget, getDetail?.(errTarget.id)))
-      return
+      const err = card.errorMembers[0]!
+      return ctx.onOpenTarget(resolveErrorJumpTarget(err, getDetail?.(err.id)))
     }
-    onOpenConversation(card.targetConversationId)
+    ctx.onOpenConversation(card.targetConversationId)
   }
-  const activateCard = () => (batchMode ? toggleCardSelect() : openPrimaryCardTarget())
-  const buttonLabel = batchMode
-    ? batchToggleLabel(cardTitleText, t)
-    : t('shell.attention.openConversation', { id: card.targetConversationId })
-  const descendantItems = card.directDescendants
+  const buttonLabel = batchMode ? batchToggleLabel(titleText, t) : t('shell.attention.openConversation', { id: card.targetConversationId })
+  const descendants = card.directDescendants
   const collapseByDefault = card.bucket === 'quiet' || card.bucket === 'archived'
-  const shownDescendants = expanded
-    ? descendantItems
-    : collapseByDefault
-      ? []
-      : descendantItems.slice(0, OVERVIEW_DESCENDANT_LIMIT)
-  const hiddenCount = Math.max(0, descendantItems.length - OVERVIEW_DESCENDANT_LIMIT)
-  const showDescendantToggle = collapseByDefault ? descendantItems.length > 0 : hiddenCount > 0
-  const descendantToggleLabel = expanded
+  const shownDescendants = expanded ? descendants : collapseByDefault ? [] : descendants.slice(0, OVERVIEW_DESCENDANT_LIMIT)
+  const hiddenCount = Math.max(0, descendants.length - OVERVIEW_DESCENDANT_LIMIT)
+  const showDescToggle = collapseByDefault ? descendants.length > 0 : hiddenCount > 0
+  const descToggleLabel = expanded
     ? t('shell.overview.collapseDescendants')
     : collapseByDefault
-      ? descendantItems.length === 1
-        ? t('shell.overview.quietDescendantOne')
-        : t('shell.overview.quietDescendants', { count: descendantItems.length })
+      ? descendants.length === 1 ? t('shell.overview.quietDescendantOne') : t('shell.overview.quietDescendants', { count: descendants.length })
       : t('shell.overview.moreDescendants', { count: hiddenCount })
 
-  // Disable custom context menu when row has zero actions so native browser context menu is preserved.
   const hasActions = hasConversationRowActions({ conversation: card.root, enableDelete: true, prependItemsCount: 1 })
-  const contextMenu = useContextMenuTrigger({
-    returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR,
-    disabled: batchMode || !hasActions,
-  })
+  const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode || !hasActions })
   const visibleAsks = asksExpanded ? cardPendingAsks : cardPendingAsks.slice(0, 1)
   const hiddenAsksCount = Math.max(0, cardPendingAsks.length - visibleAsks.length)
   const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
@@ -268,183 +173,85 @@ const OverviewCardView = memo(function OverviewCardView({
   return (
     <TriageCard
       className={`overview-card overview-card-${card.bucket}`}
-      tone={resolveOverviewCardTone(card.bucket)}
-      quiet={card.bucket === 'quiet' || card.bucket === 'archived'}
+      tone={cardToneOf(card.bucket)}
+      quiet={collapseByDefault}
       selected={selected}
-      onActivate={activateCard}
-      onSplitOpen={batchMode ? undefined : () => onOpenSplit(card.targetConversationId)}
+      onActivate={() => (batchMode ? toggleCardSelect() : openPrimary())}
+      onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(card.targetConversationId)}
       headClassName="overview-card-head"
-      batchCheckbox={
-        batchMode ? (
-          <ConversationBatchCheckbox
-            className="overview-card-batch-check"
-            conversationId={card.root.id}
-            titleText={cardTitleText}
-            selectable={selectable}
-            selected={selected}
-            onToggleSelect={onToggleSelect}
-          />
-        ) : undefined
-      }
+      batchCheckbox={batchMode ? <ConversationBatchCheckbox className="overview-card-batch-check" conversationId={card.root.id} titleText={titleText} selectable={selectable} selected={selected} onToggleSelect={ctx.onToggleSelect} /> : undefined}
       triggerClassName="overview-card-open"
-      triggerProps={{
-        title: buttonLabel,
-        'aria-label': batchMode ? buttonLabel : undefined,
-        'aria-pressed': batchMode ? selected : undefined,
-        disabled: batchMode && !selectable,
-      }}
+      triggerProps={{ title: buttonLabel, 'aria-label': batchMode ? buttonLabel : undefined, 'aria-pressed': batchMode ? selected : undefined, disabled: batchMode && !selectable }}
       leading={<span className="overview-card-id mono tabular-nums">#{card.root.id}</span>}
-      title={cardTitleText}
+      title={titleText}
       titleClassName="overview-card-title"
-      headMetaClassName={
-        isHeadActionsOnly
-          ? 'overview-card-head-meta overview-card-head-meta-actions-only'
-          : 'overview-card-head-meta'
-      }
-      headLeading={
-        card.root.pinned ? (
-          <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}>
-            <HelmxIcon name="pin" size={11} />
-          </span>
-        ) : undefined
-      }
+      headMetaClassName={isHeadActionsOnly ? 'overview-card-head-meta overview-card-head-meta-actions-only' : 'overview-card-head-meta'}
+      headLeading={card.root.pinned ? <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}><HelmxIcon name="pin" size={11} /></span> : undefined}
       statusSlotClassName="overview-card-status-slot"
-      status={
-        status.hasLight ? (
-          <ConversationStatusLight
-            conv={status.conv}
-            background={status.background}
-            aggregate={status.aggregate}
-            showDone={status.showDone}
-          />
-        ) : undefined
-      }
+      status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
       actionsClassName="overview-card-actions"
-      actions={
-        batchMode ? undefined : (
-          <ConversationViewActionsMenu
-            conversation={card.root}
-            targetConversationId={card.targetConversationId}
-            onOpenSplit={onOpenSplit}
-            triggerTabIndex={-1}
-            contextMenu={contextMenu.menuProps}
-          />
-        )
-      }
+      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} />}
       attentionClassName="overview-card-attention"
       attentionId={needsAttention ? attentionId : undefined}
       attentionProps={needsAttention && errorText ? { title: errorText } : undefined}
-      attention={
-        needsAttention ? (
-          <>
-            {card.hasWaiting && t('shell.overview.waitingForYou')}
-            {card.hasError && card.hasWaiting && ' · '}
-            {card.hasError && t('shell.overview.hasError')}
-            {errorText && ` · ${errorText}`}
-          </>
-        ) : undefined
-      }
+      attention={needsAttention ? <>{card.hasWaiting && t('shell.overview.waitingForYou')}{card.hasError && card.hasWaiting && ' · '}{card.hasError && t('shell.overview.hasError')}{errorText && ` · ${errorText}`}</> : undefined}
       subtitleClassName="overview-card-sub"
       subtitle={
         hasSubtitle ? (
           <>
-            {leadingParts.flatMap((part, idx) =>
-              idx === 0
-                ? [part]
-                : [<span key={`sep-${idx}`} className="overview-card-sub-sep" aria-hidden="true">·</span>, part],
-            )}
+            {leadingParts.flatMap((part, idx) => (idx === 0 ? [part] : [<span key={`sep-${idx}`} className="overview-card-sub-sep" aria-hidden="true">·</span>, part]))}
             {liveTimerNode}
-            {liveTimerNode === null && leadingParts.length > 0 && trailingSummary !== null && (
-              <span className="overview-card-sub-sep" aria-hidden="true">·</span>
-            )}
+            {liveTimerNode === null && leadingParts.length > 0 && trailingSummary !== null && <span className="overview-card-sub-sep" aria-hidden="true">·</span>}
             {trailingSummary}
-            {(card.bucket === 'quiet' || card.bucket === 'unread_done' || card.bucket === 'archived') && (
-              <ConversationUpdatedTime updatedAt={card.root.updatedAt} />
-            )}
+            {(card.bucket === 'quiet' || card.bucket === 'unread_done' || card.bucket === 'archived') && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
           </>
         ) : undefined
       }
       contextClassName="overview-card-context"
-      context={
-        showProjectTag ? (
-          <TriageProjectPill
-            className="overview-card-project"
-            labelClassName="overview-card-project-label"
-            icon="folder"
-            label={projectLabel}
-            title={projectKey}
-            aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`}
-            onClick={() => onSelectProject?.(projectKey)}
-          />
-        ) : undefined
-      }
+      context={showProjectTag ? <TriageProjectPill className="overview-card-project" labelClassName="overview-card-project-label" icon="folder" label={projectLabel!} title={projectKey} aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`} onClick={() => ctx.onSelectProject(projectKey)} /> : undefined}
       {...contextMenu.triggerProps}
     >
       {needsAttention && card.hasError && !batchMode && (
         <div className="overview-card-inline-actions overview-card-error-actions" onClick={(e) => e.stopPropagation()}>
           {(card.errorMembers.length > 0 ? card.errorMembers : [card.representative]).slice(0, 3).map((errConv) => (
-            <Button
-              key={errConv.id}
-              variant="secondary"
-              size="xs"
-              icon="arrow-up-right"
-              className="overview-error-jump-btn"
-              title={errConv.lastError?.trim() || undefined}
-              onClick={() => onOpenTarget(resolveErrorJumpTarget(errConv, getDetail?.(errConv.id)))}
-            >
-              {errConv.id === card.root.id
-                ? t('shell.overview.jumpToError')
-                : t('shell.overview.jumpToErrorMember', { id: errConv.id })}
+            <Button key={errConv.id} variant="secondary" size="xs" icon="arrow-up-right" className="overview-error-jump-btn" title={errConv.lastError?.trim() || undefined} onClick={() => ctx.onOpenTarget(resolveErrorJumpTarget(errConv, getDetail?.(errConv.id)))}>
+              {errConv.id === card.root.id ? t('shell.overview.jumpToError') : t('shell.overview.jumpToErrorMember', { id: errConv.id })}
             </Button>
           ))}
-          {onClearErrors !== undefined && (
-            <Button
-              variant="ghost"
-              size="xs"
-              pending={clearingError}
-              className="overview-error-clear-btn"
-              onClick={() => {
-                if (clearingError) return
-                setClearingError(true)
-                void onClearErrors(card.errorMembers.length > 0 ? card.errorMembers : [card.representative]).finally(() =>
-                  setClearingError(false),
-                )
-              }}
-            >
-              {t('shell.overview.dismissError')}
-            </Button>
-          )}
+          <Button
+            variant="ghost"
+            size="xs"
+            pending={clearingError}
+            className="overview-error-clear-btn"
+            onClick={() => {
+              if (clearingError) return
+              setClearingError(true)
+              void ctx.onClearErrors(card.errorMembers.length > 0 ? card.errorMembers : [card.representative]).finally(() => setClearingError(false))
+            }}
+          >
+            {t('shell.overview.dismissError')}
+          </Button>
         </div>
       )}
       {isUnreadDone && !batchMode && (
         <div className="overview-card-inline-actions overview-card-unread-actions" onClick={(e) => e.stopPropagation()}>
-          <Button
-            variant="secondary"
-            size="xs"
-            icon="arrow-up-right"
-            className="overview-unread-jump-btn"
-            onClick={() => onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))}
-          >
-            {unreadResultTarget?.hasAssistantResult === false
-              ? t('shell.overview.openLatestUpdate')
-              : t('shell.overview.viewFinalResult')}
+          <Button variant="secondary" size="xs" icon="arrow-up-right" className="overview-unread-jump-btn" onClick={() => ctx.onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))}>
+            {t(unreadResultTarget?.hasAssistantResult === false ? 'shell.overview.openLatestUpdate' : 'shell.overview.viewFinalResult')}
           </Button>
-          {onMarkRead !== undefined && (
-            <Button
-              variant="ghost"
-              size="xs"
-              icon="check"
-              pending={markingRead}
-              className="overview-unread-mark-btn"
-              onClick={() => {
-                if (markingRead) return
-                setMarkingRead(true)
-                void onMarkRead(card.root).finally(() => setMarkingRead(false))
-              }}
-            >
-              {t('shell.overview.markRead')}
-            </Button>
-          )}
+          <Button
+            variant="ghost"
+            size="xs"
+            icon="check"
+            pending={markingRead}
+            className="overview-unread-mark-btn"
+            onClick={() => {
+              if (markingRead) return
+              setMarkingRead(true)
+              void ctx.onMarkRead(card.root).finally(() => setMarkingRead(false))
+            }}
+          >
+            {t('shell.overview.markRead')}
+          </Button>
         </div>
       )}
       {needsAttention && visibleAsks.length > 0 && !batchMode && (
@@ -459,40 +266,21 @@ const OverviewCardView = memo(function OverviewCardView({
               shortcutPanel={isSplit ? 'split' : 'primary'}
               shortcutActive={false}
               compact
-              onOpenSource={isSplit ? onOpenConversation : onOpenSplit}
+              onOpenSource={isSplit ? ctx.onOpenConversation : ctx.onOpenSplit}
               {...(ask.conversationId !== card.root.id
-                ? {
-                    source: {
-                      conversationId: ask.conversationId,
-                      title:
-                        card.descendants.find((d) => d.conv.id === ask.conversationId)?.conv.title ?? '',
-                    },
-                  }
+                ? { source: { conversationId: ask.conversationId, title: card.descendants.find((d) => d.conv.id === ask.conversationId)?.conv.title ?? '' } }
                 : {})}
             />
           ))}
           {(hiddenAsksCount > 0 || asksExpanded) && cardPendingAsks.length > 1 && (
-            <Button
-              variant="inline"
-              size="xs"
-              className="overview-card-asks-toggle"
-              onClick={() => setAsksExpanded((prev) => !prev)}
-            >
-              {asksExpanded
-                ? t('shell.overview.collapsePendingAsks')
-                : t('shell.overview.morePendingAsks', { count: hiddenAsksCount })}
+            <Button variant="inline" size="xs" className="overview-card-asks-toggle" onClick={() => setAsksExpanded((p) => !p)}>
+              {asksExpanded ? t('shell.overview.collapsePendingAsks') : t('shell.overview.morePendingAsks', { count: hiddenAsksCount })}
             </Button>
           )}
         </div>
       )}
-      <PluginSlot
-        ownerPluginId="builtin:overview"
-        name={OVERVIEW_CARD_META_SLOT}
-        conversationId={card.root.id}
-        slotProps={{ rootConversation: card.root, memberIds: card.memberIds }}
-        className="overview-card-meta-slot"
-      />
-      {descendantItems.length > 0 && (
+      <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id} slotProps={{ rootConversation: card.root, memberIds: card.memberIds }} className="overview-card-meta-slot" />
+      {descendants.length > 0 && (
         <div className="overview-chips">
           {shownDescendants.map((descendant) => {
             const dm = buildConversationDescendantModel(descendant, viewedConversationIds, t)
@@ -503,52 +291,24 @@ const OverviewCardView = memo(function OverviewCardView({
                 type="button"
                 className="overview-chip"
                 title={t('shell.attention.openConversation', { id: descendant.conv.id })}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  if (batchMode) toggleCardSelect()
-                  else onOpenConversation(descendant.conv.id)
-                }}
+                onClick={(e) => { e.stopPropagation(); if (batchMode) toggleCardSelect(); else ctx.onOpenConversation(descendant.conv.id) }}
               >
                 <span className="overview-chip-label">{dm.titleText}</span>
-                {subCount > 0 && (
-                  <span
-                    className="overview-chip-elapsed tabular-nums"
-                    title={t('shell.sidebar.overviewDirectSubBadge', { count: subCount })}
-                  >
-                    {subCount}
-                  </span>
-                )}
-                {dm.anchor && (
-                  <ElapsedTimer
-                    since={dm.anchor.since}
-                    className={
-                      `overview-chip-elapsed mono tabular-nums${dm.anchor.kind === 'waiting' ? ' overview-chip-elapsed-warn' : ''}`
-                    }
-                  />
-                )}
-                <ConversationStatusLight
-                  conv={dm.status.conv}
-                  background={dm.status.background}
-                  aggregate={dm.status.aggregate}
-                  showDone={dm.status.showDone}
-                />
+                {subCount > 0 && <span className="overview-chip-elapsed tabular-nums" title={t('shell.sidebar.overviewDirectSubBadge', { count: subCount })}>{subCount}</span>}
+                {dm.anchor && <ElapsedTimer since={dm.anchor.since} className={`overview-chip-elapsed mono tabular-nums${dm.anchor.kind === 'waiting' ? ' overview-chip-elapsed-warn' : ''}`} />}
+                <ConversationStatusLight conv={dm.status.conv} background={dm.status.background} aggregate={dm.status.aggregate} showDone={dm.status.showDone} />
               </button>
             )
           })}
-          {showDescendantToggle && (
+          {showDescToggle && (
             <button
               type="button"
-              className={
-                `overview-chip-more tabular-nums${collapseByDefault && !expanded ? ' overview-chip-quiet-summary' : ''}`
-              }
+              className={`overview-chip-more tabular-nums${collapseByDefault && !expanded ? ' overview-chip-quiet-summary' : ''}`}
               aria-expanded={expanded}
-              title={descendantToggleLabel}
-              onClick={(e) => {
-                e.stopPropagation()
-                onToggleExpanded?.(card.root.id)
-              }}
+              title={descToggleLabel}
+              onClick={(e) => { e.stopPropagation(); ctx.onToggleExpanded(card.root.id) }}
             >
-              {descendantToggleLabel}
+              {descToggleLabel}
             </button>
           )}
         </div>
@@ -571,34 +331,19 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const { sseConnected } = useAuthConnection()
   const [markingAllRead, setMarkingAllRead] = useState(false)
   const [markingSelectedRead, setMarkingSelectedRead] = useState(false)
-  const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>(
-    isSplit ? 'overview-split-expanded-cards' : 'overview-expanded-cards',
-    EMPTY_EXPANDED_IDS,
-    { tier: 'session', parse: parsePositiveIntArray },
-  )
-  const expandedCardIds = useMemo<ReadonlySet<number>>(
-    () => (expandedCardIdList.length === 0 ? EMPTY_EXPANDED_ID_SET : new Set(expandedCardIdList)),
-    [expandedCardIdList],
-  )
+  const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>(isSplit ? 'overview-split-expanded-cards' : 'overview-expanded-cards', EMPTY_EXPANDED_IDS, { tier: 'session', parse: parsePositiveIntArray })
+  const expandedCardIds = useMemo<ReadonlySet<number>>(() => (expandedCardIdList.length === 0 ? EMPTY_EXPANDED_ID_SET : new Set(expandedCardIdList)), [expandedCardIdList])
   const sectionIdPrefix = useId()
 
-  // Filter/group state lives in the unique Hash URL (`sp.*` / `ssp.*` params via store.setScreenParams, replace by default).
   const routeTarget = isSplit ? rightTarget : primaryTarget
   const overviewParams = routeTarget?.kind === 'overview' ? routeTarget.params : undefined
-  const filter = useMemo(() => parseOverviewFilterParams(overviewParams), [overviewParams])
-  const {
-    bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter,
-    project: projectFilter, source: sourceFilter, query: routeQueryFilter, groupBy,
-  } = filter
+  const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter, groupBy } = useMemo(() => parseOverviewFilterParams(overviewParams), [overviewParams])
   const [searchDraft, setSearchDraft] = useState(routeQueryFilter)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevRouteQueryRef = useRef(routeQueryFilter)
 
   const clearSearchTimer = useCallback(() => {
-    if (searchTimerRef.current !== null) {
-      clearTimeout(searchTimerRef.current)
-      searchTimerRef.current = null
-    }
+    if (searchTimerRef.current !== null) { clearTimeout(searchTimerRef.current); searchTimerRef.current = null }
   }, [])
   useEffect(() => {
     if (prevRouteQueryRef.current === routeQueryFilter) return
@@ -608,51 +353,27 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   }, [routeQueryFilter, clearSearchTimer])
   useEffect(() => clearSearchTimer, [clearSearchTimer])
 
-  const applyFilterParam = useCallback(
-    (patch: Partial<Record<OverviewFilterParamKey, string | undefined>>) =>
-      setScreenParams(patch, { split: isSplit === true }),
-    [setScreenParams, isSplit],
-  )
+  const applyFilterParam = useCallback((patch: Partial<Record<OverviewFilterParamKey, string | undefined>>) => setScreenParams(patch, { split: isSplit }), [setScreenParams, isSplit])
   const handleSearchChange = useCallback((next: string) => {
     setSearchDraft(next)
     clearSearchTimer()
-    if (next === '') {
-      applyFilterParam({ q: undefined })
-      return
-    }
-    searchTimerRef.current = setTimeout(() => {
-      searchTimerRef.current = null
-      applyFilterParam({ q: next.trim() === '' ? undefined : next })
-    }, getOverviewSearchDebounceMs())
+    if (!next) { applyFilterParam({ q: undefined }); return }
+    searchTimerRef.current = setTimeout(() => { searchTimerRef.current = null; applyFilterParam({ q: next.trim() ? next : undefined }) }, getOverviewSearchDebounceMs())
   }, [applyFilterParam, clearSearchTimer])
 
   const clearAllFilters = useCallback(() => {
     clearSearchTimer()
     setSearchDraft('')
-    applyFilterParam({
-      bucket: undefined,
-      profile: undefined,
-      node: undefined,
-      project: undefined,
-      source: undefined,
-      q: undefined,
-    })
+    applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, project: undefined, source: undefined, q: undefined })
   }, [applyFilterParam, clearSearchTimer])
 
-  // Deep-link self-repair: strip unknown keys / invalid enum values once at the boundary (replace history).
   useEffect(() => {
     const repair = overviewFilterParamsRepair(overviewParams)
-    if (repair !== null) setScreenParams(repair, { split: isSplit === true })
+    if (repair) setScreenParams(repair, { split: isSplit })
   }, [overviewParams, isSplit, setScreenParams])
 
-  const cards = useMemo(
-    () => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t }),
-    [conversations, background, profiles, plugins, viewedConversationIds, t],
-  )
-  const archivedCards = useMemo(
-    () => buildArchivedOverviewCards({ conversations, background, profiles, plugins }),
-    [conversations, background, profiles, plugins],
-  )
+  const cards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t }), [conversations, background, profiles, plugins, viewedConversationIds, t])
+  const archivedCards = useMemo(() => buildArchivedOverviewCards({ conversations, background, profiles, plugins }), [conversations, background, profiles, plugins])
   const pendingAsksByConv = useMemo(() => {
     const map = new Map<number, AskSpec[]>()
     for (const ask of pendingAsks) {
@@ -663,313 +384,155 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     }
     return map
   }, [pendingAsks])
+
   const isArchivedView = bucketFilter === 'archived'
   const activePoolCards = isArchivedView ? archivedCards : cards
   const visibleCards = useMemo(
-    () =>
-      filterOverviewCards(activePoolCards, {
-        bucket: isArchivedView ? 'all' : bucketFilter,
-        profileId: profileFilter,
-        nodeId: nodeFilter,
-        project: projectFilter,
-        source: isArchivedView ? 'all' : sourceFilter,
-        query: searchDraft,
-      }),
+    () => filterOverviewCards(activePoolCards, { bucket: isArchivedView ? 'all' : bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: isArchivedView ? 'all' : sourceFilter, query: searchDraft }),
     [activePoolCards, isArchivedView, bucketFilter, profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft],
   )
-  const partitionAutomatedCards = useMemo(
-    () =>
-      !isArchivedView && sourceFilter === 'all'
-        ? visibleCards.filter((c) => c.automated)
-        : [],
-    [visibleCards, isArchivedView, sourceFilter],
-  )
-  const humanVisibleCards = useMemo(
-    () =>
-      !isArchivedView && sourceFilter === 'all'
-        ? visibleCards.filter((c) => !c.automated)
-        : visibleCards,
-    [visibleCards, isArchivedView, sourceFilter],
-  )
-  const showSectionHeaders = overviewShouldShowSectionHeaders({
-    bucket: bucketFilter,
-    profileId: profileFilter,
-    nodeId: nodeFilter,
-    project: projectFilter,
-    groupBy,
-  })
-  const cardGroups = useMemo(
-    () => (showSectionHeaders ? groupOverviewCards(humanVisibleCards, groupBy, t) : []),
-    [showSectionHeaders, humanVisibleCards, groupBy, t],
-  )
-  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, {
-    persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups',
-    tier: 'local',
-  })
+  const splitAuto = !isArchivedView && sourceFilter === 'all'
+  const partitionAutomatedCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => c.automated) : []), [visibleCards, splitAuto])
+  const humanVisibleCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => !c.automated) : visibleCards), [visibleCards, splitAuto])
+
+  const showSectionHeaders = overviewShouldShowSectionHeaders({ bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, groupBy })
+  const cardGroups = useMemo(() => (showSectionHeaders ? groupOverviewCards(humanVisibleCards, groupBy, t) : []), [showSectionHeaders, humanVisibleCards, groupBy, t])
+  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', tier: 'local' })
+
   const renderedCards = useMemo(() => {
-    const upper = showSectionHeaders
-      ? cardGroups.flatMap((g) => (activeCollapsedKeys.has(g.key) ? [] : g.cards))
-      : humanVisibleCards
-    const auto =
-      partitionAutomatedCards.length > 0 && !activeCollapsedKeys.has('partition:automated')
-        ? partitionAutomatedCards
-        : []
+    const upper = showSectionHeaders ? cardGroups.flatMap((g) => (activeCollapsedKeys.has(g.key) ? [] : g.cards)) : humanVisibleCards
+    const auto = partitionAutomatedCards.length > 0 && !activeCollapsedKeys.has('partition:automated') ? partitionAutomatedCards : []
     return auto.length === 0 ? upper : [...upper, ...auto]
   }, [showSectionHeaders, cardGroups, humanVisibleCards, partitionAutomatedCards, activeCollapsedKeys])
-  // Data readiness gate: show loading until conversations arrive or assets + SSE are both ready so
-  // an unloaded initial snapshot is never misreported as an empty system.
+
   const dataReady = conversations.length > 0 || (assetsLoaded && sseConnected)
   const allKnownCards = useMemo(() => [...cards, ...archivedCards], [cards, archivedCards])
   const profileOptions = useMemo(() => overviewProfileOptions(allKnownCards), [allKnownCards])
   const nodeOptions = useMemo(() => overviewNodeOptions(allKnownCards), [allKnownCards])
   const projectOptions = useMemo(() => overviewProjectOptions(allKnownCards), [allKnownCards])
-  const projectLabelByKey = useMemo(
-    () => new Map(projectOptions.map((opt) => [opt.id, opt.label] as const)),
-    [projectOptions],
-  )
+  const projectLabelByKey = useMemo(() => new Map(projectOptions.map((o) => [o.id, o.label] as const)), [projectOptions])
   const automatedCount = useMemo(() => cards.filter((c) => c.automated).length, [cards])
-  const automatedNeedsAttentionCount = useMemo(
-    () => cards.filter((c) => c.automated && c.bucket === 'needs_attention').length,
-    [cards],
-  )
-  // Denominator tracks the active source pool so filtered counts stay aligned with the visible context.
-  const sourcePoolTotal = isArchivedView
-    ? archivedCards.length
-    : sourceFilter === 'human'
-      ? cards.length - automatedCount
-      : sourceFilter === 'automated'
-        ? automatedCount
-        : cards.length
-  const anySubFilterActive =
-    profileFilter !== '' ||
-    nodeFilter !== '' ||
-    projectFilter !== '' ||
-    (!isArchivedView && sourceFilter !== 'human') ||
-    searchDraft.trim() !== ''
+  const automatedNeedsAttentionCount = useMemo(() => cards.filter((c) => c.automated && c.bucket === 'needs_attention').length, [cards])
+  const sourcePoolTotal = isArchivedView ? archivedCards.length : sourceFilter === 'human' ? cards.length - automatedCount : sourceFilter === 'automated' ? automatedCount : cards.length
+  const anySubFilterActive = Boolean(profileFilter || nodeFilter || projectFilter || (!isArchivedView && sourceFilter !== 'human') || searchDraft.trim())
   const anyFilterActive = bucketFilter !== 'all' || anySubFilterActive
   const bucketCounts = useMemo(
-    () =>
-      overviewBucketCounts(
-        cards,
-        { profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: searchDraft },
-        archivedCards,
-      ),
+    () => overviewBucketCounts(cards, { profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: searchDraft }, archivedCards),
     [cards, archivedCards, profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft],
   )
-  const unreadVisibleCards = useMemo(
-    () => visibleCards.filter((c) => c.bucket === 'unread_done' && c.root.unread),
-    [visibleCards],
-  )
-
-  // Batch selection operates only on currently visible (non-collapsed) roots; server bulk-delete enforces plugin guards.
+  const unreadVisibleCards = useMemo(() => visibleCards.filter((c) => c.bucket === 'unread_done' && c.root.unread), [visibleCards])
   const renderedRoots = useMemo(() => renderedCards.map((c) => c.root), [renderedCards])
   const archiveSourceRoots = useMemo(() => activePoolCards.map((c) => c.root), [activePoolCards])
   const batch = useBulkArchive({ renderedRoots, archiveSourceRoots, targetArchived: !isArchivedView, pushNotice, t })
-  const selectedUnreadRoots = useMemo(
-    () => renderedRoots.filter((r) => batch.selectedIds.has(r.id) && r.unread),
-    [renderedRoots, batch.selectedIds],
-  )
+  const selectedUnreadRoots = useMemo(() => renderedRoots.filter((r) => batch.selectedIds.has(r.id) && r.unread), [renderedRoots, batch.selectedIds])
 
-  const toggleCardExpanded = useCallback(
-    (rootId: number) =>
-      setExpandedCardIdList((prev) => (prev.includes(rootId) ? prev.filter((id) => id !== rootId) : [...prev, rootId])),
-    [setExpandedCardIdList],
-  )
-  const openConversation = useCallback(
-    (conversationId: number) =>
-      openTarget({ kind: 'conversation', conversationId }, isSplit ? { split: true } : undefined),
-    [openTarget, isSplit],
-  )
+  const toggleCardExpanded = useCallback((id: number) => setExpandedCardIdList((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])), [setExpandedCardIdList])
+  const openConversation = useCallback((id: number) => openTarget({ kind: 'conversation', conversationId: id }, isSplit ? { split: true } : undefined), [openTarget, isSplit])
   const openTargetRequest = useCallback(
-    (req: ConversationOpenRequest) =>
-      openTarget(
-        { kind: 'conversation', conversationId: req.conversationId },
-        {
-          ...(isSplit ? { split: true } : {}),
-          ...(req.highlightEntryId !== undefined ? { highlightEntryId: req.highlightEntryId } : {}),
-        },
-      ),
+    (req: ConversationOpenRequest) => openTarget({ kind: 'conversation', conversationId: req.conversationId }, { ...(isSplit ? { split: true } : {}), ...(req.highlightEntryId !== undefined ? { highlightEntryId: req.highlightEntryId } : {}) }),
     [openTarget, isSplit],
   )
-  const openSplit = useCallback(
-    (conversationId: number) => openRightConversation(conversationId),
-    [openRightConversation],
-  )
-  const handleSelectProject = useCallback(
-    (projectKey: string) =>
-      applyFilterParam({ project: projectFilter === projectKey ? undefined : projectKey }),
-    [applyFilterParam, projectFilter],
-  )
-  const handleClearErrors = useCallback(
-    async (members: ReadonlyArray<ConversationSummary>) => {
-      // Pass the rendered snapshot so server CAS rejects when a fresher error arrived before UI caught up.
-      const outcome = await acknowledgeConversationErrors(members)
-      if (outcome.rejected > 0) {
-        pushNotice(clearErrorBatchNotice(outcome, t))
-      }
-    },
-    [pushNotice, t],
-  )
-  const handleMarkOneRead = useCallback(
-    async (conv: ConversationSummary) => {
-      const outcome = await markConversationsRead([conv])
-      if (outcome.rejected > 0) {
-        pushNotice(markReadBatchNotice(outcome, t))
-      }
-    },
-    [pushNotice, t],
-  )
+  const handleSelectProject = useCallback((pk: string) => applyFilterParam({ project: projectFilter === pk ? undefined : pk }), [applyFilterParam, projectFilter])
+  const handleClearErrors = useCallback(async (members: ReadonlyArray<ConversationSummary>) => {
+    const outcome = await acknowledgeConversationErrors(members)
+    if (outcome.rejected > 0) pushNotice(clearErrorBatchNotice(outcome, t))
+  }, [pushNotice, t])
+  const handleMarkOneRead = useCallback(async (conv: ConversationSummary) => {
+    const outcome = await markConversationsRead([conv])
+    if (outcome.rejected > 0) pushNotice(markReadBatchNotice(outcome, t))
+  }, [pushNotice, t])
   const handleMarkAllRead = useCallback(async () => {
     if (markingAllRead || unreadVisibleCards.length === 0) return
     setMarkingAllRead(true)
     try {
       const outcome = await markConversationsRead(unreadVisibleCards.map((c) => c.root))
-      if (outcome.attempted > 0) {
-        pushNotice(markReadBatchNotice(outcome, t))
-      }
-    } finally {
-      setMarkingAllRead(false)
-    }
+      if (outcome.attempted > 0) pushNotice(markReadBatchNotice(outcome, t))
+    } finally { setMarkingAllRead(false) }
   }, [markingAllRead, unreadVisibleCards, pushNotice, t])
   const handleMarkSelectedRead = useCallback(async () => {
     if (markingSelectedRead || selectedUnreadRoots.length === 0) return
     setMarkingSelectedRead(true)
     try {
       const outcome = await markConversationsRead(selectedUnreadRoots)
-      if (outcome.attempted > 0) {
-        pushNotice(markReadBatchNotice(outcome, t))
-      }
-      if (outcome.rejected === 0) {
-        batch.exitBatchMode()
-      }
-    } finally {
-      setMarkingSelectedRead(false)
-    }
+      if (outcome.attempted > 0) pushNotice(markReadBatchNotice(outcome, t))
+      if (outcome.rejected === 0) batch.exitBatchMode()
+    } finally { setMarkingSelectedRead(false) }
   }, [markingSelectedRead, selectedUnreadRoots, pushNotice, t, batch])
-  const { containerRef: cardStageRef, onKeyDown: onCardArrowKeyDown, onFocusCapture: onCardFocusCapture } =
-    useArrowItemNavigation({
-      itemSelector: TRIAGE_CARD_TRIGGER_SELECTOR,
-      orientation: 'grid',
-      rowSelector: TRIAGE_CARD_SELECTOR,
-      rowActionSelector: TRIAGE_CARD_ACTION_SELECTOR,
-    })
-  const newTopicCandidates = useMemo(
-    () => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }),
-    [profiles, conversations, plugins, groupedUi.sidebarItems, locale],
-  )
+
+  const { containerRef: cardStageRef, onKeyDown: onCardArrowKeyDown, onFocusCapture: onCardFocusCapture } = useArrowItemNavigation({
+    itemSelector: TRIAGE_CARD_TRIGGER_SELECTOR, orientation: 'grid', rowSelector: TRIAGE_CARD_SELECTOR, rowActionSelector: TRIAGE_CARD_ACTION_SELECTOR,
+  })
+  const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }), [profiles, conversations, plugins, groupedUi.sidebarItems, locale])
   const openNewTopic = useCallback(
-    (profileId: string, opts?: { flush?: boolean }) =>
-      openStandbyWithFocus(
-        { panel: isSplit ? 'split' : 'primary', profileId },
-        () => openTarget({ kind: 'agent', profileId }, isSplit ? { split: true } : undefined),
-        opts,
-      ),
+    (profileId: string, opts?: { flush?: boolean }) => openStandbyWithFocus({ panel: isSplit ? 'split' : 'primary', profileId }, () => openTarget({ kind: 'agent', profileId }, isSplit ? { split: true } : undefined), opts),
     [isSplit, openTarget],
   )
 
   const statsSubtitle = isArchivedView
-    ? anySubFilterActive
-      ? t('shell.overview.statsArchivedFiltered', { count: visibleCards.length, total: archivedCards.length })
-      : t('shell.overview.statsArchived', { count: visibleCards.length })
-    : anyFilterActive
-      ? t('shell.overview.statsFiltered', { count: visibleCards.length, total: sourcePoolTotal })
-      : t('shell.overview.stats', { count: visibleCards.length })
+    ? anySubFilterActive ? t('shell.overview.statsArchivedFiltered', { count: visibleCards.length, total: archivedCards.length }) : t('shell.overview.statsArchived', { count: visibleCards.length })
+    : anyFilterActive ? t('shell.overview.statsFiltered', { count: visibleCards.length, total: sourcePoolTotal }) : t('shell.overview.stats', { count: visibleCards.length })
 
-  const cardPendingAsksOf = useCallback(
-    (card: OverviewCard): AskSpec[] => {
-      if (pendingAsksByConv.size === 0) return []
-      const collected: AskSpec[] = []
-      for (const memberId of card.memberIds) {
-        const list = pendingAsksByConv.get(memberId)
-        if (list) collected.push(...list)
-      }
-      return collected.sort((a, b) => a.createdAt - b.createdAt)
-    },
-    [pendingAsksByConv],
-  )
+  const cardCtx = useMemo<OverviewCardCtx>(() => ({
+    isSplit, batchMode: batch.batchMode, viewedConversationIds, getDetail: externalStore?.getConversationDetail,
+    onOpenConversation: openConversation, onOpenTarget: openTargetRequest, onOpenSplit: openRightConversation,
+    onSelectProject: handleSelectProject, onClearErrors: handleClearErrors, onMarkRead: handleMarkOneRead,
+    onToggleSelect: batch.toggleSelect, onToggleExpanded: toggleCardExpanded,
+  }), [isSplit, batch.batchMode, batch.toggleSelect, viewedConversationIds, externalStore, openConversation, openTargetRequest, openRightConversation, handleSelectProject, handleClearErrors, handleMarkOneRead, toggleCardExpanded])
 
-  const renderCards = (list: ReadonlyArray<OverviewCard>) =>
-    list.map((card) => {
-      const pk = overviewProjectKey(card.root)
-      return (
-        <OverviewCardView
-          key={card.root.id}
-          card={card}
-          cardPendingAsks={cardPendingAsksOf(card)}
-          projectLabel={pk !== '' ? (projectLabelByKey.get(pk) ?? overviewProjectLabel(pk)) : undefined}
-          hideProject={groupBy === 'project' || projectFilter !== ''}
-          isSplit={isSplit}
-          onOpenConversation={openConversation}
-          onOpenTarget={openTargetRequest}
-          onOpenSplit={openSplit}
-          onSelectProject={handleSelectProject}
-          onClearErrors={handleClearErrors}
-          onMarkRead={handleMarkOneRead}
-          getDetail={externalStore?.getConversationDetail}
-          viewedConversationIds={viewedConversationIds}
-          batchMode={batch.batchMode}
-          selected={batch.selectedIds.has(card.root.id)}
-          expanded={expandedCardIds.has(card.root.id)}
-          onToggleSelect={batch.toggleSelect}
-          onToggleExpanded={toggleCardExpanded}
-        />
-      )
-    })
+  const renderCards = (list: ReadonlyArray<OverviewCard>) => list.map((card) => {
+    const pk = overviewProjectKey(card.root)
+    const asks = pendingAsksByConv.size === 0 ? EMPTY_PENDING_ASKS : card.memberIds.flatMap((id) => pendingAsksByConv.get(id) ?? []).sort((a, b) => a.createdAt - b.createdAt)
+    return (
+      <OverviewCardView
+        key={card.root.id}
+        card={card}
+        cardPendingAsks={asks}
+        projectLabel={pk ? (projectLabelByKey.get(pk) ?? overviewProjectLabel(pk)) : undefined}
+        hideProject={groupBy === 'project' || projectFilter !== ''}
+        selected={batch.selectedIds.has(card.root.id)}
+        expanded={expandedCardIds.has(card.root.id)}
+        ctx={cardCtx}
+      />
+    )
+  })
 
   const projectSelectOptions = useMemo(() => {
     const base = projectOptions.map((o) => ({ value: o.id, label: o.label }))
-    if (projectFilter !== '' && !projectOptions.some((o) => o.id === projectFilter)) {
-      base.unshift({ value: projectFilter, label: overviewProjectLabel(projectFilter) || projectFilter })
-    }
+    if (projectFilter && !projectOptions.some((o) => o.id === projectFilter)) base.unshift({ value: projectFilter, label: overviewProjectLabel(projectFilter) || projectFilter })
     return [{ value: '', label: t('shell.overview.projectFilter') }, ...base]
   }, [projectOptions, projectFilter, t])
 
   const markAllReadButton = unreadVisibleCards.length > 0 && !batch.batchMode ? (
-    <Button
-      variant="secondary"
-      size="xs"
-      icon="check"
-      pending={markingAllRead}
-      className="overview-mark-all-read-btn"
-      onClick={() => void handleMarkAllRead()}
-    >
+    <Button variant="secondary" size="xs" icon="check" pending={markingAllRead} className="overview-mark-all-read-btn" onClick={() => void handleMarkAllRead()}>
       {t('shell.overview.markAllRead', { count: unreadVisibleCards.length })}
     </Button>
   ) : null
 
-  const automationPartitionSection =
-    !isArchivedView && sourceFilter === 'all' && partitionAutomatedCards.length > 0 ? (
-      <ScreenSection
-        key="partition:automated"
-        className="overview-section overview-automation-partition"
-        data-group-key="partition:automated"
-        headingId={`${sectionIdPrefix}-partition-automated`}
-        collapsible
-        open={!activeCollapsedKeys.has('partition:automated')}
-        onOpenChange={() => toggleGroupCollapsed('partition:automated')}
-        rule
-        leading={<HelmxIcon name="cpu" size={12} className="overview-section-icon" />}
-        title={t('shell.overview.automationPartition')}
-        count={partitionAutomatedCards.length}
-        titleExtra={
-          <>
-            {showSectionHeaders && markAllReadButton !== null && !cardGroups.some((g) => g.bucket === 'unread_done') && markAllReadButton}
-            <Button
-              variant="inline"
-              size="xs"
-              className="overview-automation-view-all"
-              onClick={() => applyFilterParam({ source: 'automated' })}
-            >
-              {t('shell.overview.viewAllAutomated')}
-            </Button>
-          </>
-        }
-      >
-        <TriageCardGrid className="overview-grid" keyboardNav={false}>
-          {renderCards(partitionAutomatedCards)}
-        </TriageCardGrid>
-      </ScreenSection>
-    ) : null
+  const automationPartitionSection = splitAuto && partitionAutomatedCards.length > 0 ? (
+    <ScreenSection
+      key="partition:automated"
+      className="overview-section overview-automation-partition"
+      data-group-key="partition:automated"
+      headingId={`${sectionIdPrefix}-partition-automated`}
+      collapsible
+      open={!activeCollapsedKeys.has('partition:automated')}
+      onOpenChange={() => toggleGroupCollapsed('partition:automated')}
+      rule
+      leading={<HelmxIcon name="cpu" size={12} className="overview-section-icon" />}
+      title={t('shell.overview.automationPartition')}
+      count={partitionAutomatedCards.length}
+      titleExtra={
+        <>
+          {showSectionHeaders && markAllReadButton && !cardGroups.some((g) => g.bucket === 'unread_done') && markAllReadButton}
+          <Button variant="inline" size="xs" className="overview-automation-view-all" onClick={() => applyFilterParam({ source: 'automated' })}>
+            {t('shell.overview.viewAllAutomated')}
+          </Button>
+        </>
+      }
+    >
+      <TriageCardGrid className="overview-grid" keyboardNav={false}>{renderCards(partitionAutomatedCards)}</TriageCardGrid>
+    </ScreenSection>
+  ) : null
 
   return (
     <Screen
@@ -980,14 +543,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
       icon="activity"
       title={t('shell.overview.title')}
       subtitle={<span className="tabular-nums">{statsSubtitle}</span>}
-      actions={
-        <NewTopicButton
-          variant="toolbar"
-          className="overview-newtopic-btn"
-          candidates={newTopicCandidates}
-          onSelectProfile={openNewTopic}
-        />
-      }
+      actions={<NewTopicButton variant="toolbar" className="overview-newtopic-btn" candidates={newTopicCandidates} onSelectProfile={openNewTopic} />}
       toolbar={
         <ScreenToolbar
           className="overview-toolbar"
@@ -1000,26 +556,13 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 className="overview-search-box"
                 value={searchDraft}
                 onChange={handleSearchChange}
-                onCleared={() => {
-                  clearSearchTimer()
-                  setSearchDraft('')
-                  applyFilterParam({ q: undefined })
-                }}
+                onCleared={() => { clearSearchTimer(); setSearchDraft(''); applyFilterParam({ q: undefined }) }}
                 placeholder={t('shell.overview.searchPlaceholder')}
                 ariaLabel={t('shell.overview.searchLabel')}
                 clearLabel={t('shell.overview.clearSearch')}
               />
               <Tooltip content={batchModeToggleLabel(batch.batchMode, t)} side="top">
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  active={batch.batchMode}
-                  className="overview-batch-toggle"
-                  icon="check-square"
-                  aria-label={batchModeToggleLabel(batch.batchMode, t)}
-                  aria-pressed={batch.batchMode}
-                  onClick={batch.toggleBatchMode}
-                />
+                <IconButton variant="ghost" size="sm" active={batch.batchMode} className="overview-batch-toggle" icon="check-square" aria-label={batchModeToggleLabel(batch.batchMode, t)} aria-pressed={batch.batchMode} onClick={batch.toggleBatchMode} />
               </Tooltip>
             </>
           }
@@ -1031,50 +574,22 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
             onValueChange={(value) => applyFilterParam({ bucket: value === 'all' ? undefined : value })}
             items={[
               { value: 'all', label: t('shell.overview.filterAll'), badge: <TabCount>{bucketCounts.all}</TabCount> },
-              {
-                value: 'needs_attention',
-                label: t('shell.overview.filterNeeds'),
-                badge: <TabCount>{bucketCounts.needs_attention}</TabCount>,
-              },
-              {
-                value: 'unread_done',
-                label: t('shell.overview.filterUnread'),
-                badge: <TabCount>{bucketCounts.unread_done}</TabCount>,
-              },
-              {
-                value: 'running',
-                label: t('shell.overview.filterRunning'),
-                badge: <TabCount>{bucketCounts.running}</TabCount>,
-              },
-              ...(archivedCards.length > 0 || isArchivedView
-                ? [{
-                    value: 'archived' as const,
-                    label: t('shell.overview.filterArchived'),
-                    badge: <TabCount>{bucketCounts.archived}</TabCount>,
-                  }]
-                : []),
+              { value: 'needs_attention', label: t('shell.overview.filterNeeds'), badge: <TabCount>{bucketCounts.needs_attention}</TabCount> },
+              { value: 'unread_done', label: t('shell.overview.filterUnread'), badge: <TabCount>{bucketCounts.unread_done}</TabCount> },
+              { value: 'running', label: t('shell.overview.filterRunning'), badge: <TabCount>{bucketCounts.running}</TabCount> },
+              ...(archivedCards.length > 0 || isArchivedView ? [{ value: 'archived' as const, label: t('shell.overview.filterArchived'), badge: <TabCount>{bucketCounts.archived}</TabCount> }] : []),
             ]}
           />
           <div className="overview-filter-selects">
-            {(projectOptions.length > 0 || projectFilter !== '') && (
-              <Select
-                size="sm"
-                className="overview-filter-select"
-                aria-label={t('shell.overview.projectFilterLabel')}
-                value={projectFilter}
-                options={projectSelectOptions}
-                onChange={(e) => applyFilterParam({ project: e.target.value || undefined })}
-              />
+            {(projectOptions.length > 0 || projectFilter) && (
+              <Select size="sm" className="overview-filter-select" aria-label={t('shell.overview.projectFilterLabel')} value={projectFilter} options={projectSelectOptions} onChange={(e) => applyFilterParam({ project: e.target.value || undefined })} />
             )}
             <Select
               size="sm"
               className="overview-filter-select"
               aria-label={t('shell.overview.profileFilterLabel')}
               value={profileFilter}
-              options={[
-                { value: '', label: t('shell.overview.profileFilter') },
-                ...profileOptions.map((o) => ({ value: o.id, label: o.label })),
-              ]}
+              options={[{ value: '', label: t('shell.overview.profileFilter') }, ...profileOptions.map((o) => ({ value: o.id, label: o.label }))]}
               onChange={(e) => applyFilterParam({ profile: e.target.value || undefined })}
             />
             <Select
@@ -1082,13 +597,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
               className="overview-filter-select"
               aria-label={t('shell.overview.nodeFilterLabel')}
               value={nodeFilter}
-              options={[
-                { value: '', label: t('shell.overview.nodeFilter') },
-                ...nodeOptions.map((id) => ({
-                  value: id,
-                  label: id === 'local' ? t('shell.overview.localNode') : id,
-                })),
-              ]}
+              options={[{ value: '', label: t('shell.overview.nodeFilter') }, ...nodeOptions.map((id) => ({ value: id, label: id === 'local' ? t('shell.overview.localNode') : id }))]}
               onChange={(e) => applyFilterParam({ node: e.target.value || undefined })}
             />
             {!isArchivedView && (sourceFilter !== 'human' || automatedCount > 0) && (
@@ -1099,19 +608,10 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 value={sourceFilter}
                 options={[
                   { value: 'human', label: t('shell.overview.sourceHuman') },
-                  {
-                    value: 'automated',
-                    label: automatedCount > 0
-                      ? t('shell.overview.sourceAutomatedWithCount', { count: automatedCount })
-                      : t('shell.overview.sourceAutomated'),
-                  },
+                  { value: 'automated', label: automatedCount > 0 ? t('shell.overview.sourceAutomatedWithCount', { count: automatedCount }) : t('shell.overview.sourceAutomated') },
                   { value: 'all', label: t('shell.overview.sourceFilter') },
                 ]}
-                onChange={(e) =>
-                  applyFilterParam({
-                    source: e.target.value === 'human' ? undefined : (e.target.value as OverviewSourceFilter),
-                  })
-                }
+                onChange={(e) => applyFilterParam({ source: e.target.value === 'human' ? undefined : (e.target.value as OverviewSourceFilter) })}
               />
             )}
             <Select<OverviewGroupBy>
@@ -1126,11 +626,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 { value: 'profile', label: t('shell.overview.groupByProfile') },
                 { value: 'node', label: t('shell.overview.groupByNode') },
               ]}
-              onChange={(e) =>
-                applyFilterParam({
-                  group: e.target.value === 'status' ? undefined : (e.target.value as OverviewGroupBy),
-                })
-              }
+              onChange={(e) => applyFilterParam({ group: e.target.value === 'status' ? undefined : (e.target.value as OverviewGroupBy) })}
             />
           </div>
         </ScreenToolbar>
@@ -1139,14 +635,8 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
         !isArchivedView && sourceFilter === 'human' && automatedNeedsAttentionCount > 0 ? (
           <div className="callout callout-warn overview-automated-banner" role="status">
             <HelmxIcon name="alert-triangle" size={13} />
-            <span className="callout-text">
-              {t('shell.overview.automatedNeedsAttention', { count: automatedNeedsAttentionCount })}
-            </span>
-            <Button
-              size="xs"
-              className="overview-automated-banner-btn"
-              onClick={() => applyFilterParam({ source: 'automated', bucket: 'needs_attention' })}
-            >
+            <span className="callout-text">{t('shell.overview.automatedNeedsAttention', { count: automatedNeedsAttentionCount })}</span>
+            <Button size="xs" className="overview-automated-banner-btn" onClick={() => applyFilterParam({ source: 'automated', bucket: 'needs_attention' })}>
               {t('shell.overview.viewAutomatedAttention')}
             </Button>
           </div>
@@ -1158,14 +648,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           <ConversationBatchBar className="overview-batch-bar" batch={batch} restore={isArchivedView} />
           {selectedUnreadRoots.length > 0 && (
             <div className="overview-batch-extra">
-              <Button
-                variant="secondary"
-                size="sm"
-                icon="check"
-                pending={markingSelectedRead}
-                className="overview-batch-mark-read-btn"
-                onClick={() => void handleMarkSelectedRead()}
-              >
+              <Button variant="secondary" size="sm" icon="check" pending={markingSelectedRead} className="overview-batch-mark-read-btn" onClick={() => void handleMarkSelectedRead()}>
                 {t('shell.overview.markSelectedRead', { count: selectedUnreadRoots.length })}
               </Button>
             </div>
@@ -1175,9 +658,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
 
       {!dataReady ? (
         <TriageCardGrid className="overview-grid" keyboardNav={false}>
-          <div className="overview-empty overview-loading">
-            <LoadingState label={t('shell.overview.loading')} iconSize={13} />
-          </div>
+          <div className="overview-empty overview-loading"><LoadingState label={t('shell.overview.loading')} iconSize={13} /></div>
         </TriageCardGrid>
       ) : visibleCards.length === 0 ? (
         <TriageCardGrid className="overview-grid" keyboardNav={false}>
@@ -1185,32 +666,13 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
             <div className="overview-empty">{t('shell.overview.emptySystem')}</div>
           ) : (
             <div className="overview-empty">
-              <span>
-                {t(
-                  isArchivedView && archivedCards.length === 0
-                    ? 'shell.overview.emptyArchived'
-                    : 'shell.overview.emptyFiltered',
-                )}
-              </span>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon="rotate-ccw"
-                className="overview-clear-filters"
-                onClick={clearAllFilters}
-              >
-                {t('shell.overview.clearFilters')}
-              </Button>
+              <span>{t(isArchivedView && archivedCards.length === 0 ? 'shell.overview.emptyArchived' : 'shell.overview.emptyFiltered')}</span>
+              <Button variant="secondary" size="sm" icon="rotate-ccw" className="overview-clear-filters" onClick={clearAllFilters}>{t('shell.overview.clearFilters')}</Button>
             </div>
           )}
         </TriageCardGrid>
       ) : showSectionHeaders ? (
-        <div
-          ref={cardStageRef}
-          className="overview-sections"
-          onKeyDown={onCardArrowKeyDown}
-          onFocusCapture={onCardFocusCapture}
-        >
+        <div ref={cardStageRef} className="overview-sections" onKeyDown={onCardArrowKeyDown} onFocusCapture={onCardFocusCapture}>
           {cardGroups.map((group) => (
             <ScreenSection
               key={group.key}
@@ -1222,51 +684,33 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
               onOpenChange={() => toggleGroupCollapsed(group.key)}
               rule
               leading={
-                group.kind === 'bucket' && group.bucket !== undefined && group.bucket !== 'archived' ? (
-                  <StatusLight tone={SECTION_BUCKET_TONE[group.bucket]} size="sm" decorative />
-                ) : group.kind === 'profile' ? (
-                  <HelmxIcon name="bot" size={12} className="overview-section-icon" />
-                ) : group.kind === 'project' ? (
-                  <HelmxIcon name="folder" size={12} className="overview-section-icon" />
-                ) : group.kind === 'node' ? (
-                  <HelmxIcon name={group.nodeId === 'local' ? 'laptop' : 'server'} size={12} className="overview-section-icon" />
-                ) : undefined
+                group.kind === 'bucket' && group.bucket && group.bucket !== 'archived'
+                  ? <StatusLight tone={SECTION_BUCKET_TONE[group.bucket]} size="sm" decorative />
+                  : group.kind === 'profile' ? <HelmxIcon name="bot" size={12} className="overview-section-icon" />
+                  : group.kind === 'project' ? <HelmxIcon name="folder" size={12} className="overview-section-icon" />
+                  : group.kind === 'node' ? <HelmxIcon name={group.nodeId === 'local' ? 'laptop' : 'server'} size={12} className="overview-section-icon" />
+                  : undefined
               }
               title={group.label}
               titleClassName={group.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
               count={group.cards.length}
               titleExtra={group.bucket === 'unread_done' ? markAllReadButton : undefined}
             >
-              <TriageCardGrid className="overview-grid" keyboardNav={false}>
-                {renderCards(group.cards)}
-              </TriageCardGrid>
+              <TriageCardGrid className="overview-grid" keyboardNav={false}>{renderCards(group.cards)}</TriageCardGrid>
             </ScreenSection>
           ))}
           {automationPartitionSection}
         </div>
       ) : (
         <>
-          {bucketFilter === 'unread_done' && markAllReadButton !== null && (
-            <div className="overview-unread-bar">{markAllReadButton}</div>
-          )}
-          {automationPartitionSection !== null ? (
-            <div
-              ref={cardStageRef}
-              className="overview-sections"
-              onKeyDown={onCardArrowKeyDown}
-              onFocusCapture={onCardFocusCapture}
-            >
-              {humanVisibleCards.length > 0 && (
-                <TriageCardGrid className="overview-grid" keyboardNav={false}>
-                  {renderCards(humanVisibleCards)}
-                </TriageCardGrid>
-              )}
+          {bucketFilter === 'unread_done' && markAllReadButton && <div className="overview-unread-bar">{markAllReadButton}</div>}
+          {automationPartitionSection ? (
+            <div ref={cardStageRef} className="overview-sections" onKeyDown={onCardArrowKeyDown} onFocusCapture={onCardFocusCapture}>
+              {humanVisibleCards.length > 0 && <TriageCardGrid className="overview-grid" keyboardNav={false}>{renderCards(humanVisibleCards)}</TriageCardGrid>}
               {automationPartitionSection}
             </div>
           ) : (
-            <TriageCardGrid className="overview-grid" keyboardNav>
-              {renderCards(humanVisibleCards)}
-            </TriageCardGrid>
+            <TriageCardGrid className="overview-grid" keyboardNav>{renderCards(humanVisibleCards)}</TriageCardGrid>
           )}
         </>
       )}

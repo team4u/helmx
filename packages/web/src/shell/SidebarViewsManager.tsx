@@ -1,14 +1,5 @@
-/**
- * Inline sidebar views manager rendered inside the Views context sidebar:
- * lets users pin/unpin plugin screens to/from the left Activity Rail, reorder
- * pinned entries via drag-and-drop or keyboard/touch up-down controls, and reset
- * back to plugin defaults.
- */
 import { useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react'
-import {
-  isSidebarViewsPreferenceCustomized,
-  type SidebarViewsPreference,
-} from '@helmx/protocol/browser'
+import { isSidebarViewsPreferenceCustomized, type SidebarViewsPreference } from '@helmx/protocol/browser'
 import { Button, EmptyState, HelmxIcon, IconButton, Switch, Tooltip } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
@@ -42,55 +33,43 @@ export function SidebarViewsManager({
   const [draggingKey, setDraggingKey] = useState<string | null>(null)
   const [dropIndicator, setDropIndicator] = useState<{ key: string; position: DropPosition } | null>(null)
 
-  const handleTogglePin = (screenKey: string, nextPinned: boolean): void => {
-    onChangePreference(toggleSidebarViewPinned(preference, entries, screenKey, nextPinned))
-  }
-
-  const handleMove = (screenKey: string, delta: -1 | 1): void => {
-    onChangePreference(movePinnedSidebarViewBy(preference, entries, screenKey, delta))
-  }
-
-  const handleDragStart = (event: ReactDragEvent<HTMLDivElement>, screenKey: string): void => {
-    setDraggingKey(screenKey)
+  const togglePin = (key: string, next: boolean) => onChangePreference(toggleSidebarViewPinned(preference, entries, key, next))
+  const move = (key: string, delta: -1 | 1) => onChangePreference(movePinnedSidebarViewBy(preference, entries, key, delta))
+  const clearDrag = () => {
+    setDraggingKey(null)
     setDropIndicator(null)
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move'
-      event.dataTransfer.setData('text/plain', screenKey)
+  }
+
+  const onDragStart = (e: ReactDragEvent<HTMLDivElement>, key: string) => {
+    setDraggingKey(key)
+    setDropIndicator(null)
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('text/plain', key)
     }
   }
 
-  const handleDragOver = (event: ReactDragEvent<HTMLDivElement>, targetKey: string): void => {
+  const onDragOver = (e: ReactDragEvent<HTMLDivElement>, targetKey: string) => {
     if (draggingKey === null || draggingKey === targetKey) return
-    event.preventDefault()
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-    const rect = event.currentTarget.getBoundingClientRect()
-    const position: DropPosition = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
-    setDropIndicator((prev) =>
-      prev !== null && prev.key === targetKey && prev.position === position ? prev : { key: targetKey, position },
-    )
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+    const rect = e.currentTarget.getBoundingClientRect()
+    const position: DropPosition = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+    setDropIndicator((prev) => (prev?.key === targetKey && prev.position === position ? prev : { key: targetKey, position }))
   }
 
-  const handleDrop = (event: ReactDragEvent<HTMLDivElement>, targetKey: string): void => {
-    event.preventDefault()
-    const sourceKey = draggingKey ?? event.dataTransfer?.getData('text/plain') ?? null
+  const onDrop = (e: ReactDragEvent<HTMLDivElement>, targetKey: string) => {
+    e.preventDefault()
+    const sourceKey = draggingKey ?? e.dataTransfer?.getData('text/plain') ?? null
     const indicator = dropIndicator
-    setDraggingKey(null)
-    setDropIndicator(null)
+    clearDrag()
     if (sourceKey === null || sourceKey === targetKey) return
-    const fromIndex = pinned.findIndex((entry) => entry.screenKey === sourceKey)
-    const rawTargetIndex = pinned.findIndex((entry) => entry.screenKey === targetKey)
-    if (fromIndex === -1 || rawTargetIndex === -1) return
-    const position: DropPosition =
-      indicator !== null && indicator.key === targetKey ? indicator.position : 'before'
-    let toIndex = position === 'after' ? rawTargetIndex + 1 : rawTargetIndex
+    const fromIndex = pinned.findIndex((x) => x.screenKey === sourceKey)
+    const rawTo = pinned.findIndex((x) => x.screenKey === targetKey)
+    if (fromIndex === -1 || rawTo === -1) return
+    let toIndex = (indicator?.key === targetKey ? indicator.position : 'before') === 'after' ? rawTo + 1 : rawTo
     if (fromIndex < toIndex) toIndex -= 1
-    if (fromIndex === toIndex) return
-    onChangePreference(reorderPinnedSidebarViews(preference, entries, fromIndex, toIndex))
-  }
-
-  const handleDragEnd = (): void => {
-    setDraggingKey(null)
-    setDropIndicator(null)
+    if (fromIndex !== toIndex) onChangePreference(reorderPinnedSidebarViews(preference, entries, fromIndex, toIndex))
   }
 
   if (entries.length === 0) {
@@ -104,11 +83,7 @@ export function SidebarViewsManager({
             </Button>
           </div>
         </div>
-        <EmptyState
-          compact
-          title={t('shell.nav.noOpenableEntry')}
-          hint={t('shell.nav.noViewsBody')}
-        />
+        <EmptyState compact title={t('shell.nav.noOpenableEntry')} hint={t('shell.nav.noViewsBody')} />
       </div>
     )
   }
@@ -140,54 +115,50 @@ export function SidebarViewsManager({
           <div className="sidebar-views-manager-empty">{t('shell.sidebar.viewsManageNonePinnedHint')}</div>
         ) : (
           <div className="sidebar-views-manager-list">
-            {pinned.map((entry, index) => {
-              const isDragging = draggingKey === entry.screenKey
-              const dropPos = dropIndicator?.key === entry.screenKey ? dropIndicator.position : undefined
-              return (
-                <div
-                  key={entry.screenKey}
-                  className={`sidebar-views-manage-row${isDragging ? ' is-dragging' : ''}`}
-                  data-screen-key={entry.screenKey}
-                  data-drop-position={dropPos}
-                  draggable={pinned.length > 1}
-                  onDragStart={(event) => handleDragStart(event, entry.screenKey)}
-                  onDragOver={(event) => handleDragOver(event, entry.screenKey)}
-                  onDrop={(event) => handleDrop(event, entry.screenKey)}
-                  onDragEnd={handleDragEnd}
-                >
-                  <span className="sidebar-views-manage-grip" aria-hidden="true">
-                    <HelmxIcon name="grip-vertical" size={12} />
-                  </span>
-                  <HelmxIcon name={entry.icon} size={14} className="sidebar-views-manage-icon" />
-                  <span className="sidebar-views-manage-label" title={entry.label}>
-                    {entry.label}
-                  </span>
-                  <span className="sidebar-views-manage-controls">
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      icon="arrow-up"
-                      label={t('shell.sidebar.viewsManageMoveUp', { label: entry.label })}
-                      disabled={index === 0}
-                      onClick={() => handleMove(entry.screenKey, -1)}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      icon="arrow-down"
-                      label={t('shell.sidebar.viewsManageMoveDown', { label: entry.label })}
-                      disabled={index === pinned.length - 1}
-                      onClick={() => handleMove(entry.screenKey, 1)}
-                    />
-                    <Switch
-                      checked
-                      aria-label={t('shell.sidebar.viewsManageUnpin', { label: entry.label })}
-                      onChange={(checked) => handleTogglePin(entry.screenKey, checked)}
-                    />
-                  </span>
-                </div>
-              )
-            })}
+            {pinned.map((entry, idx) => (
+              <div
+                key={entry.screenKey}
+                className={`sidebar-views-manage-row${draggingKey === entry.screenKey ? ' is-dragging' : ''}`}
+                data-screen-key={entry.screenKey}
+                data-drop-position={dropIndicator?.key === entry.screenKey ? dropIndicator.position : undefined}
+                draggable={pinned.length > 1}
+                onDragStart={(e) => onDragStart(e, entry.screenKey)}
+                onDragOver={(e) => onDragOver(e, entry.screenKey)}
+                onDrop={(e) => onDrop(e, entry.screenKey)}
+                onDragEnd={clearDrag}
+              >
+                <span className="sidebar-views-manage-grip" aria-hidden="true">
+                  <HelmxIcon name="grip-vertical" size={12} />
+                </span>
+                <HelmxIcon name={entry.icon} size={14} className="sidebar-views-manage-icon" />
+                <span className="sidebar-views-manage-label" title={entry.label}>
+                  {entry.label}
+                </span>
+                <span className="sidebar-views-manage-controls">
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    icon="arrow-up"
+                    label={t('shell.sidebar.viewsManageMoveUp', { label: entry.label })}
+                    disabled={idx === 0}
+                    onClick={() => move(entry.screenKey, -1)}
+                  />
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    icon="arrow-down"
+                    label={t('shell.sidebar.viewsManageMoveDown', { label: entry.label })}
+                    disabled={idx === pinned.length - 1}
+                    onClick={() => move(entry.screenKey, 1)}
+                  />
+                  <Switch
+                    checked
+                    aria-label={t('shell.sidebar.viewsManageUnpin', { label: entry.label })}
+                    onChange={(checked) => togglePin(entry.screenKey, checked)}
+                  />
+                </span>
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -202,11 +173,7 @@ export function SidebarViewsManager({
         ) : (
           <div className="sidebar-views-manager-list">
             {unpinned.map((entry) => (
-              <div
-                key={entry.screenKey}
-                className="sidebar-views-manage-row"
-                data-screen-key={entry.screenKey}
-              >
+              <div key={entry.screenKey} className="sidebar-views-manage-row" data-screen-key={entry.screenKey}>
                 <HelmxIcon name={entry.icon} size={14} className="sidebar-views-manage-icon" />
                 <span className="sidebar-views-manage-label" title={entry.label}>
                   {entry.label}
@@ -215,7 +182,7 @@ export function SidebarViewsManager({
                   <Switch
                     checked={false}
                     aria-label={t('shell.sidebar.viewsManagePin', { label: entry.label })}
-                    onChange={(checked) => handleTogglePin(entry.screenKey, checked)}
+                    onChange={(checked) => togglePin(entry.screenKey, checked)}
                   />
                 </span>
               </div>

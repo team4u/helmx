@@ -1,11 +1,3 @@
-/**
- * Shared version-banner external bus (pure `.ts` module, Fast Refresh safe):
- *
- * Isolates draft/focus/version subscriptions inside `VersionWatcherMount` so
- * `HelmxShellInner` never re-renders on draft changes, while letting both
- * `VersionBannerSlot` and `HubUpdateCard` observe `updateAvailable`, trigger
- * an immediate version probe, or execute the same WebView-safe reload action.
- */
 import { createContext, useCallback, useContext, useSyncExternalStore } from 'react'
 import { buildVersionReloadUrl, type VersionDeferReason } from './version-watch-model.js'
 
@@ -23,11 +15,14 @@ export interface VersionBannerBus {
   clearPreloadErrorRef: { current: (() => void) | null }
 }
 
-/** Single-path WebView-safe reload helper used when no watcher instance has bound a custom reload yet. */
+export interface VersionBannerView extends VersionBannerSnapshot {
+  probeNow: () => void
+}
+
 export function issueFallbackVersionReload(): void {
-  if (typeof window === 'undefined') return
-  const nonce = `${Date.now().toString(36)}-1`
-  window.location.replace(buildVersionReloadUrl(window.location, nonce))
+  if (typeof window !== 'undefined') {
+    window.location.replace(buildVersionReloadUrl(window.location, `${Date.now().toString(36)}-1`))
+  }
 }
 
 export const DEFAULT_VERSION_BANNER_SNAPSHOT: VersionBannerSnapshot = {
@@ -43,45 +38,25 @@ export function createVersionBannerBus(): VersionBannerBus {
   const listeners = new Set<() => void>()
   return {
     getSnapshot: () => snapshot,
-    subscribe: (listener) => {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
+    subscribe: (fn) => {
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
     },
     publish: (next) => {
-      if (
-        snapshot.updateAvailable === next.updateAvailable &&
-        snapshot.deferReason === next.deferReason &&
-        snapshot.reloadNow === next.reloadNow
-      ) {
-        return
-      }
+      if (snapshot.updateAvailable === next.updateAvailable && snapshot.deferReason === next.deferReason && snapshot.reloadNow === next.reloadNow) return
       snapshot = next
-      for (const listener of listeners) listener()
+      for (const fn of listeners) fn()
     },
     probeNowRef: { current: null },
     clearPreloadErrorRef: { current: null },
   }
 }
 
-export interface VersionBannerView extends VersionBannerSnapshot {
-  probeNow: () => void
-}
-
 export function useVersionBanner(): VersionBannerView {
   const bus = useContext(VersionBannerContext)
-  const subscribe = useCallback(
-    (listener: () => void) => (bus !== null ? bus.subscribe(listener) : () => {}),
-    [bus],
-  )
-  const getSnapshot = useCallback(
-    () => (bus !== null ? bus.getSnapshot() : DEFAULT_VERSION_BANNER_SNAPSHOT),
-    [bus],
-  )
+  const subscribe = useCallback((fn: () => void) => (bus ? bus.subscribe(fn) : () => {}), [bus])
+  const getSnapshot = useCallback(() => (bus ? bus.getSnapshot() : DEFAULT_VERSION_BANNER_SNAPSHOT), [bus])
   const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  const probeNow = useCallback(() => {
-    bus?.probeNowRef.current?.()
-  }, [bus])
+  const probeNow = useCallback(() => { bus?.probeNowRef.current?.() }, [bus])
   return { ...snap, probeNow }
 }

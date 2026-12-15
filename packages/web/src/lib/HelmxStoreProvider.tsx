@@ -6,49 +6,28 @@ import * as ReactJsxRuntime from 'react/jsx-runtime'
 import * as HelmxPluginClient from '@helmx/plugin-client'
 import * as HelmxUi from '@helmx/ui'
 import { clearOmniboxQueryHistory } from '../omnibox/query-history.js'
-import { collectRightStageConversationIds } from './right-stage-model.js'
+import { registerBrowserNotificationNavigator } from './browser-notification.js'
 import { HelmxExternalStore, type StoreBootLocation } from './helmx-store.js'
 import { PluginClientHostBridge } from './plugin-host-bridge.js'
+import { collectRightStageConversationIds } from './right-stage-model.js'
 import {
-  HelmxExternalStoreContext,
-  useActiveModal,
-  useAuthenticated,
-  useConversationDetail,
-  useHighlightedEntry,
-  useLoadError,
-  useLocationState,
-  useLocationTargets,
-  useProfilesSlice,
-  useRightStage,
-  useSseConnected,
+  HelmxExternalStoreContext, useActiveModal, useAuthenticated, useConversationDetail, useHighlightedEntry,
+  useLoadError, useLocationState, useLocationTargets, useProfilesSlice, useRightStage, useSseConnected,
   useThemePreferencesState,
 } from './store-context.js'
-import { registerBrowserNotificationNavigator } from './browser-notification.js'
 import { applyDocumentLocale } from './theme-preferences.js'
 import { modalConversationId } from './types.js'
-import { formatLocationHash, SYMMETRIC_BACK_FALLBACK_MS, isSameLocationState, parseLocationHash, readBootLocation, shouldPushLocationHistory, type WorkspaceLocationState } from './url-hash-model.js'
+import { formatLocationHash, isSameLocationState, parseLocationHash, readBootLocation, shouldPushLocationHistory, SYMMETRIC_BACK_FALLBACK_MS, type WorkspaceLocationState } from './url-hash-model.js'
 import { useGlobalShortcuts } from './use-global-shortcuts.js'
 import { useSseEvents } from './use-sse-events.js'
 import { useUnreadSync } from './use-unread-sync.js'
 
 const HELMX_PREV_HASH_KEY = '__helmxPrevHash'
+interface PendingSymmetricBack { expectedHash: string; superseded: boolean; timer: ReturnType<typeof setTimeout> | null }
 
-interface PendingSymmetricBack {
-  expectedHash: string
-  superseded: boolean
-  timer: ReturnType<typeof setTimeout> | null
-}
-
-function readHistoryPrevHash(): string | null {
-  const state = window.history.state as Record<string, unknown> | null
-  if (state !== null && typeof state === 'object' && typeof state[HELMX_PREV_HASH_KEY] === 'string') {
-    return state[HELMX_PREV_HASH_KEY]
-  }
-  return null
-}
-
-function makeHistoryState(prevHash: string): Record<string, string> {
-  return { [HELMX_PREV_HASH_KEY]: prevHash }
+const readHistoryPrevHash = (): string | null => {
+  const s = window.history.state as Record<string, unknown> | null
+  return s && typeof s === 'object' && typeof s[HELMX_PREV_HASH_KEY] === 'string' ? (s[HELMX_PREV_HASH_KEY] as string) : null
 }
 
 function HomeLandingWatcher({ store }: { store: HelmxExternalStore }) {
@@ -56,46 +35,24 @@ function HomeLandingWatcher({ store }: { store: HelmxExternalStore }) {
   const authenticated = useAuthenticated()
   const { profilesLoaded } = useProfilesSlice()
   const sseConnected = useSseConnected()
-
   useEffect(() => {
-    if (!pendingRef.current) return
-    if (!authenticated || !profilesLoaded || !sseConnected) return
+    if (!pendingRef.current || !authenticated || !profilesLoaded || !sseConnected) return
     pendingRef.current = false
     store.settleHomeLanding()
   }, [authenticated, profilesLoaded, sseConnected, store])
-
   return null
 }
 
-function HighlightedEntryActiveWatcher({
-  store,
-  conversationId,
-  highlightedEntry,
-}: {
-  store: HelmxExternalStore
-  conversationId: number
-  highlightedEntry: { conversationId: number; entryId: string }
-}) {
+function HighlightedEntryActiveWatcher({ store, conversationId, highlightedEntry }: { store: HelmxExternalStore; conversationId: number; highlightedEntry: { conversationId: number; entryId: string } }) {
   const detail = useConversationDetail(conversationId)
   const historyError = useLoadError(`history:${conversationId}`)
-
-  useEffect(() => {
-    store.navActions.stepHighlightedEntry()
-  }, [store, highlightedEntry, detail, historyError])
-
+  useEffect(() => { store.navActions.stepHighlightedEntry() }, [store, highlightedEntry, detail, historyError])
   return null
 }
 
 function HighlightedEntryWatcher({ store }: { store: HelmxExternalStore }) {
   const highlightedEntry = useHighlightedEntry()
-  if (highlightedEntry === null) return null
-  return (
-    <HighlightedEntryActiveWatcher
-      store={store}
-      conversationId={highlightedEntry.conversationId}
-      highlightedEntry={highlightedEntry}
-    />
-  )
+  return highlightedEntry ? <HighlightedEntryActiveWatcher store={store} conversationId={highlightedEntry.conversationId} highlightedEntry={highlightedEntry} /> : null
 }
 
 function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: StoreBootLocation }) {
@@ -106,9 +63,7 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
   const locationState = useLocationState()
   const { locale, localePreference } = useThemePreferencesState()
 
-  useEffect(() => {
-    applyDocumentLocale(locale)
-  }, [locale])
+  useEffect(() => { applyDocumentLocale(locale) }, [locale])
 
   useEffect(() => {
     if (typeof window === 'undefined' || localePreference !== 'auto') return
@@ -125,169 +80,111 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
     return () => media.removeEventListener('change', handler)
   }, [store])
 
-  useEffect(() => {
-    if (authenticated) void store.actions.refreshAssets()
-  }, [authenticated, store])
+  useEffect(() => { if (authenticated) void store.actions.refreshAssets() }, [authenticated, store])
 
   useEffect(() => {
-    const nextVisible = new Set<number>()
-    if (primaryTarget.kind === 'conversation') nextVisible.add(primaryTarget.conversationId)
-    if (rightOpen) {
-      for (const id of collectRightStageConversationIds(rightStage)) nextVisible.add(id)
-    }
-    const modalConvId = modalConversationId(activeModal)
-    if (modalConvId !== undefined) nextVisible.add(modalConvId)
-    store.requests.syncVisibleConversations(nextVisible)
+    const visible = new Set<number>()
+    if (primaryTarget.kind === 'conversation') visible.add(primaryTarget.conversationId)
+    if (rightOpen) for (const id of collectRightStageConversationIds(rightStage)) visible.add(id)
+    const modalId = modalConversationId(activeModal)
+    if (modalId !== undefined) visible.add(modalId)
+    store.requests.syncVisibleConversations(visible)
   }, [primaryTarget, rightOpen, rightStage, activeModal, store])
 
-  const unreadSync = useUnreadSync({
-    store,
-    authenticated,
-    primaryTarget,
-    rightOpen,
-    rightStage,
-    activeModal,
-  })
+  const unreadSync = useUnreadSync({ store, authenticated, primaryTarget, rightOpen, rightStage, activeModal })
   const { resetUnreadSync } = unreadSync
 
-  useEffect(() => {
-    void store.checkAuth()
-    return () => store.dispose()
+  useEffect(() => { void store.checkAuth(); return () => store.dispose() }, [store])
+
+  const pendingBackRef = useRef<PendingSymmetricBack | null>(null)
+  const writeLocationToHistory = useCallback((from: WorkspaceLocationState, next: WorkspaceLocationState, allowBack: boolean): string | null => {
+    const nextHash = formatLocationHash(next)
+    const override = store.pendingHistoryMode
+    if (override === 'push' || (override === null && shouldPushLocationHistory(from, next))) {
+      window.history.pushState({ [HELMX_PREV_HASH_KEY]: window.location.hash }, '', nextHash)
+    } else if (allowBack && override === null && readHistoryPrevHash() === nextHash) {
+      return nextHash
+    } else {
+      window.history.replaceState(override === 'replace' ? null : window.history.state, '', nextHash)
+    }
+    return null
   }, [store])
 
-  const pendingSymmetricBackRef = useRef<PendingSymmetricBack | null>(null)
-
-  /**
-   * Write `next` to the address bar honouring `store.pendingHistoryMode` (`push` / `replace` / decide by
-   * `shouldPushLocationHistory`). When `allowSymmetricBack` and the hash equals the browser's previous
-   * entry, nothing is written and that hash is returned so the caller can `history.back()` instead.
-   */
-  const writeLocationToHistory = useCallback(
-    (from: WorkspaceLocationState, next: WorkspaceLocationState, allowSymmetricBack: boolean): string | null => {
-      const nextHash = formatLocationHash(next)
-      const override = store.pendingHistoryMode
-      if (override === 'push' || (override === null && shouldPushLocationHistory(from, next))) {
-        window.history.pushState(makeHistoryState(window.location.hash), '', nextHash)
-      } else if (allowSymmetricBack && override === null && readHistoryPrevHash() === nextHash) {
-        return nextHash
-      } else {
-        window.history.replaceState(override === 'replace' ? null : window.history.state, '', nextHash)
-      }
-      return null
-    },
-    [store],
-  )
-
-  const clearPendingSymmetricBack = useCallback(() => {
-    const pending = pendingSymmetricBackRef.current
-    if (pending !== null) {
-      if (pending.timer !== null) clearTimeout(pending.timer)
-      pendingSymmetricBackRef.current = null
-    }
+  const clearPendingBack = useCallback(() => {
+    const p = pendingBackRef.current
+    if (p) { if (p.timer !== null) clearTimeout(p.timer); pendingBackRef.current = null }
   }, [])
 
-  const flushLatestLocationToHistory = useCallback(() => {
+  const flushLatestLocation = useCallback(() => {
     const latest = store.getLocationState()
-    if (window.location.hash !== formatLocationHash(latest)) {
-      // A pending symmetric back already missed its window: never arm another one, just write.
-      writeLocationToHistory(parseLocationHash(window.location.hash), latest, false)
-    }
+    if (window.location.hash !== formatLocationHash(latest)) writeLocationToHistory(parseLocationHash(window.location.hash), latest, false)
     store.pendingHistoryMode = null
     store.lastSyncedLocation = latest
   }, [store, writeLocationToHistory])
 
-  useEffect(() => clearPendingSymmetricBack, [clearPendingSymmetricBack])
+  useEffect(() => clearPendingBack, [clearPendingBack])
 
   const logout = useCallback(() => {
-    clearPendingSymmetricBack()
+    clearPendingBack()
     clearOmniboxQueryHistory()
     store.prepareLogoutHistoryReset()
     resetUnreadSync()
-    // Resets the address bar to the default deep link (replaceState keeps the
-    // history stack clean); writes stay disabled while unauthenticated to avoid
-    // clobbering a user-pasted deep link.
     window.history.replaceState(null, '', '#/settings/profiles')
     store.finishLogoutStateReset()
-  }, [clearPendingSymmetricBack, resetUnreadSync, store])
+  }, [clearPendingBack, resetUnreadSync, store])
 
   useEffect(() => {
     window.addEventListener('helmx:unauthorized', logout)
     return () => window.removeEventListener('helmx:unauthorized', logout)
   }, [logout])
 
-  useEffect(() => {
-    return registerBrowserNotificationNavigator((url) => {
-      if (!url.startsWith('/#')) return
-      const parsed = parseLocationHash(url.slice(1))
-      if (isSameLocationState(parsed, store.lastSyncedLocation)) return
-      clearPendingSymmetricBack()
-      store.navActions.applyExternalLocation(parsed)
-    })
-  }, [clearPendingSymmetricBack, store])
+  useEffect(() => registerBrowserNotificationNavigator((url) => {
+    if (!url.startsWith('/#')) return
+    const parsed = parseLocationHash(url.slice(1))
+    if (isSameLocationState(parsed, store.lastSyncedLocation)) return
+    clearPendingBack()
+    store.navActions.applyExternalLocation(parsed)
+  }), [clearPendingBack, store])
 
   useEffect(() => {
-    const applyUrlLocation = () => {
-      const pending = pendingSymmetricBackRef.current
-      if (pending !== null) {
+    const applyUrl = () => {
+      const pending = pendingBackRef.current
+      if (pending) {
         if (pending.timer !== null) clearTimeout(pending.timer)
-        pendingSymmetricBackRef.current = null
-        if (pending.superseded) {
-          flushLatestLocationToHistory()
-          return
-        }
+        pendingBackRef.current = null
+        if (pending.superseded) { flushLatestLocation(); return }
         if (window.location.hash === pending.expectedHash) return
       }
       const parsed = parseLocationHash(window.location.hash)
-      if (isSameLocationState(parsed, store.lastSyncedLocation)) return
-      store.navActions.applyExternalLocation(parsed)
+      if (!isSameLocationState(parsed, store.lastSyncedLocation)) store.navActions.applyExternalLocation(parsed)
     }
-    window.addEventListener('hashchange', applyUrlLocation)
-    window.addEventListener('popstate', applyUrlLocation)
-    return () => {
-      window.removeEventListener('hashchange', applyUrlLocation)
-      window.removeEventListener('popstate', applyUrlLocation)
-    }
-  }, [flushLatestLocationToHistory, store])
+    window.addEventListener('hashchange', applyUrl)
+    window.addEventListener('popstate', applyUrl)
+    return () => { window.removeEventListener('hashchange', applyUrl); window.removeEventListener('popstate', applyUrl) }
+  }, [flushLatestLocation, store])
 
   useEffect(() => {
     if (!authenticated) return
     const nextHash = formatLocationHash(locationState)
-    if (pendingSymmetricBackRef.current !== null) {
-      pendingSymmetricBackRef.current.superseded = true
-      return
-    }
-    if (nextHash === window.location.hash) {
-      store.lastSyncedLocation = locationState
-      store.pendingHistoryMode = null
-      return
-    }
-    const symmetricBackHash = writeLocationToHistory(store.lastSyncedLocation, locationState, true)
+    if (pendingBackRef.current) { pendingBackRef.current.superseded = true; return }
+    if (nextHash === window.location.hash) { store.lastSyncedLocation = locationState; store.pendingHistoryMode = null; return }
+    const backHash = writeLocationToHistory(store.lastSyncedLocation, locationState, true)
     store.pendingHistoryMode = null
     store.lastSyncedLocation = locationState
-    if (symmetricBackHash !== null) {
-      const pending: PendingSymmetricBack = {
-        expectedHash: symmetricBackHash,
-        superseded: false,
-        timer: null,
-      }
-      pendingSymmetricBackRef.current = pending
+    if (backHash !== null) {
+      const pending: PendingSymmetricBack = { expectedHash: backHash, superseded: false, timer: null }
+      pendingBackRef.current = pending
       pending.timer = setTimeout(() => {
-        if (pendingSymmetricBackRef.current !== pending) return
-        pendingSymmetricBackRef.current = null
-        flushLatestLocationToHistory()
+        if (pendingBackRef.current !== pending) return
+        pendingBackRef.current = null
+        flushLatestLocation()
       }, SYMMETRIC_BACK_FALLBACK_MS)
       window.history.back()
     }
-  }, [authenticated, flushLatestLocationToHistory, locationState, store, writeLocationToHistory])
+  }, [authenticated, flushLatestLocation, locationState, store, writeLocationToHistory])
 
   useGlobalShortcuts(store)
-
-  useSseEvents({
-    store,
-    authenticated,
-    logout,
-    unreadSync,
-  })
+  useSseEvents({ store, authenticated, logout, unreadSync })
 
   return (
     <>
@@ -297,42 +194,22 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
   )
 }
 
-export function HelmxStoreProvider({
-  children,
-  escAbortWindowMs,
-  uiState,
-}: {
-  children: React.ReactNode
-  escAbortWindowMs?: number
-  uiState?: HelmxUi.UiStateStore
-}) {
+export function HelmxStoreProvider({ children, escAbortWindowMs, uiState }: { children: React.ReactNode; escAbortWindowMs?: number; uiState?: HelmxUi.UiStateStore }) {
   const [boot] = useState<StoreBootLocation>(readBootLocation)
-
-  const [store] = useState(
-    () =>
-      new HelmxExternalStore(boot.location, {
-        needsHomeLanding: boot.needsHomeLanding,
-        ...(escAbortWindowMs !== undefined ? { escAbortWindowMs } : {}),
-        ...(uiState !== undefined ? { uiState } : {}),
-      }),
-  )
+  const [store] = useState(() => new HelmxExternalStore(boot.location, {
+    needsHomeLanding: boot.needsHomeLanding,
+    ...(escAbortWindowMs !== undefined ? { escAbortWindowMs } : {}),
+    ...(uiState !== undefined ? { uiState } : {}),
+  }))
 
   useEffect(() => {
     const w = window as unknown as Record<string, unknown>
-    w.__helmx_shared_react = React
-    w.__helmx_shared_react_dom = ReactDom
-    w.__helmx_shared_react_dom_client = ReactDomClient
-    w.__helmx_shared_react_jsx_runtime = ReactJsxRuntime
-    w.__helmx_shared_ui = HelmxUi
-    w.__helmx_shared_plugin_client = HelmxPluginClient
+    Object.assign(w, {
+      __helmx_shared_react: React, __helmx_shared_react_dom: ReactDom, __helmx_shared_react_dom_client: ReactDomClient,
+      __helmx_shared_react_jsx_runtime: ReactJsxRuntime, __helmx_shared_ui: HelmxUi, __helmx_shared_plugin_client: HelmxPluginClient,
+    })
     return () => {
-      delete w.__helmx_shared_react
-      delete w.__helmx_shared_react_dom
-      delete w.__helmx_shared_react_dom_client
-      delete w.__helmx_shared_react_jsx_runtime
-      delete w.__helmx_shared_lucide_react
-      delete w.__helmx_shared_ui
-      delete w.__helmx_shared_plugin_client
+      for (const k of ['__helmx_shared_react', '__helmx_shared_react_dom', '__helmx_shared_react_dom_client', '__helmx_shared_react_jsx_runtime', '__helmx_shared_lucide_react', '__helmx_shared_ui', '__helmx_shared_plugin_client']) delete w[k]
     }
   }, [])
 

@@ -22,35 +22,22 @@ export function ModelCard({ provider, selected = false, onSelect }: ModelCardPro
       onSelect={onSelect}
       aria-label={t('models.cardAria', { name: provider.name })}
       title={<span title={provider.name}>{provider.name}</span>}
-      badges={
-        provider.dynamic || provider.custom ? (
-          <>
-            {provider.dynamic && <Badge tone="neutral">{t('models.dynamicBadge')}</Badge>}
-            {provider.custom && <Badge tone="neutral">{t('models.customBadge')}</Badge>}
-          </>
-        ) : undefined
-      }
-      status={
-        <StatusLight
-          tone={provider.configured ? 'done' : 'pending'}
-          label={provider.configured ? t('models.configured') : t('models.notConfigured')}
-        />
-      }
+      badges={provider.dynamic || provider.custom ? (
+        <>
+          {provider.dynamic && <Badge tone="neutral">{t('models.dynamicBadge')}</Badge>}
+          {provider.custom && <Badge tone="neutral">{t('models.customBadge')}</Badge>}
+        </>
+      ) : undefined}
+      status={<StatusLight tone={provider.configured ? 'done' : 'pending'} label={t(provider.configured ? 'models.configured' : 'models.notConfigured')} />}
       subtitle={<span className="mono break-word">{provider.id}</span>}
       description={provider.description || t('models.cardFallbackDescription')}
-      footer={
-        <Badge tone="neutral" mono className="tabular-nums">
-          {t('models.modelsAvailable', { count: provider.modelsCount })}
-        </Badge>
-      }
+      footer={<Badge tone="neutral" mono className="tabular-nums">{t('models.modelsAvailable', { count: provider.modelsCount })}</Badge>}
     >
       {previewNames.length > 0 && (
         <Stack direction="horizontal" gap="xs" align="center" wrap>
           {previewNames.map((name) => <Badge key={name} tone="neutral" mono title={name}>{name}</Badge>)}
           {remainingCount > 0 && (
-            <Badge tone="neutral" className="tabular-nums" title={t('models.moreModels', { count: remainingCount })}>
-              +{remainingCount}
-            </Badge>
+            <Badge tone="neutral" className="tabular-nums" title={t('models.moreModels', { count: remainingCount })}>+{remainingCount}</Badge>
           )}
         </Stack>
       )}

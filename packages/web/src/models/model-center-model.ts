@@ -32,42 +32,68 @@ export interface ProviderItem {
 
 export type ProviderFilterTab = 'all' | 'configured'
 export interface FilterProvidersOptions { query?: string; statusTab?: ProviderFilterTab }
+export type ProviderDraftField = 'customId' | 'baseUrl' | 'customModelsText' | 'apiKey'
+export interface ProviderDraftValidation {
+  fieldErrors: Partial<Record<ProviderDraftField, string>>
+  firstError: string | null
+}
+export interface ProviderDefaultCandidate { id: string; label: string }
 
 const CUSTOM_GATEWAY_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export function parseCustomModelIds(raw: string): string[] {
   const seen = new Set<string>()
-  const out: string[] = []
   for (const part of raw.split(/[\n,]+/)) {
     const trimmed = part.trim()
-    if (trimmed !== '' && !seen.has(trimmed)) {
-      seen.add(trimmed)
-      out.push(trimmed)
-    }
+    if (trimmed !== '') seen.add(trimmed)
   }
-  return out
+  return Array.from(seen)
 }
 
-export function validateCustomGatewayInput(
+export function validateProviderDrawerDraft(
+  input: {
+    isNewCustom: boolean
+    isCustom: boolean
+    providerId?: string
+    customId: string
+    baseUrl: string
+    customModelsText: string
+    apiKey: string
+    existingIds?: ReadonlyArray<string>
+  },
+  t: WebMessageTranslator,
+): ProviderDraftValidation {
+  const fieldErrors: Partial<Record<ProviderDraftField, string>> = {}
+  if (input.isNewCustom || input.isCustom) {
+    const id = (input.isNewCustom ? input.customId : input.providerId ?? '').trim().toLowerCase()
+    if (input.isNewCustom) {
+      if (!id) fieldErrors.customId = t('models.errors.customGatewayIdRequired')
+      else if (id === 'new' || id === 'defaults' || !CUSTOM_GATEWAY_ID_RE.test(id)) fieldErrors.customId = t('models.errors.customGatewayIdInvalid')
+      else if (input.existingIds?.some((e) => e.toLowerCase() === id)) fieldErrors.customId = t('models.errors.customGatewayIdDuplicate', { id })
+    }
+    const baseUrl = input.baseUrl.trim()
+    if (!baseUrl) fieldErrors.baseUrl = t('models.errors.customGatewayEndpointEmpty')
+    else if (!/^https?:\/\/\S+$/i.test(baseUrl)) fieldErrors.baseUrl = t('models.errors.customGatewayUrlInvalid')
+    if (parseCustomModelIds(input.customModelsText).length === 0) fieldErrors.customModelsText = t('models.errors.customGatewayModelsRequired')
+  }
+  if (input.apiKey !== '' && input.apiKey.trim() === '') fieldErrors.apiKey = t('models.errors.apiKeyWhitespaceOnly')
+  return {
+    fieldErrors,
+    firstError: fieldErrors.customId ?? fieldErrors.baseUrl ?? fieldErrors.customModelsText ?? fieldErrors.apiKey ?? null,
+  }
+}
+
+export const validateCustomGatewayInput = (
   input: { id: string; baseUrl: string; modelsText: string; isNew: boolean; existingIds?: ReadonlyArray<string> },
   t: WebMessageTranslator,
-): string | null {
-  const id = input.id.trim().toLowerCase()
-  if (input.isNew) {
-    if (!id) return t('models.errors.customGatewayIdRequired')
-    if (id === 'new' || id === 'defaults' || !CUSTOM_GATEWAY_ID_RE.test(id)) {
-      return t('models.errors.customGatewayIdInvalid')
-    }
-    if (input.existingIds?.some((existing) => existing.toLowerCase() === id)) {
-      return t('models.errors.customGatewayIdDuplicate', { id })
-    }
-  }
-  const baseUrl = input.baseUrl.trim()
-  if (!baseUrl) return t('models.errors.customGatewayEndpointEmpty')
-  if (!/^https?:\/\/\S+$/i.test(baseUrl)) return t('models.errors.customGatewayUrlInvalid')
-  if (parseCustomModelIds(input.modelsText).length === 0) return t('models.errors.customGatewayModelsRequired')
-  return null
-}
+): string | null =>
+  validateProviderDrawerDraft(
+    {
+      isNewCustom: input.isNew, isCustom: true, providerId: input.id, customId: input.id,
+      baseUrl: input.baseUrl, customModelsText: input.modelsText, apiKey: '', existingIds: input.existingIds,
+    },
+    t,
+  ).firstError
 
 export function isProviderFilterEligible(
   provider: ProviderItem | null | undefined,
@@ -79,22 +105,13 @@ export function isProviderFilterEligible(
   return catalogModels.some((m) => m.provider.toLowerCase() === key)
 }
 
-export function buildProviderFilterTabs(t: WebMessageTranslator): Array<{ key: ProviderFilterTab; label: string }> {
-  return [
-    { key: 'all', label: t('common.all') },
-    { key: 'configured', label: t('models.configured') },
-  ]
-}
+export const buildProviderFilterTabs = (t: WebMessageTranslator): Array<{ key: ProviderFilterTab; label: string }> => [
+  { key: 'all', label: t('common.all') },
+  { key: 'configured', label: t('models.configured') },
+]
 
 type PresetModelSeed = readonly [id: string, name: string, tags: ReadonlyArray<WebMessageKey | `=${string}`>]
-type PresetProviderSeed = readonly [
-  id: string,
-  name: string,
-  descKey: WebMessageKey,
-  models: ReadonlyArray<PresetModelSeed>,
-  baseUrl?: string,
-  dynamic?: boolean,
-]
+type PresetProviderSeed = readonly [id: string, name: string, descKey: WebMessageKey, models: ReadonlyArray<PresetModelSeed>, baseUrl?: string, dynamic?: boolean]
 
 const PRESET_PROVIDERS: ReadonlyArray<PresetProviderSeed> = [
   ['anthropic', 'Anthropic', 'models.preset.anthropic.description', [
@@ -130,38 +147,27 @@ const PRESET_PROVIDERS: ReadonlyArray<PresetProviderSeed> = [
   ]],
 ]
 
-export function buildDefaultProviders(t: WebMessageTranslator): ProviderItem[] {
-  return PRESET_PROVIDERS.map(([id, name, descKey, models, baseUrl, dynamic]) => ({
-    id,
-    name,
-    configured: false,
-    modelsCount: models.length,
+export const buildDefaultProviders = (t: WebMessageTranslator): ProviderItem[] =>
+  PRESET_PROVIDERS.map(([id, name, descKey, models, baseUrl, dynamic]) => ({
+    id, name, configured: false, modelsCount: models.length,
     ...(baseUrl !== undefined ? { baseUrl } : {}),
     ...(dynamic !== undefined ? { dynamic } : {}),
     description: t(descKey),
     models: models.map(([mid, mname, tags]) => ({
-      id: mid,
-      name: mname,
+      id: mid, name: mname,
       tags: tags.map((tag) => (tag.startsWith('=') ? tag.slice(1) : t(tag as WebMessageKey))),
       enabled: true,
     })),
   }))
-}
 
 export function buildProviderCategoryCounts(providers: ProviderItem[]): Record<ProviderFilterTab, number> {
-  let configured = 0
-  for (const p of providers) if (p.configured) configured++
-  return { all: providers.length, configured }
+  return { all: providers.length, configured: providers.filter((p) => p.configured).length }
 }
 
-export function sortProvidersConfiguredFirst(providers: ProviderItem[]): ProviderItem[] {
-  return [...providers].sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name))
-}
+export const sortProvidersConfiguredFirst = (providers: ProviderItem[]): ProviderItem[] =>
+  [...providers].sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name))
 
-export function summarizeCardModels(
-  provider: ProviderItem,
-  maxPreview = 3,
-): { previewNames: string[]; remainingCount: number } {
+export function summarizeCardModels(provider: ProviderItem, maxPreview = 3): { previewNames: string[]; remainingCount: number } {
   const available = (provider.models ?? []).filter((m) => m.enabled !== false)
   const previewNames = available.slice(0, maxPreview).map((m) => formatModelShortName(m.name || m.id))
   return { previewNames, remainingCount: Math.max(0, available.length - previewNames.length) }
@@ -170,10 +176,10 @@ export function summarizeCardModels(
 export function filterProviders(providers: ProviderItem[], options: FilterProvidersOptions): ProviderItem[] {
   const query = options.query ?? ''
   const statusTab = options.statusTab ?? 'all'
-  return providers.filter((provider) => {
-    if (statusTab === 'configured' && !provider.configured) return false
-    if (matchesNormalizedQuery(query, [provider.id, provider.name, provider.description])) return true
-    return Boolean(provider.models?.some((m) => matchesNormalizedQuery(query, [m.id, m.name, ...(m.tags ?? [])])))
+  return providers.filter((p) => {
+    if (statusTab === 'configured' && !p.configured) return false
+    return matchesNormalizedQuery(query, [p.id, p.name, p.description]) ||
+      Boolean(p.models?.some((m) => matchesNormalizedQuery(query, [m.id, m.name, ...(m.tags ?? [])])))
   })
 }
 
@@ -192,10 +198,7 @@ export function buildMergedProviders(
     if (list) list.push(m)
     else modelsByProvider.set(m.provider, [m])
   }
-
-  const providerMap = new Map<string, ProviderItem>(
-    baseProviders.map((base) => [base.id.toLowerCase(), { ...base }] as const),
-  )
+  const providerMap = new Map<string, ProviderItem>(baseProviders.map((b) => [b.id.toLowerCase(), { ...b }]))
 
   for (const cat of catalog ?? []) {
     const key = cat.id.toLowerCase()
@@ -209,17 +212,9 @@ export function buildMergedProviders(
       if (cat.modelCount && cat.modelCount > existing.modelsCount) existing.modelsCount = cat.modelCount
     } else {
       providerMap.set(key, {
-        id: cat.id,
-        name: cat.name || cat.id,
-        configured: false,
-        modelsCount: cat.modelCount ?? 0,
-        baseUrl: cat.baseUrl,
-        dynamic: Boolean(cat.dynamic),
-        pluginId: cat.pluginId,
-        authMethods: cat.authMethods,
-        description: cat.dynamic
-          ? t('models.catalog.dynamicDescription')
-          : t('models.catalog.providerDescription', { name: cat.name || cat.id }),
+        id: cat.id, name: cat.name || cat.id, configured: false, modelsCount: cat.modelCount ?? 0,
+        baseUrl: cat.baseUrl, dynamic: Boolean(cat.dynamic), pluginId: cat.pluginId, authMethods: cat.authMethods,
+        description: cat.dynamic ? t('models.catalog.dynamicDescription') : t('models.catalog.providerDescription', { name: cat.name || cat.id }),
       })
     }
   }
@@ -235,22 +230,12 @@ export function buildMergedProviders(
       existing.protocol = gw.protocol
       existing.gatewayModels = [...(gw.models ?? [])]
       if (gw.enabled) existing.configured = true
-      if (!existing.models || existing.models.length === 0) {
-        existing.models = fallbackModels
-        existing.modelsCount = fallbackModels.length
-      }
+      if (!existing.models?.length) { existing.models = fallbackModels; existing.modelsCount = fallbackModels.length }
     } else {
       providerMap.set(key, {
-        id: gw.id,
-        name: gw.label || gw.id,
-        configured: Boolean(gw.enabled),
-        modelsCount: fallbackModels.length,
-        baseUrl: gw.baseUrl,
-        custom: true,
-        protocol: gw.protocol,
-        gatewayModels: [...(gw.models ?? [])],
-        models: fallbackModels,
-        description: t('models.gatewayDynamicDescription'),
+        id: gw.id, name: gw.label || gw.id, configured: Boolean(gw.enabled), modelsCount: fallbackModels.length,
+        baseUrl: gw.baseUrl, custom: true, protocol: gw.protocol, gatewayModels: [...(gw.models ?? [])],
+        models: fallbackModels, description: t('models.gatewayDynamicDescription'),
       })
     }
   }
@@ -258,138 +243,44 @@ export function buildMergedProviders(
   for (const [key, p] of providerMap) {
     const remoteModels = modelsByProvider.get(key)
     p.configured = Boolean(p.configured || configuredIds.has(key) || remoteModels?.some((m) => m.available))
-    // Checked state means routing-enabled (`!disabled`), decoupled from credential availability so saving
-    // an unconfigured provider does not lose its routing selections.
-    if (remoteModels && remoteModels.length > 0) {
+    if (remoteModels?.length) {
       p.modelsCount = remoteModels.length
       p.models = remoteModels.map((m) => {
-        // Tag order: thinking first, then known positive context window (never guess/default unknown windows).
         const tags: string[] = []
         if (m.thinkingLevels && m.thinkingLevels.length > 1) tags.push(t('models.tag.thinking'))
-        if (typeof m.contextWindow === 'number' && m.contextWindow > 0) {
-          tags.push(t('models.tag.context', { size: formatTokens(m.contextWindow) }))
-        }
-        return {
-          id: m.modelId,
-          name: m.label || m.modelId,
-          enabled: m.disabled !== true,
-          tags: tags.length > 0 ? tags : undefined,
-        }
+        if (typeof m.contextWindow === 'number' && m.contextWindow > 0) tags.push(t('models.tag.context', { size: formatTokens(m.contextWindow) }))
+        return { id: m.modelId, name: m.label || m.modelId, enabled: m.disabled !== true, tags: tags.length ? tags : undefined }
       })
     }
   }
-
   return sortProvidersConfiguredFirst(Array.from(providerMap.values()))
 }
 
-export type ProviderDraftField = 'customId' | 'baseUrl' | 'customModelsText' | 'apiKey'
+const REMEDIATION_RULES: ReadonlyArray<[RegExp, WebMessageKey]> = [
+  [/model_provider_not_configured|is not configured/, 'models.remediation.notConfigured'],
+  [/model_provider_static|does not support dynamic refresh/, 'models.remediation.staticRefresh'],
+  [/\b(401|403)\b|unauthorized|api key/, 'models.remediation.auth'],
+  [/econnrefused|fetch failed|timeout|enotfound|network/, 'models.remediation.endpoint'],
+  [/\b409\b|conflict/, 'models.remediation.conflict'],
+]
 
-export interface ProviderDraftValidation {
-  fieldErrors: Partial<Record<ProviderDraftField, string>>
-  firstError: string | null
-}
-
-/**
- * Validates provider drawer draft fields before submit.
- * Never echoes any typed secret value in error messages.
- */
-export function validateProviderDrawerDraft(
-  input: {
-    isNewCustom: boolean
-    isCustom: boolean
-    providerId?: string
-    customId: string
-    baseUrl: string
-    customModelsText: string
-    apiKey: string
-    existingIds?: ReadonlyArray<string>
-  },
-  t: WebMessageTranslator,
-): ProviderDraftValidation {
-  const fieldErrors: Partial<Record<ProviderDraftField, string>> = {}
-  if (input.isNewCustom || input.isCustom) {
-    const id = (input.isNewCustom ? input.customId : input.providerId ?? '').trim().toLowerCase()
-    if (input.isNewCustom) {
-      if (!id) {
-        fieldErrors.customId = t('models.errors.customGatewayIdRequired')
-      } else if (id === 'new' || id === 'defaults' || !CUSTOM_GATEWAY_ID_RE.test(id)) {
-        fieldErrors.customId = t('models.errors.customGatewayIdInvalid')
-      } else if (input.existingIds?.some((existing) => existing.toLowerCase() === id)) {
-        fieldErrors.customId = t('models.errors.customGatewayIdDuplicate', { id })
-      }
-    }
-    const baseUrl = input.baseUrl.trim()
-    if (!baseUrl) {
-      fieldErrors.baseUrl = t('models.errors.customGatewayEndpointEmpty')
-    } else if (!/^https?:\/\/\S+$/i.test(baseUrl)) {
-      fieldErrors.baseUrl = t('models.errors.customGatewayUrlInvalid')
-    }
-    if (parseCustomModelIds(input.customModelsText).length === 0) {
-      fieldErrors.customModelsText = t('models.errors.customGatewayModelsRequired')
-    }
-  }
-  if (input.apiKey !== '' && input.apiKey.trim() === '') {
-    fieldErrors.apiKey = t('models.errors.apiKeyWhitespaceOnly')
-  }
-  const firstError =
-    fieldErrors.customId ??
-    fieldErrors.baseUrl ??
-    fieldErrors.customModelsText ??
-    fieldErrors.apiKey ??
-    null
-  return { fieldErrors, firstError }
-}
-
-/** Classifies model-center save/test errors into actionable remediation hints (never echoing secrets). */
 export function resolveModelErrorRemediation(message: string, t: WebMessageTranslator): string | undefined {
   const lower = message.toLowerCase()
-  if (lower.includes('model_provider_not_configured') || lower.includes('is not configured')) {
-    return t('models.remediation.notConfigured')
-  }
-  if (lower.includes('model_provider_static') || lower.includes('does not support dynamic refresh')) {
-    return t('models.remediation.staticRefresh')
-  }
-  if (lower.includes('401') || lower.includes('403') || lower.includes('unauthorized') || lower.includes('api key')) {
-    return t('models.remediation.auth')
-  }
-  if (
-    lower.includes('econnrefused') ||
-    lower.includes('fetch failed') ||
-    lower.includes('timeout') ||
-    lower.includes('enotfound') ||
-    lower.includes('network')
-  ) {
-    return t('models.remediation.endpoint')
-  }
-  if (lower.includes('409') || lower.includes('conflict')) {
-    return t('models.remediation.conflict')
-  }
-  return undefined
+  const hit = REMEDIATION_RULES.find(([re]) => re.test(lower))
+  return hit ? t(hit[1]) : undefined
 }
 
-export interface ProviderDefaultCandidate {
-  id: string
-  label: string
-}
-
-/** Returns the owner only when the model reference resolves through the loaded model directory. */
 export function resolveKnownModelProviderId(
   modelRef: string | undefined,
   catalogModels: ReadonlyArray<ModelDescriptor>,
   modelTiers: ReadonlyArray<{ id: string; model: string }> = [],
 ): string | undefined {
   const ref = modelRef?.trim() ?? ''
-  if (ref === '') return undefined
-  const tierId = ref.startsWith('tier/') ? ref.slice('tier/'.length) : undefined
-  const resolvedRef = tierId === undefined ? ref : modelTiers.find((tier) => tier.id === tierId)?.model
-  if (!resolvedRef) return undefined
-  return catalogModels.find((model) => model.id.toLowerCase() === resolvedRef.toLowerCase())?.provider
+  if (!ref) return undefined
+  const resolvedRef = ref.startsWith('tier/') ? modelTiers.find((tier) => tier.id === ref.slice(5))?.model : ref
+  return resolvedRef ? catalogModels.find((m) => m.id.toLowerCase() === resolvedRef.toLowerCase())?.provider : undefined
 }
 
-/**
- * Returns enabled & available models under a provider that can be pinned as global default.
- * Unconfigured/unavailable or disabled models are excluded to match kernel `models.default` validation.
- */
 export function listProviderDefaultCandidates(
   provider: ProviderItem | null | undefined,
   draftModels: ReadonlyArray<ProviderModelItem>,
@@ -401,8 +292,7 @@ export function listProviderDefaultCandidates(
   const seen = new Set<string>()
   const out: ProviderDefaultCandidate[] = []
   for (const m of catalogModels) {
-    if (m.provider.toLowerCase() !== key) continue
-    if (!m.available || m.disabled === true) continue
+    if (m.provider.toLowerCase() !== key || !m.available || m.disabled === true) continue
     if (draftModels.length > 0 && !enabledDraftIds.has(m.modelId)) continue
     if (seen.has(m.id)) continue
     seen.add(m.id)
@@ -412,47 +302,20 @@ export function listProviderDefaultCandidates(
 }
 
 export function buildProviderSetupSteps(
-  input: {
-    hasSelectedProvider: boolean
-    providerConfigured: boolean
-    hasModelsSynced: boolean
-    hasDefaultModel: boolean
-  },
+  input: { hasSelectedProvider: boolean; providerConfigured: boolean; hasModelsSynced: boolean; hasDefaultModel: boolean },
   t: WebMessageTranslator,
 ): GuidedStepItem[] {
-  const step1Done = input.hasSelectedProvider || input.providerConfigured
-  const step2Done = input.providerConfigured
-  const step3Done = input.providerConfigured && input.hasModelsSynced
-  const step4Done = input.hasDefaultModel
-
-  const firstPending = !step1Done ? 0 : !step2Done ? 1 : !step3Done ? 2 : !step4Done ? 3 : -1
-  const statusOf = (idx: number, done: boolean): GuidedStepItem['status'] =>
-    done ? 'done' : idx === firstPending ? 'current' : 'pending'
-
-  return [
-    {
-      id: 'provider',
-      label: t('models.guide.stepProvider'),
-      status: statusOf(0, step1Done),
-      ...(firstPending === 0 ? { badge: t('models.guide.currentBadge') } : {}),
-    },
-    {
-      id: 'connection',
-      label: t('models.guide.stepConnection'),
-      status: statusOf(1, step2Done),
-      ...(firstPending === 1 ? { badge: t('models.guide.currentBadge') } : {}),
-    },
-    {
-      id: 'models',
-      label: t('models.guide.stepModels'),
-      status: statusOf(2, step3Done),
-      ...(firstPending === 2 ? { badge: t('models.guide.currentBadge') } : {}),
-    },
-    {
-      id: 'default',
-      label: t('models.guide.stepDefault'),
-      status: statusOf(3, step4Done),
-      ...(firstPending === 3 ? { badge: t('models.guide.currentBadge') } : {}),
-    },
+  const defs: ReadonlyArray<[string, WebMessageKey, boolean]> = [
+    ['provider', 'models.guide.stepProvider', input.hasSelectedProvider || input.providerConfigured],
+    ['connection', 'models.guide.stepConnection', input.providerConfigured],
+    ['models', 'models.guide.stepModels', input.providerConfigured && input.hasModelsSynced],
+    ['default', 'models.guide.stepDefault', input.hasDefaultModel],
   ]
+  const firstPending = defs.findIndex(([, , done]) => !done)
+  return defs.map(([id, key, done], idx) => ({
+    id,
+    label: t(key),
+    status: done ? 'done' : idx === firstPending ? 'current' : 'pending',
+    ...(idx === firstPending ? { badge: t('models.guide.currentBadge') } : {}),
+  }))
 }

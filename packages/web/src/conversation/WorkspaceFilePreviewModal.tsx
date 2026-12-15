@@ -9,30 +9,8 @@ export interface WorkspaceFilePreviewModalProps extends PreviewModalChromeOption
   endLine?: number
 }
 
-/**
- * Workspace file preview modal: loads `/api/conversations/:id/files/content`
- * and renders media, rich Markdown (with recursive `workspaceBaseDir`), or
- * syntax-highlighted source with optional `#L<start>(-L<end>)` line highlight.
- * Supports silent stale-while-revalidate refresh on focus, restore from
- * minimize, conversation turn settlement, and explicit manual refresh.
- */
 export function WorkspaceFilePreviewModal({
-  conversationId,
-  path,
-  startLine,
-  endLine,
-  windowId,
-  onWindowModeChange,
-  onClose,
-  inline,
+  conversationId, path, startLine, endLine, windowId, onWindowModeChange, onClose, inline,
 }: WorkspaceFilePreviewModalProps): ReactNode {
-  return (
-    <WorkspaceFilePreview
-      conversationId={conversationId}
-      path={path}
-      startLine={startLine}
-      endLine={endLine}
-      modal={{ windowId, onWindowModeChange, onClose, inline }}
-    />
-  )
+  return <WorkspaceFilePreview conversationId={conversationId} path={path} startLine={startLine} endLine={endLine} modal={{ windowId, onWindowModeChange, onClose, inline }} />
 }

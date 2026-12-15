@@ -1,11 +1,3 @@
-/**
- * Landing focus highlight hook for Omnibox deep-link anchors (`data-search-anchor`).
- *
- * Watches the store's transient `searchFocusAnchor` (never persisted to the URL hash),
- * locates `[data-search-anchor="<anchorId>"]` immediately or via a bounded MutationObserver
- * (for async drawers/forms/lazy chunks), smoothly scrolls it into view (respecting
- * `prefers-reduced-motion`), applies a 1.5s Quiet Surface highlight ring, then clears.
- */
 import { useEffect, type RefObject } from 'react'
 import { useOptionalSearchFocusAnchor, useOptionalStoreActions } from './store-context.js'
 
@@ -13,24 +5,16 @@ export const SEARCH_FOCUS_HIGHLIGHT_CLASS = 'search-focus-highlight'
 export const SEARCH_FOCUS_HIGHLIGHT_MS = 1500
 export const SEARCH_FOCUS_OBSERVER_TIMEOUT_MS = 3000
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
+const findAnchor = (root: ParentNode, id: string): HTMLElement | null =>
+  Array.from(root.querySelectorAll<HTMLElement>('[data-search-anchor]')).find(
+    (el) => el.getAttribute('data-search-anchor') === id,
+  ) ?? null
 
-function findAnchorElement(root: ParentNode, anchorId: string): HTMLElement | null {
-  const candidates = root.querySelectorAll<HTMLElement>('[data-search-anchor]')
-  for (const el of candidates) {
-    if (el.getAttribute('data-search-anchor') === anchorId) return el
-  }
-  return null
-}
-
-function scrollAnchorIntoView(el: HTMLElement): void {
+function scrollIntoView(el: HTMLElement): void {
   if (typeof el.scrollIntoView !== 'function') return
-  const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth'
+  const reduced = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
   try {
-    el.scrollIntoView({ behavior, block: 'center' })
+    el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
   } catch {
     el.scrollIntoView()
   }
@@ -42,7 +26,6 @@ export function useSearchFocusAnchor(containerRef?: RefObject<HTMLElement | null
 
   useEffect(() => {
     if (anchor === null || typeof document === 'undefined') return
-
     const root: ParentNode = containerRef?.current ?? document
     const seqToken = String(anchor.seq)
     let highlightedEl: HTMLElement | null = null
@@ -50,44 +33,43 @@ export function useSearchFocusAnchor(containerRef?: RefObject<HTMLElement | null
     let waitTimer: ReturnType<typeof setTimeout> | null = null
     let observer: MutationObserver | null = null
 
-    const stopObserving = (): void => {
-      if (observer !== null) {
-        observer.disconnect()
-        observer = null
-      }
+    const stopObserving = () => {
+      observer?.disconnect()
+      observer = null
       if (waitTimer !== null) {
         clearTimeout(waitTimer)
         waitTimer = null
       }
     }
 
-    const activate = (el: HTMLElement): void => {
+    const activate = (el: HTMLElement) => {
       stopObserving()
       if (el.dataset.searchFocusSeq === seqToken) return
       el.dataset.searchFocusSeq = seqToken
       highlightedEl = el
-      scrollAnchorIntoView(el)
+      scrollIntoView(el)
       el.classList.add(SEARCH_FOCUS_HIGHLIGHT_CLASS)
       highlightTimer = setTimeout(() => {
         highlightTimer = null
         el.classList.remove(SEARCH_FOCUS_HIGHLIGHT_CLASS)
-        if (el.dataset.searchFocusSeq === seqToken) {
-          delete el.dataset.searchFocusSeq
-        }
+        if (el.dataset.searchFocusSeq === seqToken) delete el.dataset.searchFocusSeq
         actions?.clearSearchFocusAnchor()
       }, SEARCH_FOCUS_HIGHLIGHT_MS)
     }
 
-    const immediate = findAnchorElement(root, anchor.anchorId)
-    if (immediate !== null) {
-      activate(immediate)
-    } else if (typeof MutationObserver === 'function') {
-      const targetNode: Node = root instanceof Document ? root.body ?? root.documentElement : root
+    const immediate = findAnchor(root, anchor.anchorId)
+    if (immediate) activate(immediate)
+    else if (typeof MutationObserver === 'function') {
       observer = new MutationObserver(() => {
-        const found = findAnchorElement(root, anchor.anchorId)
-        if (found !== null) activate(found)
+        const found = findAnchor(root, anchor.anchorId)
+        if (found) activate(found)
       })
-      observer.observe(targetNode, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-search-anchor'] })
+      observer.observe(root instanceof Document ? (root.body ?? root.documentElement) : root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-search-anchor'],
+      })
       waitTimer = setTimeout(() => {
         stopObserving()
         actions?.clearSearchFocusAnchor()
@@ -96,15 +78,10 @@ export function useSearchFocusAnchor(containerRef?: RefObject<HTMLElement | null
 
     return () => {
       stopObserving()
-      if (highlightTimer !== null) {
-        clearTimeout(highlightTimer)
-        highlightTimer = null
-      }
-      if (highlightedEl !== null) {
+      if (highlightTimer !== null) clearTimeout(highlightTimer)
+      if (highlightedEl) {
         highlightedEl.classList.remove(SEARCH_FOCUS_HIGHLIGHT_CLASS)
-        if (highlightedEl.dataset.searchFocusSeq === seqToken) {
-          delete highlightedEl.dataset.searchFocusSeq
-        }
+        if (highlightedEl.dataset.searchFocusSeq === seqToken) delete highlightedEl.dataset.searchFocusSeq
       }
     }
   }, [anchor, actions, containerRef])

@@ -5,41 +5,20 @@ import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useOptionalConversations, useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
 import {
-  formatProfileLocation,
-  formatShortModelName,
-  isSystemProfile,
-  resolveEffectiveProfileModel,
-  summarizeProfileActivity,
-  type Profile,
+  formatProfileLocation, formatShortModelName, isSystemProfile,
+  resolveEffectiveProfileModel, summarizeProfileActivity, type Profile,
 } from './profile-center-model.js'
 
 export interface ProfileCardProps {
-  profile: Profile
-  selected?: boolean
-  onSelect: () => void
-  defaultModelInfo?: { defaultModel: string; defaultThinkingLevel: string } | null
-  onStartChat?: () => void
+  profile: Profile; selected?: boolean; onSelect: () => void
+  defaultModelInfo?: { defaultModel: string; defaultThinkingLevel: string } | null; onStartChat?: () => void
 }
 
-const ACTIVITY_LIGHT_TONE: Record<
-  'working' | 'blocked' | 'error' | 'plugin-disabled' | 'active' | 'idle',
-  StatusLightTone
-> = {
-  working: 'working',
-  blocked: 'blocked',
-  error: 'failed',
-  'plugin-disabled': 'idle',
-  active: 'working',
-  idle: 'idle',
+const ACTIVITY_LIGHT_TONE: Record<'working' | 'blocked' | 'error' | 'plugin-disabled' | 'active' | 'idle', StatusLightTone> = {
+  working: 'working', blocked: 'blocked', error: 'failed', 'plugin-disabled': 'idle', active: 'working', idle: 'idle',
 }
 
-export function ProfileCard({
-  profile,
-  selected = false,
-  onSelect,
-  defaultModelInfo,
-  onStartChat,
-}: ProfileCardProps): React.JSX.Element {
+export function ProfileCard({ profile, selected = false, onSelect, defaultModelInfo, onStartChat }: ProfileCardProps): React.JSX.Element {
   const storeConversations = useOptionalConversations()
   const storePlugins = useOptionalPlugins()
   const actions = useOptionalStoreActions()
@@ -49,71 +28,37 @@ export function ProfileCard({
   const location = formatProfileLocation(profile)
   const activity = summarizeProfileActivity(profile, storeConversations ?? [], storePlugins ?? [], t)
   const displayName = profile.name || profile.id
-  const skillsLabel =
-    profile.skills === undefined
-      ? t('profiles.card.allSkills')
-      : t('profiles.card.skillsCount', { count: profile.skills.length })
+  const skillsLabel = profile.skills === undefined ? t('profiles.card.allSkills') : t('profiles.card.skillsCount', { count: profile.skills.length })
   const shortModelName = formatShortModelName(effectiveModel.model)
-  const thinkingSuffix = effectiveModel.thinkingLevel
-    ? t('profiles.card.thinkingSuffix', { level: effectiveModel.thinkingLevel })
-    : ''
+  const thinkingSuffix = effectiveModel.thinkingLevel ? t('profiles.card.thinkingSuffix', { level: effectiveModel.thinkingLevel }) : ''
   const modelTitle = effectiveModel.model
-    ? t(effectiveModel.source === 'bound' ? 'profiles.card.boundModel' : 'profiles.card.inheritModel', {
-        model: effectiveModel.model,
-      }) + thinkingSuffix
+    ? t(effectiveModel.source === 'bound' ? 'profiles.card.boundModel' : 'profiles.card.inheritModel', { model: effectiveModel.model }) + thinkingSuffix
     : t('profiles.card.followGlobalTitle')
   const locationText = location.isPinnedNode
-    ? location.cwd
-      ? `${location.nodeId} · ${location.cwd}`
-      : t('profiles.card.defaultCwd', { nodeId: location.nodeId })
-    : location.cwd
-      ? `${t('profiles.card.inheritNode')} · ${location.cwd}`
-      : t('profiles.card.inheritNodeDefaultCwd')
+    ? (location.cwd ? `${location.nodeId} · ${location.cwd}` : t('profiles.card.defaultCwd', { nodeId: location.nodeId }))
+    : (location.cwd ? `${t('profiles.card.inheritNode')} · ${location.cwd}` : t('profiles.card.inheritNodeDefaultCwd'))
 
   return (
     <SelectCard
-      data-profile-id={profile.id}
-      selected={selected}
-      onSelect={onSelect}
+      data-profile-id={profile.id} selected={selected} onSelect={onSelect}
       title={<span title={displayName}>{displayName}</span>}
-      badges={
-        isSystem ? (
-          <Badge tone="neutral" mono icon="lock" title={t('profiles.card.systemPillTitle')}>
-            {t('profiles.card.systemPill')}
-          </Badge>
-        ) : undefined
-      }
-      status={
-        <StatusLight tone={ACTIVITY_LIGHT_TONE[activity.stateKind]} label={activity.stateLabel} className="tabular-nums" />
-      }
+      badges={isSystem ? <Badge tone="neutral" mono icon="lock" title={t('profiles.card.systemPillTitle')}>{t('profiles.card.systemPill')}</Badge> : undefined}
+      status={<StatusLight tone={ACTIVITY_LIGHT_TONE[activity.stateKind]} label={activity.stateLabel} className="tabular-nums" />}
       subtitle={<span className="mono break-word">{profile.id}</span>}
-      description={
-        <span title={profile.description || undefined}>{profile.description || t('profiles.card.noDescription')}</span>
-      }
+      description={<span title={profile.description || undefined}>{profile.description || t('profiles.card.noDescription')}</span>}
       footer={
         <>
           <span className="text-subtle tabular-nums truncate">
-            {activity.conversationCount > 0
-              ? t('profiles.card.linkedConversations', { count: activity.conversationCount })
-              : t('profiles.card.noLinkedConversations')}
+            {activity.conversationCount > 0 ? t('profiles.card.linkedConversations', { count: activity.conversationCount }) : t('profiles.card.noLinkedConversations')}
           </span>
           <Button
-            size="xs"
-            icon="message-square"
-            className="shrink-0"
-            disabled={activity.managingPluginDisabled}
-            title={
-              activity.managingPluginDisabled
-                ? t('profiles.card.chatDisabledTitle')
-                : t('profiles.card.startConversationTitle', { name: displayName })
-            }
+            size="xs" icon="message-square" className="shrink-0" disabled={activity.managingPluginDisabled}
+            title={activity.managingPluginDisabled ? t('profiles.card.chatDisabledTitle') : t('profiles.card.startConversationTitle', { name: displayName })}
             onClick={(event) => {
               event.stopPropagation()
               if (activity.managingPluginDisabled) return
               if (onStartChat) { onStartChat(); return }
-              openStandbyWithFocus({ panel: 'primary', profileId: profile.id }, () =>
-                actions?.openTarget({ kind: 'agent', profileId: profile.id }),
-              )
+              openStandbyWithFocus({ panel: 'primary', profileId: profile.id }, () => actions?.openTarget({ kind: 'agent', profileId: profile.id }))
             }}
           >
             {t('profiles.card.conversationAction')}
@@ -122,13 +67,7 @@ export function ProfileCard({
       }
     >
       <Stack direction="vertical" gap="xs">
-        <Stack
-          direction="horizontal"
-          gap="xs"
-          align="start"
-          className="profile-card-location items-start min-w-0 text-subtle mono"
-          title={t('profiles.card.locationTitle', { location: locationText })}
-        >
+        <Stack direction="horizontal" gap="xs" align="start" className="profile-card-location items-start min-w-0 text-subtle mono" title={t('profiles.card.locationTitle', { location: locationText })}>
           <HelmxIcon name={location.isRemoteNode ? 'server' : 'laptop'} size={11} />
           <span className="break-word">{locationText}</span>
         </Stack>
@@ -137,24 +76,16 @@ export function ProfileCard({
             <Badge tone="neutral" mono icon="cpu" title={modelTitle}>
               <span className="profile-card-pill-inner">
                 <span className="profile-card-pill-label">{shortModelName}</span>
-                {effectiveModel.thinkingLevel && (
-                  <span className="profile-card-pill-suffix">· {effectiveModel.thinkingLevel}</span>
-                )}
+                {effectiveModel.thinkingLevel && <span className="profile-card-pill-suffix">· {effectiveModel.thinkingLevel}</span>}
               </span>
             </Badge>
           ) : (
-            <Badge tone="neutral" icon="cpu" title={modelTitle}>
-              <span className="profile-card-pill-label">{t('profiles.card.followGlobalDefault')}</span>
-            </Badge>
+            <Badge tone="neutral" icon="cpu" title={modelTitle}><span className="profile-card-pill-label">{t('profiles.card.followGlobalDefault')}</span></Badge>
           )}
           {effectiveModel.source === 'global' && (
-            <Badge tone="neutral" title={t('profiles.card.inheritModel', { model: effectiveModel.model ?? '' })}>
-              {t('profiles.card.globalDefault')}
-            </Badge>
+            <Badge tone="neutral" title={t('profiles.card.inheritModel', { model: effectiveModel.model ?? '' })}>{t('profiles.card.globalDefault')}</Badge>
           )}
-          <Badge tone="neutral" icon="wrench" title={t('profiles.card.skillsTitle', { label: skillsLabel })}>
-            {skillsLabel}
-          </Badge>
+          <Badge tone="neutral" icon="wrench" title={t('profiles.card.skillsTitle', { label: skillsLabel })}>{skillsLabel}</Badge>
         </Stack>
       </Stack>
     </SelectCard>

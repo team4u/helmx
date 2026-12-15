@@ -1,27 +1,5 @@
-/**
- * Bounded keep-alive viewer stage for host preview windows
- * (`ArtifactPreviewModal`, `WorkspaceFilePreviewModal`, `HubChangelogModal`, `SkillPreviewModal`).
- *
- * Keeps docked and minimized viewer instances mounted with stable React keys
- * across `activeModal` transitions, `Mod+K` / `Mod+/` transient command modals,
- * and conversation switches, while pruning viewers bound to deleted conversations.
- *
- * Exports only React components and TS types (Fast Refresh compliant).
- */
-import {
-  Suspense,
-  useContext,
-  useRef,
-  useState,
-  type ComponentType,
-  type ReactNode,
-} from 'react'
-import {
-  LoadingState,
-  useIsomorphicLayoutEffect,
-  useModalWindowRegistry,
-  type ModalWindowMode,
-} from '@helmx/ui'
+import { Suspense, useContext, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { LoadingState, useIsomorphicLayoutEffect, useModalWindowRegistry, type ModalWindowMode } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isSameRightStageState } from '../lib/right-stage-model.js'
 import {
@@ -77,47 +55,37 @@ export function ViewerWindowStage({
       : [],
   )
   const [prevActiveModal, setPrevActiveModal] = useState(activeModal)
-  const transientEntryStageRef = useRef<{
-    primaryTarget: typeof primaryTarget
-    rightStage: typeof rightStage
-  } | null>(null)
-  const pendingActionRef = useRef<{
-    matchedParkedKey: string | null
-    restoreSuspendedSpec: ViewerModalSpec | null
-  }>({ matchedParkedKey: null, restoreSuspendedSpec: null })
+  const transientStageRef = useRef<{ primaryTarget: typeof primaryTarget; rightStage: typeof rightStage } | null>(null)
+  const pendingRef = useRef<{ matchedParkedKey: string | null; restoreSuspendedSpec: ViewerModalSpec | null }>({
+    matchedParkedKey: null,
+    restoreSuspendedSpec: null,
+  })
   const catalogLoadedRef = useRef(false)
 
   if (activeModal !== prevActiveModal) {
     if (!isTransientOverlayModal(prevActiveModal) && isTransientOverlayModal(activeModal)) {
-      transientEntryStageRef.current = { primaryTarget, rightStage }
+      transientStageRef.current = { primaryTarget, rightStage }
     }
-    const entryStage = transientEntryStageRef.current
+    const entryStage = transientStageRef.current
     const navigatedWhileTransient =
       isTransientOverlayModal(prevActiveModal) &&
       entryStage !== null &&
       (!isSameResolvedTarget(entryStage.primaryTarget, primaryTarget) ||
         !isSameRightStageState(entryStage.rightStage, rightStage))
-
-    if (!isTransientOverlayModal(activeModal)) {
-      transientEntryStageRef.current = null
-    }
-
-    const reconciled = reconcileViewerPoolOnActiveModal(pool, prevActiveModal, activeModal, {
-      navigatedWhileTransient,
-    })
+    if (!isTransientOverlayModal(activeModal)) transientStageRef.current = null
+    const reconciled = reconcileViewerPoolOnActiveModal(pool, prevActiveModal, activeModal, { navigatedWhileTransient })
     setPrevActiveModal(activeModal)
     setPool(reconciled.pool)
-    pendingActionRef.current = {
+    pendingRef.current = {
       matchedParkedKey: reconciled.matchedParkedKey,
       restoreSuspendedSpec: reconciled.restoreSuspendedSpec,
     }
   }
 
   useIsomorphicLayoutEffect(() => {
-    const { matchedParkedKey, restoreSuspendedSpec } = pendingActionRef.current
+    const { matchedParkedKey, restoreSuspendedSpec } = pendingRef.current
     if (matchedParkedKey === null && restoreSuspendedSpec === null) return
-    pendingActionRef.current = { matchedParkedKey: null, restoreSuspendedSpec: null }
-
+    pendingRef.current = { matchedParkedKey: null, restoreSuspendedSpec: null }
     if (matchedParkedKey !== null && registry !== null) {
       const entry = registry.getEntry(matchedParkedKey)
       if (entry?.mode === 'minimized') {
@@ -133,138 +101,94 @@ export function ViewerWindowStage({
       }
       return
     }
-
-    if (restoreSuspendedSpec !== null) {
-      setActiveModal(restoreSuspendedSpec)
-    }
+    if (restoreSuspendedSpec !== null) setActiveModal(restoreSuspendedSpec)
   })
 
   useIsomorphicLayoutEffect(() => {
     if (conversations.length > 0) {
       catalogLoadedRef.current = true
       const validIds = new Set(conversations.map((c) => c.id))
-      setPool((current) => pruneDeletedConversationsFromPool(current, validIds))
+      setPool((cur) => pruneDeletedConversationsFromPool(cur, validIds))
       return
     }
     if (!catalogLoadedRef.current) return
     catalogLoadedRef.current = false
-    setPool((current) => (current.length === 0 ? current : []))
+    setPool((cur) => (cur.length === 0 ? cur : []))
   }, [conversations])
 
   const activeModalRef = useRef(activeModal)
   activeModalRef.current = activeModal
   const readCurrentModal = () => (externalStore ? externalStore.getActiveModal() : activeModalRef.current)
 
-  const handleWindowModeChange = (key: string, spec: ViewerModalSpec, mode: ModalWindowMode): void => {
-    setPool((current) => applyViewerWindowModeChange(current, key, mode))
-    const currentModal = readCurrentModal()
+  const handleModeChange = (key: string, spec: ViewerModalSpec, mode: ModalWindowMode): void => {
+    setPool((cur) => applyViewerWindowModeChange(cur, key, mode))
+    const curModal = readCurrentModal()
     if (mode === 'docked' || mode === 'minimized') {
-      if (isViewerModal(currentModal) && viewerModalKey(currentModal) === key) {
-        setActiveModal(null)
-      }
-    } else if (!isTransientOverlayModal(currentModal)) {
+      if (isViewerModal(curModal) && viewerModalKey(curModal) === key) setActiveModal(null)
+    } else if (!isTransientOverlayModal(curModal)) {
       setActiveModal(spec)
     }
   }
 
-  const handleCloseViewer = (key: string): void => {
-    setPool((current) => removeViewerByKey(current, key))
-    const currentModal = readCurrentModal()
-    if (isViewerModal(currentModal) && viewerModalKey(currentModal) === key) {
-      setActiveModal(null)
-    }
+  const handleClose = (key: string): void => {
+    setPool((cur) => removeViewerByKey(cur, key))
+    const curModal = readCurrentModal()
+    if (isViewerModal(curModal) && viewerModalKey(curModal) === key) setActiveModal(null)
   }
 
   if (pool.length === 0) return null
 
   return (
     <>
-      {pool.map((item) => {
-        const { key, spec, parked } = item
-        const fallbackClass = parked ? 'screen-loading' : 'screen-loading screen-loading-overlay'
-        const onModeChange = (mode: ModalWindowMode) => handleWindowModeChange(key, spec, mode)
-        const onClose = () => handleCloseViewer(key)
-
-        if (spec.kind === 'hub-changelog') {
-          return (
-            <Suspense
-              key={key}
-              fallback={
-                <div className={fallbackClass}>
-                  <LoadingState label={t('shell.hubChangelog.loading')} iconSize={13} />
-                </div>
-              }
-            >
-              <HubChangelogModal
-                windowId={key}
-                from={spec.from}
-                onWindowModeChange={onModeChange}
-                onClose={onClose}
-              />
-            </Suspense>
-          )
-        }
-
-        if (spec.kind === 'artifact-preview') {
-          return (
-            <Suspense
-              key={key}
-              fallback={
-                <div className={fallbackClass}>
-                  <LoadingState label={t('conv.shell.loadingPreview')} iconSize={13} />
-                </div>
-              }
-            >
-              <ArtifactPreviewModal
-                windowId={key}
-                artifactId={spec.artifactId}
-                conversationId={spec.conversationId}
-                onWindowModeChange={onModeChange}
-                onClose={onClose}
-              />
-            </Suspense>
-          )
-        }
-
-        if (spec.kind === 'skill-preview') {
-          return (
-            <Suspense
-              key={key}
-              fallback={
-                <div className={fallbackClass}>
-                  <LoadingState label={t('skills.drawer.readingContent')} iconSize={13} />
-                </div>
-              }
-            >
-              <SkillPreviewModal
-                windowId={key}
-                skillId={spec.skillId}
-                conversationId={spec.conversationId}
-                onWindowModeChange={onModeChange}
-                onClose={onClose}
-              />
-            </Suspense>
-          )
-        }
-
-        return (
-          <Suspense
-            key={key}
-            fallback={
-              <div className={fallbackClass}>
-                <LoadingState label={t('conv.shell.loadingPreview')} iconSize={13} />
-              </div>
-            }
-          >
+      {pool.map(({ key, spec, parked }) => {
+        const onWindowModeChange = (mode: ModalWindowMode) => handleModeChange(key, spec, mode)
+        const onClose = () => handleClose(key)
+        const loadingLabel =
+          spec.kind === 'hub-changelog'
+            ? t('shell.hubChangelog.loading')
+            : spec.kind === 'skill-preview'
+              ? t('skills.drawer.readingContent')
+              : t('conv.shell.loadingPreview')
+        const content =
+          spec.kind === 'hub-changelog' ? (
+            <HubChangelogModal windowId={key} from={spec.from} onWindowModeChange={onWindowModeChange} onClose={onClose} />
+          ) : spec.kind === 'artifact-preview' ? (
+            <ArtifactPreviewModal
+              windowId={key}
+              artifactId={spec.artifactId}
+              conversationId={spec.conversationId}
+              onWindowModeChange={onWindowModeChange}
+              onClose={onClose}
+            />
+          ) : spec.kind === 'skill-preview' ? (
+            <SkillPreviewModal
+              windowId={key}
+              skillId={spec.skillId}
+              conversationId={spec.conversationId}
+              onWindowModeChange={onWindowModeChange}
+              onClose={onClose}
+            />
+          ) : (
             <WorkspaceFilePreviewModal
               windowId={key}
               conversationId={spec.conversationId}
               path={spec.path}
               startLine={spec.startLine}
               endLine={spec.endLine}
-              onWindowModeChange={onModeChange}
+              onWindowModeChange={onWindowModeChange}
               onClose={onClose}
             />
+          )
+        return (
+          <Suspense
+            key={key}
+            fallback={
+              <div className={parked ? 'screen-loading' : 'screen-loading screen-loading-overlay'}>
+                <LoadingState label={loadingLabel} iconSize={13} />
+              </div>
+            }
+          >
+            {content}
           </Suspense>
         )
       })}

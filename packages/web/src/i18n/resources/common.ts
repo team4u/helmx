@@ -1,29 +1,20 @@
-/**
- * Shared cross-domain message table. Seeded once with the high-frequency
- * generic verbs/statuses from the en/zh translation baseline (b4a611a65);
- * domain tables must NOT redefine these ids.
- *
- * Usage rule for domain partitions: reuse a `common.*` key only when both the
- * English and the Chinese copy fit the usage exactly; otherwise declare a
- * domain-specific key in the owning resource file.
- */
-import type { MessageTable } from '../messages.js'
+import { defineMessages } from '../messages.js'
 
-export const commonMessages = {
-  'common.close': { en: 'Close', 'zh-CN': '关闭' },
-  'common.collapse': { en: 'Collapse', 'zh-CN': '收起' },
-  'common.retry': { en: 'Retry', 'zh-CN': '重试' },
-  'common.undo': { en: 'Undo', 'zh-CN': '撤销' },
-  'common.cancel': { en: 'Cancel', 'zh-CN': '取消' },
-  'common.save': { en: 'Save', 'zh-CN': '保存' },
-  'common.download': { en: 'Download', 'zh-CN': '下载' },
-  'common.refresh': { en: 'Refresh', 'zh-CN': '刷新' },
-  'common.all': { en: 'All', 'zh-CN': '全部' },
-  'common.online': { en: 'Online', 'zh-CN': '在线' },
-  'common.offline': { en: 'Offline', 'zh-CN': '离线' },
-  'common.loading': { en: 'Loading…', 'zh-CN': '加载中…' },
-  'common.enabled': { en: 'Enabled', 'zh-CN': '已启用' },
-  'common.disabled': { en: 'Disabled', 'zh-CN': '已停用' },
-  'common.default': { en: 'Default', 'zh-CN': '默认' },
-  'common.builtIn': { en: 'Built-in', 'zh-CN': '内置' },
-} satisfies MessageTable
+export const commonMessages = defineMessages({
+  'common.close': ['Close', '关闭'],
+  'common.collapse': ['Collapse', '收起'],
+  'common.retry': ['Retry', '重试'],
+  'common.undo': ['Undo', '撤销'],
+  'common.cancel': ['Cancel', '取消'],
+  'common.save': ['Save', '保存'],
+  'common.download': ['Download', '下载'],
+  'common.refresh': ['Refresh', '刷新'],
+  'common.all': ['All', '全部'],
+  'common.online': ['Online', '在线'],
+  'common.offline': ['Offline', '离线'],
+  'common.loading': ['Loading…', '加载中…'],
+  'common.enabled': ['Enabled', '已启用'],
+  'common.disabled': ['Disabled', '已停用'],
+  'common.default': ['Default', '默认'],
+  'common.builtIn': ['Built-in', '内置'],
+})

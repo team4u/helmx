@@ -21,35 +21,22 @@ export function getPluginDescription(plugin: PluginSummary, locale: HelmxLocale,
 }
 
 const ERROR_STAGE_KEYS: Record<string, WebMessageKey> = {
-  scan: 'plugins.errorStage.scan',
-  load: 'plugins.errorStage.load',
-  define: 'plugins.errorStage.define',
-  enable: 'plugins.errorStage.enable',
+  scan: 'plugins.errorStage.scan', load: 'plugins.errorStage.load',
+  define: 'plugins.errorStage.define', enable: 'plugins.errorStage.enable',
 }
-
 export const pluginErrorStageLabel = (stage: string | undefined, t: WebMessageTranslator): string =>
   t((stage !== undefined && ERROR_STAGE_KEYS[stage]) || 'plugins.errorStage.unknown')
 
 export function extractPluginUsages(details?: Record<string, unknown>): PluginUsageItem[] {
   const raw = details?.['usages']
   if (!Array.isArray(raw)) return []
-  const items: PluginUsageItem[] = []
-  for (const entry of raw) {
-    if (!isPlainRecord(entry) || typeof entry['kind'] !== 'string' || typeof entry['id'] !== 'string') continue
-    items.push({ kind: entry['kind'], id: entry['id'], label: typeof entry['label'] === 'string' ? entry['label'] : entry['id'] })
-  }
-  return items
+  return raw
+    .filter((e): e is Record<string, unknown> => isPlainRecord(e) && typeof e['kind'] === 'string' && typeof e['id'] === 'string')
+    .map((e) => ({ kind: e['kind'] as string, id: e['id'] as string, label: typeof e['label'] === 'string' ? e['label'] : (e['id'] as string) }))
 }
 
-export function listPluginScreens(grouped: Pick<GroupedUiSpecs, 'screens'>, pluginId: string): PluginScreenRef[] {
-  return grouped.screens
-    .filter((item) => item.pluginId === pluginId)
-    .map((item) => ({ pluginId: item.pluginId, screenId: item.spec.id, spec: item.spec }))
-}
+export const listPluginScreens = (grouped: Pick<GroupedUiSpecs, 'screens'>, pluginId: string): PluginScreenRef[] =>
+  grouped.screens.filter((i) => i.pluginId === pluginId).map((i) => ({ pluginId: i.pluginId, screenId: i.spec.id, spec: i.spec }))
 
-export function pluginHasOpenableScreen(
-  grouped: Pick<GroupedUiSpecs, 'screens'>,
-  plugin: { id: string } & PluginActivityLike,
-): boolean {
-  return isPluginSummaryActive(plugin) && listPluginScreens(grouped, plugin.id).length > 0
-}
+export const pluginHasOpenableScreen = (grouped: Pick<GroupedUiSpecs, 'screens'>, plugin: { id: string } & PluginActivityLike): boolean =>
+  isPluginSummaryActive(plugin) && listPluginScreens(grouped, plugin.id).length > 0

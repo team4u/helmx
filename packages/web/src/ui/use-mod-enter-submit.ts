@@ -1,11 +1,3 @@
-/**
- * Cmd/Ctrl+Enter submit for edit drawers: a window-level listener (only while
- * `open`) plus the returned handler for `MarkdownEditor.onEditorKeyDown`, which
- * marks the chord handled so the event never reaches the window listener twice.
- * IME composition Enter belongs to the input method and never submits.
- *
- * Pure `.ts` hook module (Fast Refresh friendly).
- */
 import { useCallback, useEffect, useRef } from 'react'
 import { isImeComposing } from '../lib/ime.js'
 
@@ -16,8 +8,7 @@ export function useModEnterSubmit(open: boolean, canSubmit: () => boolean, submi
   submitRef.current = submit
 
   const tryShortcut = useCallback((event: KeyboardEvent, stopPropagation = false): boolean => {
-    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter' || isImeComposing(event)) return false
-    if (!canSubmitRef.current()) return false
+    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter' || isImeComposing(event) || !canSubmitRef.current()) return false
     event.preventDefault()
     if (stopPropagation) event.stopPropagation()
     submitRef.current()
@@ -26,9 +17,7 @@ export function useModEnterSubmit(open: boolean, canSubmit: () => boolean, submi
 
   useEffect(() => {
     if (!open || typeof window === 'undefined') return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (!event.defaultPrevented) tryShortcut(event)
-    }
+    const onKeyDown = (event: KeyboardEvent): void => { if (!event.defaultPrevented) tryShortcut(event) }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, tryShortcut])

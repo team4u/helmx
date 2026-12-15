@@ -7,27 +7,15 @@ import type { HelmxStoreActions } from '../../lib/helmx-store.js'
 import { pluginManagedSkills } from './plugin-detail-model.js'
 
 export interface PluginCapabilitiesCardProps {
-  plugin: PluginSummary
-  skills?: SkillSummary[]
-  onOpenSkill?: (skillId: string) => void
-  actions: HelmxStoreActions | null
+  plugin: PluginSummary; skills?: SkillSummary[]; onOpenSkill?: (skillId: string) => void; actions: HelmxStoreActions | null
 }
 
-export function PluginCapabilitiesCard({
-  plugin, skills, onOpenSkill, actions,
-}: PluginCapabilitiesCardProps): React.JSX.Element {
+export function PluginCapabilitiesCard({ plugin, skills, onOpenSkill, actions }: PluginCapabilitiesCardProps): React.JSX.Element {
   const { locale, t } = useWebLocale()
   const managedSkills = pluginManagedSkills(skills, plugin.id)
-  const humanChannelLabel =
-    plugin.humanChannel !== undefined
-      ? resolveLocalizedText(plugin.humanChannel.label, locale) || t('plugins.drawer.humanChannelTitle')
-      : undefined
-  const humanChannelDesc =
-    plugin.humanChannel?.description !== undefined
-      ? resolveLocalizedText(plugin.humanChannel.description, locale)
-      : undefined
-  const handleOpenSkill = (skillId: string) =>
-    onOpenSkill ? onOpenSkill(skillId) : actions?.openTarget({ kind: 'skills', skillId })
+  const humanChannelLabel = plugin.humanChannel !== undefined ? resolveLocalizedText(plugin.humanChannel.label, locale) || t('plugins.drawer.humanChannelTitle') : undefined
+  const humanChannelDesc = plugin.humanChannel?.description !== undefined ? resolveLocalizedText(plugin.humanChannel.description, locale) : undefined
+  const handleOpenSkill = (skillId: string) => (onOpenSkill ? onOpenSkill(skillId) : actions?.openTarget({ kind: 'skills', skillId }))
 
   return (
     <Card variant="subtle" title={<SectionTitle icon="boxes" label={t('plugins.drawer.capabilities')} />}>
@@ -36,14 +24,10 @@ export function PluginCapabilitiesCard({
           <div className="plugin-capability-group flex-col">
             <div className="plugin-capability-group-header flex-row-sm">
               <HelmxIcon name={plugin.humanChannel.icon ?? plugin.icon ?? 'message-circle'} size={11} />
-              <span className="plugin-capability-group-title text-xs font-medium mono">
-                {t('plugins.drawer.humanChannelTitle')}
-              </span>
+              <span className="plugin-capability-group-title text-xs font-medium mono">{t('plugins.drawer.humanChannelTitle')}</span>
             </div>
             <Stack direction="horizontal" gap="xs" align="center" wrap className="plugin-capability-tags">
-              <Badge tone="accent" icon={plugin.humanChannel.icon ?? plugin.icon ?? 'message-circle'}>
-                {humanChannelLabel}
-              </Badge>
+              <Badge tone="accent" icon={plugin.humanChannel.icon ?? plugin.icon ?? 'message-circle'}>{humanChannelLabel}</Badge>
             </Stack>
             {humanChannelDesc && <HelperText>{humanChannelDesc}</HelperText>}
             <HelperText>{t('plugins.drawer.humanChannelDesc')}</HelperText>
@@ -64,9 +48,7 @@ export function PluginCapabilitiesCard({
               <Stack direction="horizontal" gap="xs" align="center" wrap className="plugin-capability-tags">
                 {items.map((item) => <Badge key={item} tone="neutral" mono title={item}>{item}</Badge>)}
               </Stack>
-            ) : (
-              <HelperText>{emptyLabel}</HelperText>
-            )}
+            ) : <HelperText>{emptyLabel}</HelperText>}
           </div>
         ))}
 
@@ -74,21 +56,11 @@ export function PluginCapabilitiesCard({
           <div className="plugin-capability-group flex-col">
             <div className="plugin-capability-group-header flex-row-sm">
               <HelmxIcon name="sparkles" size={11} />
-              <span className="plugin-capability-group-title text-xs font-medium mono">
-                {t('plugins.drawer.managedSkillsTitle', { count: managedSkills.length })}
-              </span>
+              <span className="plugin-capability-group-title text-xs font-medium mono">{t('plugins.drawer.managedSkillsTitle', { count: managedSkills.length })}</span>
             </div>
             <Stack direction="horizontal" gap="xs" align="center" wrap className="plugin-capability-tags">
               {managedSkills.map((skill) => (
-                <Button
-                  key={skill.id}
-                  variant="secondary"
-                  size="xs"
-                  icon="arrow-up-right"
-                  data-plugin-managed-skill={skill.id}
-                  title={t('plugins.drawer.openSkillTitle', { id: skill.id })}
-                  onClick={() => handleOpenSkill(skill.id)}
-                >
+                <Button key={skill.id} variant="secondary" size="xs" icon="arrow-up-right" data-plugin-managed-skill={skill.id} title={t('plugins.drawer.openSkillTitle', { id: skill.id })} onClick={() => handleOpenSkill(skill.id)}>
                   <span className="mono">{skill.id}</span>
                 </Button>
               ))}

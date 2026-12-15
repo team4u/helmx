@@ -1,9 +1,4 @@
-/**
- * Host adapter for the shared SDK ModelPickerControl: localized control copy
- * (built from web i18n; the control itself ships English defaults and reads no
- * locale context) plus a refresh-notice channel bound to the host notice
- * pipeline. Hooks + pure builders only (no components, Fast Refresh rule).
- */
+/** Host adapter for shared ModelPickerControl (i18n copy + notice + models center). */
 import { useCallback, useMemo } from 'react'
 import type { ModelPickerControlCopy } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -13,11 +8,9 @@ import { shouldOpenCenterInRightSplit } from '../lib/types.js'
 import { useHideKeyboardHints } from '../lib/use-media-query.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
 
-export function useModelPickerShortcutHint(): string {
-  return useHideKeyboardHints() ? '' : ` (${COMPOSER_SHORTCUTS.toggleModelPicker})`
-}
+export const useModelPickerShortcutHint = (): string =>
+  useHideKeyboardHints() ? '' : ` (${COMPOSER_SHORTCUTS.toggleModelPicker})`
 
-/** Build the localized control copy from the web translator. */
 export function buildModelPickerControlCopy(t: WebMessageTranslator): ModelPickerControlCopy {
   return {
     buttonAria: t('composer.model.buttonAria'),
@@ -52,16 +45,7 @@ export function buildModelPickerControlCopy(t: WebMessageTranslator): ModelPicke
   }
 }
 
-/**
- * Props bundle for ModelPickerControl host consumers (copy + refresh notices).
- * Provider-optional by design (the plugin config form renders standalone in
- * tests): outside <HelmxStoreProvider> the notice channel is simply absent —
- * refresh outcomes then surface through their own copy, never a fake toast.
- */
-export function useModelPickerControlAdapter(
-  conversationId?: number,
-  isSplit?: boolean,
-): {
+export function useModelPickerControlAdapter(conversationId?: number, isSplit?: boolean): {
   copy: ModelPickerControlCopy
   onNotice: ((message: string, tone: 'info' | 'warning' | 'error') => void) | undefined
   onOpenModelsCenter: (() => void) | undefined
@@ -73,30 +57,19 @@ export function useModelPickerControlAdapter(
   const onNotice = useCallback(
     (message: string, tone: 'info' | 'warning' | 'error') => {
       actions?.pushNotice({
-        type: 'notification',
-        level: tone,
-        title: message,
+        type: 'notification', level: tone, title: message,
         ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}),
       })
     },
     [actions, conversationId],
   )
   const onOpenModelsCenter = useMemo(
-    () =>
-      actions
-        ? () => {
-            const primaryKind = externalStore?.getPrimaryTarget().kind
-            const inConversationOrStandby =
-              conversationId !== undefined ||
-              isSplit !== undefined ||
-              primaryKind === 'conversation' ||
-              primaryKind === 'agent'
-            const split = inConversationOrStandby
-              ? shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStage().tabs.length ?? 0)
-              : false
-            actions.openTarget({ kind: 'models' }, split ? { split: true } : undefined)
-          }
-        : undefined,
+    () => actions ? () => {
+      const primaryKind = externalStore?.getPrimaryTarget().kind
+      const inConv = conversationId !== undefined || isSplit !== undefined || primaryKind === 'conversation' || primaryKind === 'agent'
+      const split = inConv && shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStage().tabs.length ?? 0)
+      actions.openTarget({ kind: 'models' }, split ? { split: true } : undefined)
+    } : undefined,
     [actions, conversationId, externalStore, isSplit],
   )
   return { copy, onNotice, onOpenModelsCenter }

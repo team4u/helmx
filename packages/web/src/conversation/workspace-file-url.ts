@@ -1,342 +1,169 @@
-/**
- * Workspace & node file link / image URL parser (pure functions, zero React/DOM deps).
- *
- * Supports two explicit scopes:
- * - `'workspace'` (default): strictly within `conversationCwd` (safe for auto-loaded inline
- *   media `<img>` and workspace-only references).
- * - `'node'`: allows explicit click-to-preview links to resolve absolute paths, `~/` paths,
- *   and `file://` URLs anywhere on the conversation's bound node (still normalizing paths
- *   inside `conversationCwd` to clean workspace-relative POSIX paths and never allowing bare
- *   `../` relative paths in chat prose to escape `conversationCwd`).
- */
+/** Workspace & node file link / image URL parser (pure functions, zero React/DOM deps). */
 import { normalizeTargetPath, pathRulesForShape, targetPathShape } from '@helmx/protocol/browser'
 
 export type WorkspaceFileResolveScope = 'workspace' | 'node'
-
-export interface WorkspaceFileRef {
-  path: string
-  startLine?: number
-  endLine?: number
-}
-
-export interface WorkspaceConversationNode {
-  readonly id: number
-  readonly nodeId: string
-  readonly cwd: string
-  readonly parentConversationId?: number
-}
-
-export interface ResolvedWorkspaceFileTarget extends WorkspaceFileRef {
-  conversationId: number
-}
+export interface WorkspaceFileRef { path: string; startLine?: number; endLine?: number }
+export interface WorkspaceConversationNode { readonly id: number; readonly nodeId: string; readonly cwd: string; readonly parentConversationId?: number }
+export interface ResolvedWorkspaceFileTarget extends WorkspaceFileRef { conversationId: number }
 
 const EMPTY_WORKSPACE_NODES: ReadonlyArray<WorkspaceConversationNode> = Object.freeze([])
-
 const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/
 const WINDOWS_DRIVE_OR_UNC_RAW_RE = /^(?:[A-Za-z]:(?:[\\/]|%5[Cc])|\\\\|%5[Cc]%5[Cc])/
 const BARE_LOCALHOST_RE = /^localhost(?::\d+)?$/i
 const BARE_IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/
 const BARE_WEB_TLD_RE = /\.(?:com|org|net|io|dev|app|ai|cn|edu|gov|co|me|xyz|info|biz)(?::\d+)?$/i
 const LINE_FRAGMENT_RE = /^L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i
-// Compiler-style trailing line suffix: file.ts:420, file.ts:420:10, file.ts:420-430, file.ts:420:10-430:5
 const TRAILING_COLON_LINE_RE = /:(\d{1,7})(?::\d{1,5})?(?:-(\d{1,7})(?::\d{1,5})?)?$/
 
-function isWindowsDriveOrUnc(raw: string): boolean {
-  return WINDOWS_DRIVE_OR_UNC_RAW_RE.test(raw)
+const isWinDriveOrUnc = (raw: string): boolean => WINDOWS_DRIVE_OR_UNC_RAW_RE.test(raw)
+const isTildePath = (raw: string): boolean => raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')
+export const isOutsideCwdPath = (path: string): boolean => {
+  const t = path.trim()
+  return isTildePath(t) || t.startsWith('/') || isWinDriveOrUnc(t)
 }
 
-function isTildePath(raw: string): boolean {
-  return raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')
-}
-
-export function isOutsideCwdPath(path: string): boolean {
-  const trimmed = path.trim()
-  return isTildePath(trimmed) || trimmed.startsWith('/') || isWindowsDriveOrUnc(trimmed)
-}
-
-/**
- * Unwrap a single outer CommonMark angle-bracket pair (`<...>` or percent-encoded `%3C...%3E`)
- * when a link destination arrived wrapped literally.
- */
 function unwrapAngleBracketDestination(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed.length >= 2 && trimmed.startsWith('<') && trimmed.endsWith('>')) {
-    return trimmed.slice(1, -1).trim()
-  }
-  if (
-    trimmed.length >= 6 &&
-    trimmed.slice(0, 3).toLowerCase() === '%3c' &&
-    trimmed.slice(-3).toLowerCase() === '%3e'
-  ) {
-    return trimmed.slice(3, -3).trim()
-  }
-  return trimmed
+  const t = raw.trim()
+  if (t.length >= 2 && t.startsWith('<') && t.endsWith('>')) return t.slice(1, -1).trim()
+  if (t.length >= 6 && t.slice(0, 3).toLowerCase() === '%3c' && t.slice(-3).toLowerCase() === '%3e') return t.slice(3, -3).trim()
+  return t
 }
 
-/**
- * Returns true when a raw link/image URL uses a local filesystem reference
- * (`file:` scheme or bare Windows drive/UNC path) that browsers must not follow
- * as a hyperlink or `<img src>` when outside `conversationCwd`.
- */
 export function isDisallowedFileUrl(raw: string | undefined): boolean {
   if (typeof raw !== 'string') return false
-  const trimmed = unwrapAngleBracketDestination(raw)
-  return trimmed.toLowerCase().startsWith('file:') || isWindowsDriveOrUnc(trimmed)
+  const t = unwrapAngleBracketDestination(raw)
+  return t.toLowerCase().startsWith('file:') || isWinDriveOrUnc(t)
 }
 
-function parseLineRange(fragment: string): { startLine?: number; endLine?: number } {
-  if (fragment === '') return {}
-  const match = LINE_FRAGMENT_RE.exec(fragment)
-  if (match === null) return {}
-  const startLine = Number(match[1])
+function parseLineRangeNums(startStr?: string, endStr?: string): { startLine?: number; endLine?: number } {
+  if (!startStr) return {}
+  const startLine = Number(startStr)
   if (!Number.isSafeInteger(startLine) || startLine <= 0) return {}
-  if (match[2] === undefined) return { startLine }
-  const endLine = Number(match[2])
-  if (!Number.isSafeInteger(endLine) || endLine < startLine) {
-    return { startLine }
-  }
-  return { startLine, endLine }
+  if (!endStr) return { startLine }
+  const endLine = Number(endStr)
+  return Number.isSafeInteger(endLine) && endLine >= startLine ? { startLine, endLine } : { startLine }
 }
 
-function withLineRange(
-  path: string,
-  suffix: { startLine?: number; endLine?: number } | null,
-  fragment: string,
-): WorkspaceFileRef {
-  const frag = parseLineRange(fragment)
+function withLineRange(path: string, suffix: { startLine?: number; endLine?: number } | null, fragment: string): WorkspaceFileRef {
+  const fragMatch = fragment !== '' ? LINE_FRAGMENT_RE.exec(fragment) : null
+  const frag = fragMatch ? parseLineRangeNums(fragMatch[1], fragMatch[2]) : {}
   const range = frag.startLine !== undefined ? frag : suffix
   if (range?.startLine === undefined) return { path }
-  return {
-    path,
-    startLine: range.startLine,
-    ...(range.endLine !== undefined ? { endLine: range.endLine } : {}),
-  }
+  return { path, startLine: range.startLine, ...(range.endLine !== undefined ? { endLine: range.endLine } : {}) }
 }
 
-/**
- * Strip a compiler-style trailing `:line(:col)?(-line(:col)?)?` suffix (e.g.
- * `src/app.ts:420`, `src/app.ts:420:10`, `src/app.ts:420-430`) into the bare
- * path plus a line range, mirroring `parseLineRange` semantics. Only applies
- * when the remainder still looks like a path (contains `/`, `\`, or `.`), so
- * scheme-ish tokens such as `telnet:23` or hosts like `localhost:3000` keep
- * their original classification. Returns null when no valid suffix is present.
- */
-function splitTrailingLineSuffix(
-  raw: string,
-): { path: string; startLine?: number; endLine?: number } | null {
+function splitTrailingLineSuffix(raw: string): { path: string; startLine?: number; endLine?: number } | null {
   const match = TRAILING_COLON_LINE_RE.exec(raw)
   if (match === null || match.index === 0) return null
   const path = raw.slice(0, match.index)
   if (path === '' || !/[./\\]/.test(path)) return null
-  const startLine = Number(match[1])
-  if (!Number.isSafeInteger(startLine) || startLine <= 0) return null
-  if (match[2] === undefined) return { path, startLine }
-  const endLine = Number(match[2])
-  if (!Number.isSafeInteger(endLine) || endLine < startLine) {
-    return { path, startLine }
-  }
-  return { path, startLine, endLine }
+  const range = parseLineRangeNums(match[1], match[2])
+  return range.startLine !== undefined ? { path, ...range } : null
 }
 
-/**
- * Resolve a decoded absolute path strictly inside `conversationCwd`, returning
- * a normalized workspace-relative POSIX path or `null` on mismatch/escape.
- */
-function relativizeInsideCwd(
-  candidatePath: string,
-  conversationCwd: string | undefined,
-  opts: { allowRootCwd: boolean },
-): string | null {
-  if (conversationCwd === undefined) return null
-  const trimmedCwd = conversationCwd.trim()
-  if (trimmedCwd === '') return null
-  if (candidatePath === '' || candidatePath.includes('\0')) return null
+function isInvalidNormalizedRel(norm: string): boolean {
+  return norm === '' || norm === '.' || norm === '..' || norm.startsWith('../') || norm.startsWith('/') || norm.endsWith('/')
+}
 
+function relativizeInsideCwd(candidatePath: string, conversationCwd: string | undefined, allowRootCwd: boolean): string | null {
+  const trimmedCwd = conversationCwd?.trim() ?? ''
+  if (trimmedCwd === '' || candidatePath === '' || candidatePath.includes('\0')) return null
   const cwdShape = targetPathShape(trimmedCwd)
-  if (cwdShape === undefined) return null
-
   if (cwdShape === 'win32') {
     const normCwdR = normalizeTargetPath(trimmedCwd, 'win32')
     const normFileR = normalizeTargetPath(candidatePath, 'win32')
     if (!normCwdR.ok || !normFileR.ok) return null
-    const normCwd = normCwdR.path
-    const normFile = normFileR.path
-    const base =
-      /^[A-Za-z]:\\$/.test(normCwd) ||
-      normCwd === '\\' ||
-      (normCwd.endsWith('\\') && pathRulesForShape('win32').dirname(normCwd) === normCwd)
-        ? normCwd
-        : normCwd.replace(/\\+$/, '')
-    if (!opts.allowRootCwd && base.endsWith('\\')) return null
+    const nc = normCwdR.path
+    const base = /^[A-Za-z]:\\$/.test(nc) || nc === '\\' || (nc.endsWith('\\') && pathRulesForShape('win32').dirname(nc) === nc)
+      ? nc
+      : nc.replace(/\\+$/, '')
+    if (!allowRootCwd && base.endsWith('\\')) return null
     const prefix = base.endsWith('\\') ? base : `${base}\\`
-    if (!normFile.toLowerCase().startsWith(prefix.toLowerCase())) return null
-    const relWin = normFile.slice(prefix.length)
-    if (relWin === '' || relWin.endsWith('\\')) return null
-    return relWin.replace(/\\/g, '/')
+    if (!normFileR.path.toLowerCase().startsWith(prefix.toLowerCase())) return null
+    const rel = normFileR.path.slice(prefix.length)
+    return rel === '' || rel.endsWith('\\') ? null : rel.replace(/\\/g, '/')
   }
-
-  if (targetPathShape(candidatePath) !== 'posix') return null
+  if (cwdShape !== 'posix' || targetPathShape(candidatePath) !== 'posix') return null
   const posix = pathRulesForShape('posix')
   const normCwd = posix.normalize(trimmedCwd)
   const normFile = posix.normalize(candidatePath)
   const base = normCwd === '/' ? '/' : normCwd.replace(/\/+$/, '')
-  if (!opts.allowRootCwd && base === '/') return null
+  if (!allowRootCwd && base === '/') return null
   const prefix = base === '/' ? '/' : `${base}/`
   if (!normFile.startsWith(prefix)) return null
-  const relPosix = normFile.slice(prefix.length)
-  if (relPosix === '' || relPosix === '.' || relPosix.endsWith('/')) return null
-  return relPosix
+  const rel = normFile.slice(prefix.length)
+  return rel === '' || rel === '.' || rel.endsWith('/') ? null : rel
 }
 
-/** Normalize an arbitrary absolute path on the target node (rejects filesystem roots and trailing separators). */
 function normalizeAbsoluteNodePath(candidatePath: string): string | null {
   if (candidatePath === '' || candidatePath.includes('\0') || candidatePath.includes('?')) return null
   const shape = targetPathShape(candidatePath)
   if (shape === 'win32') {
-    const normR = normalizeTargetPath(candidatePath, 'win32')
-    if (!normR.ok) return null
-    const norm = normR.path
-    if (/^[A-Za-z]:\\$/.test(norm) || norm === '\\' || norm.endsWith('\\')) return null
-    return norm
+    const r = normalizeTargetPath(candidatePath, 'win32')
+    return r.ok && !/^[A-Za-z]:\\$/.test(r.path) && r.path !== '\\' && !r.path.endsWith('\\') ? r.path : null
   }
   if (shape === 'posix') {
     const norm = pathRulesForShape('posix').normalize(candidatePath)
-    if (norm === '' || norm === '/' || norm.endsWith('/')) return null
-    return norm
+    return norm !== '' && norm !== '/' && !norm.endsWith('/') ? norm : null
   }
   return null
 }
 
-/** Normalize a node-home tilde path (`~/...` or `~\...`), decoding URI escapes cleanly. */
+function safeDecodeURIComponent(raw: string): string | null {
+  try { return decodeURIComponent(raw) } catch { return null }
+}
+
 function normalizeTildeNodePath(rawBeforeHash: string): { path: string; startLine?: number; endLine?: number } | null {
-  if (!isTildePath(rawBeforeHash) || rawBeforeHash === '~') return null
-  if (rawBeforeHash.includes('?')) return null
-  let decoded: string
-  try {
-    decoded = decodeURIComponent(rawBeforeHash)
-  } catch {
-    return null
-  }
-  if (decoded.includes('\0') || decoded.includes('?')) return null
+  if (!isTildePath(rawBeforeHash) || rawBeforeHash === '~' || rawBeforeHash.includes('?')) return null
+  const decoded = safeDecodeURIComponent(rawBeforeHash)
+  if (decoded === null || decoded.includes('\0') || decoded.includes('?')) return null
   const suffix = splitTrailingLineSuffix(decoded)
-  const pathOnly = suffix !== null ? suffix.path : decoded
+  const pathOnly = suffix?.path ?? decoded
   if (pathOnly === '~' || (!pathOnly.startsWith('~/') && !pathOnly.startsWith('~\\'))) return null
   const rest = pathOnly.slice(2).replace(/\\/g, '/')
   if (rest === '' || rest.endsWith('/')) return null
   const normRest = pathRulesForShape('posix').normalize(rest)
-  if (
-    normRest === '' ||
-    normRest === '.' ||
-    normRest === '..' ||
-    normRest.startsWith('../') ||
-    normRest.startsWith('/') ||
-    normRest.endsWith('/')
-  ) {
-    return null
-  }
-  return {
-    path: `~/${normRest}`,
-    ...(suffix !== null
-      ? { startLine: suffix.startLine, ...(suffix.endLine !== undefined ? { endLine: suffix.endLine } : {}) }
-      : {}),
-  }
+  if (isInvalidNormalizedRel(normRest)) return null
+  return { path: `~/${normRest}`, ...(suffix ? { startLine: suffix.startLine, ...(suffix.endLine !== undefined ? { endLine: suffix.endLine } : {}) } : {}) }
 }
 
-function parseFileSchemeRef(
-  beforeHash: string,
-  conversationCwd: string | undefined,
-  scope: WorkspaceFileResolveScope,
-): { path: string; startLine?: number; endLine?: number } | null {
-  if (!beforeHash.toLowerCase().startsWith('file://')) return null
-  if (beforeHash.includes('?')) return null
-
+function parseFileSchemeRef(beforeHash: string, conversationCwd: string | undefined, scope: WorkspaceFileResolveScope) {
+  if (!beforeHash.toLowerCase().startsWith('file://') || beforeHash.includes('?')) return null
   let url: URL
-  try {
-    url = new URL(beforeHash)
-  } catch {
-    return null
-  }
-  if (url.protocol !== 'file:' || url.search !== '') return null
-  if (url.hostname !== '' && url.hostname.toLowerCase() !== 'localhost') {
-    return null
-  }
-
-  let decodedPath: string
-  try {
-    decodedPath = decodeURIComponent(url.pathname)
-  } catch {
-    return null
-  }
-  if (decodedPath === '' || decodedPath.includes('\0')) return null
-
-  // Windows drive URL: file:///C:/a/b -> pathname '/C:/a/b' -> 'C:/a/b'
-  const candidatePath = /^\/[A-Za-z]:(?:[\\/]|$)/.test(decodedPath)
-    ? decodedPath.slice(1)
-    : decodedPath
-
-  const suffix = splitTrailingLineSuffix(candidatePath)
-  const rawAbs = suffix !== null ? suffix.path : candidatePath
-  const relPath = relativizeInsideCwd(rawAbs, conversationCwd, { allowRootCwd: true })
-  const resolved = relPath ?? (scope === 'node' ? normalizeAbsoluteNodePath(rawAbs) : null)
-  if (resolved === null) return null
-  return {
-    path: resolved,
-    ...(suffix !== null
-      ? { startLine: suffix.startLine, ...(suffix.endLine !== undefined ? { endLine: suffix.endLine } : {}) }
-      : {}),
-  }
+  try { url = new URL(beforeHash) } catch { return null }
+  if (url.protocol !== 'file:' || url.search !== '' || (url.hostname !== '' && url.hostname.toLowerCase() !== 'localhost')) return null
+  const decodedPath = safeDecodeURIComponent(url.pathname)
+  if (!decodedPath || decodedPath.includes('\0')) return null
+  const candidate = /^\/[A-Za-z]:(?:[\\/]|$)/.test(decodedPath) ? decodedPath.slice(1) : decodedPath
+  const suffix = splitTrailingLineSuffix(candidate)
+  const rawAbs = suffix?.path ?? candidate
+  const resolved = relativizeInsideCwd(rawAbs, conversationCwd, true) ?? (scope === 'node' ? normalizeAbsoluteNodePath(rawAbs) : null)
+  return resolved === null ? null : { path: resolved, ...(suffix ? { startLine: suffix.startLine, ...(suffix.endLine !== undefined ? { endLine: suffix.endLine } : {}) } : {}) }
 }
 
-/**
- * Resolve a relative path against an absolute or `~/` `workspaceBaseDir` (used only for
- * explicit click links inside a previewed outside-`cwd` Markdown document).
- */
-function resolveRelativeAgainstNodeBaseDir(
-  decodedRel: string,
-  baseDir: string,
-  conversationCwd: string | undefined,
-): string | null {
+function resolveRelativeAgainstNodeBaseDir(decodedRel: string, baseDir: string, conversationCwd: string | undefined): string | null {
   const trimmedBase = baseDir.trim()
   if (isTildePath(trimmedBase)) {
     const restBase = trimmedBase === '~' ? '' : trimmedBase.slice(2).replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '')
-    const combined = restBase === '' ? decodedRel : `${restBase}/${decodedRel}`
-    const normRest = pathRulesForShape('posix').normalize(combined)
-    if (
-      normRest === '' ||
-      normRest === '.' ||
-      normRest === '..' ||
-      normRest.startsWith('../') ||
-      normRest.startsWith('/') ||
-      normRest.endsWith('/')
-    ) {
-      return null
-    }
-    return `~/${normRest}`
+    const normRest = pathRulesForShape('posix').normalize(restBase === '' ? decodedRel : `${restBase}/${decodedRel}`)
+    return isInvalidNormalizedRel(normRest) ? null : `~/${normRest}`
   }
   const shape = targetPathShape(trimmedBase)
   if (shape === 'win32') {
     const normBaseR = normalizeTargetPath(trimmedBase, 'win32')
     if (!normBaseR.ok) return null
-    const base = normBaseR.path.replace(/\\+$/, '')
-    const joined = pathRulesForShape('win32').normalize(`${base}\\${decodedRel.replace(/\//g, '\\')}`)
+    const joined = pathRulesForShape('win32').normalize(`${normBaseR.path.replace(/\\+$/, '')}\\${decodedRel.replace(/\//g, '\\')}`)
     if (/^[A-Za-z]:\\$/.test(joined) || joined === '\\' || joined.endsWith('\\')) return null
-    return relativizeInsideCwd(joined, conversationCwd, { allowRootCwd: false }) ?? joined
+    return relativizeInsideCwd(joined, conversationCwd, false) ?? joined
   }
   if (shape === 'posix') {
-    const posix = pathRulesForShape('posix')
-    const base = trimmedBase === '/' ? '' : trimmedBase.replace(/\/+$/, '')
-    const joined = posix.normalize(`${base}/${decodedRel}`)
+    const joined = pathRulesForShape('posix').normalize(`${trimmedBase === '/' ? '' : trimmedBase.replace(/\/+$/, '')}/${decodedRel}`)
     if (joined === '' || joined === '/' || joined.endsWith('/')) return null
-    return relativizeInsideCwd(joined, conversationCwd, { allowRootCwd: false }) ?? joined
+    return relativizeInsideCwd(joined, conversationCwd, false) ?? joined
   }
   return null
 }
 
-/**
- * Parse a Markdown link/image href/src into a workspace-relative (or node-scoped) file reference.
- * Returns null for anchors, external URLs, bare host/domain links, query strings,
- * paths escaping `conversationCwd` in workspace scope, or invalid paths.
- */
 export function parseWorkspaceFileRef(
   raw: string | undefined,
   opts?: { conversationCwd?: string; workspaceBaseDir?: string; scope?: WorkspaceFileResolveScope },
@@ -344,92 +171,45 @@ export function parseWorkspaceFileRef(
   if (typeof raw !== 'string') return null
   const scope: WorkspaceFileResolveScope = opts?.scope ?? 'workspace'
   const trimmed = unwrapAngleBracketDestination(raw)
-  if (trimmed === '') return null
-  if (trimmed.startsWith('#') || trimmed.startsWith('//')) return null
-
+  if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith('//')) return null
   const hashIdx = trimmed.indexOf('#')
   const beforeHash = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx)
   const fragment = hashIdx === -1 ? '' : trimmed.slice(hashIdx + 1)
   if (beforeHash === '') return null
 
   if (/^file:/i.test(beforeHash)) {
-    const fileRef = parseFileSchemeRef(beforeHash, opts?.conversationCwd, scope)
-    if (fileRef === null) return null
-    return withLineRange(fileRef.path, fileRef, fragment)
+    const ref = parseFileSchemeRef(beforeHash, opts?.conversationCwd, scope)
+    return ref === null ? null : withLineRange(ref.path, ref, fragment)
   }
-
   if (beforeHash.includes('?')) return null
-
-  // Tilde node-home paths (`~/...`, `~\...`): supported in node scope only.
   if (isTildePath(beforeHash)) {
     if (scope !== 'node') return null
-    const tildeRef = normalizeTildeNodePath(beforeHash)
-    if (tildeRef === null) return null
-    return withLineRange(tildeRef.path, tildeRef, fragment)
+    const ref = normalizeTildeNodePath(beforeHash)
+    return ref === null ? null : withLineRange(ref.path, ref, fragment)
   }
-
-  // Bare absolute paths (/repo/a.ts, C:/repo/a.ts, \\server\share\repo\a.ts):
-  // prefer relativizing against conversationCwd; fall back to normalized absolute path in node scope.
-  if (beforeHash.startsWith('/') || isWindowsDriveOrUnc(beforeHash)) {
-    let decodedAbs: string
-    try {
-      decodedAbs = decodeURIComponent(beforeHash)
-    } catch {
-      return null
-    }
-    if (decodedAbs.includes('?')) return null
+  if (beforeHash.startsWith('/') || isWinDriveOrUnc(beforeHash)) {
+    const decodedAbs = safeDecodeURIComponent(beforeHash)
+    if (decodedAbs === null || decodedAbs.includes('?')) return null
     const suffix = splitTrailingLineSuffix(decodedAbs)
-    const rawAbs = suffix !== null ? suffix.path : decodedAbs
-    const relPath = relativizeInsideCwd(rawAbs, opts?.conversationCwd, { allowRootCwd: false })
-    const resolved = relPath ?? (scope === 'node' ? normalizeAbsoluteNodePath(rawAbs) : null)
-    if (resolved === null) return null
-    return withLineRange(resolved, suffix, fragment)
+    const rawAbs = suffix?.path ?? decodedAbs
+    const resolved = relativizeInsideCwd(rawAbs, opts?.conversationCwd, false) ?? (scope === 'node' ? normalizeAbsoluteNodePath(rawAbs) : null)
+    return resolved === null ? null : withLineRange(resolved, suffix, fragment)
   }
 
-  // Strip a trailing compiler-style `:line` suffix before scheme/host
-  // classification so `src/app.ts:420` resolves as a workspace file with a
-  // line range instead of a scheme-ish URL or a path with the suffix baked in.
   const suffix = splitTrailingLineSuffix(beforeHash)
-  const candidate = suffix !== null ? suffix.path : beforeHash
-
-  if (EXPLICIT_SCHEME_RE.test(candidate)) return null
-  if (candidate.includes('\\')) return null
-
-  // Reject bare domain/host links that do not explicitly start with ./ or ../
+  const candidate = suffix?.path ?? beforeHash
+  if (EXPLICIT_SCHEME_RE.test(candidate) || candidate.includes('\\')) return null
   if (!candidate.startsWith('./') && !candidate.startsWith('../')) {
     const firstSeg = candidate.split('/')[0] ?? ''
-    if (
-      BARE_LOCALHOST_RE.test(firstSeg) ||
-      BARE_IPV4_RE.test(firstSeg) ||
-      BARE_WEB_TLD_RE.test(firstSeg)
-    ) {
-      return null
-    }
+    if (BARE_LOCALHOST_RE.test(firstSeg) || BARE_IPV4_RE.test(firstSeg) || BARE_WEB_TLD_RE.test(firstSeg)) return null
   }
+  const decodedRel = safeDecodeURIComponent(candidate)
+  if (!decodedRel || decodedRel.includes('\0') || decodedRel.includes('\\') || decodedRel.includes('?') || decodedRel.startsWith('/')) return null
 
-  let decodedRel: string
-  try {
-    decodedRel = decodeURIComponent(candidate)
-  } catch {
-    return null
-  }
-  if (
-    decodedRel === '' ||
-    decodedRel.includes('\0') ||
-    decodedRel.includes('\\') ||
-    decodedRel.includes('?') ||
-    decodedRel.startsWith('/')
-  ) {
-    return null
-  }
-
-  // If previewing an outside-cwd Markdown file, `workspaceBaseDir` is an absolute or `~/` directory.
-  // Workspace scope (auto-loaded `<img>`) refuses outside-cwd base dirs cleanly; node scope resolves against it.
   if (opts?.workspaceBaseDir !== undefined && isOutsideCwdPath(opts.workspaceBaseDir)) {
     if (scope !== 'node') return null
     const resolved = resolveRelativeAgainstNodeBaseDir(decodedRel, opts.workspaceBaseDir, opts.conversationCwd)
-    if (resolved === null) return null
-    return withLineRange(resolved, suffix, fragment)
+    return resolved === null ? null : withLineRange(resolved, suffix, fragment)
   }
 
   const posix = pathRulesForShape('posix')
@@ -439,169 +219,85 @@ export function parseWorkspaceFileRef(
     if (rawBase !== '' && rawBase !== '.') {
       const baseNorm = posix.normalize(rawBase)
       if (baseNorm === '..' || baseNorm.startsWith('../')) return null
-      if (baseNorm !== '.') {
-        combined = `${baseNorm}/${decodedRel}`
-      }
+      if (baseNorm !== '.') combined = `${baseNorm}/${decodedRel}`
     }
   }
-
   const normalized = posix.normalize(combined)
-  if (
-    normalized === '' ||
-    normalized === '.' ||
-    normalized === '..' ||
-    normalized.startsWith('../') ||
-    normalized.startsWith('/') ||
-    normalized.endsWith('/')
-  ) {
-    return null
-  }
-
-  return withLineRange(normalized, suffix, fragment)
+  return isInvalidNormalizedRel(normalized) ? null : withLineRange(normalized, suffix, fragment)
 }
 
-/**
- * Group conversation workspace nodes by `(rootConversationId, nodeId)` so every
- * conversation in a task tree can resolve absolute / `file://` file links
- * belonging to siblings or descendants on the same compute node.
- */
-export function buildSameTreeWorkspacesMap(
-  nodes: ReadonlyArray<WorkspaceConversationNode>,
-): Map<number, ReadonlyArray<WorkspaceConversationNode>> {
-  const byId = new Map<number, WorkspaceConversationNode>()
-  for (const node of nodes) {
-    byId.set(node.id, node)
-  }
-
+export function buildSameTreeWorkspacesMap(nodes: ReadonlyArray<WorkspaceConversationNode>): Map<number, ReadonlyArray<WorkspaceConversationNode>> {
+  const byId = new Map(nodes.map((n) => [n.id, n]))
   const rootCache = new Map<number, number>()
   const rootOf = (startId: number): number => {
     const cached = rootCache.get(startId)
     if (cached !== undefined) return cached
-    const visited = new Set<number>()
-    const path: number[] = []
-    let curId: number | undefined = startId
-    let rootId = startId
+    const visited = new Set<number>(), path: number[] = []
+    let curId: number | undefined = startId, rootId = startId
     while (curId !== undefined) {
-      const existingRoot = rootCache.get(curId)
-      if (existingRoot !== undefined) {
-        rootId = existingRoot
-        break
-      }
-      if (visited.has(curId)) {
-        const cycleStart = path.indexOf(curId)
-        rootId = Math.min(...path.slice(cycleStart))
-        break
-      }
-      visited.add(curId)
-      path.push(curId)
-      rootId = curId
+      const existing = rootCache.get(curId)
+      if (existing !== undefined) { rootId = existing; break }
+      if (visited.has(curId)) { rootId = Math.min(...path.slice(path.indexOf(curId))); break }
+      visited.add(curId); path.push(curId); rootId = curId
       const parentId: number | undefined = byId.get(curId)?.parentConversationId
       if (parentId === undefined || !byId.has(parentId)) break
       curId = parentId
     }
-    for (const id of path) {
-      rootCache.set(id, rootId)
-    }
+    for (const id of path) rootCache.set(id, rootId)
     return rootId
   }
 
   const groups = new Map<string, WorkspaceConversationNode[]>()
   const nodeGroupKey = new Map<number, string>()
   for (const node of byId.values()) {
-    const rootId = rootOf(node.id)
-    const key = `${rootId}\0${node.nodeId || 'local'}`
+    const key = `${rootOf(node.id)}\0${node.nodeId || 'local'}`
     nodeGroupKey.set(node.id, key)
     if (typeof node.cwd === 'string' && node.cwd.trim() !== '') {
       let list = groups.get(key)
-      if (list === undefined) {
-        list = []
-        groups.set(key, list)
-      }
+      if (list === undefined) { list = []; groups.set(key, list) }
       list.push(node)
     }
   }
-
   const frozenGroups = new Map<string, ReadonlyArray<WorkspaceConversationNode>>()
   for (const [key, list] of groups) {
     list.sort((a, b) => a.id - b.id)
     frozenGroups.set(key, Object.freeze(list))
   }
-
   const result = new Map<number, ReadonlyArray<WorkspaceConversationNode>>()
-  for (const node of byId.values()) {
-    const key = nodeGroupKey.get(node.id)!
-    result.set(node.id, frozenGroups.get(key) ?? EMPTY_WORKSPACE_NODES)
-  }
+  for (const node of byId.values()) result.set(node.id, frozenGroups.get(nodeGroupKey.get(node.id)!) ?? EMPTY_WORKSPACE_NODES)
   return result
 }
 
-/**
- * Resolve a Markdown file link/image against the viewer conversation workspace first,
- * then for absolute / `file:` URLs check sibling/descendant workspaces in the same
- * conversation tree on the same compute node (picking the most specific `cwd` match,
- * breaking ties by highest conversation ID), and finally (only when `scope === 'node'`)
- * fall back to an outside-`cwd` node path on the viewer conversation.
- */
 export function resolveWorkspaceFileRef(
   raw: string | undefined,
   opts: {
-    conversationId: number
-    conversationCwd?: string
-    workspaceBaseDir?: string
-    treeWorkspaces?: ReadonlyArray<Pick<WorkspaceConversationNode, 'id' | 'cwd'>>
-    scope?: WorkspaceFileResolveScope
+    conversationId: number; conversationCwd?: string; workspaceBaseDir?: string
+    treeWorkspaces?: ReadonlyArray<Pick<WorkspaceConversationNode, 'id' | 'cwd'>>; scope?: WorkspaceFileResolveScope
   },
 ): ResolvedWorkspaceFileTarget | null {
   const scope: WorkspaceFileResolveScope = opts.scope ?? 'workspace'
-  // 1. Strict workspace containment on the viewer conversation first.
-  const primaryWorkspace = parseWorkspaceFileRef(raw, {
-    conversationCwd: opts.conversationCwd,
-    workspaceBaseDir: opts.workspaceBaseDir,
-    scope: 'workspace',
-  })
-  if (primaryWorkspace !== null) {
-    return { ...primaryWorkspace, conversationId: opts.conversationId }
-  }
-
+  const primary = parseWorkspaceFileRef(raw, { conversationCwd: opts.conversationCwd, workspaceBaseDir: opts.workspaceBaseDir, scope: 'workspace' })
+  if (primary !== null) return { ...primary, conversationId: opts.conversationId }
   if (typeof raw !== 'string') return null
   const unwrapped = unwrapAngleBracketDestination(raw)
-  if (unwrapped === '' || unwrapped.startsWith('#') || unwrapped.startsWith('//')) {
-    return null
-  }
-  const hashIdx = unwrapped.indexOf('#')
-  const beforeHash = hashIdx === -1 ? unwrapped : unwrapped.slice(0, hashIdx)
+  if (unwrapped === '' || unwrapped.startsWith('#') || unwrapped.startsWith('//')) return null
+  const beforeHash = unwrapped.includes('#') ? unwrapped.slice(0, unwrapped.indexOf('#')) : unwrapped
 
-  // 2. For absolute / `file:` paths, prefer attributing to a matching sibling/descendant workspace in the same tree.
-  const isAbsOrFileScheme =
-    beforeHash !== '' &&
-    (/^file:/i.test(beforeHash) || beforeHash.startsWith('/') || isWindowsDriveOrUnc(beforeHash))
-  if (isAbsOrFileScheme && opts.treeWorkspaces !== undefined && opts.treeWorkspaces.length > 0) {
+  const isAbsOrFile = beforeHash !== '' && (/^file:/i.test(beforeHash) || beforeHash.startsWith('/') || isWinDriveOrUnc(beforeHash))
+  if (isAbsOrFile && opts.treeWorkspaces && opts.treeWorkspaces.length > 0) {
     let best: { id: number; ref: WorkspaceFileRef } | null = null
     for (const ws of opts.treeWorkspaces) {
       if (ws.id === opts.conversationId) continue
       const candidate = parseWorkspaceFileRef(unwrapped, { conversationCwd: ws.cwd, scope: 'workspace' })
-      if (candidate === null) continue
-      if (
-        best === null ||
-        candidate.path.length < best.ref.path.length ||
-        (candidate.path.length === best.ref.path.length && ws.id > best.id)
-      ) {
+      if (candidate !== null && (best === null || candidate.path.length < best.ref.path.length || (candidate.path.length === best.ref.path.length && ws.id > best.id))) {
         best = { id: ws.id, ref: candidate }
       }
     }
     if (best !== null) return { ...best.ref, conversationId: best.id }
   }
-
-  // 3. Node-scoped fallback (absolute paths outside cwd, `~/...`, or links inside outside-cwd Markdown).
   if (scope === 'node') {
-    const nodeRef = parseWorkspaceFileRef(unwrapped, {
-      conversationCwd: opts.conversationCwd,
-      workspaceBaseDir: opts.workspaceBaseDir,
-      scope: 'node',
-    })
-    if (nodeRef !== null) {
-      return { ...nodeRef, conversationId: opts.conversationId }
-    }
+    const nodeRef = parseWorkspaceFileRef(unwrapped, { conversationCwd: opts.conversationCwd, workspaceBaseDir: opts.workspaceBaseDir, scope: 'node' })
+    if (nodeRef !== null) return { ...nodeRef, conversationId: opts.conversationId }
   }
   return null
 }

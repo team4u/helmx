@@ -1,10 +1,14 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { ComposerMenuSlotProps, ComposerScopeProps, ContextReference, ConversationSummary, WhenBusy } from '@helmx/protocol/browser'
 import {
   COMPOSER_DOCK_SLOT,
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
+  type ComposerMenuSlotProps,
+  type ComposerScopeProps,
+  type ContextReference,
+  type ConversationSummary,
+  type WhenBusy,
 } from '@helmx/protocol/browser'
 import { Badge, Button, HelmxIcon, Kbd } from '@helmx/ui'
 import {
@@ -19,37 +23,24 @@ import { conversationsApi } from '../lib/api.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
-import { useHideKeyboardHints } from '../lib/use-media-query.js'
 import {
   useConversationDetail,
-  useConversations,
   useGroupedUi,
   useHelmxExternalStore,
   useNodes,
   useProfilesSlice,
   useStoreActions,
 } from '../lib/store-context.js'
+import { useHideKeyboardHints } from '../lib/use-media-query.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { conversationSkillScope } from '../skills/skill-scope-model.js'
-import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner } from './ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem, type ComposerUploadTaskItem } from './ComposerInputShell.js'
-import { useComposerShellWiring } from './composer-shell-props.js'
 import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
 import { SessionEnvBar } from './SessionEnvBar.js'
-import { useComposerController, useFocusComposerShortcut } from './composer-controller.js'
-import {
-  resolveVerifiedAuthorizedArtifact,
-  type DroppedArtifactDescriptor,
-} from './composer-drag-drop.js'
-import {
-  buildMergedInputHistory,
-  conversationDraftScopeKey,
-  useComposerInputHistory,
-} from './composer-history-draft.js'
-import { flushPendingComposerInserts, registerComposerInsertTarget } from './composer-insert-bridge.js'
+import { TemplateSlotComposer, type TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
 import {
   busyEnterMode,
   canConfigureSessionEnv,
@@ -59,12 +50,22 @@ import {
   type NextTurnModelOverride,
 } from './composer-model.js'
 import { useComposerSend, type ComposerPrefill } from './composer-send.js'
+import { useComposerArtifactDrop, useComposerShellWiring } from './composer-shell-props.js'
 import { conversationDurationLabel, conversationDurationNeedsLiveClock } from './conversation-duration-model.js'
+import {
+  buildMergedInputHistory,
+  conversationDraftScopeKey,
+  flushPendingComposerInserts,
+  registerComposerInsertTarget,
+  useComposerController,
+  useComposerInputHistory,
+  useFocusComposerShortcut,
+} from './conversation-stores.js'
 import { useConversationDirtySink } from './conversation-window-model.js'
 import { canRecallOnArrowUp, isPlainArrowUpEvent, latestRecallableQueuedInput } from './keybindings-model.js'
 import type { PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { lastEditableHumanInput } from './timeline-model.js'
-import { TemplateSlotComposer, type TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
+import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
 
 export interface ComposerProps {
   conversation: ConversationSummary
@@ -80,11 +81,7 @@ function ConversationDurationStatus({ conversation }: { conversation: Conversati
   const { t } = useWebLocale()
   const nowMs = useSharedNowMs(conversationDurationNeedsLiveClock(conversation))
   const label = conversationDurationLabel(conversation, nowMs, t)
-  return label === null ? null : (
-    <span className="composer-duration-status">
-      <span className="mono tabular-nums">{label}</span>
-    </span>
-  )
+  return label === null ? null : <span className="composer-duration-status"><span className="mono tabular-nums">{label}</span></span>
 }
 
 export const Composer = memo(function Composer({
@@ -97,8 +94,7 @@ export const Composer = memo(function Composer({
   staged = true,
 }: ComposerProps) {
   const externalStore = useHelmxExternalStore()
-  const { loadConversationArtifacts, openArtifactPreview, pushNotice } = useStoreActions()
-  const conversations = useConversations()
+  const { openArtifactPreview } = useStoreActions()
   const nodes = useNodes()
   const detail = useConversationDetail(conversation.id)
   const groupedUi = useGroupedUi()
@@ -106,8 +102,6 @@ export const Composer = memo(function Composer({
   const { t } = useWebLocale()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
-  const activeConversationIdRef = useRef(conversation.id)
-  activeConversationIdRef.current = conversation.id
   const panel = isSplit ? 'split' : 'primary'
 
   useFocusComposerShortcut({ textareaRef, templateComposerRef: templateHandleRef, panel, staged })
@@ -115,8 +109,7 @@ export const Composer = memo(function Composer({
   const compacting = conversation.contextUsage?.compacting === true
   const working = conversation.status === 'working' || conversation.status === 'blocked' || compacting
   const hideKeyboardHints = useHideKeyboardHints()
-  const detailEntries =
-    detail?.nextCursor && !detail.entries.some((entry) => entry.kind === 'pi.reset') ? undefined : detail?.entries
+  const detailEntries = detail?.nextCursor && !detail.entries.some((entry) => entry.kind === 'pi.reset') ? undefined : detail?.entries
   const envConfigurable = canConfigureSessionEnv(detailEntries, conversation.status)
   const slashPluginCommands = useMemo(() => pluginSlashCommandsFor(groupedUi.commands, conversation), [groupedUi.commands, conversation])
 
@@ -127,17 +120,14 @@ export const Composer = memo(function Composer({
   const nextTurnOverride = nextTurnAllowed && nextTurnState?.conversationId === conversation.id ? nextTurnState.override : null
 
   const consumeNextTurnOverride = useCallback(
-    (consumed: NextTurnModelOverride) => {
-      setNextTurnState((cur) =>
-        cur !== null && cur.conversationId === conversation.id && sameNextTurnOverride(cur.override, consumed) ? null : cur,
-      )
-    },
+    (consumed: NextTurnModelOverride) =>
+      setNextTurnState((cur) => (cur !== null && cur.conversationId === conversation.id && sameNextTurnOverride(cur.override, consumed) ? null : cur)),
     [conversation.id],
   )
   const applyTemplateNextTurnOverride = useCallback(
     (preset: PromptTemplateModelPreset) => {
       const normalized = normalizeNextTurnOverride(preset)
-      if (normalized === undefined) return
+      if (!normalized) return
       if (!nextTurnAllowedRef.current) {
         externalStore?.actions.pushNotice({
           type: 'notification',
@@ -148,27 +138,20 @@ export const Composer = memo(function Composer({
         })
         return
       }
-      setNextTurnState({
-        conversationId: conversation.id,
-        override: { ...normalized, modelScope: preset.modelScope ?? 'nextTurn', fromTemplate: true },
-      })
+      setNextTurnState({ conversationId: conversation.id, override: { ...normalized, modelScope: preset.modelScope ?? 'nextTurn', fromTemplate: true } })
     },
     [conversation.id, externalStore, t],
   )
-  const handleClearTemplatePreset = useCallback(() => {
-    setNextTurnState((cur) => (cur?.conversationId === conversation.id && cur.override.fromTemplate === true ? null : cur))
-  }, [conversation.id])
+  const handleClearTemplatePreset = useCallback(
+    () => setNextTurnState((cur) => (cur?.conversationId === conversation.id && cur.override.fromTemplate === true ? null : cur)),
+    [conversation.id],
+  )
 
   const composerDirtyKey = useId()
   const dirtySink = useConversationDirtySink()
   const [commandRegistry] = useState(() => createComposerCommandRegistry())
-  const { sessionHistory: sessionInputHistory, recordSubmitted: recordSubmittedInput } = useComposerInputHistory(
-    conversationDraftScopeKey(conversation.id),
-  )
-  const mergedInputHistory = useMemo(
-    () => buildMergedInputHistory(sessionInputHistory, detail?.entries),
-    [sessionInputHistory, detail?.entries],
-  )
+  const { sessionHistory, recordSubmitted } = useComposerInputHistory(conversationDraftScopeKey(conversation.id))
+  const mergedInputHistory = useMemo(() => buildMergedInputHistory(sessionHistory, detail?.entries), [sessionHistory, detail?.entries])
   const sendState = useComposerSend(
     {
       conversation,
@@ -186,14 +169,12 @@ export const Composer = memo(function Composer({
       onApplyNextTurnOverride: applyTemplateNextTurnOverride,
       onClearTemplatePreset: handleClearTemplatePreset,
       onConsumeNextTurnOverride: consumeNextTurnOverride,
-      onSubmittedInput: recordSubmittedInput,
+      onSubmittedInput: recordSubmitted,
     },
     t,
   )
 
-  useEffect(() => {
-    onEditingEntryIdChange?.(sendState.editingEntryId)
-  }, [sendState.editingEntryId, onEditingEntryIdChange])
+  useEffect(() => { onEditingEntryIdChange?.(sendState.editingEntryId) }, [sendState.editingEntryId, onEditingEntryIdChange])
   useEffect(() => () => onEditingEntryIdChange?.(null), [onEditingEntryIdChange])
   useEffect(() => {
     if (nextTurnState !== null && (nextTurnState.conversationId !== conversation.id || !nextTurnAllowed)) setNextTurnState(null)
@@ -207,13 +188,7 @@ export const Composer = memo(function Composer({
     [conversation.id],
   )
   const nextTurnMode = useMemo<ModelPickerNextTurnMode>(
-    () => ({
-      model: nextTurnOverride?.model,
-      thinkingLevel: nextTurnOverride?.thinkingLevel,
-      scope: nextTurnOverride?.modelScope,
-      busy: working || conversation.pendingAskCount > 0 || sendState.sending,
-      onChange: handleNextTurnChange,
-    }),
+    () => ({ model: nextTurnOverride?.model, thinkingLevel: nextTurnOverride?.thinkingLevel, scope: nextTurnOverride?.modelScope, busy: working || conversation.pendingAskCount > 0 || sendState.sending, onChange: handleNextTurnChange }),
     [nextTurnOverride, working, conversation.pendingAskCount, sendState.sending, handleNextTurnChange],
   )
 
@@ -232,56 +207,14 @@ export const Composer = memo(function Composer({
 
   const handleUploadFiles = useCallback((files: File[]) => void sendState.uploadFiles(files), [sendState.uploadFiles])
   const handleDropReferences = useCallback(
-    (refs: ReadonlyArray<ContextReference>) => {
-      for (const ref of refs) sendState.stageReference(ref)
-    },
+    (refs: ReadonlyArray<ContextReference>) => { for (const ref of refs) sendState.stageReference(ref) },
     [sendState.stageReference],
   )
-  const handleDropArtifacts = useCallback(
-    (dropped: ReadonlyArray<DroppedArtifactDescriptor>) => {
-      const targetConvId = conversation.id
-      void (async () => {
-        for (const att of dropped) {
-          const result = await resolveVerifiedAuthorizedArtifact(targetConvId, conversations, att, {
-            getCachedArtifacts: (cid) => externalStore?.getConversationArtifactsMap()[cid],
-            fetchConversationArtifacts: async (cid) => {
-              try {
-                return await loadConversationArtifacts(cid, { silent: true })
-              } catch {
-                return undefined
-              }
-            },
-          })
-          if (activeConversationIdRef.current !== targetConvId) return
-          if (result.ok) {
-            sendState.stageAttachment(result.attachment)
-            continue
-          }
-          const title =
-            result.reason === 'untrusted_source'
-              ? t('composer.attach.untrustedSource')
-              : result.reason === 'oversized'
-                ? t('composer.attach.tooLarge')
-                : t('composer.attach.crossConversationRejected')
-          pushNotice({
-            type: 'notification',
-            level: 'warning',
-            title,
-            target: { kind: 'conversation', conversationId: targetConvId },
-          })
-        }
-      })()
-    },
-    [conversation.id, conversations, externalStore, loadConversationArtifacts, pushNotice, sendState.stageAttachment, t],
-  )
-  const handleDropRejectedArtifact = useCallback(() => {
-    pushNotice({
-      type: 'notification',
-      level: 'warning',
-      title: t('composer.attach.untrustedSource'),
-      target: { kind: 'conversation', conversationId: conversation.id },
-    })
-  }, [conversation.id, pushNotice, t])
+  const { handleDropArtifacts, handleDropRejectedArtifact } = useComposerArtifactDrop({
+    targetConversationId: conversation.id,
+    scopeIdentity: conversation.id,
+    onAccept: (att) => sendState.stageAttachment(att),
+  })
   const submitDraft = useCallback((whenBusy?: WhenBusy) => sendState.send(whenBusy ?? 'steer', true), [sendState.send])
 
   const composer = useComposerController({
@@ -295,7 +228,6 @@ export const Composer = memo(function Composer({
     submitDraft,
     submitExplicitText: sendState.sendExplicit,
   })
-
   const composerSlotProps = useMemo<ComposerScopeProps & Record<string, unknown>>(() => ({ conversation, composer }), [conversation, composer])
   const slotBase = { ownerPluginId: 'builtin:composer', conversationId: conversation.id, composer }
 
@@ -327,17 +259,11 @@ export const Composer = memo(function Composer({
     commandsDisabled: sendState.runningCommand !== null,
     startersDisabled: sendState.sendInFlight,
     renderMenuSlot: (closeMenu) => (
-      <PluginSlot
-        {...slotBase}
-        name={COMPOSER_MENU_SLOT}
-        slotProps={{ ...composerSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps & Record<string, unknown>}
-      />
+      <PluginSlot {...slotBase} name={COMPOSER_MENU_SLOT} slotProps={{ ...composerSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps & Record<string, unknown>} />
     ),
     onApplyStarter: sendState.applyStarter,
     onApplySlashTemplate: sendState.applySlashTemplate,
-    onSubmitEnter: (e) => {
-      void sendState.send(sendState.editingEntryId !== null ? 'followUp' : working ? busyEnterMode(e.metaKey || e.ctrlKey) : 'followUp')
-    },
+    onSubmitEnter: (e) => { void sendState.send(sendState.editingEntryId !== null ? 'followUp' : working ? busyEnterMode(e.metaKey || e.ctrlKey) : 'followUp') },
     onExtraKeyDown: (e, completions) => {
       if (e.key === 'Escape' && !completions.slashOpen && !completions.completionOpen && sendState.editingEntryId !== null) {
         e.preventDefault()
@@ -345,83 +271,48 @@ export const Composer = memo(function Composer({
         sendState.cancelEdit()
         return
       }
-      if (
-        isPlainArrowUpEvent(e) &&
-        !isImeComposing(e) &&
-        sendState.editingEntryId === null &&
-        canRecallOnArrowUp(e.currentTarget.value, e.currentTarget.selectionStart)
-      ) {
+      if (isPlainArrowUpEvent(e) && !isImeComposing(e) && sendState.editingEntryId === null && canRecallOnArrowUp(e.currentTarget.value, e.currentTarget.selectionStart)) {
         const queued = latestRecallableQueuedInput(externalStore?.getConversationLive(conversation.id)?.queuedInputs)
-        if (queued !== undefined) {
-          e.preventDefault()
-          void sendState.withdrawQueuedInput(queued)
-          return
-        }
+        if (queued !== undefined) { e.preventDefault(); void sendState.withdrawQueuedInput(queued); return }
         const target = lastEditableHumanInput(detail?.entries ?? [])
-        if (target !== undefined) {
-          e.preventDefault()
-          sendState.applyHistoryEdit(target)
-        }
+        if (target !== undefined) { e.preventDefault(); sendState.applyHistoryEdit(target) }
       }
     },
   })
 
   const abortTurn = async (): Promise<void> => {
-    try {
-      await conversationsApi.abort(conversation.id)
-    } catch (err) {
-      sendState.notifyError(t('conv.composer.abortFailed'), err)
-    }
+    try { await conversationsApi.abort(conversation.id) }
+    catch (err) { sendState.notifyError(t('conv.composer.abortFailed'), err) }
   }
 
   const isComposerInsertVisible = useCallback((): boolean => {
     if (!staged) return false
     const el = textareaRef.current ?? templateHandleRef.current?.getRootElement?.() ?? null
-    if (el === null || !el.isConnected) return false
-    return (
-      isElementVisibleInDocument(el, { checkInert: true, checkVisibilityStyle: true }) &&
-      el.closest('[inert], [aria-hidden="true"]') === null
-    )
+    return el !== null && el.isConnected && isElementVisibleInDocument(el, { checkInert: true, checkVisibilityStyle: true }) && el.closest('[inert], [aria-hidden="true"]') === null
   }, [staged])
 
-  useEffect(() => {
-    return registerComposerInsertTarget({
-      conversationId: conversation.id,
-      panel,
-      isActive: isComposerInsertVisible,
-      apply: (payload) => {
-        if (payload.references.length > 0) handleDropReferences(payload.references)
-        if (payload.attachments.length > 0) handleDropArtifacts(payload.attachments)
-        if (payload.insertText !== undefined && payload.insertText !== '') sendState.insertTextState(payload.insertText)
-        if (payload.focus) wiring.returnFocusToTextarea()
-      },
-    })
-  }, [
-    conversation.id,
+  useEffect(() => registerComposerInsertTarget({
+    conversationId: conversation.id,
     panel,
-    isComposerInsertVisible,
-    handleDropReferences,
-    handleDropArtifacts,
-    sendState.insertTextState,
-    wiring.returnFocusToTextarea,
-  ])
+    isActive: isComposerInsertVisible,
+    apply: (payload) => {
+      if (payload.references.length > 0) handleDropReferences(payload.references)
+      if (payload.attachments.length > 0) handleDropArtifacts(payload.attachments)
+      if (payload.insertText) sendState.insertTextState(payload.insertText)
+      if (payload.focus) wiring.returnFocusToTextarea()
+    },
+  }), [conversation.id, panel, isComposerInsertVisible, handleDropReferences, handleDropArtifacts, sendState.insertTextState, wiring.returnFocusToTextarea])
 
   useEffect(() => {
     const el = textareaRef.current
-    if (el === null) return
-    const onFocusIn = (): void => {
-      flushPendingComposerInserts(conversation.id, panel)
-    }
+    if (!el) return
+    const onFocusIn = (): void => { flushPendingComposerInserts(conversation.id, panel) }
     el.addEventListener('focus', onFocusIn)
     return () => el.removeEventListener('focus', onFocusIn)
   }, [conversation.id, panel])
 
-  const imagePreviewInput = useMemo(
-    () => sendState.attachments.map((att) => ({ key: att.artifactId, file: att.localFile, mimeType: att.mimeType })),
-    [sendState.attachments],
-  )
+  const imagePreviewInput = useMemo(() => sendState.attachments.map((att) => ({ key: att.artifactId, file: att.localFile, mimeType: att.mimeType })), [sendState.attachments])
   const imagePreviewUrls = useLocalFilePreviewUrls(imagePreviewInput)
-
   const attachmentItems = useMemo<ComposerAttachmentItem[]>(
     () =>
       sendState.attachments.map((att) => ({
@@ -435,7 +326,6 @@ export const Composer = memo(function Composer({
       })),
     [sendState.attachments, imagePreviewUrls, sendState.removeAttachment, openArtifactPreview, conversation.id],
   )
-
   const uploadTaskItems = useMemo<ComposerUploadTaskItem[]>(
     () =>
       sendState.uploadTasks.map((task) => ({
@@ -451,13 +341,10 @@ export const Composer = memo(function Composer({
   )
 
   const envNodeId = conversation.nodeId || 'local'
-  const envNodeInfo = useMemo(() => nodes.find((node) => node.id === envNodeId), [nodes, envNodeId])
+  const envNodeInfo = useMemo(() => nodes.find((n) => n.id === envNodeId), [nodes, envNodeId])
   const envNodeLabel = envNodeId === 'local' ? t('shell.overview.localNode') : envNodeId
   const envNodeHostname = envNodeInfo?.hostname?.trim() || ''
-  const envNodeTooltip =
-    envNodeHostname !== '' && envNodeHostname !== envNodeLabel && envNodeHostname !== envNodeId
-      ? `${envNodeLabel} (${envNodeHostname})`
-      : envNodeLabel
+  const envNodeTooltip = envNodeHostname && envNodeHostname !== envNodeLabel && envNodeHostname !== envNodeId ? `${envNodeLabel} (${envNodeHostname})` : envNodeLabel
   const envNodeOffline = envNodeInfo !== undefined && !envNodeInfo.online
 
   return (
@@ -473,53 +360,32 @@ export const Composer = memo(function Composer({
               <AskDock conversationId={conversation.id} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
                 <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
-              ) : (envNodeLabel !== '' || (conversation.cwd ?? '') !== '' || (working && !hideKeyboardHints)) ? (
-                <div
-                  className="composer-env-telemetry-row"
-                  title={t('composer.env.subtitleTooltip', { profileId: conversation.profileId, nodeId: envNodeTooltip, cwd: conversation.cwd || t('composer.env.notSet') })}
-                >
-                  {(envNodeLabel !== '' || (conversation.cwd ?? '') !== '') ? (
+              ) : (envNodeLabel || conversation.cwd || (working && !hideKeyboardHints)) ? (
+                <div className="composer-env-telemetry-row" title={t('composer.env.subtitleTooltip', { profileId: conversation.profileId, nodeId: envNodeTooltip, cwd: conversation.cwd || t('composer.env.notSet') })}>
+                  {(envNodeLabel || conversation.cwd) ? (
                     <span className="composer-env-telemetry">
                       <span className="composer-env-telemetry-node">
                         <HelmxIcon name="server" size={11} />
                         <span>{envNodeLabel}</span>
                         {envNodeOffline ? <Badge tone="warn">{t('composer.env.nodeOfflineTag')}</Badge> : null}
                       </span>
-                      {conversation.cwd ? (
-                        <span className="composer-env-telemetry-cwd mono">
-                          <HelmxIcon name="folder" size={11} />
-                          <span>{conversation.cwd}</span>
-                        </span>
-                      ) : null}
+                      {conversation.cwd ? <span className="composer-env-telemetry-cwd mono"><HelmxIcon name="folder" size={11} /><span>{conversation.cwd}</span></span> : null}
                     </span>
                   ) : null}
-                  {working && !hideKeyboardHints ? (
-                    <span className="composer-mode-badge">
-                      {t('composer.mode.busySummary', { modEnter: formatModShortcut('Enter') })}
-                    </span>
-                  ) : null}
+                  {working && !hideKeyboardHints ? <span className="composer-mode-badge">{t('composer.mode.busySummary', { modEnter: formatModShortcut('Enter') })}</span> : null}
                 </div>
               ) : null}
             </>
           ),
           boxBanner:
-            sendState.editingEntryId !== null ||
-            sendState.runningCommand !== null ||
-            sendState.recoverableDraft !== null ||
-            sendState.savedSessionDraft !== null ? (
+            sendState.editingEntryId !== null || sendState.runningCommand !== null || sendState.recoverableDraft !== null || sendState.savedSessionDraft !== null ? (
               <>
                 {sendState.runningCommand !== null ? <ComposerCommandBanner command={sendState.runningCommand} /> : null}
                 {sendState.recoverableDraft !== null ? (
                   <div className="composer-recovery-banner" role="status">
                     <span className="composer-edit-banner-text">
                       <HelmxIcon name="rotate-ccw" size={12} />
-                      <span>
-                        {t(
-                          sendState.recoverableDraft.kind === 'failed'
-                            ? 'composer.send.recoverableBannerFailed'
-                            : 'composer.send.recoverableBannerWithdrawn',
-                        )}
-                      </span>
+                      <span>{t(sendState.recoverableDraft.kind === 'failed' ? 'composer.send.recoverableBannerFailed' : 'composer.send.recoverableBannerWithdrawn')}</span>
                     </span>
                     <span className="composer-recovery-actions">
                       <Button variant="secondary" size="xs" onClick={sendState.restoreRecoverableDraft}>{t('composer.send.restoreDraft')}</Button>
@@ -530,21 +396,11 @@ export const Composer = memo(function Composer({
                   <div className="composer-recovery-banner composer-session-draft-banner" role="status">
                     <span className="composer-edit-banner-text">
                       <HelmxIcon name="history" size={12} />
-                      <span>
-                        {t('composer.draft.savedSessionBanner', {
-                          preview:
-                            sendState.savedSessionDraft.text.replace(/\s+/g, ' ').trim().slice(0, 48) ||
-                            t('composer.queue.referencesCount', { count: sendState.savedSessionDraft.references.length }),
-                        })}
-                      </span>
+                      <span>{t('composer.draft.savedSessionBanner', { preview: sendState.savedSessionDraft.text.replace(/\s+/g, ' ').trim().slice(0, 48) || t('composer.queue.referencesCount', { count: sendState.savedSessionDraft.references.length }) })}</span>
                     </span>
                     <span className="composer-recovery-actions">
-                      <Button variant="secondary" size="xs" onClick={sendState.restoreSavedSessionDraft}>
-                        {t('composer.send.restoreDraft')}
-                      </Button>
-                      <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissSavedSessionDraft}>
-                        {t('composer.send.dismissDraft')}
-                      </Button>
+                      <Button variant="secondary" size="xs" onClick={sendState.restoreSavedSessionDraft}>{t('composer.send.restoreDraft')}</Button>
+                      <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissSavedSessionDraft}>{t('composer.send.dismissDraft')}</Button>
                     </span>
                   </div>
                 ) : null}
@@ -577,11 +433,7 @@ export const Composer = memo(function Composer({
               />
             ) : undefined,
           modelPicker: <ModelPicker conversation={conversation} isSplit={isSplit} nextTurnMode={nextTurnMode} onReturnFocus={wiring.returnFocusToTextarea} />,
-          history: {
-            items: mergedInputHistory,
-            disabled: sendState.sending || sendState.templateSession !== undefined,
-            onSelect: sendState.applyHistoryRecall,
-          },
+          history: { items: mergedInputHistory, disabled: sendState.sending || sendState.templateSession !== undefined, onSelect: sendState.applyHistoryRecall },
           toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={composerSlotProps} />,
           sendControls: (
             <ComposerSendControls

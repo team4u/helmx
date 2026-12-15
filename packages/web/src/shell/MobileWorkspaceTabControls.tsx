@@ -1,16 +1,3 @@
-/**
- * Mobile workspace tab controls (`MobileWorkspaceTabControls`):
- * - Active only on narrow/mobile viewports (`<= 860px`) when `!homeLandingPending` and at
- *   least one workspace tab is open;
- * - Injects `@helmx/ui`'s browser-style `[N]` `<TabCountButton>` via
- *   `ScreenTopbarTrailingContext.Provider` once around the primary pane content so every
- *   primary `ScreenFrame`, `ConversationPaneActions` (`!isSplit`), and `AgentStandbyPane`
- *   (`!isSplit`) renders it automatically without prop-drilling or leaking into split panes;
- * - Mounts a single `<TabSwitcherDialog>` with stable `strip.tabs` ordering (and
- *   canonical category grouping when `>= 4` tabs span `>= 2` groups), background
- *   highest-priority `StatusLight`, `>= 6` search without mobile `autoFocus`,
- *   `+ New Topic`, `Reopen last closed`, `Close others`, and `Close all`.
- */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
@@ -41,10 +28,7 @@ import {
 } from '../lib/store-context.js'
 import { isSameResolvedTarget, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
-import {
-  resolveTabsButtonStatusLight,
-  type GlobalActivityItem,
-} from './activity-model.js'
+import { resolveTabsButtonStatusLight, type GlobalActivityItem } from './activity-model.js'
 import { GlobalActivityList } from './GlobalActivityList.js'
 import { formatAltShiftShortcut, type HelmxShortcutDetail } from './shortcuts-model.js'
 import { useGlobalActivity } from './use-global-activity.js'
@@ -59,17 +43,11 @@ import {
 
 export interface MobileWorkspaceTabControlsProps {
   children: ReactNode
-  /** Optional controlled open state for host-level gesture coordination. */
   open?: boolean
-  /** Controlled open state change callback. */
   onOpenChange?: (open: boolean) => void
-  /** Hide the injected topbar `[N]` button when the mobile bottom bar surfaces tab count. */
   hideTopbarTabCount?: boolean
-  /** Optional portal mount container (e.g. host shell so swipe-to-close bubbles cleanly). */
   portalContainer?: HTMLElement | null
-  /** Optional Radix close-focus hook forwarded to `<TabSwitcherDialog>`. */
   onCloseAutoFocus?: (event: Event) => void
-  /** Optional override for inline dialog rendering in DOM unit tests. */
   inlineDialog?: boolean
 }
 
@@ -92,20 +70,7 @@ export function MobileWorkspaceTabControls({
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
-  const {
-    openTarget,
-    activateWorkspaceTab,
-    pinWorkspaceTab,
-    closeWorkspaceTab,
-    closeOtherWorkspaceTabs,
-    closeAllWorkspaceTabs,
-    closeWorkspaceTabGroup,
-    reopenLastClosedWorkspaceTab,
-    moveWorkspaceTabToRightStage,
-    expandRightStage,
-    setFocusMode,
-    toggleFocusMode,
-  } = useStoreActions()
+  const actions = useStoreActions()
   const { locale, t } = useWebLocale()
   const { summary: activitySummary, openActivityItem } = useGlobalActivity()
 
@@ -120,32 +85,25 @@ export function MobileWorkspaceTabControls({
     },
     [isControlled, onOpenChangeProp],
   )
-  const prevSwitcherOpenRef = useRef(switcherOpen)
-  const explicitModeOnOpenRef = useRef<'tabs' | 'activity' | null>(null)
+  const prevOpenRef = useRef(switcherOpen)
+  const explicitModeRef = useRef<'tabs' | 'activity' | null>(null)
   const pendingCloseKeysRef = useRef<Set<string> | null>(null)
-  const prevSwitcherSnapRef = useRef<{ activeKey: string; count: number }>({
-    activeKey: workspaceTabs.strip.activeKey,
-    count: workspaceTabs.strip.tabs.length,
-  })
-
-  const tabCount = workspaceTabs.strip.tabs.length
+  const { tabs, activeKey } = workspaceTabs.strip
+  const tabCount = tabs.length
   const activityCount = activitySummary.counts.total
+  const prevSnapRef = useRef({ activeKey, count: tabCount })
   const canShowSwitcher = isMobileViewport && !homeLandingPending
   const showTopbarTabButton = canShowSwitcher && !hideTopbarTabCount && tabCount > 0
 
   useEffect(() => {
-    const wasOpen = prevSwitcherOpenRef.current
-    prevSwitcherOpenRef.current = switcherOpen
+    const wasOpen = prevOpenRef.current
+    prevOpenRef.current = switcherOpen
     if (!wasOpen && switcherOpen) {
-      const explicit = explicitModeOnOpenRef.current
-      explicitModeOnOpenRef.current = null
-      if (explicit !== null) {
-        setActiveMode(explicit)
-      } else {
-        setActiveMode(tabCount === 0 && activityCount > 0 ? 'activity' : 'tabs')
-      }
+      const explicit = explicitModeRef.current
+      explicitModeRef.current = null
+      setActiveMode(explicit ?? (tabCount === 0 && activityCount > 0 ? 'activity' : 'tabs'))
     } else if (wasOpen && !switcherOpen) {
-      explicitModeOnOpenRef.current = null
+      explicitModeRef.current = null
       setActiveMode('tabs')
     }
   }, [switcherOpen, tabCount, activityCount])
@@ -153,13 +111,12 @@ export function MobileWorkspaceTabControls({
   useEffect(() => {
     if (!canShowSwitcher || typeof window === 'undefined') return
     const onShortcut = (event: Event): void => {
-      const detail = (event as CustomEvent<HelmxShortcutDetail>).detail
-      if (detail?.action !== 'toggle-activity') return
+      if ((event as CustomEvent<HelmxShortcutDetail>).detail?.action !== 'toggle-activity') return
       event.preventDefault()
       if (switcherOpen && activeMode === 'activity') {
         setSwitcherOpen(false)
       } else {
-        explicitModeOnOpenRef.current = 'activity'
+        explicitModeRef.current = 'activity'
         setActiveMode('activity')
         setSwitcherOpen(true)
       }
@@ -175,75 +132,55 @@ export function MobileWorkspaceTabControls({
     }
   }, [canShowSwitcher, switcherOpen, setSwitcherOpen])
 
-  // Dismiss the tab switcher unobstructed when a close-guard veto activates a dirty tab
-  // (single close or Close others) so its <ConfirmDialog> renders cleanly without overlay clash.
+  // Dismiss switcher unobstructed when a close-guard veto activates a dirty tab.
   useEffect(() => {
-    const activeKey = workspaceTabs.strip.activeKey
-    const prev = prevSwitcherSnapRef.current
-    prevSwitcherSnapRef.current = { activeKey, count: tabCount }
+    const prev = prevSnapRef.current
+    prevSnapRef.current = { activeKey, count: tabCount }
     if (!switcherOpen) {
       pendingCloseKeysRef.current = null
       return
     }
-    const pending = pendingCloseKeysRef.current
-    if (pending !== null && pending.has(activeKey)) {
+    if (pendingCloseKeysRef.current?.has(activeKey)) {
       pendingCloseKeysRef.current = null
       setSwitcherOpen(false)
       return
     }
-    const activeTab = workspaceTabs.strip.tabs.find((tab) => tab.key === activeKey)
-    if (prev.activeKey !== activeKey && prev.count === tabCount && activeTab?.dirty === true) {
+    if (prev.activeKey !== activeKey && prev.count === tabCount && tabs.find((tab) => tab.key === activeKey)?.dirty === true) {
       pendingCloseKeysRef.current = null
       setSwitcherOpen(false)
     }
-  }, [switcherOpen, workspaceTabs.strip.activeKey, workspaceTabs.strip.tabs, tabCount, setSwitcherOpen])
+  }, [switcherOpen, activeKey, tabs, tabCount, setSwitcherOpen])
 
-  const handleSwitcherCloseTab = useCallback(
+  const handleCloseTab = useCallback(
     (key: string) => {
-      const targetTab = workspaceTabs.strip.tabs.find((tab) => tab.key === key)
-      if (targetTab?.dirty === true && key === workspaceTabs.strip.activeKey) {
+      if (tabs.find((tab) => tab.key === key)?.dirty === true && key === activeKey) {
         pendingCloseKeysRef.current = null
         setSwitcherOpen(false)
       } else {
         pendingCloseKeysRef.current = new Set([key])
       }
-      closeWorkspaceTab(key)
+      actions.closeWorkspaceTab(key)
     },
-    [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, closeWorkspaceTab, setSwitcherOpen],
+    [tabs, activeKey, actions, setSwitcherOpen],
   )
 
-  const handleSwitcherCloseOthers = useCallback(() => {
-    const keepKey = workspaceTabs.strip.activeKey
-    pendingCloseKeysRef.current = new Set(
-      workspaceTabs.strip.tabs
-        .filter((tab) => tab.fixed !== true && tab.key !== keepKey)
-        .map((tab) => tab.key),
-    )
-    closeOtherWorkspaceTabs(keepKey)
-  }, [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, closeOtherWorkspaceTabs])
+  const handleCloseOthers = useCallback(() => {
+    pendingCloseKeysRef.current = new Set(tabs.filter((tab) => tab.fixed !== true && tab.key !== activeKey).map((tab) => tab.key))
+    actions.closeOtherWorkspaceTabs(activeKey)
+  }, [tabs, activeKey, actions])
 
-  const handleSwitcherCloseGroup = useCallback(
+  const handleCloseGroup = useCallback(
     (groupId: string, itemKeys: ReadonlyArray<string>) => {
       const keySet = new Set(itemKeys)
-      pendingCloseKeysRef.current = new Set(
-        workspaceTabs.strip.tabs
-          .filter((tab) => tab.fixed !== true && keySet.has(tab.key))
-          .map((tab) => tab.key),
-      )
-      closeWorkspaceTabGroup(groupId)
+      pendingCloseKeysRef.current = new Set(tabs.filter((tab) => tab.fixed !== true && keySet.has(tab.key)).map((tab) => tab.key))
+      actions.closeWorkspaceTabGroup(groupId)
     },
-    [workspaceTabs.strip.tabs, closeWorkspaceTabGroup],
+    [tabs, actions],
   )
 
   const backgroundStatus = useMemo(
-    () =>
-      showTopbarTabButton
-        ? resolveTabsButtonStatusLight(
-            resolveBackgroundTabsStatusLight(workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey),
-            activitySummary,
-          )
-        : null,
-    [showTopbarTabButton, workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, activitySummary],
+    () => (showTopbarTabButton ? resolveTabsButtonStatusLight(resolveBackgroundTabsStatusLight(tabs, activeKey), activitySummary) : null),
+    [showTopbarTabButton, tabs, activeKey, activitySummary],
   )
 
   const handleSelectActivityItem = useCallback(
@@ -255,13 +192,7 @@ export function MobileWorkspaceTabControls({
   )
 
   const newTopicProfileId = useMemo(
-    () =>
-      resolvePrimaryNewTopicProfileId({
-        primaryTarget,
-        conversations,
-        profiles,
-        plugins,
-      }),
+    () => resolvePrimaryNewTopicProfileId({ primaryTarget, conversations, profiles, plugins }),
     [primaryTarget, conversations, profiles, plugins],
   )
 
@@ -269,84 +200,44 @@ export function MobileWorkspaceTabControls({
     if (newTopicProfileId === null) return
     setSwitcherOpen(false)
     openStandbyWithFocus({ panel: 'primary', profileId: newTopicProfileId }, () => {
-      openTarget({ kind: 'agent', profileId: newTopicProfileId }, { history: 'push' })
+      actions.openTarget({ kind: 'agent', profileId: newTopicProfileId }, { history: 'push' })
     })
-  }, [newTopicProfileId, openTarget, setSwitcherOpen])
+  }, [newTopicProfileId, actions, setSwitcherOpen])
 
   const canReopenClosed = useMemo(() => {
     if (workspaceTabs.recentlyClosed.length === 0) return false
-    const openKeys = new Set(workspaceTabs.strip.tabs.map((tab) => tab.key))
-    return workspaceTabs.recentlyClosed.some((entry) => !openKeys.has(entry.key))
-  }, [workspaceTabs.recentlyClosed, workspaceTabs.strip.tabs])
+    const openKeys = new Set(tabs.map((tab) => tab.key))
+    return workspaceTabs.recentlyClosed.some((e) => !openKeys.has(e.key))
+  }, [workspaceTabs.recentlyClosed, tabs])
 
-  const hasClosableOthers = useMemo(
-    () =>
-      workspaceTabs.strip.tabs.some(
-        (tab) => tab.fixed !== true && tab.key !== workspaceTabs.strip.activeKey,
-      ),
-    [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey],
-  )
-
-  const hasClosableAll = useMemo(
-    () =>
-      workspaceTabs.strip.tabs.reduce((acc, tab) => acc + (tab.fixed !== true ? 1 : 0), 0) >= 2,
-    [workspaceTabs.strip.tabs],
-  )
+  const hasClosableOthers = useMemo(() => tabs.some((tab) => tab.fixed !== true && tab.key !== activeKey), [tabs, activeKey])
+  const hasClosableAll = useMemo(() => tabs.filter((tab) => tab.fixed !== true).length >= 2, [tabs])
 
   const subtitleCatalog = useMemo<WorkspaceTabsCatalog>(
-    () => ({
-      conversations,
-      conversationsLoaded: true,
-      plugins,
-      pluginsLoaded: true,
-      groupedUi,
-      profiles,
-      locale,
-      t,
-    }),
+    () => ({ conversations, conversationsLoaded: true, plugins, pluginsLoaded: true, groupedUi, profiles, locale, t }),
     [conversations, plugins, groupedUi, profiles, locale, t],
   )
 
-  const getItemSubtitle = useCallback(
-    (item: TabStripItem): ReactNode =>
-      item.subtitle ?? resolveWorkspaceTabSubtitle(item.key, subtitleCatalog),
-    [subtitleCatalog],
-  )
-
+  const getItemSubtitle = useCallback((item: TabStripItem): ReactNode => item.subtitle ?? resolveWorkspaceTabSubtitle(item.key, subtitleCatalog), [subtitleCatalog])
   const getGroupedItemSubtitle = useCallback(
-    (item: TabStripItem): ReactNode =>
-      item.subtitle ?? resolveWorkspaceTabGroupedSubtitle(item.key, subtitleCatalog),
+    (item: TabStripItem): ReactNode => item.subtitle ?? resolveWorkspaceTabGroupedSubtitle(item.key, subtitleCatalog),
     [subtitleCatalog],
   )
 
-  const tabGroups = useMemo<TabSwitcherGroup[]>(() => {
-    const buckets = buildWorkspaceTabGroups(workspaceTabs.strip.tabs, subtitleCatalog)
-    return buckets.map((bucket) => {
-      const canOpenDirectory =
-        bucket.directoryTarget !== undefined &&
-        !isSameResolvedTarget(primaryTarget, bucket.directoryTarget)
-      return {
+  const tabGroups = useMemo<TabSwitcherGroup[]>(
+    () =>
+      buildWorkspaceTabGroups(tabs, subtitleCatalog).map((bucket) => ({
         id: bucket.id,
         label: bucket.label,
         icon: bucket.icon,
         itemKeys: bucket.itemKeys,
-        ...(canOpenDirectory && bucket.directoryTarget !== undefined
-          ? {
-              directoryLabel: t('shell.tabs.directory'),
-              onOpenDirectory: () => openTarget(bucket.directoryTarget!, { history: 'push' }),
-            }
+        ...(bucket.directoryTarget && !isSameResolvedTarget(primaryTarget, bucket.directoryTarget)
+          ? { directoryLabel: t('shell.tabs.directory'), onOpenDirectory: () => actions.openTarget(bucket.directoryTarget!, { history: 'push' }) }
           : {}),
-        onCloseGroup: () => handleSwitcherCloseGroup(bucket.id, bucket.itemKeys),
-      }
-    })
-  }, [
-    workspaceTabs.strip.tabs,
-    subtitleCatalog,
-    primaryTarget,
-    openTarget,
-    handleSwitcherCloseGroup,
-    t,
-  ])
+        onCloseGroup: () => handleCloseGroup(bucket.id, bucket.itemKeys),
+      })),
+    [tabs, subtitleCatalog, primaryTarget, actions, handleCloseGroup, t],
+  )
 
   const mobileTabButton = useMemo<ReactNode>(() => {
     if (!showTopbarTabButton) return null
@@ -368,9 +259,6 @@ export function MobileWorkspaceTabControls({
   const topbarTrailing = useMemo<ReactNode>(() => {
     if (!focusMode) return mobileTabButton
     const exitLabel = t('shell.focusMode.exit')
-    const exitTooltip = t('shell.focusMode.exitWithShortcut', {
-      shortcut: formatAltShiftShortcut('F'),
-    })
     const exitButton = (
       <Button
         variant="secondary"
@@ -378,21 +266,15 @@ export function MobileWorkspaceTabControls({
         className="focus-mode-exit-btn"
         icon={<HelmxIcon name="minimize-2" size={13} />}
         aria-label={exitLabel}
-        title={exitTooltip}
+        title={t('shell.focusMode.exitWithShortcut', { shortcut: formatAltShiftShortcut('F') })}
         data-testid="focus-mode-exit-btn"
-        onClick={() => setFocusMode(false)}
+        onClick={() => actions.setFocusMode(false)}
       >
         <span className="pane-action-label">{exitLabel}</span>
       </Button>
     )
-    if (mobileTabButton === null) return exitButton
-    return (
-      <>
-        {exitButton}
-        {mobileTabButton}
-      </>
-    )
-  }, [focusMode, mobileTabButton, setFocusMode, t])
+    return mobileTabButton === null ? exitButton : <>{exitButton}{mobileTabButton}</>
+  }, [focusMode, mobileTabButton, actions, t])
 
   const switcherLabels = useMemo<TabSwitcherDialogLabels>(
     () => ({
@@ -412,21 +294,12 @@ export function MobileWorkspaceTabControls({
 
   const switcherModes = useMemo<ReadonlyArray<TabSwitcherModeTab>>(
     () => [
-      {
-        id: 'tabs',
-        label: t('shell.tabs.modeTabs'),
-        count: tabCount,
-      },
+      { id: 'tabs', label: t('shell.tabs.modeTabs'), count: tabCount },
       {
         id: 'activity',
         label: t('shell.tabs.modeActivity'),
         count: activityCount,
-        ...(activitySummary.highestTone !== null
-          ? {
-              statusTone: activitySummary.highestTone,
-              statusLabel: activitySummary.summaryText,
-            }
-          : {}),
+        ...(activitySummary.highestTone !== null ? { statusTone: activitySummary.highestTone, statusLabel: activitySummary.summaryText } : {}),
       },
     ],
     [t, tabCount, activityCount, activitySummary.highestTone, activitySummary.summaryText],
@@ -450,99 +323,41 @@ export function MobileWorkspaceTabControls({
     [newTopicProfileId, handleNewTopic, t],
   )
 
-  const activeTabItem = useMemo(
-    () => workspaceTabs.strip.tabs.find((tab) => tab.key === workspaceTabs.strip.activeKey),
-    [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey],
-  )
-  const canMoveActiveToRight =
-    activeTabItem !== undefined && activeTabItem.fixed !== true && workspaceTabs.strip.tabs.length > 1
+  const activeTabItem = useMemo(() => tabs.find((tab) => tab.key === activeKey), [tabs, activeKey])
+  const canMoveActiveToRight = activeTabItem !== undefined && activeTabItem.fixed !== true && tabCount > 1
   const canExpandCollapsedRight = !rightOpen && rightStage.tabs.length > 0
 
   const menuItems = useMemo<ReactNode>(() => {
     const hasBatchClose = hasClosableOthers || hasClosableAll
-    const hasLeadingActions = canExpandCollapsedRight || canMoveActiveToRight || canReopenClosed
-    if (!focusMode && !hasLeadingActions && !hasBatchClose) return undefined
+    if (!focusMode && !canExpandCollapsedRight && !canMoveActiveToRight && !canReopenClosed && !hasBatchClose) return undefined
+    const closeAnd = (fn: () => void) => () => {
+      setSwitcherOpen(false)
+      fn()
+    }
     return (
       <>
-        {focusMode && (
-          <DropdownMenuItem
-            icon="minimize-2"
-            onSelect={() => {
-              setSwitcherOpen(false)
-              toggleFocusMode()
-            }}
-          >
-            {t('shell.focusMode.exit')}
-          </DropdownMenuItem>
-        )}
+        {focusMode && <DropdownMenuItem icon="minimize-2" onSelect={closeAnd(actions.toggleFocusMode)}>{t('shell.focusMode.exit')}</DropdownMenuItem>}
         {canExpandCollapsedRight && (
-          <DropdownMenuItem
-            icon="panel-right-open"
-            onSelect={() => {
-              setSwitcherOpen(false)
-              expandRightStage()
-            }}
-          >
+          <DropdownMenuItem icon="panel-right-open" onSelect={closeAnd(actions.expandRightStage)}>
             {t('shell.split.expandRight', { count: rightStage.tabs.length })}
           </DropdownMenuItem>
         )}
         {canMoveActiveToRight && (
-          <DropdownMenuItem
-            icon="panel-right"
-            onSelect={() => {
-              setSwitcherOpen(false)
-              moveWorkspaceTabToRightStage()
-            }}
-          >
+          <DropdownMenuItem icon="panel-right" onSelect={closeAnd(() => actions.moveWorkspaceTabToRightStage())}>
             {t('shell.tabs.moveToRightSplit')}
           </DropdownMenuItem>
         )}
         {canReopenClosed && (
-          <DropdownMenuItem
-            icon="rotate-ccw"
-            onSelect={() => {
-              setSwitcherOpen(false)
-              reopenLastClosedWorkspaceTab()
-            }}
-          >
+          <DropdownMenuItem icon="rotate-ccw" onSelect={closeAnd(actions.reopenLastClosedWorkspaceTab)}>
             {t('shell.tabs.reopenClosed')}
           </DropdownMenuItem>
         )}
         {hasBatchClose && <DropdownMenuSeparator />}
-        {hasClosableOthers && (
-          <DropdownMenuItem onSelect={handleSwitcherCloseOthers}>
-            {t('shell.tabs.closeOthers')}
-          </DropdownMenuItem>
-        )}
-        {hasClosableAll && (
-          <DropdownMenuItem
-            onSelect={() => {
-              setSwitcherOpen(false)
-              closeAllWorkspaceTabs()
-            }}
-          >
-            {t('shell.tabs.closeAll')}
-          </DropdownMenuItem>
-        )}
+        {hasClosableOthers && <DropdownMenuItem onSelect={handleCloseOthers}>{t('shell.tabs.closeOthers')}</DropdownMenuItem>}
+        {hasClosableAll && <DropdownMenuItem onSelect={closeAnd(actions.closeAllWorkspaceTabs)}>{t('shell.tabs.closeAll')}</DropdownMenuItem>}
       </>
     )
-  }, [
-    focusMode,
-    canExpandCollapsedRight,
-    canMoveActiveToRight,
-    canReopenClosed,
-    hasClosableOthers,
-    hasClosableAll,
-    toggleFocusMode,
-    expandRightStage,
-    moveWorkspaceTabToRightStage,
-    reopenLastClosedWorkspaceTab,
-    handleSwitcherCloseOthers,
-    closeAllWorkspaceTabs,
-    rightStage.tabs.length,
-    setSwitcherOpen,
-    t,
-  ])
+  }, [focusMode, canExpandCollapsedRight, canMoveActiveToRight, canReopenClosed, hasClosableOthers, hasClosableAll, actions, handleCloseOthers, rightStage.tabs.length, setSwitcherOpen, t])
 
   return (
     <ScreenTopbarTrailingContext.Provider value={topbarTrailing}>
@@ -557,19 +372,14 @@ export function MobileWorkspaceTabControls({
           onModeChange={(modeId) => setActiveMode(modeId === 'activity' ? 'activity' : 'tabs')}
           customBody={
             activeMode === 'activity' ? (
-              <GlobalActivityList
-                summary={activitySummary}
-                onSelectItem={handleSelectActivityItem}
-                allowSplit={false}
-                autoFocusSearch={false}
-              />
+              <GlobalActivityList summary={activitySummary} onSelectItem={handleSelectActivityItem} allowSplit={false} autoFocusSearch={false} />
             ) : undefined
           }
-          items={workspaceTabs.strip.tabs}
-          activeKey={workspaceTabs.strip.activeKey}
-          onActivate={activateWorkspaceTab}
-          onClose={handleSwitcherCloseTab}
-          onPin={pinWorkspaceTab}
+          items={tabs}
+          activeKey={activeKey}
+          onActivate={actions.activateWorkspaceTab}
+          onClose={handleCloseTab}
+          onPin={actions.pinWorkspaceTab}
           headerActions={activeMode === 'activity' ? undefined : headerActions}
           menuItems={activeMode === 'activity' ? undefined : menuItems}
           groups={tabGroups}

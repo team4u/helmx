@@ -1,13 +1,3 @@
-/**
- * Pure state machine for sidebar conversation row touch gestures (zero React dependencies):
- * - Long press (~480ms without moving > 8px) opens the unified quick-action menu;
- * - Horizontal left swipe past threshold archives the conversation;
- * - Horizontal right swipe past threshold toggles persistent pin state;
- * - Direction locking yields immediately to vertical scrolling, ignores system screen edges,
- *   enforces mutual exclusion between long-press and horizontal swipe, and resists accidental
- *   short flicks.
- */
-
 export const ROW_SWIPE_EDGE_GUARD_PX = 20
 export const ROW_SWIPE_LOCK_DISTANCE_PX = 12
 export const ROW_SWIPE_DIRECTION_RATIO = 1.5
@@ -51,33 +41,23 @@ export interface BeginRowTouchGestureInput {
   canLongPress: boolean
 }
 
-export function resolveRowSwipeCommitThreshold(rowWidth: number): number {
-  if (!Number.isFinite(rowWidth) || rowWidth <= 0) return ROW_SWIPE_COMMIT_MIN_PX
-  return Math.max(
-    ROW_SWIPE_COMMIT_MIN_PX,
-    Math.min(ROW_SWIPE_COMMIT_MAX_PX, Math.round(rowWidth * ROW_SWIPE_COMMIT_WIDTH_RATIO)),
-  )
-}
+export const resolveRowSwipeCommitThreshold = (rowWidth: number): number =>
+  !Number.isFinite(rowWidth) || rowWidth <= 0
+    ? ROW_SWIPE_COMMIT_MIN_PX
+    : Math.max(ROW_SWIPE_COMMIT_MIN_PX, Math.min(ROW_SWIPE_COMMIT_MAX_PX, Math.round(rowWidth * ROW_SWIPE_COMMIT_WIDTH_RATIO)))
 
-function clampSwipeOffset(dx: number, direction: RowSwipeDirection, rowWidth: number): number {
-  const signed = direction === 'left' ? Math.min(0, dx) : Math.max(0, dx)
-  const abs = Math.abs(signed)
-  const threshold = resolveRowSwipeCommitThreshold(rowWidth)
-  if (abs <= threshold) {
-    return direction === 'left' ? -abs : abs
-  }
-  const extra = abs - threshold
-  const damped = Math.min(ROW_SWIPE_MAX_OFFSET_PX, threshold + extra * 0.35)
-  return direction === 'left' ? -damped : damped
+function clampSwipeOffset(dx: number, dir: RowSwipeDirection, rowWidth: number): number {
+  const abs = Math.abs(dir === 'left' ? Math.min(0, dx) : Math.max(0, dx))
+  const th = resolveRowSwipeCommitThreshold(rowWidth)
+  const val = abs <= th ? abs : Math.min(ROW_SWIPE_MAX_OFFSET_PX, th + (abs - th) * 0.35)
+  return dir === 'left' ? -val : val
 }
 
 export function beginRowTouchGesture(input: BeginRowTouchGestureInput): RowTouchGestureSession | null {
   const { x, y, timeMs, viewportWidth, rowWidth, canSwipeLeft, canSwipeRight, canLongPress } = input
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null
-  const inEdgeGuard =
-    x < ROW_SWIPE_EDGE_GUARD_PX ||
-    (Number.isFinite(viewportWidth) && viewportWidth > ROW_SWIPE_EDGE_GUARD_PX * 2 && x > viewportWidth - ROW_SWIPE_EDGE_GUARD_PX)
-  const swipeAllowed = !inEdgeGuard && (canSwipeLeft || canSwipeRight)
+  const inEdge = x < ROW_SWIPE_EDGE_GUARD_PX || (Number.isFinite(viewportWidth) && viewportWidth > ROW_SWIPE_EDGE_GUARD_PX * 2 && x > viewportWidth - ROW_SWIPE_EDGE_GUARD_PX)
+  const swipeAllowed = !inEdge && (canSwipeLeft || canSwipeRight)
   if (!swipeAllowed && !canLongPress) return null
   return {
     phase: 'pending',
@@ -97,140 +77,46 @@ export function beginRowTouchGesture(input: BeginRowTouchGestureInput): RowTouch
   }
 }
 
-export function moveRowTouchGesture(
-  session: RowTouchGestureSession,
-  input: { x: number; y: number },
-): RowTouchGestureSession {
-  const { x, y } = input
+export function moveRowTouchGesture(session: RowTouchGestureSession, { x, y }: { x: number; y: number }): RowTouchGestureSession {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return session
   const dx = x - session.startX
   const dy = y - session.startY
   const absDx = Math.abs(dx)
   const absDy = Math.abs(dy)
-  const movedPastLongPressTolerance =
-    session.movedPastLongPressTolerance || Math.hypot(dx, dy) > ROW_LONG_PRESS_MOVE_TOLERANCE_PX
+  const moved = session.movedPastLongPressTolerance || Math.hypot(dx, dy) > ROW_LONG_PRESS_MOVE_TOLERANCE_PX
+  const cancel = (): RowTouchGestureSession => ({ ...session, phase: 'canceled', direction: null, offsetPx: 0, lastX: x, lastY: y, movedPastLongPressTolerance: moved })
 
-  if (session.phase === 'long-pressed' || session.phase === 'canceled') {
-    return { ...session, lastX: x, lastY: y, movedPastLongPressTolerance }
-  }
-
+  if (session.phase === 'long-pressed' || session.phase === 'canceled') return { ...session, lastX: x, lastY: y, movedPastLongPressTolerance: moved }
   if (session.phase === 'pending') {
-    if (!session.swipeAllowed) {
-      return {
-        ...session,
-        phase: movedPastLongPressTolerance ? 'canceled' : 'pending',
-        lastX: x,
-        lastY: y,
-        movedPastLongPressTolerance,
-      }
-    }
-    if (absDy >= ROW_SWIPE_LOCK_DISTANCE_PX && absDy >= absDx) {
-      return {
-        ...session,
-        phase: 'canceled',
-        direction: null,
-        offsetPx: 0,
-        lastX: x,
-        lastY: y,
-        movedPastLongPressTolerance,
-      }
-    }
+    if (!session.swipeAllowed) return { ...session, phase: moved ? 'canceled' : 'pending', lastX: x, lastY: y, movedPastLongPressTolerance: moved }
+    if (absDy >= ROW_SWIPE_LOCK_DISTANCE_PX && absDy >= absDx) return cancel()
     if (absDx >= ROW_SWIPE_LOCK_DISTANCE_PX) {
       if (absDx > absDy * ROW_SWIPE_DIRECTION_RATIO) {
         const direction: RowSwipeDirection = dx < 0 ? 'left' : 'right'
-        const allowed = direction === 'left' ? session.canSwipeLeft : session.canSwipeRight
-        if (!allowed) {
-          return {
-            ...session,
-            phase: 'canceled',
-            direction: null,
-            offsetPx: 0,
-            lastX: x,
-            lastY: y,
-            movedPastLongPressTolerance,
-          }
-        }
-        return {
-          ...session,
-          phase: 'locked',
-          direction,
-          offsetPx: clampSwipeOffset(dx, direction, session.rowWidth),
-          lastX: x,
-          lastY: y,
-          movedPastLongPressTolerance: true,
-        }
+        if (!(direction === 'left' ? session.canSwipeLeft : session.canSwipeRight)) return cancel()
+        return { ...session, phase: 'locked', direction, offsetPx: clampSwipeOffset(dx, direction, session.rowWidth), lastX: x, lastY: y, movedPastLongPressTolerance: true }
       }
-      return {
-        ...session,
-        phase: 'canceled',
-        direction: null,
-        offsetPx: 0,
-        lastX: x,
-        lastY: y,
-        movedPastLongPressTolerance,
-      }
+      return cancel()
     }
-    return { ...session, lastX: x, lastY: y, movedPastLongPressTolerance }
+    return { ...session, lastX: x, lastY: y, movedPastLongPressTolerance: moved }
   }
-
-  // phase === 'locked'
-  if (session.direction === null) {
-    return { ...session, phase: 'canceled', offsetPx: 0, lastX: x, lastY: y, movedPastLongPressTolerance }
-  }
+  if (!session.direction) return cancel()
   const sameSide = session.direction === 'left' ? dx <= 0 : dx >= 0
-  if (absDy > absDx || (!sameSide && absDx >= ROW_SWIPE_LOCK_DISTANCE_PX)) {
-    return {
-      ...session,
-      phase: 'canceled',
-      direction: null,
-      offsetPx: 0,
-      lastX: x,
-      lastY: y,
-      movedPastLongPressTolerance,
-    }
-  }
-  return {
-    ...session,
-    offsetPx: clampSwipeOffset(dx, session.direction, session.rowWidth),
-    lastX: x,
-    lastY: y,
-    movedPastLongPressTolerance,
-  }
+  if (absDy > absDx || (!sameSide && absDx >= ROW_SWIPE_LOCK_DISTANCE_PX)) return cancel()
+  return { ...session, offsetPx: clampSwipeOffset(dx, session.direction, session.rowWidth), lastX: x, lastY: y, movedPastLongPressTolerance: moved }
 }
 
-export function triggerRowLongPress(session: RowTouchGestureSession): RowTouchGestureSession | null {
-  if (session.phase !== 'pending' || session.movedPastLongPressTolerance || !session.canLongPress) {
-    return null
-  }
-  return {
-    ...session,
-    phase: 'long-pressed',
-    direction: null,
-    offsetPx: 0,
-  }
-}
+export const triggerRowLongPress = (s: RowTouchGestureSession): RowTouchGestureSession | null =>
+  s.phase === 'pending' && !s.movedPastLongPressTolerance && s.canLongPress ? { ...s, phase: 'long-pressed', direction: null, offsetPx: 0 } : null
 
-export function endRowTouchGesture(
-  session: RowTouchGestureSession,
-  input: { x: number; y: number; hasNonCollapsedSelection: boolean },
-): RowSwipeAction | null {
-  if (session.phase !== 'locked' || session.direction === null || input.hasNonCollapsedSelection) {
-    return null
-  }
-  const dx = input.x - session.startX
-  const dy = input.y - session.startY
-  if (Math.abs(dx) <= Math.abs(dy) * ROW_SWIPE_DIRECTION_RATIO) return null
-  const threshold = resolveRowSwipeCommitThreshold(session.rowWidth)
-  if (session.direction === 'left' && dx <= -threshold && session.canSwipeLeft) {
-    return 'archive'
-  }
-  if (session.direction === 'right' && dx >= threshold && session.canSwipeRight) {
-    return 'toggle-pin'
-  }
+export function endRowTouchGesture(s: RowTouchGestureSession, { x, y, hasNonCollapsedSelection }: { x: number; y: number; hasNonCollapsedSelection: boolean }): RowSwipeAction | null {
+  if (s.phase !== 'locked' || !s.direction || hasNonCollapsedSelection) return null
+  const dx = x - s.startX
+  if (Math.abs(dx) <= Math.abs(y - s.startY) * ROW_SWIPE_DIRECTION_RATIO) return null
+  const th = resolveRowSwipeCommitThreshold(s.rowWidth)
+  if (s.direction === 'left' && dx <= -th && s.canSwipeLeft) return 'archive'
+  if (s.direction === 'right' && dx >= th && s.canSwipeRight) return 'toggle-pin'
   return null
 }
 
-/** Whether a non-zero offset has crossed the action commit threshold. */
-export function isRowSwipePastThreshold(offsetPx: number, rowWidth: number): boolean {
-  return Math.abs(offsetPx) >= resolveRowSwipeCommitThreshold(rowWidth)
-}
+export const isRowSwipePastThreshold = (offsetPx: number, rowWidth: number): boolean => Math.abs(offsetPx) >= resolveRowSwipeCommitThreshold(rowWidth)

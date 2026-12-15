@@ -35,49 +35,19 @@ export function NodeCenter({ isSplit = false, inlineDrawer = false }: NodeCenter
     isSplit, queryKey: 'nodes-query', tabKey: 'nodes-category-tab', defaultTab: 'all',
     tabs: CATEGORY_TABS, parseTab: parseNodeCategoryTab, counts, getLabel,
   })
-  const filteredNodes = useMemo(
-    () => filterNodes(nodes, { query: filters.query, categoryTab: filters.activeTab }),
-    [nodes, filters.query, filters.activeTab],
-  )
+  const filteredNodes = useMemo(() => filterNodes(nodes, { query: filters.query, categoryTab: filters.activeTab }), [nodes, filters.query, filters.activeTab])
 
   return (
     <ResourceCenter
-      dataView="node-center"
-      className={isSplit ? 'node-center is-split' : 'node-center'}
-      icon="cpu"
-      title={t('nodes.title')}
-      toolbarLabel={t('nodes.filterAria')}
-      searchPlaceholder={t('nodes.searchPlaceholder')}
-      searchAriaLabel={t('nodes.searchAria')}
-      clearSearchLabel={t('nodes.searchClear')}
-      resetFiltersLabel={t('nodes.resetFilters')}
-      emptyTitle={t('nodes.emptyTitle')}
-      emptyHint={t('nodes.emptyHint')}
+      dataView="node-center" className={isSplit ? 'node-center is-split' : 'node-center'} icon="cpu" title={t('nodes.title')}
+      toolbarLabel={t('nodes.filterAria')} searchPlaceholder={t('nodes.searchPlaceholder')} searchAriaLabel={t('nodes.searchAria')}
+      clearSearchLabel={t('nodes.searchClear')} resetFiltersLabel={t('nodes.resetFilters')}
+      emptyTitle={t('nodes.emptyTitle')} emptyHint={t('nodes.emptyHint')}
       {...filters.resourceProps}
-      actions={
-        <ToolbarAction
-          variant="primary"
-          icon="plus"
-          onClick={nav.openCreate}
-          title={t('nodes.connectTitle')}
-          label={t('nodes.connect')}
-        />
-      }
-      overlays={
-        <NodeDetailDrawer
-          node={nav.isCreating ? null : nav.selectedItem}
-          open={nav.isDrawerOpen}
-          isNew={nav.isCreating}
-          onClose={nav.close}
-          onRefresh={refreshNodes}
-          inline={inlineDrawer}
-        />
-      }
-      items={filteredNodes}
-      getItemKey={(node) => node.id}
-      renderItem={(node) => (
-        <NodeCard node={node} selected={nav.selectedId === node.id} onSelect={() => nav.select(node.id)} />
-      )}
+      actions={<ToolbarAction variant="primary" icon="plus" onClick={nav.openCreate} title={t('nodes.connectTitle')} label={t('nodes.connect')} />}
+      overlays={<NodeDetailDrawer node={nav.isCreating ? null : nav.selectedItem} open={nav.isDrawerOpen} isNew={nav.isCreating} onClose={nav.close} onRefresh={refreshNodes} inline={inlineDrawer} />}
+      items={filteredNodes} getItemKey={(n) => n.id}
+      renderItem={(n) => <NodeCard node={n} selected={nav.selectedId === n.id} onSelect={() => nav.select(n.id)} />}
     />
   )
 }

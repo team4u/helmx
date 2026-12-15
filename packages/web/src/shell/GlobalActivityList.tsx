@@ -1,29 +1,4 @@
-/**
- * Mobile Global Activity list UI (`@helmx/web`), mounted inside the mobile
- * `<TabSwitcherDialog>` Activity segment (desktop Global Activity lives
- * directly inside `<OmniboxModal>`'s `activity` scope).
- *
- * Follows Helmx UI HIG strictly:
- * - Adaptive bucket headers (`needs_attention` > `unread_done` > `running`) only when
- *   `>= 2` buckets and `>= 4` items are visible;
- * - Right-aligned `<StatusLight>` at a constant distance from the row edge;
- * - Optional inline preview (`allowPreview={true}`) reusing `<OmniboxItemPreview>`
- *   with a Back button so mobile shares the exact same conversation/plugin preview;
- * - Sibling trailing action `<IconButton>`s (zero nested interactive elements);
- * - Composite `:has(.activity-list-item:focus-visible)` focus delegation and
- *   `useArrowItemNavigation` roving keyboard support;
- * - Frameless `<SearchBox>` only when `items.length >= searchThreshold` (default `8`),
- *   never auto-focused on mobile/coarse viewports.
- */
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
-} from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import {
   Button,
   createNavigableItemHandlers,
@@ -38,22 +13,11 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useConversations, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
-import {
-  resolveOmniboxItemDismissAction,
-  type OmniboxDismissIndicatorAction,
-} from '../omnibox/item-helpers.js'
+import { resolveOmniboxItemDismissAction, type OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
 import { OmniboxItemPreview } from '../omnibox/OmniboxItemPreview.js'
 import type { OmniboxItem } from '../omnibox/types.js'
-import {
-  executeMarkAllDoneActivityRead,
-  executeOmniboxDismissAction,
-} from './activity-dismiss.js'
-import {
-  buildActivityScopeOmniboxItem,
-  type GlobalActivityGroup,
-  type GlobalActivityItem,
-  type GlobalActivitySummary,
-} from './activity-model.js'
+import { executeMarkAllDoneActivityRead, executeOmniboxDismissAction } from './activity-dismiss.js'
+import { buildActivityScopeOmniboxItem, type GlobalActivityGroup, type GlobalActivityItem, type GlobalActivitySummary } from './activity-model.js'
 import { isModModifier } from './shortcuts-model.js'
 
 export interface GlobalActivityListProps {
@@ -68,136 +32,12 @@ export interface GlobalActivityListProps {
 
 function isMobileOrCoarseViewport(): boolean {
   if (typeof window === 'undefined') return true
-  if (typeof window.matchMedia === 'function') {
-    if (window.matchMedia('(pointer: coarse)').matches) return true
-    if (window.matchMedia('(max-width: 680px)').matches) return true
-  }
-  if (typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 680) {
-    return true
-  }
-  return false
+  if (typeof window.matchMedia === 'function' && (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(max-width: 680px)').matches)) return true
+  return typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 680
 }
 
-function matchesActivityQuery(item: GlobalActivityItem, normalizedQuery: string): boolean {
-  if (item.title.toLowerCase().includes(normalizedQuery)) return true
-  if (item.sourceLabel.toLowerCase().includes(normalizedQuery)) return true
-  if (item.statusLabel.toLowerCase().includes(normalizedQuery)) return true
-  if (item.detail !== undefined && item.detail.toLowerCase().includes(normalizedQuery)) return true
-  if (item.metaText !== undefined && item.metaText.toLowerCase().includes(normalizedQuery)) return true
-  return false
-}
-
-function GlobalActivityRow({
-  item,
-  allowSplit,
-  allowPreview,
-  dismissAction,
-  dismissLabel,
-  onSelectItem,
-  onPreviewItem,
-  onDismissItem,
-  openCueLabel,
-  splitActionLabel,
-  previewActionLabel,
-}: {
-  item: GlobalActivityItem
-  allowSplit: boolean
-  allowPreview: boolean
-  dismissAction: OmniboxDismissIndicatorAction | null
-  dismissLabel?: string
-  onSelectItem: (item: GlobalActivityItem, options?: { split?: boolean }) => void
-  onPreviewItem: (item: GlobalActivityItem) => void
-  onDismissItem: (item: GlobalActivityItem, action: OmniboxDismissIndicatorAction) => void
-  openCueLabel: string
-  splitActionLabel: string
-  previewActionLabel: string
-}): ReactNode {
-  const navHandlers = createNavigableItemHandlers({
-    onOpen: () => onSelectItem(item),
-    ...(allowSplit ? { onOpenSplit: () => onSelectItem(item, { split: true }) } : {}),
-  })
-  const secondaryText =
-    item.detail !== undefined && item.detail !== ''
-      ? `${item.sourceLabel} · ${item.detail}`
-      : `${item.sourceLabel} · ${item.statusLabel}`
-
-  return (
-    <div
-      role="listitem"
-      className="activity-list-row"
-      data-activity-id={item.id}
-      data-activity-bucket={item.bucket}
-      data-status-tone={item.statusTone}
-    >
-      <button
-        type="button"
-        className="activity-list-item"
-        onClick={navHandlers.buttonHandlers.onClick}
-        onDoubleClick={navHandlers.buttonHandlers.onDoubleClick}
-        onMouseDown={navHandlers.buttonHandlers.onMouseDown}
-        onAuxClick={navHandlers.buttonHandlers.onAuxClick}
-        onKeyDown={navHandlers.buttonHandlers.onKeyDown}
-      >
-        <HelmxIcon name={item.icon} size={14} className="activity-list-icon" />
-        <span className="activity-list-main">
-          <span className="activity-list-line1">
-            <span className="activity-list-title">{item.title}</span>
-            {item.metaText !== undefined && (
-              <span className="activity-list-meta mono tabular-nums">{item.metaText}</span>
-            )}
-            {item.openTabKey !== null && (
-              <span className="activity-list-open-cue">{openCueLabel}</span>
-            )}
-          </span>
-          <span className="activity-list-line2">{secondaryText}</span>
-        </span>
-        <span className="activity-list-status">
-          <StatusLight
-            tone={item.statusTone}
-            size="sm"
-            decorative
-            title={item.statusLabel}
-          />
-        </span>
-      </button>
-      {dismissAction !== null && dismissLabel !== undefined && (
-        <IconButton
-          variant="ghost"
-          size="xs"
-          icon={<HelmxIcon name="check" size={12} />}
-          className="activity-list-dismiss-btn"
-          data-activity-dismiss-btn={item.id}
-          aria-label={dismissLabel}
-          title={dismissLabel}
-          onClick={() => onDismissItem(item, dismissAction)}
-        />
-      )}
-      {allowPreview && (
-        <IconButton
-          variant="ghost"
-          size="xs"
-          icon={<HelmxIcon name="eye" size={12} />}
-          className="activity-list-preview-btn"
-          data-activity-preview-btn={item.id}
-          aria-label={previewActionLabel}
-          title={previewActionLabel}
-          onClick={() => onPreviewItem(item)}
-        />
-      )}
-      {allowSplit && (
-        <IconButton
-          variant="ghost"
-          size="xs"
-          icon={<HelmxIcon name="panel-right" size={12} />}
-          className="activity-list-split-btn"
-          aria-label={splitActionLabel}
-          title={splitActionLabel}
-          onClick={() => onSelectItem(item, { split: true })}
-        />
-      )}
-    </div>
-  )
-}
+const matchesActivityQuery = (item: GlobalActivityItem, q: string): boolean =>
+  [item.title, item.sourceLabel, item.statusLabel, item.detail, item.metaText].some((s) => s?.toLowerCase().includes(q))
 
 export function GlobalActivityList({
   summary,
@@ -223,55 +63,31 @@ export function GlobalActivityList({
   useEffect(() => {
     setOptimisticDismissedIds((prev) => {
       if (prev.size === 0) return prev
-      const present = new Set(summary.items.map((item) => item.id))
-      let changed = false
-      const next = new Set<string>()
-      for (const id of prev) {
-        if (present.has(id)) next.add(id)
-        else changed = true
-      }
-      return changed ? next : prev
+      const present = new Set(summary.items.map((i) => i.id))
+      const next = new Set([...prev].filter((id) => present.has(id)))
+      return next.size === prev.size ? prev : next
     })
   }, [summary.items])
 
   const itemMetaById = useMemo(() => {
-    const map = new Map<
-      string,
-      { item: GlobalActivityItem; omniboxItem: OmniboxItem; dismissAction: OmniboxDismissIndicatorAction | null }
-    >()
+    const map = new Map<string, { item: GlobalActivityItem; omniboxItem: OmniboxItem; dismissAction: OmniboxDismissIndicatorAction | null }>()
     for (const item of summary.items) {
       const omniboxItem = buildActivityScopeOmniboxItem(item, { conversations, workspaceTabs, t })
-      map.set(item.id, {
-        item,
-        omniboxItem,
-        dismissAction: resolveOmniboxItemDismissAction(omniboxItem),
-      })
+      map.set(item.id, { item, omniboxItem, dismissAction: resolveOmniboxItemDismissAction(omniboxItem) })
     }
     return map
   }, [summary.items, conversations, workspaceTabs, t])
 
   const activeItems = useMemo(
-    () =>
-      optimisticDismissedIds.size === 0
-        ? summary.items
-        : summary.items.filter((item) => !optimisticDismissedIds.has(item.id)),
+    () => (optimisticDismissedIds.size === 0 ? summary.items : summary.items.filter((i) => !optimisticDismissedIds.has(i.id))),
     [summary.items, optimisticDismissedIds],
   )
-
-  const previewMeta = previewItemId !== null && !optimisticDismissedIds.has(previewItemId)
-    ? (itemMetaById.get(previewItemId) ?? null)
-    : null
+  const previewMeta = previewItemId && !optimisticDismissedIds.has(previewItemId) ? (itemMetaById.get(previewItemId) ?? null) : null
   const previewActivityItem = previewMeta?.item ?? null
   const previewOmniboxItem = previewMeta?.omniboxItem ?? null
 
-  useEffect(() => {
-    if (previewItemId !== null && previewActivityItem === null) {
-      setPreviewItemId(null)
-    }
-  }, [previewItemId, previewActivityItem])
+  useEffect(() => { if (previewItemId && !previewActivityItem) setPreviewItemId(null) }, [previewItemId, previewActivityItem])
 
-  // Inline preview intercepts right swipe as "Back to activity list" and shields left swipe
-  // so swiping inside a detail preview never unmounts it by switching modes.
   useHorizontalSwipe(previewRootEl, {
     enabled: previewActivityItem !== null && previewOmniboxItem !== null,
     canSwipeLeft: true,
@@ -282,217 +98,100 @@ export function GlobalActivityList({
 
   const showSearch = activeItems.length >= searchThreshold
   const normalizedQuery = query.trim().toLowerCase()
-
+  useEffect(() => { if (!showSearch && query) setQuery('') }, [showSearch, query])
   useEffect(() => {
-    if (!showSearch && query !== '') {
-      setQuery('')
-    }
-  }, [showSearch, query])
-
-  useEffect(() => {
-    if (!showSearch || !autoFocusSearch || isMobileOrCoarseViewport()) return
-    const input = searchInputRef.current
-    if (input !== null && input.isConnected) {
-      input.focus({ preventScroll: true })
+    if (showSearch && autoFocusSearch && !isMobileOrCoarseViewport() && searchInputRef.current?.isConnected) {
+      searchInputRef.current.focus({ preventScroll: true })
     }
   }, [showSearch, autoFocusSearch])
 
-  const visibleGroups = useMemo<ReadonlyArray<GlobalActivityGroup>>(() => {
-    const filtered: GlobalActivityGroup[] = []
-    for (const group of summary.groups) {
-      const matched = group.items.filter(
-        (item) =>
-          !optimisticDismissedIds.has(item.id) &&
-          (normalizedQuery === '' || matchesActivityQuery(item, normalizedQuery)),
-      )
-      if (matched.length > 0) {
-        filtered.push({ ...group, items: matched })
-      }
-    }
-    return filtered
-  }, [summary.groups, optimisticDismissedIds, normalizedQuery])
-
-  const visibleItems = useMemo<ReadonlyArray<GlobalActivityItem>>(
-    () => visibleGroups.flatMap((group) => group.items),
-    [visibleGroups],
-  )
-
-  const dismissibleDoneItems = useMemo(
+  const visibleGroups = useMemo<ReadonlyArray<GlobalActivityGroup>>(
     () =>
-      visibleItems.filter(
-        (item) => item.bucket === 'unread_done' && (itemMetaById.get(item.id)?.dismissAction ?? null) !== null,
-      ),
+      summary.groups
+        .map((g) => ({ ...g, items: g.items.filter((i) => !optimisticDismissedIds.has(i.id) && (!normalizedQuery || matchesActivityQuery(i, normalizedQuery))) }))
+        .filter((g) => g.items.length > 0),
+    [summary.groups, optimisticDismissedIds, normalizedQuery],
+  )
+  const visibleItems = useMemo(() => visibleGroups.flatMap((g) => g.items), [visibleGroups])
+  const dismissibleDoneItems = useMemo(
+    () => visibleItems.filter((i) => i.bucket === 'unread_done' && (itemMetaById.get(i.id)?.dismissAction ?? null) !== null),
     [visibleItems, itemMetaById],
   )
-
   const showGroupHeaders = visibleGroups.length >= 2 && visibleItems.length >= 4
+
+  const addDismissed = (ids: Iterable<string>) => setOptimisticDismissedIds((prev) => { const next = new Set(prev); for (const id of ids) next.add(id); return next })
+  const removeDismissed = (ids: Iterable<string>) => setOptimisticDismissedIds((prev) => { const next = new Set(prev); for (const id of ids) next.delete(id); return next.size === prev.size ? prev : next })
 
   const handleDismissItem = useCallback(
     (item: GlobalActivityItem, action: OmniboxDismissIndicatorAction) => {
-      setOptimisticDismissedIds((prev) => {
-        if (prev.has(item.id)) return prev
-        const next = new Set(prev)
-        next.add(item.id)
-        return next
-      })
-      void executeOmniboxDismissAction(action, {
-        conversations,
-        invokePluginAction,
-        pushNotice,
-        t,
-      }).then((ok) => {
-        if (!ok) {
-          setOptimisticDismissedIds((prev) => {
-            if (!prev.has(item.id)) return prev
-            const next = new Set(prev)
-            next.delete(item.id)
-            return next
-          })
-        }
-      })
+      addDismissed([item.id])
+      void executeOmniboxDismissAction(action, { conversations, invokePluginAction, pushNotice, t }).then((ok) => { if (!ok) removeDismissed([item.id]) })
     },
     [conversations, invokePluginAction, pushNotice, t],
   )
 
   const handleMarkAllDoneRead = useCallback(async () => {
     if (markAllPending || dismissibleDoneItems.length === 0) return
-    const targetIds = dismissibleDoneItems.map((item) => item.id)
-    const visibleDoneIdSet = new Set(targetIds)
-    const omniboxIdToActivityId = new Map<string, string>()
-    const allActiveOmniboxItems: OmniboxItem[] = []
+    const targetIds = dismissibleDoneItems.map((i) => i.id)
+    const visibleDoneSet = new Set(targetIds)
+    const omniboxToActId = new Map<string, string>()
+    const allOmniboxItems: OmniboxItem[] = []
     for (const item of activeItems) {
-      if (item.bucket === 'unread_done' && !visibleDoneIdSet.has(item.id)) continue
+      if (item.bucket === 'unread_done' && !visibleDoneSet.has(item.id)) continue
       const meta = itemMetaById.get(item.id)
-      if (meta === undefined) continue
-      allActiveOmniboxItems.push(meta.omniboxItem)
-      omniboxIdToActivityId.set(meta.omniboxItem.id, item.id)
+      if (!meta) continue
+      allOmniboxItems.push(meta.omniboxItem)
+      omniboxToActId.set(meta.omniboxItem.id, item.id)
     }
-
     setMarkAllPending(true)
-    setOptimisticDismissedIds((prev) => {
-      const next = new Set(prev)
-      for (const id of targetIds) next.add(id)
-      return next
-    })
+    addDismissed(targetIds)
     try {
-      const failedOmniboxIds = await executeMarkAllDoneActivityRead(allActiveOmniboxItems, {
-        conversations,
-        invokePluginAction,
-        pushNotice,
-        t,
-      })
-      if (failedOmniboxIds.length > 0) {
-        const failedActivityIds = failedOmniboxIds
-          .map((id) => omniboxIdToActivityId.get(id))
-          .filter((id): id is string => id !== undefined)
-        if (failedActivityIds.length > 0) {
-          setOptimisticDismissedIds((prev) => {
-            const next = new Set(prev)
-            for (const id of failedActivityIds) next.delete(id)
-            return next
-          })
-        }
-      }
-    } finally {
-      setMarkAllPending(false)
-    }
+      const failed = await executeMarkAllDoneActivityRead(allOmniboxItems, { conversations, invokePluginAction, pushNotice, t })
+      if (failed.length > 0) removeDismissed(failed.map((id) => omniboxToActId.get(id)).filter((id): id is string => id !== undefined))
+    } finally { setMarkAllPending(false) }
   }, [markAllPending, dismissibleDoneItems, activeItems, itemMetaById, conversations, invokePluginAction, pushNotice, t])
 
-  const rowActionSelector = [
-    '.activity-list-dismiss-btn',
-    ...(allowPreview ? ['.activity-list-preview-btn'] : []),
-    ...(allowSplit ? ['.activity-list-split-btn'] : []),
-  ].join(', ')
-
+  const rowActionSelector = ['.activity-list-dismiss-btn', ...(allowPreview ? ['.activity-list-preview-btn'] : []), ...(allowSplit ? ['.activity-list-split-btn'] : [])].join(', ')
   const arrowNav = useArrowItemNavigation<HTMLDivElement>({
     itemSelector: '.activity-list-item',
     rowSelector: '.activity-list-row',
-    ...(rowActionSelector !== undefined ? { rowActionSelector } : {}),
+    rowActionSelector,
     orientation: 'vertical',
     roving: true,
     enabled: visibleItems.length > 0 && previewOmniboxItem === null,
   })
 
-  const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
-    if (isImeComposingEvent(event)) return
-    if (event.key === 'ArrowDown') {
+  const handleSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (isImeComposingEvent(e)) return
+    if (e.key === 'ArrowDown') {
       const first = arrowNav.containerRef.current?.querySelector<HTMLElement>('.activity-list-item')
-      if (first !== null && first !== undefined) {
-        event.preventDefault()
-        first.focus()
-      }
-      return
-    }
-    if (event.key === 'ArrowUp') {
+      if (first) { e.preventDefault(); first.focus() }
+    } else if (e.key === 'ArrowUp') {
       const items = arrowNav.containerRef.current?.querySelectorAll<HTMLElement>('.activity-list-item')
-      const last = items !== undefined && items.length > 0 ? items[items.length - 1] : undefined
-      if (last !== undefined) {
-        event.preventDefault()
-        last.focus()
-      }
-      return
-    }
-    if (event.key === 'Enter' && !event.altKey && !event.shiftKey) {
-      const firstItem = visibleItems[0]
-      if (firstItem !== undefined) {
-        if (!event.ctrlKey && !event.metaKey) {
-          event.preventDefault()
-          onSelectItem(firstItem)
-          return
-        }
-        if (allowSplit && isModModifier(event)) {
-          event.preventDefault()
-          onSelectItem(firstItem, { split: true })
-          return
-        }
-      }
-      return
-    }
-    if (event.key === 'Escape' && query !== '') {
-      event.preventDefault()
-      event.stopPropagation()
-      setQuery('')
+      const last = items?.length ? items[items.length - 1] : undefined
+      if (last) { e.preventDefault(); last.focus() }
+    } else if (e.key === 'Enter' && !e.altKey && !e.shiftKey && visibleItems[0]) {
+      if (!e.ctrlKey && !e.metaKey) { e.preventDefault(); onSelectItem(visibleItems[0]) }
+      else if (allowSplit && isModModifier(e)) { e.preventDefault(); onSelectItem(visibleItems[0], { split: true }) }
+    } else if (e.key === 'Escape' && query) {
+      e.preventDefault(); e.stopPropagation(); setQuery('')
     }
   }
 
-  const handleListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (
-      showSearch &&
-      event.key === 'ArrowUp' &&
-      !event.altKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.shiftKey &&
-      !isImeComposingEvent(event)
-    ) {
-      const firstItem = arrowNav.containerRef.current?.querySelector<HTMLElement>('.activity-list-item')
-      const firstRow = firstItem?.closest('.activity-list-row')
-      if (
-        firstRow !== null &&
-        firstRow !== undefined &&
-        event.target instanceof Element &&
-        firstRow.contains(event.target)
-      ) {
-        const input = searchInputRef.current
-        if (input !== null && input.isConnected) {
-          event.preventDefault()
-          input.focus({ preventScroll: true })
-          return
-        }
+  const handleListKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (showSearch && e.key === 'ArrowUp' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !isImeComposingEvent(e)) {
+      const firstRow = arrowNav.containerRef.current?.querySelector<HTMLElement>('.activity-list-item')?.closest('.activity-list-row')
+      if (firstRow && e.target instanceof Element && firstRow.contains(e.target) && searchInputRef.current?.isConnected) {
+        e.preventDefault(); searchInputRef.current.focus({ preventScroll: true }); return
       }
     }
-    arrowNav.onKeyDown(event)
+    arrowNav.onKeyDown(e)
   }
 
-  const openCueLabel = t('shell.activity.openCue')
-
-  if (previewActivityItem !== null && previewOmniboxItem !== null) {
+  const rootClass = className ? `activity-list-root ${className}` : 'activity-list-root'
+  if (previewActivityItem && previewOmniboxItem) {
     return (
-      <div
-        ref={setPreviewRootEl}
-        className={className ? `activity-list-root ${className}` : 'activity-list-root'}
-        data-testid="global-activity-list"
-      >
+      <div ref={setPreviewRootEl} className={rootClass} data-testid="global-activity-list">
         <OmniboxItemPreview
           key={previewOmniboxItem.id}
           item={previewOmniboxItem}
@@ -504,142 +203,90 @@ export function GlobalActivityList({
           onClose={() => setPreviewItemId(null)}
           onDismissIndicator={(omniboxItem) => {
             const action = resolveOmniboxItemDismissAction(omniboxItem)
-            if (action === null || dismissPending) return
+            if (!action || dismissPending) return
             const dismissingId = previewActivityItem.id
             setDismissPending(true)
-            setOptimisticDismissedIds((prev) => {
-              const next = new Set(prev)
-              next.add(dismissingId)
-              return next
-            })
-            void executeOmniboxDismissAction(action, {
-              conversations,
-              invokePluginAction,
-              pushNotice,
-              t,
-            }).then((ok) => {
+            addDismissed([dismissingId])
+            void executeOmniboxDismissAction(action, { conversations, invokePluginAction, pushNotice, t }).then((ok) => {
               setDismissPending(false)
-              if (ok) {
-                setPreviewItemId(null)
-              } else {
-                setOptimisticDismissedIds((prev) => {
-                  const next = new Set(prev)
-                  next.delete(dismissingId)
-                  return next
-                })
-              }
+              if (ok) setPreviewItemId(null)
+              else removeDismissed([dismissingId])
             })
           }}
-          onExecute={(_omniboxItem, options) => {
-            setPreviewItemId(null)
-            onSelectItem(previewActivityItem, options?.forceSplit ? { split: true } : undefined)
-          }}
+          onExecute={(_item, opts) => { setPreviewItemId(null); onSelectItem(previewActivityItem, opts?.forceSplit ? { split: true } : undefined) }}
         />
       </div>
     )
   }
 
-  const markAllDoneReadButton =
-    dismissibleDoneItems.length > 0 ? (
-      <Button
-        variant="inline"
-        size="xs"
-        icon={<HelmxIcon name="check" size={11} />}
-        pending={markAllPending}
-        className="activity-list-mark-all-btn"
-        data-activity-mark-all-read="true"
-        onClick={() => void handleMarkAllDoneRead()}
-      >
-        {t('shell.activity.markAllDoneRead')}
-      </Button>
-    ) : null
+  const markAllBtn = dismissibleDoneItems.length > 0 ? (
+    <Button variant="inline" size="xs" icon={<HelmxIcon name="check" size={11} />} pending={markAllPending} className="activity-list-mark-all-btn" data-activity-mark-all-read="true" onClick={() => void handleMarkAllDoneRead()}>
+      {t('shell.activity.markAllDoneRead')}
+    </Button>
+  ) : null
 
-  const renderActivityRow = (item: GlobalActivityItem): ReactNode => {
+  const openCueLabel = t('shell.activity.openCue')
+  const renderRow = (item: GlobalActivityItem): ReactNode => {
     const dismissAction = itemMetaById.get(item.id)?.dismissAction ?? null
-    const dismissLabel = dismissAction !== null ? t(dismissAction.labelKey) : undefined
+    const dismissLabel = dismissAction ? t(dismissAction.labelKey) : undefined
+    const nav = createNavigableItemHandlers({ onOpen: () => onSelectItem(item), ...(allowSplit ? { onOpenSplit: () => onSelectItem(item, { split: true }) } : {}) })
+    const previewLabel = t('shell.activity.previewAction', { title: item.title })
+    const splitLabel = t('shell.activity.splitAction', { title: item.title })
     return (
-      <GlobalActivityRow
-        key={item.id}
-        item={item}
-        allowSplit={allowSplit}
-        allowPreview={allowPreview}
-        dismissAction={dismissAction}
-        dismissLabel={dismissLabel}
-        onSelectItem={onSelectItem}
-        onPreviewItem={(target) => setPreviewItemId(target.id)}
-        onDismissItem={handleDismissItem}
-        openCueLabel={openCueLabel}
-        splitActionLabel={t('shell.activity.splitAction', { title: item.title })}
-        previewActionLabel={t('shell.activity.previewAction', { title: item.title })}
-      />
+      <div key={item.id} role="listitem" className="activity-list-row" data-activity-id={item.id} data-activity-bucket={item.bucket} data-status-tone={item.statusTone}>
+        <button type="button" className="activity-list-item" {...nav.buttonHandlers}>
+          <HelmxIcon name={item.icon} size={14} className="activity-list-icon" />
+          <span className="activity-list-main">
+            <span className="activity-list-line1">
+              <span className="activity-list-title">{item.title}</span>
+              {item.metaText !== undefined && <span className="activity-list-meta mono tabular-nums">{item.metaText}</span>}
+              {item.openTabKey !== null && <span className="activity-list-open-cue">{openCueLabel}</span>}
+            </span>
+            <span className="activity-list-line2">{`${item.sourceLabel} · ${item.detail || item.statusLabel}`}</span>
+          </span>
+          <span className="activity-list-status"><StatusLight tone={item.statusTone} size="sm" decorative title={item.statusLabel} /></span>
+        </button>
+        {dismissAction && dismissLabel && (
+          <IconButton variant="ghost" size="xs" icon={<HelmxIcon name="check" size={12} />} className="activity-list-dismiss-btn" data-activity-dismiss-btn={item.id} aria-label={dismissLabel} title={dismissLabel} onClick={() => handleDismissItem(item, dismissAction)} />
+        )}
+        {allowPreview && (
+          <IconButton variant="ghost" size="xs" icon={<HelmxIcon name="eye" size={12} />} className="activity-list-preview-btn" data-activity-preview-btn={item.id} aria-label={previewLabel} title={previewLabel} onClick={() => setPreviewItemId(item.id)} />
+        )}
+        {allowSplit && (
+          <IconButton variant="ghost" size="xs" icon={<HelmxIcon name="panel-right" size={12} />} className="activity-list-split-btn" aria-label={splitLabel} title={splitLabel} onClick={() => onSelectItem(item, { split: true })} />
+        )}
+      </div>
     )
   }
 
   return (
-    <div
-      className={className ? `activity-list-root ${className}` : 'activity-list-root'}
-      data-testid="global-activity-list"
-    >
+    <div className={rootClass} data-testid="global-activity-list">
       {showSearch && (
         <div className="activity-list-search">
-          <SearchBox
-            surface="frameless"
-            size="sm"
-            value={query}
-            onChange={setQuery}
-            placeholder={t('shell.activity.searchPlaceholder')}
-            ariaLabel={t('shell.activity.searchPlaceholder')}
-            inputRef={searchInputRef}
-            onKeyDown={handleSearchKeyDown}
-          />
+          <SearchBox surface="frameless" size="sm" value={query} onChange={setQuery} placeholder={t('shell.activity.searchPlaceholder')} ariaLabel={t('shell.activity.searchPlaceholder')} inputRef={searchInputRef} onKeyDown={handleSearchKeyDown} />
         </div>
       )}
-
       {activeItems.length === 0 ? (
-        <div className="activity-list-empty">
-          <EmptyState
-            compact
-            icon="check-circle"
-            title={t('shell.activity.emptyTitle')}
-            hint={t('shell.activity.emptyDesc')}
-          />
-        </div>
+        <div className="activity-list-empty"><EmptyState compact icon="check-circle" title={t('shell.activity.emptyTitle')} hint={t('shell.activity.emptyDesc')} /></div>
       ) : visibleItems.length === 0 ? (
-        <div className="activity-list-empty">
-          <EmptyState compact title={t('shell.activity.noMatches')} />
-        </div>
+        <div className="activity-list-empty"><EmptyState compact title={t('shell.activity.noMatches')} /></div>
       ) : (
-        <div
-          ref={arrowNav.containerRef}
-          role="list"
-          aria-label={t('shell.activity.title')}
-          className="activity-list-scroll"
-          onKeyDown={handleListKeyDown}
-          onFocusCapture={arrowNav.onFocusCapture}
-        >
-          {!showGroupHeaders && markAllDoneReadButton !== null && (
-            <div className="activity-list-actions-bar">
-              {markAllDoneReadButton}
-            </div>
-          )}
+        <div ref={arrowNav.containerRef} role="list" aria-label={t('shell.activity.title')} className="activity-list-scroll" onKeyDown={handleListKeyDown} onFocusCapture={arrowNav.onFocusCapture}>
+          {!showGroupHeaders && markAllBtn && <div className="activity-list-actions-bar">{markAllBtn}</div>}
           {showGroupHeaders
-            ? visibleGroups.map((group) => (
-                <div
-                  key={group.bucket}
-                  className="activity-list-group"
-                  data-activity-group={group.bucket}
-                >
+            ? visibleGroups.map((g) => (
+                <div key={g.bucket} className="activity-list-group" data-activity-group={g.bucket}>
                   <div className="activity-list-group-header">
-                    <span className="activity-list-group-label">{group.label}</span>
+                    <span className="activity-list-group-label">{g.label}</span>
                     <span className="activity-list-group-trailing">
-                      {group.bucket === 'unread_done' && markAllDoneReadButton}
-                      <span className="activity-list-group-count tabular-nums">{group.items.length}</span>
+                      {g.bucket === 'unread_done' && markAllBtn}
+                      <span className="activity-list-group-count tabular-nums">{g.items.length}</span>
                     </span>
                   </div>
-                  {group.items.map(renderActivityRow)}
+                  {g.items.map(renderRow)}
                 </div>
               ))
-            : visibleItems.map(renderActivityRow)}
+            : visibleItems.map(renderRow)}
         </div>
       )}
     </div>

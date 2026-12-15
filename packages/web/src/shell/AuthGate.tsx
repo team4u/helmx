@@ -18,32 +18,20 @@ export function AuthGate() {
   const isSetup = !authConfigured
   const themeLabel =
     themePreference === 'system'
-      ? t('shell.auth.themeSystem', {
-          current: t(theme === 'dark' ? 'shell.theme.currentDark' : 'shell.theme.currentLight'),
-        })
-      : themePreference === 'light'
-        ? t('shell.auth.themeLight')
-        : t('shell.auth.themeDark')
+      ? t('shell.auth.themeSystem', { current: t(theme === 'dark' ? 'shell.theme.currentDark' : 'shell.theme.currentLight') })
+      : t(themePreference === 'light' ? 'shell.auth.themeLight' : 'shell.auth.themeDark')
+  const themeIcon = themePreference === 'system' ? 'monitor' : themePreference === 'light' ? 'sun' : 'moon'
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     setError(null)
-    if (isSetup && password.length < 8) {
-      setError(t('shell.auth.passwordMin'))
-      return
-    }
-    if (isSetup && password !== confirm) {
-      setError(t('shell.auth.passwordMismatch'))
-      return
-    }
+    if (isSetup && password.length < 8) return setError(t('shell.auth.passwordMin'))
+    if (isSetup && password !== confirm) return setError(t('shell.auth.passwordMismatch'))
     setSubmitting(true)
     try {
-      const res = isSetup
-        ? await coreRpc.call('auth.setup', { password })
-        : await coreRpc.call('auth.login', { password })
+      const res = await coreRpc.call(isSetup ? 'auth.setup' : 'auth.login', { password })
       await onAuthenticated(res.token)
     } catch (err) {
-      // err.message stays verbatim (server/execution text); only the generic fallback is locale copy.
       setError(err instanceof Error ? err.message : t('shell.auth.failed'))
     } finally {
       setSubmitting(false)
@@ -61,59 +49,33 @@ export function AuthGate() {
                 <span className="auth-gate-title">{t('shell.auth.consoleTitle')}</span>
               </div>
               <Stack direction="horizontal" gap="xs" align="center">
-                <LocaleMenuButton
-                  className="sidebar-locale-toggle"
-                  iconSize={14}
-                  tooltipSide="top"
-                  menuSide="bottom"
-                  menuAlign="end"
-                />
+                <LocaleMenuButton className="sidebar-locale-toggle" iconSize={14} tooltipSide="top" menuSide="bottom" menuAlign="end" />
                 <IconButton
                   variant="ghost"
                   size="sm"
-                  icon={
-                    <HelmxIcon
-                      name={
-                        themePreference === 'system'
-                          ? 'monitor'
-                          : themePreference === 'light'
-                            ? 'sun'
-                            : 'moon'
-                      }
-                      size={14}
-                    />
-                  }
+                  icon={<HelmxIcon name={themeIcon} size={14} />}
                   label={themeLabel}
                   onClick={toggleTheme}
                 />
               </Stack>
             </div>
-
-            <div className="auth-gate-desc">
-              {isSetup ? t('shell.auth.setupDesc') : t('shell.auth.unlockDesc')}
-            </div>
-
+            <div className="auth-gate-desc">{t(isSetup ? 'shell.auth.setupDesc' : 'shell.auth.unlockDesc')}</div>
             {error && (
               <div className="callout callout-error" role="alert">
                 <HelmxIcon name="alert-circle" size={14} />
                 <span>{error}</span>
               </div>
             )}
-
-            <Field
-              label={isSetup ? t('shell.auth.setPasswordLabel') : t('shell.auth.passwordLabel')}
-              required
-            >
+            <Field label={t(isSetup ? 'shell.auth.setPasswordLabel' : 'shell.auth.passwordLabel')} required>
               <Input
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={isSetup ? t('shell.auth.setPasswordPlaceholder') : t('shell.auth.passwordPlaceholder')}
+                placeholder={t(isSetup ? 'shell.auth.setPasswordPlaceholder' : 'shell.auth.passwordPlaceholder')}
                 autoComplete={isSetup ? 'new-password' : 'current-password'}
                 autoFocus
               />
             </Field>
-
             {isSetup && (
               <Field label={t('shell.auth.confirmLabel')} required>
                 <Input
@@ -125,14 +87,8 @@ export function AuthGate() {
                 />
               </Field>
             )}
-
-            <Button
-              type="submit"
-              variant="primary"
-              icon={<HelmxIcon name="lock" size={13} />}
-              pending={submitting}
-            >
-              {submitting ? t('shell.auth.verifying') : isSetup ? t('shell.auth.initialize') : t('shell.auth.unlock')}
+            <Button type="submit" variant="primary" icon={<HelmxIcon name="lock" size={13} />} pending={submitting}>
+              {t(submitting ? 'shell.auth.verifying' : isSetup ? 'shell.auth.initialize' : 'shell.auth.unlock')}
             </Button>
           </Stack>
         </form>

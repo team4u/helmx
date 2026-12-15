@@ -1,23 +1,6 @@
-/**
- * Central standby-stage profile selector (Radix Popover):
- * - renders a static label when only one selectable profile exists or when the
- *   draft is locked (sending / conversation-anchored);
- * - shows a compact search box once candidates exceed STANDBY_PROFILE_SEARCH_THRESHOLD;
- * - responds to panel-scoped `toggle-profile-picker` (second Mod+Shift+O on standby)
- *   and restores focus cleanly to the composer textarea on keyboard/pick close.
- */
+/** Central standby-stage profile selector (Radix Popover). */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import {
-  EmptyState,
-  HelmxIcon,
-  Kbd,
-  Popover,
-  PopoverContent,
-  PopoverHeader,
-  PopoverItem,
-  PopoverTrigger,
-  SearchBox,
-} from '@helmx/ui'
+import { EmptyState, HelmxIcon, Kbd, Popover, PopoverContent, PopoverHeader, PopoverItem, PopoverTrigger, SearchBox } from '@helmx/ui'
 import { usePanelShortcut } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -32,7 +15,7 @@ import {
   isCoarseTouchViewport,
   stepStandbyProfileIndex,
   type StandbyProfileOption,
-} from './standby-model.js'
+} from './conversation-stores.js'
 
 export interface StandbyProfilePickerProps {
   profileId: string
@@ -66,89 +49,43 @@ export function StandbyProfilePicker({
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
-  const interactedOutsideRef = useRef(false)
-  const pickedRef = useRef(false)
+  const flagsRef = useRef({ outside: false, picked: false })
 
   const showSearch = options.length > STANDBY_PROFILE_SEARCH_THRESHOLD
-  const filtered = useMemo(
-    () => (open ? filterStandbyProfileOptions(options, query) : []),
-    [open, options, query],
-  )
-  const filteredKeys = useMemo(
-    () => filtered.map((opt) => opt.profileId).join('\0'),
-    [filtered],
-  )
+  const filtered = useMemo(() => (open ? filterStandbyProfileOptions(options, query) : []), [open, options, query])
+  const filteredKeys = useMemo(() => filtered.map((o) => o.profileId).join('\0'), [filtered])
   const latestFilteredRef = useRef(filtered)
   latestFilteredRef.current = filtered
 
+  useEffect(() => { if (!canSwitch) setOpen(false) }, [canSwitch])
+  useEffect(() => { setQuery(''); if (open) flagsRef.current = { outside: false, picked: false } }, [open])
   useEffect(() => {
-    if (!canSwitch) setOpen(false)
-  }, [canSwitch])
-
-  useEffect(() => {
-    setQuery('')
-    if (open) {
-      interactedOutsideRef.current = false
-      pickedRef.current = false
-    }
-  }, [open])
-
-  useEffect(() => {
-    if (!open) {
-      setActiveIndex(-1)
-      return
-    }
-    setActiveIndex(initialStandbyProfileActiveIndex(latestFilteredRef.current, profileId, query))
+    setActiveIndex(open ? initialStandbyProfileActiveIndex(latestFilteredRef.current, profileId, query) : -1)
   }, [open, query, filteredKeys, profileId])
+  useEffect(() => { if (open && activeIndex >= 0) itemRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' }) }, [open, activeIndex])
 
-  useEffect(() => {
-    if (!open || activeIndex < 0) return
-    itemRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' })
-  }, [open, activeIndex])
+  usePanelShortcut(rootRef, 'toggle-profile-picker', () => {
+    if (!canSwitch) { setOpen(false); onFallbackFocusComposer(); return }
+    setOpen((p) => !p)
+  }, panel)
 
-  usePanelShortcut(
-    rootRef,
-    'toggle-profile-picker',
-    () => {
-      if (!canSwitch) {
-        setOpen(false)
-        onFallbackFocusComposer()
-        return
-      }
-      setOpen((prev) => !prev)
-    },
-    panel,
-  )
-
-  const handlePick = (nextProfileId: string): void => {
-    pickedRef.current = true
-    if (nextProfileId !== profileId) {
-      onSelectProfile(nextProfileId, () => setOpen(false))
-      return
-    }
-    setOpen(false)
+  const handlePick = (nextId: string): void => {
+    flagsRef.current.picked = true
+    if (nextId !== profileId) onSelectProfile(nextId, () => setOpen(false))
+    else setOpen(false)
   }
 
-  const handlePopoverKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (isImeComposing(event)) return
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      setActiveIndex((prev) => stepStandbyProfileIndex(prev, filtered.length, 1))
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      setActiveIndex((prev) => stepStandbyProfileIndex(prev, filtered.length, -1))
-    } else if ((event.key === 'Home' || event.key === 'End') && filtered.length > 0) {
-      if (document.activeElement !== searchInputRef.current) {
-        event.preventDefault()
-        setActiveIndex(event.key === 'Home' ? 0 : filtered.length - 1)
-      }
-    } else if (event.key === 'Enter') {
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (isImeComposing(e)) return
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      setActiveIndex((p) => stepStandbyProfileIndex(p, filtered.length, e.key === 'ArrowDown' ? 1 : -1))
+    } else if ((e.key === 'Home' || e.key === 'End') && filtered.length > 0 && document.activeElement !== searchInputRef.current) {
+      e.preventDefault()
+      setActiveIndex(e.key === 'Home' ? 0 : filtered.length - 1)
+    } else if (e.key === 'Enter') {
       const chosen = filtered[activeIndex] ?? (filtered.length === 1 ? filtered[0] : undefined)
-      if (chosen !== undefined) {
-        event.preventDefault()
-        event.stopPropagation()
-        handlePick(chosen.profileId)
-      }
+      if (chosen) { e.preventDefault(); e.stopPropagation(); handlePick(chosen.profileId) }
     }
   }
 
@@ -167,9 +104,7 @@ export function StandbyProfilePicker({
               type="button"
               className="agent-standby-profile-trigger"
               aria-label={t('composer.standby.switchProfileAria', { name: label })}
-              title={t('composer.standby.switchProfileTitleWithShortcut', {
-                shortcut: formatModShiftShortcut('O'),
-              })}
+              title={t('composer.standby.switchProfileTitleWithShortcut', { shortcut: formatModShiftShortcut('O') })}
               aria-haspopup="dialog"
               aria-expanded={open}
             >
@@ -185,87 +120,47 @@ export function StandbyProfilePicker({
             align="center"
             sideOffset={8}
             className="composer-popover agent-standby-profile-popover"
-            onKeyDown={handlePopoverKeyDown}
-            onOpenAutoFocus={(event) => {
-              event.preventDefault()
-              if (showSearch && !isMobile && !isCoarseTouchViewport()) {
-                searchInputRef.current?.focus({ preventScroll: true })
-              } else {
-                listRef.current?.focus({ preventScroll: true })
-              }
+            onKeyDown={handleKeyDown}
+            onOpenAutoFocus={(e) => {
+              e.preventDefault()
+              if (showSearch && !isMobile && !isCoarseTouchViewport()) searchInputRef.current?.focus({ preventScroll: true })
+              else listRef.current?.focus({ preventScroll: true })
             }}
-            onInteractOutside={() => {
-              interactedOutsideRef.current = true
-            }}
-            onEscapeKeyDown={(event) => {
-              event.stopPropagation()
-            }}
-            onCloseAutoFocus={(event) => {
-              if (interactedOutsideRef.current) {
-                interactedOutsideRef.current = false
-                pickedRef.current = false
-                return
-              }
-              const picked = pickedRef.current
-              pickedRef.current = false
-              if (onReturnFocus(picked)) {
-                event.preventDefault()
-              }
+            onInteractOutside={() => { flagsRef.current.outside = true }}
+            onEscapeKeyDown={(e) => { e.stopPropagation() }}
+            onCloseAutoFocus={(e) => {
+              const { outside, picked } = flagsRef.current
+              flagsRef.current = { outside: false, picked: false }
+              if (!outside && onReturnFocus(picked)) e.preventDefault()
             }}
           >
             {showSearch ? (
               <div className="composer-model-search-bar">
-                <SearchBox
-                  size="sm"
-                  surface="subtle"
-                  clearable={false}
-                  clearOnEscape={false}
-                  className="composer-model-search-input"
-                  inputRef={searchInputRef}
-                  ariaLabel={t('composer.standby.searchProfilesAria')}
-                  placeholder={t('composer.standby.searchProfilesPlaceholder')}
-                  value={query}
-                  onChange={setQuery}
-                />
+                <SearchBox size="sm" surface="subtle" clearable={false} clearOnEscape={false} className="composer-model-search-input" inputRef={searchInputRef} ariaLabel={t('composer.standby.searchProfilesAria')} placeholder={t('composer.standby.searchProfilesPlaceholder')} value={query} onChange={setQuery} />
               </div>
             ) : null}
-            <PopoverHeader
-              trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirm')}</Kbd>}
-            >
+            <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirm')}</Kbd>}>
               <span>{t('composer.standby.switchProfileHeader')}</span>
             </PopoverHeader>
-            <div
-              ref={listRef}
-              tabIndex={-1}
-              role="listbox"
-              aria-label={t('composer.standby.switchProfileHeader')}
-              className="agent-standby-profile-list"
-            >
+            <div ref={listRef} tabIndex={-1} role="listbox" aria-label={t('composer.standby.switchProfileHeader')} className="agent-standby-profile-list">
               {filtered.length === 0 ? (
                 <EmptyState compact title={t('composer.standby.noMatchingProfiles')} />
               ) : (
                 filtered.map((opt, idx) => {
                   const selected = opt.profileId === profileId
-                  const active = idx === activeIndex
                   const meta = formatStandbyProfileMeta(opt)
                   return (
                     <PopoverItem
                       key={opt.profileId}
-                      ref={(node) => {
-                        itemRefs.current[idx] = node
-                      }}
+                      ref={(node) => { itemRefs.current[idx] = node }}
                       role="option"
                       aria-selected={selected}
-                      active={active}
+                      active={idx === activeIndex}
                       selected={selected}
                       data-profile-id={opt.profileId}
                       className="agent-standby-profile-item"
                       meta={meta !== '' ? <span title={meta}>{meta}</span> : undefined}
-                      trailing={
-                        selected ? (
-                          <HelmxIcon name="check" size={13} className="agent-standby-profile-item-check" />
-                        ) : undefined
-                      }
+                      trailing={selected ? <HelmxIcon name="check" size={13} className="agent-standby-profile-item-check" /> : undefined}
                       onMouseEnter={() => setActiveIndex(idx)}
                       onFocus={() => setActiveIndex(idx)}
                       onClick={() => handlePick(opt.profileId)}

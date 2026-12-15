@@ -1,16 +1,4 @@
-/**
- * Pure state machine & storage helpers for the host's multi-viewer window pool
- * (`artifact-preview`, `workspace-file`, `hub-changelog`, `skill-preview`).
- *
- * Keeps docked/minimized viewer instances mounted across `activeModal` switches,
- * `Mod+K` / `Mod+/` transient command overlays, and conversation navigation,
- * while pruning viewers bound to deleted conversations.
- */
-import {
-  clampModalDockRatio,
-  DEFAULT_MODAL_DOCK_RATIO,
-  type ModalWindowMode,
-} from '@helmx/ui'
+import { clampModalDockRatio, DEFAULT_MODAL_DOCK_RATIO, type ModalWindowMode } from '@helmx/ui'
 import { readStorageItem, writeStorageItem, type StorageReader, type StorageWriter } from '../lib/storage.js'
 import { modalConversationId, type ActiveModal } from '../lib/types.js'
 
@@ -25,16 +13,19 @@ export type ViewerModalSpec = Extract<
 export interface ViewerPoolItem {
   readonly key: string
   readonly spec: ViewerModalSpec
-  /** True while the window is docked or minimized (survives `activeModal = null` or other modals). */
   readonly parked: boolean
-  /** True while temporarily underneath a transient `command-palette` / `shortcuts` modal. */
   readonly suspendedByTransient: boolean
+}
+
+export interface ReconcileViewerPoolResult {
+  readonly pool: ViewerPoolItem[]
+  readonly matchedParkedKey: string | null
+  readonly restoreSuspendedSpec: ViewerModalSpec | null
 }
 
 export function loadModalDockRatio(storage?: StorageReader | null): number {
   const raw = readStorageItem(MODAL_DOCK_RATIO_STORAGE_KEY, storage)
-  if (raw === null || raw.trim() === '') return DEFAULT_MODAL_DOCK_RATIO
-  return clampModalDockRatio(Number(raw))
+  return raw === null || raw.trim() === '' ? DEFAULT_MODAL_DOCK_RATIO : clampModalDockRatio(Number(raw))
 }
 
 export function saveModalDockRatio(ratio: number, storage?: StorageWriter | null): number {
@@ -43,19 +34,15 @@ export function saveModalDockRatio(ratio: number, storage?: StorageWriter | null
   return clamped
 }
 
-export function isViewerModal(modal: ActiveModal): modal is ViewerModalSpec {
-  return (
-    modal !== null &&
-    (modal.kind === 'artifact-preview' ||
-      modal.kind === 'workspace-file' ||
-      modal.kind === 'hub-changelog' ||
-      modal.kind === 'skill-preview')
-  )
-}
+export const isViewerModal = (modal: ActiveModal): modal is ViewerModalSpec =>
+  modal !== null &&
+  (modal.kind === 'artifact-preview' ||
+    modal.kind === 'workspace-file' ||
+    modal.kind === 'hub-changelog' ||
+    modal.kind === 'skill-preview')
 
-export function isTransientOverlayModal(modal: ActiveModal): boolean {
-  return modal !== null && (modal.kind === 'command-palette' || modal.kind === 'shortcuts')
-}
+export const isTransientOverlayModal = (modal: ActiveModal): boolean =>
+  modal !== null && (modal.kind === 'command-palette' || modal.kind === 'shortcuts')
 
 export function viewerModalKey(spec: ViewerModalSpec): string {
   switch (spec.kind) {
@@ -70,36 +57,17 @@ export function viewerModalKey(spec: ViewerModalSpec): string {
   }
 }
 
-export function viewerConversationId(spec: ViewerModalSpec): number | undefined {
-  return modalConversationId(spec)
-}
+export const viewerConversationId = (spec: ViewerModalSpec): number | undefined => modalConversationId(spec)
 
-function enforcePoolCapacity(
-  items: ReadonlyArray<ViewerPoolItem>,
-  protectedKey?: string,
-  limit = MAX_VIEWER_POOL_SIZE,
-): ViewerPoolItem[] {
-  if (items.length <= limit) return [...items]
+function enforceCapacity(items: ReadonlyArray<ViewerPoolItem>, protectedKey?: string, limit = MAX_VIEWER_POOL_SIZE): ViewerPoolItem[] {
   const next = [...items]
   while (next.length > limit) {
-    const evictIdx = next.findIndex((item) => item.key !== protectedKey && item.parked)
-    if (evictIdx !== -1) {
-      next.splice(evictIdx, 1)
-    } else {
-      const fallbackIdx = next.findIndex((item) => item.key !== protectedKey)
-      if (fallbackIdx === -1) break
-      next.splice(fallbackIdx, 1)
-    }
+    let idx = next.findIndex((i) => i.key !== protectedKey && i.parked)
+    if (idx === -1) idx = next.findIndex((i) => i.key !== protectedKey)
+    if (idx === -1) break
+    next.splice(idx, 1)
   }
   return next
-}
-
-export interface ReconcileViewerPoolResult {
-  readonly pool: ViewerPoolItem[]
-  /** Set when `nextModal` matched an already-parked viewer (caller may restore minimized or keep docked). */
-  readonly matchedParkedKey: string | null
-  /** Set when closing a transient modal should restore a suspended foreground viewer back to `activeModal`. */
-  readonly restoreSuspendedSpec: ViewerModalSpec | null
 }
 
 export function reconcileViewerPoolOnActiveModal(
@@ -109,81 +77,33 @@ export function reconcileViewerPoolOnActiveModal(
   options?: { navigatedWhileTransient?: boolean; limit?: number },
 ): ReconcileViewerPoolResult {
   const limit = options?.limit ?? MAX_VIEWER_POOL_SIZE
-
   if (isViewerModal(nextModal)) {
     const key = viewerModalKey(nextModal)
-    const existing = pool.find((item) => item.key === key)
-    // Drop any other unparked foreground modal; keep parked (docked/minimized) windows alive.
-    const kept = pool.filter((item) => item.key !== key && item.parked)
-    if (existing !== undefined) {
-      const updated: ViewerPoolItem = {
-        key,
-        spec: nextModal,
-        parked: existing.parked,
-        suspendedByTransient: false,
-      }
-      return {
-        pool: enforcePoolCapacity([...kept, updated], key, limit),
-        matchedParkedKey: existing.parked ? key : null,
-        restoreSuspendedSpec: null,
-      }
-    }
-    const created: ViewerPoolItem = {
-      key,
-      spec: nextModal,
-      parked: false,
-      suspendedByTransient: false,
-    }
+    const existing = pool.find((i) => i.key === key)
+    const kept = pool.filter((i) => i.key !== key && i.parked)
+    const parked = existing?.parked ?? false
     return {
-      pool: enforcePoolCapacity([...kept, created], key, limit),
-      matchedParkedKey: null,
+      pool: enforceCapacity([...kept, { key, spec: nextModal, parked, suspendedByTransient: false }], key, limit),
+      matchedParkedKey: parked ? key : null,
       restoreSuspendedSpec: null,
     }
   }
-
   if (isTransientOverlayModal(nextModal)) {
     let changed = false
-    const nextPool = pool.map((item) => {
-      if (!item.parked && !item.suspendedByTransient) {
-        changed = true
-        return { ...item, suspendedByTransient: true }
-      }
-      return item
-    })
-    return {
-      pool: changed ? nextPool : [...pool],
-      matchedParkedKey: null,
-      restoreSuspendedSpec: null,
-    }
+    const nextPool = pool.map((i) => (!i.parked && !i.suspendedByTransient ? ((changed = true), { ...i, suspendedByTransient: true }) : i))
+    return { pool: changed ? nextPool : [...pool], matchedParkedKey: null, restoreSuspendedSpec: null }
   }
-
-  // nextModal === null
-  if (isTransientOverlayModal(prevModal)) {
-    if (options?.navigatedWhileTransient) {
-      return {
-        pool: pool.filter((item) => item.parked),
-        matchedParkedKey: null,
-        restoreSuspendedSpec: null,
-      }
-    }
-    const suspended = [...pool].reverse().find((item) => !item.parked && item.suspendedByTransient)
+  if (isTransientOverlayModal(prevModal) && !options?.navigatedWhileTransient) {
+    const suspended = [...pool].reverse().find((i) => !i.parked && i.suspendedByTransient)
     if (suspended !== undefined) {
-      const nextPool = pool.map((item) =>
-        item.key === suspended.key ? { ...item, suspendedByTransient: false } : item,
-      )
       return {
-        pool: nextPool,
+        pool: pool.map((i) => (i.key === suspended.key ? { ...i, suspendedByTransient: false } : i)),
         matchedParkedKey: null,
         restoreSuspendedSpec: suspended.spec,
       }
     }
   }
-
-  return {
-    pool: pool.filter((item) => item.parked),
-    matchedParkedKey: null,
-    restoreSuspendedSpec: null,
-  }
+  return { pool: pool.filter((i) => i.parked), matchedParkedKey: null, restoreSuspendedSpec: null }
 }
 
 export function applyViewerWindowModeChange(
@@ -191,37 +111,30 @@ export function applyViewerWindowModeChange(
   key: string,
   mode: ModalWindowMode,
 ): ViewerPoolItem[] {
-  const target = pool.find((item) => item.key === key)
+  const target = pool.find((i) => i.key === key)
   if (!target) return [...pool]
   const nextParked = mode === 'docked' || mode === 'minimized'
   if (nextParked) {
-    if (target.parked && !target.suspendedByTransient) return [...pool]
-    return pool.map((item) =>
-      item.key === key ? { ...item, parked: true, suspendedByTransient: false } : item,
-    )
+    return target.parked && !target.suspendedByTransient
+      ? [...pool]
+      : pool.map((i) => (i.key === key ? { ...i, parked: true, suspendedByTransient: false } : i))
   }
-  // Floating back to modal/fullscreen: keep parked siblings, replace any other unparked modal.
   return pool
-    .filter((item) => item.key === key || item.parked)
-    .map((item) =>
-      item.key === key ? { ...item, parked: false, suspendedByTransient: false } : item,
-    )
+    .filter((i) => i.key === key || i.parked)
+    .map((i) => (i.key === key ? { ...i, parked: false, suspendedByTransient: false } : i))
 }
 
-export function removeViewerByKey(
-  pool: ReadonlyArray<ViewerPoolItem>,
-  key: string,
-): ViewerPoolItem[] {
-  const filtered = pool.filter((item) => item.key !== key)
+export const removeViewerByKey = (pool: ReadonlyArray<ViewerPoolItem>, key: string): ViewerPoolItem[] => {
+  const filtered = pool.filter((i) => i.key !== key)
   return filtered.length === pool.length ? [...pool] : filtered
 }
 
-export function pruneDeletedConversationsFromPool(
+export const pruneDeletedConversationsFromPool = (
   pool: ReadonlyArray<ViewerPoolItem>,
   validConversationIds: ReadonlySet<number>,
-): ViewerPoolItem[] {
-  const filtered = pool.filter((item) => {
-    const convId = viewerConversationId(item.spec)
+): ViewerPoolItem[] => {
+  const filtered = pool.filter((i) => {
+    const convId = viewerConversationId(i.spec)
     return convId === undefined || validConversationIds.has(convId)
   })
   return filtered.length === pool.length ? [...pool] : filtered

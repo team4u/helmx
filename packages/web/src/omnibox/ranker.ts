@@ -1,46 +1,21 @@
-/**
- * Pure Omnibox context-aware ranking, `surface-context` promotion, Context Pill
- * (`contextOnly`) filtering, Top-K sectioning, Sync-Upper / Async-Lower isolation,
- * empty-state curation, and single-entity setting-intent swapping (zero React / DOM deps).
- */
 import { splitSearchTerms, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
 import { computeFrecencyBonus, indexFrecencyEntries, type FrecencyEntry } from './frecency.js'
 import { resolveOmniboxItemDismissAction } from './item-helpers.js'
 import {
-  affinityRank,
-  computeAffinityBonus,
-  computeItemSurfaceAffinity,
-  computeOpenTabBonus,
-  parseOmniboxQuery,
-  scoreOmniboxItem,
-  type OmniboxAffinityLevel,
+  affinityRank, computeAffinityBonus, computeItemSurfaceAffinity, computeOpenTabBonus,
+  parseOmniboxQuery, scoreOmniboxItem, type OmniboxAffinityLevel,
 } from './matcher.js'
 import type {
-  DedicatedOmniboxScope,
-  OmniboxItem,
-  OmniboxScope,
-  OmniboxScopeCounts,
-  OmniboxSection,
-  OmniboxSectionOrderKey,
-  OmniboxTabGroupBucket,
-  ParsedOmniboxQuery,
+  DedicatedOmniboxScope, OmniboxItem, OmniboxScope, OmniboxScopeCounts,
+  OmniboxSection, OmniboxSectionOrderKey, OmniboxTabGroupBucket, ParsedOmniboxQuery,
 } from './types.js'
 import type { OmniboxWorkspaceFileItem } from './workspace-files.js'
 
 export const ALL_SCOPE_QUOTAS = {
-  surfaceContext: 6,
-  openTabs: 3,
-  closedTabs: 2,
-  pages: 5,
-  commands: 4,
-  conversations: 4,
-  resources: 4,
-  files: 5,
-  messages: 4,
+  surfaceContext: 6, openTabs: 3, closedTabs: 2, pages: 5, commands: 4, conversations: 4, resources: 4, files: 5, messages: 4,
 } as const
-
 export const DEDICATED_SCOPE_SYNC_LIMIT = 24
 export const DEDICATED_SCOPE_ASYNC_LIMIT = 24
 export const CONTEXT_ONLY_SYNC_LIMIT = 24
@@ -53,69 +28,37 @@ export const EMPTY_STATE_RECENT_PAGES_LIMIT = 3
 export const EMPTY_STATE_SURFACE_CONTEXT_LIMIT = 6
 export const OMNIBOX_TAB_GROUP_THRESHOLD = 4
 
-const DEFAULT_SYNC_SECTION_ORDER: ReadonlyArray<'pages' | 'commands' | 'conversations'> = [
-  'pages',
-  'commands',
-  'conversations',
-]
-const DEFAULT_ASYNC_SECTION_ORDER: ReadonlyArray<'resources' | 'files' | 'messages'> = [
-  'resources',
-  'files',
-  'messages',
-]
+const DEFAULT_SYNC_ORDER: ReadonlyArray<'pages' | 'commands' | 'conversations'> = ['pages', 'commands', 'conversations']
+const DEFAULT_ASYNC_ORDER: ReadonlyArray<'resources' | 'files' | 'messages'> = ['resources', 'files', 'messages']
+const ACTIVITY_GROUPS: ReadonlyArray<'activity-needs' | 'activity-done' | 'activity-running'> = ['activity-needs', 'activity-done', 'activity-running']
 
 export interface BuildOmniboxViewInput {
   query: string
   scope: OmniboxScope
-  /** Synchronous 0ms Global Activity items ordered by `needs_attention > unread_done > running`. */
   activityItems?: ReadonlyArray<OmniboxItem>
-  /** Synchronous 0ms open workspace tabs in stable `strip.tabs` order (carrying `workspaceTabMruRank`). */
   openTabItems?: ReadonlyArray<OmniboxItem>
-  /** Synchronous 0ms recently closed persistable workspace tabs (most recent first). */
   closedTabItems?: ReadonlyArray<OmniboxItem>
-  /** Declarative semantic tab groups shared with mobile `<TabSwitcherDialog>`. */
   tabGroups?: ReadonlyArray<OmniboxTabGroupBucket>
-  /** Context commands shown at top of empty state (and searchable in `commands`). */
   contextItems: ReadonlyArray<OmniboxItem>
-  /** Curated recent conversations for empty state. */
   recentConversationItems: ReadonlyArray<OmniboxItem>
-  /** All synchronous 0ms pages & settings items. */
   pageItems: ReadonlyArray<OmniboxItem>
-  /** All synchronous 0ms command items excluding contextItems. */
   commandItems: ReadonlyArray<OmniboxItem>
-  /** All synchronous 0ms local conversation items (for search & `#` browsing). */
   conversationItems: ReadonlyArray<OmniboxItem>
-  /** 200ms asynchronous plugin resource items from `/api/omnibox/search`. */
   asyncPluginItems: ReadonlyArray<OmniboxItem>
-  /** 200ms asynchronous workspace file items from declared `purpose: 'workspace-files'` contributors. */
   asyncFileItems?: ReadonlyArray<OmniboxWorkspaceFileItem>
-  /** 200ms asynchronous FTS message items from `/api/omnibox/search`. */
   asyncMessageItems: ReadonlyArray<OmniboxItem>
-  /** 0ms-debounced empty-state suggest items from `/api/omnibox/suggest`. */
   asyncSuggestItems?: ReadonlyArray<OmniboxItem>
-  /** Active host surface context (optional; falls back to `activeSurfaceSpec?.surface`). */
   activeSurface?: OmniboxSurfaceContext
-  /** Active surface presentation, section ordering, and empty-state curation spec. */
   activeSurfaceSpec?: OmniboxActiveSurfaceSpec
-  /** Context Pill filter toggle (automatically suspended by leading `>` or `#` prefix). */
   contextOnly?: boolean
-  /** When true, raises dedicated-scope and `contextOnly` display caps from 24 to 100. */
   expanded?: boolean
-  /** Bounded frecency history for ranking boost + empty-state recent pages/settings recall. */
   frecencyEntries?: ReadonlyArray<FrecencyEntry>
-  /** Current timestamp in ms (injectable for deterministic tests). */
   nowMs?: number
-  /** Formatter for provider-by-model reverse search subtitle enrichment. */
   formatMatchedModelSubtitle?: (modelName: string, currentSubtitle?: string) => string
-  /** Formatter for `surface-context` section header title (e.g. `"In Notes Library"`). */
   formatSurfaceSectionTitle?: (label: string) => string
-  /** Formatter for the inline Context Pill toggle button on `surface-context` header. */
   formatFilterToSurfaceLabel?: (label: string) => string
-  /** Label for the dedicated Conversations scope jump action to `#/overview?sp.q=<query>`. */
   formatOverviewFilterLabel?: () => string
-  /** Label for the `activity` scope jump action to `#/overview`. */
   formatActivityOverviewLabel?: () => string
-  /** Label for the `activity-done` section header batch mark-all-read action. */
   formatActivityMarkAllReadLabel?: () => string
 }
 
@@ -126,7 +69,6 @@ export interface BuildOmniboxViewResult {
   sections: OmniboxSection[]
   rows: OmniboxItem[]
   scopeCounts: OmniboxScopeCounts
-  /** True when at least one section in the current view truncated available items below its full pool. */
   hasMoreLocal: boolean
 }
 
@@ -138,6 +80,23 @@ interface ScoredItem {
   affinity: OmniboxAffinityLevel
   affinityRank: 0 | 1 | 2
   originalIdx: number
+}
+
+interface SearchPools {
+  activity: ScoredItem[]
+  openTabs: ScoredItem[]
+  closedTabs: ScoredItem[]
+  pages: ScoredItem[]
+  extraOpenPageTabs: ScoredItem[]
+  commands: ScoredItem[]
+  conversations: ScoredItem[]
+  plugins: Array<{ item: OmniboxItem; affinity: OmniboxAffinityLevel; rank: 0 | 1 | 2 }>
+  files: ScoredItem[]
+  messages: Array<{ item: OmniboxItem; affinity: OmniboxAffinityLevel; rank: 0 | 1 | 2; idx: number }>
+  asyncPages: OmniboxItem[]
+  asyncCommands: OmniboxItem[]
+  extraNonCanonicalOpen: number
+  extraNonCanonicalClosed: number
 }
 
 export function buildQuotaSection(input: {
@@ -159,32 +118,54 @@ export function buildQuotaSection(input: {
   if (eligible.length === 0) return null
   const picked = eligible.slice(0, input.quota)
   for (const item of picked) input.seenIds.add(item.id)
+  const { key, zone, sectionId, title, icon, count, viewAllScope, filterToSurfaceAction, directoryAction } = input
   return {
-    key: input.key,
-    zone: input.zone,
-    items: picked,
-    totalCount: eligible.length,
-    ...(input.sectionId !== undefined ? { sectionId: input.sectionId } : {}),
-    ...(input.title !== undefined ? { title: input.title } : {}),
-    ...(input.icon !== undefined ? { icon: input.icon } : {}),
-    ...(input.count !== undefined ? { count: input.count } : {}),
-    ...(input.viewAllScope !== undefined ? { viewAllScope: input.viewAllScope } : {}),
-    ...(input.filterToSurfaceAction !== undefined
-      ? { filterToSurfaceAction: input.filterToSurfaceAction }
-      : {}),
-    ...(input.directoryAction !== undefined ? { directoryAction: input.directoryAction } : {}),
+    key, zone, items: picked, totalCount: eligible.length,
+    ...(sectionId !== undefined ? { sectionId } : {}),
+    ...(title !== undefined ? { title } : {}),
+    ...(icon !== undefined ? { icon } : {}),
+    ...(count !== undefined ? { count } : {}),
+    ...(viewAllScope !== undefined ? { viewAllScope } : {}),
+    ...(filterToSurfaceAction !== undefined ? { filterToSurfaceAction } : {}),
+    ...(directoryAction !== undefined ? { directoryAction } : {}),
   }
 }
 
-function applyIntentSwap(
-  item: OmniboxItem,
-  options: { inPagesScope: boolean; hasSettingIntent: boolean },
-): OmniboxItem {
-  const swap = item.settingIntentSwap
-  if (swap === undefined) return item
-  if (!options.hasSettingIntent && !(options.inPagesScope && swap.swapInPagesScope === true)) {
-    return item
+const dedupTabKeyOf = (item: OmniboxItem): string | undefined => (item.kind === 'message' ? undefined : item.workspaceTabKey)
+
+class DedupTracker {
+  readonly ids: Set<string>
+  readonly tabKeys: Set<string>
+  constructor(ids?: Iterable<string>, tabKeys?: Iterable<string>) {
+    this.ids = new Set(ids)
+    this.tabKeys = new Set(tabKeys)
   }
+  has(item: OmniboxItem): boolean {
+    if (this.ids.has(item.id)) return true
+    const k = dedupTabKeyOf(item)
+    return k !== undefined && this.tabKeys.has(k)
+  }
+  mark(item: OmniboxItem): void {
+    this.ids.add(item.id)
+    const k = dedupTabKeyOf(item)
+    if (k !== undefined) this.tabKeys.add(k)
+  }
+  take(items: ReadonlyArray<OmniboxItem>, limit?: number): OmniboxItem[] {
+    const filtered = deduplicateById(items).filter((i) => !this.has(i))
+    const picked = limit !== undefined ? filtered.slice(0, limit) : filtered
+    for (const i of picked) this.mark(i)
+    return picked
+  }
+}
+
+function deduplicateById<T extends OmniboxItem>(items: ReadonlyArray<T>): T[] {
+  const seen = new Set<string>()
+  return items.filter((item) => (seen.has(item.id) ? false : (seen.add(item.id), true)))
+}
+
+function applyIntentSwap(item: OmniboxItem, opts: { inPagesScope: boolean; hasSettingIntent: boolean }): OmniboxItem {
+  const swap = item.settingIntentSwap
+  if (!swap || (!opts.hasSettingIntent && !(opts.inPagesScope && swap.swapInPagesScope === true))) return item
   return {
     ...item,
     ...(swap.title !== undefined ? { title: swap.title } : {}),
@@ -198,55 +179,15 @@ function compareScoredSync(a: ScoredItem, b: ScoredItem): number {
   if (a.tier !== b.tier) return a.tier - b.tier
   if (b.score !== a.score) return b.score - a.score
   if (b.affinityRank !== a.affinityRank) return b.affinityRank - a.affinityRank
-  if (a.item.conv !== undefined && b.item.conv !== undefined) {
-    const aAuto = a.item.conv.ownedBy === 'helmx' ? 1 : 0
-    const bAuto = b.item.conv.ownedBy === 'helmx' ? 1 : 0
-    if (aAuto !== bAuto) return aAuto - bAuto
-    const aArch = isConversationArchived(a.item.conv) ? 1 : 0
-    const bArch = isConversationArchived(b.item.conv) ? 1 : 0
-    if (aArch !== bArch) return aArch - bArch
-    if (b.item.conv.updatedAt !== a.item.conv.updatedAt) {
-      return b.item.conv.updatedAt - a.item.conv.updatedAt
-    }
+  if (a.item.conv && b.item.conv) {
+    const autoDiff = (a.item.conv.ownedBy === 'helmx' ? 1 : 0) - (b.item.conv.ownedBy === 'helmx' ? 1 : 0)
+    if (autoDiff !== 0) return autoDiff
+    const archDiff = (isConversationArchived(a.item.conv) ? 1 : 0) - (isConversationArchived(b.item.conv) ? 1 : 0)
+    if (archDiff !== 0) return archDiff
+    if (b.item.conv.updatedAt !== a.item.conv.updatedAt) return b.item.conv.updatedAt - a.item.conv.updatedAt
     return b.item.conv.id - a.item.conv.id
   }
   return a.originalIdx - b.originalIdx
-}
-
-function deduplicateById<T extends OmniboxItem>(items: ReadonlyArray<T>): T[] {
-  const seen = new Set<string>()
-  const out: T[] = []
-  for (const item of items) {
-    if (seen.has(item.id)) continue
-    seen.add(item.id)
-    out.push(item)
-  }
-  return out
-}
-
-/**
- * Canonical workspace tab key used for cross-section deduplication.
- * Intentionally excludes `message` hits so FTS5 message snippets inside an open
- * conversation remain visible alongside the open conversation tab itself.
- */
-function dedupTabKeyOf(item: OmniboxItem): string | undefined {
-  return item.kind === 'message' ? undefined : item.workspaceTabKey
-}
-
-function isItemUsed(
-  item: OmniboxItem,
-  usedIds: ReadonlySet<string>,
-  usedTabKeys: ReadonlySet<string>,
-): boolean {
-  if (usedIds.has(item.id)) return true
-  const tabKey = dedupTabKeyOf(item)
-  return tabKey !== undefined && usedTabKeys.has(tabKey)
-}
-
-function markItemUsed(item: OmniboxItem, usedIds: Set<string>, usedTabKeys: Set<string>): void {
-  usedIds.add(item.id)
-  const tabKey = dedupTabKeyOf(item)
-  if (tabKey !== undefined) usedTabKeys.add(tabKey)
 }
 
 function pushSimpleSection(
@@ -254,91 +195,58 @@ function pushSimpleSection(
   key: OmniboxSection['key'],
   zone: OmniboxSection['zone'],
   items: OmniboxItem[],
-  options?: {
-    totalCount?: number
-    viewAllScope?: DedicatedOmniboxScope
-    directoryAction?: OmniboxSection['directoryAction']
-    decoration?: Pick<OmniboxSection, 'title' | 'filterToSurfaceAction'>
-  },
+  opts?: { totalCount?: number; viewAllScope?: DedicatedOmniboxScope; directoryAction?: OmniboxSection['directoryAction']; decoration?: Pick<OmniboxSection, 'title' | 'filterToSurfaceAction'> },
 ): void {
   if (items.length === 0) return
   sections.push({
-    key,
-    zone,
-    items,
-    totalCount: options?.totalCount ?? items.length,
-    ...(options?.viewAllScope !== undefined ? { viewAllScope: options.viewAllScope } : {}),
-    ...(options?.directoryAction !== undefined ? { directoryAction: options.directoryAction } : {}),
-    ...options?.decoration,
+    key, zone, items, totalCount: opts?.totalCount ?? items.length,
+    ...(opts?.viewAllScope !== undefined ? { viewAllScope: opts.viewAllScope } : {}),
+    ...(opts?.directoryAction !== undefined ? { directoryAction: opts.directoryAction } : {}),
+    ...opts?.decoration,
   })
 }
 
 function pushTrackedQuotaSection(
   sections: OmniboxSection[],
-  options: {
+  opts: {
     key: OmniboxSection['key']
     zone: OmniboxSection['zone']
     items: ReadonlyArray<OmniboxItem>
     quota: number
-    usedIds: Set<string>
-    usedTabKeys: Set<string>
+    tracker: DedupTracker
     mutateSeen?: boolean
     totalCountOverride?: number
     viewAllWhenTruncated?: DedicatedOmniboxScope
   },
 ): void {
-  const preFiltered = options.items.filter((item) => {
-    const tabKey = dedupTabKeyOf(item)
-    return tabKey === undefined || !options.usedTabKeys.has(tabKey)
-  })
-  const seenIds = options.mutateSeen === false ? new Set(options.usedIds) : options.usedIds
-  const section = buildQuotaSection({
-    key: options.key,
-    zone: options.zone,
-    items: preFiltered,
-    quota: options.quota,
-    seenIds,
-  })
+  const preFiltered = opts.items.filter((i) => { const k = dedupTabKeyOf(i); return k === undefined || !opts.tracker.tabKeys.has(k) })
+  const seenIds = opts.mutateSeen === false ? new Set(opts.tracker.ids) : opts.tracker.ids
+  const section = buildQuotaSection({ key: opts.key, zone: opts.zone, items: preFiltered, quota: opts.quota, seenIds })
   if (section === null) return
-  if (options.mutateSeen !== false) {
-    for (const item of section.items) {
-      const tabKey = dedupTabKeyOf(item)
-      if (tabKey !== undefined) options.usedTabKeys.add(tabKey)
-    }
+  if (opts.mutateSeen !== false) {
+    for (const i of section.items) { const k = dedupTabKeyOf(i); if (k !== undefined) opts.tracker.tabKeys.add(k) }
   }
-  const truncated = section.totalCount > section.items.length
   sections.push({
     ...section,
-    ...(options.totalCountOverride !== undefined ? { totalCount: options.totalCountOverride } : {}),
-    ...(truncated && options.viewAllWhenTruncated !== undefined
-      ? { viewAllScope: options.viewAllWhenTruncated }
-      : {}),
+    ...(opts.totalCountOverride !== undefined ? { totalCount: opts.totalCountOverride } : {}),
+    ...(section.totalCount > section.items.length && opts.viewAllWhenTruncated !== undefined ? { viewAllScope: opts.viewAllWhenTruncated } : {}),
   })
 }
 
 function resolveSectionOrder<T extends OmniboxSectionOrderKey>(
-  sectionOrder: ReadonlyArray<OmniboxSectionOrderKey> | undefined,
+  order: ReadonlyArray<OmniboxSectionOrderKey> | undefined,
   defaults: ReadonlyArray<T>,
 ): T[] {
-  if (sectionOrder === undefined || sectionOrder.length === 0) return [...defaults]
+  if (!order?.length) return [...defaults]
   const allowed = new Set<OmniboxSectionOrderKey>(defaults)
   const out: T[] = []
-  for (const key of sectionOrder) {
-    if (allowed.has(key) && !out.includes(key as T)) out.push(key as T)
-  }
-  for (const fallback of defaults) {
-    if (!out.includes(fallback)) out.push(fallback)
-  }
+  for (const k of order) if (allowed.has(k) && !out.includes(k as T)) out.push(k as T)
+  for (const d of defaults) if (!out.includes(d)) out.push(d)
   return out
 }
 
 function orderOpenTabsByMru(items: ReadonlyArray<OmniboxItem>): OmniboxItem[] {
-  if (items.length <= 1) return [...items]
-  return [...items].sort(
-    (a, b) =>
-      (a.workspaceTabMruRank ?? Number.MAX_SAFE_INTEGER) -
-      (b.workspaceTabMruRank ?? Number.MAX_SAFE_INTEGER),
-  )
+  return items.length <= 1 ? [...items] : [...items].sort((a, b) => (a.workspaceTabMruRank ?? Number.MAX_SAFE_INTEGER) - (b.workspaceTabMruRank ?? Number.MAX_SAFE_INTEGER))
 }
 
 function buildGroupedOpenTabSections(
@@ -346,140 +254,73 @@ function buildGroupedOpenTabSections(
   tabGroups: ReadonlyArray<OmniboxTabGroupBucket> | undefined,
 ): OmniboxSection[] {
   if (openTabItems.length === 0) return []
-  if (
-    tabGroups !== undefined &&
-    tabGroups.length > 0 &&
-    openTabItems.length >= OMNIBOX_TAB_GROUP_THRESHOLD
-  ) {
-    const itemByTabKey = new Map<string, OmniboxItem>()
-    for (const item of openTabItems) {
-      if (item.workspaceTabKey !== undefined && !itemByTabKey.has(item.workspaceTabKey)) {
-        itemByTabKey.set(item.workspaceTabKey, item)
-      }
-    }
+  if (tabGroups?.length && openTabItems.length >= OMNIBOX_TAB_GROUP_THRESHOLD) {
+    const byKey = new Map<string, OmniboxItem>()
+    for (const i of openTabItems) if (i.workspaceTabKey && !byKey.has(i.workspaceTabKey)) byKey.set(i.workspaceTabKey, i)
     const assigned = new Set<string>()
     const populated: Array<{ bucket: OmniboxTabGroupBucket; items: OmniboxItem[] }> = []
     for (const bucket of tabGroups) {
-      const bucketItems: OmniboxItem[] = []
-      for (const key of bucket.itemKeys) {
-        if (assigned.has(key)) continue
-        const found = itemByTabKey.get(key)
-        if (found !== undefined) {
-          assigned.add(key)
-          bucketItems.push({ ...found, subtitle: found.groupedSubtitle })
-        }
+      const items: OmniboxItem[] = []
+      for (const k of bucket.itemKeys) {
+        if (assigned.has(k)) continue
+        const found = byKey.get(k)
+        if (found) { assigned.add(k); items.push({ ...found, subtitle: found.groupedSubtitle }) }
       }
-      if (bucketItems.length > 0) populated.push({ bucket, items: bucketItems })
+      if (items.length > 0) populated.push({ bucket, items })
     }
     if (populated.length >= 2) {
       const sections: OmniboxSection[] = populated.map(({ bucket, items }) => ({
-        key: 'open-tabs',
-        sectionId: `open-tabs:${bucket.id}`,
-        title: bucket.label,
+        key: 'open-tabs', sectionId: `open-tabs:${bucket.id}`, title: bucket.label,
         ...(bucket.icon !== undefined ? { icon: bucket.icon } : {}),
-        count: items.length,
-        zone: 'sync',
-        items,
-        totalCount: items.length,
-        ...(bucket.directoryLabel !== undefined && bucket.directoryTarget !== undefined
-          ? { directoryAction: { label: bucket.directoryLabel, target: bucket.directoryTarget } }
-          : {}),
+        count: items.length, zone: 'sync', items, totalCount: items.length,
+        ...(bucket.directoryLabel && bucket.directoryTarget ? { directoryAction: { label: bucket.directoryLabel, target: bucket.directoryTarget } } : {}),
       }))
-      const leftover = openTabItems.filter(
-        (item) => item.workspaceTabKey === undefined || !assigned.has(item.workspaceTabKey),
-      )
-      if (leftover.length > 0) {
-        sections.push({
-          key: 'open-tabs',
-          sectionId: 'open-tabs:__ungrouped',
-          zone: 'sync',
-          items: leftover,
-          totalCount: leftover.length,
-        })
-      }
+      const leftover = openTabItems.filter((i) => !i.workspaceTabKey || !assigned.has(i.workspaceTabKey))
+      if (leftover.length > 0) sections.push({ key: 'open-tabs', sectionId: 'open-tabs:__ungrouped', zone: 'sync', items: leftover, totalCount: leftover.length })
       return sections
     }
   }
   return [{ key: 'open-tabs', zone: 'sync', items: [...openTabItems], totalCount: openTabItems.length }]
 }
 
-function sortPluginHitsByAffinityAndScore(
-  items: ReadonlyArray<OmniboxItem>,
-  activeSurface: OmniboxSurfaceContext | undefined,
-): Array<{ item: OmniboxItem; affinity: OmniboxAffinityLevel; rank: 0 | 1 | 2 }> {
+function sortPluginHitsByAffinityAndScore(items: ReadonlyArray<OmniboxItem>, activeSurface: OmniboxSurfaceContext | undefined) {
   return deduplicateById(items)
-    .map((item, idx) => {
-      const affinity = computeItemSurfaceAffinity(item, activeSurface)
-      return { item, idx, affinity, rank: affinityRank(affinity), score: item.providerScore ?? 0 }
-    })
+    .map((item, idx) => { const affinity = computeItemSurfaceAffinity(item, activeSurface); return { item, idx, affinity, rank: affinityRank(affinity), score: item.providerScore ?? 0 } })
     .sort((a, b) => b.rank - a.rank || b.score - a.score || a.idx - b.idx)
     .map(({ item, affinity, rank }) => ({ item, affinity, rank }))
 }
 
-function buildSurfaceSectionDecoration(
-  input: BuildOmniboxViewInput,
-  includeFilterButton: boolean,
-): Pick<OmniboxSection, 'title' | 'filterToSurfaceAction'> {
+function buildSurfaceSectionDecoration(input: BuildOmniboxViewInput, includeFilterButton: boolean): Pick<OmniboxSection, 'title' | 'filterToSurfaceAction'> {
   const label = input.activeSurfaceSpec?.label?.trim()
-  if (label === undefined || label === '') return {}
-  const title =
-    input.formatSurfaceSectionTitle !== undefined ? input.formatSurfaceSectionTitle(label) : label
-  const canFilter = includeFilterButton && input.activeSurfaceSpec?.filterable !== false
+  if (!label) return {}
   return {
-    title,
-    ...(canFilter
-      ? {
-          filterToSurfaceAction: {
-            label:
-              input.formatFilterToSurfaceLabel !== undefined
-                ? input.formatFilterToSurfaceLabel(label)
-                : label,
-          },
-        }
+    title: input.formatSurfaceSectionTitle ? input.formatSurfaceSectionTitle(label) : label,
+    ...(includeFilterButton && input.activeSurfaceSpec?.filterable !== false
+      ? { filterToSurfaceAction: { label: input.formatFilterToSurfaceLabel ? input.formatFilterToSurfaceLabel(label) : label } }
       : {}),
   }
 }
 
 function pickExactTopHitSection(
   parsed: ParsedOmniboxQuery,
-  sources: {
-    conversations: ReadonlyArray<ScoredItem>
-    commands: ReadonlyArray<ScoredItem>
-    pages: ReadonlyArray<ScoredItem>
-    tabs: ReadonlyArray<ScoredItem>
-  },
-  usedIds: Set<string>,
-  usedTabKeys: Set<string>,
+  sources: Record<'conversations' | 'commands' | 'pages' | 'tabs', ReadonlyArray<ScoredItem>>,
+  tracker: DedupTracker,
 ): OmniboxSection | null {
-  const candidates: Array<{ source: keyof typeof sources; entry: ScoredItem }> = []
-  for (const source of ['conversations', 'commands', 'pages', 'tabs'] as const) {
-    const head = sources[source][0]
-    if (head?.isExactTopHit) candidates.push({ source, entry: head })
-  }
+  const candidates = (['conversations', 'commands', 'pages', 'tabs'] as const)
+    .map((source) => ({ source, entry: sources[source][0] }))
+    .filter((c): c is { source: keyof typeof sources; entry: ScoredItem } => c.entry?.isExactTopHit === true)
   if (candidates.length === 0) return null
   candidates.sort((a, b) => {
     if (parsed.exactConversationId !== null || parsed.numericId !== null) {
       if (a.source === 'conversations' && b.source !== 'conversations') return -1
       if (b.source === 'conversations' && a.source !== 'conversations') return 1
     }
-    if (b.entry.score !== a.entry.score) return b.entry.score - a.entry.score
-    return b.entry.affinityRank - a.entry.affinityRank
+    return b.entry.score - a.entry.score || b.entry.affinityRank - a.entry.affinityRank
   })
   const winner = candidates[0]!.entry.item
-  markItemUsed(winner, usedIds, usedTabKeys)
-  return {
-    key: 'top-hit',
-    zone: 'top',
-    items: [{ ...winner, group: 'top-hit' }],
-    totalCount: 1,
-  }
+  tracker.mark(winner)
+  return { key: 'top-hit', zone: 'top', items: [{ ...winner, group: 'top-hit' }], totalCount: 1 }
 }
-
-const ACTIVITY_GROUP_ORDER: ReadonlyArray<'activity-needs' | 'activity-done' | 'activity-running'> = [
-  'activity-needs',
-  'activity-done',
-  'activity-running',
-]
 
 function buildActivityBucketSections(
   items: ReadonlyArray<OmniboxItem>,
@@ -487,117 +328,35 @@ function buildActivityBucketSections(
   markAllDoneReadLabel?: string,
 ): OmniboxSection[] {
   if (items.length === 0) return []
-  const byGroup = new Map<'activity-needs' | 'activity-done' | 'activity-running', OmniboxItem[]>([
-    ['activity-needs', []],
-    ['activity-done', []],
-    ['activity-running', []],
-  ])
+  const byGroup = new Map<'activity-needs' | 'activity-done' | 'activity-running', OmniboxItem[]>(ACTIVITY_GROUPS.map((g) => [g, []]))
   for (const item of items) {
-    const key =
-      item.group === 'activity-needs' || item.group === 'activity-done' || item.group === 'activity-running'
-        ? item.group
-        : item.activity?.bucket === 'needs_attention'
-          ? 'activity-needs'
-          : item.activity?.bucket === 'unread_done'
-            ? 'activity-done'
-            : 'activity-running'
+    const key = item.group === 'activity-needs' || item.group === 'activity-done' || item.group === 'activity-running'
+      ? item.group
+      : item.activity?.bucket === 'needs_attention' ? 'activity-needs' : item.activity?.bucket === 'unread_done' ? 'activity-done' : 'activity-running'
     byGroup.get(key)!.push(item)
   }
   const out: OmniboxSection[] = []
   let attachedOverview = false
-  for (const key of ACTIVITY_GROUP_ORDER) {
-    const bucketItems = byGroup.get(key)!
-    if (bucketItems.length === 0) continue
+  for (const key of ACTIVITY_GROUPS) {
+    const bucket = byGroup.get(key)!
+    if (bucket.length === 0) continue
     const directoryAction = !attachedOverview ? overviewAction : undefined
-    if (directoryAction !== undefined) attachedOverview = true
+    if (directoryAction) attachedOverview = true
     const sectionAction: OmniboxSection['sectionAction'] =
-      key === 'activity-done' &&
-      markAllDoneReadLabel !== undefined &&
-      bucketItems.some((item) => resolveOmniboxItemDismissAction(item) !== null)
+      key === 'activity-done' && markAllDoneReadLabel && bucket.some((i) => resolveOmniboxItemDismissAction(i) !== null)
         ? { id: 'mark-all-done-read', label: markAllDoneReadLabel }
         : undefined
     out.push({
-      key,
-      zone: 'sync',
-      items: bucketItems,
-      count: bucketItems.length,
-      totalCount: bucketItems.length,
-      ...(directoryAction !== undefined ? { directoryAction } : {}),
-      ...(sectionAction !== undefined ? { sectionAction } : {}),
+      key, zone: 'sync', items: bucket, count: bucket.length, totalCount: bucket.length,
+      ...(directoryAction ? { directoryAction } : {}),
+      ...(sectionAction ? { sectionAction } : {}),
     })
   }
   return out
 }
 
-function appendDedicatedScopeSections(
-  sections: OmniboxSection[],
-  scope: Exclude<OmniboxScope, 'all'>,
-  pools: {
-    activity: ReadonlyArray<ScoredItem>
-    openTabs: ReadonlyArray<ScoredItem>
-    closedTabs: ReadonlyArray<ScoredItem>
-    pages: ReadonlyArray<ScoredItem>
-    extraOpenPageTabs: ReadonlyArray<ScoredItem>
-    commands: ReadonlyArray<ScoredItem>
-    conversations: ReadonlyArray<ScoredItem>
-    asyncPages: ReadonlyArray<OmniboxItem>
-    asyncFiles: ReadonlyArray<OmniboxItem>
-    asyncCommands: ReadonlyArray<OmniboxItem>
-    messages: ReadonlyArray<OmniboxItem>
-  },
-  limits: { sync: number; async: number; useSlicedTotalCount: boolean },
-  overviewDirectoryAction?: OmniboxSection['directoryAction'],
-  activityOverviewAction?: OmniboxSection['directoryAction'],
-  markAllDoneReadLabel?: string,
-): boolean {
-  let truncated = false
-  const pushScored = (
-    key: OmniboxSection['key'],
-    list: ReadonlyArray<ScoredItem>,
-    directoryAction?: OmniboxSection['directoryAction'],
-  ) => {
-    const items = list.slice(0, limits.sync).map((s) => s.item)
-    if (list.length > items.length) truncated = true
-    pushSimpleSection(sections, key, 'sync', items, {
-      totalCount: limits.useSlicedTotalCount ? items.length : list.length,
-      ...(directoryAction !== undefined ? { directoryAction } : {}),
-    })
-  }
-  const pushAsync = (
-    key: OmniboxSection['key'],
-    list: ReadonlyArray<OmniboxItem>,
-    directoryAction?: OmniboxSection['directoryAction'],
-  ) => {
-    const items = list.slice(0, limits.async)
-    if (list.length > items.length) truncated = true
-    pushSimpleSection(sections, key, 'async', items, {
-      totalCount: limits.useSlicedTotalCount ? items.length : list.length,
-      ...(directoryAction !== undefined ? { directoryAction } : {}),
-    })
-  }
-
-  if (scope === 'activity') {
-    const sliced = pools.activity.slice(0, limits.sync).map((s) => s.item)
-    if (pools.activity.length > sliced.length) truncated = true
-    sections.push(...buildActivityBucketSections(sliced, activityOverviewAction, markAllDoneReadLabel))
-  } else if (scope === 'tabs') {
-    pushScored('open-tabs', pools.openTabs)
-    pushScored('closed-tabs', pools.closedTabs)
-  } else if (scope === 'pages') {
-    const combined = [...pools.extraOpenPageTabs, ...pools.pages].sort(compareScoredSync)
-    pushScored('pages', combined)
-    pushAsync('resources', pools.asyncPages)
-    pushAsync('files', pools.asyncFiles)
-  } else if (scope === 'commands') {
-    pushScored('commands', pools.commands)
-    pushAsync('resources', pools.asyncCommands)
-  } else {
-    const convAction = pools.conversations.length > 0 ? overviewDirectoryAction : undefined
-    const msgAction = pools.conversations.length === 0 ? overviewDirectoryAction : undefined
-    pushScored('conversations', pools.conversations, convAction)
-    pushAsync('messages', pools.messages, msgAction)
-  }
-  return truncated
+function collectTabKeys(entries: ReadonlyArray<ScoredItem>): Set<string> {
+  return new Set(entries.map((e) => e.item.workspaceTabKey).filter((k): k is string => k !== undefined))
 }
 
 function finalizeView(
@@ -607,14 +366,90 @@ function finalizeView(
   scopeCounts: OmniboxScopeCounts,
   hasMoreLocal = false,
 ): BuildOmniboxViewResult {
-  return {
-    parsed,
-    effectiveScope: parsed.effectiveScope,
-    effectiveContextOnly,
-    sections,
-    rows: sections.flatMap((s) => s.items),
-    scopeCounts,
-    hasMoreLocal,
+  return { parsed, effectiveScope: parsed.effectiveScope, effectiveContextOnly, sections, rows: sections.flatMap((s) => s.items), scopeCounts, hasMoreLocal }
+}
+
+const makeActivityOverviewAction = (input: BuildOmniboxViewInput, activeSurface?: OmniboxSurfaceContext): OmniboxSection['directoryAction'] =>
+  activeSurface?.kind !== 'overview' && input.formatActivityOverviewLabel
+    ? { label: input.formatActivityOverviewLabel(), target: { kind: 'overview' } }
+    : undefined
+
+function fillDedicatedScope(
+  sections: OmniboxSection[],
+  scope: DedicatedOmniboxScope,
+  pools: {
+    activity: ReadonlyArray<OmniboxItem>
+    openTabs: ReadonlyArray<OmniboxItem>
+    closedTabs: ReadonlyArray<OmniboxItem>
+    pages: ReadonlyArray<OmniboxItem>
+    pagesTotalCount?: number
+    commands: ReadonlyArray<OmniboxItem>
+    commandsTotalCount?: number
+    conversations: ReadonlyArray<OmniboxItem>
+    conversationsTotalCount?: number
+    asyncPages?: ReadonlyArray<OmniboxItem>
+    asyncFiles?: ReadonlyArray<OmniboxItem>
+    asyncCommands?: ReadonlyArray<OmniboxItem>
+    messages?: ReadonlyArray<OmniboxItem>
+  },
+  opts: {
+    syncLimit: number
+    asyncLimit: number
+    useSlicedTotalCount: boolean
+    groupOpenTabs?: ReadonlyArray<OmniboxTabGroupBucket>
+    overviewAction?: OmniboxSection['directoryAction']
+    activityOverviewAction?: OmniboxSection['directoryAction']
+    markAllDoneReadLabel?: string
+  },
+): boolean {
+  let truncated = false
+  const push = (
+    key: OmniboxSection['key'],
+    zone: 'sync' | 'async',
+    list: ReadonlyArray<OmniboxItem>,
+    totalOverride?: number,
+    directoryAction?: OmniboxSection['directoryAction'],
+  ) => {
+    const limit = zone === 'sync' ? opts.syncLimit : opts.asyncLimit
+    const items = list.slice(0, limit)
+    if (list.length > items.length) truncated = true
+    pushSimpleSection(sections, key, zone, items, {
+      totalCount: opts.useSlicedTotalCount ? items.length : (totalOverride ?? list.length),
+      ...(directoryAction ? { directoryAction } : {}),
+    })
+  }
+
+  switch (scope) {
+    case 'activity': {
+      const sliced = pools.activity.slice(0, opts.syncLimit)
+      if (pools.activity.length > sliced.length) truncated = true
+      sections.push(...buildActivityBucketSections(sliced, opts.activityOverviewAction, opts.markAllDoneReadLabel))
+      return truncated
+    }
+    case 'tabs':
+      if (opts.groupOpenTabs !== undefined) {
+        sections.push(...buildGroupedOpenTabSections(pools.openTabs, opts.groupOpenTabs))
+        pushSimpleSection(sections, 'closed-tabs', 'sync', [...pools.closedTabs])
+      } else {
+        push('open-tabs', 'sync', pools.openTabs)
+        push('closed-tabs', 'sync', pools.closedTabs)
+      }
+      return truncated
+    case 'pages':
+      push('pages', 'sync', pools.pages, pools.pagesTotalCount)
+      if (pools.asyncPages) push('resources', 'async', pools.asyncPages)
+      if (pools.asyncFiles) push('files', 'async', pools.asyncFiles)
+      return truncated
+    case 'commands':
+      push('commands', 'sync', pools.commands, pools.commandsTotalCount)
+      if (pools.asyncCommands) push('resources', 'async', pools.asyncCommands)
+      return truncated
+    case 'conversations': {
+      const hasConvs = pools.conversations.length > 0
+      push('conversations', 'sync', pools.conversations, pools.conversationsTotalCount, hasConvs ? opts.overviewAction : undefined)
+      if (pools.messages) push('messages', 'async', pools.messages, undefined, hasConvs ? undefined : opts.overviewAction)
+      return truncated
+    }
   }
 }
 
@@ -626,235 +461,213 @@ function buildEmptyStateView(
   frecencyEntries: ReadonlyArray<FrecencyEntry>,
 ): BuildOmniboxViewResult {
   const activityItems = deduplicateById(input.activityItems ?? [])
-  const activityOverviewAction: OmniboxSection['directoryAction'] =
-    activeSurface?.kind !== 'overview' && input.formatActivityOverviewLabel !== undefined
-      ? {
-          label: input.formatActivityOverviewLabel(),
-          target: { kind: 'overview' },
-        }
-      : undefined
   const openTabItems = deduplicateById(input.openTabItems ?? [])
   const closedTabItems = deduplicateById(input.closedTabItems ?? [])
-  const sortedSuggestEntries = sortPluginHitsByAffinityAndScore(
-    input.asyncSuggestItems ?? [],
-    activeSurface,
-  )
-  const suggestItems = sortedSuggestEntries.map((entry) => entry.item)
-  const syncLimit = input.expanded === true ? EXPANDED_SCOPE_SYNC_LIMIT : DEDICATED_SCOPE_SYNC_LIMIT
-  const contextSyncLimit = input.expanded === true ? EXPANDED_SCOPE_SYNC_LIMIT : CONTEXT_ONLY_SYNC_LIMIT
+  const sortedSuggest = sortPluginHitsByAffinityAndScore(input.asyncSuggestItems ?? [], activeSurface)
+  const activityOverviewAction = makeActivityOverviewAction(input, activeSurface)
+  const syncLimit = input.expanded === true ? EXPANDED_SCOPE_SYNC_LIMIT : (effectiveContextOnly ? CONTEXT_ONLY_SYNC_LIMIT : DEDICATED_SCOPE_SYNC_LIMIT)
+  const swapOpts = { inPagesScope: true, hasSettingIntent: false }
 
   if (effectiveContextOnly && activeSurface !== undefined) {
-    const onSurface = (item: OmniboxItem) =>
-      computeItemSurfaceAffinity(item, activeSurface) !== 'none'
-    const surfaceActivityItems = activityItems.filter(onSurface)
-    const surfaceOpenTabs = openTabItems.filter(onSurface)
-    const surfaceClosedTabs = closedTabItems.filter(onSurface)
-    const surfaceContextCmds = deduplicateById(input.contextItems.filter(onSurface))
-    const matchedSuggest = sortedSuggestEntries
-      .filter((entry) => entry.affinity !== 'none')
-      .map((entry) => entry.item)
-    const curatedEmpty = (input.activeSurfaceSpec?.emptyStateItems ?? []).filter(onSurface)
-    const surfacePages = input.pageItems.filter(onSurface)
-    const surfaceCommands = input.commandItems.filter(onSurface)
-    const surfaceConversations = input.conversationItems.filter(onSurface)
+    const onSurface = (item: OmniboxItem) => computeItemSurfaceAffinity(item, activeSurface) !== 'none'
+    const sAct = activityItems.filter(onSurface)
+    const sOpen = openTabItems.filter(onSurface)
+    const sClosed = closedTabItems.filter(onSurface)
+    const sCtx = deduplicateById(input.contextItems.filter(onSurface))
+    const sSuggest = sortedSuggest.filter((e) => e.affinity !== 'none').map((e) => e.item)
+    const sCurated = (input.activeSurfaceSpec?.emptyStateItems ?? []).filter(onSurface)
+    const sPages = input.pageItems.filter(onSurface)
+    const sCmds = input.commandItems.filter(onSurface)
+    const sConvs = input.conversationItems.filter(onSurface)
 
-    const usedCmdIds = new Set(surfaceContextCmds.map((item) => item.id))
-    const usedSurfaceTabKeys = new Set<string>()
-    const allSurfaceContextual: OmniboxItem[] = []
-    for (const item of deduplicateById([
-      ...orderOpenTabsByMru(surfaceOpenTabs).filter((tab) => tab.workspaceTabActive !== true),
-      ...matchedSuggest,
-      ...curatedEmpty,
-      ...surfacePages,
-      ...surfaceCommands,
-      ...surfaceConversations,
-    ])) {
-      if (isItemUsed(item, usedCmdIds, usedSurfaceTabKeys)) continue
-      markItemUsed(item, usedCmdIds, usedSurfaceTabKeys)
-      allSurfaceContextual.push(item)
-    }
-
-    const pagesPool = deduplicateById([
-      ...matchedSuggest.filter((item) => item.scope === 'pages'),
-      ...curatedEmpty.filter((item) => item.scope === 'pages'),
-      ...surfacePages,
+    const tracker = new DedupTracker(sCtx.map((i) => i.id))
+    const allContextual = tracker.take([
+      ...orderOpenTabsByMru(sOpen).filter((t) => t.workspaceTabActive !== true),
+      ...sSuggest, ...sCurated, ...sPages, ...sCmds, ...sConvs,
     ])
-    const commandsPool = deduplicateById([
-      ...surfaceContextCmds,
-      ...matchedSuggest.filter((item) => item.scope === 'commands'),
-      ...curatedEmpty.filter((item) => item.scope === 'commands'),
-      ...surfaceCommands,
-    ])
-    const conversationsPool = deduplicateById([
-      ...curatedEmpty.filter((item) => item.scope === 'conversations'),
-      ...surfaceConversations,
-    ])
-    const allContextualSlice = allSurfaceContextual.slice(
-      0,
-      Math.max(0, contextSyncLimit - surfaceContextCmds.length),
-    )
+    const pagesPool = deduplicateById([...sSuggest.filter((i) => i.scope === 'pages'), ...sCurated.filter((i) => i.scope === 'pages'), ...sPages])
+    const commandsPool = deduplicateById([...sCtx, ...sSuggest.filter((i) => i.scope === 'commands'), ...sCurated.filter((i) => i.scope === 'commands'), ...sCmds])
+    const convsPool = deduplicateById([...sCurated.filter((i) => i.scope === 'conversations'), ...sConvs])
+    const contextualSlice = allContextual.slice(0, Math.max(0, syncLimit - sCtx.length))
 
     const scopeCounts: OmniboxScopeCounts = {
-      all: surfaceContextCmds.length + allContextualSlice.length,
-      activity: surfaceActivityItems.length,
-      tabs: surfaceOpenTabs.length,
+      all: sCtx.length + contextualSlice.length,
+      activity: sAct.length,
+      tabs: sOpen.length,
       pages: pagesPool.length,
       commands: commandsPool.length,
-      conversations: conversationsPool.length,
+      conversations: convsPool.length,
     }
-
     const sections: OmniboxSection[] = []
     let hasMoreLocal = false
     if (parsed.effectiveScope === 'all') {
-      hasMoreLocal = allSurfaceContextual.length > allContextualSlice.length
-      pushSimpleSection(sections, 'context', 'sync', surfaceContextCmds)
-      pushSimpleSection(sections, 'surface-context', 'sync', allContextualSlice, {
-        decoration: buildSurfaceSectionDecoration(input, false),
-      })
-    } else if (parsed.effectiveScope === 'activity') {
-      const sliced = surfaceActivityItems.slice(0, contextSyncLimit)
-      hasMoreLocal = surfaceActivityItems.length > sliced.length
-      sections.push(
-        ...buildActivityBucketSections(
-          sliced,
-          activityOverviewAction,
-          input.formatActivityMarkAllReadLabel?.(),
-        ),
-      )
-    } else if (parsed.effectiveScope === 'tabs') {
-      sections.push(...buildGroupedOpenTabSections(surfaceOpenTabs, input.tabGroups))
-      pushSimpleSection(sections, 'closed-tabs', 'sync', surfaceClosedTabs)
-    } else if (parsed.effectiveScope === 'pages') {
-      const swapOpts = { inPagesScope: true, hasSettingIntent: false }
-      const sliced = pagesPool.map((item) => applyIntentSwap(item, swapOpts)).slice(0, contextSyncLimit)
-      hasMoreLocal = pagesPool.length > sliced.length
-      pushSimpleSection(sections, 'pages', 'sync', sliced)
-    } else if (parsed.effectiveScope === 'commands') {
-      const sliced = commandsPool.slice(0, contextSyncLimit)
-      hasMoreLocal = commandsPool.length > sliced.length
-      pushSimpleSection(sections, 'commands', 'sync', sliced)
+      hasMoreLocal = allContextual.length > contextualSlice.length
+      pushSimpleSection(sections, 'context', 'sync', sCtx)
+      pushSimpleSection(sections, 'surface-context', 'sync', contextualSlice, { decoration: buildSurfaceSectionDecoration(input, false) })
     } else {
-      const sliced = conversationsPool.slice(0, contextSyncLimit)
-      hasMoreLocal = conversationsPool.length > sliced.length
-      pushSimpleSection(sections, 'conversations', 'sync', sliced)
+      hasMoreLocal = fillDedicatedScope(
+        sections, parsed.effectiveScope,
+        { activity: sAct, openTabs: sOpen, closedTabs: sClosed, pages: pagesPool.map((i) => applyIntentSwap(i, swapOpts)), commands: commandsPool, conversations: convsPool },
+        { syncLimit, asyncLimit: syncLimit, useSlicedTotalCount: true, groupOpenTabs: input.tabGroups ?? [], activityOverviewAction, markAllDoneReadLabel: input.formatActivityMarkAllReadLabel?.() },
+      )
     }
     return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts, hasMoreLocal)
   }
 
-  const pageById = new Map(input.pageItems.map((item) => [item.id, item]))
+  const pageById = new Map(input.pageItems.map((i) => [i.id, i]))
   const recentPageItems: OmniboxItem[] = []
-  for (const entry of frecencyEntries) {
+  for (const e of frecencyEntries) {
     if (recentPageItems.length >= EMPTY_STATE_RECENT_PAGES_LIMIT) break
-    const matched = pageById.get(entry.id)
-    if (matched === undefined || matched.recentEligible === false) continue
-    recentPageItems.push({ ...matched, group: 'recent' })
+    const m = pageById.get(e.id)
+    if (m && m.recentEligible !== false) recentPageItems.push({ ...m, group: 'recent' })
   }
-
-  const allCommandItems = deduplicateById([...input.contextItems, ...input.commandItems])
-  const emptyQuickPages = input.pageItems.filter((item) => item.emptyStateVisible === true)
-  const emptyQuickCommands = input.commandItems.filter((item) => item.emptyStateVisible === true)
-
-  // Priority deduplication for empty-state `all`: open-tabs -> context -> surface-context -> recent -> quick
-  const usedIds = new Set<string>()
-  const usedTabKeys = new Set<string>()
-  const takeUnique = (items: ReadonlyArray<OmniboxItem>, limit?: number): OmniboxItem[] => {
-    const filtered = deduplicateById(items).filter((item) => !isItemUsed(item, usedIds, usedTabKeys))
-    const picked = limit !== undefined ? filtered.slice(0, limit) : filtered
-    for (const item of picked) markItemUsed(item, usedIds, usedTabKeys)
-    return picked
-  }
-
-  const visibleEmptyOpenTabs = takeUnique(
-    orderOpenTabsByMru(openTabItems).filter((item) => item.workspaceTabActive !== true),
-    EMPTY_STATE_OPEN_TABS_LIMIT,
-  )
-  const contextDedup = takeUnique(input.contextItems)
-  const surfaceContextItems =
-    activeSurface !== undefined
-      ? takeUnique(
-          [...suggestItems, ...(input.activeSurfaceSpec?.emptyStateItems ?? [])],
-          EMPTY_STATE_SURFACE_CONTEXT_LIMIT,
-        )
-      : []
-  const recentCombined = takeUnique([...input.recentConversationItems, ...recentPageItems])
-  const visibleEmptyClosedTabs = takeUnique(closedTabItems, EMPTY_STATE_CLOSED_TABS_LIMIT)
-  const quickCombined = takeUnique([...emptyQuickPages, ...emptyQuickCommands])
+  const allCommands = deduplicateById([...input.contextItems, ...input.commandItems])
+  const tracker = new DedupTracker()
+  const visOpen = tracker.take(orderOpenTabsByMru(openTabItems).filter((i) => i.workspaceTabActive !== true), EMPTY_STATE_OPEN_TABS_LIMIT)
+  const ctxDedup = tracker.take(input.contextItems)
+  const surfItems = activeSurface !== undefined
+    ? tracker.take([...sortedSuggest.map((e) => e.item), ...(input.activeSurfaceSpec?.emptyStateItems ?? [])], EMPTY_STATE_SURFACE_CONTEXT_LIMIT)
+    : []
+  const recentCombined = tracker.take([...input.recentConversationItems, ...recentPageItems])
+  const visClosed = tracker.take(closedTabItems, EMPTY_STATE_CLOSED_TABS_LIMIT)
+  const quickCombined = tracker.take([
+    ...input.pageItems.filter((i) => i.emptyStateVisible === true),
+    ...input.commandItems.filter((i) => i.emptyStateVisible === true),
+  ])
 
   const scopeCounts: OmniboxScopeCounts = {
-    all:
-      visibleEmptyOpenTabs.length +
-      contextDedup.length +
-      surfaceContextItems.length +
-      recentCombined.length +
-      visibleEmptyClosedTabs.length +
-      quickCombined.length,
+    all: visOpen.length + ctxDedup.length + surfItems.length + recentCombined.length + visClosed.length + quickCombined.length,
     activity: activityItems.length,
     tabs: openTabItems.length,
     pages: input.pageItems.length,
-    commands: allCommandItems.length,
+    commands: allCommands.length,
     conversations: input.conversationItems.length,
   }
-
   const sections: OmniboxSection[] = []
   let hasMoreLocal = false
   if (parsed.effectiveScope === 'all') {
-    pushSimpleSection(sections, 'open-tabs', 'sync', visibleEmptyOpenTabs, {
-      totalCount: openTabItems.length,
-      ...(openTabItems.length > visibleEmptyOpenTabs.length ? { viewAllScope: 'tabs' as const } : {}),
-    })
-    pushSimpleSection(sections, 'context', 'sync', contextDedup)
-    pushSimpleSection(sections, 'surface-context', 'sync', surfaceContextItems, {
-      decoration: buildSurfaceSectionDecoration(input, true),
-    })
+    pushSimpleSection(sections, 'open-tabs', 'sync', visOpen, { totalCount: openTabItems.length, ...(openTabItems.length > visOpen.length ? { viewAllScope: 'tabs' } : {}) })
+    pushSimpleSection(sections, 'context', 'sync', ctxDedup)
+    pushSimpleSection(sections, 'surface-context', 'sync', surfItems, { decoration: buildSurfaceSectionDecoration(input, true) })
     pushSimpleSection(sections, 'recent', 'sync', recentCombined)
-    pushSimpleSection(sections, 'closed-tabs', 'sync', visibleEmptyClosedTabs, {
-      totalCount: closedTabItems.length,
-      ...(closedTabItems.length > visibleEmptyClosedTabs.length ? { viewAllScope: 'tabs' as const } : {}),
-    })
+    pushSimpleSection(sections, 'closed-tabs', 'sync', visClosed, { totalCount: closedTabItems.length, ...(closedTabItems.length > visClosed.length ? { viewAllScope: 'tabs' } : {}) })
     pushSimpleSection(sections, 'quick', 'sync', quickCombined)
-  } else if (parsed.effectiveScope === 'activity') {
-    const sliced = activityItems.slice(0, syncLimit)
-    hasMoreLocal = activityItems.length > sliced.length
-    sections.push(
-      ...buildActivityBucketSections(
-        sliced,
-        activityOverviewAction,
-        input.formatActivityMarkAllReadLabel?.(),
-      ),
-    )
-  } else if (parsed.effectiveScope === 'tabs') {
-    sections.push(...buildGroupedOpenTabSections(openTabItems, input.tabGroups))
-    pushSimpleSection(sections, 'closed-tabs', 'sync', closedTabItems)
-  } else if (parsed.effectiveScope === 'pages') {
-    const swapOpts = { inPagesScope: true, hasSettingIntent: false }
-    const swappedPages = input.pageItems.map((item) => applyIntentSwap(item, swapOpts))
-    const prioritizedAll = deduplicateById([
-      ...recentPageItems.map((item) => applyIntentSwap(item, swapOpts)),
-      ...swappedPages.filter((item) => item.emptyStateVisible === true),
+  } else {
+    const swappedPages = input.pageItems.map((i) => applyIntentSwap(i, swapOpts))
+    const prioritizedPages = deduplicateById([
+      ...recentPageItems.map((i) => applyIntentSwap(i, swapOpts)),
+      ...swappedPages.filter((i) => i.emptyStateVisible === true),
       ...swappedPages,
     ])
-    const prioritized = prioritizedAll.slice(0, syncLimit)
-    hasMoreLocal = prioritizedAll.length > prioritized.length
-    pushSimpleSection(sections, 'pages', 'sync', prioritized, { totalCount: input.pageItems.length })
-  } else if (parsed.effectiveScope === 'commands') {
-    const sliced = allCommandItems.slice(0, syncLimit)
-    hasMoreLocal = allCommandItems.length > sliced.length
-    pushSimpleSection(sections, 'commands', 'sync', sliced, {
-      totalCount: allCommandItems.length,
+    const convAll = deduplicateById([...input.recentConversationItems, ...input.conversationItems])
+    hasMoreLocal = fillDedicatedScope(
+      sections, parsed.effectiveScope,
+      {
+        activity: activityItems, openTabs: openTabItems, closedTabs: closedTabItems,
+        pages: prioritizedPages, pagesTotalCount: input.pageItems.length,
+        commands: allCommands, commandsTotalCount: allCommands.length,
+        conversations: convAll, conversationsTotalCount: input.conversationItems.length,
+      },
+      { syncLimit, asyncLimit: syncLimit, useSlicedTotalCount: false, groupOpenTabs: input.tabGroups ?? [], activityOverviewAction, markAllDoneReadLabel: input.formatActivityMarkAllReadLabel?.() },
+    )
+  }
+  return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts, hasMoreLocal)
+}
+
+function buildSearchPools(
+  input: BuildOmniboxViewInput,
+  parsed: ParsedOmniboxQuery,
+  activeSurface: OmniboxSurfaceContext | undefined,
+  frecencyEntries: ReadonlyArray<FrecencyEntry>,
+  nowMs: number,
+  filterToSurface: boolean,
+): SearchPools {
+  const frecencyById = indexFrecencyEntries(frecencyEntries)
+  const pageSwapOpts = { inPagesScope: parsed.effectiveScope === 'pages', hasSettingIntent: parsed.hasSettingIntent }
+
+  const scoreList = (items: ReadonlyArray<OmniboxItem>, swapOpts: { inPagesScope: boolean; hasSettingIntent: boolean } | null): ScoredItem[] => {
+    const out: ScoredItem[] = []
+    items.forEach((raw, originalIdx) => {
+      const item = swapOpts ? applyIntentSwap(raw, swapOpts) : raw
+      const affinity = computeItemSurfaceAffinity(item, activeSurface)
+      const match = scoreOmniboxItem(item, parsed, computeFrecencyBonus(frecencyById.get(item.id), nowMs), computeAffinityBonus(affinity), computeOpenTabBonus(item.workspaceTabMruRank))
+      if (!match) return
+      const subtitle = match.matchedModelName && input.formatMatchedModelSubtitle ? input.formatMatchedModelSubtitle(match.matchedModelName, item.subtitle) : item.subtitle
+      out.push({
+        item: { ...item, ...(subtitle !== undefined ? { subtitle } : {}), titleHighlights: match.titleHighlights, ...(match.subtitleHighlights ? { subtitleHighlights: match.subtitleHighlights } : {}) },
+        score: match.score, tier: match.tier, isExactTopHit: match.isExactTopHit, affinity, affinityRank: affinityRank(affinity), originalIdx,
+      })
     })
-  } else {
-    const convAll = deduplicateById([
-      ...input.recentConversationItems,
-      ...input.conversationItems,
-    ])
-    const convBrowse = convAll.slice(0, syncLimit)
-    hasMoreLocal = convAll.length > convBrowse.length
-    pushSimpleSection(sections, 'conversations', 'sync', convBrowse, {
-      totalCount: input.conversationItems.length,
-    })
+    return out.sort(compareScoredSync)
   }
 
-  return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts, hasMoreLocal)
+  let activity = scoreList(deduplicateById(input.activityItems ?? []), null)
+  let openTabs = scoreList(deduplicateById(input.openTabItems ?? []), null)
+  let closedTabs = scoreList(deduplicateById(input.closedTabItems ?? []), null)
+  let pages = scoreList(input.pageItems, pageSwapOpts)
+  let commands = scoreList(deduplicateById([...input.contextItems, ...input.commandItems]), null)
+  let conversations = scoreList(input.conversationItems, null)
+
+  const canonicalPageKeys = collectTabKeys(pages)
+  const canonicalConvKeys = collectTabKeys(conversations)
+  let extraOpenPageTabs = openTabs.filter((e) => e.item.workspaceTabKey?.startsWith('screen:') && !canonicalPageKeys.has(e.item.workspaceTabKey))
+  const extraPageKeys = collectTabKeys(extraOpenPageTabs)
+  const isExtraTab = (e: ScoredItem) => !e.item.workspaceTabKey || (!canonicalPageKeys.has(e.item.workspaceTabKey) && !canonicalConvKeys.has(e.item.workspaceTabKey) && !extraPageKeys.has(e.item.workspaceTabKey))
+  const extraNonCanonicalOpen = openTabs.filter(isExtraTab).length
+  const extraNonCanonicalClosed = closedTabs.filter(isExtraTab).length
+
+  let plugins = sortPluginHitsByAffinityAndScore(input.asyncPluginItems, activeSurface)
+  let files = deduplicateById(input.asyncFileItems ?? [])
+    .map((item, idx): ScoredItem | null => {
+      const affinity = computeItemSurfaceAffinity(item, activeSurface)
+      const fb = computeFrecencyBonus(frecencyById.get(item.id), nowMs)
+      const ab = computeAffinityBonus(affinity)
+      const match = scoreOmniboxItem(item, parsed, fb, ab, 0)
+      if (!match && item.serverQuery !== parsed.searchText) return null
+      return match
+        ? { item: { ...item, titleHighlights: match.titleHighlights, ...(match.subtitleHighlights ? { subtitleHighlights: match.subtitleHighlights } : {}) }, score: match.score, tier: match.tier, isExactTopHit: match.isExactTopHit, affinity, affinityRank: affinityRank(affinity), originalIdx: idx }
+        : { item, score: 520 + fb + ab, tier: 2, isExactTopHit: false, affinity, affinityRank: affinityRank(affinity), originalIdx: idx }
+    })
+    .filter((e): e is ScoredItem => e !== null)
+    .sort(compareScoredSync)
+
+  const matchedConvIds = new Set(conversations.map((e) => e.item.conv?.id).filter((id): id is number => id !== undefined))
+  const seenMsgIds = new Set<string>()
+  let messages: SearchPools['messages'] = []
+  input.asyncMessageItems.forEach((item, idx) => {
+    if (seenMsgIds.has(item.id)) return
+    const navConv = item.intent.type === 'navigate' && item.intent.target.kind === 'conversation' ? item.intent : null
+    if (parsed.exactConversationId !== null && (!navConv || (navConv.target.kind === 'conversation' && navConv.target.conversationId !== parsed.exactConversationId))) return
+    if (navConv && navConv.target.kind === 'conversation' && !navConv.highlightEntryId && matchedConvIds.has(navConv.target.conversationId)) return
+    seenMsgIds.add(item.id)
+    const affinity = computeItemSurfaceAffinity(item, activeSurface)
+    messages.push({ item, affinity, rank: affinityRank(affinity), idx })
+  })
+  messages.sort((a, b) => b.rank - a.rank || a.idx - b.idx)
+
+  if (filterToSurface) {
+    const keep = <T extends { affinity: OmniboxAffinityLevel }>(list: T[]) => list.filter((e) => e.affinity !== 'none')
+    activity = keep(activity)
+    openTabs = keep(openTabs)
+    closedTabs = keep(closedTabs)
+    pages = keep(pages)
+    extraOpenPageTabs = keep(extraOpenPageTabs)
+    commands = keep(commands)
+    conversations = keep(conversations)
+    plugins = keep(plugins)
+    files = keep(files)
+    messages = keep(messages)
+  }
+
+  const activeExtraPageKeys = collectTabKeys(extraOpenPageTabs)
+  const pluginItems = plugins.map((e) => e.item)
+  return {
+    activity, openTabs, closedTabs, pages, extraOpenPageTabs, commands, conversations, plugins, files, messages,
+    asyncPages: pluginItems.filter((i) => i.scope === 'pages' && (!i.workspaceTabKey || !activeExtraPageKeys.has(i.workspaceTabKey))),
+    asyncCommands: pluginItems.filter((i) => i.scope === 'commands'),
+    extraNonCanonicalOpen,
+    extraNonCanonicalClosed,
+  }
 }
 
 export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxViewResult {
@@ -862,349 +675,27 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
   const frecencyEntries = input.frecencyEntries ?? []
   const parsed = parseOmniboxQuery(input.query, input.scope)
   const activeSurface = input.activeSurface ?? input.activeSurfaceSpec?.surface
-  const effectiveContextOnly =
-    input.contextOnly === true && parsed.prefixMode === null && activeSurface !== undefined
+  const effectiveContextOnly = input.contextOnly === true && parsed.prefixMode === null && activeSurface !== undefined
+  if (parsed.searchText === '') return buildEmptyStateView(input, parsed, activeSurface, effectiveContextOnly, frecencyEntries)
 
-  if (parsed.searchText === '') {
-    return buildEmptyStateView(input, parsed, activeSurface, effectiveContextOnly, frecencyEntries)
-  }
+  const pools = buildSearchPools(input, parsed, activeSurface, frecencyEntries, nowMs, effectiveContextOnly)
+  const syncOrder = resolveSectionOrder(input.activeSurfaceSpec?.sectionOrder, DEFAULT_SYNC_ORDER)
+  const asyncOrder = resolveSectionOrder(input.activeSurfaceSpec?.sectionOrder, DEFAULT_ASYNC_ORDER)
+  const syncLimit = input.expanded === true ? EXPANDED_SCOPE_SYNC_LIMIT : (effectiveContextOnly ? CONTEXT_ONLY_SYNC_LIMIT : DEDICATED_SCOPE_SYNC_LIMIT)
+  const asyncLimit = input.expanded === true ? EXPANDED_SCOPE_ASYNC_LIMIT : (effectiveContextOnly ? CONTEXT_ONLY_ASYNC_LIMIT : DEDICATED_SCOPE_ASYNC_LIMIT)
+  const overviewQuery = splitSearchTerms(parsed.searchText).join(' ').trim()
+  const overviewAction: OmniboxSection['directoryAction'] = overviewQuery && parsed.exactConversationId === null && input.formatOverviewFilterLabel
+    ? { label: input.formatOverviewFilterLabel(), target: { kind: 'overview', params: { q: overviewQuery } } }
+    : undefined
+  const activityOverviewAction = makeActivityOverviewAction(input, activeSurface)
 
-  const activityItems = deduplicateById(input.activityItems ?? [])
-  const activityOverviewAction: OmniboxSection['directoryAction'] =
-    activeSurface?.kind !== 'overview' && input.formatActivityOverviewLabel !== undefined
-      ? {
-          label: input.formatActivityOverviewLabel(),
-          target: { kind: 'overview' },
-        }
-      : undefined
-  const openTabItems = deduplicateById(input.openTabItems ?? [])
-  const closedTabItems = deduplicateById(input.closedTabItems ?? [])
-  const frecencyById = indexFrecencyEntries(frecencyEntries)
-  const pageSwapOpts = {
-    inPagesScope: parsed.effectiveScope === 'pages',
-    hasSettingIntent: parsed.hasSettingIntent,
-  }
-
-  const scoreList = (
-    items: ReadonlyArray<OmniboxItem>,
-    swapOpts: { inPagesScope: boolean; hasSettingIntent: boolean } | null,
-  ): ScoredItem[] => {
-    const scored: ScoredItem[] = []
-    items.forEach((rawItem, originalIdx) => {
-      const item = swapOpts !== null ? applyIntentSwap(rawItem, swapOpts) : rawItem
-      const affinity = computeItemSurfaceAffinity(item, activeSurface)
-      const match = scoreOmniboxItem(
-        item,
-        parsed,
-        computeFrecencyBonus(frecencyById.get(item.id), nowMs),
-        computeAffinityBonus(affinity),
-        computeOpenTabBonus(item.workspaceTabMruRank),
-      )
-      if (match === null) return
-      const enrichedSubtitle =
-        match.matchedModelName !== undefined && input.formatMatchedModelSubtitle !== undefined
-          ? input.formatMatchedModelSubtitle(match.matchedModelName, item.subtitle)
-          : item.subtitle
-      scored.push({
-        item: {
-          ...item,
-          ...(enrichedSubtitle !== undefined ? { subtitle: enrichedSubtitle } : {}),
-          titleHighlights: match.titleHighlights,
-          ...(match.subtitleHighlights !== undefined ? { subtitleHighlights: match.subtitleHighlights } : {}),
-        },
-        score: match.score,
-        tier: match.tier,
-        isExactTopHit: match.isExactTopHit,
-        affinity,
-        affinityRank: affinityRank(affinity),
-        originalIdx,
-      })
-    })
-    return scored.sort(compareScoredSync)
-  }
-
-  const allScoredActivity = scoreList(activityItems, null)
-  const allScoredOpenTabs = scoreList(openTabItems, null)
-  const allScoredClosedTabs = scoreList(closedTabItems, null)
-  const allScoredPages = scoreList(input.pageItems, pageSwapOpts)
-  const allScoredCommands = scoreList(
-    deduplicateById([...input.contextItems, ...input.commandItems]),
-    null,
-  )
-  const allScoredConversations = scoreList(input.conversationItems, null)
-
-  const collectTabKeys = (entries: ReadonlyArray<ScoredItem>) =>
-    new Set(
-      entries
-        .map((entry) => entry.item.workspaceTabKey)
-        .filter((k): k is string => k !== undefined),
-    )
-
-  // Non-canonical open multi-doc plugin tabs (e.g. open Note docs) are not in `pageItems`,
-  // so surface them in `pages` scope at 0ms and deduplicate matching async plugin hits.
-  const canonicalPageTabKeys = collectTabKeys(allScoredPages)
-  const canonicalConvTabKeys = collectTabKeys(allScoredConversations)
-  const extraOpenPageTabs = allScoredOpenTabs.filter((entry) => {
-    const key = entry.item.workspaceTabKey
-    return key !== undefined && key.startsWith('screen:') && !canonicalPageTabKeys.has(key)
-  })
-  const extraOpenPageTabKeys = collectTabKeys(extraOpenPageTabs)
-  const extraNonCanonicalOpenTabCount = allScoredOpenTabs.filter((entry) => {
-    const key = entry.item.workspaceTabKey
-    return (
-      key === undefined ||
-      (!canonicalPageTabKeys.has(key) &&
-        !canonicalConvTabKeys.has(key) &&
-        !extraOpenPageTabKeys.has(key))
-    )
-  }).length
-  const extraNonCanonicalClosedTabCount = allScoredClosedTabs.filter((entry) => {
-    const key = entry.item.workspaceTabKey
-    return (
-      key === undefined ||
-      (!canonicalPageTabKeys.has(key) &&
-        !canonicalConvTabKeys.has(key) &&
-        !extraOpenPageTabKeys.has(key))
-    )
-  }).length
-
-  const sortedPluginEntries = sortPluginHitsByAffinityAndScore(input.asyncPluginItems, activeSurface)
-  const scoredFileEntries = deduplicateById(input.asyncFileItems ?? [])
-    .map((item, idx): ScoredItem | null => {
-      const affinity = computeItemSurfaceAffinity(item, activeSurface)
-      const frecencyBonus = computeFrecencyBonus(frecencyById.get(item.id), nowMs)
-      const affinityBonus = computeAffinityBonus(affinity)
-      const match = scoreOmniboxItem(item, parsed, frecencyBonus, affinityBonus, 0)
-      // Snapshots and carried prefix results need a local match for the current query.
-      if (match === null && item.serverQuery !== parsed.searchText) return null
-      if (match !== null) {
-        return {
-          item: {
-            ...item,
-            titleHighlights: match.titleHighlights,
-            ...(match.subtitleHighlights !== undefined ? { subtitleHighlights: match.subtitleHighlights } : {}),
-          },
-          score: match.score,
-          tier: match.tier,
-          isExactTopHit: match.isExactTopHit,
-          affinity,
-          affinityRank: affinityRank(affinity),
-          originalIdx: idx,
-        }
-      }
-      return {
-        item,
-        score: 520 + frecencyBonus + affinityBonus,
-        tier: 2,
-        isExactTopHit: false,
-        affinity,
-        affinityRank: affinityRank(affinity),
-        originalIdx: idx,
-      }
-    })
-    .filter((entry) => entry !== null)
-    .sort(compareScoredSync)
-
-  // Deduplicate async FTS message hits against local conversation matches and strict `#<id>` pins.
-  const matchedLocalConvIds = new Set(
-    allScoredConversations
-      .map((entry) => entry.item.conv?.id)
-      .filter((id): id is number => id !== undefined),
-  )
-  const dedupMessageEntries: Array<{
-    item: OmniboxItem
-    affinity: OmniboxAffinityLevel
-    rank: 0 | 1 | 2
-    idx: number
-  }> = []
-  const seenMessageIds = new Set<string>()
-  input.asyncMessageItems.forEach((item, idx) => {
-    if (seenMessageIds.has(item.id)) return
-    const navConv =
-      item.intent.type === 'navigate' && item.intent.target.kind === 'conversation'
-        ? item.intent
-        : null
-    if (parsed.exactConversationId !== null) {
-      if (navConv === null || (navConv.target.kind === 'conversation' && navConv.target.conversationId !== parsed.exactConversationId)) {
-        return
-      }
-    }
-    if (
-      navConv !== null &&
-      navConv.target.kind === 'conversation' &&
-      !navConv.highlightEntryId &&
-      matchedLocalConvIds.has(navConv.target.conversationId)
-    ) {
-      return
-    }
-    seenMessageIds.add(item.id)
-    const affinity = computeItemSurfaceAffinity(item, activeSurface)
-    dedupMessageEntries.push({ item, affinity, rank: affinityRank(affinity), idx })
-  })
-  dedupMessageEntries.sort((a, b) => {
-    if (b.rank !== a.rank) return b.rank - a.rank
-    return a.idx - b.idx
-  })
-
-  const syncSectionOrder = resolveSectionOrder(
-    input.activeSurfaceSpec?.sectionOrder,
-    DEFAULT_SYNC_SECTION_ORDER,
-  )
-  const asyncSectionOrder = resolveSectionOrder(
-    input.activeSurfaceSpec?.sectionOrder,
-    DEFAULT_ASYNC_SECTION_ORDER,
-  )
-
-  const contextSyncLimit = input.expanded === true ? EXPANDED_SCOPE_SYNC_LIMIT : CONTEXT_ONLY_SYNC_LIMIT
-  const contextAsyncLimit = input.expanded === true ? EXPANDED_SCOPE_ASYNC_LIMIT : CONTEXT_ONLY_ASYNC_LIMIT
-  const dedicatedSyncLimit = input.expanded === true ? EXPANDED_SCOPE_SYNC_LIMIT : DEDICATED_SCOPE_SYNC_LIMIT
-  const dedicatedAsyncLimit = input.expanded === true ? EXPANDED_SCOPE_ASYNC_LIMIT : DEDICATED_SCOPE_ASYNC_LIMIT
-  const overviewFilterQuery = splitSearchTerms(parsed.searchText).join(' ').trim()
-  const overviewDirectoryAction: OmniboxSection['directoryAction'] =
-    overviewFilterQuery !== '' &&
-    parsed.exactConversationId === null &&
-    input.formatOverviewFilterLabel !== undefined
-      ? {
-          label: input.formatOverviewFilterLabel(),
-          target: { kind: 'overview', params: { q: overviewFilterQuery } },
-        }
-      : undefined
-
-  // Context Pill (`contextOnly`) mode: strictly active-surface items, up to 24 (or 100 expanded) sync + async, NO fake total count.
-  if (effectiveContextOnly && activeSurface !== undefined) {
-    const keepAffinity = <T extends { affinity: OmniboxAffinityLevel }>(list: ReadonlyArray<T>) =>
-      list.filter((entry) => entry.affinity !== 'none')
-    const filteredActivity = keepAffinity(allScoredActivity)
-    const filteredOpenTabs = keepAffinity(allScoredOpenTabs)
-    const filteredClosedTabs = keepAffinity(allScoredClosedTabs)
-    const filteredPages = keepAffinity(allScoredPages)
-    const filteredExtraOpenPageTabs = keepAffinity(extraOpenPageTabs)
-    const filteredCommands = keepAffinity(allScoredCommands)
-    const filteredConversations = keepAffinity(allScoredConversations)
-    const filteredPlugins = keepAffinity(sortedPluginEntries).map((e) => e.item)
-    const filteredFiles = keepAffinity(scoredFileEntries).map((e) => e.item)
-    const filteredMessages = keepAffinity(dedupMessageEntries).map((e) => e.item)
-
-    const filteredExtraPageKeys = collectTabKeys(filteredExtraOpenPageTabs)
-    const filteredAsyncPages = filteredPlugins.filter(
-      (item) =>
-        item.scope === 'pages' &&
-        (item.workspaceTabKey === undefined || !filteredExtraPageKeys.has(item.workspaceTabKey)),
-    )
-    const filteredAsyncCommands = filteredPlugins.filter((item) => item.scope === 'commands')
-
-    const pagesTotal =
-      filteredPages.length + filteredExtraOpenPageTabs.length + filteredAsyncPages.length + filteredFiles.length
-    const commandsTotal = filteredCommands.length + filteredAsyncCommands.length
-    const conversationsTotal = filteredConversations.length + filteredMessages.length
-    const scopeCounts: OmniboxScopeCounts = {
-      all: pagesTotal + commandsTotal + conversationsTotal,
-      activity: filteredActivity.length,
-      tabs: filteredOpenTabs.length + filteredClosedTabs.length,
-      pages: pagesTotal,
-      commands: commandsTotal,
-      conversations: conversationsTotal,
-    }
-
-    const sections: OmniboxSection[] = []
-    let hasMoreLocal = false
-    if (parsed.effectiveScope === 'all') {
-      const usedIds = new Set<string>()
-      const usedTabKeys = new Set<string>()
-      const topHit = pickExactTopHitSection(
-        parsed,
-        {
-          conversations: filteredConversations,
-          commands: filteredCommands,
-          pages: filteredPages,
-          tabs: filteredOpenTabs,
-        },
-        usedIds,
-        usedTabKeys,
-      )
-      if (topHit !== null) sections.push(topHit)
-
-      const combinedSync: ScoredItem[] = []
-      for (const list of [filteredOpenTabs, filteredPages, filteredCommands, filteredConversations]) {
-        for (const entry of list) {
-          if (isItemUsed(entry.item, usedIds, usedTabKeys)) continue
-          markItemUsed(entry.item, usedIds, usedTabKeys)
-          combinedSync.push(entry)
-        }
-      }
-      combinedSync.sort(compareScoredSync)
-      const visibleSync = combinedSync.slice(0, contextSyncLimit)
-      if (combinedSync.length > visibleSync.length) hasMoreLocal = true
-      pushSimpleSection(
-        sections,
-        'surface-context',
-        'sync',
-        visibleSync.map((entry) => entry.item),
-        { decoration: buildSurfaceSectionDecoration(input, false) },
-      )
-
-      for (const asyncKey of asyncSectionOrder) {
-        const pool =
-          asyncKey === 'resources'
-            ? filteredPlugins
-            : asyncKey === 'files'
-              ? filteredFiles
-              : filteredMessages
-        const available = pool.filter((item) => !isItemUsed(item, usedIds, usedTabKeys))
-        const visible = available.slice(0, contextAsyncLimit)
-        if (available.length > visible.length) hasMoreLocal = true
-        pushSimpleSection(sections, asyncKey, 'async', visible)
-      }
-    } else {
-      hasMoreLocal = appendDedicatedScopeSections(
-        sections,
-        parsed.effectiveScope,
-        {
-          activity: filteredActivity,
-          openTabs: filteredOpenTabs,
-          closedTabs: filteredClosedTabs,
-          pages: filteredPages,
-          extraOpenPageTabs: filteredExtraOpenPageTabs,
-          commands: filteredCommands,
-          conversations: filteredConversations,
-          asyncPages: filteredAsyncPages,
-          asyncFiles: filteredFiles,
-          asyncCommands: filteredAsyncCommands,
-          messages: filteredMessages,
-        },
-        { sync: contextSyncLimit, async: contextAsyncLimit, useSlicedTotalCount: true },
-        overviewDirectoryAction,
-        activityOverviewAction,
-        input.formatActivityMarkAllReadLabel?.(),
-      )
-    }
-    return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts, hasMoreLocal)
-  }
-
-  // Normal mode (`effectiveContextOnly === false`)
-  const sortedPluginItems = sortedPluginEntries.map((entry) => entry.item)
-  const sortedFileItems = scoredFileEntries.map((entry) => entry.item)
-  const dedupAsyncPagePluginItems = sortedPluginItems.filter(
-    (item) =>
-      item.scope === 'pages' &&
-      (item.workspaceTabKey === undefined || !extraOpenPageTabKeys.has(item.workspaceTabKey)),
-  )
-  const asyncCommandPluginItems = sortedPluginItems.filter((item) => item.scope === 'commands')
-  const dedupMessages = dedupMessageEntries.map((entry) => entry.item)
-
-  const pagesTotal =
-    allScoredPages.length + extraOpenPageTabs.length + dedupAsyncPagePluginItems.length + sortedFileItems.length
-  const commandsTotal = allScoredCommands.length + asyncCommandPluginItems.length
-  const conversationsTotal = allScoredConversations.length + dedupMessages.length
+  const pagesTotal = pools.pages.length + pools.extraOpenPageTabs.length + pools.asyncPages.length + pools.files.length
+  const commandsTotal = pools.commands.length + pools.asyncCommands.length
+  const conversationsTotal = pools.conversations.length + pools.messages.length
   const scopeCounts: OmniboxScopeCounts = {
-    all:
-      pagesTotal +
-      commandsTotal +
-      conversationsTotal +
-      extraNonCanonicalOpenTabCount +
-      extraNonCanonicalClosedTabCount,
-    activity: allScoredActivity.length,
-    tabs: allScoredOpenTabs.length + allScoredClosedTabs.length,
+    all: pagesTotal + commandsTotal + conversationsTotal + (effectiveContextOnly ? 0 : pools.extraNonCanonicalOpen + pools.extraNonCanonicalClosed),
+    activity: pools.activity.length,
+    tabs: pools.openTabs.length + pools.closedTabs.length,
     pages: pagesTotal,
     commands: commandsTotal,
     conversations: conversationsTotal,
@@ -1212,241 +703,120 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
 
   const sections: OmniboxSection[] = []
   let hasMoreLocal = false
+  const sortedPluginItems = pools.plugins.map((e) => e.item)
+  const sortedFileItems = pools.files.map((e) => e.item)
+  const sortedMessageItems = pools.messages.map((e) => e.item)
+
   if (parsed.effectiveScope === 'all') {
-    const usedIds = new Set<string>()
-    const usedTabKeys = new Set<string>()
+    const tracker = new DedupTracker()
+    const topHit = pickExactTopHitSection(parsed, { conversations: pools.conversations, commands: pools.commands, pages: pools.pages, tabs: pools.openTabs }, tracker)
+    if (topHit) sections.push(topHit)
 
-    // 1. Optional Top Hit (0-1, ONLY on synchronous Tier 0 exact match — NEVER stolen by async!)
-    const topHit = pickExactTopHitSection(
-      parsed,
-      {
-        conversations: allScoredConversations,
-        commands: allScoredCommands,
-        pages: allScoredPages,
-        tabs: allScoredOpenTabs,
-      },
-      usedIds,
-      usedTabKeys,
-    )
-    if (topHit !== null) sections.push(topHit)
-
-    // 2. Prominent `surface-context` section (quota 6, deduplicated from lower sections)
-    if (activeSurface !== undefined) {
-      interface SurfaceCandidate {
-        item: OmniboxItem
-        rank: 1 | 2
-        isAsync: boolean
-        tier: number
-        score: number
-        orderIdx: number
+    if (effectiveContextOnly) {
+      const combinedSync: ScoredItem[] = []
+      for (const list of [pools.openTabs, pools.pages, pools.commands, pools.conversations]) {
+        for (const e of list) if (!tracker.has(e.item)) { tracker.mark(e.item); combinedSync.push(e) }
       }
-      const surfaceCandidates: SurfaceCandidate[] = []
-      const seenSurfaceIds = new Set<string>(usedIds)
-      const seenSurfaceTabKeys = new Set<string>(usedTabKeys)
-      let seq = 0
+      combinedSync.sort(compareScoredSync)
+      const visibleSync = combinedSync.slice(0, syncLimit)
+      if (combinedSync.length > visibleSync.length) hasMoreLocal = true
+      pushSimpleSection(sections, 'surface-context', 'sync', visibleSync.map((e) => e.item), { decoration: buildSurfaceSectionDecoration(input, false) })
 
-      for (const list of [allScoredOpenTabs, allScoredPages, allScoredCommands, allScoredConversations]) {
-        for (const entry of list) {
-          if (entry.affinity === 'none' || isItemUsed(entry.item, seenSurfaceIds, seenSurfaceTabKeys)) {
-            continue
+      const asyncPools = { resources: sortedPluginItems, files: sortedFileItems, messages: sortedMessageItems } as const
+      for (const key of asyncOrder) {
+        const available = asyncPools[key].filter((i) => !tracker.has(i))
+        const visible = available.slice(0, asyncLimit)
+        if (available.length > visible.length) hasMoreLocal = true
+        pushSimpleSection(sections, key, 'async', visible)
+      }
+    } else {
+      if (activeSurface !== undefined) {
+        const surfTracker = new DedupTracker(tracker.ids, tracker.tabKeys)
+        const candidates: Array<{ item: OmniboxItem; rank: 1 | 2; isAsync: boolean; tier: number; score: number; seq: number }> = []
+        let seq = 0
+        for (const list of [pools.openTabs, pools.pages, pools.commands, pools.conversations]) {
+          for (const e of list) {
+            if (e.affinity === 'none' || surfTracker.has(e.item)) continue
+            if (activeSurface.kind === 'overview' && (e.item.kind === 'conversation' || e.item.conv !== undefined)) continue
+            surfTracker.mark(e.item)
+            candidates.push({ item: e.item, rank: e.affinityRank as 1 | 2, isAsync: false, tier: e.tier, score: e.score, seq: seq++ })
           }
-          // On `overview`, keep broad conversation hits in dedicated sections so overview buckets shine.
-          if (
-            activeSurface.kind === 'overview' &&
-            (entry.item.kind === 'conversation' || entry.item.conv !== undefined)
-          ) {
-            continue
-          }
-          markItemUsed(entry.item, seenSurfaceIds, seenSurfaceTabKeys)
-          surfaceCandidates.push({
-            item: entry.item,
-            rank: entry.affinityRank as 1 | 2,
-            isAsync: false,
-            tier: entry.tier,
-            score: entry.score,
-            orderIdx: seq++,
-          })
         }
-      }
-      for (const entry of sortedPluginEntries) {
-        if (entry.affinity === 'none' || isItemUsed(entry.item, seenSurfaceIds, seenSurfaceTabKeys)) continue
-        markItemUsed(entry.item, seenSurfaceIds, seenSurfaceTabKeys)
-        surfaceCandidates.push({
-          item: entry.item,
-          rank: entry.rank as 1 | 2,
-          isAsync: true,
-          tier: 1,
-          score: entry.item.providerScore ?? 0,
-          orderIdx: seq++,
-        })
-      }
-      for (const entry of scoredFileEntries) {
-        if (entry.affinity === 'none' || isItemUsed(entry.item, seenSurfaceIds, seenSurfaceTabKeys)) continue
-        markItemUsed(entry.item, seenSurfaceIds, seenSurfaceTabKeys)
-        surfaceCandidates.push({
-          item: entry.item,
-          rank: entry.affinityRank as 1 | 2,
-          isAsync: true,
-          tier: entry.tier,
-          score: entry.score,
-          orderIdx: seq++,
-        })
-      }
-      for (const entry of dedupMessageEntries) {
-        if (entry.affinity !== 'primary' || isItemUsed(entry.item, seenSurfaceIds, seenSurfaceTabKeys)) continue
-        markItemUsed(entry.item, seenSurfaceIds, seenSurfaceTabKeys)
-        surfaceCandidates.push({
-          item: entry.item,
-          rank: 2,
-          isAsync: true,
-          tier: 1,
-          score: 0,
-          orderIdx: seq++,
-        })
-      }
-
-      surfaceCandidates.sort((a, b) => {
-        if (b.rank !== a.rank) return b.rank - a.rank
-        if (a.isAsync !== b.isAsync) return a.isAsync ? 1 : -1
-        if (!a.isAsync && !b.isAsync) {
-          if (a.tier !== b.tier) return a.tier - b.tier
-          if (b.score !== a.score) return b.score - a.score
-        } else if (b.score !== a.score) {
-          return b.score - a.score
+        for (const e of pools.plugins) {
+          if (e.affinity === 'none' || surfTracker.has(e.item)) continue
+          surfTracker.mark(e.item)
+          candidates.push({ item: e.item, rank: e.rank as 1 | 2, isAsync: true, tier: 1, score: e.item.providerScore ?? 0, seq: seq++ })
         }
-        return a.orderIdx - b.orderIdx
-      })
-
-      if (surfaceCandidates.length > 0) {
+        for (const e of pools.files) {
+          if (e.affinity === 'none' || surfTracker.has(e.item)) continue
+          surfTracker.mark(e.item)
+          candidates.push({ item: e.item, rank: e.affinityRank as 1 | 2, isAsync: true, tier: e.tier, score: e.score, seq: seq++ })
+        }
+        for (const e of pools.messages) {
+          if (e.affinity !== 'primary' || surfTracker.has(e.item)) continue
+          surfTracker.mark(e.item)
+          candidates.push({ item: e.item, rank: 2, isAsync: true, tier: 1, score: 0, seq: seq++ })
+        }
+        candidates.sort((a, b) =>
+          b.rank - a.rank
+          || (a.isAsync !== b.isAsync ? (a.isAsync ? 1 : -1) : 0)
+          || (!a.isAsync && !b.isAsync ? (a.tier - b.tier || b.score - a.score) : b.score - a.score)
+          || a.seq - b.seq,
+        )
         const surfaceSection = buildQuotaSection({
-          key: 'surface-context',
-          zone: 'sync',
-          items: surfaceCandidates.map((c) => c.item),
-          quota: ALL_SCOPE_QUOTAS.surfaceContext,
-          seenIds: usedIds,
-          ...buildSurfaceSectionDecoration(input, true),
+          key: 'surface-context', zone: 'sync', items: candidates.map((c) => c.item),
+          quota: ALL_SCOPE_QUOTAS.surfaceContext, seenIds: tracker.ids, ...buildSurfaceSectionDecoration(input, true),
         })
-        if (surfaceSection !== null) {
-          for (const item of surfaceSection.items) {
-            const tabKey = dedupTabKeyOf(item)
-            if (tabKey !== undefined) usedTabKeys.add(tabKey)
-          }
+        if (surfaceSection) {
+          for (const i of surfaceSection.items) { const k = dedupTabKeyOf(i); if (k !== undefined) tracker.tabKeys.add(k) }
           sections.push(surfaceSection)
         }
       }
-    }
 
-    // 3. Matched Open Tabs working-set section (0ms, quota 3)
-    pushTrackedQuotaSection(sections, {
-      key: 'open-tabs',
-      zone: 'sync',
-      items: allScoredOpenTabs.map((s) => s.item),
-      quota: ALL_SCOPE_QUOTAS.openTabs,
-      usedIds,
-      usedTabKeys,
-      totalCountOverride: allScoredOpenTabs.length,
-      viewAllWhenTruncated: 'tabs',
-    })
+      pushTrackedQuotaSection(sections, { key: 'open-tabs', zone: 'sync', items: pools.openTabs.map((s) => s.item), quota: ALL_SCOPE_QUOTAS.openTabs, tracker, totalCountOverride: pools.openTabs.length, viewAllWhenTruncated: 'tabs' })
+      const syncSpecs = {
+        pages: { items: pools.pages, quota: ALL_SCOPE_QUOTAS.pages, total: pagesTotal },
+        commands: { items: pools.commands, quota: ALL_SCOPE_QUOTAS.commands, total: commandsTotal },
+        conversations: { items: pools.conversations, quota: ALL_SCOPE_QUOTAS.conversations, total: conversationsTotal },
+      } as const
+      for (const key of syncOrder) {
+        pushTrackedQuotaSection(sections, { key, zone: 'sync', items: syncSpecs[key].items.map((s) => s.item), quota: syncSpecs[key].quota, tracker, totalCountOverride: syncSpecs[key].total, viewAllWhenTruncated: key })
+      }
+      pushTrackedQuotaSection(sections, { key: 'closed-tabs', zone: 'sync', items: pools.closedTabs.map((s) => s.item), quota: ALL_SCOPE_QUOTAS.closedTabs, tracker, totalCountOverride: pools.closedTabs.length, viewAllWhenTruncated: 'tabs' })
 
-    // 4. Remaining synchronous sections ordered by `activeSurface.sectionOrder`
-    const syncSpecs: Record<
-      'pages' | 'commands' | 'conversations',
-      { items: ReadonlyArray<ScoredItem>; quota: number; totalCount: number }
-    > = {
-      pages: { items: allScoredPages, quota: ALL_SCOPE_QUOTAS.pages, totalCount: pagesTotal },
-      commands: { items: allScoredCommands, quota: ALL_SCOPE_QUOTAS.commands, totalCount: commandsTotal },
-      conversations: {
-        items: allScoredConversations,
-        quota: ALL_SCOPE_QUOTAS.conversations,
-        totalCount: conversationsTotal,
-      },
-    }
-    for (const syncKey of syncSectionOrder) {
-      const spec = syncSpecs[syncKey]
-      pushTrackedQuotaSection(sections, {
-        key: syncKey,
-        zone: 'sync',
-        items: spec.items.map((s) => s.item),
-        quota: spec.quota,
-        usedIds,
-        usedTabKeys,
-        totalCountOverride: spec.totalCount,
-        viewAllWhenTruncated: syncKey,
-      })
-    }
-
-    pushTrackedQuotaSection(sections, {
-      key: 'closed-tabs',
-      zone: 'sync',
-      items: allScoredClosedTabs.map((s) => s.item),
-      quota: ALL_SCOPE_QUOTAS.closedTabs,
-      usedIds,
-      usedTabKeys,
-      totalCountOverride: allScoredClosedTabs.length,
-      viewAllWhenTruncated: 'tabs',
-    })
-
-    // 5. Lower asynchronous sections ordered by `activeSurface.sectionOrder`
-    const asyncSpecs: Record<
-      'resources' | 'files' | 'messages',
-      { items: ReadonlyArray<OmniboxItem>; quota: number; viewAllScope: DedicatedOmniboxScope }
-    > = {
-      resources: { items: sortedPluginItems, quota: ALL_SCOPE_QUOTAS.resources, viewAllScope: 'pages' },
-      files: { items: sortedFileItems, quota: ALL_SCOPE_QUOTAS.files, viewAllScope: 'pages' },
-      messages: { items: dedupMessages, quota: ALL_SCOPE_QUOTAS.messages, viewAllScope: 'conversations' },
-    }
-    for (const asyncKey of asyncSectionOrder) {
-      const spec = asyncSpecs[asyncKey]
-      pushTrackedQuotaSection(sections, {
-        key: asyncKey,
-        zone: 'async',
-        items: spec.items,
-        quota: spec.quota,
-        usedIds,
-        usedTabKeys,
-        mutateSeen: false,
-        viewAllWhenTruncated: spec.viewAllScope,
-      })
+      const asyncSpecs = {
+        resources: { items: sortedPluginItems, quota: ALL_SCOPE_QUOTAS.resources, viewAll: 'pages' as const },
+        files: { items: sortedFileItems, quota: ALL_SCOPE_QUOTAS.files, viewAll: 'pages' as const },
+        messages: { items: sortedMessageItems, quota: ALL_SCOPE_QUOTAS.messages, viewAll: 'conversations' as const },
+      }
+      for (const key of asyncOrder) {
+        pushTrackedQuotaSection(sections, { key, zone: 'async', items: asyncSpecs[key].items, quota: asyncSpecs[key].quota, tracker, mutateSeen: false, viewAllWhenTruncated: asyncSpecs[key].viewAll })
+      }
     }
   } else {
-    hasMoreLocal = appendDedicatedScopeSections(
-      sections,
-      parsed.effectiveScope,
+    hasMoreLocal = fillDedicatedScope(
+      sections, parsed.effectiveScope,
       {
-        activity: allScoredActivity,
-        openTabs: allScoredOpenTabs,
-        closedTabs: allScoredClosedTabs,
-        pages: allScoredPages,
-        extraOpenPageTabs,
-        commands: allScoredCommands,
-        conversations: allScoredConversations,
-        asyncPages: dedupAsyncPagePluginItems,
+        activity: pools.activity.map((s) => s.item),
+        openTabs: pools.openTabs.map((s) => s.item),
+        closedTabs: pools.closedTabs.map((s) => s.item),
+        pages: [...pools.extraOpenPageTabs, ...pools.pages].sort(compareScoredSync).map((s) => s.item),
+        commands: pools.commands.map((s) => s.item),
+        conversations: pools.conversations.map((s) => s.item),
+        asyncPages: pools.asyncPages,
         asyncFiles: sortedFileItems,
-        asyncCommands: asyncCommandPluginItems,
-        messages: dedupMessages,
+        asyncCommands: pools.asyncCommands,
+        messages: sortedMessageItems,
       },
-      {
-        sync: dedicatedSyncLimit,
-        async: dedicatedAsyncLimit,
-        useSlicedTotalCount: false,
-      },
-      overviewDirectoryAction,
-      activityOverviewAction,
-      input.formatActivityMarkAllReadLabel?.(),
+      { syncLimit, asyncLimit, useSlicedTotalCount: effectiveContextOnly, overviewAction, activityOverviewAction, markAllDoneReadLabel: input.formatActivityMarkAllReadLabel?.() },
     )
   }
 
   return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts, hasMoreLocal)
 }
 
-export function resolveSelectedIndex(
-  rows: ReadonlyArray<{ readonly id: string }>,
-  selectedId: string | null,
-): number {
+export function resolveSelectedIndex(rows: ReadonlyArray<{ readonly id: string }>, selectedId: string | null): number {
   if (rows.length === 0) return -1
-  if (selectedId !== null) {
-    const idx = rows.findIndex((row) => row.id === selectedId)
-    if (idx !== -1) return idx
-  }
-  return 0
+  const idx = selectedId !== null ? rows.findIndex((row) => row.id === selectedId) : -1
+  return idx !== -1 ? idx : 0
 }

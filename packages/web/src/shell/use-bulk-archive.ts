@@ -1,7 +1,3 @@
-/**
- * Shared bulk conversation delete + archive/restore hook used by
- * ConversationOverview and SidebarConversationList.
- */
 import { useCallback, useContext, useMemo, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
@@ -18,9 +14,7 @@ import { isConversationArchivable, isConversationBulkSelectable } from './sideba
 import { useBatchConversationDelete, type UseBatchConversationDeleteResult } from './use-batch-conversation-delete.js'
 
 export interface UseBulkArchiveOptions {
-  /** Currently rendered cards whose selectable items belong in the bulk action set. */
   renderedRoots: ReadonlyArray<ConversationSummary>
-  /** Pool of roots to pull archive targets from (falls back to `renderedRoots` when omitted). */
   archiveSourceRoots?: ReadonlyArray<ConversationSummary>
   targetArchived: boolean
   pushNotice: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
@@ -45,22 +39,12 @@ export function useBulkArchive({
   const [archiving, setArchiving] = useState(false)
 
   const selectableIds = useMemo(
-    () => renderedRoots.filter((conv) => isConversationBulkSelectable(conv)).map((conv) => conv.id),
+    () => renderedRoots.filter(isConversationBulkSelectable).map((c) => c.id),
     [renderedRoots],
   )
-
-  const batch = useBatchConversationDelete({
-    selectableIds,
-    pushNotice,
-    t,
-    busy: archiving,
-  })
-
+  const batch = useBatchConversationDelete({ selectableIds, pushNotice, t, busy: archiving })
   const effectiveArchivableSelectedIds = useMemo(
-    () =>
-      renderedRoots
-        .filter((conv) => batch.selectedIds.has(conv.id) && isConversationArchivable(conv))
-        .map((conv) => conv.id),
+    () => renderedRoots.filter((c) => batch.selectedIds.has(c.id) && isConversationArchivable(c)).map((c) => c.id),
     [renderedRoots, batch.selectedIds],
   )
 
@@ -68,9 +52,8 @@ export function useBulkArchive({
     if (effectiveArchivableSelectedIds.length === 0 || archiving || batch.deleting) return
     setArchiving(true)
     try {
-      const archivableSet = new Set(effectiveArchivableSelectedIds)
-      const pool = archiveSourceRoots ?? renderedRoots
-      const convs = pool.filter((conv) => archivableSet.has(conv.id) && isConversationArchivable(conv))
+      const idSet = new Set(effectiveArchivableSelectedIds)
+      const convs = (archiveSourceRoots ?? renderedRoots).filter((c) => idSet.has(c.id) && isConversationArchivable(c))
       if (convs.length === 0) return
       const { outcome, succeeded } = await patchConversationsArchivedDetailed(convs, targetArchived)
       let undone = false
@@ -85,13 +68,12 @@ export function useBulkArchive({
                 const eligible: ConversationSummary[] = []
                 let skipped = 0
                 for (const item of succeeded) {
-                  const liveRaw = externalStore !== null ? externalStore.getConversationSummary(item.id) : item
-                  const live = resolveUndoSnapshot(liveRaw, item)
-                  if (live === undefined || isConversationArchived(live) !== targetArchived) {
-                    skipped += 1
-                    continue
-                  }
-                  eligible.push(live)
+                  const live = resolveUndoSnapshot(
+                    externalStore !== null ? externalStore.getConversationSummary(item.id) : item,
+                    item,
+                  )
+                  if (live === undefined || isConversationArchived(live) !== targetArchived) skipped += 1
+                  else eligible.push(live)
                 }
                 if (eligible.length === 0) {
                   pushNotice({
@@ -103,15 +85,12 @@ export function useBulkArchive({
                   })
                   return
                 }
-                const undoResult = await patchConversationsArchivedDetailed(eligible, !targetArchived, {
-                  useExpectedStateSeq: true,
-                })
-                const baseNotice = archiveBatchNotice(!targetArchived, undoResult.outcome, t)
-                const skippedSuffix = skipped > 0 ? t('shell.archive.undoBatchSkippedSuffix', { skipped }) : ''
+                const undoRes = await patchConversationsArchivedDetailed(eligible, !targetArchived, { useExpectedStateSeq: true })
+                const base = archiveBatchNotice(!targetArchived, undoRes.outcome, t)
                 pushNotice({
-                  ...baseNotice,
+                  ...base,
                   tag: ARCHIVE_BATCH_NOTICE_TAG,
-                  body: baseNotice.body + skippedSuffix,
+                  body: base.body + (skipped > 0 ? t('shell.archive.undoBatchSkippedSuffix', { skipped }) : ''),
                 })
               },
             }
@@ -121,23 +100,7 @@ export function useBulkArchive({
     } finally {
       setArchiving(false)
     }
-  }, [
-    effectiveArchivableSelectedIds,
-    archiving,
-    batch,
-    archiveSourceRoots,
-    renderedRoots,
-    targetArchived,
-    externalStore,
-    pushNotice,
-    t,
-  ])
+  }, [effectiveArchivableSelectedIds, archiving, batch, archiveSourceRoots, renderedRoots, targetArchived, externalStore, pushNotice, t])
 
-  return {
-    ...batch,
-    selectableIds,
-    archiving,
-    effectiveArchivableSelectedIds,
-    executeBatchArchive,
-  }
+  return { ...batch, selectableIds, archiving, effectiveArchivableSelectedIds, executeBatchArchive }
 }

@@ -1,22 +1,9 @@
 import React from 'react'
 import { resolveLocalizedText, type CommandSpec, type HelmxLocale } from '@helmx/protocol/browser'
 import {
-  Badge,
-  Button,
-  DialogClose,
-  HelmxIcon,
-  IconButton,
-  Kbd,
-  LoadingState,
-  SearchBox,
-  Stack,
-  StatusLight,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  formatShortcutDisplay,
-  type StatusLightTone,
+  Badge, Button, DialogClose, HelmxIcon, IconButton, Kbd, LoadingState,
+  SearchBox, Stack, StatusLight, TabCount, Tabs, TabsList, TabsTrigger,
+  formatShortcutDisplay, type StatusLightTone,
 } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -45,21 +32,9 @@ export interface OmniboxHeaderProps {
 }
 
 export function OmniboxHeader({
-  query,
-  onQueryChange,
-  searching,
-  listboxId,
-  ariaExpanded,
-  activeDescendantId,
-  attachInputRef,
-  onCleared,
-  contextOnly,
-  contextSuspended,
-  surfaceLabel,
-  surfaceIcon,
-  onClearContextOnly,
-  splitMode = false,
-  effectiveScope = 'all',
+  query, onQueryChange, searching, listboxId, ariaExpanded, activeDescendantId, attachInputRef,
+  onCleared, contextOnly, contextSuspended, surfaceLabel, surfaceIcon, onClearContextOnly,
+  splitMode = false, effectiveScope = 'all',
 }: OmniboxHeaderProps): React.JSX.Element {
   const { t } = useWebLocale()
   const placeholder = splitMode
@@ -86,14 +61,11 @@ export function OmniboxHeader({
           >
             <span className="helmx-toolbar-pill-main omnibox-context-pill-label" title={surfaceLabel}>
               {surfaceIcon !== undefined && <HelmxIcon name={surfaceIcon} size={12} />}
-              <span className="omnibox-context-pill-text">
-                {t('modals.omnibox.contextPill', { label: surfaceLabel })}
-              </span>
+              <span className="omnibox-context-pill-text">{t('modals.omnibox.contextPill', { label: surfaceLabel })}</span>
               <Kbd size="sm" desktopOnly>{formatShortcutDisplay('Alt+C')}</Kbd>
             </span>
             <button
-              type="button"
-              className="helmx-toolbar-pill-clear"
+              type="button" className="helmx-toolbar-pill-clear"
               aria-label={t('modals.omnibox.contextPillClear', { label: surfaceLabel })}
               title={`${t('modals.omnibox.contextPillClear', { label: surfaceLabel })} (${formatShortcutDisplay('Alt+C')})`}
               onClick={onClearContextOnly}
@@ -103,32 +75,18 @@ export function OmniboxHeader({
           </span>
         )}
         <SearchBox
-          surface="frameless"
-          className="palette-search-box"
-          icon={<HelmxIcon name="search" size={15} />}
-          clearable
-          clearLabel={t('modals.palette.clearSearch')}
-          onCleared={onCleared}
-          inputRef={attachInputRef}
-          inputRole="combobox"
-          ariaAutocomplete="list"
-          ariaControls={listboxId}
-          ariaExpanded={ariaExpanded}
+          surface="frameless" className="palette-search-box" icon={<HelmxIcon name="search" size={15} />}
+          clearable clearLabel={t('modals.palette.clearSearch')} onCleared={onCleared}
+          inputRef={attachInputRef} inputRole="combobox" ariaAutocomplete="list"
+          ariaControls={listboxId} ariaExpanded={ariaExpanded}
           {...(activeDescendantId !== undefined ? { ariaActiveDescendant: activeDescendantId } : {})}
-          ariaLabel={t('modals.palette.searchAria')}
-          placeholder={placeholder}
-          value={query}
-          onChange={onQueryChange}
+          ariaLabel={t('modals.palette.searchAria')} placeholder={placeholder} value={query} onChange={onQueryChange}
         />
       </div>
-      {searching && (
-        <LoadingState label={t('modals.palette.searching')} iconSize={12} className="palette-searching" />
-      )}
+      {searching && <LoadingState label={t('modals.palette.searching')} iconSize={12} className="palette-searching" />}
       <DialogClose asChild>
         <Button variant="ghost" size="xs" className="palette-close-btn" aria-label={t('common.close')}>
-          <Badge tone="neutral" className="palette-close-desktop">
-            {t('modals.palette.escToClose')}
-          </Badge>
+          <Badge tone="neutral" className="palette-close-desktop">{t('modals.palette.escToClose')}</Badge>
           <span className="palette-close-mobile">
             <HelmxIcon name="x" size={13} />
             <span className="palette-close-mobile-label">{t('common.close')}</span>
@@ -156,83 +114,47 @@ export interface OmniboxScopeBarProps {
 }
 
 export function OmniboxScopeBar({
-  effectiveScope,
-  scopeCounts,
-  visibleScopes = OMNIBOX_SCOPES,
-  activityHighestTone = null,
-  onSelectScope,
-  contextOnly = false,
-  canFilterToSurface = false,
-  surfaceLabel,
-  surfaceIcon,
-  onEnableContextOnly,
-  itemPreviewOpen = false,
-  canPreview = false,
-  onToggleItemPreview,
+  effectiveScope, scopeCounts, visibleScopes = OMNIBOX_SCOPES, activityHighestTone = null, onSelectScope,
+  contextOnly = false, canFilterToSurface = false, surfaceLabel, surfaceIcon, onEnableContextOnly,
+  itemPreviewOpen = false, canPreview = false, onToggleItemPreview,
 }: OmniboxScopeBarProps): React.JSX.Element {
   const { t } = useWebLocale()
-  const showContextToggle =
-    !contextOnly &&
-    canFilterToSurface &&
-    surfaceLabel !== undefined &&
-    surfaceLabel !== '' &&
-    onEnableContextOnly !== undefined
+  const showContextToggle = !contextOnly && canFilterToSurface && Boolean(surfaceLabel) && onEnableContextOnly !== undefined
 
   return (
     <div className="omnibox-scope-bar">
-      <Tabs
-        variant="pills"
-        size="sm"
-        value={effectiveScope}
-        onValueChange={(value) => {
-          if (OMNIBOX_SCOPES.includes(value as OmniboxScope)) {
-            onSelectScope(value as OmniboxScope)
-          }
-        }}
-      >
+      <Tabs variant="pills" size="sm" value={effectiveScope} onValueChange={(v) => { if (OMNIBOX_SCOPES.includes(v as OmniboxScope)) onSelectScope(v as OmniboxScope) }}>
         <TabsList scrollable aria-label={t('modals.omnibox.scope.aria')}>
           {visibleScopes.map((scope) => (
             <TabsTrigger key={scope} value={scope} data-omnibox-scope={scope}>
               <span>{t(omniboxScopeLabelKey(scope))}</span>
               {scope === 'activity' && scopeCounts.activity > 0 && activityHighestTone !== null && (
-                <StatusLight
-                  tone={activityHighestTone}
-                  size="sm"
-                  decorative
-                  className="omnibox-scope-status-dot"
-                />
+                <StatusLight tone={activityHighestTone} size="sm" decorative className="omnibox-scope-status-dot" />
               )}
               <TabCount>{scopeCounts[scope]}</TabCount>
             </TabsTrigger>
           ))}
         </TabsList>
       </Tabs>
-      {(showContextToggle || (canPreview && onToggleItemPreview !== undefined)) && (
+      {(showContextToggle || (canPreview && onToggleItemPreview)) && (
         <div className="omnibox-scope-bar-actions">
           {showContextToggle && (
             <button
-              type="button"
-              className="helmx-toolbar-pill omnibox-context-toggle-btn"
-              data-omnibox-context-toggle="true"
-              aria-label={t('modals.omnibox.filterToSurfaceAria', { label: surfaceLabel })}
-              title={`${t('modals.omnibox.filterToSurfaceAria', { label: surfaceLabel })} (${formatShortcutDisplay('Alt+C')})`}
+              type="button" className="helmx-toolbar-pill omnibox-context-toggle-btn" data-omnibox-context-toggle="true"
+              aria-label={t('modals.omnibox.filterToSurfaceAria', { label: surfaceLabel! })}
+              title={`${t('modals.omnibox.filterToSurfaceAria', { label: surfaceLabel! })} (${formatShortcutDisplay('Alt+C')})`}
               onClick={onEnableContextOnly}
             >
               {surfaceIcon !== undefined && <HelmxIcon name={surfaceIcon} size={12} />}
-              <span className="omnibox-context-toggle-text">
-                {t('modals.omnibox.filterToSurface', { label: surfaceLabel })}
-              </span>
+              <span className="omnibox-context-toggle-text">{t('modals.omnibox.filterToSurface', { label: surfaceLabel! })}</span>
               <Kbd size="sm" desktopOnly>{formatShortcutDisplay('Alt+C')}</Kbd>
             </button>
           )}
-          {canPreview && onToggleItemPreview !== undefined && (
+          {canPreview && onToggleItemPreview && (
             <IconButton
-              icon="eye"
-              size="xs"
-              variant="ghost"
+              icon="eye" size="xs" variant="ghost"
               className={`omnibox-preview-toggle-btn${itemPreviewOpen ? ' is-active' : ''}`}
-              data-omnibox-preview-toggle="true"
-              aria-pressed={itemPreviewOpen}
+              data-omnibox-preview-toggle="true" aria-pressed={itemPreviewOpen}
               label={t('modals.omnibox.previewToggle')}
               title={`${t('modals.omnibox.previewToggle')} (${formatShortcutDisplay('Alt+P')})`}
               onClick={onToggleItemPreview}
@@ -256,62 +178,35 @@ export interface OmniboxFooterProps {
 }
 
 export function OmniboxFooter({
-  secondaryActionLabel,
-  dismissIndicatorLabel,
-  canCloseTab = false,
-  canPreview = false,
-  canRename = false,
-  canArrowSwitchScope = false,
-  canRecallQuery = false,
-  onOpenShortcuts,
+  secondaryActionLabel, dismissIndicatorLabel, canCloseTab = false, canPreview = false,
+  canRename = false, canArrowSwitchScope = false, canRecallQuery = false, onOpenShortcuts,
 }: OmniboxFooterProps): React.JSX.Element {
   const { t } = useWebLocale()
   const hints: Array<{ key: string; kbd: string; label: string }> = [
     { key: 'select', kbd: '↑↓', label: t('modals.palette.footerSelect') },
     { key: 'open', kbd: 'Enter', label: t('modals.palette.footerOpen') },
     { key: 'split', kbd: formatModShortcut('Enter'), label: t('modals.palette.footerSplit') },
-    ...(dismissIndicatorLabel !== undefined
-      ? [{ key: 'dismiss', kbd: formatShortcutDisplay('Alt+M'), label: dismissIndicatorLabel }]
-      : []),
-    ...(canPreview
-      ? [{ key: 'preview', kbd: formatShortcutDisplay('Alt+P'), label: t('modals.omnibox.footerPreview') }]
-      : []),
-    ...(canRename
-      ? [{ key: 'rename', kbd: formatShortcutDisplay('Alt+R'), label: t('modals.omnibox.footerRename') }]
-      : []),
-    ...(canCloseTab
-      ? [{ key: 'close-tab', kbd: formatShortcutDisplay('Alt+W'), label: t('modals.omnibox.footerCloseTab') }]
-      : []),
-    ...(secondaryActionLabel !== undefined
-      ? [{ key: 'secondary', kbd: formatShortcutDisplay('Alt+Enter'), label: secondaryActionLabel }]
-      : []),
-    ...(canRecallQuery
-      ? [{ key: 'recall', kbd: formatShortcutDisplay('Alt+↑'), label: t('modals.omnibox.footerRecallQuery') }]
-      : []),
-    {
-      key: 'scope',
-      kbd: canArrowSwitchScope ? '←→' : 'Tab',
-      label: t('modals.omnibox.footerSwitchScope'),
-    },
+    ...(dismissIndicatorLabel !== undefined ? [{ key: 'dismiss', kbd: formatShortcutDisplay('Alt+M'), label: dismissIndicatorLabel }] : []),
+    ...(canPreview ? [{ key: 'preview', kbd: formatShortcutDisplay('Alt+P'), label: t('modals.omnibox.footerPreview') }] : []),
+    ...(canRename ? [{ key: 'rename', kbd: formatShortcutDisplay('Alt+R'), label: t('modals.omnibox.footerRename') }] : []),
+    ...(canCloseTab ? [{ key: 'close-tab', kbd: formatShortcutDisplay('Alt+W'), label: t('modals.omnibox.footerCloseTab') }] : []),
+    ...(secondaryActionLabel !== undefined ? [{ key: 'secondary', kbd: formatShortcutDisplay('Alt+Enter'), label: secondaryActionLabel }] : []),
+    ...(canRecallQuery ? [{ key: 'recall', kbd: formatShortcutDisplay('Alt+↑'), label: t('modals.omnibox.footerRecallQuery') }] : []),
+    { key: 'scope', kbd: canArrowSwitchScope ? '←→' : 'Tab', label: t('modals.omnibox.footerSwitchScope') },
     { key: 'close', kbd: 'Esc', label: t('modals.palette.footerClose') },
   ]
 
   return (
     <div className="palette-footer">
       <div className="palette-footer-hints" aria-hidden="true">
-        {hints.map((hint) => (
-          <span key={hint.key} className="palette-footer-hint">
-            <Kbd size="sm">{hint.kbd}</Kbd>
-            <span>{hint.label}</span>
+        {hints.map((h) => (
+          <span key={h.key} className="palette-footer-hint">
+            <Kbd size="sm">{h.kbd}</Kbd>
+            <span>{h.label}</span>
           </span>
         ))}
       </div>
-      <Button
-        variant="ghost"
-        size="xs"
-        className="palette-footer-shortcuts-btn"
-        onClick={onOpenShortcuts}
-      >
+      <Button variant="ghost" size="xs" className="palette-footer-shortcuts-btn" onClick={onOpenShortcuts}>
         <span>{t('modals.palette.footerShortcuts')}</span>
         <Kbd size="sm">{formatModShortcut('/')}</Kbd>
       </Button>
@@ -332,37 +227,21 @@ export interface OmniboxPreviewProps {
 }
 
 export function OmniboxPreview({
-  pluginId,
-  spec,
-  matchingCommand,
-  conversationId,
-  locale,
-  t,
-  previewRef,
-  onRun,
-  onCollapse,
+  pluginId, spec, matchingCommand, conversationId, locale, t, previewRef, onRun, onCollapse,
 }: OmniboxPreviewProps): React.JSX.Element {
   return (
     <div ref={previewRef} tabIndex={-1} className="palette-preview">
       <div className="palette-preview-header">
-        <span className="palette-preview-title">
-          {resolveLocalizedText(spec.title, locale)} · {pluginId}
-        </span>
+        <span className="palette-preview-title">{resolveLocalizedText(spec.title, locale)} · {pluginId}</span>
         <Stack direction="horizontal" gap="xs" align="center" className="palette-preview-actions">
           {spec.actionId !== undefined && matchingCommand !== undefined && (
-            <Button variant="primary" size="sm" onClick={onRun}>
-              {t('modals.palette.runAction')}
-            </Button>
+            <Button variant="primary" size="sm" onClick={onRun}>{t('modals.palette.runAction')}</Button>
           )}
-          <Button size="sm" onClick={onCollapse} aria-label={t('modals.palette.closePreview')}>
-            {t('common.collapse')}
-          </Button>
+          <Button size="sm" onClick={onCollapse} aria-label={t('modals.palette.closePreview')}>{t('common.collapse')}</Button>
         </Stack>
       </div>
       <PluginUiView
-        pluginId={pluginId}
-        spec={spec}
-        conversationId={conversationId}
+        pluginId={pluginId} spec={spec} conversationId={conversationId}
         slotProps={conversationId !== undefined ? { conversationId } : undefined}
         label={t('modals.palette.previewLabel', { id: spec.id })}
       />

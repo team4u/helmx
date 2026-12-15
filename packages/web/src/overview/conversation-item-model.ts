@@ -4,23 +4,16 @@ import { hasConversationStatusLight, type StatusAggregateCounts } from '../shell
 import type { ConversationBackgroundActivity } from '../shell/conversation-status-model.js'
 import { isConversationArchivable, isConversationBulkSelectable, isConversationDeletable } from '../shell/sidebar-model.js'
 import type { OverviewCard, OverviewDescendant } from './overview-model.js'
-import {
-  resolveOverviewCardRunStartedAt,
-  resolveOverviewCardWaitingSince,
-  resolveOverviewDescendantChipAnchor,
-} from './overview-timing.js'
+import { resolveOverviewCardRunStartedAt, resolveOverviewCardWaitingSince, resolveOverviewDescendantChipAnchor } from './overview-timing.js'
 
-export function hasConversationRowActions(options: {
+export const hasConversationRowActions = (options: {
   conversation: Pick<ConversationSummary, 'id' | 'parentConversationId' | 'ownedBy' | 'tags' | 'status'>
   enableDelete?: boolean
   prependItemsCount?: number
-}): boolean {
-  return (
-    (options.prependItemsCount ?? 0) > 0 ||
-    isConversationArchivable(options.conversation) ||
-    (options.enableDelete === true && isConversationDeletable(options.conversation))
-  )
-}
+}): boolean =>
+  (options.prependItemsCount ?? 0) > 0 ||
+  isConversationArchivable(options.conversation) ||
+  (options.enableDelete === true && isConversationDeletable(options.conversation))
 
 export const conversationItemTitle = (conv: Pick<ConversationSummary, 'id' | 'title'>, t: WebMessageTranslator): string =>
   conv.title || t('shell.conversationFallback', { id: conv.id })
@@ -28,11 +21,8 @@ export const conversationItemTitle = (conv: Pick<ConversationSummary, 'id' | 'ti
 export const conversationRemoteNodeId = (conv: Pick<ConversationSummary, 'nodeId'>): string | null =>
   conv.nodeId !== undefined && conv.nodeId !== 'local' ? conv.nodeId : null
 
-export const batchToggleLabel = (titleText: string, t: WebMessageTranslator): string =>
-  `${titleText} · ${t('shell.overview.batchToggleCard')}`
-
-export const batchModeToggleLabel = (batchMode: boolean, t: WebMessageTranslator): string =>
-  t(batchMode ? 'shell.agents.exitBulk' : 'shell.agents.manageBulk')
+export const batchToggleLabel = (titleText: string, t: WebMessageTranslator): string => `${titleText} · ${t('shell.overview.batchToggleCard')}`
+export const batchModeToggleLabel = (batchMode: boolean, t: WebMessageTranslator): string => t(batchMode ? 'shell.agents.exitBulk' : 'shell.agents.manageBulk')
 
 export interface ConversationStatusIndication {
   conv: ConversationSummary
@@ -69,26 +59,24 @@ export interface ConversationTreeItemModel {
   status: ConversationStatusIndication
 }
 
-export function buildConversationTreeItemModel(
+export const buildConversationTreeItemModel = (
   card: OverviewCard,
   viewedConversationIds: ReadonlySet<number>,
   t: WebMessageTranslator,
-): ConversationTreeItemModel {
-  return {
-    root: card.root,
-    titleText: conversationItemTitle(card.root, t),
-    errorText: card.representative.status === 'error' ? card.representative.lastError?.trim() : undefined,
-    remoteNodeId: conversationRemoteNodeId(card.root),
-    waitingSince: resolveOverviewCardWaitingSince(card),
-    runningSince: resolveOverviewCardRunStartedAt(card),
-    selectable: isConversationBulkSelectable(card.root),
-    status: resolveConversationStatusIndication({
-      conv: card.root,
-      background: { active: card.backgroundActive, summary: card.backgroundSummary },
-      viewedConversationIds,
-    }),
-  }
-}
+): ConversationTreeItemModel => ({
+  root: card.root,
+  titleText: conversationItemTitle(card.root, t),
+  errorText: card.representative.status === 'error' ? card.representative.lastError?.trim() : undefined,
+  remoteNodeId: conversationRemoteNodeId(card.root),
+  waitingSince: resolveOverviewCardWaitingSince(card),
+  runningSince: resolveOverviewCardRunStartedAt(card),
+  selectable: isConversationBulkSelectable(card.root),
+  status: resolveConversationStatusIndication({
+    conv: card.root,
+    background: { active: card.backgroundActive, summary: card.backgroundSummary },
+    viewedConversationIds,
+  }),
+})
 
 export interface ConversationDescendantModel {
   descendant: OverviewDescendant
@@ -98,25 +86,23 @@ export interface ConversationDescendantModel {
   status: ConversationStatusIndication
 }
 
-export function buildConversationDescendantModel(
+export const buildConversationDescendantModel = (
   descendant: OverviewDescendant,
   viewedConversationIds: ReadonlySet<number>,
   t: WebMessageTranslator,
-): ConversationDescendantModel {
-  return {
-    descendant,
+): ConversationDescendantModel => ({
+  descendant,
+  conv: descendant.conv,
+  titleText: conversationItemTitle(descendant.conv, t),
+  anchor: resolveOverviewDescendantChipAnchor(descendant),
+  status: resolveConversationStatusIndication({
     conv: descendant.conv,
-    titleText: conversationItemTitle(descendant.conv, t),
-    anchor: resolveOverviewDescendantChipAnchor(descendant),
-    status: resolveConversationStatusIndication({
-      conv: descendant.conv,
-      background: descendant.backgroundActive ? { active: true, summary: '' } : undefined,
-      aggregate: {
-        activeCount: descendant.subtreeActiveCount,
-        errorCount: descendant.subtreeErrorCount,
-        waitingCount: descendant.subtreeWaitingCount,
-      },
-      viewedConversationIds,
-    }),
-  }
-}
+    background: descendant.backgroundActive ? { active: true, summary: '' } : undefined,
+    aggregate: {
+      activeCount: descendant.subtreeActiveCount,
+      errorCount: descendant.subtreeErrorCount,
+      waitingCount: descendant.subtreeWaitingCount,
+    },
+    viewedConversationIds,
+  }),
+})
