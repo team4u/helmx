@@ -430,6 +430,8 @@ export type SpecIssueCode =
   | 'invalid_action'
   | 'invalid_action_type'
   | 'action_not_read_only'
+  /** 输入类型不受支持（如 `inputType:'password'`）：渲染期必须局部降级，绝不回退为明文输入框。 */
+  | 'unsafe_input_type'
   | 'dangerous_input'
   | 'invalid_bind_key'
   | 'invalid_state_key'
@@ -635,11 +637,15 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${concrete.filter((k) => k !== 'condition' && k !== 'computed').join('|') || 'any'} but received ${actual}`, severity: 'error' })
   }
   if (rule.enum && actual === 'string' && !rule.enum.includes(value as string)) {
-    // 密码输入不是输入类型而是 secret 标记：显式引导，避免作者以为写了 password 就得到密码样式（实际会明文渲染）。
-    const hint = component === 'TextInput' && path.endsWith('/inputType') && value === 'password'
-      ? '; declare passwords with "secret": true (the value never enters bind, notifications or results)'
-      : ''
-    return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}${hint}`, severity: 'error' })
+    // 输入类型不受支持（含 password）：用专用 code 使其在渲染期局部降级而非软性回退——
+    // 否则未知类型可能被实现当作明文 text 渲染（AGENTS §3 反例）。密码统一 secret:true。
+    if (component === 'TextInput' && path.endsWith('/inputType')) {
+      const hint = value === 'password'
+        ? '; declare passwords with "secret": true (the value never enters bind, notifications or results)'
+        : ''
+      return ctx.report({ path, code: 'unsafe_input_type', message: `Unsupported input type "${value}" (expected ${rule.enum.join('|')})${hint}`, severity: 'error' })
+    }
+    return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}`, severity: 'error' })
   }
   if (actual === 'number') {
     const n = value as number
@@ -1048,7 +1054,14 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
           return null
         }
         visiting.add(id)
-        const node: Record<string, unknown> = { ...(asRecord(elem['props']) ?? {}), component: elem['component'] ?? elem['type'] }
+        const flatProps = { ...(asRecord(elem['props']) ?? {}) }
+        // 扁平形态里组件名在 element.type，`props.type` 是真实属性：对 TextInput 按 inputType 同规则诊断，
+        // 避免与树状形态（type 为组件名别名）语义分叉；password 仍需 secret:true。
+        if ((typeof elem['component'] === 'string' ? elem['component'] : elem['type']) === 'TextInput' && flatProps['type'] !== undefined && flatProps['inputType'] === undefined) {
+          flatProps['inputType'] = flatProps['type']
+          delete flatProps['type']
+        }
+        const node: Record<string, unknown> = { ...flatProps, component: elem['component'] ?? elem['type'] }
         const childIds = Array.isArray(elem['children']) ? elem['children'] : elem['children'] !== undefined ? [elem['children']] : []
         const built = checkNode(ctx, node, path, depth, undefined)
         if (built && childIds.length > 0) {
