@@ -1,88 +1,45 @@
 /**
- * Hub activity heartbeat: a process-private local file the running Hub maintains inside its own
- * data directory so the launcher's update busy-gate can observe live conversation activity
- * without any new public HTTP surface (nothing is added to auth status or user APIs).
- *
- * Write discipline (the reader side — the launcher — fails closed on anything it cannot bind to
- * the current Hub instance; see the launcher's activity reader in packages/cli/src/launcher):
- * - periodic atomic rewrite (tmp + rename) every `intervalMs`, plus an immediate write at start;
- * - SYNCHRONOUS rewrite on every idle→busy transition (registered via `listenBusyEntered`): the
- *   tracker invokes the listener inside its synchronous mutation path. This limits the idle
- *   observation window to the reader's read, decision and signal latency;
- * - best-effort semantics on write failures: the heartbeat never destabilizes the Hub (failures
- *   are reported through `onWriteError` and the outdated record is removed where possible);
- * - `stop()` removes the file (clean shutdown leaves no evidence a later launcher could mistake
- *   for a live idle Hub).
- *
- * Identity fields (`pid`, `ppid`, `port`, Linux `/proc` `startTime`) let the reader chain the
- * record to the launcher's own `hub.pid` proof (wrapper pid + start time) — the same
- * immutable-process identity discipline used for signalling decisions.
+ * Hub activity heartbeat: writes `<dataDir>/hub-activity.json` synchronously on idle->busy
+ * transitions and periodically via unref'd interval so the launcher's update busy-gate can
+ * verify live Hub activity without adding any HTTP surface.
  */
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import fsp from 'node:fs/promises';
-import path from 'node:path';
-import process from 'node:process';
-import { parseLinuxStartTime } from '@helmx/env-io';
-import { HUB_ACTIVITY_FILENAME, type HubActivityCounts, type HubActivityFile } from '@helmx/protocol';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import process from 'node:process'
+import { parseLinuxStartTime } from '@helmx/env-io'
+import { HUB_ACTIVITY_FILENAME, type HubActivityCounts, type HubActivityFile } from '@helmx/protocol'
 
-/** Linux `/proc` start time of a pid (immutable per pid lifetime), or `null` where unavailable. */
 function procStartTimeOf(pid: number): number | null {
-  if (process.platform !== 'linux') return null;
-  try {
-    return parseLinuxStartTime(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-  } catch {
-    return null;
-  }
+  if (process.platform !== 'linux') return null
+  try { return parseLinuxStartTime(readFileSync(`/proc/${pid}/stat`, 'utf8')) } catch { return null }
 }
 
 export interface ActivityHeartbeatOptions {
-  /** Absolute path of the heartbeat file (the Hub's own data directory). */
-  file: string;
-  /** Port the Hub HTTP server is bound to (identity binding for readers). */
-  port: number;
-  launchId?: string;
-  /** Live activity counts (the kernel runtime's aggregate snapshot). */
-  snapshot(): HubActivityCounts;
-  /**
-   * Subscribes the heartbeat's synchronous rewrite to the provider's idle→busy transitions
-   * (wired to the kernel runtime's `onActivityBusyEntered`); returns an unsubscribe function.
-   */
-  subscribeBusyEntered(listener: () => void): () => void;
-  /** Periodic rewrite interval (default 5s; tests inject shorter values). */
-  intervalMs?: number;
-  /** Clock seam for tests. */
-  now?(): number;
-  /** Write-failure sink (the heartbeat itself never throws); each failure is reported once. */
-  onWriteError?(error: unknown): void;
+  file: string
+  port: number
+  launchId?: string
+  snapshot(): HubActivityCounts
+  subscribeBusyEntered(listener: () => void): () => void
+  intervalMs?: number
+  now?(): number
+  onWriteError?(error: unknown): void
 }
 
 export interface ActivityHeartbeat {
-  /** Stop the periodic writes and remove the file (idempotent). */
-  stop(): Promise<void>;
+  stop(): Promise<void>
 }
 
-/** Serialize the record (fixed field order keeps the file diff-stable for readers/debugging). */
-function serializeRecord(record: HubActivityFile): string {
-  return `${JSON.stringify(record)}\n`;
-}
-
-/**
- * Start the heartbeat: writes the file immediately, rewrites it on every busy transition
- * (synchronously) and every `intervalMs`, and removes it on `stop()`.
- */
 export function startActivityHeartbeat(options: ActivityHeartbeatOptions): ActivityHeartbeat {
-  const intervalMs = options.intervalMs ?? 5_000;
-  const now = options.now ?? Date.now;
-  const pid = process.pid;
-  const ppid = process.ppid;
-  // Captured once: both are immutable for this process's lifetime, and re-reading ppid after an
-  // orphaning reparent would silently break the reader's wrapper binding (fail-closed is better).
-  const startTime = procStartTimeOf(pid);
-  let stopped = false;
-  let writeEpoch = 0;
-  let periodicInFlight: Promise<void> | undefined;
+  const intervalMs = options.intervalMs ?? 5_000
+  const now = options.now ?? Date.now
+  const { pid, ppid } = process
+  const startTime = procStartTimeOf(pid)
+  let stopped = false
+  let writeEpoch = 0
+  let periodicInFlight: Promise<void> | undefined
 
-  const buildRecord = (): HubActivityFile => ({
+  const buildSerialized = (): string => `${JSON.stringify({
     schema: 1,
     launchId: options.launchId ?? null,
     pid,
@@ -91,91 +48,66 @@ export function startActivityHeartbeat(options: ActivityHeartbeatOptions): Activ
     startTime,
     updatedAt: now(),
     counts: options.snapshot(),
-  });
+  } satisfies HubActivityFile)}\n`
 
   const writeSync = (): void => {
-    if (stopped) return;
-    writeEpoch += 1;
-    const record = buildRecord();
-    const tmp = `${options.file}.tmp-${pid}`;
+    if (stopped) return
+    writeEpoch += 1
+    const tmp = `${options.file}.tmp-${pid}`
     try {
-      // mkdir is idempotent and keeps the writer self-sufficient when the data dir appears late.
-      mkdirSync(path.dirname(options.file), { recursive: true });
-      writeFileSync(tmp, serializeRecord(record), { mode: 0o600 });
-      renameSync(tmp, options.file);
+      mkdirSync(path.dirname(options.file), { recursive: true })
+      writeFileSync(tmp, buildSerialized(), { mode: 0o600 })
+      renameSync(tmp, options.file)
     } catch (error) {
-      for (const file of [tmp, options.file]) {
-        try {
-          unlinkSync(file);
-        } catch {
-          // A write failure may also make the file unremovable. The reader still checks freshness.
-        }
-      }
-      options.onWriteError?.(error);
+      for (const file of [tmp, options.file]) { try { unlinkSync(file) } catch { /* ignore */ } }
+      options.onWriteError?.(error)
     }
-  };
+  }
 
   const writePeriodicAsync = (): void => {
-    if (stopped || periodicInFlight !== undefined) return;
-    const epochAtStart = ++writeEpoch;
-    const record = buildRecord();
-    const tmp = `${options.file}.tmp-${pid}-async`;
+    if (stopped || periodicInFlight !== undefined) return
+    const epochAtStart = ++writeEpoch
+    const content = buildSerialized()
+    const tmp = `${options.file}.tmp-${pid}-async`
     const run = (async () => {
       try {
-        await fsp.mkdir(path.dirname(options.file), { recursive: true });
-        if (stopped || epochAtStart !== writeEpoch) return;
-        await fsp.writeFile(tmp, serializeRecord(record), { mode: 0o600 });
-        if (stopped || epochAtStart !== writeEpoch) {
-          await fsp.unlink(tmp).catch(() => undefined);
-          return;
-        }
-        await fsp.rename(tmp, options.file);
+        await fsp.mkdir(path.dirname(options.file), { recursive: true })
+        if (stopped || epochAtStart !== writeEpoch) return
+        await fsp.writeFile(tmp, content, { mode: 0o600 })
+        if (stopped || epochAtStart !== writeEpoch) { await fsp.unlink(tmp).catch(() => undefined); return }
+        await fsp.rename(tmp, options.file)
       } catch (error) {
+        await fsp.unlink(tmp).catch(() => undefined)
         if (!stopped) {
-          for (const file of [tmp, options.file]) {
-            await fsp.unlink(file).catch(() => undefined);
-          }
-          options.onWriteError?.(error);
-        } else {
-          await fsp.unlink(tmp).catch(() => undefined);
+          await fsp.unlink(options.file).catch(() => undefined)
+          options.onWriteError?.(error)
         }
       }
-    })();
-    periodicInFlight = run;
-    void run.finally(() => {
-      if (periodicInFlight === run) periodicInFlight = undefined;
-    });
-  };
+    })()
+    periodicInFlight = run
+    void run.finally(() => { if (periodicInFlight === run) periodicInFlight = undefined })
+  }
 
-  writeSync();
-  const unsubscribeBusyEntered = options.subscribeBusyEntered(writeSync);
-
-  const timer = setInterval(writePeriodicAsync, intervalMs);
-  timer.unref?.();
+  writeSync()
+  const unsubscribe = options.subscribeBusyEntered(writeSync)
+  const timer = setInterval(writePeriodicAsync, intervalMs)
+  timer.unref?.()
 
   return {
     async stop(): Promise<void> {
-      if (stopped) {
-        if (periodicInFlight !== undefined) await periodicInFlight;
-        return;
-      }
-      stopped = true;
-      writeEpoch += 1;
-      clearInterval(timer);
-      unsubscribeBusyEntered();
-      if (periodicInFlight !== undefined) {
-        await periodicInFlight;
-      }
-      try {
-        unlinkSync(options.file);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') options.onWriteError?.(error);
+      if (stopped) { await periodicInFlight; return }
+      stopped = true
+      writeEpoch += 1
+      clearInterval(timer)
+      unsubscribe()
+      await periodicInFlight
+      try { unlinkSync(options.file) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') options.onWriteError?.(error)
       }
     },
-  };
+  }
 }
 
-/** Resolve the heartbeat file path inside a Hub data directory (writer and readers share this name). */
 export function hubActivityFilePath(dataDir: string): string {
-  return path.join(dataDir, HUB_ACTIVITY_FILENAME);
+  return path.join(dataDir, HUB_ACTIVITY_FILENAME)
 }

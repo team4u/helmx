@@ -1,45 +1,125 @@
 /**
- * Unified checkpoint for every platform disk mutation.
- *
- * The host (kernel) writability guard is consulted at the call-site entry (cheap fail-fast before
- * validation/queue/lock) and — mandatorily — through `run()` / `runSync()`, which wrap the final atomic
- * write/removal itself. Both perform the live check and start the write without any `await` in between.
- *
- * One guarded block is ONE final mutation, never a transaction of several awaited writes:
- * - `runSync()` is the only form that makes a multi-step mutation safe: the live check and every synchronous
- *   `fs` step of the block (atomic temp + fsync + rename, `rmSync`, prune, directory sweep) execute in one JS
- *   turn, so a host that closes or turns fatal after the check can no longer interleave and nothing lands after
- *   the close. Bundles therefore validate/stage everything first (paths, bytes, existing targets) and commit
- *   through a single `runSync()` block of synchronous primitives.
- * - `run()` wraps exactly one asynchronous atomic write. The primitive's own internal awaits run after the
- *   check and are not re-checked, so `run()` must never wrap a sequence of awaits (queue turns, file locks,
- *   several writes, a prune): each of those is a separate final mutation and needs its own guarded commit.
+ * Unified platform write-guard, locked JSON persistence helper, hashing, and model-preset preflight.
  */
+import { createHash } from 'node:crypto'
+import {
+  atomicWriteJson,
+  readJsonFileOptional,
+  withFileLock,
+  withProcessFileLock,
+} from '@helmx/env-io'
+import type { ProfileStarterPrompt } from '@helmx/protocol'
+
 export interface PlatformWriteOptions {
-  /** Rejects writes while the host is closing or in fatal storage state (injected by the kernel factory binding). */
   assertWritable?: () => void
 }
 
 export class WriteGuard {
   constructor(private readonly options: PlatformWriteOptions) {}
 
-  /** Entry / queue-turn / lock-entry checkpoint: fail fast before doing any work. */
   check(): void {
     this.options.assertWritable?.()
   }
 
-  /** Final checkpoint + exactly one asynchronous atomic write/removal: the live check and the start of the write
-   * happen in the same synchronous turn, so no state transition can slip between them. Never wrap several awaited
-   * steps (see the class contract). */
   async run<T>(write: () => Promise<T>): Promise<T> {
     this.options.assertWritable?.()
     return write()
   }
 
-  /** Synchronous counterpart of `run()` for stores built on synchronous `fs` primitives (atomic rename,
-   * `rmSync`, directory sweeps): the live check and the whole mutation block execute in one synchronous turn. */
   runSync<T>(write: () => T): T {
     this.options.assertWritable?.()
     return write()
+  }
+}
+
+export function sha256Hex(input: string): string {
+  return createHash('sha256').update(input, 'utf8').digest('hex')
+}
+
+export type AssertModelEnabled = (providerId: string, modelId: string) => void
+
+export function assertModelPresetEnabled(
+  model: string | undefined,
+  assertModelEnabled: AssertModelEnabled | undefined,
+): void {
+  if (!model || assertModelEnabled === undefined) return
+  const slash = model.indexOf('/')
+  if (slash <= 0 || slash === model.length - 1) return
+  assertModelEnabled(model.slice(0, slash), model.slice(slash + 1))
+}
+
+export function assertStarterModelsEnabled(
+  starters: ReadonlyArray<ProfileStarterPrompt> | undefined,
+  assertModelEnabled: AssertModelEnabled | undefined,
+): void {
+  if (starters === undefined || assertModelEnabled === undefined) return
+  for (const starter of starters) assertModelPresetEnabled(starter.model, assertModelEnabled)
+}
+
+export interface LockedJsonStoreOptions<TState> {
+  readonly path: string
+  readonly guard: WriteGuard
+  readonly normalize: (raw: unknown, path: string) => TState
+  readonly crossProcess?: boolean
+  readonly mode?: number
+}
+
+/**
+ * Serialized JSON file store enforcing `WriteGuard` at entry, inside the lock, and directly around
+ * the final `atomicWriteJson` call. Supports in-process promise queuing or two-layer cross-process locks.
+ */
+export class LockedJsonStore<TState> {
+  private queue: Promise<unknown> = Promise.resolve()
+
+  constructor(private readonly opts: LockedJsonStoreOptions<TState>) {}
+
+  get path(): string {
+    return this.opts.path
+  }
+
+  async readRaw(): Promise<{ raw: unknown; state: TState }> {
+    const raw = await readJsonFileOptional(this.opts.path)
+    return { raw, state: this.opts.normalize(raw, this.opts.path) }
+  }
+
+  async read(): Promise<TState> {
+    return (await this.readRaw()).state
+  }
+
+  private lock<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.opts.crossProcess) {
+      return withFileLock(this.opts.path, () => withProcessFileLock(this.opts.path, fn))
+    }
+    const run = this.queue.then(fn, fn)
+    this.queue = run.catch(() => undefined)
+    return run
+  }
+
+  /** Serialized read-modify-write; omit `next` from the callback result to skip writing. */
+  async mutate<TResult>(
+    fn: (current: TState) => Promise<{ next?: unknown; result: TResult }> | { next?: unknown; result: TResult },
+  ): Promise<TResult> {
+    this.opts.guard.check()
+    return this.lock(async () => {
+      this.opts.guard.check()
+      const current = await this.read()
+      const outcome = await fn(current)
+      if (outcome.next !== undefined) {
+        const writeOpts = this.opts.mode !== undefined ? { mode: this.opts.mode } : undefined
+        await this.opts.guard.run(() => atomicWriteJson(this.opts.path, outcome.next, writeOpts))
+      }
+      return outcome.result
+    })
+  }
+
+  /** Serialized overwrite without reading existing file content. */
+  async write<TResult>(payload: unknown, result: TResult): Promise<TResult> {
+    this.opts.guard.check()
+    return this.lock(async () => {
+      this.opts.guard.check()
+      const writeOpts = this.opts.mode !== undefined ? { mode: this.opts.mode } : undefined
+      await this.opts.guard.run(() => atomicWriteJson(this.opts.path, payload, writeOpts))
+      return result
+    })
   }
 }

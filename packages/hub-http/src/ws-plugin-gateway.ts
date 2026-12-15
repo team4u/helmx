@@ -1,36 +1,30 @@
 /**
  * WebSocket gateway for transport-neutral plugin bidirectional channels (`/ws/plugins/:pluginId/:channelId`).
- *
- * Security & transport boundaries:
- * - Lives strictly in `@helmx/hub-http` (owns `ws`, `upgrade` routing, `Origin` check, and framing);
- *   `@helmx/kernel` only exposes `consumeChannelTicket` and `PluginChannelConnection`.
- * - `upgrade`-phase `Origin` check (aligned with `http-utils.ts`): allows absent `Origin` (non-browser
- *   callers), valid `http:`/`https:` loopback origins, origins whose hostname matches the `Host` header,
- *   or origins explicitly listed in `allowedWsOrigins`. Rejects `Origin: null` and third-party cross-site
- *   origins with `HTTP/1.1 403 Forbidden` and destroys the socket without entering WS handshake.
- * - First-frame pure ticket auth: 10s timeout, `<= 4096` bytes UTF-8 JSON `{ type: 'auth', ticket }`
- *   with no extra fields (and rejects URL query parameters) so callers can never override the
- *   server-locked `grantedScope`. Replies `{ type: 'ok' }` before attaching `PluginChannelConnection`.
  */
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import { attachWsKeepalive } from '@helmx/env-io'
-import { HelmxError, type PluginChannelConnection } from '@helmx/protocol'
+import { compileValidator, HelmxError, s, type PluginChannelConnection } from '@helmx/protocol'
 import {
   PLUGIN_CHANNEL_DEFAULT_MAX_PAYLOAD_BYTES,
   PLUGIN_CHANNEL_STOPPED_CLOSE_CODE,
   type ConsumedChannelTicket,
   type PluginChannelConfig,
 } from '@helmx/kernel'
-import { describeError } from './http-utils.js'
-import { decodeSegment, PathDecodeError } from './route-match.js'
+import {
+  decodeSegment,
+  describeError,
+  extractHostHeaderHostname,
+  LOOPBACK_HOSTS,
+  parseStrictHttpOrigin,
+  PathDecodeError,
+} from './http-utils.js'
 
 export const PLUGIN_WS_FIRST_FRAME_MAX_BYTES = 4096
 export const PLUGIN_WS_FIRST_FRAME_TIMEOUT_MS = 10_000
-
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 const MAX_WS_CLOSE_REASON_BYTES = 123
+const FIRST_AUTH_FRAME_VALIDATOR = compileValidator(s.object({ type: s.literal('auth'), ticket: s.string({ minLength: 1 }) }))
 
 export interface PluginChannelGatewayTarget {
   consumeChannelTicket(pluginId: string, channelId: string, ticket: string): ConsumedChannelTicket
@@ -39,309 +33,119 @@ export interface PluginChannelGatewayTarget {
 
 export interface PluginChannelGatewayOptions {
   readonly plugins: PluginChannelGatewayTarget
-  /** Optional additional allowed `http:`/`https:` `Origin` values (e.g. reverse-proxy domain). */
   readonly allowedWsOrigins?: readonly string[]
-  /** Override first-frame auth timeout in ms (defaults to 10_000; primarily for deterministic tests). */
   readonly firstFrameTimeoutMs?: number
-  /** Override RFC 6455 ping keepalive interval in ms (defaults to 20_000; <= 0 disables). */
   readonly keepaliveIntervalMs?: number
-  /** Override consecutive missed pongs before terminating idle dead sockets (defaults to 3). */
   readonly keepaliveMaxMissedPongs?: number
-  /** Optional text redactor for unexpected error logs. */
   readonly redactText?: (text: string) => string
 }
 
-export interface PluginChannelGatewayHandle {
-  close(): Promise<void>
-}
+export interface PluginChannelGatewayHandle { close(): Promise<void> }
 
-function normalizeAllowedOrigins(allowedWsOrigins?: readonly string[]): ReadonlySet<string> {
-  const normalized = new Set<string>()
-  if (allowedWsOrigins === undefined) return normalized
-  for (const entry of allowedWsOrigins) {
-    if (typeof entry !== 'string') continue
-    const trimmed = entry.trim()
-    if (trimmed.length === 0) continue
-    try {
-      const parsed = new URL(trimmed)
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        normalized.add(parsed.origin.toLowerCase())
-      }
-    } catch {
-      // Ignore malformed entries rather than matching raw strings loosely.
-    }
-  }
-  return normalized
-}
-
-function extractHostHeaderHostname(hostHeader: string | undefined): string | undefined {
-  if (hostHeader === undefined) return undefined
-  const trimmed = hostHeader.trim()
-  if (trimmed.length === 0) return undefined
-  try {
-    return new URL(`http://${trimmed}`).hostname.toLowerCase()
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Validates the `Origin` header on `/ws/plugins/:pluginId/:channelId` upgrades:
- * - Absent `Origin` (`undefined`): permitted (non-browser callers: CLI/Node/tests).
- * - `Origin: null` or malformed/non-HTTP(S) origin: rejected.
- * - Valid `http:`/`https:` origin matching `allowedWsOrigins`, loopback (`localhost`/`127.0.0.1`/`::1`),
- *   or the request `Host` header hostname: permitted.
- * - Any other cross-site origin: rejected.
- */
-export function isWsOriginAllowed(
-  origin: string | undefined,
-  hostHeader: string | undefined,
-  allowedWsOrigins?: readonly string[],
-): boolean {
+export function isWsOriginAllowed(origin: string | undefined, hostHeader: string | undefined, allowedWsOrigins?: readonly string[]): boolean {
   if (origin === undefined) return true
-  const trimmed = origin.trim()
-  if (trimmed.length === 0 || trimmed.toLowerCase() === 'null') return false
-  let parsed: URL
-  try {
-    parsed = new URL(trimmed)
-  } catch {
-    return false
+  const parsed = parseStrictHttpOrigin(origin)
+  if (!parsed) return false
+  const originLower = parsed.origin.toLowerCase()
+  for (const entry of allowedWsOrigins ?? []) {
+    if (typeof entry !== 'string' || !entry.trim()) continue
+    try {
+      const u = new URL(entry.trim())
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && u.origin.toLowerCase() === originLower) return true
+    } catch { /* ignore */ }
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
-  if (
-    parsed.username !== '' ||
-    parsed.password !== '' ||
-    parsed.pathname !== '/' ||
-    parsed.search !== '' ||
-    parsed.hash !== ''
-  ) {
-    return false
-  }
-  const allowedSet = normalizeAllowedOrigins(allowedWsOrigins)
-  if (allowedSet.has(parsed.origin.toLowerCase())) return true
-  const originHost = parsed.hostname.toLowerCase()
-  if (LOOPBACK_HOSTS.has(originHost)) return true
-  const hostHostname = extractHostHeaderHostname(hostHeader)
-  return hostHostname !== undefined && originHost === hostHostname
+  const host = parsed.hostname.toLowerCase()
+  return LOOPBACK_HOSTS.has(host) || host === extractHostHeaderHostname(hostHeader)
 }
 
 function rejectUpgrade(socket: Duplex, status: number, statusText: string, body: string): void {
   const payload = Buffer.from(body, 'utf8')
-  const header =
-    `HTTP/1.1 ${status} ${statusText}\r\n` +
-    `Content-Type: text/plain; charset=utf-8\r\n` +
-    `Content-Length: ${payload.byteLength}\r\n` +
-    `Connection: close\r\n\r\n`
-  socket.end(Buffer.concat([Buffer.from(header, 'ascii'), payload]), () => {
-    socket.destroy()
-  })
-}
-
-function rawDataToBuffer(data: RawData): Buffer {
-  if (Buffer.isBuffer(data)) return data
-  if (Array.isArray(data)) return Buffer.concat(data)
-  return Buffer.from(data)
+  const head = `HTTP/1.1 ${status} ${statusText}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${payload.byteLength}\r\nConnection: close\r\n\r\n`
+  socket.end(Buffer.concat([Buffer.from(head, 'ascii'), payload]), () => socket.destroy())
 }
 
 function truncateCloseReason(reason: string): string {
   const buf = Buffer.from(reason, 'utf8')
   if (buf.byteLength <= MAX_WS_CLOSE_REASON_BYTES) return reason
   let end = MAX_WS_CLOSE_REASON_BYTES
-  // Avoid splitting a multi-byte UTF-8 sequence at the boundary.
   while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1
   return buf.subarray(0, end).toString('utf8')
 }
 
+function closeSocket(ws: WebSocket, code: number, reason: string): void {
+  if (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING) return
+  try { ws.close(code, truncateCloseReason(reason)) } catch { ws.terminate() }
+}
+
 function sendJsonErrorAndClose(ws: WebSocket, closeCode: number, code: string, message: string): void {
-  if (ws.readyState === WebSocket.OPEN) {
-    try {
-      ws.send(JSON.stringify({ type: 'error', code, message }), { binary: false })
-    } catch {
-      // Ignore send errors on closing sockets.
-    }
-  }
-  if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-    try {
-      ws.close(closeCode, truncateCloseReason(code))
-    } catch {
-      ws.terminate()
-    }
-  }
+  if (ws.readyState === WebSocket.OPEN) { try { ws.send(JSON.stringify({ type: 'error', code, message }), { binary: false }) } catch { /* closing */ } }
+  closeSocket(ws, closeCode, code)
 }
 
 function parseFirstAuthFrame(buf: Buffer): { ticket: string } | { errorCode: string; message: string } {
   if (buf.byteLength > PLUGIN_WS_FIRST_FRAME_MAX_BYTES) {
-    return {
-      errorCode: 'auth_frame_too_large',
-      message: `auth frame exceeds ${PLUGIN_WS_FIRST_FRAME_MAX_BYTES} bytes`,
-    }
+    return { errorCode: 'auth_frame_too_large', message: `auth frame exceeds ${PLUGIN_WS_FIRST_FRAME_MAX_BYTES} bytes` }
   }
   let parsed: unknown
-  try {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(buf)
-    parsed = JSON.parse(text)
-  } catch {
-    return {
-      errorCode: 'invalid_auth_frame',
-      message: 'first frame must be valid UTF-8 JSON',
-    }
+  try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buf)) } catch {
+    return { errorCode: 'invalid_auth_frame', message: 'first frame must be valid UTF-8 JSON' }
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return {
-      errorCode: 'invalid_auth_frame',
-      message: 'first frame must be JSON object { type: "auth", ticket }',
-    }
-  }
-  const record = parsed as Record<string, unknown>
-  const keys = Object.keys(record)
-  if (keys.some((key) => key !== 'type' && key !== 'ticket')) {
-    return {
-      errorCode: 'invalid_auth_frame',
-      message: 'first frame only permits { type: "auth", ticket } without extra target fields',
-    }
-  }
-  if (record.type !== 'auth' || typeof record.ticket !== 'string' || record.ticket.length === 0) {
-    return {
-      errorCode: 'invalid_auth_frame',
-      message: 'first frame must be { type: "auth", ticket: "<non-empty>" }',
-    }
-  }
-  return { ticket: record.ticket }
+  return FIRST_AUTH_FRAME_VALIDATOR.check(parsed)
+    ? { ticket: parsed.ticket }
+    : { errorCode: 'invalid_auth_frame', message: 'first frame must be { type: "auth", ticket: "<non-empty>" } without extra fields' }
 }
 
-/**
- * Wraps a raw `ws.WebSocket` in the transport-neutral `PluginChannelConnection` adapter.
- * Buffers messages arriving after auth while `onConnect` is still registering its first listener
- * so rapid post-`{ type: 'ok' }` client frames are never dropped.
- */
-function createWsChannelConnection(ws: WebSocket): {
-  readonly conn: PluginChannelConnection
-  deliverMessage(payload: string | Uint8Array): void
-  markClosed(code: number, reason: string): void
-} {
-  const messageListeners = new Set<(data: string | Uint8Array) => void>()
+function createWsChannelConnection(ws: WebSocket) {
+  const msgListeners = new Set<(data: string | Uint8Array) => void>()
   const closeListeners = new Set<(code: number, reason: string) => void>()
-  const pendingMessages: Array<string | Uint8Array> = []
-  let closed = false
-  let closedCode = 1006
-  let closedReason = ''
-
-  const deliverMessage = (payload: string | Uint8Array): void => {
-    if (closed) return
-    if (messageListeners.size === 0) {
-      pendingMessages.push(payload)
-      return
-    }
-    for (const listener of [...messageListeners]) {
-      listener(payload)
-    }
-  }
-
-  const markClosed = (code: number, reason: string): void => {
-    if (closed) return
-    closed = true
-    closedCode = code
-    closedReason = reason
-    pendingMessages.length = 0
-    const listeners = [...closeListeners]
-    closeListeners.clear()
-    messageListeners.clear()
-    for (const listener of listeners) {
-      try {
-        listener(code, reason)
-      } catch {
-        // Isolate listener failures during close fan-out.
-      }
-    }
-  }
+  const pending: Array<string | Uint8Array> = []
+  let closed = false, closedCode = 1006, closedReason = ''
 
   const conn: PluginChannelConnection = {
-    send(data: string | Uint8Array): void {
-      if (closed || ws.readyState !== WebSocket.OPEN) return
-      if (typeof data === 'string') {
-        ws.send(data, { binary: false })
-      } else {
-        ws.send(data, { binary: true })
-      }
-    },
-    onMessage(listener: (data: string | Uint8Array) => void): () => void {
+    send(data) { if (!closed && ws.readyState === WebSocket.OPEN) ws.send(data, { binary: typeof data !== 'string' }) },
+    onMessage(listener) {
       if (closed) return () => {}
-      const hadNoListeners = messageListeners.size === 0
-      messageListeners.add(listener)
-      if (hadNoListeners && pendingMessages.length > 0) {
-        const queued = pendingMessages.splice(0)
-        for (const item of queued) {
-          if (closed || !messageListeners.has(listener)) break
-          listener(item)
-        }
+      const hadNone = msgListeners.size === 0
+      msgListeners.add(listener)
+      if (hadNone && pending.length > 0) {
+        for (const item of pending.splice(0)) { if (closed || !msgListeners.has(listener)) break; listener(item) }
       }
-      let removed = false
-      return () => {
-        if (removed) return
-        removed = true
-        messageListeners.delete(listener)
-      }
+      return () => { msgListeners.delete(listener) }
     },
-    onClose(listener: (code: number, reason: string) => void): () => void {
-      if (closed) {
-        queueMicrotask(() => {
-          try {
-            listener(closedCode, closedReason)
-          } catch {
-            // Isolate late close-listener error.
-          }
-        })
-        return () => {}
-      }
+    onClose(listener) {
+      if (closed) { queueMicrotask(() => { try { listener(closedCode, closedReason) } catch { /* isolate */ } }); return () => {} }
       closeListeners.add(listener)
-      let removed = false
-      return () => {
-        if (removed) return
-        removed = true
-        closeListeners.delete(listener)
-      }
+      return () => { closeListeners.delete(listener) }
     },
-    close(code?: number, reason?: string): void {
-      if (closed) return
-      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-        try {
-          ws.close(code ?? 1000, truncateCloseReason(reason ?? ''))
-        } catch {
-          ws.terminate()
-        }
-      }
-    },
-    bufferedAmount(): number {
-      return ws.bufferedAmount
-    },
+    close(code, reason) { if (!closed) closeSocket(ws, code ?? 1000, reason ?? '') },
+    bufferedAmount: () => ws.bufferedAmount,
   }
 
-  return { conn, deliverMessage, markClosed }
+  return {
+    conn,
+    deliverMessage(payload: string | Uint8Array) {
+      if (closed) return
+      if (msgListeners.size === 0) { pending.push(payload); return }
+      for (const l of [...msgListeners]) l(payload)
+    },
+    markClosed(code: number, reason: string) {
+      if (closed) return
+      closed = true; closedCode = code; closedReason = reason; pending.length = 0
+      const ls = [...closeListeners]; closeListeners.clear(); msgListeners.clear()
+      for (const l of ls) { try { l(code, reason) } catch { /* isolate */ } }
+    },
+  }
 }
 
-/**
- * Attaches the `/ws/plugins/:pluginId/:channelId` upgrade gateway to an `http.Server`.
- * Only claims `/ws/plugins/*` paths so sibling upgrade routes (`/ws/node`, `/ws/node-tunnel`,
- * `/ws/node-pipe`) continue to receive their own upgrades undisturbed.
- */
-export function attachPluginChannelGateway(
-  server: HttpServer,
-  options: PluginChannelGatewayOptions,
-): PluginChannelGatewayHandle {
+export function attachPluginChannelGateway(server: HttpServer, options: PluginChannelGatewayOptions): PluginChannelGatewayHandle {
   const { plugins, allowedWsOrigins, redactText, keepaliveIntervalMs, keepaliveMaxMissedPongs } = options
   const firstFrameTimeoutMs = options.firstFrameTimeoutMs ?? PLUGIN_WS_FIRST_FRAME_TIMEOUT_MS
-  const wssByMaxPayload = new Map<number, WebSocketServer>()
+  const wssByMax = new Map<number, WebSocketServer>()
   const openSockets = new Set<WebSocket>()
   let closing = false
-
-  const getWss = (maxPayload: number): WebSocketServer => {
-    const effective = Math.max(maxPayload, PLUGIN_WS_FIRST_FRAME_MAX_BYTES)
-    let wss = wssByMaxPayload.get(effective)
-    if (wss === undefined) {
-      wss = new WebSocketServer({ noServer: true, maxPayload: effective })
-      wssByMaxPayload.set(effective, wss)
-    }
-    return wss
+  const logErr = (label: string, err: unknown) => {
+    const raw = describeError(err)
+    console.error(`[hub] ${label}:`, redactText ? redactText(raw) : raw)
   }
 
   const handleConnection = (ws: WebSocket, pluginId: string, channelId: string): void => {
@@ -351,177 +155,79 @@ export function attachPluginChannelGateway(
     let adapter: ReturnType<typeof createWsChannelConnection> | undefined
 
     const authTimer = setTimeout(() => {
-      if (!authenticated) {
-        sendJsonErrorAndClose(ws, 4008, 'auth_timeout', 'first-frame channel authentication timed out')
-      }
+      if (!authenticated) sendJsonErrorAndClose(ws, 4008, 'auth_timeout', 'first-frame channel authentication timed out')
     }, firstFrameTimeoutMs)
     authTimer.unref?.()
 
-    ws.once('close', (code, reasonBuf) => {
-      clearTimeout(authTimer)
-      openSockets.delete(ws)
-      adapter?.markClosed(code, reasonBuf.toString('utf8'))
-    })
-
-    ws.on('error', (err) => {
-      clearTimeout(authTimer)
-      const raw = describeError(err)
-      console.error('[hub] plugin channel ws error:', redactText ? redactText(raw) : raw)
-    })
-
-    ws.on('message', (data, isBinary) => {
-      const buf = rawDataToBuffer(data)
+    ws.once('close', (code, reasonBuf) => { clearTimeout(authTimer); openSockets.delete(ws); adapter?.markClosed(code, reasonBuf.toString('utf8')) })
+    ws.on('error', (err) => { clearTimeout(authTimer); logErr('plugin channel ws error', err) })
+    ws.on('message', (data: RawData, isBinary) => {
+      const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data)
       if (!authenticated) {
         clearTimeout(authTimer)
-        if (isBinary) {
-          sendJsonErrorAndClose(ws, 4000, 'invalid_auth_frame', 'first frame must be UTF-8 JSON text')
-          return
-        }
+        if (isBinary) return sendJsonErrorAndClose(ws, 4000, 'invalid_auth_frame', 'first frame must be UTF-8 JSON text')
         const parsed = parseFirstAuthFrame(buf)
-        if ('errorCode' in parsed) {
-          sendJsonErrorAndClose(ws, 4000, parsed.errorCode, parsed.message)
-          return
-        }
+        if ('errorCode' in parsed) return sendJsonErrorAndClose(ws, 4000, parsed.errorCode, parsed.message)
         let grant: ConsumedChannelTicket
-        try {
-          grant = plugins.consumeChannelTicket(pluginId, channelId, parsed.ticket)
-        } catch (err) {
-          if (err instanceof HelmxError) {
-            const closeCode = err.code === 'plugin_disabled' ? PLUGIN_CHANNEL_STOPPED_CLOSE_CODE : 4001
-            sendJsonErrorAndClose(ws, closeCode, err.code, err.message)
-            return
-          }
-          const raw = describeError(err)
-          console.error('[hub] plugin channel auth error:', redactText ? redactText(raw) : raw)
-          sendJsonErrorAndClose(ws, 1011, 'internal_error', 'internal server error')
-          return
+        try { grant = plugins.consumeChannelTicket(pluginId, channelId, parsed.ticket) } catch (err) {
+          if (err instanceof HelmxError) return sendJsonErrorAndClose(ws, err.code === 'plugin_disabled' ? PLUGIN_CHANNEL_STOPPED_CLOSE_CODE : 4001, err.code, err.message)
+          logErr('plugin channel auth error', err)
+          return sendJsonErrorAndClose(ws, 1011, 'internal_error', 'internal server error')
         }
-
         if (ws.readyState !== WebSocket.OPEN) return
-
-        authenticated = true
-        activeMaxPayloadBytes = grant.maxPayloadBytes
-        adapter = createWsChannelConnection(ws)
+        authenticated = true; activeMaxPayloadBytes = grant.maxPayloadBytes; adapter = createWsChannelConnection(ws)
         ws.send(JSON.stringify({ type: 'ok' }), { binary: false })
         attachWsKeepalive(ws, {
           ...(keepaliveIntervalMs !== undefined ? { intervalMs: keepaliveIntervalMs } : {}),
           ...(keepaliveMaxMissedPongs !== undefined ? { maxMissedPongs: keepaliveMaxMissedPongs } : {}),
         })
-
         void grant.attach(adapter.conn).catch((err: unknown) => {
-          if (err instanceof HelmxError) {
-            const closeCode = err.code === 'plugin_disabled' ? PLUGIN_CHANNEL_STOPPED_CLOSE_CODE : 1011
-            adapter?.conn.close(closeCode, err.code)
-            return
-          }
-          const raw = describeError(err)
-          console.error('[hub] plugin channel onConnect error:', redactText ? redactText(raw) : raw)
+          if (err instanceof HelmxError) return adapter?.conn.close(err.code === 'plugin_disabled' ? PLUGIN_CHANNEL_STOPPED_CLOSE_CODE : 1011, err.code)
+          logErr('plugin channel onConnect error', err)
           adapter?.conn.close(1011, 'channel_connect_failed')
         })
         return
       }
-
-      if (buf.byteLength > activeMaxPayloadBytes) {
-        ws.close(1009, 'message_too_big')
-        return
-      }
-
-      if (adapter === undefined) return
-      if (isBinary) {
-        const copy = new Uint8Array(buf.byteLength)
-        copy.set(buf)
-        adapter.deliverMessage(copy)
-      } else {
-        adapter.deliverMessage(buf.toString('utf8'))
-      }
+      if (buf.byteLength > activeMaxPayloadBytes) return ws.close(1009, 'message_too_big')
+      if (!adapter) return
+      if (isBinary) { const copy = new Uint8Array(buf.byteLength); copy.set(buf); adapter.deliverMessage(copy) }
+      else adapter.deliverMessage(buf.toString('utf8'))
     })
   }
 
   const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
     let url: URL
-    try {
-      url = new URL(request.url ?? '/', 'http://localhost')
-    } catch {
-      socket.destroy()
-      return
+    try { url = new URL(request.url ?? '/', 'http://localhost') } catch { socket.destroy(); return }
+    const segs = url.pathname.split('/').filter((s) => s.length > 0)
+    if (segs[0] !== 'ws' || segs[1] !== 'plugins') return
+    if (closing) { socket.destroy(); return }
+    if (segs.length !== 4) return rejectUpgrade(socket, 404, 'Not Found', 'Plugin channel route not found')
+    let pluginId: string, channelId: string
+    try { pluginId = decodeSegment(segs[2]!); channelId = decodeSegment(segs[3]!) } catch (err) {
+      return rejectUpgrade(socket, 400, 'Bad Request', err instanceof PathDecodeError ? err.message : 'Invalid plugin channel path')
     }
-    const rawSegments = url.pathname.split('/').filter((s) => s.length > 0)
-    if (rawSegments[0] !== 'ws' || rawSegments[1] !== 'plugins') return
-    if (closing) {
-      socket.destroy()
-      return
-    }
-    if (rawSegments.length !== 4) {
-      rejectUpgrade(socket, 404, 'Not Found', 'Plugin channel route not found')
-      return
-    }
+    if (url.search.length > 0) return rejectUpgrade(socket, 400, 'Bad Request', 'Query parameters are not allowed on plugin channel WebSocket URLs')
+    const originHeader = Array.isArray(request.headers.origin) ? '' : request.headers.origin
+    const hostHeader = Array.isArray(request.headers.host) ? undefined : request.headers.host
+    if (!isWsOriginAllowed(originHeader, hostHeader, allowedWsOrigins)) return rejectUpgrade(socket, 403, 'Forbidden', 'Origin not allowed')
 
-    let pluginId: string
-    let channelId: string
-    try {
-      pluginId = decodeSegment(rawSegments[2]!)
-      channelId = decodeSegment(rawSegments[3]!)
-    } catch (err) {
-      if (err instanceof PathDecodeError) {
-        rejectUpgrade(socket, 400, 'Bad Request', err.message)
-        return
-      }
-      rejectUpgrade(socket, 400, 'Bad Request', 'Invalid plugin channel path')
-      return
-    }
-
-    // Forbid passing ticket or target overrides in the URL query string.
-    if (url.search.length > 0) {
-      rejectUpgrade(socket, 400, 'Bad Request', 'Query parameters are not allowed on plugin channel WebSocket URLs')
-      return
-    }
-
-    // Strict upgrade-phase Origin validation: reject `Origin: null` and third-party origins with 403.
-    const rawOrigin = request.headers.origin
-    const originHeader = Array.isArray(rawOrigin) ? '' : rawOrigin
-    const rawHost = request.headers.host
-    const hostHeader = Array.isArray(rawHost) ? undefined : rawHost
-    if (!isWsOriginAllowed(originHeader, hostHeader, allowedWsOrigins)) {
-      rejectUpgrade(socket, 403, 'Forbidden', 'Origin not allowed')
-      return
-    }
-
-    let maxPayloadBytes = PLUGIN_CHANNEL_DEFAULT_MAX_PAYLOAD_BYTES
-    try {
-      const cfg = plugins.getChannelConfig?.(pluginId, channelId)
-      if (cfg !== undefined) maxPayloadBytes = cfg.maxPayloadBytes
-    } catch {
-      // Fall back to default maxPayload; auth frame will report exact plugin state.
-    }
-
-    const wss = getWss(maxPayloadBytes)
+    let maxPayload = PLUGIN_CHANNEL_DEFAULT_MAX_PAYLOAD_BYTES
+    try { maxPayload = plugins.getChannelConfig?.(pluginId, channelId)?.maxPayloadBytes ?? maxPayload } catch { /* default */ }
+    const effective = Math.max(maxPayload, PLUGIN_WS_FIRST_FRAME_MAX_BYTES)
+    let wss = wssByMax.get(effective)
+    if (!wss) { wss = new WebSocketServer({ noServer: true, maxPayload: effective }); wssByMax.set(effective, wss) }
     wss.handleUpgrade(request, socket, head, (ws) => handleConnection(ws, pluginId, channelId))
   }
 
   server.on('upgrade', onUpgrade)
-
   return {
     async close(): Promise<void> {
       closing = true
       server.removeListener('upgrade', onUpgrade)
-      for (const ws of [...openSockets]) {
-        try {
-          ws.close(1001, 'hub_closing')
-        } catch {
-          ws.terminate()
-        }
-      }
+      for (const ws of [...openSockets]) closeSocket(ws, 1001, 'hub_closing')
       openSockets.clear()
-      const servers = [...wssByMaxPayload.values()]
-      wssByMaxPayload.clear()
-      await Promise.all(
-        servers.map(
-          (wss) =>
-            new Promise<void>((resolve) => {
-              wss.close(() => resolve())
-            }),
-        ),
-      )
+      const servers = [...wssByMax.values()]; wssByMax.clear()
+      await Promise.all(servers.map((wss) => new Promise<void>((r) => wss.close(() => r()))))
     },
   }
 }

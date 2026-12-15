@@ -1,57 +1,28 @@
 /**
- * createHubHandler: Web Standard request handler (core routing + authentication gate + CORS).
- *
- * Authentication policy:
- * - Public endpoints: /api/auth/setup, /api/auth/login, /api/auth/status,
- *   and plugin route({ public: true }) (signature verification handled by the plugin itself).
- * - Everything else requires a Bearer token verified via `verifyBearerToken` (managed process tokens from the
- *   kernel's `ProcessTokenAuthority`, persisted account tokens through the platform `AccountPort`; a host without
- *   an account binding answers `501 platform_unavailable`) — no anonymous init loophole.
- *
- * Public plugin route exemption and `routes.ts` dispatch share the exact same full-path matcher
- * (`route-match.ts`) so semantics never drift; invalid percent-encoding in path segments always returns 400.
- *
- * Cross-origin policy: designed for local personal assistant usage (localhost/LAN, no browser CSRF boundary
- * needed), so requests carrying `Origin` always reflect `Origin` and allow credentials (see `withCors` in
- * `http-utils.ts`), with `Bearer` token auth as the real boundary; CLI/server callers without `Origin` are
- * unaffected. JSON endpoints also require `content-type: application/json` (charset optional), rejecting
- * cross-site form/text-plain simple POSTs disguised as JSON; public plugin raw routes do not require JSON
- * (webhook payload formats are defined by plugins).
- *
- * SSE: event streams are opened through the kernel's transport-neutral port (`EventHub.openStream` /
- * `SessionDocEventHub.openStream|openMultiplexStream`); `sse.ts` owns framing, headers, keepalive, abort binding and
- * byte backpressure while the runtime owns seq/snapshot/replay/goLive. Responses are never buffered, transformed or
- * compressed (gzip only applies to `application/json`, see `gzip.ts`); disconnect (`signal` abort) cancels the kernel subscription.
- *
- * Static hosting: non-`/api` GET/HEAD requests are dispatched to the injected `StaticServePort` (built by
- * `startHub({ webDistDir })` in `node-server.ts`); neither the handler nor the kernel resolves or probes directories.
- *
- * Boundary: `kernel` is a structural port (`KernelHttpTarget` = `CoreRoutesTarget`) satisfied by `KernelRuntime`;
- * the event bus (snapshot/replay/goLive windows), request validation and every domain service stay in
- * `@helmx/kernel` — this package only authenticates, dispatches, encodes and compresses.
+ * `createHubHandler`: Web Standard request handler (Origin/CORS gate, `503 hub_starting`,
+ * Bearer auth, scoped process-token route gate, product routes, core routing, static hosting, and JSON gzip).
  */
+import type { CoreOperationProcessAuth, ProcessTokenScope } from '@helmx/protocol'
 import {
+  acceptsGzip,
   bearerToken,
+  decodeSegments,
   errorResponse,
   errorToResponse,
+  findPluginRoute,
+  gzipJsonResponse,
   isSetupOriginAllowed,
   isStrictSameOriginAllowed,
   makeJsonRedactor,
+  PathDecodeError,
   preflightResponse,
   withCors,
   type JsonRedactor,
 } from './http-utils.js'
-import { verifyBearerToken } from './auth-routes.js'
-import { handleApi, type CoreRoutesTarget } from './routes.js'
 import { assertProcessAuth, isScopedProcessToken } from './process-auth.js'
-import { decodeSegments, findPluginRoute, PathDecodeError } from './route-match.js'
+import { handleApi, verifyBearerToken, type CoreRoutesTarget } from './routes.js'
 import type { SseTransportOptions } from './sse.js'
-import { acceptsGzip, gzipJsonResponse } from './gzip.js'
-import type { CoreOperationProcessAuth, ProcessTokenScope } from '@helmx/protocol'
 
-/**
- * Context forwarded by `createHubHandler` to `ProductRouteHandler` after Bearer authentication.
- */
 export interface ProductRouteContext {
   readonly authKind: 'user' | 'process'
   readonly processScope?: ProcessTokenScope
@@ -62,42 +33,21 @@ export interface ProductRouteContext {
   ) => Promise<void>
 }
 
-/**
- * Product route handler: receives the authenticated request and host-verified auth/redaction context,
- * returning a complete Response or `undefined` to fall through to the core API router. Runs behind the
- * same bearer-token gate as core routes (public paths never reach it).
- */
-export type ProductRouteHandler = (
-  request: Request,
-  context?: ProductRouteContext,
-) => Promise<Response | undefined>
+export type ProductRouteHandler = (request: Request, context?: ProductRouteContext) => Promise<Response | undefined>
 
 export type KernelHttpTarget = CoreRoutesTarget & {
   readonly dataDir?: string
   readonly started?: boolean
 }
 
-/**
- * Static asset serving port: the composition root (`startHub({ webDistDir })` in `@helmx/hub-http`)
- * builds and validates the server eagerly and injects it here. The kernel only dispatches non-`/api`
- * GET/HEAD requests to it; directory probing, validation and caching policy stay outside the kernel.
- */
 export interface StaticServePort {
   serve(method: string, pathname: string, options?: { acceptGzip?: boolean }): Promise<Response>
 }
 
 export interface HubHandlerOptions {
   kernel: KernelHttpTarget
-  /**
-   * Static asset server for non-`/api` GET/HEAD requests (e.g. hosting `packages/web/dist`).
-   * Omitted = pure API mode: every non-`/api` request returns JSON 404. The kernel performs no default
-   * directory probing (never hardcodes the Web package path so embedded Kernel HTTP behavior does not
-   * vary based on adjacent `web/dist` files).
-   */
   staticServe?: StaticServePort
-  /** Composition-root product routes (see `ProductRouteHandler`); consulted after auth, before core dispatch. */
   productRoutes?: ProductRouteHandler
-  /** SSE transport budgets (byte backpressure cap / idle heartbeat); defaults suit production, tests tighten them. */
   sse?: Partial<SseTransportOptions>
 }
 
@@ -110,226 +60,120 @@ export function createHubHandler(
     kernelOrOptions instanceof Object && 'kernel' in (kernelOrOptions as HubHandlerOptions)
       ? (kernelOrOptions as HubHandlerOptions)
       : { kernel: kernelOrOptions as KernelHttpTarget }
-  const { kernel } = options
-  const redactor: JsonRedactor | undefined = makeRedactor(kernel)
-  const staticServe = options.staticServe
-  const productRoutes = options.productRoutes
-  const sse = options.sse
+  const { kernel, staticServe, productRoutes, sse } = options
+  const redactor = kernel.stash ? makeJsonRedactor((text) => kernel.stash!.redact(text)) : undefined
+  const redactText = (text: string) => (kernel.stash ? kernel.stash.redact(text) : text)
+
   return async (request: Request): Promise<Response> => {
     const origin = request.headers.get('origin')
+    const finish = (response: Response) => gzipJsonResponse(request, withCors(response, origin))
     try {
       const url = new URL(request.url)
-      // Strip trailing slash for consistency (`/api/conversations/` == `/api/conversations`)
       const normalized = url.pathname.length > 1 && url.pathname.endsWith('/') ? url.pathname.slice(0, -1) : url.pathname
 
-      // Strict origin gate on unauthenticated /api/auth/setup (preflight OPTIONS + POST):
-      // never reflect Access-Control-Allow-Origin or allow cross-site setup hijack.
       if (normalized === '/api/auth/setup' && !isSetupOriginAllowed(request, origin)) {
-        return gzipJsonResponse(
-          request,
-          errorResponse(redactor, 403, 'origin_not_allowed', 'cross-site Origin is not allowed on /api/auth/setup'),
-        )
+        return gzipJsonResponse(request, errorResponse(redactor, 403, 'origin_not_allowed', 'cross-site Origin is not allowed on /api/auth/setup'))
       }
-
-      // Strict same-origin gate on /api/mcp: allow CLI/agent direct requests without Origin,
-      // reject any cross-origin browser Origin with 403 without reflecting CORS headers.
       if (normalized === '/api/mcp' && !isStrictSameOriginAllowed(request, origin)) {
-        return gzipJsonResponse(
-          request,
-          errorResponse(redactor, 403, 'origin_not_allowed', 'cross-origin Origin is not allowed on /api/mcp'),
-        )
+        return gzipJsonResponse(request, errorResponse(redactor, 403, 'origin_not_allowed', 'cross-origin Origin is not allowed on /api/mcp'))
       }
+      if (request.method === 'OPTIONS') return preflightResponse(origin)
 
-      if (request.method === 'OPTIONS') {
-        return preflightResponse(origin)
-      }
-
-      // Listen-before-start gate: while the kernel has not finished `start()` (plugin services +
-      // scheduler resume still converging), every API route except the readiness probe answers
-      // `503 hub_starting` — honestly refusing half-initialized handling instead of letting requests
-      // race recovery (two-phase boot opens `/ws/node` first so remote nodes reconnect early).
-      if (
-        kernel.started === false &&
-        url.pathname.startsWith('/api/') &&
-        url.pathname !== '/api/auth/status'
-      ) {
-        return gzipJsonResponse(
-          request,
-          withCors(
-            errorResponse(
-              redactor,
-              503,
-              'hub_starting',
-              'Hub is still starting (recovery in progress); retry shortly',
-            ),
-            origin,
-          ),
-        )
+      if (kernel.started === false && url.pathname.startsWith('/api/') && url.pathname !== '/api/auth/status') {
+        return finish(errorResponse(redactor, 503, 'hub_starting', 'Hub is still starting (recovery in progress); retry shortly'))
       }
 
       if (!url.pathname.startsWith('/api/') && url.pathname !== '/api') {
-        // Static hosting port: non-`/api` GET/HEAD served by the injected server (JSON 404 when absent)
         if (staticServe !== undefined && (request.method === 'GET' || request.method === 'HEAD')) {
-          return gzipJsonResponse(
-            request,
-            withCors(await staticServe.serve(request.method, url.pathname, { acceptGzip: acceptsGzip(request) }), origin),
-          )
+          return finish(await staticServe.serve(request.method, url.pathname, { acceptGzip: acceptsGzip(request) }))
         }
-        return gzipJsonResponse(request, withCors(errorResponse(redactor, 404, 'not_found', 'route not found'), origin))
+        return finish(errorResponse(redactor, 404, 'not_found', 'route not found'))
       }
 
       const segments = decodeSegments(normalized)
 
       if (PUBLIC_PATHS.has(normalized)) {
-        // auth/setup|login are JSON endpoints: reject cross-site text/plain simple POSTs disguised as JSON.
         if (request.method !== 'GET' && request.method !== 'HEAD' && !jsonContentTypeOk(request)) {
-          return gzipJsonResponse(request, withCors(errorResponse(redactor, 415, 'unsupported_media_type', 'JSON endpoint requires content-type: application/json'), origin))
+          return finish(errorResponse(redactor, 415, 'unsupported_media_type', 'JSON endpoint requires content-type: application/json'))
         }
-        return gzipJsonResponse(request, withCors(await handleApi(request, kernel, redactor, { sse }), origin))
+        return finish(await handleApi(request, kernel, redactor, { sse }))
       }
 
-      // Public plugin route exemption (handler performs its own signature verification); shares matcher with dispatch.
       const isPublic = isPublicPluginRoute(kernel, request.method, segments)
       if (!isPublic && isJsonEndpoint(request.method, normalized) && !jsonContentTypeOk(request)) {
-        return gzipJsonResponse(request, withCors(errorResponse(redactor, 415, 'unsupported_media_type', 'JSON endpoint requires content-type: application/json'), origin))
+        return finish(errorResponse(redactor, 415, 'unsupported_media_type', 'JSON endpoint requires content-type: application/json'))
       }
-      if (isPublic) {
-        return gzipJsonResponse(request, withCors(await handleApi(request, kernel, redactor, { sse }), origin))
-      }
+      if (isPublic) return finish(await handleApi(request, kernel, redactor, { sse }))
 
       const token = bearerToken(request)
-      if (token === undefined) {
-        return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'missing Bearer token'), origin))
-      }
-      // Two independent token classes, never mixed: managed process tokens (kernel `ProcessTokenAuthority`) and
-      // persisted account tokens (platform `AccountPort`); a managed-format token that fails never falls back.
+      if (token === undefined) return finish(errorResponse(redactor, 401, 'unauthorized', 'missing Bearer token'))
       const verified = await verifyBearerToken(kernel, token)
-      if (verified === null) {
-        return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'invalid or expired token'), origin))
-      }
-      const authKind: 'user' | 'process' = verified.kind
-      const processScope: ProcessTokenScope | undefined = verified.scope
+      if (verified === null) return finish(errorResponse(redactor, 401, 'unauthorized', 'invalid or expired token'))
 
-      // Global route gate for scoped/restricted (`hxr~`) process tokens:
-      // only `/api/actions` (list + whitelisted invoke) and `/api/mcp` are reachable.
-      if (authKind === 'process' && isScopedProcessToken(processScope)) {
-        if (!isScopedProcessRouteAllowed(request.method, segments)) {
-          return gzipJsonResponse(
-            request,
-            withCors(
-              errorResponse(
-                redactor,
-                403,
-                'process_token_action_forbidden',
-                'Scoped process token is only permitted on /api/actions and /api/mcp',
-                processScope.principal !== undefined ? { principal: processScope.principal } : undefined,
-              ),
-              origin,
-            ),
-          )
-        }
+      const { kind: authKind, scope: processScope } = verified
+      if (authKind === 'process' && isScopedProcessToken(processScope) && !isScopedProcessRouteAllowed(request.method, segments)) {
+        return finish(errorResponse(
+          redactor,
+          403,
+          'process_token_action_forbidden',
+          'Scoped process token is only permitted on /api/actions and /api/mcp',
+          processScope.principal !== undefined ? { principal: processScope.principal } : undefined,
+        ))
       }
 
-      // Composition-root product routes: authenticated, ahead of core dispatch, never shadowed by it.
       if (productRoutes !== undefined) {
         const handled = await productRoutes(request, {
           authKind,
           ...(processScope !== undefined ? { processScope } : {}),
           redactor,
-          assertProcessAuth: (policy, action) =>
-            assertProcessAuth({ authKind, processScope }, kernel, policy, action),
+          assertProcessAuth: (policy, action) => assertProcessAuth({ authKind, processScope }, kernel, policy, action),
         })
-        if (handled !== undefined) {
-          return gzipJsonResponse(request, withCors(handled, origin))
-        }
+        if (handled !== undefined) return finish(handled)
       }
 
-      return gzipJsonResponse(
-        request,
-        withCors(
-          await handleApi(request, kernel, redactor, {
-            authKind,
-            ...(processScope !== undefined ? { processScope } : {}),
-            sse,
-          }),
-          origin,
-        ),
-      )
+      return finish(await handleApi(request, kernel, redactor, {
+        authKind,
+        ...(processScope !== undefined ? { processScope } : {}),
+        sse,
+      }))
     } catch (error) {
-      // Invalid path encoding (including during public route matching) must return structured 400 instead of 500.
       if (error instanceof PathDecodeError) {
-        return gzipJsonResponse(request, withCors(errorResponse(redactor, 400, 'invalid_path_encoding', error.message), origin))
+        return finish(errorResponse(redactor, 400, 'invalid_path_encoding', error.message))
       }
-      return gzipJsonResponse(request, withCors(errorToResponse(redactor, redactText(kernel), error), origin))
+      return finish(errorToResponse(redactor, redactText, error))
     }
   }
 }
 
-function makeRedactor(kernel: Pick<KernelHttpTarget, 'stash'>): JsonRedactor | undefined {
-  const stash = kernel.stash
-  if (stash === undefined) return undefined
-  return makeJsonRedactor((text: string) => stash.redact(text))
-}
-
-function redactText(kernel: Pick<KernelHttpTarget, 'stash'>): (text: string) => string {
-  const stash = kernel.stash
-  if (stash === undefined) return (text: string) => text
-  return (text: string) => stash.redact(text)
-}
-
-/** Whether endpoint expects JSON: all core endpoints except public/raw plugin routes and binary artifact uploads. */
 function isJsonEndpoint(method: string, pathname: string): boolean {
-  if (method === 'GET' || method === 'HEAD' || method === 'DELETE') return false
-  if (!pathname.startsWith('/api/')) return false
-  // Plugin dynamic route namespace: public webhook payload formats are plugin-defined.
+  if (method === 'GET' || method === 'HEAD' || method === 'DELETE' || !pathname.startsWith('/api/')) return false
   const segs = pathname.split('/').filter((s) => s.length > 0)
   if (segs[0] === 'api' && segs[1] === 'plugins' && segs[3] === 'routes') return false
-  // Artifact upload: POST /api/conversations/:id/artifacts accepts binary streams
-  // (application/octet-stream; application/json branch is handled inside the route).
   if (segs[0] === 'api' && segs[1] === 'conversations' && segs[3] === 'artifacts' && segs.length === 4) return false
   return true
 }
 
-/** Whether the request carries a body (chunked or content-length > 0). */
-function requestHasBody(request: Request): boolean {
-  if (request.headers.get('transfer-encoding') !== null) return true
-  const cl = request.headers.get('content-length')
-  return cl !== null && Number(cl) > 0
-}
-
-/**
- * Validate content-type is application/json (charset param optional).
- * Bodyless requests (e.g. POST abort) may omit content-type; requests with a body but missing or
- * non-JSON content-type (such as cross-site form text/plain) are always rejected.
- */
 function jsonContentTypeOk(request: Request): boolean {
   const raw = request.headers.get('content-type')
-  if (raw === null) return !requestHasBody(request)
+  if (raw === null) {
+    if (request.headers.get('transfer-encoding') !== null) return false
+    const cl = request.headers.get('content-length')
+    return !(cl !== null && Number(cl) > 0)
+  }
   return raw.split(';')[0]!.trim().toLowerCase() === 'application/json'
 }
 
-/** Scoped (`hxr~`) process tokens are restricted globally to `/api/actions` and `/api/mcp`. */
 function isScopedProcessRouteAllowed(method: string, segments: string[]): boolean {
   if (segments[0] !== 'api') return false
   if (segments[1] === 'mcp' && segments.length === 2) return true
-  if (segments[1] === 'actions') {
-    if (segments.length === 2 && method === 'GET') return true
-    if (segments.length === 4 && method === 'POST') return true
-  }
-  return false
+  return segments[1] === 'actions' && ((segments.length === 2 && method === 'GET') || (segments.length === 4 && method === 'POST'))
 }
 
-/** Check whether the decoded segments match a plugin route declared as public. */
 function isPublicPluginRoute(kernel: Pick<KernelHttpTarget, 'plugins'>, method: string, segments: string[]): boolean {
-  if (segments.length < 4 || segments[0] !== 'api' || segments[1] !== 'plugins' || segments[3] !== 'routes') {
-    return false
-  }
-  let routes
+  if (segments.length < 4 || segments[0] !== 'api' || segments[1] !== 'plugins' || segments[3] !== 'routes') return false
   try {
-    routes = kernel.plugins.listRoutes()
+    return findPluginRoute(kernel.plugins.listRoutes(), method, segments)?.route.public === true
   } catch {
     return false
   }
-  const found = findPluginRoute(routes, method, segments)
-  return found !== undefined && found.route.public === true
 }

@@ -1,569 +1,206 @@
 /**
- * Plugin HTTP routes: `/api/plugins` (host governance, management port operations — doctor /
- * reload / rescan / install / update / remove via `PluginManagementPort` — config, docs, `client.mjs`,
- * and dynamic `routes/` dispatch; the dedicated sessionDoc SSE stream is delegated to `session-doc-routes.ts`)
- * and `/api/actions` (action manifest and invocation).
- *
- * Disable double-gate: re-checks plugin enabled status via summary before dispatch (409 if disabled)
- * and tracks handler execution in `liveTasks` (shared with actions/tools for disable blocking).
+ * Plugin HTTP routes: channel tickets, compiled `client.mjs`, dynamic `routes/` dispatch
+ * (with `liveTasks` stream tracking, bounded decompression, and SecretStash redaction),
+ * plus `/api/actions` manifest listing and invocation.
  */
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
+import { HelmxError, isPluginSummaryActive, redactJsonValue, type PluginManagementPort } from '@helmx/protocol'
+import { parseActionInvokeBody, requireIdParam, ValidationError, type PluginHost, type SecretStash, type SessionDocEventHub } from '@helmx/kernel'
+import { CORE_OPERATION_BY_ACTION } from './core-operation-router.js'
 import {
-  CORE_OPERATIONS,
-  HelmxError,
-  isPluginSummaryActive,
-  PLUGIN_CORE_OPERATIONS,
-  redactJsonValue,
-  type CoreOperationSpec,
-  type PluginManagementPort,
-} from '@helmx/protocol'
-import {
-  readSanitizedPluginConfig,
-  resolvePluginDoctorTarget,
-  parseActionInvokeBody,
-  parseDocNameParam,
-  requireIdParam,
-  ValidationError,
-  type PluginHost,
-  type SecretStash,
-  type SessionDocEventHub,
-} from '@helmx/kernel'
-import { createCoreOperationRouter } from './core-operation-router.js'
-import { compressGzip, markStreamingJsonBody } from './gzip.js'
-import { errorResponse, jsonOk, readJsonBody, type JsonRedactor } from './http-utils.js'
-import {
-  assertProcessRequestAuth,
-  assertScopedProcessActionAllowed,
-  isActionAllowedByProcessScope,
-  isScopedProcessToken,
-} from './process-auth.js'
-import { decodeSegment, findPluginRoute } from './route-match.js'
-import { sessionDocEventsResponse } from './session-doc-routes.js'
-import { concatUint8Arrays, readBoundedChunks, stitchRemainingStream } from './stream-utils.js'
-import {
-  assertPort,
-  dispatchOrNotFound,
+  compressGzip,
+  concatUint8Arrays,
+  decodeSegment,
+  errorResponse,
+  findPluginRoute,
+  jsonOk,
+  markStreamingJsonBody,
   parseOptionalJsonObjectBody,
+  readBoundedChunks,
+  readJsonBody,
   routeNotFound,
+  stitchRemainingStream,
+  type JsonRedactor,
   type RouteContext,
-} from './route-context.js'
+} from './http-utils.js'
+import { assertProcessRequestAuth, assertScopedProcessActionAllowed, isActionAllowedByProcessScope, isScopedProcessToken } from './process-auth.js'
+import { sessionDocEventsResponse } from './special-routes.js'
 
 export type PluginRoutesHost = Pick<
   PluginHost,
-  | 'list'
-  | 'get'
-  | 'getManifest'
-  | 'listConfigCatalog'
-  | 'enable'
-  | 'disable'
-  | 'listActions'
-  | 'invokeAction'
-  | 'getConfig'
-  | 'getConfigSchema'
-  | 'getConfigSources'
-  | 'setConfig'
-  | 'listRoutes'
-  | 'getPublicDoc'
-  | 'getPublicSessionDoc'
-  | 'getClientModule'
-  | 'beginTask'
-  | 'endTask'
-  | 'assertConversationActionGuard'
-  | 'issueChannelTicket'
-  | 'consumeChannelTicket'
-  | 'getChannelConfig'
+  | 'list' | 'get' | 'getManifest' | 'listConfigCatalog' | 'enable' | 'disable'
+  | 'listActions' | 'invokeAction' | 'getConfig' | 'getConfigSchema' | 'getConfigSources'
+  | 'setConfig' | 'listRoutes' | 'getPublicDoc' | 'getPublicSessionDoc' | 'getClientModule'
+  | 'beginTask' | 'endTask' | 'assertConversationActionGuard'
+  | 'issueChannelTicket' | 'consumeChannelTicket' | 'getChannelConfig'
 >
-
-export type PluginRoutesStash = Pick<SecretStash, 'redact'> &
-  Partial<Pick<SecretStash, 'createStreamingRedactor'>>
-
+export type PluginRoutesStash = Pick<SecretStash, 'redact'> & Partial<Pick<SecretStash, 'createStreamingRedactor'>>
 export interface PluginRoutesTarget {
   readonly plugins: PluginRoutesHost
-  /** External plugin management port (`undefined` in kernels assembled without a provider). */
   readonly pluginManagement?: PluginManagementPort
   readonly sessionDocEvents: Pick<SessionDocEventHub, 'seq' | 'openStream'>
   readonly stash?: PluginRoutesStash
 }
 
-/** Management operations reject explicitly with `501 unsupported_plugin_management` when unwired (no phantom routes). */
-function requireManagement(kernel: Pick<PluginRoutesTarget, 'pluginManagement'>): PluginManagementPort {
-  assertPort(
-    kernel.pluginManagement,
-    'Current kernel has not wired external plugin management (doctor / reload / rescan / package install, update, remove unavailable)',
-    'unsupported_plugin_management',
-  )
-  return kernel.pluginManagement
-}
+export const PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES = 4 * 1024 * 1024
+const PLUGIN_ROUTE_MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
+type CompressedEncoding = 'gzip' | 'x-gzip' | 'deflate' | 'br'
 
-const dispatchPluginJsonRoutes = createCoreOperationRouter(PLUGIN_CORE_OPERATIONS, (kernel: Pick<PluginRoutesTarget, 'plugins' | 'pluginManagement' | 'stash'>) => ({
-    'plugins.list': () => kernel.plugins.list(),
-
-    'plugins.config_catalog': () => kernel.plugins.listConfigCatalog(),
-
-    'plugins.manifest': (input) => kernel.plugins.getManifest(input.id as string),
-
-    'plugins.doc': {
-      validate: (input) => {
-        parseDocNameParam(input.name as string)
-      },
-      handle: (input) => {
-        const pluginId = input.pluginId as string
-        const name = input.name as string
-        const conversationId = input.conversationId as number | undefined
-        if (conversationId === undefined) {
-          return kernel.plugins.getPublicDoc(pluginId, name)
-        }
-        return kernel.plugins.getPublicSessionDoc(pluginId, name, conversationId)
-      },
-    },
-
-    'plugins.config_get': (input) =>
-      readSanitizedPluginConfig(
-        kernel.plugins,
-        input.id as string,
-        kernel.stash !== undefined ? (text) => kernel.stash!.redact(text) : undefined,
-      ),
-
-    'plugins.doctor': {
-      validate: (input) => {
-        resolvePluginDoctorTarget(
-          input as { path?: string; id?: string },
-          { allowTarget: false },
-        )
-      },
-      handle: (input) => {
-        const target = resolvePluginDoctorTarget(
-          input as { path?: string; id?: string },
-          { allowTarget: false },
-        )
-        return requireManagement(kernel).doctor(target)
-      },
-    },
-
-    'plugins.config_set': async (input) => {
-      await kernel.plugins.setConfig(input.id as string, { ...(input.values as Record<string, unknown>) })
-      return { ok: true }
-    },
-
-    'plugins.enable': async (input) => {
-      await kernel.plugins.enable(input.id as string)
-      return kernel.plugins.list()
-    },
-
-    'plugins.disable': async (input, { body, query }) => {
-      const force = body.force === true || query.force === true
-      await kernel.plugins.disable(input.id as string, force ? { force: true } : undefined)
-      return kernel.plugins.list()
-    },
-
-    'plugins.reload': (input) => requireManagement(kernel).reload(input.id as string),
-
-    'plugins.rescan': () => requireManagement(kernel).rescan(),
-
-    'plugins.install': (input) => {
-      const source = input.source as string
-      return requireManagement(kernel).install(
-        source,
-        input.enable !== undefined ? { enable: input.enable as boolean } : {},
-      )
-    },
-
-    'plugins.update': (input) => {
-      const opts = input.source !== undefined ? { source: input.source as string } : {}
-      return requireManagement(kernel).update(input.id as string, opts)
-    },
-
-    'plugins.remove': (input) => requireManagement(kernel).remove(input.id as string),
-  }))
-
-export async function handlePluginsDomain(
-  ctx: RouteContext,
-  kernel: PluginRoutesTarget,
-  redactor: JsonRedactor | undefined,
-): Promise<Response> {
+export async function handlePluginSpecialRoute(ctx: RouteContext, kernel: PluginRoutesTarget, redactor: JsonRedactor | undefined): Promise<Response | undefined> {
   const { method, segments } = ctx
-  const second = segments[1]
-  const third = segments[2]
-  const fourth = segments[3]
-  const fifth = segments[4]
-
-  // Streaming, channel ticket issuance, compiled module bundle, and dynamic plugin sub-routes stay outside CORE_OPERATIONS.
-  if (
-    second !== undefined &&
-    third === 'channels' &&
-    fourth !== undefined &&
-    fifth === 'ticket' &&
-    segments.length === 5 &&
-    method === 'POST'
-  ) {
-    const pluginId = requireIdParam(second, 'pluginId')
-    const channelId = requireIdParam(fourth, 'channelId')
-    return issueChannelTicketResponse(ctx, kernel, redactor, pluginId, channelId)
+  const [, second, third, fourth, fifth] = segments
+  if (second === undefined) return undefined
+  if (third === 'channels' && fourth !== undefined && fifth === 'ticket' && segments.length === 5 && method === 'POST') {
+    if (ctx.authKind !== 'user') return errorResponse(redactor, 403, 'forbidden', 'channel ticket issuance requires user authentication')
+    const rawScope = await parseOptionalJsonObjectBody(ctx.request, (body) => body)
+    return jsonOk(redactor, await kernel.plugins.issueChannelTicket(requireIdParam(second, 'pluginId'), requireIdParam(fourth, 'channelId'), rawScope, { authKind: 'user' }))
   }
-  if (second !== undefined && third === 'docs' && fourth !== undefined && fifth === 'events' && segments.length === 5 && method === 'GET') {
-    const pluginId = requireIdParam(second, 'pluginId')
-    return sessionDocEventsResponse(ctx, kernel, pluginId, decodeSegment(fourth))
+  if (third === 'docs' && fourth !== undefined && fifth === 'events' && segments.length === 5 && method === 'GET') {
+    return sessionDocEventsResponse(ctx, kernel, requireIdParam(second, 'pluginId'), decodeSegment(fourth))
   }
-  if (second !== undefined && third === 'client.mjs' && (method === 'GET' || method === 'HEAD') && fourth === undefined) {
-    const pluginId = requireIdParam(second, 'pluginId')
-    return serveClientModule(ctx, kernel, pluginId)
+  if (third === 'client.mjs' && (method === 'GET' || method === 'HEAD') && fourth === undefined) {
+    return serveClientModule(ctx, kernel, requireIdParam(second, 'pluginId'))
   }
-  if (second !== undefined && third === 'routes') {
+  if (third === 'routes') {
     requireIdParam(second, 'pluginId')
     return dispatchPluginRoute(kernel, redactor, ctx.request, method, segments)
   }
-
-  return dispatchOrNotFound(dispatchPluginJsonRoutes, kernel, ctx, redactor)
+  return undefined
 }
 
-// ---------------------------------------------------------------------------
-// /api/actions
-// ---------------------------------------------------------------------------
-
-const CORE_OPERATION_BY_ACTION: ReadonlyMap<string, CoreOperationSpec> = new Map(
-  CORE_OPERATIONS.map((op) => [`core:${op.domain}:${op.id}`, op] as const),
-)
-
-export async function handleActionsDomain(
-  ctx: RouteContext,
-  kernel: Pick<PluginRoutesTarget, 'plugins'>,
-  redactor: JsonRedactor | undefined,
-): Promise<Response> {
+export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<PluginRoutesTarget, 'plugins'>, redactor: JsonRedactor | undefined): Promise<Response> {
   const { method, segments } = ctx
-  const second = segments[1]
-  const third = segments[2]
-  const fourth = segments[3]
+  const [, second, third, fourth] = segments
   if (second === undefined && method === 'GET') {
     const actions = await kernel.plugins.listActions()
-    if (ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope)) {
-      return jsonOk(
-        redactor,
-        actions.filter(
-          (action) =>
-            action.visibility === 'public' &&
-            isActionAllowedByProcessScope(ctx.processScope, action.pluginId, action.id),
-        ),
-      )
-    }
-    return jsonOk(
-      redactor,
-      actions.filter((action) => action.visibility !== 'internal'),
-    )
+    return jsonOk(redactor, ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope)
+      ? actions.filter((a) => a.visibility === 'public' && isActionAllowedByProcessScope(ctx.processScope, a.pluginId, a.id))
+      : actions.filter((a) => a.visibility !== 'internal'))
   }
   const pluginId = requireIdParam(second ?? '', 'pluginId')
   const actionId = requireIdParam(third ?? '', 'actionId')
-  if (method === 'POST' && fourth === undefined) {
-    const isScoped = ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope)
-    if (ctx.authKind === 'process') {
-      if (isScoped) {
-        assertScopedProcessActionAllowed(ctx, pluginId, actionId)
-        const actions = await kernel.plugins.listActions()
-        const targetManifest = actions.find((a) => a.pluginId === pluginId && a.id === actionId)
-        if (targetManifest !== undefined && targetManifest.visibility !== 'public') {
-          throw new HelmxError(
-            'process_token_action_forbidden',
-            `Scoped process token cannot invoke non-public action ${pluginId}.${actionId}`,
-            403,
-            {
-              pluginId,
-              actionId,
-              visibility: targetManifest.visibility,
-              ...(ctx.processScope?.principal !== undefined ? { principal: ctx.processScope.principal } : {}),
-            },
-          )
-        }
-      }
-      const coreOp = CORE_OPERATION_BY_ACTION.get(`${pluginId}:${actionId}`)
-      if (coreOp !== undefined) {
-        const policy = coreOp.http.processAuth ?? 'allow'
-        await assertProcessRequestAuth(ctx, policy, {
-          pluginId,
-          actionId,
-          idempotent:
-            coreOp.http.method === 'GET' ||
-            (coreOp.action !== false && coreOp.action.idempotent === true),
-        })
-      } else if (ctx.processScope?.conversationId !== undefined) {
-        const actions = await kernel.plugins.listActions()
-        const targetManifest = actions.find((a) => a.pluginId === pluginId && a.id === actionId)
-        await assertProcessRequestAuth(ctx, 'allow', {
-          pluginId,
-          actionId,
-          idempotent: targetManifest?.idempotent === true,
+  if (method !== 'POST' || fourth !== undefined) return routeNotFound(redactor)
+
+  const isScoped = ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope)
+  if (ctx.authKind === 'process') {
+    let cachedActions: Awaited<ReturnType<PluginRoutesHost['listActions']>> | undefined
+    const findAction = async () => (cachedActions ??= await kernel.plugins.listActions()).find((a) => a.pluginId === pluginId && a.id === actionId)
+    if (isScoped) {
+      assertScopedProcessActionAllowed(ctx, pluginId, actionId)
+      const target = await findAction()
+      if (target && target.visibility !== 'public') {
+        throw new HelmxError('process_token_action_forbidden', `Scoped process token cannot invoke non-public action ${pluginId}.${actionId}`, 403, {
+          pluginId, actionId, visibility: target.visibility,
+          ...(ctx.processScope?.principal !== undefined ? { principal: ctx.processScope.principal } : {}),
         })
       }
     }
-    const body = await readJsonBody(ctx.request)
-    const { input, conversationId: bodyConversationId } = parseActionInvokeBody(body)
-    const scopedConversationId =
-      ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined
-    // Scoped (`hxr~`) process tokens must never accept caller-supplied conversationId from the HTTP body.
-    const effectiveConversationId = isScoped ? scopedConversationId : (scopedConversationId ?? bodyConversationId)
-    const result = await kernel.plugins.invokeAction(
-      pluginId,
-      actionId,
-      input,
-      effectiveConversationId !== undefined ? { conversationId: effectiveConversationId } : undefined,
-      {
-        surface: 'http',
-        ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}),
-        ...(ctx.authKind === 'process' && ctx.processScope?.principal !== undefined
-          ? { callerPrincipal: ctx.processScope.principal }
-          : {}),
-      },
-    )
-    // Null is a valid action output; undefined violates the output contract so reject it explicitly.
-    return jsonOk(redactor, result)
+    const coreOp = CORE_OPERATION_BY_ACTION.get(`${pluginId}:${actionId}`)
+    if (coreOp) {
+      await assertProcessRequestAuth(ctx, coreOp.http.processAuth ?? 'allow', {
+        pluginId, actionId, idempotent: coreOp.http.method === 'GET' || (coreOp.action !== false && coreOp.action.idempotent === true),
+      })
+    } else if (ctx.processScope?.conversationId !== undefined) {
+      await assertProcessRequestAuth(ctx, 'allow', { pluginId, actionId, idempotent: (await findAction())?.idempotent === true })
+    }
   }
-  return routeNotFound(redactor)
+
+  const { input, conversationId: bodyConvId } = parseActionInvokeBody(await readJsonBody(ctx.request))
+  const scopedConvId = ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined
+  const convId = isScoped ? scopedConvId : (scopedConvId ?? bodyConvId)
+  return jsonOk(redactor, await kernel.plugins.invokeAction(
+    pluginId, actionId, input,
+    convId !== undefined ? { conversationId: convId } : undefined,
+    {
+      surface: 'http',
+      ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}),
+      ...(ctx.authKind === 'process' && ctx.processScope?.principal !== undefined ? { callerPrincipal: ctx.processScope.principal } : {}),
+    },
+  ))
 }
 
-// ---------------------------------------------------------------------------
-// Internal helpers: channel tickets / doc SSE / client.mjs / dynamic route dispatch
-// ---------------------------------------------------------------------------
-
-/**
- * `POST /api/plugins/:pluginId/channels/:channelId/ticket`: issues a resource-bound one-time
- * channel ticket for user-authenticated callers (`authKind === 'user'` only).
- */
-async function issueChannelTicketResponse(
-  ctx: RouteContext,
-  kernel: Pick<PluginRoutesTarget, 'plugins'>,
-  redactor: JsonRedactor | undefined,
-  pluginId: string,
-  channelId: string,
-): Promise<Response> {
-  if (ctx.authKind !== 'user') {
-    return errorResponse(
-      redactor,
-      403,
-      'forbidden',
-      'channel ticket issuance requires user authentication',
-    )
-  }
-  const rawScope = await parseOptionalJsonObjectBody(ctx.request, (body) => body)
-  const result = await kernel.plugins.issueChannelTicket(pluginId, channelId, rawScope, {
-    authKind: 'user',
-  })
-  return jsonOk(redactor, result)
-}
-
-/** GET/HEAD `/api/plugins/:id/client.mjs`: validates module/chunk/hash params and handles ETag/304 + gzip. */
-async function serveClientModule(
-  ctx: RouteContext,
-  kernel: Pick<PluginRoutesTarget, 'plugins'>,
-  pluginId: string,
-): Promise<Response> {
+async function serveClientModule(ctx: RouteContext, kernel: Pick<PluginRoutesTarget, 'plugins'>, pluginId: string): Promise<Response> {
   const { request, method, url } = ctx
   const moduleRef = url.searchParams.get('module')
-  if (moduleRef === null || moduleRef.length === 0) {
-    throw new ValidationError('missing module query parameter (relative .ts/.tsx path under clientRoot)')
-  }
+  if (!moduleRef) throw new ValidationError('missing module query parameter (relative .ts/.tsx path under clientRoot)')
   if (moduleRef.length > 256 || moduleRef.includes('..') || moduleRef.startsWith('/') || moduleRef.includes('\\')) {
     throw new ValidationError('module must be a relative .ts/.tsx path inside clientRoot (absolute paths and .. are disallowed)')
   }
   const chunk = url.searchParams.get('chunk') ?? undefined
   const hash = url.searchParams.get('hash') ?? undefined
-  if (chunk !== undefined) {
-    if (!/^[A-Za-z0-9._-]+\.js$/.test(chunk) || chunk.includes('..')) {
-      throw new HelmxError('invalid_client_module', 'Invalid chunk name (must match /^[A-Za-z0-9._-]+\\.js$/ without ..)', 400)
-    }
+  if (chunk !== undefined && (!/^[A-Za-z0-9._-]+\.js$/.test(chunk) || chunk.includes('..'))) {
+    throw new HelmxError('invalid_client_module', 'Invalid chunk name (must match /^[A-Za-z0-9._-]+\\.js$/ without ..)', 400)
   }
   const ifNoneMatch = request.headers.get('if-none-match')
   const probeMetaOnly = method === 'HEAD' || ifNoneMatch !== null
-  const moduleOptions = {
-    ...(chunk !== undefined ? { chunk } : {}),
-    ...(hash !== undefined ? { hash } : {}),
-  }
-  let compiled = await kernel.plugins.getClientModule(pluginId, moduleRef, {
-    ...moduleOptions,
-    ...(probeMetaOnly ? { metadataOnly: true } : {}),
-  })
-  if (hash !== undefined && (hash.length === 0 || hash !== compiled.contentHash)) {
+  const opts = { ...(chunk !== undefined ? { chunk } : {}), ...(hash !== undefined ? { hash } : {}) }
+  let compiled = await kernel.plugins.getClientModule(pluginId, moduleRef, { ...opts, ...(probeMetaOnly ? { metadataOnly: true } : {}) })
+  if (hash !== undefined && (!hash || hash !== compiled.contentHash)) {
     throw new HelmxError(
       chunk !== undefined ? 'client_chunk_stale' : 'client_module_stale',
       `plugin ${pluginId} client module ${moduleRef} hash (${hash}) does not match current artifact hash (${compiled.contentHash})`,
       409,
-      {
-        pluginId,
-        module: moduleRef,
-        ...(chunk !== undefined ? { chunk } : {}),
-        hash,
-        currentHash: compiled.contentHash,
-      },
+      { pluginId, module: moduleRef, ...(chunk !== undefined ? { chunk } : {}), hash, currentHash: compiled.contentHash },
     )
   }
   const etag = chunk !== undefined ? `"${compiled.contentHash}:${chunk}"` : `"${compiled.contentHash}"`
-  const isImmutable = hash !== undefined && hash.length > 0 && hash === compiled.contentHash
-  const cacheControl = isImmutable ? 'private, max-age=31536000, immutable' : 'private, no-cache'
-
-  const etagMatched = ifNoneMatch === etag || ifNoneMatch === `W/${etag}`
-  if (ifNoneMatch && etagMatched) {
-    return new Response(null, {
-      status: 304,
-      headers: {
-        etag,
-        'x-helmx-client-hash': compiled.contentHash,
-        'cache-control': cacheControl,
-        vary: 'Accept-Encoding',
-      },
-    })
-  }
-
-  const headers: Record<string, string> = {
-    'content-type': 'text/javascript; charset=utf-8',
-    'x-helmx-client-hash': compiled.contentHash,
+  const baseHeaders: Record<string, string> = {
     etag,
-    'cache-control': cacheControl,
+    'x-helmx-client-hash': compiled.contentHash,
+    'cache-control': hash && hash === compiled.contentHash ? 'private, max-age=31536000, immutable' : 'private, no-cache',
     vary: 'Accept-Encoding',
   }
-
-  if (method === 'HEAD') {
-    return new Response(null, { status: 200, headers })
-  }
-
-  if (probeMetaOnly && compiled.code === '') {
-    compiled = await kernel.plugins.getClientModule(pluginId, moduleRef, moduleOptions)
-  }
-
-  const acceptEncoding = request.headers.get('accept-encoding') ?? ''
-  if (/\bgzip\b/i.test(acceptEncoding)) {
+  if (ifNoneMatch === etag || ifNoneMatch === `W/${etag}`) return new Response(null, { status: 304, headers: baseHeaders })
+  const headers: Record<string, string> = { 'content-type': 'text/javascript; charset=utf-8', ...baseHeaders }
+  if (method === 'HEAD') return new Response(null, { status: 200, headers })
+  if (probeMetaOnly && compiled.code === '') compiled = await kernel.plugins.getClientModule(pluginId, moduleRef, opts)
+  if (/\bgzip\b/i.test(request.headers.get('accept-encoding') ?? '')) {
     headers['content-encoding'] = 'gzip'
-    let gzBuffer = compiled.gzipped
-    if (gzBuffer === undefined) {
-      gzBuffer = await compressGzip(Buffer.from(compiled.code, 'utf8'))
-      compiled.gzipped = gzBuffer
-    }
-    return new Response(gzBuffer as unknown as BodyInit, {
-      status: 200,
-      headers,
-    })
+    compiled.gzipped ??= await compressGzip(Buffer.from(compiled.code, 'utf8'))
+    return new Response(compiled.gzipped as unknown as BodyInit, { status: 200, headers })
   }
-
-  return new Response(compiled.code, {
-    status: 200,
-    headers,
-  })
+  return new Response(compiled.code, { status: 200, headers })
 }
 
-/** Maximum byte budget for buffering `application/json` / `*+json` plugin route bodies before falling back to streaming redaction. */
-export const PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES = 4 * 1024 * 1024
-
-/**
- * Wraps a plugin route's outbound `ReadableStream` so `liveTasks` stays active until the stream
- * completes, errors, is cancelled, or the request signal aborts. Runs a non-blocking microtask
- * probe so already-buffered single-chunk responses (`Response.json`, `new Response('text')`, etc.)
- * settle and release their task immediately without hanging `liveTasks` if unread.
- */
-async function trackReadableStream(
-  body: ReadableStream<Uint8Array>,
-  signal: AbortSignal | undefined,
-  onEnd: () => void,
-): Promise<ReadableStream<Uint8Array>> {
+async function trackReadableStream(body: ReadableStream<Uint8Array>, signal: AbortSignal | undefined, onEnd: () => void): Promise<ReadableStream<Uint8Array>> {
   const reader = body.getReader()
   const buffered: Uint8Array[] = []
-  let inFlight: Promise<void> | null = null
-  let streamClosed = false
-  let streamErrored = false
-  let streamError: unknown
-  let finished = false
-
-  const finish = (): void => {
-    if (finished) return
-    finished = true
-    signal?.removeEventListener('abort', onAbort)
-    onEnd()
-  }
-
-  const onAbort = (): void => {
-    buffered.length = 0
-    streamClosed = true
-    finish()
-    void reader.cancel(signal?.reason).catch(() => {})
-  }
-
-  if (signal !== undefined) {
-    if (signal.aborted) {
-      onAbort()
-    } else {
-      signal.addEventListener('abort', onAbort, { once: true })
-    }
-  }
+  let inFlight: Promise<void> | null = null, closed = false, errored = false, finished = false, streamError: unknown
+  const finish = () => { if (!finished) { finished = true; signal?.removeEventListener('abort', onAbort); onEnd() } }
+  const onAbort = () => { buffered.length = 0; closed = true; finish(); void reader.cancel(signal?.reason).catch(() => {}) }
+  if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }) }
 
   const startRead = (): Promise<void> => {
-    if (inFlight !== null) return inFlight
-    if (streamClosed || streamErrored) return Promise.resolve()
-    inFlight = reader.read().then(
-      (res) => {
-        inFlight = null
-        if (streamClosed) return
-        if (res.done) {
-          streamClosed = true
-          finish()
-        } else if (res.value !== undefined) {
-          buffered.push(res.value)
-        }
-      },
-      (err) => {
-        inFlight = null
-        if (streamClosed) return
-        streamErrored = true
-        streamError = err
-        finish()
-      },
-    )
-    return inFlight
+    if (inFlight) return inFlight
+    if (closed || errored) return Promise.resolve()
+    return (inFlight = reader.read().then(
+      (res) => { inFlight = null; if (!closed) { if (res.done) { closed = true; finish() } else if (res.value) buffered.push(res.value) } },
+      (err) => { inFlight = null; if (!closed) { errored = true; streamError = err; finish() } },
+    ))
   }
 
   if (!finished) {
-    void startRead()
-    await Promise.resolve()
-    await Promise.resolve()
-    if (inFlight === null && !streamClosed && !streamErrored && buffered.length === 1) {
-      void startRead()
-      await Promise.resolve()
-      await Promise.resolve()
-    }
+    void startRead(); await Promise.resolve(); await Promise.resolve()
+    if (!inFlight && !closed && !errored && buffered.length === 1) { void startRead(); await Promise.resolve(); await Promise.resolve() }
   }
 
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      while (true) {
+      for (;;) {
         if (buffered.length > 0) {
           controller.enqueue(buffered.shift()!)
-          if (buffered.length === 0 && streamClosed) {
-            controller.close()
-            finish()
-          }
+          if (buffered.length === 0 && closed) { controller.close(); finish() }
           return
         }
-        if (streamErrored) {
-          finish()
-          controller.error(streamError)
-          return
-        }
-        if (streamClosed) {
-          finish()
-          controller.close()
-          return
-        }
+        if (errored) { finish(); controller.error(streamError); return }
+        if (closed) { finish(); controller.close(); return }
         await startRead()
       }
     },
-    async cancel(reason) {
-      buffered.length = 0
-      streamClosed = true
-      finish()
-      await reader.cancel(reason).catch(() => {})
-    },
+    async cancel(reason) { buffered.length = 0; closed = true; finish(); await reader.cancel(reason).catch(() => {}) },
   })
 }
 
-/**
- * Dispatches dynamic plugin routes (`/api/plugins/<id>/routes/...`) using `findPluginRoute`.
- * Re-checks plugin enabled state via summary (409 if disabled) and tracks both handler execution
- * and open outbound response streams in `liveTasks` until completion, error, cancellation, or abort.
- */
 async function dispatchPluginRoute(
   kernel: Pick<PluginRoutesTarget, 'plugins' | 'stash'>,
   redactor: JsonRedactor | undefined,
@@ -571,309 +208,127 @@ async function dispatchPluginRoute(
   method: string,
   segments: string[],
 ): Promise<Response> {
-  const routes = kernel.plugins.listRoutes()
-  const found = findPluginRoute(routes, method, ['api', ...segments])
-  if (found === undefined) {
-    const rest = segments.slice(4).join('/')
-    return errorResponse(redactor, 404, 'route_not_found', `Plugin route not found: ${method} /${rest}`)
-  }
+  const found = findPluginRoute(kernel.plugins.listRoutes(), method, ['api', ...segments])
+  if (!found) return errorResponse(redactor, 404, 'route_not_found', `Plugin route not found: ${method} /${segments.slice(4).join('/')}`)
   const summary = kernel.plugins.get(found.pluginId)
-  if (summary !== undefined && !isPluginSummaryActive(summary)) {
-    throw new HelmxError('plugin_disabled', `Plugin ${found.pluginId} is disabled; route unavailable`, 409, {
-      pluginId: found.pluginId,
-    })
+  if (summary && !isPluginSummaryActive(summary)) {
+    throw new HelmxError('plugin_disabled', `Plugin ${found.pluginId} is disabled; route unavailable`, 409, { pluginId: found.pluginId })
   }
   const taskLabel = `route:${found.route.method} ${found.route.path}`
   kernel.plugins.beginTask(found.pluginId, taskLabel)
   let taskEnded = false
-  const endTask = (): void => {
-    if (taskEnded) return
-    taskEnded = true
-    kernel.plugins.endTask(found.pluginId, taskLabel)
-  }
+  const endTask = () => { if (!taskEnded) { taskEnded = true; kernel.plugins.endTask(found.pluginId, taskLabel) } }
+
   try {
     const response = await Promise.resolve(found.route.handler(request, { params: found.params }))
-    if (!(response instanceof Response)) {
-      throw new HelmxError('invalid_route_handler_output', 'Plugin route handler must return a Response', 500)
-    }
-    let trackedResponse = response
-    if (response.body === null) {
-      endTask()
-    } else {
-      const trackedBody = await trackReadableStream(response.body, request.signal, endTask)
-      trackedResponse = new Response(trackedBody, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: new Headers(response.headers),
-      })
-    }
-    const finalResponse = await redactPluginRouteResponse(trackedResponse, kernel.stash)
-    // Mark responses emitted by a plugin route handler so Web clients distinguish
-    // plugin-level 401s (e.g. OAuth/webhook auth) from Hub token invalidation.
-    const headers = new Headers(finalResponse.headers)
+    if (!(response instanceof Response)) throw new HelmxError('invalid_route_handler_output', 'Plugin route handler must return a Response', 500)
+    let tracked = response
+    if (response.body === null) endTask()
+    else tracked = new Response(await trackReadableStream(response.body, request.signal, endTask), { status: response.status, statusText: response.statusText, headers: new Headers(response.headers) })
+    const finalRes = await redactPluginRouteResponse(tracked, kernel.stash)
+    const headers = new Headers(finalRes.headers)
     headers.set('x-helmx-plugin-route', '1')
-    return new Response(finalResponse.body, {
-      status: finalResponse.status,
-      statusText: finalResponse.statusText,
-      headers,
-    })
-  } catch (err) {
-    endTask()
-    throw err
-  }
+    return new Response(finalRes.body, { status: finalRes.status, statusText: finalRes.statusText, headers })
+  } catch (err) { endTask(); throw err }
 }
 
-function classifyPluginRouteMediaType(contentType: string | null): 'json' | 'stream-text' | 'other' {
-  if (contentType === null) return 'other'
-  const mediaType = contentType.split(';')[0]?.trim().toLowerCase() ?? ''
-  if (mediaType === 'application/json' || mediaType.endsWith('+json')) return 'json'
-  if (mediaType === 'application/x-ndjson' || mediaType === 'application/ndjson' || mediaType.startsWith('text/')) {
-    return 'stream-text'
-  }
-  return 'other'
-}
-
-function createRedactingTextStream(
-  source: ReadableStream<Uint8Array>,
-  stash: PluginRoutesStash,
-): ReadableStream<Uint8Array> {
-  const reader = source.getReader()
-  const decoder = new TextDecoder()
-  const encoder = new TextEncoder()
-  const streamRedactor = stash.createStreamingRedactor?.()
+function createRedactingTextStream(source: ReadableStream<Uint8Array>, stash: PluginRoutesStash): ReadableStream<Uint8Array> {
+  const reader = source.getReader(), decoder = new TextDecoder(), encoder = new TextEncoder(), sr = stash.createStreamingRedactor?.()
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        while (true) {
+        for (;;) {
           const { done, value } = await reader.read()
           if (done) {
             reader.releaseLock()
             const tail = decoder.decode()
-            const out = streamRedactor
-              ? (tail.length > 0 ? streamRedactor.push(tail) : '') + streamRedactor.flush()
-              : tail.length > 0
-                ? stash.redact(tail)
-                : ''
-            if (out.length > 0) controller.enqueue(encoder.encode(out))
-            controller.close()
-            return
+            const out = sr ? (tail ? sr.push(tail) : '') + sr.flush() : (tail ? stash.redact(tail) : '')
+            if (out) controller.enqueue(encoder.encode(out))
+            controller.close(); return
           }
-          if (value === undefined || value.byteLength === 0) continue
+          if (!value?.byteLength) continue
           const text = decoder.decode(value, { stream: true })
-          const out = streamRedactor ? streamRedactor.push(text) : stash.redact(text)
-          if (out.length > 0) {
-            controller.enqueue(encoder.encode(out))
-            return
-          }
+          const out = sr ? sr.push(text) : stash.redact(text)
+          if (out) { controller.enqueue(encoder.encode(out)); return }
         }
-      } catch (err) {
-        reader.releaseLock()
-        controller.error(err)
-      }
+      } catch (err) { reader.releaseLock(); controller.error(err) }
     },
-    async cancel(reason) {
-      await reader.cancel(reason).catch(() => {})
-    },
+    async cancel(reason) { await reader.cancel(reason).catch(() => {}) },
   })
 }
 
-/**
- * Automatically redacts text/JSON plugin route responses through `SecretStash` while preserving status
- * and headers:
- * - `text/*` (including `text/event-stream`) and `application/x-ndjson` stream chunk-by-chunk via
- *   `TransformStream` with zero full-body buffering;
- * - `application/json` / `*+json` preserve exact JSON-aware redaction (`redactJsonValue`) up to
- *   `maxJsonBytes` (default 4 MiB), seamlessly falling back to streaming `TransformStream` redaction
- *   for oversized payloads without unbounded memory growth or truncation;
- * - Binary/non-text and encoded responses pass through untouched without buffering.
- */
-const PLUGIN_ROUTE_MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
-
-type KnownCompressedEncoding = 'gzip' | 'x-gzip' | 'deflate' | 'br'
-
-function isKnownCompressedEncoding(encoding: string): encoding is KnownCompressedEncoding {
-  return encoding === 'gzip' || encoding === 'x-gzip' || encoding === 'deflate' || encoding === 'br'
-}
-
-async function decompressPluginRouteBody(
-  body: ReadableStream<Uint8Array>,
-  encoding: KnownCompressedEncoding,
-  maxBytes = PLUGIN_ROUTE_MAX_DECOMPRESSED_BYTES,
-): Promise<Uint8Array> {
-  const decompressor =
-    encoding === 'br'
-      ? createBrotliDecompress({ maxOutputLength: maxBytes })
-      : encoding === 'deflate'
-        ? createInflate({ maxOutputLength: maxBytes })
-        : createGunzip({ maxOutputLength: maxBytes })
+async function decompressPluginRouteBody(body: ReadableStream<Uint8Array>, encoding: CompressedEncoding, maxBytes = PLUGIN_ROUTE_MAX_DECOMPRESSED_BYTES): Promise<Uint8Array> {
+  const decompressor = encoding === 'br' ? createBrotliDecompress({ maxOutputLength: maxBytes })
+    : encoding === 'deflate' ? createInflate({ maxOutputLength: maxBytes }) : createGunzip({ maxOutputLength: maxBytes })
   const outChunks: Uint8Array[] = []
-  let totalOut = 0
+  let totalOut = 0, settled = false
   const reader = body.getReader()
-  let settled = false
+  const tooLarge = (label: string) => new HelmxError('plugin_response_too_large', `${label} plugin response exceeds ${maxBytes} bytes limit`, 502, { maxBytes, contentEncoding: encoding })
 
   const outputDone = new Promise<Uint8Array>((resolve, reject) => {
-    const fail = (err: HelmxError) => {
-      if (settled) return
-      settled = true
-      decompressor.destroy()
-      void reader.cancel().catch(() => undefined)
-      reject(err)
-    }
+    const fail = (err: HelmxError) => { if (!settled) { settled = true; decompressor.destroy(); void reader.cancel().catch(() => undefined); reject(err) } }
     decompressor.on('data', (chunk: Buffer) => {
       totalOut += chunk.byteLength
-      if (totalOut > maxBytes) {
-        fail(
-          new HelmxError(
-            'plugin_response_too_large',
-            `Decompressed plugin response exceeds ${maxBytes} bytes limit`,
-            502,
-            { maxBytes, contentEncoding: encoding },
-          ),
-        )
-        return
-      }
-      outChunks.push(chunk)
+      if (totalOut > maxBytes) fail(tooLarge('Decompressed'))
+      else outChunks.push(chunk)
     })
-    decompressor.once('end', () => {
-      if (settled) return
-      settled = true
-      resolve(concatUint8Arrays(outChunks, totalOut))
-    })
-    decompressor.once('error', (err: NodeJS.ErrnoException) => {
-      if (err?.code === 'ERR_BUFFER_TOO_LARGE') {
-        fail(
-          new HelmxError(
-            'plugin_response_too_large',
-            `Decompressed plugin response exceeds ${maxBytes} bytes limit`,
-            502,
-            { maxBytes, contentEncoding: encoding },
-          ),
-        )
-        return
-      }
-      fail(
-        new HelmxError(
-          'invalid_plugin_response_encoding',
-          `Failed to decode ${encoding} plugin response: ${err instanceof Error ? err.message : String(err)}`,
-          502,
-          { contentEncoding: encoding },
-        ),
-      )
-    })
+    decompressor.once('end', () => { if (!settled) { settled = true; resolve(concatUint8Arrays(outChunks, totalOut)) } })
+    decompressor.once('error', (err: NodeJS.ErrnoException) => fail(err?.code === 'ERR_BUFFER_TOO_LARGE'
+      ? tooLarge('Decompressed')
+      : new HelmxError('invalid_plugin_response_encoding', `Failed to decode ${encoding} plugin response: ${err instanceof Error ? err.message : String(err)}`, 502, { contentEncoding: encoding })))
   })
 
   try {
     let totalIn = 0
     while (!settled) {
       const { done, value } = await reader.read()
-      if (done) {
-        reader.releaseLock()
-        decompressor.end()
-        break
-      }
-      if (value === undefined || value.byteLength === 0) continue
+      if (done) { reader.releaseLock(); decompressor.end(); break }
+      if (!value?.byteLength) continue
       totalIn += value.byteLength
-      if (totalIn > maxBytes) {
-        throw new HelmxError(
-          'plugin_response_too_large',
-          `Compressed plugin response exceeds ${maxBytes} bytes limit`,
-          502,
-          { maxBytes, contentEncoding: encoding },
-        )
-      }
+      if (totalIn > maxBytes) throw tooLarge('Compressed')
       if (!decompressor.write(value) && !settled) {
-        await new Promise<void>((resolve) => {
-          decompressor.once('drain', resolve)
-          decompressor.once('close', resolve)
-        })
+        await new Promise<void>((r) => { decompressor.once('drain', r); decompressor.once('close', r) })
       }
     }
     return await outputDone
   } catch (err) {
-    if (!settled) {
-      settled = true
-      decompressor.destroy()
-      await reader.cancel().catch(() => undefined)
-      void outputDone.catch(() => undefined)
-    }
+    if (!settled) { settled = true; decompressor.destroy(); await reader.cancel().catch(() => undefined); void outputDone.catch(() => undefined) }
     throw err
   }
 }
 
 function redactJsonOrText(rawText: string, stash: PluginRoutesStash): string {
-  try {
-    const parsed: unknown = JSON.parse(rawText)
-    return JSON.stringify(redactJsonValue(parsed, (text) => stash.redact(text)))
-  } catch {
-    return stash.redact(rawText)
-  }
+  try { return JSON.stringify(redactJsonValue(JSON.parse(rawText) as unknown, (t) => stash.redact(t))) } catch { return stash.redact(rawText) }
 }
 
-/**
- * Secrets defense-in-depth on dynamic plugin HTTP responses: redacts `text/*`, `application/json`, `*+json`, and
- * NDJSON responses through `SecretStash` before returning them to HTTP callers. Decompresses known pre-compressed
- * encodings (`gzip`, `deflate`, `br`) within 16 MiB and rejects unknown encodings when redaction is active.
- */
-async function redactPluginRouteResponse(
-  response: Response,
-  stash: PluginRoutesStash | undefined,
-  maxJsonBytes = PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES,
-): Promise<Response> {
-  if (stash === undefined || response.body === null) return response
-
-  const kind = classifyPluginRouteMediaType(response.headers.get('content-type'))
+async function redactPluginRouteResponse(response: Response, stash: PluginRoutesStash | undefined, maxJsonBytes = PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES): Promise<Response> {
+  if (!stash || response.body === null) return response
+  const media = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+  const kind = media === 'application/json' || media.endsWith('+json') ? 'json'
+    : media === 'application/x-ndjson' || media === 'application/ndjson' || media.startsWith('text/') ? 'stream-text' : 'other'
   if (kind === 'other') return response
 
   const encoding = response.headers.get('content-encoding')?.trim().toLowerCase()
   const headers = new Headers(response.headers)
   headers.delete('content-length')
+  const rebuild = (body: BodyInit) => new Response(body, { status: response.status, statusText: response.statusText, headers })
 
-  if (encoding !== undefined && encoding !== '' && encoding !== 'identity') {
-    if (!isKnownCompressedEncoding(encoding)) {
+  if (encoding && encoding !== 'identity') {
+    if (encoding !== 'gzip' && encoding !== 'x-gzip' && encoding !== 'deflate' && encoding !== 'br') {
       await response.body.cancel().catch(() => undefined)
-      throw new HelmxError(
-        'unsupported_plugin_response_encoding',
-        `Plugin response uses unsupported content-encoding "${encoding}" while SecretStash redaction is active`,
-        502,
-        { contentEncoding: encoding },
-      )
+      throw new HelmxError('unsupported_plugin_response_encoding', `Plugin response uses unsupported content-encoding "${encoding}" while SecretStash redaction is active`, 502, { contentEncoding: encoding })
     }
-    const decompressed = await decompressPluginRouteBody(response.body, encoding)
+    const rawText = new TextDecoder().decode(await decompressPluginRouteBody(response.body, encoding))
     headers.delete('content-encoding')
-    const rawText = new TextDecoder().decode(decompressed)
-    const redactedText =
-      kind === 'json' ? redactJsonOrText(rawText, stash) : stash.redact(rawText)
-    return new Response(redactedText, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    })
+    return rebuild(kind === 'json' ? redactJsonOrText(rawText, stash) : stash.redact(rawText))
   }
-
-  if (kind === 'stream-text') {
-    return new Response(createRedactingTextStream(response.body, stash), {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    })
-  }
+  if (kind === 'stream-text') return rebuild(createRedactingTextStream(response.body, stash))
 
   const reader = response.body.getReader()
   const { chunks, totalBytes, exceeded } = await readBoundedChunks(reader, maxJsonBytes)
-
   if (!exceeded) {
     reader.releaseLock()
-    const rawText = new TextDecoder().decode(concatUint8Arrays(chunks, totalBytes))
-    return new Response(redactJsonOrText(rawText, stash), {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    })
+    return rebuild(redactJsonOrText(new TextDecoder().decode(concatUint8Arrays(chunks, totalBytes)), stash))
   }
-
-  return new Response(markStreamingJsonBody(createRedactingTextStream(stitchRemainingStream(chunks, reader), stash)), {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  })
+  return rebuild(markStreamingJsonBody(createRedactingTextStream(stitchRemainingStream(chunks, reader), stash)))
 }
