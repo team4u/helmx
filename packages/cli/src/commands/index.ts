@@ -1,6 +1,4 @@
-/**
- * Static core command registry: aggregates coreCommands() across REST resource domains.
- */
+/** Static core command registry across REST resource domains. */
 import { CORE_CLI_COMMAND_PATHS } from '@helmx/protocol'
 import { CliError } from '../errors.js'
 import { apiCommands } from './api.js'
@@ -31,9 +29,7 @@ function assertCommandTableValid(commands: readonly CommandSpec[]): void {
   for (const cmd of commands) {
     const key = cmd.path.join(' ')
     const dup = seen.get(key)
-    if (dup !== undefined) {
-      throw new CliError(`static command table internal error: duplicate path "${key}" (${dup} and ${cmd.description}), which matchCommand would silently shadow`, 'command_table_conflict')
-    }
+    if (dup !== undefined) throw new CliError(`static command table internal error: duplicate path "${key}" (${dup} and ${cmd.description})`, 'command_table_conflict')
     seen.set(key, cmd.description)
   }
   for (const cmd of commands) {
@@ -45,43 +41,24 @@ function assertCommandTableValid(commands: readonly CommandSpec[]): void {
   }
   const expected = new Set<string>(CORE_CLI_COMMAND_PATHS)
   for (const key of seen.keys()) {
-    if (!expected.has(key)) {
-      throw new CliError(`static command table internal error: new command "${key}" is not registered in @helmx/protocol CORE_CLI_COMMAND_PATHS (and the built-in helmx-cli skill)`, 'command_table_conflict')
-    }
+    if (!expected.has(key)) throw new CliError(`static command table internal error: new command "${key}" is not registered in CORE_CLI_COMMAND_PATHS`, 'command_table_conflict')
   }
   for (const key of expected) {
-    if (!seen.has(key)) {
-      throw new CliError(`static command table internal error: "${key}" from CORE_CLI_COMMAND_PATHS is missing in coreCommands()`, 'command_table_conflict')
-    }
+    if (!seen.has(key)) throw new CliError(`static command table internal error: "${key}" from CORE_CLI_COMMAND_PATHS is missing in coreCommands()`, 'command_table_conflict')
   }
 }
 
 let cachedCoreCommands: CommandSpec[] | undefined
 
 export function coreCommands(): CommandSpec[] {
-  if (cachedCoreCommands !== undefined) return cachedCoreCommands
+  if (cachedCoreCommands) return cachedCoreCommands
   const commands = [
-    ...authCommands(),
-    ...doctorCommands(),
-    ...startCommands,
-    ...serviceCommands,
-    ...conversationsCommands(),
-    ...askCommands(),
-    ...asksCommands(),
-    ...profilesCommands(),
-    ...templatesCommands(),
-    ...preferencesCommands(),
-    ...providersCommands(),
-    ...nodesCommands(),
-    ...envCommands(),
-    ...pluginsCommands(),
-    ...artifactsCommands(),
-    ...skillsCommands(),
-    ...modelsCommands(),
-    ...searchCommands(),
-    ...apiCommands(),
+    ...authCommands(), ...doctorCommands(), ...startCommands, ...serviceCommands,
+    ...conversationsCommands(), ...askCommands(), ...asksCommands(), ...profilesCommands(),
+    ...templatesCommands(), ...preferencesCommands(), ...providersCommands(), ...nodesCommands(),
+    ...envCommands(), ...pluginsCommands(), ...artifactsCommands(), ...skillsCommands(),
+    ...modelsCommands(), ...searchCommands(), ...apiCommands(),
   ]
   assertCommandTableValid(commands)
-  cachedCoreCommands = commands
-  return commands
+  return (cachedCoreCommands = commands)
 }

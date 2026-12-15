@@ -1,24 +1,13 @@
-/**
- * Artifact commands: artifacts list / put / get.
- * `artifacts list` is driven by `CONVERSATION_CORE_OPERATIONS` (`conversations.artifacts_list`);
- * binary upload (`put`) and raw download (`get`) stay outside `CORE_OPERATIONS`.
- */
+/** Artifact commands: list / put / get. */
 import { CONVERSATION_CORE_OPERATIONS } from '@helmx/protocol'
 import path from 'node:path'
-import { booleanPositionalHint, flagValue } from '../args.js'
+import { flagValue } from '../args.js'
 import { CliError } from '../errors.js'
 import { commandsFromOperations } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
-  assertNoExtraPositionals,
-  CURRENT_CONVERSATION_FLAG,
-  downloadOrReadText,
-  pathDetails,
-  pathDiagLines,
-  printResult,
-  requirePositional,
-  resolveCallerPath,
-  resolveConversationTarget,
+  assertNoExtraPositionals, CURRENT_CONVERSATION_FLAG, downloadOrReadText, errMessage,
+  pathDetails, pathDiagLines, printResult, requirePositional, resolveCallerPath, resolveConversationTarget,
 } from './shared.js'
 
 const ARTIFACTS_LIST_OPS = CONVERSATION_CORE_OPERATIONS.filter(
@@ -37,41 +26,21 @@ const ARTIFACTS_PUT_COMMAND: CommandSpec = {
   async run(ctx: CommandContext) {
     const filePath = requirePositional(ctx.positionals, 0, 'filePath', 'missing_file_path')
     const id = resolveConversationTarget(ctx.flags, ctx.positionals[1], ctx.env)
-    if (ctx.positionals.length > 2) {
-      const extra = ctx.positionals.slice(2)
-      throw new CliError(`unexpected positional argument: ${extra.join(' ')}${booleanPositionalHint(extra)}`, 'unexpected_positional')
-    }
+    assertNoExtraPositionals(ctx.positionals, 2, 'positional argument')
     const fsp = await import('node:fs/promises')
     const { resolvedPath, sessionCwd } = resolveCallerPath(ctx, filePath)
     let bytes: Uint8Array
     try {
-      const st = await fsp.stat(resolvedPath)
-      if (!st.isFile()) {
-        throw new CliError(
-          `upload source is not a regular file (directory/device)${pathDiagLines(filePath, resolvedPath, ctx, sessionCwd)}`,
-          'read_failed',
-          1,
-          pathDetails(filePath, resolvedPath, ctx, sessionCwd),
-        )
+      if (!(await fsp.stat(resolvedPath)).isFile()) {
+        throw new CliError(`upload source is not a regular file (directory/device)${pathDiagLines(filePath, resolvedPath, ctx, sessionCwd)}`, 'read_failed', 1, pathDetails(filePath, resolvedPath, ctx, sessionCwd))
       }
       const buf = await fsp.readFile(resolvedPath)
       bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
     } catch (err) {
       if (err instanceof CliError) throw err
-      throw new CliError(
-        `failed to read upload file (${err instanceof Error ? err.message : String(err)})${pathDiagLines(filePath, resolvedPath, ctx, sessionCwd)}`,
-        'read_failed',
-        1,
-        pathDetails(filePath, resolvedPath, ctx, sessionCwd),
-      )
+      throw new CliError(`failed to read upload file (${errMessage(err)})${pathDiagLines(filePath, resolvedPath, ctx, sessionCwd)}`, 'read_failed', 1, pathDetails(filePath, resolvedPath, ctx, sessionCwd))
     }
-    const hub = await ctx.hub()
-    const metadata = await hub.uploadArtifact(
-      id,
-      flagValue<string>(ctx.flags, 'name') ?? path.basename(resolvedPath),
-      bytes,
-      flagValue<string>(ctx.flags, 'mime-type'),
-    )
+    const metadata = await (await ctx.hub()).uploadArtifact(id, flagValue<string>(ctx.flags, 'name') ?? path.basename(resolvedPath), bytes, flagValue<string>(ctx.flags, 'mime-type'))
     printResult(ctx, metadata)
     if (!ctx.json) ctx.io.out(`[Artifact] id=${metadata.id} name=${metadata.name}\n`)
   },

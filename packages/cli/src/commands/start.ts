@@ -3,6 +3,7 @@ import path from 'node:path'
 import { isStrictSemver } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
+import { assertMutuallyExclusive } from '../schema-flags.js'
 import { assertNoExtraPositionals, parsePositiveInt, type CommandContext, type CommandSpec } from './shared.js'
 
 const LAUNCH_FLAGS: readonly FlagSpec[] = [
@@ -23,12 +24,12 @@ function readNonEmptyFlag(flags: Map<string, unknown>, name: string): string | u
 function readBoundedIntFlag(flags: Map<string, unknown>, name: string, max: number): number | undefined {
   const value = readNonEmptyFlag(flags, name)
   if (value === undefined) return undefined
-  const result = parsePositiveInt(value, `--${name}`, 'invalid_flag_value')
-  if (result > max) throw new CliError(`--${name} must be at most ${max}`, 'invalid_flag_value')
-  return result
+  const n = parsePositiveInt(value, `--${name}`, 'invalid_flag_value')
+  if (n > max) throw new CliError(`--${name} must be at most ${max}`, 'invalid_flag_value')
+  return n
 }
 
-function readLaunchOptions(flags: Map<string, unknown>, cwd: string) {
+const readLaunchOptions = (flags: Map<string, unknown>, cwd: string) => {
   const dataDir = readNonEmptyFlag(flags, 'data-dir')
   return {
     port: readBoundedIntFlag(flags, 'port', 65_535),
@@ -42,24 +43,17 @@ function readLaunchOptions(flags: Map<string, unknown>, cwd: string) {
 
 async function runLauncherCommand<T>(
   ctx: CommandContext,
-  invoke: (
-    launcher: typeof import('../launcher/index.js'),
-    launcherCtx: { io: CommandContext['io']; root: string; fetchFn?: typeof fetch },
-  ) => Promise<T>,
+  invoke: (launcher: typeof import('../launcher/index.js'), launcherCtx: { io: CommandContext['io']; root: string; fetchFn?: typeof fetch }) => Promise<T>,
 ): Promise<T> {
   const launcher = await import('../launcher/index.js')
-  const launcherCtx = {
-    io: ctx.io,
-    root: launcher.resolveInstallRoot(ctx.env),
-    ...(ctx.io.fetchImpl !== undefined ? { fetchFn: ctx.io.fetchImpl } : {}),
-  }
-  try {
-    return await invoke(launcher, launcherCtx)
-  } catch (error) {
+  const launcherCtx = { io: ctx.io, root: launcher.resolveInstallRoot(ctx.env), ...(ctx.io.fetchImpl !== undefined ? { fetchFn: ctx.io.fetchImpl } : {}) }
+  try { return await invoke(launcher, launcherCtx) } catch (error) {
     if (error instanceof launcher.UsageError) throw new CliError(error.message, error.code)
     throw error
   }
 }
+
+const CHECK_ALLOWED = new Set(['check', 'channel', 'registry', 'json', 'help'])
 
 export const startCommands: CommandSpec[] = [
   {
@@ -79,23 +73,13 @@ export const startCommands: CommandSpec[] = [
       const version = readNonEmptyFlag(ctx.flags, 'version')
       const tag = readNonEmptyFlag(ctx.flags, 'channel')
       const tarball = readNonEmptyFlag(ctx.flags, 'tarball')
-      if (version !== undefined && !isStrictSemver(version)) {
-        throw new CliError('--version requires strict SemVer, such as 1.2.3', 'invalid_version')
-      }
-      if (tarball !== undefined && version === undefined) {
-        throw new CliError('--tarball requires --version', 'tarball_requires_version')
-      }
-      if (tag !== undefined && version !== undefined) {
-        throw new CliError('--channel and --version are mutually exclusive', 'conflicting_flags')
-      }
+      if (version !== undefined && !isStrictSemver(version)) throw new CliError('--version requires strict SemVer, such as 1.2.3', 'invalid_version')
+      if (tarball !== undefined && version === undefined) throw new CliError('--tarball requires --version', 'tarball_requires_version')
+      assertMutuallyExclusive(ctx.flags, [['channel', 'version']])
       const checkOnly = ctx.flags.get('check') === true
-      // Mode-scoped validation: --check is read-only, so target/launch flags fail rather than being silently ignored.
-      const checkAllowed = new Set(['check', 'channel', 'registry', 'json', 'help'])
       if (checkOnly) {
         for (const name of ctx.flags.keys()) {
-          if (!checkAllowed.has(name)) {
-            throw new CliError(`--${name} is not supported with --check`, 'invalid_option_for_command')
-          }
+          if (!CHECK_ALLOWED.has(name)) throw new CliError(`--${name} is not supported with --check`, 'invalid_option_for_command')
         }
       }
       const commandFlags = {
@@ -107,29 +91,22 @@ export const startCommands: CommandSpec[] = [
         json: ctx.json,
         ...readLaunchOptions(ctx.flags, ctx.cwd),
       }
-      return await runLauncherCommand(ctx, (launcher, launcherCtx) =>
-        checkOnly ? launcher.cmdCheck(launcherCtx, commandFlags) : launcher.cmdUpdate(launcherCtx, commandFlags),
-      )
+      return runLauncherCommand(ctx, (l, lctx) => (checkOnly ? l.cmdCheck(lctx, commandFlags) : l.cmdUpdate(lctx, commandFlags)))
     },
   },
   {
     path: ['start'],
     description: 'Start the local Helmx Hub (installs the payload first when nothing is committed yet)',
     flags: [
-      {
-        name: 'detached',
-        short: 'd',
-        type: 'boolean',
-        help: 'run in the background (default: foreground with Ctrl+C to stop)',
-      },
+      { name: 'detached', short: 'd', type: 'boolean', help: 'run in the background (default: foreground with Ctrl+C to stop)' },
       { name: 'channel', type: 'string', help: 'npm dist-tag used for the bootstrap install (default latest)' },
       { name: 'registry', type: 'string', help: 'override the npm registry' },
       ...LAUNCH_FLAGS,
     ],
     async run(ctx) {
       assertNoExtraPositionals(ctx.positionals, 0)
-      return await runLauncherCommand(ctx, (launcher, launcherCtx) =>
-        launcher.cmdStart(launcherCtx, {
+      return runLauncherCommand(ctx, (l, lctx) =>
+        l.cmdStart(lctx, {
           detached: ctx.flags.get('detached') === true,
           tag: readNonEmptyFlag(ctx.flags, 'channel'),
           registry: readNonEmptyFlag(ctx.flags, 'registry'),
@@ -145,9 +122,7 @@ export const startCommands: CommandSpec[] = [
     flags: [],
     async run(ctx) {
       assertNoExtraPositionals(ctx.positionals, 0)
-      return await runLauncherCommand(ctx, (launcher, launcherCtx) =>
-        launcher.cmdStop({ io: launcherCtx.io, root: launcherCtx.root }, { json: ctx.json }),
-      )
+      return runLauncherCommand(ctx, (l, lctx) => l.cmdStop({ io: lctx.io, root: lctx.root }, { json: ctx.json }))
     },
   },
   {
@@ -160,8 +135,8 @@ export const startCommands: CommandSpec[] = [
     ],
     async run(ctx) {
       assertNoExtraPositionals(ctx.positionals, 0)
-      return await runLauncherCommand(ctx, (launcher, launcherCtx) =>
-        launcher.cmdRestart(launcherCtx, {
+      return runLauncherCommand(ctx, (l, lctx) =>
+        l.cmdRestart(lctx, {
           tag: readNonEmptyFlag(ctx.flags, 'channel'),
           registry: readNonEmptyFlag(ctx.flags, 'registry'),
           json: ctx.json,

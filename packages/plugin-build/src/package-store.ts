@@ -1,11 +1,6 @@
 /**
- * Persistent storage for managed plugin package install records (`config.json` `pluginPackages` key).
- *
- * - Keyed by `pluginId` (`Record<pluginId, PluginPackageRecord>`); re-installing updates and preserves
- *   the existing record ID (`id`);
- * - All reads/writes run under `PluginPackagesConfigPort` read-modify-write locking so concurrent updates never clash;
- * - Structural corruption rejects explicitly with `config_corrupt` (never silently discarded or rebuilt as `{}`);
- * - `getRecord` reads the in-memory mirror synchronized on write/load for `PluginSummary.managed` decoration.
+ * Persistent storage for managed plugin package install records (`config.json` `pluginPackages` key),
+ * backed by `PluginPackagesConfigPort` with a synchronized in-memory mirror.
  */
 import {
   HelmxError,
@@ -15,75 +10,49 @@ import {
   type PluginPackagesConfigPort,
 } from '@helmx/protocol';
 
-function readOptionalNonEmptyString(pluginId: string, field: string, value: unknown): string | undefined {
+const corrupt = (detail: string) => new HelmxError('config_corrupt', `Invalid config.json pluginPackages structure (${detail})`, 500);
+const corruptSource = (pluginId: string, detail: string) =>
+  new HelmxError('config_corrupt', `Invalid config.json pluginPackages.${pluginId}.source (${detail})`, 500);
+
+function optionalStr(pluginId: string, field: string, value: unknown): string | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== 'string' || value.length === 0) {
-    throw corruptSource(pluginId, `${field} must be a non-empty string`);
-  }
+  if (typeof value !== 'string' || !value) throw corruptSource(pluginId, `${field} must be a non-empty string`);
   return value;
 }
 
-/** Validates `source` shape in a stored record (non-empty strings matching discriminated union fields). */
 function assertSourceShape(pluginId: string, v: unknown): PluginPackageSource {
   if (!isJsonObject(v)) throw corruptSource(pluginId, 'must be an object');
-  const kind = v['kind'];
-  const raw = readOptionalNonEmptyString(pluginId, 'raw', v['raw']);
-  if (kind === 'npm') {
-    if (typeof v['spec'] !== 'string' || v['spec'].length === 0) throw corruptSource(pluginId, 'npm source missing spec');
+  const raw = optionalStr(pluginId, 'raw', v['raw']);
+  if (v['kind'] === 'npm') {
+    if (typeof v['spec'] !== 'string' || !v['spec']) throw corruptSource(pluginId, 'npm source missing spec');
     return { kind: 'npm', raw: raw ?? `npm:${v['spec']}`, spec: v['spec'] };
   }
-  if (kind === 'git') {
-    if (typeof v['repo'] !== 'string' || v['repo'].length === 0) throw corruptSource(pluginId, 'git source missing repo');
-    const ref = readOptionalNonEmptyString(pluginId, 'ref', v['ref']);
-    const subdirectory = readOptionalNonEmptyString(pluginId, 'subdirectory', v['subdirectory']);
-    return {
-      kind: 'git',
-      raw: raw ?? v['repo'],
-      repo: v['repo'],
-      ...(ref !== undefined ? { ref } : {}),
-      ...(subdirectory !== undefined ? { subdirectory } : {}),
-    };
+  if (v['kind'] === 'git') {
+    if (typeof v['repo'] !== 'string' || !v['repo']) throw corruptSource(pluginId, 'git source missing repo');
+    const ref = optionalStr(pluginId, 'ref', v['ref']);
+    const subdirectory = optionalStr(pluginId, 'subdirectory', v['subdirectory']);
+    return { kind: 'git', raw: raw ?? v['repo'], repo: v['repo'], ...(ref ? { ref } : {}), ...(subdirectory ? { subdirectory } : {}) };
   }
-  if (kind === 'local') {
-    if (typeof v['path'] !== 'string' || v['path'].length === 0) throw corruptSource(pluginId, 'local source missing path');
+  if (v['kind'] === 'local') {
+    if (typeof v['path'] !== 'string' || !v['path']) throw corruptSource(pluginId, 'local source missing path');
     return { kind: 'local', raw: raw ?? v['path'], path: v['path'] };
   }
-  throw corruptSource(pluginId, `unknown kind: ${String(kind)}`);
+  throw corruptSource(pluginId, `unknown kind: ${String(v['kind'])}`);
 }
 
-function corruptSource(pluginId: string, detail: string): HelmxError {
-  return new HelmxError(
-    'config_corrupt',
-    `Invalid config.json pluginPackages.${pluginId}.source (${detail})`,
-    500,
-  );
-}
-
-function corrupt(detail: string): HelmxError {
-  return new HelmxError('config_corrupt', `Invalid config.json pluginPackages structure (${detail})`, 500);
-}
-
-/** Validates a single stored package record (rejects rather than fabricating defaults). */
 function parseRecord(pluginId: string, v: unknown): PluginPackageRecord {
   if (!isJsonObject(v)) throw corrupt(`${pluginId} must be a PluginPackageRecord object`);
-  const requiredStrings = ['id', 'installPath'] as const;
-  for (const key of requiredStrings) {
-    if (typeof v[key] !== 'string' || (v[key] as string).length === 0) {
-      throw corrupt(`${pluginId}.${key} must be a non-empty string`);
-    }
+  for (const key of ['id', 'installPath'] as const) {
+    if (typeof v[key] !== 'string' || !v[key]) throw corrupt(`${pluginId}.${key} must be a non-empty string`);
   }
   if (typeof v['version'] !== 'string') throw corrupt(`${pluginId}.version must be a string`);
-  if (typeof v['installedAt'] !== 'number' || !Number.isFinite(v['installedAt'])) {
-    throw corrupt(`${pluginId}.installedAt must be a number`);
+  for (const key of ['installedAt', 'updatedAt'] as const) {
+    if (typeof v[key] !== 'number' || !Number.isFinite(v[key])) throw corrupt(`${pluginId}.${key} must be a number`);
   }
-  if (typeof v['updatedAt'] !== 'number' || !Number.isFinite(v['updatedAt'])) {
-    throw corrupt(`${pluginId}.updatedAt must be a number`);
-  }
-  const source = assertSourceShape(pluginId, v['source']);
   return {
     id: v['id'] as string,
     pluginId,
-    source,
+    source: assertSourceShape(pluginId, v['source']),
     installPath: v['installPath'] as string,
     version: v['version'] as string,
     installedAt: v['installedAt'] as number,
@@ -91,32 +60,26 @@ function parseRecord(pluginId: string, v: unknown): PluginPackageRecord {
   };
 }
 
+function readPackageMap(current: Record<string, unknown>): Record<string, unknown> {
+  const existing = current['pluginPackages'];
+  if (existing === undefined) return {};
+  if (!isJsonObject(existing)) throw corrupt(`expected pluginId -> record map, got ${typeof existing}`);
+  return existing;
+}
+
 export class PluginPackageManagerStore {
   private readonly config: PluginPackagesConfigPort;
-  /** Synchronized in-memory mirror updated on write/load. */
   private mirror = new Map<string, PluginPackageRecord>();
 
   constructor(config: PluginPackagesConfigPort) {
     this.config = config;
   }
 
-  /** Startup warmup: reads `config.json` into the mirror; rejects explicitly on corruption. */
   async load(): Promise<void> {
-    const cfg = await this.config.get();
-    const packages = cfg['pluginPackages'];
-    if (packages === undefined) {
-      this.mirror.clear();
-      return;
-    }
-    if (!isJsonObject(packages)) throw corrupt(`expected pluginId -> record map, got ${typeof packages}`);
-    const next = new Map<string, PluginPackageRecord>();
-    for (const [pluginId, value] of Object.entries(packages)) {
-      next.set(pluginId, parseRecord(pluginId, value));
-    }
-    this.mirror = next;
+    const map = readPackageMap(await this.config.get());
+    this.mirror = new Map(Object.entries(map).map(([pid, v]) => [pid, parseRecord(pid, v)]));
   }
 
-  /** Reads from the synchronized mirror (for `PluginSummary.managed` projection). */
   getRecord(pluginId: string): PluginPackageRecord | undefined {
     return this.mirror.get(pluginId);
   }
@@ -125,21 +88,13 @@ export class PluginPackageManagerStore {
     return [...this.mirror.values()];
   }
 
-  /** Writes/updates a package record under lock, reusing existing record ID when updating; syncs mirror on success. */
   async save(record: Omit<PluginPackageRecord, 'id'> & { id?: string }): Promise<PluginPackageRecord> {
     let stored!: PluginPackageRecord;
     await this.config.updateBy((current) => {
-      const existing = current['pluginPackages'];
-      if (existing !== undefined && !isJsonObject(existing)) {
-        throw corrupt(`expected pluginId -> record map, got ${typeof existing}`);
-      }
-      const map = isJsonObject(existing) ? existing : {};
-      // Validate all existing records before mutating so partial corruption never goes unnoticed.
+      const map = readPackageMap(current);
       for (const [pid, v] of Object.entries(map)) parseRecord(pid, v);
-      const prevId = isJsonObject(map[record.pluginId])
-        ? (map[record.pluginId] as Record<string, unknown>)['id']
-        : undefined;
-      const id = record.id ?? (typeof prevId === 'string' && prevId.length > 0 ? prevId : `plugpkg-${record.pluginId}`);
+      const prevId = isJsonObject(map[record.pluginId]) ? (map[record.pluginId] as Record<string, unknown>)['id'] : undefined;
+      const id = record.id ?? (typeof prevId === 'string' && prevId ? prevId : `plugpkg-${record.pluginId}`);
       stored = { ...record, id } as PluginPackageRecord;
       return { ...current, pluginPackages: { ...map, [record.pluginId]: stored } };
     });
@@ -147,25 +102,17 @@ export class PluginPackageManagerStore {
     return stored;
   }
 
-  /** Deletes a package record under lock and updates mirror (404 `unknown_plugin_package` if missing). */
   async delete(pluginId: string): Promise<PluginPackageRecord> {
     let removed: PluginPackageRecord | undefined;
     await this.config.updateBy((current) => {
-      const existing = current['pluginPackages'];
-      if (existing !== undefined && !isJsonObject(existing)) {
-        throw corrupt(`expected pluginId -> record map, got ${typeof existing}`);
-      }
-      const map = isJsonObject(existing) ? existing : {};
-      const target = map[pluginId];
-      if (target === undefined) return current;
-      removed = parseRecord(pluginId, target);
+      const map = readPackageMap(current);
+      if (map[pluginId] === undefined) return current;
+      removed = parseRecord(pluginId, map[pluginId]);
       const next = { ...map };
       delete next[pluginId];
       return { ...current, pluginPackages: next };
     });
-    if (removed === undefined) {
-      throw new HelmxError('unknown_plugin_package', `Plugin ${pluginId} has no managed install record`, 404, { pluginId });
-    }
+    if (!removed) throw new HelmxError('unknown_plugin_package', `Plugin ${pluginId} has no managed install record`, 404, { pluginId });
     this.mirror.delete(pluginId);
     return removed;
   }

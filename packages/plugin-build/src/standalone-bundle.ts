@@ -1,16 +1,8 @@
 /**
  * Standalone single-artifact plugin bundler (`buildPluginStandaloneBundle`):
- * produces a zero-runtime-dependency, pure UTF-8 text plugin directory containing:
- * - `index.mjs`: minified Node ESM backend bundle (inlining pure-JS npm deps, stripping
- *   source-only `clientRoot`/`npmDependencies`, and injecting `prebuiltClientDir: './dist-client'`
- *   when frontend assets exist);
- * - `dist-client/` (optional): plaintext prebuilt frontend artifacts (no `.gz` by default);
- * - `plugin.json`: slim manifest (`id`, `name`, `description`, `version`, `main: "index.mjs"`,
- *   optional `clientDist: "./dist-client"`, optional inter-plugin `dependencies`; never emits
- *   `package.json` or `clientDependencies`).
+ * produces a zero-runtime-dependency UTF-8 plugin directory (`plugin.json` + `index.mjs` + optional `dist-client/`).
  */
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,9 +21,11 @@ import {
   type PrebuiltClientManifest,
 } from '@helmx/protocol';
 import { verifyPrebuiltClientDir } from '@helmx/env-io';
-import { build as esbuildBuild, type Metafile, type Plugin as EsbuildPlugin } from 'esbuild';
+import { build as esbuildBuild, type Plugin as EsbuildPlugin } from 'esbuild';
+import { compressAsset, writeBundleFile } from './client-artifacts.js';
 import {
   assertContainedInPluginDir,
+  describeError,
   isInside,
   isMissingErrno,
   isOutsideBase,
@@ -52,76 +46,24 @@ import {
   resolvePluginEntryFromManifest,
   type InspectedPluginDirManifest,
 } from './plugin-manifest.js';
-import { compressAsset, writeBundleFile } from './client-artifacts.js';
 import {
   assertOutDirDoesNotEncloseRoot,
   buildPluginClientBundleDir,
   discoverClientModules,
   isPrebuiltArtifactFileName,
   resolveOutDirReal,
-  swapStagingIntoPlace,
+  withStagedOutDir,
 } from './prebuilt-client.js';
 
-/** Default size warning threshold (512 KiB) for standalone plugin bundles. */
 export const STANDALONE_BUNDLE_SIZE_WARNING_BYTES = 512 * 1024;
-
-const STANDALONE_BACKEND_ENTRY_FILE = 'index.mjs';
+const BACKEND_ENTRY_FILE = 'index.mjs';
 const VIRTUAL_ENTRY_SPEC = '__helmx_standalone_plugin_entry__';
-/** External plugin ID pattern: starts with alphanumeric, allows `[A-Za-z0-9_-]` up to 128 chars (no `:` or path/scope characters). */
-const EXTERNAL_PLUGIN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const EXTERNAL_PLUGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const BINARY_MODULE_EXT_RE = /\.(?:node|wasm|so|dylib|dll)(?:[?#].*)?$/i;
 const COPIED_PREBUILT_FILE_RE = /^[A-Za-z0-9._-]+\.(?:mjs|js)(?:\.gz)?$/i;
-
-/** Packages whose sole purpose is dynamically loading `.node` native addons from disk at runtime. */
-const DYNAMIC_NATIVE_LOADERS = new Set([
-  'bindings',
-  'node-gyp-build',
-  'prebuild-install',
-  'node-pre-gyp',
-  '@mapbox/node-pre-gyp',
-  'cmake-js',
-]);
-
-const NODE_BUILTIN_SET: ReadonlySet<string> = (() => {
-  const set = new Set<string>();
-  for (const mod of builtinModules) {
-    set.add(mod);
-    if (mod.startsWith('node:')) {
-      set.add(mod.slice('node:'.length));
-    } else {
-      set.add(`node:${mod}`);
-    }
-  }
-  return set;
-})();
-
-function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
-const STANDALONE_ENTRY_FILE_OPTIONS = {
-  missingStatus: 400,
-  readFailureCode: 'plugin_manifest_invalid',
-  readFailureStatus: 400,
-  dirDetailKey: 'pluginDir',
-  pluginJsonMainMode: 'standalone',
-} as const;
-
-const STANDALONE_MANIFEST_OPTIONS = {
-  dirDetailKey: 'pluginDir',
-  pathDetailKey: 'path',
-  ioErrorCode: 'plugin_manifest_invalid',
-  ioErrorStatus: 400,
-  manifestErrorCode: 'plugin_manifest_invalid',
-  manifestErrorStatus: 400,
-  allowNonObjectPackageJson: false,
-} as const;
-
-const STANDALONE_CONTAINMENT_OPTIONS: PluginContainmentErrorOptions = {
-  errorCode: 'invalid_plugin_definition',
-  dirDetailKey: 'pluginDir',
-  pathDetailKey: 'path',
-};
+const DYNAMIC_NATIVE_LOADERS = new Set(['bindings', 'node-gyp-build', 'prebuild-install', 'node-pre-gyp', '@mapbox/node-pre-gyp', 'cmake-js']);
+const NODE_BUILTIN_SET = new Set(builtinModules.flatMap((m) => (m.startsWith('node:') ? [m, m.slice(5)] : [m, `node:${m}`])));
+const CONTAINMENT_OPTS: PluginContainmentErrorOptions = { errorCode: 'invalid_plugin_definition', dirDetailKey: 'pluginDir', pathDetailKey: 'path' };
 
 interface ResolvedSourcePlugin {
   dirAbs: string;
@@ -137,100 +79,76 @@ interface ResolvedSourcePlugin {
   manifestClientRoot?: string;
 }
 
-function isValidExternalPluginId(id: string): boolean {
-  return EXTERNAL_PLUGIN_ID_PATTERN.test(id) && !isReservedPluginNamespace(id);
-}
+const isValidExternalPluginId = (id: string) => EXTERNAL_PLUGIN_ID_RE.test(id) && !isReservedPluginNamespace(id);
 
-function assertValidExternalPluginId(id: unknown, dirAbs: string, sourceLabel: string): string {
+function assertValidExternalPluginId(id: unknown, dirAbs: string, source: string): string {
   if (typeof id !== 'string') {
-    throw new HelmxError(
-      'invalid_plugin_definition',
-      `External plugin ${dirAbs} ${sourceLabel} must be a non-empty string`,
-      400,
-      { pluginDir: dirAbs, source: sourceLabel },
-    );
+    throw new HelmxError('invalid_plugin_definition', `External plugin ${dirAbs} ${source} must be a non-empty string`, 400, { pluginDir: dirAbs, source });
   }
   const trimmed = id.trim();
   if (!isValidExternalPluginId(trimmed)) {
     throw new HelmxError(
       'invalid_plugin_definition',
-      `External plugin ${dirAbs} ${sourceLabel} is invalid (must match ${EXTERNAL_PLUGIN_ID_PATTERN}; reserved namespaces, ':', '/', '@', and '.' are forbidden): ${id}`,
+      `External plugin ${dirAbs} ${source} is invalid (must match ${EXTERNAL_PLUGIN_ID_RE}; reserved namespaces, ':', '/', '@', and '.' are forbidden): ${id}`,
       400,
-      { pluginDir: dirAbs, pluginId: id, source: sourceLabel },
+      { pluginDir: dirAbs, pluginId: id, source },
     );
   }
   return trimmed;
 }
 
-function resolveValidatedPluginId(
-  options: BuildPluginStandaloneBundleOptions,
-  dirAbs: string,
-  pluginJson: Record<string, unknown> | undefined,
-  helmxField: Record<string, unknown> | undefined,
-  packageJson: Record<string, unknown> | undefined,
-): string {
-  if (options.pluginId !== undefined) {
-    return assertValidExternalPluginId(options.pluginId, dirAbs, 'pluginId');
-  }
-  if (pluginJson?.['id'] !== undefined) {
-    return assertValidExternalPluginId(pluginJson['id'], dirAbs, 'plugin.json id');
-  }
-  if (helmxField?.['id'] !== undefined) {
-    return assertValidExternalPluginId(helmxField['id'], dirAbs, 'package.json helmx.id');
-  }
-  const pkgName = packageJson?.['name'];
-  if (typeof pkgName === 'string' && isValidExternalPluginId(pkgName.trim())) {
-    return pkgName.trim();
-  }
-  return assertValidExternalPluginId(basename(dirAbs), dirAbs, 'directory name fallback pluginId');
-}
-
 function resolveSourcePlugin(options: BuildPluginStandaloneBundleOptions): ResolvedSourcePlugin {
-  if (typeof options.pluginDir !== 'string' || options.pluginDir.trim().length === 0) {
+  if (typeof options.pluginDir !== 'string' || !options.pluginDir.trim()) {
     throw new HelmxError('invalid_plugin_definition', 'buildPluginStandaloneBundle requires a non-empty pluginDir', 400);
   }
   const dirAbs = resolve(options.pluginDir);
   let dirReal: string;
   try {
-    const st = statSync(dirAbs);
-    if (!st.isDirectory()) {
-      throw new HelmxError('invalid_plugin_definition', `Plugin source path is not a directory: ${options.pluginDir}`, 400, {
-        pluginDir: options.pluginDir,
-      });
-    }
+    if (!statSync(dirAbs).isDirectory()) throw new HelmxError('invalid_plugin_definition', `Plugin source path is not a directory: ${options.pluginDir}`, 400, { pluginDir: options.pluginDir });
     dirReal = nativeRealpathSync(dirAbs);
   } catch (err) {
     if (err instanceof HelmxError) throw err;
-    throw new HelmxError(
-      'invalid_plugin_definition',
-      `Plugin source directory is not accessible (${options.pluginDir}): ${describeError(err)}`,
-      400,
-      { pluginDir: options.pluginDir },
-    );
+    throw new HelmxError('invalid_plugin_definition', `Plugin source directory is not accessible (${options.pluginDir}): ${describeError(err)}`, 400, { pluginDir: options.pluginDir });
   }
 
   const manifest = inspectPluginDirManifest(dirAbs, {
-    ...STANDALONE_MANIFEST_OPTIONS,
     dirAbs,
     dirReal,
+    dirDetailKey: 'pluginDir',
+    pathDetailKey: 'path',
+    ioErrorCode: 'plugin_manifest_invalid',
+    ioErrorStatus: 400,
+    manifestErrorCode: 'plugin_manifest_invalid',
+    manifestErrorStatus: 400,
+    allowNonObjectPackageJson: false,
   });
-  const entryReal = resolvePluginEntryFromManifest(manifest, STANDALONE_ENTRY_FILE_OPTIONS);
+  const entryReal = resolvePluginEntryFromManifest(manifest, {
+    missingStatus: 400,
+    readFailureCode: 'plugin_manifest_invalid',
+    readFailureStatus: 400,
+    dirDetailKey: 'pluginDir',
+    pluginJsonMainMode: 'standalone',
+  });
   const { pluginJson, helmxField, packageJson } = manifest;
+  const pkgName = packageJson?.['name'];
+  const pluginId =
+    options.pluginId !== undefined
+      ? assertValidExternalPluginId(options.pluginId, dirAbs, 'pluginId')
+      : pluginJson?.['id'] !== undefined
+        ? assertValidExternalPluginId(pluginJson['id'], dirAbs, 'plugin.json id')
+        : helmxField?.['id'] !== undefined
+          ? assertValidExternalPluginId(helmxField['id'], dirAbs, 'package.json helmx.id')
+          : typeof pkgName === 'string' && isValidExternalPluginId(pkgName.trim())
+            ? pkgName.trim()
+            : assertValidExternalPluginId(basename(dirAbs), dirAbs, 'directory name fallback pluginId');
 
-  const rawId = resolveValidatedPluginId(options, dirAbs, pluginJson, helmxField, packageJson);
-
-  const name =
-    parseNonEmptyLocalizedText(pluginJson?.['name']) ??
-    parseNonEmptyLocalizedText(helmxField?.['name']);
+  const name = parseNonEmptyLocalizedText(pluginJson?.['name']) ?? parseNonEmptyLocalizedText(helmxField?.['name']);
   const description =
     parseNonEmptyLocalizedText(pluginJson?.['description']) ??
     parseNonEmptyLocalizedText(helmxField?.['description']) ??
     parseNonEmptyLocalizedText(packageJson?.['description']);
   const rawVersion = pluginJson?.['version'] ?? helmxField?.['version'] ?? packageJson?.['version'];
-  const version = typeof rawVersion === 'string' && rawVersion.trim().length > 0 ? rawVersion.trim() : undefined;
-
-  const dependencies = readManifestDependencies(manifest);
-  const clientDependencies = readManifestClientDependencies(manifest);
+  const version = typeof rawVersion === 'string' && rawVersion.trim() ? rawVersion.trim() : undefined;
   const manifestClientRoot = readManifestStringField(manifest, 'clientRoot');
   readManifestStringField(manifest, 'clientDist');
 
@@ -239,202 +157,81 @@ function resolveSourcePlugin(options: BuildPluginStandaloneBundleOptions): Resol
     dirReal,
     entryReal,
     manifest,
-    pluginId: rawId,
+    pluginId,
     ...(name !== undefined ? { name } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(version !== undefined ? { version } : {}),
-    dependencies,
-    clientDependencies,
+    dependencies: readManifestDependencies(manifest),
+    clientDependencies: readManifestClientDependencies(manifest),
     ...(manifestClientRoot !== undefined ? { manifestClientRoot } : {}),
   };
 }
 
-// ---------------------------------------------------------------------------
-// Prebuilt client verification & copy (for already-prebuilt source plugins)
-// ---------------------------------------------------------------------------
-
-interface VerifiedPrebuiltSource {
-  prebuiltDirReal: string;
-  manifest: PrebuiltClientManifest;
-  /** Verified unique relative POSIX file paths inside `prebuiltDirReal` (excluding `manifest.json` and `.gz`). */
-  assetRelFiles: string[];
-}
-
-function loadAndVerifyPrebuiltSourceDir(
-  prebuiltDir: string,
-  pluginId: string,
-): VerifiedPrebuiltSource {
-  const { rootReal, manifest } = verifyPrebuiltClientDir(prebuiltDir, pluginId);
-  const prebuiltDirReal = nativeRealpathSync(rootReal);
-  const assetRelFiles = dedupePreserveOrder(
-    Object.values(manifest.modules).flatMap((entry) => [
-      entry.entryFile,
-      ...(entry.chunks ?? []).map((chunkName) => prebuiltChunkFileName(entry.entryFile, chunkName, pluginId)),
-    ]),
-  ).sort(compareCodeUnit);
-  return { prebuiltDirReal, manifest, assetRelFiles };
-}
-
-async function copyPrebuiltClientDir(
-  verified: VerifiedPrebuiltSource,
-  destClientDir: string,
-  emitGzip: boolean,
-): Promise<void> {
-  mkdirSync(destClientDir, { recursive: true });
-  for (const relFile of verified.assetRelFiles) {
-    const srcPath = join(verified.prebuiltDirReal, relFile);
-    const destPath = join(destClientDir, relFile);
-    mkdirSync(dirname(destPath), { recursive: true });
-    const text = readFileSync(srcPath, 'utf8');
-    await writeBundleFile(destPath, text);
-    if (emitGzip) {
-      const gz = await compressAsset(Buffer.from(text, 'utf8'));
-      await writeBundleFile(`${destPath}.gz`, gz);
-    }
-  }
-  const manifestText = `${JSON.stringify(verified.manifest, null, 2)}\n`;
-  await writeBundleFile(join(destClientDir, PREBUILT_CLIENT_MANIFEST_FILE), manifestText);
-}
-
-// ---------------------------------------------------------------------------
-// Client plan resolution (compile from clientRoot vs copy prebuilt vs backend-only)
-// ---------------------------------------------------------------------------
-
 type ClientBuildPlan =
-  | {
-      readonly kind: 'compile';
-      readonly clientRootReal: string;
-      readonly explicitModules?: readonly string[];
-      readonly excludeBackendInputs: boolean;
-    }
-  | {
-      readonly kind: 'copy-prebuilt';
-      readonly verified: VerifiedPrebuiltSource;
-    }
-  | {
-      readonly kind: 'none';
-    };
+  | { readonly kind: 'compile'; readonly clientRootReal: string; readonly explicitModules?: readonly string[]; readonly excludeBackendInputs: boolean }
+  | { readonly kind: 'copy-prebuilt'; readonly prebuiltDirReal: string; readonly manifest: PrebuiltClientManifest; readonly assetRelFiles: string[] }
+  | { readonly kind: 'none' };
 
-function resolveClientPlan(
-  source: ResolvedSourcePlugin,
-  skipOutReal: string | undefined,
-): ClientBuildPlan {
+function resolveClientPlan(source: ResolvedSourcePlugin, skipOutReal: string | undefined): ClientBuildPlan {
   const { dirAbs, dirReal, pluginId, manifest, manifestClientRoot, entryReal } = source;
-  const dirCmp = normalizeContainmentPath(dirReal);
-
-  // 1. Explicit manifest `clientRoot` takes highest priority (always compile fresh from source).
   if (manifestClientRoot !== undefined) {
     const resolvedRoot = resolve(dirAbs, manifestClientRoot);
-    assertContainedInPluginDir(dirAbs, dirAbs, dirReal, manifestClientRoot, resolvedRoot, 'clientRoot', STANDALONE_CONTAINMENT_OPTIONS);
+    assertContainedInPluginDir(dirAbs, dirAbs, dirReal, manifestClientRoot, resolvedRoot, 'clientRoot', CONTAINMENT_OPTS);
     let clientRootReal: string;
     try {
-      const st = statSync(resolvedRoot);
-      if (!st.isDirectory()) {
-        throw new HelmxError(
-          'client_root_invalid',
-          `Plugin ${pluginId} clientRoot is not a directory: ${manifestClientRoot}`,
-          400,
-          { pluginId, clientRoot: manifestClientRoot },
-        );
-      }
+      if (!statSync(resolvedRoot).isDirectory()) throw new HelmxError('client_root_invalid', `Plugin ${pluginId} clientRoot is not a directory: ${manifestClientRoot}`, 400, { pluginId, clientRoot: manifestClientRoot });
       clientRootReal = nativeRealpathSync(resolvedRoot);
     } catch (err) {
       if (err instanceof HelmxError) throw err;
-      throw new HelmxError(
-        'client_root_invalid',
-        `Plugin ${pluginId} clientRoot is missing or inaccessible: ${manifestClientRoot}`,
-        400,
-        { pluginId, clientRoot: manifestClientRoot },
-      );
+      throw new HelmxError('client_root_invalid', `Plugin ${pluginId} clientRoot is missing or inaccessible: ${manifestClientRoot}`, 400, { pluginId, clientRoot: manifestClientRoot });
     }
-    return {
-      kind: 'compile',
-      clientRootReal,
-      excludeBackendInputs: normalizeContainmentPath(clientRootReal) === dirCmp,
-    };
+    return { kind: 'compile', clientRootReal, excludeBackendInputs: normalizeContainmentPath(clientRootReal) === normalizeContainmentPath(dirReal) };
   }
 
-  // 2. Conventional `./client` source directory (reject escaping/dangling symlinks loudly).
-  const defaultClient = probeContainedPluginEntry(manifest, 'client', 'clientRoot', {
-    containment: STANDALONE_CONTAINMENT_OPTIONS,
-    inspectErrorCode: 'client_root_invalid',
-    inspectErrorMessage: (_p, detail) => `Plugin ${pluginId} default client directory cannot be inspected: ${detail}`,
-    inspectErrorDetails: { pluginId },
-  });
-  if (defaultClient?.stats.isDirectory() && discoverClientModules(defaultClient.realPath, skipOutReal).length > 0) {
-    return {
-      kind: 'compile',
-      clientRootReal: defaultClient.realPath,
-      excludeBackendInputs: false,
-    };
+  const probe = (name: string, msg: (d: string) => string) =>
+    probeContainedPluginEntry(manifest, name, 'clientRoot', { containment: CONTAINMENT_OPTS, inspectErrorCode: 'client_root_invalid', inspectErrorMessage: (_p, d) => msg(d), inspectErrorDetails: { pluginId } });
+
+  const defaultClient = probe('client', (d) => `Plugin ${pluginId} default client directory cannot be inspected: ${d}`);
+  if (defaultClient?.stats.isDirectory() && discoverClientModules(defaultClient.realPath, skipOutReal).length) {
+    return { kind: 'compile', clientRootReal: defaultClient.realPath, excludeBackendInputs: false };
   }
 
-  // 3. Prebuilt client artifact directory (`clientDist` in manifest or conventional `dist-client/`).
   const prebuiltDir = resolveDeclaredPrebuiltClientPath(manifest, {
-    containment: STANDALONE_CONTAINMENT_OPTIONS,
-    inspectErrorMessage: (_p, detail) => `Plugin ${pluginId} ${PREBUILT_CLIENT_DIR_NAME} cannot be accessed: ${detail}`,
+    containment: CONTAINMENT_OPTS,
+    inspectErrorMessage: (_p, d) => `Plugin ${pluginId} ${PREBUILT_CLIENT_DIR_NAME} cannot be accessed: ${d}`,
     inspectErrorDetails: { pluginId },
   });
   if (prebuiltDir !== undefined) {
-    return {
-      kind: 'copy-prebuilt',
-      verified: loadAndVerifyPrebuiltSourceDir(prebuiltDir, pluginId),
-    };
+    const { rootReal, manifest: prebuiltManifest } = verifyPrebuiltClientDir(prebuiltDir, pluginId);
+    const assetRelFiles = dedupePreserveOrder(
+      Object.values(prebuiltManifest.modules).flatMap((e) => [e.entryFile, ...(e.chunks ?? []).map((c) => prebuiltChunkFileName(e.entryFile, c, pluginId))]),
+    ).sort(compareCodeUnit);
+    return { kind: 'copy-prebuilt', prebuiltDirReal: nativeRealpathSync(rootReal), manifest: prebuiltManifest, assetRelFiles };
   }
 
-  // 4. Conventional root-level `client.tsx` (when not the backend entry itself).
-  const rootClient = probeContainedPluginEntry(manifest, 'client.tsx', 'clientRoot', {
-    containment: STANDALONE_CONTAINMENT_OPTIONS,
-    inspectErrorCode: 'client_root_invalid',
-    inspectErrorMessage: (_p, detail) => `Plugin ${pluginId} client.tsx cannot be inspected: ${detail}`,
-    inspectErrorDetails: { pluginId },
-  });
+  const rootClient = probe('client.tsx', (d) => `Plugin ${pluginId} client.tsx cannot be inspected: ${d}`);
   if (rootClient?.stats.isFile() && normalizeContainmentPath(rootClient.realPath) !== normalizeContainmentPath(entryReal)) {
-    return {
-      kind: 'compile',
-      clientRootReal: dirReal,
-      explicitModules: ['client.tsx'],
-      excludeBackendInputs: false,
-    };
+    return { kind: 'compile', clientRootReal: dirReal, explicitModules: ['client.tsx'], excludeBackendInputs: false };
   }
-
   return { kind: 'none' };
 }
 
-// ---------------------------------------------------------------------------
-// Output directory safety guards
-// ---------------------------------------------------------------------------
-
-function assertStandaloneOutDirSafe(
-  pluginId: string,
-  source: ResolvedSourcePlugin,
-  clientPlan: ClientBuildPlan,
-  outDir: string,
-  outReal: string,
-): void {
-  // Reject outDir equal to or enclosing pluginDir (would erase plugin source files).
-  assertOutDirDoesNotEncloseRoot(pluginId, `pluginDir (${source.dirAbs})`, source.dirReal, outDir, outReal, {
-    details: { pluginDir: source.dirAbs },
-  });
+function assertStandaloneOutDirSafe(pluginId: string, source: ResolvedSourcePlugin, clientPlan: ClientBuildPlan, outDir: string, outReal: string): void {
+  assertOutDirDoesNotEncloseRoot(pluginId, `pluginDir (${source.dirAbs})`, source.dirReal, outDir, outReal, { details: { pluginDir: source.dirAbs } });
   if (clientPlan.kind === 'compile') {
-    assertOutDirDoesNotEncloseRoot(pluginId, 'clientRoot', clientPlan.clientRootReal, outDir, outReal, {
-      reason: 'refusing build to prevent erasing client source files',
-    });
-  } else if (clientPlan.kind === 'copy-prebuilt') {
-    if (
-      !isOutsideBase(outReal, clientPlan.verified.prebuiltDirReal) ||
-      !isOutsideBase(clientPlan.verified.prebuiltDirReal, outReal)
-    ) {
-      throw new HelmxError(
-        'invalid_plugin_definition',
-        `Plugin ${pluginId} bundle outDir (${outDir}) overlaps source prebuilt client directory; refusing build`,
-        400,
-        { pluginId, outDir },
-      );
-    }
+    assertOutDirDoesNotEncloseRoot(pluginId, 'clientRoot', clientPlan.clientRootReal, outDir, outReal, { reason: 'refusing build to prevent erasing client source files' });
+  } else if (clientPlan.kind === 'copy-prebuilt' && (!isOutsideBase(outReal, clientPlan.prebuiltDirReal) || !isOutsideBase(clientPlan.prebuiltDirReal, outReal))) {
+    throw new HelmxError('invalid_plugin_definition', `Plugin ${pluginId} bundle outDir (${outDir}) overlaps source prebuilt client directory; refusing build`, 400, { pluginId, outDir });
   }
 
-  // If outDir already exists, ensure it is empty or contains only prior standalone bundle artifacts.
+  const failUnexpected = (unexpectedEntry: string) => {
+    throw new HelmxError(
+      'invalid_plugin_definition',
+      `Plugin ${pluginId} bundle outDir (${outDir}) already exists and contains non-bundle entry "${unexpectedEntry}"; refusing build to prevent erasing existing files`,
+      400,
+      { pluginId, outDir, unexpectedEntry },
+    );
+  };
   let entries;
   try {
     entries = readdirSync(outReal, { withFileTypes: true });
@@ -442,113 +239,46 @@ function assertStandaloneOutDirSafe(
     if (isMissingErrno(err)) return;
     throw err;
   }
-  for (const entry of entries) {
-    if (entry.isFile() && (entry.name === 'plugin.json' || entry.name === STANDALONE_BACKEND_ENTRY_FILE)) {
-      continue;
-    }
-    if (entry.isDirectory() && entry.name === PREBUILT_CLIENT_DIR_NAME) {
-      assertPrebuiltSubdirArtifactsOnly(pluginId, outDir, join(outReal, entry.name));
-      continue;
-    }
-    throw new HelmxError(
-      'invalid_plugin_definition',
-      `Plugin ${pluginId} bundle outDir (${outDir}) already exists and contains non-bundle entry "${entry.name}"; refusing build to prevent erasing existing files`,
-      400,
-      { pluginId, outDir, unexpectedEntry: entry.name },
-    );
-  }
-}
-
-function assertPrebuiltSubdirArtifactsOnly(pluginId: string, outDir: string, distClientDir: string): void {
-  const visit = (dir: string, relPrefix: string): void => {
-    const entries = readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const rel = relPrefix === '' ? `${PREBUILT_CLIENT_DIR_NAME}/${entry.name}` : `${relPrefix}/${entry.name}`;
-      if (entry.isDirectory()) {
-        visit(join(dir, entry.name), rel);
-        continue;
-      }
-      if (
-        entry.isFile() &&
-        (isPrebuiltArtifactFileName(entry.name) || COPIED_PREBUILT_FILE_RE.test(entry.name))
-      ) {
-        continue;
-      }
-      throw new HelmxError(
-        'invalid_plugin_definition',
-        `Plugin ${pluginId} bundle outDir (${outDir}) already exists and contains non-bundle entry "${rel}"; refusing build to prevent erasing existing files`,
-        400,
-        { pluginId, outDir, unexpectedEntry: rel },
-      );
+  const verifySub = (dir: string, relPrefix: string): void => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const rel = relPrefix ? `${relPrefix}/${e.name}` : `${PREBUILT_CLIENT_DIR_NAME}/${e.name}`;
+      if (e.isDirectory()) verifySub(join(dir, e.name), rel);
+      else if (!e.isFile() || (!isPrebuiltArtifactFileName(e.name) && !COPIED_PREBUILT_FILE_RE.test(e.name))) failUnexpected(rel);
     }
   };
-  visit(distClientDir, '');
-}
-
-// ---------------------------------------------------------------------------
-// Backend ESM single-file esbuild bundler
-// ---------------------------------------------------------------------------
-
-function isAllowedBackendExternal(specifier: string): boolean {
-  return (
-    specifier.startsWith('node:') ||
-    NODE_BUILTIN_SET.has(specifier) ||
-    specifier === '@helmx/protocol' ||
-    specifier.startsWith('@helmx/protocol/')
-  );
-}
-
-function barePackageName(specifier: string): string {
-  if (specifier.startsWith('@')) {
-    const parts = specifier.split('/');
-    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
+  for (const e of entries) {
+    if (e.isFile() && (e.name === 'plugin.json' || e.name === BACKEND_ENTRY_FILE)) continue;
+    if (e.isDirectory() && e.name === PREBUILT_CLIENT_DIR_NAME) verifySub(join(outReal, e.name), '');
+    else failUnexpected(e.name);
   }
-  return specifier.split('/')[0] ?? specifier;
 }
 
-function isInsideNodeModules(filePath: string): boolean {
-  return filePath.split(sep).includes('node_modules');
-}
+const isAllowedBackendExternal = (s: string) => s.startsWith('node:') || NODE_BUILTIN_SET.has(s) || s === '@helmx/protocol' || s.startsWith('@helmx/protocol/');
+const barePackageName = (s: string) => (s.startsWith('@') ? s.split('/').slice(0, 2).join('/') : (s.split('/')[0] ?? s));
+const isInsideNodeModules = (p: string) => p.split(sep).includes('node_modules');
 
 function buildUnsupportedError(pluginId: string, modules: ReadonlyArray<string>, detail?: string): HelmxError {
   const unique = dedupePreserveOrder(modules);
-  const list = unique.join(', ');
-  const suffix = detail ? ` (${detail})` : '';
   return new HelmxError(
     'plugin_bundle_unsupported',
-    `Plugin ${pluginId} cannot be statically bundled into a standalone artifact due to native binary or unsupported dynamic module(s): ${list}${suffix}; use "reference" mode (npm:/git:) instead`,
+    `Plugin ${pluginId} cannot be statically bundled into a standalone artifact due to native binary or unsupported dynamic module(s): ${unique.join(', ')}${detail ? ` (${detail})` : ''}; use "reference" mode (npm:/git:) instead`,
     422,
     { pluginId, modules: unique },
   );
 }
 
-interface BackendBundleOutput {
-  code: string;
-  /** Canonical realpaths of local source files (inside `dirReal`, outside `node_modules`) pulled into the backend graph. */
-  localInputReals: Set<string>;
-}
-
-async function bundleBackendEntry(
-  source: ResolvedSourcePlugin,
-  hasClient: boolean,
-): Promise<BackendBundleOutput> {
+async function bundleBackendEntry(source: ResolvedSourcePlugin, hasClient: boolean): Promise<{ code: string; localInputReals: Set<string> }> {
   const { pluginId, dirReal, entryReal } = source;
   const dirCmp = normalizeContainmentPath(dirReal);
-
   const virtualEntryCode = [
     `import * as __helmx_mod from ${JSON.stringify(VIRTUAL_ENTRY_SPEC)};`,
     `const __helmx_raw = __helmx_mod.default ?? __helmx_mod.plugin;`,
     `function __helmx_wrap(raw) {`,
     `  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw;`,
     `  const next = { ...raw };`,
-    `  if (typeof raw.definePlugin === 'function' && !Object.prototype.hasOwnProperty.call(next, 'definePlugin')) {`,
-    `    next.definePlugin = raw.definePlugin.bind(raw);`,
-    `  }`,
-    `  delete next.clientRoot;`,
-    `  delete next.npmDependencies;`,
-    hasClient
-      ? `  next.prebuiltClientDir = ${JSON.stringify(`./${PREBUILT_CLIENT_DIR_NAME}`)};`
-      : `  delete next.prebuiltClientDir;`,
+    `  if (typeof raw.definePlugin === 'function' && !Object.prototype.hasOwnProperty.call(next, 'definePlugin')) next.definePlugin = raw.definePlugin.bind(raw);`,
+    `  delete next.clientRoot; delete next.npmDependencies;`,
+    hasClient ? `  next.prebuiltClientDir = ${JSON.stringify(`./${PREBUILT_CLIENT_DIR_NAME}`)};` : `  delete next.prebuiltClientDir;`,
     `  return next;`,
     `}`,
     `export default __helmx_wrap(__helmx_raw);`,
@@ -556,190 +286,69 @@ async function bundleBackendEntry(
 
   const unsupportedModules: string[] = [];
   let escapeError: HelmxError | undefined;
+  const rejectNative = (displayPath: string) => (unsupportedModules.push(displayPath), { errors: [{ text: `Native binary module "${displayPath}" cannot be statically bundled; use "reference" mode instead` }] });
+  const rejectEscape = (msg: string, details: Record<string, unknown>) => ((escapeError = new HelmxError('plugin_manifest_invalid', msg, 400, details)), { errors: [{ text: escapeError.message }] });
 
   const backendPolicyPlugin: EsbuildPlugin = {
     name: 'helmx-standalone-backend-policy',
     setup(b) {
-      b.onResolve({ filter: /^__helmx_standalone_plugin_entry__$/ }, () => ({
-        path: entryReal,
-      }));
-
+      b.onResolve({ filter: /^__helmx_standalone_plugin_entry__$/ }, () => ({ path: entryReal }));
       b.onResolve({ filter: /.*/ }, async (args) => {
         if (args.pluginData?.helmxChecked === true) return null;
         if (args.path === VIRTUAL_ENTRY_SPEC) return { path: entryReal };
-
-        // Allowed runtime externals: node:* / Node builtins / @helmx/protocol(/*).
-        if (isAllowedBackendExternal(args.path)) {
-          return { path: args.path, external: true };
-        }
-
-        // Private host @helmx/* packages are strictly forbidden in external plugins.
+        if (isAllowedBackendExternal(args.path)) return { path: args.path, external: true };
         if (args.path.startsWith('@helmx/')) {
           unsupportedModules.push(args.path);
-          return {
-            errors: [
-              {
-                text: `Private host package "${args.path}" cannot be bundled into standalone external plugins (only @helmx/protocol is permitted)`,
-              },
-            ],
-          };
+          return { errors: [{ text: `Private host package "${args.path}" cannot be bundled into standalone external plugins (only @helmx/protocol is permitted)` }] };
         }
-
-        // Native binary extensions (.node / .wasm / shared libraries) cannot be bundled into pure UTF-8 text.
         if (BINARY_MODULE_EXT_RE.test(args.path)) {
-          const displayPath =
-            args.path.startsWith('.') && args.resolveDir
-              ? relative(dirReal, resolve(args.resolveDir, args.path)) || args.path
-              : args.path;
-          unsupportedModules.push(displayPath);
-          return {
-            errors: [
-              {
-                text: `Native binary module "${displayPath}" cannot be statically bundled; use "reference" mode instead`,
-              },
-            ],
-          };
+          return rejectNative(args.path.startsWith('.') && args.resolveDir ? relative(dirReal, resolve(args.resolveDir, args.path)) || args.path : args.path);
         }
-
-        // Dynamic native addon loader packages cannot work inside a single-file bundle without disk .node binaries.
         if (!args.path.startsWith('.') && !isAbsolute(args.path) && DYNAMIC_NATIVE_LOADERS.has(barePackageName(args.path))) {
           unsupportedModules.push(args.path);
-          return {
-            errors: [
-              {
-                text: `Dynamic native addon loader "${args.path}" cannot be statically bundled; use "reference" mode instead`,
-              },
-            ],
-          };
+          return { errors: [{ text: `Dynamic native addon loader "${args.path}" cannot be statically bundled; use "reference" mode instead` }] };
         }
 
-        // Enforce plugin-directory containment on all local/relative/absolute/file-URL imports from plugin source files.
         const isFileUrl = args.path.startsWith('file:');
-        const isLocalPath =
-          args.path === '.' ||
-          args.path === '..' ||
-          args.path.startsWith('./') ||
-          args.path.startsWith('../') ||
-          args.path.startsWith('.\\') ||
-          args.path.startsWith('..\\') ||
-          isAbsolute(args.path) ||
-          /^[A-Za-z]:[\\/]/.test(args.path);
+        const isLocal = args.path === '.' || args.path === '..' || /^(?:\.\.?[\\/]|[A-Za-z]:[\\/])/.test(args.path) || isAbsolute(args.path);
         const importerReal = args.importer && !args.importer.startsWith('<') ? realpathOrNull(args.importer) : null;
-        const fromLocalSource =
-          importerReal !== null &&
-          isInside(dirCmp, normalizeContainmentPath(importerReal)) &&
-          !isInsideNodeModules(relative(dirReal, importerReal));
-        if ((isLocalPath || isFileUrl) && fromLocalSource) {
-          let resolveSpec = args.path;
-          let candidateAbs: string;
-          if (isFileUrl) {
-            try {
-              candidateAbs = resolve(fileURLToPath(args.path));
-            } catch {
-              escapeError = new HelmxError(
-                'plugin_manifest_invalid',
-                `Plugin ${pluginId} file URL import "${args.path}" is invalid`,
-                400,
-                { pluginId, specifier: args.path },
-              );
-              return { errors: [{ text: escapeError.message }] };
-            }
-            if (BINARY_MODULE_EXT_RE.test(candidateAbs)) {
-              const displayBinary = !isOutsideBase(dirReal, candidateAbs)
-                ? relative(dirReal, candidateAbs) || args.path
-                : args.path;
-              unsupportedModules.push(displayBinary);
-              return {
-                errors: [
-                  {
-                    text: `Native binary module "${displayBinary}" cannot be statically bundled; use "reference" mode instead`,
-                  },
-                ],
-              };
-            }
-            resolveSpec = candidateAbs;
-          } else {
-            candidateAbs =
-              isAbsolute(args.path) || /^[A-Za-z]:[\\/]/.test(args.path)
-                ? resolve(args.path)
-                : resolve(args.resolveDir || dirname(importerReal), args.path);
-          }
+        if (!(isLocal || isFileUrl) || !importerReal || !isInside(dirCmp, normalizeContainmentPath(importerReal)) || isInsideNodeModules(relative(dirReal, importerReal))) return null;
 
-          const candidateNearest = resolveNearestRealpathSync(candidateAbs);
-          if (
-            candidateNearest.kind !== 'ok' ||
-            isOutsideBase(dirReal, candidateNearest.real)
-          ) {
-            escapeError = new HelmxError(
-              'plugin_manifest_invalid',
-              `Plugin ${pluginId} import "${args.path}" escapes plugin directory (${candidateAbs})`,
-              400,
-              { pluginId, specifier: args.path, target: candidateAbs },
-            );
-            return { errors: [{ text: escapeError.message }] };
+        let resolveSpec = args.path;
+        let candidateAbs: string;
+        if (isFileUrl) {
+          try {
+            candidateAbs = resolve(fileURLToPath(args.path));
+          } catch {
+            return rejectEscape(`Plugin ${pluginId} file URL import "${args.path}" is invalid`, { pluginId, specifier: args.path });
           }
-
-          const resolved = await b.resolve(resolveSpec, {
-            importer: args.importer,
-            kind: args.kind,
-            resolveDir: args.resolveDir,
-            pluginData: { helmxChecked: true },
-          });
-          if (resolved.errors.length > 0) return resolved;
-          if (BINARY_MODULE_EXT_RE.test(resolved.path)) {
-            const relBinary = relative(dirReal, resolved.path) || resolved.path;
-            unsupportedModules.push(relBinary);
-            return {
-              errors: [
-                {
-                  text: `Native binary module "${relBinary}" cannot be statically bundled; use "reference" mode instead`,
-                },
-              ],
-            };
-          }
-          const targetReal = realpathOrNull(resolved.path) ?? resolve(resolved.path);
-          if (
-            isOutsideBase(dirReal, targetReal) &&
-            !isInsideNodeModules(relative(dirReal, resolved.path))
-          ) {
-            escapeError = new HelmxError(
-              'plugin_manifest_invalid',
-              `Plugin ${pluginId} import "${args.path}" escapes plugin directory (${targetReal})`,
-              400,
-              { pluginId, specifier: args.path, target: targetReal },
-            );
-            return { errors: [{ text: escapeError.message }] };
-          }
-          return resolved;
+          if (BINARY_MODULE_EXT_RE.test(candidateAbs)) return rejectNative(!isOutsideBase(dirReal, candidateAbs) ? relative(dirReal, candidateAbs) || args.path : args.path);
+          resolveSpec = candidateAbs;
+        } else {
+          candidateAbs = isAbsolute(args.path) || /^[A-Za-z]:[\\/]/.test(args.path) ? resolve(args.path) : resolve(args.resolveDir || dirname(importerReal), args.path);
         }
 
-        return null;
+        const nearest = resolveNearestRealpathSync(candidateAbs);
+        if (nearest.kind !== 'ok' || isOutsideBase(dirReal, nearest.real)) {
+          return rejectEscape(`Plugin ${pluginId} import "${args.path}" escapes plugin directory (${candidateAbs})`, { pluginId, specifier: args.path, target: candidateAbs });
+        }
+        const resolved = await b.resolve(resolveSpec, { importer: args.importer, kind: args.kind, resolveDir: args.resolveDir, pluginData: { helmxChecked: true } });
+        if (resolved.errors.length) return resolved;
+        if (BINARY_MODULE_EXT_RE.test(resolved.path)) return rejectNative(relative(dirReal, resolved.path) || resolved.path);
+        const targetReal = realpathOrNull(resolved.path) ?? resolve(resolved.path);
+        if (isOutsideBase(dirReal, targetReal) && !isInsideNodeModules(relative(dirReal, resolved.path))) {
+          return rejectEscape(`Plugin ${pluginId} import "${args.path}" escapes plugin directory (${targetReal})`, { pluginId, specifier: args.path, target: targetReal });
+        }
+        return resolved;
       });
-
-      // Catch extensionless requires or package.json#main entries that resolve to native binary files.
-      b.onLoad({ filter: BINARY_MODULE_EXT_RE }, (args) => {
-        const displayPath = !isOutsideBase(dirReal, args.path) ? relative(dirReal, args.path) : args.path;
-        unsupportedModules.push(displayPath);
-        return {
-          errors: [
-            {
-              text: `Native binary module "${displayPath}" cannot be statically bundled; use "reference" mode instead`,
-            },
-          ],
-        };
-      });
+      b.onLoad({ filter: BINARY_MODULE_EXT_RE }, (args) => rejectNative(!isOutsideBase(dirReal, args.path) ? relative(dirReal, args.path) : args.path));
     },
   };
 
   let result: Awaited<ReturnType<typeof esbuildBuild>>;
   try {
     result = await esbuildBuild({
-      stdin: {
-        contents: virtualEntryCode,
-        resolveDir: dirReal,
-        sourcefile: '__helmx_standalone_entry__.mjs',
-        loader: 'js',
-      },
+      stdin: { contents: virtualEntryCode, resolveDir: dirReal, sourcefile: '__helmx_standalone_entry__.mjs', loader: 'js' },
       bundle: true,
       platform: 'node',
       format: 'esm',
@@ -753,281 +362,146 @@ async function bundleBackendEntry(
       plugins: [backendPolicyPlugin],
     });
   } catch (err) {
-    if (unsupportedModules.length > 0) {
-      throw buildUnsupportedError(pluginId, unsupportedModules);
-    }
-    if (escapeError !== undefined) {
-      throw escapeError;
-    }
+    if (unsupportedModules.length) throw buildUnsupportedError(pluginId, unsupportedModules);
+    if (escapeError) throw escapeError;
     const esbuildErrors = (err as { errors?: Array<{ text?: string }> }).errors ?? [];
-    const nativeMatches = esbuildErrors
-      .map((e) => e.text ?? '')
-      .filter((text) => /\.node\b/i.test(text) || /No loader is configured for "\.(?:node|wasm|so|dylib|dll)"/i.test(text));
-    if (nativeMatches.length > 0) {
-      throw buildUnsupportedError(pluginId, nativeMatches);
-    }
-    throw new HelmxError(
-      'plugin_bundle_failed',
-      `Failed to bundle backend entry for plugin ${pluginId}: ${describeError(err)}`,
-      422,
-      { pluginId, errors: esbuildErrors.map((e) => e.text).filter(Boolean) },
-    );
-  }
-
-  if (unsupportedModules.length > 0) {
-    throw buildUnsupportedError(pluginId, unsupportedModules);
-  }
-
-  // Catch unbundleable dynamic `.node` globs or unsupported dynamic require/import warnings.
-  const unsupportedWarnings = result.warnings.filter(
-    (w) =>
-      (w.id === 'empty-glob' && /\.node\b/i.test(w.text)) ||
-      w.id === 'unsupported-dynamic-import' ||
-      w.id === 'unsupported-require-call',
-  );
-  if (unsupportedWarnings.length > 0) {
-    throw buildUnsupportedError(
+    const nativeMatches = esbuildErrors.map((e) => e.text ?? '').filter((t) => /\.node\b/i.test(t) || /No loader is configured for "\.(?:node|wasm|so|dylib|dll)"/i.test(t));
+    if (nativeMatches.length) throw buildUnsupportedError(pluginId, nativeMatches);
+    throw new HelmxError('plugin_bundle_failed', `Failed to bundle backend entry for plugin ${pluginId}: ${describeError(err)}`, 422, {
       pluginId,
-      unsupportedWarnings.map((w) => w.text),
-    );
+      errors: esbuildErrors.map((e) => e.text).filter(Boolean),
+    });
   }
+
+  if (unsupportedModules.length) throw buildUnsupportedError(pluginId, unsupportedModules);
+  const badWarnings = result.warnings.filter((w) => (w.id === 'empty-glob' && /\.node\b/i.test(w.text)) || w.id === 'unsupported-dynamic-import' || w.id === 'unsupported-require-call');
+  if (badWarnings.length) throw buildUnsupportedError(pluginId, badWarnings.map((w) => w.text));
 
   const outputFile = result.outputFiles?.[0];
   const metafile = result.metafile;
-  if (outputFile === undefined || metafile === undefined) {
-    throw new HelmxError(
-      'plugin_bundle_failed',
-      `Backend esbuild produced no output for plugin ${pluginId}`,
-      500,
-      { pluginId },
-    );
-  }
+  if (!outputFile || !metafile) throw new HelmxError('plugin_bundle_failed', `Backend esbuild produced no output for plugin ${pluginId}`, 500, { pluginId });
 
-  // Verify every external import remaining in the bundle is strictly allowlisted.
-  const unexpectedExternals: string[] = [];
-  for (const output of Object.values(metafile.outputs)) {
-    for (const imp of output.imports ?? []) {
-      if (imp.external === true && !isAllowedBackendExternal(imp.path)) {
-        unexpectedExternals.push(imp.path);
-      }
-    }
-  }
-  if (unexpectedExternals.length > 0) {
-    throw buildUnsupportedError(pluginId, unexpectedExternals, 'unbundled external dependency');
-  }
+  const unexpectedExternals = Object.values(metafile.outputs).flatMap((o) =>
+    (o.imports ?? []).filter((i) => i.external === true && !isAllowedBackendExternal(i.path)).map((i) => i.path),
+  );
+  if (unexpectedExternals.length) throw buildUnsupportedError(pluginId, unexpectedExternals, 'unbundled external dependency');
 
-  // Defense-in-depth: confirm no non-node_modules input file outside `dirReal` entered the bundle graph.
-  for (const inputPath of Object.keys(metafile.inputs)) {
-    if (inputPath.startsWith('<') || inputPath.includes(':')) continue;
-    const abs = resolve(dirReal, inputPath);
-    const real = realpathOrNull(abs) ?? abs;
-    if (isOutsideBase(dirReal, real) && !isInsideNodeModules(abs) && !isInsideNodeModules(real)) {
-      throw new HelmxError(
-        'plugin_manifest_invalid',
-        `Plugin ${pluginId} bundled input escapes plugin directory: ${real}`,
-        400,
-        { pluginId, target: real },
-      );
-    }
-  }
-
-  let code = outputFile.text;
-  // When CJS third-party dependencies are inlined into ESM output and call `require('node:...')`,
-  // esbuild emits its dynamic-require shim which needs a module-scoped `require` binding in ESM.
-  if (code.includes('Dynamic require of "')) {
-    code = `import{createRequire as __helmx_createRequire}from"node:module";const require=__helmx_createRequire(import.meta.url);\n${code}`;
-  }
-
-  const localInputReals = collectLocalBackendInputReals(metafile, dirReal, entryReal);
-  return { code, localInputReals };
-}
-
-function collectLocalBackendInputReals(
-  metafile: Metafile,
-  dirReal: string,
-  entryReal: string,
-): Set<string> {
-  const reals = new Set<string>([normalizeContainmentPath(entryReal)]);
-  const dirCmp = normalizeContainmentPath(dirReal);
+  const localInputReals = new Set<string>([normalizeContainmentPath(entryReal)]);
   for (const inputPath of Object.keys(metafile.inputs)) {
     if (inputPath.startsWith('<') || inputPath.includes(':')) continue;
     const abs = resolve(dirReal, inputPath);
     const real = realpathOrNull(abs);
-    if (real === null) continue;
-    const realCmp = normalizeContainmentPath(real);
-    if (isInside(dirCmp, realCmp) && !isInsideNodeModules(relative(dirReal, real))) {
-      reals.add(realCmp);
+    const target = real ?? abs;
+    if (isOutsideBase(dirReal, target) && !isInsideNodeModules(abs) && !isInsideNodeModules(target)) {
+      throw new HelmxError('plugin_manifest_invalid', `Plugin ${pluginId} bundled input escapes plugin directory: ${target}`, 400, { pluginId, target });
+    }
+    if (real) {
+      const realCmp = normalizeContainmentPath(real);
+      if (isInside(dirCmp, realCmp) && !isInsideNodeModules(relative(dirReal, real))) localInputReals.add(realCmp);
     }
   }
-  return reals;
+
+  const code = outputFile.text.includes('Dynamic require of "')
+    ? `import{createRequire as __helmx_createRequire}from"node:module";const require=__helmx_createRequire(import.meta.url);\n${outputFile.text}`
+    : outputFile.text;
+  return { code, localInputReals };
 }
 
-// ---------------------------------------------------------------------------
-// File enumeration & slim manifest builder
-// ---------------------------------------------------------------------------
-
-function buildSlimManifest(source: ResolvedSourcePlugin, hasClient: boolean): Record<string, unknown> {
-  const manifest: Record<string, unknown> = {
-    id: source.pluginId,
-  };
-  if (source.name !== undefined) manifest['name'] = source.name;
-  if (source.description !== undefined) manifest['description'] = source.description;
-  if (source.version !== undefined) manifest['version'] = source.version;
-  manifest['main'] = STANDALONE_BACKEND_ENTRY_FILE;
-  if (hasClient) {
-    manifest['clientDist'] = `./${PREBUILT_CLIENT_DIR_NAME}`;
-  }
-  if (source.dependencies.length > 0) {
-    manifest['dependencies'] = [...source.dependencies];
-  }
-  return manifest;
-}
-
-function collectOutputFilesAndBytes(rootDir: string): { files: string[]; totalBytes: number } {
-  const files: string[] = [];
-  let totalBytes = 0;
-  const visit = (absDir: string, relPrefix: string): void => {
-    const entries = readdirSync(absDir, { withFileTypes: true }).sort((a, b) => compareCodeUnit(a.name, b.name));
-    for (const entry of entries) {
-      const abs = join(absDir, entry.name);
-      const rel = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`;
-      if (entry.isDirectory()) {
-        visit(abs, rel);
-      } else if (entry.isFile()) {
-        files.push(rel);
-        totalBytes += statSync(abs).size;
-      }
-    }
-  };
-  visit(rootDir, '');
-  files.sort(compareCodeUnit);
-  return { files, totalBytes };
-}
-
-// ---------------------------------------------------------------------------
-// Public entrypoint
-// ---------------------------------------------------------------------------
-
-/**
- * Bundles an external plugin directory into a standalone, zero-dependency, pure UTF-8 text
- * artifact directory (`plugin.json` + `index.mjs` + optional plaintext `dist-client/`).
- */
-export async function buildPluginStandaloneBundle(
-  options: BuildPluginStandaloneBundleOptions,
-): Promise<BuildPluginStandaloneBundleResult> {
+export async function buildPluginStandaloneBundle(options: BuildPluginStandaloneBundleOptions): Promise<BuildPluginStandaloneBundleResult> {
   const emitGzip = options.emitGzip ?? false;
   const source = resolveSourcePlugin(options);
   const { pluginId } = source;
   const outReal = resolveOutDirReal(pluginId, options.outDir);
-
-  const dirCmp = normalizeContainmentPath(source.dirReal);
-  const outCmp = normalizeContainmentPath(outReal);
-  const skipOutReal = isInside(dirCmp, outCmp) ? outReal : undefined;
+  const skipOutReal = isInside(normalizeContainmentPath(source.dirReal), normalizeContainmentPath(outReal)) ? outReal : undefined;
   const clientPlan = resolveClientPlan(source, skipOutReal);
 
   assertStandaloneOutDirSafe(pluginId, source, clientPlan, options.outDir, outReal);
-
   const hasClient = clientPlan.kind !== 'none';
-  // Bundle backend in memory first so native binary / syntax errors fail fast before touching disk.
   const backend = await bundleBackendEntry(source, hasClient);
-
   const resolvedOut = resolve(options.outDir);
-  const stagingOut = join(
-    dirname(resolvedOut),
-    `.${basename(resolvedOut)}.staging-${process.pid}-${randomUUID().slice(0, 8)}`,
-  );
 
-  try {
+  const { files, totalBytes } = await withStagedOutDir(pluginId, resolvedOut, async (stagingOut) => {
     mkdirSync(stagingOut, { recursive: true });
-
     if (clientPlan.kind === 'compile') {
       let targetModules: readonly string[] | undefined = clientPlan.explicitModules;
       if (targetModules === undefined && clientPlan.excludeBackendInputs) {
-        const discovered = discoverClientModules(clientPlan.clientRootReal, skipOutReal);
-        const filtered = discovered.filter((rel) => {
+        const filtered = discoverClientModules(clientPlan.clientRootReal, skipOutReal).filter((rel) => {
           const real = realpathOrNull(join(clientPlan.clientRootReal, rel));
-          if (real === null) return true;
+          if (!real) return true;
           const realCmp = normalizeContainmentPath(real);
-          if (realCmp === normalizeContainmentPath(source.entryReal)) return false;
-          if (!rel.endsWith('.tsx') && backend.localInputReals.has(realCmp)) return false;
-          return true;
+          return realCmp !== normalizeContainmentPath(source.entryReal) && (rel.endsWith('.tsx') || !backend.localInputReals.has(realCmp));
         });
-        if (filtered.length === 0) {
-          throw new HelmxError(
-            'client_root_invalid',
-            `Plugin ${pluginId} has no frontend .ts/.tsx entry modules under clientRoot`,
-            400,
-            { pluginId },
-          );
-        }
+        if (!filtered.length) throw new HelmxError('client_root_invalid', `Plugin ${pluginId} has no frontend .ts/.tsx entry modules under clientRoot`, 400, { pluginId });
         targetModules = filtered;
       }
-      const npmRoots: PluginClientNpmRoot[] =
-        source.clientDependencies.length > 0
-          ? [{ specifiers: source.clientDependencies, packageRoot: source.dirReal }]
-          : [];
+      const npmRoots: PluginClientNpmRoot[] = source.clientDependencies.length ? [{ specifiers: source.clientDependencies, packageRoot: source.dirReal }] : [];
       await buildPluginClientBundleDir({
         pluginId,
         clientRoot: clientPlan.clientRootReal,
         outDir: join(stagingOut, PREBUILT_CLIENT_DIR_NAME),
-        ...(targetModules !== undefined ? { modules: targetModules } : {}),
-        ...(npmRoots.length > 0 ? { npmRoots } : {}),
+        ...(targetModules ? { modules: targetModules } : {}),
+        ...(npmRoots.length ? { npmRoots } : {}),
         emitGzip,
       });
     } else if (clientPlan.kind === 'copy-prebuilt') {
-      await copyPrebuiltClientDir(
-        clientPlan.verified,
-        join(stagingOut, PREBUILT_CLIENT_DIR_NAME),
-        emitGzip,
-      );
+      const destClientDir = join(stagingOut, PREBUILT_CLIENT_DIR_NAME);
+      mkdirSync(destClientDir, { recursive: true });
+      for (const relFile of clientPlan.assetRelFiles) {
+        const destPath = join(destClientDir, relFile);
+        mkdirSync(dirname(destPath), { recursive: true });
+        const text = readFileSync(join(clientPlan.prebuiltDirReal, relFile), 'utf8');
+        await writeBundleFile(destPath, text);
+        if (emitGzip) await writeBundleFile(`${destPath}.gz`, await compressAsset(Buffer.from(text, 'utf8')));
+      }
+      await writeBundleFile(join(destClientDir, PREBUILT_CLIENT_MANIFEST_FILE), `${JSON.stringify(clientPlan.manifest, null, 2)}\n`);
     }
 
-    await writeBundleFile(join(stagingOut, STANDALONE_BACKEND_ENTRY_FILE), backend.code);
-    const slimManifest = buildSlimManifest(source, hasClient);
+    await writeBundleFile(join(stagingOut, BACKEND_ENTRY_FILE), backend.code);
+    const slimManifest: Record<string, unknown> = {
+      id: source.pluginId,
+      ...(source.name !== undefined ? { name: source.name } : {}),
+      ...(source.description !== undefined ? { description: source.description } : {}),
+      ...(source.version !== undefined ? { version: source.version } : {}),
+      main: BACKEND_ENTRY_FILE,
+      ...(hasClient ? { clientDist: `./${PREBUILT_CLIENT_DIR_NAME}` } : {}),
+      ...(source.dependencies.length ? { dependencies: [...source.dependencies] } : {}),
+    };
     await writeBundleFile(join(stagingOut, 'plugin.json'), `${JSON.stringify(slimManifest, null, 2)}\n`);
 
-    const { files, totalBytes } = collectOutputFilesAndBytes(stagingOut);
+    const collectedFiles: string[] = [];
+    let bytes = 0;
+    const walk = (absDir: string, relPrefix: string): void => {
+      for (const e of readdirSync(absDir, { withFileTypes: true }).sort((a, b) => compareCodeUnit(a.name, b.name))) {
+        const abs = join(absDir, e.name);
+        const rel = relPrefix ? `${relPrefix}/${e.name}` : e.name;
+        if (e.isDirectory()) walk(abs, rel);
+        else if (e.isFile()) {
+          collectedFiles.push(rel);
+          bytes += statSync(abs).size;
+        }
+      }
+    };
+    walk(stagingOut, '');
+    collectedFiles.sort(compareCodeUnit);
 
-    if (options.verifyDir !== undefined) {
+    if (options.verifyDir) {
       try {
         await options.verifyDir(stagingOut);
       } catch (err) {
-        if (err instanceof HelmxError && err.code === 'plugin_bundle_doctor_failed') {
-          throw err;
-        }
-        throw new HelmxError(
-          'plugin_bundle_doctor_failed',
-          `Standalone plugin bundle verification failed for ${pluginId}: ${describeError(err)}`,
-          422,
-          {
-            pluginId,
-            outDir: resolvedOut,
-            ...(err instanceof HelmxError
-              ? { cause: { code: err.code, message: err.message, details: err.details } }
-              : { cause: describeError(err) }),
-          },
-        );
+        if (err instanceof HelmxError && err.code === 'plugin_bundle_doctor_failed') throw err;
+        throw new HelmxError('plugin_bundle_doctor_failed', `Standalone plugin bundle verification failed for ${pluginId}: ${describeError(err)}`, 422, {
+          pluginId,
+          outDir: resolvedOut,
+          cause: err instanceof HelmxError ? { code: err.code, message: err.message, details: err.details } : describeError(err),
+        });
       }
     }
+    return { files: collectedFiles, totalBytes: bytes };
+  });
 
-    await swapStagingIntoPlace(pluginId, stagingOut, resolvedOut);
-
-    const sizeWarning =
-      totalBytes > STANDALONE_BUNDLE_SIZE_WARNING_BYTES
-        ? `Standalone bundle for plugin ${pluginId} is ${(totalBytes / 1024).toFixed(1)} KiB (exceeds ${STANDALONE_BUNDLE_SIZE_WARNING_BYTES / 1024} KiB threshold); consider trimming dependencies or publishing via "reference" mode (npm:/git:)`
-        : undefined;
-
-    return {
-      pluginId,
-      outDir: resolvedOut,
-      files,
-      totalBytes,
-      hasClient,
-      ...(sizeWarning !== undefined ? { sizeWarning } : {}),
-    };
-  } finally {
-    if (existsSync(stagingOut)) {
-      rmSync(stagingOut, { recursive: true, force: true });
-    }
-  }
+  const sizeWarning =
+    totalBytes > STANDALONE_BUNDLE_SIZE_WARNING_BYTES
+      ? `Standalone bundle for plugin ${pluginId} is ${(totalBytes / 1024).toFixed(1)} KiB (exceeds ${STANDALONE_BUNDLE_SIZE_WARNING_BYTES / 1024} KiB threshold); consider trimming dependencies or publishing via "reference" mode (npm:/git:)`
+      : undefined;
+  return { pluginId, outDir: resolvedOut, files, totalBytes, hasClient, ...(sizeWarning ? { sizeWarning } : {}) };
 }

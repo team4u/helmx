@@ -1,66 +1,37 @@
 /**
- * External plugin package source grammar parser.
- *
- * Supported sources (matching protocol `PluginPackageSource` discriminated union):
- * - npm: `npm:<spec>` (`<spec>` is any non-empty npm dependency specifier without whitespace);
- * - git: `git:<repo>[@<ref>][#<subdirectory>]` (`repo` may be https URL, `user@host:path` SCP, or `host/path` shorthand);
- * - HTTPS Git URL: `https://...(.git)?[#<ref>][#<subdirectory>]`;
- * - local: absolute path (POSIX `/...`, Windows drive `C:\...` / `C:/...`, or UNC `\\server\share\...`)
- *   or Hub-cwd-relative path (`./` or `../`). Local forms are detected before the generic scheme
- *   rejection because a Windows drive letter (`C:`) otherwise looks like a URI scheme prefix.
- *
- * Rejected: `file://`, plaintext `http://`, `builtin:` / `core:` prefixes, empty strings, and bare relative names.
+ * External plugin package source grammar parser (`npm:<spec>`, `git:<repo>[@<ref>][#<subdir>]`,
+ * `https://...`, and local absolute or `./` / `../` paths).
  */
 import { resolve } from 'node:path';
-import {
-  HelmxError,
-  isAbsoluteTargetPath,
-  isReservedPluginNamespace,
-  type PluginPackageSource,
-} from '@helmx/protocol';
+import { HelmxError, isAbsoluteTargetPath, isReservedPluginNamespace, type PluginPackageSource } from '@helmx/protocol';
 
-/** Validates `npm:<spec>` strictly: rejects options, URLs/schemes, whitespace, and path traversal. */
+const badSource = (msg: string, raw: string, extra?: Record<string, unknown>) =>
+  new HelmxError('validation_error', msg, 400, { raw, ...extra });
+
 function assertNpmSpec(spec: string, raw: string): void {
-  const fail = (detail: string): HelmxError =>
-    new HelmxError('validation_error', `Invalid npm specifier (${detail}): ${spec}`, 400, { raw, spec });
-  if (spec.length === 0 || !/^\S+$/.test(spec) || /[\x00-\x1f\x7f]/.test(spec)) {
-    throw fail('empty, whitespace, or control character');
-  }
+  const fail = (detail: string) => badSource(`Invalid npm specifier (${detail}): ${spec}`, raw, { spec });
+  if (!spec || !/^\S+$/.test(spec) || /[\x00-\x1f\x7f]/.test(spec)) throw fail('empty, whitespace, or control character');
   if (spec.startsWith('-')) throw fail('cannot start with "-"');
-  if (isReservedPluginNamespace(spec) || /^(?:builtin|core)%3a/i.test(spec)) {
-    throw fail('cannot use reserved builtin: or core: namespace');
-  }
+  if (isReservedPluginNamespace(spec) || /^(?:builtin|core)%3a/i.test(spec)) throw fail('cannot use reserved builtin: or core: namespace');
   if (spec.includes('\\') || spec.includes('..')) throw fail('contains backslash or ".." traversal');
-  if (spec.includes('://') || /[a-zA-Z][a-zA-Z0-9+.-]*:/.test(spec) || spec.includes(':')) {
-    throw fail('URL/file/protocol schemes are not allowed');
-  }
-  if (spec.startsWith('/') || spec.startsWith('.') || spec.startsWith('_') || spec.startsWith('~')) {
-    throw fail('local paths are not allowed');
-  }
+  if (spec.includes(':')) throw fail('URL/file/protocol schemes are not allowed');
+  if (/^[/.~_]/.test(spec)) throw fail('local paths are not allowed');
   if (spec.startsWith('@')) {
     const slash = spec.indexOf('/');
     if (slash <= 1 || slash === spec.length - 1) throw fail('expected @scope/name');
     const rest = spec.slice(slash + 1);
     if (rest.includes('/')) throw fail('unexpected "/" after package name');
     const pkgName = rest.split('@')[0] ?? '';
-    if (pkgName.length === 0 || pkgName.startsWith('.') || pkgName.startsWith('_')) {
-      throw fail('invalid scoped package name');
-    }
+    if (!pkgName || pkgName.startsWith('.') || pkgName.startsWith('_')) throw fail('invalid scoped package name');
     return;
   }
   if (spec.includes('/')) throw fail('unscoped package name cannot contain "/"');
-  const pkgName = spec.split('@')[0] ?? '';
-  if (pkgName.length === 0) throw fail('missing package name');
+  if (!(spec.split('@')[0] ?? '')) throw fail('missing package name');
 }
 
-/**
- * Strictly validates a git repository address (rejects path injection):
- * accepts `https://host/path`, `user@host:path` SCP, or `host/path` shorthand.
- */
 function assertGitRepo(repo: string, raw: string): void {
-  const fail = (detail: string): HelmxError =>
-    new HelmxError('validation_error', `Invalid git repository address (${detail}): ${repo}`, 400, { raw, repo });
-  if (repo.length === 0) throw fail('empty address');
+  const fail = (detail: string) => badSource(`Invalid git repository address (${detail}): ${repo}`, raw, { repo });
+  if (!repo) throw fail('empty address');
   if (repo.includes('\\') || repo.includes('\0')) throw fail('contains backslash or NUL');
   if (/\s/.test(repo)) throw fail('contains whitespace');
   if (repo.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(repo) || repo.startsWith('\\\\')) {
@@ -69,7 +40,6 @@ function assertGitRepo(repo: string, raw: string): void {
   if (repo.includes('..')) throw fail('contains .. segment');
   if (/^http:\/\//i.test(repo)) throw fail('plaintext http:// (use https)');
   if (/^file:/i.test(repo)) throw fail('file: protocol');
-  // scheme:// addresses: allow only https:// (reject ssh://, git://, etc. for clarity and safety)
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(repo)) {
     if (!/^https:\/\//i.test(repo)) throw fail('only https:// is allowed (use user@host:path for SCP)');
     let parsed: URL;
@@ -78,201 +48,130 @@ function assertGitRepo(repo: string, raw: string): void {
     } catch {
       throw fail('unparseable URL');
     }
-    if (parsed.hostname === '' || /^\s+$/.test(parsed.hostname)) throw fail('missing hostname');
+    if (!parsed.hostname.trim()) throw fail('missing hostname');
     return;
   }
-  // SCP form (`user@host:path`, optional port): host/user precedes `:`, non-empty relative path follows.
-  const scpMatch = /^([a-zA-Z0-9._~-]+@)?([a-zA-Z0-9._~-]+(?::\d+)?):(.+)$/.exec(repo);
-  if (scpMatch !== null) {
-    if (scpMatch[3] === undefined || scpMatch[3].length === 0 || scpMatch[3].startsWith('/')) {
-      throw fail('invalid SCP path segment');
-    }
+  const scp = /^([a-zA-Z0-9._~-]+@)?([a-zA-Z0-9._~-]+(?::\d+)?):(.+)$/.exec(repo);
+  if (scp) {
+    if (!scp[3] || scp[3].startsWith('/')) throw fail('invalid SCP path segment');
     return;
   }
-  // Reject any remaining `scheme:...` forms.
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(repo)) throw fail('unknown protocol');
-  // `host/path` shorthand: host must start alphanumeric (rejects `./` and `../`).
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._~-]*\/[a-zA-Z0-9._~\/:@!$'()*+,;%=-]+$/.test(repo)) {
     throw fail('expected https URL, SCP user@host:path, or host/path');
   }
 }
 
-/** Splits `<repo>[@<ref>][#<subdirectory>]` tail (`ref` cannot contain `@` or `#`). */
-function splitGitTail(rest: string, raw: string): { repo: string; ref?: string; subdirectory?: string } {
-  // Split `#subdirectory` first (only one fragment allowed)
-  const hashIndex = rest.indexOf('#');
-  const subdirectory = hashIndex >= 0 ? rest.slice(hashIndex + 1) : undefined;
-  let head = hashIndex >= 0 ? rest.slice(0, hashIndex) : rest;
-  if (subdirectory !== undefined) {
-    if (subdirectory.length === 0) {
-      throw new HelmxError('validation_error', `Git source subdirectory is empty (expected path after '#'): ${raw}`, 400, { raw });
-    }
-    if (subdirectory.includes('#')) {
-      throw new HelmxError('validation_error', `Git source contains multiple '#' characters (only one subdirectory fragment is allowed): ${raw}`, 400, { raw });
-    }
-    if (subdirectory.startsWith('/') || subdirectory.includes('..') || subdirectory.includes('\\')) {
-      throw new HelmxError('validation_error', `Git source subdirectory must be a relative path inside the repository: ${raw}`, 400, { raw });
-    }
+function assertRelativeSubdir(subdir: string, label: string, raw: string): void {
+  if (!subdir || subdir.startsWith('/') || subdir.includes('..') || subdir.includes('\\')) {
+    throw badSource(`${label} subdirectory must be a relative path inside the repository: ${raw}`, raw);
   }
-  let ref: string | undefined;
-  // In SCP `user@host:path`, `@` belongs to userinfo; `@` is a ref separator only when no `:` follows it.
-  const firstColon = head.indexOf(':');
-  const atIndex = head.lastIndexOf('@');
-  const atIsRefSeparator = atIndex > 0 && (firstColon < 0 || atIndex > firstColon);
-  if (atIsRefSeparator) {
-    ref = head.slice(atIndex + 1);
-    head = head.slice(0, atIndex);
-    if (ref.length === 0) {
-      throw new HelmxError('validation_error', `Git source ref is empty (expected branch/tag/commit after '@'): ${raw}`, 400, { raw });
-    }
-    if (ref.includes('#')) {
-      throw new HelmxError('validation_error', `Invalid git source ref (cannot contain '#'): ${raw}`, 400, { raw });
-    }
-  }
-  const repo = head;
-  if (repo.length === 0) {
-    throw new HelmxError('validation_error', `Git source is missing repository address: ${raw}`, 400, { raw });
-  }
-  return { repo, ref, subdirectory };
 }
 
-/** Parses a plugin package `source` string (`cwd` resolves relative local paths). */
+function splitGitTail(rest: string, raw: string): { repo: string; ref?: string; subdirectory?: string } {
+  const hashIdx = rest.indexOf('#');
+  const subdirectory = hashIdx >= 0 ? rest.slice(hashIdx + 1) : undefined;
+  let head = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
+  if (subdirectory !== undefined) {
+    if (!subdirectory) throw badSource(`Git source subdirectory is empty (expected path after '#'): ${raw}`, raw);
+    if (subdirectory.includes('#')) throw badSource(`Git source contains multiple '#' characters (only one subdirectory fragment is allowed): ${raw}`, raw);
+    assertRelativeSubdir(subdirectory, 'Git source', raw);
+  }
+  let ref: string | undefined;
+  const firstColon = head.indexOf(':');
+  const atIdx = head.lastIndexOf('@');
+  if (atIdx > 0 && (firstColon < 0 || atIdx > firstColon)) {
+    ref = head.slice(atIdx + 1);
+    head = head.slice(0, atIdx);
+    if (!ref) throw badSource(`Git source ref is empty (expected branch/tag/commit after '@'): ${raw}`, raw);
+    if (ref.includes('#')) throw badSource(`Invalid git source ref (cannot contain '#'): ${raw}`, raw);
+  }
+  if (!head) throw badSource(`Git source is missing repository address: ${raw}`, raw);
+  return { repo: head, ref, subdirectory };
+}
+
+function findTrailingRefAt(repo: string): number {
+  try {
+    const { pathname } = new URL(repo);
+    const at = pathname.lastIndexOf('@');
+    if (at < 0 || pathname.slice(at + 1).includes('/')) return -1;
+    const beforePath = repo.lastIndexOf(pathname);
+    return beforePath < 0 ? -1 : beforePath + at;
+  } catch {
+    return -1;
+  }
+}
+
 export function parsePluginSource(raw: string, cwd: string): PluginPackageSource {
-  if (typeof raw !== 'string' || raw.trim().length === 0) {
+  if (typeof raw !== 'string' || !raw.trim()) {
     throw new HelmxError('validation_error', 'Plugin package source must be a non-empty string', 400);
   }
-  if (raw !== raw.trim()) {
-    throw new HelmxError('validation_error', `Plugin package source cannot have leading or trailing whitespace: ${raw}`, 400, { raw });
-  }
+  if (raw !== raw.trim()) throw badSource(`Plugin package source cannot have leading or trailing whitespace: ${raw}`, raw);
   if (isReservedPluginNamespace(raw) || /^(?:builtin|core)%3a/i.test(raw)) {
-    throw new HelmxError(
-      'validation_error',
+    throw badSource(
       `Plugin package source cannot use reserved builtin: or core: namespace (built-in plugins and kernel core namespaces are not package-managed): ${raw}`,
-      400,
-      { raw },
+      raw,
     );
   }
   if (raw.startsWith('file://')) {
-    throw new HelmxError(
-      'validation_error',
-      `file:// URLs are not supported (pass an absolute path or ./ ../ relative path directly): ${raw}`,
-      400,
-      { raw },
-    );
+    throw badSource(`file:// URLs are not supported (pass an absolute path or ./ ../ relative path directly): ${raw}`, raw);
   }
   if (raw.startsWith('npm:')) {
-    const spec = raw.slice('npm:'.length);
+    const spec = raw.slice(4);
     assertNpmSpec(spec, raw);
     return { kind: 'npm', raw, spec };
   }
   if (raw.startsWith('git+')) {
-    throw new HelmxError(
-      'validation_error',
-      `git+ URL scheme is not supported (use git:<repo>[@<ref>] or https Git URL): ${raw}`,
-      400,
-      { raw },
-    );
+    throw badSource(`git+ URL scheme is not supported (use git:<repo>[@<ref>] or https Git URL): ${raw}`, raw);
   }
   if (raw.startsWith('git:')) {
-    const parsed = splitGitTail(raw.slice('git:'.length), raw);
+    const parsed = splitGitTail(raw.slice(4), raw);
     assertGitRepo(parsed.repo, raw);
     return { kind: 'git', raw, ...parsed };
   }
   if (/^https:\/\//i.test(raw)) {
-    // HTTPS Git URL: `#<ref>[#<subdirectory>]` or `#<subdirectory>`
-    const hashIndex = raw.indexOf('#');
-    const base = hashIndex >= 0 ? raw.slice(0, hashIndex) : raw;
-    const fragment = hashIndex >= 0 ? raw.slice(hashIndex + 1) : undefined;
-    let repo = base;
+    const hashIdx = raw.indexOf('#');
+    let repo = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+    const fragment = hashIdx >= 0 ? raw.slice(hashIdx + 1) : undefined;
     let ref: string | undefined;
     let subdirectory: string | undefined;
     if (fragment !== undefined) {
       const parts = fragment.split('#');
-      if (parts.length > 2) {
-        throw new HelmxError('validation_error', `Git URL has too many '#' fragments (at most ref and subdirectory): ${raw}`, 400, { raw });
-      }
+      if (parts.length > 2) throw badSource(`Git URL has too many '#' fragments (at most ref and subdirectory): ${raw}`, raw);
       if (parts.length === 2) {
-        const parsedRef = parts[0]!;
+        if (!parts[0]) throw badSource(`Git URL ref is empty: ${raw}`, raw);
+        ref = parts[0];
         subdirectory = parts[1];
-        if (parsedRef.length === 0) {
-          throw new HelmxError('validation_error', `Git URL ref is empty: ${raw}`, 400, { raw });
-        }
-        ref = parsedRef;
+      } else if (fragment.includes('/')) {
+        subdirectory = fragment;
       } else {
-        // Single fragment: treat paths containing '/' as subdirectory, otherwise as ref.
-        if (fragment.includes('/')) subdirectory = fragment;
-        else ref = fragment;
+        ref = fragment;
       }
-      if (subdirectory !== undefined) {
-        if (subdirectory.length === 0 || subdirectory.startsWith('/') || subdirectory.includes('..') || subdirectory.includes('\\')) {
-          throw new HelmxError('validation_error', `Git URL subdirectory must be a relative path inside the repository: ${raw}`, 400, { raw });
-        }
-      }
+      if (subdirectory !== undefined) assertRelativeSubdir(subdirectory, 'Git URL', raw);
     }
-    // Trailing `@ref` (e.g. `https://...git@v1`), only when no userinfo `@` precedes path
     const atOutsideUser = findTrailingRefAt(repo);
     if (atOutsideUser >= 0) {
-      if (ref !== undefined) {
-        throw new HelmxError('validation_error', `Git URL cannot specify both '#ref' and '@ref': ${raw}`, 400, { raw });
-      }
+      if (ref !== undefined) throw badSource(`Git URL cannot specify both '#ref' and '@ref': ${raw}`, raw);
       ref = repo.slice(atOutsideUser + 1);
       repo = repo.slice(0, atOutsideUser);
-      if (ref.length === 0 || ref.includes('/')) {
-        throw new HelmxError('validation_error', `Invalid trailing @ref in git URL: ${raw}`, 400, { raw });
-      }
+      if (!ref || ref.includes('/')) throw badSource(`Invalid trailing @ref in git URL: ${raw}`, raw);
     }
     assertGitRepo(repo, raw);
     return { kind: 'git', raw, repo, ref, subdirectory };
   }
-  // Local path: cross-platform absolute (POSIX `/`, Windows drive `C:\…` / `C:/…`, UNC `\\server\share`,
-  // via the shared `isAbsoluteTargetPath` lexical predicate — same shapes as conversation cwd) or an
-  // explicit ./ / ../ relative path (bare names rejected to avoid npm/git ambiguity).
-  // Must run before the generic scheme rejection below: a Windows drive letter (`C:\…`) otherwise
-  // looks like a URI scheme prefix and gets rejected as an unsupported protocol.
   if (isAbsoluteTargetPath(raw) || raw.startsWith('./') || raw.startsWith('../')) {
-    const path = resolve(cwd, raw);
-    if (path.includes('\0')) {
-      throw new HelmxError('validation_error', `Local path contains illegal character: ${raw}`, 400, { raw });
-    }
-    return { kind: 'local', raw, path };
+    const resolved = resolve(cwd, raw);
+    if (resolved.includes('\0')) throw badSource(`Local path contains illegal character: ${raw}`, raw);
+    return { kind: 'local', raw, path: resolved };
   }
   if (/^http:\/\//i.test(raw)) {
-    throw new HelmxError(
-      'validation_error',
-      `Plaintext http:// git URLs are not supported (use https or git:): ${raw}`,
-      400,
-      { raw },
-    );
+    throw badSource(`Plaintext http:// git URLs are not supported (use https or git:): ${raw}`, raw);
   }
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
-    throw new HelmxError(
-      'validation_error',
-      `Unsupported plugin package protocol (expected npm:, git:, https Git URL, or local path): ${raw}`,
-      400,
-      { raw },
-    );
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
+    throw badSource(`Unsupported plugin package protocol (expected npm:, git:, https Git URL, or local path): ${raw}`, raw);
   }
-  throw new HelmxError(
-    'validation_error',
+  throw badSource(
     `Unrecognized plugin package source: ${raw} (expected npm:<spec>, git:<repo>[@<ref>], https Git URL, or local absolute/relative path)`,
-    400,
-    { raw },
+    raw,
   );
-}
-
-/** Finds the trailing `@` inside the URL pathname (skipping `user@host` and `:port`). */
-function findTrailingRefAt(repo: string): number {
-  try {
-    const url = new URL(repo);
-    const path = url.pathname;
-    const at = path.lastIndexOf('@');
-    if (at < 0) return -1;
-    const tail = path.slice(at + 1);
-    if (tail.includes('/')) return -1;
-    const beforePath = repo.lastIndexOf(url.pathname);
-    if (beforePath < 0) return -1;
-    return beforePath + at;
-  } catch {
-    return -1;
-  }
 }

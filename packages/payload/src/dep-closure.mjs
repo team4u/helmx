@@ -1,29 +1,12 @@
 /**
- * Build-time helper for pnpm installed dependency closure (shared by the payload, CLI, and node
- * artifact assemblers; used only by build scripts and never included in runtime artifacts).
- *
- * Mechanism: pnpm attaches each package's resolved dependencies (including peer matches) as symlinks
- * under the real package directory's node_modules — walking dependency realpaths from any package
- * directory reconstructs the actual dependency graph without recomputing version resolution.
- * All functions are read-only and never write to the repository.
+ * Build-time helper for pnpm installed dependency closure (read-only).
  */
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-/**
- * Resolve a dependency's real directory and package.json under a package directory
- * (returns null when optional and missing; returns an error object when required and missing).
- *
- * Resolution matches Node: walk upward through node_modules from the package's real directory —
- * workspace package dependencies live under their own node_modules, while dependencies of packages
- * inside the .pnpm virtual store are sibling symlinks (.pnpm/<n>@<v>/node_modules/<sibling>,
- * outside <n>'s own directory).
- */
 export function resolveDepRealDir(fromPkgDir, name, optional) {
   try {
-    const base = realpathSync(fromPkgDir);
-    let cur = base;
-    for (;;) {
+    for (let cur = realpathSync(fromPkgDir); ; ) {
       try {
         const direct = path.join(cur, 'node_modules', name);
         const st = lstatSync(direct);
@@ -31,70 +14,46 @@ export function resolveDepRealDir(fromPkgDir, name, optional) {
           const realDir = realpathSync(direct);
           return { realDir, pkgJson: JSON.parse(readFileSync(path.join(realDir, 'package.json'), 'utf-8')) };
         }
-      } catch { /* dependency not at this level; continue walking upward */ }
+      } catch { /* walk upward */ }
       const parent = path.dirname(cur);
       if (parent === cur) break;
       cur = parent;
     }
-    throw new Error('not found in any node_modules resolution level');
+    throw new Error('not found');
   } catch {
-    if (optional) return null;
-    return { error: `dependency ${name} is not installed at ${fromPkgDir} (run pnpm install first)` };
+    return optional ? null : { error: `dependency ${name} is not installed at ${fromPkgDir} (run pnpm install first)` };
   }
 }
 
-/**
- * Build production dependency entries: dependencies (required) + optionalDependencies (platform-optional) +
- * peerDependencies (marked optional by peerDependenciesMeta.optional and skipped if uninstalled;
- * remaining peers are required at runtime and fail explicitly if missing).
- */
 export function prodDepEntries(pkgJson) {
   const meta = pkgJson.peerDependenciesMeta ?? {};
-  const out = [];
-  for (const name of Object.keys(pkgJson.dependencies ?? {})) out.push({ name, optional: false });
-  for (const name of Object.keys(pkgJson.optionalDependencies ?? {})) out.push({ name, optional: true });
-  for (const name of Object.keys(pkgJson.peerDependencies ?? {})) {
-    out.push({ name, optional: meta[name]?.optional === true });
-  }
-  return out;
-}
-
-/** Minimal semver satisfies check supporting exact / ^ / ~ / >= / <= / * (for build-time override decisions only; safe false-negatives). */
-export function looseSatisfies(version, range) {
-  if (range === '*' || range === '' || range === 'latest') return true;
-  const clean = (v) => v.replace(/^[=v\s]+/, '');
-  if (range.includes(' ')) {
-    // Compound range (e.g. ">=1 <2"): all conditions must hold (rare || forms fall back to false).
-    return range.split(/\s+/).every((part) => looseSatisfies(version, part));
-  }
-  const v = clean(version).split('.').map(Number);
-  const m = /^(?:\^|~|>=|<=)?(.*)$/.exec(clean(range));
-  if (!m) return false;
-  const r = m[1].split('.').map((x) => Number.parseInt(x, 10));
-  const op = clean(range).startsWith('^') ? '^' : clean(range).startsWith('~') ? '~' : clean(range).startsWith('>=') ? '>=' : clean(range).startsWith('<=') ? '<=' : '=';
-  if (r.some(Number.isNaN) || v.some(Number.isNaN)) return clean(version) === clean(range);
-  if (op === '=') return v.join('.') === r.join('.');
-  if (op === '^') return v[0] === r[0] && cmp(v, r) >= 0;
-  if (op === '~') return v[0] === r[0] && v[1] === r[1] && cmp(v, r) >= 0;
-  if (op === '>=') return cmp(v, r) >= 0;
-  if (op === '<=') return cmp(v, r) <= 0;
-  return false;
+  return [
+    ...Object.keys(pkgJson.dependencies ?? {}).map((name) => ({ name, optional: false })),
+    ...Object.keys(pkgJson.optionalDependencies ?? {}).map((name) => ({ name, optional: true })),
+    ...Object.keys(pkgJson.peerDependencies ?? {}).map((name) => ({ name, optional: meta[name]?.optional === true })),
+  ];
 }
 
 const cmp = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || ((a[2] ?? 0) - (b[2] ?? 0));
 
-/**
- * Scan the closure for peer declarations that conflict with root dependencies: npm enforces strict
- * peer resolution (ERESOLVE) by default, whereas pnpm permits wider peer ranges. The check runs
- * against the exact versions pnpm actually installed in this repository (what the dist manifests
- * pin), since those are the versions a global install resolves; since chord 1.6.0 the upstream
- * peers are ranges (^8.21.0), so plain caret ranges in the workspace satisfy them without pins.
- * This scan stays as the drift guard for future upstream peer re-pins.
- * Returns Map<peerName, rootVersion> of conflicting pins (Hub payload emits them as root overrides;
- * node artifact treats any non-empty conflict as a hard build failure).
- */
+export function looseSatisfies(version, range) {
+  if (range === '*' || range === '' || range === 'latest') return true;
+  const clean = (v) => v.replace(/^[=v\s]+/, '');
+  if (range.includes(' ')) return range.split(/\s+/).every((part) => looseSatisfies(version, part));
+  const v = clean(version).split('.').map(Number);
+  const c = clean(range);
+  const m = /^(\^|~|>=|<=)?(.*)$/.exec(c);
+  if (!m) return false;
+  const r = m[2].split('.').map((x) => Number.parseInt(x, 10));
+  if (r.some(Number.isNaN) || v.some(Number.isNaN)) return clean(version) === c;
+  const op = m[1] ?? '=';
+  if (op === '=') return v.join('.') === r.join('.');
+  if (op === '^') return v[0] === r[0] && cmp(v, r) >= 0;
+  if (op === '~') return v[0] === r[0] && v[1] === r[1] && cmp(v, r) >= 0;
+  return op === '>=' ? cmp(v, r) >= 0 : cmp(v, r) <= 0;
+}
+
 export function scanPeerOverrides(rootEntries) {
-  // rootEntries: [{ name, version, fromPkgDir }] (root dependencies + resolution starting points).
   const rootVersion = new Map(rootEntries.map((e) => [e.name, e.version]));
   const overrides = new Map();
   const visited = new Set();
@@ -105,12 +64,10 @@ export function scanPeerOverrides(rootEntries) {
     visited.add(realDir);
     for (const [peerName, spec] of Object.entries(pkgJson.peerDependencies ?? {})) {
       const root = rootVersion.get(peerName);
-      // Only emit overrides for root-pinned packages (unifies the whole npm tree to the exact
-      // version already verified to satisfy these peers in the pnpm closure).
       if (root !== undefined && !looseSatisfies(root, spec)) overrides.set(peerName, root);
     }
-    for (const { name: depName, optional } of prodDepEntries(pkgJson)) {
-      const resolved = resolveDepRealDir(realDir, depName, optional);
+    for (const { name, optional } of prodDepEntries(pkgJson)) {
+      const resolved = resolveDepRealDir(realDir, name, optional);
       if (resolved && !resolved.error) queue.push(resolved);
     }
   }
