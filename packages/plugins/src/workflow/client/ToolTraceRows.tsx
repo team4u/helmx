@@ -1,526 +1,183 @@
 /**
- * Timeline 26px trace rows for builtin:workflow:
- * - SubagentToolView (subagent tool call; subscribes with `includeDetail: false, includeLive: false`
- *   to eliminate 60Hz token re-renders across historical timeline rows);
- * - WorkflowToolView (SubagentWorkflow tool call);
- * - BackgroundReportCard (helmx.input background settlement receipt).
- * Fold/collapse is always the host's leading chevron (replaceRow IO panel for tool
- * views, local state for cards); navigation to the child / parent / run is the
- * sibling body button. Copy and slot-injected actions sit in the shared actions zone.
- * All five cards are info-dense (model / branch / conversation IDs plus a message preview): they
- * pass `stacked` so `<= 450px` panes stack them onto several lines instead of hiding `secondary`.
+ * Timeline 26px trace rows for builtin:workflow (`SubagentToolView`, `WorkflowToolView`,
+ * `BackgroundReportCard`, `SubagentSteerCard`, `WorkflowSwitchModelToolView`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useId, useMemo, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import type { TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
-import {
-  Badge,
-  Button,
-  Callout,
-  CopyButton,
-  KvGrid,
-  ModelBadge,
-  StatusLight,
-  TimelineRow,
-  TimelineRowAction,
-  formatCompactTimestamp,
-  resolveLocalizedText,
-} from '@helmx/ui'
-import {
-  MarkdownView,
-  PluginSlot,
-  useConversation,
-  useConversations,
-  usePluginContext,
-  usePluginLocale,
-  useTimelineToolCalls,
-  useToolActivity,
-} from '@helmx/plugin-client'
-import {
-  COPY,
-  reportToggleLabel,
-  runStatusLabel,
-  statusLabel,
-  traceOpenChildLabel,
-  traceOpenParentLabel,
-  traceOpenWorkbenchRunLabel,
-  worktreeBadgeTitle,
-} from './copy.js'
+import { Badge, Button, Callout, CopyButton, KvGrid, ModelBadge, StatusLight, TimelineRow, TimelineRowAction, formatCompactTimestamp } from '@helmx/ui'
+import { MarkdownView, useConversation, useConversations, usePluginContext, useTimelineToolCalls, useToolActivity } from '@helmx/plugin-client'
+import { COPY, reportToggleLabel, runStatusLabel, statusLabel, traceOpenChildLabel, traceOpenParentLabel, traceOpenWorkbenchRunLabel, worktreeBadgeTitle } from './copy.js'
 import { ElapsedClock, WorkflowTimingClock } from './ElapsedClock.js'
+import { DetailBlock, ExternalExecutionSlot, MarkdownOrCode, ProgressBadge, StatusDot, WorktreeSlots } from './ExecutionPrimitives.js'
+import { useT, useWorkflowRunsDoc } from './hooks.js'
 import {
-  aggregateExecutionNodes,
-  buildExecutionTree,
-  buildLeafNodesForRun,
-  effectiveRunStatus,
-  executionLightStatus,
-  extractToolMetaLabel,
-  isBackgroundWorkflowResultHandle,
-  isLatestSubagentCallForTarget,
-  isManagedWorktree,
-  resolveNodeModelSpec,
-  resolveNodeTitle,
-  resolveRunDisplayName,
-  resolveSubagentConversationId,
-  resolveSubagentElapsedMs,
-  resolveSubagentExecutionMeta,
-  resolveWorkflowRunForTool,
-  resolveWorkflowToolFallbackLabel,
-  statusFromConversation,
-  type ExecutionStatus,
+  aggregateExecutionNodes, buildExecutionTree, buildLeafNodesForRun, effectiveRunStatus, extractToolMetaLabel,
+  isActiveExecutionStatus, isBackgroundWorkflowResultHandle, isLatestSubagentCallForTarget, isManagedWorktree,
+  resolveNodeModelSpec, resolveNodeTitle, resolveRunDisplayName, resolveSubagentConversationId, resolveSubagentElapsedMs,
+  resolveSubagentExecutionMeta, resolveWorkflowRunForTool, resolveWorkflowToolFallbackLabel, statusFromConversation, type ExecutionStatus,
 } from './models.js'
-import { useWorkflowRunsDoc } from './hooks.js'
 import {
-  asPlainRecord,
-  backgroundReportPreview,
-  cleanInlineMarkdown,
-  inspectString,
-  isBackgroundReportDefaultOpen,
-  isPlaceholderRunName,
-  parseBackgroundReportEntry,
-  parseSubagentExecutionInfo,
-  parseSubagentSteerEntry,
-  readToolPresentationMeta,
-  subagentSteerPreview,
-  type BackgroundReportView,
+  asPlainRecord, backgroundReportPreview, cleanInlineMarkdown, inspectString, isBackgroundReportDefaultOpen,
+  isPlaceholderRunName, parseBackgroundReportEntry, parseSubagentExecutionInfo, parseSubagentSteerEntry,
+  readToolPresentationMeta, subagentSteerPreview, type BackgroundReportView,
 } from './parsers.js'
 
-function safeInt(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined
-}
+const safeInt = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) ? v : undefined)
+const cleanFirstLine = (text: string | undefined): string | undefined => (text?.trim() ? cleanInlineMarkdown(text.split(/\r?\n/, 1)[0] ?? '') : undefined)
 
-function TraceExpandedCardBody(props: {
-  id: string
-  open: boolean
-  invalid?: { callout: string; rawText: string }
-  children?: ReactNode
-}): ReactNode {
+function TraceExpandedCardBody({ id, open, invalid, children }: { id: string; open: boolean; invalid?: { callout: string; rawText: string }; children?: ReactNode }): ReactNode {
   return (
-    <div id={props.id} hidden={!props.open}>
-      {props.open ? (
+    <div id={id} hidden={!open}>
+      {open ? (
         <div className="trace-expanded-body wf-report-expanded flex-col gap-2 selectable">
-          {props.invalid !== undefined ? (
-            <>
-              <Callout tone="err">{props.invalid.callout}</Callout>
-              <pre className="code-block-pre wf-pre selectable">
-                <code>{props.invalid.rawText}</code>
-              </pre>
-            </>
-          ) : (
-            props.children
-          )}
+          {invalid ? <><Callout tone="err">{invalid.callout}</Callout><pre className="code-block-pre wf-pre selectable"><code>{invalid.rawText}</code></pre></> : children}
         </div>
       ) : null}
     </div>
   )
 }
 
-// ---------------------------------------------------------------------------
-// 1. SubagentToolView (`subagent` tool call)
-// ---------------------------------------------------------------------------
-
 export function SubagentToolView(props: ToolViewProps): ReactNode {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
-  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-  const conversations = useConversations()
-  const subagentCalls = useTimelineToolCalls('subagent')
-  const viewerConversationId = props.conversationId ?? ctx.conversationId
-  const { runs } = useWorkflowRunsDoc(viewerConversationId)
+  const ctx = usePluginContext(), { locale, t } = useT(), conversations = useConversations(), subagentCalls = useTimelineToolCalls('subagent')
+  const viewerConvId = props.conversationId ?? ctx.conversationId, { runs } = useWorkflowRunsDoc(viewerConvId)
 
   const presentationMeta = useMemo(() => readToolPresentationMeta(props), [props])
   const execInfo = useMemo(() => parseSubagentExecutionInfo(presentationMeta), [presentationMeta])
-  const execMeta = useMemo(
-    () =>
-      viewerConversationId !== undefined
-        ? resolveSubagentExecutionMeta({ callId: props.callId, presentationMeta }, viewerConversationId, runs)
-        : undefined,
-    [props.callId, presentationMeta, viewerConversationId, runs],
-  )
-  const childId = useMemo(
-    () =>
-      viewerConversationId !== undefined
-        ? resolveSubagentConversationId(
-            { callId: props.callId, input: props.input, presentationMeta },
-            viewerConversationId,
-            conversations,
-          )
-        : undefined,
-    [props.callId, props.input, presentationMeta, viewerConversationId, conversations],
-  )
+  const execMeta = useMemo(() => (viewerConvId !== undefined ? resolveSubagentExecutionMeta({ callId: props.callId, presentationMeta }, viewerConvId, runs) : undefined), [props.callId, presentationMeta, viewerConvId, runs])
+  const childId = useMemo(() => (viewerConvId !== undefined ? resolveSubagentConversationId({ callId: props.callId, input: props.input, presentationMeta }, viewerConvId, conversations) : undefined), [props.callId, props.input, presentationMeta, viewerConvId, conversations])
 
-  // Key perf fix: includeDetail:false AND includeLive:false prevents 60Hz token stream re-renders in timelines.
   const childConv = useConversation(childId, { includeDetail: false, includeLive: false })
-  const childSummary = useMemo(
-    () => (childId !== undefined ? (conversations.find((c) => c.id === childId) ?? childConv.summary) : undefined),
-    [childId, conversations, childConv.summary],
-  )
-  const backgroundRun = useMemo(() => {
-    if (execMeta?.run !== undefined) return execMeta.run
-    if (execInfo?.runId !== undefined) return runs.find((r) => r.id === execInfo.runId)
-    return undefined
-  }, [execMeta?.run, execInfo?.runId, runs])
-
+  const childSummary = useMemo(() => (childId !== undefined ? (conversations.find((c) => c.id === childId) ?? childConv.summary) : undefined), [childId, conversations, childConv.summary])
+  const bgRun = useMemo(() => execMeta?.run ?? (execInfo?.runId ? runs.find((r) => r.id === execInfo.runId) : undefined), [execMeta?.run, execInfo?.runId, runs])
   const isLatest = useMemo(
-    () =>
-      viewerConversationId === undefined
-        ? true
-        : isLatestSubagentCallForTarget(
-            { callId: props.callId, timelineCalls: subagentCalls, conversationId: viewerConversationId },
-            childId,
-            conversations,
-            execMeta?.executionId ?? execInfo?.executionId,
-          ),
-    [props.callId, subagentCalls, viewerConversationId, childId, conversations, execMeta?.executionId, execInfo?.executionId],
+    () => viewerConvId === undefined ? true : isLatestSubagentCallForTarget({ callId: props.callId, timelineCalls: subagentCalls, conversationId: viewerConvId }, childId, conversations, execMeta?.executionId ?? execInfo?.executionId),
+    [props.callId, subagentCalls, viewerConvId, childId, conversations, execMeta?.executionId, execInfo?.executionId],
   )
 
   const isBgHandle = execInfo?.background === true && execInfo.runId !== undefined
   const hasPendingAsk = isLatest && (childConv.pendingAsks.length > 0 || (childSummary?.pendingAskCount ?? 0) > 0)
-
   const status: ExecutionStatus = useMemo(() => {
     if (hasPendingAsk) return 'blocked'
-    if (!isLatest) {
-      if (execInfo?.status === 'aborted') return 'aborted'
-      return props.status === 'error' ? 'error' : props.status === 'running' ? 'working' : 'done'
-    }
-    if (backgroundRun === undefined && isBgHandle && props.status === 'done' && execInfo?.status === 'running') {
-      return 'working'
-    }
-    if (
-      backgroundRun === undefined &&
-      execInfo?.status === 'aborted' &&
-      childSummary?.status !== 'working' &&
-      childSummary?.status !== 'blocked'
-    ) {
-      return 'aborted'
-    }
-    return statusFromConversation(childSummary, backgroundRun, props.status)
-  }, [hasPendingAsk, isLatest, childSummary, backgroundRun, props.status, isBgHandle, execInfo?.status])
+    if (!isLatest) return execInfo?.status === 'aborted' ? 'aborted' : props.status === 'error' ? 'error' : props.status === 'running' ? 'working' : 'done'
+    if (!bgRun && isBgHandle && props.status === 'done' && execInfo?.status === 'running') return 'working'
+    if (!bgRun && execInfo?.status === 'aborted' && childSummary?.status !== 'working' && childSummary?.status !== 'blocked') return 'aborted'
+    return statusFromConversation(childSummary, bgRun, props.status)
+  }, [hasPendingAsk, isLatest, childSummary, bgRun, props.status, isBgHandle, execInfo?.status])
 
-  const isRunningInBackground =
-    status === 'working' &&
-    isLatest &&
-    (backgroundRun?.status === 'running' || (backgroundRun === undefined && isBgHandle && execInfo?.status === 'running'))
-  const displayStatusLabel = isRunningInBackground ? t(COPY.backgroundRunning) : statusLabel(status, locale)
-
-  const isActive = isLatest && (status === 'working' || status === 'blocked')
+  const isRunningInBg = status === 'working' && isLatest && (bgRun?.status === 'running' || (!bgRun && isBgHandle && execInfo?.status === 'running'))
+  const isActive = isLatest && isActiveExecutionStatus(status)
   useToolActivity(props.callId, isActive)
 
   const { label: toolLabel, prompt: toolPrompt } = useMemo(() => extractToolMetaLabel(props), [props])
-  const resolvedTitle = useMemo(
-    () =>
-      resolveNodeTitle(
-        {
-          kind: 'agent',
-          conversationId: childId,
-          summary: childSummary,
-          run: backgroundRun,
-          toolLabel,
-          toolPrompt,
-        },
-        locale,
-      ),
-    [childId, childSummary, backgroundRun, toolLabel, toolPrompt, locale],
-  )
+  const resolvedTitle = useMemo(() => resolveNodeTitle({ kind: 'agent', conversationId: childId, summary: childSummary, run: bgRun, toolLabel, toolPrompt }, locale), [childId, childSummary, bgRun, toolLabel, toolPrompt, locale])
 
   const isError = status === 'error' || status === 'aborted' || props.status === 'error'
-  const resultText = typeof props.result === 'string' ? props.result : undefined
-  const errorFirstLine =
-    props.status === 'error' && resultText?.trim()
-      ? cleanInlineMarkdown(resultText.split(/\r?\n/, 1)[0] ?? '')
-      : isError && backgroundRun?.error?.trim()
-        ? cleanInlineMarkdown(backgroundRun.error.split(/\r?\n/, 1)[0] ?? '')
-        : undefined
-  const summaryParts = [execMeta?.nodeId, errorFirstLine].filter((p): p is string => Boolean(p))
-  const displaySummary = summaryParts.length > 0 ? summaryParts.join(' · ') : undefined
-
-  const targetWorkbenchRunId = backgroundRun?.id ?? execInfo?.runId
-  const canOpenDrawer = childId !== undefined
-  const canOpenWorkbench = !canOpenDrawer && targetWorkbenchRunId !== undefined
-
-  const navigation =
-    canOpenDrawer && childId !== undefined
-      ? { go: () => ctx.openConversationDrawer(childId), aria: traceOpenChildLabel(childId, locale) }
-      : canOpenWorkbench && targetWorkbenchRunId !== undefined
-        ? { go: () => ctx.openWorkbench('tasks', { runId: targetWorkbenchRunId }), aria: traceOpenWorkbenchRunLabel(targetWorkbenchRunId, locale) }
-        : undefined
-
-  const idTag =
-    childId !== undefined
-      ? !resolvedTitle.isFallback
-        ? `#${childId}`
-        : undefined
-      : execMeta?.executionId
-
-  const settledMs = resolveSubagentElapsedMs({
-    backgroundRun: isLatest ? backgroundRun : undefined,
-    summary: isLatest ? childSummary : undefined,
-    startedAt: props.startedAt,
-    durationMs: props.durationMs,
-    status,
-    isBackgroundHandle: isBgHandle,
-  })
-  const liveStartAt =
-    isActive
-      ? (backgroundRun?.status === 'running' ? backgroundRun.createdAt : props.startedAt ?? childSummary?.runStartedAt)
+  const errorFirstLine = props.status === 'error' ? cleanFirstLine(typeof props.result === 'string' ? props.result : undefined) : isError ? cleanFirstLine(bgRun?.error) : undefined
+  const displaySummary = [execMeta?.nodeId, errorFirstLine].filter(Boolean).join(' · ') || undefined
+  const targetWbRunId = bgRun?.id ?? execInfo?.runId
+  const navigation = childId !== undefined
+    ? { label: `${resolvedTitle.text} — ${traceOpenChildLabel(childId, locale)}`, onClick: () => ctx.openConversationDrawer(childId) }
+    : targetWbRunId !== undefined
+      ? { label: `${resolvedTitle.text} — ${traceOpenWorkbenchRunLabel(targetWbRunId, locale)}`, onClick: () => ctx.openWorkbench('tasks', { runId: targetWbRunId }) }
       : undefined
 
-  const worktree = execMeta?.worktree
-  const worktreeBranch = worktree?.branch
-  const worktreeIsManaged = worktree !== undefined && isManagedWorktree(worktree)
-  const worktreeTooltip =
-    worktreeBranch !== undefined ? worktreeBadgeTitle(worktreeBranch, execMeta?.worktree?.path, locale) : undefined
-  const traceNodeId =
-    execMeta?.nodeId ?? (childSummary?.nodeId && childSummary.nodeId !== '' ? childSummary.nodeId : undefined)
+  const idTag = childId !== undefined ? (!resolvedTitle.isFallback ? `#${childId}` : undefined) : execMeta?.executionId
+  const settledMs = resolveSubagentElapsedMs({ backgroundRun: isLatest ? bgRun : undefined, summary: isLatest ? childSummary : undefined, startedAt: props.startedAt, durationMs: props.durationMs, status, isBackgroundHandle: isBgHandle })
+  const liveStartAt = isActive ? (bgRun?.status === 'running' ? bgRun.createdAt : props.startedAt ?? childSummary?.runStartedAt) : undefined
+  const worktree = execMeta?.worktree, worktreeIsManaged = worktree !== undefined && isManagedWorktree(worktree)
+  const worktreeTooltip = worktree ? worktreeBadgeTitle(worktree.branch, worktree.path, locale) : undefined
+  const traceNodeId = execMeta?.nodeId ?? (childSummary?.nodeId || undefined)
   const inputRec = asPlainRecord(props.input)
-  const inputAgentType = inputRec !== undefined ? inspectString(inputRec, 'agentType') : undefined
-  const externalExecutionId = childId === undefined ? (execMeta?.executionId ?? execInfo?.executionId) : undefined
-  const externalAgentType = execMeta?.agentType ?? inputAgentType
-
-  const subagentModelSpec = useMemo(() => {
-    const inputModel = inputRec !== undefined ? inspectString(inputRec, 'model') : undefined
-    const inputEffort = inputRec !== undefined ? inspectString(inputRec, 'effort') : undefined
-    const runNode = backgroundRun?.nodes?.[0]
-    return resolveNodeModelSpec(
-      {
-        kind: 'agent',
-        ...(runNode?.model ?? inputModel ? { model: runNode?.model ?? inputModel } : {}),
-        ...(runNode?.thinkingLevel ?? inputEffort ? { thinkingLevel: runNode?.thinkingLevel ?? inputEffort } : {}),
-      },
-      childSummary,
-    )
-  }, [inputRec, backgroundRun?.nodes, childSummary])
-
-  const hasSecondary = Boolean(idTag) || Boolean(childSummary?.profileId) || subagentModelSpec !== undefined || worktreeBranch !== undefined
+  const externalExecId = childId === undefined ? (execMeta?.executionId ?? execInfo?.executionId) : undefined
+  const externalAgentType = execMeta?.agentType ?? (inputRec ? inspectString(inputRec, 'agentType') : undefined)
+  const modelSpec = useMemo(() => {
+    const rn = bgRun?.nodes?.[0], model = rn?.model ?? (inputRec ? inspectString(inputRec, 'model') : undefined), thinkingLevel = rn?.thinkingLevel ?? (inputRec ? inspectString(inputRec, 'effort') : undefined)
+    return resolveNodeModelSpec({ kind: 'agent', ...(model ? { model } : {}), ...(thinkingLevel ? { thinkingLevel } : {}) }, childSummary)
+  }, [inputRec, bgRun?.nodes, childSummary])
+  const hasSecondary = Boolean(idTag || childSummary?.profileId || modelSpec || worktree)
 
   return (
     <TimelineRow
-      title={resolvedTitle.text}
-      icon="bot"
-      stacked
-      disclosure={props.disclosure}
-      navigation={navigation !== undefined ? { label: `${resolvedTitle.text} — ${navigation.aria}`, onClick: navigation.go } : undefined}
-      error={isError}
-      summary={displaySummary}
+      title={resolvedTitle.text} icon="bot" stacked disclosure={props.disclosure} navigation={navigation} error={isError} summary={displaySummary}
       badges={!isLatest ? <Badge tone="neutral">{t(COPY.resumedBelow)}</Badge> : undefined}
       secondary={hasSecondary ? (
         <>
           {idTag ? <span className="tabular-nums" title={idTag}>{idTag}</span> : null}
-          {childId !== undefined && childSummary?.profileId ? (
-            <Badge tone="neutral" title={`@${childSummary.profileId}`}>{`@${childSummary.profileId}`}</Badge>
-          ) : null}
-          <ModelBadge model={subagentModelSpec?.model} thinkingLevel={subagentModelSpec?.thinkingLevel} />
-          {worktreeBranch !== undefined ? (
-            <Badge
-              tone="neutral"
-              icon="git-branch"
-              className={`wf-wt-badge${worktreeIsManaged ? ' wf-wt-badge-compact' : ''}`}
-              title={worktreeTooltip}
-              aria-label={worktreeTooltip}
-            >
-              {!worktreeIsManaged ? <span className="wf-wt-branch">{worktreeBranch}</span> : null}
+          {childId !== undefined && childSummary?.profileId ? <Badge tone="neutral" title={`@${childSummary.profileId}`}>{`@${childSummary.profileId}`}</Badge> : null}
+          <ModelBadge model={modelSpec?.model} thinkingLevel={modelSpec?.thinkingLevel} />
+          {worktree ? (
+            <Badge tone="neutral" icon="git-branch" className={`wf-wt-badge${worktreeIsManaged ? ' wf-wt-badge-compact' : ''}`} title={worktreeTooltip} aria-label={worktreeTooltip}>
+              {!worktreeIsManaged ? <span className="wf-wt-branch">{worktree.branch}</span> : null}
             </Badge>
           ) : null}
         </>
       ) : undefined}
-      statusLight={<StatusLight status={executionLightStatus(status)} label={displayStatusLabel} />}
+      statusLight={<StatusDot status={status} label={isRunningInBg ? t(COPY.backgroundRunning) : statusLabel(status, locale)} />}
       trailing={<ElapsedClock active={isActive} startedAt={liveStartAt} settledMs={settledMs} />}
-      actions={execMeta?.worktree !== undefined || externalExecutionId !== undefined ? (
+      actions={worktree || externalExecId ? (
         <>
-          {execMeta?.worktree !== undefined ? (
-            <TimelineRowAction>
-              <PluginSlot
-                name="worktree-trace-inspect"
-                inline
-                slotProps={{
-                  worktree: {
-                    path: execMeta.worktree.path,
-                    branch: execMeta.worktree.branch,
-                    ...(execMeta.worktree.id !== undefined ? { id: execMeta.worktree.id } : {}),
-                  },
-                  ...(traceNodeId !== undefined ? { nodeId: traceNodeId } : {}),
-                  parentConversationId: viewerConversationId,
-                }}
-              />
-            </TimelineRowAction>
-          ) : null}
-          {externalExecutionId !== undefined ? (
-            <TimelineRowAction>
-              <PluginSlot
-                name="external-execution-inspect"
-                inline
-                slotProps={{
-                  executionId: externalExecutionId,
-                  ...(externalAgentType !== undefined ? { agentType: externalAgentType } : {}),
-                  label: resolvedTitle.text,
-                  ...(traceNodeId !== undefined ? { nodeId: traceNodeId } : {}),
-                  status,
-                  surface: 'trace',
-                }}
-              />
-            </TimelineRowAction>
-          ) : null}
+          {worktree ? <TimelineRowAction><WorktreeSlots worktree={worktree} nodeId={traceNodeId} parentConversationId={viewerConvId} trace /></TimelineRowAction> : null}
+          {externalExecId ? <TimelineRowAction><ExternalExecutionSlot executionId={externalExecId} agentType={externalAgentType} label={resolvedTitle.text} nodeId={traceNodeId} status={status} surface="trace" /></TimelineRowAction> : null}
         </>
       ) : undefined}
     />
   )
 }
 
-// ---------------------------------------------------------------------------
-// 2. WorkflowToolView (`SubagentWorkflow` tool call)
-// ---------------------------------------------------------------------------
-
 export function WorkflowToolView(props: ToolViewProps): ReactNode {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
-  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-  const conversations = useConversations()
-  const viewerConversationId = props.conversationId ?? ctx.conversationId
-  const { runs } = useWorkflowRunsDoc(viewerConversationId)
-
+  const ctx = usePluginContext(), { locale, t } = useT(), conversations = useConversations()
+  const viewerConvId = props.conversationId ?? ctx.conversationId, { runs } = useWorkflowRunsDoc(viewerConvId)
   const presentationMeta = useMemo(() => readToolPresentationMeta(props), [props])
-  const run = useMemo(
-    () =>
-      viewerConversationId !== undefined
-        ? resolveWorkflowRunForTool({ callId: props.callId, presentationMeta }, viewerConversationId, runs)
-        : undefined,
-    [props.callId, presentationMeta, viewerConversationId, runs],
-  )
-
+  const run = useMemo(() => (viewerConvId !== undefined ? resolveWorkflowRunForTool({ callId: props.callId, presentationMeta }, viewerConvId, runs) : undefined), [props.callId, presentationMeta, viewerConvId, runs])
   const subtree = useMemo(() => {
-    if (run === undefined) return aggregateExecutionNodes([])
-    if (viewerConversationId !== undefined && conversations.length > 0) {
-      const tree = buildExecutionTree({ rootConversationId: viewerConversationId, conversations, runs })
-      const matched = tree.find((n) => n.kind === 'workflow' && n.run?.id === run.id)
-      if (matched !== undefined) return aggregateExecutionNodes(matched.children)
+    if (!run) return aggregateExecutionNodes([])
+    if (viewerConvId !== undefined && conversations.length > 0) {
+      const matched = buildExecutionTree({ rootConversationId: viewerConvId, conversations, runs }).find((n) => n.kind === 'workflow' && n.run?.id === run.id)
+      if (matched) return aggregateExecutionNodes(matched.children)
     }
     return aggregateExecutionNodes(buildLeafNodesForRun(run))
-  }, [run, viewerConversationId, conversations, runs])
+  }, [run, viewerConvId, conversations, runs])
 
-  const status: ExecutionStatus = useMemo(() => {
-    if (run !== undefined) return effectiveRunStatus(run, subtree)
-    if (props.status === 'error') return 'error'
-    if (props.status === 'running' || isBackgroundWorkflowResultHandle(presentationMeta)) return 'working'
-    return 'done'
-  }, [run, subtree, props.status, presentationMeta])
+  const status: ExecutionStatus = useMemo(() => (run ? effectiveRunStatus(run, subtree) : props.status === 'error' ? 'error' : props.status === 'running' || isBackgroundWorkflowResultHandle(presentationMeta) ? 'working' : 'done'), [run, subtree, props.status, presentationMeta])
+  useToolActivity(props.callId, run ? run.status === 'running' : props.status === 'running')
 
-  const toolActive = run !== undefined ? run.status === 'running' : props.status === 'running'
-  useToolActivity(props.callId, toolActive)
-
-  const isBgHandle = run === undefined && isBackgroundWorkflowResultHandle(presentationMeta)
-  const title = run !== undefined ? resolveRunDisplayName(run) : resolveWorkflowToolFallbackLabel(props.input, locale, presentationMeta)
+  const isBgHandle = !run && isBackgroundWorkflowResultHandle(presentationMeta)
+  const title = run ? resolveRunDisplayName(run) : resolveWorkflowToolFallbackLabel(props.input, locale, presentationMeta)
   const isError = status === 'error' || status === 'aborted' || props.status === 'error'
-  const resultText = typeof props.result === 'string' ? props.result : undefined
-
-  const activeNode = run?.nodes?.find((n) => n.status === 'running')
   const summaryText =
-    isError && (run?.error?.trim() || resultText?.trim())
-      ? cleanInlineMarkdown((run?.error ?? resultText ?? '').split(/\r?\n/, 1)[0] ?? '')
-      : activeNode?.label
-        ? activeNode.label
-        : isBgHandle
-          ? t(COPY.backgroundDispatched)
-          : undefined
-
-  const totalNodes = run?.nodes?.length ?? 0
-  const doneNodes = run?.nodes?.filter((n) => n.status === 'done').length ?? 0
-
-  // 无 run（引擎尚未建出关联记录）时行壳为非交互元素，原始入参/返回经宿主行首 chevron 的 IO 面板查看。
-  const navigation = run !== undefined
-    ? { go: () => ctx.openWorkbench('tasks', { runId: run.id }), aria: traceOpenWorkbenchRunLabel(run.id, locale) }
-    : undefined
+    isError && (run?.error?.trim() || (typeof props.result === 'string' && props.result.trim()))
+      ? cleanFirstLine(run?.error ?? (typeof props.result === 'string' ? props.result : undefined))
+      : run?.nodes?.find((n) => n.status === 'running')?.label || (isBgHandle ? t(COPY.backgroundDispatched) : undefined)
 
   return (
     <TimelineRow
-      title={title}
-      icon="workflow"
-      stacked
-      disclosure={props.disclosure}
-      navigation={navigation !== undefined ? { label: `${title} — ${navigation.aria}`, onClick: navigation.go } : undefined}
-      error={isError}
-      summary={summaryText}
-      badges={totalNodes > 0 ? <Badge tone="neutral" mono>{`${doneNodes}/${totalNodes}`}</Badge> : undefined}
-      statusLight={<StatusLight status={executionLightStatus(status)} label={statusLabel(status, locale)} />}
-      trailing={
-        run !== undefined ? (
-          <WorkflowTimingClock run={run} />
-        ) : (
-          <ElapsedClock
-            active={props.status === 'running' && !isBgHandle}
-            startedAt={props.startedAt}
-            settledMs={!isBgHandle ? props.durationMs : undefined}
-          />
-        )
-      }
+      title={title} icon="workflow" stacked disclosure={props.disclosure} error={isError} summary={summaryText}
+      navigation={run ? { label: `${title} — ${traceOpenWorkbenchRunLabel(run.id, locale)}`, onClick: () => ctx.openWorkbench('tasks', { runId: run.id }) } : undefined}
+      badges={<ProgressBadge done={run?.nodes?.filter((n) => n.status === 'done').length ?? 0} total={run?.nodes?.length ?? 0} mono />}
+      statusLight={<StatusDot status={status} />}
+      trailing={run ? <WorkflowTimingClock run={run} /> : <ElapsedClock active={props.status === 'running' && !isBgHandle} startedAt={props.startedAt} settledMs={!isBgHandle ? props.durationMs : undefined} />}
     />
   )
 }
 
-// ---------------------------------------------------------------------------
-// 3. BackgroundReportCard (`helmx.input` background settlement receipt)
-// ---------------------------------------------------------------------------
-
-function ReportExpandedBody(props: {
-  view: BackgroundReportView
-  conversationId?: number
-  onOpenChild?: () => void
-}): ReactNode {
-  const locale = usePluginLocale()
-  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-  const { view, onOpenChild } = props
+function ReportExpandedBody({ view, conversationId, onOpenChild }: { view: BackgroundReportView; conversationId?: number; onOpenChild?: () => void }): ReactNode {
+  const { t } = useT()
+  const childLabel = view.executionConversationId !== undefined ? (view.name ? `${view.name} (#${view.executionConversationId})` : `#${view.executionConversationId}`) : ''
   const kvItems: Array<{ key: ReactNode; value: ReactNode }> = [
     ...(view.name !== undefined ? [{ key: t(COPY.reportKvName), value: view.name }] : []),
-    { key: t(COPY.reportKvRunId), value: <span className="mono">{view.runId}</span> },
-    ...(view.createdAt !== undefined
-      ? [{ key: t(COPY.reportKvDeliveredAt), value: <span className="tabular-nums">{formatCompactTimestamp(view.createdAt)}</span> }]
-      : []),
-    {
-      key: t(COPY.reportKvKind),
-      value: t(view.kind === 'subagent_report' ? COPY.subagentLabel : COPY.workflowLabel),
-    },
-    ...(view.executionConversationId !== undefined
-      ? [
-          {
-            key: t(COPY.reportKvSubagent),
-            value: onOpenChild ? (
-              <Button variant="ghost" size="xs" onClick={onOpenChild}>
-                {view.name ? `${view.name} (#${view.executionConversationId})` : `#${view.executionConversationId}`}
-              </Button>
-            ) : (
-              <span>{view.name ? `${view.name} (#${view.executionConversationId})` : `#${view.executionConversationId}`}</span>
-            ),
-          },
-        ]
-      : []),
+    { key: t(COPY.kvRunId), value: <span className="mono">{view.runId}</span> },
+    ...(view.createdAt !== undefined ? [{ key: t(COPY.reportKvDeliveredAt), value: <span className="tabular-nums">{formatCompactTimestamp(view.createdAt)}</span> }] : []),
+    { key: t(COPY.reportKvKind), value: t(view.kind === 'subagent_report' ? COPY.subagentLabel : COPY.workflowLabel) },
+    ...(view.executionConversationId !== undefined ? [{ key: t(COPY.subagentLabel), value: onOpenChild ? <Button variant="ghost" size="xs" onClick={onOpenChild}>{childLabel}</Button> : <span>{childLabel}</span> }] : []),
   ]
-
   return (
     <>
       <KvGrid items={kvItems} />
-      {view.error ? (
-        <Callout tone={view.status === 'aborted' ? 'warn' : 'err'}>{view.error}</Callout>
-      ) : null}
-      {view.hasResult ? (
-        <div className="wf-detail-block flex-col gap-1">
-          <div className="trace-section-label">{t(COPY.reportResultSection)}</div>
-          {typeof view.result === 'string' ? (
-            <MarkdownView
-              text={view.result}
-              conversationId={props.conversationId}
-              className="wf-result-markdown"
-            />
-          ) : (
-            <pre className="code-block-pre wf-pre">
-              <code>{JSON.stringify(view.result, null, 2)}</code>
-            </pre>
-          )}
-        </div>
-      ) : (
-        <div className="text-muted">{t(COPY.reportNoResult)}</div>
-      )}
+      {view.error ? <Callout tone={view.status === 'aborted' ? 'warn' : 'err'}>{view.error}</Callout> : null}
+      {view.hasResult ? <DetailBlock label={t(COPY.reportResultSection)}><MarkdownOrCode value={view.result} conversationId={conversationId} /></DetailBlock> : <div className="text-muted">{t(COPY.reportNoResult)}</div>}
       {view.otherRunningTasks.length > 0 ? (
-        <div className="wf-detail-block flex-col gap-1">
-          <div className="trace-section-label">{t(COPY.reportOtherTasks)}</div>
+        <DetailBlock label={t(COPY.reportOtherTasks)}>
           <div className="wf-report-tasks flex-row flex-wrap">
             {view.otherRunningTasks.map((task) => (
               <Badge key={task.runId} tone="neutral" className="wf-report-task-item">
@@ -530,181 +187,77 @@ function ReportExpandedBody(props: {
               </Badge>
             ))}
           </div>
-        </div>
+        </DetailBlock>
       ) : null}
     </>
   )
 }
 
 export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
-  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+  const ctx = usePluginContext(), { locale, t } = useT(), bodyId = useId()
   const view = useMemo(() => parseBackgroundReportEntry(props.entry), [props.entry])
   const [open, setOpen] = useState(() => isBackgroundReportDefaultOpen(view))
-  const bodyId = useId()
-  const viewerConversationId = props.conversationId ?? ctx.conversationId
-  const { runs } = useWorkflowRunsDoc(viewerConversationId)
-
+  const { runs } = useWorkflowRunsDoc(props.conversationId ?? ctx.conversationId)
   const convId = view.invalid ? undefined : view.executionConversationId
-  const backgroundRun = useMemo(() => {
-    if (view.invalid || convId !== undefined) return undefined
-    return runs.find((r) => r.id === view.runId)
-  }, [view, convId, runs])
-  const externalNode = !view.invalid && view.kind === 'subagent_report' && convId === undefined
-    ? backgroundRun?.nodes?.[0]
-    : undefined
-  const externalExecutionId = externalNode?.executionId
-  const externalAgentType = externalNode?.agentType
-  const externalNodeId = externalNode?.nodeId
-
+  const extNode = !view.invalid && view.kind === 'subagent_report' && convId === undefined ? runs.find((r) => r.id === view.runId)?.nodes?.[0] : undefined
   const reportName = view.invalid ? undefined : view.name
-  const isFailure = !view.invalid && (view.status === 'failed' || view.status === 'aborted')
-  const title = view.invalid
-    ? t(COPY.reportInvalidTitle)
-    : view.kind === 'subagent_report'
-      ? t(COPY.reportSubagentTitle)
-      : t(COPY.reportWorkflowTitle)
-  const preview = view.invalid ? t(COPY.reportInvalidPreview) : backgroundReportPreview(view, 120)
-  const rowTitle = reportName
-    ? `${title} · ${reportName}`
-    : convId !== undefined
-      ? `${title} #${convId}`
-      : title
-
-  const navigation = convId !== undefined
-    ? {
-        label: `${rowTitle} — ${traceOpenChildLabel(convId, locale)}`,
-        onClick: () => ctx.openConversationDrawer(convId),
-      }
-    : undefined
+  const title = t(view.invalid ? COPY.reportInvalidTitle : view.kind === 'subagent_report' ? COPY.reportSubagentTitle : COPY.reportWorkflowTitle)
+  const rowTitle = reportName ? `${title} · ${reportName}` : convId !== undefined ? `${title} #${convId}` : title
 
   return (
     <div>
       <TimelineRow
-        title={rowTitle}
-        icon={!view.invalid && view.kind === 'workflow_report' ? 'workflow' : 'bot'}
-        stacked
-        error={isFailure || view.invalid}
-        summary={preview}
+        title={rowTitle} icon={!view.invalid && view.kind === 'workflow_report' ? 'workflow' : 'bot'} stacked
+        error={view.invalid || view.status === 'failed' || view.status === 'aborted'}
+        summary={view.invalid ? t(COPY.reportInvalidPreview) : backgroundReportPreview(view, 120)}
         secondary={reportName && convId !== undefined ? <span className="wf-trace-id">#{convId}</span> : undefined}
-        disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((value) => !value) }}
-        navigation={navigation}
-        statusLight={view.invalid ? (
-          <StatusLight status="failed" label={t(COPY.reportInvalidBadge)} />
-        ) : <StatusLight status={view.status} label={runStatusLabel(view.status, locale)} />}
-        actions={(
+        disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((v) => !v) }}
+        navigation={convId !== undefined ? { label: `${rowTitle} — ${traceOpenChildLabel(convId, locale)}`, onClick: () => ctx.openConversationDrawer(convId) } : undefined}
+        statusLight={view.invalid ? <StatusLight status="failed" label={t(COPY.corruptedBadge)} /> : <StatusLight status={view.status} label={runStatusLabel(view.status, locale)} />}
+        actions={
           <>
-            {externalExecutionId !== undefined ? (
-              <TimelineRowAction>
-                <PluginSlot
-                  name="external-execution-inspect"
-                  inline
-                  slotProps={{
-                    executionId: externalExecutionId,
-                    ...(externalAgentType !== undefined ? { agentType: externalAgentType } : {}),
-                    label: rowTitle,
-                    ...(externalNodeId !== undefined ? { nodeId: externalNodeId } : {}),
-                    ...(view.invalid ? {} : { status: view.status }),
-                    surface: 'trace',
-                  }}
-                />
-              </TimelineRowAction>
-            ) : null}
+            {extNode?.executionId ? <TimelineRowAction><ExternalExecutionSlot executionId={extNode.executionId} agentType={extNode.agentType} label={rowTitle} nodeId={extNode.nodeId} status={view.invalid ? undefined : view.status} surface="trace" /></TimelineRowAction> : null}
             <TimelineRowAction><CopyButton text={view.rawText} /></TimelineRowAction>
           </>
-        )}
+        }
       />
-
-      <TraceExpandedCardBody
-        id={bodyId}
-        open={open}
-        invalid={view.invalid ? { callout: t(COPY.reportInvalidCallout), rawText: view.rawText } : undefined}
-      >
-        {!view.invalid ? (
-          <ReportExpandedBody
-            view={view}
-            conversationId={convId ?? props.conversationId ?? ctx.conversationId}
-            onOpenChild={convId !== undefined ? () => ctx.openConversationDrawer(convId) : undefined}
-          />
-        ) : null}
+      <TraceExpandedCardBody id={bodyId} open={open} invalid={view.invalid ? { callout: t(COPY.reportInvalidCallout), rawText: view.rawText } : undefined}>
+        {!view.invalid ? <ReportExpandedBody view={view} conversationId={convId ?? props.conversationId ?? ctx.conversationId} onOpenChild={convId !== undefined ? () => ctx.openConversationDrawer(convId) : undefined} /> : null}
       </TraceExpandedCardBody>
     </div>
   )
 }
 
-// ---------------------------------------------------------------------------
-// 4. SubagentSteerCard (`helmx.input` parent-to-subagent steering guidance)
-// ---------------------------------------------------------------------------
-
 export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
-  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+  const ctx = usePluginContext(), { locale, t } = useT(), bodyId = useId()
   const view = useMemo(() => parseSubagentSteerEntry(props.entry), [props.entry])
   const [open, setOpen] = useState(() => view.invalid)
-  const bodyId = useId()
-
   const parentConvId = view.invalid ? undefined : view.parentConversationId
-  const title = view.invalid ? t(COPY.steerInvalidTitle) : t(COPY.steerCardTitle)
-  const preview = view.invalid ? t(COPY.steerInvalidPreview) : subagentSteerPreview(view, 120)
+  const title = t(view.invalid ? COPY.steerInvalidTitle : COPY.steerCardTitle)
   const rowTitle = parentConvId !== undefined ? `${title} #${parentConvId}` : title
-
-  const kvItems: Array<{ key: ReactNode; value: ReactNode }> = view.invalid
-    ? []
-    : [
-        { key: t(COPY.steerKvRunId), value: <span className="mono">{view.runId}</span> },
-        ...(parentConvId !== undefined
-          ? [
-              {
-                key: t(COPY.steerKvParent),
-                value: (
-                  <Button variant="ghost" size="xs" onClick={() => ctx.openConversationDrawer(parentConvId)}>
-                    {`#${parentConvId}`}
-                  </Button>
-                ),
-              },
-            ]
-          : []),
-        ...(view.createdAt !== undefined
-          ? [{ key: t(COPY.steerKvDeliveredAt), value: <span className="tabular-nums">{formatCompactTimestamp(view.createdAt)}</span> }]
-          : []),
-      ]
-
+  const kvItems: Array<{ key: ReactNode; value: ReactNode }> = view.invalid ? [] : [
+    { key: t(COPY.kvRunId), value: <span className="mono">{view.runId}</span> },
+    ...(parentConvId !== undefined ? [{ key: t(COPY.steerKvParent), value: <Button variant="ghost" size="xs" onClick={() => ctx.openConversationDrawer(parentConvId)}>{`#${parentConvId}`}</Button> }] : []),
+    ...(view.createdAt !== undefined ? [{ key: t(COPY.steerKvDeliveredAt), value: <span className="tabular-nums">{formatCompactTimestamp(view.createdAt)}</span> }] : []),
+  ]
   return (
     <div>
       <TimelineRow
-        title={title}
-        icon="corner-down-right"
-        stacked
-        error={view.invalid}
-        summary={preview}
+        title={title} icon="corner-down-right" stacked error={view.invalid}
+        summary={view.invalid ? t(COPY.steerInvalidPreview) : subagentSteerPreview(view, 120)}
         secondary={parentConvId !== undefined ? <span className="wf-trace-id">#{parentConvId}</span> : undefined}
-        disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((value) => !value) }}
-        navigation={parentConvId !== undefined ? {
-          label: `${rowTitle} — ${traceOpenParentLabel(parentConvId, locale)}`,
-          onClick: () => ctx.openConversationDrawer(parentConvId),
-        } : undefined}
-        statusLight={view.invalid ? <StatusLight status="failed" label={t(COPY.steerInvalidBadge)} /> : undefined}
+        disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((v) => !v) }}
+        navigation={parentConvId !== undefined ? { label: `${rowTitle} — ${traceOpenParentLabel(parentConvId, locale)}`, onClick: () => ctx.openConversationDrawer(parentConvId) } : undefined}
+        statusLight={view.invalid ? <StatusLight status="failed" label={t(COPY.corruptedBadge)} /> : undefined}
         actions={<TimelineRowAction><CopyButton text={view.invalid ? view.rawText : view.guidance} /></TimelineRowAction>}
       />
-
-      <TraceExpandedCardBody
-        id={bodyId}
-        open={open}
-        invalid={view.invalid ? { callout: t(COPY.steerInvalidCallout), rawText: view.rawText } : undefined}
-      >
+      <TraceExpandedCardBody id={bodyId} open={open} invalid={view.invalid ? { callout: t(COPY.steerInvalidCallout), rawText: view.rawText } : undefined}>
         {!view.invalid ? (
           <>
             <KvGrid items={kvItems} />
-            <div className="wf-detail-block flex-col gap-1">
-              <div className="trace-section-label">{t(COPY.steerGuidanceSection)}</div>
-              <MarkdownView
-                text={view.guidance}
-                conversationId={props.conversationId ?? ctx.conversationId}
-                className="wf-result-markdown"
-              />
-            </div>
+            <DetailBlock label={t(COPY.steerGuidanceSection)}>
+              <MarkdownView text={view.guidance} conversationId={props.conversationId ?? ctx.conversationId} className="wf-result-markdown" />
+            </DetailBlock>
           </>
         ) : null}
       </TraceExpandedCardBody>
@@ -712,79 +265,35 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
   )
 }
 
-// ---------------------------------------------------------------------------
-// 5. WorkflowSwitchModelToolView (`workflow_switch_model` tool call)
-// ---------------------------------------------------------------------------
+const APPLIED_MODE_COPY = { live: COPY.switchModelAppliedLive, restarted: COPY.switchModelAppliedRestarted, idle: COPY.switchModelAppliedIdle } as const
 
 export function WorkflowSwitchModelToolView(props: ToolViewProps): ReactNode {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
-  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-
-  const presentationMeta = useMemo(() => readToolPresentationMeta(props), [props])
+  const ctx = usePluginContext(), { locale, t } = useT()
+  const meta = useMemo(() => readToolPresentationMeta(props), [props])
   const inputRec = useMemo(() => asPlainRecord(props.input), [props.input])
+  const metaOrInput = (k: string) => (meta ? inspectString(meta, k) : undefined) ?? (inputRec ? inspectString(inputRec, k) : undefined)
 
-  const metaOrInputStr = (key: string): string | undefined =>
-    (presentationMeta !== undefined ? inspectString(presentationMeta, key) : undefined) ??
-    (inputRec !== undefined ? inspectString(inputRec, key) : undefined)
-  const targetConvId = safeInt(presentationMeta?.['conversationId']) ?? safeInt(inputRec?.['conversationId'])
-  const targetRunId = metaOrInputStr('runId')
-  const model = metaOrInputStr('model')
-  const effort = metaOrInputStr('effort')
-  const appliedMode =
-    presentationMeta?.['appliedMode'] === 'live' ||
-    presentationMeta?.['appliedMode'] === 'restarted' ||
-    presentationMeta?.['appliedMode'] === 'idle'
-      ? presentationMeta['appliedMode']
-      : undefined
-
-  const isRunning = props.status === 'running'
-  const isError = props.status === 'error' || props.isError === true
+  const targetConvId = safeInt(meta?.['conversationId']) ?? safeInt(inputRec?.['conversationId'])
+  const targetRunId = metaOrInput('runId'), model = metaOrInput('model'), effort = metaOrInput('effort')
+  const rawMode = meta?.['appliedMode']
+  const modeLabel = rawMode === 'live' || rawMode === 'restarted' || rawMode === 'idle' ? t(APPLIED_MODE_COPY[rawMode]) : undefined
+  const isRunning = props.status === 'running', isError = props.status === 'error' || props.isError === true
   useToolActivity(props.callId, isRunning)
 
-  const resultText = typeof props.result === 'string' ? props.result : undefined
-  const errorLine =
-    isError && resultText?.trim() ? cleanInlineMarkdown(resultText.split(/\r?\n/, 1)[0] ?? '') : undefined
-  const modeLabel =
-    appliedMode === 'live'
-      ? t(COPY.switchModelAppliedLive)
-      : appliedMode === 'restarted'
-        ? t(COPY.switchModelAppliedRestarted)
-        : appliedMode === 'idle'
-          ? t(COPY.switchModelAppliedIdle)
-          : undefined
-  const targetLabel = targetConvId !== undefined ? `#${targetConvId}` : targetRunId
-  const displaySummary = isError && errorLine
-    ? errorLine
-    : [targetLabel, modeLabel].filter(Boolean).join(' · ') || undefined
-
+  const errorLine = isError ? cleanFirstLine(typeof props.result === 'string' ? props.result : undefined) : undefined
   const title = t(COPY.switchModelTitle)
-  const navigation =
-    targetConvId !== undefined
-      ? {
-          label: `${title} — ${traceOpenChildLabel(targetConvId, locale)}`,
-          onClick: () => ctx.openConversationDrawer(targetConvId),
-        }
-      : targetRunId !== undefined
-        ? {
-            label: `${title} — ${traceOpenWorkbenchRunLabel(targetRunId, locale)}`,
-            onClick: () => ctx.openWorkbench('tasks', { runId: targetRunId }),
-          }
-        : undefined
-
   const lightStatus: ExecutionStatus = isRunning ? 'working' : isError ? 'error' : 'done'
 
   return (
     <TimelineRow
-      title={title}
-      icon="sliders"
-      stacked
-      disclosure={props.disclosure}
-      navigation={navigation}
-      error={isError}
-      summary={displaySummary}
+      title={title} icon="sliders" stacked disclosure={props.disclosure} error={isError}
+      summary={errorLine ?? ([targetConvId !== undefined ? `#${targetConvId}` : targetRunId, modeLabel].filter(Boolean).join(' · ') || undefined)}
       secondary={model !== undefined ? <ModelBadge model={model} thinkingLevel={effort} /> : undefined}
-      statusLight={<StatusLight status={executionLightStatus(lightStatus)} label={statusLabel(lightStatus, locale)} />}
+      navigation={
+        targetConvId !== undefined ? { label: `${title} — ${traceOpenChildLabel(targetConvId, locale)}`, onClick: () => ctx.openConversationDrawer(targetConvId) }
+          : targetRunId !== undefined ? { label: `${title} — ${traceOpenWorkbenchRunLabel(targetRunId, locale)}`, onClick: () => ctx.openWorkbench('tasks', { runId: targetRunId }) } : undefined
+      }
+      statusLight={<StatusDot status={lightStatus} />}
       trailing={<ElapsedClock active={isRunning} startedAt={props.startedAt} settledMs={props.durationMs} />}
     />
   )

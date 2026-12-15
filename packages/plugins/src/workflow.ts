@@ -1,14 +1,9 @@
 /**
  * builtin:workflow — Deterministic multi-agent orchestration & subagent plugin.
- *
- * Layered internal architecture (zero static dependency on sibling builtin:worktree):
- * - ./workflow/dsl/    — Pure JS DSL runtime, metadata extractor, canonical JSONL journal & worker
- * - ./workflow/runs/   — KV RunHeader + lazy RunDetail repository, RunCoordinator, StartupRecovery, library & presets
- * - ./workflow/{depth,projection,background,steer,lineage,switch-model,hooks,tools,actions,ui}.ts — Plugin adapters
- * - ./workflow/client/ — React UI surfaces (timelineRenderer / toolView / slot / workbenchPanel / screen)
  */
 import { availableParallelism } from 'node:os'
 import {
+  COMPOSER_DOCK_SLOT,
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
@@ -17,7 +12,6 @@ import {
   type HelmxPluginContext,
   type PluginDefinition,
   type PluginSearchProvider,
-  type PluginSkillAsset,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import {
@@ -40,86 +34,32 @@ import {
   type WorkflowRunsSignalDocState,
 } from './contracts.js'
 import { registerWorkflowActions, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from './workflow/actions.js'
-import { createBackgroundPolicy, createBackgroundReporter } from './workflow/background.js'
-import { createManagedSubagentRegistry, type ManagedSubagentEntry } from './workflow/depth.js'
+import { BACKGROUND_REPORT_RENDERER, createBackgroundPolicy, createBackgroundReporter } from './workflow/background.js'
 import { InflightSubagentRegistry } from './workflow/dispatch-core.js'
 import {
+  createManagedSubagentRegistry,
   registerWorkflowHooks,
   WORKFLOW_FORKED_CONTEXT_SECTION,
   WORKFLOW_FORKED_CONTEXT_SECTION_ID,
+  type ManagedSubagentEntry,
 } from './workflow/hooks.js'
 import { createRunsProjection, type WorkflowLocalizedBadgesDocState } from './workflow/projection.js'
-import {
-  createWorkflowEngineHost,
-  isAutoRecoverEnvDisabled,
-  WorkflowService,
-  type RunHeader,
-} from './workflow/runs/index.js'
+import { createWorkflowEngineHost, isAutoRecoverEnvDisabled, WorkflowService, type RunHeader } from './workflow/runs/index.js'
 import { createWorkflowSearchProvider } from './workflow/search.js'
-import { registerWorkflowTools, WORKFLOW_DISPATCH_TOOL_NAMES } from './workflow/tools.js'
-import { registerWorkflowUi } from './workflow/ui.js'
+import { SUBAGENT_STEER_RENDERER } from './workflow/steer.js'
+import { registerWorkflowTools, SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME, WORKFLOW_DISPATCH_TOOL_NAMES } from './workflow/tools.js'
 
 export { WORKFLOW_PLUGIN_ID, WORKFLOW_SKILL_ID }
 
-function readWorkflowSkillAsset(): PluginSkillAsset {
-  return loadManagedSkillAsset({
-    pluginId: WORKFLOW_PLUGIN_ID,
-    skillId: WORKFLOW_SKILL_ID,
-    relativeDir: 'workflow/skill',
-    missingErrorCode: 'workflow_skill_asset_missing',
-    references: ['dsl.md', 'subagents.md'],
-  })
-}
-
-function registerWorkflowConfigSchema(ctx: HelmxPluginContext): void {
-  const defaultMaxConcurrentAgents = Math.max(2, Math.min(32, availableParallelism() * 2))
-  ctx.configSchema({
-    maxConcurrentAgents: {
-      type: 'number',
-      label: { en: 'Max concurrent subagents per workflow', 'zh-CN': '工作流最大并发子代理数' },
-      minimum: 1,
-      maximum: 128,
-      integer: true,
-      description: {
-        en: 'Per-run concurrent agent cap; defaults to CPU parallelism clamped to 2..32.',
-        'zh-CN': '单个工作流 Run 的并发 agent 上限，默认按 CPU 并行度计算并限制在 2..32。',
-      },
-      default: defaultMaxConcurrentAgents,
-    },
-    maxSubagentDepth: {
-      type: 'number',
-      label: { en: 'Max subagent depth', 'zh-CN': '子代理最大层级' },
-      minimum: 1,
-      maximum: HARD_MAX_SUBAGENT_DEPTH,
-      integer: true,
-      description: {
-        en: `Integer 1..${HARD_MAX_SUBAGENT_DEPTH}, default ${DEFAULT_MAX_SUBAGENT_DEPTH}. The main conversation is depth 0; changes affect newly spawned task trees while existing ones keep their ceiling.`,
-        'zh-CN': `1..${HARD_MAX_SUBAGENT_DEPTH} 的整数，默认 ${DEFAULT_MAX_SUBAGENT_DEPTH}。主会话为第 0 层；变更影响新派生的任务树，现有任务沿用其上限。`,
-      },
-      default: DEFAULT_MAX_SUBAGENT_DEPTH,
-    },
-    autoRecoverOnRestart: {
-      type: 'boolean',
-      label: { en: 'Auto-recover tasks on restart', 'zh-CN': '重启自动恢复任务' },
-      description: {
-        en: 'Automatically suspend and recover in-flight workflows and background subagents in place across Hub restarts; set to false to abort interrupted tasks on shutdown (can also be temporarily disabled via HELMX_AUTO_RECOVER=0).',
-        'zh-CN': 'Hub 重启后自动原位恢复或挂起在途工作流与后台子代理；设为 false 时回退重启中止收敛模式（也可设环境变量 HELMX_AUTO_RECOVER=0 临时关闭）。',
-      },
-      default: true,
-    },
-  })
-}
+const WORKFLOW_LIBRARY_SCREEN_ID = 'library' as const
 
 function readIntConfig(ctx: HelmxPluginContext, key: string, min: number, max: number, fallback: number): number {
   const raw = ctx.getConfig()[key]
   if (raw === undefined) return fallback
   if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < min || raw > max) {
-    throw new HelmxError(
-      'validation_error',
-      `builtin:workflow 配置 ${key} 非法：${JSON.stringify(raw)}（需 ${min}..${max} 的整数）`,
-      500,
-      { configured: raw },
-    )
+    throw new HelmxError('validation_error', `builtin:workflow 配置 ${key} 非法：${JSON.stringify(raw)}（需 ${min}..${max} 的整数）`, 500, {
+      configured: raw,
+    })
   }
   return raw
 }
@@ -128,18 +68,75 @@ function readAutoRecoverOnRestart(ctx: HelmxPluginContext): boolean {
   const raw = ctx.getConfig().autoRecoverOnRestart
   if (raw === undefined) return true
   if (typeof raw !== 'boolean') {
-    throw new HelmxError(
-      'validation_error',
-      `builtin:workflow 配置 autoRecoverOnRestart 非法：${JSON.stringify(raw)}（需布尔值）`,
-      500,
-      { configured: raw },
-    )
+    throw new HelmxError('validation_error', `builtin:workflow 配置 autoRecoverOnRestart 非法：${JSON.stringify(raw)}（需布尔值）`, 500, {
+      configured: raw,
+    })
   }
   return raw
 }
 
-function isEffectiveAutoRecover(ctx: HelmxPluginContext): boolean {
-  return readAutoRecoverOnRestart(ctx) && !isAutoRecoverEnvDisabled()
+function registerWorkflowUi(ctx: HelmxPluginContext): void {
+  const libraryTarget = `screen:${WORKFLOW_PLUGIN_ID}/${WORKFLOW_LIBRARY_SCREEN_ID}`
+  ctx.ui.timelineRenderer({ id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: BACKGROUND_REPORT_RENDERER }, client: { module: 'index.tsx', export: 'BackgroundReportCard' } })
+  ctx.ui.timelineRenderer({ id: 'subagent-steer', kinds: ['helmx.input'], matchMeta: { renderer: SUBAGENT_STEER_RENDERER }, client: { module: 'index.tsx', export: 'SubagentSteerCard' } })
+  ctx.ui.toolView({ id: 'subagent-card', toolNames: [SUBAGENT_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'SubagentToolView' } })
+  ctx.ui.toolView({ id: 'workflow-card', toolNames: [SUBAGENT_WORKFLOW_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'WorkflowToolView' } })
+  ctx.ui.toolView({ id: 'switch-model-card', toolNames: [WORKFLOW_SWITCH_MODEL_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'WorkflowSwitchModelToolView' } })
+  ctx.ui.slot({ id: 'active-tray', target: COMPOSER_DOCK_SLOT, client: { module: 'index.tsx', export: 'WorkflowActiveTray' } })
+  ctx.ui.workbenchPanel({
+    id: 'tasks',
+    label: { en: 'Workflows & Subagents', 'zh-CN': '工作流与子代理' },
+    icon: 'git-branch',
+    order: 10,
+    badge: { doc: WORKFLOW_RUN_BADGES_DOC, byConversationField: 'byConversation' },
+    client: { module: 'workbench.tsx', export: 'WorkflowWorkbenchPanel' },
+  })
+  ctx.ui.sidebarItem({
+    id: 'workflow-library',
+    label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
+    icon: 'workflow',
+    target: libraryTarget,
+    order: 21,
+    quickEntry: true,
+    badge: { doc: WORKFLOW_RUNS_SIGNAL_DOC, countField: 'standaloneRunningCount', toneField: 'tone' },
+  })
+  ctx.ui.screen({
+    id: WORKFLOW_LIBRARY_SCREEN_ID,
+    label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
+    description: {
+      en: 'Browse saved multi-agent workflow definitions, inspect scripts, and launch runs.',
+      'zh-CN': '浏览已保存的多智能体工作流定义、检视脚本源码并发起运行。',
+    },
+    keywords: ['workflow', 'workflows', 'library', 'template', 'subagent', 'orchestration', '工作流', '工作流库', '模板'],
+    icon: 'workflow',
+    activity: {
+      doc: WORKFLOW_RUNS_SIGNAL_DOC,
+      itemsField: 'activityItems',
+      itemParam: 'run',
+      defaultParams: { tab: 'runs' },
+      quietNotify: false,
+      markRead: { actionId: 'mark_read', itemIdParam: 'runId', allParam: 'all', tones: ['done', 'failed'] },
+    },
+    client: { module: 'library.tsx', export: 'WorkflowLibraryScreen' },
+  })
+  ctx.ui.command({
+    id: 'view-definitions',
+    title: { en: 'Show Workflow Definitions', 'zh-CN': '切换到工作流定义' },
+    description: { en: 'Switch the Workflow Library view to saved workflow definitions.', 'zh-CN': '将工作流库切换到已保存的工作流定义列表。' },
+    icon: 'workflow',
+    target: libraryTarget,
+    keywords: ['workflow', 'workflows', 'definitions', 'library', '工作流', '工作流定义', '工作流库'],
+    screenIds: [WORKFLOW_LIBRARY_SCREEN_ID],
+  })
+  ctx.ui.command({
+    id: 'view-runs',
+    title: { en: 'Show Workflow Runs', 'zh-CN': '切换到工作流运行记录' },
+    description: { en: 'Switch the Workflow Library view to workflow execution history and active runs.', 'zh-CN': '将工作流库切换到工作流运行历史与活跃任务列表。' },
+    icon: 'git-branch',
+    target: `${libraryTarget}?tab=runs`,
+    keywords: ['workflow', 'workflows', 'runs', 'history', 'tasks', '工作流', '运行记录', '历史'],
+    screenIds: [WORKFLOW_LIBRARY_SCREEN_ID],
+  })
 }
 
 export function createWorkflowPlugin(): PluginDefinition {
@@ -154,36 +151,54 @@ export function createWorkflowPlugin(): PluginDefinition {
     version: '0.1.0',
     ...resolvePluginClientAssets(WORKFLOW_PLUGIN_ID, 'workflow', 'workflow_plugin_client_missing'),
     definePlugin(ctx) {
-      const runsDoc = ctx.sessionDoc<WorkflowRunSessionDocState>(
-        WORKFLOW_RUNS_DOC,
-        { runs: [] },
-        { public: true, durable: false },
-      )
-      const badgesDoc = ctx.doc<WorkflowLocalizedBadgesDocState>(
-        WORKFLOW_RUN_BADGES_DOC,
-        { byConversation: {} },
-        { public: true, durable: false },
-      )
+      const runsDoc = ctx.sessionDoc<WorkflowRunSessionDocState>(WORKFLOW_RUNS_DOC, { runs: [] }, { public: true, durable: false })
+      const badgesDoc = ctx.doc<WorkflowLocalizedBadgesDocState>(WORKFLOW_RUN_BADGES_DOC, { byConversation: {} }, { public: true, durable: false })
       const runsSignalDoc = ctx.doc<WorkflowRunsSignalDocState>(
         WORKFLOW_RUNS_SIGNAL_DOC,
         { rev: 0, runningCount: 0, standaloneRunningCount: 0, tone: 'neutral', activityItems: [], updatedAt: 0 },
         { public: true, durable: false },
       )
-
       const runsKv = ctx.kv<RunHeader>('runs')
       const presetsKv = ctx.kv<WorkflowPreset>('presets')
-      const depthDoc = ctx.sessionDoc<ManagedSubagentEntry | null>('depth', null, {
-        public: false,
-        durable: true,
+      const depthDoc = ctx.sessionDoc<ManagedSubagentEntry | null>('depth', null, { public: false, durable: true })
+
+      const defaultConcurrency = Math.max(2, Math.min(32, availableParallelism() * 2))
+      ctx.configSchema({
+        maxConcurrentAgents: {
+          type: 'number',
+          label: { en: 'Max concurrent subagents per workflow', 'zh-CN': '工作流最大并发子代理数' },
+          minimum: 1,
+          maximum: 128,
+          integer: true,
+          description: { en: 'Per-run concurrent agent cap; defaults to CPU parallelism clamped to 2..32.', 'zh-CN': '单个工作流 Run 的并发 agent 上限，默认按 CPU 并行度计算并限制在 2..32。' },
+          default: defaultConcurrency,
+        },
+        maxSubagentDepth: {
+          type: 'number',
+          label: { en: 'Max subagent depth', 'zh-CN': '子代理最大层级' },
+          minimum: 1,
+          maximum: HARD_MAX_SUBAGENT_DEPTH,
+          integer: true,
+          description: {
+            en: `Integer 1..${HARD_MAX_SUBAGENT_DEPTH}, default ${DEFAULT_MAX_SUBAGENT_DEPTH}. The main conversation is depth 0; changes affect newly spawned task trees while existing ones keep their ceiling.`,
+            'zh-CN': `1..${HARD_MAX_SUBAGENT_DEPTH} 的整数，默认 ${DEFAULT_MAX_SUBAGENT_DEPTH}。主会话为第 0 层；变更影响新派生的任务树，现有任务沿用其上限。`,
+          },
+          default: DEFAULT_MAX_SUBAGENT_DEPTH,
+        },
+        autoRecoverOnRestart: {
+          type: 'boolean',
+          label: { en: 'Auto-recover tasks on restart', 'zh-CN': '重启自动恢复任务' },
+          description: {
+            en: 'Automatically suspend and recover in-flight workflows and background subagents in place across Hub restarts; set to false to abort interrupted tasks on shutdown (can also be temporarily disabled via HELMX_AUTO_RECOVER=0).',
+            'zh-CN': 'Hub 重启后自动原位恢复或挂起在途工作流与后台子代理；设为 false 时回退重启中止收敛模式（也可设环境变量 HELMX_AUTO_RECOVER=0 临时关闭）。',
+          },
+          default: true,
+        },
       })
 
-      const readMaxConcurrentAgents = () =>
-        readIntConfig(ctx, 'maxConcurrentAgents', 1, 128, Math.max(2, Math.min(32, availableParallelism() * 2)))
-      const readMaxSubagentDepth = () =>
-        readIntConfig(ctx, 'maxSubagentDepth', 1, HARD_MAX_SUBAGENT_DEPTH, DEFAULT_MAX_SUBAGENT_DEPTH)
-
-      registerWorkflowConfigSchema(ctx)
-      const initialConcurrency = readMaxConcurrentAgents()
+      const initialConcurrency = readIntConfig(ctx, 'maxConcurrentAgents', 1, 128, defaultConcurrency)
+      const readMaxSubagentDepth = () => readIntConfig(ctx, 'maxSubagentDepth', 1, HARD_MAX_SUBAGENT_DEPTH, DEFAULT_MAX_SUBAGENT_DEPTH)
+      const isEffectiveAutoRecover = () => readAutoRecoverOnRestart(ctx) && !isAutoRecoverEnvDisabled()
       readMaxSubagentDepth()
       readAutoRecoverOnRestart(ctx)
 
@@ -193,10 +208,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         externalDepthSources: () => ctx.consume<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID),
         externalSpawnGuards: () => ctx.consume<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID),
       })
-
-      const backgroundPolicy = createBackgroundPolicy({
-        getConversationOwnership: (id) => ctx.host.getConversationOwnership(id),
-      })
+      const backgroundPolicy = createBackgroundPolicy({ getConversationOwnership: (id) => ctx.host.getConversationOwnership(id) })
       const backgroundReporter = createBackgroundReporter({
         getConversation: (id) => ctx.host.getConversation(id),
         emitEvent: (type, payload) => ctx.host.emitEvent(type, payload),
@@ -204,7 +216,6 @@ export function createWorkflowPlugin(): PluginDefinition {
         isConversationCancelling: (id) => workflows.isConversationCancelling(id),
         listActiveRuns: () => workflows.listActiveRuns(),
       })
-
       const projection = createRunsProjection({
         runsDoc,
         badgesDoc,
@@ -218,21 +229,19 @@ export function createWorkflowPlugin(): PluginDefinition {
         kv: runsKv,
         presetsKv,
         concurrency: initialConcurrency,
-        autoRecoverOnRestart: () => isEffectiveAutoRecover(ctx),
+        autoRecoverOnRestart: isEffectiveAutoRecover,
         deferReconcile: true,
         redact: (text) => ctx.host.redact(text),
         onTakeoverUpdated: (prior) => projection.upsertRun(prior),
         host: createWorkflowEngineHost({
           host: {
-            spawnAgent: (request) => ctx.host.spawnAgent(request),
-            invokeAction: (pluginId, actionId, input, invokeContext) =>
-              ctx.host.invokeAction(pluginId, actionId, input, invokeContext),
-            prepareAction: (pluginId, actionId, input, prepareContext) =>
-              ctx.host.prepareAction(pluginId, actionId, input, prepareContext),
-            execEnv: (req, opts) => ctx.host.execEnv(req, opts),
-            executionEnv: (nodeId, cwd) => ctx.host.executionEnv(nodeId, cwd),
-            isNodeOnline: (nodeId) => ctx.host.nodeIpc.isOnline(nodeId),
-            readSkillFile: (skillId, path, options) => ctx.host.skills.readFile(skillId, path, options),
+            spawnAgent: (r) => ctx.host.spawnAgent(r),
+            invokeAction: (p, a, i, c) => ctx.host.invokeAction(p, a, i, c),
+            prepareAction: (p, a, i, c) => ctx.host.prepareAction(p, a, i, c),
+            execEnv: (r, o) => ctx.host.execEnv(r, o),
+            executionEnv: (n, c) => ctx.host.executionEnv(n, c),
+            isNodeOnline: (n) => ctx.host.nodeIpc.isOnline(n),
+            readSkillFile: (s, p, o) => ctx.host.skills.readFile(s, p, o),
             listActions: () => ctx.host.listActions(),
             getConversation: (id) => ctx.host.getConversation(id),
             createConversation: (init) => ctx.host.createConversation(init),
@@ -251,10 +260,8 @@ export function createWorkflowPlugin(): PluginDefinition {
             },
             getConversationOwnership: (id) => ctx.host.getConversationOwnership(id),
             abortConversationGuarded: (id, guard) => ctx.host.abortConversationGuarded(id, guard),
-            emitEvent(type: string, payload: unknown, options?: { broadcast?: boolean }) {
-              return ctx.host.emitEvent(type, payload, options)
-            },
-            runGate: (command, options) => ctx.host.runGate(command, options),
+            emitEvent: (type: string, payload: unknown, options?: { broadcast?: boolean }) => ctx.host.emitEvent(type, payload, options),
+            runGate: (cmd, options) => ctx.host.runGate(cmd, options),
             get isClosing() {
               return ctx.host.isClosing
             },
@@ -274,7 +281,15 @@ export function createWorkflowPlugin(): PluginDefinition {
         },
         recoveryNodeIds: () => workflows.collectRecoveryNodeIds(),
         async start() {
-          await ctx.host.skills.ensureSkill(readWorkflowSkillAsset())
+          await ctx.host.skills.ensureSkill(
+            loadManagedSkillAsset({
+              pluginId: WORKFLOW_PLUGIN_ID,
+              skillId: WORKFLOW_SKILL_ID,
+              relativeDir: 'workflow/skill',
+              missingErrorCode: 'workflow_skill_asset_missing',
+              references: ['dsl.md', 'subagents.md'],
+            }),
+          )
           await workflows.init()
           projection.sync()
         },
@@ -284,48 +299,34 @@ export function createWorkflowPlugin(): PluginDefinition {
         },
         async stop() {
           projection.beginStopping()
-          if (ctx.host.isClosing && isEffectiveAutoRecover(ctx)) await workflows.suspend()
+          if (ctx.host.isClosing && isEffectiveAutoRecover()) await workflows.suspend()
           else await workflows.close()
           await runsKv.flush()
           await presetsKv.flush()
           await depthDoc.flush()
         },
-        liveTasks() {
-          return workflows
-            .listActiveRuns()
-            .filter((r) => r.status === 'running')
-            .map((r) => `workflow:${r.id}`)
-        },
+        liveTasks: () => workflows.listActiveRuns().filter((r) => r.status === 'running').map((r) => `workflow:${r.id}`),
       })
 
-      const inflightSubagents = new InflightSubagentRegistry()
-      registerWorkflowTools(ctx, {
+      const sharedDispatchDeps = {
         workflows,
-        assertCanSpawn: (conversationId) => registry.assertCanSpawn(conversationId),
-        resolveBackground: (conversationId, explicit) => backgroundPolicy.resolveBackground(conversationId, explicit),
-        inflightSubagents,
-      })
-      ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, {
-        toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES],
-      })
+        assertCanSpawn: (id: number) => registry.assertCanSpawn(id),
+        resolveBackground: (id: number, explicit: boolean | undefined) => backgroundPolicy.resolveBackground(id, explicit),
+        inflightSubagents: new InflightSubagentRegistry(),
+      }
+      registerWorkflowTools(ctx, sharedDispatchDeps)
+      ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES] })
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, {
         toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME],
       })
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
         buildContext(input) {
           const facts = registry.depthFactsOf(input.conversation.id)
-          if (!facts.managed || !facts.forked) return []
-          return [
-            {
-              id: WORKFLOW_FORKED_CONTEXT_SECTION_ID,
-              scope: 'session_open',
-              priority: 50,
-              text: WORKFLOW_FORKED_CONTEXT_SECTION,
-            },
-          ]
+          return facts.managed && facts.forked
+            ? [{ id: WORKFLOW_FORKED_CONTEXT_SECTION_ID, scope: 'session_open', priority: 50, text: WORKFLOW_FORKED_CONTEXT_SECTION }]
+            : []
         },
       })
-
       ctx.provide<PluginSearchProvider>(
         HELMX_SEARCH_CAPABILITY_ID,
         createWorkflowSearchProvider({
@@ -335,15 +336,7 @@ export function createWorkflowPlugin(): PluginDefinition {
           redact: (text) => ctx.host.redact(text),
         }),
       )
-
-      registerWorkflowActions(ctx, {
-        workflows,
-        assertCanSpawn: (conversationId) => registry.assertCanSpawn(conversationId),
-        resolveBackground: (conversationId, explicit) => backgroundPolicy.resolveBackground(conversationId, explicit),
-        inflightSubagents,
-        projection,
-      })
-
+      registerWorkflowActions(ctx, { ...sharedDispatchDeps, projection })
       registerWorkflowUi(ctx)
     },
   }

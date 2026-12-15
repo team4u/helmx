@@ -1,11 +1,5 @@
 /**
  * Shared execution core for `builtin:workflow` single-subagent and deterministic DSL graph dispatch.
- *
- * Consumed by both:
- * - Native model tools (`ctx.tool('subagent')` & `ctx.tool('SubagentWorkflow')` in `./tools.ts`,
- *   preserving `callId` dedup, restart `reattach`, `setAbortFallback`, and `<ExecutionCard>` presentationMeta);
- * - Public `exposeToPrompt: false` actions (`builtin:workflow.subagent` & `builtin:workflow.run_graph`
- *   in `./actions.ts`, projecting parity onto `/api/mcp`, CLI, and HTTP without duplicating LLM tool prompts).
  */
 import {
   HelmxError,
@@ -27,23 +21,18 @@ import {
 } from '../contracts.js'
 import type { BackgroundPolicy } from './background.js'
 import { canonicalJsonStringify, EFFORT_LEVELS, normalizeWorkflowArgs } from './dsl/index.js'
-import {
-  WORKFLOW_SKILL_SOURCE_SCHEMA,
-  deriveSubagentNameFromPrompt,
-  type RunHeader,
-  type WorkflowService,
-} from './runs/index.js'
+import { WORKFLOW_SKILL_SOURCE_SCHEMA, deriveSubagentNameFromPrompt, type RunHeader, type WorkflowService } from './runs/index.js'
+import { compactObj } from './runs/run-repository.js'
 
-/** 插件结构化结果仅保留执行底座实际回传的字段（worktree 经业务 meta 提取）。 */
 export function executionOf(info: AgentExecutionInfo): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  if (info.nodeId !== undefined) out['nodeId'] = info.nodeId
-  if (info.conversationId !== undefined) out['conversationId'] = info.conversationId
-  if (info.executionId !== undefined) out['executionId'] = info.executionId
-  if (info.effectiveCwd !== undefined) out['effectiveCwd'] = info.effectiveCwd
   const worktree = extractWorktreeExecutionMeta(info).worktree
-  if (worktree !== undefined) out['worktree'] = { ...worktree }
-  return out
+  return compactObj({
+    nodeId: info.nodeId,
+    conversationId: info.conversationId,
+    executionId: info.executionId,
+    effectiveCwd: info.effectiveCwd,
+    worktree: worktree !== undefined ? { ...worktree } : undefined,
+  })
 }
 
 export function presentationExecutionOf(info: AgentExecutionInfo): Record<string, unknown> | undefined {
@@ -51,11 +40,11 @@ export function presentationExecutionOf(info: AgentExecutionInfo): Record<string
   const wt = full['worktree']
   if (wt !== null && typeof wt === 'object' && !Array.isArray(wt)) {
     const wtRec = wt as Record<string, unknown>
-    full['worktree'] = {
-      ...(typeof wtRec['id'] === 'string' && wtRec['id'] !== '' ? { id: wtRec['id'] } : {}),
+    full['worktree'] = compactObj({
+      id: typeof wtRec['id'] === 'string' && wtRec['id'] !== '' ? wtRec['id'] : undefined,
       path: wtRec['path'],
       branch: wtRec['branch'],
-    }
+    })
   }
   return Object.keys(full).length > 0 ? full : undefined
 }
@@ -81,27 +70,24 @@ function subagentCallSignature(input: SubagentSignatureInput, redact: (text: str
   const nonEmpty = (v: string | undefined) => (v !== undefined && v !== '' ? v : undefined)
   const nonEmptyRedacted = (v: string | undefined) => (v !== undefined && v !== '' ? redact(v) : undefined)
   const trimmedLabel = input.label?.trim() ?? ''
-  const label = trimmedLabel !== '' ? redact(trimmedLabel) : undefined
-  const attachments =
-    input.attachments !== undefined && input.attachments.length > 0
-      ? input.attachments.map((item) => redact(item))
-      : undefined
-  return canonicalJsonStringify({
-    prompt: redact(input.prompt),
-    ...(label !== undefined ? { label } : {}),
-    ...(nonEmpty(input.agentType) !== undefined ? { agentType: input.agentType } : {}),
-    ...(nonEmpty(input.nodeId) !== undefined ? { nodeId: input.nodeId } : {}),
-    ...(nonEmptyRedacted(input.cwd) !== undefined ? { cwd: nonEmptyRedacted(input.cwd) } : {}),
-    ...(input.isolation === 'worktree' ? { isolation: 'worktree' } : {}),
-    ...(input.fork === true ? { fork: true } : {}),
-    ...(nonEmpty(input.resume) !== undefined ? { resume: input.resume } : {}),
-    ...(nonEmptyRedacted(input.model) !== undefined ? { model: nonEmptyRedacted(input.model) } : {}),
-    ...(nonEmpty(input.effort) !== undefined ? { effort: input.effort } : {}),
-    ...(nonEmptyRedacted(input.gate) !== undefined ? { gate: nonEmptyRedacted(input.gate) } : {}),
-    ...(input.maxSubagentDepth !== undefined ? { maxSubagentDepth: input.maxSubagentDepth } : {}),
-    ...(input.schema !== undefined ? { schema: redactJsonValue(input.schema, redact) } : {}),
-    ...(attachments !== undefined ? { attachments } : {}),
-  })
+  return canonicalJsonStringify(
+    compactObj({
+      prompt: redact(input.prompt),
+      label: trimmedLabel !== '' ? redact(trimmedLabel) : undefined,
+      agentType: nonEmpty(input.agentType),
+      nodeId: nonEmpty(input.nodeId),
+      cwd: nonEmptyRedacted(input.cwd),
+      isolation: input.isolation === 'worktree' ? 'worktree' : undefined,
+      fork: input.fork === true ? true : undefined,
+      resume: nonEmpty(input.resume),
+      model: nonEmptyRedacted(input.model),
+      effort: nonEmpty(input.effort),
+      gate: nonEmptyRedacted(input.gate),
+      maxSubagentDepth: input.maxSubagentDepth,
+      schema: input.schema !== undefined ? redactJsonValue(input.schema, redact) : undefined,
+      attachments: input.attachments !== undefined && input.attachments.length > 0 ? input.attachments.map(redact) : undefined,
+    }),
+  )
 }
 
 export class InflightSubagentRegistry {
@@ -109,14 +95,13 @@ export class InflightSubagentRegistry {
 
   findConflict(key: string, callId: string | undefined): { callId?: string } | undefined {
     const existing = this.entries.get(key)
-    if (existing === undefined) return undefined
-    if (callId !== undefined && existing.callId === callId) return undefined
+    if (existing === undefined || (callId !== undefined && existing.callId === callId)) return undefined
     return existing.callId !== undefined ? { callId: existing.callId } : {}
   }
 
   claim(key: string, callId: string | undefined): () => void {
     const token = Symbol('subagent-claim')
-    this.entries.set(key, { token, ...(callId !== undefined ? { callId } : {}) })
+    this.entries.set(key, compactObj({ token, callId }))
     return () => {
       if (this.entries.get(key)?.token === token) this.entries.delete(key)
     }
@@ -127,24 +112,15 @@ type SubagentResumeResolution =
   | { ok: true; resume: string; inheritedAgentType?: string }
   | { ok: false; reason: string }
 
-function activeRunMatchesTarget(
-  run: ReturnType<WorkflowService['listActiveSubagentRuns']>[number],
-  target: string,
-): boolean {
-  if (run.execution?.conversationId !== undefined && String(run.execution.conversationId) === target) return true
-  if (run.childConversationIds?.some((id) => String(id) === target) === true) return true
-  if (run.execution?.executionId === target) return true
-  return run.spec.resume === target
+function activeRunMatchesTarget(run: ReturnType<WorkflowService['listActiveSubagentRuns']>[number], target: string): boolean {
+  return (
+    (run.execution?.conversationId !== undefined && String(run.execution.conversationId) === target) ||
+    run.childConversationIds?.some((id) => String(id) === target) === true ||
+    run.execution?.executionId === target ||
+    run.spec.resume === target
+  )
 }
 
-/**
- * Resolve `subagent.resume` in `builtin:workflow` without leaking `wf_*` runIds into kernel:
- * - maps settled same-conversation subagent `runId`s to `executionId` / `conversationId` (and inherits
- *   external `agentType` when omitted);
- * - explicitly rejects running runs, active target collisions, cross-conversation runs, DSL workflows,
- *   and settled runs that never established an execution handle;
- * - passes unrecognized refs (`conversationId`, `agentId`, external `executionId`) through to kernel.
- */
 function resolveSubagentResume(input: {
   rawResume: string
   conversationId: number
@@ -154,65 +130,31 @@ function resolveSubagentResume(input: {
   findRunHeader?: (runId: string) => RunHeader | undefined
   listActiveSubagentRuns?: WorkflowService['listActiveSubagentRuns']
 }): SubagentResumeResolution {
-  const {
-    rawResume,
-    conversationId,
-    callId,
-    explicitAgentType,
-    isHumanOwner,
-    findRunHeader,
-    listActiveSubagentRuns,
-  } = input
-
+  const { rawResume, conversationId, callId, explicitAgentType, isHumanOwner, findRunHeader, listActiveSubagentRuns } = input
   let normalizedResume = rawResume
   let inheritedAgentType: string | undefined
 
   const header = findRunHeader?.(rawResume)
   if (header !== undefined) {
     if (header.conversationId !== conversationId) {
-      return {
-        ok: false,
-        reason: `Run '${rawResume}' belongs to conversation ${header.conversationId}, not current conversation ${conversationId}; refusing cross-conversation resume`,
-      }
+      return { ok: false, reason: `Run '${rawResume}' belongs to conversation ${header.conversationId}, not current conversation ${conversationId}; refusing cross-conversation resume` }
     }
     if (header.kind !== 'subagent') {
-      if (header.status === 'running' || header.phase !== 'settled') {
-        return {
-          ok: false,
-          reason: `Workflow run '${header.id}' is still running; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement`,
-        }
-      }
-      return {
-        ok: false,
-        reason: `Run '${header.id}' is a DSL workflow run, not a single subagent; use SubagentWorkflow({ resumeFromRunId: "${header.id}" }) to replay from checkpoint`,
-      }
+      return header.status === 'running' || header.phase !== 'settled'
+        ? { ok: false, reason: `Workflow run '${header.id}' is still running; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement` }
+        : { ok: false, reason: `Run '${header.id}' is a DSL workflow run, not a single subagent; use SubagentWorkflow({ resumeFromRunId: "${header.id}" }) to replay from checkpoint` }
     }
     if (header.status === 'running' || header.phase !== 'settled') {
-      const steerHint =
-        isHumanOwner && header.execution?.conversationId !== undefined
-          ? '; to send mid-run guidance, use workflow_steer'
-          : ''
-      return {
-        ok: false,
-        reason: `Subagent run '${header.id}' is still running; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement${steerHint}`,
-      }
+      const steerHint = isHumanOwner && header.execution?.conversationId !== undefined ? '; to send mid-run guidance, use workflow_steer' : ''
+      return { ok: false, reason: `Subagent run '${header.id}' is still running; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement${steerHint}` }
     }
-
     const exec = header.execution
     const targetRef = exec?.executionId ?? (exec?.conversationId !== undefined ? String(exec.conversationId) : undefined)
     if (targetRef === undefined) {
-      return {
-        ok: false,
-        reason: `Subagent run '${header.id}' (${header.status}) has no resumable execution handle (child execution was never established); start a fresh subagent call instead`,
-      }
+      return { ok: false, reason: `Subagent run '${header.id}' (${header.status}) has no resumable execution handle (child execution was never established); start a fresh subagent call instead` }
     }
     normalizedResume = targetRef
-    if (
-      exec?.conversationId === undefined &&
-      exec?.executionId !== undefined &&
-      explicitAgentType === undefined &&
-      header.agentType !== undefined
-    ) {
+    if (exec?.conversationId === undefined && exec?.executionId !== undefined && explicitAgentType === undefined && header.agentType !== undefined) {
       inheritedAgentType = header.agentType
     }
   }
@@ -222,8 +164,7 @@ function resolveSubagentResume(input: {
   )
   if (activeMatch !== undefined) {
     const isNativeActive =
-      activeMatch.execution?.conversationId !== undefined ||
-      (activeMatch.execution?.executionId === undefined && /^\d+$/.test(normalizedResume))
+      activeMatch.execution?.conversationId !== undefined || (activeMatch.execution?.executionId === undefined && /^\d+$/.test(normalizedResume))
     const steerHint = isHumanOwner && isNativeActive ? '; to send mid-run guidance, use workflow_steer' : ''
     return {
       ok: false,
@@ -231,11 +172,14 @@ function resolveSubagentResume(input: {
     }
   }
 
-  return {
-    ok: true,
-    resume: normalizedResume,
-    ...(inheritedAgentType !== undefined ? { inheritedAgentType } : {}),
-  }
+  return compactObj({ ok: true as const, resume: normalizedResume, inheritedAgentType })
+}
+
+const executionBaseFields = {
+  nodeId: s.optional(s.string()),
+  conversationId: s.optional(s.number()),
+  executionId: s.optional(s.string()),
+  effectiveCwd: s.optional(s.string()),
 }
 
 export const subagentOutputSchema = s.object(
@@ -248,13 +192,8 @@ export const subagentOutputSchema = s.object(
     execution: s.optional(
       s.object(
         {
-          nodeId: s.optional(s.string()),
-          conversationId: s.optional(s.number()),
-          executionId: s.optional(s.string()),
-          effectiveCwd: s.optional(s.string()),
-          worktree: s.optional(
-            s.object({ path: s.string(), branch: s.string() }, { additionalProperties: true }),
-          ),
+          ...executionBaseFields,
+          worktree: s.optional(s.object({ path: s.string(), branch: s.string() }, { additionalProperties: true })),
         },
         { additionalProperties: true },
       ),
@@ -270,27 +209,14 @@ export const subagentPresentationMetaSchema = s.object({
   status: s.optional(s.string()),
   execution: s.optional(
     s.object({
-      nodeId: s.optional(s.string()),
-      conversationId: s.optional(s.number()),
-      executionId: s.optional(s.string()),
-      effectiveCwd: s.optional(s.string()),
-      worktree: s.optional(
-        s.object({
-          id: s.optional(s.string()),
-          path: s.string(),
-          branch: s.string(),
-        }),
-      ),
+      ...executionBaseFields,
+      worktree: s.optional(s.object({ id: s.optional(s.string()), path: s.string(), branch: s.string() })),
     }),
   ),
 })
 
 export const workflowOutputSchema = s.object(
-  {
-    ok: s.boolean(),
-    background: s.optional(s.boolean()),
-    summary: s.optional(s.unknown()),
-  },
+  { ok: s.boolean(), background: s.optional(s.boolean()), summary: s.optional(s.unknown()) },
   { additionalProperties: true },
 )
 
@@ -301,6 +227,9 @@ export const workflowPresentationMetaSchema = s.object({
   status: s.optional(s.string()),
   label: s.optional(s.string()),
 })
+
+const BACKGROUND_PARAM_DESC =
+  'Omit by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries'
 
 export const subagentInputSchema = s.object({
   prompt: s.string({ description: 'Task instructions' }),
@@ -320,25 +249,17 @@ export const subagentInputSchema = s.object({
         'Optional target compute node ID (omit to inherit current/parent node; "local" refers to the Hub process host, not the Docker host if Hub runs in a container; mutually exclusive with resume)',
     }),
   ),
-  cwd: s.optional(
-    s.string({ description: 'Absolute working directory override (never pass a manual git worktree path)' }),
-  ),
+  cwd: s.optional(s.string({ description: 'Absolute working directory override (never pass a manual git worktree path)' })),
   fork: s.optional(
     s.boolean({
       description:
         'Fork from parent context (native only; mutually exclusive with resume; defaults to leaf unless maxSubagentDepth is set)',
     }),
   ),
-  background: s.optional(
-    s.boolean({
-      description:
-        'Omit by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries',
-    }),
-  ),
+  background: s.optional(s.boolean({ description: BACKGROUND_PARAM_DESC })),
   isolation: s.optional(
     s.enum(['worktree'] as const, {
-      description:
-        'Allocate a managed Git worktree (always use this for isolated edits instead of manual git worktree add + cwd)',
+      description: 'Allocate a managed Git worktree (always use this for isolated edits instead of manual git worktree add + cwd)',
     }),
   ),
   schema: s.optional(s.anyObject({ description: 'JSON Schema for structured output' })),
@@ -355,9 +276,7 @@ export const subagentInputSchema = s.object({
         "Model override: semantic tier 'tier/<id>' (see <available_model_tiers>) or 'provider/model'; inherits tier effort unless effort is set",
     }),
   ),
-  effort: s.optional(
-    s.enum(EFFORT_LEVELS, { description: 'Reasoning effort override (overrides tier preset)' }),
-  ),
+  effort: s.optional(s.enum(EFFORT_LEVELS, { description: 'Reasoning effort override (overrides tier preset)' })),
   maxSubagentDepth: s.optional(
     s.number({
       minimum: 1,
@@ -365,35 +284,22 @@ export const subagentInputSchema = s.object({
       description: `Subtree spawn-depth ceiling (1..${HARD_MAX_SUBAGENT_DEPTH}; default ${DEFAULT_MAX_SUBAGENT_DEPTH})`,
     }),
   ),
-  attachments: s.optional(
-    s.array(s.string(), { description: 'Artifact IDs passed to the subagent' }),
-  ),
+  attachments: s.optional(s.array(s.string(), { description: 'Artifact IDs passed to the subagent' })),
 })
 
 export const workflowToolInputSchema = s.object({
   script: s.optional(s.string({ description: 'Inline DSL script source' })),
   scriptPath: s.optional(
-    s.string({
-      description: 'Script file path on the conversation node (relative paths resolve against conversation cwd)',
-    }),
+    s.string({ description: 'Script file path on the conversation node (relative paths resolve against conversation cwd)' }),
   ),
   name: s.optional(s.string({ description: 'Saved workflow name' })),
   skill: s.optional(WORKFLOW_SKILL_SOURCE_SCHEMA),
   label: s.optional(s.string({ description: 'Display label override' })),
   args: s.optional(s.unknown({ description: 'JSON input passed as args' })),
   resumeFromRunId: s.optional(s.string({ description: 'Existing runId to replay from checkpoint' })),
-  background: s.optional(
-    s.boolean({
-      description:
-        'Omit by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries',
-    }),
-  ),
+  background: s.optional(s.boolean({ description: BACKGROUND_PARAM_DESC })),
 })
 
-/**
- * Structured dispatch failure carrying both the HTTP/CLI/MCP `HelmxError` code/status
- * and the exact tool-surface message/result pair for `ctx.tool` adapters.
- */
 export class WorkflowDispatchError extends HelmxError {
   readonly toolMessage: string
   readonly toolResult: string
@@ -427,36 +333,18 @@ export type SubagentDispatchOutcome =
       runId: string
       status: string
       execution?: AgentExecutionInfo
-      payload: {
-        ok: true
-        background: true
-        runId: string
-        status: string
-        execution?: Record<string, unknown>
-      }
+      payload: { ok: true; background: true; runId: string; status: string; execution?: Record<string, unknown> }
     }
   | {
       kind: 'sync'
       result: unknown
       execution?: AgentExecutionInfo
-      payload: {
-        ok: true
-        result: unknown
-        execution?: Record<string, unknown>
-      }
+      payload: { ok: true; result: unknown; execution?: Record<string, unknown> }
     }
 
 export type WorkflowGraphDispatchOutcome =
-  | {
-      kind: 'background'
-      run: WorkflowRunSummary
-      payload: { ok: true; background: true; summary: WorkflowRunSummary }
-    }
-  | {
-      kind: 'sync'
-      run: WorkflowRunSummary
-      payload: { ok: boolean; summary: WorkflowRunSummary }
-    }
+  | { kind: 'background'; run: WorkflowRunSummary; payload: { ok: true; background: true; summary: WorkflowRunSummary } }
+  | { kind: 'sync'; run: WorkflowRunSummary; payload: { ok: boolean; summary: WorkflowRunSummary } }
 
 function buildBackgroundSubagentOutcome(
   workflows: WorkflowService,
@@ -470,20 +358,18 @@ function buildBackgroundSubagentOutcome(
       const loaded = workflows.loadRunHeaderAndDetail(runId)
       return loaded.header.kind === 'subagent' ? loaded.header.execution : undefined
     })()
-  const payload = {
+  const payload = compactObj({
     ok: true as const,
     background: true as const,
     runId: summary.id,
     status: summary.status,
-    ...(headerExec !== undefined ? { execution: executionOf(headerExec) } : {}),
-  }
-  return {
-    kind: 'background',
-    runId: summary.id,
-    status: summary.status,
-    ...(headerExec !== undefined ? { execution: headerExec } : {}),
-    payload,
-  }
+    execution: headerExec !== undefined ? executionOf(headerExec) : undefined,
+  })
+  return compactObj({ kind: 'background' as const, runId: summary.id, status: summary.status, execution: headerExec, payload })
+}
+
+const badArg = (message: string, toolResult = message): never => {
+  throw new WorkflowDispatchError('validation_error', message, 400, toolResult)
 }
 
 export async function executeSubagentDispatch(
@@ -496,149 +382,82 @@ export async function executeSubagentDispatch(
 
   let label: string | undefined
   if (args['label'] !== undefined) {
-    if (typeof args['label'] !== 'string') {
-      throw new WorkflowDispatchError('validation_error', 'label 必须为 string', 400, 'invalid label: 必须为 string')
-    }
-    const trimmed = args['label'].trim()
+    if (typeof args['label'] !== 'string') badArg('label 必须为 string', 'invalid label: 必须为 string')
+    const trimmed = (args['label'] as string).trim()
     if (trimmed !== '') label = trimmed
   }
   if (args['maxSubagentDepth'] !== undefined) {
     const raw = args['maxSubagentDepth']
     if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > HARD_MAX_SUBAGENT_DEPTH) {
-      throw new WorkflowDispatchError(
-        'validation_error',
-        `maxSubagentDepth 必须是 1..${HARD_MAX_SUBAGENT_DEPTH} 的整数（收到 ${JSON.stringify(raw)}）`,
-        400,
-        `invalid maxSubagentDepth: ${JSON.stringify(raw)}`,
-      )
+      badArg(`maxSubagentDepth 必须是 1..${HARD_MAX_SUBAGENT_DEPTH} 的整数（收到 ${JSON.stringify(raw)}）`, `invalid maxSubagentDepth: ${JSON.stringify(raw)}`)
     }
   }
   if (args['isolation'] !== undefined && args['isolation'] !== 'worktree') {
-    throw new WorkflowDispatchError(
-      'validation_error',
-      `isolation 仅允许 'worktree'（收到 ${JSON.stringify(args['isolation'])}），不合法值绝不静默丢弃`,
-      400,
-      `invalid isolation: ${JSON.stringify(args['isolation'])}`,
-    )
+    badArg(`isolation 仅允许 'worktree'（收到 ${JSON.stringify(args['isolation'])}），不合法值绝不静默丢弃`, `invalid isolation: ${JSON.stringify(args['isolation'])}`)
   }
   if (args['attachments'] !== undefined) {
     const list = args['attachments']
     if (!Array.isArray(list) || list.some((item) => typeof item !== 'string' || item.trim().length === 0)) {
-      throw new WorkflowDispatchError(
-        'validation_error',
-        'attachments 需为非空字符串数组（产物 ID 列表）',
-        400,
-        'invalid attachments: 需为非空字符串数组',
-      )
+      badArg('attachments 需为非空字符串数组（产物 ID 列表）', 'invalid attachments: 需为非空字符串数组')
     }
   }
   if (args['background'] !== undefined && typeof args['background'] !== 'boolean') {
-    throw new WorkflowDispatchError(
-      'validation_error',
-      'background 必须为 boolean',
-      400,
-      'invalid background: 必须为 boolean',
-    )
+    badArg('background 必须为 boolean', 'invalid background: 必须为 boolean')
   }
-  if (args['fork'] !== undefined && typeof args['fork'] !== 'boolean') {
-    throw new WorkflowDispatchError('validation_error', 'fork 必须为 boolean', 400, 'invalid fork: 必须为 boolean')
-  }
+  if (args['fork'] !== undefined && typeof args['fork'] !== 'boolean') badArg('fork 必须为 boolean', 'invalid fork: 必须为 boolean')
+
   let rawResume: string | undefined
   if (args['resume'] !== undefined) {
-    if (typeof args['resume'] !== 'string' || args['resume'].trim() === '') {
-      throw new WorkflowDispatchError(
-        'validation_error',
-        'resume 必须为非空字符串',
-        400,
-        'invalid resume: 必须为非空字符串',
-      )
-    }
-    rawResume = args['resume'].trim()
+    if (typeof args['resume'] !== 'string' || args['resume'].trim() === '') badArg('resume 必须为非空字符串', 'invalid resume: 必须为非空字符串')
+    rawResume = (args['resume'] as string).trim()
   }
   if (args['fork'] === true && rawResume !== undefined) {
-    throw new WorkflowDispatchError(
-      'validation_error',
-      'fork 与 resume 互斥，不能同时从父会话分叉并续接既有子会话',
-      400,
-      'fork 与 resume 互斥',
-    )
+    badArg('fork 与 resume 互斥，不能同时从父会话分叉并续接既有子会话', 'fork 与 resume 互斥')
   }
+
   let nodeId: string | undefined
   if (args['nodeId'] !== undefined) {
     if (!isValidNodeId(args['nodeId'])) {
-      throw new WorkflowDispatchError(
-        'validation_error',
-        `nodeId 非法（收到 ${JSON.stringify(args['nodeId'])}），需匹配 ${NODE_ID_PATTERN}`,
-        400,
-        `invalid nodeId: ${JSON.stringify(args['nodeId'])}`,
-      )
+      badArg(`nodeId 非法（收到 ${JSON.stringify(args['nodeId'])}），需匹配 ${NODE_ID_PATTERN}`, `invalid nodeId: ${JSON.stringify(args['nodeId'])}`)
     }
-    if (rawResume !== undefined) {
-      throw new WorkflowDispatchError(
-        'validation_error',
-        'nodeId 与 resume 互斥，不能在续接既有子会话时切换计算节点',
-        400,
-        'nodeId 与 resume 互斥',
-      )
-    }
-    nodeId = args['nodeId']
+    if (rawResume !== undefined) badArg('nodeId 与 resume 互斥，不能在续接既有子会话时切换计算节点', 'nodeId 与 resume 互斥')
+    nodeId = args['nodeId'] as string
   }
+
   let explicitAgentType: string | undefined
   if (args['agentType'] !== undefined) {
     if (typeof args['agentType'] !== 'string') {
-      const err = `agentType must be a string (received ${args['agentType'] === null ? 'null' : typeof args['agentType']})`
-      throw new WorkflowDispatchError('validation_error', err, 400, err)
+      badArg(`agentType must be a string (received ${args['agentType'] === null ? 'null' : typeof args['agentType']})`)
     }
-    const err = agentTypeSyntaxError(args['agentType'])
-    if (err !== undefined) {
-      throw new WorkflowDispatchError('validation_error', err, 400, err)
-    }
-    explicitAgentType = args['agentType']
+    const err = agentTypeSyntaxError(args['agentType'] as string)
+    if (err !== undefined) badArg(err)
+    explicitAgentType = args['agentType'] as string
   }
 
-  const backgroundChoice = resolveBackground(
-    execCtx.conversationId,
-    args['background'] === undefined ? undefined : args['background'] === true,
-  )
-  if (!backgroundChoice.ok) {
-    throw new WorkflowDispatchError(backgroundChoice.reason, backgroundChoice.message, 400, backgroundChoice.reason)
-  }
+  const backgroundChoice = resolveBackground(execCtx.conversationId, args['background'] === undefined ? undefined : args['background'] === true)
+  if (!backgroundChoice.ok) throw new WorkflowDispatchError(backgroundChoice.reason, backgroundChoice.message, 400, backgroundChoice.reason)
 
   const redact = (text: string) => ctx.host.redact(text)
   const hasCallId = typeof execCtx.callId === 'string' && execCtx.callId !== ''
-  const existingBgRun =
-    backgroundChoice.background && hasCallId
-      ? workflows.findRunByParentToolCall(execCtx.conversationId, execCtx.callId!)
-      : undefined
+  const existingBgRun = backgroundChoice.background && hasCallId ? workflows.findRunByParentToolCall(execCtx.conversationId, execCtx.callId!) : undefined
   if (existingBgRun !== undefined) {
-    if (
-      existingBgRun.notifyParentOnSettle === false &&
-      (existingBgRun.status === 'failed' || existingBgRun.status === 'aborted')
-    ) {
+    if (existingBgRun.notifyParentOnSettle === false && (existingBgRun.status === 'failed' || existingBgRun.status === 'aborted')) {
       const message = existingBgRun.error ?? '后台子代理启动前失败'
       throw new WorkflowDispatchError('subagent_failed', message, 500, message)
     }
     syncRunsDoc?.()
-    return buildBackgroundSubagentOutcome(
-      workflows,
-      existingBgRun.id,
-      existingBgRun.kind === 'subagent' ? existingBgRun.execution : undefined,
-    )
+    return buildBackgroundSubagentOutcome(workflows, existingBgRun.id, existingBgRun.kind === 'subagent' ? existingBgRun.execution : undefined)
   }
 
   const existingSyncChild =
     !backgroundChoice.background && hasCallId && rawResume === undefined
-      ? ctx.host
-          .listConversations()
-          .find((c) => c.parentConversationId === execCtx.conversationId && c.parentToolCallId === execCtx.callId)
+      ? ctx.host.listConversations().find((c) => c.parentConversationId === execCtx.conversationId && c.parentToolCallId === execCtx.callId)
       : undefined
 
   let resolvedResume: string | undefined
   let effectiveAgentType = explicitAgentType
   if (rawResume !== undefined && existingSyncChild === undefined) {
-    const hostWithOwnership = ctx.host as HelmxPluginContext['host'] & {
-      getConversationOwnership?: (id: number) => 'helmx' | 'human'
-    }
+    const hostWithOwnership = ctx.host as HelmxPluginContext['host'] & { getConversationOwnership?: (id: number) => 'helmx' | 'human' }
     const isHumanOwner =
       typeof hostWithOwnership.getConversationOwnership === 'function'
         ? hostWithOwnership.getConversationOwnership(execCtx.conversationId) === 'human'
@@ -652,32 +471,30 @@ export async function executeSubagentDispatch(
       findRunHeader: (runId) => workflows.findRunHeader?.(runId),
       listActiveSubagentRuns: (convId) => workflows.listActiveSubagentRuns?.(convId) ?? [],
     })
-    if (!resumeResolution.ok) {
-      throw new WorkflowDispatchError('validation_error', resumeResolution.reason, 400, resumeResolution.reason)
-    }
-    resolvedResume = resumeResolution.resume
-    effectiveAgentType = explicitAgentType ?? resumeResolution.inheritedAgentType
+    if (!resumeResolution.ok) badArg(resumeResolution.reason)
+    resolvedResume = (resumeResolution as { ok: true; resume: string; inheritedAgentType?: string }).resume
+    effectiveAgentType = explicitAgentType ?? (resumeResolution as { ok: true; resume: string; inheritedAgentType?: string }).inheritedAgentType
   }
 
   let releaseClaim: (() => void) | undefined
   if (existingSyncChild === undefined) {
     const signature = subagentCallSignature(
-      {
+      compactObj({
         prompt: String(args['prompt']),
-        ...(label !== undefined ? { label } : {}),
-        ...(effectiveAgentType !== undefined ? { agentType: effectiveAgentType } : {}),
-        ...(nodeId !== undefined ? { nodeId } : {}),
-        ...(args['cwd'] !== undefined ? { cwd: String(args['cwd']) } : {}),
-        ...(args['isolation'] !== undefined ? { isolation: 'worktree' } : {}),
-        ...(args['fork'] === true ? { fork: true } : {}),
-        ...(resolvedResume !== undefined ? { resume: resolvedResume } : {}),
-        ...(args['model'] !== undefined ? { model: String(args['model']) } : {}),
-        ...(args['effort'] !== undefined ? { effort: String(args['effort']) } : {}),
-        ...(args['gate'] !== undefined ? { gate: String(args['gate']) } : {}),
-        ...(args['maxSubagentDepth'] !== undefined ? { maxSubagentDepth: Number(args['maxSubagentDepth']) } : {}),
-        ...(args['schema'] !== undefined ? { schema: args['schema'] as Record<string, unknown> } : {}),
-        ...(Array.isArray(args['attachments']) ? { attachments: args['attachments'] as string[] } : {}),
-      },
+        label,
+        agentType: effectiveAgentType,
+        nodeId,
+        cwd: args['cwd'] !== undefined ? String(args['cwd']) : undefined,
+        isolation: args['isolation'] !== undefined ? 'worktree' : undefined,
+        fork: args['fork'] === true ? true : undefined,
+        resume: resolvedResume,
+        model: args['model'] !== undefined ? String(args['model']) : undefined,
+        effort: args['effort'] !== undefined ? String(args['effort']) : undefined,
+        gate: args['gate'] !== undefined ? String(args['gate']) : undefined,
+        maxSubagentDepth: args['maxSubagentDepth'] !== undefined ? Number(args['maxSubagentDepth']) : undefined,
+        schema: args['schema'] as Record<string, unknown> | undefined,
+        attachments: Array.isArray(args['attachments']) ? (args['attachments'] as string[]) : undefined,
+      }),
       redact,
     )
     const dedupKey = `${execCtx.conversationId}\u0000${signature}`
@@ -690,9 +507,7 @@ export async function executeSubagentDispatch(
       throw new WorkflowDispatchError('duplicate_subagent_call', reason, 409, reason)
     }
     const activeDuplicate = (workflows.listActiveSubagentRuns?.(execCtx.conversationId) ?? []).find(
-      (run) =>
-        (execCtx.callId === undefined || run.parentToolCallId !== execCtx.callId) &&
-        subagentCallSignature(run.spec, redact) === signature,
+      (run) => (execCtx.callId === undefined || run.parentToolCallId !== execCtx.callId) && subagentCallSignature(run.spec, redact) === signature,
     )
     if (activeDuplicate !== undefined) {
       const reason = `duplicate_subagent_call: identical subagent run ${activeDuplicate.runId} is already running; wait for its completion report or pass a distinct label for intentional parallel copies`
@@ -703,86 +518,63 @@ export async function executeSubagentDispatch(
 
   let resolved: AgentExecutionInfo | undefined
   try {
-    const baseSpawnRequest: AgentSpawnRequest = {
+    const baseSpawnRequest: AgentSpawnRequest = compactObj({
       parentConversationId: execCtx.conversationId,
-      ...(execCtx.callId !== undefined ? { parentToolCallId: execCtx.callId } : {}),
+      parentToolCallId: execCtx.callId,
       prompt: String(args['prompt']),
-      ...(effectiveAgentType !== undefined ? { agentType: effectiveAgentType } : {}),
-      ...(args['isolation'] !== undefined ? { isolation: 'worktree' } : {}),
-      ...(args['schema'] !== undefined ? { schema: args['schema'] as Record<string, unknown> } : {}),
-      ...(args['gate'] !== undefined ? { gate: String(args['gate']) } : {}),
-      ...(args['maxSubagentDepth'] !== undefined
-        ? { meta: withWorkflowSpawnMeta(undefined, { maxSubagentDepth: Number(args['maxSubagentDepth']) }) }
-        : {}),
-      onResolved: (info) => {
+      agentType: effectiveAgentType,
+      isolation: args['isolation'] !== undefined ? ('worktree' as const) : undefined,
+      schema: args['schema'] as Record<string, unknown> | undefined,
+      gate: args['gate'] !== undefined ? String(args['gate']) : undefined,
+      meta: args['maxSubagentDepth'] !== undefined ? withWorkflowSpawnMeta(undefined, { maxSubagentDepth: Number(args['maxSubagentDepth']) }) : undefined,
+      onResolved: (info: AgentExecutionInfo) => {
         resolved = info
         execCtx.onResolved?.(info)
       },
       signal: execCtx.signal,
-    }
-    const freshSpawnFields: Partial<AgentSpawnRequest> = {
-      ...(nodeId !== undefined ? { nodeId } : {}),
-      ...(args['cwd'] !== undefined ? { cwd: String(args['cwd']) } : {}),
-      ...(args['fork'] === true ? { fork: true } : {}),
-      ...(resolvedResume !== undefined ? { resume: resolvedResume } : {}),
-      ...(args['model'] !== undefined ? { model: String(args['model']) } : {}),
-      ...(args['effort'] !== undefined ? { effort: String(args['effort']) } : {}),
-      ...(Array.isArray(args['attachments']) ? { attachments: args['attachments'] as string[] } : {}),
-    }
+    })
+    const freshSpawnFields: Partial<AgentSpawnRequest> = compactObj({
+      nodeId,
+      cwd: args['cwd'] !== undefined ? String(args['cwd']) : undefined,
+      fork: args['fork'] === true ? true : undefined,
+      resume: resolvedResume,
+      model: args['model'] !== undefined ? String(args['model']) : undefined,
+      effort: args['effort'] !== undefined ? String(args['effort']) : undefined,
+      attachments: Array.isArray(args['attachments']) ? (args['attachments'] as string[]) : undefined,
+    })
 
     if (backgroundChoice.background) {
       assertCanSpawn(execCtx.conversationId)
-      const request: AgentSpawnRequest = {
-        ...baseSpawnRequest,
-        ...freshSpawnFields,
-        ...(label !== undefined && resolvedResume === undefined ? { title: label } : {}),
-      }
-      const started = await workflows.startBackgroundAgent(request, {
-        parentToolCallId: execCtx.callId,
-        ...(label !== undefined ? { label } : {}),
-        notifyParentOnSettle: true,
-      })
+      const started = await workflows.startBackgroundAgent(
+        compactObj({ ...baseSpawnRequest, ...freshSpawnFields, title: resolvedResume === undefined ? label : undefined }),
+        compactObj({ parentToolCallId: execCtx.callId, label, notifyParentOnSettle: true }),
+      )
       syncRunsDoc?.()
       return buildBackgroundSubagentOutcome(workflows, started.run.id, started.execution)
     }
 
-    // 同步路径：直调 ctx.host.spawnAgent，不落 WorkflowRun；优雅重启重放时按 (parent, callId) 原位 reattach。
-    const existingChild = existingSyncChild
-    if (existingChild === undefined) assertCanSpawn(execCtx.conversationId)
-
-    const requestId = hasCallId ? `helmx:spawn:${execCtx.conversationId}:${execCtx.callId}` : undefined
+    if (existingSyncChild === undefined) assertCanSpawn(execCtx.conversationId)
     const syncTitle =
-      existingChild === undefined && resolvedResume === undefined
+      existingSyncChild === undefined && resolvedResume === undefined
         ? label !== undefined
           ? redact(label)
           : deriveSubagentNameFromPrompt(String(args['prompt']), redact)
         : undefined
-    const syncRequest: AgentSpawnRequest = {
-      ...baseSpawnRequest,
-      ...(requestId !== undefined ? { requestId } : {}),
-      ...(existingChild !== undefined
-        ? {
-            reattach: {
-              conversationId: existingChild.id,
-              ...(existingChild.cwd !== '' ? { effectiveCwd: existingChild.cwd } : {}),
-            },
-          }
-        : {
-            ...freshSpawnFields,
-            ...(syncTitle !== undefined ? { title: syncTitle } : {}),
-          }),
-    }
-    const raw = await ctx.host.spawnAgent(syncRequest)
-    return {
-      kind: 'sync',
+    const raw = await ctx.host.spawnAgent(
+      compactObj({
+        ...baseSpawnRequest,
+        requestId: hasCallId ? `helmx:spawn:${execCtx.conversationId}:${execCtx.callId}` : undefined,
+        ...(existingSyncChild !== undefined
+          ? { reattach: compactObj({ conversationId: existingSyncChild.id, effectiveCwd: existingSyncChild.cwd !== '' ? existingSyncChild.cwd : undefined }) }
+          : { ...freshSpawnFields, title: syncTitle }),
+      }),
+    )
+    return compactObj({
+      kind: 'sync' as const,
       result: raw,
-      ...(resolved !== undefined ? { execution: resolved } : {}),
-      payload: {
-        ok: true,
-        result: raw,
-        ...(resolved !== undefined ? { execution: executionOf(resolved) } : {}),
-      },
-    }
+      execution: resolved,
+      payload: compactObj({ ok: true as const, result: raw, execution: resolved !== undefined ? executionOf(resolved) : undefined }),
+    })
   } finally {
     releaseClaim?.()
   }
@@ -794,37 +586,24 @@ export async function executeWorkflowGraphDispatch(
   execCtx: Pick<WorkflowDispatchCallContext, 'conversationId' | 'callId' | 'signal'>,
 ): Promise<WorkflowGraphDispatchOutcome> {
   const { workflows, assertCanSpawn, resolveBackground, syncRunsDoc } = deps
-
   if (args['label'] !== undefined && (typeof args['label'] !== 'string' || args['label'].trim() === '')) {
-    throw new WorkflowDispatchError(
-      'validation_error',
-      'label 必须为非空字符串',
-      400,
-      'invalid label: 必须为非空字符串',
-    )
+    badArg('label 必须为非空字符串', 'invalid label: 必须为非空字符串')
   }
   if (args['background'] !== undefined && typeof args['background'] !== 'boolean') {
-    throw new WorkflowDispatchError(
-      'validation_error',
-      'background 必须为 boolean',
-      400,
-      'invalid background: 必须为 boolean',
-    )
+    badArg('background 必须为 boolean', 'invalid background: 必须为 boolean')
   }
-  const backgroundChoice = resolveBackground(
-    execCtx.conversationId,
-    args['background'] === undefined ? undefined : args['background'] === true,
-  )
-  if (!backgroundChoice.ok) {
-    throw new WorkflowDispatchError(backgroundChoice.reason, backgroundChoice.message, 400, backgroundChoice.reason)
-  }
+  const backgroundChoice = resolveBackground(execCtx.conversationId, args['background'] === undefined ? undefined : args['background'] === true)
+  if (!backgroundChoice.ok) throw new WorkflowDispatchError(backgroundChoice.reason, backgroundChoice.message, 400, backgroundChoice.reason)
 
+  const syncOutcome = (run: WorkflowRunSummary): WorkflowGraphDispatchOutcome => {
+    const failed = run.status === 'failed' || run.status === 'aborted'
+    return { kind: 'sync', run, payload: { ok: !failed, summary: run } }
+  }
   const waitAndFinishSync = async (runId: string): Promise<WorkflowGraphDispatchOutcome> => {
     const current = workflows.getRun(runId)
     if (current.status !== 'running') {
       syncRunsDoc?.()
-      const failed = current.status === 'failed' || current.status === 'aborted'
-      return { kind: 'sync', run: current, payload: { ok: !failed, summary: current } }
+      return syncOutcome(current)
     }
     const onAbort = () => {
       if (workflows.isAutoRecoverOnRestart() && workflows.isHostClosing()) return
@@ -837,9 +616,7 @@ export async function executeWorkflowGraphDispatch(
       if (workflows.isHostClosing() && workflows.isAutoRecoverOnRestart() && execCtx.signal?.aborted) {
         throw new HelmxError('aborted', '宿主优雅关停挂起，等待重启后重放', 409)
       }
-      const terminal = workflows.getRun(runId)
-      const failed = terminal.status === 'failed' || terminal.status === 'aborted'
-      return { kind: 'sync', run: terminal, payload: { ok: !failed, summary: terminal } }
+      return syncOutcome(workflows.getRun(runId))
     } finally {
       execCtx.signal?.removeEventListener('abort', onAbort)
       syncRunsDoc?.()
@@ -854,29 +631,27 @@ export async function executeWorkflowGraphDispatch(
         const run = workflows.getRun(existing.id)
         return { kind: 'background', run, payload: { ok: true, background: true, summary: run } }
       }
-      return await waitAndFinishSync(existing.id)
+      return waitAndFinishSync(existing.id)
     }
   }
 
   assertCanSpawn(execCtx.conversationId)
-  const input: Record<string, unknown> = {}
-  if (args['script'] !== undefined) input['script'] = String(args['script'])
-  if (args['scriptPath'] !== undefined) input['scriptPath'] = String(args['scriptPath'])
-  if (args['name'] !== undefined) input['name'] = String(args['name'])
-  if (args['skill'] !== undefined) input['skill'] = args['skill']
-  if (args['label'] !== undefined) input['label'] = (args['label'] as string).trim()
-  if (args['args'] !== undefined) input['args'] = normalizeWorkflowArgs(args['args'])
-  if (args['resumeFromRunId'] !== undefined) input['resumeFromRunId'] = String(args['resumeFromRunId'])
   const started = await workflows.run(
-    { ...input, conversationId: execCtx.conversationId },
-    {
-      ...(execCtx.callId !== undefined ? { parentToolCallId: execCtx.callId } : {}),
-      notifyParentOnSettle: backgroundChoice.background,
-    },
+    compactObj({
+      script: args['script'] !== undefined ? String(args['script']) : undefined,
+      scriptPath: args['scriptPath'] !== undefined ? String(args['scriptPath']) : undefined,
+      name: args['name'] !== undefined ? String(args['name']) : undefined,
+      skill: args['skill'] as Parameters<WorkflowService['run']>[0]['skill'],
+      label: args['label'] !== undefined ? (args['label'] as string).trim() : undefined,
+      args: args['args'] !== undefined ? normalizeWorkflowArgs(args['args']) : undefined,
+      resumeFromRunId: args['resumeFromRunId'] !== undefined ? String(args['resumeFromRunId']) : undefined,
+      conversationId: execCtx.conversationId,
+    }),
+    compactObj({ parentToolCallId: execCtx.callId, notifyParentOnSettle: backgroundChoice.background }),
   )
   if (backgroundChoice.background) {
     syncRunsDoc?.()
     return { kind: 'background', run: started, payload: { ok: true, background: true, summary: started } }
   }
-  return await waitAndFinishSync(started.id)
+  return waitAndFinishSync(started.id)
 }
