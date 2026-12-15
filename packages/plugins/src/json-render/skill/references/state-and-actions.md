@@ -1,0 +1,77 @@
+# State, Bindings, Actions, Refresh, Export
+
+## Data and state lifecycle
+
+A chat `ui` card is rendered from the spec text stored in the message. Three optional root objects sit next to the root component:
+
+| Root key | Scope | Mutable | Written by |
+| :--- | :--- | :--- | :--- |
+| `data` | `$data` | never | nothing (the snapshot the card was emitted with) |
+| `state` | `$state` | yes | `bind` controls, `state:set`, `state:reset` |
+| `result` | `$result` | yes | `helmx:action` with `resultKey` |
+
+1. **Initial snapshot** -- `data`, `state`, and `result` in the spec are read once at mount. `$state` starts from `state` (or `{}`); undeclared keys read as `undefined`. `$result` starts from `result` (or `{}`), so a component bound to `{$result.nodes}` shows the initial snapshot before any refresh.
+2. **User interaction** -- controls with `bind` write `$state.<key>`; `state:set` / `state:reset` write it explicitly. State lives only in the current browser view of that card; it is never sent back to the model or persisted server-side. Table `onFilterChange` / `onSelectionChange` fire only on real user interaction (never on mount, refresh, or controlled echo) and may only dispatch `state:set` / `state:reset`.
+3. **Action results** -- `helmx:action` with `resultKey: "<key>"` stores the host output under `$result.<key>` after the user triggers it, and updates the card's snapshot timestamp. A failed action keeps the previous result and shows the error inline with a retry button; late responses from a superseded request are discarded.
+4. **Manual refresh** -- nothing refreshes automatically. A card that should follow a live query declares a root `refresh: { <helmx:action directive with resultKey> }`; the card toolbar then shows a refresh button (no declaration, no button). Clicking it runs that action, writes `$result.<resultKey>`, and stamps the snapshot time; until then the card keeps the original snapshot. Refresh is an ordinary user-initiated action -- the host enforces the real action permission and schema.
+5. **History and pinning** -- re-opening a conversation re-renders cards from the stored spec with the original root objects; previous `$state` edits and `$result` values are gone. Pinning a card to the workbench saves the spec source plus the user's explicitly chosen non-sensitive `$state` parameters; it never saves `$result` and never re-runs anything on reopen. The initial `result` object and runtime results stay separate: a refresh result is never written back into the spec's initial values.
+6. **Streaming** -- while the model is still emitting, the block renders a compact read-only placeholder (title, metrics, table rows and chart subtrees appear progressively as complete values arrive; the source stays one keypress away). No control is interactive until the JSON is complete and valid. If output stops with the block unclosed, the placeholder is marked as interrupted and keeps the source.
+
+Snapshot-to-result bridging: seed `result` with the same shape the refresh action returns and bind the component to `{$result.<key>}`. One binding, no `visible` toggling:
+
+```json
+{
+  "component": "Card",
+  "title": "Node status",
+  "refresh": { "type": "helmx:action", "pluginId": "builtin:nodes", "actionId": "list", "input": {}, "resultKey": "nodes" },
+  "data": { "generatedAt": "2025-01-01T00:00:00Z" },
+  "result": { "nodes": [{ "nodeId": "local", "status": "online" }] },
+  "children": [
+    { "component": "Text", "variant": "muted", "text": "Snapshot: {$data.generatedAt}" },
+    { "component": "Table", "rows": "{$result.nodes}", "rowKey": "nodeId", "columns": [{ "key": "nodeId", "label": "Node" }, { "key": "status", "label": "Status" }] }
+  ]
+}
+```
+
+## Bind
+
+`bind: "<key>"` on a form control reads `$state.<key>` and writes it on change. Keys match `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` and may not be `__proto__`, `constructor`, or `prototype`; an invalid `bind` renders a warning callout and writes nothing. Bind is for card-local UI state only (filters, tabs, toggles, drafts). `secret` inputs cannot be bound.
+
+## Declarative action directives
+
+The value of an `action` field is exactly one directive object (not an array):
+
+1. **Plugin action**: `{ "type": "helmx:action", "pluginId": "<pluginId>", "actionId": "<actionId>", "input": {}, "resultKey?": "<key>" }`. Pass `pluginId` explicitly in chat blocks (e.g. `builtin:triggers`); look up the action catalog and schema first (`helmx actions list --json`, or `run_action({ actionId, describe: true })`). With `resultKey`, the output is written to `$result.<key>`.
+2. **Open a target**: `{ "type": "helmx:open", "target": "conversation:<id>" | "screen:<pluginId>/<screenId>" | "artifact:<id>", "split": true }`. `split: true` opens the conversation/screen in the right stage. Artifacts can also be inlined in reply bodies via `[filename](artifact:<id>)`.
+3. **Send input**: `{ "type": "helmx:send", "target": "current", "text": "...", "whenBusy?": "steer" | "followUp" | "reject" }` (submitted with human origin). Omit `target` or write `"current"` for the current conversation. An explicit `target` expression that evaluates to nothing is an error -- it never falls back to the current conversation.
+4. **Set state**: `{ "type": "state:set", "key": "<name>", "value": <any | expression> }`. `value` is evaluated in the current scope; a whole-expression string (`"{$category}"`) keeps the raw type.
+5. **Reset state**: `{ "type": "state:reset", "key?": "<name>" }`. With `key` resets that key to its initial value from `state`; without it resets the whole `$state` object.
+6. **Export data**: `{ "type": "data:export", "data": <array|object | expression>, "format": "csv" | "json" | "markdown", "filename?": "..." }`. Builds the file in the browser from `data` (CSV cells starting with `= + - @` are neutralized; `filename` is sanitized). Nothing is sent to the server.
+
+Local directives (`state:set`, `state:reset`, `data:export`) are handled by the card runtime without a host round trip. If one button must both refresh and change state, use the root `refresh` declaration plus a `bind` control; do not try to chain directives.
+
+## Expressions
+
+- Path syntax: `{$data.a.b}`, `{$data["dashed-key"][0]}`, `/$data/a/b`. `.length` works on arrays.
+- Only own properties are read (`__proto__`/`constructor`/`prototype` never resolve).
+- Whole-value expressions keep the JSON type; expressions inside longer strings interpolate as text (objects/arrays as JSON).
+- Missing paths resolve to `undefined` (displayed as `--`), never as an error.
+- Comparison happens in the consuming prop: `Table.filter` compares `row[field] === value`; `visible` requires a boolean result. Produce computed numbers through action results, not in-expression arithmetic.
+
+## Formats
+
+`format` on `MetricCard`, `Table` columns and summary rows, and charts: `number | currency | percent | date | bytes | duration | compact | text`, with optional `decimals` and `unit`. One shared implementation serves tables, charts, and metrics.
+
+## Error handling
+
+- Per control: pending state disables the control; failure shows the message next to the control with a retry button; the previous successful state/result is kept. Retry re-runs from the control's current value.
+- Per card: an invalid spec renders a callout with the first validation issue; an invalid action directive shows a warning notification and runs nothing.
+- Concurrency: each control has its own in-flight lock (repeat clicks are dropped); results are written back in dispatch order and a late response never overwrites a newer one.
+- Secret failures: when a `secret` input's action fails, the error text never contains the submitted value; the failure snapshot stores no payload.
+
+## Safety boundaries
+
+- Pure display components (Text/Markdown/Badge/Metric/charts without `onSelect`) never invoke actions.
+- `secret` inputs: the value goes only into the `helmx:action` input of the control it is attached to; it is excluded from `bind`, `$state`, `$result`, notifications, exported data, copied data, and failure messages. A password style is not a credential store.
+- Read-only previews (editing a message that contains a card, or a plugin view preview) render the card with all controls disabled and every action entry point rejected by the runtime.
+- The evaluator parses paths only; there is no `eval`, `Function`, arbitrary URL, or script execution.
