@@ -1,15 +1,5 @@
-/* builtin:token-speed composer status badge: read-only status text (not an action item);
- * colors inherit the host status-area variables, no generic component styles duplicated.
- * Reserves 8ch (fits up to "9999 t/s" in monospace tabular-nums) so fluctuating digit
- * counts never shift or wrap neighboring status-row items. */
+/* builtin:token-speed composer status badge (8ch reserves space up to "9999 t/s" without layout jitter). */
 .token-speed-status {
-  display: inline-block;
-  min-inline-size: 8ch;
-  text-align: right;
-  flex-shrink: 0;
-  color: var(--fg-muted);
-  font-size: 11.5px;
-  line-height: 1.4;
-  user-select: none;
-  white-space: nowrap;
+  display: inline-block; min-inline-size: 8ch; text-align: right; flex-shrink: 0;
+  color: var(--fg-muted); font-size: 11.5px; line-height: 1.4; user-select: none; white-space: nowrap;
 }

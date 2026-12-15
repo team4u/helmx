@@ -2,57 +2,30 @@
 import { COMPOSER_STATUS_SLOT, HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import {
-  asConversationEntryEvent,
-  asDeletedConversationId,
-  ignoreConversationNotFound,
-  resolveTargetConversationId,
+  asConversationEntryEvent, asDeletedConversationId, ignoreConversationNotFound, resolveTargetConversationId,
 } from './shared-helpers.js'
 import {
-  CONTEXT_INVALIDATION_ENTRY_KINDS,
-  CONTEXT_RECEIPT_DOC,
-  CONTEXT_RECEIPT_GET_INPUT_SCHEMA,
-  CONTEXT_RECEIPT_GET_OUTPUT_SCHEMA,
-  CONTEXT_RECEIPT_HISTORY_INPUT_SCHEMA,
-  CONTEXT_RECEIPT_HISTORY_OUTPUT_SCHEMA,
-  CONTEXT_RECEIPT_MAX_HISTORY,
-  CONTEXT_RECEIPT_PLUGIN_ID,
-  asAssistantEntryFact,
-  asConversationTurnContextEvent,
-  type ContextReceiptGetInput,
-  type ContextReceiptGetResult,
-  type ContextReceiptHistoryInput,
-  type ContextReceiptHistoryResult,
-  type ContextReceiptSessionDoc,
+  CONTEXT_INVALIDATION_ENTRY_KINDS, CONTEXT_RECEIPT_DOC, CONTEXT_RECEIPT_GET_INPUT_SCHEMA,
+  CONTEXT_RECEIPT_GET_OUTPUT_SCHEMA, CONTEXT_RECEIPT_HISTORY_INPUT_SCHEMA, CONTEXT_RECEIPT_HISTORY_OUTPUT_SCHEMA,
+  CONTEXT_RECEIPT_MAX_HISTORY, CONTEXT_RECEIPT_PLUGIN_ID, asAssistantEntryFact, asConversationTurnContextEvent,
+  type ContextReceiptGetInput, type ContextReceiptGetResult, type ContextReceiptHistoryInput,
+  type ContextReceiptHistoryResult, type ContextReceiptSessionDoc,
 } from './context-receipt/contracts.js'
 import { ContextReceiptTracker } from './context-receipt/tracker.js'
 
 export {
-  CONTEXT_RECEIPT_PLUGIN_ID,
-  CONTEXT_RECEIPT_DOC,
-  CONTEXT_RECEIPT_MAX_HISTORY,
-  CONTEXT_INVALIDATION_ENTRY_KINDS,
-  type ContextReceiptBaselineStatus,
-  type ContextReceiptChangeReason,
-  type ContextReceiptGetResult,
-  type ContextReceiptHistoryResult,
-  type ContextReceiptMeasuredUsage,
-  type ContextReceiptOutcome,
-  type ContextReceiptRecord,
-  type ContextReceiptResetReason,
-  type ContextReceiptSection,
-  type ContextReceiptSectionDiff,
-  type ContextReceiptSessionDoc,
+  CONTEXT_RECEIPT_PLUGIN_ID, CONTEXT_RECEIPT_DOC, CONTEXT_RECEIPT_MAX_HISTORY, CONTEXT_INVALIDATION_ENTRY_KINDS,
+  type ContextReceiptBaselineStatus, type ContextReceiptChangeReason, type ContextReceiptGetResult,
+  type ContextReceiptHistoryResult, type ContextReceiptMeasuredUsage, type ContextReceiptOutcome,
+  type ContextReceiptRecord, type ContextReceiptResetReason, type ContextReceiptSection,
+  type ContextReceiptSectionDiff, type ContextReceiptSessionDoc,
 } from './context-receipt/contracts.js'
 
-export interface ContextReceiptPluginOptions {
-  readonly maxHistory?: number
-}
+export interface ContextReceiptPluginOptions { readonly maxHistory?: number }
 
 export function createContextReceiptPlugin(options: ContextReceiptPluginOptions = {}): PluginDefinition {
   const maxHistory =
-    options.maxHistory !== undefined &&
-    Number.isSafeInteger(options.maxHistory) &&
-    options.maxHistory >= 1
+    options.maxHistory !== undefined && Number.isSafeInteger(options.maxHistory) && options.maxHistory >= 1
       ? options.maxHistory
       : CONTEXT_RECEIPT_MAX_HISTORY
 
@@ -65,28 +38,19 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
     },
     icon: 'layers',
     version: '0.1.0',
-    ...resolvePluginClientAssets(
-      CONTEXT_RECEIPT_PLUGIN_ID,
-      'context-receipt',
-      'context_receipt_plugin_client_missing',
-    ),
+    ...resolvePluginClientAssets(CONTEXT_RECEIPT_PLUGIN_ID, 'context-receipt', 'context_receipt_plugin_client_missing'),
     definePlugin(ctx) {
-      const receiptDoc = ctx.sessionDoc<ContextReceiptSessionDoc | null>(
-        CONTEXT_RECEIPT_DOC,
-        null,
-        { public: true, durable: false },
-      )
+      const receiptDoc = ctx.sessionDoc<ContextReceiptSessionDoc | null>(CONTEXT_RECEIPT_DOC, null, { public: true, durable: false })
       const tracker = new ContextReceiptTracker({ maxHistory })
       let active = true
+      const writeDoc = (conversationId: number, doc: ContextReceiptSessionDoc | null): void => {
+        ignoreConversationNotFound(() => { receiptDoc.set(conversationId, doc) })
+      }
 
       ctx.host.onEvent('conversation.turn_context', (raw) => {
         if (!active) return
         const event = asConversationTurnContextEvent(raw)
-        if (!event) return
-        const doc = tracker.observe(event)
-        ignoreConversationNotFound(() => {
-          receiptDoc.set(event.conversationId, doc)
-        })
+        if (event) writeDoc(event.conversationId, tracker.observe(event))
       })
 
       ctx.host.onEvent('conversation.entry', (raw) => {
@@ -94,25 +58,15 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
         const entry = asConversationEntryEvent(raw)
         if (!entry) return
         if (CONTEXT_INVALIDATION_ENTRY_KINDS.has(entry.kind)) {
-          const clearLatest = tracker.markContextBoundary(entry.conversationId, {
-            clearLatest: entry.kind === 'pi.reset',
-          })
-          if (clearLatest) {
-            ignoreConversationNotFound(() => {
-              receiptDoc.set(entry.conversationId, null)
-            })
+          if (tracker.markContextBoundary(entry.conversationId, { clearLatest: entry.kind === 'pi.reset' })) {
+            writeDoc(entry.conversationId, null)
           }
           return
         }
         if (entry.kind === 'pi.assistant') {
           const fact = asAssistantEntryFact(raw, (text) => ctx.host.redact(text))
-          if (!fact) return
-          const doc = tracker.observeAssistantEntry(fact)
-          if (doc !== null) {
-            ignoreConversationNotFound(() => {
-              receiptDoc.set(fact.conversationId, doc)
-            })
-          }
+          const doc = fact ? tracker.observeAssistantEntry(fact) : null
+          if (fact && doc !== null) writeDoc(fact.conversationId, doc)
         }
       })
 
@@ -121,20 +75,13 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
         const conversationId = asDeletedConversationId(raw)
         if (conversationId === undefined) return
         tracker.deleteConversation(conversationId)
-        ignoreConversationNotFound(() => {
-          receiptDoc.delete(conversationId)
-        })
+        ignoreConversationNotFound(() => { receiptDoc.delete(conversationId) })
       })
 
       ctx.service({
         id: 'context-receipt-lifecycle',
-        start: () => {
-          active = true
-        },
-        stop: () => {
-          active = false
-          tracker.clear()
-        },
+        start: () => { active = true },
+        stop: () => { active = false; tracker.clear() },
       })
 
       ctx.action<ContextReceiptGetInput, ContextReceiptGetResult>({
@@ -163,11 +110,7 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
         handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)
           if (input.limit !== undefined && input.limit > maxHistory) {
-            throw new HelmxError(
-              'validation_error',
-              `limit must be an integer between 1 and ${maxHistory}`,
-              400,
-            )
+            throw new HelmxError('validation_error', `limit must be an integer between 1 and ${maxHistory}`, 400)
           }
           ctx.host.getConversation(targetId)
           return tracker.getHistory(targetId, input.limit)

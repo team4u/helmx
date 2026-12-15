@@ -1,6 +1,4 @@
-/**
- * Shared constants and pure contracts for `builtin:tiers` (1 tier = 1 model + preset templates).
- */
+/** Shared constants and pure contracts for `builtin:tiers` (1 tier = 1 model + preset templates). */
 import type { ModelTierSpec } from '@helmx/protocol'
 
 export const TIERS_PLUGIN_ID = 'builtin:tiers' as const
@@ -35,6 +33,4 @@ export interface TiersPluginConfig {
   autoInjectCatalog: boolean
 }
 
-export function createEmptyTiersState(): TiersStateDoc {
-  return { tiers: {}, templates: {} }
-}
+export const createEmptyTiersState = (): TiersStateDoc => ({ tiers: {}, templates: {} })

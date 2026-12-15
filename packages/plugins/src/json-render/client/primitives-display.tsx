@@ -1,96 +1,65 @@
-/**
- * Layout and display primitives (13 components) for builtin:json-render (Fast Refresh compliant).
- */
+/** Layout and display primitives (13 components) for builtin:json-render (Fast Refresh compliant). */
 import { useId, useState } from 'react'
 import {
-  Badge,
-  Button,
-  Callout,
-  Card,
-  HelmxIcon,
-  KvGrid,
-  List,
-  ListRow,
-  Stack,
-  type BadgeTone,
-  type ButtonVariant,
-  type CalloutProps,
+  Badge, Button, Callout, Card, HelmxIcon, KvGrid, List, ListRow, Stack,
+  type BadgeTone, type ButtonVariant, type CalloutProps,
 } from '@helmx/ui'
 import { MarkdownText } from '@helmx/plugin-client'
 import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
-import {
-  JSON_RENDER_ACTION_LABEL_FALLBACK,
-  JSON_RENDER_TABLE_ACTIONS_HEADER,
-  JSON_RENDER_TABLE_EMPTY,
-  jsonRenderStepFallbackTitle,
-} from './copy.ts'
+import { JR_COPY, jsonRenderStepFallbackTitle } from './copy.ts'
 import { formatSpecText, resolveKeyValueItems, type NormalizedSpecNode } from './spec-normalize.ts'
-import { asPlainObject, bool, evalIn, ownProp, str, tr, type SpecRenderContext } from './primitive-context.ts'
+import { asPlainObject, bool, evalIn, evalProp, ownProp, propStr, str, tr, type SpecRenderContext } from './primitive-context.ts'
 
-interface PrimitiveProps {
-  node: NormalizedSpecNode
-  ctx: SpecRenderContext
+interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
+
+const TEXT_VARIANT_CLASS: Readonly<Record<string, string>> = { body: '', title: 'jr-text-title', muted: 'jr-text-muted', mono: 'jr-text-mono' }
+const BADGE_TONES: Readonly<Record<string, BadgeTone>> = { neutral: 'neutral', accent: 'accent', ok: 'ok', warn: 'warn', err: 'err' }
+const METRIC_TONE_CLASS: Readonly<Record<string, string>> = { ok: 'jr-metric-tone-ok', warn: 'jr-metric-tone-warn', err: 'jr-metric-tone-err', accent: 'jr-metric-tone-accent' }
+const CALLOUT_TONES: Readonly<Record<string, NonNullable<CalloutProps['tone']>>> = { info: 'info', warn: 'warn', err: 'err', ok: 'ok' }
+const STEP_META: Record<string, { icon: string; tone: BadgeTone }> = {
+  pending: { icon: 'circle', tone: 'neutral' },
+  running: { icon: 'loader', tone: 'accent' },
+  done: { icon: 'check', tone: 'ok' },
+  failed: { icon: 'x', tone: 'err' },
+}
+const ROW_ACTION_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
+  primary: 'primary', secondary: 'secondary', danger: 'danger', err: 'danger', accent: 'primary', ghost: 'ghost',
 }
 
 export function StackImpl({ node, ctx }: PrimitiveProps) {
-  const direction = str(evalIn(node.props['direction'], ctx.scope), 'vertical')
-  const gap = evalIn<unknown>(node.props['gap'], ctx.scope)
+  const gap = evalProp(node, ctx, 'gap')
   return (
-    <Stack
-      direction={direction === 'horizontal' ? 'horizontal' : 'vertical'}
-      gap="md"
-      style={typeof gap === 'number' && Number.isFinite(gap) ? { gap } : undefined}
-    >
+    <Stack direction={propStr(node, ctx, 'direction', 'vertical') === 'horizontal' ? 'horizontal' : 'vertical'} gap="md" style={typeof gap === 'number' && Number.isFinite(gap) ? { gap } : undefined}>
       {ctx.renderChildren(node.children)}
     </Stack>
   )
 }
 
 export function CardImpl({ node, ctx }: PrimitiveProps) {
-  const title = str(evalIn(node.props['title'], ctx.scope))
-  const subtitle = str(evalIn(node.props['subtitle'], ctx.scope))
   return (
-    <Card title={title || undefined} subtitle={subtitle || undefined}>
+    <Card title={propStr(node, ctx, 'title') || undefined} subtitle={propStr(node, ctx, 'subtitle') || undefined}>
       {ctx.renderChildren(node.children)}
     </Card>
   )
 }
 
-const TEXT_VARIANT_CLASS: Readonly<Record<string, string>> = {
-  body: '',
-  title: 'jr-text-title',
-  muted: 'jr-text-muted',
-  mono: 'jr-text-mono',
-}
-
 export function TextImpl({ node, ctx }: PrimitiveProps) {
-  const variant = str(evalIn(node.props['variant'], ctx.scope), 'body')
+  const variant = propStr(node, ctx, 'variant', 'body')
   const rawText = evalIn<unknown>(node.props['text'] ?? node.props['content'], ctx.scope)
-  const lineClamp = evalIn<unknown>(node.props['lineClamp'], ctx.scope)
-  const text = typeof rawText === 'string' ? rawText : formatSpecText(rawText)
+  const lineClamp = evalProp(node, ctx, 'lineClamp')
   const hasClamp = typeof lineClamp === 'number' && lineClamp > 0
   const className = [ownProp(TEXT_VARIANT_CLASS, variant) ?? '', hasClamp ? 'jr-text-clamp' : ''].filter(Boolean).join(' ')
   return (
     <div className={className || undefined} style={hasClamp ? { WebkitLineClamp: lineClamp } : undefined}>
-      {text}
+      {typeof rawText === 'string' ? rawText : formatSpecText(rawText)}
     </div>
   )
 }
 
-const VALID_BADGE_TONES: Readonly<Record<string, BadgeTone>> = {
-  neutral: 'neutral',
-  accent: 'accent',
-  ok: 'ok',
-  warn: 'warn',
-  err: 'err',
-}
-
 export function BadgeImpl({ node, ctx }: PrimitiveProps) {
-  const tone = str(evalIn(node.props['tone'], ctx.scope), 'neutral')
-  const icon = str(evalIn(node.props['icon'], ctx.scope))
   const rawText = evalIn<unknown>(node.props['text'] ?? node.props['label'], ctx.scope)
   return (
-    <Badge tone={ownProp(VALID_BADGE_TONES, tone) ?? 'neutral'} icon={icon || undefined}>
+    <Badge tone={ownProp(BADGE_TONES, propStr(node, ctx, 'tone', 'neutral')) ?? 'neutral'} icon={propStr(node, ctx, 'icon') || undefined}>
       {formatSpecText(rawText)}
     </Badge>
   )
@@ -98,42 +67,26 @@ export function BadgeImpl({ node, ctx }: PrimitiveProps) {
 
 export function MarkdownImpl({ node, ctx }: PrimitiveProps) {
   const rawText = evalIn<unknown>(node.props['text'] ?? node.props['content'], ctx.scope)
-  return (
-    <div className="jr-markdown msg-ai-body">
-      <MarkdownText text={typeof rawText === 'string' ? rawText : formatSpecText(rawText)} />
-    </div>
-  )
+  return <div className="jr-markdown msg-ai-body"><MarkdownText text={typeof rawText === 'string' ? rawText : formatSpecText(rawText)} /></div>
 }
 
 export function MetricGridImpl({ node, ctx }: PrimitiveProps) {
-  const cols = evalIn<unknown>(node.props['cols'], ctx.scope)
+  const cols = evalProp(node, ctx, 'cols')
   return (
-    <div
-      className="jr-metric-grid"
-      style={typeof cols === 'number' && cols > 0 ? { gridTemplateColumns: `repeat(${Math.min(6, Math.floor(cols))}, minmax(0, 1fr))` } : undefined}
-    >
+    <div className="jr-metric-grid" style={typeof cols === 'number' && cols > 0 ? { gridTemplateColumns: `repeat(${Math.min(6, Math.floor(cols))}, minmax(0, 1fr))` } : undefined}>
       {ctx.renderChildren(node.children)}
     </div>
   )
 }
 
-const METRIC_TONE_CLASS: Readonly<Record<string, string>> = {
-  ok: 'jr-metric-tone-ok',
-  warn: 'jr-metric-tone-warn',
-  err: 'jr-metric-tone-err',
-  accent: 'jr-metric-tone-accent',
-}
-
 export function MetricCardImpl({ node, ctx }: PrimitiveProps) {
-  const label = str(evalIn(node.props['label'], ctx.scope))
-  const rawValue = evalIn<unknown>(node.props['value'], ctx.scope)
-  const hint = str(evalIn(node.props['hint'], ctx.scope))
-  const toneClass = ownProp(METRIC_TONE_CLASS, str(evalIn(node.props['tone'], ctx.scope)))
+  const hint = propStr(node, ctx, 'hint')
+  const toneClass = ownProp(METRIC_TONE_CLASS, propStr(node, ctx, 'tone'))
   return (
     <div className="jr-metric-card flex-col gap-1">
-      <div className="jr-metric-label">{label}</div>
-      <div className={toneClass !== undefined ? `jr-metric-value ${toneClass}` : 'jr-metric-value'}>{formatSpecText(rawValue)}</div>
-      {hint !== '' && <div className="jr-metric-label">{hint}</div>}
+      <div className="jr-metric-label">{propStr(node, ctx, 'label')}</div>
+      <div className={toneClass ? `jr-metric-value ${toneClass}` : 'jr-metric-value'}>{formatSpecText(evalProp(node, ctx, 'value'))}</div>
+      {hint && <div className="jr-metric-label">{hint}</div>}
     </div>
   )
 }
@@ -143,30 +96,14 @@ export function KeyValueListImpl({ node, ctx }: PrimitiveProps) {
   return <KvGrid items={items.map((item) => ({ key: item.label, value: item.value }))} />
 }
 
-const VALID_CALLOUT_TONES: Readonly<Record<string, NonNullable<CalloutProps['tone']>>> = {
-  info: 'info',
-  warn: 'warn',
-  err: 'err',
-  ok: 'ok',
-}
-
 export function CalloutImpl({ node, ctx }: PrimitiveProps) {
-  const tone = ownProp(VALID_CALLOUT_TONES, str(evalIn(node.props['tone'], ctx.scope), 'info')) ?? 'info'
-  const title = str(evalIn(node.props['title'], ctx.scope))
-  const text = str(evalIn(node.props['text'], ctx.scope))
+  const text = propStr(node, ctx, 'text')
   return (
-    <Callout tone={tone} title={title || undefined}>
-      {text !== '' && <div>{text}</div>}
+    <Callout tone={ownProp(CALLOUT_TONES, propStr(node, ctx, 'tone', 'info')) ?? 'info'} title={propStr(node, ctx, 'title') || undefined}>
+      {text && <div>{text}</div>}
       {ctx.renderChildren(node.children)}
     </Callout>
   )
-}
-
-const STEP_STATUS_META: Record<string, { icon: string; tone: BadgeTone }> = {
-  pending: { icon: 'circle', tone: 'neutral' },
-  running: { icon: 'loader', tone: 'accent' },
-  done: { icon: 'check', tone: 'ok' },
-  failed: { icon: 'x', tone: 'err' },
 }
 
 export function StepsImpl({ node, ctx }: PrimitiveProps) {
@@ -181,16 +118,11 @@ export function StepsImpl({ node, ctx }: PrimitiveProps) {
   return (
     <List density="compact">
       {items.map((item, i) => {
-        const meta = ownProp(STEP_STATUS_META, item.status) ?? STEP_STATUS_META['pending']!
+        const meta = ownProp(STEP_META, item.status) ?? STEP_META['pending']!
         return (
           <ListRow
             key={i}
-            leading={
-              <Badge
-                tone={meta.tone}
-                icon={<HelmxIcon name={meta.icon} size={10} className={item.status === 'running' ? 'spin-slow' : undefined} />}
-              />
-            }
+            leading={<Badge tone={meta.tone} icon={<HelmxIcon name={meta.icon} size={10} className={item.status === 'running' ? 'spin-slow' : undefined} />} />}
             title={item.title}
             description={item.detail || undefined}
             trailing={<span className="jr-metric-label tabular-nums">{i + 1}/{items.length}</span>}
@@ -202,7 +134,7 @@ export function StepsImpl({ node, ctx }: PrimitiveProps) {
 }
 
 export function BarListImpl({ node, ctx }: PrimitiveProps) {
-  const rawItems = evalIn<unknown>(node.props['items'], ctx.scope)
+  const rawItems = evalProp(node, ctx, 'items')
   const items = Array.isArray(rawItems)
     ? (rawItems as Array<Record<string, unknown>>).map((raw) => ({
         label: str(raw['label'] ?? raw['name']),
@@ -226,30 +158,17 @@ export function BarListImpl({ node, ctx }: PrimitiveProps) {
   )
 }
 
-const VALID_ROW_ACTION_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
-  primary: 'primary',
-  secondary: 'secondary',
-  danger: 'danger',
-  err: 'danger',
-  accent: 'primary',
-  ghost: 'ghost',
-}
-
 export function TableImpl({ node, ctx }: PrimitiveProps) {
   const tableId = useId()
-  const rawColumns = evalIn<unknown>(node.props['columns'], ctx.scope)
-  const columns = Array.isArray(rawColumns)
-    ? (rawColumns as Array<Record<string, unknown>>).map((c) => ({ key: str(c['key']), label: str(c['label'] ?? c['key']) }))
-    : []
-  const rawRows = evalIn<unknown>(node.props['rows'], ctx.scope)
+  const rawCols = evalProp(node, ctx, 'columns')
+  const columns = Array.isArray(rawCols) ? (rawCols as Array<Record<string, unknown>>).map((c) => ({ key: str(c['key']), label: str(c['label'] ?? c['key']) })) : []
+  const rawRows = evalProp(node, ctx, 'rows')
   const rows = Array.isArray(rawRows) ? rawRows.map(asPlainObject).filter((r): r is Record<string, unknown> => r !== null) : []
   const rawRowActions = node.props['rowActions']
-  const rowActions = Array.isArray(rawRowActions)
-    ? rawRowActions.map(asPlainObject).filter((ra): ra is Record<string, unknown> => ra !== null)
-    : []
-  const empty = str(evalIn(node.props['empty'], ctx.scope))
+  const rowActions = Array.isArray(rawRowActions) ? rawRowActions.map(asPlainObject).filter((ra): ra is Record<string, unknown> => ra !== null) : []
+  const empty = propStr(node, ctx, 'empty')
 
-  const columnKeys = columns.length > 0 ? columns.map((c) => c.key) : rows[0] !== undefined ? Object.keys(rows[0]!) : []
+  const columnKeys = columns.length > 0 ? columns.map((c) => c.key) : rows[0] ? Object.keys(rows[0]) : []
   const headerLabels = columns.length > 0 ? columns.map((c) => c.label) : columnKeys
   const colSpan = Math.max(1, columnKeys.length + (rowActions.length > 0 ? 1 : 0))
 
@@ -259,44 +178,33 @@ export function TableImpl({ node, ctx }: PrimitiveProps) {
         {headerLabels.length > 0 && (
           <thead>
             <tr>
-              {headerLabels.map((label, i) => (
-                <th key={i}>{label}</th>
-              ))}
-              {rowActions.length > 0 && <th className="jr-table-actions-col">{tr(ctx, JSON_RENDER_TABLE_ACTIONS_HEADER)}</th>}
+              {headerLabels.map((label, i) => <th key={i}>{label}</th>)}
+              {rowActions.length > 0 && <th className="jr-table-actions-col">{tr(ctx, JR_COPY.tableActions)}</th>}
             </tr>
           </thead>
         )}
         <tbody>
           {rows.length === 0 && (
-            <tr>
-              <td colSpan={colSpan} className="jr-table-empty">
-                {empty || tr(ctx, JSON_RENDER_TABLE_EMPTY)}
-              </td>
-            </tr>
+            <tr><td colSpan={colSpan} className="jr-table-empty">{empty || tr(ctx, JR_COPY.tableEmpty)}</td></tr>
           )}
           {rows.map((row, i) => {
             const rowScope: EvalScope = { ...ctx.scope, $row: row }
             return (
               <tr key={i}>
-                {columnKeys.map((key, j) => (
-                  <td key={j}>{formatSpecText(ownProp(row, key))}</td>
-                ))}
+                {columnKeys.map((key, j) => <td key={j}>{formatSpecText(ownProp(row, key))}</td>)}
                 {rowActions.length > 0 && (
                   <td className="jr-table-actions-cell">
                     <Stack direction="horizontal" gap="sm" justify="end">
                       {rowActions.map((ra, k) => {
                         const key = `${tableId}-row-${i}-${k}`
-                        const variant = ownProp(VALID_ROW_ACTION_VARIANTS, str(evalIn(ra['tone'], rowScope))) ?? 'secondary'
                         return (
                           <Button
-                            key={k}
-                            variant={variant}
-                            size="sm"
-                            pending={ctx.isPending(key)}
-                            icon={ctx.isSucceeded?.(key) === true ? 'check' : undefined}
+                            key={k} size="sm"
+                            variant={ownProp(ROW_ACTION_VARIANTS, str(evalIn(ra['tone'], rowScope))) ?? 'secondary'}
+                            pending={ctx.isPending(key)} icon={ctx.isSucceeded?.(key) === true ? 'check' : undefined}
                             onClick={() => ctx.runAction(ra['action'], rowScope, key)}
                           >
-                            {str(evalIn(ra['label'], rowScope), tr(ctx, JSON_RENDER_ACTION_LABEL_FALLBACK))}
+                            {str(evalIn(ra['label'], rowScope), tr(ctx, JR_COPY.actionFallback))}
                           </Button>
                         )
                       })}
@@ -319,7 +227,7 @@ export function AccordionImpl({ node, ctx }: PrimitiveProps) {
     <Card className="jr-accordion">
       <button type="button" className="jr-accordion-trigger flex-row w-full" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={13} />
-        {str(evalIn(node.props['title'], ctx.scope))}
+        {propStr(node, ctx, 'title')}
       </button>
       {open && <div className="jr-accordion-body">{ctx.renderChildren(node.children)}</div>}
     </Card>

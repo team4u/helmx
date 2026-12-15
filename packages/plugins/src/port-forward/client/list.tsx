@@ -5,40 +5,12 @@
 import { useCallback, useEffect, useMemo, type ReactNode } from 'react'
 import type { HostNodesSlice } from '@helmx/protocol/browser'
 import {
-  Badge,
-  Button,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  EmptyState,
-  HelmxIcon,
-  IconButton,
-  List,
-  ListRow,
-  PointDropdownMenu,
-  Stack,
-  StatusLight,
-  Switch,
-  useContextMenuTrigger,
+  Badge, Button, DropdownMenuItem, DropdownMenuSeparator, EmptyState, HelmxIcon, IconButton,
+  List, ListRow, PointDropdownMenu, Stack, StatusLight, Switch, useContextMenuTrigger,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import type { SynthesizedPortForwardRow } from './models.ts'
-import {
-  PF_DELETE,
-  PF_EDIT,
-  PF_EMPTY_HINT,
-  PF_EMPTY_TITLE,
-  PF_FILTER_EMPTY,
-  PF_MORE_ACTIONS,
-  PF_NODE_OFFLINE,
-  PF_NODE_UNKNOWN,
-  PF_RESET_FILTERS,
-  PF_SCREEN_TITLE,
-  PF_START,
-  PF_STOP,
-  PF_TOGGLE_ENABLE,
-  pfCardConnectionsLabel,
-  pfStatusLabel,
-} from './copy.ts'
+import { PF_COPY as C, pfCardConnectionsLabel, pfStatusLabel } from './copy.ts'
 
 export interface PortForwardRuleListProps {
   rows: ReadonlyArray<SynthesizedPortForwardRow>
@@ -55,99 +27,54 @@ export interface PortForwardRuleListProps {
 }
 
 export function PortForwardRuleList({
-  rows,
-  hasRules,
-  nodes,
-  editingId,
-  busy,
-  pendingKey,
-  inlineMenu = false,
-  onResetFilters,
-  onToggle,
-  onRequestDelete,
-  onSelect,
+  rows, hasRules, nodes, editingId, busy, pendingKey, inlineMenu = false,
+  onResetFilters, onToggle, onRequestDelete, onSelect,
 }: PortForwardRuleListProps): ReactNode {
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const contextMenu = useContextMenuTrigger<string>({
-    returnFocusSelector: '.helmx-list-row-trigger',
-  })
+  const contextMenu = useContextMenuTrigger<string>({ returnFocusSelector: '.helmx-list-row-trigger' })
   const closeContextMenu = contextMenu.close
 
   const contextTargetRow = useMemo(
-    () =>
-      contextMenu.target !== null
-        ? (rows.find((row) => row.id === contextMenu.target) ?? null)
-        : null,
+    () => (contextMenu.target !== null ? (rows.find((row) => row.id === contextMenu.target) ?? null) : null),
     [rows, contextMenu.target],
   )
 
   useEffect(() => {
-    if (contextMenu.open && contextTargetRow === null) {
-      closeContextMenu()
-    }
+    if (contextMenu.open && contextTargetRow === null) closeContextMenu()
   }, [contextMenu.open, contextTargetRow, closeContextMenu])
 
-  const renderRowContextMenuItems = useCallback(
+  const renderContextMenuItems = useCallback(
     (row: SynthesizedPortForwardRow, closeMenu: () => void): ReactNode => (
       <>
-        <DropdownMenuItem
-          icon="edit-3"
-          onSelect={() => {
-            closeMenu()
-            onSelect(row.id)
-          }}
-        >
-          {t(PF_EDIT)}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          icon={row.enabled ? 'square' : 'play'}
-          disabled={busy}
-          onSelect={() => {
-            closeMenu()
-            onToggle(row, !row.enabled)
-          }}
-        >
-          {t(row.enabled ? PF_STOP : PF_START)}
+        <DropdownMenuItem icon="edit-3" onSelect={() => { closeMenu(); onSelect(row.id) }}>{t(C.edit)}</DropdownMenuItem>
+        <DropdownMenuItem icon={row.enabled ? 'square' : 'play'} disabled={busy} onSelect={() => { closeMenu(); onToggle(row, !row.enabled) }}>
+          {t(row.enabled ? C.stop : C.start)}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem
-          icon="trash-2"
-          danger
-          disabled={busy}
-          onSelect={() => {
-            closeMenu()
-            onRequestDelete(row)
-          }}
-        >
-          {t(PF_DELETE)}
+        <DropdownMenuItem icon="trash-2" danger disabled={busy} onSelect={() => { closeMenu(); onRequestDelete(row) }}>
+          {t(C.delete)}
         </DropdownMenuItem>
       </>
     ),
     [busy, onSelect, onToggle, onRequestDelete, t],
   )
 
-  if (!hasRules) {
-    return <EmptyState prominent icon="network" title={t(PF_EMPTY_TITLE)} hint={t(PF_EMPTY_HINT)} hintSubtle />
-  }
+  if (!hasRules) return <EmptyState prominent icon="network" title={t(C.emptyTitle)} hint={t(C.emptyHint)} hintSubtle />
   if (rows.length === 0) {
     return (
       <EmptyState
         prominent
         icon="search"
-        title={t(PF_FILTER_EMPTY)}
-        action={
-          <Button variant="secondary" size="sm" icon="rotate-ccw" onClick={onResetFilters}>
-            {t(PF_RESET_FILTERS)}
-          </Button>
-        }
+        title={t(C.filterEmpty)}
+        action={<Button variant="secondary" size="sm" icon="rotate-ccw" onClick={onResetFilters}>{t(C.resetFilters)}</Button>}
       />
     )
   }
 
   return (
     <>
-      <List label={t(PF_SCREEN_TITLE)}>
+      <List label={t(C.screenTitle)}>
         {rows.map((row) => (
           <ListRow
             key={row.id}
@@ -167,8 +94,8 @@ export function PortForwardRuleList({
                 <span className="pf-node-meta flex-wrap min-w-0">
                   <HelmxIcon name={row.nodeId === 'local' ? 'laptop' : 'server'} size={11} />
                   <span className="mono">{row.nodeId}</span>
-                  {nodes !== undefined && row.nodeKnown === false && <Badge tone="warn">{t(PF_NODE_UNKNOWN)}</Badge>}
-                  {nodes !== undefined && row.nodeKnown === true && row.nodeOnline === false && <Badge tone="warn">{t(PF_NODE_OFFLINE)}</Badge>}
+                  {nodes !== undefined && row.nodeKnown === false && <Badge tone="warn">{t(C.nodeUnknown)}</Badge>}
+                  {nodes !== undefined && row.nodeKnown === true && row.nodeOnline === false && <Badge tone="warn">{t(C.nodeOffline)}</Badge>}
                 </span>
               </>
             }
@@ -181,7 +108,7 @@ export function PortForwardRuleList({
                 <Switch
                   checked={row.enabled}
                   disabled={busy}
-                  aria-label={`${t(PF_TOGGLE_ENABLE)}: ${row.name}`}
+                  aria-label={`${t(C.toggleEnable)}: ${row.name}`}
                   onChange={(checked) => onToggle(row, checked)}
                 />
               </Stack>
@@ -193,7 +120,7 @@ export function PortForwardRuleList({
                 size="xs"
                 variant="ghost"
                 className="pf-row-delete-btn"
-                label={t(PF_DELETE)}
+                label={t(C.delete)}
                 disabled={busy}
                 pending={pendingKey === `delete:${row.id}`}
                 onClick={() => onRequestDelete(row)}
@@ -203,14 +130,8 @@ export function PortForwardRuleList({
           />
         ))}
       </List>
-      <PointDropdownMenu
-        {...contextMenu.menuProps}
-        inline={inlineMenu}
-        aria-label={t(PF_MORE_ACTIONS)}
-      >
-        {contextTargetRow !== null
-          ? renderRowContextMenuItems(contextTargetRow, closeContextMenu)
-          : null}
+      <PointDropdownMenu {...contextMenu.menuProps} inline={inlineMenu} aria-label={t(C.moreActions)}>
+        {contextTargetRow !== null ? renderContextMenuItems(contextTargetRow, closeContextMenu) : null}
       </PointDropdownMenu>
     </>
   )

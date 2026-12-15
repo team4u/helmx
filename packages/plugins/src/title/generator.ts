@@ -1,7 +1,4 @@
-/**
- * Pure transcript extraction, prompt construction, output validation, and
- * first-turn auto-title eligibility checks for `builtin:title`.
- */
+/** Pure transcript extraction, prompt construction, output validation, and auto-title eligibility checks for `builtin:title`. */
 import {
   HelmxError,
   deriveConversationTitle,
@@ -22,17 +19,12 @@ export const TITLE_MAX_MESSAGES = 8
 export const TITLE_PER_MESSAGE_CAP_CHARS = 600
 export const TITLE_TRANSCRIPT_BUDGET_CHARS = 2_400
 
-export interface TitleTranscriptTurn {
-  role: 'user' | 'assistant'
-  text: string
-}
-
+export interface TitleTranscriptTurn { role: 'user' | 'assistant'; text: string }
 export interface ExtractedTitleTranscript {
   turns: TitleTranscriptTurn[]
   humanInputCount: number
   firstHumanInputText?: string
 }
-
 export type AutoTitleEligibility =
   | { eligible: false }
   | { eligible: true; expectedTitle: string; firstTurnHumanCount: number }
@@ -57,27 +49,18 @@ function normalizeTranscriptText(raw: string, redact: (text: string) => string):
     .replace(/\s+/g, ' ')
     .trim()
   if (collapsed === '') return ''
-  if (collapsed.length <= TITLE_PER_MESSAGE_CAP_CHARS) return collapsed
-  return `${collapsed.slice(0, TITLE_PER_MESSAGE_CAP_CHARS - 1).trimEnd()}…`
+  return collapsed.length <= TITLE_PER_MESSAGE_CAP_CHARS
+    ? collapsed
+    : `${collapsed.slice(0, TITLE_PER_MESSAGE_CAP_CHARS - 1).trimEnd()}…`
 }
 
-/**
- * Extract bounded user/assistant turns after the latest `pi.reset` marker.
- * Strictly ignores `pi.tool-result`, `pi.system`, `pi.compaction`, and `helmx.rewind` markers.
- */
+/** Extract bounded user/assistant turns after the latest `pi.reset` marker. */
 export function extractTitleTranscript(
   entries: ReadonlyArray<ConversationEntry>,
   redact: (text: string) => string,
 ): ExtractedTitleTranscript {
-  let resetIdx = -1
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    if (entries[i]!.kind === 'pi.reset') {
-      resetIdx = i
-      break
-    }
-  }
+  const resetIdx = entries.findLastIndex((e) => e.kind === 'pi.reset')
   const activeEntries = resetIdx >= 0 ? entries.slice(resetIdx + 1) : entries
-
   const allTurns: TitleTranscriptTurn[] = []
   let humanInputCount = 0
   let firstHumanInputText: string | undefined
@@ -86,18 +69,14 @@ export function extractTitleTranscript(
     if (entry.kind === 'helmx.input') {
       if (!isPlainObject(entry.data)) continue
       const rawText = typeof entry.data.text === 'string' ? entry.data.text : ''
-      const origin = entry.data.origin
-      if (origin === 'human' && rawText.trim() !== '') {
+      if (entry.data.origin === 'human' && rawText.trim() !== '') {
         humanInputCount += 1
-        if (firstHumanInputText === undefined) firstHumanInputText = rawText
+        firstHumanInputText ??= rawText
       }
       const normalized = normalizeTranscriptText(rawText, redact)
       if (normalized !== '') allTurns.push({ role: 'user', text: normalized })
-      continue
-    }
-    if (entry.kind === 'pi.assistant') {
-      const assistantRaw = lastAssistantText([entry])
-      const normalized = normalizeTranscriptText(assistantRaw, redact)
+    } else if (entry.kind === 'pi.assistant') {
+      const normalized = normalizeTranscriptText(lastAssistantText([entry]), redact)
       if (normalized !== '') allTurns.push({ role: 'assistant', text: normalized })
     }
   }
@@ -107,8 +86,7 @@ export function extractTitleTranscript(
   let remaining = TITLE_TRANSCRIPT_BUDGET_CHARS
   for (let i = tail.length - 1; i >= 0; i -= 1) {
     const turn = tail[i]!
-    const lineCost = turn.text.length + 12
-    if (selectedReverse.length > 0 && lineCost > remaining) break
+    if (selectedReverse.length > 0 && turn.text.length + 12 > remaining) break
     const text =
       selectedReverse.length === 0 && turn.text.length > TITLE_TRANSCRIPT_BUDGET_CHARS
         ? `${turn.text.slice(0, TITLE_TRANSCRIPT_BUDGET_CHARS - 1).trimEnd()}…`
@@ -127,64 +105,44 @@ export function extractTitleTranscript(
 
 export function buildTitleUserPrompt(turns: ReadonlyArray<TitleTranscriptTurn>): string {
   const body = turns
-    .map((turn) => {
-      const label = turn.role === 'user' ? 'User' : 'Assistant'
-      const safe = turn.text.replace(/<\/transcript>/gi, '<\\/transcript>')
-      return `${label}: ${safe}`
-    })
+    .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text.replace(/<\/transcript>/gi, '<\\/transcript>')}`)
     .join('\n')
   return `<transcript>\n${body}\n</transcript>`
 }
 
 const WRAPPER_PAIRS: ReadonlyArray<readonly [string, string]> = [
-  ['"', '"'],
-  ["'", "'"],
-  ['`', '`'],
-  ['“', '”'],
-  ['‘', '’'],
-  ['《', '》'],
-  ['「', '」'],
-  ['【', '】'],
+  ['"', '"'], ["'", "'"], ['`', '`'], ['“', '”'], ['‘', '’'], ['《', '》'], ['「', '」'], ['【', '】'],
 ]
+const TRAILING_PUNCT_RE = /[。.!！?？:：;；]+$/g
+const TITLE_PREFIX_RE = /^(?:title|标题|主题)\s*[:：]\s*/i
 
 function stripPairedWrappers(text: string): string {
   let current = text
   for (;;) {
-    let changed = false
-    for (const [open, close] of WRAPPER_PAIRS) {
-      if (current.length >= open.length + close.length && current.startsWith(open) && current.endsWith(close)) {
-        current = current.slice(open.length, current.length - close.length).trim()
-        changed = true
-        break
-      }
-    }
-    if (!changed) return current
+    const pair = WRAPPER_PAIRS.find(
+      ([o, c]) => current.length >= o.length + c.length && current.startsWith(o) && current.endsWith(c),
+    )
+    if (!pair) return current
+    current = current.slice(pair[0].length, current.length - pair[1].length).trim()
   }
 }
 
 function truncateCleanly(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
-  let end = maxChars
-  const lastCode = text.charCodeAt(end - 1)
-  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-    end -= 1
-  }
-  return text.slice(0, end).trim()
+  const code = text.charCodeAt(maxChars - 1)
+  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? maxChars - 1 : maxChars).trim()
 }
-
-const TRAILING_PUNCT_RE = /[。.!！?？:：;；]+$/g
-const TITLE_PREFIX_RE = /^(?:title|标题|主题)\s*[:：]\s*/i
 
 /** Validate and normalize raw title completion output into a clean single-line title. */
 export function parseGeneratedTitle(raw: string): string {
-  const lines = raw
+  const firstLine = raw
     .replace(/<think>[\s\S]*?<\/think>/gi, '\n')
     .replace(/\r\n?/g, '\n')
     .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line !== '' && !line.startsWith('```') && !line.startsWith('~~~'))
+    .map((l) => l.trim())
+    .find((l) => l !== '' && !l.startsWith('```') && !l.startsWith('~~~')) ?? ''
 
-  let line = (lines[0] ?? '').replace(TITLE_PREFIX_RE, '').replace(/^#{1,6}\s+/, '').replace(TRAILING_PUNCT_RE, '').trim()
+  let line = firstLine.replace(TITLE_PREFIX_RE, '').replace(/^#{1,6}\s+/, '').replace(TRAILING_PUNCT_RE, '').trim()
   line = stripPairedWrappers(line)
     .replace(TITLE_PREFIX_RE, '')
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
@@ -205,28 +163,14 @@ export function parseGeneratedTitle(raw: string): string {
 }
 
 /** Decide whether a settled turn qualifies for first-turn silent background titling. */
-export function isAutoTitleCandidate(
-  payload: TurnSettledPayload,
-  autoTitleEnabled: boolean,
-): AutoTitleEligibility {
-  if (!autoTitleEnabled) return { eligible: false }
-  if (payload.outcome !== 'completed') return { eligible: false }
-  if (!isTopLevelHumanConversation(payload.conversation)) return { eligible: false }
-
-  const humanInputs = payload.inputs.filter(
-    (input) => input.origin === 'human' && input.text.trim() !== '',
-  )
-  const firstHuman = humanInputs[0]
-  if (firstHuman === undefined) return { eligible: false }
-
-  const currentTitle = payload.conversation.title
-  const fallbackTitle = deriveConversationTitle(firstHuman.text)
-  if (currentTitle !== '' && currentTitle !== fallbackTitle) {
+export function isAutoTitleCandidate(payload: TurnSettledPayload, autoTitleEnabled: boolean): AutoTitleEligibility {
+  if (!autoTitleEnabled || payload.outcome !== 'completed' || !isTopLevelHumanConversation(payload.conversation)) {
     return { eligible: false }
   }
-  return {
-    eligible: true,
-    expectedTitle: currentTitle,
-    firstTurnHumanCount: humanInputs.length,
-  }
+  const humanInputs = payload.inputs.filter((i) => i.origin === 'human' && i.text.trim() !== '')
+  const firstHuman = humanInputs[0]
+  if (firstHuman === undefined) return { eligible: false }
+  const currentTitle = payload.conversation.title
+  if (currentTitle !== '' && currentTitle !== deriveConversationTitle(firstHuman.text)) return { eligible: false }
+  return { eligible: true, expectedTitle: currentTitle, firstTurnHumanCount: humanInputs.length }
 }

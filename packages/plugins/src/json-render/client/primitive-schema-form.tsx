@@ -1,27 +1,13 @@
-/**
- * Declarative `SchemaForm` primitive for builtin:json-render (Fast Refresh compliant).
- * Renders JSON Schema (`type: 'object'`) via `@helmx/plugin-client` `<SchemaForm />` and dispatches actions.
- */
+/** Declarative `SchemaForm` primitive for builtin:json-render (Fast Refresh compliant). */
 import { useId, useMemo, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Button, Callout, Card } from '@helmx/ui'
 import {
-  SchemaForm,
-  buildSchemaFormInitialState,
-  extractSchemaFormFields,
-  validateAndBuildSchemaFormPayload,
+  SchemaForm, buildSchemaFormInitialState, extractSchemaFormFields, validateAndBuildSchemaFormPayload,
   type SchemaFieldDraftValue,
 } from '@helmx/plugin-client'
-import {
-  JSON_RENDER_INPUT_SUBMIT,
-  JSON_RENDER_INPUT_SUBMITTED,
-  JSON_RENDER_INPUT_SUBMITTING,
-  JSON_RENDER_SCHEMA_FORM_ERROR_TITLE,
-  JSON_RENDER_SCHEMA_FORM_INVALID_SCHEMA,
-  JSON_RENDER_SCHEMA_FORM_NO_FIELDS,
-} from './copy.ts'
-import { asPlainObject, evalIn, str, tr, type SpecRenderContext } from './primitive-context.ts'
+import { JR_COPY } from './copy.ts'
+import { asPlainObject, evalIn, evalProp, isComposingKey, propStr, tr, useRemoteSyncedState, type SpecRenderContext } from './primitive-context.ts'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
-import { useRemoteSyncedState } from './use-remote-synced-state.ts'
 
 interface SchemaFormDraftState {
   seedKey: string
@@ -39,11 +25,11 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
   const schemaRecord = asPlainObject(rawSchema)
   const extracted = useMemo(() => extractSchemaFormFields(rawSchema), [rawSchema])
 
-  const title = str(evalIn(node.props['title'], ctx.scope))
-  const description = str(evalIn(node.props['description'], ctx.scope))
-  const submitLabel = str(evalIn(node.props['submitLabel'], ctx.scope))
-  const browseNodeId = str(evalIn(node.props['browseNodeId'], ctx.scope)).trim() || ctx.browseNodeId
-  const rawInitialValues = evalIn<unknown>(node.props['initialValues'], ctx.scope)
+  const title = propStr(node, ctx, 'title')
+  const description = propStr(node, ctx, 'description')
+  const submitLabel = propStr(node, ctx, 'submitLabel')
+  const browseNodeId = propStr(node, ctx, 'browseNodeId').trim() || ctx.browseNodeId
+  const rawInitialValues = evalProp(node, ctx, 'initialValues')
 
   const remoteDraft = useMemo<SchemaFormDraftState>(() => {
     if (!extracted.supported) return { seedKey: '', values: {}, touched: {}, fieldErrors: {} }
@@ -63,96 +49,46 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
   const hasAction = node.props['action'] !== undefined
 
   if (!extracted.supported) {
-    const reason = tr(
-      ctx,
-      schemaRecord !== null && schemaRecord['type'] === 'object'
-        ? JSON_RENDER_SCHEMA_FORM_NO_FIELDS
-        : JSON_RENDER_SCHEMA_FORM_INVALID_SCHEMA,
-    )
-    return (
-      <Callout tone="err" title={title || tr(ctx, JSON_RENDER_SCHEMA_FORM_ERROR_TITLE)}>
-        <span>{reason}</span>
-      </Callout>
-    )
+    const reason = tr(ctx, schemaRecord?.['type'] === 'object' ? JR_COPY.schemaFormNoFields : JR_COPY.schemaFormInvalid)
+    return <Callout tone="err" title={title || tr(ctx, JR_COPY.schemaFormErrorTitle)}><span>{reason}</span></Callout>
   }
 
   const handleFieldChange = (key: string, nextValue: SchemaFieldDraftValue): void => {
     setDraft((prev) => {
-      let nextErrors = prev.fieldErrors
-      if (Object.hasOwn(prev.fieldErrors, key)) {
-        nextErrors = { ...prev.fieldErrors }
-        delete nextErrors[key]
-      }
-      return {
-        ...prev,
-        values: { ...prev.values, [key]: nextValue },
-        touched: { ...prev.touched, [key]: true },
-        fieldErrors: nextErrors,
-        summaryError: undefined,
-      }
+      const nextErrors = Object.hasOwn(prev.fieldErrors, key) ? { ...prev.fieldErrors } : prev.fieldErrors
+      if (nextErrors !== prev.fieldErrors) delete nextErrors[key]
+      return { ...prev, values: { ...prev.values, [key]: nextValue }, touched: { ...prev.touched, [key]: true }, fieldErrors: nextErrors, summaryError: undefined }
     })
   }
 
   const submitForm = (): void => {
     if (pending || !hasAction) return
     const result = validateAndBuildSchemaFormPayload(extracted.fields, draft.values, ctx.locale, { touched: draft.touched })
-    if (!result.ok) {
-      setDraft((prev) => ({ ...prev, fieldErrors: result.fieldErrors, summaryError: result.summary }))
-      return
-    }
-    setDraft((prev) =>
-      Object.keys(prev.fieldErrors).length === 0 && prev.summaryError === undefined
-        ? prev
-        : { ...prev, fieldErrors: {}, summaryError: undefined },
-    )
+    if (!result.ok) { setDraft((prev) => ({ ...prev, fieldErrors: result.fieldErrors, summaryError: result.summary })); return }
+    setDraft((prev) => Object.keys(prev.fieldErrors).length === 0 && prev.summaryError === undefined ? prev : { ...prev, fieldErrors: {}, summaryError: undefined })
     ctx.runAction(node.props['action'], { ...ctx.scope, $form: result.payload, $value: result.payload }, pendingKey)
   }
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault()
-    submitForm()
+  const handleFormKeyDown = (e: KeyboardEvent<HTMLFormElement>): void => {
+    if (!e.defaultPrevented && !isComposingKey(e) && e.key === 'Enter' && !e.altKey && !e.shiftKey && e.metaKey !== e.ctrlKey) {
+      e.preventDefault(); submitForm()
+    }
   }
-
-  const handleFormKeyDown = (event: KeyboardEvent<HTMLFormElement>): void => {
-    if (event.defaultPrevented) return
-    if (event.nativeEvent?.isComposing || event.keyCode === 229 || event.nativeEvent?.keyCode === 229) return
-    if (event.key !== 'Enter' || event.altKey || event.shiftKey) return
-    if (event.metaKey === event.ctrlKey) return
-    event.preventDefault()
-    submitForm()
-  }
-
-  const buttonText = pending
-    ? tr(ctx, JSON_RENDER_INPUT_SUBMITTING)
-    : succeeded
-      ? tr(ctx, JSON_RENDER_INPUT_SUBMITTED)
-      : submitLabel || tr(ctx, JSON_RENDER_INPUT_SUBMIT)
 
   const formBody = (
-    <form className="flex-col gap-3" onSubmit={handleSubmit} onKeyDown={handleFormKeyDown} noValidate>
+    <form className="flex-col gap-3" onSubmit={(e: FormEvent<HTMLFormElement>) => { e.preventDefault(); submitForm() }} onKeyDown={handleFormKeyDown} noValidate>
       <SchemaForm
-        fields={extracted.fields}
-        values={draft.values}
-        onFieldChange={handleFieldChange}
-        fieldErrors={draft.fieldErrors}
-        disabled={pending}
-        size="sm"
-        browseNodeId={browseNodeId}
-        locale={ctx.locale}
-        onNotice={ctx.notify}
+        fields={extracted.fields} values={draft.values} onFieldChange={handleFieldChange} fieldErrors={draft.fieldErrors}
+        disabled={pending} size="sm" browseNodeId={browseNodeId} locale={ctx.locale} onNotice={ctx.notify}
       />
       {draft.summaryError !== undefined ? <Callout tone="err">{draft.summaryError}</Callout> : null}
       <div className="jr-schema-form-actions flex-row-md">
         <Button type="submit" variant="primary" size="sm" pending={pending} disabled={!hasAction} icon={succeeded ? 'check' : undefined}>
-          {buttonText}
+          {pending ? tr(ctx, JR_COPY.inputSubmitting) : succeeded ? tr(ctx, JR_COPY.inputSubmitted) : submitLabel || tr(ctx, JR_COPY.inputSubmit)}
         </Button>
       </div>
     </form>
   )
 
-  return title !== '' || description !== '' ? (
-    <Card title={title || undefined} subtitle={description || undefined}>{formBody}</Card>
-  ) : (
-    formBody
-  )
+  return title || description ? <Card title={title || undefined} subtitle={description || undefined}>{formBody}</Card> : formBody
 }

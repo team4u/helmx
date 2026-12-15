@@ -1,16 +1,7 @@
-/** Fullscreen zoom/pan Mermaid preview modal (ModalDialog, crisp layout-scaled vector ZoomPanStage, centered fit-window default, Esc close). */
+/** Fullscreen zoom/pan Mermaid preview modal. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Badge,
-  Button,
-  Callout,
-  CopyButton,
-  IconButton,
-  LoadingState,
-  ModalDialog,
-  PaneToolbar,
-  SegmentedControl,
-  ZoomPanStage,
+  Badge, Button, Callout, CopyButton, IconButton, LoadingState, ModalDialog, PaneToolbar, SegmentedControl, ZoomPanStage,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { renderMermaidSvg } from './mermaid-loader.ts'
@@ -20,7 +11,6 @@ import { MERMAID_COPY as C, mermaidModalStatus } from './copy.ts'
 const MIN_SCALE = 0.25
 const MAX_SCALE = 8
 const STEP = 0.2
-const FIT_PADDING = 32
 const clampScale = (v: number): number => Math.min(MAX_SCALE, Math.max(MIN_SCALE, Number(v.toFixed(2))))
 
 export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?: string | null; onClose: () => void }): ReactNode {
@@ -41,6 +31,14 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
   const stageContainerRef = useRef<HTMLDivElement | null>(null)
   const autoFocusedStageRef = useRef(false)
 
+  const focusStage = (): boolean => {
+    const el = stageContainerRef.current?.querySelector<HTMLElement>('.helmx-zoom-stage')
+    if (!el) return false
+    autoFocusedStageRef.current = true
+    el.focus({ preventScroll: true })
+    return true
+  }
+
   useEffect(() => {
     if (svg) { seqRef.current += 1; setRenderedSvg(svg); setError(null) }
   }, [svg])
@@ -50,10 +48,7 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
     const codeChanged = prev.code !== code
     const changed = prev.theme !== theme || codeChanged || prev.retryCount !== retryCount
     lastRef.current = { theme, code, retryCount }
-    if (codeChanged) {
-      setScale(1)
-      setOffset({ x: 0, y: 0 })
-    }
+    if (codeChanged) { setScale(1); setOffset({ x: 0, y: 0 }) }
     if (svg && !changed) return
     if (changed) { setRenderedSvg(null); setError(null) }
     let cancelled = false
@@ -71,93 +66,43 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
     return () => { cancelled = true }
   }, [code, svg, theme, retryCount])
 
-  const prepared = useMemo(
-    () => (renderedSvg !== null ? prepareModalMermaidSvg(renderedSvg) : null),
-    [renderedSvg],
-  )
+  const prepared = useMemo(() => (renderedSvg !== null ? prepareModalMermaidSvg(renderedSvg) : null), [renderedSvg])
 
   useEffect(() => {
-    if (view !== 'diagram' || prepared === null) {
-      autoFocusedStageRef.current = false
-      return
-    }
-    if (autoFocusedStageRef.current) return
-    const stageEl = stageContainerRef.current?.querySelector<HTMLElement>('.helmx-zoom-stage')
-    if (stageEl) {
-      autoFocusedStageRef.current = true
-      stageEl.focus({ preventScroll: true })
-    }
+    if (view !== 'diagram' || prepared === null) { autoFocusedStageRef.current = false; return }
+    if (!autoFocusedStageRef.current) focusStage()
   }, [view, prepared])
 
-  const resetView = useCallback(() => {
-    scaleRef.current = 1
-    setScale(1)
-    setOffset({ x: 0, y: 0 })
-  }, [])
+  const resetView = useCallback(() => { scaleRef.current = 1; setScale(1); setOffset({ x: 0, y: 0 }) }, [])
   const zoomBy = useCallback((d: number) => {
     const cur = scaleRef.current
     const next = clampScale(cur + d)
     scaleRef.current = next
     const ratio = cur > 0 ? next / cur : 1
     setScale(next)
-    setOffset((prev) => ({
-      x: Math.round(prev.x * ratio),
-      y: Math.round(prev.y * ratio),
-    }))
+    setOffset((prev) => ({ x: Math.round(prev.x * ratio), y: Math.round(prev.y * ratio) }))
   }, [])
 
   return (
     <ModalDialog
-      open
-      dockable
-      onClose={onClose}
-      size="fullscreen"
-      flushBody
-      title={t(C.previewTitle)}
-      closeLabel={t(C.closeTitle)}
-      className="mermaid-preview-modal"
-      onOpenAutoFocus={(event) => {
-        const stageEl = stageContainerRef.current?.querySelector<HTMLElement>('.helmx-zoom-stage')
-        if (stageEl) {
-          event.preventDefault()
-          autoFocusedStageRef.current = true
-          stageEl.focus({ preventScroll: true })
-        }
-      }}
+      open dockable onClose={onClose} size="fullscreen" flushBody
+      title={t(C.previewTitle)} closeLabel={t(C.closeTitle)} className="mermaid-preview-modal"
+      onOpenAutoFocus={(event) => { if (focusStage()) event.preventDefault() }}
       toolbar={
         <PaneToolbar
-          surface="transparent"
-          border="none"
-          label={t(C.previewTitle)}
+          surface="transparent" border="none" label={t(C.previewTitle)}
           start={
             <SegmentedControl<'diagram' | 'source'>
-              size="sm"
-              value={view}
-              onValueChange={(v) => setView(v)}
-              aria-label={t(C.viewModeAria)}
-              items={[
-                { value: 'diagram', label: t(C.viewDiagram) },
-                { value: 'source', label: t(C.viewSource) },
-              ]}
+              size="sm" value={view} onValueChange={setView} aria-label={t(C.viewModeAria)}
+              items={[{ value: 'diagram', label: t(C.viewDiagram) }, { value: 'source', label: t(C.viewSource) }]}
             />
           }
-          meta={
-            <Badge tone="neutral" mono className="tabular-nums">
-              {Math.round(scale * 100)}%
-            </Badge>
-          }
+          meta={<Badge tone="neutral" mono className="tabular-nums">{Math.round(scale * 100)}%</Badge>}
           actions={
             <>
               <IconButton variant="secondary" size="sm" icon="zoom-in" onClick={() => zoomBy(STEP)} label={t(C.zoomInTitle)} />
               <IconButton variant="secondary" size="sm" icon="zoom-out" onClick={() => zoomBy(-STEP)} label={t(C.zoomOutTitle)} />
-              <Button
-                variant="secondary"
-                size="sm"
-                icon="rotate-ccw"
-                onClick={resetView}
-                title={t(C.resetTitle)}
-                aria-label={t(C.resetTitle)}
-              >
+              <Button variant="secondary" size="sm" icon="rotate-ccw" onClick={resetView} title={t(C.resetTitle)} aria-label={t(C.resetTitle)}>
                 <span className="pane-action-label">{t(C.reset)}</span>
               </Button>
               <CopyButton text={code} label={t(C.copySource)} responsiveLabel className="btn btn-secondary btn-sm" />
@@ -171,20 +116,10 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
       ) : prepared !== null ? (
         <div ref={stageContainerRef} className="flex-col flex-1 min-h-0">
           <ZoomPanStage
-            scale={scale}
-            onScaleChange={setScale}
-            offset={offset}
-            onOffsetChange={setOffset}
-            minScale={MIN_SCALE}
-            maxScale={MAX_SCALE}
-            wheelStep={STEP}
-            intrinsicSize={prepared.intrinsicSize}
-            allowUpscale
-            fitPadding={FIT_PADDING}
-            doubleTapToggleZoom
-            enableKeyboardShortcuts
-            aria-label={t(C.previewTitle)}
-            className="mermaid-modal-stage"
+            scale={scale} onScaleChange={setScale} offset={offset} onOffsetChange={setOffset}
+            minScale={MIN_SCALE} maxScale={MAX_SCALE} wheelStep={STEP} intrinsicSize={prepared.intrinsicSize}
+            allowUpscale fitPadding={32} doubleTapToggleZoom enableKeyboardShortcuts
+            aria-label={t(C.previewTitle)} className="mermaid-modal-stage"
           >
             <div className="mermaid-svg-layer" dangerouslySetInnerHTML={{ __html: prepared.svg }} />
           </ZoomPanStage>
