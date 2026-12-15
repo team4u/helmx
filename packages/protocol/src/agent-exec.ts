@@ -1,134 +1,74 @@
-/**
- * Boundary validation for spawn execution metadata (AgentExecutionInfo / AgentGateResult)
- * (protocol public contract): onResolved / onGateResult are plugin (external product)
- * callbacks, and every consumer (kernel runtime / builtin plugins / external plugins)
- * must validate the shape field by field at the boundary — conversationId a positive
- * integer, executionId a non-empty string, effectiveCwd an absolute path, meta a
- * JSON-safe namespaced object — failing explicitly on invalid input, never trusting TS.
- *
- * The kernel envelope does not interpret the internal structure of meta namespaces
- * (business shapes such as worktree / control references are validated at their owner
- * plugin's own boundary with its schema; see the kernel-side shared contract module).
- *
- * This file has zero runtime dependencies (only HelmxError); internal and external plugins use it on equal footing.
- */
+/** Boundary validators for compute node IDs and spawn execution callbacks (`AgentExecutionInfo`, `AgentGateResult`). */
 import { HelmxError } from './error.js'
 import { sanitizeAgentNamespacedMeta } from './meta.js'
 import type { AgentExecutionInfo, AgentGateResult } from './plugin-dto.js'
 import { isAbsoluteTargetPath } from './target-path.js'
 
-/** Authoritative JSON Schema `pattern` for compute node IDs (includes `'local'`). */
 export const NODE_ID_PATTERN = '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
-
-/** Authoritative RegExp matching valid compute node IDs (includes `'local'`). */
 export const NODE_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
-
-/** Validate that `value` is a syntactically valid compute node ID string (including `'local'`). */
-export function isValidNodeId(value: unknown): value is string {
-  return typeof value === 'string' && NODE_ID_REGEX.test(value)
-}
-
-/** Whether the target path is absolute (POSIX leading /, Windows drive-absolute, or UNC leading backslash root). */
+export const isValidNodeId = (value: unknown): value is string => typeof value === 'string' && NODE_ID_REGEX.test(value)
 export const isAbsoluteAgentPath = isAbsoluteTargetPath
 
-function executionInfoError(agentId: string, reason: string): HelmxError {
-  return new HelmxError(
-    'execution_info_invalid',
-    `onResolved callback from agent '${agentId}' is invalid: ${reason}`,
-    502,
-    { agentId, reason },
-  )
-}
+const EXEC_KEYS = new Set(['nodeId', 'conversationId', 'executionId', 'effectiveCwd', 'meta'])
+const GATE_KEYS = new Set(['ok', 'output', 'exitCode', 'timedOut'])
 
-/** Validate and clone the plugin-reported AgentExecutionInfo (rejects extra/malformed fields, preventing injection). */
-export function sanitizeAgentExecutionInfo(
-  value: unknown,
-  context: { agentId: string },
-): AgentExecutionInfo {
+const execError = (agentId: string, reason: string) =>
+  new HelmxError('execution_info_invalid', `onResolved callback from agent '${agentId}' is invalid: ${reason}`, 502, { agentId, reason })
+
+export function sanitizeAgentExecutionInfo(value: unknown, context: { agentId: string }): AgentExecutionInfo {
   const source = value as Partial<AgentExecutionInfo> | null
   if (source === null || typeof source !== 'object' || Array.isArray(source)) {
-    throw executionInfoError(context.agentId, 'callback payload must be an object')
+    throw execError(context.agentId, 'callback payload must be an object')
   }
-  const known = ['nodeId', 'conversationId', 'executionId', 'effectiveCwd', 'meta'] as const
   for (const key of Object.keys(source)) {
-    if (!(known as readonly string[]).includes(key)) {
-      throw executionInfoError(context.agentId, `unknown field "${key}"`)
-    }
+    if (!EXEC_KEYS.has(key)) throw execError(context.agentId, `unknown field "${key}"`)
   }
   const out: AgentExecutionInfo = {}
   if (source.nodeId !== undefined) {
-    if (typeof source.nodeId !== 'string' || source.nodeId.trim() === '') {
-      throw executionInfoError(context.agentId, 'nodeId must be a non-empty string')
-    }
+    if (typeof source.nodeId !== 'string' || source.nodeId.trim() === '') throw execError(context.agentId, 'nodeId must be a non-empty string')
     out.nodeId = source.nodeId
   }
   if (source.conversationId !== undefined) {
-    const id = source.conversationId
-    if (typeof id !== 'number' || !Number.isInteger(id) || id < 1) {
-      throw executionInfoError(context.agentId, 'conversationId must be a positive integer')
+    if (typeof source.conversationId !== 'number' || !Number.isInteger(source.conversationId) || source.conversationId < 1) {
+      throw execError(context.agentId, 'conversationId must be a positive integer')
     }
-    out.conversationId = id
+    out.conversationId = source.conversationId
   }
   if (source.executionId !== undefined) {
-    if (typeof source.executionId !== 'string' || source.executionId.length === 0) {
-      throw executionInfoError(context.agentId, 'executionId must be a non-empty string')
-    }
+    if (typeof source.executionId !== 'string' || source.executionId.length === 0) throw execError(context.agentId, 'executionId must be a non-empty string')
     out.executionId = source.executionId
   }
   if (source.effectiveCwd !== undefined) {
-    if (typeof source.effectiveCwd !== 'string' || !isAbsoluteAgentPath(source.effectiveCwd)) {
-      throw executionInfoError(context.agentId, 'effectiveCwd must be an absolute path')
-    }
+    if (typeof source.effectiveCwd !== 'string' || !isAbsoluteAgentPath(source.effectiveCwd)) throw execError(context.agentId, 'effectiveCwd must be an absolute path')
     out.effectiveCwd = source.effectiveCwd
   }
   if (source.meta !== undefined) {
-    out.meta = sanitizeAgentNamespacedMeta(source.meta, {
-      agentId: context.agentId,
-      field: 'onResolved meta',
-    })
+    out.meta = sanitizeAgentNamespacedMeta(source.meta, { agentId: context.agentId, field: 'onResolved meta' })
   }
   if (out.conversationId === undefined && out.executionId === undefined) {
-    throw executionInfoError(context.agentId, 'at least one of conversationId or executionId must be reported')
+    throw execError(context.agentId, 'at least one of conversationId or executionId must be reported')
   }
   return out
 }
 
-/**
- * Validate and clone the plugin-reported AgentGateResult (rejects extra/malformed fields, preventing injection).
- * exitCode is optional (integer or null: timeout/kill leaves no knowable exit code); timedOut is an optional boolean.
- */
-export function sanitizeAgentGateResult(
-  value: unknown,
-  context: { agentId: string },
-): AgentGateResult {
+export function sanitizeAgentGateResult(value: unknown, context: { agentId: string }): AgentGateResult {
   const source = value as Partial<AgentGateResult> | null
-  const allowed = ['ok', 'output', 'exitCode', 'timedOut'] as const
   if (
-    source === null ||
-    typeof source !== 'object' ||
-    Array.isArray(source) ||
-    typeof source.ok !== 'boolean' ||
-    typeof source.output !== 'string' ||
-    Object.keys(source).some((key) => !(allowed as readonly string[]).includes(key))
+    source === null || typeof source !== 'object' || Array.isArray(source) ||
+    typeof source.ok !== 'boolean' || typeof source.output !== 'string' ||
+    Object.keys(source).some((k) => !GATE_KEYS.has(k))
   ) {
     throw new HelmxError(
       'gate_result_invalid',
-      `onGateResult callback from agent '${context.agentId}' must be ` +
-        `{ ok: boolean, output: string, exitCode?: number | null, timedOut?: boolean } ` +
-        `and must not carry unknown fields`,
+      `onGateResult callback from agent '${context.agentId}' must be { ok: boolean, output: string, exitCode?: number | null, timedOut?: boolean } and must not carry unknown fields`,
       502,
       { agentId: context.agentId },
     )
   }
-  if (
-    source.exitCode !== undefined &&
-    source.exitCode !== null &&
-    (typeof source.exitCode !== 'number' || !Number.isInteger(source.exitCode))
-  ) {
+  if (source.exitCode !== undefined && source.exitCode !== null && (typeof source.exitCode !== 'number' || !Number.isInteger(source.exitCode))) {
     throw new HelmxError(
       'gate_result_invalid',
-      `onGateResult callback from agent '${context.agentId}' must have exitCode as an integer or null, ` +
-        `received ${String(source.exitCode)}`,
+      `onGateResult callback from agent '${context.agentId}' must have exitCode as an integer or null, received ${String(source.exitCode)}`,
       502,
       { agentId: context.agentId, field: 'exitCode' },
     )
@@ -141,18 +81,15 @@ export function sanitizeAgentGateResult(
       { agentId: context.agentId, field: 'timedOut' },
     )
   }
-  const out: AgentGateResult = { ok: source.ok, output: source.output }
-  if (source.exitCode !== undefined) out.exitCode = source.exitCode === null ? null : source.exitCode
-  if (source.timedOut !== undefined) out.timedOut = source.timedOut
-  return out
+  return {
+    ok: source.ok,
+    output: source.output,
+    ...(source.exitCode !== undefined ? { exitCode: source.exitCode } : {}),
+    ...(source.timedOut !== undefined ? { timedOut: source.timedOut } : {}),
+  }
 }
 
-/** Explicit error for a missing gate report (the external execution environment ran but did not report; no local cwd-guessing re-run). */
-export function agentGateResultMissingError(context: {
-  agentId: string
-  executionId?: string
-  command: string
-}): HelmxError {
+export function agentGateResultMissingError(context: { agentId: string; executionId?: string; command: string }): HelmxError {
   return new HelmxError(
     'gate_result_missing',
     `external execution environment (executionId='${context.executionId ?? 'unknown'}') did not report the gate result` +

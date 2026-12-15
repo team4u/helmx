@@ -1,11 +1,4 @@
-/**
- * Shared pure boundary validator for `PluginActionCliSpec` extension metadata
- * (`positional`, `timeoutMs`, `defaultCwd`, `resultExtract`, `jsonFileFields`).
- *
- * Consumed independently by `@helmx/kernel` (`HelmxError('invalid_action_spec')`) and `@helmx/cli`
- * (`CliError('invalid_action_manifest')`). Server/CLI-only: exported ONLY from `@helmx/protocol`
- * (never `@helmx/protocol/browser`).
- */
+/** Server/CLI boundary validator for `PluginActionCliSpec` extension metadata. */
 import { FORBIDDEN_JSON_KEY_SET } from './json-safe.js'
 import type {
   JsonSchema,
@@ -16,17 +9,16 @@ import type {
 } from './plugin-contract-types.js'
 import { isJsonObject, isPlainObject } from './utils.js'
 
-/** CLI global/reserved flag names that cannot be shadowed by derived action flags or (on CLI) positionals. */
+/** CLI global/reserved flag names that cannot be shadowed by derived action flags or positionals. */
 export const ACTION_CLI_RESERVED_FLAG_NAMES: ReadonlySet<string> = new Set(['json', 'help', 'input', 'current', 'h'])
 
-const POSITIONAL_ALLOWED_KEYS: ReadonlySet<string> = new Set(['field', 'required', 'readFileInto'])
-const DEFAULT_CWD_ALLOWED_KEYS: ReadonlySet<string> = new Set(['field', 'nodeIdField', 'unlessFields'])
-const RESULT_EXTRACT_ALLOWED_KEYS: ReadonlySet<string> = new Set(['path', 'requiresFlag'])
+const POSITIONAL_KEYS: ReadonlySet<string> = new Set(['field', 'required', 'readFileInto'])
+const DEFAULT_CWD_KEYS: ReadonlySet<string> = new Set(['field', 'nodeIdField', 'unlessFields'])
+const RESULT_EXTRACT_KEYS: ReadonlySet<string> = new Set(['path', 'requiresFlag'])
 
 /** Canonical camelCase -> kebab-case flag name mapping shared across CLI flags and action validation. */
-export function actionCliKebabCase(name: string): string {
-  return name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
-}
+export const actionCliKebabCase = (name: string): string =>
+  name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
 
 export interface ValidatedActionCliJsonFileField {
   readonly field: string
@@ -42,15 +34,10 @@ export interface ValidatedActionCliExtensions {
 }
 
 export interface ValidateActionCliOptions {
-  /** Subject prefix prepended to validation diagnostics (e.g. `action p.a` or `Plugin p action a`). */
   readonly subject: string
-  /** Consumer-provided error sink; must throw the consumer's boundary error type. */
   readonly fail: (message: string) => never
-  /** Require `inputSchema.type === 'object'` when resolving `inputSchema.properties`. */
   readonly requireSchemaObjectType: boolean
-  /** Require `inputSchema.properties` whenever `cli.positional` is declared (even if empty). */
   readonly requirePropertiesForPositional: boolean
-  /** Reject `cli.positional` `field` / `readFileInto` colliding with `ACTION_CLI_RESERVED_FLAG_NAMES`. */
   readonly rejectReservedPositionalFields: boolean
 }
 
@@ -58,21 +45,14 @@ function fail(opts: ValidateActionCliOptions, detail: string): never {
   opts.fail(`${opts.subject} ${detail}`)
 }
 
-function extractSchemaProperties(schema: unknown, requireObjectType: boolean): Record<string, unknown> | undefined {
-  if (!isJsonObject(schema)) return undefined
-  if (requireObjectType && schema['type'] !== 'object') return undefined
-  return isJsonObject(schema['properties']) ? schema['properties'] : undefined
-}
+const extractProps = (schema: unknown, requireObj: boolean): Record<string, unknown> | undefined =>
+  !isJsonObject(schema) || (requireObj && schema['type'] !== 'object')
+    ? undefined
+    : isJsonObject(schema['properties']) ? schema['properties'] : undefined
 
-function requireSchemaProperties(
-  schema: unknown,
-  feature: string,
-  opts: ValidateActionCliOptions,
-): Record<string, unknown> {
-  const properties = extractSchemaProperties(schema, opts.requireSchemaObjectType)
-  if (properties === undefined) {
-    fail(opts, `declared ${feature}, but inputSchema is not an object with properties`)
-  }
+function requireProps(schema: unknown, feature: string, opts: ValidateActionCliOptions): Record<string, unknown> {
+  const properties = extractProps(schema, opts.requireSchemaObjectType)
+  if (!properties) fail(opts, `declared ${feature}, but inputSchema is not an object with properties`)
   return properties
 }
 
@@ -107,53 +87,29 @@ function assertSafeFieldRef(
   return raw
 }
 
-function formatTimeoutValue(raw: unknown): string {
-  if (typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'string' || raw === null) {
-    return JSON.stringify(raw)
-  }
-  return typeof raw
-}
-
-function validatePositionals(
-  raw: unknown,
-  inputSchema: unknown,
-  opts: ValidateActionCliOptions,
-): PluginActionCliPositionalSpec[] {
+function validatePositionals(raw: unknown, inputSchema: unknown, opts: ValidateActionCliOptions): PluginActionCliPositionalSpec[] {
   if (raw === undefined) return []
   if (!Array.isArray(raw)) fail(opts, 'cli.positional must be an array')
   const properties = opts.requirePropertiesForPositional
-    ? requireSchemaProperties(inputSchema, 'cli.positional', opts)
-    : (extractSchemaProperties(inputSchema, opts.requireSchemaObjectType) ?? {})
-  const allWriteTargets = new Set<string>()
+    ? requireProps(inputSchema, 'cli.positional', opts)
+    : (extractProps(inputSchema, opts.requireSchemaObjectType) ?? {})
+  const targets = new Set<string>()
   const result: PluginActionCliPositionalSpec[] = []
   let seenOptional = false
-  for (let index = 0; index < raw.length; index += 1) {
-    const item: unknown = raw[index]
-    if (!isPlainObject(item)) fail(opts, `cli.positional[${index}] must be an object`)
-    assertAllowedKeys(item, POSITIONAL_ALLOWED_KEYS, `cli.positional[${index}]`, opts, ' (only field/required/readFileInto are allowed)')
-    const field = item['field']
-    const required = item['required']
-    const readFileInto = item['readFileInto']
-    if (typeof field !== 'string' || field.length === 0) {
-      fail(opts, `cli.positional[${index}].field must be a non-empty string`)
-    }
-    if (required !== undefined && typeof required !== 'boolean') {
-      fail(opts, `cli.positional[${field}].required must be a boolean`)
-    }
+  for (let i = 0; i < raw.length; i += 1) {
+    const item: unknown = raw[i]
+    if (!isPlainObject(item)) fail(opts, `cli.positional[${i}] must be an object`)
+    assertAllowedKeys(item, POSITIONAL_KEYS, `cli.positional[${i}]`, opts, ' (only field/required/readFileInto are allowed)')
+    const { field, required, readFileInto } = item
+    if (typeof field !== 'string' || field.length === 0) fail(opts, `cli.positional[${i}].field must be a non-empty string`)
+    if (required !== undefined && typeof required !== 'boolean') fail(opts, `cli.positional[${field}].required must be a boolean`)
     if (readFileInto !== undefined && (typeof readFileInto !== 'string' || readFileInto.length === 0)) {
       fail(opts, `cli.positional[${field}].readFileInto must be a non-empty string field name`)
     }
-    for (const dangerous of [field, readFileInto]) {
-      if (dangerous !== undefined && FORBIDDEN_JSON_KEY_SET.has(dangerous)) {
-        fail(opts, `cli.positional field name "${dangerous}" is forbidden (prototype-polluting key)`)
-      }
-    }
-    const writeTargets = readFileInto !== undefined ? [field, readFileInto] : [field]
-    for (const target of writeTargets) {
-      if (allWriteTargets.has(target)) {
-        fail(opts, `cli.positional writes duplicate field "${target}" (field/readFileInto targets must not overlap)`)
-      }
-      allWriteTargets.add(target)
+    for (const target of readFileInto !== undefined ? [field, readFileInto] : [field]) {
+      if (FORBIDDEN_JSON_KEY_SET.has(target)) fail(opts, `cli.positional field name "${target}" is forbidden (prototype-polluting key)`)
+      if (targets.has(target)) fail(opts, `cli.positional writes duplicate field "${target}" (field/readFileInto targets must not overlap)`)
+      targets.add(target)
     }
     assertSafeFieldRef(field, 'cli.positional field', properties, opts)
     if (opts.rejectReservedPositionalFields && ACTION_CLI_RESERVED_FLAG_NAMES.has(actionCliKebabCase(field))) {
@@ -172,82 +128,46 @@ function validatePositionals(
     } else {
       seenOptional = true
     }
-    result.push({
-      field,
-      ...(required !== undefined ? { required } : {}),
-      ...(readFileInto !== undefined ? { readFileInto } : {}),
-    })
+    result.push({ field, ...(required !== undefined ? { required } : {}), ...(readFileInto !== undefined ? { readFileInto } : {}) })
   }
   return result
 }
 
-function validateTimeoutMs(raw: unknown, opts: ValidateActionCliOptions): number | undefined {
-  if (raw === undefined) return undefined
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
-    fail(opts, `cli.timeoutMs must be a finite number >= 0 (0 means no timeout), got ${formatTimeoutValue(raw)}`)
-  }
-  return raw
-}
-
-function validateDefaultCwd(
-  raw: unknown,
-  inputSchema: unknown,
-  opts: ValidateActionCliOptions,
-): PluginActionCliDefaultCwdSpec | undefined {
+function validateDefaultCwd(raw: unknown, inputSchema: unknown, opts: ValidateActionCliOptions): PluginActionCliDefaultCwdSpec | undefined {
   if (raw === undefined) return undefined
   if (!isPlainObject(raw)) fail(opts, 'cli.defaultCwd must be an object')
-  assertAllowedKeys(raw, DEFAULT_CWD_ALLOWED_KEYS, 'cli.defaultCwd', opts)
-  const properties = requireSchemaProperties(inputSchema, 'cli.defaultCwd', opts)
+  assertAllowedKeys(raw, DEFAULT_CWD_KEYS, 'cli.defaultCwd', opts)
+  const properties = requireProps(inputSchema, 'cli.defaultCwd', opts)
   const field = assertSafeFieldRef(raw['field'], 'cli.defaultCwd.field', properties, opts, 'string')
-  const rawNodeIdField = raw['nodeIdField']
-  const nodeIdField =
-    rawNodeIdField !== undefined
-      ? assertSafeFieldRef(rawNodeIdField, 'cli.defaultCwd.nodeIdField', properties, opts, 'string')
-      : undefined
-  const rawUnless = raw['unlessFields']
+  const nodeIdField = raw['nodeIdField'] !== undefined
+    ? assertSafeFieldRef(raw['nodeIdField'], 'cli.defaultCwd.nodeIdField', properties, opts, 'string')
+    : undefined
   let unlessFields: string[] | undefined
-  if (rawUnless !== undefined) {
-    if (!Array.isArray(rawUnless) || rawUnless.length === 0) {
+  if (raw['unlessFields'] !== undefined) {
+    if (!Array.isArray(raw['unlessFields']) || raw['unlessFields'].length === 0) {
       fail(opts, 'cli.defaultCwd.unlessFields must be a non-empty string array')
     }
-    unlessFields = []
-    for (let i = 0; i < rawUnless.length; i += 1) {
-      unlessFields.push(assertSafeFieldRef(rawUnless[i], 'cli.defaultCwd.unlessFields[]', properties, opts))
-    }
+    unlessFields = Array.from(raw['unlessFields'], (f) => assertSafeFieldRef(f, 'cli.defaultCwd.unlessFields[]', properties, opts))
   }
-  return {
-    field,
-    ...(nodeIdField !== undefined ? { nodeIdField } : {}),
-    ...(unlessFields !== undefined ? { unlessFields } : {}),
-  }
+  return { field, ...(nodeIdField !== undefined ? { nodeIdField } : {}), ...(unlessFields !== undefined ? { unlessFields } : {}) }
 }
 
-function validateResultExtract(
-  raw: unknown,
-  inputSchema: unknown,
-  opts: ValidateActionCliOptions,
-): PluginActionCliResultExtractSpec | undefined {
+function validateResultExtract(raw: unknown, inputSchema: unknown, opts: ValidateActionCliOptions): PluginActionCliResultExtractSpec | undefined {
   if (raw === undefined) return undefined
   if (!isPlainObject(raw)) fail(opts, 'cli.resultExtract must be an object')
-  assertAllowedKeys(raw, RESULT_EXTRACT_ALLOWED_KEYS, 'cli.resultExtract', opts)
-  const properties = requireSchemaProperties(inputSchema, 'cli.resultExtract', opts)
+  assertAllowedKeys(raw, RESULT_EXTRACT_KEYS, 'cli.resultExtract', opts)
+  const properties = requireProps(inputSchema, 'cli.resultExtract', opts)
   const rawPath = raw['path']
-  if (!Array.isArray(rawPath) || rawPath.length === 0) {
-    fail(opts, 'cli.resultExtract.path must be a non-empty string array')
-  }
-  const path: string[] = []
-  for (let i = 0; i < rawPath.length; i += 1) {
-    const seg: unknown = rawPath[i]
+  if (!Array.isArray(rawPath) || rawPath.length === 0) fail(opts, 'cli.resultExtract.path must be a non-empty string array')
+  const path = Array.from(rawPath, (seg: unknown) => {
     if (typeof seg !== 'string' || seg.length === 0 || FORBIDDEN_JSON_KEY_SET.has(seg)) {
       fail(opts, 'cli.resultExtract.path segments must be safe non-empty strings')
     }
-    path.push(seg)
-  }
-  const rawRequiresFlag = raw['requiresFlag']
-  const requiresFlag =
-    rawRequiresFlag !== undefined
-      ? assertSafeFieldRef(rawRequiresFlag, 'cli.resultExtract.requiresFlag', properties, opts, 'boolean')
-      : undefined
+    return seg
+  })
+  const requiresFlag = raw['requiresFlag'] !== undefined
+    ? assertSafeFieldRef(raw['requiresFlag'], 'cli.resultExtract.requiresFlag', properties, opts, 'boolean')
+    : undefined
   for (const propName of Object.keys(properties)) {
     if (actionCliKebabCase(propName) === 'result-only') {
       fail(opts, `cli.resultExtract "--result-only" collides with property "${propName}"`)
@@ -263,16 +183,13 @@ function validateJsonFileFields(
   opts: ValidateActionCliOptions,
 ): ValidatedActionCliJsonFileField[] {
   if (raw === undefined) return []
-  if (!Array.isArray(raw) || raw.length === 0) {
-    fail(opts, 'cli.jsonFileFields must be a non-empty string array')
-  }
-  const properties = requireSchemaProperties(inputSchema, 'cli.jsonFileFields', opts)
+  if (!Array.isArray(raw) || raw.length === 0) fail(opts, 'cli.jsonFileFields must be a non-empty string array')
+  const properties = requireProps(inputSchema, 'cli.jsonFileFields', opts)
   const propFlags = new Set(Object.keys(properties).map(actionCliKebabCase))
   const seenFields = new Set<string>()
   const seenFlags = new Set<string>()
-  const result: ValidatedActionCliJsonFileField[] = []
-  for (let i = 0; i < raw.length; i += 1) {
-    const field = assertSafeFieldRef(raw[i], 'cli.jsonFileFields[]', properties, opts)
+  return Array.from(raw, (item) => {
+    const field = assertSafeFieldRef(item, 'cli.jsonFileFields[]', properties, opts)
     if (seenFields.has(field)) fail(opts, `cli.jsonFileFields duplicates field "${field}"`)
     seenFields.add(field)
     const flagName = `${actionCliKebabCase(field)}-file`
@@ -285,15 +202,11 @@ function validateJsonFileFields(
       fail(opts, `cli.jsonFileFields derived flag "--${flagName}" collides with an existing or reserved flag`)
     }
     seenFlags.add(flagName)
-    result.push({ field, flagName })
-  }
-  return result
+    return { field, flagName }
+  })
 }
 
-/**
- * Validate and normalize `cli.positional`, `cli.timeoutMs`, `cli.defaultCwd`, `cli.resultExtract`,
- * and `cli.jsonFileFields` against `inputSchema`. Caller controls error wrapping and boundary policy.
- */
+/** Validate and normalize `PluginActionCliSpec` extensions against `inputSchema`. */
 export function validateActionCliExtensions(
   cli: PluginActionCliSpec | undefined,
   inputSchema: JsonSchema,
@@ -303,10 +216,20 @@ export function validateActionCliExtensions(
     return { positionals: [], timeoutMs: undefined, defaultCwd: undefined, resultExtract: undefined, jsonFileFields: [] }
   }
   if (!isPlainObject(cli)) fail(options, 'cli must be an object')
-  const positionals = validatePositionals(cli['positional'], inputSchema, options)
-  const timeoutMs = validateTimeoutMs(cli['timeoutMs'], options)
-  const defaultCwd = validateDefaultCwd(cli['defaultCwd'], inputSchema, options)
+  const rawTimeout = cli['timeoutMs']
+  if (rawTimeout !== undefined && (typeof rawTimeout !== 'number' || !Number.isFinite(rawTimeout) || rawTimeout < 0)) {
+    const formatted =
+      typeof rawTimeout === 'number' || typeof rawTimeout === 'boolean' || typeof rawTimeout === 'string' || rawTimeout === null
+        ? JSON.stringify(rawTimeout)
+        : typeof rawTimeout
+    fail(options, `cli.timeoutMs must be a finite number >= 0 (0 means no timeout), got ${formatted}`)
+  }
   const resultExtract = validateResultExtract(cli['resultExtract'], inputSchema, options)
-  const jsonFileFields = validateJsonFileFields(cli['jsonFileFields'], inputSchema, resultExtract !== undefined, options)
-  return { positionals, timeoutMs, defaultCwd, resultExtract, jsonFileFields }
+  return {
+    positionals: validatePositionals(cli['positional'], inputSchema, options),
+    timeoutMs: rawTimeout,
+    defaultCwd: validateDefaultCwd(cli['defaultCwd'], inputSchema, options),
+    resultExtract,
+    jsonFileFields: validateJsonFileFields(cli['jsonFileFields'], inputSchema, resultExtract !== undefined, options),
+  }
 }

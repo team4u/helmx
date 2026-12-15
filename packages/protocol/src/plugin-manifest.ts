@@ -1,8 +1,4 @@
-/**
- * Read-only plugin extension contract projection DTOs
- * (zero `node:*`, zero `@earendil-works/pi-*`, zero live callbacks or secret values).
- */
-
+/** Read-only plugin extension contract projection DTOs (browser-safe). */
 import type { ConversationScope } from './conversation.js'
 import type { LocalizedText } from './locale.js'
 import type {
@@ -30,7 +26,6 @@ export interface PluginManifestTool extends PluginPromptFields {
   replay?: 'safe' | 'unsafe'
   scope?: ConversationScope
   sourceKind: 'tool' | 'action'
-  /** Fully-qualified `pluginId.actionId` when `sourceKind === 'action'`. */
   qualifiedId?: string
 }
 
@@ -64,7 +59,6 @@ export interface PluginManifestConfigField {
   format?: PluginConfigFieldFormat
   label?: LocalizedText
   description?: LocalizedText
-  /** Non-secret default value only; strictly omitted when `secret === true`. */
   default?: PluginConfigFieldValue
   minimum?: number
   maximum?: number
@@ -81,10 +75,6 @@ export interface PluginManifestClientModule {
   contentHash?: string
 }
 
-/**
- * Stably ordered, read-only, JSON-safe projection of a plugin's declared capabilities.
- * Never carries live handlers, runtime config values, secrets, private docs, or provider auth.
- */
 export interface PluginManifestProjection {
   id: string
   name: LocalizedText
@@ -95,14 +85,12 @@ export interface PluginManifestProjection {
   status: PluginStatus
   error?: PluginDiagnosticError
   dependencies: string[]
-  /** Present when the plugin declares itself as an interactive human channel via `ctx.humanChannel(spec)`. */
   humanChannel?: PluginHumanChannelInfo
   hooks: HookName[]
   actions: PluginManifestAction[]
   tools: PluginManifestTool[]
   ui: PluginManifestUiItem[]
   routes: PluginManifestRoute[]
-  /** Public document/sessionDoc descriptors only; private docs and runtime values are omitted. */
   docs: PluginManifestDoc[]
   configFields: PluginManifestConfigField[]
   providers: PluginManifestProvider[]

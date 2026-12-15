@@ -1,6 +1,4 @@
-/**
- * Core Operation Contract barrel (server/CLI-only; re-exported from `@helmx/protocol`, never `/browser`).
- */
+/** Core Operation Contract barrel (server/CLI-only; never exported from `@helmx/protocol/browser`). */
 import { ASK_CORE_OPERATIONS } from './asks.js'
 import { AUTH_CORE_OPERATIONS } from './auth.js'
 import { CONVERSATION_CORE_OPERATIONS } from './conversations.js'
@@ -16,95 +14,32 @@ import { TEMPLATE_CORE_OPERATIONS } from './templates.js'
 import type { CoreOperationSpec } from './types.js'
 
 export type {
-  CoreActionOperationKey,
-  CoreActionOperations,
-  CoreDelegatedOperationKey,
-  CoreDelegatedOperations,
-  CoreHandlerOperationKey,
-  CoreHandlerOperations,
-  CoreOperationActionSpec,
-  CoreOperationBodyMode,
-  CoreOperationCliSpec,
-  CoreOperationHttpMethod,
-  CoreOperationHttpSpec,
-  CoreOperationKey,
-  CoreOperationParamValidator,
-  CoreOperationPositionalSpec,
-  CoreOperationProcessAuth,
-  CoreOperationSpec,
-  ProcessTokenScope,
-  ScopedProcessTokenHandle,
+  CoreActionOperationKey, CoreActionOperations, CoreDelegatedOperationKey, CoreDelegatedOperations,
+  CoreHandlerOperationKey, CoreHandlerOperations, CoreOperationActionSpec, CoreOperationBodyMode,
+  CoreOperationCliSpec, CoreOperationHttpMethod, CoreOperationHttpSpec, CoreOperationKey,
+  CoreOperationParamValidator, CoreOperationPositionalSpec, CoreOperationProcessAuth, CoreOperationSpec,
+  ProcessTokenScope, ScopedProcessTokenHandle,
 } from './types.js'
+export { CORE_NODE_ID_SCHEMA, CORE_SKILL_ID_SCHEMA, cloneProtocolJsonSchema, extendCoreObjectSchema } from './types.js'
+export { NODE_CORE_OPERATIONS, type NodeCoreOperation, type NodeCoreOperationKey } from './nodes.js'
+export { CONVERSATION_CORE_OPERATIONS, type ConversationCoreOperation, type ConversationCoreOperationKey } from './conversations.js'
+export { ASK_CORE_OPERATIONS, type AskCoreOperation, type AskCoreOperationKey } from './asks.js'
+export { PROFILE_CORE_OPERATIONS, type ProfileCoreOperation, type ProfileCoreOperationKey } from './profiles.js'
 export {
-  CORE_NODE_ID_SCHEMA,
-  CORE_SKILL_ID_SCHEMA,
-  cloneProtocolJsonSchema,
-  extendCoreObjectSchema,
-} from './types.js'
-export {
-  NODE_CORE_OPERATIONS,
-  type NodeCoreOperation,
-  type NodeCoreOperationKey,
-} from './nodes.js'
-export {
-  CONVERSATION_CORE_OPERATIONS,
-  type ConversationCoreOperation,
-  type ConversationCoreOperationKey,
-} from './conversations.js'
-export {
-  ASK_CORE_OPERATIONS,
-  type AskCoreOperation,
-  type AskCoreOperationKey,
-} from './asks.js'
-export {
-  PROFILE_CORE_OPERATIONS,
-  type ProfileCoreOperation,
-  type ProfileCoreOperationKey,
-} from './profiles.js'
-export {
-  MODEL_CORE_OPERATIONS,
-  PROVIDER_CORE_OPERATIONS,
-  CREDENTIAL_CORE_OPERATIONS,
-  type ModelCoreOperation,
-  type ModelCoreOperationKey,
-  type ProviderCoreOperation,
-  type ProviderCoreOperationKey,
-  type CredentialCoreOperation,
-  type CredentialCoreOperationKey,
+  MODEL_CORE_OPERATIONS, PROVIDER_CORE_OPERATIONS, CREDENTIAL_CORE_OPERATIONS,
+  type ModelCoreOperation, type ModelCoreOperationKey,
+  type ProviderCoreOperation, type ProviderCoreOperationKey,
+  type CredentialCoreOperation, type CredentialCoreOperationKey,
 } from './models.js'
+export { AUTH_CORE_OPERATIONS, type AuthCoreOperation, type AuthCoreOperationKey } from './auth.js'
+export { PLUGIN_CORE_OPERATIONS, type PluginCoreOperation, type PluginCoreOperationKey } from './plugins.js'
+export { OMNIBOX_CORE_OPERATIONS, type OmniboxCoreOperation, type OmniboxCoreOperationKey } from './omnibox.js'
 export {
-  AUTH_CORE_OPERATIONS,
-  type AuthCoreOperation,
-  type AuthCoreOperationKey,
-} from './auth.js'
-export {
-  PLUGIN_CORE_OPERATIONS,
-  type PluginCoreOperation,
-  type PluginCoreOperationKey,
-} from './plugins.js'
-export {
-  OMNIBOX_CORE_OPERATIONS,
-  type OmniboxCoreOperation,
-  type OmniboxCoreOperationKey,
-} from './omnibox.js'
-export {
-  SKILL_CORE_OPERATIONS,
-  SKILL_KITS_EXPORT_OPERATION,
-  SKILL_KITS_RECORD_OPERATION,
-  SKILL_KITS_STATUS_OPERATION,
-  type SkillCoreOperation,
-  type SkillCoreOperationKey,
+  SKILL_CORE_OPERATIONS, SKILL_KITS_EXPORT_OPERATION, SKILL_KITS_RECORD_OPERATION, SKILL_KITS_STATUS_OPERATION,
+  type SkillCoreOperation, type SkillCoreOperationKey,
 } from './skills.js'
-export {
-  TEMPLATE_CORE_OPERATIONS,
-  type TemplateCoreOperation,
-  type TemplateCoreOperationKey,
-} from './templates.js'
-export {
-  PREFERENCE_CORE_OPERATIONS,
-  type PreferenceCoreOperation,
-  type PreferenceCoreOperationKey,
-} from './preferences.js'
+export { TEMPLATE_CORE_OPERATIONS, type TemplateCoreOperation, type TemplateCoreOperationKey } from './templates.js'
+export { PREFERENCE_CORE_OPERATIONS, type PreferenceCoreOperation, type PreferenceCoreOperationKey } from './preferences.js'
 
 export const CORE_OPERATIONS = [
   ...NODE_CORE_OPERATIONS,

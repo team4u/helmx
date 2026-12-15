@@ -1,6 +1,4 @@
-/**
- * Declarative Core Operation specifications for the `nodes` domain.
- */
+/** Core Operation specifications for the `nodes` domain. */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import { s } from '../schema-builder.js'
 import {
@@ -11,13 +9,15 @@ import {
   CORE_OK_OUTPUT_SCHEMA,
   cloneProtocolJsonSchema,
   defineCoreOp,
-  extendCoreObjectSchema,
   reqPos,
+  withIdSchema,
   type CoreOperationSpec,
 } from './types.js'
 
-const NODE_PATH_VALIDATOR = { pathValidators: { id: 'nodeId' as const } }
-const FORWARD_PATH_VALIDATOR = { pathValidators: { id: 'forwardId' as const } }
+const NODE_PATH = { pathValidators: { id: 'nodeId' as const } }
+const FWD_PATH = { pathValidators: { id: 'forwardId' as const } }
+const NODE_POS = reqPos('id', 'nodeId')
+const FWD_POS = reqPos('id', 'forwardId')
 
 export const NODE_CORE_OPERATIONS = [
   defineCoreOp('nodes.list', {
@@ -32,15 +32,10 @@ export const NODE_CORE_OPERATIONS = [
     action: { idempotent: true },
   }),
   defineCoreOp('nodes.dirs', {
-    description:
-      'List immediate subdirectories (and optionally regular files) of a directory on a compute node (defaults to node home directory when path is omitted)',
-    inputSchema: s.object({
-      id: CORE_NODE_ID_SCHEMA,
-      path: s.optional(s.string({ minLength: 1, maxLength: 4096 })),
-      includeFiles: s.optional(s.boolean()),
-    }),
-    http: NODE_PATH_VALIDATOR,
-    cli: { command: ['nodes', 'dirs'], positional: reqPos('id', 'nodeId') },
+    description: 'List immediate subdirectories (and optionally regular files) of a directory on a compute node (defaults to node home directory when path is omitted)',
+    inputSchema: s.object({ id: CORE_NODE_ID_SCHEMA, path: s.optional(s.string({ minLength: 1, maxLength: 4096 })), includeFiles: s.optional(s.boolean()) }),
+    http: NODE_PATH,
+    cli: { command: ['nodes', 'dirs'], positional: NODE_POS },
     action: { idempotent: true },
   }),
   defineCoreOp('nodes.issue', {
@@ -48,39 +43,33 @@ export const NODE_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.nodeIssue),
     http: { status: 201, responseHeaders: { 'cache-control': 'no-store' }, redactResponse: false },
     cli: { command: ['nodes', 'issue'], positional: reqPos('nodeId', 'nodeId'), flagAliases: { hubUrl: 'hub' } },
-    // SECURITY: plaintext join tokens must NEVER be exposed as `core:*` actions reachable by models/plugins.
     action: false,
   }),
   defineCoreOp('nodes.remove', {
     description: 'Remove a registered remote BYOM node and disconnect it immediately',
     inputSchema: CORE_NODE_ID_INPUT_SCHEMA,
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
-    http: NODE_PATH_VALIDATOR,
-    cli: { command: ['nodes', 'remove'], positional: reqPos('id', 'nodeId') },
+    http: NODE_PATH,
+    cli: { command: ['nodes', 'remove'], positional: NODE_POS },
   }),
   defineCoreOp('nodes.upgrade_check', {
     description: 'Check available @helmx/node updates for a remote node (defaults to current conversation node when omitted)',
     inputSchema: s.object({ id: s.optional(CORE_NODE_ID_SCHEMA), registryUrl: s.optional(s.string()) }),
-    http: NODE_PATH_VALIDATOR,
+    http: NODE_PATH,
     cli: { command: ['nodes', 'upgrade'], flagAliases: { registryUrl: 'registry' }, sharedCommand: true },
     action: { idempotent: true },
   }),
   defineCoreOp('nodes.upgrade', {
     description: 'Execute a self-upgrade on a registered online remote node',
-    inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.nodeUpgrade, { id: CORE_NODE_ID_SCHEMA }, ['id']),
-    http: NODE_PATH_VALIDATOR,
-    cli: {
-      command: ['nodes', 'upgrade'],
-      flagAliases: { targetVersion: 'version', registryUrl: 'registry' },
-      timeoutMs: 0,
-      sharedCommand: true,
-    },
+    inputSchema: withIdSchema(REQUEST_SCHEMAS.nodeUpgrade, CORE_NODE_ID_SCHEMA),
+    http: NODE_PATH,
+    cli: { command: ['nodes', 'upgrade'], flagAliases: { targetVersion: 'version', registryUrl: 'registry' }, timeoutMs: 0, sharedCommand: true },
   }),
   defineCoreOp('nodes.auto_upgrade_retry', {
     description: 'Retry Hub-managed automatic version-follow upgrade immediately for an online remote node',
     inputSchema: CORE_NODE_ID_INPUT_SCHEMA,
-    http: NODE_PATH_VALIDATOR,
-    cli: { command: ['nodes', 'retry-upgrade'], positional: reqPos('id', 'nodeId') },
+    http: NODE_PATH,
+    cli: { command: ['nodes', 'retry-upgrade'], positional: NODE_POS },
   }),
   defineCoreOp('nodes.forwards', {
     description: 'List active TCP port-forwarding sessions',
@@ -91,16 +80,16 @@ export const NODE_CORE_OPERATIONS = [
   defineCoreOp('nodes.forward_inspect', {
     description: 'Inspect a single active TCP port-forwarding session by forwardId',
     inputSchema: CORE_FORWARD_ID_INPUT_SCHEMA,
-    http: FORWARD_PATH_VALIDATOR,
-    cli: { command: ['nodes', 'forward-inspect'], positional: reqPos('id', 'forwardId') },
+    http: FWD_PATH,
+    cli: { command: ['nodes', 'forward-inspect'], positional: FWD_POS },
     action: { idempotent: true },
   }),
   defineCoreOp('nodes.forward_stop', {
     description: 'Stop an active TCP port-forwarding session (closes Hub listener and node tunnels)',
     inputSchema: CORE_FORWARD_ID_INPUT_SCHEMA,
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
-    http: FORWARD_PATH_VALIDATOR,
-    cli: { command: ['nodes', 'forward-stop'], positional: reqPos('id', 'forwardId') },
+    http: FWD_PATH,
+    cli: { command: ['nodes', 'forward-stop'], positional: FWD_POS },
   }),
 ] as const satisfies readonly CoreOperationSpec[]
 

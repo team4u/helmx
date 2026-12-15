@@ -1,6 +1,4 @@
-/**
- * Declarative Core Operation specifications for the `profiles` domain.
- */
+/** Core Operation specifications for the `profiles` domain. */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
@@ -9,11 +7,14 @@ import {
   CORE_OK_OUTPUT_SCHEMA,
   cloneProtocolJsonSchema,
   defineCoreOp,
-  extendCoreObjectSchema,
   optPos,
   reqPos,
+  withIdSchema,
   type CoreOperationSpec,
 } from './types.js'
+
+const ID_PATH = { pathValidators: { id: 'id' as const }, methodNotAllowed: true }
+const PROFILE_FLAGS = { nodeId: 'node', thinkingLevel: 'thinking' } as const
 
 export const PROFILE_CORE_OPERATIONS = [
   defineCoreOp('profiles.list', {
@@ -26,7 +27,7 @@ export const PROFILE_CORE_OPERATIONS = [
   defineCoreOp('profiles.get', {
     description: 'Get a Profile by ID including its full SYSTEM.md text',
     inputSchema: CORE_ID_INPUT_SCHEMA,
-    http: { pathValidators: { id: 'id' }, methodNotAllowed: true },
+    http: ID_PATH,
     cli: { command: ['profiles', 'get'], positional: reqPos('id') },
     action: { idempotent: true },
   }),
@@ -34,37 +35,25 @@ export const PROFILE_CORE_OPERATIONS = [
     description: 'Create a new Profile (rejects managedByPlugin spoofing and disabled models)',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.profileCreate),
     http: { status: 201, methodNotAllowed: true },
-    cli: {
-      command: ['profiles', 'create'],
-      description: 'Create a Profile (POST /api/profiles; semantic flags or --input)',
-      positional: optPos('id'),
-      flagAliases: { nodeId: 'node', thinkingLevel: 'thinking' },
-    },
+    cli: { command: ['profiles', 'create'], description: 'Create a Profile (POST /api/profiles; semantic flags or --input)', positional: optPos('id'), flagAliases: PROFILE_FLAGS },
   }),
   defineCoreOp('profiles.update', {
-    description:
-      'Partially update an existing Profile (merges provided fields onto current config; managedByPlugin is immutable)',
-    // HTTP PUT binds `:id` to `profileId` so optional `body.id` remains validated by `bodySchema` and checked against `profileId`.
-    inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.profileUpdate, { profileId: CORE_ID_SCHEMA }, ['profileId']),
-    http: {
-      pathValidators: { id: 'id' },
-      bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.profileUpdate),
-      methodNotAllowed: true,
-    },
+    description: 'Partially update an existing Profile (merges provided fields onto current config; managedByPlugin is immutable)',
+    inputSchema: withIdSchema(REQUEST_SCHEMAS.profileUpdate, CORE_ID_SCHEMA, 'profileId'),
+    http: { ...ID_PATH, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.profileUpdate) },
     cli: {
       command: ['profiles', 'update'],
-      description:
-        'Update a Profile (PUT /api/profiles/:id full replacement; semantic flags auto-GET and merge to preserve untouched fields, --input alone replaces in full)',
+      description: 'Update a Profile (PUT /api/profiles/:id full replacement; semantic flags auto-GET and merge to preserve untouched fields, --input alone replaces in full)',
       positional: reqPos('id'),
-      flagAliases: { nodeId: 'node', thinkingLevel: 'thinking' },
+      flagAliases: PROFILE_FLAGS,
     },
-    action: { inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.profileUpdate, { id: CORE_ID_SCHEMA }, ['id']) },
+    action: { inputSchema: withIdSchema(REQUEST_SCHEMAS.profileUpdate) },
   }),
   defineCoreOp('profiles.delete', {
     description: 'Delete an unused, non-managed Profile by ID',
     inputSchema: CORE_ID_INPUT_SCHEMA,
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
-    http: { pathValidators: { id: 'id' }, methodNotAllowed: true },
+    http: ID_PATH,
     cli: { command: ['profiles', 'delete'], positional: reqPos('id') },
   }),
 ] as const satisfies readonly CoreOperationSpec[]

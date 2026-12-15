@@ -1,7 +1,4 @@
-/**
- * JSON Schema boundary validator (TypeBox JIT `Compile` with pure-JS `Value.Check` fallback,
- * shared across protocol, kernel, and plugins).
- */
+/** JSON Schema boundary validator (TypeBox JIT `Compile` with pure-JS `Value.Check` fallback). */
 import type { TSchema } from 'typebox'
 import { Compile } from 'typebox/compile'
 import { Check, Errors } from 'typebox/value'
@@ -20,13 +17,7 @@ export interface ValidationIssue {
 export interface CompiledSchemaValidator<T = unknown> {
   check(value: unknown): value is T
   errors(value: unknown): ValidationIssue[]
-  parse(
-    value: unknown,
-    message: string,
-    code?: string,
-    status?: number,
-    extraDetails?: Record<string, unknown>,
-  ): T
+  parse(value: unknown, message: string, code?: string, status?: number, extraDetails?: Record<string, unknown>): T
 }
 
 interface CompiledValidator {
@@ -42,35 +33,26 @@ const SUBSCHEMA_KEYS = [
 ] as const
 const SUBSCHEMA_ARRAY_KEYS = ['prefixItems', 'allOf', 'anyOf', 'oneOf'] as const
 const NON_NEGATIVE_KEYS = [
-  'minLength', 'maxLength', 'minItems', 'maxItems',
-  'minProperties', 'maxProperties', 'minContains', 'maxContains',
+  'minLength', 'maxLength', 'minItems', 'maxItems', 'minProperties', 'maxProperties', 'minContains', 'maxContains',
 ] as const
 const BOUND_KEYS = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum'] as const
 
 const compiledCache = new WeakMap<object, CompiledValidator>()
 const validatedSchemas = new WeakSet<object>()
+const publicValidatorCache = new WeakMap<CompiledValidator, CompiledSchemaValidator<unknown>>()
 const MAX_STRUCTURAL_SCHEMA_CACHE = 512
 const structuralCache = new Map<string, CompiledValidator>()
 
-/**
- * Build a structural cache key for pure acyclic JSON schemas so inline schema literals recreated
- * across `definePlugin(ctx)` calls share validation & TypeBox JIT compilation without skipping checks
- * on cyclic or non-plain-JSON inputs.
- */
 function canonicalSchemaKey(node: unknown, seen = new Set<object>()): string | undefined {
-  if (node === null || typeof node === 'boolean' || typeof node === 'string') {
-    return JSON.stringify(node)
-  }
-  if (typeof node === 'number') {
-    return Number.isFinite(node) ? String(node) : undefined
-  }
+  if (node === null || typeof node === 'boolean' || typeof node === 'string') return JSON.stringify(node)
+  if (typeof node === 'number') return Number.isFinite(node) ? String(node) : undefined
   if (typeof node !== 'object' || seen.has(node)) return undefined
   seen.add(node)
   try {
     if (Array.isArray(node)) {
       const items: string[] = []
-      for (let i = 0; i < node.length; i += 1) {
-        const k = canonicalSchemaKey(node[i], seen)
+      for (const item of node) {
+        const k = canonicalSchemaKey(item, seen)
         if (k === undefined) return undefined
         items.push(k)
       }
@@ -89,9 +71,8 @@ function canonicalSchemaKey(node: unknown, seen = new Set<object>()): string | u
   }
 }
 
-function invalidSchemaError(schema: unknown, reason: string): HelmxError {
-  return new HelmxError('invalid_plugin_schema', `JSON Schema compilation failed: ${reason}`, 500, { schema })
-}
+const invalidSchemaError = (schema: unknown, reason: string) =>
+  new HelmxError('invalid_plugin_schema', `JSON Schema compilation failed: ${reason}`, 500, { schema })
 
 function assertValidRegex(root: JsonSchema, pattern: unknown, label: string): void {
   if (typeof pattern !== 'string') throw invalidSchemaError(root, `${label} must be a string`)
@@ -128,17 +109,14 @@ function assertValidSubschema(
 
   const rawType = node['type']
   if (rawType !== undefined) {
-    const validString = typeof rawType === 'string' && JSON_SCHEMA_TYPES.has(rawType)
-    const validArray =
+    const okStr = typeof rawType === 'string' && JSON_SCHEMA_TYPES.has(rawType)
+    const okArr =
       Array.isArray(rawType) &&
       rawType.length > 0 &&
       new Set(rawType).size === rawType.length &&
       rawType.every((item) => typeof item === 'string' && JSON_SCHEMA_TYPES.has(item))
-    if (!validString && !validArray) {
-      throw invalidSchemaError(root, `${path}.type "${String(rawType)}" is not a valid JSON Schema type`)
-    }
+    if (!okStr && !okArr) throw invalidSchemaError(root, `${path}.type "${String(rawType)}" is not a valid JSON Schema type`)
   }
-
   if (node['$ref'] !== undefined && (typeof node['$ref'] !== 'string' || node['$ref'].length === 0)) {
     throw invalidSchemaError(root, `${path}.$ref must be a non-empty string`)
   }
@@ -197,13 +175,12 @@ function compile(schema: JsonSchema | TSchema): CompiledValidator {
 
   const structuralKey = canonicalSchemaKey(schema)
   if (structuralKey !== undefined) {
-    const structuralHit = structuralCache.get(structuralKey)
-    if (structuralHit) {
-      // Refresh LRU position and bind to WeakMap so subsequent hits on this object skip stringification.
+    const hit = structuralCache.get(structuralKey)
+    if (hit) {
       structuralCache.delete(structuralKey)
-      structuralCache.set(structuralKey, structuralHit)
-      compiledCache.set(schema, structuralHit)
-      return structuralHit
+      structuralCache.set(structuralKey, hit)
+      compiledCache.set(schema, hit)
+      return hit
     }
   }
 
@@ -220,7 +197,6 @@ function compile(schema: JsonSchema | TSchema): CompiledValidator {
       errors: (value) => [...(compiled.Errors(value) as Iterable<ValidationIssue>)],
     }
   } catch {
-    // Fall back to interpreted `typebox/value` only if `Compile` declines a valid schema.
     try {
       Check(schema as never, {})
     } catch (error) {
@@ -242,11 +218,7 @@ function compile(schema: JsonSchema | TSchema): CompiledValidator {
   return validator
 }
 
-/**
- * Pre-validate at registration boundary so invalid or `$async` schemas fail immediately with
- * `invalid_plugin_schema`, without eagerly running TypeBox JIT codegen (`new Function`) for
- * actions/tools that may never be invoked during a Hub's lifetime.
- */
+/** Pre-validate at registration boundary so invalid or `$async` schemas fail eagerly without JIT codegen. */
 export function assertSchemaCompilable(schema: JsonSchema | TSchema): void {
   if (!isPlainObject(schema)) throw invalidSchemaError(schema, 'root schema must be a plain object')
   if (compiledCache.has(schema) || validatedSchemas.has(schema)) return
@@ -254,17 +226,9 @@ export function assertSchemaCompilable(schema: JsonSchema | TSchema): void {
   validatedSchemas.add(schema)
 }
 
-const publicValidatorCache = new WeakMap<CompiledValidator, CompiledSchemaValidator<unknown>>()
-
-export function formatValidationIssues(
-  errors: readonly ValidationIssue[] | null | undefined,
-  maxIssues = 5,
-): string {
-  if (errors === null || errors === undefined || errors.length === 0) return 'Unknown validation error'
-  return errors
-    .slice(0, maxIssues)
-    .map((e) => `${e.instancePath || '(root)'} ${e.message ?? ''}`.trim())
-    .join('; ')
+export function formatValidationIssues(errors: readonly ValidationIssue[] | null | undefined, maxIssues = 5): string {
+  if (!errors || errors.length === 0) return 'Unknown validation error'
+  return errors.slice(0, maxIssues).map((e) => `${e.instancePath || '(root)'} ${e.message ?? ''}`.trim()).join('; ')
 }
 
 export function findIssueByPathPrefix(
@@ -272,17 +236,13 @@ export function findIssueByPathPrefix(
   prefixes: readonly string[],
 ): ValidationIssue | undefined {
   for (const prefix of prefixes) {
-    const match = errors.find(
-      (e) => e.instancePath === prefix || (e.instancePath?.startsWith(`${prefix}/`) ?? false),
-    )
+    const match = errors.find((e) => e.instancePath === prefix || (e.instancePath?.startsWith(`${prefix}/`) ?? false))
     if (match) return match
   }
   return errors[0]
 }
 
-export function compileValidator<T = unknown>(
-  schema: Schema<T> | JsonSchema | TSchema,
-): CompiledSchemaValidator<T> {
+export function compileValidator<T = unknown>(schema: Schema<T> | JsonSchema | TSchema): CompiledSchemaValidator<T> {
   const compiled = compile(schema as JsonSchema | TSchema)
   const cached = publicValidatorCache.get(compiled)
   if (cached) return cached as CompiledSchemaValidator<T>
@@ -310,31 +270,25 @@ export function compileValidator<T = unknown>(
   return wrapped
 }
 
-export function checkSchema<T = unknown>(
-  schema: Schema<T> | JsonSchema | TSchema,
-  value: unknown,
-): value is T {
-  return compileValidator<T>(schema).check(value)
-}
+export const checkSchema = <T = unknown>(schema: Schema<T> | JsonSchema | TSchema, value: unknown): value is T =>
+  compileValidator<T>(schema).check(value)
 
-export function parseOrThrow<T = unknown>(
+export const parseOrThrow = <T = unknown>(
   schema: Schema<T> | JsonSchema | TSchema,
   value: unknown,
   message: string,
   code = 'validation_error',
   status = 400,
   extraDetails?: Record<string, unknown>,
-): T {
-  return compileValidator<T>(schema).parse(value, message, code, status, extraDetails)
-}
+): T => compileValidator<T>(schema).parse(value, message, code, status, extraDetails)
 
-export function validateOrThrow(
+export const validateOrThrow = (
   schema: JsonSchema | TSchema,
   value: unknown,
   message: string,
   code = 'validation_error',
   status = 400,
   extraDetails?: Record<string, unknown>,
-): void {
+): void => {
   compileValidator(schema).parse(value, message, code, status, extraDetails)
 }

@@ -1,18 +1,14 @@
-/**
- * Declarative Core Operation specifications for the `asks` domain.
- * Drives HTTP (`/api/asks*`), `core:asks.*` actions, and static `helmx asks *` CLI commands.
- */
+/** Core Operation specifications for the `asks` domain. */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_ID_INPUT_SCHEMA,
-  CORE_ID_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
   cloneProtocolJsonSchema,
   defineCoreOp,
-  extendCoreObjectSchema,
   reqPos,
+  withIdSchema,
   type CoreOperationSpec,
 } from './types.js'
 
@@ -35,9 +31,8 @@ export const ASK_CORE_OPERATIONS = [
     cli: { command: ['asks', 'cancel'], positional: reqPos('id', 'id') },
   }),
   defineCoreOp('asks.answer', {
-    description:
-      'Answer a pending AskDoc approval request (supports optional CAS expectedStateSeq; self-approval of caller conversation is forbidden)',
-    inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.askAnswer, { id: CORE_ID_SCHEMA }, ['id']),
+    description: 'Answer a pending AskDoc approval request (supports optional CAS expectedStateSeq; self-approval of caller conversation is forbidden)',
+    inputSchema: withIdSchema(REQUEST_SCHEMAS.askAnswer),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { pathValidators: { askId: 'id' }, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.askAnswer) },
     cli: { command: ['asks', 'answer'], positional: reqPos('id', 'id') },
