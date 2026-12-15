@@ -334,7 +334,13 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
   test('MarkdownEditorHostProvider renders embedded mermaid preview and decorates GitHub Alerts', () =>
     withMermaidEditor('Intro paragraph.\n\n> [!WARNING]\n> Watch out for cycles.\n\n```mermaid\ngraph TD\n  A --> B\n```', { readySelector: '.test-mermaid-diagram' }, async ({ host, ref }) => {
       const actionClasses = () => qa(host, '.helmx-md-codeblock-actions > button').map((b) => b.className)
-      assert.equal(q(host, 'blockquote.helmx-md-alert--warning')!.getAttribute('data-alert-type'), 'warning')
+      const alertEl = q(host, 'blockquote.helmx-md-alert--warning')!
+      assert.equal(alertEl.getAttribute('data-alert-type'), 'warning')
+      const alertIcon = q(alertEl, '.helmx-md-alert-icon')!, alertMarker = q(alertEl, '.helmx-md-alert-marker')!
+      assert.ok(alertIcon.getAttribute('aria-hidden') === 'true' && q(alertIcon, 'svg') !== null && alertIcon.textContent === '')
+      assert.equal(alertMarker.textContent, '[!WARNING]')
+      assert.equal(alertMarker.getAttribute('data-alert-label'), null)
+      assert.equal(q(alertEl, 'p')!.textContent, '[!WARNING] Watch out for cycles.')
       const pre = q(host, '.helmx-md-codeblock-pre')!, modeBtn = q<HTMLButtonElement>(host, '.helmx-md-codeblock-mode-btn')!
       assert.ok(q(host, '.helmx-md-codeblock-code')!.isConnected && pre.classList.contains('helmx-md-codeblock-pre--collapsed') && q(host, '.test-mermaid-diagram')?.textContent === 'DIAGRAM:graph TD\n  A --> B'); assert.equal(modeBtn.textContent, 'Code')
       assert.deepEqual(actionClasses(), ['helmx-md-codeblock-mode-btn', 'helmx-md-codeblock-action-btn helmx-md-codeblock-copy-btn'])
@@ -353,6 +359,44 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       assert.deepEqual(actionClasses(), ['helmx-md-codeblock-mode-btn', 'helmx-md-codeblock-action-btn helmx-md-codeblock-wrap-btn', 'helmx-md-codeblock-action-btn helmx-md-codeblock-copy-btn'])
     }),
   )
+
+  test('GitHub Alert decorations attach SVG icons and localized data-alert-label subtitles synced with UiLocaleProvider', async () => {
+    const sample = [
+      '> [!NOTE]\n> 说明正文', '> [!TIP]\n> 提示正文', '> [!IMPORTANT]\n> 重要正文',
+      '> [!WARNING]\n> 警告正文', '> [!CAUTION]\n> 警示正文',
+    ].join('\n\n')
+    let setLocale!: (next: 'zh-CN' | 'en') => void
+    function Harness() {
+      const [locale, sl] = React.useState<'zh-CN' | 'en'>('zh-CN')
+      const [val, setVal] = React.useState(sample)
+      setLocale = sl
+      return (
+        <UiLocaleProvider locale={locale}>
+          <MarkdownEditor variant="document" value={val} onChange={setVal} />
+        </UiLocaleProvider>
+      )
+    }
+    await withMountedRoot(<Harness />, async ({ host }) => {
+      await waitQ(host, '.helmx-md-alert-marker')
+      const alerts = qa(host, 'blockquote.helmx-md-alert')
+      assert.equal(alerts.length, 5)
+      assert.deepEqual(
+        alerts.map((el) => [el.getAttribute('data-alert-type'), q(el, '.helmx-md-alert-icon svg') !== null, q(el, '.helmx-md-alert-marker')?.getAttribute('data-alert-label')]),
+        [
+          ['note', true, '说明'], ['tip', true, '提示'], ['important', true, '重要'],
+          ['warning', true, '警告'], ['caution', true, '警示'],
+        ],
+      )
+      await actRender(() => setLocale('en'))
+      await waitForCondition(() => q(host, '.helmx-md-alert-marker')?.getAttribute('data-alert-label') === null)
+      assert.deepEqual(
+        qa(host, '.helmx-md-alert-marker').map((el) => el.getAttribute('data-alert-label')),
+        [null, null, null, null, null],
+      )
+      await actRender(() => setLocale('zh-CN'))
+      await waitForCondition(() => q(host, '.helmx-md-alert-marker')?.getAttribute('data-alert-label') === '说明')
+    })
+  })
 
   test('destroys mount cleanly on <Activity mode="hidden"> and flushes deferred focus after load', async () => {
     const styleEl = document.head.appendChild(Object.assign(document.createElement('style'), { textContent: '.helmx-md-host--hidden { display: none; }' }))

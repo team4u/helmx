@@ -13,8 +13,8 @@ export interface NoteCardPreviewProps {
 }
 
 const ALERT_LABELS: Readonly<Record<CardAlertKind, { en: string; 'zh-CN': string }>> = {
-  note: { en: 'Note', 'zh-CN': '提示' },
-  tip: { en: 'Tip', 'zh-CN': '技巧' },
+  note: { en: 'Note', 'zh-CN': '说明' },
+  tip: { en: 'Tip', 'zh-CN': '提示' },
   important: { en: 'Important', 'zh-CN': '重要' },
   warning: { en: 'Warning', 'zh-CN': '警告' },
   caution: { en: 'Caution', 'zh-CN': '警示' },

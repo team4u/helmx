@@ -4,6 +4,7 @@
 export type MarkdownHardBreakStyle = 'backslash' | 'newline'
 export type MarkdownTableAlignment = 'left' | 'center' | 'right'
 export type GitHubAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
+export type GitHubAlertLabels = Readonly<Record<GitHubAlertKind, string>>
 export type HljsTokenKind =
   | 'comment' | 'keyword' | 'title' | 'type' | 'string'
   | 'variable' | 'number' | 'muted' | 'addition' | 'deletion'
@@ -123,6 +124,7 @@ export interface MarkdownWysiwygEditorOptions extends MarkdownControlAttributes 
   hardBreakStyle?: MarkdownHardBreakStyle
   highlightTemplateSlots?: boolean
   codeBlockLabels?: CodeBlockLabels
+  alertLabels?: GitHubAlertLabels
   hasCodeBlockPreview?: (language: string) => boolean
   onCodeBlockPreviewSlotsChange?: (slots: ReadonlyArray<CodeBlockPreviewSlot>) => void
   signal?: AbortSignal
@@ -197,6 +199,7 @@ export interface MarkdownWysiwygEditorInstance {
   setPlaceholder: (placeholder: string | undefined) => void
   setHighlightTemplateSlots: (enabled: boolean) => void
   setCodeBlockLabels: (labels: CodeBlockLabels) => void
+  setAlertLabels: (labels: GitHubAlertLabels) => void
   refreshCodeBlockPreviews: () => void
   setControlAttributes: (attrs: MarkdownControlAttributes) => void
   setMarkdown: (next: string, options?: MarkdownSetOptions) => void

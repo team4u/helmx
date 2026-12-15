@@ -12,6 +12,7 @@ export type {
   CodeHighlightSpan,
   CodeLanguagePickerRequest,
   GitHubAlertKind,
+  GitHubAlertLabels,
   HljsTokenKind,
   MarkdownControlAttributes,
   MarkdownEditorActiveState,

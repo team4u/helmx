@@ -153,7 +153,7 @@ export { TemplateSlotBuilderPopover, type TemplateSlotBuilderPopoverProps } from
 export {
   createMarkdownEditorLoader, preloadMarkdownEditorRuntime,
   type CodeBlockLabels, type CodeBlockPreviewSlot, type CodeHighlightSpan, type CodeLanguagePickerRequest,
-  type GitHubAlertKind, type HljsTokenKind, type MarkdownControlAttributes, type MarkdownEditorActiveState,
+  type GitHubAlertKind, type GitHubAlertLabels, type HljsTokenKind, type MarkdownControlAttributes, type MarkdownEditorActiveState,
   type MarkdownEditorCursorContext, type MarkdownEditorFocusPoint, type MarkdownEditorFocusPointOptions,
   type MarkdownEditorImporter, type MarkdownEditorLinkContext, type MarkdownEditorLoader,
   type MarkdownEditorResolvedImage, type MarkdownEditorRuntime, type MarkdownEditorTableState,

@@ -24,7 +24,7 @@ import { type EditorState, Plugin, PluginKey, Selection, TextSelection } from '@
 import { addColumnAfter, addColumnBefore, deleteColumn, deleteRow, deleteTable as pmDeleteTable, isInTable, selectedRect } from '@milkdown/prose/tables'
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/prose/view'
 import type {
-  CodeBlockLabels, CodeBlockPreviewSlot, GitHubAlertKind, MarkdownControlAttributes,
+  CodeBlockLabels, CodeBlockPreviewSlot, GitHubAlertKind, GitHubAlertLabels, MarkdownControlAttributes,
   MarkdownEditorActiveState, MarkdownEditorCursorContext, MarkdownEditorFocusPoint,
   MarkdownEditorFocusPointOptions, MarkdownEditorLinkContext, MarkdownEditorRuntime,
   MarkdownEditorTableState, MarkdownFindMatchState, MarkdownFindQuery, MarkdownHardBreakStyle,
@@ -48,6 +48,39 @@ const DEFAULT_CODE_BLOCK_LABELS: CodeBlockLabels = Object.freeze({
   enableWrap: 'Wrap lines', disableWrap: 'Disable line wrap', copy: 'Copy code', copied: 'Copied',
   editCode: 'Code', collapseCode: 'Preview', selectLanguage: 'Select code block language',
 })
+const DEFAULT_ALERT_LABELS: GitHubAlertLabels = Object.freeze({
+  note: 'Note', tip: 'Tip', important: 'Important', warning: 'Warning', caution: 'Caution',
+})
+const SVG_NS = 'http://www.w3.org/2000/svg'
+const GITHUB_ALERT_ICON_PATHS: Readonly<Record<GitHubAlertKind, ReadonlyArray<Record<string, string>>>> = {
+  note: [
+    { tag: 'circle', cx: '12', cy: '12', r: '10' },
+    { d: 'M12 16v-4' },
+    { d: 'M12 8h.01' },
+  ],
+  tip: [
+    { d: 'M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5' },
+    { d: 'M9 18h6' },
+    { d: 'M10 22h4' },
+  ],
+  important: [
+    { d: 'M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z' },
+    { d: 'M12 15h.01' },
+    { d: 'M12 7v4' },
+  ],
+  warning: [
+    { d: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3' },
+    { d: 'M12 9v4' },
+    { d: 'M12 17h.01' },
+  ],
+  caution: [
+    { d: 'M12 16h.01' },
+    { d: 'M12 8v4' },
+    { d: 'M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z' },
+  ],
+}
+const alertLabelsEqual = (a: GitHubAlertLabels, b: GitHubAlertLabels): boolean =>
+  a.note === b.note && a.tip === b.tip && a.important === b.important && a.warning === b.warning && a.caution === b.caution
 const REMARK_STRINGIFY_OPTIONS = { bullet: '-' as const, emphasis: '*' as const, strong: '*' as const, fences: true, listItemIndent: 'one' as const, rule: '-' as const }
 const STRUCTURED_BLOCK_NODE_NAMES = new Set(['list_item', 'blockquote', 'code_block', 'table', 'table_row', 'table_cell', 'table_header'])
 const GITHUB_ALERT_PREFIX_RE = /^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?=[ \t]*(?:\n|$))/i
@@ -336,7 +369,26 @@ function buildTemplateSlotDecorations(doc: ProseNode, enabled: boolean): Decorat
   return decos.length > 0 ? DecorationSet.create(doc, decos) : DecorationSet.empty
 }
 
-function buildGitHubAlertDecorations(doc: ProseNode): DecorationSet {
+function createAlertIconWidget(doc: Document, kind: GitHubAlertKind): HTMLSpanElement {
+  const wrap = doc.createElement('span')
+  wrap.className = 'helmx-md-alert-icon'
+  wrap.setAttribute('aria-hidden', 'true')
+  const svg = doc.createElementNS(SVG_NS, 'svg')
+  const attrs = {
+    width: '16', height: '16', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    'stroke-width': '1.75', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+  }
+  for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, v)
+  for (const spec of GITHUB_ALERT_ICON_PATHS[kind]) {
+    const el = doc.createElementNS(SVG_NS, spec.tag ?? 'path')
+    for (const [k, v] of Object.entries(spec)) if (k !== 'tag') el.setAttribute(k, v)
+    svg.appendChild(el)
+  }
+  wrap.appendChild(svg)
+  return wrap
+}
+
+function buildGitHubAlertDecorations(doc: ProseNode, labels: GitHubAlertLabels): DecorationSet {
   const decos: Decoration[] = []
   doc.descendants((node, pos) => {
     if (node.type.name === 'code_block') return false
@@ -345,6 +397,19 @@ function buildGitHubAlertDecorations(doc: ProseNode): DecorationSet {
       if (m !== null) {
         const kind = m[1]!.toLowerCase() as GitHubAlertKind
         decos.push(Decoration.node(pos, pos + node.nodeSize, { class: GITHUB_ALERT_CLASSES[kind], 'data-alert-type': kind }))
+        const firstInline = node.firstChild.firstChild
+        if (firstInline?.isText && typeof firstInline.text === 'string' && firstInline.text.slice(0, m[0].length) === m[0]) {
+          const paraContentStart = pos + 2
+          const markerFrom = paraContentStart + m[0].indexOf('[')
+          const markerTo = paraContentStart + m[0].length
+          const localized = labels[kind]?.trim() ?? ''
+          const showSubtitle = localized !== '' && localized.toLowerCase() !== kind
+          decos.push(Decoration.widget(markerFrom, (view) => createAlertIconWidget(view.dom.ownerDocument, kind), { side: -1, key: `alert-icon-${kind}` }))
+          decos.push(Decoration.inline(markerFrom, markerTo, {
+            class: 'helmx-md-alert-marker',
+            ...(showSubtitle ? { 'data-alert-label': localized } : {}),
+          }))
+        }
       }
     }
     return true
@@ -453,7 +518,7 @@ function createNoopDestroyedInstance(initialMarkdown: string): MarkdownWysiwygEd
     addTableColBefore: retFalse, addTableColAfter: retFalse, deleteTableCol: retFalse,
     setTableColumnAlignment: retFalse, deleteTable: retFalse,
     undo: noop, redo: noop, setEditable: noop, setPlaceholder: noop,
-    setHighlightTemplateSlots: noop, setCodeBlockLabels: noop, refreshCodeBlockPreviews: noop,
+    setHighlightTemplateSlots: noop, setCodeBlockLabels: noop, setAlertLabels: noop, refreshCodeBlockPreviews: noop,
     setControlAttributes: noop, setMarkdown: noop, applyMarkdownEdit: noop,
     getCursorContext: () => EMPTY_CURSOR_CONTEXT, replaceBeforeCursor: noop, insertText: noop,
     replaceAllPlainText: noop, focus: noop, focusTrailingParagraph: retFalse, focusAtPoint: retFalse,
@@ -478,6 +543,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
   let highlightSlots = options.highlightTemplateSlots === true
   let placeholder = options.placeholder
   let codeBlockLabels: CodeBlockLabels = options.codeBlockLabels ?? DEFAULT_CODE_BLOCK_LABELS
+  let alertLabels: GitHubAlertLabels = options.alertLabels ?? DEFAULT_ALERT_LABELS
   let controlAttrs: MarkdownControlAttributes = {
     controlId: options.controlId, ariaLabel: options.ariaLabel, ariaDescribedBy: options.ariaDescribedBy,
     ariaInvalid: options.ariaInvalid, ariaRequired: options.ariaRequired,
@@ -885,7 +951,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       })
       .use(createDocDecorationPlugin(SLOT_DECORATION_PLUGIN_KEY, (doc) => buildTemplateSlotDecorations(doc, highlightSlots), true))
       .use(createDocDecorationPlugin(CODE_HIGHLIGHT_PLUGIN_KEY, buildCodeBlockHighlightDecorations))
-      .use(createDocDecorationPlugin(ALERT_DECORATION_PLUGIN_KEY, buildGitHubAlertDecorations))
+      .use(createDocDecorationPlugin(ALERT_DECORATION_PLUGIN_KEY, (doc) => buildGitHubAlertDecorations(doc, alertLabels), true))
       .use(findDecorationPlugin)
       .use(interactionPlugin)
 
@@ -1231,6 +1297,12 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       setPlaceholder: (nextPlaceholder) => { placeholder = nextPlaceholder; withView(syncViewDomAttributes) },
       setHighlightTemplateSlots: (enabled) => { if (highlightSlots !== enabled) { highlightSlots = enabled; withView((v) => v.dispatch(v.state.tr.setMeta(SLOT_DECORATION_PLUGIN_KEY, enabled))) } },
       setCodeBlockLabels: (nextLabels) => { codeBlockLabels = nextLabels; syncCodeBlockControllers() },
+      setAlertLabels: (nextLabels) => {
+        if (!alertLabelsEqual(alertLabels, nextLabels)) {
+          alertLabels = nextLabels
+          withView((v) => v.dispatch(v.state.tr.setMeta(ALERT_DECORATION_PLUGIN_KEY, nextLabels)))
+        }
+      },
       refreshCodeBlockPreviews: syncCodeBlockControllers,
       setControlAttributes: (nextAttrs) => { controlAttrs = { ...nextAttrs }; withView(syncViewDomAttributes) },
       setMarkdown: (nextMarkdown, setOptions?: MarkdownSetOptions) => replaceDocFromMarkdown(nextMarkdown, 'sync', setOptions?.preserveSelection === true),

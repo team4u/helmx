@@ -45,7 +45,7 @@ import {
 import { useMarkdownEditorHost } from './markdown-editor/host-context.js'
 import {
   defaultMarkdownEditorLoader,
-  type CodeBlockLabels, type CodeBlockPreviewSlot, type CodeLanguagePickerRequest,
+  type CodeBlockLabels, type CodeBlockPreviewSlot, type CodeLanguagePickerRequest, type GitHubAlertLabels,
   type MarkdownEditorActiveState, type MarkdownEditorCursorContext, type MarkdownEditorFocusPoint,
   type MarkdownEditorFocusPointOptions, type MarkdownEditorLoader, type MarkdownEditorResolvedImage,
   type MarkdownEditorTableState, type MarkdownFindMatchState, type MarkdownHardBreakStyle,
@@ -646,6 +646,10 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       enableWrap: t('codeEnableWrap'), disableWrap: t('codeDisableWrap'), copy: t('codeCopy'), copied: t('codeCopied'),
       editCode: t('codeEditButton'), collapseCode: t('codePreviewButton'), selectLanguage: t('codeSelectLanguage'),
     }), [t])
+    const alertLabels = useMemo<GitHubAlertLabels>(() => ({
+      note: t('alertNote'), tip: t('alertTip'), important: t('alertImportant'),
+      warning: t('alertWarning'), caution: t('alertCaution'),
+    }), [t])
 
     useEffect(() => { if (!slashCommandsEnabled || !canEdit || effectiveMode !== 'wysiwyg') closeSlashMenu() }, [slashCommandsEnabled, canEdit, effectiveMode, closeSlashMenu])
     useEffect(() => { if (!enableTemplateSlotInserter || !canEdit) { setQuickPickOpen(false); setBuilderOpen(false) } }, [enableTemplateSlotInserter, canEdit])
@@ -664,6 +668,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     useEffect(() => { editorRef.current?.setPlaceholder(placeholder) }, [placeholder])
     useEffect(() => { editorRef.current?.setHighlightTemplateSlots(highlightTemplateSlots) }, [highlightTemplateSlots])
     useEffect(() => { editorRef.current?.setCodeBlockLabels(codeBlockLabels) }, [codeBlockLabels])
+    useEffect(() => { editorRef.current?.setAlertLabels(alertLabels) }, [alertLabels])
     useEffect(() => { editorRef.current?.refreshCodeBlockPreviews() }, [editorHost.hasCodeBlockPreview])
     useEffect(() => {
       editorRef.current?.setControlAttributes({
@@ -723,7 +728,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
             container, initialMarkdown: initialParsed.body, editable: latestRef.current.canEdit,
             placeholder, promptSafe, hardBreakStyle: effectiveHardBreakStyle, highlightTemplateSlots,
             controlId: resolvedControlId, ariaLabel: resolvedAriaLabel, ariaDescribedBy: resolvedDescribedBy,
-            ariaInvalid: resolvedInvalid, ariaRequired: resolvedRequired, codeBlockLabels, signal: abortController.signal,
+            ariaInvalid: resolvedInvalid, ariaRequired: resolvedRequired, codeBlockLabels, alertLabels, signal: abortController.signal,
             hasCodeBlockPreview: (lang) => latestRef.current.editorHost.hasCodeBlockPreview(lang),
             onCodeBlockPreviewSlotsChange: (slots) => { if (!abortController.signal.aborted) setCodePreviewSlots(slots) },
             onRequestCodeLanguagePicker: (req) => { if (!abortController.signal.aborted && latestRef.current.canEdit) setCodeLangPicker(req) },

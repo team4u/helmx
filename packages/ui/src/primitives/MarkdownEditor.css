@@ -108,10 +108,21 @@
 .helmx-md-prosemirror a { cursor: var(--cursor-text, text); }
 :is(.helmx-prose, .helmx-md-prosemirror) hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
 :is(.helmx-prose, .helmx-md-prosemirror) blockquote { margin: 8px 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--border-strong); color: var(--prose-muted); }
-:is(.helmx-prose, .helmx-md-prosemirror) :is(blockquote, li) > p:last-child { margin-bottom: 0; }
 :is(.helmx-prose, .helmx-md-prosemirror) :is(ul, ol) { margin: 0 0 8px; padding-left: 22px; }
 :is(.helmx-prose, .helmx-md-prosemirror) li > p { margin: 0 0 3px; }
+:is(.helmx-prose, .helmx-md-prosemirror) li > :is(ul, ol) { margin: 3px 0 0; }
+:is(.helmx-prose, .helmx-md-prosemirror) ul ul { list-style-type: circle; }
 :is(.helmx-prose, .helmx-md-prosemirror) li::marker { color: var(--prose-marker); }
+
+/* Match Reading Mode prose rhythm in `.helmx-prose` and `variant="document"` without expanding compact `field`/`composer` inputs. */
+:is(.helmx-prose, :where(.helmx-md-root--document) .helmx-md-prosemirror) p { margin: 0 0 var(--prose-paragraph-gap, 11px); }
+:is(.helmx-prose, :where(.helmx-md-root--document) .helmx-md-prosemirror) p:has(+ :is(ul, ol)) { margin-bottom: 6px; }
+:is(.helmx-prose, :where(.helmx-md-root--document) .helmx-md-prosemirror) :is(h1, h2, h3) + :is(h2, h3, h4) { margin-top: 10px; }
+:is(.helmx-prose, :where(.helmx-md-root--document) .helmx-md-prosemirror) hr { margin: 18px 0; }
+:is(.helmx-prose, :where(.helmx-md-root--document) .helmx-md-prosemirror) blockquote { margin: 10px 0; padding: 2px 0 2px 14px; }
+:is(.helmx-prose, :where(.helmx-md-root--document) .helmx-md-prosemirror) :is(ul, ol) { margin: 0 0 10px; padding-left: 20px; }
+:is(.helmx-prose, :where(.helmx-md-root--document) .helmx-md-prosemirror) li > p { margin: 0 0 4px; }
+:is(.helmx-prose, .helmx-md-prosemirror) :is(blockquote, li) > p:last-child { margin-bottom: 0; }
 
 /* ---- GitHub Alerts & GFM Task Lists ---- */
 :is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert {
@@ -132,8 +143,17 @@
 :is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--important { --md-alert-color: var(--md-alert-important); }
 :is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--warning { --md-alert-color: var(--md-alert-warning); }
 :is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--caution { --md-alert-color: var(--md-alert-caution); }
+.helmx-md-alert-icon {
+  display: inline-flex; align-items: center; vertical-align: -0.18em; margin-right: 6px;
+  color: var(--md-alert-color); user-select: none;
+}
+.helmx-md-alert-icon > svg { width: 1.05em; height: 1.05em; display: block; flex-shrink: 0; }
+.helmx-md-alert-marker { color: var(--md-alert-color); font-weight: 500; }
+.helmx-md-alert-marker[data-alert-label]::after { content: ' · ' attr(data-alert-label); font-weight: 500; opacity: 0.9; }
+.helmx-md-alert-marker + span[data-type='hardbreak'] { display: block; height: 6px; overflow: hidden; }
 
 .helmx-md-prosemirror ul:has(> li[data-item-type='task']) { list-style: none; padding-left: 0; }
+.helmx-md-prosemirror ul:has(> li[data-item-type='task']) ul:has(> li[data-item-type='task']) { padding-left: 20px; }
 .helmx-md-prosemirror li[data-item-type='task'] { list-style: none; position: relative; padding-left: 24px; }
 .helmx-md-prosemirror li[data-item-type='task']::before {
   content: ''; position: absolute; left: 2px; top: 0.34em; width: 14px; height: 14px;
@@ -145,12 +165,15 @@
   content: ''; position: absolute; left: 6.5px; top: calc(0.34em + 2px); width: 4.5px; height: 8px;
   border-right: 1.75px solid var(--fg-on-solid); border-bottom: 1.75px solid var(--fg-on-solid); transform: rotate(45deg); pointer-events: none;
 }
-.helmx-md-prosemirror li[data-item-type='task'][data-checked='true'] > p:first-child { color: var(--fg-muted); text-decoration: line-through; }
+.helmx-md-prosemirror li[data-item-type='task'][data-checked='true'] > p:first-child {
+  color: var(--prose-muted); text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--prose-muted) 65%, transparent);
+}
 
 :is(.helmx-prose, .helmx-md-prosemirror) code:not(pre code) {
-  font-family: var(--font-mono); font-size: 0.88em; padding: 1.5px 5px;
+  font-family: var(--font-mono); font-size: 0.88em; padding: 1.5px 5px; margin-inline: 1px; vertical-align: 0.01em;
   color: var(--prose-code-fg); background: var(--prose-code-bg); border: 1px solid var(--prose-code-border); border-radius: 4px;
-  box-decoration-break: clone; -webkit-box-decoration-break: clone;
+  overflow-wrap: anywhere; box-decoration-break: clone; -webkit-box-decoration-break: clone;
 }
 
 /* ---- CodeBlock NodeView & Leading YAML Frontmatter Editor ---- */
@@ -211,6 +234,8 @@
   overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch;
   background: var(--code-bg); color: var(--fg); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; white-space: pre;
 }
+.helmx-prose pre:not(.helmx-md-codeblock-pre),
+.helmx-md-root--document .helmx-md-prosemirror .helmx-md-codeblock-pre { font-size: var(--reading-code-font-size, 13px); }
 .helmx-md-prosemirror .helmx-md-codeblock-pre { margin: 0; padding: 10px 12px; border: none; border-radius: 0; tab-size: 2; overflow-wrap: normal; }
 :is(.helmx-prose, .helmx-md-prosemirror) pre:not(.helmx-md-codeblock-pre) { margin: 8px 0; padding: 9px 12px; border: 1px solid var(--code-border); border-radius: var(--radius-sm); }
 .helmx-md-prosemirror .helmx-md-codeblock-pre--wrap { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
