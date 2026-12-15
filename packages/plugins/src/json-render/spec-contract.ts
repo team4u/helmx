@@ -256,7 +256,9 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
       rowActions: { kind: 'array', itemKeys: ['label', 'tone', 'icon', 'variant', 'action', 'confirm', 'visible'], budget: 'table' },
       pagination: { kind: ['boolean', 'object'], itemKeys: ['pageSize', 'pageSizeOptions', 'showTotal'] },
       summary: { kind: 'array', itemKeys: ['key', 'agg', 'label', 'format', 'decimals'], budget: 'table' },
-      expandable: { kind: ['boolean', 'object'], itemKeys: ['render'] },
+      // @table #201：`expandable.children` 为原始 Spec 节点数组（走 normalize 守卫），展开子树**纯展示**——
+      // 子树内任何动作属性在契约层即 error（实现会剥离后把按钮渲染为禁用，契约更早拒绝）。
+      expandable: { kind: ['boolean', 'object'], itemKeys: ['children'] },
       exportable: { kind: ['boolean', 'array'], itemKeys: [] },
       maxHeight: NUMBER_OR_EXPR,
     },
@@ -430,6 +432,8 @@ export type SpecIssueCode =
   | 'invalid_action'
   | 'invalid_action_type'
   | 'action_not_read_only'
+  /** 输入类型不受支持（如 `inputType:'password'`）：渲染期必须局部降级，绝不回退为明文输入框。 */
+  | 'unsafe_input_type'
   | 'dangerous_input'
   | 'invalid_bind_key'
   | 'invalid_state_key'
@@ -635,17 +639,28 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${concrete.filter((k) => k !== 'condition' && k !== 'computed').join('|') || 'any'} but received ${actual}`, severity: 'error' })
   }
   if (rule.enum && actual === 'string' && !rule.enum.includes(value as string)) {
-    // 密码输入不是输入类型而是 secret 标记：显式引导，避免作者以为写了 password 就得到密码样式（实际会明文渲染）。
-    const hint = component === 'TextInput' && path.endsWith('/inputType') && value === 'password'
-      ? '; declare passwords with "secret": true (the value never enters bind, notifications or results)'
-      : ''
-    return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}${hint}`, severity: 'error' })
+    // 输入类型不受支持（含 password）：用专用 code 使其在渲染期局部降级而非软性回退——
+    // 否则未知类型可能被实现当作明文 text 渲染（AGENTS §3 反例）。密码统一 secret:true。
+    if (component === 'TextInput' && (path.endsWith('/inputType') || path.endsWith('/type'))) {
+      const hint = value === 'password'
+        ? '; declare passwords with "secret": true (the value never enters bind, notifications or results)'
+        : ''
+      return ctx.report({ path, code: 'unsafe_input_type', message: `Unsupported input type "${value}" (expected ${rule.enum.join('|')})${hint}`, severity: 'error' })
+    }
+    return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}`, severity: 'error' })
   }
   if (actual === 'number') {
     const n = value as number
     if (rule.min !== undefined && n < rule.min) return ctx.report({ path, code: 'invalid_prop_value', message: `Value ${n} is below minimum ${rule.min}`, severity: 'error' })
     if (rule.max !== undefined && n > rule.max) return ctx.report({ path, code: 'invalid_prop_value', message: `Value ${n} is above maximum ${rule.max}`, severity: 'error' })
     if (rule.exclusiveMin !== undefined && n <= rule.exclusiveMin) return ctx.report({ path, code: 'invalid_prop_value', message: `Value ${n} must be greater than ${rule.exclusiveMin}`, severity: 'error' })
+  }
+  // object 属性的子键诊断（itemKeys 声明允许的子键；未声明的子键 warning，不阻断）
+  if (actual === 'object' && rule.itemKeys && rule.itemKeys.length > 0 && !isBindingExpr(value)) {
+    const rec = value as Record<string, unknown>
+    for (const subKey of Object.keys(rec)) {
+      if (!rule.itemKeys.includes(subKey)) pushWarning(ctx, joinPath(path, subKey), 'unknown_prop', `"${subKey}" is not a recognized field (expected ${rule.itemKeys.join('|')})`)
+    }
   }
   if (actual === 'array' && !ctx.budget.skip) {
     const arr = value as unknown[]
@@ -802,7 +817,24 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
   const props: Record<string, unknown> = {}
   let ok = true
   for (const [key, value] of Object.entries(node)) {
-    if (key === 'component' || key === 'type' || key === 'children') continue
+    if (key === 'component' || key === 'children') continue
+    if (key === 'type') {
+      // `type` 是组件名别名：当它与 `component` 同时出现且值不等时，不是别名而是误用
+      // （如 `{component:'TextInput', type:'password'}`）。不能剥掉后让控件按默认明文渲染（AGENTS §3），
+      // 对 TextInput 按 inputType 同规则诊断；`{type:'TextInput'}`（单独出现或值相等）仍是合法别名。
+      const declared = typeof node['component'] === 'string' ? node['component'] : undefined
+      const aliasValue = value
+      if (declared !== undefined && aliasValue !== declared) {
+        if (declared === 'TextInput') {
+          const typePath = joinPath(path, 'type')
+          const rule = Object.hasOwn(contract.props, 'inputType') ? contract.props['inputType'] : undefined
+          checkProp(ctx, typePath, rule, aliasValue, declared)
+        } else {
+          pushWarning(ctx, joinPath(path, 'type'), 'unknown_prop', `"type" is the component-name alias and is ignored when "component" is present; move input semantics to a declared prop`)
+        }
+      }
+      continue
+    }
     const propPath = joinPath(path, key)
     const rule: PropRule | undefined = Object.hasOwn(contract.props, key)
       ? contract.props[key]
@@ -851,6 +883,18 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
     }
   }
 
+  // 表格联动回调只允许本地指令（#30/#201）：挂载/刷新/受控回显不派发，仅用户交互时写 $state，不发宿主请求。
+  if (component === 'Table') {
+    for (const cb of ['onFilterChange', 'onSelectionChange']) {
+      const raw = props[cb]
+      if (raw === undefined || isExprLike(raw)) continue
+      const rec = asRecord(raw)
+      if (rec && rec['type'] !== 'state:set' && rec['type'] !== 'state:reset') {
+        ok = ctx.report({ path: joinPath(path, cb, 'type'), code: 'invalid_action', message: `${cb} only accepts local state:set / state:reset directives (never a host action or conversation send)`, severity: 'error' }) && ok
+      }
+    }
+  }
+
   // bind 作用域诊断
   if (typeof props['bind'] === 'string' && !isValidBindKey(props['bind'])) {
     ok = ctx.report({ path: joinPath(path, 'bind'), code: 'invalid_bind_key', message: `bind "${props['bind']}" must match ${BIND_KEY_PATTERN.source}`, severity: 'error' }) && ok
@@ -883,15 +927,22 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
       else if (ok) ok = false
     })
   }
-  // Table 展开子树计入统一预算（expandable.render 为 Spec 节点数组时；{key,label} 字段列表不计）。
-  if (component === 'Table' && !ctx.budget.skip) {
+  // Table 展开子树（@table #201 `expandable.children`）：Spec 节点数组计入统一节点预算，且**纯展示**——
+  // 子树内任何动作属性（action/actions/onSelect/rowActions/batchActions/onFilterChange/onSelectionChange）即 error，
+  // 防止"展开行里藏着会发请求的按钮"绕过 #30「展开区只展示」边界。{key,label} 字段列表不计预算。
+  if (component === 'Table') {
     const expand = asRecord(props['expandable'])
-    const render = expand?.['render']
-    if (Array.isArray(render) && render.length > 0 && asRecord(render[0]) && typeof asRecord(render[0])!['component'] === 'string') {
-      render.forEach((child, j) => {
+    const expandChildren = expand?.['children']
+    if (Array.isArray(expandChildren) && expandChildren.length > 0 && asRecord(expandChildren[0]) && typeof asRecord(expandChildren[0])!['component'] === 'string') {
+      expandChildren.forEach((child, j) => {
         const childRec = asRecord(child)
-        if (childRec) {
-          if (checkNode(ctx, childRec, joinPath(path, 'expandable', 'render', j), depth + 2, component) === null) ok = false
+        if (!childRec) return
+        const childPath = joinPath(path, 'expandable', 'children', j)
+        if (!ctx.budget.skip && checkNode(ctx, childRec, childPath, depth + 2, component) === null) ok = false
+        for (const actionKey of ACTION_LIST_PROPS) {
+          if (childRec[actionKey] !== undefined) {
+            ok = ctx.report({ path: joinPath(childPath, actionKey), code: 'invalid_action', message: `Table expand subtree is display-only; "${actionKey}" is not allowed inside expandable.children`, severity: 'error' }) && ok
+          }
         }
       })
     }
@@ -1048,7 +1099,14 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
           return null
         }
         visiting.add(id)
-        const node: Record<string, unknown> = { ...(asRecord(elem['props']) ?? {}), component: elem['component'] ?? elem['type'] }
+        const flatProps = { ...(asRecord(elem['props']) ?? {}) }
+        // 扁平形态里组件名在 element.type，`props.type` 是真实属性：对 TextInput 按 inputType 同规则诊断，
+        // 避免与树状形态（type 为组件名别名）语义分叉；password 仍需 secret:true。
+        if ((typeof elem['component'] === 'string' ? elem['component'] : elem['type']) === 'TextInput' && flatProps['type'] !== undefined && flatProps['inputType'] === undefined) {
+          flatProps['inputType'] = flatProps['type']
+          delete flatProps['type']
+        }
+        const node: Record<string, unknown> = { ...flatProps, component: elem['component'] ?? elem['type'] }
         const childIds = Array.isArray(elem['children']) ? elem['children'] : elem['children'] !== undefined ? [elem['children']] : []
         const built = checkNode(ctx, node, path, depth, undefined)
         if (built && childIds.length > 0) {
