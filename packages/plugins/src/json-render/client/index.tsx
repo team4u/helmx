@@ -160,7 +160,7 @@ function JsonCardView({ spec, conversationId, chrome, readOnlyPreview }: {
   const renderCtx: SpecRenderContext = {
     scope: { $data: {} }, locale, conversationId, pluginId: undefined,
     renderChildren: (children: NormalizedSpecNode[]) => <SpecNodeList nodes={children} ctx={renderCtx} />,
-    runAction, isPending, isSucceeded, notify: (message, tone) => ctx.notify(message, tone),
+    runAction, isPending, isSucceeded, notify: (message: string, tone: 'info' | 'warning' | 'error') => ctx.notify(message, tone),
   }
 
   return (

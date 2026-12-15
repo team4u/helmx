@@ -1,5 +1,5 @@
 /** Layout and display primitives (13 components) for builtin:json-render (Fast Refresh compliant). */
-import { useId, useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import {
   Badge, Button, Callout, Card, HelmxIcon, KvGrid, List, ListRow, Stack,
   type BadgeTone, type ButtonVariant, type CalloutProps,
@@ -12,6 +12,10 @@ import { asPlainObject, bool, evalIn, evalProp, ownProp, propStr, str, tr, type 
 
 interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
 
+const ROW_ACTION_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
+  primary: 'primary', secondary: 'secondary', danger: 'danger', err: 'danger', accent: 'primary', ghost: 'ghost',
+}
+
 const TEXT_VARIANT_CLASS: Readonly<Record<string, string>> = { body: '', title: 'jr-text-title', muted: 'jr-text-muted', mono: 'jr-text-mono' }
 const BADGE_TONES: Readonly<Record<string, BadgeTone>> = { neutral: 'neutral', accent: 'accent', ok: 'ok', warn: 'warn', err: 'err' }
 const METRIC_TONE_CLASS: Readonly<Record<string, string>> = { ok: 'jr-metric-tone-ok', warn: 'jr-metric-tone-warn', err: 'jr-metric-tone-err', accent: 'jr-metric-tone-accent' }
@@ -21,9 +25,6 @@ const STEP_META: Record<string, { icon: string; tone: BadgeTone }> = {
   running: { icon: 'loader', tone: 'accent' },
   done: { icon: 'check', tone: 'ok' },
   failed: { icon: 'x', tone: 'err' },
-}
-const ROW_ACTION_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
-  primary: 'primary', secondary: 'secondary', danger: 'danger', err: 'danger', accent: 'primary', ghost: 'ghost',
 }
 
 export function StackImpl({ node, ctx }: PrimitiveProps) {
@@ -167,6 +168,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps) {
   const rawRowActions = node.props['rowActions']
   const rowActions = Array.isArray(rawRowActions) ? rawRowActions.map(asPlainObject).filter((ra): ra is Record<string, unknown> => ra !== null) : []
   const empty = propStr(node, ctx, 'empty')
+  const readOnly = ctx.readOnly === true
 
   const columnKeys = columns.length > 0 ? columns.map((c) => c.key) : rows[0] ? Object.keys(rows[0]) : []
   const headerLabels = columns.length > 0 ? columns.map((c) => c.label) : columnKeys
@@ -199,9 +201,9 @@ export function TableImpl({ node, ctx }: PrimitiveProps) {
                         const key = `${tableId}-row-${i}-${k}`
                         return (
                           <Button
-                            key={k} size="sm"
+                            key={k} size="xs"
                             variant={ownProp(ROW_ACTION_VARIANTS, str(evalIn(ra['tone'], rowScope))) ?? 'secondary'}
-                            pending={ctx.isPending(key)} icon={ctx.isSucceeded?.(key) === true ? 'check' : undefined}
+                            pending={ctx.isPending(key)} disabled={readOnly} icon={ctx.isSucceeded?.(key) === true ? 'check' : undefined}
                             onClick={() => ctx.runAction(ra['action'], rowScope, key)}
                           >
                             {str(evalIn(ra['label'], rowScope), tr(ctx, JR_COPY.actionFallback))}
@@ -220,16 +222,28 @@ export function TableImpl({ node, ctx }: PrimitiveProps) {
   )
 }
 
-export function AccordionImpl({ node, ctx }: PrimitiveProps) {
+export function AccordionImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const defaultOpenRaw = node.props['defaultOpen']
   const [open, setOpen] = useState(defaultOpenRaw === undefined ? true : bool(evalIn(defaultOpenRaw, ctx.scope)))
+  const [visited, setVisited] = useState(open)
+  const toggle = (): void => {
+    setOpen((v) => {
+      const next = !v
+      if (next) setVisited(true)
+      return next
+    })
+  }
   return (
     <Card className="jr-accordion">
-      <button type="button" className="jr-accordion-trigger flex-row w-full" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="jr-accordion-trigger flex-row w-full" aria-expanded={open} onClick={toggle}>
         <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={13} />
         {propStr(node, ctx, 'title')}
       </button>
-      {open && <div className="jr-accordion-body">{ctx.renderChildren(node.children)}</div>}
+      {visited && (
+        <div className="jr-accordion-body" hidden={!open} inert={!open}>
+          {ctx.renderChildren(node.children)}
+        </div>
+      )}
     </Card>
   )
 }

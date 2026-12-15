@@ -1,19 +1,21 @@
-/** @json-render standard primitive dispatcher (22 built-in components, Fast Refresh compliant). */
-import type { ComponentType, ReactNode } from 'react'
+/** @json-render standard primitive dispatcher (22 built-in components + chart/table wiring point, Fast Refresh compliant). */
+import { Component, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
 import { Callout } from '@helmx/ui'
-import { jsonRenderUnknownComponent } from './copy.ts'
+import { jrTr, jsonRenderUnknownComponent } from './copy.ts'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
+import { useVisible } from './use-control-controller.ts'
 import type { SpecRenderContext } from './primitive-context.ts'
 import {
   AccordionImpl, BadgeImpl, BarListImpl, CalloutImpl, CardImpl, KeyValueListImpl,
-  MarkdownImpl, MetricCardImpl, MetricGridImpl, StackImpl, StepsImpl, TableImpl, TextImpl,
+  MarkdownImpl, MetricCardImpl, MetricGridImpl, StackImpl, StepsImpl, TextImpl,
 } from './primitives-display.tsx'
 import {
   ActionBarImpl, ButtonImpl, CheckboxGroupImpl, SelectImpl, SlotImpl, SwitchImpl, TabsImpl, TextInputImpl,
 } from './primitives-interactive.tsx'
 import { SchemaFormImpl } from './primitive-schema-form.tsx'
+import { TableImpl } from './primitives-display.tsx'
 
-export type { SpecRenderContext } from './primitive-context.ts'
+export type { SpecRenderContext }
 
 interface SpecImplProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
 
@@ -26,12 +28,49 @@ const SPEC_IMPLS: Readonly<Record<string, ComponentType<SpecImplProps>>> = {
   Button: ButtonImpl, ActionBar: ActionBarImpl, Tabs: TabsImpl, Slot: SlotImpl, SchemaForm: SchemaFormImpl,
 }
 
+/**
+ * Chart / advanced-table registrations are wired here once @charts (`./charts.tsx`, #11) and @table
+ * (`./table.tsx`, #23) land; the registry is the single place to add them:
+ *   import { TableImpl } from './table.tsx'
+ *   import { LineChartImpl, BarChartImpl, DonutChartImpl, SparklineImpl, ProgressImpl, HeatmapImpl, TrendImpl } from './charts.tsx'
+ */
+
+function PrimitiveCrashDiagnostic({ locale, message }: { locale: SpecRenderContext['locale']; message: string }): ReactNode {
+  return (
+    <Callout tone="err" title={jrTr(locale, 'Component failed to render', '组件渲染失败')}>
+      <span className="selectable">{message}</span>
+    </Callout>
+  )
+}
+
+/**
+ * Per-node error boundary: a throwing component degrades to a local diagnostic and keeps its siblings
+ * alive (local diagnostics instead of taking the whole card down).
+ */
+class SpecNodeBoundary extends Component<{ locale: SpecRenderContext['locale']; children: ReactNode }, { error: string | undefined }> {
+  override state = { error: undefined as string | undefined }
+  static getDerivedStateFromError(error: unknown): { error: string } {
+    return { error: error instanceof Error ? error.message : String(error) }
+  }
+  override componentDidCatch(error: unknown, info: ErrorInfo): void {
+    console.error('[json-render] primitive crashed', error, info.componentStack)
+  }
+  override render(): ReactNode {
+    if (this.state.error !== undefined) {
+      return <PrimitiveCrashDiagnostic locale={this.props.locale} message={this.state.error} />
+    }
+    return this.props.children
+  }
+}
+
 function SpecNodeView({ node, ctx }: SpecImplProps): ReactNode {
+  const visible = useVisible(node, ctx)
+  if (!visible) return null
   if (!Object.hasOwn(SPEC_IMPLS, node.component)) {
     return <Callout tone="warn"><span>{jsonRenderUnknownComponent(node.component, ctx.locale)}</span></Callout>
   }
   const Impl = SPEC_IMPLS[node.component]!
-  return <Impl node={node} ctx={ctx} />
+  return <SpecNodeBoundary locale={ctx.locale}><Impl node={node} ctx={ctx} /></SpecNodeBoundary>
 }
 
 export function SpecNodeList({ nodes, ctx }: { nodes: NormalizedSpecNode[]; ctx: SpecRenderContext }): ReactNode {
