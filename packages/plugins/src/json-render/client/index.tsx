@@ -106,7 +106,7 @@ function JsonCardEntry({ spec, code, language, conversationId, chrome, readOnlyP
   const isPinned = pinned.isPinned(cardId)
   // No conversation scope means the pin could not persist; hide the control instead of failing silently (#111-2).
   const canPin = conversationId !== undefined
-  const refresh = useRefreshControl()
+  const refresh = useRefreshControl(cardId)
   const onTogglePin = useCallback(() => {
     if (isPinned) { pinned.unpin(cardId); return }
     pinned.pin({ id: cardId, title: derivePinnedTitle(spec, language || 'ui'), code, params: latestStateRef.current, bindKeys })
@@ -121,12 +121,17 @@ function JsonCardEntry({ spec, code, language, conversationId, chrome, readOnlyP
     body = <Callout tone="warn" title={shellTr(locale, 'invalidSpecTitle')}><span>{reason}</span></Callout>
   } else {
     body = (
+      // `key={cardId}` remounts the runtime per card identity: a different spec in the same host slot must not
+      // inherit the previous card's `$state`/`$result`/refresh handle (a degraded follow-up card never publishes
+      // a fresh refresh state, so the stale toolbar button would otherwise stay clickable).
       <JsonCardView
+        key={cardId}
         spec={spec} code={code} conversationId={conversationId} chrome="embedded" readOnlyPreview={readOnlyPreview}
         onRefreshStateChange={refresh.setRuntimeState} refreshHandleRef={refresh.handleRef} onStateChange={onStateChange}
       />
     )
   }
+
 
   return (
     <CardShell
@@ -140,10 +145,20 @@ function JsonCardEntry({ spec, code, language, conversationId, chrome, readOnlyP
 }
 
 /** Bridges the runtime's `onRefreshStateChange` + `refreshHandleRef` into one toolbar control. */
-function useRefreshControl(): { setRuntimeState: (state: CardRefreshState) => void; handleRef: MutableRefObject<(() => Promise<boolean>) | null>; control: RefreshControl | null } {
-  const [runtimeState, setRuntimeState] = useState<CardRefreshState | null>(null)
+function useRefreshControl(cardId: string): {
+  setRuntimeState: (state: CardRefreshState) => void
+  handleRef: MutableRefObject<(() => Promise<boolean>) | null>
+  control: RefreshControl | null
+} {
+  // Published state is tagged with the card it came from: the runtime only publishes while mounted, so a degraded
+  // or otherwise unmounted follow-up card never publishes a fresh state. Deriving the control from the *current*
+  // card id (instead of resetting in an effect) drops a stale `available: true` without racing the runtime's own
+  // publish effect, and the keyed `JsonCardView` gives each card its own `$state`/`$result`/handle.
+  const [published, setPublished] = useState<{ cardId: string; state: CardRefreshState } | null>(null)
   const handleRef = useRef<(() => Promise<boolean>) | null>(null)
+  const setRuntimeState = useCallback((state: CardRefreshState) => { setPublished({ cardId, state }) }, [cardId])
   const onRefresh = useCallback(() => { void handleRef.current?.() }, [])
+  const runtimeState = published !== null && published.cardId === cardId ? published.state : null
   const control: RefreshControl | null = runtimeState !== null && runtimeState.available
     ? { ...runtimeState, onRefresh }
     : null
