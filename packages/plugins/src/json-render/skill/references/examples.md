@@ -201,3 +201,50 @@ The table reads `$result.nodes`, which is seeded from `result` with the initial 
   }
 }
 ```
+
+## 10. Component gallery (every classic primitive in one card)
+
+```ui
+{
+  "component": "Card",
+  "title": "Release checklist",
+  "subtitle": "One of each layout, form and display primitive",
+  "state": { "notify": true, "tags": ["docs"], "note": "" },
+  "children": [
+    { "component": "Callout", "tone": "info", "title": "How to read this", "text": "Steps track the pipeline; tags and the note are bound card state." },
+    { "component": "Steps", "items": [
+      { "title": "Build", "detail": "Typecheck + bundle", "status": "done" },
+      { "title": "Unit tests", "status": "running" },
+      { "title": "Publish", "status": "pending" }
+    ] },
+    { "component": "Tabs", "tabs": [
+      { "id": "summary", "label": "Summary", "children": [
+        { "component": "Markdown", "text": "**Latency** stayed flat while **errors** dropped." },
+        { "component": "Badge", "text": "on track", "tone": "ok", "icon": "check-circle" },
+        { "component": "BarList", "items": [{ "label": "api", "value": 62 }, { "label": "web", "value": 31 }, { "label": "worker", "value": 7 }] }
+      ] },
+      { "id": "series", "label": "Series", "children": [
+        { "component": "LineChart", "data": [
+          { "day": "mon", "p50": 120, "p95": 310 }, { "day": "tue", "p50": 118, "p95": 290 },
+          { "day": "wed", "p50": 125, "p95": 330 }, { "day": "thu", "p50": 121, "p95": 305 }
+        ], "x": "day", "series": [{ "field": "p50", "label": "p50" }, { "field": "p95", "label": "p95" }], "format": "duration" },
+        { "component": "DonutChart", "data": [{ "kind": "pass", "count": 93 }, { "kind": "skip", "count": 5 }, { "kind": "fail", "count": 2 }], "label": "kind", "value": "count", "innerLabel": "tests" }
+      ] },
+      { "id": "heat", "label": "Heat", "children": [
+        { "component": "Heatmap", "data": [
+          { "hour": "00", "day": "mon", "errors": 1 }, { "hour": "06", "day": "mon", "errors": 0 }, { "hour": "12", "day": "mon", "errors": 4 },
+          { "hour": "00", "day": "tue", "errors": 0 }, { "hour": "06", "day": "tue", "errors": 2 }, { "hour": "12", "day": "tue", "errors": 1 }
+        ], "x": "hour", "y": "day", "value": "errors" }
+      ] }
+    ] },
+    { "component": "Stack", "direction": "horizontal", "gap": 12, "children": [
+      { "component": "Switch", "label": "Notify on failure", "bind": "notify" },
+      { "component": "CheckboxGroup", "label": "Scope", "bind": "tags", "options": [{ "label": "docs", "value": "docs" }, { "label": "api", "value": "api" }, { "label": "web", "value": "web" }] }
+    ] },
+    { "component": "TextInput", "label": "Release note", "placeholder": "One line", "bind": "note", "action": { "type": "helmx:send", "target": "current", "text": "Append this release note: {$value}" } },
+    { "component": "Button", "label": "Ask about tags", "icon": "sparkles", "action": { "type": "helmx:send", "target": "current", "text": "Which tests cover the scope {$state.tags}?" } }
+  ]
+}
+```
+
+`Slot` is plugin-view only (it renders a callout in chat), so it has no chat example here.

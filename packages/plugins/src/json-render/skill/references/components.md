@@ -59,11 +59,11 @@ All form controls accept `bind: "<key>"` to read/write `$state.<key>` (key: `^[A
 - `rowActions?: [{ label, tone?: primary|danger, confirm?, action }]` -- per-row buttons (`xs`); `{$row.<field>}` is available inside `action`. Disabled in read-only previews.
 - `title?`.
 
-Limits: `MAX_TABLE_ROWS = 500`, `MAX_TABLE_COLUMNS = 32`, `MAX_FILTER_ENUM_VALUES = 50`, `DEFAULT_PAGE_SIZE = 10`, `MAX_PAGE_SIZE = 200`.
+Limits: `MAX_TABLE_ROWS = 500`, `MAX_TABLE_COLUMNS = 32`, `MAX_FILTER_ENUM_VALUES = 50`, `DEFAULT_PAGE_SIZE = 10`, `MAX_PAGE_SIZE = 200`, `MAX_CELL_CHARS = 2000`.
 
 ## Charts (7)
 
-All charts read numbers strictly: only finite numbers are values; `null`/`undefined`/non-numeric strings/`NaN`/`±Infinity` are empty (line breaks, bars/donut segments skipped and counted in the legend as `N empty`); zero is a real value and is drawn. Limits: at most `500` data rows and `12` series per chart; exceeding either truncates with an explicit callout, never silently.
+All charts read numbers strictly: only finite numbers are values; `null`/`undefined`/non-numeric strings/`NaN`/`±Infinity` are empty (line breaks, bars/donut segments skipped and counted in the legend as `N empty`); zero is a real value and is drawn. Limits: `MAX_CHART_POINTS = 500` data rows and `MAX_CHART_SERIES = 12` per chart; exceeding either truncates with an explicit callout, never silently.
 
 - `LineChart`: `data: [{...}]`, `x: <field>`, `series: [{ field, label?, tone? }]`, `yMin?`/`yMax?`, `height?` (120..320, default 180), `showDots?` (default: on when <= 60 points), `showArea?`, `format?`, `onSelect?`, `title?`.
 - `BarChart`: `data`, `x`, `series` (multiple series = grouped bars), `layout?` (auto|vertical|horizontal), `stacked?`, `yMax?`, `height?`, `format?`, `onSelect?`, `title?`.
@@ -86,3 +86,7 @@ Charts with `onSelect` are keyboard reachable (roving focus, `ArrowLeft`/`ArrowR
 ## Formats
 
 `format` on `MetricCard`, `Table` columns/summary, and charts: `number | currency | percent | date | bytes | duration | compact | text`, with optional `decimals` and (on `MetricCard`/`Table`) `unit`. One shared implementation is used everywhere.
+
+## Spec limits (validator + renderer share one budget)
+
+`MAX_SPEC_DEPTH = 32` (Tabs/Accordion subtrees count), `MAX_SPEC_NODES = 1000`, `MAX_FLAT_ELEMENTS = 1000`, `MAX_LIST_ITEMS = 500` (options/items/actions), `MAX_SCHEMA_FIELDS = 64`, `MAX_STRING_CHARS = 20000`, `MAX_MARKDOWN_CHARS = 50000`, `MAX_PATH_SEGMENTS = 16`, `MAX_SPEC_BYTES = 524288` (512 KiB of raw JSON). Exceeding a limit produces an explicit issue or callout, never a silent cut.
