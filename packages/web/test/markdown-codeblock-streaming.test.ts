@@ -8,19 +8,25 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useEffect } from 'react'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { ConversationEntry, PluginUiContribution } from '@helmx/protocol'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { isFencedCodeBlockClosed, splitStreamingMarkdownBlocks } from '../src/conversation/markdown-model.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
 import { buildTimelineItems, type AssistantTurn } from '../src/conversation/timeline-model.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { getBaselineFetch, mountDomRoot } from './helpers/dom-harness.js'
+import { getBaselineFetch, mountDomRoot, waitForCondition } from './helpers/dom-harness.js'
 import { stubFetch } from './helpers/fetch-stub.js'
+import { makePlugin } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
+import { importCompiledPluginClient, mountPluginNamespaceGlobals, PLUGIN_CLIENT_CACHE_DIR } from './helpers/plugin-namespace.js'
 import { makeTestStore } from './helpers/store.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const e = React.createElement
+mountPluginNamespaceGlobals(await import('@helmx/plugin-client'))
+const JSON_RENDER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../plugins/src/json-render/client')
 
 interface ProbeProps extends MarkdownCodeBlockProps { __probe?: never }
 const received: Array<Record<string, unknown>> = []
@@ -251,4 +257,54 @@ test('非 JSON 代码块与未注册语言：无命中扩展，宿主普通代�
     assert.equal(received.length, 0)
   }
   m.unmount()
+})
+
+describe('真实宿主路径：MarkdownView → CodeBlockRenderer → 真实编译的 json-render stream 模块', () => {
+  const streamContribs: PluginUiContribution[] = [{
+    pluginId: 'builtin:json-render',
+    surface: 'markdown.codeBlock',
+    spec: { id: 'json-cards', languages: ['ui'], client: { module: 'stream.tsx', export: 'JsonRenderStreamCodeBlock' } },
+  }]
+  const specText = '{\"component\":\"Card\",\"title\":\"季度报告\",\"children\":[{\"component\":\"MetricGrid\",\"cols\":2,\"children\":[{\"component\":\"MetricCard\",\"label\":\"在线\",\"value\":\"3\"},{\"component\":\"MetricCard\",\"label\":\"离线\",\"value\":\"1'
+
+  test('未闭合流式帧渲染紧凑占位与只读渐进预览；中断帧切换状态且不重挂载；闭合帧交还 undefined', { timeout: 120_000 }, async () => {
+    const mod = await importCompiledPluginClient('builtin:json-render', JSON_RENDER_ROOT, 'stream.tsx', PLUGIN_CLIENT_CACHE_DIR)
+    seedPluginClientModule('builtin:json-render', 'stream.tsx', mod)
+    // 宿主以 plugins[].clientHashes 作为 expectedHash 命中 O(1) 缓存：真实路径零网络请求
+    const store = makeTestStore({
+      uiContributions: streamContribs,
+      plugins: [makePlugin({ id: 'builtin:json-render', name: 'JSON Card', status: 'active', clientHashes: { 'stream.tsx': 'seeded' } })],
+    })
+    const tree = (props: { text: string; streaming?: boolean; interrupted?: boolean }) =>
+      e(HostStoreProviders, { value: store }, e(MarkdownView, props))
+    const text = `概览如下：\n\n\`\`\`ui\n${specText}`
+    const m = await mountDomRoot(tree({ text, streaming: true }))
+    try {
+      await waitForCondition(() => m.host.querySelector('.jr-stream') !== null)
+      const root = m.host.querySelector('.jr-stream')!
+      assert.ok(root.getAttribute('data-streaming') === 'true')
+      assert.match(m.host.textContent ?? '', /季度报告/)
+      assert.match(m.host.textContent ?? '', /在线/)
+      assert.ok(m.host.querySelector('.jr-stream-preview[inert]') !== null)
+      // 「离线」指标的 label 已完整、value 仍在到达：显示带省略号的不完整值
+      assert.match(m.host.textContent ?? '', /离线/)
+      assert.ok((m.host.textContent ?? '').includes('1…'))
+      assert.ok(m.host.querySelector('.helmx-card.jr-card-wrap, .jr-card-wrap') === null, '闭合前不挂载真实卡片')
+
+      await m.rerender(tree({ text, streaming: false, interrupted: true }))
+      await waitForCondition(() => m.host.querySelector('.jr-stream')?.getAttribute('data-interrupted') === 'true')
+      assert.match(m.host.textContent ?? '', /Output interrupted|输出已中断/)
+      assert.ok(m.host.querySelector('.jr-stream-preview[inert]') !== null)
+
+      await m.rerender(tree({ text: `概览如下：\n\n\`\`\`ui\n${specText}"}]}\n\`\`\`\n\n尾段`, streaming: false, interrupted: true }))
+      // 闭合帧：宿主对闭合块交还 streaming/interrupted 皆缺省（完整卡片路径由 index.tsx 接管，见 probe 用例）；
+      // 适配器仅负责未闭合阶段，此时不再标中断，验证 interrupted 没有透传到闭合块。
+      await waitForCondition(() => (m.host.textContent ?? '').includes('尾段'))
+      const closedRoot = m.host.querySelector('.jr-stream')!
+      assert.ok(closedRoot !== null && closedRoot.getAttribute('data-interrupted') === null)
+    } finally {
+      m.unmount()
+      resetPluginClientCache()
+    }
+  })
 })
