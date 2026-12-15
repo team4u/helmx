@@ -6,7 +6,7 @@ import {
 import { SWARM_PLUGIN_ID } from '../contracts.js'
 import {
   BOARD_POST_KINDS,
-  type BoardBadgesDoc, type BoardPost, type BoardPostKind, type BoardViewDoc, type CollabGroupStatus,
+  type BoardBadgesDoc, type BoardPost, type BoardPostKind, type BoardStateDoc, type BoardViewDoc, type CollabGroupStatus,
   type CollabGroupSummary, type GroupMemberState, type InflightReportIntent, type RetainedWorktreeInfo,
   type SwarmIndexDoc, type UnansweredRecoveryState, type WorktreeHandoffSnapshot,
 } from './contracts-types.js'
@@ -24,7 +24,7 @@ export const BOARD_WAKEUP_RENDERER = 'swarm:board-wakeup'
 export const SILENT_EXIT_NUDGE_RENDERER = 'swarm:silent-exit-nudge'
 export const INDEX_DOC_NAME = 'index'
 export const BOARD_BADGES_DOC_NAME = 'board-badges'
-export const BOARD_VIEW_DOC_NAME = 'board-view'
+export const BOARD_STATE_DOC_NAME = 'board-state'
 export const ACTIVE_SWARM_GROUP_SECTION_ID = 'swarm.active_group'
 
 export const SWARM_TOOL_NAMES = [
@@ -71,7 +71,7 @@ export interface CollabGroupRecord {
   peerHopsSinceCoordinator?: number; coordinatorDetached?: boolean; retainedWorktrees?: RetainedWorktreeInfo[]
   createdAt: number; updatedAt: number; closedAt?: number; closeSummary?: string
 }
-export interface SwarmDocs { index: PluginDocHandle<SwarmIndexDoc>; boardBadges: PluginDocHandle<BoardBadgesDoc>; boardView: PluginSessionDocHandle<BoardViewDoc | null> }
+export interface SwarmDocs { index: PluginDocHandle<SwarmIndexDoc>; boardBadges: PluginDocHandle<BoardBadgesDoc>; boardState: PluginSessionDocHandle<BoardStateDoc | null> }
 export interface AppendPostDraft {
   from: string; to: string[]; resolvedTargets: string[]; wake: boolean; kind: BoardPostKind; refs: number[]; body: string
   idempotencyKey?: string; worktreeSnapshot?: WorktreeHandoffSnapshot; lastStallWatermarkAfterPost?: string; deferDelivery?: boolean
