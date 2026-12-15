@@ -2,1129 +2,318 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
+import type { ConversationEntry } from '@helmx/protocol'
 import { formatFullTimestamp, formatMessageTime, formatTokens } from '../src/lib/format.js'
 import { createServerClock } from '../src/lib/server-clock.js'
-import { buildTimelineItems } from '../src/conversation/timeline-model.js'
-import type { AssistantTurn, FoldableStep, HumanInputItem } from '../src/conversation/timeline-model.js'
+import { buildTimelineItems, type AssistantTurn, type FoldableStep, type HumanInputItem } from '../src/conversation/timeline-model.js'
 import { summarizeStepGroup } from '../src/conversation/tool-body-model.js'
-import { makeTestStore as makeMockStore } from './helpers/store.js'
+import { makeConversation, makeTestStore as makeMockStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 
-// ---------------------------------------------------------------------------
-// 1. formatMessageTime 纯函数测试
-// ---------------------------------------------------------------------------
-
-test('formatMessageTime：当天返回 HH:mm，跨天返回 MM-DD HH:mm，非法返回空串', () => {
-  // 假定当前参考时间为 2026-11-10 16:30:00 (本地时间)
-  const refDate = new Date(2026, 10, 10, 16, 30, 0)
-  const now = refDate.getTime()
-
-  // 同一天内的时刻（2026-11-10 14:28:05）-> "14:28"
-  const sameDayMs = new Date(2026, 10, 10, 14, 28, 5).getTime()
-  assert.equal(formatMessageTime(sameDayMs, now), '14:28')
-
-  // 同一天凌晨（2026-11-10 09:05:00）补零 -> "09:05"
-  const sameDayMorningMs = new Date(2026, 10, 10, 9, 5, 0).getTime()
-  assert.equal(formatMessageTime(sameDayMorningMs, now), '09:05')
-
-  // 跨天消息（2026-11-09 14:28:00）-> "11-09 14:28"
-  const prevDayMs = new Date(2026, 10, 9, 14, 28, 0).getTime()
-  assert.equal(formatMessageTime(prevDayMs, now), '11-09 14:28')
-
-  // 跨更早月份（2026-05-04 08:06:00）-> "05-04 08:06"
-  const earlierMonthMs = new Date(2026, 4, 4, 8, 6, 0).getTime()
-  assert.equal(formatMessageTime(earlierMonthMs, now), '05-04 08:06')
-
-  // 支持 options 传参形态
-  assert.equal(formatMessageTime(sameDayMs, { now }), '14:28')
-  assert.equal(formatMessageTime(prevDayMs, { now }), '11-09 14:28')
-
-  // 非法或缺失参数返回空串
-  assert.equal(formatMessageTime(undefined), '')
-  assert.equal(formatMessageTime(0), '')
-  assert.equal(formatMessageTime(-1), '')
-  assert.equal(formatMessageTime(Number.NaN), '')
-  assert.equal(formatMessageTime(Number.POSITIVE_INFINITY), '')
+const processEntry = (spec: { id: string; content: unknown[]; durationMs?: number; timestamp?: number; stopReason?: string; errorMessage?: string; provider?: string; model?: string }): ConversationEntry => ({
+  id: spec.id, kind: 'pi.assistant',
+  model: [{
+    role: 'assistant', stopReason: spec.stopReason ?? 'stop', content: spec.content,
+    ...(spec.timestamp !== undefined ? { timestamp: spec.timestamp } : {}),
+    ...(spec.durationMs !== undefined ? { durationMs: spec.durationMs } : {}),
+    ...(spec.errorMessage !== undefined ? { errorMessage: spec.errorMessage } : {}),
+    ...(spec.provider !== undefined ? { provider: spec.provider } : {}),
+    ...(spec.model !== undefined ? { model: spec.model } : {}),
+  }],
 })
 
-test('formatFullTimestamp：返回 YYYY-MM-DD HH:mm:ss 完整时间戳，非法返回空串', () => {
-  const d = new Date(2026, 10, 10, 14, 28, 32)
-  assert.equal(formatFullTimestamp(d.getTime()), '2026-11-10 14:28:32')
-
-  assert.equal(formatFullTimestamp(undefined), '')
-  assert.equal(formatFullTimestamp(0), '')
-  assert.equal(formatFullTimestamp(-100), '')
-  assert.equal(formatFullTimestamp(Number.NaN), '')
+const resultEntry = (id: string, callId: string, opts: { durationMs?: number; createdAt?: number; timestamp?: number; content?: unknown } = {}): ConversationEntry => ({
+  id, kind: 'pi.tool-result',
+  ...(opts.createdAt !== undefined ? { createdAt: opts.createdAt } : {}),
+  model: [{
+    role: 'toolResult', toolCallId: callId, toolName: 'bash', content: opts.content ?? 'ok', isError: false,
+    ...(opts.durationMs !== undefined ? { durationMs: opts.durationMs } : {}),
+    ...(opts.timestamp !== undefined ? { timestamp: opts.timestamp } : {}),
+  }],
 })
 
-test('formatTokens：pi footer 分档（<1000 原值；<10000 一位小数 k；<1M 取整 k；<10M 一位小数 M）', () => {
-  assert.equal(formatTokens(0), '0')
-  assert.equal(formatTokens(999), '999')
-  assert.equal(formatTokens(1_000), '1.0k')
-  assert.equal(formatTokens(1_234), '1.2k')
-  assert.equal(formatTokens(9_999), '10.0k')
-  assert.equal(formatTokens(10_000), '10k')
-  assert.equal(formatTokens(12_400), '12k')
-  assert.equal(formatTokens(123_456), '123k')
-  assert.equal(formatTokens(999_999), '1000k')
-  assert.equal(formatTokens(1_000_000), '1.0M')
-  assert.equal(formatTokens(1_500_000), '1.5M')
-  assert.equal(formatTokens(10_000_000), '10M')
-  assert.equal(formatTokens(12_345_678), '12M')
-})
-
-// ---------------------------------------------------------------------------
-// 2. timeline-model 时间与耗时解析
-// ---------------------------------------------------------------------------
-
-test('timeline-model：HumanInputItem 透传 createdAt（helmx.input 与 entry.createdAt 兜底）', () => {
-  const t1 = 1731234500000
-  const t2 = 1731234600000
-
-  const entries: ConversationEntry[] = [
-    {
-      id: '1',
-      kind: 'helmx.input',
-      data: { text: '带数据 createdAt 的输入', origin: 'human', createdAt: t1 },
-    },
-    {
-      id: '2',
-      kind: 'pi.user',
-      model: [{ role: 'user', content: [{ type: 'text', text: '裸 pi.user 输入' }] }],
-      createdAt: t2,
-    },
-  ]
-
-  const items = buildTimelineItems(entries)
-  assert.equal(items.length, 2)
-  const item1 = items[0] as HumanInputItem
-  const item2 = items[1] as HumanInputItem
-
-  assert.equal(item1.kind, 'human')
-  assert.equal(item1.createdAt, t1)
-
-  assert.equal(item2.kind, 'human')
-  assert.equal(item2.createdAt, t2)
-})
-
-test('timeline-model：live.queuedInputs 透传 createdAt', () => {
-  const tQueued = 1731234700000
-  const items = buildTimelineItems([], {
-    live: {
-      conversationId: 1,
-      text: '',
-      tools: [],
-      updatedAt: 100,
-      queuedInputs: [
-        {
-          id: 'q-1',
-          submissionId: 'sub-1',
-          text: '排队中的输入',
-          mode: 'followUp',
-          origin: 'human',
-          createdAt: tQueued,
-        },
-      ],
-    },
-  })
-
-  assert.equal(items.length, 1)
-  const item = items[0] as HumanInputItem
-  assert.equal(item.kind, 'human')
-  assert.equal(item.createdAt, tQueued)
-})
-
-test('timeline-model：AssistantTurn 正确解析 startedAt, settledAt 与 durationMs', () => {
-  const startMs = 1731234510000
-  const durationMs = 3200
-
-  const entries: ConversationEntry[] = [
-    {
-      id: '1',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          timestamp: startMs,
-          durationMs,
-          content: [{ type: 'text', text: '你好！这是助手回答。' }],
-          stopReason: 'stop',
-        },
-      ],
-    },
-  ]
-
-  const items = buildTimelineItems(entries)
-  assert.equal(items.length, 1)
-  const turn = items[0] as AssistantTurn
-  assert.equal(turn.kind, 'assistant')
-  assert.equal(turn.startedAt, startMs)
-  assert.equal(turn.settledAt, startMs + durationMs)
-  assert.equal(turn.durationMs, durationMs)
-})
-
-test('timeline-model：toolCall 运行耗时锚点 = 响应结束时刻（timestamp+durationMs），缺 durationMs 不锚定', () => {
-  const startMs = 1731234510000
-  const durationMs = 2800
-  const toolEntry = (message: Record<string, unknown>): ConversationEntry => ({
-    id: '5',
-    kind: 'pi.assistant',
-    model: [
-      {
-        role: 'assistant',
-        content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'sleep 30' } }],
-        stopReason: 'toolCall',
-        ...message,
-      },
-    ],
-  })
-  /** 工具段可能被折叠进 step-group，递归下钻取第一个 ToolTrace。 */
-  const firstToolOf = (turn: AssistantTurn): { startedAt?: number } | undefined => {
-    for (const seg of turn.segments as ReadonlyArray<{ kind: string; tool?: { startedAt?: number }; steps?: ReadonlyArray<{ kind: string; tool?: { startedAt?: number } }> }>) {
-      if (seg.kind === 'tool' && seg.tool !== undefined) return seg.tool
-      if (seg.kind === 'step-group') {
-        for (const step of seg.steps ?? []) {
-          if (step.kind === 'tool' && step.tool !== undefined) return step.tool
-        }
-      }
-    }
-    return undefined
-  }
-
-  // 有 timestamp+durationMs：锚点为响应结束（工具回合派发）时刻
-  const anchored = buildTimelineItems([toolEntry({ timestamp: startMs, durationMs })])
-  const anchoredTool = firstToolOf(anchored[0] as AssistantTurn)
-  assert.equal(anchoredTool?.startedAt, startMs + durationMs, '锚点 = 请求起点 + 响应时长')
-
-  // 缺 durationMs（遗留 / deferred 响应）：不锚定，避免从请求起点起算虚高
-  const unanchored = buildTimelineItems([toolEntry({ timestamp: startMs })])
-  const unanchoredTool = firstToolOf(unanchored[0] as AssistantTurn)
-  assert.equal(unanchoredTool?.startedAt, undefined, '无 durationMs 不编造起点')
-})
-
-test('timeline-model：多步骤回合按真实端到端跨度结算 durationMs，并保留 modelDurationMs / toolDurationMs 拆解', () => {
-  const step1Start = 1731234510000
-  const step1Duration = 1200 // 1731234511200 settled
-  const step2Start = 1731234515000
-  const step2Duration = 2000 // 1731234517000 settled
-
-  const entries: ConversationEntry[] = [
-    {
-      id: '1',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          timestamp: step1Start,
-          durationMs: step1Duration,
-          content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'echo 1' } }],
-        },
-      ],
-    },
-    {
-      id: '2',
-      kind: 'pi.tool-result',
-      model: [
-        {
-          role: 'toolResult',
-          toolCallId: 'c1',
-          content: '1',
-          isError: false,
-          durationMs: 400,
-        },
-      ],
-    },
-    {
-      id: '3',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          timestamp: step2Start,
-          durationMs: step2Duration,
-          content: [{ type: 'text', text: '执行完毕' }],
-          stopReason: 'stop',
-        },
-      ],
-    },
-  ]
-
-  const items = buildTimelineItems(entries)
-  assert.equal(items.length, 1)
-  const turn = items[0] as AssistantTurn
-  assert.equal(turn.kind, 'assistant')
-  assert.equal(turn.startedAt, step1Start)
-  assert.equal(turn.settledAt, step2Start + step2Duration)
-  // 回合真实端到端跨度：1731234517000 - 1731234510000 = 7000（覆盖模型 + 工具 + 调度间隔）
-  assert.equal(turn.durationMs, step2Start + step2Duration - step1Start)
-  assert.equal(turn.modelDurationMs, step1Duration + step2Duration)
-  assert.equal(turn.toolDurationMs, 400)
-})
-
-test('timeline-model：appendToolResultEntry 推进 settledAt（entry.createdAt 或 startedAt+durationMs），遗留无时间戳数据回退累加', () => {
-  const startMs = 1731234510000
-
-  // 1. 工具后中止/无后续 assistant：entry.createdAt 推进 settledAt
-  const withCreatedAt = buildTimelineItems([
-    {
-      id: '1',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          timestamp: startMs,
-          durationMs: 1000,
-          content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'sleep 3' } }],
-        },
-      ],
-    },
-    {
-      id: '2',
-      kind: 'pi.tool-result',
-      createdAt: startMs + 5000,
-      model: [{ role: 'toolResult', toolCallId: 'c1', content: 'done', isError: false, durationMs: 3200 }],
-    },
-  ])[0] as AssistantTurn
-  assert.equal(withCreatedAt.startedAt, startMs)
-  assert.equal(withCreatedAt.settledAt, startMs + 5000)
-  assert.equal(withCreatedAt.durationMs, 5000)
-  assert.equal(withCreatedAt.modelDurationMs, 1000)
-  assert.equal(withCreatedAt.toolDurationMs, 3200)
-
-  // 2. 无 entry.createdAt 时，以已配对工具 startedAt + durationMs 推进 settledAt
-  const withPairedTool = buildTimelineItems([
-    {
-      id: '1',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          timestamp: startMs,
-          durationMs: 1000,
-          content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'sleep 3' } }],
-        },
-      ],
-    },
-    {
-      id: '2',
-      kind: 'pi.tool-result',
-      model: [{ role: 'toolResult', toolCallId: 'c1', content: 'done', isError: false, durationMs: 2500 }],
-    },
-  ])[0] as AssistantTurn
-  assert.equal(withPairedTool.settledAt, startMs + 3500)
-  assert.equal(withPairedTool.durationMs, 3500)
-  assert.equal(withPairedTool.modelDurationMs, 1000)
-  assert.equal(withPairedTool.toolDurationMs, 2500)
-
-  // 3. 遗留无时间戳条目：回退 modelDurationMs + toolDurationMs
-  const legacyNoTimestamps = buildTimelineItems([
-    {
-      id: '1',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          durationMs: 1200,
-          content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }],
-        },
-      ],
-    },
-    {
-      id: '2',
-      kind: 'pi.tool-result',
-      model: [{ role: 'toolResult', toolCallId: 'c1', content: 'ok', isError: false, durationMs: 800 }],
-    },
-  ])[0] as AssistantTurn
-  assert.equal(legacyNoTimestamps.startedAt, undefined)
-  assert.equal(legacyNoTimestamps.settledAt, undefined)
-  assert.equal(legacyNoTimestamps.durationMs, 2000)
-  assert.equal(legacyNoTimestamps.modelDurationMs, 1200)
-  assert.equal(legacyNoTimestamps.toolDurationMs, 800)
-})
-
-test('timeline-model：无显式 durationMs 但有跨度 timestamp 时得出 durationMs', () => {
-  const step1Start = 1731234510000
-  const step2Start = 1731234515000
-
-  const entries: ConversationEntry[] = [
-    {
-      id: '1',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          timestamp: step1Start,
-          content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'echo 1' } }],
-        },
-      ],
-    },
-    {
-      id: '2',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          timestamp: step2Start,
-          content: [{ type: 'text', text: '完成' }],
-        },
-      ],
-    },
-  ]
-
-  const items = buildTimelineItems(entries)
-  assert.equal(items.length, 1)
-  const turn = items[0] as AssistantTurn
-  assert.equal(turn.startedAt, step1Start)
-  assert.equal(turn.settledAt, step2Start)
-  assert.equal(turn.durationMs, step2Start - step1Start)
-})
-
-// ---------------------------------------------------------------------------
-// 2.5 折叠组过程耗时归属（合格响应 = 思考 + 工具调用且无非空正文）
-// ---------------------------------------------------------------------------
-
-interface AssistantMsgSpec {
-  id: string
-  content: unknown[]
-  durationMs?: number
-  timestamp?: number
-}
-
-function processEntry(spec: AssistantMsgSpec): ConversationEntry {
-  return {
-    id: spec.id,
-    kind: 'pi.assistant',
-    model: [
-      {
-        role: 'assistant',
-        timestamp: spec.timestamp ?? 1731234510000,
-        ...(spec.durationMs !== undefined ? { durationMs: spec.durationMs } : {}),
-        content: spec.content,
-        stopReason: 'stop',
-      },
-    ],
-  }
-}
-
-function resultEntry(id: string, callId: string, durationMs?: number): ConversationEntry {
-  return {
-    id,
-    kind: 'pi.tool-result',
-    model: [
-      {
-        role: 'toolResult',
-        toolCallId: callId,
-        toolName: 'bash',
-        content: 'ok',
-        isError: false,
-        ...(durationMs !== undefined ? { durationMs } : {}),
-      },
-    ],
-  }
-}
-
-function firstGroup(turn: AssistantTurn): Extract<AssistantTurn['segments'][number], { kind: 'step-group' }> {
+const firstGroup = (turn: AssistantTurn) => {
   const seg = turn.segments.find((s) => s.kind === 'step-group')
-  assert.ok(seg !== undefined && seg.kind === 'step-group', 'expected a step-group segment')
+  assert.ok(seg?.kind === 'step-group')
   return seg
 }
 
-test('timeline-model：合格响应（思考+工具调用、无正文）的模型耗时归属到首个思考块，组内各计一次', () => {
-  const entries: ConversationEntry[] = [
-    processEntry({
-      id: '1',
-      durationMs: 3200,
-      content: [
-        { type: 'thinking', thinking: '先看文件' },
-        { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } },
-      ],
-    }),
-    resultEntry('2', 'c1', 500),
-  ]
+const makeSummary = (id: number, status: 'idle' | 'working') =>
+  makeConversation(id, { title: '测试会话', profileId: 'default', cwd: '/root/test', model: '', thinkingLevel: '', status, createdAt: 1000, updatedAt: 2000 })
 
-  const items = buildTimelineItems(entries)
-  const turn = items[0] as AssistantTurn
-  const group = firstGroup(turn)
-  assert.equal(group.steps.length, 2)
-  assert.equal(group.steps[0]!.kind, 'thinking')
-  assert.equal((group.steps[0] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs, 3200)
-  assert.equal(group.steps[1]!.kind, 'tool')
-  assert.equal((group.steps[1] as { tool: { durationMs?: number } }).tool.durationMs, 500)
+test('formatMessageTime / formatFullTimestamp / formatTokens 格式化边界', () => {
+  const now = new Date(2026, 10, 10, 16, 30, 0).getTime()
+  const sameDayMs = new Date(2026, 10, 10, 14, 28, 5).getTime()
+  const prevDayMs = new Date(2026, 10, 9, 14, 28, 0).getTime()
+  assert.deepEqual([
+    formatMessageTime(sameDayMs, now),
+    formatMessageTime(new Date(2026, 10, 10, 9, 5, 0).getTime(), now),
+    formatMessageTime(prevDayMs, now),
+    formatMessageTime(new Date(2026, 4, 4, 8, 6, 0).getTime(), now),
+    formatMessageTime(sameDayMs, { now }),
+    formatMessageTime(prevDayMs, { now }),
+  ], ['14:28', '09:05', '11-09 14:28', '05-04 08:06', '14:28', '11-09 14:28'])
+  for (const bad of [undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) assert.equal(formatMessageTime(bad), '')
 
-  // 折叠组两个分别标注的累计口径：模型响应 3.2s、工具执行 0.5s
-  const summary = summarizeStepGroup(group.steps)
-  assert.equal(summary.modelDurationMs, 3200)
-  assert.equal(summary.toolDurationMs, 500)
-  // footer 回合耗时采用真实端到端跨度（模型 3200 + 工具 500 = 3700），并保留模型/工具拆解
-  assert.equal(turn.durationMs, 3700)
-  assert.equal(turn.modelDurationMs, 3200)
-  assert.equal(turn.toolDurationMs, 500)
-})
+  assert.equal(formatFullTimestamp(new Date(2026, 10, 10, 14, 28, 32).getTime()), '2026-11-10 14:28:32')
+  for (const bad of [undefined, 0, -100, Number.NaN]) assert.equal(formatFullTimestamp(bad), '')
 
-test('timeline-model：含非空可见正文的响应不进入过程统计，footer 回合耗时按端到端跨度结算', () => {
-  const entries: ConversationEntry[] = [
-    processEntry({
-      id: '1',
-      durationMs: 3200,
-      content: [
-        { type: 'thinking', thinking: '想想' },
-        { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } },
-        { type: 'text', text: '这是给用户的回答正文。' },
-      ],
-    }),
-    resultEntry('2', 'c1', 500),
-  ]
-
-  const items = buildTimelineItems(entries)
-  const turn = items[0] as AssistantTurn
-  const group = firstGroup(turn)
-  assert.equal(group.steps[0]!.kind, 'thinking')
-  assert.equal((group.steps[0] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs, undefined)
-  const summary = summarizeStepGroup(group.steps)
-  assert.equal('modelDurationMs' in summary, false)
-  assert.equal(summary.toolDurationMs, 500)
-  // footer 计完整回合端到端跨度（3200 + 500 = 3700）并保留拆解
-  assert.equal(turn.durationMs, 3700)
-  assert.equal(turn.modelDurationMs, 3200)
-  assert.equal(turn.toolDurationMs, 500)
-})
-
-test('timeline-model：同一响应含多个思考块时耗时只归属一次（首个思考块）', () => {
-  const entries: ConversationEntry[] = [
-    processEntry({
-      id: '1',
-      durationMs: 2000,
-      content: [
-        { type: 'thinking', thinking: '第一段思考' },
-        { type: 'thinking', thinking: '第二段思考' },
-        { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} },
-      ],
-    }),
-    resultEntry('2', 'c1', 100),
-  ]
-
-  const items = buildTimelineItems(entries)
-  const turn = items[0] as AssistantTurn
-  const group = firstGroup(turn)
-  const think1 = group.steps[0] as { thinking: { responseDurationMs?: number } }
-  const think2 = group.steps[1] as { thinking: { responseDurationMs?: number } }
-  assert.equal(think1.thinking.responseDurationMs, 2000)
-  assert.equal(think2.thinking.responseDurationMs, undefined)
-  assert.equal(summarizeStepGroup(group.steps).modelDurationMs, 2000)
-})
-
-test('timeline-model：正文把回合拆成多个折叠组时，每条响应耗时只进入其所在组（跨组去重）', () => {
-  const t0 = 1731234510000
-  const entries: ConversationEntry[] = [
-    processEntry({
-      id: '1',
-      timestamp: t0,
-      durationMs: 1000,
-      content: [
-        { type: 'thinking', thinking: '第一轮' },
-        { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} },
-      ],
-    }),
-    resultEntry('2', 'c1', 500),
-    processEntry({
-      id: '3',
-      timestamp: t0 + 1500,
-      durationMs: 800,
-      content: [{ type: 'text', text: '中间一段说明文字。' }],
-    }),
-    processEntry({
-      id: '4',
-      timestamp: t0 + 2300,
-      durationMs: 2000,
-      content: [
-        { type: 'thinking', thinking: '第二轮' },
-        { type: 'toolCall', id: 'c2', name: 'bash', arguments: {} },
-      ],
-    }),
-    resultEntry('5', 'c2', 700),
-  ]
-
-  const items = buildTimelineItems(entries)
-  assert.equal(items.length, 1)
-  const turn = items[0] as AssistantTurn
-  const groups = turn.segments.filter((s) => s.kind === 'step-group')
-  assert.equal(groups.length, 2)
-  const summary1 = summarizeStepGroup((groups[0] as { steps: FoldableStep[] }).steps)
-  const summary2 = summarizeStepGroup((groups[1] as { steps: FoldableStep[] }).steps)
-  assert.equal(summary1.modelDurationMs, 1000)
-  assert.equal(summary1.toolDurationMs, 500)
-  assert.equal(summary2.modelDurationMs, 2000)
-  assert.equal(summary2.toolDurationMs, 700)
-  // 跨组合计恰为两条合格响应各一次（1000 + 2000），无重复计入
-  assert.equal(summary1.modelDurationMs! + summary2.modelDurationMs!, 3000)
-  // 回合拆解与端到端跨度一致（模型 3800 + 工具 1200 = 5000ms 跨度）
-  assert.equal(turn.modelDurationMs, 3800)
-  assert.equal(turn.toolDurationMs, 1200)
-  assert.equal(turn.durationMs, 5000)
-})
-
-test('timeline-model：toolView 特殊卡把工具行拆出折叠组后，响应耗时仍只随思考块归属一次', () => {
-  const entries: ConversationEntry[] = [
-    processEntry({
-      id: '1',
-      durationMs: 1500,
-      content: [
-        { type: 'thinking', thinking: '派发子任务' },
-        { type: 'toolCall', id: 'c1', name: 'special', arguments: {} },
-      ],
-    }),
-    resultEntry('2', 'c1', 300),
-  ]
-
-  const items = buildTimelineItems(entries, {
-    toolViews: [{ pluginId: 'builtin:test', spec: { id: 'special-view', toolNames: ['special'] } }],
-  })
-  const turn = items[0] as AssistantTurn
-  // 思考块独占折叠组（后续渲染为 ThinkingRow，不显示耗时），特殊卡独立成段
-  const group = firstGroup(turn)
-  assert.equal(group.steps.length, 1)
-  assert.equal(group.steps[0]!.kind, 'thinking')
-  assert.equal((group.steps[0] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs, 1500)
-  const standalone = turn.segments.find((s) => s.kind === 'tool')
-  assert.ok(standalone !== undefined, 'toolView card stays a standalone segment')
-})
-
-test('timeline-model：非法（NaN/负数/Infinity）与缺失的 durationMs 不伪造归属，边界处剔除负的工具耗时', () => {
-  for (const bad of [Number.NaN, -5, 0, Number.POSITIVE_INFINITY]) {
-    const entries: ConversationEntry[] = [
-      processEntry({
-        id: '1',
-        durationMs: bad,
-        content: [
-          { type: 'thinking', thinking: '思考' },
-          { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} },
-        ],
-      }),
-      resultEntry('2', 'c1', 100),
-    ]
-    const turn = buildTimelineItems(entries)[0] as AssistantTurn
-    const group = firstGroup(turn)
-    const think = group.steps[0] as { thinking: { responseDurationMs?: number } }
-    assert.equal(think.thinking.responseDurationMs, undefined, `durationMs=${bad} must not be attributed`)
+  for (const [n, exp] of [
+    [0, '0'], [999, '999'], [1_000, '1.0k'], [1_234, '1.2k'], [9_999, '10.0k'], [10_000, '10k'],
+    [12_400, '12k'], [123_456, '123k'], [999_999, '1000k'], [1_000_000, '1.0M'], [1_500_000, '1.5M'], [10_000_000, '10M'], [12_345_678, '12M'],
+  ] as const) {
+    assert.equal(formatTokens(n), exp)
   }
-
-  // 缺失 durationMs 的旧 assistant 条目：不归属
-  const legacyEntries: ConversationEntry[] = [
-    processEntry({
-      id: '1',
-      content: [
-        { type: 'thinking', thinking: '旧数据思考' },
-        { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} },
-      ],
-    }),
-    resultEntry('2', 'c1', 100),
-  ]
-  const legacyTurn = buildTimelineItems(legacyEntries)[0] as AssistantTurn
-  const legacyGroup = firstGroup(legacyTurn)
-  const legacyThink = legacyGroup.steps[0] as { thinking: { responseDurationMs?: number } }
-  assert.equal(legacyThink.thinking.responseDurationMs, undefined)
-  // 工具侧不受影响
-  assert.equal(summarizeStepGroup(legacyGroup.steps).toolDurationMs, 100)
-
-  // 工具结果 durationMs 为负：入口边界剔除，不进入累计也不展示
-  const negativeEntries: ConversationEntry[] = [
-    processEntry({
-      id: '1',
-      durationMs: 900,
-      content: [
-        { type: 'thinking', thinking: '思考' },
-        { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} },
-      ],
-    }),
-    resultEntry('2', 'c1', -50),
-  ]
-  const negativeTurn = buildTimelineItems(negativeEntries)[0] as AssistantTurn
-  const negativeGroup = firstGroup(negativeTurn)
-  const toolStep = negativeGroup.steps[1] as { tool: { durationMs?: number } }
-  assert.equal(toolStep.tool.durationMs, undefined)
-  assert.equal('toolDurationMs' in summarizeStepGroup(negativeGroup.steps), false)
 })
 
-test('timeline-model：并行工具与顺序工具在累计口径下如实求和，缺失耗时的旧工具不贡献', () => {
-  // 两个并行工具各 5s：累计口径为 10s（UI 端以「工具累计」标注，不冒充墙钟流逝）
-  const parallel: ConversationEntry[] = [
-    processEntry({
-      id: '1',
-      durationMs: 800,
-      content: [
-        { type: 'thinking', thinking: '并行执行' },
-        { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} },
-        { type: 'toolCall', id: 'c2', name: 'bash', arguments: {} },
-      ],
-    }),
-    resultEntry('2', 'c1', 5000),
-    resultEntry('3', 'c2', 5000),
-  ]
-  const parallelTurn = buildTimelineItems(parallel)[0] as AssistantTurn
-  const parallelSummary = summarizeStepGroup(firstGroup(parallelTurn).steps)
-  assert.equal(parallelSummary.modelDurationMs, 800)
-  assert.equal(parallelSummary.toolDurationMs, 10000)
+test('timeline-model：时间、工具锚点、端到端跨度与 appendToolResultEntry 推进/遗留回退', () => {
+  const [t1, t2, tQ] = [1731234500000, 1731234600000, 1731234700000]
+  const hItems = buildTimelineItems([
+    { id: '1', kind: 'helmx.input', data: { text: '带数据 createdAt 的输入', origin: 'human', createdAt: t1 } },
+    { id: '2', kind: 'pi.user', model: [{ role: 'user', content: [{ type: 'text', text: '裸 pi.user 输入' }] }], createdAt: t2 },
+  ]) as HumanInputItem[]
+  assert.deepEqual(hItems.map((i) => [i.kind, i.createdAt]), [['human', t1], ['human', t2]])
 
-  // 顺序工具同样如实累计；缺失 durationMs 的旧结果不贡献也不阻断
-  const sequential: ConversationEntry[] = [
-    processEntry({
-      id: '1',
-      durationMs: 800,
-      content: [
-        { type: 'thinking', thinking: '顺序执行' },
-        { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} },
-      ],
-    }),
-    resultEntry('2', 'c1'),
-    processEntry({
-      id: '3',
-      durationMs: 400,
-      content: [
-        { type: 'thinking', thinking: '继续' },
-        { type: 'toolCall', id: 'c2', name: 'bash', arguments: {} },
-      ],
-    }),
-    resultEntry('4', 'c2', 1200),
-  ]
-  const sequentialTurn = buildTimelineItems(sequential)[0] as AssistantTurn
-  const sequentialSummary = summarizeStepGroup(firstGroup(sequentialTurn).steps)
-  assert.equal(sequentialSummary.modelDurationMs, 1200)
-  assert.equal(sequentialSummary.toolDurationMs, 1200)
-})
-
-// ---------------------------------------------------------------------------
-// 3. ConversationTimeline 界面渲染与样式契约
-// ---------------------------------------------------------------------------
-
-function makeSummary(id: number, status: 'idle' | 'working'): ConversationSummary {
-  return {
-    id,
-    title: '测试会话',
-    profileId: 'default',
-    tags: [],
-    cwd: '/root/test',
-    model: '',
-    thinkingLevel: '',
-    status,
-    stateChangeSeq: 1,
-    completionSeq: 0,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
-    createdAt: 1000,
-    updatedAt: 2000,
-  }
-}
-
-test('ConversationTimeline：完成回合渲染时间与耗时，以及 Tooltip 完整本地化时间', () => {
-  const conv = makeSummary(1, 'idle')
-
-  const d = new Date(2026, 10, 10, 14, 28, 32)
-  const startMs = d.getTime()
-  const durationMs = 3200
-
-  const entries: ConversationEntry[] = [
-    {
-      id: '1',
-      kind: 'helmx.input',
-      data: { text: '查询状态', origin: 'human', createdAt: startMs - 5000 },
-    },
-    {
-      id: '2',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          timestamp: startMs,
-          durationMs,
-          content: [{ type: 'text', text: '全部服务正常运行。' }],
-          stopReason: 'stop',
-        },
-      ],
-    },
-  ]
-
-  const html = renderToString(
-    e(
-      HostStoreProviders,
-      { value: makeMockStore({ conversations: [conv] }) },
-      e(ConversationTimeline, {
-        conversation: conv,
-        detailEntries: entries,
-        onRequestEdit: () => {},
-      }),
-    ),
-  )
-
-  // 1. 用户消息渲染发送时间
-  assert.match(html, /class="msg-human-footer"/)
-  assert.match(html, /class="msg-time-meta"/)
-  assert.match(html, /Sent at\s+2026-11-10\s+14:28:27/)
-
-  // 2. 助手消息渲染时间与耗时
-  assert.match(html, /class="msg-ai-footer"/)
-  assert.match(html, /Took 3\.2s/)
-  assert.match(html, /Completed at\s+2026-11-10\s+14:28:35\s+·\s+took 3\.2s/)
-
-  // 3. 极简无 Emoji：不包含任何 Emoji 表情图标
-  assert.doesNotMatch(html, /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
-})
-
-test('ConversationTimeline：含工具回合的底部 Tooltip 展示端到端总耗时与模型/工具累计拆解（en / zh-CN）', () => {
-  const conv = makeSummary(1, 'idle')
-  const startMs = new Date(2026, 10, 10, 14, 28, 0).getTime()
-  const entries: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: '执行构建', origin: 'human', createdAt: startMs - 2000 } },
-    {
-      id: '2',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          timestamp: startMs,
-          durationMs: 2000,
-          content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'pnpm build' } }],
-        },
-      ],
-    },
-    {
-      id: '3',
-      kind: 'pi.tool-result',
-      createdAt: startMs + 32_000,
-      model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'ok' }], isError: false, durationMs: 28_000 }],
-    },
-    {
-      id: '4',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          timestamp: startMs + 32_000,
-          durationMs: 3000,
-          content: [{ type: 'text', text: '构建成功。' }],
-          stopReason: 'stop',
-        },
-      ],
-    },
-  ]
-
-  const htmlEn = renderToString(
-    e(
-      HostStoreProviders,
-      { value: makeMockStore({ conversations: [conv], locale: 'en' }) },
-      e(ConversationTimeline, { conversation: conv, detailEntries: entries, onRequestEdit: () => {} }),
-    ),
-  )
-  assert.match(htmlEn, /Took 35\.0s/)
-  assert.match(htmlEn, /Completed at 2026-11-10 14:28:35 · took 35\.0s/)
-  assert.match(htmlEn, /Model 5\.0s · Tools 28\.0s/)
-
-  const htmlZh = renderToString(
-    e(
-      HostStoreProviders,
-      { value: makeMockStore({ conversations: [conv], locale: 'zh-CN' }) },
-      e(ConversationTimeline, { conversation: conv, detailEntries: entries, onRequestEdit: () => {} }),
-    ),
-  )
-  assert.match(htmlZh, /耗时 35\.0s/)
-  assert.match(htmlZh, /完成于 2026-11-10 14:28:35 · 耗时 35\.0s/)
-  assert.match(htmlZh, /模型 5\.0s · 工具 28\.0s/)
-})
-
-test('ConversationTimeline：并行工具按并集墙钟结算并同时披露累计值；重试开销独立透出且单次失败不误标重试', () => {
-  const conv = makeSummary(1, 'idle')
-  const t0 = new Date(2026, 10, 10, 14, 30, 0).getTime()
-
-  // 1. 重试 2 次共 20s + 成功 2s + 4 个并发工具各 10s（区间完全重叠 -> 墙钟 10s，累计 40s）
-  const entries: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: '并发排查', origin: 'human', createdAt: t0 - 1000 } },
-    {
-      id: '2',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          provider: 'anthropic',
-          model: 'claude-sonnet-4-6',
-          timestamp: t0,
-          durationMs: 8_000,
-          stopReason: 'error',
-          errorMessage: 'HTTP 429 rate limited',
-          content: [{ type: 'text', text: 'partial 1' }],
-        },
-      ],
-    },
-    {
-      id: '3',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          provider: 'anthropic',
-          model: 'claude-sonnet-4-6',
-          timestamp: t0 + 8_000,
-          durationMs: 12_000,
-          stopReason: 'error',
-          errorMessage: 'request timeout',
-          content: [{ type: 'text', text: 'partial 2' }],
-        },
-      ],
-    },
-    {
-      id: '4',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          provider: 'anthropic',
-          model: 'claude-sonnet-4-6',
-          timestamp: t0 + 20_000,
-          durationMs: 1_500,
-          stopReason: 'toolUse',
-          content: [
-            { type: 'thinking', thinking: '同时跑 4 个命令' },
-            { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls 1' } },
-            { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'ls 2' } },
-            { type: 'toolCall', id: 'c3', name: 'bash', arguments: { command: 'ls 3' } },
-            { type: 'toolCall', id: 'c4', name: 'bash', arguments: { command: 'ls 4' } },
-          ],
-        },
-      ],
-    },
-    ...['c1', 'c2', 'c3', 'c4'].map((cid, i) => ({
-      id: String(5 + i),
-      kind: 'pi.tool-result',
-      createdAt: t0 + 31_500,
-      model: [
-        {
-          role: 'toolResult',
-          toolCallId: cid,
-          toolName: 'bash',
-          content: [{ type: 'text', text: 'ok' }],
-          isError: false,
-          timestamp: t0 + 31_500,
-          durationMs: 10_000,
-        },
-      ],
-    })),
-    {
-      id: '9',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          provider: 'anthropic',
-          model: 'claude-sonnet-4-6',
-          timestamp: t0 + 31_500,
-          durationMs: 500,
-          stopReason: 'stop',
-          content: [{ type: 'text', text: '完成并发检查。' }],
-        },
-      ],
-    },
-  ]
-
-  const turn = buildTimelineItems(entries).find((item): item is AssistantTurn => item.kind === 'assistant')!
-  assert.equal(turn.modelDurationMs, 2_000, 'modelDurationMs excludes superseded failed attempts')
-  assert.equal(turn.retryCount, 2)
-  assert.equal(turn.retryDurationMs, 20_000)
-  assert.equal(turn.lastRetryReason, 'request timeout')
-  assert.equal(turn.toolDurationMs, 40_000)
-  assert.equal(turn.toolWallDurationMs, 10_000)
-
-  const htmlZh = renderToString(
-    e(
-      HostStoreProviders,
-      { value: makeMockStore({ conversations: [conv], locale: 'zh-CN' }) },
-      e(ConversationTimeline, { conversation: conv, detailEntries: entries, onRequestEdit: () => {} }),
-    ),
-  )
-  // StepGroup 显示 11.5s（1.5s + 10s 并集），而非 41.5s
-  assert.match(htmlZh, /class="helmx-timeline-row-trailing tabular-nums"[^>]*>11\.5s<\/span>/)
-  assert.match(htmlZh, /重试 2 次/)
-  assert.match(htmlZh, /模型 2\.0s · 重试 2 次 \(20\.0s\) · 工具 10\.0s（累计 40\.0s）/)
-
-  const htmlEn = renderToString(
-    e(
-      HostStoreProviders,
-      { value: makeMockStore({ conversations: [conv], locale: 'en' }) },
-      e(ConversationTimeline, { conversation: conv, detailEntries: entries, onRequestEdit: () => {} }),
-    ),
-  )
-  assert.match(htmlEn, /Retried 2x/)
-  assert.match(htmlEn, /Model 2\.0s · Retries 2x \(20\.0s\) · Tools 10\.0s \(cumulative 40\.0s\)/)
-
-  // 2. 单次未重试的失败/中止回合不误标 retryCount，保留自身模型耗时；遗留无时间戳工具回退 Tools cumulative
-  const singleAbortEntries: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: '中止请求', origin: 'human' } },
-    {
-      id: '2',
-      kind: 'pi.assistant',
-      model: [
-        { role: 'assistant', timestamp: t0, durationMs: 3_000, stopReason: 'aborted', content: [{ type: 'text', text: '半截输出' }] },
-      ],
-    },
-  ]
-  const abortedTurn = buildTimelineItems(singleAbortEntries).find(
-    (item): item is AssistantTurn => item.kind === 'assistant',
-  )!
-  assert.equal(abortedTurn.retryCount, undefined)
-  assert.equal(abortedTurn.modelDurationMs, 3_000)
-
-  // 连续两次失败：第 1 次被第 2 次重试取代（retryCount = 1），第 2 次作为未再重试的尾尝试留作 modelDurationMs
-  const doubleFailTurn = buildTimelineItems([
-    { id: '1', kind: 'helmx.input', data: { text: '连续失败', origin: 'human' } },
-    {
-      id: '2',
-      kind: 'pi.assistant',
-      model: [{ role: 'assistant', durationMs: 4_000, stopReason: 'deferred', content: [{ type: 'text', text: 'd1' }] }],
-    },
-    {
-      id: '3',
-      kind: 'pi.assistant',
-      model: [{ role: 'assistant', durationMs: 6_000, stopReason: 'error', content: [{ type: 'text', text: 'e2' }] }],
-    },
-  ]).find((item): item is AssistantTurn => item.kind === 'assistant')!
-  assert.equal(doubleFailTurn.retryCount, 1)
-  assert.equal(doubleFailTurn.retryDurationMs, 4_000)
-  assert.equal(doubleFailTurn.modelDurationMs, 6_000)
-
-  // 遗留无时间戳并行工具：省略 toolWallDurationMs 并回退「Tools cumulative」
-  const legacyParallelEntries: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: '旧工具', origin: 'human' } },
-    {
-      id: '2',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          durationMs: 1_000,
-          content: [
-            { type: 'toolCall', id: 'l1', name: 'bash', arguments: {} },
-            { type: 'toolCall', id: 'l2', name: 'bash', arguments: {} },
-          ],
-        },
-      ],
-    },
-    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'l1', toolName: 'bash', content: 'ok', isError: false, durationMs: 5_000 }] },
-    { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'l2', toolName: 'bash', content: 'ok', isError: false, durationMs: 5_000 }] },
-    { id: '5', kind: 'pi.assistant', model: [{ role: 'assistant', durationMs: 500, stopReason: 'stop', content: [{ type: 'text', text: 'done' }] }] },
-  ]
-  const legacyTurn = buildTimelineItems(legacyParallelEntries).find(
-    (item): item is AssistantTurn => item.kind === 'assistant',
-  )!
-  assert.equal(legacyTurn.toolWallDurationMs, undefined)
-  assert.equal(legacyTurn.toolDurationMs, 10_000)
-  const htmlLegacy = renderToString(
-    e(
-      HostStoreProviders,
-      { value: makeMockStore({ conversations: [conv], locale: 'en' }) },
-      e(ConversationTimeline, { conversation: conv, detailEntries: legacyParallelEntries, onRequestEdit: () => {} }),
-    ),
-  )
-  assert.match(htmlLegacy, /Tools cumulative 10\.0s/)
-})
-
-test('ConversationTimeline：回合处于 busy（working/live）时不提前渲染时间与耗时', () => {
-  const convWorking = makeSummary(1, 'working')
+  const qItems = buildTimelineItems([], {
+    live: { conversationId: 1, text: '', tools: [], updatedAt: 100, queuedInputs: [{ id: 'q-1', submissionId: 'sub-1', text: '排队中的输入', mode: 'followUp', origin: 'human', createdAt: tQ }] },
+  }) as HumanInputItem[]
+  assert.deepEqual([qItems.length, qItems[0]!.kind, qItems[0]!.createdAt], [1, 'human', tQ])
 
   const startMs = 1731234510000
-  const entries: ConversationEntry[] = [
-    {
-      id: '1',
-      kind: 'helmx.input',
-      data: { text: '运行长任务', origin: 'human' },
-    },
-    {
-      id: '2',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          timestamp: startMs,
-          durationMs: 3200,
-          content: [{ type: 'text', text: '正在进行中…' }],
-        },
-      ],
-    },
+  const single = buildTimelineItems([processEntry({ id: '1', timestamp: startMs, durationMs: 3200, content: [{ type: 'text', text: '你好！' }] })])[0] as AssistantTurn
+  assert.deepEqual([single.startedAt, single.settledAt, single.durationMs], [startMs, startMs + 3200, 3200])
+
+  // toolCall startedAt anchor = timestamp + durationMs; unanchored when durationMs missing
+  const firstToolOf = (turn: AssistantTurn) => {
+    for (const seg of turn.segments) {
+      if (seg.kind === 'tool') return seg.tool
+      if (seg.kind === 'step-group') for (const s of seg.steps) if (s.kind === 'tool') return s.tool
+    }
+    return undefined
+  }
+  const tc = [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'sleep 30' } }]
+  assert.equal(firstToolOf(buildTimelineItems([processEntry({ id: '5', timestamp: startMs, durationMs: 2800, stopReason: 'toolCall', content: tc })])[0] as AssistantTurn)?.startedAt, startMs + 2800)
+  assert.equal(firstToolOf(buildTimelineItems([processEntry({ id: '5', timestamp: startMs, stopReason: 'toolCall', content: tc })])[0] as AssistantTurn)?.startedAt, undefined)
+
+  // Multi-step end-to-end span + breakdown
+  const multi = buildTimelineItems([
+    processEntry({ id: '1', timestamp: startMs, durationMs: 1200, content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'echo 1' } }] }),
+    resultEntry('2', 'c1', { durationMs: 400 }),
+    processEntry({ id: '3', timestamp: startMs + 5000, durationMs: 2000, content: [{ type: 'text', text: '执行完毕' }] }),
+  ])[0] as AssistantTurn
+  assert.deepEqual([multi.startedAt, multi.settledAt, multi.durationMs, multi.modelDurationMs, multi.toolDurationMs], [startMs, startMs + 7000, 7000, 3200, 400])
+
+  // appendToolResultEntry settledAt progression & legacy fallback
+  const withCreatedAt = buildTimelineItems([
+    processEntry({ id: '1', timestamp: startMs, durationMs: 1000, content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+    resultEntry('2', 'c1', { createdAt: startMs + 5000, durationMs: 3200 }),
+  ])[0] as AssistantTurn
+  assert.deepEqual([withCreatedAt.startedAt, withCreatedAt.settledAt, withCreatedAt.durationMs, withCreatedAt.modelDurationMs, withCreatedAt.toolDurationMs], [startMs, startMs + 5000, 5000, 1000, 3200])
+
+  const withPaired = buildTimelineItems([
+    processEntry({ id: '1', timestamp: startMs, durationMs: 1000, content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+    resultEntry('2', 'c1', { durationMs: 2500 }),
+  ])[0] as AssistantTurn
+  assert.deepEqual([withPaired.settledAt, withPaired.durationMs, withPaired.modelDurationMs, withPaired.toolDurationMs], [startMs + 3500, 3500, 1000, 2500])
+
+  const legacy = buildTimelineItems([
+    processEntry({ id: '1', durationMs: 1200, content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+    resultEntry('2', 'c1', { durationMs: 800 }),
+  ])[0] as AssistantTurn
+  assert.deepEqual([legacy.startedAt, legacy.settledAt, legacy.durationMs, legacy.modelDurationMs, legacy.toolDurationMs], [undefined, undefined, 2000, 1200, 800])
+
+  const spanOnly = buildTimelineItems([
+    processEntry({ id: '1', timestamp: startMs, content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+    processEntry({ id: '2', timestamp: startMs + 5000, content: [{ type: 'text', text: '完成' }] }),
+  ])[0] as AssistantTurn
+  assert.deepEqual([spanOnly.startedAt, spanOnly.settledAt, spanOnly.durationMs], [startMs, startMs + 5000, 5000])
+})
+
+test('step-group 过程耗时归属、跨组去重、toolView 拆分、非法/负值过滤与并/顺序累计', () => {
+  const t0 = 1731234510000
+  const qualify = buildTimelineItems([
+    processEntry({ id: '1', timestamp: t0, durationMs: 3200, content: [{ type: 'thinking', thinking: '先看文件' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } }] }),
+    resultEntry('2', 'c1', { durationMs: 500 }),
+  ])[0] as AssistantTurn
+  const qg = firstGroup(qualify)
+  assert.deepEqual([qg.steps.length, (qg.steps[0] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs, (qg.steps[1] as { tool: { durationMs?: number } }).tool.durationMs], [2, 3200, 500])
+  assert.deepEqual([summarizeStepGroup(qg.steps).modelDurationMs, summarizeStepGroup(qg.steps).toolDurationMs, qualify.durationMs, qualify.modelDurationMs, qualify.toolDurationMs], [3200, 500, 3700, 3200, 500])
+
+  // With visible text: excluded from step-group modelDurationMs, still included in turn footer
+  const withText = buildTimelineItems([
+    processEntry({ id: '1', timestamp: t0, durationMs: 3200, content: [{ type: 'thinking', thinking: '想想' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }, { type: 'text', text: '回答正文' }] }),
+    resultEntry('2', 'c1', { durationMs: 500 }),
+  ])[0] as AssistantTurn
+  const wtGroup = firstGroup(withText)
+  assert.equal((wtGroup.steps[0] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs, undefined)
+  assert.deepEqual(['modelDurationMs' in summarizeStepGroup(wtGroup.steps), summarizeStepGroup(wtGroup.steps).toolDurationMs, withText.durationMs, withText.modelDurationMs, withText.toolDurationMs], [false, 500, 3700, 3200, 500])
+
+  // Multiple thinking blocks in one response: attributed once to first block
+  const multiThink = firstGroup(buildTimelineItems([
+    processEntry({ id: '1', timestamp: t0, durationMs: 2000, content: [{ type: 'thinking', thinking: '第一段' }, { type: 'thinking', thinking: '第二段' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+    resultEntry('2', 'c1', { durationMs: 100 }),
+  ])[0] as AssistantTurn)
+  assert.deepEqual([
+    (multiThink.steps[0] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs,
+    (multiThink.steps[1] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs,
+    summarizeStepGroup(multiThink.steps).modelDurationMs,
+  ], [2000, undefined, 2000])
+
+  // Split across two step-groups by intermediate text
+  const splitTurn = buildTimelineItems([
+    processEntry({ id: '1', timestamp: t0, durationMs: 1000, content: [{ type: 'thinking', thinking: '第一轮' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+    resultEntry('2', 'c1', { durationMs: 500 }),
+    processEntry({ id: '3', timestamp: t0 + 1500, durationMs: 800, content: [{ type: 'text', text: '中间说明' }] }),
+    processEntry({ id: '4', timestamp: t0 + 2300, durationMs: 2000, content: [{ type: 'thinking', thinking: '第二轮' }, { type: 'toolCall', id: 'c2', name: 'bash', arguments: {} }] }),
+    resultEntry('5', 'c2', { durationMs: 700 }),
+  ])[0] as AssistantTurn
+  const groups = splitTurn.segments.filter((s) => s.kind === 'step-group')
+  const s1 = summarizeStepGroup((groups[0] as { steps: FoldableStep[] }).steps)
+  const s2 = summarizeStepGroup((groups[1] as { steps: FoldableStep[] }).steps)
+  assert.deepEqual([groups.length, s1.modelDurationMs, s1.toolDurationMs, s2.modelDurationMs, s2.toolDurationMs, splitTurn.modelDurationMs, splitTurn.toolDurationMs, splitTurn.durationMs],
+    [2, 1000, 500, 2000, 700, 3800, 1200, 5000])
+
+  // toolView splits tool out, thinking retains attribution once
+  const tvTurn = buildTimelineItems([
+    processEntry({ id: '1', timestamp: t0, durationMs: 1500, content: [{ type: 'thinking', thinking: '派发' }, { type: 'toolCall', id: 'c1', name: 'special', arguments: {} }] }),
+    resultEntry('2', 'c1', { durationMs: 300 }),
+  ], { toolViews: [{ pluginId: 'builtin:test', spec: { id: 'special-view', toolNames: ['special'] } }] })[0] as AssistantTurn
+  const tvGroup = firstGroup(tvTurn)
+  assert.deepEqual([tvGroup.steps.length, (tvGroup.steps[0] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs, tvTurn.segments.some((s) => s.kind === 'tool')], [1, 1500, true])
+
+  // Invalid / missing / negative durations
+  for (const bad of [Number.NaN, -5, 0, Number.POSITIVE_INFINITY, undefined]) {
+    const g = firstGroup(buildTimelineItems([
+      processEntry({ id: '1', timestamp: t0, durationMs: bad, content: [{ type: 'thinking', thinking: '思考' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+      resultEntry('2', 'c1', { durationMs: 100 }),
+    ])[0] as AssistantTurn)
+    assert.equal((g.steps[0] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs, undefined)
+    assert.equal(summarizeStepGroup(g.steps).toolDurationMs, 100)
+  }
+  const negG = firstGroup(buildTimelineItems([
+    processEntry({ id: '1', timestamp: t0, durationMs: 900, content: [{ type: 'thinking', thinking: '思考' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+    resultEntry('2', 'c1', { durationMs: -50 }),
+  ])[0] as AssistantTurn)
+  assert.deepEqual([(negG.steps[1] as { tool: { durationMs?: number } }).tool.durationMs, 'toolDurationMs' in summarizeStepGroup(negG.steps)], [undefined, false])
+
+  // Parallel & sequential cumulative sums
+  const parSum = summarizeStepGroup(firstGroup(buildTimelineItems([
+    processEntry({ id: '1', timestamp: t0, durationMs: 800, content: [{ type: 'thinking', thinking: '并行' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }, { type: 'toolCall', id: 'c2', name: 'bash', arguments: {} }] }),
+    resultEntry('2', 'c1', { durationMs: 5000 }), resultEntry('3', 'c2', { durationMs: 5000 }),
+  ])[0] as AssistantTurn).steps)
+  assert.deepEqual([parSum.modelDurationMs, parSum.toolDurationMs], [800, 10000])
+
+  const seqSum = summarizeStepGroup(firstGroup(buildTimelineItems([
+    processEntry({ id: '1', timestamp: t0, durationMs: 800, content: [{ type: 'thinking', thinking: '顺序' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+    resultEntry('2', 'c1'),
+    processEntry({ id: '3', timestamp: t0 + 1000, durationMs: 400, content: [{ type: 'thinking', thinking: '继续' }, { type: 'toolCall', id: 'c2', name: 'bash', arguments: {} }] }),
+    resultEntry('4', 'c2', { durationMs: 1200 }),
+  ])[0] as AssistantTurn).steps)
+  assert.deepEqual([seqSum.modelDurationMs, seqSum.toolDurationMs], [1200, 1200])
+})
+
+test('ConversationTimeline SSR：完成态/工具拆解/重试与并行墙钟并集/busy 隐藏，以及 server-clock 偏差估计', () => {
+  const conv = makeSummary(1, 'idle')
+  const render = (entries: ConversationEntry[], opts: { locale?: 'en' | 'zh-CN'; conv?: ReturnType<typeof makeSummary>; live?: Parameters<typeof ConversationTimeline>[0]['live'] } = {}) => {
+    const c = opts.conv ?? conv
+    return renderToString(e(HostStoreProviders, { value: makeMockStore({ conversations: [c], locale: opts.locale ?? 'en' }) },
+      e(ConversationTimeline, { conversation: c, detailEntries: entries, live: opts.live, onRequestEdit: () => {} })))
+  }
+
+  // Completed turn: human timestamp, assistant duration, zero emoji
+  const startMs = new Date(2026, 10, 10, 14, 28, 32).getTime()
+  const html1 = render([
+    { id: '1', kind: 'helmx.input', data: { text: '查询状态', origin: 'human', createdAt: startMs - 5000 } },
+    processEntry({ id: '2', timestamp: startMs, durationMs: 3200, content: [{ type: 'text', text: '全部服务正常运行。' }] }),
+  ])
+  for (const pat of [/class="msg-human-footer"/, /class="msg-time-meta"/, /Sent at\s+2026-11-10\s+14:28:27/, /class="msg-ai-footer"/, /Took 3\.2s/, /Completed at\s+2026-11-10\s+14:28:35\s+·\s+took 3\.2s/]) {
+    assert.match(html1, pat)
+  }
+  assert.doesNotMatch(html1, /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
+
+  // Tool turn en & zh-CN tooltip breakdown
+  const tTool = new Date(2026, 10, 10, 14, 28, 0).getTime()
+  const toolEntries: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: '执行构建', origin: 'human', createdAt: tTool - 2000 } },
+    processEntry({ id: '2', timestamp: tTool, durationMs: 2000, content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'pnpm build' } }] }),
+    resultEntry('3', 'c1', { createdAt: tTool + 32_000, durationMs: 28_000, content: [{ type: 'text', text: 'ok' }] }),
+    processEntry({ id: '4', timestamp: tTool + 32_000, durationMs: 3000, content: [{ type: 'text', text: '构建成功。' }] }),
   ]
+  const htmlToolEn = render(toolEntries, { locale: 'en' })
+  for (const pat of [/Took 35\.0s/, /Completed at 2026-11-10 14:28:35 · took 35\.0s/, /Model 5\.0s · Tools 28\.0s/]) assert.match(htmlToolEn, pat)
+  const htmlToolZh = render(toolEntries, { locale: 'zh-CN' })
+  for (const pat of [/耗时 35\.0s/, /完成于 2026-11-10 14:28:35 · 耗时 35\.0s/, /模型 5\.0s · 工具 28\.0s/]) assert.match(htmlToolZh, pat)
 
-  const html = renderToString(
-    e(
-      HostStoreProviders,
-      { value: makeMockStore({ conversations: [convWorking] }) },
-      e(ConversationTimeline, {
-        conversation: convWorking,
-        detailEntries: entries,
-        live: {
-          conversationId: 1,
-          text: '正在进行中…',
-          tools: [],
-          updatedAt: startMs + 1000,
-        },
-        onRequestEdit: () => {},
-      }),
-    ),
+  // Retries + parallel tool wall-union vs cumulative
+  const t0 = new Date(2026, 10, 10, 14, 30, 0).getTime()
+  const retryEntries: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: '并发排查', origin: 'human', createdAt: t0 - 1000 } },
+    processEntry({ id: '2', provider: 'anthropic', model: 'claude-sonnet-4-6', timestamp: t0, durationMs: 8_000, stopReason: 'error', errorMessage: 'HTTP 429 rate limited', content: [{ type: 'text', text: 'partial 1' }] }),
+    processEntry({ id: '3', provider: 'anthropic', model: 'claude-sonnet-4-6', timestamp: t0 + 8_000, durationMs: 12_000, stopReason: 'error', errorMessage: 'request timeout', content: [{ type: 'text', text: 'partial 2' }] }),
+    processEntry({
+      id: '4', provider: 'anthropic', model: 'claude-sonnet-4-6', timestamp: t0 + 20_000, durationMs: 1_500, stopReason: 'toolUse',
+      content: [{ type: 'thinking', thinking: '同时跑 4 个命令' }, ...['c1', 'c2', 'c3', 'c4'].map((id, i) => ({ type: 'toolCall', id, name: 'bash', arguments: { command: `ls ${i + 1}` } }))],
+    }),
+    ...['c1', 'c2', 'c3', 'c4'].map((cid, i) => resultEntry(String(5 + i), cid, { createdAt: t0 + 31_500, timestamp: t0 + 31_500, durationMs: 10_000, content: [{ type: 'text', text: 'ok' }] })),
+    processEntry({ id: '9', provider: 'anthropic', model: 'claude-sonnet-4-6', timestamp: t0 + 31_500, durationMs: 500, content: [{ type: 'text', text: '完成并发检查。' }] }),
+  ]
+  const retryTurn = buildTimelineItems(retryEntries).find((i): i is AssistantTurn => i.kind === 'assistant')!
+  assert.deepEqual([retryTurn.modelDurationMs, retryTurn.retryCount, retryTurn.retryDurationMs, retryTurn.lastRetryReason, retryTurn.toolDurationMs, retryTurn.toolWallDurationMs],
+    [2_000, 2, 20_000, 'request timeout', 40_000, 10_000])
+  const retryZh = render(retryEntries, { locale: 'zh-CN' })
+  for (const pat of [/class="helmx-timeline-row-trailing tabular-nums"[^>]*>11\.5s<\/span>/, /重试 2 次/, /模型 2\.0s · 重试 2 次 \(20\.0s\) · 工具 10\.0s（累计 40\.0s）/]) assert.match(retryZh, pat)
+  const retryEn = render(retryEntries, { locale: 'en' })
+  for (const pat of [/Retried 2x/, /Model 2\.0s · Retries 2x \(20\.0s\) · Tools 10\.0s \(cumulative 40\.0s\)/]) assert.match(retryEn, pat)
+
+  // Single abort not mislabeled as retry; double fail attributes first to retry; legacy parallel falls back to Tools cumulative
+  const aborted = buildTimelineItems([{ id: '1', kind: 'helmx.input', data: { text: '中止', origin: 'human' } }, processEntry({ id: '2', timestamp: t0, durationMs: 3_000, stopReason: 'aborted', content: [{ type: 'text', text: '半截' }] })]).find((i): i is AssistantTurn => i.kind === 'assistant')!
+  assert.deepEqual([aborted.retryCount, aborted.modelDurationMs], [undefined, 3_000])
+  const dblFail = buildTimelineItems([
+    { id: '1', kind: 'helmx.input', data: { text: '连败', origin: 'human' } },
+    processEntry({ id: '2', durationMs: 4_000, stopReason: 'deferred', content: [{ type: 'text', text: 'd1' }] }),
+    processEntry({ id: '3', durationMs: 6_000, stopReason: 'error', content: [{ type: 'text', text: 'e2' }] }),
+  ]).find((i): i is AssistantTurn => i.kind === 'assistant')!
+  assert.deepEqual([dblFail.retryCount, dblFail.retryDurationMs, dblFail.modelDurationMs], [1, 4_000, 6_000])
+
+  const legacyPar: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: '旧工具', origin: 'human' } },
+    processEntry({ id: '2', durationMs: 1_000, content: [{ type: 'toolCall', id: 'l1', name: 'bash', arguments: {} }, { type: 'toolCall', id: 'l2', name: 'bash', arguments: {} }] }),
+    resultEntry('3', 'l1', { durationMs: 5_000 }), resultEntry('4', 'l2', { durationMs: 5_000 }),
+    processEntry({ id: '5', durationMs: 500, content: [{ type: 'text', text: 'done' }] }),
+  ]
+  const legacyTurn = buildTimelineItems(legacyPar).find((i): i is AssistantTurn => i.kind === 'assistant')!
+  assert.deepEqual([legacyTurn.toolWallDurationMs, legacyTurn.toolDurationMs], [undefined, 10_000])
+  assert.match(render(legacyPar, { locale: 'en' }), /Tools cumulative 10\.0s/)
+
+  // Busy turn hides footer & duration
+  const busyHtml = render(
+    [{ id: '1', kind: 'helmx.input', data: { text: '长任务', origin: 'human' } }, processEntry({ id: '2', timestamp: startMs, durationMs: 3200, content: [{ type: 'text', text: '进行中…' }] })],
+    { conv: makeSummary(1, 'working'), live: { conversationId: 1, text: '进行中…', tools: [], updatedAt: startMs + 1000 } },
   )
+  assert.doesNotMatch(busyHtml, /class="msg-ai-footer"|Took 3\.2s/)
 
-  // 响应中时不展示 AI 底部操作条与耗时信息
-  assert.doesNotMatch(html, /class="msg-ai-footer"/)
-  assert.doesNotMatch(html, /Took 3\.2s/)
-})
-
-// ---------------------------------------------------------------------------
-// 3. server-clock：浏览器↔Hub 时钟偏差估计（运行中秒表的服务端时钟域）
-// ---------------------------------------------------------------------------
-
-test('server-clock：offset 样本被单向网络延迟抬高，滑窗取最小值逼近真实偏差', () => {
+  // server-clock: min-window convergence, NTP jump self-healing, invalid epoch ignore
   let local = 10_000
   const clock = createServerClock(() => local)
-  // 服务端真实时刻 ≈ 8000（真实偏差 +2000）；网络延迟 50/120/30ms 只会让样本比 2000 更大
-  clock.observeServerEpoch(8000 - 50) // 样本 2050
-  clock.observeServerEpoch(8000 - 120) // 样本 2120
-  clock.observeServerEpoch(8000 - 30) // 样本 2030 —— 当前最小
-  assert.equal(clock.offsetMs(), 2030)
-  assert.equal(clock.now(), 10000 - 2030)
-
-  // 更低延迟样本到达后继续收敛
-  clock.observeServerEpoch(7999) // 样本 2001
+  for (const epoch of [8000 - 50, 8000 - 120, 8000 - 30]) clock.observeServerEpoch(epoch)
+  assert.deepEqual([clock.offsetMs(), clock.now()], [2030, 10000 - 2030])
+  clock.observeServerEpoch(7999)
+  assert.deepEqual([clock.offsetMs(), clock.now()], [2001, 10000 - 2001])
+  clock.observeServerEpoch(7000)
   assert.equal(clock.offsetMs(), 2001)
-  assert.equal(clock.now(), 10000 - 2001)
 
-  // 高延迟样本（背压/重放）不会回退估计
-  clock.observeServerEpoch(7000) // 样本 3000
-  assert.equal(clock.offsetMs(), 2001)
-})
+  const clock2 = createServerClock(() => local)
+  for (let i = 0; i < 32; i++) { local = 10_000 + i; clock2.observeServerEpoch(9000 + i) }
+  assert.equal(clock2.offsetMs(), 1000)
+  for (let i = 0; i < 32; i++) { local = 5000 + i; clock2.observeServerEpoch(9000 + i) }
+  assert.deepEqual([clock2.offsetMs(), clock2.now()], [-4000, 5031 - -4000])
 
-test('server-clock：本地时钟中途被校正后，窗口轮换自愈到新偏差', () => {
-  let local = 10_000
-  const clock = createServerClock(() => local)
-  for (let i = 0; i < 32; i++) {
-    local = 10_000 + i
-    clock.observeServerEpoch(9000 + i) // 旧偏差 +1000
-  }
-  assert.equal(clock.offsetMs(), 1000)
-
-  // NTP 把本地时钟回拨 5s：新样本偏差 -4000；旧样本被滑窗挤出去后估计翻新
-  for (let i = 0; i < 32; i++) {
-    local = 5000 + i
-    clock.observeServerEpoch(9000 + i)
-  }
-  assert.equal(clock.offsetMs(), -4000)
-  assert.equal(clock.now(), (5000 + 31) - -4000)
-})
-
-test('server-clock：非法 epoch 忽略，无样本时偏差为 0（等价旧行为）', () => {
-  const clock = createServerClock(() => 10_000)
-  clock.observeServerEpoch(Number.NaN)
-  clock.observeServerEpoch(0)
-  clock.observeServerEpoch(Number.POSITIVE_INFINITY)
-  clock.observeServerEpoch(-5)
-  assert.equal(clock.offsetMs(), 0)
-  assert.equal(clock.now(), 10_000)
+  local = 10_000
+  const clock3 = createServerClock(() => local)
+  for (const bad of [Number.NaN, 0, Number.POSITIVE_INFINITY, -5]) clock3.observeServerEpoch(bad)
+  assert.deepEqual([clock3.offsetMs(), clock3.now()], [0, 10_000])
 })

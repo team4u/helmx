@@ -1,84 +1,30 @@
-/**
- * Pure unit tests for `shortcuts-model` & `panel-focus` (runs in `pure` pool).
- */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol'
 import {
-  activeTargetForPanel,
-  resolveComposerShortcutPanel,
-  resolveFocusInputShortcutPlan,
-  resolveFocusedPanel,
+  activeTargetForPanel, resolveComposerShortcutPanel, resolveFocusInputShortcutPlan, resolveFocusedPanel,
 } from '../src/lib/panel-focus.js'
 import type { ResolvedTarget, RightStageFrame } from '../src/lib/types.js'
 import {
-  buildShortcutCatalog,
-  ESC_ABORT_WINDOW_MS,
-  formatAltShiftShortcut,
-  formatModShiftShortcut,
-  formatModShortcut,
-  hasAnyOpenOverlay,
-  hasMultipleNewTopicProfiles,
-  isAltArrowConversationKey,
-  isAltCloseTabKey,
-  isAltShiftActivityKey,
-  isAltShiftReopenTabKey,
-  isAltTabStepKey,
-  isApplePlatform,
-  isBareSlashSearchKey,
-  isConversationAbortable,
-  isEditableShortcutTarget,
-  isFocusRegionCycleKey,
-  isModModifier,
-  isSemicolonShortcutKey,
-  isSlashShortcutKey,
-  resolveAdjacentConversationId,
-  resolveNewTopicTarget,
-  resolveShortcutKeyLower,
-  SIDEBAR_COLLAPSED_STORAGE_KEY,
+  buildShortcutCatalog, ESC_ABORT_WINDOW_MS, formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut,
+  hasAnyOpenOverlay, hasMultipleNewTopicProfiles, isAltArrowConversationKey, isAltCloseTabKey, isAltShiftActivityKey,
+  isAltShiftReopenTabKey, isAltTabStepKey, isApplePlatform, isBareSlashSearchKey, isConversationAbortable,
+  isEditableShortcutTarget, isFocusRegionCycleKey, isModModifier, isSemicolonShortcutKey, isSlashShortcutKey,
+  resolveAdjacentConversationId, resolveNewTopicTarget, resolveShortcutKeyLower, SIDEBAR_COLLAPSED_STORAGE_KEY,
 } from '../src/shell/shortcuts-model.js'
 
-function makeConversation(
-  id: number,
-  overrides: Partial<ConversationSummary> = {},
-): ConversationSummary {
-  return {
-    id,
-    title: `测试会话 ${id}`,
-    profileId: 'assistant',
-    tags: [],
-    ownedBy: 'human',
-    cwd: '/tmp',
-    model: 'faux/model',
-    thinkingLevel: '',
-    status: 'idle',
-    stateChangeSeq: 1,
-    completionSeq: 0,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
-    createdAt: id,
-    updatedAt: id,
-    ...overrides,
-  }
-}
+const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary => ({
+  id, title: `测试会话 ${id}`, profileId: 'assistant', tags: [], ownedBy: 'human', cwd: '/tmp',
+  model: 'faux/model', thinkingLevel: '', status: 'idle', stateChangeSeq: 1, completionSeq: 0,
+  unread: false, pinned: false, pendingAskCount: 0, createdAt: id, updatedAt: id, ...overrides,
+})
 
-test('shortcuts-model pure functions: split focus, status checks, key matchers and catalog contracts', () => {
+test('panel-focus: split focus, composer routing, and two-phase Mod+I plan', () => {
   assert.equal(SIDEBAR_COLLAPSED_STORAGE_KEY, 'helmx:sidebar-collapsed')
   assert.equal(ESC_ABORT_WINDOW_MS, 1500)
 
   const primary: ResolvedTarget = { kind: 'conversation', conversationId: 1 }
   const split: ResolvedTarget = { kind: 'conversation', conversationId: 2 }
-
-  assert.equal(resolveFocusedPanel('split', false), 'primary')
-  assert.equal(resolveFocusedPanel('split', true), 'split')
-  assert.equal(resolveFocusedPanel('primary', true), 'primary')
-
-  assert.deepEqual(activeTargetForPanel(primary, null, 'split', false), primary)
-  assert.deepEqual(activeTargetForPanel(primary, split, 'split', true), split)
-  assert.deepEqual(activeTargetForPanel(primary, null, 'split', true), primary)
-  assert.deepEqual(activeTargetForPanel(primary, split, 'primary', true), primary)
-
   const agentPrimary: ResolvedTarget = { kind: 'agent', profileId: 'assistant' }
   const screenPrimary: ResolvedTarget = { kind: 'screen', pluginId: 'plugin:x', screenId: 'view' }
   const wbFrame: RightStageFrame = { kind: 'workbench', conversationId: 1, tab: 'artifacts' }
@@ -88,558 +34,199 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   const splitAgent: RightStageFrame = { kind: 'agent', profileId: 'coder' }
   const splitScreen: RightStageFrame = { kind: 'screen', pluginId: 'plugin:x', screenId: 'view' }
 
-  assert.equal(
-    resolveComposerShortcutPanel({
-      panel: 'primary',
-      primaryTarget: primary,
-      rightOpen: false,
-      overlayRightOpen: false,
-      rightMaximized: false,
-      activeRight: undefined,
-    }),
-    'primary',
-  )
-  assert.equal(
-    resolveComposerShortcutPanel({
-      panel: 'primary',
-      primaryTarget: screenPrimary,
-      rightOpen: false,
-      overlayRightOpen: false,
-      rightMaximized: false,
-      activeRight: undefined,
-    }),
-    null,
-  )
+  assert.ok(resolveFocusedPanel('split', false) === 'primary' && resolveFocusedPanel('split', true) === 'split' && resolveFocusedPanel('primary', true) === 'primary')
+  assert.deepEqual(activeTargetForPanel(primary, null, 'split', false), primary)
+  assert.deepEqual(activeTargetForPanel(primary, split, 'split', true), split)
+  assert.deepEqual(activeTargetForPanel(primary, null, 'split', true), primary)
+  assert.deepEqual(activeTargetForPanel(primary, split, 'primary', true), primary)
+
+  const base: Parameters<typeof resolveComposerShortcutPanel>[0] = { panel: 'primary', primaryTarget: primary, rightOpen: false, overlayRightOpen: false, rightMaximized: false, activeRight: undefined }
+  assert.equal(resolveComposerShortcutPanel(base), 'primary')
+  assert.equal(resolveComposerShortcutPanel({ ...base, primaryTarget: screenPrimary }), null)
+
   for (const frame of [wbFrame, fileFrame, artifactFrame]) {
-    assert.equal(
-      resolveComposerShortcutPanel({
-        panel: 'split',
-        primaryTarget: primary,
-        rightOpen: true,
-        overlayRightOpen: false,
-        rightMaximized: false,
-        activeRight: frame,
-      }),
-      'primary',
-      `split-focused ${frame.kind} must fall back to primary composer`,
-    )
-    assert.equal(
-      resolveComposerShortcutPanel({
-        panel: 'split',
-        primaryTarget: agentPrimary,
-        rightOpen: true,
-        overlayRightOpen: false,
-        rightMaximized: false,
-        activeRight: frame,
-      }),
-      'primary',
-      `split-focused ${frame.kind} must fall back to primary agent standby composer`,
-    )
-    assert.equal(
-      resolveComposerShortcutPanel({
-        panel: 'split',
-        primaryTarget: primary,
-        rightOpen: true,
-        overlayRightOpen: false,
-        rightMaximized: true,
-        activeRight: frame,
-      }),
-      null,
-      `maximized ${frame.kind} must not target inert primary composer`,
-    )
-    assert.equal(
-      resolveComposerShortcutPanel({
-        panel: 'split',
-        primaryTarget: primary,
-        rightOpen: true,
-        overlayRightOpen: true,
-        rightMaximized: false,
-        activeRight: frame,
-      }),
-      null,
-      `narrow overlay ${frame.kind} must not target inert primary composer`,
-    )
+    const r = { ...base, panel: 'split' as const, rightOpen: true, activeRight: frame }
+    assert.equal(resolveComposerShortcutPanel(r), 'primary')
+    assert.equal(resolveComposerShortcutPanel({ ...r, primaryTarget: agentPrimary }), 'primary')
+    assert.equal(resolveComposerShortcutPanel({ ...r, rightMaximized: true }), null)
+    assert.equal(resolveComposerShortcutPanel({ ...r, overlayRightOpen: true }), null)
   }
-  assert.equal(
-    resolveComposerShortcutPanel({
-      panel: 'split',
-      primaryTarget: primary,
-      rightOpen: true,
-      overlayRightOpen: false,
-      rightMaximized: false,
-      activeRight: splitConvChat,
-    }),
-    'split',
-  )
-  assert.equal(
-    resolveComposerShortcutPanel({
-      panel: 'split',
-      primaryTarget: primary,
-      rightOpen: true,
-      overlayRightOpen: false,
-      rightMaximized: false,
-      activeRight: splitAgent,
-    }),
-    'split',
-  )
-  assert.equal(
-    resolveComposerShortcutPanel({
-      panel: 'split',
-      primaryTarget: primary,
-      rightOpen: true,
-      overlayRightOpen: false,
-      rightMaximized: false,
-      activeRight: splitScreen,
-    }),
-    null,
-  )
-  assert.equal(
-    resolveComposerShortcutPanel({
-      panel: 'primary',
-      primaryTarget: primary,
-      rightOpen: true,
-      overlayRightOpen: true,
-      rightMaximized: false,
-      activeRight: splitConvChat,
-    }),
-    'split',
-  )
-  assert.equal(
-    resolveComposerShortcutPanel({
-      panel: 'primary',
-      primaryTarget: screenPrimary,
-      rightOpen: true,
-      overlayRightOpen: false,
-      rightMaximized: false,
-      activeRight: wbFrame,
-    }),
-    null,
-  )
 
-  // Two-phase Mod+I plan: interactive plugin screens and workbenches can claim focus first,
-  // while read-only inline workbenches still fall back to primary composer.
-  assert.deepEqual(
-    resolveFocusInputShortcutPlan({
-      panel: 'primary',
-      primaryTarget: screenPrimary,
-      rightOpen: false,
-      overlayRightOpen: false,
-      rightMaximized: false,
-      activeRight: undefined,
-    }),
-    { claimablePanel: 'primary', composerPanel: null },
-  )
-  assert.deepEqual(
-    resolveFocusInputShortcutPlan({
-      panel: 'split',
-      primaryTarget: primary,
-      rightOpen: true,
-      overlayRightOpen: false,
-      rightMaximized: false,
-      activeRight: splitScreen,
-    }),
-    { claimablePanel: 'split', composerPanel: null },
-  )
-  assert.deepEqual(
-    resolveFocusInputShortcutPlan({
-      panel: 'split',
-      primaryTarget: primary,
-      rightOpen: true,
-      overlayRightOpen: false,
-      rightMaximized: false,
-      activeRight: wbFrame,
-    }),
-    { claimablePanel: 'split', composerPanel: 'primary' },
-  )
-  assert.deepEqual(
-    resolveFocusInputShortcutPlan({
-      panel: 'primary',
-      primaryTarget: primary,
-      rightOpen: true,
-      overlayRightOpen: false,
-      rightMaximized: true,
-      activeRight: wbFrame,
-    }),
-    { claimablePanel: 'split', composerPanel: null },
-  )
-  assert.deepEqual(
-    resolveFocusInputShortcutPlan({
-      panel: 'primary',
-      primaryTarget: primary,
-      rightOpen: true,
-      overlayRightOpen: true,
-      rightMaximized: false,
-      activeRight: wbFrame,
-    }),
-    { claimablePanel: 'split', composerPanel: null },
-  )
-  assert.deepEqual(
-    resolveFocusInputShortcutPlan({
-      panel: 'primary',
-      primaryTarget: primary,
-      rightOpen: true,
-      overlayRightOpen: false,
-      rightMaximized: false,
-      activeRight: wbFrame,
-    }),
-    { claimablePanel: null, composerPanel: 'primary' },
-  )
+  const composerCases: Array<[Partial<typeof base>, 'primary' | 'split' | null]> = [
+    [{ panel: 'split', rightOpen: true, activeRight: splitConvChat }, 'split'],
+    [{ panel: 'split', rightOpen: true, activeRight: splitAgent }, 'split'],
+    [{ panel: 'split', rightOpen: true, activeRight: splitScreen }, null],
+    [{ panel: 'primary', rightOpen: true, overlayRightOpen: true, activeRight: splitConvChat }, 'split'],
+    [{ panel: 'primary', primaryTarget: screenPrimary, rightOpen: true, activeRight: wbFrame }, null],
+  ]
+  for (const [override, expected] of composerCases) assert.equal(resolveComposerShortcutPanel({ ...base, ...override }), expected)
 
-  assert.equal(isConversationAbortable(undefined), false)
-  assert.equal(isConversationAbortable(makeConversation(1, { status: 'idle' })), false)
-  assert.equal(isConversationAbortable(makeConversation(2, { status: 'working' })), true)
+  const planCases: Array<[Partial<typeof base>, { claimablePanel: 'primary' | 'split' | null; composerPanel: 'primary' | 'split' | null }]> = [
+    [{ primaryTarget: screenPrimary }, { claimablePanel: 'primary', composerPanel: null }],
+    [{ panel: 'split', rightOpen: true, activeRight: splitScreen }, { claimablePanel: 'split', composerPanel: null }],
+    [{ panel: 'split', rightOpen: true, activeRight: wbFrame }, { claimablePanel: 'split', composerPanel: 'primary' }],
+    [{ rightOpen: true, rightMaximized: true, activeRight: wbFrame }, { claimablePanel: 'split', composerPanel: null }],
+    [{ rightOpen: true, overlayRightOpen: true, activeRight: wbFrame }, { claimablePanel: 'split', composerPanel: null }],
+    [{ rightOpen: true, activeRight: wbFrame }, { claimablePanel: null, composerPanel: 'primary' }],
+  ]
+  for (const [override, expected] of planCases) assert.deepEqual(resolveFocusInputShortcutPlan({ ...base, ...override }), expected)
+})
 
-  assert.equal(formatModShortcut('K').includes('/'), false)
-  assert.equal(formatModShortcut('B').endsWith('B'), true)
-  assert.equal(formatModShortcut('/').endsWith('/'), true)
-  assert.equal(formatModShortcut('Enter').endsWith('Enter'), true)
+test('key matchers, platform modifiers, conversation navigation, and new-topic resolution', () => {
+  assert.ok(!isConversationAbortable(undefined) && !isConversationAbortable(makeConv(1, { status: 'idle' })) && isConversationAbortable(makeConv(2, { status: 'working' })))
+  assert.ok(!formatModShortcut('K').includes('/') && formatModShortcut('B').endsWith('B') && formatModShortcut('/').endsWith('/') && formatModShortcut('Enter').endsWith('Enter'))
   assert.equal(formatModShiftShortcut('O'), isApplePlatform() ? '⌘⇧O' : 'Ctrl+Shift+O')
   assert.equal(formatAltShiftShortcut('T'), isApplePlatform() ? '⌥⇧T' : 'Alt+Shift+T')
 
-  // Strict platform Mod matching: macOS never hijacks Ctrl+*, non-Apple never hijacks Meta+*
-  assert.equal(isModModifier({ key: 'k', metaKey: true }, true), true)
-  assert.equal(isModModifier({ key: 'k', ctrlKey: true }, true), false)
-  assert.equal(isModModifier({ key: 'k', metaKey: true, ctrlKey: true }, true), false)
-  assert.equal(isModModifier({ key: 'k', ctrlKey: true }, false), true)
-  assert.equal(isModModifier({ key: 'k', metaKey: true }, false), false)
-  assert.equal(isModModifier({ key: 'k', ctrlKey: true, metaKey: true }, false), false)
+  // Platform Mod matching
+  for (const [ev, apple, expected] of [
+    [{ key: 'k', metaKey: true }, true, true], [{ key: 'k', ctrlKey: true }, true, false],
+    [{ key: 'k', metaKey: true, ctrlKey: true }, true, false], [{ key: 'k', ctrlKey: true }, false, true],
+    [{ key: 'k', metaKey: true }, false, false], [{ key: 'k', ctrlKey: true, metaKey: true }, false, false],
+  ] as const) assert.equal(isModModifier(ev, apple), expected)
 
-  // New host navigation matchers: F6/Shift+F6, Alt+[/], Alt+Shift+T, bare /
-  assert.equal(isFocusRegionCycleKey({ key: 'F6' }), 1)
-  assert.equal(isFocusRegionCycleKey({ key: 'F6', shiftKey: true }), -1)
-  assert.equal(isFocusRegionCycleKey({ key: 'F6', ctrlKey: true }), null)
-  assert.equal(isFocusRegionCycleKey({ key: 'F6', isComposing: true }), null)
-  assert.equal(isAltTabStepKey({ key: '[', code: 'BracketLeft', altKey: true }), -1)
-  assert.equal(isAltTabStepKey({ key: '“', code: 'BracketLeft', altKey: true }), -1)
-  assert.equal(isAltTabStepKey({ key: ']', code: 'BracketRight', altKey: true }), 1)
-  assert.equal(isAltTabStepKey({ key: '‘', code: 'BracketRight', altKey: true }), 1)
-  assert.equal(isAltTabStepKey({ key: '[', code: 'BracketLeft', altKey: true, shiftKey: true }), null)
-  assert.equal(isAltShiftReopenTabKey({ key: 'T', code: 'KeyT', altKey: true, shiftKey: true }), true)
-  assert.equal(isAltShiftReopenTabKey({ key: 'ˇ', code: 'KeyT', altKey: true, shiftKey: true }), true)
-  assert.equal(isAltShiftReopenTabKey({ key: 't', code: 'KeyT', altKey: true }), false)
-  assert.equal(isAltShiftActivityKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }), true)
-  assert.equal(isAltShiftActivityKey({ key: 'Å', code: 'KeyA', altKey: true, shiftKey: true }), true)
-  assert.equal(isAltShiftActivityKey({ key: 'a', code: 'KeyA', altKey: true }), false)
-  assert.equal(isAltShiftActivityKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true, ctrlKey: true }), false)
-  assert.equal(isBareSlashSearchKey({ key: '/', code: 'Slash' }), true)
-  assert.equal(isBareSlashSearchKey({ key: '/', code: 'Slash', ctrlKey: true }), false)
-  assert.equal(isBareSlashSearchKey({ key: 'Process', code: 'Slash', keyCode: 229 }), false)
+  // Host navigation matchers
+  for (const [ev, expected] of [
+    [{ key: 'F6' }, 1], [{ key: 'F6', shiftKey: true }, -1], [{ key: 'F6', ctrlKey: true }, null], [{ key: 'F6', isComposing: true }, null],
+  ] as const) assert.equal(isFocusRegionCycleKey(ev), expected)
+  for (const [ev, expected] of [
+    [{ key: '[', code: 'BracketLeft', altKey: true }, -1], [{ key: '“', code: 'BracketLeft', altKey: true }, -1],
+    [{ key: ']', code: 'BracketRight', altKey: true }, 1], [{ key: '‘', code: 'BracketRight', altKey: true }, 1],
+    [{ key: '[', code: 'BracketLeft', altKey: true, shiftKey: true }, null],
+  ] as const) assert.equal(isAltTabStepKey(ev), expected)
+  for (const [ev, expected] of [
+    [{ key: 'T', code: 'KeyT', altKey: true, shiftKey: true }, true], [{ key: 'ˇ', code: 'KeyT', altKey: true, shiftKey: true }, true],
+    [{ key: 't', code: 'KeyT', altKey: true }, false],
+  ] as const) assert.equal(isAltShiftReopenTabKey(ev), expected)
+  for (const [ev, expected] of [
+    [{ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }, true], [{ key: 'Å', code: 'KeyA', altKey: true, shiftKey: true }, true],
+    [{ key: 'a', code: 'KeyA', altKey: true }, false], [{ key: 'A', code: 'KeyA', altKey: true, shiftKey: true, ctrlKey: true }, false],
+  ] as const) assert.equal(isAltShiftActivityKey(ev), expected)
+  assert.ok(isBareSlashSearchKey({ key: '/', code: 'Slash' }) && !isBareSlashSearchKey({ key: '/', code: 'Slash', ctrlKey: true }) && !isBareSlashSearchKey({ key: 'Process', code: 'Slash', keyCode: 229 }))
 
-  assert.equal(isSlashShortcutKey({ key: '/' }), true)
-  assert.equal(isSlashShortcutKey({ key: '、', code: 'Slash' }), true)
-  assert.equal(isSlashShortcutKey({ key: 'Process', code: 'Slash', keyCode: 229 }), true)
-  assert.equal(isSlashShortcutKey({ key: '/', isComposing: true }), false)
-  assert.equal(isSlashShortcutKey({ key: '、', code: 'Slash', keyCode: 229 }, { blockProcessKeyCode: true }), false)
-  assert.equal(isSlashShortcutKey({ key: 'k', code: 'KeyK' }), false)
+  for (const [ev, opts, expected] of [
+    [{ key: '/' }, undefined, true], [{ key: '、', code: 'Slash' }, undefined, true],
+    [{ key: 'Process', code: 'Slash', keyCode: 229 }, undefined, true], [{ key: '/', isComposing: true }, undefined, false],
+    [{ key: '、', code: 'Slash', keyCode: 229 }, { blockProcessKeyCode: true }, false], [{ key: 'k', code: 'KeyK' }, undefined, false],
+  ] as const) assert.equal(isSlashShortcutKey(ev, opts), expected)
+  for (const [ev, opts, expected] of [
+    [{ key: ';' }, undefined, true], [{ key: '；', code: 'Semicolon' }, undefined, true], [{ key: '；' }, undefined, true],
+    [{ key: 'Process', code: 'Semicolon', keyCode: 229 }, undefined, true], [{ key: ';', isComposing: true }, undefined, false],
+    [{ key: '；', code: 'Semicolon', keyCode: 229 }, { blockProcessKeyCode: true }, false], [{ key: '.', code: 'Period' }, undefined, false],
+  ] as const) assert.equal(isSemicolonShortcutKey(ev, opts), expected)
 
-  assert.equal(isSemicolonShortcutKey({ key: ';' }), true)
-  assert.equal(isSemicolonShortcutKey({ key: '；', code: 'Semicolon' }), true)
-  assert.equal(isSemicolonShortcutKey({ key: '；' }), true)
-  assert.equal(isSemicolonShortcutKey({ key: 'Process', code: 'Semicolon', keyCode: 229 }), true)
-  assert.equal(isSemicolonShortcutKey({ key: ';', isComposing: true }), false)
-  assert.equal(isSemicolonShortcutKey({ key: '；', code: 'Semicolon', keyCode: 229 }, { blockProcessKeyCode: true }), false)
-  assert.equal(isSemicolonShortcutKey({ key: '.', code: 'Period' }), false)
+  assert.ok(resolveShortcutKeyLower({ key: 'Process', code: 'KeyI', keyCode: 229 }) === 'i' && resolveShortcutKeyLower({ key: 'a', code: 'KeyQ' }) === 'a')
 
-  assert.equal(resolveShortcutKeyLower({ key: 'Process', code: 'KeyI', keyCode: 229 }), 'i')
-  assert.equal(resolveShortcutKeyLower({ key: 'a', code: 'KeyQ' }), 'a')
+  // Alt+Arrow & Alt+W
+  for (const [ids, cur, dir, exp] of [
+    [[], 7, 1, null], [[49, 43, 37], 43, 1, 37], [[49, 43, 37], 43, -1, 49],
+    [[49, 43, 37], 49, -1, null], [[49, 43, 37], 37, 1, null], [[49, 43, 37], undefined, 1, 49], [[49, 43, 37], 999, -1, 37],
+  ] as const) assert.equal(resolveAdjacentConversationId([...ids], cur, dir), exp)
+  for (const [ev, exp] of [
+    [{ key: 'w', altKey: true }, true], [{ key: 'W', altKey: true }, true], [{ key: '∑', code: 'KeyW', altKey: true }, true],
+    [{ key: 'w', ctrlKey: true }, false], [{ key: 'w', metaKey: true }, false],
+    [{ key: 'w', altKey: true, shiftKey: true }, false], [{ key: 'w', altKey: true, isComposing: true }, false],
+  ] as const) assert.equal(isAltCloseTabKey(ev), exp)
+  for (const [ev, exp] of [
+    [{ key: 'ArrowDown', altKey: true }, 'ArrowDown'], [{ key: 'ArrowUp', altKey: true, shiftKey: false }, 'ArrowUp'],
+    [{ key: 'ArrowUp', altKey: true, ctrlKey: true }, null], [{ key: 'ArrowUp', altKey: true, isComposing: true }, null],
+    [{ key: 'ArrowUp' }, null], [{ key: 'ArrowLeft', altKey: true }, null],
+  ] as const) assert.equal(isAltArrowConversationKey(ev), exp)
 
-  const testProfiles: Profile[] = [
-    { id: 'assistant', name: 'Assistant' },
-    { id: 'coder', name: 'Coder' },
+  // resolveNewTopicTarget + overlays + multiple profiles
+  const profiles: Profile[] = [
+    { id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' },
     { id: 'managed-disabled', name: 'Managed', managedByPlugin: 'ext:off' },
   ]
-  const testPlugins: PluginSummary[] = [
-    { id: 'ext:off', name: 'Off', version: '1.0.0', enabled: false, hooks: [], actions: [], tools: [] },
+  const plugins: PluginSummary[] = [{ id: 'ext:off', name: 'Off', version: '1.0.0', enabled: false, hooks: [], actions: [], tools: [] }]
+  const conversations: ConversationSummary[] = [
+    makeConv(10, { profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app', updatedAt: 500 }),
+    makeConv(11, { profileId: 'assistant', nodeId: 'local', cwd: '', updatedAt: 200 }),
+    makeConv(12, { profileId: 'coder', ownedBy: 'helmx', nodeId: 'remote-box', cwd: '/srv/auto', updatedAt: 900 }),
+    makeConv(13, { profileId: 'managed-disabled', ownedBy: 'human', cwd: '/srv/disabled', updatedAt: 300 }),
   ]
-  const testConvs: ConversationSummary[] = [
-    makeConversation(10, { profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app', updatedAt: 500 }),
-    makeConversation(11, { profileId: 'assistant', nodeId: 'local', cwd: '', updatedAt: 200 }),
-    makeConversation(12, { profileId: 'coder', ownedBy: 'helmx', nodeId: 'remote-box', cwd: '/srv/auto', updatedAt: 900 }),
-    makeConversation(13, { profileId: 'managed-disabled', ownedBy: 'human', cwd: '/srv/disabled', updatedAt: 300 }),
+  const standby: ResolvedTarget = { kind: 'agent', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app' }
+  const topicCases: Array<[ResolvedTarget, ResolvedTarget]> = [
+    [{ kind: 'conversation', conversationId: 10 }, standby],
+    [{ kind: 'conversation', conversationId: 11 }, { kind: 'agent', profileId: 'assistant' }],
+    [standby, standby],
+    [{ kind: 'overview' }, { kind: 'agent', profileId: 'coder' }],
+    [{ kind: 'conversation', conversationId: 12 }, { kind: 'agent', profileId: 'coder' }],
+    [{ kind: 'conversation', conversationId: 13 }, { kind: 'agent', profileId: 'coder' }],
   ]
-  assert.deepEqual(
-    resolveNewTopicTarget({
-      activeTarget: { kind: 'conversation', conversationId: 10 },
-      conversations: testConvs,
-      profiles: testProfiles,
-      plugins: testPlugins,
-      locale: 'en',
-    }),
-    { kind: 'agent', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app' },
-  )
-  assert.deepEqual(
-    resolveNewTopicTarget({
-      activeTarget: { kind: 'conversation', conversationId: 11 },
-      conversations: testConvs,
-      profiles: testProfiles,
-      plugins: testPlugins,
-      locale: 'en',
-    }),
-    { kind: 'agent', profileId: 'assistant' },
-  )
-  const standbyTarget: ResolvedTarget = { kind: 'agent', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app' }
-  assert.deepEqual(
-    resolveNewTopicTarget({
-      activeTarget: standbyTarget,
-      conversations: testConvs,
-      profiles: testProfiles,
-      plugins: testPlugins,
-      locale: 'en',
-    }),
-    standbyTarget,
-  )
-  assert.deepEqual(
-    resolveNewTopicTarget({
-      activeTarget: { kind: 'overview' },
-      conversations: testConvs,
-      profiles: testProfiles,
-      plugins: testPlugins,
-      locale: 'en',
-    }),
-    { kind: 'agent', profileId: 'coder' },
-  )
-  assert.deepEqual(
-    resolveNewTopicTarget({
-      activeTarget: { kind: 'conversation', conversationId: 12 },
-      conversations: testConvs,
-      profiles: testProfiles,
-      plugins: testPlugins,
-      locale: 'en',
-    }),
-    { kind: 'agent', profileId: 'coder' },
-  )
-  assert.deepEqual(
-    resolveNewTopicTarget({
-      activeTarget: { kind: 'conversation', conversationId: 13 },
-      conversations: testConvs,
-      profiles: testProfiles,
-      plugins: testPlugins,
-      locale: 'en',
-    }),
-    { kind: 'agent', profileId: 'coder' },
-  )
-  assert.deepEqual(
-    resolveNewTopicTarget({
-      activeTarget: { kind: 'overview' },
-      conversations: [],
-      profiles: [],
-      plugins: [],
-      locale: 'en',
-    }),
-    { kind: 'profiles' },
-  )
+  for (const [activeTarget, expected] of topicCases) {
+    assert.deepEqual(resolveNewTopicTarget({ activeTarget, conversations, profiles, plugins, locale: 'en' }), expected)
+  }
+  assert.deepEqual(resolveNewTopicTarget({ activeTarget: { kind: 'overview' }, conversations: [], profiles: [], plugins: [], locale: 'en' }), { kind: 'profiles' })
 
+  assert.ok(!isEditableShortcutTarget(null) && hasAnyOpenOverlay({ kind: 'command-palette' }, false) && hasAnyOpenOverlay(null, true) && !hasAnyOpenOverlay(null, false))
+  assert.equal(hasMultipleNewTopicProfiles([{ id: 'assistant', name: 'Assistant' }]), false)
+  assert.equal(hasMultipleNewTopicProfiles([{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }]), true)
+  assert.equal(hasMultipleNewTopicProfiles([{ id: 'assistant', name: 'Assistant' }, { id: 'managed', name: 'Managed', managedByPlugin: 'plugin:disabled' }], []), false)
+})
+
+test('buildShortcutCatalog: i18n, plugin commands, screen-scoped section, and completer triggers', () => {
+  const expectedNavIds = [
+    'nav:command-palette', 'nav:cycle-focus-region', 'nav:focus-search', 'nav:adjacent-conversation',
+    'nav:switch-tab', 'nav:new-topic', 'nav:close-tab', 'nav:reopen-tab', 'nav:exit-right-panel',
+    'nav:toggle-sidebar', 'nav:toggle-activity', 'nav:focus-mode', 'nav:open-shortcuts',
+  ]
+  const notesCmd = {
+    pluginId: 'ext:notes',
+    spec: { id: 'new-note', title: { en: 'New Note', 'zh-CN': '新建笔记' }, shortcut: 'N', screenIds: ['library'], target: 'command:new-note' },
+  }
   const catalogWithPlugin = buildShortcutCatalog({
     pluginCommands: [
-      {
-        pluginId: 'ext:alpha',
-        spec: {
-          id: 'toggle-alpha',
-          title: { en: 'Toggle Alpha mode', 'zh-CN': '切换 Alpha 模式' },
-          shortcut: 'Ctrl+.',
-          scope: { tags: ['restricted-tag'] },
-        },
-      },
-      {
-        pluginId: 'ext:beta',
-        spec: {
-          id: 'no-shortcut',
-          title: 'No Shortcut Command',
-        },
-      },
-      {
-        pluginId: 'ext:gamma',
-        spec: {
-          id: 'new-terminal',
-          title: { en: 'New Terminal', 'zh-CN': '新建终端' },
-          shortcut: 'Mod+Alt+T',
-        },
-      },
-      {
-        pluginId: 'ext:notes',
-        spec: {
-          id: 'new-note',
-          title: { en: 'New Note', 'zh-CN': '新建笔记' },
-          shortcut: 'N',
-          screenIds: ['library'],
-          target: 'command:new-note',
-        },
-      },
+      { pluginId: 'ext:alpha', spec: { id: 'toggle-alpha', title: { en: 'Toggle Alpha mode', 'zh-CN': '切换 Alpha 模式' }, shortcut: 'Ctrl+.', scope: { tags: ['restricted-tag'] } } },
+      { pluginId: 'ext:beta', spec: { id: 'no-shortcut', title: 'No Shortcut Command' } },
+      { pluginId: 'ext:gamma', spec: { id: 'new-terminal', title: { en: 'New Terminal', 'zh-CN': '新建终端' }, shortcut: 'Mod+Alt+T' } },
+      notesCmd,
     ],
     locale: 'en',
   })
   assert.deepEqual(catalogWithPlugin.map((s) => s.key), ['navigation', 'conversation', 'composer', 'lists'])
-  const navItemsEn = catalogWithPlugin.find((s) => s.key === 'navigation')?.items ?? []
-  assert.deepEqual(
-    navItemsEn.map((item) => item.id),
-    [
-      'nav:command-palette',
-      'nav:cycle-focus-region',
-      'nav:focus-search',
-      'nav:adjacent-conversation',
-      'nav:switch-tab',
-      'nav:new-topic',
-      'nav:close-tab',
-      'nav:reopen-tab',
-      'nav:exit-right-panel',
-      'nav:toggle-sidebar',
-      'nav:toggle-activity',
-      'nav:focus-mode',
-      'nav:open-shortcuts',
-      'plugin:ext:gamma/new-terminal',
-    ],
-  )
-  assert.equal(navItemsEn.find((i) => i.id === 'nav:adjacent-conversation')?.keys, 'Alt+↑ / Alt+↓')
-  assert.equal(navItemsEn.find((i) => i.id === 'nav:switch-tab')?.keys, 'Alt+[ / Alt+]')
-  assert.equal(navItemsEn.find((i) => i.id === 'nav:close-tab')?.keys, 'Alt+W')
-  assert.equal(navItemsEn.find((i) => i.id === 'nav:reopen-tab')?.keys, 'Alt+Shift+T')
-  assert.equal(navItemsEn.find((i) => i.id === 'nav:toggle-activity')?.keys, 'Alt+Shift+A')
-  assert.equal(navItemsEn.find((i) => i.id === 'nav:exit-right-panel')?.keys, 'Esc')
-  assert.equal(navItemsEn.some((item) => item.keys === 'Ctrl+Alt+T' && item.label === 'New Terminal'), true)
-  assert.equal(navItemsEn.some((item) => item.id === 'plugin:ext:notes/new-note'), false)
+  const navEn = catalogWithPlugin.find((s) => s.key === 'navigation')!.items
+  assert.deepEqual(navEn.map((i) => i.id), [...expectedNavIds, 'plugin:ext:gamma/new-terminal'])
+  for (const [id, keys] of [
+    ['nav:adjacent-conversation', 'Alt+↑ / Alt+↓'], ['nav:switch-tab', 'Alt+[ / Alt+]'], ['nav:close-tab', 'Alt+W'],
+    ['nav:reopen-tab', 'Alt+Shift+T'], ['nav:toggle-activity', 'Alt+Shift+A'], ['nav:exit-right-panel', 'Esc'],
+  ] as const) assert.equal(navEn.find((i) => i.id === id)?.keys, keys)
+  assert.ok(navEn.some((i) => i.keys === 'Ctrl+Alt+T' && i.label === 'New Terminal'))
+  assert.ok(!navEn.some((i) => i.id === 'plugin:ext:notes/new-note'))
 
-  // Screen-scoped plugin commands project into dedicated "Current view" section ONLY when activeTarget matches
-  const catalogOnNotesScreen = buildShortcutCatalog({
-    pluginCommands: [
-      {
-        pluginId: 'ext:notes',
-        spec: {
-          id: 'new-note',
-          title: { en: 'New Note', 'zh-CN': '新建笔记' },
-          shortcut: 'N',
-          screenIds: ['library'],
-          target: 'command:new-note',
-        },
-      },
-    ],
-    activeTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
-    locale: 'zh-CN',
+  const convEn = catalogWithPlugin.find((s) => s.key === 'conversation')!.items
+  const switchIdx = convEn.findIndex((i) => i.id === 'conv:switch-model')
+  const toggleIdx = convEn.findIndex((i) => i.id === 'conv:toggle-plus-menu')
+  assert.ok(switchIdx >= 0 && toggleIdx === switchIdx + 1)
+  assert.ok(convEn[toggleIdx]?.keys === 'Ctrl+;' && convEn[toggleIdx]?.label === 'Toggle attachments & actions menu')
+  assert.ok(convEn.some((i) => i.id === 'conv:toggle-outline') && convEn.some((i) => i.keys === 'Ctrl+.' && i.label === 'Toggle Alpha mode'))
+  assert.ok(!convEn.some((i) => i.keys === 'Ctrl+Alt+T') && !convEn.some((i) => i.label === 'No Shortcut Command'))
+
+  // Screen-scoped plugin command appears in "当前视图" ONLY on matching screen
+  const catalogOnNotes = buildShortcutCatalog({
+    pluginCommands: [notesCmd], activeTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }, locale: 'zh-CN',
   })
-  assert.deepEqual(catalogOnNotesScreen.map((s) => s.key), ['current-view', 'navigation', 'conversation', 'composer', 'lists'])
-  assert.equal(catalogOnNotesScreen[0]?.title, '当前视图')
-  assert.deepEqual(catalogOnNotesScreen[0]?.items.map((i) => [i.id, i.keys, i.label]), [
-    ['plugin:ext:notes/new-note', 'N', '新建笔记'],
-  ])
+  assert.deepEqual(catalogOnNotes.map((s) => s.key), ['current-view', 'navigation', 'conversation', 'composer', 'lists'])
+  assert.equal(catalogOnNotes[0]?.title, '当前视图')
+  assert.deepEqual(catalogOnNotes[0]?.items.map((i) => [i.id, i.keys, i.label]), [['plugin:ext:notes/new-note', 'N', '新建笔记']])
 
+  // zh-CN defaults + lists + composer completers
   const catalogZh = buildShortcutCatalog({ pluginCommands: [], locale: 'zh-CN' })
-  const navItemsZh = catalogZh.find((s) => s.key === 'navigation')?.items ?? []
-  assert.deepEqual(
-    navItemsZh.map((item) => item.id),
-    [
-      'nav:command-palette',
-      'nav:cycle-focus-region',
-      'nav:focus-search',
-      'nav:adjacent-conversation',
-      'nav:switch-tab',
-      'nav:new-topic',
-      'nav:close-tab',
-      'nav:reopen-tab',
-      'nav:exit-right-panel',
-      'nav:toggle-sidebar',
-      'nav:toggle-activity',
-      'nav:focus-mode',
-      'nav:open-shortcuts',
-    ],
-  )
-  assert.equal(navItemsZh.find((i) => i.id === 'nav:adjacent-conversation')?.label, '下一条 / 上一条会话')
-  assert.equal(navItemsZh.find((i) => i.id === 'nav:close-tab')?.label, '关闭当前标签页')
-  const listItemsZh = catalogZh.find((s) => s.key === 'lists')?.items ?? []
-  assert.deepEqual(
-    listItemsZh.map((item) => item.id),
-    ['lists:skip-to-main', 'lists:arrow-roving', 'lists:row-actions', 'lists:open-split', 'lists:timeline-scroll'],
-  )
-  assert.equal(listItemsZh[0]?.label, '跳到主内容（首个 Tab 停靠点）')
+  const navZh = catalogZh.find((s) => s.key === 'navigation')!.items
+  assert.deepEqual(navZh.map((i) => i.id), expectedNavIds)
+  assert.equal(navZh.find((i) => i.id === 'nav:adjacent-conversation')?.label, '下一条 / 上一条会话')
+  assert.equal(navZh.find((i) => i.id === 'nav:close-tab')?.label, '关闭当前标签页')
+  const listZh = catalogZh.find((s) => s.key === 'lists')!.items
+  assert.deepEqual(listZh.map((i) => i.id), ['lists:skip-to-main', 'lists:arrow-roving', 'lists:row-actions', 'lists:open-split', 'lists:timeline-scroll'])
+  assert.equal(listZh[0]?.label, '跳到主内容（首个 Tab 停靠点）')
+  const toggleZh = catalogZh.find((s) => s.key === 'conversation')!.items.find((i) => i.id === 'conv:toggle-plus-menu')
+  assert.ok(toggleZh?.keys === 'Ctrl+;' && toggleZh?.label === '展开 / 收起附件与操作菜单')
 
-  // Alt+Arrow prev/next conversation: display-order walk without wrap-around; entering from outside
-  // the working set lands on the first (ArrowDown) or last (ArrowUp) conversation.
-  assert.equal(resolveAdjacentConversationId([], 7, 1), null)
-  assert.equal(resolveAdjacentConversationId([49, 43, 37], 43, 1), 37)
-  assert.equal(resolveAdjacentConversationId([49, 43, 37], 43, -1), 49)
-  assert.equal(resolveAdjacentConversationId([49, 43, 37], 49, -1), null)
-  assert.equal(resolveAdjacentConversationId([49, 43, 37], 37, 1), null)
-  assert.equal(resolveAdjacentConversationId([49, 43, 37], undefined, 1), 49)
-  assert.equal(resolveAdjacentConversationId([49, 43, 37], 999, -1), 37)
-  assert.equal(isAltArrowConversationKey({ key: 'ArrowDown', altKey: true }), 'ArrowDown')
-  assert.equal(isAltCloseTabKey({ key: 'w', altKey: true }), true)
-  assert.equal(isAltCloseTabKey({ key: 'W', altKey: true }), true)
-  assert.equal(isAltCloseTabKey({ key: '∑', code: 'KeyW', altKey: true }), true)
-  assert.equal(isAltCloseTabKey({ key: 'w', ctrlKey: true }), false)
-  assert.equal(isAltCloseTabKey({ key: 'w', metaKey: true }), false)
-  assert.equal(isAltCloseTabKey({ key: 'w', altKey: true, shiftKey: true }), false)
-  assert.equal(isAltCloseTabKey({ key: 'w', altKey: true, isComposing: true }), false)
-  assert.equal(isAltArrowConversationKey({ key: 'ArrowUp', altKey: true, shiftKey: false }), 'ArrowUp')
-  assert.equal(isAltArrowConversationKey({ key: 'ArrowUp', altKey: true, ctrlKey: true }), null, 'other modifiers disqualify the chord')
-  assert.equal(isAltArrowConversationKey({ key: 'ArrowUp', altKey: true, isComposing: true }), null, 'IME composition never switches conversations')
-  assert.equal(isAltArrowConversationKey({ key: 'ArrowUp' }), null)
-  assert.equal(isAltArrowConversationKey({ key: 'ArrowLeft', altKey: true }), null)
-  const convItems = catalogWithPlugin.find((s) => s.key === 'conversation')?.items ?? []
-  const switchModelIdx = convItems.findIndex((item) => item.id === 'conv:switch-model')
-  const togglePlusIdx = convItems.findIndex((item) => item.id === 'conv:toggle-plus-menu')
-  assert.ok(switchModelIdx >= 0)
-  assert.equal(togglePlusIdx, switchModelIdx + 1, 'Ctrl+; must appear immediately after Ctrl+L in conversation shortcuts')
-  assert.equal(convItems[togglePlusIdx]?.keys, 'Ctrl+;')
-  assert.equal(convItems[togglePlusIdx]?.label, 'Toggle attachments & actions menu')
-  assert.equal(convItems.some((item) => item.id === 'conv:toggle-outline'), true)
-  assert.equal(convItems.some((item) => item.keys === 'Ctrl+.' && item.label === 'Toggle Alpha mode'), true)
-  assert.equal(convItems.some((item) => item.keys === 'Ctrl+Alt+T' && item.label === 'New Terminal'), false)
-  assert.equal(convItems.some((item) => item.label === 'No Shortcut Command'), false)
-
-  const convItemsZh = catalogZh.find((s) => s.key === 'conversation')?.items ?? []
-  const togglePlusZh = convItemsZh.find((item) => item.id === 'conv:toggle-plus-menu')
-  assert.equal(togglePlusZh?.keys, 'Ctrl+;')
-  assert.equal(togglePlusZh?.label, '展开 / 收起附件与操作菜单')
-
-  const catalogWithoutPlugin = buildShortcutCatalog({ pluginCommands: [], locale: 'en' })
-  const convItemsEmpty = catalogWithoutPlugin.find((s) => s.key === 'conversation')?.items ?? []
-  assert.equal(convItemsEmpty.some((item) => item.keys === 'Ctrl+.'), false)
-  const composerItemsNoMentions = catalogWithoutPlugin.find((s) => s.key === 'composer')?.items ?? []
-  assert.equal(composerItemsNoMentions.some((item) => item.id === 'composer:mentions'), false)
-
-  const catalogWithHashCompleter = buildShortcutCatalog({
-    pluginCommands: [],
-    composerCompleters: [
-      { pluginId: 'ext:tags', spec: { id: 'tags', label: 'Tags', trigger: '#', source: { kind: 'doc', name: 'tags', itemsField: 'items' } } },
-    ],
-    locale: 'en',
-  })
-  assert.equal(
-    (catalogWithHashCompleter.find((s) => s.key === 'composer')?.items ?? []).some((item) => item.id === 'composer:mentions'),
-    false,
-  )
-
-  const catalogWithMentionCompleter = buildShortcutCatalog({
-    pluginCommands: [],
-    composerCompleters: [
-      { pluginId: 'builtin:mentions', spec: { id: 'mentions', label: 'Mentions', trigger: '@', source: { kind: 'doc', name: 'catalog', itemsField: 'items' } } },
-    ],
-    locale: 'en',
-  })
-  assert.equal(
-    (catalogWithMentionCompleter.find((s) => s.key === 'composer')?.items ?? []).some((item) => item.id === 'composer:mentions'),
-    true,
-  )
-
-  assert.equal(isEditableShortcutTarget(null), false)
-  assert.equal(hasAnyOpenOverlay({ kind: 'command-palette' }, false), true)
-  assert.equal(hasAnyOpenOverlay(null, true), true)
-  assert.equal(hasAnyOpenOverlay(null, false), false)
-
-  assert.equal(hasMultipleNewTopicProfiles([{ id: 'assistant', name: 'Assistant' }]), false)
-  assert.equal(
-    hasMultipleNewTopicProfiles([
-      { id: 'assistant', name: 'Assistant' },
-      { id: 'coder', name: 'Coder' },
-    ]),
-    true,
-  )
-  assert.equal(
-    hasMultipleNewTopicProfiles(
-      [
-        { id: 'assistant', name: 'Assistant' },
-        { id: 'managed', name: 'Managed', managedByPlugin: 'plugin:disabled' },
-      ],
-      [],
-    ),
-    false,
-  )
+  const hasMentions = (completers?: Parameters<typeof buildShortcutCatalog>[0]['composerCompleters']) =>
+    buildShortcutCatalog({ pluginCommands: [], composerCompleters: completers, locale: 'en' })
+      .find((s) => s.key === 'composer')!.items.some((i) => i.id === 'composer:mentions')
+  assert.equal(buildShortcutCatalog({ pluginCommands: [], locale: 'en' }).find((s) => s.key === 'conversation')!.items.some((i) => i.keys === 'Ctrl+.'), false)
+  assert.equal(hasMentions(undefined), false)
+  assert.equal(hasMentions([{ pluginId: 'ext:tags', spec: { id: 'tags', label: 'Tags', trigger: '#', source: { kind: 'doc', name: 'tags', itemsField: 'items' } } }]), false)
+  assert.equal(hasMentions([{ pluginId: 'builtin:mentions', spec: { id: 'mentions', label: 'Mentions', trigger: '@', source: { kind: 'doc', name: 'catalog', itemsField: 'items' } } }]), true)
 })

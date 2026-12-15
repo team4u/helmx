@@ -1,484 +1,205 @@
-/**
- * Universal `<ModalDialog dockable>` workbench windowing tests (happy-dom + SSR):
- * zero-unmount transitions across modal/docked/minimized/fullscreen, overlayStack decoupling,
- * single-docked contention, headerActions vs windowControls, mobile touch restore, focus lifecycle.
- */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import React, { useState } from 'react'
 import { renderToString } from 'react-dom/server'
+import { actClick, actKey, actMouse, actPointer, actRender, assertIncludesAll, flushMacrotask, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
 import {
-  actClick,
-  actEvent,
-  actKey,
-  actRender,
-  flushMacrotask,
-  withMountedRoot,
-} from './helpers/dom-harness.js'
-import {
-  DEFAULT_MODAL_DOCK_RATIO,
-  KeepAliveBoundary,
-  MAX_MODAL_DOCK_RATIO,
-  MIN_MODAL_DOCK_RATIO,
-  ModalDialog,
-  ModalDockStageSlot,
-  ModalMinimizedBar,
-  ModalWindowProvider,
-  ModalWindowRegistry,
-  getOpenOverlayCount,
-  type ModalWindowMode,
+  DEFAULT_MODAL_DOCK_RATIO, KeepAliveBoundary, MAX_MODAL_DOCK_RATIO, MIN_MODAL_DOCK_RATIO,
+  ModalDialog, ModalDockStageSlot, ModalMinimizedBar, ModalWindowProvider, ModalWindowRegistry,
+  getOpenOverlayCount, type ModalWindowMode,
 } from '../src/index.js'
 
-const e = React.createElement
+const DOCK_BTN = 'button[aria-label="Dock to side"], button[aria-label="侧边停靠"]'
+const MIN_BTN = 'button[aria-label="Minimize"], button[aria-label="最小化"]'
+const FS_BTN = 'button[aria-label="Fullscreen"], button[aria-label="全屏"]'
+const EXIT_FS_BTN = 'button[aria-label="Exit fullscreen"], button[aria-label="退出全屏"]'
+const CLOSE_BTN = '.helmx-modal-header-actions > button[aria-label="Close"], .helmx-modal-header-actions > button[aria-label="关闭"]'
+const noop = () => {}
 
-function StatefulScrollableChild({ id }: { id: string }) {
+function StatefulChild({ id }: { id: string }) {
   const [count, setCount] = useState(0)
-  return e(
-    'div',
-    { id: `${id}-scroll`, style: { height: '120px', overflowY: 'auto' } },
-    e('button', { type: 'button', id: `${id}-inc`, onClick: () => setCount((c) => c + 1) }, `count:${count}`),
+  return (
+    <div id={`${id}-scroll`} style={{ height: '120px', overflowY: 'auto' }}>
+      <button type="button" id={`${id}-inc`} onClick={() => setCount((c) => c + 1)}>{`count:${count}`}</button>
+    </div>
   )
 }
 
-test('ModalDialog dockable SSR: renders cleanly without DOM or provider', () => {
-  const html = renderToString(
-    e(ModalDialog, {
-      open: true,
-      dockable: true,
-      inline: true,
-      onClose: () => {},
-      title: 'Architecture Spec',
-      size: 'lg',
-      children: e('p', null, 'Long document content'),
-    }),
+test('ModalDialog dockable SSR & DOM: modal/docked/minimized/fullscreen zero-unmount, scrollTop & overlayStack', async () => {
+  assertIncludesAll(
+    renderToString(<ModalDialog open dockable inline onClose={noop} title="Architecture Spec" size="lg"><p>Doc</p></ModalDialog>),
+    ['Architecture Spec', 'helmx-modal-window-controls', 'helmx-modal-backdrop'],
   )
-  assert.ok(html.includes('Architecture Spec'))
-  assert.ok(html.includes('helmx-modal-window-controls'))
-  assert.ok(html.includes('helmx-modal-backdrop'))
-})
 
-test('ModalDialog dockable DOM: modal/docked/minimized/fullscreen zero-unmount, scrollTop & overlayStack', async () => {
-  const registry = new ModalWindowRegistry({ canDock: true })
-  const observedModes: ModalWindowMode[] = []
-  let closeCalls = 0
-  let dockActivateCalls = 0
-
-  const renderHarness = (canDock = true) => (
-    <ModalWindowProvider registry={registry} canDock={canDock} onDockActivate={() => (dockActivateCalls += 1)}>
-      <div className="test-stage">
-        <ModalMinimizedBar />
-      </div>
-      <ModalDockStageSlot />
-      <ModalDialog
-        open
-        dockable
-        windowId="win-a"
-        size="lg"
-        title={<span className="inline-title">design-doc.md</span>}
-        icon="file-text"
-        onWindowModeChange={(mode) => observedModes.push(mode)}
-        onClose={() => (closeCalls += 1)}
-      >
-        <StatefulScrollableChild id="doc-a" />
-      </ModalDialog>
+  const reg = new ModalWindowRegistry({ canDock: true })
+  const modes: ModalWindowMode[] = []
+  let [closeCalls, dockActivates] = [0, 0]
+  const mk = (canDock = true) => (
+    <ModalWindowProvider registry={reg} canDock={canDock} onDockActivate={() => { dockActivates += 1 }}>
+      <div className="test-stage"><ModalMinimizedBar /></div><ModalDockStageSlot />
+      <ModalDialog open dockable windowId="win-a" size="lg" title={<span className="inline-title">design-doc.md</span>} icon="file-text"
+        onWindowModeChange={(m) => modes.push(m)} onClose={() => { closeCalls += 1 }}><StatefulChild id="doc-a" /></ModalDialog>
     </ModalWindowProvider>
   )
 
-  await withMountedRoot(renderHarness(true), async ({ rerender }) => {
-    assert.equal(getOpenOverlayCount(), 1)
-    assert.ok(document.querySelector('.helmx-modal-dock-stage') === null)
-    assert.ok(document.querySelector('.helmx-modal-minimized-bar') === null)
+  await withMountedRoot(mk(true), async ({ rerender }) => {
+    assert.ok(getOpenOverlayCount() === 1 && !document.querySelector('.helmx-modal-dock-stage') && !document.querySelector('.helmx-modal-minimized-bar'))
+    const [incBtn, scrollBox] = [mustQuery<HTMLButtonElement>(document, '#doc-a-inc'), mustQuery<HTMLDivElement>(document, '#doc-a-scroll')]
+    await actClick(incBtn); assert.equal(incBtn.textContent, 'count:1')
+    await actRender(() => { scrollBox.scrollTop = 280; scrollBox.dispatchEvent(new Event('scroll', { bubbles: false })) })
 
-    const incBtnBefore = document.getElementById('doc-a-inc') as HTMLButtonElement
-    const scrollBoxBefore = document.getElementById('doc-a-scroll') as HTMLDivElement
-    assert.ok(incBtnBefore !== null && scrollBoxBefore !== null)
+    await actClick(document.querySelector(DOCK_BTN))
+    const docked = mustQuery<HTMLElement>(document, '.helmx-modal-docked')
+    assert.ok(dockActivates === 1 && getOpenOverlayCount() === 0 && document.querySelector('.helmx-modal-dock-stage') !== null && docked.getAttribute('role') === 'complementary')
+    await actKey(docked, 'Escape'); await actPointer(document.body, 'pointerdown')
+    assert.ok(closeCalls === 0 && document.getElementById('doc-a-inc') === incBtn && incBtn.textContent === 'count:1' && scrollBox.scrollTop === 280)
 
-    await actClick(incBtnBefore)
-    assert.equal(incBtnBefore.textContent, 'count:1')
-    await actRender(() => {
-      scrollBoxBefore.scrollTop = 280
-      scrollBoxBefore.dispatchEvent(new Event('scroll', { bubbles: false }))
-    })
-
-    // Switch to docked mode
-    await actClick(document.querySelector('button[aria-label="Dock to side"], button[aria-label="侧边停靠"]'))
-    assert.equal(dockActivateCalls, 1)
-    assert.equal(getOpenOverlayCount(), 0)
-    assert.ok(document.querySelector('.helmx-modal-dock-stage') !== null)
-    const dockedSurface = document.querySelector<HTMLElement>('.helmx-modal-docked')!
-    assert.ok(dockedSurface !== null)
-    assert.equal(dockedSurface.getAttribute('role'), 'complementary')
-
-    await actKey(dockedSurface, 'Escape')
-    await actEvent(document.body, new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))
-    assert.equal(closeCalls, 0)
-    assert.ok(document.getElementById('doc-a-inc') === incBtnBefore)
-    assert.equal(incBtnBefore.textContent, 'count:1')
-    assert.equal(scrollBoxBefore.scrollTop, 280)
-
-    // Minimize -> restore preserves DOM identity & scrollTop
-    await actClick(document.querySelector('button[aria-label="Minimize"], button[aria-label="最小化"]'))
-    assert.equal(getOpenOverlayCount(), 0)
-    assert.ok(document.querySelector('.helmx-modal-dock-stage') === null)
-    const minBar = document.querySelector('.helmx-modal-minimized-bar')!
-    assert.ok(minBar !== null)
-    assert.equal(minBar.querySelectorAll('button button').length, 0)
-    const restoreBtn = minBar.querySelector<HTMLButtonElement>('.helmx-modal-minimized-restore')!
+    await actClick(document.querySelector(MIN_BTN))
+    const minBar = mustQuery(document, '.helmx-modal-minimized-bar')
+    const restoreBtn = mustQuery<HTMLButtonElement>(minBar, '.helmx-modal-minimized-restore')
+    assert.ok(getOpenOverlayCount() === 0 && !document.querySelector('.helmx-modal-dock-stage') && minBar.querySelectorAll('button button').length === 0)
     assert.match(restoreBtn.textContent ?? '', /design-doc\.md/)
 
     await actClick(restoreBtn)
-    assert.ok(document.querySelector('.helmx-modal-docked') !== null)
-    assert.ok(document.getElementById('doc-a-inc') === incBtnBefore)
-    assert.equal(incBtnBefore.textContent, 'count:1')
-    assert.equal(scrollBoxBefore.scrollTop, 280)
+    assert.ok(document.querySelector('.helmx-modal-docked') !== null && document.getElementById('doc-a-inc') === incBtn && incBtn.textContent === 'count:1' && scrollBox.scrollTop === 280)
 
-    // Responsive fallback canDock=false -> modal, then canDock=true -> docked
-    await rerender(renderHarness(false))
-    assert.ok(document.querySelector('.helmx-modal-dock-stage') === null)
-    assert.equal(getOpenOverlayCount(), 1)
-    assert.ok(document.getElementById('doc-a-inc') === incBtnBefore)
+    await rerender(mk(false))
+    assert.ok(!document.querySelector('.helmx-modal-dock-stage') && getOpenOverlayCount() === 1 && document.getElementById('doc-a-inc') === incBtn)
+    await rerender(mk(true)); assert.ok(document.querySelector('.helmx-modal-docked') !== null)
 
-    await rerender(renderHarness(true))
-    assert.ok(document.querySelector('.helmx-modal-docked') !== null)
+    const resizer = mustQuery<HTMLElement>(document, '.helmx-modal-dock-resizer')
+    await actKey(resizer, 'End'); assert.equal(reg.getSnapshot().dockRatio, MAX_MODAL_DOCK_RATIO)
+    await actKey(resizer, 'Home'); assert.equal(reg.getSnapshot().dockRatio, MIN_MODAL_DOCK_RATIO)
+    await actMouse(resizer, 'dblclick'); assert.equal(reg.getSnapshot().dockRatio, DEFAULT_MODAL_DOCK_RATIO)
 
-    // Keyboard & double-click resizing
-    const resizer = document.querySelector<HTMLElement>('.helmx-modal-dock-resizer')!
-    assert.ok(resizer !== null)
-    await actKey(resizer, 'End')
-    assert.equal(registry.getSnapshot().dockRatio, MAX_MODAL_DOCK_RATIO)
-    await actKey(resizer, 'Home')
-    assert.equal(registry.getSnapshot().dockRatio, MIN_MODAL_DOCK_RATIO)
-    await actEvent(resizer, new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
-    assert.equal(registry.getSnapshot().dockRatio, DEFAULT_MODAL_DOCK_RATIO)
-
-    // Fullscreen -> lg modal -> Escape dismisses
-    await actClick(document.querySelector('button[aria-label="Fullscreen"], button[aria-label="全屏"]'))
-    assert.ok(document.querySelector('.helmx-modal-fullscreen') !== null)
-    assert.equal(getOpenOverlayCount(), 1)
-
-    await actClick(document.querySelector('button[aria-label="Exit fullscreen"], button[aria-label="退出全屏"]'))
-    assert.ok(document.querySelector('.helmx-modal-lg') !== null)
-    assert.ok(
-      observedModes.includes('docked') &&
-        observedModes.includes('minimized') &&
-        observedModes.includes('fullscreen'),
-    )
-    await actKey(document.querySelector<HTMLElement>('.helmx-modal-lg')!, 'Escape')
-    assert.equal(closeCalls, 1)
+    await actClick(document.querySelector(FS_BTN))
+    assert.ok(document.querySelector('.helmx-modal-fullscreen') !== null && getOpenOverlayCount() === 1)
+    await actClick(document.querySelector(EXIT_FS_BTN))
+    const lgModal = mustQuery<HTMLElement>(document, '.helmx-modal-lg')
+    assert.ok(['docked', 'minimized', 'fullscreen'].every((m) => modes.includes(m as ModalWindowMode)))
+    await actKey(lgModal, 'Escape'); assert.equal(closeCalls, 1)
   })
 })
 
-test('ModalWindowRegistry single-docked contention: docking B parks A and restoring A swaps back', async () => {
-  const registry = new ModalWindowRegistry({ canDock: true })
+test('ModalWindowRegistry contention + headerActions/toolbar separation + split-pane docking opt-out', async () => {
+  const reg = new ModalWindowRegistry({ canDock: true })
   let closedB = 0
-
   await withMountedRoot(
-    <ModalWindowProvider registry={registry} canDock>
-      <ModalMinimizedBar />
-      <ModalDockStageSlot />
-      <ModalDialog open dockable windowId="win-1" defaultWindowMode="docked" title="overview.md" onClose={() => {}}>
-        <StatefulScrollableChild id="w1" />
-      </ModalDialog>
-      <ModalDialog
-        open
-        dockable
-        windowId="win-2"
-        title="mermaid-graph"
-        size="fullscreen"
-        onClose={() => (closedB += 1)}
-      >
-        <StatefulScrollableChild id="w2" />
-      </ModalDialog>
+    <ModalWindowProvider registry={reg} canDock><ModalMinimizedBar /><ModalDockStageSlot />
+      <ModalDialog open dockable windowId="win-1" defaultWindowMode="docked" title="overview.md" onClose={noop}><StatefulChild id="w1" /></ModalDialog>
+      <ModalDialog open dockable windowId="win-2" title="mermaid-graph" size="fullscreen" onClose={() => { closedB += 1 }}><StatefulChild id="w2" /></ModalDialog>
     </ModalWindowProvider>,
     async () => {
-      const w1Btn = document.getElementById('w1-inc')!
-      const w2Btn = document.getElementById('w2-inc')!
-      assert.equal(registry.getEntry('win-1')?.mode, 'docked')
-      assert.equal(registry.getEntry('win-2')?.mode, 'modal')
-
-      await actRender(() => registry.setMode('win-2', 'docked'))
-      assert.equal(registry.getEntry('win-2')?.mode, 'docked')
-      assert.equal(registry.getEntry('win-1')?.mode, 'minimized')
-      assert.equal(registry.getEntry('win-1')?.restoreMode, 'docked')
-
-      const restoreW1 = document.querySelector<HTMLButtonElement>('.helmx-modal-minimized-restore')!
+      const [w1Btn, w2Btn] = [mustQuery(document, '#w1-inc'), mustQuery(document, '#w2-inc')]
+      assert.deepEqual([reg.getEntry('win-1')?.mode, reg.getEntry('win-2')?.mode], ['docked', 'modal'])
+      await actRender(() => reg.setMode('win-2', 'docked'))
+      assert.deepEqual([reg.getEntry('win-2')?.mode, reg.getEntry('win-1')?.mode, reg.getEntry('win-1')?.restoreMode], ['docked', 'minimized', 'docked'])
+      const restoreW1 = mustQuery<HTMLButtonElement>(document, '.helmx-modal-minimized-restore')
       assert.match(restoreW1.textContent ?? '', /overview\.md/)
       await actClick(restoreW1)
-      assert.equal(registry.getEntry('win-1')?.mode, 'docked')
-      assert.equal(registry.getEntry('win-2')?.mode, 'minimized')
-      assert.ok(document.getElementById('w1-inc') === w1Btn)
-      assert.ok(document.getElementById('w2-inc') === w2Btn)
-
-      await actClick(document.querySelector('.helmx-modal-minimized-close'))
-      assert.equal(closedB, 1)
+      assert.deepEqual([reg.getEntry('win-1')?.mode, reg.getEntry('win-2')?.mode], ['docked', 'minimized'])
+      assert.ok(document.getElementById('w1-inc') === w1Btn && document.getElementById('w2-inc') === w2Btn)
+      await actClick(document.querySelector('.helmx-modal-minimized-close')); assert.equal(closedB, 1)
     },
   )
-})
 
-test('ModalDialog dockable separates headerActions from windowControls and renders toolbar slot', async () => {
-  const registry = new ModalWindowRegistry({ canDock: true })
   await withMountedRoot(
-    <ModalWindowProvider registry={registry} canDock>
-      <ModalDockStageSlot />
-      <ModalDialog
-        open
-        dockable
-        windowId="win-split"
-        defaultWindowMode="docked"
-        title="very-long-spec-name.md"
-        headerActions={
-          <button type="button" id="custom-header-tool">
-            Action
-          </button>
-        }
-        toolbar={<div id="custom-modal-toolbar">Toolbar</div>}
-        onClose={() => {}}
-      >
-        <div>Body</div>
-      </ModalDialog>
+    <ModalWindowProvider registry={new ModalWindowRegistry({ canDock: true })} canDock><ModalDockStageSlot />
+      <ModalDialog open dockable windowId="win-split" defaultWindowMode="docked" title="very-long-spec-name.md"
+        headerActions={<button type="button" id="custom-header-tool">Action</button>}
+        toolbar={<div id="custom-modal-toolbar">Toolbar</div>} onClose={noop}><div>Body</div></ModalDialog>
     </ModalWindowProvider>,
     () => {
-      const header = document.querySelector<HTMLElement>('.helmx-modal-header')!
-      const tools = document.querySelector<HTMLElement>('.helmx-modal-header-tools')!
-      const actions = document.querySelector<HTMLElement>('.helmx-modal-header-actions')!
-      const windowControls = document.querySelector<HTMLElement>('.helmx-modal-window-controls')!
-      const toolbar = document.querySelector<HTMLElement>('.helmx-modal-toolbar')!
-      const body = document.querySelector<HTMLElement>('.helmx-modal-body')!
-      const customTool = document.getElementById('custom-header-tool')
-      const closeBtn = document.querySelector<HTMLButtonElement>(
-        '.helmx-modal-header-actions > button[aria-label="Close"], ' +
-          '.helmx-modal-header-actions > button[aria-label="关闭"]',
-      )
+      const [header, tools, actions, toolbar, body] = ['.helmx-modal-header', '.helmx-modal-header-tools', '.helmx-modal-header-actions', '.helmx-modal-toolbar', '.helmx-modal-body'].map((s) => mustQuery(document, s)) as [Element, Element, Element, Element, Element]
+      const [customTool, closeBtn] = [document.getElementById('custom-header-tool'), document.querySelector<HTMLButtonElement>(CLOSE_BTN)]
+      assert.ok(header.classList.contains('helmx-modal-header-has-tools') && header.classList.contains('helmx-modal-header-has-actions'))
+      assert.ok(customTool !== null && tools.contains(customTool) && !actions.contains(customTool) && actions.contains(mustQuery(document, '.helmx-modal-window-controls')) && closeBtn !== null && actions.contains(closeBtn))
+      assert.ok(toolbar.contains(document.getElementById('custom-modal-toolbar')) && (header.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && (toolbar.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+    },
+  )
 
-      assert.ok(header && tools && actions && windowControls && toolbar && body)
-      assert.ok(header.classList.contains('helmx-modal-header-has-tools'))
-      assert.ok(header.classList.contains('helmx-modal-header-has-actions'))
-      assert.ok(customTool !== null && tools.contains(customTool) && !actions.contains(customTool))
-      assert.ok(actions.contains(windowControls))
-      assert.ok(closeBtn !== null && actions.contains(closeBtn))
-      assert.ok(toolbar.contains(document.getElementById('custom-modal-toolbar')))
-      assert.ok((header.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
-      assert.ok((toolbar.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+  let dockActivates = 0
+  const splitReg = new ModalWindowRegistry({ canDock: true, onDockActivate: () => { dockActivates += 1 } })
+  await withMountedRoot(
+    <ModalWindowProvider registry={splitReg} canDock onDockActivate={() => { dockActivates += 1 }}>
+      <div className="helmx-right-pane" data-helmx-panel="split">
+        <ModalDialog open dockable defaultWindowMode="docked" windowId="win-in-split" title="Split note" onClose={noop}><div>Diff</div></ModalDialog>
+      </div><ModalDockStageSlot />
+    </ModalWindowProvider>,
+    () => {
+      assert.ok(dockActivates === 0 && splitReg.getSnapshot().dockedEntry === null && splitReg.getEntry('win-in-split')?.mode === 'modal')
+      assert.ok(!document.querySelector('.helmx-modal-dock-stage') && document.querySelector('[data-window-mode="modal"]') !== null && !document.querySelector(DOCK_BTN))
     },
   )
 })
 
-test('ModalDialog dockable (mobile, canDock=false): shelf restore never closes as outside tap', async () => {
-  const registry = new ModalWindowRegistry({ canDock: false })
-  let closeCalls = 0
-
+test('ModalDialog dockable: mobile shelf restore, focus lifecycle, and KeepAliveBoundary state preservation', async () => {
+  const mobReg = new ModalWindowRegistry({ canDock: false })
+  let mobClose = 0
   await withMountedRoot(
-    <ModalWindowProvider registry={registry} canDock={false}>
-      <ModalMinimizedBar />
-      <ModalDialog
-        open
-        dockable
-        windowId="win-a"
-        size="fullscreen"
-        title="mermaid-preview"
-        onClose={() => (closeCalls += 1)}
-      >
-        <div id="preview-body">graph</div>
-      </ModalDialog>
+    <ModalWindowProvider registry={mobReg} canDock={false}><ModalMinimizedBar />
+      <ModalDialog open dockable windowId="win-a" size="fullscreen" title="mermaid-preview" onClose={() => { mobClose += 1 }}><div id="preview-body">graph</div></ModalDialog>
     </ModalWindowProvider>,
     async ({ host }) => {
-      await flushMacrotask(0)
-      assert.ok(document.querySelector('button[aria-label="Dock to side"], button[aria-label="侧边停靠"]') === null)
+      await flushMacrotask(0); assert.ok(document.querySelector(DOCK_BTN) === null)
       await actClick(document.querySelector('.helmx-modal-window-controls button'))
-      const frame = document.querySelector<HTMLElement>('[data-window-mode="minimized"]')!
-      assert.ok(frame !== null && frame.hasAttribute('hidden'))
-      assert.ok(document.querySelector('.helmx-modal-minimized-bar') !== null)
-
-      const restoreBtn = document.querySelector<HTMLButtonElement>('.helmx-modal-minimized-restore')!
-      // Replay browser touch order: pointerdown on pill -> restore() unmounts shelf -> deferred document click.
-      await actEvent(
-        restoreBtn,
-        new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'touch' }),
-      )
-      await actRender(() => registry.restore('win-a'))
-      assert.ok(restoreBtn.isConnected === false)
-      assert.ok(document.querySelector('.helmx-modal-minimized-bar') === null)
-
-      const standIn = document.createElement('span')
-      host.appendChild(standIn)
-      await actClick(standIn)
-      await flushMacrotask(0)
-
-      assert.equal(closeCalls, 0)
-      const restoredFrame = document.querySelector<HTMLElement>('[data-window-mode="modal"]')!
-      assert.ok(restoredFrame !== null && !restoredFrame.hasAttribute('hidden'))
-      assert.ok(document.getElementById('preview-body') !== null)
-      assert.ok(document.querySelector('.helmx-modal-minimized-bar') === null)
+      assert.ok(mustQuery(document, '[data-window-mode="minimized"]').hasAttribute('hidden') && document.querySelector('.helmx-modal-minimized-bar') !== null)
+      const restoreBtn = mustQuery<HTMLButtonElement>(document, '.helmx-modal-minimized-restore')
+      await actPointer(restoreBtn, 'pointerdown', { button: 0, pointerType: 'touch' })
+      await actRender(() => mobReg.restore('win-a'))
+      assert.ok(!restoreBtn.isConnected && !document.querySelector('.helmx-modal-minimized-bar'))
+      await actClick(host.appendChild(document.createElement('span'))); await flushMacrotask(0)
+      assert.ok(mobClose === 0 && !mustQuery(document, '[data-window-mode="modal"]').hasAttribute('hidden') && document.getElementById('preview-body') !== null && !document.querySelector('.helmx-modal-minimized-bar'))
     },
   )
-})
 
-test('ModalDialog dockable focus lifecycle: minimize/restore, Tab trap, IME Escape, closeFocus', async () => {
-  const registry = new ModalWindowRegistry({ canDock: true })
-  let closeCalls = 0
-  let closeAutoFocusCalls = 0
-
-  const renderHarness = (open: boolean) => (
-    <ModalWindowProvider registry={registry} canDock>
-      <main id="helmx-main" tabIndex={-1}>
-        <ModalMinimizedBar />
-        <ModalDialog
-          open={open}
-          dockable
-          windowId="win-focus"
-          title="Focus test"
-          onClose={() => (closeCalls += 1)}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault()
-            closeAutoFocusCalls += 1
-          }}
-        >
-          <div hidden>
-            <button type="button" id="hidden-btn">
-              Hidden
-            </button>
-          </div>
-          <details open>
-            <summary id="modal-summary">Summary toggle</summary>
-            <div id="modal-editable" contentEditable="true" suppressContentEditableWarning>
-              Editable
-            </div>
-          </details>
+  const focusReg = new ModalWindowRegistry({ canDock: true })
+  let [fClose, closeAutoFocus] = [0, 0]
+  const mkFocus = (open: boolean) => (
+    <ModalWindowProvider registry={focusReg} canDock>
+      <main id="helmx-main" tabIndex={-1}><ModalMinimizedBar />
+        <ModalDialog open={open} dockable windowId="win-focus" title="Focus test" onClose={() => { fClose += 1 }} onCloseAutoFocus={(ev) => { ev.preventDefault(); closeAutoFocus += 1 }}>
+          <div hidden><button type="button" id="hidden-btn">Hidden</button></div>
+          <details open><summary id="modal-summary">Summary</summary><div id="modal-editable" contentEditable="true" suppressContentEditableWarning>Editable</div></details>
         </ModalDialog>
       </main>
     </ModalWindowProvider>
   )
-
-  await withMountedRoot(renderHarness(true), async ({ rerender }) => {
-    const modalEl = document.querySelector<HTMLElement>('.helmx-modal[role="dialog"]')!
-    assert.ok(modalEl !== null && document.activeElement === modalEl)
-
-    await actKey(modalEl, 'Escape', { isComposing: true })
-    assert.equal(closeCalls, 0)
-
-    const editableEl = document.getElementById('modal-editable')!
-    const summaryEl = document.getElementById('modal-summary')!
-    const hiddenBtn = document.getElementById('hidden-btn')!
-    await actRender(() => modalEl.focus())
-    await actKey(modalEl, 'Tab', { shiftKey: true })
-    assert.ok(document.activeElement === editableEl)
-    assert.ok(document.activeElement !== hiddenBtn && summaryEl !== null)
-
-    const minBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Minimize"], button[aria-label="最小化"]',
-    )!
-    await actRender(() => minBtn.focus())
-    await actClick(minBtn)
-    const restoreBtn = document.querySelector<HTMLButtonElement>('[data-modal-restore-id="win-focus"]')!
-    assert.ok(restoreBtn !== null && document.activeElement === restoreBtn)
-
-    await actClick(restoreBtn)
+  await withMountedRoot(mkFocus(true), async ({ rerender }) => {
+    const modalEl = mustQuery<HTMLElement>(document, '.helmx-modal[role="dialog"]')
     assert.ok(document.activeElement === modalEl)
-
-    await rerender(renderHarness(false))
-    await flushMacrotask(10)
-    assert.ok(closeAutoFocusCalls >= 1)
+    await actKey(modalEl, 'Escape', { isComposing: true }); assert.equal(fClose, 0)
+    await actRender(() => modalEl.focus()); await actKey(modalEl, 'Tab', { shiftKey: true })
+    assert.ok(document.activeElement === document.getElementById('modal-editable') && document.activeElement !== document.getElementById('hidden-btn') && document.getElementById('modal-summary') !== null)
+    const minBtn = mustQuery<HTMLButtonElement>(document, MIN_BTN)
+    await actRender(() => minBtn.focus()); await actClick(minBtn)
+    const restoreBtn = mustQuery<HTMLButtonElement>(document, '[data-modal-restore-id="win-focus"]')
+    assert.ok(document.activeElement === restoreBtn)
+    await actClick(restoreBtn); assert.ok(document.activeElement === modalEl)
+    await rerender(mkFocus(false)); await flushMacrotask(10); assert.ok(closeAutoFocus >= 1)
   })
-})
 
-test('ModalDialog dockable preserves docked/fullscreen/minimized across KeepAliveBoundary hide/show and resets on true close', async () => {
-  const registry = new ModalWindowRegistry({ canDock: true })
-
-  const renderTree = (active: boolean, open: boolean) => (
-    <ModalWindowProvider registry={registry} canDock>
+  const kaReg = new ModalWindowRegistry({ canDock: true })
+  const mkKa = (active: boolean, open: boolean) => (
+    <ModalWindowProvider registry={kaReg} canDock>
       <div className="helmx-shell">
-        <KeepAliveBoundary active={active}>
-          <ModalDialog
-            open={open}
-            dockable
-            windowId="win-keepalive"
-            title="Keep-alive diff"
-            onClose={() => {}}
-          >
-            <div id="keepalive-body">Diff content</div>
-          </ModalDialog>
-        </KeepAliveBoundary>
-        <ModalDockStageSlot />
-        <ModalMinimizedBar />
+        <KeepAliveBoundary active={active}><ModalDialog open={open} dockable windowId="win-ka" title="Keep-alive diff" onClose={noop}><div id="ka-body">Diff</div></ModalDialog></KeepAliveBoundary>
+        <ModalDockStageSlot /><ModalMinimizedBar />
       </div>
     </ModalWindowProvider>
   )
-
-  await withMountedRoot(renderTree(true, true), async ({ rerender }) => {
-    // 1. Switch to docked
-    await actRender(() => registry.setMode('win-keepalive', 'docked'))
-    assert.equal(registry.getSnapshot().dockedEntry?.id, 'win-keepalive')
-    assert.ok(document.querySelector('.helmx-modal-dock-stage') !== null)
-
-    // 2. Simulate switching away to another workspace tab (<Activity mode="hidden">)
-    await rerender(renderTree(false, true))
-    assert.equal(registry.getSnapshot().dockedEntry, null)
-    assert.equal(registry.getSnapshot().entries.length, 0)
-    assert.ok(document.querySelector('.helmx-modal-dock-stage') === null)
-
-    // 3. Switch back (<Activity mode="visible">): must restore docked without resetting to modal
-    await rerender(renderTree(true, true))
-    assert.equal(registry.getSnapshot().dockedEntry?.id, 'win-keepalive')
-    assert.equal(registry.getEntry('win-keepalive')?.mode, 'docked')
-    assert.ok(document.querySelector('.helmx-modal-dock-stage') !== null)
-    assert.ok(document.querySelector('[data-window-mode="docked"]') !== null)
-
-    // 4. Minimize from docked, hide tab, wake tab: stays minimized and restores back to docked
-    await actRender(() => registry.setMode('win-keepalive', 'minimized'))
-    assert.equal(registry.getEntry('win-keepalive')?.mode, 'minimized')
-    assert.equal(registry.getEntry('win-keepalive')?.restoreMode, 'docked')
-    await rerender(renderTree(false, true))
-    assert.equal(registry.getSnapshot().entries.length, 0)
-    await rerender(renderTree(true, true))
-    assert.equal(registry.getEntry('win-keepalive')?.mode, 'minimized')
-    assert.equal(registry.getEntry('win-keepalive')?.restoreMode, 'docked')
-    await actRender(() => registry.restore('win-keepalive'))
-    assert.equal(registry.getEntry('win-keepalive')?.mode, 'docked')
-
-    // 5. True close (open=false -> open=true) resets back to defaultWindowMode ('modal')
-    await rerender(renderTree(true, false))
-    assert.equal(registry.getSnapshot().entries.length, 0)
-    await rerender(renderTree(true, true))
-    assert.equal(registry.getEntry('win-keepalive')?.mode, 'modal')
-    assert.equal(registry.getSnapshot().dockedEntry, null)
+  await withMountedRoot(mkKa(true, true), async ({ rerender }) => {
+    await actRender(() => kaReg.setMode('win-ka', 'docked'))
+    assert.ok(kaReg.getSnapshot().dockedEntry?.id === 'win-ka' && document.querySelector('.helmx-modal-dock-stage') !== null)
+    await rerender(mkKa(false, true)); assert.ok(kaReg.getSnapshot().dockedEntry === null && kaReg.getSnapshot().entries.length === 0 && !document.querySelector('.helmx-modal-dock-stage'))
+    await rerender(mkKa(true, true)); assert.ok(kaReg.getSnapshot().dockedEntry?.id === 'win-ka' && kaReg.getEntry('win-ka')?.mode === 'docked' && document.querySelector('[data-window-mode="docked"]') !== null)
+    await actRender(() => kaReg.setMode('win-ka', 'minimized'))
+    assert.deepEqual([kaReg.getEntry('win-ka')?.mode, kaReg.getEntry('win-ka')?.restoreMode], ['minimized', 'docked'])
+    await rerender(mkKa(false, true)); assert.equal(kaReg.getSnapshot().entries.length, 0)
+    await rerender(mkKa(true, true)); assert.deepEqual([kaReg.getEntry('win-ka')?.mode, kaReg.getEntry('win-ka')?.restoreMode], ['minimized', 'docked'])
+    await actRender(() => kaReg.restore('win-ka')); assert.equal(kaReg.getEntry('win-ka')?.mode, 'docked')
+    await rerender(mkKa(true, false)); assert.equal(kaReg.getSnapshot().entries.length, 0)
+    await rerender(mkKa(true, true)); assert.ok(kaReg.getEntry('win-ka')?.mode === 'modal' && kaReg.getSnapshot().dockedEntry === null)
   })
-})
-
-test('ModalDialog dockable inside .helmx-right-pane disables docking and never triggers onDockActivate', async () => {
-  let dockActivateCalls = 0
-  const registry = new ModalWindowRegistry({
-    canDock: true,
-    onDockActivate: () => {
-      dockActivateCalls += 1
-    },
-  })
-
-  await withMountedRoot(
-    <ModalWindowProvider registry={registry} canDock onDockActivate={() => { dockActivateCalls += 1 }}>
-      <div className="helmx-right-pane" data-helmx-panel="split">
-        <ModalDialog
-          open
-          dockable
-          defaultWindowMode="docked"
-          windowId="win-in-split"
-          title="Split note history"
-          onClose={() => {}}
-        >
-          <div>Diff inside split pane</div>
-        </ModalDialog>
-      </div>
-      <ModalDockStageSlot />
-    </ModalWindowProvider>,
-    async () => {
-      assert.equal(dockActivateCalls, 0)
-      assert.equal(registry.getSnapshot().dockedEntry, null)
-      assert.equal(registry.getEntry('win-in-split')?.mode, 'modal')
-      assert.ok(document.querySelector('.helmx-modal-dock-stage') === null)
-      assert.ok(document.querySelector('[data-window-mode="modal"]') !== null)
-      assert.ok(
-        document.querySelector('button[aria-label="Dock to side"], button[aria-label="侧边停靠"]') === null,
-      )
-    },
-  )
 })

@@ -10,6 +10,7 @@
  *   这里以结构化类型访问并做运行时守卫；store 内部改名时此处显式报错而非静默造假）；
  * - 动作函数不可覆写——真实 store 提供真实动作，用例经可观察状态断言行为。
  */
+import { createMemoryStorage } from '@helmx/test-kit/dom'
 import {
   UI_STATE_STORAGE_PREFIX,
   UiStateStore,
@@ -37,24 +38,7 @@ export { HelmxExternalStoreContext }
 
 /** Create an isolated in-memory Storage implementation for `UiStateStore` unit tests. */
 export function createMemoryUiStateStorage(): UiStateStorageLike {
-  const map = new Map<string, string>()
-  return {
-    get length() {
-      return map.size
-    },
-    key(index: number) {
-      return Array.from(map.keys())[index] ?? null
-    },
-    getItem(key: string) {
-      return map.get(key) ?? null
-    },
-    setItem(key: string, value: string) {
-      map.set(key, value)
-    },
-    removeItem(key: string) {
-      map.delete(key)
-    },
-  }
+  return createMemoryStorage()
 }
 
 /** Clear all `UiStateStore` keys (`helmx:state:v1:*`) from browser Web Storage when available. */
@@ -107,13 +91,33 @@ const domResetCallbacks = (globalThis as { __helmxDomResetCallbacks?: Set<() => 
 domResetCallbacks?.add(disposeTestStores)
 
 /** 状态覆写面：沿用历史字段名；groupedUi 由 store 从 uiContributions 派生（与生产同链路），
- * 动作函数不可覆写（真实 store 提供真实动作）——类型层显式排除，避免静默丢弃。 */
+ * `actionOverrides` 允许按需覆写特定动作桩（亦可经 `stubStoreActions`），避免各测试散落 `as unknown as`。 */
 export type TestStoreOverrides = Omit<
   Partial<HelmxStoreValue>,
   'groupedUi' | 'workspaceTabs' | keyof HelmxStoreActions
 > & {
   modelDefaults?: CatalogSlice['modelDefaults']
   uiState?: UiStateStore
+  actionOverrides?: Partial<HelmxStoreActions>
+}
+
+/** 类型安全覆写 `store.actions` 指定键并返回还原函数，消除测试内联 `as unknown as` 强转。 */
+export function stubStoreActions(
+  store: HelmxExternalStore,
+  overrides: Partial<HelmxStoreActions>,
+): () => void {
+  const actions = store.actions as unknown as Record<string, unknown>
+  const previous = new Map<string, unknown>()
+  for (const [key, fn] of Object.entries(overrides)) {
+    if (fn === undefined) continue
+    previous.set(key, actions[key])
+    actions[key] = fn
+  }
+  return () => {
+    for (const [key, orig] of previous) {
+      actions[key] = orig
+    }
+  }
 }
 
 /** HelmxExternalStore 的内部补丁面（仅测试水合使用）。 */
@@ -148,6 +152,7 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     workbenchOpen, workbenchTab, activeModal, highlightedEntry, searchFocusAnchor,
     notices,
     uiState,
+    actionOverrides,
   } = overrides
 
   const initialRightStage =
@@ -243,6 +248,9 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     if (loadErrors !== undefined) store.setLoadErrors(loadErrors)
     if (notices !== undefined) hydrate.setNotices(notices)
   })
+  if (actionOverrides !== undefined) {
+    stubStoreActions(store, actionOverrides)
+  }
   activeTestStores.add(store)
   const origDispose = store.dispose.bind(store)
   store.dispose = () => {

@@ -1,71 +1,31 @@
 /**
- * 产物预览语法高亮语言推导测试：文件名后缀优先、mimeType 兜底、
- * 无法识别返回空串（回退普通代码样式，不猜造语言）。
+ * 产物预览语法高亮语言推导测试：文件名后缀优先、mimeType 兜底、未知返回空串。
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { detectLanguage, languageFromFilename, languageFromMime } from '../src/conversation/code-language.js'
 
-test('languageFromFilename 按后缀推导语言', () => {
-  assert.equal(languageFromFilename('index.ts'), 'typescript')
-  assert.equal(languageFromFilename('App.TSX'), 'typescript')
-  assert.equal(languageFromFilename('main.mjs'), 'javascript')
-  assert.equal(languageFromFilename('config.cjs'), 'javascript')
-  assert.equal(languageFromFilename('data.json'), 'json')
-  assert.equal(languageFromFilename('run.py'), 'python')
-  assert.equal(languageFromFilename('deploy.sh'), 'bash')
-  assert.equal(languageFromFilename('style.css'), 'css')
-  assert.equal(languageFromFilename('theme.scss'), 'scss')
-  assert.equal(languageFromFilename('page.html'), 'xml')
-  assert.equal(languageFromFilename('feed.xml'), 'xml')
-  assert.equal(languageFromFilename('query.sql'), 'sql')
-  assert.equal(languageFromFilename('ci.yaml'), 'yaml')
-  assert.equal(languageFromFilename('ci.YML'), 'yaml')
-  assert.equal(languageFromFilename('pyproject.toml'), 'ini')
-  assert.equal(languageFromFilename('README.md'), 'markdown')
-  assert.equal(languageFromFilename('notes.markdown'), 'markdown')
-  assert.equal(languageFromFilename('lib.rs'), 'rust')
-  assert.equal(languageFromFilename('main.go'), 'go')
-  assert.equal(languageFromFilename('changes.diff'), 'diff')
-  assert.equal(languageFromFilename('x.patch'), 'diff')
-  assert.equal(languageFromFilename('Makefile'), 'makefile')
-  assert.equal(languageFromFilename('CMakeLists.txt'), 'cmake')
-  assert.equal(languageFromFilename('schema.graphql'), 'graphql')
-  assert.equal(languageFromFilename('main.dart'), 'dart')
-  assert.equal(languageFromFilename('router.ex'), 'elixir')
-  assert.equal(languageFromFilename('build.gradle'), 'groovy')
-  assert.equal(languageFromFilename('flake.nix'), 'nix')
-  assert.equal(languageFromFilename('Main.scala'), 'scala')
-})
+test('languageFromFilename / languageFromMime / detectLanguage', () => {
+  for (const [name, expected] of [
+    ['index.ts', 'typescript'], ['App.TSX', 'typescript'], ['main.mjs', 'javascript'], ['config.cjs', 'javascript'],
+    ['data.json', 'json'], ['run.py', 'python'], ['deploy.sh', 'bash'], ['style.css', 'css'], ['theme.scss', 'scss'],
+    ['page.html', 'xml'], ['feed.xml', 'xml'], ['query.sql', 'sql'], ['ci.yaml', 'yaml'], ['ci.YML', 'yaml'],
+    ['pyproject.toml', 'ini'], ['README.md', 'markdown'], ['notes.markdown', 'markdown'], ['lib.rs', 'rust'],
+    ['main.go', 'go'], ['changes.diff', 'diff'], ['x.patch', 'diff'], ['Makefile', 'makefile'], ['CMakeLists.txt', 'cmake'],
+    ['schema.graphql', 'graphql'], ['main.dart', 'dart'], ['router.ex', 'elixir'], ['build.gradle', 'groovy'],
+    ['flake.nix', 'nix'], ['Main.scala', 'scala'],
+    ['binary', ''], ['archive.tar', ''], ['.dotfile', ''], ['trailing.', ''], [undefined, ''],
+  ] as const) assert.equal(languageFromFilename(name), expected)
 
-test('languageFromFilename 无法识别时返回空串', () => {
-  assert.equal(languageFromFilename('binary'), '')
-  assert.equal(languageFromFilename('archive.tar'), '')
-  assert.equal(languageFromFilename('.dotfile'), '')
-  assert.equal(languageFromFilename('trailing.'), '')
-  assert.equal(languageFromFilename(undefined), '')
-})
+  for (const [mime, expected] of [
+    ['text/markdown; charset=utf-8', 'markdown'], ['application/json', 'json'], ['Application/JSON', 'json'],
+    ['application/javascript', 'javascript'], ['application/x-sh', 'bash'], ['application/x-yaml', 'yaml'],
+    ['text/css', 'css'], ['text/html', 'xml'], ['application/xml', 'xml'], ['text/x-diff', 'diff'],
+    ['text/plain', ''], ['', ''], [undefined, ''],
+  ] as const) assert.equal(languageFromMime(mime), expected)
 
-test('languageFromMime 按 mimeType 推导语言（容忍参数与大小写）', () => {
-  assert.equal(languageFromMime('text/markdown; charset=utf-8'), 'markdown')
-  assert.equal(languageFromMime('application/json'), 'json')
-  assert.equal(languageFromMime('Application/JSON'), 'json')
-  assert.equal(languageFromMime('application/javascript'), 'javascript')
-  assert.equal(languageFromMime('application/x-sh'), 'bash')
-  assert.equal(languageFromMime('application/x-yaml'), 'yaml')
-  assert.equal(languageFromMime('text/css'), 'css')
-  assert.equal(languageFromMime('text/html'), 'xml')
-  assert.equal(languageFromMime('application/xml'), 'xml')
-  assert.equal(languageFromMime('text/x-diff'), 'diff')
-  assert.equal(languageFromMime('text/plain'), '')
-  assert.equal(languageFromMime(''), '')
-  assert.equal(languageFromMime(undefined), '')
-})
-
-test('detectLanguage 后缀优先、mimeType 兜底', () => {
-  assert.equal(detectLanguage('script.ts', 'text/plain'), 'typescript')
-  assert.equal(detectLanguage('blob', 'application/json'), 'json')
-  assert.equal(detectLanguage(undefined, 'application/json'), 'json')
-  assert.equal(detectLanguage('archive.bin', 'application/octet-stream'), '')
-  assert.equal(detectLanguage(undefined, undefined), '')
+  for (const [name, mime, expected] of [
+    ['script.ts', 'text/plain', 'typescript'], ['blob', 'application/json', 'json'],
+    [undefined, 'application/json', 'json'], ['archive.bin', 'application/octet-stream', ''], [undefined, undefined, ''],
+  ] as const) assert.equal(detectLanguage(name, mime), expected)
 })

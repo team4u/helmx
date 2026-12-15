@@ -10,332 +10,174 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import { TooltipProvider, useContextMenuTrigger } from '@helmx/ui'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { hasConversationRowActions } from '../src/overview/conversation-item-model.js'
-import {
-  actClick,
-  actKey,
-  ensureHappyDom,
-  flushMacrotask,
-  flushMicrotasks,
-  mountDomRoot,
-  waitForCondition,
-  withMountedRoot,
-} from './helpers/dom-harness.js'
+import { actClick, actKey, ensureHappyDom, flushMacrotask, flushMicrotasks, makeRect, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred } from './helpers/fixtures.js'
-import {
-  batchScenarioStore,
-  cardById,
-  conv,
-  disposeOverviewTestEnv,
-  installConversationMutationStub,
-  mountOverview,
-  overviewSettle,
-  overviewStore,
-} from './helpers/overview-harness.js'
+import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, installConversationMutationStub, mountOverview, overviewSettle, overviewStore } from './helpers/overview-harness.js'
 
 ensureHappyDom()
 const e = React.createElement
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
-const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
 const { useHelmxStore } = await import('../src/lib/store-context.js')
 const { SidebarConversationList } = await import('../src/shell/SidebarConversationList.js')
 const { ConversationRowActionsMenu } = await import('../src/ui/ConversationRowActionsMenu.js')
 
 const EMPTY_VIEWED = new Set<number>()
-function ConnectedSidebarConversationList(): React.ReactNode {
-  return e(
-    SidebarConversationList,
-    { store: useHelmxStore(), background: new Map(), viewedConversationIds: EMPTY_VIEWED },
-  )
-}
+const ConnectedSidebarList = () => e(SidebarConversationList, { store: useHelmxStore(), background: new Map(), viewedConversationIds: EMPTY_VIEWED })
 
-const menuItemsInDom = (): HTMLElement[] => [
-  ...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]'),
-]
-const menuLabelsInDom = (): string[] =>
-  menuItemsInDom().map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
-
-const rightClick = async (target: Element, init: MouseEventInit = {}): Promise<MouseEvent> => {
-  const ev = new MouseEvent(
-    'contextmenu',
-    { bubbles: true, cancelable: true, button: 2, clientX: 88, clientY: 64, ...init },
-  )
-  await act(async () => target.dispatchEvent(ev))
-  await flushMicrotasks()
-  return ev
+const menuItems = () => [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
+const menuLabels = () => menuItems().map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
+const menuCount = () => document.body.querySelectorAll('[role="menu"]').length
+const rightClick = async (target: Element, init: MouseEventInit = {}) => {
+  const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 88, clientY: 64, ...init })
+  await act(async () => target.dispatchEvent(ev)); await flushMicrotasks(); return ev
 }
-const openMoreMenu = async (row: Element): Promise<void> => {
-  const moreBtn = row.querySelector<HTMLButtonElement>('.nav-item-row-actions button[aria-haspopup="menu"]')!
-  assert.ok(moreBtn !== null)
-  await act(async () => moreBtn.dispatchEvent(new PointerEvent(
-    'pointerdown',
-    { button: 0, bubbles: true, cancelable: true },
-  )))
+const openMoreMenu = async (row: Element) => {
+  const btn = row.querySelector<HTMLButtonElement>('.nav-item-row-actions button[aria-haspopup="menu"]')!
+  await act(async () => btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })))
   await flushMicrotasks()
 }
-async function dismissOpenMenu(): Promise<void> {
+const dismissMenu = async () => {
   const menu = document.body.querySelector<HTMLElement>('[role="menu"]')
-  if (menu === null) return
+  if (!menu) return
   await actKey(menu, 'Escape')
   await waitForCondition(() => document.body.querySelector('[role="menu"]') === null)
   await flushMacrotask(0)
 }
-
-async function withSidebarList(
-  conversations: ConversationSummary[],
-  fn: (ctx: { store: ReturnType<typeof overviewStore>; container: HTMLElement }) => Promise<void>,
-): Promise<void> {
-  const store = overviewStore({
-    conversations,
-    primaryTarget: { kind: 'conversation', conversationId: conversations[0]?.id ?? 1 },
-  })
-  await withMountedRoot(
-    e(HostStoreProviders, { value: store }, e(TooltipProvider, null, e(ConnectedSidebarConversationList))),
-    ({ container }) => fn({ store, container }),
-  )
+async function withSidebarList(conversations: ConversationSummary[], fn: (ctx: { store: ReturnType<typeof overviewStore>; container: HTMLElement }) => Promise<void>) {
+  const store = overviewStore({ conversations, primaryTarget: { kind: 'conversation', conversationId: conversations[0]?.id ?? 1 } })
+  await withMountedRoot(e(HostStoreProviders, { value: store }, e(TooltipProvider, null, e(ConnectedSidebarList))), ({ container }) => fn({ store, container }))
 }
 
-afterEach(() => {
-  disposeOverviewTestEnv()
-})
+afterEach(() => disposeOverviewTestEnv())
 
-test('SidebarConversationList: root & descendant rows open isolated context menus, share state with ···, and restore focus cleanly', async () => {
+test('SidebarConversationList: root/descendant menus, shared ··· state, delete dialog, loading state, and input/selection/Shift+F10/batch guards', async () => {
   const stub = installConversationMutationStub()
   try {
     await withSidebarList(
-      [
-        conv({ id: 1, title: '根会话 A', createdAt: 9000, updatedAt: 9000 }),
-        conv({
-          id: 11,
-          parentConversationId: 1,
-          title: '子代理 Alpha',
-          status: 'blocked',
-          createdAt: 9100,
-          updatedAt: 9200,
-        }),
-      ],
+      [conv({ id: 1, title: '根会话 A', createdAt: 9000, updatedAt: 9000 }), conv({ id: 11, parentConversationId: 1, title: '子代理 Alpha', status: 'blocked', createdAt: 9100, updatedAt: 9200 })],
       async ({ store, container }) => {
         const rootBtn = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="根会话 A"]')!
         const rootRow = rootBtn.closest<HTMLElement>('.nav-item.sidebar-overview-item')!
-        const descBtn =
-          container.querySelector<HTMLButtonElement>('.sidebar-overview-descendant button.nav-open[title="子代理 Alpha"]')!
-        const descRow = descBtn.closest<HTMLElement>('.nav-item.sidebar-overview-descendant')!
-        assert.ok(rootBtn && rootRow && descBtn && descRow)
+        const descRow = container.querySelector<HTMLButtonElement>('.sidebar-overview-descendant button.nav-open[title="子代理 Alpha"]')!.closest<HTMLElement>('.nav-item.sidebar-overview-descendant')!
 
-        const rootCtx = await rightClick(rootRow)
-        assert.equal(rootCtx.defaultPrevented, true)
-        assert.equal(rootRow.getAttribute('data-context-menu-open'), 'true')
-        assert.equal(descRow.getAttribute('data-context-menu-open'), null)
-        for (const label of ['Open in right panel', 'Archive conversation', 'Delete conversation']) {
-          assert.ok(menuLabelsInDom().includes(label))
-        }
-        await dismissOpenMenu()
-        assert.equal(rootRow.getAttribute('data-context-menu-open'), null)
-        assert.ok(document.activeElement === rootBtn)
+        assert.equal((await rightClick(rootRow)).defaultPrevented, true)
+        assert.ok(rootRow.getAttribute('data-context-menu-open') === 'true' && descRow.getAttribute('data-context-menu-open') === null)
+        for (const l of ['Open in right panel', 'Archive conversation', 'Delete conversation']) assert.ok(menuLabels().includes(l))
+        await dismissMenu()
+        assert.ok(rootRow.getAttribute('data-context-menu-open') === null && document.activeElement === rootBtn)
 
-        const descCtx = await rightClick(descRow, { clientX: 96, clientY: 112 })
-        assert.equal(descCtx.defaultPrevented, true)
-        assert.equal(descRow.getAttribute('data-context-menu-open'), 'true')
-        assert.equal(rootRow.getAttribute('data-context-menu-open'), null)
-        assert.ok(menuLabelsInDom().includes('Open in right panel'))
-        assert.equal(menuLabelsInDom().includes('Archive conversation'), false)
-        await actClick(menuItemsInDom().find((el) => el.textContent?.includes('Open in right panel'))!)
-        await flushMacrotask(0)
+        assert.equal((await rightClick(descRow, { clientX: 96, clientY: 112 })).defaultPrevented, true)
+        assert.ok(descRow.getAttribute('data-context-menu-open') === 'true' && menuLabels().includes('Open in right panel') && !menuLabels().includes('Archive conversation'))
+        await actClick(menuItems().find((el) => el.textContent?.includes('Open in right panel'))!); await flushMacrotask(0)
         assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 11 })
 
-        await openMoreMenu(rootRow)
-        assert.equal(document.body.querySelectorAll('[role="menu"]').length, 1)
+        await openMoreMenu(rootRow); assert.equal(menuCount(), 1)
         await rightClick(rootRow, { clientX: 120, clientY: 80 })
-        assert.equal(document.body.querySelectorAll('[role="menu"]').length, 1)
-        assert.equal(rootRow.getAttribute('data-context-menu-open'), 'true')
+        assert.ok(menuCount() === 1 && rootRow.getAttribute('data-context-menu-open') === 'true')
 
-        await actClick(menuItemsInDom().find((el) => el.textContent?.includes('Delete conversation'))!)
-        await flushMacrotask(0)
-        const alertDialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!
-        assert.ok(alertDialog !== null && document.activeElement !== rootBtn)
-
-        const dialogCtx = await rightClick(alertDialog, { clientX: 200, clientY: 200 })
-        assert.equal(dialogCtx.defaultPrevented, false)
-        assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
-
-        await actClick([...alertDialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Delete conversation')!)
-        await overviewSettle()
-        assert.deepEqual(stub.deletes, [1])
+        await actClick(menuItems().find((el) => el.textContent?.includes('Delete conversation'))!); await flushMacrotask(0)
+        const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!
+        assert.ok(dialog && document.activeElement !== rootBtn)
+        assert.ok(!(await rightClick(dialog, { clientX: 200, clientY: 200 })).defaultPrevented && menuCount() === 0)
+        await actClick([...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Delete conversation')!)
+        await overviewSettle(); assert.deepEqual(stub.deletes, [1])
       },
     )
-  } finally {
-    stub.restore()
-  }
-})
+  } finally { stub.restore() }
 
-test('SidebarConversationList: shared archiving loading state across right-click and ··· menu', async () => {
+  // Shared archiving loading state across right-click and ··· menu
   const patchGate = deferred<Response>()
   const patches: Array<{ url: string; tags?: string[] }> = []
-  await withFetchStub(
-    async (input, init) => {
-      const url = String(input)
-      if (/^\/api\/conversations\/\d+$/.test(url) && init?.method === 'PATCH') {
-        const body = init.body === undefined ? {} : (JSON.parse(String(init.body)) as { tags?: string[] })
-        patches.push({ url, tags: body.tags })
-        return patchGate.promise
-      }
-      return jsonOk({})
-    },
-    async () => {
-      await withSidebarList([conv({
-        id: 5,
-        title: '待归档会话',
-        createdAt: 9000,
-        updatedAt: 9000,
-      })], async ({ container }) => {
-        const rootRow = container
-          .querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="待归档会话"]')!
-          .closest<HTMLElement>('.nav-item.sidebar-overview-item')!
-        await rightClick(rootRow, { clientX: 60, clientY: 50 })
-        await actClick(menuItemsInDom().find((el) => el.textContent?.includes('Archive conversation'))!)
-        await flushMacrotask(0)
-        assert.equal(patches.length, 1)
-        assert.ok(patches[0]?.tags?.includes(ARCHIVED_TAG))
+  await withFetchStub(async (input, init) => {
+    const url = String(input)
+    if (/^\/api\/conversations\/\d+$/.test(url) && init?.method === 'PATCH') {
+      patches.push({ url, tags: init.body ? (JSON.parse(String(init.body)) as { tags?: string[] }).tags : undefined })
+      return patchGate.promise
+    }
+    return jsonOk({})
+  }, async () => {
+    await withSidebarList([conv({ id: 5, title: '待归档会话', createdAt: 9000, updatedAt: 9000 })], async ({ container }) => {
+      const rootRow = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="待归档会话"]')!.closest<HTMLElement>('.nav-item.sidebar-overview-item')!
+      await rightClick(rootRow, { clientX: 60, clientY: 50 })
+      await actClick(menuItems().find((el) => el.textContent?.includes('Archive conversation'))!); await flushMacrotask(0)
+      assert.ok(patches.length === 1 && patches[0]?.tags?.includes(ARCHIVED_TAG))
+      await openMoreMenu(rootRow)
+      assert.equal(menuItems().find((el) => el.textContent?.includes('Archive conversation'))!.getAttribute('aria-disabled'), 'true')
+      await act(async () => patchGate.resolve(jsonOk({ id: 5, tags: [ARCHIVED_TAG] })))
+      await overviewSettle(); await flushMacrotask(0); assert.equal(menuCount(), 0)
+    })
+  })
 
-        await openMoreMenu(rootRow)
-        const loadingItem = menuItemsInDom().find((el) => el.textContent?.includes('Archive conversation'))!
-        assert.equal(loadingItem.getAttribute('aria-disabled'), 'true')
-
-        await act(async () => patchGate.resolve(jsonOk({ id: 5, tags: [ARCHIVED_TAG] })))
-        await overviewSettle()
-        await flushMacrotask(0)
-        assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
-      })
-    },
-  )
-})
-
-test('SidebarConversationList: batch mode, Shift+Right-click, editable target, text selection, and keyboard Shift+F10', async () => {
+  // Guards: Shift+Right-click, editable target, text selection, Shift+F10, batch mode
   await withSidebarList([conv({ id: 2, title: '护栏验证会话', createdAt: 9000, updatedAt: 9000 })], async ({ container }) => {
     const rootBtn = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="护栏验证会话"]')!
     const rootRow = rootBtn.closest<HTMLElement>('.nav-item.sidebar-overview-item')!
+    assert.ok(!(await rightClick(rootRow, { shiftKey: true })).defaultPrevented && menuCount() === 0)
 
-    const shiftCtx = await rightClick(rootRow, { shiftKey: true, clientX: 40, clientY: 40 })
-    assert.equal(shiftCtx.defaultPrevented, false)
-    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
+    const input = document.createElement('input'); rootRow.appendChild(input)
+    assert.equal((await rightClick(input)).defaultPrevented, false); input.remove()
 
-    const inlineInput = document.createElement('input')
-    rootRow.appendChild(inlineInput)
-    assert.equal((await rightClick(inlineInput, { clientX: 40, clientY: 40 })).defaultPrevented, false)
-    inlineInput.remove()
-
-    const labelText = rootBtn.querySelector('.nav-item-label')?.firstChild!
-    assert.ok(labelText)
     const range = document.createRange()
-    range.setStart(labelText, 0)
-    range.setEnd(labelText, 2)
-    const selection = window.getSelection()
-    selection?.removeAllRanges()
-    selection?.addRange(range)
-    assert.equal((await rightClick(rootRow, { clientX: 40, clientY: 40 })).defaultPrevented, false)
-    selection?.removeAllRanges()
+    range.setStart(rootBtn.querySelector('.nav-item-label')!.firstChild!, 0)
+    range.setEnd(rootBtn.querySelector('.nav-item-label')!.firstChild!, 2)
+    window.getSelection()?.removeAllRanges(); window.getSelection()?.addRange(range)
+    assert.equal((await rightClick(rootRow)).defaultPrevented, false)
+    window.getSelection()?.removeAllRanges()
 
-    rootBtn.getBoundingClientRect = () =>
-      ({
-        left: 24,
-        top: 50,
-        right: 224,
-        bottom: 82,
-        width: 200,
-        height: 32,
-        x: 24,
-        y: 50,
-        toJSON: () => ({}),
-      }) as DOMRect
-    const kbCtx = await rightClick(rootBtn, { button: 0, shiftKey: true, clientX: 0, clientY: 0 })
-    assert.equal(kbCtx.defaultPrevented, true)
+    rootBtn.getBoundingClientRect = () => makeRect({ left: 24, top: 50, width: 200, height: 32 })
+    assert.equal((await rightClick(rootBtn, { button: 0, shiftKey: true, clientX: 0, clientY: 0 })).defaultPrevented, true)
     const anchor = document.body.querySelector<HTMLElement>('.helmx-context-menu-anchor')!
-    assert.equal(anchor.style.getPropertyValue('--helmx-context-x'), '24px')
-    assert.equal(anchor.style.getPropertyValue('--helmx-context-y'), '82px')
-    await dismissOpenMenu()
-    assert.ok(document.activeElement === rootBtn)
+    assert.deepEqual([anchor.style.getPropertyValue('--helmx-context-x'), anchor.style.getPropertyValue('--helmx-context-y')], ['24px', '82px'])
+    await dismissMenu(); assert.ok(document.activeElement === rootBtn)
 
     await actClick(container.querySelector<HTMLButtonElement>('button.sidebar-batch-toggle')!)
-    assert.equal(rootRow.classList.contains('is-batch-mode'), true)
-    assert.equal((await rightClick(rootRow, { clientX: 40, clientY: 40 })).defaultPrevented, false)
-    assert.equal(rootRow.getAttribute('data-context-menu-open'), null)
-    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
+    assert.ok(rootRow.classList.contains('is-batch-mode') && !(await rightClick(rootRow)).defaultPrevented && menuCount() === 0)
   })
 })
 
-test('ConversationOverview: right-clicking card opens unified menu, gates batch mode & Shift+Right-click, and restores focus', async () => {
+test('ConversationOverview card right-click & ConversationRowActionsMenu zero-action gate', async () => {
   const stub = installConversationMutationStub()
   const mounted = await mountOverview(batchScenarioStore())
   try {
-    const humanCard = cardById(mounted.container, 1)!
-    const helmxCard = cardById(mounted.container, 4)!
-    const humanOpenBtn = humanCard.querySelector<HTMLButtonElement>('.overview-card-open')!
-    assert.ok(humanCard && helmxCard && humanOpenBtn)
+    const humanCard = cardById(mounted.container, 1)!, helmxCard = cardById(mounted.container, 4)!
+    const humanOpen = humanCard.querySelector<HTMLButtonElement>('.overview-card-open')!
 
-    const cardCtx = await rightClick(humanCard, { clientX: 150, clientY: 120 })
-    assert.equal(cardCtx.defaultPrevented, true)
+    assert.equal((await rightClick(humanCard, { clientX: 150, clientY: 120 })).defaultPrevented, true)
     assert.equal(humanCard.getAttribute('data-context-menu-open'), 'true')
-    for (const label of ['Open in right panel', 'Archive conversation', 'Delete conversation']) {
-      assert.ok(menuLabelsInDom().includes(label))
-    }
-    await dismissOpenMenu()
-    assert.equal(humanCard.getAttribute('data-context-menu-open'), null)
-    assert.ok(document.activeElement === humanOpenBtn)
+    for (const l of ['Open in right panel', 'Archive conversation', 'Delete conversation']) assert.ok(menuLabels().includes(l))
+    await dismissMenu()
+    assert.ok(humanCard.getAttribute('data-context-menu-open') === null && document.activeElement === humanOpen)
 
     await rightClick(humanCard, { clientX: 150, clientY: 120 })
-    await actClick(menuItemsInDom().find((el) => el.textContent?.includes('Archive conversation'))!)
+    await actClick(menuItems().find((el) => el.textContent?.includes('Archive conversation'))!)
     await overviewSettle()
-    assert.deepEqual(stub.patches.map((p) => p.id), [1])
-    assert.ok(stub.patches[0]?.tags?.includes(ARCHIVED_TAG))
+    assert.ok(stub.patches.length === 1 && stub.patches[0]?.id === 1 && stub.patches[0]?.tags?.includes(ARCHIVED_TAG))
 
     await rightClick(helmxCard, { clientX: 300, clientY: 120 })
-    assert.ok(menuLabelsInDom().includes('Open in right panel') &&
-      !menuLabelsInDom().includes('Archive conversation') && menuLabelsInDom().includes('Delete conversation'))
-    await actClick(menuItemsInDom().find((el) => el.textContent?.includes('Delete conversation'))!)
-    await flushMacrotask(0)
+    assert.ok(menuLabels().includes('Open in right panel') && !menuLabels().includes('Archive conversation') && menuLabels().includes('Delete conversation'))
+    await actClick(menuItems().find((el) => el.textContent?.includes('Delete conversation'))!); await flushMacrotask(0)
     const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!
-    assert.ok(dialog !== null && document.activeElement !== helmxCard.querySelector('.overview-card-open'))
-    await actClick([...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Cancel')!)
-    await flushMacrotask(0)
+    assert.ok(dialog && document.activeElement !== helmxCard.querySelector('.overview-card-open'))
+    await actClick([...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Cancel')!); await flushMacrotask(0)
 
-    assert.equal((await rightClick(humanCard, { shiftKey: true, clientX: 150, clientY: 120 })).defaultPrevented, false)
-    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
-
+    assert.ok(!(await rightClick(humanCard, { shiftKey: true })).defaultPrevented && menuCount() === 0)
     await actClick(mounted.container.querySelector<HTMLButtonElement>('.overview-batch-toggle')!)
-    assert.equal((await rightClick(humanCard, { clientX: 150, clientY: 120 })).defaultPrevented, false)
-    assert.equal(humanCard.getAttribute('data-context-menu-open'), null)
-    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
-  } finally {
-    await mounted.unmount()
-    stub.restore()
-  }
-})
+    assert.ok(!(await rightClick(humanCard)).defaultPrevented && menuCount() === 0)
+  } finally { await mounted.unmount(); stub.restore() }
 
-test('ConversationRowActionsMenu zero-action gate: does not intercept right-click when no actions render', async () => {
+  // Zero-action gate
   const helmxConv = conv({ id: 77, ownedBy: 'helmx', status: 'working' })
   assert.equal(hasConversationRowActions({ conversation: helmxConv, enableDelete: false, prependItemsCount: 0 }), false)
-  const store = overviewStore({ conversations: [helmxConv] })
-
-  function ZeroActionRow(): React.ReactNode {
-    const hasActions = hasConversationRowActions({ conversation: helmxConv, enableDelete: false, prependItemsCount: 0 })
-    const ctx = useContextMenuTrigger({ returnFocusSelector: '.nav-open', disabled: !hasActions })
-    return e(
-      'div',
-      { className: 'zero-action-row', ...ctx.triggerProps },
-      e('button', { type: 'button', className: 'nav-open' }, helmxConv.title),
-      e(ConversationRowActionsMenu, { conversation: helmxConv, contextMenu: ctx.menuProps }),
-    )
+  function ZeroRow() {
+    const has = hasConversationRowActions({ conversation: helmxConv, enableDelete: false, prependItemsCount: 0 })
+    const ctx = useContextMenuTrigger({ returnFocusSelector: '.nav-open', disabled: !has })
+    return e('div', { className: 'zero-action-row', ...ctx.triggerProps }, e('button', { type: 'button', className: 'nav-open' }, helmxConv.title), e(ConversationRowActionsMenu, { conversation: helmxConv, contextMenu: ctx.menuProps }))
   }
-
-  const m = await mountDomRoot(e(HostStoreProviders, { value: store }, e(ZeroActionRow)))
-  try {
-    const row = m.container.querySelector<HTMLElement>('.zero-action-row')!
-    assert.ok(row.querySelector('button[aria-haspopup="menu"]') === null)
-    assert.equal((await rightClick(row, { clientX: 50, clientY: 50 })).defaultPrevented, false)
-    assert.equal(row.getAttribute('data-context-menu-open'), null)
-    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
-  } finally {
-    m.unmount()
-  }
+  await withStoreRoot(overviewStore({ conversations: [helmxConv] }), e(ZeroRow), async ({ container }) => {
+    const row = container.querySelector<HTMLElement>('.zero-action-row')!
+    assert.ok(!row.querySelector('button[aria-haspopup="menu"]') && !(await rightClick(row)).defaultPrevented && menuCount() === 0)
+  })
 })

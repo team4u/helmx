@@ -8,483 +8,244 @@ import { act } from 'react'
 import { actClick, buttonByText, ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { findVisibleComposerEditor, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
-  MAIN_LABEL,
-  clickButton,
-  dropFiles,
-  hasNotice,
-  makeGate,
-  mountStandbyApp,
-  mountStandbyPane,
-  pressEnter,
-  readInputText,
-  resetStandbyHarness,
-  sendStandbySseEvent,
-  settle,
-  standbyState as state,
-  summary,
-  textarea,
-  typeInto,
+  MAIN_LABEL, clickButton, dropFiles, hasNotice, makeGate, mountStandbyApp, mountStandbyPane, pressEnter,
+  readInputText, resetStandbyHarness, sendStandbySseEvent, settle, standbyState as state, summary, textarea, typeInto,
 } from './helpers/standby-app-harness.js'
 
 ensureHappyDom()
 
 const MAIN_SEL = `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`
-
-const navigateHash = (hash: string) => {
-  window.history.pushState(null, '', hash)
-  window.dispatchEvent(new Event('hashchange'))
+const TWO_MODELS = {
+  models: [{ provider: 'faux', modelId: 'glm-4.6', available: true }, { provider: 'anthropic', modelId: 'claude-opus-4-6', available: true }],
+  thinkingLevels: { 'faux/glm-4.6': ['off', 'low', 'high'], 'anthropic/claude-opus-4-6': ['off', 'medium', 'max'] },
 }
+const q = <T extends Element = HTMLElement>(s: string) => document.querySelector<T>(s)
+const typeAndSend = async (input: HTMLTextAreaElement, text: string) => { act(() => { typeInto(input, text) }); await act(async () => { pressEnter(input) }) }
 
-const typeAndSend = async (input: HTMLTextAreaElement, text: string) => {
-  act(() => {
-    typeInto(input, text)
-  })
-  await act(async () => {
-    pressEnter(input)
-  })
-}
-
-async function openNewTopicMenuAndPick(label: string) {
-  const trigger = document.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')
-  assert.ok(trigger)
-  await act(async () => {
-    trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-  })
+async function openNewTopicAndPick(label: string) {
+  await act(async () => { q<HTMLButtonElement>('.sidebar-new-topic-btn')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
   await settle()
-  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
-    el.textContent?.includes(label),
-  )
-  assert.ok(item)
-  await actClick(item)
+  await actClick([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(label))!)
   await settle()
 }
 
 async function pickModelLevel(modelSubstr: string, level: string, tempTab = false) {
   clickButton('button.composer-model-button')
-  const popover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
-  assert.ok(popover)
+  const pop = document.body.querySelector<HTMLElement>('.composer-model-popover')!
   if (tempTab) {
-    const tab = [...popover.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find(
-      (b) => b.textContent?.trim() === 'Temp',
-    )
-    assert.ok(tab)
-    await actClick(tab)
+    await actClick([...pop.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find((b) => b.textContent?.trim() === 'Temp')!)
     await settle()
   }
-  const row = [...popover.querySelectorAll<HTMLElement>('.composer-model-row')].find((r) =>
-    r.querySelector('.composer-model-row-main')?.textContent?.includes(modelSubstr),
-  )!
-  assert.ok(row)
-  const chip = [...row.querySelectorAll<HTMLButtonElement>('.composer-model-level-chip')].find(
-    (b) => b.textContent?.trim() === level,
-  )!
-  assert.ok(chip)
-  await actClick(chip)
+  const row = [...pop.querySelectorAll<HTMLElement>('.composer-model-row')].find((r) => r.querySelector('.composer-model-row-main')?.textContent?.includes(modelSubstr))!
+  await actClick([...row.querySelectorAll<HTMLButtonElement>('.composer-model-level-chip')].find((b) => b.textContent?.trim() === level)!)
   await settle()
 }
 
 describe('agent-standby', () => {
-  afterEach(() => {
-    resetStandbyHarness(false)
-  })
+  afterEach(() => resetStandbyHarness(false))
 
-  test('deep-linked standby pane: renders intro and input with zero POST create throughout', async () => {
+  test('deep-linked standby, sidebar new-topic entry, first-send dedupe/replace, and right-stage/SSE highlight', async () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    assert.ok(document.querySelector('.agent-standby-pane'))
-    assert.ok(document.body.textContent?.includes('Your first message creates the conversation'))
-    assert.ok(document.body.textContent?.includes('打个招呼'))
-    assert.ok(textarea(MAIN_LABEL))
-    assert.equal(state.createCalls.length, 0)
-  })
+    assert.ok(q('.agent-standby-pane') && document.body.textContent?.includes('Your first message creates the conversation') && document.body.textContent?.includes('打个招呼') && textarea(MAIN_LABEL) && state.createCalls.length === 0)
+    resetStandbyHarness(false)
 
-  test('sidebar new-topic entry: multi-profile dropdown enters standby without pre-creating', async () => {
+    state.conversations.push(summary(5, { profileId: 'coder' }))
     await mountStandbyApp('#/c/1')
-    await openNewTopicMenuAndPick('个人助理')
+    const activeRow = q('.sidebar-overview-item.nav-item-active')
+    assert.ok(activeRow?.textContent?.includes('会话 1') && activeRow?.querySelector('.sidebar-overview-open')?.getAttribute('aria-current') === 'page' && !q('.sidebar-new-topic-btn')?.className.includes('is-active'))
+
+    await openNewTopicAndPick('个人助理')
     assert.equal(window.location.hash, '#/a/assistant')
-    assert.ok(document.querySelector('.agent-standby-pane'))
-    assert.ok(document.querySelector('.sidebar-new-topic-btn')?.className.includes('is-active'))
+    assert.ok(q('.agent-standby-pane') && q('.sidebar-new-topic-btn')?.className.includes('is-active'))
     assert.equal(state.createCalls.length, 0)
+    await openNewTopicAndPick('编码专员')
+    assert.equal(window.location.hash, '#/a/coder')
+    assert.ok(q('.sidebar-new-topic-btn')?.getAttribute('aria-current') === 'page' && q('.sidebar-overview-item.nav-item-active') === null)
+    await act(async () => { sendStandbySseEvent({ type: 'conversation.upsert', conversation: { ...summary(1), updatedAt: 99 } }) })
+    await settle()
+    assert.ok(q('.sidebar-new-topic-btn')?.className.includes('is-active'))
+    resetStandbyHarness(false)
 
-    await act(async () => {
-      navigateHash('#/a/coder')
-    })
-    await waitForCondition(() => window.location.hash === '#/a/coder')
-    assert.ok(document.querySelector('.agent-standby-pane'))
-    assert.ok(document.querySelector('.sidebar-new-topic-btn')?.className.includes('is-active'))
-    assert.equal(state.createCalls.length, 0)
-  })
-
-  test('first-send chain: Enter creates and submits, double-click dedupes, success replaces into conversation', async () => {
+    // First-send chain with double-click dedupe & history.replaceState
     const replaces: string[] = []
-    const originalPush = history.pushState.bind(history)
-    const originalReplace = history.replaceState.bind(history)
-    history.pushState = ((data: unknown, unused: string, url?: string | URL | null) =>
-      originalPush(data, unused, url)) as typeof history.pushState
-    history.replaceState = ((data: unknown, unused: string, url?: string | URL | null) => {
-      replaces.push(String(url))
-      return originalReplace(data, unused, url)
-    }) as typeof history.replaceState
+    const origReplace = history.replaceState.bind(history)
+    history.replaceState = ((d: unknown, u: string, url?: string | URL | null) => { replaces.push(String(url)); return origReplace(d, u, url) }) as typeof history.replaceState
     try {
       state.createGate = makeGate()
       await mountStandbyApp('#/a/assistant')
       const input = textarea(MAIN_LABEL)
-      act(() => {
-        typeInto(input, '你好，Start new topic')
-      })
-      await act(async () => {
-        pressEnter(input)
-        pressEnter(input)
-      })
-      assert.equal(state.createCalls.length, 1)
-      assert.deepEqual(state.createCalls[0], { profileId: 'assistant' })
-      await act(async () => {
-        state.createGate!.resolve()
-      })
+      act(() => { typeInto(input, '你好，Start new topic') })
+      await act(async () => { pressEnter(input); pressEnter(input) })
+      assert.deepEqual(state.createCalls, [{ profileId: 'assistant' }])
+      await act(async () => { state.createGate!.resolve() })
       await waitForCondition(() => window.location.hash === '#/c/9' && document.body.textContent?.includes('会话 9') === true)
-      assert.equal(state.submitCalls.length, 1)
-      assert.equal(state.submitCalls[0]!.id, 9)
-      assert.equal((state.submitCalls[0]!.body as { text?: string }).text, '你好，Start new topic')
-      assert.equal((state.submitCalls[0]!.body as { origin?: string }).origin, 'human')
-      assert.equal(window.location.hash, '#/c/9')
-      assert.equal(replaces.at(-1), '#/c/9')
-      assert.ok(document.body.textContent?.includes('会话 9'))
-      assert.equal(findVisibleComposerEditor(document, MAIN_SEL), null)
-    } finally {
-      history.pushState = originalPush
-      history.replaceState = originalReplace
-    }
-  })
+      assert.deepEqual(state.submitCalls, [{ id: 9, body: { text: '你好，Start new topic', origin: 'human' } }])
+      assert.ok(replaces.at(-1) === '#/c/9' && findVisibleComposerEditor(document, MAIN_SEL) === null)
+    } finally { history.replaceState = origReplace }
+    resetStandbyHarness(false)
 
-  test('create failure: draft and attachments preserved, explicit error, retry succeeds', async () => {
-    state.createFailures = 1
-    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const input = textarea(MAIN_LABEL)
-    await typeAndSend(input, '第一条')
-    await waitForCondition(() => document.querySelector('.agent-standby-error') !== null)
-    assert.equal(state.createCalls.length, 1)
-    assert.ok(document.querySelector('.agent-standby-error')?.textContent?.includes('create failed'))
-    assert.equal(readInputText(input), '第一条')
-
-    await act(async () => {
-      pressEnter(input)
-    })
-    await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
-    assert.equal(state.createCalls.length, 2)
-    assert.equal(state.submitCalls.length, 1)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
-  })
-
-  test('submit failure after create: keeps real conversation id; retry never re-creates', async () => {
-    state.submitFailures = 1
-    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const input = textarea(MAIN_LABEL)
-    await typeAndSend(input, '会创建但发送失败')
-    await waitForCondition(() => document.querySelector('.agent-standby-error') !== null)
-    assert.equal(state.createCalls.length, 1)
-    assert.equal(state.submitCalls.length, 1)
-    assert.equal(readInputText(input), '会创建但发送失败')
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
-
-    await act(async () => {
-      pressEnter(input)
-    })
-    await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
-    assert.equal(state.createCalls.length, 1)
-    assert.equal(state.submitCalls.length, 2)
-    assert.equal(state.submitCalls[1]!.id, 9)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
-  })
-
-  test('attachments: staged locally before send; first send follows create -> upload -> submit', async () => {
-    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const box = document.querySelector<HTMLElement>('.agent-standby-pane .composer-box')!
-    await act(async () => {
-      dropFiles(box, [new File(['hello'], 'note.txt', { type: 'text/plain' })])
-    })
-    await settle()
-    assert.ok(document.body.textContent?.includes('note.txt'))
-    assert.ok(document.body.textContent?.includes('Pending'))
-    assert.equal(state.uploadCalls.length, 0)
-    assert.equal(state.createCalls.length, 0)
-
-    await typeAndSend(textarea(MAIN_LABEL), '带附件')
-    await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
-    assert.equal(state.createCalls.length, 1)
-    assert.deepEqual(state.uploadCalls, [{ id: 9, name: 'note.txt' }])
-    assert.deepEqual((state.submitCalls[0]!.body as { attachments?: string[] }).attachments, ['art-1'])
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
-  })
-
-  test('starter: prefills an empty draft; never overwrites a non-empty one and notifies', async () => {
-    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const starterBtn = document.querySelector<HTMLButtonElement>('button.timeline-starter-btn')!
-    await actClick(starterBtn)
-    await settle()
-    const input = textarea(MAIN_LABEL)
-    assert.equal(readInputText(input), 'say hi')
-    act(() => {
-      typeInto(input, '我自己写的')
-    })
-    await actClick(starterBtn)
-    await settle()
-    assert.equal(readInputText(textarea(MAIN_LABEL)), '我自己写的')
-    assert.ok(hasNotice(store, 'Handle the current draft'))
-  })
-
-  test('URL environment inheritance: standby target carries remote node and directory faithfully', async () => {
-    await mountStandbyPane({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
-    const cwdInput = document.querySelector<HTMLInputElement>('input[aria-label="New conversation working directory"]')
-    assert.equal(cwdInput?.value, '/remote/work')
-    await typeAndSend(textarea(MAIN_LABEL), '继续远端工作')
-    await waitForCondition(() => state.createCalls.length === 1)
-    assert.deepEqual(state.createCalls[0], { profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
-  })
-
-  test('primary/split draft isolation: two standby drafts never cross-talk', async () => {
-    await mountStandbyPane(
-      { kind: 'agent', profileId: 'assistant' },
-      { rightTarget: { kind: 'agent', profileId: 'coder' } },
-    )
-    assert.ok(textarea('Type the first message to 编码专员'))
-    act(() => {
-      typeInto(textarea(MAIN_LABEL), '主屏草稿')
-    })
-    await settle()
-    assert.equal(readInputText(textarea(MAIN_LABEL)), '主屏草稿')
-    assert.equal(readInputText(textarea('Type the first message to 编码专员')), '')
-  })
-
-  test('switching away mid-wait: success never hijacks navigation; announces via notice', async () => {
-    state.createGate = makeGate()
-    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    await typeAndSend(textarea(MAIN_LABEL), '等待期切走')
-    await act(async () => {
-      store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
-    })
-    await settle()
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-    await act(async () => {
-      state.createGate!.resolve()
-    })
-    await waitForCondition(() => state.submitCalls.length === 1 && hasNotice(store, 'Sent and conversation created'))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-  })
-
-  test('new-topic button: enters standby inheriting remote environment, pre-creating nothing', async () => {
-    await mountStandbyApp('#/c/3')
-    clickButton('button[title^="Start a new topic under the current agent"]')
-    await settle()
-    assert.equal(window.location.hash, `#/a/assistant?node=remote-1&cwd=${encodeURIComponent('/remote/work')}`)
-    assert.equal(state.createCalls.length, 0)
-    assert.equal(
-      document.querySelector<HTMLInputElement>('input[aria-label="New conversation working directory"]')?.value,
-      '/remote/work',
-    )
-  })
-
-  test('unavailable states shown honestly: plugin-disabled profile', async () => {
-    await mountStandbyPane({ kind: 'agent', profileId: 'managed' })
-    assert.ok(document.body.textContent?.includes('This profile does not support manual new conversations'))
-    assert.equal(document.querySelectorAll('textarea.composer-textarea[data-composer-draft-managed="true"]').length, 0)
-    assert.equal(state.createCalls.length, 0)
-  })
-
-  test('assets not loaded never mis-judged as missing: explicit loading state', async () => {
-    state.assetsGate = makeGate()
-    const store = await mountStandbyPane(
-      { kind: 'agent', profileId: 'assistant' },
-      { profiles: [], profilesLoaded: false, assetsLoaded: false },
-    )
-    const refreshPromise = store.actions.refreshAssets()
-    await waitForCondition(() => document.body.textContent?.includes('Loading profile info') === true)
-    assert.ok(!document.body.textContent?.includes('does not exist or was deleted'))
-    await act(async () => {
-      state.assetsGate!.resolve()
-      await refreshPromise
-    })
-    await waitForComposerEditor(document, MAIN_SEL)
-    assert.ok(textarea(MAIN_LABEL))
-  })
-
-  test('model & thinking level: model rides with create; thinking level patches after creation', async () => {
-    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    await pickModelLevel('glm-4.6', 'high')
-    assert.ok(document.body.querySelector('.composer-model-popover') === null)
-    assert.ok(document.querySelector('button.composer-model-button')?.textContent?.includes('glm-4.6'))
-    await typeAndSend(textarea(MAIN_LABEL), '带模型偏好')
-    await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
-    assert.equal((state.createCalls[0] as { model?: string }).model, 'faux/glm-4.6')
-    assert.deepEqual(state.patchCalls, [{ id: 9, body: { thinkingLevel: 'high' } }])
-  })
-
-  test('right-stage standby first send: primary untouched; new conversation lands on right stage only', async () => {
+    // Right-stage standby first send leaves primary untouched
     await mountStandbyApp('#/c/1?right=a/assistant')
-    assert.ok(document.body.textContent?.includes('会话 1'))
     await typeAndSend(textarea(MAIN_LABEL), '右屏首发')
     await waitForCondition(() => window.location.hash === '#/c/1?right=c%2F9')
     assert.equal(state.createCalls.length, 1)
     assert.equal(state.submitCalls.length, 1)
-    assert.ok(document.body.textContent?.includes('会话 1'))
-    assert.ok(document.querySelector('.helmx-right-pane')?.textContent?.includes('会话 9'))
+    assert.ok(document.body.textContent?.includes('会话 1') && q('.helmx-right-pane')?.textContent?.includes('会话 9'))
   })
 
-  test('model selection restores defaults: create carries no model after reset', async () => {
-    state.modelsOverride = {
-      models: [
-        { provider: 'faux', modelId: 'glm-4.6', available: true },
-        { provider: 'anthropic', modelId: 'claude-opus-4-6', available: true },
-      ],
-      thinkingLevels: {
-        'faux/glm-4.6': ['off', 'low', 'high'],
-        'anthropic/claude-opus-4-6': ['off', 'medium', 'max'],
-      },
-      defaultModel: 'faux/glm-4.6',
-    }
-    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    clickButton('button.composer-model-button')
-    const opusMain = [...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) =>
-      b.textContent?.includes('claude-opus-4-6'),
-    )!
-    await actClick(opusMain)
-    await settle()
-    assert.ok(document.body.querySelector('.composer-model-popover') === null)
-    assert.ok(document.querySelector('button.composer-model-button')?.textContent?.includes('claude-opus-4-6'))
+  test('create/submit failures preserve draft & retry cleanly; attachments & starter guard', async () => {
+    state.createFailures = 1
+    const s1 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const in1 = textarea(MAIN_LABEL)
+    await typeAndSend(in1, '第一条')
+    await waitForCondition(() => q('.agent-standby-error') !== null)
+    assert.ok(state.createCalls.length === 1 && q('.agent-standby-error')?.textContent?.includes('create failed') && readInputText(in1) === '第一条')
+    await act(async () => { pressEnter(in1) })
+    await waitForCondition(() => s1.getPrimaryTarget().kind === 'conversation')
+    assert.deepEqual([state.createCalls.length, state.submitCalls.length, s1.getPrimaryTarget()], [2, 1, { kind: 'conversation', conversationId: 9 }])
+    resetStandbyHarness(false)
 
-    clickButton('button.composer-model-button')
-    const resetBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button.composer-model-reset')].find((b) =>
-      b.textContent?.includes('Follow profile default'),
-    )!
-    assert.equal(resetBtn.disabled, false)
-    await actClick(resetBtn)
+    state.submitFailures = 1
+    const s2 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const in2 = textarea(MAIN_LABEL)
+    await typeAndSend(in2, '会创建但发送失败')
+    await waitForCondition(() => q('.agent-standby-error') !== null)
+    assert.deepEqual([state.createCalls.length, state.submitCalls.length, readInputText(in2), s2.getPrimaryTarget()], [1, 1, '会创建但发送失败', { kind: 'agent', profileId: 'assistant' }])
+    await act(async () => { pressEnter(in2) })
+    await waitForCondition(() => s2.getPrimaryTarget().kind === 'conversation')
+    assert.deepEqual([state.createCalls.length, state.submitCalls.length, state.submitCalls[1]!.id], [1, 2, 9])
+    resetStandbyHarness(false)
+
+    // Starter & attachments create -> upload -> submit
+    const s3 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const starterBtn = q<HTMLButtonElement>('button.timeline-starter-btn')!
+    await actClick(starterBtn); await settle()
+    const in3 = textarea(MAIN_LABEL)
+    assert.equal(readInputText(in3), 'say hi')
+    act(() => { typeInto(in3, '带附件') })
+    await actClick(starterBtn); await settle()
+    assert.ok(readInputText(in3) === '带附件' && hasNotice(s3, 'Handle the current draft'))
+
+    await act(async () => { dropFiles(q('.agent-standby-pane .composer-box')!, [new File(['hello'], 'note.txt', { type: 'text/plain' })]) })
     await settle()
-    assert.ok(document.querySelector('button.composer-model-button')?.textContent?.includes('glm-4.6'))
-    await typeAndSend(textarea(MAIN_LABEL), 'Default model发送')
+    assert.ok(document.body.textContent?.includes('note.txt') && document.body.textContent?.includes('Pending') && state.uploadCalls.length + state.createCalls.length === 0)
+    await act(async () => { pressEnter(in3) })
+    await waitForCondition(() => s3.getPrimaryTarget().kind === 'conversation')
+    assert.deepEqual(state.uploadCalls, [{ id: 9, name: 'note.txt' }])
+    assert.deepEqual((state.submitCalls[0]!.body as { attachments?: string[] }).attachments, ['art-1'])
+  })
+
+  test('URL env inheritance, primary/split isolation, mid-wait navigation, new-topic button, and profile unavailable/loading/error states', async () => {
+    await mountStandbyPane({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
+    assert.equal(q<HTMLInputElement>('input[aria-label="New conversation working directory"]')?.value, '/remote/work')
+    await typeAndSend(textarea(MAIN_LABEL), '继续远端工作')
     await waitForCondition(() => state.createCalls.length === 1)
-    assert.deepEqual(state.createCalls[0], { profileId: 'assistant' })
-  })
+    assert.deepEqual(state.createCalls[0], { profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
+    resetStandbyHarness(false)
 
-  test('sidebar conversation row vs standby state: highlight tracks active target and survives SSE', async () => {
-    state.conversations.push(summary(5, { profileId: 'coder' }))
-    await mountStandbyApp('#/c/1')
+    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' }, { rightTarget: { kind: 'agent', profileId: 'coder' } })
+    act(() => { typeInto(textarea(MAIN_LABEL), '主屏草稿') }); await settle()
+    assert.deepEqual([readInputText(textarea(MAIN_LABEL)), readInputText(textarea('Type the first message to 编码专员'))], ['主屏草稿', ''])
+    resetStandbyHarness(false)
 
-    const activeRow = document.querySelector('.sidebar-overview-item.nav-item-active')
-    assert.ok(activeRow?.textContent?.includes('会话 1'))
-    assert.equal(activeRow?.querySelector('.sidebar-overview-open')?.getAttribute('aria-current'), 'page')
-    assert.ok(!document.querySelector('.sidebar-new-topic-btn')?.className.includes('is-active'))
+    state.createGate = makeGate()
+    const s3 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    await typeAndSend(textarea(MAIN_LABEL), '等待期切走')
+    await act(async () => { s3.actions.openTarget({ kind: 'conversation', conversationId: 1 }) }); await settle()
+    await act(async () => { state.createGate!.resolve() })
+    await waitForCondition(() => state.submitCalls.length === 1 && hasNotice(s3, 'Sent and conversation created'))
+    assert.deepEqual(s3.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    resetStandbyHarness(false)
 
-    await openNewTopicMenuAndPick('编码专员')
-    assert.equal(window.location.hash, '#/a/coder')
-    assert.equal(state.createCalls.length, 0)
-    assert.ok(document.querySelector('.sidebar-new-topic-btn')?.className.includes('is-active'))
-    assert.equal(document.querySelector('.sidebar-new-topic-btn')?.getAttribute('aria-current'), 'page')
-    assert.ok(document.querySelector('.sidebar-overview-item.nav-item-active') === null)
+    await mountStandbyApp('#/c/3')
+    clickButton('button[title^="Start a new topic under the current agent"]'); await settle()
+    assert.ok(window.location.hash === `#/a/assistant?node=remote-1&cwd=${encodeURIComponent('/remote/work')}` && state.createCalls.length === 0 && q<HTMLInputElement>('input[aria-label="New conversation working directory"]')?.value === '/remote/work')
+    resetStandbyHarness(false)
 
-    await act(async () => {
-      sendStandbySseEvent({ type: 'conversation.upsert', conversation: { ...summary(1), updatedAt: 99 } })
-    })
-    await settle()
-    assert.ok(document.querySelector('.sidebar-new-topic-btn')?.className.includes('is-active'))
-  })
+    // Unavailable / loading / failed profiles
+    await mountStandbyPane({ kind: 'agent', profileId: 'managed' })
+    assert.ok(document.body.textContent?.includes('This profile does not support manual new conversations') && document.querySelectorAll('textarea.composer-textarea[data-composer-draft-managed="true"]').length === 0)
+    resetStandbyHarness(false)
 
-  test('profile asset load failure: explicit error and retry; never fakes success', async () => {
-    state.profilesFail = true
-    await mountStandbyPane(
-      { kind: 'agent', profileId: 'assistant' },
-      { profiles: [], profilesLoaded: true, assetsLoaded: true, loadErrors: { 'assets:profiles': 'profiles down' } },
-    )
-    assert.ok(document.body.textContent?.includes('Profile info failed to load'))
-    assert.ok(document.body.textContent?.includes('profiles down'))
+    state.assetsGate = makeGate()
+    const sLoad = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' }, { profiles: [], profilesLoaded: false, assetsLoaded: false })
+    const refresh = sLoad.actions.refreshAssets()
+    await waitForCondition(() => document.body.textContent?.includes('Loading profile info') === true)
     assert.ok(!document.body.textContent?.includes('does not exist or was deleted'))
-    assert.equal(document.querySelectorAll('textarea.composer-textarea[data-composer-draft-managed="true"]').length, 0)
+    await act(async () => { state.assetsGate!.resolve(); await refresh })
+    await waitForComposerEditor(document, MAIN_SEL)
+    resetStandbyHarness(false)
+
+    state.profilesFail = true
+    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' }, { profiles: [], profilesLoaded: true, assetsLoaded: true, loadErrors: { 'assets:profiles': 'profiles down' } })
+    assert.ok(document.body.textContent?.includes('Profile info failed to load') && document.body.textContent?.includes('profiles down') && !document.body.textContent?.includes('does not exist or was deleted'))
     state.profilesFail = false
     await actClick(buttonByText(document, /^Retry$/))
     await waitForComposerEditor(document, MAIN_SEL)
-    assert.ok(textarea(MAIN_LABEL))
   })
 
-  test('zero available models on standby shows onboarding CTA opening Models Center in right split', async () => {
-    state.modelsOverride = { models: [], thinkingLevels: {} }
-    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const ctaBtn = document.querySelector<HTMLButtonElement>('.agent-standby-pane .callout-warn button')
-    assert.ok(ctaBtn !== null)
-    assert.ok(document.querySelector('.agent-standby-pane .callout-warn')?.textContent?.includes('No available models configured yet'))
-    await actClick(ctaBtn)
-    await waitForCondition(() => store.getRightTarget()?.kind === 'models')
-    assert.deepEqual(store.getRightTarget(), { kind: 'models' })
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
-  })
-
-  test('usable models without global default: shows CTA, blocks before create, and recovers immediately after picking a model', async () => {
-    state.modelsOverride = {
-      models: [{ provider: 'faux', modelId: 'glm-4.6', available: true }],
-      thinkingLevels: { 'faux/glm-4.6': ['off', 'low', 'high'] },
-    }
-    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    const warn = document.querySelector('.agent-standby-pane .callout-warn')
-    assert.ok(warn !== null && warn.textContent?.includes('No default model selected yet'))
-
-    const input = textarea(MAIN_LABEL)
-    await typeAndSend(input, '未选默认模型测试')
-    await waitForCondition(() => document.querySelector('.agent-standby-error') !== null)
-    assert.equal(state.createCalls.length, 0, 'preflight must block before creating a zombie empty conversation')
-    assert.ok(document.querySelector('.agent-standby-anchored') === null)
-
-    // Error banner can be dismissed directly
-    const closeBtn = document.querySelector<HTMLButtonElement>('.agent-standby-error button[aria-label="Close"]')!
-    assert.ok(closeBtn !== null)
-    await actClick(closeBtn)
-    await settle()
-    assert.ok(document.querySelector('.agent-standby-error') === null)
-
-    // Picking a model in the standby composer clears CTA and lets the draft send cleanly
+  test('model selection, default reset, zero/no-default onboarding CTAs, preflight block, and one-turn Temp override', async () => {
+    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     await pickModelLevel('glm-4.6', 'high')
-    assert.ok(document.querySelector('.agent-standby-pane .callout-warn') === null)
-    await act(async () => {
-      pressEnter(input)
-    })
-    await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
-    assert.equal(state.createCalls.length, 1)
+    assert.ok(document.body.querySelector('.composer-model-popover') === null && q('button.composer-model-button')?.textContent?.includes('glm-4.6'))
+    await typeAndSend(textarea(MAIN_LABEL), '带模型偏好')
+    await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
     assert.equal((state.createCalls[0] as { model?: string }).model, 'faux/glm-4.6')
     assert.deepEqual(state.patchCalls, [{ id: 9, body: { thinkingLevel: 'high' } }])
-    assert.equal(state.submitCalls.length, 1)
-  })
+    resetStandbyHarness(false)
 
-  test('standby one-turn override: stages Temp model, supports clear, and sends override on first submit', async () => {
-    state.modelsOverride = {
-      models: [
-        { provider: 'faux', modelId: 'glm-4.6', available: true },
-        { provider: 'anthropic', modelId: 'claude-opus-4-6', available: true },
-      ],
-      thinkingLevels: {
-        'faux/glm-4.6': ['off', 'low', 'high'],
-        'anthropic/claude-opus-4-6': ['off', 'medium', 'max'],
-      },
-    }
+    state.modelsOverride = { ...TWO_MODELS, defaultModel: 'faux/glm-4.6' }
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    clickButton('button.composer-model-button')
+    await actClick([...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) => b.textContent?.includes('claude-opus-4-6'))!); await settle()
+    assert.ok(q('button.composer-model-button')?.textContent?.includes('claude-opus-4-6'))
+    clickButton('button.composer-model-button')
+    const resetBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button.composer-model-reset')].find((b) => b.textContent?.includes('Follow profile default'))!
+    assert.equal(resetBtn.disabled, false); await actClick(resetBtn); await settle()
+    assert.ok(q('button.composer-model-button')?.textContent?.includes('glm-4.6'))
+    await typeAndSend(textarea(MAIN_LABEL), 'Default model发送')
+    await waitForCondition(() => state.createCalls.length === 1)
+    assert.deepEqual(state.createCalls[0], { profileId: 'assistant' })
+    resetStandbyHarness(false)
 
-    await pickModelLevel('glm-4.6', 'low')
-    await pickModelLevel('claude-opus-4-6', 'max', true)
-    assert.ok(document.querySelector('.composer-picker-root.composer-model-has-next-turn') !== null)
-    assert.equal(document.querySelector('.composer-model-temp-badge')?.textContent?.trim(), 'Temp')
-    assert.equal(document.querySelector('.composer-model-label')?.textContent?.trim(), 'claude-opus-4-6')
-    assert.equal(document.querySelector('.composer-model-level')?.textContent?.trim(), '· max')
+    state.modelsOverride = { models: [], thinkingLevels: {} }
+    const emptyStore = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const ctaBtn = q<HTMLButtonElement>('.agent-standby-pane .callout-warn button')!
+    assert.ok(q('.agent-standby-pane .callout-warn')?.textContent?.includes('No available models configured yet'))
+    await actClick(ctaBtn); await waitForCondition(() => emptyStore.getRightTarget()?.kind === 'models')
+    assert.deepEqual(emptyStore.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
+    resetStandbyHarness(false)
 
-    await actClick(document.querySelector<HTMLButtonElement>('button.composer-model-next-turn-clear'))
-    await settle()
-    assert.ok(document.querySelector('.composer-model-temp-badge') === null)
-    assert.equal(document.querySelector('.composer-model-label')?.textContent?.trim(), 'glm-4.6')
-    assert.equal(document.querySelector('.composer-model-level')?.textContent?.trim(), '· low')
+    state.modelsOverride = { models: [{ provider: 'faux', modelId: 'glm-4.6', available: true }], thinkingLevels: { 'faux/glm-4.6': ['off', 'low', 'high'] } }
+    const noDefStore = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    assert.ok(q('.agent-standby-pane .callout-warn')?.textContent?.includes('No default model selected yet'))
+    const noDefIn = textarea(MAIN_LABEL)
+    await typeAndSend(noDefIn, '未选默认模型测试')
+    await waitForCondition(() => q('.agent-standby-error') !== null)
+    assert.ok(state.createCalls.length === 0 && q('.agent-standby-anchored') === null)
+    await actClick(q<HTMLButtonElement>('.agent-standby-error button[aria-label="Close"]')!); await settle()
+    assert.ok(q('.agent-standby-error') === null)
+    await pickModelLevel('glm-4.6', 'high')
+    assert.ok(q('.agent-standby-pane .callout-warn') === null)
+    await act(async () => { pressEnter(noDefIn) })
+    await waitForCondition(() => noDefStore.getPrimaryTarget().kind === 'conversation')
+    assert.deepEqual([state.createCalls[0], state.patchCalls], [{ profileId: 'assistant', model: 'faux/glm-4.6' }, [{ id: 9, body: { thinkingLevel: 'high' } }]])
+    resetStandbyHarness(false)
 
+    state.modelsOverride = TWO_MODELS
+    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    await pickModelLevel('glm-4.6', 'low'); await pickModelLevel('claude-opus-4-6', 'max', true)
+    assert.ok(q('.composer-picker-root.composer-model-has-next-turn') !== null)
+    assert.deepEqual([q('.composer-model-temp-badge')?.textContent?.trim(), q('.composer-model-label')?.textContent?.trim(), q('.composer-model-level')?.textContent?.trim()], ['Temp', 'claude-opus-4-6', '· max'])
+    await actClick(q<HTMLButtonElement>('button.composer-model-next-turn-clear')); await settle()
+    assert.deepEqual([q('.composer-model-temp-badge'), q('.composer-model-label')?.textContent?.trim(), q('.composer-model-level')?.textContent?.trim()], [null, 'glm-4.6', '· low'])
     await pickModelLevel('claude-opus-4-6', 'max', true)
     await typeAndSend(textarea(MAIN_LABEL), '单轮模型首发')
     await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
-    assert.equal((state.createCalls[0] as { model?: string }).model, 'faux/glm-4.6')
-    assert.deepEqual(state.patchCalls, [{ id: 9, body: { thinkingLevel: 'low' } }])
-    assert.deepEqual(state.submitCalls[0]?.body, {
-      text: '单轮模型首发',
-      origin: 'human',
-      model: 'anthropic/claude-opus-4-6',
-      thinkingLevel: 'max',
-    })
+    assert.deepEqual([state.createCalls[0], state.patchCalls, state.submitCalls[0]?.body], [
+      { profileId: 'assistant', model: 'faux/glm-4.6' },
+      [{ id: 9, body: { thinkingLevel: 'low' } }],
+      { text: '单轮模型首发', origin: 'human', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' },
+    ])
   })
 })

@@ -1,8 +1,5 @@
 /**
- * SyntaxCode 语法高亮流式稳定性测试（happy-dom）：
- * - 流式增量帧与高亮同帧提交，不得退回纯文本；
- * - 模块缓存就绪后新挂载的代码块首帧即高亮；
- * - 扩展语言别名、diff/patch 语义底色及带行号模式校验。
+ * SyntaxCode 流式高亮稳定性、扩展语言别名与 diff/patch 语义底色测试。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -15,94 +12,47 @@ import { classifyDiffLine, resolveHighlightLanguage } from '../src/conversation/
 
 const e = React.createElement
 afterEach(() => resetHappyDom())
+const codeEl = (host: HTMLElement) => host.querySelector<HTMLElement>('pre code')!
 
-function codeEl(host: HTMLElement): HTMLElement {
-  const el = host.querySelector('pre code')
-  assert.ok(el instanceof HTMLElement, '代码块应渲染 pre > code')
-  return el
-}
-
-const TS_HEAD = 'const answer: number = 42\n'
-const TS_APPENDED = TS_HEAD + 'export { answer }\n'
-
-test('流式增量帧与高亮同帧提交，不退回纯文本', async () => {
-  await withMountedRoot(e(SyntaxCode, { code: TS_HEAD, language: 'typescript' }), async ({ host, rerender }) => {
+test('流式增量同帧高亮、缓存命中首帧高亮、扩展语言别名与 diff/patch 行语义', async () => {
+  const head = 'const answer: number = 42\n', appended = `${head}export { answer }\n`
+  await withMountedRoot(e(SyntaxCode, { code: head, language: 'typescript' }), async ({ host, rerender }) => {
     await waitForCondition(() => codeEl(host).querySelector('span') !== null, 2000)
-    assert.equal(codeEl(host).textContent, TS_HEAD)
-
-    await rerender(e(SyntaxCode, { code: TS_APPENDED, language: 'typescript' }))
-    assert.ok(codeEl(host).querySelector('span') !== null, '增量帧退回纯文本即闪烁回归')
-    assert.equal(codeEl(host).textContent, TS_APPENDED)
-  })
-})
-
-test('模块缓存就绪后新挂载代码块首帧即高亮', async () => {
-  await withMountedRoot(e(SyntaxCode, { code: 'let x = 1\n', language: 'typescript' }), async ({ host }) => {
-    await waitForCondition(() => codeEl(host).querySelector('span') !== null, 2000)
+    assert.equal(codeEl(host).textContent, head)
+    await rerender(e(SyntaxCode, { code: appended, language: 'typescript' }))
+    assert.ok(codeEl(host).querySelector('span') !== null && codeEl(host).textContent === appended)
   })
 
-  await withMountedRoot(e(SyntaxCode, { code: TS_HEAD, language: 'typescript' }), ({ host }) => {
-    assert.ok(codeEl(host).querySelector('span') !== null, '新挂载首帧应为高亮形态')
-    assert.equal(codeEl(host).textContent, TS_HEAD)
+  // 模块缓存就绪后新挂载首帧即高亮
+  await withMountedRoot(e(SyntaxCode, { code: head, language: 'typescript' }), ({ host }) => {
+    assert.ok(codeEl(host).querySelector('span') !== null && codeEl(host).textContent === head)
   })
-})
 
-test('扩展语言（dockerfile/protobuf/nginx/powershell）与别名（docker/proto/vue）同步高亮且文件名推导对齐', async () => {
-  assert.equal(resolveHighlightLanguage('docker'), 'dockerfile')
-  assert.equal(resolveHighlightLanguage('proto'), 'protobuf')
-  assert.equal(resolveHighlightLanguage('vue'), 'xml')
-  assert.equal(resolveHighlightLanguage('svelte'), 'xml')
-  assert.equal(languageFromFilename('Dockerfile'), 'dockerfile')
-  assert.equal(languageFromFilename('deploy/Dockerfile.prod'), 'dockerfile')
-  assert.equal(languageFromFilename('service.proto'), 'protobuf')
-
-  const dockerSrc = 'FROM node:22-alpine\nRUN npm ci\n'
-  const protoSrc = 'syntax = "proto3";\nmessage Ping { string id = 1; }\n'
+  // 扩展语言与别名
+  assert.deepEqual(['docker', 'proto', 'vue', 'svelte'].map(resolveHighlightLanguage), ['dockerfile', 'protobuf', 'xml', 'xml'])
+  assert.deepEqual(['Dockerfile', 'deploy/Dockerfile.prod', 'service.proto'].map(languageFromFilename), ['dockerfile', 'dockerfile', 'protobuf'])
+  const dockerSrc = 'FROM node:22-alpine\nRUN npm ci\n', protoSrc = 'syntax = "proto3";\nmessage Ping { string id = 1; }\n'
   await withMountedRoot(e(SyntaxCode, { code: dockerSrc, language: 'docker' }), async ({ host, rerender }) => {
     await waitForCondition(() => codeEl(host).querySelector('span') !== null, 2000)
     assert.equal(codeEl(host).textContent, dockerSrc)
-
     await rerender(e(SyntaxCode, { code: protoSrc, language: 'proto' }))
-    assert.ok(codeEl(host).querySelector('span') !== null, 'protobuf 别名应同步高亮')
-    assert.equal(codeEl(host).textContent, protoSrc)
+    assert.ok(codeEl(host).querySelector('span') !== null && codeEl(host).textContent === protoSrc)
   })
-})
 
-test('diff / patch 代码块按行施加语义底色且保留 +++ / --- 文件头中性样式', async () => {
-  assert.equal(classifyDiffLine('@@ -1,2 +1,2 @@'), 'meta')
-  assert.equal(classifyDiffLine('+added'), 'add')
-  assert.equal(classifyDiffLine('-removed'), 'del')
-  assert.equal(classifyDiffLine('+++ b/file.ts'), null)
-  assert.equal(classifyDiffLine('--- a/file.ts'), null)
-  assert.equal(classifyDiffLine(' context'), null)
-
-  const diffSrc = [
-    '--- a/app.ts',
-    '+++ b/app.ts',
-    '@@ -1,3 +1,3 @@',
-    ' const a = 1',
-    '-const b = 2',
-    '+const b = 3',
-  ].join('\n')
-
+  // diff / patch 行语义与带行号模式
+  assert.deepEqual(
+    ['@@ -1,2 +1,2 @@', '+added', '-removed', '+++ b/file.ts', '--- a/file.ts', ' context'].map(classifyDiffLine),
+    ['meta', 'add', 'del', null, null, null],
+  )
+  const diffSrc = ['--- a/app.ts', '+++ b/app.ts', '@@ -1,3 +1,3 @@', ' const a = 1', '-const b = 2', '+const b = 3'].join('\n')
   await withMountedRoot(e(SyntaxCode, { code: diffSrc, language: 'diff' }), async ({ host, rerender }) => {
     await waitForCondition(() => host.querySelector('.code-diff-pre') !== null, 2000)
     const rows = [...host.querySelectorAll('.code-diff-line')]
-    assert.equal(rows.length, 6)
-    assert.equal(rows[0]!.getAttribute('data-diff-kind'), null)
-    assert.equal(rows[1]!.getAttribute('data-diff-kind'), null)
-    assert.equal(rows[2]!.getAttribute('data-diff-kind'), 'meta')
-    assert.ok(rows[2]!.classList.contains('code-diff-line--meta'))
-    assert.equal(rows[3]!.getAttribute('data-diff-kind'), null)
-    assert.equal(rows[4]!.getAttribute('data-diff-kind'), 'del')
-    assert.ok(rows[4]!.classList.contains('code-diff-line--del'))
-    assert.equal(rows[5]!.getAttribute('data-diff-kind'), 'add')
-    assert.ok(rows[5]!.classList.contains('code-diff-line--add'))
+    assert.deepEqual(rows.map((r) => r.getAttribute('data-diff-kind')), [null, null, 'meta', null, 'del', 'add'])
+    assert.ok(rows[2]!.classList.contains('code-diff-line--meta') && rows[4]!.classList.contains('code-diff-line--del') && rows[5]!.classList.contains('code-diff-line--add'))
 
     await rerender(e(SyntaxCode, { code: diffSrc, language: 'patch', showLineNumbers: true }))
-    const numberedRows = [...host.querySelectorAll('.code-line')]
-    assert.equal(numberedRows.length, 6)
-    assert.ok(numberedRows[4]!.classList.contains('code-line--diff-del'))
-    assert.ok(numberedRows[5]!.classList.contains('code-line--diff-add'))
+    const numRows = [...host.querySelectorAll('.code-line')]
+    assert.ok(numRows.length === 6 && numRows[4]!.classList.contains('code-line--diff-del') && numRows[5]!.classList.contains('code-line--diff-add'))
   })
 })
