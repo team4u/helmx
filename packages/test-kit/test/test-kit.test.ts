@@ -20,6 +20,9 @@ import { normalizeTargetPath } from '@helmx/protocol/browser'
 import type { NodeEnvRpcFunctions, NodeHeartbeatInput, NodeRegisterInput, NodeRegisterResult, NodeUpgradeRpcInput } from '@helmx/protocol'
 import {
   assertRejectsCode,
+  createMemoryDoc,
+  createProxyMock,
+  createReactivePort,
   deferred,
   jsonResponse,
   resetDomEnvironment,
@@ -60,9 +63,19 @@ import { createGitTemplate, initGitRepo } from '../src/git.js'
 import { fixtureNodeRegisterInput, openNodeWsConnection } from '../src/node-ws.js'
 import {
   NoopResizeObserver,
+  buttonByText,
+  createMemoryStorage,
+  createReactDomHarness,
   ensureHappyDom,
   getBaselineFetch,
+  makeRect,
+  mockMatchMedia,
+  mustQuery,
+  queryByText,
   resetHappyDom,
+  setNativeControlValue,
+  stubResizeObserver,
+  withMockClipboard,
 } from '../src/dom.js'
 
 const SRC_INDEX_PATH = fileURLToPath(new URL('../src/index.ts', import.meta.url))
@@ -989,4 +1002,143 @@ test('openNodeWsConnection rejects when the gateway refuses the socket instead o
   await gateway.close()
   await assert.rejects(openNodeWsConnection(gateway.wsUrl, 'fx-dead', {}), /ECONNREFUSED/)
   assert.deepEqual(gateway.connections, [])
+})
+
+test('createProxyMock, createMemoryDoc, and createReactivePort cover generic mock/store/reactive semantics', async () => {
+  const fallbackHits: string[] = []
+  const mock = createProxyMock<{ known: () => number; dynamic: (x: number) => string; mut?: number }>(
+    { known: () => 42 },
+    (prop) => {
+      fallbackHits.push(prop)
+      return (x: number) => `${prop}:${x}`
+    },
+  )
+  assert.equal(mock.known(), 42)
+  assert.equal(mock.dynamic(7), 'dynamic:7')
+  assert.deepEqual(fallbackHits, ['dynamic'])
+  // Awaiting a proxy mock must never hang or trigger the fallback for `then`.
+  assert.equal(await Promise.resolve(mock), mock)
+  assert.deepEqual(fallbackHits, ['dynamic'])
+  mock.mut = 99
+  assert.equal(mock.mut, 99)
+
+  const doc = createMemoryDoc({ items: ['a'] })
+  assert.deepEqual(doc.get(), { items: ['a'] })
+  const next = { items: ['a', 'b'] }
+  doc.set(next)
+  next.items.push('mutated')
+  assert.deepEqual(doc.get(), { items: ['a', 'b'] })
+  assert.equal(doc.setCount, 1)
+  await doc.flush()
+  assert.equal(doc.flushCount, 1)
+
+  const port = createReactivePort(1)
+  const seen: number[] = []
+  const unsub = port.subscribe((v) => seen.push(v))
+  assert.equal(port.listenerCount, 1)
+  port.set(2)
+  port.set((prev) => prev + 3)
+  assert.deepEqual(seen, [2, 5])
+  assert.equal(port.get(), 5)
+  unsub()
+  assert.equal(port.listenerCount, 0)
+  port.set(9)
+  assert.deepEqual(seen, [2, 5])
+})
+
+test('@helmx/test-kit/dom unified DOM primitives: queries, controls, stubs, storage, and adapter harness', async () => {
+  resetHappyDom()
+  const rect = makeRect(120, 40, { left: 10, top: 5 })
+  assert.equal(rect.width, 120)
+  assert.equal(rect.right, 130)
+  assert.equal(rect.bottom, 45)
+  assert.equal(makeRect({ width: 50, height: 20 }).right, 50)
+
+  const storage = createMemoryStorage({ a: '1' })
+  assert.equal(storage.length, 1)
+  assert.equal(storage.getItem('a'), '1')
+  storage.setItem('b', '2')
+  assert.equal(storage.key(1), 'b')
+  storage.removeItem('a')
+  assert.equal(storage.getItem('a'), null)
+  storage.clear()
+  assert.equal(storage.length, 0)
+
+  const rendered: unknown[] = []
+  let unmounted = 0
+  let actCount = 0
+  const harness = createReactDomHarness({
+    act: async (fn) => {
+      actCount += 1
+      await fn()
+    },
+    loadCreateRoot: async () => (container) => ({
+      render(el: unknown) {
+        rendered.push(el)
+        container.innerHTML = `<div class="wrap"><input id="in" /><button id="btn">Save</button></div>`
+      },
+      unmount() {
+        unmounted += 1
+        container.innerHTML = ''
+      },
+    }),
+  })
+
+  await harness.withMountedRoot('initial', async ({ host, rerender }) => {
+    const input = mustQuery<HTMLInputElement>(host, '#in')
+    const btn = buttonByText(host, 'Save')
+    assert.ok(queryByText(host, 'Save') === btn)
+    assert.throws(() => mustQuery(host, '#missing'), /#missing/)
+    assert.throws(() => buttonByText(host, 'Nope'), /Save/)
+
+    let clicked = 0
+    btn.addEventListener('click', () => { clicked += 1 })
+    await harness.actClick(btn)
+    assert.equal(clicked, 1)
+
+    const events: string[] = []
+    input.addEventListener('input', () => events.push(`input:${input.value}`))
+    input.addEventListener('change', () => events.push(`change:${input.value}`))
+    setNativeControlValue(input, 'hi', { setSelectionRange: true })
+    await harness.actType(input, 'hello', { dispatchChange: true })
+    assert.deepEqual(events, ['input:hi', 'input:hello', 'change:hello'])
+
+    const keyEv = await harness.actKey(input, 'Enter', { ctrlKey: true })
+    assert.equal(keyEv.key, 'Enter')
+    assert.equal(keyEv.ctrlKey, true)
+
+    await rerender('next')
+    assert.deepEqual(rendered, ['initial', 'next'])
+  })
+  assert.equal(unmounted, 1)
+  assert.ok(actCount >= 4)
+
+  const mm = mockMatchMedia((q) => q.includes('768'), { innerWidth: 640 })
+  let mmHits = 0
+  const mql = window.matchMedia('(max-width: 768px)')
+  assert.equal(mql.matches, true)
+  mql.addEventListener('change', () => { mmHits += 1 })
+  await mm.notify()
+  assert.equal(mmHits, 1)
+  mm.restore()
+
+  const ro = stubResizeObserver()
+  const div = document.createElement('div')
+  div.getBoundingClientRect = () => makeRect(200, 80)
+  const seenSizes: Array<{ width: number; height: number }> = []
+  new ResizeObserver((entries) => {
+    for (const e of entries) seenSizes.push({ width: e.contentRect.width, height: e.contentRect.height })
+  }).observe(div)
+  ro.triggerEl(div)
+  ro.trigger(300, 90)
+  assert.deepEqual(seenSizes, [{ width: 200, height: 80 }, { width: 300, height: 90 }])
+  ro.restore()
+
+  await withMockClipboard(async (clip) => {
+    await navigator.clipboard.writeText('copied-val')
+    assert.deepEqual(clip.copied, ['copied-val'])
+    assert.equal(await navigator.clipboard.readText(), 'copied-val')
+  })
+
+  resetHappyDom()
 })
