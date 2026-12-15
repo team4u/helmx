@@ -1,673 +1,348 @@
-/**
- * Dedicated tests for default-disabled plugin registration and enable/disable state persistence.
- *
- * Covers the host mechanisms behind default-disabled plugins such as `builtin:herdr`:
- * - `register(definition, { enabled: false })`: declaration phase still runs (preserving `configSchema`),
- *   but services never start, no UI is exposed, manifest reports `enabled: false`, and old `ctx` expires immediately;
- * - while disabled, `setConfig` works before `enable` (retaining `configSchema`);
- * - `enable` persists `true` and `disable` persists `false`; across "restarts" (new `PluginHost`
- *   with the same persistent store), persisted toggles override the declaration default;
- * - explicit JSON-safe diagnostics when `stop` and/or persistence fail together;
- * - service `liveTasks` keep-alive gate: blocks `disable`/`unregister` even without tracker tasks,
- *   unblocks once empty, and fails explicitly on thrown errors or invalid return values.
- *
- * runner: tsx --test; explicit timeout: 60_000 per test to guard against deadlocks.
- */
-import { test, beforeEach, afterEach } from 'vitest';
-import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+/** Default-disabled plugin registration, enable/disable state persistence, dual-failure diagnostics, and `liveTasks` keep-alive gate. */
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
-import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js';
-import type { PluginSecretStore } from '../src/platform-ports.js';
-import { HelmxError, type PluginDefinition, type PluginSummary } from '@helmx/protocol';
+import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
+import type { PluginSecretStore } from '../src/platform-ports.js'
+import type { PluginDefinition } from '@helmx/protocol'
+import type { PluginConfigStore } from '../src/plugins/index.js'
+import { useTempDir } from './helpers.js'
 import {
-  PluginHost,
-  type PluginConfigStore,
-  type PluginHostBackend,
-} from '../src/plugins/index.js';
-import { createPluginBuildProvider } from '@helmx/plugin-build';
-import {
-  createPluginHostBackendFixture,
-  MemoryDocStore,
-  assertRejectsCode,
-  cleanupDir,
-  makeConversationSummary,
-  makeTempDir,
-} from './helpers.js'
+  changedPayloadsOf,
+  createTestPluginHost,
+  makeInput,
+  openTestPluginHost,
+  rejectsCode,
+  throwsCode,
+} from './helpers/plugin-fixture.js'
 
-// ---------------------------------------------------------------------------
-// Test infrastructure
-// ---------------------------------------------------------------------------
-
-function makeConversation(id: number) {
-  return makeConversationSummary({ id, profileId: 'default' });
-}
-
-function makeHostApi(events: string[]): PluginHostBackend & { __payload: Array<{ type: string; payload: unknown }> } {
-  const payload: Array<{ type: string; payload: unknown }> = [];
-  const api: PluginHostBackend & { __payload: Array<{ type: string; payload: unknown }> } = {
-    ...createPluginHostBackendFixture(),
-    __payload: payload,
-    dispatchTrigger: async () => {},
-    deliverAgentReport: async () => {},
-    createConversation: async (init: { title?: string }) => ({ ...makeConversation(42), title: init.title ?? 'new' }),
-    listConversations: () => [makeConversation(1)],
-    getConversation: (id: number) => makeConversation(id),
-    updateConversation: async (id: number) => makeConversation(id),
-    manageConversation: (id: number, pluginId: string) => {
-      events.push(`manage:${pluginId}:${id}`);
-      return () => events.push(`release:${pluginId}:${id}`);
-    },
-    markConversationOwnership: () => {},
-    createAsk: async () => ({ id: 'ask-1', status: 'answered' as const, answers: {} }),
-    cancelAsk: async () => {},
-    onEvent: () => () => {},
-    getConversationOwnership(): 'helmx' | 'human' {
-      return 'human'
-    },
-    spawnAgent: async () => ({}),
-    runGate: async () => ({ ok: true, output: '' }),
-    execEnv: async () => { throw new HelmxError('unsupported', 'this fixture does not execute node commands', 501) },
-    emitEvent: (type: string, p: unknown) => {
-      events.push(`event:${type}`);
-      payload.push({ type, payload: p });
-    },
-  };
-  return Object.assign(api, { __payload: payload });
-}
-
-/** Event payload recorder (used for `plugin.changed` assertions). */
-function payloadRecorder(hostApi: PluginHostBackend): Array<{ type: string; payload: unknown }> {
-  return (hostApi as PluginHostBackend & { __payload?: Array<{ type: string; payload: unknown }> }).__payload ?? [];
-}
-
-/**
- * In-memory toggle persistence store: simulates `KernelRuntime` restart (reusing the same store
- * object across hosts is equivalent to persisting `config.json` and reloading; separate real
- * file store tests below cover the on-disk format).
- */
 class MemoryToggleStore implements PluginConfigStore {
-  enabled = new Map<string, boolean>();
-  configs = new Map<string, Record<string, unknown>>();
-  failSetEnabled: Error | undefined;
-  get(pluginId: string): Record<string, unknown> {
-    return { ...(this.configs.get(pluginId) ?? {}) };
-  }
-  set(pluginId: string, value: Record<string, unknown>): void {
-    this.configs.set(pluginId, { ...value });
-  }
-  getEnabled(pluginId: string): boolean | undefined {
-    return this.enabled.get(pluginId);
-  }
+  enabled = new Map<string, boolean>()
+  configs = new Map<string, Record<string, unknown>>()
+  failSetEnabled: Error | undefined
+  get(pluginId: string): Record<string, unknown> { return { ...(this.configs.get(pluginId) ?? {}) } }
+  set(pluginId: string, value: Record<string, unknown>): void { this.configs.set(pluginId, { ...value }) }
+  getEnabled(pluginId: string): boolean | undefined { return this.enabled.get(pluginId) }
   async setEnabled(pluginId: string, on: boolean): Promise<void> {
-    if (this.failSetEnabled) throw this.failSetEnabled;
-    this.enabled.set(pluginId, on);
+    if (this.failSetEnabled) throw this.failSetEnabled
+    this.enabled.set(pluginId, on)
   }
 }
 
-let dataDir: string;
-let docs: MemoryDocStore;
-let events: string[];
-let recorder: Array<{ type: string; payload: unknown }>;
-
-function makeHost(config?: PluginConfigStore): PluginHost {
-  const api = makeHostApi(events);
-  recorder = api.__payload;
-  return new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: api, docs, config });
-}
-
-/** Factory for a plugin definition whose service records start and stop calls. */
-function servicePlugin(
-  id: string,
-  opts: {
-    onStart?: () => void;
-    onStop?: () => void;
-    liveTasks?: () => string[];
-  } = {},
-): PluginDefinition {
+function servicePlugin(id: string, opts: { onStart?: () => void; onStop?: () => void; liveTasks?: () => string[] } = {}): PluginDefinition {
   return {
     id,
     definePlugin: (ctx) => {
-      ctx.configSchema({ endpoint: { type: 'string', label: 'Endpoint' } });
-      ctx.ui.sidebarItem({ id: 'nav', label: 'Navigation' });
-      ctx.hook.onInput(() => ({ action: 'continue' as const }));
-      ctx.action({
-        id: 'ping',
-        description: 'probe',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-        handler: () => ({ ok: true }),
-      });
-      void ctx.host.manageConversation(7);
+      ctx.configSchema({ endpoint: { type: 'string', label: 'Endpoint' } })
+      ctx.ui.sidebarItem({ id: 'nav', label: 'Navigation' })
+      ctx.hook.onInput(() => ({ action: 'continue' as const }))
+      ctx.action({ id: 'ping', description: 'probe', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ ok: true }) })
+      void ctx.host.manageConversation(7)
       ctx.service({
         id: 'daemon',
         start: () => opts.onStart?.(),
         stop: () => opts.onStop?.(),
         ...(opts.liveTasks ? { liveTasks: opts.liveTasks } : {}),
-      });
+      })
     },
-  };
+  }
 }
 
-function pluginChangedPayloads(recorder: Array<{ type: string; payload: unknown }>) {
-  return recorder
-    .filter((e) => e.type === 'plugin.changed')
-    .map((e) => e.payload as { plugin: PluginSummary; ui: unknown[] });
-}
+test('enabled:false registration keeps configSchema without starting services, exposing UI, or keeping old ctx', async (t) => {
+  const { host, events, eventPayloads } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: new MemoryToggleStore() })
+  const started: string[] = []
 
-beforeEach(async () => {
-  dataDir = await makeTempDir('helmx-plugin-toggle-test-');
-  docs = new MemoryDocStore();
-  events = [];
-});
+  await host.register(servicePlugin('builtin:herdr', { onStart: () => started.push('start') }), { enabled: false })
+  assert.deepEqual(started, [])
+  const summary = host.get('builtin:herdr')!
+  assert.equal(summary.enabled, false)
+  assert.deepEqual(summary.hooks, [])
+  assert.deepEqual(summary.actions, [])
+  assert.deepEqual(summary.tools, [])
+  assert.deepEqual(host.listUi(), [])
+  assert.deepEqual(host.listRoutes(), [])
+  await rejectsCode(() => host.invokeAction('builtin:herdr', 'ping', {}), 'plugin_disabled')
+  assert.equal((await host.runHook('input', makeInput({ input: { id: 'i1', text: 'x', origin: 'human', createdAt: 1 } }))).action, 'continue')
+  assert.equal(host.getConfigSchema('builtin:herdr').endpoint?.type, 'string')
+  assert.ok(events.includes('release:builtin:herdr:7'))
 
-afterEach(async () => {
-  await cleanupDir(dataDir);
-});
+  const changed = changedPayloadsOf(eventPayloads)
+  assert.equal(changed.length, 1)
+  assert.equal(changed[0]!.plugin.id, 'builtin:herdr')
+  assert.equal(changed[0]!.plugin.enabled, false)
+  assert.deepEqual(changed[0]!.ui, [])
 
-// ---------------------------------------------------------------------------
-// Default-disabled registration: no external connection, no UI, schema kept, ctx expires immediately
-// ---------------------------------------------------------------------------
+  let stolen!: Parameters<PluginDefinition['definePlugin']>[0]
+  await host.register({ id: 'probe:ctx', definePlugin: (ctx) => { stolen = ctx } })
+  await host.disable('probe:ctx')
+  throwsCode(() => stolen.configSchema({ a: { type: 'string' } }), 'plugin_context_closed')
+})
 
-test('enabled:false registration runs declarations for schema without starting services, exposing UI, or keeping old ctx', async () => {
-  const store = new MemoryToggleStore();
-  const host = makeHost(store);
-  const started: string[] = [];
-  let stolen: Parameters<NonNullable<PluginDefinition['definePlugin']>>[0] | undefined;
+test('setConfig while disabled takes effect on enable; disable clears capabilities while keeping configSchema', async (t) => {
+  const store = new MemoryToggleStore()
+  const { host } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: store })
+  const started: string[] = []
+  let configSeenInDefine: Record<string, unknown> | undefined
 
-  await host.register(
-    servicePlugin('builtin:herdr', { onStart: () => started.push('start') }),
-    { enabled: false },
-  );
-
-  // Service never starts (default-disabled does not connect to external Herdr service)
-  assert.deepEqual(started, []);
-  // Manifest reports enabled:false with empty hooks/actions/tools
-  const summary = host.list().find((p) => p.id === 'builtin:herdr')!;
-  assert.equal(summary.enabled, false);
-  assert.deepEqual(summary.hooks, []);
-  assert.deepEqual(summary.actions, []);
-  assert.deepEqual(summary.tools, []);
-  // UI contributions are empty (aligned between emitPluginChanged ui:[] and listUi)
-  assert.deepEqual(host.listUi(), []);
-  assert.deepEqual(host.listRoutes(), []);
-  // Action/tool invocation rejects while disabled
-  await assertRejectsCode(() => host.invokeAction('builtin:herdr', 'ping', {}), 'plugin_disabled');
-  // runHook passes through unaffected
-  const r = await host.runHook('input', {
-    conversationId: 1,
-    input: { id: 'i1', text: 'x', origin: 'human', createdAt: 1 },
-  });
-  assert.equal(r.action, 'continue');
-  // Registration emits plugin.changed(enabled:false / ui:[])
-  // (recorder shares storage with events; see makeHostApi)
-  // configSchema stays readable while disabled
-  assert.equal(host.getConfigSchema('builtin:herdr').endpoint?.type, 'string');
-  // Host lifecycle assets (manageConversation) are released on disabled-registration path
-  assert.ok(events.includes('release:builtin:herdr:7'));
-  // Previous definePlugin context is closed (epoch bumped and retired)
-  await host.register(
-    {
-      id: 'probe:ctx',
-      definePlugin: (ctx) => {
-        void ctx;
-      },
+  await host.register({
+    id: 'builtin:herdr',
+    definePlugin: (ctx) => {
+      ctx.configSchema({ endpoint: { type: 'string', required: true, label: 'Endpoint' } })
+      ctx.ui.sidebarItem({ id: 'nav', label: 'Navigation' })
+      configSeenInDefine = ctx.getConfig()
+      ctx.service({ id: 'daemon', start: () => { started.push('start') }, stop: () => { started.push('stop') } })
     },
-  );
-  void stolen;
-  // Direct assertion with captured ctx: register another plugin that saves ctx
-  await host.unregister('probe:ctx');
-  await host.register(
-    {
-      id: 'probe:ctx',
-      definePlugin: (ctx) => {
-        stolen = ctx;
-      },
-    },
-  );
-  await host.disable('probe:ctx');
-  assert.throws(
-    () => stolen!.configSchema({ a: { type: 'string' } }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_context_closed',
-  );
-});
+  }, { enabled: false })
 
-test('disabled registration emits plugin.changed with enabled:false and ui:[]', async () => {
-  const host = makeHost(new MemoryToggleStore());
-  const rec = recorder;
-  await host.register(servicePlugin('builtin:herdr'), { enabled: false });
-  const changed = pluginChangedPayloads(rec);
-  assert.equal(changed.length, 1);
-  assert.equal(changed[0]!.plugin.id, 'builtin:herdr');
-  assert.equal(changed[0]!.plugin.enabled, false);
-  assert.deepEqual(changed[0]!.ui, []);
-});
+  assert.equal(host.getConfigSchema('builtin:herdr').endpoint?.type, 'string')
+  await host.setConfig('builtin:herdr', { endpoint: 'unix:///tmp/herdr.sock' })
+  assert.equal(store.get('builtin:herdr')['endpoint'], 'unix:///tmp/herdr.sock')
 
-// ---------------------------------------------------------------------------
-// Configure before enabling (configSchema preserved across disable)
-// ---------------------------------------------------------------------------
+  await host.enable('builtin:herdr')
+  assert.deepEqual(started, ['start'])
+  assert.equal(configSeenInDefine!['endpoint'], 'unix:///tmp/herdr.sock')
+  assert.equal(host.get('builtin:herdr')!.enabled, true)
+  assert.equal(host.listUi().length, 1)
+  assert.equal(store.enabled.get('builtin:herdr'), true)
 
-test('setConfig while disabled then enable: config takes effect, definePlugin reads it, and service starts', async () => {
-  const store = new MemoryToggleStore();
-  const host = makeHost(store);
-  const started: string[] = [];
-  let configSeenInDefine: Record<string, unknown> | undefined;
+  await host.disable('builtin:herdr')
+  assert.equal(host.get('builtin:herdr')!.enabled, false)
+  assert.deepEqual(host.listUi(), [])
+  assert.deepEqual(host.listRoutes(), [])
+  assert.equal(host.getConfigSchema('builtin:herdr').endpoint?.type, 'string')
+  await host.setConfig('builtin:herdr', { endpoint: 'unix:///tmp/other.sock' })
+  assert.equal(store.enabled.get('builtin:herdr'), false)
+})
 
-  await host.register(
-    {
-      id: 'builtin:herdr',
-      definePlugin: (ctx) => {
-        ctx.configSchema({ endpoint: { type: 'string', required: true, label: 'Endpoint' } });
-        configSeenInDefine = ctx.getConfig();
-        ctx.service({
-          id: 'daemon',
-          start: () => {
-            started.push('start');
-          },
-          stop: () => {
-            started.push('stop');
-          },
-        });
-      },
-    },
-    { enabled: false },
-  );
+test('toggle state persists across restarts and overrides defaults; unpersisted register writes nothing', async (t) => {
+  const dataDir = await useTempDir(t, 'helmx-plugin-toggle-')
+  const store = new MemoryToggleStore()
 
-  // Configurable immediately while disabled (schema retained during declaration probe)
-  assert.equal(host.getConfigSchema('builtin:herdr').endpoint?.type, 'string');
-  await host.setConfig('builtin:herdr', { endpoint: 'unix:///tmp/herdr.sock' });
-  assert.equal(store.get('builtin:herdr')['endpoint'], 'unix:///tmp/herdr.sock');
+  const h1 = createTestPluginHost({ dataDir, config: store }).host
+  t.onTestFinished(() => h1.dispose())
+  await h1.register(servicePlugin('builtin:herdr'), { enabled: false })
+  await h1.enable('builtin:herdr')
+  assert.equal(store.enabled.get('builtin:herdr'), true)
 
-  // Enable: service starts, definePlugin observes persisted config, enabled=true persisted
-  await host.enable('builtin:herdr');
-  assert.deepEqual(started, ['start']);
-  assert.equal(configSeenInDefine!['endpoint'], 'unix:///tmp/herdr.sock');
-  assert.equal(host.list().find((p) => p.id === 'builtin:herdr')!.enabled, true);
-  assert.equal(store.enabled.get('builtin:herdr'), true);
+  const h2 = createTestPluginHost({ dataDir, config: store }).host
+  t.onTestFinished(() => h2.dispose())
+  const started2: string[] = []
+  await h2.register(servicePlugin('builtin:herdr', { onStart: () => started2.push('start') }), { enabled: false })
+  assert.equal(h2.get('builtin:herdr')!.enabled, true)
+  assert.deepEqual(started2, ['start'])
 
-  // Schema stays available after disable so config can be updated before next enable
-  await host.disable('builtin:herdr');
-  assert.equal(host.getConfigSchema('builtin:herdr').endpoint?.type, 'string');
-  await host.setConfig('builtin:herdr', { endpoint: 'unix:///tmp/other.sock' });
-  assert.equal(store.enabled.get('builtin:herdr'), false);
-});
+  await h2.disable('builtin:herdr')
+  const h3 = createTestPluginHost({ dataDir, config: store }).host
+  t.onTestFinished(() => h3.dispose())
+  const started3: string[] = []
+  await h3.register(servicePlugin('builtin:herdr', { onStart: () => started3.push('start') }))
+  assert.equal(h3.get('builtin:herdr')!.enabled, false)
+  assert.deepEqual(started3, [])
 
-test('disable clears active capabilities while retaining configSchema consistently with disabled registration', async () => {
-  const host = makeHost(new MemoryToggleStore());
-  await host.register(servicePlugin('builtin:herdr'));
-  assert.equal(host.listUi().length, 1);
-  await host.disable('builtin:herdr');
-  assert.equal(host.list().find((p) => p.id === 'builtin:herdr')!.enabled, false);
-  assert.deepEqual(host.listUi(), []);
-  assert.deepEqual(host.listRoutes(), []);
-  // Schema retained
-  assert.equal(host.getConfigSchema('builtin:herdr').endpoint?.type, 'string');
-});
+  await h3.register(servicePlugin('p:fresh'))
+  assert.equal(h3.get('p:fresh')!.enabled, true)
+  assert.equal(store.enabled.has('p:fresh'), false)
 
-// ---------------------------------------------------------------------------
-// Toggle state survives across restarts (in-memory store mock + real file store)
-// ---------------------------------------------------------------------------
+  const bare = createTestPluginHost({ dataDir }).host
+  t.onTestFinished(() => bare.dispose())
+  await bare.register(servicePlugin('p:bare'), { enabled: false })
+  assert.equal(bare.get('p:bare')!.enabled, false)
+  await bare.enable('p:bare')
+  await bare.disable('p:bare')
+  assert.equal(bare.get('p:bare')!.enabled, false)
+})
 
-test('toggle state persists across restarts (in-memory store): enabled overrides disabled default; disabled overrides enabled default', async () => {
-  const store = new MemoryToggleStore();
-  const h1 = makeHost(store);
-  await h1.register(servicePlugin('builtin:herdr'), { enabled: false });
-  await h1.enable('builtin:herdr');
-  assert.equal(store.enabled.get('builtin:herdr'), true);
+test('HelmxPluginConfigStore: persists pluginEnabled separately, validates corrupt/non-boolean, and keeps mirror sync on secret failure', async (t) => {
+  const dataDir = await useTempDir(t, 'helmx-plugin-toggle-')
+  const credDir = join(dataDir, 'cred')
+  mkdirSync(credDir, { recursive: true })
+  const configPath = join(dataDir, 'config.json')
+  const openStore = () => new HelmxPluginConfigStore({ config: new JsonConfigFile(configPath), secrets: new CredentialService(credDir) })
 
-  // Restart: new PluginHost sharing the persistent store ignores declared enabled:false
-  const h2 = makeHost(store);
-  const started2: string[] = [];
-  await h2.register(
-    servicePlugin('builtin:herdr', { onStart: () => started2.push('start') }),
-    { enabled: false },
-  );
-  assert.equal(h2.list().find((p) => p.id === 'builtin:herdr')!.enabled, true);
-  assert.deepEqual(started2, ['start'], 'service must start on restart when persisted true');
+  // Validation error before writing disk
+  const s0 = openStore()
+  await s0.load()
+  await rejectsCode(s0.setEnabled('p:x', 'true' as unknown as boolean), 'validation_error', 400)
+  assert.equal(existsSync(configPath), false)
+  assert.equal(s0.getEnabled('builtin:herdr'), undefined)
 
-  // After disable and restart, remains disabled despite enabled-by-default declaration
-  await h2.disable('builtin:herdr');
-  const h3 = makeHost(store);
-  const started3: string[] = [];
-  await h3.register(
-    servicePlugin('builtin:herdr', { onStart: () => started3.push('start') }),
-  );
-  assert.equal(h3.list().find((p) => p.id === 'builtin:herdr')!.enabled, false);
-  assert.deepEqual(started3, [], 'service must never start on restart when persisted false');
-});
+  // Persists pluginEnabled separately from plugins config and survives reload
+  await s0.setEnabled('builtin:herdr', false)
+  await s0.setEnabled('builtin:mentions', true)
+  await s0.set('builtin:herdr', { endpoint: 'unix:///x' }, { endpoint: { type: 'string' } })
+  const raw = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
+  assert.deepEqual(raw['pluginEnabled'], { 'builtin:herdr': false, 'builtin:mentions': true })
+  assert.deepEqual(raw['plugins'], { 'builtin:herdr': { endpoint: 'unix:///x' } })
 
-test('unpersisted plugins do not write defaults on register; in-memory host behavior unchanged', async () => {
-  const store = new MemoryToggleStore();
-  const host = makeHost(store);
-  await host.register(servicePlugin('p:fresh'));
-  assert.equal(host.list().find((p) => p.id === 'p:fresh')!.enabled, true);
-  assert.equal(store.enabled.has('p:fresh'), false, 'register does not persist default toggle state');
-  // Host without persistent store preserves existing in-memory enable/disable semantics
-  const bare = makeHost();
-  await bare.register(servicePlugin('p:bare'), { enabled: false });
-  assert.equal(bare.list().find((p) => p.id === 'p:bare')!.enabled, false);
-  await bare.enable('p:bare');
-  await bare.disable('p:bare');
-  assert.equal(bare.list().find((p) => p.id === 'p:bare')!.enabled, false);
-});
+  const s1 = openStore()
+  await s1.load()
+  assert.equal(s1.getEnabled('builtin:herdr'), false)
+  assert.equal(s1.getEnabled('builtin:mentions'), true)
+  assert.equal(s1.getEnabled('p:unknown'), undefined)
+  assert.equal(s1.get('builtin:herdr')['endpoint'], 'unix:///x')
 
-test('HelmxPluginConfigStore: pluginEnabled persists to config.json independently of plugins config/credentials across restarts', async () => {
-  const credentialsDir = join(dataDir, 'cred');
-  mkdirSync(credentialsDir, { recursive: true });
-  const config = new JsonConfigFile(join(dataDir, 'config.json'));
-  const credentials = new CredentialService(credentialsDir);
-  const store = new HelmxPluginConfigStore({ config, secrets: credentials });
-  await store.load();
+  // Corrupt pluginEnabled shapes fail explicitly
+  for (const bad of [{ pluginEnabled: ['nope'] }, { pluginEnabled: { 'builtin:herdr': 'yes' } }]) {
+    writeFileSync(configPath, JSON.stringify(bad), 'utf8')
+    await rejectsCode(openStore().load(), 'config_corrupt')
+  }
 
-  assert.equal(store.getEnabled('builtin:herdr'), undefined, 'unpersisted plugin returns undefined');
-
-  // Shares config.json with existing plugins config without interfering with each other
-  await store.setEnabled('builtin:herdr', false);
-  await store.setEnabled('builtin:mentions', true);
-  await store.set('builtin:herdr', { endpoint: 'unix:///x' }, { endpoint: { type: 'string' } });
-
-  const raw = JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8')) as Record<string, unknown>;
-  assert.deepEqual(raw['pluginEnabled'], { 'builtin:herdr': false, 'builtin:mentions': true });
-  assert.deepEqual(raw['plugins'], { 'builtin:herdr': { endpoint: 'unix:///x' } }, 'pluginEnabled and plugins config are separate');
-
-  // New instance (simulated restart): getEnabled can read synchronously after load warmup
-  const store2 = new HelmxPluginConfigStore({ config: new JsonConfigFile(join(dataDir, 'config.json')), secrets: new CredentialService(credentialsDir) });
-  await store2.load();
-  assert.equal(store2.getEnabled('builtin:herdr'), false);
-  assert.equal(store2.getEnabled('builtin:mentions'), true);
-  assert.equal(store2.getEnabled('p:unknown'), undefined);
-  assert.equal(store2.get('builtin:herdr')['endpoint'], 'unix:///x');
-});
-
-test('HelmxPluginConfigStore load: invalid structure or non-boolean pluginEnabled fails explicitly with config_corrupt', async () => {
-  const credentialsDir = join(dataDir, 'cred');
-  mkdirSync(credentialsDir, { recursive: true });
-  const write = (content: unknown) =>
-    writeFileSync(join(dataDir, 'config.json'), JSON.stringify(content), 'utf8');
-
-  write({ pluginEnabled: ['nope'] });
-  await assert.rejects(
-    new HelmxPluginConfigStore({ config: new JsonConfigFile(join(dataDir, 'config.json')), secrets: new CredentialService(credentialsDir) }).load(),
-    (err: unknown) => err instanceof HelmxError && err.code === 'config_corrupt',
-  );
-
-  write({ pluginEnabled: { 'builtin:herdr': 'yes' } });
-  await assert.rejects(
-    new HelmxPluginConfigStore({ config: new JsonConfigFile(join(dataDir, 'config.json')), secrets: new CredentialService(credentialsDir) }).load(),
-    (err: unknown) => err instanceof HelmxError && err.code === 'config_corrupt',
-  );
-});
-
-test('HelmxPluginConfigStore setEnabled: non-boolean argument fails 400 validation_error without disk write', async () => {
-  const credentialsDir = join(dataDir, 'cred');
-  mkdirSync(credentialsDir, { recursive: true });
-  const store = new HelmxPluginConfigStore({ config: new JsonConfigFile(join(dataDir, 'config.json')), secrets: new CredentialService(credentialsDir) });
-  await store.load();
-  await assert.rejects(
-    store.setEnabled('p:x', 'true' as unknown as boolean),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-  );
-  assert.equal(existsSync(join(dataDir, 'config.json')), false);
-});
-
-test('HelmxPluginConfigStore set: a failing secret step never leaves the mirror behind what already reached disk', async () => {
-  const credentialsDir = join(dataDir, 'cred');
-  mkdirSync(credentialsDir, { recursive: true });
-  const credentials = new CredentialService(credentialsDir);
-  let failSecretWrites = true;
-  // Real credential store with an injected failure on the secret step only (plain config keeps committing).
+  // Failing secret step never leaves plain mirror behind disk or drops existing secret on failed delete
+  const dataDir2 = await useTempDir(t, 'helmx-plugin-toggle-sec-')
+  const credDir2 = join(dataDir2, 'cred')
+  mkdirSync(credDir2, { recursive: true })
+  const credentials = new CredentialService(credDir2)
+  let failSecretWrites = true
   const secrets: PluginSecretStore = {
     listPluginSecrets: () => credentials.listPluginSecrets(),
-    getPluginSecret: (pluginId, key) => credentials.getPluginSecret(pluginId, key),
-    setPluginSecret: async (pluginId, key, value) => {
-      if (failSecretWrites) throw new Error('credentials store offline');
-      await credentials.setPluginSecret(pluginId, key, value);
-    },
-    deletePluginSecret: async (pluginId, key) => {
-      if (failSecretWrites) throw new Error('credentials store offline');
-      await credentials.deletePluginSecret(pluginId, key);
-    },
-    deletePluginSecrets: (pluginId) => credentials.deletePluginSecrets(pluginId),
-  };
-  const configPath = join(dataDir, 'config.json');
-  const store = new HelmxPluginConfigStore({ config: new JsonConfigFile(configPath), secrets });
-  await store.load();
-  const schema = { endpoint: { type: 'string' as const }, apiKey: { type: 'string' as const, secret: true as const } };
+    getPluginSecret: (p, k) => credentials.getPluginSecret(p, k),
+    setPluginSecret: async (p, k, v) => { if (failSecretWrites) throw new Error('credentials store offline'); await credentials.setPluginSecret(p, k, v) },
+    deletePluginSecret: async (p, k) => { if (failSecretWrites) throw new Error('credentials store offline'); await credentials.deletePluginSecret(p, k) },
+    deletePluginSecrets: (p) => credentials.deletePluginSecrets(p),
+  }
+  const cfgPath2 = join(dataDir2, 'config.json')
+  const secStore = new HelmxPluginConfigStore({ config: new JsonConfigFile(cfgPath2), secrets })
+  await secStore.load()
+  const schema = { endpoint: { type: 'string' as const }, apiKey: { type: 'string' as const, secret: true as const } }
 
-  // Plain field commits before the secret step fails: reads must already serve the committed plain value.
-  await assert.rejects(store.set('p:x', { endpoint: 'https://new.example', apiKey: 'k-1' }, schema), /credentials store offline/);
-  const onDisk = JSON.parse(readFileSync(configPath, 'utf8')) as { plugins: Record<string, Record<string, unknown>> };
-  assert.equal(onDisk.plugins['p:x']?.endpoint, 'https://new.example');
-  assert.equal(store.get('p:x').endpoint, 'https://new.example', 'mirror must match the committed plain value, not the pre-patch one');
+  await assert.rejects(secStore.set('p:x', { endpoint: 'https://new.example', apiKey: 'k-1' }, schema), /credentials store offline/)
+  assert.equal((JSON.parse(readFileSync(cfgPath2, 'utf8')) as { plugins: Record<string, Record<string, unknown>> }).plugins['p:x']?.endpoint, 'https://new.example')
+  assert.equal(secStore.get('p:x').endpoint, 'https://new.example')
 
-  // Deleting a secret that fails leaves both disk and mirror untouched (the secret is still readable).
-  failSecretWrites = false;
-  await store.set('p:x', { endpoint: 'https://new.example', apiKey: 'k-1' }, schema);
-  assert.equal(store.get('p:x').apiKey, 'k-1');
-  failSecretWrites = true;
-  await assert.rejects(store.set('p:x', { apiKey: null }, schema), /credentials store offline/);
-  assert.equal(store.get('p:x').apiKey, 'k-1');
-  failSecretWrites = false;
-  await store.set('p:x', { apiKey: null }, schema);
-  assert.equal(store.get('p:x').apiKey, undefined);
-});
+  failSecretWrites = false
+  await secStore.set('p:x', { endpoint: 'https://new.example', apiKey: 'k-1' }, schema)
+  assert.equal(secStore.get('p:x').apiKey, 'k-1')
+  failSecretWrites = true
+  await assert.rejects(secStore.set('p:x', { apiKey: null }, schema), /credentials store offline/)
+  assert.equal(secStore.get('p:x').apiKey, 'k-1')
+  failSecretWrites = false
+  await secStore.set('p:x', { apiKey: null }, schema)
+  assert.equal(secStore.get('p:x').apiKey, undefined)
+})
 
-// ---------------------------------------------------------------------------
-// Dual failure diagnostics: stop failure / persistence failure
-// ---------------------------------------------------------------------------
+test('disable/enable persistence and dual-failure diagnostics emit honest frames and allow clean recovery', async (t) => {
+  // Disable persistence failure
+  const s1 = new MemoryToggleStore()
+  s1.failSetEnabled = new Error('read-only disk')
+  const { host: h1, eventPayloads: p1 } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: s1 })
+  await h1.register(servicePlugin('builtin:herdr'))
+  const before1 = changedPayloadsOf(p1).length
+  const err1 = await rejectsCode(() => h1.disable('builtin:herdr'), 'plugin_enabled_persist_failed', 500, /read-only disk/)
+  assert.doesNotThrow(() => JSON.stringify(err1.details))
+  assert.equal(h1.get('builtin:herdr')!.enabled, false)
+  assert.deepEqual(h1.listUi(), [])
+  const c1 = changedPayloadsOf(p1)
+  assert.equal(c1.length, before1 + 1)
+  assert.equal(c1.at(-1)!.plugin.enabled, false)
+  assert.deepEqual(c1.at(-1)!.ui, [])
 
-test('disable persistence failure: plugin is still deactivated, emits plugin.changed(enabled:false, ui:[]), and throws JSON-safe error', async () => {
-  const store = new MemoryToggleStore();
-  store.failSetEnabled = new Error('read-only disk');
-  const host = makeHost(store);
-  await host.register(servicePlugin('builtin:herdr'));
-  assert.equal(host.listUi().length, 1);
+  // Disable dual failure (stop + persist)
+  const s2 = new MemoryToggleStore()
+  s2.failSetEnabled = new Error('disk full')
+  const { host: h2, eventPayloads: p2 } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: s2 })
+  await h2.register(servicePlugin('builtin:herdr', { onStop: () => { throw new Error('svc crashed') } }))
+  const before2 = changedPayloadsOf(p2).length
+  const err2 = await rejectsCode(() => h2.disable('builtin:herdr'), 'plugin_service_stop_failed')
+  const d2 = err2.details as { stopErrors: Array<{ serviceId: string; error: { message: string } }> }
+  assert.deepEqual(d2.stopErrors.map((e) => [e.serviceId, e.error.message]), [['daemon', 'svc crashed']])
+  assert.match(JSON.stringify(err2.details), /disk full/)
+  assert.equal(h2.get('builtin:herdr')!.enabled, false)
+  assert.equal(changedPayloadsOf(p2).length, before2 + 1)
 
-  const rec = recorder;
-  const before = pluginChangedPayloads(rec).length;
-  const err = (await assertRejectsCode(() => host.disable('builtin:herdr'), 'plugin_enabled_persist_failed')) as HelmxError;
-  assert.equal(err.status, 500);
-  assert.match(err.message, /read-only disk/);
-  assert.doesNotThrow(() => JSON.stringify(err.details));
+  // Enable persistence failure rolls back, emits failed frame, and recovers on retry
+  const s3 = new MemoryToggleStore()
+  const { host: h3, eventPayloads: p3 } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: s3 })
+  await h3.register(servicePlugin('builtin:herdr'), { enabled: false })
+  s3.failSetEnabled = new Error('network disconnected')
+  const before3 = changedPayloadsOf(p3).length
+  const err3 = await rejectsCode(() => h3.enable('builtin:herdr'), 'plugin_enabled_persist_failed', undefined, /network disconnected/)
+  assert.doesNotThrow(() => JSON.stringify(err3.details))
+  const failed = h3.get('builtin:herdr')!
+  assert.equal(failed.enabled, false)
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.error?.stage, 'enable')
+  assert.match(failed.error?.message ?? '', /network disconnected/)
+  const c3 = changedPayloadsOf(p3)
+  assert.equal(c3.length, before3 + 1)
+  assert.equal(c3.at(-1)!.plugin.enabled, false)
+  assert.equal((c3.at(-1)!.plugin as { status?: string; error?: { stage?: string } }).status, 'failed')
+  assert.equal((c3.at(-1)!.plugin as { error?: { stage?: string } }).error?.stage, 'enable')
+  assert.deepEqual(c3.at(-1)!.ui, [])
 
-  // Actual state: disabled, UI cleared, real state frame emitted
-  assert.equal(host.list().find((p) => p.id === 'builtin:herdr')!.enabled, false);
-  assert.deepEqual(host.listUi(), []);
-  const changed = pluginChangedPayloads(rec);
-  assert.equal(changed.length, before + 1);
-  assert.equal(changed.at(-1)!.plugin.enabled, false);
-  assert.deepEqual(changed.at(-1)!.ui, []);
-});
+  s3.failSetEnabled = undefined
+  await h3.enable('builtin:herdr')
+  const recovered = h3.get('builtin:herdr')!
+  assert.equal(recovered.enabled, true)
+  assert.equal(recovered.status, 'active')
+  assert.equal(recovered.error, undefined)
+  assert.equal(s3.enabled.get('builtin:herdr'), true)
+})
 
-test('disable dual failure (stop + persist): stop error is primary and persistError is aggregated in details', async () => {
-  const store = new MemoryToggleStore();
-  store.failSetEnabled = new Error('disk full');
-  const host = makeHost(store);
-  await host.register(
-    servicePlugin('builtin:herdr', {
-      onStop: () => {
-        throw new Error('svc crashed');
-      },
-    }),
-  );
-  const rec = recorder;
-  const before = pluginChangedPayloads(rec).length;
-  const err = (await assertRejectsCode(() => host.disable('builtin:herdr'), 'plugin_service_stop_failed')) as HelmxError;
-  const details = err.details as {
-    stopErrors: Array<{ serviceId: string; error: { message: string } }>;
-    persistError: { message: string };
-  };
+test('liveTasks gate: blocks disable/unregister until drained, rejects throws/invalid output, validates spec, skips unstarted', async (t) => {
+  const store = new MemoryToggleStore()
+  const { host } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: store })
+  const panes = new Set<string>(['win-1'])
+  await host.register(servicePlugin('builtin:herdr', { liveTasks: () => [...panes].map((p) => `pane:${p}`) }))
+
+  const e1 = await rejectsCode(() => host.disable('builtin:herdr'), 'plugin_has_live_tasks', 409)
+  assert.deepEqual((e1.details as { activeTasks: string[] }).activeTasks, ['pane:win-1'])
+  assert.equal(host.get('builtin:herdr')!.enabled, true)
+  assert.equal(store.enabled.has('builtin:herdr'), false)
+  const e2 = await rejectsCode(() => host.unregister('builtin:herdr'), 'plugin_has_live_tasks', 409)
+  assert.deepEqual((e2.details as { activeTasks: string[] }).activeTasks, ['pane:win-1'])
+
+  panes.clear()
+  await host.disable('builtin:herdr')
+  assert.equal(host.get('builtin:herdr')!.enabled, false)
+  assert.equal(store.enabled.get('builtin:herdr'), false)
+
+  // Throws and invalid return types reject 500 plugin_live_tasks_check_failed without mutating state
+  const { host: hThrow } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-' })
+  await hThrow.register(servicePlugin('builtin:herdr', { liveTasks: () => { throw new Error('tracker callback crashed') } }))
+  const eThrow = await rejectsCode(() => hThrow.disable('builtin:herdr'), 'plugin_live_tasks_check_failed', 500)
   assert.deepEqual(
-    details.stopErrors.map((e) => [e.serviceId, e.error.message]),
-    [['daemon', 'svc crashed']],
-  );
-  assert.doesNotThrow(() => JSON.stringify(err.details));
-  // Original persistence failure message is preserved inside details.persistError
-  assert.match(JSON.stringify(err.details), /disk full/);
-  // State is disabled and real state frame is still emitted despite dual failures
-  assert.equal(host.list().find((p) => p.id === 'builtin:herdr')!.enabled, false);
-  assert.equal(pluginChangedPayloads(rec).length, before + 1);
-});
+    [(eThrow.details as { serviceId: string; error: { message: string } }).serviceId, (eThrow.details as { error: { message: string } }).error.message],
+    ['daemon', 'tracker callback crashed'],
+  )
+  assert.equal(hThrow.get('builtin:herdr')!.enabled, true)
 
-test('enable persistence failure: rolls back to disabled, records enable error via failed plugin.changed frame, and recovers cleanly on retry', async () => {
-  const store = new MemoryToggleStore();
-  const host = makeHost(store);
-  await host.register(servicePlugin('builtin:herdr'), { enabled: false });
+  const { host: hBadRet } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-' })
+  await hBadRet.register(servicePlugin('builtin:herdr', { liveTasks: (() => ['ok', 42]) as unknown as () => string[] }))
+  await rejectsCode(() => hBadRet.disable('builtin:herdr'), 'plugin_live_tasks_check_failed')
 
-  store.failSetEnabled = new Error('network disconnected');
-  const rec = recorder;
-  const before = pluginChangedPayloads(rec).length;
-  const err = (await assertRejectsCode(() => host.enable('builtin:herdr'), 'plugin_enabled_persist_failed')) as HelmxError;
-  assert.match(err.message, /network disconnected/);
-  assert.doesNotThrow(() => JSON.stringify(err.details));
-
-  // Rolled back: disabled, status failed, enable error recorded via disabled plugin.changed frame (never enabled:true)
-  const summary = host.list().find((p) => p.id === 'builtin:herdr')!;
-  assert.equal(summary.enabled, false);
-  assert.equal(summary.status, 'failed');
-  assert.equal(summary.error?.stage, 'enable');
-  assert.match(summary.error?.message ?? '', /network disconnected/);
-  const changed = pluginChangedPayloads(rec);
-  assert.equal(changed.length, before + 1);
-  assert.equal(changed.at(-1)!.plugin.enabled, false, 'failed enable must emit disabled rollback frame, never enabled:true');
-  assert.equal(changed.at(-1)!.plugin.status, 'failed');
-  assert.equal(changed.at(-1)!.plugin.error?.stage, 'enable');
-  assert.deepEqual(changed.at(-1)!.ui, []);
-
-  // Can re-enable cleanly after store recovers
-  store.failSetEnabled = undefined;
-  await host.enable('builtin:herdr');
-  const recovered = host.list().find((p) => p.id === 'builtin:herdr')!;
-  assert.equal(recovered.enabled, true);
-  assert.equal(recovered.status, 'active');
-  assert.equal(recovered.error, undefined);
-  assert.equal(store.enabled.get('builtin:herdr'), true);
-});
-
-// ---------------------------------------------------------------------------
-// Service liveTasks keep-alive gate
-// ---------------------------------------------------------------------------
-
-test('liveTasks keep-alive gate blocks disable/unregister even without tracker tasks and allows disable once drained', async () => {
-  const store = new MemoryToggleStore();
-  const host = makeHost(store);
-  const panes = new Set<string>();
-  await host.register(
-    servicePlugin('builtin:herdr', { liveTasks: () => [...panes].map((p) => `pane:${p}`) }),
-  );
-
-  panes.add('win-1');
-  const err = (await assertRejectsCode(() => host.disable('builtin:herdr'), 'plugin_has_live_tasks')) as HelmxError;
-  assert.equal(err.status, 409);
-  assert.deepEqual((err.details as { activeTasks: string[] }).activeTasks, ['pane:win-1']);
-  // Rejected disable has no side effects: service stays running and toggle is not persisted
-  assert.equal(host.list().find((p) => p.id === 'builtin:herdr')!.enabled, true);
-  assert.equal(store.enabled.has('builtin:herdr'), false);
-  const errU = (await assertRejectsCode(() => host.unregister('builtin:herdr'), 'plugin_has_live_tasks')) as HelmxError;
-  assert.deepEqual((errU.details as { activeTasks: string[] }).activeTasks, ['pane:win-1']);
-
-  // Can disable once active tasks drain
-  panes.clear();
-  await host.disable('builtin:herdr');
-  assert.equal(host.list().find((p) => p.id === 'builtin:herdr')!.enabled, false);
-  assert.equal(store.enabled.get('builtin:herdr'), false);
-});
-
-test('liveTasks exception or invalid output fails explicitly with plugin_live_tasks_check_failed rather than passing empty', async () => {
-  const host = makeHost();
-  await host.register(
-    servicePlugin('builtin:herdr', {
-      liveTasks: () => {
-        throw new Error('tracker callback crashed');
-      },
-    }),
-  );
-  const err = (await assertRejectsCode(() => host.disable('builtin:herdr'), 'plugin_live_tasks_check_failed')) as HelmxError;
-  assert.equal(err.status, 500);
-  const details = err.details as { serviceId: string; error: { message: string } };
-  assert.equal(details.serviceId, 'daemon');
-  assert.equal(details.error.message, 'tracker callback crashed');
-  assert.equal(host.list().find((p) => p.id === 'builtin:herdr')!.enabled, true, 'check failure does not mutate enabled state');
-
-  // Invalid return type (non-string array): fails explicitly as well
-  const host2 = makeHost();
-  await host2.register(
-    servicePlugin('builtin:herdr', {
-      liveTasks: (() => ['ok', 42]) as unknown as () => string[],
-    }),
-  );
-  await assertRejectsCode(() => host2.disable('builtin:herdr'), 'plugin_live_tasks_check_failed');
-});
-
-test('liveTasks registration validation rejects non-function with invalid_service_spec; unstarted services skip check', async () => {
-  const host = makeHost();
-  await assert.rejects(
-    host.register({
+  // Non-function liveTasks rejects at registration; disabled registration skips liveTasks gate
+  await rejectsCode(
+    hBadRet.register({
       id: 'p:bad',
-      definePlugin: (ctx) => {
-        ctx.service({
-          id: 'svc',
-          start: () => {},
-          stop: () => {},
-          liveTasks: 'not-a-fn' as unknown as () => string[],
-        });
-      },
+      definePlugin: (ctx) => { ctx.service({ id: 'svc', start: () => {}, stop: () => {}, liveTasks: 'not-a-fn' as unknown as () => string[] }) },
     }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_service_spec',
-  );
-  assert.equal(host.list().find((p) => p.id === 'p:bad'), undefined, 'invalid declaration fails entire registration');
+    'invalid_service_spec',
+  )
+  assert.equal(hBadRet.get('p:bad'), undefined)
 
-  // Declaring liveTasks on a non-started service (disabled registration) skips the gate
-  const host2 = makeHost();
-  await host2.register(
-    servicePlugin('builtin:herdr', { liveTasks: () => ['ghost'] }),
-    { enabled: false },
-  );
-  assert.equal(host2.list().find((p) => p.id === 'builtin:herdr')!.enabled, false);
-});
+  await hBadRet.register(servicePlugin('p:off', { liveTasks: () => ['ghost'] }), { enabled: false })
+  assert.equal(hBadRet.get('p:off')!.enabled, false)
+})
 
-// ---------------------------------------------------------------------------
-// Epoch / old ctx expiration (disabled registration and enable rebuild new cycle)
-// ---------------------------------------------------------------------------
+test('epoch cycle expiration on disabled register/re-enable and definePlugin throw rollback', async (t) => {
+  const { host } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: new MemoryToggleStore() })
+  let stolen!: Parameters<PluginDefinition['definePlugin']>[0]
+  await host.register({ id: 'builtin:herdr', definePlugin: (ctx) => { stolen = ctx; ctx.configSchema({ endpoint: { type: 'string' } }) } }, { enabled: false })
+  throwsCode(() => stolen.configSchema({ a: { type: 'string' } }), 'plugin_context_closed')
 
-test('disabled registration and re-enable each retire old ctx and rebuild a new epoch cycle', async () => {
-  const host = makeHost(new MemoryToggleStore());
-  let stolen: Parameters<NonNullable<PluginDefinition['definePlugin']>>[0] | undefined;
-  await host.register(
-    {
-      id: 'builtin:herdr',
-      definePlugin: (ctx) => {
-        stolen = ctx;
-        ctx.configSchema({ endpoint: { type: 'string' } });
-      },
-    },
-    { enabled: false },
-  );
-  assert.throws(
-    () => stolen!.configSchema({ a: { type: 'string' } }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_context_closed',
-  );
-  // Enable enters a fresh cycle; subsequent disable expires that cycle's ctx as well
-  await host.enable('builtin:herdr');
-  assert.equal(host.list().find((p) => p.id === 'builtin:herdr')!.enabled, true);
-  await host.disable('builtin:herdr');
-  assert.throws(
-    () => stolen!.action({ id: 'x', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}) }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_context_closed',
-  );
-});
+  await host.enable('builtin:herdr')
+  assert.equal(host.get('builtin:herdr')!.enabled, true)
+  await host.disable('builtin:herdr')
+  throwsCode(
+    () => stolen.action({ id: 'x', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}) }),
+    'plugin_context_closed',
+  )
 
-test('register rolls back cleanly regardless of options.enabled when definePlugin throws', async () => {
-  const host = makeHost(new MemoryToggleStore());
-  const bad: PluginDefinition = {
-    id: 'p:boom',
-    definePlugin: () => {
-      throw new Error('define crash');
-    },
-  };
-  await assertRejectsCode(() => host.register(bad, { enabled: false }), 'plugin_registration_failed');
-  await assertRejectsCode(() => host.register(bad), 'plugin_registration_failed');
-  assert.equal(host.list().find((p) => p.id === 'p:boom'), undefined);
-});
+  const bad: PluginDefinition = { id: 'p:boom', definePlugin: () => { throw new Error('define crash') } }
+  await rejectsCode(() => host.register(bad, { enabled: false }), 'plugin_registration_failed')
+  await rejectsCode(() => host.register(bad), 'plugin_registration_failed')
+  assert.equal(host.get('p:boom'), undefined)
+})
