@@ -106,8 +106,9 @@ export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<Plugin
   }
 
   const { input, conversationId: bodyConvId } = parseActionInvokeBody(await readJsonBody(ctx.request))
-  // `intent` is a transport-level control parameter, never part of the action input: strict parse, reject anything but `query`.
-  const intent = parseActionInvokeIntent(ctx.url.searchParams.get('intent'))
+  // `intent` is a transport-level control parameter, never part of the action input. Strict parse: absent ≠ empty,
+  // duplicates and any non-`query` value are rejected before dispatch instead of silently downgrading to "no intent".
+  const intent = parseActionInvokeIntent(ctx.url.searchParams)
   const scopedConvId = ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined
   const convId = isScoped ? scopedConvId : (scopedConvId ?? bodyConvId)
   return jsonOk(redactor, await kernel.plugins.invokeAction(

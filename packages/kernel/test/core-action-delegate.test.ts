@@ -232,3 +232,77 @@ test('readOnly declaration + intent:query gate: server-side, re-checked on the f
   )
   await assertRejectsCode(() => host.invokeAction('core:demo', 'bad_ro', { value: 1 }, {}, { surface: 'http' }), 'unknown_action', 404)
 })
+
+test('intent=query delegate hop: invocable range is preserved per hop (liveness, visibility, scope) and the guard runs on the true caller exactly once', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-readonly-hop-')
+  const executed: string[] = []
+  const guardCalls: unknown[] = []
+
+  const host = new PluginHost({
+    buildProvider: createPluginBuildProvider(),
+    dataDir,
+    host: Object.assign(createPluginHostBackendFixture(), { onEvent: () => () => {}, emitEvent: () => {} }),
+    docs: new MemoryDocStore(),
+  })
+  t.onTestFinished(() => host.dispose())
+
+  await host.register({
+    id: 'test:leaf',
+    definePlugin(ctx) {
+      ctx.action({
+        id: 'read', description: 'Leaf read', visibility: 'internal', idempotent: true, readOnly: true, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
+        handler: (input: { value: number }, context: PluginActionContext) => { executed.push(`leaf:${String(context.callerPluginId)}`); return { value: input.value, by: 'leaf' } },
+      })
+      ctx.action({
+        id: 'write', description: 'Leaf write', visibility: 'internal', inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
+        handler: (input: { value: number }) => { executed.push('write'); return { value: input.value, by: 'leaf' } },
+      })
+    },
+  }, { enabled: true })
+  await host.register({
+    id: 'test:guard',
+    definePlugin(ctx) { ctx.provide(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, { assertActionAllowed(input: unknown) { guardCalls.push(input) } }) },
+  }, { enabled: true })
+
+  // Production shape of a delegate: core action → plugin action (a 2nd hop is impossible by construction, asserted below)
+  host.registerCoreAction('core:chain', { ...coreEchoSpec('read'), visibility: 'public' }, { delegate: { pluginId: 'test:leaf', actionId: 'read' } })
+  host.registerCoreAction('core:chain', { ...coreEchoSpec('write'), visibility: 'public', readOnly: true }, { delegate: { pluginId: 'test:leaf', actionId: 'write' } })
+  // A core delegate can only target a non-core plugin, so no chain can exceed one hop and no hop can hide behind another
+  assert.throws(
+    () => host.registerCoreAction('core:chain', coreEchoSpec('nested'), { delegate: { pluginId: 'core:other', actionId: 'x' } }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_action_spec' && /delegate\.pluginId must be a non-core plugin id/.test(err.message),
+  )
+
+  // 1. `query` crosses the hop; the leaf is stamped with the delegating plugin (existing), not the HTTP caller
+  assert.deepEqual(await host.invokeAction('core:chain', 'read', { value: 1 }, {}, { surface: 'http', intent: 'query' }), { value: 1, by: 'leaf' })
+  assert.deepEqual(executed, ['leaf:core:chain'])
+  executed.length = 0
+
+  // 2. Visibility is re-checked at the hop: the internal leaf is not HTTP-callable even with `query` (intent grants no visibility)
+  await assertRejectsCode(() => host.invokeAction('test:leaf', 'read', { value: 1 }, {}, { surface: 'http', intent: 'query' }), 'action_visibility_forbidden', 403)
+  assert.deepEqual(executed, [])
+
+  // 3. Liveness is re-checked at the hop: disabling the leaf stops the chain with 409 before any handler
+  await host.disable('test:leaf')
+  await assertRejectsCode(() => host.invokeAction('core:chain', 'read', { value: 1 }, {}, { surface: 'http', intent: 'query' }), 'plugin_disabled', 409)
+  await host.enable('test:leaf')
+
+  // 4. A write at the end of a read-only-looking entry is refused at the hop target; details name the FINAL action, not the entry
+  const refused = await host.invokeAction('core:chain', 'write', { value: 1 }, {}, { surface: 'http', intent: 'query' }).then(() => 'ran', (err: unknown) => err)
+  assert.ok(refused instanceof HelmxError && refused.code === 'action_not_read_only' && refused.status === 403)
+  const details = (refused as HelmxError).details as Record<string, unknown>
+  assert.equal(details['pluginId'], 'test:leaf')
+  assert.equal(details['actionId'], 'write')
+  assert.deepEqual(executed, [])
+
+  // 5. The guard runs exactly once per call, on the entry with the true caller identity; `query` neither skips nor duplicates it
+  guardCalls.length = 0
+  await host.invokeAction('core:chain', 'read', { value: 2 }, { conversationId: 7 }, { surface: 'http', authKind: 'process', intent: 'query' })
+  assert.deepEqual(guardCalls, [{ conversationId: 7, pluginId: 'core:chain', actionId: 'read', idempotent: true, surface: 'run_action' }])
+  // And a `query` refusal still happens when the guard is NOT invoked (plain user surface) — the two mechanisms are independent
+  guardCalls.length = 0
+  executed.length = 0
+  await assertRejectsCode(() => host.invokeAction('core:chain', 'write', { value: 2 }, { conversationId: 7 }, { surface: 'http', authKind: 'user', intent: 'query' }), 'action_not_read_only', 403)
+  assert.equal(guardCalls.length, 0)
+  assert.deepEqual(executed, [])
+})
