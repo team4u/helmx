@@ -239,18 +239,28 @@ test('session-doc SSE transport: keepalive, slow-consumer eviction, pre-aborted 
     await kaHub.close()
   }
 
-  // 2. Slow-consumer eviction & pull-paced multi-target snapshots
+  // 2. Latest-value coalescing under backpressure, slow-consumer eviction, & pull-paced multi-target snapshots
   assert.ok(DEFAULT_MAX_PENDING_BYTES >= 4 * 1024 * 1024)
   const bpHub = await startHub({ kernel: testKernel, port: 0, sse: { keepaliveMs: 0, maxPendingBytes: 1024 } })
   existing.add(3); existing.add(4)
   try {
-    const slowCtrl = new AbortController()
-    const slowReader = (await fetch(`${bpHub.url}/api/plugins/p%3Asd/docs/metrics/events?conversationId=1`, sseInit(slowCtrl.signal))).body!.getReader()
-    assert.match(await readSseBlock(slowReader), /event: snapshot/)
-    for (let i = 0; i < 64 && sessionDocHub.subscriberCount > 0; i++) metricsHandle!.set(1, { n: i, bulk: 'x'.repeat(128) } as never)
+    // 2a. Same-key rapid updates under backpressure coalesce in place instead of queueing 64 stale frames or evicting.
+    const directHandler = createHubHandler({ kernel: testKernel, sse: { keepaliveMs: 0, maxPendingBytes: 1024 } })
+    const coalCtrl = new AbortController()
+    const coalRes = await directHandler(new Request('http://localhost/api/plugins/p%3Asd/docs/metrics/events?conversationId=1', { ...authHeaders(), signal: coalCtrl.signal }))
+    const coalReader = coalRes.body!.getReader()
+    assert.match(await readSseBlock(coalReader), /event: snapshot/)
+    for (let i = 0; i < 64; i++) metricsHandle!.set(1, { n: i, bulk: 'x'.repeat(128) } as never)
+    assert.equal(sessionDocHub.subscriberCount, 1)
+    const firstLive = parseDataBlocks(await readSseBlock(coalReader))[0]!.data as { event: { doc: { value: { n: number } } } }
+    const latestLive = parseDataBlocks(await readSseBlock(coalReader))[0]!.data as { event: { doc: { value: { n: number } } } }
+    assert.equal(firstLive.event.doc.value.n, 0)
+    assert.equal(latestLive.event.doc.value.n, 63)
+    // Oversized update exceeding maxPendingBytes still evicts the slow consumer cleanly.
+    metricsHandle!.set(1, { n: 64, bulk: 'x'.repeat(1200) } as never)
     assert.equal(sessionDocHub.subscriberCount, 0)
-    while (!(await slowReader.read()).done) { /* drain */ }
-    slowCtrl.abort()
+    while (!(await coalReader.read()).done) { /* drain */ }
+    coalCtrl.abort()
 
     for (const id of [1, 2, 3, 4]) metricsHandle!.set(id, { n: id, bulk: 'a'.repeat(550) } as never)
     const qs = [1, 2, 3, 4].map((id) => `sub=${encodeURIComponent(encodeSessionDocSubParam({ pluginId: 'p:sd', name: 'metrics', conversationId: id }))}`).join('&')

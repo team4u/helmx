@@ -583,7 +583,7 @@ test('swarm hooks：isSwarmSkillAllowed 按统一 active 谓词判定（enabled=
   assert.ok((await runBeforeTurn()).includes(`call load_skill({ skillId: "${SWARM_SKILL_ID}" })`))
 })
 
-test('swarm-unit11: member timing validation, snapshotMemberTiming solidification, board-view projection, and zero streaming write amplification', () => {
+test('swarm-unit11: member timing validation, snapshotMemberTiming solidification, board-state projection, and zero tool/doing write amplification', () => {
   const validTimedGroup = makeGroup({
     members: [
       makeMember({ name: 'author', lifecycle: 'archived', archivedAt: 5_000, runDurationMs: 12_345, turnCount: 3 }),
@@ -615,8 +615,8 @@ test('swarm-unit11: member timing validation, snapshotMemberTiming solidificatio
     ],
   })
   const posts = [makePost(1)]
-  const liveMap = new Map<number, { liveState: 'working' | 'blocked' | 'idle' | 'missing'; model?: string; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; turnCount?: number }>([
-    [11, { liveState: 'working', model: 'openai/gpt-5', runDurationMs: 15_000, runStartedAt: 60_000, turnCount: 1 }],
+  const liveMap = new Map<number, { liveState: 'working' | 'blocked' | 'idle' | 'missing'; model?: string; doing?: string | null; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; turnCount?: number }>([
+    [11, { liveState: 'working', model: 'openai/gpt-5', doing: 'bash: ls', runDurationMs: 15_000, runStartedAt: 60_000, turnCount: 1 }],
     [12, { liveState: 'missing' }],
     [13, { liveState: 'idle', model: 'openai/gpt-5', runDurationMs: 99_999, runStartedAt: 70_000, turnCount: 9 }],
   ])
@@ -634,7 +634,7 @@ test('swarm-unit11: member timing validation, snapshotMemberTiming solidificatio
     getCoordinator: () => ({
       isShutdown: () => false,
       getConfig: () => resolveSwarmConfig({}),
-      getDocs: () => ({ boardView: { set: (_id: number, v: unknown) => setCalls.push(v) }, boardBadges: { set: () => {} } }),
+      getDocs: () => ({ boardState: { set: (_id: number, v: unknown) => setCalls.push(v) }, boardBadges: { set: () => {} } }),
       readConversationOrUndefined: (id: number) => ({ id }),
       writeIndex: () => {},
     }) as never,
@@ -644,10 +644,18 @@ test('swarm-unit11: member timing validation, snapshotMemberTiming solidificatio
   projections.syncCoordinatorProjection(1)
   projections.syncCoordinatorProjection(1)
   assert.equal(setCalls.length, 1)
-  liveMap.set(11, { liveState: 'blocked', model: 'openai/gpt-5', runDurationMs: 15_000, runStartedAt: 60_000, pendingAskSince: 65_000, turnCount: 1 })
+  const firstState = setCalls[0] as Record<string, unknown>
+  assert.equal('posts' in firstState, false, 'live board-state must not embed posts')
+  // Tool-call `doing` churn and live timing updates must produce ZERO board-state writes while liveState stays working.
+  liveMap.set(11, { liveState: 'working', model: 'openai/gpt-5', doing: 'read_file: src/a.ts', runDurationMs: 18_500, runStartedAt: 60_000, turnCount: 1 })
+  projections.syncCoordinatorProjection(1)
+  liveMap.set(11, { liveState: 'working', model: 'openai/gpt-5', doing: 'bash: pnpm test', runDurationMs: 22_000, runStartedAt: 60_000, turnCount: 2 })
+  projections.syncCoordinatorProjection(1)
+  assert.equal(setCalls.length, 1, 'mid-turn doing/timing churn must not re-publish board-state')
+  liveMap.set(11, { liveState: 'blocked', model: 'openai/gpt-5', runDurationMs: 22_000, runStartedAt: 60_000, pendingAskSince: 65_000, turnCount: 2 })
   projections.syncCoordinatorProjection(1)
   assert.equal(setCalls.length, 2)
-  liveMap.set(11, { liveState: 'idle', model: 'openai/gpt-5', runDurationMs: 28_000, turnCount: 2 })
+  liveMap.set(11, { liveState: 'idle', model: 'openai/gpt-5', runDurationMs: 28_000, turnCount: 3 })
   projections.syncCoordinatorProjection(1)
   assert.equal(setCalls.length, 3)
 })

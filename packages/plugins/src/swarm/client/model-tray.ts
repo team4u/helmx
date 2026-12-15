@@ -3,7 +3,7 @@
  */
 import type { AskSpec, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
-import { boardProgressOf, isMemberInFlight, isPlainObject, postDigestLine, type BoardMemberView, type BoardViewDoc } from './board-model.ts'
+import { boardProgressOf, isMemberInFlight, isPlainObject, postDigestLine, type BoardFrontlineSummary, type BoardMemberView, type BoardPost, type BoardStateDoc } from './board-model.ts'
 import { extractMemberTimingFields } from './model-timing.ts'
 import {
   TRAY_AWAITING_APPROVAL, TRAY_AWAITING_HUMAN, TRAY_LOAD_FAILED_TAG, TRAY_OUTPUT_TAG, TRAY_THINKING_TAG, trayParallelToolsTag,
@@ -14,13 +14,16 @@ export interface SwarmTrayItem {
   doing?: string; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; pendingAskCount?: number
   turnCount?: number; createdAt: number
 }
-export interface SwarmTrayFrontline { from: string; to: string; kind: string; digest: string; seq: number }
+export type SwarmTrayFrontline = BoardFrontlineSummary
 export interface SwarmTraySummary {
   items: SwarmTrayItem[]; workingCount: number; blockedCount: number; frontline: SwarmTrayFrontline | undefined
   groupStartedAt?: number; doneCount: number; activeCount: number
 }
 
-export function buildSwarmTraySummary(view: BoardViewDoc, conversations: ReadonlyArray<ConversationSummary>): SwarmTraySummary {
+export function buildSwarmTraySummary(
+  view: Pick<BoardStateDoc, 'group' | 'frontline'> & { members: readonly BoardMemberView[]; posts?: readonly BoardPost[] },
+  conversations: ReadonlyArray<ConversationSummary>,
+): SwarmTraySummary {
   const summaryById = new Map(conversations.map((c) => [c.id, c]))
   const items: SwarmTrayItem[] = [...view.members.filter(isMemberInFlight)]
     .sort((a, b) => a.conversationId - b.conversationId || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
@@ -33,9 +36,9 @@ export function buildSwarmTraySummary(view: BoardViewDoc, conversations: Readonl
         ...extractMemberTimingFields(member, summary, view.group.status), createdAt: member.createdAt,
       }
     })
-  const latest = view.posts[view.posts.length - 1]
-  const frontline: SwarmTrayFrontline | undefined = latest
-    ? { from: latest.from, to: latest.resolvedTargets[0] ?? latest.to[0] ?? '', kind: latest.kind, digest: postDigestLine(latest.body, 90), seq: latest.seq } : undefined
+  const latest = view.posts?.[view.posts.length - 1]
+  const frontline: SwarmTrayFrontline | undefined = view.frontline ?? (latest
+    ? { from: latest.from, to: latest.resolvedTargets[0] ?? latest.to[0] ?? '', kind: latest.kind, digest: postDigestLine(latest.body, 90), seq: latest.seq } : undefined)
   const progress = boardProgressOf(view.members)
   return {
     items, workingCount: items.filter((i) => !i.isBlocked).length, blockedCount: items.filter((i) => i.isBlocked).length,

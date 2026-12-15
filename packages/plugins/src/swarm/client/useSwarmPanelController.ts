@@ -8,12 +8,13 @@ import { useConversations, usePluginContext, usePluginDoc, usePluginLocale, useP
 import type { SwarmIndexDoc } from './models.ts'
 import {
   SWARM_INDEX_CLOSED_GROUPS_CAP, countClosedGroupsInIndex, isPlainObject, listCoordinatorGroupOptions,
-  mergeBoardViewWithRead, mergeSwarmGroupOptions, parseBoardView, resolveConversationBoardLink, type BoardViewDoc,
+  mergeBoardViewWithRead, mergeSwarmGroupOptions, parseBoardState, resolveConversationBoardLink,
+  type BoardStateDoc, type BoardViewDoc,
 } from './board-model.ts'
 import { buildSwarmPanelModel } from './model-panel.ts'
 import { resolveGroupTimingView } from './model-timing.ts'
 import {
-  useElapsedNowMs, useSwarmBoardPeekPost, useSwarmBoardReadOnce,
+  useElapsedNowMs, useSwarmBoardPeekPost, useSwarmBoardPosts,
   useSwarmBoardStatusFallback, useSwarmConversationGroupsFallback,
 } from './hooks.ts'
 import * as C from './copy.ts'
@@ -99,11 +100,14 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const groupsFallback = useSwarmConversationGroupsFallback(conversationId, { enabled: isCoordinatorConv && index !== undefined && indexClosedCount >= SWARM_INDEX_CLOSED_GROUPS_CAP })
 
   const targetGroupId = selectedGroupId ?? link?.groupId
-  const rawBoard = usePluginSessionDoc<BoardViewDoc | null>('board-view', link ? { conversationId: link.coordinatorConversationId } : undefined)
-  const liveBoard = useMemo(() => {
-    const parsed = rawBoard !== undefined ? parseBoardView(rawBoard) : undefined
+  const rawBoard = usePluginSessionDoc<BoardStateDoc | null>('board-state', link ? { conversationId: link.coordinatorConversationId } : undefined)
+  const liveBoardState = useMemo(() => {
+    const parsed = rawBoard !== undefined ? parseBoardState(rawBoard) : undefined
     return parsed && (targetGroupId === undefined || parsed.group.id === targetGroupId) ? parsed : undefined
   }, [rawBoard, targetGroupId])
+  const liveBoard = useMemo<BoardViewDoc | undefined>(() => (
+    liveBoardState ? { group: liveBoardState.group, headline: liveBoardState.headline, members: liveBoardState.members, activeWorkingMembers: liveBoardState.activeWorkingMembers, posts: [] } : undefined
+  ), [liveBoardState])
 
   const needsFallback = (targetGroupId !== undefined || hasArchivedTag) && liveBoard === undefined
   const fallback = useSwarmBoardStatusFallback(targetGroupId, { conversationId, enabled: needsFallback, allowConversationLookup: hasArchivedTag && targetGroupId === undefined })
@@ -114,8 +118,10 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const isFallbackData = !liveBoard && Boolean(board)
   const resolvedGroupId = targetGroupId ?? board?.group.id
 
-  const needsFullRead = historyExpanded && (isFallbackData || (board !== undefined && board.posts.length < board.group.headSeq))
-  const readState = useSwarmBoardReadOnce(resolvedGroupId, needsFullRead, { conversationId, headSeq: board?.group.headSeq, initialOldestSeq: board?.posts[0]?.seq })
+  const readState = useSwarmBoardPosts(resolvedGroupId, {
+    conversationId, headSeq: board?.group.headSeq, live: Boolean(liveBoard), historyExpanded,
+    ...(matchedFallbackView && !liveBoard ? { seedPosts: matchedFallbackView.posts } : {}),
+  })
   const boardWithHistory = useMemo(() => (board && readState.posts.length > 0 ? mergeBoardViewWithRead(board, readState.posts) : board), [board, readState.posts])
 
   const peekTargetSeq = peekState ? currentPeekSeq(peekState) : undefined
@@ -164,10 +170,11 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   useEffect(() => {
     const pending = pendingFocusPostRef.current
     if (!pending || effectiveBoard === undefined || (pending.groupId !== undefined && effectiveBoard.group.id !== pending.groupId)) return
+    if (effectiveBoard.group.headSeq > 0 && effectiveBoard.posts.length === 0 && readState.loading) return
     pendingFocusPostRef.current = undefined
     setHighlightedSeq(pending.postSeq)
     if (!effectiveBoard.posts.slice(-SWARM_RECENT_LIMIT_COLLAPSED).some((p) => p.seq === pending.postSeq)) setHistoryExpanded(true)
-  }, [effectiveBoard, props?.params, selectedGroupId, setHistoryExpanded])
+  }, [effectiveBoard, readState.loading, props?.params, selectedGroupId, setHistoryExpanded])
 
   useEffect(() => {
     if (highlightedSeq !== undefined) panelRef.current?.querySelector<HTMLElement>(`[data-post-seq="${highlightedSeq}"]`)?.scrollIntoView?.({ block: 'nearest' })

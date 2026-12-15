@@ -50,10 +50,11 @@ export function encodeSseFrame(frame: EventStreamFrame): Uint8Array {
   return out
 }
 
-/** Flush queue item: either a replay reference (`liveBytes = 0`) or a live frame arriving mid-flush (`liveBytes = byteLength`). */
+/** Flush queue item: either a replay reference (`liveBytes = 0`) or a live frame arriving mid-flush / under backpressure (`liveBytes = byteLength`). */
 interface OutboundEntry {
   chunk: Uint8Array
   liveBytes: number
+  coalesceKey?: string
 }
 
 export interface SseStreamControllerOptions extends SseTransportOptions {
@@ -87,6 +88,7 @@ export class SseStreamController implements EventStreamSink {
   private outbound: OutboundEntry[] = []
   private outboundHead = 0
   private outboundLiveBytes = 0
+  private readonly pendingCoalesce = new Map<string, number>()
   private controller: ReadableStreamDefaultController<Uint8Array> | undefined
   private keepaliveTimer: ReturnType<typeof setInterval> | undefined
 
@@ -106,9 +108,9 @@ export class SseStreamController implements EventStreamSink {
     return this.isFlushing
   }
 
-  /** `EventStreamSink`: frame and deliver a live kernel event (see `sendChunk`). */
+  /** `EventStreamSink`: frame and deliver a live kernel event (coalescing latest-value frames while backpressured). */
   send(frame: EventStreamFrame): boolean {
-    return this.sendChunk(encodeSseFrame(frame))
+    return this.sendChunk(encodeSseFrame(frame), frame.coalesceKey)
   }
 
   /** `EventStreamSink`: idempotently stop the heartbeat, detach abort, invoke `onClose` (kernel unsubscribes) and close the stream. */
@@ -119,6 +121,7 @@ export class SseStreamController implements EventStreamSink {
     this.outbound = []
     this.outboundHead = 0
     this.outboundLiveBytes = 0
+    this.pendingCoalesce.clear()
     if (this.keepaliveTimer !== undefined) {
       clearInterval(this.keepaliveTimer)
       this.keepaliveTimer = undefined
@@ -153,11 +156,39 @@ export class SseStreamController implements EventStreamSink {
   }
 
   /**
-   * Deliver a live chunk: tails onto the pull-paced flush queue while replaying (charging `maxPendingBytes`),
-   * otherwise writes directly with byte backpressure. Returns `false` on closed stream or slow-consumer overflow.
+   * Deliver a live chunk:
+   * - For `coalesceKey` frames (latest-value state docs), once the consumer has unread bytes queued
+   *   (`desiredSize < 0`) or replay/coalesced frames are draining (`isFlushing`), replace any unsent
+   *   frame for the same key in place so slow links never queue stale snapshots.
+   * - For ordered event frames (`coalesceKey === undefined`), tail onto the flush queue while replaying,
+   *   otherwise write directly with byte backpressure.
    */
-  private sendChunk(chunk: Uint8Array): boolean {
+  private sendChunk(chunk: Uint8Array, coalesceKey?: string): boolean {
     if (this.isClosed) return false
+    const controller = this.controller
+    const queuedBytes = controller === undefined || controller.desiredSize === null ? 0 : Math.max(0, -controller.desiredSize)
+
+    if (coalesceKey !== undefined) {
+      if (controller === undefined) return false
+      if (!this.isFlushing && queuedBytes === 0) return this.write(chunk)
+      this.isFlushing = true
+      const existingIdx = this.pendingCoalesce.get(coalesceKey)
+      if (existingIdx !== undefined && existingIdx >= this.outboundHead) {
+        const existing = this.outbound[existingIdx]!
+        const nextLiveBytes = this.outboundLiveBytes - existing.liveBytes + chunk.byteLength
+        if (queuedBytes + nextLiveBytes > this.maxPendingBytes) return false
+        this.outbound[existingIdx] = { chunk, liveBytes: chunk.byteLength, coalesceKey }
+        this.outboundLiveBytes = nextLiveBytes
+        return true
+      }
+      if (queuedBytes + this.outboundLiveBytes + chunk.byteLength > this.maxPendingBytes) return false
+      const idx = this.outbound.length
+      this.outbound.push({ chunk, liveBytes: chunk.byteLength, coalesceKey })
+      this.outboundLiveBytes += chunk.byteLength
+      this.pendingCoalesce.set(coalesceKey, idx)
+      return true
+    }
+
     if (this.isFlushing) {
       if (this.outboundLiveBytes + chunk.byteLength > this.maxPendingBytes) return false
       this.outboundLiveBytes += chunk.byteLength
@@ -173,6 +204,7 @@ export class SseStreamController implements EventStreamSink {
     this.outbound = replayChunks.map((chunk) => ({ chunk, liveBytes: 0 }))
     this.outboundHead = 0
     this.outboundLiveBytes = 0
+    this.pendingCoalesce.clear()
     this.isFlushing = true
   }
 
@@ -180,6 +212,7 @@ export class SseStreamController implements EventStreamSink {
   startKeepalive(): void {
     if (this.keepaliveTimer !== undefined || this.isClosed || this.keepaliveMs <= 0) return
     this.keepaliveTimer = setInterval(() => {
+      if (this.isFlushing) return
       if (!this.write(KEEPALIVE_CHUNK)) this.close()
     }, this.keepaliveMs)
     this.keepaliveTimer.unref?.()
@@ -206,11 +239,15 @@ export class SseStreamController implements EventStreamSink {
         pull: () => {
           if (this.isClosed || !this.isFlushing) return
           if (this.outboundHead >= this.outbound.length) return
-          const entry = this.outbound[this.outboundHead]!
+          const idx = this.outboundHead
+          const entry = this.outbound[idx]!
           // Drop reference immediately while advancing head index (O(1) dequeue).
-          this.outbound[this.outboundHead] = undefined as never
+          this.outbound[idx] = undefined as never
           this.outboundHead += 1
           this.outboundLiveBytes -= entry.liveBytes
+          if (entry.coalesceKey !== undefined && this.pendingCoalesce.get(entry.coalesceKey) === idx) {
+            this.pendingCoalesce.delete(entry.coalesceKey)
+          }
           const controller = this.controller
           if (controller === undefined) return
           // pull semantics: consumer already has a pending read, so enqueue satisfies it immediately without unread backlog.
@@ -223,6 +260,8 @@ export class SseStreamController implements EventStreamSink {
           if (this.outboundHead >= this.outbound.length) {
             this.outbound = []
             this.outboundHead = 0
+            this.outboundLiveBytes = 0
+            this.pendingCoalesce.clear()
             this.isFlushing = false
             this.startKeepalive()
           }

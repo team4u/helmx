@@ -84,40 +84,144 @@ export function useSwarmConversationGroupsFallback(
   return { groups, loading, error }
 }
 
-export function useSwarmBoardReadOnce(
-  groupId: string | undefined, open: boolean, options: { conversationId?: number; headSeq?: number; initialOldestSeq?: number } = {},
+export const SWARM_INITIAL_POSTS_LIMIT = 20
+const EMPTY_BOARD_POSTS: BoardPost[] = []
+
+export function useSwarmBoardPosts(
+  groupId: string | undefined,
+  options: {
+    conversationId?: number
+    headSeq?: number
+    live?: boolean
+    historyExpanded?: boolean
+    seedPosts?: readonly BoardPost[]
+  } = {},
 ): SwarmBoardReadState {
   const ctx = usePluginContext(), locale = usePluginLocale()
-  const [posts, setPosts] = useState<BoardPost[]>([]), [loading, setLoading] = useState(false)
+  const headSeq = options.headSeq ?? 0
+  const live = options.live === true
+  const historyExpanded = options.historyExpanded === true
+  const [postsState, setPostsState] = useState<{ groupId: string | undefined; posts: BoardPost[] }>({ groupId: undefined, posts: EMPTY_BOARD_POSTS })
+  const posts = postsState.groupId === groupId ? postsState.posts : EMPTY_BOARD_POSTS
+  const [loading, setLoading] = useState(false)
   const [loadingEarlier, setLoadingEarlier] = useState(false), [earlierExhausted, setEarlierExhausted] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined), [nonce, setNonce] = useState(0)
-  const gen = useRef(0), earlierGen = useRef(0), lastGroupId = useRef<string | undefined>(undefined), loadedKey = useRef<string | undefined>(undefined)
+  const gen = useRef(0), earlierGen = useRef(0), lastGroupId = useRef<string | undefined>(undefined)
+  const initializedRef = useRef(false), syncedHeadSeqRef = useRef(0), expandedFetchedRef = useRef(false)
 
-  const retry = useCallback(() => { loadedKey.current = undefined; setEarlierExhausted(false); setNonce((n) => n + 1) }, [])
+  const mergeForGroup = useCallback((targetGroupId: string, incoming: readonly BoardPost[]) => {
+    setPostsState((prev) => ({
+      groupId: targetGroupId,
+      posts: mergePostLists(prev.groupId === targetGroupId ? prev.posts : EMPTY_BOARD_POSTS, incoming),
+    }))
+  }, [])
 
+  const retry = useCallback(() => {
+    if (!initializedRef.current) syncedHeadSeqRef.current = 0
+    expandedFetchedRef.current = false
+    setEarlierExhausted(false)
+    setNonce((n) => n + 1)
+  }, [])
+
+  // Reset state whenever switching groups.
   useEffect(() => {
-    if (lastGroupId.current !== groupId) {
-      lastGroupId.current = groupId; loadedKey.current = undefined; gen.current += 1; earlierGen.current += 1
-      setPosts([]); setError(undefined); setLoading(false); setLoadingEarlier(false); setEarlierExhausted(false)
+    if (lastGroupId.current === groupId) return
+    lastGroupId.current = groupId
+    initializedRef.current = false
+    syncedHeadSeqRef.current = 0
+    expandedFetchedRef.current = false
+    gen.current += 1
+    earlierGen.current += 1
+    setPostsState({ groupId, posts: EMPTY_BOARD_POSTS })
+    setError(undefined)
+    setLoading(false)
+    setLoadingEarlier(false)
+    setEarlierExhausted(false)
+  }, [groupId])
+
+  // Live group: initial tail read + incremental `sinceSeq` forward fetch whenever `headSeq` advances.
+  useEffect(() => {
+    if (!live || !groupId) return
+    if (headSeq <= 0) {
+      initializedRef.current = true
+      syncedHeadSeqRef.current = 0
+      setLoading(false)
+      setError(undefined)
+      return
     }
-    if (!open || !groupId) return
-    const targetKey = `${groupId}:${options.headSeq ?? 0}`
-    if (loadedKey.current === targetKey) return
-    const cur = ++gen.current
-    setLoading(true); setError(undefined)
-    void ctx.callAction('board_read', { groupId, limit: 200 }, { conversationId: options.conversationId })
+    const isInitial = !initializedRef.current
+    if (!isInitial && headSeq <= syncedHeadSeqRef.current) return
+    const cur = ++gen.current, targetGroupId = groupId
+    if (isInitial) setLoading(true)
+    setError(undefined)
+    const params = isInitial
+      ? { groupId: targetGroupId, limit: historyExpanded ? 200 : SWARM_INITIAL_POSTS_LIMIT }
+      : { groupId: targetGroupId, sinceSeq: syncedHeadSeqRef.current, limit: Math.min(200, Math.max(1, headSeq - syncedHeadSeqRef.current)) }
+    void ctx.callAction('board_read', params, { conversationId: options.conversationId })
       .then((raw) => {
-        if (gen.current !== cur) return
+        if (gen.current !== cur || lastGroupId.current !== targetGroupId) return
+        const parsed = parseBoardReadPosts(raw)
+        if (!parsed) {
+          setError(panelStatusInvalid(locale))
+          return
+        }
+        initializedRef.current = true
+        const latestReturned = parsed.length > 0 ? parsed[parsed.length - 1]!.seq : 0
+        syncedHeadSeqRef.current = Math.max(syncedHeadSeqRef.current, headSeq, latestReturned)
+        if (isInitial && historyExpanded) expandedFetchedRef.current = true
+        mergeForGroup(targetGroupId, parsed)
+      })
+      .catch((err: unknown) => {
+        if (gen.current === cur && lastGroupId.current === targetGroupId) setError(errText(err))
+      })
+      .finally(() => {
+        if (gen.current === cur && isInitial) setLoading(false)
+      })
+  }, [live, groupId, headSeq, historyExpanded, options.conversationId, ctx, locale, nonce, mergeForGroup])
+
+  const seedFirstSeq = options.seedPosts && options.seedPosts.length > 0 ? options.seedPosts[0]!.seq : undefined
+  const loadedFirstSeq = posts.length > 0 ? posts[0]!.seq : undefined
+  const minSeq = loadedFirstSeq !== undefined && seedFirstSeq !== undefined
+    ? Math.min(loadedFirstSeq, seedFirstSeq)
+    : (loadedFirstSeq ?? seedFirstSeq)
+  const seedCount = options.seedPosts?.length ?? 0
+
+  // Expanding history: backfill earlier posts when the initial window or fallback snapshot is shorter than `headSeq`.
+  useEffect(() => {
+    if (!historyExpanded || !groupId || headSeq <= 0 || expandedFetchedRef.current || earlierExhausted) return
+    if (live) {
+      if (!initializedRef.current) return
+      if (minSeq !== undefined && minSeq <= 1) { expandedFetchedRef.current = true; return }
+    } else if (seedCount >= headSeq && minSeq === 1) {
+      expandedFetchedRef.current = true
+      return
+    }
+    const cur = ++earlierGen.current, targetGroupId = groupId
+    const params = live && minSeq !== undefined && minSeq > 1
+      ? (() => { const limit = Math.min(200, minSeq - 1); return { groupId: targetGroupId, sinceSeq: Math.max(0, minSeq - 1 - limit), limit } })()
+      : { groupId: targetGroupId, limit: 200 }
+    setLoading(true)
+    setError(undefined)
+    void ctx.callAction('board_read', params, { conversationId: options.conversationId })
+      .then((raw) => {
+        if (earlierGen.current !== cur || lastGroupId.current !== targetGroupId) return
         const parsed = parseBoardReadPosts(raw)
         if (!parsed) setError(panelStatusInvalid(locale))
-        else { loadedKey.current = targetKey; setPosts((prev) => mergePostLists(prev, parsed)) }
+        else {
+          expandedFetchedRef.current = true
+          if (live && minSeq !== undefined && (parsed.length === 0 || parsed[0]!.seq >= minSeq)) setEarlierExhausted(true)
+          mergeForGroup(targetGroupId, parsed)
+        }
       })
-      .catch((err: unknown) => { if (gen.current === cur) setError(errText(err)) })
-      .finally(() => { if (gen.current === cur) setLoading(false) })
-  }, [open, groupId, options.headSeq, options.conversationId, ctx, locale, nonce])
+      .catch((err: unknown) => {
+        if (earlierGen.current === cur && lastGroupId.current === targetGroupId) setError(errText(err))
+      })
+      .finally(() => {
+        if (earlierGen.current === cur) setLoading(false)
+      })
+  }, [historyExpanded, live, groupId, headSeq, minSeq, seedCount, earlierExhausted, options.conversationId, ctx, locale, nonce, mergeForGroup])
 
-  const minSeq = posts.length > 0 ? posts[0]!.seq : options.initialOldestSeq
-  const hasEarlier = open && !earlierExhausted && minSeq !== undefined && minSeq > 1 && (options.headSeq ?? 0) > posts.length
+  const hasEarlier = historyExpanded && !earlierExhausted && minSeq !== undefined && minSeq > 1 && headSeq > Math.max(posts.length, seedCount)
 
   const loadEarlier = useCallback(() => {
     if (!groupId || loadingEarlier || loading || minSeq === undefined || minSeq <= 1) return
@@ -130,11 +234,11 @@ export function useSwarmBoardReadOnce(
         const parsed = parseBoardReadPosts(raw)
         if (!parsed) setError(panelStatusInvalid(locale))
         else if (parsed.length === 0 || parsed[0]!.seq >= minSeq) setEarlierExhausted(true)
-        else setPosts((prev) => mergePostLists(prev, parsed))
+        else mergeForGroup(targetGroupId, parsed)
       })
       .catch((err: unknown) => { if (earlierGen.current === cur && lastGroupId.current === targetGroupId) setError(errText(err)) })
       .finally(() => { if (earlierGen.current === cur) setLoadingEarlier(false) })
-  }, [groupId, loadingEarlier, loading, minSeq, ctx, options.conversationId, locale])
+  }, [groupId, loadingEarlier, loading, minSeq, ctx, options.conversationId, locale, mergeForGroup])
 
   return { posts, loading, loadingEarlier, hasEarlier, error, retry, loadEarlier }
 }

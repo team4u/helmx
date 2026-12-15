@@ -3,14 +3,16 @@
  */
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import type {
-  BoardPost, BoardPostKind, BoardReceiptPost, BoardViewDoc, BoardViewHeadline, BoardViewMember,
+  BoardFrontlineSummary, BoardMemberActivitySummary, BoardPost, BoardPostKind, BoardReceiptPost,
+  BoardStateDoc, BoardStateMember, BoardViewDoc, BoardViewHeadline, BoardViewMember,
   CollabGroupStatus, CollabGroupSummary, GroupMemberState, MemberLiveState, RetainedWorktreeInfo,
   WorkerAccess, WorkerIsolation, WorktreeHandoffSnapshot,
 } from '../contracts-types.js'
 import type { SwarmIndexDoc } from './models.ts'
 
 export type {
-  BoardPost, BoardPostKind, BoardReceiptPost, BoardViewDoc, CollabGroupStatus, CollabGroupSummary, GroupMemberState,
+  BoardFrontlineSummary, BoardMemberActivitySummary, BoardPost, BoardPostKind, BoardReceiptPost,
+  BoardStateDoc, BoardStateMember, BoardViewDoc, CollabGroupStatus, CollabGroupSummary, GroupMemberState,
   MemberLiveState, RetainedWorktreeInfo, WorkerAccess, WorkerIsolation, WorktreeHandoffSnapshot,
 }
 export type BoardMemberView = BoardViewMember
@@ -106,6 +108,22 @@ export function parseBoardReceiptPost(raw: unknown): BoardReceiptPost | undefine
   return base ? { ...base, ...(raw.bodyTruncated === true ? { bodyTruncated: true } : {}) } : undefined
 }
 
+function parseFrontlineSummary(raw: unknown): BoardFrontlineSummary | undefined | 'invalid' {
+  if (raw === undefined) return undefined
+  if (!isPlainObject(raw)) return 'invalid'
+  const kind = readEnum(raw.kind, POST_KINDS)
+  if (!isPosInt(raw.seq) || !isNonEmptyStr(raw.from) || !isStr(raw.to) || !kind || !isStr(raw.digest)) return 'invalid'
+  return { seq: raw.seq, from: raw.from, to: raw.to, kind, digest: raw.digest }
+}
+
+function parseMemberActivitySummary(raw: unknown): BoardMemberActivitySummary | undefined | 'invalid' {
+  if (raw === undefined) return undefined
+  if (!isPlainObject(raw)) return 'invalid'
+  const kind = readEnum(raw.kind, POST_KINDS)
+  if (!isPosInt(raw.seq) || !kind || !isStr(raw.digest) || (raw.direction !== 'authored' && raw.direction !== 'received')) return 'invalid'
+  return { seq: raw.seq, kind, digest: raw.digest, direction: raw.direction }
+}
+
 function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
   if (!isPlainObject(m)) return undefined
   const liveState = readEnum(m.liveState, LIVE_STATES)
@@ -124,6 +142,9 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
     if (!isPlainObject(e) || !isPosInt(e.seq) || !isNonEmptyStrArr(e.to) || !eKind) return undefined
     lastOutboundEdge = { seq: e.seq, to: e.to, kind: eKind }
   }
+  const latestActivity = parseMemberActivitySummary(m.latestActivity)
+  const worktree = parseWorktreeSnapshot(m.worktree)
+  if (latestActivity === 'invalid' || worktree === 'invalid') return undefined
   const runDurationMs = optNonNegFin(m.runDurationMs), runStartedAt = optNonNegFin(m.runStartedAt)
   const pendingAskSince = optNonNegFin(m.pendingAskSince), turnCount = optNonNegInt(m.turnCount)
   return {
@@ -136,6 +157,8 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
     ...(m.briefPostSeq !== undefined ? { briefPostSeq: m.briefPostSeq } : {}),
     ...(m.silentExitNudgeSeq !== undefined ? { silentExitNudgeSeq: m.silentExitNudgeSeq } : {}),
     ...(lastOutboundEdge ? { lastOutboundEdge } : {}),
+    ...(latestActivity ? { latestActivity } : {}),
+    ...(worktree ? { worktree } : {}),
     ...(m.doing !== undefined ? { doing: m.doing } : {}),
     ...(runDurationMs !== undefined ? { runDurationMs } : {}),
     ...(runStartedAt !== undefined ? { runStartedAt } : {}),
@@ -154,7 +177,7 @@ function parseStrictArray<T>(raw: unknown, itemParser: (item: unknown) => T | un
   return out
 }
 
-export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
+function parseBoardEnvelope(raw: unknown): Omit<BoardStateDoc, 'frontline'> | undefined {
   if (!isPlainObject(raw) || !isPlainObject(raw.group) || !isPlainObject(raw.headline)) return undefined
   const g = raw.group, h = raw.headline
   const hTone = readEnum(h.tone, HEADLINE_TONES), hKind = readEnum(h.kind, HEADLINE_KINDS)
@@ -173,9 +196,7 @@ export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
   )
   if (g.retainedWorktrees !== undefined && retainedWorktrees === undefined) return undefined
   const members = parseStrictArray(raw.members, parseMemberViewStrict)
-  const posts = parseStrictArray(raw.posts, parseBoardPost)
-  if (!members || !posts) return undefined
-  posts.sort((a, b) => a.seq - b.seq)
+  if (!members) return undefined
 
   return {
     group: {
@@ -193,8 +214,25 @@ export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
       ...(isNonEmptyStr(h.targetMember) ? { targetMember: h.targetMember } : {}),
       ...(h.refSeq !== undefined ? { refSeq: h.refSeq } : {}),
     },
-    members, posts, activeWorkingMembers: raw.activeWorkingMembers,
+    members, activeWorkingMembers: raw.activeWorkingMembers,
   }
+}
+
+export function parseBoardState(raw: unknown): BoardStateDoc | undefined {
+  const base = parseBoardEnvelope(raw)
+  if (!base || !isPlainObject(raw)) return undefined
+  const frontline = parseFrontlineSummary(raw.frontline)
+  if (frontline === 'invalid') return undefined
+  return { ...base, ...(frontline ? { frontline } : {}) }
+}
+
+export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
+  const base = parseBoardEnvelope(raw)
+  if (!base || !isPlainObject(raw)) return undefined
+  const posts = parseStrictArray(raw.posts, parseBoardPost)
+  if (!posts) return undefined
+  posts.sort((a, b) => a.seq - b.seq)
+  return { ...base, posts }
 }
 
 export const parseBoardReadPosts = (raw: unknown): BoardPost[] | undefined =>
@@ -428,6 +466,11 @@ export function resolveMemberActivity(posts: ReadonlyArray<BoardPost>, memberNam
     if ((post.resolvedTargets.includes(memberName) || post.to.includes(memberName)) && (!received || post.seq > received.seq)) received = post
   }
   return authored ? { post: authored, direction: 'authored' } : received ? { post: received, direction: 'received' } : undefined
+}
+
+export function resolveMemberActivitySummary(posts: ReadonlyArray<BoardPost>, memberName: string): BoardMemberActivitySummary | undefined {
+  const act = resolveMemberActivity(posts, memberName)
+  return act ? { seq: act.post.seq, kind: act.post.kind, digest: postDigestLine(act.post.body, 90), direction: act.direction } : undefined
 }
 
 export function resolveMemberWorktree(posts: ReadonlyArray<BoardPost>, member: Pick<BoardMemberView, 'name'>): WorktreeHandoffSnapshot | undefined {

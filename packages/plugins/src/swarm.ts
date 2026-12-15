@@ -15,9 +15,9 @@ import {
   type PlanningOrchestrationToolsCapability,
 } from './contracts.js'
 import {
-  ACTIVE_SWARM_GROUP_SECTION_ID, BOARD_BADGES_DOC_NAME, BOARD_VIEW_DOC_NAME, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
+  ACTIVE_SWARM_GROUP_SECTION_ID, BOARD_BADGES_DOC_NAME, BOARD_STATE_DOC_NAME, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
   asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError, memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
-  type BoardBadgesDoc, type BoardViewDoc, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
+  type BoardBadgesDoc, type BoardStateDoc, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
   type SwarmConfig, type SwarmCoordinator, type SwarmDocs, type SwarmIndexDoc, type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
@@ -83,7 +83,7 @@ export function createSwarmPlugin(): PluginDefinition {
       const docs: SwarmDocs = {
         index: ctx.doc<SwarmIndexDoc>(INDEX_DOC_NAME, { workers: [], groups: [] }, { public: true, durable: false }),
         boardBadges: ctx.doc<BoardBadgesDoc>(BOARD_BADGES_DOC_NAME, { byConversation: {} }, { public: true, durable: false }),
-        boardView: ctx.sessionDoc<BoardViewDoc | null>(BOARD_VIEW_DOC_NAME, null, { public: true, durable: false }),
+        boardState: ctx.sessionDoc<BoardStateDoc | null>(BOARD_STATE_DOC_NAME, null, { public: true, durable: false }),
       }
       const readIndex = (): SwarmIndexDoc => assertIndexDoc(docs.index.get())
       const writeIndex = (next: SwarmIndexDoc): SwarmIndexDoc => { assertIndexDoc(next); docs.index.set(next); return next }
@@ -229,7 +229,7 @@ export function createSwarmPlugin(): PluginDefinition {
 
       ctx.configSchema({
         maxWorkersPerGroup: { type: 'number', label: { en: 'Max workers per group', 'zh-CN': '单组最大成员数' }, description: { en: 'Maximum active peer members allowed in a single collaboration group (integer 2..32)', 'zh-CN': '单个协作组同时处于活跃生命周期的对等成员上限（整数 2..32）' }, default: 12 },
-        boardPreviewLimit: { type: 'number', label: { en: 'Board preview limit', 'zh-CN': '看板预览消息上限' }, description: { en: 'Maximum recent board posts retained in the board-view session document (integer 20..200)', 'zh-CN': '看板实时会话文档保留的最近流转消息条数上限（整数 20..200）' }, default: 80 },
+        boardPreviewLimit: { type: 'number', label: { en: 'Board preview limit', 'zh-CN': '看板预览消息上限' }, description: { en: 'Maximum recent board posts returned in board_status snapshots (integer 20..200)', 'zh-CN': 'board_status 状态查询返回的最大最近流转消息条数上限（整数 20..200）' }, default: 80 },
         maxPeerHopsWithoutCoordinator: { type: 'number', label: { en: 'Max peer hops without coordinator', 'zh-CN': '主控未介入最大互唤跳数' }, description: { en: 'Maximum consecutive peer-to-peer wakeups allowed before tripping a blocker circuit breaker to the coordinator (integer 2..100)', 'zh-CN': '自上次主控介入起允许的连续对等成员互唤上限，超限自动熔断并向主控上报受阻（整数 2..100）' }, default: 16 },
       })
 
@@ -297,18 +297,19 @@ export function createSwarmPlugin(): PluginDefinition {
 export {
   SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES, COORDINATOR_TAG, WORKER_TAG, ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG,
   COORDINATOR_SCOPE, PARTICIPANT_SCOPE, BOARD_REPORT_RENDERER, BOARD_WAKEUP_RENDERER,
-  INDEX_DOC_NAME, BOARD_BADGES_DOC_NAME, BOARD_VIEW_DOC_NAME,
+  INDEX_DOC_NAME, BOARD_BADGES_DOC_NAME, BOARD_STATE_DOC_NAME,
   resolveSwarmConfig, assertIndexDoc, assertCollabGroupRecord, assertBoardPost, assertMemberName, assertGroupId,
   isMemberStandby, isStandbyBriefPost,
   type SwarmConfig, type WorkerAccess, type WorkerIsolation, type CollabGroupStatus, type BoardPostKind,
   type SwarmWorkerPointer, type SwarmIndexDoc, type CollabGroupSummary, type GroupMemberState,
   type RetainedWorktreeInfo, type CollabGroupRecord, type WorktreeHandoffSnapshot, type BoardPost, type BoardReceiptPost,
-  type BoardBadgeEntry, type BoardBadgesDoc, type BoardViewHeadline, type MemberLiveState, type BoardViewMember, type BoardViewDoc,
+  type BoardBadgeEntry, type BoardBadgesDoc, type BoardFrontlineSummary, type BoardMemberActivitySummary,
+  type BoardViewHeadline, type MemberLiveState, type BoardStateMember, type BoardStateDoc, type BoardViewMember, type BoardViewDoc,
 } from './swarm/contracts.js'
 
 export {
   MAX_RECEIPT_POSTS, buildReceiptPostSnapshots, resolveDefaultWake, resolveBoardTargets,
-  shouldFlushCoordinatorReport, findIdleCatchupAnchorPost, synthesizeHeadline, synthesizeBoardView,
+  shouldFlushCoordinatorReport, findIdleCatchupAnchorPost, synthesizeHeadline, synthesizeBoardState, synthesizeBoardView,
 } from './swarm/board-router.js'
 export { evaluateSilentExit, diagnoseStallRootCause, computeStallWatermark, evaluateGroupQuiescence } from './swarm/board-stall.js'
 export {

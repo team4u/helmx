@@ -18,9 +18,9 @@ type Listener = (frame: UpdateFrame, single: () => EventStreamFrame) => void
 const keyOf = (target: SessionDocTarget) => `${target.pluginId}\0${target.name}\0${target.conversationId}`
 
 /** The frame addresses the subscribed tuple, never the shared (and mutable) document carried inside it. */
-function multiplex(target: SessionDocTarget, seq: number, doc: PublicPluginSessionDoc, action: SessionDocMultiplexFrame['action']) {
+function multiplex(target: SessionDocTarget, seq: number, doc: PublicPluginSessionDoc, action: SessionDocMultiplexFrame['action'], coalesceKey?: string) {
   const { pluginId, name, conversationId } = target
-  return serializeEventFrame('session_doc', { action, pluginId, name, conversationId, seq, doc } satisfies SessionDocMultiplexFrame)
+  return serializeEventFrame('session_doc', { action, pluginId, name, conversationId, seq, doc } satisfies SessionDocMultiplexFrame, coalesceKey)
 }
 
 /** Session updates have their own sequence and only reach subscribers to the exact tuple. */
@@ -68,12 +68,13 @@ export class SessionDocEventHub {
   dispatch(payload: unknown): void {
     const doc = redactJsonValue(assertSessionDocUpdateShape(payload), (t) => this.redactFn(t)) as PublicPluginSessionDoc
     const seq = ++this.seqValue
-    const listeners = this.subscribers.get(keyOf(doc))
+    const targetKey = keyOf(doc)
+    const listeners = this.subscribers.get(targetKey)
     if (!listeners) return
     const frame: UpdateFrame = { seq, event: { type: updateType, doc } }
     // The dedicated wire shape is encoded at most once and shared by every connection.
     let single: EventStreamFrame | undefined
-    const getSingle = () => single ??= serializeEventFrame(updateType, frame)
+    const getSingle = () => single ??= serializeEventFrame(updateType, frame, targetKey)
     for (const deliver of [...listeners]) {
       try {
         deliver(frame, getSingle)
@@ -130,10 +131,13 @@ export class SessionDocEventHub {
       sink.close()
     })
     // All targets must be subscribed before any snapshot provider can publish or close a stream.
-    const subscriptions = targets.map((target, index) => this.listen(target, (frame, single) => {
-      const { doc } = frame.event
-      stream.push(frame.seq, multi ? multiplex(target, frame.seq, doc, doc.deleted === true ? 'deleted' : 'updated') : single(), index)
-    }))
+    const subscriptions = targets.map((target, index) => {
+      const targetKey = keyOf(target)
+      return this.listen(target, (frame, single) => {
+        const { doc } = frame.event
+        stream.push(frame.seq, multi ? multiplex(target, frame.seq, doc, doc.deleted === true ? 'deleted' : 'updated', targetKey) : single(), index)
+      })
+    })
     this.streams.set(stream.close, targets)
     const watermarks: number[] = []
     const handshake = stream.sample(() => targets.map((target) => {

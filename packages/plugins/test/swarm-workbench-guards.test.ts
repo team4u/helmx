@@ -62,8 +62,8 @@ test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / convers
     indexDoc,
     authenticated: false,
     sessionDocs: new Map([
-      [`${SWARM_PLUGIN_ID}/board-view/50`, makeBoardViewDoc('grp_50', 50)],
-      [`${SWARM_PLUGIN_ID}/board-view/60`, makeBoardViewDoc('grp_60', 60)],
+      [`${SWARM_PLUGIN_ID}/board-state/50`, makeBoardViewDoc('grp_50', 50)],
+      [`${SWARM_PLUGIN_ID}/board-state/60`, makeBoardViewDoc('grp_60', 60)],
     ]),
   })
 
@@ -72,7 +72,12 @@ test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / convers
   let callCount = 0
   const ctx = makeSwarmClientCtx({
     conversationId: 50,
-    callAction: async () => {
+    callAction: async (actionId, input) => {
+      if (actionId === 'board_read') {
+        const rec = input as Record<string, unknown> | undefined
+        const gid = typeof rec?.['groupId'] === 'string' ? rec['groupId'] : 'grp_50'
+        return { groupId: gid, headSeq: 1, posts: makeBoardViewDoc(gid, gid === 'grp_60' ? 60 : 50).posts }
+      }
       callCount += 1
       return new Promise((_, reject) => { rejectPendingAction = reject })
     },
