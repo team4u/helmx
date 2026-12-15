@@ -581,33 +581,30 @@ test('MetricCard：format/decimals/prefix/suffix 走共享格式化（与宿主�
   assert.equal(text.includes('NaN'), false)
 })
 
-test('TextInput 与契约对齐（#172）：type 与 inputType 两种拼写都生效，password 即密码样式，未知类型显式报错不静默降级', (t) => {
-  // 1) `type` is the contract's own prop name (tree shorthand strips it as the component alias, so the flat
-  //    form and the `inputType` spelling both have to work).
-  const viaInputType = mount(t, { component: 'TextInput', inputType: 'number', min: 1, max: 5, value: '' }, {})
-  assert.equal((viaInputType.container.querySelector('input') as HTMLInputElement).type, 'number')
+test('TextInput 与契约对齐：inputType 仅 text|number，password 显式报错，未知类型不静默降级', (t) => {
+  // `inputType` is the only spelling (#219): `type` is the component-name alias, and the shared contract
+  // diagnoses a `type` that clashes with an explicit `component`, so this primitive offers no `type` fallback.
+  const num = mount(t, { component: 'TextInput', inputType: 'number', min: 1, max: 5, value: '' }, {})
+  assert.equal((num.container.querySelector('input') as HTMLInputElement).type, 'number', 'inputType:number renders a numeric input')
 
-  const flat = normalizeSpec({
-    root: 'n', elements: { n: { type: 'TextInput', props: { type: 'number', min: 1, max: 5, value: '' } } },
-  }, EN)
-  const viaType = mount(t, flat.root, {})
-  assert.equal((viaType.container.querySelector('input') as HTMLInputElement).type, 'number', 'contract prop `type` renders a numeric input')
+  const plain = mount(t, { component: 'TextInput', value: '' }, {})
+  assert.equal((plain.container.querySelector('input') as HTMLInputElement).type, 'text', 'omitted inputType defaults to text')
 
-  // 2) `password` is NOT an input type (#176): a password is declared with `secret: true`. It must be rejected
-  //    explicitly rather than silently rendered as plaintext (AGENTS §3).
+  // `password` is NOT an input type (#176): a password is declared with `secret: true`. It must be rejected
+  // explicitly rather than silently rendered as plaintext (AGENTS §3).
   const pw = mount(t, { component: 'TextInput', inputType: 'password', value: '', action: { type: 'helmx:action', actionId: 'save', input: { v: '{$value}' } } }, {})
   assert.match(pw.container.textContent ?? '', /Unsupported input type/)
   assert.match(pw.container.textContent ?? '', /secret: true/, 'the diagnostic points at the supported spelling')
   assert.equal(pw.container.querySelector('input') === null, true, 'no plaintext input is rendered for inputType:password')
   assert.equal(pw.dispatched.length, 0)
 
-  // 3) Any other unsupported value behaves the same way.
+  // Any other unsupported value behaves the same way.
   const bad = mount(t, { component: 'TextInput', inputType: 'color', value: '' }, {})
   assert.match(bad.container.textContent ?? '', /Unsupported input type/)
   assert.match(bad.container.textContent ?? '', /color/)
   assert.equal(bad.container.querySelector('input') === null, true, 'no plaintext input is rendered for an unsupported type')
 
-  // 4) Per-control `disabled` / `readOnly` (declared in the contract) disable the input itself.
+  // Per-control `disabled` / `readOnly` (declared in the contract) disable the input itself.
   const dis = mount(t, { component: 'Stack', children: [
     { component: 'TextInput', label: 'Locked', value: '', disabled: true },
     { component: 'TextInput', label: 'Ro', value: '', readOnly: true },
@@ -615,6 +612,47 @@ test('TextInput 与契约对齐（#172）：type 与 inputType 两种拼写都�
   const inputs = [...dis.container.querySelectorAll('input')] as HTMLInputElement[]
   assert.equal(inputs[0]!.disabled, true, 'disabled:true disables the input')
   assert.equal(inputs[1]!.disabled, true, 'readOnly:true disables the input')
+})
+
+test('visible：条件求值失败改为局部诊断并保留兄弟（#176），不发通知、不展示本应隐藏的节点', (t) => {
+  const h = mount(t, {
+    component: 'Stack', children: [
+      { component: 'Button', label: 'Hidden Action', action: { type: 'helmx:send', text: 'x' }, visible: { op: 'not-a-real-op', left: 1 } },
+      { component: 'Text', text: 'sibling' },
+    ],
+  })
+  const text = h.container.textContent ?? ''
+  assert.equal(text.includes('Hidden Action'), false, 'a node whose predicate failed is not rendered as an actionable control')
+  assert.match(text, /Invalid visible condition|visible 条件无效/, 'the failure is explained in place')
+  assert.match(text, /not-a-real-op/, 'the diagnostic names the offending operator')
+  assert.match(text, /sibling/, 'valid siblings keep rendering')
+  assert.ok(h.container.querySelector('[role="status"]') !== null, 'the diagnostic is a status region')
+  assert.equal(h.notices.length, 0, 'diagnostics are rendered in place, never notify-ed (no repeated notifications per render)')
+  // A well-formed predicate that evaluates false still hides silently (that is the intent, not an error).
+  const ok = mount(t, {
+    component: 'Stack', children: [
+      { component: 'Text', text: 'gated', visible: { op: 'eq', left: { $ref: '$state.on' }, right: true } },
+      { component: 'Text', text: 'kept' },
+    ],
+  }, { state: { on: false } })
+  assert.equal((ok.container.textContent ?? '').includes('gated'), false)
+  assert.match(ok.container.textContent ?? '', /kept/)
+  assert.equal(ok.notices.length, 0)
+})
+
+test('MetricCard：format/decimals/prefix/suffix 走共享格式化（与宿主同一舍入），纯值仍用 formatSpecText', (t) => {
+  const h = mount(t, {
+    component: 'MetricGrid', children: [
+      { component: 'MetricCard', label: 'Ratio', value: 0.4269, format: 'percent', decimals: 1 },
+      { component: 'MetricCard', label: 'Cost', value: 1234.5, format: 'currency', prefix: '约 ' },
+      { component: 'MetricCard', label: 'Plain', value: 'raw-text' },
+    ],
+  }, { locale: EN })
+  const text = h.container.textContent ?? ''
+  assert.match(text, /42\.7%/, 'percent input is a fraction, rounded to 1 decimal')
+  assert.match(text, /约 \$1,234\.50|约 \$1,234\.5/, 'currency follows the host locale and keeps the prefix')
+  assert.match(text, /raw-text/, 'no format -> formatSpecText passthrough')
+  assert.equal(text.includes('NaN'), false)
 })
 
 test('端到端（真实 index.tsx）：图表点击 state:set 联动表格 filter，异常 visible 的动作按钮不可执行', async (t) => {
@@ -684,6 +722,31 @@ test('端到端（真实 index.tsx）：图表点击 state:set 联动表格 filt
   assert.equal(cardText.includes('Broken Gate'), false, 'a node with an unevaluable visible predicate is not rendered as a control')
   assert.match(cardText, /Invalid visible condition/, 'the failure is explained in place')
   assert.equal(dispatched.filter((d) => JSON.stringify(d.raw).includes('must never run')).length, 0, 'its action never dispatches')
+})
+
+test('Table 展开区纯展示：展开子树内的动作按钮一律禁用，点击不派发（#223/#30）', (t) => {
+  const h = mount(t, {
+    component: 'Table',
+    columns: [{ key: 'name', label: 'Name' }],
+    rows: [{ name: 'r1', extra: 'detail' }],
+    expandable: {
+      children: [
+        { component: 'Text', text: 'expanded detail' },
+        // A smuggled action inside the expansion subtree must be display-only (#30: 展开区只展示).
+        { component: 'Button', label: 'Expand Action', action: { type: 'helmx:send', text: 'from-expanded' } },
+      ],
+    },
+  })
+  const toggle = h.container.querySelector('[aria-expanded]') as HTMLButtonElement | null
+  assert.ok(toggle !== null, 'the row exposes an expand toggle')
+  React.act(() => toggle!.click())
+  const text = h.container.textContent ?? ''
+  assert.match(text, /expanded detail/, 'the expansion subtree renders')
+  const expanded = buttonByText(h.container, 'Expand Action')
+  assert.ok(expanded !== undefined, 'the smuggled button still renders (display-only)')
+  assert.equal(expanded.disabled, true, 'but it is disabled inside the expansion area')
+  React.act(() => expanded.click())
+  assert.equal(h.dispatched.length, 0, 'a disabled expansion-area action never dispatches')
 })
 
 test('tearDown: happy-dom reset', () => { resetHappyDom() })
