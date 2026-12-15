@@ -16,6 +16,7 @@ import {
   type StateMap, type StatusMap,
 } from './card-runtime.ts'
 import { SpecNodeList } from './spec-primitives.tsx'
+import { downloadExport, serializeExport } from './data-export.ts'
 
 const SUCCEED_CONFIRM_MS = 1_500
 
@@ -164,12 +165,26 @@ export function JsonCardView({
           ...(resolved.whenBusy !== undefined ? { whenBusy: resolved.whenBusy } : {}),
         })
         outcome = { ok: true }
+      } else if (resolved.kind === 'export') {
+        // Client-only: serialize with @data's budgets and download. Never touches the host or `$state`/`$result`.
+        const exported = serializeExport(resolved.data, {
+          format: resolved.format, locale,
+          ...(resolved.filename !== undefined ? { filename: resolved.filename } : {}),
+          ...(resolved.title !== undefined ? { title: resolved.title } : {}),
+          ...(resolved.columns !== undefined ? { columns: resolved.columns } : {}),
+        })
+        downloadExport(exported)
+        outcome = { ok: true, result: { format: exported.format, filename: exported.filename, rowCount: exported.rowCount } }
       } else {
         outcome = { ok: true }
       }
     } catch (error) {
       // #38: a secret-bearing failure must not echo the payload (host validation errors quote the value).
       outcome = { ok: false, error: safeActionError(error, secret, jrTr(live.locale, 'Request failed', '请求失败')) }
+    }
+    if (outcome.ok && resolved.kind === 'export' && typeof outcome.result === 'object' && outcome.result !== null) {
+      const info = outcome.result as { filename: string; rowCount: number }
+      ctx.notify(jrTr(live.locale, `Exported ${info.rowCount} rows to ${info.filename}`, `已导出 ${info.rowCount} 行到 ${info.filename}`), 'info')
     }
 
     inflightRef.current.delete(pendingKey)

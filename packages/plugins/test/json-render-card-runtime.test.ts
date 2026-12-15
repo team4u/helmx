@@ -15,6 +15,7 @@ import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { deferred } from '@helmx/test-kit'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import { resolveRefreshDirective, resolveSpecAction } from '../src/json-render/client/spec-action.js'
+import type { EvalScope } from '../src/json-render/client/evaluator.js'
 import {
   applyDispatchOutcome, SequenceGate, buildInitialScope, redactSecrets, resetState, safeActionError, sanitizeStateObject, writeResult, writeState,
 } from '../src/json-render/client/card-runtime.js'
@@ -568,4 +569,133 @@ test('运行时：刷新与同 resultKey 的按钮派发共用序号门控，慢
   await React.act(async () => { h.actions[0]!.deferred.resolve({ v: 'stale-refresh' }) })
   assert.equal(await refreshPromise, false, '迟到刷新应报告未应用')
   assert.match(h.container.textContent ?? '', /v=from-button/)
+})
+
+// ---------------------------------------------------------------------------
+// data:export（#1 / #60 / #72）：解析校验、客户端序列化下载、只读拒绝、预算超限原位报错
+// ---------------------------------------------------------------------------
+
+test('spec-action: data:export 解析（data 求值含计算表达式、format 闭集、filename/title/columns 透传）与非法形态拒绝', () => {
+  const scope = { $data: { rows: [{ team: 'a', spent: 10 }, { team: 'b', spent: 20 }] } } as EvalScope
+  const ok = resolveSpecAction({ type: 'data:export', data: '{$data.rows}', format: 'csv', filename: 'budget', title: 'Budget', columns: [{ key: 'team', label: 'Team' }, 'spent'] }, scope)
+  assert.equal(ok.kind, 'export')
+  if (ok.kind === 'export') {
+    assert.deepEqual(ok.data, scope.$data!.rows)
+    assert.equal(ok.format, 'csv')
+    assert.equal(ok.filename, 'budget')
+    assert.equal(ok.title, 'Budget')
+    assert.equal(ok.columns?.length, 2)
+  }
+  // data 支持计算表达式（筛选/聚合），与 @data 的 evaluateComputedValue 一致
+  const filtered = resolveSpecAction({ type: 'data:export', format: 'json', data: { data: { $ref: '$data.rows' }, where: { op: 'gt', left: { $ref: '$row.spent' }, right: 15 } } }, scope)
+  assert.equal(filtered.kind, 'export')
+  if (filtered.kind === 'export') assert.deepEqual(filtered.data, [{ team: 'b', spent: 20 }])
+  // format 缺省/非法、data 缺失/求值 undefined、filename/title 非字符串、columns 形态错误 → invalid
+  const invalid: Array<[Record<string, unknown>, RegExp]> = [
+    [{ type: 'data:export', data: '{$data.rows}' }, /format is invalid/],
+    [{ type: 'data:export', data: '{$data.rows}', format: 'xlsx' }, /format is invalid/],
+    [{ type: 'data:export', format: 'csv' }, /requires data/],
+    [{ type: 'data:export', format: 'csv', data: '{$data.missing}' }, /evaluated to undefined/],
+    [{ type: 'data:export', format: 'csv', data: '{$data.rows}', filename: 42 }, /filename must be a string/],
+    [{ type: 'data:export', format: 'csv', data: '{$data.rows}', title: {} }, /title must be a string/],
+    [{ type: 'data:export', format: 'csv', data: '{$data.rows}', columns: [{ label: 'no key' }] }, /columns must be an array/],
+    [{ type: 'data:export', format: 'csv', data: { op: 'div', args: [1, { $ref: '$data.zero' }] } }, /could not be evaluated/],
+  ]
+  for (const [raw, re] of invalid) {
+    const r = resolveSpecAction(raw, scope)
+    assert.equal(r.kind, 'invalid', JSON.stringify(raw))
+    if (r.kind === 'invalid') assert.match(r.message, re)
+  }
+  const zh = resolveSpecAction({ type: 'data:export', data: '{$data.rows}', format: 'pdf' }, scope, undefined, 'zh-CN')
+  if (zh.kind === 'invalid') assert.match(zh.message, /format 无效/)
+})
+
+test('运行时：data:export 用户点击后客户端序列化下载，不触发宿主调用、不写 $state/$result，通知含文件名与行数', async (t) => {
+  const h = mount(t)
+  const created: { parts: Array<[string, string]>; revoked: string[] } = { parts: [], revoked: [] }
+  const downloads: Array<{ href: string; download: string }> = []
+  const origCreate = URL.createObjectURL
+  const origRevoke = URL.revokeObjectURL
+  let seq = 0
+  URL.createObjectURL = ((blob: Blob) => {
+    void blob.text().then((text) => created.parts.push([String(blob.type), text]))
+    return `blob:test-${++seq}`
+  }) as typeof URL.createObjectURL
+  URL.revokeObjectURL = ((url: string) => { created.revoked.push(url) }) as typeof URL.revokeObjectURL
+  const origClick = HTMLAnchorElement.prototype.click
+  HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) { downloads.push({ href: this.href, download: this.download }) }
+  t.onTestFinished(() => {
+    URL.createObjectURL = origCreate
+    URL.revokeObjectURL = origRevoke
+    HTMLAnchorElement.prototype.click = origClick
+  })
+
+  await h.render(JSON.stringify({
+    component: 'Stack',
+    data: { rows: [{ team: 'a', spent: 10 }, { team: 'b', spent: '=SUM(1)'
+}] },
+    state: { touched: 'no' },
+    children: [
+      { component: 'Text', text: 't={$state.touched}' },
+      { component: 'Button', label: 'Download CSV', action: { type: 'data:export', data: '{$data.rows}', format: 'csv', filename: 'my report', columns: [{ key: 'team', label: 'Team' }, { key: 'spent', label: 'Spent' }] } },
+      { component: 'Button', label: 'Export JSON', action: { type: 'data:export', data: '{$data.rows}', format: 'json' } },
+    ],
+  }))
+  await click(btn(h.container, 'Download CSV')!)
+  await flush()
+  assert.equal(h.actions.length, 0, '导出是客户端动作，不走宿主')
+  assert.equal(downloads.length, 1)
+  assert.equal(downloads[0]!.download, 'my-report.csv', '文件名经安全化并补扩展名')
+  assert.match(downloads[0]!.href, /^blob:test-/)
+  const [, csv] = created.parts[0]!
+  assert.match(csv, /^\uFEFFTeam,Spent\r\n/)
+  assert.match(csv, /'=SUM\(1\)/, 'CSV 公式注入防护：以 = 开头的单元格前置单引号')
+  assert.match(h.container.textContent ?? '', /t=no/, '导出不改 $state')
+  assert.ok(h.notices.some((n) => /Exported 2 rows to my-report\.csv/.test(n.message)))
+  // 通知在 revoke 前后无关；revoke 由 setTimeout 1s 延迟触发，不在测试内等待
+
+  await click(btn(h.container, 'Export JSON')!)
+  await flush()
+  assert.equal(downloads.length, 2)
+  assert.equal(downloads[1]!.download, 'export.json', '缺省文件名 export')
+  assert.match(created.parts[1]![1]!, /"team":\s*"a"/)
+})
+
+test('运行时：data:export 在只读预览下被运行时拒绝，不下载', async (t) => {
+  const h = mount(t)
+  let downloads = 0
+  const origClick = HTMLAnchorElement.prototype.click
+  HTMLAnchorElement.prototype.click = function () { downloads += 1 }
+  t.onTestFinished(() => { HTMLAnchorElement.prototype.click = origClick })
+  await h.render(JSON.stringify({
+    component: 'Stack',
+    children: [{ component: 'Button', label: 'Download', action: { type: 'data:export', data: [1, 2], format: 'csv' } }],
+  }), { readOnlyPreview: true })
+  await click(btn(h.container, 'Download')!)
+  await flush()
+  assert.equal(downloads, 0)
+  assert.ok(h.notices.some((n) => /Preview only/.test(n.message)))
+})
+
+test('运行时：data:export 预算超限（ExportError）转为原位错误与失败结果，不抛出、不下载', async (t) => {
+  const h = mount(t)
+  let downloads = 0
+  const origClick = HTMLAnchorElement.prototype.click
+  HTMLAnchorElement.prototype.click = function () { downloads += 1 }
+  t.onTestFinished(() => { HTMLAnchorElement.prototype.click = origClick })
+  // 单元格超长（> MAX_EXPORT_CELL_LENGTH）由序列化器截断加省略号而非报错；真正抛 ExportError 的是总字节上限
+  // （MAX_EXPORT_BYTES = 4 MiB）：430 行 × 10_000 字符 ≈ 4.3 MB。
+  const cell = 'x'.repeat(10_000)
+  const rows = Array.from({ length: 430 }, () => ({ v: cell }))
+  await h.render(JSON.stringify({
+    component: 'Stack',
+    data: { rows },
+    children: [{ component: 'Button', label: 'Download', action: { type: 'data:export', data: '{$data.rows}', format: 'csv' } }],
+  }))
+  await click(btn(h.container, 'Download')!)
+  await flush()
+  assert.equal(downloads, 0)
+  assert.equal(h.actions.length, 0)
+  // 失败结果由 runActionAsync 以 { ok:false, error } 返回并记入 actionError（原语原位渲染）；通知不含 payload。
+  assert.equal(JSON.stringify(h.notices).includes(cell), false)
 })
