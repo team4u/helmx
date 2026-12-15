@@ -1,7 +1,7 @@
 /**
  * builtin:swarm derived projections (single source of truth: groupsById):
  * - public doc `index` (active workers + bounded group summaries);
- * - session doc `board-view` (keyed by coordinatorConversationId, digest-deduped);
+ * - session doc `board-state` (keyed by coordinatorConversationId, lightweight state without post bodies, digest-deduped);
  * - public doc `board-badges` (per-conversation badge lookup).
  */
 import {
@@ -9,7 +9,7 @@ import {
   type BoardBadgeEntry, type BoardBadgesDoc, type BoardPost, type CollabGroupRecord,
   type GroupMemberState, type MemberLiveSnapshot, type SwarmCoordinator, type SwarmWorkerPointer,
 } from './contracts.js'
-import { synthesizeBoardView } from './board-router.js'
+import { synthesizeBoardState } from './board-router.js'
 
 export interface ProjectionPorts {
   readonly getCoordinator: () => SwarmCoordinator; readonly isStopping: () => boolean
@@ -43,22 +43,22 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
   }
 
   const clearCoordinatorSlot = (coordId: number, coord: SwarmCoordinator, hasConv: boolean): void => {
-    if (projectedCoordinators.has(coordId) && hasConv) coord.getDocs().boardView.set(coordId, null)
+    if (projectedCoordinators.has(coordId) && hasConv) coord.getDocs().boardState.set(coordId, null)
     projectedCoordinators.delete(coordId); writtenViewDigests.delete(coordId); cachedBadgesByCoord.delete(coordId)
   }
 
-  const projectSingleCoordinator = (coordId: number, group: CollabGroupRecord | undefined, coord: SwarmCoordinator, previewLimit: number): void => {
+  const projectSingleCoordinator = (coordId: number, group: CollabGroupRecord | undefined, coord: SwarmCoordinator): void => {
     const coordConv = coord.readConversationOrUndefined(coordId)
     const posts = group !== undefined ? ports.getPosts(group.id) : undefined
     if (group === undefined || posts === undefined) { clearCoordinatorSlot(coordId, coord, coordConv !== undefined); return }
 
-    const { view, digest, badge } = synthesizeBoardView({
-      group, posts, previewLimit, maxWorkersPerGroup: coord.getConfig().maxWorkersPerGroup, resolveMemberLive: ports.resolveMemberLive,
+    const { state, digest, badge } = synthesizeBoardState({
+      group, posts, maxWorkersPerGroup: coord.getConfig().maxWorkersPerGroup, resolveMemberLive: ports.resolveMemberLive,
     })
 
     if (coordConv !== undefined && !group.coordinatorDetached) {
       if (writtenViewDigests.get(coordId) !== digest) {
-        coord.getDocs().boardView.set(coordId, view); writtenViewDigests.set(coordId, digest); projectedCoordinators.add(coordId)
+        coord.getDocs().boardState.set(coordId, state); writtenViewDigests.set(coordId, digest); projectedCoordinators.add(coordId)
       }
     } else { writtenViewDigests.delete(coordId); projectedCoordinators.delete(coordId) }
 
@@ -92,12 +92,11 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
     syncProjections() {
       const coord = ports.getCoordinator()
       if (ports.isStopping() || coord.isShutdown()) return
-      const previewLimit = coord.getConfig().boardPreviewLimit
       const targetByCoord = new Map<number, CollabGroupRecord>()
       for (const g of ports.getAllGroups()) targetByCoord.set(g.coordinatorConversationId, pickPreferredGroup(targetByCoord.get(g.coordinatorConversationId), g))
-      for (const [coordId, group] of targetByCoord) projectSingleCoordinator(coordId, group, coord, previewLimit)
+      for (const [coordId, group] of targetByCoord) projectSingleCoordinator(coordId, group, coord)
       for (const coordId of new Set([...projectedCoordinators, ...cachedBadgesByCoord.keys()])) {
-        if (!targetByCoord.has(coordId)) projectSingleCoordinator(coordId, undefined, coord, previewLimit)
+        if (!targetByCoord.has(coordId)) projectSingleCoordinator(coordId, undefined, coord)
       }
       flushBadgesDoc(coord)
     },
@@ -107,7 +106,7 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
       if (ports.isStopping() || coord.isShutdown()) return
       let target: CollabGroupRecord | undefined
       for (const g of ports.getAllGroups()) if (g.coordinatorConversationId === coordinatorConversationId) target = pickPreferredGroup(target, g)
-      projectSingleCoordinator(coordinatorConversationId, target, coord, coord.getConfig().boardPreviewLimit)
+      projectSingleCoordinator(coordinatorConversationId, target, coord)
       flushBadgesDoc(coord)
     },
 

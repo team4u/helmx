@@ -6,7 +6,8 @@ import { truncate } from '../entry-text.js'
 import { buildForkedChildContextBoundary } from '../shared-helpers.js'
 import {
   ACTIONABLE_WAKE_KINDS, COORDINATOR_ESCALATION_KINDS, isMemberStandby, isStandbyBriefPost, swarmError, toGroupSummary,
-  type BoardBadgeEntry, type BoardPost, type BoardPostKind, type BoardReceiptPost, type BoardViewDoc, type BoardViewHeadline,
+  type BoardBadgeEntry, type BoardFrontlineSummary, type BoardMemberActivitySummary, type BoardPost, type BoardPostKind,
+  type BoardReceiptPost, type BoardStateDoc, type BoardStateMember, type BoardViewDoc, type BoardViewHeadline,
   type BoardViewMember, type CollabGroupRecord, type CollabGroupSummary, type GroupMemberState, type MemberLiveSnapshot,
   type WorkerAccess, type WorkerIsolation, type WorktreeHandoffSnapshot,
 } from './contracts.js'
@@ -289,6 +290,51 @@ export const synthesizeHeadline = (group: CollabGroupRecord, members: readonly B
 const slimWorktreeSnapshot = (s: WorktreeHandoffSnapshot | undefined): WorktreeHandoffSnapshot | undefined =>
   s === undefined ? undefined : { ...s, changedFilesPreview: s.changedFilesPreview.slice(0, 20).map((f) => truncate(f, 240)) }
 
+function postDigestLine(body: string, maxChars = 90): string {
+  const first = body.split(/\r?\n/).map((l) => l.replaceAll(/\s+/g, ' ').trim()).find(Boolean) ?? ''
+  return first.length <= maxChars ? first : `${first.slice(0, maxChars - 1)}…`
+}
+
+function deriveFrontlineSummary(posts: readonly BoardPost[]): BoardFrontlineSummary | undefined {
+  const latest = posts[posts.length - 1]
+  if (!latest) return undefined
+  return {
+    seq: latest.seq, from: latest.from, to: latest.resolvedTargets[0] ?? latest.to[0] ?? '',
+    kind: latest.kind, digest: postDigestLine(latest.body, 90),
+  }
+}
+
+function deriveMemberPostSummaries(posts: readonly BoardPost[], memberName: string): {
+  latestActivity?: BoardMemberActivitySummary; worktree?: WorktreeHandoffSnapshot
+} {
+  let authored: BoardPost | undefined, received: BoardPost | undefined, worktree: WorktreeHandoffSnapshot | undefined
+  for (let i = posts.length - 1; i >= 0; i -= 1) {
+    const p = posts[i]!
+    if (p.from === memberName) {
+      if (!authored) authored = p
+      if (!worktree && p.worktreeSnapshot) worktree = slimWorktreeSnapshot(p.worktreeSnapshot)
+    }
+    if (!received && (p.resolvedTargets.includes(memberName) || p.to.includes(memberName))) received = p
+    if (authored && worktree && received) break
+  }
+  const latestActivity: BoardMemberActivitySummary | undefined = authored
+    ? { seq: authored.seq, kind: authored.kind, digest: postDigestLine(authored.body, 90), direction: 'authored' }
+    : received
+      ? { seq: received.seq, kind: received.kind, digest: postDigestLine(received.body, 90), direction: 'received' }
+      : undefined
+  return { ...(latestActivity ? { latestActivity } : {}), ...(worktree ? { worktree } : {}) }
+}
+
+function buildGroupSummaryView(group: CollabGroupRecord, summary: CollabGroupSummary, maxWorkersPerGroup?: number): BoardViewDoc['group'] {
+  return {
+    ...summary,
+    ...(maxWorkersPerGroup !== undefined ? { maxWorkersPerGroup } : {}),
+    ...(group.objective !== undefined ? { objective: truncate(group.objective, MAX_BOARD_VIEW_POST_BODY_CHARS) } : {}),
+    ...(group.retainedWorktrees ? { retainedWorktrees: group.retainedWorktrees.map((rw) => ({ ...rw })) } : {}),
+    ...(group.closeSummary !== undefined ? { closeSummary: truncate(group.closeSummary, MAX_BOARD_VIEW_POST_BODY_CHARS) } : {}),
+  }
+}
+
 function slimPostForBoardView(post: BoardPost): BoardPost {
   const body = post.body.length > MAX_BOARD_VIEW_POST_BODY_CHARS ? truncate(post.body, MAX_BOARD_VIEW_POST_BODY_CHARS) : post.body
   const snapshot = slimWorktreeSnapshot(post.worktreeSnapshot)
@@ -322,13 +368,7 @@ export function buildBoardViewDoc(input: {
   const maxBytes = input.maxBytes ?? MAX_BOARD_VIEW_DOC_BYTES
   const previewPosts = posts.slice(-Math.max(0, previewLimit)).map(slimPostForBoardView)
   let view: BoardViewDoc = {
-    group: {
-      ...(input.summary ?? toGroupSummary(group)),
-      ...(maxWorkersPerGroup !== undefined ? { maxWorkersPerGroup } : {}),
-      ...(group.objective !== undefined ? { objective: truncate(group.objective, MAX_BOARD_VIEW_POST_BODY_CHARS) } : {}),
-      ...(group.retainedWorktrees ? { retainedWorktrees: group.retainedWorktrees.map((rw) => ({ ...rw })) } : {}),
-      ...(group.closeSummary !== undefined ? { closeSummary: truncate(group.closeSummary, MAX_BOARD_VIEW_POST_BODY_CHARS) } : {}),
-    },
+    group: buildGroupSummaryView(group, input.summary ?? toGroupSummary(group), maxWorkersPerGroup),
     headline, members, posts: previewPosts, activeWorkingMembers,
   }
   if (Buffer.byteLength(JSON.stringify(view), 'utf8') > maxBytes) {
@@ -393,6 +433,63 @@ export function synthesizeBoardView(input: {
     : activeWorkingMembers.length > 0 ? { en: `${activeWorkingMembers.length} working`, 'zh-CN': `${activeWorkingMembers.length} 项执行中` } : undefined
   return {
     view, digest, localizedHeadline,
+    badge: { groupId: group.id, coordinatorConversationId: group.coordinatorConversationId, count: summary.activeWorkerCount, tone, ...(footerText ? { footerText } : {}) },
+  }
+}
+
+/**
+ * Lightweight live sessionDoc projection (`board-state`): omits the append-only `posts` body list and
+ * high-frequency `ConversationSummary` mirrors (`doing`, live timing) already streamed via `/api/events`.
+ * Digest changes only on swarm orchestration transitions, `headSeq` advances, or member `liveState` flips.
+ */
+export function synthesizeBoardState(input: {
+  group: CollabGroupRecord; posts: readonly BoardPost[]; maxWorkersPerGroup?: number; resolveMemberLive: (member: GroupMemberState) => MemberLiveSnapshot
+}): { state: BoardStateDoc; digest: string; badge: BoardBadgeEntry; localizedHeadline: LocalizedText } {
+  const { group, posts, maxWorkersPerGroup, resolveMemberLive } = input
+  const headlineMembers: BoardViewMember[] = []
+  const members: BoardStateMember[] = group.members.map((m) => {
+    const live = resolveMemberLive(m)
+    const archived = m.lifecycle === 'archived' || group.status === 'closed'
+    const postSummaries = deriveMemberPostSummaries(posts, m.name)
+    const base: BoardStateMember = {
+      ...m,
+      ...(m.lastOutboundEdge ? { lastOutboundEdge: { ...m.lastOutboundEdge, to: [...m.lastOutboundEdge.to] } } : {}),
+      liveState: live.liveState,
+      ...(postSummaries.latestActivity ? { latestActivity: postSummaries.latestActivity } : {}),
+      ...(m.worktreeId !== undefined && postSummaries.worktree ? { worktree: postSummaries.worktree } : {}),
+    }
+    const turnCountForHeadline = archived ? (m.turnCount ?? live.turnCount) : (live.turnCount ?? m.turnCount)
+    headlineMembers.push({ ...base, ...(turnCountForHeadline !== undefined ? { turnCount: turnCountForHeadline } : {}) })
+    return base
+  })
+  const activeWorkingMembers = members.filter((m) => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')).map((m) => m.name)
+  const { headline, localized: localizedHeadline } = buildHeadlinePair(group, headlineMembers, posts, activeWorkingMembers)
+  const summary = toGroupSummary(group)
+  const frontline = deriveFrontlineSummary(posts)
+  const state: BoardStateDoc = {
+    group: buildGroupSummaryView(group, summary, maxWorkersPerGroup),
+    headline, members, activeWorkingMembers,
+    ...(frontline ? { frontline } : {}),
+  }
+  const digest = JSON.stringify({
+    id: group.id, headSeq: group.headSeq, status: group.status, title: group.title, objective: group.objective ?? '',
+    coordinatorDetached: Boolean(group.coordinatorDetached), retainedWorktrees: group.retainedWorktrees ?? [],
+    closeSummary: group.closeSummary ?? '', closedAt: group.closedAt ?? 0, maxWorkersPerGroup: maxWorkersPerGroup ?? 0,
+    headline,
+    members: members.map((m) => [
+      m.name, m.conversationId, m.lifecycle, m.liveState, m.model ?? '', m.thinkingLevel ?? '',
+      m.access, m.isolation, m.worktreeId ?? '',
+      m.readCursorSeq, m.pendingWakeupSeq, m.lastPostSeq ?? 0, m.lastWakeTaskSeq ?? 0, m.briefPostSeq ?? 0, m.silentExitNudgeSeq ?? 0,
+      m.runDurationMs ?? -1, m.turnCount ?? -1, m.archivedAt ?? -1,
+    ]),
+  })
+  const hasWarn = headline.kind === 'stall' || headline.kind === 'blocker' || members.some((m) => m.lifecycle === 'active' && m.liveState === 'error')
+  const tone: BoardBadgeEntry['tone'] = hasWarn ? 'warn' : activeWorkingMembers.length > 0 ? 'accent' : 'neutral'
+  const footerText: LocalizedText | undefined = hasWarn
+    ? localizedHeadline
+    : activeWorkingMembers.length > 0 ? { en: `${activeWorkingMembers.length} working`, 'zh-CN': `${activeWorkingMembers.length} 项执行中` } : undefined
+  return {
+    state, digest, localizedHeadline,
     badge: { groupId: group.id, coordinatorConversationId: group.coordinatorConversationId, count: summary.activeWorkerCount, tone, ...(footerText ? { footerText } : {}) },
   }
 }
