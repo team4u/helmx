@@ -370,10 +370,18 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const [feedbackEpoch, setFeedbackEpoch] = useState(0)
   // Danger gating for row/batch actions reuses the controls' `resolveDangerConfirm` model and ConfirmDialog copy,
   // so Table and Button/ActionBar agree on `variant: "danger"` / `action.confirm` semantics.
+  // The table contract ALSO allows `confirm` on the action descriptor itself (`rowActions[].confirm` /
+  // `batchActions[].confirm`, spec-contract.ts), which the shared model does not read — so the descriptor-level
+  // value is normalised onto the action before delegating (descriptor wins: it is the more explicit position).
   const [confirmState, setConfirmState] = useState<{ title: string; description?: string; run: () => void } | null>(null)
-  const gateDanger = (input: { variant?: unknown; action?: unknown; label?: string }, fallbackTitle: string, run: () => void): void => {
+  const gateDanger = (input: { variant?: unknown; action?: unknown; label?: string; confirm?: unknown }, fallbackTitle: string, run: () => void): void => {
     if (readOnly) return
-    const confirm = resolveDangerConfirm(input, fallbackTitle)
+    let action = input.action
+    if (input.confirm !== undefined) {
+      // Only attach when the directive is an object; a non-object action is rejected downstream by resolveSpecAction.
+      if (action !== null && typeof action === 'object' && !Array.isArray(action)) action = { ...(action as Record<string, unknown>), confirm: input.confirm }
+    }
+    const confirm = resolveDangerConfirm({ variant: input.variant, action, label: input.label }, fallbackTitle)
     if (confirm === undefined) { run(); return }
     setConfirmState({ title: confirm.title, description: confirm.description, run })
   }
@@ -687,7 +695,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
                                   <Button
                                     size="xs" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : undefined}
                                     variant={ownProp(ROW_ACTION_VARIANTS, str(evalIn(ra['tone'], rowScope))) ?? 'secondary'}
-                                    onClick={() => gateDanger({ variant: ra['variant'] ?? ra['tone'], action: ra['action'], label }, jrCopy('confirmTitle', locale), () => ctx.runAction(ra['action'], rowScope, pendingKey))}
+                                    onClick={() => gateDanger({ variant: ra['variant'] ?? ra['tone'], action: ra['action'], label, confirm: ra['confirm'] ?? ra['dangerConfirm'] }, jrCopy('confirmTitle', locale), () => ctx.runAction(ra['action'], rowScope, pendingKey))}
                                     title={label}
                                   >
                                     {label}
@@ -756,7 +764,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
                   <Button
                     key={i} size="sm" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : str(evalIn(a['icon'], scope)) || undefined}
                     variant={ownProp(BATCH_VARIANTS, str(evalIn(a['variant'], scope))) ?? 'secondary'}
-                    onClick={() => gateDanger({ variant: a['variant'], action: a['action'], label }, jrCopy('confirmTitle', locale), () => ctx.runAction(a['action'], scope, pendingKey))}
+                    onClick={() => gateDanger({ variant: a['variant'], action: a['action'], label, confirm: a['confirm'] ?? a['dangerConfirm'] }, jrCopy('confirmTitle', locale), () => ctx.runAction(a['action'], scope, pendingKey))}
                   >
                     {label}
                   </Button>

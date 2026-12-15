@@ -398,6 +398,46 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   assert.ok(container.querySelector('.jr-inline-error button') === null, '只读时不渲染重试按钮')
 })
 
+test('描述符层 confirm（rowActions[].confirm / batchActions[].confirm）：无 danger 变体也必须弹确认，确认后作用域不变', (t) => {
+  const { container, root } = mount(t)
+  const dispatched: Dispatch[] = []
+  const ctx = makeCtx({ onDispatch: (d) => dispatched.push(d) })
+  root.render({
+    component: 'Table', rowKey: 'id', rows, columns,
+    // 既无 variant 也无 tone:danger —— 只靠描述符层 confirm（spec-contract.ts 登记位置）
+    rowActions: [{ label: 'Export {$row.id}', confirm: 'Export this row?', action: { type: 'helmx:action', actionId: 'rows.export', input: { id: '{$row.id}' } } }],
+    batchActions: [{ label: 'Purge', confirm: 'Purge selected rows?', action: { type: 'helmx:action', actionId: 'rows.purge', input: { ids: '{$selection.keys}' } } }],
+    selectable: true,
+  }, ctx)
+  // 行级：描述符 confirm 文案出现在对话框，确认前零派发
+  click(findButton(container, 'Export b')!)
+  const dialog = document.body.querySelector('[role="alertdialog"]')
+  assert.ok(dialog !== null, '无 danger 变体也弹 ConfirmDialog（此前直接派发）')
+  assert.ok(textOf(dialog).includes('Export this row?'), '描述符层 confirm 作为 description')
+  assert.ok(dispatched.length === 0, '确认前零派发')
+  click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Cancel')!)
+  assert.ok(dispatched.length === 0, '取消不派发')
+  click(findButton(container, 'Export b')!)
+  click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!)
+  assert.ok(dispatched.length === 1)
+  assert.deepEqual(resolveSpecAction(dispatched[0]!.raw, dispatched[0]!.scope, 7), { kind: 'action', actionId: 'rows.export', input: { id: 'b' } }, '确认后以同一 $row 作用域派发')
+  assert.ok(dispatched[0]!.key.endsWith('-row-b-0'), 'pendingKey 不变')
+
+  // 批量级：描述符 confirm + $selection 作用域
+  const rowBoxes = [...container.querySelectorAll('tbody [role="checkbox"]')] as HTMLButtonElement[]
+  click(rowBoxes[0]!)
+  click(findButton(container, 'Purge')!)
+  assert.ok(textOf(document.body.querySelector('[role="alertdialog"]')).includes('Purge selected rows?'))
+  assert.ok(dispatched.length === 1, '批量确认前零派发')
+  click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!)
+  assert.deepEqual(resolveSpecAction(dispatched[1]!.raw, dispatched[1]!.scope, 7), { kind: 'action', actionId: 'rows.purge', input: { ids: ['a'] } })
+
+  // 显式关闭：confirm:false 在描述符层同样生效，不弹框直接派发
+  root.render({ component: 'Table', rowKey: 'id', rows, columns, rowActions: [{ label: 'Silent', confirm: false, action: { type: 'helmx:send', text: 'x' } }] }, makeCtx())
+  click(findButton(container, 'Silent')!)
+  assert.ok(document.body.querySelector('[role="alertdialog"]') === null, 'confirm:false 显式关闭')
+})
+
 test('行展开：expandable.fields 与 expandable.children 两形态各自生效、$row 求值、纯展示、只读禁点', (t) => {
   const { container, root } = mount(t)
   const rendered: NormalizedSpecNode[] = []
