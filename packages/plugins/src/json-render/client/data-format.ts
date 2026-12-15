@@ -1,15 +1,15 @@
 /**
- * @json-render value formatting (pure, shared by Table / MetricCard / KeyValueList / charts / export).
- * Why: spec authors must never ship JS formatters, so every display format is a closed enum resolved here
- * with one rounding rule per kind, and the same function is reused for CSV export so on-screen numbers and
- * exported numbers can never disagree. Invalid or missing input always yields the placeholder, never NaN.
+ * @json-render display formatting (client-side: shared by Table / MetricCard / KeyValueList / charts / export).
+ * Why: spec authors must never ship JS formatters, so every display format is a closed enum (data-contract.ts)
+ * resolved here with one rounding rule per kind, and the same function is reused for CSV export so on-screen
+ * numbers and exported numbers can never disagree. Invalid or missing input always yields the placeholder, never NaN.
+ * Only this module touches `@helmx/ui` (for the host's byte/duration rounding); the enum itself stays importable
+ * server-side from `data-contract.ts` without loading React.
  */
 import { formatBytes, formatDurationMs, type HelmxLocale } from '@helmx/ui'
+import { SPEC_VALUE_FORMATS, isSpecValueFormat, type SpecValueFormat } from './data-contract.ts'
 
-export type SpecValueFormat = 'text' | 'number' | 'integer' | 'currency' | 'percent' | 'date' | 'datetime' | 'bytes' | 'duration' | 'compact'
-export const SPEC_VALUE_FORMATS: readonly SpecValueFormat[] = [
-  'text', 'number', 'integer', 'currency', 'percent', 'date', 'datetime', 'bytes', 'duration', 'compact',
-]
+export { SPEC_VALUE_FORMATS, isSpecValueFormat, type SpecValueFormat }
 
 const CURRENCY_SYMBOL: Readonly<Record<HelmxLocale, string>> = { en: '$', 'zh-CN': '¥' }
 const LOCALE_TAG: Readonly<Record<HelmxLocale, string>> = { en: 'en-US', 'zh-CN': 'zh-CN' }
@@ -29,9 +29,6 @@ export interface FormatSpecValueOptions {
   unit?: string
   locale?: HelmxLocale
 }
-
-export const isSpecValueFormat = (v: unknown): v is SpecValueFormat =>
-  typeof v === 'string' && (SPEC_VALUE_FORMATS as readonly string[]).includes(v)
 
 const clampDecimals = (n: unknown, fallback: number): number =>
   typeof n === 'number' && Number.isFinite(n) ? Math.min(6, Math.max(0, Math.round(n))) : fallback

@@ -1,15 +1,22 @@
 /**
- * @json-render declarative data expressions (pure, no JS evaluation).
+ * @json-render declarative data expressions (pure, no JS evaluation, zero React — safe for server-side validation).
  * Why: cards need conditional visibility, budget deltas, fallbacks and small aggregations without letting a
  * model-authored spec run code. Everything here is a closed, tiny grammar over already-resolved JSON values:
  * paths are read with own-property checks only, every walk is depth- and node-budgeted, and unknown operators
  * fail loudly (`ExprError`) instead of silently yielding a wrong number.
+ *
+ * Recognition is opt-in: only callers that read a *computed* prop (`visible`, `filter.where`, a declared
+ * computed `value`) call `evaluateComputedValue` / `evaluateCondition`. Ordinary prop positions keep using
+ * `evaluateSpecValue`, so a plain data object that merely has `op`/`value`/`default` fields passes through untouched.
  */
+import {
+  ARITH_OPS, COMPARE_OPS, MAX_AGGREGATE_ROWS, MAX_EXPR_DEPTH, MAX_EXPR_NODES,
+  isAggregateOp, isArithOp, isCompareOp, type AggregateOp, type ArithOp, type CompareOp,
+} from './data-contract.ts'
 import { type EvalScope, evaluateSpecValue } from './evaluator.ts'
 
-export const MAX_EXPR_DEPTH = 8
-export const MAX_EXPR_NODES = 128
-export const MAX_AGGREGATE_ROWS = 20_000
+// Limits and enums are re-exported for callers that already import everything from here (single source: data-contract.ts).
+export { ARITH_OPS, COMPARE_OPS, MAX_AGGREGATE_ROWS, MAX_EXPR_DEPTH, MAX_EXPR_NODES, isAggregateOp, isArithOp, isCompareOp, type AggregateOp, type ArithOp, type CompareOp }
 
 export class ExprError extends Error {
   constructor(message: string) { super(message); this.name = 'ExprError' }
@@ -18,12 +25,6 @@ export class ExprError extends Error {
 // ---------------------------------------------------------------------------
 // Comparison operands
 // ---------------------------------------------------------------------------
-
-export type CompareOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'notIn' | 'contains' | 'isEmpty' | 'notEmpty'
-
-export const COMPARE_OPS: readonly CompareOp[] = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'notIn', 'contains', 'isEmpty', 'notEmpty']
-
-export const isCompareOp = (v: unknown): v is CompareOp => typeof v === 'string' && (COMPARE_OPS as readonly string[]).includes(v)
 
 export interface CompareExpr {
   op: CompareOp
@@ -43,12 +44,6 @@ const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typ
 // Arithmetic
 // ---------------------------------------------------------------------------
 
-export type ArithOp = 'add' | 'sub' | 'mul' | 'div' | 'mod' | 'min' | 'max' | 'clamp' | 'abs' | 'round'
-
-export const ARITH_OPS: readonly ArithOp[] = ['add', 'sub', 'mul', 'div', 'mod', 'min', 'max', 'clamp', 'abs', 'round']
-
-export const isArithOp = (v: unknown): v is ArithOp => typeof v === 'string' && (ARITH_OPS as readonly string[]).includes(v)
-
 /** `{ op:'sub', args:[{$ref:'$data.budget'}, {$ref:'$data.spent'}] }` — the canonical "budget delta" expression. */
 export interface ArithExpr {
   op: ArithOp
@@ -62,7 +57,7 @@ export interface ArithExpr {
 export interface AggregateExpr {
   /** Path to an array of objects (or a literal array). */
   data: unknown
-  op: 'sum' | 'avg' | 'count' | 'min' | 'max'
+  op: AggregateOp
   /** Numeric field read from each row (dot path inside the row). Required unless op is `count`. */
   field?: string
   /** Optional row predicate applied before aggregating. */
@@ -70,9 +65,6 @@ export interface AggregateExpr {
   /** Empty result (no rows / no numeric values) renders as this literal instead of an error. */
   empty?: unknown
 }
-
-export const isAggregateOp = (v: unknown): v is AggregateExpr['op'] =>
-  v === 'sum' || v === 'avg' || v === 'count' || v === 'min' || v === 'max'
 
 export const isAggregateExpr = (v: unknown): v is AggregateExpr =>
   isRecord(v) && isAggregateOp(v['op']) && 'data' in v
@@ -92,7 +84,7 @@ export const isFilterExpr = (v: unknown): v is FilterExpr => isRecord(v) && 'dat
 // ---------------------------------------------------------------------------
 
 class Budget {
-  constructor(private remaining = MAX_EXPR_NODES) {}
+  constructor(private remaining: number = MAX_EXPR_NODES) {}
   claim(): void {
     if (--this.remaining < 0) throw new ExprError(`expression exceeds the maximum node budget (${MAX_EXPR_NODES})`)
   }
@@ -363,15 +355,17 @@ export function summarizeColumn(rows: ReadonlyArray<Record<string, unknown>>, fi
 }
 
 // ---------------------------------------------------------------------------
-// Unified `value` evaluation: literal | path string | { $ref } | arithmetic | aggregate | { default }
+// Unified computed-value evaluation (opt-in): literal | path string | { $ref } | arithmetic | aggregate | filter | { value, default }
 // ---------------------------------------------------------------------------
 
 export interface DefaultExpr { value: unknown; default?: unknown }
 export const isDefaultExpr = (v: unknown): v is DefaultExpr => isRecord(v) && 'value' in v && 'default' in v && Object.keys(v).length === 2
 
 /**
- * Evaluate a "computed value" prop. Anything that is not a recognised expression object falls through to the
- * ordinary evaluator, so existing `{$data.x}` strings keep working unchanged.
+ * Evaluate a *computed* prop (`visible`, `filter.where`, a declared computed `value`). Callers reading ordinary props
+ * must keep using `evaluateSpecValue`: recognition here is opt-in and shape-strict so a plain data object that
+ * merely carries `op`/`value`/`default` keys passes through untouched (unknown operator, non-array `args`, or
+ * extra keys beside `value`/`default` all fall through to the ordinary evaluator).
  */
 export function evaluateComputedValue(template: unknown, scope: EvalScope): unknown {
   if (template === null || typeof template !== 'object' || Array.isArray(template)) return evaluateSpecValue(template, scope)
