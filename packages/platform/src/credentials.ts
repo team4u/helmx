@@ -1,301 +1,145 @@
 /**
  * CredentialService (`@helmx/platform`): manages model API keys and plugin secrets in `credentials.json`
- * (always 0600). Satisfies the kernel's `ProviderKeyStore` / `PluginSecretStore` contracts structurally (ports
- * live on the kernel consumer side).
- * `get()` is restricted to trusted in-process callers and must never be exposed over HTTP.
- * Read-modify-write operations serialize via two layers keyed by canonical `credentials.json` path:
- * in-process queue (`withFileLock`) + cross-process lock (`credentials.json.lock`, matching CLI protocol).
+ * (mode 0600, two-layer in-process + cross-process lock, preserves unrecognized top-level keys like `cli`).
  */
 import { chmod } from 'node:fs/promises'
 import { join } from 'node:path'
-import {
-  FileNotFoundError,
-  FileParseError,
-  atomicWriteJson,
-  isPrivateMode,
-  readJsonFileOptional,
-  withFileLock,
-  withProcessFileLock,
-} from '@helmx/env-io'
-import { REQUEST_SCHEMA_PATTERNS, isJsonObject } from '@helmx/protocol'
-import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
+import { FileNotFoundError, FileParseError, isPrivateMode } from '@helmx/env-io'
+import { isJsonObject, REQUEST_SCHEMA_PATTERNS } from '@helmx/protocol'
+import { LockedJsonStore, WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
-interface StoredCredential {
-  /** Value after SecretStash redaction or raw secret (model API keys are stored directly without stashing). */
-  value: string
-  createdAt: string
-  updatedAt: string
-}
-
-/**
- * Persisted shape of `credentials.json`. Unrecognized top-level keys (e.g. `cli: { hubUrl, token }`
- * written by the CLI) are preserved verbatim: this service only owns the `providers` and
- * `pluginSecrets` namespaces and must never discard other keys when writing back.
- */
+interface StoredCredential { value: string; createdAt: string; updatedAt: string }
 interface CredentialStore {
   providers: Record<string, StoredCredential>
   pluginSecrets: Record<string, Record<string, string>>
-  /** Unknown top-level keys -> raw JSON values (preserved untouched when writing back). */
   [key: string]: unknown
 }
 
-/**
- * Boundary validation for `providerId` / `pluginId`: prevents path traversal and JSON key injection. Same opaque-id
- * contract as the Hub request boundary (`REQUEST_SCHEMA_PATTERNS.id`), so the persisted and HTTP layers never disagree.
- */
 function assertId(kind: string, id: string): void {
-  if (typeof id !== 'string' || id === '') {
-    throw new Error(`${kind} cannot be empty`)
-  }
-  if (!REQUEST_SCHEMA_PATTERNS.id.test(id)) {
-    throw new Error(`invalid ${kind}: ${id}`)
-  }
+  if (typeof id !== 'string' || !id) throw new Error(`${kind} cannot be empty`)
+  if (!REQUEST_SCHEMA_PATTERNS.id.test(id)) throw new Error(`invalid ${kind}: ${id}`)
 }
 
-/**
- * Validate existing structure of known fields: entries under `providers` must be objects containing a string
- * `value`, and entries under `pluginSecrets` must be `string -> string` maps. Structural errors explicitly
- * throw `FileParseError` (with path and key name) rather than silently dropping and overwriting user credentials.
- * Unknown top-level keys make no shape assumptions and are preserved verbatim.
- */
+function assertNonEmpty(label: string, value: string): void {
+  if (typeof value !== 'string' || !value) throw new Error(`${label} cannot be empty`)
+}
+
 function normalizeStore(raw: unknown, path: string): CredentialStore {
   if (raw === undefined) return { providers: {}, pluginSecrets: {} }
-  if (!isJsonObject(raw)) {
-    throw new FileParseError(path, 'invalid credentials.json structure (expected object)')
-  }
+  if (!isJsonObject(raw)) throw new FileParseError(path, 'invalid credentials.json structure (expected object)')
   const providers: Record<string, StoredCredential> = {}
-  const rawProviders = raw['providers']
-  if (rawProviders !== undefined) {
-    if (!isJsonObject(rawProviders)) {
-      throw new FileParseError(path, 'invalid credentials.json providers field (expected object)')
-    }
-    for (const [id, value] of Object.entries(rawProviders)) {
-      if (!isJsonObject(value)) {
-        throw new FileParseError(
-          path,
-          `invalid credentials.json providers.${id} structure (expected { value, createdAt, updatedAt } object)`,
-        )
-      }
-      if (typeof value['value'] !== 'string') {
-        throw new FileParseError(path, `credentials.json providers.${id}.value is missing or not a string`)
-      }
+  if (raw['providers'] !== undefined) {
+    if (!isJsonObject(raw['providers'])) throw new FileParseError(path, 'invalid credentials.json providers field (expected object)')
+    for (const [id, entry] of Object.entries(raw['providers'])) {
+      if (!isJsonObject(entry)) throw new FileParseError(path, `invalid credentials.json providers.${id} structure (expected { value, createdAt, updatedAt } object)`)
+      if (typeof entry['value'] !== 'string') throw new FileParseError(path, `credentials.json providers.${id}.value is missing or not a string`)
       providers[id] = {
-        value: value['value'],
-        createdAt: typeof value['createdAt'] === 'string' ? value['createdAt'] : '',
-        updatedAt: typeof value['updatedAt'] === 'string' ? value['updatedAt'] : '',
+        value: entry['value'],
+        createdAt: typeof entry['createdAt'] === 'string' ? entry['createdAt'] : '',
+        updatedAt: typeof entry['updatedAt'] === 'string' ? entry['updatedAt'] : '',
       }
     }
   }
   const pluginSecrets: Record<string, Record<string, string>> = {}
-  const rawPlugins = raw['pluginSecrets']
-  if (rawPlugins !== undefined) {
-    if (!isJsonObject(rawPlugins)) {
-      throw new FileParseError(
-        path,
-        'invalid credentials.json pluginSecrets field (expected pluginId -> key -> value object)',
-      )
-    }
-    for (const [pluginId, secrets] of Object.entries(rawPlugins)) {
-      if (!isJsonObject(secrets)) {
-        throw new FileParseError(
-          path,
-          `invalid credentials.json pluginSecrets.${pluginId} structure (expected key -> string object)`,
-        )
-      }
+  if (raw['pluginSecrets'] !== undefined) {
+    if (!isJsonObject(raw['pluginSecrets'])) throw new FileParseError(path, 'invalid credentials.json pluginSecrets field (expected pluginId -> key -> value object)')
+    for (const [pluginId, secrets] of Object.entries(raw['pluginSecrets'])) {
+      if (!isJsonObject(secrets)) throw new FileParseError(path, `invalid credentials.json pluginSecrets.${pluginId} structure (expected key -> string object)`)
       const map: Record<string, string> = {}
-      for (const [key, value] of Object.entries(secrets)) {
-        if (typeof value !== 'string') {
-          throw new FileParseError(
-            path,
-            `credentials.json pluginSecrets.${pluginId}.${key} must be a string`,
-          )
-        }
-        map[key] = value
+      for (const [k, v] of Object.entries(secrets)) {
+        if (typeof v !== 'string') throw new FileParseError(path, `credentials.json pluginSecrets.${pluginId}.${k} must be a string`)
+        map[k] = v
       }
       pluginSecrets[pluginId] = map
     }
   }
   const store: CredentialStore = { providers, pluginSecrets }
-  for (const [key, value] of Object.entries(raw)) {
-    if (key !== 'providers' && key !== 'pluginSecrets') store[key] = value
-  }
+  for (const [k, v] of Object.entries(raw)) if (k !== 'providers' && k !== 'pluginSecrets') store[k] = v
   return store
 }
 
 export class CredentialService {
-  private readonly path: string
+  private readonly store: LockedJsonStore<CredentialStore>
   private readonly guard: WriteGuard
 
-  constructor(private readonly dataDir: string, options: PlatformWriteOptions = {}) {
-    this.path = join(dataDir, 'credentials.json')
+  constructor(dataDir: string, options: PlatformWriteOptions = {}) {
     this.guard = new WriteGuard(options)
+    this.store = new LockedJsonStore({ path: join(dataDir, 'credentials.json'), guard: this.guard, normalize: normalizeStore, crossProcess: true, mode: 0o600 })
   }
 
-  /** List configured `providerId`s (IDs only, never secret values). */
-  async list(): Promise<string[]> {
-    const store = await this.readStore()
-    return Object.keys(store.providers).sort()
-  }
+  async list(): Promise<string[]> { return Object.keys((await this.readStore()).providers).sort() }
 
-  /** Read all configured provider API keys in a single `credentials.json` read (restricted to trusted in-process callers). */
   async listAll(): Promise<Record<string, string>> {
     const store = await this.readStore()
     const out: Record<string, string> = {}
-    for (const id of Object.keys(store.providers).sort()) {
-      const value = store.providers[id]?.value
-      if (value) out[id] = value
-    }
+    for (const id of Object.keys(store.providers).sort()) if (store.providers[id]?.value) out[id] = store.providers[id]!.value
     return out
   }
 
-  /**
-   * Read a provider API key (restricted to trusted in-process callers; must never be exposed by HTTP/CLI).
-   */
   async get(providerId: string): Promise<string | undefined> {
     assertId('providerId', providerId)
-    const store = await this.readStore()
-    return store.providers[providerId]?.value
+    return (await this.readStore()).providers[providerId]?.value
   }
 
-  /** Set a provider API key (atomic write with mode 0600; never returns plaintext value). */
   async set(providerId: string, value: string): Promise<void> {
-    this.guard.check()
-    assertId('providerId', providerId)
-    if (typeof value !== 'string' || value === '') {
-      throw new Error('credential value cannot be empty')
-    }
-    await this.enqueue(async () => {
-      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
-      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
-      this.guard.check()
-      const store = await this.readStore()
-      const existing = store.providers[providerId]
+    this.guard.check(); assertId('providerId', providerId); assertNonEmpty('credential value', value)
+    await this.store.mutate((store) => {
       const now = new Date().toISOString()
-      store.providers[providerId] = {
-        value,
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-      }
-      await this.persist(store)
+      store.providers[providerId] = { value, createdAt: store.providers[providerId]?.createdAt ?? now, updatedAt: now }
+      return { next: store, result: undefined }
     })
   }
 
   async delete(providerId: string): Promise<void> {
-    this.guard.check()
-    assertId('providerId', providerId)
-    await this.enqueue(async () => {
-      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
-      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
-      this.guard.check()
-      const store = await this.readStore()
-      if (store.providers[providerId] === undefined) {
-        throw new FileNotFoundError(providerId)
-      }
+    this.guard.check(); assertId('providerId', providerId)
+    await this.store.mutate((store) => {
+      if (!store.providers[providerId]) throw new FileNotFoundError(providerId)
       delete store.providers[providerId]
-      await this.persist(store)
+      return { next: store, result: undefined }
     })
   }
 
-  /** Read a plugin secret (restricted to trusted in-process callers). */
   async getPluginSecret(pluginId: string, key: string): Promise<string | undefined> {
-    assertId('pluginId', pluginId)
-    if (typeof key !== 'string' || key === '') throw new Error('secret key name cannot be empty')
-    const store = await this.readStore()
-    return store.pluginSecrets[pluginId]?.[key]
+    assertId('pluginId', pluginId); assertNonEmpty('secret key name', key)
+    return (await this.readStore()).pluginSecrets[pluginId]?.[key]
   }
 
-  /** Write a plugin secret (`secret: true` fields in configSchema route here automatically). */
   async setPluginSecret(pluginId: string, key: string, value: string): Promise<void> {
-    this.guard.check()
-    assertId('pluginId', pluginId)
-    if (typeof key !== 'string' || key === '') throw new Error('secret key name cannot be empty')
-    if (typeof value !== 'string' || value === '') throw new Error('secret value cannot be empty')
-    await this.enqueue(async () => {
-      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
-      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
-      this.guard.check()
-      const store = await this.readStore()
-      const bucket = store.pluginSecrets[pluginId] ?? {}
-      bucket[key] = value
-      store.pluginSecrets[pluginId] = bucket
-      await this.persist(store)
+    this.guard.check(); assertId('pluginId', pluginId); assertNonEmpty('secret key name', key); assertNonEmpty('secret value', value)
+    await this.store.mutate((store) => {
+      store.pluginSecrets[pluginId] = { ...(store.pluginSecrets[pluginId] ?? {}), [key]: value }
+      return { next: store, result: undefined }
     })
   }
 
   async deletePluginSecrets(pluginId: string): Promise<void> {
-    this.guard.check()
-    assertId('pluginId', pluginId)
-    await this.enqueue(async () => {
-      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
-      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
-      this.guard.check()
-      const store = await this.readStore()
-      delete store.pluginSecrets[pluginId]
-      await this.persist(store)
-    })
+    this.guard.check(); assertId('pluginId', pluginId)
+    await this.store.mutate((store) => { delete store.pluginSecrets[pluginId]; return { next: store, result: undefined } })
   }
 
-  /**
-   * Delete a single plugin secret (succeeds silently if absent: idempotent for rollback cleanup retries).
-   * Remaining keys and other plugins' secrets are unaffected.
-   */
   async deletePluginSecret(pluginId: string, key: string): Promise<void> {
-    this.guard.check()
-    assertId('pluginId', pluginId)
-    if (typeof key !== 'string' || key === '') throw new Error('secret key name cannot be empty')
-    await this.enqueue(async () => {
-      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
-      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
-      this.guard.check()
-      const store = await this.readStore()
+    this.guard.check(); assertId('pluginId', pluginId); assertNonEmpty('secret key name', key)
+    await this.store.mutate((store) => {
       const bucket = store.pluginSecrets[pluginId]
-      if (bucket === undefined || bucket[key] === undefined) return
+      if (!bucket || bucket[key] === undefined) return { result: undefined }
       delete bucket[key]
       if (Object.keys(bucket).length === 0) delete store.pluginSecrets[pluginId]
-      await this.persist(store)
+      return { next: store, result: undefined }
     })
   }
 
-  /** Full store read (for internal diagnostics/export; contains plaintext, never exposed externally). */
   async readStore(): Promise<CredentialStore> {
-    const raw = await readJsonFileOptional(this.path)
-    const store = normalizeStore(raw, this.path)
-    // Enforce 0600 on read too: repair overly permissive existing files immediately rather than waiting for next write.
-    // Reads (and this permission repair) stay allowed after close/fatal — only catalog mutations are guarded.
-    // Throw explicitly if repair fails rather than returning insecurely.
-    if (raw !== undefined && !(await isPrivateMode(this.path))) {
-      await chmod(this.path, 0o600)
-      if (!(await isPrivateMode(this.path))) {
-        throw new Error(`failed to repair credentials.json permissions (expected 0600): ${this.path}`)
-      }
+    const { raw, state } = await this.store.readRaw()
+    if (raw !== undefined && !(await isPrivateMode(this.store.path))) {
+      await chmod(this.store.path, 0o600)
+      if (!(await isPrivateMode(this.store.path))) throw new Error(`failed to repair credentials.json permissions (expected 0600): ${this.store.path}`)
     }
-    return store
+    return state
   }
 
-  /** Snapshot of every plugin's secret bucket (`pluginId -> key -> value`); plaintext, in-process callers only. */
   async listPluginSecrets(): Promise<Record<string, Record<string, string>>> {
-    const store = await this.readStore()
-    const out: Record<string, Record<string, string>> = {}
-    for (const id of Object.keys(store.pluginSecrets)) {
-      out[id] = { ...store.pluginSecrets[id] }
-    }
-    return out
-  }
-
-  private async persist(store: CredentialStore): Promise<void> {
-    // Every mutation funnels its final write through here: the live guard runs after the in-lock store read
-    // and the atomic write starts in the same synchronous turn. Always 0600: hard permission invariant.
-    await this.guard.run(() => atomicWriteJson(this.path, store, { mode: 0o600 }))
-  }
-
-  /** Two-layer serialization keyed by real path: in-process queue + cross-process file lock (shared with CLI). */
-  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    return withFileLock(this.path, () => withProcessFileLock(this.path, fn))
+    return Object.fromEntries(Object.entries((await this.readStore()).pluginSecrets).map(([id, map]) => [id, { ...map }]))
   }
 }
 
-/** Expose credentials file path for permission assertions (without reading contents). */
-export function credentialsPath(dataDir: string): string {
-  return join(dataDir, 'credentials.json')
-}
-
+export const credentialsPath = (dataDir: string): string => join(dataDir, 'credentials.json')

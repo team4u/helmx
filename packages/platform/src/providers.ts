@@ -1,95 +1,96 @@
 /**
- * ProviderService (`@helmx/platform`): manages providers.json (custom model gateway manifest).
- * Satisfies the kernel's `ProviderCatalogPort` / `ModelSource` contracts structurally (ports live on the kernel consumer side).
- * Iron rule: this file must never contain secret fields; API keys are stored exclusively in
- * credentials.json via CredentialService. Structural validation happens at the boundary, and secret fields are explicitly stripped/rejected.
- * ProviderConfig shape conforms to @helmx/protocol.
+ * ProviderService (`@helmx/platform`): manages `providers.json` (custom model gateway manifest).
+ * Rejects secret fields at the boundary (API keys belong exclusively in `credentials.json`).
  */
-import { isJsonObject, MODEL_TIER_PREFIX, REQUEST_SCHEMA_PATTERNS, type ProviderConfig } from '@helmx/protocol'
+import { join } from 'node:path'
+import {
+  compileValidator,
+  isJsonObject,
+  MODEL_TIER_PREFIX,
+  REQUEST_SCHEMA_PATTERNS,
+  s,
+  type ProviderConfig,
+} from '@helmx/protocol'
+import { LockedJsonStore, WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 export type { PlatformWriteOptions, ProviderConfig }
-import { join } from 'node:path'
-import { atomicWriteJson, readJsonFileOptional } from '@helmx/env-io'
-import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
-/** Provider id boundary validation: the Hub request contract (`REQUEST_SCHEMA_PATTERNS.id`) plus the reserved tier namespace. */
+const BANNED_SECRET_FIELDS = ['apiKey', 'api_key', 'secret', 'token', 'password', 'credential'] as const
+
+const PROVIDER_CONFIG_VALIDATOR = compileValidator(
+  s.object({
+    id: s.string({ pattern: REQUEST_SCHEMA_PATTERNS.id.source }),
+    protocol: s.enum(['openai', 'anthropic'] as const),
+    baseUrl: s.string({ pattern: '^https?://.+' }),
+    models: s.array(s.string({ minLength: 1 }), { minItems: 1 }),
+    enabled: s.boolean(),
+    label: s.optional(s.string({ minLength: 1 })),
+  }, { additionalProperties: true }),
+)
+
 function assertProviderId(id: string): void {
-  if (typeof id !== 'string' || !REQUEST_SCHEMA_PATTERNS.id.test(id)) {
-    throw new Error(`illegal provider id: ${id}`)
-  }
-  if (id === MODEL_TIER_PREFIX) {
-    throw new Error(`provider id '${MODEL_TIER_PREFIX}' is reserved for model tiers`)
-  }
+  if (typeof id !== 'string' || !REQUEST_SCHEMA_PATTERNS.id.test(id)) throw new Error(`illegal provider id: ${id}`)
+  if (id === MODEL_TIER_PREFIX) throw new Error(`provider id '${MODEL_TIER_PREFIX}' is reserved for model tiers`)
 }
 
-/** Validate a single provider config at the boundary; immediately reject any secret fields (prevents secrets leaking into JSON). */
 function validateProviderConfig(input: unknown): ProviderConfig {
   if (!isJsonObject(input)) throw new Error('provider config must be an object')
-  for (const banned of ['apiKey', 'api_key', 'secret', 'token', 'password', 'credential']) {
+  for (const banned of BANNED_SECRET_FIELDS) {
     if (input[banned] !== undefined) {
-      throw new Error(
-        `provider config must not contain secret field '${banned}' (store secrets in credentials.json)`,
-      )
+      throw new Error(`provider config must not contain secret field '${banned}' (store secrets in credentials.json)`)
     }
   }
   const rawId = input['id']
-  if (typeof rawId !== 'string') {
-    throw new Error(`provider id must be a string: ${String(rawId)}`)
-  }
+  if (typeof rawId !== 'string') throw new Error(`provider id must be a string: ${String(rawId)}`)
   assertProviderId(rawId)
-  const id: string = rawId
-  const protocol = input['protocol']
-  if (protocol !== 'openai' && protocol !== 'anthropic') {
-    throw new Error(`provider '${id}' protocol must be 'openai' | 'anthropic'`)
+  if (!PROVIDER_CONFIG_VALIDATOR.check(input)) {
+    if (input['protocol'] !== 'openai' && input['protocol'] !== 'anthropic') {
+      throw new Error(`provider '${rawId}' protocol must be 'openai' | 'anthropic'`)
+    }
+    if (typeof input['baseUrl'] !== 'string' || !/^https?:\/\/.+/.test(input['baseUrl'])) {
+      throw new Error(`provider '${rawId}' baseUrl must be an http(s) URL`)
+    }
+    const models = input['models']
+    if (!Array.isArray(models) || models.length === 0 || models.some((m) => typeof m !== 'string' || m === '')) {
+      throw new Error(`provider '${rawId}' models must be a non-empty string array`)
+    }
+    if (typeof input['enabled'] !== 'boolean') throw new Error(`provider '${rawId}' enabled must be a boolean`)
+    throw new Error(`provider '${rawId}' label must be a non-empty string`)
   }
-  const baseUrl = input['baseUrl']
-  if (typeof baseUrl !== 'string' || !/^https?:\/\/.+/.test(baseUrl)) {
-    throw new Error(`provider '${id}' baseUrl must be an http(s) URL`)
+  return {
+    id: input.id,
+    protocol: input.protocol,
+    baseUrl: input.baseUrl,
+    models: [...input.models],
+    enabled: input.enabled,
+    ...(typeof input.label === 'string' ? { label: input.label } : {}),
   }
-  const baseUrlStr: string = baseUrl
-  const models = input['models']
-  if (
-    !Array.isArray(models) ||
-    models.length === 0 ||
-    models.some((m) => typeof m !== 'string' || m === '')
-  ) {
-    throw new Error(`provider '${id}' models must be a non-empty string array`)
-  }
-  const modelIds = models as string[]
-  const enabled = input['enabled']
-  if (typeof enabled !== 'boolean') {
-    throw new Error(`provider '${id}' enabled must be a boolean`)
-  }
-  const label = input['label']
-  if (label !== undefined && (typeof label !== 'string' || label === '')) {
-    throw new Error(`provider '${id}' label must be a non-empty string`)
-  }
-  const config: ProviderConfig = { id, protocol, baseUrl: baseUrlStr, models: [...modelIds], enabled }
-  if (typeof label === 'string') config.label = label
-  return config
 }
 
-function normalize(raw: unknown): ProviderConfig[] {
+function normalizeProviders(raw: unknown): ProviderConfig[] {
   if (raw === undefined) return []
   if (!isJsonObject(raw)) throw new Error('providers.json structure is invalid (expected an object)')
   const list = raw['providers']
   if (list === undefined) return []
   if (!Array.isArray(list)) throw new Error('providers.json providers field must be an array')
-  return list.map((item) => validateProviderConfig(item))
+  return list.map(validateProviderConfig)
 }
 
 export class ProviderService {
-  private readonly path: string
-  private queue: Promise<unknown> = Promise.resolve()
+  private readonly store: LockedJsonStore<ProviderConfig[]>
   private readonly guard: WriteGuard
 
   constructor(dataDir: string, options: PlatformWriteOptions = {}) {
-    this.path = join(dataDir, 'providers.json')
     this.guard = new WriteGuard(options)
+    this.store = new LockedJsonStore({
+      path: join(dataDir, 'providers.json'),
+      guard: this.guard,
+      normalize: normalizeProviders,
+    })
   }
 
-  async list(): Promise<ProviderConfig[]> {
-    return normalize(await readJsonFileOptional(this.path))
+  list(): Promise<ProviderConfig[]> {
+    return this.store.read()
   }
 
   async get(id: string): Promise<ProviderConfig | undefined> {
@@ -97,43 +98,25 @@ export class ProviderService {
     return (await this.list()).find((p) => p.id === id)
   }
 
-  /** Full save (matches HTTP PUT save(array) semantics: validate every item before writing atomically). */
   async save(providers: ProviderConfig[]): Promise<ProviderConfig[]> {
     this.guard.check()
     if (!Array.isArray(providers)) throw new Error('providers must be an array')
-    const validated = providers.map((p) => validateProviderConfig(p))
+    const validated = providers.map(validateProviderConfig)
     const ids = new Set<string>()
     for (const p of validated) {
       if (ids.has(p.id)) throw new Error(`duplicate provider id: ${p.id}`)
       ids.add(p.id)
     }
-    await this.enqueue(async () => {
-      // Queue-turn checkpoint, then the final write through the guard (nothing awaits in between).
-      this.guard.check()
-      await this.guard.run(() => atomicWriteJson(this.path, { providers: validated }))
-    })
-    return validated
+    return this.store.write({ providers: validated }, validated)
   }
 
-  /** Delete a single provider; throws if not found (never succeeds silently). */
   async delete(id: string): Promise<void> {
     this.guard.check()
     assertProviderId(id)
-    await this.enqueue(async () => {
-      this.guard.check()
-      const current = normalize(await readJsonFileOptional(this.path))
+    await this.store.mutate((current) => {
       const next = current.filter((p) => p.id !== id)
-      if (next.length === current.length) {
-        throw new Error(`provider not found: ${id}`)
-      }
-      // Final write through the guard after the read.
-      await this.guard.run(() => atomicWriteJson(this.path, { providers: next }))
+      if (next.length === current.length) throw new Error(`provider not found: ${id}`)
+      return { next: { providers: next }, result: undefined }
     })
-  }
-
-  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn, fn)
-    this.queue = run.catch(() => undefined)
-    return run
   }
 }

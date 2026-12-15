@@ -1,26 +1,21 @@
 /**
- * In-Hub background updater: when the Hub runs from a payload-managed install root
- * (`HELMX_HUB_INSTALL_ROOT` set by the launcher / update handoff), a timer periodically checks
- * the npm dist-tag and SILENTLY STAGES newer candidates (verified unpack + npm install +
- * `start.mjs check`) without ever touching the running process. Switching is a separate,
- * explicit act (`helmx update` or the Web UI apply button) — the VS Code-style "download now,
- * restart when you choose" policy.
- *
- * Honesty boundaries: check/stage failures are recorded (`lastError`) and logged to stderr,
- * never swallowed and never fatal to the serving Hub; a blocked release cooldown suppresses
- * restaging of the blocked version; staging never gates on activity because it cannot disturb
- * the running Hub (the busy gate lives in the apply step, where a restart actually happens).
+ * Hub self-update subsystem: background check/stage loop, offline shipped `CHANGELOG.md`
+ * parser/slicer, and `/api/hub-update/*` product routes.
  */
-import process from 'node:process';
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import process from 'node:process'
 import {
   assertDistTag,
   isBlockedVersionActive,
+  isStrictSemver,
   readBlockedRelease,
   readCurrentRelease,
   resolveBlockedCooldownMs,
-} from '@helmx/env-io';
-
-export { isBlockedVersionActive };
+} from '@helmx/env-io'
 import {
   defaultHubUpdateCore,
   readUpdateReady,
@@ -28,178 +23,288 @@ import {
   stageHubRelease,
   writeUpdateReady,
   type HubUpdateCore,
-} from '@helmx/env-io/hub-payload';
+  type UpdateReadyRecord,
+} from '@helmx/env-io/hub-payload'
+import { errorResponse, jsonOk, readJsonBody, type ProductRouteContext, type ProductRouteHandler } from '@helmx/hub-http'
+import { BodyError, compareStrictSemver, HelmxError, isHubActivityBusy, type HubActivityCounts } from '@helmx/protocol'
+import { readHubControlRecord } from './control.js'
 
+export { isBlockedVersionActive }
+
+export interface ChangelogSection { version: string; date: string; markdown: string }
+export interface LoadedChangelog { available: boolean; sourcePath: string | null; sections: ChangelogSection[] }
+export interface ChangelogSlice { sections: ChangelogSection[]; fromMatched: boolean }
+export interface UpdaterConfig { root: string; channel: string; intervalMs: number; registryUrl: string }
 export interface HubUpdateStatus {
-  active: boolean;
-  channel: string;
-  intervalMs: number;
-  currentVersion: string | null;
-  readyVersion: string | null;
-  lastCheckAt: string | null;
-  lastError: string | null;
-  blocked: { version: string; reason: string; at: string } | null;
+  active: boolean; channel: string; intervalMs: number; currentVersion: string | null
+  readyVersion: string | null; lastCheckAt: string | null; lastError: string | null
+  blocked: { version: string; reason: string; at: string } | null
 }
-
-export interface HubUpdaterHandle {
-  status(): HubUpdateStatus;
-  /** Run one check/stage cycle immediately (test/manual trigger); concurrent calls serialize. */
-  triggerCheck(): Promise<void>;
-  stop(): Promise<void>;
-}
-
+export interface HubUpdaterHandle { status(): HubUpdateStatus; triggerCheck(): Promise<void>; stop(): Promise<void> }
 export interface HubUpdaterOptions {
-  /** Install root owning `releases/` + state (payload-managed hubs only; omitted = unmanaged). */
-  root?: string;
-  pkgName: string;
-  env: NodeJS.ProcessEnv;
-  fetchFn?: typeof fetch;
-  /** Test seam for the registry/npm machinery. */
-  core?: HubUpdateCore;
-  /** Test seam replacing the staging transaction (defaults to the shared `stageHubRelease`). */
-  stage?: (options: { version: string; pkgName: string }) => Promise<{ version: string; entryPath: string; releaseDir: string }>;
-  /** Effective hub data directory (isolation guard for staging). */
-  dataDir: string;
-  /** Override the check interval (env `HELMX_HUB_UPDATE_INTERVAL_MS`, default 15 minutes, 0 disables). */
-  intervalMs?: number;
-  /** Override the channel (env `HELMX_HUB_UPDATE_TAG`, default `latest`). */
-  channel?: string;
-  log?: (line: string) => void;
+  root?: string; pkgName: string; env: NodeJS.ProcessEnv; fetchFn?: typeof fetch; core?: HubUpdateCore
+  stage?: (options: { version: string; pkgName: string }) => Promise<{ version: string; entryPath: string; releaseDir: string }>
+  dataDir: string; intervalMs?: number; channel?: string; log?: (line: string) => void
+}
+export interface HubUpdateRoutesDeps {
+  updater: HubUpdaterHandle | null
+  kernel: { activitySnapshot(): HubActivityCounts; dataDir: string }
+  root: string | null
+  changelog: LoadedChangelog & { version: string }
+  upgrade: { upgradedFrom: string | null }
+  spawnHandoff?: (ready: UpdateReadyRecord, control: { endpoint: string; instanceId: string } | null) => Promise<{ pid: number }>
 }
 
-export interface UpdaterConfig {
-  root: string;
-  channel: string;
-  intervalMs: number;
-  registryUrl: string;
+const SECTION_PATTERN = /^## v(\d+\.\d+\.\d+(?:[-+][\w.-]+)?) \((\d{4}-\d{2}-\d{2})\)\s*$/
+const MAX_CHANGELOG_BYTES = 512 * 1024
+const MAX_APPLY_BODY_BYTES = 64 * 1024
+
+export function resolveChangelogPath(env: NodeJS.ProcessEnv, hubEntryDir: string): string | null {
+  const explicit = env.HELMX_HUB_CHANGELOG
+  if (explicit !== undefined) return explicit === '' || explicit === 'false' || explicit === '0' ? null : path.resolve(explicit)
+  const probed = path.join(hubEntryDir, '..', '..', '..', 'CHANGELOG.md')
+  return existsSync(probed) ? probed : null
 }
 
-/** Resolve updater config; `null` when this Hub is not payload-managed or updates are disabled. */
-export function resolveUpdaterConfig(options: { root?: string; env: NodeJS.ProcessEnv; intervalMs?: number; channel?: string }): UpdaterConfig | null {
-  const root = options.root ?? options.env.HELMX_HUB_INSTALL_ROOT;
-  if (root === undefined || root === '') return null;
-  const rawInterval = options.intervalMs ?? parseInterval(options.env.HELMX_HUB_UPDATE_INTERVAL_MS);
-  if (rawInterval === 0) return null;
-  const rawChannel =
-    options.channel ??
-    (options.env.HELMX_HUB_UPDATE_TAG && options.env.HELMX_HUB_UPDATE_TAG !== '' ? options.env.HELMX_HUB_UPDATE_TAG : 'latest');
-  const channel = assertDistTag(rawChannel, 'HELMX_HUB_UPDATE_TAG');
-  return { root, channel, intervalMs: rawInterval, registryUrl: resolveRegistryUrlForEnv(options.env) };
-}
-
-function parseInterval(raw: string | undefined): number {
-  if (raw === undefined || raw === '') return 15 * 60_000;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    throw new Error(`invalid HELMX_HUB_UPDATE_INTERVAL_MS: "${raw}" (expected 0 or a positive integer)`);
+export function parseChangelog(text: string): ChangelogSection[] {
+  const sections: ChangelogSection[] = []
+  let cur: { version: string; date: string; body: string[] } | null = null
+  const flush = () => { if (cur) sections.push({ version: cur.version, date: cur.date, markdown: cur.body.join('\n').trim() }) }
+  for (const line of text.split('\n')) {
+    const m = SECTION_PATTERN.exec(line)
+    if (m) { flush(); cur = { version: m[1]!, date: m[2]!, body: [] } }
+    else if (cur) cur.body.push(line)
   }
-  return parsed;
+  flush()
+  return sections
 }
 
-/** Start the background check/stage loop; returns `null` when inactive. */
+export async function loadHubChangelog(env: NodeJS.ProcessEnv, hubEntryDir: string): Promise<LoadedChangelog> {
+  const sourcePath = resolveChangelogPath(env, hubEntryDir)
+  if (!sourcePath) return { available: false, sourcePath: null, sections: [] }
+  try {
+    const st = await fsp.stat(sourcePath)
+    if (!st.isFile() || st.size > MAX_CHANGELOG_BYTES) return { available: false, sourcePath, sections: [] }
+    const sections = parseChangelog(await fsp.readFile(sourcePath, 'utf8'))
+    return { available: sections.length > 0, sourcePath, sections }
+  } catch {
+    return { available: false, sourcePath, sections: [] }
+  }
+}
+
+export function sliceChangelog(sections: ChangelogSection[], from?: string): ChangelogSlice {
+  return !from
+    ? { sections, fromMatched: true }
+    : { sections: sections.filter((s) => compareStrictSemver(s.version, from) > 0), fromMatched: sections.some((s) => s.version === from) }
+}
+
+export function resolveUpdaterConfig(options: { root?: string; env: NodeJS.ProcessEnv; intervalMs?: number; channel?: string }): UpdaterConfig | null {
+  const root = options.root ?? options.env.HELMX_HUB_INSTALL_ROOT
+  if (!root) return null
+  const rawEnv = options.env.HELMX_HUB_UPDATE_INTERVAL_MS
+  const intervalMs = options.intervalMs !== undefined
+    ? options.intervalMs
+    : !rawEnv ? 15 * 60_000 : Number(rawEnv)
+  if (!Number.isInteger(intervalMs) || intervalMs < 0) {
+    throw new Error(`invalid HELMX_HUB_UPDATE_INTERVAL_MS: "${rawEnv}" (expected 0 or a positive integer)`)
+  }
+  if (intervalMs === 0) return null
+  return {
+    root,
+    channel: assertDistTag(options.channel ?? (options.env.HELMX_HUB_UPDATE_TAG || 'latest'), 'HELMX_HUB_UPDATE_TAG'),
+    intervalMs,
+    registryUrl: resolveRegistryUrlForEnv(options.env),
+  }
+}
+
 export function startHubUpdater(options: HubUpdaterOptions): HubUpdaterHandle | null {
-  const config = resolveUpdaterConfig({ root: options.root, env: options.env, intervalMs: options.intervalMs, channel: options.channel });
-  if (config === null) return null;
-  const core = options.core ?? defaultHubUpdateCore();
-  const cooldownMs = resolveBlockedCooldownMs(options.env);
-  const log = options.log ?? ((line: string) => process.stderr.write(`[hub-updater] ${line}\n`));
-  const defaultStage = async (request: { version: string; pkgName: string }): Promise<{ version: string; entryPath: string; releaseDir: string }> =>
-    await stageHubRelease({
-      env: options.env,
-      core,
-      root: config.root,
-      version: request.version,
-      pkgName: request.pkgName,
-      dataDir: options.dataDir,
-      registryUrl: config.registryUrl,
-      ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
-    });
-  let stopped = false;
-  let inFlight: Promise<void> | null = null;
-  let timer: NodeJS.Timeout | undefined;
+  const config = resolveUpdaterConfig(options)
+  if (!config) return null
+  const core = options.core ?? defaultHubUpdateCore()
+  const cooldownMs = resolveBlockedCooldownMs(options.env)
+  const log = options.log ?? ((line: string) => process.stderr.write(`[hub-updater] ${line}\n`))
+  const stage = options.stage ?? (({ version, pkgName }) => stageHubRelease({
+    env: options.env, core, root: config.root, version, pkgName, dataDir: options.dataDir,
+    registryUrl: config.registryUrl, ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
+  }))
+
+  let stopped = false
+  let inFlight: Promise<void> | null = null
+  let timer: NodeJS.Timeout | undefined
   const state: HubUpdateStatus = {
-    active: true,
-    channel: config.channel,
-    intervalMs: config.intervalMs,
-    currentVersion: null,
-    readyVersion: null,
-    lastCheckAt: null,
-    lastError: null,
-    blocked: null,
-  };
+    active: true, channel: config.channel, intervalMs: config.intervalMs,
+    currentVersion: null, readyVersion: null, lastCheckAt: null, lastError: null, blocked: null,
+  }
 
   const oneCycle = async (): Promise<void> => {
-    state.lastCheckAt = new Date().toISOString();
+    state.lastCheckAt = new Date().toISOString()
     try {
-      const current = await readCurrentRelease(config.root);
-      state.currentVersion = current?.version ?? null;
-      const blocked = await readBlockedRelease(config.root);
-      state.blocked = blocked;
-      const ready = await readUpdateReady(config.root);
-      state.readyVersion = ready?.version ?? null;
-      if (current === null) return; // nothing committed to update from; the CLI owns bootstrap installs
+      const [current, blocked, ready] = await Promise.all([
+        readCurrentRelease(config.root), readBlockedRelease(config.root), readUpdateReady(config.root),
+      ])
+      state.currentVersion = current?.version ?? null
+      state.blocked = blocked
+      state.readyVersion = ready?.version ?? null
+      if (!current) return
       const latest = await core.fetchLatestVersion(options.pkgName, {
-        registryUrl: config.registryUrl,
+        registryUrl: config.registryUrl, tag: config.channel,
         ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
-        tag: config.channel,
-      });
-      if (latest === current.version) {
-        state.lastError = null;
-        return;
+      })
+      if (latest === current.version || isBlockedVersionActive(blocked, latest, new Date(), cooldownMs) || ready?.version === latest) {
+        state.lastError = null
+        return
       }
-      if (isBlockedVersionActive(blocked, latest, new Date(), cooldownMs)) {
-        state.lastError = null;
-        return; // cooldown: the blocked version is not retried until it passes
-      }
-      if (ready !== null && ready.version === latest) {
-        state.lastError = null;
-        return; // already staged and waiting for the explicit apply
-      }
-      const staged = await (options.stage ?? defaultStage)({
-        version: latest,
-        pkgName: options.pkgName,
-      });
-      await writeUpdateReady(config.root, {
-        version: staged.version,
-        entryPath: staged.entryPath,
-        releaseDir: staged.releaseDir,
-        tag: config.channel,
-        stagedAt: new Date().toISOString(),
-      });
-      state.readyVersion = staged.version;
-      state.lastError = null;
-      log(`staged ${staged.version} (from tag "${config.channel}"); apply via helmx update or the Web UI`);
+      const staged = await stage({ version: latest, pkgName: options.pkgName })
+      await writeUpdateReady(config.root, { ...staged, tag: config.channel, stagedAt: new Date().toISOString() })
+      state.readyVersion = staged.version
+      state.lastError = null
+      log(`staged ${staged.version} (from tag "${config.channel}"); apply via helmx update or the Web UI`)
     } catch (error) {
-      state.lastError = error instanceof Error ? error.message : String(error);
-      log(`check/stage cycle failed: ${state.lastError}`);
+      state.lastError = error instanceof Error ? error.message : String(error)
+      log(`check/stage cycle failed: ${state.lastError}`)
     }
-  };
+  }
 
-  /** Queue one cycle behind any in-flight cycle (concurrent triggers serialize instead of overlapping). */
-  const enqueueCycle = (): Promise<void> => {
-    const run = (inFlight ?? Promise.resolve()).then(() => oneCycle()).finally(() => {
-      if (inFlight === run) inFlight = null;
-    });
-    inFlight = run;
-    return run;
-  };
+  const enqueue = (): Promise<void> => {
+    const run = (inFlight ?? Promise.resolve()).then(oneCycle).finally(() => { if (inFlight === run) inFlight = null })
+    return (inFlight = run)
+  }
   const schedule = (): void => {
-    if (stopped) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      void enqueueCycle().finally(schedule);
-    }, config.intervalMs);
-    timer.unref?.();
-  };
-  schedule();
+    if (stopped) return
+    timer = setTimeout(() => { timer = undefined; void enqueue().finally(schedule) }, config.intervalMs)
+    timer.unref?.()
+  }
+  schedule()
 
   return {
     status: () => ({ ...state }),
-    triggerCheck: () => enqueueCycle(),
-    stop: async () => {
-      stopped = true;
-      if (timer !== undefined) clearTimeout(timer);
-      await inFlight?.catch(() => undefined);
+    triggerCheck: enqueue,
+    stop: async () => { stopped = true; if (timer) clearTimeout(timer); await inFlight?.catch(() => undefined) },
+  }
+}
+
+async function defaultSpawnHandoff(
+  ready: UpdateReadyRecord,
+  control: { endpoint: string; instanceId: string } | null,
+  paths: { root: string; dataDir: string },
+): Promise<{ pid: number }> {
+  if (!control) throw new Error('the running Hub exposes no control channel; apply requires a Hub started through the payload launcher')
+  const child = spawn(process.execPath, [path.resolve(ready.releaseDir, 'update-handoff.mjs')], {
+    detached: true,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      HELMX_HANDOFF_ROOT: paths.root,
+      HELMX_HANDOFF_TARGET: ready.version,
+      HELMX_HANDOFF_ENTRY: path.resolve(ready.releaseDir, ready.entryPath),
+      HELMX_HANDOFF_RELEASE_DIR: ready.releaseDir,
+      HELMX_HANDOFF_DATA_DIR: paths.dataDir,
+      HELMX_HANDOFF_CONTROL_ENDPOINT: control.endpoint,
+      HELMX_HANDOFF_CONTROL_INSTANCE_ID: control.instanceId,
+      HELMX_HANDOFF_LAUNCH_ID: randomUUID(),
     },
-  };
+  })
+  const pid = await new Promise<number>((resolve, reject) => {
+    const onError = (err: Error) => { child.removeListener('spawn', onSpawn); reject(err) }
+    const onSpawn = () => {
+      child.removeListener('error', onError); child.on('error', () => {}); child.unref()
+      if (child.pid === undefined) reject(new Error('update handoff process pid unavailable after spawn (internal error)'))
+      else resolve(child.pid)
+    }
+    child.once('error', onError); child.once('spawn', onSpawn)
+  })
+  return { pid }
+}
+
+export function createHubUpdateRoutes(deps: HubUpdateRoutesDeps): ProductRouteHandler {
+  let applyInFlight = false
+  return async (request: Request, context?: ProductRouteContext): Promise<Response | undefined> => {
+    const redactor = context?.redactor
+    const url = new URL(request.url)
+    const normalized = url.pathname.replace(/\/+$/, '')
+
+    if (normalized === '/api/hub-update/changelog') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return errorResponse(redactor, 405, 'method_not_allowed', 'changelog is read-only; use GET')
+      }
+      const from = url.searchParams.get('from') ?? undefined
+      if (from !== undefined && !isStrictSemver(from)) {
+        return errorResponse(redactor, 400, 'invalid_from', 'from must be a strict SemVer version such as 1.2.3')
+      }
+      if (!deps.changelog.available) return jsonOk(redactor, { available: false, version: deps.changelog.version })
+      const sliced = sliceChangelog(deps.changelog.sections, from)
+      return jsonOk(redactor, {
+        available: true, version: deps.changelog.version,
+        ...(from !== undefined ? { from, fromMatched: sliced.fromMatched } : {}),
+        sections: sliced.sections satisfies ChangelogSection[],
+      })
+    }
+
+    if (normalized === '/api/hub-update/status') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return errorResponse(redactor, 405, 'method_not_allowed', 'use GET for status and POST for apply')
+      }
+      const [ready, blocked] = deps.root ? await Promise.all([readUpdateReady(deps.root), readBlockedRelease(deps.root)]) : [null, null]
+      const st = deps.updater?.status() ?? null
+      return jsonOk(redactor, {
+        active: deps.root !== null && st !== null,
+        ...(st ? { channel: st.channel, intervalMs: st.intervalMs, lastCheckAt: st.lastCheckAt, lastError: st.lastError } : {}),
+        currentVersion: st?.currentVersion ?? deps.changelog.version,
+        readyVersion: st?.readyVersion ?? ready?.version ?? null,
+        blocked,
+        upgradedFrom: deps.upgrade.upgradedFrom,
+        changelogAvailable: deps.changelog.available,
+      })
+    }
+
+    if (normalized !== '/api/hub-update/apply') return undefined
+    if (request.method !== 'POST') return errorResponse(redactor, 405, 'method_not_allowed', 'use GET for status and POST for apply')
+    if (context?.assertProcessAuth) {
+      try { await context.assertProcessAuth('allow', { pluginId: 'core:hub-update', actionId: 'apply', idempotent: false }) } catch (error) {
+        if (error instanceof HelmxError) return errorResponse(redactor, error.status, error.code, error.message, error.details)
+        throw error
+      }
+    }
+    if (!deps.root || !deps.updater) {
+      return errorResponse(redactor, 409, 'hub_update_unmanaged', 'this Hub is not running from a payload-managed install root; update it the way it was deployed (e.g. rebuild the image, or helmx update from the host)')
+    }
+    if (applyInFlight) return errorResponse(redactor, 409, 'hub_update_in_progress', 'another Hub update apply request is already in progress')
+    applyInFlight = true
+    try {
+      let force = false
+      if ((request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? '') === 'application/json' && request.body !== null) {
+        let parsed: Record<string, unknown>
+        try { parsed = await readJsonBody(request, MAX_APPLY_BODY_BYTES) } catch (error) {
+          if (error instanceof BodyError) return errorResponse(redactor, error.status, error.code, error.message)
+          throw error
+        }
+        if (parsed['force'] !== undefined && typeof parsed['force'] !== 'boolean') {
+          return errorResponse(redactor, 400, 'invalid_body', 'force must be a boolean')
+        }
+        force = parsed['force'] === true
+      }
+      const ready = await readUpdateReady(deps.root)
+      if (!ready) return errorResponse(redactor, 409, 'no_staged_update', 'no staged update is waiting; run helmx update (or wait for the background check) first')
+      const blocked = await readBlockedRelease(deps.root)
+      if (isBlockedVersionActive(blocked, ready.version, new Date(), resolveBlockedCooldownMs())) {
+        return errorResponse(redactor, 409, 'update_blocked_cooldown', `version ${ready.version} is blocked (${blocked!.reason}) and inside the retry cooldown`)
+      }
+      const counts = deps.kernel.activitySnapshot()
+      if (!force && isHubActivityBusy(counts)) {
+        return errorResponse(redactor, 409, 'hub_busy', 'the Hub has live work (conversations, tools, compaction, or queued input); retry when idle or pass force', { counts })
+      }
+      const control = await readHubControlRecord(deps.kernel.dataDir)
+      try {
+        const handoffControl = control ? { endpoint: control.endpoint, instanceId: control.instanceId } : null
+        const spawned = deps.spawnHandoff
+          ? await deps.spawnHandoff(ready, handoffControl)
+          : await defaultSpawnHandoff(ready, handoffControl, { root: deps.root, dataDir: deps.kernel.dataDir })
+        return jsonOk(redactor, { ok: true, switching: true, targetVersion: ready.version, handoffPid: spawned.pid }, { status: 202 })
+      } catch (error) {
+        return errorResponse(redactor, 500, 'handoff_spawn_failed', error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      applyInFlight = false
+    }
+  }
 }

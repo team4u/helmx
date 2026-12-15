@@ -1,51 +1,27 @@
 /**
- * Last-run version tracking (`<dataDir>/hub-version.json`): the Hub records the version it runs
- * on every boot and reports an upgrade when it differs from the previous recorded version — the
- * process-level signal behind the Web "what changed" notice (works regardless of which browser
- * or how many browsers look). Corrupt records are ignored and rewritten (no previous version can
- * be proven, so no upgrade is claimed).
+ * Last-run version tracking (`<dataDir>/hub-version.json`) for the Web "what changed" notice.
  */
-import fsp from 'node:fs/promises';
-import path from 'node:path';
-import { atomicWriteJson } from '@helmx/env-io';
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import { atomicWriteJson } from '@helmx/env-io'
 
-interface RunVersionRecord {
-  version: string;
-  since: string;
-}
+const runVersionPath = (dataDir: string) => path.join(dataDir, 'hub-version.json')
 
-function validate(raw: unknown): RunVersionRecord | null {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  if (typeof rec.version !== 'string' || rec.version === '') return null;
-  if (typeof rec.since !== 'string' || rec.since === '') return null;
-  return { version: rec.version, since: rec.since };
-}
-
-function runVersionPath(dataDir: string): string {
-  return path.join(dataDir, 'hub-version.json');
-}
-
-/** Read the previously recorded run version (`null` when absent or corrupt). */
 export async function readLastRunVersion(dataDir: string): Promise<string | null> {
-  let raw: string;
   try {
-    raw = await fsp.readFile(runVersionPath(dataDir), 'utf8');
+    const raw = JSON.parse(await fsp.readFile(runVersionPath(dataDir), 'utf8')) as unknown
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+    const rec = raw as Record<string, unknown>
+    return typeof rec.version === 'string' && rec.version !== '' && typeof rec.since === 'string' && rec.since !== ''
+      ? rec.version : null
   } catch {
-    return null;
-  }
-  try {
-    return validate(JSON.parse(raw))?.version ?? null;
-  } catch {
-    return null;
+    return null
   }
 }
 
-/** Record the current version and report where this boot upgraded from (`null` = no upgrade claim). */
 export async function recordRunVersion(dataDir: string, version: string): Promise<{ upgradedFrom: string | null }> {
-  const previous = await readLastRunVersion(dataDir);
-  const upgradedFrom = previous !== null && previous !== version ? previous : null;
-  const record: RunVersionRecord = { version, since: new Date().toISOString() };
-  await atomicWriteJson(runVersionPath(dataDir), record, { mode: 0o600 });
-  return { upgradedFrom };
+  const previous = await readLastRunVersion(dataDir)
+  const upgradedFrom = previous !== null && previous !== version ? previous : null
+  await atomicWriteJson(runVersionPath(dataDir), { version, since: new Date().toISOString() }, { mode: 0o600 })
+  return { upgradedFrom }
 }

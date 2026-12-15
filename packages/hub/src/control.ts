@@ -1,21 +1,9 @@
 /**
- * Hub-side control channel: every real Hub process listens on a per-boot UDS / Windows named
- * pipe endpoint and answers verified `status` / `stop` requests (`@helmx/env-io` transport).
- *
- * This is what makes `helmx stop` / `restart` / browser-triggered restarts work identically on
- * Linux, macOS, and Windows: instead of guessing at PIDs, the CLI (or the update handoff
- * helper) reads `<dataDir>/hub-control.json` and speaks to the live process, which proves its
- * identity (`instanceId`) before any shutdown path runs. The record contract (schema + reader)
- * lives in `@helmx/env-io` so the CLI and the Hub never drift apart.
- *
- * Termination flow: the control channel's `runStopAndClose` in `@helmx/env-io` replies to the peer
- * and closes the control listener itself after `onStop` resolves. Therefore `main.ts` runs
- * `shutdown('control')` (which omits `control.close()`) inside `requestStop`, and calls
- * `shutdown('signal')` (which includes `control.close()`) on `SIGINT`/`SIGTERM`.
+ * Hub-side verified control channel (UDS / Windows named pipe + `<dataDir>/hub-control.json`).
  */
-import { randomBytes } from 'node:crypto';
-import fsp from 'node:fs/promises';
-import process from 'node:process';
+import { randomBytes } from 'node:crypto'
+import fsp from 'node:fs/promises'
+import process from 'node:process'
 import {
   atomicWriteJson,
   controlEndpoint,
@@ -27,74 +15,52 @@ import {
   removeStaleControlEndpoint,
   type ControlServer,
   type HubControlRecord,
-} from '@helmx/env-io';
+} from '@helmx/env-io'
 
-export { hubControlRecordPath, readHubControlRecord, HUB_CONTROL_PRODUCT, type HubControlRecord } from '@helmx/env-io';
+export { hubControlRecordPath, readHubControlRecord, HUB_CONTROL_PRODUCT, type HubControlRecord } from '@helmx/env-io'
 
-/** Serving state reported over the control channel (`stopping` is appended by the transport). */
-export type HubControlState = 'serving';
+export type HubControlState = 'serving'
 
 export interface HubControlHandle {
-  endpoint: string;
-  instanceId: string;
-  server: ControlServer;
-  /** Signal-path shutdown: closes the listener and removes the record. */
-  close(): Promise<void>;
+  endpoint: string
+  instanceId: string
+  server: ControlServer
+  close(): Promise<void>
 }
 
-/**
- * Start the control listener and persist the discovery record. `requestStop` performs the
- * graceful shutdown (heartbeat -> HTTP -> kernel -> updater); the control listener itself is closed
- * by `runStopAndClose` after `onStop` resolves.
- */
 export async function startHubControlServer(options: {
-  dataDir: string;
-  version: string;
-  port: number;
-  requestStop: () => Promise<void>;
+  dataDir: string
+  version: string
+  port: number
+  requestStop: () => Promise<void>
 }): Promise<HubControlHandle> {
-  const previous = await readHubControlRecord(options.dataDir).catch(() => null);
+  const previous = await readHubControlRecord(options.dataDir).catch(() => null)
   if (previous !== null && !isProcessAlive(previous.pid)) {
-    await removeStaleControlEndpoint(previous.endpoint);
+    await removeStaleControlEndpoint(previous.endpoint)
   }
-  const instanceId = randomBytes(16).toString('hex');
-  const endpoint = controlEndpoint(options.dataDir, instanceId, HUB_CONTROL_PRODUCT);
-  const recordPath = hubControlRecordPath(options.dataDir);
-  const removeRecord = async (): Promise<void> => {
-    await fsp.rm(recordPath, { force: true }).catch(() => undefined);
-  };
+  const instanceId = randomBytes(16).toString('hex')
+  const endpoint = controlEndpoint(options.dataDir, instanceId, HUB_CONTROL_PRODUCT)
+  const recordPath = hubControlRecordPath(options.dataDir)
+  const removeRecord = () => fsp.rm(recordPath, { force: true }).catch(() => undefined)
   const server = createControlServer({
     endpoint,
     instanceId,
     onStatus: () => ({ pid: process.pid, state: 'serving' satisfies HubControlState, version: options.version }),
-    onStop: async (): Promise<void> => {
-      await options.requestStop();
-      await removeRecord();
-    },
-  });
+    onStop: async () => { await options.requestStop(); await removeRecord() },
+  })
   try {
-    await server.listening;
+    await server.listening
   } catch (error) {
-    throw new Error(
-      `cannot listen on the Hub control endpoint ${endpoint}: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    throw new Error(`cannot listen on the Hub control endpoint ${endpoint}: ${error instanceof Error ? error.message : String(error)}`)
   }
   const record: HubControlRecord = {
-    instanceId,
-    endpoint,
-    pid: process.pid,
-    version: options.version,
-    port: options.port,
-    startedAt: new Date().toISOString(),
-  };
-  await atomicWriteJson(recordPath, record, { mode: 0o600 });
+    instanceId, endpoint, pid: process.pid, version: options.version, port: options.port, startedAt: new Date().toISOString(),
+  }
+  await atomicWriteJson(recordPath, record, { mode: 0o600 })
   return {
     endpoint,
     instanceId,
     server,
-    close: async (): Promise<void> => {
-      await server.close();
-      await removeRecord();
-    },
-  };
+    close: async () => { await server.close(); await removeRecord() },
+  }
 }
