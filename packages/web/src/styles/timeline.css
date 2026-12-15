@@ -23,7 +23,7 @@
   .timeline-reading-return-dismiss:hover { background: var(--bg-hover); color: var(--fg); }
 }
 .timeline-reading-outline-popover { width: min(360px, calc(100vw - 24px)); max-height: min(360px, 60dvh); padding: 6px; display: flex; flex-direction: column; }
-.timeline-reading-outline-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
+.timeline-reading-outline-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
 .timeline-center-slot, .timeline-inner { width: 100%; min-width: 0; max-width: var(--conversation-max-width); margin: 0 auto; display: flex; flex-direction: column; gap: var(--reading-inner-gap, 10px); }
 .timeline-load-older-btn { align-self: center; width: fit-content; }
 .timeline-inner > .timeline-human-wrap:not(:first-child) { margin-top: 8px; }

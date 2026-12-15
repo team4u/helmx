@@ -7,6 +7,7 @@ import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
 import { Button } from './Button.js'
 import { Input } from './Input.js'
 import { Popover, PopoverAnchor, PopoverContent, PopoverHeader, PopoverItem, PopoverPortal, PopoverTrigger } from './Popover.js'
+import type { ListHoverPointerEvent } from './roving-nav.js'
 import { Select, type SelectOption } from './Select.js'
 import type { UseListKeyboardNavKeyEvent } from './use-list-keyboard-nav.js'
 import {
@@ -29,7 +30,7 @@ export interface TemplateSlotQuickPickProps {
   open: boolean
   activeIndex: number
   allowedFormats?: ReadonlyArray<TemplateSlotFormat>
-  onActiveIndexChange: (index: number) => void
+  onActiveIndexChange: (index: number, event?: ListHoverPointerEvent) => void
   getItemRef: (index: number) => (node: HTMLElement | null) => void
   onPickPresetToken: (token: string) => void
   onOpenCustomBuilder: () => void
@@ -182,7 +183,7 @@ export function TemplateSlotQuickPick({
               aria-selected={isActive}
               active={isActive}
               trailing={<span className="helmx-md-quickpick-token mono">{token}</span>}
-              onMouseEnter={() => onActiveIndexChange(index)}
+              onMouseEnter={(e) => onActiveIndexChange(index, e)}
               onClick={() => onPickPresetToken(token)}
             >
               {t(preset.label)}
@@ -196,7 +197,7 @@ export function TemplateSlotQuickPick({
           active={activeIndex === customIdx}
           icon="sliders"
           meta={t(MARKDOWN_EDITOR_COPY.quickPickCustomMeta)}
-          onMouseEnter={() => onActiveIndexChange(customIdx)}
+          onMouseEnter={(e) => onActiveIndexChange(customIdx, e)}
           onClick={onOpenCustomBuilder}
         >
           {t(MARKDOWN_EDITOR_COPY.quickPickCustom)}

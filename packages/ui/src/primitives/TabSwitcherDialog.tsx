@@ -334,7 +334,7 @@ export function TabSwitcherDialog({
         className={joinClass('helmx-tab-switcher-row', isActive ? 'is-active' : undefined, isHighlighted ? 'is-highlighted' : undefined)}
         data-tab-key={item.key} data-active={isActive ? 'true' : undefined} data-highlighted={isHighlighted ? 'true' : undefined}
         data-preview={isPreview ? 'true' : undefined} data-dirty={isDirty ? 'true' : undefined}
-        onMouseEnter={() => listNav.setActiveIndex(index)}
+        onMouseEnter={(e) => listNav.hoverIndex(index, e)}
       >
         <SwitcherRowButton icon={item.icon} label={item.label} title={item.title} preview={isPreview} active={isActive} subtitle={subtitle} onClick={activateAndClose} />
         {!isFixed && isPreview && onPin && (
@@ -483,7 +483,7 @@ export function TabSwitcherDialog({
                               key={item.key} id={getOptionId(flatIndex)} ref={listNav.getItemRef(flatIndex)} role="listitem"
                               className={joinClass('helmx-tab-switcher-row', isHighlighted ? 'is-highlighted' : undefined)}
                               data-section-item-key={item.key} data-highlighted={isHighlighted ? 'true' : undefined}
-                              onMouseEnter={() => listNav.setActiveIndex(flatIndex)}
+                              onMouseEnter={(e) => listNav.hoverIndex(flatIndex, e)}
                             >
                               <SwitcherRowButton icon={item.icon} label={item.label} title={item.title} subtitle={item.subtitle} trailing={item.trailing} onClick={() => { section.onSelect(item.key); onOpenChange(false) }} />
                             </div>

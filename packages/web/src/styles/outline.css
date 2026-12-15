@@ -11,7 +11,7 @@
 .conversation-outline-summary, .conversation-outline-item-label, .conversation-outline-divider-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-outline-summary { padding: 0 8px 2px; font-size: 11px; line-height: 1.35; color: var(--fg-muted); flex-shrink: 0; }
 .conversation-outline-item-label { flex: 1; min-width: 0; }
-.conversation-outline-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
+.conversation-outline-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
 .conversation-outline-item { width: 100%; min-height: var(--control-h-sm); padding: 4px 8px; border: none; border-radius: var(--radius-xs, 5px); background: transparent; color: var(--fg); font-size: 12.5px; line-height: 1.35; text-align: left; cursor: pointer; display: flex; align-items: center; gap: 6px; min-width: 0; transition: background 80ms ease, color 80ms ease; }
 .conversation-outline-item.is-selected { background: var(--bg-hover); }
 @media (hover: hover) { .conversation-outline-item:hover { background: var(--bg-hover); } }
@@ -30,6 +30,6 @@
 .conversation-outline-heading-h1 { padding-left: 18px; }
 .conversation-outline-heading-h2 { padding-left: 26px; }
 .conversation-outline-heading-h3 { padding-left: 34px; }
-.conversation-outline-heading-marker { font-size: 10px; color: var(--fg-muted); }
+.conversation-outline-heading-marker { font-size: 10px; min-width: 18px; color: var(--fg-muted); }
 .conversation-outline-divider { min-height: 24px; padding: 2px 8px; font-size: 11px; color: var(--fg-muted); justify-content: center; border-top: 1px dashed var(--border); border-bottom: 1px dashed var(--border); border-radius: 0; margin: 2px 0; }
 @media (max-height: 500px) and (orientation: landscape) { .conversation-outline-popover { max-height: min(360px, calc(100dvh - 56px)); } }

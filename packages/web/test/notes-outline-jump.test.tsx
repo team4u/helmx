@@ -239,4 +239,41 @@ describe('notes-outline-jump', () => {
       assert.ok((await send('primary')).defaultPrevented && document.body.querySelector('.notes-outline-popover') === null)
     })
   })
+
+  test('renders flex-row spacing on outline rows and keeps keyboard selection stable against late scroll updates and stationary mouse hover', async () => {
+    const headings = mkHeadings(['Overview', 'Architecture Details', 'Verification'], 20)
+    const { readerBody, scroll } = createReaderBox({ headings, offsets: [40, 320, 680], scrollHeight: 1400, clientHeight: 400, top: 36, initialScroll: 0 })
+    try {
+      await withMountedRoot(e(mods.NoteOutlinePopover, { headings, documentTitle: 'Spec Doc', locale: 'zh-CN', containerRef: { current: readerBody }, portalContainer: document.body }), async ({ host }) => {
+        await actClick(getTrigger(host))
+        const popover = document.body.querySelector<HTMLElement>('.notes-outline-popover')!
+        const opts = Array.from(popover.querySelectorAll<HTMLButtonElement>('.notes-outline-item'))
+        assert.equal(opts.length, 4)
+        for (const opt of opts) {
+          assert.ok(opt.classList.contains('flex-row') && opt.classList.contains('w-full') && opt.classList.contains('min-w-0'))
+        }
+
+        await actKey(popover, 'ArrowDown')
+        await actKey(popover, 'ArrowDown')
+        assert.equal(opts[2]!.getAttribute('aria-selected'), 'true')
+
+        // Late scroll event from the document while popover is open must not yank keyboard selection back.
+        scroll.set(700)
+        await act(async () => { readerBody.dispatchEvent(new Event('scroll')); await flushRaf() })
+        assert.equal(opts[2]!.getAttribute('aria-selected'), 'true')
+
+        // Synthetic pointerenter from stationary mouse during keyboard navigation must not steal selection.
+        await act(async () => {
+          opts[0]!.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse', clientX: 80, clientY: 120, bubbles: false }))
+        })
+        assert.equal(opts[2]!.getAttribute('aria-selected'), 'true')
+
+        // Real mouse displacement unlocks hover and syncs the hovered row.
+        await act(async () => {
+          opts[1]!.dispatchEvent(new MouseEvent('mousemove', { clientX: 84, clientY: 120, bubbles: true }))
+        })
+        assert.equal(opts[1]!.getAttribute('aria-selected'), 'true')
+      })
+    } finally { readerBody.remove() }
+  })
 })

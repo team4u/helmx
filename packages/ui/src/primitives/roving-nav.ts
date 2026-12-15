@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FocusEvent as ReactFocusEvent,
@@ -33,9 +34,22 @@ export interface UseListKeyboardNavOptions {
   enabled?: boolean
 }
 
+export interface ListHoverPointerEvent {
+  pointerType?: string
+  clientX?: number
+  clientY?: number
+}
+
+export interface ListHoverGuard {
+  lock: (onUnlockTarget?: (target: EventTarget | null) => void) => void
+  unlock: () => void
+  allowHover: (event?: ListHoverPointerEvent) => boolean
+}
+
 export interface UseListKeyboardNavResult {
   activeIndex: number
   setActiveIndex: (index: number) => void
+  hoverIndex: (index: number, event?: ListHoverPointerEvent) => void
   onKeyDown: (event: UseListKeyboardNavKeyEvent) => void
   getItemRef: (index: number) => (node: HTMLElement | null) => void
 }
@@ -118,6 +132,126 @@ export function findSteppedEnabledIndex(
   return isDisabled?.(current) !== true ? current : -1
 }
 
+function parsePositivePx(value: string): number {
+  const n = Number.parseFloat(value)
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+function findNearestVerticalScrollContainer(item: HTMLElement): HTMLElement | null {
+  if (typeof document === 'undefined' || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null
+  for (let cur = item.parentElement; cur !== null; cur = cur.parentElement) {
+    if (cur === document.body || cur === document.documentElement) break
+    const oy = window.getComputedStyle(cur).overflowY
+    if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return cur
+  }
+  return null
+}
+
+/**
+ * Scroll `item` into view strictly along the vertical axis of its nearest
+ * scrollable list container (`block: 'nearest'`), without touching `scrollLeft`
+ * or scrolling outer document/modal ancestors.
+ * Falls back to `item.scrollIntoView({ block: 'nearest' })` only when no local
+ * container has layout dimensions (e.g. headless DOM tests).
+ */
+export function scrollListItemIntoView(
+  item: HTMLElement | null | undefined,
+  explicitContainer?: HTMLElement | null,
+): void {
+  if (!item) return
+  const container = explicitContainer ?? findNearestVerticalScrollContainer(item)
+  if (container !== null && container.clientHeight > 0) {
+    const clientHeight = container.clientHeight
+    const scrollHeight = container.scrollHeight
+    if (scrollHeight <= clientHeight) return
+    const containerRect = container.getBoundingClientRect()
+    const itemRect = item.getBoundingClientRect()
+    const maxTop = Math.max(0, scrollHeight - clientHeight)
+    if (containerRect.height > 0 && itemRect.height > 0) {
+      const cs = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+        ? window.getComputedStyle(container)
+        : null
+      const topInset = cs ? Math.max(parsePositivePx(cs.paddingTop), parsePositivePx(cs.scrollPaddingTop)) : 0
+      const bottomInset = cs ? Math.max(parsePositivePx(cs.paddingBottom), parsePositivePx(cs.scrollPaddingBottom)) : 0
+      const viewTop = containerRect.top + container.clientTop + topInset
+      const viewBottom = containerRect.top + container.clientTop + clientHeight - bottomInset
+      let nextTop = container.scrollTop
+      if (itemRect.top < viewTop) nextTop = container.scrollTop - (viewTop - itemRect.top)
+      else if (itemRect.bottom > viewBottom) nextTop = container.scrollTop + (itemRect.bottom - viewBottom)
+      else return
+      const clamped = Math.min(maxTop, Math.max(0, Math.round(nextTop)))
+      if (Math.abs(clamped - container.scrollTop) > 1) container.scrollTop = clamped
+      return
+    }
+    if (item.offsetHeight > 0) {
+      const curTop = container.scrollTop
+      let nextTop = curTop
+      if (item.offsetTop < curTop) nextTop = item.offsetTop
+      else if (item.offsetTop + item.offsetHeight > curTop + clientHeight) nextTop = item.offsetTop + item.offsetHeight - clientHeight
+      const clamped = Math.min(maxTop, Math.max(0, Math.round(nextTop)))
+      if (Math.abs(clamped - curTop) > 1) container.scrollTop = clamped
+      return
+    }
+  }
+  item.scrollIntoView?.({ block: 'nearest' })
+}
+
+/**
+ * Suppresses synthetic `mouseenter`/`pointerenter` updates triggered while keyboard
+ * navigation scrolls a list under a stationary mouse cursor, unlocking on the first
+ * real pointer coordinate change (and optionally syncing the hovered target).
+ */
+export function useListHoverGuard(): ListHoverGuard {
+  const lockedRef = useRef(false)
+  const lastPosRef = useRef<{ x: number; y: number } | null>(null)
+  const onUnlockTargetRef = useRef<((target: EventTarget | null) => void) | null>(null)
+  const cleanupRef = useRef<(() => void) | null>(null)
+
+  const detach = useCallback((): void => {
+    cleanupRef.current?.()
+    cleanupRef.current = null
+  }, [])
+
+  const unlock = useCallback((): void => {
+    lockedRef.current = false
+    onUnlockTargetRef.current = null
+    detach()
+  }, [detach])
+
+  const lock = useCallback((onUnlockTarget?: (target: EventTarget | null) => void): void => {
+    lockedRef.current = true
+    onUnlockTargetRef.current = onUnlockTarget ?? null
+    if (cleanupRef.current !== null || typeof window === 'undefined') return
+    const onMouseMove = (ev: MouseEvent): void => {
+      const x = ev.clientX
+      const y = ev.clientY
+      const prev = lastPosRef.current
+      if (prev !== null && prev.x === x && prev.y === y) return
+      lastPosRef.current = { x, y }
+      const cb = onUnlockTargetRef.current
+      lockedRef.current = false
+      onUnlockTargetRef.current = null
+      detach()
+      cb?.(ev.target)
+    }
+    window.addEventListener('mousemove', onMouseMove, { passive: true })
+    cleanupRef.current = () => window.removeEventListener('mousemove', onMouseMove)
+  }, [detach])
+
+  const allowHover = useCallback((event?: ListHoverPointerEvent): boolean => {
+    if (event?.pointerType === 'touch') return false
+    if (typeof event?.clientX === 'number' && typeof event?.clientY === 'number') {
+      const isZeroStub = event.clientX === 0 && event.clientY === 0 && lastPosRef.current !== null
+      if (!isZeroStub) lastPosRef.current = { x: event.clientX, y: event.clientY }
+    }
+    return !lockedRef.current
+  }, [])
+
+  useEffect(() => detach, [detach])
+
+  return useMemo(() => ({ lock, unlock, allowHover }), [lock, unlock, allowHover])
+}
+
 export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListKeyboardNavResult {
   const {
     count,
@@ -137,9 +271,15 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
 
   const itemRefs = useRef<Array<HTMLElement | null>>([])
   const refCallbacks = useRef<Map<number, (node: HTMLElement | null) => void>>(new Map())
+  const skipNextScrollRef = useRef(false)
+  const hoverGuard = useListHoverGuard()
   const prevRef = useRef({ enabled, count })
   const latestRef = useRef({ enabled, count, loop, isControlled, activeIndex: effectiveActiveIndex, onActiveIndexChange, onSelect, isDisabled })
   latestRef.current = { enabled, count, loop, isControlled, activeIndex: effectiveActiveIndex, onActiveIndexChange, onSelect, isDisabled }
+
+  useEffect(() => {
+    if (!enabled) hoverGuard.unlock()
+  }, [enabled, hoverGuard])
 
   useEffect(() => {
     const prev = prevRef.current
@@ -160,17 +300,36 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
   }, [enabled, count, resolvedInitial, isControlled, internalIndex, controlledActiveIndex])
 
   useEffect(() => {
+    if (skipNextScrollRef.current) {
+      skipNextScrollRef.current = false
+      return
+    }
     if (enabled && effectiveActiveIndex >= 0) {
-      itemRefs.current[effectiveActiveIndex]?.scrollIntoView?.({ block: 'nearest' })
+      scrollListItemIntoView(itemRefs.current[effectiveActiveIndex])
     }
   }, [enabled, effectiveActiveIndex])
 
-  const setActiveIndex = useCallback((nextIndex: number) => {
+  const commitActiveIndex = useCallback((nextIndex: number, fromHover: boolean) => {
     const { count: c, isControlled: ctrl, activeIndex: cur, onActiveIndexChange: onChange } = latestRef.current
     const clamped = clampNavIndex(nextIndex, c)
+    if (fromHover && clamped !== cur) skipNextScrollRef.current = true
+    else if (!fromHover) skipNextScrollRef.current = false
     if (!ctrl) setInternalIndex(clamped)
     if (clamped !== cur) onChange?.(clamped)
   }, [])
+
+  const setActiveIndex = useCallback((nextIndex: number) => {
+    commitActiveIndex(nextIndex, false)
+  }, [commitActiveIndex])
+
+  const hoverIndex = useCallback((nextIndex: number, event?: ListHoverPointerEvent) => {
+    if (!hoverGuard.allowHover(event)) return
+    const { enabled: en, count: c, isDisabled: dis } = latestRef.current
+    if (!en || c <= 0) return
+    const clamped = clampNavIndex(nextIndex, c)
+    if (clamped < 0 || dis?.(clamped) === true) return
+    commitActiveIndex(clamped, true)
+  }, [hoverGuard, commitActiveIndex])
 
   const onKeyDown = useCallback(
     (event: UseListKeyboardNavKeyEvent) => {
@@ -190,10 +349,22 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
       }
       if (next !== -2) {
         event.preventDefault()
-        if (next >= 0) setActiveIndex(next)
+        hoverGuard.lock((target) => {
+          if (!(target instanceof Node)) return
+          const { enabled: nowEnabled, count: nowCount, isDisabled: nowDis } = latestRef.current
+          if (!nowEnabled || nowCount <= 0) return
+          for (let i = 0; i < nowCount; i += 1) {
+            const el = itemRefs.current[i]
+            if (el !== null && el !== undefined && el.isConnected && el.contains(target)) {
+              if (nowDis?.(i) !== true) commitActiveIndex(i, true)
+              return
+            }
+          }
+        })
+        if (next >= 0) commitActiveIndex(next, false)
       }
     },
-    [setActiveIndex],
+    [hoverGuard, commitActiveIndex],
   )
 
   const getItemRef = useCallback((index: number) => {
@@ -205,7 +376,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
     return cb
   }, [])
 
-  return { activeIndex: effectiveActiveIndex, setActiveIndex, onKeyDown, getItemRef }
+  return { activeIndex: effectiveActiveIndex, setActiveIndex, hoverIndex, onKeyDown, getItemRef }
 }
 
 function isTextEditableTarget(target: EventTarget | null): boolean {

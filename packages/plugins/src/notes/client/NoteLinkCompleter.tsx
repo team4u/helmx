@@ -139,7 +139,7 @@ export function NoteLinkCompleter({
                 aria-selected={isActive} active={isActive} selected={isActive} icon="file-text"
                 meta={<span className="mono">{item.path}</span>}
                 trailing={showVaultBadge ? <Badge tone="neutral">{item.vaultLabel ?? item.vault}</Badge> : undefined}
-                onMouseEnter={() => nav.setActiveIndex(index)}
+                onMouseEnter={(e) => nav.hoverIndex(index, e)}
                 onMouseDown={preserveFocusOnMouseDown}
                 onClick={() => onPick(item)}
               >

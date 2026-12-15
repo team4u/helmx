@@ -178,7 +178,7 @@ export function DesktopShortcutPopover(p: DesktopShortcutPopoverProps): ReactNod
                 />
               ) : null}
               {flatOrdered.length === 0 ? <EmptyState compact icon="search" title={t(TERMINAL_INPUT_COPY.shortcutDeckNoMatch)} /> : (
-                <KeybindingChipList variant="popover" sections={sections} runningId={runningId} disabled={disabled} activeIndex={listNav.activeIndex} getItemRef={listNav.getItemRef} onHoverIndex={listNav.setActiveIndex} onSelect={runBinding} />
+                <KeybindingChipList variant="popover" sections={sections} runningId={runningId} disabled={disabled} activeIndex={listNav.activeIndex} getItemRef={listNav.getItemRef} onHoverIndex={listNav.hoverIndex} onSelect={runBinding} />
               )}
             </>
           )}

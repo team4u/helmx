@@ -1,6 +1,6 @@
 /** Central standby-stage profile selector (Radix Popover). */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { EmptyState, HelmxIcon, Kbd, Popover, PopoverContent, PopoverHeader, PopoverItem, PopoverTrigger, SearchBox } from '@helmx/ui'
+import { EmptyState, HelmxIcon, Kbd, Popover, PopoverContent, PopoverHeader, PopoverItem, PopoverTrigger, SearchBox, scrollListItemIntoView, useListHoverGuard } from '@helmx/ui'
 import { usePanelShortcut } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -56,13 +56,25 @@ export function StandbyProfilePicker({
   const filteredKeys = useMemo(() => filtered.map((o) => o.profileId).join('\0'), [filtered])
   const latestFilteredRef = useRef(filtered)
   latestFilteredRef.current = filtered
+  const skipNextScrollRef = useRef(false)
+  const hoverGuard = useListHoverGuard()
 
   useEffect(() => { if (!canSwitch) setOpen(false) }, [canSwitch])
-  useEffect(() => { setQuery(''); if (open) flagsRef.current = { outside: false, picked: false } }, [open])
   useEffect(() => {
+    setQuery('')
+    skipNextScrollRef.current = false
+    if (open) flagsRef.current = { outside: false, picked: false }
+    else hoverGuard.unlock()
+  }, [open, hoverGuard])
+  useEffect(() => {
+    skipNextScrollRef.current = false
+    hoverGuard.unlock()
     setActiveIndex(open ? initialStandbyProfileActiveIndex(latestFilteredRef.current, profileId, query) : -1)
-  }, [open, query, filteredKeys, profileId])
-  useEffect(() => { if (open && activeIndex >= 0) itemRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' }) }, [open, activeIndex])
+  }, [open, query, filteredKeys, profileId, hoverGuard])
+  useEffect(() => {
+    if (skipNextScrollRef.current) { skipNextScrollRef.current = false; return }
+    if (open && activeIndex >= 0) scrollListItemIntoView(itemRefs.current[activeIndex], listRef.current)
+  }, [open, activeIndex])
 
   usePanelShortcut(rootRef, 'toggle-profile-picker', () => {
     if (!canSwitch) { setOpen(false); onFallbackFocusComposer(); return }
@@ -77,11 +89,29 @@ export function StandbyProfilePicker({
 
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (isImeComposing(e)) return
+    const lockHoverForKeyboard = (): void => {
+      hoverGuard.lock((target) => {
+        if (!(target instanceof Node)) return
+        const len = latestFilteredRef.current.length
+        for (let i = 0; i < len; i += 1) {
+          const el = itemRefs.current[i]
+          if (el !== null && el !== undefined && el.isConnected && el.contains(target)) {
+            skipNextScrollRef.current = true
+            setActiveIndex(i)
+            return
+          }
+        }
+      })
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
+      skipNextScrollRef.current = false
+      lockHoverForKeyboard()
       setActiveIndex((p) => stepStandbyProfileIndex(p, filtered.length, e.key === 'ArrowDown' ? 1 : -1))
     } else if ((e.key === 'Home' || e.key === 'End') && filtered.length > 0 && document.activeElement !== searchInputRef.current) {
       e.preventDefault()
+      skipNextScrollRef.current = false
+      lockHoverForKeyboard()
       setActiveIndex(e.key === 'Home' ? 0 : filtered.length - 1)
     } else if (e.key === 'Enter') {
       const chosen = filtered[activeIndex] ?? (filtered.length === 1 ? filtered[0] : undefined)
@@ -161,7 +191,11 @@ export function StandbyProfilePicker({
                       className="agent-standby-profile-item"
                       meta={meta !== '' ? <span title={meta}>{meta}</span> : undefined}
                       trailing={selected ? <HelmxIcon name="check" size={13} className="agent-standby-profile-item-check" /> : undefined}
-                      onMouseEnter={() => setActiveIndex(idx)}
+                      onMouseEnter={(e) => {
+                        if (!hoverGuard.allowHover(e)) return
+                        skipNextScrollRef.current = true
+                        setActiveIndex(idx)
+                      }}
                       onFocus={() => setActiveIndex(idx)}
                       onClick={() => handlePick(opt.profileId)}
                     >

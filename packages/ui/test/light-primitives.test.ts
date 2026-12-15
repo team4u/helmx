@@ -353,6 +353,8 @@ test('MultiSelect DOM: ARIA active descendant, disabled skip, keyboard scrollInt
       await actKey(viewport, 'End')
       assert.deepEqual(calls[1], { id: optEls[3]!.id, arg: { block: 'nearest' } })
       await actMouse(optEls[1]!, 'mouseover')
+      assert.deepEqual([optEls[1]!.getAttribute('data-highlighted'), calls.length], [null, 2])
+      await actRender(() => { optEls[1]!.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 80, bubbles: true })) })
       assert.deepEqual([optEls[1]!.getAttribute('data-highlighted'), calls.length], ['', 2])
     })
   } finally { window.HTMLElement.prototype.scrollIntoView = origScroll }

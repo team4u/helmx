@@ -8,6 +8,7 @@ import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
 import { CompletionPopoverShell, type CompletionPopoverAnchor } from './CompletionPopoverShell.js'
 import { Kbd } from './InlineTags.js'
 import { PopoverHeader, PopoverItem } from './Popover.js'
+import type { ListHoverPointerEvent } from './roving-nav.js'
 import {
   MARKDOWN_EDITOR_COPY,
   type MarkdownSlashCommandGroup,
@@ -21,7 +22,7 @@ export interface MarkdownSlashMenuProps {
   activeIndex: number
   anchor: CompletionPopoverAnchor | null
   inputRef?: { current: HTMLElement | null }
-  onActiveIndexChange: (index: number) => void
+  onActiveIndexChange: (index: number, event?: ListHoverPointerEvent) => void
   getItemRef: (index: number) => (node: HTMLElement | null) => void
   onPickCommand: (item: MarkdownSlashCommandSpec) => void
   onClose?: () => void
@@ -64,7 +65,7 @@ export function MarkdownSlashMenu({
         active={isActive}
         icon={item.icon}
         trailing={desc !== undefined ? <span className="helmx-completion-item-hint">{desc}</span> : undefined}
-        onMouseEnter={() => onActiveIndexChange(index)}
+        onMouseEnter={(e) => onActiveIndexChange(index, e)}
         onClick={() => onPickCommand(item)}
       >
         <span className="popover-item-label">{t(MARKDOWN_EDITOR_COPY[item.labelKey])}</span>

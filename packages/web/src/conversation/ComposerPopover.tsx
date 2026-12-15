@@ -16,7 +16,10 @@ import {
   LoadingState,
   PopoverHeader,
   PopoverItem as UiPopoverItem,
+  scrollListItemIntoView,
+  useListHoverGuard,
   useListKeyboardNav,
+  type ListHoverPointerEvent,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -52,16 +55,30 @@ function useListboxPopoverNav<T>(opts: {
   const { open, anchor, anchorRef, items, resetKey, listboxId, closeOnEmptyKey, onPick, onClose, onActiveOptionIdChange } = opts
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement | null>(null)
+  const skipNextScrollRef = useRef(false)
+  const hoverGuard = useListHoverGuard()
   const latestRef = useRef({ items, active, onPick, onClose })
   latestRef.current = { items, active, onPick, onClose }
 
-  useEffect(() => { setActive(0) }, [resetKey])
+  useEffect(() => {
+    skipNextScrollRef.current = false
+    hoverGuard.unlock()
+    setActive(0)
+  }, [resetKey, hoverGuard])
+  useEffect(() => { if (!open) hoverGuard.unlock() }, [open, hoverGuard])
 
   useEffect(() => {
     if (!open || items.length === 0) return
+    if (skipNextScrollRef.current) { skipNextScrollRef.current = false; return }
     const el = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[active]
-    el?.scrollIntoView?.({ block: 'nearest' })
+    scrollListItemIntoView(el, listRef.current)
   }, [open, active, resetKey, items.length])
+
+  const hoverItem = useCallback((idx: number, event?: ListHoverPointerEvent): void => {
+    if (!hoverGuard.allowHover(event)) return
+    skipNextScrollRef.current = true
+    setActive(idx)
+  }, [hoverGuard])
 
   const activeOptionId = open && anchor !== null && items[active] !== undefined ? `${listboxId}-opt-${active}` : undefined
   useEffect(() => {
@@ -83,8 +100,17 @@ function useListboxPopoverNav<T>(opts: {
         }
         return
       }
-      if (e.key === 'ArrowDown') { stop(); setActive((i) => (i + 1) % list.length) }
-      else if (e.key === 'ArrowUp') { stop(); setActive((i) => (i - 1 + list.length) % list.length) }
+      const lockHover = () => {
+        hoverGuard.lock((target) => {
+          if (!(target instanceof Node) || listRef.current === null) return
+          const options = listRef.current.querySelectorAll<HTMLElement>('[role="option"]')
+          for (let i = 0; i < options.length; i += 1) {
+            if (options[i]!.contains(target)) { skipNextScrollRef.current = true; setActive(i); return }
+          }
+        })
+      }
+      if (e.key === 'ArrowDown') { stop(); skipNextScrollRef.current = false; lockHover(); setActive((i) => (i + 1) % list.length) }
+      else if (e.key === 'ArrowUp') { stop(); skipNextScrollRef.current = false; lockHover(); setActive((i) => (i - 1 + list.length) % list.length) }
       else if (e.key === 'Enter' || e.key === 'Tab') {
         stop()
         const hit = list[idx]
@@ -93,9 +119,9 @@ function useListboxPopoverNav<T>(opts: {
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [open, anchor, anchorRef, closeOnEmptyKey])
+  }, [open, anchor, anchorRef, closeOnEmptyKey, hoverGuard])
 
-  return { active, setActive, listRef }
+  return { active, hoverItem, listRef }
 }
 
 // ============================================================================
@@ -181,7 +207,7 @@ export function CommandPopover({
   }
 
   const anchor = anchorRef.current
-  const { active, setActive, listRef } = useListboxPopoverNav({
+  const { active, hoverItem, listRef } = useListboxPopoverNav({
     open: true,
     anchor,
     anchorRef,
@@ -231,7 +257,7 @@ export function CommandPopover({
                           icon={item.icon !== undefined ? <HelmxIcon name={item.icon} size={12} /> : undefined}
                           badge={item.badge !== undefined ? <Badge tone="neutral">{item.badge}</Badge> : undefined}
                           trailing={item.hint !== undefined ? <span className="popover-item-meta">{item.hint}</span> : undefined}
-                          onMouseEnter={() => setActive(idx)}
+                          onMouseEnter={(e) => hoverItem(idx, e)}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => commitItem(item)}
                         >
@@ -298,6 +324,8 @@ export function CompletionPopover({
   const effectiveListboxId = listboxId ?? fallbackId
   const [activeIndex, setActiveIndex] = useState(0)
   const listRef = useRef<HTMLDivElement | null>(null)
+  const skipNextScrollRef = useRef(false)
+  const hoverGuard = useListHoverGuard()
 
   const mode = snapshot.mode ?? 'results'
   const categories = useMemo(() => snapshot.categories ?? [], [snapshot.categories])
@@ -358,15 +386,27 @@ export function CompletionPopover({
     onPick(entry.entry)
   }, [onPick, onSelectCategory])
 
-  useEffect(() => { setActiveIndex(0) }, [navSignature])
+  useEffect(() => {
+    skipNextScrollRef.current = false
+    hoverGuard.unlock()
+    setActiveIndex(0)
+  }, [navSignature, hoverGuard])
+  useEffect(() => { if (!open) hoverGuard.unlock() }, [open, hoverGuard])
 
   const safeActiveIndex = navEntries.length > 0 ? Math.min(activeIndex, navEntries.length - 1) : 0
 
   useEffect(() => {
     if (!open || navEntries.length === 0) return
+    if (skipNextScrollRef.current) { skipNextScrollRef.current = false; return }
     const activeEl = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[safeActiveIndex]
-    activeEl?.scrollIntoView?.({ block: 'nearest' })
+    scrollListItemIntoView(activeEl, listRef.current)
   }, [open, safeActiveIndex, navEntries.length])
+
+  const hoverEntry = useCallback((idx: number, event?: ListHoverPointerEvent): void => {
+    if (!hoverGuard.allowHover(event)) return
+    skipNextScrollRef.current = true
+    setActiveIndex(idx)
+  }, [hoverGuard])
 
   const activeOptionId = open && navEntries.length > 0 && navEntries[safeActiveIndex] !== undefined ? `${effectiveListboxId}-opt-${safeActiveIndex}` : undefined
   useEffect(() => {
@@ -397,11 +437,24 @@ export function CompletionPopover({
         }
         return
       }
+      const lockHover = (): void => {
+        hoverGuard.lock((target) => {
+          if (!(target instanceof Node) || listRef.current === null) return
+          const options = listRef.current.querySelectorAll<HTMLElement>('[role="option"]')
+          for (let i = 0; i < options.length; i += 1) {
+            if (options[i]!.contains(target)) { skipNextScrollRef.current = true; setActiveIndex(i); return }
+          }
+        })
+      }
       if (event.key === 'ArrowDown') {
         event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation()
+        skipNextScrollRef.current = false
+        lockHover()
         setActiveIndex((i) => (i + 1) % navEntries.length)
       } else if (event.key === 'ArrowUp') {
         event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation()
+        skipNextScrollRef.current = false
+        lockHover()
         setActiveIndex((i) => (i - 1 + navEntries.length) % navEntries.length)
       } else if (event.key === 'Enter' || event.key === 'Tab') {
         event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation()
@@ -410,7 +463,7 @@ export function CompletionPopover({
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [open, navEntries, safeActiveIndex, isLocked, queryIsEmpty, inputRef, commitEntry, onClearCategory, onClose])
+  }, [open, navEntries, safeActiveIndex, isLocked, queryIsEmpty, inputRef, commitEntry, onClearCategory, onClose, hoverGuard])
 
   const anchor = anchorRef.current
   if (!open || anchor === null) return null
@@ -452,7 +505,7 @@ export function CompletionPopover({
               data-completion-category={category.key}
               icon={category.icon ?? defaultIcon}
               trailing={<HelmxIcon name="chevron-right" size={13} className="composer-completion-chevron" />}
-              onMouseEnter={() => setActiveIndex(index)}
+              onMouseEnter={(e) => hoverEntry(index, e)}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => onSelectCategory?.(category.key, { clearQuery: false })}
             >
@@ -483,7 +536,7 @@ export function CompletionPopover({
                           <HelmxIcon name="chevron-right" size={13} className="composer-completion-chevron" />
                         </span>
                       }
-                      onMouseEnter={() => setActiveIndex(idx)}
+                      onMouseEnter={(e) => hoverEntry(idx, e)}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => onSelectCategory?.(category.key, { clearQuery: true })}
                     >
@@ -523,7 +576,7 @@ export function CompletionPopover({
                         active={idx === safeActiveIndex}
                         icon={entry.item.icon ?? defaultIcon}
                         trailing={entry.item.hint !== undefined ? <span className="popover-item-meta">{entry.item.hint}</span> : undefined}
-                        onMouseEnter={() => setActiveIndex(idx)}
+                        onMouseEnter={(e) => hoverEntry(idx, e)}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => onPick(entry)}
                       >
@@ -695,7 +748,7 @@ export function ComposerHistoryPopover({
                   className="composer-history-item"
                   title={item.text}
                   trailing={refCount > 0 ? <Badge tone="neutral">{t('composer.queue.referencesCount', { count: refCount })}</Badge> : undefined}
-                  onMouseEnter={() => nav.setActiveIndex(idx)}
+                  onMouseEnter={(e) => nav.hoverIndex(idx, e)}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => pick(item, 'replace')}
                 >

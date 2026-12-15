@@ -2,7 +2,7 @@
  * Shared `ModelPickerControl` widget (composer / standby / config forms / plugin clients).
  * Exports only `ModelPickerControl` and TypeScript types (Fast Refresh compliant).
  */
-import { useId, useMemo } from 'react'
+import { useId, useMemo, type MouseEvent as ReactMouseEvent } from 'react'
 import { MODEL_TIER_PREFIX, type HostModelEntry } from '@helmx/protocol/browser'
 import {
   Badge, Button, HelmxIcon, IconButton, Kbd, Popover, PopoverAnchor, PopoverContent,
@@ -135,7 +135,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
     'data-current': isCurrent ? 'true' : undefined,
     'data-execution-mode': isAgentTurn ? 'agent_turn' : undefined,
     className: `popover-item composer-model-row${idx === state.activeIndex ? ' popover-item-active' : ''}`,
-    onMouseEnter: () => { state.setActiveIndex(idx); state.setActiveLevelIndex(-1) },
+    onMouseEnter: (e: ReactMouseEvent<HTMLDivElement>) => { state.hoverItem(idx, e) },
   })
 
   return (

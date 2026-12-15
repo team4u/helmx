@@ -65,7 +65,7 @@ export interface KeybindingChipListProps {
   matched?: readonly TerminalKeybinding[]; common?: readonly TerminalKeybinding[]
   emptyLabel?: string; runningId: string | null; disabled?: boolean; activeIndex?: number
   getItemRef?: (index: number) => (node: HTMLElement | null) => void
-  onHoverIndex?: (index: number) => void; onSelect: (kb: TerminalKeybinding) => void
+  onHoverIndex?: (index: number, event?: MouseEvent<HTMLButtonElement>) => void; onSelect: (kb: TerminalKeybinding) => void
 }
 
 export function KeybindingChipList({
@@ -108,7 +108,7 @@ export function KeybindingChipList({
         key={kb.id} ref={getItemRef?.(idx)} type="button" disabled={disabled} title={buildChipTitle(kb, showBadges)}
         className={`term-shortcut-popover-chip${running ? ' term-shortcut-popover-chip--running' : ''}${active ? ' term-shortcut-popover-chip--active' : ''}`}
         data-testid={`terminal-shortcut-popover-item-${kb.id}`} data-active={active ? 'true' : undefined}
-        onMouseDown={preventMouse} onMouseEnter={onHoverIndex ? () => onHoverIndex(idx) : undefined} onClick={() => onSelect(kb)}
+        onMouseDown={preventMouse} onMouseEnter={onHoverIndex ? (e) => onHoverIndex(idx, e) : undefined} onClick={() => onSelect(kb)}
       >
         {running ? <HelmxIcon name="loader" size={12} className="term-shortcut-running-spin shrink-0" /> : null}
         <span className="truncate">{kb.label}</span>

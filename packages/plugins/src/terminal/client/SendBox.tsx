@@ -454,14 +454,14 @@ export function SendBox(props: SendBoxProps): ReactNode {
               <div className="helmx-completion-list" role="listbox" aria-label={activeCompletion.ariaLabel}>
                 {slashPartitioned.hasScoped && slashPartitioned.recommended.length > 0 && slashPartitioned.others.length > 0 ? <div className="helmx-completion-group-header">{t(TERMINAL_INPUT_COPY.kbRecommendedSection)}</div> : null}
                 {slashPartitioned.recommended.map((kb, idx) => (
-                  <ShortcutPopoverItem key={kb.id} binding={kb} optionRole active={slashListNav.activeIndex === idx} disabled={disabled} itemRef={slashListNav.getItemRef(idx)} onHover={() => setSlashActiveIndex(idx)} onSelect={selectSlashBinding} />
+                  <ShortcutPopoverItem key={kb.id} binding={kb} optionRole active={slashListNav.activeIndex === idx} disabled={disabled} itemRef={slashListNav.getItemRef(idx)} onHover={(e) => slashListNav.hoverIndex(idx, e)} onSelect={selectSlashBinding} />
                 ))}
                 {slashPartitioned.others.length > 0 ? (
                   <div className="helmx-completion-group">
                     <div className="helmx-completion-group-header">{t(TERMINAL_INPUT_COPY.kbOtherPresetsSection)}</div>
                     {slashPartitioned.others.map((kb, idx) => {
                       const flatIndex = slashPartitioned.recommended.length + idx
-                      return <ShortcutPopoverItem key={kb.id} binding={kb} optionRole showProcessBadges active={slashListNav.activeIndex === flatIndex} disabled={disabled} itemRef={slashListNav.getItemRef(flatIndex)} onHover={() => setSlashActiveIndex(flatIndex)} onSelect={selectSlashBinding} />
+                      return <ShortcutPopoverItem key={kb.id} binding={kb} optionRole showProcessBadges active={slashListNav.activeIndex === flatIndex} disabled={disabled} itemRef={slashListNav.getItemRef(flatIndex)} onHover={(e) => slashListNav.hoverIndex(flatIndex, e)} onSelect={selectSlashBinding} />
                     })}
                   </div>
                 ) : null}

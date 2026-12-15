@@ -13,6 +13,7 @@ import {
   type ModelTierCatalogEntry,
   type PromptModelScope,
 } from '@helmx/protocol/browser'
+import { scrollListItemIntoView, useListHoverGuard, type ListHoverPointerEvent } from '@helmx/ui'
 import type { PluginClientModelsPort } from '../host-port.js'
 import { formatErrorMessage } from '../internal/decode.js'
 import { useAsyncRequest, useLatest } from '../internal/hooks.js'
@@ -354,10 +355,32 @@ export function useModelPickerState(
   )
   const [activeIndex, setActiveIndex] = useState(-1)
   const [activeLevelIndex, setActiveLevelIndex] = useState(-1)
+  const skipNextScrollRef = useRef(false)
+  const hoverGuard = useListHoverGuard()
+  const navCountRef = useRef(filtered.navItems.length)
+  navCountRef.current = filtered.navItems.length
 
-  useEffect(() => { setQuery(''); setActiveLevelIndex(-1); interactedOutsideRef.current = false }, [open])
-  useEffect(() => { setActiveIndex(filtered.syncKey === '' ? -1 : filtered.initialActiveIndex); setActiveLevelIndex(-1) }, [filtered.syncKey, filtered.initialActiveIndex])
-  useEffect(() => { if (open && activeIndex >= 0) itemRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' }) }, [open, activeIndex])
+  useEffect(() => {
+    setQuery(''); setActiveLevelIndex(-1); interactedOutsideRef.current = false
+    if (!open) hoverGuard.unlock()
+  }, [open, hoverGuard])
+  useEffect(() => {
+    skipNextScrollRef.current = false
+    hoverGuard.unlock()
+    setActiveIndex(filtered.syncKey === '' ? -1 : filtered.initialActiveIndex)
+    setActiveLevelIndex(-1)
+  }, [filtered.syncKey, filtered.initialActiveIndex, hoverGuard])
+  useEffect(() => {
+    if (skipNextScrollRef.current) { skipNextScrollRef.current = false; return }
+    if (open && activeIndex >= 0) scrollListItemIntoView(itemRefs.current[activeIndex])
+  }, [open, activeIndex])
+
+  const hoverItem = useCallback((idx: number, event?: ListHoverPointerEvent): void => {
+    if (!hoverGuard.allowHover(event)) return
+    skipNextScrollRef.current = true
+    setActiveIndex(idx)
+    setActiveLevelIndex(-1)
+  }, [hoverGuard])
 
   const refreshCatalog = async (): Promise<void> => {
     if (host.refreshModels === undefined) return
@@ -411,9 +434,27 @@ export function useModelPickerState(
       !target.classList.contains('composer-model-row-main') &&
       !target.classList.contains('composer-model-level-chip')
 
+    const lockHoverForKeyboard = (): void => {
+      hoverGuard.lock((target) => {
+        if (!(target instanceof Node)) return
+        const len = navCountRef.current
+        for (let i = 0; i < len; i += 1) {
+          const el = itemRefs.current[i]
+          if (el !== null && el !== undefined && el.isConnected && el.contains(target)) {
+            skipNextScrollRef.current = true
+            setActiveIndex(i)
+            setActiveLevelIndex(-1)
+            return
+          }
+        }
+      })
+    }
+
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (filtered.navItems.length === 0) return
       event.preventDefault()
+      skipNextScrollRef.current = false
+      lockHoverForKeyboard()
       setActiveIndex((prev) => stepActiveIndex(prev, filtered.navItems.length, event.key === 'ArrowDown' ? 1 : -1))
       setActiveLevelIndex(-1)
       return
@@ -421,6 +462,8 @@ export function useModelPickerState(
     if (event.key === 'Home' || event.key === 'End') {
       if (inModeBar || filtered.navItems.length === 0) return
       event.preventDefault()
+      skipNextScrollRef.current = false
+      lockHoverForKeyboard()
       setActiveIndex(event.key === 'Home' ? 0 : filtered.navItems.length - 1)
       setActiveLevelIndex(-1)
       return
@@ -451,7 +494,7 @@ export function useModelPickerState(
   return {
     open, setOpen, handlePopoverOpenChange, setPickerScope,
     activeNextTurnTab, hasStagedNextTurn, stagedNextTurnModel, stagedNextTurnThinking, isNextTurnDisabled,
-    refreshing: refreshReq.loading, query, setQuery, activeIndex, setActiveIndex, activeLevelIndex, setActiveLevelIndex,
+    refreshing: refreshReq.loading, query, setQuery, activeIndex, setActiveIndex, hoverItem, activeLevelIndex, setActiveLevelIndex,
     filtered, rootRef, contentRef, searchInputRef, interactedOutsideRef, setItemRef,
     refreshCatalog, applySelection, resetDefault, handlePopoverKeyDown,
   }

@@ -153,7 +153,7 @@ export function CodeLanguagePicker({
                   selected={isSelected}
                   className="mono"
                   trailing={isSelected ? <span className="helmx-md-lang-check" aria-hidden="true"><HelmxIcon name="check" size={12} /></span> : undefined}
-                  onMouseEnter={() => nav.setActiveIndex(idx)}
+                  onMouseEnter={(e) => nav.hoverIndex(idx, e)}
                   onClick={() => commitLanguage(opt.value)}
                 >
                   {opt.value === '' ? t(MARKDOWN_EDITOR_COPY.codePlainText) : opt.label}
@@ -167,7 +167,7 @@ export function CodeLanguagePicker({
                 aria-selected={false}
                 active={nav.activeIndex === items.length}
                 icon="plus"
-                onMouseEnter={() => nav.setActiveIndex(items.length)}
+                onMouseEnter={(e) => nav.hoverIndex(items.length, e)}
                 onClick={() => commitLanguage(customCandidate)}
               >
                 {`${t(MARKDOWN_EDITOR_COPY.codeUseCustomPrefix)} ${customCandidate}`}

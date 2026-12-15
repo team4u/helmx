@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { scrollListItemIntoView } from '@helmx/ui'
 import { resolveSelectedIndex } from './ranker.js'
 import type { OmniboxScope } from './types.js'
 
@@ -77,7 +78,10 @@ export function useOmniboxSelection(
 
   useEffect(() => { ignoreHoverRef.current = true }, [searchKey])
   useEffect(() => {
-    if (selectedIdx >= 0) listRef.current?.querySelector<HTMLElement>(`[data-idx="${selectedIdx}"]`)?.scrollIntoView({ block: 'nearest' })
+    if (selectedIdx >= 0) {
+      const el = listRef.current?.querySelector<HTMLElement>(`[data-idx="${selectedIdx}"]`)
+      scrollListItemIntoView(el, listRef.current)
+    }
   }, [selectedIdx])
 
   const setUserSelection = useCallback((rowId: string) => {

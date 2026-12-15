@@ -1275,7 +1275,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           {slashCommandsEnabled ? (
             <MarkdownSlashMenu
               open={slashOpen} query={slashQuery} items={visibleSlashItems} activeIndex={slashNav.activeIndex}
-              anchor={slashAnchorRef.current} inputRef={surfaceAnchorRef} onActiveIndexChange={slashNav.setActiveIndex}
+              anchor={slashAnchorRef.current} inputRef={surfaceAnchorRef} onActiveIndexChange={slashNav.hoverIndex}
               getItemRef={slashNav.getItemRef} onPickCommand={handlePickSlashCommand} onClose={dismissSlashMenu}
             />
           ) : null}
@@ -1283,7 +1283,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           {enableTemplateSlotInserter ? (
             <TemplateSlotQuickPick
               open={quickPickOpen} activeIndex={quickPickNav.activeIndex} allowedFormats={templateSlotFormats}
-              onActiveIndexChange={quickPickNav.setActiveIndex} getItemRef={quickPickNav.getItemRef}
+              onActiveIndexChange={quickPickNav.hoverIndex} getItemRef={quickPickNav.getItemRef}
               onPickPresetToken={handlePickQuickPreset} onOpenCustomBuilder={handleOpenCustomFromQuickPick}
             />
           ) : null}

@@ -9,6 +9,8 @@ import {
   PopoverTrigger,
   SearchBox,
   SegmentedControl,
+  scrollListItemIntoView,
+  useListHoverGuard,
 } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -101,6 +103,8 @@ export function ConversationOutlinePopover({
   const popoverContentRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
+  const skipNextScrollRef = useRef(false)
+  const hoverGuard = useListHoverGuard()
   const awaitingInitialAnchorRef = useRef(false)
   const closedBySelectRef = useRef(false)
   const openRef = useRef(open)
@@ -147,9 +151,12 @@ export function ConversationOutlinePopover({
   useEffect(() => {
     if (!open) {
       awaitingInitialAnchorRef.current = false
+      skipNextScrollRef.current = false
+      hoverGuard.unlock()
       setQuery('')
       return
     }
+    skipNextScrollRef.current = false
     if (activeNodeKey !== undefined) {
       awaitingInitialAnchorRef.current = false
       const idx = filtered.findIndex((n) => n.key === activeNodeKey)
@@ -168,11 +175,17 @@ export function ConversationOutlinePopover({
     if (idx >= 0) setSelectedIdx(idx)
   }, [open, activeNodeKey, filtered, query])
 
-  useEffect(() => { setSelectedIdx(0) }, [query, effectiveMode])
+  useEffect(() => {
+    skipNextScrollRef.current = false
+    hoverGuard.unlock()
+    setSelectedIdx(0)
+  }, [query, effectiveMode, hoverGuard])
 
   useEffect(() => {
     if (!open) return
-    listRef.current?.querySelector<HTMLElement>(`[data-outline-idx="${selectedIdx}"]`)?.scrollIntoView({ block: 'nearest' })
+    if (skipNextScrollRef.current) { skipNextScrollRef.current = false; return }
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-outline-idx="${selectedIdx}"]`)
+    scrollListItemIntoView(el, listRef.current)
   }, [open, selectedIdx])
 
   useEffect(() => {
@@ -218,6 +231,17 @@ export function ConversationOutlinePopover({
     }
     if (filtered.length === 0) return
     const moveTo = (nextIdx: number): void => {
+      skipNextScrollRef.current = false
+      hoverGuard.lock((evTarget) => {
+        if (!(evTarget instanceof Element)) return
+        const row = evTarget.closest<HTMLElement>('[data-outline-idx]')
+        if (row === null || listRef.current === null || !listRef.current.contains(row)) return
+        const hoveredIdx = Number(row.dataset.outlineIdx)
+        if (Number.isInteger(hoveredIdx) && hoveredIdx >= 0) {
+          skipNextScrollRef.current = true
+          setSelectedIdx(hoveredIdx)
+        }
+      })
       setSelectedIdx(nextIdx)
       if (target?.getAttribute('role') === 'option') {
         listRef.current?.querySelector<HTMLElement>(`[data-outline-idx="${nextIdx}"]`)?.focus({ preventScroll: true })
@@ -314,7 +338,11 @@ export function ConversationOutlinePopover({
         {...(dataStatus !== undefined ? { 'data-status': dataStatus } : {})}
         className={`conversation-outline-item ${kindCls}${stateCls}`}
         title={title}
-        onMouseEnter={() => setSelectedIdx(idx)}
+        onMouseEnter={(e) => {
+          if (!hoverGuard.allowHover(e)) return
+          skipNextScrollRef.current = true
+          setSelectedIdx(idx)
+        }}
         onFocus={() => setSelectedIdx(idx)}
         onClick={() => triggerSelect(node)}
       >

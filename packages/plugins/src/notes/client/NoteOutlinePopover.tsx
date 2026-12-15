@@ -202,6 +202,8 @@ export function NoteOutlinePopover({
   const popoverContentRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const hasCenteredOnOpenRef = useRef(false)
+  const userMovedWhileOpenRef = useRef(false)
+  const prevQueryRef = useRef('')
   const pendingJumpRef = useRef(false)
   const pendingScrollRafRef = useRef<number | null>(null)
   const headingsRef = useRef(headings)
@@ -324,7 +326,15 @@ export function NoteOutlinePopover({
 
   const setActiveIndex = nav.setActiveIndex
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      userMovedWhileOpenRef.current = false
+      prevQueryRef.current = ''
+      return
+    }
+    const queryChanged = prevQueryRef.current !== normalizedQuery
+    prevQueryRef.current = normalizedQuery
+    if (queryChanged) userMovedWhileOpenRef.current = false
+    if (userMovedWhileOpenRef.current) return
     if (navCount === 0) { setActiveIndex(-1); return }
     if (normalizedQuery === '' && effectiveActiveHeadingId !== null) {
       const activeIdx = filteredHeadings.findIndex((item) => item.id === effectiveActiveHeadingId)
@@ -364,6 +374,9 @@ export function NoteOutlinePopover({
     if (event.key === 'Escape' && query !== '') {
       event.preventDefault(); event.stopPropagation(); setQuery(''); searchInputRef.current?.focus()
       return
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+      userMovedWhileOpenRef.current = true
     }
     nav.onKeyDown(event)
   }
@@ -416,9 +429,13 @@ export function NoteOutlinePopover({
                     <button
                       ref={nav.getItemRef(0)} type="button" role="option" aria-selected={nav.activeIndex === 0}
                       data-outline-top="true"
-                      className={`notes-outline-item notes-outline-item--top${nav.activeIndex === 0 ? ' is-selected' : ''}`}
+                      className={`notes-outline-item notes-outline-item--top flex-row w-full min-w-0${nav.activeIndex === 0 ? ' is-selected' : ''}`}
                       title={trimmedTitle ? `${trimmedTitle} · ${t(OUTLINE_COPY.scrollToTopTitle)}` : t(OUTLINE_COPY.scrollToTopTitle)}
-                      onPointerEnter={(e) => e.pointerType === 'mouse' && nav.setActiveIndex(0)}
+                      onPointerEnter={(e) => {
+                        if (e.pointerType !== 'mouse') return
+                        userMovedWhileOpenRef.current = true
+                        nav.hoverIndex(0, e)
+                      }}
                       onClick={handleScrollToTop}
                     >
                       <span className="notes-outline-top-icon shrink-0" aria-hidden="true"><HelmxIcon name="file-text" size={12} /></span>
@@ -437,9 +454,13 @@ export function NoteOutlinePopover({
                       key={heading.id} ref={nav.getItemRef(navIndex)} type="button" role="option"
                       aria-selected={isSelected} aria-current={isActive ? 'location' : undefined}
                       data-level={heading.level} data-heading-id={heading.id}
-                      className={`notes-outline-item${isSelected ? ' is-selected' : ''}${isActive ? ' is-current' : ''}`}
+                      className={`notes-outline-item flex-row w-full min-w-0${isSelected ? ' is-selected' : ''}${isActive ? ' is-current' : ''}`}
                       title={heading.text}
-                      onPointerEnter={(e) => e.pointerType === 'mouse' && nav.setActiveIndex(navIndex)}
+                      onPointerEnter={(e) => {
+                        if (e.pointerType !== 'mouse') return
+                        userMovedWhileOpenRef.current = true
+                        nav.hoverIndex(navIndex, e)
+                      }}
                       onClick={() => handleSelect(heading)}
                     >
                       <span className="notes-outline-level shrink-0 mono">{`H${heading.level}`}</span>

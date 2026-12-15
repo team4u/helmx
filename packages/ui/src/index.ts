@@ -82,7 +82,10 @@ export {
   type CompletionPopoverSearchConfig, type CompletionPopoverShellProps,
 } from './primitives/CompletionPopoverShell.js'
 export {
+  scrollListItemIntoView,
+  useListHoverGuard,
   useListKeyboardNav,
+  type ListHoverGuard, type ListHoverPointerEvent,
   type UseListKeyboardNavKeyEvent, type UseListKeyboardNavOptions, type UseListKeyboardNavResult,
 } from './primitives/use-list-keyboard-nav.js'
 export {

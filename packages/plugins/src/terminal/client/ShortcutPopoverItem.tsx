@@ -2,7 +2,7 @@
  * Shared PopoverItem renderer for terminal `SendBox` `/` shortcut completion.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import type { ReactNode } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { Badge, HelmxIcon, Kbd, PopoverItem } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import {
@@ -19,7 +19,7 @@ export interface ShortcutPopoverItemProps {
   showProcessBadges?: boolean
   itemRef?: (node: HTMLElement | null) => void
   onSelect: (binding: TerminalKeybinding) => void
-  onHover?: () => void
+  onHover?: (event: ReactMouseEvent<HTMLButtonElement>) => void
 }
 
 export function ShortcutPopoverItem({

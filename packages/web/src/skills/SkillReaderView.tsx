@@ -115,7 +115,7 @@ function SkillFilePicker({ skillId, files, activePath, activeFile, inline = fals
                     role="option" aria-selected={selected} active={flatIndex === nav.activeIndex} selected={selected} data-file-path={item.path}
                     className="skill-file-picker-item" icon={skillFileIconName(item.path)} meta={skillFileGroupItemMeta(item, group.key) || undefined}
                     trailing={selected ? <HelmxIcon name="check" size={13} className="skill-file-picker-check" /> : undefined}
-                    title={item.displayPath} onMouseEnter={() => { if (flatIndex >= 0) nav.setActiveIndex(flatIndex) }} onClick={() => handleSelectEntry(item.path)}>
+                    title={item.displayPath} onMouseEnter={(e) => { if (flatIndex >= 0) nav.hoverIndex(flatIndex, e) }} onClick={() => handleSelectEntry(item.path)}>
                     <span className="skill-file-picker-item-name truncate text-sm mono">{item.fileName}</span>
                   </PopoverItem>
                 )

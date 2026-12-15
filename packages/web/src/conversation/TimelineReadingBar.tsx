@@ -1,5 +1,5 @@
 /** Floating quiet reading-context bar for ConversationTimeline. */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Badge, HelmxIcon, Popover, PopoverContent, PopoverTrigger, useListKeyboardNav } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -21,12 +21,13 @@ export function TimelineReadingBar({
 }: TimelineReadingBarProps): ReactNode {
   const { t } = useWebLocale()
   const [sectionMenuOpen, setSectionMenuOpen] = useState(false)
+  const userMovedWhileOpenRef = useRef(false)
   const question = questionOutOfView ? context?.question : undefined
   const turnHeadings = context?.turnHeadings ?? []
   const showTurnOutline = isScrolledAway && context?.turnAnchorId !== undefined && turnHeadings.length >= 2
   const hasReturn = returnPoint !== null
 
-  const { activeIndex, setActiveIndex, onKeyDown: handleListKeyDown, getItemRef } = useListKeyboardNav({
+  const { activeIndex, setActiveIndex, hoverIndex, onKeyDown: handleListKeyDown, getItemRef } = useListKeyboardNav({
     count: turnHeadings.length,
     enabled: sectionMenuOpen,
     onSelect: (index: number) => {
@@ -38,7 +39,8 @@ export function TimelineReadingBar({
   })
 
   useEffect(() => {
-    if (!sectionMenuOpen) return
+    if (!sectionMenuOpen) { userMovedWhileOpenRef.current = false; return }
+    if (userMovedWhileOpenRef.current) return
     const idx = context?.activeHeadingIndex !== undefined ? turnHeadings.findIndex((h) => h.headingIndex === context.activeHeadingIndex) : 0
     setActiveIndex(idx >= 0 ? idx : 0)
   }, [sectionMenuOpen, context?.activeHeadingIndex, turnHeadings, setActiveIndex])
@@ -89,6 +91,7 @@ export function TimelineReadingBar({
                 onKeyDown={(e) => {
                   if (isImeComposing(e)) return
                   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setSectionMenuOpen(false); return }
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') userMovedWhileOpenRef.current = true
                   handleListKeyDown(e)
                 }}
               >
@@ -106,7 +109,7 @@ export function TimelineReadingBar({
                         data-section-idx={idx}
                         className={`conversation-outline-item conversation-outline-heading conversation-outline-heading-h${heading.level}${isSelected ? ' is-selected' : ''}${isCurrent ? ' is-current' : ''}`}
                         title={heading.text}
-                        onMouseEnter={() => setActiveIndex(idx)}
+                        onMouseEnter={(e) => { userMovedWhileOpenRef.current = true; hoverIndex(idx, e) }}
                         onFocus={() => setActiveIndex(idx)}
                         onClick={() => { setSectionMenuOpen(false); onJumpToHeading(context.turnAnchorId!, heading.headingIndex) }}
                       >
