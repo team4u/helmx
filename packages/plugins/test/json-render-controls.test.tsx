@@ -68,6 +68,8 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
   const stateWrites: Array<{ key: string; value: unknown }> = []
   const notices: Array<{ message: string; tone: string }> = []
   const state = { ...(options.state ?? {}) }
+  let lastSpec: unknown = spec
+  let rerender: (() => void) | undefined
   const pendingKeys = new Set<string>()
   const errors = new Map<string, string>()
   const lastDispatch = new Map<string, { raw: unknown; scope: EvalScope }>()
@@ -93,6 +95,7 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
       await Promise.resolve()
       pendingKeys.delete(key)
       if (!outcome.ok) errors.set(key, outcome.error)
+      rerender?.()
       return outcome
     },
     isPending: (key) => pendingKeys.has(key),
@@ -106,12 +109,14 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
   }
   // Specs are given in tree shorthand and normalized exactly like the card view does.
   const render = (nextSpec: unknown, nextScope?: EvalScope) => React.act(() => {
+    lastSpec = nextSpec
     if (nextScope) (ctx as { scope: EvalScope }).scope = nextScope
     const normalized = normalizeSpec(nextSpec, options.locale ?? EN)
     assert.equal(normalized.degraded, false, `spec should normalize: ${normalized.reason ?? ''}`)
     if (process.env['JR_DBG']) console.log('DBG-PROPS', JSON.stringify(normalized.root?.props))
     root.render(React.createElement(SpecNodeList, { nodes: [normalized.root as NormalizedSpecNode], ctx: ctx as unknown as Record<string, unknown> }))
   })
+  rerender = () => render(lastSpec)
   render(spec)
   return { container, root, render, ctx, dispatched, stateWrites, notices, state }
 }
@@ -390,6 +395,36 @@ test('局部诊断：抛错组件只降级自身，兄弟节点继续渲染；�
   })
   assert.match(h.container.textContent ?? '', /Unregistered component: constructor/)
   assert.match(h.container.textContent ?? '', /after-crash/)
+})
+
+test('SchemaForm：只读预览禁用提交；bind 把校验后的 payload 写入 $state；动作失败原位报错可重试；density 类生效', async (t) => {
+  const spec = {
+    component: 'SchemaForm', title: 'Deploy', bind: 'deploy',
+    schema: { type: 'object', required: ['env'], properties: { env: { type: 'string', title: 'Env', default: 'prod' }, retries: { type: 'integer', title: 'Retries', default: 2 } } },
+    action: { type: 'helmx:action', actionId: 'deploy', input: { args: '{$form}' } },
+  }
+  const ro = mount(t, spec, { readOnly: true })
+  const roSubmit = ro.container.querySelector('button[type="submit"]') as HTMLButtonElement
+  assert.equal(roSubmit.disabled, true)
+  React.act(() => roSubmit.click())
+  assert.equal(ro.dispatched.length, 0)
+  assert.match(ro.container.textContent ?? '', /Read-only preview/)
+
+  const h = mount(t, spec, { outcomes: [{ ok: false, error: 'cluster unreachable' }, { ok: true }] })
+  const submit = h.container.querySelector('button[type="submit"]') as HTMLButtonElement
+  React.act(() => submit.click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  assert.equal(h.dispatched.length, 1)
+  assert.deepEqual(h.stateWrites[0], { key: 'deploy', value: { env: 'prod', retries: 2 } })
+  assert.match(h.container.textContent ?? '', /cluster unreachable/)
+  React.act(() => buttonByText(h.container, 'Retry').click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  assert.equal(h.dispatched.length, 2)
+  assert.equal((h.container.textContent ?? '').includes('cluster unreachable'), false)
+
+  const dense = mount(t, { component: 'Card', density: 'compact', children: [{ component: 'MetricGrid', children: [{ component: 'MetricCard', label: 'A', value: 1 }] }] })
+  assert.ok(dense.container.querySelector('.helmx-card.jr-density-compact') !== null)
+  assert.ok(dense.container.querySelector('.jr-metric-grid') !== null)
 })
 
 test('tearDown: happy-dom reset', () => { resetHappyDom() })

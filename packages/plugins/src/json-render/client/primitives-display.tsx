@@ -27,10 +27,17 @@ const STEP_META: Record<string, { icon: string; tone: BadgeTone }> = {
   failed: { icon: 'x', tone: 'err' },
 }
 
+const densityClass = (node: NormalizedSpecNode, ctx: SpecRenderContext): string =>
+  propStr(node, ctx, 'density') === 'compact' ? 'jr-density-compact' : ''
+
 export function StackImpl({ node, ctx }: PrimitiveProps) {
   const gap = evalProp(node, ctx, 'gap')
   return (
-    <Stack direction={propStr(node, ctx, 'direction', 'vertical') === 'horizontal' ? 'horizontal' : 'vertical'} gap="md" style={typeof gap === 'number' && Number.isFinite(gap) ? { gap } : undefined}>
+    <Stack
+      direction={propStr(node, ctx, 'direction', 'vertical') === 'horizontal' ? 'horizontal' : 'vertical'} gap="md"
+      className={densityClass(node, ctx) || undefined}
+      style={typeof gap === 'number' && Number.isFinite(gap) ? { gap } : undefined}
+    >
       {ctx.renderChildren(node.children)}
     </Stack>
   )
@@ -38,7 +45,7 @@ export function StackImpl({ node, ctx }: PrimitiveProps) {
 
 export function CardImpl({ node, ctx }: PrimitiveProps) {
   return (
-    <Card title={propStr(node, ctx, 'title') || undefined} subtitle={propStr(node, ctx, 'subtitle') || undefined}>
+    <Card className={densityClass(node, ctx) || undefined} title={propStr(node, ctx, 'title') || undefined} subtitle={propStr(node, ctx, 'subtitle') || undefined}>
       {ctx.renderChildren(node.children)}
     </Card>
   )
