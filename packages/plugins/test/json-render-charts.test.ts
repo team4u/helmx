@@ -125,12 +125,11 @@ test('chart-model: 数值诚实性（零值/负值/空值）、系列解析、�
   assert.deepEqual(niceTicks({ min: 0, max: 3 }, 4), [0, 1, 2, 3])
 
   // Formatter itself is covered by json-render-data-* tests (data-format.ts is the single source); charts only delegate.
-  // Contract highlights the charts rely on: number defaults to 2 decimals with grouping, unit is a plain suffix,
-  // percent input is a fraction, currency follows locale, invalid/negative bytes yield the placeholder.
+  // Contract highlights the charts rely on: number defaults to 2 decimals with grouping, percent input is a fraction,
+  // currency follows locale, invalid/negative bytes yield the placeholder. Charts expose only the shared `format` enum.
   assert.equal(formatChartValue(1536, 'bytes'), '1.5 KiB')
   assert.equal(formatChartValue(0.42, 'percent', { locale: 'zh-CN' }), '42.0%')
   assert.equal(formatChartValue(1234.5, 'currency', { locale: 'zh-CN' }), '¥1,234.50')
-  assert.equal(formatChartValue(12.345, 'number', { decimals: 2, suffix: 'ms' }), '12.35ms')
   assert.equal(formatChartValue(12, 'number'), '12.00')
   assert.equal(formatChartValue(1234, 'compact'), '1.2K')
   assert.equal(formatChartValue(-2048, 'bytes'), '—')
@@ -165,7 +164,7 @@ test('chart-geometry: 折线断点/单调插值不越界/面积/圆弧/热力色
   assert.equal(chartAriaLabel('line', '营收', '3 items', 'en'), '营收: Line chart, 3 items')
   assert.equal(chartAriaLabel('donut', undefined, '无有效数据', 'zh-CN'), '环形图，无有效数据')
   assert.equal(chartAriaLabel('line', '营收', '3 items', 'zh-CN'), '营收：折线图，3 items')
-  assert.equal(chartSummary([1, 2, null], 'number', 'en'), '3 items, max 2.00, min 1.00, 1 empty', 'shared number default = 2 decimals (pass decimals:0 for integers)')
+  assert.equal(chartSummary([1, 2, null], 'number', 'en'), '3 items, max 2.00, min 1.00, 1 empty', 'shared number default = 2 decimals')
   assert.equal(chartSummary([null], 'number', 'zh-CN'), '无有效数据')
   assert.equal(sparklinePath([1, null, 3], 100, 30), 'M2 28L98 2', 'x follows the original index so gaps stay visible')
   assert.equal(sparklinePath([1, 2, 3, 4], 100, 30), 'M2 28L34 19.33L66 10.67L98 2')
@@ -193,8 +192,9 @@ test('LineChart: 零值/负值/空值真实绘制、重复 x 标签保留、SR �
   assert.equal(container.querySelectorAll('svg path[stroke]:not([fill="none"])').length, 0, 'lines are stroke-only paths')
   const linePaths = [...container.querySelectorAll('svg path[fill="none"]')]
   assert.equal(linePaths.length, 2)
-  assert.match(linePaths[0]!.getAttribute('d')!, /M/, 'revenue line exists')
-  assert.match(linePaths[0]!.getAttribute('d')!, /L/, 'zero value (Feb) is still a point on the line')
+  assert.match(linePaths[0]!.getAttribute('d')!, /^M/, 'revenue line exists')
+  assert.equal((linePaths[0]!.getAttribute('d')!.match(/[CL]/g) ?? []).length, 3, 'Jan→Feb (zero) and Apr→May→May segments are drawn; only null breaks')
+  assert.equal(linePaths[0]!.getAttribute('d')!.includes('NaN'), false)
   assert.equal((linePaths[0]!.getAttribute('d')!.match(/M/g) ?? []).length, 2, 'null value (Mar) breaks the path into two segments')
   assert.equal(container.querySelectorAll('svg circle').length, 11, '5 present revenue points (incl. zero and negative) + 6 cost points drawn as dots')
   const texts = [...container.querySelectorAll('svg text')].map((n) => n.textContent ?? '')
@@ -385,13 +385,13 @@ test('Sparkline: number 数组与对象数组、空值跳过、compare 基线、
 
 test('Progress: 0..1 与 value/max 比例、多段、越界钳制与 aria-valuetext、负值诊断、striped', (t) => {
   const { container, root } = mount(t)
-  renderChart(root, 'ProgressImpl', { value: 0.42, label: '发布进度', format: 'percent' }, makeCtx({ locale: 'zh-CN' }))
+  renderChart(root, 'ProgressImpl', { value: 0.42, label: '发布进度' }, makeCtx({ locale: 'zh-CN' }))
   const bar = container.querySelector('[role="progressbar"]')!
   assert.equal(bar.getAttribute('aria-valuenow'), '0.42')
   assert.equal(bar.getAttribute('aria-valuemax'), '1')
-  assert.match(bar.getAttribute('aria-valuetext')!, /42.0% \/ 100.0%/)
+  assert.match(bar.getAttribute('aria-valuetext')!, /0.42 \/ 1.00/)
   assert.equal(bar.querySelectorAll('.jr-chart-progress-fill').length, 1)
-  assert.equal(container.querySelector('.jr-chart-progress-value')!.textContent, '42.0% / 100.0%')
+  assert.equal(container.querySelector('.jr-chart-progress-value')!.textContent, '0.42 / 1.00')
 
   renderChart(root, 'ProgressImpl', { value: 7, max: 4, segments: [{ value: 3, tone: 'ok', label: 'done' }, { value: 4, tone: 'warn', label: 'running' }], striped: true }, makeCtx())
   const multi = container.querySelector('[role="progressbar"]')!
@@ -455,12 +455,12 @@ test('Heatmap: 网格与色阶、重复单元合并提示、sequential 负值跳
 
 test('Trend: 涨跌与 invert 语义、auto/显式 tone、基线为零显示绝对差、flat 显示 neutral、双语', (t) => {
   const { container, root } = mount(t)
-  renderChart(root, 'TrendImpl', { value: 130, baseline: 100, label: '周营收', format: 'currency' }, makeCtx())
+  renderChart(root, 'TrendImpl', { value: 130, baseline: 100, label: '周营收' }, makeCtx())
   const badge = container.querySelector('.badge')!
   assert.ok(badge.classList.contains('badge-ok'), 'an increase is good by default')
   assert.equal(badge.textContent, '+30.0%')
-  assert.equal(container.querySelector('.jr-chart-trend-value')!.textContent, '$130.00')
-  assert.match(container.textContent ?? '', /vs baseline \$100.00/)
+  assert.equal(container.querySelector('.jr-chart-trend-value')!.textContent, '130.00')
+  assert.match(container.textContent ?? '', /vs baseline 100.00/)
 
   renderChart(root, 'TrendImpl', { value: 130, baseline: 100, invert: true, label: '错误率' }, makeCtx({ locale: 'zh-CN' }))
   assert.ok(container.querySelector('.badge')!.classList.contains('badge-err'), 'invert flips good/bad')
@@ -476,7 +476,9 @@ test('Trend: 涨跌与 invert 语义、auto/显式 tone、基线为零显示绝�
 
   renderChart(root, 'TrendImpl', {}, makeCtx())
   assert.match(container.textContent ?? '', /Chart field "value" is required/)
-  assert.equal(container.querySelector('.badge')!.classList.contains('badge-neutral'), true)
+  renderChart(root, 'TrendImpl', { value: 3, baseline: 2, tone: 'muted' }, makeCtx())
+  assert.match(container.textContent ?? '', /tone must be one of auto\|accent\|ok\|warn\|err/, 'CHART_TONE closed set matches spec-contract (no muted)')
+  assert.ok(container.querySelector('.badge.badge-accent') !== null, 'unknown tone falls back to accent while the diagnostic names the closed set')
 })
 
 test('readOnly: ctx.readOnly 时 onSelect/键盘/图例切换全部禁用（选项可见不可操作），不进入 Tab 序', (t) => {

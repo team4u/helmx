@@ -4,12 +4,13 @@ export const MAX_CHART_SERIES = 12
 export const MAX_HEATMAP_COLS = 40
 export const MAX_HEATMAP_ROWS = 24
 
-export type ChartTone = 'accent' | 'ok' | 'warn' | 'err' | 'muted'
+/** Semantic tone closed set - identical to spec-contract CHART_TONE so validate_spec and rendering agree. */
+export type ChartTone = 'accent' | 'ok' | 'warn' | 'err'
 export type ChartLocale = 'en' | 'zh-CN'
 export type { SpecValueFormat as ChartFormat } from '../data-contract.js'
 export { isSpecValueFormat as isChartFormat } from '../data-contract.js'
 
-const CHART_TONES: ReadonlySet<string> = new Set<ChartTone>(['accent', 'ok', 'warn', 'err', 'muted'])
+const CHART_TONES: ReadonlySet<string> = new Set<ChartTone>(['accent', 'ok', 'warn', 'err'])
 
 export const isChartTone = (v: unknown): v is ChartTone => typeof v === 'string' && CHART_TONES.has(v)
 
@@ -48,7 +49,7 @@ export function readChartSeries(raw: unknown): ChartSeries[] {
 }
 
 /** Series without an explicit tone cycle through the semantic token palette in order. */
-const SERIES_TONES: readonly ChartTone[] = ['accent', 'ok', 'warn', 'err', 'muted']
+const SERIES_TONES: readonly ChartTone[] = ['accent', 'ok', 'warn', 'err']
 export const seriesToneByIndex = (index: number): ChartTone => SERIES_TONES[index % SERIES_TONES.length]!
 
 export interface ChartTruncation { shown: number; total: number; kind: 'rows' | 'series' | 'cells' }
