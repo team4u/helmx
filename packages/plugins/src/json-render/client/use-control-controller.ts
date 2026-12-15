@@ -25,8 +25,11 @@ export interface ControlController<T> {
   readonly readOnly: boolean
   readonly bindKey: string | undefined
   readonly bindError: string | undefined
-  /** Apply a user gesture. Handles optimistic update, bind write, action dispatch, rollback and error surfacing. */
-  commit(next: T, action: unknown, buildScope: (value: T) => EvalScope): void
+  /**
+   * Apply a user gesture. Handles optimistic update, bind write, action dispatch, rollback and error surfacing.
+   * `toState` converts the control value into the shape stored under the bind key (defaults to the value itself).
+   */
+  commit(next: T, action: unknown, buildScope: (value: T) => EvalScope, toState?: (value: T) => unknown): void
   retry(): void
   clearError(): void
 }
@@ -89,7 +92,7 @@ export function useControlController<T>(options: Options<T>): ControlController<
   const readOnly = isContextReadOnly(ctx)
   const shown = optimistic !== undefined ? optimistic : bound.value
 
-  const commit = useCallback((next: T, action: unknown, buildScope: (value: T) => EvalScope) => {
+  const commit = useCallback((next: T, action: unknown, buildScope: (value: T) => EvalScope, toState?: (value: T) => unknown) => {
     if (readOnly) {
       ctx.notify?.(jrCopy('previewReadonly', ctx.locale), 'info')
       return
@@ -101,7 +104,7 @@ export function useControlController<T>(options: Options<T>): ControlController<
     ctx.clearActionError?.(pendingKey)
     if (bound.bindKey !== undefined && ctx.setState !== undefined) {
       // Bind-only write is the whole effect when there is no action; a rejected key surfaces as a diagnostic.
-      const accepted = ctx.setState(bound.bindKey, next)
+      const accepted = ctx.setState(bound.bindKey, toState !== undefined ? toState(next) : next)
       if (!accepted) setBindWriteRejected(true)
     }
     if (action === undefined) {

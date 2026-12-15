@@ -75,7 +75,9 @@ const NUMBER_MESSAGES = (ctx: SpecRenderContext) => ({
 export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const label = propStr(node, ctx, 'label')
   const secret = bool(evalProp(node, ctx, 'secret'))
-  const inputType = propStr(node, ctx, 'type', 'text') === 'number' ? 'number' : 'text'
+  // `type` doubles as the component-name alias in tree shorthand (stripped by the normalizer), so the
+  // numeric input is declared with the unambiguous `inputType: 'number'` prop.
+  const inputType = propStr(node, ctx, 'inputType') === 'number' ? 'number' : 'text'
   const numeric: NumericInputSpec | undefined = inputType === 'number'
     ? {
         min: numOrUndef(evalProp(node, ctx, 'min')), max: numOrUndef(evalProp(node, ctx, 'max')),
@@ -246,13 +248,13 @@ export const CheckboxGroupImpl = withVisible(function CheckboxGroupImpl({ node, 
     if (checked) next.add(value); else next.delete(value)
     setDraft(next)
     if (submitMode === 'change' && action !== undefined) {
-      gate(() => controller.commit(next, action, (v) => ({ ...ctx.scope, $value: Array.from(v) })))
+      gate(() => controller.commit(next, action, (v) => ({ ...ctx.scope, $value: Array.from(v) }), (v) => Array.from(v)))
     }
   }
   const apply = (): void => {
     if (controller.pending || controller.readOnly || action === undefined) return
     gate(() => {
-      controller.commit(draft, action, (v) => ({ ...ctx.scope, $value: Array.from(v) }))
+      controller.commit(draft, action, (v) => ({ ...ctx.scope, $value: Array.from(v) }), (v) => Array.from(v))
       setApplied(true)
     })
   }
