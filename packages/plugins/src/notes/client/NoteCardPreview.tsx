@@ -5,8 +5,9 @@
  * - Renders GFM tables, lists, task items, blockquotes, fenced code blocks,
  *   headings, and inline formatting cleanly without mounting heavy interactive
  *   controls (`<a>`, `<button>`, `tabIndex`, `ResizeObserver`, or diagram engines);
- * - Uses pure CSS pixel-stop `mask-image` fade so short cards stay 100% crisp
- *   while overflowing cards fade smoothly into the card ceiling.
+ * - Uses a pure CSS `::after` bottom fade overlay (positioned at `132px`) instead of
+ *   `mask-image` so text stays on the main subpixel-antialiased layer while overflowing
+ *   cards still fade smoothly into the card background.
  *
  * Fast Refresh compliant: exports only React components and TS types.
  */
