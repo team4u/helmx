@@ -21,9 +21,9 @@ import { resolveScreenTargetMeta } from './context-references.js'
 import { useConversationVisibility } from './conversation-visibility-context.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import {
-  allocateHeadingSlug, encodeHeadingSlugSeed, extractBlockHeadingStats, isGithubAlertType,
+  allocateHeadingSlug, encodeHeadingSlugSeed, extractBlockHeadingStats, isFencedCodeBlockClosed, isGithubAlertType,
   remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs,
-  splitStreamingMarkdownBlocks, type BlockHeadingStats, type GithubAlertType,
+  splitStreamingMarkdownBlocks, type BlockHeadingStats, type GithubAlertType, type MarkdownNodePosition,
 } from './markdown-model.js'
 import { useKeepAliveBlobUrl, useOpenWorkspaceFile } from './preview-blob-hooks.js'
 import { StandardCodeBlock } from './StandardCodeBlock.js'
@@ -48,6 +48,10 @@ const EXPLICIT_IMAGE_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/
 const SAFE_MEDIA_PREFIXES = ['blob:', 'data:image/', 'data:audio/', 'data:video/', 'https://', 'http://'] as const
 
 const DeferWorkspaceMediaContext = createContext(false)
+/** 当前流式分块的原文：`pre` 组件据此判定围栏代码块是否已闭合（仅末块非空）。 */
+const StreamingBlockSourceContext = createContext('')
+/** 所属助手输出已中断：经 Context 传递而非 components 依赖，避免流式→中断切换时重建 `pre` 组件导致子树重挂载。 */
+const InterruptedContext = createContext(false)
 const InsideMarkdownLinkContext = createContext(false)
 
 function buildRemarkPlugins(breaks: boolean, headingOffset?: number, slugSeed = ''): Options['remarkPlugins'] {
@@ -139,6 +143,47 @@ function resolveInlineLinkDescriptor(href: string | undefined, wsCtx: Parameters
   const trimmed = typeof href === 'string' ? href.trim() : ''
   const safeHref = trimmed === '' ? '' : defaultUrlTransform(trimmed)
   return safeHref === '' ? { kind: 'empty' } : { kind: 'link', safeHref }
+}
+
+/** 围栏未闭合 = 该块仍在流式生成或所属输出已中断；闭合块两者皆为 undefined，交给普通渲染路径。 */
+export function resolveCodeBlockFlow(blockSource: string, position: MarkdownNodePosition | undefined, streaming: boolean, interrupted: boolean): { streaming: boolean; interrupted: boolean } {
+  if (position === undefined || isFencedCodeBlockClosed(blockSource, position)) return { streaming: false, interrupted: false }
+  return { streaming, interrupted: interrupted && !streaming }
+}
+
+interface MarkdownCodeBlockPreProps {
+  node?: unknown
+  children?: ReactNode
+  conversationId?: number
+}
+
+/** 懒挂载的围栏代码块：流式末块按围栏闭合状态把 streaming / interrupted 交给扩展渲染器。 */
+function MarkdownCodeBlockPre({ node, children, conversationId }: MarkdownCodeBlockPreProps): ReactNode {
+  const streamingTail = useContext(DeferWorkspaceMediaContext)
+  const blockSource = useContext(StreamingBlockSourceContext)
+  const interrupted = useContext(InterruptedContext)
+  const block = extractCodeBlock(node)
+  if (block === null) return <pre tabIndex={0} className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
+  const position = (node as { position?: MarkdownNodePosition } | null)?.position
+  const flow = resolveCodeBlockFlow(blockSource, position, streamingTail, interrupted)
+  const estimatedHeight = Math.min(420, Math.max(72, block.code.split('\n').length * 20 + 40))
+  return (
+    <LazyMount
+      minHeight={estimatedHeight}
+      scrollRootSelector=".timeline-scroll"
+      fallback={
+        <div className="code-block-wrap">
+          <div className="code-block-header"><span>{block.language || 'text'}</span></div>
+          <pre tabIndex={0} className="code-block-pre selectable"><code>{block.code}</code></pre>
+        </div>
+      }
+    >
+      <CodeBlockRenderer
+        language={block.language} code={block.code} conversationId={conversationId} disableAutoFold={streamingTail}
+        streaming={flow.streaming} interrupted={flow.interrupted}
+      />
+    </LazyMount>
+  )
 }
 
 export function CodeBlockView({ code, language, showLineNumbers, highlightLines }: {
@@ -452,15 +497,17 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
 }): ReactNode {
   return (
     <DeferWorkspaceMediaContext.Provider value={deferMediaFetch}>
-      <Markdown remarkPlugins={buildRemarkPlugins(breaks, headingOffset, slugSeed)} urlTransform={passthroughMarkdownUrl} components={components}>
-        {block}
-      </Markdown>
+      <StreamingBlockSourceContext.Provider value={block}>
+        <Markdown remarkPlugins={buildRemarkPlugins(breaks, headingOffset, slugSeed)} urlTransform={passthroughMarkdownUrl} components={components}>
+          {block}
+        </Markdown>
+      </StreamingBlockSourceContext.Provider>
     </DeferWorkspaceMediaContext.Provider>
   )
 })
 
 export const MarkdownView = memo(function MarkdownView({
-  text, conversationId, streaming, breaks, workspaceBaseDir, className, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
+  text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
 }: MarkdownViewProps): ReactNode {
   const { openArtifactPreview } = useStoreActions()
   const openFile = useOpenWorkspaceFile()
@@ -472,7 +519,6 @@ export const MarkdownView = memo(function MarkdownView({
   const resolveImageRef = useRef(resolveImage); resolveImageRef.current = resolveImage
   const beforeAnchorJump = useBeforeAnchorJump()
   const beforeAnchorJumpRef = useRef(beforeAnchorJump); beforeAnchorJumpRef.current = beforeAnchorJump
-  const streamingTail = useContext(DeferWorkspaceMediaContext)
   const hasResolveImage = resolveImage !== undefined
   const rootClass = className ? `msg-ai-body ${className}` : 'msg-ai-body'
 
@@ -488,25 +534,7 @@ export const MarkdownView = memo(function MarkdownView({
     }
 
     return {
-      pre: ({ children, node }) => {
-        const block = extractCodeBlock(node)
-        if (block === null) return <pre tabIndex={0} className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
-        const estimatedHeight = Math.min(420, Math.max(72, block.code.split('\n').length * 20 + 40))
-        return (
-          <LazyMount
-            minHeight={estimatedHeight}
-            scrollRootSelector=".timeline-scroll"
-            fallback={
-              <div className="code-block-wrap">
-                <div className="code-block-header"><span>{block.language || 'text'}</span></div>
-                <pre tabIndex={0} className="code-block-pre selectable"><code>{block.code}</code></pre>
-              </div>
-            }
-          >
-            <CodeBlockRenderer language={block.language} code={block.code} conversationId={conversationId} disableAutoFold={streamingTail} />
-          </LazyMount>
-        )
-      },
+      pre: (props) => <MarkdownCodeBlockPre {...props} conversationId={conversationId} />,
       blockquote: ({ children, ...rest }) => {
         const rawAlert = (rest as Record<string, unknown>)['data-alert']
         if (!isGithubAlertType(rawAlert)) return <blockquote>{children}</blockquote>
@@ -617,7 +645,9 @@ export const MarkdownView = memo(function MarkdownView({
   const lastSplitTextRef = useRef<string | null>(null)
   const headingCacheRef = useRef<Map<string, BlockHeadingStats> | null>(null)
   const lastSplitText = lastSplitTextRef.current
-  const useBlocks = streaming === true || (lastSplitText !== null && (text.startsWith(lastSplitText) || lastSplitText.startsWith(text)))
+  // 中断输出也走分块路径：只有分块渲染才能把块原文交给 `pre` 判定围栏是否闭合。
+  const isInterrupted = interrupted === true
+  const useBlocks = streaming === true || isInterrupted || (lastSplitText !== null && (text.startsWith(lastSplitText) || lastSplitText.startsWith(text)))
 
   if (!useBlocks) {
     lastSplitTextRef.current = null
@@ -625,6 +655,7 @@ export const MarkdownView = memo(function MarkdownView({
     const frontmatter = extractMarkdownFrontmatter(text)
     const bodyText = frontmatter !== null ? frontmatter.body : text
     return (
+      <InterruptedContext.Provider value={isInterrupted}>
       <div className={rootClass}>
         {frontmatter !== null && frontmatter.fields.length > 0 ? (
           <MarkdownFrontmatterCard fields={frontmatter.fields} title={frontmatterTitle ?? t('conv.preview.metadataHeading')} variant={frontmatterVariant} />
@@ -635,6 +666,7 @@ export const MarkdownView = memo(function MarkdownView({
           </Markdown>
         ) : null}
       </div>
+      </InterruptedContext.Provider>
     )
   }
 
@@ -663,6 +695,7 @@ export const MarkdownView = memo(function MarkdownView({
   for (const source of headingCache.keys()) if (!liveSources.has(source)) headingCache.delete(source)
 
   return (
+    <InterruptedContext.Provider value={isInterrupted}>
     <div className={rootClass}>
       {blocks.map((block, index) => (
         <Fragment key={index}>
@@ -678,5 +711,6 @@ export const MarkdownView = memo(function MarkdownView({
         </Fragment>
       ))}
     </div>
+    </InterruptedContext.Provider>
   )
 })

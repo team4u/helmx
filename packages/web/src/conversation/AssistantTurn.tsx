@@ -290,7 +290,7 @@ function AssistantTurnContent({
       <div className="msg-ai-block">
         {renderBlocks.map((block) =>
           block.kind === 'text' ? (
-            <MarkdownView key={block.key} text={block.text} conversationId={conversation.id} streaming={turn.live && block.segmentIndex === lastTextSegIndex} />
+            <MarkdownView key={block.key} text={block.text} conversationId={conversation.id} streaming={turn.live && block.segmentIndex === lastTextSegIndex} interrupted={turn.interrupted === true && block.segmentIndex === lastTextSegIndex} />
           ) : block.kind === 'step-group' ? (
             <StepGroup key={block.key} steps={block.segment.steps} active={block.segment.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} />
           ) : block.kind === 'tool-batch' ? (
