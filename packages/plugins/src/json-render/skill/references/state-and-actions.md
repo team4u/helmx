@@ -43,7 +43,7 @@ Snapshot-to-result bridging: seed `result` with the same shape the refresh actio
 
 The value of an `action` field is exactly one directive object (not an array):
 
-1. **Plugin action**: `{ "type": "helmx:action", "pluginId": "<pluginId>", "actionId": "<actionId>", "input": {}, "resultKey?": "<key>" }`. Pass `pluginId` explicitly in chat blocks (e.g. `builtin:triggers`, `core:nodes`); look up the action catalog and schema first (`helmx actions list --json`, or `run_action({ actionId, describe: true })` -- the catalog now also shows each action's `readOnly`). With `resultKey`, the output is written to `$result.<key>`. A plain button runs the action normally; only the root `refresh` click adds `intent: 'query'`, and there is no spec field that can request or fake that intent. The transport parses `?intent=` strictly: absent means a normal call, exactly one `query` means a query, and an empty value, a duplicate, or any other word is rejected with `400` before the handler runs.
+1. **Plugin action**: `{ "type": "helmx:action", "pluginId": "<pluginId>", "actionId": "<actionId>", "input": {}, "resultKey?": "<key>" }`. Pass `pluginId` explicitly in chat blocks (e.g. `builtin:triggers`, `core:nodes`); look up the action catalog and schema first (`helmx actions list --json`, or `run_action({ actionId, describe: true })` -- the catalog now also shows each action's `readOnly`). With `resultKey`, the output is written to `$result.<key>`. A plain button runs the action normally; only the root `refresh` click adds `intent: 'query'`, and there is no spec field that can request or fake that intent. The transport parses `?intent=` strictly: absent means a normal call, exactly one `query` means a query, and an empty value (`?intent=` / `?intent`), a duplicate in any order, or any other word (`Query`, `mutation`, `1`...) is rejected with `400` before the handler runs. The parameter name is case-sensitive (`?INTENT=query` is an unrelated parameter and takes the normal path), and `intent` inside the request body is rejected by the strict input schema -- it is a transport control, never action input. Clients calling `callAction(..., { intent: 'query' })` always produce a valid URL; these rules matter for hand-written HTTP (`curl`).
 2. **Open a target**: `{ "type": "helmx:open", "target": "conversation:<id>" | "screen:<pluginId>/<screenId>" | "artifact:<id>", "split": true }`. `split: true` opens the conversation/screen in the right stage. Artifacts can also be inlined in reply bodies via `[filename](artifact:<id>)`.
 3. **Send input**: `{ "type": "helmx:send", "target": "current", "text": "...", "whenBusy?": "steer" | "followUp" | "reject" }` (submitted with human origin). Omit `target` or write `"current"` for the current conversation. An explicit `target` expression that evaluates to nothing is an error -- it never falls back to the current conversation.
 4. **Set state**: `{ "type": "state:set", "key": "<name>", "value": <any | expression> }`. `value` is evaluated in the current scope; a whole-expression string (`"{$category}"`) keeps the raw type.
@@ -70,6 +70,17 @@ Local directives (`state:set`, `state:reset`, `data:export`) are handled by the 
 ## Formats
 
 `format` on `MetricCard`, `Table` columns and summary rows, charts, and export columns: `text | number | integer | currency | percent | date | datetime | bytes | duration | compact`, with optional `decimals`, `prefix`/`suffix`, and `currency` (ISO code or verbatim symbol; `unit` is an alias). One shared implementation serves tables, charts, metrics, and exports; see `components.md` > Formats for the exact rules. Invalid or missing input renders a placeholder, never `NaN`.
+
+## What `validate_spec` says about a refresh
+
+`validate_spec` reads the real action catalog and gives **advisory** feedback on the root `refresh` (the server gate stays authoritative and a spec cannot self-certify):
+
+- refresh target declared `readOnly: true` (today: `core:nodes.list`) -- no issue.
+- target not read-only -- `warning` `action_not_read_only @ /refresh/actionId` (`ok` stays `true`): the runtime will send `intent: 'query'` and the server refuses with `403 action_not_read_only`.
+- target not registered / `pluginId` missing -- `warning` `path_not_found` (the catalog cannot be consulted without an explicit `pluginId:actionId`).
+- `checkActions: false` -- pure structural check: no existence, internal, or readOnly feedback at all.
+
+Plain `helmx:action` buttons are never flagged for readOnly; only the root `refresh` is.
 
 ## Error handling
 
