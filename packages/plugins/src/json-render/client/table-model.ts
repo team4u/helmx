@@ -1,6 +1,15 @@
 /** Pure Table model for builtin:json-render: limits, column/row normalization, sorting, filtering, paging, summary and export serialization (no React). */
 import type { HelmxLocale } from '@helmx/ui'
-import { evaluateSpecValue } from './evaluator.ts'
+import { evaluateSpecValue, isSafeStateKey } from './evaluator.ts'
+import { formatSpecValue, isSpecValueFormat, type SpecValueFormat } from './data-format.ts'
+import { serializeExport, EXPORT_FORMATS, type ExportFormat } from './data-export.ts'
+
+/** Single formatting enum shared with charts / MetricCard / export / validate_spec (data-contract.ts). */
+export type CellFormat = SpecValueFormat
+export type { ExportFormat }
+
+// Single source: evaluator.ts (re-exported so table.tsx keeps its import path).
+export { isSafeStateKey }
 
 export const MAX_TABLE_ROWS = 500
 export const MAX_TABLE_COLUMNS = 32
@@ -12,17 +21,13 @@ export const MAX_PAGE_SIZE = 200
 const MAX_SUMMARY_ROWS = 8
 export const MAX_BATCH_ACTIONS = 8
 
-export type CellFormat = 'number' | 'currency' | 'percent' | 'date' | 'bytes' | 'duration' | 'compact' | 'text'
 export type SortOrder = 'asc' | 'desc'
 export type BadgeTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'err'
 export type AggKind = 'sum' | 'avg' | 'count' | 'min' | 'max'
 export type FilterOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in'
-export type ExportFormat = 'csv' | 'json' | 'markdown'
 
-const CELL_FORMATS = new Set<string>(['number', 'currency', 'percent', 'date', 'bytes', 'duration', 'compact', 'text'])
 const AGG_KINDS = new Set<string>(['sum', 'avg', 'count', 'min', 'max'])
 const FILTER_OPS = new Set<string>(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in'])
-const EXPORT_FORMATS = new Set<string>(['csv', 'json', 'markdown'])
 const ALL_FILTER_SENTINELS = new Set<string>(['*', 'all', 'All', 'ALL', 'any', ''])
 const BADGE_TONES = new Set<string>(['neutral', 'accent', 'ok', 'warn', 'err'])
 
@@ -51,8 +56,6 @@ const asRecord = (v: unknown): Record<string, unknown> | null =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : fallback)
 
-const SAFE_KEY_RE = /^[A-Za-z_][\w-]{0,63}$/
-export const isSafeStateKey = (key: string): boolean => SAFE_KEY_RE.test(key) && key !== '__proto__' && key !== 'constructor' && key !== 'prototype'
 
 /** Read a possibly nested `a.b` path from a row, own-properties only. */
 export function readRowPath(row: Record<string, unknown>, path: string): unknown {
@@ -73,8 +76,8 @@ export function readRowPath(row: Record<string, unknown>, path: string): unknown
   return current
 }
 
-export const isCellFormat = (v: unknown): v is CellFormat => typeof v === 'string' && CELL_FORMATS.has(v)
-export const isExportFormat = (v: unknown): v is ExportFormat => typeof v === 'string' && EXPORT_FORMATS.has(v)
+export const isCellFormat = (v: unknown): v is CellFormat => isSpecValueFormat(v)
+export const isExportFormat = (v: unknown): v is ExportFormat => (EXPORT_FORMATS as readonly string[]).includes(String(v))
 
 const parseWidth = (v: unknown): string | undefined => {
   if (typeof v === 'number' && Number.isFinite(v) && v > 0) return `${Math.min(600, Math.round(v))}px`
@@ -155,8 +158,15 @@ export function parseRows(raw: unknown, locale: HelmxLocale): { rows: Record<str
   return { rows: objects.slice(0, MAX_TABLE_ROWS), total: objects.length, notices }
 }
 
-/** Resolve a stable row key: `rowKey` field when present and unique, else `id`, `key`, else index. Duplicates fall back to indices (flagged) so keys stay unique. */
-export function resolveRowKeys(rows: Record<string, unknown>[], rowKeyProp: unknown): { keys: string[]; duplicate: boolean } {
+export interface RowKeys { keys: string[]; stable: boolean; duplicate: boolean }
+
+/**
+ * Resolve a stable row key: `rowKey` field when present and unique, else `id`, `key`, else positional index.
+ * `stable` is false whenever keys are index-derived (no field / all missing / requested field missing on a row),
+ * so the table can drop selection/expansion/action feedback on dataset change instead of acting on the wrong row.
+ * `duplicate` is true when a key field was requested (explicitly or by default) but its values collided.
+ */
+export function resolveRowKeys(rows: Record<string, unknown>[], rowKeyProp: unknown): RowKeys {
   const preferred = typeof rowKeyProp === 'string' && rowKeyProp.trim() !== '' ? rowKeyProp.trim() : undefined
   const candidates = preferred ? [preferred] : ['id', 'key']
   for (const field of candidates) {
@@ -167,13 +177,10 @@ export function resolveRowKeys(rows: Record<string, unknown>[], rowKeyProp: unkn
       if (v === undefined || v === null || typeof v === 'object') { usable = false; break }
       keys.push(String(v))
     }
-    if (usable && new Set(keys).size === keys.length) return { keys, duplicate: false }
-    if (usable && keys.length > 1) return { keys: rows.map((_, i) => String(i)), duplicate: true }
+    if (usable && new Set(keys).size === keys.length) return { keys, stable: true, duplicate: false }
+    if (usable && keys.length > 1) return { keys: rows.map((_, i) => String(i)), stable: false, duplicate: true }
   }
-  if (preferred) {
-    return { keys: rows.map((_, i) => String(i)), duplicate: true }
-  }
-  return { keys: rows.map((_, i) => String(i)), duplicate: false }
+  return { keys: rows.map((_, i) => String(i)), stable: false, duplicate: preferred !== undefined }
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
@@ -234,17 +241,21 @@ const compareText = (a: string, b: string, locale: HelmxLocale): number => {
   return collator.compare(a, b)
 }
 
-const SEARCHABLE_FORMATS: ReadonlySet<CellFormat> = new Set<CellFormat>(['text', 'number', 'currency', 'date'])
+const SEARCHABLE_FORMATS: ReadonlySet<CellFormat> = new Set<CellFormat>(['text', 'number', 'currency', 'date', 'integer', 'datetime'])
 
-/** Case-insensitive, diacritic-free substring match over formatted cell text (or raw values when no columns). */
+/**
+ * Case-insensitive substring match over both the formatted display text and the raw value, so a user can type
+ * either what they see (`$1,200.00`) or the underlying data (`1200`, an ISO date `2026-12-01`) and still hit the row.
+ */
 export function matchesSearch(row: Record<string, unknown>, query: string, keys: Array<{ key: string; format: CellFormat }>): boolean {
   const q = query.trim().toLowerCase()
   if (q === '') return true
-  const haystack = keys.map(({ key, format }) => {
+  const haystack = keys.flatMap(({ key, format }) => {
     const v = readRowPath(row, key)
-    if (v === undefined || v === null) return ''
-    if (SEARCHABLE_FORMATS.has(format) || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return formatCellForSearch(v, format).toLowerCase()
-    return JSON.stringify(v).toLowerCase()
+    if (v === undefined || v === null) return []
+    const raw = typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v).toLowerCase() : JSON.stringify(v).toLowerCase()
+    if (SEARCHABLE_FORMATS.has(format)) return [raw, formatCellForSearch(v, format).toLowerCase()]
+    return [raw]
   })
   return haystack.some((text) => text.includes(q))
 }
@@ -407,30 +418,27 @@ export function parseFilters(raw: unknown, columns: ColumnSpec[]): Map<string, F
   return out
 }
 
-export function csvEscape(value: string): string {
-  const needsQuote = /[",\r\n]/.test(value)
-  const guarded = /^[=+\-@\t\r]/.test(value) ? `'${value}` : guardedValue(value)
-  return needsQuote ? `"${guarded.replace(/"/g, '""')}"` : guarded
-}
-const guardedValue = (v: string): string => (/^\s*[=+\-@]/.test(v) ? `'${v}` : v)
+/* ------------------------------- export ---------------------------------- */
 
-/** Serialize rows for export: csv (formula-injection guarded, BOM for Excel), json (array of objects), markdown table. */
+/**
+ * Serialize the (already filtered + sorted) rows for copy/export through the shared `data-export.ts`
+ * (CSV formula-injection guard for untrusted strings, genuine finite numbers kept computable, BOM, budgets).
+ * Rows are projected by column first so nested paths (`meta.region`) and column labels become plain keys.
+ */
 export function serializeTableRows(
   rows: Record<string, unknown>[],
   columns: Array<{ key: string; label: string; format: CellFormat; decimals: number | undefined }>,
   format: ExportFormat,
   locale: HelmxLocale,
+  title?: string,
 ): string {
-  if (format === 'json') return JSON.stringify(projectRows(rows, columns), null, 2)
-  if (format === 'markdown') {
-    const header = `| ${columns.map((c) => c.label.replace(/\|/g, '\\|')).join(' | ')} |`
-    const sep = `| ${columns.map((c) => (c.format === 'text' ? '---' : '---:')).join(' | ')} |`
-    const body = rows.map((row) => `| ${columns.map((c) => serializeCell(row, c, locale).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')).join(' | ')} |`)
-    return [header, sep, ...body].join('\n')
-  }
-  const header = columns.map((c) => csvEscape(c.label)).join(',')
-  const body = rows.map((row) => columns.map((c) => csvEscape(serializeCell(row, c, locale))).join(','))
-  return `\uFEFF${[header, ...body].join('\r\n')}`
+  const projected = rows.map((row) => Object.fromEntries(columns.map((c) => [c.label || c.key, readRowPath(row, c.key)])))
+  return serializeExport(projected, {
+    format,
+    locale,
+    columns: columns.map((c) => ({ key: c.label || c.key, ...(c.format !== 'text' ? { format: c.format } : {}), ...(c.decimals !== undefined ? { decimals: c.decimals } : {}) })),
+    ...(title !== undefined ? { title } : {}),
+  }).text
 }
 
 /** JSON export keeps raw typed values (no formatting) so downstream tools can consume numbers. */
@@ -438,103 +446,25 @@ export function projectRows(rows: Record<string, unknown>[], columns: Array<{ ke
   return rows.map((row) => Object.fromEntries(columns.map((c) => [c.label || c.key, readRowPath(row, c.key)])))
 }
 
-const serializeCell = (row: Record<string, unknown>, column: { key: string; format: CellFormat; decimals: number | undefined }, locale: HelmxLocale): string => {
-  const v = readRowPath(row, column.key)
-  if (v === undefined || v === null) return ''
-  if (column.format === 'text') return typeof v === 'string' ? v : JSON.stringify(v) ?? String(v)
-  return formatCellForSearch(v, column.format, locale, column.decimals)
-}
-
 /* ------------------------------- formatting ------------------------------- */
 
-export type FormatCellOptions = { decimals?: number; locale?: HelmxLocale; unit?: string }
-export type FormatCellFn = (value: unknown, format: CellFormat, opts?: FormatCellOptions) => string
-let formatCellImpl: FormatCellFn = defaultFormatCell
+export type FormatCellOptions = { decimals?: number; locale?: HelmxLocale; unit?: string; prefix?: string; suffix?: string; currency?: string }
 
-/** Swap in @data's shared formatter (same signature); falls back to the built-in one until wired. */
-export function registerFormatCell(fn: FormatCellFn): void { formatCellImpl = fn }
-
+/** Display formatting for table cells/search/enum labels: delegates to the shared `data-format.ts` (no local formatter). */
 export function formatCellForSearch(value: unknown, format: CellFormat, locale: HelmxLocale = 'en', decimals?: number): string {
-  return formatCellImpl(value, format, { locale, decimals })
-}
-
-const digitGroup = (n: number, locale: HelmxLocale, decimals: number): string =>
-  n.toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
-const roundTo = (n: number, decimals: number): number => Math.round(n * 10 ** decimals) / 10 ** decimals
-
-export function defaultFormatCell(value: unknown, format: CellFormat, opts: FormatCellOptions = {}): string {
-  const locale = opts.locale ?? 'en'
-  const raw = value
-  if (raw === undefined || raw === null) return '—'
-  const n = toNumber(raw)
-  const decimals = opts.decimals ?? (format === 'percent' ? 1 : 2)
-  switch (format) {
-    case 'number': case 'compact': {
-      if (Number.isNaN(n)) return typeof raw === 'string' ? raw : String(raw)
-      if (format === 'compact') return compactNumber(n, locale)
-      return digitGroup(n, locale, decimals)
-    }
-    case 'currency': {
-      if (Number.isNaN(n)) return typeof raw === 'string' ? raw : String(raw)
-      const abs = Math.abs(n)
-      const body = abs >= 1e12 ? `${digitGroup(n / 1e12, locale, decimals)}T` : abs >= 1e9 ? `${digitGroup(n / 1e9, locale, decimals)}B` : abs >= 1e6 ? `${digitGroup(n / 1e6, locale, decimals)}M` : digitGroup(n, locale, decimals)
-      return `${opts.unit ?? '¥'}${body}`
-    }
-    case 'percent': {
-      if (Number.isNaN(n)) return typeof raw === 'string' ? raw : String(raw)
-      const pct = typeof raw === 'string' && raw.trim().endsWith('%') ? n : n * 100
-      return `${digitGroup(pct, locale, decimals)}%`
-    }
-    case 'date': {
-      const ms = toDateMs(raw)
-      if (Number.isNaN(ms)) return typeof raw === 'string' ? raw : String(raw)
-      return formatDateMs(ms, locale)
-    }
-    case 'bytes': {
-      if (Number.isNaN(n) || n < 0) return typeof raw === 'string' ? raw : String(raw)
-      if (n < 1024) return `${Math.round(n)} B`
-      const units = ['KiB', 'MiB', 'GiB', 'TiB']
-      let value = n
-      let unit = 'B'
-      for (const u of units) {
-        if (value < 1024) break
-        value /= 1024
-        unit = u
-      }
-      return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${unit}`
-    }
-    case 'duration': {
-      if (Number.isNaN(n) || n < 0) return typeof raw === 'string' ? raw : String(raw)
-      return formatDurationMsLocal(n)
-    }
-    default: {
-      return typeof raw === 'string' ? raw : typeof raw === 'number' || typeof raw === 'boolean' ? String(raw) : JSON.stringify(raw) ?? '—'
-    }
+  if (format === 'text') {
+    // Display semantics for `text` cells: missing -> em dash, null -> literal, scalars as-is, objects JSON-encoded.
+    if (value === undefined) return '—'
+    if (value === null) return 'null'
+    if (typeof value === 'string') return value
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+    try { return JSON.stringify(value) ?? '—' } catch { return String(value) }
   }
-}
-
-const compactNumber = (n: number, locale: HelmxLocale): string => {
-  const abs = Math.abs(n)
-  if (abs >= 1e9) return `${roundTo(n / 1e9, 1)}${locale === 'zh-CN' ? '十亿' : 'B'}`
-  if (abs >= 1e6) return `${roundTo(n / 1e6, 1)}${locale === 'zh-CN' ? '百万' : 'M'}`
-  if (abs >= 1e3) return `${roundTo(n / 1e3, 1)}${locale === 'zh-CN' ? '千' : 'K'}`
-  return String(n)
+  return formatSpecValue(value, { format, locale, ...(decimals !== undefined ? { decimals } : {}) })
 }
 
 export function formatDateMs(ms: number, locale: HelmxLocale, withTime = true): string {
-  const d = new Date(ms)
-  const pad = (x: number) => String(x).padStart(2, '0')
-  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  if (!withTime) return date
-  return `${date} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-export function formatDurationMsLocal(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)}ms`
-  if (ms < 59_950) return `${(ms / 1000).toFixed(1)}s`
-  const total = Math.round(ms / 1000)
-  if (total < 3600) return `${Math.floor(total / 60)}m${total % 60}s`
-  return `${Math.floor(total / 3600)}h${Math.floor((total % 3600) / 60)}m`
+  return formatSpecValue(ms, { format: withTime ? 'datetime' : 'date', locale })
 }
 
 /** Infer a Badge tone from a status-like value (ok/err/warn/neutral). */
