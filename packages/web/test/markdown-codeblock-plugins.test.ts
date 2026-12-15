@@ -159,16 +159,8 @@ test('CodeBlockRenderer：加载失败显式诊断、clientHashes O(1) 缓存命
           })
           await rerender(e(HostStoreProviders, { value: readyStore }, e(CodeBlockRenderer, { language: 'ready-lang', code: 'body', conversationId: 9, chrome: 'embedded', readOnlyPreview: true })))
           assert.equal(host.querySelector('.emb-ready-probe')?.textContent, 'embedded:true')
-          assert.deepEqual(received[0], {
-            language: 'ready-lang',
-            code: 'body',
-            conversationId: 9,
-            chrome: 'embedded',
-            readOnlyPreview: true,
-            // 宿主仅在围栏未闭合时给出流式/中断标志；闭合块两者皆缺省
-            streaming: undefined,
-            interrupted: undefined,
-          })
+          // 宿主仅在围栏未闭合时给出流式/中断标志；闭合块两者皆缺省（键存在、值为 undefined）
+          assert.deepEqual(received[0], { language: 'ready-lang', code: 'body', conversationId: 9, chrome: 'embedded', readOnlyPreview: true, streaming: undefined, interrupted: undefined })
         },
       )
     })
