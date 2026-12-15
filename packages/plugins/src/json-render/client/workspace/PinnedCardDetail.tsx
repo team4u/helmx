@@ -28,6 +28,9 @@ export function PinnedCardDetail({ entry, conversationId, onBack, onSaveParams }
       return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
     } catch { return null }
   }, [entry.code])
+  // Stable identity per entry: `JsonCardView` reads `initialState` once at mount, so a fresh object every
+  // render would only churn its memoised initial scope without ever re-applying the params.
+  const initialState = useMemo(() => ({ ...entry.params }), [entry.params])
   const normalized = useMemo(() => (spec === null ? null : normalizeSpec(spec, locale)), [spec, locale])
 
   const header = (
@@ -51,12 +54,15 @@ export function PinnedCardDetail({ entry, conversationId, onBack, onSaveParams }
   if (spec === null || normalized === null) {
     body = <pre className="jr-shell-pre selectable" tabIndex={0}><code>{entry.code}</code></pre>
   } else if (normalized.degraded) {
-    body = <JsonCardView spec={spec} code={entry.code} conversationId={conversationId} chrome="embedded" initialState={{ ...entry.params }} />
+    body = <JsonCardView key={entry.id} spec={spec} code={entry.code} conversationId={conversationId} chrome="embedded" initialState={initialState} />
   } else {
     body = (
       <JsonCardView
+        // Keyed by entry so switching the open pinned card remounts the runtime: `$state` / `$result` /
+        // refresh state of the previous card must never bleed into the next one (same class as #275).
+        key={entry.id}
         spec={spec} code={entry.code} conversationId={conversationId} chrome="embedded"
-        initialState={{ ...entry.params }}
+        initialState={initialState}
         onStateChange={(state) => { latestStateRef.current = state }}
       />
     )

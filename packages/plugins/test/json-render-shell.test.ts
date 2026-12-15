@@ -312,6 +312,39 @@ test('refresh: button appears only for a root refresh directive (helmx:action + 
   assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') === null, 'send-based refresh is rejected (#38): no button')
 })
 
+test('refresh control is discarded when the card degrades (spec switch): no stale button, no stale handle', async (t) => {
+  const local = makeMemoryStorage()
+  const uiStore = new HelmxUi.UiStateStore({ localStorage: local, sessionStorage: makeMemoryStorage(), autoBindUnload: false })
+  const { container, root } = mountRoot(t)
+  const actions: typeof actionCalls = []
+  const withRefresh = JSON.stringify({
+    component: 'Stack', title: 'Quota',
+    refresh: { type: 'helmx:action', pluginId: 'builtin:nodes', actionId: 'quota', input: { node: 'local' }, resultKey: 'quota' },
+    children: [{ component: 'Text', text: 'x' }],
+  })
+  renderCodeBlock(root, { language: 'ui', code: withRefresh }, 42, uiStore, actions)
+  assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') !== null, 'refresh shown for the valid spec')
+
+  // Same mounted instance, now a root that normalizes to a degraded node (invalid refresh directive).
+  const degraded = JSON.stringify({ component: 'Text', text: 'x', refresh: { type: 'helmx:send', text: 'nope' } })
+  renderCodeBlock(root, { language: 'ui', code: degraded }, 42, uiStore, actions)
+  assert.ok(container.querySelector('.callout-warn') !== null, 'degraded root renders the diagnostic callout')
+  assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') === null, 'no stale refresh button from the previous spec (#275)')
+
+  // Degraded -> valid again re-publishes a fresh control bound to the *new* card's handle.
+  const withRefresh2 = JSON.stringify({
+    component: 'Stack', title: 'Quota 2',
+    refresh: { type: 'helmx:action', pluginId: 'builtin:nodes', actionId: 'quota2', input: { node: 'local' }, resultKey: 'quota' },
+    children: [{ component: 'Text', text: 'y' }],
+  })
+  renderCodeBlock(root, { language: 'ui', code: withRefresh2 }, 42, uiStore, actions)
+  const btn = container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') as HTMLButtonElement | null
+  assert.ok(btn !== null, 'refresh re-published for the new valid card')
+  await React.act(async () => { btn!.click() })
+  await React.act(async () => { await Promise.resolve() })
+  assert.deepEqual(actions.map((a) => a.actionId), ['quota2'], 'the re-published control dispatches the new card action, never the stale one')
+})
+
 test('pin persists only $state keys the spec binds to a control; state:set derivations, secrets, $data and $result never persist', async (t) => {
   const local = makeMemoryStorage()
   const uiStore = new HelmxUi.UiStateStore({ localStorage: local, sessionStorage: makeMemoryStorage(), autoBindUnload: false })
