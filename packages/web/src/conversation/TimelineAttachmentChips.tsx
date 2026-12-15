@@ -1,6 +1,4 @@
-/**
- * Attachment image thumbnail and non-image chip rendering for timeline rows.
- */
+/** Attachment image thumbnail and non-image chip rendering for timeline rows. */
 import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
 import { HelmxIcon } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -11,24 +9,13 @@ import { LazyMount } from '../ui/LazyMount.js'
 import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
 
 function AttachmentImage({ att, conversationId }: { att: ConversationAttachmentRef; conversationId: number }) {
-  const { url, error: failed } = useKeepAliveBlobUrl(att.id, (signal) =>
-    artifactsApi.fetchBlob(att.id, true, signal),
-  )
+  const { url, error: failed } = useKeepAliveBlobUrl(att.id, (signal) => artifactsApi.fetchBlob(att.id, true, signal))
   const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
-
-  if (failed !== null) {
+  if (failed !== null || url === null) {
     return (
-      <span className="attachment-chip" title={t('conv.attachment.imageFailed', { reason: failed ?? '' })}>
-        <HelmxIcon name="alert-triangle" size={11} />
-        <span className="attachment-chip-name">{att.name}</span>
-      </span>
-    )
-  }
-  if (url === null) {
-    return (
-      <span className="attachment-chip" title={att.name}>
-        <HelmxIcon name="loader" size={11} />
+      <span className="attachment-chip" title={failed !== null ? t('conv.attachment.imageFailed', { reason: failed }) : att.name}>
+        <HelmxIcon name={failed !== null ? 'alert-triangle' : 'loader'} size={11} />
         <span className="attachment-chip-name">{att.name}</span>
       </span>
     )
@@ -38,22 +25,14 @@ function AttachmentImage({ att, conversationId }: { att: ConversationAttachmentR
       type="button"
       className="attachment-image-thumb"
       title={t('conv.attachment.clickToEnlarge', { name: att.name })}
-      onClick={() =>
-        openArtifactPreview({ artifactId: att.id, conversationId })
-      }
+      onClick={() => openArtifactPreview({ artifactId: att.id, conversationId })}
     >
       <img src={url} alt={att.name} loading="lazy" />
     </button>
   )
 }
 
-export function AttachmentChips({
-  attachments,
-  conversationId,
-}: {
-  attachments: ConversationAttachmentRef[]
-  conversationId: number
-}) {
+export function AttachmentChips({ attachments, conversationId }: { attachments: ConversationAttachmentRef[]; conversationId: number }) {
   const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
   return (
@@ -79,9 +58,7 @@ export function AttachmentChips({
             type="button"
             className="attachment-chip"
             title={t('conv.attachment.previewName', { name: att.name })}
-            onClick={() =>
-              openArtifactPreview({ artifactId: att.id, conversationId })
-            }
+            onClick={() => openArtifactPreview({ artifactId: att.id, conversationId })}
           >
             <HelmxIcon name="file-text" size={11} />
             <span className="attachment-chip-name">{att.name}</span>

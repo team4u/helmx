@@ -1,263 +1,50 @@
-/* ==========================================================================
- * Toast 通知与宿主专有浮层适配（全局级联顺序由 src/styles.css @import 决定）
- * ========================================================================== */
-
-.toast-overlay {
-  position: fixed;
-  top: 56px;
-  right: 16px;
-  z-index: var(--z-toast);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-  width: min(360px, calc(100vw - 32px));
-  max-height: calc(100dvh - 72px);
-  pointer-events: none;
-}
-
+.toast-overlay { position: fixed; top: 56px; right: 16px; z-index: var(--z-toast); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; width: min(360px, calc(100vw - 32px)); max-height: calc(100dvh - 72px); pointer-events: none; }
 @keyframes helmxToastEnter {
   from { opacity: 0; transform: translate3d(12px, -4px, 0) scale(0.98); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
-
-.toast-item {
-  width: 100%;
-  pointer-events: auto;
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  position: relative;
-  border-radius: var(--radius-md);
-  background: var(--pop-bg);
-  backdrop-filter: blur(12px) saturate(1.15);
-  -webkit-backdrop-filter: blur(12px) saturate(1.15);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-toast);
-  color: var(--fg);
-  animation: helmxToastEnter var(--dur-normal) var(--ease-out);
-}
-
-.toast-item[data-compact='true'] {
-  align-items: center;
-  width: fit-content;
-  max-width: 100%;
-  padding: 7px 10px;
-}
+.toast-item { width: 100%; pointer-events: auto; display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; position: relative; border-radius: var(--radius-md); background: var(--pop-bg); backdrop-filter: blur(12px) saturate(1.15); -webkit-backdrop-filter: blur(12px) saturate(1.15); border: 1px solid var(--border); box-shadow: var(--shadow-toast); color: var(--fg); animation: helmxToastEnter var(--dur-normal) var(--ease-out); }
+.toast-item[data-compact='true'] { align-items: center; width: fit-content; max-width: 100%; padding: 7px 10px; }
 .toast-item[data-level='warning'] { border-color: var(--warn-border); }
 .toast-item[data-level='error'] { border-color: var(--err-border); }
-
-.toast-icon {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-  display: inline-flex;
-  margin-top: 2px;
-  color: var(--fg-muted);
-}
+.toast-icon { width: 14px; height: 14px; flex-shrink: 0; display: inline-flex; margin-top: 2px; color: var(--fg-muted); }
 .toast-item[data-level='warning'] .toast-icon { color: var(--warn); }
 .toast-item[data-level='error'] .toast-icon { color: var(--err); }
 .toast-item[data-compact='true'] .toast-icon { margin-top: 0; }
-
-.toast-content {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.toast-title {
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.45;
-  padding-right: 20px;
-  color: var(--fg);
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-
-.toast-body {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--fg-muted);
-  word-break: break-word;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow: hidden;
-}
-
+.toast-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.toast-title { font-size: 12.5px; font-weight: 500; line-height: 1.45; padding-right: 20px; color: var(--fg); word-break: break-word; overflow-wrap: anywhere; }
+.toast-body { font-size: 12px; line-height: 1.5; color: var(--fg-muted); word-break: break-word; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .toast-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
-
-.btn.toast-action-btn {
-  padding: 0 8px;
-  gap: 4px;
-  width: fit-content;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--fg);
-  background: var(--bg-subtle);
-  border-color: var(--border);
-  box-shadow: none;
-}
-
-.btn.toast-action-btn:focus-visible:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--border-focus);
-  color: var(--fg);
-  box-shadow: 0 0 0 2px var(--focus-ring-soft);
-}
-
+.btn.toast-action-btn { padding: 0 8px; gap: 4px; width: fit-content; font-size: 11.5px; font-weight: 500; color: var(--fg); background: var(--bg-subtle); border-color: var(--border); box-shadow: none; }
+.btn.toast-action-btn:focus-visible:not(:disabled) { background: var(--bg-hover); border-color: var(--border-focus); color: var(--fg); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 .toast-trailing { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-right: 22px; }
 .toast-item[data-compact='true']:has(.toast-trailing) .toast-title { padding-right: 0; }
-
-.btn.toast-close-btn {
-  position: absolute;
-  top: 7px;
-  right: 7px;
-  color: var(--fg-muted);
-  opacity: 0;
-  transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease, color var(--dur-fast) ease;
-}
+.btn.toast-close-btn { position: absolute; top: 7px; right: 7px; color: var(--fg-muted); opacity: 0; transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease, color var(--dur-fast) ease; }
 .toast-item[data-compact='true'] .btn.toast-close-btn { right: 5px; }
 .btn.toast-close-btn:focus-visible:not(:disabled) { opacity: 1; color: var(--fg); }
-
 @media (hover: hover) {
-  .btn.toast-action-btn:hover:not(:disabled) {
-    background: var(--bg-hover);
-    border-color: var(--border-strong);
-    color: var(--fg);
-  }
-  .toast-item:hover .btn.toast-close-btn,
-  .toast-item:focus-within .btn.toast-close-btn,
-  .btn.toast-close-btn:hover:not(:disabled) {
-    opacity: 1;
-    color: var(--fg);
-  }
+  .btn.toast-action-btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); color: var(--fg); }
+  .toast-item:hover .btn.toast-close-btn, .toast-item:focus-within .btn.toast-close-btn, .btn.toast-close-btn:hover:not(:disabled) { opacity: 1; color: var(--fg); }
 }
-@media (hover: none) {
-  .btn.toast-close-btn { opacity: 1; }
-}
-
+@media (hover: none) { .btn.toast-close-btn { opacity: 1; } }
 .locale-menu-popover { min-width: 132px; }
-
-.helmx-popover-content.composer-popover,
-.helmx-popover-content.composer-model-popover {
-  background: var(--pop-bg);
-  backdrop-filter: blur(20px) saturate(1.1);
-  -webkit-backdrop-filter: blur(20px) saturate(1.1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
-  z-index: var(--z-popover);
-}
-
-[data-radix-popper-content-wrapper] .pane-more-popover {
-  position: static;
-  top: auto;
-  right: auto;
-  border-radius: var(--radius-md);
-  z-index: var(--z-popover);
-}
-
-/* Radix Popper wrapper 内 .composer-popover 改 in-flow 交由 Popper 定位。 */
+.helmx-popover-content.composer-popover, .helmx-popover-content.composer-model-popover { background: var(--pop-bg); backdrop-filter: blur(20px) saturate(1.1); -webkit-backdrop-filter: blur(20px) saturate(1.1); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); z-index: var(--z-popover); }
+[data-radix-popper-content-wrapper] .pane-more-popover { position: static; top: auto; right: auto; border-radius: var(--radius-md); z-index: var(--z-popover); }
 [data-radix-popper-content-wrapper] .composer-popover { position: static; bottom: auto; left: auto; }
-
-/* SSE 连接横幅：离线、重连中与紧凑动作按钮 */
-.connection-banner[data-state='offline'] {
-  background: var(--err-bg);
-  border-color: var(--err-border);
-  color: var(--err);
-}
-
-.connection-banner-icon {
-  flex-shrink: 0;
-  display: inline-flex;
-}
-
-.connection-banner-text {
-  font-weight: 500;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.connection-banner-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
+.connection-banner[data-state='offline'] { background: var(--err-bg); border-color: var(--err-border); color: var(--err); }
+.connection-banner-icon { flex-shrink: 0; display: inline-flex; }
+.connection-banner-text { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+.connection-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 @media (prefers-reduced-motion: reduce) {
-  .toast-item {
-    animation: none;
-  }
-  .btn.toast-close-btn {
-    transition: none;
-  }
+  .toast-item { animation: none; }
+  .btn.toast-close-btn { transition: none; }
 }
-
-/* 破坏性删除影响范围清单（ConfirmDialog 内） */
-.delete-impact-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  margin-top: 8px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--fg-secondary);
-}
-
-.delete-impact-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.delete-impact-icon {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--fg-muted);
-}
-
-.delete-impact-item-warn {
-  color: var(--warn);
-}
-
-.delete-impact-item-warn .delete-impact-icon {
-  color: var(--warn);
-}
-
-.delete-impact-item-note {
-  color: var(--fg-muted);
-}
-
-/* 会话加载失败恢复卡片与回合失败建议文案 */
-.pane-error-card {
-  max-width: min(560px, 100%);
-}
-
-.pane-error-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--fg-secondary);
-}
-
-.turn-error-notice-wrap {
-  min-width: 0;
-}
-
-.turn-error-hint {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--fg-secondary);
-}
+.delete-impact-summary { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin-top: 8px; border-radius: var(--radius-sm); background: var(--bg-subtle); border: 1px solid var(--border); font-size: 12px; line-height: 1.45; color: var(--fg-secondary); }
+.delete-impact-item { display: flex; align-items: flex-start; gap: 8px; }
+.delete-impact-icon { flex-shrink: 0; margin-top: 2px; color: var(--fg-muted); }
+.delete-impact-item-warn, .delete-impact-item-warn .delete-impact-icon { color: var(--warn); }
+.delete-impact-item-note { color: var(--fg-muted); }
+.pane-error-card { max-width: min(560px, 100%); }
+.pane-error-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--fg-secondary); }
+.turn-error-notice-wrap { min-width: 0; }
+.turn-error-hint { font-size: 12px; line-height: 1.5; color: var(--fg-secondary); }

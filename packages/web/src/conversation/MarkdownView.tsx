@@ -1,69 +1,38 @@
-import { Children, createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import { Children, createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import Markdown, { defaultUrlTransform, type Components, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
-import type { CodeLineRange } from './syntax-code-model.js'
+import { formatNavigationTargetHash, parseNavigationTarget, type ParsedNavigationTarget } from '@helmx/protocol/browser'
 import {
-  formatNavigationTargetHash,
-  parseNavigationTarget,
-  type ParsedNavigationTarget,
-} from '@helmx/protocol/browser'
-import {
-  Badge,
-  Button,
-  CopyButton,
-  extractMarkdownFrontmatter,
-  HelmxIcon,
-  MarkdownFrontmatterCard,
-  ModalDialog,
-  PaneToolbar,
-  ToggleChip,
-  useKeepAliveBoundary,
-  type HelmxIconName,
+  Badge, Button, CopyButton, extractMarkdownFrontmatter, HelmxIcon, MarkdownFrontmatterCard,
+  ModalDialog, PaneToolbar, ToggleChip, useKeepAliveBoundary, type HelmxIconName,
 } from '@helmx/ui'
-import { parseArtifactUrl } from '@helmx/plugin-client'
-import type { MarkdownViewProps } from '@helmx/plugin-client'
-import {
-  useConversationSummary,
-  useConversationTreeWorkspaces,
-  useOptionalGroupedUi,
-  useOptionalPlugins,
-  usePluginCatalogReady,
-  useStoreActions,
-} from '../lib/store-context.js'
-import { LazyMount } from '../ui/LazyMount.js'
-import { useWebLocale } from '../i18n/use-web-locale.js'
+import { parseArtifactUrl, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { WebMessageKey } from '../i18n/catalog.js'
-import { CodeBlockRenderer } from './CodeBlockRenderer.js'
-import { resolveScreenTargetMeta } from './context-references.js'
-import { ImageLightboxModal } from './ImageLightboxModal.js'
-import { StandardCodeBlock } from './StandardCodeBlock.js'
-import { extractTableMetrics, type TableMetrics } from './table-export-model.js'
-import { useBeforeAnchorJump } from './timeline-reading-jump-context.js'
-import { useConversationVisibility } from './conversation-visibility-context.js'
-import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
+import { useWebLocale } from '../i18n/use-web-locale.js'
 import { artifactsApi, conversationsApi } from '../lib/api.js'
 import {
-  isDisallowedFileUrl,
-  resolveWorkspaceFileRef,
-  type ResolvedWorkspaceFileTarget,
-  type WorkspaceFileRef,
-} from './workspace-file-url.js'
-import { useOpenWorkspaceFile } from './preview-modal/workspace-file-opener.js'
+  useConversationSummary, useConversationTreeWorkspaces, useOptionalGroupedUi,
+  useOptionalPlugins, usePluginCatalogReady, useStoreActions,
+} from '../lib/store-context.js'
+import { LazyMount } from '../ui/LazyMount.js'
+import { CodeBlockRenderer } from './CodeBlockRenderer.js'
+import { resolveScreenTargetMeta } from './context-references.js'
+import { useConversationVisibility } from './conversation-visibility-context.js'
+import { ImageLightboxModal } from './ImageLightboxModal.js'
 import {
-  allocateHeadingSlug,
-  encodeHeadingSlugSeed,
-  extractBlockHeadingStats,
-  isGithubAlertType,
-  remarkEmptyLineBreaks,
-  remarkGithubAlerts,
-  remarkHeadingIndices,
-  remarkHeadingSlugs,
-  splitStreamingMarkdownBlocks,
-  type BlockHeadingStats,
-  type GithubAlertType,
+  allocateHeadingSlug, encodeHeadingSlugSeed, extractBlockHeadingStats, isGithubAlertType,
+  remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs,
+  splitStreamingMarkdownBlocks, type BlockHeadingStats, type GithubAlertType,
 } from './markdown-model.js'
+import { useKeepAliveBlobUrl, useOpenWorkspaceFile } from './preview-blob-hooks.js'
+import { StandardCodeBlock } from './StandardCodeBlock.js'
+import type { CodeLineRange } from './syntax-code-model.js'
+import { extractTableMetrics, type TableMetrics } from './table-export-model.js'
+import { useBeforeAnchorJump } from './timeline-reading-jump-context.js'
+import { isDisallowedFileUrl, resolveWorkspaceFileRef, type ResolvedWorkspaceFileTarget, type WorkspaceFileRef } from './workspace-file-url.js'
+
+export type { MarkdownViewProps }
 
 const GITHUB_ALERT_META: Record<GithubAlertType, { icon: HelmxIconName; labelKey: WebMessageKey }> = {
   note: { icon: 'info', labelKey: 'conv.markdown.alertNote' },
@@ -72,22 +41,8 @@ const GITHUB_ALERT_META: Record<GithubAlertType, { icon: HelmxIconName; labelKey
   warning: { icon: 'alert-triangle', labelKey: 'conv.markdown.alertWarning' },
   caution: { icon: 'shield-alert', labelKey: 'conv.markdown.alertCaution' },
 }
-
-const wholeDocumentRemarkPlugins: Options['remarkPlugins'] = [
-  remarkGfm,
-  remarkEmptyLineBreaks,
-  remarkGithubAlerts,
-  remarkHeadingIndices,
-  remarkHeadingSlugs,
-]
-const wholeDocumentBreaksRemarkPlugins: Options['remarkPlugins'] = [
-  remarkGfm,
-  remarkEmptyLineBreaks,
-  remarkGithubAlerts,
-  remarkBreaks,
-  remarkHeadingIndices,
-  remarkHeadingSlugs,
-]
+const wholeDocPlugins: Options['remarkPlugins'] = [remarkGfm, remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs]
+const wholeDocBreaksPlugins: Options['remarkPlugins'] = [remarkGfm, remarkEmptyLineBreaks, remarkGithubAlerts, remarkBreaks, remarkHeadingIndices, remarkHeadingSlugs]
 const FOOTNOTE_BACKREF_ARROW_RE = /^\u21a9[\ufe0e\ufe0f]?$/
 const EXPLICIT_IMAGE_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/
 const SAFE_MEDIA_PREFIXES = ['blob:', 'data:image/', 'data:audio/', 'data:video/', 'https://', 'http://'] as const
@@ -95,21 +50,9 @@ const SAFE_MEDIA_PREFIXES = ['blob:', 'data:image/', 'data:audio/', 'data:video/
 const DeferWorkspaceMediaContext = createContext(false)
 const InsideMarkdownLinkContext = createContext(false)
 
-export type { MarkdownViewProps }
-
-function buildRemarkPlugins(
-  breaks: boolean,
-  headingOffset?: number,
-  slugSeed = '',
-): Options['remarkPlugins'] {
-  if (headingOffset === undefined && slugSeed === '') {
-    return breaks ? wholeDocumentBreaksRemarkPlugins : wholeDocumentRemarkPlugins
-  }
-  const plugins: NonNullable<Options['remarkPlugins']> = [
-    remarkGfm,
-    remarkEmptyLineBreaks,
-    remarkGithubAlerts,
-  ]
+function buildRemarkPlugins(breaks: boolean, headingOffset?: number, slugSeed = ''): Options['remarkPlugins'] {
+  if (headingOffset === undefined && slugSeed === '') return breaks ? wholeDocBreaksPlugins : wholeDocPlugins
+  const plugins: NonNullable<Options['remarkPlugins']> = [remarkGfm, remarkEmptyLineBreaks, remarkGithubAlerts]
   if (breaks) plugins.push(remarkBreaks)
   plugins.push(headingOffset === undefined ? remarkHeadingIndices : [remarkHeadingIndices, { offset: headingOffset }])
   plugins.push(slugSeed === '' ? remarkHeadingSlugs : [remarkHeadingSlugs, { slugSeed }])
@@ -128,94 +71,66 @@ function renderFootnoteBackrefChildren(children: ReactNode): ReactNode {
   return replaced ? mapped : children
 }
 
-function normalizeAnchorId(value: string): string {
-  return value.trim().toLowerCase().replace(/-+/g, '-').replace(/^-+|-+$/g, '')
-}
+const normalizeAnchorId = (v: string): string => v.trim().toLowerCase().replace(/-+/g, '-').replace(/^-+|-+$/g, '')
+const decodeUriSegment = (raw: string): string => { try { return decodeURIComponent(raw) } catch { return raw } }
 
 function findElementByIdWithin(root: Element | null, id: string): HTMLElement | null {
   if (root === null) return null
-  const lowerTarget = id.toLowerCase()
-  const normalizedTarget = normalizeAnchorId(id)
-  let caseInsensitiveMatch: HTMLElement | null = null
-  let looseMatch: HTMLElement | null = null
+  const lower = id.toLowerCase(), norm = normalizeAnchorId(id)
+  let ciMatch: HTMLElement | null = null, looseMatch: HTMLElement | null = null
   for (const el of root.querySelectorAll('[id]')) {
     if (!(el instanceof HTMLElement)) continue
     if (el.id === id) return el
-    if (caseInsensitiveMatch === null && el.id.toLowerCase() === lowerTarget) caseInsensitiveMatch = el
-    if (looseMatch === null && normalizedTarget !== '' && normalizeAnchorId(el.id) === normalizedTarget) {
-      looseMatch = el
-    }
+    if (ciMatch === null && el.id.toLowerCase() === lower) ciMatch = el
+    if (looseMatch === null && norm !== '' && normalizeAnchorId(el.id) === norm) looseMatch = el
   }
-  return caseInsensitiveMatch ?? looseMatch
+  return ciMatch ?? looseMatch
 }
 
-function passthroughHandledMarkdownUrl(url: string, key: string, node: { tagName?: string }): string {
-  if ((node.tagName === 'a' && key === 'href') || (node.tagName === 'img' && key === 'src')) return url
-  return defaultUrlTransform(url)
-}
+const passthroughMarkdownUrl = (url: string, key: string, node: { tagName?: string }): string =>
+  (node.tagName === 'a' && key === 'href') || (node.tagName === 'img' && key === 'src') ? url : defaultUrlTransform(url)
 
 function extractCodeBlock(node: unknown): { language: string; code: string } | null {
   if (node === null || typeof node !== 'object') return null
-  const codeEl = (node as { children?: unknown }).children
-  if (!Array.isArray(codeEl) || codeEl.length === 0) return null
-  const first = codeEl[0] as { tagName?: unknown; properties?: unknown; children?: unknown } | undefined
-  if (first === null || typeof first !== 'object' || first.tagName !== 'code') return null
-  const className = (first.properties as { className?: unknown } | undefined)?.className
-  const langs = Array.isArray(className) ? className.map(String) : typeof className === 'string' ? [className] : []
+  const children = (node as { children?: unknown }).children
+  if (!Array.isArray(children) || children.length === 0) return null
+  const first = children[0] as { tagName?: unknown; properties?: { className?: unknown }; children?: unknown } | undefined
+  if (!first || typeof first !== 'object' || first.tagName !== 'code') return null
+  const cn = first.properties?.className
+  const langs = Array.isArray(cn) ? cn.map(String) : typeof cn === 'string' ? [cn] : []
   const langClass = langs.find((c) => c.startsWith('language-')) ?? ''
-  const textEls = Array.isArray(first.children) ? first.children : []
-  const code = textEls
+  const code = (Array.isArray(first.children) ? first.children : [])
     .map((c) => (typeof (c as { value?: unknown }).value === 'string' ? (c as { value: string }).value : ''))
     .join('')
     .replace(/\n$/, '')
   return code === '' ? null : { language: langClass.replace('language-', '').trim(), code }
 }
 
-function isCustomResolvableImageSrc(raw: string | undefined): raw is string {
+const isCustomResolvableImageSrc = (raw: string | undefined): raw is string => {
   if (typeof raw !== 'string') return false
-  const trimmed = raw.trim()
-  return (
-    trimmed !== '' &&
-    !trimmed.startsWith('#') &&
-    !trimmed.startsWith('//') &&
-    !EXPLICIT_IMAGE_SCHEME_RE.test(trimmed) &&
-    !isDisallowedFileUrl(trimmed)
-  )
+  const t = raw.trim()
+  return t !== '' && !t.startsWith('#') && !t.startsWith('//') && !EXPLICIT_IMAGE_SCHEME_RE.test(t) && !isDisallowedFileUrl(t)
 }
 
-function isSafeResolvedMediaUrl(url: string): boolean {
+const isSafeResolvedMediaUrl = (url: string): boolean => {
   const lower = url.trim().toLowerCase()
-  return lower !== '' && SAFE_MEDIA_PREFIXES.some((prefix) => lower.startsWith(prefix))
+  return lower !== '' && SAFE_MEDIA_PREFIXES.some((p) => lower.startsWith(p))
 }
 
-function decodeUriSegment(raw: string): string {
-  try {
-    return decodeURIComponent(raw)
-  } catch {
-    return raw
-  }
-}
-
-type NonArtifactNavigationTarget = Exclude<ParsedNavigationTarget, { kind: 'artifact' }>
-
+type NonArtifactNavTarget = Exclude<ParsedNavigationTarget, { kind: 'artifact' }>
 type InlineLinkDescriptor =
   | { kind: 'artifact'; artifactId: string }
-  | { kind: 'navTarget'; target: NonArtifactNavigationTarget; rawHref: string }
+  | { kind: 'navTarget'; target: NonArtifactNavTarget; rawHref: string }
   | { kind: 'workspaceFile'; fileRef: ResolvedWorkspaceFileTarget }
   | { kind: 'disallowed' }
   | { kind: 'empty' }
   | { kind: 'link'; safeHref: string }
 
-function resolveInlineLinkDescriptor(
-  href: string | undefined,
-  wsCtx: Parameters<typeof resolveWorkspaceFileRef>[1] | undefined,
-): InlineLinkDescriptor {
+function resolveInlineLinkDescriptor(href: string | undefined, wsCtx: Parameters<typeof resolveWorkspaceFileRef>[1] | undefined): InlineLinkDescriptor {
   const artifactId = parseArtifactUrl(href)
   if (artifactId !== null) return { kind: 'artifact', artifactId }
   const navTarget = parseNavigationTarget(href)
-  if (navTarget !== null && navTarget.kind !== 'artifact') {
-    return { kind: 'navTarget', target: navTarget, rawHref: href!.trim() }
-  }
+  if (navTarget !== null && navTarget.kind !== 'artifact') return { kind: 'navTarget', target: navTarget, rawHref: href!.trim() }
   if (wsCtx !== undefined) {
     const fileRef = resolveWorkspaceFileRef(href, { ...wsCtx, scope: 'node' })
     if (fileRef !== null) return { kind: 'workspaceFile', fileRef }
@@ -226,153 +141,59 @@ function resolveInlineLinkDescriptor(
   return safeHref === '' ? { kind: 'empty' } : { kind: 'link', safeHref }
 }
 
-export function CodeBlockView({
-  code,
-  language,
-  showLineNumbers,
-  highlightLines,
-}: {
-  code: string
-  language: string
-  showLineNumbers?: boolean
-  highlightLines?: CodeLineRange
+export function CodeBlockView({ code, language, showLineNumbers, highlightLines }: {
+  code: string; language: string; showLineNumbers?: boolean; highlightLines?: CodeLineRange
 }): ReactNode {
-  return (
-    <StandardCodeBlock
-      language={language}
-      code={code}
-      flush
-      showLineNumbers={showLineNumbers}
-      highlightLines={highlightLines}
-    />
-  )
+  return <StandardCodeBlock language={language} code={code} flush showLineNumbers={showLineNumbers} highlightLines={highlightLines} />
 }
 
 function AttachmentChipSpan({ icon = 'file-text', label }: { icon?: HelmxIconName; label: ReactNode }): ReactNode {
-  return (
-    <span className="attachment-chip">
-      <HelmxIcon name={icon} size={11} />
-      <span>{label}</span>
-    </span>
-  )
+  return <span className="attachment-chip"><HelmxIcon name={icon} size={11} /><span>{label}</span></span>
 }
 
-function InlineMediaView({
-  media,
-  loading,
-  label,
-  onOpenPreview,
-}: {
-  media: { url: string; mime: string } | null
-  loading: boolean
-  label: string
-  onOpenPreview: () => void
+function KeepAliveInlineMedia({ cacheKey, fetchBlob, label, onOpenPreview }: {
+  cacheKey: string; fetchBlob: (signal: AbortSignal) => Promise<Blob>; label: string; onOpenPreview: () => void
 }): ReactNode {
   const { t } = useWebLocale()
+  const { url, mime, loading } = useKeepAliveBlobUrl(cacheKey, fetchBlob)
   if (loading) return <AttachmentChipSpan icon="loader" label={label} />
-  if (media !== null) {
-    if (media.mime.startsWith('image/')) {
+  if (url !== null) {
+    if (mime.startsWith('image/')) {
       return (
-        <button
-          type="button"
-          className="attachment-image-thumb"
-          title={t('conv.attachment.clickToEnlarge', { name: label })}
-          onClick={onOpenPreview}
-        >
-          <img src={media.url} alt={label} loading="lazy" />
+        <button type="button" className="attachment-image-thumb" title={t('conv.attachment.clickToEnlarge', { name: label })} onClick={onOpenPreview}>
+          <img src={url} alt={label} loading="lazy" />
         </button>
       )
     }
-    if (media.mime.startsWith('audio/')) return <audio controls src={media.url} className="markdown-media-audio" />
-    if (media.mime.startsWith('video/')) return <video controls src={media.url} className="markdown-media-video" />
+    if (mime.startsWith('audio/')) return <audio controls src={url} className="markdown-media-audio" />
+    if (mime.startsWith('video/')) return <video controls src={url} className="markdown-media-video" />
   }
   return (
-    <button
-      type="button"
-      className="attachment-chip"
-      title={t('conv.attachment.clickToPreview', { label })}
-      onClick={onOpenPreview}
-    >
+    <button type="button" className="attachment-chip" title={t('conv.attachment.clickToPreview', { label })} onClick={onOpenPreview}>
       <HelmxIcon name="file-text" size={11} />
       <span>{label}</span>
     </button>
   )
 }
 
-function KeepAliveInlineMedia({
-  cacheKey,
-  fetchBlob,
-  label,
-  onOpenPreview,
-}: {
-  cacheKey: string
-  fetchBlob: (signal: AbortSignal) => Promise<Blob>
-  label: string
-  onOpenPreview: () => void
-}): ReactNode {
-  const { url, mime, loading } = useKeepAliveBlobUrl(cacheKey, fetchBlob)
-  return (
-    <InlineMediaView
-      media={url !== null ? { url, mime } : null}
-      loading={loading}
-      label={label}
-      onOpenPreview={onOpenPreview}
-    />
-  )
-}
-
-function LightboxableImage({
-  src,
-  alt,
-  title,
-  label,
-  openExternalUrl,
-  onError,
-}: {
-  src: string
-  alt?: string
-  title?: string
-  label: string
-  openExternalUrl?: string
-  onError?: () => void
+function LightboxableImage({ src, alt, title, label, openExternalUrl, onError }: {
+  src: string; alt?: string; title?: string; label: string; openExternalUrl?: string; onError?: () => void
 }): ReactNode {
   const { t } = useWebLocale()
   const insideLink = useContext(InsideMarkdownLinkContext)
-  const [lightboxOpen, setLightboxOpen] = useState(false)
+  const [open, setOpen] = useState(false)
   const img = <img src={src} alt={alt ?? ''} title={title} loading="lazy" onError={onError} />
   if (insideLink) return img
   return (
     <>
-      <button
-        type="button"
-        className="msg-md-img-btn"
-        title={t('conv.attachment.clickToEnlarge', { name: label })}
-        onClick={() => setLightboxOpen(true)}
-      >
-        {img}
-      </button>
-      {lightboxOpen ? (
-        <ImageLightboxModal
-          src={src}
-          alt={label}
-          openExternalUrl={openExternalUrl}
-          onClose={() => setLightboxOpen(false)}
-        />
-      ) : null}
+      <button type="button" className="msg-md-img-btn" title={t('conv.attachment.clickToEnlarge', { name: label })} onClick={() => setOpen(true)}>{img}</button>
+      {open ? <ImageLightboxModal src={src} alt={label} openExternalUrl={openExternalUrl} onClose={() => setOpen(false)} /> : null}
     </>
   )
 }
 
-function ResolvedMarkdownImage({
-  src,
-  alt,
-  title,
-  resolveImageRef,
-}: {
-  src: string
-  alt?: string
-  title?: string
-  resolveImageRef: RefObject<MarkdownViewProps['resolveImage']>
+function ResolvedMarkdownImage({ src, alt, title, resolveImageRef }: {
+  src: string; alt?: string; title?: string; resolveImageRef: RefObject<MarkdownViewProps['resolveImage']>
 }): ReactNode {
   const { t } = useWebLocale()
   const defer = useContext(DeferWorkspaceMediaContext)
@@ -382,100 +203,51 @@ function ResolvedMarkdownImage({
   const label = alt || title || decodeUriSegment(src.split('/').pop() ?? '') || t('conv.workbench.formatImage')
 
   useEffect(() => {
-    if (defer) {
-      setLoading(true)
-      setResolved(null)
-      setImgError(false)
-      return
-    }
+    if (defer) { setLoading(true); setResolved(null); setImgError(false); return }
     const resolver = resolveImageRef.current
-    if (resolver === undefined) {
-      setResolved(null)
-      setLoading(false)
-      return
-    }
-
-    let cancelled = false
-    let activeDispose: (() => void) | undefined
+    if (resolver === undefined) { setResolved(null); setLoading(false); return }
+    let cancelled = false, activeDispose: (() => void) | undefined
     const controller = new AbortController()
-    setLoading(true)
-    setResolved(null)
-    setImgError(false)
-
+    setLoading(true); setResolved(null); setImgError(false)
     void Promise.resolve()
       .then(() => resolver(src, controller.signal))
-      .then((result) => {
-        if (cancelled || controller.signal.aborted) {
-          result?.dispose?.()
+      .then((res) => {
+        if (cancelled || controller.signal.aborted || res === null || !isSafeResolvedMediaUrl(res.url)) {
+          res?.dispose?.()
+          if (!cancelled && !controller.signal.aborted) { setResolved(null); setLoading(false) }
           return
         }
-        if (result === null || !isSafeResolvedMediaUrl(result.url)) {
-          result?.dispose?.()
-          setResolved(null)
-          setLoading(false)
-          return
-        }
-        activeDispose = result.dispose
-        setResolved({ url: result.url, ...(result.mime !== undefined ? { mime: result.mime } : {}) })
+        activeDispose = res.dispose
+        setResolved({ url: res.url, ...(res.mime !== undefined ? { mime: res.mime } : {}) })
         setLoading(false)
       })
-      .catch(() => {
-        if (cancelled || controller.signal.aborted) return
-        setResolved(null)
-        setLoading(false)
-      })
-
-    return () => {
-      cancelled = true
-      controller.abort()
-      activeDispose?.()
-      activeDispose = undefined
-    }
+      .catch(() => { if (!cancelled && !controller.signal.aborted) { setResolved(null); setLoading(false) } })
+    return () => { cancelled = true; controller.abort(); activeDispose?.(); activeDispose = undefined }
   }, [src, defer, resolveImageRef])
 
   if (defer || loading) return <AttachmentChipSpan icon="loader" label={label} />
-
   if (resolved !== null && !imgError) {
     const mimeBase = resolved.mime?.split(';')[0]?.trim().toLowerCase()
-    if (mimeBase !== undefined && mimeBase !== '') {
+    if (mimeBase) {
       if (mimeBase.startsWith('audio/')) return <audio controls src={resolved.url} className="markdown-media-audio" />
       if (mimeBase.startsWith('video/')) return <video controls src={resolved.url} className="markdown-media-video" />
       if (!mimeBase.startsWith('image/')) return <AttachmentChipSpan label={label} />
     }
-    return (
-      <LightboxableImage
-        src={resolved.url}
-        alt={alt}
-        title={title}
-        label={label}
-        onError={() => setImgError(true)}
-      />
-    )
+    return <LightboxableImage src={resolved.url} alt={alt} title={title} label={label} onError={() => setImgError(true)} />
   }
-
   return <AttachmentChipSpan label={label} />
 }
 
-function triggerCsvDownload(filename: string, csv: string): void {
-  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-    return
-  }
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  anchor.rel = 'noopener'
-  anchor.style.display = 'none'
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
+function downloadCsv(filename: string, csv: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+  const a = Object.assign(document.createElement('a'), { href: url, download: filename, rel: 'noopener' })
+  a.style.display = 'none'
+  document.body.appendChild(a); a.click(); a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function isTableHostHidden(element: HTMLElement): boolean {
-  return element.closest('[hidden], [inert], [data-conversation-staged="false"]') !== null
-}
+const isTableHostHidden = (el: HTMLElement): boolean => el.closest('[hidden], [inert], [data-conversation-staged="false"]') !== null
 
 function MarkdownTableWrap({ children, conversationId }: { children: ReactNode; conversationId?: number }): ReactNode {
   const { t } = useWebLocale()
@@ -492,85 +264,52 @@ function MarkdownTableWrap({ children, conversationId }: { children: ReactNode; 
   const open = expanded !== null && expanded.ownerId === ownerId && visibility?.staged !== false
 
   useLayoutEffect(() => {
-    if (!open) {
-      if (expanded !== null) setExpanded(null)
-      return
-    }
+    if (!open) { if (expanded !== null) setExpanded(null); return }
     const host = scrollRef.current
     if (host === null) return
-    const closeIfHidden = (): void => {
-      if (boundary?.isHidden() === true || isTableHostHidden(host)) setExpanded(null)
-    }
+    const closeIfHidden = (): void => { if (boundary?.isHidden() === true || isTableHostHidden(host)) setExpanded(null) }
     closeIfHidden()
     const observer = typeof MutationObserver === 'function' ? new MutationObserver(closeIfHidden) : null
-    // The split or mobile drawer can make an otherwise staged pane inert.
-    for (let node: HTMLElement | null = host; node !== null; node = node.parentElement) {
-      observer?.observe(node, { attributes: true, attributeFilter: ['hidden', 'inert'] })
-    }
-    return () => {
-      observer?.disconnect()
-      if (boundary?.isHidden() === true) setExpanded(null)
-    }
+    for (let n: HTMLElement | null = host; n !== null; n = n.parentElement) observer?.observe(n, { attributes: true, attributeFilter: ['hidden', 'inert'] })
+    return () => { observer?.disconnect(); if (boundary?.isHidden() === true) setExpanded(null) }
   }, [open, expanded, boundary])
 
-  useLayoutEffect(() => {
-    if (open) setMetrics(extractTableMetrics(tableRef.current))
-  }, [children, open])
+  useLayoutEffect(() => { if (open) setMetrics(extractTableMetrics(tableRef.current)) }, [children, open])
 
   const syncOverflow = useRef<() => void>(() => {})
   syncOverflow.current = () => {
     const el = scrollRef.current
     if (el === null) return
-    const left = el.scrollLeft > 2
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
-    const wide = el.scrollWidth > el.clientWidth + 2
-    setOverflow((prev) =>
-      prev.left === left && prev.right === right && prev.wide === wide ? prev : { left, right, wide },
-    )
+    const left = el.scrollLeft > 2, right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2, wide = el.scrollWidth > el.clientWidth + 2
+    setOverflow((p) => (p.left === left && p.right === right && p.wide === wide ? p : { left, right, wide }))
   }
 
   useEffect(() => {
     const el = scrollRef.current
     if (el === null) return
-    const handleSync = (): void => syncOverflow.current()
-    handleSync()
-    el.addEventListener('scroll', handleSync, { passive: true })
-    const hasWindow = typeof window !== 'undefined'
-    if (hasWindow) window.addEventListener('resize', handleSync)
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(handleSync) : null
+    const onSync = (): void => syncOverflow.current()
+    onSync()
+    el.addEventListener('scroll', onSync, { passive: true })
+    if (typeof window !== 'undefined') window.addEventListener('resize', onSync)
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onSync) : null
     ro?.observe(el)
     if (tableRef.current !== null) ro?.observe(tableRef.current)
     return () => {
-      el.removeEventListener('scroll', handleSync)
-      if (hasWindow) window.removeEventListener('resize', handleSync)
+      el.removeEventListener('scroll', onSync)
+      if (typeof window !== 'undefined') window.removeEventListener('resize', onSync)
       ro?.disconnect()
     }
   }, [])
-
-  useEffect(() => {
-    syncOverflow.current()
-  }, [children])
-
-  const openExpandedTable = (): void => {
-    const host = scrollRef.current
-    if (host === null || isTableHostHidden(host) || boundary?.isHidden() === true) return
-    setExpanded({ ownerId })
-  }
+  useEffect(() => { syncOverflow.current() }, [children])
 
   return (
-    <div
-      className="msg-md-table-wrap"
-      data-overflow-left={overflow.left ? 'true' : undefined}
-      data-overflow-right={overflow.right ? 'true' : undefined}
-      data-wide-table={overflow.wide ? 'true' : undefined}
-    >
+    <div className="msg-md-table-wrap" data-overflow-left={overflow.left ? 'true' : undefined} data-overflow-right={overflow.right ? 'true' : undefined} data-wide-table={overflow.wide ? 'true' : undefined}>
       {overflow.wide ? (
         <div className="msg-md-table-bar">
-          <button
-            type="button"
-            className="msg-md-table-expand-btn"
-            onClick={openExpandedTable}
-          >
+          <button type="button" className="msg-md-table-expand-btn" onClick={() => {
+            const host = scrollRef.current
+            if (host !== null && !isTableHostHidden(host) && boundary?.isHidden() !== true) setExpanded({ ownerId })
+          }}>
             <HelmxIcon name="maximize-2" size={11} />
             <span>{t('conv.markdown.expandTable')}</span>
           </button>
@@ -581,11 +320,7 @@ function MarkdownTableWrap({ children, conversationId }: { children: ReactNode; 
       </div>
       {open ? (
         <ModalDialog
-          open
-          dockable
-          size="fullscreen"
-          flushBody
-          icon="table"
+          open dockable size="fullscreen" flushBody icon="table"
           title={t('conv.markdown.wideTableTitle')}
           onClose={() => setExpanded(null)}
           onCloseAutoFocus={(event) => {
@@ -594,80 +329,36 @@ function MarkdownTableWrap({ children, conversationId }: { children: ReactNode; 
             const doc = (event.target as HTMLElement | null)?.ownerDocument ?? document
             const active = doc.activeElement
             event.preventDefault()
-            if (active instanceof HTMLElement && active !== doc.body && active !== doc.documentElement &&
-              !isTableHostHidden(active)) return
-            const candidates = doc.querySelectorAll<HTMLElement>(
-              '[data-conversation-staged="true"] .timeline-scroll, [data-helmx-panel][tabindex]',
-            )
-            for (const candidate of candidates) {
-              if (isTableHostHidden(candidate) || candidate.closest('[aria-hidden="true"]') !== null) continue
-              candidate.focus({ preventScroll: true })
-              if (doc.activeElement === candidate) break
+            if (active instanceof HTMLElement && active !== doc.body && active !== doc.documentElement && !isTableHostHidden(active)) return
+            for (const c of doc.querySelectorAll<HTMLElement>('[data-conversation-staged="true"] .timeline-scroll, [data-helmx-panel][tabindex]')) {
+              if (isTableHostHidden(c) || c.closest('[aria-hidden="true"]') !== null) continue
+              c.focus({ preventScroll: true })
+              if (doc.activeElement === c) break
             }
           }}
           toolbar={
             <PaneToolbar
-              surface="transparent"
-              border="none"
-              density="compact"
+              surface="transparent" border="none" density="compact"
               start={
                 <div className="msg-md-table-modal-controls">
-                  <ToggleChip
-                    size="sm"
-                    selected={freezeFirstCol}
-                    onClick={() => setFreezeFirstCol((prev) => !prev)}
-                  >
-                    {t('conv.markdown.freezeFirstCol')}
-                  </ToggleChip>
-                  <ToggleChip
-                    size="sm"
-                    selected={wrapCells}
-                    onClick={() => setWrapCells((prev) => !prev)}
-                  >
-                    {t('conv.markdown.wrapCells')}
-                  </ToggleChip>
+                  <ToggleChip size="sm" selected={freezeFirstCol} onClick={() => setFreezeFirstCol((p) => !p)}>{t('conv.markdown.freezeFirstCol')}</ToggleChip>
+                  <ToggleChip size="sm" selected={wrapCells} onClick={() => setWrapCells((p) => !p)}>{t('conv.markdown.wrapCells')}</ToggleChip>
                 </div>
               }
-              meta={
-                metrics.cols > 0 ? (
-                  <Badge tone="neutral" className="tabular-nums">
-                    {t('conv.markdown.wideTableHint', { cols: metrics.cols, rows: metrics.rows })}
-                  </Badge>
-                ) : undefined
-              }
-              actions={
-                metrics.csv !== '' ? (
-                  <>
-                    <CopyButton
-                      text={metrics.csv}
-                      label={t('conv.markdown.copyCsv')}
-                      responsiveLabel
-                    />
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      icon="download"
-                      aria-label={t('conv.markdown.downloadCsv')}
-                      title={t('conv.markdown.downloadCsv')}
-                      onClick={() => triggerCsvDownload('table.csv', metrics.csv)}
-                    >
-                      <span className="pane-action-label">{t('conv.markdown.downloadCsv')}</span>
-                    </Button>
-                  </>
-                ) : undefined
-              }
+              meta={metrics.cols > 0 ? <Badge tone="neutral" className="tabular-nums">{t('conv.markdown.wideTableHint', { cols: metrics.cols, rows: metrics.rows })}</Badge> : undefined}
+              actions={metrics.csv !== '' ? (
+                <>
+                  <CopyButton text={metrics.csv} label={t('conv.markdown.copyCsv')} responsiveLabel />
+                  <Button variant="secondary" size="sm" icon="download" aria-label={t('conv.markdown.downloadCsv')} title={t('conv.markdown.downloadCsv')} onClick={() => downloadCsv('table.csv', metrics.csv)}>
+                    <span className="pane-action-label">{t('conv.markdown.downloadCsv')}</span>
+                  </Button>
+                </>
+              ) : undefined}
             />
           }
         >
           <div className="msg-md-table-modal-body">
-            <div
-              className="msg-md-table-modal-scroll"
-              tabIndex={0}
-              role="region"
-              aria-label={t('conv.markdown.wideTableTitle')}
-              data-freeze-first-col={freezeFirstCol ? 'true' : undefined}
-              data-wrap-cells={wrapCells ? 'true' : undefined}
-            >
+            <div className="msg-md-table-modal-scroll" tabIndex={0} role="region" aria-label={t('conv.markdown.wideTableTitle')} data-freeze-first-col={freezeFirstCol ? 'true' : undefined} data-wrap-cells={wrapCells ? 'true' : undefined}>
               <table>{children}</table>
             </div>
           </div>
@@ -677,23 +368,14 @@ function MarkdownTableWrap({ children, conversationId }: { children: ReactNode; 
   )
 }
 
-function WorkspaceMediaGate({
-  conversationId,
-  fileRef,
-  alt,
-  title,
-}: {
-  conversationId: number
-  fileRef: WorkspaceFileRef
-  alt?: string
-  title?: string
+function WorkspaceMediaGate({ conversationId, fileRef, alt, title }: {
+  conversationId: number; fileRef: WorkspaceFileRef; alt?: string; title?: string
 }): ReactNode {
   const { openFilePreview } = useStoreActions()
   const defer = useContext(DeferWorkspaceMediaContext)
   const { t } = useWebLocale()
   const label = alt || title || fileRef.path.split('/').pop() || t('conv.attachment.workspaceFileFallback')
   const fallback = <AttachmentChipSpan label={label} />
-
   if (defer) return fallback
   return (
     <LazyMount inline scrollRootSelector=".timeline-scroll" fallback={fallback}>
@@ -701,29 +383,18 @@ function WorkspaceMediaGate({
         cacheKey={`${conversationId}:${fileRef.path}`}
         fetchBlob={(signal) => conversationsApi.fetchWorkspaceFileBlob(conversationId, fileRef.path, true, signal)}
         label={label}
-        onOpenPreview={() =>
-          openFilePreview({
-            conversationId,
-            path: fileRef.path,
-            ...(fileRef.startLine !== undefined ? { startLine: fileRef.startLine } : {}),
-            ...(fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}),
-          })
-        }
+        onOpenPreview={() => openFilePreview({
+          conversationId, path: fileRef.path,
+          ...(fileRef.startLine !== undefined ? { startLine: fileRef.startLine } : {}),
+          ...(fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}),
+        })}
       />
     </LazyMount>
   )
 }
 
-function HelmxTargetLink({
-  target,
-  rawHref,
-  onLinkClickRef,
-  children,
-}: {
-  target: NonArtifactNavigationTarget
-  rawHref: string
-  onLinkClickRef: RefObject<MarkdownViewProps['onLinkClick']>
-  children: ReactNode
+function HelmxTargetLink({ target, rawHref, onLinkClickRef, children }: {
+  target: NonArtifactNavTarget; rawHref: string; onLinkClickRef: RefObject<MarkdownViewProps['onLinkClick']>; children: ReactNode
 }): ReactNode {
   const { openTarget } = useStoreActions()
   const groupedUi = useOptionalGroupedUi()
@@ -735,45 +406,26 @@ function HelmxTargetLink({
   let availability: ReturnType<typeof resolveScreenTargetMeta>['availability'] = 'available'
   if (target.kind === 'screen') {
     const meta = resolveScreenTargetMeta(target, pluginCatalogReady ? plugins : undefined, groupedUi)
-    iconName = meta.iconName
-    availability = meta.availability
+    iconName = meta.iconName; availability = meta.availability
   }
-
   if (availability !== 'available') {
     const pending = availability === 'pending'
     return (
-      <span
-        className="attachment-chip helmx-target-link helmx-target-link--unavailable"
-        role="link"
-        aria-disabled="true"
-        aria-busy={pending || undefined}
-        title={t(pending ? 'conv.attachment.targetChecking' : 'conv.attachment.targetUnavailable', { target: rawHref })}
-      >
-        <HelmxIcon name={iconName} size={11} />
-        <span>{children}</span>
+      <span className="attachment-chip helmx-target-link helmx-target-link--unavailable" role="link" aria-disabled="true" aria-busy={pending || undefined} title={t(pending ? 'conv.attachment.targetChecking' : 'conv.attachment.targetUnavailable', { target: rawHref })}>
+        <HelmxIcon name={iconName} size={11} /><span>{children}</span>
       </span>
     )
   }
-
-  const dispatchOpen = (metaOrCtrl: boolean) =>
-    openTarget(rawHref, metaOrCtrl ? { tabMode: 'pinned', history: 'push' } : { split: true })
+  const dispatchOpen = (metaOrCtrl: boolean) => openTarget(rawHref, metaOrCtrl ? { tabMode: 'pinned', history: 'push' } : { split: true })
   const title = t('conv.attachment.clickToOpenTarget', { target: rawHref })
   const hashHref = formatNavigationTargetHash(target)
-
   if (hashHref === null) {
     return (
-      <button
-        type="button"
-        className="attachment-chip helmx-target-link"
-        title={title}
-        onClick={(event) => dispatchOpen(event.metaKey || event.ctrlKey)}
-      >
-        <HelmxIcon name={iconName} size={11} />
-        <span>{children}</span>
+      <button type="button" className="attachment-chip helmx-target-link" title={title} onClick={(e) => dispatchOpen(e.metaKey || e.ctrlKey)}>
+        <HelmxIcon name={iconName} size={11} /><span>{children}</span>
       </button>
     )
   }
-
   return (
     <a
       href={hashHref}
@@ -788,33 +440,19 @@ function HelmxTargetLink({
         dispatchOpen(event.metaKey || event.ctrlKey)
       }}
     >
-      <HelmxIcon name={iconName} size={11} />
-      <span>{children}</span>
+      <HelmxIcon name={iconName} size={11} /><span>{children}</span>
     </a>
   )
 }
 
-interface StreamingMarkdownBlockProps {
-  block: string
-  headingOffset: number
-  slugSeed: string
-  components: Components
-  deferMediaFetch: boolean
-  breaks: boolean
-}
-
 const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
-  block,
-  headingOffset,
-  slugSeed,
-  components,
-  deferMediaFetch,
-  breaks,
-}: StreamingMarkdownBlockProps): ReactNode {
-  const remarkPlugins = buildRemarkPlugins(breaks, headingOffset, slugSeed)
+  block, headingOffset, slugSeed, components, deferMediaFetch, breaks,
+}: {
+  block: string; headingOffset: number; slugSeed: string; components: Components; deferMediaFetch: boolean; breaks: boolean
+}): ReactNode {
   return (
     <DeferWorkspaceMediaContext.Provider value={deferMediaFetch}>
-      <Markdown remarkPlugins={remarkPlugins} urlTransform={passthroughHandledMarkdownUrl} components={components}>
+      <Markdown remarkPlugins={buildRemarkPlugins(breaks, headingOffset, slugSeed)} urlTransform={passthroughMarkdownUrl} components={components}>
         {block}
       </Markdown>
     </DeferWorkspaceMediaContext.Provider>
@@ -822,16 +460,7 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
 })
 
 export const MarkdownView = memo(function MarkdownView({
-  text,
-  conversationId,
-  streaming,
-  breaks,
-  workspaceBaseDir,
-  className,
-  onLinkClick,
-  resolveImage,
-  frontmatterTitle,
-  frontmatterVariant,
+  text, conversationId, streaming, breaks, workspaceBaseDir, className, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
 }: MarkdownViewProps): ReactNode {
   const { openArtifactPreview } = useStoreActions()
   const openFile = useOpenWorkspaceFile()
@@ -839,30 +468,20 @@ export const MarkdownView = memo(function MarkdownView({
   const treeWorkspaces = useConversationTreeWorkspaces(conversationId)
   const { t } = useWebLocale()
   const conversationCwd = summary?.cwd
-  const onLinkClickRef = useRef(onLinkClick)
-  onLinkClickRef.current = onLinkClick
-  const resolveImageRef = useRef(resolveImage)
-  resolveImageRef.current = resolveImage
+  const onLinkClickRef = useRef(onLinkClick); onLinkClickRef.current = onLinkClick
+  const resolveImageRef = useRef(resolveImage); resolveImageRef.current = resolveImage
   const beforeAnchorJump = useBeforeAnchorJump()
-  const beforeAnchorJumpRef = useRef(beforeAnchorJump)
-  beforeAnchorJumpRef.current = beforeAnchorJump
+  const beforeAnchorJumpRef = useRef(beforeAnchorJump); beforeAnchorJumpRef.current = beforeAnchorJump
   const streamingTail = useContext(DeferWorkspaceMediaContext)
   const hasResolveImage = resolveImage !== undefined
   const rootClass = className ? `msg-ai-body ${className}` : 'msg-ai-body'
 
   const components = useMemo<Components>(() => {
-    const wsCtx: Parameters<typeof resolveWorkspaceFileRef>[1] | undefined =
-      conversationId !== undefined
-        ? { conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces }
-        : undefined
-
-    const openArtifact = (artifactId: string) =>
-      openArtifactPreview({ artifactId, ...(conversationId !== undefined ? { conversationId } : {}) })
-
+    const wsCtx = conversationId !== undefined ? { conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces } : undefined
+    const openArtifact = (artifactId: string) => openArtifactPreview({ artifactId, ...(conversationId !== undefined ? { conversationId } : {}) })
     const openWorkspace = (fileRef: ResolvedWorkspaceFileTarget) => {
       void openFile({
-        conversationId: fileRef.conversationId,
-        path: fileRef.path,
+        conversationId: fileRef.conversationId, path: fileRef.path,
         ...(fileRef.startLine !== undefined ? { startLine: fileRef.startLine } : {}),
         ...(fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}),
       })
@@ -871,9 +490,7 @@ export const MarkdownView = memo(function MarkdownView({
     return {
       pre: ({ children, node }) => {
         const block = extractCodeBlock(node)
-        if (block === null) {
-          return <pre tabIndex={0} className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
-        }
+        if (block === null) return <pre tabIndex={0} className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
         const estimatedHeight = Math.min(420, Math.max(72, block.code.split('\n').length * 20 + 40))
         return (
           <LazyMount
@@ -881,21 +498,12 @@ export const MarkdownView = memo(function MarkdownView({
             scrollRootSelector=".timeline-scroll"
             fallback={
               <div className="code-block-wrap">
-                <div className="code-block-header">
-                  <span>{block.language === '' ? 'text' : block.language}</span>
-                </div>
-                <pre tabIndex={0} className="code-block-pre selectable">
-                  <code>{block.code}</code>
-                </pre>
+                <div className="code-block-header"><span>{block.language || 'text'}</span></div>
+                <pre tabIndex={0} className="code-block-pre selectable"><code>{block.code}</code></pre>
               </div>
             }
           >
-            <CodeBlockRenderer
-              language={block.language}
-              code={block.code}
-              conversationId={conversationId}
-              disableAutoFold={streamingTail}
-            />
+            <CodeBlockRenderer language={block.language} code={block.code} conversationId={conversationId} disableAutoFold={streamingTail} />
           </LazyMount>
         )
       },
@@ -903,33 +511,23 @@ export const MarkdownView = memo(function MarkdownView({
         const rawAlert = (rest as Record<string, unknown>)['data-alert']
         if (!isGithubAlertType(rawAlert)) return <blockquote>{children}</blockquote>
         const meta = GITHUB_ALERT_META[rawAlert]
-        const hasBody = Children.toArray(children).some((child) => typeof child !== 'string' || child.trim() !== '')
+        const hasBody = Children.toArray(children).some((c) => typeof c !== 'string' || c.trim() !== '')
         return (
           <div className={`md-alert md-alert--${rawAlert}`} data-alert={rawAlert} role="note">
-            <div className="md-alert-title">
-              <HelmxIcon name={meta.icon} size={13} />
-              <span>{t(meta.labelKey)}</span>
-            </div>
+            <div className="md-alert-title"><HelmxIcon name={meta.icon} size={13} /><span>{t(meta.labelKey)}</span></div>
             <div className="md-alert-body">{hasBody ? children : null}</div>
           </div>
         )
       },
       table: ({ children }) => <MarkdownTableWrap conversationId={conversationId}>{children}</MarkdownTableWrap>,
-      a: ({ href, children, id, className, ...rest }) => {
-        const extraProps = rest as Record<string, unknown>
-
+      a: ({ href, children, id, className: cls, ...rest }) => {
+        const extra = rest as Record<string, unknown>
         const desc = resolveInlineLinkDescriptor(href, wsCtx)
         if (desc.kind === 'artifact') {
           return (
             <InsideMarkdownLinkContext.Provider value={true}>
-              <button
-                type="button"
-                className="attachment-chip"
-                title={t('conv.attachment.clickToPreviewArtifact')}
-                onClick={() => openArtifact(desc.artifactId)}
-              >
-                <HelmxIcon name="file-text" size={11} />
-                <span>{children}</span>
+              <button type="button" className="attachment-chip" title={t('conv.attachment.clickToPreviewArtifact')} onClick={() => openArtifact(desc.artifactId)}>
+                <HelmxIcon name="file-text" size={11} /><span>{children}</span>
               </button>
             </InsideMarkdownLinkContext.Provider>
           )
@@ -937,23 +535,15 @@ export const MarkdownView = memo(function MarkdownView({
         if (desc.kind === 'navTarget') {
           return (
             <InsideMarkdownLinkContext.Provider value={true}>
-              <HelmxTargetLink target={desc.target} rawHref={desc.rawHref} onLinkClickRef={onLinkClickRef}>
-                {children}
-              </HelmxTargetLink>
+              <HelmxTargetLink target={desc.target} rawHref={desc.rawHref} onLinkClickRef={onLinkClickRef}>{children}</HelmxTargetLink>
             </InsideMarkdownLinkContext.Provider>
           )
         }
         if (desc.kind === 'workspaceFile') {
           return (
             <InsideMarkdownLinkContext.Provider value={true}>
-              <button
-                type="button"
-                className="attachment-chip"
-                title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: desc.fileRef.path })}
-                onClick={() => openWorkspace(desc.fileRef)}
-              >
-                <HelmxIcon name="file-text" size={11} />
-                <span>{children}</span>
+              <button type="button" className="attachment-chip" title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: desc.fileRef.path })} onClick={() => openWorkspace(desc.fileRef)}>
+                <HelmxIcon name="file-text" size={11} /><span>{children}</span>
               </button>
             </InsideMarkdownLinkContext.Provider>
           )
@@ -963,19 +553,17 @@ export const MarkdownView = memo(function MarkdownView({
 
         const { safeHref } = desc
         const isHashOnly = safeHref.startsWith('#')
-        const footnoteRef = extraProps['data-footnote-ref']
-        const footnoteBackref = extraProps['data-footnote-backref']
-        const isFootnoteBackref = footnoteBackref !== undefined
+        const footnoteRef = extra['data-footnote-ref'], footnoteBackref = extra['data-footnote-backref']
         return (
           <InsideMarkdownLinkContext.Provider value={true}>
             <a
               href={safeHref}
               id={typeof id === 'string' && id !== '' ? id : undefined}
-              className={typeof className === 'string' && className !== '' ? className : undefined}
-              aria-label={typeof extraProps['aria-label'] === 'string' ? extraProps['aria-label'] : undefined}
-              aria-describedby={typeof extraProps['aria-describedby'] === 'string' ? extraProps['aria-describedby'] : undefined}
+              className={typeof cls === 'string' && cls !== '' ? cls : undefined}
+              aria-label={typeof extra['aria-label'] === 'string' ? extra['aria-label'] : undefined}
+              aria-describedby={typeof extra['aria-describedby'] === 'string' ? extra['aria-describedby'] : undefined}
               {...(footnoteRef !== undefined ? { 'data-footnote-ref': footnoteRef } : {})}
-              {...(isFootnoteBackref ? { 'data-footnote-backref': footnoteBackref } : {})}
+              {...(footnoteBackref !== undefined ? { 'data-footnote-backref': footnoteBackref } : {})}
               target={isHashOnly ? undefined : '_blank'}
               rel={isHashOnly ? undefined : 'noreferrer noopener'}
               onClick={(event) => {
@@ -986,22 +574,17 @@ export const MarkdownView = memo(function MarkdownView({
                 const rawId = safeHref.slice(1)
                 if (rawId === '') return
                 const targetId = decodeUriSegment(rawId)
-                const targetEl =
-                  findElementByIdWithin(event.currentTarget.closest('.msg-ai-body'), targetId) ??
+                const targetEl = findElementByIdWithin(event.currentTarget.closest('.msg-ai-body'), targetId) ??
                   (typeof document !== 'undefined' ? document.getElementById(targetId) : null)
                 if (targetEl !== null) {
                   beforeAnchorJumpRef.current?.()
-                  if (typeof targetEl.scrollIntoView === 'function') {
-                    targetEl.scrollIntoView({ behavior: 'smooth', block: /^H[1-6]$/.test(targetEl.tagName) ? 'start' : 'nearest' })
-                  }
-                  if (!targetEl.hasAttribute('tabindex')) {
-                    targetEl.setAttribute('tabindex', '-1')
-                  }
+                  targetEl.scrollIntoView?.({ behavior: 'smooth', block: /^H[1-6]$/.test(targetEl.tagName) ? 'start' : 'nearest' })
+                  if (!targetEl.hasAttribute('tabindex')) targetEl.setAttribute('tabindex', '-1')
                   targetEl.focus({ preventScroll: true })
                 }
               }}
             >
-              {isFootnoteBackref ? renderFootnoteBackrefChildren(children) : children}
+              {footnoteBackref !== undefined ? renderFootnoteBackrefChildren(children) : children}
             </a>
           </InsideMarkdownLinkContext.Provider>
         )
@@ -1012,49 +595,29 @@ export const MarkdownView = memo(function MarkdownView({
           const label = alt || title || t('conv.attachment.fallbackLabel')
           return (
             <LazyMount inline scrollRootSelector=".timeline-scroll" fallback={<AttachmentChipSpan label={label} />}>
-              <KeepAliveInlineMedia
-                cacheKey={artifactId}
-                fetchBlob={(signal) => artifactsApi.fetchBlob(artifactId, true, signal)}
-                label={label}
-                onOpenPreview={() => openArtifact(artifactId)}
-              />
+              <KeepAliveInlineMedia cacheKey={artifactId} fetchBlob={(s) => artifactsApi.fetchBlob(artifactId, true, s)} label={label} onOpenPreview={() => openArtifact(artifactId)} />
             </LazyMount>
           )
         }
         if (wsCtx !== undefined) {
           const fileRef = resolveWorkspaceFileRef(src, { ...wsCtx, scope: 'workspace' })
-          if (fileRef !== null) {
-            return <WorkspaceMediaGate conversationId={fileRef.conversationId} fileRef={fileRef} alt={alt} title={title} />
-          }
+          if (fileRef !== null) return <WorkspaceMediaGate conversationId={fileRef.conversationId} fileRef={fileRef} alt={alt} title={title} />
         }
         if (hasResolveImage && isCustomResolvableImageSrc(src)) {
           return <ResolvedMarkdownImage src={src.trim()} alt={alt} title={title} resolveImageRef={resolveImageRef} />
         }
         const trimmedSrc = typeof src === 'string' ? src.trim() : ''
         const safeSrc = isDisallowedFileUrl(src) || trimmedSrc === '' ? '' : defaultUrlTransform(trimmedSrc)
-        if (safeSrc === '') {
-          return <AttachmentChipSpan label={alt || title || t('conv.attachment.disallowedFileLabel')} />
-        }
-        return (
-          <LightboxableImage
-            src={safeSrc}
-            alt={alt}
-            title={title}
-            label={alt || title || t('conv.workbench.formatImage')}
-            openExternalUrl={safeSrc}
-          />
-        )
+        if (safeSrc === '') return <AttachmentChipSpan label={alt || title || t('conv.attachment.disallowedFileLabel')} />
+        return <LightboxableImage src={safeSrc} alt={alt} title={title} label={alt || title || t('conv.workbench.formatImage')} openExternalUrl={safeSrc} />
       },
     }
   }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFile, t, hasResolveImage])
 
-  const wholeDocumentPlugins = breaks === true ? wholeDocumentBreaksRemarkPlugins : wholeDocumentRemarkPlugins
-
   const lastSplitTextRef = useRef<string | null>(null)
   const headingCacheRef = useRef<Map<string, BlockHeadingStats> | null>(null)
   const lastSplitText = lastSplitTextRef.current
-  const useBlocks =
-    streaming === true || (lastSplitText !== null && (text.startsWith(lastSplitText) || lastSplitText.startsWith(text)))
+  const useBlocks = streaming === true || (lastSplitText !== null && (text.startsWith(lastSplitText) || lastSplitText.startsWith(text)))
 
   if (!useBlocks) {
     lastSplitTextRef.current = null
@@ -1064,14 +627,10 @@ export const MarkdownView = memo(function MarkdownView({
     return (
       <div className={rootClass}>
         {frontmatter !== null && frontmatter.fields.length > 0 ? (
-          <MarkdownFrontmatterCard
-            fields={frontmatter.fields}
-            title={frontmatterTitle ?? t('conv.preview.metadataHeading')}
-            variant={frontmatterVariant}
-          />
+          <MarkdownFrontmatterCard fields={frontmatter.fields} title={frontmatterTitle ?? t('conv.preview.metadataHeading')} variant={frontmatterVariant} />
         ) : null}
         {bodyText !== '' || frontmatter === null ? (
-          <Markdown remarkPlugins={wholeDocumentPlugins} urlTransform={passthroughHandledMarkdownUrl} components={components}>
+          <Markdown remarkPlugins={breaks === true ? wholeDocBreaksPlugins : wholeDocPlugins} urlTransform={passthroughMarkdownUrl} components={components}>
             {bodyText}
           </Markdown>
         ) : null}
@@ -1083,33 +642,25 @@ export const MarkdownView = memo(function MarkdownView({
   lastSplitTextRef.current = text
   const headingCache = (headingCacheRef.current ??= new Map<string, BlockHeadingStats>())
   const liveSources = new Set<string>()
-  const offsets: number[] = []
-  const slugSeeds: string[] = []
+  const offsets: number[] = [], slugSeeds: string[] = []
   const slugOccurrences = new Map<string, number>()
   let headingTotal = 0
   const lastBlockIndex = blocks.length - 1
-  for (let index = 0; index < blocks.length; index++) {
-    const block = blocks[index]!
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i]!
     offsets.push(headingTotal)
-    if (index === lastBlockIndex) {
-      slugSeeds.push(
-        slugOccurrences.size === 0 ? '' : encodeHeadingSlugSeed(slugOccurrences, extractBlockHeadingStats(block).baseSlugs),
-      )
+    if (i === lastBlockIndex) {
+      slugSeeds.push(slugOccurrences.size === 0 ? '' : encodeHeadingSlugSeed(slugOccurrences, extractBlockHeadingStats(block).baseSlugs))
       continue
     }
     liveSources.add(block)
     let stats = headingCache.get(block)
-    if (stats === undefined) {
-      stats = extractBlockHeadingStats(block)
-      headingCache.set(block, stats)
-    }
+    if (stats === undefined) { stats = extractBlockHeadingStats(block); headingCache.set(block, stats) }
     slugSeeds.push(encodeHeadingSlugSeed(slugOccurrences, stats.baseSlugs))
     headingTotal += stats.h1ToH3Count
     for (const base of stats.baseSlugs) allocateHeadingSlug(base, slugOccurrences)
   }
-  for (const source of headingCache.keys()) {
-    if (!liveSources.has(source)) headingCache.delete(source)
-  }
+  for (const source of headingCache.keys()) if (!liveSources.has(source)) headingCache.delete(source)
 
   return (
     <div className={rootClass}>

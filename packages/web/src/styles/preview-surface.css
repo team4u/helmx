@@ -1,45 +1,11 @@
-/* ==========================================================================
- * 嵌入式预览面板（WorkspaceFileSurface / ArtifactPreviewSurface）
- * ========================================================================== */
-
-.preview-surface-pane,
-.preview-surface-body { flex: 1 1 auto; min-width: 0; min-height: 0; }
+.preview-surface-pane, .preview-surface-body { flex: 1 1 auto; min-width: 0; min-height: 0; }
 .preview-surface-pane { width: 100%; }
-
-.preview-surface-path {
-  flex: 0 1 auto;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--fg-muted);
-  overflow-x: clip;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: default;
-  user-select: text;
-}
+.preview-surface-path { flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--fg-muted); overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; cursor: default; user-select: text; }
 .preview-surface-path[draggable='true'] { cursor: grab; }
 .preview-surface-path[draggable='true']:active { cursor: grabbing; }
-
-.preview-modal-code[data-line-clickable='true'] .code-line-num {
-  cursor: pointer;
-}
-@media (hover: hover) {
-  .preview-modal-code[data-line-clickable='true'] .code-line-num:hover {
-    color: var(--accent);
-  }
-}
-
-@media (min-width: 681px) {
-  .preview-surface-body { padding: 20px 24px; min-height: 0; }
-}
+.preview-modal-code[data-line-clickable='true'] .code-line-num { cursor: pointer; }
+@media (hover: hover) { .preview-modal-code[data-line-clickable='true'] .code-line-num:hover { color: var(--accent); } }
+@media (min-width: 681px) { .preview-surface-body { padding: 20px 24px; min-height: 0; } }
 .preview-surface-body .preview-modal-image-stage { min-height: 240px; }
-
-@container (max-width: 680px) {
-  .preview-surface-body { padding: 14px 16px; }
-}
-
-.helmx-modal-fullscreen .preview-modal-pdf,
-.preview-surface-body .preview-modal-pdf {
-  flex: 1 1 auto;
-  min-height: 55dvh;
-}
+@container (max-width: 680px) { .preview-surface-body { padding: 14px 16px; } }
+.helmx-modal-fullscreen .preview-modal-pdf, .preview-surface-body .preview-modal-pdf { flex: 1 1 auto; min-height: 55dvh; }

@@ -1,14 +1,3 @@
-/**
- * Narrow store hook powering Global Activity Overview across desktop
- * `<WorkspaceActivityButton>`, mobile `<MobileWorkspaceTabControls>` /
- * `<MobileBottomNav>`, and `<OmniboxModal>` (`use-omnibox-catalog.ts`).
- *
- * Subscribes strictly to narrow store slices (`usePluginDocsSubset`,
- * `useConversationBackgroundSlice`) so high-frequency `conversation.live`
- * updates or unrelated plugin docs cause zero re-renders. On-demand idempotent
- * `ensurePluginDoc` hydrates unopened plugin activity docs and pending
- * workbench badge docs while authenticated.
- */
 import { useCallback, useEffect, useMemo } from 'react'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
@@ -43,7 +32,7 @@ export interface UseGlobalActivityResult {
 export function useGlobalActivity(): UseGlobalActivityResult {
   const { authenticated } = useAuthConnection()
   const conversations = useConversations()
-  const { badgeDocs, pendingBadgeDocs, snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
+  const { badgeDocs, pendingBadgeDocs, snapshot } = useConversationBackgroundSlice()
   const { profiles } = useProfilesSlice()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
@@ -54,68 +43,32 @@ export function useGlobalActivity(): UseGlobalActivityResult {
   const { ensurePluginDoc, activateWorkspaceTab, openTarget } = useStoreActions()
   const { locale, t } = useWebLocale()
 
-  const activityDocRefs = useMemo(
-    () => collectGlobalActivityDocRefs(groupedUi.screens, plugins),
-    [groupedUi.screens, plugins],
-  )
-  const activityDocKeys = useMemo(
-    () => activityDocRefs.map((ref) => `${ref.pluginId}/${ref.doc}`),
-    [activityDocRefs],
-  )
+  const activityDocRefs = useMemo(() => collectGlobalActivityDocRefs(groupedUi.screens, plugins), [groupedUi.screens, plugins])
+  const activityDocKeys = useMemo(() => activityDocRefs.map((r) => `${r.pluginId}/${r.doc}`), [activityDocRefs])
   const pluginDocs = usePluginDocsSubset(activityDocKeys)
 
   useEffect(() => {
     if (!authenticated) return
-    for (const ref of activityDocRefs) {
-      if (!Object.hasOwn(pluginDocs, `${ref.pluginId}/${ref.doc}`)) {
-        void ensurePluginDoc(ref.pluginId, ref.doc)
-      }
-    }
-    for (const ref of badgeDocs) {
-      if (pendingBadgeDocs.has(`${ref.pluginId}/${ref.doc}`)) {
-        void ensurePluginDoc(ref.pluginId, ref.doc)
-      }
-    }
-  }, [
-    authenticated,
-    activityDocRefs,
-    pluginDocs,
-    badgeDocs,
-    pendingBadgeDocs,
-    ensurePluginDoc,
-  ])
+    for (const ref of activityDocRefs) if (!Object.hasOwn(pluginDocs, `${ref.pluginId}/${ref.doc}`)) void ensurePluginDoc(ref.pluginId, ref.doc)
+    for (const ref of badgeDocs) if (pendingBadgeDocs.has(`${ref.pluginId}/${ref.doc}`)) void ensurePluginDoc(ref.pluginId, ref.doc)
+  }, [authenticated, activityDocRefs, pluginDocs, badgeDocs, pendingBadgeDocs, ensurePluginDoc])
 
+  const activeRightStage = rightOpen ? rightStage : undefined
   const viewedConversationIds = useMemo(
-    () =>
-      collectViewedConversationIds({
-        primaryTarget,
-        rightTarget,
-        rightStage: rightOpen ? rightStage : undefined,
-        activeModal,
-      }),
-    [primaryTarget, rightTarget, rightOpen, rightStage, activeModal],
+    () => collectViewedConversationIds({ primaryTarget, rightTarget, rightStage: activeRightStage, activeModal }),
+    [primaryTarget, rightTarget, activeRightStage, activeModal],
   )
-
   const viewedScreenTargets = useMemo(
-    () =>
-      collectViewedScreenTargets({
-        primaryTarget,
-        rightTarget,
-        rightStage: rightOpen ? rightStage : undefined,
-      }),
-    [primaryTarget, rightTarget, rightOpen, rightStage],
+    () => collectViewedScreenTargets({ primaryTarget, rightTarget, rightStage: activeRightStage }),
+    [primaryTarget, rightTarget, activeRightStage],
   )
-
-  const openTabKeys = useMemo(
-    () => new Set(workspaceTabs.strip.tabs.map((tab) => tab.key)),
-    [workspaceTabs.strip.tabs],
-  )
+  const openTabKeys = useMemo(() => new Set(workspaceTabs.strip.tabs.map((tab) => tab.key)), [workspaceTabs.strip.tabs])
 
   const summary = useMemo(
     () =>
       buildGlobalActivitySummary({
         conversations,
-        background: backgroundSnapshot.byConversation,
+        background: snapshot.byConversation,
         profiles,
         plugins,
         screens: groupedUi.screens,
@@ -127,32 +80,15 @@ export function useGlobalActivity(): UseGlobalActivityResult {
         locale,
         t,
       }),
-    [
-      conversations,
-      backgroundSnapshot.byConversation,
-      profiles,
-      plugins,
-      groupedUi.screens,
-      pluginDocs,
-      viewedConversationIds,
-      viewedScreenTargets,
-      openTabKeys,
-      workspaceTabs.targetByKey,
-      locale,
-      t,
-    ],
+    [conversations, snapshot.byConversation, profiles, plugins, groupedUi.screens, pluginDocs, viewedConversationIds, viewedScreenTargets, openTabKeys, workspaceTabs.targetByKey, locale, t],
   )
 
   const openActivityItem = useCallback(
     (item: GlobalActivityItem, options?: { split?: boolean }) => {
       const action = resolveActivityItemNavigationAction(item, workspaceTabs, options)
-      if (action.kind === 'open-split') {
-        openTarget(action.target, { split: true, history: 'push' })
-      } else if (action.kind === 'activate-tab') {
-        activateWorkspaceTab(action.tabKey)
-      } else {
-        openTarget(action.target, { history: 'push' })
-      }
+      if (action.kind === 'open-split') openTarget(action.target, { split: true, history: 'push' })
+      else if (action.kind === 'activate-tab') activateWorkspaceTab(action.tabKey)
+      else openTarget(action.target, { history: 'push' })
     },
     [workspaceTabs, activateWorkspaceTab, openTarget],
   )

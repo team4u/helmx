@@ -1,7 +1,3 @@
-/**
- * Pure Omnibox label lookup and query-prefix helpers (kept outside .tsx files
- * so React Fast Refresh stays strictly component-only).
- */
 import type { WebMessageKey } from '../i18n/catalog.js'
 import type { OmniboxGroupKey, OmniboxScope } from './types.js'
 
@@ -33,23 +29,10 @@ const SCOPE_LABEL_KEYS: Record<OmniboxScope, WebMessageKey> = {
   commands: 'modals.omnibox.scope.commands',
 }
 
-export function omniboxGroupLabelKey(group: OmniboxGroupKey): WebMessageKey {
-  return GROUP_LABEL_KEYS[group]
-}
+export function omniboxGroupLabelKey(group: OmniboxGroupKey): WebMessageKey { return GROUP_LABEL_KEYS[group] }
+export function omniboxScopeLabelKey(scope: OmniboxScope): WebMessageKey { return SCOPE_LABEL_KEYS[scope] }
 
-export function omniboxScopeLabelKey(scope: OmniboxScope): WebMessageKey {
-  return SCOPE_LABEL_KEYS[scope]
-}
-
-/**
- * Strips an explicit leading `>` or `#` scope prefix so switching scope tabs
- * via `Tab` or pointer click takes effect cleanly without losing the user's
- * typed keywords.
- */
 export function stripOmniboxPrefix(query: string): string {
-  const trimmedStart = query.trimStart()
-  if (trimmedStart.startsWith('>') || trimmedStart.startsWith('#')) {
-    return trimmedStart.slice(1).trimStart()
-  }
-  return query
+  const s = query.trimStart()
+  return s.startsWith('>') || s.startsWith('#') ? s.slice(1).trimStart() : query
 }

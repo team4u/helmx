@@ -1,15 +1,3 @@
-/**
- * Desktop Global Activity signal-light trigger mounted leftmost inside
- * `<WorkspaceTabBar>` `.workspace-tab-split-controls`.
- *
- * - Renders a fixed `28×28` ghost `activity` icon button (zero layout shift);
- *   when active items exist, highlights the icon and pins a top-right
- *   `<StatusLight>` dot reflecting the highest-priority activity tone;
- * - Clicking opens the unified `<OmniboxModal>` directly on the `activity`
- *   scope (with live split preview on desktop); global `Alt+Shift+A` is
- *   handled in `use-global-shortcuts.ts` so it works even when the tab bar
- *   is hidden in focus mode or maximized right stage.
- */
 import type { ReactNode } from 'react'
 import { HelmxIcon, StatusLight, Tooltip } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -23,24 +11,14 @@ export function WorkspaceActivityButton(): ReactNode {
   const { setActiveModal } = useStoreActions()
   const { summary } = useGlobalActivity()
 
-  const isOpen =
-    activeModal?.kind === 'command-palette' && activeModal.initialScope === 'activity'
+  const isOpen = activeModal?.kind === 'command-palette' && activeModal.initialScope === 'activity'
   const totalCount = summary.counts.total
   const hasActivity = totalCount > 0 && summary.highestTone !== null
-  const shortcutLabel = formatAltShiftShortcut('A')
-  const triggerAriaLabel = hasActivity
-    ? t('shell.activity.triggerWithSummary', { summary: summary.summaryText })
-    : t('shell.activity.triggerQuiet')
+  const shortcut = formatAltShiftShortcut('A')
+  const triggerAriaLabel = hasActivity ? t('shell.activity.triggerWithSummary', { summary: summary.summaryText }) : t('shell.activity.triggerQuiet')
   const triggerTooltip = hasActivity
-    ? t('shell.activity.triggerWithSummaryShortcut', {
-        summary: summary.summaryText,
-        shortcut: shortcutLabel,
-      })
-    : t('shell.activity.triggerQuietWithShortcut', { shortcut: shortcutLabel })
-
-  const handleClick = (): void => {
-    setActiveModal(isOpen ? null : { kind: 'command-palette', initialScope: 'activity' })
-  }
+    ? t('shell.activity.triggerWithSummaryShortcut', { summary: summary.summaryText, shortcut })
+    : t('shell.activity.triggerQuietWithShortcut', { shortcut })
 
   return (
     <Tooltip content={triggerTooltip} side="bottom">
@@ -53,17 +31,10 @@ export function WorkspaceActivityButton(): ReactNode {
         data-testid="workspace-activity-trigger"
         data-activity-count={String(totalCount)}
         data-status-tone={hasActivity ? summary.highestTone! : undefined}
-        onClick={handleClick}
+        onClick={() => setActiveModal(isOpen ? null : { kind: 'command-palette', initialScope: 'activity' })}
       >
         <HelmxIcon name="activity" size={14} />
-        {hasActivity && (
-          <StatusLight
-            tone={summary.highestTone!}
-            size="sm"
-            decorative
-            className="workspace-activity-status"
-          />
-        )}
+        {hasActivity && <StatusLight tone={summary.highestTone!} size="sm" decorative className="workspace-activity-status" />}
       </button>
     </Tooltip>
   )

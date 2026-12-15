@@ -45,31 +45,19 @@ export interface SubmitInputPayload {
   modelScope?: PromptModelScope
 }
 
-const TOKEN_STORAGE_KEY = 'helmx:token'
-let memoryToken: string | null | undefined
-let authTokenEpoch = 0
-
 export interface AuthTokenSnapshot {
   token: string | null
   epoch: number
 }
 
-export function getAuthTokenEpoch(): number {
-  return authTokenEpoch
-}
+const TOKEN_STORAGE_KEY = 'helmx:token'
+let memoryToken: string | null | undefined
+let authTokenEpoch = 0
 
-export function captureAuthTokenSnapshot(): AuthTokenSnapshot {
-  return { token: getStoredToken(), epoch: authTokenEpoch }
-}
-
-export function isCurrentAuthSnapshot(snapshot: AuthTokenSnapshot): boolean {
-  return getStoredToken() === snapshot.token && authTokenEpoch === snapshot.epoch
-}
-
-export function getStoredToken(): string | null {
-  if (memoryToken !== undefined) return memoryToken
-  return readStorageItem(TOKEN_STORAGE_KEY)
-}
+export const getAuthTokenEpoch = (): number => authTokenEpoch
+export const getStoredToken = (): string | null => (memoryToken !== undefined ? memoryToken : readStorageItem(TOKEN_STORAGE_KEY))
+export const captureAuthTokenSnapshot = (): AuthTokenSnapshot => ({ token: getStoredToken(), epoch: authTokenEpoch })
+export const isCurrentAuthSnapshot = (s: AuthTokenSnapshot): boolean => getStoredToken() === s.token && authTokenEpoch === s.epoch
 
 export function setStoredToken(token: string | null): void {
   memoryToken = token || null
@@ -77,19 +65,10 @@ export function setStoredToken(token: string | null): void {
   setOrRemoveStorageItem(TOKEN_STORAGE_KEY, memoryToken)
 }
 
-/** Notify the host auth listener on 401 responses from non-auth endpoints so logout/cleanup runs uniformly. */
-export function notifyUnauthorizedResponse(
-  res: Pick<Response, 'status'>,
-  path?: string,
-  expectedAuth?: AuthTokenSnapshot,
-): void {
+export function notifyUnauthorizedResponse(res: Pick<Response, 'status'>, path?: string, expectedAuth?: AuthTokenSnapshot): void {
   if (res.status !== 401) return
   if (expectedAuth !== undefined && !isCurrentAuthSnapshot(expectedAuth)) return
-  if (
-    typeof window !== 'undefined' &&
-    typeof window.dispatchEvent === 'function' &&
-    (path === undefined || !path.startsWith('/api/auth/'))
-  ) {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && (path === undefined || !path.startsWith('/api/auth/'))) {
     window.dispatchEvent(new Event('helmx:unauthorized'))
   }
 }
@@ -99,16 +78,20 @@ export const coreRpc: CoreRpcClient = createCoreRpcClient<AuthTokenSnapshot>({
   onUnauthorized: (res, path, snapshot) => notifyUnauthorizedResponse(res, path, snapshot),
 })
 
+const nonEmptyStr = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined)
+const nonEmptyTrimmed = (v: string | undefined): string | undefined => (v !== undefined && v.trim() !== '' ? v.trim() : undefined)
+const sigOpt = (signal?: AbortSignal) => (signal ? { signal } : undefined)
+
+function compact<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v
+  return out as Partial<T>
+}
+
 function parsePositiveSafeIntParam(fieldName: string, rawInput: string | number): number {
-  const raw = String(rawInput)
-  const numeric = typeof rawInput === 'number' ? rawInput : /^[0-9]+$/.test(raw) ? Number(raw) : NaN
+  const numeric = typeof rawInput === 'number' ? rawInput : /^[0-9]+$/.test(String(rawInput)) ? Number(rawInput) : NaN
   if (!Number.isInteger(numeric) || !Number.isSafeInteger(numeric) || numeric <= 0) {
-    throw new CoreRpcError(
-      'validation_error',
-      `${fieldName} must be a safe positive integer (got ${String(rawInput)})`,
-      400,
-      { [fieldName]: rawInput },
-    )
+    throw new CoreRpcError('validation_error', `${fieldName} must be a safe positive integer (got ${String(rawInput)})`, 400, { [fieldName]: rawInput })
   }
   return numeric
 }
@@ -128,13 +111,8 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   }
 }
 
-// ---------------------------------------------------------------------------
 // Auth
-// ---------------------------------------------------------------------------
-
 let preloadedAuthStatus: Promise<AuthStatus> | null = null
-
-/** Start `/api/auth/status` in parallel with initial locale chunk preloading; consumed once by `authApi.status()`. */
 export function preloadAuthStatus(): void {
   if (preloadedAuthStatus !== null || typeof fetch !== 'function') return
   const pending = coreRpc.call('auth.status')
@@ -153,10 +131,7 @@ export const authApi = {
   },
 }
 
-// ---------------------------------------------------------------------------
 // Conversations & Artifacts
-// ---------------------------------------------------------------------------
-
 export type WorkspaceFileReadScope = 'workspace' | 'node'
 
 export interface WorkspaceFileFetchResult {
@@ -167,92 +142,38 @@ export interface WorkspaceFileFetchResult {
 }
 
 function decodeOptionalHeaderPath(value: string | null): string | undefined {
-  if (value === null || value === '') return undefined
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
+  if (!value) return undefined
+  try { return decodeURIComponent(value) } catch { return value }
 }
 
 export const conversationsApi = {
-  getDetail(
-    id: number,
-    opts?: { limit?: number; turns?: number; cursor?: string; signal?: AbortSignal },
-  ): Promise<ConversationDetail> {
-    return coreRpc.call(
-      'conversations.get',
-      {
-        conversationId: id,
-        ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
-        ...(opts?.turns !== undefined ? { turns: opts.turns } : {}),
-        ...(opts?.cursor ? { cursor: opts.cursor } : {}),
-      },
-      opts?.signal ? { signal: opts.signal } : undefined,
-    )
-  },
-  getEntry(id: number, entryId: string | number, opts?: { signal?: AbortSignal }): Promise<ConversationEntry> {
-    return coreRpc.call(
-      'conversations.entry',
-      { conversationId: id, entryId: parsePositiveSafeIntParam('entryId', entryId) },
-      opts,
-    )
-  },
+  getDetail: (id: number, opts?: { limit?: number; turns?: number; cursor?: string; signal?: AbortSignal }): Promise<ConversationDetail> =>
+    coreRpc.call('conversations.get', { conversationId: id, ...compact({ limit: opts?.limit, turns: opts?.turns, cursor: opts?.cursor || undefined }) }, sigOpt(opts?.signal)),
+  getEntry: (id: number, entryId: string | number, opts?: { signal?: AbortSignal }): Promise<ConversationEntry> =>
+    coreRpc.call('conversations.entry', { conversationId: id, entryId: parsePositiveSafeIntParam('entryId', entryId) }, opts),
   create: (init?: ConversationInit) => coreRpc.call('conversations.create', init ?? {}),
-  /** `expectedStateSeq` binds the write to the state the caller saw (server rejects a stale watermark with `409 state_seq_conflict`). */
   patch: (id: number, patch: ConversationPatch & { expectedStateSeq?: number }) =>
     coreRpc.call('conversations.update', { conversationId: id, ...patch }),
   remove: (id: number) => coreRpc.call('conversations.delete', { conversationId: id }),
-  submitInput(
-    id: number,
-    input: SubmitInputPayload,
-    opts?: { wait?: boolean },
-  ): Promise<{ submissionId: string } | ConversationInputResult> {
-    return coreRpc.call('conversations.send', {
-      conversationId: id,
-      ...(opts?.wait ? { wait: true } : {}),
-      ...input,
-    } as CoreRpcInput<'conversations.send'>) as Promise<{ submissionId: string } | ConversationInputResult>
-  },
-  continue(
-    id: number,
-    opts?: { wait?: boolean; expectedStateSeq?: number },
-  ): Promise<{ submissionId: string } | ConversationInputResult> {
-    return coreRpc.call('conversations.continue', {
-      conversationId: id,
-      ...(opts?.wait ? { wait: true } : {}),
-      ...(opts?.expectedStateSeq !== undefined ? { expectedStateSeq: opts.expectedStateSeq } : {}),
-    }) as Promise<{ submissionId: string } | ConversationInputResult>
-  },
+  submitInput: (id: number, input: SubmitInputPayload, opts?: { wait?: boolean }): Promise<{ submissionId: string } | ConversationInputResult> =>
+    coreRpc.call('conversations.send', { conversationId: id, ...(opts?.wait ? { wait: true } : {}), ...input } as CoreRpcInput<'conversations.send'>) as Promise<{ submissionId: string } | ConversationInputResult>,
+  continue: (id: number, opts?: { wait?: boolean; expectedStateSeq?: number }): Promise<{ submissionId: string } | ConversationInputResult> =>
+    coreRpc.call('conversations.continue', { conversationId: id, ...compact({ wait: opts?.wait || undefined, expectedStateSeq: opts?.expectedStateSeq }) }) as Promise<{ submissionId: string } | ConversationInputResult>,
   abort: (id: number) => coreRpc.call('conversations.abort', { conversationId: id }),
   reset: (id: number, handoff?: string) =>
-    coreRpc.call('conversations.reset', {
-      conversationId: id,
-      ...(handoff !== undefined && handoff.trim() !== '' ? { handoff } : {}),
-    }),
+    coreRpc.call('conversations.reset', { conversationId: id, ...(handoff?.trim() ? { handoff } : {}) }),
   compact: (id: number, instructions?: string, opts?: { expectedStateSeq?: number }) =>
-    coreRpc.call('conversations.compact', {
+    coreRpc.call('conversations.compact', { conversationId: id, ...(instructions?.trim() ? { instructions } : {}), ...compact({ expectedStateSeq: opts?.expectedStateSeq }) }),
+  fork: (id: number, entryId?: string | number, title?: string) =>
+    coreRpc.call('conversations.fork', {
       conversationId: id,
-      ...(instructions !== undefined && instructions.trim() !== '' ? { instructions } : {}),
-      ...(opts?.expectedStateSeq !== undefined ? { expectedStateSeq: opts.expectedStateSeq } : {}),
-    }),
-  fork(id: number, entryId?: string | number, title?: string) {
-    return coreRpc.call('conversations.fork', {
-      conversationId: id,
-      ...(title !== undefined && title.trim() !== '' ? { title } : {}),
+      ...(title?.trim() ? { title } : {}),
       ...(entryId !== undefined ? { entryId: parsePositiveSafeIntParam('entryId', entryId) } : {}),
-    })
-  },
+    }),
   withdraw: (id: number, submissionId: string | number) =>
-    coreRpc.call('conversations.withdraw', {
-      conversationId: id,
-      submissionId: parsePositiveSafeIntParam('submissionId', submissionId),
-    }),
+    coreRpc.call('conversations.withdraw', { conversationId: id, submissionId: parsePositiveSafeIntParam('submissionId', submissionId) }),
   promote: (id: number, submissionId: string | number) =>
-    coreRpc.call('conversations.promote', {
-      conversationId: id,
-      submissionId: parsePositiveSafeIntParam('submissionId', submissionId),
-    }),
+    coreRpc.call('conversations.promote', { conversationId: id, submissionId: parsePositiveSafeIntParam('submissionId', submissionId) }),
   async uploadArtifact(id: number, file: File): Promise<ArtifactMetadata> {
     const res = await coreRpc.requestRaw('POST', `/api/conversations/${id}/artifacts`, {
       headers: {
@@ -270,40 +191,23 @@ export const conversationsApi = {
     opts?: { inline?: boolean; scope?: WorkspaceFileReadScope; signal?: AbortSignal },
   ): Promise<WorkspaceFileFetchResult> {
     const inline = opts?.inline !== false
-    const scope = opts?.scope ?? 'workspace'
     const res = await coreRpc.requestRaw(
       'GET',
       `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
-      {
-        ...(scope === 'node' ? { headers: { 'X-Helmx-File-Scope': 'node' } } : {}),
-        ...(opts?.signal !== undefined ? { signal: opts.signal } : {}),
-      },
+      compact({ headers: opts?.scope === 'node' ? { 'X-Helmx-File-Scope': 'node' } : undefined, signal: opts?.signal }),
     )
-    const resolvedPath = decodeOptionalHeaderPath(res.headers.get('x-helmx-resolved-path'))
-    const workspacePath = decodeOptionalHeaderPath(res.headers.get('x-helmx-workspace-path'))
     const insideRaw = res.headers.get('x-helmx-inside-cwd')
-    const insideCwd = insideRaw === '1' ? true : insideRaw === '0' ? false : undefined
-    const blob = await res.blob()
     return {
-      blob,
-      ...(resolvedPath !== undefined ? { resolvedPath } : {}),
-      ...(insideCwd !== undefined ? { insideCwd } : {}),
-      ...(workspacePath !== undefined ? { workspacePath } : {}),
+      blob: await res.blob(),
+      ...compact({
+        resolvedPath: decodeOptionalHeaderPath(res.headers.get('x-helmx-resolved-path')),
+        workspacePath: decodeOptionalHeaderPath(res.headers.get('x-helmx-workspace-path')),
+        insideCwd: insideRaw === '1' ? true : insideRaw === '0' ? false : undefined,
+      }),
     }
   },
-  async fetchWorkspaceFileBlob(
-    conversationId: number,
-    path: string,
-    inline = true,
-    signal?: AbortSignal,
-    scope: WorkspaceFileReadScope = 'workspace',
-  ): Promise<Blob> {
-    const result = await this.fetchWorkspaceFile(conversationId, path, {
-      inline,
-      scope,
-      ...(signal !== undefined ? { signal } : {}),
-    })
-    return result.blob
+  async fetchWorkspaceFileBlob(conversationId: number, path: string, inline = true, signal?: AbortSignal, scope: WorkspaceFileReadScope = 'workspace'): Promise<Blob> {
+    return (await this.fetchWorkspaceFile(conversationId, path, { inline, scope, ...(signal ? { signal } : {}) })).blob
   },
   async downloadWorkspaceFileToBrowser(conversationId: number, path: string, filename: string): Promise<void> {
     triggerBlobDownload(await this.fetchWorkspaceFileBlob(conversationId, path, false, undefined, 'node'), filename)
@@ -312,49 +216,26 @@ export const conversationsApi = {
 
 export const artifactsApi = {
   async fetchBlob(artifactId: string, inline = true, signal?: AbortSignal): Promise<Blob> {
-    const res = await coreRpc.requestRaw(
-      'GET',
-      `/api/artifacts/${encodeURIComponent(artifactId)}/content${inline ? '?inline=1' : ''}`,
-      signal !== undefined ? { signal } : undefined,
-    )
-    return await res.blob()
+    const res = await coreRpc.requestRaw('GET', `/api/artifacts/${encodeURIComponent(artifactId)}/content${inline ? '?inline=1' : ''}`, sigOpt(signal))
+    return res.blob()
   },
   async downloadToBrowser(artifactId: string, filename: string): Promise<void> {
     triggerBlobDownload(await this.fetchBlob(artifactId, false), filename)
   },
 }
 
-// ---------------------------------------------------------------------------
 // Nodes
-// ---------------------------------------------------------------------------
-
 export const nodesApi = {
-  issueToken: (nodeId: string, hubUrl?: string) =>
-    coreRpc.call('nodes.issue', hubUrl !== undefined ? { nodeId, hubUrl } : { nodeId }),
+  issueToken: (nodeId: string, hubUrl?: string) => coreRpc.call('nodes.issue', hubUrl !== undefined ? { nodeId, hubUrl } : { nodeId }),
   remove: (nodeId: string) => coreRpc.call('nodes.remove', { id: nodeId }),
-  checkUpgrade: (nodeId: string, registryUrl?: string) =>
-    coreRpc.call('nodes.upgrade_check', { id: nodeId, ...(registryUrl ? { registryUrl } : {}) }),
+  checkUpgrade: (nodeId: string, registryUrl?: string) => coreRpc.call('nodes.upgrade_check', { id: nodeId, ...(registryUrl ? { registryUrl } : {}) }),
   retryAutoUpgrade: (nodeId: string) =>
-    coreRpc.call('nodes.auto_upgrade_retry', { id: nodeId }) as unknown as Promise<{
-      ok: boolean
-      autoUpgrade: NodeAutoUpgradeStatus
-    }>,
+    coreRpc.call('nodes.auto_upgrade_retry', { id: nodeId }) as unknown as Promise<{ ok: boolean; autoUpgrade: NodeAutoUpgradeStatus }>,
   listDirs: (nodeId: string, opts?: { path?: string; includeFiles?: boolean; signal?: AbortSignal }) =>
-    coreRpc.call(
-      'nodes.dirs',
-      {
-        id: nodeId,
-        ...(opts?.path !== undefined && opts.path.trim() !== '' ? { path: opts.path.trim() } : {}),
-        ...(opts?.includeFiles === true ? { includeFiles: true } : {}),
-      },
-      opts?.signal ? { signal: opts.signal } : undefined,
-    ),
+    coreRpc.call('nodes.dirs', { id: nodeId, ...compact({ path: nonEmptyTrimmed(opts?.path), includeFiles: opts?.includeFiles === true ? true : undefined }) }, sigOpt(opts?.signal)),
 }
 
-// ---------------------------------------------------------------------------
-// Templates / Credentials / Models / Skills
-// ---------------------------------------------------------------------------
-
+// Models / Templates / Credentials / Skills
 export type ModelDescriptor = HostModelEntry
 
 export interface ModelCatalogDefaults {
@@ -370,126 +251,96 @@ export interface ModelCatalogInfo extends ModelCatalogDefaults {
   models: ModelDescriptor[]
 }
 
-const nonEmptyStr = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined)
-
 function parseModelTurnTraceSource(raw: unknown): ModelTurnTraceSource | undefined {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const rec = raw as Record<string, unknown>
   const pluginId = typeof rec['pluginId'] === 'string' ? rec['pluginId'].trim() : ''
   const liveDoc = typeof rec['liveDoc'] === 'string' ? rec['liveDoc'].trim() : ''
   const archiveDoc = typeof rec['archiveDoc'] === 'string' ? rec['archiveDoc'].trim() : ''
-  if (pluginId === '' || liveDoc === '' || archiveDoc === '') return undefined
-  return { pluginId, liveDoc, archiveDoc }
+  return pluginId && liveDoc && archiveDoc ? { pluginId, liveDoc, archiveDoc } : undefined
+}
+
+function commonModelMeta(entry: Partial<ModelCatalogEntry | ModelTierCatalogEntry>) {
+  return compact({
+    disabled: entry.disabled === true ? true : undefined,
+    executionMode: entry.executionMode === 'agent_turn' || entry.executionMode === 'llm' ? entry.executionMode : undefined,
+    defaultNodeId: nonEmptyStr(entry.defaultNodeId),
+    defaultCwd: nonEmptyStr(entry.defaultCwd),
+    turnTrace: parseModelTurnTraceSource(entry.turnTrace),
+  })
 }
 
 export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray((raw as { models?: unknown }).models)) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray((raw as { models?: unknown }).models)) {
     throw new Error('Invalid model catalog format')
   }
   const body = raw as Record<string, unknown> & { models: unknown[] }
   const modelThinkingLevels: Record<string, string> = {}
   if (body.modelThinkingLevels && typeof body.modelThinkingLevels === 'object' && !Array.isArray(body.modelThinkingLevels)) {
-    for (const [key, level] of Object.entries(body.modelThinkingLevels as Record<string, unknown>)) {
-      if (typeof level === 'string' && level !== '') modelThinkingLevels[key] = level
-    }
+    for (const [k, v] of Object.entries(body.modelThinkingLevels as Record<string, unknown>)) if (nonEmptyStr(v)) modelThinkingLevels[k] = v as string
   }
   const levelsRaw =
     body.thinkingLevels && typeof body.thinkingLevels === 'object' && !Array.isArray(body.thinkingLevels)
       ? (body.thinkingLevels as Record<string, unknown>)
       : {}
   const models = body.models.map((item): ModelDescriptor => {
-    if (item === null || typeof item !== 'object') throw new Error('Invalid model catalog entry format')
-    const entry = item as Partial<ModelCatalogEntry>
-    if (typeof entry.provider !== 'string' || typeof entry.modelId !== 'string' || typeof entry.available !== 'boolean') {
+    if (!item || typeof item !== 'object') throw new Error('Invalid model catalog entry format')
+    const e = item as Partial<ModelCatalogEntry>
+    if (typeof e.provider !== 'string' || typeof e.modelId !== 'string' || typeof e.available !== 'boolean') {
       throw new Error('Invalid model catalog entry format')
     }
-    if (
-      entry.contextWindow !== undefined &&
-      (typeof entry.contextWindow !== 'number' || !Number.isFinite(entry.contextWindow) || entry.contextWindow <= 0)
-    ) {
+    if (e.contextWindow !== undefined && (typeof e.contextWindow !== 'number' || !Number.isFinite(e.contextWindow) || e.contextWindow <= 0)) {
       throw new Error('Invalid model catalog entry format')
     }
-    const id = `${entry.provider}/${entry.modelId}`
+    const id = `${e.provider}/${e.modelId}`
     const levels = levelsRaw[id]
-    const executionMode =
-      entry.executionMode === 'agent_turn' || entry.executionMode === 'llm'
-        ? entry.executionMode
-        : undefined
-    const defaultNodeId = nonEmptyStr(entry.defaultNodeId)
-    const defaultCwd = nonEmptyStr(entry.defaultCwd)
-    const turnTrace = parseModelTurnTraceSource(entry.turnTrace)
     return {
       id,
-      provider: entry.provider,
-      modelId: entry.modelId,
-      available: entry.available,
-      ...(entry.disabled === true ? { disabled: true } : {}),
-      ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
-      ...(executionMode !== undefined ? { executionMode } : {}),
-      ...(defaultNodeId !== undefined ? { defaultNodeId } : {}),
-      ...(defaultCwd !== undefined ? { defaultCwd } : {}),
-      ...(turnTrace !== undefined ? { turnTrace } : {}),
-      thinkingLevels:
-        Array.isArray(levels) && levels.every((l) => typeof l === 'string') && levels.length > 0
-          ? (levels as string[])
-          : ['off'],
+      provider: e.provider,
+      modelId: e.modelId,
+      available: e.available,
+      ...commonModelMeta(e),
+      ...(e.contextWindow !== undefined ? { contextWindow: e.contextWindow } : {}),
+      thinkingLevels: Array.isArray(levels) && levels.every((l) => typeof l === 'string') && levels.length > 0 ? (levels as string[]) : ['off'],
     }
   })
   const modelTiers: ModelTierCatalogEntry[] = []
   if (Array.isArray(body.modelTiers)) {
     for (const item of body.modelTiers) {
-      if (item === null || typeof item !== 'object') throw new Error('Invalid model tier entry format')
-      const entry = item as Partial<ModelTierCatalogEntry>
-      if (!nonEmptyStr(entry.id) || !nonEmptyStr(entry.model) || typeof entry.available !== 'boolean') {
-        throw new Error('Invalid model tier entry format')
-      }
-      const tierExecutionMode =
-        entry.executionMode === 'agent_turn' || entry.executionMode === 'llm'
-          ? entry.executionMode
-          : undefined
-      const tierDefaultNodeId = nonEmptyStr(entry.defaultNodeId)
-      const tierDefaultCwd = nonEmptyStr(entry.defaultCwd)
-      const tierTurnTrace = parseModelTurnTraceSource(entry.turnTrace)
+      if (!item || typeof item !== 'object') throw new Error('Invalid model tier entry format')
+      const e = item as Partial<ModelTierCatalogEntry>
+      if (!nonEmptyStr(e.id) || !nonEmptyStr(e.model) || typeof e.available !== 'boolean') throw new Error('Invalid model tier entry format')
       modelTiers.push({
-        id: entry.id!,
-        model: entry.model!,
-        available: entry.available,
-        ...(entry.disabled === true ? { disabled: true } : {}),
-        ...(nonEmptyStr(entry.thinkingLevel) ? { thinkingLevel: entry.thinkingLevel } : {}),
-        ...(nonEmptyStr(entry.description) ? { description: entry.description } : {}),
-        ...(tierExecutionMode !== undefined ? { executionMode: tierExecutionMode } : {}),
-        ...(tierDefaultNodeId !== undefined ? { defaultNodeId: tierDefaultNodeId } : {}),
-        ...(tierDefaultCwd !== undefined ? { defaultCwd: tierDefaultCwd } : {}),
-        ...(tierTurnTrace !== undefined ? { turnTrace: tierTurnTrace } : {}),
-        ...(Array.isArray(entry.thinkingLevels) && entry.thinkingLevels.every((l) => typeof l === 'string')
-          ? { thinkingLevels: entry.thinkingLevels }
-          : {}),
+        id: e.id!,
+        model: e.model!,
+        available: e.available,
+        ...commonModelMeta(e),
+        ...compact({
+          thinkingLevel: nonEmptyStr(e.thinkingLevel),
+          description: nonEmptyStr(e.description),
+          thinkingLevels: Array.isArray(e.thinkingLevels) && e.thinkingLevels.every((l) => typeof l === 'string') ? e.thinkingLevels : undefined,
+        }),
       })
     }
   }
-  const defaultModel = nonEmptyStr(body.defaultModel)
-  const defaultThinkingLevel = nonEmptyStr(body.defaultThinkingLevel)
-  const defaultCompactionModel = nonEmptyStr(body.defaultCompactionModel)
-  const defaultCompactionThinkingLevel = nonEmptyStr(body.defaultCompactionThinkingLevel)
   return {
     models,
-    ...(defaultModel !== undefined ? { defaultModel } : {}),
-    ...(defaultThinkingLevel !== undefined ? { defaultThinkingLevel } : {}),
-    ...(Object.keys(modelThinkingLevels).length > 0 ? { modelThinkingLevels } : {}),
-    ...(defaultCompactionModel !== undefined ? { defaultCompactionModel } : {}),
-    ...(defaultCompactionThinkingLevel !== undefined ? { defaultCompactionThinkingLevel } : {}),
-    ...(modelTiers.length > 0 ? { modelTiers } : {}),
+    ...compact({
+      defaultModel: nonEmptyStr(body.defaultModel),
+      defaultThinkingLevel: nonEmptyStr(body.defaultThinkingLevel),
+      modelThinkingLevels: Object.keys(modelThinkingLevels).length > 0 ? modelThinkingLevels : undefined,
+      defaultCompactionModel: nonEmptyStr(body.defaultCompactionModel),
+      defaultCompactionThinkingLevel: nonEmptyStr(body.defaultCompactionThinkingLevel),
+      modelTiers: modelTiers.length > 0 ? modelTiers : undefined,
+    }),
   }
 }
 
 export const assetsApi = {
   saveTemplate: (id: string, template: Omit<PromptTemplate, 'id'> & { id?: string }) =>
     coreRpc.call('templates.save', { ...template, id } as CoreRpcInput<'templates.save'>),
-
   setCredential: (id: string, value: string) => coreRpc.call('credentials.set', { id, value }),
-
-  listModels: async (opts?: { signal?: AbortSignal }) =>
-    normalizeModelCatalogInfo(await coreRpc.call('models.list', undefined, opts)),
+  listModels: async (opts?: { signal?: AbortSignal }) => normalizeModelCatalogInfo(await coreRpc.call('models.list', undefined, opts)),
   setDefaultModel: (
     model?: string,
     thinkingLevel?: string,
@@ -498,14 +349,18 @@ export const assetsApi = {
     modelThinking?: { model: string; level: string },
     modelThinkingLevels?: Record<string, string>,
   ) =>
-    coreRpc.call('models.default', {
-      ...(model !== undefined ? { model } : {}),
-      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-      ...(compactionModel !== undefined ? { compactionModel } : {}),
-      ...(compactionThinkingLevel !== undefined ? { compactionThinkingLevel } : {}),
-      ...(modelThinking !== undefined ? { modelThinking: modelThinking.model, modelThinkingLevel: modelThinking.level } : {}),
-      ...(modelThinkingLevels !== undefined ? { modelThinkingLevels } : {}),
-    }) as Promise<{
+    coreRpc.call(
+      'models.default',
+      compact({
+        model,
+        thinkingLevel,
+        compactionModel,
+        compactionThinkingLevel,
+        modelThinking: modelThinking?.model,
+        modelThinkingLevel: modelThinking?.level,
+        modelThinkingLevels,
+      }),
+    ) as Promise<{
       ok: boolean
       defaultModel: string
       defaultThinkingLevel: string
@@ -514,67 +369,33 @@ export const assetsApi = {
       defaultCompactionThinkingLevel?: string
     }>,
   refreshModels: (providers?: string[], opts?: { force?: boolean }) =>
-    coreRpc.call('models.refresh', {
-      ...(providers && providers.length > 0 ? { providers } : {}),
-      ...(opts?.force !== undefined ? { force: opts.force } : {}),
-    }),
+    coreRpc.call('models.refresh', compact({ providers: providers?.length ? providers : undefined, force: opts?.force })),
   testProvider: (provider: string) => coreRpc.call('models.test', { provider }),
   setModelFilter: async (body: SetModelFilterBody): Promise<{ ok: boolean; catalog: ModelCatalogInfo }> => {
     const res = (await coreRpc.call('models.filter', body)) as { ok: boolean; catalog: unknown }
-    if (res === null || typeof res !== 'object' || Array.isArray(res) || typeof res.ok !== 'boolean') {
-      throw new Error('Invalid model filter response')
-    }
+    if (!res || typeof res !== 'object' || Array.isArray(res) || typeof res.ok !== 'boolean') throw new Error('Invalid model filter response')
     return { ok: res.ok, catalog: normalizeModelCatalogInfo(res.catalog) }
   },
-
   listSkillKits: (scope?: { nodeId?: string; cwd?: string }, opts?: { signal?: AbortSignal }) =>
-    coreRpc.call(
-      'skills.kits_status',
-      {
-        ...(nonEmptyStr(scope?.nodeId) ? { nodeId: scope!.nodeId } : {}),
-        ...(nonEmptyStr(scope?.cwd) ? { cwd: scope!.cwd } : {}),
-      },
-      opts,
-    ) as Promise<unknown>,
+    coreRpc.call('skills.kits_status', compact({ nodeId: nonEmptyStr(scope?.nodeId), cwd: nonEmptyStr(scope?.cwd) }), opts) as Promise<unknown>,
   getScopedSkillCatalog: (scope: { nodeId: string; cwd?: string }, opts?: { signal?: AbortSignal }) =>
-    coreRpc.call(
-      'skills.catalog',
-      { nodeId: scope.nodeId, ...(nonEmptyStr(scope.cwd) ? { cwd: scope.cwd } : {}) },
-      opts,
-    ),
+    coreRpc.call('skills.catalog', { nodeId: scope.nodeId, ...compact({ cwd: nonEmptyStr(scope.cwd) }) }, opts),
   readSkill: (id: string, path?: string, opts?: { nodeId?: string; cwd?: string; signal?: AbortSignal }) =>
-    coreRpc.call(
-      'skills.read',
-      {
-        id,
-        ...(nonEmptyStr(path) ? { path } : {}),
-        ...(nonEmptyStr(opts?.nodeId) ? { nodeId: opts!.nodeId } : {}),
-        ...(nonEmptyStr(opts?.cwd) ? { cwd: opts!.cwd } : {}),
-      },
-      opts?.signal ? { signal: opts.signal } : undefined,
-    ),
+    coreRpc.call('skills.read', { id, ...compact({ path: nonEmptyStr(path), nodeId: nonEmptyStr(opts?.nodeId), cwd: nonEmptyStr(opts?.cwd) }) }, sigOpt(opts?.signal)),
 }
 
-// ---------------------------------------------------------------------------
 // Plugins / Actions / Omnibox
-// ---------------------------------------------------------------------------
-
 export const pluginsApi = {
   list: (opts?: { signal?: AbortSignal }) => coreRpc.call('plugins.list', undefined, opts),
   enable: (id: string) => coreRpc.call('plugins.enable', { id }),
-  disable: (id: string, opts?: { force?: boolean }) =>
-    coreRpc.call('plugins.disable', { id, ...(opts?.force === true ? { force: true } : {}) }),
-  getConfig: (id: string, opts?: { signal?: AbortSignal }) =>
-    coreRpc.call('plugins.config_get', { id }, opts),
+  disable: (id: string, opts?: { force?: boolean }) => coreRpc.call('plugins.disable', { id, ...(opts?.force === true ? { force: true } : {}) }),
+  getConfig: (id: string, opts?: { signal?: AbortSignal }) => coreRpc.call('plugins.config_get', { id }, opts),
   setConfig: (id: string, values: Record<string, unknown>) =>
     coreRpc.call('plugins.config_set', { id, values: values as CoreRpcInput<'plugins.config_set'>['values'] }),
-  install: (source: string, enable?: boolean) =>
-    coreRpc.call('plugins.install', { source, ...(enable ? { enable: true } : {}) }),
-  update: (id: string, opts?: { source?: string }) =>
-    coreRpc.call('plugins.update', { id, ...(opts?.source !== undefined ? { source: opts.source } : {}) }),
+  install: (source: string, enable?: boolean) => coreRpc.call('plugins.install', { source, ...(enable ? { enable: true } : {}) }),
+  update: (id: string, opts?: { source?: string }) => coreRpc.call('plugins.update', { id, ...compact({ source: opts?.source }) }),
   remove: (id: string) => coreRpc.call('plugins.remove', { id }),
-  listActions: (opts?: { signal?: AbortSignal }) =>
-    coreRpc.request<ActionManifest[]>('GET', '/api/actions', undefined, opts),
+  listActions: (opts?: { signal?: AbortSignal }) => coreRpc.request<ActionManifest[]>('GET', '/api/actions', undefined, opts),
   invokeAction: <T = unknown>(pluginId: string, actionId: string, input: unknown, conversationId?: number) =>
     coreRpc.invokeAction<T>(pluginId, actionId, input, conversationId),
 }
@@ -605,57 +426,47 @@ function flattenOmniboxSurface(
   overrides?: Pick<OmniboxSearchOptions, 'pluginId' | 'screenId' | 'profileId' | 'entityId' | 'surfaceParams'>,
 ) {
   const obj = typeof surface === 'object' ? surface : undefined
-  const surfaceKind = typeof surface === 'string' ? surface : obj?.kind
-  const pluginId = nonEmptyStr(overrides?.pluginId ?? obj?.pluginId)
-  const screenId = nonEmptyStr(overrides?.screenId ?? obj?.screenId)
-  const profileId = nonEmptyStr(overrides?.profileId ?? obj?.profileId)
-  const entityId = nonEmptyStr(overrides?.entityId ?? obj?.entityId)
   const rawParams = overrides?.surfaceParams ?? obj?.params
   const serializedParams =
     typeof rawParams === 'string'
       ? rawParams.trim()
-      : rawParams !== undefined && Object.keys(rawParams).length > 0
+      : rawParams && Object.keys(rawParams).length > 0
         ? JSON.stringify(rawParams)
         : ''
-  return {
-    ...(surfaceKind !== undefined ? { surface: surfaceKind } : {}),
-    ...(pluginId !== undefined ? { pluginId } : {}),
-    ...(screenId !== undefined ? { screenId } : {}),
-    ...(profileId !== undefined ? { profileId } : {}),
-    ...(entityId !== undefined ? { entityId } : {}),
-    ...(serializedParams !== '' ? { surfaceParams: serializedParams } : {}),
-  }
+  return compact({
+    surface: typeof surface === 'string' ? surface : obj?.kind,
+    pluginId: nonEmptyStr(overrides?.pluginId ?? obj?.pluginId),
+    screenId: nonEmptyStr(overrides?.screenId ?? obj?.screenId),
+    profileId: nonEmptyStr(overrides?.profileId ?? obj?.profileId),
+    entityId: nonEmptyStr(overrides?.entityId ?? obj?.entityId),
+    surfaceParams: serializedParams || undefined,
+  })
 }
 
 export const omniboxApi = {
-  search: (q: string, opts?: OmniboxSearchOptions) => {
-    const conversationId =
-      opts?.conversationId ?? (typeof opts?.surface === 'object' ? opts.surface.conversationId : undefined)
-    return coreRpc.call(
+  search: (q: string, opts?: OmniboxSearchOptions) =>
+    coreRpc.call(
       'omnibox.search',
       {
         q,
-        ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
-        ...(opts?.locale !== undefined ? { locale: opts.locale } : {}),
-        ...(conversationId !== undefined ? { conversationId } : {}),
+        ...compact({
+          limit: opts?.limit,
+          locale: opts?.locale,
+          conversationId: opts?.conversationId ?? (typeof opts?.surface === 'object' ? opts.surface.conversationId : undefined),
+          contextOnly: opts?.contextOnly === true ? true : undefined,
+        }),
         ...flattenOmniboxSurface(opts?.surface, opts),
-        ...(opts?.contextOnly === true ? { contextOnly: true } : {}),
       },
-      opts?.signal ? { signal: opts.signal } : undefined,
-    )
-  },
-  suggest: (surface: OmniboxSurfaceContext, opts?: OmniboxSuggestOptions) => {
-    const conversationId = opts?.conversationId ?? surface.conversationId
-    return coreRpc.call(
+      sigOpt(opts?.signal),
+    ),
+  suggest: (surface: OmniboxSurfaceContext, opts?: OmniboxSuggestOptions) =>
+    coreRpc.call(
       'omnibox.suggest',
       {
         ...flattenOmniboxSurface(surface),
         surface: surface.kind,
-        ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
-        ...(opts?.locale !== undefined ? { locale: opts.locale } : {}),
-        ...(conversationId !== undefined ? { conversationId } : {}),
+        ...compact({ limit: opts?.limit, locale: opts?.locale, conversationId: opts?.conversationId ?? surface.conversationId }),
       },
-      opts?.signal ? { signal: opts.signal } : undefined,
-    )
-  },
+      sigOpt(opts?.signal),
+    ),
 }

@@ -1,36 +1,32 @@
-/**
- * Agent standby pane (rendered on the main stage / split):
- * - entering the standby state creates no conversation; the first send persists it;
- * - shares `ComposerInputShell` / `useComposerShellWiring` and `ComposerEnvFields` with
- *   active-conversation `Composer`;
- * - reads global model defaults from store (`useModelDefaults`) with zero redundant fetch.
- * The remaining standby-specific concerns live in `agent-standby/` (focus, plugin commands,
- * send, draft actions, profile navigation, intro, composer) and compose in a fixed order so
- * effect phases keep their order.
- */
+/** Agent standby pane: first send persists the conversation. */
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ConversationScopeTarget } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, useScreenTopbarTrailing } from '@helmx/ui'
+import { Button, HelmxIcon, Stack, useScreenTopbarTrailing } from '@helmx/ui'
 import { ComposerCommandContext, useHostModels } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
 import {
   useConversations,
   useGroupedUi,
+  useHelmxExternalStore,
   useLoadError,
   useModelDefaults,
   usePlugins,
   useProfilesSlice,
   useStoreActions,
 } from '../lib/store-context.js'
+import { shouldOpenCenterInRightSplit } from '../lib/types.js'
+import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
 import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import {
   buildStandbyProfileOptions,
   detachAnchoredStandbyDraft,
+  focusComposerInput,
   getStandbyDraft,
   inheritedEnvOf,
   isAnchoredConversationProgressed,
+  isCoarseTouchViewport,
   resolveStandbyEffectiveModel,
   resolveStandbyModelDefaultEnv,
   resolveStandbyModelReadiness,
@@ -38,27 +34,30 @@ import {
   standbyEnvError,
   updateStandbyDraft,
   useStandbyDraft,
-} from './standby-model.js'
+} from './conversation-stores.js'
+import { selectEmptyPinnedStarters } from './prompt-templates-model.js'
 import { StandbyEnvBar } from './StandbyControls.js'
+import { StandbyProfilePicker } from './StandbyProfilePicker.js'
+import { StarterPromptList } from './StarterPromptList.js'
 import { StandbyComposer } from './agent-standby/StandbyComposer.js'
-import { StandbyIntro } from './agent-standby/StandbyIntro.js'
-import { useStandbyDraftActions } from './agent-standby/use-standby-draft-actions.js'
-import { useStandbyFocus } from './agent-standby/use-standby-focus.js'
-import { useStandbyPluginCommands } from './agent-standby/use-standby-plugin-commands.js'
-import { useStandbyProfileNavigation } from './agent-standby/use-standby-profile-navigation.js'
-import { useStandbySend } from './agent-standby/use-standby-send.js'
+import {
+  useStandbyDraftActions,
+  useStandbyFocus,
+  useStandbyPluginCommands,
+  useStandbyProfileNavigation,
+  useStandbySend,
+} from './agent-standby/standby-hooks.js'
 import type { TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
 
 export interface AgentStandbyPaneProps {
   profileId: string
-  /** Draft environment carried by the target (delete-navigation / new-topic
-   * inheritance; remote coordinates never silently fall back to local). */
   nodeId?: string
   cwd?: string
   isSplit?: boolean
 }
 
 export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStandbyPaneProps) {
+  const externalStore = useHelmxExternalStore()
   const hostModels = useHostModels()
   const hostTopbarTrailing = useScreenTopbarTrailing()
   const modelDefaults = useModelDefaults()
@@ -69,9 +68,10 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   const groupedUi = useGroupedUi()
   const { invokePluginAction, openTarget, pushNotice, refreshAssets } = useStoreActions()
   const { locale, t } = useWebLocale()
+  const isMobile = useIsMobileViewport()
   const panel: 'primary' | 'split' = isSplit ? 'split' : 'primary'
-  const inheritedNodeId = nodeId !== undefined && nodeId !== '' ? nodeId : undefined
-  const inheritedCwd = cwd !== undefined && cwd !== '' ? cwd : undefined
+  const inheritedNodeId = nodeId || undefined
+  const inheritedCwd = cwd || undefined
   const draftKey = standbyDraftKey({ panel, profileId, nodeId: inheritedNodeId, cwd: inheritedCwd })
   const draft = useStandbyDraft(draftKey)
   const paneRef = useRef<HTMLDivElement | null>(null)
@@ -83,42 +83,20 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   const enabledPluginIds = useMemo(() => collectEnabledPluginIds(plugins), [plugins])
   const humanSelectable = profile !== undefined && isHumanSelectableProfile(profile, enabledPluginIds)
   const profileCandidates = useMemo(
-    () =>
-      buildNewTopicCandidates({
-        profiles,
-        conversations,
-        plugins,
-        sidebarItems: groupedUi.sidebarItems,
-        locale,
-      }),
+    () => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }),
     [profiles, conversations, plugins, groupedUi.sidebarItems, locale],
   )
-  const standbyProfileOptions = useMemo(
-    () => buildStandbyProfileOptions(profileCandidates, profiles),
-    [profileCandidates, profiles],
-  )
+  const standbyProfileOptions = useMemo(() => buildStandbyProfileOptions(profileCandidates, profiles), [profileCandidates, profiles])
   const currentRemoteNodeId = useMemo(() => {
-    const matched = standbyProfileOptions.find((opt) => opt.profileId === profileId)
-    if (matched !== undefined) return matched.remoteNodeId
-    const rawNodeId = profile?.nodeId
-    return rawNodeId !== undefined && rawNodeId !== '' && rawNodeId !== 'local' ? rawNodeId : null
+    const matched = standbyProfileOptions.find((o) => o.profileId === profileId)
+    return matched ? matched.remoteNodeId : (profile?.nodeId && profile.nodeId !== 'local' ? profile.nodeId : null)
   }, [standbyProfileOptions, profileId, profile?.nodeId])
   const standbyReady = assetsLoaded && profile !== undefined && humanSelectable
-  const canSwitchProfile = standbyReady && profileCandidates.length > 1 && !configLocked
   const label = profile?.name || profileId
-  const standbyIdentity = `${panel}:${draftKey}`
 
   useStandbyFocus({
-    panel,
-    profileId,
-    standbyIdentity,
-    standbyReady,
-    assetsLoaded,
-    humanSelectable,
-    sending: draft.sending,
-    textareaRef,
-    templateComposerRef: templateHandleRef,
-    paneRef,
+    panel, profileId, standbyIdentity: `${panel}:${draftKey}`, standbyReady, assetsLoaded, humanSelectable,
+    sending: draft.sending, textareaRef, templateComposerRef: templateHandleRef, paneRef,
   })
 
   const commands = useStandbyPluginCommands({ draftKey, textareaRef, invokePluginAction, pushNotice, locale, t })
@@ -129,83 +107,52 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   const draftEffectiveModel = resolveStandbyEffectiveModel(draft.model, profile?.model, modelDefaults.defaultModel)
   const effectiveModel = anchoredConversation?.model || draftEffectiveModel
   const standbyScopeTarget = useMemo<ConversationScopeTarget | undefined>(
-    () =>
-      profile !== undefined && humanSelectable
-        ? {
-            profileId: profile.id,
-            tags: [],
-            ownedBy: 'human',
-            ...(effectiveModel !== undefined && effectiveModel !== '' ? { model: effectiveModel } : {}),
-          }
-        : undefined,
+    () => (profile && humanSelectable ? { profileId: profile.id, tags: [], ownedBy: 'human', ...(effectiveModel ? { model: effectiveModel } : {}) } : undefined),
     [profile, humanSelectable, effectiveModel],
   )
   const slashPluginCommands = useMemo(
-    () =>
-      pluginSlashCommandsFor(groupedUi.commands, anchoredConversation, {
-        standbyTarget: anchoredConversation === undefined ? standbyScopeTarget : undefined,
-        hasLocalHandler: (pluginId, commandId) => commands.commandRegistry.has(pluginId, commandId),
-      }),
+    () => pluginSlashCommandsFor(groupedUi.commands, anchoredConversation, {
+      standbyTarget: anchoredConversation === undefined ? standbyScopeTarget : undefined,
+      hasLocalHandler: (p, id) => commands.commandRegistry.has(p, id),
+    }),
     [groupedUi.commands, anchoredConversation, standbyScopeTarget, commands.commandRegistry, commands.commandRegistryVersion],
   )
 
-  // A target-carried environment (new-topic / delete-navigation inheritance) becomes the
-  // draft's own customized environment on first visit; later inheritance never overwrites it.
   useEffect(() => {
-    const record = getStandbyDraft(draftKey)
-    if (record.envCustomized) return
+    if (getStandbyDraft(draftKey).envCustomized) return
     const env = inheritedEnvOf({ nodeId: inheritedNodeId, cwd: inheritedCwd })
-    if (env.nodeId === undefined && env.cwd === undefined) return
-    updateStandbyDraft(draftKey, { envCustomized: true, envNodeId: env.nodeId, envCwd: env.cwd })
+    if (env.nodeId !== undefined || env.cwd !== undefined) {
+      updateStandbyDraft(draftKey, { envCustomized: true, envNodeId: env.nodeId, envCwd: env.cwd })
+    }
   }, [draftKey, inheritedNodeId, inheritedCwd])
 
   const envError = standbyEnvError(draft, t)
-  const modelDefaultEnv = useMemo(
-    () => resolveStandbyModelDefaultEnv(draftEffectiveModel, hostModels),
-    [draftEffectiveModel, hostModels],
+  const modelDefaultEnv = useMemo(() => resolveStandbyModelDefaultEnv(draftEffectiveModel, hostModels), [draftEffectiveModel, hostModels])
+  const hasUsableModel = useMemo(
+    () => hostModels === undefined || hostModels.models.some((m) => m.available && m.disabled !== true) || (hostModels.modelTiers ?? []).some((tier) => tier.available && tier.disabled !== true),
+    [hostModels],
   )
-  const hasUsableModel = useMemo(() => {
-    if (hostModels === undefined) return true
-    if (hostModels.models.some((m) => m.available && m.disabled !== true)) return true
-    if ((hostModels.modelTiers ?? []).some((tier) => tier.available && tier.disabled !== true)) return true
-    return false
-  }, [hostModels])
-  const modelReadiness =
-    assetsLoaded && profile !== undefined
-      ? resolveStandbyModelReadiness({
-          catalogLoaded: hostModels !== undefined,
-          hasUsableModel,
-          effectiveModel,
-          nextTurnModel: draft.nextTurnModel,
-        })
-      : 'ready'
+  const modelReadiness = assetsLoaded && profile
+    ? resolveStandbyModelReadiness({ catalogLoaded: hostModels !== undefined, hasUsableModel, effectiveModel, nextTurnModel: draft.nextTurnModel })
+    : 'ready'
   const baselineModel = resolveStandbyEffectiveModel(undefined, profile?.model, modelDefaults.defaultModel)
   const modelPreflight = useMemo(
-    () => ({
-      known: assetsLoaded && hostModels !== undefined,
-      ...(baselineModel !== undefined ? { baselineModel } : {}),
-    }),
+    () => ({ known: assetsLoaded && hostModels !== undefined, ...(baselineModel !== undefined ? { baselineModel } : {}) }),
     [assetsLoaded, hostModels, baselineModel],
   )
-  // Release any standby anchor whose conversation has already progressed beyond an unsent empty shell.
+
   useEffect(() => {
-    if (draft.sending || draft.conversationId === undefined || anchoredConversation === undefined) return
-    if (isAnchoredConversationProgressed(anchoredConversation)) {
+    if (!draft.sending && draft.conversationId !== undefined && anchoredConversation && isAnchoredConversationProgressed(anchoredConversation)) {
       detachAnchoredStandbyDraft(anchoredConversation.id)
     }
   }, [draft.sending, draft.conversationId, anchoredConversation])
 
-  // Clear a stale send error when the standby pane transitions from unconfigured to having an effective model.
-  const hasConfiguredModel =
-    (effectiveModel !== undefined && effectiveModel.trim() !== '') ||
-    (draft.nextTurnModel !== undefined && draft.nextTurnModel.trim() !== '')
-  const prevHasConfiguredModelRef = useRef(hasConfiguredModel)
+  const hasConfiguredModel = Boolean(effectiveModel?.trim() || draft.nextTurnModel?.trim())
+  const prevHasModelRef = useRef(hasConfiguredModel)
   useEffect(() => {
-    const becameConfigured = !prevHasConfiguredModelRef.current && hasConfiguredModel
-    prevHasConfiguredModelRef.current = hasConfiguredModel
-    if (becameConfigured && !draft.sending && draft.error !== null) {
-      updateStandbyDraft(draftKey, { error: null })
-    }
+    const becameConfigured = !prevHasModelRef.current && hasConfiguredModel
+    prevHasModelRef.current = hasConfiguredModel
+    if (becameConfigured && !draft.sending && draft.error !== null) updateStandbyDraft(draftKey, { error: null })
   }, [draftKey, hasConfiguredModel, draft.sending, draft.error])
 
   const canAutoSendRef = useRef(false)
@@ -213,36 +160,22 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   const canAutoSend = useCallback(() => canAutoSendRef.current, [])
 
   const { submitDraft } = useStandbySend({
-    draftKey,
-    profileId,
-    inheritedNodeId,
-    inheritedCwd,
-    modelDefaultEnv,
-    modelPreflight,
-    isSplit,
-    commandPendingRef: commands.commandPendingRef,
-    executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
-    slashPluginCommands,
-    pushNotice,
-    t,
+    draftKey, profileId, inheritedNodeId, inheritedCwd, modelDefaultEnv, modelPreflight, isSplit,
+    commandPendingRef: commands.commandPendingRef, executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
+    slashPluginCommands, pushNotice, t,
   })
   const { addFiles, applyStarter, applyPinnedStarter, applySlashTemplate } = useStandbyDraftActions({
-    draftKey,
-    textareaRef,
-    pushNotice,
-    t,
-    canAutoSend,
-    onAutoSend: submitDraft,
+    draftKey, textareaRef, pushNotice, t, canAutoSend, onAutoSend: submitDraft,
   })
-  const { resetEnvToDefault, switchProfile } = useStandbyProfileNavigation({
-    draftKey,
-    draft,
-    panel,
-    profileId,
-    isSplit,
-    pushNotice,
-    t,
-  })
+  const { resetEnvToDefault, switchProfile } = useStandbyProfileNavigation({ draftKey, draft, panel, profileId, isSplit, pushNotice, t })
+  const returnFocusToTextarea = useCallback(
+    (explicit = false): boolean => (!explicit && (isMobile || isCoarseTouchViewport()) ? false : focusComposerInput(textareaRef)),
+    [isMobile],
+  )
+  const fallbackFocusComposer = useCallback((): void => { focusComposerInput(textareaRef) }, [])
+
+  const pinnedStarters = profile ? selectEmptyPinnedStarters(profile.starters) : []
+  const isNoDefaultModelCta = modelReadiness === 'no-default-model'
 
   return (
     <div ref={paneRef} className="helmx-pane agent-standby-pane" data-agent={profileId}>
@@ -250,24 +183,17 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
         <div className="pane-title-group">
           <span className="pane-title">{t('composer.standby.newTopic')}</span>
           {standbyReady && draft.conversationId === undefined && (
-            <span className="pane-cwd-subtitle">
-              <span className="env-subtitle-full">{t('composer.standby.introHint')}</span>
-            </span>
+            <span className="pane-cwd-subtitle"><span className="env-subtitle-full">{t('composer.standby.introHint')}</span></span>
           )}
         </div>
-        {!isSplit && hostTopbarTrailing !== null && hostTopbarTrailing !== undefined ? (
-          <div className="pane-actions">{hostTopbarTrailing}</div>
-        ) : null}
+        {!isSplit && hostTopbarTrailing != null ? <div className="pane-actions">{hostTopbarTrailing}</div> : null}
       </header>
-
       <div className="agent-standby-body">
         {profilesLoadError !== undefined ? (
           <div className="timeline-empty-state" role="alert">
             <HelmxIcon name="alert-triangle" size={20} />
             <span>{t('composer.standby.profileLoadFailed', { error: profilesLoadError })}</span>
-            <Button size="sm" onClick={() => void refreshAssets()}>
-              {t('common.retry')}
-            </Button>
+            <Button size="sm" onClick={() => void refreshAssets()}>{t('common.retry')}</Button>
           </div>
         ) : !assetsLoaded ? (
           <div className="timeline-empty-state" role="status">
@@ -278,9 +204,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
           <div className="timeline-empty-state" role="alert">
             <HelmxIcon name="circle-slash" size={20} />
             <span>{t('composer.standby.profileMissing', { profileId })}</span>
-            <Button size="sm" onClick={() => openTarget({ kind: 'profiles' })}>
-              {t('composer.standby.goToProfiles')}
-            </Button>
+            <Button size="sm" onClick={() => openTarget({ kind: 'profiles' })}>{t('composer.standby.goToProfiles')}</Button>
           </div>
         ) : !humanSelectable ? (
           <div className="timeline-empty-state" role="alert">
@@ -288,30 +212,50 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
             <span>{t('composer.standby.notHumanSelectable')}</span>
           </div>
         ) : (
-          <StandbyIntro
-            panel={panel}
-            profileId={profileId}
-            label={label}
-            isSplit={isSplit}
-            profile={profile}
-            modelReadiness={modelReadiness}
-            canSwitchProfile={canSwitchProfile}
-            currentRemoteNodeId={currentRemoteNodeId}
-            standbyProfileOptions={standbyProfileOptions}
-            sending={draft.sending}
-            textareaRef={textareaRef}
-            onSwitchProfile={switchProfile}
-            onApplyStarter={applyPinnedStarter}
-          >
-            <StandbyEnvBar
-              draftKey={draftKey}
-              draft={draft}
-              profile={profile}
-              modelDefaultEnv={modelDefaultEnv}
-              disabled={configLocked}
-              onResetToDefault={resetEnvToDefault}
-            />
-          </StandbyIntro>
+          <>
+            <div className="agent-standby-hero">
+              <h1 className="agent-standby-heading">
+                <img src="/favicon.svg" alt="" width="42" height="42" />
+                {t('composer.standby.heading')}
+              </h1>
+              {pinnedStarters.length > 0 ? (
+                <StarterPromptList starters={pinnedStarters} disabled={draft.sending} className="agent-standby-starters" onSelect={applyPinnedStarter} />
+              ) : null}
+            </div>
+            <div className="agent-standby-intro">
+              <StandbyProfilePicker
+                profileId={profileId}
+                label={label}
+                remoteNodeId={currentRemoteNodeId}
+                options={standbyProfileOptions}
+                canSwitch={standbyReady && profileCandidates.length > 1 && !configLocked}
+                panel={panel}
+                onSelectProfile={switchProfile}
+                onReturnFocus={returnFocusToTextarea}
+                onFallbackFocusComposer={fallbackFocusComposer}
+              />
+              <StandbyEnvBar draftKey={draftKey} draft={draft} profile={profile} modelDefaultEnv={modelDefaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />
+            </div>
+            {modelReadiness !== 'ready' ? (
+              <div className="callout callout-warn" role="status">
+                <HelmxIcon name="alert-triangle" size={14} />
+                <Stack gap="xs" className="flex-1">
+                  <strong>{t(isNoDefaultModelCta ? 'composer.standby.noDefaultModelTitle' : 'composer.standby.noModelsTitle')}</strong>
+                  <span className="callout-text">{t(isNoDefaultModelCta ? 'composer.standby.noDefaultModelHint' : 'composer.standby.noModelsHint')}</span>
+                  <div>
+                    <Button
+                      variant="primary"
+                      size="xs"
+                      icon={isNoDefaultModelCta ? 'sliders' : 'key'}
+                      onClick={() => openTarget({ kind: 'models' }, shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStage().tabs.length ?? 0) ? { split: true } : undefined)}
+                    >
+                      {t(isNoDefaultModelCta ? 'composer.standby.setDefaultModel' : 'composer.standby.configureModels')}
+                    </Button>
+                  </div>
+                </Stack>
+              </div>
+            ) : null}
+          </>
         )}
         {standbyReady && profile !== undefined ? (
           <ComposerCommandContext.Provider value={commands.commandRegistry}>

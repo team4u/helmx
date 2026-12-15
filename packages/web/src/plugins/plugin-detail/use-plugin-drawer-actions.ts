@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  resolveLocalizedText,
-  type HelmxLocale,
-  type PluginDoctorReport,
-  type PluginManifestProjection,
-  type PluginSummary,
+  resolveLocalizedText, type HelmxLocale, type PluginDoctorReport, type PluginManifestProjection, type PluginSummary,
 } from '@helmx/protocol/browser'
 import { notify, useAsyncOps } from '../../centers/center-hooks.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
@@ -20,16 +16,14 @@ export type PluginPackageOp = 'idle' | 'updating' | 'removing'
 export interface PluginInUseConfirm { plugin: PluginSummary; usages: PluginUsageItem[] }
 
 export function usePluginConfigLoader(open: boolean, pluginId: string | undefined) {
-  const [state, setState] = useState<{
-    config: (PluginConfigResponse & { pluginId: string }) | null
-    loading: boolean
-    error: string | null
-  }>({ config: null, loading: false, error: null })
+  const [state, setState] = useState<{ config: (PluginConfigResponse & { pluginId: string }) | null; loading: boolean; error: string | null }>({
+    config: null, loading: false, error: null,
+  })
   const ops = useAsyncOps<'load'>()
 
   const reload = useCallback(async (id: string) => {
     const isCurrent = ops.begin('load')
-    setState((prev) => ({ ...prev, loading: true, error: null }))
+    setState((p) => ({ ...p, loading: true, error: null }))
     try {
       const result = await pluginsApi.getConfig(id)
       if (isCurrent()) setState({ config: { ...result, pluginId: id }, loading: false, error: null })
@@ -48,13 +42,8 @@ export function usePluginConfigLoader(open: boolean, pluginId: string | undefine
 }
 
 interface DrawerActionsState {
-  actionError: string | null
-  packageOp: PluginPackageOp
-  editingSource: boolean
-  sourceDraft: string
-  updateDoctorReport: PluginDoctorReport | null
-  confirmRemoveOpen: boolean
-  inUseConfirm: PluginInUseConfirm | null
+  actionError: string | null; packageOp: PluginPackageOp; editingSource: boolean; sourceDraft: string
+  updateDoctorReport: PluginDoctorReport | null; confirmRemoveOpen: boolean; inUseConfirm: PluginInUseConfirm | null
 }
 const INITIAL_ACTIONS: DrawerActionsState = {
   actionError: null, packageOp: 'idle', editingSource: false, sourceDraft: '',
@@ -87,11 +76,7 @@ export function usePluginDrawerActions({
       if (!isCurrent()) return
       if (err instanceof ApiClientError && err.status === 409 && err.code === 'plugin_in_use') {
         const usages = extractPluginUsages(err.details)
-        patch(
-          usages.length > 0
-            ? { inUseConfirm: { plugin: target, usages } }
-            : { actionError: t('plugins.drawer.disableInUseError') },
-        )
+        patch(usages.length > 0 ? { inUseConfirm: { plugin: target, usages } } : { actionError: t('plugins.drawer.disableInUseError') })
       } else if (err instanceof ApiClientError && err.status === 409) {
         patch({ actionError: t('plugins.drawer.disableLiveTasksError', { code: err.code }) })
       } else {
@@ -108,28 +93,14 @@ export function usePluginDrawerActions({
     const isCurrent = ops.begin('action')
     patch({ packageOp: 'updating', actionError: null, updateDoctorReport: null })
     try {
-      const result =
-        nextSource !== undefined
-          ? await pluginsApi.update(target.id, { source: nextSource })
-          : await pluginsApi.update(target.id)
-      notify(
-        actions?.pushNotice,
-        'info',
-        t('plugins.package.updateNoticeTitle'),
-        t('plugins.package.updateNoticeBody', {
-          name: resolveLocalizedText(target.name, locale) || target.id,
-          detail: formatUpdateResultDetail(result, t),
-        }),
-      )
+      const result = nextSource !== undefined ? await pluginsApi.update(target.id, { source: nextSource }) : await pluginsApi.update(target.id)
+      notify(actions?.pushNotice, 'info', t('plugins.package.updateNoticeTitle'), t('plugins.package.updateNoticeBody', {
+        name: resolveLocalizedText(target.name, locale) || target.id, detail: formatUpdateResultDetail(result, t),
+      }))
       if (isCurrent()) patch({ editingSource: false, sourceDraft: '' })
       onPackageChanged?.()
     } catch (err) {
-      if (isCurrent()) {
-        patch({
-          actionError: pluginPackageErrorText(err, t('plugins.package.action.update'), t),
-          updateDoctorReport: extractDoctorReport(err),
-        })
-      }
+      if (isCurrent()) patch({ actionError: pluginPackageErrorText(err, t('plugins.package.action.update'), t), updateDoctorReport: extractDoctorReport(err) })
     } finally {
       if (isCurrent()) patch({ packageOp: 'idle' })
     }
@@ -142,27 +113,13 @@ export function usePluginDrawerActions({
     patch({ packageOp: 'removing', actionError: null })
     try {
       await pluginsApi.remove(target.id)
-      notify(
-        actions?.pushNotice,
-        'info',
-        t('plugins.package.removeNoticeTitle'),
-        t('plugins.package.removeNoticeBody', {
-          name: resolveLocalizedText(target.name, locale) || target.id,
-          id: target.id,
-        }),
-      )
-      if (isCurrent()) {
-        patch({ confirmRemoveOpen: false })
-        onRemoved?.()
-      }
+      notify(actions?.pushNotice, 'info', t('plugins.package.removeNoticeTitle'), t('plugins.package.removeNoticeBody', {
+        name: resolveLocalizedText(target.name, locale) || target.id, id: target.id,
+      }))
+      if (isCurrent()) { patch({ confirmRemoveOpen: false }); onRemoved?.() }
       onPackageChanged?.()
     } catch (err) {
-      if (isCurrent()) {
-        patch({
-          actionError: pluginPackageErrorText(err, t('plugins.package.action.uninstall'), t),
-          confirmRemoveOpen: false,
-        })
-      }
+      if (isCurrent()) patch({ actionError: pluginPackageErrorText(err, t('plugins.package.action.uninstall'), t), confirmRemoveOpen: false })
     } finally {
       if (isCurrent()) patch({ packageOp: 'idle' })
     }
@@ -175,135 +132,76 @@ export function usePluginDrawerActions({
     await handleToggle(pending.plugin, false, { force: true })
   }
 
-  return {
-    ...state,
-    patch,
-    handleToggle,
-    handleUpdatePackage,
-    handleRemovePackage,
-    handleForceDisable,
-  }
+  return { ...state, patch, handleToggle, handleUpdatePackage, handleRemovePackage, handleForceDisable }
 }
 
 export interface PluginDiagnosticsState {
-  manifest: PluginManifestProjection | null
-  checkedAt: number | null
-  testing: boolean
-  reloading: boolean
-  doctorReport: PluginDoctorReport | null
-  testError: string | null
-  reloadError: string | null
+  manifest: PluginManifestProjection | null; checkedAt: number | null; testing: boolean; reloading: boolean
+  doctorReport: PluginDoctorReport | null; testError: string | null; reloadError: string | null
 }
-
 const INITIAL_DIAGNOSTICS: PluginDiagnosticsState = {
-  manifest: null,
-  checkedAt: null,
-  testing: false,
-  reloading: false,
-  doctorReport: null,
-  testError: null,
-  reloadError: null,
+  manifest: null, checkedAt: null, testing: false, reloading: false, doctorReport: null, testError: null, reloadError: null,
 }
 
 export function usePluginDiagnostics(
   open: boolean,
   plugin: PluginSummary | null,
-  options: {
-    actions: HelmxStoreActions | null
-    locale: HelmxLocale
-    t: WebMessageTranslator
-    onPackageChanged?: () => void
-  },
+  { actions, locale, t, onPackageChanged }: { actions: HelmxStoreActions | null; locale: HelmxLocale; t: WebMessageTranslator; onPackageChanged?: () => void },
 ) {
-  const { actions, locale, t, onPackageChanged } = options
   const [diag, setDiag] = useState<PluginDiagnosticsState>(INITIAL_DIAGNOSTICS)
   const ops = useAsyncOps<'manifest' | 'test' | 'reload'>()
   const pluginId = plugin?.id
 
   useEffect(() => {
-    ops.invalidate('manifest')
-    ops.invalidate('test')
-    ops.invalidate('reload')
+    ops.invalidate()
     setDiag(INITIAL_DIAGNOSTICS)
     if (!open || !pluginId) return
     const isCurrent = ops.begin('manifest')
-    void coreRpc
-      .call('plugins.manifest', { id: pluginId })
-      .then((manifest) => {
-        if (isCurrent()) setDiag((prev) => ({ ...prev, manifest }))
-      })
-      .catch(() => {
-        // Manifest preload is best-effort; explicit quick test reports RPC failures directly.
-      })
+    void coreRpc.call('plugins.manifest', { id: pluginId }).then((manifest) => {
+      if (isCurrent()) setDiag((p) => ({ ...p, manifest }))
+    }).catch(() => {})
   }, [open, pluginId, ops])
 
   const runQuickTest = async () => {
     if (!plugin || diag.testing) return
     const isCurrent = ops.begin('test')
     const targetId = plugin.id
-    const isExternal = !targetId.startsWith('builtin:')
-    setDiag((prev) => ({ ...prev, testing: true, testError: null, doctorReport: null }))
+    setDiag((p) => ({ ...p, testing: true, testError: null, doctorReport: null }))
     let loadedManifest = diag.manifest
     let manifestFailure: string | null = null
-    try {
-      loadedManifest = await coreRpc.call('plugins.manifest', { id: targetId })
-    } catch (err) {
-      manifestFailure = errorText(err)
-    }
+    try { loadedManifest = await coreRpc.call('plugins.manifest', { id: targetId }) } catch (err) { manifestFailure = errorText(err) }
     if (!isCurrent()) return
-
     let doctorReport: PluginDoctorReport | null = null
     let doctorFailure: string | null = null
-    if (isExternal) {
+    if (!targetId.startsWith('builtin:')) {
       try {
         doctorReport = await coreRpc.call('plugins.doctor', { id: targetId })
       } catch (err) {
-        if (err instanceof ApiClientError && err.code === 'plugin_doctor_failed') {
-          doctorReport = extractDoctorReport(err)
-        }
+        if (err instanceof ApiClientError && err.code === 'plugin_doctor_failed') doctorReport = extractDoctorReport(err)
         if (doctorReport === null) doctorFailure = errorText(err)
       }
     }
-    if (!isCurrent()) return
-    setDiag((prev) => ({
-      ...prev,
-      manifest: loadedManifest,
-      checkedAt: Date.now(),
-      testing: false,
-      doctorReport,
-      testError: doctorFailure ?? manifestFailure,
-    }))
+    if (isCurrent()) setDiag((p) => ({ ...p, manifest: loadedManifest, checkedAt: Date.now(), testing: false, doctorReport, testError: doctorFailure ?? manifestFailure }))
   }
 
   const handleReloadPlugin = async () => {
     if (!plugin || plugin.id.startsWith('builtin:') || diag.reloading) return
     const isCurrent = ops.begin('reload')
     const target = plugin
-    setDiag((prev) => ({ ...prev, reloading: true, reloadError: null }))
+    setDiag((p) => ({ ...p, reloading: true, reloadError: null }))
     try {
       const result = await coreRpc.call('plugins.reload', { id: target.id })
       if (!isCurrent()) return
-      setDiag((prev) => ({ ...prev, reloading: false }))
-      notify(
-        actions?.pushNotice,
-        'info',
-        t('plugins.diagnostics.reloadNoticeTitle'),
-        t('plugins.diagnostics.reloadNoticeBody', {
-          name: resolveLocalizedText(target.name, locale) || target.id,
-          status: result.summary.status ?? (result.summary.enabled ? 'loaded' : 'disabled'),
-        }),
-      )
+      setDiag((p) => ({ ...p, reloading: false }))
+      notify(actions?.pushNotice, 'info', t('plugins.diagnostics.reloadNoticeTitle'), t('plugins.diagnostics.reloadNoticeBody', {
+        name: resolveLocalizedText(target.name, locale) || target.id,
+        status: result.summary.status ?? (result.summary.enabled ? 'loaded' : 'disabled'),
+      }))
       onPackageChanged?.()
     } catch (err) {
-      if (isCurrent()) {
-        setDiag((prev) => ({ ...prev, reloading: false, reloadError: errorText(err) }))
-      }
+      if (isCurrent()) setDiag((p) => ({ ...p, reloading: false, reloadError: errorText(err) }))
     }
   }
 
-  return {
-    ...diag,
-    runQuickTest,
-    handleReloadPlugin,
-  }
+  return { ...diag, runQuickTest, handleReloadPlugin }
 }

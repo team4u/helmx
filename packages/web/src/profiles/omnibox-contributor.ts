@@ -1,113 +1,57 @@
 import { summarizeSingleLine } from '../lib/format.js'
-import type { OmniboxDomainBuildContext, OmniboxDomainModule } from '../omnibox/domain-module.js'
-import {
-  omniboxCenterCommands,
-  omniboxCreateCommand,
-  omniboxPageItem,
-  omniboxSurfaceSpec,
-} from '../omnibox/center-items.js'
+import type { OmniboxDomainBuildContext } from '../omnibox/domain-module.js'
+import { defineOmniboxContributor, omniboxCenterCommands, omniboxCreateCommand, omniboxPageItem, omniboxSurfaceSpec } from '../omnibox/center-items.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import { isHumanSelectableProfile } from '../shell/conversation-status-model.js'
 
-const PROFILES_EMPTY_STATE_LIMIT = 6
-
-function buildProfilesPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
-  const { profiles, enabledPluginIds, templates, t } = ctx
-  const profilesCrumb = t('shell.center.profiles')
-  const templatesPageTitle = t('modals.omnibox.page.promptTemplates')
-
+function buildProfilesPageItems({ profiles, enabledPluginIds, templates, t }: OmniboxDomainBuildContext): OmniboxItem[] {
+  const crumb = t('shell.center.profiles')
+  const tplTitle = t('modals.omnibox.page.promptTemplates')
   return [
     omniboxPageItem({
-      id: 'builtin:open-profile-editor',
-      surface: 'profiles',
-      title: t('modals.palette.cmd.openProfiles'),
-      icon: 'bot',
-      emptyStateVisible: true,
-      search: {
-        primary: [t('modals.palette.cmd.openProfiles'), 'Profile Center', 'Agents', '智能体角色中心', '角色中心'],
-        aliases: ['profile', 'profiles', 'agent', 'agents', '角色', '智能体', '设置'],
-        exactTokens: ['profiles'],
-      },
+      id: 'builtin:open-profile-editor', surface: 'profiles', title: t('modals.palette.cmd.openProfiles'), icon: 'bot', emptyStateVisible: true,
+      search: { primary: [t('modals.palette.cmd.openProfiles'), 'Profile Center', 'Agents', '智能体角色中心', '角色中心'], aliases: ['profile', 'profiles', 'agent', 'agents', '角色', '智能体', '设置'], exactTokens: ['profiles'] },
       target: { kind: 'profiles' },
     }),
     omniboxPageItem({
-      id: 'builtin:open-prompt-templates',
-      surface: 'profiles',
-      title: templatesPageTitle,
-      breadcrumb: [profilesCrumb],
-      subtitle: t('modals.omnibox.subtitle.promptTemplates'),
-      icon: 'sliders',
+      id: 'builtin:open-prompt-templates', surface: 'profiles', title: tplTitle, breadcrumb: [crumb], subtitle: t('modals.omnibox.subtitle.promptTemplates'), icon: 'sliders',
       search: {
-        primary: [templatesPageTitle, 'Prompt templates', 'Global prompt templates', '通用模板', '提示模板'],
-        breadcrumb: [profilesCrumb, 'Profiles', '角色'],
-        aliases: [
-          'template', 'templates', 'prompt', 'prompts', 'starter', 'profiles/templates',
-          '模板', '提示词', '提示模板', '通用模板',
-        ],
+        primary: [tplTitle, 'Prompt templates', 'Global prompt templates', '通用模板', '提示模板'], breadcrumb: [crumb, 'Profiles', '角色'],
+        aliases: ['template', 'templates', 'prompt', 'prompts', 'starter', 'profiles/templates', '模板', '提示词', '提示模板', '通用模板'],
         exactTokens: ['profiles/templates', 'templates'],
       },
       target: { kind: 'profiles', tab: 'templates' },
     }),
-    ...profiles
-      .filter((profile) => isHumanSelectableProfile(profile, enabledPluginIds))
-      .map((profile) => {
-        const displayName = profile.name?.trim() || profile.id
-        const openAgentTitle = t('modals.palette.cmd.openAgent', { name: displayName })
-        return omniboxPageItem({
-          id: `profile:${profile.id}`,
-          surface: 'profiles',
-          alsoSurfaces: ['agent'],
-          kind: 'page',
-          title: openAgentTitle,
-          ...(displayName !== profile.id ? { subtitle: profile.id } : {}),
-          icon: 'bot',
-          emptyStateVisible: true,
-          affinity: { profileId: profile.id, entityId: profile.id },
-          search: {
-            primary: [openAgentTitle, displayName, profile.id],
-            breadcrumb: [profilesCrumb, 'Profiles', 'Agents', '智能体', '角色'],
-            aliases: [
-              'agent', 'profile', 'standby', 'new', '智能体', '角色', '待命',
-              'setting', 'settings', 'config', 'configuration', '配置', '设置',
-              profile.model,
-              ...(profile.tags ?? []),
-            ],
-            exactTokens: [profile.id, displayName],
+    ...profiles.filter((p) => isHumanSelectableProfile(p, enabledPluginIds)).map((p) => {
+      const displayName = p.name?.trim() || p.id
+      const openTitle = t('modals.palette.cmd.openAgent', { name: displayName })
+      return omniboxPageItem({
+        id: `profile:${p.id}`, surface: 'profiles', alsoSurfaces: ['agent'], kind: 'page', title: openTitle,
+        ...(displayName !== p.id ? { subtitle: p.id } : {}), icon: 'bot', emptyStateVisible: true,
+        affinity: { profileId: p.id, entityId: p.id },
+        search: {
+          primary: [openTitle, displayName, p.id], breadcrumb: [crumb, 'Profiles', 'Agents', '智能体', '角色'],
+          aliases: ['agent', 'profile', 'standby', 'new', '智能体', '角色', '待命', 'setting', 'settings', 'config', 'configuration', '配置', '设置', p.model, ...(p.tags ?? [])],
+          exactTokens: [p.id, displayName],
+        },
+        target: { kind: 'agent', profileId: p.id },
+        extra: {
+          secondaryAction: { label: t('modals.omnibox.action.configureProfile'), icon: 'sliders', intent: { type: 'navigate', target: { kind: 'profiles', profileId: p.id } } },
+          settingIntentSwap: {
+            swapInPagesScope: true, title: displayName, subtitle: t('modals.omnibox.subtitle.profileSettings', { id: p.id }),
+            intent: { type: 'navigate', target: { kind: 'profiles', profileId: p.id } },
+            secondaryAction: { label: t('modals.omnibox.action.openAgent'), icon: 'message-square', intent: { type: 'navigate', target: { kind: 'agent', profileId: p.id } } },
           },
-          target: { kind: 'agent', profileId: profile.id },
-          extra: {
-            secondaryAction: {
-              label: t('modals.omnibox.action.configureProfile'),
-              icon: 'sliders',
-              intent: { type: 'navigate', target: { kind: 'profiles', profileId: profile.id } },
-            },
-            settingIntentSwap: {
-              swapInPagesScope: true,
-              title: displayName,
-              subtitle: t('modals.omnibox.subtitle.profileSettings', { id: profile.id }),
-              intent: { type: 'navigate', target: { kind: 'profiles', profileId: profile.id } },
-              secondaryAction: {
-                label: t('modals.omnibox.action.openAgent'),
-                icon: 'message-square',
-                intent: { type: 'navigate', target: { kind: 'agent', profileId: profile.id } },
-              },
-            },
-          },
-        })
-      }),
+        },
+      })
+    }),
     ...templates.map((tpl) => {
       const summary = summarizeSingleLine(tpl.prompt)
       return omniboxPageItem({
-        id: `template:${tpl.id}`,
-        surface: 'profiles',
-        title: tpl.label,
-        breadcrumb: [templatesPageTitle],
-        ...(summary !== '' ? { subtitle: summary } : {}),
-        icon: 'sliders',
-        affinity: { entityId: tpl.id },
+        id: `template:${tpl.id}`, surface: 'profiles', title: tpl.label, breadcrumb: [tplTitle],
+        ...(summary ? { subtitle: summary } : {}), icon: 'sliders', affinity: { entityId: tpl.id },
         search: {
-          primary: [tpl.label, tpl.id],
-          breadcrumb: [templatesPageTitle, profilesCrumb, 'Prompt templates', '通用模板', '提示模板'],
+          primary: [tpl.label, tpl.id], breadcrumb: [tplTitle, crumb, 'Prompt templates', '通用模板', '提示模板'],
           aliases: [tpl.id, tpl.label, tpl.model, summary, 'template', 'templates', 'prompt', '模板', '提示模板', '通用模板'],
           exactTokens: [tpl.id, `template:${tpl.id}`],
         },
@@ -117,50 +61,32 @@ function buildProfilesPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
   ]
 }
 
-export const profilesOmniboxModule: OmniboxDomainModule = {
+export const profilesOmniboxModule = defineOmniboxContributor({
   id: 'profiles',
   buildPageItems: buildProfilesPageItems,
   ...omniboxCenterCommands('profiles', (ctx, asContext) => [
     omniboxCreateCommand({
-      id: 'builtin:create-profile',
-      surface: 'profiles',
-      title: ctx.t('modals.omnibox.cmd.createProfile'),
-      crumb: ctx.t('shell.center.profiles'),
-      primary: ['New profile', 'Create agent profile', '新建角色'],
-      breadcrumb: ['Profiles', '角色'],
+      id: 'builtin:create-profile', surface: 'profiles', title: ctx.t('modals.omnibox.cmd.createProfile'), crumb: ctx.t('shell.center.profiles'),
+      primary: ['New profile', 'Create agent profile', '新建角色'], breadcrumb: ['Profiles', '角色'],
       aliases: ['create', 'new', 'add', 'profile', 'agent', 'profiles/new', '新建', '创建', '角色', '智能体'],
       target: { kind: 'profiles', profileId: 'new' },
     }, asContext),
     omniboxCreateCommand({
-      id: 'builtin:create-prompt-template',
-      surface: 'profiles',
-      title: ctx.t('modals.omnibox.cmd.createPromptTemplate'),
-      crumb: ctx.t('shell.center.profiles'),
-      primary: ['New prompt template', 'Create prompt template', '新建通用模板'],
-      breadcrumb: ['Profiles', 'Prompt templates', '角色', '模板'],
-      aliases: [
-        'new template', 'create template', 'add template', 'prompt template', 'profiles/templates/new',
-        '新建模板', '创建模板', '提示模板', '通用模板', '模板',
-      ],
+      id: 'builtin:create-prompt-template', surface: 'profiles', title: ctx.t('modals.omnibox.cmd.createPromptTemplate'), crumb: ctx.t('shell.center.profiles'),
+      primary: ['New prompt template', 'Create prompt template', '新建通用模板'], breadcrumb: ['Profiles', 'Prompt templates', '角色', '模板'],
+      aliases: ['new template', 'create template', 'add template', 'prompt template', 'profiles/templates/new', '新建模板', '创建模板', '提示模板', '通用模板', '模板'],
       target: { kind: 'profiles', tab: 'templates', templateId: 'new' },
     }, asContext),
   ]),
   describeActiveSurface: (ctx) => {
     if (ctx.activeSurface.kind !== 'profiles') return null
-    const isTemplatesTab = ctx.activeSurface.params?.tab === 'templates'
+    const isTpl = ctx.activeSurface.params?.tab === 'templates'
     const pages = buildProfilesPageItems(ctx)
-    const tabJump = pages.find(
-      (i) => i.id === (isTemplatesTab ? 'builtin:open-profile-editor' : 'builtin:open-prompt-templates'),
-    )
-    const curated = [
-      ...(tabJump ? [tabJump] : []),
-      ...(!isTemplatesTab ? pages.filter((i) => i.id.startsWith('profile:')) : []),
-      ...pages.filter((i) => i.id.startsWith('template:')),
-    ].slice(0, PROFILES_EMPTY_STATE_LIMIT)
+    const tabJump = pages.find((i) => i.id === (isTpl ? 'builtin:open-profile-editor' : 'builtin:open-prompt-templates'))
     return omniboxSurfaceSpec(ctx, 'profiles', {
-      label: isTemplatesTab ? ctx.t('modals.omnibox.page.promptTemplates') : ctx.t('shell.center.profiles'),
+      label: isTpl ? ctx.t('modals.omnibox.page.promptTemplates') : ctx.t('shell.center.profiles'),
       icon: 'bot',
-      emptyStateItems: curated,
+      emptyStateItems: [...(tabJump ? [tabJump] : []), ...(!isTpl ? pages.filter((i) => i.id.startsWith('profile:')) : []), ...pages.filter((i) => i.id.startsWith('template:'))].slice(0, 6),
     })
   },
-}
+})

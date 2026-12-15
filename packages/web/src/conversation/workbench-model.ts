@@ -1,168 +1,86 @@
-/**
- * 工作台抽屉纯逻辑层（零 React/DOM 依赖，单测直测）：
- * - 合并插件 workbench.panel 贡献与内置「产物」页签，按 spec.order 升序排列；
- * - 解析 WorkbenchPanelSpec.badge：从插件 public doc 提取每面板（可按会话）的
- *   count / tone / footerText；
- * - 汇总顶栏「工作台」按钮总角标计数与最高优先级色调（warn > accent > neutral）；
- * - 解析当前有效激活页签（无效页签回退首个可用页签）。
- */
+/** Pure workbench tab, badge, artifact organization, and workspace-changes discovery logic. */
 import {
-  DEFAULT_HELMX_LOCALE,
-  isPluginSummaryActive,
-  parseLocalizedText,
-  resolveLocalizedText,
-  type ArtifactKind,
-  type ArtifactMetadata,
-  type ConversationEntry,
-  type ConversationSummary,
-  type HelmxLocale,
-  type PluginSummary,
-  type WorkbenchPanelBadgeSpec,
-  type WorkbenchPanelSpec,
+  DEFAULT_HELMX_LOCALE, isPluginSummaryActive, parseLocalizedText, resolveLocalizedText,
+  type ArtifactKind, type ArtifactMetadata, type ConversationEntry, type ConversationSummary,
+  type HelmxLocale, type PluginSummary, type WorkbenchPanelBadgeSpec, type WorkbenchPanelSpec,
 } from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesUiScope, type GroupedUiSpecs } from '../lib/types.js'
-import { filterRewoundEntries, isStringRecord } from './timeline-helpers.js'
+import { filterRewoundEntries, isStringRecord } from './timeline-model.js'
 
 export type WorkbenchBadgeTone = 'warn' | 'accent' | 'neutral'
-
-/** 单个工作台页签的渲染视图模型。 */
-export interface WorkbenchTab {
-  id: string
-  label: string
-  order: number
-  /** 页签角标计数（0 表示无角标）。 */
-  count: number
-  /** 角标色调（顶栏汇总取最高优先级）。 */
-  tone: WorkbenchBadgeTone
-  /** 抽屉底部状态栏文案（空值不展示）。 */
-  footerText?: string
-  /** 插件面板贡献（内置产物页签为 undefined）。 */
-  pluginId?: string
-  spec?: WorkbenchPanelSpec
-}
-
-/** 顶栏「工作台」按钮汇总角标。 */
-export interface WorkbenchSummaryBadge {
-  totalCount: number
-  tone: WorkbenchBadgeTone
-}
-
-/** 内置产物页签固定 ID。 */
+export type WorkbenchArtifactFilter = 'all' | 'registered' | 'upload' | 'spill'
 export const WORKBENCH_ARTIFACTS_TAB_ID = 'artifacts'
 
-function toneValue(tone: unknown): WorkbenchBadgeTone | undefined {
-  return tone === 'warn' || tone === 'accent' || tone === 'neutral' ? tone : undefined
+export interface WorkbenchTab {
+  id: string; label: string; order: number; count: number; tone: WorkbenchBadgeTone
+  footerText?: string; pluginId?: string; spec?: WorkbenchPanelSpec
+}
+export interface WorkbenchSummaryBadge { totalCount: number; tone: WorkbenchBadgeTone }
+export interface PartitionedArtifacts { readonly deliverables: ReadonlyArray<ArtifactMetadata>; readonly spills: ReadonlyArray<ArtifactMetadata> }
+export interface ArtifactTurnCorrelation { readonly turnNumber: number; readonly entryId: string }
+export interface CorrelatedArtifactItem { readonly artifact: ArtifactMetadata; readonly turn?: ArtifactTurnCorrelation }
+export interface OrganizedArtifacts {
+  readonly counts: { readonly all: number; readonly registered: number; readonly upload: number; readonly spill: number }
+  readonly deliverables: ReadonlyArray<CorrelatedArtifactItem>
+  readonly registered: ReadonlyArray<CorrelatedArtifactItem>
+  readonly uploads: ReadonlyArray<CorrelatedArtifactItem>
+  readonly spills: ReadonlyArray<CorrelatedArtifactItem>
+}
+export interface SubtaskArtifactGroup { readonly conversation: ConversationSummary; readonly artifacts: ReadonlyArray<ArtifactMetadata> }
+export interface ResolveWorkspaceChangesTabInput {
+  readonly groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'> | undefined
+  readonly plugins: ReadonlyArray<PluginSummary> | undefined
+  readonly conversation?: ConversationSummary | null
+  readonly targetConversationId?: number
 }
 
-function safeCount(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
-}
+const toneValue = (tone: unknown): WorkbenchBadgeTone | undefined => (tone === 'warn' || tone === 'accent' || tone === 'neutral' ? tone : undefined)
+const safeCount = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined)
 
-function resolveBadgeFooterText(raw: unknown, locale: HelmxLocale): string | undefined {
-  const parsed = parseLocalizedText(raw)
-  if (parsed === undefined) return undefined
-  const resolved = resolveLocalizedText(parsed, locale).trim()
-  return resolved !== '' ? resolved : undefined
-}
-
-/** 从插件 public doc 提取面板角标数据（按会话索引优先，缺省回落全局字段）。 */
 export function resolveWorkbenchPanelBadge(
-  badge: WorkbenchPanelBadgeSpec | undefined,
-  docValue: unknown,
-  conversationId: number | undefined,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+  badge: WorkbenchPanelBadgeSpec | undefined, docValue: unknown, conversationId: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): { count: number; tone: WorkbenchBadgeTone; footerText?: string } {
-  if (badge === undefined) return { count: 0, tone: 'neutral' }
-  if (docValue === null || typeof docValue !== 'object' || Array.isArray(docValue)) {
-    return { count: 0, tone: 'neutral' }
-  }
-  const doc = docValue as Record<string, unknown>
-  // 按会话索引：doc[byConversationField][String(conversationId)] = { count, tone?, footerText? }
+  if (badge === undefined || !isStringRecord(docValue)) return { count: 0, tone: 'neutral' }
   if (badge.byConversationField !== undefined && conversationId !== undefined) {
-    const byConv = doc[badge.byConversationField]
-    if (byConv !== null && typeof byConv === 'object' && !Array.isArray(byConv)) {
-      const entry = (byConv as Record<string, unknown>)[String(conversationId)]
-      if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
-        const e = entry as Record<string, unknown>
-        const count = safeCount(e['count'])
-        if (count !== undefined) {
-          const footerText = resolveBadgeFooterText(e['footerText'], locale)
-          return {
-            count,
-            tone: toneValue(e['tone']) ?? 'neutral',
-            ...(footerText !== undefined ? { footerText } : {}),
-          }
-        }
+    const byConv = docValue[badge.byConversationField]
+    const entry = isStringRecord(byConv) ? byConv[String(conversationId)] : undefined
+    if (isStringRecord(entry)) {
+      const count = safeCount(entry['count'])
+      if (count !== undefined) {
+        const parsed = parseLocalizedText(entry['footerText'])
+        const footerText = parsed !== undefined ? resolveLocalizedText(parsed, locale).trim() || undefined : undefined
+        return { count, tone: toneValue(entry['tone']) ?? 'neutral', ...(footerText !== undefined ? { footerText } : {}) }
       }
     }
   }
-  // 全局字段回落：docValue[countField] / docValue[toneField]
-  const count = badge.countField !== undefined ? safeCount(doc[badge.countField]) : undefined
+  const count = badge.countField !== undefined ? safeCount(docValue[badge.countField]) : undefined
   if (count === undefined) return { count: 0, tone: 'neutral' }
-  return {
-    count,
-    tone: (badge.toneField !== undefined ? toneValue(doc[badge.toneField]) : undefined) ?? 'neutral',
-  }
+  return { count, tone: (badge.toneField !== undefined ? toneValue(docValue[badge.toneField]) : undefined) ?? 'neutral' }
 }
 
-/**
- * 计算当前会话可用的工作台页签列表：
- * - 内置「产物 (N)」页签固定 order 20；
- * - 插件 workbench.panel 按 spec.order ?? 50 升序合并，label 属
- *   LocalizedText 显示元数据，按传入 locale 解析（解析为空回退 spec.id）；
- * - 每面板角标经 resolveWorkbenchPanelBadge 从 pluginDocs 提取。
- */
 export function buildWorkbenchTabs(input: {
-  groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'>
-  /** 各插件 public doc 映射（key: `${pluginId}/${docName}`）。 */
-  pluginDocs: Record<string, unknown>
-  /** 当前会话产物数量（内置产物页签计数）。 */
-  artifactCount: number
-  /** 当前会话 ID（badge 按会话索引时使用）。 */
-  conversationId: number | undefined
-  /** 面板 label（LocalizedText）的解析 locale。 */
-  locale: HelmxLocale
-  /** 可选 Web 翻译器（未传时按 input.locale 派生）。 */
-  t?: WebMessageTranslator
+  groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'>; pluginDocs: Record<string, unknown>
+  artifactCount: number; conversationId: number | undefined; locale: HelmxLocale; t?: WebMessageTranslator
 }): WorkbenchTab[] {
   const t = input.t ?? createWebTranslator(input.locale)
-  const tabs: WorkbenchTab[] = [
-    {
-      id: WORKBENCH_ARTIFACTS_TAB_ID,
-      label: t('conv.workbench.artifactsTab'),
-      order: 20,
-      count: input.artifactCount,
-      tone: 'neutral',
-    },
-  ]
+  const tabs: WorkbenchTab[] = [{ id: WORKBENCH_ARTIFACTS_TAB_ID, label: t('conv.workbench.artifactsTab'), order: 20, count: input.artifactCount, tone: 'neutral' }]
   for (const panel of input.groupedUi.workbenchPanels) {
     const badge = panel.spec.badge
-    const resolved =
-      badge !== undefined
-        ? resolveWorkbenchPanelBadge(
-            badge,
-            input.pluginDocs[`${panel.pluginId}/${badge.doc}`],
-            input.conversationId,
-            input.locale,
-          )
-        : { count: 0, tone: 'neutral' as const }
+    const resolved = badge !== undefined
+      ? resolveWorkbenchPanelBadge(badge, input.pluginDocs[`${panel.pluginId}/${badge.doc}`], input.conversationId, input.locale)
+      : { count: 0, tone: 'neutral' as const }
     tabs.push({
       id: `plugin:${panel.pluginId}/${panel.spec.id}`,
       label: resolveLocalizedText(panel.spec.label, input.locale) || panel.spec.id,
-      order: panel.spec.order ?? 50,
-      count: resolved.count,
-      tone: resolved.tone,
+      order: panel.spec.order ?? 50, count: resolved.count, tone: resolved.tone,
       ...(resolved.footerText !== undefined ? { footerText: resolved.footerText } : {}),
-      pluginId: panel.pluginId,
-      spec: panel.spec,
+      pluginId: panel.pluginId, spec: panel.spec,
     })
   }
-  tabs.sort((a, b) => a.order - b.order)
-  return tabs
+  return tabs.sort((a, b) => a.order - b.order)
 }
 
-/** 汇总顶栏「工作台」按钮角标：总数求和；色调取最高优先级（warn > accent > neutral）。 */
 export function summarizeWorkbenchBadge(tabs: ReadonlyArray<WorkbenchTab>): WorkbenchSummaryBadge {
   let totalCount = 0
   let tone: WorkbenchBadgeTone = 'neutral'
@@ -174,68 +92,28 @@ export function summarizeWorkbenchBadge(tabs: ReadonlyArray<WorkbenchTab>): Work
   return { totalCount, tone }
 }
 
-/** 解析当前有效激活页签：requestedTab 在列表内取之，否则回退首个可用页签。 */
-export function resolveActiveWorkbenchTab(
-  requestedTab: string | undefined,
-  tabs: ReadonlyArray<WorkbenchTab>,
-): string {
-  if (requestedTab !== undefined && tabs.some((tab) => tab.id === requestedTab)) return requestedTab
-  return tabs[0]?.id ?? WORKBENCH_ARTIFACTS_TAB_ID
-}
+export const resolveActiveWorkbenchTab = (requestedTab: string | undefined, tabs: ReadonlyArray<WorkbenchTab>): string =>
+  requestedTab !== undefined && tabs.some((tab) => tab.id === requestedTab) ? requestedTab : (tabs[0]?.id ?? WORKBENCH_ARTIFACTS_TAB_ID)
 
-/** 抽屉底部状态栏文案：拼接各面板非空 footerText。 */
-export function buildWorkbenchFooter(tabs: ReadonlyArray<WorkbenchTab>): string[] {
-  const parts: string[] = []
-  for (const tab of tabs) {
-    if (tab.footerText !== undefined && tab.footerText !== '') parts.push(tab.footerText)
-  }
-  return parts
-}
-
-/** 按产物类型分离正式产物（registered / upload）与系统超长输出溢出快照（spill）。 */
-export interface PartitionedArtifacts {
-  readonly deliverables: ReadonlyArray<ArtifactMetadata>
-  readonly spills: ReadonlyArray<ArtifactMetadata>
-}
+export const buildWorkbenchFooter = (tabs: ReadonlyArray<WorkbenchTab>): string[] =>
+  tabs.map((tab) => tab.footerText).filter((f): f is string => typeof f === 'string' && f !== '')
 
 export function partitionArtifactsByKind(artifacts: ReadonlyArray<ArtifactMetadata> | undefined): PartitionedArtifacts {
-  if (!Array.isArray(artifacts) || artifacts.length === 0) {
-    return { deliverables: [], spills: [] }
-  }
-  const deliverables: ArtifactMetadata[] = []
-  const spills: ArtifactMetadata[] = []
-  for (const artifact of artifacts) {
-    if (artifact.kind === 'spill') spills.push(artifact)
-    else deliverables.push(artifact)
-  }
+  if (!Array.isArray(artifacts) || artifacts.length === 0) return { deliverables: [], spills: [] }
+  const deliverables: ArtifactMetadata[] = [], spills: ArtifactMetadata[] = []
+  for (const a of artifacts) (a.kind === 'spill' ? spills : deliverables).push(a)
   return { deliverables, spills }
 }
 
-/** 统计当前会话中的正式交付产物数量（排除 spill 输出快照）。 */
-export function countDeliverableArtifacts(artifacts: ReadonlyArray<ArtifactMetadata> | undefined): number {
-  if (!Array.isArray(artifacts) || artifacts.length === 0) return 0
-  let count = 0
-  for (const artifact of artifacts) {
-    if (artifact.kind !== 'spill') count += 1
-  }
-  return count
-}
+export const countDeliverableArtifacts = (artifacts: ReadonlyArray<ArtifactMetadata> | undefined): number =>
+  Array.isArray(artifacts) ? artifacts.reduce((n, a) => n + (a.kind !== 'spill' ? 1 : 0), 0) : 0
 
-export function artifactKindLabel(kind: ArtifactKind, t: WebMessageTranslator): string {
-  if (kind === 'registered') return t('conv.workbench.kindRegistered')
-  if (kind === 'upload') return t('conv.workbench.kindUpload')
-  return t('conv.workbench.kindSpill')
-}
+export const artifactKindLabel = (kind: ArtifactKind, t: WebMessageTranslator): string =>
+  t(kind === 'registered' ? 'conv.workbench.kindRegistered' : kind === 'upload' ? 'conv.workbench.kindUpload' : 'conv.workbench.kindSpill')
 
-export function isImageArtifact(mimeType: string): boolean {
-  return mimeType.toLowerCase().startsWith('image/')
-}
+export const isImageArtifact = (mimeType: string): boolean => mimeType.toLowerCase().startsWith('image/')
 
-export function artifactFormatLabel(
-  mimeType: string,
-  filename: string,
-  t: WebMessageTranslator,
-): string {
+export function artifactFormatLabel(mimeType: string, filename: string, t: WebMessageTranslator): string {
   const mime = mimeType.toLowerCase()
   if (mime.startsWith('image/')) return t('conv.workbench.formatImage')
   if (mime === 'application/pdf') return 'PDF'
@@ -253,134 +131,33 @@ export function artifactFormatLabel(
   return t('conv.workbench.formatFile')
 }
 
-/**
- * Whether the visible format label already conveys the raw MIME type: when the
- * label was derived from the MIME itself (image/*, pdf, markdown, json, csv,
- * html, yaml, text/*) the monospace MIME string is redundant clutter and is
- * hidden (the full MIME stays available on the preview modal). Extension-only
- * labels keep the MIME for disambiguation.
- */
-export function artifactMimeRedundant(mimeType: string, filename: string): boolean {
+export function artifactMimeRedundant(mimeType: string, _filename: string): boolean {
   const mime = mimeType.toLowerCase()
-  if (mime === '') return false
-  if (mime.startsWith('image/')) return true
-  if (mime === 'application/pdf') return true
-  const mimeDerived = ['markdown', 'json', 'csv', 'html', 'xhtml', 'yaml']
-  if (mimeDerived.some((part) => mime.includes(part))) return true
-  if (mime.startsWith('text/')) return true
-  // text/* style labels derived from the filename only (e.g. .md without a
-  // markdown MIME) still benefit from the raw MIME next to them.
-  void filename
-  return false
+  return mime !== '' && (mime.startsWith('image/') || mime === 'application/pdf' || mime.startsWith('text/') ||
+    ['markdown', 'json', 'csv', 'html', 'xhtml', 'yaml'].some((p) => mime.includes(p)))
 }
 
 export function artifactIconName(mimeType: string, kind: ArtifactKind): 'file-code' | 'file-text' | 'file' {
   if (kind === 'spill') return 'file-text'
   const mime = mimeType.toLowerCase()
-  if (
-    mime.includes('json')
-    || mime.includes('javascript')
-    || mime.includes('typescript')
-    || mime.includes('html')
-    || mime.includes('xml')
-    || mime.includes('yaml')
-  ) {
-    return 'file-code'
-  }
-  if (mime.startsWith('text/') || mime.includes('markdown')) return 'file-text'
-  return 'file'
+  if (['json', 'javascript', 'typescript', 'html', 'xml', 'yaml'].some((p) => mime.includes(p))) return 'file-code'
+  return mime.startsWith('text/') || mime.includes('markdown') ? 'file-text' : 'file'
 }
 
-export interface ResolveWorkspaceChangesTabInput {
-  readonly groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'> | undefined
-  readonly plugins: ReadonlyArray<PluginSummary> | undefined
-  /** Active conversation summary for scope & cross-conversation verification. */
-  readonly conversation?: ConversationSummary | null
-  /** Optional target conversation ID passed in deep-link params (must match `conversation.id` when provided). */
-  readonly targetConversationId?: number
-}
-
-/**
- * 统一发现当前会话可用的工作区变更工作台面板 Tab ID（基于协议显式声明 `purpose: 'workspace-changes'`）：
- * - 零插件 ID 硬编码，严禁凭 `spec.id`、图标、布局/宽度外观或动作名猜测能力；
- * - 面板必须显式声明 `spec.purpose === 'workspace-changes'`，且所属插件在运行时 `plugins` 快照中处于 active 状态；
- * - 若传入 `targetConversationId`，必须存在同 ID 的活跃 `conversation` 上下文；若面板声明 `spec.scope`，必须通过 `matchesUiScope` 校验；
- * - 多候选重复声明时按确定性优先级择优：宿主内置未托管插件（`managed === undefined`）优先，其次按 `spec.order ?? 50` 升序，同序保留注册先后。
- */
-export function findWorkspaceChangesWorkbenchTab(
-  input: ResolveWorkspaceChangesTabInput,
-): string | undefined {
-  const { groupedUi, plugins, conversation, targetConversationId } = input
-  if (groupedUi === undefined || !Array.isArray(plugins) || plugins.length === 0) return undefined
-  if (
-    targetConversationId !== undefined &&
-    (conversation === undefined || conversation === null || conversation.id !== targetConversationId)
-  ) {
-    return undefined
-  }
-
-  const pluginById = new Map<string, PluginSummary>()
-  for (const plugin of plugins) {
-    pluginById.set(plugin.id, plugin)
-  }
-
+export function findWorkspaceChangesWorkbenchTab({ groupedUi, plugins, conversation, targetConversationId }: ResolveWorkspaceChangesTabInput): string | undefined {
+  if (!groupedUi || !Array.isArray(plugins) || plugins.length === 0) return undefined
+  if (targetConversationId !== undefined && (!conversation || conversation.id !== targetConversationId)) return undefined
+  const pluginById = new Map(plugins.map((p) => [p.id, p]))
   const candidates: Array<{ tabId: string; builtIn: boolean; order: number; index: number }> = []
-  for (let index = 0; index < groupedUi.workbenchPanels.length; index += 1) {
-    const panel = groupedUi.workbenchPanels[index]!
-    if (panel.spec.purpose !== 'workspace-changes') continue
-    if (panel.spec.scope !== undefined) {
-      if (conversation === undefined || conversation === null || !matchesUiScope(conversation, panel.spec.scope)) {
-        continue
-      }
-    }
+  groupedUi.workbenchPanels.forEach((panel, index) => {
+    if (panel.spec.purpose !== 'workspace-changes') return
+    if (panel.spec.scope !== undefined && (!conversation || !matchesUiScope(conversation, panel.spec.scope))) return
     const plugin = pluginById.get(panel.pluginId)
-    if (plugin === undefined || !isPluginSummaryActive(plugin)) continue
-    candidates.push({
-      tabId: `plugin:${panel.pluginId}/${panel.spec.id}`,
-      builtIn: plugin.managed === undefined,
-      order: panel.spec.order ?? 50,
-      index,
-    })
-  }
-
-  candidates.sort((a, b) => {
-    const builtInDiff = Number(b.builtIn) - Number(a.builtIn)
-    if (builtInDiff !== 0) return builtInDiff
-    const orderDiff = a.order - b.order
-    if (orderDiff !== 0) return orderDiff
-    return a.index - b.index
+    if (plugin === undefined || !isPluginSummaryActive(plugin)) return
+    candidates.push({ tabId: `plugin:${panel.pluginId}/${panel.spec.id}`, builtIn: plugin.managed === undefined, order: panel.spec.order ?? 50, index })
   })
+  candidates.sort((a, b) => (Number(b.builtIn) - Number(a.builtIn)) || (a.order - b.order) || (a.index - b.index))
   return candidates[0]?.tabId
-}
-
-export type WorkbenchArtifactFilter = 'all' | 'registered' | 'upload' | 'spill'
-
-export interface ArtifactTurnCorrelation {
-  readonly turnNumber: number
-  readonly entryId: string
-}
-
-export interface CorrelatedArtifactItem {
-  readonly artifact: ArtifactMetadata
-  readonly turn?: ArtifactTurnCorrelation
-}
-
-export interface OrganizedArtifacts {
-  readonly counts: {
-    readonly all: number
-    readonly registered: number
-    readonly upload: number
-    readonly spill: number
-  }
-  readonly deliverables: ReadonlyArray<CorrelatedArtifactItem>
-  readonly registered: ReadonlyArray<CorrelatedArtifactItem>
-  readonly uploads: ReadonlyArray<CorrelatedArtifactItem>
-  readonly spills: ReadonlyArray<CorrelatedArtifactItem>
-}
-
-export interface SubtaskArtifactGroup {
-  readonly conversation: ConversationSummary
-  readonly artifacts: ReadonlyArray<ArtifactMetadata>
 }
 
 const ARTIFACT_ID_KEY_FIELDS = ['artifactId', 'artifactRef', 'spillArtifactId'] as const
@@ -391,178 +168,87 @@ const ARTIFACT_TEXT_PATTERNS = [
   /\b(art_[A-Za-z0-9_-]{1,127})\b/g,
 ] as const
 
-function collectArtifactIdsFromUnknown(
-  value: unknown,
-  found: Set<string>,
-  depth: number,
-): void {
-  if (depth > 6 || value === null || value === undefined) return
+function collectArtifactIds(value: unknown, found: Set<string>, depth: number): void {
+  if (depth > 6 || value == null) return
   if (typeof value === 'string') {
     if (value === '') return
-    for (const pattern of ARTIFACT_TEXT_PATTERNS) {
-      pattern.lastIndex = 0
-      let match: RegExpExecArray | null
-      while ((match = pattern.exec(value)) !== null) {
-        const id = match[1]?.trim()
-        if (id) found.add(id)
-      }
+    for (const p of ARTIFACT_TEXT_PATTERNS) {
+      p.lastIndex = 0
+      let m: RegExpExecArray | null
+      while ((m = p.exec(value)) !== null) if (m[1]?.trim()) found.add(m[1].trim())
     }
     return
   }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      collectArtifactIdsFromUnknown(item, found, depth + 1)
-    }
-    return
-  }
+  if (Array.isArray(value)) { for (const item of value) collectArtifactIds(item, found, depth + 1); return }
   if (!isStringRecord(value)) return
   for (const field of ARTIFACT_ID_KEY_FIELDS) {
     const raw = value[field]
-    if (typeof raw === 'string' && raw.trim() !== '') {
-      found.add(raw.trim())
-    }
+    if (typeof raw === 'string' && raw.trim() !== '') found.add(raw.trim())
   }
-  for (const nested of Object.values(value)) {
-    collectArtifactIdsFromUnknown(nested, found, depth + 1)
-  }
+  for (const nested of Object.values(value)) collectArtifactIds(nested, found, depth + 1)
 }
 
-/**
- * Correlate conversation artifacts to the 1-based turn index and timeline entry ID
- * where they were uploaded, produced, or spilled. Rewound entries are ignored.
- */
-export function buildArtifactTurnCorrelationMap(
-  entries: ReadonlyArray<ConversationEntry> | undefined,
-): Map<string, ArtifactTurnCorrelation> {
+export function buildArtifactTurnCorrelationMap(entries: ReadonlyArray<ConversationEntry> | undefined): Map<string, ArtifactTurnCorrelation> {
   const map = new Map<string, ArtifactTurnCorrelation>()
   if (!Array.isArray(entries) || entries.length === 0) return map
-  const activeEntries = filterRewoundEntries(entries)
-  let turnNumber = 0
-  let currentTurnEntryId: string | undefined
-
-  for (const entry of activeEntries) {
-    if (entry.kind === 'helmx.input') {
-      turnNumber += 1
-      currentTurnEntryId = entry.id
-    } else if (turnNumber === 0) {
-      turnNumber = 1
-      currentTurnEntryId = entry.id
-    }
-
-    const foundIds = new Set<string>()
-    collectArtifactIdsFromUnknown(entry.data, foundIds, 0)
-    collectArtifactIdsFromUnknown(entry.model, foundIds, 0)
-
+  let turnNumber = 0, currentTurnEntryId: string | undefined
+  for (const entry of filterRewoundEntries(entries)) {
+    if (entry.kind === 'helmx.input') { turnNumber += 1; currentTurnEntryId = entry.id }
+    else if (turnNumber === 0) { turnNumber = 1; currentTurnEntryId = entry.id }
+    const found = new Set<string>()
+    collectArtifactIds(entry.data, found, 0)
+    collectArtifactIds(entry.model, found, 0)
     const targetEntryId = currentTurnEntryId ?? entry.id
-    for (const artifactId of foundIds) {
-      if (!map.has(artifactId)) {
-        map.set(artifactId, { turnNumber, entryId: targetEntryId })
-      }
-    }
+    for (const id of found) if (!map.has(id)) map.set(id, { turnNumber, entryId: targetEntryId })
   }
   return map
 }
 
-function matchesArtifactQuery(artifact: ArtifactMetadata, normalizedQuery: string): boolean {
-  if (normalizedQuery === '') return true
-  return (
-    artifact.name.toLowerCase().includes(normalizedQuery)
-    || artifact.mimeType.toLowerCase().includes(normalizedQuery)
-    || artifact.id.toLowerCase().includes(normalizedQuery)
-    || artifact.kind.toLowerCase().includes(normalizedQuery)
-  )
-}
-
-/**
- * Partition, correlate, filter, and search conversation artifacts for the Workbench UI.
- */
 export function organizeConversationArtifacts(input: {
-  readonly artifacts: ReadonlyArray<ArtifactMetadata> | undefined
-  readonly entries?: ReadonlyArray<ConversationEntry>
-  readonly filter?: WorkbenchArtifactFilter
-  readonly query?: string
+  readonly artifacts: ReadonlyArray<ArtifactMetadata> | undefined; readonly entries?: ReadonlyArray<ConversationEntry>
+  readonly filter?: WorkbenchArtifactFilter; readonly query?: string
 }): OrganizedArtifacts {
   const list = Array.isArray(input.artifacts) ? input.artifacts : []
   const filter = input.filter ?? 'all'
-  const normalizedQuery = (input.query ?? '').trim().toLowerCase()
+  const q = (input.query ?? '').trim().toLowerCase()
   const turnMap = buildArtifactTurnCorrelationMap(input.entries)
-
-  let registeredCount = 0
-  let uploadCount = 0
-  let spillCount = 0
-  const deliverables: CorrelatedArtifactItem[] = []
-  const registered: CorrelatedArtifactItem[] = []
-  const uploads: CorrelatedArtifactItem[] = []
-  const spills: CorrelatedArtifactItem[] = []
-
+  let registeredCount = 0, uploadCount = 0, spillCount = 0
+  const deliverables: CorrelatedArtifactItem[] = [], registered: CorrelatedArtifactItem[] = [], uploads: CorrelatedArtifactItem[] = [], spills: CorrelatedArtifactItem[] = []
   for (const artifact of list) {
-    if (artifact.kind === 'registered') registeredCount += 1
-    else if (artifact.kind === 'upload') uploadCount += 1
-    else spillCount += 1
-
+    if (artifact.kind === 'registered') registeredCount++
+    else if (artifact.kind === 'upload') uploadCount++
+    else spillCount++
     if (filter !== 'all' && artifact.kind !== filter) continue
-    if (!matchesArtifactQuery(artifact, normalizedQuery)) continue
-
+    if (q !== '' && ![artifact.name, artifact.mimeType, artifact.id, artifact.kind].some((s) => s.toLowerCase().includes(q))) continue
     const turn = turnMap.get(artifact.id)
     const item: CorrelatedArtifactItem = turn !== undefined ? { artifact, turn } : { artifact }
-    if (artifact.kind === 'spill') {
-      spills.push(item)
-    } else {
-      deliverables.push(item)
-      if (artifact.kind === 'registered') registered.push(item)
-      else uploads.push(item)
-    }
+    if (artifact.kind === 'spill') spills.push(item)
+    else { deliverables.push(item); (artifact.kind === 'registered' ? registered : uploads).push(item) }
   }
-
-  return {
-    counts: {
-      all: list.length,
-      registered: registeredCount,
-      upload: uploadCount,
-      spill: spillCount,
-    },
-    deliverables,
-    registered,
-    uploads,
-    spills,
-  }
+  return { counts: { all: list.length, registered: registeredCount, upload: uploadCount, spill: spillCount }, deliverables, registered, uploads, spills }
 }
 
-/**
- * Collect already-loaded artifacts belonging to descendant (subtask) conversations
- * rooted at `rootConversationId` (cycle-safe BFS over known summaries).
- */
-export function collectRelatedSubtaskArtifacts(input: {
-  readonly rootConversationId: number | undefined
-  readonly conversations: ReadonlyArray<ConversationSummary>
+export function collectRelatedSubtaskArtifacts({ rootConversationId, conversations, artifactsByConversation }: {
+  readonly rootConversationId: number | undefined; readonly conversations: ReadonlyArray<ConversationSummary>
   readonly artifactsByConversation: Readonly<Record<number, ArtifactMetadata[] | undefined>>
 }): SubtaskArtifactGroup[] {
-  if (input.rootConversationId === undefined) return []
+  if (rootConversationId === undefined) return []
   const byParent = new Map<number, ConversationSummary[]>()
-  for (const conv of input.conversations) {
-    if (conv.parentConversationId === undefined) continue
-    const list = byParent.get(conv.parentConversationId) ?? []
-    list.push(conv)
-    byParent.set(conv.parentConversationId, list)
+  for (const c of conversations) {
+    if (c.parentConversationId === undefined) continue
+    const list = byParent.get(c.parentConversationId) ?? []
+    list.push(c); byParent.set(c.parentConversationId, list)
   }
-  const visited = new Set<number>([input.rootConversationId])
-  const queue: ConversationSummary[] = [...(byParent.get(input.rootConversationId) ?? [])]
+  const visited = new Set<number>([rootConversationId])
+  const queue = [...(byParent.get(rootConversationId) ?? [])]
   const groups: SubtaskArtifactGroup[] = []
-
   while (queue.length > 0 && visited.size < 64) {
     const child = queue.shift()!
     if (visited.has(child.id)) continue
     visited.add(child.id)
-    const childArtifacts = input.artifactsByConversation[child.id]
-    if (Array.isArray(childArtifacts) && childArtifacts.length > 0) {
-      groups.push({ conversation: child, artifacts: childArtifacts })
-    }
-    const nested = byParent.get(child.id)
-    if (nested !== undefined) {
-      for (const grandChild of nested) {
-        if (!visited.has(grandChild.id)) queue.push(grandChild)
-      }
-    }
+    const childArts = artifactsByConversation[child.id]
+    if (Array.isArray(childArts) && childArts.length > 0) groups.push({ conversation: child, artifacts: childArts })
+    for (const gc of byParent.get(child.id) ?? []) if (!visited.has(gc.id)) queue.push(gc)
   }
   return groups
 }

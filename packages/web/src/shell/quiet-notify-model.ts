@@ -1,40 +1,3 @@
-/**
- * Pure-function layer for background browser notifications settled
- * independently per root-conversation tree (zero React/DOM dependencies,
- * directly unit-testable).
- *
- * Data sources share the sidebar background in-flight ring's contract; no
- * verdict is re-implemented:
- * - Conversation five-state: working means the main-turn machine work is in
- *   flight; blocked means waiting for human input/approval — that is "waiting
- *   for you", not machine activity;
- * - Background in flight: summarizeConversationBackgroundActivity's
- *   per-conversation index (workbench panel badges with tone = 'accent', e.g.
- *   builtin:workflow's running background subagents and DSL runs, plus
- *   conversation contextUsage.compacting = true); when a plugin is disabled
- *   its panel contributions and docs naturally zero out;
- * - Unknown badge docs: while a needed per-conversation badge doc has not yet
- *   had its first load, global background facts are unknowable —
- *   badgeUnknown = true blocks any root tree from settling as "completed"
- *   (blocked notifications are not gated by this unknown and keep firing
- *   promptly on their own channel).
- *
- * Independent settlement per root-conversation tree:
- * - Every active/blocked conversation merges along parentConversationId to its
- *   highest surviving ancestor rootId (single-track model; no ownedBy filter,
- *   no hardcoded role names);
- * - Root trees are isolated from each other: tree A still running does not
- *   block tree B's completion notice, nor block blocked notices inside tree B
- *   or tree A itself;
- * - Completion notices honestly distinguish outcomes: no accumulated
- *   participant in error → "Helmx conversation completed" (#id title); any
- *   participant in error → "Helmx conversation finished" (#id title · with
- *   failures);
- * - Waiting notices: title "Helmx is waiting for you", body deduplicated by
- *   root and honestly flagging failures, clicking jumps to the tree's most
- *   recently updated blocked conversation.
- */
-
 import {
   WORKSPACE_TAB_STATUS_TONES,
   parseLocalizedText,
@@ -45,283 +8,32 @@ import {
   type ScreenSpec,
   type WorkspaceTabStatusTone,
 } from '@helmx/protocol/browser'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { MAX_ANCESTRY_DEPTH } from '../conversation/ancestry-model.js'
+import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
 import { formatLocationHash } from '../lib/url-hash-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
-import {
-  buildScreenActivityTargetParams,
-  collectScreenActivityDocs,
-  resolveScreenActivitySource,
-} from './screen-status-model.js'
+import { buildScreenActivityTargetParams, collectScreenActivityDocs, resolveScreenActivitySource } from './screen-status-model.js'
 
-/** Browser notification permission: the standard three states plus host-unsupported (happy-dom / old environments without Notification). */
 export type BrowserNotificationPermission = 'default' | 'granted' | 'denied' | 'unsupported'
+export type ScreenItemQuietTone = 'blocked' | 'done' | 'failed'
 
-/** Instantaneous activity snapshot of one root tree (machine-active ∪ waiting-on-human). */
 export interface RootTreeActivity {
   rootId: number
-  /** ids of conversations currently machine-active in this tree (working, background accent badge, or context compacting). */
   activeConversationIds: ReadonlySet<number>
-  /** ids of conversations currently blocked in this tree (waiting for human input/approval). */
   blockedConversationIds: ReadonlySet<number>
 }
 
-/** Global activity snapshot: state sets organized per root tree + the global badge-doc unknown gate. */
 export interface ActivitySnapshot {
-  /** Activity trees indexed by root conversation id (only trees with machine-active or blocked conversations). */
   trees: ReadonlyMap<number, RootTreeActivity>
-  /** Badge-doc keys without a first load yet: global background facts are unknown; no tree may be declared completed. */
   pendingBadgeDocs: ReadonlySet<string>
-  /** Whether any badge doc still awaits its first load. */
   badgeUnknown: boolean
 }
 
-/**
- * Derived-conversation merge: walk up parentConversationId to the "highest
- * currently existing" conversation — when a parent summary is missing (ancestor
- * deleted/unknown) stop at the current highest surviving node; cycles and
- * absurdly deep dirty data are truncated by the same defensive cap as
- * ancestry-model, MAX_ANCESTRY_DEPTH, guaranteeing finite termination and no
- * runaway recursion. Only a surviving representative is taken — missing ids
- * are not kept (a notification body cannot provide a title or jump target
- * for a non-existent conversation).
- */
-export function resolveNotificationRootId(
-  byId: ReadonlyMap<number, ConversationSummary>,
-  conversationId: number,
-): number {
-  let currentId = conversationId
-  const visited = new Set<number>([conversationId])
-  for (let depth = 0; depth < MAX_ANCESTRY_DEPTH; depth++) {
-    const current = byId.get(currentId)
-    if (current?.parentConversationId === undefined) break
-    const parentId = current.parentConversationId
-    if (visited.has(parentId)) break
-    visited.add(parentId)
-    const parent = byId.get(parentId)
-    if (parent === undefined) break
-    currentId = parentId
-  }
-  return currentId
-}
-
-/** Watermark key for a blocked conversation: any advance of stateChangeSeq or pendingAskCount counts as new/changed pending work. */
-export function getBlockedWatermark(
-  conversation: Pick<ConversationSummary, 'stateChangeSeq' | 'pendingAskCount'>,
-): string {
-  return `${conversation.stateChangeSeq}:${conversation.pendingAskCount}`
-}
-
-export function resolveActivitySnapshot(input: {
-  conversations: ReadonlyArray<ConversationSummary>
-  background: ConversationBackgroundIndex
-  /** Badge-doc keys without a first load yet (discovered by the assembler; see use-quiet-notifier). */
-  pendingBadgeDocs?: ReadonlySet<string>
-}): ActivitySnapshot {
-  const byId = new Map<number, ConversationSummary>(
-    input.conversations.map((conversation) => [conversation.id, conversation] as [number, ConversationSummary]),
-  )
-  const trees = new Map<
-    number,
-    { rootId: number; activeConversationIds: Set<number>; blockedConversationIds: Set<number> }
-  >()
-  const ensureTree = (rootId: number) => {
-    let tree = trees.get(rootId)
-    if (tree === undefined) {
-      tree = { rootId, activeConversationIds: new Set<number>(), blockedConversationIds: new Set<number>() }
-      trees.set(rootId, tree)
-    }
-    return tree
-  }
-  for (const conversation of input.conversations) {
-    // Background in-flight (accent badge or context compacting) outranks the five states: background work still running under a blocked/idle parent is machine activity.
-    const active = conversation.status === 'working' || input.background.get(conversation.id)?.active === true
-    const blocked = conversation.status === 'blocked'
-    if (!active && !blocked) continue
-    const rootId = resolveNotificationRootId(byId, conversation.id)
-    const tree = ensureTree(rootId)
-    if (active) tree.activeConversationIds.add(conversation.id)
-    if (blocked) tree.blockedConversationIds.add(conversation.id)
-  }
-  const pendingBadgeDocs = input.pendingBadgeDocs ?? new Set<string>()
-  return {
-    trees,
-    pendingBadgeDocs,
-    badgeUnknown: pendingBadgeDocs.size > 0,
-  }
-}
-
-/** Maximum root entries listed in a body; anything beyond folds into "{count} pending in total". */
-const MAX_LISTED_CONVERSATIONS = 3
-
-/** Notice content and click jump target. */
 export interface QuietNotificationDraft {
   title: string
   body: string
-  /** Conversation the notification click jumps straight to (null when no certain target). */
   primaryConversationId: number | null
-}
-
-/** Conversation entry inside a notice body (the "#id title" format shared with the conversation list and command palette). */
-const conversationLabel = (conversation: ConversationSummary): string => `#${conversation.id} ${conversation.title}`
-
-/** Merge a conversation list to roots, deduplicated (input must be surviving conversations; order is the notice's listing priority). */
-function mergeToRootIds(
-  byId: ReadonlyMap<number, ConversationSummary>,
-  conversations: ReadonlyArray<ConversationSummary>,
-): number[] {
-  const rootIds: number[] = []
-  const seen = new Set<number>()
-  for (const conversation of conversations) {
-    const rootId = resolveNotificationRootId(byId, conversation.id)
-    if (seen.has(rootId)) continue
-    seen.add(rootId)
-    if (byId.has(rootId)) rootIds.push(rootId)
-  }
-  return rootIds
-}
-
-/**
- * Compose one root tree's completion-cycle notification (null when no
- * accumulated participants):
- * - Any accumulated participant (merged child conversations included) in error
- *   → "Helmx conversation finished", body `#id title · with failures`;
- * - No error participants → "Helmx conversation completed", body `#id title`;
- * - Jump to rootId while the root survives; if the root was deleted but child
- *   participants survive, jump to the surviving root; if the whole tree was
- *   deleted during the cycle the notice still stands but fabricates no title —
- *   primary is null.
- */
-export function composeTreeCompletionNotification(input: {
-  rootId: number
-  /** ids of conversations that accumulated machine activity this cycle (spawned children included). */
-  accumulatedConversationIds: ReadonlySet<number>
-  /** Whether the tracked root conversation was observed with `ownedBy === 'helmx'` (persists even after immediate deletion). */
-  rootOwnedByHelmx?: boolean
-  conversations: ReadonlyArray<ConversationSummary>
-  /** Locale translator for title/body copy. */
-  t: WebMessageTranslator
-}): QuietNotificationDraft | null {
-  const { t } = input
-  if (input.accumulatedConversationIds.size === 0) return null
-  const byId = new Map<number, ConversationSummary>(
-    input.conversations.map((conversation) => [conversation.id, conversation] as [number, ConversationSummary]),
-  )
-  const accumulated = [...input.accumulatedConversationIds]
-    .map((id) => byId.get(id))
-    .filter((conversation): conversation is ConversationSummary => conversation !== undefined)
-    .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
-  const hasFailure = accumulated.some((conversation) => conversation.status === 'error')
-  const title = hasFailure ? t('shell.quiet.endedTitle') : t('shell.quiet.completedTitle')
-
-  const directRoot = byId.get(input.rootId)
-  const survivingRootId =
-    directRoot !== undefined
-      ? directRoot.id
-      : accumulated.length > 0
-        ? resolveNotificationRootId(byId, accumulated[0]!.id)
-        : undefined
-  const rootConv = survivingRootId !== undefined ? byId.get(survivingRootId) : undefined
-
-  // Automated top-level sessions (cron/webhook/background/ephemeral /btw runs) are silent on normal completion;
-  // failures (`hasFailure`) and waiting-for-human approvals (`composeTreeBlockedNotification`) still notify.
-  const isAutomatedRoot =
-    rootConv !== undefined ? rootConv.ownedBy === 'helmx' : input.rootOwnedByHelmx === true
-  if (isAutomatedRoot && !hasFailure) {
-    return null
-  }
-
-  if (rootConv === undefined) {
-    return {
-      title,
-      body: hasFailure ? t('shell.quiet.finishedWithFailures') : t('shell.quiet.finishedBody'),
-      primaryConversationId: null,
-    }
-  }
-  const parts = [conversationLabel(rootConv)]
-  if (hasFailure) parts.push(t('shell.quiet.hasFailures'))
-  return {
-    title,
-    body: parts.join(' · '),
-    primaryConversationId: rootConv.id,
-  }
-}
-
-/**
- * Compose one root tree's waiting-for-human (blocked) notification:
- * - null when no blocked conversation survives;
- * - title fixed to the waiting title ("Helmx is waiting for you");
- * - body deduplicated by root (multiple blocked children listed once), and
- *   honestly flagging failures when any accumulated participant is in error;
- * - primaryConversationId is the tree's most recently updated blocked
- *   conversation (straight to the ask/approval spot).
- */
-export function composeTreeBlockedNotification(input: {
-  rootId: number
-  /** ids of conversations currently blocked in this tree. */
-  blockedConversationIds: ReadonlySet<number>
-  /** Optional: this tree's accumulated participant ids this cycle (for honest failure detection). */
-  accumulatedConversationIds?: ReadonlySet<number>
-  conversations: ReadonlyArray<ConversationSummary>
-  /** Locale translator for title/body copy. */
-  t: WebMessageTranslator
-}): QuietNotificationDraft | null {
-  const { t } = input
-  const byId = new Map<number, ConversationSummary>(
-    input.conversations.map((conversation) => [conversation.id, conversation] as [number, ConversationSummary]),
-  )
-  const blocked = [...input.blockedConversationIds]
-    .map((id) => byId.get(id))
-    .filter((conversation): conversation is ConversationSummary => conversation !== undefined)
-    .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
-  if (blocked.length === 0) return null
-
-  const hasFailure = [...(input.accumulatedConversationIds ?? [])]
-    .map((id) => byId.get(id))
-    .some((conversation) => conversation?.status === 'error')
-
-  const rootIds = mergeToRootIds(byId, blocked)
-  const parts = rootIds.slice(0, MAX_LISTED_CONVERSATIONS).map((id) => conversationLabel(byId.get(id)!))
-  if (rootIds.length > parts.length) parts.push(t('shell.quiet.totalPending', { count: rootIds.length }))
-  if (hasFailure) parts.push(t('shell.quiet.hasFailures'))
-  return {
-    title: t('shell.quiet.waitingTitle'),
-    body: t('shell.quiet.pendingIntro', { list: parts.join(' · ') }),
-    primaryConversationId: blocked[0]!.id,
-  }
-}
-
-/**
- * Delivery gating at the trigger instant (re-verified live per item; no cached trust):
- * - Authenticated, preference enabled, browser notification permission granted, SSE connection healthy;
- * - The page is NOT actively foregrounded (!isPageActive(), i.e. hidden or unfocused): no noise while the user is watching.
- */
-export function shouldDeliverQuietNotification(input: {
-  authenticated: boolean
-  preferenceEnabled: boolean
-  permission: BrowserNotificationPermission
-  connected: boolean
-  pageActive: boolean
-}): boolean {
-  if (!input.authenticated || !input.preferenceEnabled || input.permission !== 'granted' || !input.connected) return false
-  return !input.pageActive
-}
-
-// ---------------------------------------------------------------------------
-// Declarative multi-document plugin screen items (`workspaceTabs.itemStatus`)
-// ---------------------------------------------------------------------------
-
-const VALID_SCREEN_STATUS_TONES: ReadonlySet<string> = new Set<string>(WORKSPACE_TAB_STATUS_TONES)
-
-/** Notification-worthy live status tones on declarative screen items (symmetrical with conversation waiting/done/failed). */
-export type ScreenItemQuietTone = 'blocked' | 'done' | 'failed'
-
-export function isScreenItemQuietTone(
-  tone: WorkspaceTabStatusTone | null | undefined,
-): tone is ScreenItemQuietTone {
-  return tone === 'blocked' || tone === 'done' || tone === 'failed'
 }
 
 export interface ScreenItemQuietDocRef {
@@ -330,30 +42,21 @@ export interface ScreenItemQuietDocRef {
 }
 
 export interface ScreenItemQuietEntry {
-  /** Stable unique key across all enabled screens (`${pluginId}/${screenId}:${itemId}`). */
   key: string
-  /** Backing public doc key (`${pluginId}/${docName}`). */
   docKey: string
   pluginId: string
   screenId: string
   screenLabel: LocalizedText
-  /** Safe deep-link `sp.*` query params for navigating to this item. */
   targetParams: Record<string, string>
   itemId: string
-  /** Optional discrete display title from `ScreenActivityItem.title`. */
   itemTitle?: LocalizedText
-  /** Validated live status tone (`null` = calm). */
   statusTone: WorkspaceTabStatusTone | null
-  /** Optional localized status label from `ScreenActivityItem.statusLabel`. */
   statusLabel?: LocalizedText
 }
 
 export interface ScreenItemActivitySnapshot {
-  /** Currently loaded declarative screen items indexed by `entry.key`. */
   items: ReadonlyMap<string, ScreenItemQuietEntry>
-  /** Backing public doc keys (`${pluginId}/${doc}`) present in `pluginDocs`. */
   loadedDocKeys: ReadonlySet<string>
-  /** All backing public doc keys declared by currently enabled screens. */
   declaredDocKeys: ReadonlySet<string>
 }
 
@@ -365,17 +68,112 @@ export interface ScreenItemNotificationDraft {
   url: string
 }
 
-/** Collect unique public doc refs for enabled screens opted into host quiet notifications (`workspaceTabs.itemStatus` or `activity.quietNotify: true`). */
-export function collectScreenItemStatusDocs(
-  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
-): ScreenItemQuietDocRef[] {
-  return collectScreenActivityDocs(screens, { quietNotifyOnly: true }).map((ref) => ({
-    pluginId: ref.pluginId,
-    doc: ref.doc,
-  }))
+const MAX_LISTED_CONVERSATIONS = 3
+const VALID_SCREEN_TONES: ReadonlySet<string> = new Set<string>(WORKSPACE_TAB_STATUS_TONES)
+const convLabel = (c: ConversationSummary): string => `#${c.id} ${c.title}`
+
+export function resolveNotificationRootId(byId: ReadonlyMap<number, ConversationSummary>, conversationId: number): number {
+  let cur = conversationId
+  const visited = new Set<number>([conversationId])
+  for (let d = 0; d < MAX_ANCESTRY_DEPTH; d++) {
+    const parentId = byId.get(cur)?.parentConversationId
+    if (parentId === undefined || visited.has(parentId) || !byId.has(parentId)) break
+    visited.add(parentId)
+    cur = parentId
+  }
+  return cur
 }
 
-/** Resolve all quiet-notify-eligible declarative screen item states from host `pluginDocs` (zero plugin ID special-casing). */
+export const getBlockedWatermark = (c: Pick<ConversationSummary, 'stateChangeSeq' | 'pendingAskCount'>): string =>
+  `${c.stateChangeSeq}:${c.pendingAskCount}`
+
+export function resolveActivitySnapshot(input: {
+  conversations: ReadonlyArray<ConversationSummary>
+  background: ConversationBackgroundIndex
+  pendingBadgeDocs?: ReadonlySet<string>
+}): ActivitySnapshot {
+  const byId = new Map(input.conversations.map((c) => [c.id, c] as const))
+  const trees = new Map<number, { rootId: number; activeConversationIds: Set<number>; blockedConversationIds: Set<number> }>()
+  for (const c of input.conversations) {
+    const active = c.status === 'working' || input.background.get(c.id)?.active === true
+    const blocked = c.status === 'blocked'
+    if (!active && !blocked) continue
+    const rootId = resolveNotificationRootId(byId, c.id)
+    let tree = trees.get(rootId)
+    if (!tree) { tree = { rootId, activeConversationIds: new Set(), blockedConversationIds: new Set() }; trees.set(rootId, tree) }
+    if (active) tree.activeConversationIds.add(c.id)
+    if (blocked) tree.blockedConversationIds.add(c.id)
+  }
+  const pendingBadgeDocs = input.pendingBadgeDocs ?? new Set<string>()
+  return { trees, pendingBadgeDocs, badgeUnknown: pendingBadgeDocs.size > 0 }
+}
+
+export function composeTreeCompletionNotification(input: {
+  rootId: number
+  accumulatedConversationIds: ReadonlySet<number>
+  rootOwnedByHelmx?: boolean
+  conversations: ReadonlyArray<ConversationSummary>
+  t: WebMessageTranslator
+}): QuietNotificationDraft | null {
+  if (input.accumulatedConversationIds.size === 0) return null
+  const byId = new Map(input.conversations.map((c) => [c.id, c] as const))
+  const acc = [...input.accumulatedConversationIds]
+    .map((id) => byId.get(id))
+    .filter((c): c is ConversationSummary => c !== undefined)
+    .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+  const hasFailure = acc.some((c) => c.status === 'error')
+  const title = input.t(hasFailure ? 'shell.quiet.endedTitle' : 'shell.quiet.completedTitle')
+  const rootConv = byId.get(input.rootId) ?? (acc.length > 0 ? byId.get(resolveNotificationRootId(byId, acc[0]!.id)) : undefined)
+  const isAutomated = rootConv ? rootConv.ownedBy === 'helmx' : input.rootOwnedByHelmx === true
+  if (isAutomated && !hasFailure) return null
+  if (!rootConv) return { title, body: input.t(hasFailure ? 'shell.quiet.finishedWithFailures' : 'shell.quiet.finishedBody'), primaryConversationId: null }
+  return {
+    title,
+    body: hasFailure ? `${convLabel(rootConv)} · ${input.t('shell.quiet.hasFailures')}` : convLabel(rootConv),
+    primaryConversationId: rootConv.id,
+  }
+}
+
+export function composeTreeBlockedNotification(input: {
+  rootId: number
+  blockedConversationIds: ReadonlySet<number>
+  accumulatedConversationIds?: ReadonlySet<number>
+  conversations: ReadonlyArray<ConversationSummary>
+  t: WebMessageTranslator
+}): QuietNotificationDraft | null {
+  const byId = new Map(input.conversations.map((c) => [c.id, c] as const))
+  const blocked = [...input.blockedConversationIds]
+    .map((id) => byId.get(id))
+    .filter((c): c is ConversationSummary => c !== undefined)
+    .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+  if (blocked.length === 0) return null
+  const hasFailure = [...(input.accumulatedConversationIds ?? [])].some((id) => byId.get(id)?.status === 'error')
+  const rootIds: number[] = []
+  const seen = new Set<number>()
+  for (const c of blocked) {
+    const rid = resolveNotificationRootId(byId, c.id)
+    if (!seen.has(rid) && byId.has(rid)) { seen.add(rid); rootIds.push(rid) }
+  }
+  const parts = rootIds.slice(0, MAX_LISTED_CONVERSATIONS).map((id) => convLabel(byId.get(id)!))
+  if (rootIds.length > parts.length) parts.push(input.t('shell.quiet.totalPending', { count: rootIds.length }))
+  if (hasFailure) parts.push(input.t('shell.quiet.hasFailures'))
+  return { title: input.t('shell.quiet.waitingTitle'), body: input.t('shell.quiet.pendingIntro', { list: parts.join(' · ') }), primaryConversationId: blocked[0]!.id }
+}
+
+export const shouldDeliverQuietNotification = (input: {
+  authenticated: boolean
+  preferenceEnabled: boolean
+  permission: BrowserNotificationPermission
+  connected: boolean
+  pageActive: boolean
+}): boolean => input.authenticated && input.preferenceEnabled && input.permission === 'granted' && input.connected && !input.pageActive
+
+export const isScreenItemQuietTone = (tone: WorkspaceTabStatusTone | null | undefined): tone is ScreenItemQuietTone =>
+  tone === 'blocked' || tone === 'done' || tone === 'failed'
+
+export const collectScreenItemStatusDocs = (screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>): ScreenItemQuietDocRef[] =>
+  collectScreenActivityDocs(screens, { quietNotifyOnly: true }).map(({ pluginId, doc }) => ({ pluginId, doc }))
+
 export function resolveScreenItemActivitySnapshot(input: {
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
   pluginDocs: Readonly<Record<string, unknown>>
@@ -383,50 +181,29 @@ export function resolveScreenItemActivitySnapshot(input: {
   const items = new Map<string, ScreenItemQuietEntry>()
   const loadedDocKeys = new Set<string>()
   const declaredDocKeys = new Set<string>()
-
   for (const screen of input.screens) {
     const source = resolveScreenActivitySource(screen.spec)
-    if (source === null || !source.quietNotify) continue
-
+    if (!source?.quietNotify) continue
     const docKey = `${screen.pluginId}/${source.doc}`
     declaredDocKeys.add(docKey)
     if (!Object.hasOwn(input.pluginDocs, docKey)) continue
     loadedDocKeys.add(docKey)
-
     const rawDoc = input.pluginDocs[docKey]
-    if (rawDoc === null || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) continue
+    if (!rawDoc || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) continue
     const rawItems = (rawDoc as Record<string, unknown>)[source.itemsField]
     if (!Array.isArray(rawItems)) continue
-
     for (const rawEntry of rawItems) {
-      if (rawEntry === null || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
-      const record = rawEntry as Record<string, unknown>
-      const rawId = record['id']
-      const itemId =
-        typeof rawId === 'string' ? rawId : typeof rawId === 'number' ? String(rawId) : ''
-      if (itemId === '') continue
-
-      const rawTone = record['statusTone']
-      const statusTone: WorkspaceTabStatusTone | null =
-        typeof rawTone === 'string' && VALID_SCREEN_STATUS_TONES.has(rawTone)
-          ? (rawTone as WorkspaceTabStatusTone)
-          : null
-      const rawTitle = record['title']
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
+      const rec = rawEntry as Record<string, unknown>
+      const itemId = typeof rec['id'] === 'string' ? rec['id'] : typeof rec['id'] === 'number' ? String(rec['id']) : ''
+      if (!itemId) continue
+      const rawTone = rec['statusTone']
+      const statusTone: WorkspaceTabStatusTone | null = typeof rawTone === 'string' && VALID_SCREEN_TONES.has(rawTone) ? (rawTone as WorkspaceTabStatusTone) : null
+      const rawTitle = rec['title']
       const itemTitle: LocalizedText | undefined =
-        typeof rawTitle === 'string'
-          ? rawTitle.trim() !== ''
-            ? rawTitle.trim()
-            : undefined
-          : parseLocalizedText(rawTitle) !== undefined
-            ? (rawTitle as LocalizedText)
-            : undefined
-      const rawLabel = record['statusLabel']
-      const statusLabel =
-        rawLabel !== undefined && rawLabel !== null && (typeof rawLabel === 'string' || typeof rawLabel === 'object')
-          ? (rawLabel as LocalizedText)
-          : undefined
-
-      const targetParams = buildScreenActivityTargetParams(source, itemId, record['params']) ?? {}
+        typeof rawTitle === 'string' ? rawTitle.trim() || undefined : parseLocalizedText(rawTitle) !== undefined ? (rawTitle as LocalizedText) : undefined
+      const rawLabel = rec['statusLabel']
+      const statusLabel = rawLabel != null && (typeof rawLabel === 'string' || typeof rawLabel === 'object') ? (rawLabel as LocalizedText) : undefined
       const key = `${screen.pluginId}/${screen.spec.id}:${itemId}`
       items.set(key, {
         key,
@@ -434,7 +211,7 @@ export function resolveScreenItemActivitySnapshot(input: {
         pluginId: screen.pluginId,
         screenId: screen.spec.id,
         screenLabel: screen.spec.label,
-        targetParams,
+        targetParams: buildScreenActivityTargetParams(source, itemId, rec['params']) ?? {},
         itemId,
         ...(itemTitle !== undefined ? { itemTitle } : {}),
         statusTone,
@@ -442,11 +219,9 @@ export function resolveScreenItemActivitySnapshot(input: {
       })
     }
   }
-
   return { items, loadedDocKeys, declaredDocKeys }
 }
 
-/** Compose one declarative screen item's background browser notification and its direct hash route target. */
 export function composeScreenItemNotification(input: {
   item: ScreenItemQuietEntry
   tone: ScreenItemQuietTone
@@ -455,34 +230,20 @@ export function composeScreenItemNotification(input: {
 }): ScreenItemNotificationDraft {
   const { item, tone, locale, t } = input
   const screenName = resolveLocalizedText(item.screenLabel, locale).trim() || item.screenId
-  const title =
-    tone === 'blocked'
-      ? t('shell.quiet.screenBlockedTitle', { screen: screenName })
-      : tone === 'failed'
-        ? t('shell.quiet.screenFailedTitle', { screen: screenName })
-        : t('shell.quiet.screenDoneTitle', { screen: screenName })
-
-  const displayName =
-    (item.itemTitle !== undefined ? resolveLocalizedText(item.itemTitle, locale).trim() : '') || item.itemId
-  const resolvedStatusLabel =
-    item.statusLabel !== undefined ? resolveLocalizedText(item.statusLabel, locale).trim() : ''
-  const body =
-    resolvedStatusLabel !== '' && resolvedStatusLabel !== displayName
-      ? `${displayName} · ${resolvedStatusLabel}`
-      : displayName
-
+  const title = t(tone === 'blocked' ? 'shell.quiet.screenBlockedTitle' : tone === 'failed' ? 'shell.quiet.screenFailedTitle' : 'shell.quiet.screenDoneTitle', { screen: screenName })
+  const displayName = (item.itemTitle !== undefined ? resolveLocalizedText(item.itemTitle, locale).trim() : '') || item.itemId
+  const statusLabel = item.statusLabel !== undefined ? resolveLocalizedText(item.statusLabel, locale).trim() : ''
   const target: Extract<ResolvedTarget, { kind: 'screen' }> = {
     kind: 'screen',
     pluginId: item.pluginId,
     screenId: item.screenId,
     ...(Object.keys(item.targetParams).length > 0 ? { params: item.targetParams } : {}),
   }
-  const url = `/${formatLocationHash({ primaryTarget: target, rightFrame: null, activeModal: null })}`
   return {
     title,
-    body,
+    body: statusLabel && statusLabel !== displayName ? `${displayName} · ${statusLabel}` : displayName,
     tag: `helmx-screen-${item.pluginId}-${item.screenId}-${item.itemId}`,
     target,
-    url,
+    url: `/${formatLocationHash({ primaryTarget: target, rightFrame: null, activeModal: null })}`,
   }
 }

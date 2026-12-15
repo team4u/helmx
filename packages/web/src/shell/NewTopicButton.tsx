@@ -1,7 +1,3 @@
-/**
- * Shared New Topic trigger + dropdown candidate menu used across
- * ConversationOverview and the sidebar working set.
- */
 import { useRef, type ReactNode } from 'react'
 import {
   Button,
@@ -38,12 +34,8 @@ export function NewTopicButton({
   const pickedRef = useRef(false)
   if (candidates.length === 0) return null
 
-  const newTopicShortcut = formatModShiftShortcut('O')
-  const singleCandidate = candidates.length === 1 ? (candidates[0] ?? null) : null
-
-  const title = singleCandidate
-    ? t('shell.agents.newTopicUnderWithShortcut', { label: singleCandidate.label, shortcut: newTopicShortcut })
-    : t('conv.pane.newTopicWithShortcut', { shortcut: newTopicShortcut })
+  const shortcut = formatModShiftShortcut('O')
+  const single = candidates.length === 1 ? (candidates[0] ?? null) : null
   const trigger = (
     <Button
       variant={variant === 'sidebar' ? 'secondary' : 'primary'}
@@ -52,21 +44,21 @@ export function NewTopicButton({
       icon="plus"
       aria-label={t('conv.pane.newTopic')}
       aria-current={active ? 'page' : undefined}
-      title={title}
-      onClick={singleCandidate ? () => onSelectProfile(singleCandidate.profileId) : undefined}
+      title={
+        single
+          ? t('shell.agents.newTopicUnderWithShortcut', { label: single.label, shortcut })
+          : t('conv.pane.newTopicWithShortcut', { shortcut })
+      }
+      onClick={single ? () => onSelectProfile(single.profileId) : undefined}
     >
       <span className={variant === 'toolbar' ? 'pane-action-label' : undefined}>{t('conv.pane.newTopic')}</span>
-      {!singleCandidate && <HelmxIcon name="chevron-down" size={11} />}
+      {!single && <HelmxIcon name="chevron-down" size={11} />}
     </Button>
   )
-  if (singleCandidate) return trigger
+  if (single) return trigger
 
   return (
-    <DropdownMenu
-      onOpenChange={(open) => {
-        if (open) pickedRef.current = false
-      }}
-    >
+    <DropdownMenu onOpenChange={(open) => open && (pickedRef.current = false)}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuPortal>
         <DropdownMenuContent
@@ -80,22 +72,22 @@ export function NewTopicButton({
             }
           }}
         >
-          {candidates.map((standing) => {
-            const nodeId = standing.primaryConversation?.nodeId
-            const remoteNodeId = nodeId !== undefined && nodeId !== '' && nodeId !== 'local' ? nodeId : null
+          {candidates.map((s) => {
+            const nodeId = s.primaryConversation?.nodeId
+            const remoteNodeId = nodeId && nodeId !== 'local' ? nodeId : null
             return (
               <DropdownMenuItem
-                key={standing.profileId}
-                title={t('shell.agents.newTopicUnder', { label: standing.label })}
+                key={s.profileId}
+                title={t('shell.agents.newTopicUnder', { label: s.label })}
                 onSelect={() => {
                   pickedRef.current = true
-                  onSelectProfile(standing.profileId, { flush: false })
+                  onSelectProfile(s.profileId, { flush: false })
                 }}
               >
                 <span className="pane-more-item-label">
                   <HelmxIcon name="bot" size={13} />
-                  {standing.label}
-                  {remoteNodeId !== null && <RemoteNodeTag nodeId={remoteNodeId} />}
+                  {s.label}
+                  {remoteNodeId && <RemoteNodeTag nodeId={remoteNodeId} />}
                 </span>
               </DropdownMenuItem>
             )

@@ -7,45 +7,22 @@ import { contextReferenceKey, mergeContextReferences } from './context-reference
 import type { ApplyStarterOptions } from './prompt-templates-model.js'
 import { createTemplateSession } from './template-slots-model.js'
 
-// ---------------------------------------------------------------------------
-// Historical message editing state (pure logic, directly unit-tested)
-// ---------------------------------------------------------------------------
-
-/** Pending attachment draft (uploaded but not yet submitted with a message). */
 export interface PendingAttachment {
   artifactId: string
   name: string
   size: number
   mimeType: string
-  /** Optional local File retained during the draft session for instant thumbnail previews. */
   localFile?: File
 }
 
-/** Attachment refs carried by an edit target -> pending-send draft (fully
- * replaced each time an edit target is picked; no stale draft residue). */
-export function attachmentsOfEditTarget(target: EditRequestTarget): PendingAttachment[] {
-  return (target.attachments ?? []).map((a) => ({
-    artifactId: a.id,
-    name: a.name,
-    size: a.size,
-    mimeType: a.mimeType,
-  }))
-}
+export const attachmentsOfEditTarget = (target: EditRequestTarget): PendingAttachment[] =>
+  (target.attachments ?? []).map((a) => ({ artifactId: a.id, name: a.name, size: a.size, mimeType: a.mimeType }))
 
-/** Context references carried by an edit target -> pending-send draft (fully
- * replaced each time an edit target is picked; no stale draft residue). */
-export function referencesOfEditTarget(target: EditRequestTarget): ContextReference[] {
-  return mergeContextReferences([], target.references ?? []).references
-}
+export const referencesOfEditTarget = (target: EditRequestTarget): ContextReference[] =>
+  mergeContextReferences([], target.references ?? []).references
 
-/** Whether the selected edit target constitutes an in-place edit (a
- * historical anchor exists); otherwise it is only draft prefill. */
-export function isHistoricalEdit(target: EditRequestTarget): boolean {
-  return target.entryId !== undefined
-}
+export const isHistoricalEdit = (target: EditRequestTarget): boolean => target.entryId !== undefined
 
-/** Draft version frozen at send time: any dimension changing counts as a user
- * modification; the old edit target must not flow back. */
 export interface ComposerDraftVersion {
   text: string
   targetEntryId: number | null
@@ -53,105 +30,50 @@ export interface ComposerDraftVersion {
   references: string[]
 }
 
-export function draftVersionOf(
+export const draftVersionOf = (
   text: string,
   targetEntryId: number | null,
   attachments: ReadonlyArray<PendingAttachment>,
   references: ReadonlyArray<ContextReference> = [],
-): ComposerDraftVersion {
-  return {
-    text,
-    targetEntryId,
-    attachments: attachments.map((a) => a.artifactId),
-    references: references.map((r) => contextReferenceKey(r)),
-  }
-}
+): ComposerDraftVersion => ({
+  text,
+  targetEntryId,
+  attachments: attachments.map((a) => a.artifactId),
+  references: references.map(contextReferenceKey),
+})
 
-export function sameDraftVersion(a: ComposerDraftVersion, b: ComposerDraftVersion): boolean {
-  return a.text === b.text && a.targetEntryId === b.targetEntryId
-    && a.attachments.length === b.attachments.length
-    && a.attachments.every((id, i) => id === b.attachments[i])
-    && a.references.length === b.references.length
-    && a.references.every((key, i) => key === b.references[i])
-}
+export const sameDraftVersion = (a: ComposerDraftVersion, b: ComposerDraftVersion): boolean =>
+  a.text === b.text &&
+  a.targetEntryId === b.targetEntryId &&
+  a.attachments.length === b.attachments.length &&
+  a.attachments.every((id, i) => id === b.attachments[i]) &&
+  a.references.length === b.references.length &&
+  a.references.every((k, i) => k === b.references[i])
 
-/** Parse `/compact` with optional compaction instructions (`/compact
- * <instructions>`); non-`/compact` payloads return null. */
 export function parseCompactSlashCommand(payload: string): { instructions?: string } | null {
   const trimmed = payload.trim()
   if (trimmed === '/compact') return {}
-  if (trimmed.startsWith('/compact ') || trimmed.startsWith('/compact\t') || trimmed.startsWith('/compact\n')) {
+  if (/^\/compact[\s]/.test(trimmed)) {
     const rest = trimmed.slice('/compact'.length).trim()
     return rest !== '' ? { instructions: rest } : {}
   }
   return null
 }
 
-/** Whether the editing state should be restored after a send failure: only
- * when the Composer is still in the expected post-optimistic-clear state (the
- * user typed no new text, picked no other edit target, changed no
- * attachments) may the old edit target flow back. */
-export function shouldRestoreEditOnFailure(
-  live: ComposerDraftVersion,
-  expectedAfterClear: ComposerDraftVersion,
-): boolean {
-  return sameDraftVersion(live, expectedAfterClear)
-}
+export const shouldRestoreEditOnFailure = sameDraftVersion
+export const sendingPendingVisible = (sendingInFlight: boolean, status: ConversationStatus): boolean =>
+  sendingInFlight && status !== 'working' && status !== 'blocked'
 
-/** Sending-feedback visibility: only while the send request is in flight and
- * the server has not yet taken over with a real working/blocked status.
- *
- * Once SSE state arrives the real status takes over — no second "sending"
- * wait is stacked; the persistent conversation.status is never modified and
- * no extra business enum is introduced. */
-export function sendingPendingVisible(
-  sendingInFlight: boolean,
-  status: ConversationStatus,
-): boolean {
-  return sendingInFlight && status !== 'working' && status !== 'blocked'
-}
+export const getComposerPlaceholder = (working: boolean, isMobile: boolean, t: WebMessageTranslator): string =>
+  working
+    ? (isMobile ? t('composer.placeholder.workingMobile') : t('composer.placeholder.working', { modEnter: formatModShortcut('Enter') }))
+    : (isMobile ? t('composer.placeholder.idleMobile') : t('composer.placeholder.idle', { modV: formatModShortcut('V') }))
 
-/** Composer placeholder copy for idle vs busy, desktop vs mobile/small screens. */
-export function getComposerPlaceholder(working: boolean, isMobile: boolean, t: WebMessageTranslator): string {
-  if (working) {
-    // Keep the mobile placeholder extremely short to avoid wrapping and
-    // growing the input area on narrow screens.
-    return isMobile
-      ? t('composer.placeholder.workingMobile')
-      : t('composer.placeholder.working', { modEnter: formatModShortcut('Enter') })
-  }
-  return isMobile
-    ? t('composer.placeholder.idleMobile')
-    : t('composer.placeholder.idle', { modV: formatModShortcut('V') })
-}
-
-/** Default whenBusy policy for Enter while the conversation is busy (steer). */
 export const BUSY_ENTER_DEFAULT = 'steer' as const
-
-/** Send-gating state reported back by the starting-environment bar of an empty
- * conversation (pure types live in a .ts module to keep Fast Refresh). */
-export interface SessionEnvBlocker {
-  /** True while the environment draft is unsaved (or saving): the Composer
-   * must block sending. */
-  blocked: boolean
-  /** Blocking reason (title hint for the disabled button). */
-  reason: string | null
-}
-
-/** No-blocker sentinel (referentially stable, shared by useState init and reset). */
+export interface SessionEnvBlocker { blocked: boolean; reason: string | null }
 export const ENV_BLOCKER_CLEAR: SessionEnvBlocker = { blocked: false, reason: null }
+export const busyEnterMode = (modifier: boolean): 'steer' | 'followUp' => (modifier ? 'followUp' : BUSY_ENTER_DEFAULT)
 
-/**
- * Keyboard event -> whenBusy policy while busy (pure function, directly
- * unit-tested): Enter defaults to steering; ⌘/Ctrl+Enter explicitly queues
- * (followUp). Callers must first apply Shift+Enter newline handling and IME
- * composing protection.
- */
-export function busyEnterMode(modifier: boolean): 'steer' | 'followUp' {
-  return modifier ? 'followUp' : BUSY_ENTER_DEFAULT
-}
-
-/** Staged model/thinking override for the next idle submission (`POST /api/conversations/:id/input`). */
 export interface NextTurnModelOverride {
   model?: string
   thinkingLevel?: string
@@ -159,42 +81,25 @@ export interface NextTurnModelOverride {
   fromTemplate?: boolean
 }
 
-/** Normalize a staged override; returns undefined when neither model nor thinkingLevel is set. */
-export function normalizeNextTurnOverride(
-  override: NextTurnModelOverride | null | undefined,
-): NextTurnModelOverride | undefined {
-  if (override === null || override === undefined) return undefined
-  const model = override.model?.trim()
-  const thinkingLevel = override.thinkingLevel?.trim()
-  const hasModel = model !== undefined && model !== ''
-  const hasThinking = thinkingLevel !== undefined && thinkingLevel !== ''
-  if (!hasModel && !hasThinking) return undefined
+export function normalizeNextTurnOverride(o: NextTurnModelOverride | null | undefined): NextTurnModelOverride | undefined {
+  if (!o) return undefined
+  const model = o.model?.trim() || undefined
+  const thinkingLevel = o.thinkingLevel?.trim() || undefined
+  if (!model && !thinkingLevel) return undefined
   return {
-    ...(hasModel ? { model } : {}),
-    ...(hasThinking ? { thinkingLevel } : {}),
-    ...(override.modelScope !== undefined ? { modelScope: override.modelScope } : {}),
-    ...(override.fromTemplate === true ? { fromTemplate: true } : {}),
+    ...(model ? { model } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(o.modelScope !== undefined ? { modelScope: o.modelScope } : {}),
+    ...(o.fromTemplate === true ? { fromTemplate: true } : {}),
   }
 }
 
-export function sameNextTurnOverride(
-  a: NextTurnModelOverride | null | undefined,
-  b: NextTurnModelOverride | null | undefined,
-): boolean {
+export function sameNextTurnOverride(a: NextTurnModelOverride | null | undefined, b: NextTurnModelOverride | null | undefined): boolean {
   const na = normalizeNextTurnOverride(a)
   const nb = normalizeNextTurnOverride(b)
-  return (
-    na?.model === nb?.model &&
-    na?.thinkingLevel === nb?.thinkingLevel &&
-    (na?.modelScope ?? 'nextTurn') === (nb?.modelScope ?? 'nextTurn')
-  )
+  return na?.model === nb?.model && na?.thinkingLevel === nb?.thinkingLevel && (na?.modelScope ?? 'nextTurn') === (nb?.modelScope ?? 'nextTurn')
 }
 
-/** Substantive conversational entry kinds that count as "the chat has
- * started" (any of them locks the starting environment).
- * Real SDK kinds use hyphens (pi.tool-result, see the pi-durable README);
- * pi.compaction is substantive context: compaction must not become an
- * environment unlock path. */
 const CONVERSATIONAL_ENTRY_KINDS: ReadonlySet<string> = new Set([
   'helmx.input',
   'pi.user',
@@ -204,35 +109,22 @@ const CONVERSATIONAL_ENTRY_KINDS: ReadonlySet<string> = new Set([
   'pi.compaction',
 ])
 
-/**
- * Whether the conversation is still in its "chat not started yet" empty state
- * (or has had no new message since `/reset`). Only then may the starting
- * execution node and working directory be configured above the Composer;
- * starting the chat locks them.
- */
-export interface EnvSubtitleEntry {
-  kind: string
-  data?: unknown
-  model?: unknown
-}
+export interface EnvSubtitleEntry { kind: string; data?: unknown; model?: unknown }
 
-/** Reuse timeline-model's handoff extraction rule: `data.handoff` (non-empty
- * string) first, falling back to UserMessage text inside model. */
 function resetHandoffText(entry: EnvSubtitleEntry): string {
-  if (entry.data !== null && typeof entry.data === 'object' && typeof (entry.data as { handoff?: unknown }).handoff === 'string') {
+  if (entry.data && typeof entry.data === 'object' && typeof (entry.data as { handoff?: unknown }).handoff === 'string') {
     return (entry.data as { handoff: string }).handoff
   }
   if (!Array.isArray(entry.model)) return ''
   let text = ''
   for (const msg of entry.model) {
-    if (msg === null || typeof msg !== 'object') continue
-    if ((msg as { role?: unknown }).role !== 'user') continue
+    if (!msg || typeof msg !== 'object' || (msg as { role?: unknown }).role !== 'user') continue
     const content = (msg as { content?: unknown }).content
     if (typeof content === 'string') text += content
     else if (Array.isArray(content)) {
-      for (const part of content) {
-        if (part !== null && typeof part === 'object' && (part as { type?: unknown }).type === 'text' && typeof (part as { text?: unknown }).text === 'string') {
-          text += (part as { text: string }).text
+      for (const p of content) {
+        if (p && typeof p === 'object' && (p as { type?: unknown }).type === 'text' && typeof (p as { text?: unknown }).text === 'string') {
+          text += (p as { text: string }).text
         }
       }
     }
@@ -240,109 +132,42 @@ function resetHandoffText(entry: EnvSubtitleEntry): string {
   return text
 }
 
-export function canConfigureSessionEnv(
-  entries: ReadonlyArray<EnvSubtitleEntry> | undefined,
-  status: string,
-): boolean {
-  if (status === 'working' || status === 'blocked') return false
-  if (entries === undefined) return false
-  // Check starting from the last pi.reset (or from the beginning when no
-  // reset exists). Reset deletes no history and only switches context: after
-  // a plain reset the environment is configurable again; but a reset with a
-  // handoff summary means the new context inherited the old conversation's
-  // environment narrative — keep it locked.
+export function canConfigureSessionEnv(entries: ReadonlyArray<EnvSubtitleEntry> | undefined, status: string): boolean {
+  if (status === 'working' || status === 'blocked' || entries === undefined) return false
   let start = 0
   for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i]!.kind === 'pi.reset') {
-      start = i
-      break
-    }
+    if (entries[i]!.kind === 'pi.reset') { start = i; break }
   }
-  return !entries.slice(start).some((entry) =>
-    CONVERSATIONAL_ENTRY_KINDS.has(entry.kind) ||
-    (entry.kind === 'pi.reset' && resetHandoffText(entry).trim() !== ''),
-  )
+  return !entries.slice(start).some((e) => CONVERSATIONAL_ENTRY_KINDS.has(e.kind) || (e.kind === 'pi.reset' && resetHandoffText(e).trim() !== ''))
 }
 
-export interface EnvSubtitleInput {
-  profileId: string
-  nodeId?: string
-  cwd: string
-  /** Number of trailing cwd segments to keep (default 2). */
-  segments?: number
-  /** Compact mode (narrow screens/phones): node identity only; empty on local. */
-  compact?: boolean
-}
+export interface EnvSubtitleInput { profileId: string; nodeId?: string; cwd: string; segments?: number; compact?: boolean }
 
-/** Split a path into segments on both separators: Windows backslashes and
- * POSIX slashes are equivalent; a root path stays as one segment. */
-function splitPathSegments(cwd: string): string[] {
-  const parts = cwd.split(/[\\/]+/).filter((p) => p !== '')
-  return parts.length > 0 ? parts : [cwd]
-}
-
-/**
- * Build the read-only environment subtitle for the conversation top bar:
- * `profileId · tail` (local) or `profileId · @node:tail` (remote), with a full
- * hover tooltip. Compact mode shows only `@node` (empty on local; callers do
- * not render it).
- */
 export function formatEnvSubtitle(input: EnvSubtitleInput, t: WebMessageTranslator): { text: string; tooltip: string } {
-  const nodeId = input.nodeId !== undefined && input.nodeId !== '' ? input.nodeId : 'local'
-  const cwd = input.cwd === '' ? t('composer.env.notSet') : input.cwd
-  const tooltip = t('composer.env.subtitleTooltip', { profileId: input.profileId, nodeId, cwd })
-  if (input.compact === true) {
-    return { text: nodeId === 'local' ? '' : `@${nodeId}`, tooltip }
-  }
-  const parts = splitPathSegments(input.cwd)
-  const tail = parts.slice(-(input.segments ?? 2)).join('/')
+  const nodeId = input.nodeId || 'local'
+  const tooltip = t('composer.env.subtitleTooltip', { profileId: input.profileId, nodeId, cwd: input.cwd || t('composer.env.notSet') })
+  if (input.compact === true) return { text: nodeId === 'local' ? '' : `@${nodeId}`, tooltip }
+  const parts = input.cwd.split(/[\\/]+/).filter(Boolean)
+  const tail = (parts.length > 0 ? parts : [input.cwd]).slice(-(input.segments ?? 2)).join('/')
   const text =
     nodeId === 'local'
-      ? tail === '' ? input.profileId : `${input.profileId} · ${tail}`
-      : tail === '' ? `${input.profileId} · @${nodeId}` : `${input.profileId} · @${nodeId}:${tail}`
+      ? (tail ? `${input.profileId} · ${tail}` : input.profileId)
+      : (tail ? `${input.profileId} · @${nodeId}:${tail}` : `${input.profileId} · @${nodeId}`)
   return { text, tooltip }
 }
 
-// ---------------------------------------------------------------------------
-// Starting-environment draft for empty conversations (pure logic, directly
-// unit-tested)
-// ---------------------------------------------------------------------------
+export interface EnvDraft { nodeId: string; cwd: string }
+export const envDraftOnNodeChange = (current: EnvDraft, nextNodeId: string): EnvDraft =>
+  nextNodeId === current.nodeId ? current : { nodeId: nextNodeId, cwd: '' }
 
-export interface EnvDraft {
-  nodeId: string
-  cwd: string
-}
-
-/**
- * Derive the next draft from the current conversation coordinates and the
- * existing draft:
- * - node unchanged: keep the user's cwd draft;
- * - switching nodes: clear the cwd draft (the protocol has no per-node default
- *   directory; old-node paths are never carried over) and require the target
- *   node's directory.
- */
-export function envDraftOnNodeChange(current: EnvDraft, nextNodeId: string): EnvDraft {
-  if (nextNodeId === current.nodeId) return current
-  return { nodeId: nextNodeId, cwd: '' }
-}
-
-/** Pre-save validation: null means submittable, otherwise a user-readable error. */
 export function envDraftError(draft: EnvDraft, t: WebMessageTranslator): string | null {
-  if (draft.cwd.trim() === '') return t('composer.env.errorRequired')
-  if (!draft.cwd.trim().startsWith('/') && !/^[A-Za-z]:[\\/]/.test(draft.cwd.trim())) {
-    return t('composer.env.errorAbsolute')
-  }
+  const cwd = draft.cwd.trim()
+  if (cwd === '') return t('composer.env.errorRequired')
+  if (!cwd.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(cwd)) return t('composer.env.errorAbsolute')
   return null
 }
 
-// ---------------------------------------------------------------------------
-// Prompt starter / slash-template resolution (shared by Composer and Standby)
-// ---------------------------------------------------------------------------
-
-export type TemplateApplyReasonKey =
-  | 'composer.draft.handleBeforeStarter'
-  | 'composer.draft.clearTextBeforeTemplate'
-
+export type TemplateApplyReasonKey = 'composer.draft.handleBeforeStarter' | 'composer.draft.clearTextBeforeTemplate'
 export type TemplateApplyDecision =
   | { readonly kind: 'blocked'; readonly reasonKey: TemplateApplyReasonKey }
   | { readonly kind: 'template'; readonly init: NonNullable<ReturnType<typeof createTemplateSession>> }
@@ -360,29 +185,18 @@ export function resolveStarterApplication(
   if (hasTemplateSession) return { kind: 'blocked', reasonKey: 'composer.draft.handleBeforeStarter' }
   const onlyIfEmpty = options?.onlyIfEmpty === true
   const templateInit = createTemplateSession(prompt)
-  const selStart = !onlyIfEmpty && textarea !== null ? (textarea.selectionStart ?? currentText.length) : 0
-  const selEnd = !onlyIfEmpty && textarea !== null ? (textarea.selectionEnd ?? selStart) : 0
-
+  const selStart = !onlyIfEmpty && textarea ? (textarea.selectionStart ?? currentText.length) : 0
+  const selEnd = !onlyIfEmpty && textarea ? (textarea.selectionEnd ?? selStart) : 0
   if (templateInit !== null) {
-    const remainingText = onlyIfEmpty
-      ? currentText.trim()
-      : (currentText.slice(0, selStart) + currentText.slice(selEnd)).trim()
-    return remainingText !== ''
+    const remaining = (onlyIfEmpty ? currentText : currentText.slice(0, selStart) + currentText.slice(selEnd)).trim()
+    return remaining !== ''
       ? { kind: 'blocked', reasonKey: onlyIfEmpty ? 'composer.draft.handleBeforeStarter' : 'composer.draft.clearTextBeforeTemplate' }
       : { kind: 'template', init: templateInit }
   }
-
-  const draftTextWasEmpty = currentText.trim() === ''
-  const shouldAutoSend = options?.autoSend === true && draftTextWasEmpty
-  if (onlyIfEmpty) {
-    return draftTextWasEmpty
-      ? { kind: 'plain', text: prompt, nextCaret: prompt.length, shouldAutoSend }
-      : { kind: 'blocked', reasonKey: 'composer.draft.handleBeforeStarter' }
-  }
-  if (textarea === null) {
-    const text = currentText + prompt
-    return { kind: 'plain', text, nextCaret: text.length, shouldAutoSend }
-  }
+  const empty = currentText.trim() === ''
+  const shouldAutoSend = options?.autoSend === true && empty
+  if (onlyIfEmpty) return empty ? { kind: 'plain', text: prompt, nextCaret: prompt.length, shouldAutoSend } : { kind: 'blocked', reasonKey: 'composer.draft.handleBeforeStarter' }
+  if (!textarea) { const text = currentText + prompt; return { kind: 'plain', text, nextCaret: text.length, shouldAutoSend } }
   const { next, nextCaret } = insertAtCaret(currentText, selStart, prompt, selEnd)
   return { kind: 'plain', text: next, nextCaret, shouldAutoSend }
 }
@@ -396,13 +210,11 @@ export function resolveSlashTemplateApplication(
 ): TemplateApplyDecision {
   if (hasTemplateSession) return { kind: 'blocked', reasonKey: 'composer.draft.handleBeforeStarter' }
   const caret = textarea?.selectionStart ?? currentText.length
-  const remainingText = removeTokenBeforeCaret(currentText, caret).next.trim()
+  const remaining = removeTokenBeforeCaret(currentText, caret).next.trim()
   const templateInit = createTemplateSession(prompt)
   if (templateInit !== null) {
-    return remainingText !== ''
-      ? { kind: 'blocked', reasonKey: 'composer.draft.clearTextBeforeTemplate' }
-      : { kind: 'template', init: templateInit }
+    return remaining !== '' ? { kind: 'blocked', reasonKey: 'composer.draft.clearTextBeforeTemplate' } : { kind: 'template', init: templateInit }
   }
   const { next, nextCaret } = replaceSlashToken(currentText, caret, prompt)
-  return { kind: 'plain', text: next, nextCaret, shouldAutoSend: options?.autoSend === true && remainingText === '' }
+  return { kind: 'plain', text: next, nextCaret, shouldAutoSend: options?.autoSend === true && remaining === '' }
 }

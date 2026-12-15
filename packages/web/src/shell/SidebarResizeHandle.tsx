@@ -1,11 +1,3 @@
-/**
- * Desktop navigation sidebar vertical resize handle:
- * - Quiet Surface 1px hairline with 9px hit zone (`::before`) and hover/drag/focus highlight (`::after`);
- * - Delta-based pointer drag (`setPointerCapture`) avoiding initial-grab jitter;
- * - Double-click resets to the default 296px width;
- * - Accessible keyboard resizing (`ArrowLeft`, `ArrowRight`, `Home`, `End`, `Enter`, `0`);
- * - Fast Refresh compliant (component + TS type exports only).
- */
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { DEFAULT_SIDEBAR_WIDTH, SIDEBAR_WIDTH_STEP } from './sidebar-width-model.js'
@@ -20,9 +12,7 @@ export interface SidebarResizeHandleProps {
   onDraggingChange?: (dragging: boolean) => void
 }
 
-function clampToBounds(value: number, minWidth: number, maxWidth: number): number {
-  return Math.round(Math.min(maxWidth, Math.max(minWidth, value)))
-}
+const clamp = (value: number, min: number, max: number) => Math.round(Math.min(max, Math.max(min, value)))
 
 export function SidebarResizeHandle({
   width,
@@ -35,96 +25,79 @@ export function SidebarResizeHandle({
 }: SidebarResizeHandleProps) {
   const { t } = useWebLocale()
   const [dragging, setDragging] = useState(false)
-  const activePointerIdRef = useRef<number | null>(null)
-  const dragStartXRef = useRef(0)
-  const dragStartWidthRef = useRef(width)
-  const dragMovedRef = useRef(false)
-  const latestWidthRef = useRef(width)
-  latestWidthRef.current = width
+  const dragRef = useRef({ pointerId: null as number | null, startX: 0, startWidth: width, moved: false, latest: width })
+  dragRef.current.latest = width
 
   const finishDrag = (el: HTMLDivElement, pointerId: number | null) => {
-    if (activePointerIdRef.current === null) return
-    const activeId = activePointerIdRef.current
-    const didMove = dragMovedRef.current
-    activePointerIdRef.current = null
-    dragMovedRef.current = false
+    const d = dragRef.current
+    if (d.pointerId === null) return
+    const activeId = d.pointerId
+    const didMove = d.moved
+    d.pointerId = null
+    d.moved = false
     if (pointerId !== null && pointerId === activeId) {
       try {
-        if (el.hasPointerCapture?.(pointerId)) {
-          el.releasePointerCapture(pointerId)
-        }
+        if (el.hasPointerCapture?.(pointerId)) el.releasePointerCapture(pointerId)
       } catch {
         // Ignore release errors when element unmounted or capture already lost.
       }
     }
     setDragging(false)
     onDraggingChange?.(false)
-    if (didMove) {
-      onCommit(latestWidthRef.current)
-    } else {
-      onCancel?.()
-    }
+    if (didMove) onCommit(d.latest)
+    else onCancel?.()
   }
 
-  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return
-    event.preventDefault()
-    activePointerIdRef.current = event.pointerId
-    dragStartXRef.current = event.clientX
-    dragStartWidthRef.current = width
-    dragMovedRef.current = false
-    latestWidthRef.current = width
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    dragRef.current = { pointerId: e.pointerId, startX: e.clientX, startWidth: width, moved: false, latest: width }
     try {
-      event.currentTarget.setPointerCapture?.(event.pointerId)
+      e.currentTarget.setPointerCapture?.(e.pointerId)
     } catch {
-      // Fallback gracefully in environments without pointer capture support.
+      // Fallback gracefully without pointer capture.
     }
     setDragging(true)
     onDraggingChange?.(true)
   }
 
-  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (activePointerIdRef.current === null || event.pointerId !== activePointerIdRef.current) return
-    const next = clampToBounds(dragStartWidthRef.current + (event.clientX - dragStartXRef.current), minWidth, maxWidth)
-    if (next !== latestWidthRef.current) {
-      dragMovedRef.current = true
-      latestWidthRef.current = next
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current
+    if (d.pointerId === null || e.pointerId !== d.pointerId) return
+    const next = clamp(d.startWidth + (e.clientX - d.startX), minWidth, maxWidth)
+    if (next !== d.latest) {
+      d.moved = true
+      d.latest = next
       onChange(next)
     }
   }
 
-  const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.pointerId !== activePointerIdRef.current) return
-    finishDrag(event.currentTarget, event.pointerId)
-  }
-
-  const handleDoubleClick = () => {
-    const resetWidth = clampToBounds(DEFAULT_SIDEBAR_WIDTH, minWidth, maxWidth)
-    latestWidthRef.current = resetWidth
-    onCommit(resetWidth)
-  }
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.metaKey || event.ctrlKey || event.altKey) return
-    let next: number | null = null
-    if (event.key === 'ArrowLeft') {
-      next = clampToBounds(latestWidthRef.current - SIDEBAR_WIDTH_STEP, minWidth, maxWidth)
-    } else if (event.key === 'ArrowRight') {
-      next = clampToBounds(latestWidthRef.current + SIDEBAR_WIDTH_STEP, minWidth, maxWidth)
-    } else if (event.key === 'Home') {
-      next = minWidth
-    } else if (event.key === 'End') {
-      next = maxWidth
-    } else if (event.key === 'Enter' || event.key === '0') {
-      next = clampToBounds(DEFAULT_SIDEBAR_WIDTH, minWidth, maxWidth)
-    }
-    if (next === null) return
-    event.preventDefault()
-    latestWidthRef.current = next
+  const commitWidth = (next: number) => {
+    dragRef.current.latest = next
     onCommit(next)
   }
 
-  const effectiveWidth = clampToBounds(width, minWidth, maxWidth)
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return
+    const cur = dragRef.current.latest
+    const next =
+      e.key === 'ArrowLeft'
+        ? clamp(cur - SIDEBAR_WIDTH_STEP, minWidth, maxWidth)
+        : e.key === 'ArrowRight'
+          ? clamp(cur + SIDEBAR_WIDTH_STEP, minWidth, maxWidth)
+          : e.key === 'Home'
+            ? minWidth
+            : e.key === 'End'
+              ? maxWidth
+              : e.key === 'Enter' || e.key === '0'
+                ? clamp(DEFAULT_SIDEBAR_WIDTH, minWidth, maxWidth)
+                : null
+    if (next === null) return
+    e.preventDefault()
+    commitWidth(next)
+  }
+
+  const effectiveWidth = clamp(width, minWidth, maxWidth)
 
   return (
     <div
@@ -141,10 +114,10 @@ export function SidebarResizeHandle({
       data-dragging={dragging ? 'true' : undefined}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
-      onLostPointerCapture={(event) => finishDrag(event.currentTarget, null)}
-      onDoubleClick={handleDoubleClick}
+      onPointerUp={(e) => e.pointerId === dragRef.current.pointerId && finishDrag(e.currentTarget, e.pointerId)}
+      onPointerCancel={(e) => e.pointerId === dragRef.current.pointerId && finishDrag(e.currentTarget, e.pointerId)}
+      onLostPointerCapture={(e) => finishDrag(e.currentTarget, null)}
+      onDoubleClick={() => commitWidth(clamp(DEFAULT_SIDEBAR_WIDTH, minWidth, maxWidth))}
       onKeyDown={handleKeyDown}
     />
   )

@@ -1,13 +1,6 @@
 /**
  * Single Zustand vanilla store backing `HelmxExternalStore`:
- * - Uses `subscribeWithSelector` so domain hooks, keyed per-conversation hooks,
- *   and `PluginClientHostPort` all share one atomic state commit engine with zero
- *   hand-rolled `StoreSubscriptionBus` / `NotifyPlan` boilerplate;
- * - Keeps all derived slices (`profilesSlice`, `hostModelsSlice`, `hostNodesSlice`,
- *   `hostProfilesSlice`, `locationTargets`, `workbench`, `locationState`,
- *   `pluginsUiSlice`, `pluginsSnapshot`, `conversationBackground`, `summaryById`,
- *   `pluginById`, `pendingAsksByConv`, `treeWorkspacesByConv`) referentially stable
- *   so `useStore` + `Object.is` never triggers spurious re-renders.
+ * keeps all derived slices referentially stable so `useStore` + `Object.is` never triggers spurious re-renders.
  */
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import { subscribeWithSelector } from 'zustand/middleware'
@@ -17,6 +10,7 @@ import {
   type ArtifactMetadata,
   type AskSpec,
   type ConversationSummary,
+  type HelmxLocale,
   type HostModelsSlice,
   type HostNodesSlice,
   type HostProfilesSlice,
@@ -25,11 +19,11 @@ import {
   type UsePluginsResult,
 } from '@helmx/protocol/browser'
 import { buildSameTreeWorkspacesMap, type WorkspaceConversationNode } from '../../conversation/workspace-file-url.js'
+import { createWebTranslator } from '../../i18n/catalog.js'
+import { collectBackgroundBadgeDocs, summarizeConversationBackgroundActivity, type BackgroundBadgeDocRef } from '../../shell/background-activity-model.js'
+import type { ConversationBackgroundIndex } from '../../shell/conversation-status-model.js'
 import { getStoredSidebarCollapsed } from '../../shell/shortcuts-model.js'
-import {
-  createEmptyWorkspaceTabsState,
-  type WorkspaceTabsControllerState,
-} from '../../shell/workspace-tabs-model.js'
+import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../../shell/workspace-tabs-model.js'
 import { emptyLiveState, type LiveState } from '../live-state.js'
 import {
   activeRightStageFrame,
@@ -44,30 +38,9 @@ import {
   rightStageActiveAsResolvedTarget,
   type RightStageState,
 } from '../right-stage-model.js'
-import {
-  getStoredLocalePreference,
-  getStoredPreference,
-  getStoredQuietNotify,
-  resolveLocale,
-  resolveTheme,
-} from '../theme-preferences.js'
-import {
-  groupUiContributions,
-  isSameResolvedTarget,
-  modalConversationId,
-  type GroupedUiSpecs,
-  type ToastNotice,
-} from '../types.js'
+import { getStoredLocalePreference, getStoredPreference, getStoredQuietNotify, resolveLocale, resolveTheme } from '../theme-preferences.js'
+import { groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ToastNotice } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
-import { recomputeConversationBackgroundSlice } from './background-slice.js'
-import {
-  EMPTY_BACKGROUND_INDEX,
-  EMPTY_BADGE_DOCS,
-  EMPTY_PENDING_ASKS,
-  EMPTY_PENDING_BADGE_DOCS,
-  isSameAskArray,
-  shallowEqualAuth,
-} from './helpers.js'
 import type {
   AuthSlice,
   CatalogSlice,
@@ -77,14 +50,46 @@ import type {
   PluginsUiSlice,
   PrefsSlice,
   ProfilesSlice,
+  StoreUpdater,
   WorkbenchSlice,
 } from './types.js'
 
-const EMPTY_TREE_WORKSPACES: ReadonlyArray<WorkspaceConversationNode> = Object.freeze([])
+export const ESC_ABORT_NOTICE_ID = 'esc-abort-confirm'
+export const EMPTY_PENDING_ASKS: AskSpec[] = Object.freeze([]) as unknown as AskSpec[]
+export const EMPTY_TREE_WORKSPACES: ReadonlyArray<WorkspaceConversationNode> = Object.freeze([])
 const EMPTY_REMEMBERED_RIGHT_CONVERSATION_IDS: ReadonlyArray<number> = Object.freeze([])
+const EMPTY_BADGE_DOCS: ReadonlyArray<BackgroundBadgeDocRef> = Object.freeze([])
+const EMPTY_PENDING_BADGE_DOCS: ReadonlySet<string> = new Set<string>()
+const EMPTY_BACKGROUND_INDEX: ConversationBackgroundIndex = new Map()
+
+export const applyUpdater = <T>(prev: T, update: StoreUpdater<T>): T =>
+  typeof update === 'function' ? (update as (p: T) => T)(prev) : update
+
+export function shallowEqualObj<T extends object>(a: T, b: T): boolean {
+  if (a === b) return true
+  const ka = Object.keys(a)
+  if (ka.length !== Object.keys(b).length) return false
+  for (const k of ka) if ((a as Record<string, unknown>)[k] !== (b as Record<string, unknown>)[k]) return false
+  return true
+}
+
+export function reconcileArtifactList(prev: ReadonlyArray<ArtifactMetadata> | undefined, next: ArtifactMetadata[]): ArtifactMetadata[] {
+  if (prev === undefined) return next
+  const prevById = new Map(prev.map((item) => [item.id, item]))
+  let allSame = prev.length === next.length
+  const merged = next.map((item, i) => {
+    const existing = prevById.get(item.id)
+    if (existing && (existing === item || shallowEqualObj(existing, item))) {
+      if (allSame && prev[i] !== existing) allSame = false
+      return existing
+    }
+    allSame = false
+    return item
+  })
+  return allSame ? (prev as ArtifactMetadata[]) : merged
+}
 
 export interface HelmxZustandState {
-  // Primary slices
   auth: AuthSlice
   prefs: PrefsSlice
   catalog: CatalogSlice
@@ -92,14 +97,11 @@ export interface HelmxZustandState {
   live: LiveState
   nav: NavSlice
   workspaceTabs: WorkspaceTabsControllerState
-  /** Sorted unique `kind === 'conversation'` IDs kept in non-active workspace tabs' `rightMemory`. */
   rememberedRightConversationIds: ReadonlyArray<number>
   conversationArtifacts: Record<number, ArtifactMetadata[]>
   loadErrors: Record<string, string>
   notices: ToastNotice[]
   homeLandingSettled: boolean
-
-  // Referentially-stable derived projections
   profilesSlice: ProfilesSlice
   hostProfilesSlice: HostProfilesSlice | undefined
   hostModelsSlice: HostModelsSlice | undefined
@@ -131,7 +133,7 @@ export type HelmxZustandStore = StoreApi<HelmxZustandState> & {
   }
 }
 
-export function createInitialZustandState(options: {
+export function createHelmxZustandStore(options: {
   readonly bootLocation: WorkspaceLocationState
   readonly needsHomeLanding: boolean
   readonly initialRightStage?: RightStageState
@@ -139,10 +141,9 @@ export function createInitialZustandState(options: {
   readonly initialRightMaximized?: boolean
   readonly initialRightLocked?: boolean
   readonly initialUiPreferences?: UiPreferences
-}): HelmxZustandState {
+}): HelmxZustandStore {
   const themePreference = getStoredPreference()
   const localePreference = getStoredLocalePreference()
-  const locale = resolveLocale(localePreference)
   const initialRightStage =
     options.initialRightStage ??
     (options.bootLocation.rightFrame !== null
@@ -152,17 +153,12 @@ export function createInitialZustandState(options: {
   const initialRightOpen = initialRightStage.tabs.length > 0 && !initialRightCollapsed
   const initialRightMaximized = initialRightOpen && options.initialRightMaximized === true
   const initialRightLocked = initialRightStage.tabs.length > 0 && options.initialRightLocked === true
-  const initialRightTarget = initialRightOpen ? rightStageActiveAsResolvedTarget(initialRightStage) : null
-  const initialWbOpen = initialRightOpen && isActiveRightWorkbench(initialRightStage)
-  const initialWbTab =
-    (initialRightOpen ? activeRightWorkbenchTab(initialRightStage) : undefined) ?? DEFAULT_WORKBENCH_TAB
-
   const live = emptyLiveState()
   const groupedUi = groupUiContributions([])
   const nav: NavSlice = {
     primaryTarget: options.bootLocation.primaryTarget,
     rightStage: initialRightStage,
-    rightTarget: initialRightTarget,
+    rightTarget: initialRightOpen ? rightStageActiveAsResolvedTarget(initialRightStage) : null,
     rightOpen: initialRightOpen,
     rightCollapsed: initialRightCollapsed,
     rightMaximized: initialRightMaximized,
@@ -172,51 +168,27 @@ export function createInitialZustandState(options: {
     focusMode: false,
     focusModeSnapshot: null,
     pendingEscAbortConversationId: null,
-    workbenchOpen: initialWbOpen,
-    workbenchTab: initialWbTab,
+    workbenchOpen: initialRightOpen && isActiveRightWorkbench(initialRightStage),
+    workbenchTab: (initialRightOpen ? activeRightWorkbenchTab(initialRightStage) : undefined) ?? DEFAULT_WORKBENCH_TAB,
     workbenchParams: null,
     activeModal: options.bootLocation.activeModal,
     highlightedEntry: null,
     searchFocusAnchor: null,
   }
-  const locationState: WorkspaceLocationState = {
-    primaryTarget: nav.primaryTarget,
-    rightFrame: initialRightOpen ? (activeRightStageFrame(nav.rightStage) ?? null) : null,
-    activeModal: nav.activeModal,
-  }
-
-  return {
+  const initialState: HelmxZustandState = {
     auth: {
-      authReady: false,
-      authConfigured: false,
-      authenticated: false,
-      authError: null,
-      sseConnected: false,
-      ssePhase: 'disconnected',
-      sseReconnectAttempt: 0,
-      connectionError: null,
-      kernelBootId: null,
+      authReady: false, authConfigured: false, authenticated: false, authError: null,
+      sseConnected: false, ssePhase: 'disconnected', sseReconnectAttempt: 0, connectionError: null, kernelBootId: null,
     },
     prefs: {
-      themePreference,
-      theme: resolveTheme(themePreference),
-      localePreference,
-      locale,
+      themePreference, theme: resolveTheme(themePreference),
+      localePreference, locale: resolveLocale(localePreference),
       quietNotifyEnabled: getStoredQuietNotify(),
       uiPreferences: options.initialUiPreferences ?? createDefaultUiPreferences(),
     },
     catalog: {
-      profiles: [],
-      profilesLoaded: false,
-      assetsLoaded: false,
-      models: [],
-      modelDefaults: {},
-      providers: [],
-      credentials: [],
-      skills: [],
-      actions: [],
-      pluginConfigCatalog: [],
-      templates: [],
+      profiles: [], profilesLoaded: false, assetsLoaded: false, models: [], modelDefaults: {},
+      providers: [], credentials: [], skills: [], actions: [], pluginConfigCatalog: [], templates: [],
     },
     modelsLoaded: false,
     live,
@@ -246,134 +218,109 @@ export function createInitialZustandState(options: {
       snapshot: { unknown: false, byConversation: EMPTY_BACKGROUND_INDEX },
     },
     locationTargets: {
+      primaryTarget: nav.primaryTarget, rightTarget: nav.rightTarget, rightOpen: nav.rightOpen,
+      rightCollapsed: nav.rightCollapsed, rightMaximized: nav.rightMaximized, rightLocked: nav.rightLocked, focusedPanel: nav.focusedPanel,
+    },
+    workbench: { workbenchOpen: nav.workbenchOpen, workbenchTab: nav.workbenchTab, workbenchParams: null },
+    locationState: {
       primaryTarget: nav.primaryTarget,
-      rightTarget: nav.rightTarget,
-      rightOpen: nav.rightOpen,
-      rightCollapsed: nav.rightCollapsed,
-      rightMaximized: nav.rightMaximized,
-      rightLocked: nav.rightLocked,
-      focusedPanel: nav.focusedPanel,
+      rightFrame: initialRightOpen ? (activeRightStageFrame(nav.rightStage) ?? null) : null,
+      activeModal: nav.activeModal,
     },
-    workbench: {
-      workbenchOpen: nav.workbenchOpen,
-      workbenchTab: nav.workbenchTab,
-      workbenchParams: null,
-    },
-    locationState,
     homeLandingPending: options.needsHomeLanding,
   }
-}
-
-export function createHelmxZustandStore(options: {
-  readonly bootLocation: WorkspaceLocationState
-  readonly needsHomeLanding: boolean
-  readonly initialRightStage?: RightStageState
-  readonly initialRightCollapsed?: boolean
-  readonly initialRightMaximized?: boolean
-  readonly initialRightLocked?: boolean
-  readonly initialUiPreferences?: UiPreferences
-}): HelmxZustandStore {
-  const store = createStore<HelmxZustandState>()(
-    subscribeWithSelector(() => createInitialZustandState(options)),
-  ) as HelmxZustandStore
-  // Match `useSyncExternalStore(sub, getSnapshot, getSnapshot)` so SSR `renderToString`
-  // renders hydrated store state (e.g. `makeTestStore(...)`) instead of pre-hydration defaults.
+  const store = createStore<HelmxZustandState>()(subscribeWithSelector(() => initialState)) as HelmxZustandStore
   store.getInitialState = store.getState
   return store
 }
 
-export function deriveNextAuthPatch(
+function recomputeBackground(
   prev: HelmxZustandState,
-  patch: Partial<AuthSlice>,
-): Partial<HelmxZustandState> | null {
-  const next: AuthSlice = { ...prev.auth, ...patch }
-  return shallowEqualAuth(prev.auth, next) ? null : { auth: next }
-}
-
-export function deriveNextPrefsPatch(
-  prev: HelmxZustandState,
-  patch: Partial<PrefsSlice>,
-): Partial<HelmxZustandState> | null {
-  const prevPrefs = prev.prefs
-  const next: PrefsSlice = { ...prevPrefs, ...patch }
-  if (
-    prevPrefs.theme === next.theme &&
-    prevPrefs.themePreference === next.themePreference &&
-    prevPrefs.locale === next.locale &&
-    prevPrefs.localePreference === next.localePreference &&
-    prevPrefs.quietNotifyEnabled === next.quietNotifyEnabled &&
-    areUiPreferencesEqual(prevPrefs.uiPreferences, next.uiPreferences)
-  ) {
-    return null
+  workbenchPanels: GroupedUiSpecs['workbenchPanels'],
+  conversations: ConversationSummary[],
+  pluginDocs: Record<string, unknown>,
+  locale: HelmxLocale,
+  triggers: { panelsOrConversations: boolean; locale: boolean; changedDocKeys?: ReadonlySet<string> },
+): Partial<HelmxZustandState> {
+  if (!triggers.panelsOrConversations && !triggers.locale) {
+    const keys = triggers.changedDocKeys
+    if (!keys || keys.size === 0 || ![...keys].some((k) => prev.backgroundBadgeDocKeys.has(k))) return {}
   }
-  const out: Partial<HelmxZustandState> = { prefs: next }
-  if (next.locale !== prevPrefs.locale) {
-    const bg = recomputeConversationBackgroundSlice({
-      prevSlice: prev.conversationBackground,
-      prevBadgeDocKeys: prev.backgroundBadgeDocKeys,
-      workbenchPanels: prev.groupedUi.workbenchPanels,
-      conversations: prev.live.conversations,
-      pluginDocs: prev.live.pluginDocs,
-      locale: next.locale,
-      triggers: { panelsOrConversations: false, locale: true },
+  const prevSlice = prev.conversationBackground
+  let nextBadgeDocs = prevSlice.badgeDocs
+  let nextBadgeDocKeys = prev.backgroundBadgeDocKeys
+  if (triggers.panelsOrConversations) {
+    const collected = collectBackgroundBadgeDocs(workbenchPanels, conversations)
+    if (collected.length !== prevSlice.badgeDocs.length || collected.some((d, i) => d.pluginId !== prevSlice.badgeDocs[i]!.pluginId || d.doc !== prevSlice.badgeDocs[i]!.doc)) {
+      nextBadgeDocs = collected.length === 0 ? EMPTY_BADGE_DOCS : Object.freeze(collected)
+      nextBadgeDocKeys = new Set(nextBadgeDocs.map((ref) => `${ref.pluginId}/${ref.doc}`))
+    }
+  }
+  const rawPending = new Set<string>()
+  for (const ref of nextBadgeDocs) {
+    const k = `${ref.pluginId}/${ref.doc}`
+    if (!Object.hasOwn(pluginDocs, k)) rawPending.add(k)
+  }
+  const samePending = rawPending.size === prevSlice.pendingBadgeDocs.size && [...rawPending].every((k) => prevSlice.pendingBadgeDocs.has(k))
+  const nextPending = samePending ? prevSlice.pendingBadgeDocs : rawPending.size === 0 ? EMPTY_PENDING_BADGE_DOCS : rawPending
+  const nextUnknown = nextPending.size > 0
+  const rawByConv = summarizeConversationBackgroundActivity({ panels: workbenchPanels, conversations, pluginDocs, locale, t: createWebTranslator(locale) })
+  const prevByConv = prevSlice.snapshot.byConversation
+  const sameIndex =
+    prevSlice.snapshot.unknown === nextUnknown &&
+    prevByConv.size === rawByConv.size &&
+    [...rawByConv.entries()].every(([id, e]) => {
+      const o = prevByConv.get(id)
+      return o !== undefined && o.active === e.active && o.summary === e.summary
     })
-    out.backgroundBadgeDocKeys = bg.badgeDocKeys
-    if (bg.changed) out.conversationBackground = bg.slice
+  const nextSnapshot = sameIndex ? prevSlice.snapshot : Object.freeze({ unknown: nextUnknown, byConversation: rawByConv.size === 0 ? EMPTY_BACKGROUND_INDEX : rawByConv })
+  const out: Partial<HelmxZustandState> = { backgroundBadgeDocKeys: nextBadgeDocKeys }
+  if (nextBadgeDocs !== prevSlice.badgeDocs || nextPending !== prevSlice.pendingBadgeDocs || nextSnapshot !== prevSlice.snapshot) {
+    out.conversationBackground = { badgeDocs: nextBadgeDocs, pendingBadgeDocs: nextPending, snapshot: nextSnapshot }
   }
   return out
 }
 
-/** Pure helper computing derived `CatalogSlice` + three-state `HostProfilesSlice` / `HostModelsSlice` projections for Zustand `setState`. */
-export function deriveNextCatalogPatch(
-  prev: HelmxZustandState,
-  patch: Partial<CatalogSlice>,
-): Partial<HelmxZustandState> | null {
+export function deriveNextAuthPatch(prev: HelmxZustandState, patch: Partial<AuthSlice>): Partial<HelmxZustandState> | null {
+  const next: AuthSlice = { ...prev.auth, ...patch }
+  return shallowEqualObj(prev.auth, next) ? null : { auth: next }
+}
+
+export function deriveNextPrefsPatch(prev: HelmxZustandState, patch: Partial<PrefsSlice>): Partial<HelmxZustandState> | null {
+  const p = prev.prefs
+  const next: PrefsSlice = { ...p, ...patch }
+  if (
+    p.theme === next.theme && p.themePreference === next.themePreference &&
+    p.locale === next.locale && p.localePreference === next.localePreference &&
+    p.quietNotifyEnabled === next.quietNotifyEnabled && areUiPreferencesEqual(p.uiPreferences, next.uiPreferences)
+  ) return null
+  return {
+    prefs: next,
+    ...(next.locale !== p.locale
+      ? recomputeBackground(prev, prev.groupedUi.workbenchPanels, prev.live.conversations, prev.live.pluginDocs, next.locale, { panelsOrConversations: false, locale: true })
+      : {}),
+  }
+}
+
+export function deriveNextCatalogPatch(prev: HelmxZustandState, patch: Partial<CatalogSlice>): Partial<HelmxZustandState> | null {
   const prevCat = prev.catalog
   const next: CatalogSlice = { ...prevCat, ...patch }
   const out: Partial<HelmxZustandState> = {}
-  let changed = false
-
-  if (
-    next.profiles !== prevCat.profiles ||
-    next.profilesLoaded !== prevCat.profilesLoaded ||
-    next.assetsLoaded !== prevCat.assetsLoaded
-  ) {
-    out.profilesSlice = {
-      profiles: next.profiles,
-      profilesLoaded: next.profilesLoaded,
-      assetsLoaded: next.assetsLoaded,
-    }
+  let changed = !shallowEqualObj(prevCat, next)
+  if (next.profiles !== prevCat.profiles || next.profilesLoaded !== prevCat.profilesLoaded || next.assetsLoaded !== prevCat.assetsLoaded) {
+    out.profilesSlice = { profiles: next.profiles, profilesLoaded: next.profilesLoaded, assetsLoaded: next.assetsLoaded }
     changed = true
   }
   if (next.profilesLoaded !== prevCat.profilesLoaded || (next.profilesLoaded && next.profiles !== prevCat.profiles)) {
     out.hostProfilesSlice = next.profilesLoaded ? next.profiles : undefined
     changed = true
   }
-  const nextModelsLoaded =
-    patch.assetsLoaded === false ? false : patch.models !== undefined ? true : prev.modelsLoaded
-  if (nextModelsLoaded !== prev.modelsLoaded) {
-    out.modelsLoaded = nextModelsLoaded
-    changed = true
-  }
+  const nextModelsLoaded = patch.assetsLoaded === false ? false : patch.models !== undefined ? true : prev.modelsLoaded
+  if (nextModelsLoaded !== prev.modelsLoaded) { out.modelsLoaded = nextModelsLoaded; changed = true }
   const prevReady = prevCat.assetsLoaded && prev.modelsLoaded
   const nextReady = next.assetsLoaded && nextModelsLoaded
-  if (
-    nextReady !== prevReady ||
-    (nextReady && (next.models !== prevCat.models || next.modelDefaults !== prevCat.modelDefaults))
-  ) {
+  if (nextReady !== prevReady || (nextReady && (next.models !== prevCat.models || next.modelDefaults !== prevCat.modelDefaults))) {
     out.hostModelsSlice = nextReady ? { models: next.models, ...next.modelDefaults } : undefined
-    changed = true
-  }
-  if (
-    next.models !== prevCat.models ||
-    next.modelDefaults !== prevCat.modelDefaults ||
-    next.providers !== prevCat.providers ||
-    next.credentials !== prevCat.credentials ||
-    next.skills !== prevCat.skills ||
-    next.actions !== prevCat.actions ||
-    next.pluginConfigCatalog !== prevCat.pluginConfigCatalog ||
-    next.templates !== prevCat.templates
-  ) {
     changed = true
   }
   if (!changed) return null
@@ -381,31 +328,14 @@ export function deriveNextCatalogPatch(
   return out
 }
 
-export function collectSecondaryNavConversationIds(
-  nav: Pick<NavSlice, 'rightStage' | 'activeModal' | 'highlightedEntry'>,
-): Set<number> {
+export function collectSecondaryNavConversationIds(nav: Pick<NavSlice, 'rightStage' | 'activeModal' | 'highlightedEntry'>): Set<number> {
   const ids = new Set<number>(collectRightStageConversationIds(nav.rightStage))
-  const modalConvId = modalConversationId(nav.activeModal)
-  if (modalConvId !== undefined) ids.add(modalConvId)
+  const modalId = modalConversationId(nav.activeModal)
+  if (modalId !== undefined) ids.add(modalId)
   if (nav.highlightedEntry !== null) ids.add(nav.highlightedEntry.conversationId)
   return ids
 }
 
-function isSameWorkspaceNodeList(
-  prev: ReadonlyArray<WorkspaceConversationNode>,
-  next: ReadonlyArray<WorkspaceConversationNode>,
-): boolean {
-  if (prev === next) return true
-  if (prev.length !== next.length) return false
-  for (let i = 0; i < prev.length; i += 1) {
-    const a = prev[i]!
-    const b = next[i]!
-    if (a.id !== b.id || a.nodeId !== b.nodeId || a.cwd !== b.cwd) return false
-  }
-  return true
-}
-
-/** Pure helper computing normalized NavSlice + derived location/workbench projections for Zustand `setState`. */
 export function deriveNextNavPatch(
   prev: HelmxZustandState,
   patch: Partial<NavSlice>,
@@ -416,10 +346,7 @@ export function deriveNextNavPatch(
   const next: NavSlice = { ...prevNav, ...patch }
   const rightStageChanged = !isSameRightStageState(prevNav.rightStage, next.rightStage)
   if (!rightStageChanged) next.rightStage = prevNav.rightStage
-  if (next.rightStage.tabs.length === 0) {
-    next.rightCollapsed = false
-    next.rightLocked = false
-  }
+  if (next.rightStage.tabs.length === 0) { next.rightCollapsed = false; next.rightLocked = false }
   next.rightOpen = next.rightStage.tabs.length > 0 && !next.rightCollapsed
   if (!next.rightOpen) {
     if (next.focusedPanel !== 'primary') next.focusedPanel = 'primary'
@@ -436,128 +363,64 @@ export function deriveNextNavPatch(
   if (!next.workbenchOpen || (next.workbenchParams !== null && next.workbenchParams.tab !== next.workbenchTab)) {
     next.workbenchParams = null
   }
-  const changed =
-    next.primaryTarget !== prevNav.primaryTarget ||
-    rightStageChanged ||
-    rightTargetChanged ||
-    next.rightOpen !== prevNav.rightOpen ||
-    next.rightCollapsed !== prevNav.rightCollapsed ||
-    next.rightMaximized !== prevNav.rightMaximized ||
-    next.rightLocked !== prevNav.rightLocked ||
-    next.focusedPanel !== prevNav.focusedPanel ||
-    next.sidebarCollapsed !== prevNav.sidebarCollapsed ||
-    next.focusMode !== prevNav.focusMode ||
-    next.focusModeSnapshot !== prevNav.focusModeSnapshot ||
-    next.pendingEscAbortConversationId !== prevNav.pendingEscAbortConversationId ||
-    next.workbenchOpen !== prevNav.workbenchOpen ||
-    next.workbenchTab !== prevNav.workbenchTab ||
-    next.workbenchParams !== prevNav.workbenchParams ||
-    next.activeModal !== prevNav.activeModal ||
-    next.highlightedEntry !== prevNav.highlightedEntry ||
-    next.searchFocusAnchor !== prevNav.searchFocusAnchor
-  if (!changed) return null
+  if (!rightStageChanged && !rightTargetChanged && shallowEqualObj(prevNav, next)) return null
 
   const out: Partial<HelmxZustandState> = { nav: next }
   if (
-    next.primaryTarget !== prevNav.primaryTarget ||
-    rightTargetChanged ||
-    next.rightOpen !== prevNav.rightOpen ||
-    next.rightCollapsed !== prevNav.rightCollapsed ||
-    next.rightMaximized !== prevNav.rightMaximized ||
-    next.rightLocked !== prevNav.rightLocked ||
-    next.focusedPanel !== prevNav.focusedPanel
+    next.primaryTarget !== prevNav.primaryTarget || rightTargetChanged || next.rightOpen !== prevNav.rightOpen ||
+    next.rightCollapsed !== prevNav.rightCollapsed || next.rightMaximized !== prevNav.rightMaximized ||
+    next.rightLocked !== prevNav.rightLocked || next.focusedPanel !== prevNav.focusedPanel
   ) {
     out.locationTargets = {
-      primaryTarget: next.primaryTarget,
-      rightTarget: next.rightTarget,
-      rightOpen: next.rightOpen,
-      rightCollapsed: next.rightCollapsed,
-      rightMaximized: next.rightMaximized,
-      rightLocked: next.rightLocked,
-      focusedPanel: next.focusedPanel,
+      primaryTarget: next.primaryTarget, rightTarget: next.rightTarget, rightOpen: next.rightOpen,
+      rightCollapsed: next.rightCollapsed, rightMaximized: next.rightMaximized, rightLocked: next.rightLocked, focusedPanel: next.focusedPanel,
     }
   }
-  if (
-    next.workbenchOpen !== prevNav.workbenchOpen ||
-    next.workbenchTab !== prevNav.workbenchTab ||
-    next.workbenchParams !== prevNav.workbenchParams
-  ) {
-    out.workbench = {
-      workbenchOpen: next.workbenchOpen,
-      workbenchTab: next.workbenchTab,
-      workbenchParams: next.workbenchParams,
-    }
+  if (next.workbenchOpen !== prevNav.workbenchOpen || next.workbenchTab !== prevNav.workbenchTab || next.workbenchParams !== prevNav.workbenchParams) {
+    out.workbench = { workbenchOpen: next.workbenchOpen, workbenchTab: next.workbenchTab, workbenchParams: next.workbenchParams }
   }
-  const prevRightFrame = prev.locationState.rightFrame
-  const nextRightFrame = next.rightOpen ? (activeRightStageFrame(next.rightStage) ?? null) : null
-  const rightFrameChanged =
-    (prevRightFrame === null) !== (nextRightFrame === null) ||
-    (prevRightFrame !== null && nextRightFrame !== null && !isSameRightStageFrame(prevRightFrame, nextRightFrame))
-  if (next.primaryTarget !== prevNav.primaryTarget || rightFrameChanged || next.activeModal !== prevNav.activeModal) {
-    const locationState: WorkspaceLocationState = {
-      primaryTarget: next.primaryTarget,
-      rightFrame: nextRightFrame,
-      activeModal: next.activeModal,
-    }
+  const prevRf = prev.locationState.rightFrame
+  const nextRf = next.rightOpen ? (activeRightStageFrame(next.rightStage) ?? null) : null
+  const rfChanged = (prevRf === null) !== (nextRf === null) || (prevRf !== null && nextRf !== null && !isSameRightStageFrame(prevRf, nextRf))
+  if (next.primaryTarget !== prevNav.primaryTarget || rfChanged || next.activeModal !== prevNav.activeModal) {
+    const locationState: WorkspaceLocationState = { primaryTarget: next.primaryTarget, rightFrame: nextRf, activeModal: next.activeModal }
     out.locationState = locationState
-    out.homeLandingPending =
-      !prev.homeLandingSettled && bootNeedsHomeLanding && isSameLocationState(locationState, bootLocation)
+    out.homeLandingPending = !prev.homeLandingSettled && bootNeedsHomeLanding && isSameLocationState(locationState, bootLocation)
   }
   return out
 }
 
-/** Pure helper computing derived live indexes + plugin UI + background activity for Zustand `setState`. */
 export function deriveNextLivePatch(prev: HelmxZustandState, nextLive: LiveState): Partial<HelmxZustandState> | null {
   if (nextLive === prev.live) return null
   const out: Partial<HelmxZustandState> = { live: nextLive }
-  const conversationsChanged = nextLive.conversations !== prev.live.conversations
-  if (conversationsChanged) {
-    const summaryById = new Map<number, ConversationSummary>()
-    for (const c of nextLive.conversations) summaryById.set(c.id, c)
-    out.summaryById = summaryById
-
-    let topologyChanged = nextLive.conversations.length !== prev.workspaceNodesById.size
-    if (!topologyChanged) {
-      for (const c of nextLive.conversations) {
+  const convsChanged = nextLive.conversations !== prev.live.conversations
+  if (convsChanged) {
+    out.summaryById = new Map(nextLive.conversations.map((c) => [c.id, c]))
+    const topologyChanged =
+      nextLive.conversations.length !== prev.workspaceNodesById.size ||
+      nextLive.conversations.some((c) => {
         const old = prev.workspaceNodesById.get(c.id)
-        if (
-          old === undefined ||
-          old.nodeId !== (c.nodeId ?? 'local') ||
-          old.cwd !== (typeof c.cwd === 'string' ? c.cwd : '') ||
-          old.parentConversationId !== c.parentConversationId
-        ) {
-          topologyChanged = true
-          break
-        }
-      }
-    }
+        return !old || old.nodeId !== (c.nodeId ?? 'local') || old.cwd !== (typeof c.cwd === 'string' ? c.cwd : '') || old.parentConversationId !== c.parentConversationId
+      })
     if (topologyChanged) {
       const nextNodesById = new Map<number, WorkspaceConversationNode>()
       const nextNodes: WorkspaceConversationNode[] = []
       for (const c of nextLive.conversations) {
         const node: WorkspaceConversationNode = {
-          id: c.id,
-          nodeId: c.nodeId ?? 'local',
-          cwd: typeof c.cwd === 'string' ? c.cwd : '',
+          id: c.id, nodeId: c.nodeId ?? 'local', cwd: typeof c.cwd === 'string' ? c.cwd : '',
           ...(c.parentConversationId !== undefined ? { parentConversationId: c.parentConversationId } : {}),
         }
         nextNodesById.set(c.id, node)
         nextNodes.push(node)
       }
       const nextTreeMap = buildSameTreeWorkspacesMap(nextNodes)
-      const groupCache = new Map<
-        ReadonlyArray<WorkspaceConversationNode>,
-        ReadonlyArray<WorkspaceConversationNode>
-      >()
+      const groupCache = new Map<ReadonlyArray<WorkspaceConversationNode>, ReadonlyArray<WorkspaceConversationNode>>()
       for (const [id, list] of nextTreeMap) {
-        if (list.length === 0) {
-          nextTreeMap.set(id, EMPTY_TREE_WORKSPACES)
-          continue
-        }
+        if (list.length === 0) { nextTreeMap.set(id, EMPTY_TREE_WORKSPACES); continue }
         let stable = groupCache.get(list)
-        if (stable === undefined) {
+        if (!stable) {
           const prevList = prev.treeWorkspacesByConv.get(id)
-          stable = prevList !== undefined && isSameWorkspaceNodeList(prevList, list) ? prevList : list
+          stable = prevList && prevList.length === list.length && prevList.every((a, i) => a.id === list[i]!.id && a.nodeId === list[i]!.nodeId && a.cwd === list[i]!.cwd) ? prevList : list
           groupCache.set(list, stable)
         }
         if (stable !== list) nextTreeMap.set(id, stable)
@@ -570,20 +433,16 @@ export function deriveNextLivePatch(prev: HelmxZustandState, nextLive: LiveState
     const byConv = new Map<number, AskSpec[]>()
     for (const ask of nextLive.pendingAsks) {
       const arr = byConv.get(ask.conversationId)
-      if (arr === undefined) byConv.set(ask.conversationId, [ask])
-      else arr.push(ask)
+      if (arr) arr.push(ask)
+      else byConv.set(ask.conversationId, [ask])
     }
-    for (const [convId, prevArr] of prev.pendingAsksByConv) {
-      const nextArr = byConv.get(convId)
-      if (nextArr !== undefined && isSameAskArray(prevArr, nextArr)) byConv.set(convId, prevArr)
+    for (const [cid, prevArr] of prev.pendingAsksByConv) {
+      const nextArr = byConv.get(cid)
+      if (nextArr && prevArr.length === nextArr.length && prevArr.every((x, i) => x === nextArr[i])) byConv.set(cid, prevArr)
     }
     out.pendingAsksByConv = byConv
   }
-  if (nextLive.plugins !== prev.live.plugins) {
-    const pluginById = new Map<string, PluginSummary>()
-    for (const p of nextLive.plugins) pluginById.set(p.id, p)
-    out.pluginById = pluginById
-  }
+  if (nextLive.plugins !== prev.live.plugins) out.pluginById = new Map(nextLive.plugins.map((p) => [p.id, p]))
   const uiChanged = nextLive.uiContributions !== prev.live.uiContributions
   const groupedUi = uiChanged ? groupUiContributions(nextLive.uiContributions) : prev.groupedUi
   if (uiChanged) out.groupedUi = groupedUi
@@ -591,39 +450,23 @@ export function deriveNextLivePatch(prev: HelmxZustandState, nextLive: LiveState
     out.pluginsUiSlice = { plugins: nextLive.plugins, uiContributions: nextLive.uiContributions, groupedUi }
     out.pluginsSnapshot = { plugins: nextLive.plugins, screens: groupedUi.screens }
   }
-  if (conversationsChanged || uiChanged || nextLive.pluginDocs !== prev.live.pluginDocs) {
+  if (convsChanged || uiChanged || nextLive.pluginDocs !== prev.live.pluginDocs) {
     const changedDocKeys = new Set<string>()
     if (nextLive.pluginDocs !== prev.live.pluginDocs) {
-      for (const k of Object.keys(prev.live.pluginDocs)) {
-        if (!Object.hasOwn(nextLive.pluginDocs, k) || prev.live.pluginDocs[k] !== nextLive.pluginDocs[k]) {
-          changedDocKeys.add(k)
-        }
-      }
-      for (const k of Object.keys(nextLive.pluginDocs)) {
-        if (!Object.hasOwn(prev.live.pluginDocs, k) || prev.live.pluginDocs[k] !== nextLive.pluginDocs[k]) {
+      for (const k of new Set([...Object.keys(prev.live.pluginDocs), ...Object.keys(nextLive.pluginDocs)])) {
+        if (Object.hasOwn(prev.live.pluginDocs, k) !== Object.hasOwn(nextLive.pluginDocs, k) || prev.live.pluginDocs[k] !== nextLive.pluginDocs[k]) {
           changedDocKeys.add(k)
         }
       }
     }
-    const bg = recomputeConversationBackgroundSlice({
-      prevSlice: prev.conversationBackground,
-      prevBadgeDocKeys: prev.backgroundBadgeDocKeys,
-      workbenchPanels: groupedUi.workbenchPanels,
-      conversations: nextLive.conversations,
-      pluginDocs: nextLive.pluginDocs,
-      locale: prev.prefs.locale,
-      triggers: { panelsOrConversations: conversationsChanged || uiChanged, locale: false, changedDocKeys },
-    })
-    out.backgroundBadgeDocKeys = bg.badgeDocKeys
-    if (bg.changed) out.conversationBackground = bg.slice
+    Object.assign(out, recomputeBackground(prev, groupedUi.workbenchPanels, nextLive.conversations, nextLive.pluginDocs, prev.prefs.locale, {
+      panelsOrConversations: convsChanged || uiChanged,
+      locale: false,
+      changedDocKeys,
+    }))
   }
-  if (
-    nextLive.nodesLoaded !== prev.live.nodesLoaded ||
-    (nextLive.nodesLoaded && nextLive.nodes !== prev.live.nodes)
-  ) {
+  if (nextLive.nodesLoaded !== prev.live.nodesLoaded || (nextLive.nodesLoaded && nextLive.nodes !== prev.live.nodes)) {
     out.hostNodesSlice = nextLive.nodesLoaded ? nextLive.nodes : undefined
   }
   return out
 }
-
-export { EMPTY_PENDING_ASKS, EMPTY_TREE_WORKSPACES }

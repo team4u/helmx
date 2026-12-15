@@ -23,29 +23,18 @@ export function SkillSourceBadgeView({ skill }: SkillSourceBadgeViewProps): Reac
   const { t } = useWebLocale()
   if (!skill) return null
   const badge = getSkillSourceBadge(skill, t)
-  const tone: BadgeTone =
-    badge.variant === 'agents' || badge.variant === 'node' || badge.variant === 'core' ? 'accent' : 'neutral'
-  return (
-    <Badge tone={tone} mono={badge.variant === 'plugin'} title={t('skills.card.sourceTitle', { label: badge.label })}>
-      {badge.label}
-    </Badge>
-  )
+  const tone: BadgeTone = badge.variant === 'agents' || badge.variant === 'node' || badge.variant === 'core' ? 'accent' : 'neutral'
+  return <Badge tone={tone} mono={badge.variant === 'plugin'} title={t('skills.card.sourceTitle', { label: badge.label })}>{badge.label}</Badge>
 }
 
 export interface SkillProvenanceProps {
-  skill: SkillSummary | null
-  scope?: SkillScope
-  onOpenOwner?: (target: Extract<ResolvedTarget, { kind: 'plugins' }>) => void
-  className?: string
-  lineClassName?: string
+  skill: SkillSummary | null; scope?: SkillScope; onOpenOwner?: (target: Extract<ResolvedTarget, { kind: 'plugins' }>) => void
+  className?: string; lineClassName?: string
 }
-export function SkillProvenance({
-  skill, scope, onOpenOwner, className, lineClassName,
-}: SkillProvenanceProps): React.JSX.Element | null {
+export function SkillProvenance({ skill, scope, onOpenOwner, className, lineClassName }: SkillProvenanceProps): React.JSX.Element | null {
   const { t } = useWebLocale()
   if (!skill) return null
-  const isDiscovery = skill.source === 'agents' || skill.source === 'node'
-  const ownerTarget = !isDiscovery ? resolveSkillOwnerTarget(skill.managedByPlugin) : null
+  const ownerTarget = skill.source === 'agents' || skill.source === 'node' ? null : resolveSkillOwnerTarget(skill.managedByPlugin)
   const showShared = skill.source === 'agents'
   const showNode = skill.source === 'node' && scope !== undefined
   const showOwner = ownerTarget !== null && Boolean(skill.managedByPlugin)
@@ -54,23 +43,14 @@ export function SkillProvenance({
     <>
       {showShared && <div className={lineClassName}>{t('skills.drawer.machineSharedRoot')}</div>}
       {showNode && scope && (
-        <div
-          className={lineClassName ? `${lineClassName} break-word` : 'break-word'}
-          title={scope.cwd ? `${scope.nodeId} ${scope.cwd}` : scope.nodeId}
-        >
-          {scope.cwd
-            ? t('skills.drawer.nodeWorkspaceSource', { node: scope.nodeId, cwd: scope.cwd })
-            : t('skills.drawer.nodeSource', { node: scope.nodeId })}
+        <div className={lineClassName ? `${lineClassName} break-word` : 'break-word'} title={scope.cwd ? `${scope.nodeId} ${scope.cwd}` : scope.nodeId}>
+          {scope.cwd ? t('skills.drawer.nodeWorkspaceSource', { node: scope.nodeId, cwd: scope.cwd }) : t('skills.drawer.nodeSource', { node: scope.nodeId })}
         </div>
       )}
       {showOwner && ownerTarget && skill.managedByPlugin && (
         <Stack direction="horizontal" gap="xs" align="center" wrap className={lineClassName}>
           <span>{t('skills.drawer.managedByOwner', { owner: skill.managedByPlugin })}</span>
-          {onOpenOwner && (
-            <Button variant="ghost" size="xs" icon="arrow-up-right" onClick={() => onOpenOwner(ownerTarget)}>
-              {t(ownerTarget.tab === 'core' ? 'skills.drawer.openCoreOwner' : 'skills.drawer.openPluginOwner')}
-            </Button>
-          )}
+          {onOpenOwner && <Button variant="ghost" size="xs" icon="arrow-up-right" onClick={() => onOpenOwner(ownerTarget)}>{t(ownerTarget.tab === 'core' ? 'skills.drawer.openCoreOwner' : 'skills.drawer.openPluginOwner')}</Button>}
         </Stack>
       )}
     </>
@@ -78,182 +58,70 @@ export function SkillProvenance({
   return className ? <div className={className}>{content}</div> : content
 }
 
-function SkillFilePicker({
-  skillId, files, activePath, activeFile, inline = false, onSelectPath,
-}: {
-  skillId: string
-  files: readonly SkillFileEntry[]
-  activePath: string
-  activeFile: SkillFileEntry | undefined
-  inline?: boolean
-  onSelectPath: (path: string) => void
+function SkillFilePicker({ skillId, files, activePath, activeFile, inline = false, onSelectPath }: {
+  skillId: string; files: readonly SkillFileEntry[]; activePath: string; activeFile: SkillFileEntry | undefined
+  inline?: boolean; onSelectPath: (path: string) => void
 }): React.JSX.Element {
   const { t } = useWebLocale()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const listId = useId()
-
-  useEffect(() => {
-    setOpen(false)
-    setQuery('')
-  }, [skillId])
+  useEffect(() => { setOpen(false); setQuery('') }, [skillId])
 
   const grouped = useMemo(() => buildSkillFileGroups(files, query), [files, query])
   const trimmedQuery = query.trim()
   const flatIndexByPath = new Map(grouped.flatItems.map((item, idx) => [item.path, idx] as const))
-  const initialIndex =
-    grouped.flatItems.length === 0 ? -1 : trimmedQuery !== '' ? 0 : (flatIndexByPath.get(activePath) ?? 0)
-  const handleSelectEntry = (path: string) => {
-    onSelectPath(path)
-    setOpen(false)
-    setQuery('')
-  }
+  const initialIndex = grouped.flatItems.length === 0 ? -1 : trimmedQuery !== '' ? 0 : (flatIndexByPath.get(activePath) ?? 0)
+  const handleSelectEntry = (path: string) => { onSelectPath(path); setOpen(false); setQuery('') }
   const nav = useListKeyboardNav({
-    count: grouped.flatItems.length,
-    initialIndex,
-    loop: true,
-    enabled: open,
-    onSelect: (idx) => {
-      const picked = grouped.flatItems[idx]
-      if (picked) handleSelectEntry(picked.path)
-    },
+    count: grouped.flatItems.length, initialIndex, loop: true, enabled: open,
+    onSelect: (idx) => { const picked = grouped.flatItems[idx]; if (picked) handleSelectEntry(picked.path) },
   })
-  useEffect(() => {
-    if (open) nav.setActiveIndex(initialIndex)
-  }, [open, trimmedQuery, initialIndex, nav.setActiveIndex])
+  useEffect(() => { if (open) nav.setActiveIndex(initialIndex) }, [open, trimmedQuery, initialIndex, nav.setActiveIndex])
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(nextOpen) => {
-        setOpen(nextOpen)
-        if (!nextOpen) setQuery('')
-      }}
-    >
+    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery('') }}>
       <PopoverTrigger asChild>
-        <Button
-          variant="secondary"
-          size="sm"
-          className="skill-file-picker-trigger w-full"
-          aria-label={t('skills.drawer.chooseFile')}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          title={activeFile?.displayPath ?? SKILL_MAIN_FILENAME}
-        >
+        <Button variant="secondary" size="sm" className="skill-file-picker-trigger w-full" aria-label={t('skills.drawer.chooseFile')} aria-haspopup="dialog" aria-expanded={open} title={activeFile?.displayPath ?? SKILL_MAIN_FILENAME}>
           <HelmxIcon name={skillFileIconName(activePath)} size={13} className="skill-file-picker-trigger-icon shrink-0" />
-          <span className="skill-file-picker-trigger-label flex-1 truncate text-sm mono">
-            {activeFile?.fileName ?? SKILL_MAIN_FILENAME}
-          </span>
+          <span className="skill-file-picker-trigger-label flex-1 truncate text-sm mono">{activeFile?.fileName ?? SKILL_MAIN_FILENAME}</span>
           <HelmxIcon name="chevron-down" size={13} className="skill-file-picker-trigger-chevron shrink-0" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        portalled={!inline}
-        align="start"
-        side="bottom"
-        sideOffset={6}
-        className="skill-file-picker-popover flex-col gap-1"
-        onKeyDown={(e) => {
-          const isInputHomeEnd =
-            (e.key === 'Home' || e.key === 'End') &&
-            typeof document !== 'undefined' &&
-            document.activeElement === searchInputRef.current
-          if (!isInputHomeEnd) nav.onKeyDown(e)
-        }}
-        onOpenAutoFocus={(e) => {
-          e.preventDefault()
-          searchInputRef.current?.focus({ preventScroll: true })
-        }}
-        onEscapeKeyDown={(e) => {
-          e.stopPropagation()
-        }}
+        portalled={!inline} align="start" side="bottom" sideOffset={6} className="skill-file-picker-popover flex-col gap-1"
+        onKeyDown={(e) => { if (!((e.key === 'Home' || e.key === 'End') && typeof document !== 'undefined' && document.activeElement === searchInputRef.current)) nav.onKeyDown(e) }}
+        onOpenAutoFocus={(e) => { e.preventDefault(); searchInputRef.current?.focus({ preventScroll: true }) }}
+        onEscapeKeyDown={(e) => e.stopPropagation()}
       >
         <div className="skill-file-picker-search shrink-0">
-          <SearchBox
-            size="sm"
-            surface="subtle"
-            clearOnEscape={false}
-            inputRef={searchInputRef}
-            value={query}
-            onChange={setQuery}
-            onCleared={() => searchInputRef.current?.focus({ preventScroll: true })}
-            placeholder={t('skills.reader.searchFilesPlaceholder')}
-            ariaLabel={t('skills.reader.searchFilesLabel')}
-            clearLabel={t('skills.center.clearSearch')}
-            inputRole="combobox"
-            ariaAutocomplete="list"
-            ariaControls={listId}
-            ariaExpanded={open}
-            ariaActiveDescendant={nav.activeIndex >= 0 ? `${listId}-opt-${nav.activeIndex}` : undefined}
-          />
+          <SearchBox size="sm" surface="subtle" clearOnEscape={false} inputRef={searchInputRef} value={query} onChange={setQuery} onCleared={() => searchInputRef.current?.focus({ preventScroll: true })} placeholder={t('skills.reader.searchFilesPlaceholder')} ariaLabel={t('skills.reader.searchFilesLabel')} clearLabel={t('skills.center.clearSearch')} inputRole="combobox" ariaAutocomplete="list" ariaControls={listId} ariaExpanded={open} ariaActiveDescendant={nav.activeIndex >= 0 ? `${listId}-opt-${nav.activeIndex}` : undefined} />
         </div>
-        <PopoverHeader
-          divider
-          title={t('skills.reader.filesHeader')}
-          trailing={
-            <span className="skill-file-picker-count text-xs tabular-nums">
-              {trimmedQuery !== '' ? `${grouped.flatItems.length}/${files.length}` : String(files.length)}
-            </span>
-          }
-        />
-        <div
-          id={listId}
-          role="listbox"
-          aria-label={t('skills.drawer.chooseFile')}
-          className="skill-file-picker-list flex-col gap-1"
-        >
-          {grouped.groups.length === 0 ? (
-            <EmptyState compact icon="search" title={t('skills.reader.noMatchingFiles')} />
-          ) : (
-            grouped.groups.map((group) => (
-              <div
-                key={group.key}
-                role="group"
-                aria-label={group.label}
-                className="skill-file-picker-group flex-col"
-                data-group-key={group.key}
-              >
-                <div className="skill-file-picker-group-header flex-row text-xs font-medium">
-                  <HelmxIcon name={group.icon} size={12} className="skill-file-picker-group-icon shrink-0" />
-                  <span className="skill-file-picker-group-label flex-1 truncate mono" title={group.label}>
-                    {group.label}
-                  </span>
-                  <span className="skill-file-picker-group-count shrink-0 tabular-nums">{group.items.length}</span>
-                </div>
-                {group.items.map((item) => {
-                  const flatIndex = flatIndexByPath.get(item.path) ?? -1
-                  const selected = item.path === activePath
-                  const subMeta = skillFileGroupItemMeta(item, group.key)
-                  return (
-                    <PopoverItem
-                      key={item.path || '__main__'}
-                      id={flatIndex >= 0 ? `${listId}-opt-${flatIndex}` : undefined}
-                      ref={flatIndex >= 0 ? nav.getItemRef(flatIndex) : undefined}
-                      role="option"
-                      aria-selected={selected}
-                      active={flatIndex === nav.activeIndex}
-                      selected={selected}
-                      data-file-path={item.path}
-                      className="skill-file-picker-item"
-                      icon={skillFileIconName(item.path)}
-                      meta={subMeta || undefined}
-                      trailing={
-                        selected ? <HelmxIcon name="check" size={13} className="skill-file-picker-check" /> : undefined
-                      }
-                      title={item.displayPath}
-                      onMouseEnter={() => {
-                        if (flatIndex >= 0) nav.setActiveIndex(flatIndex)
-                      }}
-                      onClick={() => handleSelectEntry(item.path)}
-                    >
-                      <span className="skill-file-picker-item-name truncate text-sm mono">{item.fileName}</span>
-                    </PopoverItem>
-                  )
-                })}
+        <PopoverHeader divider title={t('skills.reader.filesHeader')} trailing={<span className="skill-file-picker-count text-xs tabular-nums">{trimmedQuery !== '' ? `${grouped.flatItems.length}/${files.length}` : String(files.length)}</span>} />
+        <div id={listId} role="listbox" aria-label={t('skills.drawer.chooseFile')} className="skill-file-picker-list flex-col gap-1">
+          {grouped.groups.length === 0 ? <EmptyState compact icon="search" title={t('skills.reader.noMatchingFiles')} /> : grouped.groups.map((group) => (
+            <div key={group.key} role="group" aria-label={group.label} className="skill-file-picker-group flex-col" data-group-key={group.key}>
+              <div className="skill-file-picker-group-header flex-row text-xs font-medium">
+                <HelmxIcon name={group.icon} size={12} className="skill-file-picker-group-icon shrink-0" />
+                <span className="skill-file-picker-group-label flex-1 truncate mono" title={group.label}>{group.label}</span>
+                <span className="skill-file-picker-group-count shrink-0 tabular-nums">{group.items.length}</span>
               </div>
-            ))
-          )}
+              {group.items.map((item) => {
+                const flatIndex = flatIndexByPath.get(item.path) ?? -1
+                const selected = item.path === activePath
+                return (
+                  <PopoverItem key={item.path || '__main__'} id={flatIndex >= 0 ? `${listId}-opt-${flatIndex}` : undefined} ref={flatIndex >= 0 ? nav.getItemRef(flatIndex) : undefined}
+                    role="option" aria-selected={selected} active={flatIndex === nav.activeIndex} selected={selected} data-file-path={item.path}
+                    className="skill-file-picker-item" icon={skillFileIconName(item.path)} meta={skillFileGroupItemMeta(item, group.key) || undefined}
+                    trailing={selected ? <HelmxIcon name="check" size={13} className="skill-file-picker-check" /> : undefined}
+                    title={item.displayPath} onMouseEnter={() => { if (flatIndex >= 0) nav.setActiveIndex(flatIndex) }} onClick={() => handleSelectEntry(item.path)}>
+                    <span className="skill-file-picker-item-name truncate text-sm mono">{item.fileName}</span>
+                  </PopoverItem>
+                )
+              })}
+            </div>
+          ))}
         </div>
       </PopoverContent>
     </Popover>
@@ -261,23 +129,16 @@ function SkillFilePicker({
 }
 
 export interface SkillReaderViewProps {
-  skill: SkillSummary | null
-  open: boolean
-  inline?: boolean
-  initialContent?: string
-  readSkill?: (id: string, path?: string) => Promise<{ text: string }>
-  catalogLoading?: boolean
-  catalogError?: string | null
+  skill: SkillSummary | null; open: boolean; inline?: boolean; initialContent?: string
+  readSkill?: (id: string, path?: string) => Promise<{ text: string }>; catalogLoading?: boolean; catalogError?: string | null
 }
 
-export function SkillReaderView({
-  skill, open, inline = false, initialContent, readSkill, catalogLoading = false, catalogError = null,
-}: SkillReaderViewProps): React.JSX.Element {
+export function SkillReaderView({ skill, open, inline = false, initialContent, readSkill, catalogLoading = false, catalogError = null }: SkillReaderViewProps): React.JSX.Element {
   const { t } = useWebLocale()
   const [loading, setLoading] = useState(false)
   const [content, setContent] = useState<string>(() => initialContent ?? '')
   const [error, setError] = useState<string | null>(null)
-  const [activePath, setActivePath] = useState<string>('')
+  const [activePath, setActivePath] = useState('')
   const [viewMode, setViewMode] = useState<'rich' | 'source'>('rich')
   const loadGenRef = useRef(0)
 
@@ -288,139 +149,57 @@ export function SkillReaderView({
   const isMarkdown = isSkillMarkdownFile(activePath)
   const richText = isMarkdown && viewMode === 'rich'
 
-  useEffect(() => {
-    setActivePath('')
-    setViewMode('rich')
-  }, [skill?.id])
+  useEffect(() => { setActivePath(''); setViewMode('rich') }, [skill?.id])
 
   useEffect(() => {
-    if (!skill || !open) {
-      if (initialContent === undefined) setContent('')
-      setError(null)
-      setLoading(false)
-      return
-    }
+    if (!skill || !open) { if (initialContent === undefined) setContent(''); setError(null); setLoading(false); return }
     const gen = ++loadGenRef.current
-    setLoading(true)
-    setError(null)
+    setLoading(true); setError(null)
     ;(readSkill ?? skillsApi.read)(skill.id, activePath || undefined)
-      .then((res) => {
-        if (loadGenRef.current === gen) {
-          setContent(res.text ?? '')
-          setLoading(false)
-        }
-      })
-      .catch((err) => {
-        if (loadGenRef.current === gen) {
-          setError(errorText(err))
-          setLoading(false)
-        }
-      })
+      .then((res) => { if (loadGenRef.current === gen) { setContent(res.text ?? ''); setLoading(false) } })
+      .catch((err) => { if (loadGenRef.current === gen) { setError(errorText(err)); setLoading(false) } })
   }, [skill?.id, activePath, open, readSkill, initialContent])
 
-  if (catalogLoading) {
-    return <LoadingState className="skill-reader-placeholder" iconSize={13} label={t('skills.drawer.readingContent')} />
-  }
+  if (catalogLoading) return <LoadingState className="skill-reader-placeholder" iconSize={13} label={t('skills.drawer.readingContent')} />
   if (catalogError) return <StatusCallout tone="err">{catalogError}</StatusCallout>
   if (!skill) return <EmptyState compact title={t('skills.drawer.noSkillSelected')} />
 
   const lineCount = content === '' ? 0 : content.split('\n').length
-  const fileControl =
-    files.length > 1 ? (
-      shouldUseGroupedSkillFilePicker(files) ? (
-        <SkillFilePicker
-          skillId={skill.id}
-          files={files}
-          activePath={activePath}
-          activeFile={activeFile}
-          inline={inline}
-          onSelectPath={setActivePath}
-        />
-      ) : (
-        <Select
-          className="skill-file-select w-full"
-          size="sm"
-          inline={inline}
-          value={activePath}
-          options={files.map((f) => ({ value: f.path, label: f.fileName, meta: f.meta }))}
-          onChange={(ev) => setActivePath(ev.target.value)}
-          aria-label={t('skills.drawer.chooseFile')}
-          prefixIcon="file-text"
-        />
-      )
-    ) : (
-      <span className="skill-reader-file-label mono" title={activeDisplayPath}>
-        <HelmxIcon name={isMarkdown ? 'file-text' : 'file-code'} size={13} />
-        <span>{activeDisplayPath}</span>
-      </span>
-    )
+  const fileControl = files.length > 1
+    ? (shouldUseGroupedSkillFilePicker(files)
+      ? <SkillFilePicker skillId={skill.id} files={files} activePath={activePath} activeFile={activeFile} inline={inline} onSelectPath={setActivePath} />
+      : <Select className="skill-file-select w-full" size="sm" inline={inline} value={activePath} options={files.map((f) => ({ value: f.path, label: f.fileName, meta: f.meta }))} onChange={(ev) => setActivePath(ev.target.value)} aria-label={t('skills.drawer.chooseFile')} prefixIcon="file-text" />)
+    : <span className="skill-reader-file-label mono" title={activeDisplayPath}><HelmxIcon name={isMarkdown ? 'file-text' : 'file-code'} size={13} /><span>{activeDisplayPath}</span></span>
 
   return (
     <div className="skill-reader flex-1 flex-col gap-2">
       <PaneToolbar
-        border="all"
-        className="skill-reader-toolbar"
-        aria-label={t('skills.drawer.toolbarLabel')}
+        border="all" className="skill-reader-toolbar" aria-label={t('skills.drawer.toolbarLabel')}
         start={<div className="skill-reader-file flex-1 flex-row">{fileControl}</div>}
         meta={
           <>
             {loading && <LoadingState className="skill-reader-loading" label={t('common.loading')} />}
-            <Badge
-              tone="neutral"
-              className="tabular-nums skill-reader-index"
-              title={t('skills.drawer.fileIndexTitle', { index: activeIndex + 1, total: files.length })}
-            >
-              {`${activeIndex + 1}/${files.length}`}
-            </Badge>
-            <span
-              className="skill-reader-lines text-xs tabular-nums"
-              title={t('skills.drawer.linesTitle', { file: activeDisplayPath })}
-            >
-              {lineCount > 0 ? t('skills.drawer.linesCount', { count: lineCount }) : '--'}
-            </span>
+            <Badge tone="neutral" className="tabular-nums skill-reader-index" title={t('skills.drawer.fileIndexTitle', { index: activeIndex + 1, total: files.length })}>{`${activeIndex + 1}/${files.length}`}</Badge>
+            <span className="skill-reader-lines text-xs tabular-nums" title={t('skills.drawer.linesTitle', { file: activeDisplayPath })}>{lineCount > 0 ? t('skills.drawer.linesCount', { count: lineCount }) : '--'}</span>
           </>
         }
         actions={
           <>
             {isMarkdown && (
-              <CenterTabSwitch
-                className="skill-reader-mode"
-                iconSize={12}
-                ariaLabel={t('skills.drawer.readingMode')}
-                value={viewMode}
-                onChange={(next) => setViewMode(next === 'source' ? 'source' : 'rich')}
-                items={[
-                  { value: 'rich', icon: 'eye', label: t('skills.drawer.richMode'), title: t('skills.drawer.richTitle') },
-                  { value: 'source', icon: 'code', label: t('skills.drawer.sourceMode'), title: t('skills.drawer.sourceTitle') },
-                ]}
-              />
+              <CenterTabSwitch className="skill-reader-mode" iconSize={12} ariaLabel={t('skills.drawer.readingMode')} value={viewMode} onChange={(next) => setViewMode(next === 'source' ? 'source' : 'rich')}
+                items={[{ value: 'rich', icon: 'eye', label: t('skills.drawer.richMode'), title: t('skills.drawer.richTitle') }, { value: 'source', icon: 'code', label: t('skills.drawer.sourceMode'), title: t('skills.drawer.sourceTitle') }]} />
             )}
-            <CopyButton
-              text={content}
-              label={t('skills.drawer.copy')}
-              responsiveLabel
-              className="btn btn-ghost btn-sm skill-reader-copy"
-            />
+            <CopyButton text={content} label={t('skills.drawer.copy')} responsiveLabel className="btn btn-ghost btn-sm skill-reader-copy" />
           </>
         }
       />
       <div className="skill-reader-scroll flex-1 flex-col gap-2" tabIndex={0} role="region" aria-label={activeDisplayPath}>
         <div className="skill-reader-body flex-col" data-mode={richText ? 'rich' : 'source'}>
-          {error ? (
-            <StatusCallout tone="err">{t('skills.drawer.readFailed', { error })}</StatusCallout>
-          ) : loading && content === '' ? (
-            <LoadingState className="skill-reader-placeholder" iconSize={13} label={t('skills.drawer.readingContent')} />
-          ) : content === '' ? (
-            <EmptyState compact icon="file-text" className="skill-reader-placeholder" title={t('skills.drawer.fileEmpty')} />
-          ) : richText ? (
-            <div className="skill-reader-doc selectable">
-              <MarkdownView text={content} frontmatterTitle={t('skills.reader.metadataHeading')} frontmatterVariant="elevated" />
-            </div>
-          ) : (
-            <div className="skill-reader-code flex-col">
-              <CodeBlockView code={content} language={skillFileLanguage(activePath)} />
-            </div>
-          )}
+          {error ? <StatusCallout tone="err">{t('skills.drawer.readFailed', { error })}</StatusCallout>
+            : loading && content === '' ? <LoadingState className="skill-reader-placeholder" iconSize={13} label={t('skills.drawer.readingContent')} />
+            : content === '' ? <EmptyState compact icon="file-text" className="skill-reader-placeholder" title={t('skills.drawer.fileEmpty')} />
+            : richText ? <div className="skill-reader-doc selectable"><MarkdownView text={content} frontmatterTitle={t('skills.reader.metadataHeading')} frontmatterVariant="elevated" /></div>
+            : <div className="skill-reader-code flex-col"><CodeBlockView code={content} language={skillFileLanguage(activePath)} /></div>}
         </div>
       </div>
     </div>

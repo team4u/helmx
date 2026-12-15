@@ -3,44 +3,27 @@
  * artifact/loadError mutators, and idle/excess eviction backed by Zustand state.
  */
 import type { ArtifactMetadata, ConversationDetail } from '@helmx/protocol/browser'
-import { collectRightStageConversationIds } from '../right-stage-model.js'
-import { modalConversationId } from '../types.js'
 import { DEFAULT_CONVERSATION_WINDOW_LIMIT } from '../../conversation/conversation-window-model.js'
 import { errorText } from '../error-text.js'
-import { evictConversationDetails, type LiveState } from '../live-state.js'
-import type { StoreRequestManager } from '../request-manager.js'
-import { applyUpdater, hasChangedRecordKeys, hasChangedStringKeys } from './helpers.js'
+import type { HelmxExternalStore } from '../helmx-store.js'
+import { evictConversationDetails } from '../live-state.js'
+import { collectRightStageConversationIds } from '../right-stage-model.js'
+import { modalConversationId } from '../types.js'
 import type { NavSlice, StoreUpdater } from './types.js'
-import type { HelmxZustandState } from './zustand-state.js'
-
-export interface StoreCacheRetentionDeps {
-  readonly getState: () => HelmxZustandState
-  readonly commitPatch: (patch: Partial<HelmxZustandState>) => void
-  readonly updateLive: (update: (state: LiveState) => LiveState) => void
-  readonly runInBatch: <T>(fn: () => T) => T
-  readonly hasConversationDetailListeners: (id: number) => boolean
-  readonly hasConversationArtifactListeners: (id: number) => boolean
-  readonly requests: StoreRequestManager
-  readonly isDisposed: () => boolean
-}
+import { applyUpdater, shallowEqualObj } from './zustand-state.js'
 
 export type WindowStageKind = 'primary' | 'right'
 
-interface WindowStageLease {
-  readonly kind: WindowStageKind
-  ids: Set<number>
-}
-
 export class StoreCacheRetentionController {
-  private readonly deps: StoreCacheRetentionDeps
+  private readonly store: HelmxExternalStore
   private pruningCaches = false
-  private readonly windowStages = new Map<symbol, WindowStageLease>()
+  private readonly windowStages = new Map<symbol, { readonly kind: WindowStageKind; ids: Set<number> }>()
   private readonly pendingIdlePruneIds = new Set<number>()
   private idlePruneScheduled = false
   private readonly detailAccessOrder = new Set<number>()
 
-  constructor(deps: StoreCacheRetentionDeps) {
-    this.deps = deps
+  constructor(store: HelmxExternalStore) {
+    this.store = store
   }
 
   clearWindowTracking(): void {
@@ -56,17 +39,14 @@ export class StoreCacheRetentionController {
   }
 
   attachWindowStage(token: symbol, kind: WindowStageKind = 'primary'): void {
-    if (this.deps.isDisposed()) return
-    if (!this.windowStages.has(token)) {
-      this.windowStages.set(token, { kind, ids: new Set() })
-    }
+    if (!this.store.isDisposed() && !this.windowStages.has(token)) this.windowStages.set(token, { kind, ids: new Set() })
   }
 
   detachWindowStage(token: symbol): void {
     queueMicrotask(() => {
-      if (this.deps.isDisposed()) return
+      if (this.store.isDisposed()) return
       const lease = this.windowStages.get(token)
-      if (lease === undefined) return
+      if (!lease) return
       const previous = [...lease.ids]
       this.windowStages.delete(token)
       if (previous.length > 0) this.pruneConversationCaches(previous)
@@ -74,30 +54,23 @@ export class StoreCacheRetentionController {
   }
 
   syncRetainedConversationWindows(token: symbol, ids: readonly number[]): void {
-    if (this.deps.isDisposed()) return
+    if (this.store.isDisposed()) return
     const lease = this.windowStages.get(token)
-    if (lease === undefined) return
+    if (!lease) return
     const next = new Set(ids)
-    const dropped: number[] = []
-    for (const prevId of lease.ids) {
-      if (!next.has(prevId)) dropped.push(prevId)
-    }
+    const dropped = [...lease.ids].filter((id) => !next.has(id))
     lease.ids = next
     for (const id of ids) this.touchDetailAccessOrder(id)
     if (dropped.length > 0) this.pruneConversationCaches(dropped)
   }
 
   private hasPrimaryWindowStage(): boolean {
-    for (const lease of this.windowStages.values()) {
-      if (lease.kind === 'primary') return true
-    }
+    for (const lease of this.windowStages.values()) if (lease.kind === 'primary') return true
     return false
   }
 
   private isRetainedByAnyWindowStage(id: number): boolean {
-    for (const lease of this.windowStages.values()) {
-      if (lease.ids.has(id)) return true
-    }
+    for (const lease of this.windowStages.values()) if (lease.ids.has(id)) return true
     return false
   }
 
@@ -107,79 +80,53 @@ export class StoreCacheRetentionController {
   }
 
   scheduleIdleConversationPrune(id: number): void {
-    if (this.deps.isDisposed()) return
+    if (this.store.isDisposed()) return
     this.pendingIdlePruneIds.add(id)
     if (this.idlePruneScheduled) return
     this.idlePruneScheduled = true
     queueMicrotask(() => {
       this.idlePruneScheduled = false
-      if (this.deps.isDisposed() || this.pendingIdlePruneIds.size === 0) return
+      if (this.store.isDisposed() || this.pendingIdlePruneIds.size === 0) return
       const candidates = [...this.pendingIdlePruneIds]
       this.pendingIdlePruneIds.clear()
       this.pruneConversationCaches(candidates)
     })
   }
 
-  onLiveDetailsChanged(
-    prevDetails: Record<number, ConversationDetail>,
-    nextDetails: Record<number, ConversationDetail>,
-  ): void {
-    if (nextDetails === prevDetails) return
-    for (const key of Object.keys(prevDetails)) {
-      const id = Number(key)
-      if (!Object.hasOwn(nextDetails, id)) this.detailAccessOrder.delete(id)
-    }
-    for (const key of Object.keys(nextDetails)) {
-      const id = Number(key)
-      if (!Object.hasOwn(prevDetails, id)) this.touchDetailAccessOrder(id)
-    }
-    if (!this.pruningCaches && !this.hasPrimaryWindowStage()) {
-      this.pruneUnstagedExcessDetails()
-    }
+  onLiveDetailsChanged(prev: Record<number, ConversationDetail>, next: Record<number, ConversationDetail>): void {
+    if (next === prev) return
+    for (const k of Object.keys(prev)) { const id = Number(k); if (!Object.hasOwn(next, id)) this.detailAccessOrder.delete(id) }
+    for (const k of Object.keys(next)) { const id = Number(k); if (!Object.hasOwn(prev, id)) this.touchDetailAccessOrder(id) }
+    if (!this.pruningCaches && !this.hasPrimaryWindowStage()) this.pruneUnstagedExcessDetails()
   }
 
-  onNavCommitted(info: {
-    readonly primaryChanged: boolean
-    readonly nextPrimaryTarget: NavSlice['primaryTarget']
-    readonly removedSecondaryIds: ReadonlyArray<number>
-  }): void {
-    if (info.nextPrimaryTarget.kind === 'conversation') {
-      this.touchDetailAccessOrder(info.nextPrimaryTarget.conversationId)
-    }
-    if (info.removedSecondaryIds.length > 0) {
-      this.pruneConversationCaches(info.removedSecondaryIds)
-    } else if (info.primaryChanged && !this.hasPrimaryWindowStage()) {
-      this.pruneUnstagedExcessDetails()
-    }
+  onNavCommitted(info: { primaryChanged: boolean; nextPrimaryTarget: NavSlice['primaryTarget']; removedSecondaryIds: ReadonlyArray<number> }): void {
+    if (info.nextPrimaryTarget.kind === 'conversation') this.touchDetailAccessOrder(info.nextPrimaryTarget.conversationId)
+    if (info.removedSecondaryIds.length > 0) this.pruneConversationCaches(info.removedSecondaryIds)
+    else if (info.primaryChanged && !this.hasPrimaryWindowStage()) this.pruneUnstagedExcessDetails()
   }
 
   setConversationArtifacts = (update: StoreUpdater<Record<number, ArtifactMetadata[]>>): void => {
-    this.deps.runInBatch(() => {
-      const prev = this.deps.getState().conversationArtifacts
+    this.store.runInBatch(() => {
+      const prev = this.store.getStateInternal().conversationArtifacts
       const next = applyUpdater(prev, update)
-      if (!hasChangedRecordKeys(prev, next)) return
-      this.deps.commitPatch({ conversationArtifacts: next })
+      if (shallowEqualObj(prev, next)) return
+      this.store.commitInternal({ conversationArtifacts: next })
       if (!this.pruningCaches && !this.hasPrimaryWindowStage()) {
-        for (const key of Object.keys(next)) {
-          const id = Number(key)
-          if (!Object.hasOwn(prev, id)) {
-            this.touchDetailAccessOrder(id)
-          }
-        }
+        for (const k of Object.keys(next)) { const id = Number(k); if (!Object.hasOwn(prev, id)) this.touchDetailAccessOrder(id) }
         this.pruneUnstagedExcessDetails()
       }
     })
   }
 
   setLoadErrors = (update: StoreUpdater<Record<string, string>>): void => {
-    const prev = this.deps.getState().loadErrors
+    const prev = this.store.getStateInternal().loadErrors
     const next = applyUpdater(prev, update)
-    if (!hasChangedStringKeys(prev, next)) return
-    this.deps.commitPatch({ loadErrors: next })
+    if (!shallowEqualObj(prev, next)) this.store.commitInternal({ loadErrors: next })
   }
 
   reportLoad = (key: string, error?: unknown): void => {
-    const loadErrors = this.deps.getState().loadErrors
+    const loadErrors = this.store.getStateInternal().loadErrors
     if (error === undefined && !Object.hasOwn(loadErrors, key)) return
     const nextMessage = error === undefined ? undefined : errorText(error)
     if (error !== undefined && loadErrors[key] === nextMessage) return
@@ -189,102 +136,63 @@ export class StoreCacheRetentionController {
     this.setLoadErrors(next)
   }
 
-  private isConversationDetailProtected(id: number): boolean {
+  private isDetailProtected(id: number): boolean {
     if (this.isRetainedByAnyWindowStage(id)) return true
-    const navState = this.deps.getState().nav
-    if (navState.primaryTarget.kind === 'conversation' && navState.primaryTarget.conversationId === id) {
-      return true
-    }
-    if (collectRightStageConversationIds(navState.rightStage).includes(id)) return true
-    if (modalConversationId(navState.activeModal) === id) return true
-    if (navState.highlightedEntry?.conversationId === id) return true
-    if (this.deps.hasConversationDetailListeners(id)) return true
-    if (this.deps.requests.loadingDetailIds.has(id) || this.deps.requests.inFlight.has(`history:${id}`)) return true
-    return false
-  }
-
-  private isConversationArtifactsProtected(id: number): boolean {
+    const nav = this.store.getStateInternal().nav
     return (
-      this.isConversationDetailProtected(id) ||
-      this.deps.hasConversationArtifactListeners(id) ||
-      this.deps.requests.artifactsInFlight.has(id)
+      (nav.primaryTarget.kind === 'conversation' && nav.primaryTarget.conversationId === id) ||
+      collectRightStageConversationIds(nav.rightStage).includes(id) ||
+      modalConversationId(nav.activeModal) === id ||
+      nav.highlightedEntry?.conversationId === id ||
+      this.store.hasDetailListeners(id) ||
+      this.store.requests.loadingDetailIds.has(id) ||
+      this.store.requests.inFlight.has(`history:${id}`)
     )
   }
 
+  private isArtifactsProtected(id: number): boolean {
+    return this.isDetailProtected(id) || this.store.hasArtifactListeners(id) || this.store.requests.artifactsInFlight.has(id)
+  }
+
   private pruneConversationCaches(candidateIds: Iterable<number>): void {
-    if (this.deps.isDisposed() || this.pruningCaches) return
+    if (this.store.isDisposed() || this.pruningCaches) return
     this.pruningCaches = true
     try {
-      this.deps.runInBatch(() => {
-        const state = this.deps.getState()
-        const liveState = state.live
-        const artifactsState = state.conversationArtifacts
-        const loadErrorsState = state.loadErrors
-        const evictDetailIds: number[] = []
-        const evictArtifactIds: number[] = []
+      this.store.runInBatch(() => {
+        const { live, conversationArtifacts: artifacts, loadErrors } = this.store.getStateInternal()
+        const evictDetails: number[] = []
+        const evictArtifacts: number[] = []
         for (const id of candidateIds) {
-          if (
-            !this.isConversationDetailProtected(id) &&
-            (Object.hasOwn(liveState.conversationDetails, id) ||
-              Object.hasOwn(liveState.pendingEntries, id) ||
-              Object.hasOwn(loadErrorsState, `conversation:${id}`) ||
-              Object.hasOwn(loadErrorsState, `history:${id}`))
-          ) {
-            evictDetailIds.push(id)
+          if (!this.isDetailProtected(id) && (Object.hasOwn(live.conversationDetails, id) || Object.hasOwn(live.pendingEntries, id) || Object.hasOwn(loadErrors, `conversation:${id}`) || Object.hasOwn(loadErrors, `history:${id}`))) {
+            evictDetails.push(id)
           }
-          if (
-            !this.isConversationArtifactsProtected(id) &&
-            (Object.hasOwn(artifactsState, id) ||
-              this.deps.requests.artifactsWatermarks.has(id) ||
-              this.deps.requests.dirtyArtifacts.has(id) ||
-              Object.hasOwn(loadErrorsState, `artifacts:${id}`))
-          ) {
-            evictArtifactIds.push(id)
+          if (!this.isArtifactsProtected(id) && (Object.hasOwn(artifacts, id) || this.store.requests.artifactsWatermarks.has(id) || this.store.requests.dirtyArtifacts.has(id) || Object.hasOwn(loadErrors, `artifacts:${id}`))) {
+            evictArtifacts.push(id)
           }
         }
-        if (evictDetailIds.length === 0 && evictArtifactIds.length === 0) return
-
-        if (evictDetailIds.length > 0) {
-          this.deps.updateLive((s) => evictConversationDetails(s, evictDetailIds))
-          for (const id of evictDetailIds) this.detailAccessOrder.delete(id)
+        if (evictDetails.length === 0 && evictArtifacts.length === 0) return
+        if (evictDetails.length > 0) {
+          this.store.updateLive((s) => evictConversationDetails(s, evictDetails))
+          for (const id of evictDetails) this.detailAccessOrder.delete(id)
         }
-        if (evictArtifactIds.length > 0) {
-          const evictArtifactSet = new Set(evictArtifactIds)
-          let artifactsChanged = false
-          const nextArtifacts: Record<number, ArtifactMetadata[]> = {}
-          for (const [key, value] of Object.entries(artifactsState)) {
-            const numId = Number(key)
-            if (evictArtifactSet.has(numId)) artifactsChanged = true
-            else nextArtifacts[numId] = value
+        if (evictArtifacts.length > 0) {
+          const dropSet = new Set(evictArtifacts)
+          let changed = false
+          const next: Record<number, ArtifactMetadata[]> = {}
+          for (const [k, v] of Object.entries(artifacts)) {
+            const numId = Number(k)
+            if (dropSet.has(numId)) changed = true
+            else next[numId] = v
           }
-          for (const id of evictArtifactIds) {
-            this.deps.requests.artifactsWatermarks.delete(id)
-            this.deps.requests.dirtyArtifacts.delete(id)
-          }
-          if (artifactsChanged) {
-            this.deps.commitPatch({ conversationArtifacts: nextArtifacts })
-          }
+          for (const id of evictArtifacts) { this.store.requests.artifactsWatermarks.delete(id); this.store.requests.dirtyArtifacts.delete(id) }
+          if (changed) this.store.commitInternal({ conversationArtifacts: next })
         }
         let errorsChanged = false
-        const nextErrors = { ...loadErrorsState }
-        for (const id of evictDetailIds) {
-          for (const key of [`conversation:${id}`, `history:${id}`]) {
-            if (Object.hasOwn(nextErrors, key)) {
-              delete nextErrors[key]
-              errorsChanged = true
-            }
-          }
-        }
-        for (const id of evictArtifactIds) {
-          const key = `artifacts:${id}`
-          if (Object.hasOwn(nextErrors, key)) {
-            delete nextErrors[key]
-            errorsChanged = true
-          }
-        }
-        if (errorsChanged) {
-          this.setLoadErrors(nextErrors)
-        }
+        const nextErrors = { ...loadErrors }
+        const dropErrorKey = (k: string): void => { if (Object.hasOwn(nextErrors, k)) { delete nextErrors[k]; errorsChanged = true } }
+        for (const id of evictDetails) { dropErrorKey(`conversation:${id}`); dropErrorKey(`history:${id}`) }
+        for (const id of evictArtifacts) dropErrorKey(`artifacts:${id}`)
+        if (errorsChanged) this.setLoadErrors(nextErrors)
       })
     } finally {
       this.pruningCaches = false
@@ -292,40 +200,21 @@ export class StoreCacheRetentionController {
   }
 
   private pruneUnstagedExcessDetails(): void {
-    const state = this.deps.getState()
-    const details = state.live.conversationDetails
-    const artifactsState = state.conversationArtifacts
+    const { live: { conversationDetails: details }, conversationArtifacts: artifacts } = this.store.getStateInternal()
     const detailKeys = Object.keys(details)
-    const artifactKeys = Object.keys(artifactsState)
-    if (
-      detailKeys.length <= DEFAULT_CONVERSATION_WINDOW_LIMIT &&
-      artifactKeys.length <= DEFAULT_CONVERSATION_WINDOW_LIMIT
-    ) {
-      return
-    }
-    const orderedIds = new Set<number>()
-    for (const id of this.detailAccessOrder) orderedIds.add(id)
-    for (const key of detailKeys) orderedIds.add(Number(key))
-    for (const key of artifactKeys) orderedIds.add(Number(key))
-
+    const artifactKeys = Object.keys(artifacts)
+    if (detailKeys.length <= DEFAULT_CONVERSATION_WINDOW_LIMIT && artifactKeys.length <= DEFAULT_CONVERSATION_WINDOW_LIMIT) return
+    const orderedIds = new Set<number>([...this.detailAccessOrder, ...detailKeys.map(Number), ...artifactKeys.map(Number)])
     const victims = new Set<number>()
-    let remainingDetails = detailKeys.length
-    let remainingArtifacts = artifactKeys.length
+    let remDetails = detailKeys.length
+    let remArtifacts = artifactKeys.length
     for (const id of orderedIds) {
-      const hasDetail = Object.hasOwn(details, id)
-      const hasArtifact = Object.hasOwn(artifactsState, id)
-      const needDetailEvict = remainingDetails > DEFAULT_CONVERSATION_WINDOW_LIMIT && hasDetail
-      const needArtifactEvict = remainingArtifacts > DEFAULT_CONVERSATION_WINDOW_LIMIT && hasArtifact
-      if (!needDetailEvict && !needArtifactEvict) continue
+      const needD = remDetails > DEFAULT_CONVERSATION_WINDOW_LIMIT && Object.hasOwn(details, id)
+      const needA = remArtifacts > DEFAULT_CONVERSATION_WINDOW_LIMIT && Object.hasOwn(artifacts, id)
+      if (!needD && !needA) continue
       let evicted = false
-      if (needDetailEvict && !this.isConversationDetailProtected(id)) {
-        remainingDetails -= 1
-        evicted = true
-      }
-      if (needArtifactEvict && !this.isConversationArtifactsProtected(id)) {
-        remainingArtifacts -= 1
-        evicted = true
-      }
+      if (needD && !this.isDetailProtected(id)) { remDetails -= 1; evicted = true }
+      if (needA && !this.isArtifactsProtected(id)) { remArtifacts -= 1; evicted = true }
       if (evicted) victims.add(id)
     }
     if (victims.size > 0) this.pruneConversationCaches(victims)

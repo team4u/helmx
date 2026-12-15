@@ -1,7 +1,6 @@
 /**
- * Shared composer shell (.composer-shell / .composer-box / attachment chips /
- * auto-growing textarea / CommandPopover / CompletionPopover / toolbar / status row)
- * consumed by both active-conversation Composer and AgentStandbyPane.
+ * Shared composer shell (.composer-shell / .composer-box / chips / auto-growing textarea /
+ * unified popovers / toolbar / status row) consumed by Composer and StandbyComposer.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
@@ -31,18 +30,16 @@ import { formatBytes } from '../lib/format.js'
 import { isImeComposing } from '../lib/ime.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMediaQuery } from '../lib/use-media-query.js'
-import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
-import { formatModShortcut } from '../shell/shortcuts-model.js'
-import { CommandPopover } from './CommandPopover.js'
-import { CompletionPopover } from './CompletionPopover.js'
+import { formatModShortcut, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import type { MergedCompletionItem } from './composer-completion-model.js'
-import { focusComposerInput, registerComposerFocusRequestListener } from './composer-controller.js'
-import { ComposerHistoryPopover, type ComposerHistorySlotProps } from './ComposerHistoryPopover.js'
+import { isComposerLongDraft, useNarrowComposerContainer } from './composer-model-layout.js'
+import { CommandPopover, CompletionPopover, ComposerHistoryPopover, type ComposerHistorySlotProps } from './ComposerPopover.js'
 import {
-  isComposerLongDraft,
-  useNarrowComposerContainer,
-} from './composer-model-layout.js'
-import { resolvePinnedQuickActions, useComposerSlashPrefs } from './composer-slash-prefs.js'
+  focusComposerInput,
+  registerComposerFocusRequestListener,
+  resolvePinnedQuickActions,
+  useComposerSlashPrefs,
+} from './conversation-stores.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
 import {
@@ -56,8 +53,6 @@ import { parsePromptTemplate } from './template-slots-model.js'
 import type { CompletionSourceSnapshot } from './use-composer-completion.js'
 import { useComposerViewport } from './use-composer-viewport.js'
 
-const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
-
 export interface ComposerAttachmentItem {
   key: string
   name: string
@@ -69,7 +64,6 @@ export interface ComposerAttachmentItem {
   removeDisabled?: boolean
   onRemove: () => void
 }
-
 export interface ComposerUploadTaskItem {
   readonly localId: string
   readonly name: string
@@ -79,7 +73,6 @@ export interface ComposerUploadTaskItem {
   readonly onRetry?: () => void
   readonly onDismiss: () => void
 }
-
 export interface ComposerReferenceItem {
   key: string
   label: string
@@ -89,7 +82,6 @@ export interface ComposerReferenceItem {
   removeDisabled?: boolean
   onRemove: () => void
 }
-
 export interface ComposerDraftGroupProps {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>
   ariaLabel: string
@@ -102,7 +94,6 @@ export interface ComposerDraftGroupProps {
   onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
   onPaste: (e: React.ClipboardEvent) => void
 }
-
 export interface ComposerDndGroupProps {
   dragging: boolean
   onDragEnter: (e: React.DragEvent) => void
@@ -110,7 +101,6 @@ export interface ComposerDndGroupProps {
   onDragLeave: (e: React.DragEvent) => void
   onDrop: (e: React.DragEvent) => void
 }
-
 export interface ComposerPlusMenuGroupProps {
   fileInputRef: React.RefObject<HTMLInputElement | null>
   uploadButtonLabel: string
@@ -125,14 +115,9 @@ export interface ComposerPlusMenuGroupProps {
   starters?: ReadonlyArray<ProfileStarterPrompt>
   globalTemplates?: ReadonlyArray<PromptTemplate>
   startersDisabled?: boolean
-  onApplyStarter?: (
-    prompt: string,
-    preset?: PromptTemplateModelPreset,
-    options?: ApplyStarterOptions,
-  ) => void
+  onApplyStarter?: (prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => void
   onManageTemplates?: () => void
 }
-
 export interface ComposerCompletionGroupProps {
   slashOpen: boolean
   popoverQuery: string
@@ -147,7 +132,6 @@ export interface ComposerCompletionGroupProps {
   onClearCompletionCategory?: () => void
   onCloseCompletion: () => void
 }
-
 export interface ComposerSlotsProps {
   aboveBox?: React.ReactNode
   boxBanner?: React.ReactNode
@@ -158,13 +142,11 @@ export interface ComposerSlotsProps {
   sendControls: React.ReactNode
   statusRow?: React.ReactNode
 }
-
 export interface ComposerShortcutScopeProps {
   panel?: 'primary' | 'split'
   active?: boolean
   onRunShortcutCommand?: (pluginId: string, commandId: string, source?: 'shortcut' | 'palette') => void
 }
-
 export interface ComposerInputShellProps {
   attachments: ReadonlyArray<ComposerAttachmentItem>
   uploadTasks?: ReadonlyArray<ComposerUploadTaskItem>
@@ -178,19 +160,13 @@ export interface ComposerInputShellProps {
   shortcuts?: ComposerShortcutScopeProps
 }
 
-function matchesShortcutScopeElement(
-  el: HTMLElement | null,
-  detail: Partial<HelmxShortcutDetail>,
-  shortcutPanel: 'primary' | 'split',
-): boolean {
-  if (el === null || !el.isConnected || !isElementVisibleInDocument(el) || el.closest('[inert], [aria-hidden="true"]') !== null) {
-    return false
-  }
-  const ownerAttr = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
-  return detail.panel === (ownerAttr === 'primary' || ownerAttr === 'split' ? ownerAttr : shortcutPanel)
+function matchesScopeEl(el: HTMLElement | null, detail: Partial<HelmxShortcutDetail>, fallbackPanel: 'primary' | 'split'): boolean {
+  if (!el || !el.isConnected || !isElementVisibleInDocument(el) || el.closest('[inert], [aria-hidden="true"]') !== null) return false
+  const owner = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
+  return detail.panel === (owner === 'primary' || owner === 'split' ? owner : fallbackPanel)
 }
 
-function ChipRemoveButton({ label, disabled, onClick }: { label: string; disabled?: boolean; onClick: () => void }): React.JSX.Element {
+function ChipRemoveButton({ label, disabled, onClick }: { label: string; disabled?: boolean; onClick: () => void }) {
   return (
     <Tooltip content={label} side="top">
       <IconButton icon={<HelmxIcon name="x" size={10} />} variant="ghost" size="xs" aria-label={label} disabled={disabled} onClick={onClick} />
@@ -198,29 +174,23 @@ function ChipRemoveButton({ label, disabled, onClick }: { label: string; disable
   )
 }
 
-function ComposerStatusRow({ children }: { children: React.ReactNode }): React.JSX.Element {
+function ComposerStatusRow({ children }: { children: React.ReactNode }) {
   const rowRef = useRef<HTMLDivElement | null>(null)
   const [overflow, setOverflow] = useState({ left: false, right: false })
 
   useEffect(() => {
     const el = rowRef.current
-    if (el === null) return
-    const syncOverflow = (): void => {
+    if (!el) return
+    const sync = (): void => {
       const left = el.scrollLeft > 2
       const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
       setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
     }
     let rafId: number | null = null
-    const scheduleSync = (): void => {
+    const schedule = (): void => {
       if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        if (rafId !== null) return
-        rafId = window.requestAnimationFrame(() => {
-          rafId = null
-          syncOverflow()
-        })
-      } else {
-        syncOverflow()
-      }
+        if (rafId === null) rafId = window.requestAnimationFrame(() => { rafId = null; sync() })
+      } else sync()
     }
     const onWheel = (e: WheelEvent): void => {
       if (el.scrollWidth <= el.clientWidth + 1 || e.deltaY === 0 || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return
@@ -228,25 +198,21 @@ function ComposerStatusRow({ children }: { children: React.ReactNode }): React.J
       el.scrollLeft += e.deltaY
       if (el.scrollLeft !== prev) e.preventDefault()
     }
-
-    syncOverflow()
-    el.addEventListener('scroll', syncOverflow, { passive: true })
+    sync()
+    el.addEventListener('scroll', sync, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: false })
-    const hasWindow = typeof window !== 'undefined'
-    if (hasWindow) window.addEventListener('resize', syncOverflow)
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncOverflow) : null
+    if (typeof window !== 'undefined') window.addEventListener('resize', sync)
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : null
     ro?.observe(el)
-    const mo = typeof MutationObserver === 'function' ? new MutationObserver(scheduleSync) : null
+    const mo = typeof MutationObserver === 'function' ? new MutationObserver(schedule) : null
     mo?.observe(el, { childList: true, subtree: true, characterData: true, attributes: false })
     return () => {
-      el.removeEventListener('scroll', syncOverflow)
+      el.removeEventListener('scroll', sync)
       el.removeEventListener('wheel', onWheel)
-      if (hasWindow) window.removeEventListener('resize', syncOverflow)
+      if (typeof window !== 'undefined') window.removeEventListener('resize', sync)
       ro?.disconnect()
       mo?.disconnect()
-      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(rafId)
-      }
+      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(rafId)
     }
   }, [])
 
@@ -298,15 +264,10 @@ export function ComposerInputShell({
   const canExpand = expandable && slots.templateEditor === undefined
   const isExpanded = canExpand && expanded
   const expandShortcutLabel = formatModShortcut('Shift+E')
-  const expandOpenLabel = hideShortcutHints
-    ? t('composer.expand.openLabel')
-    : t('composer.expand.open', { shortcut: expandShortcutLabel })
+  const expandOpenLabel = hideShortcutHints ? t('composer.expand.openLabel') : t('composer.expand.open', { shortcut: expandShortcutLabel })
 
   useLayoutEffect(() => {
-    if (!canExpand || isExpanded) {
-      setTextareaOverflowing(false)
-      return
-    }
+    if (!canExpand || isExpanded) { setTextareaOverflowing(false); return }
     const el = draft.textareaRef.current
     const overflowing = el !== null && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2
     setTextareaOverflowing((prev) => (prev === overflowing ? prev : overflowing))
@@ -322,12 +283,11 @@ export function ComposerInputShell({
 
   const plusMenuOpenRef = useRef(plusMenuOpen)
   plusMenuOpenRef.current = plusMenuOpen
-  const menuFlagsRef = useRef<{
-    closedByAction: boolean
-    openedByKeyboard: boolean
-    focusAfterClose: 'none' | 'preserve-caret' | 'end' | 'history'
-  }>({ closedByAction: false, openedByKeyboard: false, focusAfterClose: 'none' })
-
+  const menuFlagsRef = useRef<{ closedByAction: boolean; openedByKeyboard: boolean; focusAfterClose: 'none' | 'preserve-caret' | 'end' | 'history' }>({
+    closedByAction: false,
+    openedByKeyboard: false,
+    focusAfterClose: 'none',
+  })
   const closePlusMenu = useCallback(() => {
     menuFlagsRef.current = { closedByAction: true, openedByKeyboard: false, focusAfterClose: 'none' }
     setPlusMenuOpen(false)
@@ -339,8 +299,6 @@ export function ComposerInputShell({
   onRunShortcutCommandRef.current = shortcuts?.onRunShortcutCommand
   const plusMenuDisabled = plusMenu.disabled ?? false
   const uploadDisabled = plusMenu.uploadDisabled ?? false
-  const menuCommandsDisabled = plusMenu.commandsDisabled ?? false
-  const startersDisabled = plusMenu.startersDisabled ?? false
   const { textareaRef } = draft
 
   useEffect(() => {
@@ -349,14 +307,14 @@ export function ComposerInputShell({
       const detail = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
       if (!detail) return
       if (detail.action === 'run-plugin-command') {
-        if (typeof detail.pluginId === 'string' && typeof detail.commandId === 'string' && matchesShortcutScopeElement(composerBoxRef.current, detail, shortcutPanel)) {
+        if (typeof detail.pluginId === 'string' && typeof detail.commandId === 'string' && matchesScopeEl(composerBoxRef.current, detail, shortcutPanel)) {
           onRunShortcutCommandRef.current?.(detail.pluginId, detail.commandId, detail.source)
         }
         return
       }
       if (detail.action !== 'toggle-plus-menu') return
       const triggerEl = plusTriggerRef.current
-      if (plusMenuDisabled || triggerEl === null || triggerEl.disabled || !matchesShortcutScopeElement(triggerEl, detail, shortcutPanel)) return
+      if (plusMenuDisabled || !triggerEl || triggerEl.disabled || !matchesScopeEl(triggerEl, detail, shortcutPanel)) return
       if (plusMenuOpenRef.current) {
         menuFlagsRef.current = { closedByAction: true, openedByKeyboard: false, focusAfterClose: 'end' }
         setPlusMenuOpen(false)
@@ -366,8 +324,8 @@ export function ComposerInputShell({
         setPlusMenuOpen(true)
       }
     }
-    window.addEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
-    return () => window.removeEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
+    window.addEventListener('helmx:shortcut', onShortcut)
+    return () => window.removeEventListener('helmx:shortcut', onShortcut)
   }, [shortcutActive, shortcutPanel, plusMenuDisabled, textareaRef])
 
   useEffect(() => {
@@ -376,7 +334,7 @@ export function ComposerInputShell({
     if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') return
     const rafId = window.requestAnimationFrame(() => {
       const content = plusMenuContentRef.current
-      if (content === null) return
+      if (!content) return
       const target = content.querySelector<HTMLElement>('[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"])') ?? content
       if (document.activeElement !== target) target.focus({ preventScroll: true })
     })
@@ -391,26 +349,17 @@ export function ComposerInputShell({
   }, [textareaRef])
 
   const hasCompactTopSection = isCompactToolbar && (slots.templateEditor === undefined || slots.history !== undefined || showMenuExpandItem)
-
-  const hasToolsSection = plusMenu.renderSlot !== undefined || (plusMenu.commands !== undefined && plusMenu.commands.length > 0)
+  const hasToolsSection = plusMenu.renderSlot !== undefined || Boolean(plusMenu.commands?.length)
   const hasProfileStarters = Boolean(plusMenu.starters?.length && plusMenu.onApplyStarter)
   const hasGlobalTemplates = Boolean(plusMenu.globalTemplates?.length && plusMenu.onApplyStarter)
   const hasAnyTemplates = hasProfileStarters || hasGlobalTemplates
-  const canQuickSlashSearch = draft.value === '' && slots.templateEditor === undefined && !draft.readOnly && !plusMenuDisabled && !startersDisabled
+  const canQuickSlashSearch = draft.value === '' && slots.templateEditor === undefined && !draft.readOnly && !plusMenuDisabled && !plusMenu.startersDisabled
   const activePopoverOpen = completions.slashOpen || completions.completionOpen
-  const activeListboxId = completions.slashOpen
-    ? slashListboxId
-    : completions.completionOpen
-      ? completionListboxId
-      : undefined
-  const activeOptionId = completions.slashOpen
-    ? activeSlashOptionId
-    : completions.completionOpen
-      ? activeCompletionOptionId
-      : undefined
+  const activeListboxId = completions.slashOpen ? slashListboxId : completions.completionOpen ? completionListboxId : undefined
+  const activeOptionId = completions.slashOpen ? activeSlashOptionId : completions.completionOpen ? activeCompletionOptionId : undefined
 
   const templateScopeLabels = { session: t('composer.model.defaultModeLabel'), nextTurn: t('composer.model.nextTurnModeLabel') }
-  const renderTemplateMenuItem = (itemKey: string, template: ProfileStarterPrompt | PromptTemplate): React.JSX.Element => {
+  const renderTemplateMenuItem = (itemKey: string, template: ProfileStarterPrompt | PromptTemplate) => {
     const parsed = parsePromptTemplate(template.prompt)
     const isAutoSend = !parsed.hasSlots && template.autoSend === true
     const modelBadge = formatTemplateModelBadge(template, templateScopeLabels)
@@ -427,14 +376,10 @@ export function ComposerInputShell({
             </span>
           ) : undefined
         }
-        disabled={startersDisabled}
+        disabled={plusMenu.startersDisabled}
         onSelect={() => {
           menuFlagsRef.current.closedByAction = true
-          plusMenu.onApplyStarter?.(
-            template.prompt,
-            presetOfTemplate(template),
-            isAutoSend ? { autoSend: true } : undefined,
-          )
+          plusMenu.onApplyStarter?.(template.prompt, presetOfTemplate(template), isAutoSend ? { autoSend: true } : undefined)
         }}
       >
         {template.label}
@@ -445,29 +390,18 @@ export function ComposerInputShell({
   const triggerQuickSymbol = useCallback(
     (symbol: '@' | '/'): void => {
       if (draft.readOnly || slots.templateEditor !== undefined) return
-      if (symbol === '/' && completions.slashOpen) {
-        completions.onCloseSlash()
-        focusComposerInput(textareaRef)
-        return
-      }
-      if (symbol === '@' && completions.completionOpen && completions.completionTrigger === '@') {
-        completions.onCloseCompletion()
-        focusComposerInput(textareaRef)
-        return
-      }
+      if (symbol === '/' && completions.slashOpen) { completions.onCloseSlash(); focusComposerInput(textareaRef); return }
+      if (symbol === '@' && completions.completionOpen && completions.completionTrigger === '@') { completions.onCloseCompletion(); focusComposerInput(textareaRef); return }
       const el = textareaRef.current
-      const value = draft.value
-      const start = el?.selectionStart ?? value.length
+      const start = el?.selectionStart ?? draft.value.length
       const end = el?.selectionEnd ?? start
-      const prevChar = start > 0 ? value[start - 1]! : ''
-      const needsSpace = prevChar !== '' && !/\s/.test(prevChar)
-      const insertion = needsSpace ? ` ${symbol}` : symbol
-      const nextValue = `${value.slice(0, start)}${insertion}${value.slice(end)}`
+      const prevChar = start > 0 ? draft.value[start - 1]! : ''
+      const insertion = prevChar !== '' && !/\s/.test(prevChar) ? ` ${symbol}` : symbol
       const nextCaret = start + insertion.length
-      draft.onTextChange(nextValue, nextCaret)
+      draft.onTextChange(`${draft.value.slice(0, start)}${insertion}${draft.value.slice(end)}`, nextCaret)
       requestAnimationFrame(() => {
         const target = textareaRef.current
-        if (target === null) return
+        if (!target) return
         target.focus()
         target.setSelectionRange(nextCaret, nextCaret)
       })
@@ -495,8 +429,16 @@ export function ComposerInputShell({
     [activePopoverOpen, canExpand, draft, isExpanded],
   )
 
-  const expandedCharCount = draft.value.length
-  const expandedLineCount = draft.value === '' ? 0 : draft.value.split(/\r?\n/).length
+  const manageTemplatesItem = plusMenu.onManageTemplates ? (
+    <DropdownMenuItem
+      icon="sliders"
+      className="composer-plus-menu-manage-item"
+      title={t('composer.plusMenu.manageTemplatesTitle')}
+      onSelect={() => { menuFlagsRef.current.closedByAction = true; plusMenu.onManageTemplates?.() }}
+    >
+      {t('composer.plusMenu.manageTemplatesItem')}
+    </DropdownMenuItem>
+  ) : null
 
   return (
     <div ref={shellRef} className="composer-shell">
@@ -519,7 +461,7 @@ export function ComposerInputShell({
             </div>
           ) : null}
           {slots.boxBanner}
-          {(references && references.length > 0) || attachments.length > 0 || (uploadTasks && uploadTasks.length > 0) ? (
+          {(references?.length || attachments.length > 0 || uploadTasks?.length) ? (
             <div className="composer-attachments">
               {references?.map((ref) => {
                 const iconAndLabel = (
@@ -530,11 +472,7 @@ export function ComposerInputShell({
                 )
                 return (
                   <span key={ref.key} className="composer-file-ref-chip" title={ref.title ?? ref.label}>
-                    {ref.onPreview ? (
-                      <button type="button" className="composer-file-ref-preview" onClick={ref.onPreview}>{iconAndLabel}</button>
-                    ) : (
-                      iconAndLabel
-                    )}
+                    {ref.onPreview ? <button type="button" className="composer-file-ref-preview" onClick={ref.onPreview}>{iconAndLabel}</button> : iconAndLabel}
                     <ChipRemoveButton label={t('composer.fileRef.removeTitle', { name: ref.label })} disabled={ref.removeDisabled} onClick={ref.onRemove} />
                   </span>
                 )
@@ -542,13 +480,7 @@ export function ComposerInputShell({
               {attachments.map((att) => (
                 <span key={att.key} className={att.previewUrl !== undefined ? 'attachment-chip attachment-chip-image' : 'attachment-chip'} title={att.name}>
                   {att.previewUrl !== undefined ? (
-                    <button
-                      type="button"
-                      className="composer-att-thumb-btn"
-                      aria-label={t('conv.attachment.previewName', { name: att.name })}
-                      title={t('conv.attachment.clickToEnlarge', { name: att.name })}
-                      onClick={() => setLightboxAtt({ src: att.previewUrl!, name: att.name })}
-                    >
+                    <button type="button" className="composer-att-thumb-btn" aria-label={t('conv.attachment.previewName', { name: att.name })} title={t('conv.attachment.clickToEnlarge', { name: att.name })} onClick={() => setLightboxAtt({ src: att.previewUrl!, name: att.name })}>
                       <img src={att.previewUrl} alt={att.name} className="composer-att-thumb-img" />
                     </button>
                   ) : null}
@@ -571,32 +503,15 @@ export function ComposerInputShell({
               {uploadTasks?.map((task) => {
                 const isFailed = task.status === 'failed'
                 return (
-                  <span
-                    key={task.localId}
-                    className={`attachment-chip composer-upload-task-chip${isFailed ? ' is-failed' : ' is-uploading'}`}
-                    title={task.error ?? task.name}
-                  >
+                  <span key={task.localId} className={`attachment-chip composer-upload-task-chip${isFailed ? ' is-failed' : ' is-uploading'}`} title={task.error ?? task.name}>
                     <HelmxIcon name={isFailed ? 'alert-circle' : 'loader'} size={11} className={isFailed ? undefined : 'spin'} />
                     <span className="attachment-chip-name">{task.name}</span>
                     <span className="attachment-chip-size mono tabular-nums">{formatBytes(task.size)}</span>
-                    <Badge tone={isFailed ? 'err' : 'neutral'}>
-                      {t(isFailed ? 'composer.attach.failedBadge' : 'composer.attach.uploadingBadge')}
-                    </Badge>
+                    <Badge tone={isFailed ? 'err' : 'neutral'}>{t(isFailed ? 'composer.attach.failedBadge' : 'composer.attach.uploadingBadge')}</Badge>
                     {isFailed && task.onRetry !== undefined ? (
-                      <IconButton
-                        size="xs"
-                        variant="ghost"
-                        icon="rotate-ccw"
-                        label={t('composer.attach.retryUploadTitle', { name: task.name })}
-                        title={t('composer.attach.retryUploadTitle', { name: task.name })}
-                        className="composer-upload-retry-btn"
-                        onClick={task.onRetry}
-                      />
+                      <IconButton size="xs" variant="ghost" icon="rotate-ccw" label={t('composer.attach.retryUploadTitle', { name: task.name })} title={t('composer.attach.retryUploadTitle', { name: task.name })} className="composer-upload-retry-btn" onClick={task.onRetry} />
                     ) : null}
-                    <ChipRemoveButton
-                      label={t('composer.attach.dismissUploadTitle', { name: task.name })}
-                      onClick={task.onDismiss}
-                    />
+                    <ChipRemoveButton label={t('composer.attach.dismissUploadTitle', { name: task.name })} onClick={task.onDismiss} />
                   </span>
                 )
               })}
@@ -613,17 +528,9 @@ export function ComposerInputShell({
                     <span>{t('composer.expand.title')}</span>
                   </span>
                   <span className="composer-expanded-stats tabular-nums">
-                    {t('composer.expand.stats', { chars: expandedCharCount, lines: expandedLineCount })}
+                    {t('composer.expand.stats', { chars: draft.value.length, lines: draft.value === '' ? 0 : draft.value.split(/\r?\n/).length })}
                   </span>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    icon="minimize-2"
-                    onClick={() => {
-                      setExpanded(false)
-                      focusComposerInput(textareaRef)
-                    }}
-                  >
+                  <Button size="xs" variant="ghost" icon="minimize-2" onClick={() => { setExpanded(false); focusComposerInput(textareaRef) }}>
                     {t(hideShortcutHints ? 'composer.expand.closeLabel' : 'composer.expand.close')}
                   </Button>
                 </div>
@@ -651,31 +558,9 @@ export function ComposerInputShell({
                 spellCheck={false}
               />
               {completions.slashOpen ? (
-                <CommandPopover
-                  query={completions.popoverQuery}
-                  slashItems={completions.slashMenuItems}
-                  onPick={completions.onPickSlash}
-                  onClose={completions.onCloseSlash}
-                  anchorRef={composerBoxRef}
-                  inputRef={textareaRef}
-                  listboxId={slashListboxId}
-                  onActiveOptionIdChange={setActiveSlashOptionId}
-                  slashPrefs={slashPrefs}
-                />
+                <CommandPopover query={completions.popoverQuery} slashItems={completions.slashMenuItems} onPick={completions.onPickSlash} onClose={completions.onCloseSlash} anchorRef={composerBoxRef} inputRef={textareaRef} listboxId={slashListboxId} onActiveOptionIdChange={setActiveSlashOptionId} slashPrefs={slashPrefs} />
               ) : null}
-              <CompletionPopover
-                open={completions.completionOpen}
-                trigger={completions.completionTrigger}
-                snapshot={completions.completionSnapshot}
-                onPick={completions.onPickCompletion}
-                onSelectCategory={completions.onSelectCompletionCategory}
-                onClearCategory={completions.onClearCompletionCategory}
-                onClose={completions.onCloseCompletion}
-                anchorRef={composerBoxRef}
-                inputRef={textareaRef}
-                listboxId={completionListboxId}
-                onActiveOptionIdChange={setActiveCompletionOptionId}
-              />
+              <CompletionPopover open={completions.completionOpen} trigger={completions.completionTrigger} snapshot={completions.completionSnapshot} onPick={completions.onPickCompletion} onSelectCategory={completions.onSelectCompletionCategory} onClearCategory={completions.onClearCompletionCategory} onClose={completions.onCloseCompletion} anchorRef={composerBoxRef} inputRef={textareaRef} listboxId={completionListboxId} onActiveOptionIdChange={setActiveCompletionOptionId} />
             </>
           )}
           {pinnedActions.length > 0 ? (
@@ -689,43 +574,25 @@ export function ComposerInputShell({
                     title={item.hint ?? item.label}
                     onClick={() => {
                       slashPrefs.recordRecent(item.id)
-                      if (item.run !== undefined) {
-                        item.run()
-                      } else if (item.apply !== undefined) {
-                        completions.onPickSlash(item.apply)
-                      }
+                      if (item.run !== undefined) item.run()
+                      else if (item.apply !== undefined) completions.onPickSlash(item.apply)
                     }}
                   >
                     {item.icon !== undefined ? <HelmxIcon name={item.icon} size={11} /> : null}
                     <span>{item.label}</span>
                   </button>
-                  <IconButton
-                    size="xs"
-                    variant="ghost"
-                    icon="x"
-                    label={t('composer.pinned.unpin', { name: item.label })}
-                    title={t('composer.pinned.unpin', { name: item.label })}
-                    className="composer-pinned-unpin"
-                    onClick={() => slashPrefs.unpin(item.id)}
-                  />
+                  <IconButton size="xs" variant="ghost" icon="x" label={t('composer.pinned.unpin', { name: item.label })} title={t('composer.pinned.unpin', { name: item.label })} className="composer-pinned-unpin" onClick={() => slashPrefs.unpin(item.id)} />
                 </span>
               ))}
             </div>
           ) : null}
-          <div
-            className="composer-toolbar"
-            data-compact-toolbar={isCompactToolbar ? 'true' : undefined}
-          >
+          <div className="composer-toolbar" data-compact-toolbar={isCompactToolbar ? 'true' : undefined}>
             <div className="composer-toolbar-left">
               <DropdownMenuRoot
                 open={plusMenuOpen}
                 onOpenChange={(next) => {
-                  if (next) {
-                    menuFlagsRef.current.closedByAction = false
-                    menuFlagsRef.current.focusAfterClose = 'none'
-                  } else {
-                    menuFlagsRef.current.openedByKeyboard = false
-                  }
+                  if (next) { menuFlagsRef.current.closedByAction = false; menuFlagsRef.current.focusAfterClose = 'none' }
+                  else menuFlagsRef.current.openedByKeyboard = false
                   setPlusMenuOpen(next)
                 }}
               >
@@ -737,11 +604,7 @@ export function ComposerInputShell({
                     size="sm"
                     className="composer-plus-trigger"
                     aria-label={t('composer.plusMenu.aria')}
-                    title={
-                      hideShortcutHints
-                        ? t('composer.plusMenu.titleMobile')
-                        : t('composer.plusMenu.title', { shortcut: COMPOSER_SHORTCUTS.togglePlusMenu })
-                    }
+                    title={hideShortcutHints ? t('composer.plusMenu.titleMobile') : t('composer.plusMenu.title', { shortcut: COMPOSER_SHORTCUTS.togglePlusMenu })}
                     disabled={plusMenuDisabled}
                   />
                 </DropdownMenuTrigger>
@@ -752,106 +615,44 @@ export function ComposerInputShell({
                   side="top"
                   sideOffset={8}
                   className="composer-plus-menu"
-                  onEscapeKeyDown={() => {
-                    menuFlagsRef.current.closedByAction = false
-                    menuFlagsRef.current.focusAfterClose = 'none'
-                  }}
+                  onEscapeKeyDown={() => { menuFlagsRef.current.closedByAction = false; menuFlagsRef.current.focusAfterClose = 'none' }}
                   onCloseAutoFocus={(event) => {
                     const { focusAfterClose, closedByAction } = menuFlagsRef.current
                     menuFlagsRef.current.focusAfterClose = 'none'
                     menuFlagsRef.current.closedByAction = false
-                    // Wait for the menu to release its focus trap before opening the history search.
-                    if (focusAfterClose === 'history') {
-                      event.preventDefault()
-                      setHistoryOpen(true)
-                      return
-                    }
-                    if (focusAfterClose === 'end') {
-                      event.preventDefault()
-                      focusComposerInput(textareaRef, 'end')
-                      return
-                    }
-                    if (focusAfterClose === 'preserve-caret') {
-                      event.preventDefault()
-                      focusComposerInput(textareaRef)
-                      return
-                    }
+                    if (focusAfterClose === 'history') { event.preventDefault(); setHistoryOpen(true); return }
+                    if (focusAfterClose === 'end') { event.preventDefault(); focusComposerInput(textareaRef, 'end'); return }
+                    if (focusAfterClose === 'preserve-caret') { event.preventDefault(); focusComposerInput(textareaRef); return }
                     const active = document.activeElement
-                    if (closedByAction || (active !== null && active !== document.body && active !== document.documentElement)) {
-                      event.preventDefault()
-                    }
+                    if (closedByAction || (active !== null && active !== document.body && active !== document.documentElement)) event.preventDefault()
                   }}
                 >
                   {hasCompactTopSection ? (
                     <>
                       {slots.templateEditor === undefined ? (
                         <>
-                          <DropdownMenuItem
-                            icon="at-sign"
-                            className="composer-plus-menu-mention-item"
-                            disabled={draft.readOnly}
-                            onSelect={() => {
-                              menuFlagsRef.current.closedByAction = true
-                              menuFlagsRef.current.focusAfterClose = 'preserve-caret'
-                              triggerQuickSymbol('@')
-                            }}
-                          >
+                          <DropdownMenuItem icon="at-sign" className="composer-plus-menu-mention-item" disabled={draft.readOnly} onSelect={() => { menuFlagsRef.current.closedByAction = true; menuFlagsRef.current.focusAfterClose = 'preserve-caret'; triggerQuickSymbol('@') }}>
                             {t('composer.toolbar.mentionTrigger')}
                           </DropdownMenuItem>
-                          <DropdownMenuItem
-                            icon="slash"
-                            className="composer-plus-menu-slash-item"
-                            shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>/</Kbd>}
-                            disabled={draft.readOnly}
-                            title={t('composer.plusMenu.slashSearchTitle')}
-                            onSelect={() => {
-                              menuFlagsRef.current.closedByAction = true
-                              menuFlagsRef.current.focusAfterClose = 'preserve-caret'
-                              triggerQuickSymbol('/')
-                            }}
-                          >
+                          <DropdownMenuItem icon="slash" className="composer-plus-menu-slash-item" shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>/</Kbd>} disabled={draft.readOnly} title={t('composer.plusMenu.slashSearchTitle')} onSelect={() => { menuFlagsRef.current.closedByAction = true; menuFlagsRef.current.focusAfterClose = 'preserve-caret'; triggerQuickSymbol('/') }}>
                             {t('composer.toolbar.slashTrigger')}
                           </DropdownMenuItem>
                         </>
                       ) : null}
                       {slots.history !== undefined ? (
-                        <DropdownMenuItem
-                          icon="history"
-                          className="composer-plus-menu-history-item"
-                          disabled={slots.history.disabled}
-                          onSelect={() => {
-                            menuFlagsRef.current.closedByAction = true
-                            menuFlagsRef.current.focusAfterClose = 'history'
-                          }}
-                        >
+                        <DropdownMenuItem icon="history" className="composer-plus-menu-history-item" disabled={slots.history.disabled} onSelect={() => { menuFlagsRef.current.closedByAction = true; menuFlagsRef.current.focusAfterClose = 'history' }}>
                           {t('composer.history.buttonTitle')}
                         </DropdownMenuItem>
                       ) : null}
                       {showMenuExpandItem ? (
-                        <DropdownMenuItem
-                          icon="maximize-2"
-                          className="composer-plus-menu-expand-item"
-                          shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>{expandShortcutLabel}</Kbd>}
-                          onSelect={() => {
-                            menuFlagsRef.current.closedByAction = true
-                            menuFlagsRef.current.focusAfterClose = 'preserve-caret'
-                            setExpanded(true)
-                          }}
-                        >
+                        <DropdownMenuItem icon="maximize-2" className="composer-plus-menu-expand-item" shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>{expandShortcutLabel}</Kbd>} onSelect={() => { menuFlagsRef.current.closedByAction = true; menuFlagsRef.current.focusAfterClose = 'preserve-caret'; setExpanded(true) }}>
                           {t('composer.expand.openLabel')}
                         </DropdownMenuItem>
                       ) : null}
                       <DropdownMenuSeparator />
                     </>
                   ) : null}
-                  <DropdownMenuItem
-                    icon="paperclip"
-                    disabled={uploadDisabled}
-                    onSelect={() => {
-                      menuFlagsRef.current.closedByAction = true
-                      plusMenu.onOpenFilePicker()
-                    }}
-                  >
+                  <DropdownMenuItem icon="paperclip" disabled={uploadDisabled} onSelect={() => { menuFlagsRef.current.closedByAction = true; plusMenu.onOpenFilePicker() }}>
                     {plusMenu.uploadButtonLabel}
                   </DropdownMenuItem>
                   {hasToolsSection ? (
@@ -866,21 +667,9 @@ export function ComposerInputShell({
                           <DropdownMenuItem
                             key={`cmd:${cmd.pluginId}/${cmd.spec.id}`}
                             icon={cmd.spec.icon ?? 'terminal'}
-                            shortcut={
-                              formattedShortcut !== undefined && !hideShortcutHints ? (
-                                <span className="composer-plus-menu-command-hints">
-                                  {slashHint !== undefined && <span>{slashHint}</span>}
-                                  <Kbd size="sm" desktopOnly>{formattedShortcut}</Kbd>
-                                </span>
-                              ) : (
-                                slashHint
-                              )
-                            }
-                            disabled={menuCommandsDisabled}
-                            onSelect={() => {
-                              menuFlagsRef.current.closedByAction = true
-                              plusMenu.onRunCommand?.(cmd)
-                            }}
+                            shortcut={formattedShortcut !== undefined && !hideShortcutHints ? <span className="composer-plus-menu-command-hints">{slashHint !== undefined && <span>{slashHint}</span>}<Kbd size="sm" desktopOnly>{formattedShortcut}</Kbd></span> : slashHint}
+                            disabled={plusMenu.commandsDisabled}
+                            onSelect={() => { menuFlagsRef.current.closedByAction = true; plusMenu.onRunCommand?.(cmd) }}
                           >
                             {resolveLocalizedText(cmd.spec.title, locale)}
                           </DropdownMenuItem>
@@ -894,19 +683,15 @@ export function ComposerInputShell({
                       <div className="composer-plus-menu-templates-scroll">
                         {hasProfileStarters ? (
                           <DropdownMenuGroup className="composer-plus-menu-starters">
-                            <DropdownMenuLabel>
-                              {t(hasGlobalTemplates ? 'composer.plusMenu.profileTemplatesHeading' : 'composer.plusMenu.startersHeading')}
-                            </DropdownMenuLabel>
-                            {plusMenu.starters!.map((starter, index) => renderTemplateMenuItem(`starter:${index}:${starter.label}`, starter))}
+                            <DropdownMenuLabel>{t(hasGlobalTemplates ? 'composer.plusMenu.profileTemplatesHeading' : 'composer.plusMenu.startersHeading')}</DropdownMenuLabel>
+                            {plusMenu.starters!.map((s, i) => renderTemplateMenuItem(`starter:${i}:${s.label}`, s))}
                           </DropdownMenuGroup>
                         ) : null}
                         {hasGlobalTemplates ? (
                           <>
                             {hasProfileStarters ? <DropdownMenuSeparator /> : null}
                             <DropdownMenuGroup className="composer-plus-menu-global-templates">
-                              <DropdownMenuLabel>
-                                {t('composer.plusMenu.globalTemplatesHeading')}
-                              </DropdownMenuLabel>
+                              <DropdownMenuLabel>{t('composer.plusMenu.globalTemplatesHeading')}</DropdownMenuLabel>
                               {plusMenu.globalTemplates!.map((tpl) => renderTemplateMenuItem(`global-tpl:${tpl.id}`, tpl))}
                             </DropdownMenuGroup>
                           </>
@@ -914,49 +699,16 @@ export function ComposerInputShell({
                       </div>
                       <DropdownMenuSeparator />
                       {!isCompactToolbar ? (
-                        <DropdownMenuItem
-                          icon="search"
-                          className="composer-plus-menu-slash-item"
-                          shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>/</Kbd>}
-                          disabled={!canQuickSlashSearch}
-                          title={t('composer.plusMenu.slashSearchTitle')}
-                          onSelect={() => {
-                            menuFlagsRef.current.focusAfterClose = 'end'
-                            menuFlagsRef.current.closedByAction = true
-                            draft.onTextChange('/', 1)
-                          }}
-                        >
+                        <DropdownMenuItem icon="search" className="composer-plus-menu-slash-item" shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>/</Kbd>} disabled={!canQuickSlashSearch} title={t('composer.plusMenu.slashSearchTitle')} onSelect={() => { menuFlagsRef.current.focusAfterClose = 'end'; menuFlagsRef.current.closedByAction = true; draft.onTextChange('/', 1) }}>
                           {t('composer.plusMenu.slashSearchHint')}
                         </DropdownMenuItem>
                       ) : null}
-                      {plusMenu.onManageTemplates !== undefined ? (
-                        <DropdownMenuItem
-                          icon="sliders"
-                          className="composer-plus-menu-manage-item"
-                          title={t('composer.plusMenu.manageTemplatesTitle')}
-                          onSelect={() => {
-                            menuFlagsRef.current.closedByAction = true
-                            plusMenu.onManageTemplates?.()
-                          }}
-                        >
-                          {t('composer.plusMenu.manageTemplatesItem')}
-                        </DropdownMenuItem>
-                      ) : null}
+                      {manageTemplatesItem}
                     </>
-                  ) : plusMenu.onManageTemplates !== undefined ? (
+                  ) : manageTemplatesItem ? (
                     <>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        icon="sliders"
-                        className="composer-plus-menu-manage-item"
-                        title={t('composer.plusMenu.manageTemplatesTitle')}
-                        onSelect={() => {
-                          menuFlagsRef.current.closedByAction = true
-                          plusMenu.onManageTemplates?.()
-                        }}
-                      >
-                        {t('composer.plusMenu.manageTemplatesItem')}
-                      </DropdownMenuItem>
+                      {manageTemplatesItem}
                     </>
                   ) : null}
                 </DropdownMenuContent>
@@ -964,26 +716,8 @@ export function ComposerInputShell({
               {slots.modelPicker}
               {!isCompactToolbar && slots.templateEditor === undefined ? (
                 <span className="composer-quick-triggers">
-                  <IconButton
-                    size="sm"
-                    variant="ghost"
-                    icon="at-sign"
-                    disabled={draft.readOnly}
-                    label={t('composer.toolbar.mentionTrigger')}
-                    title={t('composer.toolbar.mentionTrigger')}
-                    className="composer-quick-trigger-btn"
-                    onClick={() => triggerQuickSymbol('@')}
-                  />
-                  <IconButton
-                    size="sm"
-                    variant="ghost"
-                    icon="slash"
-                    disabled={draft.readOnly}
-                    label={t('composer.toolbar.slashTrigger')}
-                    title={t('composer.toolbar.slashTrigger')}
-                    className="composer-quick-trigger-btn"
-                    onClick={() => triggerQuickSymbol('/')}
-                  />
+                  <IconButton size="sm" variant="ghost" icon="at-sign" disabled={draft.readOnly} label={t('composer.toolbar.mentionTrigger')} title={t('composer.toolbar.mentionTrigger')} className="composer-quick-trigger-btn" onClick={() => triggerQuickSymbol('@')} />
+                  <IconButton size="sm" variant="ghost" icon="slash" disabled={draft.readOnly} label={t('composer.toolbar.slashTrigger')} title={t('composer.toolbar.slashTrigger')} className="composer-quick-trigger-btn" onClick={() => triggerQuickSymbol('/')} />
                 </span>
               ) : null}
               {slots.history !== undefined ? (
@@ -994,10 +728,7 @@ export function ComposerInputShell({
                   anchorRef={isCompactToolbar ? composerBoxRef : undefined}
                   onReturnFocus={() => {
                     const triggerEl = plusTriggerRef.current
-                    if (triggerEl !== null && !triggerEl.disabled) {
-                      triggerEl.focus({ preventScroll: true })
-                      return true
-                    }
+                    if (triggerEl && !triggerEl.disabled) { triggerEl.focus({ preventScroll: true }); return true }
                     return false
                   }}
                 />
@@ -1007,18 +738,7 @@ export function ComposerInputShell({
             </div>
             <div className="composer-toolbar-right">
               {showToolbarExpandButton ? (
-                <IconButton
-                  size="sm"
-                  variant="ghost"
-                  icon="maximize-2"
-                  label={expandOpenLabel}
-                  title={expandOpenLabel}
-                  className="composer-expand-btn"
-                  onClick={() => {
-                    setExpanded(true)
-                    focusComposerInput(textareaRef)
-                  }}
-                />
+                <IconButton size="sm" variant="ghost" icon="maximize-2" label={expandOpenLabel} title={expandOpenLabel} className="composer-expand-btn" onClick={() => { setExpanded(true); focusComposerInput(textareaRef) }} />
               ) : null}
               {slots.sendControls}
             </div>

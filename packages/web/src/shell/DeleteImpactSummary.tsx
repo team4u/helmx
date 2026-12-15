@@ -1,9 +1,3 @@
-/**
- * Honest deletion impact summary rendered inside single and batch delete
- * confirmation dialogs so users see cascade sub-conversations, active runs
- * that will be aborted, pending approvals that will be cancelled, and what is
- * preserved on disk.
- */
 import { HelmxIcon } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
@@ -19,72 +13,58 @@ export function DeleteImpactSummary({ mode, targetIds }: DeleteImpactSummaryProp
   const store = useHelmxExternalStore()
   const live = store?.getLiveState()
   const conversations = live?.conversations ?? []
-  const pendingAsks = live?.pendingAsks ?? []
-  const artifactsByConv = store?.getConversationArtifactsMap()
-  const impact = computeDeletionImpact(targetIds, conversations, pendingAsks, artifactsByConv)
-  const targetConv =
-    mode === 'single' && targetIds.length === 1
-      ? conversations.find((c) => c.id === targetIds[0])
-      : undefined
-  const targetTitle =
-    targetConv !== undefined
-      ? targetConv.title.trim() || t('conv.pane.titleFallback', { id: targetConv.id })
-      : undefined
+  const impact = computeDeletionImpact(targetIds, conversations, live?.pendingAsks ?? [], store?.getConversationArtifactsMap())
+  const targetConv = mode === 'single' && targetIds.length === 1 ? conversations.find((c) => c.id === targetIds[0]) : undefined
+  const targetTitle = targetConv ? targetConv.title.trim() || t('conv.pane.titleFallback', { id: targetConv.id }) : undefined
+  const rows: Array<{ key: string; icon: string; text: string; tone?: 'warn' | 'note'; tabular?: boolean }> = []
+  if (targetConv && targetTitle) {
+    rows.push({ key: 'target', icon: 'message-square', text: t('conv.pane.deleteImpactTarget', { id: targetConv.id, title: targetTitle }) })
+  }
+  if (impact.descendantCount > 0) {
+    rows.push({
+      key: 'children',
+      icon: 'git-branch',
+      tone: 'warn',
+      tabular: true,
+      text: t(mode === 'single' ? 'conv.pane.deleteImpactChildren' : 'shell.batch.deleteImpactSubtrees', { count: impact.descendantCount }),
+    })
+  }
+  if (impact.activeRunCount > 0) {
+    rows.push({
+      key: 'active',
+      icon: 'alert-triangle',
+      tone: 'warn',
+      tabular: true,
+      text: t(mode === 'single' ? 'conv.pane.deleteImpactActive' : 'shell.batch.deleteImpactActive', { count: impact.activeRunCount }),
+    })
+  }
+  if (impact.pendingAskCount > 0) {
+    rows.push({
+      key: 'asks',
+      icon: 'alert-circle',
+      tone: 'warn',
+      tabular: true,
+      text: t(mode === 'single' ? 'conv.pane.deleteImpactPendingAsks' : 'shell.batch.deleteImpactPendingAsks', { count: impact.pendingAskCount }),
+    })
+  }
+  if (mode === 'single' && impact.knownArtifactCount > 0) {
+    rows.push({ key: 'artifacts', icon: 'paperclip', tabular: true, text: t('conv.pane.deleteImpactArtifacts', { count: impact.knownArtifactCount }) })
+  }
+  rows.push({
+    key: 'note',
+    icon: 'info',
+    tone: 'note',
+    text: t(mode === 'single' ? 'conv.pane.deleteImpactWorkspaceSafe' : 'shell.batch.deleteImpactScopeNote'),
+  })
 
   return (
     <div className="delete-impact-summary" role="region" aria-label={t('shell.batch.deleteConfirmAria')}>
-      {mode === 'single' && targetConv !== undefined && targetTitle !== undefined ? (
-        <div className="delete-impact-item">
-          <HelmxIcon name="message-square" size={13} className="delete-impact-icon" />
-          <span>{t('conv.pane.deleteImpactTarget', { id: targetConv.id, title: targetTitle })}</span>
+      {rows.map((r) => (
+        <div key={r.key} className={`delete-impact-item${r.tone ? ` delete-impact-item-${r.tone}` : ''}`}>
+          <HelmxIcon name={r.icon} size={13} className="delete-impact-icon" />
+          <span className={r.tabular ? 'tabular-nums' : undefined}>{r.text}</span>
         </div>
-      ) : null}
-      {impact.descendantCount > 0 ? (
-        <div className="delete-impact-item delete-impact-item-warn">
-          <HelmxIcon name="git-branch" size={13} className="delete-impact-icon" />
-          <span className="tabular-nums">
-            {mode === 'single'
-              ? t('conv.pane.deleteImpactChildren', { count: impact.descendantCount })
-              : t('shell.batch.deleteImpactSubtrees', { count: impact.descendantCount })}
-          </span>
-        </div>
-      ) : null}
-      {impact.activeRunCount > 0 ? (
-        <div className="delete-impact-item delete-impact-item-warn">
-          <HelmxIcon name="alert-triangle" size={13} className="delete-impact-icon" />
-          <span className="tabular-nums">
-            {mode === 'single'
-              ? t('conv.pane.deleteImpactActive', { count: impact.activeRunCount })
-              : t('shell.batch.deleteImpactActive', { count: impact.activeRunCount })}
-          </span>
-        </div>
-      ) : null}
-      {impact.pendingAskCount > 0 ? (
-        <div className="delete-impact-item delete-impact-item-warn">
-          <HelmxIcon name="alert-circle" size={13} className="delete-impact-icon" />
-          <span className="tabular-nums">
-            {mode === 'single'
-              ? t('conv.pane.deleteImpactPendingAsks', { count: impact.pendingAskCount })
-              : t('shell.batch.deleteImpactPendingAsks', { count: impact.pendingAskCount })}
-          </span>
-        </div>
-      ) : null}
-      {mode === 'single' && impact.knownArtifactCount > 0 ? (
-        <div className="delete-impact-item">
-          <HelmxIcon name="paperclip" size={13} className="delete-impact-icon" />
-          <span className="tabular-nums">
-            {t('conv.pane.deleteImpactArtifacts', { count: impact.knownArtifactCount })}
-          </span>
-        </div>
-      ) : null}
-      <div className="delete-impact-item delete-impact-item-note">
-        <HelmxIcon name="info" size={13} className="delete-impact-icon" />
-        <span>
-          {mode === 'single'
-            ? t('conv.pane.deleteImpactWorkspaceSafe')
-            : t('shell.batch.deleteImpactScopeNote')}
-        </span>
-      </div>
+      ))}
     </div>
   )
 }

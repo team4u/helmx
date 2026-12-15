@@ -1,10 +1,6 @@
 /**
- * Shared `ComposerInputShell` prop-group builders and shell-wiring hooks for both
- * active-conversation `Composer` and standby `StandbyComposer`. Unifies textarea
- * auto-grow, scoped skill / slash / trigger popovers, attachment DnD/paste, plus-menu
- * command dedupe, prompt template merging, context reference previews, shortcut dispatch,
- * IME-safe Enter handling and template-exit focus return.
- * Exports only functions / hooks / TS types (no components), honoring the .ts Fast Refresh rule.
+ * Shared `ComposerInputShell` prop-group builders and shell-wiring hooks for
+ * both active `Composer` and `StandbyComposer`. Pure .ts (Fast Refresh safe).
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type * as React from 'react'
@@ -17,14 +13,10 @@ import {
 } from '@helmx/protocol/browser'
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import {
-  buildSlashMenuItems,
-  findComposerShortcutCommand,
-  type QualifiedCommand,
-  type SlashMenuItem,
-} from '../lib/commands-model.js'
+import { buildSlashMenuItems, findComposerShortcutCommand, type QualifiedCommand, type SlashMenuItem } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
+  useConversations,
   useGroupedUi,
   useHelmxExternalStore,
   usePluginCatalogReady,
@@ -46,9 +38,10 @@ import type {
   ComposerPlusMenuGroupProps,
   ComposerReferenceItem,
 } from './ComposerInputShell.js'
-import { focusComposerInput } from './composer-controller.js'
-import type { DroppedArtifactDescriptor } from './composer-drag-drop.js'
+import { resolveVerifiedAuthorizedArtifact, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
+import type { PendingAttachment } from './composer-model.js'
 import { contextReferenceKey, contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
+import { focusComposerInput } from './conversation-stores.js'
 import { isComposerSubmitEnterEvent } from './keybindings-model.js'
 import {
   mergePromptTemplates,
@@ -60,28 +53,13 @@ import {
 import { slashMenuSkillsWithScope } from './slash-menu-skills.js'
 import type { TemplateSessionState } from './template-slots-model.js'
 import { useComposerAttachments, type UseComposerAttachmentsResult } from './use-composer-attachments.js'
-import {
-  autoGrowTextarea,
-  useComposerPopovers,
-  useElementWidthResize,
-  type UseComposerPopoversResult,
-} from './use-composer-popovers.js'
+import { autoGrowTextarea, useComposerPopovers, useElementWidthResize, type UseComposerPopoversResult } from './use-composer-popovers.js'
 
 export interface UseComposerCompletionsResult extends UseComposerPopoversResult {
   slashMenuItems: SlashMenuItem[]
 }
-
-/** The attachment-hook surface the plus menu binds: the hidden file input plus its picker / change handlers. */
-export type PlusMenuFileHandlers = Pick<
-  UseComposerAttachmentsResult,
-  'fileInputRef' | 'openFilePicker' | 'onFileInputChange'
->
-
-/** Caller-specific plus-menu content; the file binding is always supplied by the attachment hook. */
-export type PlusMenuContent = Omit<
-  ComposerPlusMenuGroupProps,
-  'fileInputRef' | 'onOpenFilePicker' | 'onFileInputChange'
->
+export type PlusMenuFileHandlers = Pick<UseComposerAttachmentsResult, 'fileInputRef' | 'openFilePicker' | 'onFileInputChange'>
+export type PlusMenuContent = Omit<ComposerPlusMenuGroupProps, 'fileInputRef' | 'onOpenFilePicker' | 'onFileInputChange'>
 
 export interface ComposerDraftGroupOptions {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>
@@ -89,84 +67,142 @@ export interface ComposerDraftGroupOptions {
   value: string
   placeholder: string
   readOnly?: boolean
-  /** Persist the new draft text; the two inputs write to different draft stores. */
   onDraftTextChange: (nextValue: string) => void
   onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
   completions: UseComposerCompletionsResult
   fileHandlers: Pick<UseComposerAttachmentsResult, 'onPaste'>
 }
 
-/** Textarea group: text changes persist first and then re-detect trigger popovers; keyup / click forward straight to the completion hook. */
-export function buildComposerDraftGroup(options: ComposerDraftGroupOptions): ComposerDraftGroupProps {
-  const { textareaRef, ariaLabel, value, placeholder, readOnly, onDraftTextChange, onKeyDown, completions, fileHandlers } = options
-  return {
-    textareaRef,
-    ariaLabel,
-    value,
-    ...(readOnly !== undefined ? { readOnly } : {}),
-    placeholder,
-    onTextChange: (nextValue, caret) => {
-      onDraftTextChange(nextValue)
-      completions.detectPopover(nextValue, caret)
-    },
-    onKeyUp: completions.handleTextareaKeyUp,
-    onClick: completions.handleTextareaClick,
-    onKeyDown,
-    onPaste: fileHandlers.onPaste,
-  }
-}
+export const buildComposerDraftGroup = ({
+  textareaRef,
+  ariaLabel,
+  value,
+  placeholder,
+  readOnly,
+  onDraftTextChange,
+  onKeyDown,
+  completions,
+  fileHandlers,
+}: ComposerDraftGroupOptions): ComposerDraftGroupProps => ({
+  textareaRef,
+  ariaLabel,
+  value,
+  ...(readOnly !== undefined ? { readOnly } : {}),
+  placeholder,
+  onTextChange: (nextValue, caret) => { onDraftTextChange(nextValue); completions.detectPopover(nextValue, caret) },
+  onKeyUp: completions.handleTextareaKeyUp,
+  onClick: completions.handleTextareaClick,
+  onKeyDown,
+  onPaste: fileHandlers.onPaste,
+})
 
-/** Drag-and-drop group: the attachment hook's handlers are passed through unchanged (same identities). */
-export function buildComposerDndGroup(fileHandlers: UseComposerAttachmentsResult): ComposerDndGroupProps {
-  const { dragging, onDragEnter, onDragOver, onDragLeave, onDrop } = fileHandlers
-  return { dragging, onDragEnter, onDragOver, onDragLeave, onDrop }
-}
+export const buildComposerDndGroup = ({ dragging, onDragEnter, onDragOver, onDragLeave, onDrop }: UseComposerAttachmentsResult): ComposerDndGroupProps => ({
+  dragging,
+  onDragEnter,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+})
 
-/** Plus menu: file input binding from the attachment hook, everything else from the caller. */
-export function buildComposerPlusMenuGroup(fileHandlers: PlusMenuFileHandlers, menu: PlusMenuContent): ComposerPlusMenuGroupProps {
-  const { uploadButtonLabel, ...content } = menu
-  return {
-    fileInputRef: fileHandlers.fileInputRef,
-    uploadButtonLabel,
-    onOpenFilePicker: fileHandlers.openFilePicker,
-    onFileInputChange: fileHandlers.onFileInputChange,
-    ...content,
-  }
-}
+export const buildComposerPlusMenuGroup = (fileHandlers: PlusMenuFileHandlers, menu: PlusMenuContent): ComposerPlusMenuGroupProps => ({
+  fileInputRef: fileHandlers.fileInputRef,
+  onOpenFilePicker: fileHandlers.openFilePicker,
+  onFileInputChange: fileHandlers.onFileInputChange,
+  ...menu,
+})
 
-/** Popover state mapping: the completion hook's state and pick / close actions under the shell's prop names. */
-export function buildComposerCompletionGroup(completions: UseComposerCompletionsResult): ComposerCompletionGroupProps {
-  return {
-    slashOpen: completions.slashOpen,
-    popoverQuery: completions.popoverQuery,
-    slashMenuItems: completions.slashMenuItems,
-    onPickSlash: completions.applySlashPick,
-    onCloseSlash: completions.closeSlashPopover,
-    completionOpen: completions.completionOpen,
-    completionTrigger: completions.completionTrigger,
-    completionSnapshot: completions.completionSnapshot,
-    onPickCompletion: completions.applyCompletionPick,
-    onSelectCompletionCategory: completions.selectCompletionCategory,
-    onClearCompletionCategory: completions.clearCompletionCategory,
-    onCloseCompletion: completions.closeCompletionPopover,
-  }
-}
+export const buildComposerCompletionGroup = (c: UseComposerCompletionsResult): ComposerCompletionGroupProps => ({
+  slashOpen: c.slashOpen,
+  popoverQuery: c.popoverQuery,
+  slashMenuItems: c.slashMenuItems,
+  onPickSlash: c.applySlashPick,
+  onCloseSlash: c.closeSlashPopover,
+  completionOpen: c.completionOpen,
+  completionTrigger: c.completionTrigger,
+  completionSnapshot: c.completionSnapshot,
+  onPickCompletion: c.applyCompletionPick,
+  onSelectCompletionCategory: c.selectCompletionCategory,
+  onClearCompletionCategory: c.clearCompletionCategory,
+  onCloseCompletion: c.closeCompletionPopover,
+})
 
-/** Restore focus to the plain textarea right after exiting or clearing a template slot session. */
 export function useTemplateExitFocus(
   templateSession: TemplateSessionState | undefined,
   textareaRef: React.RefObject<HTMLTextAreaElement | null>,
 ): (mode: 'end' | 'start' | null) => void {
-  const pendingFocusRef = useRef<'end' | 'start' | null>(null)
+  const pendingRef = useRef<'end' | 'start' | null>(null)
   useEffect(() => {
-    if (templateSession !== undefined || pendingFocusRef.current === null) return
-    const mode = pendingFocusRef.current
-    pendingFocusRef.current = null
+    if (templateSession !== undefined || pendingRef.current === null) return
+    const mode = pendingRef.current
+    pendingRef.current = null
     focusComposerInput(textareaRef, mode)
   }, [templateSession, textareaRef])
-  return useCallback((mode: 'end' | 'start' | null): void => {
-    pendingFocusRef.current = mode
-  }, [])
+  return useCallback((mode: 'end' | 'start' | null) => { pendingRef.current = mode }, [])
+}
+
+/** Shared authorized-artifact drop resolver for Composer and StandbyComposer. */
+export function useComposerArtifactDrop(opts: {
+  targetConversationId: number | undefined
+  scopeIdentity: string | number
+  onAccept: (attachment: PendingAttachment, targetConversationId: number, scopeIdentity: string | number) => void
+}) {
+  const externalStore = useHelmxExternalStore()
+  const conversations = useConversations()
+  const { loadConversationArtifacts, pushNotice } = useStoreActions()
+  const { t } = useWebLocale()
+  const activeScopeRef = useRef(opts.scopeIdentity)
+  activeScopeRef.current = opts.scopeIdentity
+  const onAcceptRef = useRef(opts.onAccept)
+  onAcceptRef.current = opts.onAccept
+
+  const handleDropArtifacts = useCallback(
+    (dropped: ReadonlyArray<DroppedArtifactDescriptor>): void => {
+      const targetId = opts.targetConversationId
+      const scopeId = opts.scopeIdentity
+      void (async () => {
+        for (const att of dropped) {
+          if (targetId === undefined) {
+            pushNotice({
+              type: 'notification',
+              level: 'warning',
+              title: t(att.conversationId === undefined ? 'composer.attach.untrustedSource' : 'composer.attach.crossConversationRejected'),
+            })
+            continue
+          }
+          const result = await resolveVerifiedAuthorizedArtifact(targetId, conversations, att, {
+            getCachedArtifacts: (cid) => externalStore?.getConversationArtifactsMap()[cid],
+            fetchConversationArtifacts: async (cid) => {
+              try { return await loadConversationArtifacts(cid, { silent: true }) } catch { return undefined }
+            },
+          })
+          if (activeScopeRef.current !== scopeId) return
+          if (result.ok) { onAcceptRef.current(result.attachment, targetId, scopeId); continue }
+          pushNotice({
+            type: 'notification',
+            level: 'warning',
+            title: t(
+              result.reason === 'untrusted_source' ? 'composer.attach.untrustedSource'
+                : result.reason === 'oversized' ? 'composer.attach.tooLarge'
+                : 'composer.attach.crossConversationRejected',
+            ),
+            target: { kind: 'conversation', conversationId: targetId },
+          })
+        }
+      })()
+    },
+    [conversations, externalStore, loadConversationArtifacts, opts.scopeIdentity, opts.targetConversationId, pushNotice, t],
+  )
+
+  const handleDropRejectedArtifact = useCallback(() => {
+    pushNotice({
+      type: 'notification',
+      level: 'warning',
+      title: t('composer.attach.untrustedSource'),
+      ...(opts.targetConversationId !== undefined ? { target: { kind: 'conversation', conversationId: opts.targetConversationId } } : {}),
+    })
+  }, [opts.targetConversationId, pushNotice, t])
+
+  return { handleDropArtifacts, handleDropRejectedArtifact }
 }
 
 export interface ComposerShellWiringInput {
@@ -176,7 +212,6 @@ export interface ComposerShellWiringInput {
   setDraftState: (next: string) => void
   ariaLabel: string
   placeholder: string | ((isMobile: boolean) => string)
-  /** Lock draft editing, completions, uploads, plus menu and reference removal together (standby sending). */
   locked?: boolean
   isSplit?: boolean
   shortcutActive?: boolean
@@ -212,7 +247,6 @@ export interface ComposerShellWiringResult {
   returnFocusToTextarea: () => boolean
 }
 
-/** Shared `ComposerInputShell` wiring used by both active `Composer` and `StandbyComposer`. */
 export function useComposerShellWiring(input: ComposerShellWiringInput): ComposerShellWiringResult {
   const externalStore = useHelmxExternalStore()
   const { openTarget, openFilePreview, openArtifactPreview, openRightWorkbench } = useStoreActions()
@@ -226,38 +260,23 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const panel: 'primary' | 'split' = input.isSplit ? 'split' : 'primary'
   const { textareaRef, locked, onApplySlashTemplate, onRemoveReference } = input
 
-  useLayoutEffect(() => {
-    autoGrowTextarea(textareaRef.current)
-  }, [textareaRef, input.draftText, isMobile])
+  useLayoutEffect(() => { autoGrowTextarea(textareaRef.current) }, [textareaRef, input.draftText, isMobile])
   useElementWidthResize(textareaRef, () => autoGrowTextarea(textareaRef.current))
 
   const plusMenuCommands = useMemo(() => {
-    const slotIds = new Set(
-      groupedUi.pluginSlots
-        .filter((e) => e.spec.target === COMPOSER_MENU_SLOT)
-        .map((e) => e.pluginId),
-    )
+    const slotIds = new Set(groupedUi.pluginSlots.filter((e) => e.spec.target === COMPOSER_MENU_SLOT).map((e) => e.pluginId))
     return input.slashPluginCommands.filter((cmd) => !slotIds.has(cmd.pluginId))
   }, [input.slashPluginCommands, groupedUi.pluginSlots])
 
   const profileStarters = input.profile?.starters?.length ? input.profile.starters : undefined
-  const mergedTemplates = useMemo(
-    () => mergePromptTemplates(profileStarters, globalTemplates),
-    [profileStarters, globalTemplates],
-  )
+  const mergedTemplates = useMemo(() => mergePromptTemplates(profileStarters, globalTemplates), [profileStarters, globalTemplates])
   const handleSelectSlashTemplate = useCallback(
-    (tpl: ResolvedPromptTemplate) => {
-      onApplySlashTemplate?.(
-        tpl.prompt,
-        presetOfTemplate(tpl),
-        tpl.autoSend === true ? { autoSend: true } : undefined,
-      )
-    },
+    (tpl: ResolvedPromptTemplate) => onApplySlashTemplate?.(tpl.prompt, presetOfTemplate(tpl), tpl.autoSend === true ? { autoSend: true } : undefined),
     [onApplySlashTemplate],
   )
 
   const popovers = useComposerPopovers({
-    textareaRef: input.textareaRef,
+    textareaRef,
     draftText: input.draftText,
     readLiveDraft: input.readLiveDraft,
     setDraftState: input.setDraftState,
@@ -302,19 +321,9 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
         const action = resolveContextReferenceAction(ref, pluginCatalogReady ? plugins : undefined, groupedUi)
         const onPreview =
           action.kind === 'workspace' && conversationId !== undefined
-            ? () =>
-                openFilePreview({
-                  conversationId,
-                  path: action.file.path,
-                  ...(action.file.startLine !== undefined ? { startLine: action.file.startLine } : {}),
-                  ...(action.file.endLine !== undefined ? { endLine: action.file.endLine } : {}),
-                })
+            ? () => openFilePreview({ conversationId, path: action.file.path, ...(action.file.startLine !== undefined ? { startLine: action.file.startLine } : {}), ...(action.file.endLine !== undefined ? { endLine: action.file.endLine } : {}) })
             : action.kind === 'artifact'
-              ? () =>
-                  openArtifactPreview({
-                    artifactId: action.artifactId,
-                    ...(conversationId !== undefined ? { conversationId } : {}),
-                  })
+              ? () => openArtifactPreview({ artifactId: action.artifactId, ...(conversationId !== undefined ? { conversationId } : {}) })
               : action.kind === 'workbench' && action.availability === 'available' && conversationId !== undefined
                 ? () => openRightWorkbench({ tab: action.target, conversationId })
                 : action.kind === 'target' && action.availability === 'available'
@@ -336,10 +345,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.defaultPrevented || e.nativeEvent.defaultPrevented || completions.shouldDeferKeyToPopover(e)) return
     if (isComposerSubmitEnterEvent(e)) {
-      if (!isImeComposing(e)) {
-        e.preventDefault()
-        input.onSubmitEnter(e)
-      }
+      if (!isImeComposing(e)) { e.preventDefault(); input.onSubmitEnter(e) }
       return
     }
     input.onExtraKeyDown?.(e, completions)
@@ -362,7 +368,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
         },
       },
       draft: buildComposerDraftGroup({
-        textareaRef: input.textareaRef,
+        textareaRef,
         ariaLabel: input.ariaLabel,
         value: input.draftText,
         ...(locked !== undefined ? { readOnly: locked } : {}),
@@ -383,9 +389,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
         onManageTemplates: () =>
           openTarget(
             { kind: 'profiles', tab: 'templates' },
-            shouldOpenCenterInRightSplit(input.isSplit, externalStore?.getRightStage().tabs.length ?? 0)
-              ? { split: true }
-              : undefined,
+            shouldOpenCenterInRightSplit(input.isSplit, externalStore?.getRightStage().tabs.length ?? 0) ? { split: true } : undefined,
           ),
         ...(input.onApplyStarter !== undefined && (profileStarters !== undefined || globalTemplates.length > 0)
           ? {

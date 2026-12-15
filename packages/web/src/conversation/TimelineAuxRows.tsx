@@ -1,17 +1,61 @@
 /**
- * Auxiliary timeline rows extracted from ConversationTimeline:
- * ContextDivider, PluginCard, TurnErrorNotice, QueuedIdleNotice, and TimelineLiveWaitingRow.
+ * Auxiliary timeline rows: ContextDivider, ForkContextBoundary, PluginCard,
+ * TimelineQueuedHead, TurnErrorNotice, QueuedIdleNotice, and TimelineLiveWaitingRow.
  */
-import { useId, useState, type ReactNode, type RefObject } from 'react'
+import { useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { Button, Callout, HelmxIcon, Stack, TimelineRow } from '@helmx/ui'
+import { Button, Callout, CopyButton, HelmxIcon, Stack, TimelineRow } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { conversationsApi } from '../lib/api.js'
+import { errorText } from '../lib/error-text.js'
 import { formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
+import { useHelmxExternalStore } from '../lib/store-context.js'
+import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
-import { TimelineQueuedHead } from './TimelineQueuedHead.js'
-import type { DividerItem, PluginCardItem } from './timeline-model.js'
+import type { DividerItem, EditRequestTarget, PluginCardItem } from './timeline-model.js'
+import { diagnoseTurnError } from './turn-error-recovery-model.js'
+
+export interface TimelineQueuedHeadProps {
+  mode: 'steer' | 'followUp'
+  submissionId: string
+  conversation: ConversationSummary
+  onPromoteQueued?: (subId: string) => Promise<void>
+}
+
+export function TimelineQueuedHead({ mode, submissionId, conversation, onPromoteQueued }: TimelineQueuedHeadProps) {
+  const { t } = useWebLocale()
+  const [promoting, setPromoting] = useState(false)
+  const isPausedQueue =
+    conversation.status !== 'working' && conversation.status !== 'blocked' && conversation.contextUsage?.compacting !== true
+  const canPromoteQueued = mode === 'followUp' && !isPausedQueue && onPromoteQueued !== undefined
+
+  return (
+    <div className="msg-queued-head">
+      <span className="msg-origin-tag" role="status">
+        <HelmxIcon name={isPausedQueue ? 'clock' : mode === 'steer' ? 'corner-down-right' : 'clock'} size={11} />
+        {isPausedQueue ? t('conv.queued.paused') : mode === 'steer' ? t('conv.queued.steer') : t('conv.queued.followUp')}
+      </span>
+      {canPromoteQueued ? (
+        <Button
+          variant="ghost"
+          size="xs"
+          icon="corner-down-right"
+          className="msg-queued-promote-btn"
+          pending={promoting}
+          title={t('conv.queued.flushNowHint')}
+          onClick={() => {
+            setPromoting(true)
+            void onPromoteQueued(submissionId).finally(() => setPromoting(false))
+          }}
+        >
+          {t('conv.queued.flushNow')}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
 
 export function ContextDivider({ item, conversationId }: { item: DividerItem; conversationId?: number }) {
   const { t } = useWebLocale()
@@ -23,17 +67,18 @@ export function ContextDivider({ item, conversationId }: { item: DividerItem; co
     <div className="context-divider-wrap">
       <div className="context-divider">
         <span className="context-divider-label">
-          {item.pending === true ? (
-            <>
-              <HelmxIcon name="loader" size={11} className="spin-slow" />
-              <span>{t('conv.divider.compacting')}</span>
-            </>
-          ) : (
-            <>
-              <HelmxIcon name={item.divider === 'reset' ? 'rotate-ccw' : 'archive'} size={11} />
-              <span>{item.divider === 'reset' ? t('conv.divider.reset') : t('conv.divider.compacted')}</span>
-            </>
-          )}
+          <HelmxIcon
+            name={item.pending === true ? 'loader' : item.divider === 'reset' ? 'rotate-ccw' : 'archive'}
+            size={11}
+            className={item.pending === true ? 'spin-slow' : undefined}
+          />
+          <span>
+            {item.pending === true
+              ? t('conv.divider.compacting')
+              : item.divider === 'reset'
+                ? t('conv.divider.reset')
+                : t('conv.divider.compacted')}
+          </span>
         </span>
       </div>
       {expandable !== undefined ? (
@@ -41,17 +86,12 @@ export function ContextDivider({ item, conversationId }: { item: DividerItem; co
           <div className="context-divider-summary">
             <TimelineRow
               title={open ? t('conv.divider.collapse', { label: expandLabel }) : t('conv.divider.expand', { label: expandLabel })}
-              disclosure={{ open, controls: bodyId, label: expandLabel, onToggle: () => setOpen((value) => !value) }}
+              disclosure={{ open, controls: bodyId, label: expandLabel, onToggle: () => setOpen((v) => !v) }}
             />
           </div>
           <div id={bodyId} hidden={!open}>
             {open ? (
-              <div
-                tabIndex={0}
-                role="region"
-                aria-label={expandLabel}
-                className="trace-expanded-body trace-expanded-body-flush context-divider-expanded"
-              >
+              <div tabIndex={0} role="region" aria-label={expandLabel} className="trace-expanded-body trace-expanded-body-flush context-divider-expanded">
                 <div className="trace-section-label">{expandLabel}</div>
                 <MarkdownView text={expandable} conversationId={conversationId} />
               </div>
@@ -64,12 +104,7 @@ export function ContextDivider({ item, conversationId }: { item: DividerItem; co
 }
 
 export function ForkContextBoundary({
-  boundaryRef,
-  inheritedCount,
-  hasOlderHistory,
-  collapsible,
-  collapsed,
-  onToggle,
+  boundaryRef, inheritedCount, hasOlderHistory, collapsible, collapsed, onToggle,
 }: {
   boundaryRef?: RefObject<HTMLDivElement | null>
   inheritedCount: number
@@ -81,11 +116,7 @@ export function ForkContextBoundary({
   const { t } = useWebLocale()
   if (!collapsible) {
     return (
-      <div
-        ref={boundaryRef}
-        className="fork-context-boundary"
-        data-fork-context-state="static"
-      >
+      <div ref={boundaryRef} className="fork-context-boundary" data-fork-context-state="static">
         <span className="context-divider-label">
           <HelmxIcon name="git-fork" size={11} />
           <span>{t('conv.forkContext.aboveLabel')}</span>
@@ -93,33 +124,19 @@ export function ForkContextBoundary({
       </div>
     )
   }
-  const label = collapsed
-    ? hasOlderHistory
-      ? t('conv.forkContext.collapsedMore', { count: inheritedCount })
-      : t('conv.forkContext.collapsed', { count: inheritedCount })
-    : hasOlderHistory
-      ? t('conv.forkContext.collapseMore', { count: inheritedCount })
-      : t('conv.forkContext.collapse', { count: inheritedCount })
+  const key = collapsed
+    ? hasOlderHistory ? 'conv.forkContext.collapsedMore' : 'conv.forkContext.collapsed'
+    : hasOlderHistory ? 'conv.forkContext.collapseMore' : 'conv.forkContext.collapse'
+  const label = t(key, { count: inheritedCount })
   return (
-    <div
-      ref={boundaryRef}
-      className="fork-context-boundary"
-      data-fork-context-state={collapsed ? 'collapsed' : 'expanded'}
-    >
-      <TimelineRow
-        title={label}
-        icon="git-fork"
-        disclosure={onToggle !== undefined ? { open: !collapsed, label, onToggle } : undefined}
-      />
+    <div ref={boundaryRef} className="fork-context-boundary" data-fork-context-state={collapsed ? 'collapsed' : 'expanded'}>
+      <TimelineRow title={label} icon="git-fork" disclosure={onToggle !== undefined ? { open: !collapsed, label, onToggle } : undefined} />
     </div>
   )
 }
 
 export function PluginCard({
-  item,
-  conversationId,
-  conversation,
-  onPromoteQueued,
+  item, conversationId, conversation, onPromoteQueued,
 }: {
   item: PluginCardItem
   conversationId: number
@@ -128,122 +145,153 @@ export function PluginCard({
 }) {
   const { t } = useWebLocale()
   const isQueued = item.queuedMode !== undefined
-  const subId =
-    item.queuedSubmissionId ??
-    (item.entryId.startsWith('queued:') ? item.entryId.slice('queued:'.length) : item.entryId)
+  const subId = item.queuedSubmissionId ?? (item.entryId.startsWith('queued:') ? item.entryId.slice('queued:'.length) : item.entryId)
   return (
     <div className={`plugin-card timeline-plugin-card${isQueued ? ' timeline-plugin-card-queued' : ''}`}>
       {isQueued && conversation !== undefined ? (
-        <TimelineQueuedHead
-          mode={item.queuedMode!}
-          submissionId={subId}
-          conversation={conversation}
-          onPromoteQueued={onPromoteQueued}
-        />
+        <TimelineQueuedHead mode={item.queuedMode!} submissionId={subId} conversation={conversation} onPromoteQueued={onPromoteQueued} />
       ) : null}
       <PluginUiView
         pluginId={item.renderer.pluginId}
         spec={item.renderer.spec}
         conversationId={conversationId}
         label={t('conv.timeline.cardsLabel')}
-        slotProps={{
-          entry: item.entry,
-          ...(item.entries !== undefined ? { entries: item.entries } : {}),
-          conversationId,
-        }}
+        slotProps={{ entry: item.entry, ...(item.entries !== undefined ? { entries: item.entries } : {}), conversationId }}
       />
     </div>
   )
 }
 
-/** 时间线提示统一排版：Callout 的「标题 / 正文 / 操作行」（文件内局部组件，不对外导出以保持 Fast Refresh 约定）。 */
-function TimelineNotice({
-  tone,
-  title,
-  role,
-  body,
-  actions,
-}: {
-  tone: 'err' | 'info'
-  title?: string
-  role: 'alert' | 'status'
-  body: ReactNode
-  actions: ReactNode
-}) {
+export interface TurnErrorNoticeProps {
+  conversation: ConversationSummary
+  editTarget: EditRequestTarget | undefined
+  onRequestEdit: (target: EditRequestTarget) => void
+  onContinueTurn: () => Promise<void>
+  onClearTurnError: () => Promise<void>
+}
+
+export function TurnErrorNotice({ conversation, editTarget, onRequestEdit, onContinueTurn, onClearTurnError }: TurnErrorNoticeProps) {
+  const { t } = useWebLocale()
+  const store = useHelmxExternalStore()
+  const [busyAction, setBusyAction] = useState<'retry' | 'ignore' | 'compact' | null>(null)
+  const inFlightRef = useRef(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const diagnosis = diagnoseTurnError(conversation)
+  const anyBusy = busyAction !== null
+
+  const runGuarded = (action: 'retry' | 'ignore' | 'compact', fn: () => Promise<void>): void => {
+    if (inFlightRef.current) return
+    inFlightRef.current = true
+    setBusyAction(action)
+    void fn().finally(() => { inFlightRef.current = false; setBusyAction(null) })
+  }
+
+  const handleCompactContext = async (): Promise<void> => {
+    try {
+      await conversationsApi.compact(conversation.id, undefined, { expectedStateSeq: conversation.stateChangeSeq })
+      store?.pushNotice({ type: 'notification', level: 'info', title: t('conv.turnFailed.compactSubmitted'), target: { kind: 'conversation', conversationId: conversation.id } })
+    } catch (err) {
+      store?.pushNotice({ type: 'notification', level: 'error', title: t('conv.turnFailed.compactFailedTitle'), body: errorText(err), target: { kind: 'conversation', conversationId: conversation.id } })
+    }
+  }
+
+  const handleSwitchModel = (): void => {
+    if (typeof window === 'undefined') return
+    const panel = rootRef.current?.closest('[data-helmx-panel="split"]') ? 'split' : 'primary'
+    window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail: { action: 'toggle-model-picker', panel } }))
+  }
+
+  const suggested = diagnosis.suggestedAction
+  let suggestedButton: ReactNode = null
+  if (suggested?.kind === 'open_models' && store !== null) {
+    suggestedButton = <Button variant="ghost" size="xs" icon="sliders" disabled={anyBusy} onClick={() => store.actions.openTarget({ kind: 'models' })}>{t('conv.turnFailed.actionCheckModels')}</Button>
+  } else if (suggested?.kind === 'inspect_node' && store !== null) {
+    suggestedButton = <Button variant="ghost" size="xs" icon="server" disabled={anyBusy} onClick={() => store.actions.openTarget({ kind: 'nodes', nodeId: suggested.nodeId })}>{t('conv.turnFailed.actionInspectNode')}</Button>
+  } else if (suggested?.kind === 'compact_context') {
+    suggestedButton = <Button variant="ghost" size="xs" icon="archive" pending={busyAction === 'compact'} disabled={busyAction === 'retry' || busyAction === 'ignore'} onClick={() => runGuarded('compact', handleCompactContext)}>{t('conv.turnFailed.actionCompact')}</Button>
+  } else if (suggested?.kind === 'switch_model') {
+    suggestedButton = <Button variant="ghost" size="xs" icon="sparkles" disabled={anyBusy} onClick={handleSwitchModel}>{t('conv.turnFailed.actionSwitchModel')}</Button>
+  }
+
   return (
-    <Callout tone={tone} title={title}>
+    <div ref={rootRef} className="turn-error-notice-wrap">
+      <Callout tone="err" title={t('conv.turnFailed.label')}>
+        <Stack direction="vertical" gap="sm">
+          <div className="selectable break-word" role="alert">{diagnosis.rawError ?? t('conv.turnFailed.fallback')}</div>
+          {diagnosis.hintKey !== undefined ? <div className="turn-error-hint">{t(diagnosis.hintKey, diagnosis.hintParams)}</div> : null}
+          <Stack direction="horizontal" gap="sm" wrap>
+            <Button
+              variant="secondary"
+              size="xs"
+              icon="rotate-cw"
+              pending={busyAction === 'retry'}
+              disabled={busyAction === 'ignore' || busyAction === 'compact'}
+              title={t('conv.turnFailed.retryTitle')}
+              aria-label={t('conv.turnFailed.retryTitle')}
+              onClick={() => runGuarded('retry', onContinueTurn)}
+            >
+              {t('conv.turnFailed.retryNow')}
+            </Button>
+            {suggestedButton}
+            {editTarget !== undefined ? (
+              <Button variant="ghost" size="xs" title={t('conv.turnFailed.editLatest')} aria-label={t('conv.turnFailed.editLatest')} disabled={anyBusy} onClick={() => onRequestEdit(editTarget)}>
+                {t('conv.human.editAndResend')}
+              </Button>
+            ) : null}
+            <Button
+              variant="ghost"
+              size="xs"
+              pending={busyAction === 'ignore'}
+              disabled={busyAction === 'retry' || busyAction === 'compact'}
+              title={t('conv.turnFailed.ignoreTitle')}
+              onClick={() => runGuarded('ignore', onClearTurnError)}
+            >
+              {t('conv.turnFailed.ignore')}
+            </Button>
+            {diagnosis.rawError !== undefined ? (
+              <CopyButton text={diagnosis.rawError} className="btn btn-ghost btn-xs" title={t('conv.turnFailed.copyError')} />
+            ) : null}
+          </Stack>
+        </Stack>
+      </Callout>
+    </div>
+  )
+}
+
+export function QueuedIdleNotice({ count, onContinueTurn }: { count: number; onContinueTurn: () => Promise<void> }) {
+  const { t } = useWebLocale()
+  const [sending, setSending] = useState(false)
+  return (
+    <Callout tone="info">
       <Stack direction="vertical" gap="sm">
-        <div className="selectable break-word" role={role}>
-          {body}
-        </div>
+        <div className="selectable break-word" role="status">{t('conv.queued.idleNotice', { count })}</div>
         <Stack direction="horizontal" gap="sm" wrap>
-          {actions}
+          <Button
+            variant="secondary"
+            size="xs"
+            icon="play"
+            pending={sending}
+            title={t('conv.queued.continueTitle')}
+            aria-label={t('conv.queued.continueTitle')}
+            onClick={() => { setSending(true); void onContinueTurn().finally(() => setSending(false)) }}
+          >
+            {t('conv.queued.continueNow')}
+          </Button>
         </Stack>
       </Stack>
     </Callout>
   )
 }
 
-export { TurnErrorNotice } from './TurnErrorNotice.js'
-
-export function QueuedIdleNotice({
-  count,
-  onContinueTurn,
-}: {
-  count: number
-  onContinueTurn: () => Promise<void>
-}) {
+export function TimelineLiveWaitingRow({ conversation, isWorking }: { conversation: ConversationSummary; isWorking: boolean }) {
   const { t } = useWebLocale()
-  const [sending, setSending] = useState(false)
-  return (
-    <TimelineNotice
-      tone="info"
-      role="status"
-      body={t('conv.queued.idleNotice', { count })}
-      actions={
-        <Button
-          variant="secondary"
-          size="xs"
-          icon="play"
-          pending={sending}
-          title={t('conv.queued.continueTitle')}
-          aria-label={t('conv.queued.continueTitle')}
-          onClick={() => {
-            setSending(true)
-            void onContinueTurn().finally(() => setSending(false))
-          }}
-        >
-          {t('conv.queued.continueNow')}
-        </Button>
-      }
-    />
-  )
-}
-
-/** 首 token 前等待行：独立挂载共享秒表（不触发整条时间线每秒重渲染），缺少起点绝不编造。 */
-export function TimelineLiveWaitingRow({
-  conversation,
-  isWorking,
-}: {
-  conversation: ConversationSummary
-  isWorking: boolean
-}) {
-  const { t } = useWebLocale()
-  const clockActive =
-    isWorking &&
-    typeof conversation.runStartedAt === 'number' &&
-    Number.isFinite(conversation.runStartedAt) &&
-    conversation.runStartedAt >= 0
+  const clockActive = isWorking && typeof conversation.runStartedAt === 'number' && Number.isFinite(conversation.runStartedAt) && conversation.runStartedAt >= 0
   const nowMs = useSharedNowMs(clockActive)
   const currentRunMs = clockActive ? resolveConversationTiming(conversation, nowMs).currentRunMs : undefined
   return (
     <div className="msg-ai-block" role="status" aria-live="polite">
       <span className="msg-origin-tag msg-live-waiting" aria-label={t('conv.timeline.generating')}>
-        <span className="msg-live-dots" aria-hidden="true">
-          <span />
-          <span />
-          <span />
-        </span>
+        <span className="msg-live-dots" aria-hidden="true"><span /><span /><span /></span>
         {currentRunMs !== undefined ? (
           <span className="msg-live-meta">
             <span className="msg-live-label">{t('conv.turn.generatingShort')}</span>

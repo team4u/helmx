@@ -1,19 +1,3 @@
-/**
- * Browser Notification API and Service Worker notification boundary wrapper:
- * this is the only module in the whole Web app that touches the global
- * Notification and navigator.serviceWorker. Preferences and the state machine
- * live in store / quiet-notify-model so the remaining layers stay testable
- * under happy-dom and degrade honestly without Notification / in insecure
- * contexts.
- *
- * Desktop prefers the activated Service Worker (unified click-focus and routing
- * semantics) and falls back to `new Notification(...)` when it is inactive or
- * unavailable; Android Chrome (which only allows SW showNotification delivery
- * and forbids the `new Notification` constructor) is probed asynchronously via
- * `getRegistration('/')` for a redelivery while the SW is not cached yet — the
- * synchronous return stays honest either way (false when delivery is
- * unconfirmed).
- */
 import type { BrowserNotificationPermission } from '../shell/quiet-notify-model.js'
 
 const SERVICE_WORKER_SCRIPT_URL = '/sw.js'
@@ -27,314 +11,184 @@ export type BrowserNotificationNavigator = (url: string) => void
 export interface BrowserNotificationRequest {
   title: string
   body?: string
-  /** A new notification with the same tag replaces the old one (no pile-up). */
   tag?: string
-  /** Same-origin relative path navigated to on notification click (e.g. `/#/c/123`). */
   url?: string
   onClick?: () => void
 }
 
-function reportNotificationBoundaryFailure(context: string, error: unknown): void {
-  const reason = error instanceof Error ? error.message : String(error)
+function warnFailure(context: string, error: unknown): void {
   if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-    console.warn(`[helmx:notification] ${context}: ${reason}`)
+    console.warn(`[helmx:notification] ${context}: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
-function getServiceWorkerContainer(): ServiceWorkerContainer | null {
+function getSwContainer(): ServiceWorkerContainer | null {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null
   try {
-    const container = navigator.serviceWorker
-    if (container == null || typeof container !== 'object') return null
-    return container
-  } catch (error) {
-    reportNotificationBoundaryFailure('navigator.serviceWorker access failed', error)
+    const c = navigator.serviceWorker
+    return c != null && typeof c === 'object' ? c : null
+  } catch (err) {
+    warnFailure('navigator.serviceWorker access failed', err)
     return null
   }
 }
 
-/**
- * Encapsulates Service Worker registration caches, click handler maps, and
- * external hash navigation injection without leaking test-only globals.
- */
 export class BrowserNotificationClient {
-  private cachedRegistration: ServiceWorkerRegistration | null = null
-  private registrationPromise: Promise<ServiceWorkerRegistration | null> | null = null
-  private messageListenerContainer: ServiceWorkerContainer | null = null
+  private cachedReg: ServiceWorkerRegistration | null = null
+  private regPromise: Promise<ServiceWorkerRegistration | null> | null = null
+  private msgContainer: ServiceWorkerContainer | null = null
   private clickIdSeq = 0
-  private swStateGeneration = 0
+  private swGen = 0
   private readonly clickHandlers = new Map<string, () => void>()
   private navigator: BrowserNotificationNavigator | null = null
 
-  private readonly handleServiceWorkerMessage = (event: Event): void => {
+  private readonly onSwMessage = (event: Event): void => {
     const data = (event as MessageEvent<unknown>).data
-    if (typeof data !== 'object' || data === null) return
+    if (!data || typeof data !== 'object') return
     const payload = data as { type?: unknown; url?: unknown; clickId?: unknown }
     if (payload.type !== 'helmx:notification-click') return
-
-    const clickId = typeof payload.clickId === 'string' && payload.clickId !== '' ? payload.clickId : undefined
-    const handler = clickId !== undefined ? this.clickHandlers.get(clickId) : undefined
-    if (clickId !== undefined) {
-      this.clickHandlers.delete(clickId)
-    }
-    if (handler !== undefined) {
-      handler()
-      return
-    }
-    this.navigateToRelativeHashUrl(payload.url)
+    const clickId = typeof payload.clickId === 'string' && payload.clickId ? payload.clickId : undefined
+    const handler = clickId ? this.clickHandlers.get(clickId) : undefined
+    if (clickId) this.clickHandlers.delete(clickId)
+    if (handler) { handler(); return }
+    this.navigateRelative(payload.url)
   }
 
-  private navigateToRelativeHashUrl(url: unknown): void {
-    if (typeof url !== 'string' || !url.startsWith('/#')) return
-    this.navigator?.(url)
+  private navigateRelative(url: unknown): void {
+    if (typeof url === 'string' && url.startsWith('/#')) this.navigator?.(url)
   }
 
-  private ensureServiceWorkerMessageListener(container: ServiceWorkerContainer): void {
-    if (this.messageListenerContainer === container) return
+  private ensureMessageListener(c: ServiceWorkerContainer): void {
+    if (this.msgContainer === c) return
     this.detachMessageListener()
-    if (typeof container.addEventListener !== 'function') return
-    try {
-      container.addEventListener('message', this.handleServiceWorkerMessage)
-      this.messageListenerContainer = container
-    } catch (error) {
-      reportNotificationBoundaryFailure('serviceWorker message listener registration failed', error)
-    }
+    if (typeof c.addEventListener !== 'function') return
+    try { c.addEventListener('message', this.onSwMessage); this.msgContainer = c }
+    catch (err) { warnFailure('serviceWorker message listener registration failed', err) }
   }
 
   private detachMessageListener(): void {
-    if (
-      this.messageListenerContainer !== null &&
-      typeof this.messageListenerContainer.removeEventListener === 'function'
-    ) {
-      try {
-        this.messageListenerContainer.removeEventListener('message', this.handleServiceWorkerMessage)
-      } catch (error) {
-        reportNotificationBoundaryFailure('serviceWorker message listener cleanup failed', error)
-      }
+    if (this.msgContainer && typeof this.msgContainer.removeEventListener === 'function') {
+      try { this.msgContainer.removeEventListener('message', this.onSwMessage) }
+      catch (err) { warnFailure('serviceWorker message listener cleanup failed', err) }
     }
-    this.messageListenerContainer = null
+    this.msgContainer = null
   }
 
   private registerClickHandler(onClick: () => void): string {
-    const clickId = `helmx-click-${++this.clickIdSeq}`
-    this.clickHandlers.set(clickId, onClick)
+    const id = `helmx-click-${++this.clickIdSeq}`
+    this.clickHandlers.set(id, onClick)
     while (this.clickHandlers.size > MAX_CLICK_HANDLERS) {
-      const oldestKey = this.clickHandlers.keys().next().value
-      if (oldestKey === undefined) break
-      this.clickHandlers.delete(oldestKey)
+      const oldest = this.clickHandlers.keys().next().value
+      if (oldest === undefined) break
+      this.clickHandlers.delete(oldest)
     }
-    return clickId
+    return id
   }
 
-  private showViaServiceWorkerRegistration(
-    reg: ServiceWorkerRegistration,
-    request: BrowserNotificationRequest,
-  ): boolean {
+  private showViaSw(reg: ServiceWorkerRegistration, req: BrowserNotificationRequest): boolean {
     if (reg.active == null || typeof reg.showNotification !== 'function') return false
-    const container = getServiceWorkerContainer()
-    if (container !== null) this.ensureServiceWorkerMessageListener(container)
-
-    const clickId = request.onClick !== undefined ? this.registerClickHandler(request.onClick) : undefined
-    const data: { url: string; clickId?: string } = {
-      url: request.url ?? '/',
-      ...(clickId !== undefined ? { clickId } : {}),
-    }
-
+    const c = getSwContainer()
+    if (c) this.ensureMessageListener(c)
+    const clickId = req.onClick ? this.registerClickHandler(req.onClick) : undefined
     try {
-      const pending = reg.showNotification(request.title, {
-        body: request.body,
-        tag: request.tag,
-        icon: NOTIFICATION_ICON_URL,
-        badge: NOTIFICATION_BADGE_URL,
-        data,
+      const pending = reg.showNotification(req.title, {
+        body: req.body, tag: req.tag, icon: NOTIFICATION_ICON_URL, badge: NOTIFICATION_BADGE_URL,
+        data: { url: req.url ?? '/', ...(clickId ? { clickId } : {}) },
       })
       if (pending !== undefined && typeof (pending as Promise<unknown>).catch === 'function') {
-        void (pending as Promise<unknown>).catch((error) => {
-          if (clickId !== undefined) this.clickHandlers.delete(clickId)
-          reportNotificationBoundaryFailure('async reg.showNotification rejected', error)
-        })
+        void (pending as Promise<unknown>).catch((err) => { if (clickId) this.clickHandlers.delete(clickId); warnFailure('async reg.showNotification rejected', err) })
       }
       return true
-    } catch (error) {
-      if (clickId !== undefined) this.clickHandlers.delete(clickId)
-      reportNotificationBoundaryFailure('reg.showNotification threw', error)
+    } catch (err) {
+      if (clickId) this.clickHandlers.delete(clickId)
+      warnFailure('reg.showNotification threw', err)
       return false
     }
   }
 
-  private async fallbackViaExistingServiceWorkerRegistration(
-    request: BrowserNotificationRequest,
-    generation: number,
-  ): Promise<void> {
-    const container = getServiceWorkerContainer()
-    if (container === null || typeof container.getRegistration !== 'function') return
+  private async fallbackViaExistingSw(req: BrowserNotificationRequest, gen: number): Promise<void> {
+    const c = getSwContainer()
+    if (!c || typeof c.getRegistration !== 'function') return
     try {
-      let reg = await container.getRegistration(SERVICE_WORKER_SCOPE)
-      if (generation !== this.swStateGeneration) return
-      if ((reg == null || reg.active == null) && container.ready != null) {
-        reg = await container.ready
-        if (generation !== this.swStateGeneration) return
-      }
-      if (reg == null) return
-      this.cachedRegistration = reg
-      if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
-      this.showViaServiceWorkerRegistration(reg, request)
-    } catch (error) {
-      reportNotificationBoundaryFailure('fallback serviceWorker getRegistration failed', error)
-    }
+      let reg = await c.getRegistration(SERVICE_WORKER_SCOPE)
+      if (gen !== this.swGen) return
+      if ((reg == null || reg.active == null) && c.ready != null) { reg = await c.ready; if (gen !== this.swGen) return }
+      if (!reg) return
+      this.cachedReg = reg
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') this.showViaSw(reg, req)
+    } catch (err) { warnFailure('fallback serviceWorker getRegistration failed', err) }
   }
 
-  /** Registers the host-injected route navigator (typically bound inside HelmxStoreProvider) and returns its disposer. */
   registerNavigator(handler: BrowserNotificationNavigator | null): () => void {
     this.navigator = handler
-    return () => {
-      if (this.navigator === handler) {
-        this.navigator = null
-      }
-    }
+    return () => { if (this.navigator === handler) this.navigator = null }
   }
 
   async registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-    const container = getServiceWorkerContainer()
-    if (container === null || typeof container.register !== 'function') return null
-    this.ensureServiceWorkerMessageListener(container)
-
-    if (this.cachedRegistration !== null) return this.cachedRegistration
-    if (this.registrationPromise !== null) return this.registrationPromise
-
-    const generation = this.swStateGeneration
-    let task: Promise<ServiceWorkerRegistration | null> | null = null
+    const c = getSwContainer()
+    if (!c || typeof c.register !== 'function') return null
+    this.ensureMessageListener(c)
+    if (this.cachedReg) return this.cachedReg
+    if (this.regPromise) return this.regPromise
+    const gen = this.swGen
+    let task!: Promise<ServiceWorkerRegistration | null>
     task = (async () => {
       try {
-        const reg = await container.register(SERVICE_WORKER_SCRIPT_URL, { scope: SERVICE_WORKER_SCOPE })
-        if (generation !== this.swStateGeneration) return null
-        this.cachedRegistration = reg ?? null
-        return this.cachedRegistration
-      } catch (error) {
-        reportNotificationBoundaryFailure('serviceWorker register failed', error)
+        const reg = await c.register(SERVICE_WORKER_SCRIPT_URL, { scope: SERVICE_WORKER_SCOPE })
+        if (gen !== this.swGen) return null
+        return (this.cachedReg = reg ?? null)
+      } catch (err) {
+        warnFailure('serviceWorker register failed', err)
         return null
       } finally {
-        if (generation === this.swStateGeneration && this.registrationPromise === task) {
-          this.registrationPromise = null
-        }
+        if (gen === this.swGen && this.regPromise === task) this.regPromise = null
       }
     })()
-
-    this.registrationPromise = task
-    return task
+    return (this.regPromise = task)
   }
 
   async requestPermission(): Promise<BrowserNotificationPermission> {
     if (typeof Notification === 'undefined') return 'unsupported'
-    let permission: BrowserNotificationPermission
-    try {
-      const outcome = await Notification.requestPermission()
-      permission = outcome ?? readBrowserNotificationPermission()
-    } catch (error) {
-      reportNotificationBoundaryFailure('Notification.requestPermission threw', error)
-      permission = readBrowserNotificationPermission()
-    }
-    if (
-      permission === 'granted' &&
-      this.cachedRegistration === null &&
-      typeof navigator !== 'undefined' &&
-      'serviceWorker' in navigator
-    ) {
-      void this.registerServiceWorker()
-    }
-    return permission
+    let perm: BrowserNotificationPermission
+    try { perm = (await Notification.requestPermission()) ?? readBrowserNotificationPermission() }
+    catch (err) { warnFailure('Notification.requestPermission threw', err); perm = readBrowserNotificationPermission() }
+    if (perm === 'granted' && !this.cachedReg && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) void this.registerServiceWorker()
+    return perm
   }
 
-  showNotification(request: BrowserNotificationRequest): boolean {
+  showNotification(req: BrowserNotificationRequest): boolean {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false
-
-    if (
-      this.cachedRegistration !== null &&
-      this.cachedRegistration.active != null &&
-      typeof this.cachedRegistration.showNotification === 'function'
-    ) {
-      return this.showViaServiceWorkerRegistration(this.cachedRegistration, request)
-    }
-
+    if (this.cachedReg?.active != null && typeof this.cachedReg.showNotification === 'function') return this.showViaSw(this.cachedReg, req)
     try {
-      const notification = new Notification(request.title, {
-        body: request.body,
-        tag: request.tag,
-        icon: NOTIFICATION_ICON_URL,
-      })
-      const onClick = request.onClick
-      if (onClick !== undefined) {
-        notification.onclick = () => {
-          window.focus()
-          onClick()
-        }
-      } else if (typeof request.url === 'string' && request.url.startsWith('/#')) {
-        const targetUrl = request.url
-        notification.onclick = () => {
-          window.focus()
-          this.navigateToRelativeHashUrl(targetUrl)
-        }
-      }
+      const n = new Notification(req.title, { body: req.body, tag: req.tag, icon: NOTIFICATION_ICON_URL })
+      if (req.onClick) n.onclick = () => { window.focus(); req.onClick!() }
+      else if (typeof req.url === 'string' && req.url.startsWith('/#')) { const url = req.url; n.onclick = () => { window.focus(); this.navigateRelative(url) } }
       return true
-    } catch (error) {
-      reportNotificationBoundaryFailure('new Notification fallback threw', error)
-      const container = getServiceWorkerContainer()
-      if (container !== null && typeof container.getRegistration === 'function') {
-        void this.fallbackViaExistingServiceWorkerRegistration(request, this.swStateGeneration)
-      }
+    } catch (err) {
+      warnFailure('new Notification fallback threw', err)
+      const c = getSwContainer()
+      if (c && typeof c.getRegistration === 'function') void this.fallbackViaExistingSw(req, this.swGen)
       return false
     }
   }
 
-  /** Releases cached Service Worker state, click handlers, registered navigator, and message listener bindings. */
   reset(): void {
-    this.swStateGeneration += 1
-    this.cachedRegistration = null
-    this.registrationPromise = null
+    this.swGen += 1
+    this.cachedReg = this.regPromise = this.navigator = null
     this.clickHandlers.clear()
     this.clickIdSeq = 0
-    this.navigator = null
     this.detachMessageListener()
   }
 }
 
-export function createBrowserNotificationClient(): BrowserNotificationClient {
-  return new BrowserNotificationClient()
-}
-
+export const createBrowserNotificationClient = (): BrowserNotificationClient => new BrowserNotificationClient()
 export const browserNotificationClient = createBrowserNotificationClient()
-
-export function registerBrowserNotificationNavigator(handler: BrowserNotificationNavigator | null): () => void {
-  return browserNotificationClient.registerNavigator(handler)
+export const registerBrowserNotificationNavigator = (h: BrowserNotificationNavigator | null): (() => void) => browserNotificationClient.registerNavigator(h)
+export const registerBrowserNotificationServiceWorker = (): Promise<ServiceWorkerRegistration | null> => browserNotificationClient.registerServiceWorker()
+export const readBrowserNotificationPermission = (): BrowserNotificationPermission => (typeof Notification === 'undefined' ? 'unsupported' : Notification.permission)
+export const isPageActive = (doc?: Pick<Document, 'hidden' | 'hasFocus'> | null): boolean => {
+  const t = doc === undefined ? (typeof document === 'undefined' ? null : document) : doc
+  return t !== null && !t.hidden && (typeof t.hasFocus === 'function' ? t.hasFocus() : false)
 }
-
-export function registerBrowserNotificationServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-  return browserNotificationClient.registerServiceWorker()
-}
-
-/** Read the current notification permission; hosts without the Notification API return 'unsupported'. */
-export function readBrowserNotificationPermission(): BrowserNotificationPermission {
-  if (typeof Notification === 'undefined') return 'unsupported'
-  return Notification.permission
-}
-
-/**
- * Whether the current page is foreground-active and focused:
- * - no document (non-DOM/SSR environment) returns false;
- * - otherwise the page must be visible (!document.hidden) and the window
- *   focused (document.hasFocus()).
- */
-export function isPageActive(doc?: Pick<Document, 'hidden' | 'hasFocus'> | null): boolean {
-  const target = doc === undefined ? (typeof document === 'undefined' ? null : document) : doc
-  if (target === null) return false
-  return !target.hidden && (typeof target.hasFocus === 'function' ? target.hasFocus() : false)
-}
-
-export function requestBrowserNotificationPermission(): Promise<BrowserNotificationPermission> {
-  return browserNotificationClient.requestPermission()
-}
-
-/** Deliver one browser notification; returns true once delivery is confirmed as started, false when unauthorized or unconfirmed. */
-export function showBrowserNotification(request: BrowserNotificationRequest): boolean {
-  return browserNotificationClient.showNotification(request)
-}
+export const requestBrowserNotificationPermission = (): Promise<BrowserNotificationPermission> => browserNotificationClient.requestPermission()
+export const showBrowserNotification = (req: BrowserNotificationRequest): boolean => browserNotificationClient.showNotification(req)

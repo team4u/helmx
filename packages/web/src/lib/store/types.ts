@@ -1,6 +1,3 @@
-/**
- * Shared slice, subscription, and notification types for HelmxExternalStore.
- */
 import type {
   ActionManifest,
   CredentialSummary,
@@ -63,12 +60,8 @@ export interface ProfilesSlice {
   assetsLoaded: boolean
 }
 
-export interface CatalogSlice {
-  profiles: Profile[]
-  profilesLoaded: boolean
-  assetsLoaded: boolean
+export interface CatalogSlice extends ProfilesSlice {
   models: ModelDescriptor[]
-  /** GET /api/models 顶层全局默认链（HostModelsSlice 除 models 外的部分；首载前为空对象，由 assetsLoaded 门控读取）。 */
   modelDefaults: ModelCatalogDefaults
   providers: ProviderConfig[]
   credentials: CredentialSummary[]
@@ -106,48 +99,26 @@ export interface WorkbenchSlice {
   workbenchParams: WorkbenchParamsState | null
 }
 
-export interface NavSlice {
-  primaryTarget: ResolvedTarget
+export interface NavSlice extends LocationTargetsSlice, WorkbenchSlice {
   rightStage: RightStageState
-  rightTarget: ResolvedTarget | null
-  rightOpen: boolean
-  rightCollapsed: boolean
-  rightMaximized: boolean
-  rightLocked: boolean
-  focusedPanel: FocusedPanel
   sidebarCollapsed: boolean
   focusMode: boolean
   focusModeSnapshot: FocusModeLayoutSnapshot | null
   pendingEscAbortConversationId: number | null
-  workbenchOpen: boolean
-  workbenchTab: string
-  workbenchParams: WorkbenchParamsState | null
   activeModal: ActiveModal
   highlightedEntry: { conversationId: number; entryId: string } | null
   searchFocusAnchor: SearchFocusAnchor | null
 }
 
 export interface ConversationBackgroundSlice {
-  /** Discovered per-conversation workbench badge docs for on-demand ensurePluginDoc. */
   badgeDocs: ReadonlyArray<BackgroundBadgeDocRef>
-  /** Badge-doc keys (`${pluginId}/${doc}`) not yet present in `pluginDocs` (honest unknown gate). */
   pendingBadgeDocs: ReadonlySet<string>
-  /** Standard background in-flight snapshot shared by host views and the SDK host port. */
-  snapshot: {
-    unknown: boolean
-    byConversation: ConversationBackgroundIndex
-  }
+  snapshot: { unknown: boolean; byConversation: ConversationBackgroundIndex }
 }
 
-/**
- * Every function-valued member of `HelmxStoreValue`: the action bundle is derived from the
- * public value type so adding an action only touches `HelmxStoreValue` and the store.
- */
 export type HelmxStoreActions = Pick<
   HelmxStoreValue,
-  {
-    [K in keyof HelmxStoreValue]-?: HelmxStoreValue[K] extends (...args: never[]) => unknown ? K : never
-  }[keyof HelmxStoreValue]
+  { [K in keyof HelmxStoreValue]-?: HelmxStoreValue[K] extends (...args: never[]) => unknown ? K : never }[keyof HelmxStoreValue]
 >
 
 export type { StoreBootLocation }

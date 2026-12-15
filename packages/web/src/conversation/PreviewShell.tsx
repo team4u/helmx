@@ -18,36 +18,24 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
+import { MarkdownOutlinePopover } from './ConversationOutlinePopover.js'
 import { FilePreviewBody } from './FilePreviewBody.js'
-import { MarkdownOutlinePopover } from './MarkdownOutlinePopover.js'
 import type { OutlineHeadingNode } from './outline-model.js'
-import {
-  extractPreviewSelection,
-  type PreviewSelectionSnapshot,
-} from './preview-selection-model.js'
+import type { FilePreviewLoadState, FilePreviewTextState } from './preview-blob-hooks.js'
+import { extractPreviewSelection, type PreviewSelectionSnapshot } from './preview-selection-model.js'
 import type { CodeLineRange } from './syntax-code-model.js'
-import type { FilePreviewLoadState, FilePreviewTextState } from './use-file-preview.js'
 
 export interface PreviewModalChromeOptions {
   windowId?: string
   onWindowModeChange?: (mode: ModalWindowMode) => void
   onClose: () => void
-  /** Force inline rendering (skips body portal in node test environments). */
   inline?: boolean
 }
 
 export type PreviewPresentation =
-  | ({
-      kind: 'modal'
-      ariaLabel: string
-      preferToolbar?: boolean
-    } & PreviewModalChromeOptions)
-  | {
-      kind: 'surface'
-      surfaceKind: 'file' | 'artifact'
-    }
+  | ({ kind: 'modal'; ariaLabel: string; preferToolbar?: boolean } & PreviewModalChromeOptions)
+  | { kind: 'surface'; surfaceKind: 'file' | 'artifact' }
 
-/** Shared preview controller slice produced by `useWorkspaceFilePreview` and `useArtifactPreview`. */
 export interface PreviewControllerState {
   readonly state: FilePreviewLoadState
   readonly refreshing: boolean
@@ -91,10 +79,6 @@ export interface PreviewShellProps {
   onDragStartSource?: (event: DragEvent<HTMLElement>) => void
 }
 
-function hasRenderable(node: ReactNode): boolean {
-  return node !== undefined && node !== null && typeof node !== 'boolean'
-}
-
 function PreviewMarkdownControls({ preview }: { preview: PreviewControllerState }): ReactNode {
   const { t } = useWebLocale()
   return (
@@ -110,126 +94,26 @@ function PreviewMarkdownControls({ preview }: { preview: PreviewControllerState 
         ]}
       />
       {preview.markdownOutline.length > 0 ? (
-        <MarkdownOutlinePopover
-          text={preview.text ?? ''}
-          activeHeadingIndex={preview.activeMarkdownHeading}
-          onSelectHeading={preview.jumpToMarkdownHeading}
-        />
+        <MarkdownOutlinePopover text={preview.text ?? ''} activeHeadingIndex={preview.activeMarkdownHeading} onSelectHeading={preview.jumpToMarkdownHeading} />
       ) : null}
     </>
   )
 }
 
-interface PreviewModalChromeProps {
-  presentation: Extract<PreviewPresentation, { kind: 'modal' }>
-  title: string
-  sizeBadge: ReactNode
-  headerBadges?: ReactNode
-  markdownNode?: ReactNode
-  actionsNode: ReactNode
-  hasCopy: boolean
-  children: ReactNode
-}
-
-function PreviewModalChrome({
-  presentation,
-  title,
-  sizeBadge,
-  headerBadges,
-  markdownNode,
-  actionsNode,
-  hasCopy,
-  children,
-}: PreviewModalChromeProps): ReactNode {
-  const { t } = useWebLocale()
-  const isMobile = useIsMobileViewport()
-  const showToolbar = presentation.preferToolbar === true || markdownNode !== undefined || hasCopy
-
-  // Escape dismissal in modal/fullscreen mode is delegated strictly to Radix Dialog's
-  // DismissableLayer so nested popovers/menus (e.g. MarkdownOutlinePopover, Select)
-  // close first without tearing down the preview; docked mode stays non-modal.
-  return (
-    <ModalDialog
-      open
-      dockable
-      windowId={presentation.windowId}
-      windowTitle={title}
-      onWindowModeChange={presentation.onWindowModeChange}
-      inline={presentation.inline}
-      onClose={presentation.onClose}
-      size={isMobile ? 'fullscreen' : 'lg'}
-      flushBody
-      icon="file-text"
-      title={<span className="preview-modal-title" title={title}>{title}</span>}
-      titleExtra={
-        showToolbar ? (
-          sizeBadge
-        ) : (
-          <>
-            {sizeBadge}
-            {headerBadges}
-          </>
-        )
-      }
-      headerActions={showToolbar ? undefined : actionsNode}
-      toolbar={
-        showToolbar ? (
-          <PaneToolbar
-            surface="transparent"
-            border="none"
-            aria-label={t('conv.artifact.toolbarAria')}
-            start={markdownNode}
-            meta={headerBadges}
-            actions={actionsNode}
-          />
-        ) : undefined
-      }
-      closeLabel={t('conv.artifact.closeAria')}
-      className="preview-modal"
-      aria-label={presentation.ariaLabel}
-    >
-      {children}
-    </ModalDialog>
-  )
-}
-
-/**
- * Unified preview container for dockable `<ModalDialog>` previews and modal-free
- * embedded right-stage surfaces: owns size/status badges, Markdown mode/outline
- * controls, `PREVIEW_TOOLBAR_SLOT`, copy/download actions, loading/error/retry
- * states, and `FilePreviewBody`.
- */
 export function PreviewShell({
-  presentation,
-  preview,
-  title,
-  name,
-  source,
-  conversationId,
-  workspaceBaseDir,
-  highlightLines,
-  fallbackSize,
-  loadingLabel,
-  errorLabel,
-  copyText,
-  onRetry,
-  headerBadges,
-  extraActions,
-  active = true,
-  onLineClick,
-  onReferenceToComposer,
-  referenceTitle,
-  onAskSelection,
-  onDragStartSource,
+  presentation, preview, title, name, source, conversationId, workspaceBaseDir, highlightLines, fallbackSize,
+  loadingLabel, errorLabel, copyText, onRetry, headerBadges, extraActions, active = true, onLineClick,
+  onReferenceToComposer, referenceTitle, onAskSelection, onDragStartSource,
 }: PreviewShellProps): ReactNode {
   const { t } = useWebLocale()
+  const isMobile = useIsMobileViewport()
   const loaded = preview.state.phase === 'loaded'
   const textExceeded = preview.textState === 'exceeded'
   const surface = presentation.kind
 
   const extractSelection = useCallback((container: HTMLElement) => {
-    const snapshot = extractPreviewSelection(container)
-    return snapshot !== null ? { text: snapshot.text, data: snapshot } : null
+    const snap = extractPreviewSelection(container)
+    return snap !== null ? { text: snap.text, data: snap } : null
   }, [])
 
   const selectionAsk = useSelectionAsk<PreviewSelectionSnapshot>({
@@ -238,51 +122,22 @@ export function PreviewShell({
     extract: extractSelection,
   })
 
-  useEffect(() => {
-    selectionAsk.clear(false)
-  }, [title, loaded, preview.view, selectionAsk.clear])
+  useEffect(() => { selectionAsk.clear(false) }, [title, loaded, preview.view, selectionAsk.clear])
 
   const toolbarSlotProps = useMemo<PreviewToolbarSlotProps>(
-    () => ({
-      source,
-      name,
-      mime: preview.mime,
-      markdown: preview.markdown,
-      loaded,
-      textExceeded,
-      surface,
-    }),
+    () => ({ source, name, mime: preview.mime, markdown: preview.markdown, loaded, textExceeded, surface }),
     [source, name, preview.mime, preview.markdown, loaded, textExceeded, surface],
   )
 
   const displaySize = preview.state.phase === 'loaded' ? preview.state.blob.size : fallbackSize
-  const sizeBadge =
-    displaySize !== undefined ? (
-      <Badge tone="neutral" mono className="tabular-nums">
-        {formatBytes(displaySize)}
-      </Badge>
-    ) : null
-
+  const sizeBadge = displaySize !== undefined ? <Badge tone="neutral" mono className="tabular-nums">{formatBytes(displaySize)}</Badge> : null
   const hasCopy = copyText !== undefined && copyText !== null
   const markdownNode = preview.markdown ? <PreviewMarkdownControls preview={preview} /> : undefined
   const actionsNode = (
     <>
       {extraActions}
-      <PluginSlot
-        ownerPluginId="builtin:preview"
-        name={PREVIEW_TOOLBAR_SLOT}
-        conversationId={toolbarSlotProps.source.conversationId}
-        inline
-        slotProps={{ ...toolbarSlotProps }}
-      />
-      {hasCopy ? (
-        <CopyButton
-          text={copyText}
-          label={t('conv.artifact.copy')}
-          responsiveLabel
-          className="btn btn-secondary btn-sm"
-        />
-      ) : null}
+      <PluginSlot ownerPluginId="builtin:preview" name={PREVIEW_TOOLBAR_SLOT} conversationId={toolbarSlotProps.source.conversationId} inline slotProps={{ ...toolbarSlotProps }} />
+      {hasCopy ? <CopyButton text={copyText} label={t('conv.artifact.copy')} responsiveLabel className="btn btn-secondary btn-sm" /> : null}
       {onReferenceToComposer !== undefined ? (
         <Button
           variant="secondary"
@@ -296,35 +151,11 @@ export function PreviewShell({
           <span className="pane-action-label">{t('conv.preview.referenceInComposer')}</span>
         </Button>
       ) : null}
-      <Button
-        variant="secondary"
-        size="sm"
-        icon={<HelmxIcon name="download" size={12} />}
-        onClick={preview.download}
-        title={t('common.download')}
-        aria-label={t('common.download')}
-      >
+      <Button variant="secondary" size="sm" icon={<HelmxIcon name="download" size={12} />} onClick={preview.download} title={t('common.download')} aria-label={t('common.download')}>
         <span className="pane-action-label">{t('common.download')}</span>
       </Button>
     </>
   )
-
-  const selectionBarNode =
-    onAskSelection !== undefined ? (
-      <SelectionAskBar
-        open={selectionAsk.open}
-        selectionText={selectionAsk.text}
-        placement={selectionAsk.placement}
-        anchorRect={selectionAsk.anchorRect}
-        active={active}
-        onAskSelection={() => {
-          const snap = selectionAsk.data
-          selectionAsk.clear(true)
-          if (snap !== null) onAskSelection(snap)
-        }}
-        onDismiss={() => selectionAsk.clear(true)}
-      />
-    ) : null
 
   const bodyNode = (
     <>
@@ -336,23 +167,13 @@ export function PreviewShell({
         aria-label={title}
         {...selectionAsk.containerProps}
       >
-        {preview.state.phase === 'loading' ? (
-          <LoadingState label={loadingLabel} iconSize={14} className="preview-modal-loading" />
-        ) : null}
+        {preview.state.phase === 'loading' ? <LoadingState label={loadingLabel} iconSize={14} className="preview-modal-loading" /> : null}
         {preview.state.phase === 'error' ? (
           <Callout tone="err">
             <div className="preview-modal-error-row">
               <span className="callout-text">{errorLabel}</span>
               {onRetry !== undefined ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon="rotate-cw"
-                  pending={preview.refreshing}
-                  onClick={onRetry}
-                >
-                  {t('common.retry')}
-                </Button>
+                <Button variant="secondary" size="sm" icon="rotate-cw" pending={preview.refreshing} onClick={onRetry}>{t('common.retry')}</Button>
               ) : null}
             </div>
           </Callout>
@@ -378,66 +199,64 @@ export function PreviewShell({
           />
         ) : null}
       </div>
-      {selectionBarNode}
+      {onAskSelection !== undefined ? (
+        <SelectionAskBar
+          open={selectionAsk.open}
+          selectionText={selectionAsk.text}
+          placement={selectionAsk.placement}
+          anchorRect={selectionAsk.anchorRect}
+          active={active}
+          onAskSelection={() => { const snap = selectionAsk.data; selectionAsk.clear(true); if (snap !== null) onAskSelection(snap) }}
+          onDismiss={() => selectionAsk.clear(true)}
+        />
+      ) : null}
     </>
   )
 
   if (presentation.kind === 'modal') {
+    const showToolbar = presentation.preferToolbar === true || markdownNode !== undefined || hasCopy
     return (
-      <PreviewModalChrome
-        presentation={presentation}
-        title={title}
-        sizeBadge={sizeBadge}
-        headerBadges={headerBadges}
-        markdownNode={markdownNode}
-        actionsNode={actionsNode}
-        hasCopy={hasCopy}
+      <ModalDialog
+        open
+        dockable
+        windowId={presentation.windowId}
+        windowTitle={title}
+        onWindowModeChange={presentation.onWindowModeChange}
+        inline={presentation.inline}
+        onClose={presentation.onClose}
+        size={isMobile ? 'fullscreen' : 'lg'}
+        flushBody
+        icon="file-text"
+        title={<span className="preview-modal-title" title={title}>{title}</span>}
+        titleExtra={showToolbar ? sizeBadge : <>{sizeBadge}{headerBadges}</>}
+        headerActions={showToolbar ? undefined : actionsNode}
+        toolbar={showToolbar ? <PaneToolbar surface="transparent" border="none" aria-label={t('conv.artifact.toolbarAria')} start={markdownNode} meta={headerBadges} actions={actionsNode} /> : undefined}
+        closeLabel={t('conv.artifact.closeAria')}
+        className="preview-modal"
+        aria-label={presentation.ariaLabel}
       >
         {bodyNode}
-      </PreviewModalChrome>
+      </ModalDialog>
     )
   }
 
-  const hasHeaderBadges = hasRenderable(headerBadges)
+  const hasHeaderBadges = headerBadges !== undefined && headerBadges !== null && typeof headerBadges !== 'boolean'
   const metaNode =
     presentation.surfaceKind === 'file' || sizeBadge !== null || hasHeaderBadges ? (
       <>
         {presentation.surfaceKind === 'file' ? (
-          <span
-            className="preview-surface-path mono"
-            title={title}
-            draggable={onDragStartSource !== undefined}
-            onDragStart={onDragStartSource}
-          >
-            {title}
-          </span>
+          <span className="preview-surface-path mono" title={title} draggable={onDragStartSource !== undefined} onDragStart={onDragStartSource}>{title}</span>
         ) : null}
         {presentation.surfaceKind !== 'file' && onDragStartSource !== undefined && sizeBadge !== null ? (
-          <span
-            className="preview-surface-drag-source"
-            title={title}
-            draggable
-            onDragStart={onDragStartSource}
-          >
-            {sizeBadge}
-          </span>
-        ) : (
-          sizeBadge
-        )}
+          <span className="preview-surface-drag-source" title={title} draggable onDragStart={onDragStartSource}>{sizeBadge}</span>
+        ) : sizeBadge}
         {hasHeaderBadges ? headerBadges : null}
       </>
     ) : undefined
 
   return (
     <div className="helmx-pane preview-surface-pane" data-preview-surface={presentation.surfaceKind}>
-      <PaneToolbar
-        density="compact"
-        className="preview-surface-toolbar"
-        aria-label={title}
-        start={markdownNode}
-        meta={metaNode}
-        actions={actionsNode}
-      />
+      <PaneToolbar density="compact" className="preview-surface-toolbar" aria-label={title} start={markdownNode} meta={metaNode} actions={actionsNode} />
       {bodyNode}
     </div>
   )

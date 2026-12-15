@@ -1,52 +1,20 @@
-/**
- * Web-side Omnibox surface context derivation, param sanitization, suggest
- * eligibility gating, and SWR cache-key helpers.
- *
- * All wire/protocol contracts (`OmniboxSurfaceContext`, `OmniboxSurfaceKind`,
- * `OmniboxContextMatch`, `OmniboxPluginHit`, `OmniboxSuggestResponse`, `CommandSpec`)
- * are imported directly from `@helmx/protocol/browser`.
- */
-import type {
-  ConversationSummary,
-  HelmxLocale,
-  OmniboxSurfaceContext,
-} from '@helmx/protocol/browser'
+import type { ConversationSummary, HelmxLocale, OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import { isPrototypeParamKey, type ResolvedTarget } from '../lib/types.js'
 
-const MAX_SURFACE_ID_LENGTH = 128
-const MAX_SURFACE_ENTITY_ID_LENGTH = 256
-const MAX_SURFACE_PARAM_KEYS = 8
-const MAX_SURFACE_PARAM_KEY_LENGTH = 128
-const MAX_SURFACE_PARAM_VALUE_LENGTH = 128
-const MAX_SURFACE_PARAMS_RAW_LENGTH = 4096
+const MAX_ID = 128
+const MAX_ENTITY = 256
+const MAX_PARAM_KEYS = 8
+const MAX_PARAM_LEN = 128
+const MAX_PARAMS_JSON = 4096
 // eslint-disable-next-line no-control-regex
 const SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
 
-/**
- * Sanitizes a single-line surface identifier field (`pluginId`, `screenId`, `profileId`, `entityId`)
- * to match kernel `parseOmniboxSurfaceContext` boundaries so crafted URL hashes never trigger HTTP 400.
- */
-export function sanitizeSurfaceField(
-  raw: string | undefined,
-  maxLength: number,
-): string | undefined {
+export function sanitizeSurfaceField(raw: string | undefined, maxLength: number): string | undefined {
   if (typeof raw !== 'string') return undefined
   const trimmed = raw.trim()
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > maxLength ||
-    SINGLE_LINE_CONTROL_RE.test(trimmed)
-  ) {
-    return undefined
-  }
-  return trimmed
+  return trimmed.length === 0 || trimmed.length > maxLength || SINGLE_LINE_CONTROL_RE.test(trimmed) ? undefined : trimmed
 }
 
-/**
- * Sanitizes route/surface params to match the kernel `parseSurfaceParams` contract
- * (plain single-line string->string map, max 8 keys, max 128 chars per key/value,
- * serialized JSON <= 4096 chars, zero control chars, zero prototype keys).
- */
 export function sanitizeSurfaceParams(
   raw: Record<string, string | undefined> | undefined,
 ): Record<string, string> | undefined {
@@ -54,170 +22,72 @@ export function sanitizeSurfaceParams(
   const out: Record<string, string> = {}
   let count = 0
   for (const [key, val] of Object.entries(raw)) {
-    if (count >= MAX_SURFACE_PARAM_KEYS) break
+    if (count >= MAX_PARAM_KEYS) break
     if (typeof val !== 'string') continue
-    const trimmedKey = key.trim()
-    const trimmedVal = val.trim()
-    if (
-      trimmedKey === '' ||
-      trimmedVal === '' ||
-      trimmedKey.length > MAX_SURFACE_PARAM_KEY_LENGTH ||
-      trimmedVal.length > MAX_SURFACE_PARAM_VALUE_LENGTH ||
-      SINGLE_LINE_CONTROL_RE.test(trimmedKey) ||
-      SINGLE_LINE_CONTROL_RE.test(trimmedVal) ||
-      isPrototypeParamKey(trimmedKey)
-    ) {
+    const k = key.trim()
+    const v = val.trim()
+    if (!k || !v || k.length > MAX_PARAM_LEN || v.length > MAX_PARAM_LEN ||
+        SINGLE_LINE_CONTROL_RE.test(k) || SINGLE_LINE_CONTROL_RE.test(v) || isPrototypeParamKey(k)) {
       continue
     }
-    const candidate = { ...out, [trimmedKey]: trimmedVal }
-    if (JSON.stringify(candidate).length > MAX_SURFACE_PARAMS_RAW_LENGTH) {
-      break
-    }
-    out[trimmedKey] = trimmedVal
+    if (JSON.stringify({ ...out, [k]: v }).length > MAX_PARAMS_JSON) break
+    out[k] = v
     count += 1
   }
   return count > 0 ? out : undefined
 }
 
-/**
- * Derives the structured `OmniboxSurfaceContext` from the currently focused host target
- * and active conversation summary. Pure, deterministic, zero DOM/store dependencies.
- */
+function surface(
+  kind: OmniboxSurfaceContext['kind'],
+  fields: { conversationId?: number; pluginId?: string; screenId?: string; profileId?: string; entityId?: string; params?: Record<string, string | undefined> },
+): OmniboxSurfaceContext {
+  const pluginId = sanitizeSurfaceField(fields.pluginId, MAX_ID)
+  const screenId = sanitizeSurfaceField(fields.screenId, MAX_ENTITY)
+  const profileId = sanitizeSurfaceField(fields.profileId, MAX_ID)
+  const entityId = sanitizeSurfaceField(fields.entityId, MAX_ENTITY)
+  const params = sanitizeSurfaceParams(fields.params)
+  return {
+    kind,
+    ...(fields.conversationId !== undefined ? { conversationId: fields.conversationId } : {}),
+    ...(pluginId !== undefined ? { pluginId } : {}),
+    ...(screenId !== undefined ? { screenId } : {}),
+    ...(profileId !== undefined ? { profileId } : {}),
+    ...(entityId !== undefined ? { entityId } : {}),
+    ...(params !== undefined ? { params } : {}),
+  }
+}
+
 export function resolveOmniboxSurfaceContext(
-  activeTarget: ResolvedTarget,
+  t: ResolvedTarget,
   activeConversation?: ConversationSummary,
 ): OmniboxSurfaceContext {
-  switch (activeTarget.kind) {
-    case 'conversation': {
-      const profileId = sanitizeSurfaceField(activeConversation?.profileId, MAX_SURFACE_ID_LENGTH)
-      return {
-        kind: 'conversation',
-        conversationId: activeTarget.conversationId,
-        ...(profileId !== undefined ? { profileId } : {}),
-      }
-    }
-    case 'agent': {
-      const profileId = sanitizeSurfaceField(activeTarget.profileId, MAX_SURFACE_ID_LENGTH)
-      const params = sanitizeSurfaceParams({
-        nodeId: activeTarget.nodeId,
-        cwd: activeTarget.cwd,
-      })
-      return {
-        kind: 'agent',
-        ...(profileId !== undefined ? { profileId } : {}),
-        ...(params !== undefined ? { params } : {}),
-      }
-    }
-    case 'overview': {
-      const params = sanitizeSurfaceParams(activeTarget.params)
-      return {
-        kind: 'overview',
-        ...(params !== undefined ? { params } : {}),
-      }
-    }
-    case 'screen': {
-      const pluginId = sanitizeSurfaceField(activeTarget.pluginId, MAX_SURFACE_ID_LENGTH)
-      const screenId = sanitizeSurfaceField(activeTarget.screenId, MAX_SURFACE_ENTITY_ID_LENGTH)
-      const params = sanitizeSurfaceParams(activeTarget.params)
-      return {
-        kind: 'screen',
-        ...(pluginId !== undefined ? { pluginId } : {}),
-        ...(screenId !== undefined ? { screenId } : {}),
-        ...(params !== undefined ? { params } : {}),
-      }
-    }
-    case 'profiles': {
-      const profileId = sanitizeSurfaceField(activeTarget.profileId, MAX_SURFACE_ID_LENGTH)
-      const entityId = sanitizeSurfaceField(
-        activeTarget.templateId ?? activeTarget.profileId,
-        MAX_SURFACE_ENTITY_ID_LENGTH,
-      )
-      const params = sanitizeSurfaceParams({ tab: activeTarget.tab })
-      return {
-        kind: 'profiles',
-        ...(profileId !== undefined ? { profileId } : {}),
-        ...(entityId !== undefined ? { entityId } : {}),
-        ...(params !== undefined ? { params } : {}),
-      }
-    }
-    case 'models': {
-      const entityId = sanitizeSurfaceField(activeTarget.providerId, MAX_SURFACE_ENTITY_ID_LENGTH)
-      const params = sanitizeSurfaceParams({ tab: activeTarget.tab })
-      return {
-        kind: 'models',
-        ...(entityId !== undefined ? { entityId } : {}),
-        ...(params !== undefined ? { params } : {}),
-      }
-    }
-    case 'skills': {
-      const entityId = sanitizeSurfaceField(activeTarget.skillId, MAX_SURFACE_ENTITY_ID_LENGTH)
-      const params = sanitizeSurfaceParams({ nodeId: activeTarget.nodeId })
-      return {
-        kind: 'skills',
-        ...(entityId !== undefined ? { entityId } : {}),
-        ...(params !== undefined ? { params } : {}),
-      }
-    }
-    case 'nodes': {
-      const entityId = sanitizeSurfaceField(activeTarget.nodeId, MAX_SURFACE_ENTITY_ID_LENGTH)
-      return {
-        kind: 'nodes',
-        ...(entityId !== undefined ? { entityId } : {}),
-      }
-    }
+  switch (t.kind) {
+    case 'conversation': return surface('conversation', { conversationId: t.conversationId, profileId: activeConversation?.profileId })
+    case 'agent': return surface('agent', { profileId: t.profileId, params: { nodeId: t.nodeId, cwd: t.cwd } })
+    case 'overview': return surface('overview', { params: t.params })
+    case 'screen': return surface('screen', { pluginId: t.pluginId, screenId: t.screenId, params: t.params })
+    case 'profiles': return surface('profiles', { profileId: t.profileId, entityId: t.templateId ?? t.profileId, params: { tab: t.tab } })
+    case 'models': return surface('models', { entityId: t.providerId, params: { tab: t.tab } })
+    case 'skills': return surface('skills', { entityId: t.skillId, params: { nodeId: t.nodeId } })
+    case 'nodes': return surface('nodes', { entityId: t.nodeId })
     case 'plugins': {
-      const pluginId = sanitizeSurfaceField(activeTarget.pluginId, MAX_SURFACE_ID_LENGTH)
-      const rawEntityId = activeTarget.coreOwner
-        ? activeTarget.coreAction
-          ? `${activeTarget.coreOwner}/${activeTarget.coreAction}`
-          : activeTarget.coreOwner
-        : undefined
-      const entityId = sanitizeSurfaceField(rawEntityId, MAX_SURFACE_ENTITY_ID_LENGTH)
-      const params = sanitizeSurfaceParams({ tab: activeTarget.tab })
-      return {
-        kind: 'plugins',
-        ...(pluginId !== undefined ? { pluginId } : {}),
-        ...(entityId !== undefined ? { entityId } : {}),
-        ...(params !== undefined ? { params } : {}),
-      }
+      const entityId = t.coreOwner ? (t.coreAction ? `${t.coreOwner}/${t.coreAction}` : t.coreOwner) : undefined
+      return surface('plugins', { pluginId: t.pluginId, entityId, params: { tab: t.tab } })
     }
   }
 }
 
-/**
- * Surfaces eligible for 0ms empty-state backend `/api/omnibox/suggest` calls
- * (surfaces where backend `helmx.search` providers can carry primary/domain affinity).
- */
-export function isSurfaceSuggestEligible(surface: OmniboxSurfaceContext): boolean {
-  return (
-    surface.kind === 'screen' ||
-    surface.kind === 'models' ||
-    surface.kind === 'nodes' ||
-    surface.kind === 'plugins'
-  )
+export function isSurfaceSuggestEligible(s: OmniboxSurfaceContext): boolean {
+  return s.kind === 'screen' || s.kind === 'models' || s.kind === 'nodes' || s.kind === 'plugins'
 }
 
-/** Deterministic cache key for bounded in-memory SWR suggest caching. */
 export function serializeSurfaceCacheKey(
-  surface: OmniboxSurfaceContext,
+  s: OmniboxSurfaceContext,
   locale: HelmxLocale,
   conversationId?: number,
 ): string {
-  const sortedParams =
-    surface.params !== undefined
-      ? Object.entries(surface.params)
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([k, v]) => `${k}=${v}`)
-          .join('&')
-      : ''
-  return [
-    surface.kind,
-    surface.pluginId ?? '',
-    surface.screenId ?? '',
-    surface.profileId ?? '',
-    surface.entityId ?? '',
-    String(conversationId ?? surface.conversationId ?? ''),
-    sortedParams,
-    locale,
-  ].join('\0')
+  const sortedParams = s.params !== undefined
+    ? Object.entries(s.params).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('&')
+    : ''
+  return [s.kind, s.pluginId ?? '', s.screenId ?? '', s.profileId ?? '', s.entityId ?? '', String(conversationId ?? s.conversationId ?? ''), sortedParams, locale].join('\0')
 }

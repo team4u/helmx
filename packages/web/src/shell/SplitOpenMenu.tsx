@@ -1,12 +1,3 @@
-/**
- * Shared right-stage quick-open menu (`SplitOpenMenu`):
- * - Used by both `<WorkspaceTabBar trailing>` (when the right stage is empty) and
- *   `<RightStageTabBar trailing>` (to add another tab while the right stage is open).
- * - Aggregates conversation workbench panels (when a conversation is in scope),
- *   all active plugin screens (pinned rail views first, then remaining views) plus
- *   Tasks overview, and a "Search & open in right panel" jump into split-mode Omnibox.
- * - Zero plugin-ID hardcoding.
- */
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Badge,
@@ -37,41 +28,27 @@ import {
   useUiPreferences,
 } from '../lib/store-context.js'
 import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
-import {
-  buildCanonicalScreenSidebarEntries,
-  partitionSidebarViewEntries,
-} from './rail-views-preference.js'
+import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from './rail-views-preference.js'
 
 export interface SplitOpenMenuProps {
-  /** Dismisses portalled menu when the host bar is hidden/collapsed. Defaults to `true`. */
   visible?: boolean
-  /** Active conversation ID for workbench panels (falls back to primary conversation when omitted). */
   workbenchScopeConvId?: number
-  /** Pre-computed workbench tabs (avoids duplicating `useWorkbenchTabs` inside `RightStageTabBar`). */
   availableWorkbenchTabs?: ReadonlyArray<WorkbenchTab>
-  /** Currently open workbench panel IDs in `rightStage` (for `checked` indicators). */
   openWorkbenchTabIds?: ReadonlySet<string>
-  /** Handler when selecting a workbench panel (defaults to `actions.openRightWorkbench`). */
   onOpenWorkbenchTab?: (tab: string) => void
-  /** Trigger icon name (`layers` inside RightStageTabBar, `panel-right` in WorkspaceTabBar). */
   triggerIcon?: string
-  /** Accessible label for the trigger button. */
   triggerLabel: string
-  /** Tooltip copy (defaults to `triggerLabel`). */
   triggerTooltip?: string
-  /** Extra class name on the trigger `<IconButton>`. */
   triggerClassName?: string
-  /** Optional status dot tone rendered on the trigger button (`accent` / `warn`). */
   badgeTone?: 'warn' | 'accent'
-  /** Optional `data-testid` on the trigger button. */
   testId?: string
 }
 
 export function SplitOpenMenu({
   visible = true,
   workbenchScopeConvId,
-  availableWorkbenchTabs: providedWorkbenchTabs,
-  openWorkbenchTabIds: providedOpenWorkbenchTabIds,
+  availableWorkbenchTabs: providedTabs,
+  openWorkbenchTabIds: providedOpenIds,
   onOpenWorkbenchTab,
   triggerIcon = 'layers',
   triggerLabel,
@@ -90,48 +67,45 @@ export function SplitOpenMenu({
   const { openTarget, activateRightTab, openRightWorkbench, setActiveModal } = useStoreActions()
   const [open, setOpen] = useState(false)
 
-  const resolvedConvId =
-    workbenchScopeConvId ?? (primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined)
-  const scopedSummary = useConversationSummary(providedWorkbenchTabs === undefined ? resolvedConvId : undefined)
-  const scopedDetail = useConversationDetail(providedWorkbenchTabs === undefined ? resolvedConvId : undefined)
-  const computedWorkbenchTabs = useWorkbenchTabs(
-    providedWorkbenchTabs === undefined ? resolvedConvId : undefined,
-    providedWorkbenchTabs === undefined ? (scopedSummary ?? scopedDetail) : undefined,
+  const convId = workbenchScopeConvId ?? (primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined)
+  const scopedSummary = useConversationSummary(providedTabs === undefined ? convId : undefined)
+  const scopedDetail = useConversationDetail(providedTabs === undefined ? convId : undefined)
+  const computedTabs = useWorkbenchTabs(
+    providedTabs === undefined ? convId : undefined,
+    providedTabs === undefined ? (scopedSummary ?? scopedDetail) : undefined,
   )
-  const workbenchTabs = providedWorkbenchTabs ?? computedWorkbenchTabs
+  const workbenchTabs = providedTabs ?? computedTabs
 
-  const openWorkbenchIds = useMemo(() => {
-    if (providedOpenWorkbenchTabIds !== undefined) return providedOpenWorkbenchTabIds
+  const openWbIds = useMemo(() => {
+    if (providedOpenIds !== undefined) return providedOpenIds
     const ids = new Set<string>()
-    if (resolvedConvId === undefined) return ids
-    for (const frame of rightStage.tabs) {
-      if (frame.kind === 'workbench' && (frame.conversationId ?? resolvedConvId) === resolvedConvId) {
-        ids.add(frame.tab)
+    if (convId !== undefined) {
+      for (const f of rightStage.tabs) {
+        if (f.kind === 'workbench' && (f.conversationId ?? convId) === convId) ids.add(f.tab)
       }
     }
     return ids
-  }, [providedOpenWorkbenchTabIds, resolvedConvId, rightStage.tabs])
+  }, [providedOpenIds, convId, rightStage.tabs])
 
-  const openRightKeys = useMemo(
-    () => new Set(rightStage.tabs.map(rightStageFrameKey)),
-    [rightStage.tabs],
-  )
+  const openRightKeys = useMemo(() => new Set(rightStage.tabs.map(rightStageFrameKey)), [rightStage.tabs])
 
   const viewItems = useMemo(() => {
-    const canonical = buildCanonicalScreenSidebarEntries({
-      sidebarItems: groupedUi.sidebarItems,
-      screens: groupedUi.screens,
-      conversations,
-      locale,
-      plugins,
-    })
-    const { pinned, unpinned } = partitionSidebarViewEntries(canonical, uiPreferences.sidebarViews)
-    return [...pinned, ...unpinned].filter((entry) => !isSameResolvedTarget(entry.target, primaryTarget))
+    const { pinned, unpinned } = partitionSidebarViewEntries(
+      buildCanonicalScreenSidebarEntries({
+        sidebarItems: groupedUi.sidebarItems,
+        screens: groupedUi.screens,
+        conversations,
+        locale,
+        plugins,
+      }),
+      uiPreferences.sidebarViews,
+    )
+    return [...pinned, ...unpinned].filter((e) => !isSameResolvedTarget(e.target, primaryTarget))
   }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale, plugins, uiPreferences.sidebarViews, primaryTarget])
 
   const showOverview = primaryTarget.kind !== 'overview'
-  const showWorkbenchSection = resolvedConvId !== undefined && workbenchTabs.length > 0
-  const showViewsSection = viewItems.length > 0 || showOverview
+  const showWb = convId !== undefined && workbenchTabs.length > 0
+  const showViews = viewItems.length > 0 || showOverview
 
   useEffect(() => {
     if (!visible) setOpen(false)
@@ -139,7 +113,7 @@ export function SplitOpenMenu({
 
   useEffect(() => {
     if (!open || typeof window === 'undefined') return
-    const close = (): void => setOpen(false)
+    const close = () => setOpen(false)
     window.addEventListener('popstate', close)
     window.addEventListener('hashchange', close)
     return () => {
@@ -148,21 +122,13 @@ export function SplitOpenMenu({
     }
   }, [open])
 
-  const handleOpenWorkbench = (tab: string): void => {
-    if (onOpenWorkbenchTab !== undefined) {
-      onOpenWorkbenchTab(tab)
-    } else {
-      openRightWorkbench({ tab, ...(resolvedConvId !== undefined ? { conversationId: resolvedConvId } : {}) })
-    }
-  }
+  const handleOpenWb = (tab: string) =>
+    onOpenWorkbenchTab ? onOpenWorkbenchTab(tab) : openRightWorkbench({ tab, ...(convId !== undefined ? { conversationId: convId } : {}) })
 
-  const handleOpenTarget = (target: ResolvedTarget): void => {
-    const frameKey = rightStageFrameKey(target)
-    if (openRightKeys.has(frameKey)) {
-      activateRightTab(frameKey)
-      return
-    }
-    openTarget(target, { split: true })
+  const handleOpenTarget = (target: ResolvedTarget) => {
+    const key = rightStageFrameKey(target)
+    if (openRightKeys.has(key)) activateRightTab(key)
+    else openTarget(target, { split: true })
   }
 
   return (
@@ -182,34 +148,34 @@ export function SplitOpenMenu({
       </Tooltip>
       <DropdownMenuPortal>
         <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>
-          {showWorkbenchSection && (
+          {showWb && (
             <>
               <DropdownMenuLabel>{t('conv.rightStage.workbenchLabel')}</DropdownMenuLabel>
-              {workbenchTabs.map((panel) => (
+              {workbenchTabs.map((p) => (
                 <DropdownMenuItem
-                  key={`wb:${panel.id}`}
-                  icon={resolveRightWorkbenchPanelIcon(panel.id, groupedUi)}
-                  checked={openWorkbenchIds.has(panel.id)}
-                  trailing={panel.count > 0 ? <Badge tone={panel.tone}>{panel.count}</Badge> : undefined}
-                  onSelect={() => handleOpenWorkbench(panel.id)}
+                  key={`wb:${p.id}`}
+                  icon={resolveRightWorkbenchPanelIcon(p.id, groupedUi)}
+                  checked={openWbIds.has(p.id)}
+                  trailing={p.count > 0 ? <Badge tone={p.tone}>{p.count}</Badge> : undefined}
+                  onSelect={() => handleOpenWb(p.id)}
                 >
-                  {panel.label}
+                  {p.label}
                 </DropdownMenuItem>
               ))}
             </>
           )}
-          {showWorkbenchSection && showViewsSection && <DropdownMenuSeparator />}
-          {showViewsSection && (
+          {showWb && showViews && <DropdownMenuSeparator />}
+          {showViews && (
             <>
               <DropdownMenuLabel>{t('shell.split.viewsSection')}</DropdownMenuLabel>
-              {viewItems.map((entry) => (
+              {viewItems.map((e) => (
                 <DropdownMenuItem
-                  key={`view:${entry.screenKey}`}
-                  icon={entry.icon}
-                  checked={openRightKeys.has(rightStageFrameKey(entry.target))}
-                  onSelect={() => handleOpenTarget(entry.target)}
+                  key={`view:${e.screenKey}`}
+                  icon={e.icon}
+                  checked={openRightKeys.has(rightStageFrameKey(e.target))}
+                  onSelect={() => handleOpenTarget(e.target)}
                 >
-                  {entry.label}
+                  {e.label}
                 </DropdownMenuItem>
               ))}
               {showOverview && (
@@ -225,10 +191,7 @@ export function SplitOpenMenu({
             </>
           )}
           <DropdownMenuSeparator />
-          <DropdownMenuItem
-            icon="search"
-            onSelect={() => setActiveModal({ kind: 'command-palette', splitMode: true })}
-          >
+          <DropdownMenuItem icon="search" onSelect={() => setActiveModal({ kind: 'command-palette', splitMode: true })}>
             {t('shell.split.searchAny')}
           </DropdownMenuItem>
         </DropdownMenuContent>
