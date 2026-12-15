@@ -6,7 +6,7 @@
  * 无效局部显式降级保留有效兄弟、危险输入阻断、服务端不可引 React。
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'vitest'
@@ -405,13 +405,16 @@ test('枚举/作用域/状态键/导出格式单一真源：spec-contract 仅再
   assert.equal(SPEC_LIMITS.maxExprDepth, dataContract.MAX_EXPR_DEPTH)
   assert.equal(SPEC_LIMITS.maxExportBytes, dataContract.MAX_EXPORT_BYTES)
   assert.equal(SPEC_LIMITS.maxAggregateRows, dataContract.MAX_AGGREGATE_ROWS)
-  // data-contract 真源在插件根（服务端可 import，零依赖）；client/data-contract.ts 仅是再导出垫片，
-  // 使源码布局（.ts）与 dist 布局（tsc 只产 .js）都能解析同一个文件。
+  // data-contract 真源在插件根（服务端可 import，零依赖）；client 侧四个文件统一以 `.js` 说明符直连
+  // `../data-contract.js`（src 布局由 TS 解析到 .ts，dist 预编译布局命中 tsc 产出的 .js），不得再出现垫片或 .ts 说明符。
   const rootSrc = readFileSync(resolve(here, '../src/json-render/data-contract.ts'), 'utf8')
   assert.doesNotMatch(rootSrc, /^import\s/m)
-  const shim = readFileSync(resolve(here, '../src/json-render/client/data-contract.ts'), 'utf8')
-  assert.match(shim, /^export \* from '\.\.\/data-contract\.js'/m)
-  assert.equal(shim.includes('SPEC_VALUE_FORMATS'), false, 'shim must not duplicate contract constants')
+  assert.equal(existsSync(resolve(here, '../src/json-render/client/data-contract.ts')), false, 'client/ 下不得保留平行垫片入口')
+  for (const f of ['evaluator.ts', 'data-format.ts', 'data-expr.ts', 'data-export.ts']) {
+    const src = readFileSync(resolve(here, `../src/json-render/client/${f}`), 'utf8')
+    assert.match(src, /from '\.\.\/data-contract\.js'/, `${f} must import '../data-contract.js'`)
+    assert.doesNotMatch(src, /from '\.\.\/data-contract\.ts'/, `${f} must not use a .ts specifier (breaks dist precompile)`)
+  }
 })
 
 test('@data 表达式形态：visible 条件对象、MetricCard 计算对象、data:export.columns 结构校验', () => {
