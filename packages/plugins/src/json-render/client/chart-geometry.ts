@@ -125,7 +125,6 @@ export const toneVariable = (tone: ChartTone): string => {
     case 'ok': return 'var(--ok)'
     case 'warn': return 'var(--warn)'
     case 'err': return 'var(--err)'
-    case 'muted': return 'var(--fg-muted)'
     default: return 'var(--accent)'
   }
 }
