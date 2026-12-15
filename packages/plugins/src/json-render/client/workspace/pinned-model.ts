@@ -60,16 +60,43 @@ export function sanitizeParamValue(value: unknown): string | number | boolean | 
  * Filter a runtime `$state` snapshot down to persistable parameters: safe top-level keys,
  * non-secret keys/values, scalars only, bounded key count (insertion order preserved).
  */
-export function pickPinnableParams(state: Readonly<Record<string, unknown>> | undefined): Record<string, string | number | boolean> {
+/**
+ * Filter a runtime `$state` snapshot down to persistable parameters. `bindKeys` (from `collectBindKeys`)
+ * restricts the result to user-bound controls; when omitted every safe, non-secret scalar key survives
+ * (used when re-sanitising stored entries, whose keys were already bind-filtered at pin time).
+ */
+export function pickPinnableParams(
+  state: Readonly<Record<string, unknown>> | undefined,
+  bindKeys?: ReadonlySet<string>,
+): Record<string, string | number | boolean> {
   const out: Record<string, string | number | boolean> = {}
   if (state === null || typeof state !== 'object') return out
   for (const [key, raw] of Object.entries(state)) {
     if (Object.keys(out).length >= PINNED_PARAMS_MAX_KEYS) break
     if (!isSafeStateKey(key) || isSecretParamKey(key)) continue
+    if (bindKeys !== undefined && !bindKeys.has(key)) continue
     const value = sanitizeParamValue(raw)
     if (value !== undefined) out[key] = value
   }
   return out
+}
+
+/**
+ * Collect the top-level `$state` keys that the spec explicitly binds to a control (`bind: "<key>"`, safe
+ * keys only). Pinning persists only these: values written by `state:set`/`$row`/`$selection` derivations
+ * are runtime state, not user-authored parameters, so they never become reusable parameters.
+ */
+export function collectBindKeys(root: { props: Record<string, unknown>; children: readonly unknown[] } | null): Set<string> {
+  const keys = new Set<string>()
+  const walk = (node: unknown, depth: number): void => {
+    if (node === null || typeof node !== 'object' || depth > 64) return
+    const record = node as { props?: Record<string, unknown>; children?: readonly unknown[] }
+    const bind = record.props?.['bind']
+    if (isSafeStateKey(bind)) keys.add(bind)
+    if (Array.isArray(record.children)) for (const child of record.children) walk(child, depth + 1)
+  }
+  walk(root, 0)
+  return keys
 }
 
 /**
@@ -103,6 +130,8 @@ export function createPinnedCardEntry(input: {
   title: string
   code: string
   params: Readonly<Record<string, unknown>> | undefined
+  /** Only these bound keys are persisted; omitted when re-sanitising an already bind-filtered entry. */
+  bindKeys?: ReadonlySet<string>
   conversationId?: number
   createdAt: number
 }): PinnedCardEntry {
@@ -110,7 +139,7 @@ export function createPinnedCardEntry(input: {
     id: input.id,
     title: input.title,
     code: input.code,
-    params: pickPinnableParams(input.params),
+    params: pickPinnableParams(input.params, input.bindKeys),
     createdAt: input.createdAt,
     ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
   }
