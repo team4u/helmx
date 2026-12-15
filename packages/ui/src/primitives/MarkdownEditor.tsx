@@ -1183,6 +1183,9 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
               onClick={(e) => {
                 if (!canEdit || !(e.target instanceof Element)) return
                 if (e.target.closest('.helmx-md-prosemirror, .helmx-md-frontmatter, button, a, input, textarea, select, [role="button"]')) return
+                const pmRect = hostRef.current?.querySelector<HTMLElement>('.helmx-md-prosemirror')?.getBoundingClientRect()
+                const clickedBelowDoc = pmRect !== undefined && pmRect.height > 0 ? e.clientY >= pmRect.bottom : true
+                if (clickedBelowDoc && editorRef.current && !editorLoading && editorRef.current.focusTrailingParagraph()) return
                 focusEditor('end')
               }}
             >

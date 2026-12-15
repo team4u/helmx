@@ -333,7 +333,7 @@ describe('notes-client-editor', () => {
     })
   })
 
-  test('Ctrl+Enter / Cmd+Enter saves and returns to reading mode across WYSIWYG, Source, and Title (waits for in-flight save, stays in edit on error)', async () => {
+  test('Esc saves and returns to reading mode across WYSIWYG and Title (waits for in-flight save, stays in edit on error), while Ctrl+Enter / Cmd+Enter stays in edit mode', async () => {
     let holdSave: ReturnType<typeof createDeferred<void>> | null = null; let failSave = false
     const mem = createNotesMemoryActions({
       shaPrefix: 'sha-enter',
@@ -342,21 +342,27 @@ describe('notes-client-editor', () => {
 
     await mountNote('inbox/2026-04/20260412-1030-idea.md', { onAction: mem.onAction }, async ({ stageHost }) => {
       const pm = await enterEdit(stageHost)
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]')); await actKey(pm, 'Enter', { ctrlKey: true })
+      await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await actKey(pm, 'Enter', { ctrlKey: true }); await actKey(pm, 'Enter', { metaKey: true }); await settle()
+      assert.ok(stageHost.querySelector('h1.notes-doc-title') === null && mem.getSaveSeq() === 0)
+      await actKey(pm, 'Escape')
       await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null); assert.equal(mem.getSaveSeq(), 1)
 
       const pm2 = await enterEdit(stageHost); const gate = createDeferred<void>(); holdSave = gate
       await setWysiwygBody(stageHost, 'Inflight Step 1'); await actKey(pm2, 's', { ctrlKey: true })
-      await setWysiwygBody(stageHost, 'Inflight Step 2'); await actKey(pm2, 'Enter', { metaKey: true })
+      await setWysiwygBody(stageHost, 'Inflight Step 2'); await actKey(pm2, 'Escape')
       assert.ok(stageHost.querySelector('h1.notes-doc-title') === null)
       await act(async () => gate.resolve()); await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
       assert.ok(mem.getSaveSeq() === 3 && mem.noteStore['inbox/2026-04/20260412-1030-idea.md']!.content.includes('Inflight Step 2'))
 
-      await enterEdit(stageHost); const titleInput = queryTitleInput(stageHost); failSave = true
-      await setWysiwygBody(stageHost, 'Body failure check'); await actKey(titleInput, 'Enter', { ctrlKey: true }); await settle()
+      await enterEdit(stageHost); const titleInput = queryTitleInput(stageHost)
+      await setWysiwygBody(stageHost, 'Body failure check')
+      await actKey(titleInput, 'Enter', { ctrlKey: true }); await settle()
+      assert.ok(stageHost.querySelector('h1.notes-doc-title') === null && mem.getSaveSeq() === 3)
+      failSave = true; await actKey(titleInput, 'Escape'); await settle()
       assert.ok(stageHost.querySelector('h1.notes-doc-title') === null && (stageHost.textContent ?? '').includes('save rejected'))
 
-      failSave = false; await actKey(titleInput, 'Enter', { ctrlKey: true })
+      failSave = false; await actKey(titleInput, 'Escape')
       await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null); assert.equal(mem.getSaveSeq(), 4)
     })
   })
@@ -374,7 +380,7 @@ describe('notes-client-editor', () => {
     try {
       await mountNote('inbox/2026-04/20260412-1030-idea.md', { onAction: mem.onAction }, async ({ stageHost }) => {
         const pm = await enterEdit(stageHost)
-        assert.ok((buttonByText(stageHost, 'Done').getAttribute('title') ?? '').includes('Esc /'))
+        assert.equal(buttonByText(stageHost, 'Done').getAttribute('title'), 'Save and return to reading (Esc)')
 
         await clickAndSettle(stageHost.querySelector('button[aria-label="Link"]'))
         await actKey(stageHost.querySelector<HTMLButtonElement>('.helmx-md-link-popover button')!, 'Escape'); await settle()

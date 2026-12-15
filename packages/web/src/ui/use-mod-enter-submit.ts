@@ -8,7 +8,7 @@ export function useModEnterSubmit(open: boolean, canSubmit: () => boolean, submi
   submitRef.current = submit
 
   const tryShortcut = useCallback((event: KeyboardEvent, stopPropagation = false): boolean => {
-    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter' || isImeComposing(event) || !canSubmitRef.current()) return false
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key !== 'Enter' || isImeComposing(event) || !canSubmitRef.current()) return false
     event.preventDefault()
     if (stopPropagation) event.stopPropagation()
     submitRef.current()

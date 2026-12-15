@@ -595,6 +595,82 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     })
   })
 
+  test('code blocks support Mod+Enter, triple-Enter at end, boundary ArrowDown/ArrowUp, empty Backspace, Shift+Enter newline, and trailing canvas click escape', async () => {
+    const loader = preloadLoader()
+
+    // 1. Mod+Enter (without Shift) exits code block; Shift+Enter inserts a literal newline inside document code_block
+    await withStatefulEditor('```ts\nconst x = 1\n```', { variant: 'document', loader }, async ({ pm, ref, getVal, focus, ins }) => {
+      await focus('end')
+      assert.equal(ref.current!.getActiveState().codeBlock, true)
+      assert.ok((await actKey(pm, 'Enter', { shiftKey: true })).defaultPrevented)
+      assert.equal(ref.current!.getActiveState().codeBlock, true)
+      await ins('const y = 2')
+      assert.equal(getVal(), '```ts\nconst x = 1\nconst y = 2\n```')
+
+      assert.ok((await actKey(pm, 'Enter', { ctrlKey: true })).defaultPrevented)
+      assert.equal(ref.current!.getActiveState().codeBlock, false)
+      await ins('Below via Mod+Enter')
+      assert.equal(getVal(), '```ts\nconst x = 1\nconst y = 2\n```\n\nBelow via Mod+Enter')
+    })
+
+    // 2. Triple-Enter at end strips trailing blank lines & exits (middle-of-block Enter does NOT exit)
+    await withStatefulEditor('```ts\nconst a = 1\n```', { variant: 'document', loader }, async ({ pm, ref, getVal, focus, ins }) => {
+      await focus('end')
+      await actKey(pm, 'Enter'); assert.equal(ref.current!.getActiveState().codeBlock, true)
+      await actKey(pm, 'Enter'); assert.equal(ref.current!.getActiveState().codeBlock, true)
+      await actKey(pm, 'Enter'); assert.equal(ref.current!.getActiveState().codeBlock, false)
+      await ins('After triple enter')
+      assert.equal(getVal(), '```ts\nconst a = 1\n```\n\nAfter triple enter')
+    })
+    await withStatefulEditor('```ts\nconst a = 1\n\nconst b = 2\n```', { variant: 'document', loader }, async ({ pm, ref, focus }) => {
+      await focus('start')
+      await actKey(pm, 'Enter')
+      assert.equal(ref.current!.getActiveState().codeBlock, true)
+    })
+
+    // 3. Boundary ArrowDown (at end of trailing code block) & ArrowUp (at start of leading code block) insert adjacent paragraphs
+    await withStatefulEditor('```ts\nconst z = 1\n```', { variant: 'document', loader }, async ({ pm, ref, getVal, focus, ins }) => {
+      await focus('start')
+      // Not at end of code block: ArrowDown does NOT force-insert a trailing paragraph
+      assert.equal((await actKey(pm, 'ArrowDown')).defaultPrevented, false)
+      assert.equal(ref.current!.getActiveState().codeBlock, true)
+
+      // At offset 0 of leading code block: ArrowUp inserts a paragraph above
+      assert.ok((await actKey(pm, 'ArrowUp')).defaultPrevented)
+      assert.equal(ref.current!.getActiveState().codeBlock, false)
+      await ins('Above code')
+      assert.equal(getVal(), 'Above code\n\n```ts\nconst z = 1\n```')
+
+      // At very end of trailing code block: ArrowDown inserts a paragraph below
+      await focus('end')
+      assert.equal(ref.current!.getActiveState().codeBlock, true)
+      assert.ok((await actKey(pm, 'ArrowDown')).defaultPrevented)
+      assert.equal(ref.current!.getActiveState().codeBlock, false)
+      await ins('Below code')
+      assert.equal(getVal(), 'Above code\n\n```ts\nconst z = 1\n```\n\nBelow code')
+    })
+
+    // 4. Backspace inside an empty code block converts it back to a paragraph
+    await withStatefulEditor('```ts\n```', { variant: 'document', loader }, async ({ pm, ref, getVal, focus, ins }) => {
+      await focus('start')
+      assert.equal(ref.current!.getActiveState().codeBlock, true)
+      assert.ok((await actKey(pm, 'Backspace')).defaultPrevented)
+      assert.equal(ref.current!.getActiveState().codeBlock, false)
+      await ins('Plain text')
+      assert.equal(getVal(), 'Plain text')
+    })
+
+    // 5. Clicking blank surface below a trailing code block / collapsed preview appends a paragraph without expanding preview
+    await withMermaidEditor('Intro\n\n```mermaid\ngraph TD\n  A-->B\n```', { readySelector: '.test-mermaid-diagram', loader }, async ({ host, ref, getVal }) => {
+      assert.ok(q(host, '.helmx-md-codeblock-pre--collapsed') !== null)
+      await actClick(q(host, '.helmx-md-surface')!)
+      assert.equal(ref.current!.getActiveState().codeBlock, false)
+      assert.ok(q(host, '.helmx-md-codeblock-pre--collapsed') !== null)
+      await React.act(async () => { ref.current!.insertText('After diagram') })
+      assert.equal(getVal(), 'Intro\n\n```mermaid\ngraph TD\n  A-->B\n```\n\nAfter diagram')
+    })
+  })
+
   test('document / slash-command menu triggers strictly on standalone empty lines, ignores paths, and inserts complex blocks', async () => {
     const base = { textBeforeCursor: '/', textAfterCursor: '', hasSelection: false, isAtDocStart: false, isAtDocEnd: true, inStructuredBlock: false }
     for (const [patch, exp] of [[{}, ''], [{ textBeforeCursor: 'Intro\n/warn' }, 'warn'], [{ textBeforeCursor: 'Intro\n/表格' }, '表格'], [{ textBeforeCursor: '/root/code' }, null], [{ textBeforeCursor: 'check /api' }, null], [{ textBeforeCursor: '/table ' }, null], [{ textBeforeCursor: '/table', textAfterCursor: ' tail' }, null], [{ hasSelection: true }, null], [{ inStructuredBlock: true }, null]] as const) {

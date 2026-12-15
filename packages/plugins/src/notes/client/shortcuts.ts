@@ -5,8 +5,8 @@ import { isImeComposingEvent } from '@helmx/ui'
 
 export type NotesSingleKeyAction = 'new-note' | 'edit-note' | 'ask-ai' | 'note-history'
 export interface VisibilityOptions { checkInert?: boolean; checkVisibilityStyle?: boolean }
-export interface ModEnterKeyEventShape {
-  key: string; code?: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing?: boolean; keyCode?: number
+export interface EscapeKeyEventShape {
+  key: string; code?: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; repeat?: boolean; isComposing?: boolean; keyCode?: number
 }
 
 const BLOCKING_OVERLAY_SELECTOR = '[role="alertdialog"], [role="dialog"], [role="menu"], [role="listbox"], .helmx-popover-content, .helmx-dropdown-content, .helmx-select-popover'
@@ -80,10 +80,7 @@ export function resolveNotesSingleKeyAction(
   return null
 }
 
-export const isModEnterKey = (event: ModEnterKeyEventShape): boolean =>
-  !isImeComposingEvent(event) && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter'
-
-export const isPlainEscapeKey = (event: ModEnterKeyEventShape & { repeat?: boolean }): boolean =>
+export const isPlainEscapeKey = (event: EscapeKeyEventShape): boolean =>
   !event.repeat && !isImeComposingEvent(event) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === 'Escape'
 
 export function readActiveProseSelection(readerRoot: HTMLElement | null): string {

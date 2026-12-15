@@ -18,7 +18,7 @@ import { extractNoteAssetLinks, removeAssetReferencesFromMarkdown, type Uploaded
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteLinkCompleter, type NoteLinkCompleterAnchorRect, type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import { NOTES_DEFAULT_VAULT_ID, buildClientNoteMarkdownLink, getNoteBasenameTitle } from './models.ts'
-import { isModEnterKey, isPlainEscapeKey } from './shortcuts.ts'
+import { isPlainEscapeKey } from './shortcuts.ts'
 
 export interface NoteWysiwygEditorProps {
   vaultId?: string
@@ -346,10 +346,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
         focusAtEnd(titleInputRef.current)
         return true
       }
-      if (isModEnterKey(event)) {
-        event.preventDefault(); event.stopPropagation(); latestRef.current.props.onCompleteEdit?.()
-        return true
-      }
       if (handleEscapeDismissOrComplete(event)) return true
     },
     [handleEscapeDismissOrComplete],
@@ -358,12 +354,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const handleTitleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
-      if (isModEnterKey(event)) {
-        event.preventDefault(); event.stopPropagation()
-        skipNextTitleBlurCommitRef.current = true
-        latestRef.current.props.onCompleteEdit?.()
-        return
-      }
       if (handleEscapeDismissOrComplete(toEscapeEventLike(event))) {
         skipNextTitleBlurCommitRef.current = true
         return
@@ -407,10 +397,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const handleContainerKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>): void => {
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
-      if (isModEnterKey(event)) {
-        event.preventDefault(); event.stopPropagation(); latestRef.current.props.onCompleteEdit?.()
-        return
-      }
       handleEscapeDismissOrComplete(toEscapeEventLike(event))
     },
     [handleEscapeDismissOrComplete],

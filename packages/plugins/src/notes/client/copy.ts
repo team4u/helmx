@@ -2,7 +2,7 @@
  * Bilingual (`en` + `zh-CN`) display copy for `builtin:notes` (`NotesLibraryScreen` & editor).
  */
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
-import { formatShortcutDisplay, resolveLocalizedText } from '@helmx/ui'
+import { resolveLocalizedText } from '@helmx/ui'
 
 export const NOTES_COPY = {
   screenTitle: { en: 'Notes Library', 'zh-CN': '笔记库' },
@@ -207,10 +207,8 @@ export const notesAssetDownloadFailed = (err: unknown, locale: HelmxLocale): str
   loc(locale, `Failed to download attachment: ${errMsg(err)}`, `附件下载失败：${errMsg(err)}`)
 export const notesNewNoteShortcutTitle = (locale: HelmxLocale): string => loc(locale, 'New Note (N)', '新建笔记 (N)')
 export const notesEditShortcutTitle = (locale: HelmxLocale): string => loc(locale, 'Edit (E)', '编辑 (E)')
-export const notesDoneShortcutTitle = (locale: HelmxLocale): string => {
-  const s = formatShortcutDisplay('Mod+Enter')
-  return loc(locale, `Save and return to reading (Esc / ${s})`, `保存并返回阅读模式 (Esc / ${s})`)
-}
+export const notesDoneShortcutTitle = (locale: HelmxLocale): string =>
+  loc(locale, 'Save and return to reading (Esc)', '保存并返回阅读模式 (Esc)')
 export const notesFolderActionsAria = (name: string, locale: HelmxLocale): string => loc(locale, `Folder actions for ${name}`, `目录「${name}」操作`)
 export const notesNoteActionsAria = (title: string, locale: HelmxLocale): string => loc(locale, `Note actions for ${title}`, `笔记「${title}」操作`)
 export const notesFolderCreatedNotice = (folderPath: string, locale: HelmxLocale): string => loc(locale, `Created folder "${folderPath}"`, `已创建目录「${folderPath}」`)

@@ -206,6 +206,7 @@ export interface MarkdownWysiwygEditorInstance {
   insertText: (fragment: string) => void
   replaceAllPlainText: (text: string) => void
   focus: (pos?: 'start' | 'end') => void
+  focusTrailingParagraph: () => boolean
   focusAtPoint: (point: MarkdownEditorFocusPoint, options?: MarkdownEditorFocusPointOptions) => boolean
   getActiveState: () => MarkdownEditorActiveState
   getMarkdown: () => string

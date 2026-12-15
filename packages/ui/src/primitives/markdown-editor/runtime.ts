@@ -456,7 +456,7 @@ function createNoopDestroyedInstance(initialMarkdown: string): MarkdownWysiwygEd
     setHighlightTemplateSlots: noop, setCodeBlockLabels: noop, refreshCodeBlockPreviews: noop,
     setControlAttributes: noop, setMarkdown: noop, applyMarkdownEdit: noop,
     getCursorContext: () => EMPTY_CURSOR_CONTEXT, replaceBeforeCursor: noop, insertText: noop,
-    replaceAllPlainText: noop, focus: noop, focusAtPoint: retFalse,
+    replaceAllPlainText: noop, focus: noop, focusTrailingParagraph: retFalse, focusAtPoint: retFalse,
     getActiveState: () => EMPTY_ACTIVE_STATE, getMarkdown: () => initialMarkdown, destroy: noop,
   }
 }
@@ -598,14 +598,38 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
     props: { decorations: (state) => FIND_DECORATION_PLUGIN_KEY.getState(state)?.decorations ?? DecorationSet.empty },
   }))
 
-  const exitCodeBlockInView = (view: EditorView): boolean => {
+  const exitCodeBlockInView = (view: EditorView, stripTrailingChars = 0): boolean => {
     if (!editable) return false
     const codeDepth = findEnclosingNodeDepth(view.state, 'code_block')
     const paraType = view.state.schema.nodes.paragraph
     if (codeDepth === -1 || !paraType) return false
-    const afterPos = view.state.selection.$from.after(codeDepth)
-    const tr = view.state.tr.insert(afterPos, paraType.create())
+    const { $from } = view.state.selection
+    const parent = $from.node(codeDepth - 1)
+    const insertIndex = $from.indexAfter(codeDepth - 1)
+    if (!parent.canReplaceWith(insertIndex, insertIndex, paraType)) return false
+    let tr = view.state.tr
+    if (stripTrailingChars > 0) {
+      const endPos = $from.end(codeDepth)
+      tr = tr.delete(Math.max($from.start(codeDepth), endPos - stripTrailingChars), endPos)
+    }
+    const afterPos = tr.mapping.map($from.after(codeDepth))
+    tr = tr.insert(afterPos, paraType.create())
     view.dispatch(tr.setSelection(TextSelection.create(tr.doc, afterPos + 1)).scrollIntoView())
+    return true
+  }
+
+  const insertParagraphBeforeCodeBlockInView = (view: EditorView): boolean => {
+    if (!editable) return false
+    const codeDepth = findEnclosingNodeDepth(view.state, 'code_block')
+    const paraType = view.state.schema.nodes.paragraph
+    if (codeDepth === -1 || !paraType) return false
+    const { $from } = view.state.selection
+    const parent = $from.node(codeDepth - 1)
+    const insertIndex = $from.index(codeDepth - 1)
+    if (!parent.canReplaceWith(insertIndex, insertIndex, paraType)) return false
+    const beforePos = $from.before(codeDepth)
+    const tr = view.state.tr.insert(beforePos, paraType.create())
+    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, beforePos + 1)).scrollIntoView())
     return true
   }
 
@@ -735,18 +759,54 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
             if (rect.bottom === rect.map.height && rect.right === rect.map.width && liveInstance.addTableRowAfter()) return consumeKey(event)
           } catch { /* ignore */ }
         }
-        if (editable && isStrictModModifier(event) && event.shiftKey && !event.altKey) {
-          if (findEnclosingNodeDepth(view.state, 'code_block') !== -1) {
-            if (event.key === 'Enter' && exitCodeBlockInView(view)) return consumeKey(event)
-          } else {
-            if (keyLower === 'k' && options.onRequestLinkPopover && options.onRequestLinkPopover() !== false) return consumeKey(event)
-            if (event.key === 'Enter' && toggleTaskItemCheckedInView(view)) return consumeKey(event)
+        const codeDepth = editable ? findEnclosingNodeDepth(view.state, 'code_block') : -1
+        if (codeDepth !== -1) {
+          if (isStrictModModifier(event) && !event.altKey && event.key === 'Enter' && exitCodeBlockInView(view)) {
+            return consumeKey(event)
           }
+          // Milkdown's hardbreak filter drops Shift+Enter transactions inside code_block; insert a literal newline instead.
+          if (!hasMod && event.shiftKey && event.key === 'Enter') {
+            view.dispatch(view.state.tr.insertText('\n').scrollIntoView())
+            return consumeKey(event)
+          }
+          if (!hasMod && !event.shiftKey && view.state.selection.empty) {
+            const { $from } = view.state.selection
+            if (
+              event.key === 'Enter' &&
+              $from.parentOffset === $from.parent.content.size &&
+              $from.parent.textContent.endsWith('\n\n') &&
+              exitCodeBlockInView(view, 2)
+            ) {
+              return consumeKey(event)
+            }
+            if (
+              event.key === 'ArrowDown' &&
+              $from.parentOffset === $from.parent.content.size &&
+              Selection.findFrom(view.state.doc.resolve($from.after(codeDepth)), 1, true) === null &&
+              exitCodeBlockInView(view)
+            ) {
+              return consumeKey(event)
+            }
+            if (
+              event.key === 'ArrowUp' &&
+              $from.parentOffset === 0 &&
+              Selection.findFrom(view.state.doc.resolve($from.before(codeDepth)), -1, true) === null &&
+              insertParagraphBeforeCodeBlockInView(view)
+            ) {
+              return consumeKey(event)
+            }
+            if (event.key === 'Backspace' && $from.parent.content.size === 0) {
+              const paraType = view.state.schema.nodes.paragraph
+              if (paraType && setBlockType(paraType)(view.state, view.dispatch)) return consumeKey(event)
+            }
+          }
+        } else if (editable && isStrictModModifier(event) && event.shiftKey && !event.altKey) {
+          if (keyLower === 'k' && options.onRequestLinkPopover && options.onRequestLinkPopover() !== false) return consumeKey(event)
+          if (event.key === 'Enter' && toggleTaskItemCheckedInView(view)) return consumeKey(event)
         }
-        if (hardBreakStyle === 'newline' && event.key === 'Enter' && event.shiftKey && !hasMod) {
+        if (editable && hardBreakStyle === 'newline' && event.key === 'Enter' && event.shiftKey && !hasMod) {
           event.preventDefault()
-          if (findEnclosingNodeDepth(view.state, 'code_block') !== -1) view.dispatch(view.state.tr.insertText('\n').scrollIntoView())
-          else if (view.state.schema.nodes.hardbreak) view.dispatch(view.state.tr.replaceSelectionWith(view.state.schema.nodes.hardbreak.create({ isInline: true }), true).scrollIntoView())
+          if (view.state.schema.nodes.hardbreak) view.dispatch(view.state.tr.replaceSelectionWith(view.state.schema.nodes.hardbreak.create({ isInline: true }), true).scrollIntoView())
           return true
         }
         return false
@@ -1198,6 +1258,23 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
         for (const c of activeCodeBlockControllers) c.syncSelection(view.state)
         view.focus()
       }),
+      focusTrailingParagraph: () => {
+        if (destroyed || !editor || !editable) return false
+        let handled = false
+        withView((view) => {
+          const { doc, schema } = view.state
+          const last = doc.lastChild
+          const paraType = schema.nodes.paragraph
+          if (!paraType || !last || (last.type.name !== 'code_block' && last.type.name !== 'table' && last.type.name !== 'hr')) return
+          const endPos = doc.content.size
+          const tr = view.state.tr.insert(endPos, paraType.create())
+          view.dispatch(tr.setSelection(TextSelection.create(tr.doc, endPos + 1)).scrollIntoView())
+          view.focus()
+          handled = true
+        })
+        if (handled) emitSelectionAndCursor()
+        return handled
+      },
       focusAtPoint: (point: MarkdownEditorFocusPoint, focusOptions?: MarkdownEditorFocusPointOptions) => {
         if (destroyed || !editor) return false
         let focused = false
