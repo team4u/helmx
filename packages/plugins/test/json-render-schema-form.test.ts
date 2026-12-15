@@ -227,16 +227,20 @@ test('SchemaForm: validation blocks invalid submit, highlights errors, and dispa
   assert.equal(tagInput.value, '')
 })
 
-test('SchemaForm: invalid / non-object / empty-field schemas render explicit error callout (en & zh-CN) and stay hook-safe on dynamic load', (t) => {
+test('SchemaForm: missing schema is caught by the shared contract; malformed schema keeps the component diagnostic (en & zh-CN)', (t) => {
   const { container, root } = mountRoot(t)
-  // A missing `schema` is a contract-level `required_prop_missing` (#283): the root degrades as a whole before the
-  // component's own diagnostic can render. Structurally invalid (present but wrong-typed / empty) schemas still reach
-  // SchemaForm, which explains the problem in place with its own copy.
-  // An *absent* schema is `required_prop_missing` (whole-card degradation); a present-but-wrong value such as
-  // `null` is `invalid_prop_type`, which #283 leaves to the component's own diagnostic.
+  // A *missing* required `schema` is diagnosed by the shared contract (more precise: it names the property and
+  // the JSON path), so the root degrades before the component renders. Still explicit — never silent.
   const absent = normalizeSpec({ component: 'SchemaForm' })
-  assert.ok(absent.degraded && /requires "schema"/.test(String(absent.root?.props['reason'])), 'contract degrades a SchemaForm without a schema')
+  assert.equal(absent.degraded, true, 'an absent schema degrades the root')
+  assert.match(String(absent.root!.props['reason']), /requires "schema"/)
+  assert.match(String(absent.root!.props['reason']), /\/schema/)
+  const undef = normalizeSpec({ component: 'SchemaForm', schema: undefined })
+  assert.equal(undef.degraded, true, 'schema: undefined is treated as missing')
+  assert.match(String(undef.root!.props['reason']), /requires "schema"/)
+  // A *present but malformed* schema keeps SchemaForm's own, more specific diagnostic.
   const badSpecs: Array<[unknown, RegExp, RegExp]> = [
+    // `null` is a *present* (malformed) value, so the component diagnostic keeps it rather than the contract.
     [null, /type: &quot;object&quot;/, /type 必须为 &quot;object&quot;/],
     [{ type: 'array', items: { type: 'string' } }, /type: &quot;object&quot;/, /type 必须为 &quot;object&quot;/],
     [{ type: 'object' }, /no supported fields/, /未在 properties 中声明任何受支持字段/],
@@ -244,6 +248,7 @@ test('SchemaForm: invalid / non-object / empty-field schemas render explicit err
   ]
   for (const [schema, expectEn, expectZh] of badSpecs) {
     const norm = normalizeSpec({ component: 'SchemaForm', schema })
+    assert.equal(norm.degraded, false, 'a malformed (present) schema is diagnosed by the component, not degraded by the contract')
     assert.match(ReactDOMServer.renderToString(React.createElement(SpecNodeList, { nodes: [norm.root!], ctx: makeCtx({ locale: 'en' }) })), expectEn)
     assert.match(ReactDOMServer.renderToString(React.createElement(SpecNodeList, { nodes: [norm.root!], ctx: makeCtx({ locale: 'zh-CN' }) })), expectZh)
   }

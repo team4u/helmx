@@ -1,5 +1,5 @@
 /** builtin:json-render client component: safe JSON card rendering for ```ui chat code blocks. */
-import { useCallback, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import './styles.css'
 import { Callout, IconButton, Tooltip, ViewBoundary } from '@helmx/ui'
 import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
@@ -106,7 +106,10 @@ function JsonCardEntry({ spec, code, language, conversationId, chrome, readOnlyP
   const isPinned = pinned.isPinned(cardId)
   // No conversation scope means the pin could not persist; hide the control instead of failing silently (#111-2).
   const canPin = conversationId !== undefined
-  const refresh = useRefreshControl(cardId)
+  // The runtime card is mounted only for a valid root; a degraded / empty root renders a Callout instead
+  // and must not keep a Refresh control published by the *previous* spec (#275).
+  const cardMounted = normalized.root !== null && !isDegradedNode(normalized.root)
+  const refresh = useRefreshControl(cardMounted)
   const onTogglePin = useCallback(() => {
     if (isPinned) { pinned.unpin(cardId); return }
     pinned.pin({ id: cardId, title: derivePinnedTitle(spec, language || 'ui'), code, params: latestStateRef.current, bindKeys })
@@ -116,22 +119,17 @@ function JsonCardEntry({ spec, code, language, conversationId, chrome, readOnlyP
   let body: ReactNode
   if (normalized.root === null) {
     body = null
-  } else if (isDegradedNode(normalized.root)) {
+  } else if (!cardMounted) {
     const reason = typeof normalized.root.props['reason'] === 'string' ? normalized.root.props['reason'] : shellTr(locale, 'unknownReason')
     body = <Callout tone="warn" title={shellTr(locale, 'invalidSpecTitle')}><span>{reason}</span></Callout>
   } else {
     body = (
-      // `key={cardId}` remounts the runtime per card identity: a different spec in the same host slot must not
-      // inherit the previous card's `$state`/`$result`/refresh handle (a degraded follow-up card never publishes
-      // a fresh refresh state, so the stale toolbar button would otherwise stay clickable).
       <JsonCardView
-        key={cardId}
         spec={spec} code={code} conversationId={conversationId} chrome="embedded" readOnlyPreview={readOnlyPreview}
         onRefreshStateChange={refresh.setRuntimeState} refreshHandleRef={refresh.handleRef} onStateChange={onStateChange}
       />
     )
   }
-
 
   return (
     <CardShell
@@ -144,22 +142,33 @@ function JsonCardEntry({ spec, code, language, conversationId, chrome, readOnlyP
   )
 }
 
-/** Bridges the runtime's `onRefreshStateChange` + `refreshHandleRef` into one toolbar control. */
-function useRefreshControl(cardId: string): {
-  setRuntimeState: (state: CardRefreshState) => void
-  handleRef: MutableRefObject<(() => Promise<boolean>) | null>
-  control: RefreshControl | null
-} {
-  // Published state is tagged with the card it came from: the runtime only publishes while mounted, so a degraded
-  // or otherwise unmounted follow-up card never publishes a fresh state. Deriving the control from the *current*
-  // card id (instead of resetting in an effect) drops a stale `available: true` without racing the runtime's own
-  // publish effect, and the keyed `JsonCardView` gives each card its own `$state`/`$result`/handle.
-  const [published, setPublished] = useState<{ cardId: string; state: CardRefreshState } | null>(null)
+/**
+ * Bridges the runtime's `onRefreshStateChange` + `refreshHandleRef` into one toolbar control.
+ * `active` is false whenever the runtime card is not mounted (degraded / empty root, spec switch): the
+ * runtime never reports on unmount, so the previous spec's state and handle are discarded here instead
+ * of leaking a stale Refresh button into the next card (#275).
+ */
+function useRefreshControl(active: boolean): { setRuntimeState: (state: CardRefreshState) => void; handleRef: MutableRefObject<(() => Promise<boolean>) | null>; control: RefreshControl | null } {
+  const [runtimeState, setRuntimeStateInner] = useState<CardRefreshState | null>(null)
   const handleRef = useRef<(() => Promise<boolean>) | null>(null)
-  const setRuntimeState = useCallback((state: CardRefreshState) => { setPublished({ cardId, state }) }, [cardId])
+  // Track `active` during render so child effects (which run before this component's effects) already see
+  // the current value; the effect below only performs the reset side effects on the false edge.
+  const prevActiveRef = useRef(active)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  useEffect(() => {
+    if (active === prevActiveRef.current) return
+    const wasActive = prevActiveRef.current
+    prevActiveRef.current = active
+    if (active || !wasActive) return
+    // Card left the render path: drop its published state and imperative handle so nothing from the
+    // previous spec can be clicked or observed by the next card.
+    handleRef.current = null
+    setRuntimeStateInner(null)
+  }, [active])
+  const setRuntimeState = useCallback((state: CardRefreshState) => { if (activeRef.current) setRuntimeStateInner(state) }, [])
   const onRefresh = useCallback(() => { void handleRef.current?.() }, [])
-  const runtimeState = published !== null && published.cardId === cardId ? published.state : null
-  const control: RefreshControl | null = runtimeState !== null && runtimeState.available
+  const control: RefreshControl | null = active && runtimeState !== null && runtimeState.available
     ? { ...runtimeState, onRefresh }
     : null
   return { setRuntimeState, handleRef, control }

@@ -306,14 +306,54 @@ test('refresh: button appears only for a root refresh directive (helmx:action + 
   assert.ok(container.textContent?.includes('total=7'), 'the host result replaces the snapshot in place')
   assert.equal(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') !== null, true, 'refresh stays available for another explicit click')
 
-  // A spec without `refresh` (or with an invalid one) never shows the button. The follow-up card is degraded at the
-  // root (send-based `refresh` is a contract error), so no runtime is mounted to publish a fresh state: the shell
-  // must drop the previous card's refresh control instead of leaving its button/handle behind.
-  const noRefresh = JSON.stringify({ component: 'Text', text: 'x', refresh: { type: 'helmx:send', text: 'nope' } })
+  // A spec whose root declares no `refresh` never shows the button. (An *invalid* root `refresh` is a
+  // different case: whether normalisation degrades the card or only that capability is @schema's call, so
+  // the "no button" guarantee for it lives in the dedicated spec-switch test below, written resolution-agnostic.)
+  const noRefresh = JSON.stringify({ component: 'Text', text: 'plain card' })
   renderCodeBlock(root, { language: 'ui', code: noRefresh }, 42, uiStore, actions)
-  assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') === null, 'send-based refresh is rejected (#38): no button')
-  for (const b of container.querySelectorAll<HTMLButtonElement>('.jr-shell-toolbar button')) await React.act(async () => { b.click() })
-  assert.deepEqual(actions.map((a) => a.actionId), ['quota'], 'no toolbar action on the degraded follow-up card reaches the previous card\'s refresh handle')
+  assert.ok(container.querySelector('.jr-card-wrap') !== null, 'a spec without refresh still renders the card')
+  assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') === null, 'no refresh declaration: no button')
+})
+
+test('refresh control is discarded when the card degrades (spec switch): no stale button, no stale handle', async (t) => {
+  const local = makeMemoryStorage()
+  const uiStore = new HelmxUi.UiStateStore({ localStorage: local, sessionStorage: makeMemoryStorage(), autoBindUnload: false })
+  const { container, root } = mountRoot(t)
+  const actions: typeof actionCalls = []
+  const withRefresh = JSON.stringify({
+    component: 'Stack', title: 'Quota',
+    refresh: { type: 'helmx:action', pluginId: 'builtin:nodes', actionId: 'quota', input: { node: 'local' }, resultKey: 'quota' },
+    children: [{ component: 'Text', text: 'x' }],
+  })
+  renderCodeBlock(root, { language: 'ui', code: withRefresh }, 42, uiStore, actions)
+  assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') !== null, 'refresh shown for the valid spec')
+
+  // Same mounted instance, now a root whose `refresh` is invalid (#38: send is not a refresh directive).
+  // Whether @schema degrades the whole root or only the capability is its call (#276); this test is written
+  // resolution-agnostic and pins only the shell's own invariants: no stale control, an honest diagnostic.
+  const invalidRefresh = JSON.stringify({ component: 'Text', text: 'x', refresh: { type: 'helmx:send', text: 'nope' } })
+  renderCodeBlock(root, { language: 'ui', code: invalidRefresh }, 42, uiStore, actions)
+  assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') === null, 'no stale refresh button from the previous spec (#275)')
+  const diagnosed = container.querySelector('.callout-warn') !== null
+  const bodyShown = container.querySelector('.jr-card-wrap') !== null
+  assert.ok(diagnosed || bodyShown, 'the invalid refresh yields either a diagnostic callout or a normally rendered card body')
+  if (bodyShown) {
+    // Capability-only degradation: the card renders and the problem is surfaced inline, never silently dropped.
+    assert.ok(diagnosed, 'a rendered card with an invalid refresh must still surface the diagnostic inline (no silent degradation)')
+  }
+
+  // Degraded -> valid again re-publishes a fresh control bound to the *new* card's handle.
+  const withRefresh2 = JSON.stringify({
+    component: 'Stack', title: 'Quota 2',
+    refresh: { type: 'helmx:action', pluginId: 'builtin:nodes', actionId: 'quota2', input: { node: 'local' }, resultKey: 'quota' },
+    children: [{ component: 'Text', text: 'y' }],
+  })
+  renderCodeBlock(root, { language: 'ui', code: withRefresh2 }, 42, uiStore, actions)
+  const btn = container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') as HTMLButtonElement | null
+  assert.ok(btn !== null, 'refresh re-published for the new valid card')
+  await React.act(async () => { btn!.click() })
+  await React.act(async () => { await Promise.resolve() })
+  assert.deepEqual(actions.map((a) => a.actionId), ['quota2'], 'the re-published control dispatches the new card action, never the stale one')
 })
 
 test('pin persists only $state keys the spec binds to a control; state:set derivations, secrets, $data and $result never persist', async (t) => {
