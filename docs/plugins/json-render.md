@@ -122,7 +122,7 @@
       "columns": [
         { "key": "nodeId", "label": "节点", "monospace": true },
         { "key": "status", "label": "状态", "badge": true },
-        { "key": "diskFreeGb", "label": "剩余磁盘", "format": "number", "unit": "GB" }
+        { "key": "diskFreeGb", "label": "剩余磁盘", "format": "number", "suffix": " GB" }
       ]
     }
   ]

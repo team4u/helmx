@@ -102,7 +102,7 @@ Every example below passes `builtin:json-render.validate_spec`. Replace data wit
       "columns": [
         { "key": "nodeId", "label": "Node", "monospace": true },
         { "key": "status", "label": "Status", "badge": true },
-        { "key": "diskFreeGb", "label": "Disk free", "format": "number", "unit": "GB" }
+        { "key": "diskFreeGb", "label": "Disk free", "format": "number", "suffix": " GB" }
       ] }
   ]
 }

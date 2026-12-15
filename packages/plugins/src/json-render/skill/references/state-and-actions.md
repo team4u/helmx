@@ -46,7 +46,7 @@ The value of an `action` field is exactly one directive object (not an array):
 3. **Send input**: `{ "type": "helmx:send", "target": "current", "text": "...", "whenBusy?": "steer" | "followUp" | "reject" }` (submitted with human origin). Omit `target` or write `"current"` for the current conversation. An explicit `target` expression that evaluates to nothing is an error -- it never falls back to the current conversation.
 4. **Set state**: `{ "type": "state:set", "key": "<name>", "value": <any | expression> }`. `value` is evaluated in the current scope; a whole-expression string (`"{$category}"`) keeps the raw type.
 5. **Reset state**: `{ "type": "state:reset", "key?": "<name>" }`. With `key` resets that key to its initial value from `state`; without it resets the whole `$state` object.
-6. **Export data**: `{ "type": "data:export", "data": <array|object | expression>, "format": "csv" | "json" | "markdown", "filename?": "..." }`. Builds the file in the browser from `data` (CSV cells starting with `= + - @` are neutralized; `filename` is sanitized). Nothing is sent to the server.
+6. **Export data**: `{ "type": "data:export", "data": <rows | object | { columns, rows } | expression>, "format": "csv" | "json" | "markdown", "filename?", "title?", "columns?": ["key" | { key, label?, format?, decimals? }] }`. Builds the file in the browser: CSV is RFC 4180 with formula-injection neutralization (cells starting with `=`, `+`, `-`, `@`, TAB, or CR get a leading `'` -- negative amounts included, on purpose), `filename` is sanitized to a safe ASCII name, `format` in `columns` uses the same closed set as on-screen rendering. Caps: 200000 cells, 10000 chars per cell (truncated with `...`), 4 MiB per export -- over the cap is an explicit export error. Nothing is sent to the server.
 
 Local directives (`state:set`, `state:reset`, `data:export`) are handled by the card runtime without a host round trip. If one button must both refresh and change state, use the root `refresh` declaration plus a `bind` control; do not try to chain directives.
 
@@ -56,11 +56,13 @@ Local directives (`state:set`, `state:reset`, `data:export`) are handled by the 
 - Only own properties are read (`__proto__`/`constructor`/`prototype` never resolve).
 - Whole-value expressions keep the JSON type; expressions inside longer strings interpolate as text (objects/arrays as JSON).
 - Missing paths resolve to `undefined` (displayed as `--`), never as an error.
-- Comparison happens in the consuming prop: `Table.filter` compares `row[field] === value`; `visible` requires a boolean result. Produce computed numbers through action results, not in-expression arithmetic.
+- Computed values are objects, not string syntax: `{ "$ref": "$state.x" }` references, `{ "value": ..., "default": ... }` falls back only on `undefined`/`null` (never on `0`/`false`/`""`), `{ "op": "add|sub|mul|div|mod|min|max|clamp|abs|round", "args": [...] }` arithmetic (division by zero or non-numeric input is an explicit error), `{ "data", "op": "sum|avg|count|min|max", "field?", "where?", "empty?" }` aggregates over rows, and `{ "data", "where", "select?", "limit?" }` filters rows. `where` sees each row as `$row`/`$item`.
+- `visible` accepts a boolean, a path expression, or a condition object (`{ "op": "eq|ne|gt|gte|lt|lte|in|notIn|contains|isEmpty|notEmpty", "left", "right", "not"? }`, composable with `and` / `or` / `not`). Invalid shapes raise a visible error, never a silent `false`. Expression budgets: depth 8, 128 nodes, 20000 aggregate rows.
+- `Table.filter` compares `row[field] === value`; a `value` of `null`/`undefined`, `'*'`, or `allValue` disables the filter.
 
 ## Formats
 
-`format` on `MetricCard`, `Table` columns and summary rows, and charts: `number | currency | percent | date | bytes | duration | compact | text`, with optional `decimals` and `unit`. One shared implementation serves tables, charts, and metrics.
+`format` on `MetricCard`, `Table` columns and summary rows, charts, and export columns: `number | integer | currency | percent | date | datetime | bytes | duration | compact`, with optional `decimals`, `prefix`/`suffix`, and `currency` (ISO code). One shared implementation serves tables, charts, metrics, and exports; invalid or missing input renders a placeholder, never `NaN`.
 
 ## Error handling
 

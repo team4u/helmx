@@ -2,7 +2,7 @@
 
 Every primitive accepts these common props in addition to the ones listed below:
 
-- `visible`: `boolean` or an expression that evaluates to a boolean (e.g. `"{$state.showAdvanced}"`). `false` removes the node from the render tree; sibling nodes are unaffected.
+- `visible`: `boolean`, a path expression that must evaluate to a boolean (e.g. `"{$state.showAdvanced}"`), or a condition object such as `{ "op": "eq", "left": "{$state.source}", "right": "snapshot" }` (`and` / `or` / `not` compose; `eq|ne|gt|gte|lt|lte|in|notIn|contains|isEmpty|notEmpty` compare literals or `{ "$ref": "$state.x" }`; invalid shapes show a callout, never a silent `false`). `false` removes the node from the render tree; sibling nodes are unaffected.
 - Children arrays may mix nodes and plain strings (strings render as `Text` body).
 
 Expression values (`{$...}` / `/$...`) are accepted wherever a plain value is accepted unless marked "literal".
@@ -15,7 +15,7 @@ Expression values (`{$...}` / `/$...`) are accepted wherever a plain value is ac
 - `Badge`: `text`, `tone` (neutral|accent|ok|warn|err), `icon` (lucide icon name).
 - `Markdown`: `text` (standard Markdown rendering; no other props).
 - `MetricGrid`: `cols` (1..6), `children` (list of MetricCard). Wraps on narrow containers.
-- `MetricCard`: `label`, `value`, `hint`, `tone` (ok|warn|err|accent, default color when omitted), `format?` (see Formats).
+- `MetricCard`: `label`, `value` (string, number, boolean, or expression), `hint`, `tone` (ok|warn|err|accent, default color when omitted), `format?`, `decimals?`, `prefix?`/`suffix?` (see Formats).
 - `KeyValueList`: `items: [{ label, value }]`; `value` may be an expression and keeps its formatted type.
 - `Callout`: `tone` (info|warn|err|ok), `title`, `text`, `children`.
 - `Steps`: `items: [{ title, detail?, status? }]`, status is pending|running|done|failed.
@@ -53,7 +53,7 @@ All form controls accept `bind: "<key>"` to read/write `$state.<key>` (key: `^[A
 - Batch actions: `batchActions: [{ label, icon?, variant?, action }]` (up to 8) -- shown in a `BatchBar` (`N selected`) when at least one row is selected. Scope: `$selection: { keys, rows }` and `$rows` (= selected rows). Example: `{ type: "helmx:send", text: "Analyze these rows: {$selection.rows}" }`.
 - Pagination: `pagination?: { pageSize, pageSizeOptions?, showTotal? }` or `pagination: true` (pageSize 10). Without pagination, more than 500 rows renders an explicit callout and the first 500 rows only (never a silent cut).
 - Summary rows: `summary?: [{ key, agg: 'sum'|'avg'|'count'|'min'|'max', label?, format? }]` (tfoot; `format` inherits the column).
-- Cells: `format?` (see Formats) + `decimals?`; `badge?: true | { toneMap: { [value]: neutral|accent|ok|warn|err } }` (status badge; `true` infers ok/err/warn/pending semantics); `progress?: { max?, tone? }` (inline progress bar for numeric columns); `monospace?: true`; `align?` (numbers/dates default right-aligned with `tabular-nums`).
+- Cells: `format?` (see Formats) + `decimals?` and `prefix?`/`suffix?`; `badge?: true | { toneMap: { [value]: neutral|accent|ok|warn|err } }` (status badge; `true` infers ok/err/warn/pending semantics); `progress?: { max?, tone? }` (inline progress bar for numeric columns); `monospace?: true`; `align?` (numbers/dates default right-aligned with `tabular-nums`).
 - Row expansion: `expandable?: { render?: [{ key, label }] | NormalizedSpecNode[] }` -- `[{key,label}]` (up to 24 fields) renders nested row paths as a KeyValueList; spec nodes render via the normal tree with `$row` in scope (display nodes only, no actions, counted against the card node budget). Toggle button exposes `aria-expanded` and `Enter`/`Space`.
 - Export: `exportable?: boolean | ('csv'|'json'|'markdown')[]` (default csv+json+markdown) -- copies the **filtered and sorted** rows (all pages) via the shared copy menu; CSV neutralizes formula cells.
 - `rowActions?: [{ label, tone?: primary|danger, confirm?, action }]` -- per-row buttons (`xs`); `{$row.<field>}` is available inside `action`. Disabled in read-only previews.
@@ -65,7 +65,7 @@ Limits (from `table-model.ts`, shared with the validator): `MAX_TABLE_ROWS = 500
 
 All charts read numbers strictly: only finite numbers are values; `null`/`undefined`/non-numeric strings/`NaN`/`±Infinity` are empty (line breaks, bars/donut segments skipped and counted in the legend as `N empty`); zero is a real value and is drawn. Limits: `MAX_CHART_POINTS = 500` data rows and `MAX_CHART_SERIES = 12` per chart; exceeding either truncates with an explicit callout, never silently.
 
-- `LineChart`: `data: [{...}]`, `x: <field>`, `series: [{ field, label?, tone? }]`, `yMin?`/`yMax?`, `height?` (120..320, default 180), `showDots?` (default: on when <= 60 points), `showArea?`, `format?`, `onSelect?`, `title?`.
+- `LineChart`: `data: [{...}]`, `x: <field>`, `series: [{ field, label?, tone? }]`, `yMin?`/`yMax?`, `height?` (120..320, default 180), `showDots?` (default: on when <= 60 points), `showArea?`, `format?` (see Formats), `onSelect?`, `title?`.
 - `BarChart`: `data`, `x`, `series` (multiple series = grouped bars), `layout?` (auto|vertical|horizontal), `stacked?`, `yMax?`, `height?`, `format?`, `onSelect?`, `title?`.
 - `DonutChart`: `data`, `label: <field>`, `value: <field>`, `innerLabel?`/`innerValue?` (center text; may bind `{$state.x}`), `size?` (96..200, default 140), `format?`, `onSelect?`, `title?`.
 - `Sparkline`: `data` (array of objects or numbers), `value?: <field>` (omitted for number arrays), `tone?` (accent|ok|warn|err), `width?` (60..200, default 100), `height?` (20..60, default 28), `compare?: number` (dashed baseline).
@@ -85,8 +85,8 @@ Charts with `onSelect` are keyboard reachable (roving focus, `ArrowLeft`/`ArrowR
 
 ## Formats
 
-`format` on `MetricCard`, `Table` columns/summary, and charts: `number | currency | percent | date | bytes | duration | compact | text`, with optional `decimals` and (on `MetricCard`/`Table`) `unit`. One shared implementation is used everywhere.
+`format` on `MetricCard`, `Table` columns/summary, charts, and `data:export` is a closed set served by one implementation: `number | integer | currency | percent | date | datetime | bytes | duration | compact`, with optional `decimals`, `prefix`/`suffix`, and `currency` (ISO code; default symbol follows the locale). `percent` takes a fraction (`0.42` -> `42.0%`); `date` accepts epoch ms, ISO strings, or `YYYY-MM-DD` (local midnight); missing/invalid input renders the placeholder, never `NaN` or `Invalid Date`. Without `format`, values render as text (`undefined` -> placeholder, `null` -> `null`, objects as JSON).
 
 ## Spec limits (validator + renderer share one budget)
 
-`MAX_SPEC_DEPTH = 32` (Tabs/Accordion subtrees count), `MAX_SPEC_NODES = 1000`, `MAX_FLAT_ELEMENTS = 1000`, `MAX_LIST_ITEMS = 500` (options/items/actions), `MAX_SCHEMA_FIELDS = 64`, `MAX_STRING_CHARS = 20000`, `MAX_MARKDOWN_CHARS = 50000`, `MAX_PATH_SEGMENTS = 16`, `MAX_SPEC_BYTES = 524288` (512 KiB of raw JSON). Exceeding a limit produces an explicit issue or callout, never a silent cut.
+`MAX_SPEC_DEPTH = 32` (Tabs/Accordion subtrees count), `MAX_SPEC_NODES = 1000`, `MAX_FLAT_ELEMENTS = 1000`, `MAX_LIST_ITEMS = 500` (options/items/actions), `MAX_SCHEMA_FIELDS = 64`, `MAX_STRING_CHARS = 20000`, `MAX_MARKDOWN_CHARS = 50000`, `MAX_PATH_SEGMENTS = 16`, `MAX_SPEC_BYTES = 524288` (512 KiB of raw JSON); condition/aggregate expressions: `MAX_EXPR_DEPTH = 8`, `MAX_EXPR_NODES = 128`, `MAX_AGGREGATE_ROWS = 20000`; export: `MAX_EXPORT_CELLS = 200000`, `MAX_EXPORT_CELL_LENGTH = 10000`, `MAX_EXPORT_BYTES = 4194304` (4 MiB). Exceeding a limit produces an explicit issue, callout, or export error, never a silent cut.
