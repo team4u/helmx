@@ -13,6 +13,11 @@ const nodeBridgeUrl = pathToFileURL(path.join(rootDir, 'scripts/lib/vitest-node-
 const maxWorkers = resolveTestConcurrency(process.env.TEST_CONCURRENCY, os.availableParallelism())
 const forceIsolate = process.env.VITEST_FORCE_ISOLATE === '1'
 const usePrebuiltDist = process.env.VITEST_USE_DIST === '1'
+// DOM files spend much of their time waiting on timer flushes, so they share worker threads
+// alongside the Node fork pool instead of running after it. One worker or forced process
+// isolation keeps the single-pool behaviour.
+const domPool = forceIsolate || maxWorkers < 2 ? 'forks' : 'threads'
+const domThreads = Math.ceil(maxWorkers / 2)
 
 const ISOLATED_FILES = [
   'packages/node/test/node-cli-sigint.test.ts',
@@ -272,8 +277,8 @@ export default defineConfig({
   test: {
     ...sharedProjectTestConfig,
     // Root pool-level isolation governs Tinypool's `isolateWorkers` flag in Vitest 3.x:
-    // keeping it `false` by default lets `dom` and `node` reuse 8 warm fork processes (recycling
-    // cleanly between project groups), while `--force-process-isolation` flips everything back on.
+    // keeping it `false` by default lets files reuse warm workers (recycling cleanly between
+    // project groups), while `--force-process-isolation` flips everything back on.
     isolate: forceIsolate,
     teardownTimeout: 60_000,
     passWithNoTests: false,
@@ -282,6 +287,11 @@ export default defineConfig({
       sequencer: SlowFirstSequencer,
     },
     poolOptions: {
+      threads: {
+        isolate: false,
+        maxThreads: domThreads,
+        execArgv: ['--experimental-import-meta-resolve', `--import=${nodeBridgeUrl}`],
+      },
       forks: {
         isolate: forceIsolate,
         execArgv: [
@@ -322,6 +332,7 @@ export default defineConfig({
             path.join(rootDir, 'scripts/vitest-dom-setup.mjs'),
           ],
           name: 'dom',
+          pool: domPool,
           environment: 'node',
           include: DOM_GLOBS,
           exclude: ['**/node_modules/**', '**/dist/**', ...ISOLATED_FILES, ...NODE_ONLY_FRONTEND_FILES],

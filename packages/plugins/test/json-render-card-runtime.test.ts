@@ -5,11 +5,11 @@
  * 工作台 `initialState` 注入与 `onStateChange` 仅上报 `$state`。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { test } from 'vitest'
+import { afterAll, test } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { deferred } from '@helmx/test-kit'
@@ -39,7 +39,8 @@ g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
 g['IS_REACT_ACT_ENVIRONMENT'] = true
 
 const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = mkdtempSync(join(tmpdir(), 'helmx-jr-card-runtime-'))
+const cacheDir = await makeTempDir('helmx-jr-card-runtime-')
+afterAll(() => cleanupDir(cacheDir))
 interface CardViewProps {
   spec: Record<string, unknown>; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean
   initialState?: Record<string, unknown>; onStateChange?: (state: Record<string, unknown>) => void
@@ -58,7 +59,6 @@ const { JsonRenderCodeBlock } = await loadClientModule<{
   JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean }>
 }>('index.tsx', 'index.mjs')
 const { JsonCardView } = await loadClientModule<{ JsonCardView: React.ComponentType<CardViewProps> }>('card-view.tsx', 'card-view.mjs')
-process.on('exit', () => { try { rmSync(cacheDir, { recursive: true, force: true }) } catch { /* ignore */ } })
 
 /** `opts.intent` is forwarded by the host port (5th arg); captured so the refresh regression can assert it. */
 type ActionCall = { pluginId: string; actionId: string; input: unknown; conversationId?: number; opts?: { intent?: 'query' }; deferred: ReturnType<typeof deferred<unknown>> }

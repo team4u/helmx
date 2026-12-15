@@ -196,8 +196,8 @@ export async function startMockHub(
     if (!closing) {
       closing = new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))
-        // Proactively release keep-alive idle connections (e.g. undici fetch pools) so close() does not drag or hang.
-        server.closeIdleConnections?.()
+        // Aborted fetches may open a replacement socket without sending another request.
+        server.closeAllConnections()
       })
     }
     return closing

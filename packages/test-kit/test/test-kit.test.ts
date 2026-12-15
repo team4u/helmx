@@ -810,6 +810,11 @@ test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, an
   // Mutate DOM, storage, history, and baseline browser globals/descriptors
   document.title = 'mutated-title'
   document.body.innerHTML = '<div id="stale">stale</div>'
+  const selection = document.getSelection()!
+  const range = document.createRange()
+  range.selectNodeContents(document.getElementById('stale')!)
+  selection.addRange(range)
+  assert.equal(selection.toString(), 'stale')
   document.body.setAttribute('data-dirty', '1')
   document.head.innerHTML = '<style>.x{}</style>'
   document.documentElement.setAttribute('data-theme', 'dark')
@@ -836,6 +841,7 @@ test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, an
 
   resetHappyDom({ react: fakeReact })
 
+  assert.equal(selection.rangeCount, 0)
   assert.equal(document.title, '')
   assert.equal(document.body.innerHTML, '')
   assert.equal(document.body.hasAttribute('data-dirty'), false)

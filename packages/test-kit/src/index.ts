@@ -153,6 +153,8 @@ export function resetDomEnvironment(): void {
   if (typeof document === 'undefined') return
 
   ;(document.activeElement as HTMLElement | null)?.blur?.()
+  // happy-dom keeps ranges on detached nodes, which suppresses later click handlers.
+  document.getSelection?.()?.removeAllRanges()
   document.body.innerHTML = ''
   for (const attr of Array.from(document.body.attributes)) {
     document.body.removeAttribute(attr.name)

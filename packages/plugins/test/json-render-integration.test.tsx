@@ -5,11 +5,11 @@
  * `$row` / `$selection` 作用域派发、只读预览禁掉表格与表单的全部交互入口、危险动作先经 ConfirmDialog。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { test } from 'vitest'
+import { afterAll, test } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import './helpers/register-happy-dom.js'
 import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
@@ -32,14 +32,14 @@ g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
 g['IS_REACT_ACT_ENVIRONMENT'] = true
 
 const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = mkdtempSync(join(tmpdir(), 'helmx-jr-integration-'))
+const cacheDir = await makeTempDir('helmx-jr-integration-')
+afterAll(() => cleanupDir(cacheDir))
 const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'index.tsx', cacheDir)
 const modPath = join(cacheDir, 'index.mjs')
 writeFileSync(modPath, compiled.code, 'utf8')
 const { JsonRenderCodeBlock } = (await import(pathToFileURL(modPath).href)) as {
   JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; readOnlyPreview?: boolean }>
 }
-process.on('exit', () => { try { rmSync(cacheDir, { recursive: true, force: true }) } catch { /* ignore */ } })
 
 interface Dispatch { actionId: string; input: unknown; conversationId?: number; text?: string }
 

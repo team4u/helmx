@@ -358,7 +358,12 @@ describe('read-only provider connection probing (probeProviderConnection)', () =
 
       const bedrock = await probeProviderConnection({ providerId: 'amazon-bedrock', models: buildModels({ providers: [], apiKeys: () => ({ 'amazon-bedrock': 'dummy-bedrock-cred' }) }), stash })
       assert.deepEqual([bedrock.ok, bedrock.status, bedrock.reachable], [false, 'unsupported', false])
-    } finally { await new Promise<void>((r) => server.close(() => r())) }
+    } finally {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve())
+        server.closeAllConnections()
+      })
+    }
   })
 
   test('enforces timeout across auth & body-read stages, shrinks HTML/oversized error excerpts, and keeps dynamic providers read-only', async (t) => {

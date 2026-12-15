@@ -4,11 +4,11 @@
  * screen-reader tables, zh-CN / en copy, narrow-screen structures, theme-token only styling.
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { test } from 'vitest'
+import { afterAll, test } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import './helpers/register-happy-dom.js'
 import type { EvalScope } from '../src/json-render/client/evaluator.js'
@@ -41,8 +41,8 @@ g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
 g['IS_REACT_ACT_ENVIRONMENT'] = true
 
 const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = mkdtempSync(join(tmpdir(), 'helmx-jr-charts-'))
-process.on('exit', () => { try { rmSync(cacheDir, { recursive: true, force: true }) } catch { /* ignore */ } })
+const cacheDir = await makeTempDir('helmx-jr-charts-')
+afterAll(() => cleanupDir(cacheDir))
 
 async function loadBundle<T>(entry: string, outName: string): Promise<T> {
   const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, entry, cacheDir)

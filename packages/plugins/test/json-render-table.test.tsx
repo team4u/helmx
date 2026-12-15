@@ -5,11 +5,11 @@
  * DOM 值断言一律用 assert.ok，避免 util.inspect 遍历 DOM（hygiene 红线 #238）。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { test, type TestContext } from 'vitest'
+import { afterAll, test, type TestContext } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
@@ -35,13 +35,13 @@ g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
 g['IS_REACT_ACT_ENVIRONMENT'] = true
 
 const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = mkdtempSync(join(tmpdir(), 'helmx-jr-table-'))
+const cacheDir = await makeTempDir('helmx-jr-table-')
+afterAll(() => cleanupDir(cacheDir))
 const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'table.tsx', cacheDir)
 const modPath = join(cacheDir, 'table.mjs')
 writeFileSync(modPath, compiled.code, 'utf8')
 interface TableImplProps { node: NormalizedSpecNode; ctx: Record<string, unknown> }
 const tableMod = (await import(pathToFileURL(modPath).href)) as { TableImpl: React.ComponentType<TableImplProps> }
-process.on('exit', () => { try { rmSync(cacheDir, { recursive: true, force: true }) } catch { /* ignore */ } })
 
 interface Dispatch { raw: unknown; scope: EvalScope; key: string }
 interface CtxOptions {

@@ -5,11 +5,11 @@
  * via `params.entryId`, and "Save parameters" persisting only safe scalars.
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
+import { writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { test } from 'vitest'
+import { afterAll, test } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { makeConversationSummary } from '@helmx/test-kit'
@@ -37,8 +37,8 @@ g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
 g['IS_REACT_ACT_ENVIRONMENT'] = true
 
 const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = mkdtempSync(join(tmpdir(), 'helmx-jr-workspace-'))
-process.on('exit', () => { try { rmSync(cacheDir, { recursive: true, force: true }) } catch { /* ignore */ } })
+const cacheDir = await makeTempDir('helmx-jr-workspace-')
+afterAll(() => cleanupDir(cacheDir))
 const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'workspace/workbench.tsx', cacheDir)
 const modPath = join(cacheDir, 'workbench.mjs')
 writeFileSync(modPath, compiled.code, 'utf8')
@@ -50,8 +50,7 @@ const { JsonRenderWorkbenchPanel } = (await import(pathToFileURL(modPath).href))
 test('workbench panel and chat entry compile inside the plugin containment boundary (production client bundle)', async (t) => {
   // The host compiles every declared client module through the same containment plugin; a `../` escape
   // or an undeclared npm import would take the whole plugin offline at runtime, so pin it here.
-  const cacheDir2 = mkdtempSync(join(tmpdir(), 'helmx-jr-workspace-contain-'))
-  t.onTestFinished(() => { rmSync(cacheDir2, { recursive: true, force: true }) })
+  const cacheDir2 = useTempDir(t, 'helmx-jr-workspace-contain-')
   const { compilePluginClientModule } = await import('@helmx/plugin-build')
   for (const entry of ['index.tsx', 'workspace/workbench.tsx']) {
     const built = await compilePluginClientModule('builtin:json-render', clientRoot, entry, cacheDir2)
