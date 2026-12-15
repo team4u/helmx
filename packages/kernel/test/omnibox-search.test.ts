@@ -282,8 +282,11 @@ test('runOmniboxSearch: timeout/error isolation, shape/secondaryAction validatio
   )
   assert.equal(secAct.pluginItems.length, 2)
   assert.equal(JSON.stringify(secAct).includes(SECRET), false)
-  assert.equal(secAct.pluginItems.find((i) => i.itemId === 'ok-nav')!.secondaryAction?.focusAnchor, 'anchor-[REDACTED]')
-  assert.deepEqual(secAct.pluginItems.find((i) => i.itemId === 'ok-action')!.secondaryAction?.input, { preset: 'p2', note: 'tok=[REDACTED]' })
+  const navSa = secAct.pluginItems.find((i) => i.itemId === 'ok-nav')!.secondaryAction
+  assert.ok(navSa && 'focusAnchor' in navSa && navSa.focusAnchor === 'anchor-[REDACTED]')
+  const actSa = secAct.pluginItems.find((i) => i.itemId === 'ok-action')!.secondaryAction
+  assert.ok(actSa && 'input' in actSa)
+  assert.deepEqual(actSa.input, { preset: 'p2', note: 'tok=[REDACTED]' })
 
   // Surface affinity matching, tier caps, contextOnly across screen/conversation/overview/agent
   const pPri = { pluginId: 'ext:notes', impl: { meta: { surfaces: ['conversation'] as const }, search: () => [] } }

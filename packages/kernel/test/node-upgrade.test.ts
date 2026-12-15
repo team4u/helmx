@@ -195,10 +195,11 @@ describe('node-upgrade (concurrent)', { concurrent: true }, () => {
     const outcome = await conn.rpc
       .register(fixtureNodeRegisterInput({ nodeId, nodeToken, version, installMode: plan.reconnect?.installMode, upgradeAttemptId: attemptId }))
       .catch(() => undefined)
-    if (!outcome?.ok || plan.commit === false) return
+    const commit = plan.commit
+    if (!outcome?.ok || commit === false) return
     const sendCommit = async () => {
       const payload: NodeHeartbeatInput = {
-        upgradeCommit: plan.commit ?? { attemptId, version, previousVersion: plan.reconnect?.previousVersion ?? '1.0.0', pid: 4321 },
+        upgradeCommit: commit ?? { attemptId, version, previousVersion: plan.reconnect?.previousVersion ?? '1.0.0', pid: 4321 },
       }
       await conn.rpc.heartbeat(nodeId, payload).catch(() => undefined)
     }

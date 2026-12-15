@@ -300,7 +300,7 @@ describe('EventHub transient conversation.live separation and default ring capac
     const { hub: hRedact } = makeHub({ bootId: 'b1' })
     hRedact.redactFn = (text) => text.replaceAll('sk-secret-xyz', '[REDACTED]')
     const dispatched: HostDispatchedEvent[] = []
-    hRedact.setHostDispatcher((evt) => dispatched.push(evt))
+    hRedact.setHostDispatcher((evt) => { dispatched.push(evt) })
     const conn = connect(hRedact)
     try {
       await waitFor(() => conn.frames.length >= 1)

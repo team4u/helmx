@@ -215,7 +215,7 @@ describe('live, session_doc, stream, turn_context, pruneUndefined & assertBodySc
       throw new Error('expected ValidationError')
     }
     const e1 = capture(() => assertBodySchema(REQUEST_SCHEMAS.conversationFork, { entryId: 1, rogue: true }, 'fork body'))
-    assert.ok(e1.status === 400 && e1.code === 'validation_error' && /^fork body: /.test(e1.message) && e1.message.endsWith(' (unsupported field(s): rogue)'))
+    assert.ok(e1.status === 400 && e1.code === 'validation_error' && e1.message.startsWith('fork body: ') && e1.message.endsWith(' (unsupported field(s): rogue)'))
     assert.ok(((e1.details as { errors: Array<{ keyword?: string }> }).errors).some((i) => i.keyword === 'additionalProperties'))
 
     const e2 = capture(() => parseInputBody({

@@ -689,7 +689,7 @@ describe('bash tool, abort spill protection, and SDK real harness round-trips', 
     // Reopen and verify persisted artifact details survive SQLite restart
     const reopened = await openRuntime(dir)
     try {
-      const conv = reopened.conversations.listConversations({ all: true }).find((c) => c.title === 'art-meta')!
+      const conv = reopened.conversations.listConversations().find((c) => c.title === 'art-meta')!
       const map = new Map<string, unknown>()
       for (const e of (await reopened.conversations.getConversationDetail(conv.id, { limit: 100 })).entries) {
         const msg = e.kind === 'pi.tool-result' ? (e.model as Array<Record<string, unknown>>)?.[0] : undefined
@@ -720,7 +720,7 @@ describe('acquireNodeFileEnv: env selection without ownership', () => {
   it('rejects offline remote nodes before envFor, and prefers api.env over fabric env when online/local', () => {
     const off = makeTargetDeps(false)
     const rOff = acquireNodeFileEnv(off.deps, { env: sdkEnv }, 'remote-x', '/cwd', 'read')
-    assert.ok('error' in rOff && /^node_offline: node 'remote-x' is offline; cannot read remote file/.test(rOff.error))
+    assert.ok('error' in rOff && rOff.error.startsWith("node_offline: node 'remote-x' is offline; cannot read remote file"))
     assert.deepEqual(off.calls, [])
 
     const on = makeTargetDeps(true)

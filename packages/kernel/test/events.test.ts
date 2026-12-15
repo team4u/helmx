@@ -386,7 +386,7 @@ describe('EventHub transient delta, internalPayload/dispatchInternalOnly, and B9
     const inProc: Array<{ live: { text: string; rev?: number } }> = []
     const hostEvs: Array<{ type: string; live?: { text: string; rev?: number } }> = []
     hub.subscribeTransientLive((f) => inProc.push(f))
-    hub.setHostDispatcher((ev) => hostEvs.push(ev as never))
+    hub.setHostDispatcher((ev) => { hostEvs.push(ev as never) })
     const sink = new RecordingEventSink(); const h = hub.openStream(sink); assert.ok(startStream(h, sink))
     const frames = (): RecordedFrame[] => sink.frames.slice(1)
 
@@ -424,7 +424,7 @@ describe('EventHub transient delta, internalPayload/dispatchInternalOnly, and B9
     const { hub, persistedSeqs } = makeFixture({ initialSeq: 10 })
     hub.redactFn = (t) => t.replaceAll('SECRET_VAL', '[REDACTED]').replaceAll('RAW_SECRET', '[REDACTED]')
     const sse: HelmxEventFrame[] = []; const host: unknown[] = []
-    hub.subscribe((f) => sse.push(f)); hub.setHostDispatcher((ev) => host.push(ev))
+    hub.subscribe((f) => sse.push(f)); hub.setHostDispatcher((ev) => { host.push(ev) })
 
     hub.dispatchInternalOnly('conversation.entry', { conversationId: 3, entry: { id: '99', kind: 'pi.system', data: { token: 'SECRET_VAL' } } })
     assert.equal(hub.seq, 10); assert.deepEqual(persistedSeqs, []); assert.equal(sse.length, 0); assert.equal(host.length, 1)
@@ -456,7 +456,7 @@ describe('EventHub transient delta, internalPayload/dispatchInternalOnly, and B9
     const secret = 'sk-events-diag-secret'
     const { hub } = makeFixture({ emitDiagnostic: createDiagnosticEmitter({ sink: (e) => diags.push(e), redact: (t) => t.replaceAll(secret, '[REDACTED]') }) })
     const hostEvs: unknown[] = []; const good: HelmxEventFrame[] = []
-    hub.setHostDispatcher((e) => hostEvs.push(e))
+    hub.setHostDispatcher((e) => { hostEvs.push(e) })
 
     // 1. Hostile subscriber corrupting event & throwing still attributes conversationId and delivers to peers & host
     const offBad = hub.subscribe((f) => {

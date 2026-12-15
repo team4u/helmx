@@ -35,7 +35,7 @@ async function makeEnv(t: CleanupRegistrar, workspace: string, opts: {
   const isNodeOnline = opts.online ?? (() => true)
   const redact = opts.redact ?? ((s: string) => s)
   const scopedSkills = new ScopedSkillService({ skills, profiles, getConversation: (id) => makeConv(id, { cwd: workspace }), executionEnv, redact, isNodeOnline, listPlugins: () => [] })
-  const assembler = new TurnContextAssembler({ profiles, scopedSkills, executionEnv, isNodeOnline, redact, notifyWarning: (n) => notifications.push(n) })
+  const assembler = new TurnContextAssembler({ profiles, scopedSkills, executionEnv, isNodeOnline, redact, notifyWarning: (n) => { notifications.push(n) } })
   return { dataDir, workspace, profiles, assembler, envCalls, notifications }
 }
 

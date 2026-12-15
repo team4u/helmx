@@ -377,7 +377,7 @@ test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTO
   // Offline & TOCTOU races
   const offEnv = await createSkillEnv(t, { online: () => false })
   const gErr = await actionErr(offEnv, 'catalog', { nodeId: 'ghost-node', cwd: wsA }, 'validation_error')
-  assert.ok(gErr.message.includes('not currently registered'))
+  assert.ok(gErr instanceof Error && gErr.message.includes('not currently registered'))
 
   let n1 = 0
   const rCatEnv = await createSkillEnv(t, { online: () => ++n1 === 1 })

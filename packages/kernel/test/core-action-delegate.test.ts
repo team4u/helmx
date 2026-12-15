@@ -83,16 +83,16 @@ test('delegated core actions: catalog/visibility/guard/missing-target/disable-en
   assert.equal(seen.at(-1)!.context.callerPluginId, 'core:demo')
 
   // 4. Missing delegate targets -> 404
-  await assertRejectsCode(() => host.prepareAction('core:demo', 'missing_plugin', { value: 1 }, {}), 'unknown_plugin', 404)
+  await assertRejectsCode(async () => host.prepareAction('core:demo', 'missing_plugin', { value: 1 }, {}), 'unknown_plugin', 404)
   await assertRejectsCode(() => host.invokeAction('core:demo', 'missing_plugin', { value: 1 }, {}, { surface: 'http' }), 'unknown_plugin', 404)
-  await assertRejectsCode(() => host.prepareAction('core:demo', 'missing_action', { value: 1 }, {}), 'unknown_action', 404)
+  await assertRejectsCode(async () => host.prepareAction('core:demo', 'missing_action', { value: 1 }, {}), 'unknown_action', 404)
   await assertRejectsCode(() => host.invokeAction('core:demo', 'missing_action', { value: 1 }, {}, { surface: 'http' }), 'unknown_action', 404)
 
   // 5. Disable hides identity & rejects with 409 plugin_disabled; enable restores
   await host.disable('test:impl')
   const disabled = host.listActions()
   assert.equal(disabled.some((m) => (m.pluginId === 'core:demo' && (m.id === 'echo' || m.id === 'missing_plugin')) || m.pluginId === 'test:impl'), false)
-  await assertRejectsCode(() => host.prepareAction('core:demo', 'echo', { value: 1 }, {}), 'plugin_disabled', 409)
+  await assertRejectsCode(async () => host.prepareAction('core:demo', 'echo', { value: 1 }, {}), 'plugin_disabled', 409)
   await assertRejectsCode(() => host.invokeAction('core:demo', 'echo', { value: 1 }, {}, { surface: 'http' }), 'plugin_disabled', 409)
   await host.enable('test:impl')
   assert.deepEqual(await host.invokeAction('core:demo', 'echo', { value: 5 }, {}, { surface: 'http' }), { value: 5, by: 'plugin' })
