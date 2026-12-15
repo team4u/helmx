@@ -865,8 +865,9 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
       const columns = Array.isArray(props['columns']) ? (props['columns'] as unknown[]).length : rows.length > 0 && asRecord(rows[0]) ? Object.keys(asRecord(rows[0])!).length : 0
       const extra = (Array.isArray(props['rowActions']) && (props['rowActions'] as unknown[]).length > 0 ? 1 : 0)
         + (props['selectable'] === true ? 1 : 0) + (props['expandable'] !== undefined && props['expandable'] !== false ? 1 : 0)
+      // 与行数 / 图表点数 / Heatmap 单元同口径：超列由实现截断并显式提示（@table「仅显示前 32 列」），契约只 warning。
       if (columns + extra > SPEC_LIMITS.maxTableColumns) {
-        ok = ctx.report({ path: joinPath(path, 'columns'), code: 'table_columns_exceeded', message: `Table has ${columns + extra} columns (max ${SPEC_LIMITS.maxTableColumns})`, severity: 'error' }) && ok
+        pushWarning(ctx, joinPath(path, 'columns'), 'table_columns_exceeded', `Table has ${columns + extra} columns (max ${SPEC_LIMITS.maxTableColumns}); excess columns are truncated`)
       }
     }
   }
