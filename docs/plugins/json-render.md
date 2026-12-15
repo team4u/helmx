@@ -190,7 +190,7 @@
 - **作用域**：`$data`（根 `data`，不可变）、`$state`（根 `state`，经 `bind` / `state:set` / `state:reset` 读写，键为安全顶层名 `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` 且禁 `__proto__` / `constructor` / `prototype`）、`$result`（根 `result` 初值，`helmx:action resultKey` 成功后原位写入并更新快照时间）、`$row` / `$selection` / `$rows`（表格）、`$value` / `$form`（表单）、`$category` / `$series` / `$item`（图表点击）。
 - **手动刷新**：只有声明了根 `refresh` 的卡片才有工具栏刷新按钮；点击后 `refreshing` 在途、成功写 `$result.<resultKey>` 并更新 `snapshotAt`、失败内联报错可重试并保留上次结果。刷新就是一次普通的用户发起动作，走宿主真实权限与 Schema，没有「自证只读」旁通。
 - **初始与结果衔接**：`result` 初值与运行结果分离——刷新结果不会回写进 Spec 初值，也不会被固定保存。
-- **历史与固定**：重开会话只还原 Spec 中的 `data` / `state` / `result` 初值；工作台固定只保存 Spec 源码与用户明确选中的非敏感 `$state` 参数，不保存 `$result`、`secret` 输入或动作结果，删除会话时随 `conv:<id>` 作用域回收。
+- **历史与固定**：重开会话只还原 Spec 中的 `data` / `state` / `result` 初值。点击「固定」是一次**显式**操作，把卡片保存到右侧「JSON 卡片」工作台（`usePersistedState`，`tier: 'local'`，`scopeKey: 'conv:<id>'`，随会话删除回收）。保存内容为 `{ id, title, code, params, createdAt, conversationId }`：`code` 是原始 Spec 源码（其静态 `data` 快照自然随源码保留），`params` 只收当前 `$state` 中安全顶层键的**非敏感标量**（对象/数组丢弃；`secret`/`password`/`token`/`credential`/`api_key` 等键名与 `sk-`/`Bearer` 等值一律过滤；含 `bind` 控件值与 `state:set` 写入的派生值），上限 20 条 / 28 KiB，单条超预算直接拒绝。**不保存** `$result`、运行时刷新结果、`$data` 额外快照或任何动作产物；重开时以 `params` 作为 `initialState` 挂载，不自动执行任何动作。工作台可查看、编辑参数（只能改已有键）后保存、重开（带 `entryId` 深链）与经危险确认删除；切换会话立即关闭详情，列表按会话隔离。卡片身份由源码哈希 + 会话决定，同一会话中内容完全相同的两个 `ui` 块共享一个固定条目。
 
 ### 4. 安全表达式求值器
 
@@ -225,8 +225,8 @@
 
 ### 7. 流式渐进与统一工具栏
 
-- **流式**：宿主在 `MarkdownCodeBlockProps` 上通用传递 `streaming` / `interrupted`（零插件 ID 特判）。未闭合时渲染紧凑只读占位：标题、指标、子树与表格完整行随完整值到达逐步出现，可一键查看源码；完成且合法前不存在任何真实或本地交互。输出中止而未闭合时标示「输出已中断」并保留源码。
-- **工具栏**：每张卡片统一提供查看源码、复制数据、全屏与固定/收藏到右侧工作台；长卡片自动折叠，窄屏下 MetricGrid / ActionBar / 表单网格自动折行。工作台面板可查看、重开（带已保存参数）与删除固定卡片。
+- **流式**：宿主在 `MarkdownCodeBlockProps` 上通用传递 `streaming` / `interrupted`（零插件 ID 特判；按 remark position 判定围栏是否闭合，容器内围栏同样识别）。未闭合时渲染紧凑只读占位：已完整的标题、指标、子树与表格行随生成逐步出现，未闭合叶子以 `…` 标记，整个预览容器 `inert` 并带 `aria-busy`，运行时上下文为只读（`runAction` 不派发）；「查看源码」原地展开且跨帧保留开关状态。两种状态文案明确区分——生成中「正在生成卡片… · N 项已就绪」与中断「输出已中断，卡片未完成，源码已保留」；中断后即使 JSON 恰好完整也不挂载可交互卡片。增量扫描器只扫描新增后缀，不反复重解析整个缓冲。
+- **工具栏**：每张卡片统一提供查看源码、复制数据、固定到工作台、全屏（源码与全屏为可停靠弹窗，只改布局不改只读语义）；高度超过 560px 的长卡片自动折叠并提供展开条；窄屏下工具栏换行、MetricGrid / ActionBar / 表单网格自动折行。刷新按钮仅在 Spec 声明了合法根 `refresh` 且运行时就绪后出现。
 
 ### 8. 受管技能 `generative-ui`
 
