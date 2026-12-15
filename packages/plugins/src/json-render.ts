@@ -59,6 +59,8 @@ export interface ValidateSpecEnvironment {
   knownActions?: ReadonlySet<string>
   /** Actions a card must never invoke (internal visibility); hit => `dangerous_input`. */
   forbiddenActions?: ReadonlySet<string>
+  /** Live `ActionManifest.readOnly` by `pluginId:actionId` (delegates already resolved by `listActions()`); only feeds root `refresh` pre-feedback. */
+  actionReadOnly?: ReadonlyMap<string, boolean>
 }
 
 /**
@@ -90,8 +92,14 @@ export function runValidateSpec(input: JsonRenderValidateInput, env: ValidateSpe
     }
   }
 
+  // checkActions:false → 纯结构检查：不查动作目录（存在性 / internal / readOnly 均跳过），服务端运行时仍是权威。
+  const checkActions = input.checkActions !== false
   const res = issues === undefined
-    ? validateSpec(spec, { knownActions: input.checkActions === false ? undefined : env.knownActions, forbiddenActions: env.forbiddenActions })
+    ? validateSpec(spec, {
+      knownActions: checkActions ? env.knownActions : undefined,
+      forbiddenActions: checkActions ? env.forbiddenActions : undefined,
+      actionReadOnly: checkActions ? env.actionReadOnly : undefined,
+    })
     : { ok: false, issues, stats: { nodes: 0, depth: 0, components: [] } }
   return {
     ok: res.ok,
@@ -152,12 +160,15 @@ export function createJsonRenderPlugin(): PluginDefinition {
         handler: (input) => {
           const knownActions = new Set<string>()
           const forbiddenActions = new Set<string>()
+          // 真实宿主目录（listActions 已解析 delegate，读到的是最终执行目标的 readOnly/idempotent 语义）。
+          const actionReadOnly = new Map<string, boolean>()
           for (const manifest of ctx.host.listActions()) {
             const qualified = `${manifest.pluginId}:${manifest.id}`
             if (manifest.visibility === 'internal') forbiddenActions.add(qualified)
             else knownActions.add(qualified)
+            actionReadOnly.set(qualified, manifest.readOnly === true)
           }
-          return runValidateSpec(input, { knownActions, forbiddenActions })
+          return runValidateSpec(input, { knownActions, forbiddenActions, actionReadOnly })
         },
       })
     },

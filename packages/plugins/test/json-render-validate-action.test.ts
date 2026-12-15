@@ -69,6 +69,38 @@ test('validate_spec：spec 对象 / specJson 原文均可，二者互斥且至�
   assert.deepEqual(output.actionTypes, [...SPEC_ACTION_TYPES])
 })
 
+test('validate_spec：根 refresh 用真实 ActionManifest.readOnly 给静态前置反馈（只读无提示、非只读 warning、checkActions=false 纯结构）', async (t) => {
+  const app = await openHelmxApp({ t, prefix: 'helmx-jr-validate-' })
+  const nodesList = app.kernel.plugins.listActions().find((a) => a.pluginId === 'core:nodes' && a.id === 'list')
+  assert.ok(nodesList, 'core:nodes.list must be registered')
+  assert.equal(nodesList.readOnly, true, '@querygate marks core:nodes.list readOnly')
+  const readOnlyIds = app.kernel.plugins.listActions().filter((a) => a.readOnly === true).map((a) => `${a.pluginId}:${a.id}`)
+  const notReadOnly = app.kernel.plugins.listActions().find((a) => a.visibility === 'public' && a.readOnly !== true && a.pluginId !== 'builtin:json-render')
+  assert.ok(notReadOnly, 'fixture expects a public non-readOnly action')
+  const writer = `${notReadOnly.pluginId}:${notReadOnly.id}`
+  const refresh = (actionId: string, pluginId: string) => ({ type: 'helmx:action', pluginId, actionId, resultKey: 'nodes' })
+  const spec = (r: unknown) => ({ component: 'Text', text: 'x', refresh: r })
+
+  // 只读动作（真实目录）：零 readOnly 提示
+  const ro = await invoke(app, { spec: spec(refresh('list', 'core:nodes')) })
+  assert.equal(ro.ok, true, JSON.stringify(ro.issues))
+  assert.equal(ro.issues.some((i) => i.code === 'action_not_read_only' || i.code === 'path_not_found'), false, JSON.stringify(ro.issues))
+
+  // 非只读动作：仅 warning，ok 仍为 true（服务端 intent:'query' 门控才是权威）
+  const notRo = await invoke(app, { spec: spec(refresh(notReadOnly.id, notReadOnly.pluginId)) })
+  assert.equal(notRo.ok, true)
+  const issue = notRo.issues.find((i) => i.code === 'action_not_read_only')
+  assert.ok(issue && issue.severity === 'warning' && issue.path === '/refresh/actionId' && issue.message.includes(writer), JSON.stringify(notRo.issues))
+
+  // checkActions:false：纯结构检查，不查目录（无 readOnly 提示、无未注册提示）
+  const structural = await invoke(app, { spec: spec(refresh('list', 'core:nodes')), checkActions: false })
+  assert.equal(structural.ok, true)
+  assert.equal(structural.issues.length, 0, JSON.stringify(structural.issues))
+
+  // 至少一个真实只读动作可用于文档刷新示例
+  assert.ok(readOnlyIds.length > 0, 'runtime must expose at least one readOnly action for refresh examples')
+})
+
 test('validate_spec：按实时动作目录诊断 helmx:action 引用——未注册告警、internal 动作阻断、checkActions=false 跳过', async (t) => {
   const app = await openHelmxApp({ t, prefix: 'helmx-jr-validate-' })
   const live = app.kernel.plugins.listActions()

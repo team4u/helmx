@@ -503,6 +503,64 @@ test('secret 仅允许出现在 helmx:action；其它指令带 secret:true 升 e
   assert.ok(bad.issues.some((i) => i.code === 'invalid_action' && i.path === '/action/data'))
 })
 
+test('数字输入用 inputType 而非 type（树简写 type 是组件名别名）；min/max/step/unit/integer 进契约', () => {
+  // @controls #145：inputType:'number' + min/max/step/unit 是真实实现形态
+  const ok = validateSpec({ component: 'TextInput', label: 'Budget', inputType: 'number', min: 1, max: 10, step: 1, unit: 'GB', integer: true, value: '', action: { type: 'helmx:action', pluginId: 'p', actionId: 'a', input: { gb: '{$value}' } } })
+  assert.equal(ok.ok, true, JSON.stringify(ok.issues))
+  assert.equal(ok.issues.some((i) => i.code === 'unknown_prop'), false)
+  for (const inputType of ['text', 'number', 'password']) {
+    assert.equal(validateSpec({ component: 'TextInput', inputType, value: '' }).ok, true, inputType)
+  }
+  // `type` 是组件名别名（与 component 等价，由 readComponentName 消费），不是输入类型：
+  // 即使与 component 同时出现也不进入 props，因此没有任何 inputType 语义——这正是必须用 inputType 的原因。
+  const asAlias = validateSpec({ component: 'TextInput', type: 'number', value: '' })
+  assert.equal(asAlias.ok, true)
+  assert.equal('type' in asAlias.normalized!.props, false)
+  assert.equal(asAlias.normalized!.props['inputType'], undefined)
+  // 非法枚举 / step 必须 > 0
+  assert.ok(validateSpec({ component: 'TextInput', inputType: 'color' }).issues.some((i) => i.code === 'invalid_prop_value' && i.path === '/inputType'))
+  for (const step of [0, -1]) {
+    assert.ok(validateSpec({ component: 'TextInput', inputType: 'number', step }).issues.some((i) => i.code === 'invalid_prop_value' && i.path === '/step'), `step=${step}`)
+  }
+  assert.equal(validateSpec({ component: 'TextInput', inputType: 'number', step: 0.5 }).ok, true)
+  assert.ok(validateSpec({ component: 'TextInput', integer: 'yes' }).issues.some((i) => i.code === 'invalid_prop_type'))
+})
+
+test('根 refresh 的 readOnly 静态前置反馈：只读无提示、非只读 warning、未注册/缺 pluginId 如实诊断、checkActions:false 纯结构检查', () => {
+  const refresh = (actionId: string, pluginId?: string) => ({ type: 'helmx:action', ...(pluginId ? { pluginId } : {}), actionId, resultKey: 'r' })
+  const specWith = (refresh: unknown) => ({ component: 'Text', text: 'x', refresh })
+  const catalog: ReadonlyMap<string, boolean> = new Map([['core:nodes:list', true], ['builtin:triggers:list', false]])
+
+  // 只读动作：零提示
+  const ro = validateSpec(specWith(refresh('list', 'core:nodes')), { knownActions: new Set(['core:nodes:list']), actionReadOnly: catalog })
+  assert.equal(ro.ok, true)
+  assert.equal(ro.issues.some((i) => i.code === 'action_not_read_only' || i.code === 'path_not_found'), false)
+
+  // 非只读：仅 warning（ok 仍为 true，服务端运行时 403 才是权威）
+  const notRo = validateSpec(specWith(refresh('list', 'builtin:triggers')), { knownActions: new Set(['builtin:triggers:list']), actionReadOnly: catalog })
+  assert.equal(notRo.ok, true, '非只读只是前置提示，不是 error')
+  const issue = notRo.issues.find((i) => i.code === 'action_not_read_only')
+  assert.ok(issue && issue.severity === 'warning' && issue.path === '/refresh/actionId')
+  assert.match(issue!.message, /intent:'query'/)
+  assert.match(issue!.message, /403 action_not_read_only/)
+
+  // 未注册：path_not_found warning，readOnly 无法核验
+  const unknown = validateSpec(specWith(refresh('nope', 'core:nodes')), { knownActions: new Set(['core:nodes:list']), actionReadOnly: catalog })
+  assert.ok(unknown.issues.some((i) => i.code === 'path_not_found' && i.path === '/refresh/actionId' && /readOnly cannot be verified/.test(i.message)))
+
+  // 缺 pluginId：无法解析，如实说明
+  const noPlugin = validateSpec(specWith(refresh('list')), { knownActions: new Set(), actionReadOnly: catalog })
+  assert.ok(noPlugin.issues.some((i) => i.code === 'path_not_found' && i.path === '/refresh/pluginId' && /explicit pluginId:actionId/.test(i.message)))
+
+  // 无目录（纯结构校验）：不提示，不猜
+  const noCatalog = validateSpec(specWith(refresh('list', 'core:nodes')), { knownActions: new Set(['core:nodes:list']) })
+  assert.equal(noCatalog.issues.some((i) => i.code === 'action_not_read_only'), false)
+
+  // 结构错误仍为 error（与目录无关）
+  const bad = validateSpec(specWith({ type: 'helmx:send', text: 'x', resultKey: 'r' }), { actionReadOnly: catalog })
+  assert.equal(bad.ok, false)
+})
+
 test('Table 预算常量与 client/table-model.ts 单一真源同步（行/列/枚举筛选/分页/批量动作）', async () => {
   const model = (await import('../src/json-render/client/table-model.js')) as unknown as Record<string, number>
   assert.equal(SPEC_LIMITS.maxTableRows, model['MAX_TABLE_ROWS'])
