@@ -168,6 +168,13 @@ export function validateActionVisibilityAndMeta<TIn, TOut>(
     }
   }
   if (spec.idempotent !== undefined && typeof spec.idempotent !== 'boolean') throw new HelmxError('validation_error', `${prefix} idempotent must be a boolean`, 400);
+  // readOnly ⇒ idempotent: a side-effect-free action is trivially safe to replay, but an idempotent *write* (e.g. mark-as-read) is not read-only.
+  if (spec.readOnly !== undefined) {
+    if (typeof spec.readOnly !== 'boolean') throw new HelmxError('validation_error', `${prefix} readOnly must be a boolean`, 400);
+    if (spec.readOnly && spec.idempotent !== true) {
+      throw new HelmxError('validation_error', `${prefix} readOnly: true requires idempotent: true (a read-only action is always safe to replay)`, 400);
+    }
+  }
   if (!exposeAsToolEnabled && (spec.presentationMetaSchema !== undefined || spec.projectPresentationMeta !== undefined)) {
     failSpec(`${prefix} may only declare presentationMetaSchema/projectPresentationMeta when exposeAsTool is enabled`);
   }

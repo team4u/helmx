@@ -63,7 +63,7 @@ test('delegated core actions: catalog/visibility/guard/missing-target/disable-en
   assert.equal(listed.some((m) => m.pluginId === 'core:demo' && m.id === 'missing_plugin'), false)
 
   // 2. Invocation, delegate stamping, visibility & schema validation
-  assert.deepEqual(host.prepareAction('core:demo', 'echo', { value: 1 }, {}), { idempotent: true })
+  assert.deepEqual(host.prepareAction('core:demo', 'echo', { value: 1 }, {}), { idempotent: true, readOnly: false })
   assert.deepEqual(await host.invokeAction('core:demo', 'echo', { value: 1 }, { conversationId: 7 }, { surface: 'http', authKind: 'process' }), { value: 1, by: 'plugin' })
   assert.equal(seen[0]!.context.callerPluginId, 'core:demo')
   assert.equal(seen[0]!.context.conversationId, 7)
@@ -127,4 +127,108 @@ test('ActionRegistry rejects handler + delegate together without registering eit
   registry.register('core:demo', spec, siblingTools, delegate)
   assert.deepEqual(registry.get('core:demo', 'echo')?.delegate, delegate)
   assert.equal(registry.get('core:demo', 'echo')?.handler, undefined)
+})
+
+test('readOnly declaration + intent:query gate: server-side, re-checked on the final delegate target, never borrowed from Plan Mode', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-readonly-gate-')
+  const executed: string[] = []
+  const guardCalls: unknown[] = []
+
+  const host = new PluginHost({
+    buildProvider: createPluginBuildProvider(),
+    dataDir,
+    host: Object.assign(createPluginHostBackendFixture(), { onEvent: () => () => {}, emitEvent: () => {} }),
+    docs: new MemoryDocStore(),
+  })
+  t.onTestFinished(() => host.dispose())
+
+  await host.register({
+    id: 'test:ro',
+    definePlugin(ctx) {
+      ctx.action({
+        id: 'pure_read', description: 'Read only', idempotent: true, readOnly: true, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
+        handler: (input: { value: number }) => { executed.push('pure_read'); return { value: input.value, by: 'plugin' } },
+      })
+      // Idempotent *write* (e.g. mark-as-read): replay-safe but NOT read-only. Must be refused for `query`.
+      ctx.action({
+        id: 'idempotent_write', description: 'Idempotent write', idempotent: true, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
+        handler: (input: { value: number }) => { executed.push('idempotent_write'); return { value: input.value, by: 'plugin' } },
+      })
+      // Undeclared action: neither idempotent nor readOnly.
+      ctx.action({
+        id: 'plain', description: 'Plain', inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
+        handler: (input: { value: number }) => { executed.push('plain'); return { value: input.value, by: 'plugin' } },
+      })
+    },
+  }, { enabled: true })
+  await host.register({
+    id: 'test:guard',
+    definePlugin(ctx) { ctx.provide(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, { assertActionAllowed(input: unknown) { guardCalls.push(input) } }) },
+  }, { enabled: true })
+
+  // A delegating core action: its own metadata is irrelevant to the gate — the *final* target decides.
+  host.registerCoreAction('core:demo', { ...coreEchoSpec('to_pure'), readOnly: false }, { delegate: { pluginId: 'test:ro', actionId: 'pure_read' } })
+  host.registerCoreAction('core:demo', { ...coreEchoSpec('to_write'), readOnly: true }, { delegate: { pluginId: 'test:ro', actionId: 'idempotent_write' } })
+
+  // 1. Declaration is in the catalog (same trust level as `idempotent`: plugin self-declared, but hard-constrained server-side)
+  const listed = host.listActions()
+  assert.equal(listed.find((m) => m.pluginId === 'test:ro' && m.id === 'pure_read')?.readOnly, true)
+  assert.equal(listed.find((m) => m.pluginId === 'test:ro' && m.id === 'idempotent_write')?.readOnly, undefined)
+  assert.deepEqual(host.prepareAction('test:ro', 'pure_read', { value: 1 }, {}), { idempotent: true, readOnly: true })
+
+  // 2. Default intent: zero behaviour change — every action still runs as before
+  for (const id of ['pure_read', 'idempotent_write', 'plain']) {
+    assert.deepEqual(await host.invokeAction('test:ro', id, { value: 1 }, {}, { surface: 'http' }), { value: 1, by: 'plugin' })
+  }
+  assert.deepEqual(await host.invokeAction('core:demo', 'to_write', { value: 1 }, {}, { surface: 'http' }), { value: 1, by: 'plugin' })
+  executed.length = 0
+
+  // 3. intent:query — only `readOnly: true` runs; idempotent writes and undeclared actions are refused 403 before any handler runs
+  assert.deepEqual(await host.invokeAction('test:ro', 'pure_read', { value: 2 }, {}, { surface: 'http', intent: 'query' }), { value: 2, by: 'plugin' })
+  await assertRejectsCode(() => host.invokeAction('test:ro', 'idempotent_write', { value: 2 }, {}, { surface: 'http', intent: 'query' }), 'action_not_read_only', 403)
+  await assertRejectsCode(() => host.invokeAction('test:ro', 'plain', { value: 2 }, {}, { surface: 'http', intent: 'query' }), 'action_not_read_only', 403)
+  assert.deepEqual(executed, ['pure_read'])
+
+  // 4. Delegation: intent survives the hop and is re-verified against the FINAL action, not the delegating entry's metadata
+  assert.deepEqual(await host.invokeAction('core:demo', 'to_pure', { value: 3 }, {}, { surface: 'http', intent: 'query' }), { value: 3, by: 'plugin' })
+  const refused = await host.invokeAction('core:demo', 'to_write', { value: 3 }, {}, { surface: 'http', intent: 'query' }).then(() => 'ran', (err: unknown) => err)
+  assert.ok(refused instanceof HelmxError && refused.code === 'action_not_read_only' && refused.status === 403)
+  const details = (refused as HelmxError).details as Record<string, unknown>
+  assert.equal(details['pluginId'], 'test:ro')
+  assert.equal(details['actionId'], 'idempotent_write')
+  assert.deepEqual(executed, ['pure_read', 'pure_read'])
+
+  // 5. Normal permission checks still run first: `query` never widens visibility or input validation
+  await host.register({
+    id: 'test:internal',
+    definePlugin(ctx) {
+      ctx.action({
+        id: 'hidden_read', description: 'Hidden', visibility: 'internal', idempotent: true, readOnly: true, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
+        handler: (input: { value: number }) => ({ value: input.value, by: 'plugin' }),
+      })
+    },
+  }, { enabled: true })
+  await assertRejectsCode(() => host.invokeAction('test:internal', 'hidden_read', { value: 1 }, {}, { surface: 'http', intent: 'query' }), 'action_visibility_forbidden', 403)
+  await assertRejectsCode(() => host.invokeAction('test:ro', 'pure_read', { value: 'x' }, {}, { surface: 'http', intent: 'query' }), 'validation_error', 400)
+
+  // 6. The read-only gate is NOT the Plan Mode guard: a `query` refusal happens even for a user-surface HTTP call
+  //    (where the conversation guard is not invoked at all) and the guard still receives the unchanged `idempotent` flag.
+  guardCalls.length = 0
+  executed.length = 0
+  await assertRejectsCode(() => host.invokeAction('test:ro', 'idempotent_write', { value: 4 }, { conversationId: 7 }, { surface: 'http', authKind: 'user', intent: 'query' }), 'action_not_read_only', 403)
+  assert.equal(guardCalls.length, 0)
+  assert.deepEqual(executed, [])
+  await host.invokeAction('test:ro', 'pure_read', { value: 5 }, { conversationId: 7 }, { surface: 'http', authKind: 'process', intent: 'query' })
+  assert.deepEqual(guardCalls, [{ conversationId: 7, pluginId: 'test:ro', actionId: 'pure_read', idempotent: true, surface: 'run_action' }])
+
+  // 7. Declaration validation: readOnly must be boolean, and readOnly:true requires idempotent:true
+  assert.throws(
+    () => host.registerCoreAction('core:demo', { ...coreEchoSpec('bad_ro'), idempotent: undefined, readOnly: true, handler: () => ({ value: 0, by: 'k' }) }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400 && /readOnly: true requires idempotent: true/.test(err.message),
+  )
+  assert.throws(
+    () => host.registerCoreAction('core:demo', { ...coreEchoSpec('bad_ro2'), readOnly: 'yes' as unknown as boolean, handler: () => ({ value: 0, by: 'k' }) }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400 && /readOnly must be a boolean/.test(err.message),
+  )
+  await assertRejectsCode(() => host.invokeAction('core:demo', 'bad_ro', { value: 1 }, {}, { surface: 'http' }), 'unknown_action', 404)
 })

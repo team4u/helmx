@@ -11,6 +11,7 @@ import {
   type ConversationInputResult,
   type ConversationPatch,
   type CoreRpcClient,
+  type CoreRpcInvokeActionOptions,
   type CoreRpcInput,
   type HelmxLocale,
   type HostModelEntry,
@@ -396,8 +397,8 @@ export const pluginsApi = {
   update: (id: string, opts?: { source?: string }) => coreRpc.call('plugins.update', { id, ...compact({ source: opts?.source }) }),
   remove: (id: string) => coreRpc.call('plugins.remove', { id }),
   listActions: (opts?: { signal?: AbortSignal }) => coreRpc.request<ActionManifest[]>('GET', '/api/actions', undefined, opts),
-  invokeAction: <T = unknown>(pluginId: string, actionId: string, input: unknown, conversationId?: number) =>
-    coreRpc.invokeAction<T>(pluginId, actionId, input, conversationId),
+  invokeAction: <T = unknown>(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: CoreRpcInvokeActionOptions) =>
+    coreRpc.invokeAction<T>(pluginId, actionId, input, conversationId, opts),
 }
 
 export interface OmniboxSearchOptions {

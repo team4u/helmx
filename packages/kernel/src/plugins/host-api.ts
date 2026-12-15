@@ -54,7 +54,7 @@ export interface HostApiDependencies {
   listUi(): PluginUiContribution[];
   listActions(): ActionManifest[];
   invokeAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>;
-  prepareAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean };
+  prepareAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean };
   assertContextUsable(state: PluginState, epoch: number, what: string): void;
 }
 

@@ -853,3 +853,43 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.ok(!modelJson.includes('needle_think'))
   })
 })
+
+describe('Read-only refresh gate (intent=query) on real core actions', () => {
+  it('core:nodes.list is verified pure-read: manifest carries readOnly, runs under intent=query, while a write core action is refused 403 before any handler', async (t) => {
+    const k = await useCoreRuntime(t)
+    const nodes = k.plugins.listActions().find((m) => m.pluginId === 'core:nodes' && m.id === 'list')!
+    assert.equal(nodes.readOnly, true)
+    assert.equal(nodes.idempotent, true)
+
+    // Pure-read core query: same node set with and without intent (live metrics such as uptime/mem are not compared)
+    const nodeIds = (body: unknown): string[] => (body as Array<{ id: string }>).map((n) => n.id).sort()
+    const plain = await apiCall(k, 'POST', '/api/actions/core%3Anodes/list', { input: {} })
+    const listed = await apiCall(k, 'POST', '/api/actions/core%3Anodes/list?intent=query', { input: {} })
+    assert.equal(listed.status, 200)
+    assert.deepEqual(nodeIds(listed.body), nodeIds(plain.body))
+    assert.ok(nodeIds(listed.body).includes('local'))
+
+    // Every core action that is readOnly is also idempotent (readOnly ⇒ idempotent holds for the real catalog)
+    for (const m of k.plugins.listActions()) {
+      if (m.readOnly === true) assert.equal(m.idempotent, true, `${m.pluginId}.${m.id} readOnly without idempotent`)
+    }
+
+    // A write core action is refused under intent=query with the same 403 code, and nothing is written
+    const before = await apiCall(k, 'POST', '/api/actions/core%3Anodes/forwards', { input: {} })
+    assert.equal(before.status, 200)
+    const refused = await apiCall(k, 'POST', '/api/actions/core%3Anodes/remove?intent=query', { input: { id: 'nonexistent-node' } })
+    assert.equal(refused.status, 403, JSON.stringify(refused.body))
+    assert.equal(refused.code, 'action_not_read_only')
+    // Refusal precedes the handler: an unknown node id would otherwise be a different error (404/400), proving the handler never ran
+    const unguarded = await apiCall(k, 'POST', '/api/actions/core%3Anodes/remove', { input: { id: 'nonexistent-node' } })
+    assert.notEqual(unguarded.code, 'action_not_read_only')
+
+    // `intent` must be exactly `query`; anything else is a 400 before dispatch
+    const bad = await apiCall(k, 'POST', '/api/actions/core%3Anodes/list?intent=Query', { input: {} })
+    assert.equal(bad.status, 400)
+    assert.equal(bad.code, 'validation_error')
+
+    // The gate does not borrow Plan Mode: it refuses on the plain user HTTP surface regardless of any conversation guard
+    assert.equal((await apiCall(k, 'POST', '/api/actions/core%3Anodes/remove?intent=query', { input: { id: 'x' }, conversationId: 1 })).code, 'action_not_read_only')
+  })
+})

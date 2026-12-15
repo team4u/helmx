@@ -39,3 +39,28 @@ test('独立 Bearer 二进制 fetch 收到 401 均派发 helmx:unauthorized', as
     unauth.dispose()
   }
 })
+
+test('pluginsApi.invokeAction：intent=query 走 ?intent=query 传输参数（不进 input），缺省 URL/body 不变', async () => {
+  await withFetchJson({}, async (stub) => {
+    await pluginsApi.invokeAction('core:nodes', 'list', {}, undefined, { intent: 'query' })
+    await pluginsApi.invokeAction('core:nodes', 'list', {}, 12)
+    await pluginsApi.invokeAction('builtin:notes', 'read', { path: 'a.md' }, 12)
+    assert.deepEqual(
+      stub.calls.map((c) => ({ method: c.method, url: c.url, bodyText: c.bodyText })),
+      [
+        { method: 'POST', url: '/api/actions/core%3Anodes/list?intent=query', bodyText: JSON.stringify({ input: {} }) },
+        { method: 'POST', url: '/api/actions/core%3Anodes/list', bodyText: JSON.stringify({ input: {}, conversationId: 12 }) },
+        { method: 'POST', url: '/api/actions/builtin%3Anotes/read', bodyText: JSON.stringify({ input: { path: 'a.md' }, conversationId: 12 }) },
+      ],
+    )
+  }, { fallback: [] })
+})
+
+test('pluginsApi.invokeAction：服务端 403 action_not_read_only 原样抛出（客户端不自证只读、不吞错）', async () => {
+  await withFetchStub(async () => jsonOk({ error: { code: 'action_not_read_only', message: 'not read-only', details: { pluginId: 'p', actionId: 'w' } } }, 403), async () => {
+    await assert.rejects(
+      () => pluginsApi.invokeAction('p', 'w', {}, undefined, { intent: 'query' }),
+      (err: unknown) => err instanceof ApiClientError && err.status === 403 && /not read-only/.test(err.message),
+    )
+  })
+})

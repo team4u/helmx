@@ -36,6 +36,11 @@ export interface CoreRpcCallOptions {
   readonly headers?: Readonly<Record<string, string>>
 }
 
+/** Invocation intent: `'query'` narrows the call to server-trusted `readOnly` actions (see `CallActionOptions`). */
+export interface CoreRpcInvokeActionOptions extends CoreRpcCallOptions {
+  readonly intent?: 'query'
+}
+
 export type CoreRpcInput<K extends CoreHttpRouteKey> = CoreRpcContract[K]['input']
 export type CoreRpcOutput<K extends CoreHttpRouteKey> = CoreRpcContract[K]['output']
 
@@ -113,7 +118,7 @@ export interface CoreRpcClient {
   call<K extends CoreHttpRouteKey>(key: K, ...args: CallArgs<K>): Promise<CoreRpcOutput<K>>
   request<T>(method: CoreHttpRouteDescriptor['method'], path: string, body?: unknown, opts?: CoreRpcCallOptions): Promise<T>
   requestRaw(method: CoreHttpRouteDescriptor['method'], path: string, opts?: CoreRpcCallOptions & { body?: BodyInit }): Promise<Response>
-  invokeAction<T = unknown>(pluginId: string, actionId: string, input?: unknown, conversationId?: number, opts?: CoreRpcCallOptions): Promise<T>
+  invokeAction<T = unknown>(pluginId: string, actionId: string, input?: unknown, conversationId?: number, opts?: CoreRpcInvokeActionOptions): Promise<T>
 }
 
 export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = CoreRpcAuthSnapshot>(
@@ -159,10 +164,11 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
     },
     request,
     requestRaw,
-    invokeAction<T = unknown>(pluginId: string, actionId: string, input?: unknown, conversationId?: number, opts?: CoreRpcCallOptions): Promise<T> {
+    invokeAction<T = unknown>(pluginId: string, actionId: string, input?: unknown, conversationId?: number, opts?: CoreRpcInvokeActionOptions): Promise<T> {
+      const path = `/api/actions/${encodeURIComponent(pluginId)}/${encodeURIComponent(actionId)}`
       return request<T>(
         'POST',
-        `/api/actions/${encodeURIComponent(pluginId)}/${encodeURIComponent(actionId)}`,
+        opts?.intent === 'query' ? `${path}?intent=query` : path,
         { input: input ?? {}, ...(conversationId !== undefined ? { conversationId } : {}) },
         opts,
       )

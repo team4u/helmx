@@ -756,7 +756,7 @@ test('A6 saveDetail 脱敏、P1 state_seq_conflict 单次重试与 SP-6b 桶导�
   const makeEngineHost = (getSeq: () => number, abortFn: (id: number, g?: { expectedOwnership?: 'helmx'; expectedStateSeq?: number }) => Promise<void>) =>
     createWorkflowEngineHost({
       host: {
-        spawnAgent: async () => ({}), invokeAction: async () => ({}), prepareAction: () => ({ idempotent: false }),
+        spawnAgent: async () => ({}), invokeAction: async () => ({}), prepareAction: () => ({ idempotent: false, readOnly: false }),
         execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }), listActions: () => [],
         getConversation: (id) => ({ ...makeParent(id, '/tmp'), stateChangeSeq: getSeq() }),
         getConversationOwnership: () => 'helmx', abortConversationGuarded: abortFn, emitEvent: () => {}, runGate: async () => ({ ok: true, output: '' }), isClosing: false,

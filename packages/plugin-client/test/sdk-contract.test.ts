@@ -69,7 +69,7 @@ function makeKeyed<K, V>(initial?: Iterable<[K, V]>) {
 
 function createReactiveHostPort(init: PortStateInit = {}) {
   const log = {
-    actions: [] as Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }>,
+    actions: [] as Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number; opts?: { intent?: 'query' } }>,
     inputs: [] as Array<{ conversationId: number; text: string; origin: string; whenBusy?: string }>,
     targets: [] as Array<{ target: string; split?: boolean }>,
     standbyCalls: [] as Array<{ profileId: string; options?: SDK.OpenAgentStandbyOptions }>,
@@ -108,7 +108,7 @@ function createReactiveHostPort(init: PortStateInit = {}) {
     ensurePluginDoc: (pluginId: string, docName: string) => { log.docs.push({ pluginId, docName }); return Promise.resolve({ ok: 1 }) },
     getPluginSessionDoc: (pluginId: string, docName: string, conversationId: number) => { log.docs.push({ pluginId, docName, conversationId }); return Promise.resolve({ session: true }) },
     getSessionDocState: (key: SDK.PluginSessionDocKey) => ({ hasValue: true, deleted: false, connected: true, value: { key: `${key.pluginId}/${key.docName}/${key.conversationId}` } }),
-    invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number) => { log.actions.push({ pluginId, actionId, input, conversationId }); return Promise.resolve({ done: true }) },
+    invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }) => { log.actions.push({ pluginId, actionId, input, conversationId, ...(opts !== undefined ? { opts } : {}) }); return Promise.resolve({ done: true }) },
     submitConversationInput: (conversationId: number, input: { text: string; origin: string; whenBusy?: string }) => { log.inputs.push({ conversationId, ...input }); return Promise.resolve() },
     openTarget: (target: string, options?: { split?: boolean }) => { log.targets.push({ target, split: options?.split }) },
     openAgentStandby: (profileId: string, options?: SDK.OpenAgentStandbyOptions) => { log.standbyCalls.push({ profileId, ...(options !== undefined ? { options } : {}) }) },
@@ -275,6 +275,16 @@ test('createPluginClientContext: actions, input, nav, workbench, docs, validatio
   await ctx.callAction('reload', { x: 1 })
   await ctx.callAction('reload', { x: 2 }, { pluginId: 'p2', conversationId: 9 })
   assert.deepEqual(log.actions, [{ pluginId: 'p1', actionId: 'reload', input: { x: 1 }, conversationId: 7 }, { pluginId: 'p2', actionId: 'reload', input: { x: 2 }, conversationId: 9 }])
+
+  // intent:'query' is forwarded to the host port as an option (server decides read-only-ness); absent intent forwards no opts at all
+  log.actions.length = 0
+  await ctx.callAction('list', {}, { intent: 'query' })
+  await ctx.callAction('list', {}, { pluginId: 'p2', intent: 'query' })
+  assert.deepEqual(log.actions, [
+    { pluginId: 'p1', actionId: 'list', input: {}, conversationId: 7, opts: { intent: 'query' } },
+    { pluginId: 'p2', actionId: 'list', input: {}, conversationId: 7, opts: { intent: 'query' } },
+  ])
+  log.actions.length = 0
   await ctx.submitInput('hello', { whenBusy: 'followUp' })
   assert.deepEqual(log.inputs, [{ conversationId: 7, text: 'hello', origin: 'agent', whenBusy: 'followUp' }])
 
