@@ -1,13 +1,16 @@
 /** builtin:json-render client component: safe JSON card rendering for ```ui chat code blocks. */
 import { useCallback, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import './styles.css'
-import { Callout, IconButton, Tooltip } from '@helmx/ui'
+import { Callout, IconButton, Tooltip, ViewBoundary } from '@helmx/ui'
 import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { isDegradedNode, normalizeSpec } from './spec-normalize.ts'
 import { JsonCardView, type CardRefreshState } from './card-view.tsx'
-import { JsonRenderStreamCodeBlock } from './stream.tsx'
-import { CardShell } from './card-shell.tsx'
+
+// The card runtime is the single implementation of the card; the workbench panel and tests import it from here.
+export { JsonCardView, type CardRefreshState, type JsonCardViewProps } from './card-view.tsx'
+import { JsonStreamBlock } from './stream.tsx'
+import { CardShell, CardSourceDialog } from './card-shell.tsx'
 import { shellTr } from './shell-copy.ts'
 import { asPlainObject } from './primitive-context.ts'
 import { PINNED_CARDS_PANEL_ID, PINNED_ENTRY_PARAM, computeCardId, derivePinnedTitle } from './workspace/pinned-model.ts'
@@ -27,14 +30,38 @@ export function JsonRenderCodeBlock({
   language, code, conversationId, chrome = 'standalone', readOnlyPreview = false, streaming = false, interrupted = false,
 }: MarkdownCodeBlockProps): ReactNode {
   const ctx = usePluginContext()
+  const locale = usePluginLocale()
   const pinned = usePinnedCards(conversationId)
   const latestStateRef = useRef<Readonly<Record<string, unknown>> | undefined>(undefined)
+  const [sourceOpen, setSourceOpen] = useState(false)
+  const openSource = useCallback(() => setSourceOpen(true), [])
+  // The host guarantees streaming / interrupted are mutually exclusive (streaming wins) and both are
+  // undefined once the fence closes; closure is never inferred from JSON validity.
+  const streamBlock = streaming || interrupted
 
-  // Streaming / interrupted fences never mount the interactive card view (zero interaction before completion).
-  if (streaming || interrupted) {
-    return <JsonRenderStreamCodeBlock language={language} code={code} chrome={chrome} streaming={streaming} interrupted={interrupted} />
-  }
+  const body: ReactNode = streamBlock
+    ? <JsonStreamBlock code={code} language={language} chrome={chrome} streaming={streaming} interrupted={interrupted} onViewSource={openSource} />
+    : renderClosedBlock({ language, code, conversationId, chrome, readOnlyPreview, pinned, ctx, latestStateRef })
 
+  return (
+    <>
+      <ViewBoundary label={shellTr(locale, 'viewLabel')}>{body}</ViewBoundary>
+      {sourceOpen ? <CardSourceDialog open onOpenChange={setSourceOpen} code={code} /> : null}
+    </>
+  )
+}
+
+/** Closed fence: parse once; invalid JSON keeps the plain code-block fallback, valid specs get the shell + runtime card. */
+function renderClosedBlock({ language, code, conversationId, chrome, readOnlyPreview, pinned, ctx, latestStateRef }: {
+  language: string
+  code: string
+  conversationId: number | undefined
+  chrome: Chrome
+  readOnlyPreview: boolean
+  pinned: ReturnType<typeof usePinnedCards>
+  ctx: ReturnType<typeof usePluginContext>
+  latestStateRef: MutableRefObject<Readonly<Record<string, unknown>> | undefined>
+}): ReactNode {
   const spec = asPlainObject(parseJson(code))
   if (spec === null) {
     return chrome === 'embedded'
