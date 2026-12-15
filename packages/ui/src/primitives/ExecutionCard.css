@@ -1,401 +1,111 @@
-/*
- * Unified ExecutionCard & ModelBadge primitives (@helmx/ui).
- *
- * Header right rhythm: timing → open ↗ → action icons → rightmost status light are spaced
- * edge-to-edge at `--exec-card-trailing-gap` (8px desktop / 10px touch). StatusLight is pinned
- * to the far right edge so lights stay vertically aligned across cards regardless of action count.
- * The ↗ affordance shares the ghost action icon color, and the disclosure chevron stays muted gray
- * when expanded (never accent).
- */
+/* Unified ExecutionCard & ModelBadge primitives (@helmx/ui) */
+.helmx-model-badge { max-width: min(220px, 100%); gap: 3px; }
+.helmx-model-badge > span { display: inline-flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
+.helmx-model-badge-name { flex: 0 1 auto; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
+.helmx-model-badge-sep { flex: none; opacity: 0.45; }
+.helmx-model-badge-level { flex: none; color: var(--fg-secondary); font-weight: 500; }
 
-.helmx-model-badge {
-  max-width: min(220px, 100%);
-  gap: 3px;
-}
-
-/* Badge wraps its children in a bare `<span>`; promote that wrapper to inline-flex so only the
- * model name ellipsizes while `· thinkingLevel` stays intact with the 3px gap. */
-.helmx-model-badge > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.helmx-model-badge-name {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow-x: clip;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.helmx-model-badge-sep {
-  flex: none;
-  opacity: 0.45;
-}
-
-.helmx-model-badge-level {
-  flex: none;
-  color: var(--fg-secondary);
-  font-weight: 500;
-}
-
-/* ---- ExecutionCard ---- */
 .helmx-exec-card {
-  --exec-card-pad-x: 10px;
-  --exec-card-pad-y: 6px;
-  --exec-card-gap: 6px;
-  --exec-card-trailing-gap: 8px;
+  --exec-card-pad-x: 10px; --exec-card-pad-y: 6px; --exec-card-gap: 6px; --exec-card-trailing-gap: 8px;
   --exec-card-action-target: var(--control-h-xs);
-  /* One-side padding of a 12px icon inside the action target (5px / 10px), so icon edge-to-edge
-   * spacing can be derived from the button box. */
   --exec-card-action-pad: calc((var(--exec-card-action-target) - 12px) / 2);
   --exec-card-action-gap: 2px;
-  container-type: inline-size;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-elevated, var(--bg));
-  overflow: hidden;
+  container-type: inline-size; display: flex; flex-direction: column; min-width: 0;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated, var(--bg)); overflow: hidden;
 }
+.helmx-exec-card-nested { background: var(--bg); }
+.helmx-exec-card[data-tone='error'] { border-color: color-mix(in srgb, var(--err) 45%, var(--border)); }
+.helmx-exec-card[data-tone='warn'] { border-color: color-mix(in srgb, var(--warn) 50%, var(--border)); }
 
-.helmx-exec-card-nested {
-  background: var(--bg);
-}
-
-.helmx-exec-card[data-tone='error'] {
-  border-color: color-mix(in srgb, var(--err) 45%, var(--border));
-}
-
-.helmx-exec-card[data-tone='warn'] {
-  border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
-}
-
-.helmx-exec-card-header {
-  display: flex;
-  align-items: center;
-  /* No uniform gap: main ends at its last icon (light / ↗) and the actions margin is derived from
-   * `--exec-card-trailing-gap` instead; only the split disclosure keeps `--exec-card-gap` to main. */
-  gap: 0;
-  padding: var(--exec-card-pad-y) var(--exec-card-pad-x);
-  min-width: 0;
-}
-
-.helmx-exec-card-disclosure + .helmx-exec-card-main {
-  margin-inline-start: var(--exec-card-gap);
-}
-
-.helmx-exec-card-container > .helmx-exec-card-header {
-  padding-block: 8px;
-  background: var(--bg-subtle);
-}
-
-.helmx-exec-card-container[data-open='true'] > .helmx-exec-card-header {
-  border-bottom: 1px solid var(--border);
-}
+.helmx-exec-card-header { display: flex; align-items: center; gap: 0; padding: var(--exec-card-pad-y) var(--exec-card-pad-x); min-width: 0; }
+.helmx-exec-card-disclosure + .helmx-exec-card-main { margin-inline-start: var(--exec-card-gap); }
+.helmx-exec-card-container > .helmx-exec-card-header { padding-block: 8px; background: var(--bg-subtle); }
+.helmx-exec-card-container[data-open='true'] > .helmx-exec-card-header { border-bottom: 1px solid var(--border); }
 
 .helmx-exec-card-disclosure {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: var(--exec-card-action-target);
-  height: var(--exec-card-action-target);
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--fg-muted);
-  cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: var(--exec-card-action-target); height: var(--exec-card-action-target);
+  padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--fg-muted); cursor: pointer;
 }
-
-.helmx-exec-card-disclosure:focus-visible {
-  outline: 1px solid var(--border-focus);
-  outline-offset: -1px;
-  background: var(--bg-hover);
-}
-
-.helmx-exec-card-chevron {
-  flex: none;
-  color: var(--fg-muted);
-  opacity: 0.72;
-}
-
-.helmx-exec-card [aria-expanded='true'] .helmx-exec-card-chevron {
-  color: var(--fg-muted);
-  opacity: 1;
-}
+.helmx-exec-card-disclosure:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; background: var(--bg-hover); }
+.helmx-exec-card-chevron { flex: none; color: var(--fg-muted); opacity: 0.72; }
+.helmx-exec-card [aria-expanded='true'] .helmx-exec-card-chevron { color: var(--fg-muted); opacity: 1; }
 
 .helmx-exec-card-main {
-  display: flex;
-  align-items: center;
-  gap: var(--exec-card-gap);
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: var(--exec-card-action-target);
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  font-size: 12.5px;
-  text-align: start;
-  overflow: hidden;
+  display: flex; align-items: center; gap: var(--exec-card-gap); flex: 1 1 auto; min-width: 0;
+  min-height: var(--exec-card-action-target); padding: 0; border: 0; border-radius: var(--radius-xs);
+  background: transparent; color: var(--fg); font: inherit; font-size: 12.5px; text-align: start; overflow: hidden;
 }
+.helmx-exec-card-container > .helmx-exec-card-header > .helmx-exec-card-main { font-size: 13px; }
+button.helmx-exec-card-main { cursor: pointer; }
+button.helmx-exec-card-main:focus-visible { outline: 1px solid var(--border-focus); outline-offset: 1px; background: var(--bg-hover); }
 
-.helmx-exec-card-container > .helmx-exec-card-header > .helmx-exec-card-main {
-  font-size: 13px;
-}
-
-button.helmx-exec-card-main {
-  cursor: pointer;
-}
-
-button.helmx-exec-card-main:focus-visible {
-  outline: 1px solid var(--border-focus);
-  outline-offset: 1px;
-  background: var(--bg-hover);
-}
-
-.helmx-exec-card-status {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  margin-inline-start: var(--exec-card-trailing-gap);
-}
-
-.helmx-exec-card-header:has(> button.helmx-exec-card-main) > .helmx-exec-card-status {
-  cursor: pointer;
-}
-
-.helmx-exec-card-title {
-  flex: 0 1 auto;
-  min-width: 0;
-  font-weight: 500;
-  color: var(--fg);
-  overflow-x: clip;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.helmx-exec-card-container > .helmx-exec-card-header .helmx-exec-card-title {
-  font-weight: 600;
-}
-
-.helmx-exec-card-id-inline,
-.helmx-exec-card-id-mobile {
-  flex: none;
-  font-size: 11px;
-  color: var(--fg-muted);
-}
-
-.helmx-exec-card-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  min-width: 0;
-}
-
-.helmx-exec-card-trail {
-  margin-inline-start: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--exec-card-trailing-gap);
-  flex: none;
-}
-
-.helmx-exec-card-timing-inline {
-  flex: none;
-  font-size: 11px;
-  color: var(--fg-muted);
-  white-space: nowrap;
-}
-
-/* Non-interactive open affordance inside the main trigger; same color as the ghost action icons. */
-.helmx-exec-card-link {
-  flex: none;
-  color: var(--fg-secondary);
-  opacity: 1;
-}
+.helmx-exec-card-status { display: inline-flex; align-items: center; justify-content: center; flex: none; margin-inline-start: var(--exec-card-trailing-gap); }
+.helmx-exec-card-header:has(> button.helmx-exec-card-main) > .helmx-exec-card-status { cursor: pointer; }
+.helmx-exec-card-title { flex: 0 1 auto; min-width: 0; font-weight: 500; color: var(--fg); overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
+.helmx-exec-card-container > .helmx-exec-card-header .helmx-exec-card-title { font-weight: 600; }
+.helmx-exec-card-id-inline, .helmx-exec-card-id-mobile { flex: none; font-size: 11px; color: var(--fg-muted); }
+.helmx-exec-card-badges { display: inline-flex; align-items: center; gap: 4px; flex: none; min-width: 0; }
+.helmx-exec-card-trail { margin-inline-start: auto; display: inline-flex; align-items: center; gap: var(--exec-card-trailing-gap); flex: none; }
+.helmx-exec-card-timing-inline { flex: none; font-size: 11px; color: var(--fg-muted); white-space: nowrap; }
+.helmx-exec-card-link { flex: none; color: var(--fg-secondary); opacity: 1; }
 
 .helmx-exec-card-actions {
-  display: inline-flex;
-  align-items: center;
-  /* Main ends at the ↗ (or timing) edge; subtract the first button's inner padding so the
-   * icon edge-to-edge distance equals `--exec-card-trailing-gap` (3px desktop / 0px touch). */
+  display: inline-flex; align-items: center;
   margin-inline-start: calc(var(--exec-card-trailing-gap) - var(--exec-card-action-pad));
-  gap: var(--exec-card-action-gap);
-  flex: none;
+  gap: var(--exec-card-action-gap); flex: none;
 }
-
-.helmx-exec-card-actions:not(:has(button, a, [role='button'])) {
-  display: none;
-}
-
+.helmx-exec-card-actions:not(:has(button, a, [role='button'])) { display: none; }
 .helmx-exec-card-actions:has(button, a, [role='button']) + .helmx-exec-card-status {
-  /* Subtract the last action button's trailing padding so icon edge → status light equals `--exec-card-trailing-gap`. */
   margin-inline-start: calc(var(--exec-card-trailing-gap) - var(--exec-card-action-pad));
 }
+.helmx-exec-card-actions :is(button, a) { min-width: var(--exec-card-action-target); min-height: var(--exec-card-action-target); }
 
-.helmx-exec-card-actions :is(button, a) {
-  min-width: var(--exec-card-action-target);
-  min-height: var(--exec-card-action-target);
-}
+.helmx-exec-card-body { display: flex; flex-direction: column; gap: 5px; padding: 0 var(--exec-card-pad-x) var(--exec-card-pad-y); min-width: 0; }
+.helmx-exec-card-container > .helmx-exec-card-body { padding-top: 6px; padding-bottom: 8px; }
+.helmx-exec-card-body-narrow-only, .helmx-exec-card-meta-narrow-only,
+.helmx-exec-card-id-mobile, .helmx-exec-card-timing-mobile { display: none; }
 
-.helmx-exec-card-body {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 0 var(--exec-card-pad-x) var(--exec-card-pad-y);
-  min-width: 0;
-}
-
-.helmx-exec-card-container > .helmx-exec-card-body {
-  padding-top: 6px;
-  padding-bottom: 8px;
-}
-
-.helmx-exec-card-body-narrow-only,
-.helmx-exec-card-meta-narrow-only {
-  display: none;
-}
-
-.helmx-exec-card-meta {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--fg-muted);
-}
-
-.helmx-exec-card-meta-items {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  flex: 1 1 0;
-  min-width: 0;
-}
-
-/* 文字行从标题的左边起排：有 chevron 时（split 的独立折叠钮，或 main 内的 chevron）元信息 / 实时行与标题同一条左边；展开详情与嵌套子卡不受影响 */
+.helmx-exec-card-meta { display: flex; align-items: flex-start; gap: 8px; min-width: 0; font-size: 11px; line-height: 1.4; color: var(--fg-muted); }
+.helmx-exec-card-meta-items { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; flex: 1 1 0; min-width: 0; }
 .helmx-exec-card-header:has(.helmx-exec-card-chevron) + .helmx-exec-card-body > :is(.helmx-exec-card-meta, .helmx-exec-card-live) {
   padding-inline-start: calc(12px + var(--exec-card-gap));
 }
 .helmx-exec-card-header:has(> .helmx-exec-card-disclosure) + .helmx-exec-card-body > :is(.helmx-exec-card-meta, .helmx-exec-card-live) {
   padding-inline-start: calc(var(--exec-card-action-target) + var(--exec-card-gap));
 }
-/* 模型是元数据不是按钮：卡内元信息行的模型徽章去掉胶囊 */
-.helmx-exec-card-meta .helmx-model-badge {
-  height: auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--fg-muted);
-}
-.helmx-exec-card-meta .badge:not(.helmx-model-badge) {
-  flex: none;
-  height: 18px;
-  padding-inline: 5px;
-  font-size: 10.5px;
-}
-
-.helmx-exec-card-id-mobile,
+.helmx-exec-card-meta .helmx-model-badge { height: auto; padding: 0; border: 0; background: none; color: var(--fg-muted); }
+.helmx-exec-card-meta .badge:not(.helmx-model-badge) { flex: none; height: 18px; padding-inline: 5px; font-size: 10.5px; }
 .helmx-exec-card-timing-mobile {
-  display: none;
+  flex: none; align-self: flex-start; margin-inline-start: auto;
+  font-size: 11px; line-height: 1.4; color: var(--fg-muted); white-space: nowrap;
 }
-
-.helmx-exec-card-timing-mobile {
-  flex: none;
-  align-self: flex-start;
-  margin-inline-start: auto;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--fg-muted);
-  white-space: nowrap;
-}
-
 .helmx-exec-card-live {
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--fg-secondary);
-  overflow-x: clip;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
+  font-size: 11.5px; line-height: 1.4; color: var(--fg-secondary);
+  overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
 }
-
-.helmx-exec-card-live-error {
-  color: var(--err);
-}
-
-.helmx-exec-card-children {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
+.helmx-exec-card-live-error { color: var(--err); }
+.helmx-exec-card-children { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 
 @media (hover: hover) {
-  .helmx-exec-card-disclosure:hover {
-    background: var(--bg-hover);
-    color: var(--fg);
-  }
-  button.helmx-exec-card-main:hover .helmx-exec-card-title {
-    color: var(--accent);
-  }
-  button.helmx-exec-card-main:hover .helmx-exec-card-chevron {
-    opacity: 1;
-  }
-  button.helmx-exec-card-main:hover .helmx-exec-card-link {
-    color: var(--fg);
-  }
+  .helmx-exec-card-disclosure:hover { background: var(--bg-hover); color: var(--fg); }
+  button.helmx-exec-card-main:hover .helmx-exec-card-title { color: var(--accent); }
+  button.helmx-exec-card-main:hover .helmx-exec-card-chevron { opacity: 1; }
+  button.helmx-exec-card-main:hover .helmx-exec-card-link { color: var(--fg); }
 }
 
-/* Narrow panes & mobile viewports: preserve full readable title by flowing idTag & timing into Meta row */
 @container (max-width: 420px) {
-  .helmx-exec-card-id-inline,
-  .helmx-exec-card-timing-inline {
-    display: none;
-  }
-  .helmx-exec-card-body-narrow-only {
-    display: flex;
-  }
-  .helmx-exec-card-meta-narrow-only {
-    display: flex;
-  }
-  .helmx-exec-card-id-mobile,
-  .helmx-exec-card-timing-mobile {
-    display: inline-flex;
-    align-items: center;
-  }
-  /* 左侧元信息区自然折行（模型与分支互不挤压），右侧耗时钉在首行末尾永不掉行 */
+  .helmx-exec-card-id-inline, .helmx-exec-card-timing-inline { display: none; }
+  .helmx-exec-card-body-narrow-only, .helmx-exec-card-meta-narrow-only { display: flex; }
+  .helmx-exec-card-id-mobile, .helmx-exec-card-timing-mobile { display: inline-flex; align-items: center; }
   .helmx-exec-card-meta { flex-wrap: nowrap; align-items: flex-start; gap: 8px; }
   .helmx-exec-card-meta-items { gap: 4px 8px; }
-  /* 实时行与时间线摘要同为 12px 内容行 */
   .helmx-exec-card-live { font-size: 12px; }
   .helmx-exec-card-body { gap: 6px; }
 }
 
-/* Touch devices: real 32px hit targets, wider edge-to-edge rhythm, sibling action boxes touch (0 gap). */
 @media (pointer: coarse) {
-  .helmx-exec-card {
-    --exec-card-action-target: var(--control-h-md);
-    --exec-card-trailing-gap: 10px;
-    --exec-card-action-gap: 0;
-  }
-  .helmx-exec-card-actions .btn-icon-xs {
-    width: var(--control-h-md);
-    height: var(--control-h-md);
-  }
-  /* 触屏没有 hover 提亮：折叠箭头默认全不透明。 */
+  .helmx-exec-card { --exec-card-action-target: var(--control-h-md); --exec-card-trailing-gap: 10px; --exec-card-action-gap: 0; }
+  .helmx-exec-card-actions .btn-icon-xs { width: var(--control-h-md); height: var(--control-h-md); }
   .helmx-exec-card-chevron { opacity: 1; }
 }

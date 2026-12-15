@@ -1,10 +1,3 @@
-/**
- * Pure state machine and context contract for universal `<ModalDialog dockable>`
- * workbench windowing (`modal` | `fullscreen` | `docked` | `minimized`).
- *
- * Zero DOM globals at module load; safe in Node unit tests and SSR. The only DOM
- * type the registry touches is the standard `Event` (identity only, no globals).
- */
 import { createContext, isValidElement, useContext, useSyncExternalStore, type ReactNode } from 'react'
 
 export type ModalWindowMode = 'modal' | 'fullscreen' | 'docked' | 'minimized'
@@ -17,8 +10,7 @@ export const MODAL_DOCK_RATIO_STEP = 0.04
 
 export function clampModalDockRatio(raw: number): number {
   if (!Number.isFinite(raw)) return DEFAULT_MODAL_DOCK_RATIO
-  const clamped = Math.min(MAX_MODAL_DOCK_RATIO, Math.max(MIN_MODAL_DOCK_RATIO, raw))
-  return Math.round(clamped * 10_000) / 10_000
+  return Math.round(Math.min(MAX_MODAL_DOCK_RATIO, Math.max(MIN_MODAL_DOCK_RATIO, raw)) * 10_000) / 10_000
 }
 
 export function stepModalDockRatio(current: number, delta: number): number {
@@ -26,18 +18,14 @@ export function stepModalDockRatio(current: number, delta: number): number {
 }
 
 export function formatModalDockWidthCss(ratio: number): string {
-  const pct = (clampModalDockRatio(ratio) * 100).toFixed(2)
-  return `clamp(340px, ${pct}vw, calc(100vw - 320px))`
+  return `clamp(340px, ${(clampModalDockRatio(ratio) * 100).toFixed(2)}vw, calc(100vw - 320px))`
 }
 
-/** Extract readable plain text from a ReactNode title for minimized pills and aria labels. */
 export function extractModalWindowTitleText(node: ReactNode): string {
   if (node === null || node === undefined || typeof node === 'boolean') return ''
   if (typeof node === 'string') return node.trim()
   if (typeof node === 'number') return String(node)
-  if (Array.isArray(node)) {
-    return node.map(extractModalWindowTitleText).filter(Boolean).join(' ').trim()
-  }
+  if (Array.isArray(node)) return node.map(extractModalWindowTitleText).filter(Boolean).join(' ').trim()
   if (isValidElement<{ children?: ReactNode; title?: unknown }>(node)) {
     const childText = extractModalWindowTitleText(node.props.children)
     if (childText !== '') return childText
@@ -97,7 +85,6 @@ export class ModalWindowRegistry {
   private onDockActivate: (() => void) | undefined
   private onDockRatioCommit: ((ratio: number) => void) | undefined
   private snapshotCache: ModalWindowSnapshot
-  /** Native `pointerdown` last seen on the host minimized shelf; never enters the snapshot. */
   private shelfPointerDown: Event | null = null
 
   constructor(options: ModalWindowRegistryOptions = {}) {
@@ -110,17 +97,12 @@ export class ModalWindowRegistry {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
-    return () => {
-      this.listeners.delete(listener)
-    }
+    return () => this.listeners.delete(listener)
   }
 
   getSnapshot = (): ModalWindowSnapshot => this.snapshotCache
 
-  setCallbacks(callbacks: {
-    onDockActivate?: () => void
-    onDockRatioCommit?: (ratio: number) => void
-  }): void {
+  setCallbacks(callbacks: { onDockActivate?: () => void; onDockRatioCommit?: (ratio: number) => void }): void {
     this.onDockActivate = callbacks.onDockActivate
     this.onDockRatioCommit = callbacks.onDockRatioCommit
   }
@@ -152,14 +134,8 @@ export class ModalWindowRegistry {
     this.commit()
   }
 
-  /** Native `pointerdown` last seen on the host minimized shelf. Radix defers `pointerDownOutside` to the
-   *  ensuing `click`, by which time the shelf may already be unmounted, so dockable dialogs compare
-   *  `originalEvent` identity against this instead of inspecting DOM ancestry. */
-  noteShelfPointerDown = (event: Event): void => {
-    this.shelfPointerDown = event
-  }
-
-  /** Whether `event` is the very `pointerdown` the shelf saw last (same object, not a re-dispatch). */
+  /** Native `pointerdown` last seen on the shelf; matches deferred Radix `pointerDownOutside` by identity. */
+  noteShelfPointerDown = (event: Event): void => { this.shelfPointerDown = event }
   isShelfPointerDown = (event: Event): boolean => this.shelfPointerDown === event
 
   register(
@@ -168,24 +144,14 @@ export class ModalWindowRegistry {
     initialMode: ModalWindowMode = 'modal',
     initialRestoreMode?: ModalWindowRestoreMode,
   ): void {
-    const existing = this.records.get(id)
-    if (existing !== undefined) {
+    if (this.records.has(id)) {
       this.updateMeta(id, meta)
       return
     }
-    const restoreMode: ModalWindowRestoreMode =
-      initialRestoreMode ?? (initialMode === 'minimized' ? 'modal' : initialMode)
-    let enteredDock = false
-    if (initialMode === 'docked') {
-      this.demoteOtherDocked(id)
-      enteredDock = true
-    }
-    this.records.set(id, {
-      id,
-      meta,
-      mode: initialMode,
-      restoreMode,
-    })
+    const restoreMode: ModalWindowRestoreMode = initialRestoreMode ?? (initialMode === 'minimized' ? 'modal' : initialMode)
+    const enteredDock = initialMode === 'docked'
+    if (enteredDock) this.demoteOtherDocked(id)
+    this.records.set(id, { id, meta, mode: initialMode, restoreMode })
     this.commit()
     if (enteredDock && this.canDock) this.onDockActivate?.()
   }
@@ -197,23 +163,15 @@ export class ModalWindowRegistry {
     const prevIconStr = typeof prev.icon === 'string' ? prev.icon : null
     const nextIconStr = typeof meta.icon === 'string' ? meta.icon : null
     const iconChanged =
-      prevIconStr !== null || nextIconStr !== null
-        ? prevIconStr !== nextIconStr
-        : Boolean(prev.icon) !== Boolean(meta.icon)
-    const snapshotChanged =
-      prev.titleText !== meta.titleText ||
-      iconChanged ||
-      (prev.closeDisabled ?? false) !== (meta.closeDisabled ?? false)
-    // Always refresh latest callback/JSX refs in-place; only emit when observable snapshot fields changed.
+      prevIconStr !== null || nextIconStr !== null ? prevIconStr !== nextIconStr : Boolean(prev.icon) !== Boolean(meta.icon)
+    const changed =
+      prev.titleText !== meta.titleText || iconChanged || (prev.closeDisabled ?? false) !== (meta.closeDisabled ?? false)
     rec.meta = meta
-    if (snapshotChanged) {
-      this.commit()
-    }
+    if (changed) this.commit()
   }
 
   unregister(id: string): void {
-    if (!this.records.delete(id)) return
-    this.commit()
+    if (this.records.delete(id)) this.commit()
   }
 
   getEntry(id: string): ModalWindowEntry | undefined {
@@ -222,18 +180,11 @@ export class ModalWindowRegistry {
 
   setMode = (id: string, nextMode: ModalWindowMode): void => {
     const rec = this.records.get(id)
-    if (!rec) return
-    if (rec.mode === nextMode) return
-    let enteredDock = false
-    if (nextMode === 'docked') {
-      this.demoteOtherDocked(id)
-      rec.mode = 'docked'
-      rec.restoreMode = 'docked'
-      enteredDock = true
-    } else if (nextMode === 'minimized') {
-      if (rec.mode !== 'minimized') {
-        rec.restoreMode = rec.mode
-      }
+    if (!rec || rec.mode === nextMode) return
+    const enteredDock = nextMode === 'docked'
+    if (enteredDock) this.demoteOtherDocked(id)
+    if (nextMode === 'minimized') {
+      if (rec.mode !== 'minimized') rec.restoreMode = rec.mode
       rec.mode = 'minimized'
     } else {
       rec.mode = nextMode
@@ -246,12 +197,10 @@ export class ModalWindowRegistry {
   restore = (id: string): void => {
     const rec = this.records.get(id)
     if (!rec) return
-    const targetMode: ModalWindowRestoreMode =
-      rec.restoreMode === 'docked' && !this.canDock ? 'modal' : rec.restoreMode
-    this.setMode(id, targetMode)
+    this.setMode(id, rec.restoreMode === 'docked' && !this.canDock ? 'modal' : rec.restoreMode)
   }
 
-  private demoteOtherDocked( incomingId: string ): void {
+  private demoteOtherDocked(incomingId: string): void {
     for (const other of this.records.values()) {
       if (other.id !== incomingId && other.mode === 'docked') {
         other.restoreMode = 'docked'
@@ -273,17 +222,11 @@ export class ModalWindowRegistry {
         closeDisabled: rec.meta.closeDisabled === true,
         mode: rec.mode,
         restoreMode: rec.restoreMode,
-        close: () => {
-          if (rec.meta.closeDisabled === true) return
-          rec.meta.onClose()
-        },
+        close: () => { if (rec.meta.closeDisabled !== true) rec.meta.onClose() },
       }
       entries.push(entry)
-      if (entry.mode === 'minimized') {
-        minimizedEntries.push(entry)
-      } else if (entry.mode === 'docked') {
-        dockedEntry = entry
-      }
+      if (entry.mode === 'minimized') minimizedEntries.push(entry)
+      else if (entry.mode === 'docked') dockedEntry = entry
     }
     return {
       entries,
@@ -311,23 +254,20 @@ const EMPTY_SERVER_SNAPSHOT: ModalWindowSnapshot = {
 }
 
 const NOOP_UNSUBSCRIBE = (): void => {}
+const GET_EMPTY = (): ModalWindowSnapshot => EMPTY_SERVER_SNAPSHOT
 
 export const ModalWindowManagerContext = createContext<ModalWindowRegistry | null>(null)
-
-export function useModalWindowRegistry(): ModalWindowRegistry | null {
-  return useContext(ModalWindowManagerContext)
-}
+export const useModalWindowRegistry = (): ModalWindowRegistry | null => useContext(ModalWindowManagerContext)
 
 export function useModalWindowSnapshot(): ModalWindowSnapshot {
   const registry = useContext(ModalWindowManagerContext)
   return useSyncExternalStore(
     registry !== null ? registry.subscribe : () => NOOP_UNSUBSCRIBE,
-    registry !== null ? registry.getSnapshot : () => EMPTY_SERVER_SNAPSHOT,
-    () => EMPTY_SERVER_SNAPSHOT,
+    registry !== null ? registry.getSnapshot : GET_EMPTY,
+    GET_EMPTY,
   )
 }
 
-/** True when a `<ModalDialog dockable>` is actively occupying the desktop right dock slot. */
 export function useHasDockedModalWindow(): boolean {
   const snap = useModalWindowSnapshot()
   return snap.canDock && snap.dockedEntry !== null

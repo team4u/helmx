@@ -9,248 +9,118 @@ import {
   type HorizontalSwipeSession,
 } from './horizontal-swipe-model.js'
 
-/** Target element passed to horizontal swipe hooks (supports both callback-ref state and `RefObject`). */
 export type HorizontalSwipeTarget = HTMLElement | null | RefObject<HTMLElement | null>
 
-export interface UseHorizontalSwipeOptions {
-  /** Whether horizontal swipe handling is active (default `true`). */
+interface HorizontalSwipeConfig {
   enabled?: boolean
-  /** Whether swiping left (moving toward next item) is currently possible. */
-  canSwipeLeft?: boolean
-  /** Whether swiping right (moving toward previous item) is currently possible. */
-  canSwipeRight?: boolean
-  /** Invoked when a qualifying leftward swipe completes. */
-  onSwipeLeft?: () => void
-  /** Invoked when a qualifying rightward swipe completes. */
-  onSwipeRight?: () => void
-  /** System edge guard width in px (default `28`). */
   edgeGuardPx?: number
-  /** Horizontal dominance ratio (`|dx| > |dy| * ratio`, default `1.5`). */
   directionRatio?: number
-  /** Minimum horizontal distance in px (default `48`). */
   thresholdPx?: number
-  /** Extra CSS classes whose subtrees should be excluded from swipe handling. */
   excludedClasses?: ReadonlyArray<string>
-  /** Stop `touchend` propagation when a swipe triggers a callback (default `true`). */
   stopPropagationOnSwipe?: boolean
 }
 
-function resolveTargetElement(target: HorizontalSwipeTarget): HTMLElement | null {
-  if (target === null) return null
-  if ('current' in target) return target.current
-  return target
+export interface UseHorizontalSwipeOptions extends HorizontalSwipeConfig {
+  canSwipeLeft?: boolean
+  canSwipeRight?: boolean
+  onSwipeLeft?: () => void
+  onSwipeRight?: () => void
 }
 
-/**
- * Passive touch horizontal-swipe hook (`@helmx/ui`).
- *
- * Uses `{ passive: true }` listeners so native vertical scrolling is never blocked,
- * and skips form controls, code/table blocks, `[role="tablist"]`, `[data-swipe-ignore]`,
- * horizontally scrollable containers, and active text selections.
- */
-export function useHorizontalSwipe(
-  target: HorizontalSwipeTarget,
-  options: UseHorizontalSwipeOptions,
-): void {
-  const {
-    enabled = true,
-    canSwipeLeft,
-    canSwipeRight,
-    onSwipeLeft,
-    onSwipeRight,
-    edgeGuardPx,
-    directionRatio,
-    thresholdPx,
-    excludedClasses,
-    stopPropagationOnSwipe = true,
-  } = options
+export interface UseTabSwipeOptions<T extends string = string> extends HorizontalSwipeConfig {
+  items: ReadonlyArray<T>
+  value: T | undefined
+  onValueChange?: (next: T) => void
+}
 
-  const latestRef = useRef({
-    canSwipeLeft: (canSwipeLeft ?? onSwipeLeft !== undefined) && onSwipeLeft !== undefined,
-    canSwipeRight: (canSwipeRight ?? onSwipeRight !== undefined) && onSwipeRight !== undefined,
-    onSwipeLeft,
-    onSwipeRight,
-    edgeGuardPx,
-    directionRatio,
-    thresholdPx,
-    excludedClasses,
-    stopPropagationOnSwipe,
-  })
-  latestRef.current = {
-    canSwipeLeft: (canSwipeLeft ?? onSwipeLeft !== undefined) && onSwipeLeft !== undefined,
-    canSwipeRight: (canSwipeRight ?? onSwipeRight !== undefined) && onSwipeRight !== undefined,
-    onSwipeLeft,
-    onSwipeRight,
-    edgeGuardPx,
-    directionRatio,
-    thresholdPx,
-    excludedClasses,
-    stopPropagationOnSwipe,
-  }
+const resolveEl = (t: HorizontalSwipeTarget): HTMLElement | null => (t === null ? null : 'current' in t ? t.current : t)
+const eventTime = (e: TouchEvent): number => (e.timeStamp > 0 ? e.timeStamp : Date.now())
+const ownerWin = (el: HTMLElement): Window | null => el.ownerDocument.defaultView ?? (typeof window !== 'undefined' ? window : null)
+const canDirs = (o: UseHorizontalSwipeOptions) => ({
+  left: (o.canSwipeLeft ?? o.onSwipeLeft !== undefined) && o.onSwipeLeft !== undefined,
+  right: (o.canSwipeRight ?? o.onSwipeRight !== undefined) && o.onSwipeRight !== undefined,
+})
 
-  const resolvedEl = resolveTargetElement(target)
+/** Passive touch horizontal-swipe hook (`@helmx/ui`). */
+export function useHorizontalSwipe(target: HorizontalSwipeTarget, options: UseHorizontalSwipeOptions): void {
+  const { enabled = true } = options
+  const latestRef = useRef(options)
+  latestRef.current = options
+  const resolvedEl = resolveEl(target)
 
   useEffect(() => {
-    const el = resolveTargetElement(target)
+    const el = resolveEl(target)
     if (!enabled || el === null) return
 
     let session: HorizontalSwipeSession | null = null
 
-    const onTouchStart = (event: TouchEvent): void => {
+    const onStart = (e: TouchEvent): void => {
       session = null
-      if (event.touches.length !== 1) return
-      const touch = event.touches[0]
-      if (touch === undefined) return
-      const current = latestRef.current
-      if (!current.canSwipeLeft && !current.canSwipeRight) return
-      const doc = el.ownerDocument
-      const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null)
-      if (hasActiveHorizontalSwipeSelection(win)) return
-      if (
-        isHorizontalSwipeExcludedTarget(event.target, el, {
-          ...(current.excludedClasses !== undefined ? { excludedClasses: current.excludedClasses } : {}),
-        })
-      ) {
-        return
-      }
-      const viewportWidth = win?.innerWidth ?? el.clientWidth
+      const touch = e.touches.length === 1 ? e.touches[0] : undefined
+      const cur = latestRef.current
+      const { left: canSwipeLeft, right: canSwipeRight } = canDirs(cur)
+      if (!touch || (!canSwipeLeft && !canSwipeRight)) return
+      const win = ownerWin(el)
+      if (hasActiveHorizontalSwipeSelection(win) || isHorizontalSwipeExcludedTarget(e.target, el, cur.excludedClasses ? { excludedClasses: cur.excludedClasses } : undefined)) return
       session = beginHorizontalSwipe({
-        x: touch.clientX,
-        y: touch.clientY,
-        timeMs: event.timeStamp > 0 ? event.timeStamp : Date.now(),
-        viewportWidth,
-        canSwipeLeft: current.canSwipeLeft,
-        canSwipeRight: current.canSwipeRight,
-        ...(current.edgeGuardPx !== undefined ? { edgeGuardPx: current.edgeGuardPx } : {}),
-        ...(current.directionRatio !== undefined ? { directionRatio: current.directionRatio } : {}),
-        ...(current.thresholdPx !== undefined ? { thresholdPx: current.thresholdPx } : {}),
+        x: touch.clientX, y: touch.clientY, timeMs: eventTime(e), viewportWidth: win?.innerWidth ?? el.clientWidth,
+        canSwipeLeft, canSwipeRight,
+        ...(cur.edgeGuardPx !== undefined ? { edgeGuardPx: cur.edgeGuardPx } : {}),
+        ...(cur.directionRatio !== undefined ? { directionRatio: cur.directionRatio } : {}),
+        ...(cur.thresholdPx !== undefined ? { thresholdPx: cur.thresholdPx } : {}),
       })
     }
 
-    const onTouchMove = (event: TouchEvent): void => {
+    const onMove = (e: TouchEvent): void => {
       if (session === null) return
-      if (event.touches.length !== 1) {
-        session = null
-        return
-      }
-      const touch = event.touches[0]
-      if (touch === undefined) {
-        session = null
-        return
-      }
-      session = moveHorizontalSwipe(session, {
-        x: touch.clientX,
-        y: touch.clientY,
-        timeMs: event.timeStamp > 0 ? event.timeStamp : Date.now(),
-      })
-      if (session.phase === 'canceled') {
-        session = null
-      }
+      const touch = e.touches.length === 1 ? e.touches[0] : undefined
+      if (!touch) { session = null; return }
+      session = moveHorizontalSwipe(session, { x: touch.clientX, y: touch.clientY, timeMs: eventTime(e) })
+      if (session.phase === 'canceled') session = null
     }
 
-    const onTouchEnd = (event: TouchEvent): void => {
+    const onEnd = (e: TouchEvent): void => {
       const active = session
       session = null
       if (active === null) return
-      const touch = event.changedTouches[0]
-      const doc = el.ownerDocument
-      const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null)
-      const direction = endHorizontalSwipe(active, {
-        x: touch?.clientX ?? active.lastX,
-        y: touch?.clientY ?? active.lastY,
-        timeMs: event.timeStamp > 0 ? event.timeStamp : Date.now(),
-        hasNonCollapsedSelection: hasActiveHorizontalSwipeSelection(win),
+      const touch = e.changedTouches[0]
+      const dir = endHorizontalSwipe(active, {
+        x: touch?.clientX ?? active.lastX, y: touch?.clientY ?? active.lastY, timeMs: eventTime(e),
+        hasNonCollapsedSelection: hasActiveHorizontalSwipeSelection(ownerWin(el)),
       })
-      if (direction === null) return
-      const current = latestRef.current
-      if (direction === 'left' && current.canSwipeLeft && current.onSwipeLeft !== undefined) {
-        if (current.stopPropagationOnSwipe) event.stopPropagation()
-        current.onSwipeLeft()
-      } else if (direction === 'right' && current.canSwipeRight && current.onSwipeRight !== undefined) {
-        if (current.stopPropagationOnSwipe) event.stopPropagation()
-        current.onSwipeRight()
-      }
+      if (dir === null) return
+      const cur = latestRef.current
+      const { left, right } = canDirs(cur)
+      const cb = dir === 'left' ? (left ? cur.onSwipeLeft : undefined) : right ? cur.onSwipeRight : undefined
+      if (cb) { if (cur.stopPropagationOnSwipe ?? true) e.stopPropagation(); cb() }
     }
 
-    const onTouchCancel = (): void => {
-      session = null
-    }
-
-    el.addEventListener('touchstart', onTouchStart, { passive: true })
-    el.addEventListener('touchmove', onTouchMove, { passive: true })
-    el.addEventListener('touchend', onTouchEnd, { passive: true })
-    el.addEventListener('touchcancel', onTouchCancel, { passive: true })
-    return () => {
-      el.removeEventListener('touchstart', onTouchStart)
-      el.removeEventListener('touchmove', onTouchMove)
-      el.removeEventListener('touchend', onTouchEnd)
-      el.removeEventListener('touchcancel', onTouchCancel)
-    }
+    const onCancel = (): void => { session = null }
+    const pairs: ReadonlyArray<[keyof HTMLElementEventMap, EventListener]> = [
+      ['touchstart', onStart as EventListener],
+      ['touchmove', onMove as EventListener],
+      ['touchend', onEnd as EventListener],
+      ['touchcancel', onCancel],
+    ]
+    for (const [type, fn] of pairs) el.addEventListener(type, fn, { passive: true })
+    return () => { for (const [type, fn] of pairs) el.removeEventListener(type, fn) }
   }, [target, resolvedEl, enabled])
 }
 
-export interface UseTabSwipeOptions<T extends string = string> {
-  /** Ordered tab/mode values (`left` swipe moves to `index + 1`, `right` swipe moves to `index - 1`). */
-  items: ReadonlyArray<T>
-  /** Currently active tab/mode value. */
-  value: T | undefined
-  /** Invoked when a qualifying horizontal swipe selects an adjacent tab/mode. */
-  onValueChange?: (next: T) => void
-  /** Whether horizontal tab swipe is enabled (default `true`). */
-  enabled?: boolean
-  /** System edge guard width in px (default `28`). */
-  edgeGuardPx?: number
-  /** Horizontal dominance ratio (`|dx| > |dy| * ratio`, default `1.5`). */
-  directionRatio?: number
-  /** Minimum horizontal distance in px (default `48`). */
-  thresholdPx?: number
-  /** Extra CSS classes whose subtrees should be excluded from swipe handling. */
-  excludedClasses?: ReadonlyArray<string>
-  /** Stop `touchend` propagation when a swipe switches tabs (default `true`). */
-  stopPropagationOnSwipe?: boolean
-}
-
-/**
- * Container-level horizontal swipe-to-switch-tab hook (`@helmx/ui`).
- *
- * Works regardless of whether the `<Tabs>` / `<SegmentedControl>` header lives in a
- * topbar, toolbar, or dialog header—attach this hook directly to the panel container.
- */
+/** Container-level horizontal swipe-to-switch-tab hook (`@helmx/ui`). */
 export function useTabSwipe<T extends string = string>(
   target: HorizontalSwipeTarget,
-  options: UseTabSwipeOptions<T>,
+  { items, value, onValueChange, enabled = true, ...rest }: UseTabSwipeOptions<T>,
 ): void {
-  const {
-    items,
-    value,
-    onValueChange,
-    enabled = true,
-    edgeGuardPx,
-    directionRatio,
-    thresholdPx,
-    excludedClasses,
-    stopPropagationOnSwipe,
-  } = options
-
   const nextLeft = resolveAdjacentSwipeValue(items, value, 'left')
   const nextRight = resolveAdjacentSwipeValue(items, value, 'right')
 
   useHorizontalSwipe(target, {
+    ...rest,
     enabled: enabled && onValueChange !== undefined && items.length >= 2,
     canSwipeLeft: nextLeft !== null,
     canSwipeRight: nextRight !== null,
-    onSwipeLeft:
-      nextLeft !== null && onValueChange !== undefined
-        ? () => onValueChange(nextLeft)
-        : undefined,
-    onSwipeRight:
-      nextRight !== null && onValueChange !== undefined
-        ? () => onValueChange(nextRight)
-        : undefined,
-    ...(edgeGuardPx !== undefined ? { edgeGuardPx } : {}),
-    ...(directionRatio !== undefined ? { directionRatio } : {}),
-    ...(thresholdPx !== undefined ? { thresholdPx } : {}),
-    ...(excludedClasses !== undefined ? { excludedClasses } : {}),
-    ...(stopPropagationOnSwipe !== undefined ? { stopPropagationOnSwipe } : {}),
+    onSwipeLeft: nextLeft !== null && onValueChange ? () => onValueChange(nextLeft) : undefined,
+    onSwipeRight: nextRight !== null && onValueChange ? () => onValueChange(nextRight) : undefined,
   })
 }

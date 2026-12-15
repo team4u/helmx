@@ -1,115 +1,68 @@
 /**
- * Pure data model, localized copy, and option builders for the shared
- * `<SchemaFieldControl />` widget (zero React/DOM imports; Fast Refresh compliant).
+ * Pure data model, localized copy, and option builders for `<SchemaFieldControl />`.
+ * Zero React/DOM imports; Fast Refresh compliant.
  */
 import type { HelmxLocale, NodeInfo, Profile } from '@helmx/protocol/browser'
-import {
-  DEFAULT_MODEL_PICKER_COPY,
-  ZH_CN_MODEL_PICKER_COPY,
-  formatModelPickerCopy,
-  type ModelPickerControlCopy,
-} from './model-picker-model.js'
+import { createScopedCopy, formatCopyTemplate, mergeDefinedCopy, type ScopedCopyStrings } from '../internal/scoped-copy.js'
+import { DEFAULT_MODEL_PICKER_COPY, ZH_CN_MODEL_PICKER_COPY, type ModelPickerControlCopy } from './model-picker-model.js'
 
-/** Controlled draft value emitted/accepted by `<SchemaFieldControl />`. */
 export type SchemaFieldDraftValue = string | boolean | string[]
-
-export interface SchemaFieldSelectOption {
-  value: string
-  label: string
-}
-
-export interface ResourceSelectItem {
-  readonly id: string
-  readonly label: string
-  readonly description?: string
-  readonly disabled?: boolean
-}
-
-export interface ResourceSelectOption extends SchemaFieldSelectOption {
-  description?: string
-  disabled?: boolean
-}
+export interface SchemaFieldSelectOption { value: string; label: string }
+export interface ResourceSelectItem { readonly id: string; readonly label: string; readonly description?: string; readonly disabled?: boolean }
+export interface ResourceSelectOption extends SchemaFieldSelectOption { description?: string; disabled?: boolean }
 
 export type SchemaFieldSpec =
   | { kind: 'boolean'; switchLabel?: string }
-  | {
-      kind: 'select'
-      options: ReadonlyArray<SchemaFieldSelectOption>
-      allowUnset?: boolean
-      unsetValue?: string
-      unsetLabel?: string
-    }
+  | { kind: 'select'; options: ReadonlyArray<SchemaFieldSelectOption>; allowUnset?: boolean; unsetValue?: string; unsetLabel?: string }
   | { kind: 'multi-select'; options: ReadonlyArray<SchemaFieldSelectOption> }
   | { kind: 'string-list'; rows?: number }
   | { kind: 'number'; minimum?: number; maximum?: number; integer?: boolean }
-  | {
-      kind: 'model'
-      allowReset?: boolean
-      placeholderLabel?: string
-      resetLabel?: string
-      resetTitle?: string
-    }
+  | { kind: 'model'; allowReset?: boolean; placeholderLabel?: string; resetLabel?: string; resetTitle?: string }
   | { kind: 'node'; allowUnset?: boolean; unsetLabel?: string }
   | { kind: 'profile'; allowUnset?: boolean; unsetLabel?: string }
   | { kind: 'directory'; nodeId?: string }
   | { kind: 'file'; nodeId?: string }
   | { kind: 'text'; secret?: boolean; mono?: boolean }
 
-export interface SchemaFieldControlCopy {
-  switchOn: string
-  switchOff: string
-  unsetOption: string
-  modelUnset: string
-  modelResetTitle: string
-  nodeOffline: string
-  referenceNotFound: string
+const SCHEMA_FIELD_COPY_ENTRIES = {
+  switchOn: ['On', '开启'],
+  switchOff: ['Off', '关闭'],
+  unsetOption: ['Not set', '未设置'],
+  modelUnset: ['No model selected', '未选择模型'],
+  modelResetTitle: ['Reset to default', '重置为默认值'],
+  nodeOffline: ['{node} (offline)', '{node}（离线）'],
+  referenceNotFound: ['{value} (not found)', '{value}（不存在）'],
+} as const
+
+export type SchemaFieldControlCopy = ScopedCopyStrings<typeof SCHEMA_FIELD_COPY_ENTRIES> & {
   modelPicker: ModelPickerControlCopy
 }
-
 export interface SchemaFieldControlCopyOverride extends Partial<Omit<SchemaFieldControlCopy, 'modelPicker'>> {
   modelPicker?: Partial<ModelPickerControlCopy>
 }
 
-export const DEFAULT_SCHEMA_FIELD_COPY: Readonly<SchemaFieldControlCopy> = Object.freeze({
-  switchOn: 'On',
-  switchOff: 'Off',
-  unsetOption: 'Not set',
-  modelUnset: 'No model selected',
-  modelResetTitle: 'Reset to default',
-  nodeOffline: '{node} (offline)',
-  referenceNotFound: '{value} (not found)',
-  modelPicker: DEFAULT_MODEL_PICKER_COPY,
+export const SCHEMA_FIELD_COPY = createScopedCopy<
+  typeof SCHEMA_FIELD_COPY_ENTRIES,
+  SchemaFieldControlCopy,
+  SchemaFieldControlCopyOverride,
+  { modelPicker: ModelPickerControlCopy }
+>(SCHEMA_FIELD_COPY_ENTRIES, {
+  extra: { en: { modelPicker: DEFAULT_MODEL_PICKER_COPY }, zhCN: { modelPicker: ZH_CN_MODEL_PICKER_COPY } },
+  merge: (base, override) => {
+    const { modelPicker, ...rest } = override
+    return {
+      ...mergeDefinedCopy(base, rest),
+      modelPicker: modelPicker !== undefined ? mergeDefinedCopy(base.modelPicker, modelPicker) : base.modelPicker,
+    }
+  },
 })
 
-export const ZH_CN_SCHEMA_FIELD_COPY: Readonly<SchemaFieldControlCopy> = Object.freeze({
-  switchOn: '开启',
-  switchOff: '关闭',
-  unsetOption: '未设置',
-  modelUnset: '未选择模型',
-  modelResetTitle: '重置为默认值',
-  nodeOffline: '{node}（离线）',
-  referenceNotFound: '{value}（不存在）',
-  modelPicker: ZH_CN_MODEL_PICKER_COPY,
-})
+export const DEFAULT_SCHEMA_FIELD_COPY: Readonly<SchemaFieldControlCopy> = SCHEMA_FIELD_COPY.en
+export const ZH_CN_SCHEMA_FIELD_COPY: Readonly<SchemaFieldControlCopy> = SCHEMA_FIELD_COPY.zhCN
+export const resolveSchemaFieldCopy = (locale: HelmxLocale): SchemaFieldControlCopy => SCHEMA_FIELD_COPY.resolve(locale)
+export const mergeSchemaFieldCopy = (base: SchemaFieldControlCopy, override?: SchemaFieldControlCopyOverride): SchemaFieldControlCopy =>
+  SCHEMA_FIELD_COPY.merge(base, override)
 
-export function resolveSchemaFieldCopy(locale: HelmxLocale): SchemaFieldControlCopy {
-  return locale === 'zh-CN' ? ZH_CN_SCHEMA_FIELD_COPY : DEFAULT_SCHEMA_FIELD_COPY
-}
-
-export function mergeSchemaFieldCopy(
-  base: SchemaFieldControlCopy,
-  override?: SchemaFieldControlCopyOverride,
-): SchemaFieldControlCopy {
-  if (override === undefined) return base
-  return {
-    ...base,
-    ...override,
-    modelPicker:
-      override.modelPicker !== undefined ? { ...base.modelPicker, ...override.modelPicker } : base.modelPicker,
-  }
-}
-
-/** Keep a persisted or hydrated value outside the catalog visible instead of silently dropping it. */
 export function appendMissingSelectReference(
   list: SchemaFieldSelectOption[],
   current: string | undefined,
@@ -117,10 +70,7 @@ export function appendMissingSelectReference(
 ): void {
   const trimmed = current?.trim() ?? ''
   if (trimmed !== '' && !list.some((opt) => opt.value === trimmed)) {
-    list.push({
-      value: trimmed,
-      label: formatModelPickerCopy(referenceNotFoundTemplate, { value: trimmed }),
-    })
+    list.push({ value: trimmed, label: formatCopyTemplate(referenceNotFoundTemplate, { value: trimmed }) })
   }
 }
 
@@ -132,10 +82,6 @@ export interface BuildResourceSelectOptionsConfig {
   readonly missingPosition?: 'before' | 'after'
 }
 
-/**
- * Generic select-option builder unifying `node`, `profile`, and `enum` catalogs:
- * optionally prepends an unset choice and preserves any unlisted current value(s) honestly.
- */
 export function buildResourceSelectOptions<T extends ResourceSelectItem>(
   items: ReadonlyArray<T>,
   currentValue: string | ReadonlyArray<string> | undefined,
@@ -150,21 +96,14 @@ export function buildResourceSelectOptions<T extends ResourceSelectItem>(
     seen.add(unsetValue)
   }
 
-  const rawValues = Array.isArray(currentValue)
-    ? currentValue
-    : currentValue !== undefined
-      ? [currentValue]
-      : []
+  const rawValues = Array.isArray(currentValue) ? currentValue : currentValue !== undefined ? [currentValue] : []
   const missingEntries: ResourceSelectOption[] = []
   for (const raw of rawValues) {
     if (opts.allowUnset === true && raw === unsetValue) continue
     const trimmed = raw.trim()
     if (trimmed !== '' && !seen.has(trimmed)) {
       seen.add(trimmed)
-      missingEntries.push({
-        value: trimmed,
-        label: opts.missingLabel ? opts.missingLabel(trimmed) : trimmed,
-      })
+      missingEntries.push({ value: trimmed, label: opts.missingLabel ? opts.missingLabel(trimmed) : trimmed })
     }
   }
 
@@ -181,91 +120,63 @@ export function buildResourceSelectOptions<T extends ResourceSelectItem>(
   return out
 }
 
-export interface BuildEnumSelectOptionsConfig {
-  allowUnset?: boolean
-  unsetValue?: string
-  unsetLabel?: string
+export interface BuildEnumSelectOptionsConfig { allowUnset?: boolean; unsetValue?: string; unsetLabel?: string }
+export interface BuildCatalogSelectOptionsConfig { allowUnset?: boolean; unsetLabel?: string }
+
+function buildMissingPreservingOptions(
+  items: ReadonlyArray<ResourceSelectItem>,
+  current: string | ReadonlyArray<string> | undefined,
+  copy: Pick<SchemaFieldControlCopy, 'unsetOption' | 'referenceNotFound'>,
+  allowUnset: boolean,
+  unsetLabel?: string,
+  unsetValue?: string,
+): SchemaFieldSelectOption[] {
+  return buildResourceSelectOptions(items, current, {
+    allowUnset,
+    unsetValue: unsetValue ?? '',
+    unsetLabel: unsetLabel ?? copy.unsetOption,
+    missingLabel: (value) => formatCopyTemplate(copy.referenceNotFound, { value }),
+    missingPosition: 'after',
+  })
 }
 
-/** Build Select / MultiSelect options from enum entries while preserving any unlisted current values. */
-export function buildEnumSelectOptions(
+export const buildEnumSelectOptions = (
   baseOptions: ReadonlyArray<SchemaFieldSelectOption>,
   currentValues: ReadonlyArray<string>,
   copy: Pick<SchemaFieldControlCopy, 'unsetOption' | 'referenceNotFound'>,
   config?: BuildEnumSelectOptionsConfig,
-): SchemaFieldSelectOption[] {
-  return buildResourceSelectOptions(
-    baseOptions.map((opt) => ({ id: opt.value, label: opt.label })),
-    currentValues,
-    {
-      allowUnset: config?.allowUnset === true,
-      unsetValue: config?.unsetValue ?? '',
-      unsetLabel: config?.unsetLabel ?? copy.unsetOption,
-      missingLabel: (value) => formatModelPickerCopy(copy.referenceNotFound, { value }),
-      missingPosition: 'after',
-    },
+): SchemaFieldSelectOption[] =>
+  buildMissingPreservingOptions(
+    baseOptions.map((o) => ({ id: o.value, label: o.label })), currentValues, copy,
+    config?.allowUnset === true, config?.unsetLabel, config?.unsetValue,
   )
-}
 
-export interface BuildCatalogSelectOptionsConfig {
-  allowUnset?: boolean
-  unsetLabel?: string
-}
-
-/** Build Select options for `format: 'node'`, labeling offline nodes and missing references honestly. */
-export function buildNodeSelectOptions(
+export const buildNodeSelectOptions = (
   nodes: ReadonlyArray<NodeInfo>,
   currentNode: string | undefined,
   copy: Pick<SchemaFieldControlCopy, 'unsetOption' | 'nodeOffline' | 'referenceNotFound'>,
   config?: BuildCatalogSelectOptionsConfig,
-): SchemaFieldSelectOption[] {
-  return buildResourceSelectOptions(
-    nodes.map((node) => ({
-      id: node.id,
-      label: node.online ? node.id : formatModelPickerCopy(copy.nodeOffline, { node: node.id }),
-    })),
-    currentNode,
-    {
-      allowUnset: config?.allowUnset !== false,
-      unsetLabel: config?.unsetLabel ?? copy.unsetOption,
-      missingLabel: (value) => formatModelPickerCopy(copy.referenceNotFound, { value }),
-      missingPosition: 'after',
-    },
+): SchemaFieldSelectOption[] =>
+  buildMissingPreservingOptions(
+    nodes.map((n) => ({ id: n.id, label: n.online ? n.id : formatCopyTemplate(copy.nodeOffline, { node: n.id }) })),
+    currentNode, copy, config?.allowUnset !== false, config?.unsetLabel,
   )
-}
 
-/** Build Select options for `format: 'profile'`, preserving missing references honestly. */
-export function buildProfileSelectOptions(
+export const buildProfileSelectOptions = (
   profiles: ReadonlyArray<Profile>,
   currentProfile: string | undefined,
   copy: Pick<SchemaFieldControlCopy, 'unsetOption' | 'referenceNotFound'>,
   config?: BuildCatalogSelectOptionsConfig,
-): SchemaFieldSelectOption[] {
-  return buildResourceSelectOptions(
-    profiles.map((profile) => ({
-      id: profile.id,
-      label: profile.name ? `${profile.name} (${profile.id})` : profile.id,
-    })),
-    currentProfile,
-    {
-      allowUnset: config?.allowUnset !== false,
-      unsetLabel: config?.unsetLabel ?? copy.unsetOption,
-      missingLabel: (value) => formatModelPickerCopy(copy.referenceNotFound, { value }),
-      missingPosition: 'after',
-    },
+): SchemaFieldSelectOption[] =>
+  buildMissingPreservingOptions(
+    profiles.map((p) => ({ id: p.id, label: p.name ? `${p.name} (${p.id})` : p.id })),
+    currentProfile, copy, config?.allowUnset !== false, config?.unsetLabel,
   )
-}
 
-export function formatStringListDraft(value: SchemaFieldDraftValue | number | undefined): string {
-  if (Array.isArray(value)) return value.join('\n')
-  return value === undefined ? '' : String(value)
-}
+export const formatStringListDraft = (value: SchemaFieldDraftValue | number | undefined): string =>
+  Array.isArray(value) ? value.join('\n') : value === undefined ? '' : String(value)
 
-export function splitStringListDraft(raw: string): string[] {
-  return raw === '' ? [] : raw.split(/\r?\n/)
-}
+export const splitStringListDraft = (raw: string): string[] => (raw === '' ? [] : raw.split(/\r?\n/))
 
-export function cleanStringListValues(value: ReadonlyArray<string> | string): string[] {
-  const lines: ReadonlyArray<string> = typeof value === 'string' ? value.split(/\r?\n/) : value
-  return lines.map((line) => line.trim()).filter((line) => line.length > 0)
-}
+export const cleanStringListValues = (value: ReadonlyArray<string> | string): string[] =>
+  (typeof value === 'string' ? value.split(/\r?\n/) : value).map((l) => l.trim()).filter((l) => l.length > 0)

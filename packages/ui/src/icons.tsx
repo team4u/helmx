@@ -144,314 +144,43 @@ import Zap from 'lucide-react/icons/zap'
 import ZoomIn from 'lucide-react/icons/zoom-in'
 import ZoomOut from 'lucide-react/icons/zoom-out'
 
-export type HelmxIconName =
-  | 'sparkles'
-  | 'bot'
-  | 'boxes'
-  | 'layout'
-  | 'globe'
-  | 'terminal'
-  | 'shield'
-  | 'shield-alert'
-  | 'network'
-  | 'clock'
-  | 'webhook'
-  | 'check'
-  | 'check-circle'
-  | 'check-square'
-  | 'x'
-  | 'alert-triangle'
-  | 'alert-circle'
-  | 'play'
-  | 'square'
-  | 'git-branch'
-  | 'git-commit'
-  | 'git-compare'
-  | 'git-fork'
-  | 'file'
-  | 'file-text'
-  | 'file-code'
-  | 'file-diff'
-  | 'cpu'
-  | 'hard-drive'
-  | 'laptop'
-  | 'server'
-  | 'search'
-  | 'settings'
-  | 'puzzle'
-  | 'plugin'
-  | 'plugins'
-  | 'plug'
-  | 'plus'
-  | 'trash-2'
-  | 'trash'
-  | 'archive'
-  | 'eye'
-  | 'eye-off'
-  | 'refresh-cw'
-  | 'rotate-ccw'
-  | 'rotate-cw'
-  | 'folder'
-  | 'folder-open'
-  | 'home'
-  | 'paperclip'
-  | 'pin'
-  | 'pin-off'
-  | 'send'
-  | 'sliders'
-  | 'chevron-right'
-  | 'chevron-left'
-  | 'chevron-down'
-  | 'chevron-up'
-  | 'chevrons-up-down'
-  | 'columns'
-  | 'panel-right'
-  | 'panel-right-close'
-  | 'panel-right-open'
-  | 'copy'
-  | 'edit'
-  | 'edit-3'
-  | 'workflow'
-  | 'wrench'
-  | 'zap'
-  | 'key'
-  | 'keyboard'
-  | 'at-sign'
-  | 'lock'
-  | 'layers'
-  | 'loader'
-  | 'activity'
-  | 'bell'
-  | 'bell-off'
-  | 'sun'
-  | 'moon'
-  | 'monitor'
-  | 'system'
-  | 'more'
-  | 'more-horizontal'
-  | 'minus'
-  | 'delete'
-  | 'download'
-  | 'upload'
-  | 'maximize'
-  | 'maximize-2'
-  | 'menu'
-  | 'minimize'
-  | 'minimize-2'
-  | 'zoom-in'
-  | 'zoom-out'
-  | 'external-link'
-  | 'arrow-down'
-  | 'arrow-down-to-line'
-  | 'arrow-left'
-  | 'arrow-right'
-  | 'arrow-up'
-  | 'arrow-up-right'
-  | 'bookmark-plus'
-  | 'eraser'
-  | 'grip-vertical'
-  | 'help-circle'
-  | 'history'
-  | 'link'
-  | 'link-2'
-  | 'package'
-  | 'user'
-  | 'users'
-  | 'git-pull-request'
-  | 'corner-down-left'
-  | 'corner-down-right'
-  | 'corner-up-left'
-  | 'message-circle'
-  | 'message-square'
-  | 'code'
-  | 'circle'
-  | 'circle-slash'
-  | 'slash'
-  | 'layout-grid'
-  | 'layout-list'
-  | 'rows-3'
-  | 'list-filter'
-  | 'list-tree'
-  | 'outline'
-  | 'info'
-  | 'moon-star'
-  | 'save'
-  | 'gauge'
-  | 'wrap-text'
-  | 'book-open'
-  | 'notebook-pen'
-  | 'hash'
-  | 'inbox'
-  | 'star'
-  | 'table'
-  | 'wifi-off'
-  | 'heading-1'
-  | 'heading-2'
-  | 'heading-3'
-  | 'bold'
-  | 'italic'
-  | 'strikethrough'
-  | 'list'
-  | 'list-ordered'
-  | 'quote'
-  | 'align-left'
-  | 'align-center'
-  | 'align-right'
+const ICON_MAP = {
+  sparkles: Sparkles, bot: Bot, boxes: Boxes, layout: PanelsTopLeft, globe: Globe, terminal: Terminal,
+  shield: Shield, 'shield-alert': ShieldAlert, network: Network, clock: Clock, webhook: Webhook,
+  check: Check, 'check-circle': CheckCircle2, 'check-square': CheckSquare, x: X,
+  'alert-triangle': AlertTriangle, 'alert-circle': AlertCircle, play: Play, square: Square,
+  'git-branch': GitBranch, 'git-commit': GitCommitHorizontal, 'git-compare': GitCompare, 'git-fork': GitFork,
+  file: File, 'file-text': FileText, 'file-code': FileCode, 'file-diff': FileDiff,
+  cpu: Cpu, 'hard-drive': HardDrive, laptop: Laptop, server: Server, search: Search, settings: Settings,
+  puzzle: Puzzle, plugin: Puzzle, plugins: Puzzle, plug: Plug, plus: Plus,
+  'trash-2': Trash2, trash: Trash2, archive: Archive, eye: Eye, 'eye-off': EyeOff,
+  'refresh-cw': RefreshCw, 'rotate-ccw': RotateCcw, 'rotate-cw': RotateCw,
+  folder: Folder, 'folder-open': FolderOpen, home: Home, paperclip: Paperclip, pin: Pin, 'pin-off': PinOff,
+  send: Send, sliders: Sliders, 'chevron-right': ChevronRight, 'chevron-left': ChevronLeft,
+  'chevron-down': ChevronDown, 'chevron-up': ChevronUp, 'chevrons-up-down': ChevronsUpDown,
+  columns: Columns2, 'panel-right': PanelRight, 'panel-right-close': PanelRightClose, 'panel-right-open': PanelRightOpen,
+  copy: Copy, edit: Edit3, 'edit-3': Edit3, workflow: Workflow, wrench: Wrench, zap: Zap,
+  key: Key, keyboard: Keyboard, 'at-sign': AtSign, lock: Lock, layers: Layers, loader: Loader2,
+  activity: Activity, bell: Bell, 'bell-off': BellOff, sun: Sun, moon: Moon, monitor: Monitor, system: Monitor,
+  more: MoreHorizontal, 'more-horizontal': MoreHorizontal, minus: Minus, delete: Delete,
+  download: Download, upload: Upload, maximize: Maximize2, 'maximize-2': Maximize2, menu: Menu,
+  minimize: Minimize2, 'minimize-2': Minimize2, 'zoom-in': ZoomIn, 'zoom-out': ZoomOut,
+  'external-link': ExternalLink, 'arrow-down': ArrowDown, 'arrow-down-to-line': ArrowDownToLine,
+  'arrow-left': ArrowLeft, 'arrow-right': ArrowRight, 'arrow-up': ArrowUp, 'arrow-up-right': ArrowUpRight,
+  'bookmark-plus': BookmarkPlus, eraser: Eraser, 'grip-vertical': GripVertical, 'help-circle': CircleQuestionMark,
+  history: History, link: Link, 'link-2': Link2, package: Package, user: User, users: Users,
+  'git-pull-request': GitPullRequest, 'corner-down-left': CornerDownLeft, 'corner-down-right': CornerDownRight,
+  'corner-up-left': CornerUpLeft, 'message-circle': MessageCircle, 'message-square': MessageSquare,
+  code: Code2, circle: Circle, 'circle-slash': CircleSlash, slash: Slash,
+  'layout-grid': LayoutGrid, 'layout-list': LayoutList, 'rows-3': Rows3, 'list-filter': ListFilter,
+  'list-tree': ListTree, outline: ListTree, info: Info, 'moon-star': MoonStar, save: Save, gauge: Gauge,
+  'wrap-text': WrapText, 'book-open': BookOpen, 'notebook-pen': NotebookPen, hash: Hash, inbox: Inbox,
+  star: Star, table: Table, 'wifi-off': WifiOff, 'heading-1': Heading1, 'heading-2': Heading2,
+  'heading-3': Heading3, bold: Bold, italic: Italic, strikethrough: Strikethrough, list: List,
+  'list-ordered': ListOrdered, quote: Quote, 'align-left': AlignLeft, 'align-center': AlignCenter, 'align-right': AlignRight,
+} as const satisfies Record<string, LucideIcon>
 
-const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
-  sparkles: Sparkles,
-  bot: Bot,
-  boxes: Boxes,
-  layout: PanelsTopLeft,
-  globe: Globe,
-  terminal: Terminal,
-  shield: Shield,
-  'shield-alert': ShieldAlert,
-  network: Network,
-  clock: Clock,
-  webhook: Webhook,
-  check: Check,
-  'check-circle': CheckCircle2,
-  'check-square': CheckSquare,
-  x: X,
-  'alert-triangle': AlertTriangle,
-  'alert-circle': AlertCircle,
-  play: Play,
-  square: Square,
-  'git-branch': GitBranch,
-  'git-commit': GitCommitHorizontal,
-  'git-compare': GitCompare,
-  'git-fork': GitFork,
-  file: File,
-  'file-text': FileText,
-  'file-code': FileCode,
-  'file-diff': FileDiff,
-  cpu: Cpu,
-  'hard-drive': HardDrive,
-  laptop: Laptop,
-  server: Server,
-  search: Search,
-  settings: Settings,
-  puzzle: Puzzle,
-  plugin: Puzzle,
-  plugins: Puzzle,
-  plug: Plug,
-  plus: Plus,
-  'trash-2': Trash2,
-  trash: Trash2,
-  archive: Archive,
-  eye: Eye,
-  'eye-off': EyeOff,
-  'refresh-cw': RefreshCw,
-  'rotate-ccw': RotateCcw,
-  'rotate-cw': RotateCw,
-  folder: Folder,
-  'folder-open': FolderOpen,
-  home: Home,
-  paperclip: Paperclip,
-  pin: Pin,
-  'pin-off': PinOff,
-  send: Send,
-  sliders: Sliders,
-  'chevron-right': ChevronRight,
-  'chevron-left': ChevronLeft,
-  'chevron-down': ChevronDown,
-  'chevron-up': ChevronUp,
-  'chevrons-up-down': ChevronsUpDown,
-  columns: Columns2,
-  'panel-right': PanelRight,
-  'panel-right-close': PanelRightClose,
-  'panel-right-open': PanelRightOpen,
-  copy: Copy,
-  edit: Edit3,
-  'edit-3': Edit3,
-  workflow: Workflow,
-  wrench: Wrench,
-  zap: Zap,
-  key: Key,
-  keyboard: Keyboard,
-  'at-sign': AtSign,
-  lock: Lock,
-  layers: Layers,
-  loader: Loader2,
-  activity: Activity,
-  bell: Bell,
-  'bell-off': BellOff,
-  sun: Sun,
-  moon: Moon,
-  monitor: Monitor,
-  system: Monitor,
-  more: MoreHorizontal,
-  'more-horizontal': MoreHorizontal,
-  minus: Minus,
-  delete: Delete,
-  download: Download,
-  upload: Upload,
-  maximize: Maximize2,
-  'maximize-2': Maximize2,
-  menu: Menu,
-  minimize: Minimize2,
-  'minimize-2': Minimize2,
-  'zoom-in': ZoomIn,
-  'zoom-out': ZoomOut,
-  'external-link': ExternalLink,
-  'arrow-down': ArrowDown,
-  'arrow-down-to-line': ArrowDownToLine,
-  'arrow-left': ArrowLeft,
-  'arrow-right': ArrowRight,
-  'arrow-up': ArrowUp,
-  'arrow-up-right': ArrowUpRight,
-  'bookmark-plus': BookmarkPlus,
-  eraser: Eraser,
-  'grip-vertical': GripVertical,
-  'help-circle': CircleQuestionMark,
-  history: History,
-  link: Link,
-  'link-2': Link2,
-  package: Package,
-  user: User,
-  users: Users,
-  'git-pull-request': GitPullRequest,
-  'corner-down-left': CornerDownLeft,
-  'corner-down-right': CornerDownRight,
-  'corner-up-left': CornerUpLeft,
-  'message-circle': MessageCircle,
-  'message-square': MessageSquare,
-  code: Code2,
-  circle: Circle,
-  'circle-slash': CircleSlash,
-  slash: Slash,
-  'layout-grid': LayoutGrid,
-  'layout-list': LayoutList,
-  'rows-3': Rows3,
-  'list-filter': ListFilter,
-  'list-tree': ListTree,
-  outline: ListTree,
-  info: Info,
-  'moon-star': MoonStar,
-  save: Save,
-  gauge: Gauge,
-  'wrap-text': WrapText,
-  'book-open': BookOpen,
-  'notebook-pen': NotebookPen,
-  hash: Hash,
-  inbox: Inbox,
-  star: Star,
-  table: Table,
-  'wifi-off': WifiOff,
-  'heading-1': Heading1,
-  'heading-2': Heading2,
-  'heading-3': Heading3,
-  bold: Bold,
-  italic: Italic,
-  strikethrough: Strikethrough,
-  list: List,
-  'list-ordered': ListOrdered,
-  quote: Quote,
-  'align-left': AlignLeft,
-  'align-center': AlignCenter,
-  'align-right': AlignRight,
-}
+export type HelmxIconName = keyof typeof ICON_MAP
 
 export interface HelmxIconProps {
   name?: HelmxIconName | (string & {})
@@ -462,8 +191,6 @@ export interface HelmxIconProps {
 
 export function HelmxIcon({ name, size = 14, className, style }: HelmxIconProps) {
   const key = (name ?? 'circle').toLowerCase().trim()
-  const Comp = Object.hasOwn(ICON_MAP, key)
-    ? (ICON_MAP as Record<string, LucideIcon>)[key]!
-    : Circle
+  const Comp = Object.hasOwn(ICON_MAP, key) ? (ICON_MAP as Record<string, LucideIcon>)[key]! : Circle
   return <Comp size={size} strokeWidth={1.75} className={className} style={style} />
 }

@@ -1,22 +1,6 @@
-/**
- * Shared React 19 `<Activity>` keep-alive boundary primitive (`@helmx/ui`).
- *
- * Wraps children in `<Activity mode={active ? 'visible' : 'hidden'}>` and exposes
- * a stable `KeepAliveBoundaryHandle` over context so imperative resources
- * survive `visible -> hidden -> visible` transitions while guaranteeing
- * leak-free teardown across all unmount paths (visible child unmount, hidden
- * child swept on wake, and boundary unmount while visible or hidden).
- *
- * Fast Refresh compliant: exports only the React component and its TS props type.
- */
 import { Activity, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
-import {
-  KeepAliveBoundaryContext,
-  useKeepAliveBoundary,
-  useKeepAliveCleanup,
-  type KeepAliveBoundaryHandle,
-} from './keep-alive-context.js'
+import { KeepAliveBoundaryContext, useKeepAliveBoundary, useKeepAliveCleanup, type KeepAliveBoundaryHandle } from './keep-alive-context.js'
 
 export interface KeepAliveBoundaryProps {
   active: boolean
@@ -28,95 +12,54 @@ interface KeepAliveEntry {
   seenOnWake: boolean
 }
 
+function runCleanups(list: KeepAliveEntry[]): void {
+  for (const entry of list) {
+    try { entry.cleanup() } catch { /* isolate teardown failures */ }
+  }
+}
+
 export function KeepAliveBoundary({ active, children }: KeepAliveBoundaryProps): ReactNode {
   const parentBoundary = useKeepAliveBoundary()
-  const parentBoundaryRef = useRef(parentBoundary)
-  parentBoundaryRef.current = parentBoundary
-
-  // Update synchronously during render so child effect cleanups triggered by
-  // `<Activity mode="hidden">` always observe `isHidden() === true`.
+  const parentRef = useRef(parentBoundary)
+  parentRef.current = parentBoundary
   const hiddenRef = useRef(!active)
   hiddenRef.current = !active
+  const entriesRef = useRef(new Set<KeepAliveEntry>())
 
-  const entriesRef = useRef<Set<KeepAliveEntry>>(new Set())
-
-  const flushAll = useCallback((): void => {
-    const entries = entriesRef.current
-    if (entries.size === 0) return
-    const snapshot = Array.from(entries)
-    entries.clear()
-    for (const entry of snapshot) {
-      try {
-        entry.cleanup()
-      } catch {
-        // Isolate individual teardown failures so every remaining cleanup still runs.
-      }
-    }
+  const flushAll = useCallback(() => {
+    if (entriesRef.current.size === 0) return
+    const snapshot = [...entriesRef.current]
+    entriesRef.current.clear()
+    runCleanups(snapshot)
   }, [])
 
-  // Outer unmount teardown (also composes cleanly when nested inside an outer boundary).
   useKeepAliveCleanup(flushAll)
 
-  // Re-sync hiddenRef in layout phase (guards aborted concurrent renders) and mark
-  // entries for wake-sweep whenever this boundary (or an enclosing boundary) hides.
   useIsomorphicLayoutEffect(() => {
     hiddenRef.current = !active
-    if (!active) {
-      for (const entry of entriesRef.current) {
-        entry.seenOnWake = false
-      }
-    }
+    if (!active) for (const e of entriesRef.current) e.seenOnWake = false
     return () => {
-      if (parentBoundaryRef.current?.isHidden() === true) {
-        for (const entry of entriesRef.current) {
-          entry.seenOnWake = false
-        }
-      }
+      if (parentRef.current?.isHidden() === true) for (const e of entriesRef.current) e.seenOnWake = false
     }
   }, [active])
 
-  // On wake (`active: false -> true`), surviving children run their `useEffect`s
-  // bottom-up first and call `touch()`; sweep any remaining entry still unmarked
-  // (children that unmounted while hidden).
   useEffect(() => {
-    if (!active) return
-    const entries = entriesRef.current
-    if (entries.size === 0) return
-    const stale: KeepAliveEntry[] = []
-    for (const entry of entries) {
-      if (!entry.seenOnWake) {
-        stale.push(entry)
-      }
-    }
+    if (!active || entriesRef.current.size === 0) return
+    const stale = [...entriesRef.current].filter((e) => !e.seenOnWake)
     if (stale.length === 0) return
-    for (const entry of stale) {
-      entries.delete(entry)
-    }
-    for (const entry of stale) {
-      try {
-        entry.cleanup()
-      } catch {
-        // Isolate individual teardown failures so every stale cleanup still runs.
-      }
-    }
+    for (const e of stale) entriesRef.current.delete(e)
+    runCleanups(stale)
   }, [active])
 
   const handle = useMemo<KeepAliveBoundaryHandle>(
     () => ({
-      isHidden: () => hiddenRef.current || parentBoundaryRef.current?.isHidden() === true,
+      isHidden: () => hiddenRef.current || parentRef.current?.isHidden() === true,
       registerCleanup: (cleanup: () => void) => {
-        const entry: KeepAliveEntry = {
-          cleanup,
-          seenOnWake: true,
-        }
+        const entry: KeepAliveEntry = { cleanup, seenOnWake: true }
         entriesRef.current.add(entry)
         return {
-          unregister: () => {
-            entriesRef.current.delete(entry)
-          },
-          touch: () => {
-            entry.seenOnWake = true
-          },
+          unregister: () => { entriesRef.current.delete(entry) },
+          touch: () => { entry.seenOnWake = true },
         }
       },
     }),

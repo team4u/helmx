@@ -1,6 +1,4 @@
-/* Shared Quiet Surface compact property box for Markdown YAML frontmatter.
- * Aligns 1:1 with `.code-block-wrap` / `.helmx-md-frontmatter` (6px radius, 1px hairline border,
- * 26px quiet header bar) and keeps typography clearly subordinate to document prose. */
+/* Shared Quiet Surface compact property box for Markdown YAML frontmatter. */
 .md-frontmatter-card {
   margin: 0 0 14px;
   border: 1px solid var(--border);
@@ -11,14 +9,8 @@
   font-size: 12px;
   line-height: 1.5;
 }
-
-.md-frontmatter-card[data-variant='elevated'] {
-  background: var(--bg-elevated);
-}
-
-.md-frontmatter-card:last-child {
-  margin-bottom: 0;
-}
+.md-frontmatter-card[data-variant='elevated'] { background: var(--bg-elevated); }
+.md-frontmatter-card:last-child { margin-bottom: 0; }
 
 .md-frontmatter-header {
   display: flex;
@@ -30,39 +22,15 @@
   border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
   user-select: none;
 }
+.md-frontmatter-heading { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.md-frontmatter-title,
+.md-frontmatter-sep,
+.md-frontmatter-lang { color: var(--fg-muted); line-height: 1; }
+.md-frontmatter-title { font-size: 11px; font-weight: 500; letter-spacing: 0.01em; }
+.md-frontmatter-sep { opacity: 0.6; }
+.md-frontmatter-lang { font-size: 10.5px; font-weight: 500; }
 
-.md-frontmatter-heading {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-
-.md-frontmatter-title {
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  color: var(--fg-muted);
-  line-height: 1;
-}
-
-.md-frontmatter-sep {
-  color: var(--fg-muted);
-  opacity: 0.6;
-  line-height: 1;
-}
-
-.md-frontmatter-lang {
-  font-size: 10.5px;
-  font-weight: 500;
-  color: var(--fg-muted);
-  line-height: 1;
-}
-
-.md-frontmatter-body {
-  padding: 6px 10px;
-}
-
+.md-frontmatter-body { padding: 6px 10px; }
 .md-frontmatter-grid {
   grid-template-columns: fit-content(136px) minmax(0, 1fr);
   gap: 3px 12px;
@@ -70,33 +38,11 @@
   font-size: 12px;
   line-height: 1.5;
 }
+.md-frontmatter-key { font-size: 11px; color: var(--fg-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.md-frontmatter-scalar { font-size: 12px; color: var(--fg-secondary); line-height: 1.5; white-space: pre-wrap; }
+.md-frontmatter-empty { font-size: 12px; color: var(--fg-muted); }
 
-.md-frontmatter-key {
-  font-size: 11px;
-  color: var(--fg-muted);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.md-frontmatter-scalar {
-  font-size: 12px;
-  color: var(--fg-secondary);
-  line-height: 1.5;
-  white-space: pre-wrap;
-}
-
-.md-frontmatter-empty {
-  font-size: 12px;
-  color: var(--fg-muted);
-}
-
-.md-frontmatter-tags {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
-
+.md-frontmatter-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .md-frontmatter-tags .badge {
   height: 18px;
   min-height: 18px;
@@ -105,7 +51,6 @@
   font-weight: 500;
   border-radius: var(--radius-xs);
 }
-
 .md-frontmatter-block {
   margin: 0;
   padding: 4px 7px;

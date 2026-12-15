@@ -1,25 +1,4 @@
-/**
- * Host workbench stage mounts for `<ModalDialog dockable>` windowing:
- * - `ModalWindowProvider`: supplies a shared `ModalWindowRegistry` to host & plugin dialogs;
- * - `ModalDockStageSlot`: reserves the right-hand flex column + accessible resize divider
- *   inside `.helmx-shell` whenever a dialog is actively docked;
- * - `ModalMinimizedBar`: inline Quiet Surface shelf bar for parked/minimized windows
- *   (sibling restore + close buttons, zero nested interactive elements). Its root records every native
- *   `pointerdown` in the registry (`noteShelfPointerDown`) so dockable dialogs can tell a restore tap on
- *   the shelf apart from an outside tap: Radix defers `pointerDownOutside` to the ensuing `click`, by which
- *   time the shelf may already be unmounted, so only event identity survives.
- *
- * Exports components and TS types only (Fast Refresh compliant).
- */
-import {
-  useEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent,
-  type PointerEvent,
-  type ReactNode,
-} from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { IconButton } from './Button.js'
 import { uiCopy } from '../ui-copy.js'
@@ -40,15 +19,10 @@ import {
 } from './modal-window-model.js'
 
 export interface ModalWindowProviderProps {
-  /** Whether the current viewport supports side-by-side docking (default true). */
   canDock?: boolean
-  /** Initial dock width fraction of viewport (`0.24..0.66`). */
   initialDockRatio?: number
-  /** Fired when a window enters `'docked'` mode while `canDock` is true (e.g. to collapse a docked drawer). */
   onDockActivate?: () => void
-  /** Fired when the user finishes dragging or keyboard-stepping the dock width ratio. */
   onDockRatioCommit?: (ratio: number) => void
-  /** Optional external registry instance (for deterministic tests). */
   registry?: ModalWindowRegistry
   children: ReactNode
 }
@@ -62,13 +36,7 @@ export function ModalWindowProvider({
   children,
 }: ModalWindowProviderProps): ReactNode {
   const [internalRegistry] = useState(
-    () =>
-      new ModalWindowRegistry({
-        canDock,
-        initialDockRatio,
-        onDockActivate,
-        onDockRatioCommit,
-      }),
+    () => new ModalWindowRegistry({ canDock, initialDockRatio, onDockActivate, onDockRatioCommit }),
   )
   const registry = externalRegistry ?? internalRegistry
 
@@ -80,11 +48,7 @@ export function ModalWindowProvider({
     registry.setCanDock(canDock)
   }, [registry, canDock])
 
-  return (
-    <ModalWindowManagerContext.Provider value={registry}>
-      {children}
-    </ModalWindowManagerContext.Provider>
-  )
+  return <ModalWindowManagerContext.Provider value={registry}>{children}</ModalWindowManagerContext.Provider>
 }
 
 export interface ModalDockStageSlotProps {
@@ -92,10 +56,7 @@ export interface ModalDockStageSlotProps {
   resizeHint?: string
 }
 
-export function ModalDockStageSlot({
-  ariaLabel,
-  resizeHint,
-}: ModalDockStageSlotProps = {}): ReactNode {
+export function ModalDockStageSlot({ ariaLabel, resizeHint }: ModalDockStageSlotProps = {}): ReactNode {
   const t = useUiTranslator()
   const registry = useModalWindowRegistry()
   const snap = useModalWindowSnapshot()
@@ -103,88 +64,46 @@ export function ModalDockStageSlot({
   const latestRatioRef = useRef(snap.dockRatio)
   latestRatioRef.current = snap.dockRatio
 
-  if (registry === null || !snap.canDock || snap.dockedEntry === null) {
-    return null
-  }
+  if (registry === null || !snap.canDock || snap.dockedEntry === null) return null
 
   const finishDrag = (el: HTMLDivElement, pointerId: number | null) => {
-    if (activePointerIdRef.current === null) return
     const activeId = activePointerIdRef.current
+    if (activeId === null) return
     activePointerIdRef.current = null
     if (pointerId !== null && pointerId === activeId) {
       try {
-        if (el.hasPointerCapture?.(pointerId)) {
-          el.releasePointerCapture(pointerId)
-        }
+        if (el.hasPointerCapture?.(pointerId)) el.releasePointerCapture(pointerId)
       } catch {
-        // Ignore release errors if element unmounted or capture already ended.
+        // Ignore release errors when unmounted or capture already ended.
       }
     }
     registry.setResizingDock(false)
     registry.commitDockRatio(latestRatioRef.current)
   }
 
-  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return
-    event.preventDefault()
-    activePointerIdRef.current = event.pointerId
-    try {
-      event.currentTarget.setPointerCapture?.(event.pointerId)
-    } catch {
-      // Fallback gracefully when pointer capture is unavailable.
-    }
-    registry.setResizingDock(true)
-  }
-
-  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (activePointerIdRef.current === null || event.pointerId !== activePointerIdRef.current) return
-    const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 0
-    if (viewportWidth <= 0) return
-    const next = clampModalDockRatio((viewportWidth - event.clientX) / viewportWidth)
-    latestRatioRef.current = next
-    registry.setDockRatio(next)
-  }
-
-  const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.pointerId !== activePointerIdRef.current) return
-    finishDrag(event.currentTarget, event.pointerId)
-  }
-
-  const handleDoubleClick = () => {
-    latestRatioRef.current = DEFAULT_MODAL_DOCK_RATIO
-    registry.commitDockRatio(DEFAULT_MODAL_DOCK_RATIO)
-  }
-
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    let next: number | null = null
-    // Moving divider left widens the right-docked panel; moving right narrows it.
-    if (event.key === 'ArrowLeft') {
-      next = stepModalDockRatio(snap.dockRatio, MODAL_DOCK_RATIO_STEP)
-    } else if (event.key === 'ArrowRight') {
-      next = stepModalDockRatio(snap.dockRatio, -MODAL_DOCK_RATIO_STEP)
-    } else if (event.key === 'Home') {
-      next = MIN_MODAL_DOCK_RATIO
-    } else if (event.key === 'End') {
-      next = MAX_MODAL_DOCK_RATIO
-    } else if (event.key === 'Enter' || event.key === '0') {
-      next = DEFAULT_MODAL_DOCK_RATIO
-    }
+    const next =
+      event.key === 'ArrowLeft'
+        ? stepModalDockRatio(snap.dockRatio, MODAL_DOCK_RATIO_STEP)
+        : event.key === 'ArrowRight'
+          ? stepModalDockRatio(snap.dockRatio, -MODAL_DOCK_RATIO_STEP)
+          : event.key === 'Home'
+            ? MIN_MODAL_DOCK_RATIO
+            : event.key === 'End'
+              ? MAX_MODAL_DOCK_RATIO
+              : event.key === 'Enter' || event.key === '0'
+                ? DEFAULT_MODAL_DOCK_RATIO
+                : null
     if (next === null) return
     event.preventDefault()
     latestRatioRef.current = next
     registry.commitDockRatio(next)
   }
 
-  const widthCss = formatModalDockWidthCss(snap.dockRatio)
-  const percent = Math.round(clampModalDockRatio(snap.dockRatio) * 100)
-  const slotStyle = { '--helmx-modal-dock-width': widthCss } as CSSProperties
+  const slotStyle = { '--helmx-modal-dock-width': formatModalDockWidthCss(snap.dockRatio) } as CSSProperties
 
   return (
-    <div
-      className="helmx-modal-dock-stage"
-      style={slotStyle}
-      data-resizing={snap.resizingDock ? 'true' : undefined}
-    >
+    <div className="helmx-modal-dock-stage" style={slotStyle} data-resizing={snap.resizingDock ? 'true' : undefined}>
       <div
         role="separator"
         tabIndex={0}
@@ -193,15 +112,35 @@ export function ModalDockStageSlot({
         aria-label={ariaLabel ?? t(uiCopy.resizeDockAria)}
         aria-valuemin={Math.round(MIN_MODAL_DOCK_RATIO * 100)}
         aria-valuemax={Math.round(MAX_MODAL_DOCK_RATIO * 100)}
-        aria-valuenow={percent}
+        aria-valuenow={Math.round(clampModalDockRatio(snap.dockRatio) * 100)}
         title={resizeHint ?? t(uiCopy.resizeDockHint)}
         data-dragging={snap.resizingDock ? 'true' : undefined}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onLostPointerCapture={(event) => finishDrag(event.currentTarget, null)}
-        onDoubleClick={handleDoubleClick}
+        onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
+          if (event.button !== 0) return
+          event.preventDefault()
+          activePointerIdRef.current = event.pointerId
+          try {
+            event.currentTarget.setPointerCapture?.(event.pointerId)
+          } catch {
+            // Pointer capture unavailable.
+          }
+          registry.setResizingDock(true)
+        }}
+        onPointerMove={(event: PointerEvent<HTMLDivElement>) => {
+          if (activePointerIdRef.current === null || event.pointerId !== activePointerIdRef.current) return
+          const w = typeof window !== 'undefined' ? window.innerWidth : 0
+          if (w <= 0) return
+          const next = clampModalDockRatio((w - event.clientX) / w)
+          latestRatioRef.current = next
+          registry.setDockRatio(next)
+        }}
+        onPointerUp={(e: PointerEvent<HTMLDivElement>) => { if (e.pointerId === activePointerIdRef.current) finishDrag(e.currentTarget, e.pointerId) }}
+        onPointerCancel={(e: PointerEvent<HTMLDivElement>) => { if (e.pointerId === activePointerIdRef.current) finishDrag(e.currentTarget, e.pointerId) }}
+        onLostPointerCapture={(e) => finishDrag(e.currentTarget, null)}
+        onDoubleClick={() => {
+          latestRatioRef.current = DEFAULT_MODAL_DOCK_RATIO
+          registry.commitDockRatio(DEFAULT_MODAL_DOCK_RATIO)
+        }}
         onKeyDown={handleKeyDown}
       />
       <div className="helmx-modal-dock-slot" aria-hidden="true" />
@@ -213,16 +152,11 @@ export interface ModalMinimizedBarProps {
   regionLabel?: string
 }
 
-export function ModalMinimizedBar({
-  regionLabel,
-}: ModalMinimizedBarProps = {}): ReactNode {
+export function ModalMinimizedBar({ regionLabel }: ModalMinimizedBarProps = {}): ReactNode {
   const t = useUiTranslator()
   const registry = useModalWindowRegistry()
   const snap = useModalWindowSnapshot()
-
-  if (registry === null || snap.minimizedEntries.length === 0) {
-    return null
-  }
+  if (registry === null || snap.minimizedEntries.length === 0) return null
 
   return (
     <div
@@ -235,9 +169,7 @@ export function ModalMinimizedBar({
         const label = entry.titleText !== '' ? entry.titleText : t(uiCopy.restoreWindow)
         const renderedIcon =
           typeof entry.icon === 'string'
-            ? entry.icon !== ''
-              ? <HelmxIcon name={entry.icon} size={13} />
-              : <HelmxIcon name="layers" size={13} />
+            ? <HelmxIcon name={entry.icon || 'layers'} size={13} />
             : entry.icon ?? <HelmxIcon name="layers" size={13} />
         return (
           <div key={entry.id} className="helmx-modal-minimized-item">
@@ -249,9 +181,7 @@ export function ModalMinimizedBar({
               aria-label={`${t(uiCopy.restoreWindow)}: ${label}`}
               onClick={() => registry.restore(entry.id)}
             >
-              <span className="helmx-modal-minimized-icon" aria-hidden="true">
-                {renderedIcon}
-              </span>
+              <span className="helmx-modal-minimized-icon" aria-hidden="true">{renderedIcon}</span>
               <span className="helmx-modal-minimized-title">{label}</span>
             </button>
             <IconButton
@@ -264,19 +194,18 @@ export function ModalMinimizedBar({
               onClick={() => {
                 const siblingEntry = snap.minimizedEntries[idx + 1] ?? snap.minimizedEntries[idx - 1]
                 entry.close()
-                if (typeof document !== 'undefined') {
-                  if (siblingEntry !== undefined) {
-                    const siblingBtn = Array.from(
-                      document.querySelectorAll<HTMLButtonElement>('[data-modal-restore-id]'),
-                    ).find((btn) => btn.getAttribute('data-modal-restore-id') === siblingEntry.id)
-                    if (siblingBtn !== undefined && siblingBtn.isConnected) {
-                      siblingBtn.focus({ preventScroll: true })
-                      return
-                    }
+                if (typeof document === 'undefined') return
+                if (siblingEntry !== undefined) {
+                  const btn = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-modal-restore-id]')).find(
+                    (b) => b.getAttribute('data-modal-restore-id') === siblingEntry.id && b.isConnected,
+                  )
+                  if (btn !== undefined) {
+                    btn.focus({ preventScroll: true })
+                    return
                   }
-                  if (document.activeElement === document.body || document.activeElement === null) {
-                    findFallbackFocusTarget()?.focus({ preventScroll: true })
-                  }
+                }
+                if (document.activeElement === document.body || document.activeElement === null) {
+                  findFallbackFocusTarget()?.focus({ preventScroll: true })
                 }
               }}
             />

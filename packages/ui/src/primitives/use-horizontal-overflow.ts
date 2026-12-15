@@ -6,19 +6,13 @@ export interface HorizontalOverflowState {
 }
 
 export interface UseHorizontalOverflowOptions {
-  /** When `false`, disables listeners/observers and clears overflow flags (default `true`). */
   enabled?: boolean
-  /** Layout key whose change re-synchronizes overflow state (e.g. tab count or serialized labels). */
   layoutKey?: string | number
 }
 
 const NO_OVERFLOW: HorizontalOverflowState = { left: false, right: false }
 
-/**
- * Measure horizontal scroll overflow (`data-overflow-left` / `data-overflow-right`)
- * on a scrollable container, keeping SSR/happy-dom safe and reacting to resize,
- * scroll, and subtree text/child mutations.
- */
+/** Measure horizontal scroll overflow (`left`/`right`) on a scrollable container, SSR/happy-dom safe. */
 export function useHorizontalOverflow(
   ref: RefObject<HTMLElement | null>,
   options?: UseHorizontalOverflowOptions,
@@ -46,19 +40,14 @@ export function useHorizontalOverflow(
     syncOverflow()
     el.addEventListener('scroll', syncOverflow, { passive: true })
     const hasWindow = typeof window !== 'undefined'
-    if (hasWindow) {
-      window.addEventListener('resize', syncOverflow)
-    }
+    if (hasWindow) window.addEventListener('resize', syncOverflow)
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncOverflow) : null
     ro?.observe(el)
     const mo = typeof MutationObserver === 'function' ? new MutationObserver(syncOverflow) : null
     mo?.observe(el, { childList: true, subtree: true, characterData: true })
-
     return () => {
       el.removeEventListener('scroll', syncOverflow)
-      if (hasWindow) {
-        window.removeEventListener('resize', syncOverflow)
-      }
+      if (hasWindow) window.removeEventListener('resize', syncOverflow)
       ro?.disconnect()
       mo?.disconnect()
     }

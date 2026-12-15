@@ -1,25 +1,14 @@
 /**
- * Consolidated configuration for `<MarkdownEditor />`, `<CodeLanguagePicker />`,
- * and `<TemplateSlotInserter />` (zero React / DOM dependencies; Fast Refresh safe):
- * - Bilingual (`en` + `zh-CN`) zero-emoji display copy (`MARKDOWN_EDITOR_COPY`)
- * - Canonical code-block language catalog & search filter (`CODE_BLOCK_LANGUAGE_OPTIONS`, `filterCodeBlockLanguages`)
- * - Template slot presets & `{{` trigger detector (`TEMPLATE_SLOT_PRESETS`, `buildPresetQuickToken`, `buildCustomSlotToken`, `hasTrailingDoubleBraceTrigger`)
- * - Declarative WYSIWYG toolbar configuration (`MARKDOWN_TOOLBAR_GROUPS`)
+ * Consolidated configuration for `<MarkdownEditor />`, `<CodeLanguagePicker />`, and `<TemplateSlotInserter />`
+ * (zero React / DOM dependencies; Fast Refresh safe).
  */
 import {
-  formatShortcutDisplay,
-  formatTemplateSlotToken,
-  isApplePlatform,
-  type LocalizedText,
-  type TemplateSlotFormat,
-  type TemplateSlotKind,
+  formatShortcutDisplay, formatTemplateSlotToken, isApplePlatform,
+  type LocalizedText, type TemplateSlotFormat, type TemplateSlotKind,
 } from '@helmx/protocol/browser'
 import type { HelmxIconName } from '../../icons.js'
 import type {
-  GitHubAlertKind,
-  MarkdownEditorActiveState,
-  MarkdownEditorCursorContext,
-  MarkdownWysiwygEditorInstance,
+  GitHubAlertKind, MarkdownEditorActiveState, MarkdownEditorCursorContext, MarkdownWysiwygEditorInstance,
 } from './types.js'
 
 // ---- Bilingual zero-emoji display copy ----
@@ -71,15 +60,9 @@ export const MARKDOWN_EDITOR_COPY = {
   undo: { en: 'Undo', 'zh-CN': '撤销' },
   redo: { en: 'Redo', 'zh-CN': '重做' },
   fallbackTitle: { en: 'Switched to Source mode', 'zh-CN': '已自动回退到源码模式' },
-  fallbackBody: {
-    en: 'The WYSIWYG runtime failed to initialize. You can continue editing safely in Markdown Source mode.',
-    'zh-CN': '所见即所得编辑器初始化失败，你仍可在 Markdown 源码模式下安全编辑。',
-  },
+  fallbackBody: { en: 'The WYSIWYG runtime failed to initialize. You can continue editing safely in Markdown Source mode.', 'zh-CN': '所见即所得编辑器初始化失败，你仍可在 Markdown 源码模式下安全编辑。' },
   insertVariable: { en: 'Insert variable', 'zh-CN': '插入变量' },
-  insertVariableSubtitle: {
-    en: 'Insert a typed {{...}} template slot at the cursor',
-    'zh-CN': '在光标处插入结构化 {{...}} 模板变量槽位',
-  },
+  insertVariableSubtitle: { en: 'Insert a typed {{...}} template slot at the cursor', 'zh-CN': '在光标处插入结构化 {{...}} 模板变量槽位' },
   presetLabel: { en: 'Slot type', 'zh-CN': '变量类型' },
   variableNameLabel: { en: 'Variable name', 'zh-CN': '变量名称' },
   variableNamePlaceholder: { en: 'e.g. topic, target_dir', 'zh-CN': '例如：主题、目标目录' },
@@ -88,10 +71,7 @@ export const MARKDOWN_EDITOR_COPY = {
   enumOptionsLabel: { en: 'Options (|-separated)', 'zh-CN': '候选项（| 分隔）' },
   enumOptionsPlaceholder: { en: 'opt1|opt2|opt3', 'zh-CN': '选项一|选项二|选项三' },
   previewLabel: { en: 'Preview', 'zh-CN': '预览' },
-  invalidSlotHint: {
-    en: 'Enter a valid variable name (and at least 2 options for Enum)',
-    'zh-CN': '请输入合法变量名（单选枚举需至少 2 个非空选项）',
-  },
+  invalidSlotHint: { en: 'Enter a valid variable name (and at least 2 options for Enum)', 'zh-CN': '请输入合法变量名（单选枚举需至少 2 个非空选项）' },
   insertButton: { en: 'Insert', 'zh-CN': '插入' },
   cancelButton: { en: 'Cancel', 'zh-CN': '取消' },
   quickPickTitle: { en: 'Insert template variable', 'zh-CN': '插入模板变量' },
@@ -157,75 +137,49 @@ export const MARKDOWN_EDITOR_COPY = {
 } as const satisfies Record<string, LocalizedText>
 
 export type MarkdownEditorCopyKey = keyof typeof MARKDOWN_EDITOR_COPY
-
-// ---- Shortcut matching & toolbar tooltip formatting ----
-
 export const MARKDOWN_TOOLBAR_LINK_SHORTCUT = 'Mod+Shift+K' as const
 export const MARKDOWN_TASK_TOGGLE_CHECKED_SHORTCUT = 'Mod+Shift+Enter' as const
 
 export interface EditorShortcutKeyEventLike {
-  readonly key: string
-  readonly code?: string
-  readonly metaKey: boolean
-  readonly ctrlKey: boolean
-  readonly altKey?: boolean
-  readonly shiftKey?: boolean
+  readonly key: string; readonly code?: string
+  readonly metaKey: boolean; readonly ctrlKey: boolean; readonly altKey?: boolean; readonly shiftKey?: boolean
 }
 
-/**
- * Strict platform `Mod` matcher: `Cmd` (`metaKey && !ctrlKey`) on Apple platforms,
- * `Ctrl` (`ctrlKey && !metaKey`) elsewhere — never hijacks macOS `Ctrl+<key>` chords.
- */
-export function isStrictModModifier(
-  event: Pick<EditorShortcutKeyEventLike, 'metaKey' | 'ctrlKey'>,
-  apple: boolean = isApplePlatform(),
-): boolean {
-  return apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-}
+export const isStrictModModifier = (event: Pick<EditorShortcutKeyEventLike, 'metaKey' | 'ctrlKey'>, apple: boolean = isApplePlatform()): boolean =>
+  apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
 
-/**
- * Resolve lowercase key token for modified editor shortcuts, falling back to physical
- * `event.code` (`KeyA`-`KeyZ`, `Digit0`-`Digit9`) when idle IME emits `Process` or
- * Option/Alt produces a composed symbol on macOS (e.g. `Option+9` -> `ª`).
- */
-export function resolveEditorShortcutKeyLower(
-  event: Pick<EditorShortcutKeyEventLike, 'key' | 'code'>,
-): string {
+export function resolveEditorShortcutKeyLower(event: Pick<EditorShortcutKeyEventLike, 'key' | 'code'>): string {
   const code = event.code ?? ''
-  if (
-    /^Key[A-Z]$/.test(code) &&
-    (event.key === 'Process' || event.key.length !== 1 || event.key.charCodeAt(0) > 127)
-  ) {
-    return code.slice(3).toLowerCase()
-  }
-  if (
-    /^Digit[0-9]$/.test(code) &&
-    (event.key === 'Process' || event.key.length !== 1 || event.key.charCodeAt(0) > 127)
-  ) {
-    return code.slice(5)
+  if (event.key === 'Process' || event.key.length !== 1 || event.key.charCodeAt(0) > 127) {
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase()
+    if (/^Digit[0-9]$/.test(code)) return code.slice(5)
   }
   return event.key.toLowerCase()
 }
 
-export function formatMarkdownToolbarTooltip(
-  label: string,
-  shortcut?: string,
-  options?: { apple?: boolean },
-): string {
-  if (shortcut === undefined || shortcut.trim() === '') return label
+export function formatMarkdownToolbarTooltip(label: string, shortcut?: string, options?: { apple?: boolean }): string {
+  if (!shortcut?.trim()) return label
   const formatted = formatShortcutDisplay(shortcut, options)
   return formatted !== '' ? `${label} (${formatted})` : label
+}
+
+function rankPrefixThenSubstring<T>(items: ReadonlyArray<T>, query: string, getTerms: (item: T) => ReadonlyArray<string>): T[] {
+  const prefix: T[] = []
+  const sub: T[] = []
+  for (const item of items) {
+    const terms = getTerms(item)
+    if (terms.some((term) => term.startsWith(query))) prefix.push(item)
+    else if (terms.some((term) => term.includes(query))) sub.push(item)
+  }
+  return [...prefix, ...sub]
 }
 
 // ---- Declarative WYSIWYG toolbar configuration ----
 
 export type MarkdownToolbarItemSpec =
   | {
-      readonly kind: 'action'
-      readonly id: string
-      readonly labelKey: MarkdownEditorCopyKey
-      readonly icon: HelmxIconName
-      readonly shortcut?: string
+      readonly kind: 'action'; readonly id: string; readonly labelKey: MarkdownEditorCopyKey
+      readonly icon: HelmxIconName; readonly shortcut?: string
       readonly isActive?: (state: MarkdownEditorActiveState) => boolean
       readonly run: (editor: MarkdownWysiwygEditorInstance) => void
     }
@@ -237,461 +191,134 @@ export interface MarkdownToolbarGroupSpec {
   readonly items: ReadonlyArray<MarkdownToolbarItemSpec>
 }
 
+const act = (
+  id: string, labelKey: MarkdownEditorCopyKey, icon: HelmxIconName,
+  run: (ed: MarkdownWysiwygEditorInstance) => void, isActive?: (s: MarkdownEditorActiveState) => boolean, shortcut?: string,
+): MarkdownToolbarItemSpec => ({ kind: 'action', id, labelKey, icon, run, ...(isActive ? { isActive } : {}), ...(shortcut ? { shortcut } : {}) })
+
 export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = [
-  {
-    id: 'headings',
-    items: [
-      {
-        kind: 'action',
-        id: 'h1',
-        labelKey: 'heading1',
-        icon: 'heading-1',
-        isActive: (s) => s.headingLevel === 1,
-        run: (ed) => ed.toggleHeading(1),
-      },
-      {
-        kind: 'action',
-        id: 'h2',
-        labelKey: 'heading2',
-        icon: 'heading-2',
-        isActive: (s) => s.headingLevel === 2,
-        run: (ed) => ed.toggleHeading(2),
-      },
-      {
-        kind: 'action',
-        id: 'h3',
-        labelKey: 'heading3',
-        icon: 'heading-3',
-        isActive: (s) => s.headingLevel === 3,
-        run: (ed) => ed.toggleHeading(3),
-      },
-    ],
-  },
-  {
-    id: 'inline',
-    items: [
-      {
-        kind: 'action',
-        id: 'bold',
-        labelKey: 'bold',
-        icon: 'bold',
-        shortcut: 'Mod+B',
-        isActive: (s) => s.bold,
-        run: (ed) => ed.toggleBold(),
-      },
-      {
-        kind: 'action',
-        id: 'italic',
-        labelKey: 'italic',
-        icon: 'italic',
-        shortcut: 'Mod+I',
-        isActive: (s) => s.italic,
-        run: (ed) => ed.toggleItalic(),
-      },
-      {
-        kind: 'action',
-        id: 'strike',
-        labelKey: 'strike',
-        icon: 'strikethrough',
-        isActive: (s) => s.strike,
-        run: (ed) => ed.toggleStrike(),
-      },
-      {
-        kind: 'action',
-        id: 'inlineCode',
-        labelKey: 'inlineCode',
-        icon: 'code',
-        shortcut: 'Mod+E',
-        isActive: (s) => s.inlineCode,
-        run: (ed) => ed.toggleInlineCode(),
-      },
-      {
-        kind: 'action',
-        id: 'codeBlock',
-        labelKey: 'codeBlock',
-        icon: 'file-code',
-        isActive: (s) => s.codeBlock,
-        run: (ed) => ed.insertCodeBlock(),
-      },
-    ],
-  },
-  {
-    id: 'blocks',
-    items: [
-      {
-        kind: 'action',
-        id: 'bulletList',
-        labelKey: 'bulletList',
-        icon: 'list',
-        isActive: (s) => s.bulletList,
-        run: (ed) => ed.toggleBulletList(),
-      },
-      {
-        kind: 'action',
-        id: 'orderedList',
-        labelKey: 'orderedList',
-        icon: 'list-ordered',
-        isActive: (s) => s.orderedList,
-        run: (ed) => ed.toggleOrderedList(),
-      },
-      {
-        kind: 'action',
-        id: 'taskList',
-        labelKey: 'taskList',
-        icon: 'check-square',
-        isActive: (s) => s.taskList,
-        run: (ed) => ed.toggleTaskList(),
-      },
-      {
-        kind: 'action',
-        id: 'blockquote',
-        labelKey: 'blockquote',
-        icon: 'quote',
-        isActive: (s) => s.blockquote,
-        run: (ed) => ed.toggleBlockquote(),
-      },
-      {
-        kind: 'action',
-        id: 'horizontalRule',
-        labelKey: 'horizontalRule',
-        icon: 'minus',
-        run: (ed) => ed.insertHr(),
-      },
-      { kind: 'link' },
-      {
-        kind: 'action',
-        id: 'table',
-        labelKey: 'table',
-        icon: 'table',
-        run: (ed) => ed.insertTable(),
-      },
-      { kind: 'upload' },
-    ],
-  },
-  {
-    id: 'history',
-    items: [
-      {
-        kind: 'action',
-        id: 'undo',
-        labelKey: 'undo',
-        icon: 'rotate-ccw',
-        shortcut: 'Mod+Z',
-        run: (ed) => ed.undo(),
-      },
-      {
-        kind: 'action',
-        id: 'redo',
-        labelKey: 'redo',
-        icon: 'rotate-cw',
-        shortcut: 'Mod+Shift+Z',
-        run: (ed) => ed.redo(),
-      },
-    ],
-  },
+  { id: 'headings', items: [
+    act('h1', 'heading1', 'heading-1', (e) => e.toggleHeading(1), (s) => s.headingLevel === 1),
+    act('h2', 'heading2', 'heading-2', (e) => e.toggleHeading(2), (s) => s.headingLevel === 2),
+    act('h3', 'heading3', 'heading-3', (e) => e.toggleHeading(3), (s) => s.headingLevel === 3),
+  ] },
+  { id: 'inline', items: [
+    act('bold', 'bold', 'bold', (e) => e.toggleBold(), (s) => s.bold, 'Mod+B'),
+    act('italic', 'italic', 'italic', (e) => e.toggleItalic(), (s) => s.italic, 'Mod+I'),
+    act('strike', 'strike', 'strikethrough', (e) => e.toggleStrike(), (s) => s.strike),
+    act('inlineCode', 'inlineCode', 'code', (e) => e.toggleInlineCode(), (s) => s.inlineCode, 'Mod+E'),
+    act('codeBlock', 'codeBlock', 'file-code', (e) => e.insertCodeBlock(), (s) => s.codeBlock),
+  ] },
+  { id: 'blocks', items: [
+    act('bulletList', 'bulletList', 'list', (e) => e.toggleBulletList(), (s) => s.bulletList),
+    act('orderedList', 'orderedList', 'list-ordered', (e) => e.toggleOrderedList(), (s) => s.orderedList),
+    act('taskList', 'taskList', 'check-square', (e) => e.toggleTaskList(), (s) => s.taskList),
+    act('blockquote', 'blockquote', 'quote', (e) => e.toggleBlockquote(), (s) => s.blockquote),
+    act('horizontalRule', 'horizontalRule', 'minus', (e) => e.insertHr()),
+    { kind: 'link' },
+    act('table', 'table', 'table', (e) => e.insertTable()),
+    { kind: 'upload' },
+  ] },
+  { id: 'history', items: [
+    act('undo', 'undo', 'rotate-ccw', (e) => e.undo(), undefined, 'Mod+Z'),
+    act('redo', 'redo', 'rotate-cw', (e) => e.redo(), undefined, 'Mod+Shift+Z'),
+  ] },
 ] as const
 
 // ---- Document slash-command catalog & strict empty-line trigger ----
 
 export type MarkdownSlashCommandId =
-  | 'table'
-  | 'alert-note'
-  | 'alert-tip'
-  | 'alert-important'
-  | 'alert-warning'
-  | 'alert-caution'
-  | 'mermaid'
-  | 'code-block'
-  | 'upload'
-
+  | 'table' | 'alert-note' | 'alert-tip' | 'alert-important'
+  | 'alert-warning' | 'alert-caution' | 'mermaid' | 'code-block' | 'upload'
 export type MarkdownSlashCommandGroup = 'blocks' | 'callouts'
 
 export interface MarkdownSlashCommandSpec {
-  readonly id: MarkdownSlashCommandId
-  readonly group: MarkdownSlashCommandGroup
-  readonly labelKey: MarkdownEditorCopyKey
-  readonly descKey?: MarkdownEditorCopyKey
-  readonly syntaxHint: string
-  readonly icon: HelmxIconName
-  readonly alertKind?: GitHubAlertKind
-  readonly requiresUpload?: boolean
-  readonly keywords: ReadonlyArray<string>
+  readonly id: MarkdownSlashCommandId; readonly group: MarkdownSlashCommandGroup
+  readonly labelKey: MarkdownEditorCopyKey; readonly descKey?: MarkdownEditorCopyKey
+  readonly syntaxHint: string; readonly icon: HelmxIconName
+  readonly alertKind?: GitHubAlertKind; readonly requiresUpload?: boolean; readonly keywords: ReadonlyArray<string>
 }
 
 export const MARKDOWN_SLASH_COMMANDS: ReadonlyArray<MarkdownSlashCommandSpec> = [
-  {
-    id: 'table',
-    group: 'blocks',
-    labelKey: 'slashTable',
-    descKey: 'slashTableDesc',
-    syntaxHint: '/table',
-    icon: 'table',
-    keywords: ['table', 'grid', 'tbl', '表格', '表'],
-  },
-  {
-    id: 'code-block',
-    group: 'blocks',
-    labelKey: 'slashCodeBlock',
-    descKey: 'slashCodeBlockDesc',
-    syntaxHint: '/code',
-    icon: 'file-code',
-    keywords: ['code', 'codeblock', 'fence', 'snippet', '代码', '代码块'],
-  },
-  {
-    id: 'mermaid',
-    group: 'blocks',
-    labelKey: 'slashMermaid',
-    descKey: 'slashMermaidDesc',
-    syntaxHint: '```mermaid',
-    icon: 'workflow',
-    keywords: ['mermaid', 'diagram', 'chart', 'flowchart', 'sequence', '图表', '流程图', '时序图'],
-  },
-  {
-    id: 'upload',
-    group: 'blocks',
-    labelKey: 'slashUpload',
-    descKey: 'slashUploadDesc',
-    syntaxHint: '/upload',
-    icon: 'paperclip',
-    requiresUpload: true,
-    keywords: ['upload', 'image', 'img', 'file', 'attachment', '附件', '图片', '上传'],
-  },
-  {
-    id: 'alert-note',
-    group: 'callouts',
-    labelKey: 'slashAlertNote',
-    descKey: 'slashAlertNoteDesc',
-    syntaxHint: '> [!NOTE]',
-    icon: 'info',
-    alertKind: 'note',
-    keywords: ['note', 'callout', 'alert', 'info', '提示', '说明', '注释'],
-  },
-  {
-    id: 'alert-tip',
-    group: 'callouts',
-    labelKey: 'slashAlertTip',
-    descKey: 'slashAlertTipDesc',
-    syntaxHint: '> [!TIP]',
-    icon: 'sparkles',
-    alertKind: 'tip',
-    keywords: ['tip', 'callout', 'alert', '技巧', '建议'],
-  },
-  {
-    id: 'alert-important',
-    group: 'callouts',
-    labelKey: 'slashAlertImportant',
-    descKey: 'slashAlertImportantDesc',
-    syntaxHint: '> [!IMPORTANT]',
-    icon: 'alert-circle',
-    alertKind: 'important',
-    keywords: ['important', 'callout', 'alert', '重要'],
-  },
-  {
-    id: 'alert-warning',
-    group: 'callouts',
-    labelKey: 'slashAlertWarning',
-    descKey: 'slashAlertWarningDesc',
-    syntaxHint: '> [!WARNING]',
-    icon: 'alert-triangle',
-    alertKind: 'warning',
-    keywords: ['warning', 'warn', 'callout', 'alert', '警告', '注意'],
-  },
-  {
-    id: 'alert-caution',
-    group: 'callouts',
-    labelKey: 'slashAlertCaution',
-    descKey: 'slashAlertCautionDesc',
-    syntaxHint: '> [!CAUTION]',
-    icon: 'shield-alert',
-    alertKind: 'caution',
-    keywords: ['caution', 'danger', 'callout', 'alert', '危险', '警示'],
-  },
+  { id: 'table', group: 'blocks', labelKey: 'slashTable', descKey: 'slashTableDesc', syntaxHint: '/table', icon: 'table', keywords: ['table', 'grid', 'tbl', '表格', '表'] },
+  { id: 'code-block', group: 'blocks', labelKey: 'slashCodeBlock', descKey: 'slashCodeBlockDesc', syntaxHint: '/code', icon: 'file-code', keywords: ['code', 'codeblock', 'fence', 'snippet', '代码', '代码块'] },
+  { id: 'mermaid', group: 'blocks', labelKey: 'slashMermaid', descKey: 'slashMermaidDesc', syntaxHint: '```mermaid', icon: 'workflow', keywords: ['mermaid', 'diagram', 'chart', 'flowchart', 'sequence', '图表', '流程图', '时序图'] },
+  { id: 'upload', group: 'blocks', labelKey: 'slashUpload', descKey: 'slashUploadDesc', syntaxHint: '/upload', icon: 'paperclip', requiresUpload: true, keywords: ['upload', 'image', 'img', 'file', 'attachment', '附件', '图片', '上传'] },
+  { id: 'alert-note', group: 'callouts', labelKey: 'slashAlertNote', descKey: 'slashAlertNoteDesc', syntaxHint: '> [!NOTE]', icon: 'info', alertKind: 'note', keywords: ['note', 'callout', 'alert', 'info', '提示', '说明', '注释'] },
+  { id: 'alert-tip', group: 'callouts', labelKey: 'slashAlertTip', descKey: 'slashAlertTipDesc', syntaxHint: '> [!TIP]', icon: 'sparkles', alertKind: 'tip', keywords: ['tip', 'callout', 'alert', '技巧', '建议'] },
+  { id: 'alert-important', group: 'callouts', labelKey: 'slashAlertImportant', descKey: 'slashAlertImportantDesc', syntaxHint: '> [!IMPORTANT]', icon: 'alert-circle', alertKind: 'important', keywords: ['important', 'callout', 'alert', '重要'] },
+  { id: 'alert-warning', group: 'callouts', labelKey: 'slashAlertWarning', descKey: 'slashAlertWarningDesc', syntaxHint: '> [!WARNING]', icon: 'alert-triangle', alertKind: 'warning', keywords: ['warning', 'warn', 'callout', 'alert', '警告', '注意'] },
+  { id: 'alert-caution', group: 'callouts', labelKey: 'slashAlertCaution', descKey: 'slashAlertCautionDesc', syntaxHint: '> [!CAUTION]', icon: 'shield-alert', alertKind: 'caution', keywords: ['caution', 'danger', 'callout', 'alert', '危险', '警示'] },
 ] as const
 
 const EMPTY_LINE_SLASH_RE = /^\/([^\s/]*)$/
 
-/**
- * Extract the slash-command filter query ONLY when the cursor is on a standalone
- * empty paragraph starting at column 0 with `/<token>` (no spaces, no second `/`,
- * no trailing text on the line, no active selection, and outside structured blocks).
- * Prevents false triggers on file paths (`/root/code/helm`), URLs, or mid-line `/`.
- */
 export function extractSlashCommandQuery(ctx: MarkdownEditorCursorContext): string | null {
   if (ctx.hasSelection === true || ctx.inStructuredBlock) return null
   const after = ctx.textAfterCursor ?? ''
   const nextNl = after.indexOf('\n')
-  const lineAfter = nextNl === -1 ? after : after.slice(0, nextNl)
-  if (lineAfter.trim() !== '') return null
-
+  if ((nextNl === -1 ? after : after.slice(0, nextNl)).trim() !== '') return null
   const lastNl = ctx.textBeforeCursor.lastIndexOf('\n')
-  const lineBefore = lastNl === -1 ? ctx.textBeforeCursor : ctx.textBeforeCursor.slice(lastNl + 1)
-  const match = EMPTY_LINE_SLASH_RE.exec(lineBefore)
-  return match !== null ? (match[1] ?? '') : null
+  return EMPTY_LINE_SLASH_RE.exec(lastNl === -1 ? ctx.textBeforeCursor : ctx.textBeforeCursor.slice(lastNl + 1))?.[1] ?? null
 }
 
-export function filterMarkdownSlashCommands(
-  rawQuery: string,
-  options?: { allowUpload?: boolean },
-): ReadonlyArray<MarkdownSlashCommandSpec> {
-  const allowUpload = options?.allowUpload === true
-  const base = allowUpload
-    ? MARKDOWN_SLASH_COMMANDS
-    : MARKDOWN_SLASH_COMMANDS.filter((item) => item.requiresUpload !== true)
+export function filterMarkdownSlashCommands(rawQuery: string, options?: { allowUpload?: boolean }): ReadonlyArray<MarkdownSlashCommandSpec> {
+  const base = options?.allowUpload === true ? MARKDOWN_SLASH_COMMANDS : MARKDOWN_SLASH_COMMANDS.filter((i) => i.requiresUpload !== true)
   const q = rawQuery.trim().toLowerCase()
-  if (q === '') return base
-
-  const prefixMatches: MarkdownSlashCommandSpec[] = []
-  const substringMatches: MarkdownSlashCommandSpec[] = []
-
-  for (const item of base) {
-    const labelEn = MARKDOWN_EDITOR_COPY[item.labelKey].en.toLowerCase()
-    const labelZh = MARKDOWN_EDITOR_COPY[item.labelKey]['zh-CN'].toLowerCase()
-    const isPrefix =
-      item.id.startsWith(q) ||
-      labelEn.startsWith(q) ||
-      labelZh.startsWith(q) ||
-      item.keywords.some((k) => k.toLowerCase().startsWith(q))
-    if (isPrefix) {
-      prefixMatches.push(item)
-      continue
-    }
-    const isSub =
-      item.id.includes(q) ||
-      labelEn.includes(q) ||
-      labelZh.includes(q) ||
-      item.keywords.some((k) => k.toLowerCase().includes(q))
-    if (isSub) {
-      substringMatches.push(item)
-    }
-  }
-
-  return [...prefixMatches, ...substringMatches]
+  return q === '' ? base : rankPrefixThenSubstring(base, q, (item) => [
+    item.id, MARKDOWN_EDITOR_COPY[item.labelKey].en.toLowerCase(), MARKDOWN_EDITOR_COPY[item.labelKey]['zh-CN'].toLowerCase(),
+    ...item.keywords.map((k) => k.toLowerCase()),
+  ])
 }
 
 // ---- Code block language catalog & search filter ----
 
-export interface CodeLanguageOption {
-  readonly value: string
-  readonly label: string
-  readonly aliases?: ReadonlyArray<string>
-}
+export interface CodeLanguageOption { readonly value: string; readonly label: string; readonly aliases?: ReadonlyArray<string> }
+export interface FilteredCodeLanguages { readonly items: ReadonlyArray<CodeLanguageOption>; readonly customCandidate: string | null }
+
+const langOpt = (value: string, label = value, ...aliases: string[]): CodeLanguageOption =>
+  aliases.length > 0 ? { value, label, aliases } : { value, label }
 
 export const CODE_BLOCK_LANGUAGE_OPTIONS: ReadonlyArray<CodeLanguageOption> = [
-  { value: '', label: 'plain text', aliases: ['text', 'plaintext', 'txt', 'none'] },
-  { value: 'mermaid', label: 'mermaid', aliases: ['diagram', 'flowchart'] },
-  { value: 'typescript', label: 'typescript', aliases: ['ts', 'mts', 'cts'] },
-  { value: 'tsx', label: 'tsx', aliases: ['react-ts'] },
-  { value: 'javascript', label: 'javascript', aliases: ['js', 'mjs', 'cjs'] },
-  { value: 'jsx', label: 'jsx', aliases: ['react-js'] },
-  { value: 'python', label: 'python', aliases: ['py'] },
-  { value: 'bash', label: 'bash', aliases: ['sh', 'shell', 'zsh'] },
-  { value: 'json', label: 'json', aliases: ['jsonc'] },
-  { value: 'yaml', label: 'yaml', aliases: ['yml'] },
-  { value: 'markdown', label: 'markdown', aliases: ['md'] },
-  { value: 'sql', label: 'sql', aliases: ['postgres', 'sqlite', 'mysql'] },
-  { value: 'html', label: 'html', aliases: ['htm', 'vue', 'svelte', 'astro', 'svg'] },
-  { value: 'xml', label: 'xml' },
-  { value: 'css', label: 'css' },
-  { value: 'scss', label: 'scss', aliases: ['less'] },
-  { value: 'go', label: 'go', aliases: ['golang'] },
-  { value: 'rust', label: 'rust', aliases: ['rs'] },
-  { value: 'java', label: 'java' },
-  { value: 'kotlin', label: 'kotlin', aliases: ['kt'] },
-  { value: 'swift', label: 'swift' },
-  { value: 'c', label: 'c', aliases: ['h'] },
-  { value: 'cpp', label: 'cpp', aliases: ['c++', 'hpp', 'cc'] },
-  { value: 'csharp', label: 'csharp', aliases: ['cs', 'c#'] },
-  { value: 'php', label: 'php' },
-  { value: 'ruby', label: 'ruby', aliases: ['rb'] },
-  { value: 'lua', label: 'lua' },
-  { value: 'toml', label: 'toml' },
-  { value: 'ini', label: 'ini', aliases: ['properties', 'conf'] },
-  { value: 'diff', label: 'diff', aliases: ['patch'] },
-  { value: 'dockerfile', label: 'dockerfile', aliases: ['docker'] },
-  { value: 'protobuf', label: 'protobuf', aliases: ['proto'] },
-  { value: 'nginx', label: 'nginx', aliases: ['nginxconf'] },
-  { value: 'powershell', label: 'powershell', aliases: ['ps1', 'pwsh'] },
-  { value: 'graphql', label: 'graphql', aliases: ['gql'] },
-  { value: 'makefile', label: 'makefile', aliases: ['make', 'mk'] },
-  { value: 'cmake', label: 'cmake' },
-  { value: 'dart', label: 'dart' },
-  { value: 'elixir', label: 'elixir', aliases: ['ex', 'exs'] },
-  { value: 'groovy', label: 'groovy', aliases: ['gradle'] },
-  { value: 'nix', label: 'nix' },
-  { value: 'scala', label: 'scala' },
-  { value: 'perl', label: 'perl', aliases: ['pl'] },
-  { value: 'r', label: 'r' },
-  { value: 'wasm', label: 'wasm' },
+  langOpt('', 'plain text', 'text', 'plaintext', 'txt', 'none'), langOpt('mermaid', 'mermaid', 'diagram', 'flowchart'),
+  langOpt('typescript', 'typescript', 'ts', 'mts', 'cts'), langOpt('tsx', 'tsx', 'react-ts'),
+  langOpt('javascript', 'javascript', 'js', 'mjs', 'cjs'), langOpt('jsx', 'jsx', 'react-js'),
+  langOpt('python', 'python', 'py'), langOpt('bash', 'bash', 'sh', 'shell', 'zsh'),
+  langOpt('json', 'json', 'jsonc'), langOpt('yaml', 'yaml', 'yml'), langOpt('markdown', 'markdown', 'md'),
+  langOpt('sql', 'sql', 'postgres', 'sqlite', 'mysql'), langOpt('html', 'html', 'htm', 'vue', 'svelte', 'astro', 'svg'),
+  langOpt('xml'), langOpt('css'), langOpt('scss', 'scss', 'less'), langOpt('go', 'go', 'golang'),
+  langOpt('rust', 'rust', 'rs'), langOpt('java'), langOpt('kotlin', 'kotlin', 'kt'), langOpt('swift'),
+  langOpt('c', 'c', 'h'), langOpt('cpp', 'cpp', 'c++', 'hpp', 'cc'), langOpt('csharp', 'csharp', 'cs', 'c#'),
+  langOpt('php'), langOpt('ruby', 'ruby', 'rb'), langOpt('lua'), langOpt('toml'),
+  langOpt('ini', 'ini', 'properties', 'conf'), langOpt('diff', 'diff', 'patch'),
+  langOpt('dockerfile', 'dockerfile', 'docker'), langOpt('protobuf', 'protobuf', 'proto'),
+  langOpt('nginx', 'nginx', 'nginxconf'), langOpt('powershell', 'powershell', 'ps1', 'pwsh'),
+  langOpt('graphql', 'graphql', 'gql'), langOpt('makefile', 'makefile', 'make', 'mk'),
+  langOpt('cmake'), langOpt('dart'), langOpt('elixir', 'elixir', 'ex', 'exs'),
+  langOpt('groovy', 'groovy', 'gradle'), langOpt('nix'), langOpt('scala'), langOpt('perl', 'perl', 'pl'), langOpt('r'), langOpt('wasm'),
 ] as const
 
 const CUSTOM_LANGUAGE_ID_RE = /^[a-z0-9][a-z0-9_+#.-]{0,31}$/i
 
-export interface FilteredCodeLanguages {
-  readonly items: ReadonlyArray<CodeLanguageOption>
-  readonly customCandidate: string | null
-}
-
 export function filterCodeBlockLanguages(rawQuery: string): FilteredCodeLanguages {
   const q = rawQuery.trim().toLowerCase()
-  if (q === '') {
-    return { items: CODE_BLOCK_LANGUAGE_OPTIONS, customCandidate: null }
-  }
-
-  const exactOrPrefix: CodeLanguageOption[] = []
-  const substring: CodeLanguageOption[] = []
-
-  for (const opt of CODE_BLOCK_LANGUAGE_OPTIONS) {
-    const val = opt.value.toLowerCase()
-    const lbl = opt.label.toLowerCase()
-    const aliases = opt.aliases ?? []
-    if (
-      val === q ||
-      lbl === q ||
-      val.startsWith(q) ||
-      lbl.startsWith(q) ||
-      aliases.some((a) => a.toLowerCase() === q || a.toLowerCase().startsWith(q))
-    ) {
-      exactOrPrefix.push(opt)
-    } else if (
-      val.includes(q) ||
-      lbl.includes(q) ||
-      aliases.some((a) => a.toLowerCase().includes(q))
-    ) {
-      substring.push(opt)
-    }
-  }
-
-  const items = [...exactOrPrefix, ...substring]
-  const hasExactValue = CODE_BLOCK_LANGUAGE_OPTIONS.some(
-    (opt) => opt.value.toLowerCase() === q || (opt.value === '' && (q === 'text' || q === 'plain' || q === 'plaintext')),
+  if (q === '') return { items: CODE_BLOCK_LANGUAGE_OPTIONS, customCandidate: null }
+  const items = rankPrefixThenSubstring(CODE_BLOCK_LANGUAGE_OPTIONS, q, (o) => [
+    o.value.toLowerCase(), o.label.toLowerCase(), ...(o.aliases ?? []).map((a) => a.toLowerCase()),
+  ])
+  const hasExact = CODE_BLOCK_LANGUAGE_OPTIONS.some(
+    (o) => o.value.toLowerCase() === q || (o.value === '' && (q === 'text' || q === 'plain' || q === 'plaintext')),
   )
-  const customCandidate = !hasExactValue && CUSTOM_LANGUAGE_ID_RE.test(q) ? q : null
-
-  return { items, customCandidate }
+  return { items, customCandidate: !hasExact && CUSTOM_LANGUAGE_ID_RE.test(q) ? q : null }
 }
 
 // ---- Template slot presets & `{{` trigger detector ----
 
-export type TemplateSlotPresetId =
-  | 'required'
-  | 'default'
-  | 'enum'
-  | 'optional'
-  | 'directory'
-  | 'file'
-  | 'model'
-  | 'node'
-  | 'profile'
-
+export type TemplateSlotPresetId = 'required' | 'default' | 'enum' | 'optional' | 'directory' | 'file' | 'model' | 'node' | 'profile'
 export interface TemplateSlotPresetDescriptor {
-  readonly id: TemplateSlotPresetId
-  readonly label: LocalizedText
-  readonly kind: TemplateSlotKind
-  readonly format?: TemplateSlotFormat
-  readonly sampleName: string
-  readonly sampleDefault?: string
-  readonly sampleOptions?: ReadonlyArray<string>
-  readonly syntaxHint: string
+  readonly id: TemplateSlotPresetId; readonly label: LocalizedText; readonly kind: TemplateSlotKind
+  readonly format?: TemplateSlotFormat; readonly sampleName: string; readonly sampleDefault?: string
+  readonly sampleOptions?: ReadonlyArray<string>; readonly syntaxHint: string
 }
 
 export const TEMPLATE_SLOT_PRESETS: ReadonlyArray<TemplateSlotPresetDescriptor> = [
@@ -706,94 +333,48 @@ export const TEMPLATE_SLOT_PRESETS: ReadonlyArray<TemplateSlotPresetDescriptor> 
   { id: 'profile', label: MARKDOWN_EDITOR_COPY.presetProfile, kind: 'required', format: 'profile', sampleName: 'profile', syntaxHint: '{{profile@profile}}' },
 ] as const
 
-export function findTemplateSlotPreset(id: string): TemplateSlotPresetDescriptor {
-  return TEMPLATE_SLOT_PRESETS.find((item) => item.id === id) ?? TEMPLATE_SLOT_PRESETS[0]!
-}
+export const findTemplateSlotPreset = (id: string): TemplateSlotPresetDescriptor =>
+  TEMPLATE_SLOT_PRESETS.find((item) => item.id === id) ?? TEMPLATE_SLOT_PRESETS[0]!
 
-/** Filter slot presets to base slots plus typed `@format` presets in `allowedFormats` (when provided). */
-export function filterTemplateSlotPresets(
-  allowedFormats?: ReadonlyArray<TemplateSlotFormat>,
-): ReadonlyArray<TemplateSlotPresetDescriptor> {
+export function filterTemplateSlotPresets(allowedFormats?: ReadonlyArray<TemplateSlotFormat>): ReadonlyArray<TemplateSlotPresetDescriptor> {
   if (allowedFormats === undefined) return TEMPLATE_SLOT_PRESETS
   const allowed = new Set<TemplateSlotFormat>(allowedFormats)
-  return TEMPLATE_SLOT_PRESETS.filter(
-    (preset) => preset.format === undefined || allowed.has(preset.format),
-  )
+  return TEMPLATE_SLOT_PRESETS.filter((p) => p.format === undefined || allowed.has(p.format))
 }
 
-/** Build the quick-pick canonical token for a preset (`{{input}}`, `{{dir@directory}}`, etc.). */
 export function buildPresetQuickToken(preset: TemplateSlotPresetDescriptor): string {
-  return (
-    formatTemplateSlotToken({
-      name: preset.sampleName,
-      kind: preset.kind,
-      ...(preset.format !== undefined ? { format: preset.format } : {}),
-      ...(preset.sampleDefault !== undefined ? { defaultValue: preset.sampleDefault } : {}),
-      ...(preset.sampleOptions !== undefined ? { options: preset.sampleOptions } : {}),
-    }) ?? preset.syntaxHint
-  )
+  return formatTemplateSlotToken({
+    name: preset.sampleName, kind: preset.kind,
+    ...(preset.format !== undefined ? { format: preset.format } : {}),
+    ...(preset.sampleDefault !== undefined ? { defaultValue: preset.sampleDefault } : {}),
+    ...(preset.sampleOptions !== undefined ? { options: preset.sampleOptions } : {}),
+  }) ?? preset.syntaxHint
 }
 
-/** Build a validated canonical `{{...}}` token from interactive builder form inputs. */
-export function buildCustomSlotToken(params: {
-  presetId: TemplateSlotPresetId
-  name: string
-  defaultValue: string
-  enumOptionsText: string
-}): string | null {
+export function buildCustomSlotToken(params: { presetId: TemplateSlotPresetId; name: string; defaultValue: string; enumOptionsText: string }): string | null {
   const preset = findTemplateSlotPreset(params.presetId)
-  const trimmedName = params.name.trim()
-  if (trimmedName === '') return null
-
-  if (preset.kind === 'enum') {
-    return formatTemplateSlotToken({
-      name: trimmedName,
-      kind: 'enum',
-      options: params.enumOptionsText.split('|'),
-    })
-  }
-
-  if (preset.kind === 'default') {
-    return formatTemplateSlotToken({
-      name: trimmedName,
-      kind: 'default',
-      ...(preset.format !== undefined ? { format: preset.format } : {}),
-      defaultValue: params.defaultValue,
-    })
-  }
-
+  const name = params.name.trim()
+  if (name === '') return null
+  if (preset.kind === 'enum') return formatTemplateSlotToken({ name, kind: 'enum', options: params.enumOptionsText.split('|') })
   return formatTemplateSlotToken({
-    name: trimmedName,
-    kind: preset.kind,
+    name, kind: preset.kind,
     ...(preset.format !== undefined ? { format: preset.format } : {}),
+    ...(preset.kind === 'default' ? { defaultValue: params.defaultValue } : {}),
   })
 }
 
-/**
- * Returns `true` when `textBeforeCursor` ends with a standalone unclosed `{{` opener
- * (ignoring GitHub Actions `${{`, Mustache triple braces `{{{`, and an opener whose
- * matching `}}` or `}` already appears ahead on the same line after the cursor).
- */
-export function hasTrailingDoubleBraceTrigger(
-  textBeforeCursor: string,
-  textAfterCursor = '',
-): boolean {
+export function hasTrailingDoubleBraceTrigger(textBeforeCursor: string, textAfterCursor = ''): boolean {
   if (!textBeforeCursor.endsWith('{{')) return false
-  const prefixIdx = textBeforeCursor.length - 3
-  if (prefixIdx >= 0) {
-    const prev = textBeforeCursor[prefixIdx]
-    if (prev === '$' || prev === '{') return false
-  }
+  const prev = textBeforeCursor[textBeforeCursor.length - 3]
+  if (prev === '$' || prev === '{') return false
   if (textAfterCursor !== '') {
-    const newlineIdx = textAfterCursor.search(/[\r\n]/)
-    const lineAfter = newlineIdx === -1 ? textAfterCursor : textAfterCursor.slice(0, newlineIdx)
+    const nl = textAfterCursor.search(/[\r\n]/)
+    const lineAfter = nl === -1 ? textAfterCursor : textAfterCursor.slice(0, nl)
     if (lineAfter.startsWith('}')) return false
-    const nextCloseIdx = lineAfter.indexOf('}}')
-    if (nextCloseIdx !== -1) {
-      const nextOpenIdx = lineAfter.indexOf('{{')
-      if (nextOpenIdx === -1 || nextCloseIdx < nextOpenIdx) {
-        return false
-      }
+    const nextClose = lineAfter.indexOf('}}')
+    if (nextClose !== -1) {
+      const nextOpen = lineAfter.indexOf('{{')
+      if (nextOpen === -1 || nextClose < nextOpen) return false
     }
   }
   return true

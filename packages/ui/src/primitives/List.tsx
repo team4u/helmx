@@ -1,17 +1,5 @@
-/**
- * Shared Hairline Roster List primitives (`List` & `ListRow`, SSR safe, Fast Refresh compliant):
- * - Promotes the Quiet Surface hairline-bordered roster list into `@helmx/plugin-client`:
- *   1px rounded elevated container + 1px hairline dividers + `@container (max-width: 680px)`
- *   single-column responsive collapse (safe in split panes, narrow panels, and mobile);
- * - Accessible sibling-slot click pattern: clickable rows render a `<button aria-pressed>`
- *   primary trigger alongside sibling `trailing` (always visible: badges, timestamps, Switch)
- *   and `actions` (hover/focus-revealed on pointer devices, visibly accessible on touch) slots
- *   whose clicks stop propagation while keydown events bubble for composite arrow navigation
- *   and host shortcuts — never nesting buttons inside `role="button"`;
- * - Non-interactive rows (when `onSelect` is omitted or `interactive={false}`) render a static
- *   non-button row body with full slot alignment.
- */
 import * as React from 'react'
+import { assignRef, hasRenderable } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
 import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
 import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
@@ -20,73 +8,34 @@ export type ListDensity = 'default' | 'compact'
 export type ListRowTone = 'default' | 'warn' | 'danger'
 
 export interface ListProps extends React.ComponentPropsWithoutRef<'div'> {
-  /** Row vertical density (default `'default'`: >=44px rows; `'compact'`: >=36px rows for narrow panels). */
   density?: ListDensity
-  /** Accessible label for the list container (forwarded to `aria-label` when explicit `aria-label` is omitted). */
   label?: string
-  /** Enable built-in vertical roving arrow-key navigation across interactive `ListRow` triggers & trailing actions (default `true`). */
   keyboardNav?: boolean
 }
 
-export interface ListRowProps
-  extends Omit<React.ComponentPropsWithoutRef<'div'>, 'title' | 'onSelect' | 'onClick'> {
-  /** Optional leading identity icon or selection control (HelmxIcon, Checkbox). Use `status` for right-aligned StatusLight. */
+export interface ListRowProps extends Omit<React.ComponentPropsWithoutRef<'div'>, 'title' | 'onSelect' | 'onClick'> {
   leading?: React.ReactNode
-  /** Primary row title (bold identifier or label). */
   title?: React.ReactNode
-  /** Secondary structured/monospace metadata (model chain, port mapping, cron schedule, badges). */
   meta?: React.ReactNode
-  /** Concise single-line ellipsized description or summary. */
   description?: React.ReactNode
-  /**
-   * Always-visible right-aligned trailing slot (badges, timestamps, Switch, primary row controls).
-   * Rendered as a sibling outside the main trigger button; click/keydown stop propagation.
-   */
   trailing?: React.ReactNode
-  /**
-   * Optional right-aligned status indicator slot (typically `<StatusLight>`).
-   * Rendered on the row line after `trailing` and before `actions`.
-   */
   status?: React.ReactNode
-  /**
-   * Secondary right-aligned row actions (e.g. delete/edit IconButton): fades in on row hover
-   * or `:focus-within` under `@media (hover: hover)` and remains visibly accessible on touch devices.
-   * Rendered as a sibling outside the main trigger button; click/keydown stop propagation.
-   */
   actions?: React.ReactNode
-  /** Selected state (accent highlight + `aria-pressed` on the primary trigger button). */
   selected?: boolean
-  /** Semantic emphasis tone (`'default' | 'warn' | 'danger'`). */
   tone?: ListRowTone
-  /** Disables row selection interaction. */
   disabled?: boolean
-  /**
-   * Whether the row is selectable. Defaults to `onSelect !== undefined`.
-   * Pass `false` to render a static non-button row even if an unused callback is present.
-   */
   interactive?: boolean
-  /** Selection callback invoked by clicking the row surface or activating the primary trigger button. */
   onSelect?: () => void
-  /** Optional accessible label override for the primary trigger button. */
   'aria-label'?: string
-  /** Optional supplementary block rendered below the main row line (e.g. chip strips or metadata rows). */
   children?: React.ReactNode
 }
 
-const LIST_ROW_TRIGGER_SELECTOR = '.helmx-list-row-trigger'
-const LIST_ROW_SELECTOR = '.helmx-list-row'
 const LIST_ROW_ACTION_SELECTOR = [
-  '.helmx-list-row-trailing button',
-  '.helmx-list-row-trailing a[href]',
-  '.helmx-list-row-trailing [role="switch"]',
-  '.helmx-list-row-trailing [role="checkbox"]',
-  '.helmx-list-row-trailing [role="combobox"]',
-  '.helmx-list-row-actions button',
-  '.helmx-list-row-actions a[href]',
-  '.helmx-list-row-actions [role="switch"]',
-  '.helmx-list-row-actions [role="checkbox"]',
-  '.helmx-list-row-actions [role="combobox"]',
-].join(', ')
+  '.helmx-list-row-trailing',
+  '.helmx-list-row-actions',
+]
+  .flatMap((slot) => ['button', 'a[href]', '[role="switch"]', '[role="checkbox"]', '[role="combobox"]'].map((el) => `${slot} ${el}`))
+  .join(', ')
 
 const LIST_ROW_TONE_CLASS: Record<ListRowTone, string | undefined> = {
   default: undefined,
@@ -94,62 +43,33 @@ const LIST_ROW_TONE_CLASS: Record<ListRowTone, string | undefined> = {
   danger: 'helmx-list-row-danger',
 }
 
-function hasNode(node: React.ReactNode): boolean {
-  return node !== undefined && node !== null && node !== false && node !== ''
-}
-
 export const List = React.forwardRef<HTMLDivElement, ListProps>(function List(
-  {
-    density = 'default',
-    label,
-    keyboardNav = true,
-    'aria-label': ariaLabel,
-    role = 'list',
-    className,
-    onKeyDown,
-    onFocusCapture,
-    children,
-    ...rest
-  },
+  { density = 'default', label, keyboardNav = true, 'aria-label': ariaLabel, role = 'list', className, onKeyDown, onFocusCapture, children, ...rest },
   ref,
 ) {
   const nav = useArrowItemNavigation<HTMLDivElement>({
-    itemSelector: LIST_ROW_TRIGGER_SELECTOR,
-    rowSelector: LIST_ROW_SELECTOR,
+    itemSelector: '.helmx-list-row-trigger',
+    rowSelector: '.helmx-list-row',
     rowActionSelector: LIST_ROW_ACTION_SELECTOR,
     orientation: 'vertical',
     roving: true,
     enabled: keyboardNav,
   })
-  const assignRef = React.useCallback(
+  const mergedRef = React.useCallback(
     (node: HTMLDivElement | null) => {
       ;(nav.containerRef as React.MutableRefObject<HTMLDivElement | null>).current = node
-      if (typeof ref === 'function') {
-        ref(node)
-      } else if (ref !== null) {
-        ;(ref as React.MutableRefObject<HTMLDivElement | null>).current = node
-      }
+      assignRef(ref, node)
     },
     [nav.containerRef, ref],
   )
   return (
     <div
-      ref={assignRef}
+      ref={mergedRef}
       role={role}
       aria-label={ariaLabel ?? label}
-      className={joinClass(
-        'helmx-list',
-        density === 'compact' ? 'helmx-list-compact' : undefined,
-        className,
-      )}
-      onKeyDown={(event) => {
-        onKeyDown?.(event)
-        nav.onKeyDown(event)
-      }}
-      onFocusCapture={(event) => {
-        onFocusCapture?.(event)
-        nav.onFocusCapture(event)
-      }}
+      className={joinClass('helmx-list', density === 'compact' ? 'helmx-list-compact' : undefined, className)}
+      onKeyDown={(e) => { onKeyDown?.(e); nav.onKeyDown(e) }}
+      onFocusCapture={(e) => { onFocusCapture?.(e); nav.onFocusCapture(e) }}
       {...rest}
     >
       {children}
@@ -180,27 +100,12 @@ export const ListRow = React.forwardRef<HTMLDivElement, ListRowProps>(function L
   ref,
 ) {
   const isInteractive = (interactive ?? onSelect !== undefined) && onSelect !== undefined
-  const hasLeading = hasNode(leading)
-  const hasTitle = hasNode(title)
-  const hasMeta = hasNode(meta)
-  const hasDescription = hasNode(description)
-  const hasTrailing = hasNode(trailing)
-  const hasStatus = hasNode(status)
-  const hasActions = hasNode(actions)
-  const hasChildren = hasNode(children)
-
+  const hasLeading = hasRenderable(leading)
+  const hasTitle = hasRenderable(title)
+  const hasMeta = hasRenderable(meta)
+  const hasDescription = hasRenderable(description)
   const colClass =
-    hasMeta && hasDescription
-      ? 'helmx-list-row-cols-3'
-      : hasMeta || hasDescription
-        ? 'helmx-list-row-cols-2'
-        : 'helmx-list-row-cols-1'
-
-  const handleSurfaceClick = (event: React.MouseEvent<HTMLDivElement>): void => {
-    if (!isInteractive || disabled) return
-    if (!shouldTriggerSurfaceClick(event)) return
-    onSelect()
-  }
+    hasMeta && hasDescription ? 'helmx-list-row-cols-3' : hasMeta || hasDescription ? 'helmx-list-row-cols-2' : 'helmx-list-row-cols-1'
 
   const mainContent = (
     <>
@@ -212,9 +117,7 @@ export const ListRow = React.forwardRef<HTMLDivElement, ListRowProps>(function L
       ) : null}
       {hasMeta ? <span className="helmx-list-row-meta">{meta}</span> : null}
       {hasDescription ? (
-        <span className="helmx-list-row-desc" title={typeof description === 'string' ? description : undefined}>
-          {description}
-        </span>
+        <span className="helmx-list-row-desc" title={typeof description === 'string' ? description : undefined}>{description}</span>
       ) : null}
     </>
   )
@@ -231,7 +134,7 @@ export const ListRow = React.forwardRef<HTMLDivElement, ListRowProps>(function L
         LIST_ROW_TONE_CLASS[tone],
         className,
       )}
-      onClick={isInteractive ? handleSurfaceClick : undefined}
+      onClick={isInteractive ? (e) => { if (!disabled && shouldTriggerSurfaceClick(e)) onSelect() } : undefined}
       {...rest}
     >
       <div className="helmx-list-row-line">
@@ -242,41 +145,18 @@ export const ListRow = React.forwardRef<HTMLDivElement, ListRowProps>(function L
             disabled={disabled}
             aria-pressed={selected}
             aria-label={ariaLabel}
-            onClick={(event) => {
-              event.stopPropagation()
-              if (!disabled) onSelect()
-            }}
+            onClick={(e) => { e.stopPropagation(); if (!disabled) onSelect() }}
           >
             {mainContent}
           </button>
         ) : (
-          <div className={joinClass('helmx-list-row-static', colClass)}>
-            {mainContent}
-          </div>
+          <div className={joinClass('helmx-list-row-static', colClass)}>{mainContent}</div>
         )}
-        {hasTrailing ? (
-          <div
-            className="helmx-list-row-trailing"
-            onClick={(event) => event.stopPropagation()}
-          >
-            {trailing}
-          </div>
-        ) : null}
-        {hasStatus ? (
-          <div className="helmx-list-row-status">
-            {status}
-          </div>
-        ) : null}
-        {hasActions ? (
-          <div
-            className="helmx-list-row-actions"
-            onClick={(event) => event.stopPropagation()}
-          >
-            {actions}
-          </div>
-        ) : null}
+        {hasRenderable(trailing) ? <div className="helmx-list-row-trailing" onClick={(e) => e.stopPropagation()}>{trailing}</div> : null}
+        {hasRenderable(status) ? <div className="helmx-list-row-status">{status}</div> : null}
+        {hasRenderable(actions) ? <div className="helmx-list-row-actions" onClick={(e) => e.stopPropagation()}>{actions}</div> : null}
       </div>
-      {hasChildren ? <div className="helmx-list-row-extra">{children}</div> : null}
+      {hasRenderable(children) ? <div className="helmx-list-row-extra">{children}</div> : null}
     </div>
   )
 })
