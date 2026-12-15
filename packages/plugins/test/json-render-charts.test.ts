@@ -14,9 +14,10 @@ import './helpers/register-happy-dom.js'
 import type { EvalScope } from '../src/json-render/client/evaluator.js'
 import { normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
 import {
-  MAX_CHART_POINTS, MAX_CHART_SERIES, applyChartLimit, compactNumber, formatChartValue, linearScale, niceTicks, readChartRows,
+  MAX_CHART_POINTS, MAX_CHART_SERIES, applyChartLimit, linearScale, niceTicks, readChartRows,
   readChartSeries, toChartNumber, valueDomain, type ChartSeries,
 } from '../src/json-render/client/chart-model.js'
+import { formatChartValue } from '../src/json-render/client/data-format.js'
 import { arcPath, areaPath, chartAriaLabel, chartSummary, heatScale, linePath, monotonePath, showSliceLabel, sparklinePath, trendText } from '../src/json-render/client/chart-geometry.js'
 
 const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
@@ -50,10 +51,11 @@ const IMPLS = ['LineChartImpl', 'BarChartImpl', 'DonutChartImpl', 'SparklineImpl
 for (const name of IMPLS) assert.equal(typeof charts[name], 'function', `${name} must be exported from charts.tsx`)
 
 type Dispatched = { rawAction: unknown; scope: EvalScope; pendingKey: string }
-function makeCtx(options: { scope?: EvalScope; locale?: 'en' | 'zh-CN'; onAction?: (a: unknown, s: EvalScope, k: string) => void; pendingKeys?: Set<string> } = {}) {
+function makeCtx(options: { scope?: EvalScope; locale?: 'en' | 'zh-CN'; onAction?: (a: unknown, s: EvalScope, k: string) => void; pendingKeys?: Set<string>; readOnly?: boolean } = {}) {
   const ctx: Record<string, unknown> = {
     scope: options.scope ?? { $data: {} },
     locale: options.locale ?? 'en',
+    ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
     runAction: options.onAction ?? (() => {}),
     isPending: (key: string) => options.pendingKeys?.has(key) === true,
     isSucceeded: () => false,
@@ -122,22 +124,16 @@ test('chart-model: 数值诚实性（零值/负值/空值）、系列解析、�
   assert.deepEqual(niceTicks({ min: -5, max: 5 }, 4), [-5, -2.5, 0, 2.5, 5])
   assert.deepEqual(niceTicks({ min: 0, max: 3 }, 4), [0, 1, 2, 3])
 
-  assert.equal(formatChartValue(0.4567, 'percent'), '45.7%')
-  assert.equal(formatChartValue(1234, 'percent', { decimals: 0 }), '123400%')
+  // Formatter itself is covered by json-render-data-* tests (data-format.ts is the single source); charts only delegate.
+  // Contract highlights the charts rely on: number defaults to 2 decimals with grouping, unit is a plain suffix,
+  // percent input is a fraction, currency follows locale, invalid/negative bytes yield the placeholder.
   assert.equal(formatChartValue(1536, 'bytes'), '1.5 KiB')
-  assert.equal(formatChartValue(-2048, 'bytes'), '-2.0 KiB')
-  assert.equal(formatChartValue(1_500_000, 'duration'), '25m0s')
-  assert.equal(formatChartValue(1234.5, 'currency', { locale: 'zh-CN' }), '¥1234.50')
-  assert.equal(formatChartValue(1234.5, 'currency'), '$1234.50')
-  assert.equal(formatChartValue(12.3456, 'number', { decimals: 2, unit: 'ms' }), '12.35 ms')
-  assert.equal(formatChartValue(12, 'number'), '12')
-  assert.equal(formatChartValue(12.3456), '12.346')
-  assert.equal(compactNumber(1234), '1.2K')
-  assert.equal(compactNumber(1234, 'zh-CN'), '1.2K')
-  assert.equal(compactNumber(999), '999')
-  assert.equal(compactNumber(123_456, 'zh-CN'), '12.3万')
-  assert.equal(compactNumber(1_234_567_890, 'en'), '1.2B')
-  assert.equal(compactNumber(-500), '-500')
+  assert.equal(formatChartValue(0.42, 'percent', { locale: 'zh-CN' }), '42.0%')
+  assert.equal(formatChartValue(1234.5, 'currency', { locale: 'zh-CN' }), '¥1,234.50')
+  assert.equal(formatChartValue(12.345, 'number', { decimals: 2, suffix: 'ms' }), '12.35ms')
+  assert.equal(formatChartValue(12, 'number'), '12.00')
+  assert.equal(formatChartValue(1234, 'compact'), '1.2K')
+  assert.equal(formatChartValue(-2048, 'bytes'), '—')
 })
 
 test('chart-geometry: 折线断点/单调插值不越界/面积/圆弧/热力色阶/摘要与趋势文案', () => {
@@ -169,7 +165,7 @@ test('chart-geometry: 折线断点/单调插值不越界/面积/圆弧/热力色
   assert.equal(chartAriaLabel('line', '营收', '3 items', 'en'), '营收: Line chart, 3 items')
   assert.equal(chartAriaLabel('donut', undefined, '无有效数据', 'zh-CN'), '环形图，无有效数据')
   assert.equal(chartAriaLabel('line', '营收', '3 items', 'zh-CN'), '营收：折线图，3 items')
-  assert.equal(chartSummary([1, 2, null], 'number', 'en'), '3 items, max 2, min 1, 1 empty')
+  assert.equal(chartSummary([1, 2, null], 'number', 'en'), '3 items, max 2.00, min 1.00, 1 empty', 'shared number default = 2 decimals (pass decimals:0 for integers)')
   assert.equal(chartSummary([null], 'number', 'zh-CN'), '无有效数据')
   assert.equal(sparklinePath([1, null, 3], 100, 30), 'M2 28L98 2', 'x follows the original index so gaps stay visible')
   assert.equal(sparklinePath([1, 2, 3, 4], 100, 30), 'M2 28L34 19.33L66 10.67L98 2')
@@ -209,9 +205,9 @@ test('LineChart: 零值/负值/空值真实绘制、重复 x 标签保留、SR �
   assert.ok(table !== null && table.classList.contains('sr-only'))
   assert.deepEqual([...table.querySelectorAll('thead th')].map((n) => n.textContent), ['month', '营收', '成本'])
   const rows = [...table.querySelectorAll('tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((n) => n.textContent))
-  assert.deepEqual(rows[1], ['Feb', '0', '60'])
-  assert.deepEqual(rows[2], ['Mar', '—', '70'])
-  assert.deepEqual(rows[4], ['May', '-40', '55'])
+  assert.deepEqual(rows[1], ['Feb', '0.00', '60.00'])
+  assert.deepEqual(rows[2], ['Mar', '—', '70.00'])
+  assert.deepEqual(rows[4], ['May', '-40.00', '55.00'])
   assert.equal(container.querySelectorAll('.jr-chart-diagnostic span').length, 1)
   assert.match(container.textContent ?? '', /1 empty value\(s\) not drawn/)
 
@@ -302,7 +298,7 @@ test('BarChart: 分组/堆叠/横向自动切换、负值向下、yMax 覆盖、
   const rects = [...container.querySelectorAll('svg rect')]
   assert.equal(rects.length, 11, '5 present revenue (incl. zero and negative) + 6 cost')
   const yTexts = [...container.querySelectorAll('svg text')].map((n) => n.textContent ?? '')
-  assert.ok(yTexts.includes('300'), 'explicit yMax is honoured on the axis')
+  assert.ok(yTexts.includes('300.00'), 'explicit yMax is honoured on the axis')
   assert.match(container.textContent ?? '', /1 empty value\(s\)/)
   const axisLine = container.querySelector('svg line.jr-chart-axis-line')!
   const zeroY = Number(axisLine.getAttribute('y1'))
@@ -344,12 +340,12 @@ test('DonutChart: 占比标签仅在足够宽的扇区显示、负值/空值显�
   assert.equal(container.querySelectorAll('text.jr-chart-slice-label').length, 2, 'only slices >= 6% get an inline % label')
   assert.match(container.textContent ?? '', /1 negative value\(s\)/)
   assert.match(container.textContent ?? '', /1 empty value\(s\)/)
-  assert.equal(container.querySelector('.jr-chart-donut-value')!.textContent, '97', 'innerValue is evaluated against $state')
+  assert.equal(container.querySelector('.jr-chart-donut-value')!.textContent, '97.00', 'innerValue is evaluated against $state')
   assert.equal(container.querySelector('.jr-chart-donut-label')!.textContent, '总计')
   const legendValues = [...container.querySelectorAll('.jr-chart-legend-value')].map((n) => n.textContent)
-  assert.deepEqual(legendValues, ['60 (60.0%)', '30 (30.0%)', '5 (5.0%)', '5 (5.0%)'], 'legend chips show formatted value + share')
+  assert.deepEqual(legendValues, ['60.00 (60.0%)', '30.00 (30.0%)', '5.00 (5.0%)', '5.00 (5.0%)'], 'legend chips show formatted value + share')
   const tableRows = [...container.querySelectorAll('.jr-chart-data-table tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((n) => n.textContent))
-  assert.deepEqual(tableRows[0], ['a', '60', '60.0%'])
+  assert.deepEqual(tableRows[0], ['a', '60.00', '60.0%'])
 
   React.act(() => paths[1]!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
   assert.equal(dispatched.length, 1)
@@ -377,7 +373,7 @@ test('Sparkline: number 数组与对象数组、空值跳过、compare 基线、
   assert.equal(svg.querySelector('path')!.getAttribute('d'), 'M2 28L79.33 2L118 15')
   assert.equal(svg.querySelectorAll('line.jr-chart-baseline').length, 1, 'compare draws a dashed baseline')
   assert.equal(svg.querySelectorAll('circle').length, 1, 'the last present point is emphasised')
-  assert.deepEqual([...container.querySelectorAll('.jr-chart-data-table tbody tr')].map((tr) => tr.querySelectorAll('td')[1]!.textContent), ['1', '—', '3', '2'])
+  assert.deepEqual([...container.querySelectorAll('.jr-chart-data-table tbody tr')].map((tr) => tr.querySelectorAll('td')[1]!.textContent), ['1.00', '—', '3.00', '2.00'])
 
   renderChart(root, 'SparklineImpl', { data: [{ v: 5 }, { v: 7 }], value: 'v' }, makeCtx())
   assert.equal(container.querySelector('svg path')!.getAttribute('d'), 'M2 26L98 2', 'default 100x28 sparkline, two points span the full width')
@@ -403,7 +399,7 @@ test('Progress: 0..1 与 value/max 比例、多段、越界钳制与 aria-valuet
   assert.ok(multi.querySelector('.jr-chart-progress-fill--striped') !== null)
   assert.equal(multi.getAttribute('aria-valuenow'), '4', 'overflow is clamped to max')
   assert.match(multi.getAttribute('aria-valuetext')!, /clamped/)
-  assert.deepEqual([...container.querySelectorAll('.jr-chart-legend-value')].map((n) => n.textContent), ['3', '4'])
+  assert.deepEqual([...container.querySelectorAll('.jr-chart-legend-value')].map((n) => n.textContent), ['3.00', '4.00'])
 
   renderChart(root, 'ProgressImpl', { value: -1 }, makeCtx())
   assert.match(container.textContent ?? '', /1 negative value\(s\)/)
@@ -424,7 +420,7 @@ test('Heatmap: 网格与色阶、重复单元合并提示、sequential 负值跳
   const cells = [...container.querySelectorAll('rect.jr-chart-cell')] as SVGRectElement[]
   assert.equal(cells.length, 3, 'duplicate (Mon,08) collapses to the last value, negative and empty are skipped')
   assert.match(cells[0]!.getAttribute('fill')!, /var\(--accent\)/)
-  assert.equal(cells[0]!.getAttribute('aria-label'), 'Mon / 08: 9. Press Enter to select')
+  assert.equal(cells[0]!.getAttribute('aria-label'), 'Mon / 08: 9.00. Press Enter to select')
   assert.match(container.textContent ?? '', /1 duplicate cell\(s\)/)
   assert.match(container.textContent ?? '', /1 negative value\(s\)/)
   assert.match(container.textContent ?? '', /1 empty value\(s\)/)
@@ -432,7 +428,7 @@ test('Heatmap: 网格与色阶、重复单元合并提示、sequential 负值跳
   assert.ok(container.querySelector('.jr-chart-heatmap-scroll') !== null, 'narrow screens scroll the grid horizontally')
   assert.equal(cells.filter((c) => c.tabIndex === 0).length, 3)
 
-  assert.deepEqual(cells.map((c) => c.getAttribute('aria-label')!.split('.')[0]), ['Mon / 08: 9', 'Tue / 08: 1', 'Mon / 09: 4'], 'row-major order: y then x')
+  assert.deepEqual(cells.map((c) => c.getAttribute('aria-label')!.split('. Press')[0]), ['Mon / 08: 9.00', 'Tue / 08: 1.00', 'Mon / 09: 4.00'], 'row-major order: y then x')
   React.act(() => cells[2]!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
   assert.equal(dispatched.length, 1)
   assert.equal(dispatched[0]!.scope['$category'], 'Mon')
@@ -481,6 +477,26 @@ test('Trend: 涨跌与 invert 语义、auto/显式 tone、基线为零显示绝�
   renderChart(root, 'TrendImpl', {}, makeCtx())
   assert.match(container.textContent ?? '', /Chart field "value" is required/)
   assert.equal(container.querySelector('.badge')!.classList.contains('badge-neutral'), true)
+})
+
+test('readOnly: ctx.readOnly 时 onSelect/键盘入口全部禁用，图例仍可切换，不进入 Tab 序', (t) => {
+  const { container, root } = mount(t)
+  const dispatched: Dispatched[] = []
+  const onAction = (a: unknown, s: EvalScope, k: string) => dispatched.push({ rawAction: a, scope: s, pendingKey: k })
+  renderChart(root, 'LineChartImpl', { data: SALES, x: 'month', series: [{ field: 'revenue' }, { field: 'cost' }], onSelect: { type: 'state:set', key: 'm', value: '{$category}' } }, makeCtx({ onAction, readOnly: true }))
+  assert.ok(container.querySelector(".jr-chart-hit[tabindex=\"0\"]") === null)
+  assert.ok(container.querySelector('.jr-chart-hit') === null, 'read-only charts expose no selection buttons at all')
+  const plot = container.querySelector('.jr-chart-plot')!
+  assert.equal(plot.getAttribute('tabindex'), '-1')
+  assert.equal(plot.getAttribute('role'), null)
+  React.act(() => plot.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+  assert.equal(dispatched.length, 0)
+  assert.equal(container.querySelectorAll('.jr-chart-legend button').length, 2, 'legend visibility toggle is local and still allowed in read-only')
+
+  renderChart(root, 'DonutChartImpl', { data: [{ n: 'a', v: 1 }, { n: 'b', v: 2 }], label: 'n', value: 'v', onSelect: { type: 'state:set', key: 'n', value: '{$category}' } }, makeCtx({ onAction, readOnly: true }))
+  assert.ok(container.querySelector("path[role=\"button\"]") === null)
+  React.act(() => container.querySelector('path.jr-chart-slice')!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  assert.equal(dispatched.length, 0)
 })
 
 test('charts.css: 仅使用主题令牌、:hover 位于 hover 媒体查询内、无正 tabIndex 硬编码', async () => {

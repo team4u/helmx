@@ -1,5 +1,6 @@
 /** Pure SVG geometry helpers for json-render charts (no React, no DOM): paths, arcs, heatmap color, a11y summaries. */
-import { type ChartLocale, type ChartTone, formatChartValue, type ChartFormat } from './chart-model.ts'
+import { type ChartLocale, type ChartTone, type ChartFormat } from './chart-model.ts'
+import { formatChartValue, formatSignedDelta } from './data-format.ts'
 
 export interface Point { x: number; y: number }
 
@@ -168,7 +169,7 @@ export function trendText(value: number, baseline: number, decimals: number | un
   const dec = decimals ?? 1
   const sign = delta > 0 ? '+' : ''
   const text = pct === null
-    ? `${sign}${formatChartValue(delta, 'compact', { locale })}`
+    ? formatSignedDelta(delta, dec)
     : `${sign}${(pct * 100).toFixed(dec)}%`
   return { delta, pct, text, direction }
 }
