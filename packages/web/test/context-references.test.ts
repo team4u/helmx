@@ -380,4 +380,57 @@ describe('timeline & outline reference propagation', () => {
     assert.equal(outline[0]?.kind, 'human')
     assert.equal(outline[0]?.kind === 'human' ? outline[0].label : '', 'plan.md')
   })
+
+  test('resolveContextReferenceAction handles role agent:<profileId> and swarm plugin workbench targets', () => {
+    assert.deepEqual(
+      resolveContextReferenceAction({
+        provider: 'builtin:mentions',
+        id: 'profile:reviewer',
+        target: 'agent:reviewer',
+      }),
+      { kind: 'target', target: 'agent:reviewer', availability: 'available' },
+    )
+    assert.deepEqual(
+      resolveContextReferenceAction({
+        provider: 'builtin:swarm',
+        id: 'member:coder',
+        target: 'conversation:42',
+      }),
+      { kind: 'target', target: 'conversation:42', availability: 'available' },
+    )
+
+    const activeSwarmPlugins: PluginSummary[] = [
+      { id: 'builtin:swarm', name: 'Swarm', enabled: true, status: 'active' } as PluginSummary,
+    ]
+    const disabledSwarmPlugins: PluginSummary[] = [
+      { id: 'builtin:swarm', name: 'Swarm', enabled: false, status: 'disabled' } as PluginSummary,
+    ]
+    const groupedUi = groupUiContributions([
+      {
+        pluginId: 'builtin:swarm',
+        surface: 'workbench.panel',
+        spec: {
+          id: 'groups',
+          label: 'Swarm Groups',
+          client: { module: 'workbench.tsx', export: 'SwarmWorkbenchPanel' },
+        },
+      },
+    ])
+    assert.deepEqual(
+      resolveContextReferenceAction(
+        { provider: 'builtin:swarm', id: 'member:all', target: 'plugin:builtin:swarm/groups' },
+        activeSwarmPlugins,
+        groupedUi,
+      ),
+      { kind: 'workbench', target: 'plugin:builtin:swarm/groups', availability: 'available' },
+    )
+    assert.deepEqual(
+      resolveContextReferenceAction(
+        { provider: 'builtin:swarm', id: 'member:all', target: 'plugin:builtin:swarm/groups' },
+        disabledSwarmPlugins,
+        groupedUi,
+      ),
+      { kind: 'workbench', target: 'plugin:builtin:swarm/groups', availability: 'unavailable' },
+    )
+  })
 })

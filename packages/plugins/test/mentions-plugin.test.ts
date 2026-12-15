@@ -406,7 +406,14 @@ test('list_mentionable：上下文身份、Workflow 启停、待命 profileId、
   const manifest = env.host.listActions().find((a) => a.pluginId === MENTIONS_PLUGIN_ID && a.id === 'list_mentionable')
   assert.ok(manifest && manifest.idempotent === true)
 
-  type Item = { id: string; label: string; insertText: string; hint: string; icon: string }
+  type Item = {
+    id: string
+    label: string
+    insertText: string
+    hint: string
+    icon: string
+    reference: { provider: string; id: string; label: string; hint: string; icon: string; target: string }
+  }
   // 上下文优先于 input.conversationId / input.profileId，且 CLI --current 空 input 合法
   const byCtx = await invokeMentions<{ items: Item[] }>(
     env.host,
@@ -418,17 +425,28 @@ test('list_mentionable：上下文身份、Workflow 启停、待命 profileId、
   assert.ok(!byCtx.items.some((i) => i.id === 'assistant'))
   const coder = byCtx.items.find((i) => i.id === 'coder')!
   assert.equal(coder.label, '@coder · 编码专家')
-  assert.equal(coder.insertText, '@coder ')
+  assert.equal(coder.insertText, '')
   assert.equal(coder.icon, 'bot')
   assert.ok(coder.hint.includes('数据库迁移专家') && coder.hint.includes('继承当前会话节点与目录'))
+  assert.deepEqual(coder.reference, {
+    provider: MENTIONS_PLUGIN_ID,
+    id: 'profile:coder',
+    label: '@coder · 编码专家',
+    hint: coder.hint,
+    icon: 'bot',
+    target: 'agent:coder',
+  })
 
   const cliForm = await invokeMentions<{ items: Item[] }>(env.host, 'list_mentionable', {}, { conversationId: 1 })
   assert.deepEqual(cliForm.items.map((i) => i.id).sort(), ['coder', 'reviewer'])
 
-  // query 过滤与零结果
+  // query 过滤（含剥离前导 @）与零结果
   const filtered = await invokeMentions<{ items: Item[] }>(env.host, 'list_mentionable', { query: '迁移' },
     { conversationId: 1 })
   assert.deepEqual(filtered.items.map((i) => i.id), ['coder'])
+  const atPrefixed = await invokeMentions<{ items: Item[] }>(env.host, 'list_mentionable', { query: '@coder' },
+    { conversationId: 1 })
+  assert.deepEqual(atPrefixed.items.map((i) => i.id), ['coder'])
   const none = await invokeMentions<{ items: unknown[] }>(env.host, 'list_mentionable', { query: '不存在的词' },
     { conversationId: 1 })
   assert.equal(none.items.length, 0)
@@ -451,7 +469,9 @@ test('list_mentionable：上下文身份、Workflow 启停、待命 profileId、
   const standbyFiltered = await invokeMentions<{ items: Item[] }>(env.host, 'list_mentionable',
     { query: 'rev', profileId: 'coder' })
   assert.deepEqual(standbyFiltered.items.map((i) => i.id), ['reviewer'])
-  assert.equal(standbyFiltered.items[0]!.insertText, '@reviewer ')
+  assert.equal(standbyFiltered.items[0]!.insertText, '')
+  assert.equal(standbyFiltered.items[0]!.reference.id, 'profile:reviewer')
+  assert.equal(standbyFiltered.items[0]!.reference.target, 'agent:reviewer')
 
   // 错误输入矩阵
   await assertRejectsCode(() => invokeMentions(env.host, 'list_mentionable', { conversationId: 404 }), 'not_found')
@@ -1495,6 +1515,129 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
     () =>
       resolver.resolve({
         reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text', label: 'report' },
+        conversation: conv1,
+        maxBytes: 4096,
+        signal: controller.signal,
+      }),
+    'aborted',
+    499,
+  )
+})
+
+test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：profile:<id> 角色元数据、脱敏、委派规约、自引用与停用/缺失校验', async (t) => {
+  const redactSecret = (text: string) => text.replace(/TOP_SECRET_KEY/g, '[REDACTED]')
+  const env = await makeEnv(t, [createWorkflowPlugin(), makeManagedPlugin('plugin:managed')], true, {
+    redact: redactSecret,
+  })
+  await seedProfile(
+    env.profiles,
+    env.dataDir,
+    { id: 'reviewer', name: '代码评审', nodeId: 'gpu-1', cwd: '/srv/repo' },
+    '# Reviewer\n只读安全审计专家（密钥 TOP_SECRET_KEY 不得泄漏）。',
+  )
+  await seedProfile(
+    env.profiles,
+    env.dataDir,
+    { id: 'managed-bot', name: 'Managed Bot', managedByPlugin: 'plugin:managed' },
+    '托管角色。',
+  )
+
+  const resolver = env.host
+    .consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)
+    .find((entry) => entry.pluginId === MENTIONS_PLUGIN_ID)?.impl
+  assert.ok(resolver !== undefined, 'builtin:mentions 应提供 context-resolver')
+  const conv1 = env.backend.conversations.get(1)!
+
+  // 1. 正常角色引用：包含元数据、脱敏摘要与明确委派规约（含派工工具参数指引与 /plan 诚实约束）
+  const resolved = await resolver.resolve({
+    reference: {
+      provider: MENTIONS_PLUGIN_ID,
+      id: 'profile:reviewer',
+      label: '@reviewer · 代码评审',
+      target: 'agent:reviewer',
+    },
+    conversation: conv1,
+    maxBytes: 4096,
+  })
+  assert.ok(resolved.content.includes('Explicitly Mentioned Role: @reviewer (代码评审)'))
+  assert.ok(resolved.content.includes('Profile ID: reviewer'))
+  assert.ok(resolved.content.includes('gpu-1 · /srv/repo'))
+  assert.ok(resolved.content.includes('[REDACTED]'))
+  assert.equal(resolved.content.includes('TOP_SECRET_KEY'), false)
+  assert.ok(resolved.content.includes('agentType="reviewer"'))
+  assert.ok(resolved.content.includes('do NOT impersonate @reviewer'))
+  assert.ok(resolved.content.includes('/plan'))
+
+  // 2. 自引用当前会话所属角色：诚实说明直接处理，不自委派
+  const selfRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'profile:assistant', label: '@assistant', target: 'agent:assistant' },
+    conversation: conv1,
+    maxBytes: 4096,
+  })
+  assert.ok(selfRes.content.includes('own active profile'))
+  assert.ok(selfRes.content.includes('rather than delegating to yourself'))
+
+  // 3. 停用派工插件后：角色引用仍可诚实解析元数据，但显式提示无派工插件，禁止伪造派工
+  await env.host.disable('builtin:workflow')
+  const noDispatchRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'profile:reviewer', label: '@reviewer', target: 'agent:reviewer' },
+    conversation: conv1,
+    maxBytes: 4096,
+  })
+  assert.ok(noDispatchRes.content.includes('No dispatch plugin is currently active'))
+  await env.host.enable('builtin:workflow')
+
+  // 4. 托管插件停用报 409 plugin_disabled，不存在角色报 404 not_found，非法语法报 400 validation_error，取消信号报 499
+  await env.host.disable('plugin:managed')
+  await assertRejectsCode(
+    () =>
+      resolver.resolve({
+        reference: { provider: MENTIONS_PLUGIN_ID, id: 'profile:managed-bot', label: '@managed-bot' },
+        conversation: conv1,
+        maxBytes: 4096,
+      }),
+    'plugin_disabled',
+    409,
+  )
+  await assertRejectsCode(
+    () =>
+      resolver.resolve({
+        reference: { provider: MENTIONS_PLUGIN_ID, id: 'profile:ghost', label: '@ghost' },
+        conversation: conv1,
+        maxBytes: 4096,
+      }),
+    'not_found',
+    404,
+  )
+  for (const badId of ['profile:', 'profile:a b', 'profile:../etc', 'profile:a/b']) {
+    await assertRejectsCode(
+      () =>
+        resolver.resolve({
+          reference: { provider: MENTIONS_PLUGIN_ID, id: badId, label: badId },
+          conversation: conv1,
+          maxBytes: 4096,
+        }),
+      'validation_error',
+      400,
+    )
+  }
+
+  // 5. 紧凑预算下 UTF-8 安全截断
+  const tight = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'profile:reviewer', label: '@reviewer' },
+    conversation: conv1,
+    maxBytes: 64,
+  })
+  assert.ok(Buffer.byteLength(tight.content, 'utf8') <= 64)
+  assert.ok((tight.totalBytes ?? 0) > 64)
+  assert.ok(tight.readMoreHint?.includes('core:profiles.get'))
+
+  const controller = new AbortController()
+  controller.abort()
+  await assertRejectsCode(
+    () =>
+      resolver.resolve({
+        reference: { provider: MENTIONS_PLUGIN_ID, id: 'profile:reviewer', label: '@reviewer' },
         conversation: conv1,
         maxBytes: 4096,
         signal: controller.signal,

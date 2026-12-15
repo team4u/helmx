@@ -111,7 +111,7 @@ export function renderProfileCatalogSection(
         : 'agentType'
   return [
     '<available_profiles>',
-    '可 @点名 协作的角色（@<id> 是文本约定，引用或代码中的 @ 非派工）：',
+    '可 @点名 协作的角色（通过 @ 菜单选中的角色会以 <context_reference provider="builtin:mentions" id="profile:<id>"> 显式附带；纯正文代码或引用中的 @ 非派工）：',
     ...lines,
     `- 委派子任务并等待回传时，用 ${tools} 的 ${profileParamHint} 指定 Profile id；不自动读取对方 SYSTEM/MEMORY 全文或本会话全部历史，仅按需转述上下文与当前会话有权使用的产物。`,
     '- 勿用子代理替代整会话交接：若用户要求把当前对话 handoff / 交接给另一角色独立接管，先通过 load_skill 加载对应交接技能，或在受限时提示用户直接使用斜杠交接命令。',

@@ -566,9 +566,9 @@ describe('agent-standby-commands', () => {
     assert.equal(readInputText(input), '保留前文 /pi')
   })
 
-  test('draft-state @: pops mentionable profiles, carries profileId, inserts on pick', async () => {
+  test('draft-state @: pops mentionable profiles, carries profileId, stages ContextReference capsule on pick', async () => {
     patchCompletionQueryDebounceMs(5)
-    state.plugins = [makePlugin({ id: 'builtin:mentions', name: '角色点名', enabled: true, actions: ['list_mentionable'] })]
+    state.plugins = [makePlugin({ id: 'builtin:mentions', name: '提及与引用', enabled: true, actions: ['list_mentionable'] })]
     state.ui = [
       {
         pluginId: 'builtin:mentions',
@@ -601,8 +601,36 @@ describe('agent-standby-commands', () => {
       const q = (input.query ?? '').toLowerCase()
       return {
         items: [
-          { id: 'coder', label: '@coder · 编码专员', insertText: '@coder ', hint: '编码协作', icon: 'bot' },
-          { id: 'reviewer', label: '@reviewer · 代码评审', insertText: '@reviewer ', hint: '评审协作', icon: 'bot' },
+          {
+            id: 'coder',
+            label: '@coder · 编码专员',
+            insertText: '',
+            hint: '编码协作',
+            icon: 'bot',
+            reference: {
+              provider: 'builtin:mentions',
+              id: 'profile:coder',
+              label: '@coder · 编码专员',
+              hint: '编码协作',
+              icon: 'bot',
+              target: 'agent:coder',
+            },
+          },
+          {
+            id: 'reviewer',
+            label: '@reviewer · 代码评审',
+            insertText: '',
+            hint: '评审协作',
+            icon: 'bot',
+            reference: {
+              provider: 'builtin:mentions',
+              id: 'profile:reviewer',
+              label: '@reviewer · 代码评审',
+              hint: '评审协作',
+              icon: 'bot',
+              target: 'agent:reviewer',
+            },
+          },
         ].filter((c) => c.id !== input.profileId && (q === '' || c.label.toLowerCase().includes(q))),
       }
     }
@@ -615,7 +643,7 @@ describe('agent-standby-commands', () => {
     assert.ok(document.querySelector('.composer-completion-popover') === null)
     assert.equal(state.actionCalls.length, 0)
 
-    typeText(input, '请帮我找 @co')
+    typeText(input, '请帮我看下代码 @co')
     await waitForCondition(() => state.actionCalls.length === 1 && document.querySelector('.composer-completion-popover') !== null)
     assert.deepEqual(state.actionCalls[0]!.body, { input: { query: 'co', profileId: 'assistant' } })
 
@@ -625,16 +653,26 @@ describe('agent-standby-commands', () => {
 
     await sendEnter(input)
     await settle()
-    assert.equal(readInputText(input), '请帮我找 @coder ')
+    assert.equal(readInputText(input), '请帮我看下代码 ')
+    assert.match(document.querySelector('.composer-file-ref-chip')?.textContent ?? '', /@coder · 编码专员/)
     assert.ok(document.querySelector('.composer-completion-popover') === null)
     assert.equal(state.createCalls.length, 0)
     assert.equal(state.submitCalls.length, 0)
 
-    typeText(input, '请帮我找 @coder 看下代码')
     await sendEnter(input)
     await waitForCondition(() => state.submitCalls.length === 1)
     assert.equal(state.createCalls.length, 1)
-    assert.equal(state.submitCalls[0]!.body.text, '请帮我找 @coder 看下代码')
+    assert.equal(state.submitCalls[0]!.body.text, '请帮我看下代码')
+    assert.deepEqual(state.submitCalls[0]!.body.references, [
+      {
+        provider: 'builtin:mentions',
+        id: 'profile:coder',
+        label: '@coder · 编码专员',
+        hint: '编码协作',
+        icon: 'bot',
+        target: 'agent:coder',
+      },
+    ])
   })
 
   test('draft-state # / :: doc source replaces cleanly; sessionDoc explicitly requires conversation', async () => {

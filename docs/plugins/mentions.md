@@ -1,10 +1,10 @@
-# 角色点名、工作区文件、会话与产物引用（`builtin:mentions`）
+# 提及与引用（`builtin:mentions`）
 
-`builtin:mentions` 在输入框提供 `@` 补全（角色点名 `role-mentions`、工作区文件引用 `workspace-files`、当前会话产物引用 `artifact-mentions` 与会话引用 `conversation-at-mentions`），注册 `helmx.context-resolver` 解析当前会话谱系内的 `artifact:<id>` 产物上下文引用，并在当前回合具备派工能力时向模型注入可协作的角色目录（`<available_profiles>`），让主对话既可以通过 `@角色ID` 把子任务交给合适的专业角色，也可以通过 `@文件路径` 附带工作区文件、通过 `@产物` 附带当前会话产物或通过 `@会话` 附带跨会话轻量指针引用（按需经 `core:conversations.{get,grep,entry,artifacts_list}` 自主回查，不整段灌入上下文）。
+`builtin:mentions` 在输入框提供统一的 `@` 结构化引用补全（角色点名 `role-mentions`、工作区文件引用 `workspace-files`、当前会话产物引用 `artifact-mentions` 与会话引用 `conversation-at-mentions`），注册 `helmx.context-resolver` 解析角色（`profile:<id>`）与当前会话谱系内的产物（`artifact:<id>`）上下文引用，并在当前回合具备派工能力时向模型注入可协作的角色目录（`<available_profiles>`），让主对话统一通过结构化胶囊卡片点名协作角色、附带工作区文件/当前会话产物或跨会话轻量指针引用。
 
 ## 为什么好用 / 适用场景
 
-- **不必记住一长串 Profile ID**：输入 `@` 立即弹出候选列表，附带执行节点、工作目录与角色简介，回车即可插入 `@<profileId> `。
+- **不必记住一长串 Profile ID，统一胶囊卡片交互**：输入 `@` 立即弹出候选列表，附带执行节点、工作目录与角色简介，回车即挂载 `profile:<id>` 结构化引用胶囊（点击可分屏查看目标角色，正文不残留纯文本）；发送时由插件校验角色存活与托管插件状态并向模型注入明确协作规约，避免模型忽略点名或冒充目标角色自答。
 - **随手 `@` 引用工作区文件与当前会话产物**：同一 `@` 补全菜单同时提供当前会话工作区的文件补全（跨本地、Windows 与远端节点生效，不依赖宿主机安装 `rg`）以及当前会话产物补全（自动脱敏文件名、绝不暴露服务器磁盘路径），选中后附带结构化上下文引用并在发送时由内核安全读取与注入。
 - **统一在 `@` 分组内引用会话**：在 `@` 下提供「引用会话」分组（不再抢占 `#` 触发符，避免编写 Markdown 标题或 Issue 编号时误触发），选中后附带 `core:conversation` 轻量指针。
 - **只在真正能派工时提示模型**：如果当前处于只读 `/plan` 模式、或已达到子代理深度限制而没有可用的派工工具，本插件会自动剥离候选目录，避免模型产生"看得到却派不动"的幻觉。
@@ -15,13 +15,13 @@
 ### 1. 在输入框中点名协作
 
 1. 确保至少存在两个可用的角色（例如默认的 `assistant` 与自定义的 `reviewer`），且当前会话未禁用派工工具（如 `subagent`、`SubagentWorkflow` 或 `swarm_dispatch_worker`）。
-2. 在主输入框输入 `@`（可继续输入 ID、名称或简介关键词过滤），从弹出菜单选择目标角色：
+2. 在主输入框输入 `@`（可继续输入 ID、名称或简介关键词过滤），从「点名角色」分组选择目标角色，输入框顶栏自动挂载 `@reviewer` 结构化引用胶囊（不污染正文），随后输入任务要求：
 
 ```text
-@reviewer 请用只读视角审查当前分支的并发安全边界，重点检查文件锁与超时取消路径。
+请用只读视角审查当前分支的并发安全边界，重点检查文件锁与超时取消路径。
 ```
 
-3. 系统会在发送时将 `<available_profiles>` 目录提供给主会话模型，引导模型使用 `subagent` / `SubagentWorkflow` 的 `agentType` 或 `swarm_dispatch_worker` 的 `profileId` 发起委派。
+3. 系统会在发送时解析 `profile:reviewer` 引用并注入目标角色元数据、执行位置与明确委派规约（同时按当前可用派工工具注入 `<available_profiles>` 目录），引导模型通过 `subagent` / `SubagentWorkflow`（`agentType`）或 `swarm_dispatch_worker`（`profileId`）发起真实委派，并在 `/plan` 等无派工工具回合内诚实保持规划约束。
 
 ### 2. 在输入框中 `@` 引用工作区文件
 
@@ -62,9 +62,12 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 - **摘要提取（`extractSystemSummary`）**：读取候选角色 `SYSTEM.md` 的首段自然段（自动跳过 YAML frontmatter、标题、列表、代码块与 HTML/表格行，截断至 `100` 码点）拼入 `<available_profiles>`。若 `SYSTEM.md` 不存在（`not_found`），仅省略该角色的 `summary`，绝不编造简介；其他 IO/权限错误如实上抛。
 - **显式上下文隔离提示**：注入文本中会明确告知模型：`@<id>` 仅是文本协作约定（引用或代码中的 `@` 不构成自动派工），委派时不会自动继承对方 `SYSTEM.md`/`MEMORY.md` 全文或本会话全部历史，跨 `nodeId`/`cwd` 也没有自动文件同步。
 
-### 2. 输入框 `@` 角色点名补全（`role-mentions`，`priority: 100`）
+### 2. 输入框 `@` 角色点名补全与 `profile:<id>` 上下文解析（`role-mentions`，`priority: 100`）
 
-通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `100` 的补全源 `role-mentions`，数据源绑定到本插件幂等动作 `list_mentionable`。当用户在输入框键入 `@` 后，按 `id`、`name` 与 `summary` 模糊匹配返回候选条目，每条包含 `insertText: '@<id> '` 与位置/摘要提示 `hint`。
+通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `100` 的补全源 `role-mentions`，数据源绑定到本插件幂等动作 `list_mentionable`。当用户在输入框键入 `@` 后，按 `id`、`name` 与 `summary` 模糊匹配（兼容剥离前导 `@`）返回候选条目，每条返回 `insertText: ''`、`icon: 'bot'` 与结构化 `reference: { provider: 'builtin:mentions', id: 'profile:<id>', label, hint, icon: 'bot', target: 'agent:<id>' }`。发送时由本插件注册的 `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` 解析 `profile:<id>`：
+
+- **实体存活与托管插件校验**：严格校验 `profile:<id>` 语法（非法报 `400 validation_error`），不存在报 `404 not_found`，所属托管插件停用报 `409 plugin_disabled`，绝不静默忽略；
+- **脱敏元数据与防随机发挥规约**：按 `SecretStash` 脱敏并有界截断角色信息与 `SYSTEM.md` 摘要，向模型明确标注这是用户经 `@` 菜单显式选中的协作目标，要求在具备派工工具的回合通过对应工具委派而非冒充自答，在无派工工具回合（如 `/plan` 或子代理深度上限）诚实说明限制、严禁伪造派工结果。
 
 ### 3. 输入框 `@` 工作区文件补全（`workspace-files`，`priority: 60`）
 
@@ -110,6 +113,7 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 | :--- | :--- |
 | 插件入口（Hook / Action / `@` 补全与 Resolver 注册） | `packages/plugins/src/mentions.ts` |
 | 纯函数目录过滤、摘要提取与 XML 渲染 | `packages/plugins/src/mentions/catalog.ts` |
+| 角色 `@` 补全条目构造与 `profile:<id>` 安全解析 | `packages/plugins/src/mentions/profiles.ts` |
 | 工作区文件有界扫描、短期缓存与查询排序 | `packages/plugins/src/mentions/workspace-files.ts` |
 | 当前会话产物过滤、谱系校验与安全解析 | `packages/plugins/src/mentions/artifacts.ts` |
 | 单元测试 | `packages/plugins/test/mentions-plugin.test.ts` |

@@ -394,6 +394,14 @@ export const completerOutputSchema = s.object({
       insertText: s.string(),
       hint: s.optional(s.string()),
       icon: s.optional(s.string()),
+      reference: s.object({
+        provider: s.string(),
+        id: s.string(),
+        label: s.string(),
+        hint: s.string(),
+        icon: s.string(),
+        target: s.string(),
+      }),
     }),
   ),
 })

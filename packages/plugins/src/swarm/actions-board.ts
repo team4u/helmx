@@ -6,6 +6,11 @@ import {
 } from './contracts.js'
 import { resolveBoardTargets, resolveDefaultWake, type BoardCallerIdentity } from './board-router.js'
 import { inspectManagedWorktree, isIgnorableWorktreeError, toWorktreeHandoffSnapshot } from './worktree-bridge.js'
+import {
+  SWARM_WORKBENCH_TARGET,
+  buildSwarmMemberCompletionItem,
+  type SwarmMemberCompletionItem,
+} from './context-reference.js'
 import type { BoardPostInput, BoardReadInput, BoardStatusInput, CompleterInput, CompleterOutput } from './action-schemas.js'
 
 export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmCoordinator) {
@@ -161,17 +166,41 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     const participant = targetConvId !== undefined ? groups.findGroupByParticipant(targetConvId) : undefined
     if (!participant) return { items: [] }
 
+    const redact = (text: string): string => (typeof ctx.host.redact === 'function' ? ctx.host.redact(text) : text)
     const q = (input.query ?? '').trim().replace(/^@+/, '').toLowerCase()
-    const items: Array<{ id: string; label: string; insertText: string; hint?: string; icon?: string }> = [
+    const items: SwarmMemberCompletionItem[] = [
       participant.role === 'worker'
-        ? { id: 'coordinator', label: '@coordinator', insertText: '@coordinator ', hint: 'Group coordinator', icon: 'shield' }
-        : { id: 'all', label: '@all', insertText: '@all ', hint: 'Broadcast to all active members', icon: 'users' },
+        ? buildSwarmMemberCompletionItem({
+            id: 'coordinator',
+            label: '@coordinator',
+            hint: 'Group coordinator',
+            icon: 'shield',
+            target: SWARM_WORKBENCH_TARGET,
+            redact,
+          })
+        : buildSwarmMemberCompletionItem({
+            id: 'all',
+            label: '@all',
+            hint: 'Broadcast to all active members',
+            icon: 'users',
+            target: SWARM_WORKBENCH_TARGET,
+            redact,
+          }),
     ]
     for (const m of participant.group.members) {
       if (m.lifecycle !== 'active' || (participant.role === 'worker' && m.name === participant.member.name)) continue
-      items.push({ id: m.name, label: `@${m.name}`, insertText: `@${m.name} `, hint: `${m.profileId} · ${m.access} · ${m.isolation}`, icon: 'bot' })
+      items.push(
+        buildSwarmMemberCompletionItem({
+          id: m.name,
+          label: `@${m.name}`,
+          hint: `${m.profileId} · ${m.access} · ${m.isolation}`,
+          icon: 'bot',
+          target: `conversation:${m.conversationId}`,
+          redact,
+        }),
+      )
     }
-    return { items: q === '' ? items : items.filter((i) => `${i.id}\n${i.label}\n${i.hint ?? ''}`.toLowerCase().includes(q)) }
+    return { items: q === '' ? items : items.filter((i) => `${i.id}\n${i.label}\n${i.hint}`.toLowerCase().includes(q)) }
   }
 
   return { boardPost, boardRead, boardStatus, completeBoardMembers }

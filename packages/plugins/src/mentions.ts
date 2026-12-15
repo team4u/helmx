@@ -1,20 +1,23 @@
 /**
- * builtin:mentions: cross-Profile `@` collaboration, workspace file, conversation & artifact completion plugin (toggleable).
+ * builtin:mentions: unified `@` completion (roles, workspace files, conversations & artifacts) and
+ * context-reference resolution plugin (toggleable).
  *
  * Responsibilities:
  * - Low-priority `before_turn` (priority -100, running after default tool-stripping hooks) injects
  *   `mentions.catalog` (`<available_profiles>`) when active dispatch tools (`DISPATCH_TOOLS_CAPABILITY_ID`) survive;
- * - Exposes idempotent completion actions:
+ * - Exposes idempotent completion actions returning structured `ContextReference` items:
  *   - `list_mentionable` (`@` roles, CLI `helmx mentions list_mentionable`);
  *   - `list_workspace_files` (`@` workspace files, CLI `helmx mentions list_workspace_files`);
  *   - `list_conversations` (`@` conversations, CLI `helmx mentions list_conversations`);
  *   - `list_artifacts` (`@` current-conversation artifacts, CLI `helmx mentions list_artifacts`);
  * - Registers composer completers on `@` (`role-mentions` 100, `workspace-files` 60, `artifact-mentions` 50,
  *   `conversation-at-mentions` 40);
- * - Provides `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` for `builtin:mentions` (`artifact:<id>`) with strict
- *   ID syntax validation, live conversation-lineage authorization (scope-bounded `not_found` without
- *   scanning unrelated conversations), secret redaction, bounded safe text decoding, and honest binary
- *   / oversized artifact metadata reporting.
+ * - Provides `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` for `builtin:mentions`:
+ *   - `profile:<profileId>` with existence/owner-active validation, redacted metadata, and explicit
+ *     collaboration directives;
+ *   - `artifact:<id>` with strict ID syntax validation, live conversation-lineage authorization
+ *     (scope-bounded `not_found` without scanning unrelated conversations), secret redaction, bounded
+ *     safe text decoding, and honest binary / oversized artifact metadata reporting.
  */
 import {
   CORE_CONVERSATION_REF_PROVIDER,
@@ -38,13 +41,18 @@ import {
   type ArtifactCompletionItem,
 } from './mentions/artifacts.js'
 import {
-  describeHint,
   extractSystemSummary,
   isCollaborationCandidate,
   renderProfileCatalogSection,
   toCatalogEntry,
   type ProfileCatalogEntry,
 } from './mentions/catalog.js'
+import {
+  PROFILE_REF_PREFIX,
+  resolveProfileContextReference,
+  toProfileCompletionItem,
+  type ProfileCompletionItem,
+} from './mentions/profiles.js'
 import {
   WORKSPACE_FILES_MAX_RESULTS,
   createWorkspaceFileCache,
@@ -81,6 +89,15 @@ export {
   type ParsedArtifactReferenceId,
 } from './mentions/artifacts.js'
 export {
+  PROFILE_REF_PREFIX,
+  formatProfileMentionLabel,
+  parseProfileReferenceId,
+  resolveProfileContextReference,
+  toProfileCompletionItem,
+  type ProfileCompletionItem,
+  type ProfileContextResolverHost,
+} from './mentions/profiles.js'
+export {
   PROFILE_SUMMARY_MAX_CODEPOINTS,
   describeHint,
   describePosition,
@@ -114,6 +131,7 @@ export {
 
 interface MentionsRuntimeHelpers {
   computeCatalog(currentProfileId: string): Promise<ProfileCatalogEntry[]>
+  collectProvidedDispatchTools(activePluginIds?: ReadonlySet<string>): string[]
   dispatchToolNames(tools: readonly { name: string }[]): string[]
 }
 
@@ -165,16 +183,16 @@ function createMentionsRuntimeHelpers(ctx: HelmxPluginContext): MentionsRuntimeH
   const dispatchToolNames = (tools: readonly { name: string }[]): string[] =>
     collectProvidedDispatchTools().filter((name) => tools.some((t) => t.name === name))
 
-  return { computeCatalog, dispatchToolNames }
+  return { computeCatalog, collectProvidedDispatchTools, dispatchToolNames }
 }
 
 export function createMentionsPlugin(): PluginDefinition {
   return {
     id: MENTIONS_PLUGIN_ID,
-    name: { en: 'Role Mentions', 'zh-CN': '角色点名' },
+    name: { en: 'Mentions & References', 'zh-CN': '提及与引用' },
     description: {
-      en: 'Provides @ (roles, workspace files, artifacts, conversations) completion in the composer, resolves artifact context references safely, and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
-      'zh-CN': '在输入框提供 @（角色点名、工作区文件、当前会话产物、会话引用）补全，安全解析产物上下文引用，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
+      en: 'Provides unified @ completion (roles, workspace files, artifacts, conversations) in the composer, resolves role and artifact context references safely, and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
+      'zh-CN': '在输入框提供统一的 @ 补全（角色点名、工作区文件、当前会话产物、引用会话），安全解析角色与产物上下文引用，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
     },
     icon: 'bot',
     version: '0.1.0',
@@ -252,14 +270,22 @@ export function createMentionsPlugin(): PluginDefinition {
             insertText: s.string(),
             hint: s.string(),
             icon: s.string(),
+            reference: s.object({
+              provider: s.string(),
+              id: s.string(),
+              label: s.string(),
+              hint: s.string(),
+              icon: s.string(),
+              target: s.string(),
+            }),
           }),
         ),
       })
 
-      ctx.action<Infer<typeof listMentionableInputSchema>, Infer<typeof listMentionableOutputSchema>>({
+      ctx.action<Infer<typeof listMentionableInputSchema>, { items: ProfileCompletionItem[] }>({
         id: 'list_mentionable',
         description:
-          'List Profile candidates that the current conversation or a standby role can @ mention for collaboration (the @ completion source; --current / --conversation-id / --profile-id pick the context)',
+          'List Profile candidates that the current conversation or a standby role can @ mention for collaboration as structured context reference items (--current / --conversation-id / --profile-id pick the context)',
         inputSchema: listMentionableInputSchema,
         outputSchema: listMentionableOutputSchema,
         exposeToPrompt: false,
@@ -274,21 +300,18 @@ export function createMentionsPlugin(): PluginDefinition {
           } else {
             return rejectMissingMentionContext()
           }
-          const query = (input.query ?? '').trim().toLowerCase()
+          const query = (input.query ?? '').trim().replace(/^@+/, '').toLowerCase()
           const entries = await helpers.computeCatalog(targetProfileId)
           const items = entries
             .filter((entry) => {
               if (query === '') return true
-              const haystack = `${entry.id}\n${entry.name}\n${entry.summary ?? ''}`.toLowerCase()
+              const safeId = redact(entry.id)
+              const safeName = redact(entry.name)
+              const safeSummary = entry.summary !== undefined ? redact(entry.summary) : ''
+              const haystack = `${safeId}\n${safeName}\n${safeSummary}`.toLowerCase()
               return haystack.includes(query)
             })
-            .map((entry) => ({
-              id: entry.id,
-              label: `@${entry.id} · ${entry.name}`,
-              insertText: `@${entry.id} `,
-              hint: describeHint(entry),
-              icon: 'bot',
-            }))
+            .map((entry) => toProfileCompletionItem(entry, MENTIONS_PLUGIN_ID, redact))
           return { items }
         },
       })
@@ -606,6 +629,22 @@ export function createMentionsPlugin(): PluginDefinition {
 
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
         resolve({ reference, conversation, maxBytes, signal }) {
+          const refId = typeof reference.id === 'string' ? reference.id.trim() : ''
+          if (refId.startsWith(PROFILE_REF_PREFIX)) {
+            return resolveProfileContextReference({
+              reference,
+              conversation,
+              maxBytes,
+              signal,
+              host: {
+                getProfile: (id) => profiles.get(id),
+                getProfileSystem: (id) => profiles.getSystem(id),
+                listPlugins: () => ctx.host.listPlugins(),
+                collectDispatchToolNames: (activePluginIds) => helpers.collectProvidedDispatchTools(activePluginIds),
+                redact,
+              },
+            })
+          }
           return resolveArtifactContextReference({
             reference,
             conversation,
