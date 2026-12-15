@@ -118,12 +118,66 @@ test('不支持的输入类型渲染期局部降级（绝不回退为明文输�
   assert.equal(res.degraded, false)
   assert.equal(res.root!.children[0]!.component, '__degraded__')
   assert.match(String(res.root!.children[0]!.props['reason']), /Unsupported input type "password"/)
-  assert.match(String(res.root!.children[0]!.props['reason']), /"secret": true/)
+  assert.match(String(res.root!.children[0]!.props['reason']), /secret: true/)
   assert.equal(res.root!.children[1]!.component, '__degraded__')
   assert.equal(res.root!.children[2]!.component, 'Badge', '软性枚举违规保留节点交组件默认值')
   assert.equal(res.root!.children[2]!.props['tone'], 'purple')
   assert.equal(res.root!.children[3]!.component, 'TextInput', 'secret + number 合法保留')
   assert.equal(res.root!.children[4]!.props['text'], 'sibling')
+})
+
+test('type 只作组件名别名：冲突值（含 number/text/password）整卡或局部降级并指导，不做迁移映射；根自身属性 error 整卡降级', async (t) => {
+  useTempDir(t, 'helmx-jr-normalize-')
+  const { normalizeSpec } = await loadNormalize()
+
+  // #229 裁决：去掉 type→inputType 迁移映射。冲突值必须降级——否则剥掉 type 后控件按默认明文渲染（#222 静默文本化）。
+  for (const [type, re] of [['number', /inputType": "number"/], ['text', /inputType/], ['password', /secret: true/]] as const) {
+    const r = normalizeSpec({ component: 'TextInput', type, label: 'B', min: 1, value: '' })
+    assert.equal(r.degraded, true, type)
+    assert.equal(r.root!.component, '__degraded__')
+    assert.match(String(r.root!.props['reason']), re)
+    assert.equal('inputType' in r.root!.props, false, '绝不迁移成 inputType')
+  }
+  // 扁平 props.type 同规则：整卡降级（不静默剥离、不迁移）
+  const flat = normalizeSpec({ root: 'r', elements: { r: { type: 'TextInput', props: { type: 'number', value: '' } } } })
+  assert.equal(flat.degraded, true)
+  assert.equal(flat.root!.component, '__degraded__')
+  assert.match(String(flat.root!.props['reason']), /not a supported input prop/)
+  // 子节点冲突局部降级，兄弟保留
+  const child = normalizeSpec({ component: 'Stack', children: [{ component: 'TextInput', type: 'number', value: '' }, { component: 'TextInput', inputType: 'password', value: '' }, { component: 'Badge', text: 'x', tone: 'purple' }, { component: 'Text', text: 'sib' }] })
+  assert.equal(child.degraded, false)
+  assert.equal(child.root!.children[0]!.component, '__degraded__')
+  assert.equal(child.root!.children[1]!.component, '__degraded__')
+  assert.equal(child.root!.children[2]!.component, 'Badge', '软性枚举违规保留节点交组件默认值')
+  assert.equal(child.root!.children[3]!.props['text'], 'sib')
+  // 合法别名（单独出现 / 与 component 同值）不产生 inputType，也不降级
+  for (const spec of [{ type: 'TextInput', label: 'Alias', value: '' }, { component: 'TextInput', type: 'TextInput', label: 'same', value: '' }]) {
+    const r = normalizeSpec(spec)
+    assert.equal(r.degraded, false, JSON.stringify(spec))
+    assert.equal(r.root!.component, 'TextInput')
+    assert.equal('type' in r.root!.props, false)
+    assert.equal('inputType' in r.root!.props, false)
+  }
+  // 正式写法照常
+  assert.equal(normalizeSpec({ component: 'TextInput', inputType: 'number', label: 'B', min: 1, value: '' }).root!.props['inputType'], 'number')
+  assert.equal(normalizeSpec({ component: 'TextInput', secret: true, value: '' }).degraded, false)
+
+  // 根自身其它结构性 / 安全性 error → 整卡降级
+  for (const [spec, re] of [
+    [{ component: 'TextInput', inputType: 'color', label: 'B', value: '' }, /Unsupported input type "color"/],
+    [{ component: 'Button', label: 'x', action: { type: 'nope' } }, /Unknown action type/],
+    [{ component: 'Card', title: 'T', refresh: { type: 'helmx:send', text: 'x', resultKey: 'k' }, children: [{ component: 'Text', text: 'c' }] }, /refresh must be type/],
+  ] as const) {
+    const r = normalizeSpec(spec as Record<string, unknown>)
+    assert.equal(r.degraded, true, JSON.stringify(spec))
+    assert.equal(r.root!.component, '__degraded__')
+    assert.match(String(r.root!.props['reason']), re)
+  }
+  // 根组件"声明不完整"（缺必填/类型不符）交组件自身原位诊断，不整卡降级
+  const missingRoot = normalizeSpec({ component: 'Text' })
+  assert.equal(missingRoot.degraded, false)
+  assert.equal(missingRoot.root!.component, 'Text')
+  assert.ok(missingRoot.issues.some((i) => i.code === 'required_prop_missing' && i.severity === 'error'))
 })
 
 test('根级与预算级错误整卡降级；扁平循环/重复引用在原位局部降级', async (t) => {
