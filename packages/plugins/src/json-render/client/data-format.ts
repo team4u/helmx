@@ -7,7 +7,7 @@
  * server-side from `data-contract.ts` without loading React.
  */
 import { formatBytes, formatDurationMs, type HelmxLocale } from '@helmx/ui'
-import { SPEC_VALUE_FORMATS, isSpecValueFormat, type SpecValueFormat } from '../data-contract.ts'
+import { SPEC_VALUE_FORMATS, isSpecValueFormat, type SpecValueFormat } from '../data-contract.js'
 
 export { SPEC_VALUE_FORMATS, isSpecValueFormat, type SpecValueFormat }
 
