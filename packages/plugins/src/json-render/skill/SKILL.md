@@ -1,38 +1,73 @@
 ---
 name: generative-ui
-description: Use when emitting interactive cards/forms/tables (ui code blocks) in replies; covers primitives, expressions, and action directives.
+description: Use when emitting interactive cards/forms/tables/charts (ui code blocks) in replies; covers spec shape, data/state scopes, actions, validation, and drill-down examples.
 managedByPlugin: builtin:json-render
 ---
 
 # Generative UI Reference
 
-Emit a ```ui code block in the reply body whose content is a single JSON object; the Web renders it inline as an interactive card.
+Emit a ```ui code block in the reply body whose content is a single JSON object; the Web renders it inline as an interactive card. Validate non-trivial specs with `builtin:json-render.validate_spec` before replying (see "Validate before replying").
 
 ## Applicability (do not overuse)
 
-- Applicable: multi-dimensional metric overviews, comparison tables, multi-step progress tracking, and action cards needing user interaction (choose/input/toggle/button).
+- Applicable: multi-dimensional metric overviews, comparison tables, trend charts, multi-step progress tracking, and action cards needing user input (choose/input/toggle/button).
 - Not applicable: plain Q&A, code display, simple lists -- use standard Markdown directly, without UI blocks.
-- No-Emoji rule: any Emoji in copy is strictly forbidden; icons use lucide icon names (e.g. terminal, cpu, activity, check-circle, alert-triangle, git-branch; note there is no server icon -- use hard-drive for disks/machines).
+- No-Emoji rule: any Emoji in copy is strictly forbidden; icons use lucide icon names (e.g. terminal, cpu, activity, check-circle, alert-triangle, git-branch; there is no server icon -- use hard-drive for disks/machines).
 
-## Two shapes
+## Spec shape
 
-Tree shorthand (recommended): `{ "component": "Card", "title": "...", "children": [...] }`; the children array may contain nodes or strings (strings become Text body).
-Flat shape: `{ "root": "id", "elements": { "id": { "type": "Card", "props": {}, "children": ["childId"] } } }`; child nodes must be defined in elements.
+Tree shorthand (recommended): `{ "component": "Card", "title": "...", "children": [...] }`; `children` may contain nodes or strings (strings become Text body).
+Flat shape: `{ "root": "id", "elements": { "id": { "type": "Card", "props": {}, "children": ["childId"] } } }`; every referenced id must exist, cycles are rejected.
 
-Chat UI blocks use a standalone spec with no owning plugin: they cannot subscribe to plugin docs and get no composer/screen control functions injected; the current protocol has no generic `$state` form store -- single-control inputs submit via their own action's `{$value}`, multi-field structured forms use `SchemaForm` and submit via `{$form.<field>}` (or whole-object `{$form}` / `{$value}`), and in-table `{$row}` works the same way.
+Both shapes accept these optional top-level keys next to the root component:
 
-## Expression evaluation ($docs / $sessionDocs / $data / $row / $value / $form)
+- `"data": { ... }` -- the immutable snapshot the card was emitted with (query results, lists, metrics). Exposed as `$data`.
+- `"state": { ... }` -- initial mutable card state (filter, selected tab, toggles). Exposed as `$state`; controls with `bind: "<key>"` read and write it.
+- `"result": { ... }` -- initial values for `$result`, the slot a refresh action writes into. Seed it with the same shape the refresh returns so the card shows the snapshot first and the refreshed result later.
+- `"refresh": { "type": "helmx:action", "pluginId", "actionId", "input", "resultKey" }` -- declares the card toolbar's refresh button. Without it there is no refresh and nothing ever refreshes on its own.
 
-- `{$docs.<docName>.<path>}` / `{$sessionDocs.<name>.<path>}` / `{$data.<path>}`: public global docs, the current conversation's public docs, and the data passed at call time.
-- When an entire attribute value is exactly one `{...}` expression, the raw JS type is preserved (number/boolean/array/object); embedded in longer text it becomes string interpolation.
-- `{$row.<field>}` is available only inside a Table's rowActions; `{$value}` is available inside a form component's action (the submitted value); `{$form.<field>}` (and whole-object `{$form}` / `{$value}`) is available inside a `SchemaForm` submit action after client-side validation passes.
+Chat `ui` blocks are standalone specs with no owning plugin: they cannot subscribe to plugin docs and get no composer/screen control functions injected.
+
+## Scopes available in expressions
+
+| Scope | Meaning | Available in |
+| :--- | :--- | :--- |
+| `$data` | Root `data` object (immutable snapshot) | everywhere |
+| `$state` | Root `state` object (mutable via `bind` / `state:set`) | everywhere |
+| `$result` | Root `result` object, replaced by `helmx:action` output keyed by `resultKey` | everywhere |
+| `$row` | Current table row | `Table.rowActions` / `expandable` |
+| `$selection` / `$rows` | Selected table rows | `Table.batchActions` |
+| `$value` | Submitted control value | single-control actions |
+| `$form` | Validated `SchemaForm` payload | `SchemaForm.action` |
+| `$category` / `$series` / `$item` | Clicked chart point | chart `onSelect` |
+
+Expression syntax: `{$data.path.to.value}`, `{$data["dashed-key"][0]}`, or JSON Pointer `/$data/path`. A value that is exactly one `{...}` expression keeps the raw JSON type (number/boolean/array/object); embedded in longer text it interpolates as a string. Missing paths render as `--`, never as an error.
+
+## Safety boundaries (hard rules)
+
+- Actions fire only on explicit user click/submit. A card in chat history is a snapshot: it never re-runs actions on load, on scroll, on reopen, or on refresh.
+- `TextInput secret: true` values go only into that control's action input; they never enter `bind`, `$state`, `$result`, notifications, exports, or failure messages.
+- Read-only previews (editing a message, plugin view preview) and streaming placeholders render the card with every control disabled.
+- `helmx:send` without `target` (or `target: "current"`) goes to the current conversation; an explicit `target` expression that evaluates to nothing is an error, never a silent fallback.
+
+## Validate before replying
+
+`builtin:json-render.validate_spec` runs the same validator the Web renderer uses (no side effects):
+
+- Agent: `run_action({ actionId: "builtin:json-render.validate_spec", input: { spec: <object or JSON string> } })`
+- Terminal: `helmx json-render validate --input '{"spec":{...}}'` or `--spec-file <path>`
+
+Run it for any spec with more than a few nodes, with tables/charts, or with `bind`/`state`/`resultKey`. Fix every issue before replying; `ok: false` means the Web will show a degraded callout instead of the card.
 
 ## Drill-down on demand
 
-- Full real Props contracts of all primitives (22): `load_skill({ skillId: "generative-ui", path: "references/primitives.md" })`
-- The three declarative action directives: `load_skill({ skillId: "generative-ui", path: "references/actions.md" })`
+- Quick prop list for the 22 classic primitives: `load_skill({ skillId: "generative-ui", path: "references/primitives.md" })`
+- The three host action directives: `load_skill({ skillId: "generative-ui", path: "references/actions.md" })`
+- All 29 primitives including Table and the 7 charts: `load_skill({ skillId: "generative-ui", path: "references/components.md" })`
+- State, `bind`, local directives, refresh/result lifecycle, pinning, export, errors: `load_skill({ skillId: "generative-ui", path: "references/state-and-actions.md" })`
+- Copy-paste examples by category: `load_skill({ skillId: "generative-ui", path: "references/examples.md" })`
 
-## Full example (tree shape, valid)
+## Minimal valid example
 
 ```ui
 {
