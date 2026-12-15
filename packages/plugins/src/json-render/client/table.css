@@ -54,8 +54,8 @@
 .jr-table-batch { padding: 6px 10px; }
 .jr-row-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
 .jr-row-action { display: inline-flex; align-items: center; gap: 4px; }
-.jr-row-action-error { display: inline-flex; align-items: center; gap: 4px; color: var(--err); font-size: 11px; }
-.jr-row-action-error-text { max-width: 200px; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.jr-row-action .jr-inline-error { max-width: 240px; }
+.jr-export-error { display: inline-flex; align-items: center; gap: 6px; color: var(--err); font-size: 11.5px; max-width: 100%; }
 
 /* Cells: badge / progress / mono / summary */
 .jr-cell-progress { display: inline-flex; align-items: center; gap: 6px; min-width: 120px; justify-content: flex-end; }

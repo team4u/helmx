@@ -82,13 +82,14 @@ test('parseColumns/parseRows: 列与行归一化、上限截断必须带显式�
   assert.match(tooManyZh.notices[0]!.message, /超过上限/)
 })
 
-test('resolveRowKeys/readRowPath: rowKey 优先、重复键回退索引并标记、嵌套路径与原型链拦截', () => {
-  assert.deepEqual(resolveRowKeys(rows, 'id'), { keys: ['a', 'b', 'c'], duplicate: false })
-  assert.deepEqual(resolveRowKeys(rows, undefined), { keys: ['a', 'b', 'c'], duplicate: false }, '缺省 id')
-  assert.deepEqual(resolveRowKeys([{ name: 'x' }], undefined), { keys: ['0'], duplicate: false })
-  const dup = resolveRowKeys([{ id: 1 }, { id: 1 }, { id: 2 }], 'id')
-  assert.equal(dup.duplicate, true)
-  assert.equal(new Set(dup.keys).size, 3, '重复键回退后每行键唯一')
+test('resolveRowKeys/readRowPath: rowKey 优先、无稳定键回退索引并标记 stable=false、嵌套路径与原型链拦截', () => {
+  assert.deepEqual(resolveRowKeys(rows, 'id'), { keys: ['a', 'b', 'c'], stable: true, duplicate: false })
+  assert.deepEqual(resolveRowKeys(rows, undefined), { keys: ['a', 'b', 'c'], stable: true, duplicate: false }, '缺省 id')
+  assert.deepEqual(resolveRowKeys([{ name: 'x' }], undefined), { keys: ['0'], stable: false, duplicate: false }, '无 id/key：索引键不稳定')
+  assert.deepEqual(resolveRowKeys([{ id: 1 }, { id: 1 }, { id: 2 }], 'id'), { keys: ['0', '1', '2'], stable: false, duplicate: true }, '重复键回退索引并标记')
+  assert.deepEqual(resolveRowKeys([{ name: 'x' }], 'code'), { keys: ['0'], stable: false, duplicate: true }, '显式 rowKey 缺失视为 duplicate')
+  assert.deepEqual(resolveRowKeys([{ id: 1 }, { name: 'no-id' }], undefined), { keys: ['0', '1'], stable: false, duplicate: false }, '部分行缺 id → 不稳定')
+  assert.deepEqual(resolveRowKeys([], 'id'), { keys: [], stable: true, duplicate: false })
   const nested = { a: { b: [{ c: 7 }] } }
   assert.equal(readRowPath(nested, 'a.b.0.c'), 7)
   assert.equal(readRowPath(nested, 'a.x'), undefined)

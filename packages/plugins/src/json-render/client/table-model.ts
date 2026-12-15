@@ -158,8 +158,15 @@ export function parseRows(raw: unknown, locale: HelmxLocale): { rows: Record<str
   return { rows: objects.slice(0, MAX_TABLE_ROWS), total: objects.length, notices }
 }
 
-/** Resolve a stable row key: `rowKey` field when present and unique, else `id`, `key`, else index. Duplicates fall back to indices (flagged) so keys stay unique. */
-export function resolveRowKeys(rows: Record<string, unknown>[], rowKeyProp: unknown): { keys: string[]; duplicate: boolean } {
+export interface RowKeys { keys: string[]; stable: boolean; duplicate: boolean }
+
+/**
+ * Resolve a stable row key: `rowKey` field when present and unique, else `id`, `key`, else positional index.
+ * `stable` is false whenever keys are index-derived (no field / all missing / requested field missing on a row),
+ * so the table can drop selection/expansion/action feedback on dataset change instead of acting on the wrong row.
+ * `duplicate` is true when a key field was requested (explicitly or by default) but its values collided.
+ */
+export function resolveRowKeys(rows: Record<string, unknown>[], rowKeyProp: unknown): RowKeys {
   const preferred = typeof rowKeyProp === 'string' && rowKeyProp.trim() !== '' ? rowKeyProp.trim() : undefined
   const candidates = preferred ? [preferred] : ['id', 'key']
   for (const field of candidates) {
@@ -170,13 +177,10 @@ export function resolveRowKeys(rows: Record<string, unknown>[], rowKeyProp: unkn
       if (v === undefined || v === null || typeof v === 'object') { usable = false; break }
       keys.push(String(v))
     }
-    if (usable && new Set(keys).size === keys.length) return { keys, duplicate: false }
-    if (usable && keys.length > 1) return { keys: rows.map((_, i) => String(i)), duplicate: true }
+    if (usable && new Set(keys).size === keys.length) return { keys, stable: true, duplicate: false }
+    if (usable && keys.length > 1) return { keys: rows.map((_, i) => String(i)), stable: false, duplicate: true }
   }
-  if (preferred) {
-    return { keys: rows.map((_, i) => String(i)), duplicate: true }
-  }
-  return { keys: rows.map((_, i) => String(i)), duplicate: false }
+  return { keys: rows.map((_, i) => String(i)), stable: false, duplicate: preferred !== undefined }
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
