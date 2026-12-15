@@ -496,9 +496,10 @@ test('运行时：卸载后迟到结果不更新状态、不通知', async (t) =
 // ---------------------------------------------------------------------------
 
 function mountCard(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, props: CardViewProps & { autoResolve?: (c: ActionCall) => unknown }): {
-  container: HTMLElement; actions: ActionCall[]; render: (next: Partial<CardViewProps>) => Promise<void>
+  container: HTMLElement; actions: ActionCall[]; notices: Array<{ message: string; tone: string }>; render: (next: Partial<CardViewProps>) => Promise<void>
 } {
   const actions: ActionCall[] = []
+  const notices: Array<{ message: string; tone: string }> = []
   const port = {
     getAuthenticated: () => true, subscribeAuthenticated: () => () => {},
     getTheme: () => 'dark' as const, getLocale: () => 'en' as const, subscribePrefs: () => () => {},
@@ -509,7 +510,7 @@ function mountCard(t: { onTestFinished: (fn: () => void | Promise<void>) => void
       if (props.autoResolve !== undefined) { try { d.resolve(props.autoResolve(call)) } catch (err) { d.reject(err) } }
       return d.promise
     },
-    submitConversationInput: async () => {}, notify: () => {},
+    submitConversationInput: async () => {}, notify: (message: string, tone: string) => { notices.push({ message, tone }) },
   } as unknown as PluginClientHostPort
   const pluginCtx = HelmxPluginClient.createPluginClientContext(port, 'builtin:json-render', 19)
   const container = document.createElement('div')
@@ -524,7 +525,7 @@ function mountCard(t: { onTestFinished: (fn: () => void | Promise<void>) => void
       ),
     ))
   })
-  return { container, actions, render }
+  return { container, actions, notices, render }
 }
 
 test('工作台：initialState 覆盖根 state，onStateChange 仅上报 $state（不含 $result/$data），刷新句柄按 refresh 声明暴露', async (t) => {
@@ -990,6 +991,9 @@ test('只读预览：refreshHandleRef 是运行时闸唯一真实可达的入口
   await flush()
   assert.equal(await p, false, '只读预览下刷新必须失败返回')
   assert.equal(h.actions.length, 0, '运行时闸：绝不落到宿主')
+  await flush()
+  const refusals = h.notices.filter((n) => /Preview only/.test(n.message))
+  assert.equal(refusals.length, 1, '运行时闸必须给出「仅预览」提示，与 dispatch 的拒绝口径一致（不静默失败）')
   assert.match(h.container.textContent ?? '', /v=initial/, '$result 不变')
   assert.ok(refreshStates.every((s) => s.refreshing === false), '从未进入 refreshing')
 })
