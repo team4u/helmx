@@ -60,3 +60,7 @@ Chat UI blocks use a standalone spec with no owning plugin: they cannot subscrib
   ]
 }
 ```
+
+## Validate before emitting (recommended)
+
+Before sending a non-trivial card, validate the Spec against the shared contract (components, props, action directives, bind/scope rules, and resource budgets) with the plugin action `builtin:json-render.validate_spec` (`run_action({ actionId: "builtin:json-render.validate_spec", input: { specJson: "<raw JSON>" } })`, or `helmx json-render validate '<json>'` / `helmx json-render validate --spec-file card.ui`). It returns `{ ok, issues[{path, code, message, severity}], stats, limits, components, actionTypes }` with JSON-Path diagnostics; fix every `error` issue (unknown component, missing required prop, invalid action, dangerous navigation target, prototype bind key, budget overflow) and keep `warning`s in mind. Invalid subtrees degrade locally at render time (valid siblings are kept), but a valid Spec is always preferable.
