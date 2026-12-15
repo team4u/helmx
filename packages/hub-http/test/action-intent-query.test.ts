@@ -83,10 +83,27 @@ test('intent=query over real HTTP: only readOnly actions run, writes are refused
     assert.equal(res.body.error.code, 'validation_error')
     assert.match(res.body.error.message, /intent/)
   }
+
+  // 5b. Absent vs explicitly empty must be told apart (AGENTS §3: no silent downgrade). Every malformed form below
+  //     targets the WRITE action: a 200 here would mean the gate silently relaxed into an unrestricted invocation.
+  for (const query of ['?intent=', '?intent', '?intent=query&intent=', '?intent=&intent=query', '?intent=query&intent=query', '?intent=query&intent=mutation']) {
+    const res = await invoke(env, `${roBase}/idempotent_write${query}`, { input: { value: 3 } })
+    assert.equal(res.status, 400, query)
+    assert.equal(res.body.error.code, 'validation_error', query)
+    assert.match(res.body.error.message, /intent/)
+  }
+  // The same malformed forms are refused on a readOnly action too — strictness is about the parameter, not the target
+  for (const query of ['?intent=', '?intent=query&intent=']) {
+    const res = await invoke(env, `${roBase}/pure_read${query}`, { input: { value: 3 } })
+    assert.equal(res.status, 400, query)
+    assert.equal(res.body.error.code, 'validation_error', query)
+  }
   assert.deepEqual(executed, [])
-  // An empty intent carries no intent (treated as absent), so the normal path runs unchanged.
-  assert.deepEqual(await invoke(env, `${roBase}/idempotent_write?intent=`, { input: { value: 3 } }), { status: 200, body: { value: 3, by: 'plugin' } })
-  assert.deepEqual(executed, ['idempotent_write'])
+
+  // Only a true absence is the default path: the write action runs exactly as before intent existed
+  assert.deepEqual(await invoke(env, `${roBase}/idempotent_write`, { input: { value: 3 } }), { status: 200, body: { value: 3, by: 'plugin' } })
+  assert.deepEqual(await invoke(env, `${roBase}/idempotent_write?other=1`, { input: { value: 3 } }), { status: 200, body: { value: 3, by: 'plugin' } })
+  assert.deepEqual(executed, ['idempotent_write', 'idempotent_write'])
   executed = []
 
   // 6. `intent` is a transport control parameter, never part of the action input: in the body it is rejected by the strict schema

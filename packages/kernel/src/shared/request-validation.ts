@@ -340,11 +340,16 @@ export function parseActionInvokeBody(body: Record<string, unknown>): { input: u
 
 /**
  * Parses the `?intent=` transport control parameter of `POST /api/actions/:pluginId/:actionId`.
- * Only `'query'` is meaningful today; any other non-empty value is rejected rather than silently ignored,
- * so a typo can never downgrade a supposedly read-only refresh into an unrestricted action call.
+ * Disambiguates "absent" from "explicitly empty" (AGENTS §3: no silent downgrade): only a single exact `query`
+ * is an intent; an empty value, a repeated parameter, or any other value is rejected 400 before dispatch, so a
+ * malformed call can never relax into an unrestricted action invocation.
  */
-export function parseActionInvokeIntent(raw: string | null | undefined): 'query' | undefined {
-  if (raw === null || raw === undefined || raw === '') return undefined
+export function parseActionInvokeIntent(params: URLSearchParams): 'query' | undefined {
+  const values = params.getAll('intent')
+  if (values.length === 0) return undefined
+  if (values.length > 1) throw new ValidationError('action intent must not be specified more than once')
+  const raw = values[0]
+  if (raw === undefined || raw === '') throw new ValidationError('action intent must not be empty (expected "query")')
   if (raw === 'query') return 'query'
   throw new ValidationError('action intent must be "query" (got an unsupported value)')
 }
