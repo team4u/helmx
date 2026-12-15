@@ -75,8 +75,10 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
   const lastDispatch = new Map<string, { raw: unknown; scope: EvalScope }>()
   let outcomeIdx = 0
 
+  // The runtime injects `$state`/`$result` into the evaluation scope; mirror that so `{$state.x}` resolves.
+  const baseScope: EvalScope = { $state: state, $result: {}, ...(options.scope ?? {}) }
   const ctx: SpecRenderContext = {
-    scope: options.scope ?? {},
+    scope: baseScope,
     locale: options.locale ?? EN,
     readOnly: options.readOnly === true,
     renderChildren: (children) => React.createElement(SpecNodeList, { nodes: children as Array<Record<string, unknown>>, ctx: ctx as unknown as Record<string, unknown> }),
@@ -107,7 +109,14 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
     clearActionError: (key) => { errors.delete(key) },
     retryAction: (key) => { const last = lastDispatch.get(key); if (last) void (ctx.runActionAsync as NonNullable<SpecRenderContext['runActionAsync']>)(last.raw, last.scope, key) },
     getState: (key) => state[key],
-    setState: (key, value) => { if (!/^[A-Za-z_][\w-]{0,63}$/.test(key)) return false; state[key] = value; stateWrites.push({ key, value }); return true },
+    // Mirror the runtime store: a bind write updates $state and re-renders the card (#35).
+    setState: (key, value) => {
+      if (!/^[A-Za-z_][\w-]{0,63}$/.test(key)) return false
+      state[key] = value
+      stateWrites.push({ key, value })
+      rerender?.()
+      return true
+    },
     notify: (message, tone) => { notices.push({ message, tone }) },
   }
   // Specs are given in tree shorthand and normalized exactly like the card view does.
@@ -411,11 +420,15 @@ test('SchemaForm：只读预览禁用提交；bind 把校验后的 payload 写�
   }
   const ro = mount(t, spec, { readOnly: true })
   const roSubmit = ro.container.querySelector('button[type="submit"]') as HTMLButtonElement
-  // Fields are disabled; the submit button stays clickable so the runtime's read-only block explains itself.
+  // UI gate (#148): fields and the submit button are explicitly disabled under read-only.
   assert.equal((ro.container.querySelector('input') as HTMLInputElement | null)?.disabled, true)
+  assert.equal(roSubmit.disabled, true, 'UI: the submit button is explicitly disabled under read-only')
   React.act(() => roSubmit.click())
   assert.equal(ro.dispatched.length, 0)
   assert.match(ro.container.textContent ?? '', /Read-only preview/)
+  // Runtime gate (defence in depth): the context refuses a direct dispatch even when the UI is bypassed.
+  React.act(() => { ro.ctx.runAction({ type: 'helmx:action', actionId: 'deploy', input: {} }, ro.ctx.scope, 'ro-bypass') })
+  assert.equal(ro.dispatched.length, 0, 'runtime: direct dispatch under read-only is refused')
 
   const h = mount(t, spec, { outcomes: [{ ok: false, error: 'cluster unreachable' }, { ok: true }] })
   const submit = h.container.querySelector('button[type="submit"]') as HTMLButtonElement
@@ -482,6 +495,61 @@ test('secret 失败不保留可回放作用域（#87）：重试用当前草稿�
   assert.equal((h.dispatched[2]!.scope as EvalScope).$value, 'second-value')
   // A secret value is never written to bound state.
   assert.equal(h.stateWrites.length, 0)
+})
+
+test('联动：bind 写入 $state → visible 条件对象实际求值 → 指标卡预算运算实际渲染（共享 evaluator，非仅 validate 通过）', async (t) => {
+  const h = mount(t, {
+    component: 'Stack', children: [
+      // A bound switch drives $state.mode.
+      { component: 'Switch', label: 'Advanced', bind: 'mode', value: false, action: { type: 'state:set', key: 'mode', value: '{$value}' } },
+      // `visible` uses a *condition object* (the same shape validate_spec accepts), not a bare path string.
+      { component: 'MetricCard', label: 'Budget left', value: { op: 'sub', args: [{ $ref: '$data.budget' }, { $ref: '$data.spent' }] }, format: 'integer', suffix: ' GB',
+        visible: { op: 'eq', left: { $ref: '$state.mode' }, right: true } },
+      { component: 'Text', text: 'always-visible' },
+    ],
+  }, { scope: { $data: { budget: 100, spent: 35 } }, state: { mode: false } })
+
+  // Initially the condition is false -> the metric is hidden (its subtree is not rendered at all).
+  assert.equal((h.container.textContent ?? '').includes('Budget left'), false, 'condition object false hides the card')
+  assert.match(h.container.textContent ?? '', /always-visible/)
+
+  // Flip the bound switch: the runtime writes $state.mode, the condition re-evaluates, the card appears.
+  const sw = h.container.querySelector('[role="switch"]') as HTMLButtonElement
+  React.act(() => sw.click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  assert.equal(h.stateWrites[0]?.key, 'mode')
+  assert.equal(h.stateWrites[0]?.value, true)
+  assert.match(h.container.textContent ?? '', /Budget left/)
+  // The arithmetic object actually renders through the shared evaluator (100 - 35 = 65), formatted as an integer.
+  assert.match(h.container.textContent ?? '', /65\s*GB/)
+  assert.equal((h.container.textContent ?? '').includes('[object Object]'), false, 'the arithmetic object is never printed raw')
+})
+
+test('visible：非法条件对象降级为可见并给出诊断，绝不静默隐藏内容', (t) => {
+  const h = mount(t, {
+    component: 'Stack', children: [
+      { component: 'Text', text: 'must-stay', visible: { op: 'not-a-real-op', left: 1 } },
+      { component: 'Text', text: 'sibling' },
+    ],
+  })
+  assert.match(h.container.textContent ?? '', /must-stay/, 'a malformed predicate degrades to visible')
+  assert.match(h.container.textContent ?? '', /sibling/)
+  assert.ok(h.notices.some((n) => /visible/i.test(n.message)), 'the malformed predicate is reported, not swallowed')
+})
+
+test('MetricCard：format/decimals/prefix/suffix 走共享格式化（与宿主同一舍入），纯值仍用 formatSpecText', (t) => {
+  const h = mount(t, {
+    component: 'MetricGrid', children: [
+      { component: 'MetricCard', label: 'Ratio', value: 0.4269, format: 'percent', decimals: 1 },
+      { component: 'MetricCard', label: 'Cost', value: 1234.5, format: 'currency', prefix: '约 ' },
+      { component: 'MetricCard', label: 'Plain', value: 'raw-text' },
+    ],
+  }, { locale: EN })
+  const text = h.container.textContent ?? ''
+  assert.match(text, /42\.7%/, 'percent input is a fraction, rounded to 1 decimal')
+  assert.match(text, /约 \$1,234\.50|约 \$1,234\.5/, 'currency follows the host locale and keeps the prefix')
+  assert.match(text, /raw-text/, 'no format -> formatSpecText passthrough')
+  assert.equal(text.includes('NaN'), false)
 })
 
 test('tearDown: happy-dom reset', () => { resetHappyDom() })
