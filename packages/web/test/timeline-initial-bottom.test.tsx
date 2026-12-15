@@ -5,114 +5,48 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import { ConversationTimeline, type OutlineScrollRequest } from '../src/conversation/ConversationTimeline.js'
-import { mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
-import { makeConversation } from './helpers/fixtures.js'
+import { makeRect, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
+import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const e = React.createElement
 
-class FakeResizeObserver {
-  static instances: FakeResizeObserver[] = []
+class FakeRO {
+  static instances: FakeRO[] = []
   targets = new Set<Element>()
-  disconnected = false
-  constructor(public callback: (entries: ResizeObserverEntry[]) => void) {
-    FakeResizeObserver.instances.push(this)
-  }
-  observe(target: Element): void {
-    this.targets.add(target)
-  }
-  unobserve(target: Element): void {
-    this.targets.delete(target)
-  }
-  disconnect(): void {
-    this.disconnected = true
-    this.targets.clear()
-  }
-  trigger(): void {
-    this.callback([])
-  }
+  constructor(public cb: (entries: ResizeObserverEntry[]) => void) { FakeRO.instances.push(this) }
+  observe(t: Element) { this.targets.add(t) }
+  unobserve(t: Element) { this.targets.delete(t) }
+  disconnect() { this.targets.clear() }
+  trigger() { this.cb([]) }
 }
 
-const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
+const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(id, { title: '初始贴底会话', cwd: '/tmp', model: 'faux/model', completionSeq: 2, ...overrides })
-const humanEntry = (id: string, text: string): ConversationEntry => ({
-  id,
-  kind: 'helmx.input',
-  data: { id: `in-${id}`, text, origin: 'human' },
-  createdAt: 1000,
-})
-const assistantEntry = (id: string, text: string): ConversationEntry => ({
-  id,
-  kind: 'pi.assistant',
-  model: [{ role: 'assistant', content: [{ type: 'text', text }] }],
-})
-const wheelUpEvent = (): Event => {
-  const ev = new Event('wheel', { bubbles: true, cancelable: false })
-  Object.defineProperty(ev, 'deltaY', { value: -120 })
-  return ev
-}
+const hEntry = (id: string, text: string) => makeUserEntry(text, { id, createdAt: 1000 })
+const aEntry = (id: string, text: string) => makeAssistantEntry(text, { id })
+const wheelUp = () => { const ev = new Event('wheel', { bubbles: true, cancelable: false }); Object.defineProperty(ev, 'deltaY', { value: -120 }); return ev }
 
-interface ClampedScrollMock {
-  writes: number[]
-  top(): number
-  height(): number
-  setTopSilent(v: number): void
-  setHeight(v: number): void
-  setClientHeight(v: number): void
-}
-
-function setupClampedScroll(
-  el: HTMLElement,
-  initial: { scrollHeight: number; clientHeight: number; scrollTop: number },
-): ClampedScrollMock {
+function setupClampedScroll(el: HTMLElement, init: { scrollHeight: number; clientHeight: number; scrollTop: number }) {
   const writes: number[] = []
-  let { scrollHeight, clientHeight, scrollTop } = initial
-  const maxTop = (): number => Math.max(0, scrollHeight - clientHeight)
-  const clampOnResize = (): void => {
-    const clamped = Math.min(scrollTop, maxTop())
-    if (clamped !== scrollTop) {
-      scrollTop = clamped
-      el.dispatchEvent(new Event('scroll'))
-    }
-  }
+  let { scrollHeight, clientHeight, scrollTop } = init
+  const maxTop = () => Math.max(0, scrollHeight - clientHeight)
+  const clamp = () => { const c = Math.min(scrollTop, maxTop()); if (c !== scrollTop) { scrollTop = c; el.dispatchEvent(new Event('scroll')) } }
   Object.defineProperties(el, {
-    scrollHeight: {
-      configurable: true,
-      get: () => scrollHeight,
-      set: (v: number) => {
-        scrollHeight = v
-        clampOnResize()
-      },
-    },
-    clientHeight: {
-      configurable: true,
-      get: () => clientHeight,
-      set: (v: number) => {
-        clientHeight = v
-        clampOnResize()
-      },
-    },
+    scrollHeight: { configurable: true, get: () => scrollHeight, set: (v: number) => { scrollHeight = v; clamp() } },
+    clientHeight: { configurable: true, get: () => clientHeight, set: (v: number) => { clientHeight = v; clamp() } },
     scrollTop: {
       configurable: true,
       get: () => scrollTop,
-      set: (v: number) => {
-        const next = Math.max(0, Math.min(v, maxTop()))
-        if (next === scrollTop) return
-        scrollTop = next
-        writes.push(next)
-        el.dispatchEvent(new Event('scroll'))
-      },
+      set: (v: number) => { const n = Math.max(0, Math.min(v, maxTop())); if (n !== scrollTop) { scrollTop = n; writes.push(n); el.dispatchEvent(new Event('scroll')) } },
     },
   })
   return {
     writes,
     top: () => scrollTop,
-    height: () => scrollHeight,
-    setTopSilent: (v: number) => {
-      scrollTop = Math.max(0, Math.min(v, maxTop()))
-    },
+    setTopSilent: (v: number) => { scrollTop = Math.max(0, Math.min(v, maxTop())) },
     setHeight: (v: number) => Reflect.set(el, 'scrollHeight', v),
     setClientHeight: (v: number) => Reflect.set(el, 'clientHeight', v),
   }
@@ -120,403 +54,200 @@ function setupClampedScroll(
 
 describe('timeline-initial-bottom', () => {
   let mounted: MountedDomRoot | undefined
-  let manualRaf: { flush(cycles: number): void; restore(): void } | undefined
+  let manualRaf: { flush(n: number): void; restore(): void } | undefined
   let origScrollIntoView: ((...args: unknown[]) => void) | undefined
-  let savedResizeObserver: unknown
+  let savedRO: unknown
 
   beforeEach(() => {
-    savedResizeObserver = globalThis.ResizeObserver
-    ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver
-    FakeResizeObserver.instances = []
+    savedRO = globalThis.ResizeObserver
+    ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeRO
+    FakeRO.instances = []
   })
 
   afterEach(() => {
-    mounted?.unmount()
-    mounted = undefined
-    document.body.innerHTML = ''
-    manualRaf?.restore()
-    manualRaf = undefined
-    FakeResizeObserver.instances = []
-    ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = savedResizeObserver
+    mounted?.unmount(); mounted = undefined; document.body.innerHTML = ''
+    manualRaf?.restore(); manualRaf = undefined
+    FakeRO.instances = []
+    ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = savedRO
     if (origScrollIntoView !== undefined) {
-      HTMLElement.prototype.scrollIntoView = origScrollIntoView as never as (...args: unknown[]) => void
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView as never
       origScrollIntoView = undefined
     }
   })
 
-  function installManualRaf(): { flush(cycles: number): void; restore(): void } {
-    const origRaf = globalThis.requestAnimationFrame
-    const origCancel = globalThis.cancelAnimationFrame
+  function installManualRaf() {
+    const origRaf = globalThis.requestAnimationFrame, origCancel = globalThis.cancelAnimationFrame
     const queue = new Map<number, FrameRequestCallback>()
     let nextId = 1
-    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback): number => {
-      const id = nextId++
-      queue.set(id, cb)
-      return id
-    }) as typeof requestAnimationFrame
-    globalThis.cancelAnimationFrame = ((id: number): void => {
-      queue.delete(id)
-    }) as typeof cancelAnimationFrame
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { const id = nextId++; queue.set(id, cb); return id }) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = ((id: number) => { queue.delete(id) }) as typeof cancelAnimationFrame
     manualRaf = {
-      flush(cycles: number): void {
-        for (let i = 0; i < cycles; i += 1) {
-          if (queue.size === 0) return
-          const cbs = [...queue.values()]
-          queue.clear()
+      flush(cycles: number) {
+        for (let i = 0; i < cycles && queue.size > 0; i += 1) {
+          const cbs = [...queue.values()]; queue.clear()
           for (const cb of cbs) cb(performance.now())
         }
       },
-      restore(): void {
-        globalThis.requestAnimationFrame = origRaf
-        globalThis.cancelAnimationFrame = origCancel
-        queue.clear()
-      },
+      restore() { globalThis.requestAnimationFrame = origRaf; globalThis.cancelAnimationFrame = origCancel; queue.clear() },
     }
     return manualRaf
   }
 
   function stubScrollIntoView(): () => HTMLElement[] {
     const calls: HTMLElement[] = []
-    origScrollIntoView = HTMLElement.prototype.scrollIntoView as never as (...args: unknown[]) => void
-    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
-      calls.push(this)
-    }
+    origScrollIntoView = HTMLElement.prototype.scrollIntoView as never
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) { calls.push(this) }
     return () => calls
   }
 
-  const innerResizeObserver = (): FakeResizeObserver => {
-    const ro = FakeResizeObserver.instances.find((inst) =>
-      [...inst.targets].some((t) => t.classList.contains('timeline-inner')),
-    )!
-    assert.ok(ro !== undefined)
-    return ro
+  const innerRO = () => {
+    const ro = FakeRO.instances.find((inst) => [...inst.targets].some((t) => t.classList.contains('timeline-inner')))!
+    assert.ok(ro !== undefined); return ro
   }
 
   interface RenderOpts {
-    conv?: ConversationSummary
-    entries?: ConversationEntry[]
-    live?: ConversationLive
-    detailsReady?: boolean
-    nextCursor?: string
-    highlightedEntry?: { conversationId: number; entryId: string } | null
-    outlineScrollRequest?: OutlineScrollRequest | null
-    strict?: boolean
+    conv?: ConversationSummary; entries?: ConversationEntry[]; live?: ConversationLive; detailsReady?: boolean
+    nextCursor?: string; highlightedEntry?: { conversationId: number; entryId: string } | null; outlineScrollRequest?: OutlineScrollRequest | null; strict?: boolean
   }
 
-  const buildElement = (opts: RenderOpts) => {
+  const buildEl = (opts: RenderOpts) => {
     const conv = opts.conv ?? makeConv(10)
-    const entries = opts.entries ?? [humanEntry('1', '问'), assistantEntry('2', '答')]
+    const entries = opts.entries ?? [hEntry('1', '问'), aEntry('2', '答')]
     const store = makeTestStore({
       conversations: [conv],
-      ...(opts.detailsReady === false
-        ? {}
-        : { conversationDetails: { [conv.id]: {
-          ...conv,
-          entries,
-          ...(opts.nextCursor ? { nextCursor: opts.nextCursor } : {}),
-        } } }),
+      ...(opts.detailsReady === false ? {} : { conversationDetails: { [conv.id]: { ...conv, entries, ...(opts.nextCursor ? { nextCursor: opts.nextCursor } : {}) } } }),
       ...(opts.highlightedEntry !== undefined ? { highlightedEntry: opts.highlightedEntry } : {}),
     })
-    const wrapped = e(
-      HostStoreProviders,
-      { value: store },
-      e(ConversationTimeline, {
-        conversation: conv,
-        detailEntries: entries,
-        onRequestEdit: () => {},
-        ...(opts.live !== undefined ? { live: opts.live } : {}),
-        ...(opts.outlineScrollRequest !== undefined ? { outlineScrollRequest: opts.outlineScrollRequest } : {}),
-      }),
-    )
+    const wrapped = e(HostStoreProviders, { value: store }, e(ConversationTimeline, {
+      conversation: conv, detailEntries: entries, onRequestEdit: () => {},
+      ...(opts.live !== undefined ? { live: opts.live } : {}),
+      ...(opts.outlineScrollRequest !== undefined ? { outlineScrollRequest: opts.outlineScrollRequest } : {}),
+    }))
     return opts.strict ? e(React.StrictMode, null, wrapped) : wrapped
   }
-
-  const renderTimeline = async (opts: RenderOpts = {}): Promise<HTMLElement> => {
-    mounted = await mountDomRoot(buildElement(opts))
+  const renderTimeline = async (opts: RenderOpts = {}) => {
+    mounted?.unmount()
+    mounted = await mountDomRoot(buildEl(opts))
     return mounted.host.querySelector<HTMLElement>('.timeline-scroll')!
   }
-  const rerenderTimeline = (opts: RenderOpts) => mounted!.rerender(buildElement(opts))
+  const rerenderTimeline = (opts: RenderOpts) => mounted!.rerender(buildEl(opts))
 
-  test('idle 会话初始多次高度增长：一次性窗口真正跟底（StrictMode 重演不吞窗口）', async () => {
+  test('初始窗口：StrictMode 多次增高、延迟就绪、布局收缩 clamp、收敛后保护、8 次硬封顶、空会话与卸载清理', async () => {
     const raf = installManualRaf()
-    const scroller = await renderTimeline({ strict: true })
-    assert.ok(scroller !== null)
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
+    // 1. StrictMode 多次高度增长
+    const sc1 = await renderTimeline({ strict: true })
+    const m1 = setupClampedScroll(sc1, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
+    raf.flush(4); assert.deepEqual(m1.writes, [1200])
+    m1.setHeight(2200); raf.flush(4); assert.deepEqual(m1.writes, [1200, 1400])
+    m1.setHeight(2400); raf.flush(4); assert.deepEqual(m1.writes, [1200, 1400, 1600])
 
+    // 2. 数据延迟就绪不空转
+    const sc2 = await renderTimeline({ detailsReady: false, entries: [] })
+    const m2 = setupClampedScroll(sc2, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
+    raf.flush(320); assert.equal(m2.writes.length, 0)
+    await rerenderTimeline({ entries: [hEntry('1', '问'), aEntry('2', '答')] })
+    assert.deepEqual(m2.writes, [1200])
+    m2.setHeight(2200); raf.flush(4); assert.deepEqual(m2.writes, [1200, 1400])
+
+    // 3. 布局收缩 clamp 不取消初始跟底 + 收敛后 idle 保护
+    const sc3 = await renderTimeline()
+    const m3 = setupClampedScroll(sc3, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
+    raf.flush(4); assert.deepEqual(m3.writes, [1200])
+    m3.setHeight(1800); raf.flush(3); assert.equal(m3.top(), 1000)
+    m3.setHeight(2000); raf.flush(4); assert.deepEqual(m3.writes, [1200, 1200])
+    raf.flush(60); m3.setHeight(3000); raf.flush(20); innerRO().trigger()
+    assert.deepEqual(m3.writes, [1200, 1200])
+
+    // 4. 连续增高 8 次封顶
+    const sc4 = await renderTimeline()
+    const m4 = setupClampedScroll(sc4, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     raf.flush(4)
-    assert.deepEqual(mock.writes, [1200])
-    mock.setHeight(2200)
-    raf.flush(4)
-    assert.deepEqual(mock.writes, [1200, 1400])
-    mock.setHeight(2400)
-    raf.flush(4)
-    assert.deepEqual(mock.writes, [1200, 1400, 1600])
-    assert.equal(mock.top(), 1600)
+    for (let i = 1; i <= 12; i += 1) { m4.setHeight(2000 + 200 * i); raf.flush(5) }
+    assert.equal(m4.writes.length, 8)
+    m4.setHeight(6000); raf.flush(10); assert.equal(m4.writes.length, 8)
+
+    // 5. 空会话不空转 & 卸载取消 rAF
+    const sc5 = await renderTimeline({ entries: [], detailsReady: true })
+    const m5 = setupClampedScroll(sc5, { scrollHeight: 500, clientHeight: 800, scrollTop: 0 })
+    raf.flush(80); m5.setHeight(900); raf.flush(10); assert.equal(m5.writes.length, 0)
+
+    const sc6 = await renderTimeline()
+    const m6 = setupClampedScroll(sc6, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
+    raf.flush(4); mounted!.unmount(); mounted = undefined
+    m6.setHeight(3000); raf.flush(10); assert.deepEqual(m6.writes, [1200])
   })
 
-  test('数据延迟就绪：loading mount 不启动窗口（不空转耗尽），就绪后正常启动', async () => {
+  test('中断与优先权：物理滚轮取消、搜索高亮优先、大纲定位优先、键盘加载更早消息取消', async () => {
     const raf = installManualRaf()
-    const scroller = await renderTimeline({ detailsReady: false, entries: [] })
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
-
-    raf.flush(320)
-    assert.equal(mock.writes.length, 0)
-
-    await rerenderTimeline({ entries: [humanEntry('1', '问'), assistantEntry('2', '答')] })
-    assert.deepEqual(mock.writes, [1200])
-    mock.setHeight(2200)
+    // 1. wheel 先于 scroll 取消窗口且 rerender 不重启
+    const sc1 = await renderTimeline({ conv: makeConv(10, { status: 'working' }) })
+    const m1 = setupClampedScroll(sc1, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     raf.flush(4)
-    assert.deepEqual(mock.writes, [1200, 1400])
-  })
+    sc1.dispatchEvent(wheelUp()); m1.setTopSilent(960); m1.setHeight(2500); innerRO().trigger(); raf.flush(10)
+    assert.ok(m1.top() === 960 && m1.writes.length === 1)
+    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [hEntry('1', '问'), aEntry('2', '答'), aEntry('3', '新答案')] })
+    m1.setHeight(3000); raf.flush(10); assert.ok(m1.top() === 960 && m1.writes.length === 1)
 
-  test('物理输入先于 scroll 到达：初始窗口立即取消并释放贴底，RO 不得拉回；rerender 不重启', async () => {
-    const raf = installManualRaf()
-    const scroller = await renderTimeline({ conv: makeConv(10, { status: 'working' }) })
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
-    raf.flush(4)
-    assert.deepEqual(mock.writes, [1200])
-
-    scroller.dispatchEvent(wheelUpEvent())
-    mock.setTopSilent(960)
-    mock.setHeight(2500)
-    innerResizeObserver().trigger()
-    raf.flush(10)
-    assert.equal(mock.top(), 960)
-    assert.deepEqual(mock.writes, [1200])
-
-    await rerenderTimeline({
-      conv: makeConv(10, { status: 'working' }),
-      entries: [humanEntry('1', '问'), assistantEntry('2', '答'), assistantEntry('3', '新答案')],
-    })
-    mock.setHeight(3000)
-    raf.flush(10)
-    assert.deepEqual(mock.writes, [1200])
-    assert.equal(mock.top(), 960)
-  })
-
-  test('布局收缩（浏览器 clamp 下调 scrollTop + scroll 事件）不误取消初始跟底，随后增长仍被追赶', async () => {
-    const raf = installManualRaf()
-    const scroller = await renderTimeline()
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
-    raf.flush(4)
-    assert.deepEqual(mock.writes, [1200])
-
-    mock.setHeight(1800)
-    assert.equal(mock.top(), 1000)
-    raf.flush(3)
-    assert.equal(mock.top(), 1000)
-
-    mock.setHeight(2000)
-    raf.flush(4)
-    assert.deepEqual(mock.writes, [1200, 1200])
-    assert.equal(mock.top(), 1200)
-  })
-
-  test('窗口稳定收敛后：idle 会话恢复原有保护，不再追底（RO 亦不写入）', async () => {
-    const raf = installManualRaf()
-    const scroller = await renderTimeline()
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
-    raf.flush(4)
-    assert.deepEqual(mock.writes, [1200])
-    raf.flush(60)
-    assert.equal(mock.top(), 1200)
-
-    mock.setHeight(3000)
-    raf.flush(20)
-    assert.deepEqual(mock.writes, [1200])
-    innerResizeObserver().trigger()
-    assert.deepEqual(mock.writes, [1200])
-    assert.equal(mock.top(), 1200)
-  })
-
-  test('硬上界：连续高度增长的校正次数封顶，不无限 rAF', async () => {
-    const raf = installManualRaf()
-    const scroller = await renderTimeline()
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
-    raf.flush(4)
-    assert.equal(mock.writes.length, 1)
-
-    for (let i = 1; i <= 12; i += 1) {
-      mock.setHeight(2000 + 200 * i)
-      raf.flush(5)
-    }
-    assert.equal(mock.writes.length, 8)
-    mock.setHeight(6000)
-    raf.flush(10)
-    assert.equal(mock.writes.length, 8)
-  })
-
-  test('合法空会话：窗口正常收敛退出，无写入、不空转', async () => {
-    const raf = installManualRaf()
-    const scroller = await renderTimeline({ entries: [], detailsReady: true })
-    const mock = setupClampedScroll(scroller, { scrollHeight: 500, clientHeight: 800, scrollTop: 0 })
-    raf.flush(80)
-    assert.equal(mock.writes.length, 0)
-    assert.equal(mock.top(), 0)
-    mock.setHeight(900)
-    raf.flush(10)
-    assert.equal(mock.writes.length, 0)
-  })
-
-  test('搜索高亮优先（StrictMode）：重挂后继续居中校准，普通 rerender 不重复定位', async () => {
-    const raf = installManualRaf()
-    const scrollIntoViewCalls = stubScrollIntoView()
-    const scroller = await renderTimeline({ strict: true, highlightedEntry: { conversationId: 10, entryId: '2' } })
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
-
-    const calls = scrollIntoViewCalls()
-    assert.ok(calls.length >= 2)
-    assert.equal(calls[0]!.dataset.entryId, '2')
-    assert.equal(mock.writes.length, 0)
-
+    // 2. 搜索高亮优先（StrictMode）
+    const getCalls = stubScrollIntoView()
+    const sc2 = await renderTimeline({ strict: true, highlightedEntry: { conversationId: 10, entryId: '2' } })
+    const m2 = setupClampedScroll(sc2, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
+    assert.ok(getCalls().length >= 2 && getCalls()[0]!.dataset.entryId === '2' && m2.writes.length === 0)
     const row = mounted!.host.querySelector<HTMLElement>('[data-entry-id="2"]')!
-    scroller.getBoundingClientRect = () => ({ top: 0, height: 800 } as DOMRect)
-    row.getBoundingClientRect = () => ({ top: 500 - mock.top(), height: 200 } as DOMRect)
-    raf.flush(4)
-    assert.equal(mock.top(), 200)
-    assert.deepEqual(mock.writes, [200])
-    raf.flush(60)
-
-    const callCount = calls.length
+    sc2.getBoundingClientRect = () => makeRect({ top: 0, height: 800 })
+    row.getBoundingClientRect = () => makeRect({ top: 500 - m2.top(), height: 200 })
+    raf.flush(4); assert.deepEqual(m2.writes, [200]); raf.flush(60)
+    const countBefore = getCalls().length
     await rerenderTimeline({ strict: true, highlightedEntry: { conversationId: 10, entryId: '2' } })
-    assert.equal(calls.length, callCount)
-    mock.setHeight(2500)
-    raf.flush(10)
-    assert.deepEqual(mock.writes, [200])
-    assert.match(row.className, /entry-highlighted/)
+    m2.setHeight(2500); raf.flush(10)
+    assert.ok(getCalls().length === countBefore && /entry-highlighted/.test(row.className))
+    assert.equal(m2.writes.length, 1)
+
+    // 3. 大纲定位优先（StrictMode）
+    const sc3 = await renderTimeline({ strict: true, entries: [hEntry('1', '问'), aEntry('2', '# 一级\n## 二级目标')], outlineScrollRequest: { entryId: '2', headingIndex: 1, tick: 1 } })
+    const m3 = setupClampedScroll(sc3, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
+    assert.ok(getCalls().at(-1)!.tagName.toLowerCase() === 'h2' && /二级目标/.test(getCalls().at(-1)!.textContent ?? ''))
+    raf.flush(30); m3.setHeight(2500); raf.flush(10); assert.ok(m3.writes.length === 0 && m3.top() === 0)
+
+    // 4. 键盘 Enter 加载更早取消初始校准
+    const sc4 = await renderTimeline({ nextCursor: 'older' })
+    const m4 = setupClampedScroll(sc4, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
+    raf.flush(4); m4.setTopSilent(300)
+    const btn = [...sc4.querySelectorAll('button')].find((el) => el.textContent === 'Load earlier messages')!
+    await act(async () => { btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); btn.click() })
+    raf.flush(2); m4.setHeight(2600); raf.flush(20); assert.equal(m4.top(), 300)
   })
 
-  test('大纲定位优先（StrictMode）：定位目的地不被初始贴底抢走，窗口不启动', async () => {
+  test('空会话首次发送、换会话新窗口与 A/B/A 续聊 Composer 收起 clamp 不释放贴底', async () => {
     const raf = installManualRaf()
-    const scrollIntoViewCalls = stubScrollIntoView()
-    const scroller = await renderTimeline({
-      strict: true,
-      entries: [humanEntry('1', '问'), assistantEntry('2', '# 一级\n正文A\n## 二级目标\n正文B')],
-      outlineScrollRequest: { entryId: '2', headingIndex: 1, tick: 1 },
-    })
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
-
-    const calls = scrollIntoViewCalls()
-    assert.ok(calls.length >= 1)
-    assert.equal(calls.at(-1)!.tagName.toLowerCase(), 'h2')
-    assert.match(calls.at(-1)!.textContent ?? '', /二级目标/)
-    assert.equal(mock.writes.length, 0)
-    raf.flush(30)
-    mock.setHeight(2500)
-    raf.flush(10)
-    assert.equal(mock.writes.length, 0)
-    assert.equal(mock.top(), 0)
-  })
-
-  test('键盘激活加载更早消息：主动取消初始校准，历史补偿完成后不再被拉回', async () => {
-    const raf = installManualRaf()
-    const scroller = await renderTimeline({ nextCursor: 'older' })
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
-    raf.flush(4)
-    mock.setTopSilent(300)
-
-    const button = [...scroller.querySelectorAll('button')].find((el) => el.textContent === 'Load earlier messages')!
-    assert.ok(button)
-    await act(async () => {
-      button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-      button.click()
-    })
-    raf.flush(2)
-    assert.equal(mock.top(), 300)
-    mock.setHeight(2600)
-    raf.flush(20)
-    assert.equal(mock.top(), 300)
-  })
-
-  test('空会话首次发送：即使曾向上滚轮，新增 human 输入仍恢复工作态跟底', async () => {
-    const raf = installManualRaf()
-    const scroller = await renderTimeline({ entries: [] })
-    const mock = setupClampedScroll(scroller, { scrollHeight: 500, clientHeight: 800, scrollTop: 0 })
-    scroller.dispatchEvent(wheelUpEvent())
-    mock.setHeight(2000)
+    // 1. 空会话首次发送
+    const sc1 = await renderTimeline({ entries: [] })
+    const m1 = setupClampedScroll(sc1, { scrollHeight: 500, clientHeight: 800, scrollTop: 0 })
+    sc1.dispatchEvent(wheelUp()); m1.setHeight(2000)
     await rerenderTimeline({ conv: makeConv(10, { status: 'working' }) })
-    assert.equal(mock.top(), 1200)
-    mock.setHeight(2200)
-    innerResizeObserver().trigger()
-    raf.flush(10)
-    assert.equal(mock.top(), 1400)
-  })
+    assert.equal(m1.top(), 1200)
+    m1.setHeight(2200); innerRO().trigger(); raf.flush(10); assert.equal(m1.top(), 1400)
 
-  test('卸载取消 rAF 与监听：卸载后 flush 无任何残留写入', async () => {
-    const raf = installManualRaf()
-    const scroller = await renderTimeline()
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
-    raf.flush(4)
-    assert.deepEqual(mock.writes, [1200])
+    // 2. 换会话获得全新窗口 + A/B/A 续聊流式跟底
+    const entriesA = [hEntry('1', '问'), aEntry('2', '答')]
+    const sc2 = await renderTimeline({ conv: makeConv(10), entries: entriesA })
+    const m2 = setupClampedScroll(sc2, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
+    raf.flush(4); assert.deepEqual(m2.writes, [1200]); raf.flush(60)
 
-    mounted!.unmount()
-    mounted = undefined
-    mock.setHeight(3000)
-    raf.flush(10)
-    assert.deepEqual(mock.writes, [1200])
-  })
+    await rerenderTimeline({ conv: makeConv(11), entries: [hEntry('11', '问11'), aEntry('12', '答11')] })
+    m2.setHeight(2400); raf.flush(4); assert.equal(m2.top(), 1600); raf.flush(60)
+    await rerenderTimeline({ conv: makeConv(10), entries: entriesA }); raf.flush(64)
 
-  test('换会话（同实例复用）：旧窗口取消，新会话获得全新的一次性窗口', async () => {
-    const raf = installManualRaf()
-    const scroller = await renderTimeline({ conv: makeConv(10) })
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
-    raf.flush(4)
-    assert.deepEqual(mock.writes, [1200])
+    sc2.dispatchEvent(wheelUp()); m2.setTopSilent(1000); sc2.dispatchEvent(new Event('scroll'))
+    m2.setClientHeight(500)
+    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [...entriesA, hEntry('3', '追问')] })
+    assert.equal(m2.top(), 1900)
+    m2.setClientHeight(800); assert.equal(m2.top(), 1600)
+    m2.setHeight(2600); innerRO().trigger(); assert.equal(m2.top(), 1800)
 
-    await rerenderTimeline({ conv: makeConv(11), entries: [humanEntry('11', '问11'), assistantEntry('12', '答11')] })
-    assert.deepEqual(mock.writes, [1200])
-    mock.setHeight(2400)
-    raf.flush(4)
-    assert.deepEqual(mock.writes, [1200, 1600])
-    assert.equal(mock.top(), 1600)
-  })
-
-  test('A/B/A 换会话且初始窗口结束后续聊：新增 human 恢复跟底，Composer 收起的 clamp 下调不释放贴底，流式 live 继续跟随', async () => {
-    const raf = installManualRaf()
-    const entriesA = [humanEntry('1', '问'), assistantEntry('2', '答')]
-    const scroller = await renderTimeline({ conv: makeConv(10), entries: entriesA })
-    const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
-    raf.flush(4)
-    assert.deepEqual(mock.writes, [1200])
-    raf.flush(60)
-
-    await rerenderTimeline({ conv: makeConv(11), entries: [humanEntry('11', '问11'), assistantEntry('12', '答11')] })
-    raf.flush(64)
-    await rerenderTimeline({ conv: makeConv(10), entries: entriesA })
-    raf.flush(64)
-
-    scroller.dispatchEvent(wheelUpEvent())
-    mock.setTopSilent(1000)
-    scroller.dispatchEvent(new Event('scroll'))
-    assert.equal(mock.writes.length, 1)
-
-    mock.setClientHeight(500)
-    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [...entriesA, humanEntry('3', '追问')] })
-    assert.equal(mock.top(), 1500)
-
-    mock.setClientHeight(800)
-    assert.equal(mock.top(), 1200)
-
-    mock.setHeight(2600)
-    innerResizeObserver().trigger()
-    assert.equal(mock.top(), 1800)
-
-    await rerenderTimeline({
-      conv: makeConv(10, { status: 'working' }),
-      entries: [...entriesA, humanEntry('3', '追问')],
-      live: { conversationId: 10, text: '流式回答第一段', tools: [], updatedAt: 5 },
-    })
-    mock.setHeight(2800)
-    innerResizeObserver().trigger()
-    assert.equal(mock.top(), 2000)
-
-    await rerenderTimeline({
-      conv: makeConv(10, { status: 'working' }),
-      entries: [...entriesA, humanEntry('3', '追问')],
-      live: { conversationId: 10, text: '流式回答第一段，继续输出更多内容', tools: [], updatedAt: 6 },
-    })
-    mock.setHeight(3000)
-    innerResizeObserver().trigger()
-    assert.equal(mock.top(), 2200)
+    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [...entriesA, hEntry('3', '追问')], live: { conversationId: 10, text: '流式一', tools: [], updatedAt: 5 } })
+    m2.setHeight(2800); innerRO().trigger(); assert.equal(m2.top(), 2000)
+    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [...entriesA, hEntry('3', '追问')], live: { conversationId: 10, text: '流式一，继续', tools: [], updatedAt: 6 } })
+    m2.setHeight(3000); innerRO().trigger(); assert.equal(m2.top(), 2200)
   })
 })

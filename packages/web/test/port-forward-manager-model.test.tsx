@@ -1,8 +1,5 @@
 /**
- * `builtin:port-forward` manager split modules (真实编译产物 + 共享宿主 SDK + DOM 事件):
- * - `usePortForwardManagerModel`: loading/行合成/状态计数/过滤与重置/drawer 路由与草稿/校验门控提交/动作互斥；
- * - `PortForwardRuleList` / `PortForwardRuleDrawer`: 空态与筛选空态/回调与 busy 禁用/未找到/公网告警/快捷键；
- * - 模块导出契约（Fast Refresh）。
+ * `builtin:port-forward` manager split modules (真实编译产物 + 共享宿主 SDK + DOM 事件).
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -11,26 +8,10 @@ import * as React from 'react'
 import { act } from 'react'
 import type { NodeInfo, PluginClientContext as PluginClientContextType } from '@helmx/protocol/browser'
 import { PluginClientContext } from '@helmx/plugin-client'
-import type {
-  PortForwardManagerModel,
-  PortForwardManagerScreenProps,
-} from '../../plugins/src/port-forward/client/usePortForwardManagerModel.ts'
+import type { PortForwardManagerModel, PortForwardManagerScreenProps } from '../../plugins/src/port-forward/client/usePortForwardManagerModel.ts'
 import type { SynthesizedPortForwardRow } from '../../plugins/src/port-forward/client/models.ts'
-import {
-  importBuiltinClientModule,
-  mountSharedPluginNamespaces,
-  setBuiltinClientStub,
-} from './helpers/builtin-clients.js'
-import {
-  actClick,
-  actKey,
-  actType,
-  buttonByText,
-  ensureHappyDom,
-  flushMacrotask,
-  mountDomRoot,
-  withMountedRoot,
-} from './helpers/dom-harness.js'
+import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } from './helpers/builtin-clients.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
 import { deferred, makeSpyHost } from './helpers/fixtures.js'
 
 const e = React.createElement
@@ -41,7 +22,6 @@ interface Scope {
   readonly patches: Array<{ patch: Record<string, string | undefined>; options?: { push?: boolean } }>
   setParams: PortForwardManagerScreenProps['setParams']
 }
-
 interface LoadedModules {
   usePortForwardManagerModel: (props: PortForwardManagerScreenProps) => PortForwardManagerModel
   PortForwardRuleList: (p: Record<string, unknown>) => React.ReactElement
@@ -58,55 +38,22 @@ const SAMPLE_NODES: NodeInfo[] = [
   { id: 'gpu-1', kind: 'byom', online: true, hostname: 'gpu-box' },
   { id: 'gpu-off', kind: 'byom', online: false, hostname: 'offline-box' },
 ]
-
-const rule = (
-  id: string,
-  name: string,
-  nodeId: string,
-  listenPort: number,
-  targetPort: number,
-  enabled: boolean,
-  ts: number,
-) => ({
-  id,
-  name,
-  nodeId,
-  listenHost: '127.0.0.1',
-  listenPort,
-  targetHost: '127.0.0.1',
-  targetPort,
-  enabled,
-  createdAt: ts,
-  updatedAt: ts,
-})
-
-const SAMPLE_RULES = {
-  items: [
-    rule('r-working', 'vllm-api', 'gpu-1', 18000, 8000, true, 1000),
-    rule('r-error', 'broken-port', 'local', 19000, 9000, true, 1003),
-    rule('r-stopped', 'paused-metrics', 'gpu-off', 19100, 9100, false, 1004),
-  ],
-}
-
+const rule = (id: string, name: string, nodeId: string, listenPort: number, targetPort: number, enabled: boolean, ts: number) =>
+  ({ id, name, nodeId, listenHost: '127.0.0.1', listenPort, targetHost: '127.0.0.1', targetPort, enabled, createdAt: ts, updatedAt: ts })
+const SAMPLE_RULES = { items: [rule('r-working', 'vllm-api', 'gpu-1', 18000, 8000, true, 1000), rule('r-error', 'broken-port', 'local', 19000, 9000, true, 1003), rule('r-stopped', 'paused-metrics', 'gpu-off', 19100, 9100, false, 1004)] }
 const SAMPLE_RUNTIME = {
   byId: {
     'r-working': { listenerState: 'listening', activeConnections: 2, totalConnections: 5 },
-    'r-error': {
-      listenerState: 'error',
-      activeConnections: 0,
-      totalConnections: 0,
-      lastError: 'EADDRINUSE: already in use',
-    },
+    'r-error': { listenerState: 'error', activeConnections: 0, totalConnections: 0, lastError: 'EADDRINUSE: already in use' },
     'r-stopped': { listenerState: 'stopped', activeConnections: 0, totalConnections: 0 },
   },
 }
 
 const makeSpyCtx = (callAction?: (actionId: string, input: unknown) => Promise<unknown> | unknown) =>
   makeSpyHost({
-    pluginId: 'builtin:port-forward',
-    theme: 'dark',
+    pluginId: 'builtin:port-forward', theme: 'dark',
     callAction: async (actionId, input) => {
-      if (callAction !== undefined) return callAction(actionId, input)
+      if (callAction) return callAction(actionId, input)
       if (actionId === 'create') return { item: { id: 'new-1', name: 'created-rule' } }
       if (actionId === 'pause_runtime') return { stoppedListeners: 3, closedConnections: 2 }
       if (actionId === 'stop_all') return { stopped: 4 }
@@ -118,119 +65,53 @@ function makeScope(initial: Record<string, string> = {}): Scope {
   let params = { ...initial }
   const patches: Scope['patches'] = []
   return {
-    get params() {
-      return { ...params }
-    },
+    get params() { return { ...params } },
     patches,
     setParams: (patch, options) => {
       patches.push({ patch, options })
       const next = { ...params }
-      for (const [k, v] of Object.entries(patch)) {
-        if (v === undefined) delete next[k]
-        else next[k] = v
-      }
+      for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete next[k]; else next[k] = v }
       params = next
     },
   }
 }
 
-async function mountModel(ctx: PluginClientContextType, initialParams: Record<string, string> = {}) {
+async function withModel<T>(
+  ctx: PluginClientContextType,
+  fn: (m: { readonly model: PortForwardManagerModel; scope: Scope; rerender: () => Promise<void> }) => Promise<T> | T,
+  initialParams: Record<string, string> = {},
+): Promise<T> {
   const scope = makeScope(initialParams)
   let latest!: PortForwardManagerModel
   function Probe({ scope: s }: { scope: Scope }): null {
-    latest = loaded.usePortForwardManagerModel({
-      pluginId: 'builtin:port-forward',
-      screenId: 'main',
-      isSplit: false,
-      params: s.params,
-      setParams: s.setParams,
-    })
+    latest = loaded.usePortForwardManagerModel({ pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: s.params, setParams: s.setParams })
     return null
   }
   const tree = () => e(PluginClientContext.Provider, { value: ctx }, e(Probe, { scope }))
-  const mounted = await mountDomRoot(tree())
-  await flushMacrotask(0)
-  return {
-    get model() {
-      return latest
-    },
-    scope,
-    rerender: async () => {
-      await mounted.rerender(tree())
-      await flushMacrotask(0)
-    },
-    unmount: mounted.unmount,
-  }
-}
-
-const withElement = <T,>(
-  ctx: PluginClientContextType,
-  element: React.ReactElement,
-  fn: (host: HTMLElement) => T | Promise<T>,
-) =>
-  withMountedRoot(e(PluginClientContext.Provider, { value: ctx }, element), async ({ host }) => {
+  return withMountedRoot(tree(), async ({ rerender }) => {
     await flushMacrotask(0)
-    return fn(host)
+    return fn({ get model() { return latest }, scope, rerender: async () => { await rerender(tree()); await flushMacrotask(0) } })
   })
-
-const click = async (el: Element | null | undefined) => {
-  await actClick(el)
-  await flushMacrotask(0)
 }
 
-const requireBtn = (scope: ParentNode, text: string): HTMLButtonElement => {
-  const btn = buttonByText(scope, text)
-  assert.ok(btn !== undefined, `应存在文案为「${text}」的按钮`)
-  return btn
-}
-
+const withElement = <T,>(ctx: PluginClientContextType, element: React.ReactElement, fn: (host: HTMLElement) => T | Promise<T>) =>
+  withMountedRoot(e(PluginClientContext.Provider, { value: ctx }, element), async ({ host }) => { await flushMacrotask(0); return fn(host) })
+const click = async (el: Element | null | undefined) => { await actClick(el); await flushMacrotask(0) }
+const runAndFlush = async (fn: () => void | Promise<void>) => { await act(async () => { await fn() }); await flushMacrotask(0) }
 const stubSample = (allowPublicBind?: boolean) =>
-  setBuiltinClientStub({
-    docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME },
-    hostNodes: SAMPLE_NODES,
-    ...(allowPublicBind !== undefined ? { config: { allowPublicBind } } : {}),
-  })
+  setBuiltinClientStub({ docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME }, hostNodes: SAMPLE_NODES, ...(allowPublicBind !== undefined ? { config: { allowPublicBind } } : {}) })
 
 const baseListProps = (overrides: Record<string, unknown> = {}) => ({
-  rows: [] as SynthesizedPortForwardRow[],
-  hasRules: false,
-  nodes: SAMPLE_NODES,
-  editingId: undefined,
-  busy: false,
-  pendingKey: undefined,
-  onResetFilters: () => assert.fail('unexpected reset'),
-  onToggle: () => assert.fail('unexpected toggle'),
-  onRequestDelete: () => assert.fail('unexpected delete'),
-  onSelect: () => assert.fail('unexpected select'),
-  ...overrides,
+  rows: [] as SynthesizedPortForwardRow[], hasRules: false, nodes: SAMPLE_NODES, editingId: undefined, busy: false, pendingKey: undefined,
+  onResetFilters: () => assert.fail('unexpected reset'), onToggle: () => assert.fail('unexpected toggle'),
+  onRequestDelete: () => assert.fail('unexpected delete'), onSelect: () => assert.fail('unexpected select'), ...overrides,
 })
-
 const baseDrawerProps = (overrides: Record<string, unknown> = {}) => ({
-  open: true,
-  inline: true,
-  creating: false,
-  editingRule: undefined,
-  editingRow: undefined,
-  draft: {
-    name: '',
-    nodeId: 'local',
-    listenHost: '127.0.0.1',
-    listenPort: '',
-    targetHost: '127.0.0.1',
-    targetPort: '',
-    enabled: true,
-  },
-  onDraftChange: () => assert.fail('unexpected draft change'),
-  formError: null,
-  actionError: undefined,
-  allowPublicBind: true,
-  nodes: SAMPLE_NODES,
-  canSave: false,
-  busy: false,
-  saving: false,
-  onRequestDelete: () => assert.fail('unexpected delete'),
-  onClose: () => assert.fail('unexpected close'),
-  onSubmit: () => assert.fail('unexpected submit'),
+  open: true, inline: true, creating: false, editingRule: undefined, editingRow: undefined,
+  draft: { name: '', nodeId: 'local', listenHost: '127.0.0.1', listenPort: '', targetHost: '127.0.0.1', targetPort: '', enabled: true },
+  onDraftChange: () => assert.fail('unexpected draft change'), formError: null, actionError: undefined, allowPublicBind: true,
+  nodes: SAMPLE_NODES, canSave: false, busy: false, saving: false,
+  onRequestDelete: () => assert.fail('unexpected delete'), onClose: () => assert.fail('unexpected close'), onSubmit: () => assert.fail('unexpected submit'),
   ...overrides,
 })
 
@@ -242,9 +123,7 @@ describe('port-forward-manager-model', () => {
       importBuiltinClientModule('builtin:port-forward', 'list.tsx'),
       importBuiltinClientModule('builtin:port-forward', 'form.tsx'),
     ])
-    rawModelModule = modelMod
-    rawListModule = listMod
-    rawFormModule = formMod
+    rawModelModule = modelMod; rawListModule = listMod; rawFormModule = formMod
     loaded = {
       usePortForwardManagerModel: modelMod['usePortForwardManagerModel'] as LoadedModules['usePortForwardManagerModel'],
       PortForwardRuleList: listMod['PortForwardRuleList'] as LoadedModules['PortForwardRuleList'],
@@ -252,494 +131,233 @@ describe('port-forward-manager-model', () => {
     }
   })
 
-  test('split modules export only the hook / PascalCase components (Fast Refresh contract)', () => {
+  test('Fast Refresh export contract, loading gate, row synthesis/counts, filters & resetFilters', async () => {
     const keys = (m: Record<string, unknown>) => Object.keys(m).filter((k) => k !== '__helmxClientCss').sort()
-    assert.deepEqual(keys(rawModelModule), ['usePortForwardManagerModel'])
-    assert.deepEqual(keys(rawListModule), ['PortForwardRuleList'])
-    assert.deepEqual(keys(rawFormModule), ['PortForwardRuleDrawer'])
-    assert.equal(typeof loaded.usePortForwardManagerModel, 'function')
-    assert.equal(typeof loaded.PortForwardRuleList, 'function')
-    assert.equal(typeof loaded.PortForwardRuleDrawer, 'function')
-  })
+    assert.deepEqual([keys(rawModelModule), keys(rawListModule), keys(rawFormModule)], [['usePortForwardManagerModel'], ['PortForwardRuleList'], ['PortForwardRuleDrawer']])
+    assert.ok(typeof loaded.usePortForwardManagerModel === 'function' && typeof loaded.PortForwardRuleList === 'function' && typeof loaded.PortForwardRuleDrawer === 'function')
 
-  test('model: loading gate, row synthesis + counts, filters and resetFilters clears URL node param', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
-    const loading = await mountModel(ctx)
-    try {
-      assert.equal(loading.model.loading, true)
-      assert.deepEqual(loading.model.rows, [])
-    } finally {
-      loading.unmount()
-    }
+    await withModel(ctx, ({ model }) => assert.ok(model.loading && model.rows.length === 0))
 
     stubSample(false)
-    const mounted = await mountModel(ctx, { node: 'gpu-1' })
-    try {
-      const m = mounted.model
-      assert.equal(m.loading, false)
-      assert.equal(m.allowPublicBind, false)
-      assert.deepEqual(m.rows.map((r) => r.id), ['r-working', 'r-error', 'r-stopped'])
-      assert.deepEqual(m.counts, { all: 3, active: 1, stopped: 1, error: 1, activeConnections: 2, enabled: 2 })
-      assert.equal(m.nodeFilter, 'gpu-1')
-      assert.deepEqual(m.filteredRows.map((r) => r.id), ['r-working'])
+    await withModel(ctx, async (h) => {
+      assert.deepEqual([h.model.loading, h.model.allowPublicBind, h.model.nodeFilter], [false, false, 'gpu-1'])
+      assert.deepEqual(h.model.rows.map((r) => r.id), ['r-working', 'r-error', 'r-stopped'])
+      assert.deepEqual(h.model.counts, { all: 3, active: 1, stopped: 1, error: 1, activeConnections: 2, enabled: 2 })
+      assert.deepEqual(h.model.filteredRows.map((r) => r.id), ['r-working'])
 
-      act(() => m.setStatusFilter('error'))
-      assert.equal(mounted.model.filteredRows.length, 0)
-      act(() => m.setQuery('vllm'))
-      assert.equal(mounted.model.filteredRows.length, 0)
+      act(() => h.model.setStatusFilter('error'))
+      assert.equal(h.model.filteredRows.length, 0)
+      act(() => h.model.setQuery('vllm'))
+      assert.equal(h.model.filteredRows.length, 0)
 
-      act(() => m.resetFilters())
-      assert.deepEqual(mounted.scope.patches, [{ patch: { node: undefined }, options: undefined }])
-      await mounted.rerender()
-      assert.equal(mounted.model.query, '')
-      assert.equal(mounted.model.statusFilter, 'all')
-      assert.equal(mounted.model.nodeFilter, '')
-      assert.equal(mounted.model.filteredRows.length, 3)
+      act(() => h.model.resetFilters())
+      assert.deepEqual(h.scope.patches, [{ patch: { node: undefined }, options: undefined }])
+      await h.rerender()
+      assert.deepEqual([h.model.query, h.model.statusFilter, h.model.nodeFilter, h.model.filteredRows.length], ['', 'all', '', 3])
 
-      act(() => m.setStatusFilter('error'))
-      assert.deepEqual(mounted.model.filteredRows.map((r) => r.id), ['r-error'])
-      act(() => m.setQuery('vllm'))
-      assert.equal(mounted.model.filteredRows.length, 0)
-      act(() => mounted.model.resetFilters())
-      assert.equal(mounted.scope.patches.length, 1, 'no node param → reset stays local')
-      await mounted.rerender()
-      assert.equal(mounted.model.filteredRows.length, 3)
+      act(() => h.model.setStatusFilter('error'))
+      assert.deepEqual(h.model.filteredRows.map((r) => r.id), ['r-error'])
+      act(() => h.model.setQuery('vllm'))
+      assert.equal(h.model.filteredRows.length, 0)
+      act(() => h.model.resetFilters())
+      assert.equal(h.scope.patches.length, 1)
+      await h.rerender()
+      assert.equal(h.model.filteredRows.length, 3)
 
-      act(() => mounted.model.clearNodeFilter())
-      assert.deepEqual(mounted.scope.patches.at(-1), { patch: { node: undefined }, options: undefined })
-    } finally {
-      mounted.unmount()
-    }
+      act(() => h.model.clearNodeFilter())
+      assert.deepEqual(h.scope.patches.at(-1), { patch: { node: undefined }, options: undefined })
+    }, { node: 'gpu-1' })
   })
 
-  test('model: drawer routing push/replace/close and create/edit draft hydration', async () => {
+  test('model: drawer routing, draft hydration, validation-gated create/update submit', async () => {
     const ctx = makeSpyCtx()
     stubSample(true)
-    const mounted = await mountModel(ctx, { node: 'gpu-1' })
-    try {
-      let m = mounted.model
-      assert.equal(m.drawerOpen, false)
-      assert.equal(m.canSave, false, 'closed drawer never allows save')
+    await withModel(ctx, async (h) => {
+      assert.deepEqual([h.model.drawerOpen, h.model.canSave], [false, false])
+      act(() => h.model.openCreateDrawer())
+      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })
+      assert.equal(h.model.draft.nodeId, 'gpu-1')
+      await h.rerender()
+      assert.deepEqual([h.model.creating, h.model.drawerOpen, h.model.editingRule, h.model.editingRow, h.model.canSave], [true, true, undefined, undefined, true])
 
-      act(() => m.openCreateDrawer())
-      assert.deepEqual(mounted.scope.patches.at(-1), {
-        patch: { edit: undefined, create: '1' },
-        options: { push: true },
-      })
-      assert.equal(mounted.model.draft.nodeId, 'gpu-1')
-      await mounted.rerender()
-      m = mounted.model
-      assert.equal(m.creating, true)
-      assert.equal(m.drawerOpen, true)
-      assert.equal(m.editingRule, undefined)
-      assert.equal(m.editingRow, undefined)
-      assert.equal(m.canSave, true, 'create mode is always saveable while idle')
+      act(() => h.model.openEditDrawer('r-error'))
+      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: 'r-error', create: undefined }, options: undefined })
+      await h.rerender()
+      assert.deepEqual([h.model.creating, h.model.editingId, h.model.editingRule?.id, h.model.editingRow?.lastError, h.model.draftDirty, h.model.canSave], [false, 'r-error', 'r-error', 'EADDRINUSE: already in use', false, false])
+      assert.deepEqual(h.model.draft, { name: 'broken-port', nodeId: 'local', listenHost: '127.0.0.1', listenPort: '19000', targetHost: '127.0.0.1', targetPort: '9000', enabled: true })
 
-      act(() => m.openEditDrawer('r-error'))
-      assert.deepEqual(mounted.scope.patches.at(-1), {
-        patch: { edit: 'r-error', create: undefined },
-        options: undefined,
-      })
-      await mounted.rerender()
-      m = mounted.model
-      assert.equal(m.creating, false)
-      assert.equal(m.editingId, 'r-error')
-      assert.equal(m.editingRule?.id, 'r-error')
-      assert.equal(m.editingRow?.lastError, 'EADDRINUSE: already in use')
-      assert.deepEqual(m.draft, {
-        name: 'broken-port',
-        nodeId: 'local',
-        listenHost: '127.0.0.1',
-        listenPort: '19000',
-        targetHost: '127.0.0.1',
-        targetPort: '9000',
-        enabled: true,
-      })
-      assert.equal(m.draftDirty, false)
-      assert.equal(m.canSave, false, 'edit Save stays disabled until dirty')
+      act(() => h.model.patchDraft({ name: 'broken-port-updated' }))
+      assert.deepEqual([h.model.draftDirty, h.model.canSave], [true, true])
 
-      act(() => m.patchDraft({ name: 'broken-port-updated' }))
-      assert.equal(mounted.model.draftDirty, true)
-      assert.equal(mounted.model.canSave, true)
+      act(() => h.model.closeDrawer())
+      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
+      await h.rerender()
+      assert.deepEqual([h.model.drawerOpen, h.model.formError, ctx.actionCalls.length], [false, null, 0])
+    }, { node: 'gpu-1' })
 
-      act(() => m.closeDrawer())
-      assert.deepEqual(mounted.scope.patches.at(-1), {
-        patch: { edit: undefined, create: undefined },
-        options: undefined,
-      })
-      await mounted.rerender()
-      assert.equal(mounted.model.drawerOpen, false)
-      assert.equal(mounted.model.formError, null)
-      assert.equal(ctx.actionCalls.length, 0)
-    } finally {
-      mounted.unmount()
-    }
-  })
-
-  test('model: submitDraft is validation-gated then creates / updates with notice + drawer close', async () => {
-    const ctx = makeSpyCtx()
     stubSample(false)
-    const creating = await mountModel(ctx, { node: 'gpu-1', create: '1' })
-    try {
-      assert.equal(creating.model.creating, true)
-      const submit = async () => {
-        await act(async () => {
-          await creating.model.submitDraft()
-        })
-        await flushMacrotask(0)
-      }
+    await withModel(ctx, async (h) => {
+      act(() => h.model.patchDraft({ listenHost: '0.0.0.0', listenPort: '18888', targetPort: '8888' }))
+      await runAndFlush(() => h.model.submitDraft())
+      assert.ok(ctx.actionCalls.length === 0 && /allowPublicBind = false/.test(h.model.formError ?? ''))
 
-      act(() => creating.model.patchDraft({ listenHost: '0.0.0.0', listenPort: '18888', targetPort: '8888' }))
-      await submit()
-      assert.equal(ctx.actionCalls.length, 0, 'non-loopback bind must block before any action')
-      assert.match(creating.model.formError ?? '', /allowPublicBind = false/)
+      act(() => h.model.patchDraft({ listenHost: '127.0.0.1', listenPort: 'abc' }))
+      await runAndFlush(() => h.model.submitDraft())
+      assert.ok(ctx.actionCalls.length === 0 && /Listen port must be an integer/.test(h.model.formError ?? ''))
 
-      act(() => creating.model.patchDraft({ listenHost: '127.0.0.1', listenPort: 'abc' }))
-      await submit()
-      assert.equal(ctx.actionCalls.length, 0)
-      assert.match(creating.model.formError ?? '', /Listen port must be an integer/)
+      act(() => h.model.patchDraft({ listenPort: '18888' }))
+      await runAndFlush(() => h.model.submitDraft())
+      assert.deepEqual(ctx.actionCalls, [{ actionId: 'create', input: { nodeId: 'gpu-1', listenHost: '127.0.0.1', listenPort: 18888, targetHost: '127.0.0.1', targetPort: 8888, enabled: true } }])
+      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Created mapping "created-rule"', 'info']])
+      assert.equal(h.model.formError, null)
+      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
+    }, { node: 'gpu-1', create: '1' })
 
-      act(() => creating.model.patchDraft({ listenPort: '18888' }))
-      await submit()
-      assert.deepEqual(ctx.actionCalls, [
-        {
-          actionId: 'create',
-          input: {
-            nodeId: 'gpu-1',
-            listenHost: '127.0.0.1',
-            listenPort: 18888,
-            targetHost: '127.0.0.1',
-            targetPort: 8888,
-            enabled: true,
-          },
-        },
-      ])
-      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [
-        ['Created mapping "created-rule"', 'info'],
-      ])
-      assert.equal(creating.model.formError, null)
-      assert.deepEqual(creating.scope.patches.at(-1), {
-        patch: { edit: undefined, create: undefined },
-        options: undefined,
-      })
-    } finally {
-      creating.unmount()
-    }
-
-    const editing = await mountModel(ctx, { edit: 'r-error' })
-    try {
-      act(() => editing.model.patchDraft({ name: 'broken-port-updated' }))
-      await act(async () => {
-        await editing.model.submitDraft()
-      })
-      await flushMacrotask(0)
-      assert.deepEqual(ctx.actionCalls.at(-1), {
-        actionId: 'update',
-        input: {
-          id: 'r-error',
-          name: 'broken-port-updated',
-          nodeId: 'local',
-          listenHost: '127.0.0.1',
-          listenPort: 19000,
-          targetHost: '127.0.0.1',
-          targetPort: 9000,
-          enabled: true,
-        },
-      })
+    await withModel(ctx, async (h) => {
+      act(() => h.model.patchDraft({ name: 'broken-port-updated' }))
+      await runAndFlush(() => h.model.submitDraft())
+      assert.deepEqual(ctx.actionCalls.at(-1), { actionId: 'update', input: { id: 'r-error', name: 'broken-port-updated', nodeId: 'local', listenHost: '127.0.0.1', listenPort: 19000, targetHost: '127.0.0.1', targetPort: 9000, enabled: true } })
       assert.equal(ctx.notifyCalls.at(-1)?.message, 'Updated mapping "broken-port"')
-      assert.deepEqual(editing.scope.patches.at(-1), {
-        patch: { edit: undefined, create: undefined },
-        options: undefined,
-      })
-    } finally {
-      editing.unmount()
-    }
+      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
+    }, { edit: 'r-error' })
   })
 
-  test('model: toggle/delete/bulk actions share pending mutex and closed drawer drops staged delete', async () => {
+  test('model: toggle/delete/bulk pending mutex and closed drawer drops staged delete', async () => {
     const stopGate = deferred<void>()
-    const ctx = makeSpyCtx((actionId) =>
-      actionId === 'stop'
-        ? stopGate.promise
-        : actionId === 'pause_runtime'
-          ? { stoppedListeners: 3, closedConnections: 2 }
-          : actionId === 'stop_all'
-            ? { stopped: 4 }
-            : {},
-    )
+    const ctx = makeSpyCtx((id) => id === 'stop' ? stopGate.promise : id === 'pause_runtime' ? { stoppedListeners: 3, closedConnections: 2 } : id === 'stop_all' ? { stopped: 4 } : {})
     stubSample(true)
-    const mounted = await mountModel(ctx, { edit: 'r-error' })
-    const runAndFlush = async (fn: () => void) => {
-      await act(async () => {
-        fn()
-      })
-      await flushMacrotask(0)
-    }
-    try {
-      const working = mounted.model.rows.find((r) => r.id === 'r-working')
-      const errorRow = mounted.model.rows.find((r) => r.id === 'r-error')
-      assert.ok(working !== undefined && errorRow !== undefined)
+    await withModel(ctx, async (h) => {
+      const working = h.model.rows.find((r) => r.id === 'r-working')!
+      const errorRow = h.model.rows.find((r) => r.id === 'r-error')!
 
-      await runAndFlush(() => mounted.model.toggleRule(working, false))
+      await runAndFlush(() => h.model.toggleRule(working, false))
       assert.deepEqual(ctx.actionCalls, [{ actionId: 'stop', input: { id: 'r-working' } }])
-      assert.equal(mounted.model.actions.pending, true)
-      assert.equal(mounted.model.actions.pendingKey, 'toggle:r-working')
-      assert.equal(mounted.model.canSave, false)
-      assert.equal(ctx.notifyCalls.length, 0)
+      assert.deepEqual([h.model.actions.pending, h.model.actions.pendingKey, h.model.canSave, ctx.notifyCalls.length], [true, 'toggle:r-working', false, 0])
       await runAndFlush(() => stopGate.resolve())
-      assert.equal(mounted.model.actions.pending, false)
-      assert.equal(mounted.model.actions.pendingKey, undefined)
-      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [
-        ['Stopped mapping "vllm-api"', 'info'],
-      ])
+      assert.deepEqual([h.model.actions.pending, h.model.actions.pendingKey], [false, undefined])
+      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Stopped mapping "vllm-api"', 'info']])
 
-      await runAndFlush(() => mounted.model.toggleRule(working, true))
+      await runAndFlush(() => h.model.toggleRule(working, true))
       assert.deepEqual(ctx.actionCalls.at(-1), { actionId: 'start', input: { id: 'r-working' } })
       assert.equal(ctx.notifyCalls.at(-1)?.message, 'Started mapping "vllm-api"')
 
-      act(() => mounted.model.requestBulkConfirm('pause'))
-      assert.equal(mounted.model.pendingBulkConfirm, 'pause')
-      await runAndFlush(() => mounted.model.confirmBulk())
-      assert.equal(mounted.model.pendingBulkConfirm, null)
-      assert.deepEqual(ctx.actionCalls.at(-1), { actionId: 'pause_runtime', input: {} })
+      act(() => h.model.requestBulkConfirm('pause'))
+      assert.equal(h.model.pendingBulkConfirm, 'pause')
+      await runAndFlush(() => h.model.confirmBulk())
+      assert.deepEqual([h.model.pendingBulkConfirm, ctx.actionCalls.at(-1)], [null, { actionId: 'pause_runtime', input: {} }])
       assert.match(ctx.notifyCalls.at(-1)?.message ?? '', /Paused 3 listener\(s\) and closed 2 connection\(s\)/)
 
-      act(() => mounted.model.requestBulkConfirm('stop_all'))
-      await runAndFlush(() => mounted.model.confirmBulk())
+      act(() => h.model.requestBulkConfirm('stop_all'))
+      await runAndFlush(() => h.model.confirmBulk())
       assert.deepEqual(ctx.actionCalls.at(-1), { actionId: 'stop_all', input: {} })
       assert.equal(ctx.notifyCalls.at(-1)?.message, 'Stopped 4 port-forward rule(s)')
 
-      act(() => mounted.model.requestDelete(errorRow))
-      assert.equal(mounted.model.pendingDelete?.id, 'r-error')
-      await runAndFlush(() => mounted.model.confirmDelete())
-      assert.equal(mounted.model.pendingDelete, null)
-      assert.deepEqual(ctx.actionCalls.at(-1), { actionId: 'delete', input: { id: 'r-error' } })
-      assert.equal(ctx.notifyCalls.at(-1)?.message, 'Deleted mapping "broken-port"')
-      assert.deepEqual(mounted.scope.patches.at(-1), {
-        patch: { edit: undefined, create: undefined },
-        options: undefined,
-      })
-    } finally {
-      mounted.unmount()
-    }
+      act(() => h.model.requestDelete(errorRow))
+      assert.equal(h.model.pendingDelete?.id, 'r-error')
+      await runAndFlush(() => h.model.confirmDelete())
+      assert.deepEqual([h.model.pendingDelete, ctx.actionCalls.at(-1), ctx.notifyCalls.at(-1)?.message], [null, { actionId: 'delete', input: { id: 'r-error' } }, 'Deleted mapping "broken-port"'])
+      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
+    }, { edit: 'r-error' })
 
-    const stale = await mountModel(makeSpyCtx(), { edit: 'r-error' })
-    try {
-      const row = stale.model.editingRow
-      assert.ok(row !== undefined)
-      act(() => stale.model.requestDelete(row))
-      assert.equal(stale.model.pendingDelete?.id, 'r-error')
-      act(() => stale.scope.setParams({ edit: undefined }))
-      await stale.rerender()
-      assert.equal(stale.model.drawerOpen, false)
-      assert.equal(stale.model.pendingDelete, null)
-    } finally {
-      stale.unmount()
-    }
+    await withModel(makeSpyCtx(), async (h) => {
+      act(() => h.model.requestDelete(h.model.editingRow!))
+      assert.equal(h.model.pendingDelete?.id, 'r-error')
+      act(() => h.scope.setParams({ edit: undefined }))
+      await h.rerender()
+      assert.deepEqual([h.model.drawerOpen, h.model.pendingDelete], [false, null])
+    }, { edit: 'r-error' })
   })
 
-  test('PortForwardRuleList: empty / filter-empty states and row callbacks with busy gating', async () => {
+  test('PortForwardRuleList & PortForwardRuleDrawer: states, callbacks, busy gating, public-bind, shortcuts & footer', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
 
     await withElement(ctx, e(loaded.PortForwardRuleList, baseListProps()), (host) => {
-      assert.match(host.textContent ?? '', /No port-forward rules yet/)
-      assert.equal(host.querySelectorAll('[data-rule-id]').length, 0)
-      assert.equal(
-        [...host.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Reset filters')),
-        false,
-        'prominent empty state has no reset action',
-      )
+      assert.ok(/No port-forward rules yet/.test(host.textContent ?? '') && host.querySelectorAll('[data-rule-id]').length === 0)
+      assert.equal([...host.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Reset filters')), false)
     })
 
     let resets = 0
-    await withElement(
-      ctx,
-      e(loaded.PortForwardRuleList, baseListProps({ hasRules: true, onResetFilters: () => { resets += 1 } })),
-      async (host) => {
-        assert.match(host.textContent ?? '', /No rules match the current search/)
-        await click(requireBtn(host, 'Reset filters'))
-        assert.equal(resets, 1)
-      },
-    )
+    await withElement(ctx, e(loaded.PortForwardRuleList, baseListProps({ hasRules: true, onResetFilters: () => { resets += 1 } })), async (host) => {
+      assert.match(host.textContent ?? '', /No rules match the current search/)
+      await click(buttonByText(host, 'Reset filters'))
+      assert.equal(resets, 1)
+    })
 
     stubSample()
-    const source = await mountModel(ctx)
-    const rows = source.model.rows
-    source.unmount()
-    assert.equal(rows.length, 3)
+    let rows!: SynthesizedPortForwardRow[]
+    let editingRule!: PortForwardManagerModel['editingRule']
+    let editingRow!: PortForwardManagerModel['editingRow']
+    await withModel(ctx, ({ model }) => { rows = model.rows; editingRule = model.editingRule; editingRow = model.editingRow }, { edit: 'r-error' })
+    assert.ok(rows.length === 3 && editingRule && editingRow)
 
-    const toggles: Array<[string, boolean]> = []
-    const deletes: string[] = []
-    const selects: string[] = []
-    await withElement(
-      ctx,
-      e(
-        loaded.PortForwardRuleList,
-        baseListProps({
-          rows,
-          hasRules: true,
-          editingId: 'r-error',
-          onToggle: (row: SynthesizedPortForwardRow, next: boolean) => toggles.push([row.id, next]),
-          onRequestDelete: (row: SynthesizedPortForwardRow) => deletes.push(row.id),
-          onSelect: (id: string) => selects.push(id),
-        }),
-      ),
-      async (host) => {
-        assert.equal(host.querySelectorAll('[data-rule-id]').length, 3)
-        assert.ok(host.querySelector('[data-rule-id="r-error"].is-selected') !== null)
-        assert.match(host.textContent ?? '', /EADDRINUSE: already in use/)
-        assert.match(host.textContent ?? '', /gpu-off/)
-        assert.match(host.textContent ?? '', /Offline/)
+    const [toggles, deletes, selects]: [Array<[string, boolean]>, string[], string[]] = [[], [], []]
+    await withElement(ctx, e(loaded.PortForwardRuleList, baseListProps({
+      rows, hasRules: true, editingId: 'r-error',
+      onToggle: (r: SynthesizedPortForwardRow, next: boolean) => toggles.push([r.id, next]),
+      onRequestDelete: (r: SynthesizedPortForwardRow) => deletes.push(r.id),
+      onSelect: (id: string) => selects.push(id),
+    })), async (host) => {
+      assert.ok(host.querySelectorAll('[data-rule-id]').length === 3 && host.querySelector('[data-rule-id="r-error"].is-selected'))
+      for (const re of [/EADDRINUSE: already in use/, /gpu-off/, /Offline/]) assert.match(host.textContent ?? '', re)
+      await click(host.querySelectorAll('[role="switch"]')[0])
+      await click(host.querySelectorAll('button[aria-label="Delete"]')[1])
+      await click(host.querySelectorAll('.helmx-list-row-trigger')[2])
+      assert.deepEqual([toggles, deletes, selects], [[['r-working', false]], ['r-error'], ['r-stopped']])
+    })
 
-        const switches = host.querySelectorAll<HTMLButtonElement>('[role="switch"]')
-        assert.equal(switches.length, 3)
-        await click(switches[0])
-        assert.deepEqual(toggles, [['r-working', false]])
+    await withElement(ctx, e(loaded.PortForwardRuleList, baseListProps({ rows, hasRules: true, busy: true, pendingKey: 'delete:r-working' })), (host) => {
+      const controls = host.querySelectorAll<HTMLButtonElement>('[role="switch"], button[aria-label="Delete"]')
+      assert.equal(controls.length, 6)
+      for (const c of controls) assert.equal(c.disabled, true)
+    })
 
-        const deleteButtons = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Delete"]')
-        assert.equal(deleteButtons.length, 3)
-        await click(deleteButtons[1])
-        assert.deepEqual(deletes, ['r-error'])
-
-        const triggers = host.querySelectorAll<HTMLElement>('.helmx-list-row-trigger')
-        assert.equal(triggers.length, 3)
-        await click(triggers[2])
-        assert.deepEqual(selects, ['r-stopped'])
-      },
-    )
-
-    await withElement(
-      ctx,
-      e(
-        loaded.PortForwardRuleList,
-        baseListProps({ rows, hasRules: true, busy: true, pendingKey: 'delete:r-working' }),
-      ),
-      (host) => {
-        const controls = host.querySelectorAll<HTMLButtonElement>('[role="switch"], button[aria-label="Delete"]')
-        assert.equal(controls.length, 6)
-        for (const control of controls) assert.equal(control.disabled, true, 'busy disables every row control')
-      },
-    )
-  })
-
-  test('PortForwardRuleDrawer: not-found, create/edit titles, public-bind, nodes loading, shortcuts & footer', async () => {
-    const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
-
     await withElement(ctx, e(loaded.PortForwardRuleDrawer, baseDrawerProps()), (host) => {
-      const drawer = host.querySelector('[role="dialog"]')
-      assert.ok(drawer !== null)
+      const drawer = mustQuery(host, '[role="dialog"]')
       assert.match(drawer.textContent ?? '', /may have been deleted or has not finished loading/)
-      const labels = [...drawer.querySelectorAll('button')].map((b) => (b.textContent ?? '').trim()).filter(Boolean)
-      assert.deepEqual(labels, ['Cancel'], 'not-found drawer footer only offers Cancel')
+      assert.deepEqual([...drawer.querySelectorAll('button')].map((b) => (b.textContent ?? '').trim()).filter(Boolean), ['Cancel'])
     })
 
     const drafts: Array<Record<string, unknown>> = []
     const events: string[] = []
-    await withElement(
-      ctx,
-      e(
-        loaded.PortForwardRuleDrawer,
-        baseDrawerProps({
-          creating: true,
-          draft: {
-            name: '',
-            nodeId: 'gpu-1',
-            listenHost: '0.0.0.0',
-            listenPort: '18000',
-            targetHost: '127.0.0.1',
-            targetPort: '8000',
-            enabled: true,
-          },
-          onDraftChange: (patch: Record<string, unknown>) => drafts.push(patch),
-          actionError: 'boom',
-          allowPublicBind: false,
-          nodes: undefined,
-          onRequestDelete: () => events.push('delete'),
-          onClose: () => events.push('close'),
-          onSubmit: () => events.push('submit'),
-        }),
-      ),
-      async (host) => {
-        const drawer = host.querySelector('[role="dialog"]')
-        assert.ok(drawer !== null)
-        assert.equal(drawer.querySelector('.primary-drawer-title')?.textContent, 'New port-forward rule')
-        assert.match(drawer.textContent ?? '', /boom/)
-        assert.match(drawer.textContent ?? '', /Non-loopback bind exposes target service/)
-        assert.match(drawer.textContent ?? '', /allowPublicBind = false/)
-        const selectTrigger = drawer.querySelector<HTMLButtonElement>('.helmx-select-trigger')
-        assert.ok(selectTrigger !== null)
-        assert.equal(selectTrigger.disabled, true, 'Select disabled while nodes === undefined')
-        assert.equal(selectTrigger.textContent?.trim(), 'gpu-1')
-
-        assert.equal(requireBtn(drawer, 'Create').disabled, true)
-        const nameInput = drawer.querySelector<HTMLInputElement>('input')
-        assert.ok(nameInput !== null)
-        await actKey(nameInput, 'Enter', { metaKey: true })
-        assert.deepEqual(events, [], 'Cmd+Enter must not submit while canSave=false')
-
-        await actType(nameInput, 'gpu-api')
-        assert.deepEqual(drafts, [{ name: 'gpu-api' }])
-        assert.equal(
-          [...drawer.querySelectorAll('button')].some((b) => (b.textContent ?? '').trim() === 'Delete'),
-          false,
-          'create drawer has no delete action',
-        )
-        await click(requireBtn(drawer, 'Cancel'))
-        assert.deepEqual(events, ['close'])
-      },
-    )
-
-    stubSample()
-    const source = await mountModel(ctx, { edit: 'r-error' })
-    const { editingRule, editingRow } = source.model
-    source.unmount()
-    assert.ok(editingRule !== undefined && editingRow !== undefined)
+    await withElement(ctx, e(loaded.PortForwardRuleDrawer, baseDrawerProps({
+      creating: true,
+      draft: { name: '', nodeId: 'gpu-1', listenHost: '0.0.0.0', listenPort: '18000', targetHost: '127.0.0.1', targetPort: '8000', enabled: true },
+      onDraftChange: (p: Record<string, unknown>) => drafts.push(p), actionError: 'boom', allowPublicBind: false, nodes: undefined,
+      onRequestDelete: () => events.push('delete'), onClose: () => events.push('close'), onSubmit: () => events.push('submit'),
+    })), async (host) => {
+      const drawer = mustQuery(host, '[role="dialog"]')
+      assert.equal(drawer.querySelector('.primary-drawer-title')?.textContent, 'New port-forward rule')
+      for (const re of [/boom/, /Non-loopback bind exposes target service/, /allowPublicBind = false/]) assert.match(drawer.textContent ?? '', re)
+      const sel = mustQuery<HTMLButtonElement>(drawer, '.helmx-select-trigger')
+      assert.ok(sel.disabled && sel.textContent?.trim() === 'gpu-1' && buttonByText(drawer, 'Create').disabled)
+      const nameInput = mustQuery<HTMLInputElement>(drawer, 'input')
+      await actKey(nameInput, 'Enter', { metaKey: true })
+      assert.deepEqual(events, [])
+      await actType(nameInput, 'gpu-api')
+      assert.deepEqual(drafts, [{ name: 'gpu-api' }])
+      assert.equal([...drawer.querySelectorAll('button')].some((b) => (b.textContent ?? '').trim() === 'Delete'), false)
+      await click(buttonByText(drawer, 'Cancel'))
+      assert.deepEqual(events, ['close'])
+    })
 
     const editEvents: string[] = []
-    await withElement(
-      ctx,
-      e(
-        loaded.PortForwardRuleDrawer,
-        baseDrawerProps({
-          editingRule,
-          editingRow,
-          draft: {
-            name: 'broken-port-updated',
-            nodeId: 'local',
-            listenHost: '127.0.0.1',
-            listenPort: '19000',
-            targetHost: '127.0.0.1',
-            targetPort: '9000',
-            enabled: true,
-          },
-          canSave: true,
-          onRequestDelete: () => editEvents.push('delete'),
-          onClose: () => editEvents.push('close'),
-          onSubmit: () => editEvents.push('submit'),
-        }),
-      ),
-      async (host) => {
-        const drawer = host.querySelector('[role="dialog"]')
-        assert.ok(drawer !== null)
-        assert.equal(drawer.querySelector('.primary-drawer-title')?.textContent, 'broken-port')
-        assert.match(drawer.querySelector('.primary-drawer-id')?.textContent ?? '', /r-error/)
-        assert.ok(drawer.querySelector('.kv-grid') !== null, 'edit drawer shows runtime KvGrid')
-        assert.match(drawer.textContent ?? '', /EADDRINUSE: already in use/)
-        assert.ok(buttonByText(drawer, 'Delete') !== undefined, 'edit drawer offers delete')
-
-        const saveBtn = requireBtn(drawer, 'Save')
-        assert.equal(saveBtn.disabled, false)
-        assert.equal(saveBtn.getAttribute('aria-busy'), null)
-
-        await actKey(drawer.querySelector('input'), 'Enter', { ctrlKey: true })
-        assert.deepEqual(editEvents, ['submit'], 'Ctrl+Enter submits once canSave')
-        await click(requireBtn(drawer, 'Delete'))
-        await click(requireBtn(drawer, 'Cancel'))
-        assert.deepEqual(editEvents, ['submit', 'delete', 'close'])
-      },
-    )
+    await withElement(ctx, e(loaded.PortForwardRuleDrawer, baseDrawerProps({
+      editingRule, editingRow,
+      draft: { name: 'broken-port-updated', nodeId: 'local', listenHost: '127.0.0.1', listenPort: '19000', targetHost: '127.0.0.1', targetPort: '9000', enabled: true },
+      canSave: true, onRequestDelete: () => editEvents.push('delete'), onClose: () => editEvents.push('close'), onSubmit: () => editEvents.push('submit'),
+    })), async (host) => {
+      const drawer = mustQuery(host, '[role="dialog"]')
+      assert.ok(drawer.querySelector('.primary-drawer-title')?.textContent === 'broken-port' && /r-error/.test(drawer.querySelector('.primary-drawer-id')?.textContent ?? '') && drawer.querySelector('.kv-grid') && /EADDRINUSE: already in use/.test(drawer.textContent ?? ''))
+      const saveBtn = buttonByText(drawer, 'Save')
+      assert.ok(!saveBtn.disabled && saveBtn.getAttribute('aria-busy') === null)
+      await actKey(drawer.querySelector('input'), 'Enter', { ctrlKey: true })
+      await click(buttonByText(drawer, 'Delete'))
+      await click(buttonByText(drawer, 'Cancel'))
+      assert.deepEqual(editEvents, ['submit', 'delete', 'close'])
+    })
   })
 })

@@ -9,131 +9,63 @@ import { afterEach, test } from 'vitest'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
-import { actClick, actEvent, actRender, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actPointer, actRender, assertIncludesAll, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 const { DropdownMenuItem, SplitButton } = await import('../src/index.js')
-
-afterEach(() => {
-  resetHappyDom()
-})
+afterEach(() => resetHappyDom())
 
 test('SplitButton is registered in UI_SHARED_EXPORTS and SSR renders variants/sizes/states', () => {
   assert.ok((UI_SHARED_EXPORTS as readonly string[]).includes('SplitButton'))
-
-  const html = renderToString(
-    <>
-      <SplitButton
-        variant="contrast"
-        size="md"
-        pill
-        icon="corner-down-right"
-        label={<span className="composer-action-label">Steer</span>}
-        mainLabel="Steer"
-        triggerLabel="Choose send strategy"
-        onAction={() => {}}
-      >
-        <DropdownMenuItem onSelect={() => {}}>Queue</DropdownMenuItem>
-      </SplitButton>
-      <SplitButton
-        variant="contrast"
-        size="sm"
-        icon="arrow-up"
-        mainLabel="Send"
-        triggerLabel="More send options"
-        onAction={() => {}}
-      >
-        <DropdownMenuItem onSelect={() => {}}>Insert only</DropdownMenuItem>
-      </SplitButton>
-      <SplitButton
-        variant="primary"
-        size="md"
-        icon="play"
-        label="Run"
-        mainLabel="Run"
-        triggerLabel="Run options"
-        pending
-        onAction={() => {}}
-      >
-        <DropdownMenuItem onSelect={() => {}}>Dry run</DropdownMenuItem>
-      </SplitButton>
-      <SplitButton
-        variant="secondary"
-        size="sm"
-        icon="save"
-        label="Save"
-        mainLabel="Save"
-        triggerLabel="Save options"
-        disabled
-        onAction={() => {}}
-      >
-        <DropdownMenuItem onSelect={() => {}}>Save copy</DropdownMenuItem>
-      </SplitButton>
-    </>,
-  )
-
-  for (const re of [
-    /helmx-split-btn--contrast/,
-    /helmx-split-btn--primary/,
-    /helmx-split-btn--secondary/,
-    /helmx-split-btn--md/,
-    /helmx-split-btn--sm/,
-    /helmx-split-btn--pill/,
-    /helmx-split-btn--icon-only/,
-    /aria-busy="true"/,
-    /spin-slow/,
-    /data-disabled=""/,
-  ]) {
-    assert.match(html, re)
-  }
+  const html = renderToString(<>
+    <SplitButton variant="contrast" size="md" pill icon="corner-down-right" label={<span className="composer-action-label">Steer</span>} mainLabel="Steer" triggerLabel="Choose send strategy" onAction={() => {}}>
+      <DropdownMenuItem onSelect={() => {}}>Queue</DropdownMenuItem>
+    </SplitButton>
+    <SplitButton variant="contrast" size="sm" icon="arrow-up" mainLabel="Send" triggerLabel="More send options" onAction={() => {}}>
+      <DropdownMenuItem onSelect={() => {}}>Insert only</DropdownMenuItem>
+    </SplitButton>
+    <SplitButton variant="primary" size="md" icon="play" label="Run" mainLabel="Run" triggerLabel="Run options" pending onAction={() => {}}>
+      <DropdownMenuItem onSelect={() => {}}>Dry run</DropdownMenuItem>
+    </SplitButton>
+    <SplitButton variant="secondary" size="sm" icon="save" label="Save" mainLabel="Save" triggerLabel="Save options" disabled onAction={() => {}}>
+      <DropdownMenuItem onSelect={() => {}}>Save copy</DropdownMenuItem>
+    </SplitButton>
+  </>)
+  assertIncludesAll(html, [
+    'helmx-split-btn--contrast', 'helmx-split-btn--primary', 'helmx-split-btn--secondary',
+    'helmx-split-btn--md', 'helmx-split-btn--sm', 'helmx-split-btn--pill', 'helmx-split-btn--icon-only',
+    'aria-busy="true"', 'spin-slow', 'data-disabled=""',
+  ])
 })
 
 test('SplitButton DOM: main action, dropdown menu, ref forwarding, and preventFocusOnPress', async () => {
   const rootRef = React.createRef<HTMLDivElement>()
-  let mainClicks = 0
-  let menuSelections = 0
-
+  let mainClicks = 0, menuSelections = 0
   await withMountedRoot(
     <div>
       <input data-testid="adjacent-input" type="text" />
-      <SplitButton
-        ref={rootRef}
-        variant="contrast"
-        size="sm"
-        icon="arrow-up"
-        mainLabel="Send"
-        triggerLabel="More send options"
-        preventFocusOnPress
-        testId="sb-root"
-        mainTestId="sb-main"
-        triggerTestId="sb-trigger"
-        menuTestId="sb-menu"
-        onAction={() => (mainClicks += 1)}
-      >
-        <DropdownMenuItem className="sb-item-insert" onSelect={() => (menuSelections += 1)}>
-          Insert without Enter
-        </DropdownMenuItem>
+      <SplitButton ref={rootRef} variant="contrast" size="sm" icon="arrow-up" mainLabel="Send" triggerLabel="More send options"
+        preventFocusOnPress testId="sb-root" mainTestId="sb-main" triggerTestId="sb-trigger" menuTestId="sb-menu" onAction={() => (mainClicks += 1)}>
+        <DropdownMenuItem className="sb-item-insert" onSelect={() => (menuSelections += 1)}>Insert without Enter</DropdownMenuItem>
       </SplitButton>
     </div>,
     async ({ host }) => {
-      const rootEl = host.querySelector<HTMLDivElement>('[data-testid="sb-root"]')!
-      const mainBtn = host.querySelector<HTMLButtonElement>('[data-testid="sb-main"]')!
-      const triggerBtn = host.querySelector<HTMLButtonElement>('[data-testid="sb-trigger"]')!
-      const adjacentInput = host.querySelector<HTMLInputElement>('[data-testid="adjacent-input"]')!
-      assert.ok(rootEl !== null && rootEl === rootRef.current)
-      assert.ok(rootEl.classList.contains('helmx-split-btn--icon-only'))
+      const rootEl = mustQuery<HTMLDivElement>(host, '[data-testid="sb-root"]')
+      const mainBtn = mustQuery<HTMLButtonElement>(host, '[data-testid="sb-main"]')
+      const triggerBtn = mustQuery<HTMLButtonElement>(host, '[data-testid="sb-trigger"]')
+      const adjacentInput = mustQuery<HTMLInputElement>(host, '[data-testid="adjacent-input"]')
+      assert.ok(rootEl === rootRef.current && rootEl.classList.contains('helmx-split-btn--icon-only'))
       assert.equal(mainBtn.textContent?.trim(), '')
 
       await actRender(() => adjacentInput.focus())
-      const pdEvent = new PointerEvent('pointerdown', { bubbles: true, cancelable: true })
-      mainBtn.dispatchEvent(pdEvent)
-      assert.equal(pdEvent.defaultPrevented, true)
+      const pd = new PointerEvent('pointerdown', { bubbles: true, cancelable: true })
+      mainBtn.dispatchEvent(pd)
+      assert.equal(pd.defaultPrevented, true)
 
       await actClick(mainBtn)
       assert.equal(mainClicks, 1)
 
-      await actEvent(triggerBtn, new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-      const menu = document.body.querySelector<HTMLElement>('[data-testid="sb-menu"]')!
-      assert.ok(menu !== null)
+      await actPointer(triggerBtn, 'pointerdown', { button: 0 })
+      const menu = mustQuery<HTMLElement>(document.body, '[data-testid="sb-menu"]')
       await actClick(menu.querySelector('.sb-item-insert'))
       assert.equal(menuSelections, 1)
     },

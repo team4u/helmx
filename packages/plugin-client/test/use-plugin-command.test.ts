@@ -5,119 +5,56 @@ import { afterEach, test } from 'vitest'
 import { PLUGIN_CLIENT_SHARED_EXPORTS } from '@helmx/protocol'
 import { ScreenHostContext, type ScreenHostState } from '@helmx/ui'
 import * as SDK from '../src/index.js'
-import { PluginClientContext, ScreenParamsContext, usePanelShortcut, usePluginCommand } from '../src/index.js'
-import { actEvent, makeStubPluginCtx, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { ScreenParamsContext, usePanelShortcut, usePluginCommand } from '../src/index.js'
+import { actEvent, e, makeStubPluginCtx, resetHappyDom, withMountedRoot, withPluginCtx } from './helpers/dom-harness.js'
 
-const e = React.createElement
 afterEach(() => resetHappyDom())
+const fire = (detail: Record<string, unknown>, cancelable = false) => {
+  const ev = new CustomEvent('helmx:shortcut', { detail, cancelable })
+  return actEvent(window, ev).then(() => ev)
+}
 
-const fireShortcut = (detail: Record<string, unknown>) =>
-  actEvent(window, new CustomEvent('helmx:shortcut', { detail }))
-
-test('usePluginCommand is locked in PLUGIN_CLIENT_SHARED_EXPORTS and exported by @helmx/plugin-client', () => {
+test('usePluginCommand: manifest locked and routes by pluginId, commandId, active, enabled, panel, containerRef', async () => {
   assert.ok((PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes('usePluginCommand'))
   assert.equal(typeof SDK.usePluginCommand, 'function')
-})
 
-test('usePluginCommand routes by pluginId, commandId, active, enabled, and primary/split panel', async () => {
   const calls: string[] = []
   const Consumer = ({ commandId, enabled, tag }: { commandId: string; enabled?: boolean; tag: string }) => {
     usePluginCommand(commandId, () => { calls.push(tag) }, { enabled })
     return e('div', null, tag)
   }
-  const tree = (opts: { pluginId?: string; active?: boolean; isSplit?: boolean; enabled?: boolean; tag?: string }) =>
-    e(
-      ScreenHostContext.Provider,
-      { value: { hosted: true, active: opts.active ?? true } satisfies ScreenHostState },
-      e(
-        ScreenParamsContext.Provider,
-        { value: { isSplit: opts.isSplit ?? false, params: {}, setParams: () => {} } },
-        e(
-          PluginClientContext.Provider,
-          { value: makeStubPluginCtx(opts.pluginId ?? 'builtin:notes') },
-          e(Consumer, { commandId: 'create-note', enabled: opts.enabled, tag: opts.tag ?? 'primary-v1' }),
-        ),
-      ),
-    )
+  const tree = (o: { pluginId?: string; active?: boolean; isSplit?: boolean; enabled?: boolean; tag?: string }) =>
+    e(ScreenHostContext.Provider, { value: { hosted: true, active: o.active ?? true } satisfies ScreenHostState },
+      e(ScreenParamsContext.Provider, { value: { isSplit: o.isSplit ?? false, params: {}, setParams: () => {} } },
+        withPluginCtx(makeStubPluginCtx(o.pluginId ?? 'builtin:notes'),
+          e(Consumer, { commandId: 'create-note', enabled: o.enabled, tag: o.tag ?? 'primary-v1' }))))
+  const cmd = (o: Record<string, unknown> = {}) =>
+    fire({ action: 'run-plugin-command', panel: 'primary', pluginId: 'builtin:notes', commandId: 'create-note', ...o })
 
   await withMountedRoot(tree({ isSplit: false, active: true, tag: 'primary-v1' }), async ({ rerender }) => {
-    await fireShortcut({
-      action: 'run-plugin-command',
-      panel: 'primary',
-      pluginId: 'builtin:notes',
-      commandId: 'create-note',
-    })
+    await cmd()
     assert.deepEqual(calls, ['primary-v1'])
-
-    for (const d of [
-      { action: 'run-plugin-command', panel: 'split', pluginId: 'builtin:notes', commandId: 'create-note' },
-      { action: 'run-plugin-command', panel: 'primary', pluginId: 'builtin:other', commandId: 'create-note' },
-      { action: 'run-plugin-command', panel: 'primary', pluginId: 'builtin:notes', commandId: 'delete-note' },
-      { action: 'toggle-model-picker', panel: 'primary', pluginId: 'builtin:notes', commandId: 'create-note' },
-    ]) {
-      await fireShortcut(d)
-    }
+    for (const o of [{ panel: 'split' }, { pluginId: 'builtin:other' }, { commandId: 'delete-note' }, { action: 'toggle-model-picker' }]) await cmd(o)
+    await rerender(tree({ active: false, tag: 'hidden' })); await cmd()
+    await rerender(tree({ active: true, enabled: false, tag: 'disabled' })); await cmd()
     assert.deepEqual(calls, ['primary-v1'])
-
-    await rerender(tree({ isSplit: false, active: false, tag: 'hidden' }))
-    await fireShortcut({
-      action: 'run-plugin-command',
-      panel: 'primary',
-      pluginId: 'builtin:notes',
-      commandId: 'create-note',
-    })
-    assert.deepEqual(calls, ['primary-v1'])
-
-    await rerender(tree({ isSplit: false, active: true, enabled: false, tag: 'disabled' }))
-    await fireShortcut({
-      action: 'run-plugin-command',
-      panel: 'primary',
-      pluginId: 'builtin:notes',
-      commandId: 'create-note',
-    })
-    assert.deepEqual(calls, ['primary-v1'])
-
     await rerender(tree({ isSplit: true, active: true, enabled: true, tag: 'split-v2' }))
-    await fireShortcut({
-      action: 'run-plugin-command',
-      panel: 'primary',
-      pluginId: 'builtin:notes',
-      commandId: 'create-note',
-    })
-    await fireShortcut({
-      action: 'run-plugin-command',
-      panel: 'split',
-      pluginId: 'builtin:notes',
-      commandId: 'create-note',
-    })
+    await cmd(); await cmd({ panel: 'split' })
     assert.deepEqual(calls, ['primary-v1', 'split-v2'])
   })
-})
 
-test('usePluginCommand resolves owning [data-helmx-panel] via containerRef outside ScreenHost', async () => {
-  const calls: string[] = []
+  const widgetCalls: string[] = []
   function SplitWidget() {
     const ref = React.useRef<HTMLDivElement | null>(null)
-    usePluginCommand('quick-action', () => { calls.push('split-widget') }, { containerRef: ref })
+    usePluginCommand('quick-action', () => { widgetCalls.push('split-widget') }, { containerRef: ref })
     return e('div', { 'data-helmx-panel': 'split' }, e('div', { ref }, 'widget'))
   }
-  await withMountedRoot(
-    e(PluginClientContext.Provider, { value: makeStubPluginCtx('ext:tool') }, e(SplitWidget)),
-    async () => {
-      await fireShortcut({
-        action: 'run-plugin-command',
-        panel: 'primary',
-        pluginId: 'ext:tool',
-        commandId: 'quick-action',
-      })
-    assert.deepEqual(calls, [])
-    await fireShortcut({
-      action: 'run-plugin-command',
-      panel: 'split',
-      pluginId: 'ext:tool',
-      commandId: 'quick-action',
-    })
-    assert.deepEqual(calls, ['split-widget'])
+  await withMountedRoot(withPluginCtx(makeStubPluginCtx('ext:tool'), e(SplitWidget)), async () => {
+    const base = { action: 'run-plugin-command', pluginId: 'ext:tool', commandId: 'quick-action' }
+    await fire({ ...base, panel: 'primary' })
+    assert.deepEqual(widgetCalls, [])
+    await fire({ ...base, panel: 'split' })
+    assert.deepEqual(widgetCalls, ['split-widget'])
   })
 })
 
@@ -126,36 +63,16 @@ test('usePanelShortcut calls preventDefault on cancelable helmx:shortcut only wh
   const calls: string[] = []
   function ClaimableSurface() {
     const ref = React.useRef<HTMLDivElement | null>(null)
-    usePanelShortcut(ref, 'focus-composer', () => {
-      calls.push(shouldClaim ? 'claimed' : 'ignored')
-      return shouldClaim
-    })
+    usePanelShortcut(ref, 'focus-composer', () => { calls.push(shouldClaim ? 'claimed' : 'ignored'); return shouldClaim })
     return e('div', { 'data-helmx-panel': 'split' }, e('div', { ref }, 'surface'))
   }
   await withMountedRoot(e(ClaimableSurface), async () => {
-    const wrongPanelEv = new CustomEvent('helmx:shortcut', {
-      detail: { action: 'focus-composer', panel: 'primary' },
-      cancelable: true,
-    })
-    await actEvent(window, wrongPanelEv)
-    assert.equal(wrongPanelEv.defaultPrevented, false)
+    assert.equal((await fire({ action: 'focus-composer', panel: 'primary' }, true)).defaultPrevented, false)
     assert.deepEqual(calls, [])
-
-    const unclaimedEv = new CustomEvent('helmx:shortcut', {
-      detail: { action: 'focus-composer', panel: 'split' },
-      cancelable: true,
-    })
-    await actEvent(window, unclaimedEv)
-    assert.equal(unclaimedEv.defaultPrevented, false)
+    assert.equal((await fire({ action: 'focus-composer', panel: 'split' }, true)).defaultPrevented, false)
     assert.deepEqual(calls, ['ignored'])
-
     shouldClaim = true
-    const claimedEv = new CustomEvent('helmx:shortcut', {
-      detail: { action: 'focus-composer', panel: 'split' },
-      cancelable: true,
-    })
-    await actEvent(window, claimedEv)
-    assert.equal(claimedEv.defaultPrevented, true)
+    assert.equal((await fire({ action: 'focus-composer', panel: 'split' }, true)).defaultPrevented, true)
     assert.deepEqual(calls, ['ignored', 'claimed'])
   })
 })

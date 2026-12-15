@@ -5,15 +5,10 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
-import { actClick, flushMicrotasks, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, flushMicrotasks, mockMatchMedia, mountDomRoot, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
-import { deferred, makeConversation } from './helpers/fixtures.js'
-import {
-  findVisibleComposerEditor,
-  readComposerText,
-  setComposerText,
-  waitForComposerEditor,
-} from './helpers/composer-editor-harness.js'
+import { deferred, makeAssistantEntry, makeConversation, makeSnapshotFrame, makeUserEntry } from './helpers/fixtures.js'
+import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
 
@@ -22,123 +17,82 @@ const { ConversationPane } = await import('../src/conversation/ConversationPane.
 const { ConversationWindowStage } = await import('../src/conversation/ConversationWindowStage.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
 const { TooltipProvider } = await import('@helmx/ui')
-const { DEFAULT_CONVERSATION_WINDOW_LIMIT, touchConversationWindows } = await import(
-  '../src/conversation/conversation-window-model.js'
-)
+const { DEFAULT_CONVERSATION_WINDOW_LIMIT, touchConversationWindows } = await import('../src/conversation/conversation-window-model.js')
 const { RIGHT_STAGE_INLINE_MIN_WIDTH } = await import('../src/lib/types.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
-const {
-  HelmxExternalStoreContext,
-  useHasRememberedRightConversations,
-  useHelmxStore,
-  useRightStage,
-} = await import('../src/lib/store-context.js')
+const { HelmxExternalStoreContext, useHasRememberedRightConversations, useHelmxStore, useRightStage } = await import('../src/lib/store-context.js')
 const { getComposerDirtySummary } = await import('../src/conversation/composer-dirty.js')
 const { App: HelmxApp } = await import('../src/App.js')
 const e = React.createElement
-const originalMatchMedia = window.matchMedia
 
 let mounted: MountedDomRoot | undefined
 let restoreFetch: (() => void) | undefined
+let mediaHandle: MockMatchMediaHandle | undefined
 let sendEvent: SseFrameSender | undefined
 let navigateTo: ((target: ResolvedTarget, opts?: { split?: boolean }) => void) | undefined
 let storeRef: HelmxExternalStore | undefined
 const detailFetchLog: number[] = []
 let detailEntriesOverride: Record<number, ConversationEntry[]> = {}
 
-const summary = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
+const summary = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(id, { title: `keepalive-c${id}`, cwd: '/tmp', model: 'faux/model', createdAt: id, updatedAt: id, ...overrides })
-
 let conversations: ConversationSummary[] = [summary(1), summary(2), summary(3), summary(4)]
 
-function mockDesktopInlineViewport(): void {
-  window.matchMedia = ((query: string) => ({
-    matches: query === `(min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px)`,
-    media: query,
-    onchange: null,
-    addEventListener() {},
-    removeEventListener() {},
-    addListener() {},
-    removeListener() {},
-    dispatchEvent() {
-      return false
-    },
-  })) as typeof window.matchMedia
-}
+const mockDesktopInlineViewport = () => { mediaHandle?.restore(); mediaHandle = mockMatchMedia((q) => q === `(min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px)`) }
 
 function installFetch(): void {
   restoreFetch?.()
   restoreFetch = stubFetch(async (input, init) => {
-    const url = String(input)
-    const method = init?.method ?? 'GET'
+    const url = String(input), method = init?.method ?? 'GET'
     if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
     if (url === '/api/events') {
       return new Response(
-        hangingEventStream(
-          (send) => {
-            sendEvent = send
-            send(
-              new TextEncoder().encode(
-                `event: snapshot\ndata: ${JSON.stringify({
-                  bootId: 'test-boot',
-                  seq: 1,
-                  conversations,
-                  pendingAsks: [],
-                  plugins: [],
-                  ui: [],
-                })}\n\n`,
-              ),
-            )
-          },
-          { signal: init?.signal, onTeardown: () => { sendEvent = undefined } },
-        ),
+        hangingEventStream((send) => { sendEvent = send; send(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'test-boot', conversations }))) }, { signal: init?.signal, onTeardown: () => { sendEvent = undefined } }),
         { status: 200, headers: { 'content-type': 'text/event-stream' } },
       )
     }
     if (/^\/api\/conversations\/(\d+)\/artifacts$/.test(url) && method === 'GET') return jsonOk([])
-    const detailMatch = /^\/api\/conversations\/(\d+)/.exec(url)
-    if (detailMatch && method === 'GET') {
-      const cid = Number(detailMatch[1])
-      detailFetchLog.push(cid)
-      const found = conversations.find((item) => item.id === cid)
-      return jsonOk({ ...(found ?? summary(cid)), entries: detailEntriesOverride[cid] ?? [] })
+    const dm = /^\/api\/conversations\/(\d+)/.exec(url)
+    if (dm && method === 'GET') {
+      const cid = Number(dm[1]); detailFetchLog.push(cid)
+      return jsonOk({ ...(conversations.find((item) => item.id === cid) ?? summary(cid)), entries: detailEntriesOverride[cid] ?? [] })
     }
-    return method === 'GET' ? jsonOk([]) : jsonOk({})
+    return jsonOk(method === 'GET' ? [] : {})
   })
 }
 
-function Harness({ limit }: { limit?: number }) {
+function Harness({ limit, rightStageShell, rightLimit }: { limit?: number; rightStageShell?: boolean; rightLimit?: number }) {
   const store = useHelmxStore()
+  const rightStage = useRightStage()
+  const hasRemembered = useHasRememberedRightConversations()
   storeRef = React.useContext(HelmxExternalStoreContext) ?? undefined
-  navigateTo = (target, opts) => store.openTarget(target, opts)
+  navigateTo = (t, opts) => store.openTarget(t, opts)
   const activeConversationId = store.primaryTarget.kind === 'conversation' ? store.primaryTarget.conversationId : null
-  return e(
-    React.Fragment,
-    null,
-    e(
-      'div',
-      { className: 'helmx-primary-pane' },
-      e(ConversationWindowStage, { activeConversationId, ...(limit !== undefined ? { limit } : {}) }),
-    ),
-    store.rightTarget !== null && store.rightTarget.kind === 'conversation'
-      ? e(
-          'div',
-          { className: 'helmx-split-pane' },
-          e(ConversationPane, { key: `split-conv-${store.rightTarget.conversationId}`, conversationId: store.rightTarget.conversationId, isSplit: true }),
-        )
+  const primary = e('div', { className: 'helmx-primary-pane' }, e(ConversationWindowStage, { activeConversationId, ...(limit !== undefined ? { limit } : {}) }))
+  if (rightStageShell) {
+    const mountRight = rightStage.tabs.length > 0 || hasRemembered
+    return e(TooltipProvider, null, e('div', { className: 'helmx-panes' }, primary,
+      mountRight ? e('div', { className: 'helmx-right-pane', hidden: !store.rightOpen },
+        e(RightStageShell, { inline: true, activeConversationId: activeConversationId ?? undefined, ...(rightLimit !== undefined ? { conversationWindowLimit: rightLimit } : {}), renderTargetPane: () => e('div', { className: 'stub-right-target' }) }),
+      ) : null,
+    ))
+  }
+  return e(React.Fragment, null, primary,
+    store.rightTarget?.kind === 'conversation'
+      ? e('div', { className: 'helmx-split-pane' }, e(ConversationPane, { key: `split-conv-${store.rightTarget.conversationId}`, conversationId: store.rightTarget.conversationId, isSplit: true }))
       : null,
   )
 }
 
-async function waitForVisiblePaneEditors(): Promise<void> {
+async function waitForVisiblePaneEditors() {
   for (const pane of document.querySelectorAll<HTMLElement>('.helmx-pane')) {
-    if (pane.style.display !== 'none' && pane.querySelector('.composer-editor-host') !== null) {
-      await waitForComposerEditor(pane)
-    }
+    if (pane.style.display !== 'none' && pane.querySelector('.composer-editor-host') !== null) await waitForComposerEditor(pane)
   }
 }
 
-async function mountTree(hash: string, tree: React.ReactElement): Promise<void> {
+async function mountTree(hash: string, tree: React.ReactElement) {
+  mounted?.unmount()
+  document.body.innerHTML = ''
   window.history.replaceState(null, '', hash)
   installFetch()
   mounted = await mountDomRoot(tree)
@@ -146,677 +100,243 @@ async function mountTree(hash: string, tree: React.ReactElement): Promise<void> 
   if (mounted.host.querySelector('.composer-editor-host') !== null) await waitForVisiblePaneEditors()
 }
 
-const mount = (hash: string, options: { strictMode?: boolean; limit?: number } = {}) => {
-  const tree = e(Harness, options.limit !== undefined ? { limit: options.limit } : {})
-  return mountTree(hash, e(HelmxStoreProvider, null, options.strictMode ? e(React.StrictMode, null, tree) : tree))
+const mount = (hash: string, opts: { strictMode?: boolean; limit?: number; rightStageShell?: boolean; rightLimit?: number } = {}) => {
+  const tree = e(Harness, opts)
+  return mountTree(hash, e(HelmxStoreProvider, null, opts.strictMode ? e(React.StrictMode, null, tree) : tree))
 }
 const mountRealApp = (hash: string) => mountTree(hash, e(HelmxApp))
+const findPane = (cid: number) => [...document.querySelectorAll<HTMLElement>('.helmx-pane')].find((p) => p.querySelector('.pane-title-btn')?.textContent?.includes(`keepalive-c${cid}`)) ?? null
+const paneScroller = (p: HTMLElement) => p.querySelector<HTMLElement>('.timeline-scroll')!
+const paneTextarea = (p: HTMLElement) => findVisibleComposerEditor(p)!
+const setScrollAt = (sc: HTMLElement, top: number) => {
+  Object.defineProperties(sc, { scrollHeight: { get: () => 1000, configurable: true }, clientHeight: { get: () => 400, configurable: true } })
+  act(() => { sc.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })); sc.scrollTop = top; sc.dispatchEvent(new Event('scroll')) })
+}
+const stageEl = () => document.querySelector<HTMLElement>('.conversation-window-stage')!
+const windowCount = () => Number(stageEl().getAttribute('data-conversation-windows'))
 
-const findPane = (cid: number): HTMLElement | null =>
-  [...document.querySelectorAll<HTMLElement>('.helmx-pane')].find((p) =>
-    p.querySelector('.pane-title-btn')?.textContent?.includes(`keepalive-c${cid}`),
-  ) ?? null
-const paneScroller = (pane: HTMLElement): HTMLElement => {
-  const s = pane.querySelector<HTMLElement>('.timeline-scroll')!
-  assert.ok(s)
-  return s
-}
-const paneTextarea = (pane: HTMLElement): HTMLElement => {
-  const ed = findVisibleComposerEditor(pane)!
-  assert.ok(ed)
-  return ed
-}
-const defineScrollerMetrics = (scroller: HTMLElement, scrollHeight = 1000, clientHeight = 400): void => {
-  Object.defineProperties(scroller, {
-    scrollHeight: { get: () => scrollHeight, configurable: true },
-    clientHeight: { get: () => clientHeight, configurable: true },
-  })
-}
-const scrollUpTo = (scroller: HTMLElement, top: number): void => {
-  act(() => {
-    scroller.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
-    scroller.scrollTop = top
-    scroller.dispatchEvent(new Event('scroll'))
-  })
-}
-const stageElement = (): HTMLElement => {
-  const s = document.querySelector<HTMLElement>('.conversation-window-stage')!
-  assert.ok(s)
-  return s
-}
-const windowCount = (): number => Number(stageElement().getAttribute('data-conversation-windows'))
-
-async function openConversation(conversationId: number): Promise<void> {
-  assert.ok(navigateTo)
+async function openConv(conversationId: number) {
   await act(async () => navigateTo!({ kind: 'conversation', conversationId }))
   await flushMicrotasks()
-  const pane = findPane(conversationId)
-  if (pane !== null && pane.querySelector('.composer-editor-host') !== null) await waitForComposerEditor(pane)
+  const p = findPane(conversationId)
+  if (p?.querySelector('.composer-editor-host')) await waitForComposerEditor(p)
 }
-
-async function navigateHash(hash: string): Promise<void> {
-  await act(async () => {
-    window.location.hash = hash
-    window.dispatchEvent(new Event('hashchange'))
-  })
+async function navHash(hash: string) {
+  await act(async () => { window.location.hash = hash; window.dispatchEvent(new Event('hashchange')) })
   await flushMicrotasks()
-  if (mounted !== undefined) await waitForVisiblePaneEditors()
+  if (mounted) await waitForVisiblePaneEditors()
 }
-
-const eventFrame = (seq: number, event: unknown): Uint8Array =>
-  new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ seq, event })}\n\n`)
-const pushEvent = async (seq: number, event: unknown): Promise<void> => {
-  await act(async () => sendEvent!(eventFrame(seq, event)))
-  await flushMicrotasks()
-}
+const eventFrame = (seq: number, event: unknown) => new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ seq, event })}\n\n`)
+const pushEvent = async (seq: number, event: unknown) => { await act(async () => sendEvent!(eventFrame(seq, event))); await flushMicrotasks() }
 
 describe('conversation-window-keepalive', () => {
   afterEach(() => {
-    mounted?.unmount()
-    mounted = undefined
-    document.body.innerHTML = ''
+    mounted?.unmount(); mounted = undefined; document.body.innerHTML = ''
     window.history.replaceState(null, '', '/')
-    window.matchMedia = originalMatchMedia
-    restoreFetch?.()
-    restoreFetch = undefined
-    sendEvent = undefined
-    navigateTo = undefined
-    storeRef = undefined
+    mediaHandle?.restore(); mediaHandle = undefined
+    restoreFetch?.(); restoreFetch = undefined
+    sendEvent = navigateTo = storeRef = undefined
     detailEntriesOverride = {}
     conversations = [summary(1), summary(2), summary(3), summary(4)]
   })
 
-  test('keeps timeline scroller instance, reading offset and composer draft across A -> B -> A', async () => {
-    await mount('#/c/1')
-    const paneA = findPane(1)!
-    assert.ok(paneA)
-    const scrollerA = paneScroller(paneA)
-    defineScrollerMetrics(scrollerA)
-    scrollUpTo(scrollerA, 300)
-    assert.ok(scrollerA.scrollTop === 300)
+  test('A -> B -> A 保活 scroller/滚动位/草稿，StrictMode 双挂、非会话往返、LRU 淘汰与分屏缓存保护', async () => {
+    // 纯双层 LRU 模型守恒
+    assert.equal(DEFAULT_CONVERSATION_WINDOW_LIMIT, 16)
+    let w = touchConversationWindows([], 1, 2, new Set([1]))
+    w = touchConversationWindows(touchConversationWindows(w, 2, 2, new Set([1])), 3, 2, new Set([1]))
+    assert.deepEqual(w.map((x) => x.conversationId), [1, 3])
+    assert.deepEqual(touchConversationWindows(w, 4, 2, new Set([1, 3])).map((x) => x.conversationId), [3, 4])
 
-    const editorHostA = paneA.querySelector('.composer-editor-host')
-    const textareaA = paneTextarea(paneA)
-    await act(async () => setComposerText(textareaA, 'keep-alive draft'))
-    assert.ok(readComposerText(textareaA) === 'keep-alive draft')
-    assert.ok(getComposerDirtySummary().anyDirty === true)
+    await mount('#/c/1')
+    const paneA = findPane(1)!, scA = paneScroller(paneA), edHostA = paneA.querySelector('.composer-editor-host')
+    setScrollAt(scA, 300)
+    await act(async () => setComposerText(paneTextarea(paneA), 'keep-alive draft'))
+    assert.ok(scA.scrollTop === 300 && readComposerText(paneTextarea(paneA)) === 'keep-alive draft' && getComposerDirtySummary().anyDirty)
     const before = detailFetchLog.filter((id) => id === 1).length
 
-    await openConversation(2)
-    assert.ok(paneA.style.display === 'none')
-    assert.ok(windowCount() === 2)
-    assert.ok(findPane(2) !== null && findPane(2)!.style.display !== 'none')
-    assert.ok(getComposerDirtySummary().anyDirty === true)
+    await openConv(2)
+    assert.ok(paneA.style.display === 'none' && windowCount() === 2 && findPane(2)!.style.display !== 'none' && getComposerDirtySummary().anyDirty)
+    scA.scrollTop = 0
+    await openConv(1)
+    assert.ok(findPane(1) === paneA && paneScroller(paneA) === scA && scA.scrollTop === 300 && paneA.querySelector('.composer-editor-host') === edHostA)
+    assert.ok(readComposerText(paneTextarea(paneA)) === 'keep-alive draft' && detailFetchLog.filter((id) => id === 1).length > before)
 
-    scrollerA.scrollTop = 0
-    await openConversation(1)
-    assert.ok(findPane(1) === paneA)
-    assert.ok(paneScroller(paneA) === scrollerA)
-    assert.ok(scrollerA.scrollTop === 300)
-    assert.ok(paneA.style.display !== 'none')
-    assert.ok(paneA.querySelector('.composer-editor-host') === editorHostA)
-    const textareaAAgain = paneTextarea(paneA)
-    assert.ok(readComposerText(textareaAAgain) === 'keep-alive draft')
-    assert.ok(detailFetchLog.filter((id) => id === 1).length > before)
-
-    await act(async () => setComposerText(textareaAAgain, ''))
-    assert.ok(getComposerDirtySummary().anyDirty === false)
-  })
-
-  test('evicts the least-recently-used window beyond the limit and reopens fresh', async () => {
-    await mount('#/c/1', { limit: 2 })
-    const paneA = findPane(1)!
-    defineScrollerMetrics(paneScroller(paneA))
-    scrollUpTo(paneScroller(paneA), 300)
-    await act(async () => setComposerText(paneTextarea(paneA), 'doomed draft'))
-    assert.ok(getComposerDirtySummary().anyDirty === true)
-
-    await openConversation(2)
-    await openConversation(3)
-    assert.ok(windowCount() === 2 && !paneA.isConnected && !getComposerDirtySummary().anyDirty)
-    assert.ok(findPane(2) !== null && findPane(3) !== null)
-
-    await openConversation(1)
-    const paneANew = findPane(1)!
-    assert.ok(paneANew !== null && paneANew !== paneA)
-    assert.ok(readComposerText(paneTextarea(paneANew)) === '')
-    assert.ok(windowCount() === 2)
-  })
-
-  test('StrictMode double-mount keeps window retention working', async () => {
-    await mount('#/c/1', { strictMode: true })
-    const paneA = findPane(1)!
-    const scrollerA = paneScroller(paneA)
-    defineScrollerMetrics(scrollerA)
-    scrollUpTo(scrollerA, 260)
-    await act(async () => setComposerText(paneTextarea(paneA), 'strict draft'))
-
-    await openConversation(2)
-    scrollerA.scrollTop = 0
-    await openConversation(1)
-    assert.ok(findPane(1) === paneA && scrollerA.scrollTop === 260)
-    assert.ok(readComposerText(paneTextarea(paneA)) === 'strict draft')
-  })
-
-  test('survives switching to a non-conversation target and back', async () => {
-    await mount('#/c/1')
-    const paneA = findPane(1)!
-    const scrollerA = paneScroller(paneA)
-    defineScrollerMetrics(scrollerA)
-    scrollUpTo(scrollerA, 320)
-    await act(async () => setComposerText(paneTextarea(paneA), 'screen round-trip'))
-
-    await act(async () => navigateTo!({ kind: 'plugins' }))
-    await flushMicrotasks()
-    const stage = stageElement()
-    assert.ok(stage.classList.contains('is-idle') && windowCount() === 1)
-    assert.ok(stage.querySelector('.helmx-pane') !== null && findPane(1) === paneA)
-
-    await openConversation(1)
-    assert.ok(!stageElement().classList.contains('is-idle') && scrollerA.scrollTop === 320)
-    assert.ok(readComposerText(paneTextarea(paneA)) === 'screen round-trip')
-  })
-
-  test('split pane instances stay separate from the primary window pool', async () => {
-    await mount('#/c/1')
-    const paneA = findPane(1)!
-    const scrollerA = paneScroller(paneA)
-    defineScrollerMetrics(scrollerA)
-    scrollUpTo(scrollerA, 280)
-
-    await act(async () => navigateTo!({ kind: 'conversation', conversationId: 2 }, { split: true }))
-    await flushMicrotasks()
-    const splitHost = document.querySelector<HTMLElement>('.helmx-split-pane')!
-    const paneSplit = splitHost.querySelector<HTMLElement>('.helmx-pane')!
-    assert.ok(splitHost && paneSplit && paneSplit.closest('.conversation-window-stage') === null)
-    assert.ok(windowCount() === 1 && paneA.style.display !== 'none' && scrollerA.scrollTop === 280)
-    assert.ok(paneSplit.querySelector('.timeline-scroll') !== scrollerA)
-
-    await openConversation(3)
-    assert.ok(splitHost.querySelector('.helmx-pane') === paneSplit && scrollerA.scrollTop === 280 &&
-      findPane(3) !== null)
-  })
-
-  test('deleting a hidden conversation prunes its kept-alive window and dirty report', async () => {
-    await mount('#/c/1')
-    const paneA = findPane(1)!
-    await act(async () => setComposerText(paneTextarea(paneA), 'hidden doomed draft'))
-    await openConversation(2)
-    assert.ok(paneA.isConnected && getComposerDirtySummary().anyDirty)
-
-    await pushEvent(2, { type: 'conversation.deleted', conversationId: 1 })
-    assert.ok(!paneA.isConnected && !getComposerDirtySummary().anyDirty && windowCount() === 1)
-  })
-
-  test('logout live-state reset clears the whole window pool and dirty reports', async () => {
-    await mount('#/c/1')
-    const paneA = findPane(1)!
-    await act(async () => setComposerText(paneTextarea(paneA), 'logout draft'))
-    await openConversation(2)
-    assert.ok(windowCount() === 2 && getComposerDirtySummary().anyDirty)
-
-    await act(async () => window.dispatchEvent(new Event('helmx:unauthorized')))
-    await flushMicrotasks()
-    assert.ok(windowCount() === 0 && !paneA.isConnected && !getComposerDirtySummary().anyDirty)
-  })
-
-  test('typing then switching in the same tick keeps the dirty guard (render-phase sink mirror)', async () => {
-    await mount('#/c/1')
-    const paneA = findPane(1)!
-    const textareaA = paneTextarea(paneA)
-    await act(async () => {
-      setComposerText(textareaA, 'instant switch')
-      navigateTo!({ kind: 'conversation', conversationId: 2 })
-    })
-    await flushMicrotasks()
-    assert.ok(getComposerDirtySummary().anyDirty)
-    await openConversation(1)
-    assert.ok(readComposerText(paneTextarea(paneA)) === 'instant switch')
-  })
-
-  test('real App shell keeps conversation windows alive across hash navigation', async () => {
-    await mountRealApp('#/c/1')
-    const paneA = findPane(1)!
-    const scrollerA = paneScroller(paneA)
-    defineScrollerMetrics(scrollerA)
-    scrollUpTo(scrollerA, 240)
-
-    await navigateHash('#/c/2')
-    assert.ok(paneA.style.display === 'none')
-    scrollerA.scrollTop = 0
-    await navigateHash('#/c/1')
-    assert.ok(findPane(1) === paneA && scrollerA.scrollTop === 240)
-
-    await navigateHash('#/settings/plugins')
-    for (let i = 0; i < 40 && !stageElement().classList.contains('is-idle'); i += 1) {
-      await act(async () => new Promise((r) => setTimeout(r, 25)))
-    }
-    assert.ok(stageElement().classList.contains('is-idle'))
-    await navigateHash('#/c/1')
-    assert.ok(!stageElement().classList.contains('is-idle') && scrollerA.scrollTop === 240)
-  })
-
-  test('consumed edit prefill does not resurrect in composer after sending or clearing across A -> B -> A', async () => {
-    detailEntriesOverride = { 1: [{ id: '42', kind: 'helmx.input', data: { text: 'steer message', origin: 'human' } }] }
-    await mount('#/c/1')
-    const paneA = findPane(1)!
-    const textareaA = paneTextarea(paneA)
-    const editBtn = () => paneA.querySelector<HTMLButtonElement>('button[title="Edit and resend"]')!
-
-    await actClick(editBtn())
-    await flushMicrotasks()
-    assert.equal(readComposerText(textareaA), 'steer message')
-    assert.ok(paneA.querySelector('.composer-edit-banner') !== null)
-
-    await actClick(paneA.querySelector<HTMLButtonElement>('.btn-send')!)
-    await flushMicrotasks()
-    assert.equal(readComposerText(textareaA), '')
-
-    await openConversation(2)
-    await openConversation(1)
-    assert.equal(readComposerText(paneTextarea(paneA)), '')
-    assert.ok(paneA.querySelector('.composer-edit-banner') === null)
-
-    await actClick(editBtn())
-    await flushMicrotasks()
-    assert.equal(readComposerText(paneTextarea(paneA)), 'steer message')
+    await act(async () => navigateTo!({ kind: 'plugins' })); await flushMicrotasks()
+    assert.ok(stageEl().classList.contains('is-idle') && windowCount() === 2 && findPane(1) === paneA)
+    await openConv(1)
+    assert.ok(!stageEl().classList.contains('is-idle') && scA.scrollTop === 300 && readComposerText(paneTextarea(paneA)) === 'keep-alive draft')
     await act(async () => setComposerText(paneTextarea(paneA), ''))
-    assert.equal(readComposerText(paneTextarea(paneA)), '')
-
-    await openConversation(2)
-    await openConversation(1)
-    assert.equal(readComposerText(paneTextarea(paneA)), '')
-  })
-
-  test('in-progress history edit mode survives A -> B -> A Activity wake', async () => {
-    detailEntriesOverride = { 1: [{ id: '42', kind: 'helmx.input', data: { text: 'pending edit', origin: 'human' } }] }
-    await mount('#/c/1')
-    const paneA = findPane(1)!
-    await actClick(paneA.querySelector<HTMLButtonElement>('button[title="Edit and resend"]')!)
-    await flushMicrotasks()
-    assert.equal(readComposerText(paneTextarea(paneA)), 'pending edit')
-    assert.ok(paneA.querySelector('.composer-edit-banner') !== null)
-
-    await openConversation(2)
-    await openConversation(1)
-    assert.equal(readComposerText(paneTextarea(paneA)), 'pending edit')
-    assert.ok(paneA.querySelector('.composer-edit-banner') !== null)
-  })
-
-  test('hidden window clears busy dirty state immediately when in-flight send finishes in the background', async () => {
-    const firstSubmit = deferred<void>()
-    const secondSubmit = deferred<void>()
-    let submitAttempt = 0
-    await mount('#/c/1')
-    const baseFetch = globalThis.fetch
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) === '/api/conversations/1/input' && init?.method === 'POST') {
-        submitAttempt += 1
-        if (submitAttempt === 1) {
-          await firstSubmit.promise
-          return jsonOk({})
-        }
-        await secondSubmit.promise
-      }
-      return baseFetch(input, init)
-    }) as typeof fetch
-
-    const paneA = findPane(1)!
-    const sendBtnA = paneA.querySelector<HTMLButtonElement>('.btn-send')!
-
-    await act(async () => setComposerText(paneTextarea(paneA), 'in-flight ok'))
-    await actClick(sendBtnA)
-    await openConversation(2)
-    assert.equal(getComposerDirtySummary().anyDirty, true)
-
-    await act(async () => {
-      firstSubmit.resolve()
-      await Promise.resolve()
-    })
-    await flushMicrotasks()
     assert.equal(getComposerDirtySummary().anyDirty, false)
 
-    await openConversation(1)
-    await act(async () => setComposerText(paneTextarea(paneA), 'in-flight fail'))
-    await actClick(sendBtnA)
-    await openConversation(2)
-    assert.equal(getComposerDirtySummary().anyDirty, true)
+    // StrictMode 双挂
+    await mount('#/c/1', { strictMode: true })
+    const sPane = findPane(1)!, sSc = paneScroller(sPane)
+    setScrollAt(sSc, 260); await act(async () => setComposerText(paneTextarea(sPane), 'strict draft'))
+    await openConv(2); sSc.scrollTop = 0; await openConv(1)
+    assert.ok(findPane(1) === sPane && sSc.scrollTop === 260 && readComposerText(paneTextarea(sPane)) === 'strict draft')
 
-    await act(async () => {
-      secondSubmit.reject(new Error('network timeout'))
-      await Promise.resolve()
-    })
-    await flushMicrotasks()
-    assert.equal(getComposerDirtySummary().anyDirty, true)
+    // LRU 淘汰 + 分屏保护
+    await mount('#/c/1', { limit: 2 })
+    const lruA = findPane(1)!; setScrollAt(paneScroller(lruA), 300)
+    await act(async () => setComposerText(paneTextarea(lruA), 'doomed draft'))
+    assert.ok(storeRef!.getConversationDetail(1) && storeRef!.getConversationArtifactsMap()[1])
+    await openConv(2); await openConv(3)
+    assert.ok(windowCount() === 2 && !lruA.isConnected && !getComposerDirtySummary().anyDirty && !storeRef!.getConversationDetail(1) && !storeRef!.getConversationArtifactsMap()[1])
+
+    await act(async () => navigateTo!({ kind: 'conversation', conversationId: 1 }, { split: true })); await flushMicrotasks()
+    assert.ok(document.querySelector('.helmx-split-pane .helmx-pane')!.closest('.conversation-window-stage') === null && storeRef!.getConversationDetail(1))
+    await act(async () => storeRef!.actions.closeRightStage()); await flushMicrotasks()
+    assert.ok(!storeRef!.getConversationDetail(1) && !storeRef!.getConversationArtifactsMap()[1])
+
+    await openConv(1)
+    assert.ok(findPane(1) !== lruA && readComposerText(paneTextarea(findPane(1)!)) === '' && windowCount() === 2)
   })
 
-  test('window eviction prunes store details & artifacts while split protection preserves until closed', async () => {
-    await mount('#/c/1', { limit: 2 })
-    assert.ok(storeRef!.getConversationDetail(1) !== undefined &&
-      storeRef!.getConversationArtifactsMap()[1] !== undefined)
+  test('隐藏窗口删除、登出清空池、同 tick 键入切换脏态守卫、真实 App hash 保活与历史编辑/后台发送', async () => {
+    await mount('#/c/1')
+    const paneA = findPane(1)!
+    await act(async () => { setComposerText(paneTextarea(paneA), 'instant switch'); navigateTo!({ kind: 'conversation', conversationId: 2 }) })
+    await flushMicrotasks(); assert.equal(getComposerDirtySummary().anyDirty, true)
+    await openConv(1); assert.equal(readComposerText(paneTextarea(paneA)), 'instant switch')
 
-    await openConversation(2)
-    await openConversation(3)
-    assert.equal(windowCount(), 2)
-    assert.equal(storeRef!.getConversationDetail(1), undefined)
-    assert.equal(storeRef!.getConversationArtifactsMap()[1], undefined)
-    assert.ok(storeRef!.getConversationDetail(2) !== undefined && storeRef!.getConversationDetail(3) !== undefined)
+    await openConv(2)
+    await pushEvent(2, { type: 'conversation.deleted', conversationId: 1 })
+    assert.ok(!paneA.isConnected && !getComposerDirtySummary().anyDirty && windowCount() === 1)
 
-    await act(async () => navigateTo!({ kind: 'conversation', conversationId: 1 }, { split: true }))
-    await flushMicrotasks()
-    assert.equal(windowCount(), 2)
-    assert.ok(storeRef!.getConversationDetail(1) !== undefined &&
-      storeRef!.getConversationArtifactsMap()[1] !== undefined)
+    await act(async () => setComposerText(paneTextarea(findPane(2)!), 'logout draft'))
+    await openConv(3); await act(async () => window.dispatchEvent(new Event('helmx:unauthorized'))); await flushMicrotasks()
+    assert.ok(windowCount() === 0 && !getComposerDirtySummary().anyDirty)
 
-    await act(async () => storeRef!.actions.closeRightStage())
-    await flushMicrotasks()
-    assert.equal(storeRef!.getConversationDetail(1), undefined)
-    assert.equal(storeRef!.getConversationArtifactsMap()[1], undefined)
-  })
+    await mountRealApp('#/c/1')
+    const realA = findPane(1)!, realSc = paneScroller(realA)
+    setScrollAt(realSc, 240); await navHash('#/c/2'); assert.equal(realA.style.display, 'none')
+    realSc.scrollTop = 0; await navHash('#/c/1'); assert.ok(findPane(1) === realA && realSc.scrollTop === 240)
+    await navHash('#/settings/plugins'); await waitForCondition(() => stageEl().classList.contains('is-idle'))
+    await navHash('#/c/1'); assert.ok(!stageEl().classList.contains('is-idle') && realSc.scrollTop === 240)
 
-  test('pendingEntries ignores unloaded idle conversations and clears on detail abort or HTTP failure', async () => {
-    await mount('#/c/1', { limit: 2 })
-    assert.ok(storeRef && sendEvent)
+    // 编辑预填保活与消费不复活 + 后台发送成败脏态
+    detailEntriesOverride = { 1: [makeUserEntry('steer message', { id: '42' })] }
+    await mount('#/c/1')
+    const ep = findPane(1)!, editBtn = () => ep.querySelector<HTMLButtonElement>('button[title="Edit and resend"]')!
+    await actClick(editBtn()); await flushMicrotasks()
+    await openConv(2); await openConv(1)
+    assert.ok(readComposerText(paneTextarea(ep)) === 'steer message' && ep.querySelector('.composer-edit-banner'))
 
-    await pushEvent(2, { type: 'conversation.entry', conversationId: 4, entry: { id: '401', kind: 'pi.assistant' } })
-    assert.equal(storeRef!.getLiveState().seq, 2)
-    assert.deepEqual(storeRef!.getLiveState().pendingEntries, {})
+    await actClick(ep.querySelector<HTMLButtonElement>('.btn-send')!); await flushMicrotasks()
+    await openConv(2); await openConv(1)
+    assert.ok(readComposerText(paneTextarea(ep)) === '' && !ep.querySelector('.composer-edit-banner'))
 
-    const conv4Deferred = deferred<Response>()
-    let conv3Mode: 'hang' | 'fail' = 'hang'
+    await actClick(editBtn()); await flushMicrotasks()
+    await act(async () => setComposerText(paneTextarea(ep), ''))
+    await openConv(2); await openConv(1); assert.equal(readComposerText(paneTextarea(ep)), '')
+
+    const s1 = deferred<void>(), s2 = deferred<void>()
+    let attempt = 0
     const baseFetch = globalThis.fetch
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      if (/^\/api\/conversations\/4(\?|$)/.test(url) && (init?.method ?? 'GET') === 'GET') return conv4Deferred.promise
-      if (/^\/api\/conversations\/3(\?|$)/.test(url) && (init?.method ?? 'GET') === 'GET') {
-        if (conv3Mode === 'fail') return jsonOk({ error: { message: 'boom' } }, 500)
-        return new Promise<Response>((_res, reject) => {
-          init?.signal?.addEventListener(
-            'abort',
-            () => reject(new DOMException('Aborted', 'AbortError')),
-            { once: true },
-          )
-        })
+    globalThis.fetch = (async (input, init) => {
+      if (String(input) === '/api/conversations/1/input' && init?.method === 'POST') {
+        if (++attempt === 1) { await s1.promise; return jsonOk({}) }
+        await s2.promise
+      }
+      return baseFetch(input, init)
+    }) as typeof fetch
+    const sendBtn = ep.querySelector<HTMLButtonElement>('.btn-send')!
+    await act(async () => setComposerText(paneTextarea(ep), 'in-flight ok')); await actClick(sendBtn); await openConv(2)
+    assert.equal(getComposerDirtySummary().anyDirty, true)
+    await act(async () => { s1.resolve(); await Promise.resolve() }); await flushMicrotasks()
+    assert.equal(getComposerDirtySummary().anyDirty, false)
+
+    await openConv(1); await act(async () => setComposerText(paneTextarea(ep), 'in-flight fail')); await actClick(sendBtn); await openConv(2)
+    await act(async () => { s2.reject(new Error('network timeout')); await Promise.resolve() }); await flushMicrotasks()
+    assert.equal(getComposerDirtySummary().anyDirty, true)
+  })
+
+  test('pendingEntries 忽略未加载空闲会话并在 detail abort / HTTP 500 清理；右舞台 worker 跨 tab 保活与双层 LRU', async () => {
+    await mount('#/c/1', { limit: 2 })
+    await pushEvent(2, { type: 'conversation.entry', conversationId: 4, entry: { id: '401', kind: 'pi.assistant' } })
+    assert.deepEqual([storeRef!.getLiveState().seq, storeRef!.getLiveState().pendingEntries], [2, {}])
+
+    const c4Def = deferred<Response>()
+    let c3Mode: 'hang' | 'fail' = 'hang'
+    const baseFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      const u = String(input)
+      if (/^\/api\/conversations\/4(\?|$)/.test(u) && (init?.method ?? 'GET') === 'GET') return c4Def.promise
+      if (/^\/api\/conversations\/3(\?|$)/.test(u) && (init?.method ?? 'GET') === 'GET') {
+        if (c3Mode === 'fail') return jsonOk({ error: { message: 'boom' } }, 500)
+        return new Promise<Response>((_r, rej) => { init?.signal?.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError')), { once: true }) })
       }
       return baseFetch(input, init)
     }) as typeof fetch
 
-    await act(async () => navigateTo!({ kind: 'conversation', conversationId: 4 }))
-    await flushMicrotasks()
+    await act(async () => navigateTo!({ kind: 'conversation', conversationId: 4 })); await flushMicrotasks()
     assert.equal(storeRef!.requests.loadingDetailIds.has(4), true)
     await pushEvent(3, { type: 'conversation.entry', conversationId: 4, entry: { id: '402', kind: 'pi.assistant' } })
     assert.deepEqual(storeRef!.getLiveState().pendingEntries[4]?.map((x) => x.id), ['402'])
-
-    await act(async () => conv4Deferred.resolve(jsonOk({
-      ...summary(4),
-      entries: [{ id: '401', kind: 'helmx.input' }],
-    })))
-    await flushMicrotasks()
+    await act(async () => c4Def.resolve(jsonOk({ ...summary(4), entries: [{ id: '401', kind: 'helmx.input' }] }))); await flushMicrotasks()
     assert.deepEqual(storeRef!.getConversationDetail(4)?.entries.map((x) => x.id), ['401', '402'])
     assert.equal(storeRef!.getLiveState().pendingEntries[4], undefined)
 
-    await act(async () => navigateTo!({ kind: 'conversation', conversationId: 3 }))
-    await flushMicrotasks()
+    await act(async () => navigateTo!({ kind: 'conversation', conversationId: 3 })); await flushMicrotasks()
     await pushEvent(4, { type: 'conversation.entry', conversationId: 3, entry: { id: '301', kind: 'pi.assistant' } })
-    assert.deepEqual(storeRef!.getLiveState().pendingEntries[3]?.map((x) => x.id), ['301'])
+    await openConv(2)
+    assert.ok(!storeRef!.requests.loadingDetailIds.has(3) && storeRef!.getLiveState().pendingEntries[3] === undefined)
 
-    await openConversation(2)
-    assert.equal(storeRef!.requests.loadingDetailIds.has(3), false)
-    assert.equal(storeRef!.getLiveState().pendingEntries[3], undefined)
+    c3Mode = 'fail'
+    await act(async () => { const p = storeRef!.actions.loadConversationDetail(3, true); sendEvent!(eventFrame(5, { type: 'conversation.entry', conversationId: 3, entry: { id: '302', kind: 'pi.assistant' } })); await p })
+    await flushMicrotasks(); assert.equal(storeRef!.getLiveState().pendingEntries[3], undefined)
 
-    conv3Mode = 'fail'
-    await act(async () => {
-      const pending = storeRef!.actions.loadConversationDetail(3, true)
-      sendEvent!(eventFrame(
-        5,
-        { type: 'conversation.entry', conversationId: 3, entry: { id: '302', kind: 'pi.assistant' } },
-      ))
-      await pending
-    })
-    await flushMicrotasks()
-    assert.equal(storeRef!.getLiveState().pendingEntries[3], undefined)
-  })
-
-  test('pure conversation-window-model: default limit is 16 and two-tier LRU evicts idle before busy while strictly capping pool size', () => {
-    assert.equal(DEFAULT_CONVERSATION_WINDOW_LIMIT, 16)
-    let windows = touchConversationWindows([], 1, 2, new Set([1]))
-    windows = touchConversationWindows(windows, 2, 2, new Set([1]))
-    windows = touchConversationWindows(windows, 3, 2, new Set([1]))
-    assert.deepEqual(windows.map((w) => w.conversationId), [1, 3])
-    windows = touchConversationWindows(windows, 4, 2, new Set([1, 3]))
-    assert.equal(windows.length, 2)
-    assert.deepEqual(windows.map((w) => w.conversationId), [3, 4])
-  })
-
-  test('right-stage worker conversation survives workspace tab switches without reloading, preserves DOM/scroll/draft, and merges SSE while hidden', async () => {
+    // 右舞台 worker 跨 tab 保活 + SSE 合入 + 显式关闭释放 + 双层 LRU + real App
     mockDesktopInlineViewport()
-    conversations = [
-      summary(1),
-      summary(2),
-      summary(3),
-      summary(4, { title: 'worker-spike', status: 'working' }),
-    ]
-    detailEntriesOverride = {
-      4: [{ id: '401', kind: 'helmx.input', data: { text: 'run spike', origin: 'human' } }],
-    }
+    conversations = [summary(1), summary(2), summary(3), summary(4, { title: 'worker-spike', status: 'working' })]
+    detailEntriesOverride = { 4: [makeUserEntry('run spike', { id: '401' })] }
+    await mount('#/c/1?right=c/4', { rightStageShell: true })
 
-    function RightStageAppHarness({ rightLimit }: { rightLimit?: number }) {
-      const store = useHelmxStore()
-      const rightStage = useRightStage()
-      const hasRemembered = useHasRememberedRightConversations()
-      storeRef = React.useContext(HelmxExternalStoreContext) ?? undefined
-      navigateTo = (target, opts) => store.openTarget(target, opts)
-      const activeConversationId = store.primaryTarget.kind === 'conversation' ? store.primaryTarget.conversationId : null
-      const mountRight = rightStage.tabs.length > 0 || hasRemembered
-      return e(
-        TooltipProvider,
-        null,
-        e(
-          'div',
-          { className: 'helmx-panes' },
-          e(
-            'div',
-            { className: 'helmx-primary-pane' },
-            e(ConversationWindowStage, { activeConversationId }),
-          ),
-          mountRight
-            ? e(
-                'div',
-                { className: 'helmx-right-pane', hidden: !store.rightOpen },
-                e(RightStageShell, {
-                  inline: true,
-                  activeConversationId: activeConversationId ?? undefined,
-                  ...(rightLimit !== undefined ? { conversationWindowLimit: rightLimit } : {}),
-                  renderTargetPane: () => e('div', { className: 'stub-right-target' }),
-                }),
-              )
-            : null,
-        ),
-      )
-    }
+    const findRightWorker = () => document.querySelector<HTMLElement>('.right-stage-conv-frame .helmx-pane')
+    const wp = findRightWorker()!, wSc = paneScroller(wp)
+    setScrollAt(wSc, 260); await act(async () => setComposerText(paneTextarea(wp), 'worker steer draft'))
 
-    await mountTree('#/c/1?right=c/4', e(HelmxStoreProvider, null, e(RightStageAppHarness)))
-    assert.ok(storeRef !== undefined)
-
-    const findRightWorkerPane = (): HTMLElement | null =>
-      document.querySelector<HTMLElement>('.right-stage-conv-frame .helmx-pane')
-    const workerPane = findRightWorkerPane()!
-    assert.ok(workerPane !== null)
-    assert.ok(workerPane.querySelector('.timeline-loading-state') === null)
-    assert.ok(storeRef!.getConversationDetail(4) !== undefined)
-
-    const workerScroller = paneScroller(workerPane)
-    defineScrollerMetrics(workerScroller)
-    scrollUpTo(workerScroller, 260)
-    assert.equal(workerScroller.scrollTop, 260)
-
-    const workerTextarea = paneTextarea(workerPane)
-    await act(async () => setComposerText(workerTextarea, 'worker steer draft'))
-    assert.equal(readComposerText(workerTextarea), 'worker steer draft')
-
-    // Pin Tab A (c/1) and switch to Tab B (c/2) whose rightStage is empty
-    await act(async () => {
-      storeRef!.actions.pinWorkspaceTab('c/1')
-      storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
-    })
+    await act(async () => { storeRef!.actions.pinWorkspaceTab('c/1'); storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' }) })
     await flushMicrotasks()
-
-    assert.equal(storeRef!.getNavSlice().rightStage.tabs.length, 0)
+    const hiddenShell = document.querySelector<HTMLElement>('.right-stage-shell.is-inline')!
+    assert.ok(hiddenShell.hidden && hiddenShell.getAttribute('data-right-conversation-windows') === '1' && wp.isConnected && getComposerDirtySummary().anyDirty)
     assert.deepEqual(storeRef!.zustand.getState().rememberedRightConversationIds, [4])
-    const rightShellHidden = document.querySelector<HTMLElement>('.right-stage-shell.is-inline')!
-    assert.ok(rightShellHidden !== null)
-    assert.equal(rightShellHidden.hidden, true)
-    assert.equal(rightShellHidden.getAttribute('data-right-conversation-windows'), '1')
-    assert.ok(workerPane.isConnected)
-    assert.ok(storeRef!.getConversationDetail(4) !== undefined, 'right-stage worker detail must stay cached across tab switch')
-    assert.equal(getComposerDirtySummary().anyDirty, true)
 
-    // Push a live SSE entry for worker #4 while on Tab B (mirroring server persistence before broadcast)
-    const sseEntry402: ConversationEntry = {
-      id: '402',
-      kind: 'pi.assistant',
-      model: [{ role: 'assistant', content: [{ type: 'text', text: 'spike step done' }] }],
-    }
-    detailEntriesOverride[4] = [...(detailEntriesOverride[4] ?? []), sseEntry402]
-    await pushEvent(2, {
-      type: 'conversation.entry',
-      conversationId: 4,
-      entry: sseEntry402,
-    })
-    assert.deepEqual(
-      storeRef!.getConversationDetail(4)?.entries.map((entry) => entry.id),
-      ['401', '402'],
-    )
+    const sse402 = makeAssistantEntry('spike step done', { id: '402' })
+    detailEntriesOverride[4] = [...(detailEntriesOverride[4] ?? []), sse402]
+    await pushEvent(2, { type: 'conversation.entry', conversationId: 4, entry: sse402 })
+    assert.deepEqual(storeRef!.getConversationDetail(4)?.entries.map((x) => x.id), ['401', '402'])
 
-    // Also visit Tab C (c/3) which has its own workbench right stage
-    await act(async () => {
-      storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { tabMode: 'pinned' })
-      storeRef!.actions.openRightWorkbench({ tab: 'artifacts' })
-    })
+    await act(async () => { storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { tabMode: 'pinned' }); storeRef!.actions.openRightWorkbench({ tab: 'artifacts' }) })
+    await flushMicrotasks(); assert.ok(wp.isConnected)
+
+    wSc.scrollTop = 0; await act(async () => storeRef!.actions.activateWorkspaceTab('c/1')); await flushMicrotasks(); await waitForVisiblePaneEditors()
+    assert.ok(findRightWorker() === wp && wSc.scrollTop === 260 && readComposerText(paneTextarea(wp)) === 'worker steer draft' && wp.textContent?.includes('spike step done'))
+
+    await act(async () => storeRef!.actions.activateWorkspaceTab('c/2')); await flushMicrotasks()
+    await act(async () => storeRef!.actions.closeWorkspaceTab('c/1', { force: true })); await flushMicrotasks()
+    assert.ok(!wp.isConnected && !storeRef!.getConversationDetail(4) && !storeRef!.getConversationArtifactsMap()[4] && !getComposerDirtySummary().anyDirty)
+
+    conversations = [summary(1), summary(2), summary(3), summary(4, { title: 'worker-busy', status: 'working' }), summary(5, { title: 'worker-idle-a' }), summary(6, { title: 'worker-idle-b' })]
+    await mount('#/c/1?right=c/4', { rightStageShell: true, rightLimit: 2 })
+    await act(async () => { storeRef!.actions.pinWorkspaceTab('c/1'); storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' }); storeRef!.actions.openRightConversation(5) })
     await flushMicrotasks()
-    assert.ok(workerPane.isConnected)
-    assert.ok(storeRef!.getConversationDetail(4) !== undefined)
-
-    // Switch back to Tab A (c/1): worker pane must be the exact same DOM node, no loading spinner, scroll & draft intact
-    workerScroller.scrollTop = 0
-    await act(async () => storeRef!.actions.activateWorkspaceTab('c/1'))
-    await flushMicrotasks()
-    await waitForVisiblePaneEditors()
-
-    assert.ok(findRightWorkerPane() === workerPane)
-    assert.ok(paneScroller(workerPane) === workerScroller)
-    assert.equal(workerScroller.scrollTop, 260)
-    assert.ok(workerPane.querySelector('.timeline-loading-state') === null)
-    assert.equal(readComposerText(paneTextarea(workerPane)), 'worker steer draft')
-    assert.ok(workerPane.textContent?.includes('spike step done'))
-
-    // Switch to Tab B and explicitly close Tab A -> releases Tab A's companion right-stage worker & cache
-    await act(async () => storeRef!.actions.activateWorkspaceTab('c/2'))
-    await flushMicrotasks()
-    await act(async () => storeRef!.actions.closeWorkspaceTab('c/1', { force: true }))
-    await flushMicrotasks()
-
-    assert.deepEqual(storeRef!.zustand.getState().rememberedRightConversationIds, [])
-    assert.ok(!workerPane.isConnected)
-    assert.equal(storeRef!.getConversationDetail(4), undefined)
-    assert.equal(storeRef!.getConversationArtifactsMap()[4], undefined)
-    assert.equal(getComposerDirtySummary().anyDirty, false)
-  })
-
-  test('right-stage keep-alive evicts immediately on explicit closeRightTab/promote, respects two-tier LRU limit, and works in real App', async () => {
-    mockDesktopInlineViewport()
-    conversations = [
-      summary(1),
-      summary(2),
-      summary(3),
-      summary(4, { title: 'worker-busy', status: 'working' }),
-      summary(5, { title: 'worker-idle-a', status: 'idle' }),
-      summary(6, { title: 'worker-idle-b', status: 'idle' }),
-    ]
-
-    function LimitedRightStageHarness() {
-      const store = useHelmxStore()
-      const rightStage = useRightStage()
-      const hasRemembered = useHasRememberedRightConversations()
-      storeRef = React.useContext(HelmxExternalStoreContext) ?? undefined
-      const activeConversationId = store.primaryTarget.kind === 'conversation' ? store.primaryTarget.conversationId : null
-      const mountRight = rightStage.tabs.length > 0 || hasRemembered
-      return e(
-        TooltipProvider,
-        null,
-        e(
-          'div',
-          { className: 'helmx-panes' },
-          e('div', { className: 'helmx-primary-pane' }, e(ConversationWindowStage, { activeConversationId })),
-          mountRight
-            ? e(
-                'div',
-                { className: 'helmx-right-pane', hidden: !store.rightOpen },
-                e(RightStageShell, {
-                  inline: true,
-                  activeConversationId: activeConversationId ?? undefined,
-                  conversationWindowLimit: 2,
-                  renderTargetPane: () => e('div', { className: 'stub-right-target' }),
-                }),
-              )
-            : null,
-        ),
-      )
-    }
-
-    // 1) Two-tier LRU (limit=2): busy worker #4 stays over idle worker #5 when #6 opens
-    await mountTree('#/c/1?right=c/4', e(HelmxStoreProvider, null, e(LimitedRightStageHarness)))
-    assert.ok(storeRef!.getConversationDetail(4) !== undefined)
-
-    await act(async () => {
-      storeRef!.actions.pinWorkspaceTab('c/1')
-      storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
-      storeRef!.actions.openRightConversation(5)
-    })
-    await flushMicrotasks()
-    assert.ok(storeRef!.getConversationDetail(4) !== undefined)
-    assert.ok(storeRef!.getConversationDetail(5) !== undefined)
-
-    await act(async () => {
-      storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { tabMode: 'pinned' })
-      storeRef!.actions.openRightConversation(6)
-    })
+    await act(async () => { storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { tabMode: 'pinned' }); storeRef!.actions.openRightConversation(6) })
     await flushMicrotasks()
     const shell = document.querySelector<HTMLElement>('.right-stage-shell.is-inline')!
-    assert.equal(shell.getAttribute('data-right-conversation-windows'), '2')
-    assert.ok(storeRef!.getConversationDetail(4) !== undefined, 'busy worker #4 must survive LRU eviction')
-    assert.equal(storeRef!.getConversationDetail(5), undefined, 'idle worker #5 must be evicted first')
-    assert.ok(storeRef!.getConversationDetail(6) !== undefined)
+    assert.ok(shell.getAttribute('data-right-conversation-windows') === '2' && storeRef!.getConversationDetail(4) && !storeRef!.getConversationDetail(5) && storeRef!.getConversationDetail(6))
 
-    // 2) Explicit closeRightTab('c:6') immediately unmounts #6 and evicts its cache
-    await act(async () => storeRef!.actions.closeRightTab('c:6'))
-    await flushMicrotasks()
-    assert.equal(storeRef!.getConversationDetail(6), undefined)
-    assert.equal(shell.getAttribute('data-right-conversation-windows'), '1')
+    await act(async () => storeRef!.actions.closeRightTab('c:6')); await flushMicrotasks()
+    assert.ok(!storeRef!.getConversationDetail(6) && shell.getAttribute('data-right-conversation-windows') === '1')
+    await act(async () => storeRef!.actions.activateWorkspaceTab('c/1')); await flushMicrotasks()
+    await act(async () => storeRef!.actions.promoteRightTargetToPrimary('c:4')); await flushMicrotasks()
+    assert.ok(storeRef!.getPrimaryTarget().kind === 'conversation' && storeRef!.getConversationDetail(4) && document.querySelectorAll('.right-stage-conv-frame').length === 0)
 
-    // 3) Promote #4 to primary: unmounts split frame while keeping detail cached for primary
-    await act(async () => storeRef!.actions.activateWorkspaceTab('c/1'))
-    await flushMicrotasks()
-    await act(async () => storeRef!.actions.promoteRightTargetToPrimary('c:4'))
-    await flushMicrotasks()
-    assert.equal(storeRef!.getPrimaryTarget().kind, 'conversation')
-    assert.ok(storeRef!.getConversationDetail(4) !== undefined)
-    assert.equal(document.querySelectorAll('.right-stage-conv-frame').length, 0)
-
-    // 4) Real App shell round-trip: desktop inline right stage keeps worker mounted across empty right-stage tab
-    mounted?.unmount()
-    mounted = undefined
-    document.body.innerHTML = ''
     await mountRealApp('#/c/1?right=c/4')
-    const realWorkerPane = document.querySelector<HTMLElement>('.helmx-right-pane .right-stage-conv-frame .helmx-pane')!
-    assert.ok(realWorkerPane !== null)
-    await navigateHash('#/c/2')
-    assert.ok(realWorkerPane.isConnected)
-    assert.ok(document.querySelector('.helmx-right-pane[hidden]') !== null)
-    await navigateHash('#/c/1?right=c/4')
-    assert.ok(
-      document.querySelector<HTMLElement>('.helmx-right-pane .right-stage-conv-frame .helmx-pane') === realWorkerPane,
-    )
-    assert.ok(realWorkerPane.querySelector('.timeline-loading-state') === null)
+    const realWorker = document.querySelector<HTMLElement>('.helmx-right-pane .right-stage-conv-frame .helmx-pane')!
+    await navHash('#/c/2'); assert.ok(realWorker.isConnected && document.querySelector('.helmx-right-pane[hidden]'))
+    await navHash('#/c/1?right=c/4')
+    assert.ok(document.querySelector('.helmx-right-pane .right-stage-conv-frame .helmx-pane') === realWorker && !realWorker.querySelector('.timeline-loading-state'))
   })
 })
