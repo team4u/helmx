@@ -2,7 +2,7 @@
 import { Component, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
 import { Callout } from '@helmx/ui'
 import { jrTr, jsonRenderUnknownComponent } from './copy.ts'
-import type { NormalizedSpecNode } from './spec-normalize.ts'
+import { isDegradedNode, type NormalizedSpecNode } from './spec-normalize.ts'
 import { useVisible } from './use-control-controller.ts'
 import type { SpecRenderContext } from './primitive-context.ts'
 import {
@@ -70,6 +70,12 @@ class SpecNodeBoundary extends Component<{ locale: SpecRenderContext['locale']; 
 function SpecNodeView({ node, ctx }: SpecImplProps): ReactNode {
   const visible = useVisible(node, ctx)
   if (!visible) return null
+  // Local degradation (#118): the normalizer already localized `props.reason` to ctx.locale, so render it
+  // verbatim. This is a sentinel node, never a registry component, hence its own branch before the lookup.
+  if (isDegradedNode(node)) {
+    const reason = typeof node.props['reason'] === 'string' ? node.props['reason'] : jrTr(ctx.locale, 'This part of the card is invalid', '卡片的此部分无效')
+    return <div role="status"><Callout tone="warn"><span className="selectable">{reason}</span></Callout></div>
+  }
   if (!Object.hasOwn(SPEC_IMPLS, node.component)) {
     return <Callout tone="warn"><span>{jsonRenderUnknownComponent(node.component, ctx.locale)}</span></Callout>
   }

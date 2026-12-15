@@ -14,7 +14,7 @@ import './helpers/register-happy-dom.js'
 import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import type { EvalScope } from '../src/json-render/client/evaluator.js'
 import type { SpecActionOutcome, SpecRenderContext } from '../src/json-render/client/primitive-context.js'
-import { normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
+import { isDegradedNode, normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
 import {
   parseNumericInput, resolveCheckboxSubmitMode, resolveDangerConfirm, evalVisibleProp,
 } from '../src/json-render/client/control-model.js'
@@ -385,7 +385,10 @@ test('Accordion：关闭后子树保活且 inert，重新展开草稿保留；�
   React.act(() => trigger.click())
   assert.equal((h.container.querySelector('.jr-accordion-body input') as HTMLInputElement).value, 'draft')
 
-  assert.match(h.container.textContent ?? '', /Invalid bind key/)
+  // An illegal bind is caught by the shared validator at render time and degraded locally (#118): the
+  // diagnostic names the offending path and the sibling survives.
+  assert.match(h.container.textContent ?? '', /bind "__proto__"/)
+  assert.match(h.container.textContent ?? '', /\/children\/1\/bind/)
   assert.match(h.container.textContent ?? '', /sibling/)
 })
 
@@ -429,6 +432,23 @@ test('SchemaForm：只读预览禁用提交；bind 把校验后的 payload 写�
   const dense = mount(t, { component: 'Card', density: 'compact', children: [{ component: 'MetricGrid', children: [{ component: 'MetricCard', label: 'A', value: 1 }] }] })
   assert.ok(dense.container.querySelector('.helmx-card.jr-density-compact') !== null)
   assert.ok(dense.container.querySelector('.jr-metric-grid') !== null)
+})
+
+test('局部降级：校验器把非法子节点替换为 __degraded__ 并原位显示原因，兄弟正常，不提示未注册组件', (t) => {
+  const h = mount(t, {
+    component: 'Stack', children: [
+      { component: 'Text', text: 'before' },
+      { component: 'Button', label: 'NoId', action: { type: 'helmx:action' } },
+      { component: 'Text', text: 'after' },
+    ],
+  })
+  const text = h.container.textContent ?? ''
+  assert.match(text, /before/)
+  assert.match(text, /after/)
+  assert.match(text, /actionId/, 'the degraded child shows the validator reason verbatim')
+  assert.equal(text.includes('Unregistered component: __degraded__'), false, 'the sentinel is rendered as a diagnostic, not as an unknown component')
+  assert.equal(h.container.querySelector('button') === null, true, 'the invalid control never renders as an actionable button')
+  assert.ok(h.container.querySelector('.callout.callout-warn[role="status"], [role="status"] .callout.callout-warn') !== null)
 })
 
 test('tearDown: happy-dom reset', () => { resetHappyDom() })
