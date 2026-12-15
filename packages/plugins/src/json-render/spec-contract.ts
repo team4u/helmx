@@ -22,7 +22,6 @@ import {
   isExportFormat,
   isSafeStateKey,
   isScopeRoot,
-  isSpecValueFormat,
 } from './data-contract.js'
 
 export {
@@ -114,6 +113,14 @@ export type PropKind =
   /** @data `evaluateComputedValue` 计算对象：{$ref} | {value,default} | {op,args} | {data,op,field,where,empty} | {data,where,select,limit}。 */
   | 'computed'
 
+export interface ArrayLimitRule {
+  max: number
+  code: SpecIssueCode
+  severity: 'error' | 'warning'
+  unit: string
+  truncated?: boolean
+}
+
 export interface PropRule {
   /** 允许的属性值形状；`'expr'` 表示任意绑定表达式字符串均放行（运行时求值）。 */
   kind: PropKind | readonly PropKind[]
@@ -127,9 +134,23 @@ export interface PropRule {
   required?: boolean
   /** 数组元素形状（object 时列出允许的子键）。 */
   itemKeys?: readonly string[]
+  /** 数组元素必填的非空字符串字段（如 `expandable.fields[].key` / `data:export.columns[].key`）。 */
+  itemRequired?: readonly string[]
+  /** 数组元素是否也接受纯字符串简写（如 `data:export.columns` 支持 `'name' | { key, ... }`）。 */
+  itemStringAllowed?: boolean
   /** 数组元素子字段规则（对数组中每一项对象校验字段类型与 computed 形状）。 */
   itemProps?: Readonly<Record<string, PropRule>>
-  /** 数组/字符串由组件专属预算（如表格行、图表点）而非通用 maxListItems/maxStringChars 约束。 */
+  /** 对象属性子字段规则（递归复用 checkProp，如 `Table.expandable`）。 */
+  nestedProps?: Readonly<Record<string, PropRule>>
+  /** 数组专属预算规则（按声明顺序校验；存在时跳过通用 maxListItems）。 */
+  arrayLimits?: readonly ArrayLimitRule[]
+  /** 嵌套对象键数上限（如 `SchemaForm.schema.properties` 字段数 <= maxSchemaFields）。 */
+  maxNestedKeys?: { key: string; max: number; unit: string }
+  /** 动作属性仅允许本地状态指令（`state:set` / `state:reset`）；否则 warning。 */
+  localActionOnly?: boolean
+  /** 数组元素为嵌套 Spec 子树，统一计入 SpecBudget；`displayOnly` 同时拒绝子树内动作属性。 */
+  childSubtree?: 'any' | 'displayOnly'
+  /** 字符串或无专属数组规则时的预算分类（如 markdown 文本长度）。 */
   budget?: 'table' | 'chart' | 'markdown'
 }
 
@@ -147,10 +168,10 @@ export interface ComponentContract {
 }
 
 /** 通用属性：任何组件均可带（visible 条件展示、密度）。 */
-const COMMON_PROPS: Readonly<Record<string, PropRule>> = {
+export const COMMON_PROPS: Readonly<Record<string, PropRule>> = Object.freeze({
   visible: { kind: 'condition' },
   density: { kind: 'string', enum: ['compact', 'comfortable'] },
-}
+})
 
 const STRING: PropRule = { kind: 'string' }
 const EXPR: PropRule = { kind: 'expr' }
@@ -161,12 +182,34 @@ const NUMBER_OR_EXPR: PropRule = { kind: ['number', 'expr'] }
 const NUMBER_OR_COMPUTED: PropRule = { kind: ['number', 'expr', 'computed'] }
 const BOOL_OR_EXPR: PropRule = { kind: ['boolean', 'expr'] }
 const ACTION: PropRule = { kind: 'action' }
+const LOCAL_ACTION: PropRule = { kind: 'action', localActionOnly: true }
 const TONE_RULE: PropRule = { kind: 'string', enum: ['neutral', 'accent', 'ok', 'warn', 'err'] }
 /** 格式化闭集（真源 `SPEC_VALUE_FORMATS`，@data 维护）。 */
 export const SPEC_FORMATS = SPEC_VALUE_FORMATS
 const FORMAT_ENUM: readonly string[] = SPEC_FORMATS
 const CHART_TONE: PropRule = { kind: 'string', enum: ['accent', 'ok', 'warn', 'err'] }
-const SERIES_RULE: PropRule = { kind: 'array', itemKeys: ['field', 'label', 'tone'], budget: 'chart' }
+const CHART_POINTS_LIMIT: ArrayLimitRule = {
+  max: SPEC_LIMITS.maxChartPoints, code: 'chart_points_exceeded', severity: 'warning', unit: 'points', truncated: true,
+}
+const CHART_DATA_RULE: PropRule = {
+  kind: ['array', 'expr', 'computed'], required: true, budget: 'chart', arrayLimits: [CHART_POINTS_LIMIT],
+}
+const SERIES_RULE: PropRule = {
+  kind: 'array', itemKeys: ['field', 'label', 'tone'], budget: 'chart',
+  arrayLimits: [{ max: SPEC_LIMITS.maxChartSeries, code: 'chart_series_exceeded', severity: 'error', unit: 'series' }],
+}
+const EXPORT_COLUMNS_RULE: PropRule = {
+  kind: ['array', 'expr'],
+  itemStringAllowed: true,
+  itemKeys: ['key', 'label', 'format', 'decimals'],
+  itemRequired: ['key'],
+  itemProps: {
+    key: STRING,
+    label: STRING,
+    format: { kind: 'string', enum: FORMAT_ENUM },
+    decimals: { kind: 'integer', min: 0, max: 6 },
+  },
+}
 
 export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Object.freeze({
   Stack: {
@@ -276,7 +319,10 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
     category: 'data', description: 'Declarative data table (sorting, search, filters, selection, batch actions, paging, summary, expand, export).',
     props: {
       columns: { kind: 'array', itemKeys: ['key', 'label', 'format', 'decimals', 'align', 'width', 'sortable', 'filterable', 'tone', 'monospace', 'badge', 'progress'], budget: 'table' },
-      rows: { kind: ['array', 'expr', 'computed'], required: true, budget: 'table' },
+      rows: {
+        kind: ['array', 'expr', 'computed'], required: true, budget: 'table',
+        arrayLimits: [{ max: SPEC_LIMITS.maxTableRows, code: 'table_rows_exceeded', severity: 'warning', unit: 'rows', truncated: true }],
+      },
       rowKey: STRING,
       empty: STRING_OR_COMPUTED,
       loading: BOOL_OR_EXPR,
@@ -289,18 +335,34 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
       searchPlaceholder: STRING,
       filters: { kind: 'array', itemKeys: ['key', 'op', 'value'] },
       filter: { kind: 'object', itemKeys: ['field', 'value', 'allValue'] },
-      onFilterChange: ACTION,
+      onFilterChange: LOCAL_ACTION,
       selectable: BOOL_OR_EXPR,
       selectAllLabel: STRING,
       selectedKeys: EXPR,
-      onSelectionChange: ACTION,
-      batchActions: { kind: 'array', itemKeys: ['label', 'icon', 'variant', 'action', 'confirm', 'visible'], budget: 'table' },
+      onSelectionChange: LOCAL_ACTION,
+      batchActions: {
+        kind: 'array', itemKeys: ['label', 'icon', 'variant', 'action', 'confirm', 'visible'], budget: 'table',
+        arrayLimits: [{ max: SPEC_LIMITS.maxBatchActions, code: 'list_limit_exceeded', severity: 'error', unit: 'items' }],
+      },
       rowActions: { kind: 'array', itemKeys: ['label', 'tone', 'icon', 'variant', 'action', 'confirm', 'visible'], budget: 'table' },
       pagination: { kind: ['boolean', 'object'], itemKeys: ['pageSize', 'pageSizeOptions', 'showTotal'] },
       summary: { kind: 'array', itemKeys: ['key', 'agg', 'label', 'format', 'decimals'], budget: 'table' },
       // #229/#250：`expandable.fields`（[{key,label?}] 字段列表）与 `expandable.children`（展示节点数组）
       // 意图分开；不支持 `render` 别名。`children` 计入统一节点预算且纯展示（动作属性即 error）。
-      expandable: { kind: ['boolean', 'object'], itemKeys: ['fields', 'children'] },
+      expandable: {
+        kind: ['boolean', 'object'],
+        itemKeys: ['fields', 'children'],
+        nestedProps: {
+          fields: {
+            kind: ['array', 'expr'],
+            itemKeys: ['key', 'label'],
+            itemRequired: ['key'],
+            itemProps: { key: STRING, label: STRING },
+            arrayLimits: [{ max: SPEC_LIMITS.maxExpandFields, code: 'list_limit_exceeded', severity: 'error', unit: 'items' }],
+          },
+          children: { kind: 'array', childSubtree: 'displayOnly' },
+        },
+      },
       exportable: { kind: ['boolean', 'array'], itemKeys: [] },
       maxHeight: NUMBER_OR_EXPR,
     },
@@ -351,7 +413,10 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
   },
   SchemaForm: {
     category: 'form', description: 'JSON Schema driven form.',
-    props: { schema: { kind: ['object', 'expr'], required: true }, title: STRING, description: STRING, initialValues: EXPR, submitLabel: STRING, browseNodeId: STRING, action: ACTION, bind: STRING },
+    props: {
+      schema: { kind: ['object', 'expr'], required: true, maxNestedKeys: { key: 'properties', max: SPEC_LIMITS.maxSchemaFields, unit: 'fields' } },
+      title: STRING, description: STRING, initialValues: EXPR, submitLabel: STRING, browseNodeId: STRING, action: ACTION, bind: STRING,
+    },
     required: ['schema'],
     children: 'none',
   },
@@ -368,31 +433,38 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
   },
   Tabs: {
     category: 'layout', description: 'Tab container; children of inactive tabs are kept alive.',
-    props: { tabs: { kind: ['array', 'expr'], itemKeys: ['id', 'label', 'title', 'children'], required: true } },
+    props: {
+      tabs: {
+        kind: ['array', 'expr'],
+        itemKeys: ['id', 'label', 'title', 'children'],
+        itemProps: { children: { kind: 'array', childSubtree: 'any' } },
+        required: true,
+      },
+    },
     required: ['tabs'],
     children: 'none',
   },
   LineChart: {
     category: 'chart', description: 'Line chart.',
-    props: { data: { kind: ['array', 'expr', 'computed'], required: true, budget: 'chart' }, x: { kind: 'string', required: true }, series: SERIES_RULE, yMin: NUMBER_OR_COMPUTED, yMax: NUMBER_OR_COMPUTED, height: { kind: 'integer', min: 120, max: 320 }, showDots: BOOL_OR_EXPR, showArea: BOOL_OR_EXPR, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED },
+    props: { data: CHART_DATA_RULE, x: { kind: 'string', required: true }, series: SERIES_RULE, yMin: NUMBER_OR_COMPUTED, yMax: NUMBER_OR_COMPUTED, height: { kind: 'integer', min: 120, max: 320 }, showDots: BOOL_OR_EXPR, showArea: BOOL_OR_EXPR, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED },
     required: ['data', 'x'],
     children: 'none',
   },
   BarChart: {
     category: 'chart', description: 'Bar chart.',
-    props: { data: { kind: ['array', 'expr', 'computed'], required: true, budget: 'chart' }, x: { kind: 'string', required: true }, series: SERIES_RULE, layout: { kind: 'string', enum: ['auto', 'vertical', 'horizontal'] }, stacked: BOOL_OR_EXPR, yMax: NUMBER_OR_COMPUTED, height: { kind: 'integer', min: 120, max: 320 }, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED },
+    props: { data: CHART_DATA_RULE, x: { kind: 'string', required: true }, series: SERIES_RULE, layout: { kind: 'string', enum: ['auto', 'vertical', 'horizontal'] }, stacked: BOOL_OR_EXPR, yMax: NUMBER_OR_COMPUTED, height: { kind: 'integer', min: 120, max: 320 }, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED },
     required: ['data', 'x'],
     children: 'none',
   },
   DonutChart: {
     category: 'chart', description: 'Donut / pie chart.',
-    props: { data: { kind: ['array', 'expr', 'computed'], required: true, budget: 'chart' }, label: { kind: 'string', required: true }, value: { kind: 'string', required: true }, innerLabel: STRING_OR_COMPUTED, innerValue: SCALAR_OR_COMPUTED, size: { kind: 'integer', min: 96, max: 200 }, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED },
+    props: { data: CHART_DATA_RULE, label: { kind: 'string', required: true }, value: { kind: 'string', required: true }, innerLabel: STRING_OR_COMPUTED, innerValue: SCALAR_OR_COMPUTED, size: { kind: 'integer', min: 96, max: 200 }, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED },
     required: ['data', 'label', 'value'],
     children: 'none',
   },
   Sparkline: {
     category: 'chart', description: 'Inline sparkline.',
-    props: { data: { kind: ['array', 'expr', 'computed'], required: true, budget: 'chart' }, value: STRING, tone: CHART_TONE, width: { kind: 'integer', min: 60, max: 200 }, height: { kind: 'integer', min: 20, max: 60 }, compare: NUMBER_OR_COMPUTED },
+    props: { data: CHART_DATA_RULE, value: STRING, tone: CHART_TONE, width: { kind: 'integer', min: 60, max: 200 }, height: { kind: 'integer', min: 20, max: 60 }, compare: NUMBER_OR_COMPUTED },
     required: ['data'],
     children: 'none',
   },
@@ -416,7 +488,18 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
   },
   Heatmap: {
     category: 'chart', description: 'Heatmap grid.',
-    props: { data: { kind: ['array', 'expr', 'computed'], required: true, budget: 'chart' }, x: { kind: 'string', required: true }, y: { kind: 'string', required: true }, value: { kind: 'string', required: true }, colorScale: { kind: 'string', enum: ['sequential', 'diverging'] }, cellSize: { kind: 'integer', min: 10, max: 32 }, format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED },
+    props: {
+      data: {
+        kind: ['array', 'expr', 'computed'], required: true, budget: 'chart',
+        arrayLimits: [
+          CHART_POINTS_LIMIT,
+          { max: SPEC_LIMITS.maxHeatmapCells, code: 'heatmap_cells_exceeded', severity: 'warning', unit: 'cells', truncated: true },
+        ],
+      },
+      x: { kind: 'string', required: true }, y: { kind: 'string', required: true }, value: { kind: 'string', required: true },
+      colorScale: { kind: 'string', enum: ['sequential', 'diverging'] }, cellSize: { kind: 'integer', min: 10, max: 32 },
+      format: { kind: 'string', enum: FORMAT_ENUM }, onSelect: ACTION, title: STRING_OR_COMPUTED,
+    },
     required: ['data', 'x', 'y', 'value'],
     children: 'none',
   },
@@ -442,7 +525,7 @@ export type SpecExportFormat = (typeof SPEC_EXPORT_FORMATS)[number]
 export const SPEC_WHEN_BUSY = Object.freeze(['steer', 'followUp', 'reject'] as const)
 
 // `secret` 在全部指令上透传（运行时据此脱敏与硬拒），但语义校验只允许出现在 helmx:action（见 checkAction）。
-const ACTION_SPECS: Readonly<Record<string, { required: readonly string[]; allowed: readonly string[] }>> = Object.freeze({
+export const SPEC_ACTION_SPECS: Readonly<Record<string, { required: readonly string[]; allowed: readonly string[] }>> = Object.freeze({
   'helmx:action': { required: ['actionId'], allowed: ['type', 'pluginId', 'actionId', 'input', 'resultKey', 'secret'] },
   'helmx:open': { required: ['target'], allowed: ['type', 'target', 'split', 'secret'] },
   'helmx:send': { required: ['text'], allowed: ['type', 'target', 'text', 'whenBusy', 'secret'] },
@@ -450,6 +533,7 @@ const ACTION_SPECS: Readonly<Record<string, { required: readonly string[]; allow
   'state:reset': { required: [], allowed: ['type', 'key', 'secret'] },
   'data:export': { required: ['data', 'format'], allowed: ['type', 'data', 'format', 'filename', 'title', 'columns', 'secret'] },
 })
+const ACTION_SPECS = SPEC_ACTION_SPECS
 
 export const SECRET_ACTION_MESSAGE = 'secret is only allowed on helmx:action (a secret value must never enter a message, state, result or file)'
 
@@ -700,8 +784,66 @@ function checkComputedShape(value: unknown, depth = 0): boolean {
   return false
 }
 
+function checkArrayLimits(ctx: ValidationCtx, path: string, arr: readonly unknown[], rule: PropRule, component: string): boolean {
+  if (ctx.budget.skip || rule.childSubtree !== undefined) return true
+  if (rule.arrayLimits && rule.arrayLimits.length > 0) {
+    let ok = true
+    for (const lim of rule.arrayLimits) {
+      if (arr.length <= lim.max) continue
+      const suffix = lim.truncated ? `; excess ${lim.unit} are truncated` : ''
+      const message = `${component} has ${arr.length} ${lim.unit} (max ${lim.max})${suffix}`
+      if (lim.severity === 'warning') pushWarning(ctx, path, lim.code, message)
+      else ok = ctx.report({ path, code: lim.code, message, severity: 'error' }) && ok
+    }
+    return ok
+  }
+  if (rule.budget === undefined && arr.length > SPEC_LIMITS.maxListItems) {
+    return ctx.report({ path, code: 'list_limit_exceeded', message: `Array has ${arr.length} items (max ${SPEC_LIMITS.maxListItems})`, severity: 'error' })
+  }
+  return true
+}
+
+function checkChildEntries(
+  ctx: ValidationCtx,
+  basePath: string,
+  arr: readonly unknown[],
+  depth: number,
+  component: string,
+  opts: { displayOnly?: boolean; collect?: SpecNormalizedNode[]; childErrorMessage: string },
+): boolean {
+  if (opts.displayOnly && (arr.length === 0 || !asRecord(arr[0]) || typeof asRecord(arr[0])!['component'] !== 'string')) return true
+  let ok = true
+  arr.forEach((child, i) => {
+    const childPath = joinPath(basePath, i)
+    if (!opts.displayOnly && typeof child === 'string') {
+      if (ctx.budget.claim(childPath, depth, ctx.issues, ctx.report)) {
+        opts.collect?.push({ component: 'Text', props: { variant: 'body', text: child }, children: [] })
+      }
+      return
+    }
+    const childRec = asRecord(child)
+    if (!childRec) {
+      if (!opts.displayOnly) ctx.report({ path: childPath, code: 'invalid_root', message: opts.childErrorMessage, severity: 'error' })
+      return
+    }
+    if (!opts.displayOnly || !ctx.budget.skip) {
+      const built = checkNode(ctx, childRec, childPath, depth, component)
+      if (built) opts.collect?.push(built)
+      else ok = false
+    }
+    if (opts.displayOnly) {
+      for (const actionKey of ACTION_LIST_PROPS) {
+        if (childRec[actionKey] !== undefined) {
+          ok = ctx.report({ path: joinPath(childPath, actionKey), code: 'invalid_action', message: `${component} expand subtree is display-only; "${actionKey}" is not allowed inside expandable.children`, severity: 'error' }) && ok
+        }
+      }
+    }
+  })
+  return ok
+}
+
 /** 校验单个属性值；返回 `true` 表示值合法（或为表达式，运行时再查）。 */
-function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined, value: unknown, component: string): boolean {
+function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined, value: unknown, component: string, depth = 1): boolean {
   if (rule === undefined) {
     if (value !== undefined) pushWarning(ctx, path, 'unknown_prop', `Component ${component} does not declare prop "${path.split('/').pop() ?? ''}"`)
     return true
@@ -751,32 +893,72 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     if (rule.max !== undefined && n > rule.max) return ctx.report({ path, code: 'invalid_prop_value', message: `Value ${n} is above maximum ${rule.max}`, severity: 'error' })
     if (rule.exclusiveMin !== undefined && n <= rule.exclusiveMin) return ctx.report({ path, code: 'invalid_prop_value', message: `Value ${n} must be greater than ${rule.exclusiveMin}`, severity: 'error' })
   }
-  // object 属性的子键诊断（itemKeys 声明允许的子键；未声明的子键 warning，不阻断）
-  if (actual === 'object' && rule.itemKeys && rule.itemKeys.length > 0 && !isBindingExpr(value)) {
+  if (actual === 'object' && !isBindingExpr(value)) {
     const rec = value as Record<string, unknown>
-    for (const subKey of Object.keys(rec)) {
-      if (!rule.itemKeys.includes(subKey)) pushWarning(ctx, joinPath(path, subKey), 'unknown_prop', `"${subKey}" is not a recognized field (expected ${rule.itemKeys.join('|')})`)
+    if (rule.localActionOnly && rec['type'] !== 'state:set' && rec['type'] !== 'state:reset') {
+      pushWarning(ctx, joinPath(path, 'type'), 'invalid_action', `${path.split('/').pop() ?? ''} only accepts local state:set / state:reset directives (never a host action or conversation send)`)
+    }
+    if (rule.itemKeys && rule.itemKeys.length > 0) {
+      for (const subKey of Object.keys(rec)) {
+        if (!rule.itemKeys.includes(subKey)) pushWarning(ctx, joinPath(path, subKey), 'unknown_prop', `"${subKey}" is not a recognized field (expected ${rule.itemKeys.join('|')})`)
+      }
+    }
+    if (!ctx.budget.skip && rule.maxNestedKeys) {
+      const nested = asRecord(rec[rule.maxNestedKeys.key])
+      const count = nested ? Object.keys(nested).length : 0
+      if (count > rule.maxNestedKeys.max) {
+        return ctx.report({ path: joinPath(path, rule.maxNestedKeys.key), code: 'list_limit_exceeded', message: `${component} declares ${count} ${rule.maxNestedKeys.unit} (max ${rule.maxNestedKeys.max})`, severity: 'error' })
+      }
+    }
+    if (rule.nestedProps) {
+      let nestedOk = true
+      for (const [subKey, subRule] of Object.entries(rule.nestedProps)) {
+        if (rec[subKey] !== undefined && !checkProp(ctx, joinPath(path, subKey), subRule, rec[subKey], component, depth)) nestedOk = false
+      }
+      if (!nestedOk) return false
     }
   }
   if (actual === 'array') {
     const arr = value as unknown[]
-    if (!ctx.budget.skip && rule.budget === undefined && arr.length > SPEC_LIMITS.maxListItems) {
-      return ctx.report({ path, code: 'list_limit_exceeded', message: `Array has ${arr.length} items (max ${SPEC_LIMITS.maxListItems})`, severity: 'error' })
+    if (!checkArrayLimits(ctx, path, arr, rule, component)) return false
+    if (rule.childSubtree) {
+      return checkChildEntries(ctx, path, arr, depth + 2, component, {
+        displayOnly: rule.childSubtree === 'displayOnly',
+        childErrorMessage: 'Tab child must be an object or a string',
+      })
     }
     let itemsOk = true
-    if (rule.itemKeys || rule.itemProps) {
+    if (rule.itemKeys || rule.itemProps || rule.itemRequired) {
       for (let i = 0; i < arr.length; i++) {
-        const entry = asRecord(arr[i])
-        if (!entry) continue
+        const rawItem = arr[i]
+        if (rule.itemStringAllowed && typeof rawItem === 'string') continue
+        const entry = asRecord(rawItem)
+        const itemPath = joinPath(path, i)
+        if (!entry) {
+          if (rule.itemRequired) {
+            itemsOk = ctx.report({ path: itemPath, code: 'invalid_prop_type', message: `Item requires non-empty ${rule.itemRequired.join(', ')}`, severity: 'error' }) && itemsOk
+          }
+          continue
+        }
+        if (rule.itemRequired) {
+          let missingRequired = false
+          for (const reqKey of rule.itemRequired) {
+            if (typeof entry[reqKey] !== 'string' || entry[reqKey] === '') {
+              itemsOk = ctx.report({ path: itemPath, code: 'invalid_prop_type', message: `Item requires a non-empty "${reqKey}" string`, severity: 'error' }) && itemsOk
+              missingRequired = true
+            }
+          }
+          if (missingRequired) continue
+        }
         if (rule.itemKeys) {
           for (const key of Object.keys(entry)) {
-            if (!rule.itemKeys.includes(key)) pushWarning(ctx, joinPath(path, i, key), 'unknown_prop', `Item key "${key}" is not part of the ${component} contract`)
+            if (!rule.itemKeys.includes(key)) pushWarning(ctx, joinPath(itemPath, key), 'unknown_prop', `Item key "${key}" is not part of the ${component} contract`)
           }
         }
         if (rule.itemProps) {
           for (const [subKey, subRule] of Object.entries(rule.itemProps)) {
             if (entry[subKey] !== undefined) {
-              if (!checkProp(ctx, joinPath(path, i, subKey), subRule, entry[subKey], component)) itemsOk = false
+              if (!checkProp(ctx, joinPath(itemPath, subKey), subRule, entry[subKey], component, depth)) itemsOk = false
             }
           }
         }
@@ -862,28 +1044,7 @@ function checkAction(ctx: ValidationCtx, path: string, raw: unknown, report: (is
       ok = report({ path: joinPath(path, 'data'), code: 'invalid_action', message: 'data must be an array/object literal, a binding expression, {$ref}, {value,default}, arithmetic/aggregate or {data,where} object', severity: 'error' }) && ok
     }
     const columns = action['columns']
-    if (columns !== undefined && !isExprLike(columns)) {
-      if (!Array.isArray(columns)) {
-        ok = report({ path: joinPath(path, 'columns'), code: 'invalid_action', message: 'columns must be an array of "key" strings or { key, label?, format?, decimals? } objects', severity: 'error' }) && ok
-      } else {
-        columns.forEach((col, i) => {
-          if (typeof col === 'string') return
-          const rec = asRecord(col)
-          const colPath = joinPath(path, 'columns', i)
-          if (!rec || typeof rec['key'] !== 'string' || rec['key'] === '') {
-            ok = report({ path: colPath, code: 'invalid_action', message: 'columns[] entries must be "key" strings or objects with a non-empty "key"', severity: 'error' }) && ok
-            return
-          }
-          for (const extra of Object.keys(rec)) if (!['key', 'label', 'format', 'decimals'].includes(extra)) pushWarning(ctx, joinPath(colPath, extra), 'unknown_prop', `"${extra}" is not a recognized export column field`)
-          if (rec['format'] !== undefined && !isSpecValueFormat(rec['format'])) {
-            ok = report({ path: joinPath(colPath, 'format'), code: 'invalid_action', message: `column format "${String(rec['format'])}" must be one of ${SPEC_FORMATS.join('|')}`, severity: 'error' }) && ok
-          }
-          if (rec['decimals'] !== undefined && (typeof rec['decimals'] !== 'number' || !Number.isInteger(rec['decimals']) || rec['decimals'] < 0 || rec['decimals'] > 6)) {
-            ok = report({ path: joinPath(colPath, 'decimals'), code: 'invalid_action', message: 'column decimals must be an integer 0..6', severity: 'error' }) && ok
-          }
-        })
-      }
-    }
+    if (columns !== undefined && !checkProp(ctx, joinPath(path, 'columns'), EXPORT_COLUMNS_RULE, columns, 'data:export')) ok = false
   }
   return ok
 }
@@ -892,9 +1053,9 @@ function checkAction(ctx: ValidationCtx, path: string, raw: unknown, report: (is
 const ACTION_LIST_PROPS: ReadonlySet<string> = new Set(['action', 'actions', 'onSelect', 'rowActions', 'batchActions'])
 
 /** `rowActions` / `batchActions` / `actions` 是动作对象数组，逐项校验。 */
-function checkActionList(ctx: ValidationCtx, path: string, raw: unknown): boolean {
+function checkActionList(ctx: ValidationCtx, path: string, raw: unknown, rule: PropRule | undefined, component: string): boolean {
   if (!Array.isArray(raw)) return checkAction(ctx, path, raw, (issue) => { ctx.issues.push(issue); return false })
-  let ok = true
+  let ok = rule ? checkArrayLimits(ctx, path, raw, rule, component) : true
   raw.forEach((item, i) => {
     const rec = asRecord(item)
     if (!rec) {
@@ -947,8 +1108,8 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
       ? contract.props[key]
       : Object.hasOwn(COMMON_PROPS, key) ? COMMON_PROPS[key] : undefined
     const valueOk = ACTION_LIST_PROPS.has(key)
-      ? checkActionList(ctx, propPath, value)
-      : checkProp(ctx, propPath, rule, value, component)
+      ? checkActionList(ctx, propPath, value, rule, component)
+      : checkProp(ctx, propPath, rule, value, component, depth)
     if (!valueOk) ok = false
     if (value !== undefined && !FORBIDDEN_KEYS.has(key)) props[key] = value
   }
@@ -961,47 +1122,14 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
     pushWarning(ctx, joinPath(path, 'children'), 'unknown_prop', `Component ${component} does not render children`)
   }
 
-  // 组件专属预算：表格 / 图表
-  if (!ctx.budget.skip && component === 'Table') {
-    const rows = props['rows']
-    if (Array.isArray(rows)) {
-      if (rows.length > SPEC_LIMITS.maxTableRows) {
-        ok = ctx.report({ path: joinPath(path, 'rows'), code: 'table_rows_exceeded', message: `Table has ${rows.length} rows (max ${SPEC_LIMITS.maxTableRows}); excess rows are truncated`, severity: 'warning' }) && ok
-      }
-      const columns = Array.isArray(props['columns']) ? (props['columns'] as unknown[]).length : rows.length > 0 && asRecord(rows[0]) ? Object.keys(asRecord(rows[0])!).length : 0
-      const extra = (Array.isArray(props['rowActions']) && (props['rowActions'] as unknown[]).length > 0 ? 1 : 0)
-        + (props['selectable'] === true ? 1 : 0) + (props['expandable'] !== undefined && props['expandable'] !== false ? 1 : 0)
-      // 与行数 / 图表点数 / Heatmap 单元同口径：超列由实现截断并显式提示（@table「仅显示前 32 列」），契约只 warning。
-      if (columns + extra > SPEC_LIMITS.maxTableColumns) {
-        pushWarning(ctx, joinPath(path, 'columns'), 'table_columns_exceeded', `Table has ${columns + extra} columns (max ${SPEC_LIMITS.maxTableColumns}); excess columns are truncated`)
-      }
-    }
-  }
-  const chartKind = component === 'LineChart' || component === 'BarChart' || component === 'DonutChart' || component === 'Heatmap' || component === 'Sparkline'
-  if (!ctx.budget.skip && chartKind) {
-    const data = props['data']
-    if (Array.isArray(data) && data.length > SPEC_LIMITS.maxChartPoints) {
-      ok = ctx.report({ path: joinPath(path, 'data'), code: 'chart_points_exceeded', message: `${component} has ${data.length} points (max ${SPEC_LIMITS.maxChartPoints}); excess points are truncated`, severity: 'warning' }) && ok
-    }
-    if (Array.isArray(props['series']) && (props['series'] as unknown[]).length > SPEC_LIMITS.maxChartSeries) {
-      ok = ctx.report({ path: joinPath(path, 'series'), code: 'chart_series_exceeded', message: `${component} has ${(props['series'] as unknown[]).length} series (max ${SPEC_LIMITS.maxChartSeries})`, severity: 'error' }) && ok
-    }
-    // 与图表点数 / 表格行数同口径：超限由实现截断并显式 Callout（@charts #11「仅显示前 N 项」），契约只 warning。
-    if (component === 'Heatmap' && Array.isArray(data) && data.length > SPEC_LIMITS.maxHeatmapCells) {
-      pushWarning(ctx, joinPath(path, 'data'), 'heatmap_cells_exceeded', `Heatmap has ${data.length} cells (max ${SPEC_LIMITS.maxHeatmapCells}); excess cells are truncated`)
-    }
-  }
-
-  // 表格联动回调只接受本地指令（#30/#201）：挂载/刷新/受控回显不派发，仅用户交互时写 $state，不发宿主请求。
-  // 契约层给 warning 引导（实现侧在用户交互时对非本地指令硬拒并 notify，是真实门禁；声明期不抢跑以免该路径失去覆盖）。
-  if (component === 'Table') {
-    for (const cb of ['onFilterChange', 'onSelectionChange']) {
-      const raw = props[cb]
-      if (raw === undefined || isExprLike(raw)) continue
-      const rec = asRecord(raw)
-      if (rec && rec['type'] !== 'state:set' && rec['type'] !== 'state:reset') {
-        pushWarning(ctx, joinPath(path, cb, 'type'), 'invalid_action', `${cb} only accepts local state:set / state:reset directives (never a host action or conversation send)`)
-      }
+  // 跨字段合成预算：Table 实际列数 = 数据列 + rowActions/selectable/expandable 控制列，超限由实现截断并显式提示。
+  if (!ctx.budget.skip && component === 'Table' && Array.isArray(props['rows'])) {
+    const rows = props['rows'] as unknown[]
+    const columns = Array.isArray(props['columns']) ? (props['columns'] as unknown[]).length : rows.length > 0 && asRecord(rows[0]) ? Object.keys(asRecord(rows[0])!).length : 0
+    const extra = (Array.isArray(props['rowActions']) && (props['rowActions'] as unknown[]).length > 0 ? 1 : 0)
+      + (props['selectable'] === true ? 1 : 0) + (props['expandable'] !== undefined && props['expandable'] !== false ? 1 : 0)
+    if (columns + extra > SPEC_LIMITS.maxTableColumns) {
+      pushWarning(ctx, joinPath(path, 'columns'), 'table_columns_exceeded', `Table has ${columns + extra} columns (max ${SPEC_LIMITS.maxTableColumns}); excess columns are truncated`)
     }
   }
 
@@ -1010,97 +1138,11 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
     ok = ctx.report({ path: joinPath(path, 'bind'), code: 'invalid_bind_key', message: `bind "${props['bind']}" must match ${BIND_KEY_PATTERN.source}`, severity: 'error' }) && ok
   }
 
-  // SchemaForm 字段预算（标准 JSON Schema properties 数量）
-  if (!ctx.budget.skip && component === 'SchemaForm' && asRecord(props['schema'])) {
-    const properties = asRecord(asRecord(props['schema'])!['properties'])
-    const fieldCount = properties ? Object.keys(properties).length : 0
-    if (fieldCount > SPEC_LIMITS.maxSchemaFields) {
-      ok = ctx.report({ path: joinPath(path, 'schema', 'properties'), code: 'list_limit_exceeded', message: `SchemaForm declares ${fieldCount} fields (max ${SPEC_LIMITS.maxSchemaFields})`, severity: 'error' }) && ok
-    }
-  }
-
   const children: SpecNormalizedNode[] = []
   if (contract.children !== 'none' && Array.isArray(node['children'])) {
-    node['children'].forEach((child, i) => {
-      const childPath = joinPath(path, 'children', i)
-      if (typeof child === 'string') {
-        if (ctx.budget.claim(childPath, depth + 1, ctx.issues, ctx.report)) children.push({ component: 'Text', props: { variant: 'body', text: child }, children: [] })
-        return
-      }
-      const childRec = asRecord(child)
-      if (!childRec) {
-        ctx.report({ path: childPath, code: 'invalid_root', message: 'Child must be an object or a string', severity: 'error' })
-        return
-      }
-      const built = checkNode(ctx, childRec, childPath, depth + 1, component)
-      if (built) children.push(built)
-      else if (ok) ok = false
-    })
-  }
-  // Table 展开子树（@table #201 `expandable.children`）：Spec 节点数组计入统一节点预算，且**纯展示**——
-  // 子树内任何动作属性（action/actions/onSelect/rowActions/batchActions/onFilterChange/onSelectionChange）即 error，
-  // 防止"展开行里藏着会发请求的按钮"绕过 #30「展开区只展示」边界。{key,label} 字段列表不计预算。
-  if (component === 'Table') {
-    const expand = asRecord(props['expandable'])
-    const expandFields = expand?.['fields']
-    if (expandFields !== undefined && !isExprLike(expandFields)) {
-      if (!Array.isArray(expandFields)) {
-        ok = ctx.report({ path: joinPath(path, 'expandable', 'fields'), code: 'invalid_prop_type', message: 'expandable.fields must be an array of { key, label? } objects', severity: 'error' }) && ok
-      } else if (expandFields.length > SPEC_LIMITS.maxExpandFields) {
-        ok = ctx.report({ path: joinPath(path, 'expandable', 'fields'), code: 'list_limit_exceeded', message: `expandable.fields has ${expandFields.length} items (max ${SPEC_LIMITS.maxExpandFields})`, severity: 'error' }) && ok
-      } else {
-        expandFields.forEach((field, j) => {
-          const rec = asRecord(field)
-          const fieldPath = joinPath(path, 'expandable', 'fields', j)
-          if (!rec || typeof rec['key'] !== 'string' || rec['key'] === '') {
-            ok = ctx.report({ path: fieldPath, code: 'invalid_prop_type', message: 'expandable.fields[] entries require a non-empty "key" string', severity: 'error' }) && ok
-            return
-          }
-          for (const extra of Object.keys(rec)) if (extra !== 'key' && extra !== 'label') pushWarning(ctx, joinPath(fieldPath, extra), 'unknown_prop', `"${extra}" is not a recognized expandable.fields entry field`)
-          if (rec['label'] !== undefined && typeof rec['label'] !== 'string') {
-            ok = ctx.report({ path: joinPath(fieldPath, 'label'), code: 'invalid_prop_type', message: 'expandable.fields[].label must be a string', severity: 'error' }) && ok
-          }
-        })
-      }
+    if (!checkChildEntries(ctx, joinPath(path, 'children'), node['children'], depth + 1, component, { collect: children, childErrorMessage: 'Child must be an object or a string' })) {
+      ok = false
     }
-    const expandChildren = expand?.['children']
-    if (Array.isArray(expandChildren) && expandChildren.length > 0 && asRecord(expandChildren[0]) && typeof asRecord(expandChildren[0])!['component'] === 'string') {
-      expandChildren.forEach((child, j) => {
-        const childRec = asRecord(child)
-        if (!childRec) return
-        const childPath = joinPath(path, 'expandable', 'children', j)
-        if (!ctx.budget.skip && checkNode(ctx, childRec, childPath, depth + 2, component) === null) ok = false
-        for (const actionKey of ACTION_LIST_PROPS) {
-          if (childRec[actionKey] !== undefined) {
-            ok = ctx.report({ path: joinPath(childPath, actionKey), code: 'invalid_action', message: `Table expand subtree is display-only; "${actionKey}" is not allowed inside expandable.children`, severity: 'error' }) && ok
-          }
-        }
-      })
-    }
-    if (Array.isArray(props['batchActions']) && (props['batchActions'] as unknown[]).length > SPEC_LIMITS.maxBatchActions) {
-      ok = ctx.report({ path: joinPath(path, 'batchActions'), code: 'list_limit_exceeded', message: `batchActions has ${(props['batchActions'] as unknown[]).length} items (max ${SPEC_LIMITS.maxBatchActions})`, severity: 'error' }) && ok
-    }
-  }
-
-  // Tabs 子树计入统一预算（tabs[].children 与树状 children 同一 maxNodes / maxDepth 预算）。
-  if (component === 'Tabs' && Array.isArray(props['tabs'])) {
-    (props['tabs'] as unknown[]).forEach((tab, i) => {
-      const tabChildren = asRecord(tab)?.['children']
-      if (!Array.isArray(tabChildren)) return
-      tabChildren.forEach((child, j) => {
-        if (typeof child === 'string') {
-          ctx.budget.claim(joinPath(path, 'tabs', i, 'children', j), depth + 2, ctx.issues, ctx.report)
-          return
-        }
-        const childRec = asRecord(child)
-        if (childRec) {
-          const built = checkNode(ctx, childRec, joinPath(path, 'tabs', i, 'children', j), depth + 2, component)
-          if (built === null) ok = false
-        } else {
-          ctx.report({ path: joinPath(path, 'tabs', i, 'children', j), code: 'invalid_root', message: 'Tab child must be an object or a string', severity: 'error' })
-        }
-      })
-    })
   }
   void parentComponent
   if (!ok) return null
@@ -1142,16 +1184,17 @@ function checkRootRefresh(ctx: ValidationCtx, raw: unknown): void {
  */
 function checkScopeReferences(ctx: ValidationCtx, root: Record<string, unknown>, declared: ReadonlySet<string>): void {
   const CARD_ROOT_SCOPES: ReadonlySet<string> = new Set(['$data', '$state', '$result'])
+  const checkScopeName = (scope: string, path: string): void => {
+    if (!isScopeRoot(scope)) {
+      pushWarning(ctx, path, 'scope_not_declared', `Scope "${scope}" is not a known scope root (expected ${SPEC_SCOPE_ROOTS.join('|')})`)
+    } else if (CARD_ROOT_SCOPES.has(scope) && !declared.has(scope)) {
+      pushWarning(ctx, path, 'scope_not_declared', `Scope "${scope}" is referenced but the card declares no "${scope.slice(1)}" source`)
+    }
+  }
   const walk = (value: unknown, path: string): void => {
     if (typeof value === 'string') {
       const m = /^\s*(?:\/\$|\{\$)([A-Za-z_][\w$]*)/.exec(value)
-      if (!m?.[1]) return
-      const scope = `$${m[1]}`
-      if (!isScopeRoot(scope)) {
-        pushWarning(ctx, path, 'scope_not_declared', `Scope "${scope}" is not a known scope root (expected ${SPEC_SCOPE_ROOTS.join('|')})`)
-      } else if (CARD_ROOT_SCOPES.has(scope) && !declared.has(scope)) {
-        pushWarning(ctx, path, 'scope_not_declared', `Scope "${scope}" is referenced but the card declares no "${scope.slice(1)}" source`)
-      }
+      if (m?.[1]) checkScopeName(`$${m[1]}`, path)
       return
     }
     if (Array.isArray(value)) { value.forEach((v, i) => walk(v, joinPath(path, i))); return }
@@ -1159,14 +1202,7 @@ function checkScopeReferences(ctx: ValidationCtx, root: Record<string, unknown>,
     if (rec) {
       if (typeof rec['$ref'] === 'string') {
         const refMatch = /^\s*(\$[A-Za-z_][\w$]*)/.exec(rec['$ref'])
-        if (refMatch?.[1]) {
-          const scope = refMatch[1]
-          if (!isScopeRoot(scope)) {
-            pushWarning(ctx, joinPath(path, '$ref'), 'scope_not_declared', `Scope "${scope}" is not a known scope root (expected ${SPEC_SCOPE_ROOTS.join('|')})`)
-          } else if (CARD_ROOT_SCOPES.has(scope) && !declared.has(scope)) {
-            pushWarning(ctx, joinPath(path, '$ref'), 'scope_not_declared', `Scope "${scope}" is referenced but the card declares no "${scope.slice(1)}" source`)
-          }
-        }
+        if (refMatch?.[1]) checkScopeName(refMatch[1], joinPath(path, '$ref'))
       }
       for (const [k, v] of Object.entries(rec)) walk(v, joinPath(path, k))
     }

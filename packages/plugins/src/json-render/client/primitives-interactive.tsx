@@ -5,37 +5,36 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button, Callout, Checkbox, ConfirmDialog, Field, HelmxIcon, Input, Select, Stack, Switch, Tabs, TabsList, TabsTrigger,
-  type ButtonVariant,
 } from '@helmx/ui'
 import { PluginSlot } from '@helmx/plugin-client'
 import { JR_COPY, jrCopy, jrFormat, jrTr, jsonRenderTabFallbackTitle } from './copy.ts'
 import { formatSpecText, normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
 import {
-  asPlainObject, bool, evalIn, evalProp, isComposingKey, ownProp, propStr, str, tr,
+  readBool, readNum, readStr, resolveActionDescriptor, resolveActionList, resolveComponentProps,
+} from './prop-resolver.ts'
+import {
+  asPlainObject, bool, evalIn, isComposingKey, str, tr,
   useRemoteSyncedState,
 } from './primitive-context.ts'
 
 const setsEqualReadOnly = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => a.size === b.size && [...a].every((v) => b.has(v))
 import {
-  parseNumericInput, resolveCheckboxSubmitMode, resolveDangerConfirm,
+  parseNumericInput, resolveCheckboxSubmitMode,
   type NumericInputSpec,
 } from './control-model.ts'
 import { ControlDiagnostic, InlineActionError, bindDiagnostic, readOnlyTitle } from './control-feedback.tsx'
 import type { SpecRenderContext } from './primitive-context.ts'
 import { useControlController } from './use-control-controller.ts'
 
-interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
+interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext; resolved?: Record<string, unknown> }
 
-const BUTTON_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
-  primary: 'primary', secondary: 'secondary', danger: 'danger', ghost: 'ghost', inline: 'inline',
-}
+const propsOf = (node: NormalizedSpecNode, ctx: SpecRenderContext, resolved?: Record<string, unknown>): Record<string, unknown> =>
+  resolved ?? resolveComponentProps(node.component, node.props, ctx.scope)
 
 const parseSpecOptions = (raw: unknown): Array<{ label: string; value: string }> =>
   Array.isArray(raw) ? (raw as Array<Record<string, unknown>>).map((o) => ({ label: str(o['label']), value: str(o['value']) })) : []
 
-function useActionConfirm(ctx: SpecRenderContext, node: NormalizedSpecNode, fallbackTitle: string) {
-  // `confirm` is declared on the descriptor (node.props), not only on the action directive (#292).
-  const confirm = resolveDangerConfirm({ variant: node.props['variant'], action: node.props['action'], label: propStr(node, ctx, 'label'), confirm: node.props['confirm'] }, fallbackTitle)
+function useActionConfirm(ctx: SpecRenderContext, confirm: { title: string; description?: string } | undefined) {
   const [open, setOpen] = useState(false)
   const pendingConfirmRef = useRef<(() => void) | undefined>(undefined)
   const gate = (run: () => void): void => {
@@ -63,28 +62,29 @@ const NUMBER_MESSAGES = (ctx: SpecRenderContext) => ({
   step: (step: number, unit: string) => jrFormat(jrCopy('numberStep', ctx.locale), { step, unit }),
 })
 
-export function TextInputImpl({ node, ctx }: PrimitiveProps): ReactNode {
-  const label = propStr(node, ctx, 'label')
+export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
+  const p = propsOf(node, ctx, resolved)
+  const label = readStr(p, 'label')
   // The contract allows `inputType: 'text'|'number'` only (#176): a password is declared with `secret: true`,
   // never with an input type, so `password` is an *unsupported* value rather than a secret alias.
   // `type` is *only* the component-name alias (#219) — the contract diagnoses a `type` that clashes with an
   // explicit `component`, so this primitive deliberately reads no `type` fallback (no compatibility path for a
   // spelling outside the contract). Anything but text|number is rejected with a local diagnostic instead of
   // silently rendering as plain text (AGENTS §3).
-  const rawInputType = propStr(node, ctx, 'inputType')
+  const rawInputType = readStr(p, 'inputType')
   const inputType = rawInputType === 'number' ? 'number' : rawInputType === '' || rawInputType === 'text' ? 'text' : 'unsupported'
   const unsupportedType = inputType === 'unsupported' ? rawInputType : undefined
-  const secret = bool(evalProp(node, ctx, 'secret'))
+  const secret = readBool(p, 'secret')
   const numeric: NumericInputSpec | undefined = inputType === 'number'
     ? {
-        min: numOrUndef(evalProp(node, ctx, 'min')), max: numOrUndef(evalProp(node, ctx, 'max')),
-        step: numOrUndef(evalProp(node, ctx, 'step')), unit: propStr(node, ctx, 'unit'),
-        integer: bool(evalProp(node, ctx, 'integer')),
+        min: readNum(p, 'min'), max: readNum(p, 'max'),
+        step: readNum(p, 'step'), unit: readStr(p, 'unit'),
+        integer: readBool(p, 'integer'),
       }
     : undefined
-  const evaluatedValue = evalProp(node, ctx, 'value')
+  const evaluatedValue = p['value']
   // Secret inputs never bind: the value stays local to this control and only flows into the action payload (#19).
-  const bind = secret ? undefined : evalProp(node, ctx, 'bind')
+  const bind = secret ? undefined : evalIn(node.props['bind'], ctx.scope)
   const pendingKey = useId()
   const controller = useControlController<string>({
     ctx, bind, value: typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue),
@@ -96,8 +96,9 @@ export function TextInputImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const [draft, setDraft] = useRemoteSyncedState(controller.committed, (a, b) => a === b)
   const [localError, setLocalError] = useState<string | undefined>(undefined)
   const errorId = `${pendingKey}-err`
-  const { gate, dialog } = useActionConfirm(ctx, node, jrCopy('confirmTitle', ctx.locale))
-  const action = node.props['action']
+  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: label, confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
+  const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
+  const action = descriptor.action
   const unit = numeric?.unit
   const messages = NUMBER_MESSAGES(ctx)
 
@@ -148,8 +149,8 @@ export function TextInputImpl({ node, ctx }: PrimitiveProps): ReactNode {
           <Input
             size="sm" className="flex-1" type={secret ? 'password' : inputType} value={draft}
             min={numeric?.min} max={numeric?.max} step={numeric?.step} inputMode={numeric !== undefined ? (numeric.integer ? 'numeric' : 'decimal') : undefined}
-            placeholder={secret && draft !== '' ? jrCopy('secretValuePlaceholder', ctx.locale) : propStr(node, ctx, 'placeholder')}
-            autoComplete="off" spellCheck={false} disabled={controller.readOnly || bool(evalProp(node, ctx, 'disabled')) || bool(evalProp(node, ctx, 'readOnly'))}
+            placeholder={secret && draft !== '' ? jrCopy('secretValuePlaceholder', ctx.locale) : readStr(p, 'placeholder')}
+            autoComplete="off" spellCheck={false} disabled={controller.readOnly || readBool(p, 'disabled') || readBool(p, 'readOnly')}
             aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined}
             onChange={(e) => { setDraft(e.target.value); if (localError !== undefined) setLocalError(undefined); if (controller.error !== undefined) controller.clearError() }}
             onKeyDown={(e) => {
@@ -172,25 +173,25 @@ export function TextInputImpl({ node, ctx }: PrimitiveProps): ReactNode {
   )
 }
 
-const numOrUndef = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
-
-export function SelectImpl({ node, ctx }: PrimitiveProps): ReactNode {
-  const evaluatedValue = evalProp(node, ctx, 'value')
-  const bind = evalProp(node, ctx, 'bind')
+export function SelectImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
+  const p = propsOf(node, ctx, resolved)
+  const evaluatedValue = p['value']
+  const bind = evalIn(node.props['bind'], ctx.scope)
   const pendingKey = useId()
   const controller = useControlController<string>({
     ctx, bind, value: typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue),
     areEqual: (a, b) => a === b, pendingKey,
   })
-  const { gate, dialog } = useActionConfirm(ctx, node, jrCopy('confirmTitle', ctx.locale))
-  const action = node.props['action']
+  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: readStr(p, 'label'), confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
+  const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
+  const action = descriptor.action
   const error = controller.error
   return (
     <>
-      <Field label={propStr(node, ctx, 'label') || undefined} hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
+      <Field label={readStr(p, 'label') || undefined} hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
         error={error !== undefined ? <InlineActionError ctx={ctx} message={error} onRetry={controller.retry} pending={controller.pending} /> : undefined}>
         <Select
-          size="sm" value={controller.shown} options={parseSpecOptions(evalProp(node, ctx, 'options'))}
+          size="sm" value={controller.shown} options={parseSpecOptions(p['options'])}
           disabled={controller.readOnly || controller.pending}
           onChange={(e) => {
             const next = e.target.value
@@ -205,17 +206,19 @@ export function SelectImpl({ node, ctx }: PrimitiveProps): ReactNode {
   )
 }
 
-export function SwitchImpl({ node, ctx }: PrimitiveProps): ReactNode {
-  const label = propStr(node, ctx, 'label')
-  const evaluated = evalProp(node, ctx, 'value')
-  const bind = evalProp(node, ctx, 'bind')
+export function SwitchImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
+  const p = propsOf(node, ctx, resolved)
+  const label = readStr(p, 'label')
+  const evaluated = p['value']
+  const bind = evalIn(node.props['bind'], ctx.scope)
   const pendingKey = useId()
   const controller = useControlController<boolean>({
     ctx, bind, value: typeof evaluated === 'boolean' ? evaluated : bool(evaluated),
     areEqual: (a, b) => a === b, pendingKey,
   })
-  const { gate, dialog } = useActionConfirm(ctx, node, jrCopy('confirmTitle', ctx.locale))
-  const action = node.props['action']
+  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: label, confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
+  const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
+  const action = descriptor.action
   return (
     <>
       <Switch
@@ -237,11 +240,12 @@ export function SwitchImpl({ node, ctx }: PrimitiveProps): ReactNode {
   )
 }
 
-export function CheckboxGroupImpl({ node, ctx }: PrimitiveProps): ReactNode {
-  const options = parseSpecOptions(evalProp(node, ctx, 'options'))
-  const evaluatedValue = evalProp(node, ctx, 'value')
-  const bind = evalProp(node, ctx, 'bind')
-  const submitMode = resolveCheckboxSubmitMode(node.props['submitOn'])
+export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
+  const p = propsOf(node, ctx, resolved)
+  const options = parseSpecOptions(p['options'])
+  const evaluatedValue = p['value']
+  const bind = evalIn(node.props['bind'], ctx.scope)
+  const submitMode = resolveCheckboxSubmitMode(p['submitOn'])
   // Memoize the committed set on a stable primitive key so the controller's `shown` keeps identity
   // across renders (a fresh Set per render would make the draft-sync effect loop forever).
   const remoteKey = Array.isArray(evaluatedValue) ? JSON.stringify([...new Set(evaluatedValue.map((v) => String(v)))].sort()) : '[]'
@@ -252,8 +256,9 @@ export function CheckboxGroupImpl({ node, ctx }: PrimitiveProps): ReactNode {
   })
   const [draft, setDraft] = useRemoteSyncedState<ReadonlySet<string>>(controller.shown, setsEqualReadOnly)
   const [applied, setApplied] = useState(false)
-  const { gate, dialog } = useActionConfirm(ctx, node, jrCopy('confirmTitle', ctx.locale))
-  const action = node.props['action']
+  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: readStr(p, 'label'), confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
+  const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
+  const action = descriptor.action
 
   // Re-sync the draft only when the committed *value* changes (SSE refresh / rollback), keyed by content.
   const committedKey = JSON.stringify([...controller.committed].sort())
@@ -282,7 +287,7 @@ export function CheckboxGroupImpl({ node, ctx }: PrimitiveProps): ReactNode {
 
   return (
     <>
-      <Field label={propStr(node, ctx, 'label') || undefined} htmlFor={false} hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
+      <Field label={readStr(p, 'label') || undefined} htmlFor={false} hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
         error={controller.error !== undefined ? <InlineActionError ctx={ctx} message={controller.error} onRetry={controller.retry} pending={controller.pending} /> : undefined}>
         <Stack gap="xs">
           {options.map((o) => (
@@ -308,22 +313,26 @@ export function CheckboxGroupImpl({ node, ctx }: PrimitiveProps): ReactNode {
   )
 }
 
-export function ButtonImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function ButtonImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
+  const p = propsOf(node, ctx, resolved)
   const pendingKey = useId()
-  const icon = propStr(node, ctx, 'icon')
   const pending = ctx.isPending(pendingKey)
   const readOnly = ctx.readOnly === true
-  const { gate, dialog } = useActionConfirm(ctx, node, propStr(node, ctx, 'label') || jrCopy('confirmTitle', ctx.locale))
+  const desc = resolveActionDescriptor(node.props, ctx.scope, {
+    fallbackLabel: tr(ctx, JR_COPY.buttonFallback),
+    confirmFallbackTitle: readStr(p, 'label') || jrCopy('confirmTitle', ctx.locale),
+  })
+  const { gate, dialog } = useActionConfirm(ctx, desc.confirm)
   return (
     <>
       <Button
-        variant={ownProp(BUTTON_VARIANTS, propStr(node, ctx, 'variant')) ?? 'secondary'}
-        size="sm" pending={pending} disabled={node.props['action'] === undefined || readOnly}
-        icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : icon || undefined}
+        variant={desc.variant}
+        size="sm" pending={pending} disabled={desc.action === undefined || readOnly || readBool(p, 'disabled')}
+        icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
         title={readOnly ? readOnlyTitle(ctx) : undefined}
-        onClick={() => gate(() => ctx.runAction(node.props['action'], ctx.scope, pendingKey))}
+        onClick={() => gate(() => ctx.runAction(desc.action, ctx.scope, pendingKey))}
       >
-        {str(evalIn(node.props['label'] ?? node.props['text'], ctx.scope), tr(ctx, JR_COPY.buttonFallback))}
+        {desc.label}
       </Button>
       {ctx.actionError?.(pendingKey) !== undefined && <InlineActionError ctx={ctx} message={ctx.actionError(pendingKey)!} onRetry={ctx.retryAction ? () => ctx.retryAction!(pendingKey) : undefined} pending={pending} />}
       {dialog}
@@ -332,50 +341,48 @@ export function ButtonImpl({ node, ctx }: PrimitiveProps): ReactNode {
 }
 
 export function ActionBarImpl({ node, ctx }: PrimitiveProps): ReactNode {
-  const actionsProp = node.props['actions']
-  const rawActions = typeof actionsProp === 'string' ? evalIn<unknown>(actionsProp, ctx.scope) : actionsProp
   const actionBarId = useId()
   const readOnly = ctx.readOnly === true
   const [confirmIdx, setConfirmIdx] = useState<number | undefined>(undefined)
-  const actions = Array.isArray(rawActions) ? rawActions.map(asPlainObject).filter((a): a is Record<string, unknown> => a !== null) : []
+  const actions = resolveActionList(node.props['actions'], ctx.scope, {
+    fallbackLabel: tr(ctx, JR_COPY.actionFallback),
+    confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale),
+  })
   if (actions.length === 0) {
     return <Stack direction="horizontal" gap="xs" wrap align="center">{ctx.renderChildren(node.children)}</Stack>
   }
-  const confirmed = actions[confirmIdx ?? -1]
-  const confirmCopy = confirmed !== undefined ? resolveDangerConfirm({ variant: confirmed['variant'], action: confirmed['action'], label: str(evalIn(confirmed['label'], ctx.scope)), confirm: confirmed['confirm'] }, jrCopy('confirmTitle', ctx.locale)) : undefined
+  const confirmed = confirmIdx !== undefined ? actions[confirmIdx] : undefined
   return (
     <>
       <Stack direction="horizontal" gap="xs" wrap align="center" className="jr-action-bar">
         {actions.map((a, i) => {
           const key = `${actionBarId}-${i}`
-          const icon = str(evalIn(a['icon'], ctx.scope))
-          const needsConfirm = resolveDangerConfirm({ variant: a['variant'], action: a['action'], label: str(evalIn(a['label'], ctx.scope)), confirm: a['confirm'] }, '') !== undefined
           return (
             <Button
               key={i} size="sm"
-              variant={ownProp(BUTTON_VARIANTS, str(evalIn(a['variant'], ctx.scope))) ?? 'secondary'}
-              pending={ctx.isPending(key)} disabled={readOnly} icon={ctx.isSucceeded?.(key) === true ? 'check' : icon || undefined}
+              variant={a.variant}
+              pending={ctx.isPending(key)} disabled={readOnly} icon={ctx.isSucceeded?.(key) === true ? 'check' : a.icon}
               title={readOnly ? readOnlyTitle(ctx) : undefined}
               onClick={() => {
-                if (needsConfirm) { setConfirmIdx(i); return }
-                ctx.runAction(a['action'], ctx.scope, key)
+                if (a.confirm !== undefined) { setConfirmIdx(i); return }
+                ctx.runAction(a.action, ctx.scope, key)
               }}
             >
-              {str(evalIn(a['label'], ctx.scope), tr(ctx, JR_COPY.actionFallback))}
+              {a.label}
             </Button>
           )
         })}
       </Stack>
       <ConfirmDialog
         open={confirmIdx !== undefined} onOpenChange={(open) => { if (!open) setConfirmIdx(undefined) }}
-        title={confirmCopy?.title ?? jrCopy('confirmTitle', ctx.locale)} description={confirmCopy?.description} danger
+        title={confirmed?.confirm?.title ?? jrCopy('confirmTitle', ctx.locale)} description={confirmed?.confirm?.description} danger
         confirmText={jrCopy('confirmOk', ctx.locale)} cancelText={jrCopy('confirmCancel', ctx.locale)}
         onConfirm={() => {
           const idx = confirmIdx
           setConfirmIdx(undefined)
           if (idx === undefined) return
           const a = actions[idx]
-          if (a !== undefined) ctx.runAction(a['action'], ctx.scope, `${actionBarId}-${idx}`)
+          if (a !== undefined) ctx.runAction(a.action, ctx.scope, `${actionBarId}-${idx}`)
         }}
       />
     </>
@@ -434,14 +441,15 @@ export function TabsImpl({ node, ctx }: PrimitiveProps): ReactNode {
   )
 }
 
-export function SlotImpl({ node, ctx }: PrimitiveProps): ReactNode {
-  const name = propStr(node, ctx, 'name')
+export function SlotImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
+  const p = propsOf(node, ctx, resolved)
+  const name = readStr(p, 'name')
   if (!name) return <Callout tone="warn"><span>{tr(ctx, JR_COPY.slotMissingName)}</span></Callout>
   if (ctx.pluginId === undefined) return <Callout tone="warn"><span>{tr(ctx, JR_COPY.slotNoHost)}</span></Callout>
   return (
     <PluginSlot
       name={name}
-      mode={propStr(node, ctx, 'mode', 'list') === 'single' ? 'single' : 'list'}
+      mode={readStr(p, 'mode', 'list') === 'single' ? 'single' : 'list'}
       fallback={node.children.length > 0 ? <>{ctx.renderChildren(node.children)}</> : undefined}
       slotProps={{ ...(ctx.scope['$data'] as Record<string, unknown> | undefined) }}
       conversationId={ctx.conversationId}

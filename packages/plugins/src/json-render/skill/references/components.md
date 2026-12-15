@@ -87,6 +87,69 @@ The legend renders interactive series toggle buttons (`aria-pressed`) that hide/
 
 `format` on `MetricCard`, `Table` columns/summary, charts, and `data:export` columns is one closed set served by one implementation (`SPEC_VALUE_FORMATS`): `text | number | integer | currency | percent | date | datetime | bytes | duration | compact`, with optional `decimals` (0..6), `prefix`/`suffix` (plain text around the number, never interpreted), and `currency` (`unit` is an alias) -- an ISO 4217 code prints `USD 1,234.00`, any other string is used verbatim as a leading symbol; by default the symbol follows the locale (`$` / `¥`). Rules: `percent` takes a fraction (`0.42` -> `42.0%`; a string that already ends in `%` is recognized as-is); `number` groups thousands with 2 decimals by default (`128` -> `128.00`; use `integer` or `decimals: 0` for whole numbers); `currency` never compresses large amounts; `date` accepts epoch ms, ISO strings, or `YYYY-MM-DD` (local midnight) and formats per locale; `datetime` adds `HH:mm`; `bytes`/`duration` share the host's `formatBytes`/`formatDurationMs`. Missing or invalid input renders the placeholder `--` (`text` renders an empty string), never `NaN` or `Invalid Date`.
 
-## Spec limits (validator + renderer share one budget)
+<!-- BEGIN GENERATED CONTRACT -->
+## Generated Contract Reference (29 primitives, 6 actions)
 
-`MAX_SPEC_DEPTH = 32` (Tabs/Accordion subtrees count), `MAX_SPEC_NODES = 1000`, `MAX_FLAT_ELEMENTS = 1000`, `MAX_LIST_ITEMS = 500` (options/items/actions), `MAX_SCHEMA_FIELDS = 64`, `MAX_STRING_CHARS = 20000`, `MAX_MARKDOWN_CHARS = 50000`, `MAX_PATH_SEGMENTS = 16`, `MAX_SPEC_BYTES = 524288` (512 KiB of raw JSON); condition/aggregate expressions: `MAX_EXPR_DEPTH = 8`, `MAX_EXPR_NODES = 128`, `MAX_AGGREGATE_ROWS = 20000`; export: `MAX_EXPORT_CELLS = 200000`, `MAX_EXPORT_CELL_LENGTH = 10000`, `MAX_EXPORT_BYTES = 4194304` (4 MiB). Exceeding a limit produces an explicit issue, callout, or export error, never a silent cut.
+Common props on every primitive: `visible?` (condition), `density?` (compact|comfortable).
+
+### Layout (5)
+
+- `Stack`: `direction?` (vertical|horizontal), `gap?` (number|expr), `wrap?` (boolean|expr), `align?` (start|center|end|stretch), `justify?` (start|center|end|between); children optional
+- `Card`: `title?` (string|expr|computed), `subtitle?` (string|expr|computed); children optional
+- `Accordion`: `title` (string|expr), `defaultOpen?` (boolean|expr); children optional
+- `Slot`: `name` (string), `mode?` (list|single); children optional
+- `Tabs`: `tabs` (array|expr)
+
+### Display (9)
+
+- `Text`: `text` (string|number|boolean|expr|computed), `variant?` (body|title|muted|mono), `lineClamp?` (integer, 1..20)
+- `Badge`: `text` (string|number|boolean|expr|computed), `tone?` (neutral|accent|ok|warn|err), `icon?` (string)
+- `Markdown`: `text` (string|expr|computed)
+- `MetricGrid`: `cols?` (integer, 1..6); children required
+- `MetricCard`: `label?` (string|expr|computed), `value` (string|number|boolean|expr|computed), `hint?` (string|expr|computed), `tone?` (accent|ok|warn|err), `format?` (text|number|integer|currency|percent|date|datetime|bytes|duration|compact), `decimals?` (integer, 0..6), `prefix?` (string), `suffix?` (string)
+- `KeyValueList`: `items` (array|expr|computed)
+- `Callout`: `tone?` (info|warn|err|ok), `title?` (string|expr|computed), `text?` (string|expr|computed); children optional
+- `Steps`: `items` (array|expr|computed)
+- `BarList`: `items` (array|expr|computed)
+
+### Forms & Interaction (7)
+
+- `TextInput`: `label?` (string|expr), `placeholder?` (string), `value?` (expr), `secret?` (boolean), `bind?` (string), `inputType?` (text|number), `min?` (number|expr), `max?` (number|expr), `step?` (number, >0), `unit?` (string), `integer?` (boolean), `action?` (action), `disabled?` (boolean|expr), `readOnly?` (boolean|expr)
+- `Select`: `label?` (string|expr), `value?` (expr), `options` (array|expr), `action?` (action), `bind?` (string), `placeholder?` (string), `disabled?` (boolean|expr)
+- `Switch`: `label?` (string|expr), `value?` (boolean|expr), `action?` (action), `bind?` (string), `disabled?` (boolean|expr)
+- `CheckboxGroup`: `label?` (string|expr), `value?` (expr), `options` (array|expr), `action?` (action), `bind?` (string), `submitOn?` (change|submit), `disabled?` (boolean|expr)
+- `SchemaForm`: `schema` (object|expr), `title?` (string), `description?` (string), `initialValues?` (expr), `submitLabel?` (string), `browseNodeId?` (string), `action?` (action), `bind?` (string)
+- `Button`: `label` (string|expr), `icon?` (string), `variant?` (primary|secondary|danger|ghost), `action` (action), `confirm?` (string), `disabled?` (boolean|expr), `pendingText?` (string)
+- `ActionBar`: `actions?` (array|expr); children optional
+
+### Data (1)
+
+- `Table`: `columns?` (array), `rows` (array|expr|computed), `rowKey?` (string), `empty?` (string|expr|computed), `loading?` (boolean|expr), `dense?` (boolean|expr), `title?` (string|expr|computed), `sortable?` (boolean|expr), `defaultSort?` (object), `searchable?` (boolean|expr), `searchKeys?` (array), `searchPlaceholder?` (string), `filters?` (array), `filter?` (object), `onFilterChange?` (action, local-only), `selectable?` (boolean|expr), `selectAllLabel?` (string), `selectedKeys?` (expr), `onSelectionChange?` (action, local-only), `batchActions?` (array), `rowActions?` (array), `pagination?` (boolean|object), `summary?` (array), `expandable?` (boolean|object), `exportable?` (boolean|array), `maxHeight?` (number|expr)
+
+### Charts (7)
+
+- `LineChart`: `data` (array|expr|computed), `x` (string), `series?` (array), `yMin?` (number|expr|computed), `yMax?` (number|expr|computed), `height?` (integer, 120..320), `showDots?` (boolean|expr), `showArea?` (boolean|expr), `format?` (text|number|integer|currency|percent|date|datetime|bytes|duration|compact), `onSelect?` (action), `title?` (string|expr|computed)
+- `BarChart`: `data` (array|expr|computed), `x` (string), `series?` (array), `layout?` (auto|vertical|horizontal), `stacked?` (boolean|expr), `yMax?` (number|expr|computed), `height?` (integer, 120..320), `format?` (text|number|integer|currency|percent|date|datetime|bytes|duration|compact), `onSelect?` (action), `title?` (string|expr|computed)
+- `DonutChart`: `data` (array|expr|computed), `label` (string), `value` (string), `innerLabel?` (string|expr|computed), `innerValue?` (string|number|boolean|expr|computed), `size?` (integer, 96..200), `format?` (text|number|integer|currency|percent|date|datetime|bytes|duration|compact), `onSelect?` (action), `title?` (string|expr|computed)
+- `Sparkline`: `data` (array|expr|computed), `value?` (string), `tone?` (accent|ok|warn|err), `width?` (integer, 60..200), `height?` (integer, 20..60), `compare?` (number|expr|computed)
+- `Progress`: `value` (number|expr|computed), `max?` (number|expr|computed), `tone?` (accent|ok|warn|err), `label?` (string|expr|computed), `showValue?` (boolean|expr), `striped?` (boolean|expr), `segments?` (array|expr|computed)
+- `Heatmap`: `data` (array|expr|computed), `x` (string), `y` (string), `value` (string), `colorScale?` (sequential|diverging), `cellSize?` (integer, 10..32), `format?` (text|number|integer|currency|percent|date|datetime|bytes|duration|compact), `onSelect?` (action), `title?` (string|expr|computed)
+- `Trend`: `value` (number|expr|computed), `baseline` (number|expr|computed), `tone?` (auto|accent|ok|warn|err), `invert?` (boolean|expr), `decimals?` (integer, 0..6), `label?` (string|expr|computed), `showDelta?` (boolean|expr)
+
+### Action Directives (6)
+
+- `helmx:action`: `pluginId?`, `actionId`, `input?`, `resultKey?`, `secret?`
+- `helmx:open`: `target`, `split?`, `secret?`
+- `helmx:send`: `target?`, `text`, `whenBusy?`, `secret?`
+- `state:set`: `key`, `value`, `secret?`
+- `state:reset`: `key?`, `secret?`
+- `data:export`: `data`, `format`, `filename?`, `title?`, `columns?`, `secret?`
+
+### Shared Formats
+
+`text | number | integer | currency | percent | date | datetime | bytes | duration | compact`
+
+### Spec Limits (validator + renderer single budget)
+
+`MAX_SPEC_DEPTH = 32`, `MAX_SPEC_NODES = 1000`, `MAX_FLAT_ELEMENTS = 1000`, `MAX_TABLE_ROWS = 500`, `MAX_TABLE_COLUMNS = 32`, `MAX_CELL_CHARS = 2000`, `MAX_CHART_POINTS = 500`, `MAX_CHART_SERIES = 12`, `MAX_HEATMAP_CELLS = 960`, `MAX_STRING_CHARS = 20000`, `MAX_MARKDOWN_CHARS = 50000`, `MAX_LIST_ITEMS = 500`, `MAX_SCHEMA_FIELDS = 64`, `MAX_BATCH_ACTIONS = 8`, `MAX_EXPAND_FIELDS = 24`, `MAX_FILTER_ENUM_VALUES = 50`, `MAX_PAGE_SIZE = 200`, `MAX_PATH_SEGMENTS = 16`, `MAX_SPEC_BYTES = 524288`, `MAX_EXPR_DEPTH = 8`, `MAX_EXPR_NODES = 128`, `MAX_AGGREGATE_ROWS = 20000`, `MAX_EXPORT_CELLS = 200000`, `MAX_EXPORT_CELL_LENGTH = 10000`, `MAX_EXPORT_BYTES = 4194304`
+<!-- END GENERATED CONTRACT -->

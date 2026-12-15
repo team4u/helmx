@@ -6,8 +6,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Tooltip, resolveLocalizedText, type LocalizedText } from '@helmx/ui'
 import type { EvalScope } from './evaluator.ts'
-import { evaluateComputedValue } from './data-expr.ts'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
+import { evalPropByContract } from './prop-resolver.ts'
 import { str, type SpecRenderContext } from './primitive-context.ts'
 import { clampNumber, isChartFormat, readChartTone, type ChartFormat, type ChartLocale, type ChartRecord, type ChartSeries, type ChartTone } from './chart-model.ts'
 import { formatChartValue, formatGroupedNumber } from './data-format.ts'
@@ -64,7 +64,7 @@ export const legendToggleEnabled = (ctx: SpecRenderContext): boolean => ctx.read
 /* ------------------------------------------------------------------ prop readers */
 
 export const evalChartProp = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string): unknown =>
-  evaluateComputedValue(node.props[key], ctx.scope)
+  evalPropByContract(node.component, key, node.props[key], ctx.scope)
 
 export const propField = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string): string =>
   str(evalChartProp(node, ctx, key)).trim()

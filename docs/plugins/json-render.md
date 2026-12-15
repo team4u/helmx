@@ -250,9 +250,10 @@
 
 前端扩展：`ctx.ui.markdownCodeBlock({ id: 'json-cards', languages: ['ui', 'json-render'], client: ... })`（组件 `JsonRenderCodeBlock`）与 `ctx.ui.workbenchPanel`（「JSON 卡片」工作台面板）。
 
-## 配置、数据边界与停用语义
+## 配置、数据边界、L1 演进红线与停用语义
 
 - **无配置与无后端持久状态**：不声明 `ctx.configSchema`、`ctx.doc` 或 `ctx.kv`；渲染、求值与状态全部在浏览器端完成，动作经宿主受控上下文代理。固定卡片是浏览器本地视图态（`usePersistedState`，`conv:<id>` 作用域），不是业务数据。
+- **L1 边界与单真源收敛**：本插件定位为**对话内 L1 轻量临时卡片**——**冻结 DSL 语法与重组件能力**（不扩充 `repeat` 循环、多步动作链、Watcher、自定义表达式算子或 BI 级图表/表格交互）；需要持久业务状态、复杂交互或专属屏幕时一律走 L2 `client.tsx` 插件。所有 29 个原语 Props、动作指令、格式枚举与资源预算以 `spec-contract.ts` + `data-contract.ts` 为**唯一真源**，同时驱动：① 服务端/客户端 `validate_spec`；② 客户端 `prop-resolver.ts` 渲染期求值与统一动作/确认门控；③ `skill-contract-gen.ts` 自动生成的 `generative-ui` 技能参考段（由 `json-render-examples.test.ts` 锁定零漂移）。
 - **失败与流式语义**：流式未闭合显示只读占位；闭合后若遇未知组件、循环引用、超限或非法动作字段，在卡片内或通知栏给出显式诊断，绝不静默留空。
 - **停用语义**：停用后 `generative-ui` 技能、`validate_spec` 动作与工作台面板立即消失（下一回合模型不再看到该技能，显式 `load_skill` 返回 `403 skill_not_available`），消息中的 ```` ```ui ```` / ```` ```json-render ```` 平滑回退为普通代码块，不留幻影提示词。
 
@@ -261,8 +262,8 @@
 | 模块 | 路径 |
 | :--- | :--- |
 | 插件入口（代码块注册、工作台、`validate_spec` 与技能自举） | `packages/plugins/src/json-render.ts` |
-| 共享校验契约与 Spec 规范化 | `packages/plugins/src/json-render/client/spec-normalize.ts` 及同目录纯 TS 契约模块 |
-| 卡片运行时与渲染上下文 | `json-render/client/primitive-context.ts`、`card-runtime.ts`、`card-view.tsx`、`spec-action.ts`、`evaluator.ts` |
+| 单真源契约、规则校验与 Skill 契约段生成 | `packages/plugins/src/json-render/spec-contract.ts`、`data-contract.ts`、`skill-contract-gen.ts`、`client/spec-normalize.ts` |
+| 卡片运行时、契约驱动求值与渲染上下文 | `json-render/client/prop-resolver.ts`、`primitive-context.ts`、`card-runtime.ts`、`card-view.tsx`、`spec-action.ts`、`evaluator.ts` |
 | 原语、表格与图表 | `json-render/client/primitives-*.tsx`、`primitive-schema-form.tsx`、`spec-primitives.tsx`、`table*.ts(x)`、`chart*.ts(x)` |
 | 流式渐进与工作台壳 | `json-render/client/stream*.ts(x)`、`card-shell.tsx`、`workspace/` |
 | 受管技能与参考文档 | `packages/plugins/src/json-render/skill/`（`SKILL.md`、`references/*.md`） |

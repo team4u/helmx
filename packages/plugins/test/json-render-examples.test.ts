@@ -10,7 +10,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { test } from 'vitest'
 import { fileURLToPath } from 'node:url'
-import { SPEC_COMPONENT_NAMES, SPEC_LIMITS, validateSpec } from '../src/json-render/spec-contract.js'
+import { SPEC_ACTION_TYPES, SPEC_COMPONENT_NAMES, SPEC_FORMATS, SPEC_LIMITS, validateSpec } from '../src/json-render/spec-contract.js'
+import { injectContractReference, renderContractReferenceSection } from '../src/json-render/skill-contract-gen.js'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -91,14 +92,23 @@ test('示例集合覆盖全部已注册的聊天可用组件（Slot 仅插件视
   assert.deepEqual(missing, [], `registered components without any documented example: ${missing.join(', ')}`)
 })
 
-test('components.md 写明的限额与校验器常量一致', () => {
+test('components.md 自动生成契约段与 spec-contract.ts 单真源零漂移', () => {
   const components = read(`${SKILL_DIR}/references/components.md`)
+  assert.equal(
+    components,
+    injectContractReference(components),
+    'references/components.md generated contract block is out of sync with spec-contract.ts; regenerate via injectContractReference()',
+  )
+  const generated = renderContractReferenceSection()
+  for (const name of SPEC_COMPONENT_NAMES) assert.ok(generated.includes(`\`${name}\``), `generated block missing component ${name}`)
+  for (const action of SPEC_ACTION_TYPES) assert.ok(generated.includes(`\`${action}\``), `generated block missing action ${action}`)
+  for (const fmt of SPEC_FORMATS) assert.ok(generated.includes(fmt), `generated block missing format ${fmt}`)
   for (const [label, value] of [
     ['MAX_TABLE_ROWS', SPEC_LIMITS.maxTableRows],
     ['MAX_TABLE_COLUMNS', SPEC_LIMITS.maxTableColumns],
     ['MAX_CHART_POINTS', SPEC_LIMITS.maxChartPoints],
     ['MAX_CHART_SERIES', SPEC_LIMITS.maxChartSeries],
-    ['MAX_FILTER_ENUM_VALUES', 50],
+    ['MAX_FILTER_ENUM_VALUES', SPEC_LIMITS.maxFilterEnumValues],
   ] as const) {
     assert.match(components, new RegExp(`${label} = ${value}\\b`), `components.md must state ${label} = ${value}`)
   }

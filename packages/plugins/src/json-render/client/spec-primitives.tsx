@@ -4,6 +4,7 @@ import { Callout } from '@helmx/ui'
 import { jrTr, jsonRenderUnknownComponent } from './copy.ts'
 import { isDegradedNode, type NormalizedSpecNode } from './spec-normalize.ts'
 import { useVisibleResult } from './use-control-controller.ts'
+import { resolveComponentProps } from './prop-resolver.ts'
 import type { SpecRenderContext } from './primitive-context.ts'
 import {
   AccordionImpl, BadgeImpl, BarListImpl, CalloutImpl, CardImpl, KeyValueListImpl,
@@ -21,7 +22,7 @@ import {
 
 export type { SpecRenderContext }
 
-interface SpecImplProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
+interface SpecImplProps { node: NormalizedSpecNode; ctx: SpecRenderContext; resolved?: Record<string, unknown> }
 
 /** Table-driven component registry guarded by `Object.hasOwn` so prototype keys degrade safely. */
 const SPEC_IMPLS: Readonly<Record<string, ComponentType<SpecImplProps>>> = {
@@ -32,6 +33,12 @@ const SPEC_IMPLS: Readonly<Record<string, ComponentType<SpecImplProps>>> = {
   Button: ButtonImpl, ActionBar: ActionBarImpl, Tabs: TabsImpl, Slot: SlotImpl, SchemaForm: SchemaFormImpl,
   LineChart: LineChartImpl, BarChart: BarChartImpl, DonutChart: DonutChartImpl, Sparkline: SparklineImpl,
   Progress: ProgressImpl, Heatmap: HeatmapImpl, Trend: TrendImpl,
+}
+
+/** Resolve props inside the per-node error boundary so a throwing computed expression degrades only this node. */
+function SpecResolvedNode({ Impl, node, ctx }: { Impl: ComponentType<SpecImplProps>; node: NormalizedSpecNode; ctx: SpecRenderContext }): ReactNode {
+  const resolved = resolveComponentProps(node.component, node.props, ctx.scope)
+  return <Impl node={node} ctx={ctx} resolved={resolved} />
 }
 
 
@@ -89,7 +96,7 @@ function SpecNodeView({ node, ctx }: SpecImplProps): ReactNode {
     return <Callout tone="warn"><span>{jsonRenderUnknownComponent(node.component, ctx.locale)}</span></Callout>
   }
   const Impl = SPEC_IMPLS[node.component]!
-  return <SpecNodeBoundary locale={ctx.locale}><Impl node={node} ctx={ctx} /></SpecNodeBoundary>
+  return <SpecNodeBoundary locale={ctx.locale}><SpecResolvedNode Impl={Impl} node={node} ctx={ctx} /></SpecNodeBoundary>
 }
 
 export function SpecNodeList({ nodes, ctx }: { nodes: NormalizedSpecNode[]; ctx: SpecRenderContext }): ReactNode {

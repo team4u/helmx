@@ -9,6 +9,7 @@ import {
   validateSpec,
   type SpecIssue,
 } from './json-render/spec-contract.js'
+import { injectContractReference } from './json-render/skill-contract-gen.js'
 
 const JSON_RENDER_PLUGIN_ID = 'builtin:json-render'
 export const JSON_RENDER_VALIDATE_ACTION_ID = 'validate_spec' as const
@@ -132,14 +133,18 @@ export function createJsonRenderPlugin(): PluginDefinition {
       ctx.service({
         id: 'generative-ui-skill',
         async start() {
-          await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
+          const asset = loadManagedSkillAsset({
             pluginId: JSON_RENDER_PLUGIN_ID,
             skillId: 'generative-ui',
             relativeDir: 'json-render/skill',
             missingErrorCode: 'json_render_skill_missing',
             // 新旧同源：components/state-and-actions/examples 为主契约；primitives/actions 保留为索引，避免改坏既有调用者（#19）。
             references: ['components.md', 'state-and-actions.md', 'examples.md', 'primitives.md', 'actions.md'],
-          }))
+          })
+          if (asset.references?.['components.md'] !== undefined) {
+            asset.references['components.md'] = injectContractReference(asset.references['components.md'])
+          }
+          await ctx.host.skills.ensureSkill(asset)
         },
         async stop() {},
       })

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { evaluateSpecValue, parseExpressionSegments, type EvalScope } from '../src/json-render/client/evaluator.js'
+import { resolveActionDescriptor, resolveActionList, resolveComponentProps } from '../src/json-render/client/prop-resolver.js'
 
 const sampleScope: EvalScope = {
   $docs: {
@@ -83,4 +84,60 @@ test('evaluator: 内嵌模板字符串执行插值拼接并支持 .length', () =
 
   const reportSummary = evaluateSpecValue<string>('{$data.entry.data.meta.summary}', sampleScope)
   assert.equal(reportSummary, '修复已完成')
+})
+
+test('prop-resolver: 按 SPEC_COMPONENTS 驱动 computed/expr 求值并保留延迟动作模板', () => {
+  const scope: EvalScope = {
+    $data: { budget: 100, spent: 35, title: 'Q4' },
+    $state: { active: true },
+  }
+  const metric = resolveComponentProps('MetricCard', {
+    label: 'Remaining {$data.title}',
+    value: { op: 'sub', args: [{ $ref: '$data.budget' }, { $ref: '$data.spent' }] },
+    tone: 'ok',
+  }, scope)
+  assert.equal(metric['label'], 'Remaining Q4')
+  assert.equal(metric['value'], 65)
+  assert.equal(metric['tone'], 'ok')
+
+  const rawAction = { type: 'helmx:send', text: 'val={$value}' }
+  const btn = resolveComponentProps('Button', {
+    label: '{$data.title}',
+    disabled: '{$state.active}',
+    action: rawAction,
+    visible: { op: 'eq', left: { $ref: '$state.active' }, right: true },
+  }, scope)
+  assert.equal(btn['label'], 'Q4')
+  assert.equal(btn['disabled'], true)
+  // 动作指令与 visible 条件必须原样透传，不能在渲染期提前破坏模板
+  assert.strictEqual(btn['action'], rawAction)
+  assert.deepEqual(btn['visible'], { op: 'eq', left: { $ref: '$state.active' }, right: true })
+})
+
+test('prop-resolver: resolveActionDescriptor / resolveActionList 统一 confirm、variant/tone 与 visible 过滤', () => {
+  const scope: EvalScope = { $row: { name: 'api', dangerous: true } }
+  const rowDesc = resolveActionDescriptor(
+    { label: 'Drop {$row.name}', tone: 'err', confirm: 'Confirm drop {$row.name}?', action: { type: 'helmx:send', text: 'drop' } },
+    scope,
+    { fallbackLabel: 'Action', confirmFallbackTitle: 'Confirm', allowToneAlias: true },
+  )
+  assert.equal(rowDesc.label, 'Drop api')
+  assert.equal(rowDesc.variant, 'danger')
+  assert.deepEqual(rowDesc.confirm, { title: 'Confirm', description: 'Confirm drop api?' })
+  assert.equal(rowDesc.visible, true)
+
+  const list = resolveActionList(
+    [
+      { label: 'Keep', variant: 'primary', action: { type: 'helmx:send', text: 'keep' } },
+      { label: 'Hidden', visible: false, action: { type: 'helmx:send', text: 'nope' } },
+      { label: 'Danger', variant: 'danger', action: { type: 'helmx:send', text: 'del' } },
+    ],
+    scope,
+    { fallbackLabel: 'Action', confirmFallbackTitle: 'Confirm' },
+  )
+  assert.equal(list.length, 2)
+  assert.equal(list[0]?.label, 'Keep')
+  assert.equal(list[0]?.confirm, undefined)
+  assert.equal(list[1]?.label, 'Danger')
+  assert.deepEqual(list[1]?.confirm, { title: 'Confirm' })
 })

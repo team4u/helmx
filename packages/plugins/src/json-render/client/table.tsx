@@ -7,15 +7,15 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge, BatchBar, Button, Callout, Checkbox, ConfirmDialog, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot, DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, Input, KvGrid, LoadingState, SearchBox, Select, copyToClipboard,
-  type BadgeTone, type ButtonVariant,
+  type BadgeTone,
 } from '@helmx/ui'
 import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
 import { evaluateComputedValue } from './data-expr.ts'
 import { JR_COPY, jrCopy, jrTr } from './copy.ts'
 import { InlineActionError, readOnlyTitle } from './control-feedback.tsx'
-import { resolveDangerConfirm } from './control-model.ts'
+import { resolveActionDescriptor } from './prop-resolver.ts'
 import { normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
-import { asPlainObject, bool, evalIn, ownProp, propStr, str, tr, type SpecRenderContext } from './primitive-context.ts'
+import { asPlainObject, bool, propStr, str, tr, type SpecRenderContext } from './primitive-context.ts'
 import { formatSpecValue } from './data-format.ts'
 import {
   DEFAULT_PAGE_SIZE, MAX_BATCH_ACTIONS, MAX_EXPAND_FIELDS, computeSummary, compareCellValues,
@@ -29,10 +29,6 @@ import './table.css'
 interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
 type Row = Record<string, unknown>
 
-const ROW_ACTION_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
-  primary: 'primary', secondary: 'secondary', danger: 'danger', err: 'danger', accent: 'primary', ghost: 'ghost',
-}
-const BATCH_VARIANTS: Readonly<Record<string, ButtonVariant>> = { primary: 'primary', secondary: 'secondary', danger: 'danger', ghost: 'ghost' }
 const LOCAL_DIRECTIVE_TYPES = new Set(['state:set', 'state:reset'])
 
 export const TABLE_COPY = {
@@ -374,9 +370,8 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   // descriptor (`rowActions[].confirm` / `batchActions[].confirm`, spec-contract.ts) or inside the directive —
   // the shared model resolves `input.confirm ?? action.confirm ?? action.dangerConfirm` (02a85be1d).
   const [confirmState, setConfirmState] = useState<{ title: string; description?: string; run: () => void } | null>(null)
-  const gateDanger = (input: { variant?: unknown; action?: unknown; label?: string; confirm?: unknown }, fallbackTitle: string, run: () => void): void => {
+  const gateDanger = (confirm: { title: string; description?: string } | undefined, run: () => void): void => {
     if (readOnly) return
-    const confirm = resolveDangerConfirm(input, fallbackTitle)
     if (confirm === undefined) { run(); return }
     setConfirmState({ title: confirm.title, description: confirm.description, run })
   }
@@ -683,17 +678,22 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
                           <div className="jr-row-actions">
                             {rowActions.slice(0, rowActionsExpanded ? rowActions.length : 3).map((ra, k) => {
                               const pendingKey = `${tableId}-e${feedbackEpoch}-row-${key}-${k}`
-                              const label = str(evalIn(ra['label'], rowScope), tr(copyCtx, JR_COPY.actionFallback))
+                              const desc = resolveActionDescriptor(ra, rowScope, {
+                                fallbackLabel: tr(copyCtx, JR_COPY.actionFallback),
+                                confirmFallbackTitle: jrCopy('confirmTitle', locale),
+                                allowToneAlias: true,
+                              })
+                              if (!desc.visible) return null
                               const error = ctx.actionError?.(pendingKey)
                               return (
                                 <span key={k} className="jr-row-action">
                                   <Button
-                                    size="xs" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : undefined}
-                                    variant={ownProp(ROW_ACTION_VARIANTS, str(evalIn(ra['tone'], rowScope))) ?? 'secondary'}
-                                    onClick={() => gateDanger({ variant: ra['variant'] ?? ra['tone'], action: ra['action'], label, confirm: ra['confirm'] ?? ra['dangerConfirm'] }, jrCopy('confirmTitle', locale), () => ctx.runAction(ra['action'], rowScope, pendingKey))}
-                                    title={label}
+                                    size="xs" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
+                                    variant={desc.variant}
+                                    onClick={() => gateDanger(desc.confirm, () => ctx.runAction(desc.action, rowScope, pendingKey))}
+                                    title={desc.label}
                                   >
-                                    {label}
+                                    {desc.label}
                                   </Button>
                                   {error !== undefined && (
                                     <InlineActionError message={error} ctx={copyCtx} pending={ctx.isPending(pendingKey)} onRetry={readOnly || ctx.retryAction === undefined ? undefined : () => ctx.retryAction?.(pendingKey)} />
@@ -754,14 +754,18 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
                 const pendingKey = `${tableId}-batch-${i}`
                 const selectedRows = rows.filter((_, idx) => selected.has(keys[idx]!))
                 const scope: EvalScope = { ...ctx.scope, $selection: { keys: [...selected], rows: selectedRows }, $rows: selectedRows }
-                const label = str(evalIn(a['label'], scope), tr(copyCtx, JR_COPY.actionFallback))
+                const desc = resolveActionDescriptor(a, scope, {
+                  fallbackLabel: tr(copyCtx, JR_COPY.actionFallback),
+                  confirmFallbackTitle: jrCopy('confirmTitle', locale),
+                })
+                if (!desc.visible) return null
                 return (
                   <Button
-                    key={i} size="sm" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : str(evalIn(a['icon'], scope)) || undefined}
-                    variant={ownProp(BATCH_VARIANTS, str(evalIn(a['variant'], scope))) ?? 'secondary'}
-                    onClick={() => gateDanger({ variant: a['variant'], action: a['action'], label, confirm: a['confirm'] ?? a['dangerConfirm'] }, jrCopy('confirmTitle', locale), () => ctx.runAction(a['action'], scope, pendingKey))}
+                    key={i} size="sm" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
+                    variant={desc.variant}
+                    onClick={() => gateDanger(desc.confirm, () => ctx.runAction(desc.action, scope, pendingKey))}
                   >
-                    {label}
+                    {desc.label}
                   </Button>
                 )
               })}
