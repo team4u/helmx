@@ -14,7 +14,7 @@ import { ensureHappyDom } from '@helmx/test-kit/dom'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import type { UiStateStorageLike } from '@helmx/ui'
 import {
-  computeCardId, derivePinnedTitle, isPinnedCardEntry, isSecretParamKey, parsePersistedPinnedCards, pickPinnableParams,
+  collectBindKeys, computeCardId, derivePinnedTitle, isPinnedCardEntry, isSecretParamKey, parsePersistedPinnedCards, pickPinnableParams,
   pinnedCardsByteSize, pinnedCardsEqual, removePinnedCard, upsertPinnedCard, PINNED_CARDS_MAX_BYTES, PINNED_CARDS_MAX_ENTRIES,
   type PinnedCardEntry,
 } from '../src/json-render/client/workspace/pinned-model.js'
@@ -86,6 +86,24 @@ test('parsePersistedPinnedCards drops malformed entries, re-sanitises params, ca
   assert.equal(rePinned.length, PINNED_CARDS_MAX_ENTRIES)
   assert.deepEqual(removePinnedCard(rePinned, rePinned[0]!.id).length, PINNED_CARDS_MAX_ENTRIES - 1, 'remove is pure')
   assert.equal(isPinnedCardEntry({ id: 'x', title: 't', code: '{}', params: {}, createdAt: 1, conversationId: 0 }), false)
+})
+
+test('collectBindKeys gathers only safe bind keys; pickPinnableParams with bindKeys drops derived state', () => {
+  const root = {
+    props: { bind: 'region' },
+    children: [
+      { props: { bind: '__proto__' }, children: [] },
+      { props: { bind: 'bad key' }, children: [] },
+      { props: { bind: 'target-dir' }, children: [{ props: { bind: 'nested' }, children: [] }] },
+      { props: { value: 'x' }, children: [] },
+    ],
+  }
+  assert.deepEqual([...collectBindKeys(root)].sort(), ['nested', 'region', 'target-dir'])
+  assert.equal(collectBindKeys(null).size, 0)
+  const state = { region: 'west', env: 'prod', apiKey: 'sk-live-xxxxxxxxxx', nested: true, 'target-dir': '/srv' }
+  assert.deepEqual(pickPinnableParams(state, collectBindKeys(root)), { region: 'west', nested: true, 'target-dir': '/srv' })
+  // Without a whitelist (re-sanitising stored entries) every safe non-secret scalar survives.
+  assert.deepEqual(pickPinnableParams(state), { region: 'west', env: 'prod', nested: true, 'target-dir': '/srv' })
 })
 
 test('upsert respects the storage byte budget without letting one huge card evict the workspace; equality compares params', () => {
@@ -294,20 +312,25 @@ test('refresh: button appears only for a root refresh directive (helmx:action + 
   assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') === null, 'send-based refresh is rejected (#38): no button')
 })
 
-test('pin captures only user-bound $state parameters reported by the runtime (state:set), never $result or $data', async (t) => {
+test('pin persists only $state keys the spec binds to a control; state:set derivations, secrets, $data and $result never persist', async (t) => {
   const local = makeMemoryStorage()
   const uiStore = new HelmxUi.UiStateStore({ localStorage: local, sessionStorage: makeMemoryStorage(), autoBindUnload: false })
   const { container, root } = mountRoot(t)
+  // `region` is bound to a control (reusable parameter); `env` is only ever written by a state:set
+  // derivation from $row/$category, so it is runtime state, not a user-authored parameter (#111-1).
   const code = JSON.stringify({
     component: 'Stack', title: 'Params card',
-    state: { env: 'dev', apiKey: 'sk-live-xxxxxxxxxx' },
+    state: { region: 'all', env: 'dev', apiKey: 'sk-live-xxxxxxxxxx' },
     data: { rows: [1, 2, 3] },
     result: { quota: { total: 9 } },
-    children: [{ component: 'Button', label: 'Prod', action: { type: 'state:set', key: 'env', value: 'prod' } }],
+    children: [
+      { component: 'Select', label: 'Region', bind: 'region', options: [{ label: 'All', value: 'all' }, { label: 'West', value: 'west' }] },
+      { component: 'Button', label: 'Pick', action: { type: 'state:set', key: 'env', value: 'prod' } },
+    ],
   })
   renderCodeBlock(root, { language: 'ui', code }, 42, uiStore)
   await React.act(async () => {
-    ;([...container.querySelectorAll('.jr-card-wrap button')].find((b) => b.textContent?.includes('Prod')) as HTMLButtonElement).click()
+    ;([...container.querySelectorAll('.jr-card-wrap button')].find((b) => b.textContent?.includes('Pick')) as HTMLButtonElement).click()
   })
   await React.act(async () => {
     (container.querySelector('.jr-shell-toolbar button[aria-label="Pin to workbench"]') as HTMLButtonElement).click()
@@ -315,7 +338,25 @@ test('pin captures only user-bound $state parameters reported by the runtime (st
   const persistedRaw = Object.entries(local.dump()).find(([k]) => k.includes('jr-pinned-cards'))
   assert.ok(persistedRaw !== undefined)
   const envelope = JSON.parse(persistedRaw[1]) as { v: PinnedCardEntry[] }
-  assert.deepEqual(envelope.v[0]!.params, { env: 'prod' }, 'only the bound $state is saved; secret keys, $data and $result never persist')
+  assert.deepEqual(envelope.v[0]!.params, { region: 'all' }, 'only the control-bound key (with its initial value) is persisted as a parameter')
+  assert.equal(JSON.stringify(envelope.v[0]!.params).includes('prod'), false, 'the state:set derivation is runtime state, not a parameter')
+  assert.equal(JSON.stringify(envelope.v[0]!.params).includes('dev'), false, 'unbound initial state is not a parameter')
+  // Boundary: `params` never carries secrets; the verbatim spec `code` is stored as authored (static data rides
+  // with the source per #19), so a model that embeds a secret in the spec itself is a spec problem, not a pin leak.
+  assert.equal(JSON.stringify(envelope.v[0]!.params).includes('sk-live'), false, 'secret $state key never lands in params')
+  assert.equal(envelope.v[0]!.code, code, 'spec source is stored verbatim (static data rides with the source)')
+  assert.equal(JSON.stringify(envelope.v[0]!.params).includes('quota'), false, '$result never persists')
+})
+
+test('pin control is hidden on surfaces without a conversation scope instead of persisting nothing silently', async (t) => {
+  const local = makeMemoryStorage()
+  const uiStore = new HelmxUi.UiStateStore({ localStorage: local, sessionStorage: makeMemoryStorage(), autoBindUnload: false })
+  const { container, root } = mountRoot(t)
+  const code = JSON.stringify({ component: 'Text', text: 'orphan surface' })
+  renderCodeBlock(root, { language: 'ui', code }, undefined, uiStore)
+  assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Pin to workbench"]') === null, 'no pin button without a conversation (#111-2)')
+  assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="View source"]') !== null, 'other toolbar actions remain')
+  assert.equal(Object.keys(local.dump()).length, 0, 'nothing written to an unscoped store')
 })
 
 test('streaming placeholder hands "view source" to the unified source dialog showing the partial code', async (t) => {

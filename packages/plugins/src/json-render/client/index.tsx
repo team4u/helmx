@@ -13,7 +13,7 @@ import { JsonStreamBlock } from './stream.tsx'
 import { CardShell, CardSourceDialog } from './card-shell.tsx'
 import { shellTr } from './shell-copy.ts'
 import { asPlainObject } from './primitive-context.ts'
-import { PINNED_CARDS_PANEL_ID, PINNED_ENTRY_PARAM, computeCardId, derivePinnedTitle } from './workspace/pinned-model.ts'
+import { PINNED_CARDS_PANEL_ID, PINNED_ENTRY_PARAM, collectBindKeys, computeCardId, derivePinnedTitle } from './workspace/pinned-model.ts'
 import { usePinnedCards } from './workspace/use-pinned-cards.ts'
 
 type Chrome = NonNullable<MarkdownCodeBlockProps['chrome']>
@@ -40,7 +40,7 @@ export function JsonRenderCodeBlock({
   const streamBlock = streaming || interrupted
 
   const body: ReactNode = streamBlock
-    ? <JsonStreamBlock code={code} language={language} chrome={chrome} streaming={streaming} onViewSource={openSource} />
+    ? <JsonStreamBlock code={code} language={language} chrome={chrome} streaming={streaming} interrupted={interrupted} onViewSource={openSource} />
     : renderClosedBlock({ language, code, conversationId, chrome, readOnlyPreview, pinned, ctx, latestStateRef })
 
   return (
@@ -69,18 +69,13 @@ function renderClosedBlock({ language, code, conversationId, chrome, readOnlyPre
       : <div className="code-block-wrap jr-fallback-wrap"><pre className="code-block-pre code-block-pre-flush selectable"><code>{code}</code></pre></div>
   }
 
-  const cardId = computeCardId(code, conversationId)
-  const isPinned = pinned.isPinned(cardId)
   return (
     <JsonCardEntry
-      spec={spec} code={code} cardId={cardId} conversationId={conversationId} chrome={chrome}
-      readOnlyPreview={readOnlyPreview} pinned={isPinned} onStateChange={(state) => { latestStateRef.current = state }}
-      onTogglePin={() => {
-        if (isPinned) { pinned.unpin(cardId); return }
-        // Only user-bound `$state` values reported so far become parameters (the model filters secrets).
-        pinned.pin({ id: cardId, title: derivePinnedTitle(spec, language || 'ui'), code, params: latestStateRef.current })
+      spec={spec} code={code} language={language} conversationId={conversationId} chrome={chrome} latestStateRef={latestStateRef}
+      readOnlyPreview={readOnlyPreview} pinned={pinned} onStateChange={(state) => { latestStateRef.current = state }}
+      onPinned={() => {
         // Pinning is the explicit user gesture that opens the right-stage workbench on the new entry.
-        ctx.openWorkbench(PINNED_CARDS_PANEL_ID, { [PINNED_ENTRY_PARAM]: cardId })
+        ctx.openWorkbench(PINNED_CARDS_PANEL_ID, { [PINNED_ENTRY_PARAM]: computeCardId(code, conversationId) })
       }}
     />
   )
@@ -90,20 +85,33 @@ function parseJson(code: string): unknown {
   try { return JSON.parse(code) as unknown } catch { return null }
 }
 
-function JsonCardEntry({ spec, code, cardId, conversationId, chrome, readOnlyPreview, pinned, onTogglePin, onStateChange }: {
+function JsonCardEntry({ spec, code, language, conversationId, chrome, readOnlyPreview, pinned, onPinned, onStateChange, latestStateRef }: {
   spec: Record<string, unknown>
   code: string
-  cardId: string
+  language: string
   conversationId: number | undefined
   chrome: Chrome
   readOnlyPreview: boolean
-  pinned: boolean
-  onTogglePin: () => void
+  pinned: ReturnType<typeof usePinnedCards>
+  onPinned: () => void
   onStateChange: (state: Readonly<Record<string, unknown>>) => void
+  latestStateRef: MutableRefObject<Readonly<Record<string, unknown>> | undefined>
 }): ReactNode {
   const locale = usePluginLocale()
+  const cardId = useMemo(() => computeCardId(code, conversationId), [code, conversationId])
   const normalized = useMemo(() => normalizeSpec(spec, locale), [spec, locale])
+  // Only `$state` keys the spec binds to a control may become reusable parameters; derived values
+  // (state:set from $row/$category/$selection) stay runtime-only (#111-1).
+  const bindKeys = useMemo(() => collectBindKeys(normalized.root), [normalized.root])
+  const isPinned = pinned.isPinned(cardId)
+  // No conversation scope means the pin could not persist; hide the control instead of failing silently (#111-2).
+  const canPin = conversationId !== undefined
   const refresh = useRefreshControl()
+  const onTogglePin = useCallback(() => {
+    if (isPinned) { pinned.unpin(cardId); return }
+    pinned.pin({ id: cardId, title: derivePinnedTitle(spec, language || 'ui'), code, params: latestStateRef.current, bindKeys })
+    onPinned()
+  }, [isPinned, pinned, cardId, spec, language, code, latestStateRef, bindKeys, onPinned])
 
   let body: ReactNode
   if (normalized.root === null) {
@@ -123,7 +131,7 @@ function JsonCardEntry({ spec, code, cardId, conversationId, chrome, readOnlyPre
   return (
     <CardShell
       cardId={cardId} code={code} data={spec} title={derivePinnedTitle(spec, shellTr(locale, 'viewLabel'))}
-      readOnlyPreview={readOnlyPreview} embedded={chrome === 'embedded'} pinned={pinned} onTogglePin={onTogglePin}
+      readOnlyPreview={readOnlyPreview} embedded={chrome === 'embedded'} pinned={isPinned} canPin={canPin} onTogglePin={onTogglePin}
       extraToolbar={refresh.control !== null ? <RefreshButton control={refresh.control} /> : null}
     >
       {body}
