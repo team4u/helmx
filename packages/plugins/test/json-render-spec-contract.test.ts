@@ -187,13 +187,14 @@ test('表格预算：行数超限告警、列数超限错误、数据缺失必�
   }
   // 纯展示节点（无动作属性）合法
   assert.equal(validateSpec({ ...full, expandable: { children: [{ component: 'Text', text: 'detail' }] } }).ok, true)
-  // #30/#201：表格联动回调只允许本地 state:set / state:reset，不得是宿主动作或会话发送
+  // #30/#201：表格联动回调只接受本地 state:set / state:reset——契约 warning 引导，实现侧交互时硬拒（真实门禁）
   for (const cb of ['onFilterChange', 'onSelectionChange']) {
     const bad: Record<string, unknown> = { ...full }
     bad[cb] = { type: 'helmx:send', text: 'x' }
     const r = validateSpec(bad)
-    assert.equal(r.ok, false, `${cb} helmx:send`)
-    assert.ok(r.issues.some((i) => i.code === 'invalid_action' && i.path === `/${cb}/type` && /local state:set/.test(i.message)), `${cb} → ${JSON.stringify(r.issues)}`)
+    const issue = r.issues.find((i) => i.code === 'invalid_action' && i.path === `/${cb}/type`)
+    assert.ok(issue && issue.severity === 'warning' && /local state:set/.test(issue.message), `${cb} → ${JSON.stringify(r.issues)}`)
+    assert.equal(r.ok, true, 'warning 不阻断（运行时拒绝才是门禁）')
     const okLocal: Record<string, unknown> = { ...full }
     okLocal[cb] = { type: 'state:reset' }
     assert.equal(validateSpec(okLocal).ok, true, `${cb} state:reset`)
@@ -214,8 +215,11 @@ test('图表预算：点数超限告警、系列超限错误、Heatmap 单元超
   assert.ok(bar.issues.some((i) => i.code === 'chart_series_exceeded' && i.path === '/series'))
   assert.equal(bar.ok, false)
 
+  // Heatmap 单元超限与图表点数 / 表格行数同口径：warning + 实现截断并显式提示（@charts「仅显示前 N 项」），不整卡降级
   const heat = validateSpec({ component: 'Heatmap', data: Array.from({ length: SPEC_LIMITS.maxHeatmapCells + 1 }, () => ({})), x: 'x', y: 'y', value: 'v' })
-  assert.ok(heat.issues.some((i) => i.code === 'heatmap_cells_exceeded'))
+  const heatIssue = heat.issues.find((i) => i.code === 'heatmap_cells_exceeded')
+  assert.ok(heatIssue && heatIssue.severity === 'warning' && heatIssue.path === '/data')
+  assert.equal(heat.ok, true)
 
   assert.ok(validateSpec({ component: 'DonutChart', data: [] }).issues.some((i) => i.code === 'required_prop_missing' && i.path === '/label'))
   assert.equal(validateSpec({ component: 'Progress', value: 1.5 }).ok, true, '越界钳制在运行时，契约不拒绝')
@@ -544,7 +548,7 @@ test('数字输入用 inputType 而非 type（树简写 type 是组件名别名�
     const pwIssue = pw.issues.find((i) => i.code === 'unsafe_input_type' && i.path === '/inputType')
     assert.ok(pwIssue && pwIssue.severity === 'error', `${inputType} → ${JSON.stringify(pw.issues)}`)
   }
-  assert.match(validateSpec({ component: 'TextInput', inputType: 'password', value: '' }).issues[0]!.message, /"secret": true/)
+  assert.match(validateSpec({ component: 'TextInput', inputType: 'password', value: '' }).issues[0]!.message, /secret: true/)
   // 扁平形态：组件名在 element.type，props.type 是真实属性 → 与 inputType 同规则诊断（两种形态不分叉）
   for (const [type, ok] of [['password', false], ['color', false], ['number', true]] as const) {
     const f = validateSpec({ root: 'r', elements: { r: { type: 'TextInput', props: { label: 'L', type, value: '' } } } })
@@ -561,6 +565,14 @@ test('数字输入用 inputType 而非 type（树简写 type 是组件名别名�
   assert.equal(asAlias.ok, true)
   assert.equal('type' in asAlias.normalized!.props, false)
   assert.equal(asAlias.normalized!.props['inputType'], undefined)
+  // 树状 type:'number'/'text' 是合法别名值：契约放行但 warning 引导写 inputType（normalize 会映射使其生效）
+  for (const t of ['number', 'text']) {
+    const r = validateSpec({ component: 'TextInput', type: t, label: 'L', value: '' })
+    assert.equal(r.ok, true, `${t} → ${JSON.stringify(r.issues)}`)
+    assert.ok(r.issues.some((i) => i.code === 'unknown_prop' && i.path === '/type' && /write "inputType"/.test(i.message)), `${t} → ${JSON.stringify(r.issues)}`)
+  }
+  // inputType 已显声明时，冲突的 type 仍提示（不静默双写）
+  assert.ok(validateSpec({ component: 'TextInput', type: 'number', inputType: 'text', value: '' }).issues.some((i) => i.path === '/type'))
   // step 必须 > 0（inputType 非法值的断言见上方 unsafe_input_type 用例）
   assert.ok(validateSpec({ component: 'TextInput', inputType: 'number', step: 0 }).issues.some((i) => i.code === 'invalid_prop_value' && i.path === '/step'))
   // submitOn 仅属于 CheckboxGroup（TextInput 无 submitOn：Enter/按钮即提交）

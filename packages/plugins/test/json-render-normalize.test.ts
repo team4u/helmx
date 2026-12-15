@@ -118,12 +118,59 @@ test('不支持的输入类型渲染期局部降级（绝不回退为明文输�
   assert.equal(res.degraded, false)
   assert.equal(res.root!.children[0]!.component, '__degraded__')
   assert.match(String(res.root!.children[0]!.props['reason']), /Unsupported input type "password"/)
-  assert.match(String(res.root!.children[0]!.props['reason']), /"secret": true/)
+  assert.match(String(res.root!.children[0]!.props['reason']), /secret: true/)
   assert.equal(res.root!.children[1]!.component, '__degraded__')
   assert.equal(res.root!.children[2]!.component, 'Badge', '软性枚举违规保留节点交组件默认值')
   assert.equal(res.root!.children[2]!.props['tone'], 'purple')
   assert.equal(res.root!.children[3]!.component, 'TextInput', 'secret + number 合法保留')
   assert.equal(res.root!.children[4]!.props['text'], 'sibling')
+})
+
+test('树状 type 合法输入值映射为 inputType 使其真实生效；根自身属性 error 整卡降级、软性与子树错误不受影响', async (t) => {
+  useTempDir(t, 'helmx-jr-normalize-')
+  const { normalizeSpec } = await loadNormalize()
+
+  // @contractcheck #217：此前 type:'number' 被剥离 → 控件按 text 渲染、min/max 静默失效
+  const num = normalizeSpec({ component: 'TextInput', type: 'number', label: 'Budget', min: 1, max: 10, step: 1, value: '' })
+  assert.equal(num.degraded, false)
+  assert.equal(num.root!.props['inputType'], 'number')
+  assert.equal(num.root!.props['min'], 1)
+  assert.equal('type' in num.root!.props, false)
+  assert.equal(normalizeSpec({ component: 'TextInput', type: 'text', value: '' }).root!.props['inputType'], 'text')
+  // 显式 inputType 优先于别名值
+  assert.equal(normalizeSpec({ component: 'TextInput', type: 'number', inputType: 'text', value: '' }).root!.props['inputType'], 'text')
+  // 合法别名（单独出现 / 与 component 同值）不产生 inputType
+  assert.equal('inputType' in normalizeSpec({ type: 'TextInput', value: '' }).root!.props, false)
+  assert.equal('inputType' in normalizeSpec({ component: 'TextInput', type: 'TextInput', value: '' }).root!.props, false)
+
+  // 根自身属性 error → 整卡降级（此前根级 type:'password' 不在 rootErrors 白名单会漏成普通输入框）
+  // 结构性 / 安全性错误（危险输入类型、非法动作、非法 refresh）→ 整卡降级
+  for (const [spec, re] of [
+    [{ component: 'TextInput', type: 'password', label: 'B', value: '' }, /Unsupported input type "password"/],
+    [{ component: 'TextInput', inputType: 'color', label: 'B', value: '' }, /Unsupported input type "color"/],
+    [{ component: 'Button', label: 'x', action: { type: 'nope' } }, /Unknown action type/],
+    [{ component: 'Card', title: 'T', refresh: { type: 'helmx:send', text: 'x', resultKey: 'k' }, children: [{ component: 'Text', text: 'c' }] }, /refresh must be type/],
+  ] as const) {
+    const r = normalizeSpec(spec as Record<string, unknown>)
+    assert.equal(r.degraded, true, JSON.stringify(spec))
+    assert.equal(r.root!.component, '__degraded__')
+    assert.match(String(r.root!.props['reason']), re)
+  }
+  // 根组件"声明不完整"（缺必填 / 类型不符）交组件自身原位诊断（如 SchemaForm 友好文案），不整卡降级；
+  // 子节点无组件实例承载诊断，仍局部降级——两者都显式诚实，无静默降级。
+  const missingRoot = normalizeSpec({ component: 'Text' })
+  assert.equal(missingRoot.degraded, false)
+  assert.equal(missingRoot.root!.component, 'Text')
+  assert.ok(missingRoot.issues.some((i) => i.code === 'required_prop_missing' && i.severity === 'error'))
+  // 软性枚举违规保留节点交组件默认值；子树错误只局部降级
+  const soft = normalizeSpec({ component: 'Badge', text: 'x', tone: 'purple' })
+  assert.equal(soft.degraded, false)
+  assert.equal(soft.root!.component, 'Badge')
+  const child = normalizeSpec({ component: 'Stack', children: [{ component: 'Text' }, { component: 'Text', text: 'ok' }] })
+  assert.equal(child.degraded, false)
+  assert.equal(child.root!.component, 'Stack')
+  assert.equal(child.root!.children[0]!.component, '__degraded__')
+  assert.equal(child.root!.children[1]!.props['text'], 'ok')
 })
 
 test('根级与预算级错误整卡降级；扁平循环/重复引用在原位局部降级', async (t) => {
