@@ -78,6 +78,7 @@ import Laptop from 'lucide-react/icons/laptop'
 import Layers from 'lucide-react/icons/layers'
 import LayoutGrid from 'lucide-react/icons/layout-grid'
 import LayoutList from 'lucide-react/icons/layout-list'
+import Lightbulb from 'lucide-react/icons/lightbulb'
 import Link from 'lucide-react/icons/link'
 import Link2 from 'lucide-react/icons/link-2'
 import List from 'lucide-react/icons/list'
@@ -90,6 +91,7 @@ import Maximize2 from 'lucide-react/icons/maximize-2'
 import Menu from 'lucide-react/icons/menu'
 import MessageCircle from 'lucide-react/icons/message-circle'
 import MessageSquare from 'lucide-react/icons/message-square'
+import MessageSquareWarning from 'lucide-react/icons/message-square-warning'
 import Minimize2 from 'lucide-react/icons/minimize-2'
 import Minus from 'lucide-react/icons/minus'
 import Monitor from 'lucide-react/icons/monitor'
@@ -98,6 +100,7 @@ import MoonStar from 'lucide-react/icons/moon-star'
 import MoreHorizontal from 'lucide-react/icons/more-horizontal'
 import Network from 'lucide-react/icons/network'
 import NotebookPen from 'lucide-react/icons/notebook-pen'
+import OctagonAlert from 'lucide-react/icons/octagon-alert'
 import Package from 'lucide-react/icons/package'
 import PanelRight from 'lucide-react/icons/panel-right'
 import PanelRightClose from 'lucide-react/icons/panel-right-close'
@@ -171,6 +174,7 @@ const ICON_MAP = {
   history: History, link: Link, 'link-2': Link2, package: Package, user: User, users: Users,
   'git-pull-request': GitPullRequest, 'corner-down-left': CornerDownLeft, 'corner-down-right': CornerDownRight,
   'corner-up-left': CornerUpLeft, 'message-circle': MessageCircle, 'message-square': MessageSquare,
+  'message-square-warning': MessageSquareWarning, lightbulb: Lightbulb, 'octagon-alert': OctagonAlert,
   code: Code2, circle: Circle, 'circle-slash': CircleSlash, slash: Slash,
   'layout-grid': LayoutGrid, 'layout-list': LayoutList, 'rows-3': Rows3, 'list-filter': ListFilter,
   'list-tree': ListTree, outline: ListTree, info: Info, 'moon-star': MoonStar, save: Save, gauge: Gauge,

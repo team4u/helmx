@@ -12,7 +12,8 @@
 .plan-tray-preview.msg-ai-body :is(h1, h2, h3, h4) { margin: 10px 0 4px; }
 .plan-tray-preview.msg-ai-body :is(p, ul, ol) { margin: 0 0 6px; }
 .plan-tray-preview.msg-ai-body code:not(pre code) { font-size: 0.88em; padding: 1px 4px; }
-.plan-tray-preview.msg-ai-body .md-alert { margin: 6px 0; padding: 6px 10px; }
+.plan-tray-preview.msg-ai-body .md-alert { margin: 6px 0; padding: 4px 12px; }
+.plan-tray-preview.msg-ai-body .md-alert-title { margin-bottom: 4px; }
 
 .plan-workbench { padding: 2px 4px; min-width: 0; }
 .plan-workbench-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--fg); }

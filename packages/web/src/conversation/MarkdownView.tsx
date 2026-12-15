@@ -36,10 +36,10 @@ export type { MarkdownViewProps }
 
 const GITHUB_ALERT_META: Record<GithubAlertType, { icon: HelmxIconName; labelKey: WebMessageKey }> = {
   note: { icon: 'info', labelKey: 'conv.markdown.alertNote' },
-  tip: { icon: 'sparkles', labelKey: 'conv.markdown.alertTip' },
-  important: { icon: 'alert-circle', labelKey: 'conv.markdown.alertImportant' },
+  tip: { icon: 'lightbulb', labelKey: 'conv.markdown.alertTip' },
+  important: { icon: 'message-square-warning', labelKey: 'conv.markdown.alertImportant' },
   warning: { icon: 'alert-triangle', labelKey: 'conv.markdown.alertWarning' },
-  caution: { icon: 'shield-alert', labelKey: 'conv.markdown.alertCaution' },
+  caution: { icon: 'octagon-alert', labelKey: 'conv.markdown.alertCaution' },
 }
 const wholeDocPlugins: Options['remarkPlugins'] = [remarkGfm, remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs]
 const wholeDocBreaksPlugins: Options['remarkPlugins'] = [remarkGfm, remarkEmptyLineBreaks, remarkGithubAlerts, remarkBreaks, remarkHeadingIndices, remarkHeadingSlugs]
@@ -542,7 +542,7 @@ export const MarkdownView = memo(function MarkdownView({
         const hasBody = Children.toArray(children).some((c) => typeof c !== 'string' || c.trim() !== '')
         return (
           <div className={`md-alert md-alert--${rawAlert}`} data-alert={rawAlert} role="note">
-            <div className="md-alert-title"><HelmxIcon name={meta.icon} size={13} /><span>{t(meta.labelKey)}</span></div>
+            <div className="md-alert-title"><HelmxIcon name={meta.icon} size={16} /><span>{t(meta.labelKey)}</span></div>
             <div className="md-alert-body">{hasBody ? children : null}</div>
           </div>
         )

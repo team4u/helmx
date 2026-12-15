@@ -251,6 +251,13 @@
   --err-bg: #fbe9e9;
   --err-border: rgba(197, 48, 48, 0.24);
 
+  /* GitHub Markdown Alerts（纯左竖线 + 标题着色，无底色填充） */
+  --md-alert-note: var(--accent);
+  --md-alert-tip: var(--ok);
+  --md-alert-important: #7849c6;
+  --md-alert-warning: var(--warn);
+  --md-alert-caution: var(--err);
+
   /* 图表分类色阶（Quiet Surface 纸面低眩光 8 色，供未显式指定语义 tone 的多系列与环形扇区使用） */
   --chart-1: #2f63c8;
   --chart-2: #1f837e;
@@ -390,6 +397,13 @@
   --err: #f28b82;
   --err-bg: #45272a;
   --err-border: rgba(242, 139, 130, 0.3);
+
+  /* GitHub Markdown Alerts（深色模式去荧光，与 Quiet Surface 深底对齐） */
+  --md-alert-note: var(--accent);
+  --md-alert-tip: #4ec67e;
+  --md-alert-important: #b08ef0;
+  --md-alert-warning: var(--warn);
+  --md-alert-caution: var(--err);
 
   /* 图表分类色阶（深色主题平衡明度，避免高饱和荧光大色块眩光，并保证深色切片字对比度） */
   --chart-1: #76a9fa;

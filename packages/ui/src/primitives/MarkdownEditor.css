@@ -120,12 +120,24 @@
 :is(.helmx-prose, .helmx-md-prosemirror) li::marker { color: var(--prose-marker); }
 
 /* ---- GitHub Alerts & GFM Task Lists ---- */
-:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert { margin: 10px 0; padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); border-left: 3px solid var(--accent); background: var(--bg-subtle); color: var(--prose-fg); }
-:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--note { border-color: var(--border); border-left-color: var(--accent); background: var(--bg-subtle); }
-:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--important { border-color: var(--accent-border); border-left-color: var(--accent); background: var(--accent-bg); }
-:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--tip { border-color: var(--ok-border); border-left-color: var(--ok); background: var(--ok-bg); }
-:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--warning { border-color: var(--warn-border); border-left-color: var(--warn); background: var(--warn-bg); }
-:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--caution { border-color: var(--err-border); border-left-color: var(--err); background: var(--err-bg); }
+:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert {
+  --md-alert-color: var(--md-alert-note);
+  margin: 12px 0;
+  padding: 0.5em 1em;
+  border: none;
+  border-left: 0.25em solid var(--md-alert-color);
+  border-radius: 0;
+  background: transparent;
+  color: var(--prose-fg);
+}
+:root[data-theme='dark'] :is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert {
+  border-left-color: color-mix(in srgb, var(--md-alert-color) 76%, var(--bg));
+}
+:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--note { --md-alert-color: var(--md-alert-note); }
+:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--tip { --md-alert-color: var(--md-alert-tip); }
+:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--important { --md-alert-color: var(--md-alert-important); }
+:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--warning { --md-alert-color: var(--md-alert-warning); }
+:is(.helmx-prose, .helmx-md-prosemirror) blockquote.helmx-md-alert--caution { --md-alert-color: var(--md-alert-caution); }
 
 .helmx-md-prosemirror ul:has(> li[data-item-type='task']) { list-style: none; padding-left: 0; }
 .helmx-md-prosemirror li[data-item-type='task'] { list-style: none; position: relative; padding-left: 24px; }
