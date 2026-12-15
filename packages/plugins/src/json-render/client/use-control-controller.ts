@@ -10,6 +10,7 @@ import { JR_COPY, jrCopy, jrTr } from './copy.ts'
 import { evalVisibleProp } from './control-model.ts'
 import type { EvalScope } from './evaluator.ts'
 import { evaluateSpecValue } from './evaluator.ts'
+import { evaluateCondition } from './data-expr.ts'
 
 export type ActionOutcome = SpecActionOutcome
 /** Every runtime field is optional, so a minimal legacy `SpecRenderContext` (tests, old callers) stays assignable. */
@@ -190,8 +191,19 @@ export function useControlController<T>(options: Options<T>): ControlController<
 export const strictEqualValues = STRICT_EQUAL
 
 /** Evaluate the universal `visible` prop using the shared evaluator. */
+/**
+ * Universal `visible` gate. Path/binding strings resolve through the shared evaluator; condition objects
+ * (`{op:'eq',...}`, `{and|or|not}`) go through the shared `evaluateCondition` so `visible` and `validate_spec`
+ * agree on the same predicate semantics. A malformed predicate degrades to *visible* and is reported, never
+ * silently hiding content.
+ */
 export function useVisible(node: { props: Record<string, unknown> }, ctx: ControlContext): boolean {
-  return evalVisibleProp(node.props['visible'], ctx.scope, (expr, scope) => evaluateSpecValue(expr, scope))
+  return evalVisibleProp(
+    node.props['visible'], ctx.scope,
+    (expr, scope) => evaluateSpecValue(expr, scope),
+    (expr, scope) => evaluateCondition(expr as never, scope),
+    (message) => ctx.notify?.(jrTr(ctx.locale, `Invalid visible condition: ${message}`, `visible 条件无效：${message}`), 'warning'),
+  )
 }
 
 export const readOnlyReason = (ctx: ControlContext): string => jrTr(ctx.locale, 'Read-only preview: actions are disabled.', '只读预览：已禁用动作提交。')

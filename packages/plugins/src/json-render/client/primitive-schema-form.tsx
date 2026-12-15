@@ -68,7 +68,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
   }
 
   const submitForm = (): void => {
-    if (pending || !hasAction) return
+    if (pending || readOnly || !hasAction) return
     const result = validateAndBuildSchemaFormPayload(extracted.fields, draft.values, ctx.locale, { touched: draft.touched })
     if (!result.ok) { setDraft((prev) => ({ ...prev, fieldErrors: result.fieldErrors, summaryError: result.summary })); return }
     setDraft((prev) => Object.keys(prev.fieldErrors).length === 0 && prev.summaryError === undefined ? prev : { ...prev, fieldErrors: {}, summaryError: undefined })
@@ -98,7 +98,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
       {actionError !== undefined && <InlineActionError message={actionError} ctx={ctx} pending={pending} onRetry={ctx.retryAction ? () => ctx.retryAction?.(pendingKey) : undefined} />}
       <div className="jr-schema-form-actions flex-row-md">
         {readOnly && <span className="jr-metric-label flex-1">{readOnlyTitle(ctx)}</span>}
-        <Button type="submit" variant="primary" size="sm" pending={pending} disabled={!hasAction} icon={succeeded ? 'check' : undefined}>
+        <Button type="submit" variant="primary" size="sm" pending={pending} disabled={!hasAction || readOnly} icon={succeeded ? 'check' : undefined}>
           {pending ? tr(ctx, JR_COPY.inputSubmitting) : succeeded ? tr(ctx, JR_COPY.inputSubmitted) : submitLabel || tr(ctx, JR_COPY.inputSubmit)}
         </Button>
       </div>

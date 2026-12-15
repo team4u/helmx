@@ -310,7 +310,7 @@ export const ButtonImpl = withVisible(function ButtonImpl({ node, ctx }: Primiti
     <>
       <Button
         variant={ownProp(BUTTON_VARIANTS, propStr(node, ctx, 'variant')) ?? 'secondary'}
-        size="sm" pending={pending} disabled={node.props['action'] === undefined}
+        size="sm" pending={pending} disabled={node.props['action'] === undefined || readOnly}
         icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : icon || undefined}
         title={readOnly ? readOnlyTitle(ctx) : undefined}
         onClick={() => gate(() => ctx.runAction(node.props['action'], ctx.scope, pendingKey))}
@@ -346,7 +346,7 @@ export const ActionBarImpl = withVisible(function ActionBarImpl({ node, ctx }: P
             <Button
               key={i} size="sm"
               variant={ownProp(BUTTON_VARIANTS, str(evalIn(a['variant'], ctx.scope))) ?? 'secondary'}
-              pending={ctx.isPending(key)} icon={ctx.isSucceeded?.(key) === true ? 'check' : icon || undefined}
+              pending={ctx.isPending(key)} disabled={readOnly} icon={ctx.isSucceeded?.(key) === true ? 'check' : icon || undefined}
               title={readOnly ? readOnlyTitle(ctx) : undefined}
               onClick={() => {
                 if (needsConfirm) { setConfirmIdx(i); return }
