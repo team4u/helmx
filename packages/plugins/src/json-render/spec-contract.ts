@@ -6,9 +6,6 @@
  * 诊断按 JSON Path 定位，无效子树显式降级而保留有效兄弟节点（见 `validateSpec` 的 `issues`）。
  */
 import {
-  AGGREGATE_OPS,
-  ARITH_OPS,
-  COMPARE_OPS,
   EXPORT_FORMATS,
   MAX_AGGREGATE_ROWS,
   MAX_EXPORT_BYTES,

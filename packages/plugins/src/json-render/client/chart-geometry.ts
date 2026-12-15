@@ -161,7 +161,7 @@ export function chartSummary(values: ReadonlyArray<number | null>, format: Chart
   return parts.join(zh ? '，' : ', ')
 }
 
-export function trendText(value: number, baseline: number, decimals: number | undefined, locale: ChartLocale): { delta: number; pct: number | null; text: string; direction: 'up' | 'down' | 'flat' } {
+export function trendText(value: number, baseline: number, decimals: number | undefined, _locale: ChartLocale): { delta: number; pct: number | null; text: string; direction: 'up' | 'down' | 'flat' } {
   const delta = value - baseline
   const direction: 'up' | 'down' | 'flat' = delta > 0 ? 'up' : delta < 0 ? 'down' : 'flat'
   const pct = baseline === 0 ? null : delta / Math.abs(baseline)
