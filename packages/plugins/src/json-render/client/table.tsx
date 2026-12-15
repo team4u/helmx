@@ -13,8 +13,9 @@ import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
 import { JR_COPY, jrTr } from './copy.ts'
 import { normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
 import { asPlainObject, bool, evalIn, ownProp, propStr, str, tr, type SpecRenderContext } from './primitive-context.ts'
+import { formatSpecValue } from './data-format.ts'
 import {
-  DEFAULT_PAGE_SIZE, MAX_BATCH_ACTIONS, MAX_EXPAND_FIELDS, computeSummary, compareCellValues, defaultFormatCell,
+  DEFAULT_PAGE_SIZE, MAX_BATCH_ACTIONS, MAX_EXPAND_FIELDS, computeSummary, compareCellValues,
   enumValues, formatCellForSearch, inferBadgeTone, isExportFormat, matchesColumnFilter, matchesExternalFilter, matchesSearch,
   pageSlice, parseColumns, parseFilters, parsePagination, parseRows, pruneSelection, readRowPath, resolveRowKeys, serializeTableRows,
   toggleSelection, toNumber, toDateMs,
@@ -660,7 +661,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
                         {cell ? (
                           <span className="jr-summary-cell">
                             <span className="jr-muted jr-summary-label">{cell.label || aggLabel}</span>
-                            <span className="tabular-nums">{cell.value === undefined ? '—' : defaultFormatCell(cell.value, cell.kind === 'count' ? 'number' : column.format, { locale, decimals: cell.kind === 'count' ? 0 : column.decimals })}</span>
+                            <span className="tabular-nums">{cell.value === undefined ? '—' : formatSpecValue(cell.value, { format: cell.kind === 'count' ? 'integer' : column.format, locale, ...(cell.kind === 'count' ? { decimals: 0 } : column.decimals !== undefined ? { decimals: column.decimals } : {}) })}</span>
                           </span>
                         ) : column.key === summaryLabelCell ? <span className="jr-muted jr-summary-label">{tc(copyCtx, 'summaryLabel')}</span> : null}
                     </td>
