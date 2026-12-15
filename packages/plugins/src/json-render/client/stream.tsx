@@ -38,6 +38,7 @@ const STREAM_COPY = {
 } as const
 
 const tr = jrTr
+const STREAM_PREVIEW_LOCKED = 'json-render stream preview: controls are locked until the fence closes'
 
 type StreamPreview =
   | { kind: 'spec'; root: NormalizedSpecNode }
@@ -105,20 +106,21 @@ function StreamPreviewNodes({ nodes, ctx }: { nodes: NormalizedSpecNode[]; ctx: 
   return <>{nodes.map((child, i) => <StreamPreviewNode key={i} node={child} ctx={ctx} />)}</>
 }
 
-/** 只读渲染上下文：零动作、零状态写入；`readOnly` 供识别该标志的原语禁用控件。 */
+/** 只读渲染上下文：零动作、零状态写入；`readOnly` 让识别该标志的原语禁用控件，预览容器再整体 inert 兜底。 */
 function useStreamRenderContext(): SpecRenderContext {
   const locale = usePluginLocale()
   return useMemo(() => {
-    const renderCtx = {
+    const renderCtx: SpecRenderContext = {
       scope: { $data: {}, $state: {}, $result: {} },
       locale,
       readOnly: true,
-      renderChildren: (children: NormalizedSpecNode[]) => <StreamPreviewNodes nodes={children} ctx={renderCtx as SpecRenderContext} />,
+      renderChildren: (children: NormalizedSpecNode[]) => <StreamPreviewNodes nodes={children} ctx={renderCtx} />,
       runAction: () => {},
+      runActionAsync: async () => ({ ok: false, error: STREAM_PREVIEW_LOCKED }),
       isPending: () => false,
       isSucceeded: () => false,
       notify: () => {},
-    } as unknown as SpecRenderContext
+    }
     return renderCtx
   }, [locale])
 }
