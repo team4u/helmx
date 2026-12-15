@@ -265,7 +265,7 @@ test('外部联动 filter 与 onFilterChange：state:set 本地写回，非本�
   setInput(search, 'a')
   assert.equal(dispatched.length, 1, '用户输入搜索才派发')
   assert.equal((dispatched[0]!.scope['$filter'] as { search: string }).search, 'a')
-  assert.equal(ctx.state['search'], 'a', 'state:set 写回 $state.search')
+  assert.equal((ctx.state as Record<string, unknown>)['search'], 'a', 'state:set 写回 $state.search')
 
   root.render({ component: 'Table', rows, filter: { field: 'status', value: 'all', allValue: 'all' } }, ctx)
   assert.equal(container.querySelectorAll('tbody tr.jr-row').length, 8, 'all 值不过滤')
@@ -302,10 +302,10 @@ test('多选/批量：全选半选反选、跨页保留、批量动作携带 $se
   const rowBoxes = () => [...container.querySelectorAll('tbody [role="checkbox"]')] as HTMLButtonElement[]
   click(rowBoxes()[0]!)
   assert.equal(headBox.getAttribute('aria-checked'), 'mixed', '半选')
-  assert.equal((ctx.state['selected'] as string[]).join(','), 'a')
+  assert.equal(((ctx.state as Record<string, unknown>)['selected'] as string[]).join(','), 'a')
   click(headBox)
   assert.equal(headBox.getAttribute('aria-checked'), 'true')
-  assert.equal((ctx.state['selected'] as string[]).join(','), 'a,b,c', '全选本页在已选集合上追加且不重复')
+  assert.equal(((ctx.state as Record<string, unknown>)['selected'] as string[]).join(','), 'a,b,c', '全选本页在已选集合上追加且不重复')
   assert.equal(container.querySelector('.batch-bar')?.textContent?.includes('3 selected'), true)
   click(findButton(container, 'Ask AI')!)
   const sent = resolveSpecAction(dispatched.at(-1)!.raw, dispatched.at(-1)!.scope, 7)
@@ -326,7 +326,7 @@ test('多选/批量：全选半选反选、跨页保留、批量动作携带 $se
   // 清除
   click(findButton(container, 'Clear selection')!)
   assert.equal(container.querySelector('.batch-bar'), null)
-  assert.equal((ctx.state['selected'] as string[]).length, 0)
+  assert.equal(((ctx.state as Record<string, unknown>)['selected'] as string[]).length, 0)
 
   // 受控回显：外部 $state.selected 变化 → 选中同步，但不派发
   const before = dispatched.length
