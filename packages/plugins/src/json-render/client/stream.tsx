@@ -18,11 +18,17 @@ export interface JsonStreamBlockProps {
   code: string
   language: string
   chrome?: 'standalone' | 'embedded'
-  /** 仍在生成（与 interrupted 互斥）。 */
-  streaming: boolean
+  /** 仍在生成；与 `interrupted` 互斥（宿主保证 streaming 优先）。两者皆缺省按生成中处理。 */
+  streaming?: boolean
+  /** 所属输出已停止但围栏从未闭合：展示「输出已中断」而非「正在生成」。 */
+  interrupted?: boolean
   /** 传入后「查看源码」改为调用宿主统一源码弹窗；缺省在占位内原地展开源码。 */
   onViewSource?: (code: string) => void
 }
+
+/** 与宿主 CodeBlockRenderer 同一优先级：streaming 优先；仅 interrupted===true 视为中断，其余按生成中。 */
+const resolveStreamStatus = (streaming: boolean | undefined, interrupted: boolean | undefined): { streaming: boolean; interrupted: boolean } =>
+  interrupted === true && streaming !== true ? { streaming: false, interrupted: true } : { streaming: true, interrupted: false }
 
 const STREAM_COPY = {
   viewLabel: { en: 'JSON card (in progress)', 'zh-CN': 'JSON 卡片（生成中）' },
@@ -134,8 +140,9 @@ function StreamSkeleton(): ReactNode {
   )
 }
 
-export function JsonStreamBlock({ code, language, chrome = 'standalone', streaming, onViewSource }: JsonStreamBlockProps): ReactNode {
+export function JsonStreamBlock({ code, language, chrome = 'standalone', streaming: streamingProp, interrupted: interruptedProp, onViewSource }: JsonStreamBlockProps): ReactNode {
   const locale = usePluginLocale()
+  const { streaming, interrupted } = resolveStreamStatus(streamingProp, interruptedProp)
   const [showSource, setShowSource] = useState(false)
   const sourceId = useId()
   const parser = useMemo(() => createIncrementalPartialJson(), [])
@@ -157,11 +164,11 @@ export function JsonStreamBlock({ code, language, chrome = 'standalone', streami
       <div
         className={chrome === 'embedded' ? 'jr-stream jr-stream--embedded' : 'jr-stream'}
         data-streaming={streaming ? 'true' : undefined}
-        data-interrupted={streaming ? undefined : 'true'}
+        data-interrupted={interrupted ? 'true' : undefined}
       >
         <div className="jr-stream-bar">
           <span className="jr-stream-lang">{language || 'ui'}</span>
-          <span className={streaming ? 'jr-stream-status' : 'jr-stream-status jr-stream-status--interrupted'} role="status">
+          <span className={interrupted ? 'jr-stream-status jr-stream-status--interrupted' : 'jr-stream-status'} role="status">
             {streaming
               ? <HelmxIcon name="loader" size={12} className="spin-slow" />
               : <HelmxIcon name="alert-triangle" size={12} />}
@@ -217,6 +224,6 @@ export function JsonStreamBlock({ code, language, chrome = 'standalone', streami
  * 宿主 markdown.codeBlock 协议适配：围栏未闭合（streaming 或 interrupted）期间接管渲染；
  * 调用方在两者皆缺省（已闭合）时走完整卡片路径。
  */
-export function JsonRenderStreamCodeBlock({ code, language, chrome, interrupted }: MarkdownCodeBlockProps): ReactNode {
-  return <JsonStreamBlock code={code} language={language} chrome={chrome} streaming={interrupted !== true} />
+export function JsonRenderStreamCodeBlock({ code, language, chrome, streaming, interrupted }: MarkdownCodeBlockProps): ReactNode {
+  return <JsonStreamBlock code={code} language={language} chrome={chrome} streaming={streaming} interrupted={interrupted} />
 }
