@@ -106,11 +106,16 @@ export function normalizeSpec(spec: unknown, locale: HelmxLocale = DEFAULT_HELMX
     if (i.path === '/type') return true
     // 扁平形态根元素的 `props.type` 误用（#229）：与树状 `/type` 同属安全/语义边界，整卡降级。
     if (i.path === '/props/type' && result.ok === false && (spec as Record<string, unknown>)['elements'] !== undefined) return true
+    // 根组件缺必填同样整卡降级（#268）：此前为了保留 SchemaForm 的友好文案而排除，但 Text/Badge/
+    // MetricCard/Button 等多数组件没有原位诊断，会静默渲染成 "—" 或空按钮（AGENTS §3）。
+    // 根节点没有兄弟可保留，整卡与局部降级视觉等价，文案统一且不依赖组件自觉。
+    // 属性类型不符（invalid_prop_type）仍交组件自身：charts/table/SchemaForm 已有原位显式降级诊断
+    // （「非法声明显式降级」），且有值可渲染（text:42 → "42"），契约层抢跑会让这些诊断变死代码。
+    if (i.code === 'required_prop_missing') {
+      const r = i.path.startsWith('/') ? i.path.slice(1) : i.path
+      return r !== '' && !r.startsWith('children/') && !/^tabs\/\d+\/children\//.test(r) && !r.startsWith('expandable/')
+    }
     if (SOFT_RENDER_CODES.has(i.code)) return false
-    // 根组件的"声明不完整"（缺必填 / 属性类型不符）交组件自身的原位诊断（如 SchemaForm 的
-    // "requires a valid JSON Schema object (type: \"object\")"），比契约层通用文案更具体；
-    // 子节点无组件实例可承载诊断，仍局部降级。两者都显式诚实，无静默降级。
-    if (i.code === 'required_prop_missing' || i.code === 'invalid_prop_type') return false
     const rest = i.path.startsWith('/') ? i.path.slice(1) : i.path
     return rest !== '' && !rest.startsWith('children/') && !/^tabs\/\d+\/children\//.test(rest) && !rest.startsWith('expandable/')
   })
@@ -172,7 +177,7 @@ function buildTree(node: Record<string, unknown>, issues: SpecIssue[], locale: H
  */
 const SOFT_RENDER_CODES: ReadonlySet<string> = new Set([
   'unknown_component', 'unknown_prop', 'invalid_prop_type', 'invalid_prop_value', 'string_too_long',
-  'table_rows_exceeded', 'chart_points_exceeded', 'heatmap_cells_exceeded', 'scope_not_declared', 'path_not_found',
+  'table_rows_exceeded', 'table_columns_exceeded', 'chart_points_exceeded', 'heatmap_cells_exceeded', 'scope_not_declared', 'path_not_found',
 ])
 
 /**
