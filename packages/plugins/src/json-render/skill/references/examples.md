@@ -248,3 +248,32 @@ The table reads `$result.nodes`, which is seeded from `result` with the initial 
 ```
 
 `Slot` is plugin-view only (it renders a callout in chat), so it has no chat example here.
+
+## 11. Computed values, condition, and export (object expression syntax)
+
+Inside computed objects a reference is always `{ "$ref": ... }`; `{$...}` strings are literals there.
+
+```ui
+{
+  "component": "Card",
+  "title": "Budget",
+  "data": { "budget": 1000, "spent": 355, "rows": [{ "team": "api", "spent": 200 }, { "team": "web", "spent": 155 }] },
+  "state": { "showRaw": false },
+  "children": [
+    { "component": "MetricGrid", "cols": 3, "children": [
+      { "component": "MetricCard", "label": "Remaining", "format": "integer", "suffix": " credits", "tone": "ok",
+        "value": { "op": "sub", "args": [{ "$ref": "$data.budget" }, { "$ref": "$data.spent" }] } },
+      { "component": "MetricCard", "label": "Web share", "format": "percent", "decimals": 0,
+        "value": { "op": "div", "args": [{ "$ref": "$data.rows[1].spent" }, { "$ref": "$data.spent" }] } },
+      { "component": "MetricCard", "label": "Owner", "value": { "value": { "$ref": "$state.owner" }, "default": "unassigned" } }
+    ] },
+    { "component": "Switch", "label": "Show raw rows", "bind": "showRaw" },
+    { "component": "Table", "visible": { "op": "eq", "left": { "$ref": "$state.showRaw" }, "right": true }, "rows": "{$data.rows}", "rowKey": "team",
+      "columns": [{ "key": "team", "label": "Team" }, { "key": "spent", "label": "Spent", "format": "integer" }] },
+    { "component": "ActionBar", "actions": [
+      { "label": "Export CSV", "icon": "download", "action": { "type": "data:export", "data": "{$data.rows}", "format": "csv", "filename": "budget-2025-Q1",
+        "columns": [{ "key": "team", "label": "Team" }, { "key": "spent", "label": "Spent", "format": "integer" }] } }
+    ] }
+  ]
+}
+```

@@ -56,8 +56,13 @@ Local directives (`state:set`, `state:reset`, `data:export`) are handled by the 
 - Only own properties are read (`__proto__`/`constructor`/`prototype` never resolve).
 - Whole-value expressions keep the JSON type; expressions inside longer strings interpolate as text (objects/arrays as JSON).
 - Missing paths resolve to `undefined` (displayed as `--`), never as an error.
-- Computed values are objects, not string syntax: `{ "$ref": "$state.x" }` references, `{ "value": ..., "default": ... }` falls back only on `undefined`/`null` (never on `0`/`false`/`""`), `{ "op": "add|sub|mul|div|mod|min|max|clamp|abs|round", "args": [...] }` arithmetic (division by zero or non-numeric input is an explicit error), `{ "data", "op": "sum|avg|count|min|max", "field?", "where?", "empty?" }` aggregates over rows, and `{ "data", "where", "select?", "limit?" }` filters rows. `where` sees each row as `$row`/`$item`.
-- `visible` accepts a boolean, a path expression, or a condition object (`{ "op": "eq|ne|gt|gte|lt|lte|in|notIn|contains|isEmpty|notEmpty", "left", "right", "not"? }`, composable with `and` / `or` / `not`). Invalid shapes raise a visible error, never a silent `false`. Expression budgets: depth 8, 128 nodes, 20000 aggregate rows.
+- Computed values are objects, not string syntax. Inside them, a reference is always `{ "$ref": "$scope.path" }` -- a `{$...}` string is treated as a literal, and a bare `'$data.rows'` string is rejected:
+  - `{ "$ref": "$state.x" }` -- read a path written like an evaluator expression without braces: dots and brackets (`$data.rows[1].spent`, `$data["dashed-key"]`), never JSON Pointer `/segments` and never a `{$...}` wrapper.
+  - `{ "value": ..., "default": ... }` -- falls back only on `undefined`/`null` (never on `0`/`false`/`""`).
+  - `{ "op": "add|sub|mul|div|mod|min|max|clamp|abs|round", "args": [ ... ] }` -- arithmetic (division by zero or non-numeric input is an explicit error).
+  - `{ "data": { "$ref": "$data.rows" }, "op": "sum|avg|count|min|max", "field"?, "where"?, "empty"? }` -- aggregate over rows (numeric strings count, `null` skips; empty result is `0` or `empty`).
+  - `{ "data": { "$ref": "$data.rows" }, "where", "select"?, "limit"? }` -- filter rows into an array.
+- `visible` accepts a boolean, a path expression, or a condition object `{ "op": "eq|ne|gt|gte|lt|lte|in|notIn|contains|isEmpty|notEmpty", "left", "right", "not"? }` with `left`/`right` as literals or `{ "$ref" }` objects, composable via `{ "and": [...] }` / `{ "or": [...] }` / `{ "not": ... }`. `eq` compares numbers and numeric strings loosely; `gt`/`lt` accept numbers and ISO dates. `where` sees each row as `$row`/`$item`. Invalid shapes raise a visible error, never a silent `false`. Expression budgets: depth 8, 128 nodes, 20000 aggregate rows.
 - `Table.filter` compares `row[field] === value`; a `value` of `null`/`undefined`, `'*'`, or `allValue` disables the filter.
 
 ## Formats

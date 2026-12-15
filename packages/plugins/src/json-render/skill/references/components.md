@@ -2,7 +2,7 @@
 
 Every primitive accepts these common props in addition to the ones listed below:
 
-- `visible`: `boolean`, a path expression that must evaluate to a boolean (e.g. `"{$state.showAdvanced}"`), or a condition object such as `{ "op": "eq", "left": "{$state.source}", "right": "snapshot" }` (`and` / `or` / `not` compose; `eq|ne|gt|gte|lt|lte|in|notIn|contains|isEmpty|notEmpty` compare literals or `{ "$ref": "$state.x" }`; invalid shapes show a callout, never a silent `false`). `false` removes the node from the render tree; sibling nodes are unaffected.
+- `visible`: `boolean`, a path expression that must evaluate to a boolean (e.g. `"{$state.showAdvanced}"`), or a condition object such as `{ "op": "eq", "left": { "$ref": "$state.source" }, "right": "snapshot" }` (`and` / `or` / `not` compose; `eq|ne|gt|gte|lt|lte|in|notIn|contains|isEmpty|notEmpty` compare literals or `{ "$ref": "$state.x" }` objects -- a `{$...}` string is a literal inside conditions; invalid shapes show a callout, never a silent `false`). `false` removes the node from the render tree; sibling nodes are unaffected.
 - Children arrays may mix nodes and plain strings (strings render as `Text` body).
 
 Expression values (`{$...}` / `/$...`) are accepted wherever a plain value is accepted unless marked "literal".
@@ -85,7 +85,7 @@ Charts with `onSelect` are keyboard reachable (roving focus, `ArrowLeft`/`ArrowR
 
 ## Formats
 
-`format` on `MetricCard`, `Table` columns/summary, charts, and `data:export` is a closed set served by one implementation: `number | integer | currency | percent | date | datetime | bytes | duration | compact`, with optional `decimals`, `prefix`/`suffix`, and `currency` (ISO code; default symbol follows the locale). `percent` takes a fraction (`0.42` -> `42.0%`); `date` accepts epoch ms, ISO strings, or `YYYY-MM-DD` (local midnight); missing/invalid input renders the placeholder, never `NaN` or `Invalid Date`. Without `format`, values render as text (`undefined` -> placeholder, `null` -> `null`, objects as JSON).
+`format` on `MetricCard`, `Table` columns/summary, charts, and `data:export` is a closed set served by one implementation: `number | integer | currency | percent | date | datetime | bytes | duration | compact`, with optional `decimals`, `prefix`/`suffix`, and `currency` (ISO code; default symbol follows the locale). `percent` takes a fraction (`0.42` -> `42.0%`); `number` shows two decimals unless `decimals` is given (`128` -> `128.00`; use `integer` or `decimals: 0` for whole numbers); `date` accepts epoch ms, ISO strings, or `YYYY-MM-DD` (local midnight) and formats per locale; missing/invalid input renders the placeholder, never `NaN` or `Invalid Date`. Without `format`, values render as text (`undefined` -> placeholder, `null` -> `null`, objects as JSON).
 
 ## Spec limits (validator + renderer share one budget)
 
