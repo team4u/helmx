@@ -230,13 +230,41 @@ describe('composer experience upgrades', () => {
       await rerender(e(Composer, { conversation: convC, prefill: null })); await flushAct()
       assert.deepEqual([readDraft(scopeC), readComposerText(findVisibleComposerEditor(host)!)], [null, ''])
 
-      // History popover on convA
+      // History popover on convA: unified sm trigger + CompletionPopoverShell + subtle SearchBox + keyboard nav
       await rerender(e(Composer, { conversation: convA, prefill: null })); await flushAct()
-      await actClick(host.querySelector('.composer-history-trigger'))
+      const histBtn = host.querySelector<HTMLButtonElement>('.composer-quick-triggers .composer-history-trigger')!
+      assert.ok(histBtn.classList.contains('btn-icon-sm') && !histBtn.classList.contains('is-active') && histBtn.getAttribute('data-state') === 'closed')
+      await actClick(histBtn)
       await waitForCondition(() => document.body.querySelector('.composer-history-popover') !== null)
-      await actType(document.body.querySelector<HTMLInputElement>('.composer-history-popover input')!, 'timeline')
+      const histLayer = document.body.querySelector<HTMLElement>('.composer-history-popover')!
+      assert.ok(
+        histLayer.classList.contains('helmx-completion-popover') &&
+        histLayer.classList.contains('composer-completion-popover') &&
+        histBtn.getAttribute('data-state') === 'open' &&
+        !histBtn.classList.contains('is-active') &&
+        histLayer.querySelector('.popover-header .helmx-kbd') !== null &&
+        histLayer.querySelector('.helmx-completion-search .search-box.search-box-subtle.search-box-sm') !== null &&
+        histLayer.querySelector('[role="listbox"]') !== null,
+      )
+      const histInput = histLayer.querySelector<HTMLInputElement>('input')!
+      const firstOpt = histLayer.querySelector<HTMLButtonElement>('[role="option"].composer-history-item')!
+      const firstAppend = histLayer.querySelector<HTMLButtonElement>('.composer-history-append-btn')!
+      assert.deepEqual([firstOpt.dataset.active, firstOpt.tabIndex, firstAppend.tabIndex], ['true', -1, 0])
+      // Two-stage Esc: clears search query first, second Esc closes & returns focus to history trigger
+      await actType(histInput, 'timeline')
       await flushAct()
-      await actClick(document.body.querySelector('.composer-history-item'))
+      await actKey(histInput, 'Escape')
+      await flushAct()
+      assert.ok(document.body.querySelector('.composer-history-popover') !== null && histInput.value === '')
+      await actKey(histInput, 'Escape')
+      await waitForCondition(() => document.body.querySelector('.composer-history-popover') === null && document.activeElement === histBtn)
+      // Re-open, filter, and confirm active option with Enter
+      await actClick(histBtn)
+      await waitForCondition(() => document.body.querySelector('.composer-history-popover input') !== null)
+      const histInput2 = document.body.querySelector<HTMLInputElement>('.composer-history-popover input')!
+      await actType(histInput2, 'timeline')
+      await flushAct()
+      await actKey(histInput2, 'Enter')
       await flushAct()
       assert.equal(readComposerText(findVisibleComposerEditor(host)!), 'prior prompt from timeline')
       assert.deepEqual([...host.querySelectorAll('.composer-file-ref-label')].map((x) => x.textContent), ['app.ts'])

@@ -78,7 +78,8 @@ export {
 } from './primitives/Popover.js'
 export {
   CompletionPopoverShell,
-  type CompletionPopoverAnchor, type CompletionPopoverMeasurable, type CompletionPopoverRectLike, type CompletionPopoverShellProps,
+  type CompletionPopoverAnchor, type CompletionPopoverMeasurable, type CompletionPopoverRectLike,
+  type CompletionPopoverSearchConfig, type CompletionPopoverShellProps,
 } from './primitives/CompletionPopoverShell.js'
 export {
   useListKeyboardNav,

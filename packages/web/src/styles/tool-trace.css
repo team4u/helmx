@@ -11,7 +11,8 @@
 .trace-expanded-body.thinking-expanded-body { font-family: inherit; color: var(--fg-muted); width: auto; max-width: 100%; max-height: min(420px, 52vh); overflow-x: hidden; overflow-y: auto; overscroll-behavior: auto; box-sizing: border-box; }
 .thinking-expanded-body .msg-ai-body { width: 100%; max-width: 100%; font-size: 13.5px; line-height: 1.6; color: var(--fg-muted); }
 .thinking-expanded-body .msg-ai-body :is(p, ul, ol, pre, blockquote, .md-alert) { margin: 0 0 8px; max-width: 100%; width: 100%; box-sizing: border-box; }
-.thinking-expanded-body .msg-ai-body .md-alert { padding: 6px 10px; }
+.thinking-expanded-body .msg-ai-body .md-alert { padding: 4px 12px; }
+.thinking-expanded-body .msg-ai-body .md-alert-title { margin-bottom: 4px; }
 .thinking-expanded-body .msg-ai-body .code-block-wrap .code-block-pre { margin: 0; }
 .thinking-expanded-body .msg-ai-body :is(h1, h2, h3, h4) { margin: 10px 0 6px; font-size: 13.5px; color: var(--fg); max-width: 100%; }
 .thinking-expanded-body .msg-ai-body > :is(h1, h2, h3, h4, p, .md-alert):first-child { margin-top: 0; }

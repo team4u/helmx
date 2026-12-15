@@ -225,7 +225,7 @@ button.attachment-chip:focus-visible:not(:disabled), .composer-att-thumb-btn:foc
 }
 @media (max-width: 680px) { .composer-picker-root { max-width: 170px; } }
 @media (hover: none) and (pointer: coarse) {
-  .composer-toolbar .btn, .composer-toolbar .btn-icon-sm, .composer-toolbar .btn-icon-md { min-height: 34px; }
+  .composer-toolbar .btn, .composer-toolbar .btn-icon-sm { min-height: 34px; }
   .composer-toolbar .btn-send { width: 34px; height: 34px; min-height: 34px; }
   .composer-quick-trigger-btn, .composer-history-trigger, .composer-expand-btn { min-width: 34px; }
   .composer-plus-menu .helmx-dropdown-item { min-height: 36px; }

@@ -245,10 +245,10 @@ export const MARKDOWN_SLASH_COMMANDS: ReadonlyArray<MarkdownSlashCommandSpec> = 
   { id: 'mermaid', group: 'blocks', labelKey: 'slashMermaid', descKey: 'slashMermaidDesc', syntaxHint: '```mermaid', icon: 'workflow', keywords: ['mermaid', 'diagram', 'chart', 'flowchart', 'sequence', '图表', '流程图', '时序图'] },
   { id: 'upload', group: 'blocks', labelKey: 'slashUpload', descKey: 'slashUploadDesc', syntaxHint: '/upload', icon: 'paperclip', requiresUpload: true, keywords: ['upload', 'image', 'img', 'file', 'attachment', '附件', '图片', '上传'] },
   { id: 'alert-note', group: 'callouts', labelKey: 'slashAlertNote', descKey: 'slashAlertNoteDesc', syntaxHint: '> [!NOTE]', icon: 'info', alertKind: 'note', keywords: ['note', 'callout', 'alert', 'info', '提示', '说明', '注释'] },
-  { id: 'alert-tip', group: 'callouts', labelKey: 'slashAlertTip', descKey: 'slashAlertTipDesc', syntaxHint: '> [!TIP]', icon: 'sparkles', alertKind: 'tip', keywords: ['tip', 'callout', 'alert', '技巧', '建议'] },
-  { id: 'alert-important', group: 'callouts', labelKey: 'slashAlertImportant', descKey: 'slashAlertImportantDesc', syntaxHint: '> [!IMPORTANT]', icon: 'alert-circle', alertKind: 'important', keywords: ['important', 'callout', 'alert', '重要'] },
+  { id: 'alert-tip', group: 'callouts', labelKey: 'slashAlertTip', descKey: 'slashAlertTipDesc', syntaxHint: '> [!TIP]', icon: 'lightbulb', alertKind: 'tip', keywords: ['tip', 'callout', 'alert', '技巧', '建议'] },
+  { id: 'alert-important', group: 'callouts', labelKey: 'slashAlertImportant', descKey: 'slashAlertImportantDesc', syntaxHint: '> [!IMPORTANT]', icon: 'message-square-warning', alertKind: 'important', keywords: ['important', 'callout', 'alert', '重要'] },
   { id: 'alert-warning', group: 'callouts', labelKey: 'slashAlertWarning', descKey: 'slashAlertWarningDesc', syntaxHint: '> [!WARNING]', icon: 'alert-triangle', alertKind: 'warning', keywords: ['warning', 'warn', 'callout', 'alert', '警告', '注意'] },
-  { id: 'alert-caution', group: 'callouts', labelKey: 'slashAlertCaution', descKey: 'slashAlertCautionDesc', syntaxHint: '> [!CAUTION]', icon: 'shield-alert', alertKind: 'caution', keywords: ['caution', 'danger', 'callout', 'alert', '危险', '警示'] },
+  { id: 'alert-caution', group: 'callouts', labelKey: 'slashAlertCaution', descKey: 'slashAlertCautionDesc', syntaxHint: '> [!CAUTION]', icon: 'octagon-alert', alertKind: 'caution', keywords: ['caution', 'danger', 'callout', 'alert', '危险', '警示'] },
 ] as const
 
 const EMPTY_LINE_SLASH_RE = /^\/([^\s/]*)$/

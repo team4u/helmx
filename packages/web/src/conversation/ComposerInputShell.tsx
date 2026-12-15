@@ -239,6 +239,7 @@ export function ComposerInputShell({
   const shellRef = useRef<HTMLDivElement | null>(null)
   const composerBoxRef = useRef<HTMLDivElement | null>(null)
   const plusTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const historyTriggerRef = useRef<HTMLButtonElement | null>(null)
   const plusMenuContentRef = useRef<HTMLDivElement | null>(null)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -563,6 +564,20 @@ export function ComposerInputShell({
               <CompletionPopover open={completions.completionOpen} trigger={completions.completionTrigger} snapshot={completions.completionSnapshot} onPick={completions.onPickCompletion} onSelectCategory={completions.onSelectCompletionCategory} onClearCategory={completions.onClearCompletionCategory} onClose={completions.onCloseCompletion} anchorRef={composerBoxRef} inputRef={textareaRef} listboxId={completionListboxId} onActiveOptionIdChange={setActiveCompletionOptionId} />
             </>
           )}
+          {slots.history !== undefined ? (
+            <ComposerHistoryPopover
+              {...slots.history}
+              open={historyOpen}
+              onOpenChange={setHistoryOpen}
+              anchorRef={composerBoxRef}
+              triggerRef={isCompactToolbar ? plusTriggerRef : historyTriggerRef}
+              onReturnFocus={() => {
+                const triggerEl = isCompactToolbar ? plusTriggerRef.current : historyTriggerRef.current
+                if (triggerEl && !triggerEl.disabled) { triggerEl.focus({ preventScroll: true }); return true }
+                return false
+              }}
+            />
+          ) : null}
           {pinnedActions.length > 0 ? (
             <div className="composer-pinned-bar" role="toolbar" aria-label={t('composer.pinned.barAria')}>
               {pinnedActions.map((item) => (
@@ -714,24 +729,53 @@ export function ComposerInputShell({
                 </DropdownMenuContent>
               </DropdownMenuRoot>
               {slots.modelPicker}
-              {!isCompactToolbar && slots.templateEditor === undefined ? (
+              {!isCompactToolbar && (slots.templateEditor === undefined || slots.history !== undefined) ? (
                 <span className="composer-quick-triggers">
-                  <IconButton size="sm" variant="ghost" icon="at-sign" disabled={draft.readOnly} label={t('composer.toolbar.mentionTrigger')} title={t('composer.toolbar.mentionTrigger')} className="composer-quick-trigger-btn" onClick={() => triggerQuickSymbol('@')} />
-                  <IconButton size="sm" variant="ghost" icon="slash" disabled={draft.readOnly} label={t('composer.toolbar.slashTrigger')} title={t('composer.toolbar.slashTrigger')} className="composer-quick-trigger-btn" onClick={() => triggerQuickSymbol('/')} />
+                  {slots.templateEditor === undefined ? (
+                    <>
+                      <IconButton
+                        size="sm"
+                        variant="ghost"
+                        icon="at-sign"
+                        disabled={draft.readOnly}
+                        data-state={completions.completionOpen && completions.completionTrigger === '@' ? 'open' : 'closed'}
+                        aria-expanded={completions.completionOpen && completions.completionTrigger === '@'}
+                        label={t('composer.toolbar.mentionTrigger')}
+                        title={t('composer.toolbar.mentionTrigger')}
+                        className="composer-quick-trigger-btn"
+                        onClick={() => triggerQuickSymbol('@')}
+                      />
+                      <IconButton
+                        size="sm"
+                        variant="ghost"
+                        icon="slash"
+                        disabled={draft.readOnly}
+                        data-state={completions.slashOpen ? 'open' : 'closed'}
+                        aria-expanded={completions.slashOpen}
+                        label={t('composer.toolbar.slashTrigger')}
+                        title={t('composer.toolbar.slashTrigger')}
+                        className="composer-quick-trigger-btn"
+                        onClick={() => triggerQuickSymbol('/')}
+                      />
+                    </>
+                  ) : null}
+                  {slots.history !== undefined ? (
+                    <IconButton
+                      ref={historyTriggerRef}
+                      size="sm"
+                      variant="ghost"
+                      icon="history"
+                      disabled={slots.history.disabled}
+                      data-state={historyOpen ? 'open' : 'closed'}
+                      aria-haspopup="dialog"
+                      aria-expanded={historyOpen}
+                      label={t('composer.history.buttonTitle')}
+                      title={t('composer.history.buttonTitle')}
+                      className="composer-history-trigger"
+                      onClick={() => setHistoryOpen((prev) => !prev)}
+                    />
+                  ) : null}
                 </span>
-              ) : null}
-              {slots.history !== undefined ? (
-                <ComposerHistoryPopover
-                  {...slots.history}
-                  open={historyOpen}
-                  onOpenChange={setHistoryOpen}
-                  anchorRef={isCompactToolbar ? composerBoxRef : undefined}
-                  onReturnFocus={() => {
-                    const triggerEl = plusTriggerRef.current
-                    if (triggerEl && !triggerEl.disabled) { triggerEl.focus({ preventScroll: true }); return true }
-                    return false
-                  }}
-                />
               ) : null}
               {slots.toolbar}
               <input ref={plusMenu.fileInputRef} type="file" multiple className="composer-file-input" disabled={uploadDisabled} onChange={plusMenu.onFileInputChange} />
