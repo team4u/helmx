@@ -37,6 +37,7 @@ Chat `ui` blocks are standalone specs with no owning plugin: they cannot subscri
 | `$result` | Root `result` object, replaced by `helmx:action` output keyed by `resultKey` | everywhere |
 | `$row` | Current table row | `Table.rowActions` / `expandable` |
 | `$selection` / `$rows` | Selected table rows | `Table.batchActions` |
+| `$filter` | Current table search / column / external filter state | `Table.onFilterChange` |
 | `$value` | Submitted control value | single-control actions |
 | `$form` | Validated `SchemaForm` payload | `SchemaForm.action` |
 | `$category` / `$series` / `$item` | Clicked chart point | chart `onSelect` |
