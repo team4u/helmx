@@ -1,43 +1,20 @@
 /**
- * Unified Note Card Stream (`NoteStreamView`):
- * Hairline Quiet Surface paper canvas with folder-scope breadcrumb, incremental
- * card batches, and cross-folder search rescue.
+ * Unified Note Card Stream (`NoteStreamView`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuPortal,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  EmptyState,
-  HelmxIcon,
-  IconButton,
-  PointDropdownMenu,
-  SearchBox,
-  Stack,
-  useArrowItemNavigation,
-  useContextMenuTrigger,
+  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSeparator,
+  DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, PointDropdownMenu, SearchBox, Stack,
+  useArrowItemNavigation, useContextMenuTrigger,
 } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
-  NOTES_STREAM_BATCH_SIZE,
-  formatModifiedTimestamp,
-  formatNoteShortTimestamp,
-  formatRelativeFolderLabel,
-  splitFolderSegments,
-  type NoteSummary,
+  NOTES_STREAM_BATCH_SIZE, formatModifiedTimestamp, formatNoteShortTimestamp, formatRelativeFolderLabel,
+  splitFolderSegments, type NoteSummary,
 } from './models.ts'
-import {
-  NOTES_COPY,
-  notesLoadMoreLabel,
-  notesNoteActionsAria,
-  notesSearchAllMatchesLabel,
-} from './copy.ts'
+import { NOTES_COPY, notesLoadMoreLabel, notesNoteActionsAria, notesSearchAllMatchesLabel } from './copy.ts'
 import { NoteCardPreview } from './NoteCardPreview.tsx'
 
 export interface NoteStreamViewProps {
@@ -66,28 +43,10 @@ export interface NoteStreamViewProps {
 }
 
 export function NoteStreamView({
-  locale,
-  folder,
-  totalNoteCount,
-  notes,
-  query,
-  searchSnippetsByPath,
-  globalSearchMatchCount,
-  creating = false,
-  active = true,
-  portalContainer,
-  foldersTrigger,
-  onQueryChange,
-  onSelectFolder,
-  onSelectAllNotes,
-  onOpenNotePinned,
-  onResetFilters,
-  onRescueSearchInAllNotes,
-  onCreateNote,
-  onOpenAssistant,
-  onRequestRenameNote,
-  onRequestMoveNote,
-  onRequestDeleteNote,
+  locale, folder, totalNoteCount, notes, query, searchSnippetsByPath, globalSearchMatchCount,
+  creating = false, active = true, portalContainer, foldersTrigger, onQueryChange, onSelectFolder,
+  onSelectAllNotes, onOpenNotePinned, onResetFilters, onRescueSearchInAllNotes, onCreateNote,
+  onOpenAssistant, onRequestRenameNote, onRequestMoveNote, onRequestDeleteNote,
 }: NoteStreamViewProps): ReactNode {
   const t = usePluginTranslator()
   const [visibleCount, setVisibleCount] = useState(NOTES_STREAM_BATCH_SIZE)
@@ -103,11 +62,7 @@ export function NoteStreamView({
     roving: true,
   })
 
-  const hasNoteMenu =
-    onRequestRenameNote !== undefined ||
-    onRequestMoveNote !== undefined ||
-    onRequestDeleteNote !== undefined
-
+  const hasNoteMenu = Boolean(onRequestRenameNote || onRequestMoveNote || onRequestDeleteNote)
   const contextMenu = useContextMenuTrigger<string>({
     returnFocusSelector: '.notes-card-main',
     disabled: !hasNoteMenu,
@@ -115,79 +70,41 @@ export function NoteStreamView({
   })
   const closeContextMenu = contextMenu.close
 
-  useEffect(() => {
-    setVisibleCount(NOTES_STREAM_BATCH_SIZE)
-  }, [folder, query])
+  useEffect(() => { setVisibleCount(NOTES_STREAM_BATCH_SIZE) }, [folder, query])
 
   const folderSegments = splitFolderSegments(folder)
   const hasFilters = query.trim() !== ''
-  const showCrossFolderRescue =
-    notes.length === 0 && folder !== '' && query.trim() !== '' && globalSearchMatchCount > 0
-
+  const showCrossFolderRescue = notes.length === 0 && folder !== '' && hasFilters && globalSearchMatchCount > 0
   const showScopeLabel = totalNoteCount > 0 || folderSegments.length > 0
-  const showStreamSearch = onQueryChange !== undefined && (totalNoteCount > 0 || query.trim() !== '')
+  const showStreamSearch = onQueryChange !== undefined && (totalNoteCount > 0 || hasFilters)
   const showStreamHeader = showScopeLabel || showStreamSearch || foldersTrigger !== undefined
   const visibleNotes = useMemo(() => notes.slice(0, visibleCount), [notes, visibleCount])
   const remainingCount = Math.max(0, notes.length - visibleNotes.length)
 
   const contextTargetNote = useMemo(
-    () =>
-      contextMenu.target !== null
-        ? (visibleNotes.find((item) => item.path === contextMenu.target) ?? null)
-        : null,
+    () => (contextMenu.target !== null ? (visibleNotes.find((item) => item.path === contextMenu.target) ?? null) : null),
     [visibleNotes, contextMenu.target],
   )
-
-  useEffect(() => {
-    if (contextMenu.open && contextTargetNote === null) {
-      closeContextMenu()
-    }
-  }, [contextMenu.open, contextTargetNote, closeContextMenu])
-
-  useEffect(() => {
-    if (openBtnMenuPath !== null && !visibleNotes.some((item) => item.path === openBtnMenuPath)) {
-      setOpenBtnMenuPath(null)
-    }
-  }, [openBtnMenuPath, visibleNotes])
+  useEffect(() => { if (contextMenu.open && contextTargetNote === null) closeContextMenu() }, [contextMenu.open, contextTargetNote, closeContextMenu])
+  useEffect(() => { if (openBtnMenuPath !== null && !visibleNotes.some((item) => item.path === openBtnMenuPath)) setOpenBtnMenuPath(null) }, [openBtnMenuPath, visibleNotes])
 
   const renderNoteMenuItems = useCallback(
     (item: NoteSummary, closeMenu: () => void): ReactNode => (
       <>
-        {onRequestRenameNote !== undefined ? (
-          <DropdownMenuItem
-            icon="edit-3"
-            onSelect={() => {
-              closeMenu()
-              onRequestRenameNote(item.path, item.title)
-            }}
-          >
+        {onRequestRenameNote ? (
+          <DropdownMenuItem icon="edit-3" onSelect={() => { closeMenu(); onRequestRenameNote(item.path, item.title) }}>
             {t(NOTES_COPY.renameNote)}
           </DropdownMenuItem>
         ) : null}
-        {onRequestMoveNote !== undefined ? (
-          <DropdownMenuItem
-            icon="folder"
-            onSelect={() => {
-              closeMenu()
-              onRequestMoveNote(item.path, item.title)
-            }}
-          >
+        {onRequestMoveNote ? (
+          <DropdownMenuItem icon="folder" onSelect={() => { closeMenu(); onRequestMoveNote(item.path, item.title) }}>
             {t(NOTES_COPY.moveNote)}
           </DropdownMenuItem>
         ) : null}
-        {onRequestDeleteNote !== undefined ? (
+        {onRequestDeleteNote ? (
           <>
-            {onRequestRenameNote !== undefined || onRequestMoveNote !== undefined ? (
-              <DropdownMenuSeparator />
-            ) : null}
-            <DropdownMenuItem
-              icon="trash-2"
-              danger
-              onSelect={() => {
-                closeMenu()
-                onRequestDeleteNote(item.path, item.title)
-              }}
-            >
+            {onRequestRenameNote || onRequestMoveNote ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuItem icon="trash-2" danger onSelect={() => { closeMenu(); onRequestDeleteNote(item.path, item.title) }}>
               {t(NOTES_COPY.delete)}
             </DropdownMenuItem>
           </>
@@ -211,20 +128,11 @@ export function NoteStreamView({
       { root, rootMargin: '240px 0px' },
     )
     observer.observe(sentinel)
-    return () => {
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [active, remainingCount, notes.length])
 
-  const renderNewNoteButton = (): ReactNode => (
-    <Button
-      variant="primary"
-      size="sm"
-      icon="plus"
-      pending={creating}
-      disabled={creating}
-      onClick={onCreateNote}
-    >
+  const newNoteButton = (
+    <Button variant="primary" size="sm" icon="plus" pending={creating} disabled={creating} onClick={onCreateNote}>
       {t(NOTES_COPY.newNote)}
     </Button>
   )
@@ -233,16 +141,11 @@ export function NoteStreamView({
     if (totalNoteCount === 0) {
       return (
         <EmptyState
-          prominent
-          icon="notebook-pen"
-          title={t(NOTES_COPY.emptyVaultTitle)}
-          hint={t(NOTES_COPY.emptyVaultHint)}
+          prominent icon="notebook-pen" title={t(NOTES_COPY.emptyVaultTitle)} hint={t(NOTES_COPY.emptyVaultHint)}
           action={
             <Stack direction="horizontal" gap="xs" wrap justify="center">
-              {renderNewNoteButton()}
-              <Button variant="secondary" size="sm" icon="notebook-pen" onClick={onOpenAssistant}>
-                {t(NOTES_COPY.openAssistant)}
-              </Button>
+              {newNoteButton}
+              <Button variant="secondary" size="sm" icon="notebook-pen" onClick={onOpenAssistant}>{t(NOTES_COPY.openAssistant)}</Button>
             </Stack>
           }
         />
@@ -251,18 +154,13 @@ export function NoteStreamView({
     if (showCrossFolderRescue) {
       return (
         <EmptyState
-          compact
-          icon="search"
-          title={t(NOTES_COPY.emptyFolderSearchTitle)}
-          hint={t(NOTES_COPY.emptyFolderSearchHint)}
+          compact icon="search" title={t(NOTES_COPY.emptyFolderSearchTitle)} hint={t(NOTES_COPY.emptyFolderSearchHint)}
           action={
             <Stack direction="horizontal" gap="xs" wrap justify="center">
               <Button variant="secondary" size="sm" onClick={onRescueSearchInAllNotes}>
                 {notesSearchAllMatchesLabel(globalSearchMatchCount, locale)}
               </Button>
-              <Button variant="ghost" size="sm" onClick={onResetFilters}>
-                {t(NOTES_COPY.resetFilters)}
-              </Button>
+              <Button variant="ghost" size="sm" onClick={onResetFilters}>{t(NOTES_COPY.resetFilters)}</Button>
             </Stack>
           }
         />
@@ -271,30 +169,16 @@ export function NoteStreamView({
     if (notes.length === 0) {
       return hasFilters ? (
         <EmptyState
-          compact
-          icon="search"
-          title={t(NOTES_COPY.emptyFilterTitle)}
-          hint={t(NOTES_COPY.emptyFilterHint)}
-          action={
-            <Button variant="secondary" size="sm" onClick={onResetFilters}>
-              {t(NOTES_COPY.resetFilters)}
-            </Button>
-          }
+          compact icon="search" title={t(NOTES_COPY.emptyFilterTitle)} hint={t(NOTES_COPY.emptyFilterHint)}
+          action={<Button variant="secondary" size="sm" onClick={onResetFilters}>{t(NOTES_COPY.resetFilters)}</Button>}
         />
       ) : (
         <EmptyState
-          compact
-          icon="folder"
-          title={t(NOTES_COPY.emptyFolderTitle)}
-          hint={t(NOTES_COPY.emptyFolderHint)}
+          compact icon="folder" title={t(NOTES_COPY.emptyFolderTitle)} hint={t(NOTES_COPY.emptyFolderHint)}
           action={
             <Stack direction="horizontal" gap="xs" wrap justify="center">
-              {renderNewNoteButton()}
-              {folder !== '' ? (
-                <Button variant="secondary" size="sm" onClick={onSelectAllNotes}>
-                  {t(NOTES_COPY.allNotes)}
-                </Button>
-              ) : null}
+              {newNoteButton}
+              {folder !== '' ? <Button variant="secondary" size="sm" onClick={onSelectAllNotes}>{t(NOTES_COPY.allNotes)}</Button> : null}
             </Stack>
           }
         />
@@ -304,85 +188,53 @@ export function NoteStreamView({
     return (
       <>
         <div
-          ref={streamNav.containerRef}
-          className="notes-card-stream flex-col"
-          role="list"
-          onKeyDown={streamNav.onKeyDown}
-          onFocusCapture={streamNav.onFocusCapture}
+          ref={streamNav.containerRef} className="notes-card-stream flex-col" role="list"
+          onKeyDown={streamNav.onKeyDown} onFocusCapture={streamNav.onFocusCapture}
         >
           {visibleNotes.map((item) => {
             const shortTs = formatNoteShortTimestamp(item.modifiedAt)
             const fullTs = formatModifiedTimestamp(item.modifiedAt, locale)
             const relFolder = formatRelativeFolderLabel(item.folder, folder)
-            const matchSnippet = query.trim() !== '' ? searchSnippetsByPath?.[item.path] : undefined
+            const matchSnippet = hasFilters ? searchSnippetsByPath?.[item.path] : undefined
             const hasSearchSnippet = matchSnippet !== undefined && matchSnippet !== ''
-            const markdownPreview =
-              !hasSearchSnippet
-                ? item.preview !== undefined && item.preview !== ''
-                  ? item.preview
-                  : item.excerpt
-                : ''
+            const markdownPreview = !hasSearchSnippet ? (item.preview || item.excerpt) : ''
             return (
               <article
-                key={item.path}
-                className="notes-card flex-col"
-                role="listitem"
+                key={item.path} className="notes-card flex-col" role="listitem"
                 {...contextMenu.getTriggerProps(item.path, { disabled: !hasNoteMenu })}
               >
                 <div className={`notes-card-head flex-between min-w-0${hasNoteMenu ? ' has-actions' : ''}`}>
-                  <button
-                    type="button"
-                    className="notes-card-main min-w-0"
-                    onClick={() => onOpenNotePinned(item.path)}
-                  >
+                  <button type="button" className="notes-card-main min-w-0" onClick={() => onOpenNotePinned(item.path)}>
                     <span className="notes-card-title truncate">{item.title}</span>
                   </button>
                   {shortTs !== '' ? (
-                    <span className="notes-card-time nowrap shrink-0 text-muted tabular-nums" title={fullTs || undefined}>
-                      {shortTs}
-                    </span>
+                    <span className="notes-card-time nowrap shrink-0 text-muted tabular-nums" title={fullTs || undefined}>{shortTs}</span>
                   ) : null}
                 </div>
                 {hasSearchSnippet ? (
-                  <div className="notes-card-preview">
-                    <p className="notes-card-excerpt">{matchSnippet}</p>
-                  </div>
+                  <div className="notes-card-preview"><p className="notes-card-excerpt">{matchSnippet}</p></div>
                 ) : markdownPreview !== '' ? (
                   <NoteCardPreview text={markdownPreview} locale={locale} />
                 ) : null}
                 {hasNoteMenu ? (
                   <DropdownMenu
                     open={openBtnMenuPath === item.path}
-                    onOpenChange={(open) => {
-                      if (open) closeContextMenu()
-                      setOpenBtnMenuPath(open ? item.path : null)
-                    }}
+                    onOpenChange={(open) => { if (open) closeContextMenu(); setOpenBtnMenuPath(open ? item.path : null) }}
                   >
                     <DropdownMenuTrigger asChild>
                       <IconButton
-                        variant="ghost"
-                        size="xs"
-                        icon="more-horizontal"
-                        className="notes-card-more-btn"
-                        label={notesNoteActionsAria(item.title, locale)}
-                        onClick={(ev) => ev.stopPropagation()}
+                        variant="ghost" size="xs" icon="more-horizontal" className="notes-card-more-btn"
+                        label={notesNoteActionsAria(item.title, locale)} onClick={(ev) => ev.stopPropagation()}
                       />
                     </DropdownMenuTrigger>
                     <DropdownMenuPortal container={portalContainer ?? undefined}>
-                      <DropdownMenuContent align="end" sideOffset={4}>
-                        {renderNoteMenuItems(item, closeBtnMenu)}
-                      </DropdownMenuContent>
+                      <DropdownMenuContent align="end" sideOffset={4}>{renderNoteMenuItems(item, closeBtnMenu)}</DropdownMenuContent>
                     </DropdownMenuPortal>
                   </DropdownMenu>
                 ) : null}
                 {relFolder !== '' ? (
                   <div className="notes-card-meta flex-row flex-wrap">
-                    <button
-                      type="button"
-                      className="notes-card-folder"
-                      title={item.folder}
-                      onClick={() => onSelectFolder(item.folder)}
-                    >
+                    <button type="button" className="notes-card-folder" title={item.folder} onClick={() => onSelectFolder(item.folder)}>
                       <HelmxIcon name="folder" size={11} />
                       <span className="mono truncate">{relFolder}</span>
                     </button>
@@ -394,24 +246,15 @@ export function NoteStreamView({
         </div>
 
         <PointDropdownMenu
-          {...contextMenu.menuProps}
-          container={portalContainer ?? undefined}
-          aria-label={
-            contextTargetNote !== null ? notesNoteActionsAria(contextTargetNote.title, locale) : undefined
-          }
+          {...contextMenu.menuProps} container={portalContainer ?? undefined}
+          aria-label={contextTargetNote !== null ? notesNoteActionsAria(contextTargetNote.title, locale) : undefined}
         >
-          {contextTargetNote !== null
-            ? renderNoteMenuItems(contextTargetNote, closeContextMenu)
-            : null}
+          {contextTargetNote !== null ? renderNoteMenuItems(contextTargetNote, closeContextMenu) : null}
         </PointDropdownMenu>
 
         {remainingCount > 0 ? (
           <div ref={loadMoreRef} className="notes-stream-more">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setVisibleCount((prev) => prev + NOTES_STREAM_BATCH_SIZE)}
-            >
+            <Button variant="secondary" size="sm" onClick={() => setVisibleCount((prev) => prev + NOTES_STREAM_BATCH_SIZE)}>
               {notesLoadMoreLabel(remainingCount, locale)}
             </Button>
           </div>
@@ -426,29 +269,22 @@ export function NoteStreamView({
         {showStreamHeader ? (
           <div className="notes-stream-header flex-between min-w-0">
             <div className="notes-stream-scope flex-row flex-1 min-w-0">
-              {foldersTrigger !== undefined ? (
-                <div className="notes-stream-folders-slot shrink-0">{foldersTrigger}</div>
-              ) : null}
-
+              {foldersTrigger !== undefined ? <div className="notes-stream-folders-slot shrink-0">{foldersTrigger}</div> : null}
               {showScopeLabel ? (
                 <nav className="notes-breadcrumb notes-stream-breadcrumb flex-row min-w-0" aria-label={t(NOTES_COPY.scopeBreadcrumbLabel)}>
                   {folderSegments.length === 0 ? (
                     <span className="notes-scope-title nowrap">{t(NOTES_COPY.allNotes)}</span>
                   ) : (
                     <>
-                      <button type="button" className="notes-breadcrumb-btn" onClick={onSelectAllNotes}>
-                        {t(NOTES_COPY.allNotes)}
-                      </button>
+                      <button type="button" className="notes-breadcrumb-btn" onClick={onSelectAllNotes}>{t(NOTES_COPY.allNotes)}</button>
                       {folderSegments.map((seg, idx) => {
                         const isLast = idx === folderSegments.length - 1
                         return (
                           <span key={seg.path} className="notes-breadcrumb-seg shrink-0 min-w-0">
                             <span className="notes-breadcrumb-sep" aria-hidden="true">/</span>
                             <button
-                              type="button"
-                              className={`notes-breadcrumb-btn${isLast ? ' is-current' : ''}`}
-                              aria-current={isLast ? 'location' : undefined}
-                              onClick={() => onSelectFolder(seg.path)}
+                              type="button" className={`notes-breadcrumb-btn${isLast ? ' is-current' : ''}`}
+                              aria-current={isLast ? 'location' : undefined} onClick={() => onSelectFolder(seg.path)}
                             >
                               {seg.label}
                             </button>
@@ -461,24 +297,18 @@ export function NoteStreamView({
                 </nav>
               ) : null}
             </div>
-
             {showStreamSearch ? (
               <div className="notes-stream-filters">
                 <div className="notes-stream-search">
                   <SearchBox
-                    surface="subtle"
-                    size="sm"
-                    value={query}
-                    onChange={onQueryChange}
-                    placeholder={t(NOTES_COPY.searchPlaceholder)}
-                    ariaLabel={t(NOTES_COPY.searchPlaceholder)}
+                    surface="subtle" size="sm" value={query} onChange={onQueryChange}
+                    placeholder={t(NOTES_COPY.searchPlaceholder)} ariaLabel={t(NOTES_COPY.searchPlaceholder)}
                   />
                 </div>
               </div>
             ) : null}
           </div>
         ) : null}
-
         {renderBody()}
       </div>
     </div>

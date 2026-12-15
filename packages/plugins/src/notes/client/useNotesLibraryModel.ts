@@ -1,25 +1,20 @@
 /**
- * Thin composition root hook for `NotesLibraryScreen` (`builtin:notes`).
- * Composes the 3 domain hooks (`useNotesVaultsAndAssets`, `useNoteEditorSession`,
- * `useNoteTabLifecycle`) over shared vault/tab/session primitives and cross-domain
- * orchestration effects (URL sync, keep-alive, `meta.rev`, reconnect resume, `beforeunload`).
+ * Thin React bridge hook & Context over `NotesWorkspaceStore` for `NotesLibraryScreen`.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import type { HelmxLocale, ScreenProps } from '@helmx/protocol/browser'
 import {
-  activateTab,
   computeKeptAliveKeys,
-  copyToClipboard,
-  openTab,
   resolveLocalizedText,
+  useKeepAliveCleanup,
   usePersistedState,
   useScreenTabHost,
   type MarkdownEditorLoader,
   type TabStripItem,
-  type TabStripState,
 } from '@helmx/ui'
 import {
   useConversations,
+  useHostNodes,
   usePluginContext,
   usePluginDoc,
   usePluginLocale,
@@ -28,30 +23,35 @@ import {
 } from '@helmx/plugin-client'
 import {
   NOTES_CLIENT_META_DOC,
+  NOTES_CLIENT_SOURCES_DOC,
   NOTES_DEFAULT_VAULT_ID,
   collectAllDirPaths,
+  collectAncestorDirPaths,
   filterNoteTree,
   filterNotesByFolder,
   filterScopedNotes,
   getNoteBasenameTitle,
   getParentFolder,
   isNoteInFolder,
-  makeNoteTabKey,
+  isNoteSessionDirty,
   matchesSearchQuery,
   normalizeClientVaultId,
   normalizeFolderParam,
   parseNoteTabKey,
+  parsePersistedExpandedNoteDirs,
+  parsePersistedNoteSearchQuery,
   parsePersistedVaultId,
+  readClientVaultSources,
   readMetaRev,
-  vaultActionParam,
+  sanitizeExpandedNoteDirs,
+  stringArraysEqual,
   type CreateFolderResult,
   type DeleteFolderResult,
   type NoteRenameResult,
-  type NoteSearchHit,
   type NoteSummary,
+  type NoteTabSession,
   type NoteTreeNode,
   type NotesIndexResult,
-  type NotesSearchResult,
   type NotesVaultInfo,
   type RenameFolderResult,
 } from './models.ts'
@@ -60,18 +60,20 @@ import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
 import type { UploadedVaultAsset } from './asset-cache.ts'
 import { NOTES_COPY } from './copy.ts'
 import { extractVisibleCardPreviewText } from './card-markdown.ts'
-import { buildCopyableNoteMarkdown } from './note-title.ts'
-import { isNoteSessionDirty, type NoteTabSession } from './note-session.ts'
-import { consumePendingInitialEdit, invalidateNotesCacheForMetaRev } from './notes-cache.ts'
-import { useNotesVaultsAndAssets } from './useNotesVaultsAndAssets.ts'
-import { useNoteEditorSession, type NoteHistoryDrawerModel } from './useNoteEditorSession.ts'
-import { useNotesFolderActions } from './useNotesFolderActions.ts'
 import {
-  useNoteTabLifecycle,
+  getCachedVaultIndex,
+  getCachedVaultsSnapshot,
+  getNotesCacheVersion,
+  subscribeNotesCache,
+} from './notes-cache.ts'
+import {
+  NotesWorkspaceStore,
+  type NoteHistoryDrawerModel,
+  type NotesWorkspaceHostBridge,
   type PendingDeleteAssetsState,
   type PendingDeleteTarget,
   type PendingTabCloseRequest,
-} from './useNoteTabLifecycle.ts'
+} from './notes-workspace-store.ts'
 
 export const NOTES_AUTOSAVE_DELAY_MS = 800
 
@@ -81,146 +83,66 @@ export type NotesLibraryScreenProps = Partial<ScreenProps> & {
   autoSaveDelayMs?: number
 }
 
-function createEmptySession(tabKey: string): NoteTabSession {
-  const { vaultId, relPath } = parseNoteTabKey(tabKey)
-  return {
-    key: tabKey,
-    mountId: tabKey,
-    vaultId,
-    path: relPath,
-    note: undefined,
-    loading: false,
-    error: undefined,
-    editing: false,
-    draftContent: '',
-    draftTitle: undefined,
-    renamingTitle: false,
-    titleError: undefined,
-    saving: false,
-    completing: false,
-    saveConflict: false,
-    conflictRemoteSha256: undefined,
-    saveError: undefined,
-    lastSavedAt: undefined,
-    reloadSeq: 0,
-    initialEditFocus: null,
-  }
-}
-
-function buildInitialTabState(vaultId: string, initialPath: string): TabStripState {
-  const empty: TabStripState = { tabs: [], activeKey: '', mru: [] }
-  if (initialPath === '') return empty
-  const key = makeNoteTabKey(vaultId, initialPath)
-  return openTab(empty, { key, label: getNoteBasenameTitle(initialPath), icon: 'file-text', title: initialPath }, { mode: 'pinned' })
-}
-
 export interface NotesLibraryModel {
-  locale: HelmxLocale
-  isSplit: boolean
-  multiDocHosted: boolean
-  hostTabActive: boolean
-  vaults: ReadonlyArray<NotesVaultInfo>
-  vaultLabels: Readonly<Record<string, string>>
-  activeVaultId: string
-  activeVaultNodeId: string
-  activeVaultOffline: boolean
-  folder: string
-  query: string
-  selectedPath: string
-  activeTabKey: string
-  tabItems: ReadonlyArray<TabStripItem>
-  keptAliveNotePaths: ReadonlyArray<string>
-  sessionsByPath: Readonly<Record<string, NoteTabSession>>
-  activeSession: NoteTabSession | undefined
-  activeIsDirty: boolean
-  hasAnyDirtyTab: boolean
-  initialLoading: boolean
-  refreshing: boolean
-  indexError: string | undefined
-  index: NotesIndexResult | undefined
-  totalNoteCount: number
-  scopedNoteCount: number
-  filteredNotes: NoteSummary[]
-  searchSnippetsByPath: Readonly<Record<string, string>>
-  globalSearchMatchCount: number
-  filteredTree: NoteTreeNode[]
-  allFolders: string[]
-  expandedDirs: ReadonlySet<string>
-  creating: boolean
-  deleting: boolean
-  pendingDelete: PendingDeleteTarget | null
-  pendingDeleteAssets: PendingDeleteAssetsState
-  deleteOrphanAssetsChecked: boolean
-  setDeleteOrphanAssetsChecked: (checked: boolean) => void
-  pendingClose: PendingTabCloseRequest | null
-  pendingReloadTabKey: string | null
+  locale: HelmxLocale; isSplit: boolean; multiDocHosted: boolean; hostTabActive: boolean
+  vaults: ReadonlyArray<NotesVaultInfo>; vaultLabels: Readonly<Record<string, string>>
+  activeVaultId: string; activeVaultNodeId: string; activeVaultOffline: boolean
+  folder: string; query: string; selectedPath: string; activeTabKey: string
+  tabItems: ReadonlyArray<TabStripItem>; keptAliveNotePaths: ReadonlyArray<string>
+  sessionsByPath: Readonly<Record<string, NoteTabSession>>; activeSession: NoteTabSession | undefined
+  activeIsDirty: boolean; hasAnyDirtyTab: boolean
+  initialLoading: boolean; refreshing: boolean; indexError: string | undefined; index: NotesIndexResult | undefined
+  totalNoteCount: number; scopedNoteCount: number; filteredNotes: NoteSummary[]
+  searchSnippetsByPath: Readonly<Record<string, string>>; globalSearchMatchCount: number
+  filteredTree: NoteTreeNode[]; allFolders: string[]; expandedDirs: ReadonlySet<string>
+  creating: boolean; deleting: boolean
+  pendingDelete: PendingDeleteTarget | null; pendingDeleteAssets: PendingDeleteAssetsState
+  deleteOrphanAssetsChecked: boolean; setDeleteOrphanAssetsChecked: (checked: boolean) => void
+  pendingClose: PendingTabCloseRequest | null; pendingReloadTabKey: string | null
   selectVault: (vaultId: string) => void
   addVault: (input: { nodeId?: string; path: string; label?: string; autoCommit?: boolean }) => Promise<NotesVaultInfo>
   renameVault: (id: string, label: string) => Promise<NotesVaultInfo>
   setVaultAutoCommit: (id: string, autoCommit: boolean) => Promise<NotesVaultInfo>
   removeVault: (id: string) => Promise<void>
-  setQuery: (query: string) => void
-  resetFilters: () => void
-  rescueSearchInAllNotes: () => void
-  toggleDir: (dirPath: string) => void
-  selectAllNotes: () => void
-  showListView: () => void
-  selectFolder: (dirPath: string) => void
-  selectNote: (notePath: string) => void
-  openNotePinned: (notePath: string) => void
-  activateTabByKey: (key: string) => void
-  pinTabByKey: (key: string) => void
-  reorderTabByKey: (fromKey: string, toIndex: number) => void
-  requestCloseTab: (key: string) => void
-  requestCloseOtherTabs: (keepKey: string) => void
-  requestCloseTabsToRight: (pivotKey: string) => void
-  requestCloseAllTabs: () => void
-  confirmPendingClose: () => void
-  cancelPendingClose: () => void
-  handleBeforeHostTabClose: () => Promise<boolean>
-  refresh: () => void
-  openAssistant: () => void
-  openNoteTarget: (vaultId: string, relPath: string) => void
-  askAiForNote: (tabKey: string) => void
-  askAiForSelection: (tabKey: string, selectionText: string) => void
+  setQuery: (query: string) => void; resetFilters: () => void; rescueSearchInAllNotes: () => void
+  toggleDir: (dirPath: string) => void; selectAllNotes: () => void; showListView: () => void; selectFolder: (dirPath: string) => void
+  selectNote: (notePath: string) => void; openNotePinned: (notePath: string) => void
+  activateTabByKey: (key: string) => void; pinTabByKey: (key: string) => void; reorderTabByKey: (fromKey: string, toIndex: number) => void
+  requestCloseTab: (key: string) => void; requestCloseOtherTabs: (keepKey: string) => void
+  requestCloseTabsToRight: (pivotKey: string) => void; requestCloseAllTabs: () => void
+  confirmPendingClose: () => void; cancelPendingClose: () => void; handleBeforeHostTabClose: () => Promise<boolean>
+  refresh: () => void; openAssistant: () => void; openNoteTarget: (vaultId: string, relPath: string) => void
+  askAiForNote: (tabKey: string) => void; askAiForSelection: (tabKey: string, selectionText: string) => void
   searchNotesForLink: (query: string) => Promise<NoteLinkCompleterItem[]>
   rewriteSelectionForNote: (tabKey: string, request: NoteRewriteRequest) => Promise<string>
   historyDrawer: NoteHistoryDrawerModel
   createNote: (overrideFolder?: string) => Promise<void>
   startEdit: (tabKey: string, focusTarget?: 'title' | 'body') => void
   completeEdit: (tabKey: string, options?: { onBeforeExitEdit?: (finalTabKey: string) => void }) => Promise<void>
-  setDraftContent: (tabKey: string, value: string) => void
-  setDraftTitle: (tabKey: string, value: string) => void
+  setDraftContent: (tabKey: string, value: string) => void; setDraftTitle: (tabKey: string, value: string) => void
   setEditorComposing: (tabKey: string, composing: boolean) => void
-  commitTitleRename: (
-    tabKey: string,
-    options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null },
-  ) => Promise<string | null>
-  saveEdit: (tabKey: string) => Promise<void>
-  overwriteSave: (tabKey: string) => Promise<void>
-  reloadNote: (tabKey: string) => void
-  requestReloadNote: (tabKey: string) => void
-  confirmPendingReload: () => void
-  cancelPendingReload: () => void
-  copyNoteContent: (tabKey: string) => Promise<boolean>
-  copyNotePath: (notePath: string) => Promise<void>
-  requestDelete: (target: PendingDeleteTarget | null) => void
-  confirmDelete: () => void
+  commitTitleRename: (tabKey: string, options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null }) => Promise<string | null>
+  saveEdit: (tabKey: string) => Promise<void>; overwriteSave: (tabKey: string) => Promise<void>
+  reloadNote: (tabKey: string) => void; requestReloadNote: (tabKey: string) => void
+  confirmPendingReload: () => void; cancelPendingReload: () => void
+  copyNoteContent: (tabKey: string) => Promise<boolean>; copyNotePath: (notePath: string) => Promise<void>
+  requestDelete: (target: PendingDeleteTarget | null) => void; confirmDelete: () => void
   createFolder: (folderPath: string) => Promise<CreateFolderResult>
   renameFolder: (oldFolderPath: string, newFolderPath: string) => Promise<RenameFolderResult>
-  deleteFolder: (
-    folderPath: string,
-    options?: { recursive?: boolean; deleteOrphanAssets?: boolean },
-  ) => Promise<DeleteFolderResult>
-  moveOrRenameNoteByPath: (
-    notePath: string,
-    options: { title?: string; newFolder?: string },
-  ) => Promise<NoteRenameResult>
+  deleteFolder: (folderPath: string, options?: { recursive?: boolean; deleteOrphanAssets?: boolean }) => Promise<DeleteFolderResult>
+  moveOrRenameNoteByPath: (notePath: string, options: { title?: string; newFolder?: string }) => Promise<NoteRenameResult>
   handleMarkdownLinkClick: (tabKey: string, href: string, event: MouseEvent<HTMLAnchorElement>) => void
   getResolveImageForNote: (tabKey: string) => NonNullable<MarkdownViewProps['resolveImage']>
   downloadAsset: (assetPath: string, filename?: string, vaultId?: string) => Promise<void>
   uploadAssetForNote: (tabKey: string, file: File) => Promise<UploadedVaultAsset>
   stageRemoveAssetForNote: (tabKey: string, assetPath: string) => void
+}
+
+export const NotesWorkspaceContext = createContext<NotesLibraryModel | null>(null)
+export function useNotesWorkspace(): NotesLibraryModel {
+  const value = useContext(NotesWorkspaceContext)
+  if (!value) throw new Error('useNotesWorkspace must be used within NotesWorkspaceContext.Provider')
+  return value
 }
 
 export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibraryModel {
@@ -229,7 +151,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const screenScope = useScreenParams()
   const { multiDocHosted, active: hostTabActive, pinTab: pinHostTab, closeTab: closeHostTab } = useScreenTabHost()
   const conversations = useConversations()
+  const hostNodes = useHostNodes()
   const metaRev = readMetaRev(usePluginDoc(NOTES_CLIENT_META_DOC))
+  const rawSourcesDoc = usePluginDoc(NOTES_CLIENT_SOURCES_DOC)
 
   const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({ ...(props.params ?? {}) }))
   const params = screenScope?.params ?? props.params ?? localParams
@@ -238,16 +162,10 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
   const updateParams = useCallback(
     (patch: Record<string, string | undefined>, options?: { push?: boolean }): void => {
-      if (setParamsFn !== undefined) {
-        setParamsFn(patch, options)
-        return
-      }
+      if (setParamsFn) { setParamsFn(patch, options); return }
       setLocalParams((prev) => {
         const next = { ...prev }
-        for (const [k, v] of Object.entries(patch)) {
-          if (v === undefined || v === '') delete next[k]
-          else next[k] = v
-        }
+        for (const [k, v] of Object.entries(patch)) { if (!v) delete next[k]; else next[k] = v }
         return next
       })
     },
@@ -255,746 +173,271 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   )
 
   const [persistedVaultId, setPersistedVaultId, clearPersistedVaultId] = usePersistedState<string>(
-    'active-vault',
-    NOTES_DEFAULT_VAULT_ID,
-    { tier: 'local', enabled: !isSplit, parse: parsePersistedVaultId },
+    'active-vault', NOTES_DEFAULT_VAULT_ID, { tier: 'local', enabled: !isSplit, parse: parsePersistedVaultId },
   )
-
   const urlVaultParam = params['vault']
   const hasExplicitUrlVault = typeof urlVaultParam === 'string' && urlVaultParam.trim() !== ''
   const folder = normalizeFolderParam(params['folder'])
   const selectedPath = params['path'] ?? ''
-  const activeVaultId = hasExplicitUrlVault
-    ? normalizeClientVaultId(urlVaultParam)
-    : selectedPath !== '' || folder !== ''
-      ? NOTES_DEFAULT_VAULT_ID
-      : persistedVaultId
-  const activeVaultIdRef = useRef(activeVaultId)
-  activeVaultIdRef.current = activeVaultId
+  const activeVaultId = hasExplicitUrlVault ? normalizeClientVaultId(urlVaultParam) : selectedPath || folder ? NOTES_DEFAULT_VAULT_ID : persistedVaultId
 
-  useEffect(() => {
-    if (isSplit || !hasExplicitUrlVault) return
-    if (activeVaultId === NOTES_DEFAULT_VAULT_ID) {
-      if (persistedVaultId !== NOTES_DEFAULT_VAULT_ID) clearPersistedVaultId()
-    } else if (persistedVaultId !== activeVaultId) {
-      setPersistedVaultId(activeVaultId)
-    }
-  }, [isSplit, hasExplicitUrlVault, activeVaultId, persistedVaultId, setPersistedVaultId, clearPersistedVaultId])
-
-  const mountedRef = useRef(true)
-  const deferredIndexTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const prevMetaRevRef = useRef<number | null>(null)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      if (!multiDocHosted) mountedRef.current = false
-      if (deferredIndexTimerRef.current !== null) {
-        clearTimeout(deferredIndexTimerRef.current)
-        deferredIndexTimerRef.current = null
-      }
-    }
-  }, [multiDocHosted])
-
-  const autoSaveDelayMs = Math.max(0, props.autoSaveDelayMs ?? NOTES_AUTOSAVE_DELAY_MS)
-
-  // Shared tab strip & per-note session primitives
-  const [tabState, setTabState] = useState<TabStripState>(() => buildInitialTabState(activeVaultId, selectedPath))
-  const tabStateByVaultRef = useRef<Map<string, TabStripState>>(new Map())
-  const prevVaultIdRef = useRef(activeVaultId)
-  const tabStateRef = useRef(tabState)
-  tabStateRef.current = tabState
-
-  const updateTabState = useCallback((updater: (prev: TabStripState) => TabStripState): void => {
-    const next = updater(tabStateRef.current)
-    if (next === tabStateRef.current) return
-    tabStateRef.current = next
-    if (mountedRef.current) setTabState(next)
-  }, [])
-
-  const hasOpenTabAcrossVaults = useCallback((tabKey: string): boolean => {
-    if (tabStateRef.current.tabs.some((t) => t.key === tabKey)) return true
-    for (const saved of tabStateByVaultRef.current.values()) {
-      if (saved.tabs.some((t) => t.key === tabKey)) return true
-    }
-    return false
-  }, [])
-
-  const [sessionsByPath, setSessionsByPath] = useState<Record<string, NoteTabSession>>({})
-  const sessionsRef = useRef(sessionsByPath)
-  sessionsRef.current = sessionsByPath
-
-  const patchSession = useCallback(
-    (notePath: string, updater: (prev: NoteTabSession) => NoteTabSession): void => {
-      const existing = sessionsRef.current[notePath] ?? createEmptySession(notePath)
-      const updated = updater(existing)
-      if (updated === existing && sessionsRef.current[notePath] !== undefined) return
-      const next = { ...sessionsRef.current, [notePath]: updated }
-      sessionsRef.current = next
-      if (mountedRef.current) setSessionsByPath(next)
+  const [persistedExpandedDirs, setPersistedExpandedDirs, clearPersistedExpandedDirs] = usePersistedState<string[]>(
+    'expanded-dirs',
+    () => sanitizeExpandedNoteDirs([...collectAncestorDirPaths(folder), ...collectAncestorDirPaths(getParentFolder(selectedPath))]),
+    { tier: 'local', enabled: !isSplit, parse: parsePersistedExpandedNoteDirs },
+  )
+  const [query, setQueryPersisted, clearQueryPersisted] = usePersistedState<string>('search-query', '', {
+    tier: 'session', enabled: !isSplit, parse: parsePersistedNoteSearchQuery,
+  })
+  const writeExpandedDirs = useCallback(
+    (nextDirs: readonly string[]): void => {
+      const clean = sanitizeExpandedNoteDirs(nextDirs)
+      if (stringArraysEqual(clean, persistedExpandedDirs)) return
+      if (clean.length === 0) clearPersistedExpandedDirs()
+      else setPersistedExpandedDirs(clean)
     },
-    [],
+    [persistedExpandedDirs, setPersistedExpandedDirs, clearPersistedExpandedDirs],
   )
 
-  const lastSyncedPathRef = useRef<string>(selectedPath)
-  const syncUrlPath = useCallback(
-    (nextPath: string, options?: { push?: boolean }): void => {
-      lastSyncedPathRef.current = nextPath
-      updateParams({ path: nextPath === '' ? undefined : nextPath }, options)
-    },
-    [updateParams],
+  // Shared SWR cache (vaults + active vault index)
+  const cacheVersion = useSyncExternalStore(subscribeNotesCache, getNotesCacheVersion, getNotesCacheVersion)
+  const cachedEntry = useMemo(() => { void cacheVersion; return getCachedVaultIndex(activeVaultId) }, [cacheVersion, activeVaultId])
+  const cachedVaults = useMemo(() => { void cacheVersion; return getCachedVaultsSnapshot() }, [cacheVersion])
+  const docVaultSources = useMemo(() => readClientVaultSources(rawSourcesDoc), [rawSourcesDoc])
+  const sourcesKey = useMemo(() => JSON.stringify(docVaultSources), [docVaultSources])
+
+  const index = cachedEntry?.data
+  const defaultVaultDir = index?.vaultDir ?? ''
+  const vaults = useMemo<NotesVaultInfo[]>(() => {
+    const nodeOnlineMap = new Map((Array.isArray(hostNodes) ? hostNodes : []).map((n) => [n.id, n.online]))
+    const isOnline = (nodeId: string, fallback: boolean) => (nodeId === 'local' ? true : (nodeOnlineMap.get(nodeId) ?? fallback))
+    if (cachedVaults.vaults && cachedVaults.vaults.length > 0) {
+      return cachedVaults.vaults.map((v) => {
+        const nodeId = typeof v.nodeId === 'string' && v.nodeId.trim() ? v.nodeId : 'local'
+        return { ...v, nodeId, online: isOnline(nodeId, v.online !== false), autoCommit: v.isDefault || v.autoCommit === true }
+      })
+    }
+    return [
+      { id: NOTES_DEFAULT_VAULT_ID, label: 'Default Vault', nodeId: 'local', path: activeVaultId === NOTES_DEFAULT_VAULT_ID ? defaultVaultDir : '', isDefault: true, exists: true, online: true, autoCommit: true },
+      ...docVaultSources.map((src) => ({ ...src, isDefault: false, exists: true, online: isOnline(src.nodeId, true), autoCommit: src.autoCommit === true })),
+    ]
+  }, [cachedVaults.vaults, docVaultSources, activeVaultId, defaultVaultDir, hostNodes])
+
+  const activeVaultInfo = useMemo(() => vaults.find((v) => v.id === activeVaultId), [vaults, activeVaultId])
+  const activeVaultNodeId = activeVaultInfo?.nodeId ?? 'local'
+  const activeVaultOffline = activeVaultInfo?.online === false || (cachedEntry?.nodeOffline ?? false)
+  const vaultLabels = useMemo<Readonly<Record<string, string>>>(
+    () => Object.fromEntries(vaults.map((v) => [v.id, v.isDefault ? resolveLocalizedText(NOTES_COPY.defaultVaultLabel, locale) : v.label])),
+    [vaults, locale],
   )
-  const syncUrlPathRef = useRef(syncUrlPath)
-  syncUrlPathRef.current = syncUrlPath
+  const allNotes = useMemo(() => index?.notes ?? [], [index])
+  const summaryByPath = useMemo(() => new Map(allNotes.map((n) => [n.path, n] as const)), [allNotes])
 
-  const applyTabStateAndSyncUrl = useCallback(
-    (next: TabStripState, options?: { push?: boolean }): void => {
-      tabStateRef.current = next
-      setTabState(next)
-      const nextPath = next.activeKey === '' ? '' : parseNoteTabKey(next.activeKey).relPath
-      if (nextPath !== lastSyncedPathRef.current) syncUrlPath(nextPath, options)
-    },
-    [syncUrlPath],
-  )
+  const hostBridge: NotesWorkspaceHostBridge = {
+    ctx, locale, multiDocHosted, isSplit, hostTabActive, pinHostTab, closeHostTab, conversations,
+    activeVaultId, folder, selectedPath, metaRev, sourcesKey, vaults, index, allNotes, summaryByPath,
+    activeVaultOffline, query, persistedExpandedDirs, writeExpandedDirs, setPersistedVaultId,
+    clearPersistedVaultId, setQueryPersisted, clearQueryPersisted, updateParams,
+    autoSaveDelayMs: Math.max(0, props.autoSaveDelayMs ?? NOTES_AUTOSAVE_DELAY_MS),
+  }
 
-  const flushEditingTabIfDirtyRef = useRef<(notePath: string, nextKey?: string) => void>(() => undefined)
+  const storeRef = useRef<NotesWorkspaceStore | null>(null)
+  if (storeRef.current === null) storeRef.current = new NotesWorkspaceStore(hostBridge)
+  const store = storeRef.current
+  store.syncHost(hostBridge)
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
 
-  // Domain 1: Vaults, SWR Index, Assets & List View State
-  const vaultDomain = useNotesVaultsAndAssets({
-    ctx,
-    locale,
-    multiDocHosted,
-    isSplit,
-    mountedRef,
-    metaRev,
-    activeVaultId,
-    activeVaultIdRef,
-    folder,
-    selectedPath,
-    setPersistedVaultId,
-    clearPersistedVaultId,
-    updateParams,
-    tabStateRef,
-    tabStateByVaultRef,
-    setTabState,
-    sessionsRef,
-    lastSyncedPathRef,
-    syncUrlPathRef,
-    applyTabStateAndSyncUrl,
-    flushEditingTabIfDirtyRef,
-  })
-
-  // Domain 2: Editor Session, Autosave, History Drawer & AI Assistant
-  const editorDomain = useNoteEditorSession({
-    ctx,
-    locale,
-    multiDocHosted,
-    isSplit,
-    ...(pinHostTab !== undefined ? { pinHostTab } : {}),
-    conversations,
-    mountedRef,
-    deferredIndexTimerRef,
-    activeVaultIdRef,
-    folder,
-    allNotes: vaultDomain.allNotes,
-    vaultsRef: vaultDomain.vaultsRef,
-    tabStateRef,
-    sessionsRef,
-    sessionsByPath,
-    setSessionsByPath,
-    patchSession,
-    updateTabState,
-    applyTabStateAndSyncUrl,
-    hasOpenTabAcrossVaults,
-    autoSaveDelayMs,
-    resolveNoteLabel: vaultDomain.resolveNoteLabel,
-    expandDirAndAncestors: vaultDomain.expandDirAndAncestors,
-    fetchIndex: vaultDomain.fetchIndex,
-    cleanupUnusedAssetsSilently: vaultDomain.cleanupUnusedAssetsSilently,
-    stagedRemovedAssetsByPathRef: vaultDomain.stagedRemovedAssetsByPathRef,
-    sessionUploadedAssetsByPathRef: vaultDomain.sessionUploadedAssetsByPathRef,
-  })
-  flushEditingTabIfDirtyRef.current = editorDomain.flushEditingTabIfDirty
-
-  // Domain 3: Tab Navigation, Dirty-Close Guard & Deletion
-  const tabDomain = useNoteTabLifecycle({
-    ctx,
-    locale,
-    multiDocHosted,
-    ...(pinHostTab !== undefined ? { pinHostTab } : {}),
-    ...(closeHostTab !== undefined ? { closeHostTab } : {}),
-    mountedRef,
-    activeVaultIdRef,
-    tabStateRef,
-    sessionsRef,
-    setSessionsByPath,
-    updateTabState,
-    applyTabStateAndSyncUrl,
-    updateParams,
-    resolveNoteLabel: vaultDomain.resolveNoteLabel,
-    expandDirAndAncestors: vaultDomain.expandDirAndAncestors,
-    fetchNote: editorDomain.fetchNote,
-    fetchIndex: vaultDomain.fetchIndex,
-    flushSave: editorDomain.flushSave,
-    commitTitleRename: editorDomain.commitTitleRename,
-    clearAutoSaveTimer: editorDomain.clearAutoSaveTimer,
-    flushEditingTabIfDirty: editorDomain.flushEditingTabIfDirty,
-    assetCache: vaultDomain.assetCache,
-    collectOtherOpenDraftAssets: vaultDomain.collectOtherOpenDraftAssets,
-    cleanupUnusedAssetsSilently: vaultDomain.cleanupUnusedAssetsSilently,
-    downloadAsset: vaultDomain.downloadAsset,
-    stagedRemovedAssetsByPathRef: vaultDomain.stagedRemovedAssetsByPathRef,
-    sessionUploadedAssetsByPathRef: vaultDomain.sessionUploadedAssetsByPathRef,
-  })
-
-  const folderDomain = useNotesFolderActions({
-    ctx,
-    locale,
-    multiDocHosted,
-    ...(closeHostTab !== undefined ? { closeHostTab } : {}),
-    mountedRef,
-    activeVaultIdRef,
-    folder,
-    tabStateRef,
-    sessionsRef,
-    setSessionsByPath,
-    patchSession,
-    applyTabStateAndSyncUrl,
-    updateParams,
-    expandDirAndAncestors: vaultDomain.expandDirAndAncestors,
-    fetchIndex: vaultDomain.fetchIndex,
-    flushSave: editorDomain.flushSave,
-    clearAutoSaveTimer: editorDomain.clearAutoSaveTimer,
-    selfSavesInFlightRef: editorDomain.selfSavesInFlightRef,
-    selfSaveAckTimestampsRef: editorDomain.selfSaveAckTimestampsRef,
-    readReqSeqByPathRef: editorDomain.readReqSeqByPathRef,
-    stagedRemovedAssetsByPathRef: vaultDomain.stagedRemovedAssetsByPathRef,
-    sessionUploadedAssetsByPathRef: vaultDomain.sessionUploadedAssetsByPathRef,
-    assetCache: vaultDomain.assetCache,
-  })
-
-  // --- Keep-alive, beforeunload & cross-domain sync effects ---
+  // Keep-alive & dirty tab derivations
   const protectedKeepAliveKeys = useMemo<ReadonlySet<string>>(() => {
     const set = new Set<string>()
-    for (const tab of tabState.tabs) {
-      if (tab.fixed === true) continue
-      const session = sessionsByPath[tab.key]
-      if (session !== undefined && (session.editing || isNoteSessionDirty(session))) set.add(tab.key)
+    for (const tab of state.tabState.tabs) {
+      if (tab.fixed) continue
+      const s = state.sessionsByPath[tab.key]
+      if (s && (s.editing || isNoteSessionDirty(s))) set.add(tab.key)
     }
     return set
-  }, [tabState.tabs, sessionsByPath])
+  }, [state.tabState.tabs, state.sessionsByPath])
 
-  const keptAliveKeys = useMemo(
-    () => computeKeptAliveKeys(tabState, { protectedKeys: protectedKeepAliveKeys, cleanMruLimit: 3 }),
-    [tabState, protectedKeepAliveKeys],
-  )
-  const keptAliveKeysRef = useRef(keptAliveKeys)
-  keptAliveKeysRef.current = keptAliveKeys
+  const keptAliveKeys = useMemo(() => computeKeptAliveKeys(state.tabState, { protectedKeys: protectedKeepAliveKeys, cleanMruLimit: 3 }), [state.tabState, protectedKeepAliveKeys])
+  store.setKeptAliveKeys(keptAliveKeys)
+  const keptAliveNotePaths = useMemo(() => state.tabState.tabs.filter((t) => !t.fixed && keptAliveKeys.has(t.key)).map((t) => t.key), [state.tabState.tabs, keptAliveKeys])
+  const hasAnyDirtyTab = useMemo(() => state.tabState.tabs.some((t) => !t.fixed && isNoteSessionDirty(state.sessionsByPath[t.key])), [state.tabState.tabs, state.sessionsByPath])
 
-  const keptAliveNotePaths = useMemo(
-    () => tabState.tabs.filter((t) => t.fixed !== true && keptAliveKeys.has(t.key)).map((t) => t.key),
-    [tabState.tabs, keptAliveKeys],
-  )
-
+  // Effects delegating to store
+  useEffect(() => { store.markMounted(); return () => store.handleEffectCleanup() }, [store, multiDocHosted])
+  useKeepAliveCleanup(() => store.disposeAssetCache())
   useEffect(() => {
-    const openKeys = new Set(tabState.tabs.map((t) => t.key))
-    for (const saved of tabStateByVaultRef.current.values()) {
-      for (const tab of saved.tabs) if (tab.fixed !== true) openKeys.add(tab.key)
-    }
-    for (const inFlightKey of editorDomain.saveInFlightByPathRef.current.keys()) openKeys.add(inFlightKey)
-    for (const timerPath of [...editorDomain.autoSaveTimersRef.current.keys()]) {
-      if (!openKeys.has(timerPath)) editorDomain.clearAutoSaveTimer(timerPath)
-    }
-    let changed = false
-    const next: Record<string, NoteTabSession> = {}
-    for (const [p, sess] of Object.entries(sessionsRef.current)) {
-      if (openKeys.has(p)) next[p] = sess
-      else {
-        changed = true
-        editorDomain.readReqSeqByPathRef.current.delete(p)
-      }
-    }
-    if (changed) {
-      sessionsRef.current = next
-      setSessionsByPath(next)
-    }
-  }, [tabState.tabs, editorDomain.autoSaveTimersRef, editorDomain.clearAutoSaveTimer, editorDomain.readReqSeqByPathRef, editorDomain.saveInFlightByPathRef])
+    if (isSplit || !hasExplicitUrlVault) return
+    if (activeVaultId === NOTES_DEFAULT_VAULT_ID) { if (persistedVaultId !== NOTES_DEFAULT_VAULT_ID) clearPersistedVaultId() }
+    else if (persistedVaultId !== activeVaultId) setPersistedVaultId(activeVaultId)
+  }, [isSplit, hasExplicitUrlVault, activeVaultId, persistedVaultId, setPersistedVaultId, clearPersistedVaultId])
 
-  const hasAnyDirtyTab = useMemo(
-    () => tabState.tabs.some((t) => t.fixed !== true && isNoteSessionDirty(sessionsByPath[t.key])),
-    [tabState.tabs, sessionsByPath],
-  )
-
+  useEffect(() => { void store.fetchVaults() }, [store, sourcesKey])
+  useEffect(() => { void store.fetchIndex({ vaultId: activeVaultId }) }, [store, activeVaultId])
+  useEffect(() => { if (index) store.reconcileInnerTabs(activeVaultId, index) }, [store, activeVaultId, index])
+  useEffect(() => {
+    if (!cachedVaults.loaded || activeVaultId === NOTES_DEFAULT_VAULT_ID || vaults.some((v) => v.id === activeVaultId)) return
+    clearPersistedVaultId()
+    updateParams({ vault: undefined, folder: undefined, path: undefined })
+  }, [vaults, cachedVaults.loaded, activeVaultId, clearPersistedVaultId, updateParams])
+  useEffect(() => { store.pruneClosedSessions() }, [store, state.tabState.tabs])
   useEffect(() => {
     if (!hasAnyDirtyTab || typeof window === 'undefined') return
-    const onBeforeUnload = (event: BeforeUnloadEvent): void => {
-      event.preventDefault()
-      event.returnValue = ''
-    }
+    const onBeforeUnload = (e: BeforeUnloadEvent): void => { e.preventDefault(); e.returnValue = '' }
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [hasAnyDirtyTab])
 
-  const prevActiveNodeOnlineRef = useRef<boolean | undefined>(undefined)
+  const prevNodeOnlineRef = useRef<boolean | undefined>(undefined)
   useEffect(() => {
-    if (vaultDomain.activeVaultNodeId === 'local') {
-      prevActiveNodeOnlineRef.current = true
-      return
+    if (activeVaultNodeId === 'local') { prevNodeOnlineRef.current = true; return }
+    const onlineNow = activeVaultInfo?.online !== false
+    const wasOnline = prevNodeOnlineRef.current
+    prevNodeOnlineRef.current = onlineNow
+    if (wasOnline === false && onlineNow) {
+      store.clearIndexOfflineState(activeVaultId)
+      void store.fetchVaults({ force: true })
+      void store.fetchIndex({ vaultId: activeVaultId, force: true })
     }
-    const isOnlineNow = vaultDomain.activeVaultInfo?.online !== false
-    const wasOnline = prevActiveNodeOnlineRef.current
-    prevActiveNodeOnlineRef.current = isOnlineNow
-    if (wasOnline === false && isOnlineNow) {
-      vaultDomain.clearIndexOfflineState(activeVaultId)
-      void vaultDomain.fetchVaults({ force: true })
-      void vaultDomain.fetchIndex({ vaultId: activeVaultId, force: true })
-    }
-  }, [vaultDomain.activeVaultNodeId, vaultDomain.activeVaultInfo?.online, activeVaultId, vaultDomain.fetchVaults, vaultDomain.fetchIndex, vaultDomain.clearIndexOfflineState])
+  }, [store, activeVaultNodeId, activeVaultInfo?.online, activeVaultId])
 
+  useEffect(() => { if (!multiDocHosted || !hostTabActive) return; return () => store.flushEditingTabIfDirty(store.state.tabState.activeKey) }, [store, multiDocHosted, hostTabActive])
+  useEffect(() => { store.syncUrlSelection() }, [store, activeVaultId, selectedPath])
+  useEffect(() => { store.ensureActiveTabLoaded() }, [store, state.tabState.activeKey])
+  useEffect(() => { store.handleMetaRevChange(metaRev) }, [store, metaRev])
+  useEffect(() => { store.handleVaultSwitch() }, [store, activeVaultId, selectedPath])
+  useEffect(() => { if (folder) store.expandDirAndAncestors(folder) }, [store, folder])
+  const initialPathExpandedRef = useRef(false)
   useEffect(() => {
-    if (!multiDocHosted || !hostTabActive) return
-    return () => editorDomain.flushEditingTabIfDirty(tabStateRef.current.activeKey)
-  }, [multiDocHosted, hostTabActive, editorDomain.flushEditingTabIfDirty])
-
+    if (initialPathExpandedRef.current) return
+    initialPathExpandedRef.current = true
+    const parent = getParentFolder(selectedPath)
+    if (parent) store.expandDirAndAncestors(parent)
+  }, [store, selectedPath])
   useEffect(() => {
-    const selectedTabKey = selectedPath === '' ? '' : makeNoteTabKey(activeVaultId, selectedPath)
-    const applyPendingInitialEditOrFetch = (tabKey: string): void => {
-      const sess = sessionsRef.current[tabKey]
-      if (sess !== undefined && (sess.note !== undefined || sess.loading || sess.error !== undefined)) return
-      const pending = consumePendingInitialEdit(tabKey)
-      if (pending.seedNote !== undefined) {
-        const seeded = pending.seedNote
-        const shouldEdit = pending.shouldEdit
-        patchSession(tabKey, () => ({
-          key: tabKey,
-          mountId: tabKey,
-          vaultId: parseNoteTabKey(tabKey).vaultId,
-          path: seeded.path,
-          note: seeded,
-          loading: false,
-          error: undefined,
-          editing: shouldEdit,
-          draftContent: seeded.content,
-          draftTitle: shouldEdit ? seeded.title : undefined,
-          renamingTitle: false,
-          titleError: undefined,
-          saving: false,
-          completing: false,
-          saveConflict: false,
-          conflictRemoteSha256: undefined,
-          saveError: undefined,
-          lastSavedAt: undefined,
-          reloadSeq: 0,
-          initialEditFocus: shouldEdit ? (pending.initialFocus ?? 'title') : null,
-        }))
-        if (shouldEdit) pinHostTab?.()
-        return
-      }
-      if (pending.shouldEdit) editorDomain.pendingEditAfterFetchRef.current.add(tabKey)
-      void editorDomain.fetchNote(tabKey)
-    }
-
-    if (selectedPath === lastSyncedPathRef.current) {
-      if (selectedTabKey !== '') applyPendingInitialEditOrFetch(selectedTabKey)
-      return
-    }
-    lastSyncedPathRef.current = selectedPath
-    if (selectedTabKey === '') {
-      updateTabState((prev) => (prev.activeKey === '' ? prev : { ...prev, activeKey: '' }))
-      return
-    }
-    vaultDomain.expandDirAndAncestors(getParentFolder(selectedPath))
-    updateTabState((prev) =>
-      prev.tabs.some((t) => t.key === selectedTabKey)
-        ? activateTab(prev, selectedTabKey)
-        : openTab(
-            prev,
-            { key: selectedTabKey, label: vaultDomain.resolveNoteLabel(selectedTabKey), icon: 'file-text', title: selectedPath },
-            { mode: 'pinned' },
-          ),
-    )
-    applyPendingInitialEditOrFetch(selectedTabKey)
-  }, [activeVaultId, selectedPath, editorDomain.fetchNote, editorDomain.pendingEditAfterFetchRef, patchSession, pinHostTab, vaultDomain.resolveNoteLabel, vaultDomain.expandDirAndAncestors, updateTabState])
-
-  useEffect(() => {
-    const activeKey = tabState.activeKey
-    if (activeKey === '') return
-    const sess = sessionsRef.current[activeKey]
-    if (sess === undefined || (sess.note === undefined && !sess.loading && sess.error === undefined)) {
-      void editorDomain.fetchNote(activeKey)
-    }
-  }, [tabState.activeKey, editorDomain.fetchNote])
-
-  useEffect(() => {
-    if (prevMetaRevRef.current === null) {
-      prevMetaRevRef.current = metaRev
-      invalidateNotesCacheForMetaRev(metaRev)
-      return
-    }
-    if (metaRev === prevMetaRevRef.current) return
-    prevMetaRevRef.current = metaRev
-    invalidateNotesCacheForMetaRev(metaRev)
-
-    const now = Date.now()
-    editorDomain.selfSaveAckTimestampsRef.current = editorDomain.selfSaveAckTimestampsRef.current.filter(
-      (ts) => now - ts < 2000,
-    )
-    const anyEditing = Object.values(sessionsRef.current).some((s) => s.editing)
-    const deferIndexRefresh =
-      anyEditing &&
-      (editorDomain.selfSavesInFlightRef.current > 0 || editorDomain.selfSaveAckTimestampsRef.current.length > 0)
-
-    if (deferIndexRefresh) {
-      if (editorDomain.selfSavesInFlightRef.current > 0) {
-        editorDomain.selfSaveMetaRevConsumedInFlightRef.current += 1
-      } else {
-        editorDomain.selfSaveAckTimestampsRef.current.shift()
-      }
-      if (deferredIndexTimerRef.current !== null) clearTimeout(deferredIndexTimerRef.current)
-      deferredIndexTimerRef.current = setTimeout(() => {
-        deferredIndexTimerRef.current = null
-        if (mountedRef.current) void vaultDomain.fetchIndex({ silent: true })
-      }, 2000)
-    } else {
-      void vaultDomain.fetchVaults()
-      void vaultDomain.fetchIndex({ silent: true })
-    }
-
-    for (const notePath of keptAliveKeysRef.current) {
-      if (notePath === '') continue
-      if (editorDomain.isNoteWriteInFlight(notePath)) continue
-      const sess = sessionsRef.current[notePath]
-      if (sess?.note !== undefined || tabStateRef.current.activeKey === notePath) {
-        void editorDomain.fetchNote(notePath, { silent: true })
-      }
-    }
-  }, [
-    metaRev,
-    vaultDomain.fetchVaults,
-    vaultDomain.fetchIndex,
-    editorDomain.fetchNote,
-    editorDomain.isNoteWriteInFlight,
-    editorDomain.selfSaveAckTimestampsRef,
-    editorDomain.selfSaveMetaRevConsumedInFlightRef,
-    editorDomain.selfSavesInFlightRef,
-  ])
-
-  useEffect(() => {
-    if (vaultDomain.index === undefined) return
-    const valid = new Set(collectAllDirPaths(vaultDomain.index.tree))
-    const current = vaultDomain.persistedExpandedDirsRef.current
-    const next = current.filter((dir) => valid.has(dir))
-    if (next.length !== current.length) vaultDomain.writeExpandedDirs(next)
-  }, [vaultDomain.index, vaultDomain.persistedExpandedDirsRef, vaultDomain.writeExpandedDirs])
-
-  useEffect(() => {
-    const prevVaultId = prevVaultIdRef.current
-    if (activeVaultId === prevVaultId) return
-    prevVaultIdRef.current = activeVaultId
-    editorDomain.flushEditingTabIfDirty(tabStateRef.current.activeKey)
-    tabStateByVaultRef.current.set(prevVaultId, tabStateRef.current)
-
-    const restored = tabStateByVaultRef.current.get(activeVaultId)
-    const targetTabKey = selectedPath !== '' ? makeNoteTabKey(activeVaultId, selectedPath) : ''
-    let nextTabState = restored ?? buildInitialTabState(activeVaultId, selectedPath)
-    if (targetTabKey !== '') {
-      nextTabState = nextTabState.tabs.some((t) => t.key === targetTabKey)
-        ? activateTab(nextTabState, targetTabKey)
-        : openTab(
-            nextTabState,
-            { key: targetTabKey, label: vaultDomain.resolveNoteLabel(targetTabKey), icon: 'file-text', title: selectedPath },
-            { mode: 'pinned' },
-          )
-    } else if (restored !== undefined) {
-      nextTabState = { ...nextTabState, activeKey: '' }
-    }
-    lastSyncedPathRef.current = nextTabState.activeKey === '' ? '' : parseNoteTabKey(nextTabState.activeKey).relPath
-    tabStateRef.current = nextTabState
-    setTabState(nextTabState)
-  }, [activeVaultId, editorDomain.flushEditingTabIfDirty, vaultDomain.resolveNoteLabel, selectedPath])
+    if (!index) return
+    const valid = new Set(collectAllDirPaths(index.tree))
+    const next = persistedExpandedDirs.filter((d) => valid.has(d))
+    if (next.length !== persistedExpandedDirs.length) writeExpandedDirs(next)
+  }, [index, persistedExpandedDirs, writeExpandedDirs])
 
   const createParam = params['create']
   useEffect(() => {
-    if (createParam !== '1' || editorDomain.creatingRef.current) return
+    if (createParam !== '1' || store.isCreating()) return
     updateParams({ create: undefined })
-    void editorDomain.createNote()
-  }, [createParam, updateParams, editorDomain.createNote, editorDomain.creatingRef])
+    void store.createNote()
+  }, [store, createParam, updateParams])
 
-  const copyNoteContent = useCallback(
-    async (tabKey: string): Promise<boolean> => {
-      const sess = sessionsRef.current[tabKey]
-      const raw = sess?.editing ? sess.draftContent : sess?.note?.content
-      if (raw === undefined) return false
-      const effectiveTitle =
-        (sess?.editing ? sess.draftTitle?.trim() : undefined) ||
-        sess?.note?.title ||
-        getNoteBasenameTitle(parseNoteTabKey(tabKey).relPath)
-      const payload = buildCopyableNoteMarkdown(raw, effectiveTitle)
-      const ok = await copyToClipboard(payload)
-      const notice = ok ? NOTES_COPY.contentCopied : NOTES_COPY.copyContentFailed
-      ctx.notify(resolveLocalizedText(notice, locale), ok ? 'info' : 'error')
-      return ok
-    },
-    [ctx, locale],
-  )
+  // Debounced FTS5 search supplement & derived list state
+  const trimmedQuery = query.trim()
+  const activeSearchKey = trimmedQuery ? `${activeVaultId}\0${trimmedQuery}` : ''
+  useEffect(() => { store.scheduleRemoteSearch(trimmedQuery, activeSearchKey) }, [store, activeVaultId, activeSearchKey, trimmedQuery, index, activeVaultOffline])
 
-  const copyNotePath = useCallback(
-    async (notePath: string): Promise<void> => {
-      const ok = await copyToClipboard(notePath)
-      ctx.notify(resolveLocalizedText(ok ? NOTES_COPY.pathCopied : NOTES_COPY.copyPathFailed, locale), ok ? 'info' : 'error')
-    },
-    [ctx, locale],
-  )
-
-  const refresh = useCallback((): void => {
-    void vaultDomain.fetchVaults({ force: true })
-    void vaultDomain.fetchIndex({ force: true })
-    for (const notePath of keptAliveKeysRef.current) {
-      if (notePath === '') continue
-      if (editorDomain.isNoteWriteInFlight(notePath)) continue
-      const sess = sessionsRef.current[notePath]
-      if (sess?.note !== undefined || tabStateRef.current.activeKey === notePath) {
-        void editorDomain.fetchNote(notePath, {
-          silent: sess?.editing === true || notePath !== tabStateRef.current.activeKey,
-        })
-      }
-    }
-  }, [vaultDomain.fetchVaults, vaultDomain.fetchIndex, editorDomain.fetchNote, editorDomain.isNoteWriteInFlight])
-
-  // --- Derived list view + debounced FTS5 full-text search supplement ---
-  const trimmedQuery = vaultDomain.query.trim()
-  const activeSearchKey = trimmedQuery !== '' ? `${activeVaultId}\0${trimmedQuery}` : ''
-  const [remoteSearchState, setRemoteSearchState] = useState<{ key: string; hits: NoteSearchHit[] } | null>(null)
-  const searchReqSeqRef = useRef(0)
-
-  useEffect(() => {
-    if (trimmedQuery === '' || vaultDomain.index === undefined || vaultDomain.activeVaultOffline) {
-      searchReqSeqRef.current += 1
-      setRemoteSearchState(null)
-      return
-    }
-    const reqSeq = searchReqSeqRef.current + 1
-    searchReqSeqRef.current = reqSeq
-    const key = activeSearchKey
-    const timer = setTimeout(() => {
-      void (async () => {
-        try {
-          const res = (await ctx.callAction('search', {
-            ...vaultActionParam(activeVaultId),
-            query: trimmedQuery,
-            limit: 100,
-          })) as NotesSearchResult | undefined
-          if (searchReqSeqRef.current !== reqSeq) return
-          const hits = Array.isArray(res?.hits) ? res.hits : []
-          setRemoteSearchState({ key, hits })
-        } catch {
-          if (searchReqSeqRef.current !== reqSeq) return
-          setRemoteSearchState({ key, hits: [] })
-        }
-      })()
-    }, 180)
-    return () => {
-      clearTimeout(timer)
-    }
-  }, [ctx, activeVaultId, activeSearchKey, trimmedQuery, vaultDomain.index, vaultDomain.activeVaultOffline])
-
-  const remoteHits = useMemo(
-    () => (remoteSearchState !== null && remoteSearchState.key === activeSearchKey ? remoteSearchState.hits : []),
-    [remoteSearchState, activeSearchKey],
-  )
-
+  const remoteHits = useMemo(() => (state.remoteSearchState?.key === activeSearchKey ? state.remoteSearchState.hits : []), [state.remoteSearchState, activeSearchKey])
   const remoteHitPathSet = useMemo(() => new Set(remoteHits.map((h) => h.path)), [remoteHits])
-
-  const scopedNotes = useMemo(() => filterNotesByFolder(vaultDomain.allNotes, folder), [vaultDomain.allNotes, folder])
-
-  const localFilteredNotes = useMemo(
-    () => filterScopedNotes(vaultDomain.allNotes, { folder, query: vaultDomain.query }),
-    [vaultDomain.allNotes, folder, vaultDomain.query],
-  )
+  const scopedNotes = useMemo(() => filterNotesByFolder(allNotes, folder), [allNotes, folder])
+  const localFilteredNotes = useMemo(() => filterScopedNotes(allNotes, { folder, query }), [allNotes, folder, query])
 
   const filteredNotes = useMemo(() => {
-    if (trimmedQuery === '' || remoteHits.length === 0) return localFilteredNotes
+    if (!trimmedQuery || remoteHits.length === 0) return localFilteredNotes
     const seen = new Set(localFilteredNotes.map((n) => n.path))
-    const merged: NoteSummary[] = [...localFilteredNotes]
+    const merged = [...localFilteredNotes]
     for (const hit of remoteHits) {
       if (seen.has(hit.path)) continue
-      const existing = vaultDomain.summaryByPath.get(hit.path)
-      const summary: NoteSummary =
-        existing ?? {
-          path: hit.path,
-          title: hit.title,
-          excerpt: hit.excerpt,
-          modifiedAt: hit.modifiedAt,
-          size: 0,
-          folder: getParentFolder(hit.path),
-        }
+      const summary = summaryByPath.get(hit.path) ?? { path: hit.path, title: hit.title, excerpt: hit.excerpt, modifiedAt: hit.modifiedAt, size: 0, folder: getParentFolder(hit.path) }
       if (!isNoteInFolder(summary, folder)) continue
       seen.add(summary.path)
       merged.push(summary)
     }
     return merged
-  }, [localFilteredNotes, remoteHits, trimmedQuery, folder, vaultDomain.summaryByPath])
+  }, [localFilteredNotes, remoteHits, trimmedQuery, folder, summaryByPath])
 
   const searchSnippetsByPath = useMemo<Readonly<Record<string, string>>>(() => {
-    if (trimmedQuery === '' || remoteHits.length === 0) return {}
+    if (!trimmedQuery || remoteHits.length === 0) return {}
     const tokens = trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean)
     const map: Record<string, string> = {}
     for (const hit of remoteHits) {
       const snippet = hit.snippet?.trim() ?? ''
-      if (snippet === '') continue
-      const summary = vaultDomain.summaryByPath.get(hit.path)
-      const rawCardSource =
-        summary?.preview !== undefined && summary.preview !== '' ? summary.preview : (summary?.excerpt ?? '')
-      const cardText = extractVisibleCardPreviewText(rawCardSource).toLowerCase()
-      const alreadyVisible = tokens.length > 0 && tokens.every((tok) => cardText.includes(tok))
-      if (!alreadyVisible) {
-        map[hit.path] = snippet
-      }
+      if (!snippet) continue
+      const summary = summaryByPath.get(hit.path)
+      const cardText = extractVisibleCardPreviewText(summary?.preview || summary?.excerpt || '').toLowerCase()
+      if (!(tokens.length > 0 && tokens.every((tok) => cardText.includes(tok)))) map[hit.path] = snippet
     }
     return map
-  }, [trimmedQuery, remoteHits, vaultDomain.summaryByPath])
+  }, [trimmedQuery, remoteHits, summaryByPath])
 
   const globalSearchMatchCount = useMemo(() => {
-    if (folder === '' || trimmedQuery === '' || filteredNotes.length > 0) return 0
-    const matchedPaths = new Set<string>()
-    for (const item of vaultDomain.allNotes) {
-      if (matchesSearchQuery(item, vaultDomain.query)) matchedPaths.add(item.path)
-    }
-    for (const hit of remoteHits) matchedPaths.add(hit.path)
-    return matchedPaths.size
-  }, [vaultDomain.allNotes, folder, vaultDomain.query, trimmedQuery, filteredNotes.length, remoteHits])
+    if (!folder || !trimmedQuery || filteredNotes.length > 0) return 0
+    const matched = new Set<string>()
+    for (const item of allNotes) if (matchesSearchQuery(item, query)) matched.add(item.path)
+    for (const hit of remoteHits) matched.add(hit.path)
+    return matched.size
+  }, [allNotes, folder, query, trimmedQuery, filteredNotes.length, remoteHits])
 
   const filteredTree = useMemo(
-    () =>
-      filterNoteTree(
-        vaultDomain.index?.tree ?? [],
-        vaultDomain.query,
-        vaultDomain.summaryByPath,
-        remoteHitPathSet.size > 0 ? remoteHitPathSet : undefined,
-      ),
-    [vaultDomain.index, vaultDomain.query, vaultDomain.summaryByPath, remoteHitPathSet],
+    () => filterNoteTree(index?.tree ?? [], query, summaryByPath, remoteHitPathSet.size > 0 ? remoteHitPathSet : undefined),
+    [index, query, summaryByPath, remoteHitPathSet],
   )
-
-  const allFolders = useMemo(
-    () => collectAllDirPaths(vaultDomain.index?.tree ?? []),
-    [vaultDomain.index],
-  )
-
+  const allFolders = useMemo(() => collectAllDirPaths(index?.tree ?? []), [index])
   const effectiveExpandedDirs = useMemo<ReadonlySet<string>>(
-    () => (vaultDomain.query.trim() !== '' ? new Set(collectAllDirPaths(vaultDomain.index?.tree ?? [])) : vaultDomain.expandedDirs),
-    [vaultDomain.expandedDirs, vaultDomain.index, vaultDomain.query],
+    () => (trimmedQuery ? new Set(allFolders) : new Set(persistedExpandedDirs)),
+    [persistedExpandedDirs, allFolders, trimmedQuery],
   )
 
-  const rescueSearchInAllNotes = useCallback((): void => {
-    editorDomain.flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
-    if (tabStateRef.current.activeKey !== '') {
-      const nextTabs: TabStripState = { ...tabStateRef.current, activeKey: '' }
-      tabStateRef.current = nextTabs
-      setTabState(nextTabs)
-    }
-    lastSyncedPathRef.current = ''
-    updateParams({ folder: undefined, path: undefined })
-  }, [editorDomain.flushEditingTabIfDirty, updateParams])
-
-  const activeTabKey = tabState.activeKey
-  const activeSession = activeTabKey !== '' ? sessionsByPath[activeTabKey] : undefined
+  const activeTabKey = state.tabState.activeKey
+  const activeSession = activeTabKey ? state.sessionsByPath[activeTabKey] : undefined
+  const hs = state.historyState
+  const historySession = hs.tabKey ? state.sessionsByPath[hs.tabKey] : undefined
+  const historyNotePath = hs.tabKey ? parseNoteTabKey(hs.tabKey).relPath : ''
+  const historyDrawer: NoteHistoryDrawerModel = {
+    open: hs.open,
+    noteTitle: historySession?.note?.title ?? (historyNotePath ? getNoteBasenameTitle(historyNotePath) : ''),
+    notePath: historyNotePath,
+    gitAvailable: hs.gitAvailable, canInitGit: hs.canInitGit, initializingGit: hs.initializingGit,
+    entries: hs.entries, selectedRev: hs.selectedRev, selectedContent: hs.selectedContent,
+    currentContent: historySession?.note?.content ?? '',
+    loadingHistory: hs.loadingHistory, loadingRevision: hs.loadingRevision, restoring: hs.restoring, error: hs.error,
+    openForTab: store.openHistoryForTab, close: store.closeHistory, selectRev: store.selectHistoryRev,
+    initGit: store.initHistoryGit, restore: store.restoreHistoryRev,
+  }
 
   return {
-    locale,
-    isSplit,
-    multiDocHosted,
-    hostTabActive,
-    vaults: vaultDomain.vaults,
-    vaultLabels: vaultDomain.vaultLabels,
-    activeVaultId,
-    activeVaultNodeId: vaultDomain.activeVaultNodeId,
-    activeVaultOffline: vaultDomain.activeVaultOffline,
-    folder,
-    query: vaultDomain.query,
-    selectedPath: activeTabKey === '' ? '' : parseNoteTabKey(activeTabKey).relPath,
-    activeTabKey,
-    tabItems: tabState.tabs,
-    keptAliveNotePaths,
-    sessionsByPath,
-    activeSession,
-    activeIsDirty: isNoteSessionDirty(activeSession),
-    hasAnyDirtyTab,
-    initialLoading: vaultDomain.initialLoading,
-    refreshing: vaultDomain.refreshing,
-    indexError: vaultDomain.indexError,
-    index: vaultDomain.index,
-    totalNoteCount: vaultDomain.allNotes.length,
-    scopedNoteCount: scopedNotes.length,
-    filteredNotes,
-    searchSnippetsByPath,
-    globalSearchMatchCount,
-    filteredTree,
-    allFolders,
-    expandedDirs: effectiveExpandedDirs,
-    creating: editorDomain.creating,
-    deleting: tabDomain.deleting,
-    pendingDelete: tabDomain.pendingDelete,
-    pendingDeleteAssets: tabDomain.pendingDeleteAssets,
-    deleteOrphanAssetsChecked: tabDomain.deleteOrphanAssetsChecked,
-    setDeleteOrphanAssetsChecked: tabDomain.setDeleteOrphanAssetsChecked,
-    pendingClose: tabDomain.pendingClose,
-    pendingReloadTabKey: editorDomain.pendingReloadTabKey,
-    selectVault: vaultDomain.selectVault,
-    addVault: vaultDomain.addVault,
-    renameVault: vaultDomain.renameVault,
-    setVaultAutoCommit: vaultDomain.setVaultAutoCommit,
-    removeVault: vaultDomain.removeVault,
-    setQuery: vaultDomain.setQuery,
-    resetFilters: vaultDomain.resetFilters,
-    rescueSearchInAllNotes,
-    toggleDir: vaultDomain.toggleDir,
-    selectAllNotes: vaultDomain.selectAllNotes,
-    showListView: vaultDomain.showListView,
-    selectFolder: vaultDomain.selectFolder,
-    selectNote: tabDomain.selectNote,
-    openNotePinned: tabDomain.openNotePinned,
-    activateTabByKey: tabDomain.activateTabByKey,
-    pinTabByKey: tabDomain.pinTabByKey,
-    reorderTabByKey: tabDomain.reorderTabByKey,
-    requestCloseTab: tabDomain.requestCloseTab,
-    requestCloseOtherTabs: tabDomain.requestCloseOtherTabs,
-    requestCloseTabsToRight: tabDomain.requestCloseTabsToRight,
-    requestCloseAllTabs: tabDomain.requestCloseAllTabs,
-    confirmPendingClose: tabDomain.confirmPendingClose,
-    cancelPendingClose: tabDomain.cancelPendingClose,
-    handleBeforeHostTabClose: tabDomain.handleBeforeHostTabClose,
-    refresh,
-    openAssistant: editorDomain.openAssistant,
-    openNoteTarget: tabDomain.openNoteTarget,
-    askAiForNote: editorDomain.askAiForNote,
-    askAiForSelection: editorDomain.askAiForSelection,
-    searchNotesForLink: editorDomain.searchNotesForLink,
-    rewriteSelectionForNote: editorDomain.rewriteSelectionForNote,
-    historyDrawer: editorDomain.historyDrawer,
-    createNote: editorDomain.createNote,
-    startEdit: editorDomain.startEdit,
-    completeEdit: editorDomain.completeEdit,
-    setDraftContent: editorDomain.setDraftContent,
-    setDraftTitle: editorDomain.setDraftTitle,
-    setEditorComposing: editorDomain.setEditorComposing,
-    commitTitleRename: editorDomain.commitTitleRename,
-    saveEdit: editorDomain.saveEdit,
-    overwriteSave: editorDomain.overwriteSave,
-    reloadNote: editorDomain.reloadNote,
-    requestReloadNote: editorDomain.requestReloadNote,
-    confirmPendingReload: editorDomain.confirmPendingReload,
-    cancelPendingReload: editorDomain.cancelPendingReload,
-    copyNoteContent,
-    copyNotePath,
-    requestDelete: tabDomain.requestDelete,
-    confirmDelete: tabDomain.confirmDelete,
-    createFolder: folderDomain.createFolder,
-    renameFolder: folderDomain.renameFolder,
-    deleteFolder: folderDomain.deleteFolder,
-    moveOrRenameNoteByPath: folderDomain.moveOrRenameNoteByPath,
-    handleMarkdownLinkClick: tabDomain.handleMarkdownLinkClick,
-    getResolveImageForNote: vaultDomain.getResolveImageForNote,
-    downloadAsset: vaultDomain.downloadAsset,
-    uploadAssetForNote: vaultDomain.uploadAssetForNote,
-    stageRemoveAssetForNote: vaultDomain.stageRemoveAssetForNote,
+    locale, isSplit, multiDocHosted, hostTabActive, vaults, vaultLabels,
+    activeVaultId, activeVaultNodeId, activeVaultOffline, folder, query,
+    selectedPath: activeTabKey ? parseNoteTabKey(activeTabKey).relPath : '',
+    activeTabKey, tabItems: state.tabState.tabs, keptAliveNotePaths,
+    sessionsByPath: state.sessionsByPath, activeSession,
+    activeIsDirty: isNoteSessionDirty(activeSession), hasAnyDirtyTab,
+    initialLoading: cachedEntry === undefined, refreshing: state.refreshing, indexError: cachedEntry?.error, index,
+    totalNoteCount: allNotes.length, scopedNoteCount: scopedNotes.length,
+    filteredNotes, searchSnippetsByPath, globalSearchMatchCount, filteredTree, allFolders, expandedDirs: effectiveExpandedDirs,
+    creating: state.creating, deleting: state.deleting,
+    pendingDelete: state.pendingDelete, pendingDeleteAssets: state.pendingDeleteAssets,
+    deleteOrphanAssetsChecked: state.deleteOrphanAssetsChecked, setDeleteOrphanAssetsChecked: store.setDeleteOrphanAssetsChecked,
+    pendingClose: state.pendingClose, pendingReloadTabKey: state.pendingReloadTabKey,
+    selectVault: store.selectVault, addVault: store.addVault, renameVault: store.renameVault,
+    setVaultAutoCommit: store.setVaultAutoCommit, removeVault: store.removeVault,
+    setQuery: store.setQuery, resetFilters: store.resetFilters, rescueSearchInAllNotes: store.rescueSearchInAllNotes,
+    toggleDir: store.toggleDir, selectAllNotes: store.selectAllNotes, showListView: store.showListView, selectFolder: store.selectFolder,
+    selectNote: store.selectNote, openNotePinned: store.openNotePinned,
+    activateTabByKey: store.activateTabByKey, pinTabByKey: store.pinTabByKey, reorderTabByKey: store.reorderTabByKey,
+    requestCloseTab: store.requestCloseTab, requestCloseOtherTabs: store.requestCloseOtherTabs,
+    requestCloseTabsToRight: store.requestCloseTabsToRight, requestCloseAllTabs: store.requestCloseAllTabs,
+    confirmPendingClose: store.confirmPendingClose, cancelPendingClose: store.cancelPendingClose,
+    handleBeforeHostTabClose: store.handleBeforeHostTabClose, refresh: store.refresh,
+    openAssistant: store.openAssistant, openNoteTarget: store.openNoteTarget,
+    askAiForNote: store.askAiForNote, askAiForSelection: store.askAiForSelection,
+    searchNotesForLink: store.searchNotesForLink, rewriteSelectionForNote: store.rewriteSelectionForNote,
+    historyDrawer, createNote: store.createNote, startEdit: store.startEdit, completeEdit: store.completeEdit,
+    setDraftContent: store.setDraftContent, setDraftTitle: store.setDraftTitle, setEditorComposing: store.setEditorComposing,
+    commitTitleRename: store.commitTitleRename, saveEdit: store.saveEdit, overwriteSave: store.overwriteSave,
+    reloadNote: store.reloadNote, requestReloadNote: store.requestReloadNote,
+    confirmPendingReload: store.confirmPendingReload, cancelPendingReload: store.cancelPendingReload,
+    copyNoteContent: store.copyNoteContent, copyNotePath: store.copyNotePath,
+    requestDelete: store.requestDelete, confirmDelete: store.confirmDelete,
+    createFolder: store.createFolder, renameFolder: store.renameFolder, deleteFolder: store.deleteFolder,
+    moveOrRenameNoteByPath: store.moveOrRenameNoteByPath, handleMarkdownLinkClick: store.handleMarkdownLinkClick,
+    getResolveImageForNote: store.getResolveImageForNote, downloadAsset: store.downloadAsset,
+    uploadAssetForNote: store.uploadAssetForNote, stageRemoveAssetForNote: store.stageRemoveAssetForNote,
   }
 }

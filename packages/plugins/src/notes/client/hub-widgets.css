@@ -1,37 +1,22 @@
 /**
- * `builtin:notes` AI-Native Knowledge Hub widgets CSS (Quiet Surface).
- * Uses only semantic CSS tokens; every `:hover` rule sits strictly inside `@media (hover: hover)`.
+ * `builtin:notes` AI-Native Knowledge Hub widgets CSS (Quiet Surface, flat CSS only).
+ * Every `:hover` rule sits strictly inside `@media (hover: hover)`.
  */
-
-/* ---- Compact 28px Reading-Mode Outline Popover ---- */
-.notes-outline-popover {
-  width: min(300px, calc(100vw - 24px));
-  max-height: min(62vh, 420px);
-  padding: 0;
-  overflow: hidden;
-}
+/* ---- Reading-Mode Outline Popover ---- */
+.notes-outline-popover { width: min(300px, calc(100vw - 24px)); max-height: min(62vh, 420px); padding: 0; overflow: hidden; }
 .notes-outline-header { padding: 8px; border-bottom: 1px solid var(--line-2); }
 .notes-outline-list { overflow-y: auto; padding: 4px; gap: 1px; }
 .notes-outline-empty { padding: 8px; }
-
 .notes-outline-item {
-  gap: 6px;
-  text-align: left;
-  border: none;
-  background: transparent;
-  color: var(--fg-secondary);
-  font-size: 12.5px;
-  line-height: 1.4;
-  padding: 5px 8px;
-  border-radius: var(--radius-xs);
-  cursor: pointer;
+  gap: 6px; text-align: left; border: none; background: transparent; color: var(--fg-secondary);
+  font-size: 12.5px; line-height: 1.4; padding: 5px 8px; border-radius: var(--radius-xs); cursor: pointer;
   transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
 .notes-outline-item[data-level='3'] { padding-left: 18px; }
 .notes-outline-item[data-level='4'] { padding-left: 28px; font-size: 12px; }
 .notes-outline-item.is-selected { background: var(--bg-hover); color: var(--fg); }
 .notes-outline-item.is-current { color: var(--fg); font-weight: 500; background: var(--bg-muted); }
-.notes-outline-item:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
+.notes-outline-item:focus-visible, .notes-backlink-row:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
 .notes-outline-level { font-size: 10.5px; min-width: 18px; }
 .notes-outline-item--top { color: var(--fg); font-weight: 500; }
 .notes-outline-top-icon { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; }
@@ -44,145 +29,53 @@
   .notes-outline-item[data-level='4'] { font-size: 13px; }
 }
 
-/* ---- Quiet Reading-View Backlinks Section ---- */
+/* ---- Reading-View Backlinks Section ---- */
 .notes-backlinks-section { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line-2); }
 .notes-backlinks-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: none;
-  background: transparent;
-  padding: 2px 4px;
-  margin-left: -4px;
-  border-radius: var(--radius-xs);
-  color: var(--fg-muted);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent;
+  padding: 2px 4px; margin-left: -4px; border-radius: var(--radius-xs); color: var(--fg-muted);
+  font-size: 12px; font-weight: 500; cursor: pointer;
 }
 .notes-backlinks-toggle:focus-visible { outline: 1px solid var(--border-focus); outline-offset: 1px; }
-.notes-backlinks-list {
-  margin-top: 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-  overflow: hidden;
-}
+.notes-backlinks-list { margin-top: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-subtle); overflow: hidden; }
 .notes-backlink-item { border-bottom: 1px solid var(--line-2); }
 .notes-backlink-item:last-child { border-bottom: none; }
-.notes-backlink-row {
-  gap: 3px;
-  text-align: left;
-  border: none;
-  background: transparent;
-  padding: 8px 12px;
-  cursor: pointer;
-  color: var(--fg);
-}
-.notes-backlink-row:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
+.notes-backlink-row { gap: 3px; text-align: left; border: none; background: transparent; padding: 8px 12px; cursor: pointer; color: var(--fg); }
 .notes-backlink-row-head { gap: 6px; }
 .notes-backlink-title { font-size: 13px; font-weight: 500; color: var(--fg); }
 .notes-backlink-path { font-size: 11px; }
 .notes-backlink-excerpt { font-size: 12px; color: var(--fg-secondary); line-height: 1.45; }
 
-/* ---- [[ Pure Standard Markdown Link Completer Popover (surface owned by CompletionPopoverShell) ---- */
-.helmx-popover-content.notes-link-completer {
-  width: min(360px, calc(100vw - 24px));
-}
-
-/* ---- Transient Editor Selection AI Rewrite Card ---- */
+/* ---- [[ Link Completer & Selection AI Rewrite Card ---- */
+.helmx-popover-content.notes-link-completer { width: min(360px, calc(100vw - 24px)); }
 .notes-rewrite-card { gap: 10px; }
-.notes-rewrite-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--fg);
-}
-.notes-rewrite-presets,
-.notes-rewrite-input-row { gap: 6px; }
-.notes-rewrite-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line-2);
-}
-
-/* ---- Shared Diff Helpers (Rewrite / History) ---- */
-.notes-rewrite-diff-wrap {
-  max-height: 280px;
-  overflow: auto;
-}
+.notes-rewrite-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: var(--fg); }
+.notes-rewrite-presets, .notes-rewrite-input-row, .notes-history-diff-stats { gap: 6px; }
+.notes-rewrite-footer { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line-2); }
+.notes-rewrite-diff-wrap { max-height: 280px; overflow: auto; }
 .notes-diff-stat-add { color: var(--code-token-addition); }
 .notes-diff-stat-del { color: var(--code-token-deletion); }
-.notes-diff-unchanged {
-  padding: 10px 12px;
-  font-size: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--bg-subtle);
-}
+.notes-diff-unchanged { padding: 10px 12px; font-size: 12px; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--bg-subtle); }
 
-/* ---- Dockable Version History Panel (default right-docked, full-width diff) ---- */
-.notes-history-panel {
-  container-type: inline-size;
-}
-.notes-history-panel:not(.helmx-modal-fullscreen):not(.helmx-modal-docked) {
-  max-width: min(1120px, 94vw);
-  height: min(82vh, 760px);
-}
-.notes-history-rev-select-wrap {
-  min-width: 190px;
-  max-width: 340px;
-}
-.notes-history-rev-select-wrap > .helmx-select {
-  width: 100%;
-  max-width: 100%;
-}
-.notes-history-pager-count {
-  color: var(--fg-muted);
-  padding: 0 2px;
-}
-.notes-history-diff-stats {
-  gap: 6px;
-}
-.notes-history-stage {
-  overflow: hidden;
-}
-.notes-history-notices {
-  padding: 10px 14px 0;
-}
-.notes-history-diff-pane {
-  padding: 12px 14px;
-  overflow: auto;
-}
-.notes-history-empty-wrap {
-  padding: 20px;
-  overflow-y: auto;
-}
+/* ---- Dockable Version History Panel ---- */
+.notes-history-panel { container-type: inline-size; }
+.notes-history-panel:not(.helmx-modal-fullscreen):not(.helmx-modal-docked) { max-width: min(1120px, 94vw); height: min(82vh, 760px); }
+.notes-history-rev-select-wrap { min-width: 190px; max-width: 340px; }
+.notes-history-rev-select-wrap > .helmx-select { width: 100%; max-width: 100%; }
+.notes-history-pager-count { color: var(--fg-muted); padding: 0 2px; }
+.notes-history-stage { overflow: hidden; }
+.notes-history-notices { padding: 10px 14px 0; }
+.notes-history-diff-pane { padding: 12px 14px; overflow: auto; }
+.notes-history-empty-wrap { padding: 20px; overflow-y: auto; }
 
 @container (max-width: 680px) {
-  .notes-history-rev-select-wrap {
-    min-width: 0;
-    max-width: 100%;
-    flex: 1 1 180px;
-  }
-  .notes-history-diff-pane {
-    padding: 8px 0;
-  }
-  .notes-history-diff-pane > .helmx-diff-surface {
-    border-left: none;
-    border-right: none;
-    border-radius: 0;
-  }
+  .notes-history-rev-select-wrap { min-width: 0; max-width: 100%; flex: 1 1 180px; }
+  .notes-history-diff-pane { padding: 8px 0; }
+  .notes-history-diff-pane > .helmx-diff-surface { border-left: none; border-right: none; border-radius: 0; }
 }
 
 /* ---- Hover Rules Strictly Gated by @media (hover: hover) ---- */
 @media (hover: hover) {
-  .notes-outline-item:hover,
-  .notes-backlinks-toggle:hover { color: var(--fg); background: var(--bg-hover); }
+  .notes-outline-item:hover, .notes-backlinks-toggle:hover { color: var(--fg); background: var(--bg-hover); }
   .notes-backlink-row:hover { background: var(--bg-hover); }
 }

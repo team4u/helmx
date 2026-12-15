@@ -1,47 +1,22 @@
 /**
- * Unified Note Reader & Editor pane (`NoteReaderPane`):
- * - Paper-neutral centered reading/writing surface (aligned with `--conversation-max-width`) with ZERO
- *   separate sticky header bar (Outline / Edit / Done controls and unified `...`
- *   note actions live in the enclosing `<TabStrip>`);
- * - In reading mode (`!editing`), renders a clean full-width two-line document header
- *   without competing buttons, bottom rule, or `<MonoId>`: `24px` title followed by a
- *   single quiet metadata line (clickable folder breadcrumb, compact date with hover
- *   details, and clickable borderless `#tag` filters);
- * - In editing mode (`editing`), omits the read-only header so `NoteWysiwygEditor`
- *   owns the seamless frameless writing surface without duplicate titles;
- * - Delegates reading & editing body (including authenticated image previews,
- *   Attachments strip, and attachment uploads) to `NoteBodySurface`.
+ * Unified Note Reader & Editor pane (`NoteReaderPane`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  type MouseEvent,
-  type ReactNode,
-} from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 'react'
 import { HelmxIcon, type MarkdownEditorHandle, type MarkdownEditorLoader } from '@helmx/ui'
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
-  NOTES_DEFAULT_VAULT_ID,
-  formatModifiedTimestamp,
-  formatNoteShortTimestamp,
-  getParentFolder,
-  splitFolderSegments,
-  type NoteReadResult,
+  NOTES_DEFAULT_VAULT_ID, formatModifiedTimestamp, formatNoteShortTimestamp, getParentFolder,
+  splitFolderSegments, type NoteReadResult,
 } from './models.ts'
 import type { UploadedVaultAsset } from './asset-cache.ts'
 import { NoteBodySurface } from './NoteBodySurface.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import { type NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
 import { NOTES_COPY } from './copy.ts'
-import {
-  computeEditorFocusTarget,
-  restoreNoteViewportSnapshot,
-  type NoteViewportSnapshot,
-} from './viewport-anchor.ts'
+import { computeEditorFocusTarget, restoreNoteViewportSnapshot, type NoteViewportSnapshot } from './viewport-anchor.ts'
+
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 export interface NoteReaderPaneProps {
@@ -93,65 +68,24 @@ export interface NoteReaderPaneProps {
   editorLoader?: MarkdownEditorLoader
 }
 
-export function NoteReaderPane({
-  locale,
-  vaultId = NOTES_DEFAULT_VAULT_ID,
-  vaultLabels,
-  notePath,
-  sessionKey,
-  mountId,
-  activeNote,
-  noteLoading,
-  noteError,
-  editing,
-  isActiveTab = true,
-  draftContent,
-  draftTitle,
-  titleError,
-  renamingTitle = false,
-  isDirty,
-  saving,
-  saveConflict,
-  saveError,
-  reloadSeq = 0,
-  initialFocus = null,
-  portalContainer,
-  onReaderBodyRef,
-  onEditorHandleChange,
-  consumePendingViewportSnapshot,
-  onSelectFolder,
-  onAskSelection,
-  onOpenNoteTarget,
-  onSearchNotes,
-  onRewriteSelection,
-  onTitleDraftChange,
-  onCommitTitleRename,
-  onDraftChange,
-  onComposingChange,
-  onSaveEdit,
-  onOverwriteSave,
-  onCompleteEdit,
-  onRetryRead,
-  onCloseTab,
-  onReloadFromDisk,
-  onLinkClick,
-  resolveImage,
-  onDownloadAsset,
-  onUploadAsset,
-  onStageRemoveAsset,
-  editorLoader,
-}: NoteReaderPaneProps): ReactNode {
+export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
+  const {
+    locale, vaultId = NOTES_DEFAULT_VAULT_ID, notePath, sessionKey, activeNote, editing,
+    initialFocus = null, onReaderBodyRef, consumePendingViewportSnapshot, onSelectFolder,
+    noteLoading, noteError, onSaveEdit, ...restBodyProps
+  } = props
   const t = usePluginTranslator()
   const readerBodyRef = useRef<HTMLDivElement | null>(null)
   const paperRef = useRef<HTMLDivElement | null>(null)
   const onReaderBodyRefRef = useRef(onReaderBodyRef)
   onReaderBodyRefRef.current = onReaderBodyRef
-  const consumePendingViewportSnapshotRef = useRef(consumePendingViewportSnapshot)
-  consumePendingViewportSnapshotRef.current = consumePendingViewportSnapshot
+  const consumeSnapshotRef = useRef(consumePendingViewportSnapshot)
+  consumeSnapshotRef.current = consumePendingViewportSnapshot
   const assignReaderBodyRef = useCallback((el: HTMLDivElement | null): void => {
     readerBodyRef.current = el
     onReaderBodyRefRef.current?.(el)
   }, [])
+
   const activeEnterSnapshotRef = useRef<NoteViewportSnapshot | null>(null)
   const bodyReadyHandledForCycleRef = useRef(false)
   const pendingReadRestoreRafRef = useRef<number | null>(null)
@@ -159,11 +93,8 @@ export function NoteReaderPane({
   const prevTabIdentityRef = useRef(sessionKey ?? notePath)
 
   const releaseHeightLock = useCallback((): void => {
-    if (paperRef.current !== null && paperRef.current.style.minHeight !== '') {
-      paperRef.current.style.minHeight = ''
-    }
+    if (paperRef.current !== null && paperRef.current.style.minHeight !== '') paperRef.current.style.minHeight = ''
   }, [])
-
   const cancelPendingReadRestoreRaf = useCallback((): void => {
     if (pendingReadRestoreRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(pendingReadRestoreRafRef.current)
@@ -177,7 +108,7 @@ export function NoteReaderPane({
       activeEnterSnapshotRef.current = null
       return snap
     }
-    return consumePendingViewportSnapshotRef.current?.() ?? null
+    return consumeSnapshotRef.current?.() ?? null
   }, [])
 
   useIsomorphicLayoutEffect(() => {
@@ -191,45 +122,28 @@ export function NoteReaderPane({
       releaseHeightLock()
       return
     }
-
     const wasEditing = prevEditingRef.current
     if (wasEditing === editing) return
     prevEditingRef.current = editing
     cancelPendingReadRestoreRaf()
 
     if (!wasEditing && editing) {
-      if (bodyReadyHandledForCycleRef.current) {
-        bodyReadyHandledForCycleRef.current = false
-        releaseHeightLock()
-        return
-      }
-      const snapshot = consumePendingViewportSnapshotRef.current?.() ?? null
-      if (initialFocus === 'title') {
-        activeEnterSnapshotRef.current = null
-        releaseHeightLock()
-        return
-      }
+      if (bodyReadyHandledForCycleRef.current) { bodyReadyHandledForCycleRef.current = false; releaseHeightLock(); return }
+      const snapshot = consumeSnapshotRef.current?.() ?? null
+      if (initialFocus === 'title') { activeEnterSnapshotRef.current = null; releaseHeightLock(); return }
       activeEnterSnapshotRef.current = snapshot
-      // Hold pre-switch paper height while Milkdown hydrates asynchronously so
-      // `.notes-reader-body` does not collapse to a single-line loading state and flash back to top.
-      if (
-        snapshot !== null &&
-        snapshot.scrollTop > 4 &&
-        snapshot.contentHeight > 0 &&
-        paperRef.current !== null &&
-        readerBodyRef.current !== null
-      ) {
+      // Hold pre-switch paper height while Milkdown hydrates asynchronously to avoid scroll flash.
+      if (snapshot !== null && snapshot.scrollTop > 4 && snapshot.contentHeight > 0 && paperRef.current !== null && readerBodyRef.current !== null) {
         paperRef.current.style.minHeight = `${Math.ceil(snapshot.contentHeight)}px`
         readerBodyRef.current.scrollTop = Math.round(snapshot.scrollTop)
       }
       return
     }
 
-    // Exiting edit mode back to reading mode: restore anchor synchronously before paint.
     activeEnterSnapshotRef.current = null
     bodyReadyHandledForCycleRef.current = false
     releaseHeightLock()
-    const exitSnapshot = consumePendingViewportSnapshotRef.current?.() ?? null
+    const exitSnapshot = consumeSnapshotRef.current?.() ?? null
     if (exitSnapshot !== null && readerBodyRef.current !== null) {
       const firstResult = restoreNoteViewportSnapshot(readerBodyRef.current, 'read', exitSnapshot)
       if (typeof requestAnimationFrame === 'function') {
@@ -237,8 +151,7 @@ export function NoteReaderPane({
         pendingReadRestoreRafRef.current = requestAnimationFrame(() => {
           pendingReadRestoreRafRef.current = null
           const scroller = readerBodyRef.current
-          if (scroller === null || prevEditingRef.current) return
-          if (Math.abs(scroller.scrollTop - expectedTop) <= 2) {
+          if (scroller !== null && !prevEditingRef.current && Math.abs(scroller.scrollTop - expectedTop) <= 2) {
             restoreNoteViewportSnapshot(scroller, 'read', exitSnapshot)
           }
         })
@@ -246,34 +159,17 @@ export function NoteReaderPane({
     }
   }, [editing, initialFocus, notePath, sessionKey, cancelPendingReadRestoreRaf, releaseHeightLock])
 
-  useEffect(
-    () => () => {
-      cancelPendingReadRestoreRaf()
-      releaseHeightLock()
-    },
-    [cancelPendingReadRestoreRaf, releaseHeightLock],
-  )
+  useEffect(() => () => { cancelPendingReadRestoreRaf(); releaseHeightLock() }, [cancelPendingReadRestoreRaf, releaseHeightLock])
 
   const handleBodyEditorReady = useCallback(
     (editor: MarkdownEditorHandle): void => {
       bodyReadyHandledForCycleRef.current = true
       const snapshot = takePendingEnterSnapshot()
-      // Release the temporary loading-phase height hold now that ProseMirror DOM is visible
-      // so `scrollHeight` and block geometry reflect the true editing layout.
       releaseHeightLock()
-      if (snapshot === null) {
-        editor.focus('start')
-        return
-      }
+      if (snapshot === null) { editor.focus('start'); return }
       const restored = restoreNoteViewportSnapshot(readerBodyRef.current, 'edit', snapshot)
       const focusTarget = computeEditorFocusTarget(restored, snapshot)
-      if (focusTarget !== null) {
-        const focused = editor.focusAtPoint(focusTarget.point, {
-          avoidCodeBlockPreview: focusTarget.avoidCodeBlockPreview,
-        })
-        if (!focused) {
-          editor.focus('start')
-        }
+      if (focusTarget !== null && editor.focusAtPoint(focusTarget.point, { avoidCodeBlockPreview: focusTarget.avoidCodeBlockPreview })) {
         return
       }
       editor.focus('start')
@@ -281,16 +177,10 @@ export function NoteReaderPane({
     [releaseHeightLock, takePendingEnterSnapshot],
   )
 
-  const parentFolder = getParentFolder(notePath)
-  const parentSegments = splitFolderSegments(parentFolder)
-  const fullModifiedTs =
-    activeNote !== undefined ? formatModifiedTimestamp(activeNote.modifiedAt, locale) : ''
-  const shortModifiedTs =
-    activeNote !== undefined ? formatNoteShortTimestamp(activeNote.modifiedAt) : ''
-  const timeTitle =
-    fullModifiedTs !== '' ? `${t(NOTES_COPY.updatedAtLabel)} ${fullModifiedTs}` : ''
-
-  const hasMetaRow = parentSegments.length > 0 || shortModifiedTs !== ''
+  const parentSegments = splitFolderSegments(getParentFolder(notePath))
+  const fullModifiedTs = activeNote !== undefined ? formatModifiedTimestamp(activeNote.modifiedAt, locale) : ''
+  const shortModifiedTs = activeNote !== undefined ? formatNoteShortTimestamp(activeNote.modifiedAt) : ''
+  const timeTitle = fullModifiedTs !== '' ? `${t(NOTES_COPY.updatedAtLabel)} ${fullModifiedTs}` : ''
 
   return (
     <div className="notes-reader-surface flex-col flex-1">
@@ -298,44 +188,26 @@ export function NoteReaderPane({
         <div ref={paperRef} className="notes-reader-paper flex-col w-full min-w-0">
           {!editing ? (
             <header className="notes-doc-header flex-col gap-2 min-w-0">
-              <h1
-                className="notes-doc-title w-full min-w-0 break-word"
-                title={activeNote?.title ?? notePath}
-              >
+              <h1 className="notes-doc-title w-full min-w-0 break-word" title={activeNote?.title ?? notePath}>
                 {activeNote?.title ?? notePath}
               </h1>
-
-              {hasMetaRow ? (
+              {parentSegments.length > 0 || shortModifiedTs !== '' ? (
                 <div className="notes-reader-meta flex-row flex-wrap min-w-0 text-muted">
                   {parentSegments.length > 0 ? (
-                    <nav
-                      className="notes-reader-folder-crumb min-w-0"
-                      aria-label={t(NOTES_COPY.noteParentFolderLabel)}
-                    >
+                    <nav className="notes-reader-folder-crumb min-w-0" aria-label={t(NOTES_COPY.noteParentFolderLabel)}>
                       <HelmxIcon name="folder" size={12} />
                       {parentSegments.map((seg, idx) => (
                         <span key={seg.path} className="notes-reader-folder-seg">
-                          {idx > 0 ? (
-                            <span className="notes-breadcrumb-sep" aria-hidden="true">
-                              /
-                            </span>
-                          ) : null}
-                          <button
-                            type="button"
-                            className="notes-breadcrumb-btn"
-                            onClick={() => onSelectFolder(seg.path)}
-                          >
+                          {idx > 0 ? <span className="notes-breadcrumb-sep" aria-hidden="true">/</span> : null}
+                          <button type="button" className="notes-breadcrumb-btn" onClick={() => onSelectFolder(seg.path)}>
                             {seg.label}
                           </button>
                         </span>
                       ))}
                     </nav>
                   ) : null}
-
                   {shortModifiedTs !== '' ? (
-                    <span className="notes-reader-time nowrap shrink-0 tabular-nums" title={timeTitle || undefined}>
-                      {shortModifiedTs}
-                    </span>
+                    <span className="notes-reader-time nowrap shrink-0 tabular-nums" title={timeTitle || undefined}>{shortModifiedTs}</span>
                   ) : null}
                 </div>
               ) : null}
@@ -343,50 +215,18 @@ export function NoteReaderPane({
           ) : null}
 
           <NoteBodySurface
+            {...restBodyProps}
             locale={locale}
             vaultId={vaultId}
-            vaultLabels={vaultLabels}
             notePath={notePath}
             sessionKey={sessionKey}
-            mountId={mountId}
             note={activeNote}
             loading={noteLoading}
             error={noteError}
             editing={editing}
-            isActiveTab={isActiveTab}
-            draftContent={draftContent}
-            draftTitle={draftTitle}
-            titleError={titleError}
-            renamingTitle={renamingTitle}
-            isDirty={isDirty}
-            saving={saving}
-            saveConflict={saveConflict}
-            saveError={saveError}
-            reloadSeq={reloadSeq}
             initialFocus={initialFocus}
-            portalContainer={portalContainer}
-            onTitleDraftChange={onTitleDraftChange}
-            onCommitTitleRename={onCommitTitleRename}
-            onDraftChange={onDraftChange}
-            onComposingChange={onComposingChange}
             onSave={onSaveEdit}
-            onOverwriteSave={onOverwriteSave}
-            onCompleteEdit={onCompleteEdit}
-            onRetryRead={onRetryRead}
-            onCloseTab={onCloseTab}
-            onReloadFromDisk={onReloadFromDisk}
-            onLinkClick={onLinkClick}
-            onOpenNoteTarget={onOpenNoteTarget}
-            onAskSelection={onAskSelection}
             onBodyEditorReady={handleBodyEditorReady}
-            onSearchNotes={onSearchNotes}
-            onRewriteSelection={onRewriteSelection}
-            onEditorHandleChange={onEditorHandleChange}
-            resolveImage={resolveImage}
-            onDownloadAsset={onDownloadAsset}
-            onUploadAsset={onUploadAsset}
-            onStageRemoveAsset={onStageRemoveAsset}
-            editorLoader={editorLoader}
           />
         </div>
       </div>
