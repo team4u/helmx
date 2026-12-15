@@ -8,7 +8,7 @@
  * meaning the same thing in the other. Pure node:fs + node:crypto, no workspace dependencies.
  */
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 /** @typedef {import('node:crypto').Hash} Hash */
 
@@ -78,6 +78,28 @@ export function collectFilesSorted(rootDir, options = {}) {
   return results.sort(compareAscii);
 }
 
+const PNPM_MODULES_SUFFIX = `${sep}node_modules${sep}.modules.yaml`;
+
+/**
+ * pnpm 12 serializes node_modules/.modules.yaml as JSON. Only the top-level prune
+ * timestamp varies per fresh install. Keep unknown formats byte-sensitive.
+ * @param {string} absPath
+ */
+export function readFingerprintBytes(absPath) {
+  const bytes = readFileSync(absPath);
+  if (!absPath.endsWith(PNPM_MODULES_SUFFIX)) return bytes;
+  try {
+    const manifest = JSON.parse(bytes.toString('utf8'));
+    if (typeof manifest?.prunedAt === 'string') {
+      delete manifest.prunedAt;
+      return Buffer.from(JSON.stringify(manifest));
+    }
+  } catch {
+    // No normalization for a non-JSON manifest.
+  }
+  return bytes;
+}
+
 /**
  * Hashes one file into `hash` under `label`; a missing file is hashed as a marker so a digest still changes.
  * @param {Hash} hash @param {string} label @param {string} absPath @returns {void}
@@ -87,7 +109,7 @@ export function hashFileInto(hash, label, absPath) {
     hash.update(`missing:${label}\0`);
     return;
   }
-  const bytes = readFileSync(absPath);
+  const bytes = readFingerprintBytes(absPath);
   hash.update(`file:${label}:${bytes.byteLength}\0`);
   hash.update(bytes);
   hash.update('\0');

@@ -14,7 +14,9 @@
 HELMX_PORT=3202 pnpm dev        # 前后端一起（Web 3201 -> Hub 3202）
 HELMX_PORT=3202 pnpm dev:kernel # 只起内核（pnpm dev:web 只起前端）
 pnpm install --prefer-offline && pnpm build   # 新建 worktree 后首次必跑（node_modules/ 与 dist/ 均被 gitignore）
-pnpm verify                    # 一键全量验收（build + typecheck:only + lint + check:hygiene + test:all:run；异常加 HELMX_CLEAN_DIST=1）
+pnpm verify                    # 日常合入验收，按内容跨 worktree 复用构建、类型检查和已通过的测试
+HELMX_TEST_CAS=0 pnpm verify   # 需要实跑全部测试时仍可复用构建和类型检查
+pnpm verify --force            # 排查构建缓存异常时清空 dist、重建并实跑全部测试
 ```
 
 ## 2. 架构边界与设计原则

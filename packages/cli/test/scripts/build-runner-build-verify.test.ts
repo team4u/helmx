@@ -12,6 +12,9 @@ import { EXTRA_PACKAGE_TEST_DEPS, forwardTestDependencyClosure, planTestCasRun, 
 import { FULL_TIER_TRIGGERS } from '../../../../scripts/lib/workspace-meta.mjs'
 import { repoRoot, runScriptSync, writeTree } from './helpers.js'
 
+const modulesFile = 'node_modules/.modules.yaml'
+const installManifest = (prunedAt: string, nodeLinker = 'isolated') => JSON.stringify({ nodeLinker, prunedAt, layoutVersion: 5 })
+
 const ALL_CLEAN_PKGS = ['protocol', 'env-io', 'envfabric', 'platform', 'node', 'plugin-build', 'kernel', 'hub-http', 'plugins', 'hub', 'cli']
 
 test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-payload, --for-typecheck, --unit-deps, --force, and CLI exit 2', () => {
@@ -101,9 +104,11 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
   const fakeTscBin = path.join(dir, 'fake-tsc.mjs')
   writeTree(dir, {
     'package.json': '{"type":"module"}\n',
+    [modulesFile]: installManifest('yesterday'),
     'fake-tsc.mjs': [
       "import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'; import path from 'node:path';",
       'const extra = path.join(process.cwd(), "src", "extra.ts");',
+      'if (existsSync(".cache/test.tsbuildinfo")) writeFileSync("seeded", readFileSync(".cache/test.tsbuildinfo"));',
       'if (existsSync(extra) && readFileSync(extra, "utf8").includes("oops")) { console.error("src/extra.ts(1,14): error TS2322: Type string is not assignable to type number."); process.exit(1); }',
       'mkdirSync(path.join(process.cwd(), ".cache"), { recursive: true });',
       'const fileNames = ["helper.ts", "index.ts"].map((n) => path.join(process.cwd(), "src", n)).concat(existsSync(extra) ? [extra] : []).map((f) => path.relative(path.join(process.cwd(), ".cache"), f).split(path.sep).join("/"));',
@@ -131,8 +136,12 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
   assert.deepEqual(await runTc(), { code: 0, skipped: false, count: 1 })
   const fp1 = readCache().targets.fixture?.fingerprint
   assert.ok(typeof fp1 === 'string' && fp1.length === 64 && readCache().targets.fixture?.files.includes('src/helper.ts'))
+  writeFileSync(path.join(dir, modulesFile), installManifest('today'))
   // Warm hit proves tsc is never spawned
   assert.deepEqual(await runTc({ execPath: path.join(dir, 'never-spawned-node') }), { code: 0, skipped: true, count: 1 })
+
+  writeFileSync(path.join(dir, modulesFile), installManifest('today', 'hoisted'))
+  assert.deepEqual(await runTc(), { code: 0, skipped: false, count: 1 })
 
   writeFileSync(path.join(dir, 'src/helper.ts'), 'export const answer: number = 43;\n')
   assert.deepEqual(await runTc(), { code: 0, skipped: false, count: 1 })
@@ -152,6 +161,15 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
   rmSync(path.join(dir, '.cache'), { recursive: true, force: true })
   assert.deepEqual(await runTc({ execPath: path.join(dir, 'never-spawned-node'), casRoot: sharedCasDir }), { code: 0, skipped: true, count: 1 })
   assert.deepEqual(await runTc({ casRoot: sharedCasDir, force: true }), { code: 0, skipped: false, count: 1 })
+
+  // On a shared miss, tsc still runs with the previous build info and rejects invalid edits.
+  const previous = readFileSync(path.join(dir, '.cache/test.tsbuildinfo'), 'utf8')
+  rmSync(path.join(dir, 'seeded'), { force: true })
+  rmSync(path.join(dir, '.cache'), { recursive: true, force: true })
+  writeFileSync(path.join(dir, 'src/extra.ts'), "export const extra: number = 'oops';\n")
+  assert.deepEqual(await runTc({ casRoot: sharedCasDir }), { code: 1, skipped: false, count: 1 })
+  assert.equal(readFileSync(path.join(dir, 'seeded'), 'utf8'), previous)
+  writeFileSync(path.join(dir, 'src/extra.ts'), 'export const extra: number = 9;\n')
 
   // Concurrent disjoint runs merge targets without clobbering
   const secondTarget = { label: 'fixture-second', project: 'tsconfig.second.json' }
@@ -182,8 +200,8 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
   const dirB = useTempDir(t, 'helmx-test-cas-b-')
   const casRoot = useTempDir(t, 'helmx-test-cas-store-')
   const guards = ['packages/core/test/repo-guard.test.ts']
-  writeTree(dirA, fixtureFiles)
-  writeTree(dirB, fixtureFiles)
+  writeTree(dirA, { ...fixtureFiles, [modulesFile]: installManifest('yesterday') })
+  writeTree(dirB, { ...fixtureFiles, [modulesFile]: installManifest('today') })
 
   assert.deepEqual(forwardTestDependencyClosure('leaf', [
     { name: '@helmx/core', dir: 'core', workspaceDeps: [] },
@@ -201,6 +219,16 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
   assert.equal(recordTestCasPass(cold), 4)
 
   for (const warm of [plan(), plan({ repoRoot: dirB })]) assert.deepEqual([warm.filesToRun.length, warm.cachedUnits.length], [0, 4])
+
+  for (const changed of [installManifest('today', 'hoisted'), 'malformed']) {
+    writeFileSync(path.join(dirB, modulesFile), changed)
+    assert.equal(plan({ repoRoot: dirB }).cachedUnits.length, 0)
+  }
+
+  writeTree(dirA, { 'packages/core/test/helpers/fixture.ts': 'export {}' })
+  const afterHelper = plan()
+  assert.deepEqual(ids(afterHelper.missedUnits), [REPO_GUARDS_UNIT_ID, 'core'])
+  assert.equal(recordTestCasPass(afterHelper), 2)
 
   writeFileSync(path.join(dirA, 'packages/core/test/core.test.ts'), 'export const edited = true\n', 'utf8')
   const afterCoreTest = plan()
@@ -225,8 +253,16 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
   assert.deepEqual([afterGlobal.cachedUnits.length, afterGlobal.missedUnits.length], [0, 4])
   assert.equal(recordTestCasPass(afterGlobal), 4)
 
+  writeTree(dirA, {
+    'packages/payload/package.json': JSON.stringify({ name: '@helmx/payload' }),
+    'packages/payload/test/payload.test.ts': 'export {}',
+  })
+  assert.equal(recordTestCasPass(plan()), 5)
+  assert.deepEqual(ids(plan({ env: { PAYLOAD_NPM_SMOKE: '1' } }).missedUnits), ['payload'])
+  assert.deepEqual(plan().filesToRun, [])
+
   const forced = plan({ force: true })
-  assert.deepEqual([forced.enabled, forced.allowWrite, forced.missedUnits.length], [false, true, 4])
+  assert.deepEqual([forced.enabled, forced.allowWrite, forced.missedUnits.length], [false, true, 5])
   for (const env of [{ HELMX_TEST_CAS: '0' }, { CI: 'true' }] as NodeJS.ProcessEnv[]) {
     const disabled = plan({ env })
     assert.deepEqual([disabled.enabled, disabled.allowWrite, recordTestCasPass(disabled)], [false, false, 0])

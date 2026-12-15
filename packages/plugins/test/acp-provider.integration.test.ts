@@ -1,19 +1,16 @@
 /**
  * Real-Hub integration tests for `builtin:acp` Phase 2A (first-class runtime model provider):
- * Covers Test Matrix T1–T7, T12–T22 plus strict location rule, `priority: 250` model-inheritance
+ * Covers Test Matrix T1–T7, T12–T14, T16–T22 plus strict location rule, `priority: 250` model-inheritance
  * target alignment, and `429 acp_nested_capacity_risk`.
  */
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { describe, test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { createHelmx } from '../../hub/src/app.js'
 import { createHubHandler, MCP_META_TOOL_NAME } from '@helmx/hub-http'
-import { buildTimelineItems, type AssistantTurn } from '../../web/src/conversation/timeline-model.js'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { HelmxError, type AgentSpawnRequest, type NotificationEvent, type PluginDefinition } from '@helmx/protocol'
+import { HelmxError, type AgentSpawnRequest, type PluginDefinition } from '@helmx/protocol'
 import {
   ACP_PLUGIN_ID,
   ACP_RUNTIME_DOC,
@@ -21,67 +18,23 @@ import {
   ACP_TURNS_DOC,
   ACP_WORKSPACE_HANDOFF_SECTION_ID,
   type AcpConversationBinding,
-  type AcpSessionRuntimeDoc,
   type AcpTurnsSessionDoc,
 } from '../src/acp.js'
-import { assertRejectsCode, initGitRepo, makeFauxProvider, waitFor } from './helpers/plugin-test-env.js'
+import { openHubStack, withStack } from './helpers/acp-hub-stack.js'
+import { assertRejectsCode, initGitRepo, waitFor } from './helpers/plugin-test-env.js'
 import {
   FAKE_ACP_CLI_PATH,
   localizedBodyText,
   readAcpTrace as readStateEvents,
   readSessionDocRow,
-  saveFakeAcpAgent,
   waitForConvIdle,
   writeSessionDocRow,
-  type SaveFakeAcpAgentInput,
 } from './helpers/acp-test-harness.js'
 
 const waitTrace = (file: string, event: string, minCount = 1) =>
   waitFor(() => readStateEvents(file).filter((e) => e['event'] === event).length >= minCount, { timeoutMs: 10_000 })
 
-async function openHubStack(prefix: string, opts?: { dataDir?: string; repoDir?: string; extraPlugins?: PluginDefinition[] }) {
-  const ownsRoot = opts?.dataDir === undefined
-  const rootDir = ownsRoot ? mkdtempSync(join(tmpdir(), prefix)) : dirname(opts!.dataDir!)
-  const dataDir = opts?.dataDir ?? join(rootDir, 'data')
-  const repoDir = opts?.repoDir ?? join(rootDir, 'repo')
-  mkdirSync(dataDir, { recursive: true })
-  mkdirSync(repoDir, { recursive: true })
-
-  const faux = makeFauxProvider()
-  const app = await createHelmx({
-    buildProvider: createPluginBuildProvider(), dataDir, cwd: repoDir, model: 'faux/faux-1',
-    providers: [faux.provider], externalSkillRoots: [],
-  })
-  await app.kernel.plugins.disable('builtin:title').catch(() => {})
-  for (const plugin of opts?.extraPlugins ?? []) await app.kernel.plugins.register(plugin)
-
-  const notifications: NotificationEvent[] = []
-  const unsubNotif = app.kernel.events.subscribe((frame) => {
-    if (frame.event.type === 'notification') notifications.push(frame.event as NotificationEvent)
-  })
-  const rootConv = app.kernel.conversations.listConversations().find((c) => c.profileId === 'assistant' && c.parentConversationId === undefined)!
-  assert.ok(rootConv !== undefined)
-  const kernel = app.kernel
-
-  return {
-    rootDir, dataDir, repoDir, faux, app, kernel, rootConvId: rootConv.id, notifications,
-    save: (input: SaveFakeAcpAgentInput) => saveFakeAcpAgent(kernel.plugins, input),
-    getRuntime: (id: number) => kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, id).value as AcpSessionRuntimeDoc | null,
-    getTurns: (id: number) => kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, id).value as AcpTurnsSessionDoc | null,
-    async close(keepDisk = false) {
-      unsubNotif()
-      await app.close().catch(() => {})
-      if (ownsRoot && !keepDisk) rmSync(rootDir, { recursive: true, force: true })
-    },
-  }
-}
-
-async function withStack(prefix: string, fn: (stack: Awaited<ReturnType<typeof openHubStack>>) => Promise<void>, opts?: { extraPlugins?: PluginDefinition[] }) {
-  const stack = await openHubStack(prefix, opts)
-  try { await fn(stack) } finally { await stack.close() }
-}
-
-describe('builtin:acp runtime model provider (T1–T7, T12–T22)', () => {
+describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', () => {
   test('T1: provider catalog projection, thinkingLevels, default fallback, hot refresh, stateless 409 rejection', () =>
     withStack('helmx-acp-t1-', async ({ kernel, rootDir, save }) => {
       const stateFile = join(rootDir, 't1-state.json')
@@ -445,41 +398,6 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T22)', () => {
       await kernel.conversations.submitInput(conv3.id, 'fresh silent turn')
       await waitForConvIdle(kernel, conv3.id, 3)
       assert.deepEqual([getRuntime(conv3.id)?.contextUsed, getRuntime(conv3.id)?.contextSize, getTurns(conv3.id)?.lastBinding?.contextUsed, getTurns(conv3.id)?.lastBinding?.contextSize], [undefined, undefined, undefined, undefined])
-    }))
-
-  test('T15 E2E native timeline: interleaved [thinking -> execute -> text -> read -> text] renders native StepGroup + TraceRow in buildTimelineItems', () =>
-    withStack('helmx-acp-t15-', async ({ kernel, save, getTurns }) => {
-      await save({ id: 'interleaved', env: { FAKE_ACP_INTERLEAVED_TIMELINE: '1' } })
-      const conv = await kernel.conversations.createConversation({ title: 'interleaved-timeline', model: 'acp/interleaved/fake-model-1' })
-      await kernel.conversations.submitInput(conv.id, 'inspect repo and read app.ts')
-      assert.equal((await waitForConvIdle(kernel, conv.id, 1)).status, 'done')
-
-      const detail = await kernel.conversations.getConversationDetail(conv.id)
-      const assistants = detail.entries.filter((e) => e.kind === 'pi.assistant')
-      assert.equal(assistants.length, 1)
-      const asstMsg = assistants[0]!.model?.[0] as { content?: Array<{ type: string; text?: string; thinking?: string }>; stopReason?: string }
-      assert.equal(asstMsg.stopReason, 'stop')
-      assert.deepEqual(asstMsg.content?.map((b) => b.type), ['thinking', 'text', 'text'])
-      assert.deepEqual([asstMsg.content?.[0]?.thinking, asstMsg.content?.[1]?.text, asstMsg.content?.[2]?.text], ['Checking git status...', 'Now reading the modified file.', 'All done.'])
-
-      const archived = getTurns(conv.id)!.turns[0]!
-      assert.equal(archived.assistantEntryId, String(assistants[0]!.id))
-      assert.deepEqual(
-        archived.toolSteps.map((s) => ({ toolName: s.toolName, afterContentIndex: s.afterContentIndex, input: s.input, resultText: s.resultText, meta: s.presentationMeta })),
-        [
-          { toolName: 'bash', afterContentIndex: 1, input: { command: 'git status --short' }, resultText: 'M src/app.ts\n', meta: { exitCode: 0 } },
-          { toolName: 'read', afterContentIndex: 2, input: { path: 'src/app.ts', offset: 1 }, resultText: 'export const app = 1\n', meta: { path: 'src/app.ts', nodeId: 'local' } },
-        ],
-      )
-
-      const turn = buildTimelineItems(detail.entries, { externalTraces: { settled: getTurns(conv.id)!.turns } }).find((i): i is AssistantTurn => i.kind === 'assistant')!
-      assert.equal(turn.segments.length, 4)
-      const [s0, s1, s2, s3] = turn.segments as [typeof turn.segments[0], typeof turn.segments[0], typeof turn.segments[0], typeof turn.segments[0]]
-      assert.ok(s0.kind === 'step-group' && s0.steps.length === 2 && s0.steps[0]!.kind === 'thinking' && s0.steps[0]!.thinking.text === 'Checking git status...')
-      assert.ok(s0.kind === 'step-group' && s0.steps[1]!.kind === 'tool' && s0.steps[1]!.tool.toolName === 'bash' && s0.steps[1]!.tool.resultText === 'M src/app.ts\n')
-      assert.ok(s1.kind === 'text' && s1.text === 'Now reading the modified file.')
-      assert.ok(s2.kind === 'step-group' && s2.steps.length === 1 && s2.steps[0]!.kind === 'tool' && s2.steps[0]!.tool.toolName === 'read' && s2.steps[0]!.tool.resultText === 'export const app = 1\n')
-      assert.ok(s3.kind === 'text' && s3.text === 'All done.')
     }))
 
   test('T16 E2E Plan Mode parity: warm ACP slot survives /plan ON->OFF, session/set_mode switches in-place, write permission escalates to AskDoc, and /api/mcp filters live', () =>

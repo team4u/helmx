@@ -26,6 +26,7 @@ import {
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFingerprintBytes } from './lib/fs-hash.mjs';
 import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
 import {
   readCasJson,
@@ -224,7 +225,8 @@ function createFingerprintHasher(repoRoot) {
     }
 
     try {
-      const hex = createHash('sha256').update(readFileSync(real)).digest('hex');
+      const bytes = readFingerprintBytes(real);
+      const hex = createHash('sha256').update(bytes).digest('hex');
       digestMemo.set(resolved, hex);
       return hex;
     } catch {
@@ -446,23 +448,28 @@ export async function runParallelTypecheck(options = {}) {
         readCasJson({ casRoot, namespace: 'typecheck-target', key: target.label })
       );
       if (sharedRecord && Array.isArray(sharedRecord.entries)) {
+        const restoreBuildInfo = (fingerprint) => restoreFileFromCas({
+          casRoot,
+          namespace: 'typecheck-tsbuildinfo',
+          key: `${target.label}-${fingerprint}`,
+          destFile: meta.tsBuildInfoFile,
+        });
         for (const entry of sharedRecord.entries) {
           const matched = checkCandidateEntry(meta, entry);
           if (matched !== null) {
-            if (meta.tsBuildInfoFile) {
-              restoreFileFromCas({
-                casRoot,
-                namespace: 'typecheck-tsbuildinfo',
-                key: `${target.label}-${matched.fingerprint}`,
-                destFile: meta.tsBuildInfoFile,
-              });
-            }
+            if (meta.tsBuildInfoFile) restoreBuildInfo(matched.fingerprint);
             cache.targets[target.label] = matched;
             updatedTargets.set(target.label, matched);
             deletedTargets.delete(target.label);
             onTargetResult?.({ target, skipped: true, code: 0 });
             return { target, skipped: true, code: 0, output: '' };
           }
+        }
+        // A fresh worktree with edits can still start incremental tsc from the last
+        // successful build. Only exact fingerprint matches above can skip tsc.
+        const latest = sharedRecord.entries[0];
+        if (meta.tsBuildInfoFile && !existsSync(meta.tsBuildInfoFile) && typeof latest?.fingerprint === 'string') {
+          restoreBuildInfo(latest.fingerprint);
         }
       }
     }

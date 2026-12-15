@@ -2,16 +2,14 @@
  * Deterministic package-level test result CAS (`<git-common-dir>/helmx-cache/cas-v1/test-pkg-pass/`).
  *
  * Why content-addressed package test caching:
- * - Even with warm Vitest workers and externalized `dist/`, running all 641 test files takes ~70s
- *   on 8 cores because 77% is real test execution across 16 packages.
+ * - Even with warm Vitest workers and externalized `dist/`, most suite time is spent running tests.
  * - During daily edits or cross-worktree merges, most packages' full input closure (source, test
  *   files, transitive workspace dependencies, scripts, configs, lockfile, Node version, runner mode)
  *   is byte-for-byte identical to a verified passing run.
  * - Each package's cache key is a strict SHA-256 over its complete input closure; any 1-byte edit
  *   anywhere in that closure misses and runs the package. Cross-repo invariant tests that scan all
  *   packages (`REPO_WIDE_GUARD_FILES`) are tracked in a dedicated repo-wide guard unit keyed over
- *   every package's source tree + full test file list, so editing one leaf package (e.g. `web`)
- *   never forces 127 unrelated `kernel` tests to rerun while repo-wide guards still run.
+ *   all package sources, helpers and the test file list. Leaf edits still run these guards.
  * - Bypassed unconditionally on `--force` / `HELMX_CLEAN_DIST=1` / `HELMX_TEST_CAS=0` /
  *   `HELMX_SHARED_CAS=0` / `CI=true|1`. Never writes cache entries on non-zero Vitest exit.
  */
@@ -35,14 +33,16 @@ const MAX_TEST_CAS_ENTRIES = 128;
 const RUN_ALL_FILE_THRESHOLD = 450;
 
 /**
- * Repo-wide invariant test files that inspect all workspace packages or root CI manifests.
- * Isolated from their home package's CAS unit so leaf package edits rerun these fast (~3s)
- * guards without invalidating 100+ unrelated tests in `kernel` or `cli`.
+ * Repo-wide invariants and individual tests that reach beyond their package closure.
+ * Keep these separate so an edge like ACP -> Web does not invalidate all plugins.
  */
 export const REPO_WIDE_GUARD_FILES = Object.freeze([
   'packages/kernel/test/package-boundaries.test.ts',
+  'packages/kernel/test/services.test.ts',
+  'packages/plugins/test/acp-timeline.integration.test.ts',
   'packages/cli/test/scripts/build-runner-test-suites.test.ts',
   'packages/cli/test/scripts/check-changed.test.ts',
+  'packages/cli/test/scripts/build-runner-build-verify.test.ts',
 ]);
 
 /**
@@ -312,8 +312,11 @@ export function planTestCasRun(opts) {
   if (presentGuardFiles.length > 0) {
     const h = createHash('sha256');
     h.update(`repo-guards-unit\0global:${globalHash}\0`);
+    const tests = new Set(allTestFiles);
     for (const pkg of pkgs) {
       h.update(`src:${pkg.dir}=${sourceHashByPkg.get(pkg.dir) ?? 'missing'}\0`);
+      const rel = `packages/${pkg.dir}/test`;
+      hashTestDirExcluding(h, rel, path.join(repoRoot, rel), rel, tests);
     }
     h.update(`all-tests:${allTestFiles.length}\0${allTestFiles.join('\0')}\0`);
     for (const rel of presentGuardFiles) {
@@ -334,7 +337,9 @@ export function planTestCasRun(opts) {
 
   for (const unit of units) {
     let hit = false;
-    if (!bypassRead && casRoot) {
+    // Network acceptance must exercise the current registry even after a local pass.
+    const networkSmoke = unit.id === 'payload' && env.PAYLOAD_NPM_SMOKE === '1';
+    if (!bypassRead && !networkSmoke && casRoot) {
       const rec = /** @type {{ schemaVersion?: number, pkg?: string, fingerprint?: string, fileCount?: number } | null} */ (
         readCasJson({
           casRoot,
@@ -359,7 +364,7 @@ export function planTestCasRun(opts) {
   const filesToRun = missedUnits.flatMap((u) => u.files).sort(compareAscii);
   const runAll =
     missedUnits.length === units.length ||
-    filesToRun.length >= RUN_ALL_FILE_THRESHOLD;
+    (process.platform === 'win32' && filesToRun.length >= RUN_ALL_FILE_THRESHOLD);
 
   return {
     casRoot,

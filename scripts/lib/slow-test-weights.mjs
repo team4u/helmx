@@ -22,6 +22,7 @@ export const COLD_SLOW_TEST_PRIORITY = new Map([
   ['packages/plugins/test/workflow-library-screen.test.ts', 87],
 
   // Top slow `node` / integration files (Linux + Windows CI empirical p50/p90)
+  ['packages/plugins/test/acp-provider.integration.test.ts', 125],
   ['packages/plugins/test/swarm-worktree.integration.test.ts', 120],
   ['packages/plugins/test/terminal-core.test.ts', 115],
   ['packages/kernel/test/tools.test.ts', 110],
