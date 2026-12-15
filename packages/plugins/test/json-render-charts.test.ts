@@ -175,13 +175,13 @@ test('chart-geometry: 折线断点/单调插值不越界/面积/圆弧/热力色
   assert.equal(sparklinePath([1, 2, 3, 4], 100, 30), 'M2 28L34 19.33L66 10.67L98 2')
   assert.equal(sparklinePath([null], 100, 30), '')
 
-  const up = trendText(130, 100, undefined, 'en')
+  const up = trendText(130, 100, undefined)
   assert.deepEqual([up.direction, up.text], ['up', '+30.0%'])
-  const down = trendText(80, 100, 0, 'zh-CN')
+  const down = trendText(80, 100, 0)
   assert.deepEqual([down.direction, down.text], ['down', '-20%'])
-  const fromZero = trendText(5, 0, undefined, 'en')
+  const fromZero = trendText(5, 0, undefined)
   assert.deepEqual([fromZero.direction, fromZero.pct, fromZero.text], ['up', null, '+5'])
-  const flat = trendText(5, 5, undefined, 'en')
+  const flat = trendText(5, 5, undefined)
   assert.equal(flat.direction, 'flat')
 })
 
