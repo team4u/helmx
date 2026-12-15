@@ -9,7 +9,7 @@ import {
 } from '../src/json-render/client/data-format.js'
 import {
   CSV_BOM, ExportError, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, copyExportText, csvQuote, escapeCsvFormula, extensionFor,
-  flattenExportData, isExportFormat, mimeTypeFor, parseCsv, safeExportFilename, serializeExport, toCsv, toJson, toMarkdown,
+  flattenExportData, isExportFormat, mimeTypeFor, parseCsv, rawNumericCell, safeExportFilename, serializeExport, toCsv, toJson, toMarkdown,
 } from '../src/json-render/client/data-export.js'
 
 test('data-format: 数值/整数/紧凑/千分位与缺省占位', () => {
@@ -175,15 +175,33 @@ test('data-export: CSV 公式注入防护、引号转义、CRLF 与格式化列'
   assert.equal(toCsv(table, { bom: false }).startsWith('\uFEFF'), false)
   const lines = csv.slice(1).split('\r\n')
   assert.equal(lines[0], '名称,金额,日期')
-  assert.equal(lines[1], `"'=HYPERLINK(""http://evil"")","¥1,234.50",2024-05-01`)
-  // 负数金额以 '-' 开头也会被 OWASP 公式防护前置单引号（表格软件对 '-x+y' 会求值）
-  assert.equal(lines[2], "ok,'-¥2.00,")
+  // 数值列缺省导出原始有限数（可计算）：金额 1234.5 与负数 -2 都不加引号、不做公式防护；公式字符串仍被防护
+  assert.equal(lines[1], `"'=HYPERLINK(""http://evil"")",1234.5,2024-05-01`)
+  assert.equal(lines[2], 'ok,-2,')
+  // numericCells:'formatted' 导出显示串，已知数值来源的负数金额同样不防护
+  assert.equal(toCsv(table, { locale: 'zh-CN', numericCells: 'formatted' }).slice(1).split('\r\n')[2], 'ok,-¥2.00,')
+  // 无 format 列：真实 number（含负数/0）原样可计算，数字串视为不可信文本仍防护，布尔原样
+  const mixed = flattenExportData([
+    { n: -2, z: 0, s: '-2+cmd', b: true, p: 3.5 },
+    { n: 1234.5, z: -0.25, s: '=SUM(A1)', b: false, p: '4.5' },
+  ])
+  const mixedLines = toCsv(mixed).slice(1).split('\r\n')
+  assert.equal(mixedLines[1], '-2,0,\'-2+cmd,true,3.5')
+  assert.equal(mixedLines[2], '1234.5,-0.25,\'=SUM(A1),false,4.5')
+  // percent/date 列：raw 模式导出分数与 ISO 原文，便于下游计算
+  const typed = flattenExportData([{ ratio: 0.42, day: '2024-05-01' }], [{ key: 'ratio', format: 'percent' }, { key: 'day', format: 'date' }])
+  assert.equal(toCsv(typed).slice(1).split('\r\n')[1], '0.42,2024-05-01')
+  // 数值格式列里的非数值脏数据退回文本路径并照常防护
+  const dirty = flattenExportData([{ v: '-1+1' }], [{ key: 'v', format: 'number' }])
+  assert.equal(toCsv(dirty).slice(1).split('\r\n')[1], '\'-1+1')
+  assert.deepEqual([rawNumericCell(-2, {}), rawNumericCell('x', { format: 'number' }), rawNumericCell('-2', { format: 'text' }), rawNumericCell('5', { format: 'integer' })], [-2, null, null, 5])
   assert.equal(toCsv(table, { formulaGuard: false }).slice(1).split('\r\n')[1]!.startsWith('"=HYPERLINK'), true)
   // parseCsv 往返一致
   const parsed = parseCsv(csv)
   assert.equal(parsed[0]!.length, 3)
   assert.equal(parsed[1]![0], "'=HYPERLINK(\"http://evil\")")
-  assert.equal(parsed[2]![1], "'-¥2.00")
+  assert.equal(parsed[1]![1], '1234.5')
+  assert.equal(parsed[2]![1], '-2')
   // 超长单元格截断并追加省略号（不触发引号包裹）
   const long = flattenExportData([{ v: 'x'.repeat(MAX_EXPORT_CELL_LENGTH + 50) }])
   assert.equal(toCsv(long).split('\r\n')[1]!.length, MAX_EXPORT_CELL_LENGTH + 1)

@@ -1,18 +1,20 @@
 /**
  * @json-render data export (CSV / Markdown / JSON) + copy serialization.
- * Why: `data:export` must produce files that open safely in spreadsheet apps, so every CSV cell is neutralised
- * against formula injection (`=`, `+`, `-`, `@`, tab/CR leading), filenames are reduced to a portable ASCII
- * stem, and the data is normalised to a flat row/column table once so all three formats share one shape.
+ * Why: `data:export` must produce files that open safely in spreadsheet apps, so every *string* CSV cell is
+ * neutralised against formula injection (`=`, `+`, `-`, `@`, tab/CR leading), filenames are reduced to a portable
+ * ASCII stem, and the data is normalised to a flat row/column table once so all three formats share one shape.
+ * Genuine finite numbers (raw numbers, numeric strings, and cells of a numeric-formatted column) are written
+ * unquoted and unguarded so spreadsheets keep them computable — including negatives like `-2` and `-¥2.00`'s
+ * raw `-2`; the guard only ever applies to non-numeric text.
  */
-import { formatSpecValue, isSpecValueFormat, type SpecValueFormat } from './data-format.ts'
+import { formatSpecValue, isSpecValueFormat, toEpochMs, toFiniteNumber, type SpecValueFormat } from './data-format.ts'
+import {
+  EXPORT_FORMATS, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, MAX_EXPORT_CELLS, NUMERIC_VALUE_FORMATS,
+  extensionFor, isExportFormat, mimeTypeFor, type ExportFormat,
+} from '../data-contract.ts'
 
-export type ExportFormat = 'csv' | 'json' | 'markdown'
-export const EXPORT_FORMATS: readonly ExportFormat[] = ['csv', 'json', 'markdown']
-export const isExportFormat = (v: unknown): v is ExportFormat => typeof v === 'string' && (EXPORT_FORMATS as readonly string[]).includes(v)
-
-export const MAX_EXPORT_CELLS = 200_000
-export const MAX_EXPORT_CELL_LENGTH = 10_000
-export const MAX_EXPORT_BYTES = 4 * 1024 * 1024
+// Re-exported for callers that import everything from this module (single source: data-contract.ts).
+export { EXPORT_FORMATS, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, MAX_EXPORT_CELLS, extensionFor, isExportFormat, mimeTypeFor, type ExportFormat }
 
 export class ExportError extends Error {
   constructor(message: string) { super(message); this.name = 'ExportError' }
@@ -28,6 +30,12 @@ export interface ExportOptions {
   locale?: 'en' | 'zh-CN'
   /** Title line for Markdown (`# Title`) and JSON metadata; never written into CSV. */
   title?: string
+  /**
+   * CSV numeric-column cell source: `'raw'` (default) writes the raw finite number so spreadsheets can compute
+   * (`-2`, `0.42`); `'formatted'` writes the display string (`-¥2.00`, `42.0%`), still unguarded because the
+   * raw value is known numeric. Markdown always uses formatted text; JSON always keeps raw values.
+   */
+  numericCells?: 'raw' | 'formatted'
 }
 
 export interface FlatTable {
@@ -67,11 +75,46 @@ const parseColumn = (raw: unknown): ExportColumn | null => {
   }
 }
 
-const encodeCell = (value: unknown, col: { format?: SpecValueFormat; decimals?: number }, locale: 'en' | 'zh-CN'): string => {
-  if (col.format !== undefined) return formatSpecValue(value, { format: col.format, decimals: col.decimals, locale }, '')
+export type NumericCellMode = 'raw' | 'formatted'
+
+/** Raw finite number behind a cell when its column is numeric-formatted (or it is already a number); else `null`. */
+export const rawNumericCell = (value: unknown, col: { format?: SpecValueFormat }): number | null => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (col.format !== undefined && NUMERIC_VALUE_FORMATS.has(col.format)) return toFiniteNumber(value)
+  return null
+}
+
+const pad2 = (n: number): string => String(n).padStart(2, '0')
+/** Machine-readable ISO form of a date/datetime cell (`2024-05-01`, `2024-05-01T09:07`) for raw CSV export. */
+const isoDateCell = (value: unknown, withTime: boolean): string | null => {
+  const ms = toEpochMs(value)
+  if (ms === null) return null
+  const d = new Date(ms)
+  const date = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+  return withTime ? `${date}T${pad2(d.getHours())}:${pad2(d.getMinutes())}` : date
+}
+
+const encodeCell = (value: unknown, col: { format?: SpecValueFormat; decimals?: number }, locale: 'en' | 'zh-CN', numeric: NumericCellMode = 'formatted'): string => {
+  if (col.format !== undefined) {
+    if (numeric === 'raw') {
+      const n = rawNumericCell(value, col)
+      if (n !== null) return String(n)
+      if (col.format === 'date' || col.format === 'datetime') { const iso = isoDateCell(value, col.format === 'datetime'); if (iso !== null) return iso }
+    }
+    const text = formatSpecValue(value, { format: col.format, decimals: col.decimals, locale }, '')
+    // A non-numeric value in a numeric/date column must not vanish from the export: fall back to its raw text (guarded as text).
+    return text === '' && value !== undefined && value !== null && value !== '' ? (typeof value === 'object' ? JSON.stringify(value) : String(value)) : text
+  }
   if (value === undefined || value === null) return ''
   if (typeof value === 'object') { try { return JSON.stringify(value) } catch { return String(value) } }
   return String(value)
+}
+
+/** Guard only non-numeric text: numbers, numeric strings of numeric columns and parsed dates stay computable. */
+const csvCell = (raw: unknown, text: string, col: { format?: SpecValueFormat }, guard: boolean): string => {
+  const isDateCol = col.format === 'date' || col.format === 'datetime'
+  const numeric = typeof raw === 'number' || rawNumericCell(raw, col) !== null || (isDateCol && toEpochMs(raw) !== null)
+  return csvQuote(guard && !numeric ? escapeCsvFormula(text) : text)
 }
 
 function toFlatTable(data: unknown, declared?: ReadonlyArray<ExportColumn | null>): FlatTable {
@@ -136,16 +179,21 @@ export function csvQuote(text: string): string {
 /** UTF-8 BOM so Excel opens CJK/CSV text correctly; `parseCsv` strips it. */
 export const CSV_BOM = '\uFEFF'
 
-export function toCsv(table: FlatTable, options: { locale?: 'en' | 'zh-CN'; formulaGuard?: boolean; bom?: boolean } = {}): string {
+export function toCsv(
+  table: FlatTable,
+  options: { locale?: 'en' | 'zh-CN'; formulaGuard?: boolean; bom?: boolean; numericCells?: NumericCellMode } = {},
+): string {
   const locale = options.locale ?? 'en'
   const guard = options.formulaGuard !== false
+  const numeric = options.numericCells ?? 'raw'
   const header = table.columns.map((c) => csvQuote(c.label)).join(',')
   const lines = [header]
   for (const row of table.rows) {
     const cells = table.columns.map((col) => {
-      let text = encodeCell(row[col.key], col, locale)
+      const raw = row[col.key]
+      let text = encodeCell(raw, col, locale, numeric)
       if (text.length > MAX_EXPORT_CELL_LENGTH) text = `${text.slice(0, MAX_EXPORT_CELL_LENGTH)}…`
-      return csvQuote(guard ? escapeCsvFormula(text) : text)
+      return csvCell(raw, text, col, guard)
     })
     lines.push(cells.join(','))
   }
@@ -231,7 +279,7 @@ export interface ExportResult {
 export function serializeExport(data: unknown, options: ExportOptions): ExportResult {
   const table = flattenExportData(data, options.columns)
   const locale = options.locale ?? 'en'
-  const text = options.format === 'csv' ? toCsv(table, { locale })
+  const text = options.format === 'csv' ? toCsv(table, { locale, numericCells: options.numericCells })
     : options.format === 'markdown' ? toMarkdown(table, { title: options.title, locale })
     : toJson(table, { title: options.title })
   return {
@@ -244,9 +292,6 @@ export function serializeExport(data: unknown, options: ExportOptions): ExportRe
   }
 }
 
-export const extensionFor = (format: ExportFormat): string => format === 'csv' ? '.csv' : format === 'markdown' ? '.md' : '.json'
-export const mimeTypeFor = (format: ExportFormat): string =>
-  format === 'csv' ? 'text/csv;charset=utf-8' : format === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8'
 
 /** Portable filename stem: ASCII letters/digits/`-`/`_`, max 64 chars, reserved device names and dot/trailing-space tricks removed. */
 export function safeExportFilename(raw: unknown, fallback = 'export'): string {

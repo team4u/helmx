@@ -9,6 +9,10 @@ import {
   looseEquals, readRowField, summarizeColumn,
 } from '../src/json-render/client/data-expr.js'
 import { evaluateSpecValue, isSafeStateKey, SCOPE_ROOTS, type EvalScope } from '../src/json-render/client/evaluator.js'
+import {
+  ARITH_OPS, COMPARE_OPS, MAX_EXPR_DEPTH as CONTRACT_DEPTH, MAX_EXPR_NODES as CONTRACT_NODES, NUMERIC_VALUE_FORMATS, SPEC_VALUE_FORMATS,
+  isAggregateOp, isArithOp, isCompareOp, isExportFormat, isSafeStateKey as contractIsSafeStateKey, isScopeRoot, isSpecValueFormat,
+} from '../src/json-render/data-contract.js'
 
 const scope: EvalScope = {
   $data: {
@@ -28,6 +32,9 @@ const scope: EvalScope = {
   $state: { filterStatus: 'done', page: 2, query: '', budgetInput: '5000' },
   $result: { refresh: { total: 3, ok: true } },
   $row: { id: 2, name: 'beta', status: 'pending', amount: 40 },
+  $selection: { keys: [1, 3], rows: [{ id: 1, amount: 120 }, { id: 3, amount: 300 }] },
+  $rows: [{ id: 1, amount: 120 }, { id: 3, amount: 300 }],
+  $filter: { search: 'al', column: { status: ['done'] }, external: { field: 'owner', value: 'Ada' } },
 }
 
 test('data-expr: $state/$result/$data 作用域读取、$ref 校验与原型链阻断', () => {
@@ -51,6 +58,39 @@ test('data-expr: $state/$result/$data 作用域读取、$ref 校验与原型链�
   assert.equal(isSafeStateKey('prototype'), false)
   assert.equal(isSafeStateKey('a'.repeat(65)), false)
   assert.ok(SCOPE_ROOTS.includes('$state') && SCOPE_ROOTS.includes('$result'))
+  // Table 批量/筛选与图表选择注入的作用域根均可经 $ref 读取
+  for (const root of ['$selection', '$rows', '$filter', '$category', '$series', '$item']) assert.ok(SCOPE_ROOTS.includes(root), root)
+  assert.equal(isScopeRoot('$selection'), true)
+  assert.equal(isScopeRoot('$nope'), false)
+  assert.equal(evaluateComputedValue({ $ref: '$selection.keys.length' }, scope), 2)
+  assert.equal(evaluateComputedValue({ $ref: '$rows[1].amount' }, scope), 300)
+  assert.equal(evaluateComputedValue({ $ref: '$filter.external.value' }, scope), 'Ada')
+  assert.equal(evaluateComputedValue({ data: { $ref: '$rows' }, op: 'sum', field: 'amount' }, scope), 420)
+  assert.equal(evaluateCondition({ op: 'notEmpty', left: { $ref: '$selection.keys' } }, scope), true)
+  assert.equal(evaluateCondition('$selection.keys', scope), true)
+})
+
+test('data-contract: 纯模块零依赖、枚举/上限单一真源且与 data-expr/data-format 再导出一致', async () => {
+  // 纯模块不得引入 @helmx/ui（其根会拉起 React），服务端 validate_spec 可直接 import
+  const src = await import('node:fs').then((fs) => fs.readFileSync(new URL('../src/json-render/data-contract.ts', import.meta.url), 'utf8'))
+  assert.equal(/from\s+['"]@helmx\/ui['"]/.test(src), false)
+  assert.equal(/^import\s/m.test(src), false)
+  assert.deepEqual([...SPEC_VALUE_FORMATS], ['text', 'number', 'integer', 'currency', 'percent', 'date', 'datetime', 'bytes', 'duration', 'compact'])
+  assert.equal(isSpecValueFormat('datetime'), true)
+  assert.equal(isSpecValueFormat('javascript'), false)
+  assert.deepEqual([...NUMERIC_VALUE_FORMATS].sort(), ['bytes', 'compact', 'currency', 'duration', 'integer', 'number', 'percent'])
+  assert.deepEqual([...COMPARE_OPS].length, 11)
+  assert.deepEqual([...ARITH_OPS].length, 10)
+  assert.equal(isCompareOp('gte'), true)
+  assert.equal(isArithOp('clamp'), true)
+  assert.equal(isAggregateOp('avg'), true)
+  assert.equal(isAggregateOp('median'), false)
+  assert.equal(isExportFormat('markdown'), true)
+  assert.equal(isExportFormat('xlsx'), false)
+  assert.equal(CONTRACT_DEPTH, MAX_EXPR_DEPTH)
+  assert.equal(CONTRACT_NODES, MAX_EXPR_NODES)
+  assert.equal(contractIsSafeStateKey('ok_key-1'), true)
+  assert.equal(contractIsSafeStateKey('__proto__'), false)
 })
 
 test('data-expr: 比较运算（等值/大小/in/contains/isEmpty）与 and/or/not 组合', () => {
@@ -187,6 +227,20 @@ test('data-expr: 缺省回退 {value, default} 与 evaluateComputedValue 的类�
   assert.equal(evaluateComputedValue({ op: 'sub', args: [{ $ref: '$data.budget' }, { $ref: '$data.spent' }] }, scope), 2749.5)
   assert.equal(evaluateComputedValue({ data: { $ref: '$data.rows' }, op: 'count' }, scope), 4)
   assert.deepEqual(evaluateComputedValue({ data: { $ref: '$data.rows' }, where: { op: 'eq', left: { $ref: '$row.id' }, right: 1 }, select: ['name'] }, scope), [{ name: 'alpha' }])
+  // 计算识别是 opt-in 且形状严格：普通对象恰好带 op/value/default 字段时保持原义透传
+  const plainOp = { op: 'rotate', args: [90] }
+  assert.deepEqual(evaluateComputedValue(plainOp, scope), plainOp)
+  const plainArgs = { op: 'add', args: 'not-an-array' }
+  assert.deepEqual(evaluateComputedValue(plainArgs, scope), plainArgs)
+  const plainDefault = { value: 1, default: 2, unit: 'ms' }
+  assert.deepEqual(evaluateComputedValue(plainDefault, scope), plainDefault)
+  const plainDefaultOnly = { default: 'x' }
+  assert.deepEqual(evaluateComputedValue(plainDefaultOnly, scope), plainDefaultOnly)
+  // 普通属性位（evaluateSpecValue）即使形状完全匹配表达式也绝不计算
+  const exprShaped = { op: 'add', args: [1, 2] }
+  assert.deepEqual(evaluateSpecValue(exprShaped, scope), exprShaped)
+  const refShaped = { $ref: '$data.budget' }
+  assert.deepEqual(evaluateSpecValue(refShaped, scope), refShaped)
 })
 
 test('data-expr: 深层嵌套、节点预算与聚合行数上限显式报错', () => {
