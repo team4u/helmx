@@ -1,12 +1,26 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Button, HelmxIcon, IconButton } from '@helmx/ui'
-import type { ConversationSummary } from '@helmx/protocol/browser'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
 import { isImeComposing } from '../lib/ime.js'
-import { useConversations, useNotices, useStoreActions } from '../lib/store-context.js'
-import { resolveTargetString, type ResolvedTarget, type ToastNotice } from '../lib/types.js'
+import {
+  useAuthenticated,
+  useConversations,
+  useGroupedUi,
+  useNotices,
+  usePluginDocsSubset,
+  usePlugins,
+  useStoreActions,
+} from '../lib/store-context.js'
+import type { ToastNotice } from '../lib/types.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import type { OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
+import { executeOmniboxDismissAction } from './activity-dismiss.js'
+import {
+  collectNoticeDismissDocRefs,
+  resolveNoticeTarget,
+  resolveToastDismissAction,
+} from './toast-dismiss-model.js'
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -43,34 +57,84 @@ function isDocumentRootEventTarget(target: EventTarget | null): boolean {
   )
 }
 
-/**
- * Resolve the single standard "View" action target of a notice:
- * - explicit `target` wins;
- * - otherwise parses declarative `view` deep-link strings (returning null when unresolvable).
- */
-function resolveNoticeTarget(
-  notice: Pick<ToastNotice, 'target' | 'view'>,
-  conversations: ConversationSummary[],
-): ResolvedTarget | null {
-  if (notice.target !== undefined) return notice.target
-  if (notice.view !== undefined) {
-    return resolveTargetString(notice.view, conversations)
-  }
-  return null
-}
-
 const MAX_VISIBLE_TOASTS = 4
 
 function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) {
+  const authenticated = useAuthenticated()
   const conversations = useConversations()
-  const { openTarget, dismissNotice, pauseNoticeTimer, resumeNoticeTimer, pushNotice } = useStoreActions()
+  const plugins = usePlugins()
+  const groupedUi = useGroupedUi()
+  const {
+    openTarget,
+    dismissNotice,
+    pauseNoticeTimer,
+    resumeNoticeTimer,
+    pushNotice,
+    ensurePluginDoc,
+    invokePluginAction,
+  } = useStoreActions()
   const { t } = useWebLocale()
   const [pendingActionIds, setPendingActionIds] = useState<ReadonlySet<string>>(() => new Set())
   const pendingActionIdsRef = useRef<Set<string>>(new Set())
+  const hoveredNoticeIdsRef = useRef<Set<string>>(new Set())
   const overlayRef = useRef<HTMLDivElement | null>(null)
+
+  const visibleNotices = useMemo(
+    () =>
+      (notices.length > MAX_VISIBLE_TOASTS ? notices.slice(-MAX_VISIBLE_TOASTS) : notices)
+        .slice()
+        .reverse(),
+    [notices],
+  )
+
+  const dismissDocRefs = useMemo(
+    () =>
+      collectNoticeDismissDocRefs(visibleNotices, {
+        conversations,
+        plugins,
+        screens: groupedUi.screens,
+      }),
+    [visibleNotices, conversations, plugins, groupedUi.screens],
+  )
+  const dismissDocKeys = useMemo(
+    () => dismissDocRefs.map((ref) => `${ref.pluginId}/${ref.doc}`),
+    [dismissDocRefs],
+  )
+  const pluginDocs = usePluginDocsSubset(dismissDocKeys)
+
+  useEffect(() => {
+    if (!authenticated || dismissDocRefs.length === 0) return
+    for (const ref of dismissDocRefs) {
+      if (!Object.hasOwn(pluginDocs, `${ref.pluginId}/${ref.doc}`)) {
+        void ensurePluginDoc(ref.pluginId, ref.doc)
+      }
+    }
+  }, [authenticated, dismissDocRefs, pluginDocs, ensurePluginDoc])
+
+  const isNoticeHoveredOrFocused = useCallback((noticeId: string): boolean => {
+    if (hoveredNoticeIdsRef.current.has(noticeId)) return true
+    const overlay = overlayRef.current
+    if (typeof document === 'undefined' || overlay === null) return false
+    const active = document.activeElement
+    if (!(active instanceof Node)) return false
+    for (const candidate of overlay.querySelectorAll<HTMLElement>('.toast-item[data-notice-id]')) {
+      if (candidate.getAttribute('data-notice-id') === noticeId) {
+        return candidate.contains(active)
+      }
+    }
+    return false
+  }, [])
+
+  useEffect(() => {
+    const present = new Set(notices.map((n) => n.id))
+    for (const id of hoveredNoticeIdsRef.current) {
+      if (!present.has(id)) hoveredNoticeIdsRef.current.delete(id)
+    }
+  }, [notices])
 
   const dismissWithFocusReturn = useCallback(
     (noticeId: string, toastItem?: HTMLElement | null): void => {
+      hoveredNoticeIdsRef.current.delete(noticeId)
       const overlay = overlayRef.current
       if (typeof document !== 'undefined' && overlay !== null) {
         const active = document.activeElement
@@ -177,11 +241,31 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
     }
   }
 
-  const visibleNotices = (
-    notices.length > MAX_VISIBLE_TOASTS ? notices.slice(-MAX_VISIBLE_TOASTS) : notices
-  )
-    .slice()
-    .reverse()
+  const runDismissIndicator = async (
+    notice: ToastNotice,
+    action: OmniboxDismissIndicatorAction,
+  ): Promise<void> => {
+    if (pendingActionIdsRef.current.has(notice.id)) return
+    pendingActionIdsRef.current.add(notice.id)
+    setPendingActionIds(new Set(pendingActionIdsRef.current))
+    pauseNoticeTimer(notice.id)
+    try {
+      const ok = await executeOmniboxDismissAction(action, {
+        conversations,
+        invokePluginAction,
+        pushNotice,
+        t,
+      })
+      if (ok) {
+        dismissWithFocusReturn(notice.id)
+      } else if (!isNoticeHoveredOrFocused(notice.id)) {
+        resumeNoticeTimer(notice.id)
+      }
+    } finally {
+      pendingActionIdsRef.current.delete(notice.id)
+      setPendingActionIds(new Set(pendingActionIdsRef.current))
+    }
+  }
 
   return (
     <div
@@ -214,6 +298,29 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
             <span>{n.action.label}</span>
           </Button>
         ) : null
+        const dismissIndicatorAction = resolveToastDismissAction(n, {
+          conversations,
+          plugins,
+          screens: groupedUi.screens,
+          pluginDocs,
+        })
+        const dismissIndicatorButton =
+          dismissIndicatorAction !== null ? (
+            <Button
+              variant="secondary"
+              size="xs"
+              icon={<HelmxIcon name="check" size={11} />}
+              pending={isActionPending}
+              disabled={isActionPending}
+              className="toast-action-btn toast-dismiss-indicator-btn"
+              data-toast-dismiss-action={dismissIndicatorAction.kind}
+              onClick={() => {
+                void runDismissIndicator(n, dismissIndicatorAction)
+              }}
+            >
+              <span>{t(dismissIndicatorAction.labelKey)}</span>
+            </Button>
+          ) : null
         const actionTarget = resolveNoticeTarget(n, conversations)
         const viewButton = actionTarget ? (
           <Button
@@ -231,9 +338,10 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
           </Button>
         ) : null
         const actionsNode =
-          customActionButton !== null || viewButton !== null ? (
+          customActionButton !== null || dismissIndicatorButton !== null || viewButton !== null ? (
             <>
               {customActionButton}
+              {dismissIndicatorButton}
               {viewButton}
             </>
           ) : null
@@ -247,8 +355,12 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
             data-swipe-ignore="true"
             role={n.level === 'error' ? 'alert' : 'status'}
             className="toast-item"
-            onMouseEnter={() => pauseNoticeTimer(n.id)}
+            onMouseEnter={() => {
+              hoveredNoticeIdsRef.current.add(n.id)
+              pauseNoticeTimer(n.id)
+            }}
             onMouseLeave={() => {
+              hoveredNoticeIdsRef.current.delete(n.id)
               if (!pendingActionIdsRef.current.has(n.id)) resumeNoticeTimer(n.id)
             }}
             onFocus={() => pauseNoticeTimer(n.id)}
