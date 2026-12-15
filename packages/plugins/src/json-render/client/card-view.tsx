@@ -241,7 +241,10 @@ export function JsonCardView({
   /** Toolbar refresh (#38): user click only; writes `$result.<resultKey>` and the snapshot time in place.
    *  Goes through the same sequence gate as button dispatches so a slow refresh never clobbers a newer result. */
   const refresh = useCallback(async (): Promise<boolean> => {
-    if (liveRef.current.readOnlyPreview || refreshInflightRef.current) return false
+    // Read-only preview: the workbench toolbar calls this handle directly (bypassing the primitives' disabled UI),
+    // so this is the runtime gate's real entry point. Refuse with the same notice `dispatch` uses — never silent.
+    if (liveRef.current.readOnlyPreview) { ctx.notify(t(JR_COPY.previewReadonly), 'info'); return false }
+    if (refreshInflightRef.current) return false
     const resolved = resolveRefreshDirective(spec['refresh'], scope, locale)
     if (resolved === null || resolved.kind === 'invalid') return false
     refreshInflightRef.current = true
