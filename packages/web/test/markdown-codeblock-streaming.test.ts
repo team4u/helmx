@@ -99,6 +99,16 @@ describe('isFencedCodeBlockClosed 纯函数', () => {
     assert.ok(!isFencedCodeBlockClosed('```ui\n```ui\n', pos(1, 2)))
   })
 
+  test('引用块 / 列表项内的围栏：已闭合判定为闭合，截断判定为未闭合', () => {
+    assert.ok(isFencedCodeBlockClosed('> ```ui\n> {"a":1}\n> ```', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('- ```ui\n  {"a":1}\n  ```', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('1. ```ui\n   {"a":1}\n   ```', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('> 引用\n>\n> ```ui\n> {"a":1}\n> ```   \n\n尾段', pos(3, 5)))
+    assert.ok(!isFencedCodeBlockClosed('> ```ui\n> {"a":1', pos(1, 2)))
+    assert.ok(!isFencedCodeBlockClosed('- ```ui\n  {"a":1', pos(1, 2)))
+    assert.ok(!isFencedCodeBlockClosed('> ```ui\n> {"a":1}\n> ~~~', pos(1, 3)))
+  })
+
   test('position 越界视为闭合（非流式整篇路径的空块原文）', () => {
     assert.ok(isFencedCodeBlockClosed('', pos(1, 3)))
     assert.ok(isFencedCodeBlockClosed('```ui\n```', pos(1, 9)))
@@ -169,6 +179,30 @@ describe('MarkdownView → markdown.codeBlock 扩展：streaming / interrupted �
       assert.equal(mounts, mountsBefore)
     } finally {
       view2.unmount()
+    }
+  })
+
+  test('中断文本末段里引用块/列表项内已闭合的围栏仍是完整卡片，不会被标成中断占位', async () => {
+    for (const text of [
+      '> ```ui\n> {"component":"Card","title":"引用内卡片"}\n> ```',
+      '- ```ui\n  {"component":"Card","title":"列表内卡片"}\n  ```',
+    ]) {
+      resetProbe()
+      const view = await mountView({ text, interrupted: true })
+      try {
+        assert.deepEqual(flowsInDom(view.host), ['complete'])
+        assert.equal(lastReceived()['interrupted'], undefined)
+        assert.equal(lastReceived()['streaming'], undefined)
+      } finally {
+        view.unmount()
+      }
+    }
+    resetProbe()
+    const truncated = await mountView({ text: '> ```ui\n> {"component":"Card","title":"引用内被截断', interrupted: true })
+    try {
+      assert.deepEqual(flowsInDom(truncated.host), ['interrupted'])
+    } finally {
+      truncated.unmount()
     }
   })
 
