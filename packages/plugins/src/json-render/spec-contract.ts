@@ -117,9 +117,10 @@ export interface PropRule {
   kind: PropKind | readonly PropKind[]
   /** 字符串/数组/对象枚举值（字符串枚举）。 */
   enum?: readonly string[]
-  /** 数值范围（number/integer）。 */
+  /** 数值范围（number/integer）；`exclusiveMin` 用于必须严格大于某值的属性（如 step > 0）。 */
   min?: number
   max?: number
+  exclusiveMin?: number
   /** 表达式求值后期望的 JS 类型（诊断“表达式结果类型不符”在运行时进行，此处仅文档化）。 */
   required?: boolean
   /** 数组元素形状（object 时列出允许的子键）。 */
@@ -272,10 +273,14 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
     children: 'optional',
   },
   TextInput: {
-    category: 'form', description: 'Single-line text / number input.',
+    category: 'form', description: 'Single-line text / number input; passwords are declared with secret:true (inputType is text|number only).',
     props: {
       label: STRING_OR_EXPR, placeholder: STRING, value: EXPR, secret: { kind: 'boolean' }, bind: STRING,
-      type: { kind: 'string', enum: ['text', 'number', 'password'] }, min: NUMBER_OR_EXPR, max: NUMBER_OR_EXPR, step: NUMBER_OR_EXPR, unit: STRING,
+      // `inputType` 而非 `type`：树状简写里 `type` 是组件名别名（normalize 剥离），不能复用为输入类型。
+      // 闭集仅 text|number：密码输入统一用 secret:true（渲染为 password 样式且值不进 bind/通知/结果）；
+      // `inputType:'password'` 不是合法值——若放行会按明文 text 渲染。
+      inputType: { kind: 'string', enum: ['text', 'number'] },
+      min: NUMBER_OR_EXPR, max: NUMBER_OR_EXPR, step: { kind: 'number', exclusiveMin: 0 }, unit: STRING, integer: { kind: 'boolean' },
       action: ACTION, disabled: BOOL_OR_EXPR, readOnly: BOOL_OR_EXPR,
     },
     children: 'none',
@@ -421,6 +426,7 @@ export type SpecIssueCode =
   | 'string_too_long'
   | 'invalid_action'
   | 'invalid_action_type'
+  | 'action_not_read_only'
   | 'dangerous_input'
   | 'invalid_bind_key'
   | 'invalid_state_key'
@@ -463,6 +469,12 @@ export interface SpecNormalizedNode extends SpecNormalizedRoot {}
 export interface ValidateSpecOptions {
   /** 已声明的动作目录（`pluginId:actionId`），用于诊断 `helmx:action` 引用不存在动作。缺省跳过该检查。 */
   knownActions?: ReadonlySet<string>
+  /**
+   * 真实 `ActionManifest.readOnly`（`pluginId:actionId` → readOnly），来自宿主 `/api/actions` 目录。
+   * 仅用于根 `refresh` 的**静态前置提示**（非只读 → warning）：服务端 `intent:'query'` 门控才是权威，
+   * Spec 本身没有也不接受模型自证的只读字段。
+   */
+  actionReadOnly?: ReadonlyMap<string, boolean>
   /** 禁止出现的 `helmx:action` 目标（如含 `internal` 可见性），命中即 `dangerous_input`。 */
   forbiddenActions?: ReadonlySet<string>
   /** 跳过资源预算（工作台校验草稿时可用）。 */
@@ -620,12 +632,17 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${concrete.filter((k) => k !== 'condition' && k !== 'computed').join('|') || 'any'} but received ${actual}`, severity: 'error' })
   }
   if (rule.enum && actual === 'string' && !rule.enum.includes(value as string)) {
-    return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}`, severity: 'error' })
+    // 密码输入不是输入类型而是 secret 标记：显式引导，避免作者以为写了 password 就得到密码样式（实际会明文渲染）。
+    const hint = component === 'TextInput' && path.endsWith('/inputType') && value === 'password'
+      ? '; declare passwords with "secret": true (the value never enters bind, notifications or results)'
+      : ''
+    return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}${hint}`, severity: 'error' })
   }
   if (actual === 'number') {
     const n = value as number
     if (rule.min !== undefined && n < rule.min) return ctx.report({ path, code: 'invalid_prop_value', message: `Value ${n} is below minimum ${rule.min}`, severity: 'error' })
     if (rule.max !== undefined && n > rule.max) return ctx.report({ path, code: 'invalid_prop_value', message: `Value ${n} is above maximum ${rule.max}`, severity: 'error' })
+    if (rule.exclusiveMin !== undefined && n <= rule.exclusiveMin) return ctx.report({ path, code: 'invalid_prop_value', message: `Value ${n} must be greater than ${rule.exclusiveMin}`, severity: 'error' })
   }
   if (actual === 'array' && !ctx.budget.skip) {
     const arr = value as unknown[]
@@ -915,6 +932,23 @@ function checkRootRefresh(ctx: ValidationCtx, raw: unknown): void {
   if (typeof rec['actionId'] !== 'string' || rec['actionId'] === '') { report('/refresh/actionId', 'refresh requires actionId'); return }
   if (!isValidBindKey(rec['resultKey'])) { report('/refresh/resultKey', `refresh requires resultKey matching ${BIND_KEY_PATTERN.source}`); return }
   if (!checkAction(ctx, '/refresh', rec, (issue) => { ctx.issues.push(issue); return false })) return
+  // 静态前置反馈（仅提示，不自证）：刷新在运行时以 intent:'query' 发起，服务端对非 readOnly 目标 403。
+  // 这里只告诉作者"该动作当前目录里不是只读"，让模型在生成期就能换成只读动作；无法解析的引用如实说明。
+  const pluginId = typeof rec['pluginId'] === 'string' && rec['pluginId'] !== '' ? rec['pluginId'] : undefined
+  const catalog = ctx.opts.actionReadOnly
+  if (catalog === undefined) return
+  if (pluginId === undefined) {
+    pushWarning(ctx, '/refresh/pluginId', 'path_not_found', 'refresh omits pluginId: the readOnly check needs an explicit pluginId:actionId reference to resolve against the live action catalog')
+    return
+  }
+  const qualified = `${pluginId}:${String(rec['actionId'])}`
+  if (!catalog.has(qualified)) {
+    pushWarning(ctx, '/refresh/actionId', 'path_not_found', `refresh action "${qualified}" is not registered in the current runtime (readOnly cannot be verified)`)
+    return
+  }
+  if (catalog.get(qualified) !== true) {
+    pushWarning(ctx, '/refresh/actionId', 'action_not_read_only', `refresh action "${qualified}" is not declared readOnly; the runtime sends it with intent:'query' and the server will refuse it with 403 action_not_read_only — use a readOnly action`)
+  }
 }
 
 /**
