@@ -19,6 +19,8 @@ export interface MarkdownViewProps {
   text: string
   conversationId?: number
   streaming?: boolean
+  /** 所属助手输出已中止/失败且文本截断；未闭合围栏代码块据此与「仍在生成」区分。 */
+  interrupted?: boolean
   breaks?: boolean
   workspaceBaseDir?: string
   className?: string
