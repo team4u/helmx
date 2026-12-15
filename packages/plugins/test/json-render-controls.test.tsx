@@ -178,15 +178,22 @@ test('control-model 纯函数：数字预算输入、勾选提交模式、危险
   assert.equal(resolveDangerConfirm({ variant: 'danger', action: { type: 'helmx:send', text: 'x', confirm: false } }, 'Confirm'), undefined)
 
   const evaluate = (expr: unknown): unknown => expr
-  assert.equal(evalVisibleProp(undefined, {}, evaluate), true)
-  assert.equal(evalVisibleProp(true, {}, evaluate), true)
-  assert.equal(evalVisibleProp(false, {}, evaluate), false)
-  assert.equal(evalVisibleProp(0, {}, evaluate), false)
-  assert.equal(evalVisibleProp('false', {}, evaluate), false)
-  assert.equal(evalVisibleProp('off', {}, evaluate), false)
-  assert.equal(evalVisibleProp('show', {}, evaluate), true)
-  assert.equal(evalVisibleProp(null, {}, evaluate), true)
-  assert.equal(evalVisibleProp([], {}, evaluate), false)
+  const vis = (raw: unknown) => evalVisibleProp(raw, {}, evaluate)
+  assert.deepEqual(vis(undefined), { visible: true })
+  assert.deepEqual(vis(null), { visible: true })
+  assert.deepEqual(vis(true), { visible: true })
+  assert.deepEqual(vis(false), { visible: false })
+  assert.deepEqual(vis(0), { visible: false })
+  assert.deepEqual(vis('false'), { visible: false })
+  assert.deepEqual(vis('off'), { visible: false })
+  assert.deepEqual(vis('show'), { visible: true })
+  assert.deepEqual(vis([]), { visible: false })
+  // A throwing condition object reports the failure instead of guessing (#176).
+  const failed = evalVisibleProp({ op: 'nope' }, {}, evaluate, () => { throw new Error('unknown operator nope') })
+  assert.equal(failed.visible, false)
+  assert.equal(failed.error, 'unknown operator nope')
+  const resolved = evalVisibleProp({ op: 'eq' }, {}, evaluate, () => true)
+  assert.deepEqual(resolved, { visible: true })
 })
 
 test('Select bind：读写 $state、乐观更新失败回滚并原位报错可重试、在途防重', async (t) => {
@@ -526,16 +533,30 @@ test('联动：bind 写入 $state → visible 条件对象实际求值 → 指�
   assert.equal((h.container.textContent ?? '').includes('[object Object]'), false, 'the arithmetic object is never printed raw')
 })
 
-test('visible：非法条件对象降级为可见并给出诊断，绝不静默隐藏内容', (t) => {
+test('visible：条件求值失败改为局部诊断并保留兄弟（#176），不发通知、不展示本应隐藏的节点', (t) => {
   const h = mount(t, {
     component: 'Stack', children: [
-      { component: 'Text', text: 'must-stay', visible: { op: 'not-a-real-op', left: 1 } },
+      { component: 'Button', label: 'Hidden Action', action: { type: 'helmx:send', text: 'x' }, visible: { op: 'not-a-real-op', left: 1 } },
       { component: 'Text', text: 'sibling' },
     ],
   })
-  assert.match(h.container.textContent ?? '', /must-stay/, 'a malformed predicate degrades to visible')
-  assert.match(h.container.textContent ?? '', /sibling/)
-  assert.ok(h.notices.some((n) => /visible/i.test(n.message)), 'the malformed predicate is reported, not swallowed')
+  const text = h.container.textContent ?? ''
+  assert.equal(text.includes('Hidden Action'), false, 'a node whose predicate failed is not rendered as an actionable control')
+  assert.match(text, /Invalid visible condition|visible 条件无效/, 'the failure is explained in place')
+  assert.match(text, /not-a-real-op/, 'the diagnostic names the offending operator')
+  assert.match(text, /sibling/, 'valid siblings keep rendering')
+  assert.ok(h.container.querySelector('[role="status"]') !== null, 'the diagnostic is a status region')
+  assert.equal(h.notices.length, 0, 'diagnostics are rendered in place, never notify-ed (no repeated notifications per render)')
+  // A well-formed predicate that evaluates false still hides silently (that is the intent, not an error).
+  const ok = mount(t, {
+    component: 'Stack', children: [
+      { component: 'Text', text: 'gated', visible: { op: 'eq', left: { $ref: '$state.on' }, right: true } },
+      { component: 'Text', text: 'kept' },
+    ],
+  }, { state: { on: false } })
+  assert.equal((ok.container.textContent ?? '').includes('gated'), false)
+  assert.match(ok.container.textContent ?? '', /kept/)
+  assert.equal(ok.notices.length, 0)
 })
 
 test('MetricCard：format/decimals/prefix/suffix 走共享格式化（与宿主同一舍入），纯值仍用 formatSpecText', (t) => {
@@ -565,17 +586,15 @@ test('TextInput 与契约对齐（#172）：type 与 inputType 两种拼写都�
   const viaType = mount(t, flat.root, {})
   assert.equal((viaType.container.querySelector('input') as HTMLInputElement).type, 'number', 'contract prop `type` renders a numeric input')
 
-  // 2) `password` is the secret style (never a plain text box) and inherits every secret guarantee.
-  const pw = mount(t, { component: 'TextInput', inputType: 'password', value: '', bind: 'leak', action: { type: 'helmx:action', actionId: 'save', input: { v: '{$value}' } } }, {})
-  const pwInput = pw.container.querySelector('input') as HTMLInputElement
-  assert.equal(pwInput.type, 'password', 'type:password renders a password field, not plaintext')
-  assert.match(pw.container.textContent ?? '', /secret/i, 'the secret tag is shown so the user knows the value is masked')
-  React.act(() => { setReactInputValue(pwInput, 's3cret') })
-  React.act(() => buttonByText(pw.container, 'Submit').click())
-  assert.equal(pw.stateWrites.length, 0, 'a password-style input never binds')
-  assert.equal((pw.dispatched[0]!.scope as EvalScope)['$secret'], true, 'and is flagged secret for the runtime')
+  // 2) `password` is NOT an input type (#176): a password is declared with `secret: true`. It must be rejected
+  //    explicitly rather than silently rendered as plaintext (AGENTS §3).
+  const pw = mount(t, { component: 'TextInput', inputType: 'password', value: '', action: { type: 'helmx:action', actionId: 'save', input: { v: '{$value}' } } }, {})
+  assert.match(pw.container.textContent ?? '', /Unsupported input type/)
+  assert.match(pw.container.textContent ?? '', /secret: true/, 'the diagnostic points at the supported spelling')
+  assert.equal(pw.container.querySelector('input') === null, true, 'no plaintext input is rendered for inputType:password')
+  assert.equal(pw.dispatched.length, 0)
 
-  // 3) An unsupported type is rejected with a local diagnostic — never silently coerced to plain text (AGENTS §3).
+  // 3) Any other unsupported value behaves the same way.
   const bad = mount(t, { component: 'TextInput', inputType: 'color', value: '' }, {})
   assert.match(bad.container.textContent ?? '', /Unsupported input type/)
   assert.match(bad.container.textContent ?? '', /color/)
