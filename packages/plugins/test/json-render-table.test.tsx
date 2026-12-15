@@ -181,7 +181,7 @@ test('排序：表头点击切换 asc/desc/none，数值与日期按类型比较
   assert.equal(container.querySelector('th[aria-sort]')?.getAttribute('aria-sort'), 'descending')
   assert.equal(firstCell(), '¥1,200.00')
   click(sortBtn('Cost'))
-  assert.equal(container.querySelector('th[aria-sort]'), null, '第三次点击清除排序')
+  assert.ok(container.querySelector('th[aria-sort]') === null, '第三次点击清除排序')
   click(sortBtn('Started'))
   assert.equal(container.querySelector('tbody tr.jr-row td:nth-child(1)')?.textContent, 'node-h', '日期升序（diskGb 列因 progress 不参与）')
   root.render({ component: 'Table', rowKey: 'id', rows, columns: [{ key: 'name', label: 'Name' }], defaultSort: { key: 'name', order: 'desc' }, sortable: true }, makeCtx())
@@ -204,7 +204,7 @@ test('即时搜索与列筛选：搜索即筛、枚举多选、数值范围、�
   assert.match(bodyText(container), /No rows match the current filters/)
   setInput(search, '')
   assert.equal(container.querySelectorAll('tbody tr.jr-row').length, 8)
-  assert.equal(container.querySelector('.jr-filter-row'), null, '筛选面板默认不渲染')
+  assert.ok(container.querySelector('.jr-filter-row') === null, '筛选面板默认不渲染')
 
   // 枚举多选
   const filterBtns = [...container.querySelectorAll('.jr-th-filter')] as HTMLButtonElement[]
@@ -218,7 +218,7 @@ test('即时搜索与列筛选：搜索即筛、枚举多选、数值范围、�
   assert.equal(apply.disabled, false)
   click(apply)
   assert.equal(container.querySelectorAll('tbody tr.jr-row').length, 4, 'online 4 行')
-  assert.equal(container.querySelector('.jr-filter-panel'), null, '应用后面板收起')
+  assert.ok(container.querySelector('.jr-filter-panel') === null, '应用后面板收起')
   assert.equal(filterBtns[0]!.getAttribute('aria-pressed'), 'true')
 
   // 数值范围
@@ -325,7 +325,7 @@ test('多选/批量：全选半选反选、跨页保留、批量动作携带 $se
   assert.equal(container.querySelector('.batch-bar')?.textContent?.includes('5 selected'), true)
   // 清除
   click(findButton(container, 'Clear selection')!)
-  assert.equal(container.querySelector('.batch-bar'), null)
+  assert.ok(container.querySelector('.batch-bar') === null)
   assert.equal(((ctx.state as Record<string, unknown>)['selected'] as string[]).length, 0)
 
   // 受控回显：外部 $state.selected 变化 → 选中同步，但不派发
@@ -354,7 +354,7 @@ test('rowActions 保留：$row 作用域派发、只读预览禁用、动作错�
   const ro = makeCtx({ readOnly: true, onDispatch: (d) => dispatched.push(d) })
   root.render({ component: 'Table', rowKey: 'id', rows, rowActions: [{ label: 'X', action: { type: 'helmx:send', text: 'x' } }], sortable: true, selectable: true, expandable: true }, ro)
   assert.equal(findButton(container, 'X')!.disabled, true)
-  assert.equal(container.querySelector('.jr-th-btn'), null, '只读时表头不可排序')
+  assert.ok(container.querySelector('.jr-th-btn') === null, '只读时表头不可排序')
   assert.equal((container.querySelector('tbody [role="checkbox"]') as HTMLButtonElement).disabled, true)
   assert.equal(container.querySelector('tbody button[aria-expanded]')!.hasAttribute('disabled'), true)
 
@@ -371,11 +371,11 @@ test('行展开：字段列表 / 嵌套字段推断 / 子树 $row 求值渲染�
   const collect = (nodes: NormalizedSpecNode[]): NormalizedSpecNode[] => nodes.flatMap((n) => [n, ...collect(n.children)])
   const ctx = makeCtx({ renderChildren: (nodes) => { rendered.push(...collect(nodes)); return null } })
   root.render({ component: 'Table', rowKey: 'id', rows, columns, expandable: { fields: [{ key: 'meta.region', label: 'Region' }, { key: 'id' }] } }, ctx)
-  assert.equal(container.querySelector('tbody tr.jr-row-details'), null)
+  assert.ok(container.querySelector('tbody tr.jr-row-details') === null)
   click(container.querySelector('tbody button[aria-expanded]')!)
   const details = container.querySelector('tbody tr.jr-row-details')
   assert.ok(details !== null)
-  assert.equal(details.querySelector('[aria-expanded]'), null)
+  assert.ok(details.querySelector('[aria-expanded]') === null)
   assert.equal(details.textContent?.includes('Region'), true)
   assert.equal(details.textContent?.includes('cn'), true)
   assert.equal(details.querySelector('.kv-grid')?.textContent?.includes('a'), true)
@@ -436,9 +436,9 @@ test('导出：CopyButton 菜单含筛选后全部行的 CSV/JSON/Markdown，exp
   assert.ok(trigger !== null)
   assert.equal(container.querySelectorAll('.jr-toolbar-actions button').length, 1)
   root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: false }, makeCtx())
-  assert.equal(container.querySelector('.jr-toolbar-actions'), null)
+  assert.ok(container.querySelector('.jr-toolbar-actions') === null)
   root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: ['json'] }, makeCtx())
-  assert.equal(container.querySelector('.helmx-copy-menu-trigger'), null, '单选项退化为直接复制按钮')
+  assert.ok(container.querySelector('.helmx-copy-menu-trigger') === null, '单选项退化为直接复制按钮')
   assert.equal(container.querySelector('.jr-toolbar-actions button') !== null, true)
   // 序列化正确性由 table-model 测试覆盖；此处仅验证入口
 })
