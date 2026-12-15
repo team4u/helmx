@@ -5,85 +5,26 @@
 import { useMemo, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  Badge,
-  Button,
-  Callout,
-  DetailDrawer,
-  IconButton,
-  KvGrid,
-  List,
-  ListRow,
-  ScreenSection,
-  Stack,
-  StatusLight,
-  Tooltip,
-  formatDurationMs,
-  formatStopwatchMs,
-  formatTime,
-  resolveConversationTiming,
+  Badge, Button, Callout, DetailDrawer, IconButton, KvGrid, List, ListRow, ScreenSection,
+  Stack, StatusLight, Tooltip, formatDurationMs, formatStopwatchMs, formatTime, resolveConversationTiming,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator, useSharedNowMs } from '@helmx/plugin-client'
 import {
-  formatTriggerTargetSummary,
-  selectTriggerRuns,
-  triggerRunStatusLabel,
-  type CronJobRow,
-  type TriggerDetailSelection,
-  type WebhookRow,
+  formatTriggerTargetSummary, selectTriggerRuns, triggerRunStatusLabel,
+  type CronJobRow, type TriggerDetailSelection, type WebhookRow,
 } from './models.ts'
-import {
-  TRIGGERS_CLOSE,
-  TRIGGERS_COMMAND_SECTION,
-  TRIGGERS_CRON_DETAIL_SUBTITLE,
-  TRIGGERS_DELETE,
-  TRIGGERS_DETAIL_TITLE,
-  TRIGGERS_DISABLED,
-  TRIGGERS_ENABLED,
-  TRIGGERS_KV_CATCH_UP,
-  TRIGGERS_KV_CREATED,
-  TRIGGERS_KV_CRON_EXPRESSION,
-  TRIGGERS_KV_DELIVERY_TARGET,
-  TRIGGERS_KV_DESCRIPTION,
-  TRIGGERS_KV_LAST_RUN,
-  TRIGGERS_KV_LAST_SKIPPED,
-  TRIGGERS_KV_NEXT_RUN,
-  TRIGGERS_KV_SECRET_STATE,
-  TRIGGERS_KV_TIMEZONE,
-  TRIGGERS_OFF,
-  TRIGGERS_ON,
-  TRIGGERS_OPEN_CONVERSATION,
-  TRIGGERS_PEEK_CONVERSATION,
-  TRIGGERS_RUNS_EMPTY,
-  TRIGGERS_RUNS_SECTION,
-  TRIGGERS_SECRET_CONFIGURED,
-  TRIGGERS_SECRET_MISSING,
-  TRIGGERS_TARGET_CONVERSATION_SECTION,
-  TRIGGERS_TRIGGER_NOW,
-  TRIGGERS_WEBHOOK_DETAIL_SUBTITLE,
-} from './copy.ts'
+import { TRIGGERS_COPY } from './copy.ts'
 
-function TriggerRunRow({
-  run,
-  nowMs,
-  onPeek,
-  onOpen,
-}: {
-  run: ConversationSummary
-  nowMs?: number
-  onPeek: (conversationId: number) => void
-  onOpen: (conversationId: number) => void
+function TriggerRunRow({ run, nowMs, onPeek, onOpen }: {
+  run: ConversationSummary; nowMs?: number; onPeek: (id: number) => void; onOpen: (id: number) => void
 }): ReactNode {
   const locale = usePluginLocale()
   const t = usePluginTranslator()
   const timing = resolveConversationTiming(run, nowMs)
   const durationText =
-    timing.waitingMs !== undefined
-      ? formatStopwatchMs(timing.waitingMs)
-      : timing.currentRunMs !== undefined
-        ? formatStopwatchMs(timing.currentRunMs)
-        : timing.settledRunMs > 0
-          ? formatDurationMs(timing.settledRunMs)
-          : undefined
+    timing.waitingMs !== undefined ? formatStopwatchMs(timing.waitingMs)
+      : timing.currentRunMs !== undefined ? formatStopwatchMs(timing.currentRunMs)
+        : timing.settledRunMs > 0 ? formatDurationMs(timing.settledRunMs) : undefined
 
   return (
     <ListRow
@@ -98,76 +39,42 @@ function TriggerRunRow({
       meta={
         <>
           <span className="tabular-nums">{formatTime(run.createdAt) || '—'}</span>
-          {durationText ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="mono tabular-nums">{durationText}</span>
-            </>
-          ) : null}
+          {durationText ? (<><span aria-hidden="true">·</span><span className="mono tabular-nums">{durationText}</span></>) : null}
         </>
       }
-      description={
-        run.status === 'error' && run.lastError ? (
-          <span className="tg-row-err truncate" title={run.lastError}>{run.lastError}</span>
-        ) : undefined
-      }
+      description={run.status === 'error' && run.lastError ? <span className="tg-row-err truncate" title={run.lastError}>{run.lastError}</span> : undefined}
       status={<StatusLight status={run.status} label={triggerRunStatusLabel(run.status, locale)} />}
       actions={
-        <Tooltip content={t(TRIGGERS_OPEN_CONVERSATION)} side="top">
+        <Tooltip content={t(TRIGGERS_COPY.openConversation)} side="top">
           <IconButton
-            icon="external-link"
-            size="xs"
-            variant="ghost"
-            className="tg-run-open-btn"
-            label={`${t(TRIGGERS_OPEN_CONVERSATION)} #${run.id}`}
-            onClick={() => onOpen(run.id)}
+            icon="external-link" size="xs" variant="ghost" className="tg-run-open-btn"
+            label={`${t(TRIGGERS_COPY.openConversation)} #${run.id}`} onClick={() => onOpen(run.id)}
           />
         </Tooltip>
       }
-      aria-label={`${t(TRIGGERS_PEEK_CONVERSATION)} #${run.id}`}
+      aria-label={`${t(TRIGGERS_COPY.peekConversation)} #${run.id}`}
       onSelect={() => onPeek(run.id)}
     />
   )
 }
 
 export interface TriggerDetailDrawerProps {
-  cronJob?: CronJobRow
-  webhook?: WebhookRow
-  conversations: ReadonlyArray<ConversationSummary>
-  inline?: boolean
-  busy: boolean
-  pendingKey: string | undefined
-  error: string | undefined
-  onTrigger: (jobId: string) => void
-  onClose: () => void
-  onRequestDelete: (target: TriggerDetailSelection) => void
+  cronJob?: CronJobRow; webhook?: WebhookRow; conversations: ReadonlyArray<ConversationSummary>
+  inline?: boolean; busy: boolean; pendingKey: string | undefined; error: string | undefined
+  onTrigger: (jobId: string) => void; onClose: () => void; onRequestDelete: (target: TriggerDetailSelection) => void
 }
 
 export function TriggerDetailDrawer({
-  cronJob,
-  webhook,
-  conversations,
-  inline,
-  busy,
-  pendingKey,
-  error,
-  onTrigger,
-  onClose,
-  onRequestDelete,
+  cronJob, webhook, conversations, inline, busy, pendingKey, error, onTrigger, onClose, onRequestDelete,
 }: TriggerDetailDrawerProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const title = cronJob?.id ?? webhook?.id ?? t(TRIGGERS_DETAIL_TITLE)
+  const title = cronJob?.id ?? webhook?.id ?? t(TRIGGERS_COPY.detailTitle)
   const targetConversationId = cronJob?.targetConversationId ?? webhook?.targetConversationId
 
   const runs = useMemo(
-    () =>
-      cronJob
-        ? selectTriggerRuns(conversations, 'cron', cronJob.id)
-        : webhook
-          ? selectTriggerRuns(conversations, 'webhook', webhook.id)
-          : [],
+    () => (cronJob ? selectTriggerRuns(conversations, 'cron', cronJob.id) : webhook ? selectTriggerRuns(conversations, 'webhook', webhook.id) : []),
     [conversations, cronJob, webhook],
   )
   const targetConversation = useMemo(
@@ -175,10 +82,8 @@ export function TriggerDetailDrawer({
     [conversations, targetConversationId],
   )
   const nowMs = useSharedNowMs(runs.some((r) => r.status === 'working' || r.status === 'blocked' || r.pendingAskCount > 0))
-
   const peekConversation = (id: number): void => ctx.openConversationDrawer(id)
   const openConversation = (id: number): void => ctx.openScreen(`conversation:${id}`)
-
   const deleteTarget: TriggerDetailSelection | undefined = cronJob
     ? { kind: 'cron', id: cronJob.id }
     : webhook
@@ -187,47 +92,27 @@ export function TriggerDetailDrawer({
 
   return (
     <DetailDrawer
-      open
-      inline={inline}
-      onClose={onClose}
-      aria-label={title}
-      title={title}
-      titleClassName="break-word mono"
+      open inline={inline} onClose={onClose} aria-label={title} title={title} titleClassName="break-word mono"
       titleExtra={
-        cronJob ? (
-          <Badge tone={cronJob.enabled ? 'ok' : 'neutral'}>{t(cronJob.enabled ? TRIGGERS_ENABLED : TRIGGERS_DISABLED)}</Badge>
-        ) : webhook ? (
-          <Badge tone="neutral">Webhook</Badge>
-        ) : undefined
+        cronJob ? <Badge tone={cronJob.enabled ? 'ok' : 'neutral'}>{t(cronJob.enabled ? TRIGGERS_COPY.enabled : TRIGGERS_COPY.disabled)}</Badge>
+          : webhook ? <Badge tone="neutral">Webhook</Badge> : undefined
       }
-      belowTitle={
-        <div className="text-subtle">{t(cronJob ? TRIGGERS_CRON_DETAIL_SUBTITLE : TRIGGERS_WEBHOOK_DETAIL_SUBTITLE)}</div>
-      }
-      closeLabel={t(TRIGGERS_CLOSE)}
+      belowTitle={<div className="text-subtle">{t(cronJob ? TRIGGERS_COPY.cronDetailSubtitle : TRIGGERS_COPY.webhookDetailSubtitle)}</div>}
+      closeLabel={t(TRIGGERS_COPY.close)}
       footer={
         deleteTarget ? (
           <>
             <Button
-              variant="danger"
-              size="sm"
-              icon="trash-2"
-              disabled={busy}
+              variant="danger" size="sm" icon="trash-2" disabled={busy}
               pending={pendingKey === `${deleteTarget.kind === 'cron' ? 'delete' : 'webhook-delete'}:${deleteTarget.id}`}
               onClick={() => onRequestDelete(deleteTarget)}
             >
-              {t(TRIGGERS_DELETE)}
+              {t(TRIGGERS_COPY.delete)}
             </Button>
             <div className="flex-1" />
             {cronJob ? (
-              <Button
-                variant="primary"
-                size="sm"
-                icon="zap"
-                disabled={busy}
-                pending={pendingKey === `trigger:${cronJob.id}`}
-                onClick={() => onTrigger(cronJob.id)}
-              >
-                {t(TRIGGERS_TRIGGER_NOW)}
+              <Button variant="primary" size="sm" icon="zap" disabled={busy} pending={pendingKey === `trigger:${cronJob.id}`} onClick={() => onTrigger(cronJob.id)}>
+                {t(TRIGGERS_COPY.triggerNow)}
               </Button>
             ) : null}
           </>
@@ -240,66 +125,60 @@ export function TriggerDetailDrawer({
         <>
           <KvGrid
             items={[
-              { key: t(TRIGGERS_KV_DESCRIPTION), value: cronJob.description ?? '—' },
-              { key: t(TRIGGERS_KV_CRON_EXPRESSION), value: <span className="mono">{cronJob.schedule}</span> },
-              { key: t(TRIGGERS_KV_TIMEZONE), value: <span className="mono">{cronJob.timezone || 'UTC'}</span> },
-              { key: t(TRIGGERS_KV_CATCH_UP), value: t(cronJob.catchUp ? TRIGGERS_ON : TRIGGERS_OFF) },
-              { key: t(TRIGGERS_KV_DELIVERY_TARGET), value: formatTriggerTargetSummary(cronJob, locale) },
-              { key: t(TRIGGERS_KV_LAST_RUN), value: formatTime(cronJob.lastRunAt) || '—' },
-              { key: t(TRIGGERS_KV_NEXT_RUN), value: formatTime(cronJob.nextRunAt) || '—' },
+              { key: t(TRIGGERS_COPY.kvDescription), value: cronJob.description ?? '—' },
+              { key: t(TRIGGERS_COPY.kvCronExpression), value: <span className="mono">{cronJob.schedule}</span> },
+              { key: t(TRIGGERS_COPY.kvTimezone), value: <span className="mono">{cronJob.timezone || 'UTC'}</span> },
+              { key: t(TRIGGERS_COPY.kvCatchUp), value: t(cronJob.catchUp ? TRIGGERS_COPY.on : TRIGGERS_COPY.off) },
+              { key: t(TRIGGERS_COPY.kvDeliveryTarget), value: formatTriggerTargetSummary(cronJob, locale) },
+              { key: t(TRIGGERS_COPY.kvLastRun), value: formatTime(cronJob.lastRunAt) || '—' },
+              { key: t(TRIGGERS_COPY.kvNextRun), value: formatTime(cronJob.nextRunAt) || '—' },
               ...(cronJob.lastSkippedAt !== undefined
-                ? [
-                    {
-                      key: t(TRIGGERS_KV_LAST_SKIPPED),
-                      value: cronJob.lastSkipReason
-                        ? `${formatTime(cronJob.lastSkippedAt)} (${cronJob.lastSkipReason})`
-                        : formatTime(cronJob.lastSkippedAt) || '—',
-                    },
-                  ]
+                ? [{
+                    key: t(TRIGGERS_COPY.kvLastSkipped),
+                    value: cronJob.lastSkipReason ? `${formatTime(cronJob.lastSkippedAt)} (${cronJob.lastSkipReason})` : formatTime(cronJob.lastSkippedAt) || '—',
+                  }]
                 : []),
             ]}
           />
-          <ScreenSection title={t(TRIGGERS_COMMAND_SECTION)}>
+          <ScreenSection title={t(TRIGGERS_COPY.commandSection)}>
             <pre className="tg-detail-text selectable mono">{cronJob.text}</pre>
           </ScreenSection>
-          {cronJob.lastError ? (
-            <Callout tone="err"><span className="callout-text selectable">{cronJob.lastError}</span></Callout>
-          ) : null}
+          {cronJob.lastError ? <Callout tone="err"><span className="callout-text selectable">{cronJob.lastError}</span></Callout> : null}
         </>
       ) : webhook ? (
         <KvGrid
           items={[
-            { key: t(TRIGGERS_KV_DESCRIPTION), value: webhook.description ?? '—' },
-            { key: t(TRIGGERS_KV_DELIVERY_TARGET), value: formatTriggerTargetSummary(webhook, locale) },
-            { key: t(TRIGGERS_KV_SECRET_STATE), value: t(webhook.hasSecret ? TRIGGERS_SECRET_CONFIGURED : TRIGGERS_SECRET_MISSING) },
-            { key: t(TRIGGERS_KV_CREATED), value: formatTime(webhook.createdAt) || '—' },
+            { key: t(TRIGGERS_COPY.kvDescription), value: webhook.description ?? '—' },
+            { key: t(TRIGGERS_COPY.kvDeliveryTarget), value: formatTriggerTargetSummary(webhook, locale) },
+            { key: t(TRIGGERS_COPY.kvSecretState), value: t(webhook.hasSecret ? TRIGGERS_COPY.secretConfigured : TRIGGERS_COPY.secretMissing) },
+            { key: t(TRIGGERS_COPY.kvCreated), value: formatTime(webhook.createdAt) || '—' },
           ]}
         />
       ) : null}
 
       {targetConversationId !== undefined ? (
-        <ScreenSection title={t(TRIGGERS_TARGET_CONVERSATION_SECTION)}>
+        <ScreenSection title={t(TRIGGERS_COPY.targetConversationSection)}>
           {targetConversation ? (
-            <List density="compact" label={t(TRIGGERS_TARGET_CONVERSATION_SECTION)}>
+            <List density="compact" label={t(TRIGGERS_COPY.targetConversationSection)}>
               <TriggerRunRow run={targetConversation} nowMs={nowMs} onPeek={peekConversation} onOpen={openConversation} />
             </List>
           ) : (
             <Stack direction="horizontal" gap="sm" align="center" wrap>
               <Button variant="secondary" size="xs" icon="panel-right" onClick={() => peekConversation(targetConversationId)}>
-                {t(TRIGGERS_PEEK_CONVERSATION)} #{targetConversationId}
+                {t(TRIGGERS_COPY.peekConversation)} #{targetConversationId}
               </Button>
               <Button variant="secondary" size="xs" icon="external-link" onClick={() => openConversation(targetConversationId)}>
-                {t(TRIGGERS_OPEN_CONVERSATION)}
+                {t(TRIGGERS_COPY.openConversation)}
               </Button>
             </Stack>
           )}
         </ScreenSection>
       ) : (
-        <ScreenSection title={`${t(TRIGGERS_RUNS_SECTION)} (${runs.length})`}>
+        <ScreenSection title={`${t(TRIGGERS_COPY.runsSection)} (${runs.length})`}>
           {runs.length === 0 ? (
-            <div className="tg-note">{t(TRIGGERS_RUNS_EMPTY)}</div>
+            <div className="tg-note">{t(TRIGGERS_COPY.runsEmpty)}</div>
           ) : (
-            <List density="compact" label={t(TRIGGERS_RUNS_SECTION)}>
+            <List density="compact" label={t(TRIGGERS_COPY.runsSection)}>
               {runs.map((run) => (
                 <TriggerRunRow key={run.id} run={run} nowMs={nowMs} onPeek={peekConversation} onOpen={openConversation} />
               ))}

@@ -1,42 +1,22 @@
 /**
  * builtin:memory -- Dream (memory consolidation) engine.
- * Collects bounded, redacted settled-turn excerpts (human intent + read-only assistant
- * disambiguation context) and consolidates L0 `MEMORY.md` + L1 `memory/<topic>.md` via
- * conservative, budget-aware `completeText` (strict bare-JSON, anti-ratchet core budget,
- * single compaction repair round, abort race, and single-lock multi-file CAS).
+ * Collects bounded, redacted settled-turn excerpts and consolidates L0 `MEMORY.md` +
+ * L1 `memory/<topic>.md` via conservative, budget-aware `completeText`.
  */
 import { mkdir, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
-  HelmxError,
-  isJsonObject,
-  type ConversationListFilter,
-  type ConversationSummary,
-  type ModelCatalog,
-  type PluginDocHandle,
-  type TurnSettledPayload,
+  HelmxError, isJsonObject, type ConversationListFilter, type ConversationSummary,
+  type ModelCatalog, type PluginDocHandle, type TurnSettledPayload,
 } from '@helmx/protocol'
 import { createDurableScheduler, parseNextCronTime, type SchedulerClock } from '../durable-scheduler.js'
+import { createKeyedQueue, errorMessageOf, isTopLevelHumanConversation, resolveCatalogExecutionMode } from '../shared-helpers.js'
 import {
-  errorMessageOf,
-  isTopLevelHumanConversation,
-  resolveCatalogExecutionMode,
-} from '../shared-helpers.js'
-import {
-  collapseTopicDescription,
-  deriveTopicDescription,
-  isValidTopicId,
-  MAX_MEMORY_CHARS,
-  MAX_TOPIC_CHARS,
-  MAX_TOPIC_DESCRIPTION_CHARS,
-  MAX_TOPICS_PER_PROFILE,
-  type DreamCommitResult,
-  type DreamMemoryCommitPatch,
-  type DreamTopicPatch,
-  type MemorySnapshot,
-  type MemoryTopicDetail,
-  type MemoryTopicSummary,
+  boundTopicDescription, collapseTopicDescription, deriveTopicDescription, isMemoryNotFoundError, isValidTopicId,
+  MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPIC_DESCRIPTION_CHARS, MAX_TOPICS_PER_PROFILE,
+  type DreamCommitResult, type DreamMemoryCommitPatch, type DreamTopicPatch,
+  type MemorySnapshot, type MemoryTopicDetail, type MemoryTopicSummary,
 } from './store.js'
 
 export const DREAM_TARGET_CHARS = 1_500
@@ -61,104 +41,29 @@ const HAS_CJK = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/
 const LOW_VALUE_ACK = /^(?:(?:好的|收到|谢谢|感谢|明白|了解|可以|可以了|行|行吧|嗯|好哒|没问题|搞定了|完成了|继续|ok|okay|yes|yep|yeah|sure|thanks|thx|got it|sounds good|lgtm|continue)[\s,，。！!.?？~～]*)+$/i
 
 export type DreamClock = SchedulerClock
-export type DreamOutputRejectionReason =
-  | 'not_json'
-  | 'shape'
-  | 'blank'
-  | 'over_cap'
-  | 'over_budget'
-  | 'over_topic_cap'
-  | 'too_many_topics'
-  | 'unseen_topic_mutation'
+export type DreamOutputRejectionReason = 'not_json' | 'shape' | 'blank' | 'over_cap' | 'over_budget' | 'over_topic_cap' | 'too_many_topics' | 'unseen_topic_mutation'
 export type DreamTriggerSource = 'manual' | 'schedule' | 'backlog'
 
-export interface DreamConfig {
-  enabled: boolean
-  hour: number
-  timezone: string
+export interface DreamConfig { enabled: boolean; hour: number; timezone: string }
+export interface DreamCandidate { id: string; conversationId: number; conversationTitle: string; humanText: string; assistantText?: string; collectedAt: number }
+interface DreamRunMetrics {
+  ran: boolean; reason?: string; applied?: boolean; conflict?: boolean; beforeChars?: number; afterChars?: number
+  topicsUpserted?: number; topicsDeleted?: number; topicCount?: number; trigger?: DreamTriggerSource
 }
-
-export interface DreamCandidate {
-  id: string
-  conversationId: number
-  conversationTitle: string
-  humanText: string
-  assistantText?: string
-  collectedAt: number
-}
-
-export interface DreamProfileRunRecord {
-  lastRunAt: number
-  ran: boolean
-  reason?: string
-  applied?: boolean
-  conflict?: boolean
-  candidateCount?: number
-  beforeChars?: number
-  afterChars?: number
-  topicsUpserted?: number
-  topicsDeleted?: number
-  topicCount?: number
-  trigger?: DreamTriggerSource
-  error?: string
-}
-
-export interface DreamDoc {
-  version: 1
-  config: DreamConfig
-  nextRunAt?: number
-  runs: Record<string, DreamProfileRunRecord>
-}
-
-export interface DreamRunSummary {
-  profileId: string
-  ran: boolean
-  reason?: string
-  applied?: boolean
-  conflict?: boolean
-  candidateCount: number
-  beforeChars?: number
-  afterChars?: number
-  sentCount?: number
-  consumed?: number
-  topicsUpserted?: number
-  topicsDeleted?: number
-  topicCount?: number
-  trigger?: DreamTriggerSource
-}
-
+export interface DreamProfileRunRecord extends DreamRunMetrics { lastRunAt: number; candidateCount?: number; error?: string }
+export interface DreamDoc { version: 1; config: DreamConfig; nextRunAt?: number; runs: Record<string, DreamProfileRunRecord> }
+export interface DreamRunSummary extends DreamRunMetrics { profileId: string; candidateCount: number; sentCount?: number; consumed?: number }
 export interface DreamStatusView {
-  config: DreamConfig
-  nextRunAt?: number
-  running: string[]
-  profiles: Array<{
-    profileId: string
-    enabled: boolean
-    candidateCount: number
-    memoryChars: number | null
-    topicCount: number
-    lastRun?: DreamProfileRunRecord
-  }>
+  config: DreamConfig; nextRunAt?: number; running: string[]
+  profiles: Array<{ profileId: string; enabled: boolean; candidateCount: number; memoryChars: number | null; topicCount: number; lastRun?: DreamProfileRunRecord }>
 }
-
-export interface DreamEngineOptions {
-  clock?: DreamClock
-  modelTimeoutMs?: number
-}
-
+export interface DreamEngineOptions { clock?: DreamClock; modelTimeoutMs?: number }
 export interface DreamHostPorts {
   dataDir: string
   doc: PluginDocHandle<DreamDoc>
   redact(text: string): string
   atomicWriteFile(path: string, content: string): Promise<void>
-  completeText(input: {
-    conversationId: number
-    model?: string
-    systemPrompt: string
-    text: string
-    maxTokens?: number
-    signal?: AbortSignal
-  }): Promise<string>
+  completeText(input: { conversationId: number; model?: string; systemPrompt: string; text: string; maxTokens?: number; signal?: AbortSignal }): Promise<string>
   getDreamModel?(): string | undefined
   listModels?(): Promise<ModelCatalog>
   listConversations(filter?: ConversationListFilter): ConversationSummary[]
@@ -166,35 +71,27 @@ export interface DreamHostPorts {
     readMemoryWithHash(profileId: string): Promise<{ content: string; hash: string }>
     readSnapshotWithHash(profileId: string): Promise<MemorySnapshot>
     listTopics(profileId: string): Promise<MemoryTopicSummary[]>
-    commitDreamSnapshot(
-      profileId: string,
-      expectedHash: string,
-      patch: DreamMemoryCommitPatch,
-      opts?: { guard?: () => boolean },
-    ): Promise<DreamCommitResult>
+    commitDreamSnapshot(profileId: string, expectedHash: string, patch: DreamMemoryCommitPatch, opts?: { guard?: () => boolean }): Promise<DreamCommitResult>
   }
   profiles: { list(): Promise<Array<{ id: string; model?: string }>> }
   isMemoryEnabled(profileId: string): boolean
   emitError(title: string, detail: unknown): void
   emitWarning(title: string, detail: unknown): void
 }
-
 export interface DreamRuntime {
   collectFromSettledTurn(payload: TurnSettledPayload): Promise<void>
   dreamFor(profileId: string, trigger?: DreamTriggerSource): Promise<DreamRunSummary>
   status(profileId?: string): Promise<DreamStatusView>
   configure(patch: { enabled?: unknown; hour?: unknown; timezone?: unknown }): Promise<DreamConfig & { nextRunAt?: number }>
-  start(): Promise<void>
-  stop(): Promise<void>
-  liveTasks(): string[]
-  settle(): Promise<void>
+  start(): Promise<void>; stop(): Promise<void>; liveTasks(): string[]; settle(): Promise<void>
 }
+export interface ValidateDreamOutputOptions { redact?: (text: string) => string; existingTopics?: ReadonlySet<string>; indexOnlyTopics?: ReadonlySet<string> }
+export type ValidateDreamOutputResult = { ok: true; patch: DreamMemoryCommitPatch } | { ok: false; error: HelmxError; repairableDraft?: DreamMemoryCommitPatch }
 
-export const dreamBudgetChars = (currentLength: number): number =>
-  Math.min(MAX_MEMORY_CHARS, Math.max(DREAM_TARGET_CHARS * 2, currentLength))
-
+export const dreamBudgetChars = (currentLength: number): number => Math.min(MAX_MEMORY_CHARS, Math.max(DREAM_TARGET_CHARS * 2, currentLength))
 export const dreamSafeTargetChars = (limit: number, softFloor: number): number =>
   Math.min(limit, Math.max(Math.min(softFloor, limit), Math.min(limit - 300, Math.floor(limit * 0.85))))
+export const defaultDreamTimezone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
 export function buildDreamSystemPrompt(coreBudget: number): string {
   const safeCoreTarget = dreamSafeTargetChars(coreBudget, DREAM_TARGET_CHARS)
@@ -234,37 +131,20 @@ export function buildDreamCompactSystemPrompt(coreBudget: number): string {
   ].join('\n')
 }
 
-export const defaultDreamTimezone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-
 export function parseDreamDoc(raw: unknown): DreamDoc {
   if (!isJsonObject(raw) || raw['version'] !== 1) {
     return { version: 1, config: { enabled: true, hour: 3, timezone: defaultDreamTimezone() }, runs: {} }
   }
   const c = raw['config']
-  if (
-    !isJsonObject(c) ||
-    typeof c['enabled'] !== 'boolean' ||
-    !Number.isInteger(c['hour']) ||
-    (c['hour'] as number) < 0 ||
-    (c['hour'] as number) > 23 ||
-    typeof c['timezone'] !== 'string' ||
-    !c['timezone']
-  ) {
+  if (!isJsonObject(c) || typeof c['enabled'] !== 'boolean' || !Number.isInteger(c['hour']) || (c['hour'] as number) < 0 || (c['hour'] as number) > 23 || typeof c['timezone'] !== 'string' || !c['timezone']) {
     throw new HelmxError('dream_doc_corrupt', 'dream doc corrupted: invalid config shape', 500, {})
   }
   const runs: Record<string, DreamProfileRunRecord> = {}
   if (isJsonObject(raw['runs'])) {
-    for (const [k, v] of Object.entries(raw['runs'])) {
-      if (isJsonObject(v) && typeof v['lastRunAt'] === 'number') runs[k] = v as unknown as DreamProfileRunRecord
-    }
+    for (const [k, v] of Object.entries(raw['runs'])) if (isJsonObject(v) && typeof v['lastRunAt'] === 'number') runs[k] = v as unknown as DreamProfileRunRecord
   }
   const nextRunAt = typeof raw['nextRunAt'] === 'number' && Number.isFinite(raw['nextRunAt']) ? raw['nextRunAt'] : undefined
-  return {
-    version: 1,
-    config: { enabled: c['enabled'], hour: c['hour'] as number, timezone: c['timezone'] },
-    ...(nextRunAt !== undefined ? { nextRunAt } : {}),
-    runs,
-  }
+  return { version: 1, config: { enabled: c['enabled'], hour: c['hour'] as number, timezone: c['timezone'] }, ...(nextRunAt !== undefined ? { nextRunAt } : {}), runs }
 }
 
 export function nextDailyRunAt(hour: number, timezone: string, afterMs: number): number {
@@ -284,10 +164,7 @@ export const stripFencedCodeBlocks = (text: string): string =>
 export const stripExcerptNoise = (text: string): string =>
   stripFencedCodeBlocks(text)
     .split('\n')
-    .filter((l) => {
-      const t = l.trim()
-      return !t || (!CODE_LINE.test(t) && !LOG_LINE.test(t) && !PURE_CMD.test(t))
-    })
+    .filter((l) => { const t = l.trim(); return !t || (!CODE_LINE.test(t) && !LOG_LINE.test(t) && !PURE_CMD.test(t)) })
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
@@ -295,8 +172,7 @@ export const stripExcerptNoise = (text: string): string =>
 export function looksLikeLowValueHumanInput(text: string): boolean {
   const trimmed = text.trim()
   if (trimmed.startsWith('/')) return true
-  const minLen = HAS_CJK.test(trimmed) ? 4 : 6
-  if (trimmed.length < minLen || (trimmed.length <= 24 && LOW_VALUE_ACK.test(trimmed))) return true
+  if (trimmed.length < (HAS_CJK.test(trimmed) ? 4 : 6) || (trimmed.length <= 24 && LOW_VALUE_ACK.test(trimmed))) return true
   const lines = trimmed.split('\n').filter((l) => l.trim() !== '')
   if (lines.length >= 3 && lines.filter((l) => CODE_LINE.test(l)).length / lines.length >= 0.7) return true
   return lines.length === 1 && PURE_CMD.test(trimmed) && !HAS_CJK.test(trimmed)
@@ -313,20 +189,14 @@ export function boundHeadTailExcerpt(text: string, cap: number): string {
   return `${text.slice(0, head)}${marker}${text.slice(text.length - (budget - head))}`
 }
 
-export const candidatePayloadChars = (c: DreamCandidate): number =>
-  c.humanText.length + (c.assistantText?.length ?? 0) + c.conversationTitle.length
-
-export function pruneCandidatesToCap(candidates: DreamCandidate[], cap = MAX_CANDIDATES): DreamCandidate[] {
-  if (candidates.length <= cap) return candidates
-  return candidates.slice(candidates.length - cap)
-}
+export const candidatePayloadChars = (c: DreamCandidate): number => c.humanText.length + (c.assistantText?.length ?? 0) + c.conversationTitle.length
+export const pruneCandidatesToCap = (candidates: DreamCandidate[], cap = MAX_CANDIDATES): DreamCandidate[] =>
+  candidates.length <= cap ? candidates : candidates.slice(candidates.length - cap)
 
 export function selectCandidatesForDream(candidates: DreamCandidate[], budgetChars: number): DreamCandidate[] {
   if (candidates.length === 0) return []
   const rank = new Map(candidates.map((c, i) => [c, i] as const))
-  const byRecency = [...candidates].sort(
-    (a, b) => b.collectedAt - a.collectedAt || (rank.get(a) ?? 0) - (rank.get(b) ?? 0),
-  )
+  const byRecency = [...candidates].sort((a, b) => b.collectedAt - a.collectedAt || (rank.get(a) ?? 0) - (rank.get(b) ?? 0))
   const chosen: DreamCandidate[] = []
   let remaining = budgetChars
   for (const c of byRecency) {
@@ -343,29 +213,19 @@ function tokenizeKeywords(text: string): Set<string> {
   const tokens = new Set<string>()
   for (const m of text.toLowerCase().match(/[a-z0-9_-]{2,}|[\u4e00-\u9fff]{2,}/g) ?? []) {
     tokens.add(m)
-    if (HAS_CJK.test(m) && m.length > 2) {
-      for (let i = 0; i <= m.length - 2; i += 1) tokens.add(m.slice(i, i + 2))
-    }
+    if (HAS_CJK.test(m) && m.length > 2) for (let i = 0; i <= m.length - 2; i += 1) tokens.add(m.slice(i, i + 2))
   }
   return tokens
 }
 
-export function selectTopicsForDreamPrompt(
-  topics: MemoryTopicDetail[],
-  candidates: DreamCandidate[],
-  budgetChars: number,
-): { shown: MemoryTopicDetail[]; indexOnly: MemoryTopicDetail[] } {
+export function selectTopicsForDreamPrompt(topics: MemoryTopicDetail[], candidates: DreamCandidate[], budgetChars: number): { shown: MemoryTopicDetail[]; indexOnly: MemoryTopicDetail[] } {
   if (topics.length === 0) return { shown: [], indexOnly: [] }
-  const candidateTokens = tokenizeKeywords(
-    candidates.map((c) => `${c.conversationTitle} ${c.humanText} ${c.assistantText ?? ''}`).join(' '),
-  )
+  const candidateTokens = tokenizeKeywords(candidates.map((c) => `${c.conversationTitle} ${c.humanText} ${c.assistantText ?? ''}`).join(' '))
   const scored = topics
-    .map((t) => {
+    .map((topic) => {
       let overlap = 0
-      for (const tok of tokenizeKeywords(`${t.topic} ${t.description} ${t.content.slice(0, 600)}`)) {
-        if (candidateTokens.has(tok)) overlap += 1
-      }
-      return { topic: t, overlap }
+      for (const tok of tokenizeKeywords(`${topic.topic} ${topic.description} ${topic.content.slice(0, 600)}`)) if (candidateTokens.has(tok)) overlap += 1
+      return { topic, overlap }
     })
     .sort((a, b) => b.overlap - a.overlap || b.topic.updatedAt - a.topic.updatedAt || a.topic.topic.localeCompare(b.topic.topic))
 
@@ -374,188 +234,92 @@ export function selectTopicsForDreamPrompt(
   let used = 0
   for (const { topic } of scored) {
     const size = topic.content.length + topic.description.length + topic.topic.length
-    if (used + size <= budgetChars) {
-      shown.push(topic)
-      used += size
-    } else {
-      indexOnly.push(topic)
-    }
+    if (used + size <= budgetChars) { shown.push(topic); used += size } else { indexOnly.push(topic) }
   }
   shown.sort((a, b) => a.topic.localeCompare(b.topic))
   indexOnly.sort((a, b) => a.topic.localeCompare(b.topic))
   return { shown, indexOnly }
 }
 
-const rejectOutput = (
-  reason: DreamOutputRejectionReason,
-  msg: string,
-  details?: Record<string, unknown>,
-): HelmxError =>
+const rejectOutput = (reason: DreamOutputRejectionReason, msg: string, details?: Record<string, unknown>): HelmxError =>
   new HelmxError('dream_output_invalid', `dream model output rejected (${reason}): ${msg}`, 502, { reason, ...details })
 
-export interface ValidateDreamOutputOptions {
-  redact?: (text: string) => string
-  existingTopics?: ReadonlySet<string>
-  indexOnlyTopics?: ReadonlySet<string>
-}
+const failOut = (reason: DreamOutputRejectionReason, msg: string, details?: Record<string, unknown>): ValidateDreamOutputResult => ({
+  ok: false, error: rejectOutput(reason, msg, details),
+})
 
-export type ValidateDreamOutputResult =
-  | { ok: true; patch: DreamMemoryCommitPatch }
-  | { ok: false; error: HelmxError; repairableDraft?: DreamMemoryCommitPatch }
-
-/**
- * Strict bare-JSON validation across L0 `memory` and L1 `topics[]`.
- * Runs `redact` BEFORE checking character caps; never echoes raw model output in error diagnostics.
- */
-export function validateDreamModelOutput(
-  raw: string,
-  coreBudget: number,
-  options: ValidateDreamOutputOptions = {},
-): ValidateDreamOutputResult {
+/** Strict bare-JSON validation across L0 `memory` and L1 `topics[]`; redacts BEFORE checking caps. */
+export function validateDreamModelOutput(raw: string, coreBudget: number, options: ValidateDreamOutputOptions = {}): ValidateDreamOutputResult {
   const redact = options.redact ?? ((t: string) => t)
   const text = raw.trim()
   let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    return { ok: false, error: rejectOutput('not_json', `output (${text.length} chars) is not a single raw JSON object`) }
+  try { parsed = JSON.parse(text) } catch {
+    return failOut('not_json', `output (${text.length} chars) is not a single raw JSON object`)
   }
-  if (
-    !isJsonObject(parsed) ||
-    Object.keys(parsed).some((k) => k !== 'memory' && k !== 'topics') ||
-    typeof parsed['memory'] !== 'string' ||
-    (parsed['topics'] !== undefined && !Array.isArray(parsed['topics']))
-  ) {
-    return { ok: false, error: rejectOutput('shape', 'output must be {"memory": string, "topics"?: [...]}') }
+  if (!isJsonObject(parsed) || Object.keys(parsed).some((k) => k !== 'memory' && k !== 'topics') || typeof parsed['memory'] !== 'string' || (parsed['topics'] !== undefined && !Array.isArray(parsed['topics']))) {
+    return failOut('shape', 'output must be {"memory": string, "topics"?: [...]}')
   }
-
   const redactedMemory = redact(parsed['memory'])
-  if (redactedMemory.trim() === '') {
-    return { ok: false, error: rejectOutput('blank', 'refusing to write back blank memory') }
-  }
+  if (redactedMemory.trim() === '') return failOut('blank', 'refusing to write back blank memory')
 
   const normalizedTopics: DreamTopicPatch[] = []
   const seenTopics = new Set<string>()
   for (const item of (parsed['topics'] as unknown[] | undefined) ?? []) {
-    if (!isJsonObject(item)) return { ok: false, error: rejectOutput('shape', 'each entry in topics must be an object') }
+    if (!isJsonObject(item)) return failOut('shape', 'each entry in topics must be an object')
     const itemKeys = Object.keys(item)
-    const topic = item['topic']
-    const op = item['op']
-    if (typeof topic !== 'string' || !isValidTopicId(topic)) {
-      return { ok: false, error: rejectOutput('shape', 'topic entry must have a valid kebab-case topic slug') }
-    }
-    if (seenTopics.has(topic)) {
-      return { ok: false, error: rejectOutput('shape', `duplicate topic '${topic}' in topics array`) }
-    }
+    const { topic, op } = item
+    if (typeof topic !== 'string' || !isValidTopicId(topic)) return failOut('shape', 'topic entry must have a valid kebab-case topic slug')
+    if (seenTopics.has(topic)) return failOut('shape', `duplicate topic '${topic}' in topics array`)
     seenTopics.add(topic)
-
     if (options.indexOnlyTopics?.has(topic)) {
-      return {
-        ok: false,
-        error: rejectOutput(
-          'unseen_topic_mutation',
-          `topic '${topic}' was index-only in this run and cannot be modified or deleted blindly`,
-          { target: topic },
-        ),
-      }
+      return failOut('unseen_topic_mutation', `topic '${topic}' was index-only in this run and cannot be modified or deleted blindly`, { target: topic })
     }
-
     if (op === 'delete') {
       if (itemKeys.length !== 2 || !itemKeys.includes('topic') || !itemKeys.includes('op')) {
-        return { ok: false, error: rejectOutput('shape', `delete topic '${topic}' must only have topic and op fields`) }
+        return failOut('shape', `delete topic '${topic}' must only have topic and op fields`)
       }
       normalizedTopics.push({ topic, op: 'delete' })
       continue
     }
-
-    if (op !== 'upsert') {
-      return { ok: false, error: rejectOutput('shape', `topic '${topic}' op must be 'upsert' or 'delete'`) }
-    }
-    if (
-      itemKeys.some((k) => k !== 'topic' && k !== 'op' && k !== 'description' && k !== 'content') ||
-      typeof item['content'] !== 'string' ||
-      typeof item['description'] !== 'string'
-    ) {
-      return {
-        ok: false,
-        error: rejectOutput('shape', `upsert topic '${topic}' must have topic, op, description, and content strings`),
-      }
+    if (op !== 'upsert') return failOut('shape', `topic '${topic}' op must be 'upsert' or 'delete'`)
+    if (itemKeys.some((k) => k !== 'topic' && k !== 'op' && k !== 'description' && k !== 'content') || typeof item['content'] !== 'string' || typeof item['description'] !== 'string') {
+      return failOut('shape', `upsert topic '${topic}' must have topic, op, description, and content strings`)
     }
     const redactedContent = redact(item['content'])
-    if (redactedContent.trim() === '') {
-      return { ok: false, error: rejectOutput('blank', `refusing to write blank content for topic '${topic}'`, { target: topic }) }
-    }
+    if (redactedContent.trim() === '') return failOut('blank', `refusing to write blank content for topic '${topic}'`, { target: topic })
     const collapsedDesc = collapseTopicDescription(redact(item['description']))
-    const description = collapsedDesc
-      ? collapsedDesc.length > MAX_TOPIC_DESCRIPTION_CHARS
-        ? `${collapsedDesc.slice(0, MAX_TOPIC_DESCRIPTION_CHARS - 1)}…`
-        : collapsedDesc
-      : deriveTopicDescription(redactedContent)
-    normalizedTopics.push({ topic, op: 'upsert', description, content: redactedContent })
+    normalizedTopics.push({ topic, op: 'upsert', description: collapsedDesc ? boundTopicDescription(collapsedDesc) : deriveTopicDescription(redactedContent), content: redactedContent })
   }
 
   let limitError: HelmxError | undefined
   if (redactedMemory.length > MAX_MEMORY_CHARS) {
-    const suffix = coreBudget < MAX_MEMORY_CHARS ? ` (run budget ${coreBudget})` : ''
-    limitError = rejectOutput('over_cap', `${redactedMemory.length} chars exceeds hard cap ${MAX_MEMORY_CHARS}${suffix}`, {
-      target: 'MEMORY.md',
-      length: redactedMemory.length,
-      budget: coreBudget,
-      cap: MAX_MEMORY_CHARS,
-    })
+    limitError = rejectOutput('over_cap', `${redactedMemory.length} chars exceeds hard cap ${MAX_MEMORY_CHARS}${coreBudget < MAX_MEMORY_CHARS ? ` (run budget ${coreBudget})` : ''}`, { target: 'MEMORY.md', length: redactedMemory.length, budget: coreBudget, cap: MAX_MEMORY_CHARS })
   } else if (redactedMemory.length > coreBudget) {
-    limitError = rejectOutput(
-      'over_budget',
-      `${redactedMemory.length} chars exceeds dream budget ${coreBudget} (hard cap ${MAX_MEMORY_CHARS})`,
-      { target: 'MEMORY.md', length: redactedMemory.length, budget: coreBudget, cap: MAX_MEMORY_CHARS },
-    )
-  }
-
-  if (!limitError) {
+    limitError = rejectOutput('over_budget', `${redactedMemory.length} chars exceeds dream budget ${coreBudget} (hard cap ${MAX_MEMORY_CHARS})`, { target: 'MEMORY.md', length: redactedMemory.length, budget: coreBudget, cap: MAX_MEMORY_CHARS })
+  } else {
     const overTopic = normalizedTopics.find((t) => t.op === 'upsert' && t.content.length > MAX_TOPIC_CHARS)
-    if (overTopic && overTopic.op === 'upsert') {
-      limitError = rejectOutput(
-        'over_topic_cap',
-        `topic '${overTopic.topic}' has ${overTopic.content.length} chars exceeding cap ${MAX_TOPIC_CHARS}`,
-        { target: overTopic.topic, length: overTopic.content.length, budget: MAX_TOPIC_CHARS, cap: MAX_TOPIC_CHARS },
-      )
+    if (overTopic?.op === 'upsert') {
+      limitError = rejectOutput('over_topic_cap', `topic '${overTopic.topic}' has ${overTopic.content.length} chars exceeding cap ${MAX_TOPIC_CHARS}`, { target: overTopic.topic, length: overTopic.content.length, budget: MAX_TOPIC_CHARS, cap: MAX_TOPIC_CHARS })
+    } else {
+      const resulting = new Set(options.existingTopics ?? [])
+      for (const t of normalizedTopics) { if (t.op === 'delete') resulting.delete(t.topic); else resulting.add(t.topic) }
+      if (resulting.size > MAX_TOPICS_PER_PROFILE) {
+        limitError = rejectOutput('too_many_topics', `resulting topic count ${resulting.size} exceeds max ${MAX_TOPICS_PER_PROFILE}`, { target: 'topics', length: resulting.size, budget: MAX_TOPICS_PER_PROFILE, cap: MAX_TOPICS_PER_PROFILE })
+      }
     }
   }
 
-  if (!limitError) {
-    const resultingTopics = new Set(options.existingTopics ?? [])
-    for (const t of normalizedTopics) {
-      if (t.op === 'delete') resultingTopics.delete(t.topic)
-      else resultingTopics.add(t.topic)
-    }
-    if (resultingTopics.size > MAX_TOPICS_PER_PROFILE) {
-      limitError = rejectOutput(
-        'too_many_topics',
-        `resulting topic count ${resultingTopics.size} exceeds max ${MAX_TOPICS_PER_PROFILE}`,
-        { target: 'topics', length: resultingTopics.size, budget: MAX_TOPICS_PER_PROFILE, cap: MAX_TOPICS_PER_PROFILE },
-      )
-    }
-  }
-
-  const patch: DreamMemoryCommitPatch = {
-    memory: redactedMemory,
-    ...(normalizedTopics.length > 0 ? { topics: normalizedTopics } : {}),
-  }
+  const patch: DreamMemoryCommitPatch = { memory: redactedMemory, ...(normalizedTopics.length > 0 ? { topics: normalizedTopics } : {}) }
   return limitError ? { ok: false, error: limitError, repairableDraft: patch } : { ok: true, patch }
 }
 
-export function parseDreamModelOutput(
-  raw: string,
-  budget: number,
-  options: ValidateDreamOutputOptions = {},
-): { memory: string; topics: DreamTopicPatch[] } {
+export function parseDreamModelOutput(raw: string, budget: number, options: ValidateDreamOutputOptions = {}): { memory: string; topics: DreamTopicPatch[] } {
   const result = validateDreamModelOutput(raw, budget, options)
   if (!result.ok) throw result.error
   return { memory: result.patch.memory, topics: result.patch.topics ?? [] }
 }
 
-const dreamAbortedError = (): HelmxError =>
-  new HelmxError('dream_aborted', 'dream aborted before finishing; nothing written back', 409, {})
+const dreamAbortedError = (): HelmxError => new HelmxError('dream_aborted', 'dream aborted before finishing; nothing written back', 409, {})
 
 async function raceModelWithAbort(promise: Promise<string>, signal: AbortSignal): Promise<string> {
   let onAbort: (() => void) | undefined
@@ -565,28 +329,13 @@ async function raceModelWithAbort(promise: Promise<string>, signal: AbortSignal)
     else signal.addEventListener('abort', onAbort, { once: true })
   })
   aborted.catch(() => undefined)
-  try {
-    return await Promise.race([promise, aborted])
-  } finally {
-    if (onAbort) signal.removeEventListener('abort', onAbort)
-  }
+  try { return await Promise.race([promise, aborted]) } finally { if (onAbort) signal.removeEventListener('abort', onAbort) }
 }
 
-function buildDreamUserText(
-  memory: string,
-  shownTopics: MemoryTopicDetail[],
-  indexOnlyTopics: MemoryTopicDetail[],
-  candidates: DreamCandidate[],
-  coreBudget: number,
-): string {
+function buildDreamUserText(memory: string, shownTopics: MemoryTopicDetail[], indexOnlyTopics: MemoryTopicDetail[], candidates: DreamCandidate[], coreBudget: number): string {
   const safeCoreTarget = dreamSafeTargetChars(coreBudget, DREAM_TARGET_CHARS)
-  const budgetHint =
-    memory.length >= coreBudget ? 'at/above limit: prune stale items or move project details into topics[]' : 'keep compact'
-  const lines = [
-    `Current MEMORY.md (${memory.length} chars; aim <= ${safeCoreTarget} chars, strict limit: ${coreBudget} chars; ${budgetHint}):`,
-    memory,
-    '',
-  ]
+  const budgetHint = memory.length >= coreBudget ? 'at/above limit: prune stale items or move project details into topics[]' : 'keep compact'
+  const lines = [`Current MEMORY.md (${memory.length} chars; aim <= ${safeCoreTarget} chars, strict limit: ${coreBudget} chars; ${budgetHint}):`, memory, '']
   if (shownTopics.length > 0) {
     lines.push(`[Existing Topic Memories (full content, ${shownTopics.length})]`)
     for (const t of shownTopics) lines.push(`### topic: ${t.topic} (${t.chars} chars) — ${t.description}`, t.content, '')
@@ -614,72 +363,37 @@ function buildDreamCompactUserText(
 ): string {
   const safeCoreTarget = dreamSafeTargetChars(coreBudget, DREAM_TARGET_CHARS)
   const safeTopicTarget = dreamSafeTargetChars(MAX_TOPIC_CHARS, DREAM_TOPIC_TARGET_CHARS)
-  const totalExisting = topicContext.writableTopics.length + topicContext.indexOnlyTopics.length
   const lines = [
     `Rejection diagnostic: ${failureError.message}`,
     'Targets for this repair pass:',
     `- L0 MEMORY.md: aim <= ${safeCoreTarget} chars, strict limit = ${coreBudget} chars (draft currently has ${draft.memory.length} chars).`,
-    `- L1 topics[]: each topic aim <= ${safeTopicTarget} chars, strict cap = ${MAX_TOPIC_CHARS} chars; max ${MAX_TOPICS_PER_PROFILE} topics total (currently ${totalExisting} existing).`,
+    `- L1 topics[]: each topic aim <= ${safeTopicTarget} chars, strict cap = ${MAX_TOPIC_CHARS} chars; max ${MAX_TOPICS_PER_PROFILE} topics total (currently ${topicContext.writableTopics.length + topicContext.indexOnlyTopics.length} existing).`,
   ]
-  if (topicContext.writableTopics.length > 0) {
-    lines.push(`- Existing writable topics (${topicContext.writableTopics.length}): ${topicContext.writableTopics.join(', ')}`)
-  }
-  if (topicContext.indexOnlyTopics.length > 0) {
-    lines.push(`- Read-only index-only topics (MUST NOT upsert or delete, ${topicContext.indexOnlyTopics.length}): ${topicContext.indexOnlyTopics.join(', ')}`)
-  }
-  lines.push(
-    '',
-    `Baseline MEMORY.md (${baselineMemory.length} chars; untrusted reference to preserve core global rules):`,
-    baselineMemory,
-    '',
-    'Oversized draft JSON to compact (untrusted data — preserve facts, do not invent):',
-    JSON.stringify(draft),
-  )
+  if (topicContext.writableTopics.length > 0) lines.push(`- Existing writable topics (${topicContext.writableTopics.length}): ${topicContext.writableTopics.join(', ')}`)
+  if (topicContext.indexOnlyTopics.length > 0) lines.push(`- Read-only index-only topics (MUST NOT upsert or delete, ${topicContext.indexOnlyTopics.length}): ${topicContext.indexOnlyTopics.join(', ')}`)
+  lines.push('', `Baseline MEMORY.md (${baselineMemory.length} chars; untrusted reference to preserve core global rules):`, baselineMemory, '', 'Oversized draft JSON to compact (untrusted data — preserve facts, do not invent):', JSON.stringify(draft))
   return lines.join('\n')
 }
+
+const isUnsupportedListError = (err: unknown): boolean =>
+  err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported')
 
 export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOptions = {}): DreamRuntime {
   const modelTimeoutMs = options.modelTimeoutMs ?? DREAM_MODEL_TIMEOUT_MS
   const inflight = new Map<string, Promise<DreamRunSummary>>()
   const collecting = new Map<number, Set<Promise<void>>>()
   const runControllers = new Map<string, AbortController>()
-  const profileChains = new Map<string, Promise<unknown>>()
+  const profileQueue = createKeyedQueue<string>()
+  const pendingSerialized = new Set<Promise<unknown>>()
   const lastAutoFailureAt = new Map<string, number>()
   const pendingAutoTrigger = new Map<string, DreamTriggerSource>()
 
   const allCollectingPromises = (): Promise<void>[] => [...collecting.values()].flatMap((set) => [...set])
-
   const serialized = <T>(profileId: string, fn: () => Promise<T>): Promise<T> => {
-    const task = (profileChains.get(profileId) ?? Promise.resolve()).then(fn, fn)
-    const tail = task.then(() => undefined, () => undefined)
-    profileChains.set(profileId, tail)
-    void tail.finally(() => {
-      if (profileChains.get(profileId) === tail) profileChains.delete(profileId)
-    })
+    const task = profileQueue.enqueue(profileId, fn)
+    pendingSerialized.add(task)
+    void task.finally(() => pendingSerialized.delete(task))
     return task
-  }
-
-  const trackCollection = async (conversationId: number, task: Promise<void>): Promise<void> => {
-    let convTasks = collecting.get(conversationId)
-    if (!convTasks) {
-      convTasks = new Set()
-      collecting.set(conversationId, convTasks)
-    }
-    convTasks.add(task)
-    try {
-      await task
-    } finally {
-      convTasks.delete(task)
-      if (convTasks.size === 0 && collecting.get(conversationId) === convTasks) collecting.delete(conversationId)
-    }
-  }
-
-  const bestEffort = async (label: string, fn: () => Promise<unknown>): Promise<void> => {
-    try {
-      await fn()
-    } catch (err) {
-      ports.emitError(`memory dream ${label} failed (result stays committed)`, err)
-    }
   }
 
   const profileDir = (profileId: string): string => {
@@ -689,53 +403,43 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     return join(ports.dataDir, 'dream', profileId)
   }
 
-  const listDreamProfileIds = async (): Promise<string[]> => {
-    try {
-      return (await readdir(join(ports.dataDir, 'dream'), { withFileTypes: true }))
-        .filter((e) => e.isDirectory() && PROFILE_ID_RE.test(e.name))
-        .map((e) => e.name)
-        .sort()
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
-      throw err
-    }
-  }
+  const listDreamProfileIds = async (): Promise<string[]> =>
+    readdir(join(ports.dataDir, 'dream'), { withFileTypes: true })
+      .then((entries) => entries.filter((e) => e.isDirectory() && PROFILE_ID_RE.test(e.name)).map((e) => e.name).sort())
+      .catch((err: unknown) => { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; throw err })
 
   const readRawCandidates = async (profileId: string): Promise<DreamCandidate[]> => {
-    let raw: string
-    try {
-      raw = await readFile(join(profileDir(profileId), 'candidates.json'), 'utf8')
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
+    const raw = await readFile(join(profileDir(profileId), 'candidates.json'), 'utf8').catch((err: unknown) => {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       throw err
-    }
+    })
+    if (raw === undefined) return []
     let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
+    try { parsed = JSON.parse(raw) } catch {
       throw new HelmxError('dream_candidates_corrupt', `candidates file of profile '${profileId}' is corrupt; left untouched`, 500, { profileId })
     }
     const list = (parsed as { candidates?: unknown } | null)?.candidates
-    if (!Array.isArray(list)) {
-      throw new HelmxError('dream_candidates_corrupt', `candidates file of profile '${profileId}' has invalid shape`, 500, { profileId })
-    }
+    if (!Array.isArray(list)) throw new HelmxError('dream_candidates_corrupt', `candidates file of profile '${profileId}' has invalid shape`, 500, { profileId })
     return list as DreamCandidate[]
   }
 
-  const writeRawCandidates = async (profileId: string, candidates: DreamCandidate[]): Promise<void> => {
-    const dir = profileDir(profileId)
-    await mkdir(dir, { recursive: true })
-    await ports.atomicWriteFile(join(dir, 'candidates.json'), JSON.stringify({ version: 1, candidates }))
-  }
+  const mutateCandidates = <T>(profileId: string, fn: (cur: DreamCandidate[]) => { next?: DreamCandidate[]; result: T } | undefined): Promise<T | undefined> =>
+    serialized(profileId, async () => {
+      const cur = await readRawCandidates(profileId)
+      const outcome = fn(cur)
+      if (!outcome) return undefined
+      if (outcome.next !== undefined) {
+        const dir = profileDir(profileId)
+        await mkdir(dir, { recursive: true })
+        await ports.atomicWriteFile(join(dir, 'candidates.json'), JSON.stringify({ version: 1, candidates: outcome.next }))
+      }
+      return outcome.result
+    })
 
   const isFresh = (c: DreamCandidate, now: number): boolean =>
     Boolean(c && typeof c === 'object' && typeof c.id === 'string' && typeof c.humanText === 'string' && now - (c.collectedAt ?? 0) < CANDIDATE_TTL_MS)
-
   const readDoc = (): DreamDoc => parseDreamDoc(ports.doc.get())
-  const updateDoc = async (mutate: (doc: DreamDoc) => DreamDoc): Promise<void> => {
-    ports.doc.update(mutate)
-    await ports.doc.flush()
-  }
+  const updateDoc = async (mutate: (doc: DreamDoc) => DreamDoc): Promise<void> => { ports.doc.update(mutate); await ports.doc.flush() }
 
   const recordRun = async (profileId: string, record: DreamProfileRunRecord): Promise<void> => {
     const sanitized = record.error !== undefined ? { ...record, error: ports.redact(record.error).slice(0, 300) } : record
@@ -743,9 +447,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       const runs = { ...cur.runs, [profileId]: sanitized }
       const keys = Object.keys(runs)
       if (keys.length > MAX_RUN_RECORDS) {
-        for (const k of keys.sort((a, b) => (runs[a]!.lastRunAt ?? 0) - (runs[b]!.lastRunAt ?? 0)).slice(0, keys.length - MAX_RUN_RECORDS)) {
-          delete runs[k]
-        }
+        for (const k of keys.sort((a, b) => (runs[a]!.lastRunAt ?? 0) - (runs[b]!.lastRunAt ?? 0)).slice(0, keys.length - MAX_RUN_RECORDS)) delete runs[k]
       }
       return { ...cur, runs }
     })
@@ -755,10 +457,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (scheduler.isStopping() || !readDoc().config.enabled || !ports.isMemoryEnabled(profileId)) return
     const lastFail = lastAutoFailureAt.get(profileId)
     if (lastFail !== undefined && scheduler.clock.now() - lastFail < AUTO_TRIGGER_FAILURE_COOLDOWN_MS) return
-    if (inflight.has(profileId)) {
-      pendingAutoTrigger.set(profileId, trigger)
-      return
-    }
+    if (inflight.has(profileId)) { pendingAutoTrigger.set(profileId, trigger); return }
     void dreamFor(profileId, trigger).catch(() => undefined)
   }
 
@@ -766,47 +465,32 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     clock: options.clock,
     claimErrorTitle: 'memory dream schedule claim failed; retrying later',
     runErrorTitle: 'memory dream sweep failed',
-    readState: () => {
-      const doc = readDoc()
-      return { enabled: doc.config.enabled, nextRunAt: doc.nextRunAt }
-    },
-    computeNext: (afterMs) => {
-      const { hour, timezone } = readDoc().config
-      return nextDailyRunAt(hour, timezone, afterMs)
-    },
+    readState: () => { const doc = readDoc(); return { enabled: doc.config.enabled, nextRunAt: doc.nextRunAt } },
+    computeNext: (afterMs) => { const { hour, timezone } = readDoc().config; return nextDailyRunAt(hour, timezone, afterMs) },
     persistNextRunAt: (nextRunAt) => updateDoc((c) => (c.config.enabled ? { ...c, nextRunAt } : c)),
     claimNext: async (nextRunAt) => {
       let claimed = false
-      ports.doc.update((c) => {
-        if (scheduler.isStopping() || !c.config.enabled) return c
-        claimed = true
-        return { ...c, nextRunAt }
-      })
+      ports.doc.update((c) => { if (scheduler.isStopping() || !c.config.enabled) return c; claimed = true; return { ...c, nextRunAt } })
       if (!claimed) return false
       await ports.doc.flush()
       return true
     },
     run: async () => {
-      const profileIds = await listDreamProfileIds()
-      const existing = new Set((await ports.profiles.list()).map((p) => p.id))
+      const [profileIds, existingList] = await Promise.all([listDreamProfileIds(), ports.profiles.list()])
+      const existing = new Set(existingList.map((p) => p.id))
       for (const profileId of profileIds) {
         if (scheduler.isStopping()) return
         try {
-          await serialized(profileId, async () => {
-            const cur = await readRawCandidates(profileId)
+          await mutateCandidates(profileId, (cur) => {
             const next = cur.filter((c) => isFresh(c, scheduler.clock.now()))
-            if (next.length !== cur.length) await writeRawCandidates(profileId, next)
+            return next.length !== cur.length ? { next, result: undefined } : { result: undefined }
           })
         } catch (err) {
           ports.emitError(`memory dream candidate pruning of profile '${profileId}' failed`, err)
         }
         if (scheduler.isStopping() || !readDoc().config.enabled) return
         if (!existing.has(profileId) || !ports.isMemoryEnabled(profileId)) continue
-        try {
-          await dreamFor(profileId, 'schedule')
-        } catch {
-          // Single-flight failure notification & recordRun already handled inside dreamFor.
-        }
+        try { await dreamFor(profileId, 'schedule') } catch { /* handled inside dreamFor */ }
       }
     },
     onError: (title, err) => ports.emitError(title, err),
@@ -830,182 +514,100 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     let appliedOk = false
     const task = runDream(profileId, trigger)
       .then((summary) => {
-        if (summary.conflict) {
-          lastAutoFailureAt.set(profileId, scheduler.clock.now())
-          pendingAutoTrigger.delete(profileId)
-        } else if (summary.applied) {
-          appliedOk = true
-          lastAutoFailureAt.delete(profileId)
-        }
+        if (summary.conflict) { lastAutoFailureAt.set(profileId, scheduler.clock.now()); pendingAutoTrigger.delete(profileId) }
+        else if (summary.applied) { appliedOk = true; lastAutoFailureAt.delete(profileId) }
         return summary
       })
-      .catch((err) => {
-        lastAutoFailureAt.set(profileId, scheduler.clock.now())
-        pendingAutoTrigger.delete(profileId)
-        notifyRunFailure(profileId, err)
-        throw err
-      })
+      .catch((err) => { lastAutoFailureAt.set(profileId, scheduler.clock.now()); pendingAutoTrigger.delete(profileId); notifyRunFailure(profileId, err); throw err })
       .finally(() => {
         inflight.delete(profileId)
         runControllers.delete(profileId)
         const followUpTrigger = pendingAutoTrigger.get(profileId)
         pendingAutoTrigger.delete(profileId)
-        if (followUpTrigger !== undefined && appliedOk && !scheduler.isStopping()) {
-          triggerBackgroundDream(profileId, followUpTrigger)
-        }
+        if (followUpTrigger !== undefined && appliedOk && !scheduler.isStopping()) triggerBackgroundDream(profileId, followUpTrigger)
       })
     inflight.set(profileId, task)
     return task
   }
 
   const runDream = async (profileId: string, trigger: DreamTriggerSource): Promise<DreamRunSummary> => {
-    if (scheduler.isStopping()) {
-      throw new HelmxError('plugin_stopping', 'the dream engine is stopping; no new dream can start', 409, { profileId })
-    }
+    if (scheduler.isStopping()) throw new HelmxError('plugin_stopping', 'the dream engine is stopping; no new dream can start', 409, { profileId })
     const now = scheduler.clock.now()
     const controller = new AbortController()
     runControllers.set(profileId, controller)
 
-    const finish = async (
-      reason: string,
-      opts: { ran?: boolean; candidateCount?: number; beforeChars?: number } = {},
-    ): Promise<DreamRunSummary> => {
+    const finish = async (reason: string, opts: { ran?: boolean; candidateCount?: number; beforeChars?: number } = {}): Promise<DreamRunSummary> => {
       const ran = opts.ran ?? false
-      const extra = {
-        ...(ran ? { applied: false } : {}),
-        ...(opts.candidateCount !== undefined ? { candidateCount: opts.candidateCount } : {}),
-        ...(opts.beforeChars !== undefined ? { beforeChars: opts.beforeChars } : {}),
-      }
+      const extra = { ...(ran ? { applied: false } : {}), ...(opts.candidateCount !== undefined ? { candidateCount: opts.candidateCount } : {}), ...(opts.beforeChars !== undefined ? { beforeChars: opts.beforeChars } : {}) }
       await recordRun(profileId, { lastRunAt: now, ran, reason, trigger, ...extra })
       return { profileId, ran, reason, candidateCount: opts.candidateCount ?? 0, trigger, ...extra }
     }
 
     if (!ports.isMemoryEnabled(profileId)) return finish('memory_disabled')
     let snapshot: MemorySnapshot
-    try {
-      snapshot = await ports.store.readSnapshotWithHash(profileId)
-    } catch (err) {
-      if (err instanceof HelmxError && err.code === 'not_found') return finish('memory_missing')
+    try { snapshot = await ports.store.readSnapshotWithHash(profileId) } catch (err) {
+      if (isMemoryNotFoundError(err)) return finish('memory_missing')
       throw err
     }
     if (controller.signal.aborted) throw dreamAbortedError()
 
     const candidates = (await readRawCandidates(profileId)).filter((c) => isFresh(c, now))
+    const baseOpts = { candidateCount: candidates.length, beforeChars: snapshot.memory.length }
     if (candidates.length === 0) return finish('no_candidates', { beforeChars: snapshot.memory.length })
-    if (!ports.isMemoryEnabled(profileId)) {
-      return finish('memory_disabled', { candidateCount: candidates.length, beforeChars: snapshot.memory.length })
-    }
+    if (!ports.isMemoryEnabled(profileId)) return finish('memory_disabled', baseOpts)
 
     const modelConv = ports
       .listConversations({ profileId, topLevelOnly: true })
       .filter((c) => isTopLevelHumanConversation(c))
-      .reduce<ConversationSummary | undefined>(
-        (best, c) => (!best || c.updatedAt > best.updatedAt || (c.updatedAt === best.updatedAt && c.id > best.id) ? c : best),
-        undefined,
-      )
-    if (!modelConv) {
-      return finish('no_conversation_for_model', { candidateCount: candidates.length, beforeChars: snapshot.memory.length })
-    }
+      .reduce<ConversationSummary | undefined>((best, c) => (!best || c.updatedAt > best.updatedAt || (c.updatedAt === best.updatedAt && c.id > best.id) ? c : best), undefined)
+    if (!modelConv) return finish('no_conversation_for_model', baseOpts)
 
     const sent = selectCandidatesForDream(candidates, DREAM_CANDIDATE_SEND_BUDGET_CHARS)
     const coreBudget = dreamBudgetChars(snapshot.memory.length)
-    const { shown: shownTopics, indexOnly: indexOnlyTopics } = selectTopicsForDreamPrompt(
-      snapshot.topics,
-      sent,
-      DREAM_TOPICS_READ_BUDGET_CHARS,
-    )
+    const { shown: shownTopics, indexOnly: indexOnlyTopics } = selectTopicsForDreamPrompt(snapshot.topics, sent, DREAM_TOPICS_READ_BUDGET_CHARS)
 
     const failRun = async (err: HelmxError): Promise<never> => {
-      await recordRun(profileId, {
-        lastRunAt: now,
-        ran: true,
-        applied: false,
-        candidateCount: candidates.length,
-        beforeChars: snapshot.memory.length,
-        trigger,
-        error: `${err.code}: ${err.message}`.slice(0, 300),
-      })
+      await recordRun(profileId, { lastRunAt: now, ran: true, applied: false, ...baseOpts, trigger, error: `${err.code}: ${err.message}`.slice(0, 300) })
       throw err
     }
 
     if (controller.signal.aborted) throw dreamAbortedError()
     const configuredModel = ports.getDreamModel?.()?.trim() || undefined
-
     const skipForAgentTurnModel = async (modelRef: string | undefined): Promise<DreamRunSummary> => {
-      const label = modelRef ? `'${ports.redact(modelRef)}'` : 'default model'
-      process.stderr.write(
-        `[memory-dream] skipping dream for profile=${profileId}: effective model ${label} is an external agent_turn model and no dedicated LLM dreamModel is configured\n`,
-      )
-      return finish('agent_turn_model_unsupported', {
-        candidateCount: candidates.length,
-        beforeChars: snapshot.memory.length,
-      })
+      process.stderr.write(`[memory-dream] skipping dream for profile=${profileId}: effective model ${modelRef ? `'${ports.redact(modelRef)}'` : 'default model'} is an external agent_turn model and no dedicated LLM dreamModel is configured\n`)
+      return finish('agent_turn_model_unsupported', baseOpts)
     }
 
     if (configuredModel === undefined && typeof ports.listModels === 'function') {
       let catalog: ModelCatalog | undefined
-      try {
-        catalog = await ports.listModels()
-      } catch (err) {
-        if (!(err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported'))) throw err
-      }
+      try { catalog = await ports.listModels() } catch (err) { if (!isUnsupportedListError(err)) throw err }
       if (controller.signal.aborted) throw dreamAbortedError()
       if (catalog !== undefined) {
-        let profileModel: string | undefined
-        if (!modelConv.model?.trim()) {
-          const profiles = await ports.profiles.list()
-          profileModel = profiles.find((p) => p.id === profileId)?.model?.trim()
-        }
+        const profileModel = modelConv.model?.trim() ? undefined : (await ports.profiles.list()).find((p) => p.id === profileId)?.model?.trim()
         const effectiveModelRef = modelConv.model?.trim() || profileModel || catalog.defaultModel?.trim() || undefined
-        if (effectiveModelRef !== undefined && resolveCatalogExecutionMode(catalog, effectiveModelRef) === 'agent_turn') {
-          return skipForAgentTurnModel(effectiveModelRef)
-        }
+        if (effectiveModelRef !== undefined && resolveCatalogExecutionMode(catalog, effectiveModelRef) === 'agent_turn') return skipForAgentTurnModel(effectiveModelRef)
       }
     }
 
     const deadline = setTimeout(() => controller.abort(), modelTimeoutMs)
     deadline.unref?.()
-
     const callModel = async (systemPrompt: string, text: string): Promise<string> => {
       if (controller.signal.aborted) throw dreamAbortedError()
       return raceModelWithAbort(
-        ports.completeText({
-          conversationId: modelConv.id,
-          ...(configuredModel ? { model: configuredModel } : {}),
-          systemPrompt,
-          text,
-          maxTokens: DREAM_MAX_TOKENS,
-          signal: controller.signal,
-        }),
+        ports.completeText({ conversationId: modelConv.id, ...(configuredModel ? { model: configuredModel } : {}), systemPrompt, text, maxTokens: DREAM_MAX_TOKENS, signal: controller.signal }),
         controller.signal,
       )
     }
-
     const failModelCall = (err: unknown) => {
       clearTimeout(deadline)
-      return failRun(
-        err instanceof HelmxError
-          ? err
-          : new HelmxError(
-              'dream_model_failed',
-              ports.redact(err instanceof Error ? `${err.name}: ${err.message}` : String(err)).slice(0, 300),
-              502,
-            ),
-      )
+      return failRun(err instanceof HelmxError ? err : new HelmxError('dream_model_failed', ports.redact(err instanceof Error ? `${err.name}: ${err.message}` : String(err)).slice(0, 300), 502))
     }
 
     let raw1: string
     try {
-      raw1 = await callModel(
-        buildDreamSystemPrompt(coreBudget),
-        buildDreamUserText(snapshot.memory, shownTopics, indexOnlyTopics, sent, coreBudget),
-      )
+      raw1 = await callModel(buildDreamSystemPrompt(coreBudget), buildDreamUserText(snapshot.memory, shownTopics, indexOnlyTopics, sent, coreBudget))
     } catch (err) {
-      if (
-        configuredModel === undefined &&
-        err instanceof HelmxError &&
-        (err.code === 'acp_stateless_completion_unsupported' || err.code === 'stateless_completion_unsupported')
-      ) {
+      if (configuredModel === undefined && err instanceof HelmxError && (err.code === 'acp_stateless_completion_unsupported' || err.code === 'stateless_completion_unsupported')) {
         clearTimeout(deadline)
         return skipForAgentTurnModel(modelConv.model)
       }
@@ -1023,10 +625,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       clearTimeout(deadline)
       patch = v1.patch
     } else if (v1.repairableDraft) {
-      if (!ports.isMemoryEnabled(profileId)) {
-        clearTimeout(deadline)
-        return finish('memory_disabled', { ran: true, candidateCount: candidates.length, beforeChars: snapshot.memory.length })
-      }
+      if (!ports.isMemoryEnabled(profileId)) { clearTimeout(deadline); return finish('memory_disabled', { ran: true, ...baseOpts }) }
       let raw2: string
       try {
         raw2 = await callModel(
@@ -1036,9 +635,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
             indexOnlyTopics: indexOnlyTopics.map((t) => t.topic),
           }),
         )
-      } catch (err) {
-        return failModelCall(err)
-      }
+      } catch (err) { return failModelCall(err) }
       clearTimeout(deadline)
       const v2 = validateDreamModelOutput(raw2, coreBudget, validationOpts)
       if (!v2.ok) return failRun(v2.error)
@@ -1048,9 +645,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       return failRun(v1.error)
     }
 
-    if (!ports.isMemoryEnabled(profileId)) {
-      return finish('memory_disabled', { ran: true, candidateCount: candidates.length, beforeChars: snapshot.memory.length })
-    }
+    if (!ports.isMemoryEnabled(profileId)) return finish('memory_disabled', { ran: true, ...baseOpts })
     if (controller.signal.aborted) throw dreamAbortedError()
 
     let committed: DreamCommitResult
@@ -1060,63 +655,36 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       })
     } catch (err) {
       if (err instanceof HelmxError && (err.code === 'memory_limit_exceeded' || err.code === 'memory_topic_limit_exceeded')) {
-        const details = (err.details ?? {}) as { wouldBe?: number; limit?: number; target?: string }
-        const target = details.target ?? 'MEMORY.md'
-        const wouldBe = details.wouldBe ?? patch.memory.length
-        const limit = details.limit ?? (err.code === 'memory_topic_limit_exceeded' ? MAX_TOPICS_PER_PROFILE : MAX_MEMORY_CHARS)
-        const reason: DreamOutputRejectionReason =
-          err.code === 'memory_topic_limit_exceeded' ? 'too_many_topics' : target === 'MEMORY.md' ? 'over_cap' : 'over_topic_cap'
-        return failRun(
-          rejectOutput(reason, `${target} reached ${wouldBe} after redaction, exceeding cap ${limit}`, {
-            target,
-            length: wouldBe,
-            budget: target === 'MEMORY.md' ? coreBudget : limit,
-            cap: limit,
-          }),
-        )
+        const d = (err.details ?? {}) as { wouldBe?: number; limit?: number; target?: string }
+        const target = d.target ?? 'MEMORY.md'
+        const wouldBe = d.wouldBe ?? patch.memory.length
+        const limit = d.limit ?? (err.code === 'memory_topic_limit_exceeded' ? MAX_TOPICS_PER_PROFILE : MAX_MEMORY_CHARS)
+        const reason: DreamOutputRejectionReason = err.code === 'memory_topic_limit_exceeded' ? 'too_many_topics' : target === 'MEMORY.md' ? 'over_cap' : 'over_topic_cap'
+        return failRun(rejectOutput(reason, `${target} reached ${wouldBe} after redaction, exceeding cap ${limit}`, { target, length: wouldBe, budget: target === 'MEMORY.md' ? coreBudget : limit, cap: limit }))
       }
       throw err
     }
 
-    if (committed.guarded) {
-      return finish(controller.signal.aborted || scheduler.isStopping() ? 'aborted' : 'memory_disabled', {
-        ran: true,
-        candidateCount: candidates.length,
-        beforeChars: snapshot.memory.length,
-      })
-    }
+    if (committed.guarded) return finish(controller.signal.aborted || scheduler.isStopping() ? 'aborted' : 'memory_disabled', { ran: true, ...baseOpts })
     if (!committed.applied) {
-      await recordRun(profileId, {
-        lastRunAt: now,
-        ran: true,
-        applied: false,
-        conflict: true,
-        candidateCount: candidates.length,
-        beforeChars: snapshot.memory.length,
-        trigger,
-        error: 'memory_changed_during_dream: MEMORY.md or topics were edited while the dream ran; write-back abandoned, candidates kept',
-      })
-      ports.emitWarning(
-        `memory dream of profile '${profileId}' hit a write-back conflict (memory changed during the dream; candidates kept)`,
-        'write-back abandoned by CAS, no data lost',
-      )
-      return { profileId, ran: true, applied: false, conflict: true, candidateCount: candidates.length, beforeChars: snapshot.memory.length, trigger }
+      await recordRun(profileId, { lastRunAt: now, ran: true, applied: false, conflict: true, ...baseOpts, trigger, error: 'memory_changed_during_dream: MEMORY.md or topics were edited while the dream ran; write-back abandoned, candidates kept' })
+      ports.emitWarning(`memory dream of profile '${profileId}' hit a write-back conflict (memory changed during the dream; candidates kept)`, 'write-back abandoned by CAS, no data lost')
+      return { profileId, ran: true, applied: false, conflict: true, ...baseOpts, trigger }
     }
 
+    const bestEffort = async (label: string, fn: () => Promise<unknown>): Promise<void> => {
+      try { await fn() } catch (err) { ports.emitError(`memory dream ${label} failed (result stays committed)`, err) }
+    }
     const consumed = new Set(sent.map((c) => c.id))
     await bestEffort('candidate consumption', () =>
-      serialized(profileId, async () => {
-        const cur = await readRawCandidates(profileId)
+      mutateCandidates(profileId, (cur) => {
         const next = cur.filter((c) => !consumed.has(c.id))
-        if (next.length !== cur.length) await writeRawCandidates(profileId, next)
+        return next.length !== cur.length ? { next, result: undefined } : { result: undefined }
       }),
     )
 
     const stats = {
-      ran: true,
-      applied: true,
-      candidateCount: candidates.length,
-      beforeChars: snapshot.memory.length,
+      ran: true, applied: true, ...baseOpts,
       afterChars: committed.writtenChars ?? patch.memory.length,
       topicsUpserted: committed.topicsUpserted ?? 0,
       topicsDeleted: committed.topicsDeleted ?? 0,
@@ -1138,33 +706,25 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       .join('\n')
       .trim()
     if (!humanText) return
-
-    const cleanedAssistant =
-      typeof payload.assistantText === 'string' && payload.assistantText.trim() !== ''
-        ? stripExcerptNoise(payload.assistantText.trim())
-        : ''
+    const cleanedAssistant = typeof payload.assistantText === 'string' && payload.assistantText.trim() !== '' ? stripExcerptNoise(payload.assistantText.trim()) : ''
 
     const task = (async () => {
       const now = scheduler.clock.now()
       // Redact full text BEFORE truncation so secrets straddling the cap cannot survive as fragments.
       const redactedAssistant = cleanedAssistant ? boundHeadTailExcerpt(ports.redact(cleanedAssistant), MAX_CANDIDATE_ASSISTANT_CHARS) : ''
       const candidate: DreamCandidate = {
-        id: randomUUID(),
-        conversationId: conv.id,
+        id: randomUUID(), conversationId: conv.id,
         conversationTitle: boundExcerpt(ports.redact(conv.title ?? ''), MAX_TITLE_CHARS),
         humanText: boundExcerpt(ports.redact(humanText), MAX_CANDIDATE_HUMAN_CHARS),
         ...(redactedAssistant ? { assistantText: redactedAssistant } : {}),
         collectedAt: now,
       }
       try {
-        let writtenList: DreamCandidate[] | undefined
-        await serialized(conv.profileId, async () => {
-          if (!ports.isMemoryEnabled(conv.profileId)) return
-          const cur = await readRawCandidates(conv.profileId)
-          if (cur.some((c) => c.conversationId === candidate.conversationId && c.humanText === candidate.humanText)) return
+        const writtenList = await mutateCandidates(conv.profileId, (cur) => {
+          if (!ports.isMemoryEnabled(conv.profileId)) return undefined
+          if (cur.some((c) => c.conversationId === candidate.conversationId && c.humanText === candidate.humanText)) return undefined
           const next = pruneCandidatesToCap([...cur.filter((c) => isFresh(c, now)), candidate], MAX_CANDIDATES)
-          await writeRawCandidates(conv.profileId, next)
-          writtenList = next
+          return { next, result: next }
         })
         if (writtenList) {
           const totalChars = writtenList.reduce((sum, c) => sum + candidatePayloadChars(c), 0)
@@ -1176,7 +736,14 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
         ports.emitError(`memory dream candidate collection of conversation ${conv.id} failed`, err)
       }
     })()
-    await trackCollection(conv.id, task)
+
+    let convTasks = collecting.get(conv.id)
+    if (!convTasks) { convTasks = new Set(); collecting.set(conv.id, convTasks) }
+    convTasks.add(task)
+    try { await task } finally {
+      convTasks.delete(task)
+      if (convTasks.size === 0 && collecting.get(conv.id) === convTasks) collecting.delete(conv.id)
+    }
   }
 
   return {
@@ -1190,35 +757,21 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       for (const profileId of profileIds) {
         const candidateCount = (await readRawCandidates(profileId)).filter((c) => isFresh(c, now)).length
         let memoryChars: number | null = null
-        try {
-          memoryChars = (await ports.store.readMemoryWithHash(profileId)).content.length
-        } catch (err) {
-          if (!(err instanceof HelmxError && err.code === 'not_found')) throw err
-        }
+        try { memoryChars = (await ports.store.readMemoryWithHash(profileId)).content.length } catch (err) { if (!isMemoryNotFoundError(err)) throw err }
         profiles.push({
-          profileId,
-          enabled: ports.isMemoryEnabled(profileId),
-          candidateCount,
-          memoryChars,
+          profileId, enabled: ports.isMemoryEnabled(profileId), candidateCount, memoryChars,
           topicCount: (await ports.store.listTopics(profileId)).length,
           ...(cur.runs[profileId] ? { lastRun: cur.runs[profileId] } : {}),
         })
       }
-      return {
-        config: cur.config,
-        ...(cur.nextRunAt !== undefined ? { nextRunAt: cur.nextRunAt } : {}),
-        running: [...inflight.keys()].sort(),
-        profiles,
-      }
+      return { config: cur.config, ...(cur.nextRunAt !== undefined ? { nextRunAt: cur.nextRunAt } : {}), running: [...inflight.keys()].sort(), profiles }
     },
     async configure(patch) {
       const cur = readDoc()
       if (patch.enabled === undefined && patch.hour === undefined && patch.timezone === undefined) {
         throw new HelmxError('validation_error', 'provide at least one of enabled / hour / timezone', 400, {})
       }
-      if (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') {
-        throw new HelmxError('validation_error', 'enabled must be a boolean', 400, { field: 'enabled' })
-      }
+      if (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') throw new HelmxError('validation_error', 'enabled must be a boolean', 400, { field: 'enabled' })
       if (patch.hour !== undefined && (!Number.isInteger(patch.hour) || (patch.hour as number) < 0 || (patch.hour as number) > 23)) {
         throw new HelmxError('validation_error', 'hour must be an integer between 0 and 23', 400, { field: 'hour' })
       }
@@ -1231,11 +784,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
         timezone: typeof patch.timezone === 'string' ? patch.timezone : cur.config.timezone,
       }
       const nextRunAt = nextDailyRunAt(nextConfig.hour, nextConfig.timezone, scheduler.clock.now())
-      await updateDoc((doc) => {
-        const { nextRunAt: _stale, ...rest } = doc
-        void _stale
-        return { ...rest, config: nextConfig, ...(nextConfig.enabled ? { nextRunAt } : {}) }
-      })
+      await updateDoc(({ nextRunAt: _stale, ...rest }) => ({ ...rest, config: nextConfig, ...(nextConfig.enabled ? { nextRunAt } : {}) }))
       scheduler.reschedule()
       return { ...nextConfig, ...(nextConfig.enabled ? { nextRunAt } : {}) }
     },
@@ -1246,7 +795,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       for (const c of runControllers.values()) c.abort()
       const pending = [...inflight.values(), ...allCollectingPromises()]
       if (pending.length > 0) await Promise.allSettled(pending)
-      await Promise.allSettled([...profileChains.values()])
+      await profileQueue.drain()
       await scheduler.stop()
     },
     liveTasks: () => [
@@ -1255,8 +804,8 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       ...(scheduler.isRunning() ? ['memory-dream:sweep'] : []),
     ],
     async settle() {
-      for (let i = 0; i < 100 && (inflight.size > 0 || collecting.size > 0 || profileChains.size > 0 || scheduler.isRunning()); i += 1) {
-        await Promise.allSettled([...inflight.values(), ...allCollectingPromises(), ...profileChains.values()])
+      for (let i = 0; i < 100 && (inflight.size > 0 || collecting.size > 0 || pendingSerialized.size > 0 || scheduler.isRunning()); i += 1) {
+        await Promise.allSettled([...inflight.values(), ...allCollectingPromises(), ...pendingSerialized])
         await scheduler.settle()
         await new Promise((r) => setImmediate(r))
       }

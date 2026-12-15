@@ -1,28 +1,14 @@
 /**
  * builtin:plan shared contracts, constants, JSON schemas, and pure boundary guards.
  */
-import {
-  isJsonObject,
-  s,
-  type ConversationScope,
-  type ConversationSummary,
-  type Infer,
-} from '@helmx/protocol/browser'
+import { isJsonObject, s, type ConversationScope, type ConversationSummary, type Infer } from '@helmx/protocol/browser'
 import type { PluginClientAssets } from '../asset-paths.js'
-import {
-  asConversationEntryEvent,
-  asDeletedConversationId,
-} from '../shared-helpers.js'
+import { asConversationEntryEvent, asDeletedConversationId } from '../shared-helpers.js'
 
 export { asConversationEntryEvent, asDeletedConversationId as asPlanDeletedConversationId }
 
 export const READ_ONLY_PLANNING_BASE_TOOLS: ReadonlySet<string> = new Set([
-  'read',
-  'read_artifact',
-  'load_skill',
-  'ask_user',
-  'bash',
-  'run_action',
+  'read', 'read_artifact', 'load_skill', 'ask_user', 'bash', 'run_action',
 ])
 
 export const READ_ONLY_PLANNING_INSPECTION_RULE =
@@ -37,12 +23,9 @@ export const PLAN_COMMAND_SLASH = 'plan' as const
 export const PLAN_ACTION_HANDOFF = 'handoff' as const
 export const PLAN_HANDOFF_COMMAND_ID = 'handoff' as const
 export const PLAN_HANDOFF_COMMAND_SLASH = 'handoff' as const
-export const PLAN_ELIGIBLE_SCOPE: ConversationScope = {
-  topLevelOnly: true,
-}
+export const PLAN_ELIGIBLE_SCOPE: ConversationScope = { topLevelOnly: true }
 export const PLAN_TOOL_SAVE = 'plan_save' as const
 export const PLAN_TOOL_PROPOSE = 'plan_propose' as const
-
 export const PLAN_RECORD_DOC = 'plan-record' as const
 export const PLAN_MODE_SECTION_ID = 'plan.mode' as const
 export const PLAN_INPUT_META_KEY = PLAN_PLUGIN_ID
@@ -56,27 +39,16 @@ export const PLAN_HANDOFF_RECENT_TURNS = 3
 export const PLAN_HANDOFF_MESSAGE_MAX_CHARS = 2_000
 export const PLAN_HANDOFF_CONTEXT_MAX_BYTES = 16_000
 
-/**
- * Strict tool whitelist enforced during planning mode (read-only research, kernel `ask_user`,
- * native `bash`/`run_action` under read-only prompt guidance, and plan authoring tools only;
- * excludes `update_steps` and all file-editing / dispatch tools).
- */
+/** Strict tool whitelist enforced during planning mode (read-only research, `ask_user`, and plan authoring tools only). */
 export const PLAN_MODE_TOOL_WHITELIST: ReadonlySet<string> = new Set([
-  ...READ_ONLY_PLANNING_BASE_TOOLS,
-  PLAN_TOOL_SAVE,
-  PLAN_TOOL_PROPOSE,
+  ...READ_ONLY_PLANNING_BASE_TOOLS, PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE,
 ])
 
 export const PLAN_MODES = ['normal', 'planning'] as const
 export type PlanMode = (typeof PLAN_MODES)[number]
 
 export const PLAN_PROPOSE_OUTCOMES = [
-  'approved',
-  'approved_handoff',
-  'revised',
-  'cancelled',
-  'superseded',
-  'error',
+  'approved', 'approved_handoff', 'revised', 'cancelled', 'superseded', 'error',
 ] as const
 export type PlanProposeOutcome = (typeof PLAN_PROPOSE_OUTCOMES)[number]
 
@@ -143,24 +115,10 @@ export type PlanSessionView = Infer<typeof PLAN_SESSION_VIEW_SCHEMA>
 export type PlanToolPresentationMeta = Infer<typeof PLAN_TOOL_META_SCHEMA>
 export type PlanHandoffResult = Infer<typeof PLAN_HANDOFF_OUTPUT_SCHEMA>
 
-export interface PlanBadgeEntry {
-  count: number
-  tone: 'accent' | 'warn' | 'neutral'
-  footerText?: { en: string; 'zh-CN': string }
-}
-
-export interface PlanBadgesDoc {
-  byConversation: Record<string, PlanBadgeEntry>
-}
-
-export interface PlanPluginConfig {
-  executionModel?: string
-}
-
-export interface PlanPluginOptions {
-  clientAssets?: PluginClientAssets
-}
-
+export interface PlanBadgeEntry { count: number; tone: 'accent' | 'warn' | 'neutral'; footerText?: { en: string; 'zh-CN': string } }
+export interface PlanBadgesDoc { byConversation: Record<string, PlanBadgeEntry> }
+export interface PlanPluginConfig { executionModel?: string }
+export interface PlanPluginOptions { clientAssets?: PluginClientAssets }
 export interface PlanConversationRecord {
   conversationId: number
   mode: PlanMode
@@ -175,38 +133,23 @@ const PLAN_SLASH_RE = /^\/plan(?:\s+([\s\S]*))?$/
 const HANDOFF_LEADING_MENTION_RE = /^@([^\s]+)(?:\s+([\s\S]*))?$/
 
 /** Plan mode is supported on top-level conversations (`parentConversationId === undefined`, both `human` and `helmx`). */
-export function isPlanConversationEligible(
-  conv: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'>,
-): boolean {
-  return conv.parentConversationId === undefined
-}
+export const isPlanConversationEligible = (conv: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'>): boolean =>
+  conv.parentConversationId === undefined
 
-export function parsePlanSlashInput(
-  text: string,
-): { matched: false } | { matched: true; remainder: string } {
+export function parsePlanSlashInput(text: string): { matched: false } | { matched: true; remainder: string } {
   const match = PLAN_SLASH_RE.exec(text.trim())
-  if (match === null) return { matched: false }
-  return { matched: true, remainder: (match[1] ?? '').trim() }
+  return match === null ? { matched: false } : { matched: true, remainder: (match[1] ?? '').trim() }
 }
 
-/**
- * Parse `/handoff` slash arguments: optional leading `@<profileId>` and optional trailing note text.
- * Does not fabricate a default profileId when `@<profileId>` is absent.
- */
-export function parseHandoffSlashArgs(rawArgs: string): {
-  profileId?: string
-  note?: string
-} {
+/** Parse `/handoff` slash arguments: optional leading `@<profileId>` and optional trailing note text. */
+export function parseHandoffSlashArgs(rawArgs: string): { profileId?: string; note?: string } {
   const trimmed = rawArgs.trim()
   if (trimmed === '') return {}
   const match = HANDOFF_LEADING_MENTION_RE.exec(trimmed)
   if (match !== null) {
     const profileId = match[1]?.trim()
     const note = (match[2] ?? '').trim()
-    return {
-      ...(profileId ? { profileId } : {}),
-      ...(note !== '' ? { note } : {}),
-    }
+    return { ...(profileId ? { profileId } : {}), ...(note !== '' ? { note } : {}) }
   }
   if (trimmed === '@' || /^@\s+/.test(trimmed)) {
     const note = trimmed.slice(1).trim()
@@ -217,11 +160,24 @@ export function parseHandoffSlashArgs(rawArgs: string): {
 
 /** Check whether `input.meta['builtin:plan']` explicitly requests entering planning mode. */
 export function hasPlanModeInputMeta(meta: unknown): boolean {
-  if (!isJsonObject(meta)) return false
-  if (!Object.hasOwn(meta, PLAN_INPUT_META_KEY)) return false
+  if (!isJsonObject(meta) || !Object.hasOwn(meta, PLAN_INPUT_META_KEY)) return false
   const entry = meta[PLAN_INPUT_META_KEY]
-  if (!isJsonObject(entry)) return false
-  return Object.hasOwn(entry, 'mode') && entry['mode'] === 'planning'
+  return isJsonObject(entry) && Object.hasOwn(entry, 'mode') && entry['mode'] === 'planning'
+}
+
+function checkDraftBounds(title: string, markdown: string, afterRedaction: boolean): string | undefined {
+  if (title.length === 0 || title.length > PLAN_TITLE_MAX_CHARS) {
+    return afterRedaction
+      ? `Plan title after redaction must be 1-${PLAN_TITLE_MAX_CHARS} characters.`
+      : `Plan title must be a non-empty string within ${PLAN_TITLE_MAX_CHARS} characters.`
+  }
+  if (markdown.trim().length === 0) {
+    return afterRedaction ? 'Plan markdown cannot be empty after redaction.' : 'Plan markdown must be a non-empty string.'
+  }
+  if (Buffer.byteLength(markdown, 'utf8') > PLAN_MARKDOWN_MAX_BYTES) {
+    return `Plan markdown exceeds maximum size of ${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes.`
+  }
+  return undefined
 }
 
 /** Validate, redact, and enforce size bounds on plan draft `title` and `markdown`. */
@@ -231,38 +187,11 @@ export function validateAndRedactPlanDraft(
   redact: (text: string) => string,
 ): { ok: true; title: string; markdown: string } | { ok: false; message: string } {
   const trimmedTitle = typeof rawTitle === 'string' ? rawTitle.trim() : ''
-  if (trimmedTitle.length === 0 || trimmedTitle.length > PLAN_TITLE_MAX_CHARS) {
-    return {
-      ok: false,
-      message: `Plan title must be a non-empty string within ${PLAN_TITLE_MAX_CHARS} characters.`,
-    }
-  }
   const rawMd = typeof rawMarkdown === 'string' ? rawMarkdown : ''
-  if (rawMd.trim().length === 0) {
-    return { ok: false, message: 'Plan markdown must be a non-empty string.' }
-  }
-  if (Buffer.byteLength(rawMd, 'utf8') > PLAN_MARKDOWN_MAX_BYTES) {
-    return {
-      ok: false,
-      message: `Plan markdown exceeds maximum size of ${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes.`,
-    }
-  }
+  const preErr = checkDraftBounds(trimmedTitle, rawMd, false)
+  if (preErr !== undefined) return { ok: false, message: preErr }
   const title = redact(trimmedTitle).trim()
-  if (title.length === 0 || title.length > PLAN_TITLE_MAX_CHARS) {
-    return {
-      ok: false,
-      message: `Plan title after redaction must be 1-${PLAN_TITLE_MAX_CHARS} characters.`,
-    }
-  }
   const markdown = redact(rawMd)
-  if (markdown.trim().length === 0) {
-    return { ok: false, message: 'Plan markdown cannot be empty after redaction.' }
-  }
-  if (Buffer.byteLength(markdown, 'utf8') > PLAN_MARKDOWN_MAX_BYTES) {
-    return {
-      ok: false,
-      message: `Plan markdown exceeds maximum size of ${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes.`,
-    }
-  }
-  return { ok: true, title, markdown }
+  const postErr = checkDraftBounds(title, markdown, true)
+  return postErr !== undefined ? { ok: false, message: postErr } : { ok: true, title, markdown }
 }

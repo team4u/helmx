@@ -12,14 +12,8 @@ export const BTW_COPY = {
   dismissBtn: { en: 'Discard', 'zh-CN': '销毁' },
   joinBtn: { en: 'Send to main', 'zh-CN': '回灌主对话' },
   joinPopoverTitle: { en: 'Send to main conversation', 'zh-CN': '回灌到主对话' },
-  joinPopoverSubtitle: {
-    en: 'Uncheck points you want to omit, or add a brief note.',
-    'zh-CN': '取消勾选不需要的要点，或补充一句说明后发回主对话。',
-  },
-  joinPopoverPlainSubtitle: {
-    en: 'Delivers the latest settled reply back to the main conversation.',
-    'zh-CN': '将最近一条已完成的旁问回复发送回主对话。',
-  },
+  joinPopoverSubtitle: { en: 'Uncheck points you want to omit, or add a brief note.', 'zh-CN': '取消勾选不需要的要点，或补充一句说明后发回主对话。' },
+  joinPopoverPlainSubtitle: { en: 'Delivers the latest settled reply back to the main conversation.', 'zh-CN': '将最近一条已完成的旁问回复发送回主对话。' },
   joinChecklistHeading: { en: 'Points to include', 'zh-CN': '包含要点' },
   joinSelectNoneHint: { en: 'Select at least one point to send.', 'zh-CN': '请至少勾选一条要点。' },
   joinNotePlaceholder: { en: 'Optional note for main conversation…', 'zh-CN': '可选附注（将置顶发给主对话）…' },
@@ -50,19 +44,15 @@ export const resolveBtwCopy = (text: LocalizedText, locale: HelmxLocale = DEFAUL
 
 export function btwTrayOpenAria(question: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   const clean = question.replace(/\s+/g, ' ').trim()
-  return locale === 'zh-CN'
-    ? clean !== '' ? `打开旁问：${clean}` : '打开临时旁问'
-    : clean !== '' ? `Open side thread: ${clean}` : 'Open temporary side thread'
+  return locale === 'zh-CN' ? (clean ? `打开旁问：${clean}` : '打开临时旁问') : (clean ? `Open side thread: ${clean}` : 'Open temporary side thread')
 }
 
-export function btwJoinSelectedCountLabel(count: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  return locale === 'zh-CN' ? `${count} 条要点` : `${count} ${count === 1 ? 'point' : 'points'}`
-}
+export const btwJoinSelectedCountLabel = (count: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  locale === 'zh-CN' ? `${count} 条要点` : `${count} ${count === 1 ? 'point' : 'points'}`
 
 export function btwJoinToggleAria(fromProfileId: string | undefined, open: boolean, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   const subject = fromProfileId ? `@${fromProfileId}` : resolveLocalizedText(BTW_COPY.joinCardTitle, locale)
-  if (locale === 'zh-CN') return open ? `收起旁问回灌 · ${subject}` : `展开旁问回灌 · ${subject}`
-  return open ? `Collapse peer assist from ${subject}` : `Expand peer assist from ${subject}`
+  return locale === 'zh-CN' ? `${open ? '收起' : '展开'}旁问回灌 · ${subject}` : `${open ? 'Collapse' : 'Expand'} peer assist from ${subject}`
 }
 
 export type BtwActionVerb = 'ask' | 'stop' | 'dismiss' | 'keep' | 'join'
@@ -75,10 +65,5 @@ const ACTION_FAIL_PREFIX: Readonly<Record<BtwActionVerb, LocalizedText>> = {
   join: { en: 'Failed to send /btw to main chat: ', 'zh-CN': '回灌 /btw 至主对话失败：' },
 }
 
-export function btwActionFailedNotice(
-  verb: BtwActionVerb,
-  message: string,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  return `${resolveLocalizedText(ACTION_FAIL_PREFIX[verb], locale)}${message}`
-}
+export const btwActionFailedNotice = (verb: BtwActionVerb, message: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  `${resolveLocalizedText(ACTION_FAIL_PREFIX[verb], locale)}${message}`
