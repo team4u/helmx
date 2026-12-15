@@ -2,6 +2,8 @@
  * generative-ui 技能与 JSON Render 文档示例的真实校验器契约测试：
  * `SKILL.md`、`references/*.md` 与 `docs/plugins/json-render.md` 中每个 ```ui 块都必须通过
  * `validateSpec`（与 Web 渲染 / `validate_spec` 动作同一份校验器），且文档覆盖全部已注册组件。
+ * 引用了 `helmx:action` 的示例另经**真实 Hub 动作目录**校验（零 mock）：动作必须已注册、非 internal，
+ * 根 `refresh` 指向的动作必须由服务端声明 `readOnly: true`。
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -9,6 +11,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { SPEC_COMPONENT_NAMES, SPEC_LIMITS, validateSpec } from '../src/json-render/spec-contract.js'
+import { openHelmxApp } from './helpers/hub-app-harness.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const read = (rel: string): string => readFileSync(resolve(here, '../../..', rel), 'utf8')
@@ -24,8 +27,6 @@ const DOC_SOURCES: ReadonlyArray<{ label: string; rel: string }> = [
   { label: 'docs/plugins/json-render.md', rel: 'docs/plugins/json-render.md' },
 ]
 
-/** 示例里引用的插件动作（`builtin:nodes:list` 为文档示例占位，限定名格式 `pluginId:actionId`）；校验器据此不误报 `path_not_found`。 */
-const KNOWN_ACTIONS = new Set(['builtin:nodes:list'])
 
 interface UiBlock { label: string; index: number; text: string; spec: unknown }
 
@@ -46,11 +47,14 @@ test('文档与技能中存在可校验的 ```ui 示例块', () => {
   assert.ok(allBlocks.length >= 10, `expected at least 10 ui example blocks, got ${allBlocks.length}`)
 })
 
+// 纯校验器不知道运行时动作目录：`path_not_found`（动作未注册）由下方真实目录用例负责，这里只看结构诊断。
+const STRUCTURAL = (issue: { code: string }): boolean => issue.code !== 'path_not_found'
+
 test('每个 ```ui 示例都通过真实 validateSpec（零 error 级诊断）', () => {
   const failures: string[] = []
   for (const block of allBlocks) {
-    const result = validateSpec(block.spec, { knownActions: KNOWN_ACTIONS })
-    const errors = result.issues.filter((issue) => issue.severity === 'error')
+    const result = validateSpec(block.spec)
+    const errors = result.issues.filter((issue) => issue.severity === 'error' && STRUCTURAL(issue))
     if (!result.ok || errors.length > 0) {
       failures.push(`${block.label} #${block.index}: ${errors.map((e) => `${e.code}@${e.path || '/'} ${e.message}`).join('; ')}`)
     }
@@ -62,8 +66,8 @@ test('示例中的 ```ui 块 JSON 可解析且非警告级诊断为零', () => {
   // JSON.parse 已在提取阶段执行；这里保证 warning 也为零，避免文档示例带着「未知属性」类提示。
   const warnings: string[] = []
   for (const block of allBlocks) {
-    const result = validateSpec(block.spec, { knownActions: KNOWN_ACTIONS })
-    for (const issue of result.issues.filter((i) => i.severity === 'warning')) {
+    const result = validateSpec(block.spec)
+    for (const issue of result.issues.filter((i) => i.severity === 'warning' && STRUCTURAL(i))) {
       warnings.push(`${block.label} #${block.index}: ${issue.code}@${issue.path || '/'} ${issue.message}`)
     }
   }
@@ -101,4 +105,44 @@ test('components.md 写明的限额与校验器常量一致', () => {
   const skill = read(`${SKILL_DIR}/SKILL.md`)
   assert.ok(!skill.includes('21 '), 'SKILL.md must not advertise the retired 21-primitive count')
   assert.ok(skill.includes('validate_spec'), 'SKILL.md must document validate_spec')
+})
+
+/** 收集示例中所有 `helmx:action` 引用（含根 `refresh`），形如 `pluginId:actionId`。 */
+function collectActionRefs(spec: unknown): Array<{ qualified: string; viaRefresh: boolean }> {
+  const out: Array<{ qualified: string; viaRefresh: boolean }> = []
+  const visit = (node: unknown, viaRefresh = false): void => {
+    if (node === null || typeof node !== 'object') return
+    if (Array.isArray(node)) { for (const item of node) visit(item, false); return }
+    const rec = node as Record<string, unknown>
+    if (rec['type'] === 'helmx:action' && typeof rec['actionId'] === 'string') {
+      const pluginId = typeof rec['pluginId'] === 'string' ? rec['pluginId'] : ''
+      if (pluginId !== '') out.push({ qualified: `${pluginId}:${rec['actionId']}`, viaRefresh })
+    }
+    for (const [key, value] of Object.entries(rec)) visit(value, key === 'refresh')
+  }
+  visit(spec)
+  return out
+}
+
+test('示例引用的 helmx:action 全部存在于真实动作目录，根 refresh 指向的动作由服务端声明 readOnly', async (t) => {
+  const app = await openHelmxApp({ t, prefix: 'helmx-jr-examples-' })
+  const manifests = app.kernel.plugins.listActions()
+  const known = new Set(manifests.map((m) => `${m.pluginId}:${m.id}`))
+  const forbidden = new Set(manifests.filter((m) => m.visibility === 'internal').map((m) => `${m.pluginId}:${m.id}`))
+  const readOnly = new Set(manifests.filter((m) => m.readOnly === true).map((m) => `${m.pluginId}:${m.id}`))
+
+  const problems: string[] = []
+  let referenced = 0
+  for (const block of allBlocks) {
+    // 与 validate_spec 动作 handler 相同的目录来源，保证示例在真实运行时也零 issue。
+    const result = validateSpec(block.spec, { knownActions: known, forbiddenActions: forbidden })
+    for (const issue of result.issues) problems.push(`${block.label} #${block.index}: ${issue.code}@${issue.path || '/'} ${issue.message}`)
+    for (const ref of collectActionRefs(block.spec)) {
+      referenced += 1
+      if (!known.has(ref.qualified)) problems.push(`${block.label} #${block.index}: ${ref.qualified} is not registered`)
+      if (ref.viaRefresh && !readOnly.has(ref.qualified)) problems.push(`${block.label} #${block.index}: refresh target ${ref.qualified} is not declared readOnly`)
+    }
+  }
+  assert.ok(referenced >= 2, `examples must reference real actions, got ${referenced}`)
+  assert.deepEqual(problems, [], `examples must validate against the live action catalog:\n${problems.join('\n')}`)
 })

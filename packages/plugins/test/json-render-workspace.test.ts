@@ -47,6 +47,18 @@ const { JsonRenderWorkbenchPanel } = (await import(pathToFileURL(modPath).href))
 }
 
 // Tree shorthand form: props sit inline on the node (not nested under a `props` key).
+test('workbench panel and chat entry compile inside the plugin containment boundary (production client bundle)', async (t) => {
+  // The host compiles every declared client module through the same containment plugin; a `../` escape
+  // or an undeclared npm import would take the whole plugin offline at runtime, so pin it here.
+  const cacheDir2 = mkdtempSync(join(tmpdir(), 'helmx-jr-workspace-contain-'))
+  t.onTestFinished(() => { rmSync(cacheDir2, { recursive: true, force: true }) })
+  const { compilePluginClientModule } = await import('@helmx/plugin-build')
+  for (const entry of ['index.tsx', 'workspace/workbench.tsx']) {
+    const built = await compilePluginClientModule('builtin:json-render', clientRoot, entry, cacheDir2)
+    assert.ok(built.code.length > 0, `${entry} compiles into a non-empty bundle`)
+  }
+})
+
 const cardCode = JSON.stringify({
   component: 'Stack', title: 'Budget card',
   state: { env: 'dev', retries: 1 },

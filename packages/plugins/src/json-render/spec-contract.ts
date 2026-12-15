@@ -276,11 +276,13 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
     children: 'optional',
   },
   TextInput: {
-    category: 'form', description: 'Single-line text / number / password input (inputType).',
+    category: 'form', description: 'Single-line text / number input; passwords are declared with secret:true (inputType is text|number only).',
     props: {
       label: STRING_OR_EXPR, placeholder: STRING, value: EXPR, secret: { kind: 'boolean' }, bind: STRING,
       // `inputType` 而非 `type`：树状简写里 `type` 是组件名别名（normalize 剥离），不能复用为输入类型。
-      inputType: { kind: 'string', enum: ['text', 'number', 'password'] },
+      // 闭集仅 text|number：密码输入统一用 secret:true（渲染为 password 样式且值不进 bind/通知/结果）；
+      // `inputType:'password'` 不是合法值——若放行会按明文 text 渲染。
+      inputType: { kind: 'string', enum: ['text', 'number'] },
       min: NUMBER_OR_EXPR, max: NUMBER_OR_EXPR, step: { kind: 'number', exclusiveMin: 0 }, unit: STRING, integer: { kind: 'boolean' },
       action: ACTION, disabled: BOOL_OR_EXPR, readOnly: BOOL_OR_EXPR,
     },
@@ -428,6 +430,8 @@ export type SpecIssueCode =
   | 'invalid_action'
   | 'invalid_action_type'
   | 'action_not_read_only'
+  /** 输入类型不受支持（如 `inputType:'password'`）：渲染期必须局部降级，绝不回退为明文输入框。 */
+  | 'unsafe_input_type'
   | 'dangerous_input'
   | 'invalid_bind_key'
   | 'invalid_state_key'
@@ -633,6 +637,14 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${concrete.filter((k) => k !== 'condition' && k !== 'computed').join('|') || 'any'} but received ${actual}`, severity: 'error' })
   }
   if (rule.enum && actual === 'string' && !rule.enum.includes(value as string)) {
+    // 输入类型不受支持（含 password）：用专用 code 使其在渲染期局部降级而非软性回退——
+    // 否则未知类型可能被实现当作明文 text 渲染（AGENTS §3 反例）。密码统一 secret:true。
+    if (component === 'TextInput' && path.endsWith('/inputType')) {
+      const hint = value === 'password'
+        ? '; declare passwords with "secret": true (the value never enters bind, notifications or results)'
+        : ''
+      return ctx.report({ path, code: 'unsafe_input_type', message: `Unsupported input type "${value}" (expected ${rule.enum.join('|')})${hint}`, severity: 'error' })
+    }
     return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}`, severity: 'error' })
   }
   if (actual === 'number') {
@@ -1042,7 +1054,14 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
           return null
         }
         visiting.add(id)
-        const node: Record<string, unknown> = { ...(asRecord(elem['props']) ?? {}), component: elem['component'] ?? elem['type'] }
+        const flatProps = { ...(asRecord(elem['props']) ?? {}) }
+        // 扁平形态里组件名在 element.type，`props.type` 是真实属性：对 TextInput 按 inputType 同规则诊断，
+        // 避免与树状形态（type 为组件名别名）语义分叉；password 仍需 secret:true。
+        if ((typeof elem['component'] === 'string' ? elem['component'] : elem['type']) === 'TextInput' && flatProps['type'] !== undefined && flatProps['inputType'] === undefined) {
+          flatProps['inputType'] = flatProps['type']
+          delete flatProps['type']
+        }
+        const node: Record<string, unknown> = { ...flatProps, component: elem['component'] ?? elem['type'] }
         const childIds = Array.isArray(elem['children']) ? elem['children'] : elem['children'] !== undefined ? [elem['children']] : []
         const built = checkNode(ctx, node, path, depth, undefined)
         if (built && childIds.length > 0) {
