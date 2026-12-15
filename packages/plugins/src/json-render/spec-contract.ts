@@ -591,12 +591,14 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
   const kinds = Array.isArray(rule.kind) ? rule.kind : [rule.kind]
   if (kinds.includes('unknown')) return true
   if (value === undefined) return true
-  // `expr` 允许任意非字符串字面量（运行时求值结果可为任意类型）；字符串仍按其它 kind 校验，纯表达式已在上方放行。
-  if (kinds.includes('expr') && typeof value !== 'string') return true
+  // `expr` 只放行表达式字符串（上方已返回）；其余 kind 仍逐项校验字面量形状（如 ['array','expr'] 拒绝 42）。
+  // 仅当契约只声明 `expr`（无其它 kind）时，运行时求值结果可为任意类型，字面量形状不再约束。
+  const concrete = kinds.filter((k) => k !== 'expr')
+  if (concrete.length === 0) return true
 
   const typeOf = (v: unknown): string => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v)
   const actual = typeOf(value)
-  const ok = kinds.some((k): boolean => {
+  const ok = concrete.some((k): boolean => {
     if (k === 'condition') return checkConditionShape(value)
     if (k === 'computed') return checkComputedShape(value)
     if (k === 'number') return actual === 'number' && Number.isFinite(value as number)
@@ -609,7 +611,7 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     return false
   })
   if (!ok) {
-    return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${kinds.filter((k) => k !== 'expr' && k !== 'condition' && k !== 'computed').join('|') || 'any'} but received ${actual}`, severity: 'error' })
+    return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${concrete.filter((k) => k !== 'condition' && k !== 'computed').join('|') || 'any'} but received ${actual}`, severity: 'error' })
   }
   if (rule.enum && actual === 'string' && !rule.enum.includes(value as string)) {
     return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}`, severity: 'error' })

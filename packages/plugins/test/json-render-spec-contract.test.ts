@@ -363,6 +363,37 @@ test('根作用域与刷新契约：result 为 $result 初值（安全键）、r
   assert.ok(forbidden.issues.some((i) => i.code === 'dangerous_input' && i.path === '/refresh/actionId'))
 })
 
+test("['array','expr'] 等混合 kind 的字面量形状仍被校验（expr 只放行表达式字符串）；纯 ['expr'] 属性接受任意字面量", () => {
+  // @contractcheck #97 回归：expr 短路不得让这些从 error 变静默通过
+  for (const [spec, path] of [
+    [{ component: 'Table', rows: 42, columns: [{ key: 'a' }] }, '/rows'],
+    [{ component: 'Tabs', tabs: false }, '/tabs'],
+    [{ component: 'LineChart', data: [{ x: 1 }], x: 'x', series: 7 }, '/series'],
+    [{ component: 'BarChart', data: 42, x: 'x' }, '/data'],
+    [{ component: 'Select', options: 1 }, '/options'],
+    [{ component: 'KeyValueList', items: 'not-array' }, '/items'],
+    [{ component: 'Stack', children: 'text' }, undefined],
+  ] as const) {
+    const r = validateSpec(spec)
+    if (path === undefined) continue
+    assert.equal(r.ok, false, JSON.stringify(spec))
+    assert.ok(r.issues.some((i) => i.code === 'invalid_prop_type' && i.path === path), `${JSON.stringify(spec)} → ${JSON.stringify(r.issues)}`)
+  }
+  // 表达式字符串照常放行
+  for (const spec of [
+    { component: 'Table', rows: '{$data.rows}', columns: [{ key: 'a' }] },
+    { component: 'Tabs', tabs: '{$data.tabs}' },
+    { component: 'Select', options: '{$data.options}', value: '{$state.mode}' },
+  ]) assert.equal(validateSpec(spec).ok, true, JSON.stringify(spec))
+  // 纯 ['expr'] 属性：运行时求值结果任意类型，字面量形状不约束
+  for (const spec of [
+    { component: 'Select', options: [{ label: 'A', value: 'a' }], value: 42 },
+    { component: 'TextInput', value: true },
+    { component: 'SchemaForm', schema: { type: 'object', properties: { a: { type: 'string' } } }, initialValues: { a: 1 } },
+    { component: 'Table', rows: [{ a: 1 }], selectedKeys: 3 },
+  ]) assert.equal(validateSpec(spec).ok, true, JSON.stringify(spec))
+})
+
 test('枚举/作用域/状态键/导出格式单一真源：spec-contract 仅再导出 data-contract，不复制', () => {
   assert.equal(SPEC_FORMATS, SPEC_VALUE_FORMATS)
   assert.equal(SPEC_SCOPE_ROOTS, dataContract.SCOPE_ROOTS)
