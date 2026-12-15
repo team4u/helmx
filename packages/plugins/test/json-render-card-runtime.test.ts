@@ -608,6 +608,21 @@ test('spec-action: data:export 解析（data 求值含计算表达式、format �
   }
   const zh = resolveSpecAction({ type: 'data:export', data: '{$data.rows}', format: 'pdf' }, scope, undefined, 'zh-CN')
   if (zh.kind === 'invalid') assert.match(zh.message, /format 无效/)
+  // secret 标记在所有指令类型上透传，供运行时统一拒绝非 helmx:action 的 secret（#73）
+  for (const [raw, kind] of [
+    [{ type: 'helmx:action', actionId: 'q', secret: true }, 'action'],
+    [{ type: 'helmx:send', text: 'x', secret: true }, 'send'],
+    [{ type: 'helmx:open', target: 'conversation:1', secret: true }, 'open'],
+    [{ type: 'state:set', key: 'k', value: 1, secret: true }, 'state:set'],
+    [{ type: 'state:reset', secret: true }, 'state:reset'],
+    [{ type: 'data:export', data: [1], format: 'csv', secret: true }, 'export'],
+  ] as const) {
+    const r = resolveSpecAction(raw as Record<string, unknown>, scope, 19)
+    assert.equal(r.kind, kind, JSON.stringify(raw))
+    if (r.kind !== 'invalid') assert.equal(r.secret, true, `${kind} 应透传 secret 标记`)
+  }
+  // 未声明 secret 的指令不带该字段（既有契约形状不变）
+  assert.equal('secret' in (resolveSpecAction({ type: 'state:set', key: 'k', value: 1 }, {}) as Record<string, unknown>), false)
 })
 
 test('运行时：data:export 用户点击后客户端序列化下载，不触发宿主调用、不写 $state/$result，通知含文件名与行数', async (t) => {
@@ -698,4 +713,53 @@ test('运行时：data:export 预算超限（ExportError）转为原位错误与
   assert.equal(h.actions.length, 0)
   // 失败结果由 runActionAsync 以 { ok:false, error } 返回并记入 actionError（原语原位渲染）；通知不含 payload。
   assert.equal(JSON.stringify(h.notices).includes(cell), false)
+})
+
+test('运行时（#73）：声明 secret:true 的 helmx:send 严格拒绝不执行，通知不回显；非 secret send 正常', async (t) => {
+  const h = mount(t)
+  await h.render(JSON.stringify({
+    component: 'Stack',
+    children: [
+      { component: 'Button', label: 'Secret Send', action: { type: 'helmx:send', text: 'static-secret-payload', secret: true } },
+      { component: 'Button', label: 'Secret Send Target', action: { type: 'helmx:send', target: 'conversation:7', text: 'x', secret: true } },
+      { component: 'Button', label: 'Secret Export', action: { type: 'data:export', data: [1], format: 'csv', secret: true } },
+      { component: 'Button', label: 'Secret State', action: { type: 'state:set', key: 'k', value: 'v', secret: true } },
+      { component: 'Button', label: 'Plain Send', action: { type: 'helmx:send', text: 'plain' } },
+    ],
+  }))
+  for (const label of ['Secret Send', 'Secret Send Target', 'Secret Export', 'Secret State']) await click(btn(h.container, label)!)
+  await flush()
+  assert.equal(h.inputs.length, 0, 'secret send 不得执行')
+  assert.equal(h.actions.length, 0)
+  assert.equal(JSON.stringify(h.notices).includes('static-secret-payload'), false, '拒绝通知不得回显 secret 文本')
+  const refusals = h.notices.filter((n) => /Refused: a secret value can only be submitted through helmx:action/.test(n.message))
+  assert.equal(refusals.length, 4, 'send / export / state:set 一律拒绝')
+  assert.ok(refusals.some((n) => /helmx:send/.test(n.message)) && refusals.some((n) => /export/.test(n.message)) && refusals.some((n) => /state:set/.test(n.message)))
+  await click(btn(h.container, 'Plain Send')!)
+  await flush()
+  assert.equal(h.inputs.length, 1)
+  assert.equal(h.inputs[0]!.text, 'plain')
+})
+
+test('运行时（#73）：secret 的 helmx:action 失败后 retryAction 不重放旧作用域（须由控件以当前值显式重新提交）', async (t) => {
+  // 通过已编译模块直接验证：用一个读取 ctx.actionError/retryAction 的探针不可行（注册表归 @controls），
+  // 因此用 runActionAsync 返回值 + 通知 + 调用次数断言运行时契约。
+  const h = mount(t)
+  await h.render(JSON.stringify({
+    component: 'Stack',
+    children: [{ component: 'TextInput', label: 'Token', secret: true, value: '', action: { type: 'helmx:action', actionId: 'save', input: { token: '{$value}' } } }],
+  }))
+  const input = h.container.querySelector('input') as HTMLInputElement
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  React.act(() => { setter.call(input, 'sk-live-777'); input.dispatchEvent(new Event('input', { bubbles: true })) })
+  await click(btn(h.container, 'Submit')!)
+  assert.equal(h.actions.length, 1, 'secret 经 helmx:action 正常发送一次')
+  await React.act(async () => { h.actions[0]!.deferred.reject(new Error('input.token: "sk-live-777" is invalid')) })
+  await flush()
+  assert.equal(h.actions.length, 1, '失败后运行时不得自动重试')
+  assert.equal(JSON.stringify(h.notices).includes('sk-live-777'), false)
+  assert.equal((h.container.textContent ?? '').includes('sk-live-777'), false, '原位错误不得回显 secret')
+  // 再次点击 = 控件以当前值显式重新提交（允许），且是新的一次调用
+  await click(btn(h.container, 'Submit')!)
+  assert.equal(h.actions.length, 2)
 })
