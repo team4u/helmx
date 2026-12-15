@@ -34,6 +34,7 @@ const parseSpecOptions = (raw: unknown): Array<{ label: string; value: string }>
   Array.isArray(raw) ? (raw as Array<Record<string, unknown>>).map((o) => ({ label: str(o['label']), value: str(o['value']) })) : []
 
 function useActionConfirm(ctx: SpecRenderContext, node: NormalizedSpecNode, fallbackTitle: string) {
+  // `confirm` is declared on the descriptor (node.props), not only on the action directive (#292).
   const confirm = resolveDangerConfirm({ variant: node.props['variant'], action: node.props['action'], label: propStr(node, ctx, 'label'), confirm: node.props['confirm'] }, fallbackTitle)
   const [open, setOpen] = useState(false)
   const pendingConfirmRef = useRef<(() => void) | undefined>(undefined)

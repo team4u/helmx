@@ -743,4 +743,42 @@ test('Table 展开区纯展示：展开子树内的动作按钮一律禁用，�
   assert.equal(h.dispatched.length, 0, 'a disabled expansion-area action never dispatches')
 })
 
+test('描述符层 confirm 门控（#292）：无 variant:danger 时 Button/ActionBar 仅靠顶层 confirm 也弹确认框', (t) => {
+  const h = mount(t, {
+    component: 'Stack', direction: 'horizontal', children: [
+      // No `variant: 'danger'` at all — the user-declared descriptor-level `confirm` is the only gate.
+      { component: 'Button', label: 'Publish', confirm: 'Publish to production?', action: { type: 'helmx:send', text: 'publish' } },
+      { component: 'ActionBar', actions: [
+        { label: 'Purge Cache', confirm: 'Purge the whole cache?', action: { type: 'helmx:send', text: 'purge' } },
+        // An explicit `confirm: false` turns the gate off even for a danger variant.
+        { label: 'Force', variant: 'danger', confirm: false, action: { type: 'helmx:send', text: 'force' } },
+      ] },
+    ],
+  })
+
+  // Button: the declared copy is shown, cancel dispatches nothing, confirm dispatches.
+  React.act(() => buttonByText(h.container, 'Publish').click())
+  assert.match(document.body.textContent ?? '', /Publish to production\?/, 'the descriptor-level copy is the dialog description')
+  assert.equal(h.dispatched.length, 0, 'nothing dispatches before confirmation')
+  const cancel = document.body.querySelector('[role="alertdialog"] button.btn-ghost') as HTMLButtonElement | null
+  assert.ok(cancel !== null)
+  React.act(() => cancel.click())
+  assert.equal(h.dispatched.length, 0, 'cancel dispatches nothing')
+  React.act(() => buttonByText(h.container, 'Publish').click())
+  clickConfirm(h.container)
+  assert.equal(h.dispatched.length, 1, 'confirm dispatches')
+
+  // ActionBar item: same gate via `actions[].confirm`.
+  React.act(() => buttonByText(h.container, 'Purge Cache').click())
+  assert.match(document.body.textContent ?? '', /Purge the whole cache\?/)
+  assert.equal(h.dispatched.length, 1)
+  clickConfirm(h.container)
+  assert.equal(h.dispatched.length, 2)
+
+  // `confirm: false` on a danger variant dispatches immediately with no dialog.
+  React.act(() => buttonByText(h.container, 'Force').click())
+  assert.equal(h.dispatched.length, 3, 'confirm:false disables the gate even for variant:danger')
+  assert.equal(document.body.querySelector('[role="alertdialog"]') === null, true, 'no dialog for confirm:false')
+})
+
 test('tearDown: happy-dom reset', () => { resetHappyDom() })
