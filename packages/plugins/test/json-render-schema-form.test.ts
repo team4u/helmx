@@ -229,8 +229,14 @@ test('SchemaForm: validation blocks invalid submit, highlights errors, and dispa
 
 test('SchemaForm: invalid / non-object / empty-field schemas render explicit error callout (en & zh-CN) and stay hook-safe on dynamic load', (t) => {
   const { container, root } = mountRoot(t)
+  // A missing `schema` is a contract-level `required_prop_missing` (#283): the root degrades as a whole before the
+  // component's own diagnostic can render. Structurally invalid (present but wrong-typed / empty) schemas still reach
+  // SchemaForm, which explains the problem in place with its own copy.
+  // An *absent* schema is `required_prop_missing` (whole-card degradation); a present-but-wrong value such as
+  // `null` is `invalid_prop_type`, which #283 leaves to the component's own diagnostic.
+  const absent = normalizeSpec({ component: 'SchemaForm' })
+  assert.ok(absent.degraded && /requires "schema"/.test(String(absent.root?.props['reason'])), 'contract degrades a SchemaForm without a schema')
   const badSpecs: Array<[unknown, RegExp, RegExp]> = [
-    [undefined, /type: &quot;object&quot;/, /type 必须为 &quot;object&quot;/],
     [null, /type: &quot;object&quot;/, /type 必须为 &quot;object&quot;/],
     [{ type: 'array', items: { type: 'string' } }, /type: &quot;object&quot;/, /type 必须为 &quot;object&quot;/],
     [{ type: 'object' }, /no supported fields/, /未在 properties 中声明任何受支持字段/],

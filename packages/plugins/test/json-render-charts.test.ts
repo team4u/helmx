@@ -479,8 +479,10 @@ test('Trend: 涨跌与 invert 语义、auto/显式 tone、基线为零显示绝�
   assert.ok(container.querySelector('.badge') === null)
   assert.match(container.textContent ?? '', /flat/)
 
-  renderChart(root, 'TrendImpl', {}, makeCtx())
-  assert.match(container.textContent ?? '', /Chart field "value" is required/)
+  // Missing required props are a contract-level error (#283): the root degrades as a whole instead of reaching the
+  // component's own diagnostic, so assert the degraded card rather than rendering the impl.
+  const missing = normalizeSpec({ component: 'Trend' })
+  assert.ok(missing.degraded && /requires "value"/.test(missing.root?.props['reason'] as string), 'contract degrades a Trend without required props')
   renderChart(root, 'TrendImpl', { value: 3, baseline: 2, tone: 'muted' }, makeCtx())
   assert.match(container.textContent ?? '', /tone must be one of auto\|accent\|ok\|warn\|err/, 'CHART_TONE closed set matches spec-contract (no muted)')
   assert.ok(container.querySelector('.badge.badge-accent') !== null, 'unknown tone falls back to accent while the diagnostic names the closed set')
