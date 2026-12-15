@@ -76,6 +76,32 @@ test('局部降级：无效子树变 __degraded__ 并保留有效兄弟，诊断
   assert.match(String(zh.root!.children[0]!.props['reason']), /危险输入已阻断/)
 })
 
+test('根 data/state/result/refresh 永不泄漏进根组件 props（#119-1）；根级未声明作用域引用保持 warning 不局部降级', async (t) => {
+  useTempDir(t, 'helmx-jr-normalize-')
+  const { normalizeSpec } = await loadNormalize()
+
+  const res = normalizeSpec({
+    component: 'Card', title: 'T', data: { rows: [1] }, state: { mode: 'a' },
+    result: { jobs: { total: 3 } },
+    refresh: { type: 'helmx:action', pluginId: 'p', actionId: 'q', resultKey: 'jobs' },
+    children: [{ component: 'Text', text: '{$result.jobs.total}' }, { component: 'Text', text: '{$data.rows.length}' }],
+  })
+  assert.equal(res.degraded, false)
+  assert.deepEqual(res.root!.props, { title: 'T' }, JSON.stringify(res.root!.props))
+  assert.equal(res.issues.some((i) => i.code === 'unknown_prop'), false)
+  assert.equal(res.issues.some((i) => i.code === 'scope_not_declared'), false)
+
+  // 组件契约显式声明的同名属性（如图表 data）不是根作用域源，必须保留
+  const chart = normalizeSpec({ component: 'LineChart', data: [{ x: 1, y: 2 }], x: 'x', series: [{ field: 'y' }] })
+  assert.deepEqual(chart.root!.props['data'], [{ x: 1, y: 2 }])
+
+  // #119-2 裁决：根未声明 $data 的 send.text 模板 → warning（运行时点击时硬拒不提交），不局部降级按钮
+  const send = normalizeSpec({ component: 'Stack', children: [{ component: 'Button', label: 'go', action: { type: 'helmx:send', text: '{$data.missing}' } }] })
+  assert.equal(send.degraded, false)
+  assert.equal(send.root!.children[0]!.component, 'Button', '按钮保留，交运行时拒绝提交')
+  assert.ok(send.issues.some((i) => i.code === 'scope_not_declared' && i.path === '/children/0/action/text' && i.severity === 'warning'))
+})
+
 test('根级与预算级错误整卡降级；扁平循环/重复引用在原位局部降级', async (t) => {
   useTempDir(t, 'helmx-jr-normalize-')
   const { normalizeSpec } = await loadNormalize()

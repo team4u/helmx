@@ -6,7 +6,13 @@
  */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import { jrCopy, jrTr } from './copy.ts'
-import { SPEC_LIMITS, isFlatSpec as contractIsFlatSpec, validateSpec, type SpecIssue, type ValidateSpecOptions } from '../spec-contract.js'
+import {
+  SPEC_COMPONENTS, SPEC_LIMITS, SPEC_ROOT_REFRESH_KEYS, SPEC_ROOT_SCOPE_KEYS,
+  isFlatSpec as contractIsFlatSpec, validateSpec, type SpecIssue, type ValidateSpecOptions,
+} from '../spec-contract.js'
+
+/** 根级作用域源与刷新声明：由运行时直接从 spec 根读取，永不作为组件 props 下传（#119）。 */
+const ROOT_ONLY_KEYS: ReadonlySet<string> = new Set([...SPEC_ROOT_SCOPE_KEYS, ...SPEC_ROOT_REFRESH_KEYS])
 
 export { isFlatSpec } from '../spec-contract.js'
 export const MAX_SPEC_DEPTH: number = SPEC_LIMITS.maxDepth
@@ -109,9 +115,11 @@ function buildTree(node: Record<string, unknown>, issues: SpecIssue[], locale: H
   const component = readComponentName(node)
   if (!component) return isRoot ? null : null
   const props: Record<string, unknown> = {}
+  // 组件契约显式声明的同名属性（如图表 data）是组件 prop，不是根作用域源；仅未声明者才按根键剥离。
+  const rootContract = isRoot && Object.hasOwn(SPEC_COMPONENTS, component) ? SPEC_COMPONENTS[component] : undefined
   for (const [k, v] of Object.entries(node)) {
     if (k === 'component' || k === 'type' || k === 'children') continue
-    if (isRoot && (k === 'data' || k === 'state')) continue
+    if (isRoot && ROOT_ONLY_KEYS.has(k) && !(rootContract && Object.hasOwn(rootContract.props, k))) continue
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
     props[k] = v
   }

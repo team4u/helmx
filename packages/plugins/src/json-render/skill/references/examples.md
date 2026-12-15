@@ -102,7 +102,7 @@ Every example below passes `builtin:json-render.validate_spec`. Replace data wit
       "columns": [
         { "key": "nodeId", "label": "Node", "monospace": true },
         { "key": "status", "label": "Status", "badge": true },
-        { "key": "diskFreeGb", "label": "Disk free", "format": "number", "unit": "GB" }
+        { "key": "diskFreeGb", "label": "Disk free", "format": "number", "suffix": " GB" }
       ] }
   ]
 }
@@ -199,5 +199,81 @@ The table reads `$result.nodes`, which is seeded from `result` with the initial 
     "card": { "type": "Card", "props": { "title": "Flat spec" }, "children": ["metric"] },
     "metric": { "type": "MetricCard", "props": { "label": "Total", "value": "{$data.total}", "tone": "ok" } }
   }
+}
+```
+
+## 10. Component gallery (every classic primitive in one card)
+
+```ui
+{
+  "component": "Card",
+  "title": "Release checklist",
+  "subtitle": "One of each layout, form and display primitive",
+  "state": { "notify": true, "tags": ["docs"], "note": "" },
+  "children": [
+    { "component": "Callout", "tone": "info", "title": "How to read this", "text": "Steps track the pipeline; tags and the note are bound card state." },
+    { "component": "Steps", "items": [
+      { "title": "Build", "detail": "Typecheck + bundle", "status": "done" },
+      { "title": "Unit tests", "status": "running" },
+      { "title": "Publish", "status": "pending" }
+    ] },
+    { "component": "Tabs", "tabs": [
+      { "id": "summary", "label": "Summary", "children": [
+        { "component": "Markdown", "text": "**Latency** stayed flat while **errors** dropped." },
+        { "component": "Badge", "text": "on track", "tone": "ok", "icon": "check-circle" },
+        { "component": "BarList", "items": [{ "label": "api", "value": 62 }, { "label": "web", "value": 31 }, { "label": "worker", "value": 7 }] }
+      ] },
+      { "id": "series", "label": "Series", "children": [
+        { "component": "LineChart", "data": [
+          { "day": "mon", "p50": 120, "p95": 310 }, { "day": "tue", "p50": 118, "p95": 290 },
+          { "day": "wed", "p50": 125, "p95": 330 }, { "day": "thu", "p50": 121, "p95": 305 }
+        ], "x": "day", "series": [{ "field": "p50", "label": "p50" }, { "field": "p95", "label": "p95" }], "format": "duration" },
+        { "component": "DonutChart", "data": [{ "kind": "pass", "count": 93 }, { "kind": "skip", "count": 5 }, { "kind": "fail", "count": 2 }], "label": "kind", "value": "count", "innerLabel": "tests" }
+      ] },
+      { "id": "heat", "label": "Heat", "children": [
+        { "component": "Heatmap", "data": [
+          { "hour": "00", "day": "mon", "errors": 1 }, { "hour": "06", "day": "mon", "errors": 0 }, { "hour": "12", "day": "mon", "errors": 4 },
+          { "hour": "00", "day": "tue", "errors": 0 }, { "hour": "06", "day": "tue", "errors": 2 }, { "hour": "12", "day": "tue", "errors": 1 }
+        ], "x": "hour", "y": "day", "value": "errors" }
+      ] }
+    ] },
+    { "component": "Stack", "direction": "horizontal", "gap": 12, "children": [
+      { "component": "Switch", "label": "Notify on failure", "bind": "notify" },
+      { "component": "CheckboxGroup", "label": "Scope", "bind": "tags", "options": [{ "label": "docs", "value": "docs" }, { "label": "api", "value": "api" }, { "label": "web", "value": "web" }] }
+    ] },
+    { "component": "TextInput", "label": "Release note", "placeholder": "One line", "bind": "note", "action": { "type": "helmx:send", "target": "current", "text": "Append this release note: {$value}" } },
+    { "component": "Button", "label": "Ask about tags", "icon": "sparkles", "action": { "type": "helmx:send", "target": "current", "text": "Which tests cover the scope {$state.tags}?" } }
+  ]
+}
+```
+
+`Slot` is plugin-view only (it renders a callout in chat), so it has no chat example here.
+
+## 11. Computed values, condition, and export (object expression syntax)
+
+Inside computed objects a reference is always `{ "$ref": ... }`; `{$...}` strings are literals there.
+
+```ui
+{
+  "component": "Card",
+  "title": "Budget",
+  "data": { "budget": 1000, "spent": 355, "rows": [{ "team": "api", "spent": 200 }, { "team": "web", "spent": 155 }] },
+  "state": { "showRaw": false },
+  "children": [
+    { "component": "MetricGrid", "cols": 3, "children": [
+      { "component": "MetricCard", "label": "Remaining", "format": "integer", "suffix": " credits", "tone": "ok",
+        "value": { "op": "sub", "args": [{ "$ref": "$data.budget" }, { "$ref": "$data.spent" }] } },
+      { "component": "MetricCard", "label": "Web share", "format": "percent", "decimals": 0,
+        "value": { "op": "div", "args": [{ "$ref": "$data.rows[1].spent" }, { "$ref": "$data.spent" }] } },
+      { "component": "MetricCard", "label": "Owner", "value": { "value": { "$ref": "$state.owner" }, "default": "unassigned" } }
+    ] },
+    { "component": "Switch", "label": "Show raw rows", "bind": "showRaw" },
+    { "component": "Table", "visible": { "op": "eq", "left": { "$ref": "$state.showRaw" }, "right": true }, "rows": "{$data.rows}", "rowKey": "team",
+      "columns": [{ "key": "team", "label": "Team" }, { "key": "spent", "label": "Spent", "format": "integer" }] },
+    { "component": "ActionBar", "actions": [
+      { "label": "Export CSV", "icon": "download", "action": { "type": "data:export", "data": "{$data.rows}", "format": "csv", "filename": "budget-2025-Q1",
+        "columns": [{ "key": "team", "label": "Team" }, { "key": "spent", "label": "Spent", "format": "integer" }] } }
+    ] }
+  ]
 }
 ```

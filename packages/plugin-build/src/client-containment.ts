@@ -101,6 +101,10 @@ function readExportTarget(val: unknown): string | null {
  * children to keep the boundary tight: no deeper `../`, no `node_modules`, no `.tsx`/`.css`, and only when the importer
  * itself lives inside `clientRoot` or is a shared contract file (so a shared contract may import a sibling shared contract).
  * Symlink escapes still resolve through realpath and therefore fall outside `<pluginDir>`.
+ *
+ * Specifier rule for authors: client modules must reference a shared contract with a `.js` specifier (`../contracts.js`).
+ * Source layout resolves it to the `.ts` file via TS/esbuild; the dist precompile layout (`dist/<plugin>/client` as clientRoot)
+ * only has the tsc-emitted `.js` on disk, so a `.ts` specifier would fail `pnpm build` (see client-containment.test.ts).
  */
 const SHARED_CONTRACT_EXT = /\.(?:ts|js)$/i;
 /** Whether `real` is a plugin-level shared contract: a direct child `.ts`/`.js` of `dirname(clientRoot)` (exported for client-cache hashing). */
