@@ -7,6 +7,8 @@ import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { JR_COPY } from './copy.ts'
 import { JsonCardView } from './card-view.tsx'
 
+export { JsonCardView, type CardRefreshState, type JsonCardViewProps } from './card-view.tsx'
+
 export function JsonRenderCodeBlock({
   language, code, conversationId, chrome = 'standalone', readOnlyPreview = false,
 }: MarkdownCodeBlockProps): ReactNode {
