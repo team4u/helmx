@@ -11,7 +11,7 @@
  * This module exports only hooks / pure functions / TS types (no components),
  * honoring the .ts Fast Refresh rule.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   ComposerCompleterSpec,
   ContextReference,
@@ -95,6 +95,8 @@ export interface UseComposerPopoversResult {
   applySlashPick: (apply: string) => void
   closeSlashPopover: () => void
   applyCompletionPick: (entry: MergedCompletionItem) => void
+  selectCompletionCategory: (sourceKey: string, options?: { clearQuery?: boolean }) => void
+  clearCompletionCategory: () => void
   closeCompletionPopover: () => void
   resetPopovers: () => void
 }
@@ -116,11 +118,15 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
   const [popover, setPopover] = useState<'slash' | null>(null)
   const [popoverQuery, setPopoverQuery] = useState('')
   const [completionToken, setCompletionToken] = useState<CompletionToken | null>(null)
+  const [lockedSourceKey, setLockedSourceKey] = useState<string | null>(null)
+  const tokenSessionRef = useRef<{ trigger: '@' | '#' | ':'; tokenStart: number } | null>(null)
 
   const resetPopovers = useCallback((): void => {
     setPopover(null)
     setPopoverQuery('')
+    tokenSessionRef.current = null
     setCompletionToken(null)
+    setLockedSourceKey(null)
   }, [])
 
   useEffect(() => {
@@ -143,11 +149,18 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
     if (token.trigger === '/') {
       setPopover('slash')
       setPopoverQuery(token.query)
+      tokenSessionRef.current = null
       setCompletionToken(null)
+      setLockedSourceKey(null)
       return
     }
     setPopover(null)
     setPopoverQuery('')
+    const prev = tokenSessionRef.current
+    if (prev === null || prev.trigger !== token.trigger || prev.tokenStart !== token.tokenStart) {
+      setLockedSourceKey(null)
+    }
+    tokenSessionRef.current = { trigger: token.trigger, tokenStart: token.tokenStart }
     setCompletionToken(token)
   }, [disabled, resetPopovers])
 
@@ -170,14 +183,18 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
   const applyCompletion = (insertText: string): void => {
     const el = textareaRef.current
     if (el === null) {
+      tokenSessionRef.current = null
       setCompletionToken(null)
+      setLockedSourceKey(null)
       return
     }
     const currentText = readLiveDraft()
     const caret = el.selectionStart ?? currentText.length
     const { next, nextCaret } = replaceTriggerToken(currentText, caret, insertText)
     setDraftState(next)
+    tokenSessionRef.current = null
     setCompletionToken(null)
+    setLockedSourceKey(null)
     focusWithCaret(el, nextCaret)
   }
 
@@ -196,13 +213,47 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
     }
     applyCompletion(entry.item.insertText)
   })
+  const selectCompletionCategory = useStableCallback(
+    (sourceKey: string, options?: { clearQuery?: boolean }): void => {
+      setLockedSourceKey(sourceKey)
+      const el = textareaRef.current
+      if (options?.clearQuery && completionToken !== null && completionToken.trigger !== '/') {
+        const currentText = readLiveDraft()
+        const caret = el?.selectionStart ?? currentText.length
+        const { next, nextCaret } = replaceTriggerToken(currentText, caret, completionToken.trigger)
+        const nextTokenStart = nextCaret - completionToken.trigger.length
+        tokenSessionRef.current = { trigger: completionToken.trigger, tokenStart: nextTokenStart }
+        setDraftState(next)
+        setCompletionToken({
+          trigger: completionToken.trigger,
+          query: '',
+          tokenStart: nextTokenStart,
+        })
+        if (el !== null) focusWithCaret(el, nextCaret)
+        return
+      }
+      if (el !== null && document.activeElement !== el) {
+        focusWithCaret(el, el.selectionStart ?? readLiveDraft().length)
+      }
+    },
+  )
+  const clearCompletionCategory = useStableCallback((): void => {
+    setLockedSourceKey(null)
+    const el = textareaRef.current
+    if (el !== null && document.activeElement !== el) {
+      focusWithCaret(el, el.selectionStart ?? readLiveDraft().length)
+    }
+  })
   const closeCompletionPopover = useStableCallback((): void => {
+    tokenSessionRef.current = null
     setCompletionToken(null)
+    setLockedSourceKey(null)
   })
 
   const completionSnapshot = useComposerCompletionSources({
     token: completionToken,
     completers,
+    lockedSourceKey,
     conversation,
     scopeTarget,
     profileId,
@@ -231,8 +282,19 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
     !e.shiftKey &&
     !e.ctrlKey &&
     !e.metaKey &&
-    (e.key === 'Enter' || e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Escape'),
-  [slashOpen, completionOpen])
+    (
+      e.key === 'Enter' ||
+      e.key === 'Tab' ||
+      e.key === 'ArrowUp' ||
+      e.key === 'ArrowDown' ||
+      e.key === 'Escape' ||
+      (e.key === 'Backspace' &&
+        completionOpen &&
+        completionSnapshot.mode === 'locked' &&
+        (completionSnapshot.query ?? '') === '' &&
+        e.currentTarget.selectionStart === e.currentTarget.selectionEnd)
+    ),
+  [slashOpen, completionOpen, completionSnapshot.mode, completionSnapshot.query])
 
   return {
     slashOpen,
@@ -247,6 +309,8 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
     applySlashPick,
     closeSlashPopover,
     applyCompletionPick,
+    selectCompletionCategory,
+    clearCompletionCategory,
     closeCompletionPopover,
     resetPopovers,
   }

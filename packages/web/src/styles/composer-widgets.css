@@ -244,9 +244,90 @@
 .composer-completion-popover > .popover-header,
 .composer-completion-popover > .composer-completion-state { flex-shrink: 0; }
 .composer-completion-list { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.composer-completion-locked-bar { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.composer-completion-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--control-h-xs);
+  padding: 0 6px 0 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius-xs);
+  background: var(--bg-subtle);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.composer-completion-back:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+.composer-completion-locked-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--fg);
+  font-weight: 600;
+}
 .composer-completion-group { display: flex; flex-direction: column; }
 .composer-completion-group + .composer-completion-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line-2); }
-.composer-completion-group-header { padding: 4px 10px 3px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--fg-muted); user-select: none; }
+.composer-completion-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--fg-muted);
+  user-select: none;
+}
+.composer-completion-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.composer-completion-group-icon { flex-shrink: 0; opacity: 0.8; }
+.composer-completion-group-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.composer-completion-group-more:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--border-focus);
+}
+.composer-completion-category-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.composer-completion-chevron { flex-shrink: 0; color: var(--fg-muted); }
+@media (hover: hover) {
+  .composer-completion-back:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+  .composer-completion-group-more:hover {
+    background: var(--accent-bg);
+  }
+}
 .composer-completion-state { cursor: default; color: var(--fg-muted); font-size: 12px; flex-direction: column; align-items: flex-start; gap: 4px; }
 .composer-completion-error { color: var(--err); }
 .composer-completion-state.loading-state { flex-direction: row; padding: 6px 10px; }

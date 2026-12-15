@@ -62,6 +62,8 @@ const handleTextareaClick = (): void => {}
 const applySlashPick = (): void => {}
 const closeSlashPopover = (): void => {}
 const applyCompletionPick = (): void => {}
+const selectCompletionCategory = (): void => {}
+const clearCompletionCategory = (): void => {}
 const closeCompletionPopover = (): void => {}
 const completions: UseComposerCompletionsResult = {
   slashOpen: true,
@@ -77,6 +79,8 @@ const completions: UseComposerCompletionsResult = {
   applySlashPick,
   closeSlashPopover,
   applyCompletionPick,
+  selectCompletionCategory,
+  clearCompletionCategory,
   closeCompletionPopover,
   resetPopovers: noop,
 }
@@ -157,8 +161,13 @@ test('completion group: hook state and pick / close actions map one-to-one onto 
     group.onCloseSlash === closeSlashPopover)
   assert.equal(group.completionOpen, false)
   assert.equal(group.completionTrigger, '@')
-  assert.ok(group.completionSnapshot === completions.completionSnapshot &&
-    group.onPickCompletion === applyCompletionPick && group.onCloseCompletion === closeCompletionPopover)
+  assert.ok(
+    group.completionSnapshot === completions.completionSnapshot &&
+      group.onPickCompletion === applyCompletionPick &&
+      group.onSelectCompletionCategory === selectCompletionCategory &&
+      group.onClearCompletionCategory === clearCompletionCategory &&
+      group.onCloseCompletion === closeCompletionPopover,
+  )
 })
 
 test('resolveStarterApplication & resolveSlashTemplateApplication: plain insert, onlyIfEmpty, autoSend, and slotted template guards', () => {

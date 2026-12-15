@@ -56,6 +56,7 @@ export function registerSwarmUi(ctx: HelmxPluginContext): void {
   ctx.ui.composerCompleter({
     id: 'swarm-board-members',
     label: { en: 'Swarm Members', 'zh-CN': '协同组成员' },
+    icon: 'users',
     trigger: '@',
     priority: 120,
     scope: PARTICIPANT_SCOPE,

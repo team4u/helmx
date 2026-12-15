@@ -31,19 +31,25 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { QualifiedUiSpec } from '../lib/types.js'
 import {
   buildCompletionActionCall,
+  buildCompletionCategories,
   completersForTrigger,
+  completionSourceKey,
   extractCompletionItems,
   filterByQuery,
   getCompletionQueryDebounceMs,
+  matchCompletionCategories,
   mergeCompletionItems,
   parseCompletionActionResult,
   selectVisibleCompletionGroups,
   verifyCompletionActionManifest,
+  type CompletionCategoryOption,
   type CompletionGroup,
   type CompletionSourceGroupInput,
   type CompletionToken,
   type MergedCompletionItem,
 } from './composer-completion-model.js'
+
+export type CompletionPopoverMode = 'categories' | 'locked' | 'results'
 
 export interface CompletionSourceError {
   /** Source identifier (pluginId/specId) for explicit per-source diagnosis. */
@@ -57,16 +63,25 @@ export interface CompletionSourceSnapshot {
   hasSources: boolean
   /** Number of registered in-scope sources for the active trigger. */
   sourceCount?: number
-  /** Query-filtered visible candidates (stably ordered by source priority,
-   * balanced across groups on empty query, and deduplicated). */
+  /** Active display mode: category directory, single locked category, or direct/cross-group results. */
+  mode?: CompletionPopoverMode
+  /** Priority-ordered category descriptors for the active trigger. */
+  categories?: CompletionCategoryOption[]
+  /** Locked category descriptor when `mode === 'locked'`. */
+  lockedCategory?: CompletionCategoryOption
+  /** Category jump options matching a non-empty query in multi-source `'results'` mode. */
+  matchedCategories?: CompletionCategoryOption[]
+  /** Current query text after the trigger symbol. */
+  query?: string
+  /** Query-filtered visible candidates (stably ordered by source priority and deduplicated). */
   items: MergedCompletionItem[]
-  /** Visible candidate groups preserving per-source labels for grouped rendering. */
+  /** Visible candidate groups preserving per-source labels, icons and total counts. */
   groups?: CompletionGroup[]
   /** Filtered candidate total (excluding the merge-cap truncation). */
   total: number
   /** Hit the merge cap and was truncated (the popover must say so). */
   truncated: boolean
-  /** Any source still loading (doc not arrived / sessionDoc not connected /
+  /** Any active source still loading (doc not arrived / sessionDoc not connected /
    * action debouncing or request in flight). */
   loading: boolean
   errors: CompletionSourceError[]
@@ -75,6 +90,10 @@ export interface CompletionSourceSnapshot {
 const EMPTY_SNAPSHOT: CompletionSourceSnapshot = {
   hasSources: false,
   sourceCount: 0,
+  mode: 'results',
+  categories: [],
+  matchedCategories: [],
+  query: '',
   items: [],
   groups: [],
   total: 0,
@@ -86,12 +105,14 @@ const EMPTY_SNAPSHOT: CompletionSourceSnapshot = {
 interface ActionSourceState {
   loading: boolean
   contextKey: string
+  /** Query string that produced `results` (empty when idle). */
+  query: string
   /** `${pluginId}/${specId}` -> valid candidates. */
   results: Record<string, ComposerCompletionItem[]>
   errors: Record<string, string>
 }
 
-const ACTION_IDLE: ActionSourceState = { loading: false, contextKey: '', results: {}, errors: {} }
+const ACTION_IDLE: ActionSourceState = { loading: false, contextKey: '', query: '', results: {}, errors: {} }
 
 interface SessionDocTuple {
   pluginId: string
@@ -109,6 +130,8 @@ export interface UseComposerCompletionSourcesInput {
    * late responses void). */
   token: CompletionToken | null
   completers: ReadonlyArray<QualifiedUiSpec<ComposerCompleterSpec>>
+  /** Optional locked category source key (`${pluginId}/${specId}`) restricting queries to one group. */
+  lockedSourceKey?: string | null
   conversation?: ConversationSummary
   /** Prospective scope target used when `conversation` is absent (standby draft). */
   scopeTarget?: ConversationScopeTarget
@@ -118,7 +141,7 @@ export interface UseComposerCompletionSourcesInput {
 }
 
 export function useComposerCompletionSources(input: UseComposerCompletionSourcesInput): CompletionSourceSnapshot {
-  const { token, completers, conversation, scopeTarget, profileId } = input
+  const { token, completers, lockedSourceKey = null, conversation, scopeTarget, profileId } = input
   const conversationId = conversation?.id
   const contextKey = `${conversationId ?? ''}:${profileId ?? ''}`
   const boundary = useKeepAliveBoundary()
@@ -136,25 +159,55 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
   // hook only serves the '@' '#' ':' plugin completion sources.
   const active = trigger === '@' || trigger === '#' || trigger === ':'
 
-  // ---- Active sources (trigger + scope filter, stable priority desc); a
-  // constant empty array while inactive ----
+  // ---- All in-scope sources (trigger + scope filter, stable priority desc) ----
   const sources = useMemo(
     () => (active && trigger !== null ? completersForTrigger(completers, trigger, conversation, scopeTarget) : []),
     [active, trigger, completers, conversation, scopeTarget],
   )
   const hasSources = sources.length > 0
-  const sourceKey = useMemo(
-    () => sources.map((s) => `${s.pluginId}/${s.spec.id}:${JSON.stringify(s.spec.source)}`).join('|'),
-    [sources],
+  const categories = useMemo(
+    () => buildCompletionCategories(sources, locale),
+    [sources, locale],
   )
-  const docSources = useMemo(() => sources.filter((s) => s.spec.source.kind === 'doc'), [sources])
+  const lockedSource = useMemo(
+    () =>
+      lockedSourceKey !== null && lockedSourceKey !== ''
+        ? sources.find((src) => completionSourceKey(src.pluginId, src.spec.id) === lockedSourceKey)
+        : undefined,
+    [sources, lockedSourceKey],
+  )
+  const lockedCategory = useMemo(
+    () =>
+      lockedSource !== undefined
+        ? categories.find((cat) => cat.key === completionSourceKey(lockedSource.pluginId, lockedSource.spec.id))
+        : undefined,
+    [categories, lockedSource],
+  )
+  const mode: CompletionPopoverMode =
+    lockedSource !== undefined
+      ? 'locked'
+      : sources.length >= 2 && query.trim() === ''
+        ? 'categories'
+        : 'results'
+  // Only query/subscribe activeSources: category directory mode makes zero backend requests,
+  // and locked mode queries only the chosen category.
+  const activeSources = useMemo(() => {
+    if (mode === 'categories') return []
+    if (mode === 'locked' && lockedSource !== undefined) return [lockedSource]
+    return sources
+  }, [mode, lockedSource, sources])
+  const sourceKey = useMemo(
+    () => activeSources.map((s) => `${s.pluginId}/${s.spec.id}:${JSON.stringify(s.spec.source)}`).join('|'),
+    [activeSources],
+  )
+  const docSources = useMemo(() => activeSources.filter((s) => s.spec.source.kind === 'doc'), [activeSources])
   const sessionDocSources = useMemo(
-    () => sources.filter((s) => s.spec.source.kind === 'sessionDoc') as SessionDocSource[],
-    [sources],
+    () => activeSources.filter((s) => s.spec.source.kind === 'sessionDoc') as SessionDocSource[],
+    [activeSources],
   )
   const actionSources = useMemo(
-    () => sources.filter((s) => s.spec.source.kind === 'action') as ActionSource[],
-    [sources],
+    () => activeSources.filter((s) => s.spec.source.kind === 'action') as ActionSource[],
+    [activeSources],
   )
   const docKeys = useMemo(
     () => docSources.map((s) => `${s.pluginId}/${(s.spec.source as { name: string }).name}`),
@@ -303,12 +356,13 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
       })
     }
     if (runnable.length === 0) {
-      setActionState({ loading: false, contextKey, results: {}, errors: manifestErrors })
+      setActionState({ loading: false, contextKey, query, results: {}, errors: manifestErrors })
       return
     }
     setActionState((prev) => ({
       loading: true,
       contextKey,
+      query: prev.contextKey === contextKey ? prev.query : query,
       results: prev.contextKey === contextKey ? prev.results : {},
       errors: manifestErrors,
     }))
@@ -331,7 +385,7 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
           if (parsed.items === null) errors[item.key] = parsed.error ?? t('composer.completion.fallbackInvalidResult')
           else results[item.key] = parsed.items
         })
-        setActionState({ loading: false, contextKey, results, errors })
+        setActionState({ loading: false, contextKey, query, results, errors })
       })
     }, getCompletionQueryDebounceMs())
     return () => {
@@ -341,9 +395,26 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
     }
   }, [sourceKey, query, contextKey, conversationId, profileId, invokePluginAction, actions, actionSources, t])
 
-  // ---- Merge (pure render-time computation): preserve priority order across all source kinds ----
+  // ---- Merge (pure render-time computation): preserve priority order across active sources ----
   return useMemo(() => {
     if (token === null || !active) return EMPTY_SNAPSHOT
+    if (mode === 'categories') {
+      return {
+        hasSources,
+        sourceCount: sources.length,
+        mode,
+        categories,
+        matchedCategories: [],
+        query,
+        items: [],
+        groups: [],
+        total: 0,
+        truncated: false,
+        loading: false,
+        errors: [],
+      }
+    }
+
     const groups: CompletionSourceGroupInput[] = []
     const errors: CompletionSourceError[] = []
     let loading = false
@@ -356,10 +427,11 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
       )
     }
 
-    for (const src of sources) {
+    for (const src of activeSources) {
       const source = src.spec.source
-      const sourceId = `${src.pluginId}/${src.spec.id}`
+      const sourceId = completionSourceKey(src.pluginId, src.spec.id)
       const groupLabel = resolveLocalizedText(src.spec.label, locale).trim()
+      const groupIcon = src.spec.icon
 
       if (source.kind === 'doc') {
         const key = `${src.pluginId}/${source.name}`
@@ -371,6 +443,7 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
               pluginId: src.pluginId,
               specId: src.spec.id,
               groupLabel,
+              ...(groupIcon !== undefined ? { icon: groupIcon } : {}),
               items: filterByQuery(extracted.items, query),
             })
           }
@@ -414,6 +487,7 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
             pluginId: src.pluginId,
             specId: src.spec.id,
             groupLabel,
+            ...(groupIcon !== undefined ? { icon: groupIcon } : {}),
             items: filterByQuery(extracted.items, query),
           })
         }
@@ -427,13 +501,16 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
           continue
         }
         const items = actionState.contextKey === contextKey ? actionState.results[sourceId] : undefined
-        if (items !== undefined) {
+        const staleEmpty =
+          actionState.loading && actionState.query !== query && (items === undefined || items.length === 0)
+        if (items !== undefined && !staleEmpty) {
           // The server already filtered by query; the client does not filter
           // again (preserving server-side fuzzy / pinyin matching semantics).
           groups.push({
             pluginId: src.pluginId,
             specId: src.spec.id,
             groupLabel,
+            ...(groupIcon !== undefined ? { icon: groupIcon } : {}),
             items,
           })
         } else if (actionState.loading) {
@@ -443,10 +520,19 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
     }
 
     const merged = mergeCompletionItems(groups)
-    const visible = selectVisibleCompletionGroups(merged.groups, query)
+    const visible = selectVisibleCompletionGroups(merged.groups, { locked: mode === 'locked' })
+    const matchedCategories =
+      mode === 'results' && sources.length >= 2 && query.trim() !== ''
+        ? matchCompletionCategories(categories, query)
+        : []
     return {
       hasSources,
       sourceCount: sources.length,
+      mode,
+      categories,
+      ...(lockedCategory !== undefined ? { lockedCategory } : {}),
+      matchedCategories,
+      query,
       items: visible.items,
       groups: visible.groups,
       total: merged.total,
@@ -454,5 +540,5 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
       loading,
       errors,
     }
-  }, [token, active, query, conversationId, contextKey, hasSources, sources, pluginDocs, loadErrors, sessionStates, actionState, locale, t])
+  }, [token, active, mode, query, conversationId, contextKey, hasSources, sources.length, activeSources, categories, lockedCategory, pluginDocs, loadErrors, sessionStates, actionState, locale, t])
 }

@@ -146,6 +146,8 @@ export function buildComposerCompletionGroup(completions: UseComposerCompletions
     completionTrigger: completions.completionTrigger,
     completionSnapshot: completions.completionSnapshot,
     onPickCompletion: completions.applyCompletionPick,
+    onSelectCompletionCategory: completions.selectCompletionCategory,
+    onClearCompletionCategory: completions.clearCompletionCategory,
     onCloseCompletion: completions.closeCompletionPopover,
   }
 }

@@ -7,10 +7,10 @@
  * - Exposes idempotent completion actions:
  *   - `list_mentionable` (`@` roles, CLI `helmx mentions list_mentionable`);
  *   - `list_workspace_files` (`@` workspace files, CLI `helmx mentions list_workspace_files`);
- *   - `list_conversations` (`#` & `@` conversations, CLI `helmx mentions list_conversations`);
+ *   - `list_conversations` (`@` conversations, CLI `helmx mentions list_conversations`);
  *   - `list_artifacts` (`@` current-conversation artifacts, CLI `helmx mentions list_artifacts`);
  * - Registers composer completers on `@` (`role-mentions` 100, `workspace-files` 60, `artifact-mentions` 50,
- *   `conversation-at-mentions` 40) and `#` (`conversation-mentions` 100);
+ *   `conversation-at-mentions` 40);
  * - Provides `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` for `builtin:mentions` (`artifact:<id>`) with strict
  *   ID syntax validation, live conversation-lineage authorization (scope-bounded `not_found` without
  *   scanning unrelated conversations), secret redaction, bounded safe text decoding, and honest binary
@@ -59,7 +59,6 @@ export const MENTIONS_CATALOG_SECTION_ID = 'mentions.catalog'
 export const MENTIONS_COMPLETER_ID = 'role-mentions'
 export const WORKSPACE_FILES_COMPLETER_ID = 'workspace-files'
 export const ARTIFACT_MENTIONS_COMPLETER_ID = 'artifact-mentions'
-export const CONVERSATION_MENTIONS_COMPLETER_ID = 'conversation-mentions'
 export const CONVERSATION_AT_MENTIONS_COMPLETER_ID = 'conversation-at-mentions'
 
 /** Catalog injection hook priority: below default 0 so it runs after tool-stripping hooks. */
@@ -174,8 +173,8 @@ export function createMentionsPlugin(): PluginDefinition {
     id: MENTIONS_PLUGIN_ID,
     name: { en: 'Role Mentions', 'zh-CN': '角色点名' },
     description: {
-      en: 'Provides @ (roles, workspace files, artifacts, conversations) and # (conversations) completion in the composer, resolves artifact context references safely, and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
-      'zh-CN': '在输入框提供 @（角色点名、工作区文件、当前会话产物、会话引用）与 #（会话引用）补全，安全解析产物上下文引用，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
+      en: 'Provides @ (roles, workspace files, artifacts, conversations) completion in the composer, resolves artifact context references safely, and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
+      'zh-CN': '在输入框提供 @（角色点名、工作区文件、当前会话产物、会话引用）补全，安全解析产物上下文引用，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
     },
     icon: 'bot',
     version: '0.1.0',
@@ -297,6 +296,7 @@ export function createMentionsPlugin(): PluginDefinition {
       ctx.ui.composerCompleter({
         id: MENTIONS_COMPLETER_ID,
         label: { en: 'Mention roles', 'zh-CN': '点名角色' },
+        icon: 'bot',
         trigger: '@',
         priority: 100,
         source: { kind: 'action', actionId: 'list_mentionable' },
@@ -404,6 +404,7 @@ export function createMentionsPlugin(): PluginDefinition {
       ctx.ui.composerCompleter({
         id: WORKSPACE_FILES_COMPLETER_ID,
         label: { en: 'Workspace Files', 'zh-CN': '工作区文件' },
+        icon: 'file-code',
         trigger: '@',
         priority: 60,
         purpose: 'workspace-files',
@@ -451,7 +452,7 @@ export function createMentionsPlugin(): PluginDefinition {
         id: 'list_conversations',
         visibility: 'public',
         description:
-          'List recent conversations as # context-reference completion items (lightweight pointers resolved via core:conversation without inlining full transcripts)',
+          'List recent conversations as @ context-reference completion items (lightweight pointers resolved via core:conversation without inlining full transcripts)',
         inputSchema: listConversationsInputSchema,
         outputSchema: listConversationsOutputSchema,
         exposeToPrompt: false,
@@ -498,16 +499,9 @@ export function createMentionsPlugin(): PluginDefinition {
       })
 
       ctx.ui.composerCompleter({
-        id: CONVERSATION_MENTIONS_COMPLETER_ID,
-        label: { en: 'Conversations', 'zh-CN': '引用会话' },
-        trigger: '#',
-        priority: 100,
-        source: { kind: 'action', actionId: 'list_conversations' },
-      })
-
-      ctx.ui.composerCompleter({
         id: CONVERSATION_AT_MENTIONS_COMPLETER_ID,
         label: { en: 'Conversations', 'zh-CN': '引用会话' },
+        icon: 'message-square',
         trigger: '@',
         priority: 40,
         source: { kind: 'action', actionId: 'list_conversations' },
@@ -604,6 +598,7 @@ export function createMentionsPlugin(): PluginDefinition {
       ctx.ui.composerCompleter({
         id: ARTIFACT_MENTIONS_COMPLETER_ID,
         label: { en: 'Artifacts', 'zh-CN': '当前会话产物' },
+        icon: 'paperclip',
         trigger: '@',
         priority: 50,
         source: { kind: 'action', actionId: 'list_artifacts' },

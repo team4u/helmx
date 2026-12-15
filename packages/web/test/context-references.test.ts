@@ -14,8 +14,10 @@ import {
 } from '@helmx/protocol/browser'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
-  COMPLETION_EMPTY_QUERY_PER_GROUP_LIMIT,
+  COMPLETION_GROUP_PREVIEW_LIMIT,
   COMPLETION_VISIBLE_LIMIT,
+  buildCompletionCategories,
+  matchCompletionCategories,
   mergeCompletionItems,
   selectVisibleCompletionGroups,
   validateCompletionItem,
@@ -214,7 +216,7 @@ describe('grouped @ completion model', () => {
     assert.equal(invalidRef, null, 'item with invalid reference is dropped')
   })
 
-  test('selectVisibleCompletionGroups applies balanced per-group quota on empty query and full filtering on non-empty query', () => {
+  test('selectVisibleCompletionGroups prevents cross-group drowning via per-group preview cap and unlocks full limit on locked/single group', () => {
     const makeItems = (prefix: string, count: number) =>
       Array.from({ length: count }, (_, i) => ({
         id: `${prefix}-${i}`,
@@ -223,48 +225,101 @@ describe('grouped @ completion model', () => {
       }))
 
     const merged = mergeCompletionItems([
-      { pluginId: 'plugin:a', specId: 'roles', groupLabel: 'Role Mentions', items: makeItems('role', 8) },
-      { pluginId: 'plugin:b', specId: 'docs', groupLabel: 'Docs', items: makeItems('doc', 10) },
-      { pluginId: 'plugin:a', specId: 'files', groupLabel: 'Workspace Files', items: makeItems('file', 12) },
+      { pluginId: 'plugin:a', specId: 'roles', groupLabel: 'Role Mentions', icon: 'bot', items: makeItems('role', 8) },
+      { pluginId: 'plugin:b', specId: 'docs', groupLabel: 'Docs', icon: 'book-open', items: makeItems('doc', 20) },
+      { pluginId: 'plugin:a', specId: 'files', groupLabel: 'Workspace Files', icon: 'file-code', items: makeItems('file', 30) },
+      { pluginId: 'plugin:c', specId: 'convs', groupLabel: 'Conversations', icon: 'message-square', items: makeItems('conv', 12) },
     ])
 
-    // Same pluginId with two specIds stays isolated and preserves group labels
-    assert.equal(merged.groups.length, 3)
+    // Same pluginId with two specIds stays isolated and preserves group labels, icons, and totalCount
+    assert.equal(merged.groups.length, 4)
     assert.deepEqual(
       merged.groups.map((g) => g.label),
-      ['Role Mentions', 'Docs', 'Workspace Files'],
+      ['Role Mentions', 'Docs', 'Workspace Files', 'Conversations'],
+    )
+    assert.deepEqual(
+      merged.groups.map((g) => g.totalCount),
+      [8, 20, 30, 12],
     )
 
-    // Empty query: balanced 5 per group across 3 groups = 15 total
-    const emptyVisible = selectVisibleCompletionGroups(merged.groups, '')
-    assert.equal(emptyVisible.items.length, COMPLETION_VISIBLE_LIMIT)
+    // Unlocked multi-group cross-search: EVERY matching group gets top 3 items and preserves totalCount
+    const crossVisible = selectVisibleCompletionGroups(merged.groups, { locked: false })
+    assert.equal(crossVisible.groups.length, 4)
     assert.deepEqual(
-      emptyVisible.groups.map((g) => g.items.length),
+      crossVisible.groups.map((g) => g.items.length),
       [
-        COMPLETION_EMPTY_QUERY_PER_GROUP_LIMIT,
-        COMPLETION_EMPTY_QUERY_PER_GROUP_LIMIT,
-        COMPLETION_EMPTY_QUERY_PER_GROUP_LIMIT,
+        COMPLETION_GROUP_PREVIEW_LIMIT,
+        COMPLETION_GROUP_PREVIEW_LIMIT,
+        COMPLETION_GROUP_PREVIEW_LIMIT,
+        COMPLETION_GROUP_PREVIEW_LIMIT,
       ],
     )
-
-    // Non-empty query: takes matching groups in priority order up to 15 total (no per-group 5 cap)
-    const queryVisible = selectVisibleCompletionGroups(merged.groups, 'r')
-    assert.equal(queryVisible.items.length, COMPLETION_VISIBLE_LIMIT)
     assert.deepEqual(
-      queryVisible.groups.map((g) => g.items.length),
-      [8, 7],
+      crossVisible.groups.map((g) => g.totalCount),
+      [8, 20, 30, 12],
     )
+    assert.equal(crossVisible.items.length, 4 * COMPLETION_GROUP_PREVIEW_LIMIT)
 
-    // 4 groups on empty query: distributes so all 4 groups show up within 15 total
-    const fourGroups = mergeCompletionItems([
-      { pluginId: 'p1', specId: 'g1', groupLabel: 'G1', items: makeItems('g1', 6) },
-      { pluginId: 'p2', specId: 'g2', groupLabel: 'G2', items: makeItems('g2', 6) },
-      { pluginId: 'p3', specId: 'g3', groupLabel: 'G3', items: makeItems('g3', 6) },
-      { pluginId: 'p4', specId: 'g4', groupLabel: 'G4', items: makeItems('g4', 6) },
+    // Single matching group (even unlocked) gets full visible cap up to COMPLETION_VISIBLE_LIMIT
+    const single = mergeCompletionItems([
+      { pluginId: 'plugin:a', specId: 'files', groupLabel: 'Workspace Files', items: makeItems('file', 60) },
     ])
-    const fourVisible = selectVisibleCompletionGroups(fourGroups.groups, '')
-    assert.equal(fourVisible.groups.length, 4)
-    assert.deepEqual(fourVisible.groups.map((g) => g.items.length), [3, 3, 3, 3])
+    const singleVisible = selectVisibleCompletionGroups(single.groups, { locked: false })
+    assert.equal(singleVisible.groups.length, 1)
+    assert.equal(singleVisible.items.length, COMPLETION_VISIBLE_LIMIT)
+    assert.equal(singleVisible.groups[0]!.totalCount, 60)
+
+    // Locked mode grants up to COMPLETION_VISIBLE_LIMIT
+    const lockedVisible = selectVisibleCompletionGroups(single.groups, { locked: true })
+    assert.equal(lockedVisible.items.length, COMPLETION_VISIBLE_LIMIT)
+  })
+
+  test('buildCompletionCategories & matchCompletionCategories support cross-locale Chinese/English and id queries', () => {
+    const categories = buildCompletionCategories(
+      [
+        {
+          pluginId: 'builtin:mentions',
+          spec: {
+            id: 'workspace-files',
+            label: { en: 'Workspace Files', 'zh-CN': '工作区文件' },
+            icon: 'file-code',
+            trigger: '@',
+            source: { kind: 'action', actionId: 'list_workspace_files' },
+          },
+        },
+        {
+          pluginId: 'builtin:notes',
+          spec: {
+            id: 'note-references',
+            label: { en: 'Notes', 'zh-CN': '笔记库' },
+            icon: 'book-open',
+            trigger: '@',
+            source: { kind: 'action', actionId: 'complete_notes' },
+          },
+        },
+      ],
+      'zh-CN',
+    )
+    assert.deepEqual(
+      categories.map((c) => ({ key: c.key, label: c.label, icon: c.icon })),
+      [
+        { key: 'builtin:mentions/workspace-files', label: '工作区文件', icon: 'file-code' },
+        { key: 'builtin:notes/note-references', label: '笔记库', icon: 'book-open' },
+      ],
+    )
+    assert.deepEqual(
+      matchCompletionCategories(categories, '文件').map((c) => c.specId),
+      ['workspace-files'],
+    )
+    assert.deepEqual(
+      matchCompletionCategories(categories, 'file').map((c) => c.specId),
+      ['workspace-files'],
+    )
+    assert.deepEqual(
+      matchCompletionCategories(categories, '@note').map((c) => c.specId),
+      ['note-references'],
+    )
+    assert.deepEqual(matchCompletionCategories(categories, ''), [])
   })
 })
 

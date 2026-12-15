@@ -3400,7 +3400,6 @@
     "builtin:memory:plugin.slot:profile-memory-section",
     "builtin:mentions:composer.completer:artifact-mentions",
     "builtin:mentions:composer.completer:conversation-at-mentions",
-    "builtin:mentions:composer.completer:conversation-mentions",
     "builtin:mentions:composer.completer:role-mentions",
     "builtin:mentions:composer.completer:workspace-files",
     "builtin:mermaid:markdown.codeBlock:mermaid-diagram",

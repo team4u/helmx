@@ -29,7 +29,6 @@ import {
   ARTIFACT_MAX_RESOLVE_READ_BYTES,
   ARTIFACT_MENTIONS_COMPLETER_ID,
   CONVERSATION_AT_MENTIONS_COMPLETER_ID,
-  CONVERSATION_MENTIONS_COMPLETER_ID,
   IGNORED_WORKSPACE_DIRS,
   MENTIONS_CATALOG_SECTION_ID,
   MENTIONS_COMPLETER_ID,
@@ -469,7 +468,8 @@ test('composerCompleter：@ 与 # 触发 action 源声明进入 listUi，停用�
     priority?: number }
   const specs = env.host.listUi().filter((u) => u.surface === 'composer.completer' &&
     u.pluginId === MENTIONS_PLUGIN_ID).map((c) => c.spec as CompleterSpecLike)
-  assert.equal(specs.length, 5)
+  assert.equal(specs.length, 4)
+  assert.ok(specs.every((s) => s.trigger === '@'))
 
   const roleSpec = specs.find((s) => s.id === MENTIONS_COMPLETER_ID)
   assert.ok(roleSpec && roleSpec.trigger === '@' && roleSpec.source.kind === 'action' &&
@@ -489,11 +489,6 @@ test('composerCompleter：@ 与 # 触发 action 源声明进入 listUi，停用�
   assert.ok(convAtSpec && convAtSpec.trigger === '@' && convAtSpec.source.kind === 'action' &&
     convAtSpec.source.actionId === 'list_conversations' && convAtSpec.priority === 40)
   assert.deepEqual(convAtSpec.label, { en: 'Conversations', 'zh-CN': '引用会话' })
-
-  const convSpec = specs.find((s) => s.id === CONVERSATION_MENTIONS_COMPLETER_ID)
-  assert.ok(convSpec && convSpec.trigger === '#' && convSpec.source.kind === 'action' &&
-    convSpec.source.actionId === 'list_conversations' && convSpec.priority === 100)
-  assert.deepEqual(convSpec.label, { en: 'Conversations', 'zh-CN': '引用会话' })
 
   for (const query of ['', '@2', '#2', '@#2']) {
     const listAll = await invokeMentions<{
@@ -550,7 +545,7 @@ test('composerCompleter：@ 与 # 触发 action 源声明进入 listUi，停用�
 
   await env.host.enable(MENTIONS_PLUGIN_ID)
   assert.equal(env.host.listUi().filter((u) => u.surface === 'composer.completer' &&
-    u.pluginId === MENTIONS_PLUGIN_ID).length, 5)
+    u.pluginId === MENTIONS_PLUGIN_ID).length, 4)
   assert.equal(
     env.host.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).some((e) => e.pluginId === MENTIONS_PLUGIN_ID),
     true,

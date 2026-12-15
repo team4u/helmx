@@ -1840,6 +1840,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
       ctx.ui.composerCompleter({
         id: 'note-references',
         label: { en: 'Notes', 'zh-CN': '笔记库' },
+        icon: 'book-open',
         trigger: '@',
         priority: 80,
         source: { kind: 'action', actionId: 'complete_notes' },

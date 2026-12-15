@@ -143,6 +143,8 @@ export interface ComposerCompletionGroupProps {
   completionTrigger: '@' | '#' | ':'
   completionSnapshot: CompletionSourceSnapshot
   onPickCompletion: (entry: MergedCompletionItem) => void
+  onSelectCompletionCategory?: (sourceKey: string, options?: { clearQuery?: boolean }) => void
+  onClearCompletionCategory?: () => void
   onCloseCompletion: () => void
 }
 
@@ -666,6 +668,8 @@ export function ComposerInputShell({
                 trigger={completions.completionTrigger}
                 snapshot={completions.completionSnapshot}
                 onPick={completions.onPickCompletion}
+                onSelectCategory={completions.onSelectCompletionCategory}
+                onClearCategory={completions.onClearCompletionCategory}
                 onClose={completions.onCloseCompletion}
                 anchorRef={composerBoxRef}
                 inputRef={textareaRef}

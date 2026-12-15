@@ -830,6 +830,7 @@ test('multi-vault: non-intrusive mount, overlap guard, equal-footing CRUD/assets
   assert.deepEqual(completers[0]!.spec, {
     id: 'note-references',
     label: { en: 'Notes', 'zh-CN': '笔记库' },
+    icon: 'book-open',
     trigger: '@',
     priority: 80,
     source: { kind: 'action', actionId: 'complete_notes' },
