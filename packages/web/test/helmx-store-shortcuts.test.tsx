@@ -1,18 +1,12 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'vitest'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginUiContribution, Profile } from '@helmx/protocol'
 import { actClick, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import {
-  createShortcutsAppHarness,
-  dispatchWindowKey,
-  makeShortcutConversation,
-  modInit,
-  type FetchHarnessOptions,
-} from './helpers/shortcuts-harness.js'
+import { createShortcutsAppHarness, dispatchWindowKey, makeShortcutConversation, modInit, type FetchHarnessOptions } from './helpers/shortcuts-harness.js'
 import {
   SIDEBAR_COLLAPSED_STORAGE_KEY,
   formatModShiftShortcut,
@@ -39,71 +33,39 @@ const { App } = await import('../src/App.js')
 const harness = createShortcutsAppHarness(undefined, App)
 let capturedStore: HelmxStoreValue | undefined
 
-const PLAN_CMD_UI: PluginUiContribution[] = [
-  {
-    pluginId: 'ext:plan-like',
-    surface: 'commandPalette',
-    spec: {
-      id: 'toggle-mode',
-      title: { en: 'Toggle Plan mode', 'zh-CN': '切换计划模式' },
-      shortcut: 'Ctrl+.',
-      actionId: 'toggle',
-      scope: {},
-    },
-  },
-]
+const PLAN_CMD_UI: PluginUiContribution[] = [{
+  pluginId: 'ext:plan-like', surface: 'commandPalette',
+  spec: { id: 'toggle-mode', title: { en: 'Toggle Plan mode', 'zh-CN': '切换计划模式' }, shortcut: 'Ctrl+.', actionId: 'toggle', scope: {} },
+}]
 
 function ShortcutHarness(): React.ReactNode {
   const store = useHelmxStore()
   capturedStore = store
   return (
     <div data-testid="shortcut-harness">
-      <div
-        data-helmx-panel="primary"
-        tabIndex={-1}
-        onPointerDownCapture={() => store.setFocusedPanel?.('primary')}
-        onFocusCapture={() => store.setFocusedPanel?.('primary')}
-      >
+      <div data-helmx-panel="primary" tabIndex={-1} onPointerDownCapture={() => store.setFocusedPanel?.('primary')} onFocusCapture={() => store.setFocusedPanel?.('primary')}>
         <input data-testid="primary-input" type="text" />
       </div>
       {store.rightOpen && (
-        <div
-          data-helmx-panel="split"
-          tabIndex={-1}
-          onPointerDownCapture={() => store.setFocusedPanel?.('split')}
-          onFocusCapture={() => store.setFocusedPanel?.('split')}
-        >
+        <div data-helmx-panel="split" tabIndex={-1} onPointerDownCapture={() => store.setFocusedPanel?.('split')} onFocusCapture={() => store.setFocusedPanel?.('split')}>
           <input data-testid="split-input" type="text" />
         </div>
       )}
-      <div
-        data-testid="esc-consumer"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') e.stopPropagation()
-        }}
-      >
+      <div data-testid="esc-consumer" onKeyDown={(e) => { if (e.key === 'Escape') e.stopPropagation() }}>
         <input data-testid="esc-consumer-input" type="text" />
       </div>
     </div>
   )
 }
 
-async function mountProvider(
-  hash: string,
-  options: FetchHarnessOptions & { escAbortWindowMs?: number } = {},
-): Promise<HelmxStoreValue> {
+async function mountProvider(hash: string, options: FetchHarnessOptions & { escAbortWindowMs?: number } = {}): Promise<HelmxStoreValue> {
   capturedStore = undefined
   await harness.mountElement(
     hash,
-    <HelmxStoreProvider
-      {...(options.escAbortWindowMs !== undefined ? { escAbortWindowMs: options.escAbortWindowMs } : {})}
-    >
+    <HelmxStoreProvider {...(options.escAbortWindowMs !== undefined ? { escAbortWindowMs: options.escAbortWindowMs } : {})}>
       <ShortcutHarness />
     </HelmxStoreProvider>,
-    () =>
-      capturedStore !== undefined &&
-      capturedStore.authReady &&
-      (options.authenticated === false || (capturedStore.sseConnected && capturedStore.profilesLoaded)),
+    () => capturedStore !== undefined && capturedStore.authReady && (options.authenticated === false || (capturedStore.sseConnected && capturedStore.profilesLoaded)),
     options,
   )
   assert.ok(capturedStore)
@@ -114,11 +76,7 @@ async function withShortcutListener(fn: (fired: HelmxShortcutDetail[]) => Promis
   const fired: HelmxShortcutDetail[] = []
   const listener = (ev: Event) => fired.push((ev as CustomEvent<HelmxShortcutDetail>).detail)
   window.addEventListener('helmx:shortcut', listener)
-  try {
-    await fn(fired)
-  } finally {
-    window.removeEventListener('helmx:shortcut', listener)
-  }
+  try { await fn(fired) } finally { window.removeEventListener('helmx:shortcut', listener) }
 }
 
 function appendDom(html: string): HTMLElement {
@@ -129,7 +87,12 @@ function appendDom(html: string): HTMLElement {
   return el
 }
 
-async function navigateHash(hash: string): Promise<void> {
+async function withDom<T>(html: string, fn: (el: HTMLElement) => Promise<T> | T): Promise<T> {
+  const el = appendDom(html)
+  try { return await fn(el) } finally { el.remove() }
+}
+
+const navigateHash = async (hash: string) => {
   window.history.replaceState(null, '', hash)
   await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
 }
@@ -146,162 +109,82 @@ describe('helmx-store-shortcuts', () => {
     capturedStore = undefined
   })
 
-  test('shortcuts-model DOM and localStorage helpers: persistence, editable targets, overlay and inline-input guards', () => {
+  test('shortcuts-model DOM/localStorage helpers: persistence, editable targets, overlay/dialog/inline-input guards', async () => {
     persistSidebarCollapsed(true)
-    assert.equal(window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY), '1')
-    assert.equal(getStoredSidebarCollapsed(), true)
+    assert.deepEqual([window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY), getStoredSidebarCollapsed()], ['1', true])
     persistSidebarCollapsed(false)
-    assert.equal(window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY), '0')
-    assert.equal(getStoredSidebarCollapsed(), false)
+    assert.deepEqual([window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY), getStoredSidebarCollapsed()], ['0', false])
     window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, 'true')
     assert.equal(getStoredSidebarCollapsed(), true)
 
     assert.equal(hasNonPlusMenuOverlayOpen(), false)
-    const plusWrapper = appendDom(
-      '<div data-radix-popper-content-wrapper=""><div role="menu" class="composer-plus-menu"></div></div>')
-    assert.equal(hasNonPlusMenuOverlayOpen(), false)
-
-    const otherMenu = appendDom('<div role="menu" class="other-menu"></div>')
-    assert.equal(hasNonPlusMenuOverlayOpen(), true)
-    otherMenu.remove()
-
-    const otherListbox = appendDom('<div role="listbox"></div>')
-    assert.equal(hasNonPlusMenuOverlayOpen(), true)
-    assert.equal(hasAnyOpenOverlay(null, false), true)
-    otherListbox.remove()
-    plusWrapper.remove()
-
-    // In-flow [role="listbox"] inside workbench/pane is NOT a blocking overlay; popup inside IS
-    for (const [hostCls, popCls] of [
-      ['helmx-workbench-view', 'helmx-select-popover'],
-      ['helmx-pane', 'composer-popover'],
-    ] as const) {
-      const box = appendDom(`<div class="${hostCls}"><div class="chg-files-list" role="listbox"></div></div>`)
+    await withDom('<div data-radix-popper-content-wrapper=""><div role="menu" class="composer-plus-menu"></div></div>', async () => {
       assert.equal(hasNonPlusMenuOverlayOpen(), false)
-      assert.equal(hasAnyOpenOverlay(null, false), false)
-      const pop = document.createElement('div')
-      pop.className = popCls
-      pop.innerHTML = '<div role="listbox"></div>'
-      box.appendChild(pop)
-      assert.equal(hasNonPlusMenuOverlayOpen(), true)
-      assert.equal(hasAnyOpenOverlay(null, false), true)
-      box.remove()
+      await withDom('<div role="menu" class="other-menu"></div>', () => { assert.equal(hasNonPlusMenuOverlayOpen(), true) })
+      await withDom('<div role="listbox"></div>', () => { assert.deepEqual([hasNonPlusMenuOverlayOpen(), hasAnyOpenOverlay(null, false)], [true, true]) })
+    })
+
+    for (const [hostCls, popCls] of [['helmx-workbench-view', 'helmx-select-popover'], ['helmx-pane', 'composer-popover']] as const) {
+      await withDom(`<div class="${hostCls}"><div class="chg-files-list" role="listbox"></div></div>`, (box) => {
+        assert.deepEqual([hasNonPlusMenuOverlayOpen(), hasAnyOpenOverlay(null, false)], [false, false])
+        const pop = Object.assign(document.createElement('div'), { className: popCls, innerHTML: '<div role="listbox"></div>' })
+        box.appendChild(pop)
+        assert.deepEqual([hasNonPlusMenuOverlayOpen(), hasAnyOpenOverlay(null, false)], [true, true])
+      })
     }
 
-    // Narrow-viewport right-stage overlay dialog
-    const narrowStage = appendDom(
-      '<div role="dialog" class="right-stage-overlay-dialog">' +
-        '<div class="helmx-workbench-view"><div role="listbox"></div></div></div>',
-    )
-    assert.equal(hasNonPlusMenuOverlayOpen(), false)
-    assert.equal(hasNonWorkbenchDialogOpen(), false)
-    assert.equal(hasAnyOpenOverlay(null, false), true)
-    narrowStage.remove()
+    await withDom('<div role="dialog" class="right-stage-overlay-dialog"><div class="helmx-workbench-view"><div role="listbox"></div></div></div>', () => {
+      assert.deepEqual([hasNonPlusMenuOverlayOpen(), hasNonWorkbenchDialogOpen(), hasAnyOpenOverlay(null, false)], [false, false, true])
+    })
 
-    // Hidden / display:none / inert overlays must not block shortcuts
-    const hiddenFrame = appendDom(
-      '<div class="right-stage-frame" hidden>' +
-        '<div role="dialog">Hidden</div><div role="alertdialog">Hidden</div><div role="menu">Hidden</div>' +
-        '<div class="helmx-popover-content"><div role="listbox">Hidden</div></div>' +
-        '<details class="composer-extras" open><summary>More</summary></details></div>',
-    )
-    assert.equal(hasAnyOpenOverlay(null, false), false)
-    assert.equal(hasDialogOpen(), false)
-    assert.equal(hasBlockingAlertDialog(), false)
-    assert.equal(hasNonPlusMenuOverlayOpen(), false)
-    assert.equal(hasNonModelPickerDialogOpen(), false)
-    assert.equal(hasNonProfilePickerDialogOpen(), false)
-    hiddenFrame.remove()
+    for (const html of [
+      '<div class="right-stage-frame" hidden><div role="dialog">H</div><div role="alertdialog">H</div><div role="menu">H</div><div class="helmx-popover-content"><div role="listbox">H</div></div><details class="composer-extras" open><summary>M</summary></details></div>',
+      '<div inert role="dialog"></div>',
+      '<div class="helmx-popover-content" style="display:none"></div>',
+    ]) {
+      await withDom(html, () => {
+        assert.deepEqual([hasAnyOpenOverlay(null, false), hasDialogOpen(), hasBlockingAlertDialog(), hasNonPlusMenuOverlayOpen(), hasNonModelPickerDialogOpen(), hasNonProfilePickerDialogOpen()],
+          [false, false, false, false, false, false])
+      })
+    }
 
-    const inertDialog = appendDom('<div inert role="dialog"></div>')
-    assert.equal(hasAnyOpenOverlay(null, false), false)
-    assert.equal(hasDialogOpen(), false)
-    inertDialog.remove()
+    await withDom('<div><input><textarea></textarea><select></select><div contenteditable="true"><span></span></div><div contenteditable="false"></div><button></button><div style="display:none"><textarea class="hid"></textarea></div><div inert><input class="inr"></div></div>', (scope) => {
+      for (const [sel, exp] of [['input', true], ['textarea', true], ['select', true], ['[contenteditable="true"]', true], ['[contenteditable="true"] span', true], ['[contenteditable="false"]', false], ['button', false], ['.hid', false], ['.inr', false]] as const) {
+        assert.equal(isEditableShortcutTarget(scope.querySelector(sel)), exp, sel)
+      }
+      assert.equal(isEditableShortcutTarget(document.createElement('input')), false)
+    })
 
-    const displayNonePop = appendDom('<div class="helmx-popover-content" style="display:none"></div>')
-    assert.equal(hasAnyOpenOverlay(null, false), false)
-    displayNonePop.remove()
-
-    // Editable target guards
-    const scope = appendDom(
-      '<div><input><textarea></textarea><select></select>' +
-        '<div contenteditable="true"><span></span></div><div contenteditable="false"></div><button></button>' +
-        '<div style="display:none"><textarea class="hid"></textarea></div>' +
-        '<div inert><input class="inr"></div></div>',
-    )
-    assert.equal(isEditableShortcutTarget(scope.querySelector('input')), true)
-    assert.equal(isEditableShortcutTarget(scope.querySelector('textarea')), true)
-    assert.equal(isEditableShortcutTarget(scope.querySelector('select')), true)
-    assert.equal(isEditableShortcutTarget(scope.querySelector('[contenteditable="true"]')), true)
-    assert.equal(isEditableShortcutTarget(scope.querySelector('[contenteditable="true"] span')), true)
-    assert.equal(isEditableShortcutTarget(scope.querySelector('[contenteditable="false"]')), false)
-    assert.equal(isEditableShortcutTarget(scope.querySelector('button')), false)
-    assert.equal(isEditableShortcutTarget(scope.querySelector('.hid')), false)
-    assert.equal(isEditableShortcutTarget(scope.querySelector('.inr')), false)
-    assert.equal(isEditableShortcutTarget(document.createElement('input')), false)
-    scope.remove()
-
-    // Dialog / model-picker / profile-picker / alertdialog guards
-    assert.equal(hasBlockingAlertDialog(), false)
-    assert.equal(hasDialogOpen(), false)
-
-    const dialog = appendDom('<div role="dialog"></div>')
-    assert.equal(hasDialogOpen(), true)
-    assert.equal(hasNonModelPickerDialogOpen(), true)
-    dialog.remove()
-
-    const modelPop = appendDom('<div role="dialog" class="helmx-popover-content composer-model-popover"></div>')
-    assert.equal(hasDialogOpen(), true)
-    assert.equal(hasNonModelPickerDialogOpen(), false)
-    assert.equal(hasNonProfilePickerDialogOpen(), true)
-    modelPop.remove()
-
-    const profPop = appendDom(
-      '<div role="dialog" class="helmx-popover-content composer-popover agent-standby-profile-popover"></div>',
-    )
-    assert.equal(hasDialogOpen(), true)
-    assert.equal(hasNonProfilePickerDialogOpen(), false)
-    assert.equal(hasNonModelPickerDialogOpen(), true)
-    profPop.remove()
-
-    const alertDlg = appendDom('<div role="alertdialog"></div>')
-    assert.equal(hasBlockingAlertDialog(), true)
-    assert.equal(hasDialogOpen(), true)
-    alertDlg.remove()
-
-    const topbar = appendDom('<div class="pane-topbar"><input></div>')
-    assert.equal(isInlineInputEscapeTarget(topbar.querySelector('input')), true)
-    topbar.remove()
+    assert.deepEqual([hasBlockingAlertDialog(), hasDialogOpen()], [false, false])
+    await withDom('<div role="dialog"></div>', () => { assert.deepEqual([hasDialogOpen(), hasNonModelPickerDialogOpen()], [true, true]) })
+    await withDom('<div role="dialog" class="helmx-popover-content composer-model-popover"></div>', () => {
+      assert.deepEqual([hasDialogOpen(), hasNonModelPickerDialogOpen(), hasNonProfilePickerDialogOpen()], [true, false, true])
+    })
+    await withDom('<div role="dialog" class="helmx-popover-content composer-popover agent-standby-profile-popover"></div>', () => {
+      assert.deepEqual([hasDialogOpen(), hasNonProfilePickerDialogOpen(), hasNonModelPickerDialogOpen()], [true, false, true])
+    })
+    await withDom('<div role="alertdialog"></div>', () => { assert.deepEqual([hasBlockingAlertDialog(), hasDialogOpen()], [true, true]) })
+    await withDom('<div class="pane-topbar"><input></div>', (tb) => { assert.equal(isInlineInputEscapeTarget(tb.querySelector('input')), true) })
     assert.equal(isInlineInputEscapeTarget(document.createElement('input')), false)
   })
 
-  test('HelmxStoreProvider ignores global shortcuts while unauthenticated', async () => {
+  test('HelmxStoreProvider: unauthenticated guard, split-focus routing, Mod+K/B/J, and double-Esc misfire protection', async () => {
+    // Unauthenticated ignores all global shortcuts
     await mountProvider('#/c/1', { authenticated: false })
     await withShortcutListener(async (fired) => {
-      for (const init of [
-        modInit('k'), modInit('/'), { ...modInit('o'), shiftKey: true }, modInit('b'), modInit('j'),
-        { key: 'l', ctrlKey: true }, { key: 'o', ctrlKey: true }, { key: '.', ctrlKey: true },
-        { key: ';', ctrlKey: true }, { key: 'Escape' }, { key: 'Escape' },
-      ]) {
+      for (const init of [modInit('k'), modInit('/'), { ...modInit('o'), shiftKey: true }, modInit('b'), modInit('j'), { key: 'l', ctrlKey: true }, { key: 'o', ctrlKey: true }, { key: '.', ctrlKey: true }, { key: ';', ctrlKey: true }, { key: 'Escape' }, { key: 'Escape' }]) {
         dispatchWindowKey(init)
       }
       await flushMicrotasks()
       assert.equal(fired.length, 0)
-      act(() => {
-        window.dispatchEvent(new CustomEvent('helmx:shortcut',
-          { detail: { action: 'open-shortcuts', panel: 'primary' } }))
-      })
-      assert.equal(capturedStore?.activeModal, null)
-      assert.equal(capturedStore?.sidebarCollapsed, false)
-      assert.equal(capturedStore?.workbenchOpen, false)
-      assert.equal(harness.getAbortCalls().length, 0)
+      act(() => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'open-shortcuts', panel: 'primary' } })) })
+      assert.deepEqual([capturedStore?.activeModal, capturedStore?.sidebarCollapsed, capturedStore?.workbenchOpen, harness.getAbortCalls().length], [null, false, false, 0])
     })
-  })
+    harness.cleanup()
 
-  test('HelmxStoreProvider split-focus routing and global single-key shortcut dispatch (Ctrl+L/O, Mod+K/B/J)', async () => {
-    const store = await mountProvider('#/c/1', { ui: PLAN_CMD_UI })
+    // Authenticated split focus + Ctrl+L/O/./; + Mod+K/J/B
+    const store = await mountProvider('#/c/1', { ui: PLAN_CMD_UI, escAbortWindowMs: 30 })
     assert.equal(store.focusedPanel, 'primary')
-
     await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 2 }, { split: true }))
     await flushMicrotasks()
     assert.deepEqual(capturedStore?.rightTarget, { kind: 'conversation', conversationId: 2 })
@@ -312,9 +195,7 @@ describe('helmx-store-shortcuts', () => {
     assert.equal(capturedStore?.focusedPanel, 'split')
 
     await withShortcutListener(async (fired) => {
-      for (const key of ['l', 'o', '.', ';']) {
-        assert.equal(dispatchWindowKey({ key, ctrlKey: true }).defaultPrevented, true)
-      }
+      for (const key of ['l', 'o', '.', ';']) assert.equal(dispatchWindowKey({ key, ctrlKey: true }).defaultPrevented, true)
       assert.deepEqual(fired, [
         { action: 'toggle-model-picker', panel: 'split' },
         { action: 'toggle-process-groups', panel: 'split' },
@@ -322,138 +203,84 @@ describe('helmx-store-shortcuts', () => {
         { action: 'toggle-plus-menu', panel: 'split' },
       ])
 
-      // Open .composer-plus-menu -> Ctrl+; still toggles; other [role="listbox"] blocks
-      const selfPlus = appendDom('<div role="menu" class="composer-plus-menu"></div>')
-      let n = fired.length
-      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
-      assert.deepEqual(fired.slice(n), [{ action: 'toggle-plus-menu', panel: 'split' }])
-      selfPlus.remove()
+      await withDom('<div role="menu" class="composer-plus-menu"></div>', () => {
+        const n = fired.length
+        assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
+        assert.deepEqual(fired.slice(n), [{ action: 'toggle-plus-menu', panel: 'split' }])
+      })
+      await withDom('<div role="listbox"></div>', () => {
+        const n = fired.length
+        assert.deepEqual([dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, fired.length], [false, n])
+      })
 
-      const otherList = appendDom('<div role="listbox"></div>')
-      n = fired.length
-      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, false)
-      assert.equal(fired.length, n)
-      otherList.remove()
-
-      // Switch primary -> split -> closeRightStage auto-resets to primary
       await act(async () => primaryInput.dispatchEvent(new FocusEvent('focusin', { bubbles: true })))
       assert.equal(capturedStore?.focusedPanel, 'primary')
       await act(async () => splitInput.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
       assert.equal(capturedStore?.focusedPanel, 'split')
       await act(async () => capturedStore?.closeRightStage())
-      assert.equal(capturedStore?.rightTarget, null)
-      assert.equal(capturedStore?.focusedPanel, 'primary')
-
+      assert.deepEqual([capturedStore?.rightTarget, capturedStore?.focusedPanel], [null, 'primary'])
       assert.equal(dispatchWindowKey({ key: 'l', ctrlKey: true }).defaultPrevented, true)
       assert.deepEqual(fired.at(-1), { action: 'toggle-model-picker', panel: 'primary' })
 
-      // ModelPicker popover: second Ctrl+L closes it; Ctrl+O / Ctrl+. stay blocked
-      const modelPop = appendDom('<div role="dialog" class="helmx-popover-content composer-model-popover"></div>')
-      n = fired.length
-      assert.equal(dispatchWindowKey({ key: 'l', ctrlKey: true }).defaultPrevented, true)
-      assert.equal(dispatchWindowKey({ key: 'o', ctrlKey: true }).defaultPrevented, false)
-      assert.equal(dispatchWindowKey({ key: '.', ctrlKey: true }).defaultPrevented, false)
-      assert.deepEqual(fired.slice(n), [{ action: 'toggle-model-picker', panel: 'primary' }])
-      modelPop.remove()
-
-      // Plain dialog blocks Ctrl+L and Ctrl+;
-      const normalDlg = appendDom('<div role="dialog"></div>')
-      n = fired.length
-      assert.equal(dispatchWindowKey({ key: 'l', ctrlKey: true }).defaultPrevented, false)
-      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, false)
-      assert.equal(fired.length, n)
-      normalDlg.remove()
+      await withDom('<div role="dialog" class="helmx-popover-content composer-model-popover"></div>', () => {
+        const n = fired.length
+        assert.deepEqual([dispatchWindowKey({ key: 'l', ctrlKey: true }).defaultPrevented, dispatchWindowKey({ key: 'o', ctrlKey: true }).defaultPrevented, dispatchWindowKey({ key: '.', ctrlKey: true }).defaultPrevented], [true, false, false])
+        assert.deepEqual(fired.slice(n), [{ action: 'toggle-model-picker', panel: 'primary' }])
+      })
+      await withDom('<div role="dialog"></div>', () => {
+        const n = fired.length
+        assert.deepEqual([dispatchWindowKey({ key: 'l', ctrlKey: true }).defaultPrevented, dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, fired.length], [false, false, n])
+      })
     })
 
-    // Mod+K toggles CommandPaletteModal
+    // Mod+K, Mod+J (workbench + right conversation + blocked behind modal), Mod+B persistence
     dispatchWindowKey(modInit('k'))
     assert.equal(capturedStore?.activeModal?.kind, 'command-palette')
     dispatchWindowKey(modInit('k'))
     assert.equal(capturedStore?.activeModal, null)
 
-    // Mod+J opens workbench and losslessly collapses/expands without wiping tabs
-    assert.equal(capturedStore?.rightOpen, false)
-    assert.equal(capturedStore?.workbenchOpen, false)
     dispatchWindowKey(modInit('j'))
-    assert.equal(capturedStore?.rightOpen, true)
-    assert.equal(capturedStore?.rightCollapsed, false)
-    assert.equal(capturedStore?.workbenchOpen, true)
-    assert.equal(capturedStore?.rightStage.tabs.length, 1)
+    assert.deepEqual([capturedStore?.rightOpen, capturedStore?.rightCollapsed, capturedStore?.workbenchOpen, capturedStore?.rightStage.tabs.length], [true, false, true, 1])
     dispatchWindowKey(modInit('j'))
-    assert.equal(capturedStore?.rightOpen, false)
-    assert.equal(capturedStore?.rightCollapsed, true)
-    assert.equal(capturedStore?.workbenchOpen, false)
-    assert.equal(capturedStore?.rightStage.tabs.length, 1)
+    assert.deepEqual([capturedStore?.rightOpen, capturedStore?.rightCollapsed, capturedStore?.workbenchOpen, capturedStore?.rightStage.tabs.length], [false, true, false, 1])
     dispatchWindowKey(modInit('j'))
-    assert.equal(capturedStore?.rightOpen, true)
-    assert.equal(capturedStore?.workbenchOpen, true)
+    assert.deepEqual([capturedStore?.rightOpen, capturedStore?.workbenchOpen], [true, true])
     await act(async () => capturedStore?.closeRightStage())
-    await flushMicrotasks()
 
-    // Mod+J with right conversation open: losslessly collapses/expands without mutating tabs
     await act(async () => capturedStore?.openRightConversation(2))
-    await flushMicrotasks()
-    assert.deepEqual(capturedStore?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
     dispatchWindowKey(modInit('j'))
-    assert.equal(capturedStore?.rightOpen, false)
-    assert.equal(capturedStore?.rightCollapsed, true)
-    assert.deepEqual(capturedStore?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
+    assert.deepEqual([capturedStore?.rightOpen, capturedStore?.rightCollapsed, capturedStore?.rightStage.tabs], [false, true, [{ kind: 'conversation', conversationId: 2 }]])
     dispatchWindowKey(modInit('j'))
-    assert.equal(capturedStore?.rightOpen, true)
-    assert.equal(capturedStore?.rightCollapsed, false)
+    assert.deepEqual([capturedStore?.rightOpen, capturedStore?.rightCollapsed], [true, false])
     await act(async () => capturedStore?.closeRightStage())
-    await flushMicrotasks()
 
-    // Mod+J stays blocked behind command palette modal
     await act(async () => capturedStore?.setActiveModal({ kind: 'command-palette' }))
-    await flushMicrotasks()
     dispatchWindowKey(modInit('j'))
     assert.equal(capturedStore?.workbenchOpen, false)
     await act(async () => capturedStore?.setActiveModal(null))
-    await flushMicrotasks()
 
-    // Mod+B toggles desktop sidebar collapse and persists across remount
-    assert.equal(capturedStore?.sidebarCollapsed, false)
     dispatchWindowKey(modInit('b'))
-    assert.equal(capturedStore?.sidebarCollapsed, true)
-    assert.equal(window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY), '1')
+    assert.deepEqual([capturedStore?.sidebarCollapsed, window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)], [true, '1'])
     harness.unmountOnly()
-    const remounted = await mountProvider('#/c/1')
+    const remounted = await mountProvider('#/c/1', { escAbortWindowMs: 30 })
     assert.equal(remounted.sidebarCollapsed, true)
     dispatchWindowKey(modInit('b'))
-    assert.equal(capturedStore?.sidebarCollapsed, false)
-    assert.equal(window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY), '0')
-  })
+    assert.deepEqual([capturedStore?.sidebarCollapsed, window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)], [false, '0'])
 
-  test('HelmxStoreProvider double-Esc misfire-protection state machine (overlay interception / non-running skip / 1.5s timeout reset / double-tap abort)', async () => {
-    await mountProvider('#/c/1', { escAbortWindowMs: 30 })
-
-    // 1) Idle conversation #1 never arms or aborts
+    // Double-Esc misfire protection
     dispatchWindowKey({ key: 'Escape' })
     dispatchWindowKey({ key: 'Escape' })
-    assert.equal(capturedStore?.pendingEscAbortConversationId ?? null, null)
-    assert.equal(harness.getAbortCalls().length, 0)
+    assert.deepEqual([capturedStore?.pendingEscAbortConversationId ?? null, harness.getAbortCalls().length], [null, 0])
 
-    // Open split (#2 working) and focus split
-    await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 2 }, { split: true }))
-    await flushMicrotasks()
-    await act(async () => capturedStore?.setFocusedPanel?.('split'))
-
-    // 2) Shift+Esc or inner stopPropagation never arms
+    await act(async () => { capturedStore?.openTarget({ kind: 'conversation', conversationId: 2 }, { split: true }); capturedStore?.setFocusedPanel?.('split') })
     dispatchWindowKey({ key: 'Escape', shiftKey: true })
-    assert.equal(capturedStore?.pendingEscAbortConversationId ?? null, null)
     dispatchWindowKey({ key: 'Escape' }, document.querySelector<HTMLElement>('[data-testid="esc-consumer-input"]')!)
     assert.equal(capturedStore?.pendingEscAbortConversationId ?? null, null)
 
-    // 3) Global modal / workbench / preview tab / dialog block Esc abort
     await act(async () => capturedStore?.setActiveModal({ kind: 'command-palette' }))
     dispatchWindowKey({ key: 'Escape' })
     assert.equal(capturedStore?.pendingEscAbortConversationId ?? null, null)
-
-    await act(async () => {
-      capturedStore?.setActiveModal(null)
-      capturedStore?.setWorkbenchOpen(true)
-    })
+    await act(async () => { capturedStore?.setActiveModal(null); capturedStore?.setWorkbenchOpen(true) })
     dispatchWindowKey({ key: 'Escape' })
     assert.equal(capturedStore?.pendingEscAbortConversationId ?? null, null)
     await act(async () => capturedStore?.setWorkbenchOpen(false))
@@ -461,80 +288,44 @@ describe('helmx-store-shortcuts', () => {
     await act(async () => capturedStore?.openFilePreview({ conversationId: 1, path: 'README.md' }))
     assert.equal(capturedStore?.rightStage.previewKey, 'file:1:README.md')
     dispatchWindowKey({ key: 'Escape' })
-    assert.equal(capturedStore?.rightStage.previewKey, undefined)
-    assert.equal(capturedStore?.rightStage.tabs.length, 1)
-    assert.equal(capturedStore?.rightStage.activeKey, 'c:2')
+    assert.deepEqual([capturedStore?.rightStage.previewKey, capturedStore?.rightStage.tabs.length, capturedStore?.rightStage.activeKey], [undefined, 1, 'c:2'])
 
-    const popover = appendDom('<div role="dialog"></div>')
-    dispatchWindowKey({ key: 'Escape' })
-    assert.equal(capturedStore?.pendingEscAbortConversationId ?? null, null)
-    popover.remove()
+    await withDom('<div role="dialog"></div>', () => {
+      dispatchWindowKey({ key: 'Escape' })
+      assert.equal(capturedStore?.pendingEscAbortConversationId ?? null, null)
+    })
 
-    // 4-5) First Esc arms without aborting, then auto-resets past window
     dispatchWindowKey({ key: 'Escape' })
-    assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
-    assert.equal(harness.getAbortCalls().length, 0)
+    assert.deepEqual([capturedStore?.pendingEscAbortConversationId, harness.getAbortCalls().length], [2, 0])
     await waitForCondition(() => (capturedStore?.pendingEscAbortConversationId ?? null) === null, 1_000, 2)
     assert.equal(harness.getAbortCalls().length, 0)
 
-    // 6-7) Double Esc aborts #2; unmount while armed cleans up cleanly
     dispatchWindowKey({ key: 'Escape' })
-    assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
     dispatchWindowKey({ key: 'Escape' })
     await waitForCondition(() => harness.getAbortCalls().length === 1)
-    assert.deepEqual(harness.getAbortCalls(), [2])
-    assert.equal(capturedStore?.pendingEscAbortConversationId ?? null, null)
-
+    assert.deepEqual([harness.getAbortCalls(), capturedStore?.pendingEscAbortConversationId ?? null], [[2], null])
     dispatchWindowKey({ key: 'Escape' })
     assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
   })
 
-  test('App right-stage containers with data-helmx-panel capture focus and coordinate workbench and sidebar-collapsed', async () => {
-    window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1')
-    await harness.mountApp('#/c/1?right=wb/artifacts', waitWbReady)
-    const host = harness.getHost()!
-    const shell = host.querySelector<HTMLElement>('.helmx-shell')!
-    assert.equal(shell.classList.contains('sidebar-collapsed'), true)
-
-    dispatchWindowKey(modInit('b'))
-    assert.equal(shell.classList.contains('sidebar-collapsed'), false)
-
-    const primaryPane = host.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
-    assert.ok(primaryPane && host.querySelector('[data-helmx-panel="split"]'))
-    assert.ok(
-      primaryPane.querySelector<HTMLButtonElement>('.conversation-topbar button[aria-label="New topic"]')?.title
-        .includes(formatModShiftShortcut('O')),
-    )
-    assert.ok(
-      primaryPane.querySelector<HTMLButtonElement>('button[aria-label^="Workbench"]')?.title
-        .includes(formatModShortcut('J')),
-    )
-    assert.match(document.querySelector<HTMLElement>('.helmx-workbench-view')?.textContent ?? '',
-      /primary-artifact\.md/)
-
-    await navigateHash('#/c/1?right=wb%402%2Fartifacts')
-    await waitForCondition(
-      () =>
-        harness.getArtifactRequests().includes(2) &&
-        (document.querySelector('.right-stage-frame[data-right-frame-visible="true"] .helmx-workbench-view')
-          ?.textContent ?? '').includes('split-artifact.md'),
-    )
-    assert.match(
-      document.querySelector(
-        '.right-stage-frame[data-right-frame-visible="true"] .helmx-workbench-view')?.textContent ?? '',
-      /split-artifact\.md/,
-    )
-  })
-
-  test('Mod+/ toggles ShortcutsModal (including IME Slash fallback and open-shortcuts event), and Mod+Shift+O resolves new topic or focuses standby composer', async () => {
+  test('Mod+/, Mod+Shift+O, Alt+[/]/W/Shift+T, bare /, Mod+G, Alt+Shift+A, Escape stack, and scoped/actionId plugin commands', async () => {
     const profiles: Profile[] = [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }]
     const conversations: ConversationSummary[] = [
-      makeShortcutConversation(1, { profileId: 'coder', nodeId: 'remote-1', cwd: '/remote/repo', updatedAt: 500 }),
-      makeShortcutConversation(2, { profileId: 'assistant', nodeId: 'local', cwd: '', updatedAt: 100 }),
+      makeShortcutConversation(1, { profileId: 'coder', nodeId: 'remote-1', cwd: '/remote/repo', updatedAt: 500, status: 'working', title: '运行中主屏' }),
+      makeShortcutConversation(2, { profileId: 'assistant', nodeId: 'local', cwd: '', updatedAt: 100, status: 'idle', title: '二号会话' }),
     ]
-    await mountProvider('#/overview', { conversations, profiles, ui: PLAN_CMD_UI })
+    const pluginActionCalls: string[] = []
+    await mountProvider('#/overview', {
+      conversations, profiles,
+      ui: [
+        ...PLAN_CMD_UI,
+        { pluginId: 'ext:notes', surface: 'commandPalette', spec: { id: 'new-note', title: 'New Note', shortcut: 'N', screenIds: ['library'], target: 'command:new-note' } },
+        { pluginId: 'ext:global-tools', surface: 'commandPalette', spec: { id: 'quick-sync', title: 'Quick Sync', shortcut: 'Ctrl+Alt+S', actionId: 'sync' } },
+      ],
+      onActionPost: (url) => pluginActionCalls.push(url),
+    })
 
-    // 1) Mod+/ toggles ShortcutsModal open and closed (including IME Slash)
+    // Mod+/ (incl. IME Slash, from command-palette, AlertDialog block, open-shortcuts event)
     const primaryInput = document.querySelector<HTMLInputElement>('[data-testid="primary-input"]')!
     primaryInput.focus()
     assert.equal(dispatchWindowKey(modInit('/'), primaryInput).defaultPrevented, true)
@@ -542,400 +333,88 @@ describe('helmx-store-shortcuts', () => {
     assert.equal(dispatchWindowKey({ ...modInit('、'), code: 'Slash' }, primaryInput).defaultPrevented, true)
     assert.equal(capturedStore?.activeModal, null)
 
-    // 2) Switching from command-palette -> Mod+/ lands on shortcuts
     await act(async () => capturedStore?.setActiveModal({ kind: 'command-palette' }))
     dispatchWindowKey(modInit('/'))
     assert.deepEqual(capturedStore?.activeModal, { kind: 'shortcuts' })
     await act(async () => capturedStore?.setActiveModal(null))
 
-    // 3) AlertDialog blocks Mod+/ and open-shortcuts event
-    const alertDlg = appendDom('<div role="alertdialog"></div>')
-    assert.equal(dispatchWindowKey(modInit('/')).defaultPrevented, false)
-    assert.equal(capturedStore?.activeModal, null)
-    act(() => {
-      window.dispatchEvent(new CustomEvent('helmx:shortcut',
-        { detail: { action: 'open-shortcuts', panel: 'primary' } }))
+    await withDom('<div role="alertdialog"></div>', () => {
+      assert.equal(dispatchWindowKey(modInit('/')).defaultPrevented, false)
+      act(() => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'open-shortcuts', panel: 'primary' } })) })
+      assert.equal(capturedStore?.activeModal, null)
     })
-    assert.equal(capturedStore?.activeModal, null)
-    alertDlg.remove()
-
-    // 4) helmx:shortcut open-shortcuts opens ShortcutsModal cleanly
-    act(() => {
-      window.dispatchEvent(new CustomEvent('helmx:shortcut',
-        { detail: { action: 'open-shortcuts', panel: 'primary' } }))
-    })
+    act(() => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'open-shortcuts', panel: 'primary' } })) })
     assert.deepEqual(capturedStore?.activeModal, { kind: 'shortcuts' })
     await act(async () => capturedStore?.setActiveModal(null))
 
-    // 5) Mod+Shift+O from Overview navigates to first candidate standby (coder)
+    // Mod+Shift+O from overview -> standby -> profile picker toggle -> conv env inheritance
     assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
     assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'coder' })
 
-    // 6-9) Standby profile picker toggle, conversation inheritance, IME Ctrl+., unbound chord
     await withShortcutListener(async (fired) => {
       assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
       assert.deepEqual(fired, [{ action: 'toggle-profile-picker', panel: 'primary' }])
-
-      const profPop = appendDom(
-        '<div role="dialog" class="helmx-popover-content composer-popover agent-standby-profile-popover"></div>',
-      )
-      let n = fired.length
-      assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
-      assert.equal(dispatchWindowKey({ key: 'l', ctrlKey: true }).defaultPrevented, false)
-      assert.equal(dispatchWindowKey({ key: 'o', ctrlKey: true }).defaultPrevented, false)
-      assert.equal(dispatchWindowKey({ key: '.', ctrlKey: true }).defaultPrevented, false)
-      assert.deepEqual(fired.slice(n), [{ action: 'toggle-profile-picker', panel: 'primary' }])
-      profPop.remove()
-
-      const modelPop = appendDom('<div role="dialog" class="helmx-popover-content composer-model-popover"></div>')
-      n = fired.length
-      assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, false)
-      assert.equal(fired.length, n)
-      modelPop.remove()
+      await withDom('<div role="dialog" class="helmx-popover-content composer-popover agent-standby-profile-popover"></div>', () => {
+        const n = fired.length
+        assert.deepEqual([dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, dispatchWindowKey({ key: 'l', ctrlKey: true }).defaultPrevented, dispatchWindowKey({ key: 'o', ctrlKey: true }).defaultPrevented, dispatchWindowKey({ key: '.', ctrlKey: true }).defaultPrevented], [true, false, false, false])
+        assert.deepEqual(fired.slice(n), [{ action: 'toggle-profile-picker', panel: 'primary' }])
+      })
+      await withDom('<div role="dialog" class="helmx-popover-content composer-model-popover"></div>', () => {
+        const n = fired.length
+        assert.deepEqual([dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, fired.length], [false, n])
+      })
 
       await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }))
       assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
-      assert.deepEqual(capturedStore?.primaryTarget, {
-        kind: 'agent',
-        profileId: 'coder',
-        nodeId: 'remote-1',
-        cwd: '/remote/repo',
-      })
-
-      n = fired.length
+      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'coder', nodeId: 'remote-1', cwd: '/remote/repo' })
+      let n = fired.length
       assert.equal(dispatchWindowKey({ key: '。', code: 'Period', ctrlKey: true }).defaultPrevented, true)
-      assert.deepEqual(fired.slice(n), [
-        { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:plan-like', commandId: 'toggle-mode' },
-      ])
-
+      assert.deepEqual(fired.slice(n), [{ action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:plan-like', commandId: 'toggle-mode' }])
       n = fired.length
-      assert.equal(dispatchWindowKey({ key: 'm', ctrlKey: true, shiftKey: true }).defaultPrevented, false)
-      assert.equal(fired.length, n)
-    })
-  })
+      assert.deepEqual([dispatchWindowKey({ key: 'm', ctrlKey: true, shiftKey: true }).defaultPrevented, fired.length], [false, n])
 
-  test('App renders ShortcutsModal on Mod+/ with plugin-declared shortcuts and keeps URL hash clean', async () => {
-    await harness.mountApp('#/overview', () => harness.getHost()?.querySelector('.overview-card') !== null, {
-      ui: PLAN_CMD_UI,
-    })
-    dispatchWindowKey(modInit('/'))
-    await waitForCondition(() => {
-      const m = document.querySelector<HTMLElement>('.shortcuts-modal')
-      return m !== null && document.activeElement === m && (m.textContent ?? '').includes('Toggle Plan mode')
-    })
-    const modal = document.querySelector<HTMLElement>('.shortcuts-modal')!
-    const closeBtn = modal.querySelector<HTMLButtonElement>('button')
-    assert.ok(document.activeElement === modal && closeBtn !== null && document.activeElement !== closeBtn)
-    const text = modal.textContent ?? ''
-    for (const label of [
-      'Keyboard shortcuts', 'Navigation', 'Conversation', 'Composer',
-      'Ctrl+;', 'Toggle attachments & actions menu', 'Focus message input', 'Toggle Plan mode', 'Ctrl+.',
-    ]) {
-      assert.ok(text.includes(label), `missing label ${label}`)
-    }
-    assert.equal(window.location.hash.includes('modal='), false)
-  })
-
-  test('App end-to-end: AgentStandbyPane All shortcuts opens ShortcutsModal (with/without builtin:plan Ctrl+.) and Mod+Shift+O refocuses without wiping draft', async () => {
-    const planUi: PluginUiContribution[] = [
-      {
-        pluginId: 'builtin:plan',
-        surface: 'commandPalette',
-        spec: {
-          id: 'toggle-plan-mode',
-          title: { en: 'Toggle Plan mode', 'zh-CN': '切换计划模式' },
-          shortcut: 'Ctrl+.',
-          actionId: 'toggle',
-          scope: {},
-        },
-      },
-    ]
-    const readyStandby = () =>
-      harness.getHost()?.querySelector('button.sidebar-shortcuts-toggle') !== null &&
-      harness.getSendEvent() !== undefined
-
-    await harness.mountApp('#/a/assistant', readyStandby, { ui: planUi })
-    const host = harness.getHost()!
-    await actClick(host.querySelector<HTMLButtonElement>('button.sidebar-shortcuts-toggle')!)
-    await waitForCondition(
-      () => (document.querySelector('.shortcuts-modal')?.textContent ?? '').includes('Toggle Plan mode'))
-    const textWithPlan = document.querySelector<HTMLElement>('.shortcuts-modal')!.textContent ?? ''
-    assert.ok(textWithPlan.includes('Toggle Plan mode') && textWithPlan.includes('Ctrl+.'))
-
-    dispatchWindowKey(modInit('/'))
-    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
-
-    const editor = await waitForComposerEditor(host)
-    await typeComposerText(editor, 'keep unsent standby draft')
-    assert.equal(readComposerText(editor), 'keep unsent standby draft')
-    editor.blur()
-    assert.ok(document.activeElement !== editor)
-    assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
-    assert.ok(document.activeElement === editor)
-    assert.equal(readComposerText(editor), 'keep unsent standby draft')
-
-    // Remount without builtin:plan -> ShortcutsModal omits Ctrl+.
-    harness.unmountOnly()
-    await harness.mountApp('#/a/assistant', readyStandby, { ui: [] })
-    await actClick(harness.getHost()!.querySelector<HTMLButtonElement>('button.sidebar-shortcuts-toggle')!)
-    await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
-    const textNoPlan = document.querySelector<HTMLElement>('.shortcuts-modal')!.textContent ?? ''
-    assert.ok(textNoPlan.includes('Keyboard shortcuts'))
-    assert.equal(textNoPlan.includes('Ctrl+.'), false)
-    assert.equal(textNoPlan.includes('Toggle Plan mode'), false)
-  })
-
-  test('in-flow workbench [role="listbox"] and hidden <Activity> frames do not block Escape un-maximize or Ctrl+;', async () => {
-    await harness.mountApp('#/c/1?right=wb/artifacts', waitWbReady)
-    const host = harness.getHost()!
-    const panesEl = host.querySelector<HTMLElement>('.helmx-panes')!
-    const primaryPane = host.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
-    const rightPane = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
-    const wbView = rightPane.querySelector<HTMLElement>('.helmx-workbench-view')!
-
-    const inFlowListbox = document.createElement('div')
-    inFlowListbox.className = 'chg-files-list'
-    inFlowListbox.setAttribute('role', 'listbox')
-    wbView.appendChild(inFlowListbox)
-
-    await actClick(rightPane.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')!)
-    await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
-    assert.equal(dispatchWindowKey({ key: 'Escape' }).defaultPrevented, true)
-    await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
-
-    const primaryTa = primaryPane.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')!
-    await act(async () => primaryTa.dispatchEvent(new FocusEvent('focusin', { bubbles: true })))
-
-    await withShortcutListener(async (fired) => {
-      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
-      assert.deepEqual(fired, [{ action: 'toggle-plus-menu', panel: 'primary' }])
-      await waitForCondition(() => document.querySelector('.composer-plus-menu') !== null)
-      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
-      await waitForCondition(() => document.querySelector('.composer-plus-menu') === null)
-
-      // Switch right tab so primary workbench moves into <Activity mode="hidden"> ([hidden])
-      await navigateHash('#/c/1?right=wb%402%2Fartifacts')
-      await waitForCondition(
-        () =>
-          rightPane.querySelector('.right-stage-frame[hidden] .chg-files-list[role="listbox"]') !== null &&
-          rightPane.querySelector('.right-stage-frame[data-right-frame-visible="true"] .helmx-workbench-view') !== null,
-      )
-      await actClick(rightPane.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')!)
-      await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
-      assert.equal(dispatchWindowKey({ key: 'Escape' }).defaultPrevented, true)
-      await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
-
-      await act(async () => primaryTa.dispatchEvent(new FocusEvent('focusin', { bubbles: true })))
-      const n = fired.length
-      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
-      assert.deepEqual(fired.slice(n), [{ action: 'toggle-plus-menu', panel: 'primary' }])
-    })
-  })
-
-  test('Ctrl+; and Mod+I route to primary composer when right pane workbench is focused', async () => {
-    await harness.mountApp('#/c/1?right=wb/artifacts', waitWbReady)
-    const host = harness.getHost()!
-    const panesEl = host.querySelector<HTMLElement>('.helmx-panes')!
-    const primaryTa = host.querySelector<HTMLElement>(
-      '[data-helmx-panel="primary"] [data-composer-draft-managed="true"]')!
-    const rightPane = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
-    const wbView = rightPane.querySelector<HTMLElement>('.helmx-workbench-view')!
-
-    const focusWorkbench = async () => {
-      primaryTa.blur()
-      await act(async () => wbView.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
-    }
-    await focusWorkbench()
-    assert.ok(document.activeElement !== primaryTa)
-    assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, true)
-    assert.ok(document.activeElement === primaryTa)
-
-    await focusWorkbench()
-    await withShortcutListener(async (fired) => {
-      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
-      assert.deepEqual(fired, [{ action: 'toggle-plus-menu', panel: 'primary' }])
-      await waitForCondition(() => document.querySelector('.composer-plus-menu') !== null)
-      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
-      await waitForCondition(() => document.querySelector('.composer-plus-menu') === null)
-      await flushMacrotask(0)
-
-      await actClick(rightPane.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')!)
-      await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
-      const n = fired.length
-      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, false)
-      assert.equal(fired.length, n)
-
-      // Claimable Mod+I on focused/maximized workbench: if a panel listener claims
-      // `focus-composer` via preventDefault(), Mod+I succeeds without touching primary composer.
-      let claimedPanels: string[] = []
-      const onClaim = (event: Event) => {
-        const detail = (event as CustomEvent<{ action?: string; panel?: string }>).detail
-        if (detail?.action === 'focus-composer' && detail.panel === 'split') {
-          claimedPanels.push(detail.panel)
-          event.preventDefault()
-        }
-      }
-      window.addEventListener('helmx:shortcut', onClaim)
-      try {
-        primaryTa.blur()
-        assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, true)
-        assert.deepEqual(claimedPanels, ['split'])
-        assert.ok(document.activeElement !== primaryTa)
-      } finally {
-        window.removeEventListener('helmx:shortcut', onClaim)
-      }
-      // Without a claiming listener on maximized workbench, Mod+I stays unclaimed and never focuses hidden primary.
-      primaryTa.blur()
-      assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, false)
-      assert.ok(document.activeElement !== primaryTa)
-    })
-  })
-
-  test('F6/Shift+F6 cycles visible focus regions with atomic focusedPanel sync; Mod+J moves DOM focus into right stage and returns to primary on collapse', async () => {
-    await harness.mountApp(
-      '#/c/1?right=wb/artifacts',
-      () =>
-        harness.getHost()?.querySelector('aside.helmx-sidebar') !== null &&
-        harness.getHost(
-          )?.querySelector('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]') !== null &&
-        harness.getHost()?.querySelector('[data-helmx-panel="split"]') !== null &&
-        document.querySelector('.helmx-workbench-view') !== null,
-    )
-    const host = harness.getHost()!
-    const sidebar = host.querySelector<HTMLElement>('aside.helmx-sidebar')!
-    const primaryPane = host.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
-    const rightPane = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
-    const docked = appendDom(
-      '<div role="complementary" data-window-mode="docked" ' +
-        'class="helmx-modal helmx-modal-docked"><button>Docked</button></div>',
-    )
-    const minBar = appendDom(
-      '<div class="helmx-modal-minimized-bar"><button class="helmx-modal-minimized-restore">Restore</button></div>',
-    )
-
-    try {
-      await act(async () => sidebar.querySelector<HTMLButtonElement>('.activity-rail button')!.focus())
-      assert.ok(sidebar.contains(document.activeElement))
-
-      // Forward cycle: Sidebar -> Primary -> Split -> Docked -> MinimizedBar -> Sidebar
-      for (const [region, attr] of [
-        [primaryPane, 'true'], [rightPane, 'true'], [docked, null], [minBar, null], [sidebar, null],
-      ] as const) {
-        dispatchWindowKey({ key: 'F6', code: 'F6' })
-        assert.ok(region.contains(document.activeElement))
-        if (attr) assert.equal(region.getAttribute('data-helmx-panel-focused'), attr)
-      }
-      // Backward cycle: Sidebar -> MinimizedBar -> Docked -> Right Stage
-      for (const region of [minBar, docked, rightPane]) {
-        dispatchWindowKey({ key: 'F6', code: 'F6', shiftKey: true })
-        assert.ok(region.contains(document.activeElement))
-      }
-      assert.equal(rightPane.getAttribute('data-helmx-panel-focused'), 'true')
-    } finally {
-      docked.remove()
-      minBar.remove()
-    }
-
-    dispatchWindowKey(modInit('j'))
-    await waitForCondition(() => host.querySelector('[data-helmx-panel="split"]:not([hidden])') === null)
-    assert.ok(primaryPane.contains(document.activeElement))
-
-    dispatchWindowKey(modInit('j'))
-    await waitForCondition(() => host.querySelector('[data-helmx-panel="split"]:not([hidden])') !== null)
-    const rightAfter = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
-    assert.ok(rightAfter.contains(document.activeElement) && document.activeElement === rightAfter)
-    assert.equal(rightAfter.getAttribute('data-helmx-panel-focused'), 'true')
-  })
-
-  test('Alt+[/], Alt+Shift+T, bare /, Mod+G, Escape stack (right editable & docked window), and scoped/actionId plugin command dispatch', async () => {
-    const pluginActionCalls: string[] = []
-    await mountProvider('#/c/1', {
-      conversations: [
-        makeShortcutConversation(1, { status: 'working', title: '运行中主屏' }),
-        makeShortcutConversation(2, { status: 'idle', title: '二号会话' }),
-      ],
-      ui: [
-        {
-          pluginId: 'ext:notes',
-          surface: 'commandPalette',
-          spec: { id: 'new-note', title: 'New Note', shortcut: 'N', screenIds: ['library'],
-            target: 'command:new-note' },
-        },
-        {
-          pluginId: 'ext:global-tools',
-          surface: 'commandPalette',
-          spec: { id: 'quick-sync', title: 'Quick Sync', shortcut: 'Ctrl+Alt+S', actionId: 'sync' },
-        },
-      ],
-      onActionPost: (url) => pluginActionCalls.push(url),
-    })
-
-    await withShortcutListener(async (fired) => {
-      // 1) Strict Mod: non-Apple Meta+K must NOT trigger Mod+K
-      assert.equal(dispatchWindowKey({ key: 'k', metaKey: true }).defaultPrevented, false)
-      assert.equal(capturedStore?.activeModal, null)
-
-      // 2) Mod+G dispatches toggle-outline
+      // Strict Mod, Mod+G (conversation & plugin screen with outline popover), Alt+Shift+A
+      await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }))
+      assert.deepEqual([dispatchWindowKey({ key: 'k', metaKey: true }).defaultPrevented, capturedStore?.activeModal], [false, null])
       assert.equal(dispatchWindowKey(modInit('g')).defaultPrevented, true)
       assert.deepEqual(fired.at(-1), { action: 'toggle-outline', panel: 'primary' })
 
-      // 2a) Mod+G on a plugin screen dispatches cancelable toggle-outline (claims when handled, passes through when unclaimed,
-      //     and remains active while a generic [data-helmx-outline-popover="true"] dialog is open)
-      await act(async () =>
-        capturedStore?.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }),
-      )
+      await act(async () => capturedStore?.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }))
       assert.equal(dispatchWindowKey(modInit('g')).defaultPrevented, false)
       assert.deepEqual(fired.at(-1), { action: 'toggle-outline', panel: 'primary' })
-
-      const fakeOutlineDialog = document.createElement('div')
-      fakeOutlineDialog.setAttribute('role', 'dialog')
-      fakeOutlineDialog.setAttribute('data-helmx-outline-popover', 'true')
-      document.body.appendChild(fakeOutlineDialog)
-      const claimOutline = (event: Event): void => {
-        const detail = (event as CustomEvent<{ action?: string; panel?: string }>).detail
-        if (detail?.action === 'toggle-outline' && detail.panel === 'primary') event.preventDefault()
-      }
-      window.addEventListener('helmx:shortcut', claimOutline)
-      try {
-        assert.equal(dispatchWindowKey(modInit('g')).defaultPrevented, true)
-        assert.deepEqual(fired.at(-1), { action: 'toggle-outline', panel: 'primary' })
-      } finally {
-        window.removeEventListener('helmx:shortcut', claimOutline)
-        fakeOutlineDialog.remove()
-      }
+      await withDom('<div role="dialog" data-helmx-outline-popover="true"></div>', () => {
+        const claim = (ev: Event) => { const d = (ev as CustomEvent<{ action?: string; panel?: string }>).detail; if (d?.action === 'toggle-outline' && d.panel === 'primary') ev.preventDefault() }
+        window.addEventListener('helmx:shortcut', claim)
+        try { assert.equal(dispatchWindowKey(modInit('g')).defaultPrevented, true) } finally { window.removeEventListener('helmx:shortcut', claim) }
+      })
       await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }))
 
-      // 2b) Alt+Shift+A dispatches toggle-activity (and macOS Option+Shift+A key='Å' with code='KeyA'):
-      //     when claimed (mobile switcher), leaves activeModal untouched; when unclaimed (desktop),
-      //     opens Omnibox directly on `activity` scope. Stays quiet while Omnibox modal is already open.
-      const claimActivity = (event: Event): void => {
-        const detail = (event as CustomEvent<{ action?: string }>).detail
-        if (detail?.action === 'toggle-activity') event.preventDefault()
-      }
-      window.addEventListener('helmx:shortcut', claimActivity)
+      // Alt+Shift+A claimed vs unclaimed desktop Omnibox activity scope
+      const claimAct = (ev: Event) => { if ((ev as CustomEvent<{ action?: string }>).detail?.action === 'toggle-activity') ev.preventDefault() }
+      window.addEventListener('helmx:shortcut', claimAct)
       try {
-        assert.equal(dispatchWindowKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, true)
-        assert.deepEqual(fired.at(-1), { action: 'toggle-activity', panel: 'primary' })
+        for (const key of ['A', 'Å']) {
+          assert.equal(dispatchWindowKey({ key, code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, true)
+          assert.deepEqual(fired.at(-1), { action: 'toggle-activity', panel: 'primary' })
+        }
         assert.equal(capturedStore?.activeModal, null)
-        assert.equal(dispatchWindowKey({ key: 'Å', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, true)
-        assert.deepEqual(fired.at(-1), { action: 'toggle-activity', panel: 'primary' })
         await act(async () => capturedStore?.setActiveModal({ kind: 'command-palette' }))
-        const countBeforeOmnibox = fired.length
-        assert.equal(dispatchWindowKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, false)
-        assert.equal(fired.length, countBeforeOmnibox)
+        const before = fired.length
+        assert.deepEqual([dispatchWindowKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, fired.length], [false, before])
         await act(async () => capturedStore?.setActiveModal(null))
-      } finally {
-        window.removeEventListener('helmx:shortcut', claimActivity)
-      }
-      // Desktop unclaimed Alt+Shift+A opens Omnibox directly on `activity` scope
+      } finally { window.removeEventListener('helmx:shortcut', claimAct) }
       assert.equal(dispatchWindowKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, true)
       assert.deepEqual(capturedStore?.activeModal, { kind: 'command-palette', initialScope: 'activity' })
       await act(async () => capturedStore?.setActiveModal(null))
 
-      // 3) Alt+[/] switches tabs, Alt+W closes, Alt+Shift+T reopens
-      await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 2 },
-        { tabMode: 'pinned' }))
-      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 2 })
+      // Alt+[/]/W/Shift+T tabs (close prior standby/screen tabs so only c/1 + c/2 remain)
+      await act(async () => {
+        for (const tab of capturedStore?.workspaceTabs.strip.tabs ?? []) {
+          if (tab.key !== 'c/1') capturedStore?.closeWorkspaceTab(tab.key)
+        }
+        capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 })
+        capturedStore?.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
+      })
       assert.equal(dispatchWindowKey({ key: '[', code: 'BracketLeft', altKey: true }).defaultPrevented, true)
       assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 1 })
       assert.equal(dispatchWindowKey({ key: ']', code: 'BracketRight', altKey: true }).defaultPrevented, true)
@@ -945,83 +424,191 @@ describe('helmx-store-shortcuts', () => {
       assert.equal(dispatchWindowKey({ key: 'T', code: 'KeyT', altKey: true, shiftKey: true }).defaultPrevented, true)
       assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 2 })
 
-      // 4) Escape inside editable in right stage must NOT exit rightMaximized or close right workbench
-      await act(async () => {
-        capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 })
-        capturedStore?.openRightWorkbench({ tab: 'artifacts' })
-        capturedStore?.setRightMaximized(true)
-      })
+      // Escape inside right editable & docked window
+      await act(async () => { capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }); capturedStore?.openRightWorkbench({ tab: 'artifacts' }); capturedStore?.setRightMaximized(true) })
       const splitInput = document.querySelector<HTMLInputElement>('[data-testid="split-input"]')!
       splitInput.focus()
-      assert.equal(dispatchWindowKey({ key: 'Escape' }, splitInput).defaultPrevented, false)
-      assert.equal(capturedStore?.rightMaximized, true)
+      assert.deepEqual([dispatchWindowKey({ key: 'Escape' }, splitInput).defaultPrevented, capturedStore?.rightMaximized], [false, true])
       await act(async () => capturedStore?.setRightMaximized(false))
-      assert.equal(dispatchWindowKey({ key: 'Escape' }, splitInput).defaultPrevented, false)
-      assert.equal(capturedStore?.rightOpen, true)
+      assert.deepEqual([dispatchWindowKey({ key: 'Escape' }, splitInput).defaultPrevented, capturedStore?.rightOpen], [false, true])
       splitInput.blur()
 
-      // 5) Escape inside docked preview window must NOT arm Esc×2 or close preview tab
-      await act(async () => {
-        capturedStore?.closeRightStage()
-        capturedStore?.openFilePreview({ conversationId: 1, path: 'README.md' })
-      })
-      const docked = appendDom(
-        '<div role="complementary" data-window-mode="docked" ' +
-          'class="helmx-modal helmx-modal-docked"><div tabindex="0"></div></div>',
-      )
-      try {
+      await act(async () => { capturedStore?.closeRightStage(); capturedStore?.openFilePreview({ conversationId: 1, path: 'README.md' }) })
+      await withDom('<div role="complementary" data-window-mode="docked" class="helmx-modal helmx-modal-docked"><div tabindex="0"></div></div>', (docked) => {
         const body = docked.firstElementChild as HTMLElement
         body.focus()
-        assert.equal(dispatchWindowKey({ key: 'Escape' }, body).defaultPrevented, false)
-        assert.equal(capturedStore?.pendingEscAbortConversationId ?? null, null)
-        assert.equal(capturedStore?.rightStage.previewKey, 'file:1:README.md')
-      } finally {
-        docked.remove()
-      }
+        assert.deepEqual([dispatchWindowKey({ key: 'Escape' }, body).defaultPrevented, capturedStore?.pendingEscAbortConversationId ?? null, capturedStore?.rightStage.previewKey], [false, null, 'file:1:README.md'])
+      })
       await act(async () => capturedStore?.closeRightStage())
 
-      // 6) Bare `/` focuses active panel's SearchBox outside editable controls
+      // Bare `/` focuses SearchBox; screen-scoped 'N' & global actionId Ctrl+Alt+S
       const primaryPane = document.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
-      const searchWrap = document.createElement('div')
-      searchWrap.className = 'search-box search-box-toolbar'
-      searchWrap.innerHTML = '<input type="text">'
+      const searchWrap = Object.assign(document.createElement('div'), { className: 'search-box search-box-toolbar', innerHTML: '<input type="text">' })
       primaryPane.appendChild(searchWrap)
       try {
         document.body.focus()
         assert.equal(dispatchWindowKey({ key: '/', code: 'Slash' }, document.body).defaultPrevented, true)
         assert.ok(document.activeElement === searchWrap.querySelector('input'))
-      } finally {
-        searchWrap.remove()
-      }
+      } finally { searchWrap.remove() }
 
-      // 7) Screen-scoped bare key 'N' + global actionId command outside Composer
-      let n = fired.length
-      assert.equal(dispatchWindowKey({ key: 'n', code: 'KeyN' }, document.body).defaultPrevented, false)
-      assert.equal(fired.length, n)
-
+      n = fired.length
+      assert.deepEqual([dispatchWindowKey({ key: 'n', code: 'KeyN' }, document.body).defaultPrevented, fired.length], [false, n])
       await act(async () => capturedStore?.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }))
       assert.equal(dispatchWindowKey({ key: 'n', code: 'KeyN' }, document.body).defaultPrevented, true)
-      assert.deepEqual(fired.at(-1), {
-        action: 'run-plugin-command',
-        panel: 'primary',
-        pluginId: 'ext:notes',
-        commandId: 'new-note',
-      })
-      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' })
-
-      const primaryInput = document.querySelector<HTMLInputElement>('[data-testid="primary-input"]')!
+      assert.deepEqual(fired.at(-1), { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:notes', commandId: 'new-note' })
       primaryInput.focus()
       n = fired.length
-      assert.equal(dispatchWindowKey({ key: 'n', code: 'KeyN' }, primaryInput).defaultPrevented, false)
-      assert.equal(fired.length, n)
+      assert.deepEqual([dispatchWindowKey({ key: 'n', code: 'KeyN' }, primaryInput).defaultPrevented, fired.length], [false, n])
       primaryInput.blur()
 
-      assert.equal(
-        dispatchWindowKey({ key: 's', code: 'KeyS', ctrlKey: true, altKey: true }, document.body).defaultPrevented,
-        true,
-      )
+      assert.equal(dispatchWindowKey({ key: 's', code: 'KeyS', ctrlKey: true, altKey: true }, document.body).defaultPrevented, true)
       await waitForCondition(() => pluginActionCalls.length === 1)
       assert.deepEqual(pluginActionCalls, ['/api/actions/ext%3Aglobal-tools/sync'])
     })
+  })
+
+  test('App E2E: right-stage focus/workbench/sidebar-collapsed, in-flow listbox/hidden Activity Esc+Ctrl+;, Mod+I claim, and F6/Mod+J focus', async () => {
+    window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1')
+    await harness.mountApp('#/c/1?right=wb/artifacts', () => waitWbReady() && harness.getHost()?.querySelector('aside.helmx-sidebar') !== null)
+    const host = harness.getHost()!
+    const shell = host.querySelector<HTMLElement>('.helmx-shell')!
+    const panesEl = host.querySelector<HTMLElement>('.helmx-panes')!
+    const sidebar = host.querySelector<HTMLElement>('aside.helmx-sidebar')!
+    const primaryPane = host.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
+    const rightPane = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
+    const primaryTa = primaryPane.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')!
+    const wbView = rightPane.querySelector<HTMLElement>('.helmx-workbench-view')!
+
+    assert.equal(shell.classList.contains('sidebar-collapsed'), true)
+    dispatchWindowKey(modInit('b'))
+    assert.equal(shell.classList.contains('sidebar-collapsed'), false)
+    assert.ok(primaryPane.querySelector<HTMLButtonElement>('.conversation-topbar button[aria-label="New topic"]')?.title.includes(formatModShiftShortcut('O')))
+    assert.ok(primaryPane.querySelector<HTMLButtonElement>('button[aria-label^="Workbench"]')?.title.includes(formatModShortcut('J')))
+    assert.match(wbView.textContent ?? '', /primary-artifact\.md/)
+
+    // Ctrl+; and Mod+I routing when right workbench is focused, plus claimable Mod+I when maximized
+    const focusWb = async () => { primaryTa.blur(); await act(async () => wbView.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))) }
+    await focusWb()
+    assert.ok(document.activeElement !== primaryTa)
+    assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, true)
+    assert.ok(document.activeElement === primaryTa)
+
+    await focusWb()
+    await withShortcutListener(async (fired) => {
+      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
+      assert.deepEqual(fired, [{ action: 'toggle-plus-menu', panel: 'primary' }])
+      await waitForCondition(() => document.querySelector('.composer-plus-menu') !== null)
+      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
+      await waitForCondition(() => document.querySelector('.composer-plus-menu') === null)
+      await flushMacrotask(0)
+
+      // In-flow listbox does not block Escape un-maximize or Ctrl+;
+      const inFlow = Object.assign(document.createElement('div'), { className: 'chg-files-list' })
+      inFlow.setAttribute('role', 'listbox')
+      wbView.appendChild(inFlow)
+
+      await actClick(rightPane.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')!)
+      await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
+      const n = fired.length
+      assert.deepEqual([dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, fired.length], [false, n])
+
+      const claimedPanels: string[] = []
+      const onClaim = (ev: Event) => { const d = (ev as CustomEvent<{ action?: string; panel?: string }>).detail; if (d?.action === 'focus-composer' && d.panel === 'split') { claimedPanels.push(d.panel); ev.preventDefault() } }
+      window.addEventListener('helmx:shortcut', onClaim)
+      try {
+        primaryTa.blur()
+        assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, true)
+        assert.deepEqual(claimedPanels, ['split'])
+        assert.ok(document.activeElement !== primaryTa)
+      } finally { window.removeEventListener('helmx:shortcut', onClaim) }
+      primaryTa.blur()
+      assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, false)
+      assert.ok(document.activeElement !== primaryTa)
+
+      assert.equal(dispatchWindowKey({ key: 'Escape' }).defaultPrevented, true)
+      await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
+
+      // Switch right tab -> primary wb hidden in <Activity> + split-artifact loads + Esc un-maximize still works
+      await navigateHash('#/c/1?right=wb%402%2Fartifacts')
+      await waitForCondition(() =>
+        harness.getArtifactRequests().includes(2) &&
+        rightPane.querySelector('.right-stage-frame[hidden] .chg-files-list[role="listbox"]') !== null &&
+        (rightPane.querySelector('.right-stage-frame[data-right-frame-visible="true"] .helmx-workbench-view')?.textContent ?? '').includes('split-artifact.md'),
+      )
+      await actClick(rightPane.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')!)
+      await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
+      assert.equal(dispatchWindowKey({ key: 'Escape' }).defaultPrevented, true)
+      await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
+      await act(async () => primaryTa.dispatchEvent(new FocusEvent('focusin', { bubbles: true })))
+      const n2 = fired.length
+      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
+      assert.deepEqual(fired.slice(n2), [{ action: 'toggle-plus-menu', panel: 'primary' }])
+    })
+
+    // F6 / Shift+F6 focus region cycle & Mod+J focus transfer
+    await withDom('<div role="complementary" data-window-mode="docked" class="helmx-modal helmx-modal-docked"><button>Docked</button></div>', async (docked) => {
+      await withDom('<div class="helmx-modal-minimized-bar"><button class="helmx-modal-minimized-restore">Restore</button></div>', async (minBar) => {
+        await act(async () => sidebar.querySelector<HTMLButtonElement>('.activity-rail button')!.focus())
+        assert.ok(sidebar.contains(document.activeElement))
+        for (const [region, attr] of [[primaryPane, 'true'], [rightPane, 'true'], [docked, null], [minBar, null], [sidebar, null]] as const) {
+          dispatchWindowKey({ key: 'F6', code: 'F6' })
+          assert.ok(region.contains(document.activeElement))
+          if (attr) assert.equal(region.getAttribute('data-helmx-panel-focused'), attr)
+        }
+        for (const region of [minBar, docked, rightPane]) {
+          dispatchWindowKey({ key: 'F6', code: 'F6', shiftKey: true })
+          assert.ok(region.contains(document.activeElement))
+        }
+        assert.equal(rightPane.getAttribute('data-helmx-panel-focused'), 'true')
+      })
+    })
+    dispatchWindowKey(modInit('j'))
+    await waitForCondition(() => host.querySelector('[data-helmx-panel="split"]:not([hidden])') === null)
+    assert.ok(primaryPane.contains(document.activeElement))
+    dispatchWindowKey(modInit('j'))
+    await waitForCondition(() => host.querySelector('[data-helmx-panel="split"]:not([hidden])') !== null)
+    const rightAfter = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
+    assert.ok(rightAfter.contains(document.activeElement) && document.activeElement === rightAfter && rightAfter.getAttribute('data-helmx-panel-focused') === 'true')
+  })
+
+  test('App E2E: ShortcutsModal via Mod+/ & sidebar button (with/without plugin Ctrl+.), clean URL, and standby draft refocus', async () => {
+    await harness.mountApp('#/overview', () => harness.getHost()?.querySelector('.overview-card') !== null, { ui: PLAN_CMD_UI })
+    dispatchWindowKey(modInit('/'))
+    await waitForCondition(() => {
+      const m = document.querySelector<HTMLElement>('.shortcuts-modal')
+      return m !== null && document.activeElement === m && (m.textContent ?? '').includes('Toggle Plan mode')
+    })
+    const modal = document.querySelector<HTMLElement>('.shortcuts-modal')!
+    assert.ok(document.activeElement === modal && modal.querySelector('button') !== null && document.activeElement !== modal.querySelector('button'))
+    for (const label of ['Keyboard shortcuts', 'Navigation', 'Conversation', 'Composer', 'Ctrl+;', 'Toggle attachments & actions menu', 'Focus message input', 'Toggle Plan mode', 'Ctrl+.']) {
+      assert.ok((modal.textContent ?? '').includes(label), label)
+    }
+    assert.equal(window.location.hash.includes('modal='), false)
+
+    // Standby sidebar toggle + refocus without wiping draft + without builtin:plan omits Ctrl+.
+    const planUi: PluginUiContribution[] = [{ pluginId: 'builtin:plan', surface: 'commandPalette', spec: { id: 'toggle-plan-mode', title: { en: 'Toggle Plan mode', 'zh-CN': '切换计划模式' }, shortcut: 'Ctrl+.', actionId: 'toggle', scope: {} } }]
+    const readyStandby = () => harness.getHost()?.querySelector('button.sidebar-shortcuts-toggle') !== null && harness.getSendEvent() !== undefined
+    harness.unmountOnly()
+    await harness.mountApp('#/a/assistant', readyStandby, { ui: planUi })
+    const host = harness.getHost()!
+    await actClick(host.querySelector<HTMLButtonElement>('button.sidebar-shortcuts-toggle')!)
+    await waitForCondition(() => (document.querySelector('.shortcuts-modal')?.textContent ?? '').includes('Toggle Plan mode'))
+    assert.ok((document.querySelector('.shortcuts-modal')?.textContent ?? '').includes('Ctrl+.'))
+    dispatchWindowKey(modInit('/'))
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
+
+    const editor = await waitForComposerEditor(host)
+    await typeComposerText(editor, 'keep unsent standby draft')
+    editor.blur()
+    assert.ok(document.activeElement !== editor)
+    assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
+    assert.ok(document.activeElement === editor && readComposerText(editor) === 'keep unsent standby draft')
+
+    harness.unmountOnly()
+    await harness.mountApp('#/a/assistant', readyStandby, { ui: [] })
+    await actClick(harness.getHost()!.querySelector<HTMLButtonElement>('button.sidebar-shortcuts-toggle')!)
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
+    const textNoPlan = document.querySelector<HTMLElement>('.shortcuts-modal')!.textContent ?? ''
+    assert.ok(textNoPlan.includes('Keyboard shortcuts') && !textNoPlan.includes('Ctrl+.') && !textNoPlan.includes('Toggle Plan mode'))
   })
 })

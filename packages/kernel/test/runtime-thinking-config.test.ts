@@ -1,437 +1,47 @@
-/** Real SQLite + pi-durable + faux: mirror, inheritance/overrides, and SDK config must remain consistent. */
+/** Real SQLite + pi-durable + faux: thinking-level inheritance, per-model defaults, modelOverride, and ModelRegistry diagnostics. */
 import assert from 'node:assert/strict'
-import { createPlatform } from '@helmx/platform'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, beforeAll, it, type TestContext } from 'vitest'
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import type { Harness } from '@earendil-works/pi-durable'
+import { it, type TestContext } from 'vitest'
+import { createModels } from '@earendil-works/pi-ai'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import type { ConversationSummary, HelmxEventFrame } from '@helmx/protocol'
-import { KernelRuntime } from '../src/runtime/runtime.js'
-import { assertRejectsCode, cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
-import { createEnvFabric } from '@helmx/envfabric'
+import { JsonConfigFile } from '@helmx/env-io'
+import { createPlatform } from '@helmx/platform'
+import { HelmxError } from '@helmx/protocol'
+import { ModelRegistry } from '../src/runtime/model-registry.js'
+import { createFileModelsStore } from '../src/runtime/models-store.js'
+import { SecretStash } from '../src/services/index.js'
+import { assertRejectsCode, makeFauxModels, useTempDir } from './helpers.js'
+import { assertThinking, installCleanModelEnv, recordUpserts, sdkAgent } from './helpers/conv-fixture.js'
+import { createTempDir, openRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 
-type Runtime = KernelRuntime & { faux: ReturnType<typeof makeFauxModels>['faux'] }
-type ThinkingSummary = ConversationSummary & { thinkingLevelOverride?: string }
-let savedModel: string | undefined
-beforeAll(() => {
-  savedModel = process.env['HELMX_MODEL']
-  delete process.env['HELMX_MODEL']
-})
-afterAll(() => {
-  if (savedModel === undefined) delete process.env['HELMX_MODEL']
-  else process.env['HELMX_MODEL'] = savedModel
-})
+installCleanModelEnv()
 
-async function open(dir: string): Promise<Runtime> {
+async function openTwoModel(dir: string): Promise<TestRuntime> {
   const { models, faux } = makeFauxModels({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] })
-  return Object.assign(await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir, cwd: dir, models,
-  }), { faux })
+  return Object.assign(await openRuntime(dir, { models }), { __faux: faux })
 }
 
-async function fixture(t: TestContext): Promise<{ dir: string; kernel: Runtime }> {
-  const dir = await makeTempDir('helmx-thinking-')
-  const kernel = await open(dir)
-  t.onTestFinished(async () => {
-    await kernel.close()
-    await cleanupDir(dir)
-  })
-  return { dir, kernel }
+async function openFixture(t: TestContext) {
+  const dir = await createTempDir(t, 'helmx-thinking-')
+  const kernel = await openTwoModel(dir)
+  t.onTestFinished(() => kernel.close().catch(() => {}))
+  const chk = (id: number, eff: string, ov?: string) => assertThinking(kernel, id, eff, ov)
+  const saveAndAlign = async (id: string, fields: { model?: string; thinkingLevel?: string } = {}) => {
+    await kernel.services.profiles.save({ id, name: id, ...fields })
+    await kernel.conversations.alignProfileConversations(id)
+  }
+  return { dir, kernel, convs: kernel.conversations, models: kernel.models, chk, saveAndAlign }
 }
 
-async function sdkAgent(kernel: KernelRuntime, id: number) {
-  const harness = (kernel as unknown as { harness: Harness }).harness
-  const conversation = await harness.conversation(id as Parameters<Harness['conversation']>[0], BACKGROUND_CONTEXT)
-  assert.ok(conversation)
-  return conversation.agent(BACKGROUND_CONTEXT)
-}
+const readCfg = (dir: string) => JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')) as Record<string, unknown>
 
-async function assertThinking(kernel: KernelRuntime, id: number, effective: string, override?: string) {
-  const summary = kernel.conversations.getConversation(id) as ThinkingSummary
-  assert.equal(summary.thinkingLevel, effective)
-  assert.equal(summary.thinkingLevelOverride, override)
-  assert.equal((await sdkAgent(kernel, id)).thinkingLevel, effective || 'off', 'real SDK must match mirror')
-}
-
-it('changing global thinking keeps model; model override does not block thinking inheritance; refreshes emit events and advance seq', async (t) => {
-  const { dir, kernel } = await fixture(t)
-  await kernel.models.setDefaultModel('faux/faux-1', 'low')
-  const inherited = await kernel.conversations.createConversation()
-  const modelOverride = await kernel.conversations.createConversation({ model: 'faux/faux-2' })
-  const seq = modelOverride.stateChangeSeq
-  const frames: HelmxEventFrame[] = []
-  const subscription = kernel.events.subscribe((frame) => frames.push(frame))
-  t.onTestFinished(subscription)
-
-  await kernel.models.setDefaultModel(undefined, 'high')
-  const config = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
-  assert.equal(config.model, 'faux/faux-1')
-  assert.equal((await kernel.models.listModels()).defaultModel, 'faux/faux-1')
-  for (const id of [1, inherited.id, modelOverride.id]) await assertThinking(kernel, id, 'high')
-  assert.equal((await sdkAgent(kernel, inherited.id)).model?.modelId, 'faux-1')
-  assert.equal((await sdkAgent(kernel, modelOverride.id)).model?.modelId, 'faux-2')
-  assert.ok(kernel.conversations.getConversation(modelOverride.id).stateChangeSeq > seq)
-  assert.ok(frames.some(({ event }) => event.type === 'conversation.upsert' && 'conversation' in event && event.conversation.id === modelOverride.id && event.conversation.thinkingLevel === 'high'))
-
-  await kernel.models.setDefaultModel('faux/faux-2')
-  await kernel.models.setDefaultModel()
-  await assertThinking(kernel, inherited.id, 'high')
-  assert.equal((await sdkAgent(kernel, inherited.id)).model?.modelId, 'faux-2')
-})
-
-it('conversation override stays isolated and falls back to Profile/global when cleared; all cleared resets SDK to off', async (t) => {
-  const { kernel } = await fixture(t)
-  await kernel.models.setDefaultModel('faux/faux-1', 'low')
-  await kernel.services.profiles.save({ id: 'expert', name: 'expert', thinkingLevel: 'medium' })
-  const conv = await kernel.conversations.createConversation({ profileId: 'expert' })
-  await assertThinking(kernel, conv.id, 'medium')
-  await kernel.conversations.updateConversation(conv.id, { thinkingLevel: 'max' })
-  await kernel.models.setDefaultModel(undefined, 'high')
-  await kernel.services.profiles.save({ id: 'expert', name: 'expert', thinkingLevel: 'minimal' })
-  await kernel.conversations.alignProfileConversations('expert')
-  await assertThinking(kernel, conv.id, 'max', 'max')
-  await kernel.conversations.updateConversation(conv.id, { thinkingLevel: '' })
-  await assertThinking(kernel, conv.id, 'minimal')
-  await kernel.services.profiles.save({ id: 'expert', name: 'expert' })
-  await kernel.conversations.alignProfileConversations('expert')
-  await assertThinking(kernel, conv.id, 'high')
-  await kernel.models.setDefaultModel(undefined, '')
-  await assertThinking(kernel, conv.id, '')
-  assert.equal((await sdkAgent(kernel, conv.id)).model?.modelId, 'faux-1')
-})
-
-it('saving Profile refreshes model and thinking; switching Profile recomputes inheritance while retaining explicit overrides', async (t) => {
-  const { kernel } = await fixture(t)
-  await kernel.models.setDefaultModel('faux/faux-1', 'low')
-  await kernel.services.profiles.save({ id: 'expert', name: 'expert', model: 'faux/faux-1', thinkingLevel: 'medium' })
-  const conv = await kernel.conversations.createConversation({ profileId: 'expert' })
-  await kernel.services.profiles.save({ id: 'expert', name: 'expert', model: 'faux/faux-2', thinkingLevel: 'high' })
-  await kernel.conversations.alignProfileConversations('expert')
-  await assertThinking(kernel, conv.id, 'high')
-  assert.equal((await sdkAgent(kernel, conv.id)).model?.modelId, 'faux-2')
-  await kernel.conversations.updateConversation(conv.id, { profileId: 'assistant' })
-  await assertThinking(kernel, conv.id, 'low')
-  await kernel.conversations.updateConversation(conv.id, { thinkingLevel: 'off', model: 'faux/faux-2' })
-  await kernel.conversations.updateConversation(conv.id, { profileId: 'expert' })
-  await assertThinking(kernel, conv.id, 'off', 'off')
-  await kernel.conversations.updateConversation(conv.id, { profileId: 'assistant', thinkingLevel: '', model: '' })
-  await assertThinking(kernel, conv.id, 'low')
-  assert.equal((await sdkAgent(kernel, conv.id)).model?.modelId, 'faux-1')
-})
-
-it('syncs thinking config even without model; clearing model removes stale SDK model', async (t) => {
-  const { kernel } = await fixture(t)
-  await kernel.models.setDefaultModel(undefined, 'high')
-  const conv = await kernel.conversations.createConversation()
-  for (const id of [1, conv.id]) {
-    await assertThinking(kernel, id, 'high')
-    assert.equal((await sdkAgent(kernel, id)).model, undefined)
-  }
-  await kernel.models.setDefaultModel('faux/faux-1')
-  await kernel.models.setDefaultModel('')
-  assert.equal(kernel.conversations.getConversation(conv.id).model, '')
-  assert.equal((await sdkAgent(kernel, conv.id)).model, undefined)
-  await assertThinking(kernel, conv.id, 'high')
-  await kernel.conversations.updateConversation(conv.id, { thinkingLevel: 'max' })
-  await kernel.models.setDefaultModel(undefined, '')
-  await assertThinking(kernel, conv.id, 'max', 'max')
-  await kernel.conversations.updateConversation(conv.id, { thinkingLevel: '' })
-  await assertThinking(kernel, conv.id, '')
-})
-
-it('restarts recompute root and regular conversation inheritance while retaining overrides and cleared overrides', async (t) => {
-  const { dir, kernel } = await fixture(t)
-  await kernel.models.setDefaultModel('faux/faux-1', 'low')
-  const inherited = await kernel.conversations.createConversation()
-  const overridden = await kernel.conversations.createConversation()
-  const cleared = await kernel.conversations.createConversation()
-  await kernel.conversations.updateConversation(1, { thinkingLevel: 'max' })
-  await kernel.conversations.updateConversation(overridden.id, { thinkingLevel: 'off' })
-  await kernel.conversations.updateConversation(cleared.id, { thinkingLevel: 'high' })
-  await kernel.conversations.updateConversation(cleared.id, { thinkingLevel: '' })
-  await kernel.close()
-  writeFileSync(join(dir, 'config.json'), JSON.stringify({ model: 'faux/faux-2', thinkingLevel: 'medium' }))
-  const restarted = await open(dir)
-  try {
-    await assertThinking(restarted, 1, 'max', 'max')
-    await assertThinking(restarted, inherited.id, 'medium')
-    await assertThinking(restarted, overridden.id, 'off', 'off')
-    await assertThinking(restarted, cleared.id, 'medium')
-    await restarted.conversations.updateConversation(1, { thinkingLevel: '' })
-    await restarted.services.profiles.save({ id: 'assistant', name: 'assist', thinkingLevel: 'high' })
-  } finally {
-    await restarted.close()
-  }
-  const again = await open(dir)
-  try {
-    await assertThinking(again, 1, 'high')
-    await assertThinking(again, inherited.id, 'high')
-    await assertThinking(again, overridden.id, 'off', 'off')
-    assert.equal((await sdkAgent(again, inherited.id)).model?.modelId, 'faux-2')
-  } finally {
-    await again.close()
-  }
-})
-
-it('fork preserves thinking override; clearing fork override does not affect original conversation', async (t) => {
-  const { kernel } = await fixture(t)
-  await kernel.models.setDefaultModel('faux/faux-1', 'low')
-  const conv = await kernel.conversations.createConversation()
-  await kernel.conversations.updateConversation(conv.id, { thinkingLevel: 'high' })
-  kernel.faux.setResponses([fauxAssistantMessage('fork source answer')])
-  await kernel.conversations.submitInput(conv.id, 'answer')
-  await kernel.conversations.waitForIdle(conv.id)
-  const detail = await kernel.conversations.getConversationDetail(conv.id)
-  const entry = detail.entries.findLast((entry) => entry.kind === 'pi.assistant')
-  assert.ok(entry)
-  // Forked SDK snapshot comes from an older entry, yet Helmx must still align the forked conversation's current override (max).
-  await kernel.conversations.updateConversation(conv.id, { thinkingLevel: 'max' })
-  const forked = await kernel.conversations.forkConversation(conv.id, { entryId: Number(entry.id) })
-  await kernel.models.setDefaultModel(undefined, 'medium')
-  await assertThinking(kernel, forked.id, 'max', 'max')
-  await kernel.conversations.updateConversation(forked.id, { thinkingLevel: '' })
-  await assertThinking(kernel, forked.id, 'medium')
-  await assertThinking(kernel, conv.id, 'max', 'max')
-})
-
-it('concurrent inheritance refresh and conversation updates serialize without losing override, title, or monotonic seq', async (t) => {
-  const { kernel } = await fixture(t)
-  await kernel.models.setDefaultModel('faux/faux-1', 'low')
-  const conv = await kernel.conversations.createConversation()
-  await Promise.all([
-    kernel.models.setDefaultModel(undefined, 'medium'),
-    kernel.conversations.updateConversation(conv.id, { thinkingLevel: 'high', title: 'keep title' }),
-    kernel.conversations.alignProfileConversations('assistant'),
-  ])
-  await assertThinking(kernel, conv.id, 'high', 'high')
-  assert.equal(kernel.conversations.getConversation(conv.id).title, 'keep title')
-  assert.ok(kernel.conversations.getConversation(conv.id).stateChangeSeq > conv.stateChangeSeq)
-})
-
-it('spawn creates child with effort > Profile > global driving real SDK; resume syncs effort override and mirror', async (t) => {
-  const { kernel } = await fixture(t)
-  await kernel.models.setDefaultModel('faux/faux-1', 'low')
-  await kernel.services.profiles.save({ id: 'expert', name: 'expert', thinkingLevel: 'medium' })
-  kernel.faux.setResponses(Array.from({ length: 5 }, (_, i) => fauxAssistantMessage(`answer ${i}`)))
-  async function spawn(agentType: string, effort?: string): Promise<number> {
-    let child: number | undefined
-    await kernel.agentSpawn.spawnAgent({
-      parentConversationId: 1, agentType, prompt: 'answer', effort,
-      onResolved: (info) => { child = info.conversationId },
-    })
-    assert.ok(child)
-    return child
-  }
-  const globalChild = await spawn('assistant')
-  const profileChild = await spawn('expert')
-  const effortChild = await spawn('expert', 'high')
-  await assertThinking(kernel, globalChild, 'low')
-  await assertThinking(kernel, profileChild, 'medium')
-  await assertThinking(kernel, effortChild, 'high', 'high')
-  await kernel.models.setDefaultModel(undefined, 'max')
-  await assertThinking(kernel, globalChild, 'max')
-  await assertThinking(kernel, profileChild, 'medium')
-  await assertThinking(kernel, effortChild, 'high', 'high')
-  await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, resume: String(effortChild), prompt: 'continue', effort: 'off' })
-  await assertThinking(kernel, effortChild, 'off', 'off')
-  await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, resume: String(effortChild), prompt: 'continue' })
-  await assertThinking(kernel, effortChild, 'off', 'off')
-  assert.equal(kernel.faux.state.callCount, 5, 'all 5 spawn/resume calls must invoke faux')
-  await kernel.conversations.updateConversation(effortChild, { thinkingLevel: '' })
-  await assertThinking(kernel, effortChild, 'medium')
-})
-
-// ---------------------------------------------------------------------------
-// Global per-model thinking defaults (config.json.modelThinkingLevels)
-// ---------------------------------------------------------------------------
-
-it('per-model default resolves between conversation override and Profile level, above the global fallback', async (t) => {
-  const { kernel } = await fixture(t)
-  await kernel.models.setDefaultModel('faux/faux-1', 'low')
-  await kernel.services.profiles.save({ id: 'expert', name: 'expert', thinkingLevel: 'medium' })
-  const conv = await kernel.conversations.createConversation({ profileId: 'expert' })
-  await assertThinking(kernel, conv.id, 'medium')
-
-  // Per-model default outranks the Profile level for its own model only.
-  await kernel.models.setModelThinkingDefault('faux/faux-1', 'high')
-  await assertThinking(kernel, conv.id, 'high')
-  // Other models without an entry keep the Profile level.
-  const other = await kernel.conversations.createConversation({ profileId: 'expert', model: 'faux/faux-2' })
-  await assertThinking(kernel, other.id, 'medium')
-
-  // Explicit conversation override still outranks the per-model default.
-  await kernel.conversations.updateConversation(conv.id, { thinkingLevel: 'max' })
-  await assertThinking(kernel, conv.id, 'max', 'max')
-  await kernel.conversations.updateConversation(conv.id, { thinkingLevel: '' })
-  await assertThinking(kernel, conv.id, 'high')
-
-  // Clearing the per-model entry falls back to Profile, then the global fallback.
-  await kernel.models.setModelThinkingDefault('faux/faux-1', '')
-  await assertThinking(kernel, conv.id, 'medium')
-  await kernel.services.profiles.save({ id: 'expert', name: 'expert' })
-  await kernel.conversations.alignProfileConversations('expert')
-  await assertThinking(kernel, conv.id, 'low')
-
-  // New conversations and the root conversation follow the per-model default too.
-  await kernel.models.setModelThinkingDefault('faux/faux-2', 'max')
-  await assertThinking(kernel, 1, 'low')
-  const conv2 = await kernel.conversations.createConversation({ model: 'faux/faux-2', profileId: 'expert' })
-  await assertThinking(kernel, conv2.id, 'max')
-})
-
-it('setModelThinkingDefault persists config.json entries, clears single entries, and removes the field when empty', async (t) => {
-  const { dir, kernel } = await fixture(t)
-  await kernel.models.setDefaultModel('faux/faux-1')
-  await kernel.models.setModelThinkingDefault('faux/faux-1', 'high')
-  const config = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
-  assert.deepEqual(config.modelThinkingLevels, { 'faux/faux-1': 'high' })
-  assert.deepEqual((await kernel.models.listModels()).modelThinkingLevels, { 'faux/faux-1': 'high' })
-
-  // Model IDs containing slashes keep the full reference as the map key.
-  await kernel.models.setModelThinkingDefault('faux/faux-2', 'max')
-  await kernel.models.setModelThinkingDefault('faux/faux-1', '')
-  const config2 = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
-  assert.deepEqual(config2.modelThinkingLevels, { 'faux/faux-2': 'max' })
-  assert.deepEqual((await kernel.models.listModels()).modelThinkingLevels, { 'faux/faux-2': 'max' })
-
-  // Clearing the last entry deletes the whole field.
-  await kernel.models.setModelThinkingDefault('faux/faux-2', '')
-  const config3 = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
-  assert.equal('modelThinkingLevels' in config3, false)
-  assert.equal((await kernel.models.listModels()).modelThinkingLevels, undefined)
-
-  // Full-map replacement validates before writing any global model setting.
-  await assertRejectsCode(
-    () => kernel.models.setDefaultModel(undefined, 'low', undefined, undefined, { 'faux/faux-1': 'bogus' } as never),
-    'validation_error',
-  )
-  const afterInvalidMap = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
-  assert.equal(afterInvalidMap.thinkingLevel, undefined)
-  assert.deepEqual(afterInvalidMap.modelThinkingLevels, undefined)
-
-  // A CLI-style single-model update shares one config transaction with ordinary defaults.
-  await kernel.models.setDefaultModel(undefined, 'low', undefined, undefined, undefined, {
-    model: 'faux/faux-1', level: 'high',
-  })
-  const afterAtomicUpdate = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
-  assert.equal(afterAtomicUpdate.thinkingLevel, 'low')
-  assert.deepEqual(afterAtomicUpdate.modelThinkingLevels, { 'faux/faux-1': 'high' })
-  await assertRejectsCode(
-    () => kernel.models.setDefaultModel(undefined, 'medium', undefined, undefined, undefined, {
-      model: 'faux/faux-2', level: 'bogus',
-    }),
-    'validation_error',
-  )
-  const afterInvalidUpdate = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
-  assert.equal(afterInvalidUpdate.thinkingLevel, 'low')
-  assert.deepEqual(afterInvalidUpdate.modelThinkingLevels, { 'faux/faux-1': 'high' })
-
-  // Invalid references and levels are rejected explicitly.
-  await assertRejectsCode(() => kernel.models.setModelThinkingDefault('no-slash-ref', 'high'), 'validation_error')
-  await assertRejectsCode(() => kernel.models.setModelThinkingDefault('faux/faux-1', 'bogus'), 'validation_error')
-  await assertRejectsCode(() => kernel.models.setModelThinkingDefault('', 'high'), 'validation_error')
-  await kernel.models.setModelThinkingDefault('faux/faux-1', '')
-  const config4 = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
-  assert.equal('modelThinkingLevels' in config4, false)
-})
-
-it('startup loads config.json.modelThinkingLevels including slashed model IDs; corrupt shapes fail explicitly', async (t) => {
-  const dir = await makeTempDir('helmx-thinking-permodel-')
-  t.onTestFinished(async () => { await cleanupDir(dir) })
-  writeFileSync(join(dir, 'config.json'), JSON.stringify({
-    model: 'faux/faux-1',
-    modelThinkingLevels: { 'faux/faux-1': 'high', 'faux/vendored/nested': 'max' },
-  }))
-  const kernel = await open(dir)
-  try {
-    const conv = await kernel.conversations.createConversation()
-    await assertThinking(kernel, conv.id, 'high')
-    // Slashed model IDs key the map by the full reference: the lookup must rebuild 'faux' + '/' + 'vendored/nested'.
-    const nested = await kernel.conversations.createConversation({ model: 'faux/vendored/nested' })
-    await assertThinking(kernel, nested.id, 'max')
-  } finally {
-    await kernel.close()
-  }
-
-  for (const bad of [
-    { 'faux/faux-1': '' },
-    { 'no-slash-ref': 'high' },
-    { 'faux/faux-1': 7 },
-    ['faux/faux-1'],
-  ]) {
-    writeFileSync(join(dir, 'config.json'), JSON.stringify({ modelThinkingLevels: bad }))
-    await assertRejectsCode(() => open(dir), 'config_corrupt')
-  }
-})
-
-it('ConversationSummary.modelOverride reflects explicit override, omits inherited default, and survives restart', async (t) => {
-  const { dir, kernel } = await fixture(t)
-  await kernel.models.setDefaultModel('faux/faux-1')
-  await kernel.services.profiles.save({ id: 'expert', name: 'expert', model: 'faux/faux-2' })
-
-  const frames: HelmxEventFrame[] = []
-  const unsub = kernel.events.subscribe((frame) => frames.push(frame))
-  t.onTestFinished(unsub)
-
-  const inherited = await kernel.conversations.createConversation()
-  const profileInherited = await kernel.conversations.createConversation({ profileId: 'expert' })
-  const explicit = await kernel.conversations.createConversation({ model: 'faux/faux-2' })
-
-  assert.equal(inherited.model, 'faux/faux-1')
-  assert.equal(inherited.modelOverride, undefined)
-  assert.equal(profileInherited.model, 'faux/faux-2')
-  assert.equal(profileInherited.modelOverride, undefined)
-  assert.equal(explicit.model, 'faux/faux-2')
-  assert.equal(explicit.modelOverride, 'faux/faux-2')
-
-  const updated = await kernel.conversations.updateConversation(inherited.id, { model: 'faux/faux-2' })
-  assert.equal(updated.model, 'faux/faux-2')
-  assert.equal(updated.modelOverride, 'faux/faux-2')
-  assert.ok(
-    frames.some(
-      ({ event }) =>
-        event.type === 'conversation.upsert' &&
-        'conversation' in event &&
-        event.conversation.id === inherited.id &&
-        event.conversation.modelOverride === 'faux/faux-2',
-    ),
-  )
-
-  const cleared = await kernel.conversations.updateConversation(inherited.id, { model: '' })
-  assert.equal(cleared.model, 'faux/faux-1')
-  assert.equal(cleared.modelOverride, undefined)
-  assert.equal(kernel.conversations.getConversation(inherited.id).modelOverride, undefined)
-
-  await kernel.close()
-  const restarted = await open(dir)
-  try {
-    assert.equal(restarted.conversations.getConversation(inherited.id).modelOverride, undefined)
-    assert.equal(restarted.conversations.getConversation(profileInherited.id).modelOverride, undefined)
-    assert.equal(restarted.conversations.getConversation(explicit.id).modelOverride, 'faux/faux-2')
-  } finally {
-    await restarted.close()
-  }
-})
-
-it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corrupt config fields, aligns disabled-model checks, and reports tier alignment rejections via emitDiagnostic', async (t) => {
-  const { createModels } = await import('@earendil-works/pi-ai')
-  const { HelmxError } = await import('@helmx/protocol')
-  const { ModelRegistry } = await import('../src/runtime/model-registry.js')
-  const { createFileModelsStore } = await import('../src/runtime/models-store.js')
-  const { SecretStash } = await import('../src/services/index.js')
-  const { JsonConfigFile } = await import('@helmx/env-io')
-
-  const dir = await makeTempDir('helmx-model-reg-fixes-')
-  t.onTestFinished(async () => { await cleanupDir(dir) })
-
-  // 1. Constructor preserves defaults.thinkingLevel.
-  const diagnostics: Array<{ level: string; source: string; message: string; error?: string }> = []
-  let failAlign = false
-  const registry = new ModelRegistry(
+const makeRegistry = (
+  dir: string,
+  overrides: Partial<ConstructorParameters<typeof ModelRegistry>[0]> = {},
+  defaults: ConstructorParameters<typeof ModelRegistry>[2] = {},
+) =>
+  new ModelRegistry(
     {
       modelSource: createPlatform({ dataDir: dir, externalSkillRoots: [], publish: () => undefined, assertWritable: () => {}, addRedaction: () => () => {} }).modelSource,
       defaultsStore: new JsonConfigFile(join(dir, 'config.json')),
@@ -441,121 +51,302 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
       externalModels: false,
       events: { publish: () => {} },
       pluginHost: () => undefined,
-      alignAllConversations: async () => {
-        if (failAlign) throw new Error('align boom')
-      },
-      emitDiagnostic: (event) => diagnostics.push({
-        level: event.level ?? 'error',
-        source: event.source,
-        message: event.message,
-        ...(event.error !== undefined ? { error: String(event.error) } : {}),
-      }),
+      alignAllConversations: async () => {},
+      ...overrides,
     },
     createModels(),
+    defaults,
+  )
+
+it('global thinking changes keep model, propagate past model override, emit events, and advance seq', async (t) => {
+  const { dir, kernel, convs, models, chk } = await openFixture(t)
+  await models.setDefaultModel('faux/faux-1', 'low')
+  const inherited = await convs.createConversation()
+  const modelOv = await convs.createConversation({ model: 'faux/faux-2' })
+  const seq = modelOv.stateChangeSeq
+  const upserts = recordUpserts(kernel, modelOv.id)
+  t.onTestFinished(upserts.stop)
+
+  await models.setDefaultModel(undefined, 'high')
+  assert.deepEqual([readCfg(dir)['model'], (await models.listModels()).defaultModel], ['faux/faux-1', 'faux/faux-1'])
+  for (const id of [1, inherited.id, modelOv.id]) await chk(id, 'high')
+  assert.deepEqual([(await sdkAgent(kernel, inherited.id)).model?.modelId, (await sdkAgent(kernel, modelOv.id)).model?.modelId], ['faux-1', 'faux-2'])
+  assert.ok(convs.getConversation(modelOv.id).stateChangeSeq > seq && upserts.frames.some((c) => c.thinkingLevel === 'high'))
+
+  await models.setDefaultModel('faux/faux-2')
+  await models.setDefaultModel()
+  await chk(inherited.id, 'high')
+  assert.equal((await sdkAgent(kernel, inherited.id)).model?.modelId, 'faux-2')
+})
+
+it('conversation override isolation, Profile save/switch inheritance, and model-less thinking sync', async (t) => {
+  const { kernel, convs, models, chk, saveAndAlign } = await openFixture(t)
+  // Model-less thinking sync + clearing model removes stale SDK model.
+  await models.setDefaultModel(undefined, 'high')
+  const noModel = await convs.createConversation()
+  for (const id of [1, noModel.id]) { await chk(id, 'high'); assert.equal((await sdkAgent(kernel, id)).model, undefined) }
+  await models.setDefaultModel('faux/faux-1')
+  await models.setDefaultModel('')
+  assert.deepEqual([convs.getConversation(noModel.id).model, (await sdkAgent(kernel, noModel.id)).model], ['', undefined])
+  await chk(noModel.id, 'high')
+  await convs.updateConversation(noModel.id, { thinkingLevel: 'max' })
+  await models.setDefaultModel(undefined, '')
+  await chk(noModel.id, 'max', 'max')
+  await convs.updateConversation(noModel.id, { thinkingLevel: '' })
+  await chk(noModel.id, '')
+
+  // Conversation override stays isolated and falls back to Profile -> global -> '' when cleared.
+  await models.setDefaultModel('faux/faux-1', 'low')
+  await kernel.services.profiles.save({ id: 'expert', name: 'expert', thinkingLevel: 'medium' })
+  const conv = await convs.createConversation({ profileId: 'expert' })
+  await chk(conv.id, 'medium')
+  await convs.updateConversation(conv.id, { thinkingLevel: 'max' })
+  await models.setDefaultModel(undefined, 'high')
+  await saveAndAlign('expert', { thinkingLevel: 'minimal' })
+  await chk(conv.id, 'max', 'max')
+  await convs.updateConversation(conv.id, { thinkingLevel: '' })
+  await chk(conv.id, 'minimal')
+  await saveAndAlign('expert')
+  await chk(conv.id, 'high')
+  await models.setDefaultModel(undefined, '')
+  await chk(conv.id, '')
+  assert.equal((await sdkAgent(kernel, conv.id)).model?.modelId, 'faux-1')
+
+  // Profile save refreshes model & thinking; Profile switch recomputes while retaining explicit overrides.
+  await models.setDefaultModel('faux/faux-1', 'low')
+  await kernel.services.profiles.save({ id: 'expert', name: 'expert', model: 'faux/faux-1', thinkingLevel: 'medium' })
+  const conv2 = await convs.createConversation({ profileId: 'expert' })
+  await saveAndAlign('expert', { model: 'faux/faux-2', thinkingLevel: 'high' })
+  await chk(conv2.id, 'high')
+  assert.equal((await sdkAgent(kernel, conv2.id)).model?.modelId, 'faux-2')
+  await convs.updateConversation(conv2.id, { profileId: 'assistant' })
+  await chk(conv2.id, 'low')
+  await convs.updateConversation(conv2.id, { thinkingLevel: 'off', model: 'faux/faux-2' })
+  await convs.updateConversation(conv2.id, { profileId: 'expert' })
+  await chk(conv2.id, 'off', 'off')
+  await convs.updateConversation(conv2.id, { profileId: 'assistant', thinkingLevel: '', model: '' })
+  await chk(conv2.id, 'low')
+  assert.equal((await sdkAgent(kernel, conv2.id)).model?.modelId, 'faux-1')
+})
+
+it('restarts recompute root/regular inheritance and preserve modelOverride & thinking overrides', async (t) => {
+  const { dir, kernel, convs, models } = await openFixture(t)
+  await models.setDefaultModel('faux/faux-1', 'low')
+  await kernel.services.profiles.save({ id: 'expert', name: 'expert', model: 'faux/faux-2' })
+  const upserts = recordUpserts(kernel)
+  t.onTestFinished(upserts.stop)
+
+  const [inherited, overridden, cleared, profInh, explicitModel] = [
+    await convs.createConversation(),
+    await convs.createConversation(),
+    await convs.createConversation(),
+    await convs.createConversation({ profileId: 'expert' }),
+    await convs.createConversation({ model: 'faux/faux-2' }),
+  ]
+  assert.deepEqual(
+    [inherited.modelOverride, profInh.model, profInh.modelOverride, explicitModel.model, explicitModel.modelOverride],
+    [undefined, 'faux/faux-2', undefined, 'faux/faux-2', 'faux/faux-2'],
+  )
+  const updM = await convs.updateConversation(inherited.id, { model: 'faux/faux-2' })
+  assert.deepEqual([updM.model, updM.modelOverride], ['faux/faux-2', 'faux/faux-2'])
+  assert.ok(upserts.frames.some((c) => c.id === inherited.id && c.modelOverride === 'faux/faux-2'))
+  const clrM = await convs.updateConversation(inherited.id, { model: '' })
+  assert.deepEqual([clrM.model, clrM.modelOverride], ['faux/faux-1', undefined])
+
+  await convs.updateConversation(1, { thinkingLevel: 'max' })
+  await convs.updateConversation(overridden.id, { thinkingLevel: 'off' })
+  await convs.updateConversation(cleared.id, { thinkingLevel: 'high' })
+  await convs.updateConversation(cleared.id, { thinkingLevel: '' })
+  await kernel.close()
+
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ model: 'faux/faux-2', thinkingLevel: 'medium' }))
+  const r1 = await openTwoModel(dir)
+  try {
+    for (const [id, eff, ov] of [[1, 'max', 'max'], [inherited.id, 'medium'], [overridden.id, 'off', 'off'], [cleared.id, 'medium']] as const) {
+      await assertThinking(r1, id, eff, ov)
+    }
+    assert.deepEqual(
+      [r1.conversations.getConversation(inherited.id).modelOverride, r1.conversations.getConversation(profInh.id).modelOverride, r1.conversations.getConversation(explicitModel.id).modelOverride],
+      [undefined, undefined, 'faux/faux-2'],
+    )
+    await r1.conversations.updateConversation(1, { thinkingLevel: '' })
+    await r1.services.profiles.save({ id: 'assistant', name: 'assist', thinkingLevel: 'high' })
+  } finally {
+    await r1.close()
+  }
+
+  const r2 = await openTwoModel(dir)
+  t.onTestFinished(() => r2.close())
+  for (const [id, eff, ov] of [[1, 'high'], [inherited.id, 'high'], [overridden.id, 'off', 'off']] as const) {
+    await assertThinking(r2, id, eff, ov)
+  }
+  assert.equal((await sdkAgent(r2, inherited.id)).model?.modelId, 'faux-2')
+})
+
+it('fork preserves thinking override, concurrent updates serialize, and spawn/resume syncs effort', async (t) => {
+  const { kernel, convs, models, chk } = await openFixture(t)
+  await models.setDefaultModel('faux/faux-1', 'low')
+  const conv = await convs.createConversation()
+  await convs.updateConversation(conv.id, { thinkingLevel: 'high' })
+  kernel.__faux.setResponses([fauxAssistantMessage('fork source answer')])
+  await convs.submitInput(conv.id, 'answer')
+  await convs.waitForIdle(conv.id)
+  const entry = (await convs.getConversationDetail(conv.id)).entries.findLast((e) => e.kind === 'pi.assistant')!
+  await convs.updateConversation(conv.id, { thinkingLevel: 'max' })
+  const forked = await convs.forkConversation(conv.id, { entryId: Number(entry.id) })
+  await models.setDefaultModel(undefined, 'medium')
+  await chk(forked.id, 'max', 'max')
+  await convs.updateConversation(forked.id, { thinkingLevel: '' })
+  await chk(forked.id, 'medium')
+  await chk(conv.id, 'max', 'max')
+
+  const raceConv = await convs.createConversation()
+  await Promise.all([
+    models.setDefaultModel(undefined, 'low'),
+    convs.updateConversation(raceConv.id, { thinkingLevel: 'high', title: 'keep title' }),
+    convs.alignProfileConversations('assistant'),
+  ])
+  await chk(raceConv.id, 'high', 'high')
+  assert.equal(convs.getConversation(raceConv.id).title, 'keep title')
+  assert.ok(convs.getConversation(raceConv.id).stateChangeSeq > raceConv.stateChangeSeq)
+
+  await kernel.services.profiles.save({ id: 'expert', name: 'expert', thinkingLevel: 'medium' })
+  kernel.__faux.setResponses(Array.from({ length: 5 }, (_, i) => fauxAssistantMessage(`answer ${i}`)))
+  const spawn = async (agentType: string, effort?: string) => {
+    let child = 0
+    await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, agentType, prompt: 'answer', effort, onResolved: (info) => { child = info.conversationId ?? 0 } })
+    assert.ok(child > 0)
+    return child
+  }
+  const [globalChild, profileChild, effortChild] = [await spawn('assistant'), await spawn('expert'), await spawn('expert', 'high')]
+  for (const [id, eff, ov] of [[globalChild, 'low'], [profileChild, 'medium'], [effortChild, 'high', 'high']] as const) await chk(id, eff, ov)
+  await models.setDefaultModel(undefined, 'max')
+  for (const [id, eff, ov] of [[globalChild, 'max'], [profileChild, 'medium'], [effortChild, 'high', 'high']] as const) await chk(id, eff, ov)
+  await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, resume: String(effortChild), prompt: 'continue', effort: 'off' })
+  await chk(effortChild, 'off', 'off')
+  await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, resume: String(effortChild), prompt: 'continue' })
+  await chk(effortChild, 'off', 'off')
+  assert.equal(kernel.__faux.state.callCount, 6)
+  await convs.updateConversation(effortChild, { thinkingLevel: '' })
+  await chk(effortChild, 'medium')
+})
+
+it('per-model defaults: precedence, persistence, atomic validation, slashed startup load, and corrupt shapes', async (t) => {
+  const { dir, kernel, convs, models, chk, saveAndAlign } = await openFixture(t)
+  await models.setDefaultModel('faux/faux-1', 'low')
+  await kernel.services.profiles.save({ id: 'expert', name: 'expert', thinkingLevel: 'medium' })
+  const conv = await convs.createConversation({ profileId: 'expert' })
+  await chk(conv.id, 'medium')
+
+  await models.setModelThinkingDefault('faux/faux-1', 'high')
+  await chk(conv.id, 'high')
+  await chk((await convs.createConversation({ profileId: 'expert', model: 'faux/faux-2' })).id, 'medium')
+
+  await convs.updateConversation(conv.id, { thinkingLevel: 'max' })
+  await chk(conv.id, 'max', 'max')
+  await convs.updateConversation(conv.id, { thinkingLevel: '' })
+  await chk(conv.id, 'high')
+
+  await models.setModelThinkingDefault('faux/faux-1', '')
+  await chk(conv.id, 'medium')
+  await saveAndAlign('expert')
+  await chk(conv.id, 'low')
+
+  await models.setModelThinkingDefault('faux/faux-2', 'max')
+  await chk(1, 'low')
+  await chk((await convs.createConversation({ model: 'faux/faux-2', profileId: 'expert' })).id, 'max')
+
+  // Persistence, field removal when empty, atomic validation
+  await models.setModelThinkingDefault('faux/faux-1', 'high')
+  assert.deepEqual(readCfg(dir)['modelThinkingLevels'], { 'faux/faux-2': 'max', 'faux/faux-1': 'high' })
+  await models.setModelThinkingDefault('faux/faux-1', '')
+  assert.deepEqual((await models.listModels()).modelThinkingLevels, { 'faux/faux-2': 'max' })
+  await models.setModelThinkingDefault('faux/faux-2', '')
+  assert.deepEqual(['modelThinkingLevels' in readCfg(dir), (await models.listModels()).modelThinkingLevels], [false, undefined])
+
+  await models.setDefaultModel(undefined, '')
+  await assertRejectsCode(() => models.setDefaultModel(undefined, 'low', undefined, undefined, { 'faux/faux-1': 'bogus' } as never), 'validation_error')
+  assert.deepEqual([readCfg(dir)['thinkingLevel'], readCfg(dir)['modelThinkingLevels']], [undefined, undefined])
+
+  await models.setDefaultModel(undefined, 'low', undefined, undefined, undefined, { model: 'faux/faux-1', level: 'high' })
+  assert.deepEqual([readCfg(dir)['thinkingLevel'], readCfg(dir)['modelThinkingLevels']], ['low', { 'faux/faux-1': 'high' }])
+  await assertRejectsCode(() => models.setDefaultModel(undefined, 'medium', undefined, undefined, undefined, { model: 'faux/faux-2', level: 'bogus' }), 'validation_error')
+  assert.deepEqual([readCfg(dir)['thinkingLevel'], readCfg(dir)['modelThinkingLevels']], ['low', { 'faux/faux-1': 'high' }])
+
+  for (const [ref, lvl] of [['no-slash-ref', 'high'], ['faux/faux-1', 'bogus'], ['', 'high']] as const) {
+    await assertRejectsCode(() => models.setModelThinkingDefault(ref, lvl), 'validation_error')
+  }
+  await models.setModelThinkingDefault('faux/faux-1', '')
+  assert.equal('modelThinkingLevels' in readCfg(dir), false)
+
+  // Startup loads slashed model IDs; corrupt shapes fail explicitly
+  const dir2 = useTempDir(t, 'helmx-thinking-permodel-')
+  writeFileSync(join(dir2, 'config.json'), JSON.stringify({ model: 'faux/faux-1', modelThinkingLevels: { 'faux/faux-1': 'high', 'faux/vendored/nested': 'max' } }))
+  const k2 = await openTwoModel(dir2)
+  try {
+    await assertThinking(k2, (await k2.conversations.createConversation()).id, 'high')
+    await assertThinking(k2, (await k2.conversations.createConversation({ model: 'faux/vendored/nested' })).id, 'max')
+  } finally {
+    await k2.close()
+  }
+  for (const bad of [{ 'faux/faux-1': '' }, { 'no-slash-ref': 'high' }, { 'faux/faux-1': 7 }, ['faux/faux-1']]) {
+    writeFileSync(join(dir2, 'config.json'), JSON.stringify({ modelThinkingLevels: bad }))
+    await assertRejectsCode(() => openTwoModel(dir2), 'config_corrupt')
+  }
+})
+
+it('ModelRegistry preserves defaults, emits tier diagnostics, names corrupt fields, and checks disabled models', async (t) => {
+  const dir = useTempDir(t, 'helmx-model-reg-fixes-')
+  const diagnostics: Array<{ source: string; error?: string }> = []
+  let failAlign = false
+  const registry = makeRegistry(
+    dir,
+    {
+      alignAllConversations: async () => { if (failAlign) throw new Error('align boom') },
+      emitDiagnostic: (e) => diagnostics.push({ source: e.source, ...(e.error !== undefined ? { error: String(e.error) } : {}) }),
+    },
     { model: 'faux/faux-1', thinkingLevel: 'medium', compactionThinkingLevel: 'low' },
   )
-  assert.equal(registry.defaultThinkingLevel, 'medium')
-  assert.equal(registry.defaultCompactionThinkingLevel, 'low')
+  assert.deepEqual([registry.defaultThinkingLevel, registry.defaultCompactionThinkingLevel], ['medium', 'low'])
 
-  // 2. Async tier source change / alignment rejections are routed to emitDiagnostic rather than unhandled or silent.
-  let tierChangeListener: (() => void | Promise<void>) | undefined
-  let capChangeListener: (() => void) | undefined
+  let tierListener: (() => void | Promise<void>) | undefined
+  let capListener: (() => void) | undefined
   let hasTiers = true
   registry.bindPluginHost({
-    consumeCapability: () =>
-      hasTiers
-        ? [
-            {
-              pluginId: 'test:tiers',
-              impl: {
-                getTiers: () => ({ fast: { model: 'faux/faux-1' } }),
-                onChanged: (cb: () => void | Promise<void>) => {
-                  tierChangeListener = cb
-                  return () => { tierChangeListener = undefined }
-                },
-              },
-            },
-          ] as never
-        : [],
-    onCapabilityChanged: (_cap, cb) => {
-      capChangeListener = cb
-      return () => { capChangeListener = undefined }
-    },
+    consumeCapability: () => hasTiers ? [{
+      pluginId: 'test:tiers',
+      impl: { getTiers: () => ({ fast: { model: 'faux/faux-1' } }), onChanged: (cb: () => void | Promise<void>) => { tierListener = cb; return () => { tierListener = undefined } } },
+    }] as never : [],
+    onCapabilityChanged: (_cap, cb) => { capListener = cb; return () => { capListener = undefined } },
   })
   failAlign = true
-  await tierChangeListener?.()
+  await tierListener?.()
   await new Promise((r) => setTimeout(r, 20))
   assert.ok(diagnostics.some((d) => d.source === 'models.tier_changed' && (d.error ?? '').includes('align boom')))
   hasTiers = false
-  capChangeListener?.()
+  capListener?.()
   await new Promise((r) => setTimeout(r, 20))
   assert.ok(diagnostics.some((d) => d.source === 'models.tier_align' && (d.error ?? '').includes('align boom')))
   await registry.dispose()
 
-  // 3. Exact field names on corrupt config thinking levels.
-  writeFileSync(join(dir, 'config.json'), JSON.stringify({ compactionThinkingLevel: 'bogus' }))
-  const regCompaction = new ModelRegistry(
-    {
-      modelSource: createPlatform({ dataDir: dir, externalSkillRoots: [], publish: () => undefined, assertWritable: () => {}, addRedaction: () => () => {} }).modelSource,
-      defaultsStore: new JsonConfigFile(join(dir, 'config.json')),
-      stash: new SecretStash(),
-      modelsStore: createFileModelsStore(dir),
-      setModels: () => {},
-      externalModels: false,
-      events: { publish: () => {} },
-      pluginHost: () => undefined,
-      alignAllConversations: async () => {},
-    },
-    createModels(),
-    {},
-  )
-  await assert.rejects(
-    () => regCompaction.loadDefaultsFromConfig(),
-    (err: unknown) => err instanceof HelmxError && err.code === 'config_corrupt' && err.message.includes('config.json.compactionThinkingLevel'),
-  )
-  writeFileSync(join(dir, 'config.json'), JSON.stringify({ modelThinkingLevels: { 'faux/faux-1': 'bogus' } }))
-  const regPerModel = new ModelRegistry(
-    {
-      modelSource: createPlatform({ dataDir: dir, externalSkillRoots: [], publish: () => undefined, assertWritable: () => {}, addRedaction: () => () => {} }).modelSource,
-      defaultsStore: new JsonConfigFile(join(dir, 'config.json')),
-      stash: new SecretStash(),
-      modelsStore: createFileModelsStore(dir),
-      setModels: () => {},
-      externalModels: false,
-      events: { publish: () => {} },
-      pluginHost: () => undefined,
-      alignAllConversations: async () => {},
-    },
-    createModels(),
-    {},
-  )
-  await assert.rejects(
-    () => regPerModel.loadDefaultsFromConfig(),
-    (err: unknown) => err instanceof HelmxError && err.code === 'config_corrupt' && err.message.includes("config.json.modelThinkingLevels['faux/faux-1']"),
-  )
-
-  // 4. Consistent assertModelEnabled checks: clearing ('') disabled model's thinking default succeeds, setting rejects 409 model_disabled.
-  const kernelDir = await makeTempDir('helmx-disabled-thinking-')
-  t.onTestFinished(async () => { await cleanupDir(kernelDir) })
-  const kernel = await open(kernelDir)
-  try {
-    await kernel.models.setModelThinkingDefault('faux/faux-1', 'high')
-    await kernel.models.setDisabledModels('faux', ['faux-1'])
-    await assertRejectsCode(() => kernel.models.setModelThinkingDefault('faux/faux-1', 'medium'), 'model_disabled')
-    await assertRejectsCode(
-      () => kernel.models.setDefaultModel(undefined, undefined, undefined, undefined, { 'faux/faux-1': 'low' }),
-      'model_disabled',
-    )
-    await assertRejectsCode(
-      () => kernel.models.setDefaultModel(undefined, undefined, undefined, undefined, undefined, { model: 'faux/faux-1', level: 'low' }),
-      'model_disabled',
-    )
-    // Clearing while disabled succeeds via both APIs.
-    await kernel.models.setModelThinkingDefault('faux/faux-1', '')
-    assert.deepEqual(kernel.models.modelThinkingLevels, {})
-    await kernel.models.setDefaultModel(undefined, undefined, undefined, undefined, undefined, { model: 'faux/faux-1', level: '' })
-    assert.deepEqual(kernel.models.modelThinkingLevels, {})
-  } finally {
-    await kernel.close()
+  for (const [cfg, field] of [
+    [{ compactionThinkingLevel: 'bogus' }, 'config.json.compactionThinkingLevel'],
+    [{ modelThinkingLevels: { 'faux/faux-1': 'bogus' } }, "config.json.modelThinkingLevels['faux/faux-1']"],
+  ] as const) {
+    writeFileSync(join(dir, 'config.json'), JSON.stringify(cfg))
+    await assert.rejects(() => makeRegistry(dir).loadDefaultsFromConfig(), (e: unknown) => e instanceof HelmxError && e.code === 'config_corrupt' && e.message.includes(field))
   }
+
+  const { models } = await openFixture(t)
+  await models.setModelThinkingDefault('faux/faux-1', 'high')
+  await models.setDisabledModels('faux', ['faux-1'])
+  for (const fn of [
+    () => models.setModelThinkingDefault('faux/faux-1', 'medium'),
+    () => models.setDefaultModel(undefined, undefined, undefined, undefined, { 'faux/faux-1': 'low' }),
+    () => models.setDefaultModel(undefined, undefined, undefined, undefined, undefined, { model: 'faux/faux-1', level: 'low' }),
+  ]) await assertRejectsCode(fn, 'model_disabled')
+  await models.setModelThinkingDefault('faux/faux-1', '')
+  assert.deepEqual(models.modelThinkingLevels, {})
+  await models.setDefaultModel(undefined, undefined, undefined, undefined, undefined, { model: 'faux/faux-1', level: '' })
+  assert.deepEqual(models.modelThinkingLevels, {})
 })

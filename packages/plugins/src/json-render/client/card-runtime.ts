@@ -45,6 +45,28 @@ export function sanitizeStateObject(raw: unknown, depthBudget = 16): Record<stri
   return out
 }
 
+/** Max array length kept in `$state`/`$result`; larger results are refused (never silently truncated). */
+export const MAX_RESULT_ARRAY_ITEMS = 10_000
+
+/** True when any array inside `value` exceeds `MAX_RESULT_ARRAY_ITEMS` (first offending path recorded for the diagnostic). */
+export function findOversizedArray(value: unknown, path = '$', depth = 24): { path: string; length: number } | null {
+  if (value === null || typeof value !== 'object' || depth <= 0) return null
+  if (Array.isArray(value)) {
+    if (value.length > MAX_RESULT_ARRAY_ITEMS) return { path, length: value.length }
+    for (let i = 0; i < value.length; i += 1) {
+      const hit = findOversizedArray(value[i], `${path}[${i}]`, depth - 1)
+      if (hit !== null) return hit
+    }
+    return null
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_KEYS.has(k)) continue
+    const hit = findOversizedArray(v, `${path}.${k}`, depth - 1)
+    if (hit !== null) return hit
+  }
+  return null
+}
+
 /** Deep-clones JSON-like values, dropping functions / cyclic refs / prototype hazards beyond the budget. */
 function toSafeValue(value: unknown, depth: number, seen: Set<object> = new Set()): unknown {
   if (value === null) return null
@@ -92,7 +114,9 @@ export function buildInitialScope(spec: Record<string, unknown>, initialState?: 
   }
 }
 
-export type StateWrite = { ok: true; state: StateMap } | { ok: false; reason: 'unsafe_key' | 'readonly' }
+export type StateWrite =
+  | { ok: true; state: StateMap }
+  | { ok: false; reason: 'unsafe_key' | 'readonly' | 'too_large'; message?: string }
 
 /** Apply a `state:set` write immutably. The caller enforces `readOnly` *before* reaching here. */
 export function writeState(prev: StateMap, key: unknown, value: unknown): StateWrite {
@@ -114,6 +138,10 @@ export function resetState(prev: StateMap, initial: StateMap, key: unknown): Sta
 /** Write a host action result under `$result.<key>` (validated key, safe value). */
 export function writeResult(prev: StateMap, key: unknown, value: unknown): StateWrite {
   if (!isSafeStateKey(key)) return { ok: false, reason: 'unsafe_key' }
+  // Never truncate silently: an oversized result is refused so the user sees why, instead of exporting a
+  // partial file that claims completeness (禁静默降级).
+  const oversized = findOversizedArray(value)
+  if (oversized !== null) return { ok: false, reason: 'too_large', message: `${oversized.path} has ${oversized.length} items (max ${MAX_RESULT_ARRAY_ITEMS})` }
   const safe = toSafeValue(value, 24)
   return { ok: true, state: Object.freeze({ ...prev, [key]: safe === undefined ? null : safe }) }
 }
@@ -229,9 +257,9 @@ export function applyDispatchOutcome(input: {
   initialState: StateMap
   gate: SequenceGate
   now?: () => string
-}): { state: StateMap; result: StateMap; snapshotAt: string | undefined; applied: boolean } {
+}): { state: StateMap; result: StateMap; snapshotAt: string | undefined; applied: boolean; error?: string } {
   const { directive, outcome, seq, slot, state, result, initialState, gate } = input
-  if (!outcome.ok) return { state, result, snapshotAt: undefined, applied: false }
+  if (!outcome.ok) return { state, result, snapshotAt: undefined, applied: false, error: outcome.error }
   if (!gate.claim(slot, seq)) return { state, result, snapshotAt: undefined, applied: false }
   switch (directive.kind) {
     case 'state:set': {
@@ -244,7 +272,13 @@ export function applyDispatchOutcome(input: {
       if (directive.resultKey === undefined) return { state, result, snapshotAt: undefined, applied: true }
       {
         const written = writeResult(result, directive.resultKey, outcome.result)
-        return { state, result: written.ok ? written.state : result, snapshotAt: (input.now ?? (() => new Date().toISOString()))(), applied: written.ok }
+        // A refused result write (oversized array) surfaces its reason instead of silently dropping the value.
+        return {
+          state, result: written.ok ? written.state : result,
+          snapshotAt: written.ok ? (input.now ?? (() => new Date().toISOString()))() : undefined,
+          applied: written.ok,
+          ...(written.ok ? {} : { error: written.message ?? 'result was not stored' }),
+        }
       }
     default:
       return { state, result, snapshotAt: undefined, applied: true }

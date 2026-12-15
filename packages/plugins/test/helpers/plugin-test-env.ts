@@ -16,9 +16,34 @@ import {
   type FauxProviderHandle,
   type RegisterFauxProviderOptions,
 } from '@earendil-works/pi-ai/providers/faux'
-import type { PluginDefinition, PluginKvHandle, PluginKvListOptions, PluginKvListResult } from '@helmx/protocol'
+import type {
+  ArtifactMetadata,
+  AskCreateSpec,
+  AskResult,
+  ConversationDetail,
+  ConversationEntry,
+  ConversationInit,
+  ConversationPatch,
+  ConversationSummary,
+  PluginDefinition,
+  PluginKvHandle,
+  PluginKvListOptions,
+  PluginKvListResult,
+  Profile,
+} from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import { KernelRuntime, type KernelRuntimeOptions, type PluginConfigStore, type PluginDocStore, type PluginKvRawEntry, type PluginKvStore, type PluginSessionDocStore } from '@helmx/kernel'
+import {
+  KernelRuntime,
+  PluginHost,
+  type KernelRuntimeOptions,
+  type PluginConfigStore,
+  type PluginDocStore,
+  type PluginHostBackend,
+  type PluginKvRawEntry,
+  type PluginKvStore,
+  type PluginSessionDocStore,
+} from '@helmx/kernel'
+import { hostBackendStub } from '@helmx/kernel/testing'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
@@ -32,7 +57,7 @@ import {
 } from '../../src/worktree/worktree-store.js'
 import type { CleanupResult } from '../../src/worktree/worktree-types.js'
 
-export {
+import {
   deferred,
   jsonResponse,
   makeConversationSummary,
@@ -43,6 +68,18 @@ export {
   type Deferred,
   type WaitForOptions,
 } from '@helmx/test-kit'
+
+export {
+  deferred,
+  jsonResponse,
+  makeConversationSummary,
+  makePluginSummary,
+  makeProfile,
+  sleep,
+  waitFor,
+  type Deferred,
+  type WaitForOptions,
+}
 
 import {
   assertRejectsCode as baseAssertRejectsCode,
@@ -639,4 +676,273 @@ export async function cleanupWorktreeLikeUser(
   const cleaned = await invoke({ allowUnverifiedUsage: true })
   assert.equal(cleaned.processUsage, 'unverified', '显式承担风险放行必须回写 processUsage: unverified')
   return cleaned
+}
+
+export type RuntimeModelTarget = { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null
+
+export interface PendingAskEntry {
+  spec: AskCreateSpec
+  id: string
+  status: 'pending' | 'answered' | 'cancelled' | 'superseded'
+  waiter: Deferred<AskResult>
+}
+
+export interface OpenPluginHostHarnessOptions {
+  prefix?: string
+  dataDir?: string
+  plugins?: readonly PluginDefinition[]
+  deferServices?: boolean
+  docs?: MemoryDocStore
+  sessionDocs?: MemorySessionDocStore
+  kv?: MemoryKvStore
+  config?: MemoryConfigStore
+  initialConfig?: Record<string, unknown>
+  seedConversations?: ConversationSummary[]
+  seedProfiles?: Profile[]
+  onlineNodes?: Set<string>
+  conversationEntries?: Map<number, ConversationEntry[]>
+  redact?: (text: string) => string
+  registerCoreSendDelete?: boolean
+  backend?: Partial<PluginHostBackend>
+  beforeRegister?: (host: PluginHost) => Promise<void> | void
+}
+
+/**
+ * 通用内存 `PluginHost` 测试基座：统一提供会话/Profile/Ask/Artifact/事件/核心动作桩与自动清理，
+ * 避免各插件单测重复构建 `hostBackendStub()` 与内存存储样板。
+ */
+export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPluginHostHarnessOptions = {}) {
+  const ownedDir = opts.dataDir === undefined
+  const dataDir = opts.dataDir ?? (await makeTempDir(opts.prefix ?? 'helmx-plugin-host-'))
+  const docs = opts.docs ?? new MemoryDocStore()
+  const sessionDocs = opts.sessionDocs ?? new MemorySessionDocStore()
+  const kv = opts.kv ?? new MemoryKvStore()
+  const config = opts.config ?? new MemoryConfigStore(opts.initialConfig ?? {})
+  const conversations = new Map<number, ConversationSummary>((opts.seedConversations ?? []).map((c) => [c.id, c]))
+  const profiles = new Map<string, Profile>((opts.seedProfiles ?? []).map((p) => [p.id, p]))
+  const onlineNodes = opts.onlineNodes ?? new Set<string>(['local'])
+  const conversationEntries = opts.conversationEntries ?? new Map<number, ConversationEntry[]>()
+  let nextConvId = Math.max(100, ...[...conversations.keys()])
+  let artifactSeq = 0
+
+  const createdConversations: Array<{ init: ConversationInit; conversation: ConversationSummary }> = []
+  const sentInputs: Array<{ conversationId: number; text: string; origin?: string }> = []
+  const deletedConversations: number[] = []
+  const resolveSpawnTargetCalls: Array<{ parentConversationId: number; profileId?: string; fork?: boolean }> = []
+  const createdAsks: AskCreateSpec[] = []
+  const cancelledAsks: Array<{ askId: string; reason: 'cancelled' | 'superseded' }> = []
+  const createdArtifacts: Array<{ conversationId: number; name: string; text: string; artifact: ArtifactMetadata }> = []
+  const updateCalls: Array<{ id: number; patch: ConversationPatch }> = []
+  const runtimeModelCalls: Array<{ id: number; target: RuntimeModelTarget }> = []
+  const emittedEvents: Array<{ type: string; payload: unknown }> = []
+  const listeners = new Map<string, Set<(payload: unknown) => Promise<void> | void>>()
+  const pendingAsks = new Map<string, PendingAskEntry>()
+
+  const hooks: {
+    runtimeModel?: (id: number, target: RuntimeModelTarget) => Promise<ConversationSummary>
+    createConversation?: (init: ConversationInit) => Promise<ConversationSummary>
+    createArtifact?: (conversationId: number, input: { name: string; bytes: Uint8Array; mimeType?: string }) => Promise<ArtifactMetadata>
+    send?: (input: { conversationId: number; text: string; origin?: string }) => Promise<{ submissionId: string }>
+  } = {}
+
+  const base = hostBackendStub()
+  const backend: PluginHostBackend = {
+    ...base,
+    isClosing: () => false,
+    ...(opts.redact !== undefined ? { redact: opts.redact } : {}),
+    profiles: {
+      ...base.profiles,
+      list: () => Promise.resolve([...profiles.values()].map((p) => structuredClone(p))),
+      get: (id: string) => Promise.resolve(profiles.has(id) ? structuredClone(profiles.get(id)!) : undefined),
+    },
+    nodeIpc: { isOnline: (nodeId: string) => nodeId === 'local' || onlineNodes.has(nodeId) },
+    async resolveSpawnTarget(input) {
+      resolveSpawnTargetCalls.push({
+        parentConversationId: input.parentConversationId,
+        ...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
+        ...(input.fork !== undefined ? { fork: input.fork } : {}),
+      })
+      const parent = conversations.get(input.parentConversationId)
+      if (!parent) throw new HelmxError('not_found', `Parent conversation ${input.parentConversationId} not found`, 404)
+      const targetProfileId = input.profileId ?? parent.profileId
+      const profile = profiles.get(targetProfileId)
+      if (!profile) throw new HelmxError('not_found', `Profile '${targetProfileId}' not found`, 404)
+      return {
+        nodeId: input.requestNodeId ?? profile.nodeId ?? parent.nodeId ?? 'local',
+        sourceCwd: input.requestCwd ?? profile.cwd ?? parent.cwd,
+        parentCwd: parent.cwd,
+      }
+    },
+    async createConversation(init) {
+      const created = hooks.createConversation
+        ? await hooks.createConversation(init)
+        : makeConversationSummary({
+            id: ++nextConvId,
+            title: init.title ?? '',
+            profileId: init.profileId ?? 'assistant',
+            ownedBy: init.ownedBy ?? 'human',
+            ...(init.parentConversationId !== undefined ? { parentConversationId: init.parentConversationId } : {}),
+            nodeId: init.nodeId ?? 'local',
+            cwd: init.cwd ?? '/repo',
+            model: init.model ?? 'faux/faux-1',
+          })
+      conversations.set(created.id, structuredClone(created))
+      createdConversations.push({ init: structuredClone(init), conversation: structuredClone(created) })
+      return structuredClone(created)
+    },
+    async getConversationDetail(id): Promise<ConversationDetail> {
+      const conv = conversations.get(id)
+      if (!conv) throw new HelmxError('not_found', `Conversation ${id} not found`, 404, { conversationId: id })
+      return { ...structuredClone(conv), entries: structuredClone(conversationEntries.get(id) ?? []) }
+    },
+    async readArtifact(conversationId, artifactId) {
+      const found = createdArtifacts.find((a) => a.conversationId === conversationId && a.artifact.id === artifactId)
+      if (!found) throw new HelmxError('not_found', `Artifact ${artifactId} not found`, 404)
+      return { metadata: structuredClone(found.artifact), bytes: new TextEncoder().encode(found.text) }
+    },
+    listConversations(filter) {
+      let items = [...conversations.values()].map((c) => structuredClone(c))
+      if (filter?.ownedBy !== undefined) items = items.filter((c) => (c.ownedBy ?? 'human') === filter.ownedBy)
+      if (filter?.topLevelOnly) items = items.filter((c) => c.parentConversationId === undefined)
+      return items
+    },
+    getConversation(id) {
+      const conv = conversations.get(id)
+      if (!conv) throw new HelmxError('not_found', `Conversation ${id} not found`, 404, { conversationId: id })
+      return structuredClone(conv)
+    },
+    async updateConversation(id, patch) {
+      updateCalls.push({ id, patch: structuredClone(patch) })
+      const existing = conversations.get(id)
+      if (!existing) throw new HelmxError('not_found', `Conversation ${id} not found`, 404, { conversationId: id })
+      const updated: ConversationSummary = {
+        ...existing,
+        ...(patch.model !== undefined ? { model: patch.model } : {}),
+        ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {}),
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        stateChangeSeq: existing.stateChangeSeq + 1,
+        updatedAt: Date.now(),
+      }
+      conversations.set(id, updated)
+      return structuredClone(updated)
+    },
+    async setConversationRuntimeModel(id, target) {
+      runtimeModelCalls.push({ id, target: structuredClone(target) })
+      if (hooks.runtimeModel) return hooks.runtimeModel(id, target)
+      const existing = conversations.get(id)
+      if (!existing) throw new HelmxError('not_found', `Conversation ${id} not found`, 404, { conversationId: id })
+      const updated: ConversationSummary = target === null
+        ? { ...existing, runtimeModelOverride: false, updatedAt: Date.now() }
+        : {
+            ...existing,
+            model: target.model,
+            ...(target.thinkingLevel !== undefined ? { thinkingLevel: target.thinkingLevel } : {}),
+            runtimeModelOverride: true,
+            updatedAt: Date.now(),
+          }
+      conversations.set(id, updated)
+      return structuredClone(updated)
+    },
+    async createArtifact(conversationId, input) {
+      if (hooks.createArtifact) return hooks.createArtifact(conversationId, input)
+      if (!conversations.has(conversationId)) throw new HelmxError('not_found', `Conversation ${conversationId} not found`, 404, { conversationId })
+      const id = `art-${++artifactSeq}`
+      const artifact: ArtifactMetadata = {
+        id, conversationId, kind: 'upload', name: input.name,
+        mimeType: input.mimeType ?? 'text/markdown', size: input.bytes.byteLength,
+        path: `uploads/${id}-${input.name}`, createdAt: Date.now(),
+      }
+      createdArtifacts.push({ conversationId, name: input.name, text: new TextDecoder().decode(input.bytes), artifact })
+      return structuredClone(artifact)
+    },
+    async createAsk(spec) {
+      createdAsks.push(structuredClone(spec))
+      const id = spec.id ?? `ask-${createdAsks.length}`
+      if (pendingAsks.has(id)) throw new HelmxError('ask_id_conflict', `AskDoc '${id}' already exists`, 409)
+      const entry: PendingAskEntry = { spec: structuredClone(spec), id, status: 'pending', waiter: deferred<AskResult>() }
+      pendingAsks.set(id, entry)
+      return entry.waiter.promise
+    },
+    async cancelAsk(askId, reason = 'cancelled') {
+      cancelledAsks.push({ askId, reason })
+      const entry = pendingAsks.get(askId)
+      if (!entry) throw new HelmxError('not_found', `AskDoc not found: ${askId}`, 404)
+      if (entry.status !== 'pending') throw new HelmxError('ask_already_settled', `AskDoc already settled: ${entry.status}`, 409)
+      entry.status = reason
+      entry.waiter.resolve({ id: askId, status: reason, answers: {} })
+    },
+    onEvent(type: string, listener: (payload: unknown) => Promise<void> | void) {
+      let set = listeners.get(type)
+      if (!set) listeners.set(type, (set = new Set()))
+      set.add(listener)
+      return () => { set.delete(listener) }
+    },
+    emitEvent(type: string, payload: unknown) {
+      emittedEvents.push({ type, payload: structuredClone(payload) })
+    },
+    ...opts.backend,
+  }
+
+  const host = new PluginHost({
+    dataDir, host: backend, docs, sessionDocs, kv, config,
+    buildProvider: createPluginBuildProvider(),
+    deferServices: opts.deferServices ?? false,
+  })
+
+  if (opts.registerCoreSendDelete) {
+    host.registerCoreAction('core:conversations', {
+      id: 'send', description: 'Mock send input', visibility: 'public', exposeToPrompt: false,
+      cli: { command: ['send'] },
+      inputSchema: { type: 'object', properties: { conversationId: { type: 'integer', minimum: 1 }, text: { type: 'string' }, origin: { type: 'string' } }, required: ['conversationId', 'text'] },
+      outputSchema: { type: 'object', properties: { submissionId: { type: 'string' } }, required: ['submissionId'] },
+      async handler(raw) {
+        const input = raw as { conversationId: number; text: string; origin?: string }
+        if (hooks.send) return hooks.send(input)
+        if (!conversations.has(input.conversationId)) throw new HelmxError('not_found', `Conversation ${input.conversationId} not found`, 404)
+        sentInputs.push({ conversationId: input.conversationId, text: input.text, ...(input.origin !== undefined ? { origin: input.origin } : {}) })
+        return { submissionId: `sub-${sentInputs.length}` }
+      },
+    })
+    host.registerCoreAction('core:conversations', {
+      id: 'delete', description: 'Mock delete conversation', visibility: 'public', exposeToPrompt: false,
+      cli: { hidden: true },
+      inputSchema: { type: 'object', properties: { conversationId: { type: 'integer', minimum: 1 } }, required: ['conversationId'] },
+      outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+      handler(raw) {
+        const { conversationId } = raw as { conversationId: number }
+        conversations.delete(conversationId)
+        deletedConversations.push(conversationId)
+        return { ok: true }
+      },
+    })
+  }
+
+  if (opts.beforeRegister) await opts.beforeRegister(host)
+  for (const plugin of opts.plugins ?? []) await host.register(plugin)
+
+  t.onTestFinished(async () => {
+    await host.dispose().catch(() => {})
+    if (ownedDir) await cleanupDir(dataDir)
+  })
+
+  const settleAsk = (askId: string, status: 'answered' | 'cancelled' | 'superseded', answers: Record<string, string>) => {
+    const entry = pendingAsks.get(askId)
+    if (!entry) throw new Error(`No pending ask ${askId}`)
+    if (entry.status !== 'pending') throw new Error(`Ask ${askId} already settled as ${entry.status}`)
+    entry.status = status
+    entry.waiter.resolve({ id: askId, status, answers })
+  }
+
+  return {
+    dataDir, host, backend, docs, sessionDocs, kv, config,
+    conversations, profiles, conversationEntries,
+    createdConversations, sentInputs, deletedConversations, resolveSpawnTargetCalls,
+    createdAsks, cancelledAsks, createdArtifacts, updateCalls, runtimeModelCalls, emittedEvents, pendingAsks,
+    hooks,
+    answerAsk: (askId: string, answers: Record<string, string>) => settleAsk(askId, 'answered', answers),
+    cancelAsk: (askId: string, reason: 'cancelled' | 'superseded') => settleAsk(askId, reason, {}),
+    async dispatchEvent(type: string, payload: unknown) {
+      for (const fn of [...(listeners.get(type) ?? [])]) await fn(payload)
+    },
+  }
 }

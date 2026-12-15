@@ -100,29 +100,35 @@
 ```
 ````
 
-### 示例 3：手动刷新——初始快照先展示，点击后原位替换
+### 示例 3：手动刷新——真实只读动作 `core:nodes.list`
 
-根 `result` 用与刷新返回同形的数据填充 `$result`，表格绑定 `{$result.nodes}`；根 `refresh` 声明让工具栏出现刷新按钮。首次点击前显示的是快照，点击后才发请求，失败内联可重试且保留上次结果。
+根 `result` 用与刷新返回同形的数据填充 `$result`（`core:nodes.list` 返回节点数组，字段 `id` / `online` / `platform` / `version` / `health.*`），表格绑定 `{$result.nodes}`；根 `refresh` 声明让工具栏出现刷新按钮。首次点击前显示快照；点击后以 `intent: 'query'` 发起，宿主在服务端核验目标动作确为 `readOnly`（否则 `403 action_not_read_only`），成功后原位替换并盖时间戳；失败内联可重试且保留上次结果。
 
 ````markdown
 ```ui
 {
   "component": "Card",
   "title": "节点状态",
-  "refresh": { "type": "helmx:action", "pluginId": "builtin:nodes", "actionId": "list", "input": {}, "resultKey": "nodes" },
+  "refresh": { "type": "helmx:action", "pluginId": "core:nodes", "actionId": "list", "input": {}, "resultKey": "nodes" },
   "data": { "generatedAt": "2025-01-01T00:00:00Z" },
-  "result": { "nodes": [{ "nodeId": "local", "status": "online", "diskFreeGb": 128 }] },
+  "result": { "nodes": [
+    { "id": "local", "online": true, "platform": "linux", "version": "0.12.0", "health": { "uptimeSec": 86400, "diskFreeBytes": 137438953472 } },
+    { "id": "build-01", "online": false, "platform": "darwin", "version": "0.12.0" }
+  ] },
   "children": [
     { "component": "Text", "variant": "muted", "text": "快照时间：{$data.generatedAt}" },
     {
       "component": "Table",
       "rows": "{$result.nodes}",
-      "rowKey": "nodeId",
+      "rowKey": "id",
       "exportable": ["csv", "json"],
       "columns": [
-        { "key": "nodeId", "label": "节点", "monospace": true },
-        { "key": "status", "label": "状态", "badge": true },
-        { "key": "diskFreeGb", "label": "剩余磁盘", "format": "number", "suffix": " GB" }
+        { "key": "id", "label": "节点", "monospace": true },
+        { "key": "online", "label": "在线", "badge": true },
+        { "key": "platform", "label": "平台" },
+        { "key": "version", "label": "版本" },
+        { "key": "health.uptimeSec", "label": "运行时长", "format": "duration" },
+        { "key": "health.diskFreeBytes", "label": "剩余磁盘", "format": "bytes" }
       ]
     }
   ]
@@ -180,7 +186,7 @@
 | 分类 | 原语清单 |
 | :--- | :--- |
 | 布局与展示（14 个） | `Stack`、`Card`、`Text`、`Badge`、`Markdown`、`MetricGrid`、`MetricCard`、`KeyValueList`、`Callout`、`Steps`、`BarList`、`Table`（排序/即时搜索/列筛选/外部联动 `filter`/跨页多选/批量动作/分页/汇总行/行展开/导出/`rowActions`）、`Accordion`、`Slot`（插件视图专用子插槽） |
-| 表单与交互（8 个） | `TextInput`（`secret` 密码样式、`type:"number"` 预算输入）、`Select`、`Switch`、`CheckboxGroup`、`SchemaForm`、`Button`、`ActionBar`、`Tabs` |
+| 表单与交互（8 个） | `TextInput`（`secret` 密码样式、`inputType:"number"` 预算输入）、`Select`、`Switch`、`CheckboxGroup`、`SchemaForm`、`Button`、`ActionBar`、`Tabs` |
 | 图表（7 个） | `LineChart`、`BarChart`、`DonutChart`、`Sparkline`、`Progress`、`Heatmap`、`Trend`（`onSelect` 点击联动写入状态） |
 
 所有原语支持通用 `visible`（布尔或表达式）；表单控件支持 `bind` 读写 `$state`；金额、百分比、日期、字节、耗时等格式化在表格、图表与指标卡之间共用同一实现。完整 Props 契约由受管技能随需展开：`load_skill({ skillId: "generative-ui", path: "references/components.md" })`。
@@ -188,9 +194,9 @@
 ### 3. 状态、刷新与结果生命周期
 
 - **作用域**：`$data`（根 `data`，不可变）、`$state`（根 `state`，经 `bind` / `state:set` / `state:reset` 读写，键为安全顶层名 `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` 且禁 `__proto__` / `constructor` / `prototype`）、`$result`（根 `result` 初值，`helmx:action resultKey` 成功后原位写入并更新快照时间）、`$row` / `$selection` / `$rows`（表格）、`$value` / `$form`（表单）、`$category` / `$series` / `$item`（图表点击）。
-- **手动刷新**：只有声明了根 `refresh` 的卡片才有工具栏刷新按钮；点击后 `refreshing` 在途、成功写 `$result.<resultKey>` 并更新 `snapshotAt`、失败内联报错可重试并保留上次结果。刷新就是一次普通的用户发起动作，走宿主真实权限与 Schema，没有「自证只读」旁通。
+- **手动刷新**：只有声明了根 `refresh` 的卡片才有工具栏刷新按钮；点击后以 `intent: 'query'` 发起、`refreshing` 在途、成功写 `$result.<resultKey>` 并更新 `snapshotAt`、失败内联报错可重试并保留上次结果。**只读由服务端保证**：内核在 `prepareAction` 单点核验委派后的最终动作确为 `readOnly: true`（声明 `readOnly` 必须同时 `idempotent`，否则注册即 400），非只读返回 `403 action_not_read_only`；`intent` 只能由 HTTP `?intent=query` 携带（插件与 `run_action` 无法设置），Spec 里没有任何字段能「自证」只读。目前唯一标记为只读的核心动作是 `core:nodes.list`；普通带 `resultKey` 的按钮动作语义不变。
 - **初始与结果衔接**：`result` 初值与运行结果分离——刷新结果不会回写进 Spec 初值，也不会被固定保存。
-- **历史与固定**：重开会话只还原 Spec 中的 `data` / `state` / `result` 初值；工作台固定只保存 Spec 源码与用户明确选中的非敏感 `$state` 参数，不保存 `$result`、`secret` 输入或动作结果，删除会话时随 `conv:<id>` 作用域回收。
+- **历史与固定**：重开会话只还原 Spec 中的 `data` / `state` / `result` 初值。点击「固定」是一次**显式**操作，把卡片保存到右侧「JSON 卡片」工作台（`usePersistedState`，`tier: 'local'`，`scopeKey: 'conv:<id>'`，随会话删除回收）。保存内容为 `{ id, title, code, params, createdAt, conversationId }`：`code` 是原始 Spec 源码（其静态 `data` 快照自然随源码保留），`params` 只收当前 `$state` 中安全顶层键的**非敏感标量**（对象/数组丢弃；`secret`/`password`/`token`/`credential`/`api_key` 等键名与 `sk-`/`Bearer` 等值一律过滤；含 `bind` 控件值与 `state:set` 写入的派生值），上限 20 条 / 28 KiB，单条超预算直接拒绝。**不保存** `$result`、运行时刷新结果、`$data` 额外快照或任何动作产物；重开时以 `params` 作为 `initialState` 挂载，不自动执行任何动作。工作台可查看、编辑参数（只能改已有键）后保存、重开（带 `entryId` 深链）与经危险确认删除；切换会话立即关闭详情，列表按会话隔离。卡片身份由源码哈希 + 会话决定，同一会话中内容完全相同的两个 `ui` 块共享一个固定条目。
 
 ### 4. 安全表达式求值器
 
@@ -225,8 +231,8 @@
 
 ### 7. 流式渐进与统一工具栏
 
-- **流式**：宿主在 `MarkdownCodeBlockProps` 上通用传递 `streaming` / `interrupted`（零插件 ID 特判）。未闭合时渲染紧凑只读占位：标题、指标、子树与表格完整行随完整值到达逐步出现，可一键查看源码；完成且合法前不存在任何真实或本地交互。输出中止而未闭合时标示「输出已中断」并保留源码。
-- **工具栏**：每张卡片统一提供查看源码、复制数据、全屏与固定/收藏到右侧工作台；长卡片自动折叠，窄屏下 MetricGrid / ActionBar / 表单网格自动折行。工作台面板可查看、重开（带已保存参数）与删除固定卡片。
+- **流式**：宿主在 `MarkdownCodeBlockProps` 上通用传递 `streaming` / `interrupted`（零插件 ID 特判；按 remark position 判定围栏是否闭合，容器内围栏同样识别）。未闭合时渲染紧凑只读占位：已完整的标题、指标、子树与表格行随生成逐步出现，未闭合叶子以 `…` 标记，整个预览容器 `inert` 并带 `aria-busy`，运行时上下文为只读（`runAction` 不派发）；「查看源码」原地展开且跨帧保留开关状态。两种状态文案明确区分——生成中「正在生成卡片… · N 项已就绪」与中断「输出已中断，卡片未完成，源码已保留」；中断后即使 JSON 恰好完整也不挂载可交互卡片。增量扫描器只扫描新增后缀，不反复重解析整个缓冲。
+- **工具栏**：每张卡片统一提供查看源码、复制数据、固定到工作台、全屏（源码与全屏为可停靠弹窗，只改布局不改只读语义）；高度超过 560px 的长卡片自动折叠并提供展开条；窄屏下工具栏换行、MetricGrid / ActionBar / 表单网格自动折行。刷新按钮仅在 Spec 声明了合法根 `refresh` 且运行时就绪后出现。
 
 ### 8. 受管技能 `generative-ui`
 

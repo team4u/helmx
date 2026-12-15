@@ -1,14 +1,7 @@
 /**
  * @helmx/ui self-closure & architectural boundary tests:
- * 1. Self-closure CSS AST gate: every literal className token emitted by
- *    `packages/ui/src` (.ts/.tsx) MUST be defined in `packages/ui/src` (.css)
- *    (or explicitly registered in the bi-directionally checked semantic allowlist);
- * 2. `tokens.css` dark/light coverage symmetry + CSS custom property self-closure;
- * 3. `UI_SHARED_EXPORTS` bi-directional parity with `packages/ui/src/index.ts`
- *    and strict disjointness with `PLUGIN_CLIENT_SHARED_EXPORTS`;
- * 4. Standalone decoupling gate: ZERO imports of `@helmx/plugin-client`,
- *    `PluginClientContext`, `PluginClientHostContext`, or `.css` inside
- *    `packages/ui/src` (.ts/.tsx) (keeps tsx --test and SSR loader-free).
+ * CSS AST class gate, tokens.css dark/light symmetry & var() self-closure,
+ * UI_SHARED_EXPORTS parity/disjointness, and standalone decoupling gate.
  */
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -19,78 +12,31 @@ import ts from 'typescript'
 import { PLUGIN_CLIENT_SHARED_EXPORTS, UI_SHARED_EXPORTS } from '@helmx/protocol'
 import * as HelmxUi from '../src/index.js'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const UI_SRC_DIR = join(__dirname, '../src')
+const UI_SRC_DIR = join(dirname(fileURLToPath(import.meta.url)), '../src')
 
-/** Host/internal-only runtime symbols exported by `@helmx/ui` outside `UI_SHARED_EXPORTS`. */
 const UI_HOST_EXPORTS = [
-  'UiScopeContext',
-  'UI_STATE_STORAGE_PREFIX',
-  'DEFAULT_UI_STATE_MAX_BYTES',
-  'DEFAULT_UI_STATE_MAX_SCOPES',
-  'UiStateStore',
-  'UiStateStoreContext',
-  'UiStateScopeContext',
-  'useUiStateStore',
-  'useUiStateScope',
-  'UiStateProvider',
-  'UiLocaleContext',
-  'ScreenHostContext',
-  'useScreenHost',
-  'ScreenTopbarTrailingContext',
-  'useScreenTopbarTrailing',
-  'ScreenFrame',
-  'TabCountButton',
-  'TabSwitcherDialog',
-  'HORIZONTAL_SWIPE_EDGE_GUARD_PX',
-  'HORIZONTAL_SWIPE_LOCK_DISTANCE_PX',
-  'HORIZONTAL_SWIPE_DIRECTION_RATIO',
-  'HORIZONTAL_SWIPE_THRESHOLD_PX',
-  'HORIZONTAL_SWIPE_LOCK_MAX_DELAY_MS',
-  'HORIZONTAL_SWIPE_MAX_DURATION_MS',
-  'beginHorizontalSwipe',
-  'moveHorizontalSwipe',
-  'endHorizontalSwipe',
-  'resolveAdjacentSwipeValue',
-  'hasActiveHorizontalSwipeSelection',
-  'isHorizontalSwipeExcludedTarget',
-  'useIsomorphicLayoutEffect',
-  'FieldContext',
-  'useFieldContext',
-  'useFieldControlProps',
-  'mergeAriaDescribedBy',
-  'subscribeOverlayStack',
-  'getOpenOverlayCount',
-  'useHasOpenOverlay',
-  'useDialogFocusReturn',
-  'DEFAULT_MODAL_DOCK_RATIO',
-  'MIN_MODAL_DOCK_RATIO',
-  'MAX_MODAL_DOCK_RATIO',
-  'MODAL_DOCK_RATIO_STEP',
-  'clampModalDockRatio',
-  'stepModalDockRatio',
-  'formatModalDockWidthCss',
-  'extractModalWindowTitleText',
-  'ModalWindowRegistry',
-  'ModalWindowManagerContext',
-  'useModalWindowRegistry',
-  'useModalWindowSnapshot',
-  'useHasDockedModalWindow',
-  'ModalWindowProvider',
-  'ModalDockStageSlot',
-  'ModalMinimizedBar',
-  'MarkdownEditorHostContext',
-  'MarkdownEditorHostProvider',
-  'useMarkdownEditorHost',
+  'UiScopeContext', 'UI_STATE_STORAGE_PREFIX', 'DEFAULT_UI_STATE_MAX_BYTES', 'DEFAULT_UI_STATE_MAX_SCOPES',
+  'UiStateStore', 'UiStateStoreContext', 'UiStateScopeContext', 'useUiStateStore', 'useUiStateScope', 'UiStateProvider',
+  'UiLocaleContext', 'ScreenHostContext', 'useScreenHost', 'ScreenTopbarTrailingContext', 'useScreenTopbarTrailing',
+  'ScreenFrame', 'TabCountButton', 'TabSwitcherDialog',
+  'HORIZONTAL_SWIPE_EDGE_GUARD_PX', 'HORIZONTAL_SWIPE_LOCK_DISTANCE_PX', 'HORIZONTAL_SWIPE_DIRECTION_RATIO',
+  'HORIZONTAL_SWIPE_THRESHOLD_PX', 'HORIZONTAL_SWIPE_LOCK_MAX_DELAY_MS', 'HORIZONTAL_SWIPE_MAX_DURATION_MS',
+  'beginHorizontalSwipe', 'moveHorizontalSwipe', 'endHorizontalSwipe', 'resolveAdjacentSwipeValue',
+  'hasActiveHorizontalSwipeSelection', 'isHorizontalSwipeExcludedTarget', 'useIsomorphicLayoutEffect',
+  'FieldContext', 'useFieldContext', 'useFieldControlProps', 'mergeAriaDescribedBy',
+  'subscribeOverlayStack', 'getOpenOverlayCount', 'useHasOpenOverlay', 'useDialogFocusReturn',
+  'DEFAULT_MODAL_DOCK_RATIO', 'MIN_MODAL_DOCK_RATIO', 'MAX_MODAL_DOCK_RATIO', 'MODAL_DOCK_RATIO_STEP',
+  'clampModalDockRatio', 'stepModalDockRatio', 'formatModalDockWidthCss', 'extractModalWindowTitleText',
+  'ModalWindowRegistry', 'ModalWindowManagerContext', 'useModalWindowRegistry', 'useModalWindowSnapshot',
+  'useHasDockedModalWindow', 'ModalWindowProvider', 'ModalDockStageSlot', 'ModalMinimizedBar',
+  'MarkdownEditorHostContext', 'MarkdownEditorHostProvider', 'useMarkdownEditorHost',
 ] as const
 
-/** Semantic DOM marker classes intentionally unstyled in `@helmx/ui` CSS (visuals carried by sibling classes). */
 const UI_SEMANTIC_CLASS_ALLOWLIST: Readonly<Record<string, string>> = {
   'primary-drawer-id': 'DetailDrawer meta-line semantic marker; visuals carried by sibling mono/text-subtle',
   'helmx-select-multi': 'MultiSelect root semantic marker; visuals carried by sibling .helmx-select and .helmx-select-multi-option',
 }
 
-/** Runtime CSS custom properties injected dynamically by JS or Radix Popper. */
 const UI_RUNTIME_CSS_VAR_ALLOWLIST: Readonly<Record<string, string>> = {
   '--dialog-layer-z': 'Dialog/AlertDialog sets --dialog-layer-z inline for nested overlay stacking',
   '--radix-popper-transform-origin': 'Radix Popper runtime CSS custom property',
@@ -101,275 +47,172 @@ const UI_RUNTIME_CSS_VAR_ALLOWLIST: Readonly<Record<string, string>> = {
   '--radix-popover-content-available-height': 'Radix Popover runtime CSS custom property',
 }
 
-function stripCssComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, ' '))
-}
+const stripCssComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+const parseTs = (file: string, src: string) =>
+  ts.createSourceFile(file, src, ts.ScriptTarget.ES2022, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
 
 function listFiles(dir: string, pattern: RegExp): string[] {
   const out: string[] = []
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name)
-    if (entry.isDirectory()) out.push(...listFiles(full, pattern))
-    else if (pattern.test(entry.name)) out.push(full)
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, e.name)
+    if (e.isDirectory()) out.push(...listFiles(full, pattern))
+    else if (pattern.test(e.name)) out.push(full)
   }
   return out.sort()
 }
 
-interface TokenCollector {
-  tokens: Set<string>
-  origins: Map<string, Set<string>>
-  file: string
-}
+interface TokenCollector { tokens: Set<string>; origins: Map<string, Set<string>>; file: string }
 
-function pushTokens(collector: TokenCollector, text: string): void {
-  for (const token of text.split(/\s+/)) {
-    if (/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(token) && !token.endsWith('-')) {
-      collector.tokens.add(token)
-      const origins = collector.origins.get(token) ?? new Set<string>()
-      origins.add(collector.file)
-      collector.origins.set(token, origins)
+function pushTokens(c: TokenCollector, text: string): void {
+  for (const tok of text.split(/\s+/)) {
+    if (/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(tok) && !tok.endsWith('-')) {
+      c.tokens.add(tok)
+      const set = c.origins.get(tok) ?? new Set<string>()
+      set.add(c.file)
+      c.origins.set(tok, set)
     }
   }
 }
+
+const isWrapperExpr = (e: ts.Expression): e is ts.ParenthesizedExpression | ts.AsExpression | ts.SatisfiesExpression | ts.NonNullExpression =>
+  ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e)
 
 function unwrapTypeExpression(expr: ts.Expression): ts.Expression {
   let cur = expr
-  while (
-    ts.isParenthesizedExpression(cur) ||
-    ts.isAsExpression(cur) ||
-    ts.isSatisfiesExpression(cur) ||
-    ts.isNonNullExpression(cur)
-  ) {
-    cur = cur.expression
-  }
+  while (isWrapperExpr(cur)) cur = cur.expression
   return cur
 }
 
-function bindingDeclaresName(binding: ts.BindingName, name: string): boolean {
-  if (ts.isIdentifier(binding)) return binding.text === name
-  for (const element of binding.elements) {
-    if (ts.isOmittedExpression(element)) continue
-    if (bindingDeclaresName(element.name, name)) return true
-  }
-  return false
+function bindingDeclaresName(b: ts.BindingName, name: string): boolean {
+  if (ts.isIdentifier(b)) return b.text === name
+  return b.elements.some((el) => !ts.isOmittedExpression(el) && bindingDeclaresName(el.name, name))
 }
 
-function findLocalInitializer(name: string, fromNode: ts.Node, sourceFile: ts.SourceFile): ts.Expression | undefined {
-  const refPos = fromNode.getStart(sourceFile)
-  let cur: ts.Node | undefined = fromNode
-  while (cur !== undefined) {
+function findLocalInitializer(name: string, from: ts.Node, sf: ts.SourceFile): ts.Expression | undefined {
+  const refPos = from.getStart(sf)
+  for (let cur: ts.Node | undefined = from; cur !== undefined; cur = cur.parent) {
     if (ts.isBlock(cur) || ts.isSourceFile(cur) || ts.isModuleBlock(cur)) {
-      const isTopLevel = ts.isSourceFile(cur) || ts.isModuleBlock(cur)
+      const top = ts.isSourceFile(cur) || ts.isModuleBlock(cur)
       for (const stmt of cur.statements) {
         if (!ts.isVariableStatement(stmt)) continue
-        for (const decl of stmt.declarationList.declarations) {
-          if (
-            ts.isIdentifier(decl.name) &&
-            decl.name.text === name &&
-            decl.initializer !== undefined &&
-            (isTopLevel || decl.getStart(sourceFile) < refPos)
-          ) {
-            return decl.initializer
-          }
+        for (const d of stmt.declarationList.declarations) {
+          if (ts.isIdentifier(d.name) && d.name.text === name && d.initializer && (top || d.getStart(sf) < refPos)) return d.initializer
         }
       }
     }
-    if (ts.isFunctionLike(cur)) {
-      for (const param of cur.parameters) {
-        if (bindingDeclaresName(param.name, name)) return undefined
-      }
-    }
-    cur = cur.parent
+    if (ts.isFunctionLike(cur) && cur.parameters.some((p) => bindingDeclaresName(p.name, name))) return undefined
   }
   return undefined
 }
 
-function collectInClassPosition(
-  expr: ts.Expression | undefined,
-  sourceFile: ts.SourceFile,
-  collector: TokenCollector,
-  seen: Set<ts.Node>,
-): void {
-  if (expr === undefined || seen.has(expr)) return
+function collectInClassPosition(expr: ts.Expression | undefined, sf: ts.SourceFile, c: TokenCollector, seen: Set<ts.Node>): void {
+  if (!expr || seen.has(expr)) return
   seen.add(expr)
-
-  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
-    pushTokens(collector, expr.text)
-    return
-  }
-  if (ts.isJsxExpression(expr)) {
-    collectInClassPosition(expr.expression, sourceFile, collector, seen)
-    return
-  }
-  if (
-    ts.isParenthesizedExpression(expr) ||
-    ts.isAsExpression(expr) ||
-    ts.isSatisfiesExpression(expr) ||
-    ts.isNonNullExpression(expr)
-  ) {
-    collectInClassPosition(expr.expression, sourceFile, collector, seen)
-    return
-  }
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return pushTokens(c, expr.text)
+  if (ts.isJsxExpression(expr) || isWrapperExpr(expr)) return collectInClassPosition(expr.expression, sf, c, seen)
   if (ts.isTemplateExpression(expr)) {
-    pushTokens(collector, expr.head.text)
+    pushTokens(c, expr.head.text)
     let prev = expr.head.text
-    for (const span of expr.templateSpans) {
-      if (!prev.endsWith('-')) collectInClassPosition(span.expression, sourceFile, collector, seen)
-      const lit = span.literal.text
-      const cleaned = lit.startsWith('-') ? lit.replace(/^-[a-zA-Z0-9_-]*/, '') : lit
-      pushTokens(collector, cleaned)
+    for (const s of expr.templateSpans) {
+      if (!prev.endsWith('-')) collectInClassPosition(s.expression, sf, c, seen)
+      const lit = s.literal.text
+      pushTokens(c, lit.startsWith('-') ? lit.replace(/^-[a-zA-Z0-9_-]*/, '') : lit)
       prev = lit
     }
     return
   }
   if (ts.isConditionalExpression(expr)) {
-    collectInClassPosition(expr.whenTrue, sourceFile, collector, seen)
-    collectInClassPosition(expr.whenFalse, sourceFile, collector, seen)
-    return
+    collectInClassPosition(expr.whenTrue, sf, c, seen)
+    return collectInClassPosition(expr.whenFalse, sf, c, seen)
   }
   if (ts.isBinaryExpression(expr)) {
     const op = expr.operatorToken.kind
     if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) {
-      collectInClassPosition(expr.left, sourceFile, collector, seen)
-      collectInClassPosition(expr.right, sourceFile, collector, seen)
+      collectInClassPosition(expr.left, sf, c, seen)
+      collectInClassPosition(expr.right, sf, c, seen)
     } else if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
-      collectInClassPosition(expr.right, sourceFile, collector, seen)
+      collectInClassPosition(expr.right, sf, c, seen)
     }
     return
   }
   if (ts.isArrayLiteralExpression(expr)) {
-    for (const el of expr.elements) {
-      if (!ts.isSpreadElement(el)) collectInClassPosition(el, sourceFile, collector, seen)
-    }
+    for (const el of expr.elements) if (!ts.isSpreadElement(el)) collectInClassPosition(el, sf, c, seen)
     return
   }
-  if (ts.isIdentifier(expr)) {
-    const init = findLocalInitializer(expr.text, expr, sourceFile)
-    if (init !== undefined) collectInClassPosition(init, sourceFile, collector, seen)
-    return
-  }
+  if (ts.isIdentifier(expr)) return collectInClassPosition(findLocalInitializer(expr.text, expr, sf), sf, c, seen)
   if (ts.isElementAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
-    const init = findLocalInitializer(expr.expression.text, expr.expression, sourceFile)
-    if (init !== undefined) {
-      const target = unwrapTypeExpression(init)
-      if (ts.isObjectLiteralExpression(target)) {
-        for (const prop of target.properties) {
-          if (ts.isPropertyAssignment(prop)) {
-            collectInClassPosition(prop.initializer, sourceFile, collector, seen)
-          }
-        }
-      }
+    const init = findLocalInitializer(expr.expression.text, expr.expression, sf)
+    const target = init ? unwrapTypeExpression(init) : undefined
+    if (target && ts.isObjectLiteralExpression(target)) {
+      for (const p of target.properties) if (ts.isPropertyAssignment(p)) collectInClassPosition(p.initializer, sf, c, seen)
     }
     return
   }
   if (ts.isCallExpression(expr)) {
     const callee = expr.expression
     if (ts.isIdentifier(callee) && /^(joinClass|clsx|cn)$/.test(callee.text)) {
-      for (const arg of expr.arguments) collectInClassPosition(arg as ts.Expression, sourceFile, collector, seen)
+      for (const arg of expr.arguments) collectInClassPosition(arg as ts.Expression, sf, c, seen)
     } else if (ts.isPropertyAccessExpression(callee) && /^(trim|join|filter)$/.test(callee.name.text)) {
-      collectInClassPosition(callee.expression, sourceFile, collector, seen)
+      collectInClassPosition(callee.expression, sf, c, seen)
     }
   }
 }
 
-const isClassNameIdentifier = (name: string): boolean => /^(className|class|[a-zA-Z]*ClassName)$/.test(name)
+const isClassNameId = (name: string) => /^(className|class|[a-zA-Z]*ClassName)$/.test(name)
 
 function collectUiClassTokens(): TokenCollector {
-  const collector: TokenCollector = { tokens: new Set(), origins: new Map(), file: '' }
+  const c: TokenCollector = { tokens: new Set(), origins: new Map(), file: '' }
   for (const file of listFiles(UI_SRC_DIR, /\.(ts|tsx)$/)) {
-    collector.file = file.slice(UI_SRC_DIR.length + 1)
-    const source = readFileSync(file, 'utf8')
-    const sourceFile = ts.createSourceFile(
-      file,
-      source,
-      ts.ScriptTarget.ES2022,
-      true,
-      file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-    )
-    const visit = (node: ts.Node): void => {
-      if (ts.isJsxAttribute(node) && isClassNameIdentifier(node.name.getText(sourceFile))) {
-        collectInClassPosition(node.initializer as ts.Expression | undefined, sourceFile, collector, new Set())
-      } else if (ts.isPropertyAssignment(node) && isClassNameIdentifier(node.name.getText(sourceFile))) {
-        collectInClassPosition(node.initializer, sourceFile, collector, new Set())
-      } else if (ts.isBindingElement(node) && node.initializer !== undefined) {
-        const name = (node.propertyName ?? node.name).getText(sourceFile)
-        if (isClassNameIdentifier(name)) {
-          collectInClassPosition(node.initializer, sourceFile, collector, new Set())
-        }
+    c.file = file.slice(UI_SRC_DIR.length + 1)
+    const sf = parseTs(file, readFileSync(file, 'utf8'))
+    const visit = (n: ts.Node): void => {
+      if ((ts.isJsxAttribute(n) || ts.isPropertyAssignment(n)) && isClassNameId(n.name.getText(sf))) {
+        collectInClassPosition(n.initializer as ts.Expression | undefined, sf, c, new Set())
+      } else if (ts.isBindingElement(n) && n.initializer && isClassNameId((n.propertyName ?? n.name).getText(sf))) {
+        collectInClassPosition(n.initializer, sf, c, new Set())
       }
-      ts.forEachChild(node, visit)
+      ts.forEachChild(n, visit)
     }
-    visit(sourceFile)
+    visit(sf)
   }
-  return collector
+  return c
 }
 
 function extractCssVarRefs(text: string): Array<{ name: string; line: number }> {
   const refs: Array<{ name: string; line: number }> = []
-  const lines = text.split('\n')
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!
-    let idx = 0
-    while ((idx = line.indexOf('var(', idx)) !== -1) {
-      let depth = 1
-      let j = idx + 4
-      while (j < line.length && depth > 0) {
-        if (line[j] === '(') depth++
-        else if (line[j] === ')') depth--
-        j++
-      }
+  text.split('\n').forEach((line, i) => {
+    for (let idx = 0; (idx = line.indexOf('var(', idx)) !== -1; idx += 4) {
+      let depth = 1, j = idx + 4
+      while (j < line.length && depth > 0) { if (line[j] === '(') depth++; else if (line[j] === ')') depth--; j++ }
       const inside = line.slice(idx + 4, j - 1).trim()
       const comma = inside.indexOf(',')
       const name = (comma === -1 ? inside : inside.slice(0, comma)).trim()
       if (name.startsWith('--')) refs.push({ name, line: i + 1 })
-      idx += 4
     }
-  }
+  })
   return refs
 }
 
 test('@helmx/ui CSS self-closure: every literal className token in packages/ui/src is defined in packages/ui/src/**/*.css', () => {
   const cssFiles = listFiles(UI_SRC_DIR, /\.css$/)
   assert.ok(cssFiles.length >= 20, `expected colocated CSS files in packages/ui/src, got ${cssFiles.length}`)
-
   const stylesEntry = readFileSync(join(UI_SRC_DIR, 'styles.css'), 'utf8')
-  const primitiveCssFiles = listFiles(join(UI_SRC_DIR, 'primitives'), /\.css$/)
-  for (const file of primitiveCssFiles) {
+  for (const file of listFiles(join(UI_SRC_DIR, 'primitives'), /\.css$/)) {
     const base = file.slice(join(UI_SRC_DIR, 'primitives').length + 1)
-    assert.ok(
-      stylesEntry.includes(`'./primitives/${base}' layer(ui-primitives)`),
-      `packages/ui/src/styles.css must import './primitives/${base}' into layer(ui-primitives)`,
-    )
+    assert.ok(stylesEntry.includes(`'./primitives/${base}' layer(ui-primitives)`), `missing import for ./primitives/${base}`)
   }
-
-  const definedClasses = new Set<string>()
+  const defined = new Set<string>()
   for (const file of cssFiles) {
-    const css = stripCssComments(readFileSync(file, 'utf8'))
-    for (const match of css.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
-      definedClasses.add(match[1]!)
-    }
+    for (const m of stripCssComments(readFileSync(file, 'utf8')).matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) defined.add(m[1]!)
   }
-  assert.ok(definedClasses.size > 150, 'expected @helmx/ui CSS class vocabulary')
-
+  assert.ok(defined.size > 150)
   const { tokens, origins } = collectUiClassTokens()
-  assert.ok(tokens.size >= 140, `expected AST collector to find >= 140 class tokens, got ${tokens.size}`)
-
-  const violations: string[] = []
-  for (const token of [...tokens].sort()) {
-    if (definedClasses.has(token)) continue
-    if (token in UI_SEMANTIC_CLASS_ALLOWLIST) continue
-    violations.push(`.${token} <- ${[...(origins.get(token) ?? [])].join(', ')}`)
-  }
-  assert.deepEqual(
-    violations,
-    [],
-    `@helmx/ui references CSS classes not defined in packages/ui/src/**/*.css:\n${violations.join('\n')}`,
-  )
-
+  assert.ok(tokens.size >= 140, `expected >= 140 class tokens, got ${tokens.size}`)
+  const violations = [...tokens].sort().filter((t) => !defined.has(t) && !(t in UI_SEMANTIC_CLASS_ALLOWLIST))
+    .map((t) => `.${t} <- ${[...(origins.get(t) ?? [])].join(', ')}`)
+  assert.deepEqual(violations, [], `undefined CSS classes:\n${violations.join('\n')}`)
   for (const [name, reason] of Object.entries(UI_SEMANTIC_CLASS_ALLOWLIST)) {
-    assert.ok(reason.trim().length > 0, `allowlist entry .${name} must explain why`)
-    assert.ok(tokens.has(name), `allowlist entry .${name} is no longer referenced in packages/ui/src`)
-    assert.ok(!definedClasses.has(name), `allowlist entry .${name} is now defined in CSS and must be removed`)
+    assert.ok(reason.trim().length > 0 && tokens.has(name) && !defined.has(name), `stale allowlist entry .${name}`)
   }
 })
 
@@ -378,76 +221,41 @@ test('@helmx/ui tokens.css dark/light symmetry and var(--token) self-closure', (
   const lightBlock = tokensCss.match(/:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
   const darkBlock = tokensCss.match(/:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
   assert.ok(lightBlock !== '' && darkBlock !== '', 'tokens.css must declare both light and dark blocks')
+  const extractDefs = (b: string) => new Set([...b.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]!))
+  const light = extractDefs(lightBlock), dark = extractDefs(darkBlock)
+  const invariant = new Set(['--radius-xs', '--radius-sm', '--radius-md', '--radius-lg', '--radius-pill', '--font-sans', '--font-mono', '--font', '--code'])
+  assert.deepEqual([...light].filter((t) => !dark.has(t) && !invariant.has(t)), [])
+  assert.deepEqual([...dark].filter((t) => !light.has(t)), [])
 
-  const extractDefs = (block: string) =>
-    new Set([...block.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]!))
-  const light = extractDefs(lightBlock)
-  const dark = extractDefs(darkBlock)
-
-  const themeInvariantTokens = new Set([
-    '--radius-xs',
-    '--radius-sm',
-    '--radius-md',
-    '--radius-lg',
-    '--radius-pill',
-    '--font-sans',
-    '--font-mono',
-    '--font',
-    '--code',
-  ])
-  const missingInDark = [...light].filter((t) => !dark.has(t) && !themeInvariantTokens.has(t))
-  const extraInDark = [...dark].filter((t) => !light.has(t))
-  assert.deepEqual(missingInDark, [], `dark theme missing light tokens: ${missingInDark.join(', ')}`)
-  assert.deepEqual(extraInDark, [], `dark theme has extra tokens not in light: ${extraInDark.join(', ')}`)
-
-  const cssFiles = listFiles(UI_SRC_DIR, /\.css$/)
   const definedTokens = new Set<string>()
-  const strippedByFile = new Map<string, string>()
-  for (const file of cssFiles) {
+  const scanTargets: Array<[string, string]> = []
+  for (const file of listFiles(UI_SRC_DIR, /\.css$/)) {
     const stripped = stripCssComments(readFileSync(file, 'utf8'))
-    strippedByFile.set(file, stripped)
-    for (const match of stripped.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
-      definedTokens.add(match[1]!)
-    }
-  }
-
-  const referenced = new Set<string>()
-  const violations: string[] = []
-  for (const [file, stripped] of strippedByFile.entries()) {
-    const rel = file.slice(UI_SRC_DIR.length + 1)
-    for (const ref of extractCssVarRefs(stripped)) {
-      referenced.add(ref.name)
-      if (definedTokens.has(ref.name) || ref.name in UI_RUNTIME_CSS_VAR_ALLOWLIST) continue
-      violations.push(`${rel}:${ref.line}: undefined CSS variable ${ref.name}`)
-    }
+    scanTargets.push([file.slice(UI_SRC_DIR.length + 1), stripped])
+    for (const m of stripped.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) definedTokens.add(m[1]!)
   }
   for (const file of listFiles(UI_SRC_DIR, /\.(ts|tsx)$/)) {
-    const rel = file.slice(UI_SRC_DIR.length + 1)
-    const content = readFileSync(file, 'utf8')
+    scanTargets.push([file.slice(UI_SRC_DIR.length + 1), readFileSync(file, 'utf8')])
+  }
+  const referenced = new Set<string>()
+  const violations: string[] = []
+  for (const [rel, content] of scanTargets) {
     for (const ref of extractCssVarRefs(content)) {
       referenced.add(ref.name)
-      if (definedTokens.has(ref.name) || ref.name in UI_RUNTIME_CSS_VAR_ALLOWLIST) continue
-      violations.push(`${rel}:${ref.line}: undefined CSS variable ${ref.name}`)
+      if (!definedTokens.has(ref.name) && !(ref.name in UI_RUNTIME_CSS_VAR_ALLOWLIST)) {
+        violations.push(`${rel}:${ref.line}: undefined CSS variable ${ref.name}`)
+      }
     }
   }
-  assert.deepEqual(violations, [], `undefined CSS vars inside @helmx/ui:\n${violations.join('\n')}`)
-  for (const name of Object.keys(UI_RUNTIME_CSS_VAR_ALLOWLIST)) {
-    assert.ok(referenced.has(name), `runtime CSS var allowlist entry ${name} is unused`)
-  }
+  assert.deepEqual(violations, [], `undefined CSS vars:\n${violations.join('\n')}`)
+  for (const name of Object.keys(UI_RUNTIME_CSS_VAR_ALLOWLIST)) assert.ok(referenced.has(name), `unused allowlist var ${name}`)
 })
 
-test('@helmx/ui exports have exact bi-directional parity with UI_SHARED_EXPORTS + UI_HOST_EXPORTS and zero overlap with PLUGIN_CLIENT_SHARED_EXPORTS', () => {
-  const actualExports = Object.keys(HelmxUi).sort()
-  const expectedExports = [...UI_SHARED_EXPORTS, ...UI_HOST_EXPORTS].sort()
-  assert.deepEqual(actualExports, expectedExports)
-
-  for (const name of UI_SHARED_EXPORTS) {
-    assert.ok((HelmxUi as Record<string, unknown>)[name] !== undefined, `@helmx/ui export ${name} must not be undefined`)
-  }
-
+test('@helmx/ui exports parity with UI_SHARED_EXPORTS + UI_HOST_EXPORTS and disjoint from PLUGIN_CLIENT_SHARED_EXPORTS', () => {
+  assert.deepEqual(Object.keys(HelmxUi).sort(), [...UI_SHARED_EXPORTS, ...UI_HOST_EXPORTS].sort())
+  for (const name of UI_SHARED_EXPORTS) assert.ok((HelmxUi as Record<string, unknown>)[name] !== undefined, `undefined export ${name}`)
   const uiSet = new Set<string>(UI_SHARED_EXPORTS)
-  const overlap = PLUGIN_CLIENT_SHARED_EXPORTS.filter((name) => uiSet.has(name))
-  assert.deepEqual(overlap, [], 'UI_SHARED_EXPORTS and PLUGIN_CLIENT_SHARED_EXPORTS must have zero overlap')
+  assert.deepEqual(PLUGIN_CLIENT_SHARED_EXPORTS.filter((n) => uiSet.has(n)), [])
 })
 
 test('@helmx/ui decoupling: zero imports of @helmx/plugin-client, plugin runtime contexts, or .css in packages/ui/src', () => {
@@ -455,34 +263,20 @@ test('@helmx/ui decoupling: zero imports of @helmx/plugin-client, plugin runtime
   assert.ok(sourceFiles.length > 20)
   for (const file of sourceFiles) {
     const rel = file.slice(UI_SRC_DIR.length + 1)
-    const content = readFileSync(file, 'utf8')
-    const sourceFile = ts.createSourceFile(
-      file,
-      content,
-      ts.ScriptTarget.ES2022,
-      true,
-      file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-    )
-    for (const stmt of sourceFile.statements) {
-      if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue
-      const spec = stmt.moduleSpecifier
-      if (spec === undefined || !ts.isStringLiteral(spec)) continue
-      assert.ok(
-        !spec.text.startsWith('@helmx/plugin-client'),
-        `${rel} must not depend on @helmx/plugin-client (found "${spec.text}")`,
-      )
-      assert.ok(
-        !spec.text.endsWith('.css'),
-        `${rel} must not import CSS directly ("${spec.text}") so tsx --test and SSR stay loader-free`,
-      )
+    const sf = parseTs(file, readFileSync(file, 'utf8'))
+    for (const stmt of sf.statements) {
+      if ((!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) || !stmt.moduleSpecifier || !ts.isStringLiteral(stmt.moduleSpecifier)) continue
+      const spec = stmt.moduleSpecifier.text
+      assert.ok(!spec.startsWith('@helmx/plugin-client'), `${rel} imports ${spec}`)
+      assert.ok(!spec.endsWith('.css'), `${rel} imports CSS ${spec}`)
     }
-    const visit = (node: ts.Node): void => {
-      if (ts.isIdentifier(node)) {
-        assert.notEqual(node.text, 'PluginClientContext', `${rel} must not reference PluginClientContext`)
-        assert.notEqual(node.text, 'PluginClientHostContext', `${rel} must not reference PluginClientHostContext`)
+    const visit = (n: ts.Node): void => {
+      if (ts.isIdentifier(n)) {
+        assert.notEqual(n.text, 'PluginClientContext', `${rel} references PluginClientContext`)
+        assert.notEqual(n.text, 'PluginClientHostContext', `${rel} references PluginClientHostContext`)
       }
-      ts.forEachChild(node, visit)
+      ts.forEachChild(n, visit)
     }
-    visit(sourceFile)
+    visit(sf)
   }
 })

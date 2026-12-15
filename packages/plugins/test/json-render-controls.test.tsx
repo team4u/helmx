@@ -75,8 +75,10 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
   const lastDispatch = new Map<string, { raw: unknown; scope: EvalScope }>()
   let outcomeIdx = 0
 
+  // The runtime injects `$state`/`$result` into the evaluation scope; mirror that so `{$state.x}` resolves.
+  const baseScope: EvalScope = { $state: state, $result: {}, ...(options.scope ?? {}) }
   const ctx: SpecRenderContext = {
-    scope: options.scope ?? {},
+    scope: baseScope,
     locale: options.locale ?? EN,
     readOnly: options.readOnly === true,
     renderChildren: (children) => React.createElement(SpecNodeList, { nodes: children as Array<Record<string, unknown>>, ctx: ctx as unknown as Record<string, unknown> }),
@@ -107,17 +109,25 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
     clearActionError: (key) => { errors.delete(key) },
     retryAction: (key) => { const last = lastDispatch.get(key); if (last) void (ctx.runActionAsync as NonNullable<SpecRenderContext['runActionAsync']>)(last.raw, last.scope, key) },
     getState: (key) => state[key],
-    setState: (key, value) => { if (!/^[A-Za-z_][\w-]{0,63}$/.test(key)) return false; state[key] = value; stateWrites.push({ key, value }); return true },
+    // Mirror the runtime store: a bind write updates $state and re-renders the card (#35).
+    setState: (key, value) => {
+      if (!/^[A-Za-z_][\w-]{0,63}$/.test(key)) return false
+      state[key] = value
+      stateWrites.push({ key, value })
+      rerender?.()
+      return true
+    },
     notify: (message, tone) => { notices.push({ message, tone }) },
   }
   // Specs are given in tree shorthand and normalized exactly like the card view does.
   const render = (nextSpec: unknown, nextScope?: EvalScope) => React.act(() => {
     lastSpec = nextSpec
     if (nextScope) (ctx as { scope: EvalScope }).scope = nextScope
-    const normalized = normalizeSpec(nextSpec, options.locale ?? EN)
-    assert.equal(normalized.degraded, false, `spec should normalize: ${normalized.reason ?? ''}`)
-    if (process.env['JR_DBG']) console.log('DBG-PROPS', JSON.stringify(normalized.root?.props))
-    root.render(React.createElement(SpecNodeList, { nodes: [normalized.root as NormalizedSpecNode], ctx: ctx as unknown as Record<string, unknown> }))
+    // Accept either a raw spec (normalized exactly once, like the card view) or an already-normalized node
+    // (re-normalizing a node would run the tree-shorthand path and strip `type` as the component alias).
+    const isNormalized = nextSpec !== null && typeof nextSpec === 'object' && 'children' in (nextSpec as object) && 'props' in (nextSpec as object)
+    const node = isNormalized ? (nextSpec as unknown as NormalizedSpecNode) : normalizeSpec(nextSpec, options.locale ?? EN).root as NormalizedSpecNode
+    root.render(React.createElement(SpecNodeList, { nodes: [node], ctx: ctx as unknown as Record<string, unknown> }))
   })
   rerender = () => render(lastSpec)
   render(spec)
@@ -168,15 +178,22 @@ test('control-model 纯函数：数字预算输入、勾选提交模式、危险
   assert.equal(resolveDangerConfirm({ variant: 'danger', action: { type: 'helmx:send', text: 'x', confirm: false } }, 'Confirm'), undefined)
 
   const evaluate = (expr: unknown): unknown => expr
-  assert.equal(evalVisibleProp(undefined, {}, evaluate), true)
-  assert.equal(evalVisibleProp(true, {}, evaluate), true)
-  assert.equal(evalVisibleProp(false, {}, evaluate), false)
-  assert.equal(evalVisibleProp(0, {}, evaluate), false)
-  assert.equal(evalVisibleProp('false', {}, evaluate), false)
-  assert.equal(evalVisibleProp('off', {}, evaluate), false)
-  assert.equal(evalVisibleProp('show', {}, evaluate), true)
-  assert.equal(evalVisibleProp(null, {}, evaluate), true)
-  assert.equal(evalVisibleProp([], {}, evaluate), false)
+  const vis = (raw: unknown) => evalVisibleProp(raw, {}, evaluate)
+  assert.deepEqual(vis(undefined), { visible: true })
+  assert.deepEqual(vis(null), { visible: true })
+  assert.deepEqual(vis(true), { visible: true })
+  assert.deepEqual(vis(false), { visible: false })
+  assert.deepEqual(vis(0), { visible: false })
+  assert.deepEqual(vis('false'), { visible: false })
+  assert.deepEqual(vis('off'), { visible: false })
+  assert.deepEqual(vis('show'), { visible: true })
+  assert.deepEqual(vis([]), { visible: false })
+  // A throwing condition object reports the failure instead of guessing (#176).
+  const failed = evalVisibleProp({ op: 'nope' }, {}, evaluate, () => { throw new Error('unknown operator nope') })
+  assert.equal(failed.visible, false)
+  assert.equal(failed.error, 'unknown operator nope')
+  const resolved = evalVisibleProp({ op: 'eq' }, {}, evaluate, () => true)
+  assert.deepEqual(resolved, { visible: true })
 })
 
 test('Select bind：读写 $state、乐观更新失败回滚并原位报错可重试、在途防重', async (t) => {
@@ -411,11 +428,15 @@ test('SchemaForm：只读预览禁用提交；bind 把校验后的 payload 写�
   }
   const ro = mount(t, spec, { readOnly: true })
   const roSubmit = ro.container.querySelector('button[type="submit"]') as HTMLButtonElement
-  // Fields are disabled; the submit button stays clickable so the runtime's read-only block explains itself.
+  // UI gate (#148): fields and the submit button are explicitly disabled under read-only.
   assert.equal((ro.container.querySelector('input') as HTMLInputElement | null)?.disabled, true)
+  assert.equal(roSubmit.disabled, true, 'UI: the submit button is explicitly disabled under read-only')
   React.act(() => roSubmit.click())
   assert.equal(ro.dispatched.length, 0)
   assert.match(ro.container.textContent ?? '', /Read-only preview/)
+  // Runtime gate (defence in depth): the context refuses a direct dispatch even when the UI is bypassed.
+  React.act(() => { ro.ctx.runAction({ type: 'helmx:action', actionId: 'deploy', input: {} }, ro.ctx.scope, 'ro-bypass') })
+  assert.equal(ro.dispatched.length, 0, 'runtime: direct dispatch under read-only is refused')
 
   const h = mount(t, spec, { outcomes: [{ ok: false, error: 'cluster unreachable' }, { ok: true }] })
   const submit = h.container.querySelector('button[type="submit"]') as HTMLButtonElement
@@ -449,6 +470,144 @@ test('局部降级：校验器把非法子节点替换为 __degraded__ 并原位
   assert.equal(text.includes('Unregistered component: __degraded__'), false, 'the sentinel is rendered as a diagnostic, not as an unknown component')
   assert.equal(h.container.querySelector('button') === null, true, 'the invalid control never renders as an actionable button')
   assert.ok(h.container.querySelector('.callout.callout-warn[role="status"], [role="status"] .callout.callout-warn') !== null)
+})
+
+test('secret 失败不保留可回放作用域（#87）：重试用当前草稿显式重提，编辑即清错且不写状态', async (t) => {
+  const h = mount(t, {
+    component: 'TextInput', label: 'Token', secret: true, value: '', action: { type: 'helmx:action', actionId: 'save', input: { token: '{$value}' } },
+  }, { outcomes: [{ ok: false, error: 'rejected' }, { ok: false, error: 'rejected again' }, { ok: true }] })
+  const input = h.container.querySelector('input[type="password"]') as HTMLInputElement
+
+  React.act(() => { setReactInputValue(input, 'first-value') })
+  React.act(() => buttonByText(h.container, 'Submit').click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  assert.equal(h.dispatched.length, 1)
+  const first = h.dispatched[0]!.scope as EvalScope
+  assert.equal(first.$value, 'first-value')
+  assert.equal(first['$secret'], true, 'the dispatch is flagged secret for the runtime')
+
+  // Retry from the inline error: it re-submits the current draft (still first-value), never a stored scope.
+  React.act(() => buttonByText(h.container, 'Retry').click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  assert.equal(h.dispatched.length, 2)
+  const second = h.dispatched[1]!.scope as EvalScope
+  assert.equal(second.$value, 'first-value')
+  assert.equal(second['$secret'], true)
+
+  // Editing clears the inline error (no stale Retry button) and a fresh submit carries the new value.
+  React.act(() => { setReactInputValue(input, 'second-value') })
+  assert.equal((h.container.textContent ?? '').includes('rejected again'), false, 'editing clears the inline error')
+  React.act(() => buttonByText(h.container, 'Submit').click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  assert.equal(h.dispatched.length, 3)
+  assert.equal((h.dispatched[2]!.scope as EvalScope).$value, 'second-value')
+  // A secret value is never written to bound state.
+  assert.equal(h.stateWrites.length, 0)
+})
+
+test('联动：bind 写入 $state → visible 条件对象实际求值 → 指标卡预算运算实际渲染（共享 evaluator，非仅 validate 通过）', async (t) => {
+  const h = mount(t, {
+    component: 'Stack', children: [
+      // A bound switch drives $state.mode.
+      { component: 'Switch', label: 'Advanced', bind: 'mode', value: false, action: { type: 'state:set', key: 'mode', value: '{$value}' } },
+      // `visible` uses a *condition object* (the same shape validate_spec accepts), not a bare path string.
+      { component: 'MetricCard', label: 'Budget left', value: { op: 'sub', args: [{ $ref: '$data.budget' }, { $ref: '$data.spent' }] }, format: 'integer', suffix: ' GB',
+        visible: { op: 'eq', left: { $ref: '$state.mode' }, right: true } },
+      { component: 'Text', text: 'always-visible' },
+    ],
+  }, { scope: { $data: { budget: 100, spent: 35 } }, state: { mode: false } })
+
+  // Initially the condition is false -> the metric is hidden (its subtree is not rendered at all).
+  assert.equal((h.container.textContent ?? '').includes('Budget left'), false, 'condition object false hides the card')
+  assert.match(h.container.textContent ?? '', /always-visible/)
+
+  // Flip the bound switch: the runtime writes $state.mode, the condition re-evaluates, the card appears.
+  const sw = h.container.querySelector('[role="switch"]') as HTMLButtonElement
+  React.act(() => sw.click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  assert.equal(h.stateWrites[0]?.key, 'mode')
+  assert.equal(h.stateWrites[0]?.value, true)
+  assert.match(h.container.textContent ?? '', /Budget left/)
+  // The arithmetic object actually renders through the shared evaluator (100 - 35 = 65), formatted as an integer.
+  assert.match(h.container.textContent ?? '', /65\s*GB/)
+  assert.equal((h.container.textContent ?? '').includes('[object Object]'), false, 'the arithmetic object is never printed raw')
+})
+
+test('visible：条件求值失败改为局部诊断并保留兄弟（#176），不发通知、不展示本应隐藏的节点', (t) => {
+  const h = mount(t, {
+    component: 'Stack', children: [
+      { component: 'Button', label: 'Hidden Action', action: { type: 'helmx:send', text: 'x' }, visible: { op: 'not-a-real-op', left: 1 } },
+      { component: 'Text', text: 'sibling' },
+    ],
+  })
+  const text = h.container.textContent ?? ''
+  assert.equal(text.includes('Hidden Action'), false, 'a node whose predicate failed is not rendered as an actionable control')
+  assert.match(text, /Invalid visible condition|visible 条件无效/, 'the failure is explained in place')
+  assert.match(text, /not-a-real-op/, 'the diagnostic names the offending operator')
+  assert.match(text, /sibling/, 'valid siblings keep rendering')
+  assert.ok(h.container.querySelector('[role="status"]') !== null, 'the diagnostic is a status region')
+  assert.equal(h.notices.length, 0, 'diagnostics are rendered in place, never notify-ed (no repeated notifications per render)')
+  // A well-formed predicate that evaluates false still hides silently (that is the intent, not an error).
+  const ok = mount(t, {
+    component: 'Stack', children: [
+      { component: 'Text', text: 'gated', visible: { op: 'eq', left: { $ref: '$state.on' }, right: true } },
+      { component: 'Text', text: 'kept' },
+    ],
+  }, { state: { on: false } })
+  assert.equal((ok.container.textContent ?? '').includes('gated'), false)
+  assert.match(ok.container.textContent ?? '', /kept/)
+  assert.equal(ok.notices.length, 0)
+})
+
+test('MetricCard：format/decimals/prefix/suffix 走共享格式化（与宿主同一舍入），纯值仍用 formatSpecText', (t) => {
+  const h = mount(t, {
+    component: 'MetricGrid', children: [
+      { component: 'MetricCard', label: 'Ratio', value: 0.4269, format: 'percent', decimals: 1 },
+      { component: 'MetricCard', label: 'Cost', value: 1234.5, format: 'currency', prefix: '约 ' },
+      { component: 'MetricCard', label: 'Plain', value: 'raw-text' },
+    ],
+  }, { locale: EN })
+  const text = h.container.textContent ?? ''
+  assert.match(text, /42\.7%/, 'percent input is a fraction, rounded to 1 decimal')
+  assert.match(text, /约 \$1,234\.50|约 \$1,234\.5/, 'currency follows the host locale and keeps the prefix')
+  assert.match(text, /raw-text/, 'no format -> formatSpecText passthrough')
+  assert.equal(text.includes('NaN'), false)
+})
+
+test('TextInput 与契约对齐（#172）：type 与 inputType 两种拼写都生效，password 即密码样式，未知类型显式报错不静默降级', (t) => {
+  // 1) `type` is the contract's own prop name (tree shorthand strips it as the component alias, so the flat
+  //    form and the `inputType` spelling both have to work).
+  const viaInputType = mount(t, { component: 'TextInput', inputType: 'number', min: 1, max: 5, value: '' }, {})
+  assert.equal((viaInputType.container.querySelector('input') as HTMLInputElement).type, 'number')
+
+  const flat = normalizeSpec({
+    root: 'n', elements: { n: { type: 'TextInput', props: { type: 'number', min: 1, max: 5, value: '' } } },
+  }, EN)
+  const viaType = mount(t, flat.root, {})
+  assert.equal((viaType.container.querySelector('input') as HTMLInputElement).type, 'number', 'contract prop `type` renders a numeric input')
+
+  // 2) `password` is NOT an input type (#176): a password is declared with `secret: true`. It must be rejected
+  //    explicitly rather than silently rendered as plaintext (AGENTS §3).
+  const pw = mount(t, { component: 'TextInput', inputType: 'password', value: '', action: { type: 'helmx:action', actionId: 'save', input: { v: '{$value}' } } }, {})
+  assert.match(pw.container.textContent ?? '', /Unsupported input type/)
+  assert.match(pw.container.textContent ?? '', /secret: true/, 'the diagnostic points at the supported spelling')
+  assert.equal(pw.container.querySelector('input') === null, true, 'no plaintext input is rendered for inputType:password')
+  assert.equal(pw.dispatched.length, 0)
+
+  // 3) Any other unsupported value behaves the same way.
+  const bad = mount(t, { component: 'TextInput', inputType: 'color', value: '' }, {})
+  assert.match(bad.container.textContent ?? '', /Unsupported input type/)
+  assert.match(bad.container.textContent ?? '', /color/)
+  assert.equal(bad.container.querySelector('input') === null, true, 'no plaintext input is rendered for an unsupported type')
+
+  // 4) Per-control `disabled` / `readOnly` (declared in the contract) disable the input itself.
+  const dis = mount(t, { component: 'Stack', children: [
+    { component: 'TextInput', label: 'Locked', value: '', disabled: true },
+    { component: 'TextInput', label: 'Ro', value: '', readOnly: true },
+  ] }, {})
+  const inputs = [...dis.container.querySelectorAll('input')] as HTMLInputElement[]
+  assert.equal(inputs[0]!.disabled, true, 'disabled:true disables the input')
+  assert.equal(inputs[1]!.disabled, true, 'readOnly:true disables the input')
 })
 
 test('tearDown: happy-dom reset', () => { resetHappyDom() })

@@ -60,7 +60,8 @@ const { JsonRenderCodeBlock } = await loadClientModule<{
 const { JsonCardView } = await loadClientModule<{ JsonCardView: React.ComponentType<CardViewProps> }>('card-view.tsx', 'card-view.mjs')
 process.on('exit', () => { try { rmSync(cacheDir, { recursive: true, force: true }) } catch { /* ignore */ } })
 
-type ActionCall = { pluginId: string; actionId: string; input: unknown; conversationId?: number; deferred: ReturnType<typeof deferred<unknown>> }
+/** `opts.intent` is forwarded by the host port (5th arg); captured so the refresh regression can assert it. */
+type ActionCall = { pluginId: string; actionId: string; input: unknown; conversationId?: number; opts?: { intent?: 'query' }; deferred: ReturnType<typeof deferred<unknown>> }
 
 interface Harness {
   container: HTMLElement
@@ -78,9 +79,9 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
   const port = {
     getAuthenticated: () => true, subscribeAuthenticated: () => () => {},
     getTheme: () => 'dark' as const, getLocale: () => 'en' as const, subscribePrefs: () => () => {},
-    invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number) => {
+    invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }) => {
       const d = deferred<unknown>()
-      const call = { pluginId, actionId, input, conversationId, deferred: d }
+      const call = { pluginId, actionId, input, conversationId, ...(opts !== undefined ? { opts } : {}), deferred: d }
       actions.push(call)
       if (options.autoResolve !== undefined) {
         try { d.resolve(options.autoResolve(call)) } catch (err) { d.reject(err) }
@@ -297,7 +298,11 @@ test('运行时：state:set 本地写入驱动卡片原位更新，state:reset �
   // 非法 key（__proto__）在声明期即被 spec-normalize 局部降级为警告 Callout（#76），不再渲染为可点击按钮；
   // 兄弟节点保留，且本地指令始终不触发宿主调用。解析层拒绝由上面的纯函数用例锁定。
   assert.equal(btn(h.container, 'Bad', true), undefined, '非法 state:set 不得渲染为可点击按钮')
-  assert.equal(h.container.querySelectorAll('.callout-warn').length, 1)
+  // 降级诊断原位显示校验原因（含 RFC6901 路径），用户看到的是可操作信息而非技术噪音。
+  const degraded = h.container.querySelectorAll('[role="status"]')
+  assert.equal(degraded.length, 1)
+  assert.match(degraded[0]!.textContent ?? '', /__proto__/)
+  assert.match(degraded[0]!.textContent ?? '', /\/children\/\d+\/action\/key/)
   assert.match(h.container.textContent ?? '', /env=prod/)
   assert.ok(h.notices.every((n) => !/Invalid declarative action/.test(n.message)), '声明期降级不应产生点击期通知')
 })
@@ -378,7 +383,7 @@ test('运行时：secret 控件失败不回显载荷、不进通知、不写入 
   assert.equal(safeActionError(new Error('input.token: "sk-live-999" is invalid'), true, 'Request failed').includes('sk-live-999'), false)
 })
 
-test('运行时：只读预览硬拦本地与宿主动作（运行时层，非仅控件禁用）', async (t) => {
+test('只读预览（#148/#190）：原语显式 disabled 且点击零派发；运行时闸为纵深防御，UI 已不可绕过', async (t) => {
   const h = mount(t)
   await h.render(JSON.stringify({
     component: 'Stack',
@@ -390,11 +395,31 @@ test('运行时：只读预览硬拦本地与宿主动作（运行时层，非�
       { component: 'Button', label: 'Send', action: { type: 'helmx:send', text: 'hi' } },
     ],
   }), { readOnlyPreview: true })
-  for (const label of ['Set', 'Call', 'Send']) await click(btn(h.container, label)!)
+  const labels = ['Set', 'Call', 'Send']
+  // 闸一（UI，可观测契约）：只读不是隐藏，而是显式 disabled + 只读提示，点击不产生任何派发。
+  for (const label of labels) {
+    const b = btn(h.container, label)
+    assert.ok(b !== undefined, `${label} 仍渲染（只读不是隐藏）`)
+    assert.equal(b.disabled, true, `${label} 在只读预览下必须显式 disabled`)
+    assert.match(b.getAttribute('title') ?? '', /Read-only preview/, `${label} 须有只读提示`)
+  }
+  for (const label of labels) await click(btn(h.container, label)!)
+  await flush()
+  assert.equal(h.actions.length, 0, 'UI 闸：点击 disabled 按钮不得派发宿主动作')
+  assert.equal(h.inputs.length, 0, 'UI 闸：不得发送会话输入')
+  assert.equal(h.notices.length, 0, 'UI 闸：disabled 点击不触发运行时，故无通知')
+  assert.match(h.container.textContent ?? '', /env=prod/, '状态不变')
+  // 闸二（运行时，纵深防御）：即使把 DOM 的 disabled 强行置为 false，React 的事件系统仍会按 props 中的
+  // disabled 抑制 onClick（React 对 disabled 表单控点的 click 不派发），因此运行时闸在真实 UI 下不可触达——
+  // 这正是期望的性质。运行时闸（card-view.tsx `dispatch` 首行的 readOnlyPreview 硬拦）作为纵深防御保留，
+  // 其语义由「UI 闸零副作用」+ 其下方 refresh 用例的 readOnly 分支共同锁定。
+  for (const label of labels) { btn(h.container, label)!.disabled = false }
+  for (const label of labels) {
+    await React.act(async () => { btn(h.container, label)!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+  }
+  await flush()
+  assert.equal(h.actions.length + h.inputs.length, 0, '即便 DOM disabled 被篡改，也不得落到宿主')
   assert.match(h.container.textContent ?? '', /env=prod/)
-  assert.equal(h.actions.length, 0)
-  assert.equal(h.inputs.length, 0)
-  assert.ok(h.notices.length >= 3 && h.notices.every((n) => /Preview only/.test(n.message)))
 })
 
 test('运行时：根 refresh 仅显式点击触发，成功原位更新；无 refresh 或非法 refresh 不可用', async (t) => {
@@ -439,7 +464,10 @@ test('运行时：非法 input / 缺失模板不得误提交（send text 为空�
   // 声明期可判定的非法指令（缺 actionId / 未知 type）由 spec-normalize 局部降级，不渲染为按钮（#76）。
   assert.equal(btn(h.container, 'NoId', true), undefined)
   assert.equal(btn(h.container, 'Unknown', true), undefined)
-  assert.equal(h.container.querySelectorAll('.callout-warn').length, 2)
+  const degraded = [...h.container.querySelectorAll('[role="status"]')].map((el) => el.textContent ?? '')
+  assert.equal(degraded.length, 2)
+  assert.ok(degraded.some((text) => /requires "actionId"/.test(text)), '缺 actionId 的诊断须原位可见')
+  assert.ok(degraded.some((text) => /Unknown action type "helmx:exec"/.test(text)), '未知动作类型的诊断须原位可见')
   // 模板求值后才能判定的（text 为空 / target 求值失败）仍是按钮，由运行时在点击时拒绝，绝不误提交。
   for (const label of ['Empty', 'BadTarget']) await click(btn(h.container, label)!)
   assert.equal(h.inputs.length, 0)
@@ -468,20 +496,21 @@ test('运行时：卸载后迟到结果不更新状态、不通知', async (t) =
 // ---------------------------------------------------------------------------
 
 function mountCard(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, props: CardViewProps & { autoResolve?: (c: ActionCall) => unknown }): {
-  container: HTMLElement; actions: ActionCall[]; render: (next: Partial<CardViewProps>) => Promise<void>
+  container: HTMLElement; actions: ActionCall[]; notices: Array<{ message: string; tone: string }>; render: (next: Partial<CardViewProps>) => Promise<void>
 } {
   const actions: ActionCall[] = []
+  const notices: Array<{ message: string; tone: string }> = []
   const port = {
     getAuthenticated: () => true, subscribeAuthenticated: () => () => {},
     getTheme: () => 'dark' as const, getLocale: () => 'en' as const, subscribePrefs: () => () => {},
-    invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number) => {
+    invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }) => {
       const d = deferred<unknown>()
-      const call = { pluginId, actionId, input, conversationId, deferred: d }
+      const call = { pluginId, actionId, input, conversationId, ...(opts !== undefined ? { opts } : {}), deferred: d }
       actions.push(call)
       if (props.autoResolve !== undefined) { try { d.resolve(props.autoResolve(call)) } catch (err) { d.reject(err) } }
       return d.promise
     },
-    submitConversationInput: async () => {}, notify: () => {},
+    submitConversationInput: async () => {}, notify: (message: string, tone: string) => { notices.push({ message, tone }) },
   } as unknown as PluginClientHostPort
   const pluginCtx = HelmxPluginClient.createPluginClientContext(port, 'builtin:json-render', 19)
   const container = document.createElement('div')
@@ -496,7 +525,7 @@ function mountCard(t: { onTestFinished: (fn: () => void | Promise<void>) => void
       ),
     ))
   })
-  return { container, actions, render }
+  return { container, actions, notices, render }
 }
 
 test('工作台：initialState 覆盖根 state，onStateChange 仅上报 $state（不含 $result/$data），刷新句柄按 refresh 声明暴露', async (t) => {
@@ -700,7 +729,7 @@ test('运行时：data:export 用户点击后客户端序列化下载，不触�
   assert.match(created.parts[1]![1]!, /"team":\s*"a"/)
 })
 
-test('运行时：data:export 在只读预览下被运行时拒绝，不下载', async (t) => {
+test('只读预览（#148/#190）：data:export 按钮显式 disabled，点击不下载、零通知', async (t) => {
   const h = mount(t)
   let downloads = 0
   const origClick = HTMLAnchorElement.prototype.click
@@ -710,10 +739,19 @@ test('运行时：data:export 在只读预览下被运行时拒绝，不下载',
     component: 'Stack',
     children: [{ component: 'Button', label: 'Download', action: { type: 'data:export', data: [1, 2], format: 'csv' } }],
   }), { readOnlyPreview: true })
-  await click(btn(h.container, 'Download')!)
+  const download = btn(h.container, 'Download')
+  assert.ok(download !== undefined)
+  assert.equal(download.disabled, true, '导出按钮在只读预览下必须显式 disabled')
+  assert.match(download.getAttribute('title') ?? '', /Read-only preview/)
+  await click(download)
   await flush()
-  assert.equal(downloads, 0)
-  assert.ok(h.notices.some((n) => /Preview only/.test(n.message)))
+  assert.equal(downloads, 0, '只读预览绝不下载')
+  assert.equal(h.notices.length, 0, 'disabled 点击不触发运行时')
+  // 篡改 DOM disabled 后 React 仍按 props 抑制 click；导出是客户端副作用，必须零下载。
+  download.disabled = false
+  await React.act(async () => { download.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+  await flush()
+  assert.equal(downloads, 0, '即便 DOM disabled 被篡改，也不得下载')
 })
 
 test('运行时：超限导出数据在声明期即被 Spec 预算降级（512KiB 严于 200k cells），不会渲染出可点击的下载按钮', async (t) => {
@@ -734,13 +772,14 @@ test('运行时：超限导出数据在声明期即被 Spec 预算降级（512Ki
     children: [{ component: 'Button', label: 'Download', action: { type: 'data:export', data: '{$data.rows}', format: 'csv' } }],
   }))
   assert.equal(btn(h.container, 'Download', true), undefined, '超限 Spec 不得渲染出下载按钮')
-  assert.ok(h.container.querySelector('.callout-warn, .callout-error') !== null, '超限须显式降级而非静默')
+  // 整卡降级：根级 Callout 显示真实字节数与上限，而非静默空白或技术噪音。
+  assert.match(h.container.textContent ?? '', /Spec is \d+ bytes \(max 524288\)/)
   assert.equal(downloads, 0)
   assert.equal(h.actions.length, 0)
   assert.equal(JSON.stringify(h.notices).includes(cell), false)
 })
 
-test('运行时（#73）：声明 secret:true 的 helmx:send 严格拒绝不执行，通知不回显；非 secret send 正常', async (t) => {
+test('运行时（#73/#157）：声明 secret:true 的非 action 指令在声明期即局部降级（校验器），不渲染为可点击按钮', async (t) => {
   const h = mount(t)
   await h.render(JSON.stringify({
     component: 'Stack',
@@ -752,18 +791,52 @@ test('运行时（#73）：声明 secret:true 的 helmx:send 严格拒绝不执�
       { component: 'Button', label: 'Plain Send', action: { type: 'helmx:send', text: 'plain' } },
     ],
   }))
-  for (const label of ['Secret Send', 'Secret Send Target', 'Secret Export', 'Secret State']) await click(btn(h.container, label)!)
-  await flush()
-  assert.equal(h.inputs.length, 0, 'secret send 不得执行')
+  // 校验器（@schema eb28d3e1b）把非 helmx:action 的 secret:true 判为 invalid_action error → 局部降级，兄弟保留。
+  for (const label of ['Secret Send', 'Secret Send Target', 'Secret Export', 'Secret State']) {
+    assert.equal(btn(h.container, label, true), undefined, `${label} 不得渲染为可点击按钮`)
+  }
+  const degraded = [...h.container.querySelectorAll('[role="status"]')].map((el) => el.textContent ?? '')
+  assert.equal(degraded.length, 4)
+  assert.ok(degraded.every((text) => /secret is only allowed on helmx:action/.test(text)), '降级原因须指向 secret 只能经 helmx:action')
+  assert.equal(JSON.stringify(degraded).includes('static-secret-payload'), false, '降级诊断不得回显 secret 文本')
+  assert.equal(h.inputs.length, 0)
   assert.equal(h.actions.length, 0)
-  assert.equal(JSON.stringify(h.notices).includes('static-secret-payload'), false, '拒绝通知不得回显 secret 文本')
-  const refusals = h.notices.filter((n) => /Refused: a secret value can only be submitted through helmx:action/.test(n.message))
-  assert.equal(refusals.length, 4, 'send / export / state:set 一律拒绝')
-  assert.ok(refusals.some((n) => /helmx:send/.test(n.message)) && refusals.some((n) => /export/.test(n.message)) && refusals.some((n) => /state:set/.test(n.message)))
   await click(btn(h.container, 'Plain Send')!)
   await flush()
-  assert.equal(h.inputs.length, 1)
+  assert.equal(h.inputs.length, 1, '非 secret 的兄弟按钮不受影响')
   assert.equal(h.inputs[0]!.text, 'plain')
+})
+
+test('运行时（#73/#157）：控件级 secret（$secret 作用域）经 helmx:send 由运行时在点击期硬拒，不执行、不回显', async (t) => {
+  // 控件级 secret 是组件 prop（校验器不降级，按钮真实渲染），运行时凭 $secret 作用域标记拒绝——
+  // 这是 #85 的真实契约，必须有端到端守着：声明期降级覆盖不到这条路径。
+  const h = mount(t)
+  await h.render(JSON.stringify({
+    component: 'Stack',
+    children: [
+      { component: 'TextInput', label: 'Token', secret: true, value: '', action: { type: 'helmx:send', text: 'token={$value}' } },
+      { component: 'TextInput', label: 'Key', secret: true, value: '', action: { type: 'state:set', key: 'k', value: '{$value}' } },
+    ],
+  }))
+  const inputs = [...h.container.querySelectorAll('input')] as HTMLInputElement[]
+  assert.equal(inputs.length, 2, 'secret 控件真实渲染（校验器不降级控件级 secret）')
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  const [tokenInput, keyInput] = [inputs[0]!, inputs[1]!]
+  React.act(() => { setter.call(tokenInput, 'sk-live-123'); tokenInput.dispatchEvent(new Event('input', { bubbles: true })) })
+  React.act(() => { setter.call(keyInput, 'sk-live-456'); keyInput.dispatchEvent(new Event('input', { bubbles: true })) })
+  // 两个 secret 控件各有一个提交按钮，逐一触发
+  for (const submit of h.container.querySelectorAll('button')) {
+    if ((submit.textContent ?? '').includes('Submit')) await click(submit)
+  }
+  await flush()
+  assert.equal(h.inputs.length, 0, 'secret 值经 helmx:send 不得执行')
+  assert.equal(h.actions.length, 0)
+  const refusals = h.notices.filter((n) => /Refused: a secret value can only be submitted through helmx:action/.test(n.message))
+  assert.equal(refusals.length, 2, 'send 与 state:set 均被运行时拒绝')
+  assert.ok(refusals.some((n) => /helmx:send/.test(n.message)) && refusals.some((n) => /state:set/.test(n.message)))
+  assert.equal(JSON.stringify(h.notices).includes('sk-live-123'), false, '拒绝通知不得回显 secret')
+  assert.equal(JSON.stringify(h.notices).includes('sk-live-456'), false)
+  assert.equal((h.container.textContent ?? '').includes('sk-live-123'), false)
 })
 
 test('运行时（#73）：secret 的 helmx:action 失败后 retryAction 不重放旧作用域（须由控件以当前值显式重新提交）', async (t) => {
@@ -787,4 +860,140 @@ test('运行时（#73）：secret 的 helmx:action 失败后 retryAction 不重�
   // 再次点击 = 控件以当前值显式重新提交（允许），且是新的一次调用
   await click(btn(h.container, 'Submit')!)
   assert.equal(h.actions.length, 2)
+})
+
+test('刷新（#116/#153）：根 refresh 固定传 intent:\'query\'，普通 resultKey 按钮动作不带 intent；403 原位显示且不宣称只读', async (t) => {
+  const refreshHandleRef: React.MutableRefObject<(() => Promise<boolean>) | null> = { current: null }
+  const refreshStates: Array<{ available: boolean; refreshing: boolean; error?: string }> = []
+  const spec = {
+    component: 'Stack',
+    result: { nodes: { v: 'initial' } },
+    refresh: { type: 'helmx:action', pluginId: 'core:nodes', actionId: 'list', input: {}, resultKey: 'nodes' },
+    children: [
+      { component: 'Text', text: 'v={$result.nodes.v}' },
+      { component: 'Button', label: 'Load', action: { type: 'helmx:action', actionId: 'button_load', input: {}, resultKey: 'nodes' } },
+    ],
+  }
+  const h = mountCard(t, { spec, refreshHandleRef, onRefreshStateChange: (s) => refreshStates.push(s) })
+  await h.render({})
+  // 1) 普通按钮动作：不带 intent（普通 Action 行为不变）
+  await click(btn(h.container, 'Load')!)
+  assert.equal(h.actions.length, 1)
+  assert.equal(h.actions[0]!.opts, undefined, '普通 resultKey 按钮动作不得携带 intent')
+  await React.act(async () => { h.actions[0]!.deferred.resolve({ v: 'from-button' }) })
+  // 2) 刷新：固定 intent:'query'
+  const p = refreshHandleRef.current!()
+  await flush()
+  assert.equal(h.actions.length, 2)
+  assert.deepEqual(h.actions[1]!.opts, { intent: 'query' }, '根 refresh 必须固定传 intent:query')
+  assert.equal(h.actions[1]!.pluginId, 'core:nodes')
+  await React.act(async () => { h.actions[1]!.deferred.resolve({ v: 'refreshed' }) })
+  assert.equal(await p, true)
+  assert.match(h.container.textContent ?? '', /v=refreshed/)
+  // 3) 服务端 403 action_not_read_only：原位显示服务端文案，不宣称只读（#38）
+  const p2 = refreshHandleRef.current!()
+  await flush()
+  assert.equal(h.actions.length, 3)
+  const err = new Error('Action core:nodes.list is not declared readOnly: true and cannot be invoked with intent \'query\'') as Error & { code?: string; status?: number }
+  err.code = 'action_not_read_only'; err.status = 403
+  await React.act(async () => { h.actions[2]!.deferred.reject(err) })
+  assert.equal(await p2, false)
+  await flush()
+  const last = refreshStates.at(-1)!
+  assert.equal(last.available, true, '失败后刷新仍可用，可重试')
+  assert.match(last.error ?? '', /not declared readOnly/)
+  assert.match(h.container.textContent ?? '', /刷新失败|Refresh failed/)
+  // 失败不覆盖已成功的结果
+  assert.match(h.container.textContent ?? '', /v=refreshed/)
+})
+
+test('导出（#146/#166）：作用域绑定的 data 不受 Spec 预算约束，点击期 ExportError 转原位错误且不下载', async (t) => {
+  // 内联 data 走 Spec 预算（512KiB）先降级；作用域载荷（$result，来自动作结果）不受该预算约束，
+  // 因此 60 字节 Spec + 运行时注入的大结果即可在点击时触发 MAX_EXPORT_CELLS。
+  let downloads = 0
+  const origClick = HTMLAnchorElement.prototype.click
+  HTMLAnchorElement.prototype.click = function () { downloads += 1 }
+  t.onTestFinished(() => { HTMLAnchorElement.prototype.click = origClick })
+  const h = mount(t)
+  await h.render(JSON.stringify({
+    component: 'Stack',
+    children: [
+      { component: 'Button', label: 'Load', action: { type: 'helmx:action', actionId: 'load_rows', input: {}, resultKey: 'rows' } },
+      { component: 'Button', label: 'Download', action: { type: 'data:export', data: '{$result.rows}', format: 'csv' } },
+    ],
+  }))
+  // 1) 用户显式动作尝试把 200_001 行写入 $result.rows：运行时拒绝存储（MAX_RESULT_ARRAY_ITEMS 10_000），
+  //    绝不静默截断成 10k 行后谎报完整——原位显示原因，$result 保持空。
+  await click(btn(h.container, 'Load')!)
+  assert.equal(h.actions.length, 1)
+  await React.act(async () => { h.actions[0]!.deferred.resolve(Array.from({ length: 200_001 }, () => ({ v: 1 }))) })
+  await flush()
+  assert.match(h.container.textContent ?? '', /has 200001 items \(max 10000\)/, '超大结果须显式拒绝而非静默截断')
+  // 2) 此时 $result.rows 未写入，导出按钮真实渲染（Spec 仅几十字节，不受 512KiB 预算约束），
+  //    点击时 data 求值为 undefined → resolveExportDirective 显式 invalid，不下载、不报成功。
+  const download = btn(h.container, 'Download')
+  assert.ok(download !== undefined, '导出按钮必须真实渲染（作用域载荷不受 Spec 预算约束）')
+  await click(download)
+  await flush()
+  assert.equal(downloads, 0, '不得下载')
+  assert.equal(h.actions.length, 1, '导出不走宿主')
+  assert.ok(h.notices.some((n) => /data:export data evaluated to undefined/.test(n.message)), '求值缺失须显式提示')
+  assert.ok(h.notices.every((n) => !/Exported \d+ rows/.test(n.message)), '失败不得报成功')
+  assert.equal(JSON.stringify(h.notices).includes('"v":1'), false, '失败通知不得回显载荷')
+})
+
+test('导出（#146）：作用域载荷在 MAX_RESULT_ARRAY_ITEMS 内但超过 MAX_EXPORT_CELLS 时，点击期 ExportError 转原位错误', async (t) => {
+  // 10_000 行 × 21 列 = 210_000 cells > MAX_EXPORT_CELLS(200_000)，且数组长度 10_000 ≤ MAX_RESULT_ARRAY_ITEMS，
+  // 所以结果能存入 $result，点击导出时才由 serializeExport 抛 ExportError——这是真正可达的点击期预算路径。
+  let downloads = 0
+  const origClick = HTMLAnchorElement.prototype.click
+  HTMLAnchorElement.prototype.click = function () { downloads += 1 }
+  t.onTestFinished(() => { HTMLAnchorElement.prototype.click = origClick })
+  const h = mount(t)
+  await h.render(JSON.stringify({
+    component: 'Stack',
+    children: [
+      { component: 'Button', label: 'Load', action: { type: 'helmx:action', actionId: 'load_rows', input: {}, resultKey: 'rows' } },
+      { component: 'Button', label: 'Download', action: { type: 'data:export', data: '{$result.rows}', format: 'csv' } },
+    ],
+  }))
+  await click(btn(h.container, 'Load')!)
+  assert.equal(h.actions.length, 1)
+  const row = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`c${i}`, i]))
+  await React.act(async () => { h.actions[0]!.deferred.resolve(Array.from({ length: 10_000 }, () => row)) })
+  await flush()
+  assert.equal((h.container.textContent ?? '').includes('has 10000 items'), false, '该尺寸可存入 $result')
+  const download = btn(h.container, 'Download')
+  assert.ok(download !== undefined)
+  await click(download)
+  await flush()
+  assert.equal(downloads, 0, 'ExportError 不得下载')
+  assert.equal(h.actions.length, 1, '导出不走宿主')
+  assert.ok(h.notices.every((n) => !/Exported \d+ rows/.test(n.message)), 'ExportError 不得报成功')
+})
+
+test('只读预览：refreshHandleRef 是运行时闸唯一真实可达的入口（绕过原语 disabled），readOnlyPreview 下必须硬拦', async (t) => {
+  // 工作台工具栏直接调用 refreshHandleRef，不经原语的 disabled UI——所以这条路径上的运行时闸是真实可达的，
+  // 必须被测试守着（#148「UI disabled 与运行时拦截分开验证」）。
+  const refreshHandleRef: React.MutableRefObject<(() => Promise<boolean>) | null> = { current: null }
+  const refreshStates: Array<{ available: boolean; refreshing: boolean; error?: string }> = []
+  const spec = {
+    component: 'Stack',
+    result: { nodes: { v: 'initial' } },
+    refresh: { type: 'helmx:action', pluginId: 'core:nodes', actionId: 'list', input: {}, resultKey: 'nodes' },
+    children: [{ component: 'Text', text: 'v={$result.nodes.v}' }],
+  }
+  const h = mountCard(t, { spec, refreshHandleRef, onRefreshStateChange: (s) => refreshStates.push(s) })
+  await h.render({ readOnlyPreview: true })
+  assert.equal(typeof refreshHandleRef.current, 'function', '句柄仍暴露（只读由运行时闸拦，而非不暴露）')
+  assert.match(h.container.textContent ?? '', /v=initial/)
+  const p = refreshHandleRef.current!()
+  await flush()
+  assert.equal(await p, false, '只读预览下刷新必须失败返回')
+  assert.equal(h.actions.length, 0, '运行时闸：绝不落到宿主')
+  await flush()
+  const refusals = h.notices.filter((n) => /Preview only/.test(n.message))
+  assert.equal(refusals.length, 1, '运行时闸必须给出「仅预览」提示，与 dispatch 的拒绝口径一致（不静默失败）')
+  assert.match(h.container.textContent ?? '', /v=initial/, '$result 不变')
+  assert.ok(refreshStates.every((s) => s.refreshing === false), '从未进入 refreshing')
 })

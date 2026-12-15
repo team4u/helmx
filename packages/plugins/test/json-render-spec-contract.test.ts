@@ -161,7 +161,7 @@ test('表格预算：行数超限告警、列数超限错误、数据缺失必�
     batchActions: [{ label: 'Inspect', action: { type: 'helmx:send', text: 'look at {$selection.rows}' } }],
     pagination: { pageSize: 20, pageSizeOptions: [10, 20, 50], showTotal: true },
     summary: [{ key: 'load', agg: 'sum', label: 'Total', format: 'percent' }],
-    expandable: { render: [{ component: 'KeyValueList', items: [{ label: 'id', value: '{$row.id}' }] }] },
+    expandable: { fields: [{ key: 'meta.region', label: 'Region' }, { key: 'id' }], children: [{ component: 'KeyValueList', items: [{ label: 'id', value: '{$row.id}' }] }] },
   }
   const fullRes = validateSpec({ ...full, state: { category: 'all', selected: [] } })
   assert.deepEqual(fullRes.issues, [], JSON.stringify(fullRes.issues))
@@ -170,10 +170,51 @@ test('表格预算：行数超限告警、列数超限错误、数据缺失必�
   const tooManyBatch = validateSpec({ ...full, batchActions: Array.from({ length: SPEC_LIMITS.maxBatchActions + 1 }, (_, i) => ({ label: `b${i}`, action: { type: 'helmx:send', text: 'x' } })) })
   assert.ok(tooManyBatch.issues.some((i) => i.code === 'list_limit_exceeded' && i.path === '/batchActions'))
 
-  // expandable.render 内非法节点局部报错且计入预算
-  const badExpand = validateSpec({ ...full, expandable: { render: [{ component: 'Text' }] } })
-  assert.ok(badExpand.issues.some((i) => i.code === 'required_prop_missing' && i.path === '/expandable/render/0/text'))
+  // expandable.children 内非法节点局部报错且计入预算
+  const badExpand = validateSpec({ ...full, expandable: { children: [{ component: 'Text' }] } })
+  assert.ok(badExpand.issues.some((i) => i.code === 'required_prop_missing' && i.path === '/expandable/children/0/text'))
   assert.ok(badExpand.issues.every((i) => !i.path.startsWith('/columns')), '展开子树错误不影响列')
+  // #229：不支持 render 别名（仅 warning，实现不消费）
+  assert.ok(validateSpec({ ...full, expandable: { render: [{ component: 'Text', text: 'x' }] } }).issues.some((i) => i.code === 'unknown_prop' && i.path === '/expandable/render'), 'render 不引兼容层')
+  // #229：expandable.fields 结构检查——非数组 / 缺 key / label 非字符串 / 超上限 均 error
+  for (const [fields, path, code] of [
+    ['not-array', '/expandable/fields', 'invalid_prop_type'],
+    [[{ label: 'no key' }], '/expandable/fields/0', 'invalid_prop_type'],
+    [[{ key: 'a', label: 42 }], '/expandable/fields/0/label', 'invalid_prop_type'],
+    [Array.from({ length: SPEC_LIMITS.maxExpandFields + 1 }, (_, i) => ({ key: `f${i}` })), '/expandable/fields', 'list_limit_exceeded'],
+  ] as const) {
+    const r = validateSpec({ ...full, expandable: { fields } })
+    assert.equal(r.ok, false, JSON.stringify(fields))
+    assert.ok(r.issues.some((i) => i.code === code && i.path === path), `${JSON.stringify(fields)} → ${JSON.stringify(r.issues)}`)
+  }
+  // fields 与 children 可并存；fields 条目多余键仅 warning
+  const both = validateSpec({ ...full, expandable: { fields: [{ key: 'a', label: 'A', extra: 1 }], children: [{ component: 'Text', text: 'detail' }] } })
+  assert.equal(both.ok, true)
+  assert.ok(both.issues.some((i) => i.code === 'unknown_prop' && i.path === '/expandable/fields/0/extra'))
+  // #30/#201：展开子树纯展示——任何动作属性即 error（实现会剥离渲染禁用按钮，契约更早拒绝）
+  for (const actionKey of ['action', 'onSelect', 'rowActions']) {
+    const hidden: Record<string, unknown> = { component: 'Button', label: 'go' }
+    if (actionKey === 'action') hidden['action'] = { type: 'helmx:send', text: 'x' }
+    else if (actionKey === 'onSelect') hidden['onSelect'] = { type: 'state:set', key: 'k', value: 1 }
+    else hidden['rowActions'] = [{ label: 'go', action: { type: 'helmx:send', text: 'x' } }]
+    const r = validateSpec({ ...full, expandable: { children: [hidden] } })
+    assert.equal(r.ok, false, actionKey)
+    assert.ok(r.issues.some((i) => i.code === 'invalid_action' && i.path === `/expandable/children/0/${actionKey}` && /display-only/.test(i.message)), `${actionKey} → ${JSON.stringify(r.issues)}`)
+  }
+  // 纯展示节点（无动作属性）合法
+  assert.equal(validateSpec({ ...full, expandable: { children: [{ component: 'Text', text: 'detail' }] } }).ok, true)
+  // #30/#201：表格联动回调只接受本地 state:set / state:reset——契约 warning 引导，实现侧交互时硬拒（真实门禁）
+  for (const cb of ['onFilterChange', 'onSelectionChange']) {
+    const bad: Record<string, unknown> = { ...full }
+    bad[cb] = { type: 'helmx:send', text: 'x' }
+    const r = validateSpec(bad)
+    const issue = r.issues.find((i) => i.code === 'invalid_action' && i.path === `/${cb}/type`)
+    assert.ok(issue && issue.severity === 'warning' && /local state:set/.test(issue.message), `${cb} → ${JSON.stringify(r.issues)}`)
+    assert.equal(r.ok, true, 'warning 不阻断（运行时拒绝才是门禁）')
+    const okLocal: Record<string, unknown> = { ...full }
+    okLocal[cb] = { type: 'state:reset' }
+    assert.equal(validateSpec(okLocal).ok, true, `${cb} state:reset`)
+  }
   // #30：无 className 扩展
   const withClass = validateSpec({ component: 'Table', rows: [], className: 'x' })
   assert.ok(withClass.issues.some((i) => i.code === 'unknown_prop' && i.path === '/className'))
@@ -190,8 +231,11 @@ test('图表预算：点数超限告警、系列超限错误、Heatmap 单元超
   assert.ok(bar.issues.some((i) => i.code === 'chart_series_exceeded' && i.path === '/series'))
   assert.equal(bar.ok, false)
 
+  // Heatmap 单元超限与图表点数 / 表格行数同口径：warning + 实现截断并显式提示（@charts「仅显示前 N 项」），不整卡降级
   const heat = validateSpec({ component: 'Heatmap', data: Array.from({ length: SPEC_LIMITS.maxHeatmapCells + 1 }, () => ({})), x: 'x', y: 'y', value: 'v' })
-  assert.ok(heat.issues.some((i) => i.code === 'heatmap_cells_exceeded'))
+  const heatIssue = heat.issues.find((i) => i.code === 'heatmap_cells_exceeded')
+  assert.ok(heatIssue && heatIssue.severity === 'warning' && heatIssue.path === '/data')
+  assert.equal(heat.ok, true)
 
   assert.ok(validateSpec({ component: 'DonutChart', data: [] }).issues.some((i) => i.code === 'required_prop_missing' && i.path === '/label'))
   assert.equal(validateSpec({ component: 'Progress', value: 1.5 }).ok, true, '越界钳制在运行时，契约不拒绝')
@@ -501,6 +545,106 @@ test('secret 仅允许出现在 helmx:action；其它指令带 secret:true 升 e
   }
   const bad = validateSpec({ component: 'Button', label: 'x', action: { type: 'data:export', data: { op: 'nope', args: [1] }, format: 'csv' } })
   assert.ok(bad.issues.some((i) => i.code === 'invalid_action' && i.path === '/action/data'))
+})
+
+test('数字输入用 inputType 而非 type（树简写 type 是组件名别名）；min/max/step/unit/integer 进契约', () => {
+  // @controls #145：inputType:'number' + min/max/step/unit 是真实实现形态
+  const ok = validateSpec({ component: 'TextInput', label: 'Budget', inputType: 'number', min: 1, max: 10, step: 1, unit: 'GB', integer: true, value: '', action: { type: 'helmx:action', pluginId: 'p', actionId: 'a', input: { gb: '{$value}' } } })
+  assert.equal(ok.ok, true, JSON.stringify(ok.issues))
+  assert.equal(ok.issues.some((i) => i.code === 'unknown_prop'), false)
+  // #175 裁决：inputType 闭集仅 text|number；密码输入统一 secret:true（渲染为 password 样式且不进 bind/通知/结果）
+  for (const inputType of ['text', 'number']) {
+    assert.equal(validateSpec({ component: 'TextInput', inputType, value: '' }).ok, true, inputType)
+  }
+  assert.equal(validateSpec({ component: 'TextInput', secret: true, value: '', action: { type: 'helmx:action', pluginId: 'p', actionId: 'a', input: { v: '{$value}' } } }).ok, true)
+  // inputType:'password' / 未知类型 → 专用 unsafe_input_type（渲染期必须局部降级，绝不回退为明文输入框，AGENTS §3）
+  for (const inputType of ['password', 'color']) {
+    const pw = validateSpec({ component: 'TextInput', inputType, value: '' })
+    assert.equal(pw.ok, false, inputType)
+    const pwIssue = pw.issues.find((i) => i.code === 'unsafe_input_type' && i.path === '/inputType')
+    assert.ok(pwIssue && pwIssue.severity === 'error', `${inputType} → ${JSON.stringify(pw.issues)}`)
+  }
+  assert.match(validateSpec({ component: 'TextInput', inputType: 'password', value: '' }).issues[0]!.message, /secret: true/)
+  // 扁平形态（#229）：组件名在 element.type，`props.type` 是误用——任何值都显式 error 并指导 inputType/secret，
+  // 不迁移、不静默剥离（与树状同规则，两种形态不分叉、无兼容层）
+  for (const [type, re] of [['number', /inputType": "number"/], ['password', /secret: true/], ['color', /inputType/]] as const) {
+    const f = validateSpec({ root: 'r', elements: { r: { type: 'TextInput', props: { label: 'L', type, value: '' } } } })
+    assert.equal(f.ok, false, `flat props.type=${type}`)
+    const issue = f.issues.find((i) => i.code === 'unknown_prop' && i.path === '/props/type' && i.severity === 'error')
+    assert.ok(issue && re.test(issue.message), `${type} → ${JSON.stringify(f.issues)}`)
+  }
+  assert.equal(validateSpec({ root: 'r', elements: { r: { type: 'TextInput', props: { label: 'L', inputType: 'number', value: '' } } } }).ok, true, '扁平正式写法 inputType 照常')
+  // 其它枚举违规仍是软性 invalid_prop_value（组件默认值安全回退）
+  assert.equal(validateSpec({ component: 'Badge', text: 'x', tone: 'purple' }).issues[0]!.code, 'invalid_prop_value')
+  // secret 不进 bind（运行时忽略）；声明 bind + secret 仍是结构合法（运行时提示），契约不额外拒绝
+  assert.equal(validateSpec({ component: 'TextInput', secret: true, bind: 'token', value: '' }).ok, true)
+  // 树状 `type` 只作组件名别名（#229）：与 component 同值或单独出现才合法；任何冲突值（含 number/text）
+  // 都是 error 并指导——数字/文本用 inputType，密码用 secret:true。不迁移映射、不静默文本化（#222）。
+  for (const [t, re] of [['number', /inputType": "number" \| "text"/], ['text', /inputType/], ['password', /secret: true/], ['color', /inputType/]] as const) {
+    const r = validateSpec({ component: 'TextInput', type: t, label: 'L', value: '' })
+    assert.equal(r.ok, false, `${t} → ${JSON.stringify(r.issues)}`)
+    const issue = r.issues.find((i) => i.code === 'unknown_prop' && i.path === '/type' && i.severity === 'error')
+    assert.ok(issue && re.test(issue.message) && /component-name alias/.test(issue.message), `${t} → ${JSON.stringify(r.issues)}`)
+  }
+  // inputType 已显声明时，冲突的 type 仍是 error（不静默双写）
+  assert.ok(validateSpec({ component: 'TextInput', type: 'number', inputType: 'text', value: '' }).issues.some((i) => i.path === '/type' && i.severity === 'error'))
+  // 合法别名：单独出现 / 与 component 同值
+  for (const spec of [{ type: 'TextInput', value: '' }, { component: 'TextInput', type: 'TextInput', value: '' }]) {
+    const r = validateSpec(spec)
+    assert.equal(r.ok, true, JSON.stringify(spec))
+    assert.equal(r.issues.some((i) => i.path === '/type'), false)
+    assert.equal('type' in r.normalized!.props, false)
+    assert.equal(r.normalized!.props['inputType'], undefined)
+  }
+  // 非 TextInput 组件的冲突 type 同样 error（不保留任何别名写法）
+  const other = validateSpec({ component: 'Badge', type: 'Text', text: 'x' })
+  assert.equal(other.ok, false)
+  assert.ok(other.issues.some((i) => i.path === '/type' && i.severity === 'error' && /component-name alias/.test(i.message)))
+  // step 必须 > 0（inputType 非法值的断言见上方 unsafe_input_type 用例）
+  assert.ok(validateSpec({ component: 'TextInput', inputType: 'number', step: 0 }).issues.some((i) => i.code === 'invalid_prop_value' && i.path === '/step'))
+  // submitOn 仅属于 CheckboxGroup（TextInput 无 submitOn：Enter/按钮即提交）
+  assert.ok(validateSpec({ component: 'TextInput', submitOn: 'change' }).issues.some((i) => i.code === 'unknown_prop' && i.path === '/submitOn'))
+  assert.equal(validateSpec({ component: 'CheckboxGroup', options: [{ label: 'A', value: 'a' }], submitOn: 'change' }).ok, true)
+  for (const step of [0, -1]) {
+    assert.ok(validateSpec({ component: 'TextInput', inputType: 'number', step }).issues.some((i) => i.code === 'invalid_prop_value' && i.path === '/step'), `step=${step}`)
+  }
+  assert.equal(validateSpec({ component: 'TextInput', inputType: 'number', step: 0.5 }).ok, true)
+  assert.ok(validateSpec({ component: 'TextInput', integer: 'yes' }).issues.some((i) => i.code === 'invalid_prop_type'))
+})
+
+test('根 refresh 的 readOnly 静态前置反馈：只读无提示、非只读 warning、未注册/缺 pluginId 如实诊断、checkActions:false 纯结构检查', () => {
+  const refresh = (actionId: string, pluginId?: string) => ({ type: 'helmx:action', ...(pluginId ? { pluginId } : {}), actionId, resultKey: 'r' })
+  const specWith = (refresh: unknown) => ({ component: 'Text', text: 'x', refresh })
+  const catalog: ReadonlyMap<string, boolean> = new Map([['core:nodes:list', true], ['builtin:triggers:list', false]])
+
+  // 只读动作：零提示
+  const ro = validateSpec(specWith(refresh('list', 'core:nodes')), { knownActions: new Set(['core:nodes:list']), actionReadOnly: catalog })
+  assert.equal(ro.ok, true)
+  assert.equal(ro.issues.some((i) => i.code === 'action_not_read_only' || i.code === 'path_not_found'), false)
+
+  // 非只读：仅 warning（ok 仍为 true，服务端运行时 403 才是权威）
+  const notRo = validateSpec(specWith(refresh('list', 'builtin:triggers')), { knownActions: new Set(['builtin:triggers:list']), actionReadOnly: catalog })
+  assert.equal(notRo.ok, true, '非只读只是前置提示，不是 error')
+  const issue = notRo.issues.find((i) => i.code === 'action_not_read_only')
+  assert.ok(issue && issue.severity === 'warning' && issue.path === '/refresh/actionId')
+  assert.match(issue!.message, /intent:'query'/)
+  assert.match(issue!.message, /403 action_not_read_only/)
+
+  // 未注册：path_not_found warning，readOnly 无法核验
+  const unknown = validateSpec(specWith(refresh('nope', 'core:nodes')), { knownActions: new Set(['core:nodes:list']), actionReadOnly: catalog })
+  assert.ok(unknown.issues.some((i) => i.code === 'path_not_found' && i.path === '/refresh/actionId' && /readOnly cannot be verified/.test(i.message)))
+
+  // 缺 pluginId：无法解析，如实说明
+  const noPlugin = validateSpec(specWith(refresh('list')), { knownActions: new Set(), actionReadOnly: catalog })
+  assert.ok(noPlugin.issues.some((i) => i.code === 'path_not_found' && i.path === '/refresh/pluginId' && /explicit pluginId:actionId/.test(i.message)))
+
+  // 无目录（纯结构校验）：不提示，不猜
+  const noCatalog = validateSpec(specWith(refresh('list', 'core:nodes')), { knownActions: new Set(['core:nodes:list']) })
+  assert.equal(noCatalog.issues.some((i) => i.code === 'action_not_read_only'), false)
+
+  // 结构错误仍为 error（与目录无关）
+  const bad = validateSpec(specWith({ type: 'helmx:send', text: 'x', resultKey: 'r' }), { actionReadOnly: catalog })
+  assert.equal(bad.ok, false)
 })
 
 test('Table 预算常量与 client/table-model.ts 单一真源同步（行/列/枚举筛选/分页/批量动作）', async () => {

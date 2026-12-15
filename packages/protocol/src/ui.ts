@@ -544,9 +544,17 @@ export interface WorkbenchPanelProps {
   onDirtyChange?: (dirty: boolean) => void
 }
 
+/**
+ * `intent: 'query'` narrows the invocation to actions the *server* trusts as side-effect free (`readOnly: true`).
+ * The server re-checks the actually executed action (after delegation) and answers `403 action_not_read_only` otherwise;
+ * the client cannot self-certify anything — this only tightens, never widens, the normal permission path.
+ */
+export type CallActionIntent = 'query'
+
 export interface CallActionOptions {
   pluginId?: string
   conversationId?: number
+  intent?: CallActionIntent
 }
 
 export interface OpenScreenOptions {

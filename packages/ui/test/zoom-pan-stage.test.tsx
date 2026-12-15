@@ -8,105 +8,57 @@ import { test } from 'vitest'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
-import {
-  actClick,
-  actEvent,
-  actKey,
-  actRender,
-  withMountedRoot,
-} from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, actRender, makeRect, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
 
 const { ZoomPanStage } = await import('../src/index.js')
-const {
-  clampZoomScale,
-  computeContainSize,
-  computeDoubleTapZoom,
-  computePinchTransform,
-  computeZoomStep,
-} = await import('../src/primitives/zoom-pan-model.js')
+const { clampZoomScale, computeContainSize, computeDoubleTapZoom, computePinchTransform, computeZoomStep } =
+  await import('../src/primitives/zoom-pan-model.js')
 
 const e = React.createElement
 
-function makePointerEvent(
-  type: string,
-  init: { pointerId: number; clientX: number; clientY: number; pointerType?: string; button?: number },
-): Event {
-  const Ctor = typeof PointerEvent === 'function' ? PointerEvent : Event
-  const ev = new Ctor(type, {
-    bubbles: true,
-    cancelable: true,
-    clientX: init.clientX,
-    clientY: init.clientY,
-    pointerId: init.pointerId,
-    pointerType: init.pointerType ?? 'touch',
-    button: init.button ?? 0,
+function makePointerEvent(type: string, init: { pointerId: number; clientX: number; clientY: number; pointerType?: string; button?: number }): Event {
+  const pointerType = init.pointerType ?? 'touch', button = init.button ?? 0
+  const ev = new (typeof PointerEvent === 'function' ? PointerEvent : Event)(type, {
+    bubbles: true, cancelable: true, ...init, pointerType, button,
   } as PointerEventInit)
   Object.defineProperties(ev, {
     pointerId: { configurable: true, value: init.pointerId },
     clientX: { configurable: true, value: init.clientX },
     clientY: { configurable: true, value: init.clientY },
-    pointerType: { configurable: true, value: init.pointerType ?? 'touch' },
-    button: { configurable: true, value: init.button ?? 0 },
+    pointerType: { configurable: true, value: pointerType },
+    button: { configurable: true, value: button },
   })
   return ev
 }
 
 test('ZoomPanStage registered in UI_SHARED_EXPORTS and zoom-pan-model pure geometry helpers', () => {
   assert.ok((UI_SHARED_EXPORTS as readonly string[]).includes('ZoomPanStage'))
-  assert.equal(clampZoomScale(0.1, 0.25, 5), 0.25)
-  assert.equal(clampZoomScale(10, 0.25, 5), 5)
-  assert.equal(clampZoomScale(Number.NaN, 0.25, 5), 1)
-  assert.equal(clampZoomScale(1.3333, 0.25, 5), 1.33)
-
-  const basePinch = {
-    startDist: 100,
-    currentDist: 200,
-    startScale: 1,
-    startOffset: { x: 0, y: 0 },
-    stageCenter: { x: 200, y: 200 },
-    minScale: 0.25,
-    maxScale: 5,
+  for (const [v, exp] of [[0.1, 0.25], [10, 5], [Number.NaN, 1], [1.3333, 1.33]] as const) {
+    assert.equal(clampZoomScale(v, 0.25, 5), exp)
   }
-  assert.deepEqual(
-    computePinchTransform({ ...basePinch, startMidpoint: { x: 200, y: 200 }, currentMidpoint: { x: 200, y: 200 } }),
-    { scale: 2, offset: { x: 0, y: 0 } },
-  )
-  assert.deepEqual(
-    computePinchTransform({ ...basePinch, startMidpoint: { x: 250, y: 200 }, currentMidpoint: { x: 250, y: 200 } }),
-    { scale: 2, offset: { x: -50, y: 0 } },
-  )
-
+  const base = { startDist: 100, currentDist: 200, startScale: 1, startOffset: { x: 0, y: 0 }, stageCenter: { x: 200, y: 200 }, minScale: 0.25, maxScale: 5 }
+  assert.deepEqual(computePinchTransform({ ...base, startMidpoint: { x: 200, y: 200 }, currentMidpoint: { x: 200, y: 200 } }), { scale: 2, offset: { x: 0, y: 0 } })
+  assert.deepEqual(computePinchTransform({ ...base, startMidpoint: { x: 250, y: 200 }, currentMidpoint: { x: 250, y: 200 } }), { scale: 2, offset: { x: -50, y: 0 } })
   assert.deepEqual(computeDoubleTapZoom(1, 0.25, 5, true), { scale: 2, offset: { x: 0, y: 0 } })
   assert.deepEqual(computeDoubleTapZoom(2, 0.25, 5, true), { scale: 1, offset: { x: 0, y: 0 } })
   assert.deepEqual(computeDoubleTapZoom(1, 0.25, 5, false), { scale: 1, offset: { x: 0, y: 0 } })
 })
 
 test('ZoomPanStage SSR renderToString outputs clean markup with controls', () => {
-  const html = renderToString(
-    e(ZoomPanStage, { showControls: true, children: e('img', { src: 'https://example.com/a.png', alt: 'diagram' }) }),
-  )
-  for (const re of [/helmx-zoom-stage/, /helmx-zoom-plane/, /helmx-zoom-controls/, /100(?:<!-- -->)?%/]) {
-    assert.match(html, re)
-  }
+  const html = renderToString(e(ZoomPanStage, { showControls: true, children: e('img', { src: 'https://example.com/a.png', alt: 'diagram' }) }))
+  for (const re of [/helmx-zoom-stage/, /helmx-zoom-plane/, /helmx-zoom-controls/, /100(?:<!-- -->)?%/]) assert.match(html, re)
 })
 
 test('ZoomPanStage DOM: drag pan, two-finger pinch, 2->1 handover, wheel, double-click, and controls', async () => {
-  await withMountedRoot(
-    e(ZoomPanStage, {
-      showControls: true,
-      doubleTapToggleZoom: true,
-      children: e('img', { src: 'blob:demo', alt: 'preview' }),
-    }),
+  await withMountedRoot(e(ZoomPanStage, { showControls: true, doubleTapToggleZoom: true, children: e('img', { src: 'blob:demo', alt: 'preview' }) }),
     async ({ host }) => {
-      const stage = host.querySelector<HTMLDivElement>('.helmx-zoom-stage')!
-      const plane = host.querySelector<HTMLDivElement>('.helmx-zoom-plane')!
-      stage.getBoundingClientRect = () =>
-        ({ left: 0, top: 0, width: 400, height: 400, right: 400, bottom: 400, x: 0, y: 0, toJSON: () => {} }) as DOMRect
+      const stage = mustQuery<HTMLDivElement>(host, '.helmx-zoom-stage')
+      const plane = mustQuery<HTMLDivElement>(host, '.helmx-zoom-plane')
+      stage.getBoundingClientRect = () => makeRect(400, 400)
+      const fire = (type: string, pointerId: number, clientX: number, clientY: number) =>
+        stage.dispatchEvent(makePointerEvent(type, { pointerId, clientX, clientY }))
 
-      await actRender(() => {
-        stage.dispatchEvent(makePointerEvent('pointerdown', { pointerId: 1, clientX: 100, clientY: 120 }))
-        stage.dispatchEvent(makePointerEvent('pointermove', { pointerId: 1, clientX: 145, clientY: 90 }))
-      })
+      await actRender(() => { fire('pointerdown', 1, 100, 120); fire('pointermove', 1, 145, 90) })
       assert.ok(stage.classList.contains('is-dragging'))
       assert.equal(plane.style.transform, 'translate(45px, -30px) scale(1)')
 
@@ -114,19 +66,14 @@ test('ZoomPanStage DOM: drag pan, two-finger pinch, 2->1 handover, wheel, double
       assert.equal(stage.classList.contains('is-dragging'), false)
 
       await actRender(() => {
-        stage.dispatchEvent(makePointerEvent('pointerdown', { pointerId: 1, clientX: 150, clientY: 200 }))
-        stage.dispatchEvent(makePointerEvent('pointerdown', { pointerId: 2, clientX: 250, clientY: 200 }))
-        stage.dispatchEvent(makePointerEvent('pointermove', { pointerId: 1, clientX: 100, clientY: 200 }))
-        stage.dispatchEvent(makePointerEvent('pointermove', { pointerId: 2, clientX: 300, clientY: 200 }))
+        fire('pointerdown', 1, 150, 200); fire('pointerdown', 2, 250, 200)
+        fire('pointermove', 1, 100, 200); fire('pointermove', 2, 300, 200)
       })
       assert.ok(host.textContent?.includes('200%'))
 
       await actEvent(stage, makePointerEvent('pointerup', { pointerId: 2, clientX: 300, clientY: 200 }))
       assert.ok(stage.classList.contains('is-dragging'))
-      await actRender(() => {
-        stage.dispatchEvent(makePointerEvent('pointermove', { pointerId: 1, clientX: 125, clientY: 215 }))
-        stage.dispatchEvent(makePointerEvent('pointerup', { pointerId: 1, clientX: 125, clientY: 215 }))
-      })
+      await actRender(() => { fire('pointermove', 1, 125, 215); fire('pointerup', 1, 125, 215) })
       assert.match(plane.style.transform, /scale\(2\)$/)
 
       await actClick(host.querySelector('button[title*="Reset"]'))
@@ -135,26 +82,16 @@ test('ZoomPanStage DOM: drag pan, two-finger pinch, 2->1 handover, wheel, double
 
       await actEvent(stage, new MouseEvent('dblclick', { bubbles: true }))
       assert.ok(host.textContent?.includes('200%'))
-
       await actEvent(stage, new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 }))
       assert.ok(host.textContent?.includes('220%'))
-    },
-  )
+    })
 })
 
 test('ZoomPanStage crisp layout-sizing mode: scales width/height with pure 2D translate', async () => {
-  assert.deepEqual(
-    computeContainSize({ width: 2400, height: 1200 }, { width: 1048, height: 648 }, { padding: 24 }),
-    { width: 1000, height: 500 },
-  )
-  assert.deepEqual(
-    computeContainSize({ width: 200, height: 100 }, { width: 1048, height: 648 }, { padding: 24 }),
-    { width: 200, height: 100 },
-  )
-  assert.deepEqual(
-    computeContainSize({ width: 400, height: 250 }, { width: 1048, height: 648 }, { padding: 24, allowUpscale: true }),
-    { width: 960, height: 600 },
-  )
+  const box = { width: 1048, height: 648 }
+  assert.deepEqual(computeContainSize({ width: 2400, height: 1200 }, box, { padding: 24 }), { width: 1000, height: 500 })
+  assert.deepEqual(computeContainSize({ width: 200, height: 100 }, box, { padding: 24 }), { width: 200, height: 100 })
+  assert.deepEqual(computeContainSize({ width: 400, height: 250 }, box, { padding: 24, allowUpscale: true }), { width: 960, height: 600 })
   assert.deepEqual(computeZoomStep(1, { x: -120, y: 80 }, 1, 0.25, 8), { scale: 2, offset: { x: -240, y: 160 } })
 
   const origW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
@@ -163,37 +100,21 @@ test('ZoomPanStage crisp layout-sizing mode: scales width/height with pure 2D tr
     clientWidth: { configurable: true, get: () => 1048 },
     clientHeight: { configurable: true, get: () => 648 },
   })
-
   try {
-    await withMountedRoot(
-      e(ZoomPanStage, {
-        intrinsicSize: { width: 400, height: 250 },
-        allowUpscale: true,
-        fitPadding: 24,
-        showControls: true,
-        wheelStep: 0.5,
-        children: e('div', { className: 'vector-child' }),
-      }),
-      async ({ host }) => {
-        const plane = host.querySelector<HTMLDivElement>('.helmx-zoom-plane')!
-        assert.ok(plane.classList.contains('helmx-zoom-plane-sized'))
-        assert.equal(plane.style.width, '960px')
-        assert.equal(plane.style.height, '600px')
-        assert.equal(plane.style.left, '44px')
-        assert.equal(plane.style.top, '24px')
-        assert.equal(plane.style.transform, 'translate(0px, 0px)')
-
-        const zoomInBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
-        await actClick(zoomInBtn)
-        await actClick(zoomInBtn)
-        assert.ok(host.textContent?.includes('200%'))
-        assert.equal(plane.style.width, '1920px')
-        assert.equal(plane.style.height, '1200px')
-        assert.equal(plane.style.left, '-436px')
-        assert.equal(plane.style.top, '-276px')
-        assert.equal(plane.style.transform, 'translate(0px, 0px)')
-      },
-    )
+    await withMountedRoot(e(ZoomPanStage, {
+      intrinsicSize: { width: 400, height: 250 }, allowUpscale: true, fitPadding: 24, showControls: true, wheelStep: 0.5,
+      children: e('div', { className: 'vector-child' }),
+    }), async ({ host }) => {
+      const plane = mustQuery<HTMLDivElement>(host, '.helmx-zoom-plane')
+      assert.ok(plane.classList.contains('helmx-zoom-plane-sized'))
+      assert.deepEqual([plane.style.width, plane.style.height, plane.style.left, plane.style.top, plane.style.transform],
+        ['960px', '600px', '44px', '24px', 'translate(0px, 0px)'])
+      const zoomIn = mustQuery<HTMLButtonElement>(host, 'button[aria-label="Zoom in"]')
+      await actClick(zoomIn); await actClick(zoomIn)
+      assert.ok(host.textContent?.includes('200%'))
+      assert.deepEqual([plane.style.width, plane.style.height, plane.style.left, plane.style.top, plane.style.transform],
+        ['1920px', '1200px', '-436px', '-276px', 'translate(0px, 0px)'])
+    })
   } finally {
     if (origW) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origW)
     else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth
@@ -203,68 +124,39 @@ test('ZoomPanStage crisp layout-sizing mode: scales width/height with pure 2D tr
 })
 
 test('ZoomPanStage container-scoped keyboard zoom & arrow pan: zero global listener, IME guards', async () => {
-  await withMountedRoot(
-    e(ZoomPanStage, {
-      enableKeyboardShortcuts: true,
-      showControls: true,
-      wheelStep: 0.5,
-      'aria-label': 'Mermaid diagram stage',
-      children: e('div', { className: 'kbd-child' }, 'content'),
-    }),
-    async ({ host }) => {
-      const stage = host.querySelector<HTMLDivElement>('.helmx-zoom-stage')!
-      const plane = host.querySelector<HTMLDivElement>('.helmx-zoom-plane')!
-      const readScale = () => host.querySelector('.helmx-zoom-controls .tabular-nums')?.textContent ?? ''
+  await withMountedRoot(e(ZoomPanStage, {
+    enableKeyboardShortcuts: true, showControls: true, wheelStep: 0.5, 'aria-label': 'Mermaid diagram stage',
+    children: e('div', { className: 'kbd-child' }, 'content'),
+  }), async ({ host }) => {
+    const stage = mustQuery<HTMLDivElement>(host, '.helmx-zoom-stage')
+    const plane = mustQuery<HTMLDivElement>(host, '.helmx-zoom-plane')
+    const scale = () => host.querySelector('.helmx-zoom-controls .tabular-nums')?.textContent ?? ''
+    assert.deepEqual([stage.tabIndex, stage.getAttribute('role'), stage.getAttribute('aria-label'), scale()],
+      [0, 'region', 'Mermaid diagram stage', '100%'])
 
-      assert.equal(stage.tabIndex, 0)
-      assert.equal(stage.getAttribute('role'), 'region')
-      assert.equal(stage.getAttribute('aria-label'), 'Mermaid diagram stage')
-      assert.ok(readScale() === '100%')
+    await actKey(window, '+'); await actKey(window, 'ArrowRight')
+    assert.deepEqual([scale(), plane.style.transform], ['100%', 'translate(0px, 0px) scale(1)'])
 
-      await actKey(window, '+')
-      await actKey(window, 'ArrowRight')
-      assert.ok(readScale() === '100%')
-      assert.equal(plane.style.transform, 'translate(0px, 0px) scale(1)')
+    await actRender(() => stage.focus())
+    const fire = (key: string, init?: KeyboardEventInit) => actKey(stage, key, init)
+    assert.equal((await fire('=', { ctrlKey: true })).defaultPrevented, false)
+    await fire('+', { metaKey: true }); await fire('+', { altKey: true })
+    assert.equal((await fire('+', { isComposing: true })).defaultPrevented, false)
+    assert.equal((await fire('ArrowRight', { shiftKey: true })).defaultPrevented, false)
+    const prevented = new KeyboardEvent('keydown', { key: '+', bubbles: true, cancelable: true })
+    prevented.preventDefault()
+    await actEvent(stage, prevented)
+    assert.equal(scale(), '100%')
 
-      await actRender(() => stage.focus())
-      const fire = async (key: string, init: KeyboardEventInit = {}) => {
-        const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
-        await actEvent(stage, ev)
-        return ev
-      }
-
-      const ctrlEq = await fire('=', { ctrlKey: true })
-      await fire('+', { metaKey: true })
-      await fire('+', { altKey: true })
-      const imePlus = await fire('+', { isComposing: true })
-      const shiftArrow = await fire('ArrowRight', { shiftKey: true })
-      const prevented = new KeyboardEvent('keydown', { key: '+', bubbles: true, cancelable: true })
-      prevented.preventDefault()
-      await actEvent(stage, prevented)
-      assert.ok(readScale() === '100%')
-      assert.equal(ctrlEq.defaultPrevented, false)
-      assert.equal(imePlus.defaultPrevented, false)
-      assert.equal(shiftArrow.defaultPrevented, false)
-
-      assert.equal((await fire('+')).defaultPrevented, true)
-      assert.ok(readScale() === '150%')
-      assert.equal((await fire('-')).defaultPrevented, true)
-      assert.ok(readScale() === '100%')
-
-      assert.equal((await fire('ArrowRight')).defaultPrevented, true)
-      assert.equal((await fire('ArrowDown')).defaultPrevented, true)
-      assert.equal(plane.style.transform, 'translate(-40px, -40px) scale(1)')
-
-      await fire('ArrowLeft')
-      await fire('ArrowUp')
-      assert.equal(plane.style.transform, 'translate(0px, 0px) scale(1)')
-
-      await fire('=')
-      await fire('ArrowRight')
-      assert.ok(readScale() === '150%')
-      assert.equal((await fire('0')).defaultPrevented, true)
-      assert.ok(readScale() === '100%')
-      assert.equal(plane.style.transform, 'translate(0px, 0px) scale(1)')
-    },
-  )
+    assert.equal((await fire('+')).defaultPrevented, true); assert.equal(scale(), '150%')
+    assert.equal((await fire('-')).defaultPrevented, true); assert.equal(scale(), '100%')
+    assert.equal((await fire('ArrowRight')).defaultPrevented, true)
+    assert.equal((await fire('ArrowDown')).defaultPrevented, true)
+    assert.equal(plane.style.transform, 'translate(-40px, -40px) scale(1)')
+    await fire('ArrowLeft'); await fire('ArrowUp')
+    assert.equal(plane.style.transform, 'translate(0px, 0px) scale(1)')
+    await fire('='); await fire('ArrowRight'); assert.equal(scale(), '150%')
+    assert.equal((await fire('0')).defaultPrevented, true)
+    assert.deepEqual([scale(), plane.style.transform], ['100%', 'translate(0px, 0px) scale(1)'])
+  })
 })

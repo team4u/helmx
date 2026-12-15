@@ -2,7 +2,7 @@
  * `builtin:notes`: personal AI-Native Knowledge Hub & Quick Captures assistant,
  * managed `notes` profile/skill bootstrap, cross-node local & remote Vaults,
  * SQLite FTS5 + backlinks index, debounced `.md`-only auto-commit, `/capture`,
- * stateless AI selection rewrite, and `Mod+K` Omnibox note search.
+ * and `Mod+K` Omnibox note search.
  */
 import path from 'node:path'
 import {
@@ -751,35 +751,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           const initRes = await Git.initVaultGitRepoViaHost(ctx.host.readOnlyGitHistory, target.nodeId, target.vaultDir, context.signal)
           await autoCommit.commitBaseline(target.nodeId, target.vaultDir, context.signal)
           return initRes
-        },
-      })
-
-      registerNotesAction<C.RewriteSelectionInput, C.RewriteSelectionResult>({
-        id: 'rewrite_selection', idempotent: true, inputSchema: C.REWRITE_SELECTION_INPUT_SCHEMA, outputSchema: C.REWRITE_SELECTION_OUTPUT_SCHEMA,
-        description: 'Generate an AI rewrite proposal for a selected Markdown passage using stateless host text completion without modifying disk',
-        cli: { command: ['notes', 'rewrite'], description: 'Generate an AI rewrite proposal for a selected Markdown passage' },
-        async handler(input, context) {
-          const rawText = typeof input.text === 'string' ? input.text : ''
-          if (!rawText.trim() || rawText.length > Cap.REWRITE_MAX_INPUT_CHARS) {
-            throw new HelmxError('validation_error', `Selection text must be a non-empty string within ${Cap.REWRITE_MAX_INPUT_CHARS} characters`, 400)
-          }
-          const instruction = Cap.resolveRewriteInstruction(input)
-          const notesProfile = await ctx.host.profiles.get(C.NOTES_PROFILE_ID)
-          const effectiveModel = input.model?.trim() || notesProfile?.model?.trim() || undefined
-          const convId = input.conversationId ?? context.conversationId
-          await assertStatelessLlmModel(effectiveModel, convId)
-          const userPrompt = [
-            input.notePath?.trim() ? `Note path: ${input.notePath.trim()}\n` : '',
-            `Instruction: ${instruction}`, '', 'Selected Markdown passage:', rawText,
-          ].filter(Boolean).join('\n')
-          const rawCompletion = await ctx.host.completeText({
-            ...(convId !== undefined ? { conversationId: convId } : {}),
-            ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
-            systemPrompt: Cap.REWRITE_SYSTEM_PROMPT, text: userPrompt, maxTokens: Cap.REWRITE_MAX_TOKENS, signal: context.signal,
-          })
-          const proposedText = Cap.stripAccidentalOuterMarkdownFence(redact(rawCompletion))
-          if (!proposedText) throw new HelmxError('model_completion_unavailable', 'Model returned an empty rewrite proposal', 502)
-          return { proposedText, ...(effectiveModel !== undefined ? { model: effectiveModel } : {}) }
         },
       })
 

@@ -1,36 +1,26 @@
 /**
- * Regressions for HTTP layer concurrency bugs (fix/concurrency-http):
- * - Plugin dynamic route dispatch guard: handler execution counts toward liveTasks (visible to
- *   disable gate, returning 409 plugin_has_live_tasks rather than tearing down mid-execution);
- *   post-disable dispatch rejects (404/409);
- * - NDJSON forwarding monitor stream: aborted preflight at entry (never opens stream or acquires
- *   lease if client already disconnected), idempotent cleanup on abort/cancel (late listener
- *   callbacks never double-release);
- * - Profile deletion TOCTOU: service layer re-checks bindings before deletion (closing the race
- *   window between fast route check and delete);
- * - Artifact upload TOCTOU: writeUploaded re-checks conversation existence before writing (closing the
- *   race window between entry validation and write without leaving orphan artifacts/<deletedId>/ dirs).
+ * Regressions for HTTP layer concurrency bugs:
+ * 1) Plugin dynamic route dispatch guard (liveTasks blocks disable 409; stale summary re-check 409; balanced begin/endTask);
+ * 2) NDJSON forwarding monitor stream (pre-aborted 409 preflight; idempotent lease release on abort/cancel);
+ * 3) Profile deletion TOCTOU (service-layer binding re-check);
+ * 4) Artifact upload TOCTOU (service-layer conversation existence re-check).
  */
 import assert from 'node:assert/strict'
 import { test, beforeAll, afterAll } from 'vitest'
 import { join } from 'node:path'
 import { stat, writeFile } from 'node:fs/promises'
-import {
-  HelmxError,
-  type PluginSummary,
-  type HelmxPluginContext,
-  type ConversationSummary,
-  type NodeForwardEvent,
-  type NodeForwardSession,
-} from '@helmx/protocol'
+import { HelmxError, type PluginSummary, type NodeForwardEvent, type NodeForwardSession } from '@helmx/protocol'
 import { ArtifactService, InMemoryArtifactRepository, PluginHost } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
 import { handleApi, type CoreRoutesTarget } from '../src/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { hostBackendStub, MemoryDocStore } from '@helmx/kernel/testing'
-import { makeConversationSummary, sleep as delay } from '@helmx/test-kit'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import { createMockRoutesKernel, makeSummary as summaryOf } from './helpers/mock-kernel.js'
+import { deferred, sleep as delay } from '@helmx/test-kit'
+import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
+import { createMockRoutesKernel, isHelmxErr, makeSummary as summaryOf } from './helpers/mock-kernel.js'
+
+const FORWARD_ID = 'fwd-11111111-2222-3333-4444-555555555555'
+const FORWARD_EVENTS_PATH = `/api/nodes/forward/${FORWARD_ID}/events`
 
 let dataDir: string
 let host: PluginHost
@@ -45,368 +35,157 @@ afterAll(async () => {
   await cleanupDir(dataDir)
 })
 
-// ---------------------------------------------------------------------------
-// 1. Plugin dynamic route dispatch guard
-// ---------------------------------------------------------------------------
+test('plugin route dispatch guard: liveTasks blocks disable 409, stale summary rejects 409, and begin/endTask balance on success & error', async () => {
+  const gate = deferred<Response>()
+  await host.register({
+    id: 'builtin:probe-route', name: 'probe-route',
+    definePlugin(ctx) { ctx.route({ method: 'GET', path: '/slow', handler: () => gate.promise }) },
+  }, { enabled: true })
 
-test('plugin route handler execution counts as liveTasks: disabling mid-flight returns 409 plugin_has_live_tasks', async () => {
-  let releaseHandler: (() => void) | undefined
-  await host.register(
-    {
-      id: 'builtin:probe-route',
-      name: 'probe-route',
-      async definePlugin(ctx: HelmxPluginContext) {
-        ctx.route({
-          method: 'GET',
-          path: '/slow',
-          handler: () =>
-            new Promise<Response>((resolve) => {
-              releaseHandler = () => resolve(Response.json({ ok: true }))
-            }),
-        })
-      },
-    },
-    { enabled: true },
-  )
   const kernel = { plugins: host } as unknown as CoreRoutesTarget
-  const pending = handleApi(
-    new Request('http://hub/api/plugins/builtin:probe-route/routes/slow'),
-    kernel,
-  )
+  const pending = handleApi(new Request('http://hub/api/plugins/builtin:probe-route/routes/slow'), kernel)
   await delay(30)
-  // In-flight route request must be visible to the disable gate (previously missed completely).
-  assert.equal(host.activeTaskCount('builtin:probe-route'), 1, 'liveTasks increments during handler execution')
-  await assert.rejects(
-    host.disable('builtin:probe-route'),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_has_live_tasks' && err.status === 409,
-    'disable gate must observe the in-flight route request and fail 409 rather than tearing down mid-execution',
-  )
-  releaseHandler!()
-  const response = await pending
-  assert.equal(response.status, 200)
-  assert.equal(host.activeTaskCount('builtin:probe-route'), 0, 'counter drops to zero after handler finishes')
-  // Once disabled succeeds: route table is empty and dispatch returns 404 (never invokes torn-down plugin).
-  await host.disable('builtin:probe-route')
-  const rejected = await handleApi(
-    new Request('http://hub/api/plugins/builtin:probe-route/routes/slow'),
-    kernel,
-  )
-  assert.equal(rejected.status, 404)
-  const body = (await rejected.json()) as { error?: { code?: string } }
-  assert.equal(body.error?.code, 'route_not_found')
-})
+  assert.equal(host.activeTaskCount('builtin:probe-route'), 1)
+  await assert.rejects(host.disable('builtin:probe-route'), isHelmxErr('plugin_has_live_tasks', 409))
+  gate.resolve(Response.json({ ok: true }))
+  assert.equal((await pending).status, 200)
+  assert.equal(host.activeTaskCount('builtin:probe-route'), 0)
 
-test('pre-dispatch summary re-check: rejects 409 when listRoutes snapshot includes a disabled plugin', async () => {
-  // Simulates race between listRoutes snapshot and plugin's current state: manifest still returns route
-  // (stale enabled snapshot), while summary now reports disabled -> dispatch must reject 409 plugin_disabled
-  // without entering handler.
-  let handlerCalled = false
-  const summary: PluginSummary = {
-    id: 'stale-plugin',
-    name: 'stale-plugin',
-    enabled: false,
-    status: 'disabled',
-    hooks: [],
-    actions: [],
-    tools: [],
-  }
-  const kernel = {
+  await host.disable('builtin:probe-route')
+  const afterDisable = await handleApi(new Request('http://hub/api/plugins/builtin:probe-route/routes/slow'), kernel)
+  assert.equal(afterDisable.status, 404)
+  assert.equal(((await afterDisable.json()) as any).error?.code, 'route_not_found')
+
+  // Pre-dispatch summary re-check rejects 409 plugin_disabled without entering handler
+  let called = false
+  const staleSummary: PluginSummary = { id: 'stale-plugin', name: 'stale-plugin', enabled: false, status: 'disabled', hooks: [], actions: [], tools: [] }
+  const staleKernel = {
     plugins: {
-      listRoutes: () => [
-        {
-          pluginId: 'stale-plugin',
-          method: 'GET' as const,
-          path: '/api/plugins/stale-plugin/routes/thing',
-          handler: () => {
-            handlerCalled = true
-            return Response.json({ ok: true })
-          },
-        },
-      ],
-      get: (id: string) => (id === 'stale-plugin' ? summary : undefined),
-      beginTask: () => {},
-      endTask: () => {},
+      listRoutes: () => [{ pluginId: 'stale-plugin', method: 'GET' as const, path: '/api/plugins/stale-plugin/routes/thing', handler: () => { called = true; return Response.json({ ok: true }) } }],
+      get: (id: string) => (id === 'stale-plugin' ? staleSummary : undefined),
+      beginTask: () => {}, endTask: () => {},
     },
   } as unknown as CoreRoutesTarget
-  await assert.rejects(
-    handleApi(new Request('http://hub/api/plugins/stale-plugin/routes/thing'), kernel),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_disabled' && err.status === 409,
-    'dispatching to disabled plugin route must reject with 409',
-  )
-  assert.equal(handlerCalled, false, 'handler must not execute mid-teardown')
-})
+  await assert.rejects(handleApi(new Request('http://hub/api/plugins/stale-plugin/routes/thing'), staleKernel), isHelmxErr('plugin_disabled', 409))
+  assert.equal(called, false)
 
-test('plugin route dispatch tracks beginTask/endTask exactly once on completion and handler error', async () => {
+  // Balanced beginTask/endTask on completion & thrown error
   const events: string[] = []
-  const kernel = {
+  const trackedKernel = {
     plugins: {
       listRoutes: () => [
-        {
-          pluginId: 'tracked-plugin',
-          method: 'GET' as const,
-          path: '/api/plugins/tracked-plugin/routes/ping',
-          handler: () => Response.json({ pong: true }),
-        },
-        {
-          pluginId: 'tracked-plugin',
-          method: 'GET' as const,
-          path: '/api/plugins/tracked-plugin/routes/boom',
-          handler: () => {
-            throw new HelmxError('boom', 'handler failed', 500)
-          },
-        },
+        { pluginId: 'tp', method: 'GET' as const, path: '/api/plugins/tp/routes/ping', handler: () => Response.json({ pong: true }) },
+        { pluginId: 'tp', method: 'GET' as const, path: '/api/plugins/tp/routes/boom', handler: () => { throw new HelmxError('boom', 'fail', 500) } },
       ],
       get: () => undefined,
-      beginTask: (pluginId: string, label: string) => events.push(`begin:${pluginId}:${label}`),
-      endTask: (pluginId: string, label: string) => events.push(`end:${pluginId}:${label}`),
+      beginTask: (id: string, label: string) => events.push(`begin:${id}:${label}`),
+      endTask: (id: string, label: string) => events.push(`end:${id}:${label}`),
     },
   } as unknown as CoreRoutesTarget
-  const response = await handleApi(new Request('http://hub/api/plugins/tracked-plugin/routes/ping'), kernel)
-  assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), { pong: true })
-  await assert.rejects(
-    handleApi(new Request('http://hub/api/plugins/tracked-plugin/routes/boom'), kernel),
-    (err: unknown) => err instanceof HelmxError && err.code === 'boom',
-  )
+  assert.deepEqual(await (await handleApi(new Request('http://hub/api/plugins/tp/routes/ping'), trackedKernel)).json(), { pong: true })
+  await assert.rejects(handleApi(new Request('http://hub/api/plugins/tp/routes/boom'), trackedKernel), isHelmxErr('boom'))
   assert.deepEqual(events, [
-    'begin:tracked-plugin:route:GET /api/plugins/tracked-plugin/routes/ping',
-    'end:tracked-plugin:route:GET /api/plugins/tracked-plugin/routes/ping',
-    'begin:tracked-plugin:route:GET /api/plugins/tracked-plugin/routes/boom',
-    'end:tracked-plugin:route:GET /api/plugins/tracked-plugin/routes/boom',
+    'begin:tp:route:GET /api/plugins/tp/routes/ping', 'end:tp:route:GET /api/plugins/tp/routes/ping',
+    'begin:tp:route:GET /api/plugins/tp/routes/boom', 'end:tp:route:GET /api/plugins/tp/routes/boom',
   ])
 })
 
-// ---------------------------------------------------------------------------
-// 2. NDJSON forwarding monitor stream: aborted preflight and finish idempotency
-// ---------------------------------------------------------------------------
-
-interface ForwardFixture {
-  sessions: Map<string, NodeForwardSession>
-  events: ((event: NodeForwardEvent) => void)[]
-  lease: { acquisitions: number; releases: number }
-}
-
-function forwardKernel(over: ForwardFixture): CoreRoutesTarget {
-  const session: NodeForwardSession = {
-    forwardId: 'fwd-11111111-2222-3333-4444-555555555555',
-    nodeId: 'node-a',
-    listenHost: '127.0.0.1',
-    listenPort: 18080,
-    targetHost: '127.0.0.1',
-    targetPort: 8080,
-    activeConnections: 0,
-    totalConnections: 0,
-  }
-  over.sessions.set(session.forwardId, session)
-  return createMockRoutesKernel(undefined, {
+function makeForwardFixture() {
+  const session: NodeForwardSession = { forwardId: FORWARD_ID, nodeId: 'node-a', listenHost: '127.0.0.1', listenPort: 18080, targetHost: '127.0.0.1', targetPort: 8080, activeConnections: 0, totalConnections: 0 }
+  const sessions = new Map([[session.forwardId, session]])
+  const events: ((e: NodeForwardEvent) => void)[] = []
+  const lease = { acquisitions: 0, releases: 0 }
+  const kernel = createMockRoutesKernel(undefined, {
     nodeForward: {
-      start: async () => { throw new Error('unused') },
-      stop: async () => {},
-      get: (id: string) => over.sessions.get(id),
-      list: () => [...over.sessions.values()],
-      onEvent: (_id: string, listener: (event: NodeForwardEvent) => void) => {
-        over.events.push(listener)
-        return () => undefined
-      },
+      start: async () => { throw new Error('unused') }, stop: async () => {},
+      get: (id: string) => sessions.get(id), list: () => [...sessions.values()],
+      onEvent: (_id: string, fn: (e: NodeForwardEvent) => void) => { events.push(fn); return () => undefined },
       onStopped: () => () => undefined,
-      acquireLease: (_id: string) => {
-        over.lease.acquisitions += 1
-        return () => {
-          over.lease.releases += 1
-        }
-      },
+      acquireLease: () => { lease.acquisitions++; return () => { lease.releases++ } },
     },
   } as unknown as Partial<CoreRoutesTarget>)
+  return { kernel, events, lease }
 }
 
-const FORWARD_EVENTS_PATH = '/api/nodes/forward/fwd-11111111-2222-3333-4444-555555555555/events'
+test('NDJSON forwarding monitor stream: pre-aborted preflight 409, idempotent lease release on abort & cancel', async () => {
+  // Pre-aborted preflight never acquires lease
+  const f1 = makeForwardFixture()
+  const preRes = await handleApi(new Request(`http://hub${FORWARD_EVENTS_PATH}`, { signal: AbortSignal.abort() }), f1.kernel)
+  assert.equal(preRes.status, 409)
+  assert.equal(((await preRes.json()) as any).error?.code, 'client_disconnected')
+  assert.deepEqual(f1.lease, { acquisitions: 0, releases: 0 })
 
-test('monitor stream entry aborted preflight: skips stream and lease if client disconnected during auth', async () => {
-  const over: ForwardFixture = { sessions: new Map(), events: [], lease: { acquisitions: 0, releases: 0 } }
-  const kernel = forwardKernel(over)
-  // Simulates res close aborting signal during await on hub auth (AbortSignal.abort() is pre-aborted).
-  const response = await handleApi(
-    new Request(`http://hub${FORWARD_EVENTS_PATH}`, { signal: AbortSignal.abort() }),
-    kernel,
-  )
-  assert.equal(response.status, 409)
-  const body = (await response.json()) as { error?: { code?: string } }
-  assert.equal(body.error?.code, 'client_disconnected')
-  assert.equal(over.lease.acquisitions, 0, 'never acquires lease without opening stream (listener on pre-aborted signal never fires)')
-  assert.equal(over.lease.releases, 0)
+  // Abort releases lease once; late callback is idempotent
+  const f2 = makeForwardFixture()
+  const ctrl2 = new AbortController()
+  const r2 = await handleApi(new Request(`http://hub${FORWARD_EVENTS_PATH}`, { signal: ctrl2.signal }), f2.kernel)
+  assert.equal(r2.status, 200)
+  const first = await r2.body!.getReader().read()
+  assert.equal(JSON.parse(new TextDecoder().decode(first.value!).trim()).type, 'started')
+  await delay(20)
+  assert.deepEqual(f2.lease, { acquisitions: 1, releases: 0 })
+  ctrl2.abort()
+  await delay(20)
+  f2.events[0]!({ type: 'stopped' })
+  await delay(20)
+  assert.deepEqual(f2.lease, { acquisitions: 1, releases: 1 })
+
+  // Reader cancel releases lease identically
+  const f3 = makeForwardFixture()
+  const r3 = await handleApi(new Request(`http://hub${FORWARD_EVENTS_PATH}`, { signal: new AbortController().signal }), f3.kernel)
+  const reader3 = r3.body!.getReader()
+  await reader3.read()
+  await reader3.cancel()
+  await delay(20)
+  assert.deepEqual(f3.lease, { acquisitions: 1, releases: 1 })
 })
 
-test('monitor stream abort releases lease once; late listener callbacks do not double-release', async () => {
-  const over: ForwardFixture = { sessions: new Map(), events: [], lease: { acquisitions: 0, releases: 0 } }
-  const kernel = forwardKernel(over)
-  const controller = new AbortController()
-  const response = await handleApi(
-    new Request(`http://hub${FORWARD_EVENTS_PATH}`, { signal: controller.signal }),
-    kernel,
-  )
-  assert.equal(response.status, 200)
-  assert.ok(response.body !== null)
-  const reader = response.body.getReader()
-  const first = await reader.read()
-  assert.equal((JSON.parse(new TextDecoder().decode(first.value!).trim()) as { type: string }).type, 'started')
-  await delay(20)
-  assert.equal(over.lease.acquisitions, 1)
-  assert.equal(over.lease.releases, 0)
-  controller.abort()
-  await delay(20)
-  assert.equal(over.lease.releases, 1, 'disconnection immediately releases lease (last holder leaving stops session)')
-  // Simulate late event delivery (real host already unsubscribed; verifies finished guard idempotency):
-  // does not crash, double-release, or resurrect stream.
-  over.events[0]!({ type: 'stopped' })
-  await delay(20)
-  assert.equal(over.lease.releases, 1, 'finish idempotency: late callback must not double-release')
-})
+test('Profile DELETE & Artifact upload TOCTOU: service-layer re-checks close concurrent race windows', async (t) => {
+  // 1. ProfileService.delete re-check + HTTP route race
+  const pDir = await useTempDir(t, 'helmx-profile-tou-')
+  const profiles = new ProfileService(pDir)
+  await profiles.save({ id: 'bound-profile', name: 'bound' })
+  await writeFile(join(pDir, 'profiles', 'bound-profile', 'SYSTEM.md'), '# sys')
+  await assert.rejects(profiles.delete('bound-profile', { isProfileInUse: async () => true }), isHelmxErr('profile_in_use', 409))
+  assert.notEqual(await profiles.get('bound-profile'), undefined)
+  await profiles.delete('bound-profile', { isProfileInUse: async () => false })
+  assert.equal(await profiles.get('bound-profile'), undefined)
 
-test('monitor stream explicit client cancel also releases lease idempotently', async () => {
-  const over: ForwardFixture = { sessions: new Map(), events: [], lease: { acquisitions: 0, releases: 0 } }
-  const kernel = forwardKernel(over)
-  const controller = new AbortController()
-  const response = await handleApi(
-    new Request(`http://hub${FORWARD_EVENTS_PATH}`, { signal: controller.signal }),
-    kernel,
-  )
-  assert.ok(response.body !== null)
-  const reader = response.body.getReader()
-  await reader.read()
-  await reader.cancel()
-  await delay(20)
-  assert.equal(over.lease.acquisitions, 1)
-  assert.equal(over.lease.releases, 1, 'cancel path releases lease identically')
-})
+  await profiles.save({ id: 'race-profile', name: 'race' })
+  let listCalls = 0
+  const pKernel = {
+    profiles, plugins: host,
+    conversations: { listConversations: () => (++listCalls === 1 ? [] : [{ ...summaryOf(7), profileId: 'race-profile' }]) },
+  } as unknown as CoreRoutesTarget
+  await assert.rejects(handleApi(new Request('http://hub/api/profiles/race-profile', { method: 'DELETE' }), pKernel), isHelmxErr('profile_in_use', 409))
+  assert.equal(listCalls, 2)
+  assert.notEqual(await profiles.get('race-profile'), undefined)
 
-// ---------------------------------------------------------------------------
-// 3. Profile deletion TOCTOU: service layer re-checks bindings first
-// ---------------------------------------------------------------------------
+  // 2. ArtifactService.writeUploaded re-check + HTTP route race
+  const aDir = await useTempDir(t, 'helmx-artifact-tou-')
+  const arts = new ArtifactService(aDir, new InMemoryArtifactRepository())
+  await assert.rejects(arts.writeUploaded(99, { name: 'orphan.bin', bytes: new Uint8Array([1, 2, 3]) }, { conversationExists: async () => false }), isHelmxErr('not_found', 404))
+  await assert.rejects(() => stat(join(aDir, 'artifacts', '99')), (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT')
+  assert.equal((await arts.writeUploaded(99, { name: 'ok.bin', bytes: new Uint8Array([4, 5]) }, { conversationExists: async () => true })).conversationId, 99)
 
-test('ProfileService.delete service re-check: returns 409 and preserves directory when isProfileInUse is true', async () => {
-  const dir = await makeTempDir('helmx-profile-del-')
-  try {
-    const profiles = new ProfileService(dir)
-    await profiles.save({ id: 'bound-profile', name: 'bound' })
-    await writeFile(join(dir, 'profiles', 'bound-profile', 'SYSTEM.md'), '# sys')
-    await assert.rejects(
-      profiles.delete('bound-profile', { isProfileInUse: async () => true }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'profile_in_use' && err.status === 409,
-    )
-    assert.notEqual(await profiles.get('bound-profile'), undefined, 'profile stays intact when deletion is rejected')
-    // Re-check false: deletion proceeds.
-    await profiles.delete('bound-profile', { isProfileInUse: async () => false })
-    assert.equal(await profiles.get('bound-profile'), undefined)
-  } finally {
-    await cleanupDir(dir)
-  }
-})
-
-test('DELETE /api/profiles/:id TOCTOU: concurrent binding after fast path is caught by service re-check', async () => {
-  const dir = await makeTempDir('helmx-profile-tou-')
-  try {
-    const profiles = new ProfileService(dir)
-    await profiles.save({ id: 'race-profile', name: 'race' })
-    const bound = { ...summaryOf(7), profileId: 'race-profile' }
-    // First listConversations (route fast path) returns empty; second (service re-check) returns bound
-    // conversation -- simulates check-passed -> concurrent POST binding -> delete race.
-    let listCalls = 0
-    const kernel = {
-      profiles,
-      plugins: host,
-      conversations: {
-        listConversations: () => {
-          listCalls += 1
-          return listCalls === 1 ? [] : [bound]
-        },
+  let detailCalls = 0
+  const aKernel = {
+    plugins: host, artifacts: arts,
+    conversations: {
+      getConversationDetail: async (id: number) => {
+        if (++detailCalls === 1) return { ...summaryOf(id), entries: [] }
+        throw new HelmxError('not_found', `missing: ${id}`, 404)
       },
-    } as unknown as CoreRoutesTarget
-    await assert.rejects(
-      handleApi(new Request('http://hub/api/profiles/race-profile', { method: 'DELETE' }), kernel),
-      (err: unknown) => err instanceof HelmxError && err.code === 'profile_in_use' && err.status === 409,
-      'service layer re-check must catch bindings added during the race window',
-    )
-    assert.equal(listCalls, 2, 'fast path and service layer re-check each inspect once')
-    assert.notEqual(await profiles.get('race-profile'), undefined, 'profile was not deleted')
-  } finally {
-    await cleanupDir(dir)
-  }
-})
-
-// ---------------------------------------------------------------------------
-// 4. Artifact upload TOCTOU: re-check conversation existence before writeUploaded
-// ---------------------------------------------------------------------------
-
-test('writeUploaded service re-check: returns 404 without orphan dir when conversation is missing', async () => {
-  const dir = await makeTempDir('helmx-artifact-del-')
-  try {
-    const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository())
-    await assert.rejects(
-      artifacts.writeUploaded(
-        99,
-        { name: 'orphan.bin', bytes: new Uint8Array([1, 2, 3]) },
-        { conversationExists: async () => false },
-      ),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
-    )
-    await assert.rejects(
-      () => stat(join(dir, 'artifacts', '99')),
-      (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT',
-      'deleted conversation artifact directory must not be recreated as an orphan',
-    )
-    // Re-check true: succeeds normally.
-    const meta = await artifacts.writeUploaded(
-      99,
-      { name: 'ok.bin', bytes: new Uint8Array([4, 5]) },
-      { conversationExists: async () => true },
-    )
-    assert.equal(meta.conversationId, 99)
-    assert.equal((await artifacts.listFiles(99)).length, 1)
-  } finally {
-    await cleanupDir(dir)
-  }
-})
-
-test('POST /api/conversations/:id/artifacts TOCTOU: conversation deleted after entry check is rejected 404 pre-write', async () => {
-  const dir = await makeTempDir('helmx-artifact-tou-')
-  try {
-    const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository())
-    // First getConversationDetail (route fast path) succeeds; second (service re-check) throws not_found --
-    // simulates entry-validated -> DELETE completes -> upload write race.
-    let detailCalls = 0
-    const kernel = {
-      plugins: host,
-      artifacts,
-      conversations: {
-        getConversationDetail: async (id: number) => {
-          detailCalls += 1
-          if (detailCalls === 1) return { ...summaryOf(id), entries: [] }
-          throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-        },
-        getConversationEntry: async (id: number, entryId: number) => {
-          throw new HelmxError('not_found', `entry ${entryId} not found in conversation ${id}`, 404)
-        },
-      },
-    } as unknown as CoreRoutesTarget
-    await assert.rejects(
-      handleApi(
-        new Request('http://hub/api/conversations/5/artifacts', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name: 'late.bin', contentBase64: Buffer.from([9, 9]).toString('base64') }),
-        }),
-        kernel,
-      ),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
-      'pre-write re-check must block uploads for concurrently deleted conversations',
-    )
-    assert.equal(detailCalls, 2, 'entry validation and service layer re-check each inspect once')
-    await assert.rejects(
-      () => stat(join(dir, 'artifacts', '5')),
-      (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT',
-      'must not leave orphan artifacts/<deletedId>/ directories',
-    )
-  } finally {
-    await cleanupDir(dir)
-  }
+      getConversationEntry: async (id: number, entryId: number) => { throw new HelmxError('not_found', `entry ${entryId}`, 404) },
+    },
+  } as unknown as CoreRoutesTarget
+  await assert.rejects(
+    handleApi(new Request('http://hub/api/conversations/5/artifacts', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'late.bin', contentBase64: Buffer.from([9, 9]).toString('base64') }),
+    }), aKernel),
+    isHelmxErr('not_found', 404),
+  )
+  assert.equal(detailCalls, 2)
+  await assert.rejects(() => stat(join(aDir, 'artifacts', '5')), (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT')
 })

@@ -6,23 +6,49 @@
 import type { EvalScope } from './evaluator.ts'
 
 /**
- * Whether `visible` evaluates truthy. Absent / `true` → visible.
- * A string is treated as an expression only when it is a bindable `{$...}` / `/$...` template;
- * any other string ("false", "0", "") is parsed as a boolean literal for explicitness.
+ * Result of evaluating the universal `visible` prop.
+ * - `visible: true|false` — the predicate resolved.
+ * - `visible: false` + `error` — the predicate **threw** (malformed condition object, unknown operator, bad
+ *   `$ref`). The caller must degrade the node to a local diagnostic: a failed predicate can neither be trusted
+ *   to show the node (it may be an action that should be hidden) nor silently hide content without a reason.
  */
-export function evalVisibleProp(raw: unknown, scope: EvalScope, evaluate: (expr: unknown, scope: EvalScope) => unknown): boolean {
-  if (raw === undefined) return true
-  const value = evaluate(raw, scope)
-  if (value === undefined || value === null) return true
-  if (typeof value === 'boolean') return value
-  if (typeof value === 'number') return value !== 0
-  if (typeof value === 'string') {
-    const t = value.trim().toLowerCase()
-    if (t === '' || t === 'false' || t === '0' || t === 'no' || t === 'off') return false
-    return true
+export type VisibleResult = { visible: boolean; error?: string }
+
+/**
+ * Evaluate `visible`. Absent / `null` → visible.
+ * Strings are split by shape: a path/binding (`$state.x`, `{$data.y}`, `/$...`) resolves through the shared
+ * evaluator; anything else ("false", "0", "off") is a boolean literal for explicitness. Condition objects
+ * (`{op:'eq',...}`, `{and|or|not}`) are evaluated by the shared `evaluateCondition` so `visible` and
+ * `validate_spec` agree on the same predicate semantics.
+ */
+export function evalVisibleProp(
+  raw: unknown,
+  scope: EvalScope,
+  evaluate: (expr: unknown, scope: EvalScope) => unknown,
+  evaluateCondition?: (expr: unknown, scope: EvalScope) => boolean,
+): VisibleResult {
+  if (raw === undefined || raw === null) return { visible: true }
+  if (typeof raw === 'boolean') return { visible: raw }
+  if (typeof raw === 'string') {
+    const t = raw.trim()
+    if (t === '') return { visible: false }
+    if (t.startsWith('$') || t.startsWith('{') || t.startsWith('/$')) {
+      const value = evaluate(t, scope)
+      return { visible: value === undefined || value === null ? true : Boolean(value) }
+    }
+    const lower = t.toLowerCase()
+    return { visible: !(lower === 'false' || lower === '0' || lower === 'no' || lower === 'off') }
   }
-  if (Array.isArray(value)) return value.length > 0
-  return true
+  if (typeof raw === 'number') return { visible: raw !== 0 }
+  if (Array.isArray(raw)) return { visible: raw.length > 0 }
+  if (evaluateCondition === undefined) return { visible: true }
+  try {
+    return { visible: evaluateCondition(raw, scope) }
+  } catch (error) {
+    // Report the failure to the caller: it degrades this node instead of guessing (never silently hide content,
+    // never show an action whose predicate could not be evaluated).
+    return { visible: false, error: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 export interface NumericInputSpec {

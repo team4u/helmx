@@ -2,658 +2,322 @@
  * Chord Context propagation, HTTP ?wait=1 disconnect abort wiring, harness.closed / HelmxStore fatal
  * storage circuit breaker, and DiagnosticSink centralized redaction & reporting tests.
  */
-
-import {
-  BACKGROUND_CONTEXT,
-  createContextKey,
-  withAbortSignal,
-  withContextValue,
-  type Context,
-} from '@earendil-works/chord/context'
-import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import type { ToolExecutionApi } from '@earendil-works/pi-durable'
-import { HelmxError, type HelmxEventFrame, type ProviderConfig } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { existsSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import { startHub } from '@helmx/hub-http'
-import {
-  KernelRuntime,
-  createDiagnosticEmitter,
-  type KernelDiagnosticEvent,
-} from '../src/runtime/index.js'
-import { createPlatform } from '@helmx/platform'
-import { assertRejectedWriteLeavesDirUnchanged, snapshotFiles } from '@helmx/test-kit/node'
-import { deferred } from '@helmx/test-kit'
+import { describe, it } from 'vitest'
+import { BACKGROUND_CONTEXT, createContextKey, withAbortSignal, withContextValue, type Context } from '@earendil-works/chord/context'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import type { ToolExecutionApi } from '@earendil-works/pi-durable'
 import { withFileLock } from '@helmx/env-io'
+import { startHub } from '@helmx/hub-http'
+import { createPlatform } from '@helmx/platform'
+import { HelmxError, type HelmxEventFrame, type ProviderConfig } from '@helmx/protocol'
+import { assertRejectedWriteLeavesDirUnchanged, snapshotFiles } from '@helmx/test-kit/node'
 import type { PlatformServices, PluginSecretStore } from '../src/platform-ports.js'
+import { KernelRuntime, createDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/index.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
-import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import {
-  createBashTool,
-  createEditTool,
-  createReadTool,
-  createWriteTool,
-} from '../src/runtime/tools.js'
+import { createBashTool, createEditTool, createReadTool, createWriteTool } from '../src/runtime/tools.js'
 import { resolveToolTarget } from '../src/runtime/tools/tool-target.js'
-import {
-  ArtifactService,
-  InMemoryArtifactRepository,
-  SecretStash,
-  ensureDataDir,
-} from '../src/services/index.js'
-import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
-import { createEnvFabric } from '@helmx/envfabric'
-let root: string
+import { SecretStash } from '../src/services/index.js'
+import { assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { makeTestToolDeps, openTestRuntimeCtx, type FauxHandle } from './helpers/runtime-fixture.js'
 
-beforeAll(async () => {
-  root = await makeTempDir('helmx-ctx-faults-')
-})
+const snapshotPlatformFiles = async (dir: string) =>
+  Object.fromEntries(Object.entries(await snapshotFiles(dir)).filter(([f]) => /^(providers|credentials|templates)\.json$/.test(f) || f.startsWith('profiles/')))
 
-afterAll(async () => {
-  await cleanupDir(root)
-})
-
-/** Platform services built by the runtime's factory (captured for tests that exercise the plugin secret store). */
-let platformServices: PlatformServices | undefined
-
-/** Platform catalog files only (SQLite WAL/checkpoint churn is irrelevant to the platform write guard). */
-async function snapshotPlatformFiles(dir: string): Promise<Record<string, string>> {
-  const all = await snapshotFiles(dir)
-  return Object.fromEntries(
-    Object.entries(all).filter(([file]) => /^(providers|credentials|templates)\.json$/.test(file) || file.startsWith('profiles/')),
-  )
-}
-
-/** Every real platform write entry reachable from the kernel facade plus the factory-built plugin secret store. */
-function platformWriteEntries(
-  kernel: KernelRuntime,
-  secrets: PluginSecretStore,
-): Array<[string, () => Promise<unknown>]> {
-  const gateway: ProviderConfig = { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m'], enabled: true }
+function platformWriteEntries(k: KernelRuntime, secrets: PluginSecretStore): Array<[string, () => Promise<unknown>]> {
+  const gw: ProviderConfig = { id: 'late-gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m'], enabled: true }
   return [
-    ['providers.save', () => kernel.providers.save([{ ...gateway, id: 'late-gw' }])],
-    ['providers.delete', () => kernel.providers.delete('missing-gw')],
-    ['credentials.set', () => kernel.credentials.set('late-provider', 'sk-late')],
-    ['credentials.delete', () => kernel.credentials.delete('missing-provider')],
+    ['providers.save', () => k.providers.save([gw])],
+    ['providers.delete', () => k.providers.delete('missing-gw')],
+    ['credentials.set', () => k.credentials.set('late-provider', 'sk-late')],
+    ['credentials.delete', () => k.credentials.delete('missing-provider')],
     ['pluginSecrets.setPluginSecret', () => secrets.setPluginSecret('test:plugin', 'k', 'v')],
     ['pluginSecrets.deletePluginSecret', () => secrets.deletePluginSecret('test:plugin', 'k')],
     ['pluginSecrets.deletePluginSecrets', () => secrets.deletePluginSecrets('test:plugin')],
-    ['profiles.ensureDefault', () => kernel.profiles.ensureDefault()],
-    ['profiles.save', () => kernel.profiles.save({ id: 'late-role', name: 'Late' })],
-    ['templates.save', () => kernel.templates.save('late', { label: 'Late', prompt: 'p' })],
-    ['skills.saveCustomSkill', () => kernel.skills.saveCustomSkill('late-skill', { skillMd: '---\nname: late\n---\nbody\n' })],
-    ['skills.deleteCustomSkill', () => kernel.skills.deleteCustomSkill('late-skill')],
-    ['skills.ensureSkill', () =>
-      kernel.skills.ensureSkill({
-        id: 'late-managed',
-        skillMd: '---\nname: late-managed\nmanagedByPlugin: test:plugin\n---\nbody\n',
-        references: { 'guide.md': '# guide\n' },
-      })],
-    ['skills.reconcileManagedOwners', () => kernel.skills.reconcileManagedOwners(['test:plugin'])],
+    ['profiles.ensureDefault', () => k.profiles.ensureDefault()],
+    ['profiles.save', () => k.profiles.save({ id: 'late-role', name: 'Late' })],
+    ['templates.save', () => k.templates.save('late', { label: 'Late', prompt: 'p' })],
+    ['skills.saveCustomSkill', () => k.skills.saveCustomSkill('late-skill', { skillMd: '---\nname: late\n---\nbody\n' })],
+    ['skills.deleteCustomSkill', () => k.skills.deleteCustomSkill('late-skill')],
+    ['skills.ensureSkill', () => k.skills.ensureSkill({ id: 'late-managed', skillMd: '---\nname: late-managed\nmanagedByPlugin: test:plugin\n---\nbody\n', references: { 'guide.md': '# guide\n' } })],
+    ['skills.reconcileManagedOwners', () => k.skills.reconcileManagedOwners(['test:plugin'])],
   ]
 }
 
-async function openTestRuntime(
-  dir: string,
-  options: { onDiagnostic?: (event: KernelDiagnosticEvent) => void; autoResume?: boolean } = {},
-) {
-  const { models, faux } = makeFauxModels()
-  platformServices = undefined
-  const runtime = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: (host) => {
-      platformServices = createPlatform(host)
-      return platformServices
-    },
-    dataDir: dir,
-    cwd: dir,
-    model: 'faux/faux-1',
-    models,
+async function openWithPlatform(t: CleanupRegistrar, options: { onDiagnostic?: (e: KernelDiagnosticEvent) => void; autoResume?: boolean } = {}) {
+  let platformServices!: PlatformServices
+  const ctx = await openTestRuntimeCtx(t, {
     externalSkillRoots: [],
-    ...(options.autoResume !== undefined ? { autoResume: options.autoResume } : {}),
-    ...(options.onDiagnostic !== undefined ? { onDiagnostic: options.onDiagnostic } : {}),
+    platform: (host) => (platformServices = createPlatform(host)),
+    ...options,
   })
-  return Object.assign(runtime, { __faux: faux })
+  return { kernel: ctx.runtime, dir: ctx.dir, faux: ctx.faux, platformServices }
 }
 
-async function makeToolDeps(dir: string): Promise<HelmxToolDeps> {
-  await ensureDataDir(dir)
-  const stash = new SecretStash()
-  const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
-  return {
-    envFabric: createEnvFabric({}).execution,
-    dataDir: dir,
-    defaultCwd: dir,
-    hubUrl: 'http://127.0.0.1:3202',
-    redact: (t) => stash.redact(t),
-    artifacts,
+function gateNextResponse(t: CleanupRegistrar, faux: FauxHandle, replyText: string) {
+  const started = deferred<void>()
+  const gate = deferred<void>()
+  t.onTestFinished(() => gate.resolve())
+  faux.setResponses([async () => { started.resolve(); await gate.promise; return fauxAssistantMessage(replyText) }])
+  return { started: started.promise, release: () => gate.resolve() }
+}
+
+function breakStorageCommit(kernel: KernelRuntime, message: string): void {
+  const internals = kernel as unknown as { database: { storage: { commit: (...args: unknown[]) => Promise<unknown> } } }
+  internals.database.storage.commit = async () => { throw new Error(message) }
+}
+
+async function assertGuardedWritesRejected(
+  k: KernelRuntime,
+  dir: string,
+  secrets: PluginSecretStore,
+  check: (err: unknown) => boolean,
+  label: string,
+  extraAsync: Array<() => Promise<unknown>>,
+): Promise<void> {
+  assert.throws(() => k.ownership.markOwnership(1, 'helmx'), check)
+  assert.throws(() => k.asks.cancelAsk('missing'), check)
+  const asyncOps: Array<() => Promise<unknown>> = [
+    () => k.conversations.createConversation({}),
+    () => k.asks.createAsk({ conversationId: 1, title: 't', fields: [{ name: 'f', label: 'f', type: 'text' }] }),
+    () => k.asks.answerAsk('missing', {}),
+    () => k.triggers.dispatchTrigger({ id: 'e1', source: 's', text: 'hi', createdAt: Date.now() }),
+    () => k.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'hi' }),
+    () => k.nodes.issueNodeToken('node-a'),
+    () => k.models.setDefaultModel('faux/m'),
+    () => k.models.setDisabledModels('faux', ['m']),
+    () => k.profiles.save({ id: `${label}-role`, name: label }),
+    () => k.artifacts.ensureConversationDir(1),
+    ...extraAsync,
+  ]
+  for (const fn of asyncOps) await assert.rejects(fn, check)
+  for (const [entry, write] of platformWriteEntries(k, secrets)) {
+    await assertRejectedWriteLeavesDirUnchanged(dir, write, check, `${label} ${entry}`)
   }
 }
 
 describe('tool layer Chord Context passthrough and structuredOutputSchema coverage', () => {
-  it('read / write / edit / bash and resolveToolTarget pass current execution context through to api.agent', async () => {
-    const dir = join(root, 'tools-ctx')
-    const deps = await makeToolDeps(dir)
+  it('read / write / edit / bash and resolveToolTarget pass execution context through to api.agent', async (t) => {
+    const dir = useTempDir(t, 'helmx-tools-ctx-')
+    const deps = await makeTestToolDeps(dir)
     const samplePath = join(dir, 'sample.txt')
     writeFileSync(samplePath, 'hello world\n', 'utf8')
 
     const TRACE_KEY = createContextKey<string>('test.traceId')
-    const ac = new AbortController()
-    const customCtx = withAbortSignal(
-      ac.signal,
-      withContextValue(TRACE_KEY, 'trace-123', BACKGROUND_CONTEXT),
-    )
+    const customCtx = withAbortSignal(new AbortController().signal, withContextValue(TRACE_KEY, 'trace-123', BACKGROUND_CONTEXT))
+    const seen: Context[] = []
+    const api = { conversationId: 1 as never, callId: 'call-1', async agent(ctx: Context) { seen.push(ctx); return { cwd: dir } as never } } as unknown as ToolExecutionApi
+    const [readTool, writeTool, editTool, bashTool] = [createReadTool(deps), createWriteTool(deps), createEditTool(deps), createBashTool(deps)]
+    for (const tool of [readTool, writeTool, editTool, bashTool]) assert.ok(tool.structuredOutputSchema)
 
-    const seenContexts: Context[] = []
-    const api = {
-      conversationId: 1 as never,
-      callId: 'call-1',
-      async agent(ctx: Context) {
-        seenContexts.push(ctx)
-        return { cwd: dir } as never
-      },
-    } as unknown as ToolExecutionApi
+    assert.ok(!('error' in (await resolveToolTarget(deps, api, customCtx))))
+    assert.strictEqual(seen.at(-1), customCtx)
+    assert.equal(seen.at(-1)?.value(TRACE_KEY), 'trace-123')
+    assert.ok(!('error' in (await resolveToolTarget(deps, api))))
+    assert.strictEqual(seen.at(-1), BACKGROUND_CONTEXT)
 
-    const readTool = createReadTool(deps)
-    const writeTool = createWriteTool(deps)
-    const editTool = createEditTool(deps)
-    const bashTool = createBashTool(deps)
-
-    assert.ok(readTool.structuredOutputSchema)
-    assert.ok(writeTool.structuredOutputSchema)
-    assert.ok(editTool.structuredOutputSchema)
-    assert.ok(bashTool.structuredOutputSchema)
-
-    const targetWithCtx = await resolveToolTarget(deps, api, customCtx)
-    assert.ok(!('error' in targetWithCtx))
-    assert.strictEqual(seenContexts.at(-1), customCtx)
-    assert.equal(seenContexts.at(-1)?.value(TRACE_KEY), 'trace-123')
-
-    const targetDefault = await resolveToolTarget(deps, api)
-    assert.ok(!('error' in targetDefault))
-    assert.strictEqual(seenContexts.at(-1), BACKGROUND_CONTEXT)
-
-    const readRes = await readTool.execute({ path: samplePath }, api, customCtx)
-    assert.equal(readRes.isError, undefined)
-    assert.strictEqual(seenContexts.at(-1), customCtx)
-
-    const writeRes = await writeTool.execute({ path: join(dir, 'out.txt'), content: 'alpha\n' }, api, customCtx)
-    assert.equal(writeRes.isError, undefined)
-    assert.strictEqual(seenContexts.at(-1), customCtx)
-
-    const editRes = await editTool.execute(
-      { path: join(dir, 'out.txt'), oldText: 'alpha', newText: 'beta' },
-      api,
-      customCtx,
-    )
-    assert.equal(editRes.isError, undefined)
-    assert.strictEqual(seenContexts.at(-1), customCtx)
-
-    const bashRes = await bashTool.execute({ command: 'echo ok' }, api, customCtx)
-    assert.equal(bashRes.isError, false)
-    assert.strictEqual(seenContexts.at(-1), customCtx)
+    const calls: Array<[Promise<{ isError?: boolean }>, boolean | undefined]> = [
+      [readTool.execute({ path: samplePath }, api, customCtx), undefined],
+      [writeTool.execute({ path: join(dir, 'out.txt'), content: 'alpha\n' }, api, customCtx), undefined],
+      [editTool.execute({ path: join(dir, 'out.txt'), oldText: 'alpha', newText: 'beta' }, api, customCtx), undefined],
+      [bashTool.execute({ command: 'echo ok' }, api, customCtx), false],
+    ]
+    for (const [resP, expectedIsError] of calls) {
+      assert.equal((await resP).isError, expectedIsError)
+      assert.strictEqual(seen.at(-1), customCtx)
+    }
   })
 })
 
 describe('waitForInput and HTTP ?wait=1 AbortSignal passthrough', () => {
-  it('waitForInput unblocks immediately with aborted error when signal aborts, without cancelling background durable turn', async () => {
-    const dir = join(root, 'wait-abort-direct')
-    const kernel = await openTestRuntime(dir)
-    try {
-      let releaseTurn!: () => void
-      const turnGate = new Promise<void>((resolve) => {
-        releaseTurn = resolve
-      })
-      let turnStarted!: () => void
-      const startedGate = new Promise<void>((resolve) => {
-        turnStarted = resolve
-      })
+  it('waitForInput unblocks immediately on abort without cancelling background durable turn', async (t) => {
+    const { kernel, faux } = await openWithPlatform(t)
+    const turn = gateNextResponse(t, faux, 'background turn completed')
+    const { submissionId } = await kernel.conversations.submitInput(1, 'slow turn')
+    await turn.started
 
-      kernel.__faux.setResponses([
-        async () => {
-          turnStarted()
-          await turnGate
-          return fauxAssistantMessage('background turn completed')
-        },
-      ])
+    const ac = new AbortController()
+    const waitP = kernel.conversations.waitForInput(1, submissionId, ac.signal)
+    const t0 = Date.now()
+    ac.abort()
+    await assertRejectsCode(() => waitP, 'aborted', 499)
+    assert.ok(Date.now() - t0 < 2_000)
+    await assertRejectsCode(() => kernel.conversations.waitForInput(1, submissionId, ac.signal), 'aborted', 499)
 
-      const { submissionId } = await kernel.conversations.submitInput(1, 'slow turn')
-      await startedGate
-
-      const controller = new AbortController()
-      const waitPromise = kernel.conversations.waitForInput(1, submissionId, controller.signal)
-      const t0 = Date.now()
-      controller.abort()
-      await assert.rejects(
-        () => waitPromise,
-        (err: unknown) => err instanceof HelmxError && err.code === 'aborted' && err.status === 499,
-      )
-      assert.ok(Date.now() - t0 < 2_000, 'aborting waitForInput must unblock immediately')
-
-      // Pre-aborted signal fails fast immediately
-      await assert.rejects(
-        () => kernel.conversations.waitForInput(1, submissionId, controller.signal),
-        (err: unknown) => err instanceof HelmxError && err.code === 'aborted' && err.status === 499,
-      )
-
-      // Release latch: background durable turn was not cancelled, finishes cleanly, and re-awaiting receives full result
-      releaseTurn()
-      const finalResult = await kernel.conversations.waitForInput(1, submissionId)
-      assert.equal(finalResult.text, 'background turn completed')
-    } finally {
-      await kernel.close()
-    }
+    turn.release()
+    assert.equal((await kernel.conversations.waitForInput(1, submissionId)).text, 'background turn completed')
   })
 
-  it('POST /api/conversations/:id/input?wait=1 client disconnect immediately unblocks server wait while background turn completes', async () => {
-    const dir = join(root, 'wait-abort-http')
-    const kernel = await openTestRuntime(dir)
+  it('POST /api/conversations/:id/input?wait=1 client disconnect unblocks server wait while background turn completes', async (t) => {
+    const { kernel, faux } = await openWithPlatform(t)
     const hub = await startHub({ kernel, port: 0 })
-    try {
-      const { token } = await kernel.auth.setup('secret-passphrase-123')
-      let releaseTurn!: () => void
-      const turnGate = new Promise<void>((resolve) => {
-        releaseTurn = resolve
-      })
-      let turnStarted!: () => void
-      const startedGate = new Promise<void>((resolve) => {
-        turnStarted = resolve
-      })
+    t.onTestFinished(() => hub.close())
 
-      // Observe when server waitForInput enters and unblocks on client disconnect (without altering real behavior)
-      let waitEntered!: () => void
-      const waitEnteredGate = new Promise<void>((resolve) => {
-        waitEntered = resolve
-      })
-      let waitSettledAt: number | undefined
-      let waitError: unknown
-      const origWaitForInput = kernel.conversations.waitForInput.bind(kernel.conversations)
-      kernel.conversations.waitForInput = async (id, submissionId, signal) => {
-        waitEntered()
-        try {
-          return await origWaitForInput(id, submissionId, signal)
-        } catch (err) {
-          waitError = err
-          throw err
-        } finally {
-          waitSettledAt = Date.now()
-        }
-      }
-
-      kernel.__faux.setResponses([
-        async () => {
-          turnStarted()
-          await turnGate
-          return fauxAssistantMessage('background turn completed after HTTP disconnect')
-        },
-      ])
-
-      const url = new URL(`${hub.url}/api/conversations/1/input?wait=1`)
-      const body = JSON.stringify({ text: 'trigger wait then disconnect' })
-
-      const req = http.request(
-        {
-          hostname: url.hostname,
-          port: Number(url.port),
-          path: url.pathname + url.search,
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${token}`,
-            'content-type': 'application/json',
-            'content-length': String(Buffer.byteLength(body)),
-          },
-        },
-        (res) => {
-          assert.fail(`must not receive HTTP response before client disconnect (status=${res.statusCode})`)
-        },
-      )
-      req.on('error', () => {
-        // Ignore ECONNRESET triggered by deliberate client destroy
-      })
-      req.write(body)
-      req.end()
-
-      await Promise.all([startedGate, waitEnteredGate])
-      assert.equal(waitSettledAt, undefined, 'server waitForInput should remain suspended prior to disconnect')
-
-      req.destroy()
-      for (let i = 0; i < 40 && waitSettledAt === undefined; i += 1) {
-        await new Promise((r) => setTimeout(r, 15))
-      }
-      assert.ok(waitSettledAt !== undefined, 'client disconnect must unblock server waitForInput immediately')
-      assert.ok(
-        waitError instanceof HelmxError && waitError.code === 'aborted' && waitError.status === 499,
-        `server side should reject with aborted 499 (got ${String(waitError)})`,
-      )
-
-      // Release background turn; verify durable turn continued and persisted cleanly
-      releaseTurn()
-      await kernel.conversations.waitForIdle(1)
-      const detail = await kernel.conversations.getConversationDetail(1)
-      const lastEntry = detail.entries.find((e) => e.kind === 'pi.assistant')
-      assert.ok(lastEntry, 'client disconnect must not cancel background durable turn')
-      assert.equal(await kernel.conversations.getLastAssistantText(1), 'background turn completed after HTTP disconnect')
-    } finally {
-      await hub.close()
-      await kernel.close()
+    const { token } = await kernel.auth.setup('secret-passphrase-123')
+    const turn = gateNextResponse(t, faux, 'background turn completed after HTTP disconnect')
+    const waitEntered = deferred<void>()
+    let waitSettledAt: number | undefined
+    let waitError: unknown
+    const origWait = kernel.conversations.waitForInput.bind(kernel.conversations)
+    kernel.conversations.waitForInput = async (id, sid, signal) => {
+      waitEntered.resolve()
+      try { return await origWait(id, sid, signal) } catch (err) { waitError = err; throw err } finally { waitSettledAt = Date.now() }
     }
+
+    const url = new URL(`${hub.url}/api/conversations/1/input?wait=1`)
+    const body = JSON.stringify({ text: 'trigger wait then disconnect' })
+    const req = http.request(
+      { hostname: url.hostname, port: Number(url.port), path: url.pathname + url.search, method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) } },
+      (res) => { assert.fail(`must not receive HTTP response before disconnect (status=${res.statusCode})`) },
+    )
+    req.on('error', () => {})
+    req.end(body)
+
+    await Promise.all([turn.started, waitEntered.promise])
+    assert.equal(waitSettledAt, undefined)
+    req.destroy()
+    await waitFor(() => waitSettledAt !== undefined, 3_000)
+    assert.ok(waitError instanceof HelmxError && waitError.code === 'aborted' && waitError.status === 499)
+
+    turn.release()
+    await kernel.conversations.waitForIdle(1)
+    assert.ok((await kernel.conversations.getConversationDetail(1)).entries.some((e) => e.kind === 'pi.assistant'))
+    assert.equal(await kernel.conversations.getLastAssistantText(1), 'background turn completed after HTTP disconnect')
   })
 })
 
 describe('harness.closed, HelmxStore fatal storage circuit breaker, and DiagnosticSink', () => {
-  it('normal close() does not set fatalError or emit fault diagnostics', async () => {
-    const dir = join(root, 'normal-close')
+  it('normal close() leaves fatalError undefined, emits zero diagnostics/notifications, and rejects all writes', async (t) => {
     const diagnostics: KernelDiagnosticEvent[] = []
-    const kernel = await openTestRuntime(dir, { onDiagnostic: (e) => diagnostics.push(e) })
     const notifications: HelmxEventFrame[] = []
-    kernel.events.subscribe((f) => {
-      if (f.event.type === 'notification') notifications.push(f)
-    })
+    const { kernel, dir, platformServices } = await openWithPlatform(t, { onDiagnostic: (e) => diagnostics.push(e) })
+    kernel.events.subscribe((f) => { if (f.event.type === 'notification') notifications.push(f) })
 
     await kernel.close()
-    assert.equal(kernel.fatalError, undefined)
-    assert.equal(diagnostics.length, 0)
-    assert.equal(notifications.length, 0)
-
-    const isClosedErr = (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed'
-    assert.throws(() => kernel.ownership.markOwnership(1, 'helmx'), isClosedErr)
-    assert.throws(() => kernel.asks.cancelAsk('missing'), isClosedErr)
-    await assert.rejects(() => kernel.conversations.createConversation({}), isClosedErr)
-    await assert.rejects(() => kernel.asks.createAsk({ conversationId: 1, title: 't', fields: [{ name: 'f', label: 'f', type: 'text' }] }), isClosedErr)
-    await assert.rejects(() => kernel.asks.answerAsk('missing', {}), isClosedErr)
-    await assert.rejects(() => kernel.triggers.dispatchTrigger({ id: 'e1', source: 's', text: 'hi', createdAt: Date.now() }), isClosedErr)
-    await assert.rejects(() => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'hi' }), isClosedErr)
-    await assert.rejects(() => kernel.nodes.issueNodeToken('node-a'), isClosedErr)
-    await assert.rejects(() => kernel.nodes.removeNode('node-a'), isClosedErr)
-    await assert.rejects(() => kernel.models.setDefaultModel('faux/m'), isClosedErr)
-    await assert.rejects(() => kernel.models.setModelThinkingDefault('faux/m', 'low'), isClosedErr)
-    await assert.rejects(() => kernel.models.setDisabledModels('faux', ['m']), isClosedErr)
-    await assert.rejects(() => kernel.models.reloadModels(), isClosedErr)
-    await assert.rejects(() => kernel.profiles.save({ id: 'closed-role', name: 'closed' }), isClosedErr)
-    await assert.rejects(() => kernel.profiles.delete('closed-role'), isClosedErr)
-    for (const [entry, write] of platformWriteEntries(kernel, platformServices!.pluginSecrets)) {
-      await assertRejectedWriteLeavesDirUnchanged(dir, write, isClosedErr, `closed ${entry}`)
-    }
-    await assert.rejects(() => kernel.artifacts.ensureConversationDir(1), isClosedErr)
-    await assert.rejects(() => kernel.artifacts.deleteConversation(1), isClosedErr)
+    assert.deepEqual([kernel.fatalError, diagnostics.length, notifications.length], [undefined, 0, 0])
+    const isClosed = (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed'
+    await assertGuardedWritesRejected(kernel, dir, platformServices.pluginSecrets, isClosed, 'closed', [
+      () => kernel.nodes.removeNode('node-a'),
+      () => kernel.models.setModelThinkingDefault('faux/m', 'low'),
+      () => kernel.models.reloadModels(),
+      () => kernel.profiles.delete('closed-role'),
+      () => kernel.artifacts.deleteConversation(1),
+    ])
   })
 
-  it('harness.closed ending in failure records fatalError, reports redacted diagnostics, publishes error notification, and rejects subsequent writes', async () => {
-    const dir = join(root, 'harness-failed')
+  it('harness.closed failure records redacted fatalError, emits diagnostic & notification, and rejects all writes', async (t) => {
     const diagnostics: KernelDiagnosticEvent[] = []
-    const kernel = await openTestRuntime(dir, { onDiagnostic: (e) => diagnostics.push(e) })
     const notifications: HelmxEventFrame[] = []
-    kernel.events.subscribe((f) => {
-      if (f.event.type === 'notification') notifications.push(f)
-    })
+    const { kernel, dir, platformServices } = await openWithPlatform(t, { onDiagnostic: (e) => diagnostics.push(e) })
+    kernel.events.subscribe((f) => { if (f.event.type === 'notification') notifications.push(f) })
 
     const secret = 'sk-harness-secret-leak-999'
     kernel.stash.addRedaction(secret)
+    breakStorageCommit(kernel, `sqlite write failed: ${secret}`)
+    await assert.rejects(() => kernel.conversations.createConversation({}))
+    await waitFor(() => kernel.fatalError !== undefined, 3_000)
 
-    // Break only Harness underlying storage.commit (leave HelmxStore writable to test live EventHub notification)
-    const internals = kernel as unknown as {
-      database: { storage: { commit: (...args: unknown[]) => Promise<unknown> } }
-    }
-    internals.database.storage.commit = async () => {
-      throw new Error(`sqlite write failed: ${secret}`)
-    }
+    assert.ok(kernel.fatalError instanceof HelmxError && !kernel.fatalError.message.includes(secret) && kernel.fatalError.message.includes('[REDACTED]'))
+    const diag = diagnostics.find((d) => d.source === 'harness')
+    assert.ok(diag && diag.level === 'error' && !diag.message.includes(secret) && !(diag.error ?? '').includes(secret))
+    const note = notifications.at(-1)?.event as { level: string; body?: string } | undefined
+    assert.ok(note && note.level === 'error' && !(note.body ?? '').includes(secret))
 
-    try {
-      await assert.rejects(() => kernel.conversations.createConversation({}))
-      // Wait for harness.closed microtask/shutdown pipeline to settle
-      for (let i = 0; i < 40 && kernel.fatalError === undefined; i += 1) {
-        await new Promise((r) => setTimeout(r, 15))
-      }
-
-      assert.ok(kernel.fatalError instanceof HelmxError, 'should record readonly fatalError')
-      assert.ok(!kernel.fatalError.message.includes(secret), 'fatalError must be redacted')
-      assert.ok(kernel.fatalError.message.includes('[REDACTED]'))
-
-      const harnessDiag = diagnostics.find((d) => d.source === 'harness')
-      assert.ok(harnessDiag, 'should emit harness fault on diagnostic channel')
-      assert.equal(harnessDiag.level, 'error')
-      assert.ok(!harnessDiag.message.includes(secret))
-      assert.ok(!(harnessDiag.error ?? '').includes(secret), 'diagnostic error must be redacted')
-
-      assert.ok(notifications.length >= 1, 'harness fault should publish error notification via EventHub')
-      const lastNote = notifications.at(-1)!.event as { type: 'notification'; level: string; body?: string }
-      assert.equal(lastNote.level, 'error')
-      assert.ok(!(lastNote.body ?? '').includes(secret), 'notification body must be redacted')
-
-      // Subsequent write/mutation requests must reject explicitly rather than pretending health
-      await assert.rejects(
-        () => kernel.conversations.submitInput(1, 'write request should reject'),
-        (err: unknown) => err === kernel.fatalError,
-      )
-      await assert.rejects(
-        () => kernel.conversations.createConversation({}),
-        (err: unknown) => err === kernel.fatalError,
-      )
-      await assert.rejects(
-        () => kernel.conversations.updateConversation(1, { title: 'must fail' }),
-        (err: unknown) => err === kernel.fatalError,
-      )
-      await assert.rejects(
-        () => kernel.conversations.resetConversation(1),
-        (err: unknown) => err === kernel.fatalError,
-      )
-      const isFatalErr = (err: unknown) => err === kernel.fatalError
-      assert.throws(() => kernel.ownership.markOwnership(1, 'helmx'), isFatalErr)
-      assert.throws(() => kernel.asks.cancelAsk('missing'), isFatalErr)
-      await assert.rejects(() => kernel.asks.createAsk({ conversationId: 1, title: 't', fields: [{ name: 'f', label: 'f', type: 'text' }] }), isFatalErr)
-      await assert.rejects(() => kernel.asks.answerAsk('missing', {}), isFatalErr)
-      await assert.rejects(() => kernel.triggers.dispatchTrigger({ id: 'e1', source: 's', text: 'hi', createdAt: Date.now() }), isFatalErr)
-      await assert.rejects(() => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'hi' }), isFatalErr)
-      await assert.rejects(() => kernel.nodes.issueNodeToken('node-a'), isFatalErr)
-      await assert.rejects(() => kernel.models.setDefaultModel('faux/m'), isFatalErr)
-      await assert.rejects(() => kernel.models.setDisabledModels('faux', ['m']), isFatalErr)
-      await assert.rejects(() => kernel.profiles.save({ id: 'fatal-role', name: 'fatal' }), isFatalErr)
-      // Platform catalog/gateway/credential/plugin-secret/default-bootstrap writes share the same fatal
-      // guard; each entry is proven on its own with a before/after byte snapshot of the data directory.
-      const secrets = platformServices!.pluginSecrets
-      for (const [entry, write] of platformWriteEntries(kernel, secrets)) {
-        await assertRejectedWriteLeavesDirUnchanged(dir, write, isFatalErr, `fatal ${entry}`)
-      }
-      await assert.rejects(() => kernel.artifacts.ensureConversationDir(1), isFatalErr)
-    } finally {
-      await kernel.close()
-    }
+    await assertGuardedWritesRejected(kernel, dir, platformServices.pluginSecrets, (e) => e === kernel.fatalError, 'fatal', [
+      () => kernel.conversations.submitInput(1, 'write request should reject'),
+      () => kernel.conversations.updateConversation(1, { title: 'must fail' }),
+      () => kernel.conversations.resetConversation(1),
+    ])
   })
 
-  it('fatal race: a platform write that passed the pre-check while queued behind the file lock re-checks the guard under the lock and never lands after a fatal storage fault', async () => {
-    const dir = join(root, 'harness-fatal-race')
-    const kernel = await openTestRuntime(dir, {})
-    try {
-      // Hold the credentials.json in-process lock from the test: the queued write cannot reach disk until released.
-      const lockHeld = deferred<void>()
-      const release = deferred<void>()
-      const holding = withFileLock(join(dir, 'credentials.json'), async () => {
-        lockHeld.resolve()
-        await release.promise
-      })
-      await lockHeld.promise
-      const pending = kernel.credentials.set('raced-provider', 'sk-raced')
-      // Turn the kernel fatal while the write is still waiting for the lock (same harness storage fault as above).
-      const internals = kernel as unknown as {
-        database: { storage: { commit: (...args: unknown[]) => Promise<unknown> } }
-      }
-      internals.database.storage.commit = async () => {
-        throw new Error('sqlite write failed (fatal race)')
-      }
-      await assert.rejects(() => kernel.conversations.createConversation({}))
-      for (let i = 0; i < 40 && kernel.fatalError === undefined; i += 1) {
-        await new Promise((r) => setTimeout(r, 15))
-      }
-      assert.ok(kernel.fatalError instanceof HelmxError, 'kernel must be in the fatal state before the lock is released')
-      const before = await snapshotPlatformFiles(dir)
-      release.resolve()
-      await holding
-      await assert.rejects(pending, (err: unknown) => err === kernel.fatalError, 'the under-lock re-check must surface the fatal error')
-      assert.deepEqual(await snapshotPlatformFiles(dir), before, 'a write queued before the fatal fault must not land on disk')
-      assert.equal(existsSync(join(dir, 'credentials.json')), false)
-    } finally {
-      await kernel.close()
-    }
+  it('fatal race: queued platform write re-checks fatal guard under file lock and never lands on disk', async (t) => {
+    const { kernel, dir } = await openWithPlatform(t)
+    const lockHeld = deferred<void>()
+    const release = deferred<void>()
+    t.onTestFinished(() => release.resolve())
+    const holding = withFileLock(join(dir, 'credentials.json'), async () => { lockHeld.resolve(); await release.promise })
+    await lockHeld.promise
+
+    const pending = kernel.credentials.set('raced-provider', 'sk-raced')
+    breakStorageCommit(kernel, 'sqlite write failed (fatal race)')
+    await assert.rejects(() => kernel.conversations.createConversation({}))
+    await waitFor(() => kernel.fatalError !== undefined, 3_000)
+
+    const before = await snapshotPlatformFiles(dir)
+    release.resolve()
+    await holding
+    await assert.rejects(pending, (err: unknown) => err === kernel.fatalError)
+    assert.deepEqual(await snapshotPlatformFiles(dir), before)
+    assert.equal(existsSync(join(dir, 'credentials.json')), false)
   })
 
-  it('HelmxStore instance-scoped onError isolates multiple KernelRuntime instances and routes diagnostics and internal notifications', async () => {
-    const dirA = join(root, 'multi-a')
-    const dirB = join(root, 'multi-b')
+  it('HelmxStore instance-scoped onError isolates runtimes and routes diagnostics & internal notifications', async (t) => {
     const diagA: KernelDiagnosticEvent[] = []
     const diagB: KernelDiagnosticEvent[] = []
-    const kernelA = await openTestRuntime(dirA, { onDiagnostic: (e) => diagA.push(e) })
-    const kernelB = await openTestRuntime(dirB, { onDiagnostic: (e) => diagB.push(e) })
+    const { kernel: kernelA } = await openWithPlatform(t, { onDiagnostic: (e) => diagA.push(e) })
+    const { kernel: kernelB } = await openWithPlatform(t, { onDiagnostic: (e) => diagB.push(e) })
 
     const secretA = 'sk-store-secret-aaa'
     kernelA.stash.addRedaction(secretA)
-
     const hostNotesA: unknown[] = []
     const hostNotesB: unknown[] = []
-    kernelA.onEvent('notification', (p) => {
-      hostNotesA.push(p)
-    })
-    kernelB.onEvent('notification', (p) => {
-      hostNotesB.push(p)
-    })
+    kernelA.onEvent('notification', (p) => { hostNotesA.push(p) })
+    kernelB.onEvent('notification', (p) => { hostNotesB.push(p) })
 
-    // Inject SQL write failure strictly into kernelA's HelmxStore
-    const internalsA = kernelA as unknown as {
-      database: { db: { run: (sql: string, ...params: unknown[]) => Promise<unknown> } }
-    }
-    const origRun = internalsA.database.db.run.bind(internalsA.database.db)
-    internalsA.database.db.run = (sql: string, ...params: unknown[]) => {
-      if (sql.includes('INSERT INTO helmx_plugin_docs')) {
-        return Promise.reject(new Error(`injected store write failure: ${secretA}`))
-      }
-      return origRun(sql, ...params)
-    }
+    const dbA = (kernelA as unknown as { database: { db: { run: (sql: string, ...p: unknown[]) => Promise<unknown> } } }).database.db
+    const origRun = dbA.run.bind(dbA)
+    dbA.run = (sql, ...p) => (sql.includes('INSERT INTO helmx_plugin_docs') ? Promise.reject(new Error(`injected store write failure: ${secretA}`)) : origRun(sql, ...p))
 
-    try {
-      kernelA.documentStore.set('pluginA:k', { ok: true })
-      await assert.rejects(
-        () => kernelA.documentStore.flush(),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_flush_failed',
-      )
+    kernelA.documentStore.set('pluginA:k', { ok: true })
+    await assertRejectsCode(() => kernelA.documentStore.flush(), 'store_flush_failed')
+    assert.ok(kernelA.fatalError instanceof HelmxError && !kernelA.fatalError.message.includes(secretA))
+    assert.equal(kernelB.fatalError, undefined)
+    assert.ok(diagA.some((d) => d.source === 'store' && !(d.error ?? '').includes(secretA)))
+    assert.equal(diagB.length, 0)
+    await waitFor(() => hostNotesA.length >= 1, 2_000)
+    assert.equal(hostNotesB.length, 0)
 
-      assert.ok(kernelA.fatalError instanceof HelmxError, 'kernelA should record fatalError')
-      assert.ok(!kernelA.fatalError.message.includes(secretA), 'fatalError must be redacted')
-      assert.equal(kernelB.fatalError, undefined, 'kernelB must stay isolated from kernelA faults')
-
-      const storeDiagA = diagA.find((d) => d.source === 'store')
-      assert.ok(storeDiagA, 'diagA should receive store diagnostic event')
-      assert.ok(!(storeDiagA.error ?? '').includes(secretA), 'diagA error must be redacted')
-      assert.equal(diagB.length, 0, 'diagB must receive zero events from kernelA fault')
-
-      // Internal host notification fallback delivers to kernelA without spilling to kernelB
-      await new Promise((r) => setTimeout(r, 20))
-      assert.ok(hostNotesA.length >= 1, 'kernelA internal listener should receive fault notification')
-      assert.equal(hostNotesB.length, 0, 'kernelB must receive zero fault notifications')
-
-      // kernelA rejects subsequent writes while kernelB keeps working cleanly
-      await assert.rejects(
-        () => kernelA.conversations.submitInput(1, 'should fail after breaker trip'),
-        (err: unknown) => err === kernelA.fatalError,
-      )
-      const convB = await kernelB.conversations.createConversation({ title: 'B healthy' })
-      assert.equal(convB.title, 'B healthy')
-    } finally {
-      await assert.rejects(
-        () => kernelA.close(),
-        (err: unknown) => err instanceof HelmxError && err.code === 'store_flush_failed',
-      )
-      await kernelB.close()
-    }
+    await assert.rejects(() => kernelA.conversations.submitInput(1, 'should fail'), (err: unknown) => err === kernelA.fatalError)
+    assert.equal((await kernelB.conversations.createConversation({ title: 'B healthy' })).title, 'B healthy')
+    await assertRejectsCode(() => kernelA.close(), 'store_flush_failed')
   })
 
-  it('DiagnosticSink auto-redacts, isolates throwing sinks, and safely formats null-prototype error objects', async () => {
+  it('DiagnosticSink redacts, isolates throwing sinks, handles null-proto errors, and funnels standalone/runtime faults', async (t) => {
     const captured: KernelDiagnosticEvent[] = []
     const stash = new SecretStash()
     stash.addRedaction('super-secret-value')
+    const emit = createDiagnosticEmitter({ sink: (e) => captured.push(e), redact: (s) => stash.redact(s) })
 
-    const emit = createDiagnosticEmitter({
-      sink: (event) => captured.push(event),
-      redact: (t) => stash.redact(t),
-    })
-
-    const nullProto = Object.create(null) as Record<string, unknown>
-    nullProto['x'] = 1
-    emit({
-      level: 'warn',
-      source: 'unit.test',
-      message: 'alert with super-secret-value',
-      error: new Error('boom super-secret-value'),
-      conversationId: 42,
-    })
-    emit({
-      source: 'unit.nullproto',
-      message: 'null-prototype error',
-      error: nullProto,
-    })
-
+    emit({ level: 'warn', source: 'unit.test', message: 'alert with super-secret-value', error: new Error('boom super-secret-value'), conversationId: 42 })
+    emit({ source: 'unit.nullproto', message: 'null-prototype error', error: Object.assign(Object.create(null) as Record<string, unknown>, { x: 1 }) })
     assert.equal(captured.length, 2)
-    assert.equal(captured[0]!.level, 'warn')
-    assert.equal(captured[0]!.conversationId, 42)
-    assert.ok(!captured[0]!.message.includes('super-secret-value'))
-    assert.ok(!(captured[0]!.error ?? '').includes('super-secret-value'))
-    assert.equal(captured[1]!.error, '[unprintable error]')
+    assert.deepEqual([captured[0]!.level, captured[0]!.conversationId, captured[1]!.error], ['warn', 42, '[unprintable error]'])
+    assert.ok(!captured[0]!.message.includes('super-secret-value') && !(captured[0]!.error ?? '').includes('super-secret-value'))
+    assert.doesNotThrow(() => createDiagnosticEmitter({ sink: () => { throw new Error('sink crashed') } })({ source: 'unit.throw', message: 'ok' }))
 
-    // Throwing sinks must not throw back to callers
-    const throwingEmit = createDiagnosticEmitter({
-      sink: () => {
-        throw new Error('sink crashed')
-      },
-    })
-    assert.doesNotThrow(() =>
-      throwingEmit({ source: 'unit.throw', message: 'should not propagate' }),
-    )
-
-    // Standalone HelmxStore with onDiagnostic routes through per-instance sink without hitting globals
-    const db = await openHelmxDatabase(join(root, 'standalone-store'))
+    const db = await openHelmxDatabase(useTempDir(t, 'helmx-standalone-store-'))
     const storeEvents: KernelDiagnosticEvent[] = []
-    const store = new HelmxStore(db, {
-      onDiagnostic: (e) => storeEvents.push(e),
-      redact: (t) => stash.redact(t),
-    })
+    const store = new HelmxStore(db, { onDiagnostic: (e) => storeEvents.push(e), redact: (s) => stash.redact(s) })
+    t.onTestFinished(async () => { await store.close().catch(() => {}); await db.close().catch(() => {}) })
     await store.load()
     const rawDb = (store as unknown as { db: { run: (sql: string, ...p: unknown[]) => Promise<void> } }).db
     const orig = rawDb.run.bind(rawDb)
-    rawDb.run = (sql: string, ...p: unknown[]) => {
-      if (sql.includes('helmx_plugin_docs')) {
-        return Promise.reject(new Error('standalone super-secret-value'))
-      }
-      return orig(sql, ...p)
-    }
+    rawDb.run = (sql, ...p) => (sql.includes('helmx_plugin_docs') ? Promise.reject(new Error('standalone super-secret-value')) : orig(sql, ...p))
     store.putPluginDoc('p', 'k', '{"a":1}')
     await assert.rejects(() => store.flushPublic(), HelmxError)
-    assert.equal(storeEvents.length, 1)
-    assert.equal(storeEvents[0]!.source, 'store')
-    assert.ok(!(storeEvents[0]!.error ?? '').includes('super-secret-value'))
-    await store.close()
-    await db.close()
-  })
+    assert.ok(storeEvents.length === 1 && storeEvents[0]!.source === 'store' && !(storeEvents[0]!.error ?? '').includes('super-secret-value'))
 
-  it('KernelRuntime internal async/listener/teardown errors funnel centrally into onDiagnostic', async () => {
-    const dir = join(root, 'runtime-diag')
-    const diagnostics: KernelDiagnosticEvent[] = []
-    const kernel = await openTestRuntime(dir, { onDiagnostic: (e) => diagnostics.push(e) })
-
+    const runtimeDiags: KernelDiagnosticEvent[] = []
+    const { kernel } = await openWithPlatform(t, { onDiagnostic: (e) => runtimeDiags.push(e) })
     const secret = 'sk-internal-listener-secret'
     kernel.stash.addRedaction(secret)
-
-    kernel.onEvent('custom.fail', () => {
-      throw new Error(`listener boom: ${secret}`)
-    })
+    kernel.onEvent('custom.fail', () => { throw new Error(`listener boom: ${secret}`) })
     await kernel.emitHostEvent('custom.fail', { ok: true }, { broadcast: false })
-    await new Promise((r) => setTimeout(r, 15))
-
-    const listenerDiag = diagnostics.find((d) => d.source === 'runtime.events')
-    assert.ok(listenerDiag, 'internal event listener fault should report via onDiagnostic')
-    assert.ok(!(listenerDiag.error ?? '').includes(secret), 'internal listener error must be redacted')
-
-    await kernel.close()
+    await waitFor(() => runtimeDiags.some((d) => d.source === 'runtime.events'), 2_000)
+    assert.ok(!(runtimeDiags.find((d) => d.source === 'runtime.events')!.error ?? '').includes(secret))
   })
 })

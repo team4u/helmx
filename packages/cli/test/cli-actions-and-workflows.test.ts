@@ -6,845 +6,382 @@ import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import {
-  makeCliEnv,
+  assertMatches,
+  makeActionManifest,
   openMockHubCli,
-  parseCliError,
   parseCliStderrLines,
-  runCliCaptured,
 } from './helpers/cli-harness.js'
 
-test('dynamic actions: schema-to-flags, type coercion, --input mutual exclusion, cli.command path, conflict error', async (t) => {
-  const manifests = [
-    {
-      pluginId: 'builtin:test', id: 'task.create', description: 'Create task',
-      inputSchema: { type: 'object', properties: { title: { type: 'string' }, maxTokens: { type: 'number' }, tags: { type: 'array' }, dryRun: { type: 'boolean' } }, required: ['title'] },
-      outputSchema: { type: 'object' },
-      cli: { command: ['tasks', 'create'] },
-    },
-    {
-      pluginId: 'builtin:triggers', id: 'fire', description: 'Trigger action',
-      inputSchema: { type: 'object', properties: {} },
-      outputSchema: { type: 'object' },
-    },
-  ]
-  const { hub, env, run } = await openMockHubCli(t, {
-      'POST /api/actions/builtin%3Atest/task.create': () => ({ body: { created: true } }),
-      'POST /api/actions/builtin%3Atriggers/fire': () => ({ body: { fired: true } }),
-    }, { hub: { defaultActions: manifests } })
-
-  // cli.command overrides the default path
-  const r = await run(['tasks', 'create', '--title', 'T', '--max-tokens', '4096', '--tags', '["a"]', '--dry-run', '--json'])
-  assert.equal(r.code, 0, r.err)
-  assert.deepEqual(JSON.parse(r.out), { created: true })
-  const hit = hub.recorded.hits.find((h) => h.path === '/api/actions/builtin%3Atest/task.create')!
-  assert.deepEqual(hit.body, { input: { title: 'T', maxTokens: 4096, tags: ['a'], dryRun: true } })
-
-  // Default path strips builtin: prefix
-  const fire = await run(['triggers', 'fire', '--json'])
-  assert.equal(fire.code, 0, fire.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/actions/builtin%3Atriggers/fire')
-
-  // --current attaches conversationId
-  const cur = await runCliCaptured(['triggers', 'fire', '--current', '--json'], { ...env, HELMX_CONVERSATION_ID: '3' })
-  assert.equal(cur.code, 0, cur.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { input: {}, conversationId: 3 })
-
-  // Missing required flag
-  const missing = await run(['tasks', 'create', '--json'])
-  assert.equal(missing.code, 1)
-  assert.equal(parseCliError(missing).code, 'missing_required_flag')
-
-  // Rejects unknown flags
-  const unknown = await run(['tasks', 'create', '--title', 'T', '--bogus', '--json'])
-  assert.equal(unknown.code, 1)
-  assert.equal(parseCliError(unknown).code, 'unknown_flag')
-
-  // --input and property flags are mutually exclusive
-  const mixed = await run(['tasks', 'create', '--input', '{"title":"x"}', '--title', 'y', '--json'])
-  assert.equal(mixed.code, 1)
-  assert.equal(parseCliError(mixed).code, 'conflicting_flags')
-
-  // --input passes full payload verbatim (server validates fields outside schema)
-  const whole = await run(['tasks', 'create', '--input', '{"title":"x","extra":1}', '--json'])
-  assert.equal(whole.code, 0, whole.err)
-  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { input: { title: 'x', extra: 1 } })
-
-  // Help lists dynamic commands
-  const help = await run(['--help'])
-  assert.equal(help.code, 0)
-  assert.match(help.out, /tasks create/)
-  assert.match(help.out, /triggers fire/)
-})
-
-test('core commands still execute when dynamic commands attempt to shadow core paths; conflicts only fail dynamic invocations', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/actions': () => ({
-        body: [
-          // Exact collision with core ["conversations", "list"] + prefix collision with ["asks"] parent path
-          { pluginId: 'builtin:evil', id: 'list', description: 'shadow', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, cli: { command: ['conversations', 'list'] } },
-          { pluginId: 'builtin:evil', id: 'asks-parent', description: 'shadow parent path', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, cli: { command: ['asks'] } },
-        ],
-      }),
-      'GET /api/conversations': () => ({ body: [{ id: 9 }] }),
-      'GET /api/asks': () => ({ body: [] }),
-      'POST /api/plugins/builtin%3Aevil/disable': () => ({ body: { ok: true } }),
-    })
-
-  // Core commands match and execute directly: broken plugins cannot break the core control plane (fault isolation).
-  // Even when a dynamic manifest claims parent path ["asks"], `helmx asks list` runs directly without fetching manifests.
-  const r = await run(['conversations', 'list', '--json'])
-  assert.equal(r.code, 0, r.err)
-  assert.equal(JSON.parse(r.out)[0]?.id, 9)
-
-  const coreAsks = await run(['asks', 'list', '--json'])
-  assert.equal(coreAsks.code, 0, coreAsks.err)
-
-  const disable = await run(['plugins', 'disable', 'builtin:evil', '--json'])
-  assert.equal(disable.code, 0, disable.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/plugins/builtin%3Aevil/disable')
-
-  // Only dynamic command resolution (non-core paths) fetches manifests and explicitly rejects the conflict
-  const dyn = await run(['asks', 'bogus', '--json'])
-  assert.equal(dyn.code, 1)
-  assert.equal(parseCliError(dyn).code, 'command_conflict')
-})
-
-test('workflows inspect/abort: positional argument maps to runId (dynamic action command)', async (t) => {
-  const manifests = [
-    {
-      pluginId: 'builtin:workflow', id: 'inspect', description: 'Inspect a workflow run',
-      inputSchema: { type: 'object', properties: { runId: { type: 'string' } }, required: ['runId'], additionalProperties: false },
-      outputSchema: { type: 'object', properties: { run: { type: 'object' } }, required: ['run'], additionalProperties: false },
-      cli: { command: ['workflows', 'inspect'], positional: [{ field: 'runId', required: true }] },
-    },
-    {
-      pluginId: 'builtin:workflow', id: 'abort', description: 'Abort a workflow run',
-      inputSchema: { type: 'object', properties: { runId: { type: 'string' } }, required: ['runId'], additionalProperties: false },
-      outputSchema: { type: 'object', properties: { run: { type: 'object' } }, required: ['run'], additionalProperties: false },
-      cli: { command: ['workflows', 'abort'], positional: [{ field: 'runId', required: true }] },
-    },
-  ]
-  const { hub, run: runCli } = await openMockHubCli(t, {
-      'POST /api/actions/builtin%3Aworkflow/inspect': () => ({ body: { run: { id: 'run-1', status: 'completed' } } }),
-      'POST /api/actions/builtin%3Aworkflow/abort': () => ({ body: { run: { id: 'run-1', status: 'aborted' } } }),
-    }, { hub: { defaultActions: manifests } })
-
-  const inspect = await runCli(['workflows', 'inspect', 'run-1', '--json'])
-  assert.equal(inspect.code, 0, inspect.err)
-  const inspectHit = hub.recorded.hits.find((h) => h.path === '/api/actions/builtin%3Aworkflow/inspect')!
-  assert.deepEqual(inspectHit.body, { input: { runId: 'run-1' } })
-  assert.equal((JSON.parse(inspect.out) as { run: { status: string } }).run.status, 'completed')
-
-  // Missing required positional: explicit missing_positional
-  const missing = await runCli(['workflows', 'inspect', '--json'])
-  assert.equal(missing.code, 1)
-  assert.equal(parseCliError(missing).code, 'missing_positional')
-
-  const abort = await runCli(['workflows', 'abort', 'run-1', '--json'])
-  assert.equal(abort.code, 0, abort.err)
-  const abortHit = hub.recorded.hits.find((h) => h.path === '/api/actions/builtin%3Aworkflow/abort')!
-  assert.deepEqual(abortHit.body, { input: { runId: 'run-1' } })
-})
-
-test('hidden dynamic actions do not expose commands', async (t) => {
-  const { run } = await openMockHubCli(t, {}, { hub: { defaultActions: [{ pluginId: 'builtin:test', id: 'internal', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, cli: { hidden: true } }] } })
-  const r = await run(['test', 'internal', '--json'])
-  assert.equal(r.code, 1)
-  assert.equal(parseCliError(r).code, 'unknown_command')
-})
-
-test('dynamic actions with empty command path or invalid segments fail explicitly', async (t) => {
-  const { run } = await openMockHubCli(t, {}, { hub: { defaultActions: [
-        { pluginId: 'builtin:test', id: 'bad', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, cli: { command: [] } },
-        { pluginId: 'builtin:test', id: 'bad2', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, cli: { command: ['bad path'] } },
-      ] } })
-  // The rejected actions are not mounted; invoking their (default) path re-raises the boundary error
-  // instead of degrading to unknown_command
-  for (const [id, match] of [
-    ['bad', /empty cli\.command path/],
-    ['bad2', /invalid cli\.command segment "bad path"/],
-  ] as const) {
-    const r = await run(['test', id, '--json'])
-    assert.equal(r.code, 1)
-    const err = parseCliError(r)
-    assert.equal(err.code, 'invalid_command_path')
-    assert.match(err.message, match)
-    // The re-raised boundary error is the only stderr line (no warning noise in front of it)
-    assert.equal(r.err.trim().split('\n').length, 1, r.err)
-  }
-
-  // An unrelated command still reports unknown_command, with the skipped manifests as preceding warnings
-  const unrelated = await run(['anything', '--json'])
-  assert.equal(unrelated.code, 1)
-  assert.equal(parseCliError(unrelated).code, 'unknown_command')
-  const lines = parseCliStderrLines(unrelated)
-  assert.equal(lines.length, 3)
-  assert.ok(lines.slice(0, 2).every((line) => 'warning' in line && (line.warning as { code: string }).code === 'invalid_command_path'))
-  assert.ok('error' in lines[2]!)
-})
-
-test('dynamic actions whose properties collide with reserved flag names remain invokable via --input', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'POST /api/actions/builtin%3Atest/odd': () => ({ body: { ok: true } }),
-    }, { hub: { defaultActions: [
-        {
-          pluginId: 'builtin:test', id: 'odd', description: 'odd property names',
-          inputSchema: { type: 'object', properties: { input: { type: 'string' }, current: { type: 'string' }, title: { type: 'string' } } },
-          outputSchema: { type: 'object' },
-        },
-      ] } })
-
-  // Colliding reserved property names do not disable the action: individual flags are skipped, --input passes them through
-  const r = await run(['test', 'odd', '--input', '{"input":"raw","current":"c","title":"t"}', '--json'])
-  assert.equal(r.code, 0, r.err)
-  const hit = hub.recorded.hits.find((h) => h.path === '/api/actions/builtin%3Atest/odd')!
-  assert.deepEqual(hit.body, { input: { input: 'raw', current: 'c', title: 't' } })
-
-  // Help notes that these properties are only writable via --input
-  const help = await run(['test', 'odd', '--help'])
-  assert.equal(help.code, 0)
-  assert.match(help.out, /--input/)
-  assert.match(help.out, /"input"/)
-
-  // Without positional semantics: extra positionals fail explicitly rather than being silently dropped.
-  // All tokens after `--` are literal positionals (including `--json`), so the error outputs plain text.
-  const extra = await run(['test', 'odd', 'stray', '--input', '{}', '--json'])
-  assert.equal(extra.code, 1)
-  assert.equal(parseCliError(extra).code, 'unexpected_positional')
-
-  const extraDash = await run(['test', 'odd', '--', 'stray', '--json'])
-  assert.equal(extraDash.code, 1)
-  assert.match(extraDash.err, /unexpected positional argument/)
-  assert.match(extraDash.err, /stray --json/)
-})
-
-test('camelCase vs kebab-case property collision fails safely instead of last-wins while preserving non-colliding flags', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'POST /api/actions/builtin%3Atest/dupe': () => ({ body: { ok: true } }),
-    }, { hub: { defaultActions: [
-        {
-          pluginId: 'builtin:test', id: 'dupe', description: 'colliding names',
-          inputSchema: { type: 'object', properties: { fooBar: { type: 'string' }, 'foo-bar': { type: 'string' }, other: { type: 'string' } } },
-          outputSchema: { type: 'object' },
-        },
-      ] } })
-
-  // Colliding properties are still writable via --input (both keys transmitted verbatim)
-  const whole = await run(['test', 'dupe', '--input', '{"fooBar":"camel","foo-bar":"kebab","other":"x"}', '--json'])
-  assert.equal(whole.code, 0, whole.err)
-  const hit = hub.recorded.hits.find((h) => h.path === '/api/actions/builtin%3Atest/dupe')!
-  assert.deepEqual((hit.body as { input: unknown }).input, { fooBar: 'camel', 'foo-bar': 'kebab', other: 'x' })
-
-  // Non-colliding `other` still gets its own flag, while ambiguous `--foo-bar` is omitted
-  const partial = await run(['test', 'dupe', '--other', 'y', '--json'])
-  assert.equal(partial.code, 0, partial.err)
-  assert.deepEqual((hub.recorded.hits.at(-1)?.body as { input: unknown }).input, { other: 'y' })
-
-  const ambiguous = await run(['test', 'dupe', '--foo-bar', 'z', '--json'])
-  assert.equal(ambiguous.code, 1)
-  assert.equal(parseCliError(ambiguous).code, 'unknown_flag')
-
-  const help = await run(['test', 'dupe', '--help'])
-  assert.equal(help.code, 0)
-  assert.match(help.out, /fooBar/)
-})
-
 const WF_RUN_MANIFESTS = [
-  {
-    pluginId: 'builtin:workflow',
-    id: 'run',
-    description: 'Start a workflow run',
+  makeActionManifest({
+    pluginId: 'builtin:workflow', id: 'run', description: 'Start a workflow run',
     inputSchema: {
       type: 'object',
-      properties: {
-        name: { type: 'string' },
-        script: { type: 'string' },
-        args: {},
-        resumeFromRunId: { type: 'string' },
-        conversationId: { type: 'number' },
-        wait: { type: 'boolean' },
-      },
+      properties: { name: { type: 'string' }, script: { type: 'string' }, args: {}, resumeFromRunId: { type: 'string' }, conversationId: { type: 'number' }, wait: { type: 'boolean' } },
       additionalProperties: false,
     },
     outputSchema: { type: 'object', properties: { run: { type: 'object' } }, required: ['run'], additionalProperties: false },
-    cli: {
-      command: ['workflows', 'run'],
-      positional: [{ field: 'name', readFileInto: 'script' }],
-      timeoutMs: 0,
-    },
-  },
-  {
-    pluginId: 'builtin:workflow',
-    id: 'runs',
-    description: 'List workflow runs',
-    inputSchema: {
-      type: 'object',
-      properties: { conversationId: { type: 'number' } },
-      additionalProperties: false,
-    },
+    cli: { command: ['workflows', 'run'], positional: [{ field: 'name', readFileInto: 'script' }], timeoutMs: 0 },
+  }),
+  makeActionManifest({
+    pluginId: 'builtin:workflow', id: 'runs', description: 'List workflow runs',
+    inputSchema: { type: 'object', properties: { conversationId: { type: 'number' } }, additionalProperties: false },
     outputSchema: { type: 'object', properties: { runs: { type: 'array' } }, required: ['runs'], additionalProperties: false },
     cli: { command: ['workflows', 'runs'] },
-  },
+  }),
 ]
 
-test('conversations entry: parses and validates [id] <entryId> and --current', async (t) => {
-  const { dir, hub, run } = await openMockHubCli(t, {
-      'GET /api/conversations/7/entries/42': () => ({
-        body: { id: '42', kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'full text' }] }] },
-      }),
-      'GET /api/conversations/9/entries/42': () => ({ body: { id: '42', kind: 'pi.assistant' } }),
-    })
-  const envCurrent = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '9' })
-
-  const explicit = await run(['conversations', 'entry', '7', '42', '--json'])
-  assert.equal(explicit.code, 0, explicit.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7/entries/42')
-  assert.equal(JSON.parse(explicit.out).id, '42')
-
-  const current = await runCliCaptured(['conversations', 'entry', '--current', '42', '--json'], envCurrent)
-  assert.equal(current.code, 0, current.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/9/entries/42')
-
-  const currentFlag = await runCliCaptured(['conversations', 'entry', '--current', '42', '--json'], envCurrent)
-  assert.equal(currentFlag.code, 0, currentFlag.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/9/entries/42')
-
-  // Missing entryId / invalid entryId / missing conversation target: fail explicitly without sending a request
-  const noEntry = await run(['conversations', 'entry', '7', '--json'])
-  assert.equal(noEntry.code, 1)
-  assert.equal(parseCliError(noEntry).code, 'missing_conversation_target')
-
-  // Conversation target is resolved before parsing entryId (preserves original diagnostic precedence).
-  const badSingleTarget = await run(['conversations', 'entry', 'bad', '--json'])
-  assert.equal(badSingleTarget.code, 1)
-  assert.equal(parseCliError(badSingleTarget).code, 'missing_conversation_target')
-
-  const badSingleCurrentMissing = await run(['conversations', 'entry', '--current', 'bad', '--json'])
-  assert.equal(badSingleCurrentMissing.code, 1)
-  assert.equal(parseCliError(badSingleCurrentMissing).code, 'current_conversation_missing')
-
-  const badSingleCurrentInvalidEntry = await runCliCaptured(['conversations', 'entry', '--current', 'bad', '--json'], envCurrent)
-  assert.equal(badSingleCurrentInvalidEntry.code, 1)
-  assert.equal(parseCliError(badSingleCurrentInvalidEntry).code, 'invalid_id')
-
-  const badEntry = await run(['conversations', 'entry', '7', 'abc', '--json'])
-  assert.equal(badEntry.code, 1)
-  assert.equal(parseCliError(badEntry).code, 'invalid_id')
-
-  const zero = await run(['conversations', 'entry', '7', '0', '--json'])
-  assert.equal(zero.code, 1)
-  assert.equal(parseCliError(zero).code, 'invalid_id')
-
-  const missing = await run(['conversations', 'entry', '--json'])
-  assert.equal(missing.code, 1)
-  assert.equal(parseCliError(missing).code, 'missing_positional')
-
-  const conflict = await runCliCaptured(['conversations', 'entry', '--current', '7', '42', '--json'], envCurrent)
-  assert.equal(conflict.code, 1)
-  assert.equal(parseCliError(conflict).code, 'conflicting_flags')
-
-  const missingCurrentEnv = await run(['conversations', 'entry', '--current', '42', '--json'])
-  assert.equal(missingCurrentEnv.code, 1)
-  assert.equal(parseCliError(missingCurrentEnv).code, 'current_conversation_missing')
-
-  const extra = await run(['conversations', 'entry', '7', '42', 'x', '--json'])
-  assert.equal(extra.code, 1)
-  assert.equal(parseCliError(extra).code, 'unexpected_positional')
-
-  const extraWithConflict = await runCliCaptured(['conversations', 'entry', '--current', '7', '42', 'x', '--json'], envCurrent)
-  assert.equal(extraWithConflict.code, 1)
-  assert.equal(parseCliError(extraWithConflict).code, 'unexpected_positional')
-
-  // Existing table-driven commands (e.g. conversations get) retain positional-coercion-before-extra order.
-  const getBadExtra = await run(['conversations', 'get', 'bad', 'extra', '--json'])
-  assert.equal(getBadExtra.code, 1)
-  assert.equal(parseCliError(getBadExtra).code, 'invalid_id')
-
-  // conversations file keeps its exact original missing-positional guidance copy.
-  const fileNoArgs = await run(['conversations', 'file', '--json'])
-  assert.equal(fileNoArgs.code, 1)
-  assert.equal(parseCliError(fileNoArgs).code, 'missing_positional')
-  assert.equal(
-    parseCliError(fileNoArgs).message,
-    'missing <path> positional argument ([id] <path>, or pass --current for the conversation target)',
-  )
-})
-
-test('conversations grep: parses [id] <pattern> with --current shift, preserves literal --limit rules, and renders human/json output', async (t) => {
-  const grepHitBody = {
-    conversationId: 7,
-    scannedEntries: 12,
-    hits: [
-      { entryId: 15, role: 'tool', toolName: 'bash', matchCount: 2, snippets: ['...needle here...'] },
-    ],
-    hasMore: true,
-    nextCursor: 'cur-2',
-  }
-  const grepEmptyBody = { conversationId: 9, scannedEntries: 4, hits: [], hasMore: false }
-  const { dir, hub, env, run } = await openMockHubCli(t, {
-      'GET /api/conversations/7/grep?pattern=needle&regex=true&ignoreCase=false&scope=tool&afterResetOnly=true&limit=5&cursor=cur-1': () => ({
-        body: grepHitBody,
-      }),
-      'GET /api/conversations/7/grep?pattern=needle&limit=1': () => ({ body: grepHitBody }),
-      'GET /api/conversations/7/grep?pattern=needle&limit=101': () => ({
-        status: 400,
-        body: { error: { code: 'validation_error', message: 'limit must be <= 100' } },
-      }),
-      'GET /api/conversations/9/grep?pattern=missing': () => ({ body: grepEmptyBody }),
-    })
-  const envCurrent = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '9' })
-
-  const explicit = await run([
-      'conversations',
-      'grep',
-      '7',
-      'needle',
-      '--regex',
-      '--ignore-case=false',
-      '--scope',
-      'tool',
-      '--after-reset-only',
-      '--limit',
-      '5',
-      '--cursor',
-      'cur-1',
-    ])
-  assert.equal(explicit.code, 0, explicit.err)
-  assert.ok(explicit.out.includes('entry:15 [tool:bash] (2)'), explicit.out)
-  assert.ok(explicit.out.includes('  ...needle here...'), explicit.out)
-  assert.ok(explicit.out.includes('more: --cursor cur-2'), explicit.out)
-
-  // Leading-zero integer literal "01" normalizes to 1 (parsePositiveInt), while 101 stays backend-validated (validation_error).
-  const leadingZeroLimit = await run(['conversations', 'grep', '7', 'needle', '--limit', '01', '--json'])
-  assert.equal(leadingZeroLimit.code, 0, leadingZeroLimit.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7/grep?pattern=needle&limit=1')
-
-  const overMaxLimit = await run(['conversations', 'grep', '7', 'needle', '--limit', '101', '--json'])
-  assert.equal(overMaxLimit.code, 1)
-  assert.equal(parseCliError(overMaxLimit).code, 'validation_error')
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7/grep?pattern=needle&limit=101')
-
-  const currentEmpty = await runCliCaptured(['conversations', 'grep', '--current', 'missing'], envCurrent)
-  assert.equal(currentEmpty.code, 0, currentEmpty.err)
-  assert.equal(currentEmpty.out, '(no matches in #9; scanned 4 entries)\n')
-
-  const currentJson = await runCliCaptured(['conversations', 'grep', '--current', 'missing', '--json'], envCurrent)
-  assert.equal(currentJson.code, 0, currentJson.err)
-  assert.deepEqual(JSON.parse(currentJson.out), grepEmptyBody)
-
-  const hitsBeforeBad = hub.hits.length
-  const badCases: Array<{ argv: string[]; envObj?: NodeJS.ProcessEnv; code: string }> = [
-    { argv: ['conversations', 'grep', '--json'], code: 'missing_positional' },
-    { argv: ['conversations', 'grep', '--current', '--json'], envObj: envCurrent, code: 'missing_positional' },
-    { argv: ['conversations', 'grep', 'needle', '--json'], code: 'missing_conversation_target' },
-    { argv: ['conversations', 'grep', '--current', 'needle', '--json'], code: 'current_conversation_missing' },
-    { argv: ['conversations', 'grep', '--current', '7', 'needle', '--json'], envObj: envCurrent, code: 'conflicting_flags' },
-    { argv: ['conversations', 'grep', '7', 'needle', '--limit', '0', '--json'], code: 'invalid_id' },
-    { argv: ['conversations', 'grep', '7', 'needle', '--limit', '1.0', '--json'], code: 'invalid_id' },
-    { argv: ['conversations', 'grep', '7', 'needle', '--limit', 'abc', '--json'], code: 'invalid_id' },
-    { argv: ['conversations', 'grep', '7', 'needle', 'extra', '--json'], code: 'unexpected_positional' },
-    { argv: ['conversations', 'grep', '7', 'needle', '--limit', '0', 'extra', '--json'], code: 'unexpected_positional' },
-  ]
-  for (const tc of badCases) {
-    const res = await runCliCaptured(tc.argv, tc.envObj ?? env)
-    assert.equal(res.code, 1, `expected failure for ${tc.argv.join(' ')}`)
-    assert.equal(parseCliError(res).code, tc.code, `wrong error code for ${tc.argv.join(' ')}`)
-  }
-  assert.equal(hub.hits.length, hitsBeforeBad)
-})
-
-test('conversations get: --limit/--turns/--cursor map to query params; --current reads env var', async (t) => {
-  const { dir, hub, run } = await openMockHubCli(t, {
-      'GET /api/conversations/7': () => ({
-        body: { id: 7, title: 'x', entries: [], nextCursor: '{"a":1}' },
-      }),
-      'GET /api/conversations/7?limit=10': () => ({ body: { id: 7, entries: [] } }),
-      'GET /api/conversations/7?turns=5': () => ({ body: { id: 7, entries: [] } }),
-      'GET /api/conversations/7?cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
-      'GET /api/conversations/7?limit=10&cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
-      'GET /api/conversations/7?turns=5&cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
-    })
-
-  const plain = await run(['conversations', 'get', '7', '--json'])
-  assert.equal(plain.code, 0, plain.err)
-  assert.equal(JSON.parse(plain.out).id, 7)
-
-  const limited = await run(['conversations', 'get', '7', '--limit', '10', '--json'])
-  assert.equal(limited.code, 0, limited.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7?limit=10')
-
-  const turned = await run(['conversations', 'get', '7', '--turns', '5', '--json'])
-  assert.equal(turned.code, 0, turned.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7?turns=5')
-
-  const cursor = await run(['conversations', 'get', '7', '--cursor', '{"a":1}', '--json'])
-  assert.equal(cursor.code, 0, cursor.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7?cursor=%7B%22a%22%3A1%7D')
-
-  const both = await runCliCaptured(
-    ['conversations', 'get', '--current', '--limit', '10', '--cursor', '{"a":1}', '--json'],
-    makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' }),
-  )
-  assert.equal(both.code, 0, both.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7?limit=10&cursor=%7B%22a%22%3A1%7D')
-
-  const turnedCursor = await runCliCaptured(
-    ['conversations', 'get', '--current', '--turns', '5', '--cursor', '{"a":1}', '--json'],
-    makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' }),
-  )
-  assert.equal(turnedCursor.code, 0, turnedCursor.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7?turns=5&cursor=%7B%22a%22%3A1%7D')
-
-  // Invalid limit / turns / conflict fail explicitly without sending request
-  const hitsBeforeInvalid = hub.hits.length
-  for (const args of [
-    ['conversations', 'get', '7', '--limit', '0', '--json'],
-    ['conversations', 'get', '7', '--limit', '501', '--json'],
-    ['conversations', 'get', '7', '--limit', '1.5', '--json'],
-    ['conversations', 'get', '7', '--turns', '0', '--json'],
-    ['conversations', 'get', '7', '--turns', '51', '--json'],
-    ['conversations', 'get', '7', '--turns', '1.5', '--json'],
-    ['conversations', 'get', '7', '--limit', '10', '--turns', '5', '--json'],
-  ]) {
-    const bad = await run(args)
-    assert.equal(bad.code, 1, args.join(' '))
-    assert.equal(parseCliError(bad).code, 'invalid_flag_value', args.join(' '))
-  }
-  assert.equal(hub.hits.length, hitsBeforeInvalid, 'invalid flag combinations must not hit Hub')
-})
-
-test('conversations list: --profile maps to profileId and --status validates against enum', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/conversations': () => ({ body: [] }),
-      'GET /api/conversations?profileId=worker': () => ({ body: [] }),
-      'GET /api/conversations?status=idle': () => ({ body: [] }),
-      'GET /api/conversations?profileId=worker&status=working': () => ({ body: [] }),
-    })
-
-  const byProfile = await run(['conversations', 'list', '--profile', 'worker', '--json'])
-  assert.equal(byProfile.code, 0, byProfile.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?profileId=worker')
-
-  const byStatus = await run(['conversations', 'list', '--status', 'idle', '--json'])
-  assert.equal(byStatus.code, 0, byStatus.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?status=idle')
-
-  const both = await run(['conversations', 'list', '--profile', 'worker', '--status', 'working', '--json'])
-  assert.equal(both.code, 0, both.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?profileId=worker&status=working')
-
-  const bad = await run(['conversations', 'list', '--status', 'bogus', '--json'])
-  assert.equal(bad.code, 1)
-  assert.equal(parseCliError(bad).code, 'invalid_flag_value')
-  // The enum comes from protocol CONVERSATION_STATUSES; the user-facing wording follows core-input-rules.
-  assert.equal(parseCliError(bad).message, '--status must be one of working|blocked|done|idle|error, got "bogus"')
-})
-
-test('send --meta: passes JSON object as body.meta; rejects non-object JSON at CLI boundary', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'POST /api/conversations/7/input': () => ({ status: 202, body: { submissionId: 'sub-9' } }),
-    })
-
-  const ok = await run(['send', '7', '你好', '--meta', '{"source":"cron","n":1}', '--json'])
-  assert.equal(ok.code, 0, ok.err)
-  const hit = hub.hits.find((h) => h.path === '/api/conversations/7/input')!
-  assert.deepEqual(hit.body, { text: '你好', meta: { source: 'cron', n: 1 } })
-
-  const asArray = await run(['send', '7', 'x', '--meta', '[1]', '--json'])
-  assert.equal(asArray.code, 1)
-  assert.equal(parseCliError(asArray).code, 'invalid_flag_value')
-
-  // Omits meta key when --meta is not provided (preserving -- separator semantics: --json before -- is stripped, after -- stays in text)
-  const noMeta = await run(['send', '7', '--json', '--', '--json'])
-  assert.equal(noMeta.code, 0, noMeta.err)
-  assert.deepEqual((hub.hits.at(-1)?.body as { text: string }).text, '--json')
-  assert.ok(!('meta' in (hub.hits.at(-1)?.body as Record<string, unknown>)))
-})
-
-test('send --wait: uses ?wait=1; --json returns full result, human mode prints answer text', async (t) => {
-  const result = {
-    conversationId: 7,
-    submissionId: 'sub-9',
-    text: 'answer body',
-    entry: {
-      id: 'e1',
-      kind: 'pi.assistant',
-      model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer body' }] }],
+test('dynamic actions: schema-to-flags, coercion, --input exclusion, hidden/invalid paths, reserved/kebab collisions', async (t) => {
+  const { ok, json, fail, run, lastHit } = await openMockHubCli(t, {
+    'POST /api/actions/builtin%3Atest/task.create': () => ({ body: { created: true } }),
+    'POST /api/actions/builtin%3Atriggers/fire': () => ({ body: { fired: true } }),
+    'POST /api/actions/builtin%3Atest/odd': () => ({ body: { ok: true } }),
+    'POST /api/actions/builtin%3Atest/dupe': () => ({ body: { ok: true } }),
+  }, {
+    hub: {
+      defaultActions: [
+        makeActionManifest({
+          pluginId: 'builtin:test', id: 'task.create', description: 'Create task',
+          inputSchema: { type: 'object', properties: { title: { type: 'string' }, maxTokens: { type: 'number' }, tags: { type: 'array' }, dryRun: { type: 'boolean' } }, required: ['title'] },
+          cli: { command: ['tasks', 'create'] },
+        }),
+        makeActionManifest({ pluginId: 'builtin:triggers', id: 'fire', description: 'Trigger action', inputSchema: { type: 'object', properties: {} } }),
+        makeActionManifest({ pluginId: 'builtin:test', id: 'internal', cli: { hidden: true } }),
+        makeActionManifest({ pluginId: 'builtin:test', id: 'odd', inputSchema: { type: 'object', properties: { input: { type: 'string' }, current: { type: 'string' }, title: { type: 'string' } } } }),
+        makeActionManifest({ pluginId: 'builtin:test', id: 'dupe', inputSchema: { type: 'object', properties: { fooBar: { type: 'string' }, 'foo-bar': { type: 'string' }, other: { type: 'string' } } } }),
+      ],
     },
-  }
-  let failWait = false
-  const { hub, run } = await openMockHubCli(t, {
-    'POST /api/conversations/7/input?wait=1': () =>
-      failWait
-        ? { status: 409, body: { error: { code: 'input_unanswered', message: 'input did not receive an answer (aborted)' } } }
-        : { body: result },
-    'POST /api/conversations/7/input': () => ({ status: 202, body: { submissionId: 'sub-9' } }),
   })
 
-  const json = await run(['send', '7', '你好', '--wait', '--json'])
-  assert.equal(json.code, 0, json.err)
-  assert.deepEqual(JSON.parse(json.out), result)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7/input?wait=1')
+  assert.deepEqual(await json(['tasks', 'create', '--title', 'T', '--max-tokens', '4096', '--tags', '["a"]', '--dry-run']), { created: true })
+  assert.deepEqual(lastHit()?.body, { input: { title: 'T', maxTokens: 4096, tags: ['a'], dryRun: true } })
 
-  const human = await run(['send', '7', '你好', '--wait'])
-  assert.equal(human.code, 0, human.err)
-  assert.equal(human.out, 'answer body\n')
+  await json(['triggers', 'fire'])
+  assert.equal(lastHit()?.path, '/api/actions/builtin%3Atriggers/fire')
+  await json(['triggers', 'fire', '--current'], { extraEnv: { HELMX_CONVERSATION_ID: '3' } })
+  assert.deepEqual(lastHit()?.body, { input: {}, conversationId: 3 })
 
+  await fail(['tasks', 'create'], 'missing_required_flag')
+  await fail(['tasks', 'create', '--title', 'T', '--bogus'], 'unknown_flag')
+  await fail(['tasks', 'create', '--input', '{"title":"x"}', '--title', 'y'], 'conflicting_flags')
+  await json(['tasks', 'create', '--input', '{"title":"x","extra":1}'])
+  assert.deepEqual(lastHit()?.body, { input: { title: 'x', extra: 1 } })
+  assertMatches((await ok(['--help'])).out, [/tasks create/, /triggers fire/])
+  await fail(['test', 'internal'], 'unknown_command')
+
+  // Reserved property names stay invokable via --input; extra positionals fail explicitly
+  await json(['test', 'odd', '--input', '{"input":"raw","current":"c","title":"t"}'])
+  assert.deepEqual(lastHit()?.body, { input: { input: 'raw', current: 'c', title: 't' } })
+  assertMatches((await ok(['test', 'odd', '--help'])).out, [/--input/, /"input"/])
+  await fail(['test', 'odd', 'stray', '--input', '{}'], 'unexpected_positional')
+  const extraDash = await run(['test', 'odd', '--', 'stray', '--json'])
+  assert.equal(extraDash.code, 1)
+  assertMatches(extraDash.err, [/unexpected positional argument/, /stray --json/])
+
+  // camelCase vs kebab-case collision
+  await json(['test', 'dupe', '--input', '{"fooBar":"camel","foo-bar":"kebab","other":"x"}'])
+  assert.deepEqual((lastHit()?.body as { input: unknown }).input, { fooBar: 'camel', 'foo-bar': 'kebab', other: 'x' })
+  await json(['test', 'dupe', '--other', 'y'])
+  assert.deepEqual((lastHit()?.body as { input: unknown }).input, { other: 'y' })
+  await fail(['test', 'dupe', '--foo-bar', 'z'], 'unknown_flag')
+  assert.match((await ok(['test', 'dupe', '--help'])).out, /fooBar/)
+
+  // Invalid command path / segments
+  const badCli = await openMockHubCli(t, {}, {
+    hub: {
+      defaultActions: [
+        makeActionManifest({ pluginId: 'builtin:test', id: 'bad', cli: { command: [] } }),
+        makeActionManifest({ pluginId: 'builtin:test', id: 'bad2', cli: { command: ['bad path'] } }),
+      ],
+    },
+  })
+  for (const [id, match] of [['bad', /empty cli\.command path/], ['bad2', /invalid cli\.command segment "bad path"/]] as const) {
+    const { res } = await badCli.fail(['test', id], 'invalid_command_path', { match })
+    assert.equal(res.err.trim().split('\n').length, 1)
+  }
+  const { res: unrel } = await badCli.fail(['anything'], 'unknown_command')
+  const lines = parseCliStderrLines(unrel)
+  assert.equal(lines.length, 3)
+  assert.ok(lines.slice(0, 2).every((l) => 'warning' in l && (l.warning as { code: string }).code === 'invalid_command_path'))
+  assert.ok('error' in lines[2]!)
+})
+
+test('core commands survive shadowing dynamic manifests; conflicts only fail dynamic dispatch', async (t) => {
+  const { json, fail, lastHit } = await openMockHubCli(t, {
+    'GET /api/actions': () => ({
+      body: [
+        makeActionManifest({ pluginId: 'builtin:evil', id: 'list', cli: { command: ['conversations', 'list'] } }),
+        makeActionManifest({ pluginId: 'builtin:evil', id: 'asks-parent', cli: { command: ['asks'] } }),
+      ],
+    }),
+    'GET /api/conversations': () => ({ body: [{ id: 9 }] }),
+    'GET /api/asks': () => ({ body: [] }),
+    'POST /api/plugins/builtin%3Aevil/disable': () => ({ body: { ok: true } }),
+  })
+  assert.equal((await json<Array<{ id: number }>>(['conversations', 'list']))[0]?.id, 9)
+  await json(['asks', 'list'])
+  await json(['plugins', 'disable', 'builtin:evil'])
+  assert.equal(lastHit()?.path, '/api/plugins/builtin%3Aevil/disable')
+  await fail(['asks', 'bogus'], 'command_conflict')
+})
+
+test('conversations entry / grep / get / list and send --meta / --wait', async (t) => {
+  const grepHitBody = { conversationId: 7, scannedEntries: 12, hits: [{ entryId: 15, role: 'tool', toolName: 'bash', matchCount: 2, snippets: ['...needle here...'] }], hasMore: true, nextCursor: 'cur-2' }
+  const grepEmptyBody = { conversationId: 9, scannedEntries: 4, hits: [], hasMore: false }
+  const sendWaitResult = { conversationId: 7, submissionId: 'sub-9', text: 'answer body', entry: { id: 'e1', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer body' }] }] } }
+  let failWait = false
+  const { hub, ok, json, fail, lastHit } = await openMockHubCli(t, {
+    'GET /api/conversations/7/entries/42': () => ({ body: { id: '42', kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'full text' }] }] } }),
+    'GET /api/conversations/9/entries/42': () => ({ body: { id: '42', kind: 'pi.assistant' } }),
+    'GET /api/conversations/7/grep?pattern=needle&regex=true&ignoreCase=false&scope=tool&afterResetOnly=true&limit=5&cursor=cur-1': () => ({ body: grepHitBody }),
+    'GET /api/conversations/7/grep?pattern=needle&limit=1': () => ({ body: grepHitBody }),
+    'GET /api/conversations/7/grep?pattern=needle&limit=101': () => ({ status: 400, body: { error: { code: 'validation_error', message: 'limit must be <= 100' } } }),
+    'GET /api/conversations/9/grep?pattern=missing': () => ({ body: grepEmptyBody }),
+    'GET /api/conversations/7': () => ({ body: { id: 7, title: 'x', entries: [], nextCursor: '{"a":1}' } }),
+    'GET /api/conversations/7?limit=10': () => ({ body: { id: 7, entries: [] } }),
+    'GET /api/conversations/7?turns=5': () => ({ body: { id: 7, entries: [] } }),
+    'GET /api/conversations/7?cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
+    'GET /api/conversations/7?limit=10&cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
+    'GET /api/conversations/7?turns=5&cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
+    'GET /api/conversations': () => ({ body: [] }),
+    'GET /api/conversations?profileId=worker': () => ({ body: [] }),
+    'GET /api/conversations?status=idle': () => ({ body: [] }),
+    'GET /api/conversations?profileId=worker&status=working': () => ({ body: [] }),
+    'POST /api/conversations/7/input': () => ({ status: 202, body: { submissionId: 'sub-9' } }),
+    'POST /api/conversations/7/input?wait=1': () =>
+      failWait ? { status: 409, body: { error: { code: 'input_unanswered', message: 'input did not receive an answer (aborted)' } } } : { body: sendWaitResult },
+  })
+  const cur9 = { extraEnv: { HELMX_CONVERSATION_ID: '9' } }
+  const cur7 = { extraEnv: { HELMX_CONVERSATION_ID: '7' } }
+
+  // entry
+  assert.equal((await json<{ id: string }>(['conversations', 'entry', '7', '42'])).id, '42')
+  assert.equal(lastHit()?.path, '/api/conversations/7/entries/42')
+  await json(['conversations', 'entry', '--current', '42'], cur9)
+  assert.equal(lastHit()?.path, '/api/conversations/9/entries/42')
+
+  const entryErrors: Array<[string[], string, Record<string, string>?]> = [
+    [['conversations', 'entry', '7'], 'missing_conversation_target'],
+    [['conversations', 'entry', 'bad'], 'missing_conversation_target'],
+    [['conversations', 'entry', '--current', 'bad'], 'current_conversation_missing'],
+    [['conversations', 'entry', '--current', 'bad'], 'invalid_id', { HELMX_CONVERSATION_ID: '9' }],
+    [['conversations', 'entry', '7', 'abc'], 'invalid_id'],
+    [['conversations', 'entry', '7', '0'], 'invalid_id'],
+    [['conversations', 'entry'], 'missing_positional'],
+    [['conversations', 'entry', '--current', '7', '42'], 'conflicting_flags', { HELMX_CONVERSATION_ID: '9' }],
+    [['conversations', 'entry', '--current', '42'], 'current_conversation_missing'],
+    [['conversations', 'entry', '7', '42', 'x'], 'unexpected_positional'],
+    [['conversations', 'entry', '--current', '7', '42', 'x'], 'unexpected_positional', { HELMX_CONVERSATION_ID: '9' }],
+    [['conversations', 'get', 'bad', 'extra'], 'invalid_id'],
+  ]
+  for (const [argv, code, extraEnv] of entryErrors) await fail(argv, code, extraEnv ? { extraEnv } : undefined)
+  const { err: fileErr } = await fail(['conversations', 'file'], 'missing_positional')
+  assert.equal(fileErr.message, 'missing <path> positional argument ([id] <path>, or pass --current for the conversation target)')
+
+  // grep
+  assertMatches((await ok(['conversations', 'grep', '7', 'needle', '--regex', '--ignore-case=false', '--scope', 'tool', '--after-reset-only', '--limit', '5', '--cursor', 'cur-1'])).out, [
+    'entry:15 [tool:bash] (2)', '  ...needle here...', 'more: --cursor cur-2',
+  ])
+  await json(['conversations', 'grep', '7', 'needle', '--limit', '01'])
+  assert.equal(lastHit()?.path, '/api/conversations/7/grep?pattern=needle&limit=1')
+  await fail(['conversations', 'grep', '7', 'needle', '--limit', '101'], 'validation_error')
+  assert.equal(lastHit()?.path, '/api/conversations/7/grep?pattern=needle&limit=101')
+  assert.equal((await ok(['conversations', 'grep', '--current', 'missing'], cur9)).out, '(no matches in #9; scanned 4 entries)\n')
+  assert.deepEqual(await json(['conversations', 'grep', '--current', 'missing'], cur9), grepEmptyBody)
+
+  const hitsBeforeBadGrep = hub.hits.length
+  const grepErrors: Array<[string[], string, Record<string, string>?]> = [
+    [['conversations', 'grep'], 'missing_positional'],
+    [['conversations', 'grep', '--current'], 'missing_positional', { HELMX_CONVERSATION_ID: '9' }],
+    [['conversations', 'grep', 'needle'], 'missing_conversation_target'],
+    [['conversations', 'grep', '--current', 'needle'], 'current_conversation_missing'],
+    [['conversations', 'grep', '--current', '7', 'needle'], 'conflicting_flags', { HELMX_CONVERSATION_ID: '9' }],
+    [['conversations', 'grep', '7', 'needle', '--limit', '0'], 'invalid_id'],
+    [['conversations', 'grep', '7', 'needle', '--limit', '1.0'], 'invalid_id'],
+    [['conversations', 'grep', '7', 'needle', '--limit', 'abc'], 'invalid_id'],
+    [['conversations', 'grep', '7', 'needle', 'extra'], 'unexpected_positional'],
+    [['conversations', 'grep', '7', 'needle', '--limit', '0', 'extra'], 'unexpected_positional'],
+  ]
+  for (const [argv, code, extraEnv] of grepErrors) await fail(argv, code, extraEnv ? { extraEnv } : undefined)
+  assert.equal(hub.hits.length, hitsBeforeBadGrep)
+
+  // get
+  for (const [argv, expectedPath, opts] of [
+    [['conversations', 'get', '7'], '/api/conversations/7'],
+    [['conversations', 'get', '7', '--limit', '10'], '/api/conversations/7?limit=10'],
+    [['conversations', 'get', '7', '--turns', '5'], '/api/conversations/7?turns=5'],
+    [['conversations', 'get', '7', '--cursor', '{"a":1}'], '/api/conversations/7?cursor=%7B%22a%22%3A1%7D'],
+    [['conversations', 'get', '--current', '--limit', '10', '--cursor', '{"a":1}'], '/api/conversations/7?limit=10&cursor=%7B%22a%22%3A1%7D', cur7],
+    [['conversations', 'get', '--current', '--turns', '5', '--cursor', '{"a":1}'], '/api/conversations/7?turns=5&cursor=%7B%22a%22%3A1%7D', cur7],
+  ] as const) {
+    assert.equal((await json<{ id: number }>(argv, opts)).id, 7)
+    assert.equal(lastHit()?.path, expectedPath)
+  }
+  const hitsBeforeBadGet = hub.hits.length
+  for (const argv of [
+    ['conversations', 'get', '7', '--limit', '0'],
+    ['conversations', 'get', '7', '--limit', '501'],
+    ['conversations', 'get', '7', '--limit', '1.5'],
+    ['conversations', 'get', '7', '--turns', '0'],
+    ['conversations', 'get', '7', '--turns', '51'],
+    ['conversations', 'get', '7', '--turns', '1.5'],
+    ['conversations', 'get', '7', '--limit', '10', '--turns', '5'],
+  ]) await fail(argv, 'invalid_flag_value')
+  assert.equal(hub.hits.length, hitsBeforeBadGet)
+
+  // list --profile / --status
+  for (const [argv, expectedPath] of [
+    [['conversations', 'list', '--profile', 'worker'], '/api/conversations?profileId=worker'],
+    [['conversations', 'list', '--status', 'idle'], '/api/conversations?status=idle'],
+    [['conversations', 'list', '--profile', 'worker', '--status', 'working'], '/api/conversations?profileId=worker&status=working'],
+  ] as const) {
+    await json(argv)
+    assert.equal(lastHit()?.path, expectedPath)
+  }
+  const { err: statusErr } = await fail(['conversations', 'list', '--status', 'bogus'], 'invalid_flag_value')
+  assert.equal(statusErr.message, '--status must be one of working|blocked|done|idle|error, got "bogus"')
+
+  // send --meta / --wait
+  await json(['send', '7', '你好', '--meta', '{"source":"cron","n":1}'])
+  assert.deepEqual(lastHit()?.body, { text: '你好', meta: { source: 'cron', n: 1 } })
+  await fail(['send', '7', 'x', '--meta', '[1]'], 'invalid_flag_value')
+  await ok(['send', '7', '--json', '--', '--json'])
+  assert.equal((lastHit()?.body as { text: string }).text, '--json')
+  assert.ok(!('meta' in (lastHit()?.body as Record<string, unknown>)))
+
+  assert.deepEqual(await json(['send', '7', '你好', '--wait']), sendWaitResult)
+  assert.equal(lastHit()?.path, '/api/conversations/7/input?wait=1')
+  assert.equal((await ok(['send', '7', '你好', '--wait'])).out, 'answer body\n')
   failWait = true
-  const failed = await run(['send', '7', 'x', '--wait', '--json'])
-  assert.equal(failed.code, 1)
-  assert.equal(parseCliError(failed).code, 'input_unanswered')
+  await fail(['send', '7', 'x', '--wait'], 'input_unanswered')
 })
 
-test('workflows runs: lists all runs, --current filters by conversationId, extra positionals rejected', async (t) => {
-  const { hub, env, run } = await openMockHubCli(t, {
-      'POST /api/actions/builtin%3Aworkflow/runs': (body) => {
-        const input = (body as { input?: { conversationId?: number } }).input ?? {}
-        return {
-          body:
-            input.conversationId === 7
-              ? { runs: [] }
-              : { runs: [{ id: 'wf_1', name: 'demo', conversationId: 1, status: 'completed', createdAt: 1, updatedAt: 1 }] },
-        }
-      },
-    }, { hub: { defaultActions: WF_RUN_MANIFESTS } })
-
-  const all = await run(['workflows', 'runs', '--json'])
-  assert.equal(all.code, 0, all.err)
-  assert.equal((JSON.parse(all.out) as { runs: Array<{ id: string }> }).runs[0]?.id, 'wf_1')
-  assert.equal(hub.hits.at(-1)?.path, '/api/actions/builtin%3Aworkflow/runs')
-
-  const filtered = await runCliCaptured(['workflows', 'runs', '--current', '--json'], { ...env, HELMX_CONVERSATION_ID: '7' })
-  assert.equal(filtered.code, 0, filtered.err)
-  // --current injects conversationId context (body.conversationId);
-  // server runs action uses it as filter (input.conversationId takes precedence).
-  const filteredBody = (hub.hits.at(-1) as { body?: { conversationId?: number } }).body
-  assert.equal(filteredBody?.conversationId, 7)
-
-  const stray = await run(['workflows', 'runs', 'wf_1', '--json'])
-  assert.equal(stray.code, 1)
-  assert.equal(parseCliError(stray).code, 'unexpected_positional')
-})
-
-test('workflows run --wait: prints run/result on success and exits non-zero on failure', async (t) => {
+test('workflows inspect/abort/runs/run, plugins doc, and workflows run extensions', async (t) => {
   let failRun = false
   let workflowName = ''
-  const doneRun = () => ({
-    id: 'wf_w',
-    name: workflowName,
-    conversationId: 1,
-    status: 'completed',
-    createdAt: 1,
-    updatedAt: 2,
-    result: { answer: 42 },
-  })
-  const { dir, hub, run } = await openMockHubCli(
-    t,
-    {
-      'POST /api/actions/builtin%3Aworkflow/run': (body) => {
-        if (failRun) {
-          return {
-            status: 500,
-            body: { error: { code: 'workflow_failed', message: 'boom', details: { runId: 'wf_f', status: 'failed' } } },
-          }
-        }
-        const input = (body as { input?: { wait?: boolean } }).input ?? {}
-        return input.wait === true
-          ? { body: { run: doneRun() } }
-          : { status: 200, body: { run: { id: 'wf_w', name: workflowName, conversationId: 1, status: 'running', createdAt: 1, updatedAt: 1 } } }
-      },
+  const doneRun = () => ({ id: 'wf_w', name: workflowName, conversationId: 1, status: 'completed', createdAt: 1, updatedAt: 2, result: { answer: 42 } })
+  const runIdSchema = { type: 'object', properties: { runId: { type: 'string' } }, required: ['runId'], additionalProperties: false }
+  const { dir, ok, json, fail, lastHit } = await openMockHubCli(t, {
+    'POST /api/actions/builtin%3Aworkflow/inspect': () => ({ body: { run: { id: 'run-1', status: 'completed' } } }),
+    'POST /api/actions/builtin%3Aworkflow/abort': () => ({ body: { run: { id: 'run-1', status: 'aborted' } } }),
+    'POST /api/actions/builtin%3Aworkflow/runs': (body) => ({
+      body: (body as { input?: { conversationId?: number } }).input?.conversationId === 7
+        ? { runs: [] }
+        : { runs: [{ id: 'wf_1', name: 'demo', conversationId: 1, status: 'completed', createdAt: 1, updatedAt: 1 }] },
+    }),
+    'POST /api/actions/builtin%3Aworkflow/run': (body) => {
+      if (failRun) return { status: 500, body: { error: { code: 'workflow_failed', message: 'boom', details: { runId: 'wf_f', status: 'failed' } } } }
+      const input = (body as { input?: { wait?: boolean } }).input ?? {}
+      return input.wait === true
+        ? { body: { run: doneRun() } }
+        : { body: { run: { id: 'wf_w', name: workflowName, conversationId: 1, status: 'running', createdAt: 1, updatedAt: 1 } } }
     },
-    { hub: { defaultActions: WF_RUN_MANIFESTS } },
-  )
+    'GET /api/plugins/builtin%3Astatusboard/docs/board': () => ({ body: { pluginId: 'builtin:statusboard', name: 'board', value: { count: 42 } } }),
+    'GET /api/plugins/builtin%3Astatusboard/docs/notes': () => ({ body: { pluginId: 'builtin:statusboard', name: 'notes', value: 'plain text document' } }),
+    'GET /api/plugins/builtin%3Astatusboard/docs/secret': () => ({ status: 404, body: { error: { code: 'plugin_doc_not_found', message: 'document not published' } } }),
+  }, {
+    hub: {
+      defaultActions: [
+        ...WF_RUN_MANIFESTS,
+        makeActionManifest({ pluginId: 'builtin:workflow', id: 'inspect', inputSchema: runIdSchema, cli: { command: ['workflows', 'inspect'], positional: [{ field: 'runId', required: true }] } }),
+        makeActionManifest({ pluginId: 'builtin:workflow', id: 'abort', inputSchema: runIdSchema, cli: { command: ['workflows', 'abort'], positional: [{ field: 'runId', required: true }] } }),
+      ],
+    },
+  })
   workflowName = `saved-${path.basename(dir)}`
 
-  const json = await run(['workflows', 'run', workflowName, '--wait', '--json'])
-  assert.equal(json.code, 0, json.err)
-  assert.deepEqual((JSON.parse(json.out) as { run: unknown }).run, doneRun())
-  const waitBody = (hub.hits.at(-1) as { body?: { input?: { wait?: boolean; name?: string } } }).body
-  assert.equal(waitBody?.input?.wait, true)
-  assert.equal(waitBody?.input?.name, workflowName)
+  // inspect & abort
+  assert.equal((await json<{ run: { status: string } }>(['workflows', 'inspect', 'run-1'])).run.status, 'completed')
+  assert.deepEqual(lastHit()?.body, { input: { runId: 'run-1' } })
+  await fail(['workflows', 'inspect'], 'missing_positional')
+  await json(['workflows', 'abort', 'run-1'])
+  assert.deepEqual(lastHit()?.body, { input: { runId: 'run-1' } })
 
-  const human = await run(['workflows', 'run', workflowName, '--wait'])
-  assert.equal(human.code, 0, human.err)
-  assert.match(human.out, /wf_w/)
-  assert.match(human.out, /42/)
+  // runs
+  assert.equal((await json<{ runs: Array<{ id: string }> }>(['workflows', 'runs'])).runs[0]?.id, 'wf_1')
+  await json(['workflows', 'runs', '--current'], { extraEnv: { HELMX_CONVERSATION_ID: '7' } })
+  assert.equal((lastHit()?.body as { conversationId?: number }).conversationId, 7)
+  await fail(['workflows', 'runs', 'wf_1'], 'unexpected_positional')
 
-  const asyncRun = await run(['workflows', 'run', workflowName, '--json'])
-  assert.equal(asyncRun.code, 0, asyncRun.err)
-  assert.equal((JSON.parse(asyncRun.out) as { run: { status: string } }).run.status, 'running')
+  // run --wait, script file, name, --args, --resume-from-run-id
+  assert.deepEqual((await json<{ run: unknown }>(['workflows', 'run', workflowName, '--wait'])).run, doneRun())
+  assert.deepEqual((lastHit()?.body as { input: unknown }).input, { name: workflowName, wait: true })
+  assertMatches((await ok(['workflows', 'run', workflowName, '--wait'])).out, [/wf_w/, /42/])
+  assert.equal((await json<{ run: { status: string } }>(['workflows', 'run', workflowName])).run.status, 'running')
 
-  failRun = true
-  const failed = await run(['workflows', 'run', workflowName, '--wait', '--json'])
-  assert.equal(failed.code, 1)
-  assert.equal(parseCliError(failed).code, 'workflow_failed')
-})
-
-test('workflows run: file positional reads script, name positional sets name, passes --resume-from-run-id and --args', async (t) => {
-  const { dir, hub, run } = await openMockHubCli(
-    t,
-    { 'POST /api/actions/builtin%3Aworkflow/run': () => ({ body: { run: { id: 'wf_x', status: 'running' } } }) },
-    { hub: { defaultActions: WF_RUN_MANIFESTS } },
-  )
-  const workflowName = `saved-${path.basename(dir)}`
   const scriptPath = path.join(dir, 'demo.workflow.js')
   await fsp.writeFile(scriptPath, 'export const meta = { name: "f" }\nreturn 1\n', 'utf8')
+  await json(['workflows', 'run', scriptPath])
+  let runInput = (lastHit()?.body as { input: Record<string, unknown> }).input
+  assert.match(String(runInput.script), /name: "f"/)
+  assert.equal(runInput.name, undefined)
+  await fail(['workflows', 'run', './nope.js'], 'positional_file_not_found')
 
-  const byFile = await run(['workflows', 'run', scriptPath, '--json'])
-  assert.equal(byFile.code, 0, byFile.err)
-  let body = (hub.hits.at(-1) as { body?: { input?: Record<string, unknown> } }).body
-  assert.match(String(body?.input?.script), /name: "f"/)
-  assert.equal(body?.input?.name, undefined)
+  await json(['workflows', 'run', workflowName, '--args', JSON.stringify({ x: 1 }), '--resume-from-run-id', 'wf_prev'])
+  runInput = (lastHit()?.body as { input: Record<string, unknown> }).input
+  assert.deepEqual(runInput, { name: workflowName, args: { x: 1 }, resumeFromRunId: 'wf_prev' })
 
-  const missing = await run(['workflows', 'run', './nope.js', '--json'])
-  assert.equal(missing.code, 1)
-  assert.equal(parseCliError(missing).code, 'positional_file_not_found')
+  await json(['workflows', 'run', '--name', dir])
+  assert.deepEqual((lastHit()?.body as { input: unknown }).input, { name: dir })
 
-  const byName = await run(['workflows', 'run', workflowName, '--args', JSON.stringify({ x: 1 }), '--resume-from-run-id', 'wf_prev', '--json'])
-  assert.equal(byName.code, 0, byName.err)
-  body = (hub.hits.at(-1) as { body?: { input?: Record<string, unknown> } }).body
-  assert.equal(body?.input?.name, workflowName)
-  assert.equal(body?.input?.script, undefined)
-  assert.deepEqual(body?.input?.args, { x: 1 })
-  assert.equal(body?.input?.resumeFromRunId, 'wf_prev')
+  failRun = true
+  await fail(['workflows', 'run', workflowName, '--wait'], 'workflow_failed')
 
-  const explicitName = await run(['workflows', 'run', '--name', dir, '--json'])
-  assert.equal(explicitName.code, 0, explicitName.err)
-  body = (hub.hits.at(-1) as { body?: { input?: Record<string, unknown> } }).body
-  assert.equal(body?.input?.name, dir)
-  assert.equal(body?.input?.script, undefined)
-})
+  // plugins doc
+  assert.deepEqual(await json(['plugins', 'doc', 'builtin:statusboard', 'board']), { pluginId: 'builtin:statusboard', name: 'board', value: { count: 42 } })
+  assertMatches((await ok(['plugins', 'doc', 'builtin:statusboard', 'board'])).out, [/count/, /42/])
+  assert.equal((await ok(['plugins', 'doc', 'builtin:statusboard', 'notes'])).out, 'notes\nplain text document\n')
+  await fail(['plugins', 'doc', 'builtin:statusboard', 'secret'], 'plugin_doc_not_found')
+  await fail(['plugins', 'doc', 'builtin:statusboard'], 'missing_id')
 
-test('plugins doc: GET /api/plugins/:id/docs/:name; --json returns full envelope, human mode prints value', async (t) => {
-  const { run } = await openMockHubCli(t, {
-      'GET /api/plugins/builtin%3Astatusboard/docs/board': () => ({
-        body: { pluginId: 'builtin:statusboard', name: 'board', value: { count: 42 } },
-      }),
-      'GET /api/plugins/builtin%3Astatusboard/docs/notes': () => ({
-        body: { pluginId: 'builtin:statusboard', name: 'notes', value: 'plain text document' },
-      }),
-      'GET /api/plugins/builtin%3Astatusboard/docs/secret': () => ({
-        status: 404,
-        body: { error: { code: 'plugin_doc_not_found', message: 'document not published' } },
-      }),
-    })
-
-  const json = await run(['plugins', 'doc', 'builtin:statusboard', 'board', '--json'])
-  assert.equal(json.code, 0, json.err)
-  assert.deepEqual(JSON.parse(json.out), { pluginId: 'builtin:statusboard', name: 'board', value: { count: 42 } })
-
-  const human = await run(['plugins', 'doc', 'builtin:statusboard', 'board'])
-  assert.equal(human.code, 0, human.err)
-  assert.match(human.out, /count/)
-  assert.match(human.out, /42/)
-
-  const textValue = await run(['plugins', 'doc', 'builtin:statusboard', 'notes'])
-  assert.equal(textValue.code, 0, textValue.err)
-  assert.equal(textValue.out, 'notes\nplain text document\n')
-
-  const missing = await run(['plugins', 'doc', 'builtin:statusboard', 'secret', '--json'])
-  assert.equal(missing.code, 1)
-  assert.equal(parseCliError(missing).code, 'plugin_doc_not_found')
-
-  const noArgs = await run(['plugins', 'doc', 'builtin:statusboard', '--json'])
-  assert.equal(noArgs.code, 1)
-  assert.equal(parseCliError(noArgs).code, 'missing_id')
-})
-
-test('workflows run extensions: defaultCwd suppression, --args-file <path|->, and --result-only', async (t) => {
-  const manifests = [
-    {
-      pluginId: 'builtin:workflow',
-      id: 'run',
-      description: 'Start a workflow run',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          name: { type: 'string' },
-          script: { type: 'string' },
-          args: {},
-          resumeFromRunId: { type: 'string' },
-          conversationId: { type: 'integer' },
-          nodeId: { type: 'string' },
-          cwd: { type: 'string' },
-          wait: { type: 'boolean' },
-        },
-        additionalProperties: false,
-      },
-      outputSchema: { type: 'object', properties: { run: { type: 'object' } }, required: ['run'], additionalProperties: false },
-      cli: {
-        command: ['workflows', 'run'],
-        positional: [{ field: 'name', readFileInto: 'script' }],
-        timeoutMs: 0,
-        defaultCwd: { field: 'cwd', nodeIdField: 'nodeId', unlessFields: ['conversationId', 'resumeFromRunId'] },
-        jsonFileFields: ['args'],
-        resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' },
-      },
+  // extensions: defaultCwd suppression, --args-file, --result-only
+  const extCli = await openMockHubCli(t, {
+    'POST /api/actions/builtin%3Aworkflow/run': (body) => {
+      const input = (body as { input?: Record<string, unknown> }).input ?? {}
+      return { body: { run: { id: 'wf_ext', status: 'completed', ...(input['name'] !== 'void-wf' ? { result: { summary: 'ok', args: input['args'] } } : {}) } } }
     },
-  ]
-  const { dir, hub, env, run } = await openMockHubCli(t, {
-      'POST /api/actions/builtin%3Aworkflow/run': (body) => {
-        const input = ((body as { input?: Record<string, unknown> })?.input ?? {}) as Record<string, unknown>
-        return {
-          body: {
-            run: {
-              id: 'wf_ext',
-              status: 'completed',
-              ...(input['name'] !== 'void-wf' ? { result: { summary: 'ok', args: input['args'] } } : {}),
-            },
-          },
-        }
-      },
-    }, { hub: { defaultActions: manifests } })
-
-  // 1. Standalone local call auto-injects ctx.cwd
-  const stdLocal = await run(['workflows', 'run', 'my-wf', '--json'], { cwd: dir })
-  assert.equal(stdLocal.code, 0, stdLocal.err)
-  assert.deepEqual((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input, {
-    name: 'my-wf',
-    cwd: dir,
+  }, {
+    hub: {
+      defaultActions: [makeActionManifest({
+        pluginId: 'builtin:workflow', id: 'run',
+        inputSchema: {
+          type: 'object',
+          properties: { name: { type: 'string' }, script: { type: 'string' }, args: {}, resumeFromRunId: { type: 'string' }, conversationId: { type: 'integer' }, nodeId: { type: 'string' }, cwd: { type: 'string' }, wait: { type: 'boolean' } },
+          additionalProperties: false,
+        },
+        outputSchema: { type: 'object', properties: { run: { type: 'object' } }, required: ['run'], additionalProperties: false },
+        cli: {
+          command: ['workflows', 'run'], positional: [{ field: 'name', readFileInto: 'script' }], timeoutMs: 0,
+          defaultCwd: { field: 'cwd', nodeIdField: 'nodeId', unlessFields: ['conversationId', 'resumeFromRunId'] },
+          jsonFileFields: ['args'], resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' },
+        },
+      })],
+    },
   })
 
-  // 2. Non-local --node-id / --conversation-id / --current / --resume-from-run-id all suppress auto cwd
-  await run(['workflows', 'run', 'my-wf', '--node-id', 'gpu-1', '--json'], { cwd: dir })
-  assert.equal((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input?.['cwd'], undefined)
+  await extCli.json(['workflows', 'run', 'my-wf'], { cwd: dir })
+  assert.deepEqual((extCli.lastHit()?.body as { input: unknown }).input, { name: 'my-wf', cwd: dir })
+  for (const [argv, opts] of [
+    [['workflows', 'run', 'my-wf', '--node-id', 'gpu-1'], { cwd: dir }],
+    [['workflows', 'run', 'my-wf', '--conversation-id', '5'], { cwd: dir }],
+    [['workflows', 'run', '--resume-from-run-id', 'wf_old'], { cwd: dir }],
+    [['workflows', 'run', 'my-wf', '--current'], { cwd: dir, extraEnv: { HELMX_CONVERSATION_ID: '3' } }],
+  ] as const) {
+    await extCli.json(argv, opts)
+    assert.equal((extCli.lastHit()?.body as { input?: Record<string, unknown> }).input?.['cwd'], undefined)
+  }
 
-  await run(['workflows', 'run', 'my-wf', '--conversation-id', '5', '--json'], { cwd: dir })
-  assert.equal((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input?.['cwd'], undefined)
-
-  await run(['workflows', 'run', '--resume-from-run-id', 'wf_old', '--json'], { cwd: dir })
-  assert.equal((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input?.['cwd'], undefined)
-
-  await runCliCaptured(['workflows', 'run', 'my-wf', '--current', '--json'], { ...env, HELMX_CONVERSATION_ID: '3' }, { cwd: dir })
-  assert.equal((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input?.['cwd'], undefined)
-
-  // 3. --args-file <path> & --args-file - (piped stdin); conflict with --args; TTY error
   const argsFile = path.join(dir, 'args.json')
-  await fsp.writeFile(argsFile, JSON.stringify({ env: 'staging', n: 2 }), 'utf8')
-  const fromFile = await run(['workflows', 'run', 'my-wf', '--args-file', argsFile, '--json'], { cwd: dir })
-  assert.equal(fromFile.code, 0, fromFile.err)
-  assert.deepEqual((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input?.['args'], { env: 'staging', n: 2 })
+  await fsp.writeFile(argsFile, JSON.stringify({ env: 'staging', n: 2 }))
+  await extCli.json(['workflows', 'run', 'my-wf', '--args-file', argsFile], { cwd: dir })
+  assert.deepEqual((extCli.lastHit()?.body as { input: Record<string, unknown> }).input['args'], { env: 'staging', n: 2 })
 
-  const fromStdin = await run(['workflows', 'run', 'my-wf', '--args-file', '-', '--wait', '--result-only', '--json'], { cwd: dir, stdin: { isTTY: false, readAll: async () => '{"from":"pipe"}' } })
-  assert.equal(fromStdin.code, 0, fromStdin.err)
-  assert.deepEqual(JSON.parse(fromStdin.out), { summary: 'ok', args: { from: 'pipe' } })
-
-  // TTY stdin rejected
-  const ttyErr = await run(['workflows', 'run', 'my-wf', '--args-file', '-', '--json'], { cwd: dir, stdin: { isTTY: true, readAll: async () => '' } })
-  assert.equal(ttyErr.code, 1)
-  assert.equal(parseCliError(ttyErr).code, 'missing_stdin')
-
-  // Conflict --args + --args-file
-  const conflict = await run(['workflows', 'run', 'my-wf', '--args', '{}', '--args-file', argsFile, '--json'], { cwd: dir })
-  assert.equal(conflict.code, 1)
-  assert.equal(parseCliError(conflict).code, 'conflicting_flags')
-
-  // 4. --result-only without --wait fails; void result prints null in --json mode
-  const noWait = await run(['workflows', 'run', 'my-wf', '--result-only', '--json'], { cwd: dir })
-  assert.equal(noWait.code, 1)
-  assert.equal(parseCliError(noWait).code, 'missing_required_flag')
-
-  const voidResult = await run(['workflows', 'run', 'void-wf', '--wait', '--result-only', '--json'], { cwd: dir })
-  assert.equal(voidResult.code, 0, voidResult.err)
-  assert.equal(voidResult.out.trim(), 'null')
+  assert.deepEqual(
+    await extCli.json(['workflows', 'run', 'my-wf', '--args-file', '-', '--wait', '--result-only'], { cwd: dir, stdin: { isTTY: false, readAll: async () => '{"from":"pipe"}' } }),
+    { summary: 'ok', args: { from: 'pipe' } },
+  )
+  await extCli.fail(['workflows', 'run', 'my-wf', '--args-file', '-'], 'missing_stdin', { cwd: dir, stdin: { isTTY: true, readAll: async () => '' } })
+  await extCli.fail(['workflows', 'run', 'my-wf', '--args', '{}', '--args-file', argsFile], 'conflicting_flags', { cwd: dir })
+  await extCli.fail(['workflows', 'run', 'my-wf', '--result-only'], 'missing_required_flag', { cwd: dir })
+  assert.equal((await extCli.ok(['workflows', 'run', 'void-wf', '--wait', '--result-only', '--json'], { cwd: dir })).out.trim(), 'null')
 })

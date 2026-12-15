@@ -1757,19 +1757,6 @@
       ]
     },
     {
-      "qualifiedId": "builtin:notes:rewrite_selection",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "instruction",
-        "model",
-        "notePath",
-        "preset",
-        "text",
-        "vault"
-      ]
-    },
-    {
       "qualifiedId": "builtin:notes:save",
       "visibility": "public",
       "inputFields": [

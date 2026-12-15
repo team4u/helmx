@@ -33,7 +33,7 @@ export interface SelectionAskBarProps {
 
 const VIEWPORT_MARGIN = 8
 const BLOCKING_OVERLAY_SELECTOR =
-  '[role="alertdialog"], [role="dialog"], [role="menu"], [role="listbox"], .helmx-popover-content, .helmx-dropdown-content, .helmx-select-popover'
+  '[role="alertdialog"], [role="dialog"], [role="menu"], [role="listbox"], .helmx-popover-content, .helmx-dropdown-content, .helmx-select-popover, [data-md-find-bar="true"]'
 const OVERLAY_POPUP_SELECTOR =
   '.helmx-popover-content, .helmx-select-popover, .helmx-dropdown-content, .composer-popover, [role="dialog"]:not(.right-stage-overlay-dialog), [data-radix-popper-content-wrapper]'
 

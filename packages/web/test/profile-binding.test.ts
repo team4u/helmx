@@ -1,14 +1,3 @@
-/**
- * Profile 保存组合测试：Web 载荷模型 × 真实 ProfileService.save。
- *
- * 验证 PUT 整体替换语义下的关键不变量：
- * 1. 只改展示名的载荷保存后，磁盘上的 model/nodeId/cwd/tags/runtime 完整保留；
- * 2. 清空 nodeId 的载荷保存后，profile.json 中 nodeId 键被删除（回退本机 local）；
- * 3. MEMORY.md 由 builtin:memory 插件自治管理——Profile 载荷不含 memory 字段，
- *    ProfileService.save 不得触碰 MEMORY.md（磁盘内容不受 Profile 保存影响）。
- *
- * 直引 kernel 源码，确保断言约束真实持久化行为。
- */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
@@ -21,147 +10,70 @@ import { buildProfileSavePayload } from '../src/profiles/profile-center-model.js
 import { MemoryStore } from '../../plugins/src/memory/store.js'
 import { createProfileFileHost } from '@helmx/platform/testing'
 
-/** 模拟 GET /profiles/:id 返回的富化详情（profile.json 基础字段 + SYSTEM 全文）。 */
+async function withTempProfileDir(prefix: string, fn: (dir: string, svc: ProfileService) => Promise<void>): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  try { await fn(dir, new ProfileService(dir)) } finally { await rm(dir, { recursive: true, force: true }) }
+}
+
 async function detailOf(svc: ProfileService, id: string): Promise<Profile> {
   const profile = await svc.get(id)
-  assert.ok(profile, `profile ${id} 应存在`)
+  assert.ok(profile, `profile ${id} exists`)
   return { ...profile, system: await svc.getSystem(id) }
 }
 
-test('Profile 文件资产拒绝未知字段，不静默忽略', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'helmx-profile-invalid-target-'))
-  try {
-    const service = new ProfileService(dir)
+test('Profile persistence rejects unknown fields (runtime & memory) at HTTP and storage boundaries', async () => {
+  await withTempProfileDir('helmx-profile-invalid-', async (dir, svc) => {
     const invalid = { id: 'old-target', runtime: { kind: 'herdr', agent: 'pi', machine: 'remote-box' } } as unknown as Profile
-    await assert.rejects(service.save(invalid), /unknown field.*runtime/)
+    await assert.rejects(svc.save(invalid), /unknown field.*runtime/)
     const profileDir = join(dir, 'profiles', 'old-target')
     await mkdir(profileDir, { recursive: true })
     await writeFile(join(profileDir, 'profile.json'), JSON.stringify(invalid))
-    await assert.rejects(service.get('old-target'), /unknown field.*runtime/)
-  } finally { await rm(dir, { recursive: true, force: true }) }
+    await assert.rejects(svc.get('old-target'), /unknown field.*runtime/)
+
+    assert.throws(() => parseProfileBody({ id: 'writer', name: '写手', memory: '# MEMORY' } as never, { requireId: true }), /memory/)
+    await assert.rejects(() => svc.save({ id: 'writer', name: '写手', tags: [], memory: '# MEMORY' } as never), /unknown field.*memory/)
+  })
 })
 
-test('只改 name 的载荷保存后完整保留执行配置；MEMORY.md 不受 Profile 保存影响', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'helmx-profile-binding-'))
-  try {
-    const svc = new ProfileService(dir)
+test('Profile rename preserves execution config without touching MEMORY.md; clearing nodeId removes it on disk', async () => {
+  await withTempProfileDir('helmx-profile-binding-', async (dir, svc) => {
     const memoryStore = new MemoryStore(createProfileFileHost(dir, svc))
-
-    // 初始落盘：完整配置（含执行节点/目录/tags）。
     const initial = await svc.save({
-      id: 'coder',
-      name: '代码工人',
-      managedByPlugin: 'community:reporter',
-      model: 'zhipu/glm-4.6',
-      nodeId: 'gpu-node',
-      cwd: '/srv/work',
-      tags: ['worker'],
-      system: '# SYSTEM\n基础提示词',
+      id: 'coder', name: '代码工人', managedByPlugin: 'community:reporter',
+      model: 'zhipu/glm-4.6', nodeId: 'gpu-node', cwd: '/srv/work', tags: ['worker'], system: '# SYSTEM\n基础提示词',
     })
     assert.equal(initial.id, 'coder')
-    // 记忆经 builtin:memory 的 MemoryStore 写入（Profile 保存不触碰）。
     await memoryStore.updateMemory('coder', '# MEMORY\n旧记忆', 'replace')
 
-    // 编辑器打开：加载详情（等价 GET /profiles/:id 富化形状）。
     const detail = await detailOf(svc, 'coder')
-
-    // 弹窗打开期间 Agent 向 MEMORY.md 并发追加新记忆（update_memory append）。
     await memoryStore.updateMemory('coder', '新事实：用户偏好极简界面', 'append')
 
-    // 用户只改展示名，保存。
     const payload = buildProfileSavePayload({
-      id: detail.id,
-      name: '重构工人',
-      model: detail.model,
-      thinkingLevel: detail.thinkingLevel,
-      nodeId: detail.nodeId,
-      cwd: detail.cwd,
-      restrictToCwd: detail.restrictToCwd,
-      skills: detail.skills,
-      starters: detail.starters,
-      source: detail,
-      isNew: false,
-      includeSystem: false,
+      id: detail.id, name: '重构工人', model: detail.model, thinkingLevel: detail.thinkingLevel,
+      nodeId: detail.nodeId, cwd: detail.cwd, restrictToCwd: detail.restrictToCwd,
+      skills: detail.skills, starters: detail.starters, source: detail, isNew: false, includeSystem: false,
     })
-    // 载荷层断言：完整基础配置 + 大文本省略；无 memory 字段（契约已删）。
-    assert.equal(payload.name, '重构工人')
-    assert.equal(payload.managedByPlugin, 'community:reporter')
-    assert.equal(payload.model, 'zhipu/glm-4.6')
-    assert.equal(payload.nodeId, 'gpu-node')
-    assert.equal(payload.cwd, '/srv/work')
-    assert.deepEqual(payload.tags, ['worker'])
-    assert.equal('system' in payload, false)
-    assert.equal('memory' in payload, false)
+    assert.deepEqual(
+      [payload.name, payload.managedByPlugin, payload.model, payload.nodeId, payload.cwd, payload.tags, 'system' in payload, 'memory' in payload],
+      ['重构工人', 'community:reporter', 'zhipu/glm-4.6', 'gpu-node', '/srv/work', ['worker'], false, false],
+    )
 
-    // 经过与 PUT 相同的边界校验，再持久化，避免仅服务直调掩盖白名单漏字段。
     await svc.save(parseProfileBody({ ...payload, id: 'coder' }, { requireId: true }))
-
     const after = await detailOf(svc, 'coder')
-    assert.equal(after.name, '重构工人', '展示名已更新')
-    assert.equal(after.managedByPlugin, 'community:reporter', '编辑保存后不丢插件归属')
-    assert.equal(after.model, 'zhipu/glm-4.6', '只改名不丢 model')
-    assert.equal(after.nodeId, 'gpu-node', '只改名不丢节点绑定')
-    assert.equal(after.cwd, '/srv/work', '只改名不丢工作目录')
-    assert.deepEqual(after.tags, ['worker'], '只改名不丢 tags')
-    assert.equal(after.system, '# SYSTEM\n基础提示词', 'system 文件未被旧快照覆盖')
-    assert.equal(
-      await memoryStore.getMemory('coder'),
-      '# MEMORY\n旧记忆\n新事实：用户偏好极简界面',
-      'Profile 保存不得触碰 MEMORY.md（记忆内容独立于 Profile 表单）',
+    assert.deepEqual(
+      [after.name, after.managedByPlugin, after.model, after.nodeId, after.cwd, after.tags, after.system],
+      ['重构工人', 'community:reporter', 'zhipu/glm-4.6', 'gpu-node', '/srv/work', ['worker'], '# SYSTEM\n基础提示词'],
     )
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-})
+    assert.equal(await memoryStore.getMemory('coder'), '# MEMORY\n旧记忆\n新事实：用户偏好极简界面')
 
-test('清空 nodeId 的载荷保存后 profile.json 不再回读出 nodeId（回退默认 local）', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'helmx-profile-binding-'))
-  try {
-    const svc = new ProfileService(dir)
-    const detail: Profile = {
-      id: 'ops',
-      name: '运维',
-      nodeId: 'gpu-node',
-      tags: ['worker'],
-      system: '',
-    }
-    await svc.save(detail)
-    assert.equal((await svc.get('ops'))?.nodeId, 'gpu-node', '清除前节点绑定必须真实存在')
-    const payload = buildProfileSavePayload({
-      id: detail.id,
-      name: detail.name,
-      nodeId: '  ',
-      source: detail,
-      isNew: false,
-    })
-    assert.equal('nodeId' in payload, false, '清空 nodeId 归一为载荷省略')
-    assert.equal(payload.name, '运维')
-
-    await svc.save({ ...payload, id: 'ops' })
-    const after = await svc.get('ops')
-    assert.ok(after)
-    assert.equal(after.nodeId, undefined, '保存后磁盘不再持有 nodeId（删除覆盖而非保留旧值）')
-    assert.equal(after.name, '运维')
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-})
-
-test('Profile 契约删除 memory 字段后请求携带 memory 被边界拒绝', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'helmx-profile-memory-reject-'))
-  try {
-    // HTTP 边界（parseProfileBody 白名单）拒绝 memory 字段。
-    assert.throws(
-      () => parseProfileBody({ id: 'writer', name: '写手', memory: '# MEMORY' } as never, { requireId: true }),
-      /memory/,
-    )
-    // 服务层与 HTTP 边界一致：未知字段 memory 被显式拒绝，不落 profile.json、不触发 MEMORY.md 写入。
-    const svc = new ProfileService(dir)
-    await assert.rejects(
-      () => svc.save({ id: 'writer', name: '写手', tags: [], memory: '# MEMORY' } as never),
-      /unknown field.*memory/,
-    )
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+    // Clearing nodeId omits it from payload and deletes it on disk
+    const ops: Profile = { id: 'ops', name: '运维', nodeId: 'gpu-node', tags: ['worker'], system: '' }
+    await svc.save(ops)
+    assert.equal((await svc.get('ops'))?.nodeId, 'gpu-node')
+    const cleared = buildProfileSavePayload({ id: ops.id, name: ops.name, nodeId: '  ', source: ops, isNew: false })
+    assert.deepEqual(['nodeId' in cleared, cleared.name], [false, '运维'])
+    await svc.save({ ...cleared, id: 'ops' })
+    const afterOps = await svc.get('ops')
+    assert.deepEqual([afterOps?.nodeId, afterOps?.name], [undefined, '运维'])
+  })
 })

@@ -2,627 +2,313 @@
  * KernelRuntime Ask CAS, tool execution & native subagent integration tests:
  * Ask CAS/restart boundaries, bash spill/read_artifact, runGate timeouts/diagnostics, and native spawnAgent.
  */
+import assert from 'node:assert/strict'
+import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
-import { join } from 'node:path'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import assert from 'node:assert/strict'
 import { assertSpawnRequestTitle, normalizeSpawnTitle } from '../src/runtime/spawn.js'
-import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
-import { assertThrowsSync, openRuntime } from './helpers/runtime-fixture.js'
+import { assertRejectsCode, useTempDir, waitFor } from './helpers.js'
+import { assertThrowsSync, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 
-let root: string
-
-beforeAll(async () => {
-  root = await makeTempDir('helmx-runtime-')
-})
-
-afterAll(async () => {
-  await cleanupDir(root)
-})
+const CONFIRM_FIELDS = [{ name: 'confirm', label: 'confirm', type: 'confirm' as const }]
 
 describe('Ask CAS and persistence boundaries', () => {
-  it('CAS: answering with stale client expectedStateSeq returns 409, matching seq answers', async () => {
-    const kernel = await openRuntime(join(root, 't9'))
-    try {
-      const askPromise = kernel.asks.createAsk({
-        conversationId: 1,
-        title: 'terminal confirm',
-        expectedStateSeq: 10,
-        fields: [{ name: 'confirm', label: 'confirm', type: 'confirm' }],
-      })
-      await new Promise((r) => setTimeout(r, 20))
-      const ask = kernel.asks.listAsks('pending')[0]
-      assert.ok(ask)
-      await assert.rejects(
-        () => kernel.asks.answerAsk(ask.id, { confirm: 'true' }, 9),
-        (err: unknown) => err instanceof HelmxError && err.code === 'ask_state_conflict',
-      )
-      const result = await kernel.asks.answerAsk(ask.id, { confirm: 'true' }, 10)
-      assert.equal(result.status, 'answered')
-      assert.equal(kernel.asks.listAsks('pending').length, 0)
-      const settled = await askPromise
-      assert.equal(settled.status, 'answered')
-      assert.deepEqual(settled.answers, { confirm: 'true' })
-    } finally {
-      await kernel.close()
-    }
+  it('CAS: stale seq 409, creation self-bump does not self-supersede, later advance supersedes, unwatermarked conflict 409', async (t) => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-ask-cas-' })
+
+    // 1. Explicit expectedStateSeq: stale 9 -> 409, matching 10 -> answered
+    const p0 = kernel.asks.createAsk({ conversationId: 1, title: 'terminal confirm', expectedStateSeq: 10, fields: CONFIRM_FIELDS })
+    await waitFor(() => kernel.asks.listAsks('pending').length === 1)
+    const ask0 = kernel.asks.listAsks('pending')[0]!
+    await assertRejectsCode(() => kernel.asks.answerAsk(ask0.id, { confirm: 'true' }, 9), 'ask_state_conflict', 409)
+    assert.equal((await kernel.asks.answerAsk(ask0.id, { confirm: 'true' }, 10)).status, 'answered')
+    assert.equal(kernel.asks.listAsks('pending').length, 0)
+    assert.deepEqual((await p0).answers, { confirm: 'true' })
+
+    // 2. Live stateChangeSeq: createAsk own blocked bump does not self-supersede
+    const seq1 = kernel.conversations.getConversation(1).stateChangeSeq
+    const p1 = kernel.asks.createAsk({ conversationId: 1, title: 'no external change', expectedStateSeq: seq1, fields: CONFIRM_FIELDS })
+    await waitFor(() => kernel.asks.listAsks('pending').length === 1 && kernel.conversations.getConversation(1).status === 'blocked')
+    assert.equal((await kernel.asks.answerAsk(kernel.asks.listAsks('pending')[0]!.id, { confirm: 'true' }, seq1)).status, 'answered')
+    assert.deepEqual((await p1).answers, { confirm: 'true' })
+
+    // 3. External conversation update advances seq -> answerAsk auto-supersedes
+    const seq2 = kernel.conversations.getConversation(1).stateChangeSeq
+    const p2 = kernel.asks.createAsk({ conversationId: 1, title: 'superseded after update', expectedStateSeq: seq2, fields: CONFIRM_FIELDS })
+    await waitFor(() => kernel.asks.listAsks('pending').length === 1 && kernel.conversations.getConversation(1).status === 'blocked')
+    const ask2 = kernel.asks.listAsks('pending')[0]!
+    await kernel.conversations.updateConversation(1, { title: 'state moved forward' })
+    assert.equal((await kernel.asks.answerAsk(ask2.id, { confirm: 'true' }, seq2)).status, 'superseded')
+    const s2 = await p2
+    assert.equal(s2.status, 'superseded')
+    assert.deepEqual(s2.answers, {})
+
+    // 4. Unwatermarked ask: stale client seq -> 409 without cancelling; current seq -> answered
+    const p3 = kernel.asks.createAsk({ conversationId: 1, title: 'client seq guard', fields: CONFIRM_FIELDS })
+    await waitFor(() => kernel.asks.listAsks('pending').length === 1 && kernel.conversations.getConversation(1).status === 'blocked')
+    const ask3 = kernel.asks.listAsks('pending')[0]!
+    const seqWhilePending = kernel.conversations.getConversation(1).stateChangeSeq
+    await kernel.conversations.updateConversation(1, { title: 'another advance' })
+    await assertRejectsCode(() => kernel.asks.answerAsk(ask3.id, { confirm: 'true' }, seqWhilePending), 'ask_state_conflict', 409)
+    assert.equal((await kernel.asks.answerAsk(ask3.id, { confirm: 'true' }, kernel.conversations.getConversation(1).stateChangeSeq)).status, 'answered')
+    assert.equal((await p3).status, 'answered')
   })
 
-  it('CAS against live conversation stateChangeSeq: createAsk own blocked bump does not self-supersede, later state advance supersedes, unwatermarked client seq conflict rejects 409', async () => {
-    const kernel = await openRuntime(join(root, 't9-live-cas'))
+  it('CAS survives process restart: creation self-bump persists, post-restart state advance supersedes, pending asks retained', async (t) => {
+    const dir = useTempDir(t, 'helmx-cas-restart-')
+    let ask1Id = '', ask2Id = '', seq1 = 0, seq2 = 0
+
+    const k1 = await openRuntime(dir)
     try {
-      // 1) Caller captures current stateChangeSeq before createAsk; createAsk bumps seq via setPendingAskCount,
-      //    yet with no other state transition the ask must answer cleanly (not self-supersede).
-      const seqBefore1 = kernel.conversations.getConversation(1).stateChangeSeq
-      const ask1Promise = kernel.asks.createAsk({
-        conversationId: 1,
-        title: 'no external change',
-        expectedStateSeq: seqBefore1,
-        fields: [{ name: 'confirm', label: 'confirm', type: 'confirm' }],
-      })
-      await waitFor(() => kernel.asks.listAsks('pending').length === 1 && kernel.conversations.getConversation(1).status === 'blocked')
-      const ask1 = kernel.asks.listAsks('pending')[0]!
-      const res1 = await kernel.asks.answerAsk(ask1.id, { confirm: 'true' }, seqBefore1)
-      assert.equal(res1.status, 'answered')
-      assert.deepEqual((await ask1Promise).answers, { confirm: 'true' })
-
-      // 2) After createAsk, an external conversation update advances stateChangeSeq -> answerAsk auto-supersedes.
-      const seqBefore2 = kernel.conversations.getConversation(1).stateChangeSeq
-      const ask2Promise = kernel.asks.createAsk({
-        conversationId: 1,
-        title: 'superseded after update',
-        expectedStateSeq: seqBefore2,
-        fields: [{ name: 'confirm', label: 'confirm', type: 'confirm' }],
-      })
-      await waitFor(() => kernel.asks.listAsks('pending').length === 1 && kernel.conversations.getConversation(1).status === 'blocked')
-      const ask2 = kernel.asks.listAsks('pending')[0]!
-      await kernel.conversations.updateConversation(1, { title: 'state moved forward' })
-      const res2 = await kernel.asks.answerAsk(ask2.id, { confirm: 'true' }, seqBefore2)
-      assert.equal(res2.status, 'superseded')
-      const settled2 = await ask2Promise
-      assert.equal(settled2.status, 'superseded')
-      assert.deepEqual(settled2.answers, {})
-
-      // 3) Unwatermarked ask: client supplying a stale expectedStateSeq gets 409 without cancelling the ask.
-      const ask3Promise = kernel.asks.createAsk({
-        conversationId: 1,
-        title: 'client seq guard',
-        fields: [{ name: 'confirm', label: 'confirm', type: 'confirm' }],
-      })
-      await waitFor(() => kernel.asks.listAsks('pending').length === 1 && kernel.conversations.getConversation(1).status === 'blocked')
-      const ask3 = kernel.asks.listAsks('pending')[0]!
-      const seqWhilePending = kernel.conversations.getConversation(1).stateChangeSeq
-      await kernel.conversations.updateConversation(1, { title: 'another advance' })
-      await assert.rejects(
-        () => kernel.asks.answerAsk(ask3.id, { confirm: 'true' }, seqWhilePending),
-        (err: unknown) => err instanceof HelmxError && err.code === 'ask_state_conflict' && err.status === 409,
-      )
-      const currentSeq = kernel.conversations.getConversation(1).stateChangeSeq
-      const res3 = await kernel.asks.answerAsk(ask3.id, { confirm: 'true' }, currentSeq)
-      assert.equal(res3.status, 'answered')
-      assert.equal((await ask3Promise).status, 'answered')
+      seq1 = k1.conversations.getConversation(1).stateChangeSeq
+      void k1.asks.createAsk({ conversationId: 1, title: 'restart confirm', expectedStateSeq: seq1, fields: CONFIRM_FIELDS }).catch(() => {})
+      await waitFor(() => k1.asks.listAsks('pending').length === 1 && k1.conversations.getConversation(1).status === 'blocked')
+      ask1Id = k1.asks.listAsks('pending')[0]!.id
+      assert.equal(k1.conversations.getConversation(1).stateChangeSeq, seq1 + 1)
     } finally {
-      await kernel.close()
+      await k1.close()
     }
+
+    const k2 = await openRuntime(dir)
+    try {
+      const restored = k2.asks.listAsks('pending').find((a) => a.id === ask1Id)
+      assert.ok(restored)
+      assert.equal(restored.expectedStateSeq, seq1)
+      assert.equal(k2.conversations.getConversation(1).stateChangeSeq, seq1 + 1)
+
+      await assertRejectsCode(() => k2.asks.answerAsk(ask1Id, { confirm: 'true' }, seq1 - 1), 'ask_state_conflict', 409)
+      assert.equal((await k2.asks.answerAsk(ask1Id, { confirm: 'true' }, seq1)).status, 'answered')
+
+      seq2 = k2.conversations.getConversation(1).stateChangeSeq
+      void k2.asks.createAsk({ conversationId: 1, title: 'restart supersede', expectedStateSeq: seq2, fields: CONFIRM_FIELDS }).catch(() => {})
+      await waitFor(() => k2.asks.listAsks('pending').length === 1 && k2.conversations.getConversation(1).status === 'blocked')
+      ask2Id = k2.asks.listAsks('pending')[0]!.id
+    } finally {
+      await k2.close()
+    }
+
+    const k3 = await openTestRuntime(t, { dir })
+    assert.equal(k3.asks.listAsks('pending').length, 1)
+    await k3.conversations.updateConversation(1, { title: 'advanced after restart' })
+    assert.equal((await k3.asks.answerAsk(ask2Id, { confirm: 'true' }, seq2)).status, 'superseded')
   })
 
-  it('CAS survives process restart: creation self-bump persists across close/reopen so first answer succeeds, while post-restart state advance still supersedes', async () => {
-    const dir = join(root, 't9-live-cas-restart')
-    const kernel1 = await openRuntime(dir)
-    let ask1Id = ''
-    let seq1 = 0
+  it('createConversation validates ownedBy before creating SDK conversation (no orphan row across restart)', async (t) => {
+    const dir = useTempDir(t, 'helmx-ownedby-preflight-')
+    const k1 = await openRuntime(dir)
     try {
-      seq1 = kernel1.conversations.getConversation(1).stateChangeSeq
-      const p1 = kernel1.asks.createAsk({
-        conversationId: 1,
-        title: 'restart confirm',
-        expectedStateSeq: seq1,
-        fields: [{ name: 'confirm', label: 'confirm', type: 'confirm' }],
-      })
-      void p1.catch(() => {})
-      await waitFor(() => kernel1.asks.listAsks('pending').length === 1 && kernel1.conversations.getConversation(1).status === 'blocked')
-      ask1Id = kernel1.asks.listAsks('pending')[0]!.id
-      assert.equal(kernel1.conversations.getConversation(1).stateChangeSeq, seq1 + 1)
-    } finally {
-      await kernel1.close()
-    }
-
-    // Reopen fresh runtime (zero in-memory AskService state): answering with original seq1 must succeed, not supersede.
-    const kernel2 = await openRuntime(dir)
-    let ask2Id = ''
-    let seq2 = 0
-    try {
-      const restored = kernel2.asks.listAsks('pending').find((a) => a.id === ask1Id)
-      assert.ok(restored, 'pending ask must survive restart')
-      assert.equal(restored.expectedStateSeq, seq1, 'client-facing expectedStateSeq must remain unchanged')
-      assert.equal(kernel2.conversations.getConversation(1).stateChangeSeq, seq1 + 1)
-
-      await assert.rejects(
-        () => kernel2.asks.answerAsk(ask1Id, { confirm: 'true' }, seq1 - 1),
-        (err: unknown) => err instanceof HelmxError && err.code === 'ask_state_conflict' && err.status === 409,
+      const initialIds = k1.conversations.listConversations().map((c) => c.id)
+      await assertRejectsCode(
+        () => k1.conversations.createConversation({ title: 'should-not-exist', ownedBy: 'invalid-owner' as never }),
+        'validation_error',
+        400,
       )
-      const answered = await kernel2.asks.answerAsk(ask1Id, { confirm: 'true' }, seq1)
-      assert.equal(answered.status, 'answered')
-
-      // Create a second watermarked ask, then restart and mutate conversation state -> must supersede.
-      seq2 = kernel2.conversations.getConversation(1).stateChangeSeq
-      const p2 = kernel2.asks.createAsk({
-        conversationId: 1,
-        title: 'restart supersede',
-        expectedStateSeq: seq2,
-        fields: [{ name: 'confirm', label: 'confirm', type: 'confirm' }],
-      })
-      void p2.catch(() => {})
-      await waitFor(() => kernel2.asks.listAsks('pending').length === 1 && kernel2.conversations.getConversation(1).status === 'blocked')
-      ask2Id = kernel2.asks.listAsks('pending')[0]!.id
+      assert.deepEqual(k1.conversations.listConversations().map((c) => c.id), initialIds)
     } finally {
-      await kernel2.close()
+      await k1.close()
     }
-
-    const kernel3 = await openRuntime(dir)
-    try {
-      await kernel3.conversations.updateConversation(1, { title: 'advanced after restart' })
-      const superseded = await kernel3.asks.answerAsk(ask2Id, { confirm: 'true' }, seq2)
-      assert.equal(superseded.status, 'superseded')
-    } finally {
-      await kernel3.close()
-    }
-  })
-
-  it('createConversation validates ownedBy before creating SDK conversation (no orphan pi_conversations row across restart)', async () => {
-    const dir = join(root, 't9-ownedby-preflight')
-    const kernel = await openRuntime(dir)
-    try {
-      const initialIds = kernel.conversations.listConversations().map((c) => c.id)
-      await assert.rejects(
-        () => kernel.conversations.createConversation({ title: 'should-not-exist', ownedBy: 'invalid-owner' as never }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-      )
-      assert.deepEqual(kernel.conversations.listConversations().map((c) => c.id), initialIds)
-    } finally {
-      await kernel.close()
-    }
-    // Reopen triggers recover() scanning pi_conversations: an orphan SDK row would have resurrected here.
-    const reopened = await openRuntime(dir)
-    try {
-      assert.equal(reopened.conversations.listConversations().length, 1)
-    } finally {
-      await reopened.close()
-    }
-  })
-
-  it('persisted pending asks remain across restart alongside diagnostic notice (no silent discard)', async () => {
-    const dir = join(root, 't10')
-    const kernel = await openRuntime(dir)
-    const askPromise = kernel.asks.createAsk({
-      conversationId: 1,
-      title: 'orphaned question',
-      fields: [{ name: 'x', label: 'X', type: 'text' }],
-    })
-    void askPromise
-    await new Promise((r) => setTimeout(r, 20))
-    await kernel.close()
-
-    const kernel2 = await openRuntime(dir)
-    try {
-      assert.equal(kernel2.asks.listAsks('pending').length, 1)
-    } finally {
-      await kernel2.close()
-    }
+    const reopened = await openTestRuntime(t, { dir })
+    assert.equal(reopened.conversations.listConversations().length, 1)
   })
 })
 
 describe('real tool execution', () => {
-  it('executes bash tool, spills oversized output to artifact, and supports pagination via read_artifact', async () => {
-    const kernel = await openRuntime(join(root, 't11'))
-    try {
-      // Model runs bash generating >50KiB output (triggers spill), then summarizes.
-      const bigCommand = 'python3 -c "print(\'A\'*60000)"'
-      kernel.__faux.setResponses([
-        fauxAssistantMessage([fauxToolCall('bash', { command: bigCommand })], { stopReason: 'toolUse' }),
-        fauxAssistantMessage('done'),
-      ])
-      await kernel.conversations.submitInput(1, 'generate large output')
-      await kernel.conversations.waitForIdle(1)
-      const text = await kernel.conversations.getLastAssistantText(1)
-      assert.equal(text, 'done')
-      // Spill artifact registered
-      const artifacts = await kernel.services.artifacts.list(1)
-      assert.ok(artifacts.length >= 1)
-      const spillArtifact = artifacts.find((a) => a.name.startsWith('tool-spill-'))
-      assert.ok(spillArtifact, 'should create spill artifact')
-      assert.equal(spillArtifact.kind, 'spill')
-    } finally {
-      await kernel.close()
-    }
+  it('bash spills oversized output to artifact; runGate executes ok/fail commands', async (t) => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-tool-exec-' })
+    kernel.__faux.setResponses([
+      fauxAssistantMessage([fauxToolCall('bash', { command: 'python3 -c "print(\'A\'*60000)"' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('done'),
+    ])
+    await kernel.conversations.submitInput(1, 'generate large output')
+    await kernel.conversations.waitForIdle(1)
+    assert.equal(await kernel.conversations.getLastAssistantText(1), 'done')
+    const spill = (await kernel.services.artifacts.list(1)).find((a) => a.name.startsWith('tool-spill-'))
+    assert.ok(spill && spill.kind === 'spill')
+
+    assert.equal((await kernel.agentSpawn.runGate('true', { conversationId: 1 })).ok, true)
+    const fail = await kernel.agentSpawn.runGate('exit 3', { conversationId: 1 })
+    assert.equal(fail.ok, false)
+    assert.equal(typeof fail.output, 'string')
   })
 
-  it('runGate runs real shell commands for both success and failure', async () => {
-    const kernel = await openRuntime(join(root, 't12'))
-    try {
-      const ok = await kernel.agentSpawn.runGate('true', { conversationId: 1 })
-      assert.equal(ok.ok, true)
-      const fail = await kernel.agentSpawn.runGate('exit 3', { conversationId: 1 })
-      assert.equal(fail.ok, false)
-      assert.equal(typeof fail.output, 'string')
-    } finally {
-      await kernel.close()
-    }
-  })
+  it('spawn gate handles failures, timeout kill, 4000-char tail, invalid gateTimeoutMs, and >1 MiB passing output', async (t) => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-gate-' })
 
-  it('failed runGate prevents spawn from succeeding (explicit gate_failed)', async () => {
-    const kernel = await openRuntime(join(root, 't13'))
-    try {
-      kernel.__faux.setResponses([fauxAssistantMessage('answer')])
-      await assert.rejects(
-        () =>
-          kernel.agentSpawn.spawnAgent({
-            parentConversationId: 1,
-            prompt: 'work',
-            gate: 'exit 1',
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'gate_failed',
-      )
-    } finally {
-      await kernel.close()
+    // 1. Invalid gateTimeoutMs rejected at execution boundary
+    for (const bad of [0, -5, 1.5, Number.NaN, 1_800_001]) {
+      const err = (await assertRejectsCode(
+        () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'work', gate: 'true', gateTimeoutMs: bad }),
+        'validation_error',
+      )) as HelmxError
+      assert.ok(err.message.includes('gateTimeoutMs'))
     }
-  })
 
-  it('spawn gateTimeoutMs kills process group on timeout, reports full structure to onGateResult, and populates gate_failed details', async () => {
-    const kernel = await openRuntime(join(root, 't19'))
-    try {
-      kernel.__faux.setResponses([fauxAssistantMessage('answer')])
-      const reported: Array<{ ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }> = []
-      const started = Date.now()
-      await assert.rejects(
-        () =>
-          kernel.agentSpawn.spawnAgent({
-            parentConversationId: 1,
-            prompt: 'work',
-            gate: 'sleep 30',
-            gateTimeoutMs: 400,
-            onGateResult: (result) => reported.push({ ...result }),
-          }),
-        (err: unknown) => {
-          assert.ok(err instanceof HelmxError, `should be HelmxError, got ${err}`)
-          assert.equal(err.code, 'gate_failed')
-          const details = err.details as { exitCode?: number | null; timedOut?: boolean; output?: string }
-          assert.equal(details.exitCode, null, 'no exit code on timeout; exitCode=null')
-          assert.equal(details.timedOut, true)
-          assert.ok(typeof details.output === 'string' && details.output.length > 0)
-          assert.ok(err.message.includes('timeout'), `error message should include timeout detail (actual ${err.message})`)
-          return true
-        },
-      )
-      assert.ok(Date.now() - started < 15_000, 'gateTimeoutMs should kill process group rather than waiting full 30s')
-      // Invoked once with full structure (preserving all four fields even after sanitizeAgentGateResult).
-      assert.equal(reported.length, 1)
-      assert.equal(reported[0]!.ok, false)
-      assert.equal(reported[0]!.exitCode, null)
-      assert.equal(reported[0]!.timedOut, true)
-      assert.ok((reported[0]!.output as string).includes('timeout'))
-    } finally {
-      await kernel.close()
-    }
-  })
+    // 2. Simple failure -> gate_failed
+    kernel.__faux.setResponses([fauxAssistantMessage('answer')])
+    await assertRejectsCode(
+      () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'work', gate: 'exit 1' }),
+      'gate_failed',
+    )
 
-  it('spawn gate failure: onGateResult includes exitCode and gate_failed details retains last 4000 characters', async () => {
-    const kernel = await openRuntime(join(root, 't20'))
-    try {
-      kernel.__faux.setResponses([fauxAssistantMessage('answer')])
-      const reported: Array<{ ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }> = []
-      await assert.rejects(
-        () =>
-          kernel.agentSpawn.spawnAgent({
-            parentConversationId: 1,
-            prompt: 'work',
-            gate: "python3 -c \"print('A'*5000)\"; echo gate-out-marker; exit 3",
-            onGateResult: (result) => reported.push({ ...result }),
-          }),
-        (err: unknown) => {
-          assert.ok(err instanceof HelmxError, `should be HelmxError, got ${err}`)
-          assert.equal(err.code, 'gate_failed')
-          const details = err.details as { exitCode?: number | null; timedOut?: boolean; output?: string }
-          assert.equal(details.exitCode, 3)
-          assert.equal(details.timedOut, false)
-          assert.ok(details.output!.includes('gate-out-marker'), 'details output should include tail of gate output')
-          assert.ok(details.output!.length <= 4000, `details.output should truncate to last 4000 chars (actual ${details.output!.length})`)
-          return true
-        },
-      )
-      assert.equal(reported.length, 1)
-      assert.equal(reported[0]!.exitCode, 3)
-      assert.equal(reported[0]!.timedOut, false)
-    } finally {
-      await kernel.close()
-    }
-  })
+    // 3. Timeout kills process group and populates full onGateResult & gate_failed details
+    kernel.__faux.setResponses([fauxAssistantMessage('answer')])
+    const timeoutReports: Array<{ ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }> = []
+    const started = Date.now()
+    const tErr = (await assertRejectsCode(
+      () => kernel.agentSpawn.spawnAgent({
+        parentConversationId: 1, prompt: 'work', gate: 'sleep 30', gateTimeoutMs: 400,
+        onGateResult: (r) => timeoutReports.push({ ...r }),
+      }),
+      'gate_failed',
+    )) as HelmxError
+    assert.ok(Date.now() - started < 15_000)
+    const tDetails = tErr.details as { exitCode?: number | null; timedOut?: boolean; output?: string }
+    assert.equal(tDetails.exitCode, null)
+    assert.equal(tDetails.timedOut, true)
+    assert.ok(typeof tDetails.output === 'string' && tDetails.output.length > 0)
+    assert.ok(tErr.message.includes('timeout'))
+    assert.equal(timeoutReports.length, 1)
+    assert.deepEqual([timeoutReports[0]!.ok, timeoutReports[0]!.exitCode, timeoutReports[0]!.timedOut], [false, null, true])
+    assert.ok(timeoutReports[0]!.output.includes('timeout'))
 
-  it('invalid gateTimeoutMs rejected explicitly at execution boundary', async () => {
-    const kernel = await openRuntime(join(root, 't21'))
-    try {
-      for (const bad of [0, -5, 1.5, Number.NaN, 1_800_001]) {
-        await assert.rejects(
-          () =>
-            kernel.agentSpawn.spawnAgent({
-              parentConversationId: 1,
-              prompt: 'work',
-              gate: 'true',
-              gateTimeoutMs: bad,
-            }),
-          (err: unknown) =>
-            err instanceof HelmxError && err.code === 'validation_error' && err.message.includes('gateTimeoutMs'),
-          `gateTimeoutMs=${bad} should reject explicitly`,
-        )
-      }
-    } finally {
-      await kernel.close()
-    }
-  })
+    // 4. Failure retains exitCode and last <=4000 chars
+    kernel.__faux.setResponses([fauxAssistantMessage('answer')])
+    const failReports: Array<{ ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }> = []
+    const fErr = (await assertRejectsCode(
+      () => kernel.agentSpawn.spawnAgent({
+        parentConversationId: 1, prompt: 'work',
+        gate: "python3 -c \"print('A'*5000)\"; echo gate-out-marker; exit 3",
+        onGateResult: (r) => failReports.push({ ...r }),
+      }),
+      'gate_failed',
+    )) as HelmxError
+    const fDetails = fErr.details as { exitCode?: number | null; timedOut?: boolean; output?: string }
+    assert.deepEqual([fDetails.exitCode, fDetails.timedOut], [3, false])
+    assert.ok(fDetails.output!.includes('gate-out-marker') && fDetails.output!.length <= 4000)
+    assert.deepEqual([failReports.length, failReports[0]!.exitCode, failReports[0]!.timedOut], [1, 3, false])
 
-  it('spawn gate: a passing command printing >1 MiB passes with bounded diagnostics instead of gate_failed', async () => {
-    const kernel = await openRuntime(join(root, 't22'))
-    try {
-      kernel.__faux.setResponses([fauxAssistantMessage('answer')])
-      const reported: Array<{ ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }> = []
-      const result = await kernel.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'work',
-        gate: `head -c 1500000 /dev/zero | tr '\\0' 'A'; echo; echo gate-pass-marker`,
-        onGateResult: (gate) => reported.push({ ...gate }),
-      })
-      assert.equal(result, 'answer')
-      assert.equal(reported.length, 1)
-      assert.equal(reported[0]!.ok, true)
-      assert.equal(reported[0]!.exitCode, 0)
-      assert.equal(reported[0]!.timedOut, false)
-      assert.ok(reported[0]!.output.includes('gate-pass-marker'))
-      assert.ok(!reported[0]!.output.includes('output_limit_exceeded'))
-      assert.ok(reported[0]!.output.length < 70_000, 'gate diagnostics are bounded')
-    } finally {
-      await kernel.close()
-    }
+    // 5. Passing command >1 MiB passes with bounded diagnostics
+    kernel.__faux.setResponses([fauxAssistantMessage('answer')])
+    const passReports: Array<{ ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }> = []
+    const passRes = await kernel.agentSpawn.spawnAgent({
+      parentConversationId: 1, prompt: 'work',
+      gate: `head -c 1500000 /dev/zero | tr '\\0' 'A'; echo; echo gate-pass-marker`,
+      onGateResult: (g) => passReports.push({ ...g }),
+    })
+    assert.equal(passRes, 'answer')
+    assert.deepEqual([passReports.length, passReports[0]!.ok, passReports[0]!.exitCode, passReports[0]!.timedOut], [1, true, 0, false])
+    assert.ok(passReports[0]!.output.includes('gate-pass-marker') && !passReports[0]!.output.includes('output_limit_exceeded'))
+    assert.ok(passReports[0]!.output.length < 70_000)
   })
 })
 
 describe('native subagent', () => {
-  it('validates schema and returns object; reports convId/effectiveCwd to onResolved', async () => {
-    const kernel = await openRuntime(join(root, 't14'))
-    try {
-      kernel.__faux.setResponses([fauxAssistantMessage('{"answer": 42}')])
-      let createdId: number | undefined
-      let resolvedCwd: string | undefined
-      const result = await kernel.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'compute answer',
-        schema: {
-          type: 'object',
-          properties: { answer: { type: 'number' } },
-          required: ['answer'],
-        },
-        onResolved: (info) => {
-          createdId = info.conversationId
-          resolvedCwd = info.effectiveCwd
-        },
-      })
-      assert.deepEqual(result, { answer: 42 })
-      assert.ok(createdId !== undefined && createdId > 1)
-      assert.ok(typeof resolvedCwd === 'string' && resolvedCwd.length > 0)
-      // Child conversation has zero business tags (role is carried via profileId; kernel never hardcodes worker).
-      const child = kernel.conversations.getConversation(createdId!)
-      assert.deepEqual(child.tags, [])
-    } finally {
-      await kernel.close()
-    }
+  it('validates schema, reports onResolved, handles resume/failures/unsupported runtimes', async (t) => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-spawn-' })
+    kernel.__faux.setResponses([
+      fauxAssistantMessage('{"answer": 42}'),
+      fauxAssistantMessage('not JSON'),
+      fauxAssistantMessage('still not JSON'),
+      fauxAssistantMessage('first run result'),
+      fauxAssistantMessage('resume result'),
+    ])
+
+    let createdId: number | undefined
+    let resolvedCwd: string | undefined
+    const res = await kernel.agentSpawn.spawnAgent({
+      parentConversationId: 1, prompt: 'compute answer',
+      schema: { type: 'object', properties: { answer: { type: 'number' } }, required: ['answer'] },
+      onResolved: (info) => { createdId = info.conversationId; resolvedCwd = info.effectiveCwd },
+    })
+    assert.deepEqual(res, { answer: 42 })
+    assert.ok(createdId !== undefined && createdId > 1 && typeof resolvedCwd === 'string' && resolvedCwd.length > 0)
+    assert.deepEqual(kernel.conversations.getConversation(createdId!).tags, [])
+
+    await assertRejectsCode(
+      () => kernel.agentSpawn.spawnAgent({
+        parentConversationId: 1, prompt: 'return JSON',
+        schema: { type: 'object', properties: { a: { type: 'number' } }, required: ['a'] },
+      }),
+      'schema_validation_failed',
+    )
+    await assertRejectsCode(
+      () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'x', agentType: 'herdr:agy' }),
+      'unsupported_runtime',
+    )
+    await assertRejectsCode(
+      () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'x', isolation: 'worktree' }),
+      'unsupported_runtime',
+    )
+
+    assert.equal(await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'round 1', agentId: 'task-1' }), 'first run result')
+    assert.equal(await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'continue', resume: 'task-1' }), 'resume result')
   })
 
-  it('two schema failures emit schema_validation_failed; herdr: prefix yields unsupported_runtime', async () => {
-    const kernel = await openRuntime(join(root, 't15'))
-    try {
-      kernel.__faux.setResponses([
-        fauxAssistantMessage('not JSON'),
-        fauxAssistantMessage('still not JSON'),
-      ])
-      await assert.rejects(
-        () =>
-          kernel.agentSpawn.spawnAgent({
-            parentConversationId: 1,
-            prompt: 'return JSON',
-            schema: { type: 'object', properties: { a: { type: 'number' } }, required: ['a'] },
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'schema_validation_failed',
+  it('title boundary validation rejects non-strings, control chars, and bad hook rewrites without creating convs', async (t) => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-spawn-title-' })
+    const convCountBefore = kernel.conversations.listConversations().length
+    const callsBefore = kernel.__faux.state.callCount
+
+    for (const badTitle of [123, null, {}, ['bad'], 'bad\u0000title', 'line1\nline2', 'tab\ttitle', 'cr\rtitle', 'del\u007ftitle']) {
+      await assertThrowsSync(() => assertSpawnRequestTitle(badTitle), 'validation_error')
+      await assertRejectsCode(
+        () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'bad title', title: badTitle as never }),
+        'validation_error',
+        400,
       )
-      await assert.rejects(
-        () =>
-          kernel.agentSpawn.spawnAgent({
-            parentConversationId: 1,
-            prompt: 'x',
-            agentType: 'herdr:agy',
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'unsupported_runtime',
-      )
-    } finally {
-      await kernel.close()
     }
+
+    await kernel.plugins.register({
+      id: 'test:bad-title-hook',
+      definePlugin(ctx) { ctx.hook.onAgentSpawn(async (req, next) => next({ ...req, title: 'hook\nbad' })) },
+    })
+    await assertRejectsCode(
+      () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'hook bad', title: 'clean request title' }),
+      'validation_error',
+      400,
+    )
+    assert.equal(kernel.conversations.listConversations().length, convCountBefore)
+    assert.equal(kernel.__faux.state.callCount, callsBefore)
   })
 
-  it('resume reuses original child convId; worktree request fails explicitly when workflow plugin is disabled', async () => {
-    const kernel = await openRuntime(join(root, 't16'))
-    try {
-      kernel.__faux.setResponses([fauxAssistantMessage('first run result'), fauxAssistantMessage('resume result')])
-      const first = await kernel.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'round 1',
-        agentId: 'task-1',
+  it('normalizes title (trim, redact secrets, cap 120, blank fallback) and preserves title on resume', async (t) => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-spawn-norm-' })
+    const d1 = kernel.services.stash.addRedaction('secret-token-xyz-987')
+    const d2 = kernel.stash.addRedaction('global-secret-456')
+    t.onTestFinished(() => { d1(); d2() })
+
+    kernel.__faux.setResponses([
+      fauxAssistantMessage('custom done'),
+      fauxAssistantMessage('secret done'),
+      fauxAssistantMessage('long done'),
+      fauxAssistantMessage('blank done'),
+      fauxAssistantMessage('resumed done'),
+    ])
+    const spawnTitled = async (prompt: string, title?: string, resume?: string) => {
+      let id = 0
+      await kernel.agentSpawn.spawnAgent({
+        parentConversationId: 1, prompt, ...(title !== undefined ? { title } : {}),
+        ...(resume !== undefined ? { resume } : {}), onResolved: (info) => { id = info.conversationId ?? 0 },
       })
-      assert.equal(first, 'first run result')
-      const second = await kernel.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'continue',
-        resume: 'task-1',
-      })
-      assert.equal(second, 'resume result')
-      await assert.rejects(
-        () =>
-          kernel.agentSpawn.spawnAgent({
-            parentConversationId: 1,
-            prompt: 'x',
-            isolation: 'worktree',
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'unsupported_runtime',
-      )
-    } finally {
-      await kernel.close()
+      return id
     }
-  })
 
-  it('spawnAgent title boundary validation rejects non-strings and control characters before creating child conversations', async () => {
-    const kernel = await openRuntime(join(root, 'spawn-title-validation'))
-    try {
-      const convCountBefore = kernel.conversations.listConversations().length
-      const callsBefore = kernel.__faux.state.callCount
+    const child1 = await spawnTitled('inspect build', '  Inspect build failure  ')
+    assert.equal(kernel.conversations.getConversation(child1).title, 'Inspect build failure')
 
-      for (const badTitle of [123, null, {}, ['bad']]) {
-        await assertThrowsSync(
-          () => assertSpawnRequestTitle(badTitle),
-          'validation_error',
-        )
-        await assert.rejects(
-          () =>
-            kernel.agentSpawn.spawnAgent({
-              parentConversationId: 1,
-              prompt: 'bad title type',
-              title: badTitle as never,
-            }),
-          (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-        )
-      }
+    const child2 = await spawnTitled('check token', '  Check secret-token-xyz-987 and global-secret-456  ')
+    const t2 = kernel.conversations.getConversation(child2).title
+    assert.ok(!t2.includes('secret-token-xyz-987') && !t2.includes('global-secret-456') && t2.includes('[REDACTED'))
 
-      for (const ctrlTitle of ['bad\u0000title', 'line1\nline2', 'tab\ttitle', 'cr\rtitle', 'del\u007ftitle']) {
-        await assertThrowsSync(
-          () => assertSpawnRequestTitle(ctrlTitle),
-          'validation_error',
-        )
-        await assert.rejects(
-          () =>
-            kernel.agentSpawn.spawnAgent({
-              parentConversationId: 1,
-              prompt: 'control char title',
-              title: ctrlTitle,
-            }),
-          (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-        )
-      }
+    const child3 = await spawnTitled('long title', `  ${'x'.repeat(160)}  `)
+    assert.equal(kernel.conversations.getConversation(child3).title, 'x'.repeat(120))
 
-      // Hook rewriting title to contain control chars is also rejected before native child creation.
-      await kernel.plugins.register({
-        id: 'test:bad-title-hook',
-        definePlugin(ctx) {
-          ctx.hook.onAgentSpawn(async (req, next) => next({ ...req, title: 'hook\nbad' }))
-        },
-      })
-      await assert.rejects(
-        () =>
-          kernel.agentSpawn.spawnAgent({
-            parentConversationId: 1,
-            prompt: 'hook bad title',
-            title: 'clean request title',
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-      )
+    const child4 = await spawnTitled('blank title', '   ')
+    assert.equal(kernel.conversations.getConversation(child4).title, `subagent ${child4}`)
+    assert.equal(normalizeSpawnTitle(undefined, 99), 'subagent 99')
+    assert.equal(normalizeSpawnTitle('   ', 99), 'subagent 99')
 
-      assert.equal(kernel.conversations.listConversations().length, convCountBefore, 'rejected titles must never create conversations')
-      assert.equal(kernel.__faux.state.callCount, callsBefore, 'rejected titles must never invoke model requests')
-    } finally {
-      await kernel.close()
-    }
-  })
-
-  it('spawnAgent normalizes title on fresh creation (trim, redact secrets, cap 120 chars, fallback on blank) and preserves title on resume', async () => {
-    const kernel = await openRuntime(join(root, 'spawn-title-normalize'))
-    try {
-      // Register global redaction tokens.
-      const disposeSecret1 = kernel.services.stash.addRedaction('secret-token-xyz-987')
-      const disposeGlobal = kernel.stash.addRedaction('global-secret-456')
-
-      kernel.__faux.setResponses([
-        fauxAssistantMessage('custom done'),
-        fauxAssistantMessage('secret done'),
-        fauxAssistantMessage('long done'),
-        fauxAssistantMessage('blank done'),
-        fauxAssistantMessage('resumed done'),
-      ])
-
-      try {
-        // 1. Trimmed explicit title + preserved on resume even when caller passes a new title.
-        let child1 = 0
-        await kernel.agentSpawn.spawnAgent({
-          parentConversationId: 1,
-          prompt: 'inspect build',
-          title: '  Inspect build failure  ',
-          onResolved: (info) => {
-            child1 = info.conversationId ?? 0
-          },
-        })
-        assert.equal(kernel.conversations.getConversation(child1).title, 'Inspect build failure')
-
-        // 2. Secret redaction before persistence & cap.
-        let child2 = 0
-        await kernel.agentSpawn.spawnAgent({
-          parentConversationId: 1,
-          prompt: 'check token',
-          title: '  Check secret-token-xyz-987 and global-secret-456  ',
-          onResolved: (info) => {
-            child2 = info.conversationId ?? 0
-          },
-        })
-        const child2Title = kernel.conversations.getConversation(child2).title
-        assert.ok(!child2Title.includes('secret-token-xyz-987'), 'stash secret must be redacted in title')
-        assert.ok(!child2Title.includes('global-secret-456'), 'global secret must be redacted in title')
-        assert.ok(child2Title.includes('[REDACTED'), `expected redaction marker in title: ${child2Title}`)
-
-        // 3. Cap at 120 characters.
-        let child3 = 0
-        await kernel.agentSpawn.spawnAgent({
-          parentConversationId: 1,
-          prompt: 'long title task',
-          title: `  ${'x'.repeat(160)}  `,
-          onResolved: (info) => {
-            child3 = info.conversationId ?? 0
-          },
-        })
-        assert.equal(kernel.conversations.getConversation(child3).title, 'x'.repeat(120))
-        assert.equal(kernel.conversations.getConversation(child3).title.length, 120)
-
-        // 4. Blank / whitespace-only falls back to `subagent <id>`.
-        let child4 = 0
-        await kernel.agentSpawn.spawnAgent({
-          parentConversationId: 1,
-          prompt: 'blank title task',
-          title: '   ',
-          onResolved: (info) => {
-            child4 = info.conversationId ?? 0
-          },
-        })
-        assert.equal(kernel.conversations.getConversation(child4).title, `subagent ${child4}`)
-        assert.equal(normalizeSpawnTitle(undefined, 99), 'subagent 99')
-        assert.equal(normalizeSpawnTitle('   ', 99), 'subagent 99')
-
-        // 5. Resume preserves original title and ignores request.title.
-        await kernel.agentSpawn.spawnAgent({
-          parentConversationId: 1,
-          prompt: 'continue build check',
-          resume: String(child1),
-          title: 'Attempted overwrite on resume',
-        })
-        assert.equal(kernel.conversations.getConversation(child1).title, 'Inspect build failure')
-      } finally {
-        disposeSecret1()
-        disposeGlobal()
-      }
-    } finally {
-      await kernel.close()
-    }
+    await spawnTitled('continue build check', 'Attempted overwrite on resume', String(child1))
+    assert.equal(kernel.conversations.getConversation(child1).title, 'Inspect build failure')
   })
 })

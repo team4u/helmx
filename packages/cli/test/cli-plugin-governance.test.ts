@@ -1,19 +1,12 @@
 /**
- * Plugin governance CLI tests: `plugins disable --force` (409 plugin_in_use enrichment)
- * and `plugins config --unset` (null reset and same-key --set/--unset conflict rejection).
- * Uses real runCli + mock Hub HTTP contract (real fetch boundary).
+ * Plugin governance & omnibox CLI tests: `plugins disable --force` (409 plugin_in_use),
+ * `plugins config --unset` (prototype keys & conflicts), `plugins list/manifest/config-catalog`
+ * (LocalizedText & humanChannel), and `omnibox search/suggest` context flags & validation.
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import {
-  makeCliEnv,
-  makePluginSummary,
-  openMockHubCli,
-  parseCliError,
-  runCliCaptured,
-} from './helpers/cli-harness.js'
+import { assertMatches, makePluginSummary, openMockHubCli } from './helpers/cli-harness.js'
 
-/** 409 plugin_in_use error envelope (with details.usages resource list). */
 const inUseResponse = (usages: Array<{ kind: string; id: string; label: string }>) => ({
   status: 409,
   body: {
@@ -25,522 +18,170 @@ const inUseResponse = (usages: Array<{ kind: string; id: string; label: string }
   },
 })
 
-test('plugins disable: without --force sends no request body', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'POST /api/plugins/builtin%3Atriggers/disable': () => ({
-        body: [makePluginSummary({ id: 'builtin:triggers', name: 'Triggers', enabled: false })],
-      }),
-    })
-  const r = await run(['plugins', 'disable', 'builtin:triggers', '--json'])
-  assert.equal(r.code, 0, r.err)
-  // Key regression guard: omitting --force sends no body field (preserves bodyless call semantics)
-  assert.equal(hub.hits[0]!.method, 'POST')
-  assert.equal((hub.hits[0]!.body as { force?: boolean } | undefined)?.force, undefined)
-  assert.equal(JSON.parse(r.out)[0]?.id, 'builtin:triggers')
-})
-
-test('plugins disable --force: sends { force: true } in request body', async (t) => {
-  let sawForce: unknown
-  const { hub, run } = await openMockHubCli(t, {
-      'POST /api/plugins/builtin%3Atriggers/disable': (body) => {
-        sawForce = (body as { force?: boolean } | undefined)?.force
-        return {
-          body: [makePluginSummary({ id: 'builtin:triggers', name: 'Triggers', enabled: false })],
-        }
-      },
-    })
-  const r = await run(['plugins', 'disable', 'builtin:triggers', '--force', '--json'])
-  assert.equal(r.code, 0, r.err)
-  assert.deepEqual(hub.hits[0]!.body, { force: true })
-  assert.equal(sawForce, true)
-})
-
-test('plugins disable: 409 plugin_in_use prints usage list and --force hint in human mode; --json keeps raw envelope', async (t) => {
+test('plugins disable (--force & 409 plugin_in_use) and plugins config (--unset, conflicts, prototype keys)', async (t) => {
+  let rejectInUse = false
+  let lastForce: unknown
+  const rawPutBodies: string[] = []
   const usages = [
     { kind: 'cron_job', id: 'rule-1', label: 'Daily check (cron 0 9 * * *)' },
     { kind: 'profile_runtime', id: 'watchdog', label: 'Profile watchdog runtime depends on this plugin' },
   ]
-  let forceSeen = false
-  const { run } = await openMockHubCli(t, {
-      'POST /api/plugins/builtin%3Atriggers/disable': (body) => {
-        forceSeen = (body as { force?: boolean } | undefined)?.force === true
-        return inUseResponse(usages)
-      },
-    })
-  // Human mode: error message includes occupied resources and --force hint, exits non-zero
-  const r = await run(['plugins', 'disable', 'builtin:triggers'])
-  assert.equal(r.code, 1)
-  assert.equal(forceSeen, false)
-  assert.ok(r.err.includes('plugin has associated'), r.err)
-  assert.ok(r.err.includes('[cron_job] rule-1'), r.err)
-  assert.ok(r.err.includes('[profile_runtime] watchdog'), r.err)
-  assert.ok(r.err.includes('--force'), r.err)
+  const { hub, json, fail, run, lastHit } = await openMockHubCli(t, {
+    'POST /api/plugins/builtin%3Atriggers/disable': (body) => {
+      lastForce = (body as { force?: boolean } | undefined)?.force
+      return rejectInUse ? inUseResponse(usages) : { body: [makePluginSummary({ id: 'builtin:triggers', name: 'Triggers', enabled: false })] }
+    },
+    'PUT /api/plugins/builtin%3Aherdr/config': (body) => { rawPutBodies.push(JSON.stringify(body)); return { body: { ok: true } } },
+  })
 
-  // --json: error envelope preserves original code and details (machine-consumable)
-  const rj = await run(['plugins', 'disable', 'builtin:triggers', '--json'])
-  assert.equal(rj.code, 1)
-  const err = parseCliError<{ usages: unknown[] }>(rj)
-  assert.equal(err.code, 'plugin_in_use')
-  assert.equal(err.details?.usages.length, 2)
+  // disable without & with --force
+  assert.equal((await json<Array<{ id: string }>>(['plugins', 'disable', 'builtin:triggers']))[0]?.id, 'builtin:triggers')
+  assert.equal(lastHit()?.method, 'POST')
+  assert.equal(lastForce, undefined)
+
+  await json(['plugins', 'disable', 'builtin:triggers', '--force'])
+  assert.deepEqual(lastHit()?.body, { force: true })
+  assert.equal(lastForce, true)
+
+  // 409 plugin_in_use in human & --json modes
+  rejectInUse = true
+  const inUseHuman = await run(['plugins', 'disable', 'builtin:triggers'])
+  assert.equal(inUseHuman.code, 1)
+  assert.equal(lastForce, undefined)
+  assertMatches(inUseHuman.err, ['plugin has associated', '[cron_job] rule-1', '[profile_runtime] watchdog', '--force'])
+  const { err: inUseErr } = await fail<{ usages: unknown[] }>(['plugins', 'disable', 'builtin:triggers'], 'plugin_in_use')
+  assert.equal(inUseErr.details?.usages.length, 2)
+
+  // config --unset, combined with --set, conflict, invalid key
+  await json(['plugins', 'config', 'builtin:herdr', '--unset', 'socketPath'])
+  assert.deepEqual(lastHit()?.body, { values: { socketPath: null } })
+  await json(['plugins', 'config', 'builtin:herdr', '--set', 'retries=5', '--unset', 'socketPath', '--unset', 'verbose'])
+  assert.deepEqual(lastHit()?.body, { values: { retries: 5, socketPath: null, verbose: null } })
+
+  const hitsBeforeConflict = hub.hits.length
+  await fail(['plugins', 'config', 'builtin:herdr', '--set', 'verbose=true', '--unset', 'verbose'], 'conflicting_flags', { match: /verbose/ })
+  await fail(['plugins', 'config', 'p1', '--unset', 'a=b'], 'invalid_flag_value')
+  assert.equal(hub.hits.length, hitsBeforeConflict)
+
+  // prototype-chain & __proto__ keys
+  await json(['plugins', 'config', 'builtin:herdr', '--unset', 'constructor'])
+  const ctorVals = (lastHit()?.body as { values: Record<string, unknown> }).values
+  assert.equal(Object.hasOwn(ctorVals, 'constructor'), true)
+  assert.equal(ctorVals['constructor'], null)
+  await fail(['plugins', 'config', 'builtin:herdr', '--set', 'constructor=ok', '--unset', 'constructor'], 'conflicting_flags')
+
+  await json(['plugins', 'config', 'builtin:herdr', '--set', '__proto__=safe', '--unset', 'toString'])
+  const protoVals = (lastHit()?.body as { values: Record<string, unknown> }).values
+  assert.equal(Object.hasOwn(protoVals, '__proto__'), true)
+  assert.equal(Object.getOwnPropertyDescriptor(protoVals, '__proto__')?.value, 'safe')
+  assert.equal(Object.getOwnPropertyDescriptor(protoVals, 'toString')?.value, null)
+  assert.match(rawPutBodies.at(-1)!, /"__proto__":"safe"/)
 })
 
-test('plugins config --unset: PUT sends { values: { [key]: null } } and combines with --set', async (t) => {
-  let lastBody: unknown
-  const { hub, run } = await openMockHubCli(t, {
-      'PUT /api/plugins/builtin%3Aherdr/config': (body) => {
-        lastBody = body
-        return { body: { ok: true } }
-      },
-    })
-  const r = await run(['plugins', 'config', 'builtin:herdr', '--unset', 'socketPath', '--json'])
-  assert.equal(r.code, 0, r.err)
-  assert.deepEqual(hub.hits[0]!.body, { values: { socketPath: null } })
-  assert.deepEqual(lastBody, { values: { socketPath: null } })
-
-  // Combine with --set: set takes effect, unset key becomes null
-  const r2 = await run([
-      'plugins', 'config', 'builtin:herdr',
-      '--set', 'retries=5',
-      '--unset', 'socketPath',
-      '--unset', 'verbose',
-      '--json',
-    ])
-  assert.equal(r2.code, 0, r2.err)
-  assert.deepEqual(hub.hits[1]!.body, { values: { retries: 5, socketPath: null, verbose: null } })
-})
-
-test('plugins config: same key in --set and --unset rejects with conflicting_flags', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'PUT /api/plugins/builtin%3Aherdr/config': () => ({ body: { ok: true } }),
-    })
-  const r = await run(['plugins', 'config', 'builtin:herdr', '--set', 'verbose=true', '--unset', 'verbose', '--json'])
-  assert.equal(r.code, 1)
-  const err = parseCliError(r)
-  assert.equal(err.code, 'conflicting_flags')
-  assert.ok(err.message.includes('verbose'))
-  // Must not send PUT request on conflict
-  assert.equal(hub.hits.length, 0)
-})
-
-test('plugins config: prototype-chain & __proto__ keys can be set/unset safely without false conflicts', async (t) => {
-  const rawBodies: string[] = []
-  const { hub, run } = await openMockHubCli(t, {
-      'PUT /api/plugins/builtin%3Aherdr/config': (body) => {
-        rawBodies.push(JSON.stringify(body))
-        return { body: { ok: true } }
-      },
-    })
-
-  // --unset constructor alone must not collide with Object.prototype.constructor
-  const unsetCtor = await run(['plugins', 'config', 'builtin:herdr', '--unset', 'constructor', '--json'])
-  assert.equal(unsetCtor.code, 0, unsetCtor.err)
-  assert.equal(Object.hasOwn((hub.hits[0]!.body as { values: Record<string, unknown> }).values, 'constructor'), true)
-  assert.equal((hub.hits[0]!.body as { values: Record<string, unknown> }).values['constructor'], null)
-
-  // Explicit --set constructor + --unset constructor still reports conflicting_flags
-  const conflictCtor = await run(['plugins', 'config', 'builtin:herdr', '--set', 'constructor=ok', '--unset', 'constructor', '--json'])
-  assert.equal(conflictCtor.code, 1)
-  assert.equal(parseCliError(conflictCtor).code, 'conflicting_flags')
-
-  // --set __proto__=safe & --unset toString serialize as own keys cleanly
-  const protoSet = await run(['plugins', 'config', 'builtin:herdr', '--set', '__proto__=safe', '--unset', 'toString', '--json'])
-  assert.equal(protoSet.code, 0, protoSet.err)
-  const parsedValues = (hub.hits[1]!.body as { values: Record<string, unknown> }).values
-  assert.equal(Object.hasOwn(parsedValues, '__proto__'), true)
-  assert.equal(Object.getOwnPropertyDescriptor(parsedValues, '__proto__')?.value, 'safe')
-  assert.equal(Object.getOwnPropertyDescriptor(parsedValues, 'toString')?.value, null)
-  assert.match(rawBodies[1]!, /"__proto__":"safe"/)
-})
-
-test('plugins config --unset: rejects empty key or key containing = (invalid_flag_value)', async (t) => {
-  const { run } = await openMockHubCli(t, {})
-  const bad = await run(['plugins', 'config', 'p1', '--unset', 'a=b', '--json'])
-  assert.equal(bad.code, 1)
-  assert.equal(parseCliError(bad).code, 'invalid_flag_value')
-})
-
-test('plugins list: passes through PluginSummary with status/error', async (t) => {
-  const summary = [
+test('plugins list, manifest, humanChannel, and config-catalog: LocalizedText human resolution vs raw --json', async (t) => {
+  const summaries = [
     makePluginSummary({ id: 'builtin:mentions', name: 'Role Mentions', status: 'active' }),
-    makePluginSummary({
-      id: 'external:broken',
-      name: 'Broken Plugin',
-      status: 'failed',
-      error: { code: 'plugin_load_failed', message: 'missing default export', stage: 'load' },
-    }),
+    makePluginSummary({ id: 'external:broken', name: 'Broken Plugin', status: 'failed', error: { code: 'plugin_load_failed', message: 'missing default export', stage: 'load' } }),
+    makePluginSummary({ id: 'demo:board', name: { en: 'Dashboard Plugin', 'zh-CN': '看板插件' }, description: { 'zh-CN': '仅中文描述' } }),
+    makePluginSummary({ id: 'ext:wechat', name: { en: 'WeChat Bridge', 'zh-CN': '微信桥接' }, enabled: false, status: 'disabled', humanChannel: { label: { en: 'WeChat', 'zh-CN': '微信' }, icon: 'message-circle' } }),
   ]
-  const { run } = await openMockHubCli(t, { 'GET /api/plugins': () => ({ body: summary }) })
+  const baseManifest = { dependencies: [], hooks: [], actions: [], tools: [], ui: [], routes: [], docs: [], configFields: [], providers: [], services: [], clientModules: [] }
+  const trigManifest = { ...baseManifest, id: 'builtin:triggers', name: { en: 'Triggers', 'zh-CN': '触发器' }, description: { 'zh-CN': '定时与回调' }, enabled: true, status: 'active', hooks: ['trigger'] }
+  const wechatManifest = { ...baseManifest, id: 'ext:wechat', name: { en: 'WeChat Bridge', 'zh-CN': '微信桥接' }, enabled: false, status: 'disabled', humanChannel: { label: { en: 'WeChat', 'zh-CN': '微信' }, icon: 'message-circle', description: { en: 'Relay messages', 'zh-CN': '转发消息' } } }
+  const catalog = [{
+    pluginId: 'builtin:triggers', pluginName: { en: 'Triggers', 'zh-CN': '触发器' }, pluginIcon: 'clock', enabled: true,
+    fields: [{ key: 'defaultTimezone', type: 'string', secret: false, required: false, default: 'UTC' }, { key: 'signingSecret', type: 'string', secret: true, required: false }],
+  }]
 
-  const r = await run(['plugins', 'list', '--json'])
-  assert.equal(r.code, 0, r.err)
-  assert.deepEqual(JSON.parse(r.out), summary)
-  // Human mode: table renders status and error info without failing
-  const rh = await run(['plugins', 'list'])
-  assert.equal(rh.code, 0, rh.err)
-  assert.ok(rh.out.includes('failed'))
-  assert.ok(rh.out.includes('plugin_load_failed'))
+  const { ok, json, run, lastHit } = await openMockHubCli(t, {
+    'GET /api/plugins': () => ({ body: summaries }),
+    'GET /api/plugins/builtin%3Atriggers/manifest': () => ({ body: trigManifest }),
+    'GET /api/plugins/ext%3Awechat/manifest': () => ({ body: wechatManifest }),
+    'GET /api/plugins/config-catalog': () => ({ body: catalog }),
+  })
+
+  assert.deepEqual(await json(['plugins', 'list']), summaries)
+  const lh = (await ok(['plugins', 'list'])).out
+  assertMatches(lh, ['failed', 'plugin_load_failed', 'Dashboard Plugin', '仅中文描述', 'channel', 'WeChat'])
+  assert.ok(!lh.includes('"zh-CN"'))
+
+  assert.deepEqual(await json(['plugins', 'manifest', 'builtin:triggers']), trigManifest)
+  assert.equal(lastHit()?.path, '/api/plugins/builtin%3Atriggers/manifest')
+  const mh1 = (await ok(['plugins', 'manifest', 'builtin:triggers'])).out
+  assertMatches(mh1, ['Triggers', '定时与回调'])
+  assert.ok(!mh1.includes('"zh-CN"'))
+  assert.notEqual((await run(['plugins', 'manifest', '--json'])).code, 0)
+  assert.notEqual((await run(['plugins', 'manifest', 'builtin:triggers', 'extra', '--json'])).code, 0)
+
+  const mh2 = (await ok(['plugins', 'manifest', 'ext:wechat'])).out
+  assertMatches(mh2, ['humanChannel', 'WeChat'])
+  assert.ok(!mh2.includes('"zh-CN"'))
+
+  assert.deepEqual(await json(['plugins', 'config-catalog']), catalog)
+  assert.equal(lastHit()?.path, '/api/plugins/config-catalog')
+  const ch = (await ok(['plugins', 'config-catalog'])).out
+  assertMatches(ch, ['builtin:triggers', 'Triggers', 'defaultTimezone, signingSecret'])
+  assert.ok(!ch.includes('"zh-CN"'))
 })
 
-test('plugins list: human table resolves LocalizedText display copy; --json keeps raw maps', async (t) => {
-  const summary = [
-    makePluginSummary({
-      id: 'demo:board',
-      name: { en: 'Dashboard Plugin', 'zh-CN': '看板插件' },
-      description: { 'zh-CN': '仅中文描述' },
-    }),
-  ]
-  const { run } = await openMockHubCli(t, { 'GET /api/plugins': () => ({ body: summary }) })
-
-  // --json: contract passthrough keeps the raw localized shape untouched
-  const rj = await run(['plugins', 'list', '--json'])
-  assert.equal(rj.code, 0, rj.err)
-  assert.deepEqual(JSON.parse(rj.out), summary)
-
-  // human table: display copy resolves with the default locale ('en'); a map
-  // without an 'en' entry falls back to the first declared locale entry
-  const rh = await run(['plugins', 'list'])
-  assert.equal(rh.code, 0, rh.err)
-  assert.ok(rh.out.includes('Dashboard Plugin'), rh.out)
-  assert.ok(rh.out.includes('仅中文描述'), rh.out)
-  assert.ok(!rh.out.includes('"zh-CN"'), `raw localized map must not leak into human table:\n${rh.out}`)
-})
-
-test('plugins manifest: GET /api/plugins/:id/manifest with URI encoding, --json passthrough, and human display copy resolution', async (t) => {
-  const projection = {
-    id: 'builtin:triggers',
-    name: { en: 'Triggers', 'zh-CN': '触发器' },
-    description: { 'zh-CN': '定时与回调' },
-    enabled: true,
-    status: 'active',
-    dependencies: [],
-    hooks: ['trigger'],
-    actions: [],
-    tools: [],
-    ui: [],
-    routes: [],
-    docs: [],
-    configFields: [],
-    providers: [],
-    services: [],
-    clientModules: [],
-  }
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/plugins/builtin%3Atriggers/manifest': () => ({ body: projection }),
-    })
-
-  const rj = await run(['plugins', 'manifest', 'builtin:triggers', '--json'])
-  assert.equal(rj.code, 0, rj.err)
-  assert.deepEqual(JSON.parse(rj.out), projection)
-  assert.equal(hub.hits[0]!.path, '/api/plugins/builtin%3Atriggers/manifest')
-
-  const rh = await run(['plugins', 'manifest', 'builtin:triggers'])
-  assert.equal(rh.code, 0, rh.err)
-  assert.ok(rh.out.includes('Triggers'), rh.out)
-  assert.ok(rh.out.includes('定时与回调'), rh.out)
-  assert.ok(!rh.out.includes('"zh-CN"'), `raw localized map must not leak into human output:\n${rh.out}`)
-
-  const missing = await run(['plugins', 'manifest', '--json'])
-  assert.notEqual(missing.code, 0)
-  const extra = await run(['plugins', 'manifest', 'builtin:triggers', 'extra', '--json'])
-  assert.notEqual(extra.code, 0)
-})
-
-test('plugins list and manifest surface humanChannel metadata with LocalizedText resolution', async (t) => {
-  const summary = [
-    makePluginSummary({
-      id: 'ext:wechat',
-      name: { en: 'WeChat Bridge', 'zh-CN': '微信桥接' },
-      enabled: false,
-      status: 'disabled',
-      humanChannel: {
-        label: { en: 'WeChat', 'zh-CN': '微信' },
-        icon: 'message-circle',
-      },
-    }),
-  ]
-  const manifest = {
-    id: 'ext:wechat',
-    name: { en: 'WeChat Bridge', 'zh-CN': '微信桥接' },
-    enabled: false,
-    status: 'disabled',
-    dependencies: [],
-    humanChannel: {
-      label: { en: 'WeChat', 'zh-CN': '微信' },
-      icon: 'message-circle',
-      description: { en: 'Relay messages', 'zh-CN': '转发消息' },
-    },
-    hooks: [],
-    actions: [],
-    tools: [],
-    ui: [],
-    routes: [],
-    docs: [],
-    configFields: [],
-    providers: [],
-    services: [],
-    clientModules: [],
-  }
-  const { run } = await openMockHubCli(t, {
-      'GET /api/plugins': () => ({ body: summary }),
-      'GET /api/plugins/ext%3Awechat/manifest': () => ({ body: manifest }),
-    })
-
-  const lj = await run(['plugins', 'list', '--json'])
-  assert.equal(lj.code, 0, lj.err)
-  assert.deepEqual(JSON.parse(lj.out), summary)
-
-  const lh = await run(['plugins', 'list'])
-  assert.equal(lh.code, 0, lh.err)
-  assert.ok(lh.out.includes('channel'), lh.out)
-  assert.ok(lh.out.includes('WeChat'), lh.out)
-
-  const mh = await run(['plugins', 'manifest', 'ext:wechat'])
-  assert.equal(mh.code, 0, mh.err)
-  assert.ok(mh.out.includes('humanChannel'), mh.out)
-  assert.ok(mh.out.includes('WeChat'), mh.out)
-  assert.ok(!mh.out.includes('"zh-CN"'), `raw localized map must not leak into human output:\n${mh.out}`)
-})
-
-test('plugins config-catalog: GET /api/plugins/config-catalog with --json passthrough and human table formatting', async (t) => {
-  const catalog = [
-    {
-      pluginId: 'builtin:triggers',
-      pluginName: { en: 'Triggers', 'zh-CN': '触发器' },
-      pluginIcon: 'clock',
-      enabled: true,
-      fields: [
-        { key: 'defaultTimezone', type: 'string', secret: false, required: false, default: 'UTC' },
-        { key: 'signingSecret', type: 'string', secret: true, required: false },
-      ],
-    },
-  ]
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/plugins/config-catalog': () => ({ body: catalog }),
-    })
-
-  const rj = await run(['plugins', 'config-catalog', '--json'])
-  assert.equal(rj.code, 0, rj.err)
-  assert.deepEqual(JSON.parse(rj.out), catalog)
-  assert.equal(hub.hits[0]!.path, '/api/plugins/config-catalog')
-
-  const rh = await run(['plugins', 'config-catalog'])
-  assert.equal(rh.code, 0, rh.err)
-  assert.ok(rh.out.includes('builtin:triggers'), rh.out)
-  assert.ok(rh.out.includes('Triggers'), rh.out)
-  assert.ok(rh.out.includes('defaultTimezone, signingSecret'), rh.out)
-  assert.ok(!rh.out.includes('"zh-CN"'), `raw localized map must not leak into human output:\n${rh.out}`)
-})
-
-test('omnibox search: GET /api/omnibox/search supports --limit/--locale/--conversation/--current/--json and surfaces degraded warnings', async (t) => {
-  const response = {
+test('omnibox search & suggest: context flags, degraded warnings, and client-side validation precedence', async (t) => {
+  const nebulaResp = {
     query: 'nebula deploy',
     messages: [{ conversationId: 4, title: 'Nebula Ops', snippet: 'nebula deploy finished' }],
-    pluginItems: [
-      {
-        pluginId: 'builtin:workflow',
-        itemId: 'nebula',
-        id: 'builtin:workflow/nebula',
-        kind: 'resource',
-        title: { en: 'Nebula Workflow', 'zh-CN': '星云工作流' },
-        target: 'screen:builtin:workflow/library?wf=nebula',
-        score: 90,
-      },
-    ],
-    messagesUnavailable: true,
-    failedPlugins: ['ext:slow'],
+    pluginItems: [{ pluginId: 'builtin:workflow', itemId: 'nebula', id: 'builtin:workflow/nebula', kind: 'resource', title: { en: 'Nebula Workflow', 'zh-CN': '星云工作流' }, target: 'screen:builtin:workflow/library?wf=nebula', score: 90 }],
+    messagesUnavailable: true, failedPlugins: ['ext:slow'],
   }
-  const { env, run } = await openMockHubCli(t, {
-      'GET /api/omnibox/search?q=nebula+deploy&limit=6&locale=zh-CN&conversationId=9': () => ({ body: response }),
-      'GET /api/omnibox/search?q=nebula+deploy&conversationId=12': () => ({ body: response }),
-    })
-
-  const rj = await run(['omnibox', 'search', 'nebula', 'deploy', '--limit', '6', '--locale', 'zh-CN', '--conversation', '9', '--json'])
-  assert.equal(rj.code, 0, rj.err)
-  assert.deepEqual(JSON.parse(rj.out), response)
-
-  const rc = await runCliCaptured(
-    ['omnibox', 'search', 'nebula', 'deploy', '--current'],
-    { ...env, HELMX_CONVERSATION_ID: '12' },
-  )
-  assert.equal(rc.code, 0, rc.err)
-  assert.ok(rc.out.includes('Nebula Workflow'), rc.out)
-  assert.ok(rc.out.includes('builtin:workflow'), rc.out)
-  assert.ok(rc.err.includes('unavailable'), rc.err)
-  assert.ok(rc.err.includes('ext:slow'), rc.err)
-
-  // Mutually exclusive --conversation and --current rejected cleanly
-  const bad = await runCliCaptured(
-    ['omnibox', 'search', 'nebula', '--conversation', '9', '--current'],
-    { ...env, HELMX_CONVERSATION_ID: '12' },
-  )
-  assert.notEqual(bad.code, 0)
-  assert.ok(bad.err.includes('mutually exclusive'), bad.err)
-})
-
-test('omnibox search context flags & omnibox suggest: forwards surface context, validates client-side, and renders human/json output', async (t) => {
-  const searchResponse = {
-    query: 'alpha',
-    messages: [],
-    pluginItems: [
-      {
-        pluginId: 'builtin:notes',
-        itemId: 'note-1',
-        id: 'builtin:notes/note-1',
-        kind: 'resource',
-        title: { en: 'Alpha Note', 'zh-CN': '阿尔法笔记' },
-        target: 'screen:builtin:notes/notes?note=1',
-        contextMatch: 'primary',
-        score: 95,
-      },
-    ],
+  const alphaResp = {
+    query: 'alpha', messages: [],
+    pluginItems: [{ pluginId: 'builtin:notes', itemId: 'note-1', id: 'builtin:notes/note-1', kind: 'resource', title: { en: 'Alpha Note', 'zh-CN': '阿尔法笔记' }, target: 'screen:builtin:notes/notes?note=1', contextMatch: 'primary', score: 95 }],
   }
-  const suggestResponse = {
-    surface: {
-      kind: 'screen',
-      pluginId: 'builtin:notes',
-      screenId: 'notes',
-      profileId: 'assistant',
-      entityId: 'note-1',
-      conversationId: 12,
-      params: { folder: 'work' },
-    },
-    items: [
-      {
-        pluginId: 'builtin:notes',
-        itemId: 'recent-1',
-        id: 'builtin:notes/recent-1',
-        kind: 'resource',
-        title: { en: 'Recent Work Note', 'zh-CN': '最近工作笔记' },
-        target: 'screen:builtin:notes/notes?note=recent-1',
-        contextMatch: 'primary',
-        score: 90,
-      },
-    ],
+  const suggestResp = {
+    surface: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'notes', profileId: 'assistant', entityId: 'note-1', conversationId: 12, params: { folder: 'work' } },
+    items: [{ pluginId: 'builtin:notes', itemId: 'recent-1', id: 'builtin:notes/recent-1', kind: 'resource', title: { en: 'Recent Work Note', 'zh-CN': '最近工作笔记' }, target: 'screen:builtin:notes/notes?note=recent-1', contextMatch: 'primary', score: 90 }],
     failedPlugins: ['ext:flaky'],
   }
-  const encodedParams = encodeURIComponent('{"folder":"work"}')
-  const { dir, hub, env, run } = await openMockHubCli(t, {
-      [`GET /api/omnibox/search?q=alpha&limit=10&locale=en&conversationId=7&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encodedParams}&contextOnly=true`]: () => ({
-        body: searchResponse,
-      }),
-      [`GET /api/omnibox/suggest?limit=5&locale=zh-CN&conversationId=12&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encodedParams}`]: () => ({
-        body: suggestResponse,
-      }),
-      'GET /api/omnibox/suggest?surface=models': () => ({
-        body: { surface: { kind: 'models' }, items: [] },
-      }),
-    }, { env: { HELMX_CONVERSATION_ID: '12' } })
+  const encParams = encodeURIComponent('{"folder":"work"}')
+  const { hub, ok, json, fail, run } = await openMockHubCli(t, {
+    'GET /api/omnibox/search?q=nebula+deploy&limit=6&locale=zh-CN&conversationId=9': () => ({ body: nebulaResp }),
+    'GET /api/omnibox/search?q=nebula+deploy&conversationId=12': () => ({ body: nebulaResp }),
+    [`GET /api/omnibox/search?q=alpha&limit=10&locale=en&conversationId=7&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encParams}&contextOnly=true`]: () => ({ body: alphaResp }),
+    [`GET /api/omnibox/suggest?limit=5&locale=zh-CN&conversationId=12&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encParams}`]: () => ({ body: suggestResp }),
+    'GET /api/omnibox/suggest?surface=models': () => ({ body: { surface: { kind: 'models' }, items: [] } }),
+  }, { env: { HELMX_CONVERSATION_ID: '12' } })
 
-  const searchCtx = await run([
-      'omnibox',
-      'search',
-      'alpha',
-      '--surface',
-      'screen',
-      '--plugin',
-      'builtin:notes',
-      '--screen',
-      'notes',
-      '--profile',
-      'assistant',
-      '--entity',
-      'note-1',
-      '--surface-params',
-      '{"folder":"work"}',
-      '--context-only',
-      '--limit',
-      '10',
-      '--locale',
-      'en',
-      '--conversation',
-      '7',
-      '--json',
-    ])
-  assert.equal(searchCtx.code, 0, searchCtx.err)
-  assert.deepEqual(JSON.parse(searchCtx.out), searchResponse)
+  assert.deepEqual(await json(['omnibox', 'search', 'nebula', 'deploy', '--limit', '6', '--locale', 'zh-CN', '--conversation', '9']), nebulaResp)
+  const rc = await ok(['omnibox', 'search', 'nebula', 'deploy', '--current'])
+  assertMatches(rc.out, ['Nebula Workflow', 'builtin:workflow'])
+  assertMatches(rc.err, ['unavailable', 'ext:slow'])
+  const badMutex = await run(['omnibox', 'search', 'nebula', '--conversation', '9', '--current'])
+  assert.notEqual(badMutex.code, 0)
+  assert.ok(badMutex.err.includes('mutually exclusive'))
 
-  const suggestJson = await run([
-      'omnibox',
-      'suggest',
-      '--surface',
-      'screen',
-      '--plugin',
-      'builtin:notes',
-      '--screen',
-      'notes',
-      '--profile',
-      'assistant',
-      '--entity',
-      'note-1',
-      '--surface-params',
-      '{"folder":"work"}',
-      '--limit',
-      '5',
-      '--locale',
-      'zh-CN',
-      '--current',
-      '--json',
-    ])
-  assert.equal(suggestJson.code, 0, suggestJson.err)
-  assert.deepEqual(JSON.parse(suggestJson.out), suggestResponse)
+  const ctxFlags = ['--surface', 'screen', '--plugin', 'builtin:notes', '--screen', 'notes', '--profile', 'assistant', '--entity', 'note-1', '--surface-params', '{"folder":"work"}']
+  assert.deepEqual(await json(['omnibox', 'search', 'alpha', ...ctxFlags, '--context-only', '--limit', '10', '--locale', 'en', '--conversation', '7']), alphaResp)
+  assert.deepEqual(await json(['omnibox', 'suggest', ...ctxFlags, '--limit', '5', '--locale', 'zh-CN', '--current']), suggestResp)
+  const sh = await ok(['omnibox', 'suggest', ...ctxFlags, '--limit', '5', '--locale', 'zh-CN', '--current'])
+  assertMatches(sh.out, ['Recent Work Note', 'primary'])
+  assert.ok(sh.err.includes('ext:flaky'))
+  assert.deepEqual(await json(['omnibox', 'suggest', '--surface', 'models']), { surface: { kind: 'models' }, items: [] })
 
-  const suggestHuman = await run([
-      'omnibox',
-      'suggest',
-      '--surface',
-      'screen',
-      '--plugin',
-      'builtin:notes',
-      '--screen',
-      'notes',
-      '--profile',
-      'assistant',
-      '--entity',
-      'note-1',
-      '--surface-params',
-      '{"folder":"work"}',
-      '--limit',
-      '5',
-      '--locale',
-      'zh-CN',
-      '--current',
-    ])
-  assert.equal(suggestHuman.code, 0, suggestHuman.err)
-  assert.ok(suggestHuman.out.includes('Recent Work Note'), suggestHuman.out)
-  assert.ok(suggestHuman.out.includes('primary'), suggestHuman.out)
-  assert.ok(suggestHuman.err.includes('ext:flaky'), suggestHuman.err)
-
-  const minimalSuggest = await run(['omnibox', 'suggest', '--surface', 'models', '--json'])
-  assert.equal(minimalSuggest.code, 0, minimalSuggest.err)
-  assert.deepEqual(JSON.parse(minimalSuggest.out), { surface: { kind: 'models' }, items: [] })
-
-  // Client-side validation rejects invalid inputs without contacting Hub (including multi-error precedence)
-  const envNoCurrent = makeCliEnv(hub.url, dir)
-  const hitsBeforeBad = hub.recorded.hits.length
-  const badCases: Array<{ argv: string[]; expectedCode: string; envObj?: NodeJS.ProcessEnv }> = [
-    { argv: ['omnibox', 'suggest'], expectedCode: 'missing_required_flag' },
-    { argv: ['omnibox', 'suggest', '--surface', 'bogus'], expectedCode: 'invalid_flag_value' },
-    { argv: ['omnibox', 'suggest', '--surface', 'screen', 'extra'], expectedCode: 'unexpected_positional' },
-    { argv: ['omnibox', 'suggest', '--surface', 'screen', '--conversation', '1', '--current'], expectedCode: 'conflicting_flags' },
-    { argv: ['omnibox', 'suggest', '--surface', 'screen', '--surface-params', '{bad-json'], expectedCode: 'invalid_flag_value' },
-    { argv: ['omnibox', 'suggest', '--surface', 'screen', '--surface-params', '{"__proto__":"x"}'], expectedCode: 'invalid_flag_value' },
-    { argv: ['omnibox', 'search', 'alpha', '--surface', 'nope'], expectedCode: 'invalid_flag_value' },
-    { argv: ['omnibox', 'search', 'alpha', '--plugin', '\x01'], expectedCode: 'invalid_flag_value' },
-    { argv: ['omnibox', 'search', 'alpha', '--surface-params', '[1,2]'], expectedCode: 'invalid_flag_value' },
-    { argv: ['omnibox', 'search', 'alpha', '--limit', '0', '--current', '--conversation', '1'], expectedCode: 'invalid_flag_value' },
-    { argv: ['omnibox', 'search', 'alpha', '--locale', 'bogus', '--current', '--conversation', '1'], expectedCode: 'invalid_flag_value' },
-    { argv: ['omnibox', 'search', 'alpha', '--current', '--surface', 'bogus'], expectedCode: 'current_conversation_missing', envObj: envNoCurrent },
+  const hitsBeforeBad = hub.hits.length
+  const badCases: Array<[string[], string, Record<string, string | undefined>?]> = [
+    [['omnibox', 'suggest'], 'missing_required_flag'],
+    [['omnibox', 'suggest', '--surface', 'bogus'], 'invalid_flag_value'],
+    [['omnibox', 'suggest', '--surface', 'screen', 'extra'], 'unexpected_positional'],
+    [['omnibox', 'suggest', '--surface', 'screen', '--conversation', '1', '--current'], 'conflicting_flags'],
+    [['omnibox', 'suggest', '--surface', 'screen', '--surface-params', '{bad-json'], 'invalid_flag_value'],
+    [['omnibox', 'suggest', '--surface', 'screen', '--surface-params', '{"__proto__":"x"}'], 'invalid_flag_value'],
+    [['omnibox', 'search', 'alpha', '--surface', 'nope'], 'invalid_flag_value'],
+    [['omnibox', 'search', 'alpha', '--plugin', '\x01'], 'invalid_flag_value'],
+    [['omnibox', 'search', 'alpha', '--surface-params', '[1,2]'], 'invalid_flag_value'],
+    [['omnibox', 'search', 'alpha', '--limit', '0', '--current', '--conversation', '1'], 'invalid_flag_value'],
+    [['omnibox', 'search', 'alpha', '--locale', 'bogus', '--current', '--conversation', '1'], 'invalid_flag_value'],
+    [['omnibox', 'search', 'alpha', '--current', '--surface', 'bogus'], 'current_conversation_missing', { HELMX_CONVERSATION_ID: undefined }],
   ]
-  for (const tc of badCases) {
-    const res = await runCliCaptured([...tc.argv, '--json'], tc.envObj ?? env)
-    assert.equal(res.code, 1, `expected failure for ${tc.argv.join(' ')}`)
-    const errPayload = JSON.parse(res.err) as { error?: { code?: string } }
-    assert.equal(errPayload.error?.code, tc.expectedCode, `wrong error code for ${tc.argv.join(' ')}`)
-  }
-  const convBeforeParams = await run(['omnibox', 'search', 'alpha', '--conversation', '0', '--surface-params', 'bad', '--json'])
-  assert.equal(convBeforeParams.code, 1)
-  const convBeforeParamsErr = JSON.parse(convBeforeParams.err) as { error?: { code?: string; message?: string } }
-  assert.equal(convBeforeParamsErr.error?.code, 'invalid_flag_value')
-  assert.equal(convBeforeParamsErr.error?.message, '--conversation must be a positive integer conversation ID')
-  assert.equal(hub.recorded.hits.length, hitsBeforeBad)
+  for (const [argv, code, extraEnv] of badCases) await fail(argv, code, extraEnv ? { extraEnv } : undefined)
+  const { err } = await fail(['omnibox', 'search', 'alpha', '--conversation', '0', '--surface-params', 'bad'], 'invalid_flag_value')
+  assert.equal(err.message, '--conversation must be a positive integer conversation ID')
+  assert.equal(hub.hits.length, hitsBeforeBad)
 })

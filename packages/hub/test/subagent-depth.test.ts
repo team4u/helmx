@@ -1,925 +1,403 @@
 /**
- * Subagent, workflow & swarm nesting depth contract:
- * By default, delegated children (`subagent`, `SubagentWorkflow`, and `builtin:swarm` workers)
- * are level-1 orchestration leaves (`DEFAULT_MAX_SUBAGENT_DEPTH = 1`) and cannot spawn nested
- * subagents, workflows, or swarms unless plugin config or explicit `maxSubagentDepth` (2..5)
- * grants deeper nesting.
- *
- * Source of truth (persisted across restarts):
- * - `builtin:workflow`: private KV namespace `depth` registers child conversations spawned
- *   through the `agent_spawn` pipeline (`onResolved` returns `conversationId`), recording
- *   `depth` / `parentConversationId` / `maxSubagentDepth` / optional `forked`.
- * - `builtin:swarm`: exposes worker topological facts (`{ depth: 1, leaf?: true }`) via
- *   the `'helmx.conversation-depth'` capability contract so `builtin:workflow` applies its
- *   single `maxSubagentDepth` configuration uniformly.
- * - Human `conversations fork` and direct `createConversation` stay outside the depth registry (depth 0).
- *
- * Three enforcement layers:
- * 1. `before_turn`: strips `subagent`, `SubagentWorkflow`, and all active `helmx.dispatch-tools`
- *    declarations on leaf turns at the subtree ceiling (naturally suppressing `mentions.catalog`);
- * 2. Tool/action boundaries: `subagent` tool, `SubagentWorkflow` tool, and `run` action reject
- *    before creating any run record (`HelmxError('subagent_depth_exceeded')`, status 403);
- * 3. `agent_spawn` fallback: `builtin:workflow` (priority 300, ahead of `builtin:worktree`
- *    priority 200) rejects direct `kernel.spawnAgent` calls with zero worktree or registry side effects.
+ * Subagent, workflow & swarm nesting depth contract (default ceiling 1, explicit maxSubagentDepth 2..5,
+ * restart persistence, corrupt registry fail-closed, plugin config, and fork default leaf ceiling).
  */
-
-import {
-  fauxAssistantMessage,
-  fauxToolCall,
-  type FauxResponseFactory,
-} from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import { HelmxError } from '@helmx/protocol'
+import { createEnvFabric } from '@helmx/envfabric'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
-import { createWorkflowPlugin } from '@helmx/plugins/workflow'
-import { withWorkflowSpawnMeta } from '@helmx/plugins/contracts'
-import { DatabaseSync } from 'node:sqlite'
-import { join } from 'node:path'
-import { afterAll, beforeAll, describe, test } from 'vitest'
-import assert from 'node:assert/strict'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { withWorkflowSpawnMeta } from '@helmx/plugins/contracts'
+import { createWorkflowPlugin } from '@helmx/plugins/workflow'
+import { HelmxError } from '@helmx/protocol'
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import {
   cleanupDir,
   createHubTestApp,
+  isHelmxErr,
   makeFauxProvider,
   makeTempDir,
-  useTempDir,
-  waitFor,
+  runTurn,
   type FauxProviderHandle,
   type HubTestApp,
 } from './helpers/hub-test-env.js'
-import { createEnvFabric } from '@helmx/envfabric'
 
 let rootDir: string
+beforeAll(async () => { rootDir = await makeTempDir('helmx-subagent-depth-test-') })
+afterAll(async () => { await cleanupDir(rootDir) })
 
-beforeAll(async () => {
-  rootDir = await makeTempDir('helmx-subagent-depth-test-')
-})
-
-afterAll(async () => {
-  await cleanupDir(rootDir)
-})
-
-/** Reads the persisted private depth KV namespace directly from `state.sqlite` after flushing. */
-function readRegistryRaw(dataDir: string): Record<string, unknown> {
+function readRegistryRaw(dataDir: string): Record<string, Record<string, unknown>> {
   const db = new DatabaseSync(join(dataDir, 'state.sqlite'), { readOnly: true })
   try {
-    const rows = db
-      .prepare("SELECT conversation_id, value FROM helmx_plugin_session_docs WHERE plugin_id = 'builtin:workflow' AND name = 'depth'")
-      .all() as Array<{ conversation_id: number; value: string }>
-    const out: Record<string, unknown> = {}
-    for (const row of rows) {
-      out[String(row.conversation_id)] = JSON.parse(row.value)
-    }
-    return out
-  } finally {
-    db.close()
-  }
+    const rows = db.prepare("SELECT conversation_id, value FROM helmx_plugin_session_docs WHERE plugin_id = 'builtin:workflow' AND name = 'depth'").all() as Array<{ conversation_id: number; value: string }>
+    return Object.fromEntries(rows.map((r) => [String(r.conversation_id), JSON.parse(r.value) as Record<string, unknown>]))
+  } finally { db.close() }
 }
 
-/** Writes plugin private depth sessionDoc entry directly (for testing corrupt records after closing app). */
 function writeDepthSessionDocRaw(dataDir: string, conversationId: number, value: unknown): void {
   const db = new DatabaseSync(join(dataDir, 'state.sqlite'))
   try {
-    db.prepare(
-      `INSERT INTO helmx_plugin_session_docs (plugin_id, name, conversation_id, value, updated_at) VALUES ('builtin:workflow', 'depth', ?, ?, ?)
-       ON CONFLICT(plugin_id, name, conversation_id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
-    ).run(conversationId, JSON.stringify(value), Date.now())
-  } finally {
-    db.close()
-  }
+    db.prepare(`INSERT INTO helmx_plugin_session_docs (plugin_id, name, conversation_id, value, updated_at) VALUES ('builtin:workflow', 'depth', ?, ?, ?) ON CONFLICT(plugin_id, name, conversation_id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`).run(conversationId, JSON.stringify(value), Date.now())
+  } finally { db.close() }
 }
 
-/** Helper to read and assert a registry entry (`depth` / `parentConversationId` / `maxSubagentDepth`). */
 function registryEntry(dataDir: string, conversationId: number): Record<string, unknown> {
   const raw = readRegistryRaw(dataDir)[String(conversationId)]
-  assert.ok(raw !== undefined && typeof raw === 'object', `conversation ${conversationId} should be registered in depth sessionDoc`)
-  return raw as Record<string, unknown>
+  assert.ok(raw && typeof raw === 'object', `conversation ${conversationId} missing from depth sessionDoc`)
+  return raw
 }
 
-function captureModelRequest(messages: readonly unknown[]): {
-  toolNames: string[]
-  sectionsById: Record<string, string>
-  userTexts: string[]
-  lastNonSystemRole?: string
-  lastToolName?: string
-} {
-  const tools = getCurrentTools(messages as never)
+function captureModelRequest(messages: readonly unknown[]) {
   const sectionsById: Record<string, string> = {}
   const userTexts: string[] = []
-  let lastNonSystemRole: string | undefined
-  let lastToolName: string | undefined
+  let lastNonSystemRole: string | undefined, lastToolName: string | undefined
   for (const raw of messages) {
-    if (raw === null || typeof raw !== 'object') continue
+    if (!raw || typeof raw !== 'object') continue
     const m = raw as Record<string, unknown>
-    if (m['role'] === 'system' && m['sections'] !== null && typeof m['sections'] === 'object') {
-      for (const [k, v] of Object.entries(m['sections'] as Record<string, unknown>)) {
-        if (typeof v === 'string') sectionsById[k] = v
-      }
+    if (m.role === 'system' && m.sections && typeof m.sections === 'object') {
+      for (const [k, v] of Object.entries(m.sections as Record<string, unknown>)) if (typeof v === 'string') sectionsById[k] = v
       continue
     }
-    if (typeof m['role'] === 'string') {
-      lastNonSystemRole = m['role']
-      lastToolName = typeof m['toolName'] === 'string' ? m['toolName'] : undefined
-    }
-    if (m['role'] === 'user') {
-      if (typeof m['content'] === 'string') {
-        userTexts.push(m['content'])
-      } else if (Array.isArray(m['content'])) {
-        for (const block of m['content']) {
-          if (block !== null && typeof block === 'object' && typeof (block as { text?: unknown }).text === 'string') {
-            userTexts.push((block as { text: string }).text)
-          }
-        }
-      }
+    if (typeof m.role === 'string') { lastNonSystemRole = m.role; lastToolName = typeof m.toolName === 'string' ? m.toolName : undefined }
+    if (m.role === 'user') {
+      if (typeof m.content === 'string') userTexts.push(m.content)
+      else if (Array.isArray(m.content)) for (const b of m.content) if (b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string') userTexts.push((b as { text: string }).text)
     }
   }
-  return {
-    toolNames: tools.map((t) => t.name),
-    sectionsById,
-    userTexts,
-    ...(lastNonSystemRole !== undefined ? { lastNonSystemRole } : {}),
-    ...(lastToolName !== undefined ? { lastToolName } : {}),
-  }
+  return { toolNames: getCurrentTools(messages as never).map((t) => t.name), sectionsById, userTexts, lastNonSystemRole, lastToolName }
 }
 
-const waitUntil = (predicate: () => boolean, label: string, timeoutMs = 10_000): Promise<void> =>
-  waitFor(predicate, { timeoutMs, intervalMs: 15, message: label })
-
-async function openDepthApp(dir: string, faux = makeFauxProvider()): Promise<{ app: HubTestApp; faux: FauxProviderHandle }> {
+async function openDepthApp(dir: string, faux = makeFauxProvider()) {
   const { app } = await createHubTestApp({ dataDir: dir, cwd: dir, providers: [faux.provider] })
   return { app, faux }
 }
 
-/** Opens minimal 1-plugin runtime (`workflow`) for corrupt-KV persistence tests. */
-async function openMinimalDepthRuntime(dataDir: string, provider: ReturnType<typeof makeFauxProvider>['provider']): Promise<KernelRuntime> {
+async function openMinimalDepthRuntime(dataDir: string, provider: FauxProviderHandle['provider']) {
   const runtime = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    buildProvider: createPluginBuildProvider(),
-    dataDir,
-    cwd: dataDir,
-    model: 'faux/faux-1',
-    providers: [provider],
-    autoResume: false,
+    execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
+    dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [provider], autoResume: false,
   })
   try {
     await runtime.plugins.register(createWorkflowPlugin())
     await runtime.start()
     return runtime
-  } catch (err) {
-    await runtime.close().catch(() => {})
-    throw err
-  }
+  } catch (err) { await runtime.close().catch(() => {}); throw err }
 }
 
-/**
- * Spawns a real child conversation chain (matching production `onResolved` + registry behavior):
- * each entry in `parents` acts as parent for the next spawned child; returns created child IDs.
- */
-async function spawnChain(
-  app: HubTestApp,
-  faux: FauxProviderHandle,
-  parents: number[],
-  firstMeta?: Record<string, Record<string, unknown>>,
-): Promise<number[]> {
-  const created: number[] = []
-  for (let i = 0; i < parents.length; i += 1) {
-    const parent = parents[i]!
-    let childId: number | undefined
-    faux.setResponses([fauxAssistantMessage(`subagent ${parent} answer`)])
-    await app.kernel.agentSpawn.spawnAgent({
-      parentConversationId: parent,
-      prompt: `from ${parent} derive`,
-      ...(i === 0 && firstMeta !== undefined ? { meta: firstMeta as never } : {}),
-      onResolved: (info) => {
-        if (info.conversationId !== undefined) childId = info.conversationId
-      },
-    })
-    assert.ok(childId !== undefined, `should spawn child from ${parent} and return conversationId`)
-    created.push(childId)
-  }
-  return created
+async function spawnOne(app: HubTestApp, faux: FauxProviderHandle, parent: number, meta?: Record<string, Record<string, unknown>>): Promise<number> {
+  let childId: number | undefined
+  faux.setResponses([fauxAssistantMessage(`subagent ${parent} answer`)])
+  await app.kernel.agentSpawn.spawnAgent({
+    parentConversationId: parent, prompt: `from ${parent} derive`, ...(meta ? { meta: meta as never } : {}),
+    onResolved: (i) => { if (i.conversationId !== undefined) childId = i.conversationId },
+  })
+  assert.ok(childId !== undefined)
+  return childId
 }
+
+const isDepthExceeded = (depth?: number, max?: number) => (err: unknown) => {
+  assert.ok(err instanceof HelmxError && err.code === 'subagent_depth_exceeded' && err.status === 403)
+  const d = err.details as { depth?: number; maxSubagentDepth?: number } | undefined
+  if (depth !== undefined) assert.equal(d?.depth, depth)
+  if (max !== undefined) assert.equal(d?.maxSubagentDepth, max)
+  return true
+}
+
+const runWf = (kernel: HubTestApp['kernel'], conversationId: number, script: string, wait = false) =>
+  kernel.plugins.invokeAction('builtin:workflow', 'run', { script, conversationId, ...(wait ? { wait: true } : {}) }) as Promise<{ run: { status: string; result: unknown; nodes?: Array<{ conversationId?: number }> } }>
 
 describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
   let sharedDir: string
   let sharedFaux: FauxProviderHandle
   let sharedApp: HubTestApp
-  const observedToolsByConvId = new Map<number, string[]>()
-  const observedSectionsByConvId = new Map<number, Record<string, string>>()
+  const observedTools = new Map<number, string[]>()
+  const observedSections = new Map<number, Record<string, string>>()
 
   beforeAll(async () => {
     sharedDir = await makeTempDir('helmx-subagent-depth-shared-')
     ;({ app: sharedApp, faux: sharedFaux } = await openDepthApp(sharedDir))
     await sharedApp.kernel.services.profiles.save({ id: 'reviewer', name: '评审专家' })
     await sharedApp.kernel.plugins.register({
-      id: 'test:depth-observer',
-      name: 'deep observer',
+      id: 'test:depth-observer', name: 'deep observer',
       definePlugin(ctx) {
         ctx.hook.onBeforeTurn((turn) => {
-          const payload = turn as unknown as {
-            conversation: { id: number }
-            tools: Array<{ name: string }>
-            sections: Array<{ id: string; text: string }>
-          }
-          observedToolsByConvId.set(payload.conversation.id, payload.tools.map((t) => t.name))
-          const secMap: Record<string, string> = {}
-          for (const s of payload.sections) secMap[s.id] = s.text
-          observedSectionsByConvId.set(payload.conversation.id, secMap)
+          const p = turn as unknown as { conversation: { id: number }; tools: Array<{ name: string }>; sections: Array<{ id: string; text: string }> }
+          observedTools.set(p.conversation.id, p.tools.map((t) => t.name))
+          observedSections.set(p.conversation.id, Object.fromEntries(p.sections.map((s) => [s.id, s.text])))
         }, { priority: -200 })
       },
     })
   })
+  afterAll(async () => { await sharedApp?.close().catch(() => {}); if (sharedDir) await cleanupDir(sharedDir) })
 
-  afterAll(async () => {
-    await sharedApp?.close().catch(() => {})
-    if (sharedDir) await cleanupDir(sharedDir)
-  })
-
-  async function createSharedRoot(title: string): Promise<number> {
-    const conv = await sharedApp.kernel.conversations.createConversation({
-      title,
-      profileId: 'assistant',
-      cwd: sharedDir,
-    })
-    return conv.id
-  }
-
-  // -------------------------------------------------------------------------
-  // 1. Default leaf at depth 1: strips dispatch tools & catalog, rejects nested spawns/runs
-  // -------------------------------------------------------------------------
+  const createSharedRoot = async (title: string) =>
+    (await sharedApp.kernel.conversations.createConversation({ title, profileId: 'assistant', cwd: sharedDir })).id
 
   test('top-level spawn depth=1 defaults to leaf (ceiling=1): strips dispatch tools & catalog, rejects spawnAgent/run with 403', async () => {
     const rootId = await createSharedRoot('depth1-default-leaf')
-    sharedFaux.setResponses([
+    await runTurn({ kernel: sharedApp.kernel, faux: sharedFaux }, rootId, 'derive default depth-1', [
       fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'sub-task', background: false })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('subagent answer'),
       fauxAssistantMessage('main turn complete'),
     ])
-    await sharedApp.kernel.conversations.submitInput(rootId, 'derive default depth-1 subagent')
-    await sharedApp.kernel.conversations.waitForIdle(rootId)
+    assert.ok(observedTools.get(rootId)?.includes('subagent') && observedTools.get(rootId)?.includes('SubagentWorkflow'))
+    assert.equal(typeof observedSections.get(rootId)?.['mentions.catalog'], 'string')
 
-    const rootTools = observedToolsByConvId.get(rootId)
-    assert.ok(rootTools?.includes('subagent') && rootTools.includes('SubagentWorkflow'), 'root keeps dispatch tools')
-    assert.ok(typeof observedSectionsByConvId.get(rootId)?.['mentions.catalog'] === 'string', 'root gets mentions.catalog')
-
-    const child = sharedApp.kernel.conversations.listConversations().find((c) => c.parentConversationId === rootId)
-    assert.ok(child, 'top-level spawn should create a real child conversation')
-
-    // Registry persists depth=1 and ceiling=1.
+    const child = sharedApp.kernel.conversations.listConversations().find((c) => c.parentConversationId === rootId)!
     await sharedApp.kernel.kvStore.flush()
     const entry = registryEntry(sharedDir, child.id)
-    assert.equal(entry['depth'], 1, 'direct child of top-level conversation has depth=1')
-    assert.equal(entry['parentConversationId'], rootId)
-    assert.equal(entry['maxSubagentDepth'], 1, 'default subtree ceiling is 1')
+    assert.deepEqual([entry.depth, entry.parentConversationId, entry.maxSubagentDepth], [1, rootId, 1])
 
-    // Depth-1 `before_turn`: dispatch tools and mentions.catalog are stripped at default ceiling 1.
-    sharedFaux.setResponses([fauxAssistantMessage('depth-1 leaf directly answers')])
-    await sharedApp.kernel.conversations.submitInput(child.id, 'direct turn on depth-1 leaf')
-    await sharedApp.kernel.conversations.waitForIdle(child.id)
-    const childTools = observedToolsByConvId.get(child.id)
-    assert.ok(childTools, 'should observe tool list on subagent turn')
-    assert.equal(childTools.includes('subagent'), false, 'default depth-1 subagent strips subagent')
-    assert.equal(childTools.includes('SubagentWorkflow'), false, 'default depth-1 subagent strips SubagentWorkflow')
-    assert.equal(childTools.includes('bash'), true, 'non-dispatch tools stay intact (bash present)')
-    assert.equal(
-      observedSectionsByConvId.get(child.id)?.['mentions.catalog'],
-      undefined,
-      'default depth-1 subagent suppresses mentions.catalog',
-    )
+    await runTurn({ kernel: sharedApp.kernel, faux: sharedFaux }, child.id, 'direct turn on depth-1 leaf', [fauxAssistantMessage('leaf answer')])
+    const childTools = observedTools.get(child.id)!
+    assert.deepEqual([childTools.includes('subagent'), childTools.includes('SubagentWorkflow'), childTools.includes('bash'), observedSections.get(child.id)?.['mentions.catalog']], [false, false, true, undefined])
 
-    const beforeRunIds = new Set(
-      ((await sharedApp.kernel.plugins.invokeAction('builtin:workflow', 'runs', {})) as { runs: Array<{ id: string }> }).runs.map((r) => r.id),
-    )
-
-    // Direct `spawnAgent` (with `isolation: 'worktree'`) rejects prior to worktree allocation.
-    await assert.rejects(
-      () =>
-        sharedApp.kernel.agentSpawn.spawnAgent({
-          parentConversationId: child.id,
-          prompt: 'attempt depth-2 spawn',
-          isolation: 'worktree',
-        }),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError, `expected HelmxError (got ${String(err)})`)
-        assert.equal(err.code, 'subagent_depth_exceeded')
-        assert.equal(err.status, 403)
-        const details = err.details as { depth?: number; maxSubagentDepth?: number } | undefined
-        assert.equal(details?.depth, 1)
-        assert.equal(details?.maxSubagentDepth, 1)
-        return true
-      },
-    )
-
-    // `run` action targeting depth-1 conversation rejects with 403 and creates zero runs.
-    await assert.rejects(
-      () =>
-        sharedApp.kernel.plugins.invokeAction('builtin:workflow', 'run', {
-          script: 'export const meta = { name: "blocked", description: "d" }\nreturn 1',
-          conversationId: child.id,
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded' && err.status === 403,
-    )
-
-    const runs = (await sharedApp.kernel.plugins.invokeAction('builtin:workflow', 'runs', {})) as {
-      runs: Array<{ id: string }>
-    }
-    assert.equal(
-      runs.runs.filter((r) => !beforeRunIds.has(r.id)).length,
-      0,
-      'rejected path must not create run records',
-    )
+    const beforeIds = new Set(((await sharedApp.kernel.plugins.invokeAction('builtin:workflow', 'runs', {})) as { runs: Array<{ id: string }> }).runs.map((r) => r.id))
+    await assert.rejects(() => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: child.id, prompt: 'depth2', isolation: 'worktree' }), isDepthExceeded(1, 1))
+    await assert.rejects(() => runWf(sharedApp.kernel, child.id, 'export const meta = { name: "blocked", description: "d" }\nreturn 1'), isDepthExceeded())
+    const runs = ((await sharedApp.kernel.plugins.invokeAction('builtin:workflow', 'runs', {})) as { runs: Array<{ id: string }> }).runs
+    assert.equal(runs.filter((r) => !beforeIds.has(r.id)).length, 0)
   })
-
-  // -------------------------------------------------------------------------
-  // 2. Workflow run from top-level spawns engine node at depth=1 (default leaf ceiling=1)
-  // -------------------------------------------------------------------------
 
   test('workflow run from top-level spawns engine node at depth=1 (default ceiling=1) and rejects nested spawns/runs', async () => {
     const rootId = await createSharedRoot('depth1-workflow-node')
-    sharedFaux.setResponses([fauxAssistantMessage('engine node subagent answer')])
-    const run = (await sharedApp.kernel.plugins.invokeAction('builtin:workflow', 'run', {
-      script:
-        'export const meta = { name: "root-node", description: "d" }\nconst t = await agent("node task")\nreturn t',
-      conversationId: rootId,
-      wait: true,
-    })) as { run: { status: string; result: unknown; nodes?: Array<{ conversationId?: number }> } }
-    assert.equal(run.run.status, 'completed', JSON.stringify(run.run))
-    const nodeConv = run.run.nodes?.find((n) => n.conversationId !== undefined)?.conversationId
-    assert.ok(nodeConv, 'engine node should spawn a real child conversation')
+    sharedFaux.setResponses([fauxAssistantMessage('engine node answer')])
+    const { run } = await runWf(sharedApp.kernel, rootId, 'export const meta = { name: "root-node", description: "d" }\nreturn await agent("node task")', true)
+    assert.equal(run.status, 'completed')
+    const nodeConv = run.nodes!.find((n) => n.conversationId !== undefined)!.conversationId!
     await sharedApp.kernel.kvStore.flush()
     const entry = registryEntry(sharedDir, nodeConv)
-    assert.equal(entry['depth'], 1)
-    assert.equal(entry['parentConversationId'], rootId)
-    assert.equal(entry['maxSubagentDepth'], 1)
-
-    await assert.rejects(
-      () => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: nodeConv, prompt: 'nested attempt' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded' && err.status === 403,
-    )
-    await assert.rejects(
-      () =>
-        sharedApp.kernel.plugins.invokeAction('builtin:workflow', 'run', {
-          script: 'export const meta = { name: "nested-wf", description: "d" }\nreturn 1',
-          conversationId: nodeConv,
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded' && err.status === 403,
-    )
+    assert.deepEqual([entry.depth, entry.parentConversationId, entry.maxSubagentDepth], [1, rootId, 1])
+    await assert.rejects(() => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: nodeConv, prompt: 'nested' }), isDepthExceeded())
+    await assert.rejects(() => runWf(sharedApp.kernel, nodeConv, 'export const meta = { name: "nested-wf", description: "d" }\nreturn 1'), isDepthExceeded())
   })
-
-  // -------------------------------------------------------------------------
-  // 3. Explicit maxSubagentDepth=2 from root permits depth-1 -> depth-2; depth-2 becomes leaf
-  // -------------------------------------------------------------------------
 
   test('explicit maxSubagentDepth=2 permits depth-1 -> depth-2 via subagent tool and workflow run; depth-2 strips dispatch tools', async () => {
     const rootId = await createSharedRoot('depth2-explicit')
-    sharedFaux.setResponses([
-      fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'one layer task', maxSubagentDepth: 2, background: false })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'two layer task', background: false })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage('two layer subagent answer'),
-      fauxAssistantMessage('one layer subagent complete'),
-      fauxAssistantMessage('main turn complete'),
+    await runTurn({ kernel: sharedApp.kernel, faux: sharedFaux }, rootId, 'derive depth 2', [
+      fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'layer 1', maxSubagentDepth: 2, background: false })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'layer 2', background: false })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('layer 2 answer'),
+      fauxAssistantMessage('layer 1 complete'),
+      fauxAssistantMessage('main complete'),
     ])
-    await sharedApp.kernel.conversations.submitInput(rootId, 'derive one layer with ceiling 2, let it dispatch two layer')
-    await sharedApp.kernel.conversations.waitForIdle(rootId)
-
-    const child1 = sharedApp.kernel.conversations.listConversations().find((c) => c.parentConversationId === rootId)
-    assert.ok(child1, 'should spawn depth-1 child conversation')
+    const child1 = sharedApp.kernel.conversations.listConversations().find((c) => c.parentConversationId === rootId)!
     await sharedApp.kernel.conversations.waitForIdle(child1.id)
-    const child2 = sharedApp.kernel.conversations.listConversations().find((c) => c.parentConversationId === child1.id)
-    assert.ok(child2, 'depth-1 subagent with ceiling=2 should spawn depth-2 child conversation via tool')
+    const child2 = sharedApp.kernel.conversations.listConversations().find((c) => c.parentConversationId === child1.id)!
 
-    const c1Tools = observedToolsByConvId.get(child1.id)
-    assert.ok(c1Tools?.includes('subagent') && c1Tools.includes('SubagentWorkflow'), 'depth-1 with ceiling=2 retains dispatch tools')
-    assert.ok(typeof observedSectionsByConvId.get(child1.id)?.['mentions.catalog'] === 'string', 'depth-1 with ceiling=2 retains mentions.catalog')
-
+    assert.ok(observedTools.get(child1.id)?.includes('subagent') && observedTools.get(child1.id)?.includes('SubagentWorkflow') && typeof observedSections.get(child1.id)?.['mentions.catalog'] === 'string')
     await sharedApp.kernel.kvStore.flush()
-    const e1 = registryEntry(sharedDir, child1.id)
-    assert.equal(e1['depth'], 1)
-    assert.equal(e1['maxSubagentDepth'], 2)
-    const e2 = registryEntry(sharedDir, child2.id)
-    assert.equal(e2['depth'], 2)
-    assert.equal(e2['parentConversationId'], child1.id)
-    assert.equal(e2['maxSubagentDepth'], 2, 'subtree ceiling inherits parent effective ceiling')
+    assert.deepEqual([registryEntry(sharedDir, child1.id).depth, registryEntry(sharedDir, child1.id).maxSubagentDepth], [1, 2])
+    assert.deepEqual([registryEntry(sharedDir, child2.id).depth, registryEntry(sharedDir, child2.id).parentConversationId, registryEntry(sharedDir, child2.id).maxSubagentDepth], [2, child1.id, 2])
 
-    // Depth-2 `before_turn`: dispatch tools & catalog are stripped at the ceiling (leaf).
-    sharedFaux.setResponses([fauxAssistantMessage('two layer leaf directly answers')])
-    await sharedApp.kernel.conversations.submitInput(child2.id, 'leaf turn question')
-    await sharedApp.kernel.conversations.waitForIdle(child2.id)
-    const leafTools = observedToolsByConvId.get(child2.id)
-    assert.ok(leafTools, 'should observe tool list on depth-2 turn')
-    assert.equal(leafTools.includes('subagent'), false)
-    assert.equal(leafTools.includes('SubagentWorkflow'), false)
-    assert.equal(leafTools.includes('bash'), true)
-    assert.equal(observedSectionsByConvId.get(child2.id)?.['mentions.catalog'], undefined)
+    await runTurn({ kernel: sharedApp.kernel, faux: sharedFaux }, child2.id, 'leaf turn', [fauxAssistantMessage('leaf')])
+    const leafTools = observedTools.get(child2.id)!
+    assert.deepEqual([leafTools.includes('subagent'), leafTools.includes('SubagentWorkflow'), leafTools.includes('bash'), observedSections.get(child2.id)?.['mentions.catalog']], [false, false, true, undefined])
+    await assert.rejects(() => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: child2.id, prompt: 'depth3' }), isDepthExceeded(2, 2))
 
-    await assert.rejects(
-      () => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: child2.id, prompt: 'depth3 attempt' }),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError)
-        assert.equal(err.code, 'subagent_depth_exceeded')
-        assert.equal(err.status, 403)
-        const details = err.details as { depth?: number; maxSubagentDepth?: number } | undefined
-        assert.equal(details?.depth, 2)
-        assert.equal(details?.maxSubagentDepth, 2)
-        return true
-      },
-    )
-
-    // Depth-1 with ceiling=2 can also run a workflow whose engine node registers at depth=2.
-    sharedFaux.setResponses([fauxAssistantMessage('engine node depth-2 answer')])
-    const run = (await sharedApp.kernel.plugins.invokeAction('builtin:workflow', 'run', {
-      script: 'export const meta = { name: "depth2-wf", description: "d" }\nreturn await agent("node task")',
-      conversationId: child1.id,
-      wait: true,
-    })) as { run: { status: string; nodes?: Array<{ conversationId?: number }> } }
-    assert.equal(run.run.status, 'completed')
-    const nodeConv = run.run.nodes?.find((n) => n.conversationId !== undefined)?.conversationId
-    assert.ok(nodeConv)
+    sharedFaux.setResponses([fauxAssistantMessage('node depth-2')])
+    const { run } = await runWf(sharedApp.kernel, child1.id, 'export const meta = { name: "depth2-wf", description: "d" }\nreturn await agent("node task")', true)
+    assert.equal(run.status, 'completed')
+    const nodeConv = run.nodes!.find((n) => n.conversationId !== undefined)!.conversationId!
     await sharedApp.kernel.kvStore.flush()
-    assert.equal(registryEntry(sharedDir, nodeConv)['depth'], 2)
-    assert.equal(registryEntry(sharedDir, nodeConv)['maxSubagentDepth'], 2)
-    await assert.rejects(
-      () => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: nodeConv, prompt: 'depth3 from wf node' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded',
-    )
+    assert.deepEqual([registryEntry(sharedDir, nodeConv).depth, registryEntry(sharedDir, nodeConv).maxSubagentDepth], [2, 2])
+    await assert.rejects(() => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: nodeConv, prompt: 'depth3' }), isDepthExceeded())
   })
-
-  // -------------------------------------------------------------------------
-  // 4. Human `conversations fork` and direct `createConversation` remain unaffected (depth 0)
-  // -------------------------------------------------------------------------
 
   test('forked conversations and direct createConversation children remain depth 0: spawn and run actions succeed', async () => {
     const rootId = await createSharedRoot('depth-non-managed')
-    sharedFaux.setResponses([fauxAssistantMessage('top-level answer')])
-    await sharedApp.kernel.conversations.submitInput(rootId, 'hello')
-    await sharedApp.kernel.conversations.waitForIdle(rootId)
-    const detail = await sharedApp.kernel.conversations.getConversationDetail(rootId, { limit: 10 })
-    const numericEntry = detail.entries.find((e) => Number.isInteger(Number(e.id)) && Number(e.id) > 0)
-    assert.ok(numericEntry, 'should have a forkable entry')
+    await runTurn({ kernel: sharedApp.kernel, faux: sharedFaux }, rootId, 'hello', [fauxAssistantMessage('top answer')])
+    const entryId = Number((await sharedApp.kernel.conversations.getConversationDetail(rootId, { limit: 10 })).entries.find((e) => Number.isInteger(Number(e.id)) && Number(e.id) > 0)!.id)
 
-    const forked = await sharedApp.kernel.conversations.forkConversation(rootId, { entryId: Number(numericEntry!.id) })
+    const forked = await sharedApp.kernel.conversations.forkConversation(rootId, { entryId })
     assert.equal(forked.parentConversationId, undefined)
+    sharedFaux.setResponses([fauxAssistantMessage('fork spawn')])
+    assert.ok(await sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: forked.id, prompt: 'fork spawn' }))
+    const { run } = await runWf(sharedApp.kernel, forked.id, 'export const meta = { name: "fork-ok", description: "d" }\nreturn 7', true)
+    assert.deepEqual([run.status, run.result], ['completed', 7])
 
-    sharedFaux.setResponses([fauxAssistantMessage('fork subagent answer')])
-    const spawnedFromFork = await sharedApp.kernel.agentSpawn.spawnAgent({
-      parentConversationId: forked.id,
-      prompt: 'fork conversation normal derive',
-    })
-    assert.ok(spawnedFromFork !== undefined)
-    const run = (await sharedApp.kernel.plugins.invokeAction('builtin:workflow', 'run', {
-      script: 'export const meta = { name: "fork-ok", description: "d" }\nreturn 7',
-      conversationId: forked.id,
-      wait: true,
-    })) as { run: { status: string; result: unknown } }
-    assert.equal(run.run.status, 'completed')
-    assert.equal(run.run.result, 7)
-
-    const directChild = await sharedApp.kernel.conversations.createConversation({
-      title: 'direct child',
-      profileId: 'assistant',
-      parentConversationId: rootId,
-    })
+    const directChild = await sharedApp.kernel.conversations.createConversation({ title: 'direct child', profileId: 'assistant', parentConversationId: rootId })
     assert.equal(directChild.parentConversationId, rootId)
-    sharedFaux.setResponses([fauxAssistantMessage('direct child spawn answer')])
-    const spawnedFromDirect = await sharedApp.kernel.agentSpawn.spawnAgent({
-      parentConversationId: directChild.id,
-      prompt: 'direct child normal derive',
-    })
-    assert.ok(spawnedFromDirect !== undefined)
+    sharedFaux.setResponses([fauxAssistantMessage('direct spawn')])
+    assert.ok(await sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: directChild.id, prompt: 'direct spawn' }))
   })
-
-  // -------------------------------------------------------------------------
-  // 6. Restart restoration: default depth-1 leaf & explicit depth-2 subtree persist
-  // -------------------------------------------------------------------------
 
   test('restart restoration: depth facts persist across restarts for default depth-1 leaf and explicit depth-2 subtree', async () => {
     const dir = join(rootDir, 'depth-restart')
-    let defaultChildId = 0
-    let grantedChild1Id = 0
-    let grantedChild2Id = 0
-    {
-      const { app, faux } = await openDepthApp(dir)
-      try {
-        defaultChildId = (await spawnChain(app, faux, [1]))[0]!
-        ;[grantedChild1Id, grantedChild2Id] = await spawnChain(
-          app,
-          faux,
-          [1, 0],
-          withWorkflowSpawnMeta(undefined, { maxSubagentDepth: 2 }),
-        ).catch(async () => {
-          const c1 = (await spawnChain(app, faux, [1], withWorkflowSpawnMeta(undefined, { maxSubagentDepth: 2 })))[0]!
-          const c2 = (await spawnChain(app, faux, [c1]))[0]!
-          return [c1, c2]
-        })
-      } finally {
-        await app.close()
-      }
-    }
-    {
-      const { app, faux } = await openDepthApp(dir)
-      try {
-        await assert.rejects(
-          () => app.kernel.agentSpawn.spawnAgent({ parentConversationId: defaultChildId, prompt: 'after restart default leaf' }),
-          (err: unknown) => {
-            assert.ok(err instanceof HelmxError && err.code === 'subagent_depth_exceeded')
-            const details = err.details as { depth?: number; maxSubagentDepth?: number } | undefined
-            assert.equal(details?.depth, 1)
-            assert.equal(details?.maxSubagentDepth, 1)
-            return true
-          },
-        )
-        await assert.rejects(
-          () => app.kernel.agentSpawn.spawnAgent({ parentConversationId: grantedChild2Id, prompt: 'after restart depth-2 leaf' }),
-          (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded',
-        )
-        const newChild2 = (await spawnChain(app, faux, [grantedChild1Id]))[0]!
-        assert.ok(newChild2 > 0)
-        await app.kernel.kvStore.flush()
-        assert.equal(registryEntry(dir, newChild2)['depth'], 2)
-        assert.equal(registryEntry(dir, newChild2)['maxSubagentDepth'], 2)
-      } finally {
-        await app.close()
-      }
-    }
-  })
+    let defaultChildId = 0, granted1 = 0, granted2 = 0
+    const first = await openDepthApp(dir)
+    try {
+      defaultChildId = await spawnOne(first.app, first.faux, 1)
+      granted1 = await spawnOne(first.app, first.faux, 1, withWorkflowSpawnMeta(undefined, { maxSubagentDepth: 2 }))
+      granted2 = await spawnOne(first.app, first.faux, granted1)
+    } finally { await first.app.close() }
 
-  // -------------------------------------------------------------------------
-  // 7. Corrupt registry entries fail explicitly without guessing (minimal 2-plugin KernelRuntime)
-  // -------------------------------------------------------------------------
+    const second = await openDepthApp(dir)
+    try {
+      await assert.rejects(() => second.app.kernel.agentSpawn.spawnAgent({ parentConversationId: defaultChildId, prompt: 'leaf' }), isDepthExceeded(1, 1))
+      await assert.rejects(() => second.app.kernel.agentSpawn.spawnAgent({ parentConversationId: granted2, prompt: 'leaf2' }), isDepthExceeded())
+      const newChild2 = await spawnOne(second.app, second.faux, granted1)
+      await second.app.kernel.kvStore.flush()
+      assert.deepEqual([registryEntry(dir, newChild2).depth, registryEntry(dir, newChild2).maxSubagentDepth], [2, 2])
+    } finally { await second.app.close() }
+  })
 
   test('corrupt registry entries missing depth facts or non-boolean forked fail explicitly (subagent_record_invalid)', async () => {
     const dir = join(rootDir, 'depth-corrupt')
     let childId = 0
-    {
-      const faux = makeFauxProvider()
-      const kernel = await openMinimalDepthRuntime(dir, faux.provider)
-      try {
-        let spawnedId: number | undefined
-        faux.setResponses([fauxAssistantMessage('subagent answer')])
-        await kernel.agentSpawn.spawnAgent({
-          parentConversationId: 1,
-          prompt: 'seed depth record',
-          onResolved: (info) => {
-            if (info.conversationId !== undefined) spawnedId = info.conversationId
-          },
-        })
-        assert.ok(spawnedId !== undefined)
-        childId = spawnedId
-        await kernel.sessionDocStore.flush()
-      } finally {
-        await kernel.close()
-      }
-    }
+    const faux = makeFauxProvider()
+    const kernel = await openMinimalDepthRuntime(dir, faux.provider)
+    try {
+      faux.setResponses([fauxAssistantMessage('subagent answer')])
+      await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'seed', onResolved: (i) => { if (i.conversationId) childId = i.conversationId } })
+      assert.ok(childId > 0)
+      await kernel.sessionDocStore.flush()
+    } finally { await kernel.close() }
+
     const existing = registryEntry(dir, childId)
     writeDepthSessionDocRaw(dir, childId, { ...existing, forked: 'yes' })
-    await assert.rejects(
-      () => openMinimalDepthRuntime(dir, makeFauxProvider().provider),
-      (err: unknown) => err instanceof HelmxError && err.code === 'subagent_record_invalid',
-    )
-
-    writeDepthSessionDocRaw(dir, childId, {
-      ...(typeof existing['agentType'] === 'string' ? { agentType: existing['agentType'] } : {}),
-      createdAt: existing['createdAt'] ?? Date.now(),
-    })
-    await assert.rejects(
-      () => openMinimalDepthRuntime(dir, makeFauxProvider().provider),
-      /深度登记无效/,
-    )
+    await assert.rejects(() => openMinimalDepthRuntime(dir, makeFauxProvider().provider), isHelmxErr('subagent_record_invalid'))
+    writeDepthSessionDocRaw(dir, childId, { ...(typeof existing.agentType === 'string' ? { agentType: existing.agentType } : {}), createdAt: existing.createdAt ?? Date.now() })
+    await assert.rejects(() => openMinimalDepthRuntime(dir, makeFauxProvider().provider), /深度登记无效/)
   })
 
-  // -------------------------------------------------------------------------
-  // 8. Explicit ceiling grant: `maxSubagentDepth=3` allows depth 3; invalid values reject
-  // -------------------------------------------------------------------------
-
-  test('explicit depth grant: maxSubagentDepth=3 permits depth 3 as leaf; descendants inherit ceiling', async () => {
+  test('explicit depth grant: maxSubagentDepth=3 permits depth 3 as leaf; descendants inherit ceiling; invalid values reject', async () => {
     const rootId = await createSharedRoot('depth3-explicit')
     await sharedApp.kernel.kvStore.flush()
     const beforeKeys = new Set(Object.keys(readRegistryRaw(sharedDir)))
 
-    const child1 = (await spawnChain(sharedApp, sharedFaux, [rootId], withWorkflowSpawnMeta(undefined, { maxSubagentDepth: 3 })))[0]!
+    const c1 = await spawnOne(sharedApp, sharedFaux, rootId, withWorkflowSpawnMeta(undefined, { maxSubagentDepth: 3 }))
+    const c2 = await spawnOne(sharedApp, sharedFaux, c1)
+    const c3 = await spawnOne(sharedApp, sharedFaux, c2)
     await sharedApp.kernel.kvStore.flush()
-    assert.equal(registryEntry(sharedDir, child1)['maxSubagentDepth'], 3, 'registry should snapshot granted ceiling')
-    assert.equal(registryEntry(sharedDir, child1)['depth'], 1)
+    assert.deepEqual([registryEntry(sharedDir, c1).depth, registryEntry(sharedDir, c1).maxSubagentDepth, registryEntry(sharedDir, c2).maxSubagentDepth, registryEntry(sharedDir, c3).depth], [1, 3, 3, 3])
+    await assert.rejects(() => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: c3, prompt: 'd4' }), isDepthExceeded(3, 3))
 
-    const child2 = (await spawnChain(sharedApp, sharedFaux, [child1]))[0]!
-    const child3 = (await spawnChain(sharedApp, sharedFaux, [child2]))[0]!
-    await sharedApp.kernel.kvStore.flush()
-    assert.equal(registryEntry(sharedDir, child2)['maxSubagentDepth'], 3, 'descendant inherits subtree ceiling')
-    assert.equal(registryEntry(sharedDir, child3)['depth'], 3)
-    await assert.rejects(
-      () => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: child3, prompt: 'four layer attempt' }),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError)
-        assert.equal(err.code, 'subagent_depth_exceeded')
-        const details = err.details as { depth?: number; maxSubagentDepth?: number } | undefined
-        assert.equal(details?.depth, 3)
-        assert.equal(details?.maxSubagentDepth, 3)
-        return true
-      },
-    )
-
-    for (const invalid of [0, 6, 2.5]) {
-      await assert.rejects(
-        () =>
-          sharedApp.kernel.agentSpawn.spawnAgent({
-            parentConversationId: rootId,
-            prompt: 'invalid grant',
-            meta: withWorkflowSpawnMeta(undefined, { maxSubagentDepth: invalid as number }),
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
-    }
-    for (const ceiling of [4, 1]) {
-      await assert.rejects(
-        () =>
-          sharedApp.kernel.agentSpawn.spawnAgent({
-            parentConversationId: child1,
-            prompt: 'out of bounds authorization',
-            meta: withWorkflowSpawnMeta(undefined, { maxSubagentDepth: ceiling }),
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-      )
+    for (const [parent, ceiling] of [[rootId, 0], [rootId, 6], [rootId, 2.5], [c1, 4], [c1, 1]] as const) {
+      await assert.rejects(() => sharedApp.kernel.agentSpawn.spawnAgent({
+        parentConversationId: parent, prompt: 'invalid', meta: withWorkflowSpawnMeta(undefined, { maxSubagentDepth: ceiling }),
+      }), isHelmxErr('validation_error'))
     }
     await sharedApp.kernel.kvStore.flush()
-    const registry = readRegistryRaw(sharedDir)
-    assert.equal(
-      Object.keys(registry).filter((k) => !beforeKeys.has(k)).length,
-      3,
-      'only the 3 valid chain entries should be registered',
-    )
+    assert.equal(Object.keys(readRegistryRaw(sharedDir)).filter((k) => !beforeKeys.has(k)).length, 3)
   })
-
-  // -------------------------------------------------------------------------
-  // 9. Global config `builtin:workflow.maxSubagentDepth` defaults to 1, persists across restarts
-  // -------------------------------------------------------------------------
 
   test('plugin config builtin:workflow.maxSubagentDepth defaults to 1, persists across restarts, and rejects invalid values', async () => {
     const dir = join(rootDir, 'depth-wf-config')
-    {
-      const { app, faux } = await openDepthApp(dir)
-      try {
-        assert.equal(app.kernel.plugins.getConfig('builtin:workflow').maxSubagentDepth, 1)
-        for (const invalid of [0, 99, 2.5, Number.NaN]) {
-          await assert.rejects(
-            () => app.kernel.plugins.setConfig('builtin:workflow', { maxSubagentDepth: invalid }),
-            /maxSubagentDepth|field maxSubagentDepth/,
-            `invalid config value ${String(invalid)} should be rejected at persistence boundary`,
-          )
-        }
-        assert.equal(app.kernel.plugins.getConfig('builtin:workflow').maxSubagentDepth, 1, 'invalid config must not corrupt valid config')
-        await app.kernel.plugins.setConfig('builtin:workflow', { maxSubagentDepth: 2 })
-        const child1 = (await spawnChain(app, faux, [1]))[0]!
-        const child2 = (await spawnChain(app, faux, [child1]))[0]!
-        await assert.rejects(
-          () => app.kernel.agentSpawn.spawnAgent({ parentConversationId: child2, prompt: 'exceeds global two layer' }),
-          (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded',
-        )
-      } finally {
-        await app.close()
-      }
-    }
-    const { app, faux } = await openDepthApp(dir)
+    const first = await openDepthApp(dir)
     try {
-      assert.equal(app.kernel.plugins.getConfig('builtin:workflow').maxSubagentDepth, 2)
-      const child1 = (await spawnChain(app, faux, [1]))[0]!
-      const child2 = (await spawnChain(app, faux, [child1]))[0]!
-      await assert.rejects(
-        () => app.kernel.agentSpawn.spawnAgent({ parentConversationId: child2, prompt: 'after restart still over limit' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded',
-      )
-      await app.kernel.plugins.setConfig('builtin:workflow', { maxSubagentDepth: null })
-      assert.equal(app.kernel.plugins.getConfig('builtin:workflow').maxSubagentDepth, 1)
-      const defaultChild = (await spawnChain(app, faux, [1]))[0]!
-      await assert.rejects(
-        () => app.kernel.agentSpawn.spawnAgent({ parentConversationId: defaultChild, prompt: 'reset back to 1' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded',
-      )
-    } finally {
-      await app.close()
-    }
+      assert.equal(first.app.kernel.plugins.getConfig('builtin:workflow').maxSubagentDepth, 1)
+      for (const invalid of [0, 99, 2.5, Number.NaN]) {
+        await assert.rejects(() => first.app.kernel.plugins.setConfig('builtin:workflow', { maxSubagentDepth: invalid }), /maxSubagentDepth|field maxSubagentDepth/)
+      }
+      assert.equal(first.app.kernel.plugins.getConfig('builtin:workflow').maxSubagentDepth, 1)
+      await first.app.kernel.plugins.setConfig('builtin:workflow', { maxSubagentDepth: 2 })
+      const c2 = await spawnOne(first.app, first.faux, await spawnOne(first.app, first.faux, 1))
+      await assert.rejects(() => first.app.kernel.agentSpawn.spawnAgent({ parentConversationId: c2, prompt: 'over' }), isDepthExceeded())
+    } finally { await first.app.close() }
+
+    const second = await openDepthApp(dir)
+    try {
+      assert.equal(second.app.kernel.plugins.getConfig('builtin:workflow').maxSubagentDepth, 2)
+      const c2 = await spawnOne(second.app, second.faux, await spawnOne(second.app, second.faux, 1))
+      await assert.rejects(() => second.app.kernel.agentSpawn.spawnAgent({ parentConversationId: c2, prompt: 'over' }), isDepthExceeded())
+      await second.app.kernel.plugins.setConfig('builtin:workflow', { maxSubagentDepth: null })
+      assert.equal(second.app.kernel.plugins.getConfig('builtin:workflow').maxSubagentDepth, 1)
+      const c1 = await spawnOne(second.app, second.faux, 1)
+      await assert.rejects(() => second.app.kernel.agentSpawn.spawnAgent({ parentConversationId: c1, prompt: 'reset' }), isDepthExceeded())
+    } finally { await second.app.close() }
   })
 
-  // -------------------------------------------------------------------------
-  // 10. Fork default leaf ceiling (even under global maxSubagentDepth=2) + explicit opt-in
-  // -------------------------------------------------------------------------
-
-  test('fork: true defaults to leaf (ceiling=1) even when global config is 2; explicit maxSubagentDepth=2 opts in', async () => {
+  test('fork: true defaults to leaf (ceiling=1) even when global config is 2; persists across restart; explicit maxSubagentDepth=2 opts in', async () => {
     const dir = join(rootDir, 'fork-leaf-default')
     let childIdForResume: number | undefined
-    let topLevelMeta: ReturnType<typeof captureModelRequest> | undefined
-    let childMeta: ReturnType<typeof captureModelRequest> | undefined
-    let resumedChildMeta: ReturnType<typeof captureModelRequest> | undefined
-    let afterRestartMeta: ReturnType<typeof captureModelRequest> | undefined
+    const metas: Record<string, ReturnType<typeof captureModelRequest>> = {}
 
-    const step: FauxResponseFactory = (context) => {
-      const req = captureModelRequest(context.messages)
-      const lastUser = req.userTexts.at(-1) ?? ''
-      if (req.lastNonSystemRole === 'user' && lastUser.includes('FORK_FACT_42')) {
-        topLevelMeta = req
-        return fauxAssistantMessage('recorded FORK_FACT_42')
-      }
-      if (req.lastNonSystemRole === 'user' && lastUser.includes('delegate forked leaf')) {
-        return fauxAssistantMessage(
-          [fauxToolCall('subagent', { prompt: 'execute forked leaf work', fork: true, background: false }, { id: 'call-fork-leaf' })],
-          { stopReason: 'toolUse' },
-        )
-      }
-      if (req.lastNonSystemRole === 'user' && lastUser.includes('execute forked leaf work')) {
-        childMeta = req
-        return fauxAssistantMessage('forked leaf finished')
-      }
-      if (req.lastNonSystemRole === 'toolResult' && req.lastToolName === 'subagent' && lastUser.includes('delegate forked leaf')) {
-        return fauxAssistantMessage('parent received forked leaf')
-      }
-      if (req.lastNonSystemRole === 'user' && lastUser.includes('resume forked leaf caller')) {
-        assert.ok(childIdForResume !== undefined)
-        return fauxAssistantMessage(
-          [fauxToolCall('subagent', { resume: String(childIdForResume), prompt: 'resume forked leaf work', background: false }, { id: 'call-fork-resume' })],
-          { stopReason: 'toolUse' },
-        )
-      }
-      if (req.lastNonSystemRole === 'user' && lastUser.includes('resume forked leaf work')) {
-        resumedChildMeta = req
-        return fauxAssistantMessage('resumed forked leaf finished')
-      }
-      if (req.lastNonSystemRole === 'toolResult' && req.lastToolName === 'subagent' && lastUser.includes('resume forked leaf caller')) {
-        return fauxAssistantMessage('parent received resumed forked leaf')
-      }
-      if (req.lastNonSystemRole === 'user' && lastUser.includes('post-restart forked check')) {
-        afterRestartMeta = req
-        return fauxAssistantMessage('post-restart forked ok')
-      }
-      throw new Error(`unexpected faux request: role=${req.lastNonSystemRole}, lastUser=${lastUser}`)
+    const step: FauxResponseFactory = (ctx) => {
+      const req = captureModelRequest(ctx.messages)
+      const last = req.userTexts.at(-1) ?? ''
+      if (req.lastNonSystemRole === 'user' && last.includes('FORK_FACT_42')) { metas.top = req; return fauxAssistantMessage('recorded') }
+      if (req.lastNonSystemRole === 'user' && last.includes('delegate forked leaf')) return fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'execute forked leaf work', fork: true, background: false }, { id: 'call-fork-leaf' })], { stopReason: 'toolUse' })
+      if (req.lastNonSystemRole === 'user' && last.includes('execute forked leaf work')) { metas.child = req; return fauxAssistantMessage('forked leaf finished') }
+      if (req.lastNonSystemRole === 'toolResult' && req.lastToolName === 'subagent') return fauxAssistantMessage('parent received')
+      if (req.lastNonSystemRole === 'user' && last.includes('resume forked leaf caller')) return fauxAssistantMessage([fauxToolCall('subagent', { resume: String(childIdForResume!), prompt: 'resume forked leaf work', background: false }, { id: 'call-fork-resume' })], { stopReason: 'toolUse' })
+      if (req.lastNonSystemRole === 'user' && last.includes('resume forked leaf work')) { metas.resumed = req; return fauxAssistantMessage('resumed finished') }
+      if (req.lastNonSystemRole === 'user' && last.includes('post-restart forked check')) { metas.restart = req; return fauxAssistantMessage('post-restart ok') }
+      throw new Error(`unexpected faux request: role=${req.lastNonSystemRole}, last=${last}`)
     }
 
     let persistedChildId = 0
-    {
-      const faux = makeFauxProvider()
-      faux.setResponses(Array.from({ length: 16 }, () => step))
-      const { app } = await openDepthApp(dir, faux)
-      try {
-        await app.kernel.plugins.setConfig('builtin:workflow', { maxSubagentDepth: 2 })
-        await app.kernel.services.profiles.save({ id: 'coder', name: '编码专家' })
+    const firstFaux = makeFauxProvider()
+    firstFaux.setResponses(Array.from({ length: 16 }, () => step))
+    const first = await openDepthApp(dir, firstFaux)
+    try {
+      await first.app.kernel.plugins.setConfig('builtin:workflow', { maxSubagentDepth: 2 })
+      await first.app.kernel.services.profiles.save({ id: 'coder', name: '编码专家' })
+      await runTurn({ kernel: first.app.kernel, faux: firstFaux }, 1, 'remember FORK_FACT_42')
+      assert.equal(typeof metas.top?.sectionsById['mentions.catalog'], 'string')
 
-        await app.kernel.conversations.submitInput(1, 'remember FORK_FACT_42')
-        await app.kernel.conversations.waitForIdle(1)
-        assert.ok(typeof topLevelMeta?.sectionsById['mentions.catalog'] === 'string')
+      await runTurn({ kernel: first.app.kernel, faux: firstFaux }, 1, 'delegate forked leaf')
+      const child = first.app.kernel.conversations.listConversations().find((c) => c.parentConversationId === 1)!
+      persistedChildId = childIdForResume = child.id
 
-        await app.kernel.conversations.submitInput(1, 'delegate forked leaf')
-        await app.kernel.conversations.waitForIdle(1)
+      await first.app.kernel.kvStore.flush()
+      const e = registryEntry(dir, child.id)
+      assert.deepEqual([e.depth, e.maxSubagentDepth, e.forked], [1, 1, true])
+      assert.deepEqual([metas.child!.toolNames.includes('subagent'), metas.child!.toolNames.includes('SubagentWorkflow'), metas.child!.toolNames.includes('bash'), metas.child!.sectionsById['mentions.catalog']], [false, false, true, undefined])
+      const fSec = metas.child!.sectionsById['workflow.forked_context'] ?? ''
+      assert.ok(fSec.includes('<forked_subagent_context>') && fSec.includes('ALREADY been fulfilled'))
 
-        const child = app.kernel.conversations.listConversations().find((c) => c.parentConversationId === 1)
-        assert.ok(child, 'fork: true should spawn a child conversation')
-        persistedChildId = child.id
-        childIdForResume = child.id
+      await assert.rejects(() => first.app.kernel.agentSpawn.spawnAgent({ parentConversationId: child.id, prompt: 'forbidden' }), isDepthExceeded())
+      await assert.rejects(() => runWf(first.app.kernel, child.id, 'export const meta = { name: "blocked", description: "d" }\nreturn 1'), isDepthExceeded())
 
-        await app.kernel.kvStore.flush()
-        const entry = registryEntry(dir, child.id)
-        assert.equal(entry['depth'], 1)
-        assert.equal(entry['maxSubagentDepth'], 1, 'fork: true still defaults to leaf even when global maxSubagentDepth=2')
-        assert.equal(entry['forked'], true)
+      await runTurn({ kernel: first.app.kernel, faux: firstFaux }, 1, 'resume forked leaf caller')
+      assert.deepEqual([metas.resumed!.toolNames.includes('subagent'), metas.resumed!.toolNames.includes('SubagentWorkflow'), metas.resumed!.sectionsById['mentions.catalog']], [false, false, undefined])
+      assert.ok((metas.resumed!.sectionsById['workflow.forked_context'] ?? '').includes('<forked_subagent_context>'))
+      await first.app.kernel.kvStore.flush()
+      assert.deepEqual([registryEntry(dir, child.id).maxSubagentDepth, registryEntry(dir, child.id).forked], [1, true])
+    } finally { await first.app.close() }
 
-        assert.ok(childMeta)
-        assert.equal(childMeta.toolNames.includes('subagent'), false)
-        assert.equal(childMeta.toolNames.includes('SubagentWorkflow'), false)
-        assert.equal(childMeta.toolNames.includes('bash'), true)
-        assert.equal(childMeta.sectionsById['mentions.catalog'], undefined)
-        const forkSection = childMeta.sectionsById['workflow.forked_context'] ?? ''
-        assert.ok(forkSection.includes('<forked_subagent_context>'))
-        assert.ok(forkSection.includes('ALREADY been fulfilled'))
+    const secFaux = makeFauxProvider()
+    secFaux.setResponses(Array.from({ length: 8 }, () => step))
+    const second = await openDepthApp(dir, secFaux)
+    try {
+      const e = registryEntry(dir, persistedChildId)
+      assert.deepEqual([e.depth, e.maxSubagentDepth, e.forked], [1, 1, true])
+      await assert.rejects(() => second.app.kernel.agentSpawn.spawnAgent({ parentConversationId: persistedChildId, prompt: 'post-restart' }), isDepthExceeded())
+      await runTurn({ kernel: second.app.kernel, faux: secFaux }, persistedChildId, 'post-restart forked check')
+      assert.deepEqual([metas.restart!.toolNames.includes('subagent'), metas.restart!.toolNames.includes('SubagentWorkflow'), metas.restart!.sectionsById['mentions.catalog']], [false, false, undefined])
+      assert.ok((metas.restart!.sectionsById['workflow.forked_context'] ?? '').includes('<forked_subagent_context>'))
+    } finally { await second.app.close() }
 
-        await assert.rejects(
-          () => app.kernel.agentSpawn.spawnAgent({ parentConversationId: child.id, prompt: 'forbidden nested spawn' }),
-          (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded' && err.status === 403,
-        )
-        await assert.rejects(
-          () =>
-            app.kernel.plugins.invokeAction('builtin:workflow', 'run', {
-              script: 'export const meta = { name: "blocked", description: "d" }\nreturn 1',
-              conversationId: child.id,
-            }),
-          (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded' && err.status === 403,
-        )
-
-        await app.kernel.conversations.submitInput(1, 'resume forked leaf caller')
-        await app.kernel.conversations.waitForIdle(1)
-        assert.ok(resumedChildMeta)
-        assert.equal(resumedChildMeta.toolNames.includes('subagent'), false)
-        assert.equal(resumedChildMeta.toolNames.includes('SubagentWorkflow'), false)
-        assert.equal(resumedChildMeta.sectionsById['mentions.catalog'], undefined)
-        assert.ok((resumedChildMeta.sectionsById['workflow.forked_context'] ?? '').includes('<forked_subagent_context>'))
-
-        await app.kernel.kvStore.flush()
-        const afterResumeEntry = registryEntry(dir, child.id)
-        assert.equal(afterResumeEntry['maxSubagentDepth'], 1)
-        assert.equal(afterResumeEntry['forked'], true)
-      } finally {
-        await app.close()
-      }
-    }
-
-    // Real Hub restart on same dataDir preserves leaf ceiling and forked fact.
-    {
-      const faux = makeFauxProvider()
-      faux.setResponses(Array.from({ length: 8 }, () => step))
-      const { app } = await openDepthApp(dir, faux)
-      try {
-        const entry = registryEntry(dir, persistedChildId)
-        assert.equal(entry['depth'], 1)
-        assert.equal(entry['maxSubagentDepth'], 1)
-        assert.equal(entry['forked'], true)
-        await assert.rejects(
-          () => app.kernel.agentSpawn.spawnAgent({ parentConversationId: persistedChildId, prompt: 'post-restart nested spawn' }),
-          (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded' && err.status === 403,
-        )
-        await app.kernel.conversations.submitInput(persistedChildId, 'post-restart forked check')
-        await app.kernel.conversations.waitForIdle(persistedChildId)
-        assert.ok(afterRestartMeta)
-        assert.equal(afterRestartMeta.toolNames.includes('subagent'), false)
-        assert.equal(afterRestartMeta.toolNames.includes('SubagentWorkflow'), false)
-        assert.equal(afterRestartMeta.sectionsById['mentions.catalog'], undefined)
-        assert.ok((afterRestartMeta.sectionsById['workflow.forked_context'] ?? '').includes('<forked_subagent_context>'))
-      } finally {
-        await app.close()
-      }
-    }
-
-    // Explicit maxSubagentDepth=2 opt-in on fork: true on sharedApp (whose global default is 1).
+    // Explicit maxSubagentDepth=2 opt-in on fork: true
     const rootId = await createSharedRoot('fork-explicit-depth2')
-    let depth1Meta: ReturnType<typeof captureModelRequest> | undefined
-    let depth2Meta: ReturnType<typeof captureModelRequest> | undefined
-
-    const optInStep: FauxResponseFactory = (context) => {
-      const req = captureModelRequest(context.messages)
-      const lastUser = req.userTexts.at(-1) ?? ''
-      if (req.lastNonSystemRole === 'user' && lastUser.includes('OPT_IN_DEPTH2')) {
-        return fauxAssistantMessage('recorded OPT_IN_DEPTH2')
-      }
-      if (req.lastNonSystemRole === 'user' && lastUser.includes('delegate opt-in fork')) {
-        return fauxAssistantMessage(
-          [fauxToolCall('subagent', { prompt: 'depth1 forked task', fork: true, maxSubagentDepth: 2, background: false }, { id: 'call-optin-d1' })],
-          { stopReason: 'toolUse' },
-        )
-      }
-      if (req.lastNonSystemRole === 'user' && lastUser.includes('depth1 forked task')) {
-        depth1Meta = req
-        return fauxAssistantMessage(
-          [fauxToolCall('subagent', { prompt: 'depth2 leaf task', background: false }, { id: 'call-optin-d2' })],
-          { stopReason: 'toolUse' },
-        )
-      }
-      if (req.lastNonSystemRole === 'user' && lastUser.includes('depth2 leaf task')) {
-        depth2Meta = req
-        return fauxAssistantMessage('depth2 leaf finished')
-      }
-      if (req.lastNonSystemRole === 'toolResult' && req.lastToolName === 'subagent' && lastUser.includes('depth1 forked task')) {
-        return fauxAssistantMessage('depth1 forked finished')
-      }
-      if (req.lastNonSystemRole === 'toolResult' && req.lastToolName === 'subagent' && lastUser.includes('delegate opt-in fork')) {
-        return fauxAssistantMessage('parent opt-in finished')
-      }
-      throw new Error(`unexpected optInStep faux request: role=${req.lastNonSystemRole}, lastUser=${lastUser}`)
+    const optIn: FauxResponseFactory = (ctx) => {
+      const req = captureModelRequest(ctx.messages)
+      const last = req.userTexts.at(-1) ?? ''
+      if (req.lastNonSystemRole === 'user' && last.includes('OPT_IN_DEPTH2')) return fauxAssistantMessage('recorded')
+      if (req.lastNonSystemRole === 'user' && last.includes('delegate opt-in fork')) return fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'depth1 forked task', fork: true, maxSubagentDepth: 2, background: false }, { id: 'call-optin-d1' })], { stopReason: 'toolUse' })
+      if (req.lastNonSystemRole === 'user' && last.includes('depth1 forked task')) { metas.d1 = req; return fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'depth2 leaf task', background: false }, { id: 'call-optin-d2' })], { stopReason: 'toolUse' }) }
+      if (req.lastNonSystemRole === 'user' && last.includes('depth2 leaf task')) { metas.d2 = req; return fauxAssistantMessage('depth2 leaf finished') }
+      if (req.lastNonSystemRole === 'toolResult' && req.lastToolName === 'subagent') return fauxAssistantMessage('done')
+      throw new Error(`unexpected optIn request: role=${req.lastNonSystemRole}, last=${last}`)
     }
+    sharedFaux.setResponses(Array.from({ length: 16 }, () => optIn))
+    await runTurn({ kernel: sharedApp.kernel, faux: sharedFaux }, rootId, 'seed OPT_IN_DEPTH2')
+    await runTurn({ kernel: sharedApp.kernel, faux: sharedFaux }, rootId, 'delegate opt-in fork')
 
-    sharedFaux.setResponses(Array.from({ length: 16 }, () => optInStep))
-    await sharedApp.kernel.conversations.submitInput(rootId, 'seed OPT_IN_DEPTH2')
-    await sharedApp.kernel.conversations.waitForIdle(rootId)
-    await sharedApp.kernel.conversations.submitInput(rootId, 'delegate opt-in fork')
-    await sharedApp.kernel.conversations.waitForIdle(rootId)
-
-    const child1 = sharedApp.kernel.conversations.listConversations().find((c) => c.parentConversationId === rootId)
-    assert.ok(child1, 'depth-1 forked child should exist')
-    await sharedApp.kernel.conversations.waitForIdle(child1.id)
-    const child2 = sharedApp.kernel.conversations.listConversations().find((c) => c.parentConversationId === child1.id)
-    assert.ok(child2, 'depth-1 forked child with explicit maxSubagentDepth=2 should spawn depth-2 child')
-
-    assert.ok(depth1Meta)
-    assert.ok(depth1Meta.toolNames.includes('subagent') && depth1Meta.toolNames.includes('SubagentWorkflow'))
-    assert.ok(typeof depth1Meta.sectionsById['mentions.catalog'] === 'string')
-    assert.ok((depth1Meta.sectionsById['workflow.forked_context'] ?? '').includes('<forked_subagent_context>'))
-
-    assert.ok(depth2Meta)
-    assert.equal(depth2Meta.toolNames.includes('subagent'), false)
-    assert.equal(depth2Meta.toolNames.includes('SubagentWorkflow'), false)
-    assert.equal(depth2Meta.sectionsById['mentions.catalog'], undefined)
-    assert.equal(depth2Meta.sectionsById['workflow.forked_context'], undefined)
+    const c1 = sharedApp.kernel.conversations.listConversations().find((c) => c.parentConversationId === rootId)!
+    await sharedApp.kernel.conversations.waitForIdle(c1.id)
+    const c2 = sharedApp.kernel.conversations.listConversations().find((c) => c.parentConversationId === c1.id)!
+    assert.ok(metas.d1!.toolNames.includes('subagent') && metas.d1!.toolNames.includes('SubagentWorkflow') && typeof metas.d1!.sectionsById['mentions.catalog'] === 'string' && (metas.d1!.sectionsById['workflow.forked_context'] ?? '').includes('<forked_subagent_context>'))
+    assert.deepEqual([metas.d2!.toolNames.includes('subagent'), metas.d2!.toolNames.includes('SubagentWorkflow'), metas.d2!.sectionsById['mentions.catalog'], metas.d2!.sectionsById['workflow.forked_context']], [false, false, undefined, undefined])
 
     await sharedApp.kernel.kvStore.flush()
-    const e1 = registryEntry(sharedDir, child1.id)
-    assert.equal(e1['depth'], 1)
-    assert.equal(e1['maxSubagentDepth'], 2)
-    assert.equal(e1['forked'], true)
-    const e2 = registryEntry(sharedDir, child2.id)
-    assert.equal(e2['depth'], 2)
-    assert.equal(e2['maxSubagentDepth'], 2)
-    assert.equal(e2['forked'], undefined)
-
-    await assert.rejects(
-      () => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: child2.id, prompt: 'depth3 forbidden' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'subagent_depth_exceeded' && err.status === 403,
-    )
+    assert.deepEqual([registryEntry(sharedDir, c1.id).depth, registryEntry(sharedDir, c1.id).maxSubagentDepth, registryEntry(sharedDir, c1.id).forked], [1, 2, true])
+    assert.deepEqual([registryEntry(sharedDir, c2.id).depth, registryEntry(sharedDir, c2.id).maxSubagentDepth, registryEntry(sharedDir, c2.id).forked], [2, 2, undefined])
+    await assert.rejects(() => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: c2.id, prompt: 'd3' }), isDepthExceeded())
   })
 })

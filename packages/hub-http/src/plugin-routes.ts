@@ -5,7 +5,7 @@
  */
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import { HelmxError, isPluginSummaryActive, redactJsonValue, type PluginManagementPort } from '@helmx/protocol'
-import { parseActionInvokeBody, requireIdParam, ValidationError, type PluginHost, type SecretStash, type SessionDocEventHub } from '@helmx/kernel'
+import { parseActionInvokeBody, parseActionInvokeIntent, requireIdParam, ValidationError, type PluginHost, type SecretStash, type SessionDocEventHub } from '@helmx/kernel'
 import { CORE_OPERATION_BY_ACTION } from './core-operation-router.js'
 import {
   compressGzip,
@@ -106,6 +106,9 @@ export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<Plugin
   }
 
   const { input, conversationId: bodyConvId } = parseActionInvokeBody(await readJsonBody(ctx.request))
+  // `intent` is a transport-level control parameter, never part of the action input. Strict parse: absent ≠ empty,
+  // duplicates and any non-`query` value are rejected before dispatch instead of silently downgrading to "no intent".
+  const intent = parseActionInvokeIntent(ctx.url.searchParams)
   const scopedConvId = ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined
   const convId = isScoped ? scopedConvId : (scopedConvId ?? bodyConvId)
   return jsonOk(redactor, await kernel.plugins.invokeAction(
@@ -115,6 +118,7 @@ export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<Plugin
       surface: 'http',
       ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}),
       ...(ctx.authKind === 'process' && ctx.processScope?.principal !== undefined ? { callerPrincipal: ctx.processScope.principal } : {}),
+      ...(intent !== undefined ? { intent } : {}),
     },
   ))
 }

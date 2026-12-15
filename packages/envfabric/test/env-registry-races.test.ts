@@ -1,150 +1,107 @@
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
 import { test } from 'vitest'
 import type { WebSocket } from 'ws'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
-import { createEnvFabric, NodeRegistry, type HubConnectionLocal } from '../src/index.js'
+import type { CleanupRegistrar } from '@helmx/test-kit/node'
+import type { HubConnectionLocal } from '../src/index.js'
+import { createTestFabric, createTestRegistry, FakeSocket, type FabricOpts } from './helpers/envfabric-fixtures.js'
 
-// Isolated registry state machine tests; actual WS/birpc wiring covered by env-fabric and env-app suites.
-class RegistrySocket extends EventEmitter {
-  OPEN = 1
-  CLOSED = 3
-  readyState = 1
-  close() { this.readyState = 3; this.emit('close') }
+async function runNodeEnv(
+  t: CleanupRegistrar,
+  fabricOpts: FabricOpts,
+  target: { conversationId?: number },
+  expr: string,
+  callEnv?: Record<string, string>,
+): Promise<string> {
+  const fabric = createTestFabric(t, fabricOpts)
+  const env = fabric.execution.envForTarget({ nodeId: 'local', cwd: process.cwd(), ...target })
+  let text = ''
+  const result = await env.exec(
+    [process.execPath, '-e', `process.stdout.write(${expr})`],
+    { ...(callEnv ? { env: callEnv } : {}), onOutput: (chunk) => { text += chunk } },
+    BACKGROUND_CONTEXT,
+  )
+  assert.equal(result.ok, true)
+  return text
 }
 
-test('local ScopedEnv never inherits host or per-call forged HELMX_TOKEN', async () => {
-  const previous = process.env.HELMX_TOKEN
-  process.env.HELMX_TOKEN = 'host-private-credential'
-  const fabric = createEnvFabric({ envOptions: () => ({ HELMX_CONVERSATION_ID: '8' }) })
-  try {
-    const env = fabric.execution.envForTarget({ nodeId: 'local', cwd: process.cwd(), conversationId: 8 })
-    let text = ''
-    const result = await env.exec([process.execPath, '-e', 'process.stdout.write(process.env.HELMX_TOKEN ?? "absent")'], {
-      env: { HELMX_TOKEN: 'spoofed-credential' }, onOutput: (chunk) => { text += chunk },
-    }, BACKGROUND_CONTEXT)
-    assert.equal(result.ok, true)
-    assert.equal(text, 'absent')
-  } finally {
-    if (previous === undefined) delete process.env.HELMX_TOKEN
-    else process.env.HELMX_TOKEN = previous
-    await fabric.dispose()
-  }
-})
-
-test('local ScopedEnv without composer strips all host-managed HELMX_* variables (fail-closed)', async () => {
+test('local ScopedEnv env isolation: strips host HELMX_* vars, blocks forged/case-variant overrides, honors composer bindings', async (t) => {
   const saved: Record<string, string | undefined> = {}
-  // Save and clear all pre-existing host HELMX_* vars first: when running under a Helmx-hosted bash session,
-  // external host wrappers inject node control vars like HELMX_NODE_INSTANCE_ID / HELMX_NODE_CONTROL_ENDPOINT.
-  // composeExecutionEnv intentionally strips only its 8 self-managed keys while letting daemon control vars
-  // pass through, which would otherwise cause /^helmx_/i assertions below to misreport leftovers.
   for (const key of Object.keys(process.env)) {
-    if (/^helmx_/i.test(key)) {
-      saved[key] = process.env[key]
-      delete process.env[key]
+    if (/^helmx_/i.test(key)) { saved[key] = process.env[key]; delete process.env[key] }
+  }
+  t.onTestFinished(() => {
+    for (const [key, val] of Object.entries(saved)) {
+      if (val === undefined) delete process.env[key]
+      else process.env[key] = val
     }
-  }
-  const injected: Array<[string, string]> = [
-    ['HELMX_TOKEN', 'host-token'],
-    ['helmx_token', 'host-token-variant'],
-    ['HELMX_CONVERSATION_ID', '999'],
-    ['HELMX_CWD', '/wrong'],
-    ['HELMX_ENV', '1'],
-    ['HELMX_DATA_DIR', '/host/data'],
-    ['HELMX_HUB_URL', 'http://wrong:1'],
-    ['HELMX_NODE_ID', 'wrong-node'],
-    ['HELMX_EXECUTION_SCOPE', 'helmx-stale-host-scope'],
-  ]
-  for (const [key, value] of injected) {
-    if (!(key in saved)) saved[key] = process.env[key]
-    process.env[key] = value
-  }
-  const fabric = createEnvFabric({})
-  try {
-    // Without envOptions (no conversation scope): inherited host env must carry zero managed HELMX_* keys.
-    const env = fabric.execution.envForTarget({ nodeId: 'local', cwd: process.cwd() })
-    let text = ''
-    const result = await env.exec(
-      [process.execPath, '-e', 'process.stdout.write(JSON.stringify(Object.keys(process.env).filter((k) => /^helmx_/i.test(k))))'],
-      { onOutput: (chunk) => { text += chunk } },
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(result.ok, true)
-    assert.deepEqual(JSON.parse(text), [], 'all host-managed HELMX_* variables (including case variants) must be stripped')
-  } finally {
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
-    await fabric.dispose()
-  }
-})
-
-test('composer-supplied managed variables still take effect (bound keys unaffected by host stripping)', async () => {
-  const fabric = createEnvFabric({
-    envOptions: ({ conversationId, cwd }) => ({
-      HELMX_CONVERSATION_ID: String(conversationId ?? 0),
-      HELMX_CWD: cwd,
-      HELMX_ENV: '1',
-    }),
   })
-  try {
-    const env = fabric.execution.envForTarget({ conversationId: 5, nodeId: 'local', cwd: process.cwd() })
-    let text = ''
-    const result = await env.exec(
-      [process.execPath, '-e', 'process.stdout.write(process.env.HELMX_CONVERSATION_ID + "|" + process.env.HELMX_ENV)'],
-      { onOutput: (chunk) => { text += chunk } },
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(result.ok, true)
-    assert.equal(text, '5|1')
-  } finally {
-    await fabric.dispose()
+
+  // 1. Without composer: fail-closed strips all 8 managed HELMX_* keys (including case variants).
+  for (const [k, v] of [
+    ['HELMX_TOKEN', 'host-token'], ['helmx_token', 'host-token-variant'], ['HELMX_CONVERSATION_ID', '999'],
+    ['HELMX_CWD', '/wrong'], ['HELMX_ENV', '1'], ['HELMX_DATA_DIR', '/host/data'],
+    ['HELMX_HUB_URL', 'http://wrong:1'], ['HELMX_NODE_ID', 'wrong-node'], ['HELMX_EXECUTION_SCOPE', 'helmx-stale'],
+  ] as const) {
+    if (!(k in saved)) saved[k] = process.env[k]
+    process.env[k] = v
   }
+  const stripped = await runNodeEnv(t, {}, {}, 'JSON.stringify(Object.keys(process.env).filter((k) => /^helmx_/i.test(k)))')
+  assert.deepEqual(JSON.parse(stripped), [])
+
+  // 2. Host + per-call forged HELMX_TOKEN never leaks when composer omits it.
+  process.env.HELMX_TOKEN = 'host-private-credential'
+  const absent = await runNodeEnv(
+    t,
+    { envOptions: () => ({ HELMX_CONVERSATION_ID: '8' }) },
+    { conversationId: 8 },
+    'process.env.HELMX_TOKEN ?? "absent"',
+    { HELMX_TOKEN: 'spoofed-credential' },
+  )
+  assert.equal(absent, 'absent')
+
+  // 3. Composer-supplied managed variables take effect; caller case variants cannot override them.
+  const bound = await runNodeEnv(
+    t,
+    { envOptions: ({ conversationId, cwd }) => ({ HELMX_CONVERSATION_ID: String(conversationId ?? 0), HELMX_CWD: cwd, HELMX_ENV: '1' }) },
+    { conversationId: 5 },
+    'process.env.HELMX_CONVERSATION_ID + "|" + process.env.HELMX_ENV',
+  )
+  assert.equal(bound, '5|1')
+
+  const guarded = await runNodeEnv(
+    t,
+    { envOptions: () => ({ HELMX_TOKEN: 'managed', HELMX_CONVERSATION_ID: '7' }) },
+    { conversationId: 7 },
+    'JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => /^helmx_(token|conversation_id|hub_url)$/i.test(k))))',
+    { helmx_token: 'spoof', Helmx_Conversation_Id: '900', helmx_hub_url: 'http://spoof' },
+  )
+  assert.deepEqual(JSON.parse(guarded), { HELMX_TOKEN: 'managed', HELMX_CONVERSATION_ID: '7' })
 })
 
-test('per-invocation managed identity env vars cannot be overridden by caller case variants', async () => {
-  const fabric = createEnvFabric({ envOptions: () => ({ HELMX_TOKEN: 'managed', HELMX_CONVERSATION_ID: '7' }) })
-  try {
-    const env = fabric.execution.envForTarget({ nodeId: 'local', cwd: process.cwd(), conversationId: 7 })
-    let text = ''
-    const result = await env.exec([process.execPath, '-e', 'process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => /^helmx_(token|conversation_id|hub_url)$/i.test(k)))))'], {
-      env: { helmx_token: 'spoof', Helmx_Conversation_Id: '900', helmx_hub_url: 'http://spoof' },
-      onOutput: (chunk) => { text += chunk },
-    }, BACKGROUND_CONTEXT)
-    assert.equal(result.ok, true)
-    assert.deepEqual(JSON.parse(text), { HELMX_TOKEN: 'managed', HELMX_CONVERSATION_ID: '7' })
-  } finally {
-    await fabric.dispose()
-  }
-})
-
-test('newer connection supersedes old connection without routing stale callbacks through old binding', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  const sockets = [new RegistrySocket(), new RegistrySocket()]
+test('newer connection supersedes old connection without routing stale callbacks; aborted/closed offline wait never hangs', async (t) => {
+  const registry = createTestRegistry(t)
+  const sockets = [new FakeSocket(), new FakeSocket()]
   const bindings: HubConnectionLocal[] = []
   const outputs: string[] = []
   registry.addOutputSink('box', (event) => outputs.push(event.text))
-  try {
-    for (const socket of sockets) {
-      const result = await registry.register(socket as unknown as WebSocket, { nodeId: 'box', token: 'box:test', hostname: 'test', platform: 'linux' }, (bound) => {
-        bindings.push(bound)
-        return { $close() {} } as never
-      })
-      assert.equal(result.accepted, true)
-    }
-    bindings[0]!.onEnvExecOutput({ execId: 'same', stream: 'stdout', text: 'old' })
-    bindings[1]!.onEnvExecOutput({ execId: 'same', stream: 'stdout', text: 'new' })
-    assert.deepEqual(outputs, ['new'])
-    assert.equal(sockets[0]!.readyState, 3)
-  } finally { await registry.close() }
-})
+  for (const socket of sockets) {
+    const res = await registry.register(
+      socket as unknown as WebSocket,
+      { nodeId: 'box', token: 'box:test', hostname: 'test', platform: 'linux' },
+      (bound) => { bindings.push(bound); return { $close() {} } as never },
+    )
+    assert.equal(res.accepted, true)
+  }
+  bindings[0]!.onEnvExecOutput({ execId: 'same', stream: 'stdout', text: 'old' })
+  bindings[1]!.onEnvExecOutput({ execId: 'same', stream: 'stdout', text: 'new' })
+  assert.deepEqual(outputs, ['new'])
+  assert.equal(sockets[0]!.readyState, 3)
 
-test('aborted offline wait and closed registry never hang callers', async () => {
-  const registry = new NodeRegistry({ authenticate: () => false })
+  const closedReg = createTestRegistry(t, { authenticate: () => false })
   const cancel = new AbortController()
   cancel.abort()
-  assert.equal(await registry.waitForNodeOnline('offline', withAbortSignal(cancel.signal, BACKGROUND_CONTEXT)), undefined)
-  await registry.close()
-  assert.equal(await registry.waitForNodeOnline('offline', BACKGROUND_CONTEXT), undefined)
+  assert.equal(await closedReg.waitForNodeOnline('offline', withAbortSignal(cancel.signal, BACKGROUND_CONTEXT)), undefined)
+  await closedReg.close()
+  assert.equal(await closedReg.waitForNodeOnline('offline', BACKGROUND_CONTEXT), undefined)
 })

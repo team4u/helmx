@@ -87,28 +87,34 @@ Every example below passes `builtin:json-render.validate_spec`. Replace data wit
 }
 ```
 
-## 4. Manual refresh: initial snapshot, result replaces it in place
+## 4. Manual refresh with a real read-only action (`core:nodes.list`)
 
 ```ui
 {
   "component": "Card",
   "title": "Node status",
-  "refresh": { "type": "helmx:action", "pluginId": "builtin:nodes", "actionId": "list", "input": {}, "resultKey": "nodes" },
+  "refresh": { "type": "helmx:action", "pluginId": "core:nodes", "actionId": "list", "input": {}, "resultKey": "nodes" },
   "data": { "generatedAt": "2025-01-01T00:00:00Z" },
-  "result": { "nodes": [{ "nodeId": "local", "status": "online", "diskFreeGb": 128 }] },
+  "result": { "nodes": [
+    { "id": "local", "online": true, "platform": "linux", "version": "0.12.0", "health": { "uptimeSec": 86400, "diskFreeBytes": 137438953472 } },
+    { "id": "build-01", "online": false, "platform": "darwin", "version": "0.12.0" }
+  ] },
   "children": [
     { "component": "Text", "variant": "muted", "text": "Snapshot: {$data.generatedAt}" },
-    { "component": "Table", "rows": "{$result.nodes}", "rowKey": "nodeId", "exportable": ["csv", "json"],
+    { "component": "Table", "rows": "{$result.nodes}", "rowKey": "id", "exportable": ["csv", "json"],
       "columns": [
-        { "key": "nodeId", "label": "Node", "monospace": true },
-        { "key": "status", "label": "Status", "badge": true },
-        { "key": "diskFreeGb", "label": "Disk free", "format": "number", "suffix": " GB" }
+        { "key": "id", "label": "Node", "monospace": true },
+        { "key": "online", "label": "Online", "badge": true },
+        { "key": "platform", "label": "Platform" },
+        { "key": "version", "label": "Version" },
+        { "key": "health.uptimeSec", "label": "Uptime", "format": "duration" },
+        { "key": "health.diskFreeBytes", "label": "Disk free", "format": "bytes" }
       ] }
   ]
 }
 ```
 
-The table reads `$result.nodes`, which is seeded from `result` with the initial snapshot. The toolbar shows a refresh button because `refresh` is declared; clicking it runs the action and replaces `$result.nodes` in place (the card stamps the new snapshot time). Nothing refreshes without the click.
+`core:nodes.list` is a real core action declared `readOnly: true, idempotent: true` and returns a bare array of nodes, so the `result` seed is an array with the same field names (`id`, `online`, `platform`, `version`, `health.*`; column `key` accepts a dotted path). The table reads `$result.nodes`; the toolbar shows a refresh button because `refresh` is declared. Clicking it runs the action with `intent: 'query'` -- the host verifies the target really is read-only and answers `403 action_not_read_only` otherwise -- then replaces `$result.nodes` in place and stamps the snapshot time. Nothing refreshes without the click, and a spec can only *request* the query intent, never self-certify it.
 
 ## 5. Parameterized SchemaForm
 
@@ -274,6 +280,25 @@ Inside computed objects a reference is always `{ "$ref": ... }`; `{$...}` string
       { "label": "Export CSV", "icon": "download", "action": { "type": "data:export", "data": "{$data.rows}", "format": "csv", "filename": "budget-2025-Q1",
         "columns": [{ "key": "team", "label": "Team" }, { "key": "spent", "label": "Spent", "format": "integer" }] } }
     ] }
+  ]
+}
+```
+
+## 12. Numeric budget input with a bound result
+
+`inputType: "number"` (not `type`) turns a `TextInput` into a budget input; `min`/`max`/`step` are validated inline and `bind` keeps the value in `$state`.
+
+```ui
+{
+  "component": "Card",
+  "title": "Set retry budget",
+  "data": { "used": 2, "cap": 5 },
+  "state": { "retries": 3 },
+  "children": [
+    { "component": "TextInput", "label": "Retries", "inputType": "number", "bind": "retries", "min": 0, "max": "{$data.cap}", "step": 1, "integer": true, "unit": "times" },
+    { "component": "MetricCard", "label": "Remaining", "format": "integer", "tone": "ok",
+      "value": { "op": "sub", "args": [{ "$ref": "$data.cap" }, { "$ref": "$state.retries" }] } },
+    { "component": "Button", "label": "Apply", "variant": "primary", "action": { "type": "helmx:send", "target": "current", "text": "Use {$state.retries} retries for the next run" } }
   ]
 }
 ```

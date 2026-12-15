@@ -1,30 +1,10 @@
 /**
  * Deterministic unit tests for ConversationTracker contextUsage refresh (fake harness, real tracker):
- *
- * 1. Boundary watermark: historical markers in initial snapshot (e.g., pi.compaction) and non-context-anchor
- *    observations (pi.user / pi.tool-result) never re-schedule refreshes; each new pi.assistant step and each new
- *    boundary marker (pi.compaction / pi.reset / helmx.rewind) above the prior watermark triggers a single refresh;
- * 2. ensureContextUsage: concurrent callers coalesce onto a single in-flight refresh; cached values skip refresh;
- * 3. Epoch generation guard (including undefined transitions): when an unobserved conversation refresh races with
- *    concurrent observe(), stale late results are discarded without poisoning cache;
- * 4. stopObserving / post-deletion late refreshes never resurrect caches or emit ghost events;
- * 5. Initial populate carrying compacting=true must publish upsert (so subscribers never remain blind);
- *    without active compaction, initial populate stays silent;
- * 6. Honest window provenance: default fallback windows with helmxContextWindowKnown === false are omitted
- *    rather than reported as known;
- * 7. Compaction failure notification: each new compactionFailure emits one redacted error notification,
- *    repeated snapshots for the same taskId do not re-notify, and new taskIds report again;
- * 8. Registry-wide invalidation (onModelsChanged): unknown->known / known->removed window transitions update
- *    existing refresh chains, reach summaries via usage-only updates without advancing stateChangeSeq, filter out
- *    unrelated providers, deduplicate unchanged frames, and mark dirty during in-flight updates;
- * 9. Mid-run updates: both contextWindow shifts and newly persisted pi.assistant steps (tokens 0 -> measured,
- *    or post-compaction null -> measured) publish immediately during active runs without advancing stateChangeSeq,
- *    while identical values deduplicate without re-emitting.
- *
- * Determinism: scheduling and harness.conversation() invocations occur synchronously; async propagation uses
- * manually resolved deferreds or ensureContextUsage settlement without relying on sleeps or wall-clock timers.
+ * watermark scheduling, ensureContextUsage coalescing, epoch/stopObserving/deletion guards,
+ * initial populate publishing, honest window provenance, compaction failure redaction/dedupe,
+ * `onModelsChanged` backfill/filtering/dirty-rerun, and mid-run window/step updates.
  */
-import { strict as assert } from 'node:assert'
+import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import type { ContextView, ConversationView, Harness, Observation, Observer } from '@earendil-works/pi-durable'
 import { createModels } from '@earendil-works/pi-ai/models'
@@ -32,86 +12,41 @@ import type { Models, Provider, UserMessage } from '@earendil-works/pi-ai'
 import type { ConversationSummary } from '@helmx/protocol'
 import { ConversationTracker, type TrackerEvents } from '../src/runtime/conversations.js'
 import type { ConvMeta, HelmxStore } from '../src/runtime/store.js'
+import { deferred } from './helpers.js'
+import { makeConvMeta, makeTestModel } from './helpers/conv-fixture.js'
 
-// ---------------------------------------------------------------------------
-// Test builders
-// ---------------------------------------------------------------------------
-
-interface EntrySpec {
-  id: number
-  kind: string
-}
-
-function viewOf(spec: { entries?: EntrySpec[]; live?: Record<string, unknown> }): ConversationView {
-  return {
-    entries: (spec.entries ?? []) as never,
-    docs: spec.live !== undefined ? { 'pi.live': spec.live } : {},
-  } as never as ConversationView
-}
-
-function userContent(chars: number): UserMessage {
-  return { role: 'user', content: 'a'.repeat(chars), timestamp: 1 }
-}
-
-/** Construct a ContextView whose token estimate matches character count. */
-function usageView(chars: number): ContextView {
-  return {
-    head: undefined,
-    entries: [],
-    contributions: [],
-    messages: [userContent(chars)],
-  } as unknown as ContextView
-}
-
-function tokensOf(chars: number): number {
-  // Pinned expectation (pi-agent chars/4): usageView contains 'a'.repeat(chars).
-  return Math.ceil(chars / 4)
-}
-
-type ContextResult = { view: ContextView } | { deferred: Promise<ContextView> }
+type EntrySpec = { id: number; kind: string }
+const entriesOf = (pairs: Array<[number, string]>): EntrySpec[] => pairs.map(([id, kind]) => ({ id, kind }))
+const viewOf = (spec: { entries?: EntrySpec[]; live?: Record<string, unknown> }): ConversationView =>
+  ({ entries: (spec.entries ?? []) as never, docs: spec.live !== undefined ? { 'pi.live': spec.live } : {} }) as never
+const userMsg = (chars: number): UserMessage => ({ role: 'user', content: 'a'.repeat(chars), timestamp: 1 })
+const usageView = (chars: number): ContextView =>
+  ({ head: undefined, entries: [], contributions: [], messages: chars > 0 ? [userMsg(chars)] : [] }) as unknown as ContextView
+const tokensOf = (chars: number): number => Math.ceil(chars / 4)
 
 class FakeHarness {
-  /** Number of refreshContextUsageOnce invocations (increments synchronously before awaiting context()). */
   contextCalls = 0
-  private readonly queue: ContextResult[] = []
+  private readonly queue: Array<{ view: ContextView } | { deferred: Promise<ContextView> }> = []
   private observer: Observer<ConversationView> | undefined
-
   constructor(private readonly initial: ConversationView) {}
-
-  pushView(view: ContextView): void {
-    this.queue.push({ view })
+  pushView(view: ContextView): void { this.queue.push({ view }) }
+  pushDeferred() {
+    const d = deferred<ContextView>()
+    this.queue.push({ deferred: d.promise })
+    return { resolve: d.resolve }
   }
-
-  pushDeferred(): { resolve: (view: ContextView) => void } {
-    let resolve!: (view: ContextView) => void
-    const deferred = new Promise<ContextView>((r) => {
-      resolve = r
-    })
-    this.queue.push({ deferred })
-    return { resolve }
-  }
-
-  /** Simulate SDK snapshot push (synchronously invokes tracker adopt path). */
-  advance(view: ConversationView): void {
-    this.observer?.advance({ kind: 'value', value: view } as never, undefined as never)
-  }
-
-  readonly observeConversation = async (
-    _id: never,
-    observer: Observer<ConversationView>,
-  ): Promise<Observation<ConversationView>> => {
+  advance(view: ConversationView): void { this.observer?.advance({ kind: 'value', value: view } as never, undefined as never) }
+  readonly observeConversation = async (_id: never, observer: Observer<ConversationView>): Promise<Observation<ConversationView>> => {
     this.observer = observer
     return { value: this.initial, detach: () => {} } as never
   }
-
   readonly conversation = async (): Promise<unknown> => {
     this.contextCalls += 1
     const queue = this.queue
     return {
       context: async (): Promise<ContextView> => {
         const item = queue.shift()
-        if (item === undefined) return usageView(40)
-        return 'deferred' in item ? await item.deferred : item.view
+        return item === undefined ? usageView(40) : 'deferred' in item ? await item.deferred : item.view
       },
     }
   }
@@ -119,103 +54,46 @@ class FakeHarness {
 
 class FakeStore {
   readonly convs = new Map<number, ConvMeta>()
-  getConv(id: number): ConvMeta | undefined {
-    return this.convs.get(id)
-  }
-  upsertConv(meta: ConvMeta): void {
-    this.convs.set(meta.id, meta)
-  }
+  getConv(id: number): ConvMeta | undefined { return this.convs.get(id) }
+  upsertConv(meta: ConvMeta): void { this.convs.set(meta.id, meta) }
 }
 
-function metaOf(model: string): ConvMeta {
-  return {
-    id: 1,
-    title: 'conversation one',
-    profileId: 'assistant',
-    tags: [],
-    nodeId: 'local',
-    cwd: '/tmp',
-    model,
-    thinkingLevel: '',
-    unread: false,
-    pinned: false,
-    stateChangeSeq: 1,
-    completionSeq: 0,
-    runDurationMs: 0,
-    createdAt: 0,
-    updatedAt: 0,
-  }
-}
-
-function eventsOf(): TrackerEvents & {
-  summaries: ConversationSummary[]
-  notifications: Array<{ level: string; title: string; body?: string; conversationId: number }>
-} {
-  const summaries: ConversationSummary[] = []
-  const notifications: Array<{ level: string; title: string; body?: string; conversationId: number }> = []
-  return {
-    summaries,
-    notifications,
-    onSummaryChanged: (summary) => {
-      summaries.push(summary)
-    },
-    onInputCommitted: () => {},
-    onTurnSettled: async () => {},
-    onAssistantText: () => {},
-    onNotification: (payload) => {
-      notifications.push(payload)
-    },
-  }
-}
-
-/** Minimal dual-model catalog with known vs unknown context windows. */
-function modelsWithFaux(): Models {
+function makeCatalog(list: Array<{ id: string; contextWindow: number; known?: boolean }>): Models {
   const models = createModels()
-  const known = {
-    id: 'm-known',
-    name: 'm-known',
-    provider: 'faux',
-    api: 'openai-completions',
-    baseUrl: 'http://faux.local',
-    input: ['text'],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    reasoning: false,
-    contextWindow: 200_000,
-    maxTokens: 4_096,
-  }
-  const unknown = { ...known, id: 'm-unknown', contextWindow: 128_000, helmxContextWindowKnown: false }
-  const provider = {
-    id: 'faux',
-    name: 'faux',
-    baseUrl: 'http://faux.local',
-    auth: {},
-    getModels: () => [known, unknown],
-    getAllModels: () => [known, unknown],
-  } as unknown as Provider
-  models.setProvider(provider)
+  const items = list.map(({ id, contextWindow, known }) => ({
+    ...makeTestModel('faux', id, { baseUrl: 'http://faux.local', contextWindow }),
+    ...(known === false ? { helmxContextWindowKnown: false } : {}),
+  }))
+  models.setProvider({ id: 'faux', name: 'faux', baseUrl: 'http://faux.local', auth: {}, getModels: () => items, getAllModels: () => items } as unknown as Provider)
   return models
 }
 
-function trackerEnv(options?: {
+const defaultCatalog = () => makeCatalog([{ id: 'm-known', contextWindow: 200_000 }, { id: 'm-unknown', contextWindow: 128_000, known: false }])
+const singleWindowCatalog = (window: number, known: boolean, served: boolean) =>
+  makeCatalog(served ? [{ id: 'm-1', contextWindow: known ? window : 128_000, known }] : [])
+
+interface EnvOpts {
   model?: string
   initialEntries?: EntrySpec[]
   initialLive?: Record<string, unknown>
   redactError?: (text: string) => string
-  /** Dynamic catalog reader (defaults to faux dual-model catalog); swap return value to simulate reload. */
   models?: () => Models
-}): {
-  harness: FakeHarness
-  store: FakeStore
-  events: ReturnType<typeof eventsOf>
-  tracker: ConversationTracker
-} {
-  const harness = new FakeHarness(
-    viewOf({ entries: options?.initialEntries, live: options?.initialLive ?? {} }),
-  )
+}
+
+function trackerEnv(options?: EnvOpts) {
+  const harness = new FakeHarness(viewOf({ entries: options?.initialEntries, live: options?.initialLive ?? {} }))
   const store = new FakeStore()
-  store.convs.set(1, metaOf(options?.model ?? 'faux/m-known'))
-  const events = eventsOf()
-  const models = options?.models ?? modelsWithFaux
+  store.convs.set(1, makeConvMeta(1, { title: 'conversation one', model: options?.model ?? 'faux/m-known', createdAt: 0, updatedAt: 0 }))
+  const summaries: ConversationSummary[] = []
+  const notifications: Array<{ level: string; title: string; body?: string; conversationId: number }> = []
+  const events: TrackerEvents = {
+    onSummaryChanged: (s) => { summaries.push(s) },
+    onInputCommitted: () => {},
+    onTurnSettled: async () => {},
+    onAssistantText: () => {},
+    onNotification: (p) => { notifications.push(p) },
+  }
+  const models = options?.models ?? defaultCatalog
   const tracker = new ConversationTracker({
     harness: harness as unknown as Harness,
     store: store as unknown as HelmxStore,
@@ -223,540 +101,254 @@ function trackerEnv(options?: {
     models: () => models(),
     ...(options?.redactError !== undefined ? { redactError: options.redactError } : {}),
   })
-  return { harness, store, events, tracker }
+  return { harness, store, events: { summaries, notifications }, tracker }
 }
 
-/** Drain pending microtasks/macrotasks after resolving deferred refreshes. */
+async function observedEnv(options?: EnvOpts) {
+  const env = trackerEnv(options)
+  await env.tracker.observe(1)
+  await env.tracker.ensureContextUsage(1)
+  env.events.summaries.length = 0
+  return env
+}
+
 async function flush(): Promise<void> {
-  for (let i = 0; i < 4; i += 1) {
-    await new Promise<void>((resolve) => setImmediate(resolve))
-  }
+  for (let i = 0; i < 4; i += 1) await new Promise<void>((r) => setImmediate(r))
 }
 
-// ---------------------------------------------------------------------------
-// 1. Boundary watermark (avoid redundant observation refreshes)
-// ---------------------------------------------------------------------------
-
-describe('context usage refresh: boundary watermark', () => {
-  it('ignores historical markers, skips non-assistant/non-boundary entries, and triggers once per new assistant or boundary', async () => {
-    const env = trackerEnv({
-      initialEntries: [
-        { id: 5, kind: 'pi.user' },
-        { id: 6, kind: 'pi.compaction' },
-      ],
-    })
-    await env.tracker.observe(1)
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.harness.contextCalls, 1, 'initial attach (idle conversation) refreshes once')
-
-    // Subsequent observations with only historical markers or non-anchor entries (pi.user / pi.tool-result) do not re-schedule.
-    env.harness.advance(
-      viewOf({
-        entries: [
-          { id: 5, kind: 'pi.user' },
-          { id: 6, kind: 'pi.compaction' },
-          { id: 7, kind: 'pi.user' },
-        ],
-      }),
-    )
-    assert.equal(env.harness.contextCalls, 1, 'non-assistant/non-boundary new entry must not trigger refresh')
-    env.harness.advance(
-      viewOf({
-        entries: [
-          { id: 5, kind: 'pi.user' },
-          { id: 6, kind: 'pi.compaction' },
-          { id: 7, kind: 'pi.user' },
-          { id: 8, kind: 'pi.tool-result' },
-        ],
-      }),
-    )
-    assert.equal(env.harness.contextCalls, 1, 'repeated snapshot with historical markers and tool-result must not trigger refresh')
-
-    // New pi.assistant step above watermark: triggers exactly once (keeps long multi-step runs fresh).
-    env.harness.advance(
-      viewOf({
-        entries: [
-          { id: 5, kind: 'pi.user' },
-          { id: 6, kind: 'pi.compaction' },
-          { id: 7, kind: 'pi.user' },
-          { id: 8, kind: 'pi.tool-result' },
-          { id: 9, kind: 'pi.assistant' },
-        ],
-      }),
-    )
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.harness.contextCalls, 2, 'new pi.assistant entry triggers exactly one refresh')
-
-    // Repeated snapshot containing the same pi.assistant does not re-trigger.
-    env.harness.advance(
-      viewOf({
-        entries: [
-          { id: 5, kind: 'pi.user' },
-          { id: 6, kind: 'pi.compaction' },
-          { id: 9, kind: 'pi.assistant' },
-        ],
-      }),
-    )
-    assert.equal(env.harness.contextCalls, 2, 'already-scanned pi.assistant must not trigger again')
-
-    // New boundary entry (id above prior watermark): triggers exactly once.
-    env.harness.advance(
-      viewOf({
-        entries: [
-          { id: 5, kind: 'pi.user' },
-          { id: 6, kind: 'pi.compaction' },
-          { id: 9, kind: 'pi.assistant' },
-          { id: 10, kind: 'helmx.rewind' },
-        ],
-      }),
-    )
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.harness.contextCalls, 3, 'new marker entry triggers exactly one refresh')
-
-    // Watermark advanced: repeated snapshot containing the same marker does not re-trigger.
-    env.harness.advance(
-      viewOf({
-        entries: [
-          { id: 5, kind: 'pi.user' },
-          { id: 6, kind: 'pi.compaction' },
-          { id: 10, kind: 'helmx.rewind' },
-        ],
-      }),
-    )
-    assert.equal(env.harness.contextCalls, 3, 'already-scanned marker must not trigger again')
+describe('context usage refresh: watermark, coalescing & lifecycle guards', () => {
+  it('boundary watermark skips historical/non-anchor entries and triggers once per new assistant or boundary', async () => {
+    const env = await observedEnv({ initialEntries: entriesOf([[5, 'pi.user'], [6, 'pi.compaction']]) })
+    assert.equal(env.harness.contextCalls, 1)
+    const steps: Array<[Array<[number, string]>, number, boolean]> = [
+      [[[5, 'pi.user'], [6, 'pi.compaction'], [7, 'pi.user']], 1, false],
+      [[[5, 'pi.user'], [6, 'pi.compaction'], [7, 'pi.user'], [8, 'pi.tool-result']], 1, false],
+      [[[5, 'pi.user'], [6, 'pi.compaction'], [7, 'pi.user'], [8, 'pi.tool-result'], [9, 'pi.assistant']], 2, true],
+      [[[5, 'pi.user'], [6, 'pi.compaction'], [9, 'pi.assistant']], 2, false],
+      [[[5, 'pi.user'], [6, 'pi.compaction'], [9, 'pi.assistant'], [10, 'helmx.rewind']], 3, true],
+      [[[5, 'pi.user'], [6, 'pi.compaction'], [10, 'helmx.rewind']], 3, false],
+    ]
+    for (const [pairs, expectedCalls, awaitEnsure] of steps) {
+      env.harness.advance(viewOf({ entries: entriesOf(pairs) }))
+      if (awaitEnsure) await env.tracker.ensureContextUsage(1)
+      assert.equal(env.harness.contextCalls, expectedCalls)
+    }
   })
-})
 
-// ---------------------------------------------------------------------------
-// 2. ensureContextUsage: coalescing & cache hit
-// ---------------------------------------------------------------------------
-
-describe('context usage refresh: ensureContextUsage', () => {
-  it('concurrent calls share a single refresh; cached hits do zero refreshes', async () => {
-    const env = trackerEnv({})
+  it('ensureContextUsage coalesces concurrent calls and skips refresh when cached', async () => {
+    const env = trackerEnv()
     await env.tracker.observe(1)
-    const first = env.tracker.ensureContextUsage(1)
-    const second = env.tracker.ensureContextUsage(1)
-    await first
-    await second
-    assert.equal(env.harness.contextCalls, 1, 'concurrent ensure calls coalesce into one refresh')
-    const usage = env.tracker.summaryOf(1).contextUsage
-    assert.ok(usage, 'cache is populated after awaiting ensureContextUsage')
-
+    await Promise.all([env.tracker.ensureContextUsage(1), env.tracker.ensureContextUsage(1)])
+    assert.equal(env.harness.contextCalls, 1)
+    assert.ok(env.tracker.summaryOf(1).contextUsage)
     await env.tracker.ensureContextUsage(1)
-    assert.equal(env.harness.contextCalls, 1, 'cached ensure call performs no additional refresh')
+    assert.equal(env.harness.contextCalls, 1)
   })
-})
 
-// ---------------------------------------------------------------------------
-// 3. Epoch guard (including undefined initial epoch transitions)
-// ---------------------------------------------------------------------------
-
-describe('context usage refresh: epoch generation guard', () => {
-  it('unobserved refresh racing with concurrent observe: drops stale late value and uses fresh refresh', async () => {
-    const env = trackerEnv({})
-    // R1: unobserved (generation === undefined) triggered explicitly before observe attaches.
+  it('epoch guard drops stale unobserved refresh racing with observe()', async () => {
+    const env = trackerEnv()
     const gate = env.harness.pushDeferred()
     env.harness.pushView(usageView(800))
     env.tracker.scheduleContextUsageRefresh(1)
-    assert.equal(env.harness.contextCalls, 1, 'explicit schedule triggers initial refresh')
+    assert.equal(env.harness.contextCalls, 1)
 
-    // Concurrent observe: advances generation so stale R1 completion is discarded cleanly.
     const observed = env.tracker.observe(1)
-    assert.equal(env.harness.contextCalls, 1, 'idle observe does not spawn a duplicate refresh')
+    assert.equal(env.harness.contextCalls, 1)
     await observed
 
-    gate.resolve(usageView(120)) // R1 arrives late with stale value (discarded by generation guard)
+    gate.resolve(usageView(120))
     await env.tracker.ensureContextUsage(1)
-    assert.equal(env.harness.contextCalls, 2, 're-runs once after R1 discarded')
-
-    const usage = env.tracker.summaryOf(1).contextUsage
-    assert.ok(usage)
-    assert.equal(usage.tokens, tokensOf(800), 'stale late result must never overwrite cache')
-  })
-})
-
-// ---------------------------------------------------------------------------
-// 4. stopObserving / late refresh after deletion
-// ---------------------------------------------------------------------------
-
-describe('context usage refresh: stopObserving and deletion guards', () => {
-  it('late refresh after stopObserving never resurrects cache or emits events', async () => {
-    const env = trackerEnv({})
-    await env.tracker.observe(1)
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.harness.contextCalls, 1)
-    env.events.summaries.length = 0
-
-    const gate = env.harness.pushDeferred()
-    env.harness.pushView(usageView(200))
-    env.tracker.scheduleContextUsageRefresh(1)
-    assert.equal(env.harness.contextCalls, 2, 'new refresh started (gated)')
-
-    env.tracker.stopObserving(1)
-    gate.resolve(usageView(60))
-    await flush()
-    assert.equal(env.events.summaries.length, 0, 'late result discarded after stopObserving emits zero ghost events')
-
-    // If late refresh had resurrected cache, ensure would hit cache with 0 refreshes; must instead run a fresh refresh.
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.harness.contextCalls, 3, 'ensure triggers fresh refresh after stale discard')
-    assert.equal(env.events.summaries.length, 1, 'explicit on-demand ensure after cache clear publishes fresh usage once ready')
-  })
-
-  it('late result when metadata deleted during refresh never writes back to cache', async () => {
-    const env = trackerEnv({})
-    await env.tracker.observe(1)
-    await env.tracker.ensureContextUsage(1)
-    env.events.summaries.length = 0
-
-    const gate = env.harness.pushDeferred()
-    env.tracker.scheduleContextUsageRefresh(1)
     assert.equal(env.harness.contextCalls, 2)
-    env.store.convs.delete(1)
-    gate.resolve(usageView(90))
-    await flush()
+    assert.equal(env.tracker.summaryOf(1).contextUsage?.tokens, tokensOf(800))
+  })
 
-    // Already deleted: ensure returns immediately without scheduling.
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.harness.contextCalls, 2, 'must not start new refresh after deletion')
-    assert.equal(env.events.summaries.length, 0)
+  it('stopObserving and metadata deletion discard late refreshes without ghost events or cache resurrection', async () => {
+    const env1 = await observedEnv()
+    const gate1 = env1.harness.pushDeferred()
+    env1.harness.pushView(usageView(200))
+    env1.tracker.scheduleContextUsageRefresh(1)
+    assert.equal(env1.harness.contextCalls, 2)
+    env1.tracker.stopObserving(1)
+    gate1.resolve(usageView(60))
+    await flush()
+    assert.equal(env1.events.summaries.length, 0)
+    await env1.tracker.ensureContextUsage(1)
+    assert.equal(env1.harness.contextCalls, 3)
+    assert.equal(env1.events.summaries.length, 1)
+
+    const env2 = await observedEnv()
+    const gate2 = env2.harness.pushDeferred()
+    env2.tracker.scheduleContextUsageRefresh(1)
+    assert.equal(env2.harness.contextCalls, 2)
+    env2.store.convs.delete(1)
+    gate2.resolve(usageView(90))
+    await flush()
+    await env2.tracker.ensureContextUsage(1)
+    assert.equal(env2.harness.contextCalls, 2)
+    assert.equal(env2.events.summaries.length, 0)
   })
 })
 
-// ---------------------------------------------------------------------------
-// 5. Initial populate event discipline
-// ---------------------------------------------------------------------------
+describe('context usage refresh: initial populate, provenance & compaction failure notices', () => {
+  it('initial populate publishes compacting=true, stays lazy when idle, stays silent for active run, and pushes on-demand ready', async () => {
+    const compacting = trackerEnv({ initialLive: { compactions: [{ taskId: 9, trigger: 'manual', blocking: false }] } })
+    await compacting.tracker.observe(1)
+    await compacting.tracker.ensureContextUsage(1)
+    assert.equal(compacting.events.summaries.length, 1)
+    assert.equal(compacting.events.summaries[0]!.contextUsage?.compacting, true)
 
-describe('context usage refresh: initial populate publishing rules', () => {
-  it('publishes upsert when initial populate carries compacting=true (otherwise subscribers miss it)', async () => {
-    const env = trackerEnv({
-      initialLive: { compactions: [{ taskId: 9, trigger: 'manual', blocking: false }] },
-    })
-    await env.tracker.observe(1)
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.events.summaries.length, 1, 'initial populate with compacting state must publish')
-    const usage = env.events.summaries[0]!.contextUsage
-    assert.equal(usage?.compacting, true, 'published frame must carry compacting boolean')
-  })
-
-  it('idle initial attach and summaryOf stay lazy (zero context scans until opened); active run populates silently', async () => {
-    const idle = trackerEnv({})
+    const idle = trackerEnv()
     await idle.tracker.observe(1)
-    assert.equal(idle.tracker.summaryOf(1).contextUsage, undefined, 'idle summaryOf reads cache without scheduling')
+    assert.equal(idle.tracker.summaryOf(1).contextUsage, undefined)
     idle.tracker.onModelsChanged([])
     await flush()
-    assert.equal(idle.harness.contextCalls, 0, 'idle observe, summaryOf, and models.changed must not scan SQLite context')
+    assert.equal(idle.harness.contextCalls, 0)
     assert.equal(idle.events.summaries.length, 0)
 
     const active = trackerEnv({ initialLive: { run: { taskId: 2, inputs: [] } } })
     await active.tracker.observe(1)
     await flush()
-    assert.equal(active.harness.contextCalls, 1, 'active run initial attach populates usage once')
-    assert.equal(active.events.summaries.length, 0, 'active run initial populate without compacting stays silent')
-    assert.ok(active.tracker.summaryOf(1).contextUsage, 'quietly populated active usage remains visible on read path')
-  })
+    assert.equal(active.harness.contextCalls, 1)
+    assert.equal(active.events.summaries.length, 0)
+    assert.ok(active.tracker.summaryOf(1).contextUsage)
 
-  it('on-demand ensureContextUsage or publishWhenReady publishes upsert when uncached usage becomes ready, without duplicating cached calls', async () => {
-    const env = trackerEnv({})
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.events.summaries.length, 1, 'uncached on-demand ensureContextUsage pushes upsert once ready')
-    assert.ok(env.events.summaries[0]!.contextUsage)
-
-    // Repeat while already cached: no extra refresh or duplicate upsert.
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.events.summaries.length, 1, 'cached ensureContextUsage does not re-emit upsert')
-
-    // Clear cache via stopObserving, then trigger fire-and-forget scheduleContextUsageRefresh(..., { publishWhenReady: true }).
-    env.tracker.stopObserving(1)
-    env.tracker.scheduleContextUsageRefresh(1, { publishWhenReady: true })
+    const onDemand = trackerEnv()
+    await onDemand.tracker.ensureContextUsage(1)
+    assert.equal(onDemand.events.summaries.length, 1)
+    assert.ok(onDemand.events.summaries[0]!.contextUsage)
+    await onDemand.tracker.ensureContextUsage(1)
+    assert.equal(onDemand.events.summaries.length, 1)
+    onDemand.tracker.stopObserving(1)
+    onDemand.tracker.scheduleContextUsageRefresh(1, { publishWhenReady: true })
     await flush()
-    assert.equal(env.events.summaries.length, 2, 'publishWhenReady pushes upsert after background refresh finishes')
+    assert.equal(onDemand.events.summaries.length, 2)
   })
-})
 
-// ---------------------------------------------------------------------------
-// 6. Honest window provenance (helmxContextWindowKnown)
-// ---------------------------------------------------------------------------
+  it('honest window provenance carries real windows and omits default placeholder windows', async () => {
+    const known = await observedEnv({ model: 'faux/m-known' })
+    assert.equal(known.tracker.summaryOf(1).contextUsage?.contextWindow, 200_000)
 
-describe('context usage refresh: honest window provenance', () => {
-  it('known-window models carry contextWindow; default-placeholder models omit it', async () => {
-    const known = trackerEnv({ model: 'faux/m-known' })
-    await known.tracker.observe(1)
-    await known.tracker.ensureContextUsage(1)
-    const knownUsage = known.tracker.summaryOf(1).contextUsage!
-    assert.ok(knownUsage)
-    assert.equal(knownUsage.contextWindow, 200_000, 'real model window is carried verbatim')
-
-    const unknown = trackerEnv({ model: 'faux/m-unknown' })
-    await unknown.tracker.observe(1)
-    await unknown.tracker.ensureContextUsage(1)
-    const unknownUsage = unknown.tracker.summaryOf(1).contextUsage!
-    assert.ok(unknownUsage)
-    assert.ok(unknownUsage.tokens !== null && unknownUsage.tokens > 0, 'token usage estimate is still provided')
-    assert.equal(unknownUsage.contextWindow, undefined, 'default placeholder window must not masquerade as known')
+    const unknown = await observedEnv({ model: 'faux/m-unknown' })
+    const u = unknown.tracker.summaryOf(1).contextUsage!
+    assert.ok(u.tokens !== null && u.tokens > 0 && u.contextWindow === undefined)
   })
-})
 
-// ---------------------------------------------------------------------------
-// 7. Compaction failure notification (redaction + dedupe)
-// ---------------------------------------------------------------------------
-
-describe('context usage refresh: compaction failure notification', () => {
-  it('new compactionFailure emits one redacted notification; same taskId repeats skip; new taskId notifies again', async () => {
+  it('compactionFailure emits redacted error notification once per taskId', async () => {
     const failure = { taskId: 5, trigger: 'manual', error: 'sk-abc gateway 500' }
-    const env = trackerEnv({
-      initialLive: { compactionFailure: failure },
-      redactError: (t) => t.replace('sk-abc', '***'),
-    })
+    const env = trackerEnv({ initialLive: { compactionFailure: failure }, redactError: (t) => t.replace('sk-abc', '***') })
     await env.tracker.observe(1)
-    assert.equal(env.events.notifications.length, 1, 'initial snapshot failure must report loudly')
-    const notice = env.events.notifications[0]!
-    assert.equal(notice.level, 'error')
-    assert.equal(notice.title, 'Context compaction failed')
-    assert.equal(notice.conversationId, 1)
-    assert.match(notice.body ?? '', /\*\*\* gateway 500/, 'error summary must pass through redact callback')
-    assert.ok(!(notice.body ?? '').includes('sk-abc'), 'secret must never echo back')
+    assert.equal(env.events.notifications.length, 1)
+    const first = env.events.notifications[0]!
+    assert.deepEqual({ level: first.level, title: first.title, conversationId: first.conversationId }, { level: 'error', title: 'Context compaction failed', conversationId: 1 })
+    assert.match(first.body ?? '', /\*\*\* gateway 500/)
+    assert.ok(!(first.body ?? '').includes('sk-abc'))
 
-    // Same failure recurring in subsequent snapshots: must not duplicate notification.
     env.harness.advance(viewOf({ live: { compactionFailure: failure } }))
     env.harness.advance(viewOf({ live: { compactionFailure: failure, run: { taskId: 3, inputs: [] } } }))
-    assert.equal(env.events.notifications.length, 1, 'same taskId must not re-notify')
+    assert.equal(env.events.notifications.length, 1)
 
-    // New failure (new taskId): reports once again.
-    env.harness.advance(viewOf({ live: { compactionFailure: { taskId: 6, trigger: 'threshold', error: 'again' } } }))
+    const f2 = { taskId: 6, trigger: 'threshold', error: 'again' }
+    env.harness.advance(viewOf({ live: { compactionFailure: f2 } }))
     assert.equal(env.events.notifications.length, 2)
     assert.match(env.events.notifications[1]!.body ?? '', /threshold/)
 
-    // Transient empty snapshot followed by identical taskId still suppressed (same-runtime dedupe).
     env.harness.advance(viewOf({ live: {} }))
-    env.harness.advance(viewOf({ live: { compactionFailure: { taskId: 6, trigger: 'threshold', error: 'again' } } }))
+    env.harness.advance(viewOf({ live: { compactionFailure: f2 } }))
     assert.equal(env.events.notifications.length, 2)
   })
 })
 
-// ---------------------------------------------------------------------------
-// 8. models.changed full completion (onModelsChanged)
-// ---------------------------------------------------------------------------
-
-/** Single-model faux catalog: known carries real window; unknown marks helmxContextWindowKnown=false; served=false simulates removed model. */
-function modelsWithWindowState(window: number, known: boolean, served: boolean): Models {
-  const models = createModels()
-  const base = {
-    id: 'm-1',
-    name: 'm-1',
-    provider: 'faux',
-    api: 'openai-completions',
-    baseUrl: 'http://faux.local',
-    input: ['text'],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    reasoning: false,
-    maxTokens: 4_096,
-  }
-  const model = known
-    ? { ...base, contextWindow: window }
-    : { ...base, contextWindow: 128_000, helmxContextWindowKnown: false }
-  const list = served ? [model] : []
-  const provider = {
-    id: 'faux',
-    name: 'faux',
-    baseUrl: 'http://faux.local',
-    auth: {},
-    getModels: () => list,
-    getAllModels: () => list,
-  } as unknown as Provider
-  models.setProvider(provider)
-  return models
-}
-
-describe('context usage refresh: models.changed window backfill', () => {
-  it('unknown->known: backfills window on idle conversation, delivers summary, and leaves stateChangeSeq untouched', async () => {
-    let models = modelsWithWindowState(0, false, true)
-    const env = trackerEnv({ model: 'faux/m-1', models: () => models })
-    await env.tracker.observe(1)
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, undefined, 'initial catalog lacks window')
+describe('context usage refresh: models.changed & mid-run updates', () => {
+  it('onModelsChanged handles unknown->known, provider filtering, dedupe, known->removed, and post-stopObserving cache', async () => {
+    let models = singleWindowCatalog(0, false, true)
+    const env = await observedEnv({ model: 'faux/m-1', models: () => models })
+    assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, undefined)
     const seqBefore = env.store.convs.get(1)!.stateChangeSeq
-    env.events.summaries.length = 0
 
-    models = modelsWithWindowState(400_000, true, true)
-    env.tracker.onModelsChanged([])
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, 400_000, 'window backfilled after catalog refresh')
-    assert.equal(env.events.summaries.length, 1, 'usage change publishes summary for SSE')
-    assert.equal(env.store.convs.get(1)!.stateChangeSeq, seqBefore, 'usage-only update must not advance stateChangeSeq')
-  })
-
-  it('provider filtering: unrelated providers skip refresh; identical-value duplicate events do not re-emit frames', async () => {
-    let models = modelsWithWindowState(0, false, true)
-    const env = trackerEnv({ model: 'faux/m-1', models: () => models })
-    await env.tracker.observe(1)
-    await env.tracker.ensureContextUsage(1)
     const calls = env.harness.contextCalls
     env.tracker.onModelsChanged(['other'])
-    assert.equal(env.harness.contextCalls, calls, 'unrelated provider must not trigger refresh')
+    assert.equal(env.harness.contextCalls, calls)
 
-    models = modelsWithWindowState(300_000, true, true)
+    models = singleWindowCatalog(400_000, true, true)
     env.tracker.onModelsChanged(['faux'])
     await env.tracker.ensureContextUsage(1)
-    assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, 300_000, 'matching provider triggers backfill')
-    const published = env.events.summaries.length
-
-    env.tracker.onModelsChanged([])
-    env.tracker.onModelsChanged([])
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.events.summaries.length, published, 'identical values deduplicate via fingerprint without re-emitting')
-  })
-
-  it('known->removed from provider: window reverts to unknown and publishes', async () => {
-    let models = modelsWithWindowState(400_000, true, true)
-    const env = trackerEnv({ model: 'faux/m-1', models: () => models })
-    await env.tracker.observe(1)
-    await env.tracker.ensureContextUsage(1)
     assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, 400_000)
+    assert.equal(env.events.summaries.length, 1)
+    assert.equal(env.store.convs.get(1)!.stateChangeSeq, seqBefore)
 
-    models = modelsWithWindowState(0, false, false)
+    env.tracker.onModelsChanged([])
     env.tracker.onModelsChanged([])
     await env.tracker.ensureContextUsage(1)
-    assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, undefined, 'removed model reverts window to unknown')
-    assert.ok(env.events.summaries.length >= 1, 'reverting to unknown also reaches summary')
+    assert.equal(env.events.summaries.length, 1)
+
+    models = singleWindowCatalog(0, false, false)
+    env.tracker.onModelsChanged([])
+    await env.tracker.ensureContextUsage(1)
+    assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, undefined)
+    assert.equal(env.events.summaries.length, 2)
+
+    env.tracker.stopObserving(1)
+    models = singleWindowCatalog(300_000, true, true)
+    env.tracker.onModelsChanged([])
+    await env.tracker.ensureContextUsage(1)
+    assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, 300_000)
   })
 
-  it('second models.changed during in-flight refresh marks dirty rather than spawning concurrent refresh, ending with latest window', async () => {
-    let models = modelsWithWindowState(0, false, true)
-    const env = trackerEnv({ model: 'faux/m-1', models: () => models })
-    await env.tracker.observe(1)
-    await env.tracker.ensureContextUsage(1)
-    env.events.summaries.length = 0
-
+  it('second onModelsChanged during in-flight refresh marks dirty and finishes with latest window', async () => {
+    let models = singleWindowCatalog(0, false, true)
+    const env = await observedEnv({ model: 'faux/m-1', models: () => models })
     const gate = env.harness.pushDeferred()
-    models = modelsWithWindowState(250_000, true, true)
+    models = singleWindowCatalog(250_000, true, true)
     env.tracker.onModelsChanged([])
     const inFlight = env.harness.contextCalls
-    models = modelsWithWindowState(999_000, true, true)
+    models = singleWindowCatalog(999_000, true, true)
     env.tracker.onModelsChanged([])
-    assert.equal(env.harness.contextCalls, inFlight, 'second event during in-flight must not spawn parallel refresh')
+    assert.equal(env.harness.contextCalls, inFlight)
 
     gate.resolve(usageView(100))
     await env.tracker.ensureContextUsage(1)
-    assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, 999_000, 'dirty backfill ends with latest window')
+    assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, 999_000)
   })
 
-  it('unobserved cached conversation still updates on catalog refresh (even after stopObserving)', async () => {
-    let models = modelsWithWindowState(0, false, true)
-    const env = trackerEnv({ model: 'faux/m-1', models: () => models })
-    await env.tracker.observe(1)
-    await env.tracker.ensureContextUsage(1)
-    env.tracker.stopObserving(1)
-
-    models = modelsWithWindowState(400_000, true, true)
-    env.tracker.onModelsChanged([])
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, 400_000, 'cached conversation updates even without observer')
-  })
-})
-
-// ---------------------------------------------------------------------------
-// 9. Mid-run publishing (window changes and per-step assistant token updates)
-// ---------------------------------------------------------------------------
-
-describe('context usage refresh: mid-run updates', () => {
-  it('publishes immediately on window change rather than waiting for turn end; skips duplicate frames on unchanged window', async () => {
-    let models = modelsWithWindowState(0, false, true)
-    const env = trackerEnv({
-      model: 'faux/m-1',
-      initialLive: { run: { taskId: 7, inputs: [] } },
-      models: () => models,
-    })
-    await env.tracker.observe(1)
+  it('mid-run window changes and pi.assistant/compaction steps publish immediately without advancing stateChangeSeq', async () => {
+    let models = singleWindowCatalog(0, false, true)
+    const winEnv = trackerEnv({ model: 'faux/m-1', initialLive: { run: { taskId: 7, inputs: [] } }, models: () => models })
+    await winEnv.tracker.observe(1)
     await flush()
-    assert.equal(env.events.summaries.length, 0, 'initial populate without compacting stays silent')
-    const seqBefore = env.store.convs.get(1)!.stateChangeSeq
+    assert.equal(winEnv.events.summaries.length, 0)
+    const winSeq = winEnv.store.convs.get(1)!.stateChangeSeq
+    models = singleWindowCatalog(400_000, true, true)
+    winEnv.tracker.onModelsChanged([])
+    await winEnv.tracker.ensureContextUsage(1)
+    assert.equal(winEnv.tracker.summaryOf(1).contextUsage?.contextWindow, 400_000)
+    assert.equal(winEnv.events.summaries.length, 1)
+    assert.equal(winEnv.store.convs.get(1)!.stateChangeSeq, winSeq)
+    winEnv.tracker.onModelsChanged([])
+    await winEnv.tracker.ensureContextUsage(1)
+    assert.equal(winEnv.events.summaries.length, 1)
 
-    models = modelsWithWindowState(400_000, true, true)
-    env.tracker.onModelsChanged([])
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, 400_000)
-    assert.equal(env.events.summaries.length, 1, 'window change during active run must publish')
-    assert.equal(env.store.convs.get(1)!.stateChangeSeq, seqBefore, 'must not advance stateChangeSeq')
+    const live = { run: { taskId: 11, inputs: [] } }
+    const stepEnv = trackerEnv({ model: 'faux/m-known', initialEntries: entriesOf([[1, 'helmx.input']]), initialLive: live })
+    stepEnv.harness.pushView(usageView(0))
+    await stepEnv.tracker.observe(1)
+    await stepEnv.tracker.ensureContextUsage(1)
+    assert.equal(stepEnv.tracker.summaryOf(1).contextUsage?.tokens, 0)
+    stepEnv.events.summaries.length = 0
+    const stepSeq = stepEnv.store.convs.get(1)!.stateChangeSeq
 
-    env.tracker.onModelsChanged([])
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.events.summaries.length, 1, 'duplicate events with unchanged window must not re-emit')
-  })
-
-  it('publishes updated tokens mid-run when new pi.assistant steps commit (never frozen at 0 or stuck at null after in-run compaction)', async () => {
-    const env = trackerEnv({
-      model: 'faux/m-known',
-      initialEntries: [{ id: 1, kind: 'helmx.input' }],
-      initialLive: { run: { taskId: 11, inputs: [] } },
-    })
-    // Initial attach sees an empty context (tokens=0) just like a freshly created conversation entering its first long run.
-    const emptyView = { head: undefined, entries: [], contributions: [], messages: [] } as unknown as ContextView
-    env.harness.pushView(emptyView)
-    await env.tracker.observe(1)
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.tracker.summaryOf(1).contextUsage?.tokens, 0)
-    env.events.summaries.length = 0
-    const seqBefore = env.store.convs.get(1)!.stateChangeSeq
-    const entries = (ids: Array<[number, string]>): EntrySpec[] => ids.map(([id, kind]) => ({ id, kind }))
-
-    // Step 1 commits a pi.assistant entry while the run is still active (e.g. tool-use loop).
-    env.harness.pushView(usageView(4_000))
-    env.harness.advance(
-      viewOf({
-        entries: entries([
-          [1, 'helmx.input'],
-          [10, 'pi.assistant'],
-        ]),
-        live: { run: { taskId: 11, inputs: [] } },
-      }),
-    )
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.tracker.summaryOf(1).contextUsage?.tokens, tokensOf(4_000))
-    const step1Frames = env.events.summaries.filter((s) => s.contextUsage?.tokens === tokensOf(4_000))
-    assert.equal(step1Frames.length, 1, 'first assistant step mid-run must publish non-zero tokens immediately')
-    assert.equal(env.store.convs.get(1)!.stateChangeSeq, seqBefore, 'mid-run usage publish must not advance stateChangeSeq')
-
-    // In-run compaction commits: transitions tokens to null (unknown until next assistant step).
-    env.harness.pushView({
-      head: { id: 11, kind: 'pi.compaction' } as never,
-      entries: [{ id: 11, kind: 'pi.compaction' } as never],
-      contributions: [[]],
-      messages: [],
-    } as unknown as ContextView)
-    env.harness.advance(
-      viewOf({
-        entries: entries([
-          [10, 'pi.assistant'],
-          [11, 'pi.compaction'],
-        ]),
-        live: { run: { taskId: 11, inputs: [] } },
-      }),
-    )
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.tracker.summaryOf(1).contextUsage?.tokens, null)
-    assert.ok(
-      env.events.summaries.some((s) => s.contextUsage?.tokens === null),
-      'in-run compaction must publish tokens=null',
-    )
-
-    // Step 2 commits a new pi.assistant after compaction while the same run continues: recovers from null immediately.
-    env.harness.pushView(usageView(12_000))
-    env.harness.advance(
-      viewOf({
-        entries: entries([
-          [10, 'pi.assistant'],
-          [11, 'pi.compaction'],
-          [12, 'pi.assistant'],
-        ]),
-        live: { run: { taskId: 11, inputs: [] } },
-      }),
-    )
-    await env.tracker.ensureContextUsage(1)
-    assert.equal(env.tracker.summaryOf(1).contextUsage?.tokens, tokensOf(12_000))
-    const step2Frames = env.events.summaries.filter((s) => s.contextUsage?.tokens === tokensOf(12_000))
-    assert.equal(step2Frames.length, 1, 'post-compaction assistant step mid-run must recover from null immediately')
-    assert.equal(env.store.convs.get(1)!.stateChangeSeq, seqBefore, 'stateChangeSeq remains untouched across all usage updates')
+    const compactView = { head: { id: 11, kind: 'pi.compaction' } as never, entries: [{ id: 11, kind: 'pi.compaction' } as never], contributions: [[]], messages: [] } as unknown as ContextView
+    const phases: Array<[ContextView, Array<[number, string]>, number | null]> = [
+      [usageView(4_000), [[1, 'helmx.input'], [10, 'pi.assistant']], tokensOf(4_000)],
+      [compactView, [[10, 'pi.assistant'], [11, 'pi.compaction']], null],
+      [usageView(12_000), [[10, 'pi.assistant'], [11, 'pi.compaction'], [12, 'pi.assistant']], tokensOf(12_000)],
+    ]
+    for (const [ctxView, pairs, expected] of phases) {
+      stepEnv.harness.pushView(ctxView)
+      stepEnv.harness.advance(viewOf({ entries: entriesOf(pairs), live }))
+      await stepEnv.tracker.ensureContextUsage(1)
+      assert.equal(stepEnv.tracker.summaryOf(1).contextUsage?.tokens, expected)
+      assert.equal(stepEnv.events.summaries.filter((s) => s.contextUsage?.tokens === expected).length, 1)
+      assert.equal(stepEnv.store.convs.get(1)!.stateChangeSeq, stepSeq)
+    }
   })
 })

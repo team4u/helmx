@@ -1,40 +1,14 @@
-/**
- * End-to-end integration tests for the four primary centers (Profiles, Skills,
- * Nodes, Models).
- *
- * Coverage:
- * 1. Sidebar/footer five primary entries and route activation contract:
- *    - profiles, models & credentials, skills, compute nodes and the plugin
- *      center all call store.openTarget;
- *    - when their primaryTarget is active the rows show .is-active and
- *      aria-current="page";
- * 2. Command palette (CommandPaletteModal) direct navigation to primary centers:
- *    - clicking the four quick items runs openTarget and closes the palette;
- * 3. Routing contract:
- *    - round-trip encoding supports settings/<center>/<id> path-segment deep
- *      links and split combinations;
- *    - legacy modal= keys (profiles/providers/skills/plugins/nodes) parse to
- *      no modal (dev-phase no-compat, silently dropped);
- * 4. The four center component groups mounting and drawer wiring:
- *    - ProfileCenter, SkillCenter, NodeCenter, ModelCenter rendering, card
- *      grids and drawer interactions.
- */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
+import { actClick, ensureHappyDom, flushMacrotask, withMountedRoot } from './helpers/dom-harness.js'
+import { stubStoreActions } from './helpers/fixtures.js'
 
 ensureHappyDom()
 
 const React = (await import('react')).default
-const { act } = await import('react')
-const ReactDOMClient = await import('react-dom/client')
 const { renderToString } = await import('react-dom/server')
-
-const {
-  parseLocationHash,
-  formatLocationHash,
-} = await import('../src/lib/url-hash-model.js')
+const { parseLocationHash, formatLocationHash } = await import('../src/lib/url-hash-model.js')
 const { makeTestStore } = await import('./helpers/store.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { ProfileCenter } = await import('../src/profiles/ProfileCenter.js')
@@ -46,231 +20,100 @@ const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
 
 const e = React.createElement
 
-// ---------------------------------------------------------------------------
-// 1. Sidebar/footer five primary entries and highlight-state contract
-// ---------------------------------------------------------------------------
-
-/** 记录真实 openTarget 调用序列（委托真实导航动作）。 */
 function spyOpenTarget(store: import('../src/lib/helmx-store.js').HelmxExternalStore, opened: unknown[]): void {
-  ;(store.actions as unknown as { openTarget: (target: unknown) => void }).openTarget = (target) => {
-    opened.push(target)
-    if (typeof target !== 'string') {
-      store.navActions.applyPrimaryTarget(target as import('../src/lib/types.js').ResolvedTarget)
-    }
-  }
+  stubStoreActions(store, {
+    openTarget: (target) => {
+      opened.push(target)
+      if (typeof target !== 'string') store.navActions.applyPrimaryTarget(target)
+    },
+  })
 }
 
-test('Sidebar: the five settings-space entries navigate to primary targets uniformly, active state aligned with routing', async () => {
-  const targets = [
+test('Sidebar & OmniboxModal: settings-space entries highlight/dispatch uniformly and palette items navigate & close', async () => {
+  const sidebarTargets = [
     { kind: 'profiles' as const, label: 'Profile' },
     { kind: 'models' as const, label: 'Models & credentials' },
     { kind: 'skills' as const, label: 'Skills' },
     { kind: 'nodes' as const, label: 'Compute nodes' },
     { kind: 'plugins' as const, label: 'Plugin Center' },
   ]
-
-  for (const { kind, label } of targets) {
-    const store = makeTestStore({ primaryTarget: { kind } })
-    const html = renderToString(e(HostStoreProviders, { value: store }, e(Sidebar)))
-    assert.ok(html.includes('nav-item-active'), `the ${label} row must highlight when primaryTarget=${kind}`)
-    assert.ok(html.includes('aria-current="page"'), `the ${label} row must set aria-current="page" when primaryTarget=${kind}`)
+  for (const { kind, label } of sidebarTargets) {
+    const html = renderToString(e(HostStoreProviders, { value: makeTestStore({ primaryTarget: { kind } }) }, e(Sidebar)))
+    assert.ok(html.includes('nav-item-active') && html.includes('aria-current="page"'), `${label}/${kind}`)
   }
 
-  // Clicking the five sidebar settings-space entries must call the matching openTarget
-  const opened: Array<{ kind: string }> = []
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-  const store = makeTestStore({
-    primaryTarget: { kind: 'profiles' },
-  })
+  const opened: unknown[] = []
+  const store = makeTestStore({ primaryTarget: { kind: 'profiles' } })
   spyOpenTarget(store, opened)
-  try {
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(Sidebar)))
-    })
-    for (const { label } of targets) {
-      const btn = Array.from(host.querySelectorAll<HTMLButtonElement>('button.nav-item-main')).find((el) =>
-        el.textContent?.includes(label),
-      )
-      assert.ok(btn, `the sidebar settings space must render the ${label} entry`)
-      await act(async () => {
-        btn.click()
-      })
+  await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ host }) => {
+    for (const { label } of sidebarTargets) {
+      const btn = [...host.querySelectorAll<HTMLButtonElement>('button.nav-item-main')].find((el) => el.textContent?.includes(label))
+      assert.ok(btn, label)
+      await actClick(btn)
     }
-    assert.deepEqual(
-      opened,
-      targets.map((t) => ({ kind: t.kind })),
-      'all five sidebar settings-space entries must call store.openTarget',
-    )
-  } finally {
-    act(() => root.unmount())
-    host.remove()
-  }
-})
+    assert.deepEqual(opened, sidebarTargets.map((t) => ({ kind: t.kind })))
+  })
 
-// ---------------------------------------------------------------------------
-// 2. Command palette (CommandPaletteModal) primary-target dispatch
-// ---------------------------------------------------------------------------
-
-test('CommandPaletteModal: the four quick items dispatch primary routes uniformly and close the palette', async () => {
-  const cases = [
+  for (const item of [
     { title: 'Open agent profile center', kind: 'profiles' },
     { title: 'Open models and credentials center', kind: 'models' },
     { title: 'Open skills center', kind: 'skills' },
     { title: 'Open compute nodes center', kind: 'nodes' },
-  ] as const
-
-  for (const item of cases) {
-    const opened: unknown[] = []
+  ] as const) {
+    const paletteOpened: unknown[] = []
     let closed = false
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = ReactDOMClient.createRoot(host)
-    const store = makeTestStore({
-      activeModal: { kind: 'command-palette' },
+    const pStore = makeTestStore({ activeModal: { kind: 'command-palette' } })
+    spyOpenTarget(pStore, paletteOpened)
+    await withMountedRoot(e(HostStoreProviders, { value: pStore }, e(OmniboxModal, { onClose: () => { closed = true } })), async () => {
+      await flushMacrotask(0)
+      const row = [...document.querySelectorAll<HTMLButtonElement>('[data-idx].nav-item')].find((el) => el.textContent?.includes(item.title))
+      assert.ok(row, item.title)
+      await actClick(row)
+      assert.equal(closed, true)
+      assert.deepEqual(paletteOpened, [{ kind: item.kind }])
     })
-    spyOpenTarget(store, opened)
-    try {
-      await act(async () => {
-        root.render(e(HostStoreProviders, { value: store }, e(OmniboxModal, { onClose: () => { closed = true } })))
-        await flushMacrotask(0)
-      })
-      const row = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-idx].nav-item')).find((el) =>
-        el.textContent?.includes(item.title),
-      )
-      assert.ok(row, `the command palette must include ${item.title}`)
-      await act(async () => {
-        row.click()
-      })
-      assert.equal(closed, true, `clicking ${item.title} must close the command palette`)
-      assert.deepEqual(opened, [{ kind: item.kind }], `clicking ${item.title} must navigate to ${item.kind}`)
-    } finally {
-      act(() => root.unmount())
-      host.remove()
-    }
   }
 })
 
-// ---------------------------------------------------------------------------
-// 4. URL hash encoding/decoding
-// ---------------------------------------------------------------------------
-
-test('URL hash contract: four-center round-trip encoding and sub-item deep links', () => {
-  const cases = [
-    { hash: '#/settings/profiles', state: { primaryTarget: { kind: 'profiles' as const } } },
-    { hash: '#/settings/profiles/watchdog', state: { primaryTarget: { kind: 'profiles' as const, profileId: 'watchdog' } } },
-    { hash: '#/settings/skills', state: { primaryTarget: { kind: 'skills' as const } } },
-    { hash: '#/settings/skills/helmx-cli', state: { primaryTarget: { kind: 'skills' as const, skillId: 'helmx-cli' } } },
-    { hash: '#/settings/nodes', state: { primaryTarget: { kind: 'nodes' as const } } },
-    { hash: '#/settings/nodes/local', state: { primaryTarget: { kind: 'nodes' as const, nodeId: 'local' } } },
-    { hash: '#/settings/models', state: { primaryTarget: { kind: 'models' as const } } },
-    { hash: '#/settings/models/anthropic', state: { primaryTarget: { kind: 'models' as const, providerId: 'anthropic' } } },
-    { hash: '#/settings/models/defaults', state: { primaryTarget: { kind: 'models' as const, tab: 'defaults' as const } } },
-    { hash: '#/settings/models/anthropic/defaults', state: { primaryTarget: { kind: 'models' as const, providerId: 'anthropic', tab: 'defaults' as const } } },
-  ]
-
-  for (const { hash, state } of cases) {
+test('URL hash contract & four-center SSR main-stage + drawer auto-open wiring', () => {
+  for (const [hash, expected] of [
+    ['#/settings/profiles', { kind: 'profiles' }],
+    ['#/settings/profiles/watchdog', { kind: 'profiles', profileId: 'watchdog' }],
+    ['#/settings/skills', { kind: 'skills' }],
+    ['#/settings/skills/helmx-cli', { kind: 'skills', skillId: 'helmx-cli' }],
+    ['#/settings/nodes', { kind: 'nodes' }],
+    ['#/settings/nodes/local', { kind: 'nodes', nodeId: 'local' }],
+    ['#/settings/models', { kind: 'models' }],
+    ['#/settings/models/anthropic', { kind: 'models', providerId: 'anthropic' }],
+    ['#/settings/models/defaults', { kind: 'models', tab: 'defaults' }],
+    ['#/settings/models/anthropic/defaults', { kind: 'models', providerId: 'anthropic', tab: 'defaults' }],
+  ] as const) {
     const parsed = parseLocationHash(hash)
-    assert.deepEqual(parsed.primaryTarget, state.primaryTarget, `parseLocationHash(${hash}) mismatch`)
-
-    const formatted = formatLocationHash(parsed)
-    assert.equal(formatted, hash, `formatLocationHash round-trip mismatch`)
+    assert.deepEqual(parsed.primaryTarget, expected, hash)
+    assert.equal(formatLocationHash(parsed), hash)
   }
-})
 
-// ---------------------------------------------------------------------------
-// 5. The four center component groups: main-stage rendering and drawer interactions
-// ---------------------------------------------------------------------------
+  const baseStore = makeTestStore()
+  const renderCenter = (el: React.ReactElement, store = baseStore) => renderToString(e(HostStoreProviders, { value: store }, el))
 
-test('four-center main-stage components: SSR structure and base container contract', () => {
-  const store = makeTestStore()
+  const profileHtml = renderCenter(e(ProfileCenter))
+  for (const s of ['pane-topbar', 'screen-toolbar-bar', 'Agent Profile Center', 'New profile', 'btn-primary']) assert.ok(profileHtml.includes(s))
+  const skillHtml = renderCenter(e(SkillCenter))
+  for (const s of ['pane-topbar', 'Skills Center', 'screen-toolbar']) assert.ok(skillHtml.includes(s))
+  assert.ok(!skillHtml.includes('btn-primary'))
+  const nodeHtml = renderCenter(e(NodeCenter))
+  for (const s of ['pane-topbar', 'screen-toolbar-bar', 'Compute Nodes Center', 'Connect node', 'btn-primary']) assert.ok(nodeHtml.includes(s))
+  const modelHtml = renderCenter(e(ModelCenter))
+  for (const s of ['pane-topbar', 'screen-toolbar-bar', 'Models &amp; Credentials Center', 'btn-primary']) assert.ok(modelHtml.includes(s))
 
-  // 1. ProfileCenter
-  const profileHtml = renderToString(
-    e(HostStoreProviders, { value: store }, e(ProfileCenter)),
-  )
-  assert.ok(profileHtml.includes('pane-topbar'))
-  assert.ok(profileHtml.includes('screen-toolbar-bar'))
-  assert.ok(profileHtml.includes('Agent Profile Center'))
-  assert.ok(profileHtml.includes('New profile'))
-  assert.ok(profileHtml.includes('btn-primary'))
-
-  // 2. SkillCenter
-  const skillHtml = renderToString(
-    e(HostStoreProviders, { value: store }, e(SkillCenter)),
-  )
-  assert.ok(skillHtml.includes('pane-topbar'))
-  assert.ok(skillHtml.includes('Skills Center'))
-  assert.ok(skillHtml.includes('screen-toolbar'))
-  assert.ok(!skillHtml.includes('btn-primary'), 'SkillCenter refresh-only topbar stays secondary')
-
-  // 3. NodeCenter
-  const nodeHtml = renderToString(
-    e(HostStoreProviders, { value: store }, e(NodeCenter)),
-  )
-  assert.ok(nodeHtml.includes('pane-topbar'))
-  assert.ok(nodeHtml.includes('screen-toolbar-bar'))
-  assert.ok(nodeHtml.includes('Compute Nodes Center'))
-  assert.ok(nodeHtml.includes('Connect node'))
-  assert.ok(nodeHtml.includes('btn-primary'))
-
-  // 4. ModelCenter
-  const modelHtml = renderToString(
-    e(HostStoreProviders, { value: store }, e(ModelCenter)),
-  )
-  assert.ok(modelHtml.includes('pane-topbar'))
-  assert.ok(modelHtml.includes('screen-toolbar-bar'))
-  assert.ok(modelHtml.includes('Models &amp; Credentials Center'))
-  assert.ok(modelHtml.includes('btn-primary'))
-})
-
-test('four-center drawer wiring: carrying a sub-item ID auto-opens the matching 540px right slide-over drawer', () => {
-  // 1. Profiles opens the drawer when carrying a profileId
-  const profileStore = makeTestStore({
-    profiles: [
-      { id: 'superagent', name: 'SuperAgent 中枢', description: '总控', tags: [] }, // zh fixtures
-    ],
-    primaryTarget: { kind: 'profiles', profileId: 'superagent' },
-  })
-  const profileHtml = renderToString(
-    e(HostStoreProviders, { value: profileStore }, e(ProfileCenter, { inlineDrawer: true })),
-  )
-  assert.ok(profileHtml.includes('primary-drawer-content'), 'Profiles must open the drawer')
-  assert.ok(profileHtml.includes('SuperAgent 中枢'))
-
-  // 2. Skills opens the drawer when carrying a skillId
-  const skillStore = makeTestStore({
-    skills: [
-      { id: 'helmx-cli', name: 'Helmx CLI', description: '命令行', references: [] }, // zh fixtures
-    ],
-    primaryTarget: { kind: 'skills', skillId: 'helmx-cli' },
-  })
-  const skillHtml = renderToString(
-    e(HostStoreProviders, { value: skillStore }, e(SkillCenter, { inlineDrawer: true })),
-  )
-  assert.ok(skillHtml.includes('primary-drawer-content'), 'Skills must open the drawer')
-
-  // 3. Nodes opens the drawer when carrying a nodeId
-  const nodeStore = makeTestStore({
-    nodes: [
-      { id: 'local', kind: 'local', online: true, platform: 'linux', version: '0.1.0' },
-    ],
-    primaryTarget: { kind: 'nodes', nodeId: 'local' },
-  })
-  const nodeHtml = renderToString(
-    e(HostStoreProviders, { value: nodeStore }, e(NodeCenter, { inlineDrawer: true })),
-  )
-  assert.ok(nodeHtml.includes('primary-drawer-content'), 'Nodes must open the drawer')
-  assert.ok(nodeHtml.includes('System overview'))
-
-  // 4. Models opens the drawer when carrying a providerId
-  const modelStore = makeTestStore({
-    primaryTarget: { kind: 'models', providerId: 'anthropic' },
-  })
-  const modelHtml = renderToString(
-    e(HostStoreProviders, { value: modelStore }, e(ModelCenter, { inlineDrawer: true })),
-  )
-  assert.ok(modelHtml.includes('primary-drawer-content'), 'Models must open the drawer')
-  assert.ok(modelHtml.includes('Credentials and connection settings'))
+  const drawerCases: Array<[React.ReactElement, Parameters<typeof makeTestStore>[0], string[]]> = [
+    [e(ProfileCenter, { inlineDrawer: true }), { profiles: [{ id: 'superagent', name: 'SuperAgent 中枢', description: '总控', tags: [] }], primaryTarget: { kind: 'profiles', profileId: 'superagent' } }, ['primary-drawer-content', 'SuperAgent 中枢']],
+    [e(SkillCenter, { inlineDrawer: true }), { skills: [{ id: 'helmx-cli', name: 'Helmx CLI', description: '命令行', references: [] }], primaryTarget: { kind: 'skills', skillId: 'helmx-cli' } }, ['primary-drawer-content']],
+    [e(NodeCenter, { inlineDrawer: true }), { nodes: [{ id: 'local', kind: 'local', online: true, platform: 'linux', version: '0.1.0' }], primaryTarget: { kind: 'nodes', nodeId: 'local' } }, ['primary-drawer-content', 'System overview']],
+    [e(ModelCenter, { inlineDrawer: true }), { primaryTarget: { kind: 'models', providerId: 'anthropic' } }, ['primary-drawer-content', 'Credentials and connection settings']],
+  ]
+  for (const [el, opts, expected] of drawerCases) {
+    const html = renderCenter(el, makeTestStore(opts))
+    for (const s of expected) assert.ok(html.includes(s), s)
+  }
 })
