@@ -486,6 +486,12 @@ test('Trend: 涨跌与 invert 语义、auto/显式 tone、基线为零显示绝�
   const missingRequiredChild = normalizeSpec({ component: 'Stack', children: [{ component: 'LineChart', data: [{ a: 1 }], series: [{ field: 'a' }] }] })
   assert.equal(missingRequiredChild.root!.children[0]!.component, '__degraded__', 'a child missing a required prop degrades locally, siblings untouched')
   assert.match(String(missingRequiredChild.root!.children[0]!.props['reason']), /Component LineChart requires "x"/)
+  // 组件被直接渲染（工作台/其它宿主绕过 normalize）时缺 value 不得伪造 0.00，必须显式诊断（#286 裁决）。
+  React.act(() => { root.render(React.createElement(charts.TrendImpl!, { node: { component: 'Trend', props: {}, children: [] }, ctx: makeCtx() })) })
+  assert.match(container.textContent ?? '', /Chart field "value" is required/)
+  assert.equal(container.querySelector('.jr-chart-trend-value')!.textContent, '0.00', 'a placeholder value is still drawn so layout does not collapse, but the diagnosis makes it explicit')
+  React.act(() => { root.render(React.createElement(charts.TrendImpl!, { node: { component: 'Trend', props: { value: 3 }, children: [] }, ctx: makeCtx() })) })
+  assert.match(container.textContent ?? '', /Chart field "baseline" is required/)
   renderChart(root, 'TrendImpl', { value: 3, baseline: 2, tone: 'muted' }, makeCtx())
   assert.match(container.textContent ?? '', /tone must be one of auto\|accent\|ok\|warn\|err/, 'CHART_TONE closed set matches spec-contract (no muted)')
   assert.ok(container.querySelector('.badge.badge-accent') !== null, 'unknown tone falls back to accent while the diagnostic names the closed set')

@@ -686,8 +686,13 @@ export function HeatmapImpl({ node, ctx }: PrimitiveProps): ReactNode {
 
 export function TrendImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const locale = chartLocale(ctx.locale)
-  const value = num(evalProp(node, ctx, 'value')) ?? 0
-  const baseline = num(evalProp(node, ctx, 'baseline')) ?? 0
+  const valueRaw = evalProp(node, ctx, 'value')
+  const baselineRaw = evalProp(node, ctx, 'baseline')
+  // Normalize degrades missing required props before we get here; this guard only matters for direct rendering
+  // (workbench / other hosts) where a silent `0.00` would be a fabricated value rather than a diagnosis.
+  const missingRequired = valueRaw === undefined || baselineRaw === undefined
+  const value = num(valueRaw) ?? 0
+  const baseline = num(baselineRaw) ?? 0
   const invert = propBool(node, ctx, 'invert', false)
   const toneProp = str(evalProp(node, ctx, 'tone')).trim()
   const tone: ChartTone | 'auto' = toneProp === 'auto' || toneProp === '' ? 'auto' : readChartTone(toneProp, 'accent')
@@ -719,7 +724,7 @@ export function TrendImpl({ node, ctx }: PrimitiveProps): ReactNode {
         <span className="jr-chart-trend-baseline jr-chart-axis">{baselineText}</span>
       </div>
       <span className="sr-only">{chartText(locale, t.direction === 'up' ? 'trendUp' : t.direction === 'down' ? 'trendDown' : 'trendFlat')}</span>
-      {invalidTone && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'invalidTone', { tone: toneProp })]} />}
+      {(missingRequired || invalidTone) && <ChartDiagnostics locale={locale} messages={[...(missingRequired ? [chartText(locale, 'invalidField', { field: missingRequired && valueRaw === undefined ? 'value' : 'baseline' })] : []), ...(invalidTone ? [chartText(locale, 'invalidTone', { tone: toneProp })] : [])]} />}
     </ChartFrame>
   )
 }
