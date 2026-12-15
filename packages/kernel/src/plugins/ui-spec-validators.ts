@@ -1,10 +1,7 @@
 /**
  * ui-spec-validators.ts: per-surface `registerUi` validation behind one descriptor-driven dispatch.
- *
- * Mechanical shape/type/pattern/unknown-key rules compile from `@helmx/protocol`'s `UI_SPEC_SCHEMAS`
- * via `compileValidator` with declarative path-prefix diagnostic tables; cross-field semantics
- * (commandPalette slash/shortcut reservations & duplicates, slot two-segment split, completer
- * exclusion, workspaceTabs subset checks, and unsafe prototype keys) remain explicit.
+ * Compiles `@helmx/protocol`'s `UI_SPEC_SCHEMAS` with declarative path-prefix diagnostic tables
+ * plus explicit cross-field and prototype-key guards.
  */
 import {
   HelmxError,
@@ -49,18 +46,11 @@ type PathRule = readonly [
 ];
 
 const SURFACE_VALIDATOR_CACHE = Object.fromEntries(
-  (Object.keys(UI_SPEC_SCHEMAS) as UiSurfaceName[]).map((surface) => [
-    surface,
-    compileValidator(UI_SPEC_SCHEMAS[surface]),
-  ]),
+  (Object.keys(UI_SPEC_SCHEMAS) as UiSurfaceName[]).map((s) => [s, compileValidator(UI_SPEC_SCHEMAS[s])]),
 ) as Record<UiSurfaceName, CompiledSchemaValidator>;
 
-function failUi(message: string, details?: Record<string, unknown>): never {
-  throw new HelmxError('invalid_ui_spec', message, 400, details);
-}
-
 function failCtx(ctx: UiSpecContext, suffix: string, details?: Record<string, unknown>): never {
-  failUi(`plugin ${ctx.pluginId} ui.${ctx.fnName} ${suffix}`, details);
+  throw new HelmxError('invalid_ui_spec', `plugin ${ctx.pluginId} ui.${ctx.fnName} ${suffix}`, 400, details);
 }
 
 function validateWithRules(
@@ -69,16 +59,13 @@ function validateWithRules(
   id: string,
   ctx: UiSpecContext,
   rules: readonly PathRule[],
-  fallbackSuffix: string | ((spec: Record<string, unknown>) => { suffix: string; details?: Record<string, unknown> }),
+  fallback: string | ((spec: Record<string, unknown>) => { suffix: string; details?: Record<string, unknown> }),
   fallbackHasDetails = true,
 ): void {
   const validator = SURFACE_VALIDATOR_CACHE[surface];
   if (validator.check(spec)) return;
-  const issues = validator.errors(spec);
-  const hit = findIssueByPathPrefix(issues, rules.map(([p]) => p));
-  const matched = hit
-    ? rules.find(([p]) => hit.instancePath === p || (hit.instancePath?.startsWith(`${p}/`) ?? false))
-    : undefined;
+  const hit = findIssueByPathPrefix(validator.errors(spec), rules.map(([p]) => p));
+  const matched = hit ? rules.find(([p]) => hit.instancePath === p || (hit.instancePath?.startsWith(`${p}/`) ?? false)) : undefined;
   if (matched) {
     const [, suffixOrFn, detailsOpt] = matched;
     const suffix = typeof suffixOrFn === 'function' ? suffixOrFn(spec) : suffixOrFn;
@@ -86,11 +73,11 @@ function validateWithRules(
       detailsOpt === null ? undefined : detailsOpt !== undefined ? detailsOpt(ctx, id, spec) : { pluginId: ctx.pluginId, id };
     failCtx(ctx, suffix, details);
   }
-  if (typeof fallbackSuffix === 'function') {
-    const { suffix, details } = fallbackSuffix(spec);
+  if (typeof fallback === 'function') {
+    const { suffix, details } = fallback(spec);
     failCtx(ctx, suffix, details);
   }
-  failCtx(ctx, fallbackSuffix, fallbackHasDetails ? { pluginId: ctx.pluginId, id } : undefined);
+  failCtx(ctx, fallback, fallbackHasDetails ? { pluginId: ctx.pluginId, id } : undefined);
 }
 
 const assertUnique = (values: readonly string[], ctx: UiSpecContext, id: string, field: string): void => {
@@ -101,56 +88,42 @@ const assertSafeKey = (value: string, ctx: UiSpecContext, suffix: string, detail
   if (UNSAFE_TOP_LEVEL_KEYS.has(value)) failCtx(ctx, suffix, details);
 };
 
-const validateOptionalDescription = (spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void => {
-  const value = spec['description'];
-  if (value !== undefined && parseNonEmptyLocalizedText(value) === undefined) {
-    failCtx(
-      ctx,
-      "description must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)",
-      { pluginId: ctx.pluginId, id, field: 'description' },
-    );
+const assertSafeField = (
+  value: string | undefined,
+  label: string,
+  detailKey: string,
+  id: string,
+  ctx: UiSpecContext,
+): void => {
+  if (value !== undefined) {
+    assertSafeKey(value, ctx, `${label} "${value}" is forbidden (prototype key)`, { pluginId: ctx.pluginId, id, [detailKey]: value });
   }
 };
 
-/**
- * Resolve a command's `screenIds` into canonical `<pluginId>/<screenId>` scope keys.
- * Returns `null` when `screenIds` is omitted/empty (global scope). Unqualified entries
- * belong to the declaring plugin's own screens (so e.g. `builtin:notes` `library` and
- * `builtin:workflow` `library` stay disjoint), while entries already containing `/`
- * retain their explicit target qualification.
- */
-export function resolveCommandShortcutScopes(
-  pluginId: string,
-  rawScreenIds: unknown,
-): ReadonlySet<string> | null {
-  if (!Array.isArray(rawScreenIds) || rawScreenIds.length === 0) return null
-  const out = new Set<string>()
+const validateOptionalDescription = (spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void => {
+  if (spec['description'] !== undefined && parseNonEmptyLocalizedText(spec['description']) === undefined) {
+    failCtx(ctx, "description must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)", {
+      pluginId: ctx.pluginId,
+      id,
+      field: 'description',
+    });
+  }
+};
+
+export function resolveCommandShortcutScopes(pluginId: string, rawScreenIds: unknown): ReadonlySet<string> | null {
+  if (!Array.isArray(rawScreenIds) || rawScreenIds.length === 0) return null;
+  const out = new Set<string>();
   for (const item of rawScreenIds) {
-    if (typeof item === 'string' && item.length > 0) {
-      out.add(item.includes('/') ? item : `${pluginId}/${item}`)
-    }
+    if (typeof item === 'string' && item.length > 0) out.add(item.includes('/') ? item : `${pluginId}/${item}`);
   }
-  return out.size > 0 ? out : null
+  return out.size > 0 ? out : null;
 }
 
-/**
- * Two command shortcut scopes collide when either is global (`null`) or their
- * qualified screen sets intersect; disjoint non-empty screen scopes do not collide.
- */
-export function commandShortcutScopesOverlap(
-  a: ReadonlySet<string> | null,
-  b: ReadonlySet<string> | null,
-): boolean {
-  if (a === null || b === null) return true
-  for (const screenId of a) {
-    if (b.has(screenId)) return true
-  }
-  return false
+export function commandShortcutScopesOverlap(a: ReadonlySet<string> | null, b: ReadonlySet<string> | null): boolean {
+  if (a === null || b === null) return true;
+  for (const screenId of a) if (b.has(screenId)) return true;
+  return false;
 }
-
-// ---------------------------------------------------------------------------
-// Early-phase surfaces (commandPalette / plugin.slot)
-// ---------------------------------------------------------------------------
 
 const COMMAND_PALETTE_RULES: readonly PathRule[] = [
   ['/slash', 'slash must match /^[a-z0-9][a-z0-9:_-]{0,63}$/ (without leading /)', (c, id, s) => ({ pluginId: c.pluginId, id, slash: String(s['slash']) })],
@@ -170,9 +143,9 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
   validateOptionalDescription(spec, id, ctx);
   validateWithRules('commandPalette', spec, id, ctx, COMMAND_PALETTE_RULES, 'actionPluginId must be a non-empty plugin ID');
   const surfaces = spec['surfaces'] as string[] | undefined;
-  if (surfaces !== undefined) assertUnique(surfaces, ctx, id, 'surfaces');
   const screenIds = spec['screenIds'] as string[] | undefined;
-  if (screenIds !== undefined) assertUnique(screenIds, ctx, id, 'screenIds');
+  if (surfaces) assertUnique(surfaces, ctx, id, 'surfaces');
+  if (screenIds) assertUnique(screenIds, ctx, id, 'screenIds');
 
   const shortcut = spec['shortcut'] as string | undefined;
   if (shortcut !== undefined) {
@@ -195,11 +168,12 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
     for (const u of ctx.siblings) {
       if (u.surface !== 'commandPalette') continue;
       const existingSpec = u.spec as { shortcut?: unknown; screenIds?: unknown };
-      const existing = existingSpec.shortcut;
-      if (typeof existing !== 'string') continue;
+      if (typeof existingSpec.shortcut !== 'string') continue;
       const existingScopes = resolveCommandShortcutScopes(pluginId, existingSpec.screenIds);
-      const existingKey = pluginShortcutConflictKey(existing, { allowBareKey: existingScopes !== null });
-      if (existingKey === key && commandShortcutScopesOverlap(scopes, existingScopes)) {
+      if (
+        pluginShortcutConflictKey(existingSpec.shortcut, { allowBareKey: existingScopes !== null }) === key &&
+        commandShortcutScopesOverlap(scopes, existingScopes)
+      ) {
         throw new HelmxError('duplicate_command_shortcut', `plugin ${pluginId} duplicate declaration shortcut ${shortcut}`, 409, { pluginId, shortcut });
       }
     }
@@ -209,10 +183,8 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
     if (RESERVED_COMMAND_SLASH.has(slash) || slash.startsWith('skill:')) {
       failCtx(ctx, `slash "${slash}" conflicts with a host reserved command (new/clear/compact or skill: prefix)`, { pluginId, id, slash });
     }
-    for (const u of ctx.siblings) {
-      if (u.surface === 'commandPalette' && (u.spec as { slash?: unknown }).slash === slash) {
-        throw new HelmxError('duplicate_command_slash', `plugin ${pluginId} duplicate declaration slash trigger term /${slash}`, 409, { pluginId, slash });
-      }
+    if (ctx.siblings.some((u) => u.surface === 'commandPalette' && (u.spec as { slash?: unknown }).slash === slash)) {
+      throw new HelmxError('duplicate_command_slash', `plugin ${pluginId} duplicate declaration slash trigger term /${slash}`, 409, { pluginId, slash });
     }
   }
   const actionId = spec['actionId'];
@@ -221,7 +193,7 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
   const argField = spec['argField'] as string | undefined;
   if (argField !== undefined) {
     if (spec['acceptsArgs'] !== true) failCtx(ctx, 'argField requires acceptsArgs: true', { pluginId, id, argField });
-    assertSafeKey(argField, ctx, `argField "${argField}" is forbidden (prototype key)`, { pluginId, id, argField });
+    assertSafeField(argField, 'argField', 'argField', id, ctx);
   }
   if (actionId === undefined && spec['client'] === undefined && spec['target'] === undefined) {
     failCtx(ctx, 'must provide at least one of actionId, client, or target (command must be triggerable)', { pluginId, id });
@@ -242,10 +214,6 @@ function validateSlotSpec(spec: Record<string, unknown>, id: string, ctx: UiSpec
   if (spec['client'] === undefined) failCtx(ctx, 'must declare client component reference', { pluginId, id, target });
 }
 
-// ---------------------------------------------------------------------------
-// Late-phase surfaces
-// ---------------------------------------------------------------------------
-
 function validateTimelineRendererSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   if (spec['coalesceAdjacent'] !== undefined && typeof spec['coalesceAdjacent'] !== 'boolean') {
     failCtx(ctx, ' coalesceAdjacent must be a boolean');
@@ -257,7 +225,6 @@ function validateTimelineRendererSpec(spec: Record<string, unknown>, id: string,
 }
 
 function validateMarkdownCodeBlockSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
-  const { pluginId } = ctx;
   validateWithRules(
     'markdown.codeBlock',
     spec,
@@ -267,7 +234,7 @@ function validateMarkdownCodeBlockSpec(spec: Record<string, unknown>, id: string
     'languages must be a non-empty string array of lowercase language identifiers matching /^[a-z0-9][a-z0-9-]{0,31}$/',
   );
   assertUnique(spec['languages'] as string[], ctx, id, 'languages');
-  if (spec['client'] === undefined) failCtx(ctx, 'must declare a client component reference', { pluginId, id });
+  if (spec['client'] === undefined) failCtx(ctx, 'must declare a client component reference', { pluginId: ctx.pluginId, id });
 }
 
 const TOOL_VIEW_RULES: readonly PathRule[] = [
@@ -276,21 +243,9 @@ const TOOL_VIEW_RULES: readonly PathRule[] = [
   ['/toolNames', ' toolNames must be non-empty string array'],
 ];
 
-function validateToolViewSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
-  validateWithRules('tool.view', spec, id, ctx, TOOL_VIEW_RULES, ' toolNames must be non-empty string array');
-}
-
 const COMPOSER_COMPLETER_RULES: readonly PathRule[] = [
-  [
-    '/trigger',
-    "trigger only allows '@' | '#' | ':' ('/' is reserved for commands and skills)",
-    (c, id, s) => ({ pluginId: c.pluginId, id, trigger: String(s['trigger']) }),
-  ],
-  [
-    '/purpose',
-    "purpose only allows 'workspace-files'",
-    (c, id, s) => ({ pluginId: c.pluginId, id, purpose: s['purpose'] }),
-  ],
+  ['/trigger', "trigger only allows '@' | '#' | ':' ('/' is reserved for commands and skills)", (c, id, s) => ({ pluginId: c.pluginId, id, trigger: String(s['trigger']) })],
+  ['/purpose', "purpose only allows 'workspace-files'", (c, id, s) => ({ pluginId: c.pluginId, id, purpose: s['purpose'] })],
 ];
 
 function diagnoseCompleterSource(source: unknown, id: string, pluginId: string): { suffix: string; details: Record<string, unknown> } {
@@ -327,17 +282,10 @@ function validateComposerCompleterSpec(spec: Record<string, unknown>, id: string
   if (spec['client'] !== undefined) {
     failCtx(ctx, 'disallows declaring client (completions render uniformly via host data sources)', { pluginId, id, field: 'client' });
   }
-  validateWithRules('composer.completer', spec, id, ctx, COMPOSER_COMPLETER_RULES, (s) =>
-    diagnoseCompleterSource(s['source'], id, pluginId),
-  );
+  validateWithRules('composer.completer', spec, id, ctx, COMPOSER_COMPLETER_RULES, (s) => diagnoseCompleterSource(s['source'], id, pluginId));
   const source = spec['source'] as Record<string, unknown>;
   if (spec['purpose'] === 'workspace-files' && source['kind'] !== 'action') {
-    failCtx(ctx, "purpose 'workspace-files' requires source.kind === 'action'", {
-      pluginId,
-      id,
-      purpose: spec['purpose'],
-      kind: source['kind'],
-    });
+    failCtx(ctx, "purpose 'workspace-files' requires source.kind === 'action'", { pluginId, id, purpose: spec['purpose'], kind: source['kind'] });
   }
   if ((source['kind'] === 'doc' || source['kind'] === 'sessionDoc') && typeof source['itemsField'] === 'string') {
     assertSafeKey(
@@ -379,7 +327,7 @@ function validateSidebarItemSpec(spec: Record<string, unknown>, id: string, ctx:
   }
   validateWithRules('sidebar.item', spec, id, ctx, SIDEBAR_ITEM_RULES, 'badge only allows { doc, countField, toneField?, dotField?, summaryField? }');
   const badge = spec['badge'] as Record<string, unknown> | undefined;
-  if (badge !== undefined) {
+  if (badge) {
     for (const field of SIDEBAR_ITEM_BADGE_FIELDS) {
       const value = badge[field];
       if (typeof value === 'string') {
@@ -394,6 +342,14 @@ function validateSidebarItemSpec(spec: Record<string, unknown>, id: string, ctx:
   }
 }
 
+const markReadRules = (path: string, label: string): PathRule[] => [
+  [`${path}/actionId`, `${label}.actionId must be a valid action identifier`],
+  [`${path}/itemIdParam`, `${label}.itemIdParam must be a valid param key (/^[A-Za-z0-9._-]+$/)`],
+  [`${path}/allParam`, `${label}.allParam must be a valid param key (/^[A-Za-z0-9._-]+$/)`],
+  [`${path}/tones`, `${label}.tones must be a non-empty array of 'done' | 'failed'`],
+  [path, `${label} only allows { actionId, itemIdParam?, allParam?, tones? }`],
+];
+
 const SCREEN_RULES: readonly PathRule[] = [
   ['/keywords', 'keywords must be an array of non-empty trimmed strings'],
   ['/workspaceTabs/keyParams', 'workspaceTabs.keyParams must be a non-empty array of valid param keys (/^[A-Za-z0-9._-]+$/)'],
@@ -404,11 +360,7 @@ const SCREEN_RULES: readonly PathRule[] = [
   ['/workspaceTabs/itemStatus/itemsField', 'workspaceTabs.itemStatus.itemsField must be a valid field identifier (/^[a-zA-Z0-9._-]+$/)'],
   ['/workspaceTabs/itemStatus/keyParam', 'workspaceTabs.itemStatus.keyParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
   ['/workspaceTabs/itemStatus/pruneMissing', 'workspaceTabs.itemStatus.pruneMissing must be a boolean'],
-  ['/workspaceTabs/itemStatus/markRead/actionId', 'workspaceTabs.itemStatus.markRead.actionId must be a valid action identifier'],
-  ['/workspaceTabs/itemStatus/markRead/itemIdParam', 'workspaceTabs.itemStatus.markRead.itemIdParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
-  ['/workspaceTabs/itemStatus/markRead/allParam', 'workspaceTabs.itemStatus.markRead.allParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
-  ['/workspaceTabs/itemStatus/markRead/tones', "workspaceTabs.itemStatus.markRead.tones must be a non-empty array of 'done' | 'failed'"],
-  ['/workspaceTabs/itemStatus/markRead', 'workspaceTabs.itemStatus.markRead only allows { actionId, itemIdParam?, allParam?, tones? }'],
+  ...markReadRules('/workspaceTabs/itemStatus/markRead', 'workspaceTabs.itemStatus.markRead'),
   ['/workspaceTabs/itemStatus', 'workspaceTabs.itemStatus only allows { doc, itemsField?, keyParam?, pruneMissing?, markRead? }'],
   ['/workspaceTabs', 'workspaceTabs only allows { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }'],
   ['/activity/doc', 'activity.doc must be a valid doc name (/^[A-Za-z0-9._-]+$/)'],
@@ -416,39 +368,17 @@ const SCREEN_RULES: readonly PathRule[] = [
   ['/activity/itemParam', 'activity.itemParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
   ['/activity/defaultParams', 'activity.defaultParams must be a non-empty record (1..16 entries) of valid param keys to non-empty trimmed strings (max 256 chars)'],
   ['/activity/quietNotify', 'activity.quietNotify must be a boolean'],
-  ['/activity/markRead/actionId', 'activity.markRead.actionId must be a valid action identifier'],
-  ['/activity/markRead/itemIdParam', 'activity.markRead.itemIdParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
-  ['/activity/markRead/allParam', 'activity.markRead.allParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
-  ['/activity/markRead/tones', "activity.markRead.tones must be a non-empty array of 'done' | 'failed'"],
-  ['/activity/markRead', 'activity.markRead only allows { actionId, itemIdParam?, allParam?, tones? }'],
+  ...markReadRules('/activity/markRead', 'activity.markRead'),
   ['/activity', 'activity only allows { doc, itemsField?, itemParam?, defaultParams?, quietNotify?, markRead? }'],
 ];
 
-function validateMarkReadSpec(
-  markRead: { itemIdParam?: string; allParam?: string; tones?: string[] } | undefined,
-  prefix: string,
-  id: string,
-  ctx: UiSpecContext,
-): void {
-  if (markRead === undefined) return;
-  const { pluginId } = ctx;
-  if (markRead.itemIdParam !== undefined) {
-    assertSafeKey(markRead.itemIdParam, ctx, `${prefix}.itemIdParam "${markRead.itemIdParam}" is forbidden (prototype key)`, {
-      pluginId,
-      id,
-      itemIdParam: markRead.itemIdParam,
-    });
-  }
-  if (markRead.allParam !== undefined) {
-    assertSafeKey(markRead.allParam, ctx, `${prefix}.allParam "${markRead.allParam}" is forbidden (prototype key)`, {
-      pluginId,
-      id,
-      allParam: markRead.allParam,
-    });
-  }
-  if (markRead.tones !== undefined) {
-    assertUnique(markRead.tones, ctx, id, `${prefix}.tones`);
-  }
+type MarkReadSpec = { itemIdParam?: string; allParam?: string; tones?: string[] };
+
+function validateMarkReadSpec(markRead: MarkReadSpec | undefined, prefix: string, id: string, ctx: UiSpecContext): void {
+  if (!markRead) return;
+  assertSafeField(markRead.itemIdParam, `${prefix}.itemIdParam`, 'itemIdParam', id, ctx);
+  assertSafeField(markRead.allParam, `${prefix}.allParam`, 'allParam', id, ctx);
+  if (markRead.tones) assertUnique(markRead.tones, ctx, id, `${prefix}.tones`);
 }
 
 function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
@@ -463,92 +393,40 @@ function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSp
   validateWithRules('screen', spec, id, ctx, SCREEN_RULES, 'keywords must be an array of non-empty trimmed strings');
 
   const tabs = spec['workspaceTabs'] as
-    | {
-        keyParams: string[];
-        requiredKeyParams?: string[];
-        titleParam?: string;
-        itemStatus?: {
-          doc: string;
-          itemsField?: string;
-          keyParam?: string;
-          markRead?: { itemIdParam?: string; allParam?: string; tones?: string[] };
-        };
-      }
+    | { keyParams: string[]; requiredKeyParams?: string[]; titleParam?: string; itemStatus?: { doc: string; itemsField?: string; keyParam?: string; markRead?: MarkReadSpec } }
     | undefined;
   const activity = spec['activity'] as
-    | {
-        doc: string;
-        itemsField?: string;
-        itemParam?: string;
-        defaultParams?: Record<string, string>;
-        quietNotify?: boolean;
-        markRead?: { itemIdParam?: string; allParam?: string; tones?: string[] };
-      }
+    | { doc: string; itemsField?: string; itemParam?: string; defaultParams?: Record<string, string>; quietNotify?: boolean; markRead?: MarkReadSpec }
     | undefined;
 
   if (tabs?.itemStatus !== undefined && activity !== undefined) {
-    failCtx(
-      ctx,
-      'activity cannot be declared together with workspaceTabs.itemStatus (workspaceTabs.itemStatus already publishes screen activity items)',
-      { pluginId, id },
-    );
+    failCtx(ctx, 'activity cannot be declared together with workspaceTabs.itemStatus (workspaceTabs.itemStatus already publishes screen activity items)', { pluginId, id });
   }
 
-  if (tabs !== undefined) {
+  if (tabs) {
     assertUnique(tabs.keyParams, ctx, id, 'workspaceTabs.keyParams');
-    for (const key of tabs.keyParams) {
-      assertSafeKey(key, ctx, `workspaceTabs.keyParams "${key}" is forbidden (prototype key)`, { pluginId, id, key });
-    }
-    const keyParamSet = new Set(tabs.keyParams);
-    if (tabs.requiredKeyParams !== undefined) {
-      assertUnique(tabs.requiredKeyParams, ctx, id, 'workspaceTabs.requiredKeyParams');
-      for (const key of tabs.requiredKeyParams) {
-        if (!keyParamSet.has(key)) failCtx(ctx, `workspaceTabs.requiredKeyParams "${key}" must be declared in workspaceTabs.keyParams`, { pluginId, id, key });
+    for (const key of tabs.keyParams) assertSafeField(key, 'workspaceTabs.keyParams', 'key', id, ctx);
+    const keySet = new Set(tabs.keyParams);
+    const assertInKeys = (val: string | undefined, label: string, detailKey: string): void => {
+      if (val !== undefined && !keySet.has(val)) {
+        failCtx(ctx, `${label} "${val}" must be declared in workspaceTabs.keyParams`, { pluginId, id, [detailKey]: val });
       }
+    };
+    if (tabs.requiredKeyParams) {
+      assertUnique(tabs.requiredKeyParams, ctx, id, 'workspaceTabs.requiredKeyParams');
+      for (const key of tabs.requiredKeyParams) assertInKeys(key, 'workspaceTabs.requiredKeyParams', 'key');
     }
-    if (tabs.titleParam !== undefined && !keyParamSet.has(tabs.titleParam)) {
-      failCtx(ctx, `workspaceTabs.titleParam "${tabs.titleParam}" must be declared in workspaceTabs.keyParams`, { pluginId, id, titleParam: tabs.titleParam });
-    }
-    if (tabs.itemStatus?.itemsField !== undefined) {
-      assertSafeKey(tabs.itemStatus.itemsField, ctx, `workspaceTabs.itemStatus.itemsField "${tabs.itemStatus.itemsField}" is forbidden (prototype key)`, {
-        pluginId,
-        id,
-        itemsField: tabs.itemStatus.itemsField,
-      });
-    }
-    if (tabs.itemStatus?.keyParam !== undefined && !keyParamSet.has(tabs.itemStatus.keyParam)) {
-      failCtx(ctx, `workspaceTabs.itemStatus.keyParam "${tabs.itemStatus.keyParam}" must be declared in workspaceTabs.keyParams`, {
-        pluginId,
-        id,
-        keyParam: tabs.itemStatus.keyParam,
-      });
-    }
+    assertInKeys(tabs.titleParam, 'workspaceTabs.titleParam', 'titleParam');
+    assertSafeField(tabs.itemStatus?.itemsField, 'workspaceTabs.itemStatus.itemsField', 'itemsField', id, ctx);
+    assertInKeys(tabs.itemStatus?.keyParam, 'workspaceTabs.itemStatus.keyParam', 'keyParam');
     validateMarkReadSpec(tabs.itemStatus?.markRead, 'workspaceTabs.itemStatus.markRead', id, ctx);
   }
 
-  if (activity !== undefined) {
-    if (activity.itemsField !== undefined) {
-      assertSafeKey(activity.itemsField, ctx, `activity.itemsField "${activity.itemsField}" is forbidden (prototype key)`, {
-        pluginId,
-        id,
-        itemsField: activity.itemsField,
-      });
-    }
-    if (activity.itemParam !== undefined) {
-      assertSafeKey(activity.itemParam, ctx, `activity.itemParam "${activity.itemParam}" is forbidden (prototype key)`, {
-        pluginId,
-        id,
-        itemParam: activity.itemParam,
-      });
-    }
-    if (activity.defaultParams !== undefined) {
-      for (const key of Object.keys(activity.defaultParams)) {
-        assertSafeKey(key, ctx, `activity.defaultParams "${key}" is forbidden (prototype key)`, {
-          pluginId,
-          id,
-          key,
-        });
-      }
+  if (activity) {
+    assertSafeField(activity.itemsField, 'activity.itemsField', 'itemsField', id, ctx);
+    assertSafeField(activity.itemParam, 'activity.itemParam', 'itemParam', id, ctx);
+    if (activity.defaultParams) {
+      for (const key of Object.keys(activity.defaultParams)) assertSafeField(key, 'activity.defaultParams', 'key', id, ctx);
       if (activity.itemParam !== undefined && Object.hasOwn(activity.defaultParams, activity.itemParam)) {
         failCtx(ctx, `activity.itemParam "${activity.itemParam}" must not collide with activity.defaultParams`, {
           pluginId,
@@ -561,25 +439,19 @@ function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSp
   }
 }
 
-function validateSettingsPanelSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
-  validateOptionalDescription(spec, id, ctx);
-  validateWithRules('settings.panel', spec, id, ctx, [], 'keywords must be an array of non-empty trimmed strings');
-}
-
-// ---------------------------------------------------------------------------
-// Descriptor-driven dispatch: one exhaustive validator table, phase from UI_SURFACES
-// ---------------------------------------------------------------------------
-
 const SURFACE_VALIDATORS: { readonly [S in UiSurfaceName]: UiSpecValidator } = {
   'sidebar.item': validateSidebarItemSpec,
   screen: validateScreenSpec,
   'timeline.renderer': validateTimelineRendererSpec,
   'markdown.codeBlock': validateMarkdownCodeBlockSpec,
-  'tool.view': validateToolViewSpec,
+  'tool.view': (spec, id, ctx) => validateWithRules('tool.view', spec, id, ctx, TOOL_VIEW_RULES, ' toolNames must be non-empty string array'),
   'composer.completer': validateComposerCompleterSpec,
   'workbench.panel': validateWorkbenchPanelSpec,
   commandPalette: validateCommandPaletteSpec,
-  'settings.panel': validateSettingsPanelSpec,
+  'settings.panel': (spec, id, ctx) => {
+    validateOptionalDescription(spec, id, ctx);
+    validateWithRules('settings.panel', spec, id, ctx, [], 'keywords must be an array of non-empty trimmed strings');
+  },
   'plugin.slot': validateSlotSpec,
 };
 
@@ -587,10 +459,8 @@ function runSurfaceValidator(phase: UiSurfacePhase, surface: UiSurfaceName, spec
   if (UI_SURFACES[surface].phase === phase) SURFACE_VALIDATORS[surface](spec, id, ctx);
 }
 
-export function validateUiSpecEarly(surface: UiSurfaceName, spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
+export const validateUiSpecEarly = (surface: UiSurfaceName, spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void =>
   runSurfaceValidator('early', surface, spec, id, ctx);
-}
 
-export function validateUiSpecLate(surface: UiSurfaceName, spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
+export const validateUiSpecLate = (surface: UiSurfaceName, spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void =>
   runSurfaceValidator('late', surface, spec, id, ctx);
-}

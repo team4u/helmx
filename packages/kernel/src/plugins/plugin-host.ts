@@ -1,11 +1,8 @@
 /**
- * PluginHost: the generic plugin host — lifecycle, registry, hook, capability, action, tool,
+ * PluginHost: generic plugin host — lifecycle, registry, hook, capability, action, tool,
  * route, UI, config, document, and task-tracking engine for `definePlugin(ctx)`.
- *
- * External plugin management (scan / load / doctor / reload / install / update / remove) lives in
- * `@helmx/plugin-build` and drives this host only through `managementHost()`; the host itself
- * carries no management policy (dependency direction: kernel never imports plugin-build).
  */
+import { createKeyedMutex } from '@helmx/env-io';
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
@@ -41,89 +38,69 @@ import {
   type PublicPluginDoc,
   type PublicPluginSessionDoc,
 } from '@helmx/protocol';
-import { createKeyedMutex } from '@helmx/env-io';
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from '../runtime/diagnostics.js';
-import { createPluginDoctorHost } from './plugin-doctor-host.js';
-import { HOOK_ALLOWED_ACTIONS, HookPipeline } from './hooks.js';
-import { createPluginManagementHost, type PluginManagementHostDeps } from './plugin-management-host.js';
-import { buildPluginConfigCatalogEntry, buildPluginManifestProjection } from './manifest-projection.js';
-import { PluginTaskTracker } from './tracking.js';
-import { PluginDocRegistry } from './doc-registry.js';
-import { PluginKvRegistry } from './kv-registry.js';
-import {
-  PluginChannelRegistry,
-  type ConsumedChannelTicket,
-  type PluginChannelConfig,
-} from './channel-registry.js';
-import { CapabilityServiceRegistry } from './capability-service-registry.js';
 import {
   CapabilityRegistry,
+  parseQualifiedActionId,
   type ActionCallerIdentity,
   type ActionDelegate,
   type CapabilityDescriptor,
   type PluginRouteEntry,
   type RegistrableActionSpec,
-  parseQualifiedActionId,
 } from './capability-registry.js';
-import { UiRegistry } from './ui-registry.js';
-import type {
-  PluginConfigStore,
-  PluginHostOptions,
-  PluginState,
-} from './types.js';
+import { CapabilityServiceRegistry } from './capability-service-registry.js';
+import { PluginChannelRegistry, type ConsumedChannelTicket, type PluginChannelConfig } from './channel-registry.js';
+import { PluginDocRegistry } from './doc-registry.js';
+import { HOOK_ALLOWED_ACTIONS, HookPipeline } from './hooks.js';
+import { PluginKvRegistry } from './kv-registry.js';
 import { createPluginContext } from './plugin-context.js';
-import { assertProviderAvailable } from './provider-coordinator.js';
+import { createPluginDoctorHost } from './plugin-doctor-host.js';
+import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder } from './plugin-host-deps.js';
+import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
   assertContextUsable,
   assertDefinition,
+  assertNoLiveTasks,
+  assertProviderAvailable,
+  assertProvidersIdle,
+  buildPluginConfigCatalogEntry,
+  buildPluginManifestProjection,
   buildPublicConfig,
   disposePlugins,
   getActiveEnabledPluginIds,
-  getIdleActivePluginIds,
   isPluginStateActive,
-  resolveEffectiveConfig,
-} from './lifecycle-helpers.js';
-import { PluginHostGate } from './plugin-host-gate.js';
-import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder } from './plugin-host-deps.js';
-import {
-  runServicePrepareBarrier,
-  runServiceReconcileBarrier,
-  runServiceStartBarrier,
-  stopEnabledPluginServices,
-} from './plugin-host-barrier.js';
-import {
   registerFailedPlaceholder,
   removePluginRegistries,
   requirePlugin,
+  resolveEffectiveConfig,
   rollbackIsolatedPlugin,
-  summaryWithManagedPackage,
-  teardownPluginState,
-  type PluginHostRegistries,
-} from './plugin-host-transitions.js';
-import {
   runDisableTransaction,
   runEnableTransaction,
   runRegisterTransaction,
+  runServicePrepareBarrier,
+  runServiceReconcileBarrier,
+  runServiceStartBarrier,
   runUnregisterTransaction,
+  stopEnabledPluginServices,
+  summaryWithManagedPackage,
+  teardownPluginState,
+  type PluginHostRegistries,
   type PluginLifecycleContext,
-} from './plugin-host-lifecycle.js';
+} from './plugin-lifecycle.js';
+import { PluginTaskTracker } from './tracking.js';
+import type { PluginConfigStore, PluginHostOptions, PluginState } from './types.js';
+import { UiRegistry } from './ui-registry.js';
 
 export interface PluginRegisterOptions {
   enabled?: boolean;
   isolateFailure?: boolean;
-  /**
-   * Backend TypeScript source root bound to the registered instance lifetime (released on
-   * unregister / dispose); supplied by the external plugin loader for normalized directory plugins.
-   */
   tsRoot?: string;
-  /** Explicit dry-run manifest projection callback (used by `doctorPluginDir` prior to `enabled: false` teardown). */
   onManifestProjected?: (manifest: PluginManifestProjection) => void;
 }
 
 export class PluginHost {
   protected plugins = new Map<string, PluginState>();
-  /** Reserved `core:*` action owners (kernel-owned; invisible in `list()` / Plugin Center). */
   protected coreOwnerIds = new Set<string>();
   protected pipelines = new Map<HookName, HookPipeline<HookName>>();
   protected tracker = new PluginTaskTracker();
@@ -144,7 +121,6 @@ export class PluginHost {
   protected startPromise?: Promise<void>;
   protected reconcilePromise?: Promise<void>;
   protected gate = new PluginHostGate();
-  /** Managed install record lookup attached by the runtime once the management port exists (decorates `PluginSummary.managed`). */
   private managedRecordOf?: (pluginId: string) => PluginPackageRecord | undefined;
   private managementHostPort?: PluginManagementHost;
   private releaseConversationDeletedListener?: () => void;
@@ -152,114 +128,62 @@ export class PluginHost {
 
   constructor(protected readonly options: PluginHostOptions) {
     this.configStore = options.config;
-    this.fallbackEmitDiagnostic = createDiagnosticEmitter({
-      redact: (text) => this.redactProjectionText(text),
-    });
+    this.fallbackEmitDiagnostic = createDiagnosticEmitter({ redact: (text) => this.redactProjectionText(text) });
     this.uiRegistry = new UiRegistry(options.buildProvider, (id) => this.getPluginLifecycle(id));
     this.servicesStarted = options.deferServices !== true;
     this.servicesPrepared = this.servicesStarted;
-    for (const name of Object.keys(HOOK_ALLOWED_ACTIONS) as HookName[]) {
-      this.pipelines.set(name, new HookPipeline(name));
-    }
+    for (const name of Object.keys(HOOK_ALLOWED_ACTIONS) as HookName[]) this.pipelines.set(name, new HookPipeline(name));
     this.docRegistry = new PluginDocRegistry(
       options.docs,
-      (pluginId, name, val) => this.emitDocUpdated(pluginId, name, val),
+      (pluginId, name, value) => options.host.emitEvent('plugin.doc.updated', { type: 'plugin.doc.updated', doc: { pluginId, name, value } satisfies PublicPluginDoc }),
       {
         sessionStore: options.sessionDocs,
-        assertConversationExists: (conversationId) => options.host.getConversation(conversationId),
-        emitSessionDocUpdated: (doc) => {
-          options.host.emitEvent('plugin.session_doc.updated', {
-            type: 'plugin.session_doc.updated',
-            doc,
-          });
-        },
+        assertConversationExists: (id) => options.host.getConversation(id),
+        emitSessionDocUpdated: (doc) => options.host.emitEvent('plugin.session_doc.updated', { type: 'plugin.session_doc.updated', doc }),
         redactText: (text) => this.redactProjectionText(text),
       },
     );
-    this.kvRegistry = new PluginKvRegistry(
-      options.kv,
-      (text) => this.redactProjectionText(text),
-      { maxValueBytes: options.maxKvValueBytes },
-    );
+    this.kvRegistry = new PluginKvRegistry(options.kv, (text) => this.redactProjectionText(text), { maxValueBytes: options.maxKvValueBytes });
     this.channelRegistry = new PluginChannelRegistry({
       ...(options.channelTicketTtlMs !== undefined ? { ticketTtlMs: options.channelTicketTtlMs } : {}),
       ...(options.channelNow !== undefined ? { now: options.channelNow } : {}),
     });
   }
 
-  // --- register and lifecycle -------------------------------------------------------
+  // --- register and lifecycle ---
 
-  async register(
-    definition: PluginDefinition,
-    options: PluginRegisterOptions = {},
-  ): Promise<void> {
+  async register(definition: PluginDefinition, options: PluginRegisterOptions = {}): Promise<void> {
     this.assertNotDisposed();
     assertDefinition(definition);
     if (isCoreNamespace(definition.id)) {
-      throw new HelmxError(
-        'invalid_plugin_definition',
-        `Plugin id '${definition.id}' cannot use reserved 'core:' namespace`,
-        400,
-        { pluginId: definition.id },
-      );
+      throw new HelmxError('invalid_plugin_definition', `Plugin id '${definition.id}' cannot use reserved 'core:' namespace`, 400, { pluginId: definition.id });
     }
     const seq = ++this.registerSeq;
-    const pluginId = definition.id;
-    const isolate = options.isolateFailure === true && !isBuiltinNamespace(pluginId);
-
-    await this.gate.enqueue(pluginId, async () => {
+    const isolate = options.isolateFailure === true && !isBuiltinNamespace(definition.id);
+    await this.gate.enqueue(definition.id, async () => {
       this.assertNotDisposed();
       await runRegisterTransaction(definition, options, seq, isolate, this.lifecycleContext());
     });
   }
 
-  /**
-   * Register a kernel-owned action under the reserved `core:*` namespace: either with a kernel `handler`, or
-   * (when `delegate` is given and no handler) as a delegated identity whose execution is a plugin action. The
-   * public contract (id / schemas / auth / CLI metadata) stays kernel-declared; availability follows the
-   * delegate plugin's lifecycle (disabled -> gone from catalogs, `409 plugin_disabled` on invocation).
-   */
-  registerCoreAction<TIn, TOut>(
-    ownerId: string,
-    spec: RegistrableActionSpec<TIn, TOut>,
-    options?: { delegate?: ActionDelegate },
-  ): void {
+  registerCoreAction<TIn, TOut>(ownerId: string, spec: RegistrableActionSpec<TIn, TOut>, options?: { delegate?: ActionDelegate }): void {
     this.assertNotDisposed();
     if (typeof ownerId !== 'string' || !isValidCoreOwnerId(ownerId)) {
-      throw new HelmxError(
-        'invalid_core_action_owner',
-        `Core action ownerId must start with 'core:' and match /^core:[A-Za-z0-9_-]+$/: ${String(ownerId)}`,
-        400,
-        { ownerId },
-      );
+      throw new HelmxError('invalid_core_action_owner', `Core action ownerId must start with 'core:' and match /^core:[A-Za-z0-9_-]+$/: ${String(ownerId)}`, 400, { ownerId });
     }
     this.capabilityRegistry.registerAction(ownerId, spec, options?.delegate);
     this.coreOwnerIds.add(ownerId);
   }
 
-  registerFailed(spec: {
-    id: string;
-    name?: LocalizedText;
-    description?: LocalizedText;
-    version?: string;
-    error: PluginDiagnosticError;
-  }): void {
+  registerFailed(spec: { id: string; name?: LocalizedText; description?: LocalizedText; version?: string; error: PluginDiagnosticError }): void {
     this.assertNotDisposed();
     if (typeof spec.id === 'string' && isCoreNamespace(spec.id)) {
-      throw new HelmxError(
-        'invalid_plugin_definition',
-        `Plugin id '${spec.id}' cannot use reserved 'core:' namespace`,
-        400,
-        { pluginId: spec.id },
-      );
+      throw new HelmxError('invalid_plugin_definition', `Plugin id '${spec.id}' cannot use reserved 'core:' namespace`, 400, { pluginId: spec.id });
     }
     registerFailedPlaceholder(spec, this.lifecycleContext());
   }
 
-  async unregister(
-    pluginId: string,
-    options: { force?: boolean; skipInUse?: boolean } = {},
-  ): Promise<void> {
+  async unregister(pluginId: string, options: { force?: boolean; skipInUse?: boolean } = {}): Promise<void> {
     this.assertNotDisposed();
     await this.gate.enqueue(pluginId, async () => {
       this.assertNotDisposed();
@@ -289,22 +213,12 @@ export class PluginHost {
     if (this.preparePromise) return this.preparePromise;
     const run = this.gate.withWriteLock(async () => {
       if (this.servicesStarted || this.servicesPrepared) return;
-      for (const state of this.plugins.values()) {
-        state.servicesStopped = false;
-      }
-      await runServicePrepareBarrier(
-        this.plugins,
-        enabledStatesInDependencyOrder(this.plugins),
-        (state, err) => rollbackIsolatedPlugin(state, err, 'enable', this.lifecycleContext()),
-      );
+      for (const state of this.plugins.values()) state.servicesStopped = false;
+      await runServicePrepareBarrier(this.plugins, enabledStatesInDependencyOrder(this.plugins), (s, err) => rollbackIsolatedPlugin(s, err, 'enable', this.lifecycleContext()));
       this.servicesPrepared = true;
     });
     this.preparePromise = run;
-    try {
-      await run;
-    } finally {
-      this.preparePromise = undefined;
-    }
+    try { await run; } finally { this.preparePromise = undefined; }
   }
 
   async start(): Promise<void> {
@@ -313,15 +227,9 @@ export class PluginHost {
     if (this.startPromise) return this.startPromise;
     const run = this.gate.withWriteLock(async () => {
       if (this.servicesStarted) return;
-      for (const state of this.plugins.values()) {
-        state.servicesStopped = false;
-      }
+      for (const state of this.plugins.values()) state.servicesStopped = false;
       try {
-        await runServiceStartBarrier(
-          this.plugins,
-          enabledStatesInDependencyOrder(this.plugins),
-          (state, err) => rollbackIsolatedPlugin(state, err, 'enable', this.lifecycleContext()),
-        );
+        await runServiceStartBarrier(this.plugins, enabledStatesInDependencyOrder(this.plugins), (s, err) => rollbackIsolatedPlugin(s, err, 'enable', this.lifecycleContext()));
       } catch (err) {
         this.servicesPrepared = false;
         throw err;
@@ -330,11 +238,7 @@ export class PluginHost {
       this.servicesStarted = true;
     });
     this.startPromise = run;
-    try {
-      await run;
-    } finally {
-      this.startPromise = undefined;
-    }
+    try { await run; } finally { this.startPromise = undefined; }
   }
 
   async reconcile(): Promise<void> {
@@ -344,44 +248,24 @@ export class PluginHost {
     const run = this.gate.withWriteLock(async () => {
       if (this.servicesReconciled) return;
       if (!this.servicesStarted) {
-        throw new HelmxError(
-          'plugin_host_not_started',
-          'Cannot run PluginHost.reconcile() before PluginHost.start() has started services',
-          409,
-        );
+        throw new HelmxError('plugin_host_not_started', 'Cannot run PluginHost.reconcile() before PluginHost.start() has started services', 409);
       }
-      await runServiceReconcileBarrier(
-        this.plugins,
-        enabledStatesInReconcileOrder(this.plugins),
-        (state, err) => rollbackIsolatedPlugin(state, err, 'enable', this.lifecycleContext()),
-      );
+      await runServiceReconcileBarrier(this.plugins, enabledStatesInReconcileOrder(this.plugins), (s, err) => rollbackIsolatedPlugin(s, err, 'enable', this.lifecycleContext()));
       this.servicesReconciled = true;
     });
     this.reconcilePromise = run;
-    try {
-      await run;
-    } finally {
-      this.reconcilePromise = undefined;
-    }
+    try { await run; } finally { this.reconcilePromise = undefined; }
   }
 
   async stop(): Promise<void> {
     this.assertNotDisposed();
     await this.gate.withWriteLock(async () => {
-      if (!this.servicesStarted) {
-        this.servicesPrepared = false;
-        return;
-      }
+      if (!this.servicesStarted) { this.servicesPrepared = false; return; }
       const stopping = enabledStatesInDependencyOrder(this.plugins);
       for (const state of stopping) {
-        if (state.enabled) {
-          state.phase = 'deactivating';
-          this.channelRegistry.closePluginSessions(state.definition.id);
-        }
+        if (state.enabled) { state.phase = 'deactivating'; this.channelRegistry.closePluginSessions(state.definition.id); }
       }
-      try {
-        await stopEnabledPluginServices(stopping);
-      } finally {
+      try { await stopEnabledPluginServices(stopping); } finally {
         for (const state of stopping) {
           if (state.phase === 'deactivating') state.phase = 'idle';
           state.servicesStopped = true;
@@ -393,144 +277,58 @@ export class PluginHost {
     });
   }
 
-  // --- query and capability manifest -------------------------------------------------------
+  // --- queries & manifests ---
 
-  list(): PluginSummary[] {
-    this.assertNotDisposed();
-    return [...this.plugins.values()].map((s) => this.summaryOf(s));
-  }
-
-  get(pluginId: string): PluginSummary | undefined {
-    this.assertNotDisposed();
-    const s = this.plugins.get(pluginId);
-    return s ? this.summaryOf(s) : undefined;
-  }
-
-  getManifest(pluginId: string): PluginManifestProjection {
-    this.assertNotDisposed();
-    const s = requirePlugin(this.plugins, pluginId);
-    return this.manifestOf(s);
-  }
-
+  list(): PluginSummary[] { this.assertNotDisposed(); return [...this.plugins.values()].map((s) => this.summaryOf(s)); }
+  get(pluginId: string): PluginSummary | undefined { this.assertNotDisposed(); const s = this.plugins.get(pluginId); return s ? this.summaryOf(s) : undefined; }
+  getManifest(pluginId: string): PluginManifestProjection { this.assertNotDisposed(); return this.manifestOf(requirePlugin(this.plugins, pluginId)); }
   listManifests(): PluginManifestProjection[] {
     this.assertNotDisposed();
-    return [...this.plugins.values()]
-      .map((s) => this.manifestOf(s))
-      .sort((a, b) => compareCodeUnit(a.id, b.id));
+    return [...this.plugins.values()].map((s) => this.manifestOf(s)).sort((a, b) => compareCodeUnit(a.id, b.id));
   }
-
-  /** Stably sorted, secret-stripped static config schema catalog for all loaded plugins declaring configSchema. */
   listConfigCatalog(): PluginConfigCatalogEntry[] {
     this.assertNotDisposed();
-    const redact = (text: string) => this.redactProjectionText(text);
+    const redact = (t: string) => this.redactProjectionText(t);
     const out: PluginConfigCatalogEntry[] = [];
-    for (const state of this.plugins.values()) {
-      const entry = buildPluginConfigCatalogEntry(state, redact);
-      if (entry !== undefined) out.push(entry);
-    }
+    for (const s of this.plugins.values()) { const entry = buildPluginConfigCatalogEntry(s, redact); if (entry) out.push(entry); }
     return out.sort((a, b) => compareCodeUnit(a.pluginId, b.pluginId));
   }
-
-  assertProviderAvailable(pluginId: string): void {
-    assertProviderAvailable(this.plugins.get(pluginId), pluginId);
-  }
-
-  listTools(conversation?: ConversationSummary): CapabilityDescriptor[] {
-    this.assertNotDisposed();
-    return this.capabilityRegistry.listTools(getActiveEnabledPluginIds(this.plugins), conversation);
-  }
-
-  listRoutes(): PluginRouteEntry[] {
-    this.assertNotDisposed();
-    return this.capabilityRegistry.listRoutes(getActiveEnabledPluginIds(this.plugins));
-  }
-
+  assertProviderAvailable(pluginId: string): void { assertProviderAvailable(this.plugins.get(pluginId), pluginId); }
+  listTools(conversation?: ConversationSummary): CapabilityDescriptor[] { this.assertNotDisposed(); return this.capabilityRegistry.listTools(getActiveEnabledPluginIds(this.plugins), conversation); }
+  listRoutes(): PluginRouteEntry[] { this.assertNotDisposed(); return this.capabilityRegistry.listRoutes(getActiveEnabledPluginIds(this.plugins)); }
   listActions(): ActionManifest[] {
     this.assertNotDisposed();
     const activeIds = getActiveEnabledPluginIds(this.plugins);
-    if (this.coreOwnerIds.size === 0) {
-      return this.capabilityRegistry.listActions(activeIds);
-    }
-    return this.capabilityRegistry.listActions([...activeIds, ...this.coreOwnerIds]);
+    return this.capabilityRegistry.listActions(this.coreOwnerIds.size === 0 ? activeIds : [...activeIds, ...this.coreOwnerIds]);
+  }
+  listUi(): PluginUiContribution[] { this.assertNotDisposed(); return this.uiRegistry.listUi(getActiveEnabledPluginIds(this.plugins)); }
+
+  private channelLifecycleOf(pluginId: string) {
+    if (this.disposed) return undefined;
+    const current = this.plugins.get(pluginId);
+    return current ? { active: isPluginStateActive(current) && current.servicesStopped !== true, epoch: current.epoch } : undefined;
   }
 
-  listUi(): PluginUiContribution[] {
+  async issueChannelTicket(pluginId: string, channelId: string, rawScope: unknown, authCtx: PluginChannelAuthContext): Promise<PluginChannelTicketResult> {
     this.assertNotDisposed();
-    return this.uiRegistry.listUi(getActiveEnabledPluginIds(this.plugins));
+    assertActive(requirePlugin(this.plugins, pluginId));
+    return this.channelRegistry.issueTicket({ pluginId, channelId, rawScope, authCtx, getLifecycle: () => this.channelLifecycleOf(pluginId), tracker: this.tracker });
   }
 
-  /**
-   * Issues a resource-bound one-time channel ticket for an active plugin channel after running
-   * the plugin's `authorizeTicket(rawScope, authCtx)` callback.
-   */
-  async issueChannelTicket(
-    pluginId: string,
-    channelId: string,
-    rawScope: unknown,
-    authCtx: PluginChannelAuthContext,
-  ): Promise<PluginChannelTicketResult> {
+  consumeChannelTicket(pluginId: string, channelId: string, ticket: string): ConsumedChannelTicket {
     this.assertNotDisposed();
-    const state = requirePlugin(this.plugins, pluginId);
-    assertActive(state);
-    return this.channelRegistry.issueTicket({
-      pluginId,
-      channelId,
-      rawScope,
-      authCtx,
-      getLifecycle: () => {
-        if (this.disposed) return undefined;
-        const current = this.plugins.get(pluginId);
-        if (current === undefined) return undefined;
-        return {
-          active: isPluginStateActive(current) && current.servicesStopped !== true,
-          epoch: current.epoch,
-        };
-      },
-      tracker: this.tracker,
-    });
+    return this.channelRegistry.consumeTicket({ pluginId, channelId, ticket, getLifecycle: () => this.channelLifecycleOf(pluginId) });
   }
 
-  /**
-   * Atomically consumes a one-time channel ticket, verifying target `(pluginId, channelId)`,
-   * expiration, active plugin state, and matching epoch before returning the attachable grant.
-   */
-  consumeChannelTicket(
-    pluginId: string,
-    channelId: string,
-    ticket: string,
-  ): ConsumedChannelTicket {
-    this.assertNotDisposed();
-    return this.channelRegistry.consumeTicket({
-      pluginId,
-      channelId,
-      ticket,
-      getLifecycle: () => {
-        if (this.disposed) return undefined;
-        const current = this.plugins.get(pluginId);
-        if (current === undefined) return undefined;
-        return {
-          active: isPluginStateActive(current) && current.servicesStopped !== true,
-          epoch: current.epoch,
-        };
-      },
-    });
-  }
-
-  /** Returns transport-relevant channel configuration (`maxPayloadBytes`) for an active channel, if registered. */
   getChannelConfig(pluginId: string, channelId: string): PluginChannelConfig | undefined {
     this.assertNotDisposed();
     const state = this.plugins.get(pluginId);
-    const active = state !== undefined && isPluginStateActive(state) && state.servicesStopped !== true;
-    return this.channelRegistry.getChannelConfig(pluginId, channelId, active);
+    return this.channelRegistry.getChannelConfig(pluginId, channelId, state !== undefined && isPluginStateActive(state) && state.servicesStopped !== true);
   }
 
-  /**
-   * Aggregates optional `nodeBusyReason(nodeId)` hooks across all active plugins' started services
-   * (zero plugin-ID hardcoding). Isolates thrown errors or invalid return values per service by
-   * emitting a redacted diagnostic and reporting an honest fail-closed busy reason.
-   */
   describeNodeBusy(nodeId: string): string | undefined {
     this.assertNotDisposed();
+    const emit = this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic;
     const reasons: string[] = [];
     for (const [pluginId, state] of this.plugins) {
       if (!isPluginStateActive(state) || state.servicesStopped === true) continue;
@@ -540,41 +338,23 @@ export class PluginHost {
           const reason = svc.nodeBusyReason(nodeId);
           if (reason === undefined) continue;
           if (typeof reason !== 'string') {
-            const diagMessage = `Plugin ${pluginId} service ${svc.id} returned invalid nodeBusyReason (${typeof reason})`;
-            (this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic)({
-              level: 'error',
-              source: 'plugins.node_busy',
-              message: diagMessage,
-            });
-            reasons.push(diagMessage);
+            const msg = `Plugin ${pluginId} service ${svc.id} returned invalid nodeBusyReason (${typeof reason})`;
+            emit({ level: 'error', source: 'plugins.node_busy', message: msg });
+            reasons.push(msg);
             continue;
           }
           const trimmed = reason.trim();
-          if (trimmed.length > 0) {
-            reasons.push(this.redactProjectionText(trimmed));
-          }
+          if (trimmed.length > 0) reasons.push(this.redactProjectionText(trimmed));
         } catch (err) {
-          const errMessage = err instanceof Error ? err.message : String(err);
-          const diagMessage = `Plugin ${pluginId} service ${svc.id} nodeBusyReason check failed: ${errMessage}`;
-          (this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic)({
-            level: 'error',
-            source: 'plugins.node_busy',
-            message: diagMessage,
-            error: err,
-          });
-          reasons.push(this.redactProjectionText(diagMessage));
+          const msg = `Plugin ${pluginId} service ${svc.id} nodeBusyReason check failed: ${err instanceof Error ? err.message : String(err)}`;
+          emit({ level: 'error', source: 'plugins.node_busy', message: msg, error: err });
+          reasons.push(this.redactProjectionText(msg));
         }
       }
     }
     return reasons.length > 0 ? reasons.join('; ') : undefined;
   }
 
-  /**
-   * Collects optional `recoveryNodeIds()` declarations across all active enabled plugins' services
-   * (zero plugin-ID hardcoding). Queried after `prepare()` and before the startup `node-join-grace`
-   * wait; isolates thrown errors or invalid return shapes per service by emitting a redacted
-   * diagnostic (`source: 'plugins.recovery_nodes'`) without crashing startup.
-   */
   collectRecoveryNodeIds(): Set<string> {
     this.assertNotDisposed();
     const out = new Set<string>();
@@ -585,53 +365,23 @@ export class PluginHost {
         if (svc.recoveryNodeIds === undefined) continue;
         try {
           const raw = svc.recoveryNodeIds();
-          if (
-            raw === null ||
-            raw === undefined ||
-            typeof raw === 'string' ||
-            typeof (raw as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== 'function'
-          ) {
-            emit({
-              level: 'error',
-              source: 'plugins.recovery_nodes',
-              message: this.redactProjectionText(
-                `Plugin ${pluginId} service ${svc.id} returned invalid recoveryNodeIds (${raw === null ? 'null' : typeof raw})`,
-              ),
-            });
+          if (raw === null || raw === undefined || typeof raw === 'string' || typeof (raw as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== 'function') {
+            emit({ level: 'error', source: 'plugins.recovery_nodes', message: this.redactProjectionText(`Plugin ${pluginId} service ${svc.id} returned invalid recoveryNodeIds (${raw === null ? 'null' : typeof raw})`) });
             continue;
           }
-          let invalidElement = false;
+          let invalid = false;
           const collected: string[] = [];
           for (const item of raw) {
             if (typeof item !== 'string') {
-              invalidElement = true;
-              emit({
-                level: 'error',
-                source: 'plugins.recovery_nodes',
-                message: this.redactProjectionText(
-                  `Plugin ${pluginId} service ${svc.id} returned non-string element in recoveryNodeIds (${typeof item})`,
-                ),
-              });
+              invalid = true;
+              emit({ level: 'error', source: 'plugins.recovery_nodes', message: this.redactProjectionText(`Plugin ${pluginId} service ${svc.id} returned non-string element in recoveryNodeIds (${typeof item})`) });
               break;
             }
-            const trimmed = item.trim();
-            if (trimmed.length > 0) {
-              collected.push(trimmed);
-            }
+            if (item.trim()) collected.push(item.trim());
           }
-          if (!invalidElement) {
-            for (const id of collected) out.add(id);
-          }
+          if (!invalid) for (const id of collected) out.add(id);
         } catch (err) {
-          const errMessage = err instanceof Error ? err.message : String(err);
-          emit({
-            level: 'error',
-            source: 'plugins.recovery_nodes',
-            message: this.redactProjectionText(
-              `Plugin ${pluginId} service ${svc.id} recoveryNodeIds check failed: ${errMessage}`,
-            ),
-            error: err,
-          });
+          emit({ level: 'error', source: 'plugins.recovery_nodes', message: this.redactProjectionText(`Plugin ${pluginId} service ${svc.id} recoveryNodeIds check failed: ${err instanceof Error ? err.message : String(err)}`), error: err });
         }
       }
     }
@@ -640,10 +390,7 @@ export class PluginHost {
 
   consumeCapability<T>(capabilityId: string): ReadonlyArray<ProvidedCapability<T>> {
     this.assertNotDisposed();
-    return this.capabilityServiceRegistry.consume<T>(
-      capabilityId,
-      new Set(getActiveEnabledPluginIds(this.plugins)),
-    );
+    return this.capabilityServiceRegistry.consume<T>(capabilityId, new Set(getActiveEnabledPluginIds(this.plugins)));
   }
 
   onCapabilityChanged(capabilityId: string, listener: () => void): () => void {
@@ -651,48 +398,28 @@ export class PluginHost {
     return this.capabilityServiceRegistry.onCapabilityChanged(capabilityId, listener);
   }
 
-  getBuildProvider(): PluginBuildProvider | undefined {
-    return this.options.buildProvider;
-  }
+  getBuildProvider(): PluginBuildProvider | undefined { return this.options.buildProvider; }
+  attachManagedPackages(lookup: (pluginId: string) => PluginPackageRecord | undefined): void { this.managedRecordOf = lookup; }
 
-  /**
-   * Attach the managed install record lookup of the external plugin management port so summaries
-   * and `plugin.changed` events carry `managed` metadata for managed packages.
-   */
-  attachManagedPackages(lookup: (pluginId: string) => PluginPackageRecord | undefined): void {
-    this.managedRecordOf = lookup;
-  }
-
-  /**
-   * Generic host integration port for external plugin management (`@helmx/plugin-build`): registry
-   * operations, in-flight guards, persistent-data purge, and the dry-run doctor host. Mechanism
-   * only — management policy never enters this class.
-   */
   managementHost(): PluginManagementHost {
     this.assertNotDisposed();
-    if (this.managementHostPort === undefined) {
-      this.managementHostPort = createPluginManagementHost(this.managementHostDeps());
-    }
-    return this.managementHostPort;
-  }
-
-  private managementHostDeps(): PluginManagementHostDeps {
-    return {
-      plugins: this.plugins,
-      tracker: this.tracker,
-      providers: this.options.providers,
-      docRegistry: this.docRegistry,
-      kvRegistry: this.kvRegistry,
-      createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir, this.options.buildProvider),
-      host: {
-        register: (definition, options) => this.register(definition, options),
-        registerFailed: (spec) => this.registerFailed(spec),
-        unregister: (pluginId, options) => this.unregister(pluginId, options),
-        enable: (pluginId) => this.enable(pluginId),
-        list: () => this.list(),
-        notifyPluginChanged: (pluginId) => this.notifyPluginChanged(pluginId),
+    return (this.managementHostPort ??= {
+      register: (definition, options) => this.register(definition, options),
+      registerFailed: (spec) => this.registerFailed(spec),
+      unregister: (pluginId, options) => this.unregister(pluginId, options),
+      enable: (pluginId) => this.enable(pluginId),
+      list: () => this.list(),
+      notifyPluginChanged: (pluginId) => this.notifyPluginChanged(pluginId),
+      assertPluginUpdateIdle: (pluginId) => {
+        const state = requirePlugin(this.plugins, pluginId);
+        assertNoLiveTasks(pluginId, state, this.tracker);
+        assertProvidersIdle(pluginId, state, this.options.providers);
       },
-    };
+      purgePluginPersistentData: async (pluginId) => {
+        await Promise.all([this.docRegistry.purgePlugin(pluginId), this.kvRegistry.purgePlugin(pluginId)]);
+      },
+      createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir, this.options.buildProvider),
+    });
   }
 
   notifyPluginChanged(pluginId: string): void {
@@ -701,100 +428,66 @@ export class PluginHost {
     if (state !== undefined) this.emitPluginChanged(state);
   }
 
-  // --- client.tsx compile artifact and public document ----------------------------------------
+  // --- client modules & docs ---
 
   private getPluginLifecycle = (id: string) => {
     const s = this.plugins.get(id);
-    if (!s) return undefined;
-    return {
-      identity: s,
-      enabled: isPluginStateActive(s),
-      phase: s.phase,
-      epoch: s.epoch,
-      clientRoot: s.definition.clientRoot,
-      prebuiltClientDir: s.definition.prebuiltClientDir,
-      npmDependencies: s.definition.npmDependencies,
-    };
+    return s
+      ? { identity: s, enabled: isPluginStateActive(s), phase: s.phase, epoch: s.epoch, clientRoot: s.definition.clientRoot, prebuiltClientDir: s.definition.prebuiltClientDir, npmDependencies: s.definition.npmDependencies }
+      : undefined;
   };
 
-  async getClientModule(
-    pluginId: string,
-    moduleRef: string,
-    options?: { chunk?: string; hash?: string; metadataOnly?: boolean },
-  ): Promise<PluginClientBundle> {
+  getClientModule(pluginId: string, moduleRef: string, options?: { chunk?: string; hash?: string; metadataOnly?: boolean }): Promise<PluginClientBundle> {
     this.assertNotDisposed();
     return this.uiRegistry.getClientModule(pluginId, moduleRef, {
-      chunk: options?.chunk,
-      hash: options?.hash,
-      metadataOnly: options?.metadataOnly,
-      getPluginLifecycle: this.getPluginLifecycle,
-      dataDir: this.options.dataDir,
-      isDisposed: () => this.disposed,
+      chunk: options?.chunk, hash: options?.hash, metadataOnly: options?.metadataOnly,
+      getPluginLifecycle: this.getPluginLifecycle, dataDir: this.options.dataDir, isDisposed: () => this.disposed,
     });
   }
 
   getPublicDoc(pluginId: string, name: string): PublicPluginDoc {
     this.assertNotDisposed();
-    const state = this.plugins.get(pluginId);
-    return this.docRegistry.getPublicDoc(pluginId, name, state !== undefined && isPluginStateActive(state));
+    const s = this.plugins.get(pluginId);
+    return this.docRegistry.getPublicDoc(pluginId, name, s !== undefined && isPluginStateActive(s));
   }
 
   getPublicSessionDoc(pluginId: string, name: string, conversationId: number): PublicPluginSessionDoc {
     this.assertNotDisposed();
-    const state = this.plugins.get(pluginId);
-    return this.docRegistry.getPublicSessionDoc(pluginId, name, conversationId, state !== undefined && isPluginStateActive(state));
+    const s = this.plugins.get(pluginId);
+    return this.docRegistry.getPublicSessionDoc(pluginId, name, conversationId, s !== undefined && isPluginStateActive(s));
   }
 
-  listPublicDocs(): PublicPluginDoc[] {
-    this.assertNotDisposed();
-    return this.docRegistry.listPublicDocs(getIdleActivePluginIds(this.plugins));
-  }
+  listPublicDocs(): PublicPluginDoc[] { this.assertNotDisposed(); return this.docRegistry.listPublicDocs(getActiveEnabledPluginIds(this.plugins)); }
 
-  // --- Hook / Action / Tool execute --------------------------------------------
+  // --- hooks, actions, tools ---
 
   private activeHookParticipants(name: HookName) {
     const pipeline = this.pipelines.get(name);
-    if (!pipeline) {
-      throw new HelmxError('unknown_hook', `Unknown hook mount point: ${name}`, 400, { hook: name });
-    }
-    const participants = pipeline.entries().filter((h) => {
-      const state = this.plugins.get(h.pluginId);
-      return state !== undefined && isPluginStateActive(state);
-    });
-    return { pipeline, participants };
+    if (!pipeline) throw new HelmxError('unknown_hook', `Unknown hook mount point: ${name}`, 400, { hook: name });
+    return {
+      pipeline,
+      participants: pipeline.entries().filter((h) => { const s = this.plugins.get(h.pluginId); return s !== undefined && isPluginStateActive(s); }),
+    };
   }
 
-  async runHook<K extends HookName>(
-    name: K,
-    payload: HookPayloadMap[K] | (() => MaybePromise<HookPayloadMap[K]>),
-  ): Promise<HookResult<HookPayloadMap[K]>> {
+  async runHook<K extends HookName>(name: K, payload: HookPayloadMap[K] | (() => MaybePromise<HookPayloadMap[K]>)): Promise<HookResult<HookPayloadMap[K]>> {
     this.assertNotDisposed();
     const { pipeline, participants } = this.activeHookParticipants(name);
-    if (participants.length === 0) {
-      if (typeof payload === 'function') await payload();
-      return { action: 'continue' };
-    }
+    if (participants.length === 0) { if (typeof payload === 'function') await payload(); return { action: 'continue' }; }
     const snapshot = new Set(participants);
     const label = `hook:${name}`;
     for (const h of participants) this.tracker.begin(h.pluginId, label);
     try {
       const resolvedPayload = typeof payload === 'function' ? await payload() : payload;
       const r = await pipeline.run(resolvedPayload, (h) => snapshot.has(h));
-      if (r.isolatedErrors !== undefined && r.isolatedErrors.length > 0) {
+      if (r.isolatedErrors?.length) {
         const redact = this.options.redactText ?? ((t: string) => t);
         for (const { pluginId, error } of r.isolatedErrors) {
-          this.options.host.emitEvent('notification', {
-            type: 'notification',
-            level: 'warning',
-            title: `plugin ${pluginId} turn compute hook exception`,
-            body: redact(error.message),
-          });
+          this.options.host.emitEvent('notification', { type: 'notification', level: 'warning', title: `plugin ${pluginId} turn compute hook exception`, body: redact(error.message) });
         }
       }
       if (r.shortCircuit) {
-        return r.shortCircuit.action === 'handled'
-          ? { action: 'handled', result: r.shortCircuit.result }
-          : { action: 'block', reason: r.shortCircuit.reason };
+        return r.shortCircuit.action === 'handled' ? { action: 'handled', result: r.shortCircuit.result } : { action: 'block', reason: r.shortCircuit.reason };
       }
       return { action: 'transform', value: r.finalPayload } as HookResult<HookPayloadMap[K]>;
     } finally {
@@ -813,112 +506,57 @@ export class PluginHost {
     const label = `hook:${name}`;
     for (const h of participants) this.tracker.begin(h.pluginId, label);
     try {
-      const spawnPipeline = pipeline as unknown as HookPipeline<'agent_spawn'>;
-      return await spawnPipeline.runAround(
-        payload,
-        defaultRun,
-        (h: { pluginId: string }) => snapshot.has(h as never),
-      );
+      return await (pipeline as unknown as HookPipeline<'agent_spawn'>).runAround(payload, defaultRun, (h: { pluginId: string }) => snapshot.has(h as never));
     } finally {
       for (const h of participants) this.tracker.end(h.pluginId, label);
     }
   }
 
-  static parseQualifiedActionId(qualified: string): { pluginId: string; actionId: string } {
-    return parseQualifiedActionId(qualified);
-  }
+  static parseQualifiedActionId(qualified: string): { pluginId: string; actionId: string } { return parseQualifiedActionId(qualified); }
 
-  private getCapabilityExecutionOptions() {
+  private capabilityExecOpts() {
     return {
       assertActive: (pluginId: string) => {
         this.assertNotDisposed();
-        if (this.coreOwnerIds.has(pluginId)) return;
-        assertActive(requirePlugin(this.plugins, pluginId));
+        if (!this.coreOwnerIds.has(pluginId)) assertActive(requirePlugin(this.plugins, pluginId));
       },
       getConversation: (id: number) => this.options.host.getConversation(id),
       tracker: this.tracker,
       isPluginRegistered: (pluginId: string) => this.plugins.has(pluginId) || this.coreOwnerIds.has(pluginId),
-      assertConversationActionGuard: (input: {
-        conversationId: number;
-        pluginId: string;
-        actionId: string;
-        idempotent: boolean;
-        surface: 'run_action' | 'plugin';
-      }) => this.assertConversationActionGuard(input),
+      assertConversationActionGuard: (input: { conversationId: number; pluginId: string; actionId: string; idempotent: boolean; surface: 'run_action' | 'plugin' }) =>
+        this.assertConversationActionGuard(input),
     };
   }
 
-  assertConversationActionGuard(input: {
-    conversationId: number;
-    pluginId: string;
-    actionId: string;
-    idempotent: boolean;
-    surface: 'run_action' | 'plugin';
-  }): void {
+  assertConversationActionGuard(input: { conversationId: number; pluginId: string; actionId: string; idempotent: boolean; surface: 'run_action' | 'plugin' }): void {
     this.assertNotDisposed();
-    const guards = this.capabilityServiceRegistry.consume<ConversationActionGuardCapability>(
-      CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
-      new Set(getActiveEnabledPluginIds(this.plugins)),
-    );
-    for (const provider of guards) {
-      if (provider.impl && typeof provider.impl.assertActionAllowed === 'function') {
-        provider.impl.assertActionAllowed(input);
-      }
+    for (const p of this.capabilityServiceRegistry.consume<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, new Set(getActiveEnabledPluginIds(this.plugins)))) {
+      if (p.impl && typeof p.impl.assertActionAllowed === 'function') p.impl.assertActionAllowed(input);
     }
   }
 
-  prepareAction(
-    pluginId: string,
-    actionId: string,
-    input: unknown,
-    context: PluginActionContext = {},
-    caller: ActionCallerIdentity = { surface: 'http' },
-  ): { idempotent: boolean } {
+  prepareAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): { idempotent: boolean } {
     this.assertNotDisposed();
-    return this.capabilityRegistry.prepareAction(
-      pluginId,
-      actionId,
-      input,
-      context,
-      { ...this.getCapabilityExecutionOptions(), caller },
-    );
+    return this.capabilityRegistry.prepareAction(pluginId, actionId, input, context, { ...this.capabilityExecOpts(), caller });
   }
 
-  async invokeAction(
-    pluginId: string,
-    actionId: string,
-    input: unknown,
-    context: PluginActionContext = {},
-    caller: ActionCallerIdentity = { surface: 'http' },
-  ): Promise<unknown> {
+  invokeAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): Promise<unknown> {
     this.assertNotDisposed();
-    return this.capabilityRegistry.invokeAction(
-      pluginId,
-      actionId,
-      input,
-      context,
-      { ...this.getCapabilityExecutionOptions(), caller },
-    );
+    return this.capabilityRegistry.invokeAction(pluginId, actionId, input, context, { ...this.capabilityExecOpts(), caller });
   }
 
-  async executeTool(name: string, input: unknown, context: PluginToolContext): Promise<unknown> {
+  executeTool(name: string, input: unknown, context: PluginToolContext): Promise<unknown> {
     this.assertNotDisposed();
-    return this.capabilityRegistry.executeTool(
-      name,
-      input,
-      context,
-      this.getCapabilityExecutionOptions(),
-    );
+    return this.capabilityRegistry.executeTool(name, input, context, this.capabilityExecOpts());
   }
 
-  // --- config ----------------------------------------------------------------
+  // --- config ---
 
   getConfig(pluginId: string): Record<string, unknown> {
     this.assertNotDisposed();
     const state = this.plugins.get(pluginId);
     const stored = this.configStore ? this.configStore.get(pluginId) : {};
-    if (!state) return { ...stored };
-    return this.effectiveConfigOf(state, stored);
+    return state ? resolveEffectiveConfig(state.configSchema, stored) : { ...stored };
   }
 
   getConfigSchema(pluginId: string): Record<string, PluginConfigFieldSchema> {
@@ -927,7 +565,6 @@ export class PluginHost {
     return state.configSchema ? { ...state.configSchema } : {};
   }
 
-  /** config field source mapping: configured (disk explicit) / default (schema fallback) / unset. */
   getConfigSources(pluginId: string): Record<string, PluginConfigFieldSource> {
     this.assertNotDisposed();
     const schema = requirePlugin(this.plugins, pluginId).configSchema ?? {};
@@ -935,13 +572,8 @@ export class PluginHost {
     const sources: Record<string, PluginConfigFieldSource> = {};
     for (const [key, field] of Object.entries(schema)) {
       const has = Object.hasOwn(stored, key) && stored[key] !== undefined;
-      const configured =
-        field.secret === true
-          ? has && typeof stored[key] === 'string' && (stored[key] as string).length > 0
-          : has;
-      if (configured) sources[key] = 'configured';
-      else if (field.default !== undefined) sources[key] = 'default';
-      else sources[key] = 'unset';
+      const configured = field.secret === true ? has && typeof stored[key] === 'string' && (stored[key] as string).length > 0 : has;
+      sources[key] = configured ? 'configured' : field.default !== undefined ? 'default' : 'unset';
     }
     return sources;
   }
@@ -951,25 +583,17 @@ export class PluginHost {
     requirePlugin(this.plugins, pluginId);
     const store = this.configStore;
     if (!store) {
-      throw new HelmxError(
-        'config_store_unavailable',
-        'PluginHost has no persistent PluginConfigStore wired; modifying plugin config is not supported',
-        501,
-        { pluginId },
-      );
+      throw new HelmxError('config_store_unavailable', 'PluginHost has no persistent PluginConfigStore wired; modifying plugin config is not supported', 501, { pluginId });
     }
     return this.configWriteMutex.run(pluginId, async () => {
       this.assertNotDisposed();
       const state = requirePlugin(this.plugins, pluginId);
-      const schema = state.configSchema ?? {};
-      await store.set(pluginId, value, schema);
-      if (!this.disposed && this.plugins.get(pluginId) === state) {
-        this.emitPluginChanged(state);
-      }
+      await store.set(pluginId, value, state.configSchema ?? {});
+      if (!this.disposed && this.plugins.get(pluginId) === state) this.emitPluginChanged(state);
     });
   }
 
-  // --- disposal and in-flight task tracking ---------------------------------------------------
+  // --- disposal & tracking ---
 
   async dispose(): Promise<void> {
     if (this.disposed) return;
@@ -980,12 +604,7 @@ export class PluginHost {
     await this.gate.drain();
     const statesSnapshot = [...this.plugins.values()];
     try {
-      await disposePlugins(
-        this.plugins,
-        (state) => teardownPluginState(state, { stopServices: true }, this.registries()),
-        this.tracker,
-        (id) => removePluginRegistries(id, this.registries()),
-      );
+      await disposePlugins(this.plugins, (s) => teardownPluginState(s, { stopServices: true }, this.registries()), this.tracker, (id) => removePluginRegistries(id, this.registries()));
     } finally {
       this.servicesPrepared = false;
       this.servicesStarted = false;
@@ -996,11 +615,7 @@ export class PluginHost {
       }
       this.coreOwnerIds.clear();
       this.channelRegistry.dispose();
-      for (const state of statesSnapshot) {
-        const release = state.releaseTsRoot;
-        state.releaseTsRoot = undefined;
-        release?.();
-      }
+      for (const state of statesSnapshot) { const r = state.releaseTsRoot; state.releaseTsRoot = undefined; r?.(); }
     }
   }
 
@@ -1011,7 +626,7 @@ export class PluginHost {
   withTask<T>(pluginId: string, label: string, fn: () => Promise<T>): Promise<T> { return this.tracker.withTask(pluginId, label, fn); }
   activeTaskCount(pluginId: string): number { this.assertNotDisposed(); return this.tracker.activeCount(pluginId); }
 
-  // --- protected helpers ----------------------------------------------------------------------
+  // --- protected helpers ---
 
   protected registries(): PluginHostRegistries {
     return {
@@ -1036,108 +651,60 @@ export class PluginHost {
       buildProvider: this.options.buildProvider,
       servicesStarted: this.servicesStarted,
       servicesReconciled: this.servicesReconciled,
-      redactText: (text) => this.redactProjectionText(text),
-      emitPluginChanged: (state) => this.emitPluginChanged(state),
+      redactText: (t) => this.redactProjectionText(t),
+      emitPluginChanged: (s) => this.emitPluginChanged(s),
       emitDiagnostic: this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic,
-      createPluginContext: (state, epoch) => this.createContext(state, epoch),
+      createPluginContext: (s, ep) => this.createContext(s, ep),
       getPluginLifecycle: this.getPluginLifecycle,
-      ensureTransientSessionDocListener: (pluginId) => this.ensureTransientSessionDocCleanupListener(pluginId),
+      ensureTransientSessionDocListener: (id) => this.ensureTransientSessionDocCleanupListener(id),
       isDisposed: () => this.disposed,
     };
   }
 
   private createContext(state: PluginState, epoch: number) {
     return createPluginContext({
-      state,
-      epoch,
-      pipelines: this.pipelines,
-      capabilityRegistry: this.capabilityRegistry,
-      capabilityServiceRegistry: this.capabilityServiceRegistry,
-      uiRegistry: this.uiRegistry,
-      docRegistry: this.docRegistry,
-      kvRegistry: this.kvRegistry,
-      channelRegistry: this.channelRegistry,
-      configStore: this.configStore,
-      getActivePluginIds: () => new Set(getActiveEnabledPluginIds(this.plugins)),
+      state, epoch, pipelines: this.pipelines, capabilityRegistry: this.capabilityRegistry,
+      capabilityServiceRegistry: this.capabilityServiceRegistry, uiRegistry: this.uiRegistry,
+      docRegistry: this.docRegistry, kvRegistry: this.kvRegistry, channelRegistry: this.channelRegistry,
+      configStore: this.configStore, getActivePluginIds: () => new Set(getActiveEnabledPluginIds(this.plugins)),
       hostDeps: {
-        backend: this.options.host,
-        tracker: this.tracker,
-        options: this.options,
-        plugins: this.plugins,
-        list: () => this.list(),
-        listUi: () => this.listUi(),
-        listActions: () => this.listActions(),
-        invokeAction: (target, action, input, ctx) =>
-          this.invokeAction(target, action, input, ctx, { surface: 'plugin', callerPluginId: state.definition.id }),
-        prepareAction: (target, action, input, ctx) =>
-          this.prepareAction(target, action, input, ctx, { surface: 'plugin', callerPluginId: state.definition.id }),
-        assertContextUsable: (s, ep, what) => this.assertContextUsable(s, ep, what),
+        backend: this.options.host, tracker: this.tracker, options: this.options, plugins: this.plugins,
+        list: () => this.list(), listUi: () => this.listUi(), listActions: () => this.listActions(),
+        invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, { surface: 'plugin', callerPluginId: state.definition.id }),
+        prepareAction: (t, a, i, c) => this.prepareAction(t, a, i, c, { surface: 'plugin', callerPluginId: state.definition.id }),
+        assertContextUsable: (s, ep, what) => assertContextUsable(s, ep, what, this.plugins.get(s.definition.id), this.disposed),
       },
       assertNotDisposed: () => this.assertNotDisposed(),
-      assertContextUsable: (s, ep, what) => this.assertContextUsable(s, ep, what),
+      assertContextUsable: (s, ep, what) => assertContextUsable(s, ep, what, this.plugins.get(s.definition.id), this.disposed),
       isRegisteredState: (s) => this.plugins.get(s.definition.id) === s,
     });
   }
 
-  private assertContextUsable(state: PluginState, epoch: number, what: string): void {
-    assertContextUsable(state, epoch, what, this.plugins.get(state.definition.id), this.disposed);
-  }
-
-  private emitDocUpdated(pluginId: string, name: string, value: unknown): void {
-    const doc: PublicPluginDoc = { pluginId, name, value };
-    this.options.host.emitEvent('plugin.doc.updated', { type: 'plugin.doc.updated', doc });
-  }
-
-  private effectiveConfigOf(
-    state: PluginState,
-    stored: Record<string, unknown> = this.configStore ? this.configStore.get(state.definition.id) : {},
-  ): Record<string, unknown> {
-    return resolveEffectiveConfig(state.configSchema, stored);
-  }
-
   private redactProjectionText(text: string): string {
-    const redactedByHost = this.options.host.redact(text);
-    return this.options.redactText ? this.options.redactText(redactedByHost) : redactedByHost;
+    const r = this.options.host.redact(text);
+    return this.options.redactText ? this.options.redactText(r) : r;
   }
 
   private manifestOf(state: PluginState): PluginManifestProjection {
     return buildPluginManifestProjection({
-      state,
-      capabilityRegistry: this.capabilityRegistry,
-      uiRegistry: this.uiRegistry,
-      docRegistry: this.docRegistry,
-      redactText: (text) => this.redactProjectionText(text),
+      state, capabilityRegistry: this.capabilityRegistry, uiRegistry: this.uiRegistry,
+      docRegistry: this.docRegistry, redactText: (t) => this.redactProjectionText(t),
     });
   }
 
   private summaryOf(state: PluginState): PluginSummary {
-    const publicConfig = buildPublicConfig(
-      state,
-      this.effectiveConfigOf(state),
-      (text) => this.redactProjectionText(text),
-    );
-    return summaryWithManagedPackage(
-      state,
-      this.capabilityRegistry,
-      this.uiRegistry,
-      this.managedRecordOf,
-      publicConfig,
-    );
+    const stored = this.configStore ? this.configStore.get(state.definition.id) : {};
+    const publicConfig = buildPublicConfig(state, resolveEffectiveConfig(state.configSchema, stored), (t) => this.redactProjectionText(t));
+    return summaryWithManagedPackage(state, this.capabilityRegistry, this.uiRegistry, this.managedRecordOf, publicConfig);
   }
 
   private ensureTransientSessionDocCleanupListener(pluginId: string): void {
-    if (this.disposed || this.releaseConversationDeletedListener !== undefined) return;
-    if (!this.docRegistry.hasTransientSessionDocs(pluginId)) return;
-    this.releaseConversationDeletedListener = this.options.host.onEvent(
-      'conversation.deleted',
-      (event) => {
-        if (this.disposed) return;
-        const conversationId = (event as { conversationId?: unknown } | undefined)?.conversationId;
-        if (typeof conversationId === 'number' && Number.isSafeInteger(conversationId)) {
-          this.docRegistry.deleteConversation(conversationId);
-        }
-      },
-    );
+    if (this.disposed || this.releaseConversationDeletedListener !== undefined || !this.docRegistry.hasTransientSessionDocs(pluginId)) return;
+    this.releaseConversationDeletedListener = this.options.host.onEvent('conversation.deleted', (event) => {
+      if (this.disposed) return;
+      const conversationId = (event as { conversationId?: unknown } | undefined)?.conversationId;
+      if (typeof conversationId === 'number' && Number.isSafeInteger(conversationId)) this.docRegistry.deleteConversation(conversationId);
+    });
   }
 
   protected emitPluginChanged(state: PluginState): void {
@@ -1149,8 +716,6 @@ export class PluginHost {
   }
 
   protected assertNotDisposed(): void {
-    if (this.disposed) {
-      throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
-    }
+    if (this.disposed) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
   }
 }

@@ -1,150 +1,81 @@
 /**
- * Kernel built-in writable file tools (`write` / `edit`): target conversation `(nodeId, cwd)` through
- * `ExecutionEnv` (single unified substrate for local and remote via `tool-target.ts` + `file-env.ts`,
- * sharing bash permission boundaries with optional `Profile.restrictToCwd` enforcement).
- *
- * `write`/`edit`: writes text atomically and performs exact/fuzzy replacements. Existing targets resolve via
- * `canonicalPath` so symlink writes hit real files and align mutex keys; new files write at lexical
- * absolute paths; read-modify-write windows share the unified per-node canonical path mutex via
- * `@helmx/envfabric` `file-mutation-queue` with `ScopedNodeFs` and `withTargetLock`. On success, `edit`
- * computes real line-level diffs inside the lock prior to writing (sole implementation in
- * `runtime/tool-edit-diff.ts`; matches `@helmx/protocol` `EDIT_TOOL_RESULT_SCHEMA`).
+ * Kernel built-in writable file tools (`write` / `edit`) over EnvFabric with per-node canonical
+ * mutation locking, `Profile.restrictToCwd`, multi-hunk diffing, and optional artifact registration.
  */
 import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
 import { arr, bool, obj, opt, str, type Static } from '@earendil-works/pi-schema'
-import {
-  assertBoundedPresentationMeta,
-  EDIT_TOOL_RESULT_SCHEMA,
-  s,
-  WRITE_TOOL_META_SCHEMA,
-  type EditToolResult,
-} from '@helmx/protocol'
-import { computeMultiEditDiff } from '../tool-edit-diff.js'
+import { EDIT_TOOL_RESULT_SCHEMA, WRITE_TOOL_META_SCHEMA, assertBoundedPresentationMeta, s, type EditToolResult } from '@helmx/protocol'
 import type { HelmxToolDeps } from '../tool-deps.js'
+import { computeMultiEditDiff } from '../tool-edit-diff.js'
 import { applyEditOperations, extractEditOperations, prepareEditArguments } from './edit-engine.js'
+import { basenameForShape, createWritableFileEnv, dirnameForShape, resolveWritableTarget } from './file-env.js'
 import { resolveTargetPath } from './target-path.js'
 import { acquireNodeFileEnv, checkCwdScope, resolveToolTarget, toolTextError } from './tool-target.js'
-import {
-  basenameForShape,
-  createWritableFileEnv,
-  dirnameForShape,
-  resolveWritableTarget,
-} from './file-env.js'
 
 const writeParameters = obj({
   path: str({ description: 'Target file path (relative to cwd or absolute; creates parent dirs)' }),
   content: str({ description: 'UTF-8 text content to write' }),
-  artifact: opt(
-    bool({
-      description: 'Also register as a Web conversation artifact (returns artifact:<id>)',
-    }),
-  ),
+  artifact: opt(bool({ description: 'Also register as a Web conversation artifact (returns artifact:<id>)' })),
 })
 
 const WRITE_STRUCTURED_OUTPUT_SCHEMA = s.object({
-  path: s.string({
-    description: 'Actual resolved absolute path written (canonicalized if pre-existing; not raw input)',
-  }),
+  path: s.string({ description: 'Actual resolved absolute path written (canonicalized if pre-existing; not raw input)' }),
   nodeId: s.string({ description: 'Node where file was written' }),
   bytesWritten: s.number(),
   artifactId: s.optional(s.string()),
 })
 
-/** Shared `write`/`edit` confirmation text naming the node that performed the replacement (asserted verbatim by the tool tests). */
-const editOkText = (abs: string, nodeId: string, count: number): string =>
+const editOkText = (abs: string, nodeId: string, count: number) =>
   `edit_ok: ${abs} (node ${nodeId}, replaced ${count} ${count === 1 ? 'occurrence' : 'occurrences'})`
 
-/** `write` tool: writes UTF-8 text files on conversation `(nodeId, cwd)` (shares path/permission boundary with `bash`). */
 export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof writeParameters> {
   return defineTool({
     name: 'write',
-    description:
-      'Write a UTF-8 text file on the bound node (overwrites existing; creates missing parent directories). Pass artifact: true to also register as a conversation artifact for Web preview/download ([name](artifact:<id>)).',
+    description: 'Write a UTF-8 text file on the bound node (overwrites existing; creates missing parent directories). Pass artifact: true to also register as a conversation artifact for Web preview/download ([name](artifact:<id>)).',
     parameters: writeParameters,
     structuredOutputSchema: WRITE_STRUCTURED_OUTPUT_SCHEMA,
     async execute(args, api, context) {
       const target0 = await resolveToolTarget(deps, api, context)
-      if ('error' in target0) {
-        return toolTextError(`write_failed: ${target0.error}`)
-      }
+      if ('error' in target0) return toolTextError(`write_failed: ${target0.error}`)
       const { nodeId, base, platform } = target0
-      // Profile.restrictToCwd guardrail: lexical escapes (absolute paths / ../) reject before any IO or dir creation.
       const violation = await checkCwdScope(deps, api.conversationId as number, args.path, base, platform)
-      if (violation !== undefined) {
-        return toolTextError(violation)
-      }
+      if (violation !== undefined) return toolTextError(violation)
       const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'write')
-      if ('error' in acquired) {
-        return toolTextError(acquired.error)
-      }
+      if ('error' in acquired) return toolTextError(acquired.error)
       try {
-        const onWriteSuccess = async (targetAbs: string, bytes: number) => {
-          if (args.artifact === true) {
-            if (deps.artifacts.writeUploaded === undefined) {
-              return toolTextError(
-                'write_failed: artifact service does not support writeUploaded; cannot register conversation artifact',
-              )
-            }
-            const fileName = basenameForShape(targetAbs)
-            const meta = await deps.artifacts.writeUploaded(api.conversationId as number, {
-              name: fileName,
-              bytes: Buffer.from(args.content, 'utf8'),
-            })
-            return {
-              output: [
-                {
-                  type: 'text' as const,
-                  text: `write_ok: ${targetAbs} (node ${nodeId}, ${bytes} bytes)\n[Artifact] id=${meta.id} name=${meta.name}`,
-                },
-              ],
-              structuredOutput: {
-                path: targetAbs,
-                nodeId,
-                bytesWritten: bytes,
-                artifactId: meta.id,
-              } as JsonValue,
-              details: { path: targetAbs, nodeId, bytesWritten: bytes, artifactId: meta.id } as JsonValue,
-            }
-          }
-          return {
-            output: [
-              { type: 'text' as const, text: `write_ok: ${targetAbs} (node ${nodeId}, ${bytes} bytes)` },
-            ],
-            structuredOutput: { path: targetAbs, nodeId, bytesWritten: bytes } as JsonValue,
-            details: { path: targetAbs, nodeId, bytesWritten: bytes } as JsonValue,
-          }
-        }
-
         const writableEnv = createWritableFileEnv(acquired.env)
         const initialResolved = resolveTargetPath(args.path, base, platform)
-        if (!initialResolved.ok) {
-          return toolTextError(`invalid_path: ${initialResolved.reason}`)
-        }
+        if (!initialResolved.ok) return toolTextError(`invalid_path: ${initialResolved.reason}`)
         const bytes = Buffer.byteLength(args.content, 'utf8')
-        // Unified mutex queue serializes read-modify-write windows across tools, `ScopedNodeFs`, and `withTargetLock`
-        // (see `@helmx/envfabric` `file-mutation-queue.ts`); creates missing parent directories recursively using
-        // target path shape rules (`win32` backslash separators).
         return await writableEnv.withMutationQueue(
           initialResolved.abs,
           async () => {
-            // Re-resolve inside the mutex so symlink creations/retargets during queue wait update `target.abs` & `structured.path`.
             const target = await resolveWritableTarget(writableEnv.canonicalProbe, args.path, base, platform, context)
-            if (!target.ok) {
-              return toolTextError(target.message)
-            }
+            if (!target.ok) return toolTextError(target.message)
             assertBoundedPresentationMeta(
-              {
-                path: target.abs,
-                nodeId,
-                bytesWritten: bytes,
-                ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}),
-              },
+              { path: target.abs, nodeId, bytesWritten: bytes, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
               { label: 'write', redact: deps.redact, schema: WRITE_TOOL_META_SCHEMA },
             )
             await writableEnv.ensureDir(dirnameForShape(target.abs), context)
             await writableEnv.writeFile(target.abs, args.content, context)
-            return await onWriteSuccess(target.abs, bytes)
+            if (args.artifact === true) {
+              if (!deps.artifacts.writeUploaded) {
+                return toolTextError('write_failed: artifact service does not support writeUploaded; cannot register conversation artifact')
+              }
+              const meta = await deps.artifacts.writeUploaded(api.conversationId as number, {
+                name: basenameForShape(target.abs),
+                bytes: Buffer.from(args.content, 'utf8'),
+              })
+              const data = { path: target.abs, nodeId, bytesWritten: bytes, artifactId: meta.id } as JsonValue
+              return {
+                output: [{ type: 'text' as const, text: `write_ok: ${target.abs} (node ${nodeId}, ${bytes} bytes)\n[Artifact] id=${meta.id} name=${meta.name}` }],
+                structuredOutput: data,
+                details: data,
+              }
+            }
+            const data = { path: target.abs, nodeId, bytesWritten: bytes } as JsonValue
+            return { output: [{ type: 'text' as const, text: `write_ok: ${target.abs} (node ${nodeId}, ${bytes} bytes)` }], structuredOutput: data, details: data }
           },
           context,
         )
@@ -168,25 +99,10 @@ const editParameters = obj({
   newText: opt(str({ description: 'Literal replacement ("" to delete)' })),
   replaceAll: opt(bool({ description: 'Replace all occurrences (default false)' })),
   allowEmbeddedMatch: opt(bool({ description: 'Allow replaceAll inside identifiers' })),
-  edits: opt(
-    arr(singleEditItemParameters, {
-      description: 'Atomic non-adjacent edits (mutually exclusive with oldText/newText)',
-    }),
-  ),
-  artifact: opt(
-    bool({
-      description: 'Also register the updated file as a Web conversation artifact',
-    }),
-  ),
+  edits: opt(arr(singleEditItemParameters, { description: 'Atomic non-adjacent edits (mutually exclusive with oldText/newText)' })),
+  artifact: opt(bool({ description: 'Also register the updated file as a Web conversation artifact' })),
 })
 
-/**
- * `edit` tool: targeted single or multi-hunk replacements (`oldText`/`newText` or `edits[]`), with optional
- * `replaceAll` (guarded by identifier-boundary isolation unless `allowEmbeddedMatch: true`), BOM + per-line ending
- * preservation, per-item fuzzy fallback on exact miss, and optional `artifact: true` registration. Diff runs inside
- * the canonical mutex lock prior to writing (`computeMultiEditDiff` matching `@helmx/protocol`
- * `EDIT_TOOL_RESULT_SCHEMA`).
- */
 export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof editParameters> {
   return defineTool({
     name: 'edit',
@@ -197,107 +113,55 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
     structuredOutputSchema: EDIT_TOOL_RESULT_SCHEMA,
     async execute(args, api, context) {
       const opsR = extractEditOperations(args)
-      if (!opsR.ok) {
-        return toolTextError(opsR.error)
-      }
-      if (args.artifact === true && deps.artifacts.writeUploaded === undefined) {
-        return toolTextError(
-          'edit_failed: artifact service does not support writeUploaded; cannot register conversation artifact',
-        )
+      if (!opsR.ok) return toolTextError(opsR.error)
+      if (args.artifact === true && !deps.artifacts.writeUploaded) {
+        return toolTextError('edit_failed: artifact service does not support writeUploaded; cannot register conversation artifact')
       }
       const target0 = await resolveToolTarget(deps, api, context)
-      if ('error' in target0) {
-        return toolTextError(`edit_failed: ${target0.error}`)
-      }
+      if ('error' in target0) return toolTextError(`edit_failed: ${target0.error}`)
       const { nodeId, base, platform } = target0
-      // Profile.restrictToCwd guardrail: lexical escapes (absolute paths / ../) reject before any IO.
       const violation = await checkCwdScope(deps, api.conversationId as number, args.path, base, platform)
-      if (violation !== undefined) {
-        return toolTextError(violation)
-      }
+      if (violation !== undefined) return toolTextError(violation)
       const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'edit')
-      if ('error' in acquired) {
-        return toolTextError(acquired.error)
-      }
+      if ('error' in acquired) return toolTextError(acquired.error)
       try {
         const writableEnv = createWritableFileEnv(acquired.env)
         const initialResolved = resolveTargetPath(args.path, base, platform)
-        if (!initialResolved.ok) {
-          return toolTextError(`invalid_path: ${initialResolved.reason}`)
-        }
-        // Mutex queue covers the entire read-modify-write window so concurrent mutations cannot interleave.
+        if (!initialResolved.ok) return toolTextError(`invalid_path: ${initialResolved.reason}`)
         return await writableEnv.withMutationQueue(
           initialResolved.abs,
           async () => {
-            // Re-resolve inside the mutex so symlink retargets during queue wait update `target.abs` & `structured.path`.
             const target = await resolveWritableTarget(writableEnv.canonicalProbe, args.path, base, platform, context)
-            if (!target.ok) {
-              return toolTextError(target.message)
-            }
+            if (!target.ok) return toolTextError(target.message)
             const snapshot = await writableEnv.readFileSnapshot(target.abs, context)
             const applied = applyEditOperations(snapshot.text, opsR.operations, target.abs, deps.redact)
-            if (!applied.ok) {
-              return toolTextError(applied.error)
-            }
-            // Compute multi-hunk diff under lock before writing (pure function; throws cleanly without touching disk).
-            const diff = computeMultiEditDiff(
-              applied.lfOriginal,
-              applied.lfUpdated,
-              applied.appliedSpans,
-              deps.redact,
-              {
-                detailsEnvelope: {
-                  path: target.abs,
-                  nodeId,
-                  reserveArtifactIdBytes: args.artifact === true ? 256 : 0,
-                },
-              },
-            )
-            // Preflight full serialized `details` before mutating disk so extreme paths fail before writeFile.
+            if (!applied.ok) return toolTextError(applied.error)
+            const diff = computeMultiEditDiff(applied.lfOriginal, applied.lfUpdated, applied.appliedSpans, deps.redact, {
+              detailsEnvelope: { path: target.abs, nodeId, reserveArtifactIdBytes: args.artifact === true ? 256 : 0 },
+            })
             assertBoundedPresentationMeta(
-              {
-                path: target.abs,
-                nodeId,
-                replaced: true,
-                diff,
-                ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}),
-              },
+              { path: target.abs, nodeId, replaced: true, diff, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
               { label: 'edit', redact: deps.redact, schema: EDIT_TOOL_RESULT_SCHEMA },
             )
             await writableEnv.verifySnapshotUnchanged(target.abs, snapshot, context)
             await writableEnv.writeFile(target.abs, applied.updatedFileContent, context)
             let artifactMeta: { id: string; name: string } | undefined
             if (args.artifact === true) {
-              const fileName = basenameForShape(target.abs)
               try {
                 const meta = await deps.artifacts.writeUploaded!(api.conversationId as number, {
-                  name: fileName,
+                  name: basenameForShape(target.abs),
                   bytes: Buffer.from(applied.updatedFileContent, 'utf8'),
                 })
                 artifactMeta = { id: meta.id, name: meta.name }
               } catch (artifactError) {
-                return toolTextError(
-                  `edit_failed: file was updated at ${target.abs}, but artifact registration failed: ${deps.redact(String(artifactError))}`,
-                )
+                return toolTextError(`edit_failed: file was updated at ${target.abs}, but artifact registration failed: ${deps.redact(String(artifactError))}`)
               }
             }
-            const structured: EditToolResult = {
-              path: target.abs,
-              nodeId,
-              replaced: true,
-              diff,
-              ...(artifactMeta !== undefined ? { artifactId: artifactMeta.id } : {}),
-            }
+            const structured: EditToolResult = { path: target.abs, nodeId, replaced: true, diff, ...(artifactMeta ? { artifactId: artifactMeta.id } : {}) }
             const okLine = editOkText(target.abs, nodeId, applied.totalReplacements)
-            const outputText =
-              artifactMeta !== undefined
-                ? `${okLine}\n[Artifact] id=${artifactMeta.id} name=${artifactMeta.name}`
-                : okLine
             return {
-              output: [{ type: 'text', text: outputText }],
+              output: [{ type: 'text', text: artifactMeta ? `${okLine}\n[Artifact] id=${artifactMeta.id} name=${artifactMeta.name}` : okLine }],
               structuredOutput: structured as unknown as JsonValue,
-              // Web timeline diff UI reads persisted `details` (`structuredOutput` isn't persisted); both channels
-              // carry identical values against the single `EDIT_TOOL_RESULT_SCHEMA` contract.
               details: structured as unknown as JsonValue,
             }
           },

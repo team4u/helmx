@@ -1,74 +1,43 @@
 /**
  * Kernel per-turn Profile & Skills context assembler (`TurnContextAssembler`).
- *
- * Splits section injection into two idempotent phases inside `HookBridge.transformBeforeTurn`:
- * 1. Pre-hook managed sections (seeded before plugin `before_turn` hooks run):
- *    - `profile.system` / `profile.assets-missing` (with deduplicated missing-asset warning notifications)
- *    - `profile.runtime-env` (`<runtime_environment node="..." cwd="..." ownedBy="..." />`, byte-constant per conversation)
- *    - `profile.agents` / `profile.agents-unavailable` (workspace AGENTS.md)
- *    - `profile.workspace-boundary` (when `Profile.restrictToCwd === true`)
- * 2. Post-hook managed sections (projected after plugin `before_turn` hooks settle tools):
- *    - `profile.skills` / `profile.node-skills-unavailable` (only when `load_skill` survives hook stripping;
- *      stripped turns leave zero phantom skill instructions).
  */
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
+import { FileNotFoundError } from '@helmx/env-io'
 import { HelmxError, escapeXml, type ConversationSummary, type SkillSummary } from '@helmx/protocol'
 import type { ProfileReader } from '../platform-ports.js'
-import { FileNotFoundError } from '@helmx/env-io'
 import { computeAgentsMdSection } from './agents-md.js'
 import { nodeSkillsUnavailableSection } from './node-skills.js'
 import type { ScopedSkillService } from './scoped-skills.js'
 
-export interface PromptSection {
-  id: string
-  text: string
-}
+export interface PromptSection { id: string; text: string }
 
 export const PRE_HOOK_PROFILE_SECTION_IDS: ReadonlySet<string> = new Set([
-  'profile.system',
-  'profile.assets-missing',
-  'profile.runtime-env',
-  'profile.agents',
-  'profile.agents-unavailable',
-  'profile.workspace-boundary',
+  'profile.system', 'profile.assets-missing', 'profile.runtime-env',
+  'profile.agents', 'profile.agents-unavailable', 'profile.workspace-boundary',
 ])
 
 export const POST_HOOK_SKILL_SECTION_IDS: ReadonlySet<string> = new Set([
-  'profile.skills',
-  'profile.node-skills-unavailable',
+  'profile.skills', 'profile.node-skills-unavailable',
 ])
 
-/**
- * Idempotently project a managed slice of system sections: existing entries whose IDs are in
- * `managedIds` are updated in-place if present in `desired` or removed if absent; newly appearing
- * `desired` sections are appended in declaration order. Preserves original reference when unchanged.
- */
 export function projectManagedSections(
-  sections: ReadonlyArray<PromptSection>,
-  managedIds: ReadonlySet<string>,
-  desired: ReadonlyArray<PromptSection>,
+  sections: ReadonlyArray<PromptSection>, managedIds: ReadonlySet<string>, desired: ReadonlyArray<PromptSection>,
 ): PromptSection[] {
-  const desiredMap = new Map(desired.map((section) => [section.id, section.text] as const))
+  const desiredMap = new Map(desired.map((s) => [s.id, s.text] as const))
   let changed = false
   const out: PromptSection[] = []
   for (const section of sections) {
-    if (managedIds.has(section.id)) {
-      const next = desiredMap.get(section.id)
-      if (next !== undefined) {
-        out.push({ id: section.id, text: next })
-        desiredMap.delete(section.id)
-        if (next !== section.text) changed = true
-      } else {
-        changed = true
-      }
-      continue
+    if (!managedIds.has(section.id)) { out.push(section); continue }
+    const next = desiredMap.get(section.id)
+    if (next !== undefined) {
+      out.push({ id: section.id, text: next })
+      desiredMap.delete(section.id)
+      if (next !== section.text) changed = true
+    } else {
+      changed = true
     }
-    out.push(section)
   }
-  for (const [id, text] of desiredMap) {
-    out.push({ id, text })
-    changed = true
-  }
+  for (const [id, text] of desiredMap) { out.push({ id, text }); changed = true }
   return changed ? out : (sections as PromptSection[])
 }
 
@@ -128,59 +97,34 @@ export class TurnContextAssembler {
       profilePromise,
     ])
 
-    const preSections: PromptSection[] = []
-    if (rawSystem.trim()) {
-      preSections.push({ id: 'profile.system', text: rawSystem })
-    } else {
-      preSections.push({
-        id: 'profile.assets-missing',
-        text: [
-          '<profile_assets_missing>',
-          `This turn lacks the SYSTEM.md of Profile '${profileId}' (file missing or empty).`,
-          'You currently have no persona for this Profile: tell the user the asset is missing, answer carefully, and do not pretend to have a specific persona; it recovers automatically once the asset is written.',
-          '</profile_assets_missing>',
-        ].join('\n'),
-      })
-    }
-    const effectiveNodeId = conversation.nodeId ?? 'local'
-    const effectiveOwnedBy = conversation.ownedBy ?? 'human'
-    preSections.push({
-      id: 'profile.runtime-env',
-      text: `<runtime_environment node="${escapeXml(effectiveNodeId)}" cwd="${escapeXml(conversation.cwd)}" ownedBy="${escapeXml(effectiveOwnedBy)}" />`,
-    })
-    if (agentsMd.kind === 'section') {
-      preSections.push({ id: agentsMd.id, text: agentsMd.text })
-    }
+    const preSections: PromptSection[] = [
+      rawSystem.trim()
+        ? { id: 'profile.system', text: rawSystem }
+        : {
+            id: 'profile.assets-missing',
+            text: `<profile_assets_missing>\nThis turn lacks the SYSTEM.md of Profile '${profileId}' (file missing or empty).\nYou currently have no persona for this Profile: tell the user the asset is missing, answer carefully, and do not pretend to have a specific persona; it recovers automatically once the asset is written.\n</profile_assets_missing>`,
+          },
+      {
+        id: 'profile.runtime-env',
+        text: `<runtime_environment node="${escapeXml(conversation.nodeId ?? 'local')}" cwd="${escapeXml(conversation.cwd)}" ownedBy="${escapeXml(conversation.ownedBy ?? 'human')}" />`,
+      },
+    ]
+    if (agentsMd.kind === 'section') preSections.push({ id: agentsMd.id, text: agentsMd.text })
     if (profileRecord?.restrictToCwd === true) {
       preSections.push({
         id: 'profile.workspace-boundary',
-        text: [
-          '<workspace_boundary>',
-          `This conversation is restricted to its working directory: ${conversation.cwd}`,
-          'File tools (read/write/edit/register_artifact) only accept paths inside that directory; relative paths, ../ traversals, and absolute paths outside it are rejected with path_outside_workspace.',
-          'Stay inside the working directory; when a task genuinely needs outside paths, say so instead of attempting them.',
-          '</workspace_boundary>',
-        ].join('\n'),
+        text: `<workspace_boundary>\nThis conversation is restricted to its working directory: ${conversation.cwd}\nFile tools (read/write/edit/register_artifact) only accept paths inside that directory; relative paths, ../ traversals, and absolute paths outside it are rejected with path_outside_workspace.\nStay inside the working directory; when a task genuinely needs outside paths, say so instead of attempting them.\n</workspace_boundary>`,
       })
     }
 
     const postSections: PromptSection[] = []
     if (skillCatalog.nodeUnavailable !== undefined) {
-      postSections.push(
-        nodeSkillsUnavailableSection(conversation.nodeId, conversation.cwd, skillCatalog.nodeUnavailable),
-      )
+      postSections.push(nodeSkillsUnavailableSection(conversation.nodeId, conversation.cwd, skillCatalog.nodeUnavailable))
     }
     if (skillCatalog.available.length > 0) {
-      postSections.push({
-        id: 'profile.skills',
-        text: renderAvailableSkillsSection(skillCatalog.available),
-      })
+      postSections.push({ id: 'profile.skills', text: renderAvailableSkillsSection(skillCatalog.available) })
     }
-
-    return {
-      preSections,
-      resolvePostSections: (loadSkillActive) => (loadSkillActive ? postSections : []),
-    }
+    return { preSections, resolvePostSections: (loadSkillActive) => (loadSkillActive ? postSections : []) }
   }
 
   applyPreSections(sections: ReadonlyArray<PromptSection>, preSections: ReadonlyArray<PromptSection>): PromptSection[] {
