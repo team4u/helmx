@@ -358,7 +358,7 @@ test('根作用域与刷新契约：result 为 $result 初值（安全键）、r
 })
 
 test('Table 预算常量与 client/table-model.ts 单一真源同步（行/列/枚举筛选/分页/批量动作）', async () => {
-  const model = await import('../src/json-render/client/table-model.js') as Record<string, number>
+  const model = (await import('../src/json-render/client/table-model.js')) as unknown as Record<string, number>
   assert.equal(SPEC_LIMITS.maxTableRows, model['MAX_TABLE_ROWS'])
   assert.equal(SPEC_LIMITS.maxTableColumns, model['MAX_TABLE_COLUMNS'])
   assert.equal(SPEC_LIMITS.maxFilterEnumValues, model['MAX_FILTER_ENUM_VALUES'])
