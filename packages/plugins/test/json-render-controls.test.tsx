@@ -44,6 +44,13 @@ writeFileSync(modPath, compiled.code, 'utf8')
 const { SpecNodeList } = (await import(pathToFileURL(modPath).href)) as {
   SpecNodeList: React.ComponentType<{ nodes: Array<Record<string, unknown>>; ctx: Record<string, unknown> }>
 }
+// The real chat entry (index.tsx -> JsonCardView -> primitives) for end-to-end binding tests (#207).
+const compiledIndex = await compilePluginClientModule('builtin:json-render', clientRoot, 'index.tsx', cacheDir)
+const indexPath = join(cacheDir, 'index.mjs')
+writeFileSync(indexPath, compiledIndex.code, 'utf8')
+const { JsonRenderCodeBlock } = (await import(pathToFileURL(indexPath).href)) as {
+  JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean }>
+}
 process.on('exit', () => { try { rmSync(cacheDir, { recursive: true, force: true }) } catch { /* ignore */ } })
 
 const EN = 'en' as const
@@ -608,6 +615,75 @@ test('TextInput 与契约对齐（#172）：type 与 inputType 两种拼写都�
   const inputs = [...dis.container.querySelectorAll('input')] as HTMLInputElement[]
   assert.equal(inputs[0]!.disabled, true, 'disabled:true disables the input')
   assert.equal(inputs[1]!.disabled, true, 'readOnly:true disables the input')
+})
+
+test('端到端（真实 index.tsx）：图表点击 state:set 联动表格 filter，异常 visible 的动作按钮不可执行', async (t) => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  t.onTestFinished(() => { React.act(() => root.unmount()); container.remove() })
+  const dispatched: Array<{ raw: unknown; scope: EvalScope }> = []
+  const port = {
+    getAuthenticated: () => true, subscribeAuthenticated: () => () => {},
+    getTheme: () => 'light' as const, getLocale: () => 'en' as const, subscribePrefs: () => () => {},
+    invokePluginAction: async (pluginId: string, actionId: string, input: unknown, cid?: number) => { dispatched.push({ raw: { pluginId, actionId, input, cid }, scope: {} }); return { ok: true } },
+    submitConversationInput: async () => {},
+    notify: () => {},
+  } as unknown as Parameters<typeof HelmxPluginClient.createPluginClientContext>[0]
+  const pluginCtx = HelmxPluginClient.createPluginClientContext(port, 'builtin:json-render', 19)
+
+  const render = (code: string) => React.act(async () => {
+    root.render(React.createElement(
+      HelmxPluginClient.PluginClientHostContext.Provider, { value: port },
+      React.createElement(HelmxPluginClient.PluginClientContext.Provider, { value: pluginCtx },
+        React.createElement(JsonRenderCodeBlock, { language: 'ui', code, conversationId: 19 }),
+      ),
+    ))
+  })
+
+  const rows = [
+    { region: 'west', amount: 10 },
+    { region: 'east', amount: 20 },
+  ]
+  await render(JSON.stringify({
+    component: 'Stack', state: { region: 'all' }, children: [
+      // Clicking a bar writes $state.region via the runtime's local `state:set` directive.
+      { component: 'BarChart', title: 'By region', data: rows, x: 'region', series: [{ field: 'amount', label: 'Amount' }],
+        onSelect: { type: 'state:set', key: 'region', value: '{$category}' } },
+      // The table reads that state through the external filter (#23), so the two stay linked.
+      { component: 'KeyValueList', items: [{ key: '/$state/region', label: 'region=' }] },
+      { component: 'Table', columns: [{ key: 'region', label: 'Region' }, { key: 'amount', label: 'Amount' }], rows,
+        filter: { field: 'region', value: '{$state.region}', allValue: 'all' } },
+      // A node whose `visible` predicate cannot be evaluated must not be executable (#176).
+      { component: 'Button', label: 'Broken Gate', action: { type: 'helmx:send', text: 'must never run' }, visible: { op: 'nope', left: 1 } },
+    ],
+  }))
+
+  // Before any click the table shows both rows (allValue disables the filter).
+  assert.match(container.textContent ?? '', /west/)
+  assert.match(container.textContent ?? '', /east/)
+
+  // Click the "west" bar: the chart's onSelect writes $state.region, the table re-filters in place.
+  // Chart hit targets are `<button class="jr-chart-hit" data-jr-index>` in data order, so index 0 is "west".
+  const hits = [...container.querySelectorAll('.jr-chart-hit')] as HTMLButtonElement[]
+  assert.ok(hits.length >= 2, `the chart exposes clickable data items (got ${hits.length})`)
+  const westHit = hits[0]!
+  React.act(() => westHit.click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  // The bound state is now 'west' (rendered by the KeyValueList), and the table's external filter followed it:
+  // only the matching row survives. (The chart's own a11y data table still lists every category by design.)
+  assert.match(container.textContent ?? '', /region=west/, 'the chart click wrote $state.region')
+  const tableEl = container.querySelector('.jr-table, table.helmx-table') as HTMLTableElement | null
+  assert.ok(tableEl !== null, 'the real Table renders')
+  const tableText = tableEl.textContent ?? ''
+  assert.match(tableText, /west/, 'the matching row is still shown')
+  assert.equal(tableText.includes('east'), false, 'the table dropped the row that no longer matches the bound category')
+
+  // The broken-gated action is degraded to a diagnostic and never rendered as an executable button.
+  const cardText = container.textContent ?? ''
+  assert.equal(cardText.includes('Broken Gate'), false, 'a node with an unevaluable visible predicate is not rendered as a control')
+  assert.match(cardText, /Invalid visible condition/, 'the failure is explained in place')
+  assert.equal(dispatched.filter((d) => JSON.stringify(d.raw).includes('must never run')).length, 0, 'its action never dispatches')
 })
 
 test('tearDown: happy-dom reset', () => { resetHappyDom() })
