@@ -1,16 +1,17 @@
 # JSON 卡片渲染（`builtin:json-render`）
 
-`builtin:json-render` 接管聊天回复中的 ```` ```ui ```` 与 ```` ```json-render ```` 代码块，把安全的声明式 JSON Spec 实时渲染为指标卡、交互表格、进度条与操作表单卡片，并自举 `generative-ui` 技能教导模型在合适场景产出标准 Spec。
+`builtin:json-render` 接管聊天回复中的 ```` ```ui ```` 与 ```` ```json-render ```` 代码块，把安全的声明式 JSON Spec 实时渲染为指标卡、可筛选表格、图表与操作表单卡片，并自举 `generative-ui` 技能教导模型在合适场景产出标准 Spec。模型可用插件自带的 `validate_spec` 动作在回复前用**同一份校验器**检查 Spec。
 
 ## 为什么好用 / 适用场景
 
-- **让多维数据与操作按钮直接落在对话里**：比起密密麻麻的纯文本或 Markdown 表格，指标总览卡（`MetricGrid`）和带行级操作按钮的 `Table` 让巡检结果、任务清单、节点状态一目了然。
-- **点按钮即可继续推进工作**：卡片内的按钮、开关、下拉与表单均只由用户显式点击或提交触发，可直接打开关联会话/产物（支持分屏）、向当前会话发送后续指令，或调用已启用插件的后端动作。
-- **流式不闪烁、安全零任意代码执行**：流式输出尚未闭合时平滑展示为源码块，完整闭合后切换为交互卡片；表达式求值器仅解析安全数据路径，绝不执行 `eval` 或任意脚本。
+- **让多维数据与操作按钮直接落在对话里**：指标总览卡（`MetricGrid`）、可排序/筛选/多选的 `Table`、趋势与占比图表（`LineChart` / `BarChart` / `DonutChart` 等 7 种）让巡检结果、任务清单与配额报表一目了然，图表点击可联动表格筛选。
+- **卡片有状态但不会自己动**：根 `state` + `bind` 让筛选、开关与草稿在卡片内闭环；根 `refresh` 声明后工具栏出现显式刷新按钮，结果原位替换快照并盖时间戳。所有动作都只在用户点击或提交时触发，历史消息永远是快照，不自动重跑。
+- **流式渐进、安全零任意代码执行**：输出未闭合时显示紧凑只读占位（标题、指标、表格完整行逐步出现，可查看源码），完整闭合后才切换为可交互卡片；表达式求值器仅解析安全数据路径，绝不执行 `eval` 或任意脚本。
+- **可固定复用**：卡片可固定到右侧「JSON 卡片」工作台，按会话保留并带参数重开，不保存动作结果与机密输入。
 
 ## 快速上手
 
-在对话中直接让模型「用 `ui` 卡片展示」，模型会自动按 `generative-ui` 技能产出如下规范的 ```` ```ui ```` 代码块（以下两个示例均可直接复制测试）。
+在对话中直接让模型「用 `ui` 卡片展示」，模型会自动按 `generative-ui` 技能产出 ```` ```ui ```` 代码块（以下示例均可直接复制测试）。
 
 ### 示例 1：指标卡总览 + 一键后续动作
 
@@ -51,37 +52,77 @@
 ```
 ````
 
-### 示例 2：带行级操作（`rowActions`）的交互表格
+### 示例 2：图表点击联动表格筛选
 
-在 `Table` 的 `rowActions` 中可以通过 `{$row.<字段名>}` 引用当前行的真实数据：
+卡片带根 `data`（不可变快照）与根 `state`（可变筛选）。点击柱状图某根柱子把地区写入 `$state.region`，表格 `filter` 读取它只保留对应行；「显示全部」用 `state:reset` 复位。
 
 ````markdown
 ```ui
 {
   "component": "Card",
-  "title": "活跃协作会话",
+  "title": "各地区错误数",
+  "data": {
+    "points": [
+      { "region": "eu", "errors": 12 }, { "region": "us", "errors": 4 }, { "region": "ap", "errors": 0 }
+    ],
+    "rows": [
+      { "service": "api", "region": "eu", "errors": 9 }, { "service": "web", "region": "eu", "errors": 3 },
+      { "service": "api", "region": "us", "errors": 4 }, { "service": "web", "region": "ap", "errors": 0 }
+    ]
+  },
+  "state": { "region": "all" },
   "children": [
     {
+      "component": "BarChart",
+      "data": "{$data.points}",
+      "x": "region",
+      "series": [{ "field": "errors", "label": "错误数" }],
+      "onSelect": { "type": "state:set", "key": "region", "value": "{$category}" }
+    },
+    {
       "component": "Table",
+      "rows": "{$data.rows}",
+      "rowKey": "service",
+      "filter": { "field": "region", "value": "{$state.region}", "allValue": "all" },
       "columns": [
-        { "key": "conversationId", "label": "会话" },
-        { "key": "role", "label": "角色" },
-        { "key": "status", "label": "状态" }
+        { "key": "service", "label": "服务" },
+        { "key": "region", "label": "地区" },
+        { "key": "errors", "label": "错误数", "format": "number" }
       ],
-      "rows": [
-        { "conversationId": 12, "role": "coder", "status": "等待评审" },
-        { "conversationId": 15, "role": "reviewer", "status": "已完成" }
-      ],
-      "rowActions": [
-        {
-          "label": "分屏查看",
-          "action": { "type": "helmx:open", "target": "conversation:{$row.conversationId}", "split": true }
-        },
-        {
-          "label": "触发复核",
-          "tone": "primary",
-          "action": { "type": "helmx:send", "target": "current", "text": "请复核会话 #{$row.conversationId}（{$row.role}）的产出" }
-        }
+      "summary": [{ "key": "errors", "agg": "sum", "label": "合计" }]
+    },
+    {
+      "component": "ActionBar",
+      "actions": [{ "label": "显示全部地区", "icon": "rotate-ccw", "action": { "type": "state:reset", "key": "region" } }]
+    }
+  ]
+}
+```
+````
+
+### 示例 3：手动刷新——初始快照先展示，点击后原位替换
+
+根 `result` 用与刷新返回同形的数据填充 `$result`，表格绑定 `{$result.nodes}`；根 `refresh` 声明让工具栏出现刷新按钮。首次点击前显示的是快照，点击后才发请求，失败内联可重试且保留上次结果。
+
+````markdown
+```ui
+{
+  "component": "Card",
+  "title": "节点状态",
+  "refresh": { "type": "helmx:action", "pluginId": "builtin:nodes", "actionId": "list", "input": {}, "resultKey": "nodes" },
+  "data": { "generatedAt": "2025-01-01T00:00:00Z" },
+  "result": { "nodes": [{ "nodeId": "local", "status": "online", "diskFreeGb": 128 }] },
+  "children": [
+    { "component": "Text", "variant": "muted", "text": "快照时间：{$data.generatedAt}" },
+    {
+      "component": "Table",
+      "rows": "{$result.nodes}",
+      "rowKey": "nodeId",
+      "exportable": ["csv", "json"],
+      "columns": [
+        { "key": "nodeId", "label": "节点", "monospace": true },
+        { "key": "status", "label": "状态", "badge": true },
+        { "key": "diskFreeGb", "label": "剩余磁盘", "format": "number", "suffix": " GB" }
       ]
     }
   ]
@@ -89,9 +130,7 @@
 ```
 ````
 
-### 示例 3：JSON Schema 表单（`SchemaForm`）收集结构化参数
-
-使用 `SchemaForm` 可直接从标准 JSON Schema（`type: "object"`）渲染多字段表单（复用 `@helmx/plugin-client` 共享控件：`enum`、`multi-enum`、`string-list`、`number`/`integer`、`boolean`、`model`、`node`、`profile`、`directory`、`file` 及 JSON 兜底），校验通过后把类型化结果注入 `{$form.<字段>}` 与 `{$value}`：
+### 示例 4：JSON Schema 表单（`SchemaForm`）收集结构化参数
 
 ````markdown
 ```ui
@@ -123,76 +162,107 @@
 
 ## 核心能力与工作机制
 
-本插件遵循**机制与策略分离**：内核仅提供 `markdown.codeBlock` 扩展点，所有 JSON Spec 规范化、安全求值与交互原语均由本插件负责，宿主核心零声明式 JSON 渲染轨道。
+本插件遵循**机制与策略分离**：内核仅提供 `markdown.codeBlock` 扩展点，所有 JSON Spec 规范化、同源校验、安全求值、状态运行时与交互原语均由本插件负责，宿主核心零声明式 JSON 渲染轨道。
 
-### 1. 双形态 Spec 与安全限额
+### 1. 双形态 Spec、根对象与资源限额
 
 渲染器支持两种等价的 JSON Spec（限单层 JSON 对象）：
 
 - **树状简写（推荐）**：`{ "component": "Card", "title": "...", "children": [...] }`，其中 `children` 可混放子节点对象或纯字符串（纯字符串自动转为 `Text` 正文）。
-- **扁平形态**：`{ "root": "id", "elements": { "id": { "type": "Card", "props": {}, "children": ["childId"] } } }`，适合深层结构化生成；规范化阶段会检测循环引用与节点复用，一旦发现环或缺失节点即退化为明确告警卡片。
+- **扁平形态**：`{ "root": "id", "elements": { "id": { "type": "Card", "props": {}, "children": ["childId"] } } }`，适合深层结构化生成；规范化阶段检测循环引用与节点复用，发现环或缺失节点即在该位置显式降级，不影响有效兄弟节点。
 
-所有 Spec 均受固定规模防线约束：`MAX_SPEC_DEPTH = 32`、单卡最多 `MAX_SPEC_NODES = 1000` 节点；聊天里的 `ui` 块是独立 Spec，不绑定所属插件，也不注入插件私有的文档订阅或表单 store。
+两种形态都接受根级 `data`（不可变快照，`$data`）、`state`（可变初始状态，`$state`）、`result`（`$result` 初值，供刷新前展示快照）与 `refresh`（工具栏刷新按钮的 `helmx:action` + `resultKey` 声明）。聊天里的 `ui` 块是独立 Spec，不绑定所属插件，也不注入插件私有的文档订阅。
 
-### 2. 22 个标准原语
+所有 Spec 受固定规模防线约束（客户端与 `validate_spec` 共用同一份校验器）：嵌套深度 `MAX_SPEC_DEPTH = 32`、单卡 `MAX_SPEC_NODES = 1000` 节点、表格 `MAX_TABLE_ROWS = 500` / `MAX_TABLE_COLUMNS = 32`、图表 `MAX_CHART_POINTS = 500` / `MAX_CHART_SERIES = 12`；超限一律显式 Callout（截断说明），绝不静默丢弃。
+
+### 2. 29 个标准原语
 
 | 分类 | 原语清单 |
 | :--- | :--- |
-| 布局与展示（14 个） | `Stack`、`Card`、`Text`、`Badge`、`Markdown`、`MetricGrid`、`MetricCard`、`KeyValueList`、`Callout`、`Steps`、`BarList`、`Table`（支持 `rowActions` 注入 `{$row.field}`）、`Accordion`、`Slot`（插件视图专用子插槽） |
-| 表单与交互（8 个） | `TextInput`（支持 `secret` 密码样式）、`Select`、`Switch`、`CheckboxGroup`、`SchemaForm`（基于标准 JSON Schema `type: "object"` 渲染多字段表单并校验，提交注入 `{$form.xxx}` / `{$value}`）、`Button`、`ActionBar`、`Tabs` |
+| 布局与展示（14 个） | `Stack`、`Card`、`Text`、`Badge`、`Markdown`、`MetricGrid`、`MetricCard`、`KeyValueList`、`Callout`、`Steps`、`BarList`、`Table`（排序/即时搜索/列筛选/外部联动 `filter`/跨页多选/批量动作/分页/汇总行/行展开/导出/`rowActions`）、`Accordion`、`Slot`（插件视图专用子插槽） |
+| 表单与交互（8 个） | `TextInput`（`secret` 密码样式、`type:"number"` 预算输入）、`Select`、`Switch`、`CheckboxGroup`、`SchemaForm`、`Button`、`ActionBar`、`Tabs` |
+| 图表（7 个） | `LineChart`、`BarChart`、`DonutChart`、`Sparkline`、`Progress`、`Heatmap`、`Trend`（`onSelect` 点击联动写入状态） |
 
-完整 Props 契约由受管技能随需展开：`load_skill({ skillId: "generative-ui", path: "references/primitives.md" })`。
+所有原语支持通用 `visible`（布尔或表达式）；表单控件支持 `bind` 读写 `$state`；金额、百分比、日期、字节、耗时等格式化在表格、图表与指标卡之间共用同一实现。完整 Props 契约由受管技能随需展开：`load_skill({ skillId: "generative-ui", path: "references/components.md" })`。
 
-### 3. 安全表达式求值器
+### 3. 状态、刷新与结果生命周期
+
+- **作用域**：`$data`（根 `data`，不可变）、`$state`（根 `state`，经 `bind` / `state:set` / `state:reset` 读写，键为安全顶层名 `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` 且禁 `__proto__` / `constructor` / `prototype`）、`$result`（根 `result` 初值，`helmx:action resultKey` 成功后原位写入并更新快照时间）、`$row` / `$selection` / `$rows`（表格）、`$value` / `$form`（表单）、`$category` / `$series` / `$item`（图表点击）。
+- **手动刷新**：只有声明了根 `refresh` 的卡片才有工具栏刷新按钮；点击后 `refreshing` 在途、成功写 `$result.<resultKey>` 并更新 `snapshotAt`、失败内联报错可重试并保留上次结果。刷新就是一次普通的用户发起动作，走宿主真实权限与 Schema，没有「自证只读」旁通。
+- **初始与结果衔接**：`result` 初值与运行结果分离——刷新结果不会回写进 Spec 初值，也不会被固定保存。
+- **历史与固定**：重开会话只还原 Spec 中的 `data` / `state` / `result` 初值；工作台固定只保存 Spec 源码与用户明确选中的非敏感 `$state` 参数，不保存 `$result`、`secret` 输入或动作结果，删除会话时随 `conv:<id>` 作用域回收。
+
+### 4. 安全表达式求值器
 
 属性值支持数据绑定表达式，求值器是**纯路径解析器**——不使用 `eval`、`Function` 或任意 JS 执行：
 
-- **三种等价路径语法**：
-  1. 花括号点路径：`{$docs.index.items}`、`{$row.conversationId}`、`{$form.env}`、`{$value}`；
-  2. 花括号方括号字符串键：`{$docs["cron-jobs"].items[0]}`；
-  3. 斜杠 JSON Pointer：`/$docs/status/summaryText`。
-- **求值作用域与类型保留**：作用域限定 `$docs`（插件公开文档）、`$sessionDocs`、`$data`、`$row`、`$value`、`$form`；仅读取对象自有属性，天然阻断 `__proto__`、`constructor`、`prototype` 等原型链逃逸。当整个属性值恰为单个表达式时保持原始 JS 类型（数字/布尔/数组/对象）；嵌入长字符串中则转为插值；花括号内不以 `$` 开头的内容原样保留为普通文本。
+- **三种等价路径语法**：花括号点路径 `{$docs.index.items}` / `{$row.conversationId}` / `{$form.env}` / `{$value}`；花括号方括号字符串键 `{$docs["cron-jobs"].items[0]}`；斜杠 JSON Pointer `/$docs/status/summaryText`。
+- **求值作用域与类型保留**：仅读取对象自有属性，天然阻断 `__proto__`、`constructor`、`prototype` 等原型链逃逸；整个属性值恰为单个表达式时保持原始 JS 类型，嵌入长字符串则转为插值；缺失路径渲染为 `--` 而非报错。
+- **机密边界**：`secret` 输入值只进入该控件附带动作的 `input`，不进入 `bind`、`$state`、`$result`、通知、导出与失败文案；失败报错使用不含原始载荷的安全错误。
 
-### 4. 三大声明式动作指令
+### 5. 声明式动作指令
 
-动作只在用户显式点击按钮或提交表单控件时触发（纯展示原语禁止自动触发），单输入控件通过 `{$value}` 传值，`SchemaForm` 校验通过后同时通过 `{$form.<字段>}` 与 `{$value}` 传值：
+`action` 字段的值是**单个**指令对象（不支持数组链式执行），动作只在用户显式点击或提交时触发：
 
 | 指令 | 结构 | 说明 |
 | :--- | :--- | :--- |
-| `helmx:action` | `{ "type": "helmx:action", "pluginId", "actionId", "input" }` | 调用已启用插件的后端动作（使用前应先通过 `helmx actions list` 或 `run_action` 确认动作清单与 Schema） |
-| `helmx:open` | `{ "type": "helmx:open", "target", "split" }` | 打开目标会话（`conversation:<id>`）、插件视图（`screen:<pluginId>/<screenId>`）或产物弹窗（`artifact:<id>`）；`split: true` 在分屏面板打开 |
-| `helmx:send` | `{ "type": "helmx:send", "target": "current", "text", "whenBusy?" }` | 以人类来源向会话提交输入；仅当 `target` 省略或显式写为 `"current"` / `"conversation:current"` 时指向当前会话，显式传入表达式求值失败时直接报错提示，绝不静默误发到当前会话 |
+| `helmx:action` | `{ "type": "helmx:action", "pluginId", "actionId", "input", "resultKey?" }` | 调用已启用插件的后端动作（先用 `helmx actions list` 或 `run_action describe` 确认清单与 Schema）；`resultKey` 把返回值写入 `$result.<key>` |
+| `helmx:open` | `{ "type": "helmx:open", "target", "split" }` | 打开目标会话（`conversation:<id>`）、插件视图（`screen:<pluginId>/<screenId>`）或产物弹窗（`artifact:<id>`）；`split: true` 在右侧舞台打开 |
+| `helmx:send` | `{ "type": "helmx:send", "target": "current", "text", "whenBusy?" }` | 以人类来源向会话提交输入；仅当 `target` 省略或显式 `"current"` / `"conversation:current"` 时指向当前会话，显式表达式求值失败直接报错，绝不静默误发 |
+| `state:set` | `{ "type": "state:set", "key", "value" }` | 卡片内写 `$state.<key>`（本地处理，不经宿主） |
+| `state:reset` | `{ "type": "state:reset", "key?" }` | 重置单键或整个 `$state` 到 Spec 初值（本地处理） |
+| `data:export` | `{ "type": "data:export", "data", "format": "csv" \| "json" \| "markdown", "filename?" }` | 浏览器内生成文件下载（CSV 公式注入防护、安全文件名），不上传服务端 |
 
-完整动作细节随技能下钻：`load_skill({ skillId: "generative-ui", path: "references/actions.md" })`。
+每个控件有独立在途锁（在途重复点击丢弃），结果按派发序号写回，迟到响应不覆盖更新的状态；只读预览与流式占位下所有动作入口一律拒绝。
 
-### 5. 受管技能 `generative-ui`
+### 6. `validate_spec`：与渲染同源的校验
 
-服务启动时通过 `ctx.host.skills.ensureSkill` 自举 `generative-ui`（含 `SKILL.md`、`references/primitives.md` 与 `references/actions.md`，`managedByPlugin: builtin:json-render`），指导模型何时该使用、何时保持普通 Markdown，并要求文本零 Emoji（图标使用 `lucide` 图标名）。
+`builtin:json-render.validate_spec` 是插件注册的只读公共动作，服务端运行与客户端渲染**同一份**纯 TS 校验器（不引 React）：两种形态、未知组件、Props 类型、`bind` 键合法性、表达式作用域、循环/缺失节点、Tabs 子树统一限额、表格行列/图表点数与数据预算，以及无效局部显式降级、危险输入阻断。
+
+- **Agent**：`run_action({ actionId: "builtin:json-render.validate_spec", input: { spec: <对象> } })` 或 `input: { specJson: "<JSON 文本>" }`（二选一；JSON 解析失败作为 issue 返回而非报错）。返回 `{ ok, issues: [{ path, code, message, severity }], stats, limits, components, actionTypes }`，`ok: true` 表示无 error 级诊断，warning 级仍会渲染但应修正。
+- **CLI**：由 `inputSchema` 自动映射为动态命令（`helmx actions list --json` 查看命令路径与标志，`helmx <组> <子命令> --help` 查看完整选项），同样支持 `--input '<json>'`；服务端只接受 JSON 对象或 JSON 文本，不读取文件路径。
+- **Web**：工作台「JSON 卡片」面板在固定/重开卡片时展示同一份诊断；无效 Spec 在卡片内显示降级 Callout 并保留有效兄弟节点。
+
+### 7. 流式渐进与统一工具栏
+
+- **流式**：宿主在 `MarkdownCodeBlockProps` 上通用传递 `streaming` / `interrupted`（零插件 ID 特判）。未闭合时渲染紧凑只读占位：标题、指标、子树与表格完整行随完整值到达逐步出现，可一键查看源码；完成且合法前不存在任何真实或本地交互。输出中止而未闭合时标示「输出已中断」并保留源码。
+- **工具栏**：每张卡片统一提供查看源码、复制数据、全屏与固定/收藏到右侧工作台；长卡片自动折叠，窄屏下 MetricGrid / ActionBar / 表单网格自动折行。工作台面板可查看、重开（带已保存参数）与删除固定卡片。
+
+### 8. 受管技能 `generative-ui`
+
+服务启动时通过 `ctx.host.skills.ensureSkill` 自举 `generative-ui`（`managedByPlugin: builtin:json-render`）：主 `SKILL.md` 保持简短（适用范围、形态、作用域、红线、校验流程与下钻索引），细节随需展开——`references/components.md`（29 原语契约）、`references/state-and-actions.md`（状态、动作、刷新、固定、导出、错误）、`references/examples.md`（分类可直接用示例），并保留 `references/primitives.md` 与 `references/actions.md` 作为 22 经典原语与三条宿主动作的速查。技能要求文本零 Emoji（图标使用 `lucide` 图标名）。
 
 ## 动作、工具与 CLI 速查
 
-本插件不注册 `ctx.action`、模型工具或 CLI 命令，仅通过以下前端扩展与服务集成：
+| 入口 | 用法 |
+| :--- | :--- |
+| `run_action` | `builtin:json-render.validate_spec`（只读、无副作用），`describe: true` 查看 Schema |
+| CLI | `helmx actions list --json` 查看动态命令路径；`helmx <组> <子命令> --input '{"spec":{...}}'` 或 `--input '{"specJson":"..."}'` |
+| HTTP | 与其他 `ctx.action` 一致自动映射（见「插件中心」核心能力目录） |
+| 模型工具 | 不注册 `ctx.tool`；校验经 `run_action` 调用 |
 
-- **代码块渲染扩展**：`ctx.ui.markdownCodeBlock({ id: 'json-cards', languages: ['ui', 'json-render'], client: ... })`（组件 `JsonRenderCodeBlock`）。
-- **受管技能**：`generative-ui`（随插件服务启停自动加入/移出可用技能目录）。
+前端扩展：`ctx.ui.markdownCodeBlock({ id: 'json-cards', languages: ['ui', 'json-render'], client: ... })`（组件 `JsonRenderCodeBlock`）与 `ctx.ui.workbenchPanel`（「JSON 卡片」工作台面板）。
 
 ## 配置、数据边界与停用语义
 
-- **无配置与无后端状态**：不声明 `ctx.configSchema`、不声明持久 `ctx.doc` 或 `ctx.kv`，渲染与表达式求值全部在浏览器端完成，动作执行通过宿主受控上下文代理。
-- **失败与流式语义**：流式输出途中未完整闭合的 JSON 自动降级展示为标准带复制按钮的代码块；闭合后若遇到未知组件、循环引用、超节点上限或非法动作字段，会在卡片内或通知栏给出显式诊断，绝不静默留空。
-- **停用语义**：停用后 `generative-ui` 技能立即从可用技能目录消失（下一回合模型不再看到该技能，显式 `load_skill` 返回 `403 skill_not_available`），消息中的 ```` ```ui ```` / ```` ```json-render ```` 自动平滑回退为普通代码块展示，不留幻影提示词。
+- **无配置与无后端持久状态**：不声明 `ctx.configSchema`、`ctx.doc` 或 `ctx.kv`；渲染、求值与状态全部在浏览器端完成，动作经宿主受控上下文代理。固定卡片是浏览器本地视图态（`usePersistedState`，`conv:<id>` 作用域），不是业务数据。
+- **失败与流式语义**：流式未闭合显示只读占位；闭合后若遇未知组件、循环引用、超限或非法动作字段，在卡片内或通知栏给出显式诊断，绝不静默留空。
+- **停用语义**：停用后 `generative-ui` 技能、`validate_spec` 动作与工作台面板立即消失（下一回合模型不再看到该技能，显式 `load_skill` 返回 `403 skill_not_available`），消息中的 ```` ```ui ```` / ```` ```json-render ```` 平滑回退为普通代码块，不留幻影提示词。
 
 ## 源码与测试入口
 
 | 模块 | 路径 |
 | :--- | :--- |
-| 插件入口（代码块注册与技能自举） | `packages/plugins/src/json-render.ts` |
-| 受管技能与参考文档 | `packages/plugins/src/json-render/skill/`（`SKILL.md`、`references/primitives.md`、`references/actions.md`） |
-| 前端规范化、求值、动作解析与原语 | `packages/plugins/src/json-render/client/`（`index.tsx`、`spec-normalize.ts`、`evaluator.ts`、`spec-action.ts`、`primitives-display.tsx`、`primitives-interactive.tsx`、`primitive-schema-form.tsx`） |
-| 测试 | `packages/plugins/test/json-render-dsl.test.ts`、`packages/plugins/test/json-render-evaluator.test.ts`、`packages/plugins/test/json-render-send-target.test.ts`、`packages/plugins/test/json-render-schema-form.test.ts`、`packages/web/test/json-render-action-feedback.test.ts`、`packages/web/test/markdown-codeblock-plugins.test.ts` |
+| 插件入口（代码块注册、工作台、`validate_spec` 与技能自举） | `packages/plugins/src/json-render.ts` |
+| 共享校验契约与 Spec 规范化 | `packages/plugins/src/json-render/client/spec-normalize.ts` 及同目录纯 TS 契约模块 |
+| 卡片运行时与渲染上下文 | `json-render/client/primitive-context.ts`、`card-runtime.ts`、`card-view.tsx`、`spec-action.ts`、`evaluator.ts` |
+| 原语、表格与图表 | `json-render/client/primitives-*.tsx`、`primitive-schema-form.tsx`、`spec-primitives.tsx`、`table*.ts(x)`、`chart*.ts(x)` |
+| 流式渐进与工作台壳 | `json-render/client/stream*.ts(x)`、`card-shell.tsx`、`workspace/` |
+| 受管技能与参考文档 | `packages/plugins/src/json-render/skill/`（`SKILL.md`、`references/*.md`） |
+| 测试 | `packages/plugins/test/json-render-*.test.ts`（含 `json-render-examples.test.ts`：技能与文档示例全部经真实校验器）、`packages/web/test/json-render-action-feedback.test.ts`、`packages/web/test/markdown-codeblock-plugins.test.ts` |
 
 ## 相关文档
 
 - [渠道与微应用指南](../guides/channels-and-apps.md)：交互式卡片与对话体验实践
 - [Mermaid 图表](mermaid.md)：同属 `markdownCodeBlock` 扩展点的图表渲染插件
-- [插件系统设计与契约](overview.md)：`ctx.ui.markdownCodeBlock` 与受管技能机制
+- [插件系统设计与契约](overview.md)：`ctx.ui.markdownCodeBlock`、`ctx.ui.workbenchPanel` 与受管技能机制

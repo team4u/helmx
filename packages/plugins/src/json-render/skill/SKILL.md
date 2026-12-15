@@ -24,7 +24,7 @@ Both shapes accept these optional top-level keys next to the root component:
 - `"data": { ... }` -- the immutable snapshot the card was emitted with (query results, lists, metrics). Exposed as `$data`.
 - `"state": { ... }` -- initial mutable card state (filter, selected tab, toggles). Exposed as `$state`; controls with `bind: "<key>"` read and write it.
 - `"result": { ... }` -- initial values for `$result`, the slot a refresh action writes into. Seed it with the same shape the refresh returns so the card shows the snapshot first and the refreshed result later.
-- `"refresh": { "type": "helmx:action", "pluginId", "actionId", "input", "resultKey" }` -- declares the card toolbar's refresh button. Without it there is no refresh and nothing ever refreshes on its own.
+- `"refresh": { "type": "helmx:action", "pluginId", "actionId", "input", "resultKey" }` -- declares the card toolbar's refresh button (strictly one `helmx:action` with `resultKey`; no `helmx:send`, no array). Without it there is no refresh and nothing ever refreshes on its own.
 
 Chat `ui` blocks are standalone specs with no owning plugin: they cannot subscribe to plugin docs and get no composer/screen control functions injected.
 
@@ -37,6 +37,7 @@ Chat `ui` blocks are standalone specs with no owning plugin: they cannot subscri
 | `$result` | Root `result` object, replaced by `helmx:action` output keyed by `resultKey` | everywhere |
 | `$row` | Current table row | `Table.rowActions` / `expandable` |
 | `$selection` / `$rows` | Selected table rows | `Table.batchActions` |
+| `$filter` | Current table search / column / external filter state | `Table.onFilterChange` |
 | `$value` | Submitted control value | single-control actions |
 | `$form` | Validated `SchemaForm` payload | `SchemaForm.action` |
 | `$category` / `$series` / `$item` | Clicked chart point | chart `onSelect` |
@@ -46,16 +47,17 @@ Expression syntax: `{$data.path.to.value}`, `{$data["dashed-key"][0]}`, or JSON 
 ## Safety boundaries (hard rules)
 
 - Actions fire only on explicit user click/submit. A card in chat history is a snapshot: it never re-runs actions on load, on scroll, on reopen, or on refresh.
-- `TextInput secret: true` values go only into that control's action input; they never enter `bind`, `$state`, `$result`, notifications, exports, or failure messages.
+- `TextInput secret: true` values can only be submitted through a `helmx:action` input; any other directive refuses them without running. They never enter `bind`, `$state`, `$result`, notifications, exports, failure messages, or the retry map.
 - Read-only previews (editing a message, plugin view preview) and streaming placeholders render the card with every control disabled.
 - `helmx:send` without `target` (or `target: "current"`) goes to the current conversation; an explicit `target` expression that evaluates to nothing is an error, never a silent fallback.
 
 ## Validate before replying
 
-`builtin:json-render.validate_spec` runs the same validator the Web renderer uses (no side effects):
+`builtin:json-render.validate_spec` (`visibility: public`, `idempotent: true`, not exposed as a model tool) runs the same validator the Web renderer uses -- components, props, action directives, bind/scope rules and resource budgets -- with no side effects:
 
-- Agent: `run_action({ actionId: "builtin:json-render.validate_spec", input: { spec: <object or JSON string> } })`
-- Terminal: `helmx json-render validate --input '{"spec":{...}}'` or `--spec-file <path>`
+- Agent: `run_action({ actionId: "builtin:json-render.validate_spec", input: { spec: <object> } })` or `input: { specJson: "<raw JSON text>" }` (exactly one of the two; JSON parse errors come back as an issue, not a failure). `checkActions` (default `true`) also verifies `helmx:action` references against the live action catalog.
+- Terminal: `helmx json-render validate '<json>'`, `helmx json-render validate ./card.ui`, `helmx json-render validate --spec-file card.ui`, or `helmx json-render validate --input '{"spec":{...}}'`; add `--json` for the raw result. `helmx json-render validate --help` lists every flag.
+- Result: `{ ok, issues: [{ path, code, message, severity }], stats: { nodes, depth, components }, limits, components, actionTypes }` with JSON-Path diagnostics (`/children/0/props/rows`). Fix every `error` issue (unknown component, missing required prop, invalid action, dangerous navigation target, prototype bind key, budget overflow); `warning`s still render (unknown props, undeclared scopes, truncated tables/charts) but should be fixed too. Invalid subtrees degrade locally at render time (valid siblings are kept); a valid Spec is always preferable.
 
 Run it for any spec with more than a few nodes, with tables/charts, or with `bind`/`state`/`resultKey`. Fix every issue before replying; `ok: false` means the Web will show a degraded callout instead of the card.
 
@@ -95,7 +97,3 @@ Run it for any spec with more than a few nodes, with tables/charts, or with `bin
   ]
 }
 ```
-
-## Validate before emitting (recommended)
-
-Before sending a non-trivial card, validate the Spec against the shared contract (components, props, action directives, bind/scope rules, and resource budgets) with the plugin action `builtin:json-render.validate_spec` (`run_action({ actionId: "builtin:json-render.validate_spec", input: { specJson: "<raw JSON>" } })`, or `helmx json-render validate '<json>'` / `helmx json-render validate --spec-file card.ui`). It returns `{ ok, issues[{path, code, message, severity}], stats, limits, components, actionTypes }` with JSON-Path diagnostics; fix every `error` issue (unknown component, missing required prop, invalid action, dangerous navigation target, prototype bind key, budget overflow) and keep `warning`s in mind. Invalid subtrees degrade locally at render time (valid siblings are kept), but a valid Spec is always preferable.
