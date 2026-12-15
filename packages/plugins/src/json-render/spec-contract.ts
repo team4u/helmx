@@ -380,14 +380,17 @@ export const SPEC_EXPORT_FORMATS = EXPORT_FORMATS
 export type SpecExportFormat = (typeof SPEC_EXPORT_FORMATS)[number]
 export const SPEC_WHEN_BUSY = Object.freeze(['steer', 'followUp', 'reject'] as const)
 
+// `secret` 在全部指令上透传（运行时据此脱敏与硬拒），但语义校验只允许出现在 helmx:action（见 checkAction）。
 const ACTION_SPECS: Readonly<Record<string, { required: readonly string[]; allowed: readonly string[] }>> = Object.freeze({
-  'helmx:action': { required: ['actionId'], allowed: ['type', 'pluginId', 'actionId', 'input', 'resultKey'] },
-  'helmx:open': { required: ['target'], allowed: ['type', 'target', 'split'] },
-  'helmx:send': { required: ['text'], allowed: ['type', 'target', 'text', 'whenBusy'] },
-  'state:set': { required: ['key', 'value'], allowed: ['type', 'key', 'value'] },
-  'state:reset': { required: [], allowed: ['type', 'key'] },
-  'data:export': { required: ['data', 'format'], allowed: ['type', 'data', 'format', 'filename', 'title', 'columns'] },
+  'helmx:action': { required: ['actionId'], allowed: ['type', 'pluginId', 'actionId', 'input', 'resultKey', 'secret'] },
+  'helmx:open': { required: ['target'], allowed: ['type', 'target', 'split', 'secret'] },
+  'helmx:send': { required: ['text'], allowed: ['type', 'target', 'text', 'whenBusy', 'secret'] },
+  'state:set': { required: ['key', 'value'], allowed: ['type', 'key', 'value', 'secret'] },
+  'state:reset': { required: [], allowed: ['type', 'key', 'secret'] },
+  'data:export': { required: ['data', 'format'], allowed: ['type', 'data', 'format', 'filename', 'title', 'columns', 'secret'] },
 })
+
+export const SECRET_ACTION_MESSAGE = 'secret is only allowed on helmx:action (a secret value must never enter a message, state, result or file)'
 
 const DANGEROUS_NAVIGATION_SCHEMES = /^(javascript|data|vbscript|file):/i
 
@@ -566,6 +569,12 @@ const isRefObject = (v: unknown): boolean => {
   return rec !== null && Object.keys(rec).length === 1 && typeof rec['$ref'] === 'string' && REF_RE.test(rec['$ref'])
 }
 
+const COMPUTED_KEYS: ReadonlySet<string> = new Set(['$ref', 'op', 'args', 'data', 'where', 'value', 'default'])
+const looksComputed = (v: unknown): boolean => {
+  const rec = asRecord(v)
+  return rec !== null && Object.keys(rec).some((k) => COMPUTED_KEYS.has(k))
+}
+
 /** 计算对象：{$ref} | {value,default} | {op,args} | {data,op,field?,where?,empty?} | {data,where,select?,limit?}；或表达式字符串/字面量。 */
 function checkComputedShape(value: unknown, depth = 0): boolean {
   if (depth > MAX_EXPR_DEPTH) return false
@@ -591,12 +600,14 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
   const kinds = Array.isArray(rule.kind) ? rule.kind : [rule.kind]
   if (kinds.includes('unknown')) return true
   if (value === undefined) return true
-  // `expr` 允许任意非字符串字面量（运行时求值结果可为任意类型）；字符串仍按其它 kind 校验，纯表达式已在上方放行。
-  if (kinds.includes('expr') && typeof value !== 'string') return true
+  // `expr` 只放行表达式字符串（上方已返回）；其余 kind 仍逐项校验字面量形状（如 ['array','expr'] 拒绝 42）。
+  // 仅当契约只声明 `expr`（无其它 kind）时，运行时求值结果可为任意类型，字面量形状不再约束。
+  const concrete = kinds.filter((k) => k !== 'expr')
+  if (concrete.length === 0) return true
 
   const typeOf = (v: unknown): string => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v)
   const actual = typeOf(value)
-  const ok = kinds.some((k): boolean => {
+  const ok = concrete.some((k): boolean => {
     if (k === 'condition') return checkConditionShape(value)
     if (k === 'computed') return checkComputedShape(value)
     if (k === 'number') return actual === 'number' && Number.isFinite(value as number)
@@ -609,7 +620,7 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     return false
   })
   if (!ok) {
-    return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${kinds.filter((k) => k !== 'expr' && k !== 'condition' && k !== 'computed').join('|') || 'any'} but received ${actual}`, severity: 'error' })
+    return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${concrete.filter((k) => k !== 'condition' && k !== 'computed').join('|') || 'any'} but received ${actual}`, severity: 'error' })
   }
   if (rule.enum && actual === 'string' && !rule.enum.includes(value as string)) {
     return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}`, severity: 'error' })
@@ -658,6 +669,9 @@ function checkAction(ctx: ValidationCtx, path: string, raw: unknown, report: (is
   for (const key of Object.keys(action)) {
     if (!spec.allowed.includes(key)) pushWarning(ctx, joinPath(path, key), 'unknown_prop', `"${key}" is not a recognized field of ${type}`)
   }
+  if (type !== 'helmx:action' && action['secret'] === true) {
+    ok = report({ path: joinPath(path, 'secret'), code: 'invalid_action', message: SECRET_ACTION_MESSAGE, severity: 'error' }) && ok
+  }
   if (type === 'state:set') {
     const key = action['key']
     if (!isValidBindKey(key)) ok = report({ path: joinPath(path, 'key'), code: 'invalid_state_key', message: `state:key "${String(key)}" must match ${BIND_KEY_PATTERN.source}`, severity: 'error' }) && ok
@@ -701,6 +715,12 @@ function checkAction(ctx: ValidationCtx, path: string, raw: unknown, report: (is
       ok = report({ path: joinPath(path, 'format'), code: 'invalid_action', message: `format "${String(format)}" must be one of ${SPEC_EXPORT_FORMATS.join('|')}`, severity: 'error' }) && ok
     }
     // columns: (string | { key, label?, format?, decimals? })[]（@data serializeExport 契约）
+    // data: 数组/对象字面量、表达式字符串，或 @data 计算对象（{$ref}/{value,default}/{op,args}/{data,op,...}/{data,where}）
+    // 仅当“形似计算对象”（含 op/$ref/data/where/value 任一键）但形态非法时才报错；纯字面量数组/对象原样放行。
+    const exportData = action['data']
+    if (exportData !== undefined && exportData !== null && typeof exportData !== 'string' && looksComputed(exportData) && !checkComputedShape(exportData)) {
+      ok = report({ path: joinPath(path, 'data'), code: 'invalid_action', message: 'data must be an array/object literal, a binding expression, {$ref}, {value,default}, arithmetic/aggregate or {data,where} object', severity: 'error' }) && ok
+    }
     const columns = action['columns']
     if (columns !== undefined && !isExprLike(columns)) {
       if (!Array.isArray(columns)) {

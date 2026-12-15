@@ -43,7 +43,7 @@ const modPath = join(cacheDir, 'json-render-stream.mjs')
 await import('node:fs/promises').then((fs) => fs.writeFile(modPath, compiled.code, 'utf8'))
 const { JsonStreamBlock } = await import(new URL(`file://${modPath}`).href) as {
   JsonStreamBlock: React.ComponentType<{
-    code: string; language: string; chrome?: 'standalone' | 'embedded'; streaming: boolean; onViewSource?: (code: string) => void
+    code: string; language: string; chrome?: 'standalone' | 'embedded'; streaming?: boolean; interrupted?: boolean; onViewSource?: (code: string) => void
   }>
 }
 
@@ -182,6 +182,21 @@ test('scanPartialJson：标量、字面量、数字与转义跨帧边界', () =>
   assert.deepEqual(scanPartialJson('"abc'), { kind: 'partial', value: 'abc…', completedValues: 0, pendingText: 'abc' })
 })
 
+test('scanPartialJson：`__proto__` 等键只写自有属性，不改前缀树原型', () => {
+  const r = scanPartialJson('{"__proto__":{"polluted":true},"component":"Card","a":{"__proto__":{"x":1}')
+  assert.ok(r.kind === 'partial')
+  const value = r.value as Record<string, unknown>
+  assert.ok(Object.getPrototypeOf(value) === Object.prototype)
+  assert.ok(Object.prototype.hasOwnProperty.call(value, '__proto__'))
+  assert.deepEqual(Object.getOwnPropertyDescriptor(value, '__proto__')?.value, { polluted: true })
+  assert.equal(({} as Record<string, unknown>)['polluted'], undefined)
+  const nested = value['a'] as Record<string, unknown>
+  assert.ok(Object.getPrototypeOf(nested) === Object.prototype)
+  assert.deepEqual(Object.getOwnPropertyDescriptor(nested, '__proto__')?.value, { x: 1 })
+  // 原有正常字段照常可读
+  assert.equal(value['component'], 'Card')
+})
+
 test('scanPartialJson：非法前缀显式 invalid，不伪造回退', () => {
   for (const bad of ['{"a":1} x', '{"a":01}', '{"a":1,}', '{a:1}', '{"a":tru3}', '{"a":"\\q"}', '[1 2]', '{"a":1e}', '[,]', "{'a':1}"]) {
     const r = scanPartialJson(bad)
@@ -271,7 +286,7 @@ test('JsonStreamBlock：「查看源码」原地展开完整源码并可收起�
 test('JsonStreamBlock：中断与未完成可区分，源码保留且不会变成可交互卡片', (t) => {
   const prefix = doc.slice(0, doc.indexOf('"离线"'))
   const { container, render } = mount(t, { code: prefix, language: 'ui', streaming: true })
-  render({ code: prefix, language: 'ui', streaming: false })
+  render({ code: prefix, language: 'ui', streaming: false, interrupted: true })
   const root = container.querySelector('.jr-stream')!
   assert.ok(root.getAttribute('data-interrupted') === 'true')
   assert.ok(root.getAttribute('data-streaming') === null)
@@ -281,15 +296,28 @@ test('JsonStreamBlock：中断与未完成可区分，源码保留且不会变�
   assert.ok(preview !== null && preview.hasAttribute('inert'))
   assert.ok(preview.getAttribute('aria-busy') === null)
   // 即使中断后 JSON 恰好完整，也不挂载真实卡片（零动作入口）
-  render({ code: doc, language: 'ui', streaming: false })
+  render({ code: doc, language: 'ui', streaming: false, interrupted: true })
   assert.ok(container.querySelector('.jr-stream') !== null)
   assert.match(container.textContent ?? '', /输出已中断/)
   assert.ok(container.querySelector('.jr-stream-preview[inert]') !== null)
 })
 
+test('JsonStreamBlock：interrupted prop 与宿主优先级——streaming 优先、两者皆缺省按生成中', (t) => {
+  const code = '{"component":"Card","title":"x'
+  const both = mount(t, { code, language: 'ui', streaming: true, interrupted: true })
+  assert.ok(both.container.querySelector('.jr-stream')!.getAttribute('data-streaming') === 'true')
+  assert.ok(both.container.querySelector('.jr-stream')!.getAttribute('data-interrupted') === null)
+  assert.match(both.container.textContent ?? '', /正在生成卡片/)
+  const neither = mount(t, { code, language: 'ui' })
+  assert.ok(neither.container.querySelector('.jr-stream')!.getAttribute('data-streaming') === 'true')
+  const interrupted = mount(t, { code, language: 'ui', streaming: false, interrupted: true })
+  assert.ok(interrupted.container.querySelector('.jr-stream')!.getAttribute('data-interrupted') === 'true')
+  assert.match(interrupted.container.textContent ?? '', /输出已中断/)
+})
+
 test('JsonStreamBlock：传入 onViewSource 时交给宿主源码弹窗，不渲染内置源码区', (t) => {
   const calls: string[] = []
-  const { container } = mount(t, { code: '{"component":"Text","text":"hi"}', language: 'ui', streaming: false, onViewSource: (code) => calls.push(code) })
+  const { container } = mount(t, { code: '{"component":"Text","text":"hi"}', language: 'ui', streaming: false, interrupted: true, onViewSource: (code) => calls.push(code) })
   const btn = container.querySelector<HTMLButtonElement>('.jr-stream-actions button')!
   React.act(() => btn.click())
   assert.deepEqual(calls, ['{"component":"Text","text":"hi"}'])
@@ -322,7 +350,7 @@ test('JsonStreamBlock：Tabs 子树在只读预览中平铺可见，Slot 仅展�
 })
 
 test('JsonStreamBlock：en 文案；SSR 可渲染且不含可交互按钮', (t) => {
-  const { container } = mount(t, { code: doc.slice(0, 60), language: 'ui', streaming: false }, 'en')
+  const { container } = mount(t, { code: doc.slice(0, 60), language: 'ui', streaming: false, interrupted: true }, 'en')
   assert.match(container.textContent ?? '', /Output interrupted/)
   const html = ReactDOMServer.renderToString(e(HelmxPluginClient.PluginClientContext.Provider, {
     value: HelmxPluginClient.createPluginClientContext(makePort('en'), 'builtin:json-render', undefined),

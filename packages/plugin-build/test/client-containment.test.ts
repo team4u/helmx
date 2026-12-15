@@ -597,6 +597,32 @@ test('plugin-level shared contract: client may import a direct-child .ts/.js of 
   const transitive = await compilePluginClientModule('test:contract-transitive', clientRoot, 'transitive.ts', cache)
   assert.equal((await evalBundle(transitive.code)).out, 'data-contract-ok')
 
+  // 1c) Shared contract files are content-hashed deps: editing the contract invalidates the cached bundle in source mode.
+  const { readFileSync: readDeps, existsSync: depsExists } = await import('node:fs');
+  const { safeDirName, safeFileName } = await import('../src/client-paths.js');
+  const depsPath = join(cache, 'plugin-staging', safeDirName('test:contract-transitive'), `${safeFileName('transitive.ts')}.deps.json`);
+  assert.ok(depsExists(depsPath), 'deps.json must be written for the compiled module');
+  const depsBefore = JSON.parse(readDeps(depsPath, 'utf8')) as { dependencies: Array<{ path: string; sha256: string }> };
+  assert.ok(depsBefore.dependencies.some((d) => d.path.endsWith('data-contract.ts')), 'shared contract must be in deps.dependencies');
+  assert.ok(depsBefore.dependencies.some((d) => d.path.endsWith('spec-contract.ts')), 'transitive shared contract must be in deps.dependencies');
+  const bundleBefore = await compilePluginClientModule('test:contract-transitive', clientRoot, 'transitive.ts', cache);
+  writeFileSync(join(pluginDir, 'data-contract.ts'), 'export const DATA = "data-contract-v2"\n', 'utf8');
+  const bundleAfter = await compilePluginClientModule('test:contract-transitive', clientRoot, 'transitive.ts', cache);
+  assert.notEqual(bundleAfter.code, bundleBefore.code, 'changing a shared contract must invalidate the cached bundle');
+  assert.equal((await evalBundle(bundleAfter.code)).out, 'data-contract-v2');
+
+  // 1d) Dist precompile layout: clientRoot is dist/<plugin>/client and only the tsc-emitted .js exists at dist/<plugin>/.
+  //     A `.js` specifier resolves; a `.ts` specifier must fail (authors must write `.js`).
+  const distPlugin = join(workDir, 'dist-contract')
+  const distClient = join(distPlugin, 'client')
+  mkdirSync(distClient, { recursive: true })
+  writeFileSync(join(distPlugin, 'data-contract.js'), 'export const DATA = "dist-contract-ok"\n', 'utf8')
+  writeFileSync(join(distClient, 'ok.ts'), 'import { DATA } from "../data-contract.js"\nexport const out = DATA\n', 'utf8')
+  const distOk = await compilePluginClientModule('test:contract-dist', distClient, 'ok.ts', cache)
+  assert.equal((await evalBundle(distOk.code)).out, 'dist-contract-ok')
+  writeFileSync(join(distClient, 'bad.ts'), 'import { DATA } from "../data-contract.ts"\nexport const out = DATA\n', 'utf8')
+  await assertCompileFails('test:contract-dist-ts', distClient, 'bad.ts', cache, /Could not resolve/)
+
   // 2) Direct child .js (compiled dist layout: dist/<plugin>/contracts.js) — allowed.
   writeFileSync(join(clientRoot, 'okjs.ts'), 'import { COMPILED } from "../compiled.js"\nexport const out = COMPILED\n', 'utf8')
   const okJs = await compilePluginClientModule('test:contract-ok-js', clientRoot, 'okjs.ts', cache)

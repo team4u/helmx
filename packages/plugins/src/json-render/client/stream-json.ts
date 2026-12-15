@@ -32,6 +32,11 @@ export const createScanState = (): PartialJsonScanState => ({
 })
 
 const isWs = (c: string): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r'
+
+/** 自有属性写入：`__proto__` 等键不得触发原型 setter。 */
+const setOwn = (target: Record<string, unknown>, key: string, value: unknown): void => {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
+}
 const HEX4_RE = /^[0-9a-fA-F]{4}$/
 
 type StringScan = { end: number; value: string } | 'unterminated' | 'invalid'
@@ -140,14 +145,14 @@ export function scanPartialJson(text: string, state: PartialJsonScanState = crea
   const attach = (value: unknown): void => {
     const top = state.stack.at(-1)
     if (top === undefined) { state.rootValue = value; state.rootDone = true }
-    else if (top.kind === 'object') { top.value[top.key!] = value; top.phase = 'comma' }
+    else if (top.kind === 'object') { setOwn(top.value, top.key!, value); top.phase = 'comma' }
     else { top.value.push(value); top.phase = 'comma' }
     state.completedValues++
   }
   const pushFrame = (frame: Frame): void => {
     const top = state.stack.at(-1)
     if (top === undefined) state.rootValue = frame.value
-    else if (top.kind === 'object') { top.value[top.key!] = frame.value; top.phase = 'comma' }
+    else if (top.kind === 'object') { setOwn(top.value, top.key!, frame.value); top.phase = 'comma' }
     else { top.value.push(frame.value); top.phase = 'comma' }
     state.stack.push(frame)
   }
@@ -252,8 +257,8 @@ function buildPartial(state: PartialJsonScanState, pendingToken: string | null):
     const last = k === stack.length - 1
     if (f.kind === 'object') {
       const clone: Record<string, unknown> = { ...f.value }
-      if (last) { if (pendingToken !== null && f.phase === 'value' && f.key !== undefined) clone[f.key] = pendingToken }
-      else clone[f.key!] = acc
+      if (last) { if (pendingToken !== null && f.phase === 'value' && f.key !== undefined) setOwn(clone, f.key, pendingToken) }
+      else setOwn(clone, f.key!, acc)
       acc = clone
     } else {
       const clone: unknown[] = f.value.slice()
