@@ -102,7 +102,7 @@
 
 ### 示例 3：手动刷新——真实只读动作 `core:nodes.list`
 
-根 `result` 用与刷新返回同形的数据填充 `$result`（`core:nodes.list` 返回节点数组，字段 `id` / `online` / `platform` / `version` / `health.*`；注意 `health.uptimeSec` 是**秒**而 `format:"duration"` 以**毫秒**解释，表达式又没有乘法，故该列用整数并标注单位，避免时长缩小 1000 倍），表格绑定 `{$result.nodes}`；根 `refresh` 声明让工具栏出现刷新按钮。首次点击前显示快照；点击后以 `intent: 'query'` 发起，宿主在服务端核验目标动作确为 `readOnly`（否则 `403 action_not_read_only`），成功后原位替换并盖时间戳；失败内联可重试且保留上次结果。
+根 `result` 用与刷新返回同形的数据填充 `$result`（`core:nodes.list` 返回节点数组，字段 `id` / `online` / `platform` / `version` / `health.*`；注意 `health.uptimeSec` 是**秒**而 `format:"duration"` 以**毫秒**解释，故该列用整数并标注单位，避免时长缩小 1000 倍；若要用 `duration` 显示，先用计算值换算 `{ "op": "mul", "args": [{ "$ref": "$row.health.uptimeSec" }, 1000] }`），表格绑定 `{$result.nodes}`；根 `refresh` 声明让工具栏出现刷新按钮。首次点击前显示快照；点击后以 `intent: 'query'` 发起，宿主在服务端核验目标动作确为 `readOnly`（否则 `403 action_not_read_only`），成功后原位替换并盖时间戳；失败内联可重试且保留上次结果。
 
 ````markdown
 ```ui
@@ -186,7 +186,7 @@
 | 分类 | 原语清单 |
 | :--- | :--- |
 | 布局与展示（14 个） | `Stack`、`Card`、`Text`、`Badge`、`Markdown`、`MetricGrid`、`MetricCard`、`KeyValueList`、`Callout`、`Steps`、`BarList`、`Table`（排序/即时搜索/列筛选/外部联动 `filter`/跨页多选/批量动作/分页/汇总行/行展开/导出/`rowActions`）、`Accordion`、`Slot`（插件视图专用子插槽） |
-| 表单与交互（8 个） | `TextInput`（`secret` 密码样式、`inputType:"number"` 预算输入）、`Select`、`Switch`、`CheckboxGroup`、`SchemaForm`、`Button`、`ActionBar`、`Tabs` |
+| 表单与交互（8 个） | `TextInput`（`inputType:"number"` 预算输入；密码用 `secret:true`，`inputType` 仅 `text|number`）、`Select`、`Switch`、`CheckboxGroup`、`SchemaForm`、`Button`、`ActionBar`、`Tabs` |
 | 图表（7 个） | `LineChart`、`BarChart`、`DonutChart`、`Sparkline`、`Progress`、`Heatmap`、`Trend`（`onSelect` 点击联动写入状态） |
 
 所有原语支持通用 `visible`（布尔或表达式）；表单控件支持 `bind` 读写 `$state`；金额、百分比、日期、字节、耗时等格式化在表格、图表与指标卡之间共用同一实现。完整 Props 契约由受管技能随需展开：`load_skill({ skillId: "generative-ui", path: "references/components.md" })`。
