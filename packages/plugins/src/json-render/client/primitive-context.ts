@@ -4,8 +4,11 @@
  */
 import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
-import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
+import { evaluateSpecValue, isSafeStateKey, type EvalScope } from './evaluator.ts'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
+
+// Single source (#65 / #67-1): the key rule lives in evaluator.ts; re-exported here so existing importers keep working.
+export { STATE_KEY_RE, isSafeStateKey } from './evaluator.ts'
 
 export type SpecNotifyTone = 'info' | 'warning' | 'error'
 
@@ -68,12 +71,6 @@ export const strictEquals = (a: unknown, b: unknown): boolean => a === b
 export const setsEqual = (a: Set<string>, b: Set<string>): boolean => a.size === b.size && [...a].every((v) => b.has(v))
 export const isComposingKey = (e: { keyCode?: number; nativeEvent?: { isComposing?: boolean; keyCode?: number } }): boolean =>
   Boolean(e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229)
-
-/** Top-level state/result key: identifier-like, ≤64 chars, never a prototype hazard. */
-const UNSAFE_STATE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-export const STATE_KEY_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
-export const isSafeStateKey = (key: unknown): key is string =>
-  typeof key === 'string' && STATE_KEY_RE.test(key) && !UNSAFE_STATE_KEYS.has(key)
 
 /** Read `bind` prop of a node: returns the key when present and safe, `null` when explicitly invalid, `undefined` when absent. */
 export function readBindProp(node: NormalizedSpecNode): string | null | undefined {

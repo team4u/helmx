@@ -1,0 +1,88 @@
+# Primitive Props Contracts (29)
+
+Every primitive accepts these common props in addition to the ones listed below:
+
+- `visible`: `boolean` or an expression that evaluates to a boolean (e.g. `"{$state.showAdvanced}"`). `false` removes the node from the render tree; sibling nodes are unaffected.
+- Children arrays may mix nodes and plain strings (strings render as `Text` body).
+
+Expression values (`{$...}` / `/$...`) are accepted wherever a plain value is accepted unless marked "literal".
+
+## Layout & display (14)
+
+- `Stack`: `direction` (vertical|horizontal, default vertical), `gap` (number), `children`.
+- `Card`: `title`, `subtitle`, `children`.
+- `Text`: `text`, `variant` (body|title|muted|mono), `lineClamp` (positive integer).
+- `Badge`: `text`, `tone` (neutral|accent|ok|warn|err), `icon` (lucide icon name).
+- `Markdown`: `text` (standard Markdown rendering; no other props).
+- `MetricGrid`: `cols` (1..6), `children` (list of MetricCard). Wraps on narrow containers.
+- `MetricCard`: `label`, `value`, `hint`, `tone` (ok|warn|err|accent, default color when omitted), `format?` (see Formats).
+- `KeyValueList`: `items: [{ label, value }]`; `value` may be an expression and keeps its formatted type.
+- `Callout`: `tone` (info|warn|err|ok), `title`, `text`, `children`.
+- `Steps`: `items: [{ title, detail?, status? }]`, status is pending|running|done|failed.
+- `BarList`: `items: [{ label, value, max? }]` (horizontal proportion bars).
+- `Table`: see "Table" below.
+- `Accordion`: `title`, `defaultOpen` (boolean, default true), `children`. A subtree that has been opened keeps its draft while collapsed.
+- `Slot`: plugin-view only -- `name` (a short name resolves to the current plugin's `name`, or fully-qualified `owner/xxx`), `mode` (list|single, default list), children serve as fallback when there are no contributions. Renders contributions injected by other plugins via `ctx.ui.slot({ target })`, each with an independent error boundary. Chat blocks have no plugin host; `Slot` renders a callout there.
+
+## Forms & interaction (8)
+
+All form controls accept `bind: "<key>"` to read/write `$state.<key>` (key: `^[A-Za-z_][\w-]{0,63}$`, never `__proto__`/`constructor`/`prototype`). With `bind`, the control's `value` prop is ignored; the bound state is the single source. Controls are truly disabled in read-only previews and while streaming. `secret` inputs cannot be bound.
+
+- `TextInput`: `label?`, `placeholder?`, `value?`, `secret?` (password style; the value goes only into the action attached to this control and is never echoed into `$result`, notifications, exports, or copied data), `type?` (`text`|`number`), `min?`/`max?`/`step?` (with `type: "number"`; out-of-range shows an inline error), `unit?` (suffix text), `bind?`, `action?` (triggered by the submit button or Enter; `{$value}` is the input).
+- `Select`: `label?`, `value?`, `options: [{ label, value }]`, `bind?`, `action?` (fires on selection; `{$value}`). With an action the new value is applied optimistically and rolled back inline on failure.
+- `Switch`: `label?`, `value?` (boolean), `bind?`, `action` (fires on toggle; `{$value}` is the new boolean). Same optimistic/rollback semantics as `Select`.
+- `CheckboxGroup`: `label?`, `value?` (array of selected values), `options: [{ label, value }]`, `bind?`, `submitOn?` (`change` submits on every toggle; default batches until an `ActionBar`/`Button` submits or `action` is given), `action?` (`{$value}` is the selection array).
+- `SchemaForm`: `schema` (required standard JSON Schema object with `type: "object"` and non-empty `properties`; supports `string`, `number`, `integer` with `minimum`/`maximum`, `boolean`, `enum`, `array` with string `items.enum` or `items: { type: "string" }` and `minItems`/`maxItems`, `string` with `format: "model" | "node" | "profile" | "directory" | "file"`, and JSON fallback), `title?`, `description?`, `initialValues?` (supports expression bindings such as `{$data...}`), `submitLabel?`, `browseNodeId?` (target node for `directory`/`file` pickers, defaults to `"local"`), `bind?` (binds the whole validated payload object), `action` (runs only after client-side validation succeeds; injects `{$form.<key>}` and whole-object `{$form}` / `{$value}`). Invalid or empty-field schemas render an explicit error callout instead of failing silently.
+- `Button`: `label`, `icon?`, `variant?` (primary|secondary|danger|ghost), `confirm?` (text; shows a danger confirmation before running), `action`.
+- `ActionBar`: `actions: [{ label, icon?, variant?, confirm?, action }]` or `children` (horizontal button group). At most one `primary` per bar.
+- `Tabs`: `tabs: [{ id, label, children }]` (children is an array of tree nodes). Tab panels keep their drafts when switching.
+
+## Table
+
+`Table` is a declarative data table. Default (no `pagination` / `selectable` / `summary` / `expandable`) renders just the table and `rowActions`, like before.
+
+- `columns: [{ key, label?, format?, align?, width?, sortable?, filterable?, tone?, monospace? }]` -- `key` is a row field path (`a.b` allowed); `label` defaults to `key`. `format` drives sorting and rendering (`number` numeric, `date` by time, otherwise locale-aware text collation).
+- `rows: [{...}]` -- array of row objects; may be an expression (`"{$data.items}"`).
+- `rowKey?: string` -- field for stable identity (default: `id`, then `key`, then index). Duplicate keys fall back to index with a callout; without a stable key, selection/expansion/action feedback are cleared when the data set changes.
+- `empty?`, `loading?: boolean`, `dense?: boolean`.
+- Sorting: column `sortable: true` or table-level `sortable: true` (all columns); `defaultSort?: { key, order: 'asc'|'desc' }`; header `aria-sort`.
+- Search: `searchable: true` (+ `searchKeys?: string[]`, default all columns; `searchPlaceholder?`) -- instant filter as you type.
+- Column filters: `filterable: true` columns open a Popover (`number` -> min/max, `date` -> from/to `YYYY-MM-DD`, otherwise enum multi-select of up to 50 distinct values). `filters?: { key, op?: 'eq'|'ne'|'gt'|'gte'|'lt'|'lte'|'in', value }[]` sets initial filters (values may bind `$state`).
+- External linkage: `filter?: { field, value, allValue? }` -- renders only rows with `row[field] === value`; when `value === allValue` (default: `'*'`, `'all'`, or `null`) nothing is filtered. Typical: `{ "field": "region", "value": "{$state.region}", "allValue": "all" }` so a chart click or `Select.bind` drives the table. `onFilterChange?: action` receives `$filter: { search, column, external }` (use `state:set` to write it back; it fires only on real user interaction).
+- Selection: `selectable: true` (+ `selectAllLabel?`) -- header select-all (current page) with indeterminate state and an "Invert selection" header menu item; selection persists across pages by `rowKey`. Controlled: `selectedKeys?: unknown[]` (bind `$state.selected`) and `onSelectionChange?: action` (`$selection: { keys, rows }`).
+- Batch actions: `batchActions: [{ label, icon?, variant?, action }]` -- shown in a `BatchBar` (`N selected`) when at least one row is selected. Scope: `$selection: { keys, rows }` and `$rows` (= selected rows). Example: `{ type: "helmx:send", text: "Analyze these rows: {$selection.rows}" }`.
+- Pagination: `pagination?: { pageSize, pageSizeOptions?, showTotal? }` or `pagination: true` (pageSize 10). Without pagination, more than 500 rows renders an explicit callout and the first 500 rows only (never a silent cut).
+- Summary rows: `summary?: [{ key, agg: 'sum'|'avg'|'count'|'min'|'max', label?, format? }]` (tfoot; `format` inherits the column).
+- Cells: `format?` (see Formats) + `decimals?`; `badge?: true | { toneMap: { [value]: neutral|accent|ok|warn|err } }` (status badge; `true` infers ok/err/warn/pending semantics); `progress?: { max?, tone? }` (inline progress bar for numeric columns); `monospace?: true`; `align?` (numbers/dates default right-aligned with `tabular-nums`).
+- Row expansion: `expandable?: { render?: [{ key, label }] | NormalizedSpecNode[] }` -- `[{key,label}]` renders nested fields as a KeyValueList; spec nodes render via the normal tree with `$row` in scope. Toggle button exposes `aria-expanded` and `Enter`/`Space`.
+- Export: `exportable?: boolean | ('csv'|'json'|'markdown')[]` (default csv+json+markdown) -- copies the **filtered and sorted** rows (all pages) via the shared copy menu; CSV neutralizes formula cells.
+- `rowActions?: [{ label, tone?: primary|danger, confirm?, action }]` -- per-row buttons (`xs`); `{$row.<field>}` is available inside `action`. Disabled in read-only previews.
+- `title?`.
+
+Limits: `MAX_TABLE_ROWS = 500`, `MAX_TABLE_COLUMNS = 32`, `MAX_FILTER_ENUM_VALUES = 50`, `DEFAULT_PAGE_SIZE = 10`, `MAX_PAGE_SIZE = 200`.
+
+## Charts (7)
+
+All charts read numbers strictly: only finite numbers are values; `null`/`undefined`/non-numeric strings/`NaN`/`±Infinity` are empty (line breaks, bars/donut segments skipped and counted in the legend as `N empty`); zero is a real value and is drawn. Limits: at most `500` data rows and `12` series per chart; exceeding either truncates with an explicit callout, never silently.
+
+- `LineChart`: `data: [{...}]`, `x: <field>`, `series: [{ field, label?, tone? }]`, `yMin?`/`yMax?`, `height?` (120..320, default 180), `showDots?` (default: on when <= 60 points), `showArea?`, `format?`, `onSelect?`, `title?`.
+- `BarChart`: `data`, `x`, `series` (multiple series = grouped bars), `layout?` (auto|vertical|horizontal), `stacked?`, `yMax?`, `height?`, `format?`, `onSelect?`, `title?`.
+- `DonutChart`: `data`, `label: <field>`, `value: <field>`, `innerLabel?`/`innerValue?` (center text; may bind `{$state.x}`), `size?` (96..200, default 140), `format?`, `onSelect?`, `title?`.
+- `Sparkline`: `data` (array of objects or numbers), `value?: <field>` (omitted for number arrays), `tone?` (accent|ok|warn|err), `width?` (60..200, default 100), `height?` (20..60, default 28), `compare?: number` (dashed baseline).
+- `Progress`: `value: number` (0..1 ratio; with `max?` it is `value/max`), `tone?`, `label?`, `showValue?`, `striped?` (in-progress animation), `segments?: [{ value, tone?, label? }]` (stacked). Out-of-range values are clamped and announced as clamped.
+- `Heatmap`: `data`, `x`, `y`, `value`, `colorScale?` (sequential|diverging; diverging centers on 0 and accepts negatives), `cellSize?` (10..32, default 18), `format?`, `onSelect?`, `title?`. Grid capped at 40 x 24 cells; duplicate (x, y) keeps the last value and is counted in a callout.
+- `Trend`: `value: number`, `baseline: number`, `tone?` (auto uses `invert?` to decide whether up is good), `decimals?`, `label?`, `showDelta?`. A zero baseline shows the absolute delta instead of a percentage.
+
+### Chart click linkage
+
+With `onSelect`, clicking (or `Enter`/`Space` on a focused point) dispatches the action with `{ $category: <x value>, $value: <number|null>, $series?: <field>, $item: <row> }` added to the scope. The usual pattern writes state so a `Table.filter` reacts:
+
+```json
+{ "type": "state:set", "key": "region", "value": "{$category}" }
+```
+
+Charts with `onSelect` are keyboard reachable (roving focus, `ArrowLeft`/`ArrowRight` between points, legend toggles series via `ToggleChipGroup`) and expose an `sr-only` data table; without `onSelect` they are decorative and skipped by Tab.
+
+## Formats
+
+`format` on `MetricCard`, `Table` columns/summary, and charts: `number | currency | percent | date | bytes | duration | compact | text`, with optional `decimals` and (on `MetricCard`/`Table`) `unit`. One shared implementation is used everywhere.
