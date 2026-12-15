@@ -161,7 +161,7 @@ test('表格预算：行数超限告警、列数超限错误、数据缺失必�
     batchActions: [{ label: 'Inspect', action: { type: 'helmx:send', text: 'look at {$selection.rows}' } }],
     pagination: { pageSize: 20, pageSizeOptions: [10, 20, 50], showTotal: true },
     summary: [{ key: 'load', agg: 'sum', label: 'Total', format: 'percent' }],
-    expandable: { render: [{ component: 'KeyValueList', items: [{ label: 'id', value: '{$row.id}' }] }] },
+    expandable: { children: [{ component: 'KeyValueList', items: [{ label: 'id', value: '{$row.id}' }] }] },
   }
   const fullRes = validateSpec({ ...full, state: { category: 'all', selected: [] } })
   assert.deepEqual(fullRes.issues, [], JSON.stringify(fullRes.issues))
@@ -170,10 +170,34 @@ test('表格预算：行数超限告警、列数超限错误、数据缺失必�
   const tooManyBatch = validateSpec({ ...full, batchActions: Array.from({ length: SPEC_LIMITS.maxBatchActions + 1 }, (_, i) => ({ label: `b${i}`, action: { type: 'helmx:send', text: 'x' } })) })
   assert.ok(tooManyBatch.issues.some((i) => i.code === 'list_limit_exceeded' && i.path === '/batchActions'))
 
-  // expandable.render 内非法节点局部报错且计入预算
-  const badExpand = validateSpec({ ...full, expandable: { render: [{ component: 'Text' }] } })
-  assert.ok(badExpand.issues.some((i) => i.code === 'required_prop_missing' && i.path === '/expandable/render/0/text'))
+  // expandable.children 内非法节点局部报错且计入预算（@table #201 实现名；render 已不是契约属性）
+  const badExpand = validateSpec({ ...full, expandable: { children: [{ component: 'Text' }] } })
+  assert.ok(badExpand.issues.some((i) => i.code === 'required_prop_missing' && i.path === '/expandable/children/0/text'))
   assert.ok(badExpand.issues.every((i) => !i.path.startsWith('/columns')), '展开子树错误不影响列')
+  assert.ok(validateSpec({ ...full, expandable: { render: [{ component: 'Text', text: 'x' }] } }).issues.some((i) => i.code === 'unknown_prop' && i.path === '/expandable/render'), '旧名 render 不引兼容层')
+  // #30/#201：展开子树纯展示——任何动作属性即 error（实现会剥离渲染禁用按钮，契约更早拒绝）
+  for (const actionKey of ['action', 'onSelect', 'rowActions']) {
+    const hidden: Record<string, unknown> = { component: 'Button', label: 'go' }
+    if (actionKey === 'action') hidden['action'] = { type: 'helmx:send', text: 'x' }
+    else if (actionKey === 'onSelect') hidden['onSelect'] = { type: 'state:set', key: 'k', value: 1 }
+    else hidden['rowActions'] = [{ label: 'go', action: { type: 'helmx:send', text: 'x' } }]
+    const r = validateSpec({ ...full, expandable: { children: [hidden] } })
+    assert.equal(r.ok, false, actionKey)
+    assert.ok(r.issues.some((i) => i.code === 'invalid_action' && i.path === `/expandable/children/0/${actionKey}` && /display-only/.test(i.message)), `${actionKey} → ${JSON.stringify(r.issues)}`)
+  }
+  // 纯展示节点（无动作属性）合法
+  assert.equal(validateSpec({ ...full, expandable: { children: [{ component: 'Text', text: 'detail' }] } }).ok, true)
+  // #30/#201：表格联动回调只允许本地 state:set / state:reset，不得是宿主动作或会话发送
+  for (const cb of ['onFilterChange', 'onSelectionChange']) {
+    const bad: Record<string, unknown> = { ...full }
+    bad[cb] = { type: 'helmx:send', text: 'x' }
+    const r = validateSpec(bad)
+    assert.equal(r.ok, false, `${cb} helmx:send`)
+    assert.ok(r.issues.some((i) => i.code === 'invalid_action' && i.path === `/${cb}/type` && /local state:set/.test(i.message)), `${cb} → ${JSON.stringify(r.issues)}`)
+    const okLocal: Record<string, unknown> = { ...full }
+    okLocal[cb] = { type: 'state:reset' }
+    assert.equal(validateSpec(okLocal).ok, true, `${cb} state:reset`)
+  }
   // #30：无 className 扩展
   const withClass = validateSpec({ component: 'Table', rows: [], className: 'x' })
   assert.ok(withClass.issues.some((i) => i.code === 'unknown_prop' && i.path === '/className'))
