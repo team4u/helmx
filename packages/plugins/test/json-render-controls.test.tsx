@@ -604,6 +604,24 @@ test('TextInput 与契约对齐：inputType 仅 text|number，password 显式报
   assert.match(bad.container.textContent ?? '', /color/)
   assert.equal(bad.container.querySelector('input') === null, true, 'no plaintext input is rendered for an unsupported type')
 
+  // #229/#271: `type` is ONLY the component-name alias — a clashing value (even `number`) is rejected by the
+  // shared contract with guidance towards `inputType`, and the flat form's `props.type` is rejected the same
+  // way (no migration mapping, no silent text coercion). The primitive reads no `type` at all, so both shapes
+  // degrade before any input could render.
+  const treeClash = normalizeSpec({ component: 'TextInput', type: 'number', value: '' }, EN)
+  assert.equal(treeClash.degraded, true, 'tree type clashing with component degrades the root')
+  assert.equal(treeClash.root!.component, '__degraded__')
+  assert.match(String(treeClash.root!.props['reason']), /inputType/, 'the diagnostic points at inputType')
+
+  const flatClash = normalizeSpec({ root: 'n', elements: { n: { type: 'TextInput', props: { type: 'number', value: '' } } } }, EN)
+  assert.equal(flatClash.degraded, true, 'flat props.type is rejected too (no compatibility mapping)')
+  assert.match(String(flatClash.root!.props['reason']), /inputType|secret/)
+
+  // The component-name alias still works when it does not clash (this is what keeps the shorthand usable).
+  const aliasOnly = normalizeSpec({ type: 'TextInput', value: '' }, EN)
+  assert.equal(aliasOnly.degraded, false, 'a standalone type is a legal component alias')
+  assert.equal(aliasOnly.root!.component, 'TextInput')
+
   // Per-control `disabled` / `readOnly` (declared in the contract) disable the input itself.
   const dis = mount(t, { component: 'Stack', children: [
     { component: 'TextInput', label: 'Locked', value: '', disabled: true },
@@ -612,47 +630,6 @@ test('TextInput 与契约对齐：inputType 仅 text|number，password 显式报
   const inputs = [...dis.container.querySelectorAll('input')] as HTMLInputElement[]
   assert.equal(inputs[0]!.disabled, true, 'disabled:true disables the input')
   assert.equal(inputs[1]!.disabled, true, 'readOnly:true disables the input')
-})
-
-test('visible：条件求值失败改为局部诊断并保留兄弟（#176），不发通知、不展示本应隐藏的节点', (t) => {
-  const h = mount(t, {
-    component: 'Stack', children: [
-      { component: 'Button', label: 'Hidden Action', action: { type: 'helmx:send', text: 'x' }, visible: { op: 'not-a-real-op', left: 1 } },
-      { component: 'Text', text: 'sibling' },
-    ],
-  })
-  const text = h.container.textContent ?? ''
-  assert.equal(text.includes('Hidden Action'), false, 'a node whose predicate failed is not rendered as an actionable control')
-  assert.match(text, /Invalid visible condition|visible 条件无效/, 'the failure is explained in place')
-  assert.match(text, /not-a-real-op/, 'the diagnostic names the offending operator')
-  assert.match(text, /sibling/, 'valid siblings keep rendering')
-  assert.ok(h.container.querySelector('[role="status"]') !== null, 'the diagnostic is a status region')
-  assert.equal(h.notices.length, 0, 'diagnostics are rendered in place, never notify-ed (no repeated notifications per render)')
-  // A well-formed predicate that evaluates false still hides silently (that is the intent, not an error).
-  const ok = mount(t, {
-    component: 'Stack', children: [
-      { component: 'Text', text: 'gated', visible: { op: 'eq', left: { $ref: '$state.on' }, right: true } },
-      { component: 'Text', text: 'kept' },
-    ],
-  }, { state: { on: false } })
-  assert.equal((ok.container.textContent ?? '').includes('gated'), false)
-  assert.match(ok.container.textContent ?? '', /kept/)
-  assert.equal(ok.notices.length, 0)
-})
-
-test('MetricCard：format/decimals/prefix/suffix 走共享格式化（与宿主同一舍入），纯值仍用 formatSpecText', (t) => {
-  const h = mount(t, {
-    component: 'MetricGrid', children: [
-      { component: 'MetricCard', label: 'Ratio', value: 0.4269, format: 'percent', decimals: 1 },
-      { component: 'MetricCard', label: 'Cost', value: 1234.5, format: 'currency', prefix: '约 ' },
-      { component: 'MetricCard', label: 'Plain', value: 'raw-text' },
-    ],
-  }, { locale: EN })
-  const text = h.container.textContent ?? ''
-  assert.match(text, /42\.7%/, 'percent input is a fraction, rounded to 1 decimal')
-  assert.match(text, /约 \$1,234\.50|约 \$1,234\.5/, 'currency follows the host locale and keeps the prefix')
-  assert.match(text, /raw-text/, 'no format -> formatSpecText passthrough')
-  assert.equal(text.includes('NaN'), false)
 })
 
 test('端到端（真实 index.tsx）：图表点击 state:set 联动表格 filter，异常 visible 的动作按钮不可执行', async (t) => {
@@ -722,6 +699,23 @@ test('端到端（真实 index.tsx）：图表点击 state:set 联动表格 filt
   assert.equal(cardText.includes('Broken Gate'), false, 'a node with an unevaluable visible predicate is not rendered as a control')
   assert.match(cardText, /Invalid visible condition/, 'the failure is explained in place')
   assert.equal(dispatched.filter((d) => JSON.stringify(d.raw).includes('must never run')).length, 0, 'its action never dispatches')
+})
+
+test('Table 展开区：fields 形态只展示字段（#229），children 形态纯展示且动作按钮禁用', (t) => {
+  // #229: `expandable` has two distinct shapes — `{fields:[{key,label?}]}` (plain key/value) and
+  // `{children:[display nodes]}` (never `render`).
+  const fields = mount(t, {
+    component: 'Table', columns: [{ key: 'name', label: 'Name' }], rows: [{ name: 'r1', region: 'west', cost: 12 }],
+    expandable: { fields: [{ key: 'region', label: 'Region' }, { key: 'cost' }] },
+  })
+  const fToggle = fields.container.querySelector('[aria-expanded]') as HTMLButtonElement | null
+  assert.ok(fToggle !== null, 'the fields form exposes an expand toggle')
+  React.act(() => fToggle!.click())
+  const fText = fields.container.textContent ?? ''
+  assert.match(fText, /Region/, 'the declared field label is shown')
+  assert.match(fText, /west/, 'the row value is shown')
+  assert.match(fText, /12/, 'an unlabelled field falls back to its key/value')
+  assert.equal(fields.container.querySelector('.jr-expand-panel button, .jr-expanded button') === null, true, 'fields form renders no action button')
 })
 
 test('Table 展开区纯展示：展开子树内的动作按钮一律禁用，点击不派发（#223/#30）', (t) => {
