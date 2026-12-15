@@ -46,20 +46,20 @@ All form controls accept `bind: "<key>"` to read/write `$state.<key>` (key: `^[A
 - `rowKey?: string` -- field for stable identity (default: `id`, then `key`, then index). Duplicate keys fall back to index with a callout; without a stable key, selection/expansion/action feedback are cleared when the data set changes.
 - `empty?`, `loading?: boolean`, `dense?: boolean`.
 - Sorting: column `sortable: true` or table-level `sortable: true` (all columns); `defaultSort?: { key, order: 'asc'|'desc' }`; header `aria-sort`.
-- Search: `searchable: true` (+ `searchKeys?: string[]`, default all columns; `searchPlaceholder?`) -- instant filter as you type.
+- Search: `searchable: true` (+ `searchKeys?: string[]`, up to 16 keys, default all columns; `searchPlaceholder?`) -- instant filter as you type.
 - Column filters: `filterable: true` columns open a Popover (`number` -> min/max, `date` -> from/to `YYYY-MM-DD`, otherwise enum multi-select of up to 50 distinct values). `filters?: { key, op?: 'eq'|'ne'|'gt'|'gte'|'lt'|'lte'|'in', value }[]` sets initial filters (values may bind `$state`).
 - External linkage: `filter?: { field, value, allValue? }` -- renders only rows with `row[field] === value`; when `value === allValue` (default: `'*'`, `'all'`, or `null`) nothing is filtered. Typical: `{ "field": "region", "value": "{$state.region}", "allValue": "all" }` so a chart click or `Select.bind` drives the table. `onFilterChange?: action` receives `$filter: { search, column, external }` (use `state:set` to write it back; it fires only on real user interaction).
 - Selection: `selectable: true` (+ `selectAllLabel?`) -- header select-all (current page) with indeterminate state and an "Invert selection" header menu item; selection persists across pages by `rowKey`. Controlled: `selectedKeys?: unknown[]` (bind `$state.selected`) and `onSelectionChange?: action` (`$selection: { keys, rows }`).
-- Batch actions: `batchActions: [{ label, icon?, variant?, action }]` -- shown in a `BatchBar` (`N selected`) when at least one row is selected. Scope: `$selection: { keys, rows }` and `$rows` (= selected rows). Example: `{ type: "helmx:send", text: "Analyze these rows: {$selection.rows}" }`.
+- Batch actions: `batchActions: [{ label, icon?, variant?, action }]` (up to 8) -- shown in a `BatchBar` (`N selected`) when at least one row is selected. Scope: `$selection: { keys, rows }` and `$rows` (= selected rows). Example: `{ type: "helmx:send", text: "Analyze these rows: {$selection.rows}" }`.
 - Pagination: `pagination?: { pageSize, pageSizeOptions?, showTotal? }` or `pagination: true` (pageSize 10). Without pagination, more than 500 rows renders an explicit callout and the first 500 rows only (never a silent cut).
 - Summary rows: `summary?: [{ key, agg: 'sum'|'avg'|'count'|'min'|'max', label?, format? }]` (tfoot; `format` inherits the column).
 - Cells: `format?` (see Formats) + `decimals?`; `badge?: true | { toneMap: { [value]: neutral|accent|ok|warn|err } }` (status badge; `true` infers ok/err/warn/pending semantics); `progress?: { max?, tone? }` (inline progress bar for numeric columns); `monospace?: true`; `align?` (numbers/dates default right-aligned with `tabular-nums`).
-- Row expansion: `expandable?: { render?: [{ key, label }] | NormalizedSpecNode[] }` -- `[{key,label}]` renders nested fields as a KeyValueList; spec nodes render via the normal tree with `$row` in scope. Toggle button exposes `aria-expanded` and `Enter`/`Space`.
+- Row expansion: `expandable?: { render?: [{ key, label }] | NormalizedSpecNode[] }` -- `[{key,label}]` (up to 24 fields) renders nested row paths as a KeyValueList; spec nodes render via the normal tree with `$row` in scope (display nodes only, no actions, counted against the card node budget). Toggle button exposes `aria-expanded` and `Enter`/`Space`.
 - Export: `exportable?: boolean | ('csv'|'json'|'markdown')[]` (default csv+json+markdown) -- copies the **filtered and sorted** rows (all pages) via the shared copy menu; CSV neutralizes formula cells.
 - `rowActions?: [{ label, tone?: primary|danger, confirm?, action }]` -- per-row buttons (`xs`); `{$row.<field>}` is available inside `action`. Disabled in read-only previews.
 - `title?`.
 
-Limits: `MAX_TABLE_ROWS = 500`, `MAX_TABLE_COLUMNS = 32`, `MAX_FILTER_ENUM_VALUES = 50`, `DEFAULT_PAGE_SIZE = 10`, `MAX_PAGE_SIZE = 200`, `MAX_CELL_CHARS = 2000`.
+Limits (from `table-model.ts`, shared with the validator): `MAX_TABLE_ROWS = 500`, `MAX_TABLE_COLUMNS = 32`, `MAX_FILTER_ENUM_VALUES = 50`, `MAX_SEARCH_KEYS = 16`, `MAX_EXPAND_FIELDS = 24`, `MAX_BATCH_ACTIONS = 8`, `DEFAULT_PAGE_SIZE = 10`, `MAX_PAGE_SIZE = 200`.
 
 ## Charts (7)
 

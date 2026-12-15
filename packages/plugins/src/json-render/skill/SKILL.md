@@ -24,7 +24,7 @@ Both shapes accept these optional top-level keys next to the root component:
 - `"data": { ... }` -- the immutable snapshot the card was emitted with (query results, lists, metrics). Exposed as `$data`.
 - `"state": { ... }` -- initial mutable card state (filter, selected tab, toggles). Exposed as `$state`; controls with `bind: "<key>"` read and write it.
 - `"result": { ... }` -- initial values for `$result`, the slot a refresh action writes into. Seed it with the same shape the refresh returns so the card shows the snapshot first and the refreshed result later.
-- `"refresh": { "type": "helmx:action", "pluginId", "actionId", "input", "resultKey" }` -- declares the card toolbar's refresh button. Without it there is no refresh and nothing ever refreshes on its own.
+- `"refresh": { "type": "helmx:action", "pluginId", "actionId", "input", "resultKey" }` -- declares the card toolbar's refresh button (strictly one `helmx:action` with `resultKey`; no `helmx:send`, no array). Without it there is no refresh and nothing ever refreshes on its own.
 
 Chat `ui` blocks are standalone specs with no owning plugin: they cannot subscribe to plugin docs and get no composer/screen control functions injected.
 
@@ -54,8 +54,9 @@ Expression syntax: `{$data.path.to.value}`, `{$data["dashed-key"][0]}`, or JSON 
 
 `builtin:json-render.validate_spec` runs the same validator the Web renderer uses (no side effects):
 
-- Agent: `run_action({ actionId: "builtin:json-render.validate_spec", input: { spec: <object or JSON string> } })`
-- Terminal: `helmx json-render validate --input '{"spec":{...}}'` or `--spec-file <path>`
+- Agent: `run_action({ actionId: "builtin:json-render.validate_spec", input: { spec: <object> } })` or `input: { specJson: "<raw JSON text>" }` (exactly one of the two; parse errors come back as issues, not failures).
+- Terminal: the action maps to a dynamic CLI command (`helmx actions list --json` shows the exact path and flags, `helmx <group> <command> --help` the full options); pass `--input '{"spec":{...}}'` or the raw-JSON flag.
+- The result is `{ ok, issues: [{ path, code, message, severity }], stats, limits, components, actionTypes }`. `ok: true` means no `error`-level issues; warnings keep rendering but should still be fixed before replying.
 
 Run it for any spec with more than a few nodes, with tables/charts, or with `bind`/`state`/`resultKey`. Fix every issue before replying; `ok: false` means the Web will show a degraded callout instead of the card.
 
