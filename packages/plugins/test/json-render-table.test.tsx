@@ -387,6 +387,20 @@ test('行展开：字段列表 / 嵌套字段推断 / 子树 $row 求值渲染�
   assert.ok(textNode !== undefined)
   assert.equal(textNode.props['text'], 'row node-a / 1', '展开子树以 $row 预求值')
 
+  // 展开子树仅展示：交给 renderChildren 的节点已剥离动作类属性（按钮按无 action 渲染为禁用，不进入任何派发）
+  rendered.length = 0
+  root.render({ component: 'Table', rowKey: 'id', rows, columns, expandable: { children: [
+    { component: 'Button', label: 'Go', action: { type: 'helmx:send', text: 'x' } },
+    { component: 'ActionBar', actions: [{ label: 'Also', action: { type: 'helmx:send', text: 'y' } }] },
+  ] } }, ctx)
+  click(container.querySelector('tbody button[aria-expanded]')!)
+  const buttonNode = rendered.find((n) => n.component === 'Button')
+  const barNode = rendered.find((n) => n.component === 'ActionBar')
+  assert.ok(buttonNode !== undefined && barNode !== undefined)
+  assert.equal('action' in buttonNode.props, false, 'Button 的 action 被剥离')
+  assert.equal('actions' in barNode.props, false, 'ActionBar 的 actions 被剥离')
+  assert.equal(buttonNode.props['label'], 'Go', '展示属性保留')
+
   root.render({ component: 'Table', rowKey: 'id', rows, columns: [{ key: 'name' }], expandable: true }, ctx)
   click(container.querySelector('tbody button[aria-expanded]')!)
   assert.equal(container.querySelector('.kv-grid')?.textContent?.includes('status'), true, '未列出字段推断为剩余列')

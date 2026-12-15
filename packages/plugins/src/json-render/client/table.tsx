@@ -246,11 +246,13 @@ function TableCell({ column, row, locale }: { column: ColumnSpec; row: Row; loca
 }
 
 /** Pre-evaluate a display-only subtree against the row scope so `{$row.x}` bindings resolve even though `renderChildren` uses the card scope. */
+/** Props that dispatch actions; expanded-row subtrees are display-only, so these are stripped (controls render disabled). */
 const ACTION_LIKE_PROPS = new Set(['action', 'actions', 'rowActions', 'onSelect', 'onClick', 'onChange', 'submitAction'])
 
+/** Pre-evaluate a display-only subtree against the row scope (`{$row.x}` resolves although `renderChildren` uses the card scope) and drop action props. */
 function evalDisplayTree(node: NormalizedSpecNode, scope: EvalScope): NormalizedSpecNode {
   const props: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(node.props)) props[k] = ACTION_LIKE_PROPS.has(k) ? v : evaluateSpecValue(v, scope)
+  for (const [k, v] of Object.entries(node.props)) if (!ACTION_LIKE_PROPS.has(k)) props[k] = evaluateSpecValue(v, scope)
   return { component: node.component, props, children: node.children.map((child) => evalDisplayTree(child, scope)) }
 }
 
@@ -355,7 +357,6 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   })
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [filterColumnKey, setFilterColumnKey] = useState<string | null>(null)
-  const filterPanelId = `${tableId}-filter`
 
   // Reset transient per-dataset state when rows identity changes (no stable keys → drop everything index-bound).
   const datasetRef = useRef<{ rows: unknown; keys: string; duplicate: boolean }>({ rows: rawRows, keys: keys.join('\u0000'), duplicate })
@@ -559,7 +560,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
                 {rowActions.length > 0 && <th scope="col" className="jr-table-actions-col">{tc(copyCtx, 'actions')}</th>}
               </tr>
               {filterColumnKey !== null && columns.some((c) => c.key === filterColumnKey) && (
-                <tr className="jr-filter-row" id={filterPanelId}>
+                <tr className="jr-filter-row">
                   <th scope="col" colSpan={colSpan}>
                     <FilterPanel
                       key={filterColumnKey}
