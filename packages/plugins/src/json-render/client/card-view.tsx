@@ -104,8 +104,10 @@ export function JsonCardView({
     }, SUCCEED_CONFIRM_MS))
   }, [])
 
-  const fail = useCallback((key: string, raw: unknown, actionScope: EvalScope, message: string): void => {
-    lastFailedRef.current.set(key, { raw, scope: actionScope })
+  /** Records a failure for inline display. Secret-bearing scopes are never kept for generic retry (#73). */
+  const fail = useCallback((key: string, raw: unknown, actionScope: EvalScope, message: string, retainForRetry: boolean): void => {
+    if (retainForRetry) lastFailedRef.current.set(key, { raw, scope: actionScope })
+    else lastFailedRef.current.delete(key)
     if (!mountedRef.current) return
     setStatusMap((prev) => setStatus(prev, key, { pending: false, succeeded: false, error: message }))
   }, [])
@@ -136,7 +138,17 @@ export function JsonCardView({
       ctx.notify(text, 'warning')
       return { ok: false, error: text }
     }
-    const secret = carriesSecret || ((resolved.kind === 'action' || resolved.kind === 'send') && resolved.secret === true)
+    const secret = carriesSecret || resolved.secret === true
+    // #38 / #73: a secret value may only travel as the input of a `helmx:action` (server-side schema + secret
+    // stash). Any other directive would copy it into the conversation / state / a file where no redaction can
+    // retract it, so those are refused outright rather than merely masked.
+    if (secret && resolved.kind !== 'action') {
+      const text = jrTr(live.locale,
+        `Refused: a secret value can only be submitted through helmx:action (got ${resolved.kind === 'send' ? 'helmx:send' : resolved.kind})`,
+        `已拒绝：secret 值只能经 helmx:action 提交（当前为 ${resolved.kind === 'send' ? 'helmx:send' : resolved.kind}）`)
+      ctx.notify(text, 'warning')
+      return { ok: false, error: text }
+    }
 
     inflightRef.current.add(pendingKey)
     const seq = gateRef.current.issue()
@@ -205,7 +217,8 @@ export function JsonCardView({
           : jrTr(current.locale, `Sent to conversation #${resolved.conversationId}`, `已发送到会话 #${resolved.conversationId}`), 'info')
       }
     } else if (!outcome.ok && outcome.error !== 'inflight') {
-      fail(pendingKey, raw, actionScope, outcome.error)
+      // A secret scope must not sit in the retry map: the user re-submits from the control's current value.
+      fail(pendingKey, raw, actionScope, outcome.error, !secret)
     }
     return outcome
   }, [ctx, initialStateMap, markSucceeded, fail, t])
@@ -216,7 +229,8 @@ export function JsonCardView({
 
   const retryAction = useCallback((pendingKey: string): void => {
     const last = lastFailedRef.current.get(pendingKey)
-    if (last === undefined) return
+    // Defensive: never replay a scope that carries a secret (such entries are not stored; this guards the invariant).
+    if (last === undefined || last.scope['$secret'] === true) return
     void dispatch(last.raw, last.scope, pendingKey)
   }, [dispatch])
 
