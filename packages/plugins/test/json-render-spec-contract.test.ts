@@ -405,9 +405,13 @@ test('枚举/作用域/状态键/导出格式单一真源：spec-contract 仅再
   assert.equal(SPEC_LIMITS.maxExprDepth, dataContract.MAX_EXPR_DEPTH)
   assert.equal(SPEC_LIMITS.maxExportBytes, dataContract.MAX_EXPORT_BYTES)
   assert.equal(SPEC_LIMITS.maxAggregateRows, dataContract.MAX_AGGREGATE_ROWS)
-  // data-contract 零依赖（服务端可 import）
-  const src = readFileSync(resolve(here, '../src/json-render/data-contract.ts'), 'utf8')
-  assert.doesNotMatch(src, /^import\s/m)
+  // data-contract 真源在插件根（服务端可 import，零依赖）；client/data-contract.ts 仅是再导出垫片，
+  // 使源码布局（.ts）与 dist 布局（tsc 只产 .js）都能解析同一个文件。
+  const rootSrc = readFileSync(resolve(here, '../src/json-render/data-contract.ts'), 'utf8')
+  assert.doesNotMatch(rootSrc, /^import\s/m)
+  const shim = readFileSync(resolve(here, '../src/json-render/client/data-contract.ts'), 'utf8')
+  assert.match(shim, /^export \* from '\.\.\/data-contract\.js'/m)
+  assert.equal(shim.includes('SPEC_VALUE_FORMATS'), false, 'shim must not duplicate contract constants')
 })
 
 test('@data 表达式形态：visible 条件对象、MetricCard 计算对象、data:export.columns 结构校验', () => {

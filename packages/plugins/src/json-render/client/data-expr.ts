@@ -12,7 +12,7 @@
 import {
   ARITH_OPS, COMPARE_OPS, MAX_AGGREGATE_ROWS, MAX_EXPR_DEPTH, MAX_EXPR_NODES,
   isAggregateOp, isArithOp, isCompareOp, type AggregateOp, type ArithOp, type CompareOp,
-} from '../data-contract.ts'
+} from './data-contract.ts'
 import { type EvalScope, evaluateSpecValue } from './evaluator.ts'
 
 // Limits and enums are re-exported for callers that already import everything from here (single source: data-contract.ts).
