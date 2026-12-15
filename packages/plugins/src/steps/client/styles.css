@@ -1,32 +1,9 @@
-/* builtin:steps plugin-specific styles (.steps-* prefix; primitives & DockTray tokens inherited from host). */
-
-.steps-tray-row:has(.helmx-status-light-done) .steps-tray-row-title {
-  color: var(--fg-secondary);
-}
-
-.steps-tray-row:has(.helmx-status-light-idle) .steps-tray-row-title {
-  color: var(--fg-muted);
-  text-decoration: line-through;
-}
-
-.steps-tray-row:has(.helmx-status-light-failed) .steps-tray-row-title {
-  color: var(--err);
-}
-
-.steps-tray-row-tag {
-  height: 18px;
-  line-height: 16px;
-  padding: 0 5px;
-  font-size: 10.5px;
-  flex-shrink: 0;
-}
-
-.steps-tray-dismiss-btn {
-  color: var(--fg-muted);
-}
-
+/* builtin:steps plugin-specific styles (.steps-* prefix). */
+.steps-tray-row:has(.helmx-status-light-done) .steps-tray-row-title { color: var(--fg-secondary); }
+.steps-tray-row:has(.helmx-status-light-idle) .steps-tray-row-title { color: var(--fg-muted); text-decoration: line-through; }
+.steps-tray-row:has(.helmx-status-light-failed) .steps-tray-row-title { color: var(--err); }
+.steps-tray-row-tag { height: 18px; line-height: 16px; padding: 0 5px; font-size: 10.5px; flex-shrink: 0; }
+.steps-tray-dismiss-btn { color: var(--fg-muted); }
 @media (hover: hover) {
-  .steps-tray-dismiss-btn:hover:not(:disabled) {
-    color: var(--fg);
-  }
+  .steps-tray-dismiss-btn:hover:not(:disabled) { color: var(--fg); }
 }

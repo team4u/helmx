@@ -1,16 +1,5 @@
 /**
- * builtin:worktree: the managed Git worktree backend plugin (default-enabled, zero static dep on workflow).
- *
- * Responsibilities:
- * - WorktreeAllocator / WorktreeStore / durable leases / ManagedWorktreeHold / agentId bindings
- *   persisted per-entry via `ctx.kv` (`worktrees`, `leases`, `agent-bindings`);
- * - agent_spawn around hook (priority 200) for allocation / resume / reattach;
- * - `worktree_attach_current` / `worktree_detach_current` model tools + `worktrees attach|detach` CLI: the current
- *   conversation takes a managed worktree itself (its `(nodeId, cwd)` switches in place; no child conversation),
- *   so workspace isolation never forces delegation;
- * - cleanup_worktree model tool + worktrees CLI family + internal acquire/release actions;
- * - reconcileAfter: [WORKFLOW_PLUGIN_ID] soft ordering for post-restart native lease cleanup.
- * Read-only change inspection UI is provided by `builtin:changes`; worktree mutations stay agent/CLI only.
+ * builtin:worktree: managed Git worktree backend plugin (default-enabled, zero static dep on workflow).
  */
 import {
   FORK_CWD_RESOLVER_CAPABILITY_ID,
@@ -20,20 +9,11 @@ import {
   type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset } from './asset-paths.js'
-import {
-  IDLE_PATH_RELEASE_CAPABILITY_ID,
-  WORKFLOW_PLUGIN_ID,
-  WORKTREE_PLUGIN_ID,
-  type IdlePathReleaseCapability,
-} from './contracts.js'
+import { IDLE_PATH_RELEASE_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID, type IdlePathReleaseCapability } from './contracts.js'
 import { asDeletedConversationId, getConversationOrUndefined } from './shared-helpers.js'
 import { WorktreeIsolation } from './worktree/isolation.js'
 import { registerWorktreeActions } from './worktree/actions.js'
-import {
-  resolveWorktreeContextSection,
-  WORKTREE_CONTEXT_SECTION_ID,
-  worktreeContextSectionText,
-} from './worktree/worktree-context.js'
+import { resolveWorktreeContextSection, WORKTREE_CONTEXT_SECTION_ID, worktreeContextSectionText } from './worktree/worktree-context.js'
 import {
   AGENT_BINDINGS_KV_NAMESPACE,
   LEASES_KV_NAMESPACE,
@@ -46,15 +26,6 @@ import {
 export const WORKTREE_SKILL_ID = 'worktree' as const
 export { WORKTREE_PLUGIN_ID }
 
-function readWorktreeSkillAsset() {
-  return loadManagedSkillAsset({
-    pluginId: WORKTREE_PLUGIN_ID,
-    skillId: WORKTREE_SKILL_ID,
-    relativeDir: 'worktree/skill',
-    missingErrorCode: 'worktree_skill_missing',
-  })
-}
-
 export function createWorktreePlugin(): PluginDefinition {
   return {
     id: WORKTREE_PLUGIN_ID,
@@ -66,12 +37,6 @@ export function createWorktreePlugin(): PluginDefinition {
     icon: 'git-branch',
     version: '0.1.0',
     definePlugin(ctx) {
-      const worktreeKv = {
-        worktrees: ctx.kv<ManagedWorktreeRecord>(WORKTREES_KV_NAMESPACE),
-        leases: ctx.kv<WorktreeLeaseRecord>(LEASES_KV_NAMESPACE),
-        agentBindings: ctx.kv<WorktreeAgentBinding>(AGENT_BINDINGS_KV_NAMESPACE),
-      }
-
       const isolation = new WorktreeIsolation({
         host: {
           resolveSpawnTarget: (input) => ctx.host.resolveSpawnTarget(input),
@@ -81,8 +46,8 @@ export function createWorktreePlugin(): PluginDefinition {
           listActiveSpawnExecutions: () => ctx.host.listActiveSpawnExecutions(),
           redact: (text) => ctx.host.redact(text),
           getConversation: (id) => {
-            const conv = ctx.host.getConversation(id)
-            return { cwd: conv.cwd, nodeId: conv.nodeId, status: conv.status, profileId: conv.profileId }
+            const { cwd, nodeId, status, profileId } = ctx.host.getConversation(id)
+            return { cwd, nodeId, status, profileId }
           },
           isNodeOnline: (nodeId) => ctx.host.nodeIpc.isOnline(nodeId),
           getProfile: (profileId) => ctx.host.profiles.get(profileId),
@@ -90,97 +55,61 @@ export function createWorktreePlugin(): PluginDefinition {
           releaseIdleHolders: async (input) => {
             if (typeof ctx.consume !== 'function') return
             for (const entry of ctx.consume<IdlePathReleaseCapability>(IDLE_PATH_RELEASE_CAPABILITY_ID)) {
-              if (typeof entry.impl?.releaseIdleHolders !== 'function') continue
-              await entry.impl.releaseIdleHolders(input)
+              if (typeof entry.impl?.releaseIdleHolders === 'function') await entry.impl.releaseIdleHolders(input)
             }
           },
-          get isClosing() {
-            return ctx.host.isClosing
-          },
+          get isClosing() { return ctx.host.isClosing },
         },
-        kv: worktreeKv,
+        kv: {
+          worktrees: ctx.kv<ManagedWorktreeRecord>(WORKTREES_KV_NAMESPACE),
+          leases: ctx.kv<WorktreeLeaseRecord>(LEASES_KV_NAMESPACE),
+          agentBindings: ctx.kv<WorktreeAgentBinding>(AGENT_BINDINGS_KV_NAMESPACE),
+        },
       })
 
-      ctx.hook.onAgentSpawn(async (request, next) => {
-        await isolation.aroundSpawn(request, next)
-      }, { priority: 200 })
+      const activeFor = (conversationId: number, nodeId: string, cwd: string) =>
+        isolation.allocator.findActive({ conversationId }) ?? isolation.allocator.findActiveByLocation(nodeId, cwd)
 
+      ctx.hook.onAgentSpawn(async (request, next) => { await isolation.aroundSpawn(request, next) }, { priority: 200 })
       ctx.hook.onBeforeTurn((turn) => {
-        // 单轨注入：所有活跃工作树（agent_spawn / acquire_worktree / worktree_attach_current / (nodeId, cwd)）统一在 before_turn 注入，清理后自动撤除。
-        // cleanup_worktree / attach / detach 保持会话工具面稳定（不随全局 worktree 活跃数动态剥离，避免触发前缀缓存重建）。
-        const activeRecord =
-          isolation.allocator.findActive({ conversationId: turn.conversation.id }) ??
-          isolation.allocator.findActiveByLocation(turn.conversation.nodeId ?? 'local', turn.conversation.cwd)
-        const contextSection = resolveWorktreeContextSection(activeRecord)
-        const sections = turn.sections.filter((section) => section.id !== WORKTREE_CONTEXT_SECTION_ID)
+        const contextSection = resolveWorktreeContextSection(activeFor(turn.conversation.id, turn.conversation.nodeId ?? 'local', turn.conversation.cwd))
+        const sections = turn.sections.filter((s) => s.id !== WORKTREE_CONTEXT_SECTION_ID)
         if (contextSection !== undefined) sections.push(contextSection)
-        const sectionsChanged = sections.length !== turn.sections.length || sections.some((section, i) => {
-          const previous = turn.sections[i]
-          return previous?.id !== section.id || previous.text !== section.text
-        })
-        if (!sectionsChanged) return
-        return {
-          action: 'transform',
-          value: {
-            ...turn,
-            sections,
-          },
-        }
+        const changed = sections.length !== turn.sections.length || sections.some((s, i) => turn.sections[i]?.id !== s.id || turn.sections[i]?.text !== s.text)
+        return changed ? { action: 'transform', value: { ...turn, sections } } : undefined
       })
-
       ctx.host.onEvent('conversation.deleted', (event) => {
-        const candidate = asDeletedConversationId(event)
-        if (candidate !== undefined) {
-          isolation.pruneConversation(candidate)
-        }
+        const id = asDeletedConversationId(event)
+        if (id !== undefined) isolation.pruneConversation(id)
       })
 
       ctx.service({
         id: 'worktree',
         reconcileAfter: [WORKFLOW_PLUGIN_ID],
         async start() {
-          await ctx.host.skills.ensureSkill(readWorktreeSkillAsset())
+          await ctx.host.skills.ensureSkill(loadManagedSkillAsset({ pluginId: WORKTREE_PLUGIN_ID, skillId: WORKTREE_SKILL_ID, relativeDir: 'worktree/skill', missingErrorCode: 'worktree_skill_missing' }))
         },
         async reconcile() {
           await isolation.reconcileStoppedNativeLeases()
           await isolation.reconcileDeletedConversations((id) => getConversationOrUndefined(ctx.host, id) !== undefined)
         },
-        async stop() {
-          await isolation.flush()
-        },
-        inUse() {
-          return isolation.allocator
+        stop: () => isolation.flush(),
+        inUse: () =>
+          isolation.allocator
             .list()
             .filter((r) => r.status === 'active' && r.hold !== undefined)
-            .map((r) => ({
-              kind: 'worktree_hold',
-              id: r.id,
-              label: `worktree "${ctx.host.redact(r.path)}" held by ${r.hold!.pluginId} (${ctx.host.redact(r.hold!.label)})`,
-            }))
-        },
+            .map((r) => ({ kind: 'worktree_hold', id: r.id, label: `worktree "${ctx.host.redact(r.path)}" held by ${r.hold!.pluginId} (${ctx.host.redact(r.hold!.label)})` })),
       })
 
       ctx.provide<ForkCwdResolverCapability>(FORK_CWD_RESOLVER_CAPABILITY_ID, {
-        resolveForkCwd({ nodeId, cwd }) {
-          const record = isolation.allocator.findByLocation(nodeId, cwd)
-          const repoRoot = record?.repoRoot?.trim()
-          return repoRoot !== undefined && repoRoot !== '' ? repoRoot : undefined
-        },
+        resolveForkCwd: ({ nodeId, cwd }) => isolation.allocator.findByLocation(nodeId, cwd)?.repoRoot?.trim() || undefined,
       })
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
-        buildContext(input) {
-          const activeRecord =
-            isolation.allocator.findActive({ conversationId: input.conversation.id }) ??
-            isolation.allocator.findActiveByLocation(input.nodeId, input.cwd)
-          if (activeRecord?.status !== 'active') return []
-          return [
-            {
-              id: 'worktree.context',
-              scope: 'session_open',
-              priority: 60,
-              text: worktreeContextSectionText(activeRecord),
-            },
-          ]
+        buildContext: (input) => {
+          const active = activeFor(input.conversation.id, input.nodeId, input.cwd)
+          return active?.status === 'active'
+            ? [{ id: 'worktree.context', scope: 'session_open', priority: 60, text: worktreeContextSectionText(active) }]
+            : []
         },
       })
 

@@ -1,7 +1,4 @@
-/**
- * Browser-safe DTO types shared across git-diff probes, `builtin:worktree`,
- * `builtin:changes`, and plugin client UIs. Zero Node/SDK imports.
- */
+/** Browser-safe DTO types shared across git-diff probes, `builtin:worktree`, `builtin:changes`, and plugin client UIs. */
 import type { Infer } from '@helmx/protocol/browser'
 import type {
   GIT_DIFF_COMMIT_ENTRY_SCHEMA,
@@ -12,9 +9,7 @@ import type {
 } from './git-diff-schemas.js'
 
 export type GitDiffFileStatus = 'M' | 'A' | 'D' | 'R' | 'C' | 'U'
-
 export type WorktreeDiffScope = 'all' | 'committed' | 'uncommitted'
-
 export type WorkspaceDiffScope = 'working' | 'unpushed' | 'commit' | 'since'
 
 export type GitDiffFileEntry = Infer<typeof GIT_DIFF_FILE_ENTRY_SCHEMA>
@@ -33,13 +28,7 @@ export type GitDiffFileResult =
       deletions: number
       hunks: GitDiffHunk[]
     }
-  | {
-      kind: 'binary'
-      filePath: string
-      oldPath?: string
-      status: GitDiffFileStatus
-      size?: number
-    }
+  | { kind: 'binary'; filePath: string; oldPath?: string; status: GitDiffFileStatus; size?: number }
   | {
       kind: 'too_large'
       filePath: string
@@ -50,23 +39,11 @@ export type GitDiffFileResult =
       deletions: number
       size?: number
     }
-  | {
-      kind: 'special_file'
-      filePath: string
-      fileKind: string
-    }
-  | {
-      kind: 'unchanged' | 'absent'
-      filePath: string
-    }
+  | { kind: 'special_file'; filePath: string; fileKind: string }
+  | { kind: 'unchanged' | 'absent'; filePath: string }
 
 export type WorkspaceInspectResult =
-  | {
-      isGitRepo: false
-      nodeId: string
-      cwd: string
-      nonGitReason: 'not_a_git_repo' | 'bare_repository'
-    }
+  | { isGitRepo: false; nodeId: string; cwd: string; nonGitReason: 'not_a_git_repo' | 'bare_repository' }
   | {
       isGitRepo: true
       nodeId: string

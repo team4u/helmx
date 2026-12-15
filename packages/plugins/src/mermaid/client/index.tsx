@@ -10,11 +10,10 @@ import './styles.css'
 type ModalComponent = ComponentType<{ code: string; svg: string | null; onClose: () => void }>
 
 let cachedModal: ModalComponent | null = null
-const CACHE_LIMIT = 200
 const svgCache = new Map<string, string>()
 
 function cacheSvg(key: string, svg: string): void {
-  if (svgCache.size >= CACHE_LIMIT) {
+  if (svgCache.size >= 200) {
     const oldest = svgCache.keys().next().value
     if (oldest !== undefined) svgCache.delete(oldest)
   }
@@ -37,9 +36,7 @@ function LazyMermaidPreviewModal({ code, svg, onClose }: { code: string; svg: st
         cachedModal = mod.MermaidPreviewModal as ModalComponent
         setModal(() => cachedModal)
       })
-      .catch((err: unknown) => {
-        if (active) setLoadError(err instanceof Error ? err.message : String(err))
-      })
+      .catch((err: unknown) => { if (active) setLoadError(err instanceof Error ? err.message : String(err)) })
     return () => { active = false }
   }, [Modal, attempt])
 
@@ -50,9 +47,7 @@ function LazyMermaidPreviewModal({ code, svg, onClose }: { code: string; svg: st
         <div className="mermaid-error-body flex-col gap-2">
           <span className="selectable">{loadError}</span>
           <div className="flex-row-md">
-            <Button variant="secondary" size="sm" icon="refresh-cw" onClick={() => setAttempt((n) => n + 1)}>
-              {t(C.retry)}
-            </Button>
+            <Button variant="secondary" size="sm" icon="refresh-cw" onClick={() => setAttempt((n) => n + 1)}>{t(C.retry)}</Button>
           </div>
         </div>
       </Callout>
@@ -100,17 +95,11 @@ export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBl
           setSvg(rendered)
           setError(null)
         } catch (err) {
-          if (!isStale()) {
-            setError(err instanceof Error ? err.message : String(err))
-            setSvg(null)
-          }
+          if (!isStale()) { setError(err instanceof Error ? err.message : String(err)); setSvg(null) }
         }
       })()
     }, codeChanged ? 250 : 0)
-    return () => {
-      aliveRef.current = false
-      clearTimeout(timer)
-    }
+    return () => { aliveRef.current = false; clearTimeout(timer) }
   }, [code, theme, retryCount])
 
   const diagramBody = (
@@ -137,38 +126,30 @@ export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBl
       )}
     </div>
   )
+  const modal = zoomOpen && <LazyMermaidPreviewModal code={code} svg={svg} onClose={() => setZoomOpen(false)} />
 
   if (chrome === 'embedded') {
     return (
       <div className="mermaid-embedded">
         <div className="mermaid-embedded-actions">
-          <IconButton
-            variant="secondary"
-            size="xs"
-            icon="maximize"
-            label={t(C.zoomIn)}
-            onClick={() => setZoomOpen(true)}
-          />
+          <IconButton variant="secondary" size="xs" icon="maximize" label={t(C.zoomIn)} onClick={() => setZoomOpen(true)} />
         </div>
         {diagramBody}
-        {zoomOpen && <LazyMermaidPreviewModal code={code} svg={svg} onClose={() => setZoomOpen(false)} />}
+        {modal}
       </div>
     )
   }
-
   return (
     <div className="code-block-wrap">
       <div className="code-block-header">
         <span>mermaid</span>
         <span className="code-block-header-actions">
-          <Button variant="ghost" size="sm" icon="maximize" onClick={() => setZoomOpen(true)} title={t(C.zoomIn)}>
-            {t(C.zoomIn)}
-          </Button>
+          <Button variant="ghost" size="sm" icon="maximize" onClick={() => setZoomOpen(true)} title={t(C.zoomIn)}>{t(C.zoomIn)}</Button>
           <CopyButton text={code} label={t(C.copySource)} />
         </span>
       </div>
       {diagramBody}
-      {zoomOpen && <LazyMermaidPreviewModal code={code} svg={svg} onClose={() => setZoomOpen(false)} />}
+      {modal}
     </div>
   )
 }

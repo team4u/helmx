@@ -1,11 +1,7 @@
 /** builtin:token-speed: real-time decoding speed (tok/s) read-only composer status plugin. */
 import { COMPOSER_STATUS_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
-import {
-  asConversationEntryEvent,
-  asDeletedConversationId,
-  ignoreConversationNotFound,
-} from './shared-helpers.js'
+import { asConversationEntryEvent, asDeletedConversationId, ignoreConversationNotFound } from './shared-helpers.js'
 import {
   CONTEXT_INVALIDATION_ENTRY_KINDS,
   DEFAULT_SLIDING_WINDOW_MS,
@@ -59,7 +55,15 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
       const nowOf = (v: number): number => (Number.isFinite(v) && v >= 0 ? v : clock())
       const windowMsOf = (): number => {
         const raw = (ctx.getConfig() as { slidingWindowMs?: unknown }).slidingWindowMs
-        return typeof raw === 'number' && Number.isFinite(raw) ? Math.min(MAX_SLIDING_WINDOW_MS, Math.max(MIN_SLIDING_WINDOW_MS, Math.round(raw))) : DEFAULT_SLIDING_WINDOW_MS
+        return typeof raw === 'number' && Number.isFinite(raw)
+          ? Math.min(MAX_SLIDING_WINDOW_MS, Math.max(MIN_SLIDING_WINDOW_MS, Math.round(raw)))
+          : DEFAULT_SLIDING_WINDOW_MS
+      }
+      const syncWindow = (s: ConvState, w: number): boolean => {
+        if (s.windowMs === w) return false
+        s.windowMs = w
+        s.tracker.setWindowMs(w)
+        return true
       }
       const stateOf = (id: number): ConvState => {
         const w = windowMsOf()
@@ -67,33 +71,19 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
         if (!s) {
           s = { tracker: new ConversationTokenSpeedTracker({ windowMs: w, minSpanMs: MIN_SLIDING_WINDOW_MS }), windowMs: w }
           states.set(id, s)
-        } else if (s.windowMs !== w) {
-          s.windowMs = w
-          s.tracker.setWindowMs(w)
-        }
+        } else syncWindow(s, w)
         return s
       }
-      ctx.host.onEvent('plugin.changed', () => {
-        if (!active) return
-        const w = windowMsOf()
-        for (const [id, s] of states) {
-          if (s.windowMs !== w) {
-            s.windowMs = w
-            s.tracker.setWindowMs(w)
-            const refStatus = s.pending ?? s.lastPublished
-            if (refStatus) {
-              const status = s.tracker.liveStatus(refStatus.updatedAt)
-              if (status) publish(id, status, true, refStatus.updatedAt)
-            }
-          }
-        }
-      })
-      const cancelTimer = (s: ConvState): void => { if (s.timer !== undefined) clearTimeout(s.timer); s.timer = undefined; s.pending = undefined }
-      const writeSpeedDoc = (id: number, value: TokenSpeedStatus | null): boolean =>
-        ignoreConversationNotFound(() => {
-          speedDoc.set(id, value)
-          return true
-        }) ?? false
+      const cancelTimer = (s: ConvState): void => {
+        if (s.timer !== undefined) clearTimeout(s.timer)
+        s.timer = undefined
+        s.pending = undefined
+      }
+      const commitDoc = (id: number, s: ConvState | undefined, value: TokenSpeedStatus | null, now: number): void => {
+        if (s) { s.lastWriteAt = now; s.lastPublished = value }
+        const ok = ignoreConversationNotFound(() => { speedDoc.set(id, value); return true }) ?? false
+        if (!ok && s && states.get(id) === s) states.delete(id)
+      }
 
       const publish = (id: number, status: TokenSpeedStatus | null, force: boolean, now: number): void => {
         const s = states.get(id)
@@ -112,25 +102,15 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
               const pending = s.pending
               s.pending = undefined
               if (!active || pending === undefined || states.get(id) !== s) return
-              s.lastWriteAt = nowOf(clock())
-              s.lastPublished = pending
-              if (!writeSpeedDoc(id, pending) && states.get(id) === s) {
-                states.delete(id)
-              }
+              commitDoc(id, s, pending, nowOf(clock()))
             }, throttleMs)
             timer.unref?.()
             s.timer = timer
           }
           return
         }
-        if (s) {
-          cancelTimer(s)
-          s.lastWriteAt = now
-          s.lastPublished = status
-        }
-        if (!writeSpeedDoc(id, status) && s && states.get(id) === s) {
-          states.delete(id)
-        }
+        if (s) cancelTimer(s)
+        commitDoc(id, s, status, now)
       }
 
       const clearConversation = (id: number): void => {
@@ -138,6 +118,17 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
         if (s) { cancelTimer(s); states.delete(id) }
         ignoreConversationNotFound(() => { speedDoc.delete(id) })
       }
+
+      ctx.host.onEvent('plugin.changed', () => {
+        if (!active) return
+        const w = windowMsOf()
+        for (const [id, s] of states) {
+          if (!syncWindow(s, w)) continue
+          const ref = s.pending ?? s.lastPublished
+          const status = ref ? s.tracker.liveStatus(ref.updatedAt) : undefined
+          if (ref && status) publish(id, status, true, ref.updatedAt)
+        }
+      })
 
       ctx.host.onEvent('conversation.stream', (raw) => {
         if (!active) return
@@ -147,9 +138,8 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
         const s = stateOf(ev.conversationId)
         s.tracker.observeStream(ev)
         const status = s.tracker.liveStatus(now)
-        if (status) {
-          publish(ev.conversationId, status, false, now)
-        } else if (
+        if (status) publish(ev.conversationId, status, false, now)
+        else if (
           ev.kind === 'response_end' &&
           (ev.stopReason === 'error' || ev.stopReason === 'aborted' || ev.stopReason === 'deferred') &&
           s.lastPublished != null
@@ -161,10 +151,7 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
       ctx.host.onEvent('conversation.entry', (raw) => {
         if (!active) return
         const env = asConversationEntryEvent(raw)
-        if (!env) return
-        if (CONTEXT_INVALIDATION_ENTRY_KINDS.has(env.kind)) {
-          clearConversation(env.conversationId)
-        }
+        if (env && CONTEXT_INVALIDATION_ENTRY_KINDS.has(env.kind)) clearConversation(env.conversationId)
       })
 
       ctx.hook.onTurnSettled((payload) => {
@@ -174,11 +161,9 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
         if (payload.conversation.status === 'working') return
         const s = states.get(id)
         if (!s) return
-        const w = windowMsOf()
-        if (s.windowMs !== w) { s.windowMs = w; s.tracker.setWindowMs(w) }
+        syncWindow(s, windowMsOf())
         cancelTimer(s)
-        const now = nowOf(payload.settledAt)
-        const terminal = s.tracker.settle(now) ?? null
+        const terminal = s.tracker.settle(nowOf(payload.settledAt)) ?? null
         states.delete(id)
         ignoreConversationNotFound(() => { speedDoc.set(id, terminal) })
       })

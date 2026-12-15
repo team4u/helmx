@@ -1,110 +1,26 @@
-/**
- * Data / action / drawer-routing state for the `builtin:tiers` manager screen: state-doc parsing and
- * tier synthesis against the host model catalog, URL-backed tab (`params.tab`, local fallback without
- * a host), search filtering, `useScreenDrawer` routing with draft hydration and starter presets,
- * validation-gated save, template save / apply / delete, and the delete actions behind the
- * pending-confirm dialogs. Pure `.ts` hook module (Fast Refresh friendly); rendering lives in
- * `manager.tsx` (shell), `list.tsx` (rosters), `TierDetailDrawer.tsx` and `SaveTemplateDialog.tsx`.
- */
+/** State, drawer routing, and actions model for the `builtin:tiers` manager screen (Fast Refresh friendly). */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { HelmxLocale, HostModelsSlice, ScreenProps } from '@helmx/protocol/browser'
+import type { ScreenProps } from '@helmx/protocol/browser'
 import {
-  useHostModels,
-  usePluginAction,
-  usePluginContext,
-  usePluginDoc,
-  usePluginLocale,
-  usePluginTranslator,
-  useScreenDrawer,
-  type ModelPickerControlCopy,
-  type UsePluginActionResult,
+  useHostModels, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale,
+  usePluginTranslator, useScreenDrawer,
 } from '@helmx/plugin-client'
 import {
-  TIERS_STATE_DOC,
-  createEmptyTierDraft,
-  filterTierItems,
-  getStarterTierPresets,
-  isTierDraftDirty,
-  parseTiersStateDoc,
-  synthesizeTierItems,
-  tierSpecToDraft,
-  validateTierDraft,
-  type ParsedTiersDoc,
-  type StarterTierPreset,
-  type TierFormDraft,
-  type TierItemView,
-  type TierTemplateView,
-  type TiersManagerTab,
+  TIERS_STATE_DOC, createEmptyTierDraft, filterTierItems, getStarterTierPresets, isTierDraftDirty,
+  parseTiersStateDoc, synthesizeTierItems, tierSpecToDraft, validateTierDraft,
+  type StarterTierPreset, type TierFormDraft, type TierItemView, type TierTemplateView, type TiersManagerTab,
 } from './models.ts'
 import {
-  TIERS_COPY as C,
-  buildTiersPickerCopy,
-  tiersActionFailed,
-  tiersTemplateAppliedNotice,
-  tiersTemplateDeletedNotice,
-  tiersTemplateSavedNotice,
-  tiersTierDeletedNotice,
-  tiersTierSavedNotice,
+  TIERS_COPY as C, buildTiersPickerCopy, tiersActionFailed, tiersTemplateAppliedNotice,
+  tiersTemplateDeletedNotice, tiersTemplateSavedNotice, tiersTierDeletedNotice, tiersTierSavedNotice,
 } from './copy.ts'
 
 export type TiersManagerScreenProps = Partial<ScreenProps> & { inlineDrawer?: boolean }
+export type TiersManagerModel = ReturnType<typeof useTiersManagerModel>
 
-export interface TiersManagerModel {
-  /** State doc has not arrived yet (the screen renders its loading state). */
-  loading: boolean
-  locale: HelmxLocale
-  actions: UsePluginActionResult
-  /** Host toast bridge for model-picker notices raised inside the drawer. */
-  notify: (message: string, tone?: 'info' | 'warning' | 'error') => void
-  parsed: ParsedTiersDoc
-  tierItems: TierItemView[]
-  filteredItems: TierItemView[]
-  existingIds: ReadonlySet<string>
-  starterPresets: ReadonlyArray<StarterTierPreset>
-  pickerCopy: Partial<ModelPickerControlCopy>
-  hostModels: HostModelsSlice | undefined
-  activeTab: TiersManagerTab
-  setActiveTab: (tab: TiersManagerTab) => void
-  query: string
-  setQuery: (query: string) => void
-  drawerOpen: boolean
-  creating: boolean
-  editingId: string | undefined
-  editingItem: TierItemView | undefined
-  /** Starter preset currently pre-filled in an open create drawer (`undefined` otherwise). */
-  selectedStarterId: string | undefined
-  openCreateDrawer: (preset?: StarterTierPreset) => void
-  openEditDrawer: (tierId: string) => void
-  closeDrawer: () => void
-  draft: TierFormDraft
-  patchDraft: (patch: Partial<TierFormDraft>) => void
-  applyPreset: (preset: StarterTierPreset) => void
-  dirty: boolean
-  formError: string | null
-  saveTier: () => Promise<void>
-  pendingDeleteTier: TierItemView | null
-  /** Stage a tier for its delete `ConfirmDialog` (`null` dismisses it). */
-  requestDeleteTier: (item: TierItemView | null) => void
-  confirmDeleteTier: () => void
-  applyTemplate: (template: TierTemplateView) => void
-  saveTemplateOpen: boolean
-  openSaveTemplate: () => void
-  closeSaveTemplate: () => void
-  templateSaveError: string | null
-  saveTemplate: (payload: { id: string; name: string; description?: string }) => void
-  pendingDeleteTemplate: TierTemplateView | null
-  /** Stage a template for its delete `ConfirmDialog` (`null` dismisses it). */
-  requestDeleteTemplate: (template: TierTemplateView | null) => void
-  confirmDeleteTemplate: () => void
-}
+const VALIDATION_ERROR_COPY = { id_required: C.errIdRequired, duplicate_id: C.errDuplicateId, model_required: C.errModelRequired } as const
 
-const VALIDATION_ERROR_COPY = {
-  id_required: C.errIdRequired,
-  duplicate_id: C.errDuplicateId,
-  model_required: C.errModelRequired,
-} as const
-
-export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManagerModel {
+export function useTiersManagerModel(props: TiersManagerScreenProps) {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
@@ -119,9 +35,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
   const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
   const hasHostParams = typeof props.setParams === 'function'
   const [localTab, setLocalTab] = useState<TiersManagerTab>('tiers')
-  const activeTab: TiersManagerTab = hasHostParams
-    ? (props.params?.['tab'] === 'templates' ? 'templates' : 'tiers')
-    : localTab
+  const activeTab: TiersManagerTab = hasHostParams ? (props.params?.['tab'] === 'templates' ? 'templates' : 'tiers') : localTab
   const { itemId: editingId, creating, open: drawerOpen } = drawer
 
   const setActiveTab = (tab: TiersManagerTab): void => {
@@ -142,18 +56,9 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
   const tierItems = useMemo(() => synthesizeTierItems(parsed.tiers, models), [parsed.tiers, models])
   const filteredItems = useMemo(() => filterTierItems(tierItems, { query }), [tierItems, query])
   const existingIds = useMemo(() => new Set(Object.keys(parsed.tiers)), [parsed.tiers])
-  const editingItem = useMemo(
-    () => (editingId !== undefined ? tierItems.find((item) => item.id === editingId) : undefined),
-    [tierItems, editingId],
-  )
+  const editingItem = useMemo(() => (editingId !== undefined ? tierItems.find((item) => item.id === editingId) : undefined), [tierItems, editingId])
+  const drawerTargetKey = creating ? `create:${pendingPreset?.id ?? ''}` : editingId !== undefined ? `edit:${editingId}:${editingItem ? 'ready' : 'missing'}` : 'closed'
 
-  const drawerTargetKey = creating
-    ? `create:${pendingPreset?.id ?? ''}`
-    : editingId !== undefined
-      ? `edit:${editingId}:${editingItem !== undefined ? 'ready' : 'missing'}`
-      : 'closed'
-
-  // Re-hydrate the draft once per drawer target; closing drops preset, error, and stale delete confirm.
   useEffect(() => {
     if (!drawerOpen) {
       if (hydratedKeyRef.current !== null) {
@@ -171,111 +76,17 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
     else if (editingItem !== undefined) setDraft(tierSpecToDraft(editingItem.id, editingItem.spec))
   }, [drawerOpen, drawerTargetKey, creating, pendingPreset, editingItem])
 
-  const openCreateDrawer = (preset?: StarterTierPreset): void => {
+  const closeDrawer = (): void => { setFormError(null); setPendingPreset(undefined); drawer.close() }
+  const runAction = (actionId: string, payload: Record<string, unknown>, key: string, onSuccess: () => void, onError?: (msg: string) => void) => {
     actions.clearError()
-    setFormError(null)
-    setPendingPreset(preset)
-    setDraft(createEmptyTierDraft(preset))
-    drawer.openCreate()
-  }
-
-  const openEditDrawer = (tierId: string): void => {
-    actions.clearError()
-    setFormError(null)
-    setPendingPreset(undefined)
-    drawer.openItem(tierId)
-  }
-
-  const closeDrawer = (): void => {
-    setFormError(null)
-    setPendingPreset(undefined)
-    drawer.close()
-  }
-
-  const patchDraft = (patch: Partial<TierFormDraft>): void => {
-    setFormError(null)
-    setDraft((prev) => ({ ...prev, ...patch }))
-  }
-
-  const applyPreset = (preset: StarterTierPreset): void => {
-    setFormError(null)
-    setDraft((prev) => ({ ...prev, id: preset.id, suggestedThinkingLevel: preset.suggestedThinkingLevel, description: preset.description }))
-  }
-
-  const dirty = creating || (editingItem !== undefined && isTierDraftDirty(draft, editingItem.id, editingItem.spec))
-
-  const saveTier = async (): Promise<void> => {
-    setFormError(null)
-    actions.clearError()
-    const checked = validateTierDraft(draft, { mode: creating ? 'create' : 'edit', existingIds })
-    if (!checked.ok) {
-      setFormError(t(VALIDATION_ERROR_COPY[checked.code]))
-      return
-    }
-    await actions.run('set', checked.payload, {
-      key: 'save-tier',
-      onSuccess: () => {
-        ctx.notify(tiersTierSavedNotice(checked.payload.id, locale))
-        setPendingPreset(undefined)
-        if (creating && !hasHostParams) setLocalTab('tiers')
-        drawer.close(creating ? { tab: undefined } : undefined)
-      },
-      onError: setFormError,
-    })
-  }
-
-  const confirmDeleteTier = (): void => {
-    const target = pendingDeleteTier
-    if (target === null) return
-    setPendingDeleteTier(null)
-    actions.clearError()
-    void actions.run('remove', { id: target.id }, {
-      key: `remove:${target.id}`,
-      onSuccess: () => {
-        ctx.notify(tiersTierDeletedNotice(target.id, locale))
-        if (editingId === target.id) closeDrawer()
-      },
-      onError: (msg) => { if (drawerOpen) setFormError(msg) },
-    })
-  }
-
-  const saveTemplate = (payload: { id: string; name: string; description?: string }): void => {
-    setTemplateSaveError(null)
-    actions.clearError()
-    void actions.run('save_template', payload, {
-      key: 'save-template',
-      onSuccess: () => {
-        setSaveTemplateOpen(false)
-        ctx.notify(tiersTemplateSavedNotice(payload.name, locale))
-      },
-      onError: setTemplateSaveError,
-    })
-  }
-
-  const applyTemplate = (tpl: TierTemplateView): void => {
-    actions.clearError()
-    void actions.run('apply_template', { id: tpl.id }, {
-      key: `apply-tpl:${tpl.id}`,
-      onSuccess: () => ctx.notify(tiersTemplateAppliedNotice(tpl.name, locale)),
-    })
-  }
-
-  const confirmDeleteTemplate = (): void => {
-    const target = pendingDeleteTemplate
-    if (target === null) return
-    setPendingDeleteTemplate(null)
-    actions.clearError()
-    void actions.run('delete_template', { id: target.id }, {
-      key: `delete-tpl:${target.id}`,
-      onSuccess: () => ctx.notify(tiersTemplateDeletedNotice(target.name, locale)),
-    })
+    return actions.run(actionId, payload, { key, onSuccess, ...(onError ? { onError } : {}) })
   }
 
   return {
     loading: rawDoc === undefined,
     locale,
     actions,
-    notify: (message, tone) => ctx.notify(message, tone),
+    notify: (message: string, tone?: 'info' | 'warning' | 'error') => ctx.notify(message, tone),
     parsed,
     tierItems,
     filteredItems,
@@ -292,29 +103,64 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
     editingId,
     editingItem,
     selectedStarterId: creating ? pendingPreset?.id : undefined,
-    openCreateDrawer,
-    openEditDrawer,
+    openCreateDrawer: (preset?: StarterTierPreset): void => {
+      actions.clearError(); setFormError(null); setPendingPreset(preset); setDraft(createEmptyTierDraft(preset)); drawer.openCreate()
+    },
+    openEditDrawer: (tierId: string): void => {
+      actions.clearError(); setFormError(null); setPendingPreset(undefined); drawer.openItem(tierId)
+    },
     closeDrawer,
     draft,
-    patchDraft,
-    applyPreset,
-    dirty,
+    patchDraft: (patch: Partial<TierFormDraft>): void => { setFormError(null); setDraft((prev) => ({ ...prev, ...patch })) },
+    applyPreset: (preset: StarterTierPreset): void => {
+      setFormError(null)
+      setDraft((prev) => ({ ...prev, id: preset.id, suggestedThinkingLevel: preset.suggestedThinkingLevel, description: preset.description }))
+    },
+    dirty: creating || (editingItem !== undefined && isTierDraftDirty(draft, editingItem.id, editingItem.spec)),
     formError,
-    saveTier,
+    saveTier: async (): Promise<void> => {
+      setFormError(null)
+      const checked = validateTierDraft(draft, { mode: creating ? 'create' : 'edit', existingIds })
+      if (!checked.ok) { actions.clearError(); setFormError(t(VALIDATION_ERROR_COPY[checked.code])); return }
+      await runAction('set', checked.payload as unknown as Record<string, unknown>, 'save-tier', () => {
+        ctx.notify(tiersTierSavedNotice(checked.payload.id, locale))
+        setPendingPreset(undefined)
+        if (creating && !hasHostParams) setLocalTab('tiers')
+        drawer.close(creating ? { tab: undefined } : undefined)
+      }, setFormError)
+    },
     pendingDeleteTier,
     requestDeleteTier: setPendingDeleteTier,
-    confirmDeleteTier,
-    applyTemplate,
-    saveTemplateOpen,
-    openSaveTemplate: () => {
-      setTemplateSaveError(null)
-      setSaveTemplateOpen(true)
+    confirmDeleteTier: (): void => {
+      const target = pendingDeleteTier
+      if (target === null) return
+      setPendingDeleteTier(null)
+      void runAction('remove', { id: target.id }, `remove:${target.id}`, () => {
+        ctx.notify(tiersTierDeletedNotice(target.id, locale))
+        if (editingId === target.id) closeDrawer()
+      }, (msg) => { if (drawerOpen) setFormError(msg) })
     },
-    closeSaveTemplate: () => setSaveTemplateOpen(false),
+    applyTemplate: (tpl: TierTemplateView): void => {
+      void runAction('apply_template', { id: tpl.id }, `apply-tpl:${tpl.id}`, () => ctx.notify(tiersTemplateAppliedNotice(tpl.name, locale)))
+    },
+    saveTemplateOpen,
+    openSaveTemplate: (): void => { setTemplateSaveError(null); setSaveTemplateOpen(true) },
+    closeSaveTemplate: (): void => setSaveTemplateOpen(false),
     templateSaveError,
-    saveTemplate,
+    saveTemplate: (payload: { id: string; name: string; description?: string }): void => {
+      setTemplateSaveError(null)
+      void runAction('save_template', payload, 'save-template', () => {
+        setSaveTemplateOpen(false)
+        ctx.notify(tiersTemplateSavedNotice(payload.name, locale))
+      }, setTemplateSaveError)
+    },
     pendingDeleteTemplate,
     requestDeleteTemplate: setPendingDeleteTemplate,
-    confirmDeleteTemplate,
+    confirmDeleteTemplate: (): void => {
+      const target = pendingDeleteTemplate
+      if (target === null) return
+      setPendingDeleteTemplate(null)
+      void runAction('delete_template', { id: target.id }, `delete-tpl:${target.id}`, () => ctx.notify(tiersTemplateDeletedNotice(target.name, locale)))
+    },
   }
 }

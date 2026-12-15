@@ -10,20 +10,14 @@ import {
 import * as C from './copy.ts'
 import { formatSwarmGroupOptionLabels } from './board-model.ts'
 import { useSwarmPanelController } from './useSwarmPanelController.ts'
-import {
-  SwarmBoardPostsSection, SwarmCloseGroupDialog, SwarmMembersSection, SwarmRetainedWorktreesSection,
-} from './SwarmPanelSections.tsx'
+import { SwarmBoardPostsSection, SwarmCloseGroupDialog, SwarmMembersSection, SwarmRetainedWorktreesSection } from './SwarmPanelSections.tsx'
 
 export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): ReactNode {
   const s = useSwarmPanelController(props)
   const t = (text: LocalizedText): string => resolveLocalizedText(text, s.locale)
 
   if (s.conversationId === undefined || (!s.targetGroupId && !s.hasArchivedTag)) {
-    return (
-      <div className="sw-panel flex-col">
-        <EmptyState compact title={t(C.PANEL_EMPTY_TITLE)} hint={t(C.PANEL_EMPTY_HINT)} />
-      </div>
-    )
+    return <div className="sw-panel flex-col"><EmptyState compact title={t(C.PANEL_EMPTY_TITLE)} hint={t(C.PANEL_EMPTY_HINT)} /></div>
   }
 
   let switcherNode: ReactNode = null
@@ -32,37 +26,23 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
     const selectOptions: SelectOption<string>[] = s.groupOptions.map((g) => {
       const timeText = g.createdAt > 0 ? formatCompactTimestamp(g.createdAt) : ''
       return {
-        value: g.id,
-        label: labelById.get(g.id) ?? g.title,
+        value: g.id, label: labelById.get(g.id) ?? g.title,
         meta: (
           <span className="sw-panel-switcher-meta">
             {timeText !== '' ? <span className="sw-panel-switcher-time mono tabular-nums">{timeText}</span> : null}
-            <Badge tone={g.status === 'active' ? 'accent' : 'neutral'}>
-              {t(g.status === 'active' ? C.PANEL_GROUP_STATUS_ACTIVE : C.PANEL_GROUP_STATUS_CLOSED)}
-            </Badge>
+            <Badge tone={g.status === 'active' ? 'accent' : 'neutral'}>{t(g.status === 'active' ? C.PANEL_GROUP_STATUS_ACTIVE : C.PANEL_GROUP_STATUS_CLOSED)}</Badge>
           </span>
         ),
       }
     })
     switcherNode = (
       <div className="sw-panel-switcher flex-row min-w-0">
-        <Select
-          size="sm" prefixIcon="layers" className="w-full" popoverClassName="helmx-select-popover-wide"
-          aria-label={t(C.PANEL_GROUP_SWITCH_ARIA)} value={s.resolvedGroupId ?? ''}
-          options={selectOptions} onChange={(ev) => s.selectGroup(ev.target.value)}
-        />
+        <Select size="sm" prefixIcon="layers" className="w-full" popoverClassName="helmx-select-popover-wide" aria-label={t(C.PANEL_GROUP_SWITCH_ARIA)} value={s.resolvedGroupId ?? ''} options={selectOptions} onChange={(ev) => s.selectGroup(ev.target.value)} />
       </div>
     )
   }
 
-  if (s.loading) {
-    return (
-      <div ref={s.panelRef} className="sw-panel flex-col">
-        {switcherNode}
-        <LoadingState label={t(C.PANEL_LOADING)} />
-      </div>
-    )
-  }
+  if (s.loading) return <div ref={s.panelRef} className="sw-panel flex-col">{switcherNode}<LoadingState label={t(C.PANEL_LOADING)} /></div>
   if (!s.model || !s.effectiveBoard) {
     return (
       <div ref={s.panelRef} className="sw-panel flex-col">
@@ -75,15 +55,12 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
     )
   }
 
-  const { effectiveBoard, model } = s
-  const currentConvId = s.conversationId
+  const { effectiveBoard, model } = s, currentConvId = s.conversationId
   const isCoordinatorActive = effectiveBoard.group.status === 'active' && currentConvId === effectiveBoard.group.coordinatorConversationId
   const headlineText = C.resolvePanelHeadlineText(effectiveBoard, s.locale)
-  const resolvePostConversationId = (post: { from: string }): number =>
-    post.from === 'coordinator' ? effectiveBoard.group.coordinatorConversationId : (s.memberConvByName.get(post.from) ?? currentConvId)
+  const resolvePostConversationId = (post: { from: string }): number => post.from === 'coordinator' ? effectiveBoard.group.coordinatorConversationId : (s.memberConvByName.get(post.from) ?? currentConvId)
   const statusLight: StatusLightTone = model.status === 'attention' ? 'blocked' : model.status === 'completed' ? 'done' : 'working'
   const statusLabel = C.panelStatusLabel(model.status, s.locale)
-  const hasHeadActions = s.isFallbackData || isCoordinatorActive
 
   return (
     <div ref={s.panelRef} className="sw-panel flex-col">
@@ -94,69 +71,31 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
           <Badge tone="neutral" className="tabular-nums">{`${model.progress.done}/${model.progress.total}`}</Badge>
         </span>
         <span className="sw-panel-head-right shrink-0">
-          {s.groupTiming ? (
-            <Tooltip content={s.groupTiming.tooltip} className="sw-timing-tooltip">
-              <span className="sw-panel-elapsed mono text-xs nowrap tabular-nums">{s.groupTiming.label}</span>
-            </Tooltip>
-          ) : null}
+          {s.groupTiming ? <Tooltip content={s.groupTiming.tooltip} className="sw-timing-tooltip"><span className="sw-panel-elapsed mono text-xs nowrap tabular-nums">{s.groupTiming.label}</span></Tooltip> : null}
           <StatusLight size="sm" tone={statusLight} label={statusLabel} title={statusLabel} />
-          {hasHeadActions ? (
+          {s.isFallbackData || isCoordinatorActive ? (
             <Stack direction="horizontal" gap="xs" align="center" className="sw-panel-head-actions">
-              {s.isFallbackData ? (
-                <>
-                  <Badge tone="neutral">{t(C.PANEL_FALLBACK_NOTE)}</Badge>
-                  <Button variant="secondary" size="xs" icon="rotate-cw" onClick={s.fallback.reload}>{t(C.PANEL_REFRESH)}</Button>
-                </>
-              ) : null}
-              {isCoordinatorActive ? (
-                <Button
-                  variant="secondary" size="xs" icon="check-circle" className="sw-panel-close-btn"
-                  disabled={s.busyAction !== undefined} onClick={s.openCloseDialog}
-                >
-                  {t(C.PANEL_CLOSE_GROUP)}
-                </Button>
-              ) : null}
+              {s.isFallbackData ? <><Badge tone="neutral">{t(C.PANEL_FALLBACK_NOTE)}</Badge><Button variant="secondary" size="xs" icon="rotate-cw" onClick={s.fallback.reload}>{t(C.PANEL_REFRESH)}</Button></> : null}
+              {isCoordinatorActive ? <Button variant="secondary" size="xs" icon="check-circle" className="sw-panel-close-btn" disabled={s.busyAction !== undefined} onClick={s.openCloseDialog}>{t(C.PANEL_CLOSE_GROUP)}</Button> : null}
             </Stack>
           ) : null}
         </span>
       </div>
-
       {headlineText ? <p className={`sw-panel-headline sw-panel-headline-${model.headlineTone} break-word`}>{headlineText}</p> : null}
-
-      {model.objective !== undefined ? (
-        <div className="sw-panel-objective flex-col">
-          <span className="sw-panel-kv-key text-xs">{t(C.PANEL_OBJECTIVE)}</span>
-          <p className="sw-panel-objective-text break-word">{model.objective}</p>
-        </div>
-      ) : null}
-
-      <SwarmMembersSection
-        locale={s.locale} effectiveBoard={effectiveBoard} model={model}
-        nowMs={s.nowMs} onOpenConversation={s.ctx.openConversationDrawer}
-      />
-
-      {model.retainedWorktrees?.length ? (
-        <SwarmRetainedWorktreesSection
-          locale={s.locale} items={model.retainedWorktrees}
-          coordinatorConversationId={effectiveBoard.group.coordinatorConversationId}
-        />
-      ) : null}
-
+      {model.objective !== undefined ? <div className="sw-panel-objective flex-col"><span className="sw-panel-kv-key text-xs">{t(C.PANEL_OBJECTIVE)}</span><p className="sw-panel-objective-text break-word">{model.objective}</p></div> : null}
+      <SwarmMembersSection locale={s.locale} effectiveBoard={effectiveBoard} model={model} nowMs={s.nowMs} onOpenConversation={s.ctx.openConversationDrawer} />
+      {model.retainedWorktrees?.length ? <SwarmRetainedWorktreesSection locale={s.locale} items={model.retainedWorktrees} coordinatorConversationId={effectiveBoard.group.coordinatorConversationId} /> : null}
       <SwarmBoardPostsSection
         locale={s.locale} conversationId={currentConvId} effectiveBoard={effectiveBoard} model={model}
         historyExpanded={s.historyExpanded} highlightedSeq={s.highlightedSeq} jumpBackStack={s.jumpBackStack}
         peekState={s.peekState} peekPost={s.peekPost} peekAnchorRef={s.peekAnchorRef}
         peekLoading={s.peekReadState.loading} peekError={s.peekReadState.error}
-        hasEarlier={s.readState.hasEarlier} loadingEarlier={s.readState.loadingEarlier}
-        readLoading={s.readState.loading} readError={s.readState.error}
-        resolvePostConversationId={resolvePostConversationId}
-        onToggleHistory={() => s.setHistoryExpanded((v) => !v)} onJumpBack={s.handleJumpBack}
-        onDismissJumpBack={() => s.setJumpBackStack([])} onLoadEarlier={s.readState.loadEarlier}
-        onRetryRead={s.readState.retry} onOpenPeek={s.handleOpenPeek} onPushPeekRef={s.pushPeekRef}
-        onPopPeekRef={s.popPeekRef} onLocateFromPeek={s.handleLocateFromPeek}
-        onRetryPeek={s.peekReadState.retry} onClosePeek={() => s.setPeekState(undefined)}
+        hasEarlier={s.readState.hasEarlier} loadingEarlier={s.readState.loadingEarlier} readLoading={s.readState.loading} readError={s.readState.error}
+        resolvePostConversationId={resolvePostConversationId} onToggleHistory={() => s.setHistoryExpanded((v) => !v)}
+        onJumpBack={s.handleJumpBack} onDismissJumpBack={() => s.setJumpBackStack([])} onLoadEarlier={s.readState.loadEarlier}
+        onRetryRead={s.readState.retry} onOpenPeek={s.handleOpenPeek} onPushPeekRef={s.pushPeekRef} onPopPeekRef={s.popPeekRef}
+        onLocateFromPeek={s.handleLocateFromPeek} onRetryPeek={s.peekReadState.retry} onClosePeek={() => s.setPeekState(undefined)}
       />
-
       {isCoordinatorActive ? (
         <SwarmCloseGroupDialog
           locale={s.locale} open={s.closeDialogOpen} closing={s.busyAction === 'close_group'}

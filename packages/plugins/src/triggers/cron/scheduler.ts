@@ -1,7 +1,5 @@
 /**
- * cron 调度器：持有 timer 表与在途 tick 表（single-flight），把持久化 job 重排为
- * 24.8 天分片定时器，并以 `ctx.service` 暴露启动对账、停止排空与在用项。
- * 单次 tick 的决策与执行见 `./tick.ts`，动作声明见 `./actions.ts`。
+ * cron scheduler: chunked timers, single-flight tick table, and `ctx.service` lifecycle.
  */
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { reportPluginError } from '../../shared-helpers.js'
@@ -12,9 +10,8 @@ import type { CronClock, CronDeps, CronJob, CronRuntime } from './contracts.js'
 import { createCronStore } from './store.js'
 import { createJobTick } from './tick.js'
 
-export function registerCron(ctx: HelmxPluginContext, deps: CronDeps): CronRuntime {
-  return createCronScheduler(ctx, deps, defaultSchedulerClock())
-}
+export const registerCron = (ctx: HelmxPluginContext, deps: CronDeps): CronRuntime =>
+  createCronScheduler(ctx, deps, defaultSchedulerClock())
 
 export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clock: CronClock): CronRuntime {
   const store = createCronStore(ctx, clock)
@@ -22,13 +19,10 @@ export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clo
   const inflight = new Map<string, Promise<void>>()
   const timers = new Map<string, TimerHandle>()
 
-  const log = (message: string): void => {
-    console.error(`[cron] ${ctx.host.redact(message)}`)
-  }
+  const log = (message: string): void => console.error(`[cron] ${ctx.host.redact(message)}`)
   const emitError = (title: string, detail: unknown): void => {
     reportPluginError(ctx.host, { logTag: 'cron', title, detail, bodyPrefix: '[cron]' })
   }
-  const isStopping = (): boolean => stopping
   const clearJobTimer = (id: string): void => {
     timers.get(id)?.clear()
     timers.delete(id)
@@ -36,14 +30,7 @@ export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clo
   const targetForJob = (job: CronJob): TriggerDeliveryTarget =>
     buildTriggerDeliveryTarget({
       triggerKind: 'cron',
-      id: job.id,
-      description: job.description,
-      timezone: job.timezone,
-      targetConversationId: job.targetConversationId,
-      mode: job.mode,
-      profileId: job.profileId,
-      keepLast: job.keepLast,
-      dedicatedConversationId: job.dedicatedConversationId,
+      ...job,
       onDedicatedConversationId: async (conversationId) => {
         await store.tryUpdateJob(job.id, job.rev, (j) => ({ ...j, dedicatedConversationId: conversationId }))
       },
@@ -63,10 +50,7 @@ export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clo
     if (job.nextRunAt === undefined) {
       emitError(
         `cron job ${id} has no next time`,
-        new HelmxError('cron_no_next_time', `schedule=${job.schedule} has no future matching point in ${job.timezone}`, 500, {
-          id,
-          schedule: job.schedule,
-        }),
+        new HelmxError('cron_no_next_time', `schedule=${job.schedule} has no future matching point in ${job.timezone}`, 500, { id, schedule: job.schedule }),
       )
       return
     }
@@ -80,7 +64,7 @@ export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clo
     )
   }
 
-  const runJobTick = createJobTick({ ctx, store, deps, clock, isStopping, targetForJob, scheduleJob, emitError, log })
+  const runJobTick = createJobTick({ ctx, store, deps, clock, isStopping: () => stopping, targetForJob, scheduleJob, emitError, log })
 
   const tickJob = (id: string): Promise<void> => {
     const existing = inflight.get(id)
@@ -117,8 +101,7 @@ export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clo
 
   return {
     async tickNow() {
-      const current = store.readDoc()
-      await Promise.all(current.jobs.filter((j) => j.enabled).map((j) => tickJob(j.id)))
+      await Promise.all(store.readDoc().jobs.filter((j) => j.enabled).map((j) => tickJob(j.id)))
     },
     async settle() {
       for (let i = 0; i < 100 && inflight.size > 0; i++) {
@@ -127,7 +110,7 @@ export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clo
       }
       await store.drainWrites()
     },
-    getJob: (id: string) => store.findJob(id),
+    getJob: (id) => store.findJob(id),
     listJobs: () => store.readDoc().jobs,
   }
 }

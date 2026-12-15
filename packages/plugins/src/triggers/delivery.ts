@@ -1,75 +1,35 @@
 /**
  * triggers/delivery.ts: shared delivery, overlap inspection, and isolated-run retention for cron and webhook.
- *
- * Text passes through raw (kernel `dispatchTrigger` applies the unified defang anti-escape wrapping once).
+ * Text passes through raw (kernel `dispatchTrigger` applies unified defang anti-escape wrapping once).
  */
 import { HelmxError, type ConversationSummary, type ExternalTriggerEnvelope } from '@helmx/protocol'
-import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
+import { errorMessageOf, getConversationOrUndefined, isConversationNotFoundError } from '../shared-helpers.js'
 import {
-  DEFAULT_TRIGGER_KEEP_LAST,
-  DEFAULT_TRIGGER_PROFILE_ID,
-  TRIGGER_DEDICATED_TAG,
-  TRIGGER_ISOLATED_TAG,
-  TRIGGER_TAG,
-  assertTriggerProfileId,
-  triggerSourceTag,
-  type ConversationLookup,
-  type ProfileLookup,
-  type TriggerKind,
-  type TriggerSessionMode,
+  DEFAULT_TRIGGER_KEEP_LAST, DEFAULT_TRIGGER_PROFILE_ID, TRIGGER_DEDICATED_TAG, TRIGGER_ISOLATED_TAG, TRIGGER_TAG,
+  assertTriggerProfileId, triggerSourceTag,
+  type ConversationLookup, type ProfileLookup, type TriggerKind, type TriggerSessionMode,
 } from './contracts.js'
 
 export type TriggerDeliveryTarget =
   | { kind: 'conversation'; conversationId: number }
+  | { kind: 'isolated'; triggerKind: TriggerKind; triggerId: string; label?: string; timezone?: string; profileId?: string; keepLast?: number }
   | {
-      kind: 'isolated'
-      triggerKind: TriggerKind
-      triggerId: string
-      label?: string
-      timezone?: string
-      profileId?: string
-      keepLast?: number
-    }
-  | {
-      kind: 'dedicated'
-      triggerKind: TriggerKind
-      triggerId: string
-      label?: string
-      profileId?: string
-      dedicatedConversationId?: number
-      onDedicatedConversationId?: (conversationId: number) => Promise<void> | void
+      kind: 'dedicated'; triggerKind: TriggerKind; triggerId: string; label?: string; profileId?: string
+      dedicatedConversationId?: number; onDedicatedConversationId?: (conversationId: number) => Promise<void> | void
     }
 
-export interface TriggerDispatchResult {
-  conversationId: number
-}
-
-export type DispatchTriggerHelper = (
-  event: ExternalTriggerEnvelope,
-  target: TriggerDeliveryTarget,
-) => Promise<TriggerDispatchResult>
+export interface TriggerDispatchResult { conversationId: number }
+export type DispatchTriggerHelper = (event: ExternalTriggerEnvelope, target: TriggerDeliveryTarget) => Promise<TriggerDispatchResult>
 
 export interface TriggerDeliverySource {
-  triggerKind: TriggerKind
-  id: string
-  description?: string
-  timezone?: string
-  targetConversationId?: number
-  mode?: TriggerSessionMode
-  profileId?: string
-  keepLast?: number
-  dedicatedConversationId?: number
+  triggerKind: TriggerKind; id: string; description?: string; timezone?: string; targetConversationId?: number
+  mode?: TriggerSessionMode; profileId?: string; keepLast?: number; dedicatedConversationId?: number
   onDedicatedConversationId: (conversationId: number) => Promise<void>
 }
 
 const PRUNE_BENIGN_ERROR_CODES = new Set([
-  'not_found',
-  'ownership_conflict',
-  'conversation_active',
-  'conversation_managed_by_plugin',
-  'runtime_closing',
-  'plugin_disabled',
-  'not_supported',
+  'not_found', 'ownership_conflict', 'conversation_active', 'conversation_managed_by_plugin',
+  'runtime_closing', 'plugin_disabled', 'not_supported',
 ])
 
 export function formatRunTimestamp(epochMs: number, timezone = 'UTC'): string {
@@ -77,12 +37,7 @@ export function formatRunTimestamp(epochMs: number, timezone = 'UTC'): string {
   if (Number.isNaN(date.getTime())) return ''
   try {
     const parts = new Intl.DateTimeFormat('en-GB', {
-      timeZone: timezone,
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
+      timeZone: timezone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
     }).formatToParts(date)
     const get = (type: string): string => parts.find((p) => p.type === type)?.value ?? ''
     const month = get('month')
@@ -90,18 +45,12 @@ export function formatRunTimestamp(epochMs: number, timezone = 'UTC'): string {
     const hour = get('hour') === '24' ? '00' : get('hour')
     const minute = get('minute')
     if (month && day && hour && minute) return `${month}-${day} ${hour}:${minute}`
-  } catch {
-    // Fall back to ISO UTC slice when timezone formatting is unavailable.
-  }
+  } catch { /* fall back to ISO UTC slice when timezone formatting is unavailable */ }
   return date.toISOString().slice(5, 16).replace('T', ' ')
 }
 
 export function formatTriggerConversationTitle(input: {
-  triggerKind: TriggerKind
-  triggerId: string
-  label?: string
-  isolatedAt?: number
-  timezone?: string
+  triggerKind: TriggerKind; triggerId: string; label?: string; isolatedAt?: number; timezone?: string
 }): string {
   const rawName = input.label?.trim() || input.triggerId
   const name = rawName.length > 48 ? `${rawName.slice(0, 47)}…` : rawName
@@ -111,20 +60,15 @@ export function formatTriggerConversationTitle(input: {
   return stamp ? `${prefix} · ${stamp}` : prefix
 }
 
-export function findActiveTriggerRun(
+export const findActiveTriggerRun = (
   host: Pick<ConversationLookup, 'listConversations'>,
   triggerKind: TriggerKind,
   triggerId: string,
-): ConversationSummary | undefined {
-  return host
+): ConversationSummary | undefined =>
+  host
     .listConversations({ tag: triggerSourceTag(triggerKind, triggerId), topLevelOnly: true })
-    .filter(
-      (c) =>
-        c.parentConversationId === undefined &&
-        (c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0),
-    )
+    .filter((c) => c.parentConversationId === undefined && (c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0))
     .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)[0]
-}
 
 export async function pruneIsolatedRuns(
   host: Pick<ConversationLookup, 'listConversations' | 'deleteConversationGuarded'>,
@@ -145,9 +89,7 @@ export async function pruneIsolatedRuns(
         c.tags.includes(TRIGGER_ISOLATED_TAG) &&
         !c.tags.includes(TRIGGER_DEDICATED_TAG) &&
         c.id !== options?.excludeConversationId &&
-        c.status !== 'working' &&
-        c.status !== 'blocked' &&
-        c.status !== 'error' &&
+        c.status !== 'working' && c.status !== 'blocked' && c.status !== 'error' &&
         c.pendingAskCount === 0,
     )
     .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
@@ -171,100 +113,24 @@ export async function assertTriggerProfileExists(
   profileId: string | undefined,
   reason: string,
 ): Promise<void> {
-  if (profileId === undefined || profiles === undefined) return
-  if ((await profiles.get(profileId)) === undefined) {
+  if (profileId !== undefined && profiles !== undefined && (await profiles.get(profileId)) === undefined) {
     throw new HelmxError('validation_error', `profileId does not exist: ${profileId} (${reason})`, 400, { profileId })
   }
 }
 
 export function buildTriggerDeliveryTarget(source: TriggerDeliverySource): TriggerDeliveryTarget {
-  if (source.targetConversationId !== undefined) {
-    return { kind: 'conversation', conversationId: source.targetConversationId }
-  }
+  if (source.targetConversationId !== undefined) return { kind: 'conversation', conversationId: source.targetConversationId }
   if (source.mode === 'dedicated') {
     return {
-      kind: 'dedicated',
-      triggerKind: source.triggerKind,
-      triggerId: source.id,
-      label: source.description,
-      profileId: source.profileId,
-      dedicatedConversationId: source.dedicatedConversationId,
+      kind: 'dedicated', triggerKind: source.triggerKind, triggerId: source.id, label: source.description,
+      profileId: source.profileId, dedicatedConversationId: source.dedicatedConversationId,
       onDedicatedConversationId: source.onDedicatedConversationId,
     }
   }
   return {
-    kind: 'isolated',
-    triggerKind: source.triggerKind,
-    triggerId: source.id,
-    label: source.description,
+    kind: 'isolated', triggerKind: source.triggerKind, triggerId: source.id, label: source.description,
     ...(source.timezone !== undefined ? { timezone: source.timezone } : {}),
-    profileId: source.profileId,
-    keepLast: source.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST,
-  }
-}
-
-export function createDeliveryDispatch(options: {
-  host: { dispatchTrigger(event: ExternalTriggerEnvelope): Promise<void> } & ConversationLookup
-  profiles: ProfileLookup
-  isClosing(): boolean
-}): DispatchTriggerHelper {
-  const { host, profiles, isClosing } = options
-  const dedicatedInflight = new Map<string, Promise<number>>()
-
-  const assertNotClosing = (source: string): void => {
-    if (isClosing()) {
-      throw new HelmxError('runtime_closing', 'the runtime is closing; new trigger deliveries are rejected', 409, { source })
-    }
-  }
-
-  const dispatchTo = async (event: ExternalTriggerEnvelope, conversationId: number): Promise<void> => {
-    assertNotClosing(event.source)
-    await host.dispatchTrigger({ ...event, targetConversationId: conversationId, whenBusy: event.whenBusy ?? 'followUp' })
-  }
-
-  return async (event, target) => {
-    assertNotClosing(event.source)
-
-    if (target.kind === 'conversation') {
-      assertConversationExists(host, target.conversationId)
-      await dispatchTo(event, target.conversationId)
-      return { conversationId: target.conversationId }
-    }
-
-    const effectiveProfileId = assertTriggerProfileId(target.profileId ?? DEFAULT_TRIGGER_PROFILE_ID)
-    await assertTriggerProfileExists(profiles, effectiveProfileId, 'refusing to deliver to the wrong role')
-    assertNotClosing(event.source)
-
-    if (target.kind === 'isolated') {
-      const sourceTag = triggerSourceTag(target.triggerKind, target.triggerId)
-      const created = await host.createConversation({
-        title: formatTriggerConversationTitle({
-          triggerKind: target.triggerKind,
-          triggerId: target.triggerId,
-          label: target.label,
-          isolatedAt: event.createdAt,
-          timezone: target.timezone,
-        }),
-        profileId: effectiveProfileId,
-        tags: [TRIGGER_TAG, sourceTag, TRIGGER_ISOLATED_TAG],
-        ownedBy: 'helmx',
-      })
-      try {
-        await dispatchTo(event, created.id)
-      } catch (err) {
-        await host.deleteConversationGuarded?.(created.id, { expectedOwnership: 'helmx' }).catch(() => {})
-        throw err
-      }
-      await pruneIsolatedRuns(host, target.triggerKind, target.triggerId, target.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST, {
-        excludeConversationId: created.id,
-        reserveSlotForActive: true,
-      })
-      return { conversationId: created.id }
-    }
-
-    const conversationId = await resolveDedicatedConversation(host, target, effectiveProfileId, dedicatedInflight)
-    await dispatchTo(event, conversationId)
-    return { conversationId }
+    profileId: source.profileId, keepLast: source.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST,
   }
 }
 
@@ -288,12 +154,8 @@ function assertConversationExists(host: ConversationLookup, id: number): void {
 }
 
 const isDedicatedMatch = (c: ConversationSummary, sourceTag: string, profileId: string): boolean =>
-  c.parentConversationId === undefined &&
-  (c.ownedBy ?? 'human') === 'helmx' &&
-  c.profileId === profileId &&
-  c.tags.includes(sourceTag) &&
-  c.tags.includes(TRIGGER_DEDICATED_TAG) &&
-  !c.tags.includes(TRIGGER_ISOLATED_TAG)
+  c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'helmx' && c.profileId === profileId &&
+  c.tags.includes(sourceTag) && c.tags.includes(TRIGGER_DEDICATED_TAG) && !c.tags.includes(TRIGGER_ISOLATED_TAG)
 
 async function resolveDedicatedConversation(
   host: ConversationLookup,
@@ -303,12 +165,8 @@ async function resolveDedicatedConversation(
 ): Promise<number> {
   const sourceTag = triggerSourceTag(target.triggerKind, target.triggerId)
   if (target.dedicatedConversationId !== undefined) {
-    try {
-      const existing = host.getConversation(target.dedicatedConversationId)
-      if (isDedicatedMatch(existing, sourceTag, profileId)) return existing.id
-    } catch (err) {
-      if (!isConversationNotFoundError(err)) throw err
-    }
+    const existing = getConversationOrUndefined(host, target.dedicatedConversationId)
+    if (existing && isDedicatedMatch(existing, sourceTag, profileId)) return existing.id
   }
 
   const discovered = host
@@ -326,9 +184,7 @@ async function resolveDedicatedConversation(
   const creation = (async () => {
     const created = await host.createConversation({
       title: formatTriggerConversationTitle({ triggerKind: target.triggerKind, triggerId: target.triggerId, label: target.label }),
-      profileId,
-      tags: [TRIGGER_TAG, sourceTag, TRIGGER_DEDICATED_TAG],
-      ownedBy: 'helmx',
+      profileId, tags: [TRIGGER_TAG, sourceTag, TRIGGER_DEDICATED_TAG], ownedBy: 'helmx',
     })
     await target.onDedicatedConversationId?.(created.id)
     return created.id
@@ -338,5 +194,60 @@ async function resolveDedicatedConversation(
     return await creation
   } finally {
     if (inflightMap.get(sourceTag) === creation) inflightMap.delete(sourceTag)
+  }
+}
+
+export function createDeliveryDispatch(options: {
+  host: { dispatchTrigger(event: ExternalTriggerEnvelope): Promise<void> } & ConversationLookup
+  profiles: ProfileLookup
+  isClosing(): boolean
+}): DispatchTriggerHelper {
+  const { host, profiles, isClosing } = options
+  const dedicatedInflight = new Map<string, Promise<number>>()
+
+  const assertNotClosing = (source: string): void => {
+    if (isClosing()) throw new HelmxError('runtime_closing', 'the runtime is closing; new trigger deliveries are rejected', 409, { source })
+  }
+  const dispatchTo = async (event: ExternalTriggerEnvelope, conversationId: number): Promise<void> => {
+    assertNotClosing(event.source)
+    await host.dispatchTrigger({ ...event, targetConversationId: conversationId, whenBusy: event.whenBusy ?? 'followUp' })
+  }
+
+  return async (event, target) => {
+    assertNotClosing(event.source)
+    if (target.kind === 'conversation') {
+      assertConversationExists(host, target.conversationId)
+      await dispatchTo(event, target.conversationId)
+      return { conversationId: target.conversationId }
+    }
+
+    const effectiveProfileId = assertTriggerProfileId(target.profileId ?? DEFAULT_TRIGGER_PROFILE_ID)
+    await assertTriggerProfileExists(profiles, effectiveProfileId, 'refusing to deliver to the wrong role')
+    assertNotClosing(event.source)
+
+    if (target.kind === 'isolated') {
+      const sourceTag = triggerSourceTag(target.triggerKind, target.triggerId)
+      const created = await host.createConversation({
+        title: formatTriggerConversationTitle({
+          triggerKind: target.triggerKind, triggerId: target.triggerId, label: target.label,
+          isolatedAt: event.createdAt, timezone: target.timezone,
+        }),
+        profileId: effectiveProfileId, tags: [TRIGGER_TAG, sourceTag, TRIGGER_ISOLATED_TAG], ownedBy: 'helmx',
+      })
+      try {
+        await dispatchTo(event, created.id)
+      } catch (err) {
+        await host.deleteConversationGuarded?.(created.id, { expectedOwnership: 'helmx' }).catch(() => {})
+        throw err
+      }
+      await pruneIsolatedRuns(host, target.triggerKind, target.triggerId, target.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST, {
+        excludeConversationId: created.id, reserveSlotForActive: true,
+      })
+      return { conversationId: created.id }
+    }
+
+    const conversationId = await resolveDedicatedConversation(host, target, effectiveProfileId, dedicatedInflight)
+    await dispatchTo(event, conversationId)
+    return { conversationId }
   }
 }

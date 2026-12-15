@@ -1,4 +1,4 @@
-/** On-demand Mermaid runtime loader & serialized render queue: deduplicates concurrent loads, serializes `mermaid.render`, and skips redundant `mermaid.initialize` calls when theme is unchanged. */
+/** On-demand Mermaid runtime loader & serialized render queue. */
 import type { Mermaid } from 'mermaid'
 import { getMermaidConfig } from './mermaid-theme.ts'
 
@@ -19,42 +19,38 @@ const MERMAID_RENDER_QUEUE_KEY = Symbol.for('helmx:builtin:mermaid:render-queue'
 
 function getRenderQueueState(): MermaidRenderQueueState {
   const g = globalThis as Record<PropertyKey, unknown>
-  let state = g[MERMAID_RENDER_QUEUE_KEY] as MermaidRenderQueueState | undefined
-  if (state === undefined) {
-    state = { chain: Promise.resolve(), initializedTheme: null, initializedInstance: null }
-    g[MERMAID_RENDER_QUEUE_KEY] = state
-  }
-  return state
+  return (g[MERMAID_RENDER_QUEUE_KEY] ??= {
+    chain: Promise.resolve(),
+    initializedTheme: null,
+    initializedInstance: null,
+  }) as MermaidRenderQueueState
 }
 
 const importDefaultMermaid: MermaidImporter = () => import('mermaid/dist/mermaid.esm.min.mjs')
 
 export function createMermaidLoader(importer: MermaidImporter = importDefaultMermaid): MermaidLoader {
   let currentAttempt: Promise<Mermaid> | null = null
-
-  const load = (): Promise<Mermaid> => {
-    if (currentAttempt !== null) return currentAttempt
-    const attempt = (async () => {
-      const mod = await importer()
-      const instance =
-        mod !== null && typeof mod === 'object' && 'default' in mod && mod.default !== undefined
-          ? mod.default
-          : (mod as Mermaid)
-      if (!instance || typeof instance.initialize !== 'function' || typeof instance.render !== 'function') {
-        throw new Error('Loaded mermaid module is missing initialize/render')
-      }
-      return instance
-    })().catch((err: unknown) => {
-      if (currentAttempt === attempt) currentAttempt = null
-      throw err
-    })
-    currentAttempt = attempt
-    return attempt
-  }
-
   return {
-    load,
-    reset: () => {
+    load() {
+      if (currentAttempt !== null) return currentAttempt
+      const attempt = (async () => {
+        const mod = await importer()
+        const instance =
+          mod !== null && typeof mod === 'object' && 'default' in mod && mod.default !== undefined
+            ? mod.default
+            : (mod as Mermaid)
+        if (!instance || typeof instance.initialize !== 'function' || typeof instance.render !== 'function') {
+          throw new Error('Loaded mermaid module is missing initialize/render')
+        }
+        return instance
+      })().catch((err: unknown) => {
+        if (currentAttempt === attempt) currentAttempt = null
+        throw err
+      })
+      currentAttempt = attempt
+      return attempt
+    },
+    reset() {
       currentAttempt = null
       const state = getRenderQueueState()
       state.initializedTheme = null
@@ -82,13 +78,9 @@ export function renderMermaidSvg(options: {
       state.initializedInstance = mermaid
       state.initializedTheme = options.theme
     }
-    const { svg } = await mermaid.render(options.id, options.code)
-    return svg
+    return (await mermaid.render(options.id, options.code)).svg
   }
   const task = state.chain.then(run, run)
-  state.chain = task.then(
-    () => undefined,
-    () => undefined,
-  )
+  state.chain = task.then(() => undefined, () => undefined)
   return task
 }

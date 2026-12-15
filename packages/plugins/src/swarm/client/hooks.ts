@@ -19,28 +19,24 @@ function mergePostLists(existing: readonly BoardPost[], incoming: readonly Board
 }
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
-export interface SwarmBoardFallbackState {
-  view: BoardViewDoc | undefined; loading: boolean; error: string | undefined; reload: () => void
-}
+export interface SwarmBoardFallbackState { view: BoardViewDoc | undefined; loading: boolean; error: string | undefined; reload: () => void }
+export interface SwarmConversationGroupsFallbackState { groups: SwarmGroupOption[]; loading: boolean; error: string | undefined }
+export interface SwarmBoardReadState { posts: BoardPost[]; loading: boolean; loadingEarlier: boolean; hasEarlier: boolean; error: string | undefined; retry: () => void; loadEarlier: () => void }
+export interface SwarmBoardPeekState { posts: BoardPost[]; loading: boolean; error: string | undefined; retry: () => void }
 
 export function useSwarmBoardStatusFallback(
-  groupId: string | undefined,
-  options: { conversationId?: number; enabled?: boolean; allowConversationLookup?: boolean } = {},
+  groupId: string | undefined, options: { conversationId?: number; enabled?: boolean; allowConversationLookup?: boolean } = {},
 ): SwarmBoardFallbackState {
   const ctx = usePluginContext(), locale = usePluginLocale()
   const enabled = options.enabled !== false, allowLookup = options.allowConversationLookup === true
   const [view, setView] = useState<BoardViewDoc | undefined>(undefined)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const [nonce, setNonce] = useState(0)
-  const gen = useRef(0)
-  const lastTargetRef = useRef<{ groupId?: string; conversationId?: number }>({ groupId, conversationId: options.conversationId })
+  const [loading, setLoading] = useState(false), [error, setError] = useState<string | undefined>(undefined), [nonce, setNonce] = useState(0)
+  const gen = useRef(0), lastTargetRef = useRef<{ groupId?: string; conversationId?: number }>({ groupId, conversationId: options.conversationId })
   const reload = useCallback(() => setNonce((n) => n + 1), [])
 
   useEffect(() => {
     if (lastTargetRef.current.groupId !== groupId || lastTargetRef.current.conversationId !== options.conversationId) {
-      lastTargetRef.current = { groupId, conversationId: options.conversationId }
-      setView(undefined)
+      lastTargetRef.current = { groupId, conversationId: options.conversationId }; setView(undefined)
     }
     const hasGroupId = Boolean(groupId)
     if (!enabled || (!hasGroupId && !(allowLookup && options.conversationId !== undefined))) {
@@ -48,8 +44,7 @@ export function useSwarmBoardStatusFallback(
     }
     const cur = ++gen.current
     setLoading(true); setError(undefined)
-    void ctx
-      .callAction('board_status', hasGroupId ? { groupId } : {}, { conversationId: options.conversationId })
+    void ctx.callAction('board_status', hasGroupId ? { groupId } : {}, { conversationId: options.conversationId })
       .then((raw) => {
         if (gen.current !== cur) return
         const parsed = parseBoardView(raw)
@@ -62,31 +57,21 @@ export function useSwarmBoardStatusFallback(
   return { view, loading, error, reload }
 }
 
-export interface SwarmConversationGroupsFallbackState {
-  groups: SwarmGroupOption[]; loading: boolean; error: string | undefined
-}
-
 export function useSwarmConversationGroupsFallback(
-  coordinatorConversationId: number | undefined,
-  options: { enabled?: boolean } = {},
+  coordinatorConversationId: number | undefined, options: { enabled?: boolean } = {},
 ): SwarmConversationGroupsFallbackState {
   const ctx = usePluginContext(), locale = usePluginLocale()
   const enabled = options.enabled === true
   const [groups, setGroups] = useState<SwarmGroupOption[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const gen = useRef(0)
-  const lastConvIdRef = useRef<number | undefined>(coordinatorConversationId)
+  const [loading, setLoading] = useState(false), [error, setError] = useState<string | undefined>(undefined)
+  const gen = useRef(0), lastConvIdRef = useRef<number | undefined>(coordinatorConversationId)
 
   useEffect(() => {
     if (lastConvIdRef.current !== coordinatorConversationId) { lastConvIdRef.current = coordinatorConversationId; setGroups([]) }
-    if (!enabled || coordinatorConversationId === undefined) {
-      gen.current += 1; setGroups([]); setLoading(false); setError(undefined); return
-    }
+    if (!enabled || coordinatorConversationId === undefined) { gen.current += 1; setGroups([]); setLoading(false); setError(undefined); return }
     const cur = ++gen.current
     setLoading(true); setError(undefined)
-    void ctx
-      .callAction('list_groups', { coordinatorConversationId }, { conversationId: coordinatorConversationId })
+    void ctx.callAction('list_groups', { coordinatorConversationId }, { conversationId: coordinatorConversationId })
       .then((raw) => {
         if (gen.current !== cur) return
         const parsed = parseListGroupsResponse(raw)
@@ -99,25 +84,14 @@ export function useSwarmConversationGroupsFallback(
   return { groups, loading, error }
 }
 
-export interface SwarmBoardReadState {
-  posts: BoardPost[]; loading: boolean; loadingEarlier: boolean; hasEarlier: boolean
-  error: string | undefined; retry: () => void; loadEarlier: () => void
-}
-
 export function useSwarmBoardReadOnce(
-  groupId: string | undefined,
-  open: boolean,
-  options: { conversationId?: number; headSeq?: number; initialOldestSeq?: number } = {},
+  groupId: string | undefined, open: boolean, options: { conversationId?: number; headSeq?: number; initialOldestSeq?: number } = {},
 ): SwarmBoardReadState {
   const ctx = usePluginContext(), locale = usePluginLocale()
-  const [posts, setPosts] = useState<BoardPost[]>([])
-  const [loading, setLoading] = useState(false)
-  const [loadingEarlier, setLoadingEarlier] = useState(false)
-  const [earlierExhausted, setEarlierExhausted] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const [nonce, setNonce] = useState(0)
-  const gen = useRef(0), earlierGen = useRef(0)
-  const lastGroupId = useRef<string | undefined>(undefined), loadedKey = useRef<string | undefined>(undefined)
+  const [posts, setPosts] = useState<BoardPost[]>([]), [loading, setLoading] = useState(false)
+  const [loadingEarlier, setLoadingEarlier] = useState(false), [earlierExhausted, setEarlierExhausted] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined), [nonce, setNonce] = useState(0)
+  const gen = useRef(0), earlierGen = useRef(0), lastGroupId = useRef<string | undefined>(undefined), loadedKey = useRef<string | undefined>(undefined)
 
   const retry = useCallback(() => { loadedKey.current = undefined; setEarlierExhausted(false); setNonce((n) => n + 1) }, [])
 
@@ -131,8 +105,7 @@ export function useSwarmBoardReadOnce(
     if (loadedKey.current === targetKey) return
     const cur = ++gen.current
     setLoading(true); setError(undefined)
-    void ctx
-      .callAction('board_read', { groupId, limit: 200 }, { conversationId: options.conversationId })
+    void ctx.callAction('board_read', { groupId, limit: 200 }, { conversationId: options.conversationId })
       .then((raw) => {
         if (gen.current !== cur) return
         const parsed = parseBoardReadPosts(raw)
@@ -151,8 +124,7 @@ export function useSwarmBoardReadOnce(
     const limit = Math.min(200, minSeq - 1), sinceSeq = Math.max(0, minSeq - 1 - limit)
     const cur = ++earlierGen.current, targetGroupId = groupId
     setLoadingEarlier(true); setError(undefined)
-    void ctx
-      .callAction('board_read', { groupId: targetGroupId, sinceSeq, limit }, { conversationId: options.conversationId })
+    void ctx.callAction('board_read', { groupId: targetGroupId, sinceSeq, limit }, { conversationId: options.conversationId })
       .then((raw) => {
         if (earlierGen.current !== cur || lastGroupId.current !== targetGroupId) return
         const parsed = parseBoardReadPosts(raw)
@@ -167,39 +139,23 @@ export function useSwarmBoardReadOnce(
   return { posts, loading, loadingEarlier, hasEarlier, error, retry, loadEarlier }
 }
 
-export interface SwarmBoardPeekState {
-  posts: BoardPost[]; loading: boolean; error: string | undefined; retry: () => void
-}
-
 export function useSwarmBoardPeekPost(
-  groupId: string | undefined,
-  targetSeq: number | undefined,
-  options: { conversationId?: number; enabled?: boolean } = {},
+  groupId: string | undefined, targetSeq: number | undefined, options: { conversationId?: number; enabled?: boolean } = {},
 ): SwarmBoardPeekState {
-  const ctx = usePluginContext(), locale = usePluginLocale()
-  const enabled = options.enabled === true
-  const [posts, setPosts] = useState<BoardPost[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const [nonce, setNonce] = useState(0)
+  const ctx = usePluginContext(), locale = usePluginLocale(), enabled = options.enabled === true
+  const [posts, setPosts] = useState<BoardPost[]>([]), [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined), [nonce, setNonce] = useState(0)
   const gen = useRef(0), lastGroupId = useRef<string | undefined>(undefined), attempted = useRef(new Set<number>())
 
-  const retry = useCallback(() => {
-    if (targetSeq !== undefined) attempted.current.delete(targetSeq)
-    setError(undefined); setNonce((n) => n + 1)
-  }, [targetSeq])
+  const retry = useCallback(() => { if (targetSeq !== undefined) attempted.current.delete(targetSeq); setError(undefined); setNonce((n) => n + 1) }, [targetSeq])
 
   useEffect(() => {
-    if (lastGroupId.current !== groupId) {
-      lastGroupId.current = groupId; attempted.current.clear(); gen.current += 1
-      setPosts([]); setError(undefined); setLoading(false)
-    }
+    if (lastGroupId.current !== groupId) { lastGroupId.current = groupId; attempted.current.clear(); gen.current += 1; setPosts([]); setError(undefined); setLoading(false) }
     if (!enabled || !groupId || targetSeq === undefined) { setLoading(false); setError(undefined); return }
     if (attempted.current.has(targetSeq)) return
     const cur = ++gen.current, seq = targetSeq
     setLoading(true); setError(undefined)
-    void ctx
-      .callAction('board_read', { groupId, seqs: [seq] }, { conversationId: options.conversationId })
+    void ctx.callAction('board_read', { groupId, seqs: [seq] }, { conversationId: options.conversationId })
       .then((raw) => {
         if (gen.current !== cur) return
         const parsed = parseBoardReadPosts(raw)

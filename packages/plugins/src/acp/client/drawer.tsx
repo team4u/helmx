@@ -34,6 +34,7 @@ import {
   type AcpApprovalMode,
   type AcpModelOption,
   type AcpProbeResultDto,
+  type EnvRowDraft,
 } from './models.ts'
 import {
   ACP_ADD_ENV,
@@ -103,8 +104,55 @@ const THINKING_INHERIT_SENTINEL = '__inherit__'
 
 function formatModelOptionLabel(model: Pick<AcpModelOption, 'id' | 'displayName'>): string {
   const display = model.displayName?.trim()
-  if (!display || display === model.id) return model.id
-  return `${display} (${model.id})`
+  return !display || display === model.id ? model.id : `${display} (${model.id})`
+}
+
+function KvRowsCard(props: {
+  title: string
+  addLabel: string
+  rows: EnvRowDraft[]
+  keyPlaceholder: string
+  valuePlaceholder: string
+  removeLabel: string
+  secret?: boolean
+  headerExtra?: ReactNode
+  onChange: (rows: EnvRowDraft[]) => void
+}): ReactNode {
+  const update = (idx: number, patch: Partial<EnvRowDraft>) =>
+    props.onChange(props.rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)))
+  return (
+    <Card variant="subtle">
+      <Stack gap="sm">
+        <div className="flex-row justify-between items-center">
+          <strong>{props.title}</strong>
+          <Button variant="secondary" size="xs" icon="plus" onClick={() => props.onChange([...props.rows, { key: '', value: '' }])}>
+            {props.addLabel}
+          </Button>
+        </div>
+        {props.headerExtra}
+        {props.rows.map((row, idx) => (
+          <div key={idx} className="acp-kv-row">
+            <Input mono value={row.key} placeholder={props.keyPlaceholder} onChange={(e) => update(idx, { key: e.target.value })} />
+            <Input
+              mono
+              type={props.secret ? 'password' : undefined}
+              autoComplete={props.secret ? 'off' : undefined}
+              value={row.value}
+              placeholder={props.valuePlaceholder}
+              onChange={(e) => update(idx, { value: e.target.value })}
+            />
+            <IconButton
+              variant="ghost"
+              size="xs"
+              icon="x"
+              label={props.removeLabel}
+              onClick={() => props.onChange(props.rows.filter((_, i) => i !== idx))}
+            />
+          </div>
+        ))}
+      </Stack>
+    </Card>
+  )
 }
 
 export function AcpAgentDrawer({
@@ -133,76 +181,51 @@ export function AcpAgentDrawer({
   const [manualModelId, setManualModelId] = useState('')
 
   const nodeOptions = buildNodeOptions(nodes, draft.defaultNodeId, locale)
-
   const selectedModels = draft.candidateModels.filter((m) => draft.selectedModelIds.includes(m.id))
-  const defaultModelOptions = selectedModels.map((m) => ({
-    value: m.id,
-    label: formatModelOptionLabel(m),
-  }))
-  const activeDefaultModel =
-    selectedModels.find((m) => m.id === draft.defaultModelId) ?? selectedModels[0]
+  const defaultModelOptions = selectedModels.map((m) => ({ value: m.id, label: formatModelOptionLabel(m) }))
+  const activeDefaultModel = selectedModels.find((m) => m.id === draft.defaultModelId) ?? selectedModels[0]
   const thinkingValues =
-    activeDefaultModel && !isLockedInlineModelOption(activeDefaultModel)
-      ? (activeDefaultModel.supportedThinkingValues ?? [])
-      : []
+    activeDefaultModel && !isLockedInlineModelOption(activeDefaultModel) ? (activeDefaultModel.supportedThinkingValues ?? []) : []
   const thinkingOptions = [
     { value: THINKING_INHERIT_SENTINEL, label: t(ACP_THINKING_INHERIT) },
     ...thinkingValues.map((val) => ({ value: val, label: val })),
   ]
-
-  const activeStoredSecrets = (editingAgent?.secretEnvKeys ?? []).filter(
-    (k) => !draft.secretDeleteKeys.includes(k),
-  )
+  const activeStoredSecrets = (editingAgent?.secretEnvKeys ?? []).filter((k) => !draft.secretDeleteKeys.includes(k))
+  const activePreset = creating ? findAcpAgentPreset(activePresetId) : undefined
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (isImeComposingEvent(event)) return
-    if (
-      (event.metaKey || event.ctrlKey) &&
-      !event.altKey &&
-      !event.shiftKey &&
-      event.key === 'Enter' &&
-      !busy
-    ) {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter' && !busy) {
       event.preventDefault()
       onSubmit()
     }
   }
 
   const toggleModelSelection = (modelId: string, checked: boolean): void => {
-    const nextIds = checked
-      ? [...new Set([...draft.selectedModelIds, modelId])]
-      : draft.selectedModelIds.filter((id) => id !== modelId)
-    const nextDefault = nextIds.includes(draft.defaultModelId)
-      ? draft.defaultModelId
-      : (nextIds[0] ?? '')
-    const defaultChanged = nextDefault !== draft.defaultModelId
+    const nextIds = checked ? [...new Set([...draft.selectedModelIds, modelId])] : draft.selectedModelIds.filter((id) => id !== modelId)
+    const nextDefault = nextIds.includes(draft.defaultModelId) ? draft.defaultModelId : (nextIds[0] ?? '')
     onPatchDraft({
       selectedModelIds: nextIds,
       defaultModelId: nextDefault,
-      ...(defaultChanged ? { defaultThinkingLevel: '' } : {}),
+      ...(nextDefault !== draft.defaultModelId ? { defaultThinkingLevel: '' } : {}),
     })
   }
 
   const addManualModel = (): void => {
     const trimmed = manualModelId.trim()
-    if (trimmed === '') return
-    const exists = draft.candidateModels.some((m) => m.id === trimmed)
-    const nextCandidates = exists
+    if (!trimmed) return
+    const nextCandidates = draft.candidateModels.some((m) => m.id === trimmed)
       ? draft.candidateModels
       : [...draft.candidateModels, { id: trimmed }]
-    const nextSelected = [...new Set([...draft.selectedModelIds, trimmed])]
     const nextDefault = draft.defaultModelId || trimmed
-    const defaultChanged = nextDefault !== draft.defaultModelId
     onPatchDraft({
       candidateModels: nextCandidates,
-      selectedModelIds: nextSelected,
+      selectedModelIds: [...new Set([...draft.selectedModelIds, trimmed])],
       defaultModelId: nextDefault,
-      ...(defaultChanged ? { defaultThinkingLevel: '' } : {}),
+      ...(nextDefault !== draft.defaultModelId ? { defaultThinkingLevel: '' } : {}),
     })
     setManualModelId('')
   }
-
-  const activePreset = creating ? findAcpAgentPreset(activePresetId) : undefined
 
   return (
     <DetailDrawer
@@ -210,19 +233,11 @@ export function AcpAgentDrawer({
       onClose={onClose}
       inline={inline}
       initialFocus="first-field"
-      title={
-        creating
-          ? t(ACP_DRAWER_CREATE_TITLE)
-          : editingAgent
-            ? editingAgent.name
-            : t(ACP_DRAWER_NOT_FOUND)
-      }
+      title={creating ? t(ACP_DRAWER_CREATE_TITLE) : editingAgent ? editingAgent.name : t(ACP_DRAWER_NOT_FOUND)}
       titleExtra={
         !creating && editingAgent ? (
           <Badge tone={editingAgent.enabled ? 'ok' : 'neutral'}>
-            {editingAgent.enabled
-              ? (locale === 'zh-CN' ? '已启用' : 'Enabled')
-              : (locale === 'zh-CN' ? '已停用' : 'Disabled')}
+            {editingAgent.enabled ? (locale === 'zh-CN' ? '已启用' : 'Enabled') : locale === 'zh-CN' ? '已停用' : 'Disabled'}
           </Badge>
         ) : undefined
       }
@@ -231,13 +246,7 @@ export function AcpAgentDrawer({
         creating || editingAgent ? (
           <>
             {!creating && editingAgent && (
-              <Button
-                variant="danger"
-                size="sm"
-                icon="trash-2"
-                disabled={busy}
-                onClick={onRequestDelete}
-              >
+              <Button variant="danger" size="sm" icon="trash-2" disabled={busy} onClick={onRequestDelete}>
                 {t(ACP_DELETE)}
               </Button>
             )}
@@ -245,14 +254,7 @@ export function AcpAgentDrawer({
             <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>
               {t(ACP_CANCEL)}
             </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              icon="check"
-              pending={saving}
-              disabled={busy}
-              onClick={onSubmit}
-            >
+            <Button variant="primary" size="sm" icon="check" pending={saving} disabled={busy} onClick={onSubmit}>
               {t(creating ? ACP_CREATE : ACP_SAVE)}
             </Button>
           </>
@@ -311,58 +313,29 @@ export function AcpAgentDrawer({
               <Stack gap="md">
                 <div className="acp-form-pair">
                   <Field label={t(ACP_FIELD_ID)} hint={t(ACP_FIELD_ID_HINT)} required>
-                    <Input
-                      mono
-                      value={draft.id}
-                      disabled={!creating}
-                      placeholder="claude"
-                      onChange={(e) => onPatchDraft({ id: e.target.value })}
-                    />
+                    <Input mono value={draft.id} disabled={!creating} placeholder="claude" onChange={(e) => onPatchDraft({ id: e.target.value })} />
                   </Field>
                   <Field label={t(ACP_FIELD_NAME)} required>
-                    <Input
-                      value={draft.name}
-                      placeholder="Claude Code"
-                      onChange={(e) => onPatchDraft({ name: e.target.value })}
-                    />
+                    <Input value={draft.name} placeholder="Claude Code" onChange={(e) => onPatchDraft({ name: e.target.value })} />
                   </Field>
                 </div>
 
                 <div className="acp-form-pair">
                   <Field label={t(ACP_FIELD_COMMAND)} required>
-                    <Input
-                      mono
-                      value={draft.command}
-                      placeholder="claude-agent-acp"
-                      onChange={(e) => onPatchDraft({ command: e.target.value })}
-                    />
+                    <Input mono value={draft.command} placeholder="claude-agent-acp" onChange={(e) => onPatchDraft({ command: e.target.value })} />
                   </Field>
                   <Field label={t(ACP_FIELD_ARGS)}>
-                    <Input
-                      mono
-                      value={draft.argsText}
-                      placeholder="acp"
-                      onChange={(e) => onPatchDraft({ argsText: e.target.value })}
-                    />
+                    <Input mono value={draft.argsText} placeholder="acp" onChange={(e) => onPatchDraft({ argsText: e.target.value })} />
                   </Field>
                 </div>
 
                 <Field label={t(ACP_FIELD_NODE)} required>
-                  <Select
-                    value={draft.defaultNodeId}
-                    inline={inline}
-                    options={nodeOptions}
-                    onChange={(e) => onPatchDraft({ defaultNodeId: e.target.value })}
-                  />
+                  <Select value={draft.defaultNodeId} inline={inline} options={nodeOptions} onChange={(e) => onPatchDraft({ defaultNodeId: e.target.value })} />
                 </Field>
 
                 <Field
                   label={t(ACP_FIELD_CWD)}
-                  hint={
-                    draft.defaultNodeId !== 'local' && draft.defaultCwd.trim() === ''
-                      ? t(ACP_FIELD_CWD_REMOTE_EMPTY_HINT)
-                      : t(ACP_FIELD_CWD_HINT)
-                  }
+                  hint={draft.defaultNodeId !== 'local' && draft.defaultCwd.trim() === '' ? t(ACP_FIELD_CWD_REMOTE_EMPTY_HINT) : t(ACP_FIELD_CWD_HINT)}
                 >
                   <DirectoryInput
                     mode="directory"
@@ -389,29 +362,15 @@ export function AcpAgentDrawer({
 
                 <div className="acp-form-pair">
                   <Field label={t(ACP_FIELD_IDLE_TIMEOUT)}>
-                    <Input
-                      mono
-                      inputMode="numeric"
-                      value={draft.idleTimeoutSec}
-                      onChange={(e) => onPatchDraft({ idleTimeoutSec: e.target.value })}
-                    />
+                    <Input mono inputMode="numeric" value={draft.idleTimeoutSec} onChange={(e) => onPatchDraft({ idleTimeoutSec: e.target.value })} />
                   </Field>
                   <Field label={t(ACP_FIELD_MAX_SESSIONS)}>
-                    <Input
-                      mono
-                      inputMode="numeric"
-                      value={draft.maxConcurrentSessions}
-                      onChange={(e) => onPatchDraft({ maxConcurrentSessions: e.target.value })}
-                    />
+                    <Input mono inputMode="numeric" value={draft.maxConcurrentSessions} onChange={(e) => onPatchDraft({ maxConcurrentSessions: e.target.value })} />
                   </Field>
                 </div>
 
                 <Field htmlFor={false}>
-                  <Switch
-                    checked={draft.enabled}
-                    label={t(ACP_FIELD_ENABLED)}
-                    onChange={(checked) => onPatchDraft({ enabled: checked })}
-                  />
+                  <Switch checked={draft.enabled} label={t(ACP_FIELD_ENABLED)} onChange={(checked) => onPatchDraft({ enabled: checked })} />
                 </Field>
               </Stack>
             </Card>
@@ -420,14 +379,7 @@ export function AcpAgentDrawer({
               <Stack gap="sm">
                 <div className="flex-row justify-between items-center">
                   <strong>{t(ACP_SECTION_MODELS)}</strong>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    icon="refresh-cw"
-                    pending={probing}
-                    disabled={busy || draft.command.trim() === ''}
-                    onClick={onProbe}
-                  >
+                  <Button variant="secondary" size="sm" icon="refresh-cw" pending={probing} disabled={busy || draft.command.trim() === ''} onClick={onProbe}>
                     {t(ACP_PROBE_BTN)}
                   </Button>
                 </div>
@@ -447,21 +399,16 @@ export function AcpAgentDrawer({
                 ) : (
                   <div className="acp-model-list">
                     {draft.candidateModels.map((model) => {
-                      const checked = draft.selectedModelIds.includes(model.id)
-                      const rowThinkingValues = isLockedInlineModelOption(model)
-                        ? []
-                        : (model.supportedThinkingValues ?? [])
+                      const rowThinking = isLockedInlineModelOption(model) ? [] : (model.supportedThinkingValues ?? [])
                       return (
                         <div key={model.id} className="acp-model-row">
                           <Checkbox
-                            checked={checked}
+                            checked={draft.selectedModelIds.includes(model.id)}
                             label={formatModelOptionLabel(model)}
                             onChange={(next) => toggleModelSelection(model.id, next)}
                           />
                           <span className="acp-model-meta">
-                            {rowThinkingValues.length > 0 && (
-                              <Badge tone="neutral">{rowThinkingValues.join('/')}</Badge>
-                            )}
+                            {rowThinking.length > 0 && <Badge tone="neutral">{rowThinking.join('/')}</Badge>}
                           </span>
                         </div>
                       )
@@ -477,25 +424,13 @@ export function AcpAgentDrawer({
                     onChange={(e) => setManualModelId(e.target.value)}
                     onKeyDown={(e) => {
                       if (isImeComposingEvent(e)) return
-                      if (
-                        e.key === 'Enter' &&
-                        !e.metaKey &&
-                        !e.ctrlKey &&
-                        !e.altKey &&
-                        !e.shiftKey &&
-                        manualModelId.trim() !== ''
-                      ) {
+                      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && manualModelId.trim() !== '') {
                         e.preventDefault()
                         addManualModel()
                       }
                     }}
                   />
-                  <Button
-                    variant="secondary"
-                    size="md"
-                    disabled={manualModelId.trim() === ''}
-                    onClick={addManualModel}
-                  >
+                  <Button variant="secondary" size="md" disabled={manualModelId.trim() === ''} onClick={addManualModel}>
                     {t(ACP_ADD_MODEL_BTN)}
                   </Button>
                 </div>
@@ -507,27 +442,16 @@ export function AcpAgentDrawer({
                         value={draft.defaultModelId || defaultModelOptions[0]!.value}
                         inline={inline}
                         options={defaultModelOptions}
-                        onChange={(e) =>
-                          onPatchDraft({ defaultModelId: e.target.value, defaultThinkingLevel: '' })
-                        }
+                        onChange={(e) => onPatchDraft({ defaultModelId: e.target.value, defaultThinkingLevel: '' })}
                       />
                     </Field>
                     {thinkingValues.length > 0 && (
                       <Field label={t(ACP_FIELD_DEFAULT_THINKING)}>
                         <Select
-                          value={
-                            draft.defaultThinkingLevel && thinkingValues.includes(draft.defaultThinkingLevel)
-                              ? draft.defaultThinkingLevel
-                              : THINKING_INHERIT_SENTINEL
-                          }
+                          value={draft.defaultThinkingLevel && thinkingValues.includes(draft.defaultThinkingLevel) ? draft.defaultThinkingLevel : THINKING_INHERIT_SENTINEL}
                           inline={inline}
                           options={thinkingOptions}
-                          onChange={(e) =>
-                            onPatchDraft({
-                              defaultThinkingLevel:
-                                e.target.value === THINKING_INHERIT_SENTINEL ? '' : e.target.value,
-                            })
-                          }
+                          onChange={(e) => onPatchDraft({ defaultThinkingLevel: e.target.value === THINKING_INHERIT_SENTINEL ? '' : e.target.value })}
                         />
                       </Field>
                     )}
@@ -536,141 +460,48 @@ export function AcpAgentDrawer({
               </Stack>
             </Card>
 
-            <Card variant="subtle">
-              <Stack gap="sm">
-                <div className="flex-row justify-between items-center">
-                  <strong>{t(ACP_SECTION_ENV)}</strong>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    icon="plus"
-                    onClick={() =>
-                      onPatchDraft({ envRows: [...draft.envRows, { key: '', value: '' }] })
-                    }
-                  >
-                    {t(ACP_ADD_ENV)}
-                  </Button>
-                </div>
-                {draft.envRows.map((row, idx) => (
-                  <div key={idx} className="acp-kv-row">
-                    <Input
-                      mono
-                      value={row.key}
-                      placeholder="KEY"
-                      onChange={(e) => {
-                        const next = draft.envRows.map((r, i) =>
-                          i === idx ? { ...r, key: e.target.value } : r,
-                        )
-                        onPatchDraft({ envRows: next })
-                      }}
-                    />
-                    <Input
-                      mono
-                      value={row.value}
-                      placeholder="value"
-                      onChange={(e) => {
-                        const next = draft.envRows.map((r, i) =>
-                          i === idx ? { ...r, value: e.target.value } : r,
-                        )
-                        onPatchDraft({ envRows: next })
-                      }}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      icon="x"
-                      label="Remove env row"
-                      onClick={() =>
-                        onPatchDraft({ envRows: draft.envRows.filter((_, i) => i !== idx) })
-                      }
-                    />
-                  </div>
-                ))}
-              </Stack>
-            </Card>
+            <KvRowsCard
+              title={t(ACP_SECTION_ENV)}
+              addLabel={t(ACP_ADD_ENV)}
+              rows={draft.envRows}
+              keyPlaceholder="KEY"
+              valuePlaceholder="value"
+              removeLabel="Remove env row"
+              onChange={(envRows) => onPatchDraft({ envRows })}
+            />
 
-            <Card variant="subtle">
-              <Stack gap="sm">
-                <div className="flex-row justify-between items-center">
-                  <strong>{t(ACP_SECTION_SECRETS)}</strong>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    icon="plus"
-                    onClick={() =>
-                      onPatchDraft({
-                        secretWriteRows: [...draft.secretWriteRows, { key: '', value: '' }],
-                      })
-                    }
-                  >
-                    {t(ACP_ADD_SECRET)}
-                  </Button>
-                </div>
-                <HelperText>{t(ACP_SECRETS_HINT)}</HelperText>
-
-                {activeStoredSecrets.length > 0 && (
-                  <div className="acp-stored-secrets">
-                    <span className="acp-meta-strip">{t(ACP_STORED_SECRETS_LABEL)}:</span>
-                    {activeStoredSecrets.map((key) => (
-                      <Badge key={key} tone="neutral" icon="key">
-                        <span className="mono">{key}</span>
-                        <IconButton
-                          variant="ghost"
-                          size="xs"
-                          icon="x"
-                          label={`Delete secret ${key}`}
-                          onClick={() =>
-                            onPatchDraft({
-                              secretDeleteKeys: [...new Set([...draft.secretDeleteKeys, key])],
-                            })
-                          }
-                        />
-                      </Badge>
-                    ))}
-                  </div>
-                )}
-
-                {draft.secretWriteRows.map((row, idx) => (
-                  <div key={idx} className="acp-kv-row">
-                    <Input
-                      mono
-                      value={row.key}
-                      placeholder="API_KEY"
-                      onChange={(e) => {
-                        const next = draft.secretWriteRows.map((r, i) =>
-                          i === idx ? { ...r, key: e.target.value } : r,
-                        )
-                        onPatchDraft({ secretWriteRows: next })
-                      }}
-                    />
-                    <Input
-                      mono
-                      type="password"
-                      autoComplete="off"
-                      value={row.value}
-                      placeholder="Write-only secret value"
-                      onChange={(e) => {
-                        const next = draft.secretWriteRows.map((r, i) =>
-                          i === idx ? { ...r, value: e.target.value } : r,
-                        )
-                        onPatchDraft({ secretWriteRows: next })
-                      }}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      icon="x"
-                      label="Remove secret input row"
-                      onClick={() =>
-                        onPatchDraft({
-                          secretWriteRows: draft.secretWriteRows.filter((_, i) => i !== idx),
-                        })
-                      }
-                    />
-                  </div>
-                ))}
-              </Stack>
-            </Card>
+            <KvRowsCard
+              title={t(ACP_SECTION_SECRETS)}
+              addLabel={t(ACP_ADD_SECRET)}
+              rows={draft.secretWriteRows}
+              keyPlaceholder="API_KEY"
+              valuePlaceholder="Write-only secret value"
+              removeLabel="Remove secret input row"
+              secret
+              onChange={(secretWriteRows) => onPatchDraft({ secretWriteRows })}
+              headerExtra={
+                <>
+                  <HelperText>{t(ACP_SECRETS_HINT)}</HelperText>
+                  {activeStoredSecrets.length > 0 && (
+                    <div className="acp-stored-secrets">
+                      <span className="acp-meta-strip">{t(ACP_STORED_SECRETS_LABEL)}:</span>
+                      {activeStoredSecrets.map((key) => (
+                        <Badge key={key} tone="neutral" icon="key">
+                          <span className="mono">{key}</span>
+                          <IconButton
+                            variant="ghost"
+                            size="xs"
+                            icon="x"
+                            label={`Delete secret ${key}`}
+                            onClick={() => onPatchDraft({ secretDeleteKeys: [...new Set([...draft.secretDeleteKeys, key])] })}
+                          />
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </>
+              }
+            />
           </Stack>
         </div>
       )}

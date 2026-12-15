@@ -4,33 +4,13 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Badge,
-  Button,
-  Callout,
-  CopyButton,
-  DiffView,
-  EmptyState,
-  IconButton,
-  LoadingState,
-  PaneToolbar,
-  SelectionAskBar,
-  resolveLocalizedText,
-  useSelectionAsk,
-  type BadgeTone,
-  type LocalizedText,
+  Badge, Button, Callout, CopyButton, DiffView, EmptyState, IconButton, LoadingState,
+  PaneToolbar, SelectionAskBar, resolveLocalizedText, useSelectionAsk, type BadgeTone, type LocalizedText,
 } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
 import type { GitDiffFileResult, GitDiffFileStatus } from '../../contracts-types.js'
-import {
-  CHG_COPY,
-  chgBytesLabel,
-  chgSpecialFileDetail,
-  statusLabelText,
-} from './copy.ts'
-import {
-  formatInspectGitCommand,
-  splitFilePath,
-} from './diff-model.ts'
+import { CHG_COPY, chgBytesLabel, chgSpecialFileDetail, statusLabelText } from './copy.ts'
+import { formatInspectGitCommand, splitFilePath } from './diff-model.ts'
 
 export interface DiffTextSelection {
   readonly text: string
@@ -55,131 +35,63 @@ export interface DiffContentProps {
 }
 
 export interface DiffViewerProps {
-  filePath?: string
-  missingFilePath?: string
-  oldPath?: string
-  status?: GitDiffFileStatus
-  loading?: boolean
-  error?: string
-  result?: GitDiffFileResult
+  filePath?: string; missingFilePath?: string; oldPath?: string; status?: GitDiffFileStatus
+  loading?: boolean; error?: string; result?: GitDiffFileResult
   diffBase: 'baseCommit' | 'HEAD' | 'upstream' | 'commit'
-  baseCommit?: string
-  selectedCommit?: string
-  fileIndex?: number
-  totalFiles?: number
-  onPrevFile?: () => void
-  onNextFile?: () => void
-  onRetry?: () => void
-  onBack?: () => void
-  onOpenFullFile?: () => void
-  onJumpToLine?: (line: number) => void
-  onReferenceFile?: () => void
-  onAskSelection?: (selection: DiffTextSelection) => void
-  openingFullFile?: boolean
+  baseCommit?: string; selectedCommit?: string; fileIndex?: number; totalFiles?: number
+  onPrevFile?: () => void; onNextFile?: () => void; onRetry?: () => void; onBack?: () => void
+  onOpenFullFile?: () => void; onJumpToLine?: (line: number) => void; onReferenceFile?: () => void
+  onAskSelection?: (selection: DiffTextSelection) => void; openingFullFile?: boolean
 }
 
-const STATUS_TONE: Record<GitDiffFileStatus, BadgeTone> = {
-  A: 'ok',
-  U: 'ok',
-  D: 'err',
-  R: 'accent',
-  C: 'accent',
-  M: 'warn',
-}
+const STATUS_TONE: Record<GitDiffFileStatus, BadgeTone> = { A: 'ok', U: 'ok', D: 'err', R: 'accent', C: 'accent', M: 'warn' }
 
 function closestLineNumber(node: Node | null): number | undefined {
   const el = node instanceof Element ? node : node?.parentElement ?? null
   const rowEl = el?.closest<HTMLElement>('[data-diff-line]')
-  if (rowEl === null || rowEl === undefined) return undefined
+  if (!rowEl) return undefined
   const raw = Number(rowEl.dataset['diffLine'])
   return Number.isSafeInteger(raw) && raw > 0 ? raw : undefined
 }
 
-function readDiffSelection(
-  container: HTMLElement,
-  selection: Selection,
-  range: Range,
-): { text: string; data: DiffTextSelection } | null {
-  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
-    return null
-  }
+function readDiffSelection(container: HTMLElement, selection: Selection, range: Range): { text: string; data: DiffTextSelection } | null {
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) return null
   const text = selection.toString().trim()
   if (text === '') return null
-  const start = closestLineNumber(range.startContainer)
-  const end = closestLineNumber(range.endContainer)
+  const start = closestLineNumber(range.startContainer), end = closestLineNumber(range.endContainer)
   const startLine = start !== undefined && end !== undefined ? Math.min(start, end) : (start ?? end)
   const endLine = start !== undefined && end !== undefined ? Math.max(start, end) : (end ?? start)
-  return {
-    text,
-    data: {
-      text,
-      ...(startLine !== undefined ? { startLine } : {}),
-      ...(endLine !== undefined ? { endLine } : {}),
-    },
-  }
+  return { text, data: { text, ...(startLine !== undefined ? { startLine } : {}), ...(endLine !== undefined ? { endLine } : {}) } }
 }
 
 export function DiffContent(props: DiffContentProps): ReactNode {
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const {
-    filePath,
-    status,
-    loading,
-    error,
-    result,
-    diffBase,
-    baseCommit,
-    selectedCommit,
-    wrapLines,
-    onRetry,
-    onJumpToLine,
-    onAskSelection,
-    stateClassName = 'chg-viewer-state',
-  } = props
+  const { filePath, status, loading, error, result, diffBase, baseCommit, selectedCommit, wrapLines, onRetry, onJumpToLine, onAskSelection, stateClassName = 'chg-viewer-state' } = props
   const surfaceRef = useRef<HTMLDivElement | null>(null)
-
   const currentKey = `${filePath}\u0000${diffBase}\u0000${baseCommit ?? ''}\u0000${selectedCommit ?? ''}`
 
-  const extractDiffSelection = useCallback(
-    (container: HTMLElement, selection: Selection, range: Range) => readDiffSelection(container, selection, range),
-    [],
-  )
-
-  const selectionAsk = useSelectionAsk<DiffTextSelection>({
-    containerRef: surfaceRef,
-    enabled: onAskSelection !== undefined,
-    extract: extractDiffSelection,
-  })
-
-  useEffect(() => {
-    selectionAsk.clear(false)
-  }, [currentKey, selectionAsk.clear])
+  const extractDiffSelection = useCallback((c: HTMLElement, s: Selection, r: Range) => readDiffSelection(c, s, r), [])
+  const selectionAsk = useSelectionAsk<DiffTextSelection>({ containerRef: surfaceRef, enabled: onAskSelection !== undefined, extract: extractDiffSelection })
+  useEffect(() => { selectionAsk.clear(false) }, [currentKey, selectionAsk.clear])
 
   const hunks = result && (result.kind === 'diff' || result.kind === 'untracked') ? result.hunks : []
-
   const effectiveStatus = (result && 'status' in result ? result.status : undefined) ?? status ?? 'M'
-  const gitCommand =
-    effectiveStatus === 'U' ? undefined : formatInspectGitCommand({ filePath, diffBase, baseCommit, selectedCommit })
+  const gitCommand = effectiveStatus === 'U' ? undefined : formatInspectGitCommand({ filePath, diffBase, baseCommit, selectedCommit })
   const wrapState = (node: ReactNode): ReactNode => <div className={stateClassName}>{node}</div>
 
   if (loading && !result) return wrapState(<LoadingState label={t(CHG_COPY.loadingFile)} />)
-
   if (error !== undefined) {
     return wrapState(
       <Callout tone="err">
         <div className="flex-col gap-2 items-start">
           <div className="break-word">{error}</div>
-          {onRetry ? (
-            <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onRetry}>{t(CHG_COPY.retry)}</Button>
-          ) : null}
+          {onRetry ? <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onRetry}>{t(CHG_COPY.retry)}</Button> : null}
         </div>
       </Callout>,
     )
   }
-
   if (!result) return null
-
   if (result.kind === 'binary') {
     return wrapState(
       <Callout tone="warn" title={t(CHG_COPY.binaryFileTitle)}>
@@ -191,7 +103,6 @@ export function DiffContent(props: DiffContentProps): ReactNode {
       </Callout>,
     )
   }
-
   if (result.kind === 'too_large') {
     return wrapState(
       <Callout tone="warn" title={t(CHG_COPY.tooLargeTitle)}>
@@ -202,56 +113,26 @@ export function DiffContent(props: DiffContentProps): ReactNode {
             <span className="chg-stat-del">{`−${result.deletions}`}</span>
             {result.size !== undefined ? <span className="text-muted">{chgBytesLabel(result.size)}</span> : null}
           </div>
-          {gitCommand ? (
-            <div className="flex-row-md flex-wrap">
-              <code className="mono chg-command-code">{gitCommand}</code>
-              <CopyButton text={gitCommand} label={t(CHG_COPY.copyCommand)} />
-            </div>
-          ) : null}
+          {gitCommand ? <div className="flex-row-md flex-wrap"><code className="mono chg-command-code">{gitCommand}</code><CopyButton text={gitCommand} label={t(CHG_COPY.copyCommand)} /></div> : null}
         </div>
       </Callout>,
     )
   }
-
-  if (result.kind === 'special_file') {
-    return wrapState(
-      <Callout tone="warn" title={t(CHG_COPY.specialFileTitle)}>
-        <div>{chgSpecialFileDetail(result.fileKind, locale)}</div>
-      </Callout>,
-    )
-  }
-
+  if (result.kind === 'special_file') return wrapState(<Callout tone="warn" title={t(CHG_COPY.specialFileTitle)}><div>{chgSpecialFileDetail(result.fileKind, locale)}</div></Callout>)
   if (result.kind === 'absent') return wrapState(<EmptyState compact title={t(CHG_COPY.absentFileTitle)} />)
-  if (result.kind === 'unchanged' || hunks.length === 0) {
-    return wrapState(<EmptyState compact title={t(CHG_COPY.unchangedFileTitle)} />)
-  }
-
-  const jumpTitle = onJumpToLine !== undefined ? t(CHG_COPY.jumpToLineTitle) : undefined
+  if (result.kind === 'unchanged' || hunks.length === 0) return wrapState(<EmptyState compact title={t(CHG_COPY.unchangedFileTitle)} />)
 
   return (
     <>
       <DiffView
-        hunks={hunks}
-        wrapLines={wrapLines}
-        resetKey={currentKey}
-        surfaceRef={surfaceRef}
-        {...selectionAsk.containerProps}
-        onJumpToLine={onJumpToLine}
-        jumpToLineTitle={jumpTitle}
+        hunks={hunks} wrapLines={wrapLines} resetKey={currentKey} surfaceRef={surfaceRef} {...selectionAsk.containerProps}
+        onJumpToLine={onJumpToLine} jumpToLineTitle={onJumpToLine !== undefined ? t(CHG_COPY.jumpToLineTitle) : undefined}
         banner={result.kind === 'untracked' ? <div className="chg-diff-banner">{t(CHG_COPY.untrackedBadge)}</div> : undefined}
       />
       {onAskSelection !== undefined ? (
         <SelectionAskBar
-          open={selectionAsk.open}
-          selectionText={selectionAsk.text}
-          placement={selectionAsk.placement}
-          anchorRect={selectionAsk.anchorRect}
-          locale={locale}
-          onAskSelection={() => {
-            const snap = selectionAsk.data
-            selectionAsk.clear(true)
-            if (snap !== null) onAskSelection(snap)
-          }}
+          open={selectionAsk.open} selectionText={selectionAsk.text} placement={selectionAsk.placement} anchorRect={selectionAsk.anchorRect} locale={locale}
+          onAskSelection={() => { const snap = selectionAsk.data; selectionAsk.clear(true); if (snap !== null) onAskSelection(snap) }}
           onDismiss={() => selectionAsk.clear(true)}
         />
       ) : null}
@@ -262,40 +143,13 @@ export function DiffContent(props: DiffContentProps): ReactNode {
 export function DiffViewer(props: DiffViewerProps): ReactNode {
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const {
-    filePath,
-    missingFilePath,
-    oldPath,
-    status,
-    loading,
-    error,
-    result,
-    diffBase,
-    baseCommit,
-    selectedCommit,
-    fileIndex,
-    totalFiles,
-    onPrevFile,
-    onNextFile,
-    onRetry,
-    onBack,
-    onOpenFullFile,
-    onJumpToLine,
-    onReferenceFile,
-    onAskSelection,
-    openingFullFile,
-  } = props
+  const { filePath, missingFilePath, oldPath, status, loading, error, result, diffBase, baseCommit, selectedCommit, fileIndex, totalFiles, onPrevFile, onNextFile, onRetry, onBack, onOpenFullFile, onJumpToLine, onReferenceFile, onAskSelection, openingFullFile } = props
   const [wrapLines, setWrapLines] = useState(false)
 
   if (filePath === undefined) {
     return (
       <div className="chg-viewer-empty">
-        <EmptyState
-          compact
-          icon="file-diff"
-          title={t(missingFilePath !== undefined ? CHG_COPY.unchangedFileTitle : CHG_COPY.selectFileHint)}
-          hint={missingFilePath !== undefined ? <span className="mono">{missingFilePath}</span> : undefined}
-        />
+        <EmptyState compact icon="file-diff" title={t(missingFilePath !== undefined ? CHG_COPY.unchangedFileTitle : CHG_COPY.selectFileHint)} hint={missingFilePath !== undefined ? <span className="mono">{missingFilePath}</span> : undefined} />
       </div>
     )
   }
@@ -310,45 +164,20 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
   return (
     <div className="chg-viewer flex-col">
       <PaneToolbar
-        surface="elevated"
-        density="compact"
-        className="chg-viewer-head"
-        label={filePath}
-        start={
-          onBack ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="arrow-left"
-              className="chg-mobile-back"
-              title={t(CHG_COPY.backToFilesTitle)}
-              onClick={onBack}
-            >
-              {t(CHG_COPY.backToFiles)}
-            </Button>
-          ) : undefined
-        }
+        surface="elevated" density="compact" className="chg-viewer-head" label={filePath}
+        start={onBack ? <Button variant="ghost" size="sm" icon="arrow-left" className="chg-mobile-back" title={t(CHG_COPY.backToFilesTitle)} onClick={onBack}>{t(CHG_COPY.backToFiles)}</Button> : undefined}
         meta={
           <>
             <Badge tone={STATUS_TONE[effectiveStatus]}>{statusLabelText(effectiveStatus, locale)}</Badge>
             <div className="chg-viewer-path truncate mono" title={effectiveOldPath ? `${effectiveOldPath} -> ${filePath}` : filePath}>
               {effectiveOldPath ? (
-                <>
-                  <span className="text-muted">{`${effectiveOldPath} -> `}</span>
-                  <span className="chg-viewer-filename">{filePath}</span>
-                </>
+                <><span className="text-muted">{`${effectiveOldPath} -> `}</span><span className="chg-viewer-filename">{filePath}</span></>
               ) : (
-                <>
-                  {dir !== '' ? <span className="text-muted">{dir}</span> : null}
-                  <span className="chg-viewer-filename">{name}</span>
-                </>
+                <>{dir !== '' ? <span className="text-muted">{dir}</span> : null}<span className="chg-viewer-filename">{name}</span></>
               )}
             </div>
             {additions !== undefined && deletions !== undefined ? (
-              <span className="flex-row shrink-0 text-sm mono tabular-nums">
-                <span className="chg-stat-add">{`+${additions}`}</span>
-                <span className="chg-stat-del">{`−${deletions}`}</span>
-              </span>
+              <span className="flex-row shrink-0 text-sm mono tabular-nums"><span className="chg-stat-add">{`+${additions}`}</span><span className="chg-stat-del">{`−${deletions}`}</span></span>
             ) : null}
           </>
         }
@@ -356,71 +185,20 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
           <>
             {showPager ? (
               <div className="flex-row-sm">
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  icon="chevron-left"
-                  disabled={!onPrevFile}
-                  label={t(CHG_COPY.prevFile)}
-                  onClick={onPrevFile}
-                />
+                <IconButton variant="ghost" size="sm" icon="chevron-left" disabled={!onPrevFile} label={t(CHG_COPY.prevFile)} onClick={onPrevFile} />
                 <span className="chg-file-pager-count text-xs mono tabular-nums">{`${fileIndex + 1}/${totalFiles}`}</span>
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  icon="chevron-right"
-                  disabled={!onNextFile}
-                  label={t(CHG_COPY.nextFile)}
-                  onClick={onNextFile}
-                />
+                <IconButton variant="ghost" size="sm" icon="chevron-right" disabled={!onNextFile} label={t(CHG_COPY.nextFile)} onClick={onNextFile} />
               </div>
             ) : null}
-            <IconButton
-              variant="ghost"
-              size="sm"
-              icon="wrap-text"
-              active={wrapLines}
-              label={t(wrapLines ? CHG_COPY.unwrapLines : CHG_COPY.wrapLines)}
-              onClick={() => setWrapLines((v) => !v)}
-            />
-            {onReferenceFile ? (
-              <IconButton
-                variant="ghost"
-                size="sm"
-                icon="paperclip"
-                label={t(CHG_COPY.referenceInComposer)}
-                onClick={onReferenceFile}
-              />
-            ) : null}
-            {onOpenFullFile ? (
-              <IconButton
-                variant="ghost"
-                size="sm"
-                icon="external-link"
-                pending={openingFullFile}
-                label={t(CHG_COPY.openFullFile)}
-                onClick={onOpenFullFile}
-              />
-            ) : null}
+            <IconButton variant="ghost" size="sm" icon="wrap-text" active={wrapLines} label={t(wrapLines ? CHG_COPY.unwrapLines : CHG_COPY.wrapLines)} onClick={() => setWrapLines((v) => !v)} />
+            {onReferenceFile ? <IconButton variant="ghost" size="sm" icon="paperclip" label={t(CHG_COPY.referenceInComposer)} onClick={onReferenceFile} /> : null}
+            {onOpenFullFile ? <IconButton variant="ghost" size="sm" icon="external-link" pending={openingFullFile} label={t(CHG_COPY.openFullFile)} onClick={onOpenFullFile} /> : null}
             <CopyButton text={filePath} label={t(CHG_COPY.copyPath)} responsiveLabel className="btn btn-ghost btn-sm" />
           </>
         }
       />
       <div className="chg-viewer-body">
-        <DiffContent
-          filePath={filePath}
-          status={status}
-          loading={loading}
-          error={error}
-          result={result}
-          diffBase={diffBase}
-          baseCommit={baseCommit}
-          selectedCommit={selectedCommit}
-          wrapLines={wrapLines}
-          onRetry={onRetry}
-          onJumpToLine={onJumpToLine}
-          onAskSelection={onAskSelection}
-        />
+        <DiffContent filePath={filePath} status={status} loading={loading} error={error} result={result} diffBase={diffBase} baseCommit={baseCommit} selectedCommit={selectedCommit} wrapLines={wrapLines} onRetry={onRetry} onJumpToLine={onJumpToLine} onAskSelection={onAskSelection} />
       </div>
     </div>
   )

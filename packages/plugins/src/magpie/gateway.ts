@@ -1,93 +1,53 @@
 /**
- * Magpie 网关 HTTP 通道：目录 / 配额读取与网关配置解析。
- *
- * 诚实性纪律：
- * - 网络失败一律 throw（调用方决定哪些失败值得上报，本层绝不吞错）；
- * - fetchImpl 注入端口：测试走受控 HTTP，不触真实网络；
- * - 错误信息只含 URL 与状态（token 只经 Bearer 头，绝不进错误文本）。
+ * Magpie gateway HTTP transport: catalog/quota fetches and gateway config resolution.
+ * Network failures always throw; error messages redact tokens and only carry URL + status.
  */
 import { HelmxError } from '@helmx/protocol'
 import {
-  DEFAULT_MAGPIE_ROOT,
-  DEFAULT_MAGPIE_TOKEN,
-  MAGPIE_ADDR_ENV,
-  MAGPIE_ROOT_ENV,
-  type MagpieGatewayRef,
-  type MagpiePluginConfig,
+  DEFAULT_MAGPIE_ROOT, DEFAULT_MAGPIE_TOKEN, MAGPIE_ADDR_ENV, MAGPIE_ROOT_ENV,
+  type MagpieGatewayRef, type MagpiePluginConfig,
 } from './contracts.js'
 import type { MagpieModelEntry } from './catalog.js'
 import type { QuotaEntry } from './quota.js'
 
-// ---------------------------------------------------------------------------
-// 网关配置解析
-// ---------------------------------------------------------------------------
+const INVALID_ROOT_CHARS = /[\u0000-\u0020\u007f\\?#]/
+const LOOPBACK_CONNECTION_ERROR_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH'])
 
-function hasControlOrSpace(text: string): boolean {
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i)
-    if (code <= 0x20 || code === 0x7f) return true
-  }
-  return false
-}
+export const gatewayChangedError = (): HelmxError =>
+  new HelmxError('magpie_gateway_changed', '网关配置已变化，刷新结果未采用，请重新刷新目录', 409)
 
-/**
- * 网关根地址归一化：补 scheme、去尾斜杠与尾 /v1，使 /v1/models 等可直接拼接。
- * 非 URL 输入（含控制/空白字符、反斜杠、前导斜杠、userinfo `@`、query 或 hash）返回 undefined。
- */
 export function normalizeRoot(input: string | undefined): string | undefined {
   const raw = (input ?? '').trim()
-  if (!raw) return undefined
-  if (hasControlOrSpace(raw) || raw.startsWith('/') || raw.includes('\\') || raw.includes('?') || raw.includes('#')) {
-    return undefined
-  }
+  if (!raw || raw.startsWith('/') || INVALID_ROOT_CHARS.test(raw)) return undefined
   const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`
   const afterScheme = withScheme.slice(withScheme.indexOf('://') + 3)
   const slashIdx = afterScheme.indexOf('/')
   const authority = slashIdx >= 0 ? afterScheme.slice(0, slashIdx) : afterScheme
   if (!authority || authority.includes('@')) return undefined
   let url: URL
-  try {
-    url = new URL(withScheme)
-  } catch {
-    return undefined
-  }
+  try { url = new URL(withScheme) } catch { return undefined }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
-  if (!url.hostname || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') {
-    return undefined
-  }
-  let path = url.pathname.replace(/\/+$/, '')
-  path = path.replace(/\/v1$/i, '')
+  if (!url.hostname || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return undefined
+  const path = url.pathname.replace(/\/+$/, '').replace(/\/v1$/i, '')
   return `${url.origin}${path}`
 }
 
-/** root 是否本机 loopback。 */
 export function isLoopback(root: string): boolean {
   let host: string
-  try {
-    host = new URL(root).hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  } catch {
-    return false
-  }
+  try { host = new URL(root).hostname.replace(/^\[|\]$/g, '').toLowerCase() } catch { return false }
   return host === 'localhost' || host === '::1' || host === '0.0.0.0' || host.startsWith('127.')
 }
 
-const LOOPBACK_CONNECTION_ERROR_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH'])
-
-/**
- * Detect whether a fetch failure indicates an absent local loopback gateway (connection refusal /
- * unreachable socket), as opposed to HTTP status responses (4xx/5xx), malformed payloads, timeouts,
- * aborts, or explicit gateway faults.
- */
 export function isLoopbackConnectionError(error: unknown): boolean {
   if (error === null || error === undefined) return false
   const seen = new Set<unknown>()
   const queue: unknown[] = [error]
   let sawErrorCode = false
   while (queue.length > 0) {
-    const current = queue.shift()
-    if (current === null || current === undefined || typeof current !== 'object' || seen.has(current)) continue
-    seen.add(current)
-    const rec = current as { code?: unknown; cause?: unknown; errors?: unknown }
+    const cur = queue.shift()
+    if (cur === null || cur === undefined || typeof cur !== 'object' || seen.has(cur)) continue
+    seen.add(cur)
+    const rec = cur as { code?: unknown; cause?: unknown; errors?: unknown }
     if (typeof rec.code === 'string' && rec.code.length > 0) {
       sawErrorCode = true
       if (LOOPBACK_CONNECTION_ERROR_CODES.has(rec.code)) return true
@@ -96,83 +56,39 @@ export function isLoopbackConnectionError(error: unknown): boolean {
     if (Array.isArray(rec.errors)) queue.push(...rec.errors)
   }
   if (sawErrorCode) return false
-  if (error instanceof TypeError) {
-    if (/fetch failed/i.test(error.message) || /ECONNREFUSED|unreachable/i.test(error.message)) return true
-  }
-  if (error instanceof Error && /\bECONNREFUSED\b/.test(error.message)) return true
-  return false
+  if (error instanceof TypeError && (/fetch failed/i.test(error.message) || /ECONNREFUSED|unreachable/i.test(error.message))) return true
+  return error instanceof Error && /\bECONNREFUSED\b/.test(error.message)
 }
 
-/**
- * 读取当前生效网关快照：
- * 1. 插件配置 gatewayUrl / apiKey（用户显式配置）；
- * 2. 环境变量 MAGPIE_GW_URL / MAGPIE_ADDR（Magpie 自身约定）；
- * 3. 回退本机默认 http://127.0.0.1:3425 + token 'magpie'。
- *
- * configuredRoot 判定规则（审查要求：缺省 loopback 未运行 ≠ 显式配置失败）：
- * - gatewayUrl 显式配置 → true（无论值是否等于默认地址：显式即意图）；
- * - apiKey 显式配置（远端网关密钥）→ true；
- * - 仅环境变量配置 → true（用户自己指明了网关）；
- * - 无任何配置回落默认 loopback → false。
- *
- * 诚实性纪律：显式配置的 gatewayUrl / 非空 MAGPIE_GW_URL / MAGPIE_ADDR
- * 无法解析为合法 http(s) 根地址时直接抛 magpie_invalid_gateway_url——
- * 静默回退本机默认等于把请求发给用户没选的网关（且可能带错 token）。
- */
-export function resolveGateway(
-  config: MagpiePluginConfig,
-  env: NodeJS.ProcessEnv = process.env,
-): MagpieGatewayRef {
-  const invalid = (source: 'gatewayUrl' | 'env', raw: string): HelmxError =>
-    new HelmxError(
-      'magpie_invalid_gateway_url',
-      `Magpie 网关地址配置无法解析为 http(s) 根地址：${source === 'gatewayUrl' ? '插件配置 gatewayUrl' : '环境变量 MAGPIE_GW_URL / MAGPIE_ADDR'} = ${JSON.stringify(raw)}`,
-      400,
-      { source, value: raw },
-    )
-  const configuredRaw = config.gatewayUrl?.trim()
-  if (configuredRaw) {
-    const normalized = normalizeRoot(configuredRaw)
-    if (normalized === undefined) throw invalid('gatewayUrl', configuredRaw)
+function parseConfiguredRoot(raw: string | undefined, source: 'gatewayUrl' | 'env'): string | undefined {
+  if (!raw) return undefined
+  const normalized = normalizeRoot(raw)
+  if (normalized === undefined) {
+    const label = source === 'gatewayUrl' ? '插件配置 gatewayUrl' : '环境变量 MAGPIE_GW_URL / MAGPIE_ADDR'
+    throw new HelmxError('magpie_invalid_gateway_url', `Magpie 网关地址配置无法解析为 http(s) 根地址：${label} = ${JSON.stringify(raw)}`, 400, { source, value: raw })
   }
-  const envRaw = env[MAGPIE_ROOT_ENV]?.trim() || env[MAGPIE_ADDR_ENV]?.trim()
-  if (envRaw) {
-    const normalized = normalizeRoot(envRaw)
-    if (normalized === undefined) throw invalid('env', envRaw)
-  }
-  const configuredUrl = configuredRaw ? normalizeRoot(configuredRaw)! : undefined
-  const envUrl = envRaw ? normalizeRoot(envRaw)! : undefined
+  return normalized
+}
+
+export function resolveGateway(config: MagpiePluginConfig, env: NodeJS.ProcessEnv = process.env): MagpieGatewayRef {
+  const configuredUrl = parseConfiguredRoot(config.gatewayUrl?.trim(), 'gatewayUrl')
+  const envUrl = parseConfiguredRoot(env[MAGPIE_ROOT_ENV]?.trim() || env[MAGPIE_ADDR_ENV]?.trim(), 'env')
   const root = configuredUrl ?? envUrl ?? normalizeRoot(DEFAULT_MAGPIE_ROOT)!
-  const token = config.apiKey?.trim() || DEFAULT_MAGPIE_TOKEN
-  const hasApiKey = Boolean(config.apiKey?.trim())
-  const configuredRoot = configuredUrl !== undefined || hasApiKey || envUrl !== undefined
-  return { root, token, configuredRoot, local: isLoopback(root) }
+  const apiKey = config.apiKey?.trim()
+  return {
+    root,
+    token: apiKey || DEFAULT_MAGPIE_TOKEN,
+    configuredRoot: configuredUrl !== undefined || Boolean(apiKey) || envUrl !== undefined,
+    local: isLoopback(root),
+  }
 }
 
-// ---------------------------------------------------------------------------
-// HTTP 读取
-// ---------------------------------------------------------------------------
-
-const modelsUrl = (root: string): string => `${root}/v1/models`
-const quotasUrl = (root: string, kept = false): string =>
-  `${root}/v1/magpie/quotas${kept ? '?kept=1' : ''}`
-
-/** 从错误文本中剥离已知 token（网关错误页可能回显 Authorization 头或 token 本体）。 */
 function stripTokens(text: string, token: string): string {
-  let out = text.replace(/Bearer\s+\S+/g, 'Bearer ***')
-  if (token.length > 0) out = out.split(token).join('***')
-  return out
+  const out = text.replace(/Bearer\s+\S+/g, 'Bearer ***')
+  return token.length > 0 ? out.split(token).join('***') : out
 }
 
-/** GET 网关端点为 JSON；失败 throw（bounded wait，可取消；错误文本脱敏）。 */
-async function fetchJson(
-  url: string,
-  token: string,
-  signal: AbortSignal,
-  fetchImpl: typeof fetch,
-  timeoutMs = 8_000,
-): Promise<unknown> {
-  // signal 在 fetch 前已 abort：立即终止，绝不发起请求
+async function fetchJson(url: string, token: string, signal: AbortSignal, fetchImpl: typeof fetch, timeoutMs = 8_000): Promise<unknown> {
   signal.throwIfAborted()
   const controller = new AbortController()
   const abort = () => controller.abort(signal.reason)
@@ -184,8 +100,7 @@ async function fetchJson(
       signal: controller.signal,
     })
     if (!response.ok) {
-      const body = await response.text().catch(() => '')
-      const detail = stripTokens(body.trim(), token).slice(0, 200)
+      const detail = stripTokens((await response.text().catch(() => '')).trim(), token).slice(0, 200)
       throw new Error(`${url} answered ${response.status}${detail ? `: ${detail}` : ''}`)
     }
     return (await response.json()) as unknown
@@ -195,30 +110,17 @@ async function fetchJson(
   }
 }
 
-/** GET /v1/models 目录；失败 throw。 */
-export async function fetchCatalog(
-  root: string,
-  token: string,
-  signal: AbortSignal,
-  fetchImpl: typeof fetch,
-): Promise<MagpieModelEntry[]> {
-  const body = await fetchJson(modelsUrl(root), token, signal, fetchImpl)
-  const data = (body as { data?: unknown })?.data
-  if (!Array.isArray(data)) throw new Error(`${modelsUrl(root)} did not answer a model list`)
-  return data as MagpieModelEntry[]
-}
-
-/** GET /v1/magpie/quotas；失败 throw。kept=true 读 magpie 已缓存的读数（不问供应商）。 */
-export async function fetchQuotas(
-  root: string,
-  token: string,
-  signal: AbortSignal,
-  fetchImpl: typeof fetch,
-  options: { kept?: boolean } = {},
-): Promise<QuotaEntry[]> {
-  const url = quotasUrl(root, options.kept)
+async function fetchDataList<T>(url: string, kind: string, token: string, signal: AbortSignal, fetchImpl: typeof fetch): Promise<T[]> {
   const body = await fetchJson(url, token, signal, fetchImpl)
   const data = (body as { data?: unknown })?.data
-  if (!Array.isArray(data)) throw new Error(`${url} did not answer a quota list`)
-  return data as QuotaEntry[]
+  if (!Array.isArray(data)) throw new Error(`${url} did not answer a ${kind} list`)
+  return data as T[]
 }
+
+export const fetchCatalog = (root: string, token: string, signal: AbortSignal, fetchImpl: typeof fetch): Promise<MagpieModelEntry[]> =>
+  fetchDataList<MagpieModelEntry>(`${root}/v1/models`, 'model', token, signal, fetchImpl)
+
+export const fetchQuotas = (
+  root: string, token: string, signal: AbortSignal, fetchImpl: typeof fetch, options: { kept?: boolean } = {},
+): Promise<QuotaEntry[]> =>
+  fetchDataList<QuotaEntry>(`${root}/v1/magpie/quotas${options.kept ? '?kept=1' : ''}`, 'quota', token, signal, fetchImpl)

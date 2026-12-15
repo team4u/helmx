@@ -1,30 +1,8 @@
-/**
- * builtin:json-render：声明式 JSON 卡片渲染插件（默认启用、可停用）。
- *
- * 职责（机制与策略分离：内核只提供 markdown 代码块扩展机制，本插件提供策略）：
- * - 注册 markdown.codeBlock 扩展（languages: ui / json-render），client 组件
- *   渲染安全 JSON Spec 卡片（无 eval / 无 Function / 无任意 URL 协议）；
- * - 自举受管技能 generative-ui（SKILL.md + 原语契约 references），随插件启停
- *   进入/离开可用技能目录（停用后模型目录与聊天 ```ui 围栏渲染同时消失，
- *   不留幻影提示词）。
- */
+/** builtin:json-render: declarative safe JSON card rendering for chat ```ui blocks + generative-ui skill. */
 import type { PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 
 const JSON_RENDER_PLUGIN_ID = 'builtin:json-render'
-
-/** 本插件自举的受管技能 ID。 */
-const GENERATIVE_UI_SKILL_ID = 'generative-ui'
-
-function readSkillAssets() {
-  return loadManagedSkillAsset({
-    pluginId: JSON_RENDER_PLUGIN_ID,
-    skillId: GENERATIVE_UI_SKILL_ID,
-    relativeDir: 'json-render/skill',
-    missingErrorCode: 'json_render_skill_missing',
-    references: ['primitives.md', 'actions.md'],
-  })
-}
 
 export function createJsonRenderPlugin(): PluginDefinition {
   return {
@@ -43,11 +21,16 @@ export function createJsonRenderPlugin(): PluginDefinition {
         languages: ['ui', 'json-render'],
         client: { module: 'index.tsx', export: 'JsonRenderCodeBlock' },
       })
-
       ctx.service({
         id: 'generative-ui-skill',
         async start() {
-          await ctx.host.skills.ensureSkill(readSkillAssets())
+          await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
+            pluginId: JSON_RENDER_PLUGIN_ID,
+            skillId: 'generative-ui',
+            relativeDir: 'json-render/skill',
+            missingErrorCode: 'json_render_skill_missing',
+            references: ['primitives.md', 'actions.md'],
+          }))
         },
         async stop() {},
       })

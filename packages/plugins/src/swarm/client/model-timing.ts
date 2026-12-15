@@ -3,34 +3,20 @@
  */
 import type { ConversationStatus, ConversationSummary } from '@helmx/protocol/browser'
 import {
-  DEFAULT_HELMX_LOCALE,
-  formatCompactTimestamp,
-  formatDurationMs,
-  formatOffsetMs,
-  formatStopwatchMs,
-  resolveConversationTiming,
-  type ConversationTimingSnapshot,
-  type HelmxLocale,
+  DEFAULT_HELMX_LOCALE, formatCompactTimestamp, formatDurationMs, formatOffsetMs, formatStopwatchMs,
+  resolveConversationTiming, type ConversationTimingSnapshot, type HelmxLocale,
 } from '@helmx/ui'
 import type { BoardMemberView, BoardViewDoc, CollabGroupStatus } from './board-model.ts'
 import * as C from './copy.ts'
 
-export interface MemberTimingFields {
-  runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; pendingAskCount?: number; turnCount?: number
-}
-export interface MemberTimingInput extends MemberTimingFields {
-  liveState: BoardMemberView['liveState']; lifecycle?: BoardMemberView['lifecycle']; createdAt?: number
-}
+export interface MemberTimingFields { runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; pendingAskCount?: number; turnCount?: number }
+export interface MemberTimingInput extends MemberTimingFields { liveState: BoardMemberView['liveState']; lifecycle?: BoardMemberView['lifecycle']; createdAt?: number }
 export interface GroupTimingView { label: string; tooltip: string; membersTotalRunMs?: number }
 export interface TrayMemberTimingView { label: string; tooltip: string; isWarn: boolean }
 export interface PanelMemberTimingView { label: string; tooltip: string; tone: 'warn' | 'live' | 'settled' }
 export interface PostTimeDisplay { label: string; fullTimestamp: string }
 
-export function extractMemberTimingFields(
-  member: BoardMemberView,
-  summary: ConversationSummary | undefined,
-  groupStatus: CollabGroupStatus,
-): MemberTimingFields {
+export function extractMemberTimingFields(member: BoardMemberView, summary: ConversationSummary | undefined, groupStatus: CollabGroupStatus): MemberTimingFields {
   const isSettled = groupStatus === 'closed' || member.lifecycle === 'archived'
   const runDurationMs = member.runDurationMs ?? summary?.runDurationMs
   if (isSettled) {
@@ -50,10 +36,7 @@ export function extractMemberTimingFields(
   }
 }
 
-export function resolveMemberTimingSnapshot(
-  member: MemberTimingInput,
-  options: { isSettled: boolean; nowMs?: number },
-): ConversationTimingSnapshot {
+export function resolveMemberTimingSnapshot(member: MemberTimingInput, options: { isSettled: boolean; nowMs?: number }): ConversationTimingSnapshot {
   const { isSettled, nowMs } = options
   const status: ConversationStatus = isSettled
     ? (member.liveState === 'done' || member.liveState === 'error' ? member.liveState : 'idle')
@@ -70,24 +53,13 @@ export function resolveMemberTimingSnapshot(
   )
 }
 
-function buildMemberTooltip(
-  timing: ConversationTimingSnapshot,
-  input: Pick<MemberTimingInput, 'turnCount' | 'createdAt'>,
-  order: 'tray' | 'panel',
-  locale: HelmxLocale,
-): string {
+function buildMemberTooltip(timing: ConversationTimingSnapshot, input: Pick<MemberTimingInput, 'turnCount' | 'createdAt'>, order: 'tray' | 'panel', locale: HelmxLocale): string {
   const lines: string[] = []
   if (timing.waitingMs !== undefined) lines.push(C.timingTooltipWaiting(formatStopwatchMs(timing.waitingMs), locale))
   const totalText = timing.totalRunMs !== undefined ? (timing.isRunning ? formatStopwatchMs(timing.totalRunMs) : formatDurationMs(timing.totalRunMs)) : ''
   const curLine = timing.currentRunMs !== undefined ? C.timingTooltipCurrentTurn(formatStopwatchMs(timing.currentRunMs), locale) : undefined
   const totLine = totalText ? C.timingTooltipCumulativeRun(totalText, locale) : undefined
-  if (order === 'tray') {
-    if (curLine) lines.push(curLine)
-    if (totLine) lines.push(totLine)
-  } else {
-    if (totLine) lines.push(totLine)
-    if (curLine) lines.push(curLine)
-  }
+  for (const line of order === 'tray' ? [curLine, totLine] : [totLine, curLine]) if (line) lines.push(line)
   if (input.turnCount !== undefined) lines.push(C.timingTooltipTurns(input.turnCount, locale))
   if (order === 'panel' && input.createdAt !== undefined && Number.isFinite(input.createdAt) && input.createdAt > 0) {
     lines.push(C.timingTooltipJoinedAt(formatCompactTimestamp(input.createdAt), locale))
@@ -95,22 +67,14 @@ function buildMemberTooltip(
   return lines.join('\n')
 }
 
-export function resolveGroupTimingView(
-  view: BoardViewDoc,
-  conversations: ReadonlyArray<ConversationSummary>,
-  nowMs: number | undefined,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): GroupTimingView | undefined {
+export function resolveGroupTimingView(view: BoardViewDoc, conversations: ReadonlyArray<ConversationSummary>, nowMs: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): GroupTimingView | undefined {
   const { group } = view
   if (!Number.isFinite(group.createdAt) || group.createdAt <= 0) return undefined
-
-  let label = ''
-  let closedTs: number | undefined
+  let label = '', closedTs: number | undefined
   if (group.status === 'closed') {
     const endAt = group.closedAt && Number.isFinite(group.closedAt) && group.closedAt > 0 ? group.closedAt : group.updatedAt
     if (!Number.isFinite(endAt) || endAt < group.createdAt) return undefined
-    label = formatDurationMs(endAt - group.createdAt)
-    closedTs = endAt
+    label = formatDurationMs(endAt - group.createdAt); closedTs = endAt
   } else {
     if (nowMs === undefined || !Number.isFinite(nowMs)) return undefined
     label = formatStopwatchMs(Math.max(0, nowMs - group.createdAt))
@@ -118,73 +82,44 @@ export function resolveGroupTimingView(
   if (!label) return undefined
 
   const byId = new Map(conversations.map((c) => [c.id, c]))
-  let membersTotalRunMs = 0
-  let hasMemberRun = false
-  let hasRunning = false
+  let membersTotalRunMs = 0, hasMemberRun = false, hasRunning = false
   for (const m of view.members) {
-    const isSettled = group.status === 'closed' || m.lifecycle === 'archived'
     const timing = resolveMemberTimingSnapshot(
       { ...extractMemberTimingFields(m, byId.get(m.conversationId), group.status), liveState: m.liveState, lifecycle: m.lifecycle, createdAt: m.createdAt },
-      { isSettled, nowMs },
+      { isSettled: group.status === 'closed' || m.lifecycle === 'archived', nowMs },
     )
     if (timing.totalRunMs !== undefined) { membersTotalRunMs += timing.totalRunMs; hasMemberRun = true }
     if (timing.isRunning && timing.currentRunMs !== undefined) hasRunning = true
   }
 
   const lines = [C.timingTooltipEndToEnd(label, locale)]
-  if (hasMemberRun) {
-    const totalText = hasRunning ? formatStopwatchMs(membersTotalRunMs) : formatDurationMs(membersTotalRunMs)
-    if (totalText) lines.push(C.timingTooltipMembersTotal(totalText, locale))
-  }
+  if (hasMemberRun) { const totalText = hasRunning ? formatStopwatchMs(membersTotalRunMs) : formatDurationMs(membersTotalRunMs); if (totalText) lines.push(C.timingTooltipMembersTotal(totalText, locale)) }
   lines.push(C.timingTooltipCreatedAt(formatCompactTimestamp(group.createdAt), locale))
   if (group.status === 'closed' && closedTs && closedTs > 0) lines.push(C.timingTooltipClosedAt(formatCompactTimestamp(closedTs), locale))
   return { label, tooltip: lines.join('\n'), ...(hasMemberRun ? { membersTotalRunMs } : {}) }
 }
 
-export function resolveTrayMemberTimingView(
-  item: MemberTimingInput,
-  nowMs: number | undefined,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): TrayMemberTimingView | undefined {
+export function resolveTrayMemberTimingView(item: MemberTimingInput, nowMs: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): TrayMemberTimingView | undefined {
   const timing = resolveMemberTimingSnapshot(item, { isSettled: false, nowMs })
-  let label: string | undefined
-  let isWarn = false
   if (timing.isBlocked && timing.waitingMs !== undefined) {
     const w = formatStopwatchMs(timing.waitingMs)
-    if (w) { label = C.timingWaitingLabel(w, locale); isWarn = true }
+    if (w) return { label: C.timingWaitingLabel(w, locale), tooltip: buildMemberTooltip(timing, item, 'tray', locale), isWarn: true }
   } else if (timing.isRunning && timing.currentRunMs !== undefined) {
-    label = formatStopwatchMs(timing.currentRunMs) || undefined
+    const cur = formatStopwatchMs(timing.currentRunMs)
+    if (cur) return { label: cur, tooltip: buildMemberTooltip(timing, item, 'tray', locale), isWarn: false }
   }
-  return label ? { label, tooltip: buildMemberTooltip(timing, item, 'tray', locale), isWarn } : undefined
+  return undefined
 }
 
-export function resolvePanelMemberTimingView(
-  row: MemberTimingInput,
-  groupStatus: CollabGroupStatus,
-  nowMs: number | undefined,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): PanelMemberTimingView | undefined {
+export function resolvePanelMemberTimingView(row: MemberTimingInput, groupStatus: CollabGroupStatus, nowMs: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): PanelMemberTimingView | undefined {
   const isSettled = groupStatus === 'closed' || row.lifecycle === 'archived'
   const timing = resolveMemberTimingSnapshot(row, { isSettled, nowMs })
-  let label: string | undefined
-  let tone: PanelMemberTimingView['tone'] = 'settled'
-
+  let label: string | undefined, tone: PanelMemberTimingView['tone'] = 'settled'
   if (!isSettled && timing.isBlocked && timing.waitingMs !== undefined) {
-    const w = formatStopwatchMs(timing.waitingMs)
-    if (w) {
-      label = C.timingWaitingLabel(w, locale)
-      tone = 'warn'
-    }
+    const w = formatStopwatchMs(timing.waitingMs); if (w) { label = C.timingWaitingLabel(w, locale); tone = 'warn' }
   } else if (!isSettled && (timing.isBlocked || timing.isRunning) && timing.currentRunMs !== undefined) {
-    const cur = formatStopwatchMs(timing.currentRunMs)
-    if (cur) {
-      label = cur
-      tone = 'live'
-    }
-  } else if (timing.settledRunMs > 0) {
-    label = formatDurationMs(timing.settledRunMs)
-  }
-
+    const cur = formatStopwatchMs(timing.currentRunMs); if (cur) { label = cur; tone = 'live' }
+  } else if (timing.settledRunMs > 0) label = formatDurationMs(timing.settledRunMs)
   return label ? { label, tooltip: buildMemberTooltip(timing, row, 'panel', locale), tone } : undefined
 }
 

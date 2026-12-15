@@ -1,30 +1,10 @@
-/**
- * Dual-form JSON spec normalization (pure logic, directly unit-testable).
- *
- * Form A (tree shorthand used by built-in plugins; e.g. triggers.ts):
- *   { component: 'Card', children: [ { component: 'Text', text: '...' } ], ...props }
- * Form B (flat @json-render form):
- *   { root: 'rootId', elements: { rootId: { type: 'Card', props: {...}, children: ['child1'] } } }
- *
- * Both forms normalize into the internal NormalizedSpecNode tree; invalid
- * input produces a fallback node carrying a diagnosis (honesty: rendering
- * errors are never silently swallowed). Degraded reasons are display copy and
- * resolve against the active host locale.
- */
+/** Dual-form (tree shorthand & flat elements) JSON spec normalization and KeyValueList resolution. */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
-import {
-  jsonRenderElementCycle,
-  jsonRenderElementReused,
-  jsonRenderFlatRootMissing,
-  jsonRenderMaxDepthExceeded,
-  jsonRenderMaxNodesExceeded,
-  jsonRenderMissingComponentField,
-  jsonRenderRootNormalizeFailed,
-  jsonRenderSpecNotObject,
-} from './copy.ts'
+import { jrCopy, jrTr } from './copy.ts'
 
 export const MAX_SPEC_DEPTH = 32
 export const MAX_SPEC_NODES = 1000
+const DEGRADED_COMPONENT = '__degraded__'
 
 export interface NormalizedSpecNode {
   component: string
@@ -32,110 +12,75 @@ export interface NormalizedSpecNode {
   children: NormalizedSpecNode[]
 }
 
-/** Normalization result: the tree + whether it degraded (degraded root is an error-notice node). */
 interface NormalizedSpec {
   root: NormalizedSpecNode | null
   degraded: boolean
-  /** Degradation reason (for host logs; undefined when not degraded). */
   reason?: string
 }
 
-const DEGRADED_COMPONENT = '__degraded__'
+const degradedNode = (reason: string): NormalizedSpec => ({
+  root: { component: DEGRADED_COMPONENT, props: { reason }, children: [] },
+  degraded: true,
+  reason,
+})
 
-function degradedNode(reason: string): NormalizedSpec {
-  return {
-    root: { component: DEGRADED_COMPONENT, props: { reason }, children: [] },
-    degraded: true,
-    reason,
-  }
-}
+const asRecord = (v: unknown): Record<string, unknown> | null =>
+  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
-  return value as Record<string, unknown>
-}
-
-function readComponentName(node: Record<string, unknown>): string {
+const readComponentName = (node: Record<string, unknown>): string => {
   const raw = node['component'] ?? node['type']
-  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : ''
+  return typeof raw === 'string' ? raw.trim() : ''
 }
 
-class SpecLimitExceededError extends Error {
-  constructor(readonly reason: string) {
-    super(reason)
-  }
+class SpecLimitError extends Error {
+  constructor(readonly reason: string) { super(reason) }
 }
 
-interface SpecBudgetTracker {
-  count: number
-  locale: HelmxLocale
-}
-
-function claimSpecNode(budget: SpecBudgetTracker, depth: number): void {
+function claimNode(budget: { count: number; locale: HelmxLocale }, depth: number): void {
   if (depth > MAX_SPEC_DEPTH) {
-    throw new SpecLimitExceededError(jsonRenderMaxDepthExceeded(MAX_SPEC_DEPTH, budget.locale))
+    throw new SpecLimitError(jrTr(budget.locale, `Spec exceeds the maximum nesting depth (${MAX_SPEC_DEPTH})`, `Spec 超过最大嵌套深度上限（${MAX_SPEC_DEPTH}）`))
   }
-  budget.count += 1
-  if (budget.count > MAX_SPEC_NODES) {
-    throw new SpecLimitExceededError(jsonRenderMaxNodesExceeded(MAX_SPEC_NODES, budget.locale))
+  if (++budget.count > MAX_SPEC_NODES) {
+    throw new SpecLimitError(jrTr(budget.locale, `Spec exceeds the maximum node count (${MAX_SPEC_NODES})`, `Spec 超过最大节点数上限（${MAX_SPEC_NODES}）`))
   }
 }
 
-/**
- * Normalize one Form-A node (recursive):
- * - component/type is the component name;
- * - children is either an array (each entry normalized recursively) or a string literal (becomes a Text body);
- * - every other property goes into props (except children).
- */
-function normalizeTreeNode(raw: unknown, budget: SpecBudgetTracker, depth: number): NormalizedSpecNode | null {
+function normalizeTreeNode(raw: unknown, budget: { count: number; locale: HelmxLocale }, depth: number): NormalizedSpecNode | null {
   const node = asRecord(raw)
-  if (node === null) return null
-  const component = readComponentName(node)
-  if (component === '') return null
-  claimSpecNode(budget, depth)
+  const component = node ? readComponentName(node) : ''
+  if (!node || !component) return null
+  claimNode(budget, depth)
 
   const props: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(node)) {
-    if (k === 'component' || k === 'type' || k === 'children') continue
-    props[k] = v
+    if (k !== 'component' && k !== 'type' && k !== 'children') props[k] = v
   }
-
   const children: NormalizedSpecNode[] = []
-  const rawChildren = node['children']
-  if (Array.isArray(rawChildren)) {
-    for (const child of rawChildren) {
+  if (Array.isArray(node['children'])) {
+    for (const child of node['children']) {
       if (typeof child === 'string') {
-        claimSpecNode(budget, depth + 1)
+        claimNode(budget, depth + 1)
         children.push({ component: 'Text', props: { variant: 'body', text: child }, children: [] })
-        continue
+      } else {
+        const normalized = normalizeTreeNode(child, budget, depth + 1)
+        if (normalized) children.push(normalized)
       }
-      const normalized = normalizeTreeNode(child, budget, depth + 1)
-      if (normalized !== null) children.push(normalized)
     }
   }
-
   return { component, props, children }
 }
 
-/** Form discrimination: the flat form must carry both root: string and elements: object. */
 export function isFlatSpec(spec: unknown): boolean {
-  const record = asRecord(spec)
-  if (record === null) return false
-  const root = record['root']
-  const elements = record['elements']
-  return typeof root === 'string' && root !== '' && asRecord(elements) !== null
+  const rec = asRecord(spec)
+  return rec !== null && typeof rec['root'] === 'string' && rec['root'] !== '' && asRecord(rec['elements']) !== null
 }
 
-/** Main entry: normalize any plugin JSON spec into a NormalizedSpec (degraded reasons follow the host locale). */
 export function normalizeSpec(spec: unknown, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): NormalizedSpec {
   const record = asRecord(spec)
-  if (record === null) {
-    return degradedNode(jsonRenderSpecNotObject(locale))
-  }
-  const budget: SpecBudgetTracker = { count: 0, locale }
+  if (!record) return degradedNode(jrCopy('specNotObject', locale))
+  const budget = { count: 0, locale }
 
   try {
-    // Form B: flat elements table (with cycle detection so a hostile/corrupt spec cannot loop forever)
     if (isFlatSpec(record)) {
       const rootId = record['root'] as string
       const elements = record['elements'] as Record<string, unknown>
@@ -144,143 +89,78 @@ export function normalizeSpec(spec: unknown, locale: HelmxLocale = DEFAULT_HELMX
 
       const build = (id: string, depth: number): NormalizedSpecNode | null => {
         if (visited.has(id)) {
-          claimSpecNode(budget, depth)
-          return { component: DEGRADED_COMPONENT, props: { reason: jsonRenderElementReused(id, locale) }, children: [] }
+          claimNode(budget, depth)
+          return { component: DEGRADED_COMPONENT, props: { reason: jrTr(locale, `Element ${id} is referenced more than once (not allowed outside a DAG)`, `元素 ${id} 被重复引用（DAG 之外不允许）`) }, children: [] }
         }
         if (visiting.has(id)) {
-          claimSpecNode(budget, depth)
-          return { component: DEGRADED_COMPONENT, props: { reason: jsonRenderElementCycle(id, locale) }, children: [] }
+          claimNode(budget, depth)
+          return { component: DEGRADED_COMPONENT, props: { reason: jrTr(locale, `Element ${id} has a circular reference`, `元素 ${id} 存在循环引用`) }, children: [] }
         }
         const elem = Object.prototype.hasOwnProperty.call(elements, id) ? asRecord(elements[id]) : null
-        if (elem === null) return null
-        const component = readComponentName(elem)
-        if (component === '') return null
-        claimSpecNode(budget, depth)
+        const component = elem ? readComponentName(elem) : ''
+        if (!elem || !component) return null
+        claimNode(budget, depth)
 
         visiting.add(id)
-        const props: Record<string, unknown> = { ...(asRecord(elem['props']) ?? {}) }
-        const children: NormalizedSpecNode[] = []
         const rawChildren = elem['children']
-        const childIds = Array.isArray(rawChildren)
-          ? rawChildren
-          : rawChildren !== undefined
-            ? [rawChildren]
-            : []
+        const childIds = Array.isArray(rawChildren) ? rawChildren : rawChildren !== undefined ? [rawChildren] : []
+        const children: NormalizedSpecNode[] = []
         for (const childId of childIds) {
           if (typeof childId === 'string') {
             const built = build(childId, depth + 1)
-            if (built !== null) children.push(built)
+            if (built) children.push(built)
           }
         }
         visiting.delete(id)
         visited.add(id)
-        return { component, props, children }
+        return { component, props: { ...(asRecord(elem['props']) ?? {}) }, children }
       }
 
       const root = build(rootId, 1)
-      if (root === null) {
-        return degradedNode(jsonRenderFlatRootMissing(rootId, locale))
-      }
-      return { root, degraded: false }
+      return root
+        ? { root, degraded: false }
+        : degradedNode(jrTr(locale, `Flat spec root element '${rootId}' is missing or invalid`, `扁平 Spec 的根元素 '${rootId}' 缺失或非法`))
     }
 
-    // Form A: tree shorthand
-    if (readComponentName(record) === '') {
-      return degradedNode(jsonRenderMissingComponentField(locale))
-    }
+    if (!readComponentName(record)) return degradedNode(jrCopy('missingComponent', locale))
     const root = normalizeTreeNode(record, budget, 1)
-    if (root === null) {
-      return degradedNode(jsonRenderRootNormalizeFailed(locale))
-    }
-    return { root, degraded: false }
+    return root ? { root, degraded: false } : degradedNode(jrCopy('rootNormalizeFailed', locale))
   } catch (err) {
-    if (err instanceof SpecLimitExceededError) {
-      return degradedNode(err.reason)
-    }
+    if (err instanceof SpecLimitError) return degradedNode(err.reason)
     throw err
   }
 }
 
-/** A resolved KeyValueList entry (label is the key name, value already formatted for display). */
-interface ResolvedKeyValueItem {
-  label: string
-  value: string
-}
+const isBindingExpr = (v: unknown): v is string =>
+  typeof v === 'string' && (v.trim().startsWith('/$') || v.trim().startsWith('{$'))
 
-/** Whether a string is a binding expression awaiting evaluation (raw unevaluated key/value spelling). */
-function isBindingExpression(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  const trimmed = value.trim()
-  return trimmed.startsWith('/$') || trimmed.startsWith('{$')
-}
-
-/**
- * KeyValueList item resolution (pure logic, called during rendering):
- * - `{ label, value }` spelling: value is evaluated here if it is a binding
- *   expression (type preserved), otherwise displayed as-is;
- * - `{ key: '/$docs/...', label }` spelling: key is the unevaluated binding
- *   expression (the raw template); it is evaluated here and used as the
- *   display value (the upper layer no longer needs to evalIn items first);
- * - plain string key without value: the key serves as both the key name and
- *   the display value.
- *
- * The upper layer no longer pre-evaluates items: pre-evaluation would turn a
- * pointer key into a concrete value (e.g. a number) before this function
- * could recognize the key spelling, showing a dash; evaluation now happens
- * here on the raw template, so all three spellings (plain key, label+value,
- * pointer key) coexist.
- */
-export function resolveKeyValueItems(
-  items: unknown,
-  evaluate: (expr: string) => unknown,
-): ResolvedKeyValueItem[] {
+export function resolveKeyValueItems(items: unknown, evaluate: (expr: string) => unknown): Array<{ label: string; value: string }> {
   if (!Array.isArray(items)) return []
-  const out: ResolvedKeyValueItem[] = []
+  const out: Array<{ label: string; value: string }> = []
   for (const raw of items) {
     const item = asRecord(raw)
-    if (item === null) continue
-    const labelRaw = item['label']
+    if (!item) continue
+    const labelStr = typeof item['label'] === 'string' && item['label'] !== '' ? item['label'] : undefined
     const keyRaw = item['key']
     const valueRaw = item['value']
-
-    const hasValue = 'value' in item && valueRaw !== undefined
-    const keyStr = typeof keyRaw === 'string' ? keyRaw : undefined
-
-    if (hasValue) {
-      const label = typeof labelRaw === 'string' && labelRaw !== '' ? labelRaw : (keyStr ?? '')
-      const resolvedValue = isBindingExpression(valueRaw) ? evaluate(valueRaw) : valueRaw
-      out.push({ label, value: formatSpecText(resolvedValue) })
-      continue
+    const keyStr = typeof keyRaw === 'string' ? keyRaw : ''
+    if ('value' in item && valueRaw !== undefined) {
+      out.push({ label: labelStr ?? keyStr, value: formatSpecText(isBindingExpr(valueRaw) ? evaluate(valueRaw) : valueRaw) })
+    } else if (isBindingExpr(keyRaw)) {
+      out.push({ label: labelStr ?? keyRaw.trim(), value: formatSpecText(evaluate(keyRaw.trim())) })
+    } else {
+      out.push({ label: labelStr ?? keyStr, value: formatSpecText(keyRaw === undefined ? valueRaw : keyRaw) })
     }
-
-    if (isBindingExpression(keyRaw)) {
-      const label = typeof labelRaw === 'string' && labelRaw !== '' ? labelRaw : keyRaw.trim()
-      out.push({ label, value: formatSpecText(evaluate(keyRaw.trim())) })
-      continue
-    }
-
-    const label = typeof labelRaw === 'string' && labelRaw !== '' ? labelRaw : (keyStr ?? '')
-    // key is already a concrete value (a plain string or an upper-layer
-    // pre-evaluated product such as a number): use it directly, no re-evaluation
-    out.push({ label, value: keyRaw === undefined ? formatSpecText(valueRaw) : formatSpecText(keyRaw) })
   }
   return out
 }
 
-/** Format any evaluation result for display (arrays/objects become JSON; undefined shows a placeholder). */
 export function formatSpecText(value: unknown): string {
   if (value === undefined) return '—'
   if (value === null) return 'null'
   if (typeof value === 'string') return value
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  try {
-    return JSON.stringify(value) ?? '—'
-  } catch {
-    return String(value)
-  }
+  try { return JSON.stringify(value) ?? '—' } catch { return String(value) }
 }
 
-/** Whether a normalized node is a degraded node (the render layer shows an explicit error, never silent). */
-export function isDegradedNode(node: NormalizedSpecNode): boolean {
-  return node.component === DEGRADED_COMPONENT
-}
+export const isDegradedNode = (node: NormalizedSpecNode): boolean => node.component === DEGRADED_COMPONENT

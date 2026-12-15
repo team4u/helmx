@@ -39,7 +39,6 @@ export function resolveBoardTargets(
     if (typeof rawItem !== 'string' || !rawItem.trim()) throw new HelmxError('validation_error', 'board_post.to 含空目标项', 400, { groupId: group.id })
     const token = rawItem.trim()
     if (!normalizedTo.includes(token)) normalizedTo.push(token)
-
     if (token === 'coordinator') { push('coordinator'); continue }
     if (token === 'all') {
       if (caller.role === 'worker') {
@@ -109,30 +108,27 @@ const SWARM_FORKED_BOUNDARY = buildForkedChildContextBoundary({
   executeLine: 'Execute your board brief directly without re-delegating.',
 })
 
-/** Byte-constant worker system section (immutable identity + collaboration rules). */
-export function activeSwarmGroupWorkerSection(
+function buildWorkerSection(
   groupId: string,
   memberName: string,
   access: WorkerAccess,
   isolation: WorkerIsolation,
-  forked = false,
+  opts: { forked: boolean; postRef: string; rule1Hint: string; readonlyToolPhrase: string },
 ): string {
   const rules = [
-    '1. Always publish your task outcome via swarm_board_post (handoff / review / done / blocker, citing #seq in refs; if invoking via MCP helmx_action, pass actionId: "builtin:swarm.board_post") before ending an actionable turn; never exit silently.',
+    `1. Always publish your task outcome via ${opts.postRef} (${opts.rule1Hint}) before ending an actionable turn; never exit silently.`,
     '2. Because wake=true wakes every target in "to", list only the actor(s) who must act now—never CC coordinator or bystanders on a peer handoff; use handoff or review if you will continue working in the same turn, reserve done for finishing your current turn, and never post pure acknowledgments.',
     '3. Reference prior board items by #seq instead of copying diffs or full reports.',
   ]
   if (access === 'readonly') {
     rules.push(
       isolation === 'inherit'
-        ? `${rules.length + 1}. Your access is readonly: with isolation="inherit", your own cwd is the unmerged base directory—when verifying a worktree-isolated peer, inspect that peer's [worktree] branch or path (e.g. git diff against its branch or reading files in that worktree) rather than testing your unmodified base cwd, and post review/done/blocker via swarm_board_post without modifying files.`
-        : `${rules.length + 1}. Your access is readonly: run tests and checks via bash, inspect diffs, and post review/done/blocker via swarm_board_post without modifying files.`,
+        ? `${rules.length + 1}. Your access is readonly: with isolation="inherit", your own cwd is the unmerged base directory—when verifying a worktree-isolated peer, inspect that peer's [worktree] branch or path (e.g. git diff against its branch or reading files in that worktree) rather than testing your unmodified base cwd, and post review/done/blocker via ${opts.postRef} without modifying files.`
+        : `${rules.length + 1}. Your access is readonly: ${opts.readonlyToolPhrase}, inspect diffs, and post review/done/blocker via ${opts.postRef} without modifying files.`,
     )
   }
-  if (forked) {
-    rules.push(
-      `${rules.length + 1}. Context boundary: ${SWARM_FORKED_BOUNDARY.priorRule} ${SWARM_FORKED_BOUNDARY.delegationRule} ${SWARM_FORKED_BOUNDARY.executeRule}`,
-    )
+  if (opts.forked) {
+    rules.push(`${rules.length + 1}. Context boundary: ${SWARM_FORKED_BOUNDARY.priorRule} ${SWARM_FORKED_BOUNDARY.delegationRule} ${SWARM_FORKED_BOUNDARY.executeRule}`)
   }
   return [
     `<active_swarm_group id="${escapeXml(groupId)}" role="worker" name="${escapeXml(memberName)}" access="${access}" isolation="${isolation}">`,
@@ -141,48 +137,29 @@ export function activeSwarmGroupWorkerSection(
   ].join('\n')
 }
 
-function formatExternalBoardTool(tool: ExternalAgentMcpActionTool | undefined): string {
-  if (tool === undefined) return 'the swarm board'
-  return tool.kind === 'direct'
-    ? `\`${tool.toolName}\``
-    : `\`${tool.metaToolName}({ actionId: "${tool.actionId}", ... })\``
-}
+/** Byte-constant worker system section (immutable identity + collaboration rules). */
+export const activeSwarmGroupWorkerSection = (
+  groupId: string, memberName: string, access: WorkerAccess, isolation: WorkerIsolation, forked = false,
+): string =>
+  buildWorkerSection(groupId, memberName, access, isolation, {
+    forked, postRef: 'swarm_board_post',
+    rule1Hint: 'handoff / review / done / blocker, citing #seq in refs; if invoking via MCP helmx_action, pass actionId: "builtin:swarm.board_post"',
+    readonlyToolPhrase: 'run tests and checks via bash',
+  })
+
+const formatExternalBoardTool = (tool: ExternalAgentMcpActionTool | undefined): string =>
+  tool === undefined ? 'the swarm board' : tool.kind === 'direct' ? `\`${tool.toolName}\`` : `\`${tool.metaToolName}({ actionId: "${tool.actionId}", ... })\``
 
 /** External-agent worker session_open context section adapted via MCP action projection (zero native-only tool names). */
-export function activeSwarmGroupExternalWorkerSection(
-  groupId: string,
-  memberName: string,
-  access: WorkerAccess,
-  isolation: WorkerIsolation,
-  options?: {
-    forked?: boolean
-    boardPostTool?: ExternalAgentMcpActionTool
-  },
-): string {
-  const postRef = formatExternalBoardTool(options?.boardPostTool)
-  const rules = [
-    `1. Always publish your task outcome via ${postRef} (handoff / review / done / blocker, citing #seq in refs) before ending an actionable turn; never exit silently.`,
-    '2. Because wake=true wakes every target in "to", list only the actor(s) who must act now—never CC coordinator or bystanders on a peer handoff; use handoff or review if you will continue working in the same turn, reserve done for finishing your current turn, and never post pure acknowledgments.',
-    '3. Reference prior board items by #seq instead of copying diffs or full reports.',
-  ]
-  if (access === 'readonly') {
-    rules.push(
-      isolation === 'inherit'
-        ? `${rules.length + 1}. Your access is readonly: with isolation="inherit", your own cwd is the unmerged base directory—when verifying a worktree-isolated peer, inspect that peer's [worktree] branch or path (e.g. git diff against its branch or reading files in that worktree) rather than testing your unmodified base cwd, and post review/done/blocker via ${postRef} without modifying files.`
-        : `${rules.length + 1}. Your access is readonly: run tests and checks, inspect diffs, and post review/done/blocker via ${postRef} without modifying files.`,
-    )
-  }
-  if (options?.forked === true) {
-    rules.push(
-      `${rules.length + 1}. Context boundary: ${SWARM_FORKED_BOUNDARY.priorRule} ${SWARM_FORKED_BOUNDARY.delegationRule} ${SWARM_FORKED_BOUNDARY.executeRule}`,
-    )
-  }
-  return [
-    `<active_swarm_group id="${escapeXml(groupId)}" role="worker" name="${escapeXml(memberName)}" access="${access}" isolation="${isolation}">`,
-    ...rules,
-    '</active_swarm_group>',
-  ].join('\n')
-}
+export const activeSwarmGroupExternalWorkerSection = (
+  groupId: string, memberName: string, access: WorkerAccess, isolation: WorkerIsolation,
+  options?: { forked?: boolean; boardPostTool?: ExternalAgentMcpActionTool },
+): string =>
+  buildWorkerSection(groupId, memberName, access, isolation, {
+    forked: options?.forked === true, postRef: formatExternalBoardTool(options?.boardPostTool),
+    rule1Hint: 'handoff / review / done / blocker, citing #seq in refs',
+    readonlyToolPhrase: 'run tests and checks',
+  })
 
 export const formatWorkerWakeupEnvelope = (input: { group: CollabGroupRecord; member: GroupMemberState; posts: readonly BoardPost[]; fromSeq: number; toSeq: number }): string => {
   const activePeers = input.group.members
@@ -221,11 +198,9 @@ export function shouldFlushCoordinatorReport(input: { group: CollabGroupRecord; 
   const { group, posts, busyMemberNames } = input
   if (group.status !== 'active' || group.coordinatorDetached === true || group.coordinatorPendingSeq <= group.coordinatorNotifiedSeq) return false
   if (busyMemberNames.size === 0) return true
-  for (const post of selectPostsForCoordinatorReport(posts, group.coordinatorNotifiedSeq + 1, group.coordinatorPendingSeq)) {
-    if (COORDINATOR_ESCALATION_KINDS.has(post.kind)) return true
-    if (post.wake && post.resolvedTargets.includes('coordinator') && (post.kind !== 'done' || !busyMemberNames.has(post.from))) return true
-  }
-  return false
+  return selectPostsForCoordinatorReport(posts, group.coordinatorNotifiedSeq + 1, group.coordinatorPendingSeq).some(
+    (p) => COORDINATOR_ESCALATION_KINDS.has(p.kind) || (p.wake && p.resolvedTargets.includes('coordinator') && (p.kind !== 'done' || !busyMemberNames.has(p.from))),
+  )
 }
 
 export function findIdleCatchupAnchorPost(group: CollabGroupRecord, posts: readonly BoardPost[]): BoardPost | undefined {
@@ -247,10 +222,7 @@ export function findIdleCatchupAnchorPost(group: CollabGroupRecord, posts: reado
 }
 
 function buildHeadlinePair(
-  group: CollabGroupRecord,
-  members: readonly BoardViewMember[],
-  posts: readonly BoardPost[],
-  activeWorkingMembers: readonly string[],
+  group: CollabGroupRecord, members: readonly BoardViewMember[], posts: readonly BoardPost[], activeWorkingMembers: readonly string[],
 ): { headline: BoardViewHeadline; localized: LocalizedText } {
   if (group.status === 'closed') {
     const retained = group.retainedWorktrees ?? []

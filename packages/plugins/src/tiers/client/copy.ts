@@ -14,10 +14,7 @@ export const TIERS_COPY = {
   discard: { en: 'Discard changes', 'zh-CN': '放弃更改' },
   savedNotice: { en: 'Model tiers saved and synced to kernel.', 'zh-CN': '模型档位已保存并同步至内核。' },
   emptyTitle: { en: 'No model tiers yet', 'zh-CN': '暂无模型档位' },
-  emptyHint: {
-    en: 'Add a tier or pick a starter below to bind a model.',
-    'zh-CN': '点击右上角新增档位，或选用下方推荐档位绑定模型。',
-  },
+  emptyHint: { en: 'Add a tier or pick a starter below to bind a model.', 'zh-CN': '点击右上角新增档位，或选用下方推荐档位绑定模型。' },
   tabTiers: { en: 'Tiers', 'zh-CN': '档位' },
   tabTemplates: { en: 'Templates', 'zh-CN': '模板' },
   searchPlaceholder: { en: 'Search tiers or models…', 'zh-CN': '搜索档位或模型…' },
@@ -36,14 +33,8 @@ export const TIERS_COPY = {
   tierDeleteConfirmTitle: { en: 'Delete tier', 'zh-CN': '删除档位' },
   fieldId: { en: 'Tier ID', 'zh-CN': '档位 ID' },
   fieldIdPlaceholder: { en: 'e.g. coder', 'zh-CN': '例如 coder' },
-  fieldIdHint: {
-    en: "Lowercase letters, digits, '-' or '_' (referenced as tier/<id>).",
-    'zh-CN': '小写字母、数字、连字符或下划线（引用格式为 tier/<id>）。',
-  },
-  fieldIdLockedHint: {
-    en: 'Tier ID cannot be changed after creation to keep existing bindings valid.',
-    'zh-CN': '创建后档位 ID 保持固定，避免破坏已有 Profile 或全局默认引用。',
-  },
+  fieldIdHint: { en: "Lowercase letters, digits, '-' or '_' (referenced as tier/<id>).", 'zh-CN': '小写字母、数字、连字符或下划线（引用格式为 tier/<id>）。' },
+  fieldIdLockedHint: { en: 'Tier ID cannot be changed after creation to keep existing bindings valid.', 'zh-CN': '创建后档位 ID 保持固定，避免破坏已有 Profile 或全局默认引用。' },
   fieldModel: { en: 'Model', 'zh-CN': '目标模型' },
   pickModel: { en: 'Select model', 'zh-CN': '选择模型' },
   clearModel: { en: 'Clear model', 'zh-CN': '清空模型' },
@@ -80,51 +71,34 @@ export const TIERS_COPY = {
   errDuplicateId: { en: 'A tier with this ID already exists; choose a different ID.', 'zh-CN': '该档位 ID 已存在，请更换其他标识 ID。' },
   errModelRequired: { en: 'Every tier must bind a concrete target model before saving.', 'zh-CN': '保存前请为每个档位绑定一个具体目标模型。' },
   errTemplateFields: { en: 'Template ID and name are both required.', 'zh-CN': '请填写模板 ID 与模板名称。' },
-  errTemplateIdInvalid: {
-    en: "Template ID must use lowercase letters, digits, '-' or '_'.",
-    'zh-CN': '模板 ID 仅支持小写字母、数字、连字符或下划线。',
-  },
+  errTemplateIdInvalid: { en: "Template ID must use lowercase letters, digits, '-' or '_'.", 'zh-CN': '模板 ID 仅支持小写字母、数字、连字符或下划线。' },
 } as const satisfies Record<string, LocalizedText>
 
+const bi = (locale: HelmxLocale, en: string, zh: string): string => (locale === 'zh-CN' ? zh : en)
+
 export const tiersTemplateDeleteConfirmBody = (name: string, id: string, locale: HelmxLocale): string =>
-  locale === 'zh-CN' ? `确定删除模板「${name}」（${id}）吗？此操作无法撤销。` : `Delete template "${name}" (${id})? This action cannot be undone.`
-
+  bi(locale, `Delete template "${name}" (${id})? This action cannot be undone.`, `确定删除模板「${name}」（${id}）吗？此操作无法撤销。`)
 export const tiersTierDeleteConfirmBody = (id: string, model: string, locale: HelmxLocale): string =>
-  locale === 'zh-CN' ? `确定删除模型档位「tier/${id}」（${model}）吗？此操作无法撤销。` : `Delete model tier "tier/${id}" (${model})? This action cannot be undone.`
-
+  bi(locale, `Delete model tier "tier/${id}" (${model})? This action cannot be undone.`, `确定删除模型档位「tier/${id}」（${model}）吗？此操作无法撤销。`)
 export const tiersPickModelWithHint = (level: string, locale: HelmxLocale): string =>
-  locale === 'zh-CN' ? `选择模型（建议 ${level}）` : `Select model (suggested: ${level})`
-
+  bi(locale, `Select model (suggested: ${level})`, `选择模型（建议 ${level}）`)
 export const tiersSuggestedLevelBadge = (level: string, locale: HelmxLocale): string =>
-  locale === 'zh-CN' ? `建议 ${level}` : `suggested ${level}`
-
+  bi(locale, `suggested ${level}`, `建议 ${level}`)
 export const tiersTierSavedNotice = (id: string, locale: HelmxLocale): string =>
-  locale === 'zh-CN' ? `已保存档位「tier/${id}」并同步至内核。` : `Saved tier "tier/${id}" and synced to kernel.`
-
+  bi(locale, `Saved tier "tier/${id}" and synced to kernel.`, `已保存档位「tier/${id}」并同步至内核。`)
 export const tiersTierDeletedNotice = (id: string, locale: HelmxLocale): string =>
-  locale === 'zh-CN' ? `已删除档位「tier/${id}」。` : `Deleted tier "tier/${id}".`
-
+  bi(locale, `Deleted tier "tier/${id}".`, `已删除档位「tier/${id}」。`)
 export const tiersTemplateCountSummary = (count: number, locale: HelmxLocale): string =>
-  locale === 'zh-CN' ? `将当前 ${count} 个档位保存为可一键切换的模板。` : `Save your ${count} active tier(s) as a reusable template.`
-
+  bi(locale, `Save your ${count} active tier(s) as a reusable template.`, `将当前 ${count} 个档位保存为可一键切换的模板。`)
 export const tiersTemplateAppliedNotice = (name: string, locale: HelmxLocale): string =>
-  locale === 'zh-CN' ? `已切换到模板「${name}」。` : `Applied template "${name}".`
-
+  bi(locale, `Applied template "${name}".`, `已切换到模板「${name}」。`)
 export const tiersTemplateSavedNotice = (name: string, locale: HelmxLocale): string =>
-  locale === 'zh-CN' ? `已保存模板「${name}」。` : `Saved template "${name}".`
-
+  bi(locale, `Saved template "${name}".`, `已保存模板「${name}」。`)
 export const tiersTemplateDeletedNotice = (name: string, locale: HelmxLocale): string =>
-  locale === 'zh-CN' ? `已删除模板「${name}」。` : `Deleted template "${name}".`
-
+  bi(locale, `Deleted template "${name}".`, `已删除模板「${name}」。`)
 export const tiersActionFailed = (err: unknown, locale: HelmxLocale): string => {
   const detail = err instanceof Error ? err.message : String(err)
-  return locale === 'zh-CN' ? `操作失败：${detail}` : `Operation failed: ${detail}`
+  return bi(locale, `Operation failed: ${detail}`, `操作失败：${detail}`)
 }
-
-export const buildTiersPickerCopy = (locale: HelmxLocale): Partial<ModelPickerControlCopy> => {
-  if (locale !== 'zh-CN') return {}
-  return {
-    ...resolveModelPickerCopy('zh-CN'),
-    defaultLabel: '选择模型与思考档位',
-  }
-}
+export const buildTiersPickerCopy = (locale: HelmxLocale): Partial<ModelPickerControlCopy> =>
+  locale === 'zh-CN' ? { ...resolveModelPickerCopy('zh-CN'), defaultLabel: '选择模型与思考档位' } : {}

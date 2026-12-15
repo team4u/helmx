@@ -3,14 +3,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
-import {
-  useHostNodes,
-  usePluginAction,
-  usePluginContext,
-  usePluginDoc,
-  usePluginLocale,
-  useScreenDrawer,
-} from '@helmx/plugin-client'
+import { useHostNodes, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale, useScreenDrawer } from '@helmx/plugin-client'
 import {
   ACP_AGENTS_DOC,
   ACP_STATUS_DOC,
@@ -59,13 +52,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
 
   const agentsRef = useRef(agents)
   agentsRef.current = agents
-
-  const drawer = useScreenDrawer({
-    param: 'edit',
-    createParam: 'create',
-    scope: props,
-  })
-
+  const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
   const creating = drawer.creating
   const editingId = drawer.itemId
   const presetParam = typeof props.params?.['preset'] === 'string' ? props.params['preset'] : undefined
@@ -79,9 +66,8 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     setProbeResult(null)
     if (creating) {
       const preset = findAcpAgentPreset(presetParam ?? localPresetId)
-      const existingIds = agentsRef.current.map((a) => a.id)
       setActivePresetId(preset?.presetId)
-      setDraft(preset ? createDraftFromPreset(preset.presetId, existingIds) : createEmptyDraft())
+      setDraft(preset ? createDraftFromPreset(preset.presetId, agentsRef.current.map((a) => a.id)) : createEmptyDraft())
     } else if (editingAgent) {
       setActivePresetId(undefined)
       setDraft(agentToDraft(editingAgent))
@@ -91,10 +77,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
   }, [creating, editingAgent?.id, drawer.open, presetParam, localPresetId])
 
   const counts = useMemo(() => {
-    let enabled = 0
-    let disabled = 0
-    let activeExecutions = 0
-    let warmIdleProcesses = 0
+    let enabled = 0, disabled = 0, activeExecutions = 0, warmIdleProcesses = 0
     for (const r of rows) {
       if (r.enabled) enabled += 1
       else disabled += 1
@@ -107,16 +90,9 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
   const filteredRows = useMemo(() => {
     const q = query.trim().toLowerCase()
     return rows.filter((row) => {
-      if (filter === 'enabled' && !row.enabled) return false
-      if (filter === 'disabled' && row.enabled) return false
-      if (q === '') return true
-      return (
-        row.id.toLowerCase().includes(q) ||
-        row.name.toLowerCase().includes(q) ||
-        row.command.toLowerCase().includes(q) ||
-        row.defaultNodeId.toLowerCase().includes(q) ||
-        (row.defaultCwd?.toLowerCase().includes(q) ?? false)
-      )
+      if ((filter === 'enabled' && !row.enabled) || (filter === 'disabled' && row.enabled)) return false
+      if (!q) return true
+      return [row.id, row.name, row.command, row.defaultNodeId, row.defaultCwd ?? ''].some((s) => s.toLowerCase().includes(q))
     })
   }, [rows, filter, query])
 
@@ -134,11 +110,6 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     setDraft((prev) => applyPresetToDraft(prev, preset, agentsRef.current.map((a) => a.id)))
   }
 
-  const openCreateDrawer = (presetId?: AcpAgentPresetId): void => {
-    setLocalPresetId(presetId)
-    drawer.openCreate({ preset: presetId })
-  }
-
   const closeDrawer = (): void => {
     setLocalPresetId(undefined)
     drawer.close({ preset: undefined })
@@ -148,26 +119,23 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     setFormError(null)
     setProbeResult(null)
     const env: Record<string, string> = {}
-    for (const row of draft.envRows) {
-      const k = row.key.trim()
-      if (k !== '') env[k] = row.value
-    }
+    for (const row of draft.envRows) if (row.key.trim()) env[row.key.trim()] = row.value
     const secretEnv: Record<string, string> = {}
-    for (const row of draft.secretWriteRows) {
-      const k = row.key.trim()
-      if (k !== '' && row.value !== '') secretEnv[k] = row.value
-    }
+    for (const row of draft.secretWriteRows) if (row.key.trim() && row.value !== '') secretEnv[row.key.trim()] = row.value
     const probeCwd = draft.defaultCwd.trim()
-    const input: Record<string, unknown> = {
-      ...(!creating && editingAgent ? { id: editingAgent.id } : {}),
-      nodeId: draft.defaultNodeId || 'local',
-      ...(probeCwd !== '' ? { cwd: probeCwd } : {}),
-      command: draft.command.trim(),
-      args: parseArgsText(draft.argsText),
-      env,
-      ...(Object.keys(secretEnv).length > 0 ? { secretEnv } : {}),
-    }
-    const res = await actions.run<AcpProbeResultDto>('probe', input, { key: 'probe' })
+    const res = await actions.run<AcpProbeResultDto>(
+      'probe',
+      {
+        ...(!creating && editingAgent ? { id: editingAgent.id } : {}),
+        nodeId: draft.defaultNodeId || 'local',
+        ...(probeCwd ? { cwd: probeCwd } : {}),
+        command: draft.command.trim(),
+        args: parseArgsText(draft.argsText),
+        env,
+        ...(Object.keys(secretEnv).length > 0 ? { secretEnv } : {}),
+      },
+      { key: 'probe' },
+    )
     if (!res) return
     const probedModels = parseModelOptions(res.availableModels)
     setProbeResult({ ...res, availableModels: probedModels })
@@ -177,14 +145,13 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
         nextCandidates.find((m) => m.id === prev.defaultModelId && prev.selectedModelIds.includes(m.id)) ??
         nextCandidates.find((m) => prev.selectedModelIds.includes(m.id))
       const supported = activeDefault?.supportedThinkingValues ?? []
-      const nextDefaultThinkingLevel =
-        supported.length > 0 && (prev.defaultThinkingLevel === '' || supported.includes(prev.defaultThinkingLevel))
-          ? prev.defaultThinkingLevel
-          : ''
       return {
         ...prev,
         candidateModels: nextCandidates,
-        defaultThinkingLevel: nextDefaultThinkingLevel,
+        defaultThinkingLevel:
+          supported.length > 0 && (prev.defaultThinkingLevel === '' || supported.includes(prev.defaultThinkingLevel))
+            ? prev.defaultThinkingLevel
+            : '',
       }
     })
   }
@@ -192,68 +159,49 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
   const submitDraft = async (): Promise<void> => {
     setFormError(null)
     const built = buildSavePayloadFromDraft(draft)
-    if (!built.ok) {
-      setFormError(built.error)
-      return
-    }
-    const res = await actions.run('save', built.payload, { key: 'save' })
-    if (!res) return
-    ctx.notify(
-      locale === 'zh-CN' ? 'ACP 代理配置已保存' : 'ACP agent saved',
-      'info',
-    )
+    if (!built.ok) return setFormError(built.error)
+    if (!(await actions.run('save', built.payload, { key: 'save' }))) return
+    ctx.notify(locale === 'zh-CN' ? 'ACP 代理配置已保存' : 'ACP agent saved', 'info')
     closeDrawer()
   }
 
   const toggleEnabled = async (row: AcpAgentRow, nextEnabled: boolean): Promise<void> => {
-    const activeDefaultModel =
-      row.selectedModels.find((m) => m.id === row.defaultModelId) ?? row.selectedModels[0]
-    const activeSupportsThinking =
-      activeDefaultModel?.supportedThinkingValues !== undefined &&
-      activeDefaultModel.supportedThinkingValues.length > 0
-    const payload = {
-      id: row.id,
-      name: row.name,
-      enabled: nextEnabled,
-      defaultNodeId: row.defaultNodeId,
-      ...(row.defaultCwd ? { defaultCwd: row.defaultCwd } : {}),
-      command: row.command,
-      args: row.args,
-      env: row.env,
-      approvalMode: row.approvalMode,
-      idleTimeoutSec: row.idleTimeoutSec,
-      maxConcurrentSessions: row.maxConcurrentSessions,
-      selectedModels: row.selectedModels,
-      ...(row.defaultModelId ? { defaultModelId: row.defaultModelId } : {}),
-      ...(activeSupportsThinking && row.defaultThinkingLevel
-        ? { defaultThinkingLevel: row.defaultThinkingLevel }
-        : {}),
-    }
-    await actions.run('save', payload, { key: `toggle:${row.id}` })
+    const activeDefault = row.selectedModels.find((m) => m.id === row.defaultModelId) ?? row.selectedModels[0]
+    await actions.run(
+      'save',
+      {
+        id: row.id,
+        name: row.name,
+        enabled: nextEnabled,
+        defaultNodeId: row.defaultNodeId,
+        ...(row.defaultCwd ? { defaultCwd: row.defaultCwd } : {}),
+        command: row.command,
+        args: row.args,
+        env: row.env,
+        approvalMode: row.approvalMode,
+        idleTimeoutSec: row.idleTimeoutSec,
+        maxConcurrentSessions: row.maxConcurrentSessions,
+        selectedModels: row.selectedModels,
+        ...(row.defaultModelId ? { defaultModelId: row.defaultModelId } : {}),
+        ...(activeDefault?.supportedThinkingValues?.length && row.defaultThinkingLevel ? { defaultThinkingLevel: row.defaultThinkingLevel } : {}),
+      },
+      { key: `toggle:${row.id}` },
+    )
   }
 
   const confirmDelete = async (): Promise<void> => {
     if (!pendingDelete) return
     const target = pendingDelete
     setPendingDelete(null)
-    const res = await actions.run('remove', { id: target.id }, { key: `remove:${target.id}` })
-    if (!res) return
-    ctx.notify(
-      locale === 'zh-CN' ? `已移除 ACP 代理 ${target.name}` : `Removed ACP agent ${target.name}`,
-      'info',
-    )
+    if (!(await actions.run('remove', { id: target.id }, { key: `remove:${target.id}` }))) return
+    ctx.notify(locale === 'zh-CN' ? `已移除 ACP 代理 ${target.name}` : `Removed ACP agent ${target.name}`, 'info')
     if (editingId === target.id) drawer.close()
   }
 
   const parkIdle = async (): Promise<void> => {
     const res = await actions.run<{ parkedProcesses: number; busySkipped: number }>('park', {}, { key: 'park' })
     if (!res) return
-    ctx.notify(
-      locale === 'zh-CN'
-        ? `已回收 ${res.parkedProcesses} 个空闲进程`
-        : `Parked ${res.parkedProcesses} warm idle process(es)`,
-      'info',
-    )
+    ctx.notify(locale === 'zh-CN' ? `已回收 ${res.parkedProcesses} 个空闲进程` : `Parked ${res.parkedProcesses} warm idle process(es)`, 'info')
   }
 
   return {
@@ -276,7 +224,10 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     creating,
     editingId,
     editingAgent,
-    openCreateDrawer,
+    openCreateDrawer: (presetId?: AcpAgentPresetId) => {
+      setLocalPresetId(presetId)
+      drawer.openCreate({ preset: presetId })
+    },
     openEditDrawer: (id: string) => {
       setLocalPresetId(undefined)
       drawer.openItem(id, { preset: undefined })

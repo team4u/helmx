@@ -1,11 +1,5 @@
 /**
  * `builtin:changes`: read-only Git diff inspector plugin (default-enabled, zero static dep on worktree/workflow/swarm).
- *
- * Responsibilities:
- * - Read-only workspace inspection actions (`inspect_workspace`, `inspect_workspace_file`) resolved via conversation `(nodeId, cwd)`;
- * - Conversation right-hand Workbench `Changes` panel (`workbenchPanel` id `'changes'`) with inline single-file diff expansion;
- * - On-demand split/fullscreen Changes Inspector (`screen:builtin:changes/inspector`) scoped to the active conversation or worktree;
- * - Decoupled UI slots contributed to `builtin:workflow` and `builtin:swarm` (`workflow-worktree-inspect`, `workflow-trace-inspect`, `swarm-worktree-actions`).
  */
 import { PREVIEW_TOOLBAR_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
@@ -56,30 +50,15 @@ export function createChangesPlugin(): PluginDefinition {
         purpose: 'workspace-changes',
         client: { module: 'workbench.tsx', export: 'ChangesWorkbenchPanel' },
       })
-      ctx.ui.slot({
-        id: 'workflow-worktree-inspect',
-        target: `${WORKFLOW_PLUGIN_ID}/worktree-inspect`,
-        priority: 100,
-        client: { module: 'slots.tsx', export: 'WorkflowWorktreeInspectSlot' },
-      })
-      ctx.ui.slot({
-        id: 'workflow-trace-inspect',
-        target: `${WORKFLOW_PLUGIN_ID}/worktree-trace-inspect`,
-        priority: 100,
-        client: { module: 'slots.tsx', export: 'WorktreeTraceInspectSlot' },
-      })
-      ctx.ui.slot({
-        id: 'swarm-worktree-actions',
-        target: `${SWARM_PLUGIN_ID}/worktree-actions`,
-        priority: 100,
-        client: { module: 'slots.tsx', export: 'SwarmWorktreeActionsSlot' },
-      })
-      ctx.ui.slot({
-        id: 'preview-file-diff',
-        target: PREVIEW_TOOLBAR_SLOT,
-        priority: 90,
-        client: { module: 'slots.tsx', export: 'PreviewFileDiffSlot' },
-      })
+      const slots = [
+        ['workflow-worktree-inspect', `${WORKFLOW_PLUGIN_ID}/worktree-inspect`, 100, 'WorkflowWorktreeInspectSlot'],
+        ['workflow-trace-inspect', `${WORKFLOW_PLUGIN_ID}/worktree-trace-inspect`, 100, 'WorktreeTraceInspectSlot'],
+        ['swarm-worktree-actions', `${SWARM_PLUGIN_ID}/worktree-actions`, 100, 'SwarmWorktreeActionsSlot'],
+        ['preview-file-diff', PREVIEW_TOOLBAR_SLOT, 90, 'PreviewFileDiffSlot'],
+      ] as const
+      for (const [id, target, priority, exportName] of slots) {
+        ctx.ui.slot({ id, target, priority, client: { module: 'slots.tsx', export: exportName } })
+      }
     },
   }
 }

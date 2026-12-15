@@ -1,20 +1,7 @@
-/**
- * builtin:triggers domain styles (page shell, toolbar, roster lists, badges, and drawers come from `@helmx/ui`).
- */
+/* builtin:triggers domain styles (primitives & tokens inherited from host). */
 .tg-note { font-size: 12.5px; line-height: 1.5; color: var(--fg-muted); word-break: break-word; }
 .tg-settings { gap: 10px; }
-.tg-detail-text {
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  font-size: 12px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow-x: auto;
-}
+.tg-detail-text { margin: 0; padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-subtle); font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; overflow-x: auto; }
 .tg-row-err { color: var(--err); max-width: 100%; }
 .tg-row-time { font-size: 11.5px; }
 .tg-run-head { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }

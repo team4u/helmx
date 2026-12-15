@@ -27,70 +27,23 @@ export interface PlanInFlightAsk {
   promise: Promise<unknown>
 }
 
-export interface PlanStateManager {
-  isStopping(): boolean
-  setStopping(stopping: boolean): void
-  enqueueConversation<T>(conversationId: number, op: () => Promise<T>): Promise<T>
-  getRecord(conversationId: number): PlanConversationRecord | undefined
-  writeRecord(conversationId: number, record: PlanConversationRecord): void
-  deleteRecord(conversationId: number): void
-  listAllRecords(): PlanConversationRecord[]
-  flushStorage(): Promise<void>
-  syncProjections(conversationId: number, record: PlanConversationRecord | undefined): void
-  hydrateRecords(): void
-  hydrateProjections(): void
-  cancelAskSafe(askId: string, reason: 'cancelled' | 'superseded'): Promise<void>
-  trackInFlightAsk(askId: string, conversationId: number, promise: Promise<unknown>): void
-  deleteInFlightAsk(askId: string): void
-  hasInFlightAsk(conversationId: number): boolean
-  liveTaskLabels(): string[]
-  inUseItems(): PluginInUseItem[]
-  requireEligibleConversation(conversationId: number): ConversationSummary
-  getView(conversationId: number): PlanSessionView
-  enterPlanningMode(conversationId: number): Promise<PlanSessionView>
-  supersedePendingAsk(conversationId: number): Promise<void>
-  setMode(conversationId: number, mode: PlanMode): Promise<PlanSessionView>
-  toggleMode(conversationId: number): Promise<PlanSessionView>
-  updateDraft(
-    conversationId: number,
-    input: { title: string; markdown: string; expectedVersion?: number },
-  ): Promise<PlanSessionView>
-  markExpectedHandoffReset(conversationId: number): void
-  consumeExpectedHandoffReset(conversationId: number): boolean
-  clearExpectedHandoffReset(conversationId: number): void
-  resetConversationState(conversationId: number): Promise<void>
-  cleanupDeletedConversation(conversationId: number): Promise<void>
-  reconcileOrphanedAsks(): Promise<void>
-  stopAll(): Promise<void>
-}
-
 export const MAX_PLAN_BADGE_ENTRIES = 200
 
-export function resolveNextPreviousDraft(
-  current: PlanConversationRecord | undefined,
-): PlanDraftSummary | undefined {
+export function resolveNextPreviousDraft(current: PlanConversationRecord | undefined): PlanDraftSummary | undefined {
   if (!current?.draft) return undefined
-  if (
-    current.lastProposedVersion !== undefined &&
+  return current.lastProposedVersion !== undefined &&
     current.previousDraft?.version === current.lastProposedVersion &&
     current.draft.version !== current.lastProposedVersion
-  ) {
-    return current.previousDraft
-  }
-  return current.draft
+    ? current.previousDraft
+    : current.draft
 }
 
-export const createEmptyPlanSessionView = (): PlanSessionView => ({
-  mode: 'normal',
-  awaitingApproval: false,
-})
+export const createEmptyPlanSessionView = (): PlanSessionView => ({ mode: 'normal', awaitingApproval: false })
 
 export function toPlanSessionView(record: PlanConversationRecord | undefined): PlanSessionView {
   if (!record) return createEmptyPlanSessionView()
   const previousDraft =
-    record.previousDraft && record.draft && record.previousDraft.version !== record.draft.version
-      ? record.previousDraft
-      : undefined
+    record.previousDraft && record.draft && record.previousDraft.version !== record.draft.version ? record.previousDraft : undefined
   return {
     mode: record.mode,
     awaitingApproval: record.mode === 'planning' && record.pendingAskId !== undefined,
@@ -115,27 +68,16 @@ export function toPlanBadgeEntry(record: PlanConversationRecord | undefined): Pl
     }
   }
   if (record.approved) {
-    return {
-      count: 1,
-      tone: 'neutral',
-      footerText: { en: `Approved v${record.approved.version}`, 'zh-CN': `已批准 v${record.approved.version}` },
-    }
+    return { count: 1, tone: 'neutral', footerText: { en: `Approved v${record.approved.version}`, 'zh-CN': `已批准 v${record.approved.version}` } }
   }
   if (record.draft) {
-    return {
-      count: 1,
-      tone: 'neutral',
-      footerText: { en: `Draft v${record.draft.version}`, 'zh-CN': `草稿 v${record.draft.version}` },
-    }
+    return { count: 1, tone: 'neutral', footerText: { en: `Draft v${record.draft.version}`, 'zh-CN': `草稿 v${record.draft.version}` } }
   }
   return undefined
 }
 
-export const shouldPersistPlanRecord = (record: PlanConversationRecord): boolean =>
-  record.mode === 'planning' ||
-  record.pendingAskId !== undefined ||
-  record.draft !== undefined ||
-  record.approved !== undefined
+export const shouldPersistPlanRecord = (r: PlanConversationRecord): boolean =>
+  r.mode === 'planning' || r.pendingAskId !== undefined || r.draft !== undefined || r.approved !== undefined
 
 const isNotFoundOrSettledError = (err: unknown): boolean =>
   err instanceof HelmxError &&
@@ -144,72 +86,75 @@ const isNotFoundOrSettledError = (err: unknown): boolean =>
 const planBadgeRecencyMs = (record: PlanConversationRecord | undefined): number =>
   record ? Math.max(record.approved?.approvedAt ?? 0, record.draft?.updatedAt ?? 0) : 0
 
-function prunePlanBadgesMap(
-  badgesByConv: Record<string, PlanBadgeEntry>,
-  recencyByConv: Map<string, number>,
-  writtenJsonByConv: Map<string, string>,
-  maxEntries: number,
-): boolean {
-  const keys = Object.keys(badgesByConv)
-  if (keys.length <= maxEntries) return false
-  const terminalKeys = keys
-    .filter((k) => badgesByConv[k]?.tone === 'neutral')
-    .sort((a, b) => (recencyByConv.get(a) ?? 0) - (recencyByConv.get(b) ?? 0))
-  const toRemove = terminalKeys.slice(0, keys.length - maxEntries)
-  for (const key of toRemove) {
-    delete badgesByConv[key]
-    writtenJsonByConv.delete(key)
-    recencyByConv.delete(key)
-  }
-  return toRemove.length > 0
-}
-
 export function createPlanStateManager(deps: {
   ctx: HelmxPluginContext
   recordDoc: PluginSessionDocHandle<PlanConversationRecord | null>
   planDoc: PluginSessionDocHandle<PlanSessionView>
   badgesDoc: PluginDocHandle<PlanBadgesDoc>
-}): PlanStateManager {
+}) {
   const { ctx, recordDoc, planDoc, badgesDoc } = deps
 
   let stopping = false
+  let badgeSequence = 0
+  let badgesHydrated = false
   const convQueue = createKeyedQueue<number>()
   const records = new Map<number, PlanConversationRecord>()
   const inFlightAsks = new Map<string, PlanInFlightAsk>()
   const expectedHandoffResets = new Map<number, number>()
-  const writtenBadgeJsonByConv = new Map<string, string>()
-  const badgeRecencyByConv = new Map<string, number>()
-  let badgeSequence = 0
-  let badgesByConv: Record<string, PlanBadgeEntry> = {}
-  let badgesHydrated = false
+  const badges = new Map<string, { entry: PlanBadgeEntry; json: string; recency: number }>()
 
-  const enqueueConversation = <T>(conversationId: number, op: () => Promise<T>): Promise<T> =>
-    convQueue.enqueue(conversationId, op)
-  const badgeKey = (conversationId: number): string => String(conversationId)
+  const enqueueConversation = <T>(conversationId: number, op: () => Promise<T>): Promise<T> => convQueue.enqueue(conversationId, op)
   const getRecord = (conversationId: number): PlanConversationRecord | undefined => records.get(conversationId)
+  const deleteRecord = (conversationId: number): void => {
+    records.delete(conversationId)
+    ignoreConversationNotFound(() => recordDoc.delete(conversationId))
+  }
   const writeRecord = (conversationId: number, record: PlanConversationRecord): void => {
     if (shouldPersistPlanRecord(record)) {
       records.set(conversationId, record)
       recordDoc.set(conversationId, record)
     } else {
-      records.delete(conversationId)
-      ignoreConversationNotFound(() => recordDoc.delete(conversationId))
+      deleteRecord(conversationId)
     }
-  }
-  const deleteRecord = (conversationId: number): void => {
-    records.delete(conversationId)
-    ignoreConversationNotFound(() => recordDoc.delete(conversationId))
   }
   const listAllRecords = (): PlanConversationRecord[] => [...records.values()]
   const flushStorage = (): Promise<void> => recordDoc.flush()
 
+  const publishBadgesDoc = (): void => {
+    const byConversation: Record<string, PlanBadgeEntry> = {}
+    for (const [k, v] of badges) byConversation[k] = v.entry
+    badgesDoc.set({ byConversation })
+  }
+
+  const pruneBadges = (): boolean => {
+    if (badges.size <= MAX_PLAN_BADGE_ENTRIES) return false
+    const toRemove = [...badges.entries()]
+      .filter(([, v]) => v.entry.tone === 'neutral')
+      .sort((a, b) => a[1].recency - b[1].recency)
+      .slice(0, badges.size - MAX_PLAN_BADGE_ENTRIES)
+    for (const [key] of toRemove) badges.delete(key)
+    return toRemove.length > 0
+  }
+
+  const applyBadgeEntry = (conversationId: number, entry: PlanBadgeEntry | undefined, recencyMs: number): boolean => {
+    const key = String(conversationId)
+    const prev = badges.get(key)
+    if (!entry) return badges.delete(key)
+    const json = JSON.stringify(entry)
+    badgeSequence += 1
+    const recency = recencyMs > 0 ? recencyMs : badgeSequence
+    if (prev?.json === json) {
+      prev.recency = recency
+      return false
+    }
+    badges.set(key, { entry, json, recency })
+    return true
+  }
+
   const hydrateRecords = (): void => {
     records.clear()
     for (const cid of recordDoc.listConversationIds()) {
-      let stored: PlanConversationRecord | null | undefined
-      ignoreConversationNotFound(() => {
-        stored = recordDoc.get(cid)
-      })
+      const stored = ignoreConversationNotFound(() => recordDoc.get(cid))
       if (stored == null) continue
       const conv = getConversationOrUndefined(ctx.host, cid)
       if (conv === undefined || !isPlanConversationEligible(conv) || !shouldPersistPlanRecord(stored)) {
@@ -220,47 +165,23 @@ export function createPlanStateManager(deps: {
     }
   }
 
-  const applyBadgeEntry = (
-    conversationId: number,
-    entry: PlanBadgeEntry | undefined,
-    recencyMs: number,
-  ): boolean => {
-    const key = badgeKey(conversationId)
-    const nextJson = entry ? JSON.stringify(entry) : ''
-    if (entry) {
-      badgeSequence += 1
-      badgeRecencyByConv.set(key, recencyMs > 0 ? recencyMs : badgeSequence)
-    }
-    if (writtenBadgeJsonByConv.get(key) === nextJson) return false
-    if (!entry) {
-      delete badgesByConv[key]
-      writtenBadgeJsonByConv.delete(key)
-      badgeRecencyByConv.delete(key)
-    } else {
-      badgesByConv[key] = entry
-      writtenBadgeJsonByConv.set(key, nextJson)
-    }
-    return true
-  }
-
   const hydrateProjections = (): void => {
     hydrateRecords()
-    badgesByConv = {}
-    writtenBadgeJsonByConv.clear()
-    badgeRecencyByConv.clear()
+    badges.clear()
     for (const record of listAllRecords()) {
       applyBadgeEntry(record.conversationId, toPlanBadgeEntry(record), planBadgeRecencyMs(record))
       ignoreConversationNotFound(() => planDoc.set(record.conversationId, toPlanSessionView(record)))
     }
-    prunePlanBadgesMap(badgesByConv, badgeRecencyByConv, writtenBadgeJsonByConv, MAX_PLAN_BADGE_ENTRIES)
+    pruneBadges()
     badgesHydrated = true
-    badgesDoc.set({ byConversation: { ...badgesByConv } })
+    publishBadgesDoc()
   }
 
   const syncProjections = (conversationId: number, record: PlanConversationRecord | undefined): void => {
     if (!badgesHydrated) {
-      badgesByConv = { ...badgesDoc.get().byConversation }
-      for (const [k, v] of Object.entries(badgesByConv)) writtenBadgeJsonByConv.set(k, JSON.stringify(v))
+      for (const [k, entry] of Object.entries(badgesDoc.get().byConversation)) {
+        badges.set(k, { entry, json: JSON.stringify(entry), recency: 0 })
+      }
       badgesHydrated = true
     }
     ignoreConversationNotFound(() => {
@@ -268,8 +189,7 @@ export function createPlanStateManager(deps: {
       else planDoc.delete(conversationId)
     })
     const updated = applyBadgeEntry(conversationId, toPlanBadgeEntry(record), planBadgeRecencyMs(record))
-    const pruned = prunePlanBadgesMap(badgesByConv, badgeRecencyByConv, writtenBadgeJsonByConv, MAX_PLAN_BADGE_ENTRIES)
-    if (updated || pruned) badgesDoc.set({ byConversation: { ...badgesByConv } })
+    if (updated || pruneBadges()) publishBadgesDoc()
   }
 
   const commitRecord = async (
@@ -281,13 +201,11 @@ export function createPlanStateManager(deps: {
     try {
       await flushStorage()
     } catch (err) {
-      // Revert synchronous sessionDoc/memory mirror on flush failure so memory never diverges from SQLite.
       if (prev !== undefined) {
         records.set(conversationId, prev)
         ignoreConversationNotFound(() => recordDoc.set(conversationId, prev))
       } else {
-        records.delete(conversationId)
-        ignoreConversationNotFound(() => recordDoc.delete(conversationId))
+        deleteRecord(conversationId)
       }
       throw err
     }
@@ -322,31 +240,14 @@ export function createPlanStateManager(deps: {
   ): Promise<PlanSessionView> => {
     const current = getRecord(conversationId)
     let cancelledPendingAskId: string | undefined
-    if (current?.pendingAskId !== undefined) {
-      if (nextMode === 'normal') {
-        cancelledPendingAskId = current.pendingAskId
-        await cancelAskSafe(current.pendingAskId, 'cancelled')
-      } else if (options?.supersedePending === true) {
-        cancelledPendingAskId = current.pendingAskId
-        await cancelAskSafe(current.pendingAskId, 'superseded')
-      }
+    if (current?.pendingAskId !== undefined && (nextMode === 'normal' || options?.supersedePending === true)) {
+      cancelledPendingAskId = current.pendingAskId
+      await cancelAskSafe(current.pendingAskId, nextMode === 'normal' ? 'cancelled' : 'superseded')
     }
     const latest = getRecord(conversationId)
-    const keepPendingAskId =
-      nextMode === 'planning' &&
-      latest?.pendingAskId !== undefined &&
-      latest.pendingAskId !== cancelledPendingAskId
-        ? latest.pendingAskId
-        : undefined
-    const nextRecord: PlanConversationRecord = {
-      conversationId,
-      mode: nextMode,
-      ...(keepPendingAskId !== undefined ? { pendingAskId: keepPendingAskId } : {}),
-      ...(latest?.draft ? { draft: latest.draft } : {}),
-      ...(latest?.previousDraft ? { previousDraft: latest.previousDraft } : {}),
-      ...(latest?.lastProposedVersion !== undefined ? { lastProposedVersion: latest.lastProposedVersion } : {}),
-      ...(latest?.approved ? { approved: latest.approved } : {}),
-    }
+    const { pendingAskId: latestAskId, ...latestRest } = latest ?? { conversationId, mode: nextMode }
+    const keepAsk = nextMode === 'planning' && latestAskId !== undefined && latestAskId !== cancelledPendingAskId
+    const nextRecord: PlanConversationRecord = { ...latestRest, conversationId, mode: nextMode, ...(keepAsk ? { pendingAskId: latestAskId } : {}) }
     await commitRecord(conversationId, latest, nextRecord)
     return toPlanSessionView(nextRecord)
   }
@@ -368,9 +269,7 @@ export function createPlanStateManager(deps: {
 
   return {
     isStopping: () => stopping,
-    setStopping: (value) => {
-      stopping = value
-    },
+    setStopping: (value: boolean) => { stopping = value },
     enqueueConversation,
     getRecord,
     writeRecord,
@@ -378,35 +277,28 @@ export function createPlanStateManager(deps: {
     listAllRecords,
     flushStorage,
     syncProjections,
+    commitRecord,
     hydrateRecords,
     hydrateProjections,
     cancelAskSafe,
-    trackInFlightAsk: (askId, conversationId, promise) => {
+    trackInFlightAsk: (askId: string, conversationId: number, promise: Promise<unknown>) => {
       inFlightAsks.set(askId, { askId, conversationId, promise })
     },
-    deleteInFlightAsk: (askId) => {
-      inFlightAsks.delete(askId)
-    },
-    hasInFlightAsk: (conversationId) =>
-      [...inFlightAsks.values()].some((task) => task.conversationId === conversationId),
-    liveTaskLabels: () =>
-      Array.from(inFlightAsks.values(), (task) => `plan:ask:${task.conversationId}:${task.askId}`),
-    inUseItems: () =>
+    deleteInFlightAsk: (askId: string) => { inFlightAsks.delete(askId) },
+    hasInFlightAsk: (conversationId: number) => [...inFlightAsks.values()].some((task) => task.conversationId === conversationId),
+    liveTaskLabels: () => Array.from(inFlightAsks.values(), (t) => `plan:ask:${t.conversationId}:${t.askId}`),
+    inUseItems: (): PluginInUseItem[] =>
       listAllRecords()
-        .filter((record) => record.mode === 'planning')
-        .map((record) => ({
-          kind: 'plan_session',
-          id: String(record.conversationId),
-          label: `Conversation #${record.conversationId} is currently in planning mode`,
-        })),
+        .filter((r) => r.mode === 'planning')
+        .map((r) => ({ kind: 'plan_session', id: String(r.conversationId), label: `Conversation #${r.conversationId} is currently in planning mode` })),
     requireEligibleConversation,
-    getView: (conversationId) =>
+    getView: (conversationId: number): PlanSessionView =>
       isPlanConversationEligible(ctx.host.getConversation(conversationId))
         ? toPlanSessionView(getRecord(conversationId))
         : createEmptyPlanSessionView(),
-    enterPlanningMode: (conversationId) =>
+    enterPlanningMode: (conversationId: number) =>
       enqueueConversation(conversationId, () => applyModeTransition(conversationId, 'planning', { supersedePending: true })),
-    supersedePendingAsk: (conversationId) =>
+    supersedePendingAsk: (conversationId: number) =>
       enqueueConversation(conversationId, async () => {
         const askId = getRecord(conversationId)?.pendingAskId
         if (!askId) return
@@ -416,32 +308,24 @@ export function createPlanStateManager(deps: {
         const { pendingAskId: _removed, ...rest } = latest
         await commitRecord(conversationId, latest, rest)
       }),
-    setMode: (conversationId, mode) =>
+    setMode: (conversationId: number, mode: PlanMode) =>
       enqueueConversation(conversationId, async () => {
         requireEligibleConversation(conversationId)
         return applyModeTransition(conversationId, mode)
       }),
-    toggleMode: (conversationId) =>
+    toggleMode: (conversationId: number) =>
       enqueueConversation(conversationId, async () => {
         requireEligibleConversation(conversationId)
-        const currentMode = getRecord(conversationId)?.mode ?? 'normal'
-        return applyModeTransition(conversationId, currentMode === 'planning' ? 'normal' : 'planning')
+        return applyModeTransition(conversationId, (getRecord(conversationId)?.mode ?? 'normal') === 'planning' ? 'normal' : 'planning')
       }),
-    updateDraft: (conversationId, input) =>
+    updateDraft: (conversationId: number, input: { title: string; markdown: string; expectedVersion?: number }) =>
       enqueueConversation(conversationId, async () => {
-        if (stopping) {
-          throw new HelmxError('plugin_stopping', 'builtin:plan is stopping', 409, { conversationId })
-        }
+        if (stopping) throw new HelmxError('plugin_stopping', 'builtin:plan is stopping', 409, { conversationId })
         requireEligibleConversation(conversationId)
         const current = getRecord(conversationId)
         const mode = current?.mode ?? 'normal'
         if (!current?.draft && mode !== 'planning') {
-          throw new HelmxError(
-            'validation_error',
-            'Cannot update plan draft when no draft exists and conversation is not in planning mode',
-            400,
-            { conversationId },
-          )
+          throw new HelmxError('validation_error', 'Cannot update plan draft when no draft exists and conversation is not in planning mode', 400, { conversationId })
         }
         const currentVersion = current?.draft?.version ?? 0
         if (input.expectedVersion !== undefined) {
@@ -449,19 +333,15 @@ export function createPlanStateManager(deps: {
             throw new HelmxError('validation_error', 'expectedVersion must be a non-negative integer', 400)
           }
           if (currentVersion !== input.expectedVersion) {
-            throw new HelmxError(
-              'plan_draft_conflict',
-              `Plan draft conflict: expected v${input.expectedVersion}, current is v${currentVersion}`,
-              409,
-              { expectedVersion: input.expectedVersion, currentVersion },
-            )
+            throw new HelmxError('plan_draft_conflict', `Plan draft conflict: expected v${input.expectedVersion}, current is v${currentVersion}`, 409, {
+              expectedVersion: input.expectedVersion,
+              currentVersion,
+            })
           }
         }
         const validated = validateAndRedactPlanDraft(input.title, input.markdown, (text) => ctx.host.redact(text))
         if (!validated.ok) throw new HelmxError('validation_error', validated.message, 400, { conversationId })
-        if (current?.draft?.title === validated.title && current.draft.markdown === validated.markdown) {
-          return toPlanSessionView(current)
-        }
+        if (current?.draft?.title === validated.title && current.draft.markdown === validated.markdown) return toPlanSessionView(current)
         const previousDraft = resolveNextPreviousDraft(current)
         const nextRecord: PlanConversationRecord = {
           ...current,
@@ -473,22 +353,20 @@ export function createPlanStateManager(deps: {
         await commitRecord(conversationId, current, nextRecord)
         return toPlanSessionView(nextRecord)
       }),
-    markExpectedHandoffReset: (conversationId) => {
+    markExpectedHandoffReset: (conversationId: number) => {
       expectedHandoffResets.set(conversationId, (expectedHandoffResets.get(conversationId) ?? 0) + 1)
     },
-    consumeExpectedHandoffReset: (conversationId) => {
+    consumeExpectedHandoffReset: (conversationId: number): boolean => {
       const count = expectedHandoffResets.get(conversationId) ?? 0
       if (count <= 0) return false
       if (count === 1) expectedHandoffResets.delete(conversationId)
       else expectedHandoffResets.set(conversationId, count - 1)
       return true
     },
-    clearExpectedHandoffReset: (conversationId) => {
-      expectedHandoffResets.delete(conversationId)
-    },
-    resetConversationState: (conversationId) =>
+    clearExpectedHandoffReset: (conversationId: number) => { expectedHandoffResets.delete(conversationId) },
+    resetConversationState: (conversationId: number) =>
       enqueueConversation(conversationId, () => clearConversationState(conversationId, 'superseded', true)),
-    cleanupDeletedConversation: (conversationId) =>
+    cleanupDeletedConversation: (conversationId: number) =>
       enqueueConversation(conversationId, () => clearConversationState(conversationId, 'cancelled', false)),
     reconcileOrphanedAsks: async () => {
       const candidates = listAllRecords().filter((r) => r.pendingAskId && !inFlightAsks.has(r.pendingAskId))
@@ -520,3 +398,5 @@ export function createPlanStateManager(deps: {
     },
   }
 }
+
+export type PlanStateManager = ReturnType<typeof createPlanStateManager>

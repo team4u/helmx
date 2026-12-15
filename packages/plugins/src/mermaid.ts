@@ -8,8 +8,7 @@ import { resolvePluginClientAssets } from './asset-paths.js'
 const MERMAID_PLUGIN_ID = 'builtin:mermaid'
 
 function resolvePluginsPackageRoot(): string {
-  let root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-  for (;;) {
+  for (let root = resolve(dirname(fileURLToPath(import.meta.url)), '..'); ; ) {
     if (existsSync(join(root, 'node_modules', 'mermaid', 'package.json'))) return root
     const parent = dirname(root)
     if (parent === root) break
@@ -30,14 +29,9 @@ export function createMermaidPlugin(): PluginDefinition {
     icon: 'git-branch',
     version: '0.1.0',
     ...assets,
-    // Prebuilt dist-client bundles mermaid into static chunks; runtime npmDependencies is only needed in source-compile mode.
     ...(assets.prebuiltClientDir === undefined ? { npmDependencies: { 'mermaid/dist/mermaid.esm.min.mjs': resolvePluginsPackageRoot() } } : {}),
     definePlugin(ctx) {
-      ctx.ui.markdownCodeBlock({
-        id: 'mermaid-diagram',
-        languages: ['mermaid'],
-        client: { module: 'index.tsx', export: 'MermaidCodeBlock' },
-      })
+      ctx.ui.markdownCodeBlock({ id: 'mermaid-diagram', languages: ['mermaid'], client: { module: 'index.tsx', export: 'MermaidCodeBlock' } })
     },
   }
 }

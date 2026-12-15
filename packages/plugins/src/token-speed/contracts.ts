@@ -26,34 +26,22 @@ export interface TokenSpeedStatus {
   updatedAt: number
 }
 
-const isPositiveInt = (v: unknown): v is number =>
-  typeof v === 'number' && Number.isSafeInteger(v) && v > 0
-const isNonNegativeInt = (v: unknown): v is number =>
-  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
-const isNonNegativeFinite = (v: unknown): v is number =>
-  typeof v === 'number' && Number.isFinite(v) && v >= 0
-const isPositiveFinite = (v: unknown): v is number =>
-  typeof v === 'number' && Number.isFinite(v) && v > 0
+const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+const isNonNegNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+const isPosNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
 const isBlockType = (v: unknown): v is ConversationStreamBlockType =>
   v === 'text' || v === 'thinking' || v === 'toolCall'
-
-function validOptionalUsageOutput(payload: Record<string, unknown>): { ok: boolean; usageOutput?: number } {
-  const raw = payload.usageOutput
-  if (raw === undefined) return { ok: true }
-  if (!isPositiveFinite(raw)) return { ok: false }
-  return { ok: true, usageOutput: raw }
-}
 
 /** Strictly parse an in-process `conversation.stream` event envelope; invalid payloads return `undefined`. */
 export function asConversationStreamEvent(payload: unknown): ConversationStreamEvent | undefined {
   if (!isJsonObject(payload) || payload.type !== 'conversation.stream') return undefined
-  if (!isPositiveInt(payload.conversationId) || !isPositiveInt(payload.taskId) || !isPositiveInt(payload.attempt)) {
+  if (!isPosInt(payload.conversationId) || !isPosInt(payload.taskId) || !isPosInt(payload.attempt) || !isNonNegNum(payload.at)) {
     return undefined
   }
-  if (!isNonNegativeFinite(payload.at)) return undefined
-  const usage = validOptionalUsageOutput(payload)
-  if (!usage.ok) return undefined
-
+  const rawUsage = payload.usageOutput
+  if (rawUsage !== undefined && !isPosNum(rawUsage)) return undefined
+  const optUsage = rawUsage !== undefined ? { usageOutput: rawUsage } : {}
   const base = {
     type: 'conversation.stream' as const,
     conversationId: payload.conversationId,
@@ -67,53 +55,27 @@ export function asConversationStreamEvent(payload: unknown): ConversationStreamE
       return { ...base, kind: 'request_start' }
     case 'block_start': {
       if (!isBlockType(payload.blockType)) return undefined
-      const chars = payload.chars
-      const cjkChars = payload.cjkChars
-      if (chars !== undefined && !isNonNegativeInt(chars)) return undefined
-      if (cjkChars !== undefined && (!isNonNegativeInt(cjkChars) || chars === undefined || cjkChars > chars)) {
-        return undefined
-      }
+      const { chars, cjkChars } = payload
+      if (chars !== undefined && !isNonNegInt(chars)) return undefined
+      if (cjkChars !== undefined && (!isNonNegInt(cjkChars) || chars === undefined || cjkChars > chars)) return undefined
       return {
-        ...base,
-        kind: 'block_start',
-        blockType: payload.blockType,
+        ...base, kind: 'block_start', blockType: payload.blockType,
         ...(chars !== undefined ? { chars } : {}),
         ...(cjkChars !== undefined ? { cjkChars } : {}),
-        ...(usage.usageOutput !== undefined ? { usageOutput: usage.usageOutput } : {}),
+        ...optUsage,
       }
     }
-    case 'delta': {
-      if (!isBlockType(payload.blockType)) return undefined
-      if (!isNonNegativeInt(payload.chars) || !isNonNegativeInt(payload.cjkChars) || payload.cjkChars > payload.chars) {
+    case 'delta':
+      if (!isBlockType(payload.blockType) || !isNonNegInt(payload.chars) || !isNonNegInt(payload.cjkChars) || payload.cjkChars > payload.chars) {
         return undefined
       }
-      return {
-        ...base,
-        kind: 'delta',
-        blockType: payload.blockType,
-        chars: payload.chars,
-        cjkChars: payload.cjkChars,
-        ...(usage.usageOutput !== undefined ? { usageOutput: usage.usageOutput } : {}),
-      }
-    }
-    case 'block_end': {
+      return { ...base, kind: 'delta', blockType: payload.blockType, chars: payload.chars, cjkChars: payload.cjkChars, ...optUsage }
+    case 'block_end':
       if (!isBlockType(payload.blockType)) return undefined
-      return {
-        ...base,
-        kind: 'block_end',
-        blockType: payload.blockType,
-        ...(usage.usageOutput !== undefined ? { usageOutput: usage.usageOutput } : {}),
-      }
-    }
-    case 'response_end': {
+      return { ...base, kind: 'block_end', blockType: payload.blockType, ...optUsage }
+    case 'response_end':
       if (typeof payload.stopReason !== 'string' || payload.stopReason === '') return undefined
-      return {
-        ...base,
-        kind: 'response_end',
-        stopReason: payload.stopReason,
-        ...(usage.usageOutput !== undefined ? { usageOutput: usage.usageOutput } : {}),
-      }
-    }
+      return { ...base, kind: 'response_end', stopReason: payload.stopReason, ...optUsage }
     default:
       return undefined
   }
