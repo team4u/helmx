@@ -1,10 +1,5 @@
 /**
  * Safe file reads with contextual errors, private copies, and permission probes.
- *
- * Shared by the Hub host services (`@helmx/kernel`, `@helmx/platform`) so every reader of
- * user data files reports the same honest failures: missing files throw `FileNotFoundError`
- * with the path (never an empty string), corrupt JSON throws `FileParseError` (never a
- * silent reset), and optional reads return `undefined` only for genuinely absent files.
  */
 import fsp from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -19,26 +14,23 @@ export class FileNotFoundError extends Error {
 }
 
 export class FileParseError extends Error {
-  constructor(
-    path: string,
-    public readonly cause: unknown,
-  ) {
+  constructor(path: string, public readonly cause: unknown) {
     super(`failed to parse JSON in ${path}: ${String(cause)}`)
     this.name = 'FileParseError'
   }
 }
 
-/** Read UTF-8 text; missing files throw `FileNotFoundError` with path (never returns empty silently). */
 export async function readTextFile(path: string): Promise<string> {
   try {
     return await fsp.readFile(path, 'utf8')
   } catch (err) {
-    if (isNoSuchFileError(err)) throw new FileNotFoundError(path)
+    if (typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ENOENT') {
+      throw new FileNotFoundError(path)
+    }
     throw err
   }
 }
 
-/** Read and parse JSON; missing files throw `FileNotFoundError`, corrupt JSON throws `FileParseError` (both include path). */
 export async function readJsonFile(path: string): Promise<unknown> {
   const text = await readTextFile(path)
   try {
@@ -48,7 +40,6 @@ export async function readJsonFile(path: string): Promise<unknown> {
   }
 }
 
-/** Read optional JSON: missing files return undefined, corrupt JSON still throws `FileParseError` honestly. */
 export async function readJsonFileOptional(path: string): Promise<unknown> {
   try {
     return await readJsonFile(path)
@@ -58,21 +49,14 @@ export async function readJsonFileOptional(path: string): Promise<unknown> {
   }
 }
 
-/** Copy file securely (enforces 0600 before rename so destination never briefly exposes looser perms). */
 export async function copyFilePrivate(src: string, dest: string, opts?: AtomicWriteOptions): Promise<void> {
   await fsp.mkdir(dirname(dest), { recursive: true })
   const tmp = join(dirname(dest), `.${randomUUID()}.tmp`)
   try {
     await fsp.copyFile(src, tmp)
-    // Apply 0600 on the hidden temp file BEFORE renameAtomically so dest never briefly holds source permissions
-    // and cannot suffer post-rename path-open races (POSIX chmod is meaningless on Windows).
     if (process.platform !== 'win32') {
       const handle = await fsp.open(tmp, 'r')
-      try {
-        await handle.chmod(0o600)
-      } finally {
-        await handle.close()
-      }
+      try { await handle.chmod(0o600) } finally { await handle.close() }
     }
     await renameAtomically(tmp, dest, opts?.retry)
   } catch (err) {
@@ -81,24 +65,7 @@ export async function copyFilePrivate(src: string, dest: string, opts?: AtomicWr
   }
 }
 
-/**
- * Determine whether a file's current permissions exclude group/other access (i.e. private).
- *
- * Windows NTFS/ACLs do not map POSIX group/other bits (`stat.mode` only reflects read-only, making 0600
- * checks unavailable), so treat Windows files as private (consistent with `node/doctor.ts`).
- * Non-Windows platforms enforce strictly: any group/other bits set counts as non-private.
- */
 export async function isPrivateMode(path: string): Promise<boolean> {
-  // Stat even on Windows before returning, so missing files or permission errors never pass silently as private.
   const s = await fsp.stat(path)
-  if (process.platform === 'win32') return true
-  return (s.mode & 0o077) === 0
-}
-
-function isNoSuchFileError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    (err as { code?: unknown }).code === 'ENOENT'
-  )
+  return process.platform === 'win32' || (s.mode & 0o077) === 0
 }

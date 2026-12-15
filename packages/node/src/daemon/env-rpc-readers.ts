@@ -1,7 +1,6 @@
 /**
  * Bounded, idle-TTL-swept reader handle registry for `NodeEnvRpcServer` (`text`, `binary`, `dir`).
  */
-
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { BinaryReader, DirReader, TextLineReader } from '@earendil-works/pi-durable/env';
 
@@ -9,11 +8,6 @@ export type ReaderHandle =
   | { kind: 'text'; reader: TextLineReader }
   | { kind: 'binary'; reader: BinaryReader }
   | { kind: 'dir'; reader: DirReader };
-
-interface ReaderEntry {
-  handle: ReaderHandle;
-  lastUsedAt: number;
-}
 
 export interface ReaderRegistryOptions {
   maxOpenReaders: number;
@@ -31,22 +25,13 @@ export interface ReaderRegistry {
   closeAll(): Promise<PromiseSettledResult<void>[]>;
 }
 
-/** Create a per-connection reader handle registry with capacity limits and idle-TTL eviction. */
-export function createReaderRegistry(options: ReaderRegistryOptions): ReaderRegistry {
-  const { maxOpenReaders, readerIdleTtlMs, isDisposed } = options;
-  const readers = new Map<string, ReaderEntry>();
+export function createReaderRegistry({ maxOpenReaders, readerIdleTtlMs, isDisposed }: ReaderRegistryOptions): ReaderRegistry {
+  const readers = new Map<string, { handle: ReaderHandle; lastUsedAt: number }>();
   let readerSeq = 0;
-  let readerSweeper: NodeJS.Timeout | undefined;
+  let sweeper: NodeJS.Timeout | undefined;
 
   const stopSweeper = (): void => {
-    if (readerSweeper !== undefined) {
-      clearInterval(readerSweeper);
-      readerSweeper = undefined;
-    }
-  };
-
-  const stopSweeperIfEmpty = (): void => {
-    if (readers.size === 0) stopSweeper();
+    if (sweeper !== undefined) { clearInterval(sweeper); sweeper = undefined; }
   };
 
   const sweepExpiredReaders = (now = Date.now()): void => {
@@ -55,18 +40,11 @@ export function createReaderRegistry(options: ReaderRegistryOptions): ReaderRegi
       readers.delete(id);
       void entry.handle.reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
     }
-    stopSweeperIfEmpty();
-  };
-
-  const ensureSweeper = (): void => {
-    if (readerSweeper !== undefined || isDisposed() || readers.size === 0) return;
-    const intervalMs = Math.min(30_000, Math.max(25, Math.floor(readerIdleTtlMs / 2)));
-    readerSweeper = setInterval(() => sweepExpiredReaders(), intervalMs);
-    readerSweeper.unref();
+    if (readers.size === 0) stopSweeper();
   };
 
   return {
-    async putReader(handle: ReaderHandle): Promise<string> {
+    async putReader(handle) {
       if (isDisposed()) {
         await handle.reader.close(BACKGROUND_CONTEXT);
         throw Object.assign(new Error('server disposed'), { code: 'aborted' });
@@ -75,27 +53,24 @@ export function createReaderRegistry(options: ReaderRegistryOptions): ReaderRegi
       sweepExpiredReaders(now);
       if (readers.size >= maxOpenReaders) {
         await handle.reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
-        throw Object.assign(
-          new Error(`Too many open readers on node (limit: ${maxOpenReaders})`),
-          { code: 'invalid' },
-        );
+        throw Object.assign(new Error(`Too many open readers on node (limit: ${maxOpenReaders})`), { code: 'invalid' });
       }
       const id = `r${++readerSeq}`;
       readers.set(id, { handle, lastUsedAt: now });
-      ensureSweeper();
+      if (sweeper === undefined && !isDisposed()) {
+        sweeper = setInterval(() => sweepExpiredReaders(), Math.min(30_000, Math.max(25, Math.floor(readerIdleTtlMs / 2))));
+        sweeper.unref();
+      }
       return id;
     },
 
-    getReader<R extends TextLineReader | BinaryReader | DirReader>(
-      readerId: string,
-      kind: ReaderHandle['kind'],
-    ): R | undefined {
+    getReader<R extends TextLineReader | BinaryReader | DirReader>(readerId: string, kind: ReaderHandle['kind']): R | undefined {
       const entry = readers.get(readerId);
       if (entry === undefined) return undefined;
       const now = Date.now();
       if (now - entry.lastUsedAt >= readerIdleTtlMs) {
         readers.delete(readerId);
-        stopSweeperIfEmpty();
+        if (readers.size === 0) stopSweeper();
         void entry.handle.reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
         return undefined;
       }
@@ -104,25 +79,22 @@ export function createReaderRegistry(options: ReaderRegistryOptions): ReaderRegi
       return entry.handle.reader as R;
     },
 
-    async closeReader(readerId: string): Promise<void> {
+    async closeReader(readerId) {
       const entry = readers.get(readerId);
       if (entry === undefined) return;
       readers.delete(readerId);
-      stopSweeperIfEmpty();
+      if (readers.size === 0) stopSweeper();
       await entry.handle.reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
     },
 
     sweepExpiredReaders,
     stopSweeper,
-    getOpenReaderCount: () => {
-      sweepExpiredReaders();
-      return readers.size;
-    },
-    async closeAll(): Promise<PromiseSettledResult<void>[]> {
+    getOpenReaderCount: () => { sweepExpiredReaders(); return readers.size; },
+    async closeAll() {
       stopSweeper();
       const entries = [...readers.values()];
       readers.clear();
-      return await Promise.allSettled(entries.map((entry) => entry.handle.reader.close(BACKGROUND_CONTEXT)));
+      return Promise.allSettled(entries.map((e) => e.handle.reader.close(BACKGROUND_CONTEXT)));
     },
   };
 }

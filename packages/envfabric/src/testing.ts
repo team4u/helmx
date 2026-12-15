@@ -6,8 +6,7 @@
  * Production sources (`packages/<pkg>/src/**`) must never import `@helmx/envfabric/testing`.
  */
 
-export { TunnelTable } from './tunnel-table.js'
-export { PipeTable } from './pipe-table.js'
+export { TunnelTable, PipeTable } from './stream-table.js'
 /**
  * Connection registry of a fabric created by `createEnvFabric` (tests register fake nodes / attach gateways
  * with custom options through this; the public `EnvFabric` surface never exposes the registry).

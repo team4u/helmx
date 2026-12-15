@@ -1,13 +1,6 @@
 /**
- * Cross-platform host Bash shell detection (pure orchestration; I/O is injected via `ShellProbeIo`).
- *
- * Solves `C:\Windows\System32\bash.exe` hijacking on Windows hosts with WSL installed:
- * 1. Probes standard Git Bash install locations (ProgramW6432 / ProgramFiles / ProgramFiles(x86) /
- *    LOCALAPPDATA / Scoop), then derives non-standard Git Bash paths from `where.exe git.exe`.
- * 2. Scans `where.exe bash.exe` while skipping WSL launchers under System32 / Sysnative /
- *    WindowsApps so Windows hosts never silently fall into WSL.
- * 3. If the caller passes an explicit `customShellPath`, honors it (including legacy WSL `-s`
- *    stdin transport).
+ * Cross-platform host Bash shell detection (pure orchestration; I/O injected via `ShellProbeIo`).
+ * Discovers Windows Git Bash installs while skipping WSL launchers so hosts never silently run in WSL.
  */
 import { win32 } from 'node:path'
 import { getEnvEntry } from './process-env.js'
@@ -18,9 +11,7 @@ export interface ResolvedShellConfig {
   commandTransport: 'stdin' | 'argv'
 }
 
-export type ResolveShellResult =
-  | { ok: true; value: ResolvedShellConfig }
-  | { ok: false; message: string }
+export type ResolveShellResult = { ok: true; value: ResolvedShellConfig } | { ok: false; message: string }
 
 export interface ShellProbeIo {
   readonly platform: NodeJS.Platform
@@ -33,7 +24,7 @@ export interface ShellProbeIo {
 
 const SHELL_PROBE_TIMEOUT_MS = 5000
 
-/** Returns true if `path` points to a legacy Windows WSL bash launcher (`System32`/`Sysnative/bash.exe`), which requires stdin transport. */
+/** True if `path` points to a legacy Windows WSL bash launcher (`System32`/`Sysnative/bash.exe`). */
 export function isLegacyWslBashPath(
   path: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -42,15 +33,12 @@ export function isLegacyWslBashPath(
   const systemRoot = getEnvEntry(env, 'SystemRoot', 'win32')
   if (systemRoot) {
     if (!/^[a-z]:[\\/]/i.test(systemRoot)) return false
-    return ['System32', 'Sysnative'].some(
-      (directory) => normalized === win32.join(systemRoot, directory, 'bash.exe').toLowerCase(),
-    )
+    return ['System32', 'Sysnative'].some((dir) => normalized === win32.join(systemRoot, dir, 'bash.exe').toLowerCase())
   }
-  // Fall back to conventional launcher paths only when SystemRoot is unknown.
   return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized)
 }
 
-/** Returns true if `path` is a WSL launcher or Microsoft Store WSL alias (excluded from implicit Windows probing). */
+/** True if `path` is a WSL launcher or Microsoft Store WSL alias. */
 export function isWslBashLauncherPath(
   path: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -58,17 +46,13 @@ export function isWslBashLauncherPath(
   if (isLegacyWslBashPath(path, env)) return true
   const normalized = win32.normalize(path).toLowerCase()
   const localAppData = getEnvEntry(env, 'LOCALAPPDATA', 'win32')
-  if (
-    localAppData &&
-    /^[a-z]:[\\/]/i.test(localAppData) &&
-    normalized === win32.join(localAppData, 'Microsoft', 'WindowsApps', 'bash.exe').toLowerCase()
-  ) {
+  if (localAppData && /^[a-z]:[\\/]/i.test(localAppData) &&
+      normalized === win32.join(localAppData, 'Microsoft', 'WindowsApps', 'bash.exe').toLowerCase()) {
     return true
   }
   return normalized.endsWith('\\microsoft\\windowsapps\\bash.exe')
 }
 
-/** Build shell launch args: `-s` via stdin for legacy WSL `bash.exe`, `-c` via argv otherwise. */
 export function getBashShellConfig(
   shell: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -85,17 +69,17 @@ function pushUniqueWin32Path(list: string[], seen: Set<string>, candidate: strin
   list.push(candidate)
 }
 
-/** Derive sibling Git Bash candidate paths from a `git.exe` path (standard installs, mingw64, and Scoop). */
+/** Derive sibling Git Bash candidate paths from a `git.exe` path. */
 export function gitBashCandidatesFromGitExe(gitExePath: string): string[] {
-  const normalized = win32.normalize(gitExePath)
-  const dir1 = win32.dirname(normalized)
+  const dir1 = win32.dirname(win32.normalize(gitExePath))
   const dir2 = win32.dirname(dir1)
   const dir3 = win32.dirname(dir2)
   const candidates: string[] = []
   const seen = new Set<string>()
   if (win32.basename(dir1).toLowerCase() === 'shims') {
-    pushUniqueWin32Path(candidates, seen, win32.join(dir2, 'apps', 'git', 'current', 'bin', 'bash.exe'))
-    pushUniqueWin32Path(candidates, seen, win32.join(dir2, 'apps', 'git-with-openssh', 'current', 'bin', 'bash.exe'))
+    for (const app of ['git', 'git-with-openssh']) {
+      pushUniqueWin32Path(candidates, seen, win32.join(dir2, 'apps', app, 'current', 'bin', 'bash.exe'))
+    }
   }
   for (const root of [dir2, dir3]) {
     if (root === '' || root === win32.dirname(root)) continue
@@ -108,133 +92,70 @@ export function gitBashCandidatesFromGitExe(gitExePath: string): string[] {
 function collectKnownWindowsGitBashCandidates(io: ShellProbeIo): string[] {
   const candidates: string[] = []
   const seen = new Set<string>()
-  const addGitRoot = (root: string | undefined) => {
-    if (!root) return
-    pushUniqueWin32Path(candidates, seen, win32.join(root, 'Git', 'bin', 'bash.exe'))
+  const add = (p: string) => pushUniqueWin32Path(candidates, seen, p)
+  for (const key of ['ProgramW6432', 'ProgramFiles', 'ProgramFiles(x86)']) {
+    const root = getEnvEntry(io.env, key, 'win32')
+    if (root) add(win32.join(root, 'Git', 'bin', 'bash.exe'))
   }
-  addGitRoot(getEnvEntry(io.env, 'ProgramW6432', 'win32'))
-  addGitRoot(getEnvEntry(io.env, 'ProgramFiles', 'win32'))
-  addGitRoot(getEnvEntry(io.env, 'ProgramFiles(x86)', 'win32'))
   const localAppData = getEnvEntry(io.env, 'LOCALAPPDATA', 'win32')
-  if (localAppData) {
-    pushUniqueWin32Path(candidates, seen, win32.join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe'))
-  }
+  if (localAppData) add(win32.join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe'))
   const scoop = getEnvEntry(io.env, 'SCOOP', 'win32')
-  if (scoop) {
-    pushUniqueWin32Path(candidates, seen, win32.join(scoop, 'apps', 'git', 'current', 'bin', 'bash.exe'))
-  }
+  if (scoop) add(win32.join(scoop, 'apps', 'git', 'current', 'bin', 'bash.exe'))
   const userProfile = getEnvEntry(io.env, 'USERPROFILE', 'win32') ?? io.homedir()
-  if (userProfile) {
-    pushUniqueWin32Path(candidates, seen, win32.join(userProfile, 'scoop', 'apps', 'git', 'current', 'bin', 'bash.exe'))
-  }
+  if (userProfile) add(win32.join(userProfile, 'scoop', 'apps', 'git', 'current', 'bin', 'bash.exe'))
   return candidates
 }
 
-async function resolveWindowsWhereCommand(io: ShellProbeIo): Promise<string> {
+const probeOutputLines = (probe: { stdout: string; status: number | null }): string[] =>
+  probe.status === 0 && probe.stdout ? probe.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : []
+
+async function resolveWindowsShellConfig(io: ShellProbeIo): Promise<ResolveShellResult> {
+  const checkedSeen = new Set<string>()
+  const checkedList: string[] = []
+  const pickFirst = async (candidates: Iterable<string>): Promise<string | undefined> => {
+    for (const c of candidates) {
+      pushUniqueWin32Path(checkedList, checkedSeen, c)
+      if (!isWslBashLauncherPath(c, io.env) && (await io.pathExists(c))) return c
+    }
+    return undefined
+  }
+
+  const known = await pickFirst(collectKnownWindowsGitBashCandidates(io))
+  if (known !== undefined) return { ok: true, value: getBashShellConfig(known, io.env) }
+
   const systemRoot = getEnvEntry(io.env, 'SystemRoot', 'win32')
-  if (systemRoot && /^[a-z]:[\\/]/i.test(systemRoot)) {
-    const sysWhere = win32.join(systemRoot, 'System32', 'where.exe')
-    if (await io.pathExists(sysWhere)) return sysWhere
-  }
-  return 'where'
-}
+  const sysWhere = systemRoot && /^[a-z]:[\\/]/i.test(systemRoot) ? win32.join(systemRoot, 'System32', 'where.exe') : undefined
+  const whereCmd = sysWhere && (await io.pathExists(sysWhere)) ? sysWhere : 'where'
 
-type ProbeOutput = { stdout: string; status: number | null };
-
-/** Non-empty trimmed lines of a successful probe's stdout; a failed probe yields no lines. */
-function probeOutputLines(probe: ProbeOutput): string[] {
-  if (probe.status !== 0 || !probe.stdout) return []
-  return probe.stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line !== '');
-}
-
-/**
- * First candidate that exists on disk and is not a WSL launcher; every candidate is recorded as searched
- * (for the "no bash found" diagnostic) and `pathExists` is never probed for a launcher path.
- */
-async function firstUsableCandidate(
-  candidates: Iterable<string>,
-  io: ShellProbeIo,
-  recordSearched: (candidate: string) => void,
-): Promise<string | undefined> {
-  for (const candidate of candidates) {
-    recordSearched(candidate)
-    if (!isWslBashLauncherPath(candidate, io.env) && (await io.pathExists(candidate))) return candidate
-  }
-  return undefined;
-}
-
-/** Git Bash candidates derived from every `where.exe git.exe` hit and its realpath (e.g. Scoop shims), first-seen order preserved. */
-async function deriveGitBashCandidates(io: ShellProbeIo, gitWhere: ProbeOutput): Promise<string[]> {
   const derived: string[] = []
-  const seen = new Set<string>()
-  for (const gitPath of probeOutputLines(gitWhere)) {
-    for (const candidate of gitBashCandidatesFromGitExe(gitPath)) pushUniqueWin32Path(derived, seen, candidate)
+  const derivedSeen = new Set<string>()
+  for (const gitPath of probeOutputLines(await io.execProbe(whereCmd, ['git.exe'], SHELL_PROBE_TIMEOUT_MS))) {
+    for (const c of gitBashCandidatesFromGitExe(gitPath)) pushUniqueWin32Path(derived, derivedSeen, c)
     const realGit = await io.realpath(gitPath)
     if (realGit && realGit !== gitPath) {
-      for (const candidate of gitBashCandidatesFromGitExe(realGit)) pushUniqueWin32Path(derived, seen, candidate)
+      for (const c of gitBashCandidatesFromGitExe(realGit)) pushUniqueWin32Path(derived, derivedSeen, c)
     }
   }
-  return derived;
-}
+  const fromGit = await pickFirst(derived)
+  if (fromGit !== undefined) return { ok: true, value: getBashShellConfig(fromGit, io.env) }
 
-/** Scan `where.exe bash.exe` hits: WSL launchers are recorded (for the diagnostic) and skipped, the first existing path wins. */
-async function scanWhereBash(
-  io: ShellProbeIo,
-  whereCmd: string,
-): Promise<{ shell?: string; skippedWsl: string[] }> {
   const skippedWsl: string[] = []
-  const bashWhere = await io.execProbe(whereCmd, ['bash.exe'], SHELL_PROBE_TIMEOUT_MS)
-  for (const line of probeOutputLines(bashWhere)) {
+  for (const line of probeOutputLines(await io.execProbe(whereCmd, ['bash.exe'], SHELL_PROBE_TIMEOUT_MS))) {
     if (isWslBashLauncherPath(line, io.env)) {
       if (!skippedWsl.includes(line)) skippedWsl.push(line)
       continue
     }
-    if (await io.pathExists(line)) return { shell: line, skippedWsl }
+    if (await io.pathExists(line)) return { ok: true, value: getBashShellConfig(line, io.env) }
   }
-  return { skippedWsl };
-}
-
-function noBashFoundMessage(checkedList: string[], skippedWsl: string[]): string {
-  const skippedNote =
-    skippedWsl.length > 0
-      ? `Skipped WSL launcher(s): ${skippedWsl.join(', ')} (Windows host sessions do not implicitly execute inside WSL)\n\n`
-      : '';
-  const searchedLines = checkedList.length > 0 ? checkedList.map((p) => `  ${p}`).join('\n') : '  (none)';
-  return (
-    `No bash shell found. Options:\n` +
-    `  1. Install Git for Windows: https://git-scm.com/download/win\n` +
-    `  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
-    `  3. Configure an explicit shellPath\n\n` +
-    skippedNote +
-    `Searched Git Bash in:\n${searchedLines}`
-  );
-}
-
-/**
- * Windows probing order: known Git Bash install locations, Git Bash derived from `where.exe git.exe`,
- * then `where.exe bash.exe` (WSL launchers skipped). Never silently falls into WSL.
- */
-async function resolveWindowsShellConfig(io: ShellProbeIo): Promise<ResolveShellResult> {
-  const checkedSeen = new Set<string>()
-  const checkedList: string[] = []
-  const recordSearched = (candidate: string): void => {
-    pushUniqueWin32Path(checkedList, checkedSeen, candidate)
+  const skippedNote = skippedWsl.length > 0
+    ? `Skipped WSL launcher(s): ${skippedWsl.join(', ')} (Windows host sessions do not implicitly execute inside WSL)\n\n`
+    : ''
+  const searchedLines = checkedList.length > 0 ? checkedList.map((p) => `  ${p}`).join('\n') : '  (none)'
+  return {
+    ok: false,
+    message:
+      `No bash shell found. Options:\n  1. Install Git for Windows: https://git-scm.com/download/win\n  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n  3. Configure an explicit shellPath\n\n${skippedNote}Searched Git Bash in:\n${searchedLines}`,
   }
-
-  const known = await firstUsableCandidate(collectKnownWindowsGitBashCandidates(io), io, recordSearched)
-  if (known !== undefined) return { ok: true, value: getBashShellConfig(known, io.env) }
-
-  const whereCmd = await resolveWindowsWhereCommand(io)
-  const gitWhere = await io.execProbe(whereCmd, ['git.exe'], SHELL_PROBE_TIMEOUT_MS)
-  const derived = await firstUsableCandidate(await deriveGitBashCandidates(io, gitWhere), io, recordSearched)
-  if (derived !== undefined) return { ok: true, value: getBashShellConfig(derived, io.env) }
-
-  const { shell, skippedWsl } = await scanWhereBash(io, whereCmd)
-  if (shell !== undefined) return { ok: true, value: getBashShellConfig(shell, io.env) }
-  return { ok: false, message: noBashFoundMessage(checkedList, skippedWsl) };
 }
 
 /** Resolve an available bash shell via injected `ShellProbeIo` (never silently falls back into WSL). */
@@ -243,23 +164,13 @@ export async function resolveShellConfigWithIo(
   io: ShellProbeIo,
 ): Promise<ResolveShellResult> {
   if (customShellPath) {
-    if (await io.pathExists(customShellPath)) {
-      return { ok: true, value: getBashShellConfig(customShellPath, io.env) }
-    }
-    return { ok: false, message: `Custom shell path not found: ${customShellPath}` }
+    return (await io.pathExists(customShellPath))
+      ? { ok: true, value: getBashShellConfig(customShellPath, io.env) }
+      : { ok: false, message: `Custom shell path not found: ${customShellPath}` }
   }
-
-  if (io.platform === 'win32') return resolveWindowsShellConfig(io);
-
-  if (await io.pathExists('/bin/bash')) {
-    return { ok: true, value: getBashShellConfig('/bin/bash', io.env) }
-  }
-  const whichResult = await io.execProbe('which', ['bash'], SHELL_PROBE_TIMEOUT_MS)
-  if (whichResult.status === 0 && whichResult.stdout) {
-    const firstMatch = whichResult.stdout.trim().split(/\r?\n/)[0]?.trim()
-    if (firstMatch && (await io.pathExists(firstMatch))) {
-      return { ok: true, value: getBashShellConfig(firstMatch, io.env) }
-    }
-  }
+  if (io.platform === 'win32') return resolveWindowsShellConfig(io)
+  if (await io.pathExists('/bin/bash')) return { ok: true, value: getBashShellConfig('/bin/bash', io.env) }
+  const firstMatch = probeOutputLines(await io.execProbe('which', ['bash'], SHELL_PROBE_TIMEOUT_MS))[0]
+  if (firstMatch && (await io.pathExists(firstMatch))) return { ok: true, value: getBashShellConfig(firstMatch, io.env) }
   return { ok: true, value: { shell: 'sh', args: ['-c'], commandTransport: 'argv' } }
 }
