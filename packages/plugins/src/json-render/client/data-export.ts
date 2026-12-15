@@ -101,12 +101,14 @@ function toFlatTable(data: unknown, declared?: ReadonlyArray<ExportColumn | null
   return { columns, rows }
 }
 
-/** Nested object -> single row; nested objects/arrays are JSON-encoded so CSV stays rectangular. */
+/** Nested object -> single row: only *leaf* objects (no nested object/array values) are expanded to dotted keys, so recursion
+ * is bounded at 2 levels; anything deeper is JSON-encoded so CSV stays rectangular. */
 function flattenObject(obj: Record<string, unknown>, prefix = ''): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(obj)) {
     const key = prefix === '' ? k : `${prefix}.${k}`
-    if (isRecord(v) && Object.keys(v).length > 0 && !Object.values(v).some((x) => isRecord(x) || Array.isArray(x))) Object.assign(out, flattenObject(v, key))
+    const isLeafObject = isRecord(v) && Object.keys(v).length > 0 && !Object.values(v).some((x) => isRecord(x) || Array.isArray(x))
+    if (isLeafObject) Object.assign(out, flattenObject(v, key))
     else out[key] = v
   }
   return out
