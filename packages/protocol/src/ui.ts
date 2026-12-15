@@ -130,6 +130,10 @@ export interface MarkdownCodeBlockProps {
   conversationId?: number
   chrome?: 'standalone' | 'embedded'
   readOnlyPreview?: boolean
+  /** 该代码块仍处于生成中（所属 Markdown 流式输出且围栏尚未闭合）；渲染器必须禁止一切真实与本地交互。 */
+  streaming?: boolean
+  /** 所属输出已停止（中止/失败）但围栏从未闭合；渲染器须保留源码并与「仍在生成」区分展示。 */
+  interrupted?: boolean
 }
 
 export interface ToolViewSpec extends UiSpecBase {

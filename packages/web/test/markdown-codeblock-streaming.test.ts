@@ -1,0 +1,344 @@
+/**
+ * Markdown 围栏代码块的流式/中断状态传递：宿主按 remark position 判定围栏是否闭合，
+ * 把 `streaming` / `interrupted` 透明传给 markdown.codeBlock 扩展渲染器（零插件 ID 特判），
+ * 并覆盖 timeline-model 的 `AssistantTurn.interrupted` 推导与非 JSON 代码块不受影响。
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { afterAll, beforeAll, describe, test } from 'vitest'
+import * as React from 'react'
+import { act, useEffect } from 'react'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { ConversationEntry, PluginUiContribution } from '@helmx/protocol'
+import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
+import { isFencedCodeBlockClosed, splitStreamingMarkdownBlocks } from '../src/conversation/markdown-model.js'
+import { MarkdownView } from '../src/conversation/MarkdownView.js'
+import { buildTimelineItems, type AssistantTurn } from '../src/conversation/timeline-model.js'
+import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
+import { getBaselineFetch, mountDomRoot, waitForCondition } from './helpers/dom-harness.js'
+import { stubFetch } from './helpers/fetch-stub.js'
+import { makePlugin } from './helpers/fixtures.js'
+import { HostStoreProviders } from './helpers/host-store.js'
+import { importCompiledPluginClient, mountPluginNamespaceGlobals, PLUGIN_CLIENT_CACHE_DIR } from './helpers/plugin-namespace.js'
+import { makeTestStore } from './helpers/store.js'
+
+Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
+const e = React.createElement
+mountPluginNamespaceGlobals(await import('@helmx/plugin-client'))
+const JSON_RENDER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../plugins/src/json-render/client')
+
+interface ProbeProps extends MarkdownCodeBlockProps { __probe?: never }
+const received: Array<Record<string, unknown>> = []
+let mounts = 0
+let unmounts = 0
+
+function FlowProbe(props: Record<string, unknown>): React.ReactNode {
+  const { language, code, streaming, interrupted } = props
+  received.push({ language, code, streaming, interrupted })
+  useEffect(() => {
+    mounts += 1
+    return () => { unmounts += 1 }
+  }, [])
+  return e('div', { className: 'flow-probe', 'data-flow': `${streaming === true ? 'streaming' : interrupted === true ? 'interrupted' : 'complete'}` }, String(code))
+}
+
+const resetProbe = (): void => { received.length = 0; mounts = 0; unmounts = 0 }
+
+const probeContribution: PluginUiContribution = {
+  pluginId: 'builtin:test-flow-probe',
+  surface: 'markdown.codeBlock',
+  spec: { id: 'flow-probe', languages: ['ui'], client: { module: 'index.tsx', export: 'FlowProbe' } },
+}
+
+function installSeededClientEnv(): () => void {
+  const realFetch = getBaselineFetch()
+  seedPluginClientModule('builtin:test-flow-probe', 'index.tsx', { FlowProbe })
+  const restore = stubFetch(async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    return url.includes('/client.mjs')
+      ? new Response('', { status: 200, headers: { 'x-helmx-client-hash': 'seeded' } })
+      : realFetch(input, init)
+  })
+  return () => {
+    restore()
+    resetPluginClientCache()
+  }
+}
+
+async function mountView(initial: { text: string; streaming?: boolean; interrupted?: boolean }) {
+  const store = makeTestStore({ uiContributions: [probeContribution] })
+  const tree = (props: { text: string; streaming?: boolean; interrupted?: boolean }) =>
+    e(HostStoreProviders, { value: store }, e(MarkdownView, props))
+  const m = await mountDomRoot(tree(initial))
+  return { host: m.host, render: (props: { text: string; streaming?: boolean; interrupted?: boolean }) => m.rerender(tree(props)), unmount: m.unmount }
+}
+
+const lastReceived = (): Record<string, unknown> => received.at(-1)!
+const flowsInDom = (host: HTMLElement): string[] =>
+  Array.from(host.querySelectorAll('.flow-probe')).map((el) => el.getAttribute('data-flow') ?? '')
+
+describe('isFencedCodeBlockClosed 纯函数', () => {
+  const pos = (startLine: number, endLine: number) => ({ start: { line: startLine, column: 1 }, end: { line: endLine, column: 1 } })
+
+  test('闭合围栏：反引号/波浪线/缩进/后跟正文', () => {
+    assert.ok(isFencedCodeBlockClosed('```ui\n{"a":1}\n```', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('~~~ui\n{"a":1}\n~~~', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('  ```ui\n{"a":1}\n  ```', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('```ui\n{"a":1}\n```   \n\n尾段', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('````ui\n{"a":1}\n`````\n', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('```ui\n{"a":1}\n```\n', pos(1, 3)))
+  })
+
+  test('未闭合围栏：内容行、尾随空行、尾随换行、长度不足或字符不一致', () => {
+    assert.ok(!isFencedCodeBlockClosed('```ui\n{"a":1', pos(1, 2)))
+    assert.ok(!isFencedCodeBlockClosed('```ui\n{"a":1}\n', pos(1, 3)))
+    assert.ok(!isFencedCodeBlockClosed('```ui\n{"a":1', pos(1, 2)))
+    assert.ok(!isFencedCodeBlockClosed('````ui\n{"a":1}\n```', pos(1, 3)))
+    assert.ok(!isFencedCodeBlockClosed('~~~ui\n{"a":1}\n```', pos(1, 3)))
+    assert.ok(!isFencedCodeBlockClosed('```ui\n```ui\n', pos(1, 2)))
+  })
+
+  test('引用块 / 列表项内的围栏：已闭合判定为闭合，截断判定为未闭合', () => {
+    assert.ok(isFencedCodeBlockClosed('> ```ui\n> {"a":1}\n> ```', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('- ```ui\n  {"a":1}\n  ```', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('1. ```ui\n   {"a":1}\n   ```', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('> 引用\n>\n> ```ui\n> {"a":1}\n> ```   \n\n尾段', pos(3, 5)))
+    assert.ok(!isFencedCodeBlockClosed('> ```ui\n> {"a":1', pos(1, 2)))
+    assert.ok(!isFencedCodeBlockClosed('- ```ui\n  {"a":1', pos(1, 2)))
+    assert.ok(!isFencedCodeBlockClosed('> ```ui\n> {"a":1}\n> ~~~', pos(1, 3)))
+  })
+
+  test('position 越界视为闭合（非流式整篇路径的空块原文）', () => {
+    assert.ok(isFencedCodeBlockClosed('', pos(1, 3)))
+    assert.ok(isFencedCodeBlockClosed('```ui\n```', pos(1, 9)))
+  })
+
+  test('与 splitStreamingMarkdownBlocks 协同：未闭合围栏归并尾块，闭合后下一帧成为冻结前缀块', () => {
+    const open = '段落甲\n\n```ui\n{"component":"Card","children":['
+    const blocksOpen = splitStreamingMarkdownBlocks(open)
+    assert.equal(blocksOpen.length, 2)
+    assert.ok(blocksOpen[1]!.startsWith('```ui'))
+    const closed = `${open}]}\n\`\`\`\n\n段落乙`
+    const blocksClosed = splitStreamingMarkdownBlocks(closed)
+    assert.equal(blocksClosed.length, 3)
+    assert.equal(blocksClosed[1], '```ui\n{"component":"Card","children":[]}\n\`\`\`\n\n')
+  })
+})
+
+describe('MarkdownView → markdown.codeBlock 扩展：streaming / interrupted 透传', () => {
+  let restore: () => void
+  beforeAll(() => { restore = installSeededClientEnv() })
+  afterAll(() => { restore() })
+
+  test('流式未闭合围栏 → streaming=true；闭合后同一帧内变为 complete 且不重挂载', async () => {
+    resetProbe()
+    const prefix = '先看指标：\n\n'
+    const view = await mountView({ text: `${prefix}\`\`\`ui\n{"component":"Card","title":"季`, streaming: true })
+    try {
+      assert.deepEqual(flowsInDom(view.host), ['streaming'])
+      assert.equal(lastReceived()['streaming'], true)
+      assert.equal(lastReceived()['interrupted'], undefined)
+      const mountsAfterOpen = mounts
+
+      await view.render({ text: `${prefix}\`\`\`ui\n{"component":"Card","title":"季度"}\n\`\`\``, streaming: true })
+      assert.deepEqual(flowsInDom(view.host), ['complete'])
+      assert.equal(mounts, mountsAfterOpen, '闭合不改变组件身份')
+      assert.equal(lastReceived()['streaming'], undefined)
+      assert.equal(lastReceived()['interrupted'], undefined)
+
+      await view.render({ text: `${prefix}\`\`\`ui\n{"component":"Card","title":"季度"}\n\`\`\`\n\n结论段落`, streaming: false })
+      assert.deepEqual(flowsInDom(view.host), ['complete'])
+      assert.equal(mounts, mountsAfterOpen)
+    } finally {
+      view.unmount()
+    }
+  })
+
+  test('中断后历史帧（streaming=false, interrupted=true）→ interrupted=true，且首帧即走分块路径', async () => {
+    resetProbe()
+    const text = '说明\n\n```ui\n{"component":"Card","title":"被截断'
+    const view = await mountView({ text, interrupted: true })
+    try {
+      assert.deepEqual(flowsInDom(view.host), ['interrupted'])
+      assert.equal(lastReceived()['streaming'], undefined)
+      assert.equal(lastReceived()['interrupted'], true)
+      assert.ok(view.host.querySelector('.msg-md-pre-fallback') === null)
+    } finally {
+      view.unmount()
+    }
+
+    // 流式 → 中断的切换：组件不重挂载，仅状态翻转
+    resetProbe()
+    const view2 = await mountView({ text, streaming: true })
+    try {
+      assert.deepEqual(flowsInDom(view2.host), ['streaming'])
+      const mountsBefore = mounts
+      await view2.render({ text, streaming: false, interrupted: true })
+      assert.deepEqual(flowsInDom(view2.host), ['interrupted'])
+      assert.equal(mounts, mountsBefore)
+    } finally {
+      view2.unmount()
+    }
+  })
+
+  test('中断文本末段里引用块/列表项内已闭合的围栏仍是完整卡片，不会被标成中断占位', async () => {
+    for (const text of [
+      '> ```ui\n> {"component":"Card","title":"引用内卡片"}\n> ```',
+      '- ```ui\n  {"component":"Card","title":"列表内卡片"}\n  ```',
+    ]) {
+      resetProbe()
+      const view = await mountView({ text, interrupted: true })
+      try {
+        assert.deepEqual(flowsInDom(view.host), ['complete'])
+        assert.equal(lastReceived()['interrupted'], undefined)
+        assert.equal(lastReceived()['streaming'], undefined)
+      } finally {
+        view.unmount()
+      }
+    }
+    resetProbe()
+    const truncated = await mountView({ text: '> ```ui\n> {"component":"Card","title":"引用内被截断', interrupted: true })
+    try {
+      assert.deepEqual(flowsInDom(truncated.host), ['interrupted'])
+    } finally {
+      truncated.unmount()
+    }
+  })
+
+  test('中断但围栏已闭合的代码块不受影响（interrupted 仅作用于未闭合围栏）', async () => {
+    resetProbe()
+    const text = '```ui\n{"component":"Card"}\n```\n\n后续文字被截断'
+    const view = await mountView({ text, interrupted: true })
+    try {
+      assert.deepEqual(flowsInDom(view.host), ['complete'])
+      assert.equal(lastReceived()['interrupted'], undefined)
+    } finally {
+      view.unmount()
+    }
+  })
+
+  test('文档中段流式截断的已闭合代码块不标 streaming；只有末尾未闭合块才标', async () => {
+    resetProbe()
+    const text = '```ui\n{"component":"Text","text":"a"}\n```\n\n中间段落\n\n```ui\n{"component":"Text","text":"b'
+    const view = await mountView({ text, streaming: true })
+    try {
+      assert.deepEqual(flowsInDom(view.host), ['complete', 'streaming'])
+    } finally {
+      view.unmount()
+    }
+  })
+})
+
+describe('timeline-model：AssistantTurn.interrupted 推导', () => {
+  const assistantEntry = (id: string, text: string, stopReason: string): ConversationEntry => ({
+    id,
+    kind: 'pi.assistant',
+    model: [{ role: 'assistant', content: [{ type: 'text', text }], timestamp: 1731234510000, stopReason }],
+  })
+  const turns = (entries: ConversationEntry[]): AssistantTurn[] =>
+    buildTimelineItems(entries).filter((i): i is AssistantTurn => i.kind === 'assistant')
+
+  test('中止/失败收尾且保留截断文本 → interrupted=true（非 live）', () => {
+    const items = turns([
+      { id: 'h1', kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
+      assistantEntry('a1', '```ui\n{"component":"Card"', 'aborted'),
+    ])
+    assert.equal(items.length, 1)
+    assert.equal(items[0]!.live, false)
+    assert.equal(items[0]!.interrupted, true)
+  })
+
+  test('正常结束 → 无 interrupted 标志', () => {
+    const items = turns([
+      { id: 'h1', kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
+      assistantEntry('a1', '```ui\n{"component":"Card"}\n```', 'stop'),
+    ])
+    assert.equal(items[0]!.interrupted, undefined)
+  })
+
+  test('失败尝试后重试成功：被取代的失败文本已剪除，turn 不标 interrupted', () => {
+    const items = turns([
+      { id: 'h1', kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
+      assistantEntry('a1', '```ui\n{"component":"Card"', 'error'),
+      assistantEntry('a2', '```ui\n{"component":"Card"}\n```', 'stop'),
+    ])
+    assert.equal(items.length, 1)
+    assert.equal(items[0]!.interrupted, undefined)
+    assert.ok(items[0]!.segments.some((s) => s.kind === 'text' && s.text.includes('"component":"Card"}')))
+  })
+
+  test('仍 live 的 turn（失败尝试后正在重试）不标 interrupted', () => {
+    const items = buildTimelineItems([
+      { id: 'h1', kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
+      assistantEntry('a1', '```ui\n{"component":"Card"', 'error'),
+    ], { working: true })
+    const live = items.filter((i): i is AssistantTurn => i.kind === 'assistant' && i.live)
+    for (const turn of live) assert.equal(turn.interrupted, undefined)
+  })
+})
+
+test('非 JSON 代码块与未注册语言：无命中扩展，宿主普通代码块不出现流式状态属性', async () => {
+  const store = makeTestStore({ uiContributions: [probeContribution] })
+  const text = '```python\nprint("hi")\n```'
+  const m = await mountDomRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text, streaming: true })))
+  {
+    const host = m.host
+    assert.match(host.textContent ?? '', /print\("hi"\)/)
+    assert.ok(host.querySelector('.flow-probe') === null)
+    assert.ok(host.querySelector('[data-flow]') === null)
+    resetProbe()
+    assert.equal(received.length, 0)
+  }
+  m.unmount()
+})
+
+describe('真实宿主路径：MarkdownView → CodeBlockRenderer → 真实编译的 json-render stream 模块', () => {
+  const streamContribs: PluginUiContribution[] = [{
+    pluginId: 'builtin:json-render',
+    surface: 'markdown.codeBlock',
+    spec: { id: 'json-cards', languages: ['ui'], client: { module: 'stream.tsx', export: 'JsonRenderStreamCodeBlock' } },
+  }]
+  const specText = '{\"component\":\"Card\",\"title\":\"季度报告\",\"children\":[{\"component\":\"MetricGrid\",\"cols\":2,\"children\":[{\"component\":\"MetricCard\",\"label\":\"在线\",\"value\":\"3\"},{\"component\":\"MetricCard\",\"label\":\"离线\",\"value\":\"1'
+
+  test('未闭合流式帧渲染紧凑占位与只读渐进预览；中断帧切换状态且不重挂载；闭合帧交还 undefined', { timeout: 120_000 }, async () => {
+    const mod = await importCompiledPluginClient('builtin:json-render', JSON_RENDER_ROOT, 'stream.tsx', PLUGIN_CLIENT_CACHE_DIR)
+    seedPluginClientModule('builtin:json-render', 'stream.tsx', mod)
+    // 宿主以 plugins[].clientHashes 作为 expectedHash 命中 O(1) 缓存：真实路径零网络请求
+    const store = makeTestStore({
+      uiContributions: streamContribs,
+      plugins: [makePlugin({ id: 'builtin:json-render', name: 'JSON Card', status: 'active', clientHashes: { 'stream.tsx': 'seeded' } })],
+    })
+    const tree = (props: { text: string; streaming?: boolean; interrupted?: boolean }) =>
+      e(HostStoreProviders, { value: store }, e(MarkdownView, props))
+    const text = `概览如下：\n\n\`\`\`ui\n${specText}`
+    const m = await mountDomRoot(tree({ text, streaming: true }))
+    try {
+      await waitForCondition(() => m.host.querySelector('.jr-stream') !== null)
+      const root = m.host.querySelector('.jr-stream')!
+      assert.ok(root.getAttribute('data-streaming') === 'true')
+      assert.match(m.host.textContent ?? '', /季度报告/)
+      assert.match(m.host.textContent ?? '', /在线/)
+      assert.ok(m.host.querySelector('.jr-stream-preview[inert]') !== null)
+      // 「离线」指标的 label 已完整、value 仍在到达：显示带省略号的不完整值
+      assert.match(m.host.textContent ?? '', /离线/)
+      assert.ok((m.host.textContent ?? '').includes('1…'))
+      assert.ok(m.host.querySelector('.helmx-card.jr-card-wrap, .jr-card-wrap') === null, '闭合前不挂载真实卡片')
+
+      await m.rerender(tree({ text, streaming: false, interrupted: true }))
+      await waitForCondition(() => m.host.querySelector('.jr-stream')?.getAttribute('data-interrupted') === 'true')
+      assert.match(m.host.textContent ?? '', /Output interrupted|输出已中断/)
+      assert.ok(m.host.querySelector('.jr-stream-preview[inert]') !== null)
+
+      await m.rerender(tree({ text: `概览如下：\n\n\`\`\`ui\n${specText}"}]}\n\`\`\`\n\n尾段`, streaming: false, interrupted: true }))
+      // 闭合帧：宿主对闭合块交还 streaming/interrupted 皆缺省（完整卡片路径由 index.tsx 接管，见 probe 用例）；
+      // 适配器仅负责未闭合阶段，此时不再标中断，验证 interrupted 没有透传到闭合块。
+      await waitForCondition(() => (m.host.textContent ?? '').includes('尾段'))
+      const closedRoot = m.host.querySelector('.jr-stream')!
+      assert.ok(closedRoot !== null && closedRoot.getAttribute('data-interrupted') === null)
+    } finally {
+      m.unmount()
+      resetPluginClientCache()
+    }
+  })
+})
