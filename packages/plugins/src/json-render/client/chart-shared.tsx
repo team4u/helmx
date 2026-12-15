@@ -9,7 +9,8 @@ import { resolveLocalizedText } from '@helmx/ui'
 import type { EvalScope } from './evaluator.ts'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
 import { evalProp, str, type SpecRenderContext } from './primitive-context.ts'
-import { clampNumber, formatChartValue, isChartFormat, readChartTone, type ChartFormat, type ChartLocale, type ChartRecord, type ChartSeries, type ChartTone } from './chart-model.ts'
+import { clampNumber, isChartFormat, readChartTone, type ChartFormat, type ChartLocale, type ChartRecord, type ChartSeries, type ChartTone } from './chart-model.ts'
+import { formatChartValue } from './data-format.ts'
 import { toneVariable } from './chart-geometry.ts'
 
 export interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
@@ -41,7 +42,6 @@ export const CHART_COPY = {
 
 export type ChartCopyKey = keyof typeof CHART_COPY
 export type Locale = ChartLocale
-export type { ChartFormat }
 
 export const chartLocale = (locale: string): Locale => (locale === 'zh-CN' ? 'zh-CN' : 'en')
 
@@ -56,6 +56,9 @@ export interface PaletteEntry { tone: ChartTone; variable: string; index: number
 
 export const seriesPalette = (series: ReadonlyArray<ChartSeries>): PaletteEntry[] =>
   series.map((s, i) => ({ tone: s.tone, variable: toneVariable(s.tone), index: i }))
+
+/** Legend chips toggle visibility only when the card is interactive (read-only / streaming previews keep them inert). */
+export const legendToggleEnabled = (ctx: SpecRenderContext): boolean => ctx.readOnly !== true
 
 /* ------------------------------------------------------------------ prop readers */
 
@@ -84,8 +87,9 @@ export const propBool = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: 
 
 export interface Formatter { (value: number): string }
 
+/** `unit` is a plain-text suffix in the chart contract (data-format's `unit` is a currency alias, so map to `suffix`). */
 export const makeFormatter = (format: ChartFormat, locale: Locale, decimals?: number, unit?: string): Formatter => {
-  const opts = { ...(decimals !== undefined ? { decimals } : {}), ...(unit ? { unit } : {}), locale }
+  const opts = { ...(decimals !== undefined ? { decimals } : {}), ...(unit ? { suffix: unit } : {}), locale }
   return (value: number) => formatChartValue(value, format, opts)
 }
 
@@ -128,12 +132,13 @@ export interface SelectDispatcher {
 export function useChartSelection(node: NormalizedSpecNode, ctx: SpecRenderContext): SelectDispatcher {
   const action = node.props['onSelect']
   const baseKey = useId()
+  const readOnly = ctx.readOnly === true
   const onSelect = useCallback((sel: ChartSelection) => {
-    if (action === undefined) return
+    if (action === undefined || readOnly) return
     ctx.runAction(action, selectionScope(ctx.scope, sel), `${baseKey}-${sel.index}`)
-  }, [action, baseKey, ctx])
+  }, [action, baseKey, ctx, readOnly])
   return {
-    enabled: action !== undefined,
+    enabled: action !== undefined && !readOnly,
     onSelect,
     isPending: (index: number) => ctx.isPending(`${baseKey}-${index}`),
   }
