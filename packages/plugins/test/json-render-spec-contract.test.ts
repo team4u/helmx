@@ -135,12 +135,42 @@ test('表格预算：行数超限告警、列数超限错误、数据缺失必�
   assert.equal(manyRows.ok, true, '行数超限只告警，运行时截断')
 
   const wideCols = Array.from({ length: SPEC_LIMITS.maxTableColumns }, (_, i) => ({ key: `c${i}` }))
-  const tooWide = validateSpec({ component: 'Table', columns: wideCols, rows: [{}], rowActions: [{ label: 'x', action: { type: 'helmx:send', text: 'y' } }], selection: true })
+  const tooWide = validateSpec({ component: 'Table', columns: wideCols, rows: [{}], rowActions: [{ label: 'x', action: { type: 'helmx:send', text: 'y' } }], selectable: true })
   assert.ok(tooWide.issues.some((i) => i.code === 'table_columns_exceeded' && i.path === '/columns'))
   assert.equal(tooWide.ok, false)
 
   assert.equal(validateSpec({ component: 'Table' }).ok, false)
   assert.equal(validateSpec({ component: 'Table', rows: '{$data.rows}', columns: [{ key: 'a' }] }).ok, true)
+
+  // #23 对齐：完整 props 零 error 零 warning；展开子树计入节点预算；批量动作上限
+  const full: Record<string, unknown> = {
+    component: 'Table', title: 'Nodes', rowKey: 'id', dense: true, loading: false, sortable: true, defaultSort: { key: 'load', order: 'desc' },
+    searchable: true, searchKeys: ['name'], searchPlaceholder: 'Search', filters: [{ key: 'status', op: 'in', value: ['online'] }],
+    filter: { field: 'status', value: '{$state.category}', allValue: 'all' }, onFilterChange: { type: 'state:set', key: 'category', value: '{$filter.column}' },
+    selectable: true, selectAllLabel: 'All', selectedKeys: '{$state.selected}', onSelectionChange: { type: 'state:set', key: 'selected', value: '{$selection.keys}' },
+    exportable: ['csv', 'markdown'], maxHeight: 400,
+    columns: [{ key: 'name', label: 'Name', sortable: true }, { key: 'load', format: 'percent', decimals: 1, align: 'right', monospace: true }, { key: 'status', badge: true, filterable: true, tone: 'accent' }],
+    rows: [{ id: 1, name: 'a', load: 0.5, status: 'online' }],
+    rowActions: [{ label: 'Open', variant: 'primary', action: { type: 'helmx:open', target: 'conversation:{$row.id}' } }],
+    batchActions: [{ label: 'Inspect', action: { type: 'helmx:send', text: 'look at {$selection.rows}' } }],
+    pagination: { pageSize: 20, pageSizeOptions: [10, 20, 50], showTotal: true },
+    summary: [{ key: 'load', agg: 'sum', label: 'Total', format: 'percent' }],
+    expandable: { render: [{ component: 'KeyValueList', items: [{ label: 'id', value: '{$row.id}' }] }] },
+  }
+  const fullRes = validateSpec({ ...full, state: { category: 'all', selected: [] } })
+  assert.deepEqual(fullRes.issues, [], JSON.stringify(fullRes.issues))
+  assert.equal(fullRes.ok, true)
+
+  const tooManyBatch = validateSpec({ ...full, batchActions: Array.from({ length: SPEC_LIMITS.maxBatchActions + 1 }, (_, i) => ({ label: `b${i}`, action: { type: 'helmx:send', text: 'x' } })) })
+  assert.ok(tooManyBatch.issues.some((i) => i.code === 'list_limit_exceeded' && i.path === '/batchActions'))
+
+  // expandable.render 内非法节点局部报错且计入预算
+  const badExpand = validateSpec({ ...full, expandable: { render: [{ component: 'Text' }] } })
+  assert.ok(badExpand.issues.some((i) => i.code === 'required_prop_missing' && i.path === '/expandable/render/0/text'))
+  assert.ok(badExpand.issues.every((i) => !i.path.startsWith('/columns')), '展开子树错误不影响列')
+  // #30：无 className 扩展
+  const withClass = validateSpec({ component: 'Table', rows: [], className: 'x' })
+  assert.ok(withClass.issues.some((i) => i.code === 'unknown_prop' && i.path === '/className'))
 })
 
 test('图表预算：点数超限告警、系列超限错误、Heatmap 单元超限错误、必填字段缺失', () => {
@@ -281,6 +311,59 @@ test('危险输入阻断：非对象、超大、原型链 props、非法键名�
   assert.equal(res.ok, true)
   assert.equal(Object.hasOwn(res.normalized!.props, '__proto__'), false)
   assert.deepEqual(Object.keys(res.normalized!.props), ['text'])
+})
+
+test('根作用域与刷新契约：result 为 $result 初值（安全键）、refresh 严格单条 helmx:action+resultKey、MetricCard 字符串值合法', () => {
+  // MetricCard.value 字符串 / 数字 / 布尔 / 表达式均合法（既有技能与文档示例）
+  for (const value of ['通过', '142 / 142', '1', 42, true, '{$data.total}']) {
+    assert.equal(validateSpec({ component: 'MetricCard', label: 'L', value }).ok, true, `value=${String(value)}`)
+  }
+  assert.equal(validateSpec({ component: 'MetricCard', label: 'L' }).issues.some((i) => i.code === 'required_prop_missing'), true)
+  for (const f of ['number', 'integer', 'currency', 'percent', 'date', 'datetime', 'bytes', 'duration', 'compact', 'text']) {
+    assert.equal(validateSpec({ component: 'MetricCard', label: 'L', value: 1, format: f }).ok, true, `format=${f}`)
+  }
+  assert.equal(validateSpec({ component: 'MetricCard', label: 'L', value: 1, format: 'hex' }).issues.some((i) => i.code === 'invalid_prop_value'), true)
+
+  // 根 result → $result 初值；键必须安全；refresh 严格形态
+  const good = validateSpec({
+    component: 'Stack', result: { jobs: { total: 3 } },
+    refresh: { type: 'helmx:action', pluginId: 'builtin:triggers', actionId: 'list', resultKey: 'jobs' },
+    children: [{ component: 'Text', text: '{$result.jobs.total}' }],
+  })
+  assert.equal(good.ok, true, JSON.stringify(good.issues))
+  assert.equal(good.issues.some((i) => i.code === 'scope_not_declared'), false)
+  assert.equal('result' in (good.normalized!.props), false)
+  assert.equal('refresh' in (good.normalized!.props), false)
+
+  // JSON.parse 才能得到自有 "__proto__" 键（对象字面量会设置原型而非自有属性）
+  const badKey = validateSpec(JSON.parse('{"component":"Text","text":"x","result":{"__proto__":{}}}') as unknown)
+  assert.ok(badKey.issues.some((i) => i.code === 'invalid_state_key' && i.path === '/result/__proto__'))
+
+  for (const [refresh, path] of [
+    [[{ type: 'helmx:action', actionId: 'a', resultKey: 'k' }], '/refresh'],
+    [{ type: 'helmx:send', text: 'x', resultKey: 'k' }, '/refresh/type'],
+    [{ type: 'helmx:action', actionId: 'a' }, '/refresh/resultKey'],
+    [{ type: 'helmx:action', actionId: 'a', resultKey: 'bad key' }, '/refresh/resultKey'],
+    [{ type: 'helmx:action', resultKey: 'k' }, '/refresh/actionId'],
+  ] as const) {
+    const res = validateSpec({ component: 'Text', text: 'x', refresh })
+    assert.equal(res.ok, false, JSON.stringify(refresh))
+    assert.ok(res.issues.some((i) => i.path === path && i.severity === 'error'), `${JSON.stringify(refresh)} → ${path}`)
+  }
+  // 无 pluginId 的合法 refresh 通过（运行时点击时再按宿主目录校验）
+  assert.equal(validateSpec({ component: 'Text', text: 'x', refresh: { type: 'helmx:action', actionId: 'a', resultKey: 'k' } }).ok, true)
+  // refresh 引用 internal 动作同样阻断
+  const forbidden = validateSpec({ component: 'Text', text: 'x', refresh: { type: 'helmx:action', pluginId: 'p', actionId: 'x', resultKey: 'k' } }, { forbiddenActions: new Set(['p:x']) })
+  assert.ok(forbidden.issues.some((i) => i.code === 'dangerous_input' && i.path === '/refresh/actionId'))
+})
+
+test('Table 预算常量与 client/table-model.ts 单一真源同步（行/列/枚举筛选/分页/批量动作）', async () => {
+  const model = await import('../src/json-render/client/table-model.js') as Record<string, number>
+  assert.equal(SPEC_LIMITS.maxTableRows, model['MAX_TABLE_ROWS'])
+  assert.equal(SPEC_LIMITS.maxTableColumns, model['MAX_TABLE_COLUMNS'])
+  assert.equal(SPEC_LIMITS.maxFilterEnumValues, model['MAX_FILTER_ENUM_VALUES'])
+  assert.equal(SPEC_LIMITS.maxPageSize, model['MAX_PAGE_SIZE'])
+  assert.equal(SPEC_LIMITS.maxBatchActions, model['MAX_BATCH_ACTIONS'])
 })
 
 test('SchemaForm 契约：schema 必填且为对象，字段数受预算', () => {
