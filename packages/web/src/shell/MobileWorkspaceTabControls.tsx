@@ -11,7 +11,6 @@ import {
   type TabSwitcherDialogLabels,
   type TabSwitcherGroup,
 } from '@helmx/ui'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useConversations,
@@ -34,7 +33,6 @@ import { WorkspaceActivityButton } from './WorkspaceActivityButton.js'
 import {
   buildWorkspaceTabGroups,
   resolveBackgroundTabsStatusLight,
-  resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabGroupedSubtitle,
   resolveWorkspaceTabSubtitle,
   type WorkspaceTabsCatalog,
@@ -170,19 +168,6 @@ export function MobileWorkspaceTabControls({
     [onCloseAutoFocus, actions],
   )
 
-  const newTopicProfileId = useMemo(
-    () => resolvePrimaryNewTopicProfileId({ primaryTarget, conversations, profiles, plugins }),
-    [primaryTarget, conversations, profiles, plugins],
-  )
-
-  const handleNewTopic = useCallback(() => {
-    if (newTopicProfileId === null) return
-    setSwitcherOpen(false)
-    openStandbyWithFocus({ panel: 'primary', profileId: newTopicProfileId }, () => {
-      actions.openTarget({ kind: 'agent', profileId: newTopicProfileId }, { history: 'push' })
-    })
-  }, [newTopicProfileId, actions, setSwitcherOpen])
-
   const canReopenClosed = useMemo(() => {
     if (workspaceTabs.recentlyClosed.length === 0) return false
     const openKeys = new Set(tabs.map((tab) => tab.key))
@@ -270,27 +255,8 @@ export function MobileWorkspaceTabControls({
     [t],
   )
 
-  const headerActions = useMemo<ReactNode>(
-    () => (
-      <>
-        <WorkspaceActivityButton onOpen={handleOpenActivity} />
-        {newTopicProfileId !== null && (
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={<HelmxIcon name="plus" size={13} />}
-            className="mobile-tab-switcher-new-topic"
-            aria-label={t('shell.tabs.newTopic')}
-            title={t('shell.tabs.newTopic')}
-            onClick={handleNewTopic}
-          >
-            <span className="pane-action-label">{t('shell.tabs.newTopic')}</span>
-          </Button>
-        )}
-      </>
-    ),
-    [handleOpenActivity, newTopicProfileId, handleNewTopic, t],
-  )
+  // 顶栏视觉极简：左侧仅活动入口（标题对读屏保留），右侧只剩动作菜单与关闭；新建话题走底栏「新建」。
+  const leadingActions = useMemo<ReactNode>(() => <WorkspaceActivityButton onOpen={handleOpenActivity} />, [handleOpenActivity])
 
   const activeTabItem = useMemo(() => tabs.find((tab) => tab.key === activeKey), [tabs, activeKey])
   const canMoveActiveToRight = activeTabItem !== undefined && activeTabItem.fixed !== true && tabCount > 1
@@ -341,7 +307,8 @@ export function MobileWorkspaceTabControls({
           onActivate={actions.activateWorkspaceTab}
           onClose={handleCloseTab}
           onPin={actions.pinWorkspaceTab}
-          headerActions={headerActions}
+          leadingActions={leadingActions}
+          hideTitle
           menuItems={menuItems}
           groups={tabGroups}
           groupThreshold={4}

@@ -38,6 +38,25 @@ test('TabSwitcherDialog SSR: modes >= 2 renders sr-only DialogTitle, SegmentedCo
   assert.equal(host.querySelector('.helmx-tab-switcher-body .test-activity-panel')?.textContent, 'Activity items')
 })
 
+test('TabSwitcherDialog SSR: leadingActions + hideTitle shows only the leading node while title/count stay sr-only for a11y', () => {
+  const render = (props: Partial<React.ComponentProps<typeof TabSwitcherDialog>>): HTMLElement => {
+    const host = document.createElement('div')
+    host.innerHTML = renderToString(<TabSwitcherDialog open inline onOpenChange={noop} title="Open tabs" items={makeTabs(2)} activeKey="tab-1" onActivate={noop} {...props} />)
+    return host
+  }
+
+  const host = render({ leadingActions: <button type="button" data-testid="lead">Lead</button>, hideTitle: true })
+  const heading = mustQuery(host, '.helmx-tab-switcher-heading')
+  const [lead, title, count] = [...heading.children]
+  assert.ok(lead?.classList.contains('helmx-tab-switcher-leading') && title?.tagName === 'H2' && title.classList.contains('helmx-tab-switcher-title') && title.classList.contains('sr-only') && count?.classList.contains('helmx-tab-switcher-count') && count.classList.contains('sr-only'))
+  assert.equal(mustQuery(lead!, '[data-testid="lead"]').textContent, 'Lead')
+  assert.deepEqual([title!.textContent, count!.textContent], ['Open tabs', '2'])
+
+  const plain = render({})
+  const plainHeading = mustQuery(plain, '.helmx-tab-switcher-heading')
+  assert.ok(plainHeading.querySelector('.helmx-tab-switcher-leading') === null && plainHeading.querySelector('h2.helmx-modal-title.helmx-tab-switcher-title:not(.sr-only)') !== null && plainHeading.querySelector('.helmx-tab-switcher-count:not(.sr-only)')?.textContent === '2')
+})
+
 test('TabSwitcherDialog DOM: controlled/uncontrolled modes, count: 0, aria-labelledby, and backwards-compat headers', async () => {
   const modes: readonly TabSwitcherModeTab[] = [
     { id: 'tabs', label: 'Tabs', count: 3 },

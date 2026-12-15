@@ -255,7 +255,7 @@ describe('mobile-bottom-nav', () => {
 
       await actClick(zeroTabsBtn)
       const emptySwitcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-      assert.ok(emptySwitcher.querySelector('.helmx-tab-switcher-count')?.textContent?.trim() === '0' && emptySwitcher.querySelector('.helmx-tab-switcher-header-actions [data-testid="workspace-activity-trigger"]') !== null)
+      assert.ok(emptySwitcher.querySelector('.helmx-tab-switcher-count')?.textContent?.trim() === '0' && emptySwitcher.querySelector('.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]') !== null && emptySwitcher.querySelector('.helmx-tab-switcher-title') !== null)
       assert.ok(emptySwitcher.textContent?.includes('No open tabs') === true)
       await actKey(emptySwitcher, 'Escape')
       await flushMacrotask(0)

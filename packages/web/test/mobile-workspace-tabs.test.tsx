@@ -183,7 +183,7 @@ describe('mobile-workspace-tabs', () => {
 
     await clickAndFlush(countBtn)
     const switcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.ok(switcher !== null && switcher.querySelector('.helmx-tab-switcher-search') === null && switcher.querySelector('.mobile-tab-switcher-new-topic') !== null)
+    assert.ok(switcher !== null && switcher.querySelector('.helmx-tab-switcher-search') === null && switcher.querySelector('.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]') !== null)
     const getRowKeys = (r: HTMLElement) => [...r.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row')].map((el) => el.getAttribute('data-tab-key'))
     assert.deepEqual(getRowKeys(switcher), ['c/1', 'c/2', 'c/3'])
 
@@ -413,6 +413,6 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
     const switcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
     assert.ok(switcher !== null && switcher.querySelector('.helmx-tab-switcher-count')?.textContent?.trim() === '0')
-    assert.ok(switcher.textContent?.includes('No open tabs') === true && switcher.querySelector('.mobile-tab-switcher-new-topic') !== null)
+    assert.ok(switcher.textContent?.includes('No open tabs') === true && switcher.querySelector('.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]') !== null)
   })
 })

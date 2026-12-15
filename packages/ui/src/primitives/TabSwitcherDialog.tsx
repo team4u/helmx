@@ -90,6 +90,10 @@ export interface TabSwitcherDialogProps {
   onModeChange?: (modeId: string) => void
   swipeModes?: boolean
   customBody?: ReactNode
+  /** 标题前的 leading 动作槽（如移动端活动入口）。 */
+  leadingActions?: ReactNode
+  /** 标题与计数仅保留给读屏（`sr-only`），视觉上只留 leadingActions。 */
+  hideTitle?: boolean
   items: ReadonlyArray<TabStripItem>
   activeKey: string
   onActivate: (key: string) => void
@@ -141,7 +145,7 @@ function SwitcherRowButton({
 }
 
 export function TabSwitcherDialog({
-  open, onOpenChange, title, modes, activeMode, onModeChange, swipeModes = true, customBody, items, activeKey,
+  open, onOpenChange, title, modes, activeMode, onModeChange, swipeModes = true, customBody, leadingActions, hideTitle = false, items, activeKey,
   onActivate, onClose, onPin, headerActions, menuItems, groups, groupThreshold = 4, extraSections,
   getItemSubtitle, getGroupedItemSubtitle, searchThreshold = 6, searchPlaceholder, emptyText, labels,
   inline, portalContainer, onCloseAutoFocus, className,
@@ -381,6 +385,7 @@ export function TabSwitcherDialog({
           >
             <div className="helmx-tab-switcher-header">
               <div className="helmx-tab-switcher-heading">
+                {hasRenderable(leadingActions) && <span className="helmx-tab-switcher-leading">{leadingActions}</span>}
                 {hasModes ? (
                   <>
                     <DialogTitle className="sr-only">{resolvedTitle}</DialogTitle>
@@ -393,8 +398,8 @@ export function TabSwitcherDialog({
                   </>
                 ) : (
                   <>
-                    <DialogTitle className="helmx-modal-title helmx-tab-switcher-title">{resolvedTitle}</DialogTitle>
-                    <span className="helmx-tab-switcher-count tabular-nums">{labels?.openTabsCount ? labels.openTabsCount(items.length) : String(items.length)}</span>
+                    <DialogTitle className={joinClass('helmx-tab-switcher-title', hideTitle ? 'sr-only' : 'helmx-modal-title')}>{resolvedTitle}</DialogTitle>
+                    <span className={joinClass('helmx-tab-switcher-count', 'tabular-nums', hideTitle ? 'sr-only' : undefined)}>{labels?.openTabsCount ? labels.openTabsCount(items.length) : String(items.length)}</span>
                   </>
                 )}
               </div>

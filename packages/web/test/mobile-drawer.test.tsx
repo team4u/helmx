@@ -417,7 +417,7 @@ test('App mobile shell: hamburger button carries the numberless attention status
     await actSwipe(stage, [[280, 320], [258, 321], [200, 322]], 700)
     const tabSwitcher = shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
     assert.ok(tabSwitcher !== null && !shell.classList.contains('sidebar-open') && hasBlockingOverlay(document))
-    assert.ok(tabSwitcher.querySelector('.helmx-tab-switcher-title') !== null && tabSwitcher.querySelector('.helmx-tab-switcher-header-actions [data-testid="workspace-activity-trigger"]') !== null)
+    assert.ok(tabSwitcher.querySelector('h2.helmx-tab-switcher-title.sr-only') !== null && tabSwitcher.querySelector('.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]') !== null)
 
     // 单模式切换器：左右滑不切换内容，抽屉保持停留在标签列表
     await actSwipe(tabSwitcher, [[280, 320], [256, 321], [195, 322]], 900)

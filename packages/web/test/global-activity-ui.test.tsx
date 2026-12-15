@@ -280,12 +280,11 @@ describe('global-activity-ui', () => {
 
     await actClick(tabsBtn); await flushMacrotask(0)
     const sw = mustQuery<HTMLElement>(host, '.mobile-workspace-tab-switcher')
-    assert.ok(sw.querySelector('.helmx-tab-switcher-title')?.textContent === 'Open tabs' && sw.querySelector('.helmx-tab-switcher-count')?.textContent === '1')
-    // 顶栏右侧顺序：[活动] [+ 新话题] [×]（无「⋯」菜单时）
-    const headerButtons = [...sw.querySelectorAll<HTMLButtonElement>('.helmx-tab-switcher-header-actions button')]
-    const trigger = headerButtons[0]!
-    assert.ok(headerButtons.length === 3 && trigger.getAttribute('data-testid') === 'workspace-activity-trigger' && trigger.getAttribute('data-activity-count') === '2' && trigger.getAttribute('data-status-tone') === 'blocked' && trigger.querySelector('.workspace-activity-status') !== null)
-    assert.ok(headerButtons[1]!.classList.contains('mobile-tab-switcher-new-topic') && headerButtons[1]!.querySelector('.pane-action-label') !== null)
+    // 顶栏视觉极简：左侧仅活动入口，标题/计数仅留给读屏；右侧无「⋯」菜单时只剩关闭
+    assert.ok(sw.querySelector('h2.helmx-tab-switcher-title.sr-only')?.textContent === 'Open tabs' && sw.querySelector('.helmx-tab-switcher-count.sr-only')?.textContent === '1')
+    const trigger = mustQuery<HTMLButtonElement>(sw, '.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]')
+    assert.ok(sw.querySelector('.helmx-tab-switcher-leading')!.childElementCount === 1 && trigger.getAttribute('data-activity-count') === '2' && trigger.getAttribute('data-status-tone') === 'blocked' && trigger.querySelector('.workspace-activity-status') !== null)
+    assert.deepEqual([...sw.querySelectorAll('.helmx-tab-switcher-header-actions button')].map((b) => b.getAttribute('aria-label')), ['Close'])
 
     // 点击活动入口：抽屉先收起，再打开命令面板「活动」Scope，焦点落在面板输入框
     await actClick(trigger); await flushMacrotask(0)
