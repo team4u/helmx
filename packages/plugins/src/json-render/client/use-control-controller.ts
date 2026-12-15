@@ -148,7 +148,7 @@ export function useControlController<T>(options: Options<T>): ControlController<
     ctx.runAction(last.action, last.scope, pendingKey)
   }, [readOnly, pending, ctx, pendingKey, options])
 
-  const clearError = useCallback(() => { setError(undefined) }, [])
+  const clearError = useCallback(() => { setError(undefined); ctx.clearActionError?.(pendingKey) }, [ctx, pendingKey])
   const externalError = ctx.actionError?.(pendingKey)
   return {
     committed: bound.value,

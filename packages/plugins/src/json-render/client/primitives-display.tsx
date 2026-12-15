@@ -175,7 +175,6 @@ export function TableImpl({ node, ctx }: PrimitiveProps) {
   const rawRowActions = node.props['rowActions']
   const rowActions = Array.isArray(rawRowActions) ? rawRowActions.map(asPlainObject).filter((ra): ra is Record<string, unknown> => ra !== null) : []
   const empty = propStr(node, ctx, 'empty')
-  const readOnly = ctx.readOnly === true
 
   const columnKeys = columns.length > 0 ? columns.map((c) => c.key) : rows[0] ? Object.keys(rows[0]) : []
   const headerLabels = columns.length > 0 ? columns.map((c) => c.label) : columnKeys
@@ -210,7 +209,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps) {
                           <Button
                             key={k} size="xs"
                             variant={ownProp(ROW_ACTION_VARIANTS, str(evalIn(ra['tone'], rowScope))) ?? 'secondary'}
-                            pending={ctx.isPending(key)} disabled={readOnly} icon={ctx.isSucceeded?.(key) === true ? 'check' : undefined}
+                            pending={ctx.isPending(key)} icon={ctx.isSucceeded?.(key) === true ? 'check' : undefined}
                             onClick={() => ctx.runAction(ra['action'], rowScope, key)}
                           >
                             {str(evalIn(ra['label'], rowScope), tr(ctx, JR_COPY.actionFallback))}

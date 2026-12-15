@@ -1,4 +1,4 @@
-/** @json-render standard primitive dispatcher (22 built-in components + chart/table wiring point, Fast Refresh compliant). */
+/** @json-render standard primitive dispatcher (29 built-in components, Fast Refresh compliant). */
 import { Component, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
 import { Callout } from '@helmx/ui'
 import { jrTr, jsonRenderUnknownComponent } from './copy.ts'
@@ -14,6 +14,10 @@ import {
 } from './primitives-interactive.tsx'
 import { SchemaFormImpl } from './primitive-schema-form.tsx'
 import { TableImpl } from './primitives-display.tsx'
+// charts.tsx owns `import './charts.css'` (#75); the registry must not import it again.
+import {
+  BarChartImpl, DonutChartImpl, HeatmapImpl, LineChartImpl, ProgressImpl, SparklineImpl, TrendImpl,
+} from './charts.tsx'
 
 export type { SpecRenderContext }
 
@@ -26,13 +30,13 @@ const SPEC_IMPLS: Readonly<Record<string, ComponentType<SpecImplProps>>> = {
   Callout: CalloutImpl, Steps: StepsImpl, BarList: BarListImpl, Table: TableImpl, Accordion: AccordionImpl,
   TextInput: TextInputImpl, Select: SelectImpl, Switch: SwitchImpl, CheckboxGroup: CheckboxGroupImpl,
   Button: ButtonImpl, ActionBar: ActionBarImpl, Tabs: TabsImpl, Slot: SlotImpl, SchemaForm: SchemaFormImpl,
+  LineChart: LineChartImpl, BarChart: BarChartImpl, DonutChart: DonutChartImpl, Sparkline: SparklineImpl,
+  Progress: ProgressImpl, Heatmap: HeatmapImpl, Trend: TrendImpl,
 }
 
 /**
- * Chart / advanced-table registrations are wired here once @charts (`./charts.tsx`, #11) and @table
- * (`./table.tsx`, #23) land; the registry is the single place to add them:
- *   import { TableImpl } from './table.tsx'
- *   import { LineChartImpl, BarChartImpl, DonutChartImpl, SparklineImpl, ProgressImpl, HeatmapImpl, TrendImpl } from './charts.tsx'
+ * The advanced `Table` implementation (`./table.tsx`, #23: sort/search/filter/selection/pagination/summary/
+ * export/expandable) is registered here as soon as @table publishes it — replace the `TableImpl` import above.
  */
 
 function PrimitiveCrashDiagnostic({ locale, message }: { locale: SpecRenderContext['locale']; message: string }): ReactNode {

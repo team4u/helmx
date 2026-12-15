@@ -111,7 +111,10 @@ export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: P
       payload = parsed.value
     }
     setLocalError(undefined)
-    gate(() => controller.commit(draft, action, () => ({ ...ctx.scope, $value: payload })))
+    // `$secret` is a runtime-owned scope flag (#70): the runtime then refuses non-`helmx:action` directives
+    // for this value, keeps it out of notifications/state and never records it for retry.
+    const secretScope: Record<string, unknown> = secret ? { $secret: true } : {}
+    gate(() => controller.commit(draft, action, () => ({ ...ctx.scope, $value: payload, ...secretScope })))
   }
 
   const error = localError ?? controller.error
@@ -130,7 +133,7 @@ export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: P
             placeholder={secret && draft !== '' ? jrCopy('secretValuePlaceholder', ctx.locale) : propStr(node, ctx, 'placeholder')}
             autoComplete="off" spellCheck={false} disabled={controller.readOnly}
             aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined}
-            onChange={(e) => { setDraft(e.target.value); if (localError !== undefined) setLocalError(undefined) }}
+            onChange={(e) => { setDraft(e.target.value); if (localError !== undefined) setLocalError(undefined); if (controller.error !== undefined) controller.clearError() }}
             onKeyDown={(e) => {
               if (!isComposingKey(e) && e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && action !== undefined && !controller.pending) {
                 e.preventDefault(); submit()
@@ -297,7 +300,7 @@ export const ButtonImpl = withVisible(function ButtonImpl({ node, ctx }: Primiti
     <>
       <Button
         variant={ownProp(BUTTON_VARIANTS, propStr(node, ctx, 'variant')) ?? 'secondary'}
-        size="sm" pending={pending} disabled={node.props['action'] === undefined || readOnly}
+        size="sm" pending={pending} disabled={node.props['action'] === undefined}
         icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : icon || undefined}
         title={readOnly ? readOnlyTitle(ctx) : undefined}
         onClick={() => gate(() => ctx.runAction(node.props['action'], ctx.scope, pendingKey))}
@@ -333,7 +336,7 @@ export const ActionBarImpl = withVisible(function ActionBarImpl({ node, ctx }: P
             <Button
               key={i} size="sm"
               variant={ownProp(BUTTON_VARIANTS, str(evalIn(a['variant'], ctx.scope))) ?? 'secondary'}
-              pending={ctx.isPending(key)} disabled={readOnly} icon={ctx.isSucceeded?.(key) === true ? 'check' : icon || undefined}
+              pending={ctx.isPending(key)} icon={ctx.isSucceeded?.(key) === true ? 'check' : icon || undefined}
               title={readOnly ? readOnlyTitle(ctx) : undefined}
               onClick={() => {
                 if (needsConfirm) { setConfirmIdx(i); return }

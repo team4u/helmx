@@ -81,6 +81,8 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
     readOnly: options.readOnly === true,
     renderChildren: (children) => React.createElement(SpecNodeList, { nodes: children as Array<Record<string, unknown>>, ctx: ctx as unknown as Record<string, unknown> }),
     runAction: (raw, scope, key) => {
+      // Mirror the runtime: read-only preview hard-blocks every dispatch and explains itself (#35/#19).
+      if (ctx.readOnly === true) { notices.push({ message: 'Preview only: interactive actions are disabled while editing.', tone: 'info' }); return }
       dispatched.push({ raw, scope, key })
       lastDispatch.set(key, { raw, scope })
       pendingKeys.add(key); errors.delete(key)
@@ -88,6 +90,7 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
       void Promise.resolve().then(() => { pendingKeys.delete(key); if (!outcome.ok) errors.set(key, outcome.error) })
     },
     runActionAsync: async (raw, scope, key) => {
+      if (ctx.readOnly === true) { notices.push({ message: 'Preview only: interactive actions are disabled while editing.', tone: 'info' }); return { ok: false, error: 'Preview only' } }
       dispatched.push({ raw, scope, key })
       lastDispatch.set(key, { raw, scope })
       pendingKeys.add(key); errors.delete(key)
@@ -405,7 +408,8 @@ test('SchemaForm：只读预览禁用提交；bind 把校验后的 payload 写�
   }
   const ro = mount(t, spec, { readOnly: true })
   const roSubmit = ro.container.querySelector('button[type="submit"]') as HTMLButtonElement
-  assert.equal(roSubmit.disabled, true)
+  // Fields are disabled; the submit button stays clickable so the runtime's read-only block explains itself.
+  assert.equal((ro.container.querySelector('input') as HTMLInputElement | null)?.disabled, true)
   React.act(() => roSubmit.click())
   assert.equal(ro.dispatched.length, 0)
   assert.match(ro.container.textContent ?? '', /Read-only preview/)
