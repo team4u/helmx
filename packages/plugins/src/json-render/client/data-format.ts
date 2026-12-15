@@ -2,28 +2,31 @@
  * @json-render value formatting (pure, shared by Table / MetricCard / KeyValueList / charts / export).
  * Why: spec authors must never ship JS formatters, so every display format is a closed enum resolved here
  * with one rounding rule per kind, and the same function is reused for CSV export so on-screen numbers and
- * exported numbers can never disagree.
+ * exported numbers can never disagree. Invalid or missing input always yields the placeholder, never NaN.
  */
 import { formatBytes, formatDurationMs, type HelmxLocale } from '@helmx/ui'
 
-export type SpecValueFormat = 'number' | 'integer' | 'currency' | 'percent' | 'date' | 'datetime' | 'bytes' | 'duration' | 'compact'
+export type SpecValueFormat = 'text' | 'number' | 'integer' | 'currency' | 'percent' | 'date' | 'datetime' | 'bytes' | 'duration' | 'compact'
 export const SPEC_VALUE_FORMATS: readonly SpecValueFormat[] = [
-  'number', 'integer', 'currency', 'percent', 'date', 'datetime', 'bytes', 'duration', 'compact',
+  'text', 'number', 'integer', 'currency', 'percent', 'date', 'datetime', 'bytes', 'duration', 'compact',
 ]
 
 const CURRENCY_SYMBOL: Readonly<Record<HelmxLocale, string>> = { en: '$', 'zh-CN': '¥' }
 const LOCALE_TAG: Readonly<Record<HelmxLocale, string>> = { en: 'en-US', 'zh-CN': 'zh-CN' }
 const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+const PERCENT_SUFFIX_RE = /%\s*$/
 
 export interface FormatSpecValueOptions {
   format?: SpecValueFormat
-  /** Digits after the decimal point for numeric kinds (0..6, default 2 for number/currency, 0 for integer/compact). */
+  /** Digits after the decimal point for numeric kinds (0..6; default 2 for number/currency, 1 for percent/compact, 0 for integer). */
   decimals?: number
   /** Plain-text prefix/suffix rendered around the formatted number (never interpreted). */
   prefix?: string
   suffix?: string
-  /** Currency overrides: ISO 4217 code shown before the amount, or an explicit symbol. */
+  /** Currency override: ISO 4217 code (`USD 1,234.00`) or an explicit symbol (`€1,234.00`). */
   currency?: string
+  /** Alias of `currency` accepted from table/chart column specs. */
+  unit?: string
   locale?: HelmxLocale
 }
 
@@ -75,14 +78,26 @@ function formatDateTime(ms: number, locale: HelmxLocale, withTime: boolean): str
   return withTime ? `${date} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` : date
 }
 
+const NUMBER_INTL = new Map<string, Intl.NumberFormat>()
+/** Locale-grouped fixed-point number (`1,234.50`), cached per locale+decimals. */
+function groupedFixed(n: number, locale: HelmxLocale, decimals: number): string {
+  const key = `${locale}:${decimals}`
+  let fmt = NUMBER_INTL.get(key)
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(LOCALE_TAG[locale], { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
+    NUMBER_INTL.set(key, fmt)
+  }
+  return fmt.format(roundTo(n, decimals))
+}
+
 /** Format one scalar for display; missing/invalid input yields `placeholder` rather than "NaN"/"Invalid Date". */
 export function formatSpecValue(value: unknown, options: FormatSpecValueOptions = {}, placeholder = '—'): string {
   const locale = options.locale ?? 'en'
   const format = options.format
-  if (format === undefined) {
-    // Mirrors spec-normalize's formatSpecText: `undefined` is a missing value, `null` is a shown literal.
-    if (value === undefined || (typeof value === 'number' && !Number.isFinite(value))) return placeholder
-    if (value === null) return 'null'
+  if (format === undefined || format === 'text') {
+    // Mirrors spec-normalize's formatSpecText: `undefined` is a missing value, `null` is a shown literal;
+    // the explicit `text` kind uses '' for both so exported cells stay empty.
+    if (value === undefined || value === null || (typeof value === 'number' && !Number.isFinite(value))) return format === 'text' ? '' : value === null ? 'null' : placeholder
     if (typeof value === 'string') return value
     if (typeof value === 'number') return String(value)
     if (typeof value === 'boolean') return String(value)
@@ -105,11 +120,16 @@ export function formatSpecValue(value: unknown, options: FormatSpecValueOptions 
     const text = formatDurationMs(n)
     return text === '' ? placeholder : wrap(text)
   }
+  if (format === 'percent' && typeof value === 'string' && PERCENT_SUFFIX_RE.test(value)) {
+    // Already a percentage string ("42%") is echoed numerically instead of being multiplied again.
+    const n = toFiniteNumber(value.replace(PERCENT_SUFFIX_RE, ''))
+    return n === null ? placeholder : wrap(`${groupedFixed(n, locale, clampDecimals(options.decimals, 1))}%`)
+  }
   const n = toFiniteNumber(value)
   if (n === null) return placeholder
   switch (format) {
-    case 'integer': return wrap(String(Math.round(n) === 0 ? 0 : Math.round(n)))
-    case 'number': return wrap(fixed(n, clampDecimals(options.decimals, 2)))
+    case 'integer': return wrap(groupedFixed(Math.round(n) === 0 ? 0 : Math.round(n), locale, 0))
+    case 'number': return wrap(groupedFixed(n, locale, clampDecimals(options.decimals, 2)))
     case 'compact': {
       const decimals = clampDecimals(options.decimals, 1)
       const abs = Math.abs(n)
@@ -121,15 +141,13 @@ export function formatSpecValue(value: unknown, options: FormatSpecValueOptions 
     }
     case 'percent': {
       // Contract: `value` is a fraction (0.42 -> "42.0%"), matching Progress and most APIs.
-      return wrap(`${fixed(n * 100, clampDecimals(options.decimals, 1))}%`)
+      return wrap(`${groupedFixed(n * 100, locale, clampDecimals(options.decimals, 1))}%`)
     }
     case 'currency': {
       const decimals = clampDecimals(options.decimals, 2)
-      const code = options.currency?.trim()
+      const code = (options.currency ?? options.unit)?.trim()
       const sign = n < 0 ? '-' : ''
-      const [intPart, fracPart] = fixed(Math.abs(n), decimals).split('.')
-      const grouped = intPart!.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-      const body = fracPart !== undefined ? `${grouped}.${fracPart}` : grouped
+      const body = groupedFixed(Math.abs(n), locale, decimals)
       if (code !== undefined && code !== '') {
         // An explicit 3-letter ISO code renders as `USD 1,234.00`; anything else is used verbatim as a symbol.
         const isIsoCode = /^[A-Z]{3}$/.test(code)
@@ -137,8 +155,13 @@ export function formatSpecValue(value: unknown, options: FormatSpecValueOptions 
       }
       return wrap(`${sign}${CURRENCY_SYMBOL[locale]}${body}`)
     }
-    default: return wrap(fixed(n, clampDecimals(options.decimals, 2)))
+    default: return wrap(groupedFixed(n, locale, clampDecimals(options.decimals, 2)))
   }
+}
+
+/** Positional form matching table/chart `FormatCellFn` so those modules can delegate without an adapter. */
+export function formatSpecValueBy(value: unknown, format: SpecValueFormat, opts: Omit<FormatSpecValueOptions, 'format'> = {}): string {
+  return formatSpecValue(value, { ...opts, format })
 }
 
 /** Compact number for chart axes/tooltips (short, locale-grouped). */
@@ -149,17 +172,17 @@ export function formatChartValue(value: unknown, format: SpecValueFormat = 'numb
 /** Signed delta between two numbers (`+12.5` / `-3` / `0`), used by Trend / budget comparisons. */
 export function formatSignedDelta(delta: number, decimals = 1): string {
   if (!Number.isFinite(delta)) return '—'
-  const rounded = Math.round(Math.abs(delta) * 10 ** decimals) / 10 ** decimals
+  const rounded = roundTo(Math.abs(delta), decimals)
   if (rounded === 0) return '0'
-  return `${delta > 0 ? '+' : '-'}${rounded.toFixed(decimals).replace(/\.?0+$/, '')}`
+  return `${delta > 0 ? '+' : '-'}${String(rounded)}`.replace(/\.?0+$/, '')
 }
 
-const NUMBER_INTL = new Map<HelmxLocale, Intl.NumberFormat>()
 /** Locale-grouped number (`1,234,567`), cached formatter; non-finite yields the placeholder. */
 export function formatGroupedNumber(value: unknown, locale: HelmxLocale = 'en', placeholder = '—'): string {
   const n = toFiniteNumber(value)
   if (n === null) return placeholder
-  let fmt = NUMBER_INTL.get(locale)
-  if (!fmt) { fmt = new Intl.NumberFormat(LOCALE_TAG[locale], { maximumFractionDigits: 2 }); NUMBER_INTL.set(locale, fmt) }
+  const key = `${locale}:auto`
+  let fmt = NUMBER_INTL.get(key)
+  if (!fmt) { fmt = new Intl.NumberFormat(LOCALE_TAG[locale], { maximumFractionDigits: 2 }); NUMBER_INTL.set(key, fmt) }
   return fmt.format(n)
 }
