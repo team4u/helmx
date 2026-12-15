@@ -1,53 +1,29 @@
 // @test-isolation: process
-/**
- * Isolated self-signal tests for `helmx-node` (`SIGINT` Ctrl+C connect & `SIGTERM` launcher shutdown).
- * Kept in one process-isolated file because tests fire `process.kill(process.pid, ...)`.
- * POSIX only: Windows has no self-signalling (`process.kill(process.pid, ...)` terminates the process
- * immediately instead of emitting a signal event).
- */
-import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { makeTempDir as tempDir, waitFor, sanitizedHostEnv } from '@helmx/test-kit/node';
+import { test } from 'vitest';
+import { sanitizedHostEnv, useTempDir } from '@helmx/test-kit/node';
 import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
 import { runNodeCli } from '../src/cli.js';
-import { startFakeHub } from './helpers/fake-hub.js';
 import { startFixtureControl } from './helpers/fixture-control.js';
+import { openTokenHub, waitFor } from './helpers/node-cli-helpers.js';
 
 test('connect foreground prints connecting before registration, ready state after, and exits cleanly on Ctrl+C', async (t) => {
   if (process.platform === 'win32') t.skip('Windows self-SIGINT terminates the process (no SIGINT event); Ctrl+C handler needs a real console signal');
-  const dir = await tempDir('helmx-review-connect-');
-  t.onTestFinished(async () => {
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
-  const hub = await startFakeHub({
-    local: {
-      register: (input) => (input.token === 'rev-conn:s' ? { ok: true, heartbeatMs: 60_000 } : { ok: false, heartbeatMs: 0 }),
-      heartbeat: () => true,
-      onEnvExecOutput: () => {},
-    },
-  });
-  t.onTestFinished(async () => {
-    await hub.close();
-  });
+  const dir = useTempDir(t, 'helmx-review-connect-');
+  const hub = await openTokenHub(t, { expectedToken: 'rev-conn:s' });
   const outputs: string[] = [];
-  let out = '';
-  let err = '';
+  let out = '', err = '';
   const code = await runNodeCli(['connect', hub.url, '--token', 'rev-conn:s', '--data-dir', dir], {
     env: sanitizedHostEnv(),
     out: (text) => {
       out += text;
       outputs.push(text);
-      // After registered banner prints, simulate Ctrl+C (forwardSignals handles cleanup)
-      if (text.includes('registered')) {
-        setTimeout(() => process.kill(process.pid, 'SIGINT'), 50);
-      }
+      if (text.includes('registered')) setTimeout(() => process.kill(process.pid, 'SIGINT'), 50);
     },
-    err: (text) => {
-      err += text;
-    },
+    err: (text) => { err += text; },
   });
   assert.equal(code, 0, `${err}\n${out}`);
   assert.match(outputs[0] ?? '', /connecting/, 'first line must say connecting rather than connected');
@@ -56,30 +32,18 @@ test('connect foreground prints connecting before registration, ready state afte
 });
 
 test('launcher shutdown awaits slow stop replies (>200ms) before returning', async (t) => {
-  // Self-signals the test process to drive the launcher's SIGTERM handler. Windows has no signal delivery:
-  // `process.kill(process.pid, 'SIGTERM')` terminates the whole test process immediately instead of
-  // emitting a `SIGTERM` event (it would also silently cancel every test after this one).
   if (process.platform === 'win32') t.skip('POSIX self-SIGTERM delivery; Windows kill() terminates the process without a signal event');
-  const dir = await tempDir('helmx-handoff-slowstop-');
-  t.onTestFinished(async () => {
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  const dir = useTempDir(t, 'helmx-handoff-slowstop-');
   await bindIdentityFromJoinToken(dir, 'slow-stop:s', 'http://127.0.0.1:1');
-  // Delay must exceed poll slack + old hardcoded 200ms timeout: use 700ms so fire-and-forget
-  // would exit early around ~450ms while awaiting shutdown completes after >=700ms.
   const SLOW_MS = 700;
   let control: Awaited<ReturnType<typeof startFixtureControl>> | undefined;
-  t.onTestFinished(async () => {
-    await control?.close();
-  });
+  t.onTestFinished(() => control?.close());
 
   let stdout = '';
   const launcherPromise = runNodeCli(['start', '--data-dir', dir], {
-    // Strip host control/identity env so foreground start runs as launcher without bogus control env.
     env: sanitizedHostEnv(),
     launcherPollMs: 50,
     out: (text) => (stdout += text),
-    // Current test process stands in for the daemon until fixture acknowledges stop.
     isAlive: (pid) => pid === process.pid && !(control?.stopped() ?? false),
     spawnDaemon: async (options) => {
       control = await startFixtureControl({
@@ -92,20 +56,15 @@ test('launcher shutdown awaits slow stop replies (>200ms) before returning', asy
     },
   });
 
-  // Wait until launcher prints startup banner and registers signal handlers (non-json mode).
-  await waitFor(() => stdout.includes('launcher'), { timeoutMs: 15_000, intervalMs: 50, message: 'launcher startup message' });
+  await waitFor(() => stdout.includes('launcher'), 15_000, 'launcher startup message', 50);
   await new Promise((resolve) => setTimeout(resolve, 50));
   const sigtermAt = Date.now();
   process.kill(process.pid, 'SIGTERM');
   const code = await launcherPromise;
-  const returnedAt = Date.now();
+  const elapsed = Date.now() - sigtermAt;
 
   assert.ok(control?.stopped(), 'fixture must have replied to stop');
-  assert.ok(
-    returnedAt - sigtermAt >= SLOW_MS - 200,
-    `launcher exited before slow stop settled (${returnedAt - sigtermAt}ms < ${SLOW_MS - 200}ms)`,
-  );
+  assert.ok(elapsed >= SLOW_MS - 200, `launcher exited before slow stop settled (${elapsed}ms < ${SLOW_MS - 200}ms)`);
   assert.equal(code, 0);
-  // Shutdown chain performs CAS cleanup removing pid file.
   assert.equal(await fs.stat(path.join(dir, 'node.pid')).then(() => true, () => false), false, 'pid file should be CAS-cleaned');
 });

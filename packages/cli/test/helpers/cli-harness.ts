@@ -4,6 +4,7 @@
  * to avoid duplicating `startHub / makeEnv / run / tempDir` boilerplate across CLI test files.
  */
 
+import assert from 'node:assert/strict'
 import { runCli } from '../../src/index.js'
 import type { StdinSource } from '../../src/options.js'
 import { useTempDir, type CleanupRegistrar } from '@helmx/test-kit/node'
@@ -132,16 +133,29 @@ export function parseCliStderrLines<T = Record<string, unknown>>(result: { err: 
     .map((line) => JSON.parse(line) as T)
 }
 
-export interface MockHubCliFixture {
+export type CliRunOpts = RunCliCapturedOptions & {
+  env?: NodeJS.ProcessEnv
+  extraEnv?: NodeJS.ProcessEnv
+}
+
+export interface CliBoundRunner {
   readonly dir: string
+  readonly env: NodeJS.ProcessEnv
+  run(argv: readonly string[], options?: CliRunOpts): Promise<CliCapturedResult>
+  ok(argv: readonly string[], options?: CliRunOpts): Promise<CliCapturedResult>
+  json<T = any>(argv: readonly string[], options?: CliRunOpts): Promise<T>
+  fail<TDetails = Record<string, unknown>>(
+    argv: readonly string[],
+    expectedCode: string,
+    options?: CliRunOpts & { exitCode?: number; match?: RegExp },
+  ): Promise<{ res: CliCapturedResult; err: { code: string; message: string; details?: TDetails } }>
+}
+
+export interface MockHubCliFixture extends CliBoundRunner {
   readonly hub: MockHubHandle
   readonly hits: MockHttpHit[]
   readonly url: string
-  readonly env: NodeJS.ProcessEnv
-  run(
-    argv: readonly string[],
-    options?: RunCliCapturedOptions & { env?: NodeJS.ProcessEnv; extraEnv?: NodeJS.ProcessEnv },
-  ): Promise<CliCapturedResult>
+  lastHit(pred?: (hit: MockHttpHit) => boolean): MockHttpHit | undefined
 }
 
 export interface OpenMockHubCliOptions {
@@ -151,9 +165,129 @@ export interface OpenMockHubCliOptions {
   defaultRunOptions?: RunCliCapturedOptions
 }
 
+function withJsonFlag(argv: readonly string[]): readonly string[] {
+  const dashIdx = argv.indexOf('--')
+  const head = dashIdx === -1 ? argv : argv.slice(0, dashIdx)
+  if (head.includes('--json')) return argv
+  return dashIdx === -1 ? [...argv, '--json'] : [...head, '--json', ...argv.slice(dashIdx)]
+}
+
+export function assertCliOk(res: CliCapturedResult, label?: string): CliCapturedResult {
+  assert.equal(res.code, 0, label ? `${label}: ${res.err}` : res.err)
+  return res
+}
+
+export function assertCliJson<T = any>(res: CliCapturedResult, label?: string): T {
+  assertCliOk(res, label)
+  return JSON.parse(res.out) as T
+}
+
+export function assertCliError<TDetails = Record<string, unknown>>(
+  res: CliCapturedResult,
+  expectedCode: string,
+  options: { exitCode?: number; match?: RegExp; label?: string } = {},
+): { code: string; message: string; details?: TDetails } {
+  if (options.exitCode !== undefined) assert.equal(res.code, options.exitCode, options.label ?? res.err)
+  else assert.notEqual(res.code, 0, options.label ?? `expected non-zero exit for ${expectedCode}`)
+  const err = parseCliError<TDetails>(res)
+  assert.equal(err.code, expectedCode, options.label ?? err.message)
+  if (options.match) assert.match(err.message, options.match, options.label)
+  return err
+}
+
+export function assertMatches(text: string, patterns: readonly (RegExp | string)[], label?: string): void {
+  for (const p of patterns) {
+    if (typeof p === 'string') assert.ok(text.includes(p), label ?? `expected ${JSON.stringify(p)} in:\n${text}`)
+    else assert.match(text, p, label)
+  }
+}
+
+export function assertNotMatches(text: string, patterns: readonly (RegExp | string)[], label?: string): void {
+  for (const p of patterns) {
+    if (typeof p === 'string') assert.ok(!text.includes(p), label ?? `unexpected ${JSON.stringify(p)} in:\n${text}`)
+    else assert.doesNotMatch(text, p, label)
+  }
+}
+
+export function ndjsonRoute(
+  frames: readonly unknown[],
+  options: { delayLastMs?: number; onBody?: (body: unknown) => void } = {},
+): MockRouteHandler {
+  return (body, _req, res) => {
+    options.onBody?.(body)
+    res.writeHead(200, { 'content-type': 'application/x-ndjson' })
+    const lines = frames.map((f) => `${JSON.stringify(f)}\n`)
+    if (options.delayLastMs && lines.length > 1) {
+      for (const line of lines.slice(0, -1)) res.write(line)
+      setTimeout(() => res.end(lines.at(-1)!), options.delayLastMs)
+    } else {
+      res.end(lines.join(''))
+    }
+    return null
+  }
+}
+
+export function makeActionManifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    pluginId: 'builtin:gadget',
+    id: 'deploy',
+    description: 'Deploy gadget',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    outputSchema: { type: 'object' },
+    ...overrides,
+  }
+}
+
+function bindRunner(
+  dir: string,
+  hubUrl: string,
+  baseEnv: NodeJS.ProcessEnv | undefined,
+  defaultRunOptions?: RunCliCapturedOptions,
+): CliBoundRunner {
+  const env = makeCliEnv(hubUrl, dir, baseEnv)
+  const run: CliBoundRunner['run'] = (argv, runOpts) => {
+    const mergedEnv =
+      runOpts?.env ??
+      (runOpts?.extraEnv !== undefined ? makeCliEnv(hubUrl, dir, { ...baseEnv, ...runOpts.extraEnv }) : env)
+    return runCliCaptured(argv, mergedEnv, { ...defaultRunOptions, ...runOpts })
+  }
+  return {
+    dir,
+    env,
+    run,
+    async ok(argv, opts) {
+      return assertCliOk(await run(argv, opts), argv.join(' '))
+    },
+    async json<T = any>(argv: readonly string[], opts?: CliRunOpts) {
+      return assertCliJson<T>(await run(withJsonFlag(argv), opts), argv.join(' '))
+    },
+    async fail<TDetails = Record<string, unknown>>(
+      argv: readonly string[],
+      expectedCode: string,
+      opts?: CliRunOpts & { exitCode?: number; match?: RegExp },
+    ) {
+      const res = await run(withJsonFlag(argv), opts)
+      const err = assertCliError<TDetails>(res, expectedCode, {
+        exitCode: opts?.exitCode ?? 1,
+        match: opts?.match,
+        label: argv.join(' '),
+      })
+      return { res, err }
+    },
+  }
+}
+
+export function openOfflineCli(
+  t: CleanupRegistrar,
+  options: { prefix?: string; env?: NodeJS.ProcessEnv; defaultRunOptions?: RunCliCapturedOptions } = {},
+): CliBoundRunner {
+  const dir = makeDir(t, options.prefix ?? 'helmx-cli-')
+  return bindRunner(dir, 'http://127.0.0.1:1', options.env, options.defaultRunOptions)
+}
+
 /**
  * Allocate an auto-cleaned temp `HELMX_DATA_DIR`, start a mock Hub with auto-cleanup registered on `t`,
- * and bind a preconfigured `run(argv)` helper so CLI tests avoid repeating `useTempDir + startMockHub + makeCliEnv`.
+ * and bind preconfigured `run/ok/json/fail` helpers.
  */
 export async function openMockHubCli(
   t: CleanupRegistrar,
@@ -162,21 +296,12 @@ export async function openMockHubCli(
 ): Promise<MockHubCliFixture> {
   const dir = makeDir(t, options.prefix ?? 'helmx-cli-')
   const hub = await startMockHub(routes, { ...options.hub, autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir, options.env)
+  const runner = bindRunner(dir, hub.url, options.env, options.defaultRunOptions)
   return {
-    dir,
+    ...runner,
     hub,
     hits: hub.hits,
     url: hub.url,
-    env,
-    run(argv, runOpts) {
-      const mergedEnv =
-        runOpts?.env ?? (runOpts?.extraEnv !== undefined ? makeCliEnv(hub.url, dir, { ...options.env, ...runOpts.extraEnv }) : env)
-      const mergedRunOpts: RunCliCapturedOptions = {
-        ...options.defaultRunOptions,
-        ...runOpts,
-      }
-      return runCliCaptured(argv, mergedEnv, mergedRunOpts)
-    },
+    lastHit: (pred) => (pred ? hub.hits.filter(pred).at(-1) : hub.hits.at(-1)),
   }
 }

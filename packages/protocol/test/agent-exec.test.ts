@@ -1,48 +1,25 @@
-/**
- * Tests for the AgentExecutionInfo.meta namespace envelope boundary validation
- * (@helmx/protocol contract): JSON-safe deep clone / unknown top-level field
- * rejection / at least one of conversationId or executionId / meta shape
- * (non-object, non-object namespace) / non-JSON values (functions/Symbols/
- * undefined/NaN/Infinity/class instances) / cycle, count, length and depth
- * limits / legal array recursion and sparse-hole rejection.
- * Schema tests for business shapes (worktree / controls etc.) live in the
- * corresponding tests of the kernel-side plugin shared contract module
- * (packages/kernel/test/...).
- */
-import { strict as assert } from 'node:assert'
+import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import {
-  agentTypeSyntaxError,
-  assertAgentTypeSyntax,
-  HelmxError,
-  isValidNodeId,
   NODE_ID_PATTERN,
   NODE_ID_REGEX,
+  agentTypeSyntaxError,
+  assertAgentTypeSyntax,
+  isValidNodeId,
   sanitizeAgentExecutionInfo,
   sanitizeAgentGateResult,
   sanitizeAgentNamespacedMeta,
 } from '../src/index.js'
+import { assertHelmxError, defProp } from './helpers/assert.js'
 
 const ctx = { agentId: 'agent-x' }
-
-function rejects(value: unknown, reasonPart: string, code = 'execution_info_invalid'): void {
-  assert.throws(
-    () => sanitizeAgentExecutionInfo(value, ctx),
-    (error: unknown) => {
-      assert.ok(error instanceof HelmxError)
-      assert.equal(error.code, code)
-      assert.ok(error.message.includes(reasonPart), `message should contain "${reasonPart}" (actual ${error.message})`)
-      return true
-    },
-  )
-}
+const rejectsInfo = (value: unknown, match: string, code = 'execution_info_invalid'): void =>
+  assertHelmxError(() => sanitizeAgentExecutionInfo(value, ctx), code, { match })
 
 describe('sanitizeAgentExecutionInfo.meta envelope', () => {
-  it('valid JSON-safe namespaces pass and are deep-cloned (including nested array values)', () => {
+  it('valid JSON-safe namespaces pass and are deep-cloned; explicit undefined keys are dropped', () => {
     const source: Record<string, unknown> = {
-      nodeId: 'local',
-      executionId: 'ws:p1',
-      effectiveCwd: '/tmp/work',
+      nodeId: 'local', executionId: 'ws:p1', effectiveCwd: '/tmp/work',
       meta: {
         'builtin:workflow': { runId: 'r1', flags: [1, 'two', false, null, [3, { deep: true }]] },
         'other-plugin': { note: 'n', nested: { a: [{ b: 'c' }] } },
@@ -53,401 +30,176 @@ describe('sanitizeAgentExecutionInfo.meta envelope', () => {
       'builtin:workflow': { runId: 'r1', flags: [1, 'two', false, null, [3, { deep: true }]] },
       'other-plugin': { note: 'n', nested: { a: [{ b: 'c' }] } },
     })
-    // Deep clone: mutating the reported source at any level does not affect the converged result.
     const workflowSlot = (source['meta'] as Record<string, Record<string, unknown>>)['builtin:workflow']!
     workflowSlot['runId'] = 'mutated'
     ;(workflowSlot['flags'] as unknown[])[0] = 'mutated'
     assert.equal(info.meta?.['builtin:workflow']?.['runId'], 'r1')
     assert.equal((info.meta?.['builtin:workflow']?.['flags'] as unknown[])[0], 1)
+
+    assert.deepEqual(sanitizeAgentExecutionInfo({ executionId: 'e', meta: { p: { keep: 1, drop: undefined } } }, ctx).meta, { p: { keep: 1 } })
+    assert.deepEqual(
+      sanitizeAgentExecutionInfo({ nodeId: ' node-1 ', conversationId: 7, executionId: 'e', effectiveCwd: '/abs' }, ctx),
+      { nodeId: ' node-1 ', conversationId: 7, executionId: 'e', effectiveCwd: '/abs' },
+    )
+    let depth8: unknown = { leaf: true }
+    for (let i = 0; i < 7; i += 1) depth8 = { a: depth8 }
+    assert.ok(sanitizeAgentExecutionInfo({ executionId: 'e', meta: { p: depth8 } }, ctx).meta?.['p'])
   })
 
-  it('unknown top-level fields rejected', () => {
-    rejects({ executionId: 'e', controls: {} }, 'unknown field "controls"')
-    rejects({ executionId: 'e', worktree: { path: '/w' } }, 'unknown field "worktree"')
-    rejects({ conversationId: 5, workflowRunId: 'r1' }, 'unknown field "workflowRunId"')
-  })
-
-  it('missing both conversationId and executionId rejected', () => {
-    rejects({ nodeId: 'local' }, 'at least one of conversationId or executionId')
-    rejects({}, 'at least one of conversationId or executionId')
-  })
-
-  it('non-object meta / non-object namespace value rejected', () => {
-    rejects({ executionId: 'e', meta: [] }, 'must be a map from namespaces to plain objects', 'meta_invalid')
-    rejects({ executionId: 'e', meta: 'x' }, 'must be a map from namespaces to plain objects', 'meta_invalid')
-    rejects({ executionId: 'e', meta: null }, 'must be a map from namespaces to plain objects', 'meta_invalid')
-    rejects({ executionId: 'e', meta: { 'p': null } }, "the value of namespace 'p' must be a plain object", 'meta_invalid')
-    rejects({ executionId: 'e', meta: { 'p': [1] } }, "the value of namespace 'p' must be a plain object", 'meta_invalid')
-    rejects({ executionId: 'e', meta: { 'p': 'str' } }, "the value of namespace 'p' must be a plain object", 'meta_invalid')
-    rejects({ executionId: 'e', meta: { '  ': {} } }, 'namespace keys must be non-empty', 'meta_invalid')
-  })
-
-  it('non-JSON values rejected: function / Symbol / NaN / Infinity / class instance', () => {
-    rejects({ executionId: 'e', meta: { p: { fn: () => 1 } } }, 'non-JSON-safe value', 'meta_invalid')
-    rejects({ executionId: 'e', meta: { p: { sym: Symbol('s') } } }, 'non-JSON-safe value', 'meta_invalid')
-    rejects({ executionId: 'e', meta: { p: { nan: Number.NaN } } }, 'must be finite', 'meta_invalid')
-    rejects({ executionId: 'e', meta: { p: { inf: Number.POSITIVE_INFINITY } } }, 'must be finite', 'meta_invalid')
-    rejects({ executionId: 'e', meta: { p: { d: new Date(0) } } }, 'must be a plain object', 'meta_invalid')
-    rejects({ executionId: 'e', meta: { p: { m: new Map() } } }, 'must be a plain object', 'meta_invalid')
-    rejects({ executionId: 'e', meta: { p: { arr: [new Date(0)] } } }, 'must be a plain object', 'meta_invalid')
-  })
-
-  it('array elements reject undefined and sparse holes (explicit undefined object keys dropped as absent)', () => {
-    rejects({ executionId: 'e', meta: { p: { arr: [1, undefined] } } }, 'must not be undefined', 'meta_invalid')
-    rejects({ executionId: 'e', meta: { p: { arr: [1, , 3] } } }, 'must not be undefined', 'meta_invalid')
-    // Explicit undefined object keys follow JSON.stringify semantics: dropped as absent during cloning, no error.
-    const info = sanitizeAgentExecutionInfo({ executionId: 'e', meta: { p: { keep: 1, drop: undefined } } }, ctx)
-    assert.deepEqual(info.meta, { p: { keep: 1 } })
-  })
-
-  it('circular references rejected (foreclosed by depth limit)', () => {
+  it('rejects unknown/invalid top-level fields, malformed meta, non-JSON values, sparse arrays, cycles, and limit violations', () => {
     const cyclic: Record<string, unknown> = {}
     cyclic['self'] = cyclic
-    rejects({ executionId: 'e', meta: { p: cyclic } }, 'nesting depth exceeds', 'meta_invalid')
-    const cyclicArray: unknown[] = []
-    cyclicArray.push(cyclicArray)
-    rejects({ executionId: 'e', meta: { p: { arr: cyclicArray } } }, 'nesting depth exceeds', 'meta_invalid')
-  })
-
-  it('depth / count / length limits', () => {
-    // Nesting 12 levels deep (limit 8) rejected.
+    const cyclicArr: unknown[] = []
+    cyclicArr.push(cyclicArr)
     let deep: Record<string, unknown> = { leaf: true }
     for (let i = 0; i < 12; i += 1) deep = { nested: deep }
-    rejects({ executionId: 'e', meta: { p: deep } }, 'nesting depth exceeds', 'meta_invalid')
-    // Key count over the limit (64 per level).
-    const wide: Record<string, number> = {}
-    for (let i = 0; i < 65; i += 1) wide[`k${i}`] = i
-    rejects({ executionId: 'e', meta: { p: wide } }, 'object key count exceeds', 'meta_invalid')
-    // String length over the limit (65536).
-    rejects({ executionId: 'e', meta: { p: { s: 'x'.repeat(65_537) } } }, 'string length exceeds', 'meta_invalid')
-    // Array length over the limit (1024).
-    rejects({ executionId: 'e', meta: { p: { arr: new Array(1025).fill(0) } } }, 'array length exceeds', 'meta_invalid')
-    // Total node limit (4096).
-    const many: unknown[] = []
-    for (let i = 0; i < 70; i += 1) {
-      const chunk: Record<string, number> = {}
-      for (let j = 0; j < 64; j += 1) chunk[`k${j}`] = j
-      many.push(chunk)
-    }
-    rejects({ executionId: 'e', meta: { p: { many } } }, 'total meta node limit', 'meta_invalid')
-  })
+    const wide = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`k${i}`, i]))
+    const many = Array.from({ length: 70 }, () => Object.fromEntries(Array.from({ length: 64 }, (_, j) => [`k${j}`, j])))
 
-  it('exactly 8 levels of nesting accepted (no false positives within limits)', () => {
-    // The namespace slot's direct value is level 1: { a: { a: ... } } is 8 object levels total; leaf primitives consume no depth.
-    let value: unknown = { leaf: true }
-    for (let i = 0; i < 7; i += 1) value = { a: value }
-    const info = sanitizeAgentExecutionInfo({ executionId: 'e', meta: { p: value } }, ctx)
-    assert.ok(info.meta?.['p'])
-  })
-
-  it('existing top-level field validation preserved (nodeId/conversationId/executionId/effectiveCwd)', () => {
-    rejects('str', 'callback payload must be an object')
-    rejects({ conversationId: 0 }, 'conversationId must be a positive integer')
-    rejects({ conversationId: 1.5 }, 'conversationId must be a positive integer')
-    rejects({ executionId: '' }, 'executionId must be a non-empty string')
-    rejects({ conversationId: 5, nodeId: '  ' }, 'nodeId must be a non-empty string')
-    rejects({ conversationId: 5, effectiveCwd: 'rel/path' }, 'effectiveCwd must be an absolute path')
-    const info = sanitizeAgentExecutionInfo(
-      { nodeId: ' node-1 ', conversationId: 7, executionId: 'e', effectiveCwd: '/abs' },
-      ctx,
-    )
-    assert.deepEqual(info, { nodeId: ' node-1 ', conversationId: 7, executionId: 'e', effectiveCwd: '/abs' })
+    const cases: Array<[unknown, string, string?]> = [
+      [{ executionId: 'e', controls: {} }, 'unknown field "controls"'],
+      [{ executionId: 'e', worktree: { path: '/w' } }, 'unknown field "worktree"'],
+      [{ conversationId: 5, workflowRunId: 'r1' }, 'unknown field "workflowRunId"'],
+      [{ nodeId: 'local' }, 'at least one of conversationId or executionId'],
+      [{}, 'at least one of conversationId or executionId'],
+      ['str', 'callback payload must be an object'],
+      [{ conversationId: 0 }, 'conversationId must be a positive integer'],
+      [{ conversationId: 1.5 }, 'conversationId must be a positive integer'],
+      [{ executionId: '' }, 'executionId must be a non-empty string'],
+      [{ conversationId: 5, nodeId: '  ' }, 'nodeId must be a non-empty string'],
+      [{ conversationId: 5, effectiveCwd: 'rel/path' }, 'effectiveCwd must be an absolute path'],
+      [{ executionId: 'e', meta: [] }, 'must be a map from namespaces to plain objects', 'meta_invalid'],
+      [{ executionId: 'e', meta: 'x' }, 'must be a map from namespaces to plain objects', 'meta_invalid'],
+      [{ executionId: 'e', meta: null }, 'must be a map from namespaces to plain objects', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: null } }, "the value of namespace 'p' must be a plain object", 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: [1] } }, "the value of namespace 'p' must be a plain object", 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: 'str' } }, "the value of namespace 'p' must be a plain object", 'meta_invalid'],
+      [{ executionId: 'e', meta: { '  ': {} } }, 'namespace keys must be non-empty', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { fn: () => 1 } } }, 'non-JSON-safe value', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { sym: Symbol('s') } } }, 'non-JSON-safe value', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { nan: Number.NaN } } }, 'must be finite', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { inf: Number.POSITIVE_INFINITY } } }, 'must be finite', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { d: new Date(0) } } }, 'must be a plain object', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { m: new Map() } } }, 'must be a plain object', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { arr: [new Date(0)] } } }, 'must be a plain object', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { arr: [1, undefined] } } }, 'must not be undefined', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { arr: [1, , 3] } } }, 'must not be undefined', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: cyclic } }, 'nesting depth exceeds', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { arr: cyclicArr } } }, 'nesting depth exceeds', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: deep } }, 'nesting depth exceeds', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: wide } }, 'object key count exceeds', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { s: 'x'.repeat(65_537) } } }, 'string length exceeds', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { arr: new Array(1025).fill(0) } } }, 'array length exceeds', 'meta_invalid'],
+      [{ executionId: 'e', meta: { p: { many } } }, 'total meta node limit', 'meta_invalid'],
+    ]
+    for (const [val, reason, code] of cases) rejectsInfo(val, reason, code)
   })
 })
 
 describe('sanitizeAgentGateResult (gate result contract)', () => {
-  it('minimal valid payload passes without optional fields (compatible with older reporters)', () => {
-    const out = sanitizeAgentGateResult({ ok: true, output: 'done' }, ctx)
-    assert.deepEqual(out, { ok: true, output: 'done' })
-  })
+  it('accepts minimal/full/signalled payloads and rejects malformed, unknown, or mistyped fields', () => {
+    for (const [input, expected] of [
+      [{ ok: true, output: 'done' }, { ok: true, output: 'done' }],
+      [{ ok: false, output: 'oops', exitCode: 3, timedOut: false }, { ok: false, output: 'oops', exitCode: 3, timedOut: false }],
+      [{ ok: false, output: 'killed', exitCode: null, timedOut: true }, { ok: false, output: 'killed', exitCode: null, timedOut: true }],
+    ] as const) {
+      assert.deepEqual(sanitizeAgentGateResult(input, ctx), expected)
+    }
+    assert.equal(sanitizeAgentGateResult({ ok: false, output: '', exitCode: -1 }, ctx).exitCode, -1)
 
-  it('full structure passes, preserving exitCode (including null) and timedOut verbatim', () => {
-    const failed = sanitizeAgentGateResult(
-      { ok: false, output: 'oops', exitCode: 3, timedOut: false },
-      ctx,
-    )
-    assert.deepEqual(failed, { ok: false, output: 'oops', exitCode: 3, timedOut: false })
-    const timedOut = sanitizeAgentGateResult(
-      { ok: false, output: 'killed', exitCode: null, timedOut: true },
-      ctx,
-    )
-    assert.deepEqual(timedOut, { ok: false, output: 'killed', exitCode: null, timedOut: true })
-    // Negative integer exit codes (signal semantics) are legal integers too.
-    const signalled = sanitizeAgentGateResult({ ok: false, output: '', exitCode: -1 }, ctx)
-    assert.equal(signalled.exitCode, -1)
-  })
-
-  it('non-object / missing ok / non-string output rejected', () => {
     for (const bad of ['str', null, [], 42, { output: 'x' }, { ok: 1, output: 'x' }, { ok: true }]) {
-      assert.throws(
-        () => sanitizeAgentGateResult(bad, ctx),
-        (error: unknown) => error instanceof HelmxError && error.code === 'gate_result_invalid',
-      )
+      assertHelmxError(() => sanitizeAgentGateResult(bad, ctx), 'gate_result_invalid')
     }
-  })
-
-  it('unknown fields rejected (injection protection)', () => {
-    assert.throws(
-      () => sanitizeAgentGateResult({ ok: true, output: 'x', signal: 'SIGKILL' }, ctx),
-      (error: unknown) =>
-        error instanceof HelmxError &&
-        error.code === 'gate_result_invalid' &&
-        error.message.includes('must not carry unknown fields'),
-    )
-  })
-
-  it('exitCode non-integer or non-null rejected; timedOut non-boolean rejected', () => {
+    assertHelmxError(() => sanitizeAgentGateResult({ ok: true, output: 'x', signal: 'SIGKILL' }, ctx), 'gate_result_invalid', { match: 'must not carry unknown fields' })
     for (const badExit of [1.5, '3', true, {}, Number.NaN]) {
-      assert.throws(
-        () => sanitizeAgentGateResult({ ok: false, output: '', exitCode: badExit as never }, ctx),
-        (error: unknown) =>
-          error instanceof HelmxError &&
-          error.code === 'gate_result_invalid' &&
-          error.message.includes('exitCode'),
-        `exitCode=${String(badExit)} should be rejected`,
-      )
+      assertHelmxError(() => sanitizeAgentGateResult({ ok: false, output: '', exitCode: badExit as never }, ctx), 'gate_result_invalid', { match: 'exitCode' })
     }
-    assert.throws(
-      () => sanitizeAgentGateResult({ ok: false, output: '', timedOut: 'yes' as never }, ctx),
-      (error: unknown) =>
-        error instanceof HelmxError &&
-        error.code === 'gate_result_invalid' &&
-        error.message.includes('timedOut'),
-    )
+    assertHelmxError(() => sanitizeAgentGateResult({ ok: false, output: '', timedOut: 'yes' as never }, ctx), 'gate_result_invalid', { match: 'timedOut' })
   })
 })
 
 describe('sanitizeAgentNamespacedMeta (standalone entry, same contract)', () => {
-  it('undefined returns an empty object; valid values share the boundary with sanitizeAgentExecutionInfo', () => {
+  it('handles undefined/valid inputs and rejects prototype keys, symbols, uninvoked accessors, non-enumerables, and namespace bombs', () => {
     const metaCtx = { ...ctx, field: 'meta' }
     assert.deepEqual(sanitizeAgentNamespacedMeta(undefined, metaCtx), {})
-    const out = sanitizeAgentNamespacedMeta({ p: { a: [1, { b: null }] } }, metaCtx)
-    assert.deepEqual(out, { p: { a: [1, { b: null }] } })
-  })
+    assert.deepEqual(sanitizeAgentNamespacedMeta({ p: { a: [1, { b: null }] } }, metaCtx), { p: { a: [1, { b: null }] } })
 
-  it('rejects prototype-pollution keys, symbols, accessors (without invoking), non-enumerables, and namespace count bombs', () => {
-    const metaCtx = { ...ctx, field: 'meta' }
-    for (const protoKey of ['__proto__', 'constructor', 'prototype']) {
-      const topProto = Object.defineProperty({}, protoKey, {
-        value: { x: 1 },
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      })
-      assert.throws(
-        () => sanitizeAgentNamespacedMeta(topProto, metaCtx),
-        (err: unknown) => err instanceof HelmxError && err.code === 'meta_invalid' && err.message.includes('forbidden prototype key'),
-      )
-
-      const nestedProto = Object.defineProperty({}, protoKey, {
-        value: 1,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      })
-      assert.throws(
-        () => sanitizeAgentNamespacedMeta({ p: nestedProto }, metaCtx),
-        (err: unknown) => err instanceof HelmxError && err.code === 'meta_invalid' && err.message.includes('forbidden prototype key'),
-      )
-
-      const deeplyNested = Object.defineProperty({}, protoKey, {
-        value: { polluted: true },
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      })
-      assert.throws(
-        () => sanitizeAgentNamespacedMeta({ p: { nested: [deeplyNested] } }, metaCtx),
-        (err: unknown) => err instanceof HelmxError && err.code === 'meta_invalid',
-      )
+    const own = (k: string, value: unknown) => defProp({}, k, { value, enumerable: true, writable: true, configurable: true })
+    for (const k of ['__proto__', 'constructor', 'prototype']) {
+      assertHelmxError(() => sanitizeAgentNamespacedMeta(own(k, { x: 1 }), metaCtx), 'meta_invalid', { match: 'forbidden prototype key' })
+      assertHelmxError(() => sanitizeAgentNamespacedMeta({ p: own(k, 1) }, metaCtx), 'meta_invalid', { match: 'forbidden prototype key' })
+      assertHelmxError(() => sanitizeAgentNamespacedMeta({ p: { nested: [own(k, { polluted: true })] } }, metaCtx), 'meta_invalid')
     }
 
-    // Symbol own keys (top-level and nested) rejected
     const sym = Symbol('hidden')
-    assert.throws(
-      () => sanitizeAgentNamespacedMeta({ [sym]: { ok: true } }, metaCtx),
-      (err: unknown) => err instanceof HelmxError && err.code === 'meta_invalid' && err.message.includes('symbol key'),
-    )
-    assert.throws(
-      () => sanitizeAgentNamespacedMeta({ p: { [sym]: 1 } }, metaCtx),
-      (err: unknown) => err instanceof HelmxError && err.code === 'meta_invalid' && err.message.includes('symbol key'),
-    )
+    for (const bad of [{ [sym]: { ok: true } }, { p: { [sym]: 1 } }]) {
+      assertHelmxError(() => sanitizeAgentNamespacedMeta(bad, metaCtx), 'meta_invalid', { match: 'symbol key' })
+    }
 
-    // Accessor / getter rejected WITHOUT invoking the getter
-    let topGetterCalled = false
-    const topWithGetter = Object.defineProperty({}, 'ns', {
-      get() {
-        topGetterCalled = true
-        return { ok: true }
-      },
-      enumerable: true,
-    })
-    assert.throws(
-      () => sanitizeAgentNamespacedMeta(topWithGetter, metaCtx),
-      (err: unknown) => err instanceof HelmxError && err.code === 'meta_invalid' && err.message.includes('accessor'),
-    )
-    assert.equal(topGetterCalled, false)
+    let getterCalled = false
+    const getFn = () => { getterCalled = true; return { ok: true } }
+    for (const bad of [
+      defProp({}, 'ns', { get: getFn, enumerable: true }),
+      { p: defProp({}, 'bad', { get: getFn, enumerable: true }) },
+    ]) {
+      assertHelmxError(() => sanitizeAgentNamespacedMeta(bad, metaCtx), 'meta_invalid', { match: 'accessor' })
+    }
+    assert.equal(getterCalled, false)
 
-    let nestedGetterCalled = false
-    const nestedWithGetter = Object.defineProperty({}, 'bad', {
-      get() {
-        nestedGetterCalled = true
-        return 'boom'
-      },
-      enumerable: true,
-    })
-    assert.throws(
-      () => sanitizeAgentNamespacedMeta({ p: nestedWithGetter }, metaCtx),
-      (err: unknown) => err instanceof HelmxError && err.code === 'meta_invalid' && err.message.includes('accessor'),
-    )
-    assert.equal(nestedGetterCalled, false)
-
-    // Non-enumerable own property rejected (top-level & nested)
-    const hiddenTop = Object.defineProperty({}, 'ns', { value: { ok: true }, enumerable: false })
-    assert.throws(
-      () => sanitizeAgentNamespacedMeta(hiddenTop, metaCtx),
-      (err: unknown) => err instanceof HelmxError && err.code === 'meta_invalid' && err.message.includes('non-enumerable'),
-    )
-
-    // Top-level namespace count > 64 rejected
-    const tooManyNamespaces: Record<string, Record<string, unknown>> = {}
-    for (let i = 0; i < 65; i += 1) tooManyNamespaces[`ns${i}`] = { ok: true }
-    assert.throws(
-      () => sanitizeAgentNamespacedMeta(tooManyNamespaces, metaCtx),
-      (err: unknown) => err instanceof HelmxError && err.code === 'meta_invalid' && err.message.includes('namespace count exceeds'),
-    )
-
+    assertHelmxError(() => sanitizeAgentNamespacedMeta(defProp({}, 'ns', { value: { ok: true }, enumerable: false }), metaCtx), 'meta_invalid', { match: 'non-enumerable' })
+    const tooMany = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`ns${i}`, { ok: true }]))
+    assertHelmxError(() => sanitizeAgentNamespacedMeta(tooMany, metaCtx), 'meta_invalid', { match: 'namespace count exceeds' })
     assert.equal(({} as Record<string, unknown>)['polluted'], undefined)
   })
 })
 
-describe('NODE_ID_PATTERN / NODE_ID_REGEX / isValidNodeId (authoritative compute node ID contract)', () => {
-  it('exports aligned pattern/regex constants and accepts valid node IDs including local and max length 128', () => {
+describe('NODE_ID_* and agentTypeSyntaxError / assertAgentTypeSyntax', () => {
+  it('validates NODE_ID_PATTERN / NODE_ID_REGEX / isValidNodeId across valid and invalid node IDs', () => {
     assert.equal(NODE_ID_PATTERN, '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
     assert.equal(NODE_ID_REGEX.source, NODE_ID_PATTERN)
     const schemaRegex = new RegExp(NODE_ID_PATTERN)
     for (const valid of ['local', 'a', '0', 'node-1', 'gpu_01.east', `n${'x'.repeat(127)}`]) {
-      assert.equal(isValidNodeId(valid), true, `expected valid nodeId: ${valid}`)
-      assert.equal(NODE_ID_REGEX.test(valid), true)
-      assert.equal(schemaRegex.test(valid), true)
+      assert.deepEqual([isValidNodeId(valid), NODE_ID_REGEX.test(valid), schemaRegex.test(valid)], [true, true, true], valid)
+    }
+    for (const bad of ['', ' ', ' local', 'local ', '-bad', '.bad', '_bad', 'a/b', 'a:b', 'a b', 'node\n1', `n${'x'.repeat(128)}`, null, undefined, 123, true, {}, ['local']]) {
+      assert.equal(isValidNodeId(bad), false, String(bad))
     }
   })
 
-  it('rejects empty strings, leading punctuation, invalid chars, >128 length, and non-strings', () => {
-    const invalid: unknown[] = [
-      '',
-      ' ',
-      ' local',
-      'local ',
-      '-bad',
-      '.bad',
-      '_bad',
-      'a/b',
-      'a:b',
-      'a b',
-      'node\n1',
-      `n${'x'.repeat(128)}`,
-      null,
-      undefined,
-      123,
-      true,
-      {},
-      ['local'],
-    ]
-    for (const bad of invalid) {
-      assert.equal(isValidNodeId(bad), false, `expected invalid nodeId: ${String(bad)}`)
-    }
-  })
-})
-
-describe('agentTypeSyntaxError / assertAgentTypeSyntax (agentType union domain contract)', () => {
-  it('accepts undefined (assert only), empty string, valid Profile IDs, and <namespace>:<kind> external runtimes', () => {
+  it('validates agentType union contract and emits targeted diagnostics for tier/<id>, @<profile>, invalid strings, and non-strings', () => {
     assert.doesNotThrow(() => assertAgentTypeSyntax(undefined))
     for (const valid of ['', 'assistant', 'a', '0', 'code-2', `p${'x'.repeat(63)}`, 'herdr:agy', 'herdr:agy@lx', 'external:agent', 'test:unclaimed']) {
-      assert.equal(agentTypeSyntaxError(valid), undefined, `expected valid agentType: ${valid}`)
+      assert.equal(agentTypeSyntaxError(valid), undefined, valid)
       assert.doesNotThrow(() => assertAgentTypeSyntax(valid))
     }
-  })
 
-  it('diagnoses tier/<id> model tier references with model-parameter guidance (never illegal profile id)', () => {
     for (const tierRef of ['tier/reviewer', 'tier/coder', 'tier/scout']) {
       const msg = agentTypeSyntaxError(tierRef)
-      assert.ok(msg, `expected diagnostic for ${tierRef}`)
-      assert.ok(msg.includes(tierRef))
-      assert.ok(msg.includes('tier/<id>'))
-      assert.ok(msg.includes('model'))
-      assert.ok(msg.includes('<available_profiles>'))
-      assert.equal(msg.toLowerCase().includes('illegal profile id'), false)
-      assert.throws(
-        () => assertAgentTypeSyntax(tierRef),
-        (err: unknown) =>
-          err instanceof HelmxError &&
-          err.code === 'validation_error' &&
-          err.status === 400 &&
-          err.message === msg &&
-          (err.details as { agentType?: unknown } | undefined)?.agentType === tierRef,
-      )
+      assert.ok(msg && msg.includes(tierRef) && msg.includes('tier/<id>') && msg.includes('model') && msg.includes('<available_profiles>') && !msg.toLowerCase().includes('illegal profile id'))
+      assertHelmxError(() => assertAgentTypeSyntax(tierRef), 'validation_error', {
+        status: 400, check: (err) => { assert.equal(err.message, msg); assert.equal((err.details as { agentType?: unknown })?.agentType, tierRef) },
+      })
     }
-  })
 
-  it('diagnoses @<profileId> mention prefix and suggests bare Profile ID', () => {
-    for (const [raw, bare] of [
-      ['@lx', 'lx'],
-      ['@assistant', 'assistant'],
-      ['@code-2', 'code-2'],
-    ] as const) {
+    for (const [raw, bare] of [['@lx', 'lx'], ['@assistant', 'assistant'], ['@code-2', 'code-2']] as const) {
       const msg = agentTypeSyntaxError(raw)
-      assert.ok(msg, `expected diagnostic for ${raw}`)
-      assert.ok(msg.includes(raw))
-      assert.ok(msg.includes('@'))
-      assert.ok(msg.includes(`'${bare}'`))
-      assert.throws(
-        () => assertAgentTypeSyntax(raw),
-        (err: unknown) =>
-          err instanceof HelmxError && err.code === 'validation_error' && err.status === 400 && err.message === msg,
-      )
+      assert.ok(msg && msg.includes(raw) && msg.includes('@') && msg.includes(`'${bare}'`))
+      assertHelmxError(() => assertAgentTypeSyntax(raw), 'validation_error', { status: 400, check: (err) => assert.equal(err.message, msg) })
     }
-  })
 
-  it('diagnoses other invalid non-empty strings (provider/model, whitespace, uppercase, malformed colon) with union contract', () => {
-    const invalid = ['openai/gpt-5', 'tier/', ':agy', 'herdr:', 'herdr: agy', 'a b', '   ', 'UPPER', '../etc', '@UPPER', `p${'x'.repeat(64)}`]
-    for (const bad of invalid) {
+    for (const bad of ['openai/gpt-5', 'tier/', ':agy', 'herdr:', 'herdr: agy', 'a b', '   ', 'UPPER', '../etc', '@UPPER', `p${'x'.repeat(64)}`]) {
       const msg = agentTypeSyntaxError(bad)
-      assert.ok(msg, `expected diagnostic for ${JSON.stringify(bad)}`)
-      assert.ok(msg.includes('a-z, 0-9, hyphen'))
-      assert.ok(msg.includes('<namespace>:<kind>'))
-      assert.ok(msg.includes('model'))
-      assert.throws(
-        () => assertAgentTypeSyntax(bad),
-        (err: unknown) =>
-          err instanceof HelmxError &&
-          err.code === 'validation_error' &&
-          err.status === 400 &&
-          err.message === msg &&
-          (err.details as { agentType?: unknown } | undefined)?.agentType === bad,
-      )
+      assert.ok(msg && msg.includes('a-z, 0-9, hyphen') && msg.includes('<namespace>:<kind>') && msg.includes('model'))
+      assertHelmxError(() => assertAgentTypeSyntax(bad), 'validation_error', {
+        status: 400, check: (err) => { assert.equal(err.message, msg); assert.equal((err.details as { agentType?: unknown })?.agentType, bad) },
+      })
     }
-  })
 
-  it('rejects non-string inputs with 400 validation_error', () => {
     for (const bad of [null, 123, true, false, {}, ['assistant']]) {
-      assert.throws(
-        () => assertAgentTypeSyntax(bad),
-        (err: unknown) =>
-          err instanceof HelmxError &&
-          err.code === 'validation_error' &&
-          err.status === 400 &&
-          err.message.includes('agentType must be a string') &&
-          assertSameDetails(err.details, bad),
-      )
+      assertHelmxError(() => assertAgentTypeSyntax(bad), 'validation_error', {
+        status: 400, match: 'agentType must be a string',
+        check: (err) => assert.equal((err.details as { agentType?: unknown })?.agentType, bad),
+      })
     }
   })
 })
-
-function assertSameDetails(details: unknown, expectedAgentType: unknown): boolean {
-  return (
-    typeof details === 'object' &&
-    details !== null &&
-    (details as { agentType?: unknown }).agentType === expectedAgentType
-  )
-}

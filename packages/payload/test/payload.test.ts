@@ -1,1327 +1,463 @@
 /**
- * @helmx/payload integration tests: really executes the assembly script, npm pack, an isolated npm
- * install, and the launch entry.
- *
- * Coverage:
- * 1. assembly: missing build artifacts are rebuilt on demand (with explicit timeouts); after assemble
- *    the directory/manifest/checksum contract holds;
- * 2. publish package contract: the dist root package.json (@helmx/hub default name, overridable
- *    via HELMX_PAYLOAD_PACKAGE) is a standalone package fit for npm pack/publish: an explicit files
- *    whitelist (nine @helmx archives + cli bundle + web dist + contract files, NO unpacked component
- *    directories) + exact external dependency versions + the nine @helmx/* file:./<pkg>.tgz entries;
- *    manifest.name shares its source;
- * 3. layout: the nine @helmx runtime packages exist as tgz-only archives whose members mirror the
- *    repository dist trees (plus the built-in plugin runtime assets packed inside plugins.tgz), the
- *    cli bundle and web dist mirror directly at the payload root, no unpacked component directories,
- *    no node_modules carried; manifest node_modules/ entries are checksummed against the exact bytes
- *    packed inside the archives;
- * 4. negative paths: an uninstalled payload exits with code 3 before checksum verification (with the
- *    npm install completion instruction); a tampered checksum exits with 1 once the archives are
- *    materialized under node_modules; a manifest path escape exits with 1; start refuses to launch
- *    the hub when dependencies are missing;
- * 5. positive path (real end-to-end, in an isolated directory outside the repository): npm pack dist →
- *    safe unpack (verify every member sits under the package/ prefix and the manifest is at the package
- *    root, not a dist/ subdirectory) → npm install --omit=dev --ignore-scripts (materializes the nine
- *    archives under node_modules verbatim) → start.mjs check (dependency resolution + node:sqlite + a
- *    real esbuild exercise) → start.mjs start really launches the Hub and HTTP-probes
- *    /api/auth/status → clean SIGTERM exit. Never fixture-only.
- *
- * The same assembly also produces the stable CLI artifact (dist-cli/, a zero-dependency
- * single-file bundle of the complete control CLI: packages/cli/dist/index.js with the
- * bundled-in launcher update-path closure inlined):
- * 6. cli assembly contract: shebang single-file bundle, bin/name/version/engines (name
- *    overridable via HELMX_CLI_PACKAGE, bin single-sourced from packages/cli/package.json), an
- *    empty dependency set (no unpublished private workspace packages), exact files whitelist;
- *    the Hub payload's cli/dist/index.js is the exact same bundle bytes;
- * 7. cli bundle runs for real (`helmx --help` on an isolated data dir; `status --json` against a
- *    guaranteed-dead endpoint reports an honest error envelope) and installs from a real tarball
- *    via `npm install -g` into an isolated prefix (the one-shot install story);
- * 8. golden sequence (PAYLOAD_NPM_SMOKE=1): the globally installed `helmx` installs a real Hub
- *    payload tarball (`update --tarball --version`: unpack → candidate-root npm install → check →
- *    commit → launch → health gate), top-level `status --json` reports the running hub, and `stop`
- *    shuts it down cleanly — the only place the CLI artifact and the real payload artifact meet
- *    before a release ships.
- *
- * The same assembly also produces the node daemon artifact (dist-node/, the remote-machine install
- * target: bin helmx-node → dist/cli.js; @helmx/node + @helmx/env-io + @helmx/protocol and pure-JS
- * pi-durable/env/node + chord/context subpaths inlined, exactly two external exact-version
- * dependencies: birpc / ws):
- * 9. node assembly contract: shebang single-file bundle, bin/name/version/engines (name overridable
- *    via HELMX_NODE_PACKAGE, bin single-sourced from packages/node/package.json), dependencies
- *    exactly the two external packages pinned to the repository's installed versions (never
- *    floating ranges), exact files whitelist;
- * 10. node bundle runs for real (`helmx-node --help` on an isolated data dir; `restart --json`
- *    without a bound identity reports an honest error envelope) and installs from a real tarball
- *    via `npm install -g` into an isolated prefix (network-gated like the payload e2e: the two
- *    external dependencies download from the registry — PAYLOAD_NPM_SMOKE=1).
- *
- * These live in this single file on purpose: the runner executes test files as separate concurrent
- * processes, and both artifact suites share the one build.mjs run (which wipes and rebuilds
- * packages/payload/dist and dist-cli) performed by the first test below.
+ * @helmx/payload integration tests: assembly, npm pack, isolated installs, and launch entries
+ * for Hub payload (dist/), CLI bundle (dist-cli/), and Node daemon (dist-node/).
+ * All suites share the single build.mjs run in test 1.
  */
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import net from 'node:net';
-import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { list as tarList } from 'tar';
-import { PluginHost, type PluginDocStore, type PluginHostBackend } from '@helmx/kernel';
+import { pathToFileURL } from 'node:url';
 import type { createMermaidPlugin } from '@helmx/plugins/mermaid';
 import type { createNotesPlugin } from '@helmx/plugins/notes';
-import { createPluginHostBackendFixture } from '@helmx/kernel/testing';
+import * as H from './helpers/artifact-harness.js';
 
-const payloadPkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const repoRoot = path.resolve(payloadPkgRoot, '../..');
-const stagingDir = path.join(payloadPkgRoot, 'dist');
-const cliStagingDir = path.join(payloadPkgRoot, 'dist-cli');
-const nodeStagingDir = path.join(payloadPkgRoot, 'dist-node');
-const cliPackageName = process.env.HELMX_CLI_PACKAGE ?? '@helmx/cli';
-const nodePackageName = process.env.HELMX_NODE_PACKAGE ?? '@helmx/node';
+const BUILD_TARGETS: ReadonlyArray<readonly [string, string, number]> = [
+  ['packages/protocol/dist/index.js', '@helmx/protocol', 180_000], ['packages/env-io/dist/index.js', '@helmx/env-io', 180_000],
+  ['packages/platform/dist/index.js', '@helmx/platform', 180_000], ['packages/envfabric/dist/index.js', '@helmx/envfabric', 180_000],
+  ['packages/node/dist/cli.js', '@helmx/node', 240_000], ['packages/plugin-build/dist/index.js', '@helmx/plugin-build', 240_000],
+  ['packages/kernel/dist/index.js', '@helmx/kernel', 240_000], ['packages/hub-http/dist/index.js', '@helmx/hub-http', 180_000],
+  ['packages/plugins/dist/index.js', '@helmx/plugins', 240_000], ['packages/hub/dist/main.js', '@helmx/hub', 240_000],
+  ['packages/web/dist/index.html', '@helmx/web', 300_000], ['packages/cli/dist/index.js', '@helmx/cli', 120_000],
+];
 
-/**
- * Scratch dir for the acceptance paths that must run outside the repository (isolated unpack /
- * npm install / launch): it has to stay beyond `repoRoot` so Node module resolution cannot reach
- * the repo's `node_modules`, which is exactly the unreachability these tests prove. The OS temp
- * dir provides that like the rest of the suite, and a run killed before its `finally` leaves the
- * dir where the OS or the CI runner reclaims it, not beside the repo (inside `.helmx-worktrees/`
- * for a managed worktree) where nothing ever cleans it up.
- */
-function mkdtempOutsideRepo(prefix: string): string {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix));
-  assert.ok(!dir.startsWith(`${repoRoot}${path.sep}`), `payload isolation needs a temp dir outside the repository, got ${dir}`);
-  return dir;
-}
+const EXCLUDED_SERVER_DEPS = [
+  '@helmx/ui', '@helmx/plugin-client', 'lucide-react', 'react', 'react-dom', 'react-markdown', 'remark-gfm',
+  'ajv', 'mermaid', 'highlight.js', '@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-search', '@xterm/addon-web-links', '@xterm/addon-webgl',
+];
 
-/** Minimal type shape of the manifest contract (validated isomorphically on the start.mjs side). */
-interface PayloadManifest {
-  formatVersion: number
-  name: string
-  version: string
-  builtAt: string
-  nodeEngines: string
-  entries: Record<string, string>
-  entryChecksums: Record<string, string>
-}
-
-function runCommand(command: string, args: string[], cwd: string, timeoutMs: number, extraEnv: Record<string, string> = {}) {
-  const { HELMX_CLEAN_DIST: _ambientCleanDist, ...baseEnv } = process.env;
-  const res = spawnSync(command, args, { cwd, timeout: timeoutMs, encoding: 'utf8', env: { ...baseEnv, ...extraEnv } });
-  assert.equal(
-    res.status,
-    0,
-    `command failed: ${command} ${args.join(' ')} (cwd=${cwd})\nstdout: ${res.stdout ?? ''}\nstderr: ${res.stderr ?? ''}`,
-  );
-  return res;
-}
-
-const sha256Of = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
-const sha256OfBuffer = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-
-/** Cached in-process tar reader (eliminates ~25 repeated `tar -tzf` / `tar -xOf` child spawns). */
-const tgzCache = new Map<string, { members: string[]; files: Map<string, Buffer> }>();
-
-function readTgzArchive(tgz: string): { members: string[]; files: Map<string, Buffer> } {
-  const cached = tgzCache.get(tgz);
-  if (cached !== undefined) return cached;
-  const members: string[] = [];
-  const files = new Map<string, Buffer>();
-  tarList({
-    file: tgz,
-    sync: true,
-    onReadEntry(entry) {
-      members.push(entry.path);
-      if (entry.type === 'File') {
-        const chunks: Buffer[] = [];
-        entry.on('data', (chunk: Buffer) => chunks.push(chunk));
-        entry.on('end', () => {
-          files.set(entry.path, Buffer.concat(chunks));
-        });
-      }
-    },
-  });
-  const parsed = { members, files };
-  tgzCache.set(tgz, parsed);
-  return parsed;
-}
-
-/** Member list of a tar archive (POSIX paths, directories included). */
-function tgzMembers(tgz: string): string[] {
-  return readTgzArchive(tgz).members;
-}
-
-/** Raw bytes of a single archive member (checksum-grade: never text-decoded). */
-function tarMemberBytes(tgz: string, member: string): Buffer {
-  const bytes = readTgzArchive(tgz).files.get(member);
-  assert.ok(bytes !== undefined, `tar member not found in ${tgz}: ${member}`);
-  return bytes;
-}
-
-/** Claims an ephemeral free port (brief inherent race acceptable in local tests). */
-async function freePort(): Promise<number> {
-  return await new Promise((resolve) => {
-    const server = net.createServer();
-    server.listen(0, '127.0.0.1', () => {
-      const port = (server.address() as net.AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
-}
-
-/** Recursively collects the relative paths of every file in a directory (POSIX separators). */
-function walkFiles(rootDir: string): string[] {
-  const out: string[] = [];
-  const visit = (cur: string, prefix: string) => {
-    for (const ent of readdirSync(cur, { withFileTypes: true })) {
-      const rel = prefix === '' ? ent.name : `${prefix}/${ent.name}`;
-      if (ent.isDirectory()) visit(path.join(cur, ent.name), rel);
-      else out.push(rel);
-    }
-  };
-  visit(rootDir, '');
-  return out.sort();
-}
-
-/** Every file in the source dist must appear verbatim in the assembly directory (subset check, no byte-count coincidence assertions). */
-function assertMirrored(srcDir: string, stagedDir: string) {
-  for (const rel of walkFiles(srcDir)) {
-    assert.ok(existsSync(path.join(stagedDir, rel)), `assembly directory is missing file: ${rel}`);
-  }
-}
-
-/** Matches build-only / redundant artifacts excluded from runtime `.tgz` archives. */
-function isExcludedRuntimeDistFile(rel: string): boolean {
-  return rel.endsWith('.js.map') || rel.endsWith('.d.ts') || rel.endsWith('.d.ts.map') || rel.endsWith('.gz');
-}
-
-/** Expected built-in plugin runtime asset placement: every skill/assets subdirectory present on the src side also appears on the dist side (raw client/ TSX is excluded; prebuilt dist-client/ is served instead). */
-function expectedAssetDirs() {
-  const builtinSrc = path.join(repoRoot, 'packages/plugins/src');
-  const expected: string[] = [];
-  for (const ent of readdirSync(builtinSrc, { withFileTypes: true })) {
-    if (!ent.isDirectory()) continue;
-    for (const sub of ['skill', 'assets']) {
-      if (existsSync(path.join(builtinSrc, ent.name, sub))) expected.push(`${ent.name}/${sub}`);
-    }
-  }
-  return expected.sort();
-}
-
-/** Built-in plugin directory names that declare client UI (`packages/plugins/src/<name>/client`). */
-function expectedClientPluginNames(): string[] {
-  const builtinSrc = path.join(repoRoot, 'packages/plugins/src');
-  const out: string[] = [];
-  for (const ent of readdirSync(builtinSrc, { withFileTypes: true })) {
-    if (ent.isDirectory() && existsSync(path.join(builtinSrc, ent.name, 'client'))) out.push(ent.name);
-  }
-  return out.sort();
-}
+const EXPECTED_MANIFEST_KEYS = [
+  'cli', 'cliPackageJson', 'envFabric', 'envFabricArchive', 'envFabricPackageJson', 'envIo', 'envIoArchive',
+  'envIoPackageJson', 'hub', 'hubArchive', 'hubHttp', 'hubHttpArchive', 'hubHttpPackageJson', 'hubPackageJson',
+  'kernel', 'kernelArchive', 'kernelPackageJson', 'launcher', 'platform', 'platformArchive', 'platformPackageJson',
+  'pluginBuild', 'pluginBuildArchive', 'pluginBuildPackageJson', 'plugins', 'pluginsArchive', 'pluginsPackageJson',
+  'protocol', 'changelog', 'protocolArchive', 'protocolPackageJson', 'rootPackageJson', 'updateHandoff', 'webIndex',
+].sort();
 
 test('payload assembly: missing build artifacts are rebuilt on demand, then build.mjs succeeds', { timeout: 600_000 }, () => {
-  // rebuild only what is missing (zero extra cost on an already-built CI flow); build commands carry
-  // explicit timeouts and terminate with output on failure.
-  if (!existsSync(path.join(repoRoot, 'packages/protocol/dist/index.js'))) {
-    runCommand('pnpm', ['--filter', '@helmx/protocol', 'run', 'build'], repoRoot, 180_000);
+  for (const [distCheck, filter, timeoutMs] of BUILD_TARGETS) {
+    if (!existsSync(path.join(H.repoRoot, distCheck))) H.runCommand('pnpm', ['--filter', filter, 'run', 'build'], H.repoRoot, timeoutMs);
   }
-  if (!existsSync(path.join(repoRoot, 'packages/env-io/dist/index.js'))) {
-    runCommand('pnpm', ['--filter', '@helmx/env-io', 'run', 'build'], repoRoot, 180_000);
-  }
-  if (!existsSync(path.join(repoRoot, 'packages/platform/dist/index.js'))) {
-    runCommand('pnpm', ['--filter', '@helmx/platform', 'run', 'build'], repoRoot, 180_000);
-  }
-  if (!existsSync(path.join(repoRoot, 'packages/envfabric/dist/index.js'))) {
-    runCommand('pnpm', ['--filter', '@helmx/envfabric', 'run', 'build'], repoRoot, 180_000);
-  }
-  if (!existsSync(path.join(repoRoot, 'packages/node/dist/cli.js'))) {
-    runCommand('pnpm', ['--filter', '@helmx/node', 'run', 'build'], repoRoot, 240_000);
-  }
-  if (!existsSync(path.join(repoRoot, 'packages/plugin-build/dist/index.js'))) {
-    runCommand('pnpm', ['--filter', '@helmx/plugin-build', 'run', 'build'], repoRoot, 240_000);
-  }
-  if (!existsSync(path.join(repoRoot, 'packages/kernel/dist/index.js'))) {
-    runCommand('pnpm', ['--filter', '@helmx/kernel', 'run', 'build'], repoRoot, 240_000);
-  }
-  if (!existsSync(path.join(repoRoot, 'packages/hub-http/dist/index.js'))) {
-    runCommand('pnpm', ['--filter', '@helmx/hub-http', 'run', 'build'], repoRoot, 180_000);
-  }
-  if (!existsSync(path.join(repoRoot, 'packages/plugins/dist/index.js'))) {
-    runCommand('pnpm', ['--filter', '@helmx/plugins', 'run', 'build'], repoRoot, 240_000);
-  }
-  if (!existsSync(path.join(repoRoot, 'packages/hub/dist/main.js'))) {
-    runCommand('pnpm', ['--filter', '@helmx/hub', 'run', 'build'], repoRoot, 240_000);
-  }
-  if (!existsSync(path.join(repoRoot, 'packages/web/dist/index.html'))) {
-    runCommand('pnpm', ['--filter', '@helmx/web', 'run', 'build'], repoRoot, 300_000);
-  }
-  if (!existsSync(path.join(repoRoot, 'packages/cli/dist/index.js'))) {
-    runCommand('pnpm', ['--filter', '@helmx/cli', 'run', 'build'], repoRoot, 120_000);
-  }
+  H.tgzCache.clear();
+  H.runCommand(process.execPath, [path.join(H.payloadPkgRoot, 'build.mjs')], H.repoRoot, 120_000);
+  const manifestPath = path.join(H.stagingDir, 'manifest.json');
+  assert.ok(existsSync(manifestPath), 'manifest.json was not generated');
+  const firstBuiltAt = H.readJson<H.PayloadManifest>(manifestPath).builtAt;
 
-  tgzCache.clear();
-  runCommand(process.execPath, [path.join(payloadPkgRoot, 'build.mjs')], repoRoot, 120_000);
-  assert.ok(existsSync(path.join(stagingDir, 'manifest.json')), 'manifest.json was not generated');
-  const firstBuiltAt = (JSON.parse(readFileSync(path.join(stagingDir, 'manifest.json'), 'utf-8')) as PayloadManifest).builtAt;
-
-  // Second run with identical inputs hits SHA-256 fingerprint skip without mutating manifest.json
-  const cachedRun = runCommand(process.execPath, [path.join(payloadPkgRoot, 'build.mjs')], repoRoot, 120_000);
+  // Identical inputs hit SHA-256 fingerprint skip without mutating manifest.json
+  const cachedRun = H.runCommand(process.execPath, [path.join(H.payloadPkgRoot, 'build.mjs')], H.repoRoot, 120_000);
   assert.match(cachedRun.stdout, /skipping re-assembly/);
-  const secondBuiltAt = (JSON.parse(readFileSync(path.join(stagingDir, 'manifest.json'), 'utf-8')) as PayloadManifest).builtAt;
-  assert.equal(secondBuiltAt, firstBuiltAt, 'fingerprint skip must preserve assembled manifest.json');
+  assert.equal(H.readJson<H.PayloadManifest>(manifestPath).builtAt, firstBuiltAt);
 });
 
 test('payload publish package contract: the dist root package.json is a standalone npm pack/publish package', () => {
-  const distPkg = JSON.parse(readFileSync(path.join(stagingDir, 'package.json'), 'utf-8'));
-  assert.equal(distPkg.name, '@helmx/hub', 'the default publish package name must be @helmx/hub');
-  assert.equal(distPkg.type, 'module');
-  assert.equal(distPkg.private, undefined, 'the publish package must not be marked private');
-  assert.equal(distPkg.repository.url, 'git+https://github.com/team4u/helmx.git');
-  assert.equal(distPkg.license, 'MIT');
-  // files explicit whitelist: the root gitignore dist/ rule must not let npm pack strip the archives
-  // or the cli/web trees; the nine @helmx runtime packages ride as archives only — no unpacked
-  // component directories ship.
+  const distPkg = H.readJson(path.join(H.stagingDir, 'package.json'));
+  assert.deepEqual(
+    { name: distPkg.name, type: distPkg.type, private: distPkg.private, repo: distPkg.repository.url, license: distPkg.license },
+    { name: '@helmx/hub', type: 'module', private: undefined, repo: 'git+https://github.com/team4u/helmx.git', license: 'MIT' },
+  );
   assert.deepEqual(
     (distPkg.files as string[]).slice().sort(),
-    ['CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'cli', 'env-io.tgz', 'envfabric.tgz', 'hub-http.tgz', 'hub.tgz', 'kernel.tgz', 'manifest.json', 'platform.tgz', 'plugin-build.tgz', 'plugins.tgz', 'protocol.tgz', 'start.mjs', 'update-handoff.mjs', 'web'].sort(),
+    ['CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'cli', 'manifest.json', 'start.mjs', 'update-handoff.mjs', 'web', ...H.ARCHIVED_PKGS.map((p) => `${p}.tgz`)].sort(),
   );
-  // @helmx runtime packages install from archives (all nine, hub, hub-http and platform included); direct external
-  // dependencies use exact versions (no ^/~/>= floating).
-  assert.equal(distPkg.dependencies['@helmx/protocol'], 'file:./protocol.tgz');
-  assert.equal(distPkg.dependencies['@helmx/kernel'], 'file:./kernel.tgz');
-  assert.equal(distPkg.dependencies['@helmx/platform'], 'file:./platform.tgz');
-  assert.equal(distPkg.dependencies['@helmx/plugins'], 'file:./plugins.tgz');
-  assert.equal(distPkg.dependencies['@helmx/plugin-build'], 'file:./plugin-build.tgz');
-  assert.equal(distPkg.dependencies['@helmx/envfabric'], 'file:./envfabric.tgz');
-  assert.equal(distPkg.dependencies['@helmx/env-io'], 'file:./env-io.tgz');
-  assert.equal(distPkg.dependencies['@helmx/hub'], 'file:./hub.tgz');
-  assert.equal(distPkg.dependencies['@helmx/hub-http'], 'file:./hub-http.tgz');
-  // Browser-only SDK and UI/AJV/mermaid/xterm/editor trees must never leak into the server payload production closure.
-  for (const excluded of ['@helmx/ui', '@helmx/plugin-client', 'lucide-react', 'react', 'react-dom', 'react-markdown', 'remark-gfm', 'ajv', 'mermaid', 'highlight.js', '@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-search', '@xterm/addon-web-links', '@xterm/addon-webgl']) {
-    assert.equal(distPkg.dependencies[excluded], undefined, `server payload must not pull ${excluded} into production dependencies`);
-  }
-  // The staged (archive-internal) plugins package.json must not declare browser-tree runtime deps.
-  const pluginsStagedPkg = JSON.parse(tarMemberBytes(path.join(stagingDir, 'plugins.tgz'), 'package/package.json').toString('utf-8'));
-  assert.equal(pluginsStagedPkg.dependencies?.['mermaid'], undefined, 'staged plugins/package.json must not declare mermaid runtime dependency');
-  assert.equal(pluginsStagedPkg.dependencies?.['@helmx/ui'], undefined, 'staged plugins/package.json must not declare @helmx/ui runtime dependency');
-  assert.equal(pluginsStagedPkg.dependencies?.['@helmx/plugin-client'], undefined, 'staged plugins/package.json must not declare @helmx/plugin-client runtime dependency');
-  assert.ok(
-    Object.keys(pluginsStagedPkg.dependencies ?? {}).every((name) => !name.startsWith('@milkdown/') && !name.startsWith('@xterm/')),
-    'staged plugins/package.json must not declare @milkdown/* or @xterm/* runtime dependencies',
-  );
-  assert.ok(
-    Object.keys(distPkg.dependencies).every((name) => !name.startsWith('@radix-ui/') && !name.startsWith('@milkdown/') && !name.startsWith('@xterm/')),
-    'server payload must not pull @radix-ui/*, @milkdown/*, or @xterm/* packages into production dependencies',
-  );
-  const RUNTIME_DIRS = ['kernel', 'platform', 'plugins', 'hub', 'hub-http', 'plugin-build', 'envfabric', 'env-io', 'protocol'];
-  const runtimeDeps = Object.fromEntries(
-    RUNTIME_DIRS.map((dir) => {
-      const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'packages', dir, 'package.json'), 'utf-8'));
-      return [dir, { ...pkg.dependencies, ...pkg.peerDependencies }];
-    }),
-  );
+  for (const dir of H.ARCHIVED_PKGS) assert.equal(distPkg.dependencies[`@helmx/${dir}`], `file:./${dir}.tgz`);
+  for (const excluded of EXCLUDED_SERVER_DEPS) assert.equal(distPkg.dependencies[excluded], undefined, `server payload leaked ${excluded}`);
+
+  const pluginsStagedPkg = JSON.parse(H.tarMemberBytes(path.join(H.stagingDir, 'plugins.tgz'), 'package/package.json').toString('utf-8'));
+  for (const banned of ['mermaid', '@helmx/ui', '@helmx/plugin-client']) assert.equal(pluginsStagedPkg.dependencies?.[banned], undefined);
+  assert.ok(Object.keys(pluginsStagedPkg.dependencies ?? {}).every((n) => !n.startsWith('@milkdown/') && !n.startsWith('@xterm/')));
+  assert.ok(Object.keys(distPkg.dependencies).every((n) => !n.startsWith('@radix-ui/') && !n.startsWith('@milkdown/') && !n.startsWith('@xterm/')));
+
+  const runtimeDeps = Object.fromEntries(H.ARCHIVED_PKGS.map((dir) => {
+    const pkg = H.readJson(path.join(H.repoRoot, 'packages', dir, 'package.json'));
+    return [dir, { ...pkg.dependencies, ...pkg.peerDependencies }];
+  }));
   for (const [name, spec] of Object.entries<string>(distPkg.dependencies)) {
     if (name.startsWith('@helmx/')) continue;
     const owner = Object.keys(runtimeDeps).find((dir) => runtimeDeps[dir]![name] !== undefined);
-    assert.ok(owner !== undefined, `root dependency ${name} is not inside the runtime packages' production/peer dependency closure`);
-    assert.match(spec, /^\d/, `external dependency ${name} must be an exact version, got ${spec}`);
-    // must match the repository's installed version (reproducible installs; resolved through the pnpm
-    // symlink to the real package, tolerant of peer-suffixed directories).
-    const fromDir = path.join(repoRoot, 'packages', owner);
-    const realPkgJson = JSON.parse(
-      readFileSync(path.join(realpathSync(path.join(fromDir, 'node_modules', name)), 'package.json'), 'utf-8'),
-    );
-    assert.equal(realPkgJson.version, spec, `${name} repository-installed version disagrees with the dist contract`);
+    assert.ok(owner !== undefined, `root dependency ${name} outside runtime closure`);
+    assert.match(spec, /^\d/, `external dependency ${name} must be exact, got ${spec}`);
+    assert.equal(H.readJson(path.join(realpathSync(path.join(H.repoRoot, 'packages', owner, 'node_modules', name)), 'package.json')).version, spec);
   }
-  // the workspace builder stays private; the publish name only takes effect in dist.
-  const payloadPkg = JSON.parse(readFileSync(path.join(payloadPkgRoot, 'package.json'), 'utf-8'));
-  assert.equal(payloadPkg.private, true);
+  assert.equal(H.readJson(path.join(H.payloadPkgRoot, 'package.json')).private, true);
 });
 
 test('payload manifest contract: formatVersion/version/entries/checksums all hold', () => {
-  const manifest: PayloadManifest = JSON.parse(readFileSync(path.join(stagingDir, 'manifest.json'), 'utf-8'));
-  assert.equal(manifest.formatVersion, 1);
-  const distPkg = JSON.parse(readFileSync(path.join(stagingDir, 'package.json'), 'utf-8'));
-  assert.equal(manifest.version, distPkg.version, 'manifest.version must match the dist root package.json');
-  assert.equal(manifest.name, distPkg.name, 'manifest.name must share the source of the dist root package.json');
-  assert.match(manifest.nodeEngines, /^>=/, 'nodeEngines must declare an engines floor');
-
+  const [manifest, distPkg] = [H.readJson<H.PayloadManifest>(path.join(H.stagingDir, 'manifest.json')), H.readJson(path.join(H.stagingDir, 'package.json'))];
+  assert.deepEqual({ formatVersion: manifest.formatVersion, version: manifest.version, name: manifest.name }, { formatVersion: 1, version: distPkg.version, name: distPkg.name });
+  assert.match(manifest.nodeEngines, /^>=/);
   const keys = Object.keys(manifest.entries).sort();
-  assert.deepEqual(Object.keys(manifest.entryChecksums).sort(), keys, 'entryChecksums keys must match entries keys');
+  assert.deepEqual(Object.keys(manifest.entryChecksums).sort(), keys);
   for (const [key, rel] of Object.entries(manifest.entries)) {
     if (rel.startsWith('node_modules/@helmx/')) {
-      // The nine runtime entries point at the consumer-side npm install layout; their checksums pin
-      // the exact bytes packed inside the corresponding archive (npm materializes file: tarballs
-      // verbatim, so post-install checkLayout verifies the installed tree against these bytes).
       const rest = rel.replace(/^node_modules\/@helmx\//, '');
       const slash = rest.indexOf('/');
-      const dir = rest.slice(0, slash);
-      const member = `package/${rest.slice(slash + 1)}`;
-      const bytes = tarMemberBytes(path.join(stagingDir, `${dir}.tgz`), member);
-      assert.equal(sha256OfBuffer(bytes), manifest.entryChecksums[key], `entries.${key} must checksum the bytes packed in ${dir}.tgz#${member}`);
+      assert.equal(H.sha256(H.tarMemberBytes(path.join(H.stagingDir, `${rest.slice(0, slash)}.tgz`), `package/${rest.slice(slash + 1)}`)), manifest.entryChecksums[key], `entries.${key} mismatch`);
     } else {
-      const abs = path.join(stagingDir, rel);
-      assert.ok(existsSync(abs), `the file pointed to by entries.${key} does not exist: ${rel}`);
-      assert.equal(sha256Of(abs), manifest.entryChecksums[key], `entries.${key} checksum mismatch`);
+      const abs = path.join(H.stagingDir, rel);
+      assert.ok(existsSync(abs), `missing entry ${key}: ${rel}`);
+      assert.equal(H.sha256(abs), manifest.entryChecksums[key], `entries.${key} checksum mismatch`);
     }
   }
-  assert.deepEqual(
-    keys,
-    [
-      'cli', 'cliPackageJson', 'envFabric', 'envFabricArchive', 'envFabricPackageJson', 'envIo', 'envIoArchive', 'envIoPackageJson',
-      'hub', 'hubArchive', 'hubHttp', 'hubHttpArchive', 'hubHttpPackageJson', 'hubPackageJson',
-      'kernel', 'kernelArchive', 'kernelPackageJson', 'launcher',
-      'platform', 'platformArchive', 'platformPackageJson',
-      'pluginBuild', 'pluginBuildArchive', 'pluginBuildPackageJson',
-      'plugins', 'pluginsArchive', 'pluginsPackageJson', 'protocol',
-      'changelog', 'protocolArchive', 'protocolPackageJson', 'rootPackageJson', 'updateHandoff', 'webIndex',
-    ].sort(),
-  );
+  assert.deepEqual(keys, EXPECTED_MANIFEST_KEYS);
 });
 
 test('payload layout: nine tgz-only archives mirror the repo dist trees, assets packed, cli/web at root, no node_modules', () => {
-  // tgz-only contract: the payload root carries each @helmx runtime package exactly once, as an
-  // archive; the pre-change unpacked duplicate directories must not exist.
-  const ARCHIVED_PKGS = ['hub', 'hub-http', 'kernel', 'platform', 'plugins', 'plugin-build', 'envfabric', 'env-io', 'protocol'];
-  for (const dir of ARCHIVED_PKGS) {
-    assert.ok(existsSync(path.join(stagingDir, `${dir}.tgz`)), `the payload root must ship ${dir}.tgz`);
-    assert.ok(!existsSync(path.join(stagingDir, dir)), `the payload root must NOT carry the unpacked ${dir}/ directory (tgz-only layout)`);
-  }
-  assert.equal(existsSync(path.join(stagingDir, 'ui')), false, 'ui source must not be shipped in server payload');
-  assert.equal(existsSync(path.join(stagingDir, 'ui.tgz')), false, 'ui.tgz must not be shipped in server payload');
-  assert.equal(existsSync(path.join(stagingDir, 'plugin-client')), false, 'plugin-client source must not be shipped in server payload');
-  assert.equal(existsSync(path.join(stagingDir, 'plugin-client.tgz')), false, 'plugin-client.tgz must not be shipped in server payload');
-
-  // Every archive is a complete runtime package: manifest at the package root plus every runtime
-  // dist file mirrored as a package/dist member, excluding build-only/redundant `.js.map`, `.d.ts`,
-  // `.d.ts.map`, and `.gz` files.
-  for (const dir of ARCHIVED_PKGS) {
-    const memberList = tgzMembers(path.join(stagingDir, `${dir}.tgz`));
+  for (const dir of H.ARCHIVED_PKGS) {
+    assert.ok(existsSync(path.join(H.stagingDir, `${dir}.tgz`)), `missing ${dir}.tgz`);
+    assert.ok(!existsSync(path.join(H.stagingDir, dir)), `must not carry unpacked ${dir}/`);
+    const memberList = H.tgzMembers(path.join(H.stagingDir, `${dir}.tgz`));
     const members = new Set(memberList);
-    assert.ok(members.has('package/package.json'), `${dir}.tgz must carry package/package.json (first members: ${memberList.slice(0, 4).join(' | ')})`);
-    for (const member of memberList) {
-      assert.ok(!isExcludedRuntimeDistFile(member), `${dir}.tgz must not pack excluded artifact: ${member}`);
-    }
-    for (const rel of walkFiles(path.join(repoRoot, 'packages', dir, 'dist'))) {
-      if (isExcludedRuntimeDistFile(rel)) continue;
-      if (dir === 'plugins' && /^[^/]+\/client\//.test(rel)) continue;
-      assert.ok(members.has(`package/dist/${rel}`), `${dir}.tgz is missing dist file: ${rel}`);
+    assert.ok(members.has('package/package.json'), `${dir}.tgz missing package/package.json`);
+    for (const member of memberList) assert.ok(!H.isExcludedRuntimeDistFile(member), `${dir}.tgz packed excluded: ${member}`);
+    for (const rel of H.walkFiles(path.join(H.repoRoot, 'packages', dir, 'dist'))) {
+      if (H.isExcludedRuntimeDistFile(rel) || (dir === 'plugins' && /^[^/]+\/client\//.test(rel))) continue;
+      assert.ok(members.has(`package/dist/${rel}`), `${dir}.tgz missing dist file: ${rel}`);
     }
   }
-  assert.ok(
-    tgzMembers(path.join(stagingDir, 'hub.tgz')).includes('package/dist/main.js'),
-    'hub.tgz must carry the hub composition-root entry dist/main.js',
-  );
-  assert.ok(
-    tgzMembers(path.join(stagingDir, 'hub-http.tgz')).includes('package/dist/hub.js'),
-    'hub-http.tgz must carry the Web Standard HTTP handler dist/hub.js',
-  );
+  for (const banned of ['ui', 'ui.tgz', 'plugin-client', 'plugin-client.tgz']) assert.equal(existsSync(path.join(H.stagingDir, banned)), false);
+  assert.ok(H.tgzMembers(path.join(H.stagingDir, 'hub.tgz')).includes('package/dist/main.js'));
+  assert.ok(H.tgzMembers(path.join(H.stagingDir, 'hub-http.tgz')).includes('package/dist/hub.js'));
 
-  // Built-in plugin runtime assets (`skill/`, `assets/`, and prebuilt `dist-client/`) live inside
-  // plugins.tgz; raw `client/` TSX sources are excluded because prebuilt `dist-client/` is mandatory.
-  const pluginsMemberList = tgzMembers(path.join(stagingDir, 'plugins.tgz'));
+  const pluginsMemberList = H.tgzMembers(path.join(H.stagingDir, 'plugins.tgz'));
   const pluginsMembers = new Set(pluginsMemberList);
-  for (const rel of expectedAssetDirs()) {
-    assert.ok(
-      existsSync(path.join(repoRoot, 'packages/plugins/src', rel)),
-      `unexpected asset source missing: ${rel}`,
-    );
-    // Member presence of the directory prefix: walk the actual src files and require each one packed.
-    for (const file of walkFiles(path.join(repoRoot, 'packages/plugins/src', rel))) {
-      assert.ok(pluginsMembers.has(`package/dist/${rel}/${file}`), `plugins.tgz must pack built-in plugin asset: ${rel}/${file}`);
+  for (const rel of H.expectedPluginSubdirs(['skill', 'assets'])) {
+    assert.ok(existsSync(path.join(H.repoRoot, 'packages/plugins/src', rel)));
+    for (const file of H.walkFiles(path.join(H.repoRoot, 'packages/plugins/src', rel))) {
+      assert.ok(pluginsMembers.has(`package/dist/${rel}/${file}`), `plugins.tgz missing asset: ${rel}/${file}`);
     }
   }
-  const clientPlugins = expectedClientPluginNames();
-  assert.ok(clientPlugins.length >= 9, `unexpected built-in plugin client directory count: ${clientPlugins.length}`);
+  const clientPlugins = H.expectedPluginSubdirs(['client']);
+  assert.ok(clientPlugins.length >= 9, `unexpected client plugin count: ${clientPlugins.length}`);
   for (const pluginName of clientPlugins) {
-    assert.ok(
-      pluginsMembers.has(`package/dist/${pluginName}/dist-client/manifest.json`),
-      `plugins.tgz must pack the prebuilt dist-client manifest for ${pluginName}`,
-    );
-    assert.ok(
-      !pluginsMemberList.some((m) => m.startsWith(`package/dist/${pluginName}/client/`)),
-      `plugins.tgz must not pack raw client TSX sources for ${pluginName}`,
-    );
+    assert.ok(pluginsMembers.has(`package/dist/${pluginName}/dist-client/manifest.json`), `missing dist-client manifest for ${pluginName}`);
+    assert.ok(!pluginsMemberList.some((m) => m.startsWith(`package/dist/${pluginName}/client/`)), `raw client TSX leaked for ${pluginName}`);
   }
 
-  // cli (single self-contained bundle only, no loose tsc outputs) and web dist sit at the payload root.
-  assert.deepEqual(
-    walkFiles(path.join(stagingDir, 'cli/dist')),
-    ['index.js'],
-    'payload cli/dist must ship only the self-contained index.js bundle',
-  );
-  assertMirrored(path.join(repoRoot, 'packages/web/dist'), path.join(stagingDir, 'web/dist'));
-  assert.ok(existsSync(path.join(stagingDir, 'web/dist/index.html')), 'web dist is missing index.html');
-  const webAssets = readdirSync(path.join(stagingDir, 'web/dist/assets'));
-  assert.ok(webAssets.some((f) => /^vendor-milkdown-.*\.js$/.test(f)), `web dist assets must bundle vendor-milkdown chunk: ${webAssets.join(', ')}`);
-  assert.ok(webAssets.some((f) => /^vendor-markdown-.*\.js$/.test(f)), `web dist assets must bundle vendor-markdown chunk: ${webAssets.join(', ')}`);
-
-  // stale-layout guard (mirrors build.mjs): after the package split, the kernel archive must never
-  // carry product composition-root or built-in-plugin remnants.
+  assert.deepEqual(H.walkFiles(path.join(H.stagingDir, 'cli/dist')), ['index.js']);
+  for (const rel of H.walkFiles(path.join(H.repoRoot, 'packages/web/dist'))) assert.ok(existsSync(path.join(H.stagingDir, 'web/dist', rel)));
+  assert.ok(existsSync(path.join(H.stagingDir, 'web/dist/index.html')));
+  const webAssets = readdirSync(path.join(H.stagingDir, 'web/dist/assets'));
+  assert.ok(webAssets.some((f) => /^vendor-milkdown-.*\.js$/.test(f)));
+  assert.ok(webAssets.some((f) => /^vendor-markdown-.*\.js$/.test(f)));
   for (const stale of ['package/dist/main.js', 'package/dist/app.js', 'package/dist/builtin-plugins']) {
-    assert.ok(!tgzMembers(path.join(stagingDir, 'kernel.tgz')).includes(stale), `stale artifact detected in kernel.tgz: ${stale} (kernel build was not cleaned)`);
+    assert.ok(!H.tgzMembers(path.join(H.stagingDir, 'kernel.tgz')).includes(stale), `stale in kernel.tgz: ${stale}`);
   }
-
-  // honesty: the assembly directory never carries node_modules (the dependency-completion contract is
-  // consumer-side npm install).
-  const stagedFiles = walkFiles(stagingDir);
-  assert.ok(
-    stagedFiles.every((rel) => !rel.split('/').includes('node_modules')),
-    'the payload assembly directory must not contain node_modules',
-  );
+  assert.ok(H.walkFiles(H.stagingDir).every((rel) => !rel.split('/').includes('node_modules')));
 });
 
-test('start.mjs check: uninstalled payload exits with code 3 before checksum verification, listing the completion step', () => {
-  // beside the payload dist inside the repository workspace node_modules/@helmx/* does not exist
-  // (the archives install only consumer-side), so check must honestly exit 3 from the install-state
-  // gate — BEFORE any checksum verification (an uninstalled payload is not a corrupt payload);
-  // strip NODE_PATH so the verdict is immune to the host environment.
-  const env = { ...process.env };
-  delete env.NODE_PATH;
-  const res = spawnSync(process.execPath, [path.join(stagingDir, 'start.mjs'), 'check'], {
-    cwd: repoRoot,
-    env,
-    encoding: 'utf8',
-    timeout: 50_000,
-  });
-  assert.equal(res.status, 3, `expected exit code 3 (dependencies not installed), got ${res.status}\nstdout: ${res.stdout}\nstderr: ${res.stderr}`);
-  assert.match(res.stderr, /runtime packages not installed yet/, 'must explicitly report the uninstalled state');
-  assert.match(res.stderr, /npm install/, 'must point to npm install to complete dependencies');
-  assert.doesNotMatch(res.stdout, /layout validated/, 'checksum verification must not run before the install-state gate');
+test.each([
+  ['check: uninstalled payload exits 3 before checksum verification', ['check'], 3, [/runtime packages not installed yet/, /npm install/], [/layout validated/]],
+  ['start: refuses launch when dependencies are missing', ['start'], 3, [], [/Helmx Hub:/]],
+  ['without arguments: usage error exits 1', [], 1, [/Usage: node start\.mjs/], []],
+] as const)('start.mjs %s', (_label, args, expectedCode, stderrMatches, stdoutForbids) => {
+  const res = H.spawnNode([path.join(H.stagingDir, 'start.mjs'), ...args], { cwd: H.repoRoot, env: H.envWithoutNodePath() });
+  assert.equal(res.status, expectedCode, `expected exit ${expectedCode}, got ${res.status}\nstdout: ${res.stdout}\nstderr: ${res.stderr}`);
+  for (const re of stderrMatches) assert.match(res.stderr, re);
+  for (const re of stdoutForbids) assert.doesNotMatch(res.stdout, re);
 });
 
-test('start.mjs check: tampered checksum or manifest path escape exits explicitly with code 1', () => {
-  const broken = mkdtempOutsideRepo('helmx-payload-broken-');
-  cpSync(stagingDir, broken, { recursive: true });
-  try {
-    // Materialize the archives under node_modules exactly like a consumer-side npm install (the
-    // checksum verification only runs past the install-state gate).
-    for (const dir of ['hub', 'hub-http', 'kernel', 'platform', 'plugins', 'plugin-build', 'envfabric', 'env-io', 'protocol']) {
-      const dest = path.join(broken, 'node_modules', '@helmx', dir);
-      mkdirSync(dest, { recursive: true });
-      runCommand('tar', ['-xzf', path.join(broken, `${dir}.tgz`), '-C', dest, '--strip-components=1'], broken, 30_000);
-    }
-    const env = { ...process.env };
-    delete env.NODE_PATH;
+test('start.mjs check: tampered checksum or manifest path escape exits explicitly with code 1', async () => {
+  await H.withTempOutsideRepo('helmx-payload-broken-', (broken) => {
+    cpSync(H.stagingDir, broken, { recursive: true });
+    for (const dir of H.ARCHIVED_PKGS) H.extractTar(path.join(broken, `${dir}.tgz`), path.join(broken, 'node_modules', '@helmx', dir), broken);
+    const env = H.envWithoutNodePath();
     const manifestPath = path.join(broken, 'manifest.json');
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'));
-    manifest.entryChecksums.kernel = '0'.repeat(64);
-    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-    const res = spawnSync(process.execPath, [path.join(broken, 'start.mjs'), 'check'], {
-      cwd: broken, env, encoding: 'utf8', timeout: 50_000,
-    });
-    assert.equal(res.status, 1, `expected exit code 1 (broken layout), got ${res.status}\nstderr: ${res.stderr}`);
-    assert.match(res.stderr, /checksum mismatch/);
-
-    // path contract: absolute paths / .. escapes must be rejected (strict validation includes paths,
-    // guarding against manifest injection).
-    const evil = JSON.parse(readFileSync(manifestPath, 'utf-8'));
-    evil.entryChecksums.kernel = manifest.entryChecksums.kernel;
-    evil.entries.kernel = '../../../etc/passwd';
-    writeFileSync(manifestPath, `${JSON.stringify(evil, null, 2)}\n`);
-    const res2 = spawnSync(process.execPath, [path.join(broken, 'start.mjs'), 'check'], {
-      cwd: broken, env, encoding: 'utf8', timeout: 50_000,
-    });
-    assert.equal(res2.status, 1, `expected exit code 1 (path escape), got ${res2.status}\nstderr: ${res2.stderr}`);
-    assert.match(res2.stderr, /path check failed/);
-  } finally {
-    rmSync(broken, { recursive: true, force: true });
-  }
-});
-
-test('start.mjs start: refuses to launch the hub when dependencies are missing (no Helmx Hub output)', () => {
-  const env = { ...process.env };
-  delete env.NODE_PATH;
-  const res = spawnSync(process.execPath, [path.join(stagingDir, 'start.mjs'), 'start'], {
-    cwd: repoRoot,
-    env,
-    encoding: 'utf8',
-    timeout: 50_000,
+    const manifest = H.readJson<H.PayloadManifest>(manifestPath);
+    const originalChecksum = manifest.entryChecksums.kernel!;
+    for (const [checksum, entryPath, expectedStderr] of [
+      ['0'.repeat(64), manifest.entries.kernel!, /checksum mismatch/],
+      [originalChecksum, '../../../etc/passwd', /path check failed/],
+    ] as const) {
+      manifest.entryChecksums.kernel = checksum;
+      manifest.entries.kernel = entryPath;
+      writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+      const res = H.spawnNode([path.join(broken, 'start.mjs'), 'check'], { cwd: broken, env });
+      assert.equal(res.status, 1, `expected exit 1, got ${res.status}\nstderr: ${res.stderr}`);
+      assert.match(res.stderr, expectedStderr);
+    }
   });
-  assert.equal(res.status, 3, `expected exit code 3 (refusing to start), got ${res.status}\nstderr: ${res.stderr}`);
-  assert.doesNotMatch(res.stdout, /Helmx Hub:/, 'kernel startup output must not appear while dependencies are missing');
 });
 
-test('start.mjs without arguments: usage error exits with code 1', () => {
-  const res = spawnSync(process.execPath, [path.join(stagingDir, 'start.mjs')], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    timeout: 20_000,
-  });
-  assert.equal(res.status, 1);
-  assert.match(res.stderr, /Usage: node start\.mjs/);
-});
-
-// ---------------------------------------------------------------------------
-// Stable CLI artifact (dist-cli): the zero-dependency single-file bundle of the complete helmx CLI.
-// ---------------------------------------------------------------------------
+// Stable CLI (dist-cli) and Node daemon (dist-node) publishable artifacts
 
 test('cli artifact assembly contract: dist-cli is a zero-dependency publish package with a shebang single-file bundle', () => {
-  const pkg = JSON.parse(readFileSync(path.join(cliStagingDir, 'package.json'), 'utf-8'));
-  assert.equal(pkg.name, cliPackageName);
-  const payloadPkg = JSON.parse(readFileSync(path.join(payloadPkgRoot, 'package.json'), 'utf-8'));
-  assert.equal(pkg.version, payloadPkg.version, 'cli artifact version shares the payload single source');
-  assert.deepEqual(pkg.dependencies ?? {}, {}, 'the cli artifact must declare zero dependencies (one-step npm install -g)');
-  assert.equal(pkg.type, 'module');
-  const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf-8'));
-  assert.equal(pkg.engines.node, rootPkg.engines?.node ?? '>=24.12.0');
-  // the bin name is single-sourced from the CLI workspace package (exactly one entry: helmx)
-  const cliPkg = JSON.parse(readFileSync(path.join(repoRoot, 'packages/cli/package.json'), 'utf-8'));
-  assert.deepEqual(Object.keys(cliPkg.bin ?? {}), ['helmx'], 'the workspace CLI package must declare exactly one bin entry: helmx');
-  const bin = pkg.bin;
-  assert.deepEqual(Object.keys(bin), ['helmx'], 'the bin name is single-sourced from the CLI package');
-  const bundle = readFileSync(path.join(cliStagingDir, bin['helmx']), 'utf-8');
-  assert.ok(bundle.startsWith('#!/usr/bin/env node'), 'the bundle must keep the shebang to work as a bin target');
-  // The authoritative zero-dependency gate runs build-side on esbuild's metafile (external @helmx/*
-  // imports fail the assembly): text-scanning the bundle would false-positive on scaffold-template
-  // sample code that legitimately embeds `from '@helmx/...'` inside string literals. Text-level here:
-  // no workspace: specifiers and no literal dynamic imports of workspace packages may remain (a
-  // non-inlined lazy import would crash at global-install time where no @helmx/* package exists).
-  assert.ok(!/workspace:/.test(bundle), 'the bundle must not carry workspace: specifiers');
-  for (const match of bundle.matchAll(/import\(\s*['"](@helmx\/[^'"]+)['"]/g)) {
-    assert.fail(`the bundle must not carry a literal dynamic import of an unpackaged workspace package: ${match[1]}`);
-  }
-  assert.deepEqual(pkg.files.slice().sort(), ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'index.js']);
-  for (const file of pkg.files) {
-    assert.ok(existsSync(path.join(cliStagingDir, file)), `files whitelist entry missing on disk: ${file}`);
-  }
-  // one esbuild output, two consumers: the Hub payload's cli entry must be the exact same bundle
-  // bytes as the publish artifact (both artifacts run one identical helmx CLI).
-  const payloadCliEntry = path.join(stagingDir, 'cli', 'dist', 'index.js');
-  assert.ok(existsSync(payloadCliEntry), 'the payload must ship cli/dist/index.js');
-  assert.equal(sha256Of(payloadCliEntry), sha256Of(path.join(cliStagingDir, 'index.js')), 'payload cli/dist/index.js must be the same bundle as dist-cli/index.js');
+  const pkg = H.assertSingleFileArtifactPkg(H.cliStagingDir, H.cliPackageName, 'index.js', ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'index.js']);
+  const cliPkg = H.readJson(path.join(H.repoRoot, 'packages/cli/package.json'));
+  assert.deepEqual(pkg.dependencies ?? {}, {});
+  assert.deepEqual(Object.keys(cliPkg.bin ?? {}), ['helmx']);
+  assert.deepEqual(Object.keys(pkg.bin), ['helmx']);
+  const payloadCliEntry = path.join(H.stagingDir, 'cli', 'dist', 'index.js');
+  assert.ok(existsSync(payloadCliEntry));
+  assert.equal(H.sha256(payloadCliEntry), H.sha256(path.join(H.cliStagingDir, 'index.js')));
 });
 
-test('cli bundle: help and honest error paths run for real from the single file', () => {
-  const dataDir = mkdtempOutsideRepo('helmx-cli-bundle-');
-  try {
-    // isolated data dir + dead endpoint: help must never fail on Hub/credential issues (core help
-    // prints with a separate diagnostic line), and exit 0.
-    const help = spawnSync(process.execPath, [path.join(cliStagingDir, 'index.js'), '--help'], {
-      cwd: dataDir,
-      encoding: 'utf8',
-      timeout: 50_000,
-      env: { ...process.env, HELMX_DATA_DIR: dataDir, HELMX_HUB_URL: 'http://127.0.0.1:1' },
+test('cli bundle: help and honest error paths run for real from the single file', async () => {
+  await H.withTempOutsideRepo('helmx-cli-bundle-', (dataDir) => {
+    const runCli = (...args: string[]) => H.spawnNode([path.join(H.cliStagingDir, 'index.js'), ...args], {
+      cwd: dataDir, env: { ...process.env, HELMX_DATA_DIR: dataDir, HELMX_HUB_URL: 'http://127.0.0.1:1' },
     });
-    assert.equal(help.status, 0, `helmx --help expected exit 0, got ${help.status}\nstdout: ${help.stdout}\nstderr: ${help.stderr}`);
-    assert.match(help.stdout, /Usage: helmx <command>/, 'core help must print the usage header');
-
-    // a guaranteed-dead endpoint (port 1 on loopback never listens) must surface an explicit error
-    // envelope, never a fabricated response: --json puts the envelope on stderr with a non-zero exit.
-    const status = spawnSync(process.execPath, [path.join(cliStagingDir, 'index.js'), 'status', '--json'], {
-      cwd: dataDir,
-      encoding: 'utf8',
-      timeout: 50_000,
-      env: { ...process.env, HELMX_DATA_DIR: dataDir, HELMX_HUB_URL: 'http://127.0.0.1:1' },
-    });
-    assert.notEqual(status.status, 0, 'status against a dead endpoint must not exit 0');
-    assert.match(status.stderr, /"error"/, 'the --json failure envelope must land on stderr');
-
-    // offline SDK type snapshot must work directly from the single-file zero-dep bundle without node_modules.
+    const help = runCli('--help');
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /Usage: helmx <command>/);
+    const status = runCli('status', '--json');
+    assert.notEqual(status.status, 0);
+    assert.match(status.stderr, /"error"/);
     const pluginDir = path.join(dataDir, 'offline-plugin');
     mkdirSync(pluginDir, { recursive: true });
-    const typesRes = spawnSync(process.execPath, [path.join(cliStagingDir, 'index.js'), 'plugins', 'types', pluginDir, '--json'], {
-      cwd: dataDir,
-      encoding: 'utf8',
-      timeout: 50_000,
-      env: { ...process.env, HELMX_DATA_DIR: dataDir, HELMX_HUB_URL: 'http://127.0.0.1:1' },
-    });
-    assert.equal(typesRes.status, 0, `bundled plugins types failed:\nstdout: ${typesRes.stdout}\nstderr: ${typesRes.stderr}`);
-    const typesBody = JSON.parse(typesRes.stdout) as { filesWritten: number; typesDir: string };
-    assert.ok(typesBody.filesWritten >= 10, 'bundled plugins types must materialize the embedded SDK declaration snapshot');
-    assert.ok(existsSync(path.join(pluginDir, '.helmx', 'types', 'protocol', 'index.d.ts')));
-    assert.ok(existsSync(path.join(pluginDir, '.helmx', 'types', 'ui', 'index.d.ts')));
-    assert.ok(existsSync(path.join(pluginDir, '.helmx', 'types', 'plugin-client', 'index.d.ts')));
-  } finally {
-    rmSync(dataDir, { recursive: true, force: true });
-  }
+    const typesRes = runCli('plugins', 'types', pluginDir, '--json');
+    assert.equal(typesRes.status, 0, typesRes.stderr);
+    assert.ok((JSON.parse(typesRes.stdout) as { filesWritten: number }).filesWritten >= 10);
+    for (const p of ['protocol', 'ui', 'plugin-client']) assert.ok(existsSync(path.join(pluginDir, '.helmx', 'types', p, 'index.d.ts')));
+  });
 });
 
-test('cli tarball acceptance: npm pack → npm install -g into an isolated prefix → installed bin runs', {
-  timeout: 240_000,
-}, (t) => {
+test('cli tarball acceptance: npm pack → npm install -g into an isolated prefix → installed bin runs', { timeout: 240_000 }, async (t) => {
   if (process.platform === 'win32') t.skip('bin link execution via shebang is verified on POSIX lanes');
-  const outsideRoot = mkdtempOutsideRepo('helmx-cli-tgz-');
-  try {
-    const packDir = path.join(outsideRoot, 'pack');
-    mkdirSync(packDir, { recursive: true });
-    const packRes = runCommand('npm', ['pack', '--json', '--pack-destination', packDir], cliStagingDir, 120_000);
-    const packInfo = JSON.parse(packRes.stdout);
-    assert.equal(packInfo.length, 1, `expected a single tarball: ${packRes.stdout}`);
-    const tgz = path.join(packDir, packInfo[0].filename);
-
-    // Tarball shape: package-root manifest (not a dist-cli/ prefix), no node_modules payload.
-    const members = runCommand('tar', ['-tzf', tgz], outsideRoot, 30_000).stdout.split('\n').filter(Boolean);
-    for (const member of members) {
-      assert.ok(member.startsWith('package/'), `tarball member escapes the package/ prefix: ${member}`);
-    }
-    for (const must of ['package/package.json', 'package/index.js', 'package/LICENSE', 'package/THIRD_PARTY_NOTICES.md']) {
-      assert.ok(members.includes(must), `cli tarball is missing ${must}`);
-    }
-    assert.ok(!members.some((m) => m.includes('node_modules')), 'the cli tarball must not carry node_modules');
-
-    // The one-shot story itself: install -g from the real tarball into an isolated prefix.
-    const prefix = path.join(outsideRoot, 'global-prefix');
-    runCommand('npm', ['install', '-g', tgz, '--prefix', prefix, '--no-audit', '--no-fund'], outsideRoot, 120_000);
-    const binPath = path.join(prefix, 'bin', 'helmx');
-    assert.ok(existsSync(binPath), `npm install -g must create the helmx bin link under ${prefix}/bin`);
-
-    // Zero-dependency proof at the installed location: no node_modules was created beside the package.
-    const installedPkgDir = path.join(prefix, 'lib', 'node_modules', ...cliPackageName.split('/'));
-    assert.ok(existsSync(path.join(installedPkgDir, 'index.js')), 'the installed package must carry the bundled entry');
-    assert.ok(!existsSync(path.join(installedPkgDir, 'node_modules')), 'a zero-dependency package must not grow node_modules on install');
-
-    const dataDir = path.join(outsideRoot, 'data');
-    const res = spawnSync(binPath, ['--help'], {
-      cwd: outsideRoot,
-      encoding: 'utf8',
-      timeout: 50_000,
-      env: { ...process.env, HELMX_DATA_DIR: dataDir, HELMX_HUB_URL: 'http://127.0.0.1:1' },
-    });
-    assert.equal(res.status, 0, `installed helmx --help expected exit 0, got ${res.status}\nstdout: ${res.stdout}\nstderr: ${res.stderr}`);
-    assert.match(res.stdout, /Usage: helmx <command>/, 'the installed bin must run the bundled CLI');
-  } finally {
-    rmSync(outsideRoot, { recursive: true, force: true });
-  }
+  await H.verifyGlobalTarballInstall({
+    tempPrefix: 'helmx-cli-tgz-', srcDir: H.cliStagingDir, pkgName: H.cliPackageName, binName: 'helmx',
+    entryRel: 'index.js', usageRe: /Usage: helmx <command>/, extraEnv: { HELMX_HUB_URL: 'http://127.0.0.1:1' },
+    checkInstalled: (dir) => assert.ok(!existsSync(path.join(dir, 'node_modules')), 'zero-dep CLI must not create node_modules'),
+  });
 });
-
-// ---------------------------------------------------------------------------
-// Node daemon artifact (dist-node): the remote-machine install target with exactly two external
-// exact-version dependencies (`birpc`, `ws`).
-// ---------------------------------------------------------------------------
 
 test('node artifact assembly contract: dist-node is a two-external-dependency publish package with a shebang single-file bundle', () => {
-  const pkg = JSON.parse(readFileSync(path.join(nodeStagingDir, 'package.json'), 'utf-8'));
-  assert.equal(pkg.name, nodePackageName);
-  const payloadPkg = JSON.parse(readFileSync(path.join(payloadPkgRoot, 'package.json'), 'utf-8'));
-  assert.equal(pkg.version, payloadPkg.version, 'node artifact version shares the payload single source');
-  assert.equal(pkg.type, 'module');
-  const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf-8'));
-  assert.equal(pkg.engines.node, rootPkg.engines?.node ?? '>=24.12.0');
-  assert.equal(pkg.license, 'MIT');
-  assert.equal(pkg.repository.url, 'git+https://github.com/team4u/helmx.git');
-  assert.equal(pkg.repository.directory, 'packages/payload');
-  assert.deepEqual(pkg.publishConfig, { access: 'public' }, 'the node artifact publishes public like the payload and cli artifacts');
-  assert.equal(pkg.private, undefined, 'the publish package must not be marked private');
-
-  // the bin name and target are single-sourced from the node workspace package (exactly one entry)
-  const nodePkg = JSON.parse(readFileSync(path.join(repoRoot, 'packages/node/package.json'), 'utf-8'));
-  assert.deepEqual(nodePkg.bin, { 'helmx-node': './dist/cli.js' }, 'the workspace node package must declare exactly one bin entry: helmx-node → ./dist/cli.js');
-  assert.deepEqual(pkg.bin, { 'helmx-node': './dist/cli.js' }, 'the bin shape is single-sourced from the node workspace package');
-
-  // the dual-package self-upgrade contract: dependencies are exactly the two external packages at
-  // the repository's installed versions — pure-JS pi-durable/env/node & chord/context subpaths are
-  // inlined so remote installs never pull LLM SDKs or WASM.
+  const pkg = H.assertSingleFileArtifactPkg(H.nodeStagingDir, H.nodePackageName, 'dist/cli.js', ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/cli.js']);
+  const nodePkg = H.readJson(path.join(H.repoRoot, 'packages/node/package.json'));
+  assert.deepEqual(
+    { license: pkg.license, repoUrl: pkg.repository.url, repoDir: pkg.repository.directory, publishConfig: pkg.publishConfig, private: pkg.private, overrides: pkg.overrides, bin: pkg.bin, srcBin: nodePkg.bin },
+    { license: 'MIT', repoUrl: 'git+https://github.com/team4u/helmx.git', repoDir: 'packages/payload', publishConfig: { access: 'public' }, private: undefined, overrides: undefined, bin: { 'helmx-node': './dist/cli.js' }, srcBin: { 'helmx-node': './dist/cli.js' } },
+  );
   const EXTERNAL_DEPS = ['birpc', 'ws'];
-  assert.deepEqual(Object.keys(pkg.dependencies ?? {}).sort(), [...EXTERNAL_DEPS].sort(), 'the node artifact must declare exactly the two external dependencies');
-  assert.equal(pkg.dependencies?.['@earendil-works/chord'], undefined, '@earendil-works/chord must be inlined, not an external dependency');
-  assert.equal(pkg.dependencies?.['@earendil-works/pi-durable'], undefined, '@earendil-works/pi-durable must be inlined, not an external dependency');
+  assert.deepEqual(Object.keys(pkg.dependencies ?? {}).sort(), EXTERNAL_DEPS);
+  assert.equal(pkg.dependencies?.['@earendil-works/chord'], undefined);
+  assert.equal(pkg.dependencies?.['@earendil-works/pi-durable'], undefined);
   for (const name of EXTERNAL_DEPS) {
     const spec = pkg.dependencies[name];
-    assert.match(spec, /^\d/, `node external dependency ${name} must be an exact version, got ${spec}`);
-    const realPkgJson = JSON.parse(
-      readFileSync(path.join(realpathSync(path.join(repoRoot, 'packages/node/node_modules', name)), 'package.json'), 'utf-8'),
-    );
-    assert.equal(realPkgJson.version, spec, `${name} repository-installed version disagrees with the dist-node contract`);
-  }
-  assert.equal(pkg.overrides, undefined, 'node artifact must not ship inert overrides');
-
-  const bundle = readFileSync(path.join(nodeStagingDir, 'dist/cli.js'), 'utf-8');
-  assert.ok(bundle.startsWith('#!/usr/bin/env node'), 'the bundle must keep the shebang to work as a bin target');
-  // Text-level gates mirroring the cli artifact: no workspace: specifiers and no literal dynamic
-  // imports of workspace packages may remain (the authoritative external-closure gate runs
-  // build-side on esbuild's metafile).
-  assert.ok(!/workspace:/.test(bundle), 'the bundle must not carry workspace: specifiers');
-  for (const match of bundle.matchAll(/import\(\s*['"](@helmx\/[^'"]+)['"]/g)) {
-    assert.fail(`the bundle must not carry a literal dynamic import of an unpackaged workspace package: ${match[1]}`);
-  }
-  assert.deepEqual(pkg.files.slice().sort(), ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/cli.js']);
-  for (const file of pkg.files) {
-    assert.ok(existsSync(path.join(nodeStagingDir, file)), `files whitelist entry missing on disk: ${file}`);
+    assert.match(spec, /^\d/);
+    assert.equal(H.readJson(path.join(realpathSync(path.join(H.repoRoot, 'packages/node/node_modules', name)), 'package.json')).version, spec);
   }
 });
 
 test('node bundle: help, honest error paths, and release delegation run for real from the single file', async () => {
-  const dataDir = mkdtempOutsideRepo('helmx-node-bundle-');
-  try {
-    // 1. Export contract required by cross-release launcher delegation.
-    const mod = await import(pathToFileURL(path.join(nodeStagingDir, 'dist/cli.js')).href) as { runNodeCli?: unknown };
-    assert.equal(typeof mod.runNodeCli, 'function', 'dist-node/dist/cli.js must export runNodeCli for launcher delegation');
+  await H.withTempOutsideRepo('helmx-node-bundle-', async (dataDir) => {
+    const nodeEntry = path.join(H.nodeStagingDir, 'dist/cli.js');
+    assert.equal(typeof ((await import(pathToFileURL(nodeEntry).href)) as { runNodeCli?: unknown }).runNodeCli, 'function');
+    const env = { ...process.env, HELMX_DATA_DIR: dataDir };
+    const runNode = (args: string[], runEnv: NodeJS.ProcessEnv = env) => H.spawnNode([nodeEntry, ...args], { cwd: dataDir, env: runEnv });
 
-    // isolated data dir: help must never touch the network or the Hub and exit 0.
-    const help = spawnSync(process.execPath, [path.join(nodeStagingDir, 'dist/cli.js'), '--help'], {
-      cwd: dataDir,
-      encoding: 'utf8',
-      timeout: 50_000,
-      env: { ...process.env, HELMX_DATA_DIR: dataDir },
-    });
-    assert.equal(help.status, 0, `helmx-node --help expected exit 0, got ${help.status}\nstdout: ${help.stdout}\nstderr: ${help.stderr}`);
-    assert.match(help.stdout, /Usage: helmx-node <command>/, 'core help must print the usage header');
-
-    // an unbound data dir must surface an explicit error envelope, never a fabricated result:
-    // --json puts the envelope on stderr with a non-zero exit.
-    const restart = spawnSync(process.execPath, [path.join(nodeStagingDir, 'dist/cli.js'), 'restart', '--json'], {
-      cwd: dataDir,
-      encoding: 'utf8',
-      timeout: 50_000,
-      env: { ...process.env, HELMX_DATA_DIR: dataDir },
-    });
-    assert.notEqual(restart.status, 0, 'restart without a bound identity must not exit 0');
-    assert.match(restart.stderr, /"error"/, 'the --json failure envelope must land on stderr');
-    assert.match(restart.stderr, /missing_identity/, 'the honest failure code must identify the missing identity binding');
-
-    // Assembled publishable bundle must self-identify as release mode (never source mode).
-    const status = spawnSync(process.execPath, [path.join(nodeStagingDir, 'dist/cli.js'), 'status', '--json'], {
-      cwd: dataDir,
-      encoding: 'utf8',
-      timeout: 50_000,
-      env: { ...process.env, HELMX_DATA_DIR: dataDir },
-    });
-    assert.equal(status.status, 0, `helmx-node status expected exit 0, got ${status.status}\nstderr: ${status.stderr}`);
+    const help = runNode(['--help']);
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /Usage: helmx-node <command>/);
+    const restart = runNode(['restart', '--json']);
+    assert.notEqual(restart.status, 0);
+    assert.match(restart.stderr, /"error"/);
+    assert.match(restart.stderr, /missing_identity/);
+    const status = runNode(['status', '--json']);
+    assert.equal(status.status, 0, status.stderr);
     const statusJson = JSON.parse(status.stdout) as { installMode?: string; version?: string };
-    assert.equal(statusJson.installMode, 'release', 'assembled npm release bundle must detect installMode=release');
+    assert.equal(statusJson.installMode, 'release');
     assert.match(statusJson.version ?? '', /^\d+\.\d+\.\d+/);
 
-    // 2. Real offline subprocess delegation: global bundle delegates CLI commands to staged release in current.json.
-    const launcherPkg = JSON.parse(readFileSync(path.join(nodeStagingDir, 'package.json'), 'utf8')) as { version: string };
+    // Offline subprocess delegation to staged release in current.json
+    const launcherPkg = H.readJson<{ version: string }>(path.join(H.nodeStagingDir, 'package.json'));
     const stagedRoot = path.join(dataDir, 'releases', '0.99.0', 'cand-1');
     const stagedPkgDir = path.join(stagedRoot, 'node_modules', '@helmx', 'node');
     mkdirSync(path.join(stagedPkgDir, 'dist'), { recursive: true });
-    for (const dep of ['birpc', 'ws']) {
-      cpSync(
-        realpathSync(path.join(repoRoot, 'packages/node/node_modules', dep)),
-        path.join(stagedRoot, 'node_modules', dep),
-        { recursive: true },
-      );
-    }
-    cpSync(path.join(nodeStagingDir, 'dist/cli.js'), path.join(stagedPkgDir, 'dist/cli.js'));
-    writeFileSync(
-      path.join(stagedPkgDir, 'package.json'),
-      JSON.stringify({ name: '@helmx/node', version: '0.99.0', type: 'module', bin: { 'helmx-node': './dist/cli.js' } }),
-      'utf8',
-    );
+    for (const dep of ['birpc', 'ws']) cpSync(realpathSync(path.join(H.repoRoot, 'packages/node/node_modules', dep)), path.join(stagedRoot, 'node_modules', dep), { recursive: true });
     const stagedEntry = path.join(stagedPkgDir, 'dist/cli.js');
-    writeFileSync(
-      path.join(dataDir, 'current.json'),
-      JSON.stringify({ version: '0.99.0', updatedAt: new Date().toISOString(), entries: { entryPath: stagedEntry } }),
-      'utf8',
-    );
-    // The launcher never delegates inside controlled daemon children; drop markers inherited from a
-    // helmx-managed shell so this global-launcher case is deterministic wherever the suite runs.
-    const launcherEnv: NodeJS.ProcessEnv = { ...process.env, HELMX_DATA_DIR: dataDir };
+    cpSync(nodeEntry, stagedEntry);
+    writeFileSync(path.join(stagedPkgDir, 'package.json'), JSON.stringify({ name: '@helmx/node', version: '0.99.0', type: 'module', bin: { 'helmx-node': './dist/cli.js' } }), 'utf8');
+    writeFileSync(path.join(dataDir, 'current.json'), JSON.stringify({ version: '0.99.0', updatedAt: new Date().toISOString(), entries: { entryPath: stagedEntry } }), 'utf8');
+    const launcherEnv: NodeJS.ProcessEnv = { ...env };
     delete launcherEnv['HELMX_NODE_INSTANCE_ID'];
     delete launcherEnv['HELMX_NODE_CONTROL_ENDPOINT'];
-    const delegated = spawnSync(process.execPath, [path.join(nodeStagingDir, 'dist/cli.js'), 'status', '--json'], {
-      cwd: dataDir,
-      encoding: 'utf8',
-      timeout: 50_000,
-      env: launcherEnv,
-    });
-    assert.equal(delegated.status, 0, `delegated status failed: ${delegated.stderr}`);
-    const delegatedJson = JSON.parse(delegated.stdout) as { version?: string; launcherVersion?: string; launcherWarning?: string };
-    assert.equal(delegatedJson.version, '0.99.0', 'delegated status must report staged release package version');
-    assert.equal(delegatedJson.launcherVersion, launcherPkg.version, 'delegated status must preserve launcherVersion in memory');
-    assert.equal(delegatedJson.launcherWarning, undefined, 'delegated status with older launcher must not warn');
-  } finally {
-    rmSync(dataDir, { recursive: true, force: true });
-  }
+    const delegated = runNode(['status', '--json'], launcherEnv);
+    assert.equal(delegated.status, 0, delegated.stderr);
+    const dj = JSON.parse(delegated.stdout) as { version?: string; launcherVersion?: string; launcherWarning?: string };
+    assert.deepEqual({ version: dj.version, launcherVersion: dj.launcherVersion, launcherWarning: dj.launcherWarning }, { version: '0.99.0', launcherVersion: launcherPkg.version, launcherWarning: undefined });
+  });
 });
 
-test('node tarball acceptance: npm pack → npm install -g into an isolated prefix → installed bin runs with its two dependencies', {
-  timeout: 240_000,
-}, (t) => {
-  if (process.env.PAYLOAD_NPM_SMOKE !== '1') {
-    t.skip('the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1 (the two external dependencies download from the registry)');
-  }
-  if (process.platform === 'win32') {
-    t.skip('bin link execution via shebang is verified on POSIX lanes');
-  }
-  const outsideRoot = mkdtempOutsideRepo('helmx-node-tgz-');
-  try {
-    const packDir = path.join(outsideRoot, 'pack');
-    mkdirSync(packDir, { recursive: true });
-    const packRes = runCommand('npm', ['pack', '--json', '--pack-destination', packDir], nodeStagingDir, 120_000);
-    const packInfo = JSON.parse(packRes.stdout);
-    assert.equal(packInfo.length, 1, `expected a single tarball: ${packRes.stdout}`);
-    const tgz = path.join(packDir, packInfo[0].filename);
-
-    // Tarball shape: package-root manifest (not a dist-node/ prefix), no node_modules payload.
-    const members = runCommand('tar', ['-tzf', tgz], outsideRoot, 30_000).stdout.split('\n').filter(Boolean);
-    for (const member of members) {
-      assert.ok(member.startsWith('package/'), `tarball member escapes the package/ prefix: ${member}`);
-    }
-    for (const must of ['package/package.json', 'package/dist/cli.js', 'package/LICENSE', 'package/THIRD_PARTY_NOTICES.md']) {
-      assert.ok(members.includes(must), `node tarball is missing ${must}`);
-    }
-    assert.ok(!members.some((m) => m.includes('node_modules')), 'the node tarball must not carry node_modules');
-
-    // The one-shot story itself: install -g from the real tarball into an isolated prefix (the two
-    // external dependencies resolve and download from the registry).
-    const prefix = path.join(outsideRoot, 'global-prefix');
-    runCommand('npm', ['install', '-g', tgz, '--prefix', prefix, '--no-audit', '--no-fund'], outsideRoot, 180_000);
-    const binPath = path.join(prefix, 'bin', 'helmx-node');
-    assert.ok(existsSync(binPath), `npm install -g must create the helmx-node bin link under ${prefix}/bin`);
-
-    // Dependency resolution proof at the installed location: the two external packages landed
-    // beside the bundle and resolved to the exact pinned versions (transitive dependencies of
-    // those packages are npm's business, not this artifact's contract).
-    const installedPkgDir = path.join(prefix, 'lib', 'node_modules', ...nodePackageName.split('/'));
-    assert.ok(existsSync(path.join(installedPkgDir, 'dist/cli.js')), 'the installed package must carry the bundled entry');
-    const distPkg = JSON.parse(readFileSync(path.join(nodeStagingDir, 'package.json'), 'utf-8'));
-    for (const [name, spec] of Object.entries<string>(distPkg.dependencies)) {
-      const installedJson = JSON.parse(readFileSync(path.join(installedPkgDir, 'node_modules', name, 'package.json'), 'utf-8'));
-      assert.equal(installedJson.version, spec, `installed ${name} must match the exact pin ${spec}`);
-    }
-
-    const dataDir = path.join(outsideRoot, 'data');
-    const res = spawnSync(binPath, ['--help'], {
-      cwd: outsideRoot,
-      encoding: 'utf8',
-      timeout: 50_000,
-      env: { ...process.env, HELMX_DATA_DIR: dataDir },
-    });
-    assert.equal(res.status, 0, `installed helmx-node --help expected exit 0, got ${res.status}\nstdout: ${res.stdout}\nstderr: ${res.stderr}`);
-    assert.match(res.stdout, /Usage: helmx-node <command>/, 'the installed bin must run the bundled daemon CLI');
-  } finally {
-    rmSync(outsideRoot, { recursive: true, force: true });
-  }
+test('node tarball acceptance: npm pack → npm install -g into an isolated prefix → installed bin runs with its two dependencies', { timeout: 240_000 }, async (t) => {
+  if (process.env.PAYLOAD_NPM_SMOKE !== '1') t.skip('the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1');
+  if (process.platform === 'win32') t.skip('bin link execution via shebang is verified on POSIX lanes');
+  const distPkg = H.readJson(path.join(H.nodeStagingDir, 'package.json'));
+  await H.verifyGlobalTarballInstall({
+    tempPrefix: 'helmx-node-tgz-', srcDir: H.nodeStagingDir, pkgName: H.nodePackageName, binName: 'helmx-node',
+    entryRel: 'dist/cli.js', usageRe: /Usage: helmx-node <command>/, installTimeout: 180_000,
+    checkInstalled: (dir) => {
+      for (const [name, spec] of Object.entries<string>(distPkg.dependencies)) {
+        assert.equal(H.readJson(path.join(dir, 'node_modules', name, 'package.json')).version, spec);
+      }
+    },
+  });
 });
 
-/**
- * Positive-path end-to-end (real install and launch, no fixture-grade substitutes):
- * npm pack dist → safe unpack outside the repository → npm install --omit=dev --ignore-scripts →
- * check passes (dependency resolution + node:sqlite + a real esbuild transform) → start really launches
- * the Hub, HTTP-probes /api/auth/status, and exits cleanly on SIGTERM.
- */
-test('end-to-end: npm pack → isolated npm install → check → start really launches the Hub (outside the repository)', {
-  timeout: 240_000,
-}, async (t) => {
-  if (process.env.PAYLOAD_NPM_SMOKE !== '1') {
-    t.skip('the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1');
-  }
-  const outsideRoot = mkdtempOutsideRepo('helmx-payload-e2e-');
-  const packDir = path.join(outsideRoot, 'pack');
-  let extractDir = path.join(outsideRoot, 'extracted');
-  try {
-    mkdirSyncRecursive(packDir);
-    mkdirSyncRecursive(extractDir);
+test('end-to-end: npm pack → isolated npm install → check → start really launches the Hub (outside the repository)', { timeout: 240_000 }, async (t) => {
+  if (process.env.PAYLOAD_NPM_SMOKE !== '1') t.skip('the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1');
+  await H.withTempOutsideRepo('helmx-payload-e2e-', async (outsideRoot) => {
+    const tgz = H.packArtifact(H.stagingDir, path.join(outsideRoot, 'pack'));
+    H.assertTarballLayout(
+      tgz, outsideRoot,
+      ['package/manifest.json', 'package/start.mjs', 'package/package.json', 'package/cli/dist/index.js', 'package/web/dist/index.html', ...H.ARCHIVED_PKGS.map((p) => `package/${p}.tgz`)],
+      { checkNoDotDot: true, minMembers: 10 },
+    );
 
-    // 1. npm pack (executed inside dist; --pack-destination keeps the dist directory clean).
-    const packRes = runCommand('npm', ['pack', '--json', '--pack-destination', packDir], stagingDir, 120_000);
-    const packInfo = JSON.parse(packRes.stdout) as Array<{ filename: string }>;
-    assert.equal(packInfo.length, 1, `expected a single tarball: ${packRes.stdout}`);
-    const tgz = path.join(packDir, packInfo[0]!.filename);
-    assert.ok(existsSync(tgz));
+    const extracted = path.join(outsideRoot, 'extracted');
+    H.extractTar(tgz, extracted, outsideRoot, 60_000);
+    H.runCommand('npm', ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], extracted, 300_000);
+    for (const pkg of H.ARCHIVED_PKGS) assert.equal(lstatSync(path.join(extracted, 'node_modules', '@helmx', pkg)).isSymbolicLink(), false);
+    const extractDir = path.join(outsideRoot, 'release');
+    renameSync(extracted, extractDir);
+    for (const pkg of H.ARCHIVED_PKGS) assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', pkg, 'dist', pkg === 'hub' ? 'main.js' : 'index.js')));
 
-    // 2. safe unpack: every member must sit under the package/ prefix with no .. segments, and the
-    // manifest at the package root.
-    const list = runCommand('tar', ['-tzf', tgz], outsideRoot, 30_000).stdout.split('\n').filter(Boolean);
-    assert.ok(list.length > 10, `too few tarball members: ${list.length}`);
-    for (const member of list) {
-      assert.ok(member.startsWith('package/'), `tarball member escapes the package/ prefix: ${member}`);
-      assert.ok(!member.split('/').includes('..'), `tarball member contains ..: ${member}`);
-    }
-    for (const must of ['package/manifest.json', 'package/start.mjs', 'package/package.json', 'package/hub.tgz', 'package/hub-http.tgz', 'package/kernel.tgz', 'package/platform.tgz', 'package/plugins.tgz', 'package/plugin-build.tgz', 'package/envfabric.tgz', 'package/env-io.tgz', 'package/protocol.tgz', 'package/cli/dist/index.js', 'package/web/dist/index.html']) {
-      assert.ok(list.includes(must), `tarball is missing ${must} (manifest/start must sit at the package root, not a dist/ subdirectory)`);
-    }
-    runCommand('tar', ['-xzf', tgz, '-C', extractDir, '--strip-components=1'], outsideRoot, 60_000);
-
-    // 3. local file: dependencies are copy-installed; after the promotion rename it must still launch.
-    runCommand('npm', ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], extractDir, 300_000);
-    for (const helmxPkg of ['protocol', 'kernel', 'platform', 'plugins', 'plugin-build', 'envfabric', 'env-io', 'hub', 'hub-http']) {
-      assert.equal(lstatSync(path.join(extractDir, 'node_modules', '@helmx', helmxPkg)).isSymbolicLink(), false, `@helmx/${helmxPkg} must be a real archive-installed directory`);
-    }
-    const promoted = path.join(outsideRoot, 'release');
-    renameSync(extractDir, promoted);
-    extractDir = promoted;
-    assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'protocol', 'dist', 'index.js')), 'protocol dependency broke after promotion');
-    assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'kernel', 'dist', 'index.js')), 'kernel dependency broke after promotion');
-    assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'platform', 'dist', 'index.js')), 'platform dependency broke after promotion');
-    assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'plugins', 'dist', 'index.js')), 'plugins dependency broke after promotion');
-    assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'plugin-build', 'dist', 'index.js')), 'plugin-build dependency broke after promotion');
-    assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'envfabric', 'dist', 'index.js')), 'envfabric dependency broke after promotion');
-    assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'env-io', 'dist', 'index.js')), 'env-io dependency broke after promotion');
-    assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'hub', 'dist', 'main.js')), 'hub dependency broke after promotion');
-    assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'hub-http', 'dist', 'index.js')), 'hub-http dependency broke after promotion');
-
-    // 4. check: the ten entry-point dependencies resolve + node:sqlite + a real esbuild exercise,
-    // exit code 0.
-    const env = { ...process.env };
-    delete env.NODE_PATH;
-    const check = spawnSync(process.execPath, [path.join(extractDir, 'start.mjs'), 'check'], {
-      cwd: extractDir, env, encoding: 'utf8', timeout: 120_000,
-    });
-    assert.equal(check.status, 0, `check expected 0, got ${check.status}\nstdout: ${check.stdout}\nstderr: ${check.stderr}`);
+    const env = H.envWithoutNodePath();
+    const check = H.spawnNode([path.join(extractDir, 'start.mjs'), 'check'], { cwd: extractDir, env, timeout: 120_000 });
+    assert.equal(check.status, 0, `${check.stdout}\n${check.stderr}`);
     assert.match(check.stdout, /10 entry points/);
     assert.match(check.stdout, /node:sqlite \+ esbuild transform/);
 
-    // 5. start: really launches the Hub, probes the public /api/auth/status endpoint, and exits cleanly
-    // on SIGTERM.
     const dataDir = path.join(outsideRoot, 'data');
-    mkdirSyncRecursive(dataDir);
-    const port = await freePort();
-    const child = spawn(process.execPath, [path.join(extractDir, 'start.mjs'), 'start'], {
-      cwd: extractDir,
-      env: { ...env, HELMX_PORT: String(port), HELMX_HOST: '127.0.0.1', HELMX_DATA_DIR: dataDir, HELMX_CWD: dataDir },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
-    });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (d) => { stdout += d; });
-    child.stderr.on('data', (d) => { stderr += d; });
-    // close also guarantees stdout/stderr are fully drained; exit fires before the pipes flush, so logs
-    // can't be asserted from it.
-    const exitPromise = new Promise<{ code: number | null, signal: NodeJS.Signals | null }>((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', (code, signal) => resolve({ code, signal }));
-    });
-    const waitForExit = async (timeoutMs: number) => {
-      let timer: NodeJS.Timeout | undefined;
-      try {
-        return await Promise.race([
-          exitPromise,
-          new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
-    };
-    let exitInfo: Awaited<typeof exitPromise> | null = null;
-    try {
-      let probed = false;
-      const deadline = Date.now() + 20_000;
-      while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
-        try {
-          const response = await fetch(`http://127.0.0.1:${port}/api/auth/status`, { signal: AbortSignal.timeout(1_000) });
-          const body: unknown = await response.json();
-          if (response.ok && typeof body === 'object' && body !== null) {
-            probed = true;
-            break;
-          }
-        } catch { /* the Hub is still starting up; retry the probe. */ }
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      assert.ok(probed, `Hub did not pass the probe within 20s\nstdout: ${stdout}\nstderr: ${stderr}`);
-      // real acceptance of static hosting: GET / must return 200 HTML (under the npm install layout the
-      // kernel's default probe points at node_modules/web/dist, relying on start.mjs / the hub product
-      // layer to inject it explicitly; probing only the API would miss the "API alive but blank desktop"
-      // regression), and fetch a real /assets/* resource from index.html.
-      const indexRes = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(3_000) });
-      assert.equal(indexRes.status, 200, `GET / expected 200, got ${indexRes.status} (static hosting not in effect)`);
+    await H.withSpawnedHub(extractDir, dataDir, env, async ({ port }) => {
+      const base = `http://127.0.0.1:${port}`;
+      const indexRes = await fetch(`${base}/`, { signal: AbortSignal.timeout(3_000) });
+      assert.equal(indexRes.status, 200);
+      assert.match(indexRes.headers.get('content-type') ?? '', /text\/html/);
       const indexHtml = await indexRes.text();
-      assert.match(indexRes.headers.get('content-type') ?? '', /text\/html/, 'GET / must return HTML');
-      assert.match(indexHtml, /<div[^>]*id="root"/, 'index.html must contain the frontend mount point');
+      assert.match(indexHtml, /<div[^>]*id="root"/);
       const assetMatch = /(?:src|href)="(\/?assets\/[^"]+\.(?:js|css))"/.exec(indexHtml);
-      assert.ok(assetMatch !== null, `index.html references no real static asset: ${indexHtml.slice(0, 300)}`);
-      const assetPath = assetMatch[1]!.startsWith('/') ? assetMatch[1]! : `/${assetMatch[1]!}`;
-      const assetRes = await fetch(`http://127.0.0.1:${port}${assetPath}`, { signal: AbortSignal.timeout(3_000) });
-      assert.equal(assetRes.status, 200, `static asset ${assetPath} expected 200, got ${assetRes.status}`);
-      const assetBody = await assetRes.text();
-      assert.ok(assetBody.length > 0, `static asset ${assetPath} must not be an empty body`);
+      assert.ok(assetMatch !== null, `index.html missing static asset: ${indexHtml.slice(0, 300)}`);
+      const assetRes = await fetch(`${base}${assetMatch[1]!.startsWith('/') ? assetMatch[1]! : `/${assetMatch[1]!}`}`, { signal: AbortSignal.timeout(3_000) });
+      assert.equal(assetRes.status, 200);
+      assert.ok((await assetRes.text()).length > 0);
 
-      // real acceptance of the dynamic plugin build chain (a publish-package closure the home
-      // page/probe alone can't cover): after a temporary setup auth (the smoke test owns a brand-new
-      // dataDir and touches no real users/credentials), fetch the compiled client module artifacts of
-      // two real built-in plugins. A 200 JavaScript response simultaneously proves: the clientRoot
-      // runtime assets landed with the plugins archive, @helmx/plugin-build installed via the file: tgz
-      // with a correct npm resolution root, and the host shared shim works (the token never lands in
-      // logs).
-      const setupPassword = `helmx-smoke-${process.pid}-${Date.now()}`;
-      // Two-phase boot: the HTTP listener opens before `kernel.start()` converges, so the probe above
-      // (`/api/auth/status` is exempt from the gate) and static hosting answer while every other API
-      // route still honestly returns `503 hub_starting` ("retry shortly"). Only that code is waited out;
-      // any other non-200 is a real failure and surfaces with its body.
-      type SetupBody = { token?: string; error?: { code?: string } };
-      const postSetup = async (): Promise<{ status: number; body: SetupBody | undefined }> => {
-        const res = await fetch(`http://127.0.0.1:${port}/api/auth/setup`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ password: setupPassword }),
-          signal: AbortSignal.timeout(5_000),
+      // Auth setup (retry only 503 hub_starting during two-phase boot) + dynamic plugin client.mjs check
+      let setupStatus = 503;
+      let setupBody: { token?: string; error?: { code?: string } } | undefined;
+      for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
+        const res = await fetch(`${base}/api/auth/setup`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ password: `helmx-smoke-${process.pid}-${Date.now()}` }), signal: AbortSignal.timeout(5_000),
         });
-        return { status: res.status, body: (await res.json().catch(() => undefined)) as SetupBody | undefined };
-      };
-      let setup = await postSetup();
-      const setupDeadline = Date.now() + 30_000;
-      while (setup.status === 503 && setup.body?.error?.code === 'hub_starting' && Date.now() < setupDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        setup = await postSetup();
+        setupStatus = res.status;
+        setupBody = (await res.json().catch(() => undefined)) as typeof setupBody;
+        if (!(setupStatus === 503 && setupBody?.error?.code === 'hub_starting')) break;
+        await new Promise((r) => setTimeout(r, 100));
       }
-      assert.equal(setup.status, 200, `auth/setup expected 200, got ${setup.status}: ${JSON.stringify(setup.body)}`);
-      const token = setup.body?.token ?? '';
-      assert.ok(token.length > 0, 'auth/setup must issue a token');
-      try {
-        for (const pluginId of ['builtin%3Amermaid', 'builtin%3Aworkflow']) {
-          const moduleRes = await fetch(`http://127.0.0.1:${port}/api/plugins/${pluginId}/client.mjs?module=index.tsx`, {
-            headers: { authorization: `Bearer ${token}` },
-            signal: AbortSignal.timeout(30_000),
-          });
-          const detail = `plugin ${decodeURIComponent(pluginId)} client.mjs`;
-          const moduleBody = await moduleRes.text();
-          assert.equal(moduleRes.status, 200, `${detail} expected 200, got ${moduleRes.status} (body head 200 chars: ${moduleBody.slice(0, 200)})`);
-          assert.match(moduleRes.headers.get('content-type') ?? '', /text\/javascript/, `${detail} must return JavaScript`);
-          const moduleHash = moduleRes.headers.get('x-helmx-client-hash');
-          assert.ok(moduleHash !== null && moduleHash.length > 0, `${detail} is missing x-helmx-client-hash`);
-          assert.ok(moduleBody.length > 0, `${detail} must not be an empty body`);
-        }
-      } finally {
-        // the token lives only in this test's local variables; never written to logs or assertion messages.
+      assert.equal(setupStatus, 200, `auth/setup failed: ${JSON.stringify(setupBody)}`);
+      const token = setupBody?.token ?? '';
+      assert.ok(token.length > 0);
+      for (const pluginId of ['builtin%3Amermaid', 'builtin%3Aworkflow']) {
+        const modRes = await fetch(`${base}/api/plugins/${pluginId}/client.mjs?module=index.tsx`, {
+          headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000),
+        });
+        const modBody = await modRes.text();
+        assert.equal(modRes.status, 200, `${decodeURIComponent(pluginId)}: ${modBody.slice(0, 200)}`);
+        assert.match(modRes.headers.get('content-type') ?? '', /text\/javascript/);
+        assert.ok((modRes.headers.get('x-helmx-client-hash') ?? '').length > 0 && modBody.length > 0);
       }
-
-      // real acceptance of the payload-bundled CLI (the exact same single-file bundle as the
-      // dist-cli artifact): the Hub-managed CLI shim runs status --json against the live Hub over real
-      // HTTP — exercising the bundled command dispatch, credential env, and JSON output path.
       const cliStatus = spawnSync(
         process.platform === 'win32' ? process.execPath : path.join(dataDir, 'bin', 'helmx'),
-        process.platform === 'win32'
-          ? [path.join(extractDir, 'cli', 'dist', 'index.js'), 'status', '--json']
-          : ['status', '--json'],
-        {
-          cwd: extractDir,
-          encoding: 'utf8',
-          timeout: 50_000,
-          env: { ...env, HELMX_HUB_URL: `http://127.0.0.1:${port}`, HELMX_TOKEN: token },
-        },
+        process.platform === 'win32' ? [path.join(extractDir, 'cli', 'dist', 'index.js'), 'status', '--json'] : ['status', '--json'],
+        { cwd: extractDir, encoding: 'utf8', timeout: 50_000, env: { ...env, HELMX_HUB_URL: base, HELMX_TOKEN: token } },
       );
-      assert.equal(
-        cliStatus.status,
-        0,
-        `bundled helmx status --json expected exit 0, got ${cliStatus.status}\nstdout: ${cliStatus.stdout}\nstderr: ${cliStatus.stderr}`,
-      );
-      const cliStatusBody = JSON.parse(cliStatus.stdout) as Record<string, unknown>;
-      assert.equal(cliStatusBody['configured'], true, 'the bundled CLI must see a configured Hub');
-      assert.equal(cliStatusBody['authenticated'], true, 'the bundled CLI must authenticate with the setup token');
-    } finally {
-      child.kill('SIGTERM');
-      exitInfo = await waitForExit(5_000);
-      if (exitInfo === null && child.pid !== undefined) {
-        // start.mjs spawns the hub; the whole process tree must be cleaned up even on assertion failure.
-        if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { timeout: 5_000 });
-        else { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ } }
-        await waitForExit(5_000);
-      }
-    }
-    assert.ok(exitInfo, `Hub SIGTERM shutdown timed out\nstdout: ${stdout}\nstderr: ${stderr}`);
-    assert.equal(exitInfo.code, 0, `Hub expected a clean exit 0 after SIGTERM, got ${exitInfo.code} ${exitInfo.signal ?? ''}\nstdout: ${stdout}\nstderr: ${stderr}`);
-    assert.match(stdout, /Helmx Hub:/, 'Hub startup banner missing');
-  } finally {
-    rmSync(outsideRoot, { recursive: true, force: true });
-  }
+      assert.equal(cliStatus.status, 0, cliStatus.stderr);
+      const cliBody = JSON.parse(cliStatus.stdout) as Record<string, unknown>;
+      assert.deepEqual({ configured: cliBody['configured'], authenticated: cliBody['authenticated'] }, { configured: true, authenticated: true });
+    });
+  });
 });
 
-function mkdirSyncRecursive(dir: string) {
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-}
-
 test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks without node_modules/mermaid or buildProvider', async () => {
-  const outsideRoot = mkdtempOutsideRepo('helmx-payload-mermaid-');
-  try {
+  await H.withTempOutsideRepo('helmx-payload-mermaid-', async (outsideRoot) => {
     const isoPlugins = path.join(outsideRoot, 'plugins');
-    const isoProtocol = path.join(outsideRoot, 'plugins/node_modules/@helmx/protocol');
-    const isoTypebox = path.join(outsideRoot, 'plugins/node_modules/typebox');
     const dataDir = path.join(outsideRoot, 'data');
-    mkdirSyncRecursive(isoPlugins);
-    mkdirSyncRecursive(isoProtocol);
-    mkdirSyncRecursive(dataDir);
+    mkdirSync(dataDir, { recursive: true });
+    H.extractTar(path.join(H.stagingDir, 'plugins.tgz'), isoPlugins, outsideRoot);
+    H.extractTar(path.join(H.stagingDir, 'protocol.tgz'), path.join(isoPlugins, 'node_modules/@helmx/protocol'), outsideRoot);
+    assert.ok(existsSync(path.join(isoPlugins, 'dist/mermaid/dist-client/manifest.json')));
+    assert.ok(existsSync(path.join(isoPlugins, 'dist/notes/dist-client/manifest.json')));
+    cpSync(realpathSync(path.join(H.repoRoot, 'packages/protocol/node_modules/typebox')), path.join(isoPlugins, 'node_modules/typebox'), { recursive: true });
 
-    // Unpack packed plugins.tgz & protocol.tgz outside repoRoot (so repo node_modules/mermaid is unreachable).
-    runCommand('tar', ['-xzf', path.join(stagingDir, 'plugins.tgz'), '-C', isoPlugins, '--strip-components=1'], outsideRoot, 30_000);
-    runCommand('tar', ['-xzf', path.join(stagingDir, 'protocol.tgz'), '-C', isoProtocol, '--strip-components=1'], outsideRoot, 30_000);
-    assert.ok(existsSync(path.join(isoPlugins, 'dist/mermaid/dist-client/manifest.json')), 'plugins.tgz must carry mermaid dist-client');
-    assert.ok(existsSync(path.join(isoPlugins, 'dist/notes/dist-client/manifest.json')), 'plugins.tgz must carry notes dist-client');
-    // Supply protocol's lightweight runtime dep `typebox` only if imported; note mermaid imports only @helmx/protocol (`HelmxError`).
-    const typeboxReal = realpathSync(path.join(repoRoot, 'packages/protocol/node_modules/typebox'));
-    cpSync(typeboxReal, isoTypebox, { recursive: true });
-
-    const mod = (await import(pathToFileURL(path.join(isoPlugins, 'dist/mermaid.js')).href)) as {
-      createMermaidPlugin: typeof createMermaidPlugin;
-    };
-    const def = mod.createMermaidPlugin();
-    assert.equal(def.npmDependencies, undefined, 'prebuilt payload mermaid must not declare runtime npmDependencies');
-    assert.ok(def.prebuiltClientDir?.endsWith('dist-client'));
-
-    const notesMod = (await import(pathToFileURL(path.join(isoPlugins, 'dist/notes.js')).href)) as {
-      createNotesPlugin: typeof createNotesPlugin;
-    };
-    const notesDef = notesMod.createNotesPlugin();
-    assert.equal(notesDef.npmDependencies, undefined, 'prebuilt payload notes must not declare runtime npmDependencies');
-    assert.ok(notesDef.prebuiltClientDir?.endsWith('dist-client'));
-
-    const docMap = new Map<string, unknown>();
-    const docs: PluginDocStore = {
-      get: <T>(key: string, initial: T): T => (docMap.has(key) ? (docMap.get(key) as T) : initial),
-      set: <T>(key: string, value: T): void => {
-        docMap.set(key, value);
-      },
-      deletePlugin: (p: string): void => {
-        for (const k of [...docMap.keys()]) {
-          if (k.startsWith(`${p}:`)) docMap.delete(k);
-        }
-      },
-      flush: async (): Promise<void> => {},
-    };
-    const baseFixture = createPluginHostBackendFixture();
-    const backend: PluginHostBackend = {
-      ...baseFixture,
-      profiles: {
-        ...baseFixture.profiles,
-        get: async () => undefined,
-        save: async (profile) => profile,
-      },
-      listConversations: () => [],
-      onEvent: () => () => {},
-      emitEvent: () => {},
-    };
-    const host = new PluginHost({ dataDir, docs, host: backend }); // Intentionally NO buildProvider!
+    const [def, notesDef] = [
+      ((await import(pathToFileURL(path.join(isoPlugins, 'dist/mermaid.js')).href)) as { createMermaidPlugin: typeof createMermaidPlugin }).createMermaidPlugin(),
+      ((await import(pathToFileURL(path.join(isoPlugins, 'dist/notes.js')).href)) as { createNotesPlugin: typeof createNotesPlugin }).createNotesPlugin(),
+    ];
+    for (const d of [def, notesDef]) {
+      assert.equal(d.npmDependencies, undefined);
+      assert.ok(d.prebuiltClientDir?.endsWith('dist-client'));
+    }
+    const host = H.createInMemoryPluginHost(dataDir); // Intentionally NO buildProvider
     try {
       await host.register(def, { enabled: true });
       const bundle = await host.getClientModule('builtin:mermaid', 'index.tsx');
       assert.match(bundle.code, /MermaidCodeBlock/);
       const flowChunkName = Object.keys(bundle.chunks ?? {}).find((k) => k.includes('flowDiagram'));
-      assert.ok(flowChunkName, 'expected flowDiagram chunk in prebuilt mermaid bundle');
-      const chunk = await host.getClientModule('builtin:mermaid', 'index.tsx', {
-        chunk: flowChunkName,
-        hash: bundle.contentHash,
-      });
-      assert.ok(chunk.code.length > 0);
+      assert.ok(flowChunkName, 'expected flowDiagram chunk');
+      assert.ok((await host.getClientModule('builtin:mermaid', 'index.tsx', { chunk: flowChunkName, hash: bundle.contentHash })).code.length > 0);
 
       await host.register(notesDef, { enabled: true });
       const notesBundle = await host.getClientModule('builtin:notes', 'client.tsx');
-      assert.match(notesBundle.code, /NotesLibraryScreen/);
-      assert.match(notesBundle.code, /ComposerCaptureMenuItem/);
-      assert.match(notesBundle.code, /__helmx_shared_ui/);
-      assert.match(notesBundle.code, /MarkdownEditor/);
-      assert.equal(
-        Object.keys(notesBundle.chunks ?? {}).length,
-        0,
-        'prebuilt notes client.tsx must consume shared @helmx/ui MarkdownEditor without emitting private Milkdown chunks',
-      );
-      assert.doesNotMatch(notesBundle.code, /@milkdown\//, 'prebuilt notes bundle must not embed @milkdown packages');
+      for (const re of [/NotesLibraryScreen/, /ComposerCaptureMenuItem/, /__helmx_shared_ui/, /MarkdownEditor/]) assert.match(notesBundle.code, re);
+      assert.equal(Object.keys(notesBundle.chunks ?? {}).length, 0);
+      assert.doesNotMatch(notesBundle.code, /@milkdown\//);
     } finally {
       await host.dispose();
     }
-  } finally {
-    rmSync(outsideRoot, { recursive: true, force: true });
-  }
+  });
 });
 
-/**
- * CLI golden sequence (real npm network acceptance, gated like the payload e2e above): the
- * globally installed `helmx` installs a real Hub payload tarball into its own release root
- * (`update --tarball --version`: unpack → candidate-root npm install → check → commit → launch →
- * health gate — the first `helmx update` defaults to install and start), top-level `status --json`
- * reflects the running release, and top-level `stop` shuts it down cleanly. This is the only
- * place the CLI artifact and the real payload artifact meet before a release ships.
- *
- * Note: the user-facing lifecycle surface splits updates (`helmx update --check/--channel/
- * --version/--tarball/--force`) from top-level lifecycle commands (`helmx start/stop/restart/status`);
- * this sequence pins the distribution contract against those actual commands.
- */
-test('cli golden sequence: installed helmx updates from a real payload tarball, health-gates, and stops', {
-  timeout: 600_000,
-}, async (t) => {
-  if (process.env.PAYLOAD_NPM_SMOKE !== '1') {
-    t.skip('the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1');
-  }
-  if (process.platform === 'win32') {
-    t.skip('bin link execution via shebang is verified on POSIX lanes');
-  }
-  const payloadPkg = JSON.parse(readFileSync(path.join(stagingDir, 'package.json'), 'utf-8'));
-  const outsideRoot = mkdtempOutsideRepo('helmx-cli-golden-');
-  const installRoot = path.join(outsideRoot, 'install-root');
-  const dataDir = path.join(outsideRoot, 'hub-data');
-  const binPath = path.join(outsideRoot, 'global-prefix', 'bin', 'helmx');
-  try {
-    // 1. Real tarballs: cli (published form) + Hub payload (the update target).
-    const packDir = path.join(outsideRoot, 'pack');
-    mkdirSync(packDir, { recursive: true });
-    const cliPack = runCommand('npm', ['pack', '--json', '--pack-destination', packDir], cliStagingDir, 120_000);
-    const cliTgz = path.join(packDir, JSON.parse(cliPack.stdout)[0].filename);
-    const payloadPack = runCommand('npm', ['pack', '--json', '--pack-destination', packDir], stagingDir, 120_000);
-    const payloadTgz = path.join(packDir, JSON.parse(payloadPack.stdout)[0].filename);
-
-    // 2. One-shot install of the CLI, exactly as a member machine would do it.
-    const prefix = path.join(outsideRoot, 'global-prefix');
-    runCommand('npm', ['install', '-g', cliTgz, '--prefix', prefix, '--no-audit', '--no-fund'], outsideRoot, 120_000);
-    assert.ok(existsSync(binPath), 'npm install -g must create the helmx bin link');
-
-    // 3. update --tarball --version: the first update installs and starts. The install root and the
-    //    hub data dir stay separate trees by contract; the port is an ephemeral claim, not a guess.
-    const port = await freePort();
-    const updateEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      HELMX_HUB_INSTALL_ROOT: installRoot,
-      HELMX_HUB_URL: `http://127.0.0.1:${port}`,
-      HELMX_PORT: String(port),
-      HELMX_HOST: '127.0.0.1',
-      HELMX_DATA_DIR: dataDir,
-    };
-    delete updateEnv.NODE_PATH;
-    delete updateEnv.HELMX_TOKEN;
-    const update = spawnSync(binPath, ['update', '--tarball', payloadTgz, '--version', payloadPkg.version], {
-      cwd: outsideRoot, encoding: 'utf8', timeout: 420_000, env: updateEnv,
-    });
-    assert.equal(
-      update.status,
-      0,
-      `helmx update --tarball failed (exit ${update.status})\nstdout: ${update.stdout}\nstderr: ${update.stderr}`,
-    );
-
-    // 4. status --json: the committed release is current and the hub is running and healthy.
-    const status = spawnSync(binPath, ['status', '--json'], { cwd: outsideRoot, encoding: 'utf8', timeout: 50_000, env: updateEnv });
-    assert.equal(status.status, 0, `helmx status --json failed\nstdout: ${status.stdout}\nstderr: ${status.stderr}`);
-    const statusBody = JSON.parse(status.stdout);
-    const snapshot = statusBody.localHub;
-    assert.ok(snapshot !== null && snapshot !== undefined, `helmx status --json must expose localHub snapshot: ${status.stdout}`);
-    assert.equal(snapshot.current?.version, payloadPkg.version);
-    assert.ok(snapshot.running !== null, 'the hub must be running after the default install-and-start update');
-    assert.equal(snapshot.running.port, port);
-    assert.equal(snapshot.running.alive, true);
-    assert.equal(snapshot.running.healthy, true, 'the health gate must have passed before update reported success');
-    assert.ok(existsSync(path.join(installRoot, 'releases', payloadPkg.version)), 'the immutable release directory must exist');
-    assert.ok(existsSync(path.join(installRoot, 'logs', 'hub.log')), 'the detached hub log must exist for diagnostics');
-
-    const pluginDir = path.join(outsideRoot, 'client-fixture');
-    mkdirSync(pluginDir);
-    writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ id: 'client-fixture', clientRoot: '.' }));
-    writeFileSync(path.join(pluginDir, 'client.tsx'), 'export function Panel() { return null }\n');
-    const compiled = spawnSync(binPath, ['plugins', 'build', pluginDir, '--module', 'client.tsx', '--json'], {
-      cwd: outsideRoot, encoding: 'utf8', timeout: 50_000, env: updateEnv,
-    });
-    assert.equal(compiled.status, 0, compiled.stderr);
-    assert.deepEqual(JSON.parse(compiled.stdout).manifest.modules['client.tsx'].exports, ['Panel']);
-
-    // 5. stop: identity-verified shutdown, leaving no pid file behind; offline status still exposes localHub.
-    const stop = spawnSync(binPath, ['stop'], { cwd: outsideRoot, encoding: 'utf8', timeout: 120_000, env: updateEnv });
-    assert.equal(stop.status, 0, `helmx stop failed\nstdout: ${stop.stdout}\nstderr: ${stop.stderr}`);
-    const after = spawnSync(binPath, ['status', '--json'], { cwd: outsideRoot, encoding: 'utf8', timeout: 50_000, env: updateEnv });
-    assert.equal(after.status, 1, `helmx status --json after stop must exit 1 (hub_unreachable)\nstdout: ${after.stdout}\nstderr: ${after.stderr}`);
-    const afterEnvelope = JSON.parse(after.stderr);
-    assert.equal(afterEnvelope.error?.code, 'hub_unreachable');
-    const afterSnapshot = afterEnvelope.error?.details?.localHub;
-    assert.ok(afterSnapshot !== null && afterSnapshot !== undefined, `offline helmx status --json must expose details.localHub: ${after.stderr}`);
-    assert.equal(afterSnapshot.running, null, 'no hub may keep running after stop');
-    assert.equal(afterSnapshot.current?.version, payloadPkg.version, 'the committed release survives the stop');
-    assert.ok(readdirSync(path.join(installRoot, 'releases')).length >= 1, 'release directories are retained for rollback');
-  } finally {
-    // Best-effort cleanup: stop anything the sequence may have left running before dropping the tree.
+test('cli golden sequence: installed helmx updates from a real payload tarball, health-gates, and stops', { timeout: 600_000 }, async (t) => {
+  if (process.env.PAYLOAD_NPM_SMOKE !== '1') t.skip('the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1');
+  if (process.platform === 'win32') t.skip('bin link execution via shebang is verified on POSIX lanes');
+  const payloadPkg = H.readJson(path.join(H.stagingDir, 'package.json'));
+  await H.withTempOutsideRepo('helmx-cli-golden-', async (outsideRoot) => {
+    const installRoot = path.join(outsideRoot, 'install-root');
+    const dataDir = path.join(outsideRoot, 'hub-data');
+    let binPath = '';
     try {
-      if (existsSync(binPath)) {
-        const cleanupEnv: NodeJS.ProcessEnv = {
-          ...process.env,
-          HELMX_HUB_INSTALL_ROOT: installRoot,
-          HELMX_DATA_DIR: dataDir,
-        };
-        delete cleanupEnv.NODE_PATH;
-        delete cleanupEnv.HELMX_TOKEN;
-        spawnSync(binPath, ['stop'], {
-          cwd: outsideRoot, timeout: 60_000, env: cleanupEnv,
-        });
-      }
+      const packDir = path.join(outsideRoot, 'pack');
+      const [cliTgz, payloadTgz] = [H.packArtifact(H.cliStagingDir, packDir), H.packArtifact(H.stagingDir, packDir)];
+      binPath = H.installGlobalTarball(cliTgz, outsideRoot, 'helmx').binPath;
+      const port = await H.freePort();
+      const updateEnv = H.envWithoutNodePath({
+        HELMX_HUB_INSTALL_ROOT: installRoot, HELMX_HUB_URL: `http://127.0.0.1:${port}`,
+        HELMX_PORT: String(port), HELMX_HOST: '127.0.0.1', HELMX_DATA_DIR: dataDir,
+      });
+      delete updateEnv.HELMX_TOKEN;
+      const runCli = (args: string[], timeout = 50_000) => spawnSync(binPath, args, { cwd: outsideRoot, encoding: 'utf8', timeout, env: updateEnv });
+
+      assert.equal(runCli(['update', '--tarball', payloadTgz, '--version', payloadPkg.version], 420_000).status, 0);
+      const status = runCli(['status', '--json']);
+      assert.equal(status.status, 0, status.stderr);
+      const snapshot = JSON.parse(status.stdout).localHub;
+      assert.ok(snapshot?.running);
+      assert.deepEqual({ version: snapshot.current?.version, port: snapshot.running.port, alive: snapshot.running.alive, healthy: snapshot.running.healthy }, { version: payloadPkg.version, port, alive: true, healthy: true });
+      assert.ok(existsSync(path.join(installRoot, 'releases', payloadPkg.version)) && existsSync(path.join(installRoot, 'logs', 'hub.log')));
+
+      const pluginDir = path.join(outsideRoot, 'client-fixture');
+      mkdirSync(pluginDir);
+      writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ id: 'client-fixture', clientRoot: '.' }));
+      writeFileSync(path.join(pluginDir, 'client.tsx'), 'export function Panel() { return null }\n');
+      const compiled = runCli(['plugins', 'build', pluginDir, '--module', 'client.tsx', '--json']);
+      assert.equal(compiled.status, 0, compiled.stderr);
+      assert.deepEqual(JSON.parse(compiled.stdout).manifest.modules['client.tsx'].exports, ['Panel']);
+
+      assert.equal(runCli(['stop'], 120_000).status, 0);
+      const after = runCli(['status', '--json']);
+      assert.equal(after.status, 1, after.stdout);
+      const afterEnvelope = JSON.parse(after.stderr);
+      assert.equal(afterEnvelope.error?.code, 'hub_unreachable');
+      assert.deepEqual({ running: afterEnvelope.error?.details?.localHub?.running, version: afterEnvelope.error?.details?.localHub?.current?.version }, { running: null, version: payloadPkg.version });
+      assert.ok(readdirSync(path.join(installRoot, 'releases')).length >= 1);
     } finally {
-      rmSync(outsideRoot, { recursive: true, force: true });
+      if (binPath !== '' && existsSync(binPath)) {
+        const cleanupEnv = H.envWithoutNodePath({ HELMX_HUB_INSTALL_ROOT: installRoot, HELMX_DATA_DIR: dataDir });
+        delete cleanupEnv.HELMX_TOKEN;
+        spawnSync(binPath, ['stop'], { cwd: outsideRoot, timeout: 60_000, env: cleanupEnv });
+      }
     }
-  }
+  });
 });

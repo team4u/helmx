@@ -1,221 +1,83 @@
 /**
- * CLI tests for `profiles --skills/--all-skills`: mock HTTP server simulating Hub contract.
- * Covers allowlist writes in create/update, [] disabling all skills, --all-skills removing the key,
- * mutual exclusion and invalid list local validation, merge preserving node/cwd/runtime/tags,
- * --input full replacement vs merge, --json output, and --help text.
+ * CLI tests for `profiles --skills/--all-skills/--restrict-to-cwd`:
+ * allowlist writes, [] empty array, --all-skills key removal, GET-merge preservation,
+ * --input full replacement vs merge, validation guards, and --help text.
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import {
-  makeCliEnv,
-  openMockHubCli,
-  parseCliError,
-  runCliCaptured,
-  startMockHub,
-  useTempDir,
-} from './helpers/cli-harness.js'
+import { assertMatches, openMockHubCli } from './helpers/cli-harness.js'
 
-/** Mock existing Profile on Hub (includes runtime/tags/nodeId/cwd and prior skills allowlist). */
 const EXISTING_WORKER = {
-  id: 'worker',
-  name: 'Worker',
-  model: 'faux/model',
-  thinkingLevel: 'medium',
-  nodeId: 'node-a',
-  cwd: '/srv/work',
-  tags: ['ci'],
+  id: 'worker', name: 'Worker', model: 'faux/model', thinkingLevel: 'medium',
+  nodeId: 'node-a', cwd: '/srv/work', tags: ['ci'],
   runtime: { kind: 'herdr', agent: 'pi', nodeId: 'node-a', workspace: '/srv/work' },
-  skills: ['git-commit', 'herdr'],
-  system: '# SYSTEM',
+  skills: ['git-commit', 'herdr'], system: '# SYSTEM',
 }
 
-test('profiles create --skills: writes allowlist to body; [] disables all skills', async (t) => {
-  const { hub, run } = await openMockHubCli(t, { 'POST /api/profiles': (body) => ({ body }) })
-
-  const r = await run(['profiles', 'create', 'reviewer', '--name', 'Reviewer', '--skills', '["git-commit"]', '--json'])
-  assert.equal(r.code, 0, r.err)
-  const hit = hub.hits.find((h) => h.method === 'POST' && h.path === '/api/profiles')!
-  assert.deepEqual(hit.body, { id: 'reviewer', name: 'Reviewer', skills: ['git-commit'] })
-  assert.deepEqual(JSON.parse(r.out), { id: 'reviewer', name: 'Reviewer', skills: ['git-commit'] })
-
-  // Empty array = explicitly disable all skills (key must exist as [], never dropped or set undefined)
-  const empty = await run(['profiles', 'create', 'minimal', '--skills', '[]', '--json'])
-  assert.equal(empty.code, 0, empty.err)
-  assert.deepEqual(hub.hits.at(-1)?.body, { id: 'minimal', skills: [] })
-})
-
-test('profiles update --skills: GET-merges and replaces only skills while keeping nodeId/cwd/runtime/tags', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/profiles/worker': () => ({ body: { ...EXISTING_WORKER } }),
-      'PUT /api/profiles/worker': (body) => ({ body }),
-    })
-  const r = await run(['profiles', 'update', 'worker', '--skills', '["git-commit"]', '--json'])
-  assert.equal(r.code, 0, r.err)
-  const put = hub.hits.find((h) => h.method === 'PUT' && h.path === '/api/profiles/worker')!
-  assert.deepEqual(put.body, {
-    id: 'worker',
-    name: 'Worker',
-    model: 'faux/model',
-    thinkingLevel: 'medium',
-    nodeId: 'node-a',
-    cwd: '/srv/work',
-    tags: ['ci'],
-    runtime: EXISTING_WORKER.runtime,
-    skills: ['git-commit'],
+test('profiles --skills / --all-skills / --restrict-to-cwd: create, GET-merge update, --input semantics, validation, and --help', async (t) => {
+  const { hub, ok, json, fail, lastHit } = await openMockHubCli(t, {
+    'POST /api/profiles': (body) => ({ body }),
+    'GET /api/profiles/worker': () => ({ body: { ...EXISTING_WORKER } }),
+    'PUT /api/profiles/worker': (body) => ({ body }),
+    'GET /api/profiles/solo': () => ({ body: { id: 'solo', name: 'Solo', skills: ['old'] } }),
+    'PUT /api/profiles/solo': (body) => ({ body }),
   })
-  // Full system text returned by GET is stripped and not echoed back (MEMORY.md is managed by builtin:memory)
-  const body = put.body as Record<string, unknown>
-  assert.equal('system' in body, false)
-})
 
-test('profiles update --skills "[]": passes empty array through (disables all without dropping key)', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/profiles/worker': () => ({ body: { ...EXISTING_WORKER } }),
-      'PUT /api/profiles/worker': (body) => ({ body }),
-    })
-  const r = await run(['profiles', 'update', 'worker', '--skills', '[]', '--json'])
-  assert.equal(r.code, 0, r.err)
-  const put = hub.hits.find((h) => h.method === 'PUT')!
-  assert.deepEqual((put.body as Record<string, unknown>).skills, [])
-  // Remaining bindings are preserved
-  assert.equal((put.body as Record<string, unknown>).nodeId, 'node-a')
-  assert.equal((put.body as Record<string, unknown>).cwd, '/srv/work')
-})
+  // create with --skills, empty [], and --restrict-to-cwd
+  assert.deepEqual(await json(['profiles', 'create', 'reviewer', '--name', 'Reviewer', '--skills', '["git-commit"]']), { id: 'reviewer', name: 'Reviewer', skills: ['git-commit'] })
+  assert.deepEqual(await json(['profiles', 'create', 'minimal', '--skills', '[]']), { id: 'minimal', skills: [] })
+  assert.deepEqual(await json(['profiles', 'create', 'bot', '--skills', '["git-commit","herdr"]']), { id: 'bot', skills: ['git-commit', 'herdr'] })
+  assert.deepEqual(await json(['profiles', 'create', 'reader', '--restrict-to-cwd']), { id: 'reader', restrictToCwd: true })
 
-test('profiles update --all-skills: deletes merged skills key to restore all available skills', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/profiles/worker': () => ({ body: { ...EXISTING_WORKER } }),
-      'PUT /api/profiles/worker': (body) => ({ body }),
-    })
-  const r = await run(['profiles', 'update', 'worker', '--all-skills', '--json'])
-  assert.equal(r.code, 0, r.err)
-  const put = hub.hits.find((h) => h.method === 'PUT')!
-  const body = put.body as Record<string, unknown>
-  assert.equal('skills' in body, false, 'skills key must be deleted (undefined = all skills)')
-  assert.equal(body.nodeId, 'node-a')
-  assert.equal(body.cwd, '/srv/work')
-  assert.deepEqual(body.runtime, EXISTING_WORKER.runtime)
-  assert.deepEqual(body.tags, ['ci'])
-})
+  // update --skills replaces only skills, keeps bindings, strips system
+  await json(['profiles', 'update', 'worker', '--skills', '["git-commit"]'])
+  const put1 = lastHit()?.body as Record<string, unknown>
+  assert.deepEqual(put1, { id: 'worker', name: 'Worker', model: 'faux/model', thinkingLevel: 'medium', nodeId: 'node-a', cwd: '/srv/work', tags: ['ci'], runtime: EXISTING_WORKER.runtime, skills: ['git-commit'] })
+  assert.equal('system' in put1, false)
 
-test('--skills and --all-skills mutual exclusion: create/update reject locally with conflicting_flags', async (t) => {
-  const { hub, run } = await openMockHubCli(t, { 'POST /api/profiles': (body) => ({ body }) })
+  // update --skills "[]" keeps key & bindings
+  await json(['profiles', 'update', 'worker', '--skills', '[]'])
+  const putEmpty = lastHit()?.body as Record<string, unknown>
+  assert.deepEqual([putEmpty.skills, putEmpty.nodeId, putEmpty.cwd], [[], 'node-a', '/srv/work'])
 
-  const create = await run(['profiles', 'create', 'x', '--skills', '["a"]', '--all-skills', '--json'])
-  assert.equal(create.code, 1)
-  assert.equal(parseCliError(create).code, 'conflicting_flags')
-  assert.equal(hub.hits.filter((h) => h.path === '/api/profiles').length, 0, 'mutual exclusion must reject before sending HTTP request')
+  // update --all-skills deletes skills key while keeping bindings
+  await json(['profiles', 'update', 'worker', '--all-skills'])
+  const putAll = lastHit()?.body as Record<string, unknown>
+  assert.equal('skills' in putAll, false)
+  assert.deepEqual([putAll.nodeId, putAll.cwd, putAll.runtime, putAll.tags], ['node-a', '/srv/work', EXISTING_WORKER.runtime, ['ci']])
 
-  const update = await run(['profiles', 'update', 'x', '--skills', '["a"]', '--all-skills', '--json'])
-  assert.equal(update.code, 1)
-  assert.equal(parseCliError(update).code, 'conflicting_flags')
-})
+  // update --restrict-to-cwd true / false
+  await json(['profiles', 'update', 'worker', '--restrict-to-cwd'])
+  const putR = lastHit()?.body as Record<string, unknown>
+  assert.deepEqual([putR.restrictToCwd, putR.nodeId, putR.cwd], [true, 'node-a', '/srv/work'])
+  await json(['profiles', 'update', 'worker', '--restrict-to-cwd=false'])
+  assert.equal((lastHit()?.body as Record<string, unknown>).restrictToCwd, false)
 
-test('invalid --skills list rejected locally: non-string array / non-array JSON', async (t) => {
-  const { run } = await openMockHubCli(t, {})
+  // --input alone skips GET; --input + --skills / --all-skills merges deterministically
+  const hitsBeforeSolo = hub.hits.length
+  await json(['profiles', 'update', 'solo', '--input', '{"name":"Solo","nodeId":"node-b","cwd":"/w"}'])
+  assert.equal(hub.hits.slice(hitsBeforeSolo).some((h) => h.method === 'GET'), false)
+  assert.deepEqual(lastHit()?.body, { name: 'Solo', nodeId: 'node-b', cwd: '/w', id: 'solo' })
 
-  const numbers = await run(['profiles', 'create', 'x', '--skills', '[1,2]', '--json'])
-  assert.equal(numbers.code, 1)
-  assert.equal(parseCliError(numbers).code, 'invalid_flag_value')
+  await json(['profiles', 'update', 'solo', '--input', '{"name":"Solo","skills":["from-input"]}', '--skills', '["git-commit"]'])
+  assert.deepEqual((lastHit()?.body as Record<string, unknown>).skills, ['git-commit'])
 
-  const mixed = await run(['profiles', 'create', 'x', '--skills', '["a",1]', '--json'])
-  assert.equal(mixed.code, 1)
-  assert.equal(parseCliError(mixed).code, 'invalid_flag_value')
+  await json(['profiles', 'update', 'solo', '--input', '{"skills":["from-input"]}', '--all-skills'])
+  assert.equal('skills' in (lastHit()?.body as Record<string, unknown>), false)
 
-  const notArray = await run(['profiles', 'create', 'x', '--skills', '"git-commit"', '--json'])
-  assert.equal(notArray.code, 1)
-  assert.equal(parseCliError(notArray).code, 'invalid_flag_value')
+  // Local validation guards (zero Hub calls)
+  const hitsBeforeBad = hub.hits.length
+  for (const [argv, code] of [
+    [['profiles', 'create', 'x', '--skills', '["a"]', '--all-skills'], 'conflicting_flags'],
+    [['profiles', 'update', 'x', '--skills', '["a"]', '--all-skills'], 'conflicting_flags'],
+    [['profiles', 'create', 'x', '--skills', '[1,2]'], 'invalid_flag_value'],
+    [['profiles', 'create', 'x', '--skills', '["a",1]'], 'invalid_flag_value'],
+    [['profiles', 'create', 'x', '--skills', '"git-commit"'], 'invalid_flag_value'],
+    [['profiles', 'update', 'x', '--skills', '{"a":1}'], 'invalid_flag_value'],
+  ] as const) await fail(argv, code)
+  assert.equal(hub.hits.length, hitsBeforeBad)
 
-  const update = await run(['profiles', 'update', 'x', '--skills', '{"a":1}', '--json'])
-  assert.equal(update.code, 1)
-  assert.equal(parseCliError(update).code, 'invalid_flag_value')
-})
-
-test('--input preserves full-replacement semantics; semantic flags override matching fields when combined', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-profiles-skills-')
-  const hub = await startMockHub({ 'PUT /api/profiles/solo': (body) => ({ body }) }, { autoRegisterCleanup: t })
-
-  // --input alone: full replacement, skills passed as-is (omitting skills keeps it undefined)
-  const whole = await runCliCaptured(
-    ['profiles', 'update', 'solo', '--input', '{"name":"Solo","nodeId":"node-b","cwd":"/w"}', '--json'],
-    makeCliEnv(hub.url, dir),
-  )
-  assert.equal(whole.code, 0, whole.err)
-  const put = hub.hits.find((h) => h.method === 'PUT')!
-  assert.deepEqual(put.body, { name: 'Solo', nodeId: 'node-b', cwd: '/w', id: 'solo' })
-  assert.equal(hub.hits.some((h) => h.method === 'GET'), false, 'pure --input does not trigger GET merge')
-
-  // --input with skills + --skills: semantic flag overrides matching field
-  const hub2 = await startMockHub(
-    {
-      'GET /api/profiles/solo': () => ({ body: { id: 'solo', name: 'Solo', skills: ['old'] } }),
-      'PUT /api/profiles/solo': (body) => ({ body }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env2 = makeCliEnv(hub2.url, dir)
-  const combined = await runCliCaptured(
-    ['profiles', 'update', 'solo', '--input', '{"name":"Solo","skills":["from-input"]}', '--skills', '["git-commit"]', '--json'],
-    env2,
-  )
-  assert.equal(combined.code, 0, combined.err)
-  const put2 = hub2.hits.find((h) => h.method === 'PUT')!
-  assert.deepEqual((put2.body as Record<string, unknown>).skills, ['git-commit'])
-
-  // --input with skills + --all-skills: merge layer sets it, semantic layer deletes the key -> no skills key
-  const withAll = await runCliCaptured(
-    ['profiles', 'update', 'solo', '--input', '{"skills":["from-input"]}', '--all-skills', '--json'],
-    env2,
-  )
-  assert.equal(withAll.code, 0, withAll.err)
-  const put3 = hub2.hits.filter((h) => h.method === 'PUT').at(-1)!
-  assert.equal('skills' in (put3.body as Record<string, unknown>), false)
-})
-
-test('--help and --json output: help shows --skills/--all-skills, --json echoes Hub response', async (t) => {
-  const { run } = await openMockHubCli(t, { 'POST /api/profiles': (body) => ({ body }) })
-
-  const createHelp = await run(['profiles', 'create', '--help'])
-  assert.equal(createHelp.code, 0)
-  assert.match(createHelp.out, /--skills <json>/)
-  assert.match(createHelp.out, /--all-skills\[=true\|false\]/)
-  assert.match(createHelp.out, /mutually exclusive/)
-
-  const updateHelp = await run(['profiles', 'update', '--help'])
-  assert.equal(updateHelp.code, 0)
-  assert.match(updateHelp.out, /--skills <json>/)
-  assert.match(updateHelp.out, /--all-skills\[=true\|false\]/)
-
-  // --json outputs raw Hub response (including skills field)
-  const r = await run(['profiles', 'create', 'bot', '--skills', '["git-commit","herdr"]', '--json'])
-  assert.equal(r.code, 0, r.err)
-  assert.deepEqual(JSON.parse(r.out), { id: 'bot', skills: ['git-commit', 'herdr'] })
-})
-
-test('profiles --restrict-to-cwd: create writes the guardrail; update merges and preserves other bindings', async (t) => {
-  const { hub, run } = await openMockHubCli(t, {
-      'GET /api/profiles/worker': () => ({ body: { ...EXISTING_WORKER } }),
-      'POST /api/profiles': (body) => ({ body }),
-      'PUT /api/profiles/worker': (body) => ({ body }),
-    })
-
-  const create = await run(['profiles', 'create', 'reader', '--restrict-to-cwd', '--json'])
-  assert.equal(create.code, 0, create.err)
-  assert.deepEqual(hub.hits.find((h) => h.method === 'POST')?.body, { id: 'reader', restrictToCwd: true })
-
-  const update = await run(['profiles', 'update', 'worker', '--restrict-to-cwd', '--json'])
-  assert.equal(update.code, 0, update.err)
-  const put = hub.hits.find((h) => h.method === 'PUT')!.body as Record<string, unknown>
-  assert.equal(put['restrictToCwd'], true)
-  assert.equal(put['nodeId'], 'node-a', 'GET-merge keeps untouched bindings')
-  assert.equal(put['cwd'], '/srv/work')
-
-  // Explicit false disables the guardrail (boolean flag with =false)
-  const off = await run(['profiles', 'update', 'worker', '--restrict-to-cwd=false', '--json'])
-  assert.equal(off.code, 0, off.err)
-  const putOff = hub.hits.filter((h) => h.method === 'PUT').at(-1)!.body as Record<string, unknown>
-  assert.equal(putOff['restrictToCwd'], false)
-
-  // The flag alone counts as a semantic field (no missing_update_fields error)
-  assert.notEqual(off.code, 1)
+  // --help output
+  assertMatches((await ok(['profiles', 'create', '--help'])).out, [/--skills <json>/, /--all-skills\[=true\|false\]/, /mutually exclusive/])
+  assertMatches((await ok(['profiles', 'update', '--help'])).out, [/--skills <json>/, /--all-skills\[=true\|false\]/])
 })

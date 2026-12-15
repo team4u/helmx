@@ -1,147 +1,53 @@
-/**
- * Unit tests for scripts/lib/prune-dist.mjs, scripts/lib/test-concurrency.mjs,
- * scripts/lib/shared-cas.mjs, and scripts/lib/worktree-concurrency.mjs.
- *
- * Covers incremental pruneDist (preserving valid artifacts, trimming stale files and
- * empty directories, mirroring/trimming plugin client assets), full cleanup on --force /
- * HELMX_CLEAN_DIST=1 with tsbuildinfo removal, worker concurrency resolution, cross-worktree
- * shared CAS, and concurrent worktree runner budget scaling.
- *
- * Subprocess-facing coverage lives in sibling files:
- * build-runner-test-suites.test.ts (test-suites.mjs / run-tests.mjs),
- * build-runner-build-verify.test.ts (build / typecheck / verify entry scripts),
- * and build-runner-runtime.test.ts (worker runtime, process supervisor, tiers).
- */
+/** Unit tests for prune-dist, test-concurrency, shared-cas, and worktree-concurrency. */
 import { useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'vitest'
 import { pruneDist, resolveTsBuildInfoFile, runCleanDistCli } from '../../../../scripts/lib/prune-dist.mjs'
-import {
-  explicitTestConcurrency,
-  resolveTestConcurrency,
-  withDefaultTestConcurrency,
-} from '../../../../scripts/lib/test-concurrency.mjs'
-import {
-  readCasJson,
-  resolveGitCommonDir,
-  resolveSharedCasRoot,
-  restoreDirectoryFromCas,
-  restoreFileFromCas,
-  saveDirectoryToCas,
-  saveFileToCas,
-  writeCasJson,
-} from '../../../../scripts/lib/shared-cas.mjs'
-import {
-  acquireWorktreeRunnerBudget,
-  scaleBudgetForActivePeers,
-} from '../../../../scripts/lib/worktree-concurrency.mjs'
+import { explicitTestConcurrency, resolveTestConcurrency, withDefaultTestConcurrency } from '../../../../scripts/lib/test-concurrency.mjs'
+import { readCasJson, resolveGitCommonDir, resolveSharedCasRoot, restoreDirectoryFromCas, restoreFileFromCas, saveDirectoryToCas, saveFileToCas, writeCasJson } from '../../../../scripts/lib/shared-cas.mjs'
+import { acquireWorktreeRunnerBudget, scaleBudgetForActivePeers } from '../../../../scripts/lib/worktree-concurrency.mjs'
+import { writeRel, writeTree } from './helpers.js'
 
-function touch(root: string, rel: string, content = ''): string {
-  const abs = path.join(root, rel)
-  mkdirSync(path.dirname(abs), { recursive: true })
-  writeFileSync(abs, content)
-  return abs
-}
+const TSCONFIG_BUILDINFO = JSON.stringify({ compilerOptions: { outDir: 'dist', tsBuildInfoFile: './cache/pkg.tsbuildinfo' } })
 
 test('pruneDist: preserves valid artifacts and prunes orphaned artifacts, stale files, and empty directories', (t) => {
   const pkgRoot = useTempDir(t, 'helmx-prune-dist-')
-  touch(pkgRoot, 'tsconfig.json', JSON.stringify({
-    compilerOptions: { outDir: 'dist', tsBuildInfoFile: './cache/pkg.tsbuildinfo' },
-  }))
+  writeTree(pkgRoot, {
+    'tsconfig.json': TSCONFIG_BUILDINFO, 'cache/pkg.tsbuildinfo': '{}',
+    'src/index.ts': 'export const a = 1', 'src/ui.tsx': 'export const UI = () => null',
+    'src/mod.mts': 'export const m = 1', 'src/cjs.cts': 'export const c = 1',
+  })
   const buildInfo = resolveTsBuildInfoFile(pkgRoot)
   assert.ok(buildInfo?.endsWith(path.join('cache', 'pkg.tsbuildinfo')))
-  touch(pkgRoot, 'cache/pkg.tsbuildinfo', '{}')
 
-  // Valid sources and full artifact sets (including .tsx / .mts / .cts)
-  touch(pkgRoot, 'src/index.ts', 'export const a = 1')
-  touch(pkgRoot, 'src/ui.tsx', 'export const UI = () => null')
-  touch(pkgRoot, 'src/mod.mts', 'export const m = 1')
-  touch(pkgRoot, 'src/cjs.cts', 'export const c = 1')
-
-  for (const rel of [
-    'dist/index.js',
-    'dist/index.js.map',
-    'dist/index.d.ts',
-    'dist/index.d.ts.map',
-    'dist/ui.js',
-    'dist/ui.d.ts',
-    'dist/mod.mjs',
-    'dist/mod.d.mts',
-    'dist/mod.mjs.map',
-    'dist/mod.d.mts.map',
-    'dist/cjs.cjs',
-    'dist/cjs.d.cts',
-  ]) {
-    touch(pkgRoot, rel, 'valid')
-  }
-
-  // Leftover artifacts from deleted sources + old split-package layout + unknown artifacts
-  for (const stale of [
-    'dist/stale-dummy.js',
-    'dist/main.js',
-    'dist/main.d.ts',
-    'dist/main.js.map',
-    'dist/main.d.ts.map',
-    'dist/app.js',
-    'dist/builtin-plugins/old.js',
-    'dist/builtin-plugins/nested/ghost.d.ts',
-    'dist/random-notes.txt',
-  ]) {
-    touch(pkgRoot, stale, 'stale')
-  }
+  const valid = ['dist/index.js', 'dist/index.js.map', 'dist/index.d.ts', 'dist/index.d.ts.map', 'dist/ui.js', 'dist/ui.d.ts', 'dist/mod.mjs', 'dist/mod.d.mts', 'dist/mod.mjs.map', 'dist/mod.d.mts.map', 'dist/cjs.cjs', 'dist/cjs.d.cts']
+  const stale = ['dist/stale-dummy.js', 'dist/main.js', 'dist/main.d.ts', 'dist/main.js.map', 'dist/main.d.ts.map', 'dist/app.js', 'dist/builtin-plugins/old.js', 'dist/builtin-plugins/nested/ghost.d.ts', 'dist/random-notes.txt']
+  for (const rel of valid) writeRel(pkgRoot, rel, 'valid')
+  for (const rel of stale) writeRel(pkgRoot, rel, 'stale')
 
   const res = pruneDist({ pkgRoot, env: {} })
-  assert.equal(res.mode, 'pruned')
-  assert.equal(res.removedFiles.length, 9)
-
-  for (const kept of [
-    'dist/index.js',
-    'dist/index.d.ts',
-    'dist/index.js.map',
-    'dist/index.d.ts.map',
-    'dist/ui.js',
-    'dist/mod.mjs',
-    'dist/mod.d.mts',
-    'dist/cjs.cjs',
-    'dist/cjs.d.cts',
-  ]) {
-    assert.ok(existsSync(path.join(pkgRoot, kept)), `valid artifact must not be deleted: ${kept}`)
+  assert.deepEqual({ mode: res.mode, removed: res.removedFiles.length }, { mode: 'pruned', removed: 9 })
+  for (const kept of ['dist/index.js', 'dist/index.d.ts', 'dist/index.js.map', 'dist/index.d.ts.map', 'dist/ui.js', 'dist/mod.mjs', 'dist/mod.d.mts', 'dist/cjs.cjs', 'dist/cjs.d.cts']) {
+    assert.ok(existsSync(path.join(pkgRoot, kept)), `kept: ${kept}`)
   }
-  for (const gone of [
-    'dist/stale-dummy.js',
-    'dist/main.js',
-    'dist/app.js',
-    'dist/builtin-plugins',
-    'dist/random-notes.txt',
-  ]) {
-    assert.ok(!existsSync(path.join(pkgRoot, gone)), `stale artifact or empty directory must be deleted: ${gone}`)
+  for (const gone of ['dist/stale-dummy.js', 'dist/main.js', 'dist/app.js', 'dist/builtin-plugins', 'dist/random-notes.txt']) {
+    assert.ok(!existsSync(path.join(pkgRoot, gone)), `gone: ${gone}`)
   }
-  assert.ok(existsSync(buildInfo!), 'must retain tsbuildinfo to preserve incremental builds when not forced and valid artifacts remain')
+  assert.ok(existsSync(buildInfo!))
 })
 
 test('pruneDist(preserveClients): mirrors src/<name>/client/** assets and deletes removed or mistakenly compiled client files', (t) => {
   const pkgRoot = useTempDir(t, 'helmx-prune-clients-')
-  touch(pkgRoot, 'src/index.ts', 'export {}')
-  touch(pkgRoot, 'src/apps/client/index.tsx', 'export default function App() {}')
-  touch(pkgRoot, 'src/apps/client/styles.css', '.a {}')
-
-  touch(pkgRoot, 'dist/index.js', '')
-  touch(pkgRoot, 'dist/apps/client/index.tsx', 'valid')
-  touch(pkgRoot, 'dist/apps/client/styles.css', 'valid')
-  touch(pkgRoot, 'dist/apps/client/removed.tsx', 'stale client file')
-  touch(pkgRoot, 'dist/apps/client/index.js', 'stray compiled file inside client')
-  touch(pkgRoot, 'dist/ghost-plugin/client/index.tsx', 'removed plugin client')
-
+  writeTree(pkgRoot, {
+    'src/index.ts': 'export {}', 'src/apps/client/index.tsx': 'export default function App() {}', 'src/apps/client/styles.css': '.a {}',
+    'dist/index.js': '', 'dist/apps/client/index.tsx': 'valid', 'dist/apps/client/styles.css': 'valid',
+    'dist/apps/client/removed.tsx': 'stale', 'dist/apps/client/index.js': 'stray', 'dist/ghost-plugin/client/index.tsx': 'removed',
+  })
   const res = pruneDist({ pkgRoot, preserveClients: true, env: {} })
   assert.equal(res.mode, 'pruned')
-  assert.deepEqual(res.removedFiles.sort(), [
-    'apps/client/index.js',
-    'apps/client/removed.tsx',
-    'ghost-plugin/client/index.tsx',
-  ])
+  assert.deepEqual(res.removedFiles.sort(), ['apps/client/index.js', 'apps/client/removed.tsx', 'ghost-plugin/client/index.tsx'])
   assert.ok(existsSync(path.join(pkgRoot, 'dist/apps/client/index.tsx')))
   assert.ok(existsSync(path.join(pkgRoot, 'dist/apps/client/styles.css')))
   assert.ok(!existsSync(path.join(pkgRoot, 'dist/ghost-plugin')))
@@ -149,43 +55,30 @@ test('pruneDist(preserveClients): mirrors src/<name>/client/** assets and delete
 
 test('pruneDist: --force / HELMX_CLEAN_DIST=1 and empty dist always clear tsbuildinfo to prevent tsc incremental skips', (t) => {
   const pkgRoot = useTempDir(t, 'helmx-prune-force-')
-  touch(pkgRoot, 'tsconfig.json', JSON.stringify({
-    compilerOptions: { outDir: 'dist', tsBuildInfoFile: './cache/pkg.tsbuildinfo' },
-  }))
+  writeTree(pkgRoot, { 'tsconfig.json': TSCONFIG_BUILDINFO, 'src/a.ts': 'export const a = 1' })
   const buildInfo = resolveTsBuildInfoFile(pkgRoot)!
+  const seed = (distRel: string) => writeTree(pkgRoot, { [distRel]: 'x', 'cache/pkg.tsbuildinfo': '{}' })
 
-  // 1. Full wipe via HELMX_CLEAN_DIST=1
-  touch(pkgRoot, 'src/a.ts', 'export const a = 1')
-  touch(pkgRoot, 'dist/a.js', 'compiled')
-  touch(pkgRoot, 'cache/pkg.tsbuildinfo', '{}')
-  const rEnv = pruneDist({ pkgRoot, env: { HELMX_CLEAN_DIST: '1' } })
-  assert.equal(rEnv.mode, 'wiped')
-  assert.ok(!existsSync(path.join(pkgRoot, 'dist')))
-  assert.ok(!existsSync(buildInfo), 'forced wipe must remove tsbuildinfo')
+  seed('dist/a.js')
+  assert.equal(pruneDist({ pkgRoot, env: { HELMX_CLEAN_DIST: '1' } }).mode, 'wiped')
+  assert.ok(!existsSync(path.join(pkgRoot, 'dist')) && !existsSync(buildInfo))
 
-  // 2. Full wipe via --force CLI flag
-  touch(pkgRoot, 'dist/a.js', 'compiled')
-  touch(pkgRoot, 'cache/pkg.tsbuildinfo', '{}')
-  const rCli = runCleanDistCli(pkgRoot, ['--force'])
-  assert.equal(rCli.mode, 'wiped')
-  assert.ok(!existsSync(path.join(pkgRoot, 'dist')))
+  seed('dist/a.js')
+  assert.equal(runCleanDistCli(pkgRoot, ['--force']).mode, 'wiped')
+  assert.ok(!existsSync(path.join(pkgRoot, 'dist')) && !existsSync(buildInfo))
+
+  seed('dist/stale.js')
+  assert.equal(pruneDist({ pkgRoot, env: {} }).mode, 'pruned')
   assert.ok(!existsSync(buildInfo))
-
-  // 3. Automatically clears tsbuildinfo when dist ends up empty (only stale files remained)
-  touch(pkgRoot, 'dist/stale.js', 'only stale')
-  touch(pkgRoot, 'cache/pkg.tsbuildinfo', '{}')
-  const rEmpty = pruneDist({ pkgRoot, env: {} })
-  assert.equal(rEmpty.mode, 'pruned')
-  assert.ok(!existsSync(buildInfo), 'must clear tsbuildinfo when no valid JS artifacts remain after pruning')
 })
 
 test('test concurrency: defaults to eight workers, honors explicit overrides, and rejects invalid values', () => {
-  assert.equal(resolveTestConcurrency(undefined, 16), 8)
-  assert.equal(resolveTestConcurrency(undefined, 2), 2)
-  assert.equal(resolveTestConcurrency('7', 16), 7)
-  assert.equal(explicitTestConcurrency([]), undefined)
-  assert.equal(explicitTestConcurrency(['--test-concurrency=9']), 9)
-  assert.equal(explicitTestConcurrency(['--test-concurrency', '6']), 6)
+  for (const [raw, cpus, expected] of [[undefined, 16, 8], [undefined, 2, 2], ['7', 16, 7]] as const) {
+    assert.equal(resolveTestConcurrency(raw, cpus), expected)
+  }
+  for (const [args, expected] of [[[], undefined], [['--test-concurrency=9'], 9], [['--test-concurrency', '6'], 6]] as const) {
+    assert.equal(explicitTestConcurrency([...args]), expected)
+  }
   assert.deepEqual(withDefaultTestConcurrency(['foo.test.ts'], 4), ['--test-concurrency=4', 'foo.test.ts'])
   assert.deepEqual(withDefaultTestConcurrency(['--test-concurrency=6', 'foo.test.ts'], 4), ['--test-concurrency=6', 'foo.test.ts'])
   assert.throws(() => resolveTestConcurrency('0', 16), /positive integer/)
@@ -194,138 +87,68 @@ test('test concurrency: defaults to eight workers, honors explicit overrides, an
 
 test('shared-cas: resolves git common dir across linked worktrees, isolates restored copies, detects corruption, and enforces LRU cap', (t) => {
   const root = useTempDir(t, 'helmx-shared-cas-')
-  // Non-git dir returns null
   const plainDir = path.join(root, 'plain')
   mkdirSync(plainDir, { recursive: true })
   assert.equal(resolveGitCommonDir(plainDir), null)
   assert.equal(resolveSharedCasRoot(plainDir, {}), null)
 
-  // Main repo + linked worktree share the same git common dir
   const mainRepo = path.join(root, 'main')
   const commonGit = path.join(mainRepo, '.git')
   const wtGitDir = path.join(commonGit, 'worktrees', 'wt1')
-  mkdirSync(wtGitDir, { recursive: true })
-  writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n')
+  writeRel(wtGitDir, 'commondir', '../..\n')
   const linkedWt = path.join(root, 'wt1')
-  mkdirSync(linkedWt, { recursive: true })
-  writeFileSync(path.join(linkedWt, '.git'), `gitdir: ${wtGitDir}\n`)
+  writeRel(linkedWt, '.git', `gitdir: ${wtGitDir}\n`)
 
   assert.equal(resolveGitCommonDir(mainRepo), commonGit)
   assert.equal(resolveGitCommonDir(linkedWt), commonGit)
   assert.equal(resolveSharedCasRoot(mainRepo, {}), resolveSharedCasRoot(linkedWt, {}))
   assert.equal(resolveSharedCasRoot(mainRepo, { HELMX_SHARED_CAS: '0' }), null)
-
-  const casRoot = resolveSharedCasRoot(mainRepo, {})
+  const casRoot = resolveSharedCasRoot(mainRepo, {})!
   assert.ok(casRoot !== null)
 
-  // Directory save + restore + inode isolation on overwrite
   const srcDir = path.join(root, 'src-art')
-  touch(srcDir, 'nested/a.js', 'export const v = 1;\n')
+  writeRel(srcDir, 'nested/a.js', 'export const v = 1;\n')
   assert.equal(saveDirectoryToCas({ casRoot, namespace: 'dir-ns', key: 'k1', srcDir, maxEntries: 2 }), true)
   const dstDir = path.join(root, 'dst-art')
-  const restoredDir = restoreDirectoryFromCas({ casRoot, namespace: 'dir-ns', key: 'k1', destDir: dstDir })
-  assert.ok(restoredDir !== null)
-  assert.equal(restoredDir.files.length, 1)
-  // Mutating restored file in worktree must NOT mutate CAS payload
+  assert.equal(restoreDirectoryFromCas({ casRoot, namespace: 'dir-ns', key: 'k1', destDir: dstDir })?.files.length, 1)
   writeFileSync(path.join(dstDir, 'nested/a.js'), 'MUTATED\n')
   const dstDir2 = path.join(root, 'dst-art-2')
   assert.ok(restoreDirectoryFromCas({ casRoot, namespace: 'dir-ns', key: 'k1', destDir: dstDir2 }) !== null)
-  assert.equal(
-    readFileSync(path.join(dstDir2, 'nested/a.js'), 'utf8'),
-    'export const v = 1;\n',
-  )
+  assert.equal(readFileSync(path.join(dstDir2, 'nested/a.js'), 'utf8'), 'export const v = 1;\n')
 
-  // File save + SHA-256 tamper detection
-  const srcFile = touch(root, 'single.js', 'console.log("ok")\n')
+  const srcFile = writeRel(root, 'single.js', 'console.log("ok")\n')
   assert.equal(saveFileToCas({ casRoot, namespace: 'file-ns', key: 'f1', srcFile, extra: { n: 7 } }), true)
-  const dstFile = path.join(root, 'out-single.js')
-  const restoredFile = restoreFileFromCas({ casRoot, namespace: 'file-ns', key: 'f1', destFile: dstFile })
-  assert.equal(restoredFile?.extra.n, 7)
-  // Corrupt cached payload -> restore returns null
+  const destFile = path.join(root, 'out-single.js')
+  assert.equal(restoreFileFromCas({ casRoot, namespace: 'file-ns', key: 'f1', destFile })?.extra.n, 7)
   writeFileSync(path.join(casRoot, 'file-ns', 'f1', 'payload.bin'), 'CORRUPTED')
-  assert.equal(restoreFileFromCas({ casRoot, namespace: 'file-ns', key: 'f1', destFile: dstFile }), null)
+  assert.equal(restoreFileFromCas({ casRoot, namespace: 'file-ns', key: 'f1', destFile }), null)
 
-  // JSON round-trip & bounded LRU pruning (maxEntries = 2)
-  assert.equal(writeCasJson({ casRoot, namespace: 'json-ns', key: 'j1', value: { a: 1 }, maxEntries: 2 }), true)
-  utimesSync(path.join(casRoot, 'json-ns', 'j1.json'), new Date(1000), new Date(1000))
-  assert.equal(writeCasJson({ casRoot, namespace: 'json-ns', key: 'j2', value: { a: 2 }, maxEntries: 2 }), true)
-  utimesSync(path.join(casRoot, 'json-ns', 'j2.json'), new Date(2000), new Date(2000))
-  assert.equal(writeCasJson({ casRoot, namespace: 'json-ns', key: 'j3', value: { a: 3 }, maxEntries: 2 }), true)
+  for (const [key, ts] of [['j1', 1000], ['j2', 2000], ['j3', null]] as const) {
+    assert.equal(writeCasJson({ casRoot, namespace: 'json-ns', key, value: { a: Number(key[1]) }, maxEntries: 2 }), true)
+    if (ts !== null) utimesSync(path.join(casRoot, 'json-ns', `${key}.json`), new Date(ts), new Date(ts))
+  }
   assert.equal(readCasJson({ casRoot, namespace: 'json-ns', key: 'j1' }), null)
   assert.deepEqual(readCasJson({ casRoot, namespace: 'json-ns', key: 'j3' }), { a: 3 })
 })
 
 test('worktree-concurrency: scales budget across live sibling runners, prunes dead PIDs, and avoids nested deadlock', (t) => {
-  assert.equal(scaleBudgetForActivePeers(8, 1), 8)
-  assert.equal(scaleBudgetForActivePeers(8, 2), 4)
-  assert.equal(scaleBudgetForActivePeers(8, 4), 2)
-  assert.equal(scaleBudgetForActivePeers(8, 10, 2), 2)
-
+  for (const [base, peers, min, expected] of [[8, 1, undefined, 8], [8, 2, undefined, 4], [8, 4, undefined, 2], [8, 10, 2, 2]] as const) {
+    assert.equal(scaleBudgetForActivePeers(base, peers, min), expected)
+  }
   const root = useTempDir(t, 'helmx-wt-conc-')
   const cacheRoot = path.join(root, 'cache')
   const alive = new Set([1001, 2002, 3003, 4004])
-  const isAlive = (p: number) => alive.has(p)
+  writeRel(cacheRoot, 'active-runners/test-suites-9999.json', JSON.stringify({ pid: 9999, ppid: 1, kind: 'test-suites' }))
+  const acquire = (overrides: Record<string, unknown>) =>
+    acquireWorktreeRunnerBudget({ repoRoot: root, kind: 'test-suites', baseBudget: 8, cacheRoot, ppid: 1, isAlive: (p: number) => alive.has(p), ...overrides } as Parameters<typeof acquireWorktreeRunnerBudget>[0])
 
-  // Stale dead-PID lease is pruned automatically
-  touch(cacheRoot, 'active-runners/test-suites-9999.json', JSON.stringify({ pid: 9999, ppid: 1, kind: 'test-suites' }))
-
-  const lease1 = acquireWorktreeRunnerBudget({
-    repoRoot: root,
-    kind: 'test-suites',
-    baseBudget: 8,
-    cacheRoot,
-    pid: 1001,
-    ppid: 1,
-    isAlive,
-  })
-  assert.equal(lease1.activePeers, 1)
-  assert.equal(lease1.budget, 8)
-  assert.equal(lease1.nested, false)
-
-  // Second sibling worktree smoothly divides budget 8 -> 4
-  const lease2 = acquireWorktreeRunnerBudget({
-    repoRoot: root,
-    kind: 'test-suites',
-    baseBudget: 8,
-    cacheRoot,
-    pid: 2002,
-    ppid: 1,
-    isAlive,
-  })
-  assert.equal(lease2.activePeers, 2)
-  assert.equal(lease2.budget, 4)
-  assert.equal(lease2.nested, false)
-
-  // Nested meta-test runner (ppid === 1001) does NOT double-count as a third peer and never blocks
-  const nested = acquireWorktreeRunnerBudget({
-    repoRoot: root,
-    kind: 'test-suites',
-    baseBudget: 8,
-    minBudget: 2,
-    cacheRoot,
-    pid: 3003,
-    ppid: 1001,
-    isAlive,
-  })
-  assert.equal(nested.nested, true)
-  assert.equal(nested.activePeers, 2)
-  assert.equal(nested.budget, 2)
-
-  // Explicit override keeps caller's requested budget
-  const explicit = acquireWorktreeRunnerBudget({
-    repoRoot: root,
-    kind: 'test-suites',
-    baseBudget: 6,
-    explicitOverride: true,
-    cacheRoot,
-    pid: 4004,
-    ppid: 1,
-    isAlive,
-  })
+  const lease1 = acquire({ pid: 1001 })
+  assert.deepEqual([lease1.activePeers, lease1.budget, lease1.nested], [1, 8, false])
+  const lease2 = acquire({ pid: 2002 })
+  assert.deepEqual([lease2.activePeers, lease2.budget, lease2.nested], [2, 4, false])
+  const nested = acquire({ pid: 3003, ppid: 1001, minBudget: 2 })
+  assert.deepEqual([nested.activePeers, nested.budget, nested.nested], [2, 2, true])
+  const explicit = acquire({ pid: 4004, baseBudget: 6, explicitOverride: true })
   assert.equal(explicit.budget, 6)
-
-  nested.release()
-  explicit.release()
-  lease2.release()
-  lease1.release()
+  for (const lease of [nested, explicit, lease2, lease1]) lease.release()
 })
