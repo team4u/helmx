@@ -19,6 +19,7 @@ import {
 } from '@helmx/protocol';
 import { atomicWriteFileSync, readPrebuiltClientBundle } from '@helmx/env-io';
 import { writePrebuiltModuleArtifacts } from './client-artifacts.js';
+import { isPluginSharedContract } from './client-containment.js';
 import { isInside, isMissingErrno, realpathOrNull, safeFileName, sha256 } from './client-paths.js';
 
 export const DEPS_LIST_VERSION = 31;
@@ -197,8 +198,20 @@ function collectMetafileInputs(metafile: { inputs: Record<string, unknown> } | u
   return [...out].sort();
 }
 
-export const collectLocalDependencies = (metafile: { inputs: Record<string, unknown> } | undefined, rootReal: string): string[] =>
-  collectMetafileInputs(metafile, rootReal, true);
+/**
+ * Local content-hashed inputs: everything inside `clientRoot` plus plugin-level shared contract files
+ * (`<pluginDir>/<file>.ts|.js`, see `isPluginSharedContract`) so editing a contract invalidates the bundle cache
+ * in source mode too (they live outside `clientRoot`, so the plain "inside root" pass would miss them).
+ */
+export const collectLocalDependencies = (metafile: { inputs: Record<string, unknown> } | undefined, rootReal: string): string[] => {
+  if (!metafile) return [];
+  const out = new Set<string>(collectMetafileInputs(metafile, rootReal, true));
+  for (const inputKey of Object.keys(metafile.inputs)) {
+    const real = realpathOrNull(isAbsolute(inputKey) ? inputKey : join(rootReal, inputKey));
+    if (real !== null && isPluginSharedContract(rootReal, real)) out.add(real);
+  }
+  return [...out].sort();
+};
 
 export function collectNpmDependencies(
   metafile: { inputs: Record<string, unknown> } | undefined,
