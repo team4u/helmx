@@ -108,8 +108,6 @@ export const NOTES_COPY = {
   vaultAutoCommitLabel: { en: 'Auto-commit', 'zh-CN': '自动提交' },
   vaultAutoCommitHint: { en: 'Requires this folder to be its own Git repository', 'zh-CN': '需要该文件夹是独立 Git 仓库' },
   versionHistory: { en: 'Version History', 'zh-CN': '历史版本' },
-  rewriteSelection: { en: 'AI Rewrite', 'zh-CN': 'AI 改写' },
-  rewriteSelectionTitle: { en: 'Rewrite selected text with AI (Cmd/Ctrl+Shift+R)', 'zh-CN': 'AI 改写所选段落 (Cmd/Ctrl+Shift+R)' },
   newFolder: { en: 'New folder', 'zh-CN': '新建目录' },
   newSubfolder: { en: 'New subfolder', 'zh-CN': '新建子目录' },
   newNoteInFolder: { en: 'New note here', 'zh-CN': '在此新建笔记' },

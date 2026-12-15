@@ -156,3 +156,100 @@ test('useSelectionAsk anchors to first visible clientRect, suppresses drag flash
     assert.ok(asked.length === 1 && asked[0]!.tag === 'meta' && sel.rangeCount === 0)
   }))
 })
+
+test('useSelectionAsk & SelectionAskBar support contenteditable with IME guard, pointercancel recovery, touch bottom-dock, and find-bar Esc priority', async () => {
+  const asked: string[] = []
+  let dismissed = 0
+  function EditableHarness() {
+    const containerRef = useRef<HTMLDivElement | null>(null)
+    const sa = useSelectionAsk({ containerRef, enabled: true })
+    return (
+      <div>
+        <div ref={containerRef} id="ce-editor" contentEditable suppressContentEditableWarning {...sa.containerProps}>
+          <p id="ce-line">Editable prose inside contenteditable surface</p>
+        </div>
+        <SelectionAskBar
+          open={sa.open}
+          selectionText={sa.text}
+          placement={sa.placement}
+          anchorRect={sa.anchorRect}
+          locale="en"
+          onAskSelection={(text) => { asked.push(text); sa.clear(false) }}
+          onDismiss={() => { dismissed += 1; sa.clear(false) }}
+        />
+      </div>
+    )
+  }
+
+  await withViewportSize(1024, 768, () => withMountedRoot(<EditableHarness />, async ({ host }) => {
+    const editor = mustQuery<HTMLElement>(host, '#ce-editor')
+    const pText = mustQuery(host, '#ce-line').firstChild!
+    const selectWord = () => {
+      const range = document.createRange()
+      range.setStart(pText, 0)
+      range.setEnd(pText, 14)
+      const rects = [makeRect({ top: 140, left: 120, width: 110, height: 20 })]
+      range.getClientRects = () => ({ length: rects.length, item: (i: number) => rects[i] ?? null, [Symbol.iterator]: function* () { yield* rects } }) as unknown as DOMRectList
+      range.getBoundingClientRect = () => rects[0]!
+      const sel = window.getSelection()!
+      sel.removeAllRanges()
+      sel.addRange(range)
+    }
+
+    // 1. Real contenteditable keyboard selection works (not excluded)
+    await act(async () => { selectWord(); editor.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowRight', shiftKey: true, bubbles: true })) })
+    assert.ok(host.querySelector(SEL_BAR) !== null)
+    assert.equal(host.querySelector(SEL_BAR)?.getAttribute('data-placement'), 'floating')
+
+    // 2. IME composition clears & suppresses SelectionAskBar until compositionend
+    await act(async () => { editor.dispatchEvent(new Event('compositionstart', { bubbles: true })) })
+    assert.ok(host.querySelector(SEL_BAR) === null)
+    await act(async () => {
+      selectWord()
+      document.dispatchEvent(new Event('selectionchange'))
+      editor.dispatchEvent(new KeyboardEvent('keyup', { key: 'Process', keyCode: 229, bubbles: true }))
+    })
+    assert.ok(host.querySelector(SEL_BAR) === null)
+    await act(async () => {
+      editor.dispatchEvent(new Event('compositionend', { bubbles: true }))
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    assert.ok(host.querySelector(SEL_BAR) !== null)
+
+    // 3. pointercancel resets mouse-drag suppression so subsequent selectionchange works
+    await act(async () => {
+      const pd = new MouseEvent('pointerdown', { bubbles: true, button: 0 })
+      Object.defineProperty(pd, 'pointerType', { value: 'mouse' })
+      editor.dispatchEvent(pd)
+    })
+    assert.ok(host.querySelector(SEL_BAR) === null)
+    await actEvent(window, new Event('pointercancel'))
+    await actEvent(document, new Event('selectionchange'))
+    assert.ok(host.querySelector(SEL_BAR) !== null)
+
+    // 4. Find bar ([data-md-find-bar="true"]) takes Escape priority over SelectionAskBar
+    const findBar = document.body.appendChild(Object.assign(document.createElement('div'), { className: 'helmx-md-find-bar' }))
+    findBar.setAttribute('data-md-find-bar', 'true')
+    try {
+      await actKey(editor, 'Escape')
+      assert.equal(dismissed, 0)
+    } finally {
+      findBar.remove()
+    }
+    await actKey(editor, 'Escape')
+    assert.equal(dismissed, 1)
+
+    // 5. Touch pointer switches to bottom-dock with debounce and Ask AI click delivers captured text
+    await act(async () => {
+      const pd = new MouseEvent('pointerdown', { bubbles: true, button: 0 })
+      Object.defineProperty(pd, 'pointerType', { value: 'touch' })
+      editor.dispatchEvent(pd)
+      selectWord()
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    await act(async () => { await new Promise((r) => setTimeout(r, 180)) })
+    assert.equal(host.querySelector(SEL_BAR)?.getAttribute('data-placement'), 'bottom-dock')
+    await actClick(mustQuery<HTMLButtonElement>(host, `${SEL_BAR} button`))
+    assert.deepEqual(asked, ['Editable prose'])
+  }))
+})

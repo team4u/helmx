@@ -28,7 +28,6 @@ interface CompiledModules {
   NoteOutlinePopover: React.ComponentType<Record<string, unknown>>
   NoteBacklinksSection: React.ComponentType<Record<string, unknown>>
   NoteLinkCompleter: React.ComponentType<Record<string, unknown>>
-  SelectionRewriteCard: React.ComponentType<Record<string, unknown>>
   NoteHistoryDrawer: React.ComponentType<Record<string, unknown>>
   ComposerCaptureMenuItem: React.ComponentType<ComposerMenuSlotProps & { onCaptured?: (r: unknown) => void }>
   PreviewSaveToNotesButton: React.ComponentType<PreviewToolbarSlotProps & { onImported?: (r: unknown) => void }>
@@ -38,9 +37,9 @@ let mods: CompiledModules
 describe('notes-hub-widgets', () => {
   beforeAll(async () => {
     mountSharedPluginNamespaces()
-    const [toc, quote, outline, backlinks, completer, rewrite, history, capture, previewSave] = await Promise.all([
+    const [toc, quote, outline, backlinks, completer, history, capture, previewSave] = await Promise.all([
       'toc.ts', 'selection-quote.ts', 'NoteOutlinePopover.tsx', 'NoteBacklinksSection.tsx', 'NoteLinkCompleter.tsx',
-      'SelectionRewriteCard.tsx', 'NoteHistoryDrawer.tsx', 'ComposerCaptureMenuItem.tsx', 'PreviewSaveToNotesButton.tsx',
+      'NoteHistoryDrawer.tsx', 'ComposerCaptureMenuItem.tsx', 'PreviewSaveToNotesButton.tsx',
     ].map((f) => importBuiltinClientModule('builtin:notes', f)))
     mods = {
       extractMarkdownHeadings: toc!['extractMarkdownHeadings'] as CompiledModules['extractMarkdownHeadings'],
@@ -49,7 +48,6 @@ describe('notes-hub-widgets', () => {
       NoteOutlinePopover: outline!['NoteOutlinePopover'] as CompiledModules['NoteOutlinePopover'],
       NoteBacklinksSection: backlinks!['NoteBacklinksSection'] as CompiledModules['NoteBacklinksSection'],
       NoteLinkCompleter: completer!['NoteLinkCompleter'] as CompiledModules['NoteLinkCompleter'],
-      SelectionRewriteCard: rewrite!['SelectionRewriteCard'] as CompiledModules['SelectionRewriteCard'],
       NoteHistoryDrawer: history!['NoteHistoryDrawer'] as CompiledModules['NoteHistoryDrawer'],
       ComposerCaptureMenuItem: capture!['ComposerCaptureMenuItem'] as CompiledModules['ComposerCaptureMenuItem'],
       PreviewSaveToNotesButton: previewSave!['PreviewSaveToNotesButton'] as CompiledModules['PreviewSaveToNotesButton'],
@@ -128,21 +126,6 @@ describe('notes-hub-widgets', () => {
       await actKey(document, 'ArrowDown'); assert.equal(options[1]!.getAttribute('aria-selected'), 'true')
       await actKey(document, 'Enter'); assert.deepEqual(picked.map((p) => p.path), ['specs/auth.md'])
       await actKey(document, 'Escape'); assert.equal(closedCount, 1)
-    })
-  })
-
-  test('SelectionRewriteCard triggers presets, previews line diff without mutating draft until Accept is clicked', async () => {
-    const [runs, accepted]: [string[], string[]] = [[], []]; let discarded = 0
-    await withMountedRoot(e(mods.SelectionRewriteCard, {
-      open: true, originalText: 'Old line one\nKeep line two', proposedText: 'Concise line one\nKeep line two', loading: false, instruction: '',
-      onInstructionChange: noop, locale: 'zh-CN', onRunPreset: (v: string) => runs.push(v), onAccept: (v: string) => accepted.push(v), onDiscard: () => void (discarded += 1),
-    }), async ({ host }) => {
-      const text = host.textContent ?? ''
-      assert.ok(text.includes('精简去水') && text.includes('去 AI 味润色') && text.includes('转为要点') && !EMOJI_RE.test(text))
-      assert.ok(host.querySelectorAll('[data-diff-kind="remove"]').length === 1 && host.querySelectorAll('[data-diff-kind="add"]').length === 1)
-      await actClick(buttonByText(host, '去 AI 味润色')); assert.deepEqual(runs, ['polish']); assert.equal(accepted.length, 0)
-      await actClick(buttonByText(host, '采纳')); assert.deepEqual(accepted, ['Concise line one\nKeep line two'])
-      await actClick(buttonByText(host, '放弃')); assert.equal(discarded, 1)
     })
   })
 
@@ -239,10 +222,9 @@ describe('notes-hub-widgets', () => {
       e(mods.NoteOutlinePopover, { headings: [{ id: 'a', level: 2, text: 'Alpha', line: 1 }, { id: 'b', level: 3, text: 'Beta', line: 5 }], locale: 'en' }),
       e(mods.NoteBacklinksSection, { locale: 'en', backlinks: [{ vault: 'default', path: 'a.md', title: 'Alpha Note' }], onOpenNote: noop }),
       e(mods.NoteLinkCompleter, { open: true, query: 'alpha', items: [{ vault: 'default', path: 'a.md', title: 'Alpha Note' }], loading: false, locale: 'en', onPick: noop, onClose: noop }),
-      e(mods.SelectionRewriteCard, { open: true, originalText: 'Old', proposedText: 'New', loading: false, instruction: '', onInstructionChange: noop, onRunPreset: noop, onAccept: noop, onDiscard: noop, locale: 'en' }),
       e(mods.PreviewSaveToNotesButton, { source: { kind: 'artifact', artifactId: 'art-ssr', conversationId: 1 }, name: 'doc.md', mime: 'text/markdown', markdown: true, loaded: true, surface: 'modal' }),
     ))))
-    for (const label of ['Outline', 'Mentioned by (1)', 'Link to note', 'Rewrite selection', 'Save to Notes']) assert.ok(html.includes(label))
+    for (const label of ['Outline', 'Mentioned by (1)', 'Link to note', 'Save to Notes']) assert.ok(html.includes(label))
     assert.ok(!EMOJI_RE.test(html))
   })
 })
