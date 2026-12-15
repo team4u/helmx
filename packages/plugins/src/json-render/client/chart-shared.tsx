@@ -57,6 +57,9 @@ export interface PaletteEntry { tone: ChartTone; variable: string; index: number
 export const seriesPalette = (series: ReadonlyArray<ChartSeries>): PaletteEntry[] =>
   series.map((s, i) => ({ tone: s.tone, variable: toneVariable(s.tone), index: i }))
 
+/** Legend chips toggle visibility only when the card is interactive (read-only / streaming previews keep them inert). */
+export const legendToggleEnabled = (ctx: SpecRenderContext): boolean => ctx.readOnly !== true
+
 /* ------------------------------------------------------------------ prop readers */
 
 export const propField = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string): string => str(evalProp(node, ctx, key)).trim()

@@ -479,7 +479,7 @@ test('Trend: 涨跌与 invert 语义、auto/显式 tone、基线为零显示绝�
   assert.equal(container.querySelector('.badge')!.classList.contains('badge-neutral'), true)
 })
 
-test('readOnly: ctx.readOnly 时 onSelect/键盘入口全部禁用，图例仍可切换，不进入 Tab 序', (t) => {
+test('readOnly: ctx.readOnly 时 onSelect/键盘/图例切换全部禁用（选项可见不可操作），不进入 Tab 序', (t) => {
   const { container, root } = mount(t)
   const dispatched: Dispatched[] = []
   const onAction = (a: unknown, s: EvalScope, k: string) => dispatched.push({ rawAction: a, scope: s, pendingKey: k })
@@ -491,7 +491,10 @@ test('readOnly: ctx.readOnly 时 onSelect/键盘入口全部禁用，图例仍�
   assert.equal(plot.getAttribute('role'), null)
   React.act(() => plot.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
   assert.equal(dispatched.length, 0)
-  assert.equal(container.querySelectorAll('.jr-chart-legend button').length, 2, 'legend visibility toggle is local and still allowed in read-only')
+  const chips = [...container.querySelectorAll('.jr-chart-legend li')] as HTMLLIElement[]
+  assert.equal(chips.length, 2, 'legend stays visible as plain list items (no buttons) in read-only')
+  assert.ok(container.querySelector('.jr-chart-legend button') === null, 'no toggle buttons in read-only')
+  assert.equal(container.querySelectorAll('svg path[fill="none"]').length, 2)
 
   renderChart(root, 'DonutChartImpl', { data: [{ n: 'a', v: 1 }, { n: 'b', v: 2 }], label: 'n', value: 'v', onSelect: { type: 'state:set', key: 'n', value: '{$category}' } }, makeCtx({ onAction, readOnly: true }))
   assert.ok(container.querySelector("path[role=\"button\"]") === null)

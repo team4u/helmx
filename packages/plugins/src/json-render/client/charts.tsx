@@ -13,7 +13,7 @@ import {
 import { arcPath, areaPath, chartAriaLabel, chartSummary, heatScale, linePath, monotonePath, showSliceLabel, sparklinePath, trendText, toneVariable, type HeatColorScale } from './chart-geometry.ts'
 import {
   ChartDataTable, ChartDiagnostics, ChartEmpty, ChartFrame, ChartHoverTip, ChartLegend, chartLocale, chartText, makeFormatter, propBool, propDecimals,
-  propField, propFormat, propTitle, propTone, propUnit, readLimit, seriesPalette, useChartItemKeys, useChartSelection, type Locale,
+  legendToggleEnabled, propField, propFormat, propTitle, propTone, propUnit, readLimit, seriesPalette, useChartItemKeys, useChartSelection, type Locale,
   type ChartSelection, type LegendItem, type PrimitiveProps, type TipPoint,
 } from './chart-shared.tsx'
 import './charts.css'
@@ -116,7 +116,7 @@ export function LineChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
   return (
     <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--line" footer={
       <>
-        <ChartLegend items={legend} locale={locale} onToggle={(key) => setHidden((prev) => toggleKey(prev, key, 1, visible.length))} />
+        <ChartLegend items={legend} locale={locale} onToggle={legendToggleEnabled(ctx) ? (key) => setHidden((prev) => toggleKey(prev, key, 1, visible.length)) : undefined} />
         {truncationNotices(locale, rows, series)}
         <ChartDiagnostics locale={locale} messages={diagnostics} />
       </>
@@ -329,7 +329,7 @@ export function BarChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
   return (
     <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--bar" footer={
       <>
-        <ChartLegend items={legend} locale={locale} onToggle={(key) => setHidden((prev) => toggleKey(prev, key, 1, visible.length))} />
+        <ChartLegend items={legend} locale={locale} onToggle={legendToggleEnabled(ctx) ? (key) => setHidden((prev) => toggleKey(prev, key, 1, visible.length)) : undefined} />
         {truncationNotices(locale, rows, series)}
         <ChartDiagnostics locale={locale} messages={diagnostics} />
       </>
@@ -450,7 +450,7 @@ export function DonutChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
     <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--donut" footer={
       <>
         <ChartLegend items={withShare.map((s, i) => ({ key: String(s.index), label: s.label, color: colors[i]!.variable, hidden: hidden.has(String(s.index)), value: `${fmt(s.value)} (${(s.share * 100).toFixed(1)}%)` }))} locale={locale}
-          onToggle={(key) => setHidden((prev) => toggleKey(prev, key, 1, visibleSlices.length))} />
+          onToggle={legendToggleEnabled(ctx) ? (key) => setHidden((prev) => toggleKey(prev, key, 1, visibleSlices.length)) : undefined} />
         {truncationNotices(locale, { truncated: rows.truncated, max: 200 })}
         {slices.skippedNeg > 0 && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'negativeIgnored', { count: slices.skippedNeg })]} />}
         {slices.empty > 0 && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'emptyValues', { count: slices.empty })]} />}
