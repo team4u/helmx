@@ -96,16 +96,26 @@ export function resolveCheckboxSubmitMode(raw: unknown): CheckboxSubmitMode {
 }
 
 /**
- * Danger gating: `variant: "danger"` on Button/ActionBar or `confirm: "<text>"` (or `confirm: true`) on
- * the action directive. Returns the confirmation copy to show, or `undefined` when no confirmation is needed.
+ * Danger gating. `confirm` may be declared at the **descriptor level** (`Button.props.confirm`,
+ * `ActionBar.actions[].confirm`, `Table.rowActions[].confirm`) — the shape the shared contract registers — or on
+ * the action directive itself (`action.confirm` / `action.dangerConfirm`). The descriptor wins, and an explicit
+ * `false` at either level turns the gate off. Without any `confirm`, only `variant === 'danger'` gates.
+ * Resolving all four entry points through this one function is what keeps a user-declared confirmation from
+ * being silently ignored (AGENTS §3: no silent degradation).
  */
-export function resolveDangerConfirm(input: { variant?: unknown; action?: unknown; label?: string }, fallbackTitle: string): { title: string; description?: string } | undefined {
+export function resolveDangerConfirm(
+  input: { variant?: unknown; action?: unknown; label?: string; confirm?: unknown },
+  fallbackTitle: string,
+): { title: string; description?: string } | undefined {
   const action = input.action
   const actionRecord = action !== null && typeof action === 'object' && !Array.isArray(action) ? (action as Record<string, unknown>) : undefined
-  const confirmRaw = actionRecord?.['confirm'] ?? actionRecord?.['dangerConfirm']
+  const descriptorConfirm = input.confirm
+  const actionConfirm = actionRecord?.['confirm'] ?? actionRecord?.['dangerConfirm']
   const isDangerVariant = input.variant === 'danger'
+  // An explicit `false` at either level disables the gate (even for a danger variant).
+  if (descriptorConfirm === false || actionConfirm === false) return undefined
+  const confirmRaw = descriptorConfirm !== undefined ? descriptorConfirm : actionConfirm
   if (confirmRaw === undefined && !isDangerVariant) return undefined
-  if (confirmRaw === false) return undefined
   if (typeof confirmRaw === 'string' && confirmRaw.trim() !== '') {
     return { title: fallbackTitle, description: confirmRaw.trim() }
   }
