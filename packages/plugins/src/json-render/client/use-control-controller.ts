@@ -31,6 +31,8 @@ export interface ControlController<T> {
    */
   commit(next: T, action: unknown, buildScope: (value: T) => EvalScope, toState?: (value: T) => unknown): void
   retry(): void
+  /** Re-submit from the control's current value (required for secret controls, which keep no stored attempt). */
+  retryWith?(current: T, action: unknown, buildScope: (value: T) => EvalScope): void
   clearError(): void
 }
 
@@ -44,6 +46,11 @@ interface Options<T> {
   pendingKey: string
   /** When provided, overrides error copy for a failed action. */
   formatError?: (error: string) => string
+  /**
+   * Secret controls never keep their dispatched payload for a generic retry (#87): the value stays only in the
+   * component's draft and is re-submitted explicitly from the control's *current* value.
+   */
+  secret?: boolean
 }
 
 const STRICT_EQUAL = (a: unknown, b: unknown): boolean => a === b
@@ -99,7 +106,7 @@ export function useControlController<T>(options: Options<T>): ControlController<
     }
     if (pending) return
     const changed = !areEqual(bound.value, next)
-    lastAttemptRef.current = { next, action, scope: buildScope(next) }
+    if (options.secret !== true) lastAttemptRef.current = { next, action, scope: buildScope(next) }
     setError(undefined)
     ctx.clearActionError?.(pendingKey)
     if (bound.bindKey !== undefined && ctx.setState !== undefined) {
@@ -132,6 +139,21 @@ export function useControlController<T>(options: Options<T>): ControlController<
     dispatch()
   }, [readOnly, pending, areEqual, bound.value, bound.bindKey, ctx, pendingKey, options])
 
+  const retryWith = useCallback((current: T, action: unknown, buildScope: (value: T) => EvalScope) => {
+    if (readOnly || pending) return
+    setError(undefined)
+    ctx.clearActionError?.(pendingKey)
+    if (ctx.runActionAsync !== undefined) {
+      void ctx.runActionAsync(action, buildScope(current), pendingKey).then((outcome: SpecActionOutcome) => {
+        if (!mountedRef.current) return
+        if (!outcome.ok) setError(options.formatError !== undefined ? options.formatError(outcome.error) : outcome.error)
+        else setOptimistic(undefined)
+      })
+      return
+    }
+    ctx.runAction(action, buildScope(current), pendingKey)
+  }, [readOnly, pending, ctx, pendingKey, options])
+
   const retry = useCallback(() => {
     const last = lastAttemptRef.current
     if (last === undefined || readOnly || pending) return
@@ -160,6 +182,7 @@ export function useControlController<T>(options: Options<T>): ControlController<
     bindError: bound.error ?? (bindWriteRejected ? `bind "${bound.bindKey ?? ''}" was rejected by the runtime` : undefined),
     commit,
     retry,
+    retryWith,
     clearError,
   }
 }

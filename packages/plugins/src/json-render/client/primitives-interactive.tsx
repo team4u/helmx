@@ -91,10 +91,12 @@ export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: P
   const pendingKey = useId()
   const controller = useControlController<string>({
     ctx, bind, value: typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue),
-    areEqual: (a, b) => a === b, pendingKey,
+    areEqual: (a, b) => a === b, pendingKey, secret,
     formatError: (m) => m,
   })
-  const [draft, setDraft] = useRemoteSyncedState(controller.shown, (a, b) => a === b)
+  // Sync the draft against the *committed* value, not `shown`: `shown` swings optimistic→rolled-back, and syncing
+  // to it would wipe the user's typing whenever an action fails. Only a real remote change (bind / SSE) resets it.
+  const [draft, setDraft] = useRemoteSyncedState(controller.committed, (a, b) => a === b)
   const [localError, setLocalError] = useState<string | undefined>(undefined)
   const errorId = `${pendingKey}-err`
   const { gate, dialog } = useActionConfirm(ctx, node, jrCopy('confirmTitle', ctx.locale))
@@ -123,7 +125,15 @@ export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: P
     <>
       <Field
         label={label ? <>{label}{secret && <span className="jr-secret-tag">{tr(ctx, JR_COPY.secretTag)}</span>}{unit ? <span className="jr-unit-tag">{unit}</span> : null}</> : undefined}
-        error={invalid ? <InlineActionError id={errorId} message={error} ctx={ctx} pending={controller.pending} onRetry={localError === undefined ? controller.retry : undefined} /> : undefined}
+        error={invalid ? (
+          <InlineActionError
+            id={errorId} message={error} ctx={ctx} pending={controller.pending}
+            // A secret control re-submits its *current* draft explicitly (#87); nothing is replayed from a stored scope.
+            onRetry={localError === undefined
+              ? (secret ? () => controller.retryWith?.(draft, action, (v) => ({ ...ctx.scope, $value: v, $secret: true })) : controller.retry)
+              : undefined}
+          />
+        ) : undefined}
         hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
       >
         <Stack direction="horizontal" gap="xs" align="center">
