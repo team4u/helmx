@@ -76,6 +76,8 @@ export interface AssistantTurn {
   entryIds: string[]
   segments: AssistantSegment[]
   live: boolean
+  /** 输出以中止/失败收尾且保留了截断文本：未闭合代码块据此与「仍在生成」区分（闭合代码块不受影响）。 */
+  interrupted?: boolean
   model?: AssistantModelIdentity
   startedAt?: number
   settledAt?: number
@@ -731,7 +733,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
     : undefined
   const turnKey = `turn:${items.at(-1)?.key ?? fallbackPrevKey}`
 
-  const pushChunk = (segments: AssistantSegment[], chunkLive: boolean, withTiming: boolean) => {
+  const pushChunk = (segments: AssistantSegment[], chunkLive: boolean, withTiming: boolean, tail = false) => {
     items.push({
       kind: 'assistant',
       key: `turn:${items.at(-1)?.key ?? fallbackPrevKey}`,
@@ -739,6 +741,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
       entryIds: [...acc.entryIds],
       segments,
       live: chunkLive,
+      ...(interrupted && tail ? { interrupted: true } : {}),
       ...(turnModel ? { model: turnModel } : {}),
       ...(withTiming && acc.startedAt !== undefined ? { startedAt: acc.startedAt } : {}),
       ...(withTiming && acc.settledAt !== undefined ? { settledAt: acc.settledAt } : {}),
@@ -757,9 +760,10 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
     return foldTurnSegments(raw, isLiveChunk)
   }
 
+  const interrupted = !live && acc.pendingFailedAttempt !== undefined && acc.segments.some((s) => s.kind !== 'steered-input' && s.failedAttempt === true)
   if (!hasSplits) {
     const folded = promoteLive(acc.segments as RawSegment[], live)
-    if (folded.length > 0) pushChunk(folded, live, true)
+    if (folded.length > 0) pushChunk(folded, live, true, true)
     return
   }
   const chunks: RawSegment[][] = [[]]
@@ -772,7 +776,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   let lastNonEmpty = -1
   foldedChunks.forEach((f, ci) => { if (f.length > 0) lastNonEmpty = ci })
   for (let ci = 0; ci < chunks.length; ci++) {
-    if (foldedChunks[ci]!.length > 0) pushChunk(foldedChunks[ci]!, live && ci === chunks.length - 1, ci === lastNonEmpty)
+    if (foldedChunks[ci]!.length > 0) pushChunk(foldedChunks[ci]!, live && ci === chunks.length - 1, ci === lastNonEmpty, ci === lastNonEmpty)
     if (ci < steered.length) items.push(steered[ci]!)
   }
 }

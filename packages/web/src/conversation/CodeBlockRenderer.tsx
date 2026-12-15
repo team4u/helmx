@@ -13,6 +13,10 @@ import { SyntaxCode } from './SyntaxCode.js'
 export interface CodeBlockRendererProps {
   language: string; code: string; conversationId?: number
   chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean; disableAutoFold?: boolean
+  /** 围栏尚未闭合且仍在生成：交给扩展渲染器做无交互的渐进占位；无命中时宿主普通代码块自然忽略。 */
+  streaming?: boolean
+  /** 围栏从未闭合且输出已停止：与 streaming 严格互斥（宿主保证 streaming 优先）。 */
+  interrupted?: boolean
 }
 
 function CodeBlockError({ language, code, message, onRetry, chrome }: {
@@ -40,7 +44,7 @@ function CodeBlockError({ language, code, message, onRetry, chrome }: {
   )
 }
 
-export function CodeBlockRenderer({ language, code, conversationId, chrome, readOnlyPreview, disableAutoFold }: CodeBlockRendererProps): ReactNode {
+export function CodeBlockRenderer({ language, code, conversationId, chrome, readOnlyPreview, disableAutoFold, streaming, interrupted }: CodeBlockRendererProps): ReactNode {
   const { t } = useWebLocale()
   const { uiContributions, plugins } = usePluginsUi()
   const match = matchMarkdownCodeBlock(uiContributions, language)
@@ -64,7 +68,13 @@ export function CodeBlockRenderer({ language, code, conversationId, chrome, read
         return chrome === 'embedded' ? indicator : <div className="code-block-wrap"><div className="code-block-header"><span>{language}</span></div>{indicator}</div>
       }}
       error={(message, retry) => <CodeBlockError language={language} code={code} message={message} onRetry={retry} chrome={chrome} />}
-      ready={(Component) => <Component language={language} code={code} conversationId={conversationId} chrome={chrome} readOnlyPreview={readOnlyPreview} />}
+      ready={(Component) => (
+        <Component
+          language={language} code={code} conversationId={conversationId} chrome={chrome} readOnlyPreview={readOnlyPreview}
+          streaming={streaming === true ? true : undefined}
+          interrupted={streaming !== true && interrupted === true ? true : undefined}
+        />
+      )}
     />
   )
 }
