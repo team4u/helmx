@@ -8,7 +8,7 @@ import {
   type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode,
 } from 'react'
 import {
-  Button, MarkdownEditor, UiLocaleProvider, resolveLocalizedText,
+  MarkdownEditor, SelectionAskBar, UiLocaleProvider, resolveLocalizedText, useSelectionAsk,
   type MarkdownEditorCursorContext, type MarkdownEditorHandle, type MarkdownEditorLoader,
   type MarkdownEditorResolvedImage,
 } from '@helmx/ui'
@@ -17,15 +17,8 @@ import { NOTES_COPY, NOTES_EDITOR_COPY } from './copy.ts'
 import { extractNoteAssetLinks, removeAssetReferencesFromMarkdown, type UploadedVaultAsset } from './asset-cache.ts'
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteLinkCompleter, type NoteLinkCompleterAnchorRect, type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
-import { SelectionRewriteCard, type SelectionRewritePresetId } from './SelectionRewriteCard.tsx'
 import { NOTES_DEFAULT_VAULT_ID, buildClientNoteMarkdownLink, getNoteBasenameTitle } from './models.ts'
-import { isModEnterKey, isModShiftRewriteKey, isPlainEscapeKey } from './shortcuts.ts'
-
-export interface NoteRewriteRequest {
-  text: string
-  preset?: SelectionRewritePresetId
-  instruction?: string
-}
+import { isModEnterKey, isPlainEscapeKey } from './shortcuts.ts'
 
 export interface NoteWysiwygEditorProps {
   vaultId?: string
@@ -37,6 +30,8 @@ export interface NoteWysiwygEditorProps {
   originalContent: string
   draftContent: string
   saving: boolean
+  completing?: boolean
+  isActiveTab?: boolean
   isDirty: boolean
   reloadSeq?: number
   initialFocus?: 'title' | 'body' | null
@@ -47,19 +42,18 @@ export interface NoteWysiwygEditorProps {
   onComposingChange?: (composing: boolean) => void
   onSave: () => void
   onCompleteEdit?: () => void
+  onAskSelection?: (selectionText: string) => void
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
   resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<MarkdownEditorResolvedImage | null>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
   onStageRemoveAsset?: (assetPath: string) => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
-  onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
   onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
   onEditorHandleChange?: (editor: MarkdownEditorHandle | null) => void
   loader?: MarkdownEditorLoader
 }
 
 const DOUBLE_BRACKET_TRIGGER_RE = /\[\[([^\[\]\n]*)$/
-const REWRITE_PRESET_IDS: ReadonlySet<string> = new Set(['concise', 'polish', 'bullets'])
 
 function replaceLastOccurrenceBeforeOffset(
   haystack: string, needle: string, replacement: string, approxEndOffset?: number,
@@ -86,14 +80,19 @@ function getCaretViewportRect(container: HTMLElement | null): NoteLinkCompleterA
     : null
 }
 
-function readSelectedEditorText(container: HTMLElement | null): string {
-  if (typeof window === 'undefined') return ''
-  const sel = window.getSelection?.()
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return ''
+function collapseEditorSelection(container: HTMLElement | null): void {
+  const doc = container?.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined)
+  const sel = doc?.getSelection?.() ?? (typeof window !== 'undefined' ? window.getSelection?.() : null)
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return
   const range = sel.getRangeAt(0)
-  if (container !== null && !container.contains(range.commonAncestorContainer)) return ''
-  const text = sel.toString()
-  return text.trim() !== '' ? text : ''
+  if (container !== null && !container.contains(range.startContainer) && !container.contains(range.endContainer)) return
+  try {
+    if (typeof sel.collapseToEnd === 'function') sel.collapseToEnd()
+    else sel.collapse(range.endContainer, range.endOffset)
+    if (!sel.isCollapsed) sel.removeAllRanges()
+  } catch {
+    try { sel.removeAllRanges() } catch { /* ignore */ }
+  }
 }
 
 function focusAtEnd(el: HTMLTextAreaElement): void {
@@ -130,8 +129,8 @@ function toEscapeEventLike(event: ReactKeyboardEvent<HTMLElement>): EscapeEventL
 export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const {
     vaultId = NOTES_DEFAULT_VAULT_ID, notePath, noteTitle, draftTitle, titleError,
-    renamingTitle = false, originalContent, draftContent, reloadSeq = 0,
-    onLinkClick, resolveImageSrc, onUploadAsset, onRewriteSelection, loader,
+    renamingTitle = false, originalContent, draftContent, completing = false, isActiveTab = true,
+    reloadSeq = 0, onAskSelection, onLinkClick, resolveImageSrc, onUploadAsset, loader,
   } = props
 
   const locale = usePluginLocale()
@@ -148,13 +147,8 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const linkSearchReqSeqRef = useRef(0)
   const linkTriggerInfoRef = useRef<{ query: string; textBeforeLength: number } | null>(null)
 
-  const [hasEditorSelection, setHasEditorSelection] = useState(false)
-  const [rewriteState, setRewriteState] = useState<{
-    open: boolean; originalText: string; proposedText: string | null; loading: boolean; error: string | null; instruction: string
-  }>({ open: false, originalText: '', proposedText: null, loading: false, error: null, instruction: '' })
-  const rewriteReqSeqRef = useRef(0)
-
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const editorSurfaceRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MarkdownEditorHandle | null>(null)
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null)
   const didAutoFocusRef = useRef(false)
@@ -164,8 +158,34 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const prevReloadSeqRef = useRef(reloadSeq)
   const composingRef = useRef(false)
 
-  const latestRef = useRef({ props, vaultId, draftContent, linkOpen: linkState.open, rewriteOpen: rewriteState.open })
-  latestRef.current = { props, vaultId, draftContent, linkOpen: linkState.open, rewriteOpen: rewriteState.open }
+  const latestRef = useRef({ props, vaultId, draftContent, linkOpen: linkState.open })
+  latestRef.current = { props, vaultId, draftContent, linkOpen: linkState.open }
+
+  const extractEditorSelection = useCallback(
+    (container: HTMLElement, selection: Selection, range: Range): { text: string; data: string } | null => {
+      const prose = container.querySelector<HTMLElement>('.helmx-md-prosemirror')
+      if (!prose || !prose.contains(range.startContainer) || !prose.contains(range.endContainer)) return null
+      const startEl = range.startContainer.nodeType === 1 ? (range.startContainer as Element) : range.startContainer.parentElement
+      const endEl = range.endContainer.nodeType === 1 ? (range.endContainer as Element) : range.endContainer.parentElement
+      if (
+        Boolean(startEl?.closest('.helmx-md-codeblock-header, .helmx-md-code-preview')) ||
+        Boolean(endEl?.closest('.helmx-md-codeblock-header, .helmx-md-code-preview'))
+      ) {
+        return null
+      }
+      const text = selection.toString().trim()
+      return text !== '' ? { text, data: text } : null
+    },
+    [],
+  )
+
+  const selectionAskEnabled = isActiveTab && onAskSelection !== undefined && !completing && !linkState.open
+  const selectionAsk = useSelectionAsk({
+    containerRef: editorSurfaceRef,
+    enabled: selectionAskEnabled,
+    extract: extractEditorSelection,
+  })
+  useEffect(() => { selectionAsk.clear(false) }, [reloadSeq, selectionAsk.clear])
 
   const assignEditorRef = useCallback((handle: MarkdownEditorHandle | null): void => {
     editorRef.current = handle
@@ -242,54 +262,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     setLinkState((s) => ({ ...s, open: false, loading: false }))
   }, [])
 
-  const openRewriteForCurrentSelection = useCallback((): boolean => {
-    if (latestRef.current.props.onRewriteSelection === undefined) return false
-    const captured = readSelectedEditorText(containerRef.current)
-    if (captured.trim() === '') return false
-    rewriteReqSeqRef.current += 1
-    setRewriteState({ open: true, originalText: captured, proposedText: null, loading: false, error: null, instruction: '' })
-    return true
-  }, [])
-
-  const handleRunRewrite = useCallback(
-    (presetOrInstruction: SelectionRewritePresetId | string): void => {
-      const runner = latestRef.current.props.onRewriteSelection
-      if (runner === undefined || rewriteState.originalText.trim() === '') return
-      const reqId = (rewriteReqSeqRef.current += 1)
-      setRewriteState((s) => ({ ...s, loading: true, error: null }))
-      const request: NoteRewriteRequest = REWRITE_PRESET_IDS.has(presetOrInstruction)
-        ? { text: rewriteState.originalText, preset: presetOrInstruction as SelectionRewritePresetId }
-        : { text: rewriteState.originalText, instruction: presetOrInstruction }
-      void runner(request)
-        .then((proposed) => {
-          if (rewriteReqSeqRef.current === reqId) setRewriteState((s) => ({ ...s, proposedText: proposed, loading: false }))
-        })
-        .catch((err: unknown) => {
-          if (rewriteReqSeqRef.current === reqId) {
-            setRewriteState((s) => ({ ...s, error: err instanceof Error ? err.message : String(err), loading: false }))
-          }
-        })
-    },
-    [rewriteState.originalText],
-  )
-
-  const handleDiscardRewrite = useCallback((): void => {
-    rewriteReqSeqRef.current += 1
-    setRewriteState((s) => ({ ...s, open: false, loading: false, error: null, proposedText: null }))
-  }, [])
-
-  const handleAcceptRewrite = useCallback(
-    (proposedText: string): void => {
-      const original = rewriteState.originalText
-      setRewriteState((s) => ({ ...s, open: false, loading: false, error: null, proposedText: null }))
-      const replaced = replaceLastOccurrenceBeforeOffset(latestRef.current.draftContent, original, proposedText)
-      if (replaced !== null && editorRef.current !== null) editorRef.current.applyMarkdownEdit(replaced)
-      else if (editorRef.current !== null) editorRef.current.insertText(proposedText)
-      else if (replaced !== null) commitFullDraft(replaced)
-    },
-    [commitFullDraft, rewriteState.originalText],
-  )
-
   const handlePickNoteLink = useCallback(
     (item: NoteLinkCompleterItem): void => {
       const trigger = linkTriggerInfoRef.current
@@ -311,7 +283,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const handleCursorContextChange = useCallback(
     (cursorCtx: MarkdownEditorCursorContext): void => {
-      setHasEditorSelection(cursorCtx.hasTextSelection ?? cursorCtx.hasSelection === true)
       const searchFn = latestRef.current.props.onSearchNotes
       const match = searchFn !== undefined && !cursorCtx.inStructuredBlock
         ? DOUBLE_BRACKET_TRIGGER_RE.exec(cursorCtx.textBeforeCursor)
@@ -343,17 +314,13 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const handleEscapeDismissOrComplete = useCallback(
     (event: EscapeEventLike): boolean => {
       if (event.defaultPrevented || !isPlainEscapeKey(event) || hasOpenInnerOverlay(event.target)) return false
-      if (latestRef.current.rewriteOpen) {
-        event.preventDefault(); event.stopPropagation(); handleDiscardRewrite()
-        return true
-      }
       if (latestRef.current.props.onCompleteEdit !== undefined) {
         event.preventDefault(); event.stopPropagation(); latestRef.current.props.onCompleteEdit()
         return true
       }
       return false
     },
-    [handleDiscardRewrite, hasOpenInnerOverlay],
+    [hasOpenInnerOverlay],
   )
 
   const handleEditorKeyDown = useCallback(
@@ -371,17 +338,13 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
         focusAtEnd(titleInputRef.current)
         return true
       }
-      if (isModShiftRewriteKey(event) && latestRef.current.props.onRewriteSelection !== undefined) {
-        event.preventDefault(); event.stopPropagation(); openRewriteForCurrentSelection()
-        return true
-      }
       if (isModEnterKey(event)) {
         event.preventDefault(); event.stopPropagation(); latestRef.current.props.onCompleteEdit?.()
         return true
       }
       if (handleEscapeDismissOrComplete(event)) return true
     },
-    [handleEscapeDismissOrComplete, openRewriteForCurrentSelection],
+    [handleEscapeDismissOrComplete],
   )
 
   const handleTitleKeyDown = useCallback(
@@ -500,7 +463,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   )
 
   const uploading = uploadingCount > 0
-  const showRewriteTrigger = onRewriteSelection !== undefined && hasEditorSelection && !rewriteState.open
 
   const headerSlot = (
     <div className="notes-wysiwyg-header flex-col shrink-0">
@@ -520,15 +482,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     </div>
   )
 
-  const rewriteCardSection = rewriteState.open ? (
-    <SelectionRewriteCard
-      open={rewriteState.open} originalText={rewriteState.originalText} proposedText={rewriteState.proposedText}
-      loading={rewriteState.loading} error={rewriteState.error} instruction={rewriteState.instruction}
-      onInstructionChange={(instruction) => setRewriteState((s) => ({ ...s, instruction }))}
-      onRunPreset={handleRunRewrite} onAccept={handleAcceptRewrite} onDiscard={handleDiscardRewrite} locale={locale}
-    />
-  ) : null
-
   const editableAttachmentsSection = editableAttachmentLinks.length > 0 ? (
     <NoteAttachmentsStrip
       mode="edit" locale={locale} className="notes-wysiwyg-attachments"
@@ -545,40 +498,51 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
       >
-        <MarkdownEditor
-          ref={assignEditorRef} variant="document" className="notes-wysiwyg-root" allowSourceMode={false}
-          value={draftContent} placeholder={t(NOTES_EDITOR_COPY.bodyPlaceholder)} onChange={handleEditorChange}
-          headerSlot={headerSlot}
-          belowEditorSlot={rewriteCardSection || editableAttachmentsSection ? <>{rewriteCardSection}{editableAttachmentsSection}</> : undefined}
-          footerSlot={
-            uploading || showRewriteTrigger ? (
-              <div className="notes-wysiwyg-status flex-row shrink-0">
-                {showRewriteTrigger ? (
-                  <Button
-                    variant="ghost" size="xs" icon="sparkles"
-                    title={resolveLocalizedText(NOTES_COPY.rewriteSelectionTitle, locale)}
-                    onPointerDown={(event) => event.preventDefault()}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => openRewriteForCurrentSelection()}
-                  >
-                    {resolveLocalizedText(NOTES_COPY.rewriteSelection, locale)}
-                  </Button>
-                ) : null}
-                {uploading ? <span className="notes-wysiwyg-uploading font-medium">{t(NOTES_EDITOR_COPY.uploadingAttachment)}</span> : null}
-              </div>
-            ) : undefined
-          }
-          onSave={triggerSaveShortcut}
-          onEditorKeyDown={handleEditorKeyDown}
-          onCursorContextChange={handleCursorContextChange}
-          onLinkClick={onLinkClick !== undefined ? handleEditorLinkClick : undefined}
-          resolveImageSrc={resolveImageSrc}
-          onUploadFiles={onUploadAsset !== undefined ? handleUploadFiles : undefined}
-          uploading={uploading}
-          onReady={handleMarkdownEditorReady}
-          onModeChange={handleMarkdownEditorModeChange}
-          loader={loader}
-        />
+        <div ref={editorSurfaceRef} className="flex-col flex-1 min-w-0" {...selectionAsk.containerProps}>
+          <MarkdownEditor
+            ref={assignEditorRef} variant="document" className="notes-wysiwyg-root" allowSourceMode={false}
+            value={draftContent} placeholder={t(NOTES_EDITOR_COPY.bodyPlaceholder)} onChange={handleEditorChange}
+            headerSlot={headerSlot}
+            belowEditorSlot={editableAttachmentsSection ?? undefined}
+            footerSlot={
+              uploading ? (
+                <div className="notes-wysiwyg-status flex-row shrink-0">
+                  <span className="notes-wysiwyg-uploading font-medium">{t(NOTES_EDITOR_COPY.uploadingAttachment)}</span>
+                </div>
+              ) : undefined
+            }
+            onSave={triggerSaveShortcut}
+            onEditorKeyDown={handleEditorKeyDown}
+            onCursorContextChange={handleCursorContextChange}
+            onLinkClick={onLinkClick !== undefined ? handleEditorLinkClick : undefined}
+            resolveImageSrc={resolveImageSrc}
+            onUploadFiles={onUploadAsset !== undefined ? handleUploadFiles : undefined}
+            uploading={uploading}
+            onReady={handleMarkdownEditorReady}
+            onModeChange={handleMarkdownEditorModeChange}
+            loader={loader}
+          />
+        </div>
+        {onAskSelection !== undefined ? (
+          <SelectionAskBar
+            open={selectionAsk.open}
+            selectionText={selectionAsk.text}
+            placement={selectionAsk.placement}
+            anchorRect={selectionAsk.anchorRect}
+            locale={locale}
+            askTitle={resolveLocalizedText(NOTES_COPY.askAi, locale)}
+            active={selectionAskEnabled}
+            onAskSelection={(selected) => {
+              selectionAsk.clear(false)
+              collapseEditorSelection(editorSurfaceRef.current)
+              onAskSelection(selected)
+            }}
+            onDismiss={() => {
+              selectionAsk.clear(false)
+              collapseEditorSelection(editorSurfaceRef.current)
+            }}
+          />
+        ) : null}
         <NoteLinkCompleter
           open={linkState.open} query={linkState.query} items={linkState.items} loading={linkState.loading}
           locale={locale} currentVaultId={vaultId} anchorRect={linkState.anchorRect} inputRef={containerRef}

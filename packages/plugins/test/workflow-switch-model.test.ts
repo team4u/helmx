@@ -1,346 +1,166 @@
 /**
- * Unit & service tests for `builtin:workflow.switch_model` / `workflow_switch_model`,
- * same-runId in-place subagent restart, thinkingLevel real projection, and child-abort run cancellation.
+ * `builtin:workflow.switch_model` 契约与同 runId 原地重启（restart: true）及 thinkingLevel 投影测试。
  */
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { switchWorkflowModel, type SwitchModelHostPorts, type SwitchModelRunPorts } from '../src/workflow/switch-model.js'
-import { WorkflowService, createMemoryKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-import { useTempDir } from './helpers/plugin-test-env.js'
+import { WorkflowService, createMemoryKvStore } from '../src/workflow/runs/index.js'
+import { assertRejectsCode, deferred, makeConversationSummary, useTempDir } from './helpers/plugin-test-env.js'
+import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 
-function makeConv(overrides: Partial<ConversationSummary> & { id: number }): ConversationSummary {
+const makeConv = (over: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
+  makeConversationSummary({ model: 'openai/gpt-5', thinkingLevel: 'low', nodeId: 'local', cwd: '/repo', status: 'working', ownedBy: 'helmx', createdAt: 1000, updatedAt: 1000, ...over })
+
+function makePorts(
+  convs: Map<number, ConversationSummary>,
+  opts: Partial<SwitchModelHostPorts & SwitchModelRunPorts> & { pendingAskIds?: Set<number> } = {},
+): SwitchModelHostPorts & SwitchModelRunPorts {
   return {
-    title: `Conv #${overrides.id}`,
-    profileId: 'assistant',
-    model: 'openai/gpt-5',
-    thinkingLevel: 'low',
-    nodeId: 'local',
-    cwd: '/repo',
-    status: 'working',
-    tags: [],
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
-    ownedBy: 'helmx',
-    createdAt: 1000,
-    updatedAt: 1000,
-    completionSeq: 0,
-    stateChangeSeq: 1,
-    ...overrides,
+    getRun: () => { throw new HelmxError('not_found', 'not found', 404) },
+    isConversationCancelling: () => false,
+    syncNodeModel: async () => {},
+    restartActiveSubagent: async () => { throw new Error('unexpected restart') },
+    getConversation: (id) => {
+      const c = convs.get(id)
+      if (!c) throw new HelmxError('not_found', `not found ${id}`, 404)
+      return c
+    },
+    getConversationOwnership: (id) => (convs.get(id)?.ownedBy === 'human' ? 'human' : 'helmx'),
+    updateConversationGuarded: async (id, patch, guard) => {
+      if (guard?.rejectIfPendingAsk === true && opts.pendingAskIds?.has(id)) {
+        throw new HelmxError('ask_pending', `ask pending on ${id}`, 409)
+      }
+      const next = { ...convs.get(id)!, ...(patch.model !== undefined ? { model: patch.model } : {}), ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {}) }
+      convs.set(id, next)
+      return next
+    },
+    ...opts,
   }
 }
 
 describe('switchWorkflowModel contract', () => {
-  it('supports live hot-switch on running subagent, idle update on settled subagent, and rejects invalid/out-of-scope/ask_pending calls', async () => {
+  it('handles subagent live/idle switches and rejects invalid, cross-tree, ask_pending, and settled restart', async () => {
     const convs = new Map<number, ConversationSummary>([
       [1, makeConv({ id: 1, ownedBy: 'human', status: 'idle' })],
-      [10, makeConv({ id: 10, parentConversationId: 1, model: 'openai/gpt-5', thinkingLevel: 'low', status: 'working' })],
+      [10, makeConv({ id: 10, parentConversationId: 1 })],
       [2, makeConv({ id: 2, ownedBy: 'human', status: 'idle' })],
     ])
-    const runs = new Map<string, WorkflowRunSummary>([
-      [
-        'wf_sub_1',
-        {
-          id: 'wf_sub_1',
-          kind: 'subagent',
-          name: 'worker-a',
-          conversationId: 1,
-          status: 'running',
-          createdAt: 1000,
-          updatedAt: 1000,
-          nodes: [{ id: 'subagent-0', kind: 'agent', status: 'running', conversationId: 10, model: 'openai/gpt-5', thinkingLevel: 'low' }],
-        },
-      ],
-    ])
+    const runs = new Map<string, WorkflowRunSummary>([[
+      'wf_sub_1',
+      {
+        id: 'wf_sub_1', kind: 'subagent', name: 'worker-a', conversationId: 1, status: 'running', createdAt: 1000, updatedAt: 1000,
+        nodes: [{ id: 'subagent-0', kind: 'agent', status: 'running', conversationId: 10, model: 'openai/gpt-5', thinkingLevel: 'low' }],
+      },
+    ]])
     const synced: Array<{ runId: string; nodeId: string; model: string; thinkingLevel?: string }> = []
-    let pendingAskOn10 = false
-
-    const ports: SwitchModelHostPorts & SwitchModelRunPorts = {
-      getRun: (id) => {
-        const found = runs.get(id)
-        if (!found) throw new HelmxError('not_found', `not found ${id}`, 404)
-        return found
-      },
-      isConversationCancelling: () => false,
-      syncNodeModel: async (runId, nodeId, spec) => {
-        synced.push({ runId, nodeId, ...spec })
-      },
-      restartActiveSubagent: async () => {
-        throw new Error('unexpected restart call')
-      },
-      getConversation: (id) => {
-        const c = convs.get(id)
-        if (!c) throw new HelmxError('not_found', `not found ${id}`, 404)
-        return c
-      },
-      getConversationOwnership: (id) => (convs.get(id)?.ownedBy === 'human' ? 'human' : 'helmx'),
-      updateConversationGuarded: async (id, patch, guard) => {
-        if (guard?.rejectIfPendingAsk === true && id === 10 && pendingAskOn10) {
-          throw new HelmxError('ask_pending', `Cannot mutate conversation ${id} while an ask is pending`, 409)
-        }
-        const cur = convs.get(id)!
-        const next: ConversationSummary = {
-          ...cur,
-          ...(patch.model !== undefined ? { model: patch.model } : {}),
-          ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {}),
-        }
-        convs.set(id, next)
-        return next
-      },
-    }
-
-    // 1. Live hot-switch on running subagent
-    const live = await switchWorkflowModel(
-      ports,
-      { runId: 'wf_sub_1', model: 'anthropic/claude-opus-4-5', effort: 'high' },
-      { conversationId: 1 },
-    )
-    assert.deepEqual(live, {
-      switched: true,
-      runId: 'wf_sub_1',
-      nodeId: 'subagent-0',
-      conversationId: 10,
-      model: 'anthropic/claude-opus-4-5',
-      effort: 'high',
-      appliedMode: 'live',
-    })
-    assert.deepEqual(synced[0], {
-      runId: 'wf_sub_1',
-      nodeId: 'subagent-0',
-      model: 'anthropic/claude-opus-4-5',
-      thinkingLevel: 'high',
+    const pendingAskIds = new Set<number>()
+    const ports = makePorts(convs, {
+      pendingAskIds,
+      getRun: (id) => { const r = runs.get(id); if (!r) throw new HelmxError('not_found', id, 404); return r },
+      syncNodeModel: async (runId, nodeId, spec) => { synced.push({ runId, nodeId, ...spec }) },
     })
 
-    // 2. prompt without restart: true -> 400 validation_error
-    await assert.rejects(
-      () => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5', prompt: 'hi' }, { conversationId: 1 }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400,
+    assert.deepEqual(
+      await switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'anthropic/claude-opus-4-5', effort: 'high' }, { conversationId: 1 }),
+      { switched: true, runId: 'wf_sub_1', nodeId: 'subagent-0', conversationId: 10, model: 'anthropic/claude-opus-4-5', effort: 'high', appliedMode: 'live' },
     )
+    assert.deepEqual(synced[0], { runId: 'wf_sub_1', nodeId: 'subagent-0', model: 'anthropic/claude-opus-4-5', thinkingLevel: 'high' })
 
-    // 3. Cross-tree caller -> 403 switch_model_out_of_scope
-    await assert.rejects(
-      () => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5' }, { conversationId: 2 }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'switch_model_out_of_scope' && e.status === 403,
-    )
+    await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5', prompt: 'hi' }, { conversationId: 1 }), 'validation_error', 400)
+    await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5' }, { conversationId: 2 }), 'switch_model_out_of_scope', 403)
+    pendingAskIds.add(10)
+    await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5.2' }, { conversationId: 1 }), 'ask_pending', 409)
+    pendingAskIds.clear()
 
-    // 4. Pending ask -> atomic 409 ask_pending
-    pendingAskOn10 = true
-    await assert.rejects(
-      () => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5.2' }, { conversationId: 1 }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'ask_pending' && e.status === 409,
-    )
-    pendingAskOn10 = false
-
-    // 5. Settled subagent supports idle update (off thinkingLevel normalized to undefined) and rejects restart: true
     runs.set('wf_sub_1', { ...runs.get('wf_sub_1')!, status: 'failed' })
-    const idle = await switchWorkflowModel(
-      ports,
-      { runId: 'wf_sub_1', model: 'openai/gpt-5-mini', effort: 'off' },
-      { conversationId: 1 },
+    assert.deepEqual(
+      await switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5-mini', effort: 'off' }, { conversationId: 1 }),
+      { switched: true, runId: 'wf_sub_1', nodeId: 'subagent-0', conversationId: 10, model: 'openai/gpt-5-mini', appliedMode: 'idle' },
     )
-    assert.deepEqual(idle, {
-      switched: true,
-      runId: 'wf_sub_1',
-      nodeId: 'subagent-0',
-      conversationId: 10,
-      model: 'openai/gpt-5-mini',
-      appliedMode: 'idle',
-    })
-    await assert.rejects(
-      () => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5', restart: true }, { conversationId: 1 }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'switch_model_run_not_running' && e.status === 409,
-    )
+    await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_sub_1', model: 'openai/gpt-5', restart: true }, { conversationId: 1 }), 'switch_model_run_not_running', 409)
   })
 
-  it('supports DSL workflow running native agent node hot-switch by nodeId or unique auto-match, and rejects restart/ambiguous/external', async () => {
+  it('handles DSL workflow nodeId hot-switch and rejects ambiguous, external, and restart', async () => {
     const convs = new Map<number, ConversationSummary>([
       [1, makeConv({ id: 1, ownedBy: 'human', status: 'idle' })],
-      [21, makeConv({ id: 21, parentConversationId: 1, model: 'openai/gpt-5', thinkingLevel: 'medium', status: 'working' })],
-      [22, makeConv({ id: 22, parentConversationId: 1, model: 'openai/gpt-5', thinkingLevel: 'low', status: 'working' })],
+      [21, makeConv({ id: 21, parentConversationId: 1, thinkingLevel: 'medium' })],
+      [22, makeConv({ id: 22, parentConversationId: 1 })],
     ])
     const run: WorkflowRunSummary = {
-      id: 'wf_dsl_1',
-      kind: 'workflow',
-      name: 'pipeline',
-      conversationId: 1,
-      status: 'running',
-      createdAt: 1000,
-      updatedAt: 1000,
+      id: 'wf_dsl_1', kind: 'workflow', name: 'pipeline', conversationId: 1, status: 'running', createdAt: 1000, updatedAt: 1000,
       nodes: [
         { id: 'n1', kind: 'agent', label: 'audit-a', status: 'running', conversationId: 21 },
         { id: 'n2', kind: 'agent', label: 'audit-b', status: 'running', conversationId: 22 },
         { id: 'ext', kind: 'agent', label: 'ext-runner', status: 'running', executionId: 'ext-1' },
       ],
     }
-
-    const ports: SwitchModelHostPorts & SwitchModelRunPorts = {
-      getRun: () => run,
-      isConversationCancelling: () => false,
-      syncNodeModel: async () => {},
-      restartActiveSubagent: async () => {
-        throw new Error('unexpected')
-      },
-      getConversation: (id) => convs.get(id)!,
-      getConversationOwnership: (id) => (convs.get(id)?.ownedBy === 'human' ? 'human' : 'helmx'),
-      updateConversationGuarded: async (id, patch) => {
-        const next = {
-          ...convs.get(id)!,
-          ...(patch.model !== undefined ? { model: patch.model } : {}),
-          ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {}),
-        }
-        convs.set(id, next)
-        return next
-      },
-    }
-
-    // Ambiguous without nodeId -> 409
-    await assert.rejects(
-      () => switchWorkflowModel(ports, { runId: 'wf_dsl_1', model: 'anthropic/claude-sonnet-4-5' }, { conversationId: 1 }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'switch_model_ambiguous_target' && e.status === 409,
+    const ports = makePorts(convs, { getRun: () => run })
+    await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_dsl_1', model: 'anthropic/claude-sonnet-4-5' }, { conversationId: 1 }), 'switch_model_ambiguous_target', 409)
+    assert.deepEqual(
+      await switchWorkflowModel(ports, { runId: 'wf_dsl_1', nodeId: 'n2', model: 'anthropic/claude-opus-4-5', effort: 'max' }, { conversationId: 1 }),
+      { switched: true, runId: 'wf_dsl_1', nodeId: 'n2', conversationId: 22, model: 'anthropic/claude-opus-4-5', effort: 'max', appliedMode: 'live' },
     )
-
-    // Explicit nodeId -> live hot-switch succeeds
-    const res = await switchWorkflowModel(
-      ports,
-      { runId: 'wf_dsl_1', nodeId: 'n2', model: 'anthropic/claude-opus-4-5', effort: 'max' },
-      { conversationId: 1 },
-    )
-    assert.deepEqual(res, {
-      switched: true,
-      runId: 'wf_dsl_1',
-      nodeId: 'n2',
-      conversationId: 22,
-      model: 'anthropic/claude-opus-4-5',
-      effort: 'max',
-      appliedMode: 'live',
-    })
-
-    // External runtime -> 400 switch_model_unsupported_target
-    await assert.rejects(
-      () => switchWorkflowModel(ports, { runId: 'wf_dsl_1', nodeId: 'ext', model: 'openai/gpt-5' }, { conversationId: 1 }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'switch_model_unsupported_target' && e.status === 400,
-    )
-
-    // DSL restart: true -> 400 switch_model_restart_unsupported
-    await assert.rejects(
-      () => switchWorkflowModel(ports, { runId: 'wf_dsl_1', nodeId: 'n1', model: 'openai/gpt-5', restart: true }, { conversationId: 1 }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'switch_model_restart_unsupported' && e.status === 400,
-    )
+    await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_dsl_1', nodeId: 'ext', model: 'openai/gpt-5' }, { conversationId: 1 }), 'switch_model_unsupported_target', 400)
+    await assertRejectsCode(() => switchWorkflowModel(ports, { runId: 'wf_dsl_1', nodeId: 'n1', model: 'openai/gpt-5', restart: true }, { conversationId: 1 }), 'switch_model_restart_unsupported', 400)
   })
 })
 
 describe('WorkflowService same-runId in-place subagent restart & thinkingLevel projection', () => {
-  it('restarts running subagent in place under the same runId without spurious abort report and delivers final result on new model', async (t) => {
-    const dir = useTempDir(t, 'helmx-wf-swm-')
-
+  it('restarts running subagent in place under the same runId with single final report on new model', async (t) => {
     const convs = new Map<number, ConversationSummary>([
       [1, makeConv({ id: 1, ownedBy: 'human', status: 'idle' })],
-      [101, makeConv({ id: 101, parentConversationId: 1, model: 'openai/gpt-5', thinkingLevel: 'low', status: 'working' })],
+      [101, makeConv({ id: 101, parentConversationId: 1 })],
     ])
     const reports: Array<{ runId: string; status: string; result: unknown }> = []
+    const firstTurnGate = deferred<void>()
     let spawnCount = 0
     let firstTurnAborted = false
-    let firstTurnRelease!: () => void
-    const firstTurnGate = new Promise<void>((r) => {
-      firstTurnRelease = r
-    })
-    let secondTurnPrompt: string | undefined
-    let secondTurnModel: string | undefined
+    let secondTurn: { prompt?: string; model?: string } = {}
 
-    const host: WorkflowServiceHost = {
-      listActions: () => [],
-      invokeAction: async () => ({}),
-      emitEvent: () => {},
-      getConversation: (id) => {
-        const c = convs.get(id)
-        if (!c) throw new HelmxError('not_found', `not found ${id}`, 404)
-        return c
-      },
-      abortConversationGuarded: async () => {
-        firstTurnAborted = true
-        firstTurnRelease()
-      },
-      onBackgroundAgentSettled: (summary) => {
-        reports.push({ runId: summary.id, status: summary.status, result: summary.result })
-      },
-      spawnAgent: async (req) => {
-        spawnCount += 1
-        req.onResolved?.({ conversationId: 101, nodeId: 'local', effectiveCwd: '/repo' })
-        if (spawnCount === 1) {
-          await firstTurnGate
-          if (req.signal?.aborted || firstTurnAborted) {
-            throw new HelmxError('aborted', 'turn aborted for model switch', 499)
+    const svc = new WorkflowService({
+      dataDir: useTempDir(t, 'helmx-wf-swm-'),
+      kv: createMemoryKvStore(),
+      host: makeWorkflowServiceHost({
+        getConversation: (id) => { const c = convs.get(id); if (!c) throw new HelmxError('not_found', `${id}`, 404); return c },
+        abortConversationGuarded: async () => { firstTurnAborted = true; firstTurnGate.resolve() },
+        onBackgroundAgentSettled: (s) => { reports.push({ runId: s.id, status: s.status, result: s.result }) },
+        spawnAgent: async (req) => {
+          spawnCount += 1
+          req.onResolved?.({ conversationId: 101, nodeId: 'local', effectiveCwd: '/repo' })
+          if (spawnCount === 1) {
+            await firstTurnGate.promise
+            if (req.signal?.aborted || firstTurnAborted) throw new HelmxError('aborted', 'model switch', 499)
+            return 'first-unexpected'
           }
-          return 'first-unexpected'
-        }
-        secondTurnPrompt = req.prompt
-        secondTurnModel = req.model
-        return 'completed-on-new-model'
-      },
-    }
-
-    const svc = new WorkflowService({ dataDir: dir, kv: createMemoryKvStore(), host })
-    t.onTestFinished(async () => svc.close())
-
-    const started = await svc.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: 'initial task',
-      model: 'openai/gpt-5',
-      effort: 'low',
+          secondTurn = { prompt: req.prompt, model: req.model }
+          return 'completed-on-new-model'
+        },
+      }),
     })
-    const runId = started.run.id
-    assert.equal(started.run.nodes?.[0]?.model, 'openai/gpt-5')
-    assert.equal(started.run.nodes?.[0]?.thinkingLevel, 'low')
+    t.onTestFinished(() => svc.close())
 
-    // Trigger same-runId in-place restart via switchWorkflowModel
+    const started = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: 'initial task', model: 'openai/gpt-5', effort: 'low' })
+    const runId = started.run.id
+    assert.deepEqual([started.run.nodes?.[0]?.model, started.run.nodes?.[0]?.thinkingLevel], ['openai/gpt-5', 'low'])
+
     const switched = await switchWorkflowModel(
-      {
+      makePorts(convs, {
         getRun: (id) => svc.getRun(id),
         isConversationCancelling: (id) => svc.isConversationCancelling(id),
         syncNodeModel: (id, nodeId, spec) => svc.syncNodeModel(id, nodeId, spec),
         restartActiveSubagent: (id, opts) => svc.restartActiveSubagent(id, opts),
-        getConversation: (id) => convs.get(id)!,
-        getConversationOwnership: (id) => (convs.get(id)?.ownedBy === 'human' ? 'human' : 'helmx'),
-        updateConversationGuarded: async (id, patch) => {
-          const next = {
-            ...convs.get(id)!,
-            ...(patch.model !== undefined ? { model: patch.model } : {}),
-            ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {}),
-          }
-          convs.set(id, next)
-          return next
-        },
-      },
-      {
-        runId,
-        model: 'anthropic/claude-opus-4-5',
-        effort: 'high',
-        restart: true,
-        prompt: 'continue with opus',
-      },
+      }),
+      { runId, model: 'anthropic/claude-opus-4-5', effort: 'high', restart: true, prompt: 'continue with opus' },
       { conversationId: 1 },
     )
-
-    assert.equal(switched.runId, runId, 'must stay under the exact same runId')
-    assert.equal(switched.appliedMode, 'restarted')
-    assert.equal(switched.attempt, 2)
-    assert.equal(switched.model, 'anthropic/claude-opus-4-5')
-    assert.equal(switched.effort, 'high')
+    assert.deepEqual([switched.runId, switched.appliedMode, switched.attempt, switched.model, switched.effort], [runId, 'restarted', 2, 'anthropic/claude-opus-4-5', 'high'])
 
     await svc.wait(runId)
     const terminal = svc.getRun(runId)
-    assert.equal(terminal.status, 'completed')
-    assert.equal(terminal.result, 'completed-on-new-model')
-    assert.equal(terminal.nodes?.[0]?.attempt, 2)
-    assert.equal(terminal.nodes?.[0]?.model, 'anthropic/claude-opus-4-5')
-    assert.equal(terminal.nodes?.[0]?.thinkingLevel, 'high')
-    assert.equal(secondTurnPrompt, 'continue with opus')
-    assert.equal(secondTurnModel, 'anthropic/claude-opus-4-5')
-    assert.equal(reports.length, 1, 'must deliver exactly one final report (no spurious abort report)')
-    assert.equal(reports[0]!.runId, runId)
-    assert.equal(reports[0]!.status, 'completed')
+    assert.deepEqual([terminal.status, terminal.result, terminal.nodes?.[0]?.attempt, terminal.nodes?.[0]?.model, terminal.nodes?.[0]?.thinkingLevel], ['completed', 'completed-on-new-model', 2, 'anthropic/claude-opus-4-5', 'high'])
+    assert.deepEqual(secondTurn, { prompt: 'continue with opus', model: 'anthropic/claude-opus-4-5' })
+    assert.deepEqual(reports, [{ runId, status: 'completed', result: 'completed-on-new-model' }])
   })
 })

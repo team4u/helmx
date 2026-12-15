@@ -1,97 +1,63 @@
 /**
- * builtin:steps compiled client TSX interactive DOM & contract tests:
- * - Fast Refresh exports, CSS, parsers, zero-Emoji copy;
- * - StepsActiveTray (eligibility, desktop/mobile collapse, paused/aborted, optimistic dismiss);
- * - StepsToolRow (presentationMeta rendering, failure-step badge semantics, TimelineRow structure).
+ * builtin:steps compiled client TSX interactive DOM & contract tests.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { beforeAll, describe, test } from 'vitest'
-import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import { act } from 'react'
-import type {
-  ComposerScopeProps,
-  ConversationSummary,
-  PluginClientContext as PluginClientContextType,
-  ToolViewProps,
-} from '@helmx/protocol'
+import type { ComposerScopeProps, ConversationSummary, PluginClientContext as PluginClientContextType, ToolViewProps } from '@helmx/protocol'
 import { STEPS_COPY, stepsToolRowSummary } from '../../plugins/src/steps/client/copy.ts'
-import {
-  deriveStepsTraySummary,
-  isStepsEligibleConversation,
-  parseStepsSessionView,
-  parseStepsToolPresentationMeta,
-} from '../../plugins/src/steps/client/models.ts'
-import {
-  STEPS_PLUGIN_ID,
-  STEPS_SESSION_DOC,
-  STEPS_TOOL_UPDATE,
-  type StepsSessionView,
-} from '../../plugins/src/steps/client/types.ts'
-import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
-import { actClick, ensureHappyDom, mountDomRoot } from './helpers/dom-harness.js'
+import { deriveStepsTraySummary, isStepsEligibleConversation, parseStepsSessionView, parseStepsToolPresentationMeta } from '../../plugins/src/steps/client/models.ts'
+import { STEPS_PLUGIN_ID, STEPS_SESSION_DOC, STEPS_TOOL_UPDATE, type StepsSessionView } from '../../plugins/src/steps/client/types.ts'
+import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
+import { actClick, ensureHappyDom, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost, type SpyHostOverrides } from './helpers/fixtures.js'
 import { readHostStyles } from './helpers/host-styles.js'
 
 ensureHappyDom()
-
 const HelmxPluginClient = await import('@helmx/plugin-client')
 const { PluginClientContext, PluginClientHostContext } = HelmxPluginClient
-const { importCompiledPluginClient, mountPluginNamespaceGlobals } = await import('./helpers/plugin-namespace.js')
+const { mountPluginNamespaceGlobals } = await import('./helpers/plugin-namespace.js')
 
 const e = React.createElement
-const STEPS_CLIENT_ROOT = fileURLToPath(new URL('../../plugins/src/steps/client', import.meta.url))
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
-interface StepsClientComponents {
-  StepsActiveTray: (p: Partial<ComposerScopeProps>) => React.ReactElement | null
-  StepsToolRow: (p: ToolViewProps) => React.ReactElement
-}
-
 let rawModule: Record<string, unknown>
-let components: StepsClientComponents
+let StepsActiveTray: (p: Partial<ComposerScopeProps>) => React.ReactElement | null
+let StepsToolRow: (p: ToolViewProps) => React.ReactElement
 
 const makeSpyCtx = (overrides: SpyHostOverrides = {}) =>
   makeSpyHost({
     pluginId: STEPS_PLUGIN_ID,
     conversationId: 10,
     theme: 'dark',
-    callAction: async () =>
-      ({
-        steps: [{ title: 'Step 1', status: 'in_progress' }],
-        version: 1,
-        updatedAt: 1000,
-        dismissed: true,
-        allTerminal: false,
-      }) satisfies StepsSessionView,
+    callAction: async () => ({ steps: [{ title: 'Step 1', status: 'in_progress' }], version: 1, updatedAt: 1000, dismissed: true, allTerminal: false }) satisfies StepsSessionView,
     ...overrides,
   })
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation({ id, title: `Conv #${id}`, status: 'working', stateChangeSeq: 1, completionSeq: 0, ...overrides })
 
+const makeStepsView = (steps: StepsSessionView['steps'], version = 1, extra: Partial<StepsSessionView> = {}): StepsSessionView =>
+  ({ steps, version, updatedAt: version * 1000, dismissed: false, allTerminal: false, ...extra })
+
 function createStepsHarness() {
   const base = createBuiltinHostHarness({ pluginId: STEPS_PLUGIN_ID })
   const states = new Map<string, { value?: unknown; hasValue: boolean; deleted: boolean; connected: boolean }>()
   const listeners = new Map<string, Set<() => void>>()
   const EMPTY = { hasValue: false, deleted: false, connected: false }
-  const keyStr = (k: { pluginId: string; docName: string; conversationId: number }) =>
-    `${k.pluginId}/${k.docName}/${k.conversationId}`
+  const keyStr = (k: { pluginId: string; docName: string; conversationId: number }) => `${k.pluginId}/${k.docName}/${k.conversationId}`
   const hostPort = {
     ...base.port,
-    subscribeSessionDoc: (
-      key: { pluginId: string; docName: string; conversationId: number },
-      listener: () => void,
-    ) => {
+    subscribeSessionDoc: (key: { pluginId: string; docName: string; conversationId: number }, fn: () => void) => {
       const k = keyStr(key)
       const set = listeners.get(k) ?? new Set<() => void>()
       listeners.set(k, set)
-      set.add(listener)
-      return () => { set.delete(listener) }
+      set.add(fn)
+      return () => { set.delete(fn) }
     },
-    getSessionDocState: (key: { pluginId: string; docName: string; conversationId: number }) =>
-      states.get(keyStr(key)) ?? EMPTY,
+    getSessionDocState: (key: { pluginId: string; docName: string; conversationId: number }) => states.get(keyStr(key)) ?? EMPTY,
   }
   return {
     hostPort,
@@ -103,401 +69,180 @@ function createStepsHarness() {
   }
 }
 
-async function mountWithHost(
+async function withStepsHost<T>(
   ctx: PluginClientContextType,
   element: React.ReactElement,
+  fn: (m: { host: HTMLElement; harness: ReturnType<typeof createStepsHarness>; rerender: (next: React.ReactElement) => Promise<void> }) => T | Promise<T>,
   harness = createStepsHarness(),
-) {
+): Promise<T> {
   const wrap = (next: React.ReactElement) =>
-    e(
-      PluginClientHostContext.Provider,
-      { value: harness.hostPort },
-      e(PluginClientContext.Provider, { value: ctx }, next),
-    )
-  const mounted = await mountDomRoot(wrap(element))
-  return {
-    host: mounted.host,
-    harness,
-    rerender: (next: React.ReactElement) => mounted.rerender(wrap(next)),
-    unmount: mounted.unmount,
-  }
+    e(PluginClientHostContext.Provider, { value: harness.hostPort }, e(PluginClientContext.Provider, { value: ctx }, next))
+  return withMountedRoot(wrap(element), ({ host, rerender }) => fn({ host, harness, rerender: (n) => rerender(wrap(n)) }))
 }
 
 function withWindowWidth<T>(width: number, fn: () => Promise<T>): Promise<T> {
   const prev = window.innerWidth
   Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
-  return fn().finally(() => {
-    Object.defineProperty(window, 'innerWidth', { value: prev, configurable: true })
-  })
+  return fn().finally(() => { Object.defineProperty(window, 'innerWidth', { value: prev, configurable: true }) })
 }
 
 describe('steps-client-interactions', () => {
   beforeAll(async () => {
     mountPluginNamespaceGlobals({ ...HelmxPluginClient })
-    const mod = await importCompiledPluginClient(STEPS_PLUGIN_ID, STEPS_CLIENT_ROOT, 'index.tsx')
-    rawModule = mod
-    components = {
-      StepsActiveTray: mod['StepsActiveTray'] as StepsClientComponents['StepsActiveTray'],
-      StepsToolRow: mod['StepsToolRow'] as StepsClientComponents['StepsToolRow'],
-    }
+    rawModule = await importBuiltinClientModule(STEPS_PLUGIN_ID)
+    StepsActiveTray = rawModule['StepsActiveTray'] as typeof StepsActiveTray
+    StepsToolRow = rawModule['StepsToolRow'] as typeof StepsToolRow
   })
 
   test('locked shared contracts, Fast Refresh exports, CSS, parsers, and zero-Emoji copy', () => {
-    assert.equal(STEPS_PLUGIN_ID, 'builtin:steps')
-    assert.equal(STEPS_SESSION_DOC, 'steps')
-    assert.equal(STEPS_TOOL_UPDATE, 'update_steps')
-
+    assert.deepEqual([STEPS_PLUGIN_ID, STEPS_SESSION_DOC, STEPS_TOOL_UPDATE], ['builtin:steps', 'steps', 'update_steps'])
     const exportNames = Object.keys(rawModule).filter((k) => k !== '__helmxClientCss').sort()
     assert.deepEqual(exportNames, ['StepsActiveTray', 'StepsToolRow'])
-    for (const name of exportNames) {
-      assert.match(name, /^[A-Z]/)
-      assert.equal(typeof rawModule[name], 'function')
-    }
-    const cssText = rawModule['__helmxClientCss'] as string
-    assert.equal(typeof cssText, 'string')
-    assert.match(cssText, /\.steps-tray-row/)
+    for (const name of exportNames) assert.ok(/^[A-Z]/.test(name) && typeof rawModule[name] === 'function')
+    assert.match(rawModule['__helmxClientCss'] as string, /\.steps-tray-row/)
 
-    assert.equal(isStepsEligibleConversation(undefined), false)
-    assert.equal(isStepsEligibleConversation(makeConv(1)), true)
-    assert.equal(isStepsEligibleConversation(makeConv(2, { ownedBy: 'helmx' })), true)
-    assert.equal(isStepsEligibleConversation(makeConv(3, { parentConversationId: 1 })), false)
-    assert.equal(isStepsEligibleConversation(makeConv(4, { ownedBy: 'helmx', parentConversationId: 1 })), false)
+    for (const [conv, ok] of [
+      [undefined, false], [makeConv(1), true], [makeConv(2, { ownedBy: 'helmx' }), true],
+      [makeConv(3, { parentConversationId: 1 }), false], [makeConv(4, { ownedBy: 'helmx', parentConversationId: 1 }), false],
+    ] as const) assert.equal(isStepsEligibleConversation(conv), ok)
 
     assert.equal(parseStepsSessionView(null), undefined)
     assert.equal(parseStepsToolPresentationMeta({ version: 1, steps: [{ title: 'X', status: 'bad' }] }), undefined)
 
-    const summary = deriveStepsTraySummary(
-      {
-        steps: [
-          { title: 'Step 1', status: 'done' },
-          { title: 'Step 2', status: 'in_progress' },
-        ],
-        version: 1,
-        updatedAt: 1000,
-        dismissed: false,
-        allTerminal: false,
-      },
-      'idle',
-    )
-    assert.equal(summary.phase, 'paused')
-    assert.equal(summary.warn, true)
-    assert.equal(summary.activeTitle, 'Step 2')
+    const summary = deriveStepsTraySummary(makeStepsView([{ title: 'Step 1', status: 'done' }, { title: 'Step 2', status: 'in_progress' }]), 'idle')
+    assert.deepEqual([summary.phase, summary.warn, summary.activeTitle], ['paused', true, 'Step 2'])
 
     for (const [key, entry] of Object.entries(STEPS_COPY)) {
-      assert.ok(entry.en.trim().length > 0, `STEPS_COPY.${key}.en`)
-      assert.ok(entry['zh-CN'].trim().length > 0, `STEPS_COPY.${key}['zh-CN']`)
-      assert.equal(EMOJI_RE.test(entry.en), false)
-      assert.equal(EMOJI_RE.test(entry['zh-CN']), false)
+      assert.ok(entry.en.trim() && entry['zh-CN'].trim() && !EMOJI_RE.test(entry.en) && !EMOJI_RE.test(entry['zh-CN']), key)
     }
   })
 
   test('StepsActiveTray: hidden on standby/ineligible/empty, desktop auto-expand & auto-collapse, mobile collapsed', async () => {
-    const mStandby = await mountWithHost(makeSpyCtx({ conversationId: undefined }), e(components.StepsActiveTray, {}))
-    try {
-      assert.equal(mStandby.host.textContent, '')
-    } finally {
-      mStandby.unmount()
-    }
+    await withStepsHost(makeSpyCtx({ conversationId: undefined }), e(StepsActiveTray, {}), ({ host }) => assert.equal(host.textContent, ''))
 
     const harness = createStepsHarness()
     const convCtx = makeSpyCtx({ conversationId: 10, locale: 'zh-CN' })
-    harness.setDocValue(10, {
-      steps: [
-        { title: '阅读现有代码', status: 'done' },
-        { title: '实现核心逻辑', status: 'in_progress' },
-        { title: '执行全量验收', status: 'pending' },
-      ],
-      version: 1,
-      updatedAt: 1000,
-      dismissed: false,
-      allTerminal: false,
-    } satisfies StepsSessionView)
+    harness.setDocValue(10, makeStepsView([
+      { title: '阅读现有代码', status: 'done' },
+      { title: '实现核心逻辑', status: 'in_progress' },
+      { title: '执行全量验收', status: 'pending' },
+    ]))
 
-    const mIneligible = await mountWithHost(
-      convCtx,
-      e(components.StepsActiveTray, { conversation: makeConv(10, { ownedBy: 'helmx', parentConversationId: 1 }) }),
-      harness,
-    )
-    try {
-      assert.equal(mIneligible.host.textContent, '')
-    } finally {
-      mIneligible.unmount()
-    }
+    await withStepsHost(convCtx, e(StepsActiveTray, { conversation: makeConv(10, { ownedBy: 'helmx', parentConversationId: 1 }) }), ({ host }) => {
+      assert.equal(host.textContent, '')
+    }, harness)
 
     await withWindowWidth(1280, async () => {
-      const mHelmx = await mountWithHost(
-        convCtx,
-        e(components.StepsActiveTray, { conversation: makeConv(10, { ownedBy: 'helmx', status: 'working' }) }),
-        harness,
-      )
-      try {
-        assert.ok(mHelmx.host.querySelector('.dock-tray-list') !== null)
-        assert.ok(mHelmx.host.textContent?.includes('实现核心逻辑'))
-      } finally {
-        mHelmx.unmount()
-      }
+      await withStepsHost(convCtx, e(StepsActiveTray, { conversation: makeConv(10, { ownedBy: 'helmx', status: 'working' }) }), ({ host }) => {
+        assert.ok(host.querySelector('.dock-tray-list') && host.textContent?.includes('实现核心逻辑'))
+      }, harness)
 
-      const mount = await mountWithHost(
-        convCtx,
-        e(components.StepsActiveTray, { conversation: makeConv(10, { status: 'working' }) }),
-        harness,
-      )
-      try {
-        assert.ok(mount.host.querySelector('.dock-tray-list') !== null)
-        assert.ok(mount.host.textContent?.includes('阅读现有代码'))
-        assert.ok(mount.host.textContent?.includes('实现核心逻辑'))
-        assert.equal(EMOJI_RE.test(mount.host.textContent ?? ''), false)
+      await withStepsHost(convCtx, e(StepsActiveTray, { conversation: makeConv(10, { status: 'working' }) }), async ({ host }) => {
+        assert.ok(host.querySelector('.dock-tray-list') && host.textContent?.includes('阅读现有代码') && host.textContent?.includes('实现核心逻辑'))
+        assert.equal(EMOJI_RE.test(host.textContent ?? ''), false)
 
-        const toggleBtn = mount.host.querySelector<HTMLButtonElement>('.dock-tray-bar-toggle')
+        const toggleBtn = mustQuery<HTMLButtonElement>(host, '.dock-tray-bar-toggle')
         await actClick(toggleBtn)
-        assert.ok(mount.host.querySelector('.dock-tray-list') === null)
+        assert.ok(host.querySelector('.dock-tray-list') === null)
 
-        await act(async () => {
-          harness.setDocValue(10, {
-            steps: [
-              { title: '阅读现有代码', status: 'done' },
-              { title: '实现核心逻辑', status: 'done' },
-              { title: '执行全量验收', status: 'in_progress' },
-            ],
-            version: 2,
-            updatedAt: 2000,
-            dismissed: false,
-            allTerminal: false,
-          } satisfies StepsSessionView)
-        })
-        assert.ok(mount.host.querySelector('.dock-tray-list') === null, 'Must respect manual collapse mid-task')
+        await act(async () => harness.setDocValue(10, makeStepsView([
+          { title: '阅读现有代码', status: 'done' }, { title: '实现核心逻辑', status: 'done' }, { title: '执行全量验收', status: 'in_progress' },
+        ], 2)))
+        assert.ok(host.querySelector('.dock-tray-list') === null, 'Must respect manual collapse mid-task')
 
         await actClick(toggleBtn)
-        assert.ok(mount.host.querySelector('.dock-tray-list') !== null)
-        await act(async () => {
-          harness.setDocValue(10, {
-            steps: [
-              { title: '阅读现有代码', status: 'done' },
-              { title: '实现核心逻辑', status: 'done' },
-              { title: '执行全量验收', status: 'done' },
-            ],
-            version: 3,
-            updatedAt: 3000,
-            dismissed: false,
-            allTerminal: true,
-          } satisfies StepsSessionView)
-        })
-        assert.ok(mount.host.querySelector('.dock-tray-list') === null)
-        assert.ok(mount.host.textContent?.includes('3/3'))
-        assert.ok(mount.host.textContent?.includes('已完成 3/3 步'))
+        assert.ok(host.querySelector('.dock-tray-list') !== null)
+        await act(async () => harness.setDocValue(10, makeStepsView([
+          { title: '阅读现有代码', status: 'done' }, { title: '实现核心逻辑', status: 'done' }, { title: '执行全量验收', status: 'done' },
+        ], 3, { allTerminal: true })))
+        assert.ok(!host.querySelector('.dock-tray-list') && host.textContent?.includes('3/3') && host.textContent?.includes('已完成 3/3 步'))
 
-        await act(async () => {
-          harness.setDocValue(10, {
-            steps: [{ title: '下一阶段任务', status: 'in_progress' }],
-            version: 4,
-            updatedAt: 4000,
-            dismissed: false,
-            allTerminal: false,
-          } satisfies StepsSessionView)
-        })
-        assert.ok(mount.host.querySelector('.dock-tray-list') !== null)
-      } finally {
-        mount.unmount()
-      }
+        await act(async () => harness.setDocValue(10, makeStepsView([{ title: '下一阶段任务', status: 'in_progress' }], 4)))
+        assert.ok(host.querySelector('.dock-tray-list') !== null)
+      }, harness)
     })
 
-    await withWindowWidth(390, async () => {
-      const mMobile = await mountWithHost(
-        convCtx,
-        e(components.StepsActiveTray, { conversation: makeConv(10, { status: 'working' }) }),
-        harness,
-      )
-      try {
-        assert.ok(mMobile.host.querySelector('.dock-tray-list') === null)
-        assert.ok(mMobile.host.textContent?.includes('下一阶段任务'))
-      } finally {
-        mMobile.unmount()
-      }
-    })
+    await withWindowWidth(390, () =>
+      withStepsHost(convCtx, e(StepsActiveTray, { conversation: makeConv(10, { status: 'working' }) }), ({ host }) => {
+        assert.ok(!host.querySelector('.dock-tray-list') && host.textContent?.includes('下一阶段任务'))
+      }, harness),
+    )
   })
 
   test('StepsActiveTray: paused state on idle/aborted & optimistic dismiss reset on next version', async () => {
     const harness = createStepsHarness()
-    let returnedView: StepsSessionView = {
-      steps: [{ title: 'Patch auth', status: 'in_progress' }],
-      version: 2,
-      updatedAt: 2000,
-      dismissed: true,
-      allTerminal: false,
-      settledOutcome: 'aborted',
-    }
+    let returnedView = makeStepsView([{ title: 'Patch auth', status: 'in_progress' }], 2, { dismissed: true, settledOutcome: 'aborted' })
     const ctx = makeSpyCtx({ conversationId: 10, callAction: async () => returnedView })
-    harness.setDocValue(10, {
-      steps: [
-        { title: 'Inspect config', status: 'done' },
-        { title: 'Patch auth', status: 'in_progress' },
-        { title: 'Skip cleanup', status: 'skipped' },
-        { title: 'Deploy', status: 'failed' },
-      ],
-      version: 2,
-      updatedAt: 2000,
-      dismissed: false,
-      allTerminal: false,
-      settledOutcome: 'aborted',
-    } satisfies StepsSessionView)
+    harness.setDocValue(10, makeStepsView([
+      { title: 'Inspect config', status: 'done' }, { title: 'Patch auth', status: 'in_progress' },
+      { title: 'Skip cleanup', status: 'skipped' }, { title: 'Deploy', status: 'failed' },
+    ], 2, { settledOutcome: 'aborted' }))
 
-    await withWindowWidth(1280, async () => {
-      const mount = await mountWithHost(
-        ctx,
-        e(components.StepsActiveTray, { conversation: makeConv(10, { status: 'idle' }) }),
-        harness,
-      )
-      try {
-        assert.ok(mount.host.querySelector('.dock-tray-warn') !== null)
-        assert.ok(mount.host.querySelector('.helmx-status-light-aborted') !== null)
-        assert.ok(mount.host.querySelector('.helmx-status-light-working') === null)
-        assert.ok(mount.host.textContent?.includes('Skipped'))
-        assert.ok(mount.host.textContent?.includes('Failed'))
+    await withWindowWidth(1280, () =>
+      withStepsHost(ctx, e(StepsActiveTray, { conversation: makeConv(10, { status: 'idle' }) }), async ({ host }) => {
+        assert.ok(host.querySelector('.dock-tray-warn') && host.querySelector('.helmx-status-light-aborted') && !host.querySelector('.helmx-status-light-working'))
+        assert.ok(host.textContent?.includes('Skipped') && host.textContent?.includes('Failed'))
 
-        await actClick(mount.host.querySelector<HTMLButtonElement>('.steps-tray-dismiss-btn'))
-        assert.equal(ctx.actionCalls.length, 1)
-        assert.equal(ctx.actionCalls[0]?.actionId, 'dismiss')
-        assert.deepEqual(ctx.actionCalls[0]?.input, { conversationId: 10 })
-        assert.equal(mount.host.textContent, '')
+        await actClick(host.querySelector<HTMLButtonElement>('.steps-tray-dismiss-btn'))
+        assert.deepEqual(ctx.actionCalls, [{ actionId: 'dismiss', input: { conversationId: 10 }, options: { conversationId: 10 } }])
+        assert.equal(host.textContent, '')
 
         returnedView = { ...returnedView, version: 3, dismissed: false }
-        await act(async () => {
-          harness.setDocValue(10, {
-            steps: [{ title: 'Resume auth patch', status: 'in_progress' }],
-            version: 3,
-            updatedAt: 3000,
-            dismissed: false,
-            allTerminal: false,
-          } satisfies StepsSessionView)
-        })
-        assert.ok(mount.host.textContent?.includes('Resume auth patch'))
-      } finally {
-        mount.unmount()
-      }
-    })
+        await act(async () => harness.setDocValue(10, makeStepsView([{ title: 'Resume auth patch', status: 'in_progress' }], 3)))
+        assert.ok(host.textContent?.includes('Resume auth patch'))
+      }, harness),
+    )
   })
 
-  test('StepsToolRow: renders running, completed, cleared, error states strictly from presentationMeta', async () => {
-    const mount = await mountWithHost(
+  test('StepsToolRow: running, completed, cleared, error states & failed-step badge semantics', async () => {
+    await withStepsHost(
       makeSpyCtx({ locale: 'en' }),
-      e(components.StepsToolRow, {
-        conversationId: 10,
-        callId: 'c1',
-        toolName: STEPS_TOOL_UPDATE,
-        status: 'running',
-      }),
-    )
-    try {
-      assert.ok(mount.host.textContent?.includes('Update steps'))
-      assert.ok(mount.host.querySelector('.helmx-status-light-working') !== null)
+      e(StepsToolRow, { conversationId: 10, callId: 'c1', toolName: STEPS_TOOL_UPDATE, status: 'running' }),
+      async ({ host, rerender }) => {
+        assert.ok(host.textContent?.includes('Update steps') && host.querySelector('.helmx-status-light-working'))
 
-      await mount.rerender(
-        e(components.StepsToolRow, {
-          conversationId: 10,
-          callId: 'c2',
-          toolName: STEPS_TOOL_UPDATE,
-          status: 'done',
-          result: 'Updated steps: 2/3 done, current: Run verify.',
-          durationMs: 42,
+        await rerender(e(StepsToolRow, {
+          conversationId: 10, callId: 'c2', toolName: STEPS_TOOL_UPDATE, status: 'done',
+          result: 'Updated steps: 2/3 done, current: Run verify.', durationMs: 42,
           presentationMeta: {
-            version: 2,
-            total: 3,
-            done: 2,
-            inProgressCount: 1,
-            failedCount: 0,
-            skippedCount: 0,
-            allTerminal: false,
-            cleared: false,
-            inProgressTitle: 'Run verify',
-            steps: [
-              { title: 'A', status: 'done' },
-              { title: 'B', status: 'done' },
-              { title: 'Run verify', status: 'in_progress' },
-            ],
+            version: 2, total: 3, done: 2, inProgressCount: 1, failedCount: 0, skippedCount: 0,
+            allTerminal: false, cleared: false, inProgressTitle: 'Run verify',
+            steps: [{ title: 'A', status: 'done' }, { title: 'B', status: 'done' }, { title: 'Run verify', status: 'in_progress' }],
           },
-        }),
-      )
-      assert.ok(mount.host.textContent?.includes('Run verify'))
-      assert.ok(mount.host.textContent?.includes('2/3'))
-      assert.ok(mount.host.querySelector('.helmx-status-light-done') !== null)
-      assert.equal(
-        stepsToolRowSummary(parseStepsToolPresentationMeta({ version: 3, steps: [] })!, 'en'),
-        'Cleared checklist',
-      )
+        }))
+        assert.ok(host.textContent?.includes('Run verify') && host.textContent?.includes('2/3') && host.querySelector('.helmx-status-light-done'))
+        assert.equal(stepsToolRowSummary(parseStepsToolPresentationMeta({ version: 3, steps: [] })!, 'en'), 'Cleared checklist')
 
-      await mount.rerender(
-        e(components.StepsToolRow, {
-          conversationId: 10,
-          callId: 'c3',
-          toolName: STEPS_TOOL_UPDATE,
-          status: 'error',
-          isError: true,
-          result: 'steps may contain at most 12 items',
-        }),
-      )
-      assert.ok(mount.host.querySelector('.helmx-timeline-row[data-error]') !== null)
-      assert.ok(mount.host.textContent?.includes('steps may contain at most 12 items'))
-      assert.ok(mount.host.querySelector('.helmx-status-light-failed') !== null)
-    } finally {
-      mount.unmount()
-    }
-  })
+        await rerender(e(StepsToolRow, { conversationId: 10, callId: 'c3', toolName: STEPS_TOOL_UPDATE, status: 'error', isError: true, result: 'steps may contain at most 12 items' }))
+        assert.ok(host.querySelector('.helmx-timeline-row[data-error]') && host.textContent?.includes('steps may contain at most 12 items') && host.querySelector('.helmx-status-light-failed'))
 
-  test('StepsToolRow 回归：灯与徽标只表示这次调用自身，清单里的失败步骤不把成功的调用标红', async () => {
-    const mount = await mountWithHost(
-      makeSpyCtx({ locale: 'en' }),
-      e(components.StepsToolRow, {
-        conversationId: 10,
-        callId: 'c-failed-step',
-        toolName: STEPS_TOOL_UPDATE,
-        status: 'done',
-        durationMs: 9,
-        presentationMeta: {
-          version: 6,
-          steps: [
-            { title: 'Check release preconditions', status: 'done' },
-            { title: 'Run release pipeline', status: 'failed' },
-            { title: 'Fix terminal wait', status: 'done' },
-            { title: 'Wait for pipeline and npm', status: 'in_progress' },
-          ],
-        },
-      }),
-    )
-    try {
-      const statusSel = '.helmx-timeline-row-result .helmx-timeline-row-status'
-      const lightSel = '.helmx-timeline-row-light'
-      assert.ok(mount.host.querySelector(`${lightSel} .helmx-status-light-done`) !== null)
-      assert.ok(mount.host.querySelector(`${lightSel} .helmx-status-light-failed`) === null)
-      const inFlightBadge = mount.host.querySelector(`${statusSel} .badge`)
-      assert.equal(inFlightBadge?.textContent, '2/4')
-      assert.equal(inFlightBadge?.classList.contains('badge-accent'), true)
-      assert.ok(mount.host.textContent?.includes('Wait for pipeline and npm'))
-
-      await mount.rerender(
-        e(components.StepsToolRow, {
-          conversationId: 10,
-          callId: 'c-settled-with-failure',
-          toolName: STEPS_TOOL_UPDATE,
-          status: 'done',
-          durationMs: 8,
+        const statusSel = '.helmx-timeline-row-result .helmx-timeline-row-status .badge'
+        const lightSel = '.helmx-timeline-row-light'
+        await rerender(e(StepsToolRow, {
+          conversationId: 10, callId: 'c-failed-step', toolName: STEPS_TOOL_UPDATE, status: 'done', durationMs: 9,
           presentationMeta: {
-            version: 7,
+            version: 6,
             steps: [
+              { title: 'Check release preconditions', status: 'done' },
               { title: 'Run release pipeline', status: 'failed' },
-              { title: 'Merge main and move tag', status: 'done' },
+              { title: 'Fix terminal wait', status: 'done' },
+              { title: 'Wait for pipeline and npm', status: 'in_progress' },
             ],
           },
-        }),
-      )
-      assert.ok(mount.host.querySelector(`${lightSel} .helmx-status-light-done`) !== null)
-      assert.ok(mount.host.querySelector(`${lightSel} .helmx-status-light-failed`) === null)
-      const settledBadge = mount.host.querySelector(`${statusSel} .badge`)
-      assert.equal(settledBadge?.textContent, '1/2')
-      assert.equal(settledBadge?.classList.contains('badge-neutral'), true)
-      assert.ok(mount.host.textContent?.includes('1 failed'))
-    } finally {
-      mount.unmount()
-    }
+        }))
+        assert.ok(host.querySelector(`${lightSel} .helmx-status-light-done`) && !host.querySelector(`${lightSel} .helmx-status-light-failed`))
+        const inFlightBadge = host.querySelector(statusSel)
+        assert.ok(inFlightBadge?.textContent === '2/4' && inFlightBadge.classList.contains('badge-accent') && host.textContent?.includes('Wait for pipeline and npm'))
+
+        await rerender(e(StepsToolRow, {
+          conversationId: 10, callId: 'c-settled', toolName: STEPS_TOOL_UPDATE, status: 'done', durationMs: 8,
+          presentationMeta: { version: 7, steps: [{ title: 'Run release pipeline', status: 'failed' }, { title: 'Merge main and move tag', status: 'done' }] },
+        }))
+        assert.ok(host.querySelector(`${lightSel} .helmx-status-light-done`) && !host.querySelector(`${lightSel} .helmx-status-light-failed`))
+        const settledBadge = host.querySelector(statusSel)
+        assert.ok(settledBadge?.textContent === '1/2' && settledBadge.classList.contains('badge-neutral') && host.textContent?.includes('1 failed'))
+      },
+    )
   })
 
   test('StepsToolRow 结构回归：replaceRow 完整显示工具名与耗时、仅摘要可省略、disclosure 与按钮永不嵌套', async () => {
@@ -505,71 +250,37 @@ describe('steps-client-interactions', () => {
     style.textContent = readHostStyles()
     document.head.appendChild(style)
     let toggles = 0
-    const mount = await mountWithHost(
-      makeSpyCtx({ locale: 'en' }),
-      e(components.StepsToolRow, {
-        conversationId: 10,
-        callId: 'c-struct',
-        toolName: STEPS_TOOL_UPDATE,
-        status: 'done',
-        durationMs: 1234,
-        presentationMeta: {
-          version: 2,
-          steps: [
-            { title: 'Write tests', status: 'done' },
-            { title: 'Run verify', status: 'in_progress' },
-          ],
-        },
-        disclosure: {
-          open: false,
-          controls: 'host-io-panel',
-          label: 'Show input & output for update_steps',
-          onToggle: () => {
-            toggles += 1
-          },
-        },
-      }),
-    )
     try {
-      const row = mount.host.querySelector<HTMLElement>('.helmx-timeline-row')
-      assert.ok(row !== null)
-      const body = row.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
-      assert.ok(body !== null)
-      assert.ok(row.querySelector('button.helmx-timeline-row-disclosure') === null)
-      assert.deepEqual(
-        [...body.children].map((el) => el.classList[0]),
-        ['helmx-timeline-row-leading', 'helmx-timeline-row-content', 'helmx-timeline-row-result'],
-      )
-      assert.ok(body.querySelector('.helmx-timeline-row-leading .helmx-timeline-row-chevron') !== null)
-      assert.ok(body.querySelector('.helmx-timeline-row-leading .lucide-check-square') !== null)
-      const title = body.querySelector<HTMLElement>('.helmx-timeline-row-title')
-      const summary = body.querySelector<HTMLElement>('.helmx-timeline-row-summary')
-      const trailing = body.querySelector<HTMLElement>('.helmx-timeline-row-result .helmx-timeline-row-trailing')
-      const badge = body.querySelector<HTMLElement>('.helmx-timeline-row-result .helmx-timeline-row-status .badge')
-      assert.equal(title?.textContent, 'Update steps')
-      assert.ok(summary?.textContent?.includes('Run verify'))
-      assert.equal(trailing?.textContent, '1.2s')
-      assert.equal(badge?.textContent, '1/2')
+      await withStepsHost(makeSpyCtx({ locale: 'en' }), e(StepsToolRow, {
+        conversationId: 10, callId: 'c-struct', toolName: STEPS_TOOL_UPDATE, status: 'done', durationMs: 1234,
+        presentationMeta: { version: 2, steps: [{ title: 'Write tests', status: 'done' }, { title: 'Run verify', status: 'in_progress' }] },
+        disclosure: { open: false, controls: 'host-io-panel', label: 'Show input & output for update_steps', onToggle: () => { toggles += 1 } },
+      }), async ({ host }) => {
+        const row = mustQuery(host, '.helmx-timeline-row')
+        const body = mustQuery<HTMLButtonElement>(row, 'button.helmx-timeline-row-body')
+        assert.ok(row.querySelector('button.helmx-timeline-row-disclosure') === null)
+        assert.deepEqual([...body.children].map((el) => el.classList[0]), ['helmx-timeline-row-leading', 'helmx-timeline-row-content', 'helmx-timeline-row-result'])
+        assert.ok(body.querySelector('.helmx-timeline-row-leading .helmx-timeline-row-chevron') && body.querySelector('.helmx-timeline-row-leading .lucide-check-square'))
 
-      const titleStyle = getComputedStyle(title!)
-      const trailingStyle = getComputedStyle(trailing!)
-      const summaryStyle = getComputedStyle(summary!)
-      const badgeStyle = getComputedStyle(badge!)
-      assert.ok(titleStyle.flexShrink === '0' && titleStyle.textOverflow !== 'ellipsis')
-      assert.ok(trailingStyle.flexShrink === '0' && trailingStyle.whiteSpace === 'nowrap')
-      assert.equal(badgeStyle.flexShrink, '0')
-      assert.ok(summaryStyle.textOverflow === 'ellipsis' && summaryStyle.flexShrink !== '0')
-      assert.ok(row.querySelector('.helmx-timeline-row-actions') === null)
+        const title = mustQuery(body, '.helmx-timeline-row-title')
+        const summary = mustQuery(body, '.helmx-timeline-row-summary')
+        const trailing = mustQuery(body, '.helmx-timeline-row-result .helmx-timeline-row-trailing')
+        const badge = mustQuery(body, '.helmx-timeline-row-result .helmx-timeline-row-status .badge')
+        assert.deepEqual([title.textContent, trailing.textContent, badge.textContent], ['Update steps', '1.2s', '1/2'])
+        assert.ok(summary.textContent?.includes('Run verify'))
 
-      const buttons = [...row.querySelectorAll('button')]
-      for (const a of buttons) for (const b of buttons) assert.ok(a === b || a.contains(b) === false)
-      assert.equal(body.getAttribute('aria-expanded'), 'false')
-      assert.equal(body.getAttribute('aria-controls'), 'host-io-panel')
-      assert.equal(body.getAttribute('title'), 'Show input & output for update_steps')
-      await actClick(body)
-      assert.equal(toggles, 1)
+        const [ts, trs, ss, bs] = [title, trailing, summary, badge].map((el) => getComputedStyle(el))
+        assert.ok(ts!.flexShrink === '0' && ts!.textOverflow !== 'ellipsis')
+        assert.ok(trs!.flexShrink === '0' && trs!.whiteSpace === 'nowrap' && bs!.flexShrink === '0')
+        assert.ok(ss!.textOverflow === 'ellipsis' && ss!.flexShrink !== '0' && !row.querySelector('.helmx-timeline-row-actions'))
+
+        const buttons = [...row.querySelectorAll('button')]
+        for (const a of buttons) for (const b of buttons) assert.ok(a === b || !a.contains(b))
+        assert.deepEqual([body.getAttribute('aria-expanded'), body.getAttribute('aria-controls'), body.getAttribute('title')], ['false', 'host-io-panel', 'Show input & output for update_steps'])
+        await actClick(body)
+        assert.equal(toggles, 1)
+      })
     } finally {
-      mount.unmount()
       style.remove()
     }
   })

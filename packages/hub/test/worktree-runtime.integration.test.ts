@@ -1,50 +1,15 @@
 /**
- * worktree runtime real integration test (new contract:WorktreeAllocator/cleanup_worktree
- * fully belongs to builtin:worktree plugin).
- *
- * override (via real createHelmx + faux model + temporary real Git repository + plugin public API):
- * 1. real spawnAgent isolation:'worktree'(agent_spawn continuation by
- *    builtin:workflow fall back): real isolated tree create, sub-conversation and gate in tree inside execute,
- *    onResolved back pass managed id;cleanup_worktree action by default keep branch.
- * 2. gate failed / model failed / cancel after worktree and uncommitted artifact keep until explicit cleanup
- *    (guard against mistakenly delete regression;gate failed and abort confirm original generate sub-conversation stop after run lease by §1.2
- *    release,force clean up can succeeded).
- * 3. subagent run in (spawn not settle)cleanup force:true still worktree_in_use;
- *    settle after via action clean up succeeded.
- * 4. action boundary validate: unknown key/many choose/zero choose/illegal type explicit 400(HTTP action
- *    Schema); not register choose 404 not_found pass-through; action authentication 401.
- * 5. external plugin agent_spawn handled back pass worktree: unify register worktreeId,
- *    cleanup_worktree same mechanism clean up; missing nodeId explicit execution_info_invalid;
- *    request isolation but external runtime do not honor → original generate execute row unsupported_runtime.
- * 6. same sub-conversation concurrency resume mutual exclusion (subagent_in_use).
- * 7. background back report requestId idempotent (durable dedupe + after restart keep).
- * 8. durable lease fail-closed(security hard rule): restart interrupt semantics lease leftover when
- *    cleanup_worktree explicit worktree_execution_unknown; normal spawn after success
- *    lease release can clean up.
- *
- * contract discipline: does not use KernelRuntime  worktrees/cleanupWorktree(deleted);
- * all via real createHelmx + builtin:workflow public action/tool verify; lease assertion via
- * plugin private durable doc real leftover state simulated (process death after disk on real store in content).
- *
- * honest discipline: true SQLite + true pi-durable SDK + faux model script + real temporary Git
- * repository + real HTTP handler; do not mock git, do not fabricate complete result.
- *
- * runner: tsx --test; each test explicit timeout: 60_000 guard against deadlock.
+ * worktree runtime real integration test (builtin:worktree plugin).
+ * Covers: disable matrix, real isolation:worktree spawn + gate + cleanup, failure/abort preservation,
+ * in-use protection, HTTP cleanup schema/auth/404, external runtime rejection, concurrent resume mutex,
+ * background subagent + gate + idempotent report, sync abort metadata preservation, and fork repoRoot remap.
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
-import type { AgentExecutionInfo, AgentSpawnRequest } from '@helmx/protocol'
-import { HelmxError } from '@helmx/protocol'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import assert from 'node:assert/strict'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { createHubHandler } from '@helmx/hub-http'
 import { extractWorktreeExecutionMeta } from '@helmx/plugins/contracts'
+import type { AgentExecutionInfo, AgentSpawnRequest } from '@helmx/protocol'
 import {
   PROCESS_SCAN_SUPPORTED,
   assertSameDir,
@@ -54,736 +19,309 @@ import {
   nativePathFromShellOutput,
   shellQuotedFilePath,
 } from '@helmx/test-kit/node'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import {
   createFastTestUserToken,
   createGitTemplate,
   createHubTestApp,
+  heldResponse,
+  isHelmxErr,
+  runTurn,
+  waitFor,
   type FauxProviderHandle,
   type GitTemplate,
   type HubTestApp,
 } from './helpers/hub-test-env.js'
 
-/** Extract managed worktree description (execution meta 'builtin:worktree' namespace business value). */
-function worktreeOf(info: AgentExecutionInfo | undefined) {
-  return info === undefined ? undefined : extractWorktreeExecutionMeta(info).worktree
+const worktreeOf = (info: AgentExecutionInfo | undefined) => (info ? extractWorktreeExecutionMeta(info).worktree : undefined)
+
+interface RuntimeEnv {
+  app: HubTestApp
+  kernel: HubTestApp['kernel']
+  faux: FauxProviderHandle
+  handler: (req: Request) => Promise<Response>
+  token: string
+  invoke: {
+    cleanupWorktree(input: Record<string, unknown>): Promise<{ removed: boolean; worktreeId: string; path: string; branch: string; nodeId: string; branchDeleted: boolean; processUsage?: string }>
+    inspect(runId: string): Promise<{ run: { id: string; status: string; error?: string } }>
+  }
+  close(): Promise<void>
 }
-
-/** Linux implements the process-occupancy scan (authoritative); other platforms fail closed by design. */
-const PROCESS_SCAN_ON = PROCESS_SCAN_SUPPORTED
-
-// ---------------------------------------------------------------------------
-// test base create
-// ---------------------------------------------------------------------------
 
 let rootDir: string
 let gitTemplate: GitTemplate
-let sharedDir: string
-let sharedRepo: string
-let sharedEnv: RuntimeEnv | undefined
-let bgDir: string
-let bgRepo: string
-let bgEnv: RuntimeEnv | undefined
+const cached: Record<string, { env: RuntimeEnv; dir: string; repo: string } | undefined> = {}
 
 beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-worktree-runtime-'))
   gitTemplate = createGitTemplate('helmx-worktree-runtime-tpl-')
 })
-
 afterAll(async () => {
-  await Promise.allSettled([sharedEnv?.close(), bgEnv?.close()])
+  await Promise.allSettled(Object.values(cached).map((c) => c?.env.close()))
   gitTemplate?.cleanup()
   rmSync(rootDir, { recursive: true, force: true })
 })
 
-async function getSharedRuntime(): Promise<{ env: RuntimeEnv; dir: string; repo: string }> {
-  if (!sharedEnv) {
-    sharedDir = join(rootDir, 'shared')
-    sharedRepo = gitTemplate.cloneTo(join(sharedDir, 'repo'))
-    sharedEnv = await openRuntime(join(sharedDir, 'data'), sharedRepo)
-    if (sharedEnv.kernel.plugins.get('builtin:title')?.enabled) {
-      await sharedEnv.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
-    }
-  }
-  return { env: sharedEnv, dir: sharedDir, repo: sharedRepo }
-}
-
-async function getBgRuntime(): Promise<{ env: RuntimeEnv; dir: string; repo: string }> {
-  if (!bgEnv) {
-    bgDir = join(rootDir, 'bg-shared')
-    bgRepo = gitTemplate.cloneTo(join(bgDir, 'repo'))
-    bgEnv = await openRuntime(join(bgDir, 'data'), bgRepo)
-    if (bgEnv.kernel.plugins.get('builtin:title')?.enabled) {
-      await bgEnv.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
-    }
-  }
-  return { env: bgEnv, dir: bgDir, repo: bgRepo }
-}
-
-async function createSharedParent(env: RuntimeEnv, repo: string, title: string): Promise<number> {
-  const conv = await env.kernel.conversations.createConversation({
-    title,
-    profileId: 'assistant',
-    cwd: repo,
-  })
-  return conv.id
-}
-
-interface RuntimeEnv {
-  /** real createHelmx should use (builtin:workflow by default enable). */
-  app: HubTestApp
-  kernel: HubTestApp['kernel']
-  faux: FauxProviderHandle
-  /** real HTTP handler(process token authentication). */
-  handler: (request: Request) => Promise<Response>
-  token: string
-  /** builtin:workflow public action total line (and HTTP/CLI/model tool same link). */
-  invoke: {
-    cleanupWorktree(input: Record<string, unknown>): Promise<{
-      removed: boolean
-      worktreeId: string
-      path: string
-      branch: string
-      nodeId: string
-      branchDeleted: boolean
-    }>
-    inspect(runId: string): Promise<{ run: { id: string; status: string; error?: string } }>
-  }
-  /** Read persisted `builtin:worktree` durable KV leases directly from `state.sqlite` after flush. */
-  readWorktreeLeases(): Promise<Record<string, { phase: string; info?: AgentExecutionInfo; worktreeId: string }>>
-  close(): Promise<void>
-}
-
-/** real createHelmx(contains builtin:workflow by default enable)+ faux provider + HTTP handler. */
 async function openRuntime(dataDir: string, cwd?: string): Promise<RuntimeEnv> {
-  const { app, kernel, faux } = await createHubTestApp({
-    dataDir,
-    cwd: cwd ?? dataDir,
-  })
+  const { app, kernel, faux } = await createHubTestApp({ dataDir, cwd: cwd ?? dataDir })
   const handler = createHubHandler(kernel)
   const { token } = kernel.processTokens.createProcessToken()
   return {
-    app,
-    kernel,
-    faux,
-    handler,
-    token,
+    app, kernel, faux, handler, token,
     invoke: {
-      cleanupWorktree: (input) =>
-        kernel.plugins.invokeAction('builtin:worktree', 'cleanup_worktree', input) as never,
-      inspect: (runId) =>
-        kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId }) as never,
+      cleanupWorktree: (input) => kernel.plugins.invokeAction('builtin:worktree', 'cleanup_worktree', input) as never,
+      inspect: (runId) => kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId }) as never,
     },
-    async readWorktreeLeases() {
-      await kernel.documentStore.flush()
-      const db = new DatabaseSync(join(dataDir, 'state.sqlite'), { readOnly: true })
-      try {
-        const rows = db
-          .prepare("SELECT key, value_json FROM helmx_plugin_kv WHERE plugin_id = 'builtin:worktree' AND namespace = 'leases'")
-          .all() as Array<{ key: string; value_json: string }>
-        return Object.fromEntries(
-          rows.map((row) => [
-            row.key,
-            JSON.parse(row.value_json) as { phase: string; info?: AgentExecutionInfo; worktreeId: string },
-          ]),
-        )
-      } finally {
-        db.close()
-      }
-    },
-    async close() {
-      // subject to control closure stop (close chain error do not mask test assertion; closure stop failed another has base seat fix trace).
-      await app.close().catch(() => {})
-    },
+    async close() { await app.close().catch(() => {}) },
   }
 }
 
-/** HTTP POST /api/actions/builtin:worktree/cleanup_worktree direct tune handler(real authentication + JSON parse). */
-async function postCleanup(env: RuntimeEnv, input: unknown): Promise<{ status: number; json: any }> {
-  const response = await env.handler(
-    new Request('http://127.0.0.1:3202/api/actions/builtin%3Aworktree/cleanup_worktree', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${env.token}` },
-      body: JSON.stringify({ input }),
-    }),
-  )
-  const text = await response.text()
-  return { status: response.status, json: text.length > 0 ? JSON.parse(text) : null }
-}
-
-/** suspended type faux response work vendor:entered notify enter after wait for release. */
-function heldResponse(
-  onEnter: () => void,
-): { step: () => Promise<AssistantMessage>; release: (message: AssistantMessage) => void } {
-  let resolveHeld!: (message: AssistantMessage) => void
-  const held = new Promise<AssistantMessage>((resolve) => {
-    resolveHeld = resolve
-  })
-  return {
-    step: () => {
-      onEnter()
-      return held
-    },
-    release: (message) => resolveHeld(message),
+async function getNamedRuntime(key: 'shared' | 'bg-shared') {
+  if (!cached[key]) {
+    const dir = join(rootDir, key)
+    const repo = gitTemplate.cloneTo(join(dir, 'repo'))
+    const env = await openRuntime(join(dir, 'data'), repo)
+    cached[key] = { env, dir, repo }
   }
+  return cached[key]!
 }
 
-/** read conversation all helmx.input entry  {origin, backgroundRunId}. */
-async function agentReports(
-  kernel: RuntimeEnv['kernel'],
-  conversationId: number,
-): Promise<Array<{ origin: string; backgroundRunId?: string }>> {
+const createParent = async (env: RuntimeEnv, repo: string, title: string) =>
+  (await env.kernel.conversations.createConversation({ title, profileId: 'assistant', cwd: repo })).id
+
+async function postCleanup(env: RuntimeEnv, input: unknown, auth = true): Promise<{ status: number; json: any }> {
+  const res = await env.handler(new Request('http://127.0.0.1:3202/api/actions/builtin%3Aworktree/cleanup_worktree', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(auth ? { authorization: `Bearer ${env.token}` } : {}) },
+    body: JSON.stringify({ input }),
+  }))
+  const text = await res.text()
+  return { status: res.status, json: text ? JSON.parse(text) : null }
+}
+
+async function agentReports(kernel: RuntimeEnv['kernel'], conversationId: number) {
   const detail = await kernel.conversations.getConversationDetail(conversationId, { limit: 500 })
-  const out: Array<{ origin: string; backgroundRunId?: string }> = []
-  for (const entry of detail.entries) {
-    if (entry.kind !== 'helmx.input') continue
-    const data = entry.data as { origin?: unknown; meta?: { backgroundRunId?: unknown } } | undefined
-    out.push({
-      origin: String(data?.origin ?? ''),
-      backgroundRunId: typeof data?.meta?.backgroundRunId === 'string' ? data.meta.backgroundRunId : undefined,
+  return detail.entries
+    .filter((e) => e.kind === 'helmx.input')
+    .map((e) => {
+      const data = e.data as { origin?: unknown; meta?: { backgroundRunId?: unknown } } | undefined
+      return {
+        origin: String(data?.origin ?? ''),
+        backgroundRunId: typeof data?.meta?.backgroundRunId === 'string' ? data.meta.backgroundRunId : undefined,
+      }
     })
-  }
-  return out
 }
 
-// ---------------------------------------------------------------------------
-// disable matrix: builtin:worktree 停用面（工具消失 / 非隔离派生不受影响 / 隔离请求显式拒绝）
-// ---------------------------------------------------------------------------
+async function findLastToolResult(kernel: RuntimeEnv['kernel'], convId: number, needle: string) {
+  const detail = await kernel.conversations.getConversationDetail(convId, { limit: 100 })
+  return [...detail.entries].reverse().find((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model ?? '').includes(needle))
+}
 
 describe('worktree-runtime integration', { concurrent: true }, () => {
 describe('builtin:worktree disable matrix', { sequential: true }, () => {
   it('停用 builtin:worktree：cleanup_worktree 工具即时消失、非隔离 subagent 正常、isolation:worktree 显式 unsupported_runtime 不静默降级', async () => {
     const dir = join(rootDir, 't-disable-matrix')
-    const repo = gitTemplate.cloneTo(join(dir, 'repo'))
-    const env = await openRuntime(join(dir, 'data'), repo)
+    const env = await openRuntime(join(dir, 'data'), gitTemplate.cloneTo(join(dir, 'repo')))
     try {
       await env.kernel.plugins.disable('builtin:worktree')
-      // 1) 工具面：cleanup_worktree 即时消失（无幻影工具）。
-      assert.ok(
-        !env.kernel.plugins.listTools().some((t) => t.name === 'cleanup_worktree'),
-        'builtin:worktree 停用后 cleanup_worktree 工具必须消失',
-      )
-      // 2) 非隔离 subagent 正常（builtin:workflow 不静态依赖 builtin:worktree）。
+      assert.ok(!env.kernel.plugins.listTools().some((t) => t.name === 'cleanup_worktree'))
       env.faux.setResponses([fauxAssistantMessage('plain subagent done')])
-      const plain = await env.kernel.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        prompt: 'plain task without isolation',
-      } as AgentSpawnRequest)
-      assert.equal(plain, 'plain subagent done')
-
-      // 3) 显式请求 isolation: 'worktree' 必须显式失败（内核零业务分支兜底，
-      //    绝不静默降级为非隔离执行）。
-      await assert.rejects(
-        () =>
-          env.kernel.agentSpawn.spawnAgent({
-            parentConversationId: 1,
-            prompt: 'task requiring isolation',
-            isolation: 'worktree',
-          } as AgentSpawnRequest),
-        (err: unknown) => err instanceof Error && (err as { code?: string }).code === 'unsupported_runtime',
-      )
-
-      // 4) 重新启用后工具恢复。
+      assert.equal(await env.kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'plain task' } as AgentSpawnRequest), 'plain subagent done')
+      await assert.rejects(() => env.kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'iso', isolation: 'worktree' } as AgentSpawnRequest), isHelmxErr('unsupported_runtime'))
       await env.kernel.plugins.enable('builtin:worktree')
-      assert.ok(
-        env.kernel.plugins.listTools().some((t) => t.name === 'cleanup_worktree'),
-        'builtin:worktree 重新启用后 cleanup_worktree 工具恢复',
-      )
-    } finally {
-      await env.close()
-      rmSync(dir, { recursive: true, force: true })
-    }
+      assert.ok(env.kernel.plugins.listTools().some((t) => t.name === 'cleanup_worktree'))
+    } finally { await env.close(); rmSync(dir, { recursive: true, force: true }) }
   })
 })
 
-// ---------------------------------------------------------------------------
-// 1. real spawnAgent isolation:'worktree' all link (continuation fall back)
-// ---------------------------------------------------------------------------
-
 describe('shared-worktree-core', { sequential: true }, () => {
-describe('builtin:worktree isolated derive (agent_spawn continuation)', () => {
-  it('spawnAgent isolation:worktree: real isolated tree + managed id back pass + gate in tree inside via + action clean up by default keep branch', async () => {
-    const { env, dir, repo } = await getSharedRuntime()
-    const parentId = await createSharedParent(env, repo, 't1')
+  it('spawnAgent isolation:worktree: 真实隔离树 + 托管 worktreeId + gate 在树内执行 + cleanup 默认保留分支', async () => {
+    const { env, dir, repo } = await getNamedRuntime('shared')
+    const parentId = await createParent(env, repo, 't1')
     let resolved: AgentExecutionInfo | undefined
     env.faux.setResponses([
       fauxAssistantMessage([fauxToolCall('bash', { command: 'pwd > .helmx-child-pwd.txt && git branch --show-current > .helmx-child-branch.txt' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('task complete:worktree inside execute done'),
     ])
-    const result = await env.kernel.agentSpawn.spawnAgent({
-      parentConversationId: parentId,
-      prompt: 'in isolated worktree execute task',
-      isolation: 'worktree',
-      gate: 'pwd > .helmx-gate-pwd.txt && test -f README.md',
-      onResolved: (info) => {
-        resolved = info
-      },
+    const res = await env.kernel.agentSpawn.spawnAgent({
+      parentConversationId: parentId, prompt: 'isolated task', isolation: 'worktree',
+      gate: 'pwd > .helmx-gate-pwd.txt && test -f README.md', onResolved: (i) => { resolved = i },
     } as AgentSpawnRequest)
-    assert.equal(result, 'task complete:worktree inside execute done')
+    assert.equal(res, 'task complete:worktree inside execute done')
 
-    // ---- onResolved back pass managed worktree metadata (stable id).----
-    assert.ok(resolved, 'onResolved should back pass execute environment metadata')
-    assert.equal(resolved!.nodeId, 'local')
-    assert.ok(resolved!.conversationId !== undefined && resolved!.conversationId > parentId, 'should derive true sub-conversation')
-    const worktree = worktreeOf(resolved)
-    assert.ok(worktree, 'isolation:worktree must back pass worktree metadata')
-    // git 侧长名/正斜杠 vs os.tmpdir() 8.3 短名：按真实父目录比较（不按字面 includes）。
-    assertSiblingWorktreeDir(dir, worktree!.path)
-    assert.ok(worktree!.branch.startsWith('helmx/spawn-'), `branch should be helmx/spawn-*:${worktree!.branch}`)
-    assert.ok(typeof worktree!.id === 'string' && worktree!.id.length > 0, 'must back pass managed register id(worktreeId)')
+    assert.ok(resolved && resolved.nodeId === 'local' && resolved.conversationId! > parentId)
+    const wt = worktreeOf(resolved)!
+    assert.ok(wt && wt.branch.startsWith('helmx/spawn-') && typeof wt.id === 'string' && wt.id.length > 0)
+    assertSiblingWorktreeDir(dir, wt.path)
+    assert.ok(existsSync(join(wt.path, 'README.md')) && existsSync(join(wt.path, '.helmx-child-pwd.txt')) && existsSync(join(wt.path, '.helmx-gate-pwd.txt')) && !existsSync(join(repo, '.helmx-gate-pwd.txt')))
+    assertSameDir(nativePathFromShellOutput(readFileSync(join(wt.path, '.helmx-child-pwd.txt'), 'utf8')), wt.path)
+    assert.equal(readFileSync(join(wt.path, '.helmx-child-branch.txt'), 'utf8').trim(), wt.branch)
+    assertSameDir(nativePathFromShellOutput(readFileSync(join(wt.path, '.helmx-gate-pwd.txt'), 'utf8')), wt.path)
+    assert.equal(env.kernel.conversations.getConversation(resolved.conversationId!).cwd, wt.path)
 
-    // ---- real isolated tree: sub-conversation and gate artifact all in tree inside.----
-    assert.ok(existsSync(worktree!.path), 'worktree directory should real store in')
-    assert.ok(existsSync(join(worktree!.path, 'README.md')), 'worktree should checkout initial commit content')
-    assert.ok(existsSync(join(worktree!.path, '.helmx-child-pwd.txt')), 'sub-conversation bash artifact should in worktree inside')
-    // Git Bash 下 pwd 打印 /c/... 驱动器视图：映射到原生路径后按真实目录比较。
-    assertSameDir(nativePathFromShellOutput(readFileSync(join(worktree!.path, '.helmx-child-pwd.txt'), 'utf8')), worktree!.path, 'sub-conversation pwd should be worktree directory')
-    assert.equal(readFileSync(join(worktree!.path, '.helmx-child-branch.txt'), 'utf8').trim(), worktree!.branch, 'sub-conversation should in helmx/spawn-* branch on')
-    assert.ok(existsSync(join(worktree!.path, '.helmx-gate-pwd.txt')), 'gate artifact should in worktree inside')
-    assertSameDir(nativePathFromShellOutput(readFileSync(join(worktree!.path, '.helmx-gate-pwd.txt'), 'utf8')), worktree!.path, 'gate pwd should be worktree directory (gate in tree inside execute)')
-    assert.ok(!existsSync(join(repo, '.helmx-gate-pwd.txt')), 'source repository must not by gate/sub-conversation pollute')
-    const child = env.kernel.conversations.getConversation(resolved!.conversationId!)
-    assert.equal(child.cwd, worktree!.path, 'sub-conversation mirror cwd should be worktree directory')
-
-    // ---- clean up (builtin:worktree public action; by default keep branch).----
-    // uncommitted artifact in tree inside: explicit force discard (non- force dirty reject by native-worktree dedicated items override).
-    const cleanupInput = await cleanupFailClosedThenProceed(
-      (input) => env.invoke.cleanupWorktree(input),
-      { conversationId: resolved!.conversationId, force: true },
-    )
+    const cleanupInput = await cleanupFailClosedThenProceed((i) => env.invoke.cleanupWorktree(i), { conversationId: resolved.conversationId, force: true })
     const cleaned = await env.invoke.cleanupWorktree(cleanupInput)
-    assert.equal(cleaned.removed, true)
-    assert.equal(cleaned.worktreeId, worktree!.id, 'clean up result should back pass managed worktreeId')
-    assert.equal(cleaned.branchDeleted, false, 'by default clean up must keep branch')
-    assert.ok(!existsSync(worktree!.path), 'clean up after worktree directory should by remove')
-    const branchList = execFileSync('git', ['branch', '--list', worktree!.branch], { cwd: repo, encoding: 'utf8' })
-    assert.ok(branchList.includes(worktree!.branch), `branch ${worktree!.branch} should by default keep (got ${branchList.trim()})`)
+    assert.deepEqual([cleaned.removed, cleaned.worktreeId, cleaned.branchDeleted], [true, wt.id, false])
+    assert.ok(!existsSync(wt.path) && execFileSync('git', ['branch', '--list', wt.branch], { cwd: repo, encoding: 'utf8' }).includes(wt.branch))
   })
 
-  it('original generate subagent tool chain: model invoke subagent(isolation:worktree) create real isolated tree; tool output contains cleanup hint/worktreeId', async () => {
-    const { env, dir, repo } = await getSharedRuntime()
-    const parentId = await createSharedParent(env, repo, 't1b')
-    env.faux.setResponses([
+  it('subagent 工具链：isolation:worktree 创建真实隔离树，tool 输出与 details 同步包含 worktree 元数据', async () => {
+    const { env, dir, repo } = await getNamedRuntime('shared')
+    const parentId = await createParent(env, repo, 't1b')
+    assert.ok((await runTurn(env, parentId, 'derive isolated subagent', [
       fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'isolated task', isolation: 'worktree', background: false })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('subagent complete'),
       fauxAssistantMessage('main turn complete'),
-    ])
-    await env.kernel.conversations.submitInput(parentId, 'derive isolated subagent')
-    await env.kernel.conversations.waitForIdle(parentId)
+    ])).includes('main turn complete'))
 
-    const detail = await env.kernel.conversations.getConversationDetail(parentId, { limit: 100 })
-    const toolEntry = [...detail.entries]
-      .reverse()
-      .find((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model ?? '').includes('"subagent"'))
-    assert.ok(toolEntry, 'should store in subagent tool result entry')
-    const toolResultMsg = (toolEntry.model as Array<{
-      content?: Array<{ text?: string }>
-      details?: { execution?: { worktree?: { id?: string; path?: string; branch?: string } } }
-    }> | undefined)?.[0]
-    const payload = JSON.parse(toolResultMsg?.content?.[0]?.text ?? '{}') as {
-      execution?: { worktree?: { id?: string; path?: string; branch?: string } }
-    }
-    assert.ok(payload.execution?.worktree?.path, `tool output should contain execution.worktree.path: ${JSON.stringify(payload)}`)
-    assert.ok(payload.execution?.worktree?.branch, 'tool output should contain execution.worktree.branch')
-    assert.ok(payload.execution?.worktree?.id, 'tool output should contain managed worktree.id')
-    assert.equal(
-      toolResultMsg?.details?.execution?.worktree?.id,
-      payload.execution.worktree.id,
-      'toolResult.details should mirror structuredOutput.execution.worktree.id',
-    )
+    const toolEntry = await findLastToolResult(env.kernel, parentId, '"subagent"')
+    const msg = (toolEntry?.model as Array<{ content?: Array<{ text?: string }>; details?: { execution?: { worktree?: { id?: string } } } }> | undefined)?.[0]
+    const payload = JSON.parse(msg?.content?.[0]?.text ?? '{}') as { execution?: { worktree?: { id?: string; path?: string; branch?: string } } }
+    assert.ok(payload.execution?.worktree?.path && payload.execution.worktree.branch && payload.execution.worktree.id)
+    assert.equal(msg?.details?.execution?.worktree?.id, payload.execution.worktree.id)
 
-    // real sub-conversation create in real isolated tree inside (mirror cwd i.e. isolated tree path).
-    const child = env.kernel.conversations.listConversations().find((c) => c.parentConversationId === parentId)
-    assert.ok(child, 'should derive true sub-conversation')
+    const child = env.kernel.conversations.listConversations().find((c) => c.parentConversationId === parentId)!
     assertSiblingWorktreeDir(dir, child.cwd)
-    assert.ok(existsSync(child.cwd), 'managed worktree should real store in')
-    assert.ok((await env.kernel.conversations.getLastAssistantText(parentId)).includes('main turn complete'))
+    assert.ok(existsSync(child.cwd))
   })
-})
 
-// ---------------------------------------------------------------------------
-// 2. gate failed / model failed / cancel after worktree and uncommitted artifact keep (guard against mistakenly delete regression)
-// ---------------------------------------------------------------------------
-
-describe('failed path asset keep (guard against continuation converge mistakenly delete regression)', () => {
-  it('gate failed: sub-conversation already produce out uncommitted file after worktree keep (supply person class inspect view),gate_failed explicit on throw', async () => {
-    const { env, repo } = await getSharedRuntime()
-    const parentId = await createSharedParent(env, repo, 't2a')
-    let resolved: AgentExecutionInfo | undefined
+  it('gate failed / model schema failed：保留 worktree 与未提交产物，gate 失败后 lease 释放可显式 force 清理', async () => {
+    const { env, repo } = await getNamedRuntime('shared')
+    // 1. gate failed
+    const p1 = await createParent(env, repo, 't2a')
+    let res1: AgentExecutionInfo | undefined
     env.faux.setResponses([
       fauxAssistantMessage([fauxToolCall('bash', { command: 'echo wip > wip-artifact.txt' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('task complete (gate failed)'),
     ])
-    await assert.rejects(
-      () =>
-        env.kernel.agentSpawn.spawnAgent({
-          parentConversationId: parentId,
-          prompt: 'produce out after gate failed task',
-          isolation: 'worktree',
-          gate: 'test -f never-exists.txt',
-          onResolved: (info) => {
-            resolved = info
-          },
-        } as AgentSpawnRequest),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError, `should throw HelmxError, got ${err}`)
-        assert.equal(err.code, 'gate_failed')
-        return true
-      },
-    )
-    assert.ok(worktreeOf(resolved), 'gate failed before onResolved already back pass worktree')
-    const wtPath = worktreeOf(resolved)!.path
-    // key guard against regression:gate failed (sub-conversation already settle) never trigger reclaim mistakenly delete; directory and
-    // uncommitted artifact keep until explicit cleanup(protect point do not because lease release while disappear).
-    assert.ok(existsSync(wtPath), 'gate failed after worktree must keep (supply person class inspect view)')
-    assert.ok(existsSync(join(wtPath, 'wip-artifact.txt')), 'sub-conversation uncommitted artifact must keep')
-    // §1.2 lease release:gate failed = original generate sub-conversation turn with failed field and host confirm already
-    // stop, run lease should release (keep Worktree record and sub-conversation mapping); explicit force
-    // clean up no longer by worktree_execution_unknown block, can succeeded remove directory.
-    const forceInput = await cleanupFailClosedThenProceed(
-      (input) => env.invoke.cleanupWorktree(input),
-      { conversationId: resolved!.conversationId, force: true },
-    )
-    const cleaned = await env.invoke.cleanupWorktree(forceInput)
-    assert.equal(cleaned.removed, true, 'lease release after explicit force clean up should succeeded')
-    assert.equal(cleaned.branchDeleted, false, 'by default clean up must keep branch')
-    assert.ok(!existsSync(wtPath), 'explicit clean up after worktree directory should by remove (artifact follow directory discard, this before after placement is already inspect view)')
-  })
+    await assert.rejects(() => env.kernel.agentSpawn.spawnAgent({
+      parentConversationId: p1, prompt: 'gate fail', isolation: 'worktree', gate: 'test -f never-exists.txt', onResolved: (i) => { res1 = i },
+    } as AgentSpawnRequest), isHelmxErr('gate_failed'))
+    const wt1 = worktreeOf(res1)!.path
+    assert.ok(existsSync(wt1) && existsSync(join(wt1, 'wip-artifact.txt')))
+    const cleaned = await env.invoke.cleanupWorktree(await cleanupFailClosedThenProceed((i) => env.invoke.cleanupWorktree(i), { conversationId: res1!.conversationId, force: true }))
+    assert.deepEqual([cleaned.removed, cleaned.branchDeleted, existsSync(wt1)], [true, false, false])
 
-  it('model turn failed (schema two time do not together rule):worktree and since has uncommitted artifact keep', async () => {
-    const { env, repo } = await getSharedRuntime()
-    const parentId = await createSharedParent(env, repo, 't2b')
-    let resolved: AgentExecutionInfo | undefined
+    // 2. schema_validation_failed
+    const p2 = await createParent(env, repo, 't2b')
+    let res2: AgentExecutionInfo | undefined
     env.faux.setResponses([
-      // Schema output tool cannot replace original has kernel tool, must can first execute real task again commit result.
       fauxAssistantMessage([fauxToolCall('bash', { command: 'printf "child prior work\\n" > partial.txt' })], { stopReason: 'toolUse' }),
-      // two round pure text all do not satisfy schema: trigger schema_validation_failed.
-      fauxAssistantMessage('this is not JSON'),
-      fauxAssistantMessage('still is not JSON'),
+      fauxAssistantMessage('not JSON'),
+      fauxAssistantMessage('still not JSON'),
     ])
-    await assert.rejects(
-      () =>
-        env.kernel.agentSpawn.spawnAgent({
-          parentConversationId: parentId,
-          prompt: 'want seek structure output but model failed',
-          isolation: 'worktree',
-          schema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'], additionalProperties: false },
-          onResolved: (info) => {
-            resolved = info
-          },
-        } as AgentSpawnRequest),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError, `should throw HelmxError, got ${err}`)
-        assert.equal(err.code, 'schema_validation_failed')
-        return true
-      },
-    )
-    assert.ok(worktreeOf(resolved))
-    const preExisting = join(worktreeOf(resolved)!.path, 'partial.txt')
-    // key assertion:continuation converge must not reclaim already bind set sub-conversation isolated tree (guard against mistakenly delete regression).
-    assert.ok(existsSync(worktreeOf(resolved)!.path), 'model failed after worktree must keep')
-    assert.ok(existsSync(preExisting), 'uncommitted artifact must keep')
+    await assert.rejects(() => env.kernel.agentSpawn.spawnAgent({
+      parentConversationId: p2, prompt: 'schema fail', isolation: 'worktree',
+      schema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'], additionalProperties: false },
+      onResolved: (i) => { res2 = i },
+    } as AgentSpawnRequest), isHelmxErr('schema_validation_failed'))
+    assert.ok(existsSync(worktreeOf(res2)!.path) && existsSync(join(worktreeOf(res2)!.path, 'partial.txt')))
   })
 
-  it('run in cancel (abort): real wrap-up after worktree and uncommitted artifact keep', async () => {
-    const { env, repo } = await getSharedRuntime()
-    const parentId = await createSharedParent(env, repo, 't2c')
+  it('运行中占用（worktree_in_use）与运行中取消（abort）：取消前 force 清理被拒、取消后产物保留且 lease 释放可清理', async () => {
+    const { env, repo } = await getNamedRuntime('shared')
+    const parentId = await createParent(env, repo, 't2c-t3')
     let entered = false
-    const held = heldResponse(() => {
-      entered = true
-    })
-    env.faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('bash', { command: 'echo canceled-work > cancel-marker.txt' })], { stopReason: 'toolUse' }),
-      held.step as never,
-    ])
-    const controller = new AbortController()
-    let resolved: AgentExecutionInfo | undefined
-    const pending = env.kernel.agentSpawn.spawnAgent({
-      parentConversationId: parentId,
-      prompt: 'will by cancel isolated task',
-      isolation: 'worktree',
-      signal: controller.signal,
-      onResolved: (info) => {
-        resolved = info
-      },
-    } as AgentSpawnRequest)
-    const deadline = Date.now() + 10_000
-    while (Date.now() < deadline) {
-      if (worktreeOf(resolved) && existsSync(join(worktreeOf(resolved)!.path, 'cancel-marker.txt'))) break
-      await new Promise((r) => setTimeout(r, 50))
-    }
-    assert.ok(worktreeOf(resolved), 'cancel before onResolved should back pass worktree')
-    assert.ok(existsSync(join(worktreeOf(resolved)!.path, 'cancel-marker.txt')), 'cancel before sub-conversation should already write artifact')
-    // artifact write occur in first round tool invoke; wait for second round model request truly enter held,
-    // again start cancel, avoid all amount test concurrency when early abort only cancel first round converge.
-    const heldDeadline = Date.now() + 10_000
-    while (!entered && Date.now() < heldDeadline) await new Promise((r) => setTimeout(r, 25))
-    assert.ok(entered, 'cancel before should already enter suspended real model turn')
-
-    controller.abort()
-    held.release(fauxAssistantMessage('must not as result'))
-    await assert.rejects(() => pending, (err: unknown) => err instanceof HelmxError && err.code === 'aborted')
-
-    const childId = resolved!.conversationId!
-    await env.kernel.conversations.waitForIdle(childId)
-    assert.ok(existsSync(worktreeOf(resolved)!.path), 'cancel after worktree must keep (sub-conversation already create bind set, must not mistakenly delete)')
-    assert.ok(existsSync(join(worktreeOf(resolved)!.path, 'cancel-marker.txt')), 'cancel after uncommitted artifact must keep')
-    assert.ok(entered)
-  })
-})
-
-// ---------------------------------------------------------------------------
-// 3. run in occupy:force:true still worktree_in_use,settle after can clean up
-// ---------------------------------------------------------------------------
-
-describe('occupy in worktree clean up protect', () => {
-  it('model turn still in execute:force:true still worktree_in_use;settle after via action clean up succeeded', async () => {
-    const { env, repo } = await getSharedRuntime()
-    const parentId = await createSharedParent(env, repo, 't3')
-    const held = heldResponse(() => {})
+    const held = heldResponse(() => { entered = true })
     env.faux.setResponses([
       fauxAssistantMessage([fauxToolCall('bash', { command: 'echo ok > in-use-marker.txt' })], { stopReason: 'toolUse' }),
-      // second turn hang in model request in:SDK turn in-flight.
       held.step as never,
     ])
+    const ac = new AbortController()
     let resolved: AgentExecutionInfo | undefined
-    const controller = new AbortController()
     const pending = env.kernel.agentSpawn.spawnAgent({
-      parentConversationId: parentId,
-      prompt: 'long task (occupy check)',
-      isolation: 'worktree',
-      signal: controller.signal,
-      onResolved: (info) => {
-        resolved = info
-      },
+      parentConversationId: parentId, prompt: 'long task', isolation: 'worktree', signal: ac.signal, onResolved: (i) => { resolved = i },
     } as AgentSpawnRequest)
-    const deadline = Date.now() + 10_000
-    while (Date.now() < deadline) {
-      if (worktreeOf(resolved) && existsSync(join(worktreeOf(resolved)!.path, 'in-use-marker.txt'))) break
-      await new Promise((r) => setTimeout(r, 50))
-    }
-    assert.ok(worktreeOf(resolved) && resolved?.conversationId, 'sub-conversation should already create')
+    await waitFor(() => Boolean(worktreeOf(resolved) && existsSync(join(worktreeOf(resolved)!.path, 'in-use-marker.txt')) && entered), { timeoutMs: 10_000 })
     const childId = resolved!.conversationId!
-    assert.equal(env.kernel.conversations.getConversation(childId).status, 'working', 'model suspended during sub-conversation should be working')
+    const wtPath = worktreeOf(resolved)!.path
+    assert.equal(env.kernel.conversations.getConversation(childId).status, 'working')
 
-    // spawn not settle:conversation occupy + in-flight spawn execute coordinates reference double keep risk,
-    // force:true also must not clean up run in subagent worktree.
-    await assert.rejects(
-      () => env.invoke.cleanupWorktree({ conversationId: childId, force: true }),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError)
-        assert.equal(err.code, 'worktree_in_use', `force clean up run in worktree should reject, got ${(err as HelmxError).code}`)
-        return true
-      },
-    )
-    assert.ok(existsSync(worktreeOf(resolved)!.path), 'occupy reject when directory must not passively')
-    assert.ok(existsSync(join(worktreeOf(resolved)!.path, 'in-use-marker.txt')), 'occupy during artifact must not by delete')
+    await assert.rejects(() => env.invoke.cleanupWorktree({ conversationId: childId, force: true }), isHelmxErr('worktree_in_use'))
+    assert.ok(existsSync(wtPath) && existsSync(join(wtPath, 'in-use-marker.txt')))
 
-    // real wrap-up: release model + abort, etc. spawn settle and sub-conversation idle.
-    controller.abort()
-    held.release(fauxAssistantMessage('(cancel)'))
-    await assert.rejects(() => pending, (e: unknown) => e instanceof HelmxError && e.code === 'aborted')
+    ac.abort()
+    held.release(fauxAssistantMessage('must not as result'))
+    await assert.rejects(() => pending, isHelmxErr('aborted'))
     await env.kernel.conversations.waitForIdle(childId)
+    assert.ok(existsSync(wtPath) && existsSync(join(wtPath, 'in-use-marker.txt')))
 
-    // settle after (abort path: original generate sub-conversation turn with failed field and already confirm stop):
-    // §1.2 run lease release, explicit force clean up no longer by worktree_execution_unknown
-    // block, can succeeded remove directory (branch by default keep).
-    const forceInput = await cleanupFailClosedThenProceed(
-      (input) => env.invoke.cleanupWorktree(input),
-      { conversationId: childId, force: true },
-    )
-    const cleaned = await env.invoke.cleanupWorktree(forceInput)
-    assert.equal(cleaned.removed, true, 'abort confirm stop after lease should release,force clean up can succeeded')
-    assert.equal(cleaned.branchDeleted, false, 'by default clean up must keep branch')
-    assert.ok(!existsSync(worktreeOf(resolved)!.path), 'explicit clean up after worktree directory should by remove')
-  })
-})
-
-// ---------------------------------------------------------------------------
-// 4. action boundary validate (HTTP action Schema + authentication + error code pass-through)
-// ---------------------------------------------------------------------------
-
-describe('cleanup_worktree action boundary (HTTP Schema/authentication/pass-through)', () => {
-  it('action boundary validate: unknown key/many choose/zero choose/illegal type explicit 400; not register choose 404 do not trigger touch actual clean up', async () => {
-    const { env } = await getSharedRuntime()
-    // unknown key reject (action inputSchema additionalProperties:false).
-    const unknownKey = await postCleanup(env, { conversationId: 5, oops: true })
-    assert.equal(unknownKey.status, 400)
-    assert.equal(unknownKey.json.error.code, 'validation_error')
-
-    // many choose reject (conversationId + path).
-    const multiA = await postCleanup(env, { conversationId: 5, path: '/tmp/x' })
-    assert.equal(multiA.status, 400)
-    assert.equal(multiA.json.error.code, 'validation_error')
-    // zero choose same reject.
-    const none = await postCleanup(env, {})
-    assert.equal(none.status, 400)
-    assert.equal(none.json.error.code, 'validation_error')
-
-    // illegal type:conversationId non- positive integer / force non- boolean / deleteBranch non- boolean
-    //(action JSON Schema boundary reject).
-    const badConv = await postCleanup(env, { conversationId: 0 })
-    assert.equal(badConv.status, 400)
-    assert.equal(badConv.json.error.code, 'validation_error')
-    const badConv2 = await postCleanup(env, { conversationId: 'five' as unknown as number })
-    assert.equal(badConv2.status, 400)
-    assert.equal(badConv2.json.error.code, 'validation_error')
-    const badForce = await postCleanup(env, { conversationId: 5, force: 'yes' as unknown as boolean })
-    assert.equal(badForce.status, 400)
-    assert.equal(badForce.json.error.code, 'validation_error')
-    const badDelete = await postCleanup(env, { conversationId: 5, deleteBranch: 1 as unknown as boolean })
-    assert.equal(badDelete.status, 400)
-    assert.equal(badDelete.json.error.code, 'validation_error')
-
-    // not register choose: choose shape legal but without record -> 404 not_found(user error,
-    // does not pretend to be into validation failed; never mistakenly delete not register directory).
-    const unregistered = await postCleanup(env, { worktreeId: 'local:/tmp/no-such-wt' })
-    assert.equal(unregistered.status, 404)
-    assert.equal(unregistered.json.error.code, 'not_found')
+    const cleaned = await env.invoke.cleanupWorktree(await cleanupFailClosedThenProceed((i) => env.invoke.cleanupWorktree(i), { conversationId: childId, force: true }))
+    assert.deepEqual([cleaned.removed, cleaned.branchDeleted, existsSync(wtPath)], [true, false, false])
   })
 
-  it('succeeded invoke actual clean up (real worktree by remove,worktreeId throughout through); not register choose user error code not_found pass-through', async () => {
-    const { env, repo } = await getSharedRuntime()
-    const parentId = await createSharedParent(env, repo, 't4b')
-    // real derive a managed worktree(clean: without take verify artifact, verify non- force succeeded link).
+  it('cleanup_worktree HTTP 边界校验（400/401/404）与正常清理全链路', async () => {
+    const { env, repo } = await getNamedRuntime('shared')
+    for (const bad of [
+      { conversationId: 5, oops: true },
+      { conversationId: 5, path: '/tmp/x' },
+      {},
+      { conversationId: 0 },
+      { conversationId: 'five' },
+      { conversationId: 5, force: 'yes' },
+      { conversationId: 5, deleteBranch: 1 },
+    ]) {
+      const r = await postCleanup(env, bad)
+      assert.deepEqual([r.status, r.json.error.code], [400, 'validation_error'])
+    }
+    const unreg = await postCleanup(env, { worktreeId: 'local:/tmp/no-such-wt' })
+    assert.deepEqual([unreg.status, unreg.json.error.code], [404, 'not_found'])
+
+    const noAuth = await postCleanup(env, { conversationId: 5 }, false)
+    assert.deepEqual([noAuth.status, noAuth.json.error.code], [401, 'unauthorized'])
+
+    const parentId = await createParent(env, repo, 't4b')
     let resolved: AgentExecutionInfo | undefined
     env.faux.setResponses([fauxAssistantMessage('complete')])
-    await env.kernel.agentSpawn.spawnAgent({
-      parentConversationId: parentId,
-      prompt: 'HTTP clean up link task',
-      isolation: 'worktree',
-      onResolved: (info) => {
-        resolved = info
-      },
-    } as AgentSpawnRequest)
-    assert.ok(worktreeOf(resolved) && worktreeOf(resolved)?.id, 'should back pass managed worktree id')
+    await env.kernel.agentSpawn.spawnAgent({ parentConversationId: parentId, prompt: 'http cleanup', isolation: 'worktree', onResolved: (i) => { resolved = i } } as AgentSpawnRequest)
     const wt = worktreeOf(resolved)!
-
-    // by managed id succeeded clean up (worktreeId precise choose;deleteBranch by default keep branch).
-    // Non-Linux: the product fails closed first (501 worktree_usage_unverifiable), then the documented
-    // allowUnverifiedUsage flag completes the same link exactly like the CLI's --allow-unverified-usage.
-    if (!PROCESS_SCAN_ON) {
-      const rejected = await postCleanup(env, { worktreeId: wt.id })
-      assert.equal(rejected.status, 501, JSON.stringify(rejected.json))
-      assert.equal(rejected.json.error.code, 'worktree_usage_unverifiable')
-      assert.equal(rejected.json.error.details?.platform, process.platform)
-      assert.ok(existsSync(wt.path), 'fail-closed rejection must leave the worktree in place')
+    if (!PROCESS_SCAN_SUPPORTED) {
+      const rej = await postCleanup(env, { worktreeId: wt.id })
+      assert.deepEqual([rej.status, rej.json.error.code, rej.json.error.details?.platform, existsSync(wt.path)], [501, 'worktree_usage_unverifiable', process.platform, true])
     }
     const ok = await postCleanup(env, cleanupAllowingUnverifiedUsage({ worktreeId: wt.id }))
-    assert.equal(ok.status, 200)
-    assert.equal(ok.json.removed, true)
-    assert.equal(ok.json.branchDeleted, false)
-    assert.equal(ok.json.path, wt.path)
-    assert.equal(ok.json.processUsage, PROCESS_SCAN_ON ? 'verified' : 'unverified')
-    assert.ok(!existsSync(wt.path), 'HTTP clean up should actual remove worktree directory')
-
-    // not register choose:allocator  not_found(404) original pass-through (does not pretend to be 500/200).
+    assert.deepEqual([ok.status, ok.json.removed, ok.json.branchDeleted, ok.json.path, ok.json.processUsage, existsSync(wt.path)], [
+      200, true, false, wt.path, PROCESS_SCAN_SUPPORTED ? 'verified' : 'unverified', false,
+    ])
     const missing = await postCleanup(env, { conversationId: 999_999 })
-    assert.equal(missing.status, 404)
-    assert.equal(missing.json.error.code, 'not_found')
-    assert.ok(String(missing.json.error.message).includes('未找到'), `error message should note only clean up register record:${missing.json.error.message}`)
+    assert.ok(missing.status === 404 && missing.json.error.code === 'not_found' && String(missing.json.error.message).includes('未找到'))
   })
 
-  it('not carries token 401(action end point same force authentication)', async () => {
-    const { env } = await getSharedRuntime()
-    const noAuth = await env.handler(
-      new Request('http://127.0.0.1:3202/api/actions/builtin%3Aworktree/cleanup_worktree', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ input: { conversationId: 5 } }),
-      }),
-    )
-    assert.equal(noAuth.status, 401)
-    assert.equal((JSON.parse(await noAuth.text()) as { error: { code: string } }).error.code, 'unauthorized')
-  })
-})
+  it('未接管外部 agentType 显式 unsupported_runtime；isolation:worktree + agentType:tier/coder 分配前 validation_error 零孤儿树', async () => {
+    const { env, repo } = await getNamedRuntime('shared')
+    const p1 = await createParent(env, repo, 't5d')
+    await assert.rejects(() => env.kernel.agentSpawn.spawnAgent({ parentConversationId: p1, prompt: 'ext', agentType: 'test:unclaimed' } as AgentSpawnRequest), isHelmxErr('unsupported_runtime', undefined, /test:unclaimed/))
 
-// ---------------------------------------------------------------------------
-// 5. external plugin agent_spawn handled: unify register and explicit reject
-// ---------------------------------------------------------------------------
-
-describe('external runtime agentType without plugin take over', () => {
-  it('external runtime agentType without plugin take over: original generate execute row explicit unsupported_runtime(kernel zero plugin point name, never false succeeded)', async () => {
-    const { env, repo } = await getSharedRuntime()
-    const parentId = await createSharedParent(env, repo, 't5d')
-    await assert.rejects(
-      () =>
-        env.kernel.agentSpawn.spawnAgent({
-          parentConversationId: parentId,
-          prompt: 'external runtime but without person take over',
-          agentType: 'test:unclaimed',
-        } as AgentSpawnRequest),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError, `should throw HelmxError, got ${err}`)
-        assert.equal(err.code, 'unsupported_runtime')
-        assert.ok(err.message.includes('test:unclaimed'), `error should refer external runtime identifier:${err.message}`)
-        return true
-      },
-    )
+    const p2 = await createParent(env, repo, 't5e')
+    const countBefore = ((await env.kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as { worktrees: unknown[] }).worktrees.length
+    const gitBefore = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repo, encoding: 'utf8' })
+    await assert.rejects(() => env.kernel.agentSpawn.spawnAgent({ parentConversationId: p2, prompt: 'tier', isolation: 'worktree', agentType: 'tier/coder' } as AgentSpawnRequest), (err: unknown) => {
+      assert.ok(isHelmxErr('validation_error', 400, /tier\/coder/)(err))
+      assert.ok((err as Error).message.includes('model') && !(err as Error).message.toLowerCase().includes('illegal profile id'))
+      return true
+    })
+    assert.equal(((await env.kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as { worktrees: unknown[] }).worktrees.length, countBefore)
+    assert.equal(execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repo, encoding: 'utf8' }), gitBefore)
   })
 
-  it('isolation: worktree + agentType: tier/coder rejects before worktree allocation (validation_error, zero orphan worktrees)', async () => {
-    const { env, repo } = await getSharedRuntime()
-    const parentId = await createSharedParent(env, repo, 't5e-tier-wt')
-    const worktreesBefore = (
-      (await env.kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as { worktrees: unknown[] }
-    ).worktrees.length
-    const gitListBefore = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repo, encoding: 'utf8' })
-
-    await assert.rejects(
-      () =>
-        env.kernel.agentSpawn.spawnAgent({
-          parentConversationId: parentId,
-          prompt: 'isolated tier mistake',
-          isolation: 'worktree',
-          agentType: 'tier/coder',
-        } as AgentSpawnRequest),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError, `should throw HelmxError, got ${err}`)
-        assert.equal(err.code, 'validation_error')
-        assert.equal(err.status, 400)
-        assert.ok(err.message.includes('tier/coder'), `message should reference tier/coder: ${err.message}`)
-        assert.ok(err.message.includes('model'), `message should guide to model parameter: ${err.message}`)
-        assert.equal(err.message.toLowerCase().includes('illegal profile id'), false)
-        return true
-      },
-    )
-
-    const worktreesAfter = (
-      (await env.kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as { worktrees: unknown[] }
-    ).worktrees.length
-    const gitListAfter = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repo, encoding: 'utf8' })
-    assert.equal(worktreesAfter, worktreesBefore, 'must not register any orphan worktree')
-    assert.equal(gitListAfter, gitListBefore, 'must not allocate any git worktree on disk')
-  })
-})
-
-// ---------------------------------------------------------------------------
-// 6. same sub-conversation concurrency resume mutual exclusion (gate/structure output do not mutual grab)
-// ---------------------------------------------------------------------------
-
-describe('same sub-conversation concurrency resume mutual exclusion', () => {
-  it('first resume in-flight when second concurrency resume explicit subagent_in_use; first gate and structure output normal complete', async () => {
-    const { env, repo } = await getSharedRuntime()
-    const parentId = await createSharedParent(env, repo, 't6')
-    // first tune: create bind set worktree sub-conversation.
-    let childId = 0
-    let firstWtPath = ''
+  it('同子会话并发 resume 互斥（subagent_in_use），首个 gate 与结构化输出正常完成且不派生多余子会话', async () => {
+    const { env, repo } = await getNamedRuntime('shared')
+    const parentId = await createParent(env, repo, 't6')
+    let childId = 0, firstWtPath = ''
     env.faux.setResponses([fauxAssistantMessage('one round complete')])
     await env.kernel.agentSpawn.spawnAgent({
-      parentConversationId: parentId,
-      prompt: 'one round',
-      isolation: 'worktree',
-      onResolved: (info) => {
-        childId = info.conversationId ?? 0
-        firstWtPath = worktreeOf(info)?.path ?? ''
-      },
+      parentConversationId: parentId, prompt: 'one round', isolation: 'worktree',
+      onResolved: (i) => { childId = i.conversationId ?? 0; firstWtPath = worktreeOf(i)?.path ?? '' },
     } as AgentSpawnRequest)
-    assert.ok(childId > 0)
-    assert.ok(firstWtPath !== '', 'should back pass isolated tree path')
+    assert.ok(childId > 0 && firstWtPath !== '')
 
-    // a resume: write marker + structure output + gate(model suspended fabricate in-flight window).
     let markEntered!: () => void
-    const entered = new Promise<void>((resolve) => { markEntered = resolve })
+    const entered = new Promise<void>((r) => { markEntered = r })
     const held = heldResponse(markEntered)
     env.faux.setResponses([
       fauxAssistantMessage([fauxToolCall('bash', { command: 'echo first > first-resume.txt' })], { stopReason: 'toolUse' }),
@@ -791,372 +329,161 @@ describe('same sub-conversation concurrency resume mutual exclusion', () => {
       held.step as never,
     ])
     const first = env.kernel.agentSpawn.spawnAgent({
-      parentConversationId: parentId,
-      prompt: 'a resume',
-      resume: String(childId),
+      parentConversationId: parentId, prompt: 'a resume', resume: String(childId),
       schema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'], additionalProperties: false },
-      gate: 'test -f first-resume.txt',
-      onResolved: () => {},
+      gate: 'test -f first-resume.txt', onResolved: () => {},
     } as AgentSpawnRequest)
-
-    // must etc. model consume before two response and enter suspended point; only etc. marker will mention before reset faux response queue.
-    await Promise.race([
-      entered,
-      first.then(() => { throw new Error('first resume in enter suspended response before end') }),
-    ])
-    assert.ok(existsSync(join(firstWtPath, 'first-resume.txt')), 'a resume should in original worktree inside execute')
-
-    // concurrency second resume: same sub-conversation in-flight, explicit reject (do not mutual grab gate/structure output).
-    env.faux.setResponses([fauxAssistantMessage('second resume must not execute')])
-    await assert.rejects(
-      () =>
-        env.kernel.agentSpawn.spawnAgent({
-          parentConversationId: parentId,
-          prompt: 'second resume (concurrency)',
-          resume: String(childId),
-          gate: 'true',
-        } as AgentSpawnRequest),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError)
-        assert.equal(err.code, 'subagent_in_use')
-        return true
-      },
-    )
-
-    // release a: structure output and gate normal complete (not by second interference).
-    held.release(fauxAssistantMessage('tail follow text'))
-    const result = await first
-    assert.deepEqual(result, { answer: 'a resume answer proposal' }, 'a resume structure output should complete return')
+    await Promise.race([entered, first.then(() => { throw new Error('first resume ended before held') })])
     assert.ok(existsSync(join(firstWtPath, 'first-resume.txt')))
-    // all process only this a sub-conversation (second not derive new conversation).
-    const children = env.kernel.conversations.listConversations().filter((c) => c.parentConversationId === parentId)
-    assert.equal(children.length, 1, 'concurrency reject must not derive new sub-conversation')
+
+    env.faux.setResponses([fauxAssistantMessage('second must not run')])
+    await assert.rejects(() => env.kernel.agentSpawn.spawnAgent({ parentConversationId: parentId, prompt: 'second', resume: String(childId), gate: 'true' } as AgentSpawnRequest), isHelmxErr('subagent_in_use'))
+
+    held.release(fauxAssistantMessage('tail'))
+    assert.deepEqual(await first, { answer: 'a resume answer proposal' })
+    assert.equal(env.kernel.conversations.listConversations().filter((c) => c.parentConversationId === parentId).length, 1)
   })
 })
-})
 
-// ---------------------------------------------------------------------------
-// 7. createHelmx real background combine:subagent(background:true, isolation:worktree, gate)
-// ---------------------------------------------------------------------------
-
-describe('createHelmx background subagent all chain (background + worktree + gate + parent turn first end)', { sequential: true }, () => {
-  it('background run phase:run running, sub-conversation in gate, clean up reject; release gate after settle and to parent conversation idempotent gather report runId/worktree', async () => {
-    const { env, repo } = await getBgRuntime()
-    const parentId = await createSharedParent(env, repo, 't9')
-    const kernel = env.kernel
-    // release file at isolated tree outside (parent repo inside):gate in worktree inside wait for external signal.
+describe('createHelmx background subagent + abort + fork', { sequential: true }, () => {
+  it('background subagent(isolation:worktree, gate)：运行中清理被拒、释放 gate 后终态并向父会话幂等回报 runId/worktreeId', async () => {
+    const { env, repo } = await getNamedRuntime('bg-shared')
+    const parentId = await createParent(env, repo, 't9')
     const releaseFile = join(repo, '.helmx-test-release.txt')
-    // Gate runs inside Git Bash on Windows: `test -f C:\...` would be mangled (backslashes are escapes);
-    // spell the release file as an MSYS /c/... path, single-quoted, so the same gate works everywhere.
     const gateCommand = `timeout 10 sh -c 'while ! test -f ${shellQuotedFilePath(releaseFile)}; do sleep 0.01; done'`
     rmSync(releaseFile, { force: true })
     try {
-      // first response: parent conversation invoke subagent(background:true); its after to enough ordinary answer
-      //(parent runId after end turn; subagent complete text and gather report round parent back should, who first consume all can).
-      env.faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('subagent', {
-            prompt: 'background isolated task: wait for release file after complete task',
-            background: true,
-            isolation: 'worktree',
-            gate: gateCommand,
-          })],
-          { stopReason: 'toolUse' },
-        ),
-        fauxAssistantMessage('background task already dispatch out, this turn end'),
-        fauxAssistantMessage('subagent background complete'),
-        fauxAssistantMessage('gather report round complete'),
-        fauxAssistantMessage('gather report round fall back'),
+      await runTurn(env, parentId, 'dispatch bg isolated subagent', [
+        fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'bg iso task', background: true, isolation: 'worktree', gate: gateCommand })], { stopReason: 'toolUse' }),
+        fauxAssistantMessage('bg dispatched'),
+        fauxAssistantMessage('subagent bg done'),
+        fauxAssistantMessage('report round done'),
+        fauxAssistantMessage('report fallback'),
       ])
+      const toolEntry = await findLastToolResult(env.kernel, parentId, '"subagent"')
+      const toolText = JSON.stringify(toolEntry?.model ?? '')
+      const runId = /runId\\?":\\?"(wf_[0-9a-f]+)/.exec(toolText)![1]!
+      assert.equal((await env.invoke.inspect(runId)).run.status, 'running')
 
-      await kernel.conversations.submitInput(parentId, 'dispatch a background isolated subagent')
-      await kernel.conversations.waitForIdle(parentId)
-
-      // tool output should contains runId and worktree metadata (background handle).
-      const detail = await kernel.conversations.getConversationDetail(parentId, { limit: 100 })
-      const toolEntry = [...detail.entries]
-        .reverse()
-        .find((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model ?? '').includes('"subagent"'))
-      assert.ok(toolEntry, 'should store in subagent tool result')
-      const toolText = JSON.stringify(toolEntry.model ?? '')
-      const runIdMatch = /runId\\?":\\?"(wf_[0-9a-f]+)/.exec(toolText)
-      assert.ok(runIdMatch, `tool output should contains runId:${toolText.slice(0, 400)}`)
-      const runId = runIdMatch[1]!
-
-      // background run phase:run running; sub-conversation already create, enter gate(blocked=gate wait for),
-      // parent turn already end (parent idle does not mean sub- end - - first end semantics).
-      let run = (await env.invoke.inspect(runId)).run
-      assert.equal(run.status, 'running', `background run should be running, got ${run.status}`)
-      const child = kernel.conversations.listConversations().find((c) => c.parentConversationId === parentId)
-      assert.ok(child, 'background sub-conversation should already derive')
-      const childCwd = child.cwd
-      assert.ok(existsSync(childCwd), 'background sub-conversation should bind set real isolated tree')
-
-      // run in clean up reject (gate occupy + run in-flight;force do not bypass in use check).
-      await assert.rejects(
-        () => env.invoke.cleanupWorktree({ conversationId: child.id, force: true }),
-        (err: unknown) =>
-          err instanceof HelmxError && (err.code === 'worktree_in_use' || err.code === 'worktree_execution_unknown'),
+      const child = env.kernel.conversations.listConversations().find((c) => c.parentConversationId === parentId)!
+      assert.ok(existsSync(child.cwd))
+      await assert.rejects(() => env.invoke.cleanupWorktree({ conversationId: child.id, force: true }), (err: unknown) =>
+        isHelmxErr(undefined)(err) && ['worktree_in_use', 'worktree_execution_unknown'].includes((err as { code?: string }).code ?? ''),
       )
-      assert.ok(existsSync(childCwd), 'run in reject clean up when directory must not passively')
+      assert.ok(existsSync(child.cwd))
 
-      // release gate: write release file, wait for run settle and parent conversation back report round complete.
       writeFileSync(releaseFile, 'release\n')
-      // wait for terminal state: polling inspect action.
-      for (let i = 0; i < 600; i++) {
-        run = (await env.invoke.inspect(runId)).run
-        if (run.status !== 'running') break
-        await new Promise((r) => setTimeout(r, 20))
-      }
-      // key wait for: terminal state visible ≠ gather report already delivery. engine settle chain in terminal state after also want execute
-      // onBackgroundAgentSettled(to parent conversation submitInput gather report) - -inspect see to terminal state
-      // when the step may still in-flight. must etc. to real gather report entry after again continue.
-      let reported = false
-      for (let i = 0; i < 600; i++) {
-        const hits = (await agentReports(kernel, parentId)).filter((r) => r.backgroundRunId === runId)
-        if (hits.length > 0) {
-          reported = true
-          break
-        }
-        await new Promise((r) => setTimeout(r, 20))
-      }
-      assert.ok(reported, `background gather report entry should in row boundary inside reach (runId=${runId},status=${run.status})`)
-      // gather report entry reach after etc. parent turn consume completely (gather report round model back should), again verify idempotent exactly a.
-      await kernel.conversations.waitForIdle(parentId)
+      await waitFor(async () => (await env.invoke.inspect(runId)).run.status !== 'running', { timeoutMs: 15_000 })
+      await waitFor(async () => (await agentReports(env.kernel, parentId)).some((r) => r.backgroundRunId === runId), { timeoutMs: 15_000 })
+      await env.kernel.conversations.waitForIdle(parentId)
+      assert.equal((await env.invoke.inspect(runId)).run.status, 'completed')
 
-      run = (await env.invoke.inspect(runId)).run
-      assert.equal(run.status, 'completed', `release gate after run should completed, got ${run.status}${run.error ? `(error: ${run.error})` : ''}`)
+      const reports = (await agentReports(env.kernel, parentId)).filter((r) => r.backgroundRunId === runId)
+      assert.deepEqual(reports, [{ origin: 'agent', backgroundRunId: runId }])
 
-      // gather report input: exactly a origin=agent,meta.backgroundRunId=runId  helmx.input.
-      const reports = (await agentReports(kernel, parentId)).filter((r) => r.backgroundRunId === runId)
-      assert.equal(reports.length, 1, `should exactly a background gather report, got ${JSON.stringify(reports)}`)
-      assert.equal(reports[0]!.origin, 'agent')
-      // gather report content contains runId and worktree managed id(person class can based on this resume/clean up).
-      const reportTexts = (await kernel.conversations.getConversationDetail(parentId, { limit: 200 })).entries
+      const toolMsg = (toolEntry!.model as Array<{ content?: Array<{ text?: string }> }>)[0]
+      const wtId = (JSON.parse(toolMsg?.content?.[0]?.text ?? '{}') as { execution?: { worktree?: { id?: string } } }).execution?.worktree?.id!
+      assert.ok(wtId.length > 0)
+      const reportTexts = (await env.kernel.conversations.getConversationDetail(parentId, { limit: 200 })).entries
         .filter((e) => e.kind === 'helmx.input')
         .map((e) => String((e.data as { text?: unknown } | undefined)?.text ?? ''))
         .filter((t) => t.includes(runId))
-      assert.ok(reportTexts.length >= 1, 'gather report text should contains runId')
-      // gather report text should contain managed worktree id from structured execution.worktree.id.
-      const toolMsg = (toolEntry.model as Array<{ content?: Array<{ text?: string }> }> | undefined)?.[0]
-      const parsedTool = JSON.parse(toolMsg?.content?.[0]?.text ?? '{}') as { execution?: { worktree?: { id?: string } } }
-      const wtId = parsedTool.execution?.worktree?.id
-      assert.ok(typeof wtId === 'string' && wtId.length > 0, `tool output should contain execution.worktree.id:${toolText.slice(0, 300)}`)
-      // The report text embeds a JSON payload where Windows backslashes are escaped; compare the parsed
-      // execution.worktree.id (and the raw runId above) instead of a raw substring of a native path.
-      const reportPayloads = reportTexts.map((text) => {
-        const start = text.indexOf('{')
-        const end = text.lastIndexOf('}')
-        return start >= 0 && end > start
-          ? (JSON.parse(text.slice(start, end + 1)) as { execution?: { worktree?: { id?: string } } })
-          : undefined
-      })
-      assert.ok(
-        reportPayloads.some((report) => report?.execution?.worktree?.id === wtId),
-        `gather report should contains managed worktree id ${wtId}: ${JSON.stringify(reportPayloads)}`,
-      )
+      assert.ok(reportTexts.some((t) => {
+        const s = t.indexOf('{'), e = t.lastIndexOf('}')
+        return s >= 0 && e > s && (JSON.parse(t.slice(s, e + 1)) as { execution?: { worktree?: { id?: string } } }).execution?.worktree?.id === wtId
+      }))
     } finally {
-      // guard against clean up deadlock: regardless of assertion into failed all release gate and wait for terminal state after again closure stop.
       try {
         writeFileSync(releaseFile, 'release\n')
-        await kernel.conversations.waitForIdle(parentId).catch(() => {})
-        await env.kernel.conversations.listConversations()
-          .filter((c) => c.parentConversationId === parentId)
-          .reduce(async (p, c) => { await p; await kernel.conversations.waitForIdle(c.id).catch(() => {}) }, Promise.resolve())
+        await env.kernel.conversations.waitForIdle(parentId).catch(() => {})
+        for (const c of env.kernel.conversations.listConversations().filter((c) => c.parentConversationId === parentId)) {
+          await env.kernel.conversations.waitForIdle(c.id).catch(() => {})
+        }
         rmSync(releaseFile, { force: true })
-      } catch {
-        /* finally exhaust force */
-      }
+      } catch { /* best-effort */ }
     }
   })
 
-  it('sync subagent(isolation: worktree, background: false) aborted by parent keeps worktree metadata in tool result & details and stays cleanable via returned worktreeId', async () => {
-    const { env, repo } = await getBgRuntime()
-    const parentId = await createSharedParent(env, repo, 't-sync-wt-abort')
+  it('sync subagent(isolation:worktree) 被父会话 abort 时在 tool result 与 details 中保留 worktree 元数据且可按 worktreeId 清理', async () => {
+    const { env, repo } = await getNamedRuntime('bg-shared')
+    const parentId = await createParent(env, repo, 't-sync-wt-abort')
     let childEntered = false
     let releaseChildHang: (() => void) | undefined
-    const abortableChildHang = (_ctx: unknown, streamOpts?: { signal?: AbortSignal }) =>
-      new Promise<AssistantMessage>((resolve, reject) => {
-        childEntered = true
-        const onAbort = () => reject(new Error('child stream aborted by signal'))
-        if (streamOpts?.signal?.aborted) {
-          onAbort()
-          return
-        }
-        streamOpts?.signal?.addEventListener('abort', onAbort, { once: true })
-        releaseChildHang = () => {
-          streamOpts?.signal?.removeEventListener('abort', onAbort)
-          resolve(fauxAssistantMessage('released on cleanup'))
-        }
-      })
+    const abortableHang = (_ctx: unknown, opts?: { signal?: AbortSignal }) => new Promise<AssistantMessage>((resolve, reject) => {
+      childEntered = true
+      const onAbort = () => reject(new Error('child stream aborted by signal'))
+      if (opts?.signal?.aborted) { onAbort(); return }
+      opts?.signal?.addEventListener('abort', onAbort, { once: true })
+      releaseChildHang = () => { opts?.signal?.removeEventListener('abort', onAbort); resolve(fauxAssistantMessage('released')) }
+    })
     env.faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall('subagent', { prompt: 'sync isolated task to abort', isolation: 'worktree', background: false }, { id: 'call-sync-wt-abort' })],
-        { stopReason: 'toolUse' },
-      ),
-      abortableChildHang as never,
+      fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'sync abort', isolation: 'worktree', background: false }, { id: 'call-sync-wt-abort' })], { stopReason: 'toolUse' }),
+      abortableHang as never,
       fauxAssistantMessage('aborted child should not answer'),
     ])
-
     try {
       await env.kernel.conversations.submitInput(parentId, 'run sync worktree subagent and abort it')
-
-      const enterDeadline = Date.now() + 10_000
-      while (Date.now() < enterDeadline) {
-        if (childEntered && env.kernel.conversations.listConversations().some((c) => c.parentConversationId === parentId)) {
-          break
-        }
-        await new Promise((r) => setTimeout(r, 25))
-      }
-      assert.ok(childEntered, 'child subagent should have entered its model turn')
-      const child = env.kernel.conversations.listConversations().find((c) => c.parentConversationId === parentId)
-      assert.ok(child, 'child conversation should exist')
-      assert.ok(existsSync(child.cwd), 'managed worktree directory should exist on disk')
+      await waitFor(() => childEntered && env.kernel.conversations.listConversations().some((c) => c.parentConversationId === parentId), { timeoutMs: 10_000 })
+      const child = env.kernel.conversations.listConversations().find((c) => c.parentConversationId === parentId)!
+      assert.ok(existsSync(child.cwd))
 
       await env.kernel.conversations.abortConversation(parentId)
       await env.kernel.conversations.waitForIdle(parentId)
       await env.kernel.conversations.waitForIdle(child.id)
 
-      const detail = await env.kernel.conversations.getConversationDetail(parentId, { limit: 100 })
-      const toolEntry = [...detail.entries]
-        .reverse()
-        .find((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model ?? '').includes('"call-sync-wt-abort"'))
-      assert.ok(toolEntry, 'parent conversation must persist pi.tool-result for aborted subagent')
-      const msg = (toolEntry.model as Array<{
+      const toolEntry = await findLastToolResult(env.kernel, parentId, '"call-sync-wt-abort"')
+      const msg = (toolEntry?.model as Array<{
         isError?: boolean
-        content?: Array<{ type: string; text?: string }>
-        details?: {
-          ok?: boolean
-          status?: string
-          execution?: {
-            conversationId?: number
-            effectiveCwd?: string
-            worktree?: { id?: string; path?: string; branch?: string }
-          }
-        }
+        content?: Array<{ text?: string }>
+        details?: { ok?: boolean; status?: string; execution?: { conversationId?: number; worktree?: { id?: string; path?: string; branch?: string } } }
       }> | undefined)?.[0]
-      assert.equal(msg?.isError, true, 'aborted tool result must have isError: true')
-      const fullText = (msg?.content ?? []).map((b) => b.text ?? '').join('\n')
-      assert.match(fullText, /Tool subagent was aborted/, `must preserve harness abort diagnostic: ${fullText}`)
-      assert.equal(msg?.details?.ok, false)
-      assert.equal(msg?.details?.status, 'aborted')
-      assert.equal(msg?.details?.execution?.conversationId, child.id, 'details must retain child conversationId')
-      const wtId = msg?.details?.execution?.worktree?.id
-      const wtPath = msg?.details?.execution?.worktree?.path
-      const wtBranch = msg?.details?.execution?.worktree?.branch
-      assert.ok(wtId && wtPath && wtBranch, `details must retain worktree metadata: ${JSON.stringify(msg?.details)}`)
-      // The model-visible text embeds the structured result as JSON, where Windows backslashes are
-      // escaped (`C:\\Users`); compare the parsed payload instead of raw substrings so the check is
-      // separator-agnostic while still proving the metadata reached the model.
-      const jsonStart = fullText.indexOf('{')
-      const jsonEnd = fullText.lastIndexOf('}')
-      assert.ok(jsonStart >= 0 && jsonEnd > jsonStart, `model-visible output must embed the JSON result: ${fullText}`)
-      const visible = JSON.parse(fullText.slice(jsonStart, jsonEnd + 1)) as {
-        execution?: { worktree?: { id?: string; path?: string; branch?: string } }
-      }
-      assert.equal(visible.execution?.worktree?.id, wtId, `model-visible worktreeId must match details: ${fullText}`)
-      assert.equal(visible.execution?.worktree?.path, wtPath, `model-visible worktree.path must match details: ${fullText}`)
-      assert.equal(visible.execution?.worktree?.branch, wtBranch, `model-visible worktree.branch must match details: ${fullText}`)
-      assert.ok(existsSync(wtPath), 'aborted worktree must remain on disk without silent auto-delete')
+      assert.ok(msg?.isError === true && msg.details?.ok === false && msg.details?.status === 'aborted' && msg.details?.execution?.conversationId === child.id)
+      const fullText = (msg.content ?? []).map((b) => b.text ?? '').join('\n')
+      assert.match(fullText, /Tool subagent was aborted/)
+      const wt = msg.details.execution.worktree!
+      assert.ok(wt.id && wt.path && wt.branch && existsSync(wt.path))
+      const visible = JSON.parse(fullText.slice(fullText.indexOf('{'), fullText.lastIndexOf('}') + 1)) as { execution?: { worktree?: { id?: string; path?: string; branch?: string } } }
+      assert.deepEqual([visible.execution?.worktree?.id, visible.execution?.worktree?.path, visible.execution?.worktree?.branch], [wt.id, wt.path, wt.branch])
 
-      const cleanupInput = await cleanupFailClosedThenProceed(
-        (input) => env.invoke.cleanupWorktree(input),
-        { worktreeId: wtId, deleteBranch: true },
-      )
-      const cleaned = await env.invoke.cleanupWorktree(cleanupInput)
-      assert.equal(cleaned.removed, true, 'worktree recovered from aborted tool result must clean up cleanly')
-      assert.equal(cleaned.branchDeleted, true)
-      assert.ok(!existsSync(wtPath))
-    } finally {
-      releaseChildHang?.()
-    }
+      const cleaned = await env.invoke.cleanupWorktree(await cleanupFailClosedThenProceed((i) => env.invoke.cleanupWorktree(i), { worktreeId: wt.id, deleteBranch: true }))
+      assert.deepEqual([cleaned.removed, cleaned.branchDeleted, existsSync(wt.path)], [true, true, false])
+    } finally { releaseChildHang?.() }
   })
 
-  it('HTTP user fork from worktree-isolated subagent yields human top-level conversation mapped to repoRoot before and after worktree cleanup', async () => {
-    const { env, dir, repo } = await getBgRuntime()
+  it('HTTP user fork worktree 子会话在清理前后均映射为 repoRoot 的顶层 human 会话并可继续运行', async () => {
+    const { env, dir, repo } = await getNamedRuntime('bg-shared')
     const userToken = await createFastTestUserToken(join(dir, 'data'))
-    const parentId = await createSharedParent(env, repo, 't-wt-fork-cwd')
-
-    env.faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall('subagent', { prompt: 'worktree task to fork', isolation: 'worktree', background: false }, { id: 'call-wt-fork-src' })],
-        { stopReason: 'toolUse' },
-      ),
+    const parentId = await createParent(env, repo, 't-wt-fork-cwd')
+    await runTurn(env, parentId, 'spawn worktree child for fork', [
+      fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'fork task', isolation: 'worktree', background: false }, { id: 'call-wt-fork-src' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('worktree child finished'),
       fauxAssistantMessage('parent settled after child'),
       fauxAssistantMessage('forked after cleanup turn reply'),
     ])
-
-    await env.kernel.conversations.submitInput(parentId, 'spawn worktree child for fork')
-    await env.kernel.conversations.waitForIdle(parentId)
-
-    const child = env.kernel.conversations
-      .listConversations()
-      .find((c) => c.parentConversationId === parentId)
-    assert.ok(child, 'worktree child conversation should exist')
+    const child = env.kernel.conversations.listConversations().find((c) => c.parentConversationId === parentId)!
     assert.equal(child.ownedBy, 'helmx')
     assertSiblingWorktreeDir(dir, child.cwd)
 
-    // 1. Fork via HTTP user token BEFORE worktree cleanup -> top-level, human-owned, tags=[], cwd mapped to repoRoot
-    const forkBeforeRes = await env.handler(
-      new Request(`http://127.0.0.1:3202/api/conversations/${child.id}/fork`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${userToken}` },
-        body: JSON.stringify({ title: 'fork before wt cleanup' }),
-      }),
-    )
-    assert.equal(forkBeforeRes.status, 201)
-    const forkedBefore = JSON.parse(await forkBeforeRes.text()) as {
-      id: number
-      parentConversationId?: number
-      ownedBy?: string
-      tags: string[]
-      cwd: string
+    const forkChild = async (title: string) => {
+      const res = await env.handler(new Request(`http://127.0.0.1:3202/api/conversations/${child.id}/fork`, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${userToken}` }, body: JSON.stringify({ title }),
+      }))
+      assert.equal(res.status, 201)
+      const body = JSON.parse(await res.text()) as { id: number; parentConversationId?: number; ownedBy?: string; tags: string[]; cwd: string }
+      assert.deepEqual([body.parentConversationId, body.ownedBy, body.tags], [undefined, 'human', []])
+      assertSameDir(body.cwd, repo)
+      return body
     }
-    assert.equal(forkedBefore.parentConversationId, undefined)
-    assert.equal(forkedBefore.ownedBy, 'human')
-    assert.deepEqual(forkedBefore.tags, [])
-    assertSameDir(forkedBefore.cwd, repo)
-    const sdkForkedBefore = await (env.kernel as unknown as {
-      harness: { conversation(id: never, ctx: unknown): Promise<{ agent(ctx: unknown): Promise<{ cwd: string }> } | undefined> }
-    }).harness.conversation(forkedBefore.id as never, BACKGROUND_CONTEXT)
-    const sdkForkedAgent = await sdkForkedBefore?.agent(BACKGROUND_CONTEXT)
-    assert.ok(sdkForkedAgent)
-    assertSameDir(sdkForkedAgent.cwd, repo)
 
-    // 2. Clean up the subagent's managed worktree (removing directory from disk), then fork the historical subagent again
-    const cleanupInput = await cleanupFailClosedThenProceed(
-      (input) => env.invoke.cleanupWorktree(input),
-      { conversationId: child.id, deleteBranch: true },
-    )
-    const cleaned = await env.invoke.cleanupWorktree(cleanupInput)
-    assert.equal(cleaned.removed, true)
-    assert.ok(!existsSync(child.cwd))
+    const before = await forkChild('fork before wt cleanup')
+    const sdkConv = await (env.kernel as unknown as { harness: { conversation(id: never, ctx: unknown): Promise<{ agent(ctx: unknown): Promise<{ cwd: string }> } | undefined> } }).harness.conversation(before.id as never, BACKGROUND_CONTEXT)
+    assertSameDir((await sdkConv!.agent(BACKGROUND_CONTEXT)).cwd, repo)
 
-    const forkAfterRes = await env.handler(
-      new Request(`http://127.0.0.1:3202/api/conversations/${child.id}/fork`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${userToken}` },
-        body: JSON.stringify({ title: 'fork after wt cleanup' }),
-      }),
-    )
-    assert.equal(forkAfterRes.status, 201)
-    const forkedAfter = JSON.parse(await forkAfterRes.text()) as {
-      id: number
-      parentConversationId?: number
-      ownedBy?: string
-      tags: string[]
-      cwd: string
-    }
-    assert.equal(forkedAfter.parentConversationId, undefined)
-    assert.equal(forkedAfter.ownedBy, 'human')
-    assert.deepEqual(forkedAfter.tags, [])
-    assertSameDir(forkedAfter.cwd, repo)
+    const cleaned = await env.invoke.cleanupWorktree(await cleanupFailClosedThenProceed((i) => env.invoke.cleanupWorktree(i), { conversationId: child.id, deleteBranch: true }))
+    assert.deepEqual([cleaned.removed, existsSync(child.cwd)], [true, false])
 
-    // Forked conversation can run a turn cleanly in repoRoot without ENOENT
-    await env.kernel.conversations.submitInput(forkedAfter.id, 'continue in durable repoRoot')
-    await env.kernel.conversations.waitForIdle(forkedAfter.id)
-    assert.equal(await env.kernel.conversations.getLastAssistantText(forkedAfter.id), 'forked after cleanup turn reply')
+    const after = await forkChild('fork after wt cleanup')
+    assert.equal(await runTurn(env, after.id, 'continue in durable repoRoot'), 'forked after cleanup turn reply')
   })
 })
 })

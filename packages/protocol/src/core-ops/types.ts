@@ -62,6 +62,7 @@ export interface CoreOperationDelegate {
 
 export interface CoreOperationActionSpec {
   readonly idempotent?: boolean
+  readonly readOnly?: boolean
   readonly scope?: ConversationScope
   readonly visibility?: PluginActionVisibility
   readonly exposeToPrompt?: boolean

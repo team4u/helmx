@@ -80,17 +80,6 @@ export function resolveNotesSingleKeyAction(
   return null
 }
 
-function isNotesApplePlatform(): boolean {
-  const nav = (globalThis as { navigator?: { platform?: string; userAgent?: string; userAgentData?: { platform?: string } } }).navigator
-  return /mac|iphone|ipad|ipod/i.test(nav?.userAgentData?.platform ?? nav?.platform ?? nav?.userAgent ?? '')
-}
-
-export function isModShiftRewriteKey(event: ModEnterKeyEventShape, apple = isNotesApplePlatform()): boolean {
-  if (event.isComposing || !event.shiftKey || event.altKey) return false
-  if (!(apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return false
-  return event.key.toLowerCase() === 'r' || event.code === 'KeyR'
-}
-
 export const isModEnterKey = (event: ModEnterKeyEventShape): boolean =>
   !isImeComposingEvent(event) && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter'
 
