@@ -344,7 +344,7 @@ describe('mobile-workspace-tabs', () => {
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
     const sw1 = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.equal(sw1.querySelector('.helmx-tab-switcher-modes .helmx-tab-count')?.textContent?.trim(), '1')
+    assert.equal(sw1.querySelector('.helmx-tab-switcher-count')?.textContent?.trim(), '1')
     assert.ok(sw1.querySelector('.helmx-tab-switcher-footer') === null && sw1.querySelector('.helmx-tab-switcher-more-btn') === null)
 
     await dispatchWinEvent('popstate')
@@ -356,7 +356,7 @@ describe('mobile-workspace-tabs', () => {
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
     const sw2 = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.ok(sw2.querySelector('.helmx-tab-switcher-modes .helmx-tab-count')?.textContent?.trim() === '2' && sw2.querySelector('.helmx-tab-switcher-footer') === null)
+    assert.ok(sw2.querySelector('.helmx-tab-switcher-count')?.textContent?.trim() === '2' && sw2.querySelector('.helmx-tab-switcher-footer') === null)
 
     const moreBtn = sw2.querySelector<HTMLButtonElement>('.helmx-tab-switcher-more-btn')!
     assert.equal(moreBtn.getAttribute('aria-label'), 'Tab actions')
@@ -412,7 +412,7 @@ describe('mobile-workspace-tabs', () => {
     )
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
     const switcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.ok(switcher !== null && switcher.querySelector('.helmx-tab-switcher-modes .helmx-tab-count')?.textContent?.trim() === '0')
+    assert.ok(switcher !== null && switcher.querySelector('.helmx-tab-switcher-count')?.textContent?.trim() === '0')
     assert.ok(switcher.textContent?.includes('No open tabs') === true && switcher.querySelector('.mobile-tab-switcher-new-topic') !== null)
   })
 })

@@ -1,6 +1,6 @@
 /**
  * DOM & integration UI tests for Global Activity Overview:
- * `GlobalActivityList`, `WorkspaceActivityButton`, `WorkspaceTabBar`,
+ * `WorkspaceActivityButton`, `WorkspaceTabBar`,
  * `OmniboxModal` (`activity` scope & Alt+M / Mark all read),
  * `MobileWorkspaceTabControls`, `MobileBottomNav`, and `shellOmniboxModule`.
  */
@@ -10,13 +10,13 @@ import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { PluginUiContribution, Profile } from '@helmx/protocol'
-import { actClick, actKey, actType, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../src/shell/workspace-tabs-model.js'
-import { buildGlobalActivitySummary, type GlobalActivityItem, type GlobalActivitySummary } from '../src/shell/activity-model.js'
+import { buildGlobalActivitySummary } from '../src/shell/activity-model.js'
 import { shellOmniboxModule } from '../src/shell/omnibox-contributor.js'
 import type { HelmxShortcutDetail } from '../src/shell/shortcuts-model.js'
 import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
@@ -25,7 +25,7 @@ ensureHappyDom()
 const { ScreenFrame } = await import('@helmx/ui')
 const { mountStoreRoot } = await import('./helpers/host-store.js')
 const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
-const { GlobalActivityList } = await import('../src/shell/GlobalActivityList.js')
+const { useActiveModal } = await import('../src/lib/store-context.js')
 const { WorkspaceActivityButton } = await import('../src/shell/WorkspaceActivityButton.js')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
 const { MobileWorkspaceTabControls } = await import('../src/shell/MobileWorkspaceTabControls.js')
@@ -68,27 +68,6 @@ const WORKFLOW_UI: PluginUiContribution[] = [{
   },
 } as unknown as PluginUiContribution]
 
-function makeSummary(items: GlobalActivityItem[]): GlobalActivitySummary {
-  const [needs, done, running] = [items.filter((i) => i.bucket === 'needs_attention'), items.filter((i) => i.bucket === 'unread_done'), items.filter((i) => i.bucket === 'running')]
-  return {
-    items,
-    groups: [
-      ...(needs.length ? [{ bucket: 'needs_attention' as const, label: 'Needs attention', items: needs }] : []),
-      ...(done.length ? [{ bucket: 'unread_done' as const, label: 'Completed', items: done }] : []),
-      ...(running.length ? [{ bucket: 'running' as const, label: 'Running', items: running }] : []),
-    ],
-    counts: { total: items.length, needsAttention: needs.length, unreadDone: done.length, running: running.length },
-    highestTone: items[0]?.statusTone ?? null, summaryText: items.length ? `${items.length} active` : '',
-    unviewedTone: items.find((i) => !i.isViewed)?.statusTone ?? null, unviewedSummaryText: '',
-  }
-}
-
-const makeItem = (overrides: Partial<GlobalActivityItem> & { id: string }): GlobalActivityItem => ({
-  sourceKind: 'conversation', bucket: 'running', statusTone: 'working', statusLabel: 'Running',
-  title: `Item ${overrides.id}`, icon: 'message-square', sourceLabel: 'Coder',
-  target: { kind: 'conversation', conversationId: 1 }, tabKey: 'c/1', openTabKey: null, isViewed: false, ...overrides,
-})
-
 const commitLive = async (store: HelmxExternalStore, patch: Record<string, unknown>) => {
   const internal = store as unknown as { getState(): { live: Record<string, unknown> }; commit(p: Record<string, unknown>): void }
   await act(async () => { internal.commit({ live: { ...internal.getState().live, ...patch } }) })
@@ -105,133 +84,6 @@ describe('global-activity-ui', () => {
     mmHandle?.restore(); mmHandle = undefined
     document.body.innerHTML = ''
     Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
-  })
-
-  test('GlobalActivityList renders Inbox Zero, adaptive grouping, desktop split, >= 8 search + Esc, roving keys, and inline preview with swipe back', async () => {
-    setViewport(1280, false)
-    const store = makeTestStore({ localePreference: 'en', profiles: DEFAULT_PROFILES })
-
-    const emptyHost = await mountWithStore(store, <GlobalActivityList summary={makeSummary([])} onSelectItem={() => {}} allowSplit />)
-    assert.ok(emptyHost.textContent?.includes('All quiet') && emptyHost.querySelector('.activity-list-search') === null)
-
-    const selected: Array<{ id: string; split?: boolean }> = []
-    const flatHost = await mountWithStore(store, <GlobalActivityList summary={makeSummary([makeItem({ id: 'conv:1', bucket: 'needs_attention', statusTone: 'failed', title: 'Broken build', openTabKey: 'c/1' }), makeItem({ id: 'conv:2', title: 'Lint check' })])} onSelectItem={(i, o) => selected.push({ id: i.id, split: o?.split })} allowSplit />)
-    assert.ok(flatHost.querySelectorAll('.activity-list-group-header').length === 0 && flatHost.textContent?.includes('Open') && flatHost.querySelectorAll('.activity-list-split-btn').length === 2)
-    await actClick(mustQuery<HTMLButtonElement>(flatHost, '.activity-list-item'))
-    await actClick(mustQuery<HTMLButtonElement>(flatHost, '.activity-list-split-btn'))
-    assert.deepEqual(selected, [{ id: 'conv:1', split: undefined }, { id: 'conv:1', split: true }])
-
-    const manyItems = [
-      makeItem({ id: 'conv:1', bucket: 'needs_attention', statusTone: 'failed', title: 'Alpha Error' }),
-      makeItem({ id: 'conv:2', bucket: 'needs_attention', statusTone: 'blocked', title: 'Beta Approval' }),
-      makeItem({ id: 'conv:3', bucket: 'unread_done', statusTone: 'done', title: 'Gamma Done' }),
-      ...[4, 5, 6, 7, 8].map((n) => makeItem({ id: `conv:${n}`, title: `Run ${n}` })),
-    ]
-    const groupedSel: Array<{ id: string; split?: boolean }> = []
-    const gHost = await mountWithStore(store, <GlobalActivityList summary={makeSummary(manyItems)} onSelectItem={(i, o) => groupedSel.push({ id: i.id, split: o?.split })} allowSplit />)
-    assert.equal(gHost.querySelectorAll('.activity-list-group-header').length, 3)
-    const search = mustQuery<HTMLInputElement>(gHost, '.activity-list-search input')
-
-    await actType(search, 'Alpha'); assert.equal(gHost.querySelectorAll('.activity-list-row').length, 1)
-    await actKey(search, 'Enter'); assert.deepEqual(groupedSel, [{ id: 'conv:1', split: undefined }])
-    await actType(search, 'no-such-match-xyz'); assert.ok(gHost.textContent?.includes('No matching activity'))
-    await actKey(search, 'Escape'); assert.ok(search.value === '' && gHost.querySelectorAll('.activity-list-row').length === 8)
-
-    search.focus()
-    await actKey(search, 'ArrowDown')
-    const rows = [...gHost.querySelectorAll<HTMLButtonElement>('.activity-list-item')]
-    assert.ok(document.activeElement === rows[0])
-    await actKey(rows[0]!, 'ArrowUp'); assert.ok(document.activeElement === search)
-    await actKey(search, 'ArrowUp'); assert.ok(document.activeElement === rows.at(-1))
-
-    rows[0]!.focus()
-    await actKey(rows[0]!, 'ArrowDown'); assert.ok(document.activeElement === rows[1])
-    await actKey(rows[1]!, 'ArrowRight'); assert.ok((document.activeElement as HTMLElement)?.classList.contains('activity-list-preview-btn'))
-    await actKey(document.activeElement as HTMLElement, 'ArrowRight'); assert.ok((document.activeElement as HTMLElement)?.classList.contains('activity-list-split-btn'))
-    await actKey(document.activeElement as HTMLElement, 'ArrowLeft'); assert.ok((document.activeElement as HTMLElement)?.classList.contains('activity-list-preview-btn'))
-    await actKey(document.activeElement as HTMLElement, 'ArrowLeft'); assert.ok(document.activeElement === rows[1])
-
-    const pluginItem = makeItem({
-      id: 'plugin:builtin:workflow/library:run-1', sourceKind: 'plugin', title: 'Deploy prod', sourceLabel: 'Workflows', detail: 'Step 2/4: Building image',
-      target: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library', params: { tab: 'runs', run: 'run-1' } }, tabKey: 'screen:builtin:workflow/library',
-    })
-    const pHost = await mountWithStore(store, <GlobalActivityList summary={makeSummary([pluginItem])} onSelectItem={() => {}} allowSplit={false} />)
-    await actClick(mustQuery<HTMLButtonElement>(pHost, '[data-activity-preview-btn="plugin:builtin:workflow/library:run-1"]'))
-    await flushMacrotask(0)
-    const inline = mustQuery<HTMLElement>(pHost, '[data-testid="omnibox-item-preview"]')
-    assert.ok(inline.classList.contains('is-inline-preview') && inline.querySelector('[data-testid="omnibox-preview-activity-card"]') !== null && inline.textContent?.includes('Deploy prod') && inline.textContent?.includes('Step 2/4: Building image'))
-    await actClick(mustQuery<HTMLButtonElement>(inline, '.omnibox-preview-back-inline')); await flushMacrotask(0)
-    assert.ok(pHost.querySelector('[data-testid="omnibox-item-preview"]') === null && pHost.querySelector('.activity-list-scroll') !== null)
-
-    await actClick(mustQuery<HTMLButtonElement>(pHost, '[data-activity-preview-btn="plugin:builtin:workflow/library:run-1"]')); await flushMacrotask(0)
-    const inline2 = mustQuery<HTMLElement>(pHost, '[data-testid="omnibox-item-preview"]')
-    let bubbled = 0
-    pHost.addEventListener('touchend', () => { bubbled += 1 })
-    await act(async () => {
-      const mk = (x: number, y: number) => ({ identifier: 1, clientX: x, clientY: y, target: inline2 }) as unknown as Touch
-      for (const [type, x, y, ts] of [['touchstart', 100, 260, 100], ['touchmove', 124, 261, 120], ['touchend', 180, 262, 160]] as const) {
-        const ev = new TouchEvent(type, { bubbles: true, cancelable: true, ...(type === 'touchend' ? { changedTouches: [mk(x, y)] } : { touches: [mk(x, y)] }) })
-        Object.defineProperty(ev, 'timeStamp', { value: ts }); inline2.dispatchEvent(ev)
-      }
-    })
-    await flushMacrotask(0)
-    assert.ok(pHost.querySelector('[data-testid="omnibox-item-preview"]') === null && pHost.querySelector('.activity-list-scroll') !== null && bubbled === 0)
-  })
-
-  test('GlobalActivityList quick mark-read/dismiss and safe Mark all read in flat and grouped views with rollback', async () => {
-    setViewport(390, true)
-    const patches: Array<{ url: string; body: Record<string, unknown> }> = []
-    const actions: Array<{ url: string; body: Record<string, unknown> }> = []
-    let deferPatch: ((res: Response) => void) | null = null
-
-    await withFetchStub(async (input, init) => {
-      const url = urlOf(input); const method = (init?.method ?? 'GET').toUpperCase()
-      if (method === 'PATCH' && url.includes('/api/conversations/')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-        patches.push({ url, body })
-        if (body.expectedStateSeq === 8 && url.includes('/api/conversations/5') && patches.length === 2) return new Promise<Response>((r) => { deferPatch = r })
-        return jsonOk({ ok: true })
-      }
-      if (method === 'POST' && url.includes('/api/actions/')) { actions.push({ url, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> }); return jsonOk({ cleared: 1 }) }
-      return jsonOk({ ok: true })
-    }, async () => {
-      const baseConvs = [
-        makeConversation(1, { title: 'Main chat', updatedAt: 100 }),
-        makeConversation(4, { title: 'Finished report', status: 'done', unread: true, updatedAt: 260, stateChangeSeq: 7 }),
-        makeConversation(5, { title: 'Second report', status: 'done', unread: true, updatedAt: 240, stateChangeSeq: 8 }),
-        makeConversation(6, { title: 'Broken build', status: 'error', lastError: 'Boom', updatedAt: 300, stateChangeSeq: 11 }),
-      ]
-      const wfPlugin = makePlugin({ id: 'builtin:workflow', enabled: true, status: 'active' })
-      const store = makeTestStore({ localePreference: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 }, conversations: baseConvs, profiles: DEFAULT_PROFILES, plugins: [wfPlugin], uiContributions: WORKFLOW_UI })
-      const t = createWebTranslator('en')
-
-      const flatHost = await mountWithStore(store, <GlobalActivityList summary={buildGlobalActivitySummary({ conversations: baseConvs.slice(0, 3), background: new Map(), profiles: DEFAULT_PROFILES, plugins: [], screens: [], pluginDocs: {}, locale: 'en', t })} onSelectItem={() => {}} allowSplit={false} />)
-      assert.ok(flatHost.querySelectorAll('.activity-list-group-header').length === 0 && flatHost.querySelector('[data-activity-mark-all-read="true"]') !== null)
-      const c4Btn = mustQuery<HTMLButtonElement>(flatHost, '[data-activity-dismiss-btn="conv:4"]')
-      assert.equal(c4Btn.getAttribute('aria-label'), 'Mark read')
-      await actClick(c4Btn); assert.ok(flatHost.querySelector('[data-activity-id="conv:4"]') === null)
-      await flushMacrotask(20)
-      assert.ok(patches.length === 1 && patches[0]!.url.includes('/api/conversations/4'))
-      assert.deepEqual(patches[0]!.body, { unread: false, expectedStateSeq: 7 })
-
-      await actClick(mustQuery<HTMLButtonElement>(flatHost, '[data-activity-dismiss-btn="conv:5"]'))
-      assert.ok(flatHost.querySelector('[data-activity-id="conv:5"]') === null && deferPatch !== null)
-      await act(async () => { deferPatch!(jsonOk({ error: 'cas_conflict', message: 'CAS conflict' }, 409)); deferPatch = null })
-      await flushMacrotask(30); assert.ok(flatHost.querySelector('[data-activity-id="conv:5"]') !== null)
-
-      patches.length = 0; actions.length = 0
-      const gHost = await mountWithStore(store, <GlobalActivityList summary={buildGlobalActivitySummary({
-        conversations: baseConvs, background: new Map(), profiles: DEFAULT_PROFILES, plugins: [wfPlugin],
-        screens: [{ pluginId: 'builtin:workflow', spec: WORKFLOW_UI[0]!.spec as never }],
-        pluginDocs: { 'builtin:workflow/runs-signal': { activityItems: [{ id: 'wf-fail-1', title: 'Failed workflow', statusTone: 'failed', statusLabel: 'Failed' }, { id: 'wf-done-1', title: 'Done workflow', statusTone: 'done', statusLabel: 'Completed' }] } },
-        locale: 'en', t,
-      })} onSelectItem={() => {}} allowSplit={false} />)
-      await actClick(mustQuery<HTMLButtonElement>(mustQuery(gHost, '[data-activity-group="unread_done"]'), '[data-activity-mark-all-read="true"]'))
-      await flushMacrotask(30)
-      assert.ok(patches.filter((p) => p.body.unread === false).length === 2 && actions.length === 1)
-      assert.deepEqual(actions[0]!.body, { input: { runId: 'wf-done-1' } })
-      assert.ok(gHost.querySelector('[data-activity-id="conv:4"]') === null && gHost.querySelector('[data-activity-id="conv:5"]') === null && gHost.querySelector('[data-activity-id="plugin:builtin:workflow/library:wf-done-1"]') === null && gHost.querySelector('[data-activity-id="plugin:builtin:workflow/library:wf-fail-1"]') !== null)
-    })
   })
 
   test('WorkspaceActivityButton & WorkspaceTabBar icon/dot, Omnibox toggle, and focus mode', async () => {
@@ -396,7 +248,7 @@ describe('global-activity-ui', () => {
     })
   })
 
-  test('MobileWorkspaceTabControls, MobileBottomNav, and shellOmniboxModule', async () => {
+  test('MobileWorkspaceTabControls: 单模式切换器顶栏右侧 PC 同款活动入口先收抽屉再开命令面板活动 Scope; MobileBottomNav; shellOmniboxModule', async () => {
     setViewport(390, true)
     const store = makeTestStore({
       localePreference: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 },
@@ -406,16 +258,21 @@ describe('global-activity-ui', () => {
     })
     function MobileHarness() {
       const [open, setOpen] = React.useState(false)
+      const activeModal = useActiveModal()
       return (
         <>
           <MobileWorkspaceTabControls inlineDialog hideTopbarTabCount open={open} onOpenChange={setOpen}>
             <ScreenFrame title="Mobile"><div>content</div></ScreenFrame>
           </MobileWorkspaceTabControls>
           <MobileBottomNav tabSwitcherOpen={open} onOpenTabSwitcher={() => setOpen(true)} />
+          {activeModal?.kind === 'command-palette' && (
+            <OmniboxModal {...(activeModal.initialScope !== undefined ? { initialScope: activeModal.initialScope } : {})} onClose={() => store.actions.setActiveModal(null)} />
+          )}
         </>
       )
     }
 
+    await withFetchStub(async () => jsonOk({ items: [], failedPlugins: [], entries: [] }), async () => {
     const host = await mountWithStore(store, <MobileHarness />, true)
     assert.deepEqual([...host.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-bottom-nav"] button[data-testid]')].map((b) => b.getAttribute('data-testid')), ['mobile-nav-chats', 'mobile-nav-tabs', 'mobile-nav-new', 'mobile-nav-apps', 'mobile-nav-settings'])
     const tabsBtn = mustQuery<HTMLButtonElement>(host, '[data-testid="mobile-nav-tabs"]')
@@ -423,23 +280,34 @@ describe('global-activity-ui', () => {
 
     await actClick(tabsBtn); await flushMacrotask(0)
     const sw = mustQuery<HTMLElement>(host, '.mobile-workspace-tab-switcher')
-    assert.ok(sw.querySelector('.mobile-tab-switcher-new-topic .pane-action-label') !== null && sw.querySelector('[data-testid="global-activity-list"]') === null)
+    assert.ok(sw.querySelector('.helmx-tab-switcher-title')?.textContent === 'Open tabs' && sw.querySelector('.helmx-tab-switcher-count')?.textContent === '1')
+    // 顶栏右侧顺序：[活动] [+ 新话题] [×]（无「⋯」菜单时）
+    const headerButtons = [...sw.querySelectorAll<HTMLButtonElement>('.helmx-tab-switcher-header-actions button')]
+    const trigger = headerButtons[0]!
+    assert.ok(headerButtons.length === 3 && trigger.getAttribute('data-testid') === 'workspace-activity-trigger' && trigger.getAttribute('data-activity-count') === '2' && trigger.getAttribute('data-status-tone') === 'blocked' && trigger.querySelector('.workspace-activity-status') !== null)
+    assert.ok(headerButtons[1]!.classList.contains('mobile-tab-switcher-new-topic') && headerButtons[1]!.querySelector('.pane-action-label') !== null)
 
-    const modeBtns = [...sw.querySelectorAll<HTMLButtonElement>('.helmx-tab-switcher-modes button')]
-    assert.equal(modeBtns.length, 2)
-    await actClick(modeBtns[1]!); await flushMacrotask(0)
-    assert.ok(sw.querySelector('[data-testid="global-activity-list"]') !== null && sw.querySelectorAll('.activity-list-split-btn').length === 0 && sw.querySelector('.mobile-tab-switcher-new-topic') === null)
+    // 点击活动入口：抽屉先收起，再打开命令面板「活动」Scope，焦点落在面板输入框
+    await actClick(trigger); await flushMacrotask(0)
+    assert.ok(host.querySelector('.mobile-workspace-tab-switcher') === null)
+    assert.deepEqual(store.getActiveModal(), { kind: 'command-palette', initialScope: 'activity' })
+    const palette = mustQuery<HTMLElement>(document, '.palette-modal')
+    assert.ok(palette.querySelector('[data-omnibox-scope="activity"][data-state="active"]') !== null && palette.querySelector('[data-omnibox-id="activity-scope:conv:2"]') !== null)
+    assert.ok(document.activeElement === palette.querySelector('.palette-search-box input'))
 
-    await actKey(sw, 'Escape'); await flushMacrotask(0)
+    await actKey(palette, 'Escape'); await flushMacrotask(0)
+    assert.equal(store.getActiveModal(), null)
+
+    // 0 个标签页但仍有后台活动：切换器照常可开，活动入口不丢
     await act(async () => { ;(store as unknown as { commit(p: { workspaceTabs: WorkspaceTabsControllerState }): void }).commit({ workspaceTabs: createEmptyWorkspaceTabsState() }) })
     await actClick(tabsBtn); await flushMacrotask(0)
-    assert.ok(host.querySelector('.mobile-workspace-tab-switcher [data-testid="global-activity-list"]') !== null)
-
-    await actKey(mustQuery<HTMLElement>(host, '.mobile-workspace-tab-switcher'), 'Escape'); await flushMacrotask(0)
+    const emptySw = mustQuery<HTMLElement>(host, '.mobile-workspace-tab-switcher')
+    assert.ok(emptySw.textContent?.includes('No open tabs') === true && emptySw.querySelector('.helmx-tab-switcher-count')?.textContent === '0')
+    await actClick(mustQuery<HTMLButtonElement>(emptySw, '[data-testid="workspace-activity-trigger"]')); await flushMacrotask(0)
+    assert.ok(host.querySelector('.mobile-workspace-tab-switcher') === null && store.getActiveModal()?.kind === 'command-palette' && document.querySelector('.palette-modal [data-omnibox-scope="activity"][data-state="active"]') !== null)
+    await act(async () => { store.actions.setActiveModal(null) })
     await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
-    await act(async () => { window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail: { action: 'toggle-activity', panel: 'primary', source: 'palette' } })) })
-    await flushMacrotask(0)
-    assert.ok(host.querySelector('.mobile-workspace-tab-switcher [data-testid="global-activity-list"]') !== null)
+    })
 
     // shellOmniboxModule
     const t = createWebTranslator('en')

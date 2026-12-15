@@ -115,7 +115,7 @@ export function useOmniboxCatalog({
   const catalogActions = useCatalogActions(authenticated)
   const pluginConfigCatalog = usePluginConfigCatalog()
   const workspaceTabs = useWorkspaceTabs()
-  const { summary: globalActivity } = useGlobalActivity()
+  const globalActivity = useGlobalActivity()
   const externalStore = useHelmxExternalStore()
   const actions = useStoreActions()
   const { locale, t } = useWebLocale()

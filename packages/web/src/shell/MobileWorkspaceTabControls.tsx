@@ -10,7 +10,6 @@ import {
   type TabStripItem,
   type TabSwitcherDialogLabels,
   type TabSwitcherGroup,
-  type TabSwitcherModeTab,
 } from '@helmx/ui'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -28,10 +27,10 @@ import {
 } from '../lib/store-context.js'
 import { isSameResolvedTarget, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
-import { resolveTabsButtonStatusLight, type GlobalActivityItem } from './activity-model.js'
-import { GlobalActivityList } from './GlobalActivityList.js'
-import { formatAltShiftShortcut, type HelmxShortcutDetail } from './shortcuts-model.js'
+import { resolveTabsButtonStatusLight } from './activity-model.js'
+import { formatAltShiftShortcut } from './shortcuts-model.js'
 import { useGlobalActivity } from './use-global-activity.js'
+import { WorkspaceActivityButton } from './WorkspaceActivityButton.js'
 import {
   buildWorkspaceTabGroups,
   resolveBackgroundTabsStatusLight,
@@ -72,58 +71,26 @@ export function MobileWorkspaceTabControls({
   const { profiles } = useProfilesSlice()
   const actions = useStoreActions()
   const { locale, t } = useWebLocale()
-  const { summary: activitySummary, openActivityItem } = useGlobalActivity()
+  const activitySummary = useGlobalActivity()
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
-  const [activeMode, setActiveMode] = useState<'tabs' | 'activity'>('tabs')
   const isControlled = controlledOpen !== undefined
   const switcherOpen = isControlled ? controlledOpen : uncontrolledOpen
+  const pendingActivityOpenRef = useRef(false)
   const setSwitcherOpen = useCallback(
     (next: boolean) => {
+      if (next) pendingActivityOpenRef.current = false
       if (!isControlled) setUncontrolledOpen(next)
       onOpenChangeProp?.(next)
     },
     [isControlled, onOpenChangeProp],
   )
-  const prevOpenRef = useRef(switcherOpen)
-  const explicitModeRef = useRef<'tabs' | 'activity' | null>(null)
   const pendingCloseKeysRef = useRef<Set<string> | null>(null)
   const { tabs, activeKey } = workspaceTabs.strip
   const tabCount = tabs.length
-  const activityCount = activitySummary.counts.total
   const prevSnapRef = useRef({ activeKey, count: tabCount })
   const canShowSwitcher = isMobileViewport && !homeLandingPending
   const showTopbarTabButton = canShowSwitcher && !hideTopbarTabCount && tabCount > 0
-
-  useEffect(() => {
-    const wasOpen = prevOpenRef.current
-    prevOpenRef.current = switcherOpen
-    if (!wasOpen && switcherOpen) {
-      const explicit = explicitModeRef.current
-      explicitModeRef.current = null
-      setActiveMode(explicit ?? (tabCount === 0 && activityCount > 0 ? 'activity' : 'tabs'))
-    } else if (wasOpen && !switcherOpen) {
-      explicitModeRef.current = null
-      setActiveMode('tabs')
-    }
-  }, [switcherOpen, tabCount, activityCount])
-
-  useEffect(() => {
-    if (!canShowSwitcher || typeof window === 'undefined') return
-    const onShortcut = (event: Event): void => {
-      if ((event as CustomEvent<HelmxShortcutDetail>).detail?.action !== 'toggle-activity') return
-      event.preventDefault()
-      if (switcherOpen && activeMode === 'activity') {
-        setSwitcherOpen(false)
-      } else {
-        explicitModeRef.current = 'activity'
-        setActiveMode('activity')
-        setSwitcherOpen(true)
-      }
-    }
-    window.addEventListener('helmx:shortcut', onShortcut)
-    return () => window.removeEventListener('helmx:shortcut', onShortcut)
-  }, [canShowSwitcher, switcherOpen, activeMode, setSwitcherOpen])
 
   useEffect(() => {
     if (!canShowSwitcher && switcherOpen) {
@@ -183,12 +150,24 @@ export function MobileWorkspaceTabControls({
     [showTopbarTabButton, tabs, activeKey, activitySummary],
   )
 
-  const handleSelectActivityItem = useCallback(
-    (item: GlobalActivityItem) => {
-      setSwitcherOpen(false)
-      openActivityItem(item)
+  // 「活动」入口与 PC 端同款：先让抽屉完整收起（跳过焦点还原），再打开命令面板「活动」Scope，避免两层弹层叠放或抢输入框焦点。
+  const handleOpenActivity = useCallback(() => {
+    pendingActivityOpenRef.current = true
+    setSwitcherOpen(false)
+  }, [setSwitcherOpen])
+
+  const handleCloseAutoFocus = useCallback(
+    (event: Event) => {
+      const openActivity = pendingActivityOpenRef.current
+      pendingActivityOpenRef.current = false
+      if (!openActivity) {
+        onCloseAutoFocus?.(event)
+        return
+      }
+      event.preventDefault()
+      actions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
     },
-    [setSwitcherOpen, openActivityItem],
+    [onCloseAutoFocus, actions],
   )
 
   const newTopicProfileId = useMemo(
@@ -287,40 +266,30 @@ export function MobileWorkspaceTabControls({
       searchPlaceholder: t('shell.tabs.searchPlaceholder'),
       emptyText: t('shell.tabs.emptyTabs'),
       noResultsText: t('shell.tabs.noMatchingTabs'),
-      modesAriaLabel: t('shell.tabs.modesAria'),
     }),
     [t],
   )
 
-  const switcherModes = useMemo<ReadonlyArray<TabSwitcherModeTab>>(
-    () => [
-      { id: 'tabs', label: t('shell.tabs.modeTabs'), count: tabCount },
-      {
-        id: 'activity',
-        label: t('shell.tabs.modeActivity'),
-        count: activityCount,
-        ...(activitySummary.highestTone !== null ? { statusTone: activitySummary.highestTone, statusLabel: activitySummary.summaryText } : {}),
-      },
-    ],
-    [t, tabCount, activityCount, activitySummary.highestTone, activitySummary.summaryText],
-  )
-
   const headerActions = useMemo<ReactNode>(
-    () =>
-      newTopicProfileId !== null ? (
-        <Button
-          variant="secondary"
-          size="sm"
-          icon={<HelmxIcon name="plus" size={13} />}
-          className="mobile-tab-switcher-new-topic"
-          aria-label={t('shell.tabs.newTopic')}
-          title={t('shell.tabs.newTopic')}
-          onClick={handleNewTopic}
-        >
-          <span className="pane-action-label">{t('shell.tabs.newTopic')}</span>
-        </Button>
-      ) : undefined,
-    [newTopicProfileId, handleNewTopic, t],
+    () => (
+      <>
+        <WorkspaceActivityButton onOpen={handleOpenActivity} />
+        {newTopicProfileId !== null && (
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<HelmxIcon name="plus" size={13} />}
+            className="mobile-tab-switcher-new-topic"
+            aria-label={t('shell.tabs.newTopic')}
+            title={t('shell.tabs.newTopic')}
+            onClick={handleNewTopic}
+          >
+            <span className="pane-action-label">{t('shell.tabs.newTopic')}</span>
+          </Button>
+        )}
+      </>
+    ),
+    [handleOpenActivity, newTopicProfileId, handleNewTopic, t],
   )
 
   const activeTabItem = useMemo(() => tabs.find((tab) => tab.key === activeKey), [tabs, activeKey])
@@ -367,21 +336,13 @@ export function MobileWorkspaceTabControls({
           open={switcherOpen}
           onOpenChange={setSwitcherOpen}
           title={t('shell.tabs.switcherTitle')}
-          modes={switcherModes}
-          activeMode={activeMode}
-          onModeChange={(modeId) => setActiveMode(modeId === 'activity' ? 'activity' : 'tabs')}
-          customBody={
-            activeMode === 'activity' ? (
-              <GlobalActivityList summary={activitySummary} onSelectItem={handleSelectActivityItem} allowSplit={false} autoFocusSearch={false} />
-            ) : undefined
-          }
           items={tabs}
           activeKey={activeKey}
           onActivate={actions.activateWorkspaceTab}
           onClose={handleCloseTab}
           onPin={actions.pinWorkspaceTab}
-          headerActions={activeMode === 'activity' ? undefined : headerActions}
-          menuItems={activeMode === 'activity' ? undefined : menuItems}
+          headerActions={headerActions}
+          menuItems={menuItems}
           groups={tabGroups}
           groupThreshold={4}
           getItemSubtitle={getItemSubtitle}
@@ -390,7 +351,7 @@ export function MobileWorkspaceTabControls({
           labels={switcherLabels}
           inline={inlineDialog}
           portalContainer={portalContainer}
-          onCloseAutoFocus={onCloseAutoFocus}
+          onCloseAutoFocus={handleCloseAutoFocus}
           className="mobile-workspace-tab-switcher"
         />
       )}

@@ -417,18 +417,12 @@ test('App mobile shell: hamburger button carries the numberless attention status
     await actSwipe(stage, [[280, 320], [258, 321], [200, 322]], 700)
     const tabSwitcher = shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
     assert.ok(tabSwitcher !== null && !shell.classList.contains('sidebar-open') && hasBlockingOverlay(document))
+    assert.ok(tabSwitcher.querySelector('.helmx-tab-switcher-title') !== null && tabSwitcher.querySelector('.helmx-tab-switcher-header-actions [data-testid="workspace-activity-trigger"]') !== null)
 
-    await actSwipe(tabSwitcher, [[100, 320], [122, 321], [175, 322]], 900)
+    // 单模式切换器：左右滑不切换内容，抽屉保持停留在标签列表
+    await actSwipe(tabSwitcher, [[280, 320], [256, 321], [195, 322]], 900)
     await flushMacrotask(0)
-    assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') !== null && shell.querySelector('[data-testid="global-activity-list"]') === null)
-
-    await actSwipe(tabSwitcher, [[280, 320], [256, 321], [195, 322]], 1100)
-    await flushMacrotask(0)
-    assert.ok(shell.querySelector('[data-testid="global-activity-list"]') !== null)
-
-    await actSwipe(tabSwitcher, [[100, 320], [124, 321], [185, 322]], 1300)
-    await flushMacrotask(0)
-    assert.ok(shell.querySelector('[data-testid="global-activity-list"]') === null && shell.querySelector('.mobile-workspace-tab-switcher') !== null)
+    assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === tabSwitcher && tabSwitcher.querySelector('.helmx-tab-switcher-list') !== null)
 
     await actKey(tabSwitcher, 'Escape')
     await flushMacrotask(0)
@@ -436,6 +430,17 @@ test('App mobile shell: hamburger button carries the numberless attention status
 
     assert.ok(container.querySelector('.mobile-workspace-tab-btn') === null)
     const navTabsBtn = container.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-tabs"]')!
+    navTabsBtn.focus()
+    await actClick(navTabsBtn)
+    // 顶栏「活动」入口：抽屉先收起，再由 App 打开命令面板「活动」Scope，焦点落在面板输入框；空搜索 Esc 直关面板
+    await actClick(shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher [data-testid="workspace-activity-trigger"]')!)
+    await waitForCondition(() => document.querySelector('.palette-modal') !== null)
+    assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === null && document.querySelector('.palette-modal [data-omnibox-scope="activity"][data-state="active"]') !== null)
+    assert.ok(document.activeElement === document.querySelector('.palette-modal input'))
+    await actKey(document.querySelector<HTMLElement>('.palette-modal')!, 'Escape')
+    await waitForCondition(() => document.querySelector('.palette-modal') === null)
+
+    // 再经底栏「标签页」打开切换器，Esc 关闭并把焦点还给触发按钮
     navTabsBtn.focus()
     await actClick(navTabsBtn)
     await actKey(shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!, 'Escape')

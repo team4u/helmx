@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useActiveModal,
@@ -17,19 +17,13 @@ import {
 import {
   buildGlobalActivitySummary,
   collectGlobalActivityDocRefs,
-  resolveActivityItemNavigationAction,
-  type GlobalActivityItem,
   type GlobalActivitySummary,
 } from './activity-model.js'
 import { collectViewedConversationIds } from './attention-model.js'
 import { collectViewedScreenTargets } from './screen-status-model.js'
 
-export interface UseGlobalActivityResult {
-  readonly summary: GlobalActivitySummary
-  readonly openActivityItem: (item: GlobalActivityItem, options?: { split?: boolean }) => void
-}
-
-export function useGlobalActivity(): UseGlobalActivityResult {
+/** 全局活动聚合（纯函数 `buildGlobalActivitySummary` 的订阅外壳），供顶栏/底栏状态灯与命令面板 `activity` Scope 共用。 */
+export function useGlobalActivity(): GlobalActivitySummary {
   const { authenticated } = useAuthConnection()
   const conversations = useConversations()
   const { badgeDocs, pendingBadgeDocs, snapshot } = useConversationBackgroundSlice()
@@ -40,7 +34,7 @@ export function useGlobalActivity(): UseGlobalActivityResult {
   const rightStage = useRightStage()
   const activeModal = useActiveModal()
   const workspaceTabs = useWorkspaceTabs()
-  const { ensurePluginDoc, activateWorkspaceTab, openTarget } = useStoreActions()
+  const { ensurePluginDoc } = useStoreActions()
   const { locale, t } = useWebLocale()
 
   const activityDocRefs = useMemo(() => collectGlobalActivityDocRefs(groupedUi.screens, plugins), [groupedUi.screens, plugins])
@@ -83,15 +77,5 @@ export function useGlobalActivity(): UseGlobalActivityResult {
     [conversations, snapshot.byConversation, profiles, plugins, groupedUi.screens, pluginDocs, viewedConversationIds, viewedScreenTargets, openTabKeys, workspaceTabs.targetByKey, locale, t],
   )
 
-  const openActivityItem = useCallback(
-    (item: GlobalActivityItem, options?: { split?: boolean }) => {
-      const action = resolveActivityItemNavigationAction(item, workspaceTabs, options)
-      if (action.kind === 'open-split') openTarget(action.target, { split: true, history: 'push' })
-      else if (action.kind === 'activate-tab') activateWorkspaceTab(action.tabKey)
-      else openTarget(action.target, { history: 'push' })
-    },
-    [workspaceTabs, activateWorkspaceTab, openTarget],
-  )
-
-  return { summary, openActivityItem }
+  return summary
 }

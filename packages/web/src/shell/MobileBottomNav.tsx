@@ -70,7 +70,7 @@ export function MobileBottomNav({
   const { openTarget, openSpace, setActiveModal, toggleFocusMode } = useStoreActions()
   const { indicator: attention } = useGlobalAttention()
   const screenAttention = useAllScreenEntriesAttention()
-  const { summary: activitySummary } = useGlobalActivity()
+  const activitySummary = useGlobalActivity()
 
   const [menu, setMenu] = useState<'apps' | 'settings' | 'preferences' | null>(null)
   const settingsRef = useRef<HTMLButtonElement>(null)

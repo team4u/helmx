@@ -255,7 +255,7 @@ describe('mobile-bottom-nav', () => {
 
       await actClick(zeroTabsBtn)
       const emptySwitcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-      assert.deepEqual([...emptySwitcher.querySelectorAll<HTMLElement>('.helmx-tab-switcher-modes .helmx-tab-count')].map((el) => el.textContent?.trim()), ['0', '0'])
+      assert.ok(emptySwitcher.querySelector('.helmx-tab-switcher-count')?.textContent?.trim() === '0' && emptySwitcher.querySelector('.helmx-tab-switcher-header-actions [data-testid="workspace-activity-trigger"]') !== null)
       assert.ok(emptySwitcher.textContent?.includes('No open tabs') === true)
       await actKey(emptySwitcher, 'Escape')
       await flushMacrotask(0)
@@ -267,7 +267,7 @@ describe('mobile-bottom-nav', () => {
         ['会话', '已打开标签页（0）', '新建', '应用', '设置'])
       await actClick(zeroTabsBtn)
       const zhSwitcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-      assert.ok(zhSwitcher.textContent?.includes('暂无已打开标签页') === true)
+      assert.ok(zhSwitcher.querySelector('.helmx-tab-switcher-title')?.textContent === '已打开标签页' && zhSwitcher.textContent?.includes('暂无已打开标签页') === true)
 
       await actKey(zhSwitcher, 'Escape')
       await flushMacrotask(0)
