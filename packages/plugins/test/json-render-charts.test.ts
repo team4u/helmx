@@ -234,9 +234,9 @@ test('LineChart: 图例切换显隐（至少保留一系列）、非法声明显
   assert.equal([...container.querySelectorAll('.jr-chart-legend button')][0]!.getAttribute('aria-pressed'), 'true', 'the last visible series cannot be hidden')
   assert.equal(container.querySelectorAll('svg path[fill="none"]').length, 1)
 
-  renderChart(root, 'LineChartImpl', { data: 'not-array', x: '', series: [] }, makeCtx())
+  // 类型不符/形状非法（非缺必填）仍交组件原位诊断（@schema #281 口径）。
+  renderChart(root, 'LineChartImpl', { data: 'not-array', x: 'a', series: [{ label: 'noField' }] }, makeCtx())
   assert.match(container.textContent ?? '', /Chart data must be an array of objects/)
-  assert.match(container.textContent ?? '', /Chart field "x" is required/)
   assert.match(container.textContent ?? '', /Chart requires at least one series with a field/)
   assert.ok(container.querySelector('svg') === null)
   assert.ok(container.querySelector('[tabindex="0"]') === null, 'a chart without onSelect never enters the tab order')
@@ -479,8 +479,19 @@ test('Trend: 涨跌与 invert 语义、auto/显式 tone、基线为零显示绝�
   assert.ok(container.querySelector('.badge') === null)
   assert.match(container.textContent ?? '', /flat/)
 
-  renderChart(root, 'TrendImpl', {}, makeCtx())
+  // 缺必填由契约层整卡/局部降级（@schema 94abd82e3），组件不再重复诊断；这里锁定契约口径而非组件兜底。
+  const missingRequired = normalizeSpec({ component: 'Trend' })
+  assert.equal(missingRequired.degraded, true)
+  assert.match(String(missingRequired.root!.props['reason']), /Component Trend requires "value"/)
+  const missingRequiredChild = normalizeSpec({ component: 'Stack', children: [{ component: 'LineChart', data: [{ a: 1 }], series: [{ field: 'a' }] }] })
+  assert.equal(missingRequiredChild.root!.children[0]!.component, '__degraded__', 'a child missing a required prop degrades locally, siblings untouched')
+  assert.match(String(missingRequiredChild.root!.children[0]!.props['reason']), /Component LineChart requires "x"/)
+  // 组件被直接渲染（工作台/其它宿主绕过 normalize）时缺 value 不得伪造 0.00，必须显式诊断（#286 裁决）。
+  React.act(() => { root.render(React.createElement(charts.TrendImpl!, { node: { component: 'Trend', props: {}, children: [] }, ctx: makeCtx() })) })
   assert.match(container.textContent ?? '', /Chart field "value" is required/)
+  assert.equal(container.querySelector('.jr-chart-trend-value')!.textContent, '0.00', 'a placeholder value is still drawn so layout does not collapse, but the diagnosis makes it explicit')
+  React.act(() => { root.render(React.createElement(charts.TrendImpl!, { node: { component: 'Trend', props: { value: 3 }, children: [] }, ctx: makeCtx() })) })
+  assert.match(container.textContent ?? '', /Chart field "baseline" is required/)
   renderChart(root, 'TrendImpl', { value: 3, baseline: 2, tone: 'muted' }, makeCtx())
   assert.match(container.textContent ?? '', /tone must be one of auto\|accent\|ok\|warn\|err/, 'CHART_TONE closed set matches spec-contract (no muted)')
   assert.ok(container.querySelector('.badge.badge-accent') !== null, 'unknown tone falls back to accent while the diagnostic names the closed set')
