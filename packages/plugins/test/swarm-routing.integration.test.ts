@@ -607,7 +607,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       get: (cid: number) => sessionState.get(cid) ?? fallback, set: (cid: number, val: unknown) => { sessionState.set(cid, val) },
       delete: (cid: number) => { sessionState.delete(cid) }, listConversationIds: () => [...sessionState.keys()], flush: async () => {},
     })
-    const docs = { boardBadges: createProxyMock(createMemoryDoc({ byConversation: {} }) as unknown as Record<string, unknown>), boardView: makeSessionDoc(null) }
+    const docs = { boardBadges: createProxyMock(createMemoryDoc({ byConversation: {} }) as unknown as Record<string, unknown>), boardState: makeSessionDoc(null) }
     const fakeCtx = createProxyMock({
       pluginId: SWARM_PLUGIN_ID, dataDir,
       doc: <T>(_n: string, init: T) => { const m = createMemoryDoc(init); return { ...m, update: (fn: (c: T) => T) => m.set(fn(m.get())) } },

@@ -104,7 +104,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       const snap = (await readBoardPosts(kernel, groupId)).find((p) => p.from === 'author' && p.kind === 'handoff')?.worktreeSnapshot
       assert.ok(snap !== undefined && snap.worktreeId === author.worktreeId && snap.commitsAhead === 1 && snap.changedFilesPreview.includes('feature.txt'))
 
-      // O(1) board-badges, sessionDoc('board-view') & timeline renderers
+      // O(1) board-badges, lightweight sessionDoc('board-state') (no posts array) & timeline renderers
       const badges = kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'board-badges').value as BoardBadgesDoc
       for (const id of [coord.id, author.workerConversationId, verifier.workerConversationId]) {
         assert.deepEqual(
@@ -112,9 +112,17 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
           { groupId, coord: coord.id, count: 2 },
         )
       }
-      const sessionView = kernel.plugins.getPublicSessionDoc(SWARM_PLUGIN_ID, 'board-view', coord.id).value as BoardViewDoc
-      assert.equal(sessionView.group.id, groupId)
-      assert.ok(sessionView.posts.some((p) => p.from === 'author' && p.resolvedTargets.includes('verifier')))
+      const sessionState = kernel.plugins.getPublicSessionDoc(SWARM_PLUGIN_ID, 'board-state', coord.id).value as Record<string, unknown> & {
+        group: { id: string; headSeq: number }
+        frontline?: { from: string; kind: string }
+        members: Array<{ name: string; latestActivity?: { kind: string }; worktree?: { worktreeId: string } }>
+      }
+      assert.equal(sessionState.group.id, groupId)
+      assert.equal('posts' in sessionState, false, 'live board-state sessionDoc must not embed the append-only posts array')
+      assert.ok(sessionState.frontline !== undefined && sessionState.group.headSeq >= 2)
+      const authorMember = sessionState.members.find((m) => m.name === 'author')
+      assert.equal(authorMember?.worktree?.worktreeId, author.worktreeId)
+      assert.equal(authorMember?.latestActivity?.kind, 'handoff')
       assert.match(JSON.stringify((await kernel.conversations.getConversationDetail(coord.id, { limit: 20 })).entries), /swarm:board-report/)
       assert.match(JSON.stringify((await kernel.conversations.getConversationDetail(verifier.workerConversationId, { limit: 20 })).entries), /swarm:board-wakeup/)
 

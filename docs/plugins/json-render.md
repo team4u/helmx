@@ -102,7 +102,7 @@
 
 ### 示例 3：手动刷新——真实只读动作 `core:nodes.list`
 
-根 `result` 用与刷新返回同形的数据填充 `$result`（`core:nodes.list` 返回节点数组，字段 `id` / `online` / `platform` / `version` / `health.*`），表格绑定 `{$result.nodes}`；根 `refresh` 声明让工具栏出现刷新按钮。首次点击前显示快照；点击后以 `intent: 'query'` 发起，宿主在服务端核验目标动作确为 `readOnly`（否则 `403 action_not_read_only`），成功后原位替换并盖时间戳；失败内联可重试且保留上次结果。
+根 `result` 用与刷新返回同形的数据填充 `$result`（`core:nodes.list` 返回节点数组，字段 `id` / `online` / `platform` / `version` / `health.*`；注意 `health.uptimeSec` 是**秒**而 `format:"duration"` 以**毫秒**解释，故该列用整数并标注单位，避免时长缩小 1000 倍；若要用 `duration` 显示，先用计算值换算 `{ "op": "mul", "args": [{ "$ref": "$row.health.uptimeSec" }, 1000] }`），表格绑定 `{$result.nodes}`；根 `refresh` 声明让工具栏出现刷新按钮。首次点击前显示快照；点击后以 `intent: 'query'` 发起，宿主在服务端核验目标动作确为 `readOnly`（否则 `403 action_not_read_only`），成功后原位替换并盖时间戳；失败内联可重试且保留上次结果。
 
 ````markdown
 ```ui
@@ -127,7 +127,7 @@
         { "key": "online", "label": "在线", "badge": true },
         { "key": "platform", "label": "平台" },
         { "key": "version", "label": "版本" },
-        { "key": "health.uptimeSec", "label": "运行时长", "format": "duration" },
+        { "key": "health.uptimeSec", "label": "运行时长（秒）", "format": "integer" },
         { "key": "health.diskFreeBytes", "label": "剩余磁盘", "format": "bytes" }
       ]
     }
@@ -186,7 +186,7 @@
 | 分类 | 原语清单 |
 | :--- | :--- |
 | 布局与展示（14 个） | `Stack`、`Card`、`Text`、`Badge`、`Markdown`、`MetricGrid`、`MetricCard`、`KeyValueList`、`Callout`、`Steps`、`BarList`、`Table`（排序/即时搜索/列筛选/外部联动 `filter`/跨页多选/批量动作/分页/汇总行/行展开/导出/`rowActions`）、`Accordion`、`Slot`（插件视图专用子插槽） |
-| 表单与交互（8 个） | `TextInput`（`secret` 密码样式、`inputType:"number"` 预算输入）、`Select`、`Switch`、`CheckboxGroup`、`SchemaForm`、`Button`、`ActionBar`、`Tabs` |
+| 表单与交互（8 个） | `TextInput`（`inputType:"number"` 预算输入；密码用 `secret:true`，`inputType` 仅 `text|number`）、`Select`、`Switch`、`CheckboxGroup`、`SchemaForm`、`Button`、`ActionBar`、`Tabs` |
 | 图表（7 个） | `LineChart`、`BarChart`、`DonutChart`、`Sparkline`、`Progress`、`Heatmap`、`Trend`（`onSelect` 点击联动写入状态） |
 
 所有原语支持通用 `visible`（布尔或表达式）；表单控件支持 `bind` 读写 `$state`；金额、百分比、日期、字节、耗时等格式化在表格、图表与指标卡之间共用同一实现。完整 Props 契约由受管技能随需展开：`load_skill({ skillId: "generative-ui", path: "references/components.md" })`。
@@ -194,9 +194,9 @@
 ### 3. 状态、刷新与结果生命周期
 
 - **作用域**：`$data`（根 `data`，不可变）、`$state`（根 `state`，经 `bind` / `state:set` / `state:reset` 读写，键为安全顶层名 `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` 且禁 `__proto__` / `constructor` / `prototype`）、`$result`（根 `result` 初值，`helmx:action resultKey` 成功后原位写入并更新快照时间）、`$row` / `$selection` / `$rows`（表格）、`$value` / `$form`（表单）、`$category` / `$series` / `$item`（图表点击）。
-- **手动刷新**：只有声明了根 `refresh` 的卡片才有工具栏刷新按钮；点击后以 `intent: 'query'` 发起、`refreshing` 在途、成功写 `$result.<resultKey>` 并更新 `snapshotAt`、失败内联报错可重试并保留上次结果。**只读由服务端保证**：内核在 `prepareAction` 单点核验委派后的最终动作确为 `readOnly: true`（声明 `readOnly` 必须同时 `idempotent`，否则注册即 400），非只读返回 `403 action_not_read_only`；`intent` 只能由 HTTP `?intent=query` 携带（插件与 `run_action` 无法设置），Spec 里没有任何字段能「自证」只读。目前唯一标记为只读的核心动作是 `core:nodes.list`；普通带 `resultKey` 的按钮动作语义不变。
+- **手动刷新**：只有声明了根 `refresh` 的卡片才有工具栏刷新按钮；点击后以 `intent: 'query'` 发起、`refreshing` 在途、成功写 `$result.<resultKey>` 并更新 `snapshotAt`、失败内联报错可重试并保留上次结果。**只读由服务端保证**：内核在 `prepareAction` 单点核验委派后的最终动作确为 `readOnly: true`（声明 `readOnly` 必须同时 `idempotent`，否则注册即 400），非只读返回 `403 action_not_read_only`；`intent` 只能由 HTTP `?intent=query` 携带（插件与 `run_action` 无法设置），且严格三态：缺省为普通调用、恰好一个 `query` 为查询、空值（`?intent=` / `?intent`）/ 重复（任意顺序）/ 其他值（`Query`、`mutation`、`1`…）一律 `400` 并在进入 handler 前拒绝；参数名区分大小写（`?INTENT=query` 是无关参数，走普通路径），`intent` 放进 body 会被严格 Schema 拒绝（它是传输控制参数，不是动作 input）。客户端 `callAction(..., { intent: 'query' })` 只会产生合法 URL，以上仅针对手工 HTTP（`curl`）；Spec 里没有任何字段能「自证」只读。目前唯一标记为只读的核心动作是 `core:nodes.list`；普通带 `resultKey` 的按钮动作语义不变。
 - **初始与结果衔接**：`result` 初值与运行结果分离——刷新结果不会回写进 Spec 初值，也不会被固定保存。
-- **历史与固定**：重开会话只还原 Spec 中的 `data` / `state` / `result` 初值。点击「固定」是一次**显式**操作，把卡片保存到右侧「JSON 卡片」工作台（`usePersistedState`，`tier: 'local'`，`scopeKey: 'conv:<id>'`，随会话删除回收）。保存内容为 `{ id, title, code, params, createdAt, conversationId }`：`code` 是原始 Spec 源码（其静态 `data` 快照自然随源码保留），`params` 只收当前 `$state` 中安全顶层键的**非敏感标量**（对象/数组丢弃；`secret`/`password`/`token`/`credential`/`api_key` 等键名与 `sk-`/`Bearer` 等值一律过滤；含 `bind` 控件值与 `state:set` 写入的派生值），上限 20 条 / 28 KiB，单条超预算直接拒绝。**不保存** `$result`、运行时刷新结果、`$data` 额外快照或任何动作产物；重开时以 `params` 作为 `initialState` 挂载，不自动执行任何动作。工作台可查看、编辑参数（只能改已有键）后保存、重开（带 `entryId` 深链）与经危险确认删除；切换会话立即关闭详情，列表按会话隔离。卡片身份由源码哈希 + 会话决定，同一会话中内容完全相同的两个 `ui` 块共享一个固定条目。
+- **历史与固定**：重开会话只还原 Spec 中的 `data` / `state` / `result` 初值。「固定」是一次**显式**点击（卡片没有所属会话时按钮直接隐藏，不会只在内存里假装固定），把卡片保存到右侧「JSON 卡片」工作台（`usePersistedState`，`tier: 'local'`，`scopeKey: 'conv:<id>'`，随会话删除回收）。保存内容为 `{ id, title, code, params, createdAt, conversationId }`：`code` 是**原文** Spec 源码（静态 `data` 快照自然随源码保留），`params` **只收本 Spec 中作为 `bind` 目标的安全顶层标量 `$state` 值**——由 `state:set` 从 `$row` / `$category` / `$selection` 派生的运行时状态不落盘；对象/数组丢弃，`secret`/`password`/`token`/`credential`/`api_key` 等键名与 `sk-`/`Bearer` 等值一律过滤；上限 20 条 / 28 KiB，单条超预算直接拒绝。**不保存** `$result`、运行时刷新结果或任何动作产物；重开时以 `params` 作为 `initialState` 挂载，不自动执行任何动作。工作台可查看、编辑参数（只能改已有键）后保存、重开（带 `entryId` 深链）与经危险确认删除；切换会话立即关闭详情，列表按会话隔离。卡片身份由源码哈希 + 会话决定，同一会话中内容完全相同的两个 `ui` 块共享一个固定条目。**如实边界**：固定层只过滤 `params`，不消毒源码——若模型把密钥写进 Spec 文本本身，固定会连同源码保存，这是 Spec 问题而非固定层泄漏。
 
 ### 4. 安全表达式求值器
 
@@ -228,6 +228,7 @@
 - **Agent**：`run_action({ actionId: "builtin:json-render.validate_spec", input: { spec: <对象> } })` 或 `input: { specJson: "<JSON 文本>" }`（二选一；JSON 解析失败作为 issue 返回而非报错）。返回 `{ ok, issues: [{ path, code, message, severity }], stats, limits, components, actionTypes }`，`ok: true` 表示无 error 级诊断，warning 级仍会渲染但应修正。
 - **CLI**：由 `inputSchema` 自动映射为动态命令（`helmx actions list --json` 查看命令路径与标志，`helmx <组> <子命令> --help` 查看完整选项），同样支持 `--input '<json>'`；服务端只接受 JSON 对象或 JSON 文本，不读取文件路径。
 - **Web**：工作台「JSON 卡片」面板在固定/重开卡片时展示同一份诊断；无效 Spec 在卡片内显示降级 Callout 并保留有效兄弟节点。
+- **对根 `refresh` 的只读前置反馈（仅提示，不自证）**：`validate_spec` 从真实宿主动作目录读取 `readOnly`，目标为只读动作（当前仅 `core:nodes.list`）零提示；目标非只读 → warning `action_not_read_only @ /refresh/actionId`（`ok` 仍为 `true`，服务端门控才是权威，运行时会以 `403 action_not_read_only` 拒绝并原位显示）；未注册或缺 `pluginId` → warning `path_not_found`；`checkActions: false` 为纯结构检查，不做存在性 / internal / 只读任何提示。普通 `helmx:action` 按钮不受此检查影响，Spec 也没有 `readOnly` / `intent` 自证字段。
 
 ### 7. 流式渐进与统一工具栏
 

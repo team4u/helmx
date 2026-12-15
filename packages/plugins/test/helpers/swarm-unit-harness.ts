@@ -254,7 +254,7 @@ export function makeMockCollabRuntime(
   const reader = opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir))
   const fakeCoordinator = {
     isActive: opts.isActive ?? (() => true), isShutdown: () => false, getConfig: () => resolveSwarmConfig({}), writeIndex: () => {},
-    getDocs: () => ({ boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} }, boardView: boardViewDoc }),
+    getDocs: () => ({ boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} }, boardState: boardViewDoc }),
     settlingWorkers: new Map<string, number>(), reportError: opts.reportError ?? (() => {}),
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
     readConversationOrUndefined: reader, readMemberRuntime: (member: GroupMemberState) => reader(member.conversationId),

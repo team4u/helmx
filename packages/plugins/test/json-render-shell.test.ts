@@ -306,10 +306,14 @@ test('refresh: button appears only for a root refresh directive (helmx:action + 
   assert.ok(container.textContent?.includes('total=7'), 'the host result replaces the snapshot in place')
   assert.equal(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') !== null, true, 'refresh stays available for another explicit click')
 
-  // A spec without `refresh` (or with an invalid one) never shows the button.
+  // A spec without `refresh` (or with an invalid one) never shows the button. The follow-up card is degraded at the
+  // root (send-based `refresh` is a contract error), so no runtime is mounted to publish a fresh state: the shell
+  // must drop the previous card's refresh control instead of leaving its button/handle behind.
   const noRefresh = JSON.stringify({ component: 'Text', text: 'x', refresh: { type: 'helmx:send', text: 'nope' } })
   renderCodeBlock(root, { language: 'ui', code: noRefresh }, 42, uiStore, actions)
   assert.ok(container.querySelector('.jr-shell-toolbar button[aria-label="Refresh data"]') === null, 'send-based refresh is rejected (#38): no button')
+  for (const b of container.querySelectorAll<HTMLButtonElement>('.jr-shell-toolbar button')) await React.act(async () => { b.click() })
+  assert.deepEqual(actions.map((a) => a.actionId), ['quota'], 'no toolbar action on the degraded follow-up card reaches the previous card\'s refresh handle')
 })
 
 test('pin persists only $state keys the spec binds to a control; state:set derivations, secrets, $data and $result never persist', async (t) => {

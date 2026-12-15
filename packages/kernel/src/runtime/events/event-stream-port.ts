@@ -12,6 +12,8 @@
 export interface EventStreamFrame {
   readonly name: string
   readonly data: Uint8Array
+  /** Optional latest-value coalescing key: while the transport sink is backpressured, a newer frame with the same key supersedes the unsent frame in place. */
+  readonly coalesceKey?: string
 }
 
 /**
@@ -55,8 +57,9 @@ export interface EventStreamHandle {
 const ENCODER = new TextEncoder()
 
 /** Serialize an event frame once (name + JSON payload bytes); the transport adds wire framing. */
-export function serializeEventFrame(name: string, payload: unknown): EventStreamFrame {
-  return { name, data: ENCODER.encode(JSON.stringify(payload)) }
+export function serializeEventFrame(name: string, payload: unknown, coalesceKey?: string): EventStreamFrame {
+  const data = ENCODER.encode(JSON.stringify(payload))
+  return coalesceKey === undefined ? { name, data } : { name, data, coalesceKey }
 }
 
 /** Byte size of a serialized frame (name + payload) as accounted by the resume ring budget. */

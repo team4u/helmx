@@ -83,6 +83,50 @@ export const boardViewFixture = (o: Record<string, unknown> = {}): Record<string
   activeWorkingMembers: ['verifier'],
   ...o,
 })
+function digestPostBody(body: string, maxChars = 90): string {
+  const first = body.split(/\r?\n/).map((l) => l.replaceAll(/\s+/g, ' ').trim()).find(Boolean) ?? ''
+  return first.length <= maxChars ? first : `${first.slice(0, maxChars - 1)}…`
+}
+
+function toBoardStateDoc(board: Record<string, unknown>): Record<string, unknown> {
+  const { posts: rawPosts, ...rest } = board
+  const posts = Array.isArray(rawPosts) ? (rawPosts as Array<Record<string, unknown>>) : []
+  const latest = posts.length > 0 ? posts[posts.length - 1] : undefined
+  const frontline = rest['frontline'] ?? (latest ? {
+    seq: latest['seq'], from: latest['from'],
+    to: (Array.isArray(latest['resolvedTargets']) && latest['resolvedTargets'][0]) || (Array.isArray(latest['to']) && latest['to'][0]) || '',
+    kind: latest['kind'], digest: digestPostBody(String(latest['body'] ?? ''), 90),
+  } : undefined)
+  const members = Array.isArray(rest['members'])
+    ? (rest['members'] as Array<Record<string, unknown>>).map((m) => {
+      const name = String(m['name'] ?? '')
+      let authored: Record<string, unknown> | undefined
+      let received: Record<string, unknown> | undefined
+      let worktree: unknown
+      for (let i = posts.length - 1; i >= 0; i -= 1) {
+        const p = posts[i]!
+        if (p['from'] === name) {
+          if (!authored) authored = p
+          if (worktree === undefined && p['worktreeSnapshot'] !== undefined) worktree = p['worktreeSnapshot']
+        }
+        const rt = Array.isArray(p['resolvedTargets']) ? p['resolvedTargets'] : []
+        const to = Array.isArray(p['to']) ? p['to'] : []
+        if (!received && (rt.includes(name) || to.includes(name))) received = p
+      }
+      const latestActivity = m['latestActivity'] ?? (authored
+        ? { seq: authored['seq'], kind: authored['kind'], digest: digestPostBody(String(authored['body'] ?? ''), 90), direction: 'authored' }
+        : received
+          ? { seq: received['seq'], kind: received['kind'], digest: digestPostBody(String(received['body'] ?? ''), 90), direction: 'received' }
+          : undefined)
+      return {
+        ...m,
+        ...(latestActivity !== undefined ? { latestActivity } : {}),
+        ...(m['worktree'] !== undefined ? {} : m['worktreeId'] !== undefined && worktree !== undefined ? { worktree } : {}),
+      }
+    })
+    : rest['members']
+  return { ...rest, members, ...(frontline !== undefined ? { frontline } : {}) }
+}
 export const makeClosedBoard = (groupOverrides: Record<string, unknown>, o: Record<string, unknown> = {}): Record<string, unknown> =>
   boardViewFixture({
     group: makeBoardGroup({ status: 'closed', activeWorkerCount: 0, ...groupOverrides }),
@@ -113,6 +157,8 @@ export async function createSwarmDomHarness() {
   let docs: Record<string, unknown> = {}
   let sessionStates: Record<string, { value: unknown; hasValue: boolean; deleted: boolean; connected: boolean }> = {}
   let conversationLives: Record<number, unknown> = {}
+  let stubbedPostsByGroup = new Map<string, Array<Record<string, unknown>>>()
+  const sessionListeners = new Set<() => void>()
 
   function setStubState(o: SwarmStubOptions): void {
     if (o.docs !== undefined) docs = o.docs
@@ -120,18 +166,43 @@ export async function createSwarmDomHarness() {
       sessionStates = Object.fromEntries(
         Object.entries(o.sessionDocs).filter(([, v]) => v !== undefined).map(([k, v]) => [k, { value: v, hasValue: true, deleted: false, connected: true }]),
       )
+      for (const listener of [...sessionListeners]) listener()
     }
     if (o.conversationLives !== undefined) conversationLives = o.conversationLives
   }
-  const stubBoard = (board?: Record<string, unknown>, index = coordinatorIndexFixture(), extra?: SwarmStubOptions) =>
-    setStubState({ docs: { index, 'board-badges': { byConversation: {} } }, ...(board !== undefined ? { sessionDocs: { 'builtin:swarm/board-view/50': board } } : {}), ...extra })
-  const resetDefaultStubs = () => setStubState({ docs: { index: { workers: [], groups: [] }, 'board-badges': { byConversation: {} } }, sessionDocs: {}, conversationLives: {} })
+  const stubBoard = (board?: Record<string, unknown>, index = coordinatorIndexFixture(), extra?: SwarmStubOptions) => {
+    stubbedPostsByGroup = new Map()
+    if (board !== undefined) {
+      const g = board['group'] as { id?: string } | undefined
+      if (g?.id && Array.isArray(board['posts'])) stubbedPostsByGroup.set(g.id, board['posts'] as Array<Record<string, unknown>>)
+    }
+    setStubState({ docs: { index, 'board-badges': { byConversation: {} } }, ...(board !== undefined ? { sessionDocs: { 'builtin:swarm/board-state/50': toBoardStateDoc(board) } } : {}), ...extra })
+  }
+  const resetDefaultStubs = () => {
+    stubbedPostsByGroup = new Map()
+    setStubState({ docs: { index: { workers: [], groups: [] }, 'board-badges': { byConversation: {} } }, sessionDocs: {}, conversationLives: {} })
+  }
   resetDefaultStubs()
 
   let sharedHost: HTMLDivElement | undefined
   let sharedRoot: Root | undefined
   let mountSeq = 0
-  const makeSpyCtx = (o: SpyHostOverrides = {}): SpyPluginClientContext => makeSpyHost({ pluginId: 'builtin:swarm', theme: 'dark', conversationId: 50, ...o })
+  const defaultCallAction = async (actionId: string, input?: Record<string, unknown>): Promise<unknown> => {
+    if (actionId !== 'board_read') return {}
+    const gid = typeof input?.['groupId'] === 'string' ? input['groupId'] : ''
+    const all = stubbedPostsByGroup.get(gid) ?? []
+    if (Array.isArray(input?.['seqs'])) {
+      const wanted = new Set(input['seqs'] as number[])
+      return { groupId: gid, headSeq: all.at(-1)?.['seq'] ?? 0, posts: all.filter((p) => wanted.has(Number(p['seq']))) }
+    }
+    const limit = typeof input?.['limit'] === 'number' ? input['limit'] : 50
+    if (typeof input?.['sinceSeq'] === 'number') {
+      const sinceSeq = input['sinceSeq']
+      return { groupId: gid, headSeq: all.at(-1)?.['seq'] ?? 0, posts: all.filter((p) => Number(p['seq']) > sinceSeq).slice(0, limit) }
+    }
+    return { groupId: gid, headSeq: all.at(-1)?.['seq'] ?? 0, posts: all.slice(-limit) }
+  }
+  const makeSpyCtx = (o: SpyHostOverrides = {}): SpyPluginClientContext => makeSpyHost({ pluginId: 'builtin:swarm', theme: 'dark', conversationId: 50, callAction: defaultCallAction, ...o })
 
   async function withMount<T>(element: React.ReactElement, fn: (m: SwarmMountHandle) => Promise<T> | T, opts: SwarmMountOptions = {}): Promise<T> {
     if (!sharedHost?.isConnected || sharedRoot === undefined) {
@@ -156,7 +227,11 @@ export async function createSwarmDomHarness() {
         slots: { collectItems: () => EMPTY_SLOTS, renderItem: () => null },
         getPluginDocValue: (k: string) => (Object.hasOwn(pluginDocs, k) ? pluginDocs[k] : undefined),
         ensurePluginDoc: noopAsync,
-        subscribeSessionDoc: (k: PluginSessionDocKey) => { subscribedSessionKeys.push(k); return noop },
+        subscribeSessionDoc: (k: PluginSessionDocKey, listener?: () => void) => {
+          subscribedSessionKeys.push(k)
+          if (listener) sessionListeners.add(listener)
+          return () => { if (listener) sessionListeners.delete(listener) }
+        },
         getSessionDocState: (k: PluginSessionDocKey) => sessionStates[`${k.pluginId}/${k.docName}/${k.conversationId}`] ?? EMPTY_SESSION_DOC,
         loadConversationDetail: noopAsync,
         getServerNow: opts.serverNowMs !== undefined ? () => opts.serverNowMs! : undefined,

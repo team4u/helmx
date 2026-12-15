@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { SPEC_LIMITS, SPEC_COMPONENT_NAMES, SPEC_ACTION_TYPES } from '../src/json-render/spec-contract.js'
+import { startHub } from '@helmx/hub-http'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 
 interface ValidateOutput {
@@ -99,6 +100,36 @@ test('validate_spec：根 refresh 用真实 ActionManifest.readOnly 给静态前
 
   // 至少一个真实只读动作可用于文档刷新示例
   assert.ok(readOnlyIds.length > 0, 'runtime must expose at least one readOnly action for refresh examples')
+})
+
+test('根 refresh 真实传输路径：文档示例 core:nodes.list 经真实 Hub + intent=query 返回节点数组，非法 intent 400', { timeout: 60_000 }, async (t) => {
+  const app = await openHelmxApp({ t, prefix: 'helmx-jr-refresh-' })
+  const hub = await startHub({ kernel: app.kernel as never, port: 0 })
+  t.onTestFinished(() => hub.close().catch(() => {}))
+  const setup = await fetch(`${hub.url}/api/auth/setup`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'json-render-refresh-密码' }),
+  })
+  assert.ok(setup.status === 200, `auth setup ${setup.status}`)
+  const { token } = (await setup.json()) as { token: string }
+  const post = (query: string) =>
+    fetch(`${hub.url}/api/actions/core%3Anodes/list${query}`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ input: {} }),
+    })
+
+  // 卡片根 refresh（文档示例）固定以 intent:'query' 发起：真实 HTTP → 内核 prepareAction 只读门控 → 真实 nodes.list handler
+  const refreshed = await post('?intent=query')
+  assert.ok(refreshed.status === 200, `refresh ${refreshed.status}: ${await refreshed.clone().text()}`)
+  const nodes = (await refreshed.json()) as unknown
+  assert.ok(Array.isArray(nodes), 'core:nodes.list returns a bare array (CORE_ARRAY_OUTPUT_SCHEMA)')
+  const local = (nodes as Array<Record<string, unknown>>).find((n) => n['id'] === 'local')
+  assert.ok(local !== undefined && typeof local['online'] === 'boolean', `local node present: ${JSON.stringify(local)}`)
+  assert.ok(typeof (local!['health'] as Record<string, unknown> | undefined)?.['uptimeSec'] === 'number', 'NodeInfo.health.uptimeSec is numeric (docs example binds it as integer seconds)')
+
+  // intent 严格三态（#161/#182）：空串与重复一律 400，且不进入 handler
+  for (const bad of ['?intent=', '?intent=query&intent=query']) {
+    const res = await post(bad)
+    assert.ok(res.status === 400, `${bad} -> ${res.status}`)
+  }
 })
 
 test('validate_spec：按实时动作目录诊断 helmx:action 引用——未注册告警、internal 动作阻断、checkActions=false 跳过', async (t) => {

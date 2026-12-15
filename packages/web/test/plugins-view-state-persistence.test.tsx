@@ -297,7 +297,7 @@ describe('plugins-view-state-persistence', () => {
       withPluginUiState({
         pluginId: 'builtin:swarm', localStorage, sessionStorage, conversations: [conv50, makeConv(51, { title: 'Coordinator 51', tags: ['swarm-coordinator'] }), makeConv(61, { title: 'worker-a' })],
         docs: { index: swarmIndex },
-        sessionDocs: { 'builtin:swarm/board-view/50': { hasValue: true, deleted: false, connected: true, value: activeBoard } },
+        sessionDocs: { 'builtin:swarm/board-state/50': { hasValue: true, deleted: false, connected: true, value: activeBoard } },
         onAction: (_p, a, inp) => a === 'board_status' ? (inp['groupId'] === 'grp-closed' ? closedBoard : activeBoard) : a === 'board_read' ? { posts: (inp['groupId'] === 'grp-closed' ? closedBoard : activeBoard).posts } : {},
         element: e(loaded.SwarmWorkbenchPanel, { conversation: opts.conv, ...(opts.params ? { params: opts.params } : {}) }),
       }, fn)

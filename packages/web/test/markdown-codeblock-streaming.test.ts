@@ -350,3 +350,81 @@ describe('真实宿主路径：MarkdownView → CodeBlockRenderer → 真实编�
     }
   })
 })
+
+describe('集成验收：真实 index.tsx::JsonRenderCodeBlock 作为 markdown.codeBlock 目标，从流式/中断到完成（#86）', () => {
+  const indexContribs: PluginUiContribution[] = [{
+    pluginId: 'builtin:json-render',
+    surface: 'markdown.codeBlock',
+    spec: { id: 'json-cards', languages: ['ui'], client: { module: 'index.tsx', export: 'JsonRenderCodeBlock' } },
+  }]
+  const card = '{\"component\":\"Card\",\"title\":\"集成验收\",\"children\":[{\"component\":\"Text\",\"text\":\"acceptance-marker\"}]}'
+  const cardOpen = card.slice(0, -1) // 未闭合：去掉最后一个 `}`
+  const seedIndex = async () => {
+    const mod = await importCompiledPluginClient('builtin:json-render', JSON_RENDER_ROOT, 'index.tsx', PLUGIN_CLIENT_CACHE_DIR)
+    seedPluginClientModule('builtin:json-render', 'index.tsx', mod)
+    return makeTestStore({
+      uiContributions: indexContribs,
+      plugins: [makePlugin({ id: 'builtin:json-render', name: 'JSON Card', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })],
+    })
+  }
+  const tree = (store: ReturnType<typeof makeTestStore>, text: string, streaming?: boolean, interrupted?: boolean) =>
+    e(HostStoreProviders, { value: store }, e(MarkdownView, { text, streaming, interrupted }))
+  const isRealCard = (host: HTMLElement): boolean =>
+    host.querySelector('.jr-shell[data-card-id] .jr-card-wrap') !== null && host.querySelector('.jr-stream') === null
+
+  test('未闭合流式帧：渐进只读占位、不挂载真实卡片与工具栏', { timeout: 120_000 }, async () => {
+    const store = await seedIndex()
+    const text = `概览：\n\n\`\`\`ui\n${cardOpen}`
+    const m = await mountDomRoot(tree(store, text, true))
+    try {
+      await waitForCondition(() => m.host.querySelector('.jr-stream[data-streaming]') !== null)
+      assert.match(m.host.textContent ?? '', /集成验收/)
+      assert.ok(m.host.querySelector('.jr-stream-preview[inert]') !== null, '渐进预览 inert 零交互')
+      assert.ok(!isRealCard(m.host) && m.host.querySelector('.jr-shell[data-card-id]') === null, '闭合前不挂载卡片外壳/工具栏')
+      assert.ok(m.host.querySelector('.jr-shell-toolbar') === null, '闭合前无固定/全屏等工具栏入口')
+    } finally { m.unmount(); resetPluginClientCache() }
+  })
+
+  test('中断帧：保留源码、标示中断、不挂载真实卡片', { timeout: 120_000 }, async () => {
+    const store = await seedIndex()
+    const text = `概览：\n\n\`\`\`ui\n${cardOpen}`
+    const m = await mountDomRoot(tree(store, text, false, true))
+    try {
+      await waitForCondition(() => m.host.querySelector('.jr-stream[data-interrupted]') !== null)
+      assert.match(m.host.textContent ?? '', /输出已中断|Output interrupted/)
+      assert.ok(!isRealCard(m.host) && m.host.querySelector('.jr-shell[data-card-id]') === null, '中断后即使可解析也不挂载真实卡片')
+    } finally { m.unmount(); resetPluginClientCache() }
+  })
+
+  test('闭合帧：同一挂载实例切换为真实卡片（CardShell + JsonCardView），无占位残留', { timeout: 120_000 }, async () => {
+    const store = await seedIndex()
+    const open = `概览：\n\n\`\`\`ui\n${cardOpen}`
+    const closed = `概览：\n\n\`\`\`ui\n${card}\n\`\`\`\n\n尾段`
+    const m = await mountDomRoot(tree(store, open, true))
+    try {
+      await waitForCondition(() => m.host.querySelector('.jr-stream[data-streaming]') !== null)
+      await m.rerender(tree(store, closed, false, false))
+      await waitForCondition(() => isRealCard(m.host))
+      assert.match(m.host.textContent ?? '', /acceptance-marker/)
+      assert.match(m.host.textContent ?? '', /尾段/)
+      assert.ok(m.host.querySelector('.jr-shell-toolbar') !== null, '闭合后出现统一工具栏')
+    } finally { m.unmount(); resetPluginClientCache() }
+  })
+
+  test('容器内已闭合围栏（引用块/列表）在流式与中断末段都渲染真实卡片（#96/#107）', { timeout: 120_000 }, async () => {
+    const fenceLines = ['```ui', card, '```']
+    for (const decorate of [(l: string) => `> ${l}`, (l: string, i: number) => (i === 0 ? `- ${l}` : `  ${l}`)]) {
+      const text = `概览：\n\n${fenceLines.map(decorate).join('\n')}`
+      for (const [streaming, interrupted] of [[true, undefined], [false, true]] as const) {
+        // 每个挂载独立 seed：上一轮 finally 已 resetPluginClientCache()，复用 store 会回退到真实网络请求
+        const store = await seedIndex()
+        const m = await mountDomRoot(tree(store, text, streaming, interrupted))
+        try {
+          await waitForCondition(() => isRealCard(m.host)) // 容器内已闭合围栏必须渲染真实卡片
+          assert.ok((m.host.textContent ?? '').includes('acceptance-marker'))
+          assert.ok(m.host.querySelector('.jr-stream') === null, '容器内已闭合围栏不得被判为未闭合')
+        } finally { m.unmount(); resetPluginClientCache() }
+      }
+    }
+  })
+})

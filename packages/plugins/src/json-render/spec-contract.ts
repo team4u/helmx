@@ -6,9 +6,6 @@
  * 诊断按 JSON Path 定位，无效子树显式降级而保留有效兄弟节点（见 `validateSpec` 的 `issues`）。
  */
 import {
-  AGGREGATE_OPS,
-  ARITH_OPS,
-  COMPARE_OPS,
   EXPORT_FORMATS,
   MAX_AGGREGATE_ROWS,
   MAX_EXPORT_BYTES,
@@ -64,6 +61,8 @@ export const SPEC_LIMITS = Object.freeze({
   maxSchemaFields: 64,
   /** 表格批量动作上限（与 client/table-model.ts MAX_BATCH_ACTIONS 同值）。 */
   maxBatchActions: 8,
+  /** 表格行展开字段列表上限（与 table-model.ts MAX_EXPAND_FIELDS 同值）。 */
+  maxExpandFields: 24,
   /** 表格枚举筛选唯一值上限（与 table-model.ts MAX_FILTER_ENUM_VALUES 同值）。 */
   maxFilterEnumValues: 50,
   /** 分页最大每页条数（与 table-model.ts MAX_PAGE_SIZE 同值）。 */
@@ -256,9 +255,9 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
       rowActions: { kind: 'array', itemKeys: ['label', 'tone', 'icon', 'variant', 'action', 'confirm', 'visible'], budget: 'table' },
       pagination: { kind: ['boolean', 'object'], itemKeys: ['pageSize', 'pageSizeOptions', 'showTotal'] },
       summary: { kind: 'array', itemKeys: ['key', 'agg', 'label', 'format', 'decimals'], budget: 'table' },
-      // @table #201：`expandable.children` 为原始 Spec 节点数组（走 normalize 守卫），展开子树**纯展示**——
-      // 子树内任何动作属性在契约层即 error（实现会剥离后把按钮渲染为禁用，契约更早拒绝）。
-      expandable: { kind: ['boolean', 'object'], itemKeys: ['children'] },
+      // #229/#250：`expandable.fields`（[{key,label?}] 字段列表）与 `expandable.children`（展示节点数组）
+      // 意图分开；不支持 `render` 别名。`children` 计入统一节点预算且纯展示（动作属性即 error）。
+      expandable: { kind: ['boolean', 'object'], itemKeys: ['fields', 'children'] },
       exportable: { kind: ['boolean', 'array'], itemKeys: [] },
       maxHeight: NUMBER_OR_EXPR,
     },
@@ -643,7 +642,7 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     // 否则未知类型可能被实现当作明文 text 渲染（AGENTS §3 反例）。密码统一 secret:true。
     if (component === 'TextInput' && (path.endsWith('/inputType') || path.endsWith('/type'))) {
       const hint = value === 'password'
-        ? '; declare passwords with "secret": true (the value never enters bind, notifications or results)'
+        ? '; declare passwords with secret: true (the value never enters bind, notifications or results)'
         : ''
       return ctx.report({ path, code: 'unsafe_input_type', message: `Unsupported input type "${value}" (expected ${rule.enum.join('|')})${hint}`, severity: 'error' })
     }
@@ -825,13 +824,12 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
       const declared = typeof node['component'] === 'string' ? node['component'] : undefined
       const aliasValue = value
       if (declared !== undefined && aliasValue !== declared) {
-        if (declared === 'TextInput') {
-          const typePath = joinPath(path, 'type')
-          const rule = Object.hasOwn(contract.props, 'inputType') ? contract.props['inputType'] : undefined
-          checkProp(ctx, typePath, rule, aliasValue, declared)
-        } else {
-          pushWarning(ctx, joinPath(path, 'type'), 'unknown_prop', `"type" is the component-name alias and is ignored when "component" is present; move input semantics to a declared prop`)
-        }
+        const hint = declared === 'TextInput'
+          ? (aliasValue === 'password'
+            ? '; passwords are declared with secret: true'
+            : '; numeric/text inputs use "inputType": "number" | "text"')
+          : ''
+        ok = ctx.report({ path: joinPath(path, 'type'), code: 'unknown_prop', message: `"type" is the component-name alias and conflicts with component "${declared}"${hint}`, severity: 'error' }) && ok
       }
       continue
     }
@@ -864,8 +862,9 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
       const columns = Array.isArray(props['columns']) ? (props['columns'] as unknown[]).length : rows.length > 0 && asRecord(rows[0]) ? Object.keys(asRecord(rows[0])!).length : 0
       const extra = (Array.isArray(props['rowActions']) && (props['rowActions'] as unknown[]).length > 0 ? 1 : 0)
         + (props['selectable'] === true ? 1 : 0) + (props['expandable'] !== undefined && props['expandable'] !== false ? 1 : 0)
+      // 与行数 / 图表点数 / Heatmap 单元同口径：超列由实现截断并显式提示（@table「仅显示前 32 列」），契约只 warning。
       if (columns + extra > SPEC_LIMITS.maxTableColumns) {
-        ok = ctx.report({ path: joinPath(path, 'columns'), code: 'table_columns_exceeded', message: `Table has ${columns + extra} columns (max ${SPEC_LIMITS.maxTableColumns})`, severity: 'error' }) && ok
+        pushWarning(ctx, joinPath(path, 'columns'), 'table_columns_exceeded', `Table has ${columns + extra} columns (max ${SPEC_LIMITS.maxTableColumns}); excess columns are truncated`)
       }
     }
   }
@@ -878,19 +877,21 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
     if (Array.isArray(props['series']) && (props['series'] as unknown[]).length > SPEC_LIMITS.maxChartSeries) {
       ok = ctx.report({ path: joinPath(path, 'series'), code: 'chart_series_exceeded', message: `${component} has ${(props['series'] as unknown[]).length} series (max ${SPEC_LIMITS.maxChartSeries})`, severity: 'error' }) && ok
     }
+    // 与图表点数 / 表格行数同口径：超限由实现截断并显式 Callout（@charts #11「仅显示前 N 项」），契约只 warning。
     if (component === 'Heatmap' && Array.isArray(data) && data.length > SPEC_LIMITS.maxHeatmapCells) {
-      ok = ctx.report({ path: joinPath(path, 'data'), code: 'heatmap_cells_exceeded', message: `Heatmap has ${data.length} cells (max ${SPEC_LIMITS.maxHeatmapCells})`, severity: 'error' }) && ok
+      pushWarning(ctx, joinPath(path, 'data'), 'heatmap_cells_exceeded', `Heatmap has ${data.length} cells (max ${SPEC_LIMITS.maxHeatmapCells}); excess cells are truncated`)
     }
   }
 
-  // 表格联动回调只允许本地指令（#30/#201）：挂载/刷新/受控回显不派发，仅用户交互时写 $state，不发宿主请求。
+  // 表格联动回调只接受本地指令（#30/#201）：挂载/刷新/受控回显不派发，仅用户交互时写 $state，不发宿主请求。
+  // 契约层给 warning 引导（实现侧在用户交互时对非本地指令硬拒并 notify，是真实门禁；声明期不抢跑以免该路径失去覆盖）。
   if (component === 'Table') {
     for (const cb of ['onFilterChange', 'onSelectionChange']) {
       const raw = props[cb]
       if (raw === undefined || isExprLike(raw)) continue
       const rec = asRecord(raw)
       if (rec && rec['type'] !== 'state:set' && rec['type'] !== 'state:reset') {
-        ok = ctx.report({ path: joinPath(path, cb, 'type'), code: 'invalid_action', message: `${cb} only accepts local state:set / state:reset directives (never a host action or conversation send)`, severity: 'error' }) && ok
+        pushWarning(ctx, joinPath(path, cb, 'type'), 'invalid_action', `${cb} only accepts local state:set / state:reset directives (never a host action or conversation send)`)
       }
     }
   }
@@ -932,6 +933,27 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
   // 防止"展开行里藏着会发请求的按钮"绕过 #30「展开区只展示」边界。{key,label} 字段列表不计预算。
   if (component === 'Table') {
     const expand = asRecord(props['expandable'])
+    const expandFields = expand?.['fields']
+    if (expandFields !== undefined && !isExprLike(expandFields)) {
+      if (!Array.isArray(expandFields)) {
+        ok = ctx.report({ path: joinPath(path, 'expandable', 'fields'), code: 'invalid_prop_type', message: 'expandable.fields must be an array of { key, label? } objects', severity: 'error' }) && ok
+      } else if (expandFields.length > SPEC_LIMITS.maxExpandFields) {
+        ok = ctx.report({ path: joinPath(path, 'expandable', 'fields'), code: 'list_limit_exceeded', message: `expandable.fields has ${expandFields.length} items (max ${SPEC_LIMITS.maxExpandFields})`, severity: 'error' }) && ok
+      } else {
+        expandFields.forEach((field, j) => {
+          const rec = asRecord(field)
+          const fieldPath = joinPath(path, 'expandable', 'fields', j)
+          if (!rec || typeof rec['key'] !== 'string' || rec['key'] === '') {
+            ok = ctx.report({ path: fieldPath, code: 'invalid_prop_type', message: 'expandable.fields[] entries require a non-empty "key" string', severity: 'error' }) && ok
+            return
+          }
+          for (const extra of Object.keys(rec)) if (extra !== 'key' && extra !== 'label') pushWarning(ctx, joinPath(fieldPath, extra), 'unknown_prop', `"${extra}" is not a recognized expandable.fields entry field`)
+          if (rec['label'] !== undefined && typeof rec['label'] !== 'string') {
+            ok = ctx.report({ path: joinPath(fieldPath, 'label'), code: 'invalid_prop_type', message: 'expandable.fields[].label must be a string', severity: 'error' }) && ok
+          }
+        })
+      }
+    }
     const expandChildren = expand?.['children']
     if (Array.isArray(expandChildren) && expandChildren.length > 0 && asRecord(expandChildren[0]) && typeof asRecord(expandChildren[0])!['component'] === 'string') {
       expandChildren.forEach((child, j) => {
@@ -1099,16 +1121,22 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
           return null
         }
         visiting.add(id)
+        let flatTypeError = false
         const flatProps = { ...(asRecord(elem['props']) ?? {}) }
-        // 扁平形态里组件名在 element.type，`props.type` 是真实属性：对 TextInput 按 inputType 同规则诊断，
-        // 避免与树状形态（type 为组件名别名）语义分叉；password 仍需 secret:true。
-        if ((typeof elem['component'] === 'string' ? elem['component'] : elem['type']) === 'TextInput' && flatProps['type'] !== undefined && flatProps['inputType'] === undefined) {
-          flatProps['inputType'] = flatProps['type']
+        // 扁平形态里组件名在 element.type，`props.type` 是误用（不是受支持的输入类型拼写）：不迁移、
+        // 不静默剥离，按同一规则显式 error 并指导 inputType / secret（#229；无论何组件都拒绝，避免遗留别名）。
+        const flatComponent = typeof elem['component'] === 'string' ? elem['component'] : typeof elem['type'] === 'string' ? elem['type'] : ''
+        if (flatProps['type'] !== undefined) {
+          const hint = flatComponent === 'TextInput'
+            ? (flatProps['type'] === 'password' ? '; passwords are declared with secret: true' : '; numeric/text inputs use "inputType": "number" | "text"')
+            : '; move semantics to a declared prop'
           delete flatProps['type']
+          ctx.report({ path: joinPath(path, 'props', 'type'), code: 'unknown_prop', message: `"type" is not a supported input prop${hint}`, severity: 'error' })
+          flatTypeError = true
         }
         const node: Record<string, unknown> = { ...flatProps, component: elem['component'] ?? elem['type'] }
         const childIds = Array.isArray(elem['children']) ? elem['children'] : elem['children'] !== undefined ? [elem['children']] : []
-        const built = checkNode(ctx, node, path, depth, undefined)
+        const built = flatTypeError ? null : checkNode(ctx, node, path, depth, undefined)
         if (built && childIds.length > 0) {
           built.children = []
           childIds.forEach((childId, i) => {

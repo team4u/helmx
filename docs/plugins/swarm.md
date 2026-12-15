@@ -108,7 +108,7 @@ flowchart LR
 | 配置项 | 类型 | 默认值 | 校验范围 |
 | :--- | :--- | :--- | :--- |
 | `maxWorkersPerGroup` | `number` | `12` | 单组同时处于活跃生命周期的成员上限（整数 `2..32`） |
-| `boardPreviewLimit` | `number` | `80` | `board-view` 会话文档中保留的最近消息数（整数 `20..200`） |
+| `boardPreviewLimit` | `number` | `80` | `board_status` 状态查询中保留的最近消息数（整数 `20..200`） |
 | `maxPeerHopsWithoutCoordinator` | `number` | `16` | 自上次主控介入起允许的连续对等互唤跳数上限，超限自动 0-Token 熔断上报 `blocker`（整数 `2..100`） |
 
 非法配置在初始化阶段报 `500 swarm_config_invalid` 拒绝带病运行。
@@ -116,7 +116,7 @@ flowchart LR
 ### 持久化、公共投影与自愈恢复
 
 - **磁盘存储（`<dataDir>/groups/<groupId>/`）**：`board.jsonl` 先同步追加写盘，再以 `meta.json` 的 `headSeq` 提交。重启时若发现单条未提交尾行自动安全截断；超出多行或已提交行损坏报 `500 swarm_doc_corrupt`。建组、派工与发帖均按会话与 `callId` 去重防重放重复。
-- **公共文档投影**：`index`（`ctx.doc`，保留全部活跃组与最多 `MAX_INDEX_CLOSED_GROUPS = 50` 个最近已结单组）与 `board-badges`（`ctx.doc`）提供全局索引与计数；`board-view`（`ctx.sessionDoc`）按主控会话分片推送（单条帖子正文截断上限 `4,000` 字符，整文档上限 `1,536 KiB`）。主控与成员通过会话标签 `swarm-coordinator`、`swarm-worker`、`swarm-coordinator-archived`、`swarm-worker-archived` 标识。
+- **公共文档投影**：`index`（`ctx.doc`，保留全部活跃组与最多 `MAX_INDEX_CLOSED_GROUPS = 50` 个最近已结单组）与 `board-badges`（`ctx.doc`）提供全局索引与计数；`board-state`（`ctx.sessionDoc`）按主控会话分片推送轻量编排态势与成员摘要（不含完整帖子正文列表，避免高频工具调用触发大包重传；右侧工作台打开后按 `headSeq` 经 `board_read` 增量拉取帖子）。主控与成员通过会话标签 `swarm-coordinator`、`swarm-worker`、`swarm-coordinator-archived`、`swarm-worker-archived` 标识。
 - **防掉棒与重启恢复**：
   - 成员回合失败或被主动中止后均撤防待投递唤醒（不自动用原模型续跑，保留未读帖子游标）；失败回合将脱敏错误与暂停唤醒提示写为 `blocker` 报给主控等待切模或新 `brief` 介入；收到派工/交接/审阅但结束回合未发帖的成员，最多自动补发 `1` 次恢复提醒（同样走 CAS 重试），仍无回应则记录受阻；全组空闲却未交付时由静默守卫生成 `stall` 诊断已知线索。
   - 启动对账在 `reconcileAfter: ['builtin:workflow', 'builtin:worktree']` 之后执行，优先核对会话标签、释放已删除成员孤儿工作树 hold 并清理孤儿工作树，再补送需要恢复的唤醒与汇报。
