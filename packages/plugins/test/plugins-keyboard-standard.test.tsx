@@ -1,13 +1,5 @@
 /**
- * Unified keyboard standard & accessibility tests across built-in plugins:
- * - `builtin:terminal`: PTY vs host chord pass-throughs (`F6`, macOS `Cmd+*`, `Alt+*`), IME guard,
- *   roving sidebar `...` reachability, `<Activity mode="hidden">` listener gating, keyboard macro reorder,
- *   `PresetManagerDrawer` focus/submit/layered Esc, and screen-scoped `ctx.ui.command` declarations;
- * - `builtin:notes`: roving sidebar tree + `...` menu reachability + `Mod+Enter` pin, `usePluginCommand`
- *   screen-scoped `N`/`E`/`A` migration, `<Activity mode="hidden">` gating on `NoteLinkCompleter` &
- *   `SelectionAskBar`, `VaultManagerDrawer` layered Esc & IME guards, `NoteStreamView` arrow nav;
- * - `builtin:changes`: roving file list + modifier preservation + narrow-mode Esc back to files;
- * - Parity across `acp`, `tiers`, `port-forward`, `workflow`, `mermaid`, `json-render`, `plan`, `memory`.
+ * Unified keyboard standard & accessibility tests across built-in plugins.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -15,11 +7,12 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, test } from 'vitest'
-import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import { ensureHappyDom, resetHappyDom, setNativeControlValue } from '@helmx/test-kit/dom'
 import {
   DropdownMenu,
   DropdownMenuContent,
   ScreenHostContext,
+  SelectionAskBar,
   UiLocaleProvider,
   UiScope,
   UiStateProvider,
@@ -35,10 +28,7 @@ import {
   ScreenParamsContext,
   type PluginClientHostPort,
 } from '@helmx/plugin-client'
-import type {
-  NodeInfo,
-  PluginClientContext as PluginClientContextType,
-} from '@helmx/protocol/browser'
+import type { NodeInfo, PluginClientContext as PluginClientContextType } from '@helmx/protocol/browser'
 import { createFakeXtermAddonConstructors, registerTerminalCssStub } from './helpers/terminal-test-harness.js'
 
 ensureHappyDom()
@@ -52,7 +42,6 @@ const { TextSelectionOverlay, ViewportSearchPill } = await import('../src/termin
 const { TerminalWorkspaceScreen } = await import('../src/terminal/client/screen.tsx')
 const { NotesSidebar } = await import('../src/notes/client/NotesSidebar.tsx')
 const { NoteLinkCompleter } = await import('../src/notes/client/NoteLinkCompleter.tsx')
-const { SelectionAskBar } = await import('@helmx/ui')
 const { VaultManagerDrawer } = await import('../src/notes/client/VaultManagerDrawer.tsx')
 const { NoteStreamView } = await import('../src/notes/client/NoteStreamView.tsx')
 const { ChangesInspectorStage } = await import('../src/changes/client/ChangesInspectorStage.tsx')
@@ -71,138 +60,77 @@ const { createTerminalPlugin } = await import('../src/terminal.js')
 const { createNotesPlugin } = await import('../src/notes.js')
 
 const mountedRoots: Array<{ root: Root; host: HTMLElement }> = []
+const EMPTY: readonly never[] = []
+const EMPTY_PLUGINS = { plugins: [], screens: [] }
+const EMPTY_MODELS = { models: [] }
+const noop = () => {}
+const unsub = () => noop
 
 afterEach(() => {
   while (mountedRoots.length > 0) {
     const entry = mountedRoots.pop()!
-    act(() => {
-      entry.root.unmount()
-    })
+    act(() => { entry.root.unmount() })
     entry.host.remove()
   }
   resetHappyDom()
 })
 
-interface HarnessOptions {
-  pluginId: string
-  locale?: HelmxLocale
-  screenActive?: boolean
-  docs?: Record<string, unknown>
-  sessionDocs?: Record<string, unknown>
-  onAction?: (actionId: string, input: unknown) => unknown | Promise<unknown>
-}
-
-const EMPTY_CONVERSATIONS: readonly never[] = []
-const EMPTY_PLUGINS_SNAPSHOT = { plugins: [], screens: [] }
-const EMPTY_MODELS = { models: [] }
-const EMPTY_PROFILES: readonly never[] = []
-const EMPTY_PENDING_ASKS: readonly never[] = []
-const EMPTY_SLOT_ITEMS: readonly never[] = []
-
-function mountWithHarness(node: React.ReactNode, options: HarnessOptions) {
+function mountWithHarness(
+  node: React.ReactNode,
+  options: {
+    pluginId: string
+    locale?: HelmxLocale
+    screenActive?: boolean
+    docs?: Record<string, unknown>
+    sessionDocs?: Record<string, unknown>
+    onAction?: (actionId: string, input: unknown) => unknown | Promise<unknown>
+  },
+) {
   const locale = options.locale ?? 'en'
   const docs = new Map<string, unknown>(Object.entries(options.docs ?? {}))
   const sessionDocs = new Map<string, unknown>(Object.entries(options.sessionDocs ?? {}))
   const actionCalls: Array<{ actionId: string; input: unknown }> = []
-  const nodes: NodeInfo[] = [
-    { id: 'local', kind: 'local', online: true, hostname: 'localhost', platform: 'linux' },
-  ]
-  const sessionDocStateCache = new Map<string, { hasValue: boolean; value: unknown; deleted: boolean; connected: boolean }>()
+  const nodes: NodeInfo[] = [{ id: 'local', kind: 'local', online: true, hostname: 'localhost', platform: 'linux' }]
+  const sdCache = new Map<string, { hasValue: boolean; value: unknown; deleted: boolean; connected: boolean }>()
 
   const callAction = async (actionId: string, input?: unknown): Promise<unknown> => {
     actionCalls.push({ actionId, input })
-    if (options.onAction) return options.onAction(actionId, input)
-    return { ok: true }
+    return options.onAction ? options.onAction(actionId, input) : { ok: true }
   }
-
+  const translate = (text: Parameters<typeof resolveLocalizedText>[0]) => resolveLocalizedText(text, locale)
   const ctx: PluginClientContextType = {
-    pluginId: options.pluginId,
-    callAction,
-    fetchRoute: async () => new Response('{}', { status: 200 }),
-    submitInput: async () => {},
-    openScreen: () => {},
-    closeScreen: () => {},
-    openSplitScreen: () => {},
-    openAgentStandby: () => {},
-    openConversationDrawer: () => {},
-    openArtifact: () => {},
-    openWorkbench: () => {},
-    closeWorkbench: () => {},
-    notify: () => {},
-    getPluginDoc: async (docName) => docs.get(`${options.pluginId}/${docName}`),
-    getPluginSessionDoc: async (docName) => sessionDocs.get(`${options.pluginId}/${docName}`),
-    theme: 'light',
-    locale,
-    translate: (text) => resolveLocalizedText(text, locale),
+    pluginId: options.pluginId, callAction, fetchRoute: async () => new Response('{}', { status: 200 }),
+    submitInput: async () => {}, openScreen: noop, closeScreen: noop, openSplitScreen: noop,
+    openAgentStandby: noop, openConversationDrawer: noop, openArtifact: noop, openWorkbench: noop,
+    closeWorkbench: noop, notify: noop, theme: 'light', locale, translate,
+    getPluginDoc: async (n) => docs.get(`${options.pluginId}/${n}`),
+    getPluginSessionDoc: async (n) => sessionDocs.get(`${options.pluginId}/${n}`),
   }
-
   const hostPort = {
-    getAuthenticated: () => true,
-    subscribeAuthenticated: () => () => {},
-    getTheme: () => 'light' as const,
-    getLocale: () => locale,
-    getTranslate: () => ctx.translate,
-    subscribePrefs: () => () => {},
-    getLoadError: () => undefined,
-    subscribeLoadError: () => () => {},
-    getConversations: () => EMPTY_CONVERSATIONS,
-    subscribeConversations: () => () => {},
-    getConversationSummary: () => undefined,
-    subscribeConversationSummary: () => () => {},
-    getConversationDetail: () => undefined,
-    subscribeConversationDetail: () => () => {},
-    getConversationLive: () => undefined,
-    subscribeConversationLive: () => () => {},
-    getConversationPendingAsks: () => EMPTY_PENDING_ASKS,
-    subscribeConversationPendingAsks: () => () => {},
-    loadConversationDetail: () => undefined,
-    getPluginsSnapshot: () => EMPTY_PLUGINS_SNAPSHOT,
-    subscribePlugins: () => () => {},
-    getModels: () => EMPTY_MODELS,
-    subscribeModels: () => () => {},
-    getNodes: () => nodes,
-    subscribeNodes: () => () => {},
-    getProfiles: () => EMPTY_PROFILES,
-    subscribeProfiles: () => () => {},
-    getPluginConfig: () => undefined,
-    subscribePluginConfig: () => () => {},
-    getSharedNowMs: () => 0,
-    subscribeSharedClock: () => () => {},
-    getPluginDocValue: (docKey: string) => docs.get(docKey),
-    hasPluginDoc: (docKey: string) => docs.has(docKey),
-    subscribePluginDoc: () => () => {},
-    ensurePluginDoc: async (pid: string, name: string) => docs.get(`${pid}/${name}`),
-    getPluginSessionDoc: async (pid: string, _convId: number, name: string) => sessionDocs.get(`${pid}/${name}`),
-    subscribeSessionDoc: () => () => {},
-    getSessionDocState: (target: { pluginId: string; conversationId: number; docName: string }) => {
-      const key = `${target.pluginId}/${target.docName}`
-      let cached = sessionDocStateCache.get(key)
-      if (!cached) {
-        cached = { hasValue: sessionDocs.has(key), value: sessionDocs.get(key), deleted: false, connected: true }
-        sessionDocStateCache.set(key, cached)
-      }
-      return cached
+    getAuthenticated: () => true, subscribeAuthenticated: unsub, getTheme: () => 'light' as const,
+    getLocale: () => locale, getTranslate: () => translate, subscribePrefs: unsub, getLoadError: () => undefined,
+    subscribeLoadError: unsub, getConversations: () => EMPTY, subscribeConversations: unsub,
+    getConversationSummary: () => undefined, subscribeConversationSummary: unsub, getConversationDetail: () => undefined,
+    subscribeConversationDetail: unsub, getConversationLive: () => undefined, subscribeConversationLive: unsub,
+    getConversationPendingAsks: () => EMPTY, subscribeConversationPendingAsks: unsub, loadConversationDetail: () => undefined,
+    getPluginsSnapshot: () => EMPTY_PLUGINS, subscribePlugins: unsub, getModels: () => EMPTY_MODELS, subscribeModels: unsub,
+    getNodes: () => nodes, subscribeNodes: unsub, getProfiles: () => EMPTY, subscribeProfiles: unsub,
+    getPluginConfig: () => undefined, subscribePluginConfig: unsub, getSharedNowMs: () => 0, subscribeSharedClock: unsub,
+    getPluginDocValue: (k: string) => docs.get(k), hasPluginDoc: (k: string) => docs.has(k), subscribePluginDoc: unsub,
+    ensurePluginDoc: async (pid: string, n: string) => docs.get(`${pid}/${n}`),
+    getPluginSessionDoc: async (pid: string, _id: number, n: string) => sessionDocs.get(`${pid}/${n}`),
+    subscribeSessionDoc: unsub,
+    getSessionDocState: (t: { pluginId: string; conversationId: number; docName: string }) => {
+      const k = `${t.pluginId}/${t.docName}`
+      let c = sdCache.get(k)
+      if (!c) sdCache.set(k, (c = { hasValue: sessionDocs.has(k), value: sessionDocs.get(k), deleted: false, connected: true }))
+      return c
     },
-    invokePluginAction: (_pid: string, actionId: string, input: unknown) => callAction(actionId, input),
-    submitConversationInput: async () => {},
-    openTarget: () => {},
-    closeTarget: () => {},
-    openAgentStandby: () => {},
-    openConversationDrawer: () => {},
-    openArtifactPreview: () => {},
-    setWorkbenchOpen: () => {},
-    setWorkbenchTab: () => {},
-    notify: () => {},
-    listNodeDirs: async () => ({
-      nodeId: 'local',
-      platform: 'posix',
-      home: '/tmp',
-      path: '/tmp',
-      parent: '/',
-      entries: [],
-      truncated: false,
-    }),
-    slots: { collectItems: () => EMPTY_SLOT_ITEMS, renderItem: () => null },
+    invokePluginAction: (_pid: string, id: string, input: unknown) => callAction(id, input),
+    submitConversationInput: async () => {}, openTarget: noop, closeTarget: noop, openAgentStandby: noop,
+    openConversationDrawer: noop, openArtifactPreview: noop, setWorkbenchOpen: noop, setWorkbenchTab: noop, notify: noop,
+    listNodeDirs: async () => ({ nodeId: 'local', platform: 'posix', home: '/tmp', path: '/tmp', parent: '/', entries: [], truncated: false }),
+    slots: { collectItems: () => EMPTY, renderItem: () => null },
     markdown: { view: () => null, codeBlock: () => null, render: () => null },
     artifacts: { getUrl: () => '' },
   } as unknown as PluginClientHostPort
@@ -211,299 +139,183 @@ function mountWithHarness(node: React.ReactNode, options: HarnessOptions) {
   document.body.appendChild(host)
   const root = createRoot(host)
   mountedRoots.push({ root, host })
-
   const stateStore = new UiStateStore({ local: null, session: null })
-  const wrap = (child: React.ReactNode, active: boolean): React.ReactNode => {
-    const screenHost: ScreenHostState = { hosted: true, active }
-    return (
-      <UiLocaleProvider locale={locale}>
-        <UiStateProvider store={stateStore}>
-          <UiStateScope scopeKey="test">
-            <UiScope id="test">
-              <ScreenHostContext.Provider value={screenHost}>
-                <ScreenParamsContext.Provider value={{ params: {}, setParams: () => {}, isSplit: false }}>
-                  <PluginClientHostContext.Provider value={hostPort}>
-                    <PluginClientContext.Provider value={ctx}>
-                      {child}
-                    </PluginClientContext.Provider>
-                  </PluginClientHostContext.Provider>
-                </ScreenParamsContext.Provider>
-              </ScreenHostContext.Provider>
-            </UiScope>
-          </UiStateScope>
-        </UiStateProvider>
-      </UiLocaleProvider>
-    )
-  }
-
-  act(() => {
-    root.render(wrap(node, options.screenActive ?? true))
-  })
-
+  const wrap = (child: React.ReactNode, active: boolean) => (
+    <UiLocaleProvider locale={locale}>
+      <UiStateProvider store={stateStore}>
+        <UiStateScope scopeKey="test">
+          <UiScope id="test">
+            <ScreenHostContext.Provider value={{ hosted: true, active } satisfies ScreenHostState}>
+              <ScreenParamsContext.Provider value={{ params: {}, setParams: noop, isSplit: false }}>
+                <PluginClientHostContext.Provider value={hostPort}>
+                  <PluginClientContext.Provider value={ctx}>{child}</PluginClientContext.Provider>
+                </PluginClientHostContext.Provider>
+              </ScreenParamsContext.Provider>
+            </ScreenHostContext.Provider>
+          </UiScope>
+        </UiStateScope>
+      </UiStateProvider>
+    </UiLocaleProvider>
+  )
+  act(() => { root.render(wrap(node, options.screenActive ?? true)) })
   return {
-    host,
-    actionCalls,
+    host, actionCalls,
     unmount: () => {
-      act(() => {
-        root.unmount()
-      })
+      act(() => { root.unmount() })
       host.remove()
       const idx = mountedRoots.findIndex((r) => r.root === root)
       if (idx >= 0) mountedRoots.splice(idx, 1)
     },
-    rerender: (nextNode: React.ReactNode, nextActive?: boolean) => {
-      act(() => {
-        root.render(wrap(nextNode, nextActive ?? options.screenActive ?? true))
-      })
+    rerender: (next: React.ReactNode, nextActive?: boolean) => {
+      act(() => { root.render(wrap(next, nextActive ?? options.screenActive ?? true)) })
     },
   }
 }
 
 function dispatchKey(target: EventTarget, init: KeyboardEventInit & { keyCode?: number }): KeyboardEvent {
   const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
-  if (init.keyCode !== undefined) {
-    Object.defineProperty(ev, 'keyCode', { value: init.keyCode })
-  }
-  act(() => {
-    target.dispatchEvent(ev)
-  })
+  if (init.keyCode !== undefined) Object.defineProperty(ev, 'keyCode', { value: init.keyCode })
+  act(() => { target.dispatchEvent(ev) })
   return ev
 }
 
-function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
-  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
-  act(() => {
-    setter?.call(el, value)
-    el.dispatchEvent(new Event('input', { bubbles: true }))
-  })
+const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+  act(() => { setNativeControlValue(el, value) })
 }
 
 function collectRegisteredCommands(pluginFactory: () => { definePlugin: (ctx: unknown) => void }) {
   const commands: Array<Record<string, unknown>> = []
-  const noop = () => {}
-  const fakeCtx = {
+  pluginFactory().definePlugin({
     dataDir: '/tmp/fake-plugin-data',
     doc: () => ({ get: () => ({}), set: noop, update: noop }),
     sessionDoc: () => ({ get: () => ({}), set: noop, delete: noop }),
     kv: { get: async () => undefined, set: async () => {}, delete: async () => {} },
-    action: noop,
-    tool: noop,
+    action: noop, tool: noop,
     hook: { onInput: noop, onBeforeTurn: noop, onAgentSpawn: noop, onTurnSettled: noop },
-    channel: noop,
-    route: noop,
-    provide: noop,
-    service: noop,
-    managedSkill: noop,
-    configSchema: noop,
-    getConfig: () => ({}),
-    on: noop,
+    channel: noop, route: noop, provide: noop, service: noop, managedSkill: noop,
+    configSchema: noop, getConfig: () => ({}), on: noop,
     ui: {
-      sidebarItem: noop,
-      screen: noop,
-      workbenchPanel: noop,
-      slot: noop,
-      settingsPanel: noop,
-      composerCompleter: noop,
-      toolView: noop,
-      timelineRenderer: noop,
-      markdownCodeBlock: noop,
+      sidebarItem: noop, screen: noop, workbenchPanel: noop, slot: noop, settingsPanel: noop,
+      composerCompleter: noop, toolView: noop, timelineRenderer: noop, markdownCodeBlock: noop,
       command: (spec: Record<string, unknown>) => commands.push(spec),
     },
-    host: {
-      redact: (s: string) => s,
-      scopedFs: () => ({}),
-      nodeIpc: {},
-      profiles: {},
-      conversations: {},
-    },
-  }
-  pluginFactory().definePlugin(fakeCtx)
+    host: { redact: (s: string) => s, scopedFs: () => ({}), nodeIpc: {}, profiles: {}, conversations: {} },
+  })
   return commands
 }
 
 describe('builtin:terminal keyboard standard', () => {
-  test('createTerminalKeyEventHandler guards IME, passes through F6 / macOS Cmd+* / Alt+* host chords, and preserves POSIX Ctrl on Linux/Windows', () => {
-    const fakeTerm = { hasSelection: () => false, getSelection: () => '', clearSelection: () => {} } as never
-    const macHandler = createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: true })
-    const linuxHandler = createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: false })
+  test('createTerminalKeyEventHandler guards IME, passes through F6/Cmd/Alt host chords, and preserves POSIX Ctrl', () => {
+    const fakeTerm = { hasSelection: () => false, getSelection: () => '', clearSelection: noop } as never
+    const mac = createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: true })
+    const linux = createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: false })
 
-    // IME composing always returns true so xterm/IME handles it
-    assert.equal(macHandler(new KeyboardEvent('keydown', { key: 'F6', isComposing: true })), true)
-    assert.equal(linuxHandler(new KeyboardEvent('keydown', { key: 'w', altKey: true, isComposing: true })), true)
+    assert.equal(mac(new KeyboardEvent('keydown', { key: 'F6', isComposing: true })), true)
+    assert.equal(linux(new KeyboardEvent('keydown', { key: 'w', altKey: true, isComposing: true })), true)
 
-    // F6 / Shift+F6 universal focus escape hatch on all platforms
-    assert.equal(macHandler(new KeyboardEvent('keydown', { key: 'F6', code: 'F6' })), false)
-    assert.equal(macHandler(new KeyboardEvent('keydown', { key: 'F6', code: 'F6', shiftKey: true })), false)
-    assert.equal(linuxHandler(new KeyboardEvent('keydown', { key: 'F6', code: 'F6' })), false)
-    assert.equal(linuxHandler(new KeyboardEvent('keydown', { key: 'F6', code: 'F6', shiftKey: true })), false)
-
-    // macOS Cmd+K/B/J/I///G and Cmd+Shift+O pass through to host, while Ctrl+* stays in PTY
-    for (const [key, code] of [
-      ['k', 'KeyK'],
-      ['b', 'KeyB'],
-      ['j', 'KeyJ'],
-      ['i', 'KeyI'],
-      ['/', 'Slash'],
-      ['g', 'KeyG'],
-    ] as const) {
-      assert.equal(macHandler(new KeyboardEvent('keydown', { key, code, metaKey: true })), false, `macOS Cmd+${key}`)
-      assert.equal(macHandler(new KeyboardEvent('keydown', { key, code, ctrlKey: true })), true, `macOS Ctrl+${key} -> PTY`)
-      assert.equal(linuxHandler(new KeyboardEvent('keydown', { key, code, ctrlKey: true })), true, `Linux Ctrl+${key} -> PTY`)
+    for (const shiftKey of [false, true]) {
+      assert.equal(mac(new KeyboardEvent('keydown', { key: 'F6', code: 'F6', shiftKey })), false)
+      assert.equal(linux(new KeyboardEvent('keydown', { key: 'F6', code: 'F6', shiftKey })), false)
     }
-    assert.equal(macHandler(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', metaKey: true, shiftKey: true })), false)
-    assert.equal(macHandler(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true })), true)
 
-    // Cross-platform non-PTY host navigation chords pass through
+    for (const [key, code] of [['k', 'KeyK'], ['b', 'KeyB'], ['j', 'KeyJ'], ['i', 'KeyI'], ['/', 'Slash'], ['g', 'KeyG']] as const) {
+      assert.equal(mac(new KeyboardEvent('keydown', { key, code, metaKey: true })), false)
+      assert.equal(mac(new KeyboardEvent('keydown', { key, code, ctrlKey: true })), true)
+      assert.equal(linux(new KeyboardEvent('keydown', { key, code, ctrlKey: true })), true)
+    }
+    assert.equal(mac(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', metaKey: true, shiftKey: true })), false)
+    assert.equal(mac(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true })), true)
+
     for (const evInit of [
-      { key: 'w', code: 'KeyW', altKey: true },
-      { key: 'ArrowUp', code: 'ArrowUp', altKey: true },
-      { key: 'ArrowDown', code: 'ArrowDown', altKey: true },
-      { key: '[', code: 'BracketLeft', altKey: true },
-      { key: ']', code: 'BracketRight', altKey: true },
-      { key: 't', code: 'KeyT', altKey: true, shiftKey: true },
-      { key: 'a', code: 'KeyA', altKey: true, shiftKey: true },
-      { key: 'Å', code: 'KeyA', altKey: true, shiftKey: true },
+      { key: 'w', code: 'KeyW', altKey: true }, { key: 'ArrowUp', code: 'ArrowUp', altKey: true },
+      { key: 'ArrowDown', code: 'ArrowDown', altKey: true }, { key: '[', code: 'BracketLeft', altKey: true },
+      { key: ']', code: 'BracketRight', altKey: true }, { key: 't', code: 'KeyT', altKey: true, shiftKey: true },
+      { key: 'a', code: 'KeyA', altKey: true, shiftKey: true }, { key: 'Å', code: 'KeyA', altKey: true, shiftKey: true },
       { key: 'f', code: 'KeyF', altKey: true, shiftKey: true },
     ]) {
-      assert.equal(macHandler(new KeyboardEvent('keydown', evInit)), false)
-      assert.equal(linuxHandler(new KeyboardEvent('keydown', evInit)), false)
+      assert.equal(mac(new KeyboardEvent('keydown', evInit)), false)
+      assert.equal(linux(new KeyboardEvent('keydown', evInit)), false)
     }
-    assert.equal(linuxHandler(new KeyboardEvent('keydown', { key: 't', code: 'KeyT', ctrlKey: true, altKey: true })), false)
-    assert.equal(linuxHandler(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true, shiftKey: true })), false)
-    // Never steal raw Ctrl+W / Ctrl+T / Ctrl+A on Linux/Windows
-    assert.equal(linuxHandler(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', ctrlKey: true })), true)
-    assert.equal(linuxHandler(new KeyboardEvent('keydown', { key: 't', code: 'KeyT', ctrlKey: true })), true)
-    assert.equal(linuxHandler(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true })), true)
+    assert.equal(linux(new KeyboardEvent('keydown', { key: 't', code: 'KeyT', ctrlKey: true, altKey: true })), false)
+    assert.equal(linux(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true, shiftKey: true })), false)
+    for (const [key, code] of [['w', 'KeyW'], ['t', 'KeyT'], ['a', 'KeyA']] as const) {
+      assert.equal(linux(new KeyboardEvent('keydown', { key, code, ctrlKey: true })), true)
+    }
   })
 
-  test('TerminalWorkspaceScreen sidebar reaches ... menu via ArrowRight/ArrowLeft and terminal plugin registers screen-scoped commands', () => {
+  test('Terminal commands, sidebar ArrowRight/Left, hidden/IME gating, MacroListView reorder, and PresetManagerDrawer', async () => {
     const commands = collectRegisteredCommands(createTerminalPlugin)
-    const scopedIds = ['search-terminal', 'toggle-sendbox', 'open-macros', 'clear-terminal']
-    for (const id of scopedIds) {
+    for (const id of ['search-terminal', 'toggle-sendbox', 'open-macros', 'clear-terminal']) {
       const cmd = commands.find((c) => c['id'] === id)
-      assert.ok(cmd !== undefined, `terminal command ${id} must be registered`)
+      assert.ok(cmd !== undefined)
       assert.deepEqual(cmd['screenIds'], ['workspace'])
       assert.equal(cmd['target'], `command:${id}`)
     }
 
-    const sessionsDoc = {
-      items: [
-        {
-          id: 't1',
-          nodeId: 'local',
-          cwd: '/tmp/a',
-          presetId: 'shell',
-          title: 'Shell One',
-          processState: 'running',
-          agentSignal: { kind: 'idle' },
-          unreadAttention: false,
-          generation: 1,
-          createdAt: 1,
-          updatedAt: 1,
-        },
-      ],
-    }
+    const fakeTerminal = {
+      id: 't1', nodeId: 'local', cwd: '/tmp/a', presetId: 'shell', title: 'Shell One',
+      processState: 'running', agentSignal: { kind: 'idle' }, unreadAttention: false, generation: 1, createdAt: 1, updatedAt: 1,
+    } as never
+
     const { host } = mountWithHarness(
       <TerminalWorkspaceScreen inlineDrawer xtermCtors={createFakeXtermAddonConstructors().ctors} />,
       {
-      pluginId: 'builtin:terminal',
-      docs: {
-        'builtin:terminal/sessions': sessionsDoc,
-        'builtin:terminal/presets': { items: [{ id: 'shell', name: 'Shell', builtin: true }] },
-        'builtin:terminal/summary': { attentionCount: 0, attentionTone: 'neutral', hasWorking: false, terminals: [] },
+        pluginId: 'builtin:terminal',
+        docs: {
+          'builtin:terminal/sessions': { items: [fakeTerminal] },
+          'builtin:terminal/presets': { items: [{ id: 'shell', name: 'Shell', builtin: true }] },
+          'builtin:terminal/summary': { attentionCount: 0, attentionTone: 'neutral', hasWorking: false, terminals: [] },
+        },
       },
-    })
-
-    // Sidebar is rendered inside popover trigger when sidebarHosted=false; verify sidebar row navigation directly when opened
+    )
     const menuBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-sidebar-actions-t1"]')
     if (menuBtn) {
       const mainBtn = menuBtn.closest('.helmx-working-set-row')?.querySelector<HTMLButtonElement>('.helmx-working-set-row-open')
       assert.ok(mainBtn !== null && mainBtn !== undefined)
       act(() => { mainBtn.focus() })
       dispatchKey(mainBtn, { key: 'ArrowRight' })
-      assert.ok(document.activeElement === menuBtn, 'ArrowRight moves focus from row trigger to ... action button')
+      assert.ok(document.activeElement === menuBtn)
       dispatchKey(menuBtn, { key: 'ArrowLeft' })
-      assert.ok(document.activeElement === mainBtn, 'ArrowLeft returns focus to row trigger')
+      assert.ok(document.activeElement === mainBtn)
     }
-  })
 
-  test('TextSelectionOverlay, ViewportSearchPill, and TerminalShortcutsDrawer gate hidden/IME events', () => {
+    // TextSelectionOverlay / ViewportSearchPill / TerminalShortcutsDrawer
     let closeCalls = 0
-    const fakeTerminal = {
-      id: 't1',
-      nodeId: 'local',
-      cwd: '/tmp',
-      presetId: 'shell',
-      title: 'Shell',
-      processState: 'running',
-      agentSignal: { kind: 'idle' },
-      unreadAttention: false,
-      generation: 1,
-      createdAt: 1,
-      updatedAt: 1,
-    } as never
-
-    const mounted = mountWithHarness(
-      <TextSelectionOverlay text="hello" terminal={fakeTerminal} onClose={() => { closeCalls += 1 }} onAskHelmx={() => {}} />,
+    const selMount = mountWithHarness(
+      <TextSelectionOverlay text="hello" terminal={fakeTerminal} onClose={() => { closeCalls += 1 }} onAskHelmx={noop} />,
       { pluginId: 'builtin:terminal', screenActive: false },
     )
     dispatchKey(window, { key: 'Escape' })
-    assert.equal(closeCalls, 0, 'Hidden screen must not close TextSelectionOverlay on global Escape')
-
-    mounted.rerender(
-      <TextSelectionOverlay text="hello" terminal={fakeTerminal} onClose={() => { closeCalls += 1 }} onAskHelmx={() => {}} />,
-      true,
-    )
+    assert.equal(closeCalls, 0)
+    selMount.rerender(<TextSelectionOverlay text="hello" terminal={fakeTerminal} onClose={() => { closeCalls += 1 }} onAskHelmx={noop} />, true)
     dispatchKey(window, { key: 'Escape', isComposing: true })
-    assert.equal(closeCalls, 0, 'IME composing Escape must not close TextSelectionOverlay')
+    assert.equal(closeCalls, 0)
     dispatchKey(window, { key: 'Escape' })
-    assert.equal(closeCalls, 1, 'Visible active TextSelectionOverlay closes on Escape')
+    assert.equal(closeCalls, 1)
 
-    // ViewportSearchPill IME Enter guard
     let searchCount = 0
-    const searchRef = React.createRef<HTMLInputElement>()
     const searchMount = mountWithHarness(
       <ViewportSearchPill
-        inputRef={searchRef}
-        query="err"
-        countLabel="1/2"
-        caseSensitive={false}
-        regex={false}
-        regexError={false}
-        match={{ resultIndex: 0, resultCount: 2 }}
-        onQueryChange={() => {}}
-        onToggleCase={() => {}}
-        onToggleRegex={() => {}}
-        onSearch={() => { searchCount += 1 }}
-        onClose={() => {}}
+        inputRef={React.createRef<HTMLInputElement>()} query="err" countLabel="1/2"
+        caseSensitive={false} regex={false} regexError={false} match={{ resultIndex: 0, resultCount: 2 }}
+        onQueryChange={noop} onToggleCase={noop} onToggleRegex={noop} onSearch={() => { searchCount += 1 }} onClose={noop}
       />,
       { pluginId: 'builtin:terminal' },
     )
-    const input = searchMount.host.querySelector<HTMLInputElement>('input')!
-    dispatchKey(input, { key: 'Enter', isComposing: true })
-    assert.equal(searchCount, 0, 'IME composing Enter must not advance search')
-    dispatchKey(input, { key: 'Enter' })
+    const sInput = searchMount.host.querySelector<HTMLInputElement>('input')!
+    dispatchKey(sInput, { key: 'Enter', isComposing: true })
+    assert.equal(searchCount, 0)
+    dispatchKey(sInput, { key: 'Enter' })
     assert.equal(searchCount, 1)
 
-    // TerminalShortcutsDrawer capture recorder gated when screenActive=false
     const drawerMount = mountWithHarness(
-      <TerminalShortcutsDrawer
-        open
-        inline
-        initialTab="macros"
-        initialMode="create"
-        onClose={() => {}}
-        preferencesOverride={{ keybindings: [], mobileToolbarIds: [] }}
-      />,
+      <TerminalShortcutsDrawer open inline initialTab="macros" initialMode="create" onClose={noop} preferencesOverride={{ keybindings: [], mobileToolbarIds: [] }} />,
       { pluginId: 'builtin:terminal', screenActive: false },
     )
-    const ev = dispatchKey(window, { key: 'Enter' })
-    assert.equal(ev.defaultPrevented, false, 'Hidden TerminalShortcutsDrawer must not capture global keys')
+    assert.equal(dispatchKey(window, { key: 'Enter' }).defaultPrevented, false)
     assert.ok(drawerMount.host.textContent !== null)
-  })
 
-  test('MacroListView supports keyboard reordering and PresetManagerDrawer supports layered Esc + Mod+Enter', async () => {
+    // MacroListView reorder & PresetManagerDrawer Mod+Enter / layered Esc
     const reorders: Array<[number, number]> = []
     const bindings = [
       { id: 'm1', label: 'First', steps: [{ kind: 'text' as const, value: 'ls' }] },
@@ -511,631 +323,359 @@ describe('builtin:terminal keyboard standard', () => {
     ]
     const listMount = mountWithHarness(
       <MacroListView
-        bindings={bindings}
-        filteredList={bindings.map((kb, i) => ({ kb, originalIndex: i }))}
-        listSearch=""
-        onListSearchChange={() => {}}
-        mobileBarSet={new Set()}
-        saving={false}
-        onCreate={() => {}}
-        onEdit={() => {}}
-        onDelete={() => {}}
-        onReorder={(from, to) => reorders.push([from, to])}
+        bindings={bindings} filteredList={bindings.map((kb, i) => ({ kb, originalIndex: i }))}
+        listSearch="" onListSearchChange={noop} mobileBarSet={new Set()} saving={false}
+        onCreate={noop} onEdit={noop} onDelete={noop} onReorder={(from, to) => reorders.push([from, to])}
       />,
       { pluginId: 'builtin:terminal' },
     )
-    const moveDownBtn = listMount.host.querySelector<HTMLButtonElement>('[data-testid="terminal-kb-move-down-m1"]')
-    assert.ok(moveDownBtn !== null, 'Move down keyboard button must exist')
+    const moveDownBtn = listMount.host.querySelector<HTMLButtonElement>('[data-testid="terminal-kb-move-down-m1"]')!
     act(() => { moveDownBtn.click() })
-    assert.deepEqual(reorders, [[0, 1]])
-
-    const handle = listMount.host.querySelector<HTMLButtonElement>('[data-macro-handle-id="m2"]')!
-    dispatchKey(handle, { key: 'ArrowUp', altKey: true, shiftKey: true })
+    dispatchKey(listMount.host.querySelector<HTMLButtonElement>('[data-macro-handle-id="m2"]')!, { key: 'ArrowUp', altKey: true, shiftKey: true })
     assert.deepEqual(reorders, [[0, 1], [1, 0]])
 
-    // PresetManagerDrawer: layered Esc returns to list; Mod+Enter submits save
     let closed = 0
     const presetMount = mountWithHarness(
-      <PresetManagerDrawer
-        open
-        inline
-        presets={[{ id: 'custom-1', name: 'Custom CLI', builtin: false }]}
-        onClose={() => { closed += 1 }}
-      />,
+      <PresetManagerDrawer open inline presets={[{ id: 'custom-1', name: 'Custom CLI', builtin: false }]} onClose={() => { closed += 1 }} />,
       { pluginId: 'builtin:terminal' },
     )
-    const presetRow = presetMount.host.querySelector<HTMLButtonElement>('.helmx-list-row-trigger')!
-    act(() => { presetRow.click() })
-    const nameInput = Array.from(presetMount.host.querySelectorAll<HTMLInputElement>('input')).find(
-      (i) => i.value === 'Custom CLI',
-    )
-    assert.ok(nameInput !== undefined, 'Preset editor must open')
+    act(() => { presetMount.host.querySelector<HTMLButtonElement>('.helmx-list-row-trigger')!.click() })
+    const nameInput = [...presetMount.host.querySelectorAll<HTMLInputElement>('input')].find((i) => i.value === 'Custom CLI')!
     dispatchKey(nameInput, { key: 'Enter', ctrlKey: true })
-    await act(async () => {
-      await Promise.resolve()
-    })
-    assert.ok(
-      presetMount.actionCalls.some((c) => c.actionId === 'preset_save'),
-      'Mod+Enter must submit PresetManagerDrawer save',
-    )
-
-    // Re-open edit and press Escape -> returns to list without closing drawer
-    const presetRowAgain = presetMount.host.querySelector<HTMLButtonElement>('.helmx-list-row-trigger')
-    if (presetRowAgain) {
-      act(() => { presetRowAgain.click() })
+    await act(async () => { await Promise.resolve() })
+    assert.ok(presetMount.actionCalls.some((c) => c.actionId === 'preset_save'))
+    const rowAgain = presetMount.host.querySelector<HTMLButtonElement>('.helmx-list-row-trigger')
+    if (rowAgain) {
+      act(() => { rowAgain.click() })
       dispatchKey(document, { key: 'Escape' })
-      assert.equal(closed, 0, 'Escape while editing preset must return to list instead of closing drawer')
+      assert.equal(closed, 0)
     }
   })
 })
 
 describe('builtin:notes keyboard standard', () => {
-  test('notes.ts declares screen-scoped N/E/A/H commands while keeping create-note global', () => {
+  test('commands, NotesSidebar roving/split/pin, hidden completer/selection, VaultManagerDrawer Esc/IME, and NoteStreamView roving', () => {
     const commands = collectRegisteredCommands(createNotesPlugin)
-    const globalCreate = commands.find((c) => c['id'] === 'create-note')
-    assert.ok(globalCreate !== undefined)
-    assert.equal(globalCreate['screenIds'], undefined)
-
-    for (const [id, shortcut] of [
-      ['new-note', 'N'],
-      ['edit-note', 'E'],
-      ['ask-ai-note', 'A'],
-      ['note-history', 'H'],
-    ] as const) {
-      const cmd = commands.find((c) => c['id'] === id)
-      assert.ok(cmd !== undefined, `notes command ${id} must exist`)
-      assert.equal(cmd['shortcut'], shortcut)
-      assert.deepEqual(cmd['screenIds'], ['library'])
-      assert.equal(cmd['target'], `command:${id}`)
+    assert.equal(commands.find((c) => c['id'] === 'create-note')?.['screenIds'], undefined)
+    for (const [id, shortcut] of [['new-note', 'N'], ['edit-note', 'E'], ['ask-ai-note', 'A'], ['note-history', 'H']] as const) {
+      const cmd = commands.find((c) => c['id'] === id)!
+      assert.deepEqual({ shortcut: cmd['shortcut'], screenIds: cmd['screenIds'], target: cmd['target'] }, { shortcut, screenIds: ['library'], target: `command:${id}` })
     }
-  })
 
-  test('NotesSidebar chevron tabIndex=-1, ArrowRight/Left reaches ... menus, and Mod+Enter / Shift+Click opens file in right split', () => {
     const toggled: string[] = []
     const pinned: string[] = []
     const splitOpened: string[] = []
-    const tree = [
-      {
-        kind: 'dir' as const,
-        name: 'inbox',
-        path: 'inbox',
-        count: 1,
-        children: [{ kind: 'file' as const, name: 'hello.md', path: 'inbox/hello.md', title: 'Hello' }],
-      },
-    ]
-
+    const tree = [{ kind: 'dir' as const, name: 'inbox', path: 'inbox', count: 1, children: [{ kind: 'file' as const, name: 'hello.md', path: 'inbox/hello.md', title: 'Hello' }] }]
     const makeSidebar = (expanded: boolean) => (
       <NotesSidebar
-        locale="en"
-        vaults={[{ id: 'default', label: 'Default', nodeId: 'local', path: '/notes', isDefault: true, exists: true }]}
-        activeVaultId="default"
-        tree={tree}
-        totalNoteCount={1}
-        folder=""
-        selectedPath=""
-        query=""
+        locale="en" vaults={[{ id: 'default', label: 'Default', nodeId: 'local', path: '/notes', isDefault: true, exists: true }]}
+        activeVaultId="default" tree={tree} totalNoteCount={1} folder="" selectedPath="" query=""
         expandedDirs={expanded ? new Set(['inbox']) : new Set()}
-        onSelectVault={() => {}}
-        onOpenLinkFolder={() => {}}
-        onOpenManageVaults={() => {}}
-        onQueryChange={() => {}}
-        onSelectAllNotes={() => {}}
-        onToggleDir={(p) => toggled.push(p)}
-        onSelectFolder={() => {}}
-        onSelectNote={() => {}}
-        onOpenNotePinned={(p) => pinned.push(p)}
-        onOpenNoteSplit={(p) => splitOpened.push(p)}
-        onResetFilters={() => {}}
-        onRequestRenameFolder={() => {}}
-        onRequestRenameNote={() => {}}
+        onSelectVault={noop} onOpenLinkFolder={noop} onOpenManageVaults={noop} onQueryChange={noop}
+        onSelectAllNotes={noop} onToggleDir={(p) => toggled.push(p)} onSelectFolder={noop} onSelectNote={noop}
+        onOpenNotePinned={(p) => pinned.push(p)} onOpenNoteSplit={(p) => splitOpened.push(p)}
+        onResetFilters={noop} onRequestRenameFolder={noop} onRequestRenameNote={noop}
       />
     )
-
-    const mounted = mountWithHarness(makeSidebar(false), { pluginId: 'builtin:notes' })
-    const chevron = mounted.host.querySelector<HTMLButtonElement>('.notes-tree-chevron')!
-    assert.equal(chevron.tabIndex, -1, 'Folder chevron must stay out of Tab order')
-
-    const dirBtn = mounted.host.querySelector<HTMLButtonElement>('.notes-tree-dir-btn')!
+    const sb = mountWithHarness(makeSidebar(false), { pluginId: 'builtin:notes' })
+    assert.equal(sb.host.querySelector<HTMLButtonElement>('.notes-tree-chevron')!.tabIndex, -1)
+    const dirBtn = sb.host.querySelector<HTMLButtonElement>('.notes-tree-dir-btn')!
     act(() => { dirBtn.focus() })
-    // Collapsed folder: ArrowRight expands
     dispatchKey(dirBtn, { key: 'ArrowRight' })
     assert.deepEqual(toggled, ['inbox'])
 
-    // Expanded folder: ArrowRight enters folder ... menu, ArrowLeft returns, second ArrowLeft collapses
-    mounted.rerender(makeSidebar(true))
-    const expandedDirBtn = mounted.host.querySelector<HTMLButtonElement>('.notes-tree-dir-btn')!
-    const dirMoreBtn = mounted.host.querySelector<HTMLButtonElement>('.notes-tree-dir-row .notes-tree-more-btn')!
-    act(() => { expandedDirBtn.focus() })
-    dispatchKey(expandedDirBtn, { key: 'ArrowRight' })
-    assert.ok(document.activeElement === dirMoreBtn, 'ArrowRight on expanded folder focuses ... menu')
-    dispatchKey(dirMoreBtn, { key: 'ArrowLeft' })
-    assert.ok(document.activeElement === expandedDirBtn, 'ArrowLeft from ... menu returns to folder button')
-    dispatchKey(expandedDirBtn, { key: 'ArrowLeft' })
+    sb.rerender(makeSidebar(true))
+    const expDir = sb.host.querySelector<HTMLButtonElement>('.notes-tree-dir-btn')!
+    const dirMore = sb.host.querySelector<HTMLButtonElement>('.notes-tree-dir-row .notes-tree-more-btn')!
+    act(() => { expDir.focus() })
+    dispatchKey(expDir, { key: 'ArrowRight' })
+    assert.ok(document.activeElement === dirMore)
+    dispatchKey(dirMore, { key: 'ArrowLeft' })
+    assert.ok(document.activeElement === expDir)
+    dispatchKey(expDir, { key: 'ArrowLeft' })
     assert.deepEqual(toggled, ['inbox', 'inbox'])
 
-    // File row: ArrowRight enters file ... menu, ArrowLeft returns, Mod+Enter & Shift+Click split, Mod+Click pins
-    const fileBtn = mounted.host.querySelector<HTMLButtonElement>('.notes-tree-file')!
-    const fileMoreBtn = mounted.host.querySelector<HTMLButtonElement>('.notes-tree-file-row .notes-tree-more-btn')!
+    const fileBtn = sb.host.querySelector<HTMLButtonElement>('.notes-tree-file')!
+    const fileMore = sb.host.querySelector<HTMLButtonElement>('.notes-tree-file-row .notes-tree-more-btn')!
     act(() => { fileBtn.focus() })
     dispatchKey(fileBtn, { key: 'ArrowRight' })
-    assert.ok(document.activeElement === fileMoreBtn, 'ArrowRight on file row focuses ... menu')
-    dispatchKey(fileMoreBtn, { key: 'ArrowLeft' })
-    assert.ok(document.activeElement === fileBtn, 'ArrowLeft from file ... menu returns to file button')
+    assert.ok(document.activeElement === fileMore)
+    dispatchKey(fileMore, { key: 'ArrowLeft' })
+    assert.ok(document.activeElement === fileBtn)
     dispatchKey(fileBtn, { key: 'Enter', ctrlKey: true })
-    assert.deepEqual(splitOpened, ['inbox/hello.md'])
-    act(() => {
-      fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }))
-    })
+    act(() => { fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })) })
+    act(() => { fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })) })
     assert.deepEqual(splitOpened, ['inbox/hello.md', 'inbox/hello.md'])
-    act(() => {
-      fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))
-    })
     assert.deepEqual(pinned, ['inbox/hello.md'])
-  })
+    sb.unmount()
 
-  test('NoteLinkCompleter, SelectionAskBar, VaultManagerDrawer, and NoteStreamView enforce active/IME/Esc/arrow contracts', () => {
+    // Hidden NoteLinkCompleter / SelectionAskBar + VaultManagerDrawer inline rename Esc/IME
     let completerClosed = 0
-    mountWithHarness(
-      <NoteLinkCompleter
-        open
-        query="a"
-        items={[{ vault: 'default', path: 'a.md', title: 'Alpha' }]}
-        loading={false}
-        onPick={() => {}}
-        onClose={() => { completerClosed += 1 }}
-      />,
+    let selDismissed = 0
+    const hiddenMount = mountWithHarness(
+      <>
+        <NoteLinkCompleter open query="a" items={[{ vault: 'default', path: 'a.md', title: 'Alpha' }]} loading={false} onPick={noop} onClose={() => { completerClosed += 1 }} />
+        <SelectionAskBar open selectionText="important quote" locale="en" onAskSelection={noop} onDismiss={() => { selDismissed += 1 }} />
+      </>,
       { pluginId: 'builtin:notes', screenActive: false },
     )
     dispatchKey(document, { key: 'Escape' })
-    assert.equal(completerClosed, 0, 'Hidden NoteLinkCompleter must not intercept Escape')
+    assert.deepEqual([completerClosed, selDismissed], [0, 0])
+    hiddenMount.unmount()
 
-    let selectionDismissed = 0
-    mountWithHarness(
-      <SelectionAskBar
-        open
-        selectionText="important quote"
-        locale="en"
-        onAskSelection={() => {}}
-        onDismiss={() => { selectionDismissed += 1 }}
-      />,
-      { pluginId: 'builtin:notes', screenActive: false },
-    )
-    dispatchKey(document, { key: 'Escape' })
-    assert.equal(selectionDismissed, 0, 'Hidden SelectionAskBar must not intercept Escape')
-
-    // VaultManagerDrawer: inline rename Esc cancels rename instead of closing drawer
     let vaultClosed = 0
     let renameCount = 0
     const vaultMount = mountWithHarness(
       <VaultManagerDrawer
-        mode="manage"
-        locale="en"
-        inline
+        mode="manage" locale="en" inline
         vaults={[
           { id: 'default', label: 'Default', nodeId: 'local', path: '/notes', isDefault: true, exists: true },
           { id: 'work', label: 'Work', nodeId: 'local', path: '/work', isDefault: false, exists: true },
         ]}
-        activeVaultId="default"
-        onClose={() => { vaultClosed += 1 }}
-        onSwitchMode={() => {}}
-        onSelectVault={() => {}}
+        activeVaultId="default" onClose={() => { vaultClosed += 1 }} onSwitchMode={noop} onSelectVault={noop}
         onAddVault={async () => ({ id: 'x', label: 'X', nodeId: 'local', path: '/x', isDefault: false, exists: true })}
-        onRenameVault={async (_id, label) => {
-          renameCount += 1
-          return { id: 'work', label, nodeId: 'local', path: '/work', isDefault: false, exists: true }
-        }}
+        onRenameVault={async (_id, label) => { renameCount += 1; return { id: 'work', label, nodeId: 'local', path: '/work', isDefault: false, exists: true } }}
         onRemoveVault={async () => {}}
       />,
       { pluginId: 'builtin:notes' },
     )
-    const renameTrigger = vaultMount.host.querySelector<HTMLButtonElement>('button[aria-label*="Rename"]')!
-    act(() => { renameTrigger.click() })
-    const renameInput = vaultMount.host.querySelector<HTMLInputElement>('.notes-vault-rename-row input')!
-    dispatchKey(renameInput, { key: 'Enter', isComposing: true })
-    assert.equal(renameCount, 0, 'IME composing Enter must not submit vault rename')
+    act(() => { vaultMount.host.querySelector<HTMLButtonElement>('button[aria-label*="Rename"]')!.click() })
+    const rInput = vaultMount.host.querySelector<HTMLInputElement>('.notes-vault-rename-row input')!
+    dispatchKey(rInput, { key: 'Enter', isComposing: true })
+    assert.equal(renameCount, 0)
     dispatchKey(document, { key: 'Escape' })
-    assert.equal(vaultClosed, 0, 'Escape during vault inline rename must not close VaultManagerDrawer')
-    assert.ok(vaultMount.host.querySelector('.notes-vault-rename-row input') === null, 'Inline rename must exit on Escape')
-  })
+    assert.equal(vaultClosed, 0)
+    assert.ok(vaultMount.host.querySelector('.notes-vault-rename-row input') === null)
+    vaultMount.unmount()
 
-  test('NoteStreamView roves focus across cards with ArrowDown/ArrowUp and reaches ... menu with ArrowRight/ArrowLeft', () => {
+    // NoteStreamView arrow navigation
     const streamMount = mountWithHarness(
       <NoteStreamView
-        locale="en"
-        folder=""
-        totalNoteCount={2}
-        scopedNoteCount={2}
+        locale="en" folder="" totalNoteCount={2} scopedNoteCount={2}
         notes={[
           { path: 'a.md', folder: '', title: 'Alpha', excerpt: 'a', tags: [], modifiedAt: 1, size: 10 },
           { path: 'b.md', folder: '', title: 'Beta', excerpt: 'b', tags: [], modifiedAt: 2, size: 10 },
         ]}
-        tags={[]}
-        tagFilter=""
-        query=""
-        globalSearchMatchCount={0}
-        onSelectTag={() => {}}
-        onSelectFolder={() => {}}
-        onSelectAllNotes={() => {}}
-        onOpenNotePinned={() => {}}
-        onResetFilters={() => {}}
-        onRescueSearchInAllNotes={() => {}}
-        onCreateNote={() => {}}
-        onOpenAssistant={() => {}}
-        onRequestRenameNote={() => {}}
+        tags={[]} tagFilter="" query="" globalSearchMatchCount={0}
+        onSelectTag={noop} onSelectFolder={noop} onSelectAllNotes={noop} onOpenNotePinned={noop}
+        onResetFilters={noop} onRescueSearchInAllNotes={noop} onCreateNote={noop} onOpenAssistant={noop} onRequestRenameNote={noop}
       />,
       { pluginId: 'builtin:notes' },
     )
-    const cards = Array.from(streamMount.host.querySelectorAll<HTMLButtonElement>('.notes-card-main'))
+    const cards = [...streamMount.host.querySelectorAll<HTMLButtonElement>('.notes-card-main')]
     assert.equal(cards.length, 2)
     act(() => { cards[0]!.focus() })
     dispatchKey(cards[0]!, { key: 'ArrowDown' })
-    assert.ok(document.activeElement === cards[1], 'ArrowDown moves focus to next note card')
-    const moreBtn = cards[1]!.closest('.notes-card')?.querySelector<HTMLButtonElement>('.notes-card-more-btn')
-    assert.ok(moreBtn !== null && moreBtn !== undefined)
+    assert.ok(document.activeElement === cards[1])
+    const cardMore = cards[1]!.closest('.notes-card')!.querySelector<HTMLButtonElement>('.notes-card-more-btn')!
     dispatchKey(cards[1]!, { key: 'ArrowRight' })
-    assert.ok(document.activeElement === moreBtn, 'ArrowRight enters card ... menu button')
-    dispatchKey(moreBtn, { key: 'ArrowLeft' })
-    assert.ok(document.activeElement === cards[1], 'ArrowLeft returns focus to card trigger')
+    assert.ok(document.activeElement === cardMore)
+    dispatchKey(cardMore, { key: 'ArrowLeft' })
+    assert.ok(document.activeElement === cards[1])
   })
 })
 
 describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
-  test('ChangesInspectorStage roves file focus, ignores Alt+Arrow, and Escape returns on narrow diff', () => {
+  test('ChangesInspectorStage, ACP/Tiers/PortForward/Workflow drawers, Mermaid, json-render, Plan, and Memory keyboard contracts', async () => {
+    // 1. ChangesInspectorStage
     let backCalls = 0
     const files = [
       { path: 'a.ts', status: 'M' as const, additions: 2, deletions: 1, binary: false, untracked: false },
       { path: 'b.ts', status: 'A' as const, additions: 5, deletions: 0, binary: false, untracked: true },
     ]
-    const fakeModel = {
-      activeScope: 'working',
-      effectiveWorkspaceScope: 'working',
-      summaryLoading: false,
-      isSummaryInitialLoading: false,
-      summaryError: undefined,
-      currentWorktree: undefined,
-      currentWorkspace: { isGitRepo: true, currentBranch: 'main', summary: { totalFiles: 2, additions: 7, deletions: 1, untrackedCount: 1 } },
-      isUnavailableWorktree: false,
-      isNonGitWorkspace: false,
-      hasReadySummary: true,
-      isFilesTruncated: false,
-      activeFiles: files,
-      filteredFiles: files,
-      activeCommits: [],
-      showSearch: false,
-      explicitFile: 'a.ts',
-      selectedFileEntry: files[0],
-      fileLoading: false,
-      fileError: undefined,
-      activeFileResult: undefined,
-      activeDiffBase: 'HEAD',
-      activeBaseCommit: undefined,
-      activeSelectedCommit: undefined,
-      scopeSegmentItems: [{ value: 'working', label: 'Working' }],
-      showCommitSelector: false,
-      commitOptions: [],
-      commitSelectValue: '',
-      refresh: () => {},
-      reloadSelectedFile: async () => {},
-    } as never
-
-    const mounted = mountWithHarness(
+    const chgMount = mountWithHarness(
       <ChangesInspectorStage
-        mode="workbench"
-        selection={{ kind: 'workspace', nodeId: 'local', cwd: '/repo' }}
-        model={fakeModel}
-        targetSelectLabel="Target"
-        showTargetSelector={false}
-        targetKey="k"
-        targetOptions={[]}
-        onSelectTarget={() => {}}
-        searchQuery=""
-        onSearchQueryChange={() => {}}
-        onChangeScope={() => {}}
-        onSelectCommit={() => {}}
-        onSelectFile={() => {}}
-        onStepFile={() => {}}
-        onBackToFiles={() => { backCalls += 1 }}
+        mode="workbench" selection={{ kind: 'workspace', nodeId: 'local', cwd: '/repo' }}
+        model={{
+          activeScope: 'working', effectiveWorkspaceScope: 'working', summaryLoading: false, isSummaryInitialLoading: false,
+          currentWorkspace: { isGitRepo: true, currentBranch: 'main', summary: { totalFiles: 2, additions: 7, deletions: 1, untrackedCount: 1 } },
+          isUnavailableWorktree: false, isNonGitWorkspace: false, hasReadySummary: true, isFilesTruncated: false,
+          activeFiles: files, filteredFiles: files, activeCommits: [], showSearch: false, explicitFile: 'a.ts', selectedFileEntry: files[0],
+          fileLoading: false, activeDiffBase: 'HEAD', scopeSegmentItems: [{ value: 'working', label: 'Working' }],
+          showCommitSelector: false, commitOptions: [], commitSelectValue: '', refresh: noop, reloadSelectedFile: async () => {},
+        } as never}
+        targetSelectLabel="Target" showTargetSelector={false} targetKey="k" targetOptions={[]}
+        onSelectTarget={noop} searchQuery="" onSearchQueryChange={noop} onChangeScope={noop}
+        onSelectCommit={noop} onSelectFile={noop} onStepFile={noop} onBackToFiles={() => { backCalls += 1 }}
       />,
       { pluginId: 'builtin:changes' },
     )
-    const rows = Array.from(mounted.host.querySelectorAll<HTMLButtonElement>('.chg-file-row'))
+    const rows = [...chgMount.host.querySelectorAll<HTMLButtonElement>('.chg-file-row')]
     assert.equal(rows.length, 2)
     act(() => { rows[0]!.focus() })
-    const altEv = dispatchKey(rows[0]!, { key: 'ArrowDown', altKey: true })
-    assert.equal(altEv.defaultPrevented, false, 'Alt+ArrowDown must not be hijacked by file list')
+    assert.equal(dispatchKey(rows[0]!, { key: 'ArrowDown', altKey: true }).defaultPrevented, false)
     assert.ok(document.activeElement === rows[0])
-
     dispatchKey(rows[0]!, { key: 'ArrowDown' })
-    assert.ok(document.activeElement === rows[1], 'ArrowDown moves roving focus to next changed file')
+    assert.ok(document.activeElement === rows[1])
+    dispatchKey(chgMount.host.querySelector<HTMLElement>('[data-testid="changes-diff-detail"]')!, { key: 'Escape' })
+    assert.equal(backCalls, 1)
+    chgMount.unmount()
 
-    const detailPane = mounted.host.querySelector<HTMLElement>('[data-testid="changes-diff-detail"]')!
-    dispatchKey(detailPane, { key: 'Escape' })
-    assert.equal(backCalls, 1, 'Escape on narrow diff pane returns to file list')
-  })
-
-  test('acp, tiers, port-forward, and workflow drawers enforce initialFocus, Enter add-model, and IME-guarded Mod+Enter', async () => {
-    // ACP
+    // 2. ACP / Tiers / Port-forward / Workflow drawers IME-guarded Mod+Enter
     let acpSubmitted = 0
     const patches: Array<Record<string, unknown>> = []
     const acpMount = mountWithHarness(
       <AcpAgentDrawer
-        open
-        inline
-        creating
-        editingAgent={undefined}
-        draft={createEmptyDraft()}
+        open inline creating editingAgent={undefined} draft={createEmptyDraft()}
         onPatchDraft={(p) => patches.push(p as Record<string, unknown>)}
-        nodes={[{ id: 'local', kind: 'local', online: true }]}
-        formError={null}
-        actionError={undefined}
-        probeResult={null}
-        probing={false}
-        saving={false}
-        busy={false}
-        onProbe={() => {}}
-        onSubmit={() => { acpSubmitted += 1 }}
-        onRequestDelete={() => {}}
-        onClose={() => {}}
+        nodes={[{ id: 'local', kind: 'local', online: true }]} formError={null} actionError={undefined}
+        probeResult={null} probing={false} saving={false} busy={false}
+        onProbe={noop} onSubmit={() => { acpSubmitted += 1 }} onRequestDelete={noop} onClose={noop}
       />,
       { pluginId: 'builtin:acp' },
     )
-    const manualInput = acpMount.host.querySelector<HTMLInputElement>('.acp-manual-model-row input')!
-    setInputValue(manualInput, 'custom/model-1')
-    dispatchKey(manualInput, { key: 'Enter', isComposing: true })
-    assert.equal(patches.length, 0, 'IME composing Enter must not add manual model')
-    dispatchKey(manualInput, { key: 'Enter' })
+    const manualIn = acpMount.host.querySelector<HTMLInputElement>('.acp-manual-model-row input')!
+    setInput(manualIn, 'custom/model-1')
+    dispatchKey(manualIn, { key: 'Enter', isComposing: true })
+    assert.equal(patches.length, 0)
+    dispatchKey(manualIn, { key: 'Enter' })
     assert.ok(patches.some((p) => Array.isArray(p['selectedModelIds']) && (p['selectedModelIds'] as string[]).includes('custom/model-1')))
-    dispatchKey(manualInput, { key: 'Enter', ctrlKey: true, isComposing: true })
-    assert.equal(acpSubmitted, 0, 'IME composing Mod+Enter must not submit ACP drawer')
-    dispatchKey(manualInput, { key: 'Enter', ctrlKey: true })
+    dispatchKey(manualIn, { key: 'Enter', ctrlKey: true, isComposing: true })
+    assert.equal(acpSubmitted, 0)
+    dispatchKey(manualIn, { key: 'Enter', ctrlKey: true })
     assert.equal(acpSubmitted, 1)
+    acpMount.unmount()
 
-    // Tiers
     let tierSaves = 0
     const tierMount = mountWithHarness(
       <TierDetailDrawer
-        open
-        mode="create"
-        inline
-        draft={{ id: 'fast', model: 'openai/gpt-5', thinkingLevel: '', description: '' }}
-        existingIds={new Set()}
-        starterPresets={[]}
-        hostModels={{ models: [] }}
-        pickerCopy={{}}
-        dirty
-        saving={false}
-        busy={false}
-        error={null}
-        locale="en"
-        translate={(x) => x.en}
-        onNotice={() => {}}
-        onChange={() => {}}
-        onApplyPreset={() => {}}
-        onSave={() => { tierSaves += 1 }}
-        onRequestDelete={() => {}}
-        onClose={() => {}}
+        open mode="create" inline draft={{ id: 'fast', model: 'openai/gpt-5', thinkingLevel: '', description: '' }}
+        existingIds={new Set()} starterPresets={[]} hostModels={{ models: [] }} pickerCopy={{}}
+        dirty saving={false} busy={false} error={null} locale="en" translate={(x) => x.en}
+        onNotice={noop} onChange={noop} onApplyPreset={noop} onSave={() => { tierSaves += 1 }} onRequestDelete={noop} onClose={noop}
       />,
       { pluginId: 'builtin:tiers' },
     )
-    const tierInput = tierMount.host.querySelector<HTMLInputElement>('input')!
-    dispatchKey(tierInput, { key: 'Enter', ctrlKey: true, isComposing: true })
+    const tierIn = tierMount.host.querySelector<HTMLInputElement>('input')!
+    dispatchKey(tierIn, { key: 'Enter', ctrlKey: true, isComposing: true })
     assert.equal(tierSaves, 0)
-    dispatchKey(tierInput, { key: 'Enter', ctrlKey: true })
+    dispatchKey(tierIn, { key: 'Enter', ctrlKey: true })
     assert.equal(tierSaves, 1)
+    tierMount.unmount()
 
-    // Port-forward
     let pfSaves = 0
     const pfMount = mountWithHarness(
       <PortForwardRuleDrawer
-        open
-        inline
-        creating
-        editingRule={undefined}
-        editingRow={undefined}
+        open inline creating editingRule={undefined} editingRow={undefined}
         draft={{ name: 'web', nodeId: 'local', listenHost: '127.0.0.1', listenPort: '8080', targetHost: '127.0.0.1', targetPort: '3000', enabled: true }}
-        onDraftChange={() => {}}
-        formError={null}
-        actionError={undefined}
-        allowPublicBind={false}
-        nodes={[{ id: 'local', kind: 'local', online: true }]}
-        canSave
-        busy={false}
-        saving={false}
-        onRequestDelete={() => {}}
-        onClose={() => {}}
-        onSubmit={() => { pfSaves += 1 }}
+        onDraftChange={noop} formError={null} actionError={undefined} allowPublicBind={false}
+        nodes={[{ id: 'local', kind: 'local', online: true }]} canSave busy={false} saving={false}
+        onRequestDelete={noop} onClose={noop} onSubmit={() => { pfSaves += 1 }}
       />,
       { pluginId: 'builtin:port-forward' },
     )
-    const pfInput = pfMount.host.querySelector<HTMLInputElement>('input')!
-    dispatchKey(pfInput, { key: 'Enter', ctrlKey: true, isComposing: true })
+    const pfIn = pfMount.host.querySelector<HTMLInputElement>('input')!
+    dispatchKey(pfIn, { key: 'Enter', ctrlKey: true, isComposing: true })
     assert.equal(pfSaves, 0)
-    dispatchKey(pfInput, { key: 'Enter', ctrlKey: true })
+    dispatchKey(pfIn, { key: 'Enter', ctrlKey: true })
     assert.equal(pfSaves, 1)
+    pfMount.unmount()
 
-    // WorkflowPresetDrawer edit mode IME guard on Mod+Enter
     const wfMount = mountWithHarness(
       <WorkflowPresetDrawer
         inline
-        preset={{
-          id: 'p1',
-          name: 'Nightly',
-          workflowName: 'deploy',
-          confirmBeforeRun: false,
-          pinned: false,
-          health: { status: 'ok' },
-          createdAt: 1,
-          updatedAt: 1,
-        }}
+        preset={{ id: 'p1', name: 'Nightly', workflowName: 'deploy', confirmBeforeRun: false, pinned: false, health: { status: 'ok' }, createdAt: 1, updatedAt: 1 }}
         savedWorkflows={[{ name: 'deploy', size: 10, updatedAt: 1 }]}
-        onClose={() => {}}
-        onSaved={() => {}}
-        onDeleted={() => {}}
-        onOpenRun={() => {}}
+        onClose={noop} onSaved={noop} onDeleted={noop} onOpenRun={noop}
       />,
       { pluginId: 'builtin:workflow' },
     )
-    const wfInput = wfMount.host.querySelector<HTMLInputElement>('input')!
-    dispatchKey(wfInput, { key: 'Enter', ctrlKey: true, isComposing: true })
+    const wfIn = wfMount.host.querySelector<HTMLInputElement>('input')!
+    dispatchKey(wfIn, { key: 'Enter', ctrlKey: true, isComposing: true })
     assert.equal(wfMount.actionCalls.filter((c) => c.actionId === 'preset_save').length, 0)
-    dispatchKey(wfInput, { key: 'Enter', ctrlKey: true })
-    await act(async () => {
-      await Promise.resolve()
-    })
+    dispatchKey(wfIn, { key: 'Enter', ctrlKey: true })
+    await act(async () => { await Promise.resolve() })
     assert.equal(wfMount.actionCalls.filter((c) => c.actionId === 'preset_save').length, 1)
-  })
+    wfMount.unmount()
 
-  test('mermaid preview auto-focuses ZoomPanStage without global key leak', () => {
+    // 3. Mermaid ZoomPanStage auto-focus without global leak
     const mermaidMount = mountWithHarness(
-      <MermaidPreviewModal code="graph TD; A-->B" svg='<svg viewBox="0 0 100 100"></svg>' onClose={() => {}} />,
+      <MermaidPreviewModal code="graph TD; A-->B" svg='<svg viewBox="0 0 100 100"></svg>' onClose={noop} />,
       { pluginId: 'builtin:mermaid' },
     )
-    const stage = document.querySelector<HTMLElement>('.helmx-zoom-stage')
-    assert.ok(stage !== null, 'Mermaid ZoomPanStage must render')
-    assert.ok(document.activeElement === stage, 'MermaidPreviewModal auto-focuses ZoomPanStage')
+    const stage = document.querySelector<HTMLElement>('.helmx-zoom-stage')!
+    assert.ok(stage !== null && document.activeElement === stage)
     dispatchKey(stage, { key: '+' })
-    assert.ok(document.body.textContent?.includes('120%'), 'Focused ZoomPanStage zooms in on +')
+    assert.ok(document.body.textContent?.includes('120%'))
     act(() => { stage.blur() })
     dispatchKey(window, { key: '+' })
-    assert.ok(document.body.textContent?.includes('120%'), 'Unfocused window + must not leak into Mermaid zoom')
-    assert.ok(mermaidMount.host !== null)
-  })
+    assert.ok(document.body.textContent?.includes('120%'))
+    mermaidMount.unmount()
 
-  test('json-render, plan, and memory keyboard contracts work cleanly', async () => {
-
-    // json-render: TextInputImpl Enter + SchemaFormImpl Mod+Enter
+    // 4. json-render TextInputImpl & SchemaFormImpl
     const jrActions: Array<Record<string, unknown>> = []
-    const jrCtx = {
-      scope: {},
-      locale: 'en' as const,
-      runAction: (_a: unknown, s: Record<string, unknown>) => jrActions.push(s),
-      isPending: () => false,
-      isSucceeded: () => false,
-      renderChildren: () => null,
-    }
+    const jrCtx = { scope: {}, locale: 'en' as const, runAction: (_a: unknown, s: Record<string, unknown>) => jrActions.push(s), isPending: () => false, isSucceeded: () => false, renderChildren: () => null }
     const jrMount = mountWithHarness(
       <>
-        <TextInputImpl
-          node={{ component: 'TextInput', props: { label: 'Prompt', action: 'go' }, children: [] }}
-          ctx={jrCtx as never}
-        />
+        <TextInputImpl node={{ component: 'TextInput', props: { label: 'Prompt', action: 'go' }, children: [] }} ctx={jrCtx as never} />
         <SchemaFormImpl
-          node={{
-            component: 'SchemaForm',
-            props: {
-              action: 'submit',
-              schema: {
-                type: 'object',
-                properties: { notes: { type: 'array', items: { type: 'string' }, title: 'Notes' } },
-              },
-            },
-            children: [],
-          }}
+          node={{ component: 'SchemaForm', props: { action: 'submit', schema: { type: 'object', properties: { notes: { type: 'array', items: { type: 'string' }, title: 'Notes' } } } }, children: [] }}
           ctx={jrCtx as never}
         />
       </>,
       { pluginId: 'builtin:json-render' },
     )
-    const textInput = jrMount.host.querySelector<HTMLInputElement>('input')!
-    setInputValue(textInput, 'hello')
-    dispatchKey(textInput, { key: 'Enter', isComposing: true })
+    const txtIn = jrMount.host.querySelector<HTMLInputElement>('input')!
+    setInput(txtIn, 'hello')
+    dispatchKey(txtIn, { key: 'Enter', isComposing: true })
     assert.equal(jrActions.length, 0)
-    dispatchKey(textInput, { key: 'Enter' })
+    dispatchKey(txtIn, { key: 'Enter' })
+    assert.deepEqual({ len: jrActions.length, val: jrActions[0]!['$value'] }, { len: 1, val: 'hello' })
+    const ta = jrMount.host.querySelector<HTMLTextAreaElement>('textarea')!
+    setInput(ta, 'line1\nline2')
+    dispatchKey(ta, { key: 'Enter', ctrlKey: true, isComposing: true })
     assert.equal(jrActions.length, 1)
-    assert.equal(jrActions[0]!['$value'], 'hello')
-
-    const textarea = jrMount.host.querySelector<HTMLTextAreaElement>('textarea')!
-    setInputValue(textarea, 'line1\nline2')
-    dispatchKey(textarea, { key: 'Enter', ctrlKey: true, isComposing: true })
-    assert.equal(jrActions.length, 1)
-    dispatchKey(textarea, { key: 'Enter', ctrlKey: true })
+    dispatchKey(ta, { key: 'Enter', ctrlKey: true })
     assert.equal(jrActions.length, 2)
+    jrMount.unmount()
 
-    // Plan: PlanMenuItem formatted shortcut & PlanWorkbenchPanel auto-focus + Esc cancel
-    const planMenuMount = mountWithHarness(
-      <DropdownMenu open>
-        <DropdownMenuContent inline>
-          <PlanMenuItem profileId="assistant" setDraftMeta={() => {}} />
-        </DropdownMenuContent>
-      </DropdownMenu>,
+    // 5. Plan menu shortcut & PlanWorkbenchPanel auto-focus + Esc
+    const planMenu = mountWithHarness(
+      <DropdownMenu open><DropdownMenuContent inline><PlanMenuItem profileId="assistant" setDraftMeta={noop} /></DropdownMenuContent></DropdownMenu>,
       { pluginId: 'builtin:plan' },
     )
-    assert.ok(planMenuMount.host.textContent?.includes('Ctrl+.'))
-    planMenuMount.unmount()
+    assert.ok(planMenu.host.textContent?.includes('Ctrl+.'))
+    planMenu.unmount()
 
     const planMount = mountWithHarness(
       <PlanWorkbenchPanel conversation={{ id: 42, profileId: 'assistant', ownedBy: 'human' } as never} />,
-      {
-        pluginId: 'builtin:plan',
-        sessionDocs: {
-          'builtin:plan/plan': {
-            mode: 'planning',
-            awaitingApproval: false,
-            draft: { version: 1, title: 'My Plan', markdown: '# Step 1', updatedAt: 1 },
-          },
-        },
-      },
+      { pluginId: 'builtin:plan', sessionDocs: { 'builtin:plan/plan': { mode: 'planning', awaitingApproval: false, draft: { version: 1, title: 'My Plan', markdown: '# Step 1', updatedAt: 1 } } } },
     )
-    const editBtn = Array.from(planMount.host.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('Edit'),
-    )!
-    act(() => { editBtn.click() })
-    const planTitleInput = planMount.host.querySelector<HTMLInputElement>('.plan-editor input')!
-    assert.ok(document.activeElement === planTitleInput, 'PlanWorkbenchPanel auto-focuses title input on edit')
-    dispatchKey(planTitleInput, { key: 'Escape', isComposing: true })
-    assert.ok(planMount.host.querySelector('.plan-editor') !== null, 'IME composing Escape keeps editor open')
-    dispatchKey(planTitleInput, { key: 'Escape' })
-    assert.ok(planMount.host.querySelector('.plan-editor') === null, 'Escape cancels plan editing')
+    act(() => { [...planMount.host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Edit'))!.click() })
+    const planTitle = planMount.host.querySelector<HTMLInputElement>('.plan-editor input')!
+    assert.ok(document.activeElement === planTitle)
+    dispatchKey(planTitle, { key: 'Escape', isComposing: true })
+    assert.ok(planMount.host.querySelector('.plan-editor') !== null)
+    dispatchKey(planTitle, { key: 'Escape' })
+    assert.ok(planMount.host.querySelector('.plan-editor') === null)
+    planMount.unmount()
 
-    // Memory: MemoryCreateTopicForm Mod+Enter submit & Esc cancel
-    const memoryMount = mountWithHarness(
+    // 6. Memory create topic form Mod+Enter & Esc
+    const memMount = mountWithHarness(
       <ProfileMemorySection profileId="assistant" isNew={false} disabled={false} />,
       {
         pluginId: 'builtin:memory',
-        onAction: async (id) => {
-          if (id === 'get') return { enabled: true, content: 'core', topics: [] }
-          if (id === 'dream_status') {
-            return {
-              config: { enabled: false, intervalHours: 24 },
-              status: { running: false, candidates: 0 },
-            }
-          }
-          return { ok: true, topic: 'notes' }
-        },
+        onAction: async (id) =>
+          id === 'get' ? { enabled: true, content: 'core', topics: [] }
+            : id === 'dream_status' ? { config: { enabled: false, intervalHours: 24 }, status: { running: false, candidates: 0 } }
+              : { ok: true, topic: 'notes' },
       },
     )
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    const newTopicBtn = Array.from(memoryMount.host.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('New topic'),
-    )
-    assert.ok(newTopicBtn !== undefined, 'New topic button must render once memory loads')
-    act(() => { newTopicBtn.click() })
-    const slugInput = memoryMount.host.querySelector<HTMLInputElement>('input[placeholder*="conventions"], input')!
-    assert.ok(document.activeElement === slugInput, 'MemoryCreateTopicForm auto-focuses slug input')
-    setInputValue(slugInput, 'my-topic')
-    dispatchKey(slugInput, { key: 'Enter', ctrlKey: true, isComposing: true })
-    assert.equal(memoryMount.actionCalls.filter((c) => c.actionId === 'set').length, 0)
-    dispatchKey(slugInput, { key: 'Escape' })
-    const newTopicBtnAgain = Array.from(memoryMount.host.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('New topic'),
-    )
-    assert.ok(newTopicBtnAgain !== undefined, 'Escape cancels MemoryCreateTopicForm')
-
-    // Re-open create form and submit via Mod+Enter
-    act(() => { newTopicBtnAgain.click() })
-    const slugInput2 = memoryMount.host.querySelector<HTMLInputElement>('input')!
-    setInputValue(slugInput2, 'deploy-notes')
-    dispatchKey(slugInput2, { key: 'Enter', ctrlKey: true })
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    assert.ok(
-      memoryMount.actionCalls.some((c) => c.actionId === 'set'),
-      'Mod+Enter submits MemoryCreateTopicForm',
-    )
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    const findNewTopic = () => [...memMount.host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('New topic'))
+    act(() => { findNewTopic()!.click() })
+    const slugIn = memMount.host.querySelector<HTMLInputElement>('input[placeholder*="conventions"], input')!
+    assert.ok(document.activeElement === slugIn)
+    setInput(slugIn, 'my-topic')
+    dispatchKey(slugIn, { key: 'Enter', ctrlKey: true, isComposing: true })
+    assert.equal(memMount.actionCalls.filter((c) => c.actionId === 'set').length, 0)
+    dispatchKey(slugIn, { key: 'Escape' })
+    assert.ok(findNewTopic() !== undefined)
+    act(() => { findNewTopic()!.click() })
+    const slugIn2 = memMount.host.querySelector<HTMLInputElement>('input')!
+    setInput(slugIn2, 'deploy-notes')
+    dispatchKey(slugIn2, { key: 'Enter', ctrlKey: true })
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    assert.ok(memMount.actionCalls.some((c) => c.actionId === 'set'))
   })
 })

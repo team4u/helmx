@@ -1,1279 +1,463 @@
-/**
- * startBackgroundAgent 后台单子代理生命周期测试（tsx --test，确定性 fake host）。
- *
- * 覆盖：
- * - 启动地平线与后台分离：onResolved 后立即返回 running + 真实 execution，
- *   慢任务随后完成，wait 返回结果，onBackgroundAgentSettled 恰一次并落 notifiedAt；
- * - 前置错误同步抛出：spawn 在 onResolved 前失败当场 reject 原始错误，
- *   durable 记录被后台兜底链结算为 failed（不留僵尸 running，不伪造成功）；
- * - 父信号隔离与显式 abort：onResolved 后父 signal abort 不误杀后台子代理；
- *   service.abort(runId) 经守卫端口 abortConversationGuarded 中止子会话且 run
- *   结算 aborted；
- * - gate 失败传播：spawn 因 gate_failed 抛错时 run 终态 failed（绝不提前
- *   completed），通知收到 status: 'failed' 与错误详情；
- * - 插件从不 onResolved 但 settle：execution 留空（绝不伪造），run 正常结算；
- * - 进程重启恢复：遗留 kind: 'subagent' + running 记录 init() 后标
- *   failed (interrupted) 并补发一次 onBackgroundAgentSettled；已终态但
- *   未 notifiedAt 的记录同样补发（outbox），notifiedAt 落库。
- * - 结算尾部竞态：run 已进入结算后 run.abort 才触发（结算落盘可能晚于
- *   PluginHost dispose）时监听器不再读配置、不中止子会话；宿主未关停时
- *   suspend/abort 裁决零配置读取。
- */
-
-import { strict as assert } from 'node:assert'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { afterAll, describe, it } from 'vitest'
 import { HelmxError, type AgentExecutionInfo } from '@helmx/protocol'
 import { withWorkflowSpawnMeta, type WorkflowRunSummary } from '../src/contracts.js'
-import {
-  createMemoryKvStore,
-  WorkflowService,
-  type RunDetail,
-  type RunHeader,
-  type WorkflowKvStore,
-  type WorkflowServiceHost,
-} from '../src/workflow/runs/index.js'
-import { assertRejectsCode,
-  useTempDir,
-} from './helpers/plugin-test-env.js'
+import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
+import { assertRejectsCode, deferred, makeConversationSummary, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { makeWorkflowServiceHost, readRunDetail, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
 
-function readDetail(dataDir: string, runId: string): RunDetail {
-  return JSON.parse(
-    readFileSync(join(dataDir, 'runs', `${runId}.detail.json`), 'utf-8'),
-  ) as RunDetail
-}
-
-function writeDetail(dataDir: string, detail: RunDetail, _conversationId = 1): void {
-  const dir = join(dataDir, 'runs')
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, `${detail.id}.detail.json`), JSON.stringify(detail), 'utf8')
-}
-
-function makeStateStore(): WorkflowKvStore<RunHeader> {
-  return createMemoryKvStore<RunHeader>()
-}
-
-function readHeader(kv: WorkflowKvStore<RunHeader>, runId: string): RunHeader {
-  const hit = kv.get(runId)
-  assert.ok(hit !== undefined, `missing RunHeader for ${runId}`)
-  return hit
-}
-
-interface SettledCall {
-  summary: WorkflowRunSummary
-  parentConversationId: number
-  agentType?: string
-  execution?: AgentExecutionInfo
-}
-
-/** 可编程 spawn host：挂起/失败/gate 失败/不回 onResolved 等场景。 */
+interface SettledCall { summary: WorkflowRunSummary; parentConversationId: number; agentType?: string; execution?: AgentExecutionInfo }
+type SpawnBehavior =
+  | { kind: 'hanging'; execution: AgentExecutionInfo; result?: unknown }
+  | { kind: 'preResolveFail'; error: Error }
+  | { kind: 'gateFail'; execution: AgentExecutionInfo }
+  | { kind: 'noOnResolved'; result: unknown }
 interface ProgrammableHost extends WorkflowServiceHost {
-  settledCalls: SettledCall[]
-  abortedConversations: number[]
-  spawns: Array<Record<string, unknown>>
-  /** 控制单次 spawn 行为（每次 startBackgroundAgent 前重设）。 */
-  behavior:
-    | { kind: 'hanging'; execution: AgentExecutionInfo; result?: unknown }
-    | { kind: 'preResolveFail'; error: Error }
-    | { kind: 'gateFail'; execution: AgentExecutionInfo }
-    | { kind: 'noOnResolved'; result: unknown }
-    | { kind: 'slowSuccess'; execution: AgentExecutionInfo; result: unknown }
-  /** 手动放行挂起的 spawn。 */
-  release(): void
-  /** 挂起 spawn 是否已完成。 */
-  settled(): boolean
+  settledCalls: SettledCall[]; abortedConversations: number[]; spawns: Array<Record<string, unknown>>
+  behavior: SpawnBehavior; release(): void
+}
+
+const readHeader = (kv: WorkflowKvStore<RunHeader>, runId: string): RunHeader => {
+  const hit = kv.get(runId); assert.ok(hit !== undefined, `missing RunHeader for ${runId}`); return hit
 }
 
 function makeHost(options: { notifyFailTimes?: number } = {}): ProgrammableHost {
-  const settledCalls: SettledCall[] = []
-  const abortedConversations: number[] = []
-  const spawns: Array<Record<string, unknown>> = []
-  let releaseSpawn: (() => void) | undefined
-  let spawnSettled = false
-  let notifyFailures = options.notifyFailTimes ?? 0
-  const host: ProgrammableHost = {
-    settledCalls,
-    abortedConversations,
-    spawns,
-    behavior: { kind: 'hanging', execution: { conversationId: 42 } },
-    release() {
-      releaseSpawn?.()
-    },
-    settled() {
-      return spawnSettled
-    },
-    async spawnAgent(request) {
-      spawns.push(request as unknown as Record<string, unknown>)
-      const behavior = this.behavior
-      if (behavior.kind === 'preResolveFail') throw behavior.error
-      if (behavior.kind === 'noOnResolved') return behavior.result
-      // 其余场景：先 onResolved，再挂起等待放行或被 signal 取消
-      //（与真实 spawn 行为一致：abort → HelmxError('aborted') reject）。
-      request.onResolved?.(behavior.execution)
-      const wait = new Promise<void>((resolve) => {
-        releaseSpawn = resolve
+  const settledCalls: SettledCall[] = [], abortedConversations: number[] = [], spawns: Array<Record<string, unknown>> = []
+  let releaseSpawn: (() => void) | undefined, notifyFailures = options.notifyFailTimes ?? 0
+  const host: ProgrammableHost = Object.assign(makeWorkflowServiceHost({
+    async spawnAgent(req) {
+      spawns.push(req as unknown as Record<string, unknown>)
+      const b = host.behavior
+      if (b.kind === 'preResolveFail') throw b.error
+      if (b.kind === 'noOnResolved') return b.result
+      req.onResolved?.(b.execution)
+      const wait = new Promise<void>((r) => { releaseSpawn = r })
+      const cancelled = new Promise<never>((_, rej) => {
+        const fail = () => rej(new HelmxError('aborted', '子代理执行被取消', 409))
+        if (req.signal?.aborted) fail(); else req.signal?.addEventListener('abort', fail, { once: true })
       })
-      const cancelled = new Promise<never>((_, reject) => {
-        if (request.signal === undefined) return
-        if (request.signal.aborted) {
-          reject(new HelmxError('aborted', '子代理执行被取消', 409))
-          return
-        }
-        request.signal.addEventListener(
-          'abort',
-          () => reject(new HelmxError('aborted', '子代理执行被取消', 409)),
-          { once: true },
-        )
-      })
-      let outcome: 'released' | 'cancelled' = 'released'
-      try {
-        await Promise.race([wait, cancelled])
-      } catch (error) {
-        spawnSettled = true
-        throw error
-      }
-      spawnSettled = true
-      void outcome
-      if (behavior.kind === 'gateFail') {
-        throw new HelmxError('gate_failed', 'gate 验收失败：exit 1', 422)
-      }
-      return behavior.result ?? 'done-result'
+      await Promise.race([wait, cancelled])
+      if (b.kind === 'gateFail') throw new HelmxError('gate_failed', 'gate 验收失败：exit 1', 422)
+      return b.result ?? 'done-result'
     },
-    async invokeAction() {
-      throw new HelmxError('unknown_action', '后台子代理测试不调用动作', 404)
+    async invokeAction() { throw new HelmxError('unknown_action', '后台子代理测试不调用动作', 404) },
+    getConversation(id) {
+      if (id >= 900) throw new HelmxError('not_found', `会话 ${id} 不存在`, 404)
+      return makeConversationSummary({ id, title: `conv-${id}`, cwd: '/tmp', model: 'x/y', createdAt: 0, updatedAt: 0 })
     },
-    listActions() {
-      return []
-    },
-    getConversation(id: number) {
-      if (id >= 900) {
-        throw new HelmxError('not_found', `会话 ${id} 不存在`, 404)
-      }
-      return {
-        id,
-        title: `conv-${id}`,
-        profileId: 'assistant',
-        tags: [],
-        cwd: '/tmp',
-        model: 'x/y',
-        thinkingLevel: '',
-        status: 'idle',
-        stateChangeSeq: 1,
-        completionSeq: 0,
-        unread: false,
-        pinned: false,
-        pendingAskCount: 0,
-        createdAt: 0,
-        updatedAt: 0,
-      }
-    },
-    async abortConversationGuarded(id: number) {
-      abortedConversations.push(id)
-    },
-    emitEvent() {},
+    async abortConversationGuarded(id) { abortedConversations.push(id) },
     async onBackgroundAgentSettled(summary, info) {
-      if (notifyFailures > 0) {
-        notifyFailures--
-        throw new Error('simulated notify failure')
-      }
+      if (notifyFailures > 0) { notifyFailures--; throw new Error('simulated notify failure') }
       settledCalls.push({ summary, ...info })
     },
-  }
+  }), { settledCalls, abortedConversations, spawns, behavior: { kind: 'hanging', execution: { conversationId: 42 } } as SpawnBehavior, release() { releaseSpawn?.() } })
   return host
+}
+
+function seedSubagent(
+  dir: string,
+  kv: WorkflowKvStore<RunHeader>,
+  opts: { id: string; name: string; status: 'running' | 'failed'; phase: 'running' | 'settled'; prompt: string; nodeId?: string; cwd?: string; convId?: number; error?: string; resumable?: boolean },
+) {
+  const now = Date.now()
+  const execution = opts.convId !== undefined ? { nodeId: opts.nodeId ?? 'local', conversationId: opts.convId, ...(opts.cwd ? { effectiveCwd: opts.cwd } : {}) } : undefined
+  const nodes = [{ id: 'subagent-0', kind: 'agent' as const, label: opts.name, status: opts.status, startedAt: now, ...(opts.convId !== undefined ? { conversationId: opts.convId } : {}) }]
+  kv.set(opts.id, {
+    id: opts.id, name: opts.name, conversationId: 1, status: opts.status, phase: opts.phase, kind: 'subagent',
+    notifyParentOnSettle: true, createdAt: now, updatedAt: now,
+    ...(opts.error ? { error: opts.error } : {}), ...(opts.resumable !== undefined ? { resumable: opts.resumable } : {}),
+    ...(execution ? { execution } : {}), nodes,
+  })
+  writeRunDetail(dir, opts.id, {
+    id: opts.id, ...(execution ? { subagentMeta: { execution } } : {}),
+    subagentSpec: { agentId: `${opts.id}:subagent-0`, requestId: `helmx:spawn:${opts.id}`, prompt: opts.prompt, ...(opts.nodeId ? { nodeId: opts.nodeId } : {}), ...(opts.cwd ? { cwd: opts.cwd } : {}) },
+    nodes,
+  })
 }
 
 describe('startBackgroundAgent', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-bgsub-'))
   afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
 
-  it('启动地平线：onResolved 后立即返回 running 与完整 execution；慢任务随后完成并恰一次通知', async () => {
-    const host = makeHost()
-    host.behavior = {
-      kind: 'hanging',
-      execution: {
-        conversationId: 42,
-        effectiveCwd: '/tmp/wt',
-        meta: { 'builtin:worktree': { worktree: { path: '/tmp/wt', branch: 'helmx/spawn-1' } } },
-      },
-      result: 'slow-task-result',
-    }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-    const started = Date.now()
-
-    const { run, execution } = await service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: '慢任务',
-      agentType: 'researcher',
+  const openSvc = (opts: { dir?: string; behavior?: SpawnBehavior; notifyFailTimes?: number; autoRecoverOnRestart?: boolean | (() => boolean); redact?: (t: string) => string; kv?: WorkflowKvStore<RunHeader> } = {}) => {
+    const host = makeHost({ ...(opts.notifyFailTimes !== undefined ? { notifyFailTimes: opts.notifyFailTimes } : {}) })
+    if (opts.behavior) host.behavior = opts.behavior
+    const kv = opts.kv ?? createMemoryKvStore<RunHeader>()
+    const svc = new WorkflowService({
+      dataDir: opts.dir ?? dataDir, host, kv,
+      ...(opts.autoRecoverOnRestart !== undefined ? { autoRecoverOnRestart: opts.autoRecoverOnRestart } : {}),
+      ...(opts.redact ? { redact: opts.redact } : {}),
     })
+    return { host, kv, svc }
+  }
 
-    // 立即返回（不等慢任务）：running + 真实 execution。
-    assert.ok(Date.now() - started < 5_000, 'startBackgroundAgent 不得等待慢任务完成')
-    assert.equal(run.status, 'running')
-    assert.equal(run.name, '慢任务')
-    assert.equal(host.spawns[0]!['title'], '慢任务')
-    assert.deepEqual(execution, {
-      conversationId: 42,
-      effectiveCwd: '/tmp/wt',
-      meta: { 'builtin:worktree': { worktree: { path: '/tmp/wt', branch: 'helmx/spawn-1' } } },
-    })
-    // 节点元数据已就位（getRun 实时视图）。
-    const live = service.getRun(run.id)
-    assert.equal(live.nodes?.[0]?.conversationId, 42)
-    assert.equal(live.nodes?.[0]?.worktree?.branch, 'helmx/spawn-1')
+  it('启动地平线：onResolved 后立即返回 running 与完整 execution；慢任务随后完成并恰一次通知；durable 先登记', async () => {
+    const executionInfo: AgentExecutionInfo = { conversationId: 42, effectiveCwd: '/tmp/wt', meta: { 'builtin:worktree': { worktree: { path: '/tmp/wt', branch: 'helmx/spawn-1' } } } }
+    const { host, kv, svc } = openSvc({ behavior: { kind: 'hanging', execution: executionInfo, result: 'slow-task-result' } })
+    const t0 = Date.now()
+    const { run, execution } = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: '慢任务', agentType: 'researcher' })
+    assert.ok(Date.now() - t0 < 5_000)
+    assert.deepEqual({ status: run.status, name: run.name, title: host.spawns[0]!['title'], execution }, { status: 'running', name: '慢任务', title: '慢任务', execution: executionInfo })
+    assert.equal(readHeader(kv, run.id).status, 'running')
+    assert.ok(svc.listRuns().some((r) => r.id === run.id && r.status === 'running'))
+    assert.deepEqual({ cid: svc.getRun(run.id).nodes?.[0]?.conversationId, branch: svc.getRun(run.id).nodes?.[0]?.worktree?.branch }, { cid: 42, branch: 'helmx/spawn-1' })
 
-    // 慢任务完成 → wait 返回结果，run 终态 completed。
     host.release()
-    const result = await service.wait(run.id)
-    assert.equal(result, 'slow-task-result')
-    const final = service.getRun(run.id)
-    assert.equal(final.status, 'completed')
-    assert.equal(final.nodes?.[0]?.status, 'done')
-
-    // 通知恰一次，携带 execution 与 agentType。
+    assert.equal(await svc.wait(run.id), 'slow-task-result')
+    assert.deepEqual({ status: svc.getRun(run.id).status, nodeStatus: svc.getRun(run.id).nodes?.[0]?.status }, { status: 'completed', nodeStatus: 'done' })
     assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.summary.id, run.id)
-    assert.equal(host.settledCalls[0]!.summary.status, 'completed')
-    assert.equal(host.settledCalls[0]!.parentConversationId, 1)
-    assert.equal(host.settledCalls[0]!.agentType, 'researcher')
-    assert.equal(host.settledCalls[0]!.execution?.conversationId, 42)
-
-    // notifiedAt 已持久化（重开服务 init 不再补发），且单子代理绝不创建空 .jsonl 幻影账本文件。
-    const header = readHeader(state, run.id)
-    assert.equal(header.kind, 'subagent')
-    assert.ok(typeof header.notifiedAt === 'number')
-    assert.equal(existsSync(join(dataDir, 'runs', `${run.id}.jsonl`)), false, '单子代理不得打开/创建空 .jsonl 账本文件')
-    await service.close()
-    const reopened = new WorkflowService({ dataDir, host, kv: state })
-    await reopened.init()
-    assert.equal(host.settledCalls.length, 1, '已通知的记录不得重复补发')
-    await reopened.close()
-  })
-
-  it('durable running 记录先于 spawn 副作用登记（启动挂起期崩溃可恢复）', async () => {
-    const host = makeHost()
-    host.behavior = { kind: 'hanging', execution: { conversationId: 42 } }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-    const { run } = await service.startBackgroundAgent({ parentConversationId: 1, prompt: '挂起' })
-    // 仍挂起中：durable RunHeader 已是 running。
-    const header = readHeader(state, run.id)
-    assert.equal(header.status, 'running')
-    // active 已登记：abort/close 可达。
-    assert.ok(service.listRuns().some((r) => r.id === run.id && r.status === 'running'))
-    host.release()
-    await service.wait(run.id)
-    await service.close()
-  })
-
-  it('前置错误同步抛出：spawn 在 onResolved 前失败当场 reject，不留僵尸 running', async () => {
-    const host = makeHost()
-    host.behavior = { kind: 'preResolveFail', error: new HelmxError('not_a_git_repo', '目标目录不是 Git 仓库', 400) }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-
-    await assertRejectsCode(
-      () => service.startBackgroundAgent({ parentConversationId: 1, prompt: '建 worktree', }),
-      'not_a_git_repo',
-    )
-
-    // 前置失败同步等待后台结算完成：记录已达 failed 终态，不留僵尸 running，且不再向父会话重复投递报告卡。
-    const items = state.list().items
-    assert.equal(items.length, 1)
-    const runId = items[0]!.key
-    const final = service.getRun(runId)
-    assert.equal(final.status, 'failed')
-    assert.ok(final.error?.includes('not_a_git_repo'), final.error)
-    assert.equal(readHeader(state, runId).notifyParentOnSettle, false)
-    assert.equal(host.settledCalls.length, 0)
-    await service.close()
-
-    // 重启后 outbox 同样不得补发预解析失败的报告卡。
-    const reopened = new WorkflowService({ dataDir, host, kv: state })
-    await reopened.init()
-    assert.equal(host.settledCalls.length, 0)
-    await reopened.close()
-  })
-
-  it('父信号隔离与显式 abort：父 signal abort 不误杀；abort(runId) 触发 abortConversation(42) 并结算 aborted', async () => {
-    const host = makeHost()
-    host.behavior = { kind: 'hanging', execution: { conversationId: 42 } }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-    const parentSignal = new AbortController()
-    const { run } = await service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: '后台任务',
-      signal: parentSignal.signal,
+    assert.deepEqual({ id: host.settledCalls[0]!.summary.id, status: host.settledCalls[0]!.summary.status, parent: host.settledCalls[0]!.parentConversationId, agentType: host.settledCalls[0]!.agentType, cid: host.settledCalls[0]!.execution?.conversationId }, {
+      id: run.id, status: 'completed', parent: 1, agentType: 'researcher', cid: 42,
     })
+    assert.equal(readHeader(kv, run.id).kind, 'subagent')
+    assert.equal(typeof readHeader(kv, run.id).notifiedAt, 'number')
+    assert.equal(existsSync(join(dataDir, 'runs', `${run.id}.jsonl`)), false)
+    await svc.close()
 
-    // onResolved 已触发：父 signal abort 不得传播到后台。
+    const reopened = new WorkflowService({ dataDir, host, kv })
+    await reopened.init()
+    assert.equal(host.settledCalls.length, 1)
+    await reopened.close()
+  })
+
+  it('前置错误同步抛出：spawn 在 onResolved 前失败当场 reject，不留僵尸 running，重启不补发报告', async () => {
+    const { host, kv, svc } = openSvc({ behavior: { kind: 'preResolveFail', error: new HelmxError('not_a_git_repo', '目标目录不是 Git 仓库', 400) } })
+    await assertRejectsCode(() => svc.startBackgroundAgent({ parentConversationId: 1, prompt: '建 worktree' }), 'not_a_git_repo')
+    const [item] = kv.list().items
+    assert.ok(item && kv.list().items.length === 1)
+    assert.equal(svc.getRun(item.key).status, 'failed')
+    assert.ok(svc.getRun(item.key).error?.includes('not_a_git_repo'))
+    assert.equal(readHeader(kv, item.key).notifyParentOnSettle, false)
+    assert.equal(host.settledCalls.length, 0)
+    await svc.close()
+    const reopened = new WorkflowService({ dataDir, host, kv })
+    await reopened.init()
+    assert.equal(host.settledCalls.length, 0)
+    await reopened.close()
+  })
+
+  it('父信号隔离与显式 abort：onResolved 后父 signal 不误杀；abort(runId) 中止子会话并通知；onResolved 前父 signal 取消传播', async () => {
+    const { host, svc } = openSvc({ behavior: { kind: 'hanging', execution: { conversationId: 42 } } })
+    const parentSignal = new AbortController()
+    const { run } = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: '后台任务', signal: parentSignal.signal })
     parentSignal.abort()
-    await new Promise((r) => setTimeout(r, 100))
-    assert.equal(service.getRun(run.id).status, 'running', '父 signal abort 不得误杀后台子代理')
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(svc.getRun(run.id).status, 'running')
     assert.deepEqual(host.abortedConversations, [])
 
-    // 显式 abort：先经 host.abortConversation 中止子会话，run 结算 aborted。
-    const abortPromise = service.abort(run.id)
-    // abort 会先触发 signal → abortConversation(42)，再等 spawn reject('aborted')。
-    host.release()
-    await abortPromise
+    const abortP = svc.abort(run.id); host.release(); await abortP
     assert.deepEqual(host.abortedConversations, [42])
-    const final = service.getRun(run.id)
-    assert.equal(final.status, 'aborted')
-    // 中止同样通知（恰一次）。
-    assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.summary.status, 'aborted')
-    await service.close()
-  })
+    assert.equal(svc.getRun(run.id).status, 'aborted')
+    assert.deepEqual(host.settledCalls.map((c) => c.summary.status), ['aborted'])
+    await svc.close()
 
-  it('启动期（onResolved 前）父 signal 取消传播：当场 aborted 拒绝且 run 不悬挂', async () => {
-    const host = makeHost()
-    // 专用行为：onResolved 延迟（留出启动期取消窗口）；signal abort 即取消。
-    host.behavior = { kind: 'hanging', execution: { conversationId: 42 } }
+    const { host: h2, kv: kv2, svc: s2 } = openSvc()
+    const entered = deferred<void>()
     let capturedSignal: AbortSignal | undefined
-    let releaseSpawn: (() => void) | undefined
-    let capturedResolve: (() => void) | undefined
-    const spawnEntered = new Promise<void>((resolve) => {
-      capturedResolve = resolve
-    })
-    ;(host as unknown as { spawnAgent: unknown }).spawnAgent = async (request: {
-      onResolved?: (info: AgentExecutionInfo) => void
-      signal?: AbortSignal
-    }) => {
-      capturedSignal = request.signal
-      capturedResolve?.()
-      const cancelled = new Promise<never>((_, reject) => {
-        if (request.signal === undefined) return
-        request.signal.addEventListener(
-          'abort',
-          () => reject(new HelmxError('aborted', '子代理执行被取消', 409)),
-          { once: true },
-        )
-      })
-      const delayed = new Promise<void>((resolve) => setTimeout(resolve, 300))
-      // 延迟到启动窗口之后再 onResolved；窗口内 abort 则直接取消。
-      await Promise.race([delayed, cancelled])
-      request.onResolved?.({ conversationId: 42 })
-      const hang = new Promise<void>((resolve) => {
-        releaseSpawn = resolve
-      })
-      await Promise.race([hang, cancelled])
-      return 'unreachable'
+    h2.spawnAgent = async (req) => {
+      capturedSignal = req.signal; entered.resolve()
+      const cancelled = new Promise<never>((_, rej) => req.signal?.addEventListener('abort', () => rej(new HelmxError('aborted', '子代理执行被取消', 409)), { once: true }))
+      await Promise.race([new Promise<void>((r) => setTimeout(r, 300)), cancelled])
+      req.onResolved?.({ conversationId: 42 }); await cancelled; return 'unreachable'
     }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-    const parentSignal = new AbortController()
-    const promise = service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: '启动期取消',
-      signal: parentSignal.signal,
-    })
-    // spawn 已进入、onResolved 尚未触发：此窗口内父 signal 取消必须传播。
-    await spawnEntered
-    assert.ok(capturedSignal !== undefined && !capturedSignal.aborted)
-    parentSignal.abort()
-    // 情况 A 语义：调用方当场收到 aborted 拒绝（不悬挂等待地平线）。
-    await assertRejectsCode(() => promise, 'aborted')
-    // 后台兜底链把 durable 记录结算为 aborted 终态（不悬挂、不留僵尸 running），且同步抛错不重复投递报告卡。
-    const items = state.list().items
-    assert.equal(items.length, 1)
-    const final = service.getRun(items[0]!.key)
-    assert.equal(final.status, 'aborted')
-    assert.equal(readHeader(state, items[0]!.key).notifyParentOnSettle, false)
-    assert.equal(host.settledCalls.length, 0)
-    await service.close()
+    const sig2 = new AbortController()
+    const p = s2.startBackgroundAgent({ parentConversationId: 1, prompt: '启动期取消', signal: sig2.signal })
+    await entered.promise
+    assert.ok(capturedSignal && !capturedSignal.aborted)
+    sig2.abort()
+    await assertRejectsCode(() => p, 'aborted')
+    const [item] = kv2.list().items
+    assert.ok(item)
+    assert.deepEqual({ s: s2.getRun(item.key).status, n: readHeader(kv2, item.key).notifyParentOnSettle, c: h2.settledCalls.length }, { s: 'aborted', n: false, c: 0 })
+    await s2.close()
   })
 
-  it('gate 失败传播：run 结算 failed（绝不提前 completed），通知收到失败详情', async () => {
-    const host = makeHost()
-    host.behavior = { kind: 'gateFail', execution: { executionId: 'herdr:pane-7', nodeId: 'local' } }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-    const { run, execution } = await service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: '带 gate 任务',
-      gate: 'pnpm test',
-    })
-    assert.equal(execution?.executionId, 'herdr:pane-7')
-    assert.equal(execution?.nodeId, 'local')
-    // 节点 nodeId 透传（清理按目标节点判断）。
-    assert.equal(service.getRun(run.id).nodes?.[0]?.nodeId, 'local')
+  it('gate 失败传播、外部未回报 gate（gate_result_missing）、无 onResolved 快路径与 notifyParentOnSettle=false', async () => {
+    const { host: h1, svc: s1 } = openSvc({ behavior: { kind: 'gateFail', execution: { executionId: 'herdr:pane-7', nodeId: 'local' } } })
+    const r1 = await s1.startBackgroundAgent({ parentConversationId: 1, prompt: '带 gate', gate: 'pnpm test' })
+    assert.deepEqual({ eid: r1.execution?.executionId, nid: r1.execution?.nodeId, nodeNid: s1.getRun(r1.run.id).nodes?.[0]?.nodeId }, { eid: 'herdr:pane-7', nid: 'local', nodeNid: 'local' })
+    h1.release(); await s1.wait(r1.run.id)
+    assert.ok(s1.getRun(r1.run.id).status === 'failed' && s1.getRun(r1.run.id).error?.includes('gate_failed') && s1.getRun(r1.run.id).nodes?.[0]?.status === 'failed')
+    assert.ok(h1.settledCalls.length === 1 && h1.settledCalls[0]!.summary.status === 'failed' && h1.settledCalls[0]!.summary.error?.includes('gate_failed'))
+    await s1.close()
 
-    host.release()
-    await service.wait(run.id)
-    const final = service.getRun(run.id)
-    assert.equal(final.status, 'failed')
-    assert.ok(final.error?.includes('gate_failed'), final.error)
-    assert.equal(final.nodes?.[0]?.status, 'failed')
-    assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.summary.status, 'failed')
-    assert.ok(host.settledCalls[0]!.summary.error?.includes('gate_failed'))
-    await service.close()
+    const { host: h2, svc: s2 } = openSvc({ behavior: { kind: 'hanging', execution: { executionId: 'herdr:pane-9' }, result: 'maybe-done' } })
+    const r2 = await s2.startBackgroundAgent({ parentConversationId: 1, prompt: 'gate 任务', gate: 'pnpm build' })
+    h2.release(); await s2.wait(r2.run.id)
+    assert.ok(s2.getRun(r2.run.id).status === 'failed' && s2.getRun(r2.run.id).error?.includes('gate_result_missing') && h2.settledCalls[0]!.summary.status === 'failed')
+    await s2.close()
+
+    const { host: h3, svc: s3 } = openSvc({ behavior: { kind: 'noOnResolved', result: 'external-settled' } })
+    const r3 = await s3.startBackgroundAgent({ parentConversationId: 1, prompt: '外部运行时' })
+    assert.equal(r3.execution, undefined)
+    assert.ok(r3.run.status === 'running' || r3.run.status === 'completed')
+    assert.equal(await s3.wait(r3.run.id), 'external-settled')
+    assert.deepEqual({ s: s3.getRun(r3.run.id).status, c: h3.settledCalls.length, e: h3.settledCalls[0]!.execution }, { s: 'completed', c: 1, e: undefined })
+    await s3.close()
+
+    const { host: h4, svc: s4 } = openSvc({ behavior: { kind: 'hanging', execution: { conversationId: 42 }, result: 'quiet' } })
+    const r4 = await s4.startBackgroundAgent({ parentConversationId: 1, prompt: 'x' }, { notifyParentOnSettle: false })
+    h4.release()
+    assert.equal(await s4.wait(r4.run.id), 'quiet')
+    assert.deepEqual({ s: s4.getRun(r4.run.id).status, c: h4.settledCalls.length }, { s: 'completed', c: 0 })
+    await s4.close()
   })
 
-  it('插件从不 onResolved 但 settle：execution 留空（绝不伪造），run 正常结算', async () => {
-    const host = makeHost()
-    host.behavior = { kind: 'noOnResolved', result: 'external-settled' }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-    const { run, execution } = await service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: '外部运行时',
-    })
-    // 极快路径：spawn 同步返回且未回 onResolved → 返回值不携带伪造 execution。
-    assert.equal(execution, undefined)
-    // 返回时可能仍在 running，也可能后台链已极快结算（诚实快路径皆可）。
-    assert.ok(run.status === 'running' || run.status === 'completed')
-    const result = await service.wait(run.id)
-    assert.equal(result, 'external-settled')
-    assert.equal(service.getRun(run.id).status, 'completed')
-    // 通知同样不带 execution。
-    assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.execution, undefined)
-    assert.equal(host.settledCalls[0]!.summary.status, 'completed')
-    await service.close()
+  it.each([
+    { label: '父会话不存在', code: 'not_found', setup: async () => ({ parentConversationId: 999 }) },
+    { label: 'service 关闭后拒绝', code: 'service_closed', setup: async (s: WorkflowService) => { await s.close(); return { parentConversationId: 1 } } },
+    { label: '创建前已取消 signal', code: 'aborted', setup: async () => { const ac = new AbortController(); ac.abort(); return { parentConversationId: 1, signal: ac.signal } } },
+  ])('前置拒绝矩阵：$label -> $code', async ({ code, setup }) => {
+    const { svc } = openSvc()
+    const req = await setup(svc)
+    await assertRejectsCode(() => svc.startBackgroundAgent({ prompt: 'x', ...req }), code)
+    await svc.close()
   })
 
-  it('父会话不存在：not_found 透传', async () => {
-    const host = makeHost()
-    const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
-    await assertRejectsCode(
-      () => service.startBackgroundAgent({ parentConversationId: 999, prompt: 'x', }),
-      'not_found',
-    )
-    await service.close()
+  it('通知失败不推翻终态（outbox 重启补发）与 close() 在途子代理延迟补发', async () => {
+    const { host: h1, kv: kv1, svc: s1 } = openSvc({ notifyFailTimes: 1, behavior: { kind: 'hanging', execution: { conversationId: 42 }, result: 'ok' } })
+    const { run } = await s1.startBackgroundAgent({ parentConversationId: 1, prompt: 'x' })
+    h1.release(); await s1.wait(run.id)
+    assert.deepEqual({ c: h1.settledCalls.length, s: readHeader(kv1, run.id).status, n: readHeader(kv1, run.id).notifiedAt }, { c: 0, s: 'completed', n: undefined })
+    await s1.close()
+    for (const _ of [1, 2]) {
+      const r = new WorkflowService({ dataDir, host: h1, kv: kv1 })
+      await r.init()
+      assert.equal(h1.settledCalls.length, 1)
+      assert.equal(typeof readHeader(kv1, run.id).notifiedAt, 'number')
+      await r.close()
+    }
+
+    const { host: h2, kv: kv2, svc: s2 } = openSvc({ behavior: { kind: 'hanging', execution: { conversationId: 42 } } })
+    const { run: run2 } = await s2.startBackgroundAgent({ parentConversationId: 1, prompt: 'x' })
+    const closing = s2.close()
+    await waitFor(() => h2.abortedConversations.length > 0, { timeoutMs: 3_000, intervalMs: 5 })
+    h2.release(); await closing
+    assert.deepEqual({ s: s2.getRun(run2.id).status, aborts: h2.abortedConversations, active: s2.listRuns().some((r) => r.id === run2.id && r.status === 'running'), calls: h2.settledCalls.length }, { s: 'aborted', aborts: [42], active: false, calls: 0 })
+    const r2 = new WorkflowService({ dataDir, host: h2, kv: kv2 })
+    await r2.init()
+    assert.deepEqual(h2.settledCalls.map((c) => c.summary.status), ['aborted'])
+    await r2.close()
   })
 
-  it('service 关闭后拒绝启动（service_closed）', async () => {
-    const host = makeHost()
-    const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
-    await service.close()
-    await assertRejectsCode(
-      () => service.startBackgroundAgent({ parentConversationId: 1, prompt: 'x' }),
-      'service_closed',
-    )
-  })
-
-  it('创建前已取消的 signal：当场拒绝', async () => {
-    const host = makeHost()
-    const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
-    const signal = new AbortController()
-    signal.abort()
-    await assertRejectsCode(
-      () => service.startBackgroundAgent({ parentConversationId: 1, prompt: 'x', signal: signal.signal }),
-      'aborted',
-    )
-    await service.close()
-  })
-
-  it('通知失败不推翻终态：notifiedAt 不置位，重启 init 按 outbox 补发', async () => {
-    const host = makeHost({ notifyFailTimes: 1 })
-    host.behavior = { kind: 'hanging', execution: { conversationId: 42 }, result: 'ok' }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-    const { run } = await service.startBackgroundAgent({ parentConversationId: 1, prompt: 'x' })
-    host.release()
-    await service.wait(run.id)
-    // 首次通知失败：终态已落库但 notifiedAt 缺失。
-    assert.equal(host.settledCalls.length, 0)
-    const header = readHeader(state, run.id)
-    assert.equal(header.status, 'completed')
-    assert.equal(header.notifiedAt, undefined)
-    await service.close()
-
-    // 重启 init：补发一次并落 notifiedAt。
-    const reopened = new WorkflowService({ dataDir, host, kv: state })
-    await reopened.init()
-    assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.summary.status, 'completed')
-    const after = readHeader(state, run.id)
-    assert.ok(typeof after.notifiedAt === 'number')
-    // 再次 init 不重复。
-    await reopened.close()
-    const again = new WorkflowService({ dataDir, host, kv: state })
-    await again.init()
-    assert.equal(host.settledCalls.length, 1)
-    await again.close()
-  })
-
-  it('进程重启恢复：遗留 subagent running 记录标 failed(interrupted) 并补发通知', async () => {
-    const host = makeHost()
-    const state = makeStateStore()
-    state.set('wf_restartdead0001', {
-      id: 'wf_restartdead0001',
-      kind: 'subagent',
-      name: 'subagent:researcher',
-      conversationId: 1,
-      status: 'running',
-      phase: 'running',
-      createdAt: 1,
-      updatedAt: 1,
-      notifyParentOnSettle: true,
-      agentType: 'researcher',
-      execution: { conversationId: 42 },
-    })
-    const service = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: false })
-    await service.init()
-    const summary = service.getRun('wf_restartdead0001')
+  it.each([
+    { label: 'subagent 遗留 running 标 failed(interrupted) 并补发通知', header: { id: 'wf_restartdead0001', kind: 'subagent', name: 'subagent:researcher', conversationId: 1, status: 'running', phase: 'running', createdAt: 1, updatedAt: 1, notifyParentOnSettle: true, agentType: 'researcher', execution: { conversationId: 42 } } as RunHeader, errParts: ['subagent run interrupted by process restart', 'resume'], expectedCalls: 1 },
+    { label: 'workflow 遗留 running 沿用账本恢复文案且不通知', header: { id: 'wf_wfdsldead00001', kind: 'workflow', name: 'old', conversationId: 1, status: 'running', phase: 'running', createdAt: 1, updatedAt: 1, journalPath: join(dataDir, 'runs', 'wf_wfdsldead00001.jsonl') } as RunHeader, errParts: ['resumeFromRunId'], expectedCalls: 0 },
+  ])('进程重启恢复（autoRecoverOnRestart=false）：$label', async ({ header, errParts, expectedCalls }) => {
+    const kv = createMemoryKvStore<RunHeader>(); kv.set(header.id, header)
+    const { host, svc } = openSvc({ kv, autoRecoverOnRestart: false })
+    await svc.init()
+    const summary = svc.getRun(header.id)
     assert.equal(summary.status, 'failed')
-    assert.ok(summary.error?.includes('subagent run interrupted by process restart'), summary.error)
-    assert.ok(summary.error?.includes('resume'), '错误信息须提示可 resume 续接')
-    // 补发恰一次，携带 agentType + execution。
-    assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.summary.status, 'failed')
-    assert.equal(host.settledCalls[0]!.agentType, 'researcher')
-    assert.equal(host.settledCalls[0]!.execution?.conversationId, 42)
-    const header = readHeader(state, 'wf_restartdead0001')
-    assert.ok(typeof header.notifiedAt === 'number')
-    await service.close()
+    for (const part of errParts) assert.ok(summary.error?.includes(part), summary.error)
+    assert.equal(host.settledCalls.length, expectedCalls)
+    if (expectedCalls === 1) {
+      assert.deepEqual({ status: host.settledCalls[0]!.summary.status, agentType: host.settledCalls[0]!.agentType, cid: host.settledCalls[0]!.execution?.conversationId }, { status: 'failed', agentType: 'researcher', cid: 42 })
+      assert.equal(typeof readHeader(kv, header.id).notifiedAt, 'number')
+    }
+    await svc.close()
   })
 
-  it('常规 workflow 的 interrupted 记录沿用账本恢复文案（不误用 subagent 文案）', async () => {
-    const host = makeHost()
-    const state = makeStateStore()
-    const journalPath = join(dataDir, 'runs', 'wf_wfdsldead00001.jsonl')
-    state.set('wf_wfdsldead00001', {
-      id: 'wf_wfdsldead00001',
-      kind: 'workflow',
-      name: 'old',
-      conversationId: 1,
-      status: 'running',
-      phase: 'running',
-      createdAt: 1,
-      updatedAt: 1,
-      journalPath,
-    })
-    const service = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: false })
-    await service.init()
-    const summary = service.getRun('wf_wfdsldead00001')
-    assert.equal(summary.status, 'failed')
-    assert.ok(summary.error?.includes('resumeFromRunId'), summary.error)
-    assert.equal(host.settledCalls.length, 0)
-    await service.close()
+  it('startBackgroundAgent：保留 request.meta 并合并 runId；名称推导、脱敏截断与 resume/reattach 不覆写 title', async () => {
+    const { host, svc } = openSvc({ behavior: { kind: 'noOnResolved', result: 'ok' }, redact: (t) => t.replace(/SECRET_TOKEN/g, '[REDACTED]') })
+    const r0 = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: 'with-meta', meta: withWorkflowSpawnMeta({ customNs: { tag: 'keep-me' } }, { maxSubagentDepth: 4 }) })
+    await svc.wait(r0.run.id)
+    assert.deepEqual(host.spawns[0]!['meta'], { customNs: { tag: 'keep-me' }, 'builtin:workflow': { maxSubagentDepth: 4, runId: r0.run.id } })
+
+    const r1 = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: '<structured_output_contract>{"type":"object"}</structured_output_contract>\n\n---\n##   - *   Investigate   SECRET_TOKEN   build   failure   across   packages/plugins/workflow   right   now   please\nSecond line ignored' })
+    await svc.wait(r1.run.id)
+    assert.ok(r1.run.name.length <= 60 && r1.run.name.startsWith('Investigate [REDACTED] build failure'))
+    assert.equal(r1.run.nodes?.[0]?.label, r1.run.name)
+    assert.equal(host.spawns[1]!['title'], r1.run.name)
+
+    const r2 = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: '<structured_output_contract>{}</structured_output_contract>\n###\n   ', agentType: 'reviewer' })
+    await svc.wait(r2.run.id)
+    assert.deepEqual({ name: r2.run.name, title: host.spawns[2]!['title'] }, { name: 'subagent:reviewer', title: 'subagent:reviewer' })
+
+    const r3 = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: 'ignored', resume: '42' }, { label: '续接子代理' })
+    await svc.wait(r3.run.id)
+    assert.deepEqual({ name: r3.run.name, title: host.spawns[3]!['title'] }, { name: '续接子代理', title: undefined })
+
+    const r4 = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: 'ignored', reattach: { conversationId: 42 } }, { label: '重挂子代理' })
+    await svc.wait(r4.run.id)
+    assert.deepEqual({ name: r4.run.name, title: host.spawns[4]!['title'] }, { name: '重挂子代理', title: undefined })
+    await svc.close()
   })
 
-  it('notifyParentOnSettle=false：不通知，但 run 生命周期完整', async () => {
-    const host = makeHost()
-    host.behavior = { kind: 'hanging', execution: { conversationId: 42 }, result: 'quiet' }
-    const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
-    const { run } = await service.startBackgroundAgent(
-      { parentConversationId: 1, prompt: 'x' },
-      { notifyParentOnSettle: false },
-    )
-    host.release()
-    const result = await service.wait(run.id)
-    assert.equal(result, 'quiet')
-    assert.equal(service.getRun(run.id).status, 'completed')
-    assert.equal(host.settledCalls.length, 0)
-    await service.close()
-  })
+  it('isHostClosing=true 关停期间：后台子代理与同步工作流落 cleanup_pending/settled、重启收割、非法 phase 拒绝、账本不留悬空 action_started', async () => {
+    const reopenAndReap = async (host: ProgrammableHost, kv: WorkflowKvStore<RunHeader>, cid: number, runId: string) => {
+      const r = new WorkflowService({ dataDir, host, kv, autoRecoverOnRestart: false })
+      await r.prepareRecovery(); assert.deepEqual(host.abortedConversations, [cid])
+      await r.init(); await r.awaitPreparedChildrenSettled()
+      assert.deepEqual(host.abortedConversations, [cid, cid])
+      assert.equal(readHeader(kv, runId).phase, 'settled')
+      await r.close()
+    }
 
-  it('外部执行环境未回报 gate（executionId 存在）：gateResultMissing 显式失败', async () => {
-    const host = makeHost()
-    // hanging + onResolved 带 executionId，但从不 onGateResult。
-    host.behavior = { kind: 'hanging', execution: { executionId: 'herdr:pane-9' }, result: 'maybe-done' }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-    const { run } = await service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: 'gate 任务',
-      gate: 'pnpm build',
-    })
-    host.release()
-    await service.wait(run.id)
-    const final = service.getRun(run.id)
-    assert.equal(final.status, 'failed', '外部执行环境未回报 gate 不得标 completed')
-    assert.ok(final.error?.includes('gate_result_missing'), final.error)
-    assert.equal(host.settledCalls[0]!.summary.status, 'failed')
-    await service.close()
-  })
-
-  it('close() 覆盖在途后台子代理：等待真实退出、移除 active、落终态', async () => {
-    const host = makeHost()
-    host.behavior = { kind: 'hanging', execution: { conversationId: 42 } }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-    const { run } = await service.startBackgroundAgent({ parentConversationId: 1, prompt: 'x' })
-    assert.equal(service.getRun(run.id).status, 'running')
-    const closing = service.close()
-    // close 触发 abort → abortConversation(42)；放行挂起的 spawn 让其 reject。
-    await new Promise<void>((resolve) => {
-      const check = () => {
-        if (host.abortedConversations.length > 0) resolve()
-        else setTimeout(check, 10)
-      }
-      check()
-    })
-    host.release()
-    await closing
-    const final = service.getRun(run.id)
-    assert.equal(final.status, 'aborted')
-    assert.deepEqual(host.abortedConversations, [42])
-    // active 已移除。
-    assert.ok(!service.listRuns().some((r) => r.id === run.id && r.status === 'running'))
-    // 关停期间不唤醒父模型；待投递回报持久保留，下一次启动补发。
-    assert.equal(host.settledCalls.length, 0)
-    const reopened = new WorkflowService({ dataDir, host, kv: state })
-    await reopened.init()
-    assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.summary.status, 'aborted')
-    await reopened.close()
-  })
-
-  it('startBackgroundAgent：保留 request.meta（如 maxSubagentDepth 与自定义字段）并合并 runId', async () => {
-    const host = makeHost()
-    host.behavior = { kind: 'hanging', execution: { conversationId: 42 }, result: 'ok' }
-    const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
-    const meta = withWorkflowSpawnMeta({ customNs: { tag: 'keep-me' } }, { maxSubagentDepth: 4 })
-    const { run } = await service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: 'with-meta',
-      meta,
-    })
-    host.release()
-    await service.wait(run.id)
-    assert.equal(host.spawns.length, 1)
-    assert.deepEqual(host.spawns[0]!['meta'], {
-      customNs: { tag: 'keep-me' },
-      'builtin:workflow': { maxSubagentDepth: 4, runId: run.id },
-    })
-    await service.close()
-  })
-
-  it('isHostClosing=true 关停期间：因 Session 关闭中断则标 aborted + phase=cleanup_pending；若已完成则保留 completed 且延迟到下次重启 outbox 通知', async () => {
     let hostClosing = false
-    const host = makeHost()
+    const { host, kv, svc } = openSvc({ autoRecoverOnRestart: false })
     host.isHostClosing = () => hostClosing
-    let rejectShutdownSpawn!: (error: Error) => void
-    const origSpawn = host.spawnAgent.bind(host)
-    host.spawnAgent = async (req) => {
-      if (req.prompt === 'close-while-closing') {
-        req.onResolved?.({ conversationId: 55 })
-        return await new Promise<never>((_resolve, reject) => {
-          rejectShutdownSpawn = reject
-        })
-      }
-      return origSpawn(req)
-    }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: false })
-    const { run } = await service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: 'close-while-closing',
-    })
+    const shutdownRej = deferred<never>(), origSpawn = host.spawnAgent.bind(host)
+    host.spawnAgent = async (req) => req.prompt === 'close-while-closing' ? (req.onResolved?.({ conversationId: 55 }), await shutdownRej.promise) : origSpawn(req)
+    const { run } = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: 'close-while-closing' })
     host.behavior = { kind: 'hanging', execution: { conversationId: 56 }, result: 'real-finished-result' }
-    const { run: completedRun } = await service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: 'finish-right-before-harness-close',
-    })
-
-    hostClosing = true
-    rejectShutdownSpawn(new Error('Session is closed'))
-    host.release()
-    await service.wait(run.id)
-    await service.wait(completedRun.id)
-
-    const saved = readHeader(state, run.id)
-    assert.equal(saved.status, 'aborted')
-    assert.equal(saved.phase, 'cleanup_pending')
-    const savedCompleted = readHeader(state, completedRun.id)
-    assert.equal(savedCompleted.status, 'completed')
-    assert.equal(savedCompleted.phase, 'settled')
-    assert.equal(readDetail(dataDir, completedRun.id).result, 'real-finished-result')
-    assert.equal(host.abortedConversations.length, 0, 'host closing 期不再调用已关闭的 abortConversationGuarded')
-    assert.equal(host.settledCalls.length, 0, 'host closing 期不向父会话发通知')
-
+    const { run: completedRun } = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: 'finish-right-before-harness-close' })
+    hostClosing = true; shutdownRej.reject(new Error('Session is closed')); host.release()
+    await svc.wait(run.id); await svc.wait(completedRun.id)
+    assert.deepEqual({ s: readHeader(kv, run.id).status, p: readHeader(kv, run.id).phase, cs: readHeader(kv, completedRun.id).status, cp: readHeader(kv, completedRun.id).phase, cr: readRunDetail(dataDir, completedRun.id).result, a: host.abortedConversations.length, c: host.settledCalls.length }, { s: 'aborted', p: 'cleanup_pending', cs: 'completed', cp: 'settled', cr: 'real-finished-result', a: 0, c: 0 })
     hostClosing = false
-    const reopened = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: false })
-    await reopened.prepareRecovery()
-    assert.deepEqual(host.abortedConversations, [55])
-    await reopened.init()
-    await reopened.awaitPreparedChildrenSettled()
-    assert.deepEqual(host.abortedConversations, [55, 55])
-    assert.equal(readHeader(state, run.id).phase, 'settled', 'init 必须将 cleanup_pending 收敛为 settled')
-    assert.equal(host.settledCalls.length, 2, '重启 outbox 应补发两条待汇报记录')
+    await reopenAndReap(host, kv, 55, run.id)
+    assert.equal(host.settledCalls.length, 2)
     assert.equal(host.settledCalls.find((c) => c.summary.id === run.id)?.summary.status, 'aborted')
     assert.equal(host.settledCalls.find((c) => c.summary.id === completedRun.id)?.summary.status, 'completed')
-    await reopened.close()
-  })
 
-  it('isHostClosing=true 同步工作流 + phase 严格枚举校验：关停标 aborted + cleanup_pending，重启收割子会话且不通知父会话，非法 phase 损坏拒绝', async () => {
-    let hostClosing = false
-    const host = makeHost()
-    host.isHostClosing = () => hostClosing
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: false })
-    host.behavior = { kind: 'hanging', execution: { conversationId: 77 } }
-    let rejectWorkflowSpawn!: (error: Error) => void
-    host.spawnAgent = async (req) => {
-      req.onResolved?.({ conversationId: 77 })
-      return await new Promise<never>((_resolve, reject) => {
-        rejectWorkflowSpawn = reject
-      })
-    }
+    let wfClosing = false
+    const { host: h2, kv: kv2, svc: s2 } = openSvc({ autoRecoverOnRestart: false })
+    h2.isHostClosing = () => wfClosing
+    const wfEntered = deferred<void>(), wfRej = deferred<never>()
+    h2.spawnAgent = async (req) => { req.onResolved?.({ conversationId: 77 }); wfEntered.resolve(); return await wfRej.promise }
+    const wfRun = await s2.run({ conversationId: 1, script: 'export const meta = { name: "sync-close", description: "test" }\nreturn await agent("child")' })
+    await wfEntered.promise; wfClosing = true; wfRej.reject(new Error('Session is closed')); await s2.wait(wfRun.id)
+    assert.deepEqual({ s: readHeader(kv2, wfRun.id).status, p: readHeader(kv2, wfRun.id).phase, a: h2.abortedConversations.length, c: h2.settledCalls.length }, { s: 'aborted', p: 'cleanup_pending', a: 0, c: 0 })
+    wfClosing = false
+    await reopenAndReap(h2, kv2, 77, wfRun.id)
+    assert.equal(h2.settledCalls.length, 0)
 
-    const run = await service.run({
-      conversationId: 1,
-      script: 'export const meta = { name: "sync-close", description: "test" }\nreturn await agent("child")',
-    })
-    await new Promise<void>((resolve) => {
-      const check = () => {
-        if (rejectWorkflowSpawn !== undefined) resolve()
-        else setTimeout(check, 10)
-      }
-      check()
-    })
-    hostClosing = true
-    rejectWorkflowSpawn(new Error('Session is closed'))
-    await service.wait(run.id)
+    const badKv = createMemoryKvStore<RunHeader>()
+    badKv.set('wf_bad_phase_check01', { id: 'wf_bad_phase_check01', kind: 'workflow', name: 'bad', conversationId: 1, status: 'aborted', phase: 'bogus_phase' as unknown as RunHeader['phase'], createdAt: 1, updatedAt: 1, journalPath: join(dataDir, 'wf_bad_phase_check01.jsonl') } as RunHeader)
+    const badSvc = new WorkflowService({ dataDir, host: h2, kv: badKv, autoRecoverOnRestart: false })
+    assert.throws(() => badSvc.getRun('wf_bad_phase_check01'), (err: unknown) => err instanceof HelmxError && err.code === 'workflow_record_corrupt')
+    await badSvc.close()
 
-    const saved = readHeader(state, run.id)
-    assert.equal(saved.status, 'aborted')
-    assert.equal(saved.phase, 'cleanup_pending')
-    assert.equal(host.abortedConversations.length, 0)
-    assert.equal(host.settledCalls.length, 0)
-
-    hostClosing = false
-    const reopened = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: false })
-    await reopened.prepareRecovery()
-    assert.deepEqual(host.abortedConversations, [77])
-    await reopened.init()
-    await reopened.awaitPreparedChildrenSettled()
-    assert.deepEqual(host.abortedConversations, [77, 77])
-    assert.equal(readHeader(state, run.id).phase, 'settled')
-    assert.equal(host.settledCalls.length, 0, '同步工作流绝不能在恢复期向父会话发通知')
-    await reopened.close()
-
-    const badId = 'wf_bad_phase_check01'
-    const badKv = makeStateStore()
-    badKv.set(badId, {
-      id: badId,
-      kind: 'workflow',
-      name: 'bad',
-      conversationId: 1,
-      status: 'aborted',
-      phase: 'bogus_phase' as unknown as RunHeader['phase'],
-      createdAt: 1,
-      updatedAt: 1,
-      journalPath: join(dataDir, `${badId}.jsonl`),
-    } as RunHeader)
-    const badService = new WorkflowService({ dataDir, host, kv: badKv, autoRecoverOnRestart: false })
-    assert.throws(
-      () => badService.getRun(badId),
-      (err: unknown) => err instanceof HelmxError && err.code === 'workflow_record_corrupt',
-    )
-    await badService.close()
-  })
-
-  it('isHostClosing=true 关停窗口账本完整性：已执行完的 action/agent 正常落账，下一步 prepareAction 在写 action_started 前中止不留悬空行', async () => {
-    let hostClosing = false
-    const host = makeHost()
-    host.isHostClosing = () => hostClosing
-    host.listActions = () => [
-      { pluginId: 'test', id: 'step1', description: 's1', inputSchema: {}, outputSchema: {} },
-      { pluginId: 'test', id: 'step2', description: 's2', inputSchema: {}, outputSchema: {} },
-    ]
-    let step2Invoked = false
-    host.invokeAction = async (_pluginId, actionId) => {
-      if (actionId === 'step1') {
-        hostClosing = true
-        return { done: 1 }
-      }
-      step2Invoked = true
-      return { done: 2 }
-    }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: false })
-    const run = await service.run({
-      conversationId: 1,
-      script:
-        'export const meta = { name: "closing-action-journal", description: "test" }\n' +
-        'const a = await action("test.step1", { x: 1 })\n' +
-        'const b = await action("test.step2", { x: 2 })\n' +
-        'return [a, b]',
-    })
-    await service.wait(run.id)
-    assert.equal(step2Invoked, false, '关停态不得启动后续 step2 动作')
-    const saved = readHeader(state, run.id)
-    assert.equal(saved.status, 'aborted')
-    assert.equal(saved.kind, 'workflow')
-    const journalLines = readFileSync(saved.journalPath, 'utf8')
-      .trim()
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { type: string; index: number; ok?: boolean })
-    assert.deepEqual(
-      journalLines.map((l) => ({ type: l.type, index: l.index, ...(l.ok !== undefined ? { ok: l.ok } : {}) })),
-      [
-        { type: 'action_started', index: 0 },
-        { type: 'action', index: 0, ok: true },
-      ],
-    )
-    await service.close()
-  })
-
-  it('名称推导与 title 透传：label 优先、prompt 清洗截断脱敏、空 prompt 回退、resume/reattach 不覆写 title', async () => {
-    const host = makeHost()
-    host.behavior = { kind: 'noOnResolved', result: 'ok' }
-    const service = new WorkflowService({
-      dataDir,
-      host,
-      kv: makeStateStore(),
-      redact: (text) => text.replace(/SECRET_TOKEN/g, '[REDACTED]'),
-    })
-
-    // 1. prompt 剥离 structured_output_contract、Markdown 前缀、多空白、脱敏与 60 字符上限
-    const longPrompt = [
-      '<structured_output_contract>{"type":"object"}</structured_output_contract>',
-      '',
-      '---',
-      '##   - *   Investigate   SECRET_TOKEN   build   failure   across   packages/plugins/workflow   right   now   please',
-      'Second line ignored',
-    ].join('\n')
-    const r1 = await service.startBackgroundAgent({ parentConversationId: 1, prompt: longPrompt })
-    await service.wait(r1.run.id)
-    assert.equal(r1.run.name.length <= 60, true, `derived name length <= 60: ${r1.run.name}`)
-    assert.ok(r1.run.name.startsWith('Investigate [REDACTED] build failure'), r1.run.name)
-    assert.equal(r1.run.nodes?.[0]?.label, r1.run.name)
-    assert.equal(host.spawns[0]!['title'], r1.run.name)
-
-    // 2. 空 prompt 回退 subagent:${agentType} / subagent
-    const r2 = await service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: '<structured_output_contract>{}</structured_output_contract>\n###\n   ',
-      agentType: 'reviewer',
-    })
-    await service.wait(r2.run.id)
-    assert.equal(r2.run.name, 'subagent:reviewer')
-    assert.equal(host.spawns[1]!['title'], 'subagent:reviewer')
-
-    // 3. 显式 label 优先；resume 与 reattach 不透传 title
-    const r3 = await service.startBackgroundAgent(
-      { parentConversationId: 1, prompt: 'ignored prompt', resume: '42' },
-      { label: '续接子代理' },
-    )
-    await service.wait(r3.run.id)
-    assert.equal(r3.run.name, '续接子代理')
-    assert.equal(host.spawns[2]!['title'], undefined, 'resume 不得设置/覆写 title')
-
-    const r4 = await service.startBackgroundAgent(
-      { parentConversationId: 1, prompt: 'ignored prompt', reattach: { conversationId: 42 } },
-      { label: '重挂子代理' },
-    )
-    await service.wait(r4.run.id)
-    assert.equal(host.spawns[3]!['title'], undefined, 'reattach 不得设置/覆写 title')
-
-    await service.close()
+    let actClosing = false, step2Invoked = false
+    const { host: h3, kv: kv3, svc: s3 } = openSvc({ autoRecoverOnRestart: false })
+    h3.isHostClosing = () => actClosing
+    h3.listActions = () => ['step1', 'step2'].map((id) => ({ pluginId: 'test', id, description: id, inputSchema: {}, outputSchema: {} }))
+    h3.invokeAction = async (_p, id) => { if (id === 'step1') { actClosing = true; return { done: 1 } } step2Invoked = true; return { done: 2 } }
+    const r3 = await s3.run({ conversationId: 1, script: 'export const meta = { name: "closing-action-journal", description: "test" }\nreturn [await action("test.step1", { x: 1 }), await action("test.step2", { x: 2 })]' })
+    await s3.wait(r3.id)
+    const saved3 = readHeader(kv3, r3.id)
+    assert.equal(step2Invoked, false)
+    assert.ok(saved3.status === 'aborted' && saved3.kind === 'workflow')
+    const lines = readFileSync(saved3.journalPath, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as { type: string; index: number; ok?: boolean })
+    assert.deepEqual(lines.map((l) => ({ type: l.type, index: l.index, ...(l.ok !== undefined ? { ok: l.ok } : {}) })), [{ type: 'action_started', index: 0 }, { type: 'action', index: 0, ok: true }])
+    await s3.close()
   })
 
   it('PersistedSubagentSpec.nodeId：持久保存、崩溃重挂前恢复、有句柄重挂与 resumeFromRunId 不携带、损坏拒绝', async (t) => {
     const localDir = useTempDir(t, 'wf-bgsub-node-')
-    const state = makeStateStore()
-    const host = makeHost()
-    host.behavior = { kind: 'noOnResolved', result: 'remote-ok' }
-    const service = new WorkflowService({ dataDir: localDir, host, kv: state })
+    const { host, kv, svc } = openSvc({ dir: localDir, behavior: { kind: 'noOnResolved', result: 'remote-ok' } })
+    const started = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: 'remote task', nodeId: 'gpu-1', cwd: '/srv/work' })
+    await svc.wait(started.run.id)
+    assert.deepEqual({ n: host.spawns[0]!['nodeId'], c: host.spawns[0]!['cwd'], sn: readRunDetail(localDir, started.run.id).subagentSpec?.nodeId, sc: readRunDetail(localDir, started.run.id).subagentSpec?.cwd }, { n: 'gpu-1', c: '/srv/work', sn: 'gpu-1', sc: '/srv/work' })
+    await svc.close()
 
-    // 1) startBackgroundAgent 透传 nodeId 并在 subagentSpec 落盘
-    const started = await service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: 'remote task',
-      nodeId: 'gpu-1',
-      cwd: '/srv/work',
-    })
-    await service.wait(started.run.id)
-    assert.equal(host.spawns[0]!['nodeId'], 'gpu-1')
-    assert.equal(host.spawns[0]!['cwd'], '/srv/work')
-    const persistedDetail = readDetail(localDir, started.run.id)
-    assert.equal(persistedDetail.subagentSpec?.nodeId, 'gpu-1')
-    assert.equal(persistedDetail.subagentSpec?.cwd, '/srv/work')
-    await service.close()
+    seedSubagent(localDir, kv, { id: 'wf_pre_node0001', name: 'remote-pre', status: 'running', phase: 'running', prompt: 'retry remote', nodeId: 'gpu-2', cwd: '/srv/retry' })
+    seedSubagent(localDir, kv, { id: 'wf_post_node001', name: 'remote-post', status: 'running', phase: 'running', prompt: 'reattach remote', nodeId: 'gpu-2', cwd: '/srv/retry', convId: 88 })
+    seedSubagent(localDir, kv, { id: 'wf_fail_node001', name: 'remote-failed', status: 'failed', phase: 'settled', prompt: 'resume remote', nodeId: 'gpu-2', cwd: '/srv/retry', convId: 91, error: 'interrupted', resumable: true })
 
-    // 2) pre-resolve 崩溃恢复（无 execution handle）：reattachBackgroundAgent 必须还原 nodeId + cwd
-    const preResolveId = 'wf_pre_node0001'
-    const now = Date.now()
-    state.set(preResolveId, {
-      id: preResolveId,
-      name: 'remote-pre',
-      conversationId: 1,
-      status: 'running',
-      phase: 'running',
-      kind: 'subagent',
-      notifyParentOnSettle: true,
-      createdAt: now,
-      updatedAt: now,
-      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-pre', status: 'running', startedAt: now }],
-    })
-    writeDetail(localDir, {
-      id: preResolveId,
-      subagentSpec: {
-        agentId: `${preResolveId}:subagent-0`,
-        requestId: `helmx:spawn:${preResolveId}`,
-        prompt: 'retry remote',
-        nodeId: 'gpu-2',
-        cwd: '/srv/retry',
-      },
-      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-pre', status: 'running', startedAt: now }],
-    })
+    const { host: recHost, svc: recovered } = openSvc({ dir: localDir, kv, behavior: { kind: 'noOnResolved', result: 'recovered-ok' }, autoRecoverOnRestart: true })
+    await recovered.init(); await recovered.wait('wf_pre_node0001'); await recovered.wait('wf_post_node001')
+    const pre = recHost.spawns.find((s) => s['requestId'] === 'helmx:spawn:wf_pre_node0001')
+    assert.deepEqual({ nodeId: pre?.['nodeId'], cwd: pre?.['cwd'], reattach: pre?.['reattach'] }, { nodeId: 'gpu-2', cwd: '/srv/retry', reattach: undefined })
+    const post = recHost.spawns.find((s) => s['requestId'] === 'helmx:spawn:wf_post_node001')
+    assert.deepEqual({ reattach: post?.['reattach'], nodeId: post?.['nodeId'], cwd: post?.['cwd'] }, { reattach: { conversationId: 88, effectiveCwd: '/srv/retry' }, nodeId: undefined, cwd: undefined })
 
-    // 3) post-resolve 崩溃重挂（已有 conversationId 句柄）：发送 reattach，不传 nodeId / cwd
-    const postResolveId = 'wf_post_node001'
-    state.set(postResolveId, {
-      id: postResolveId,
-      name: 'remote-post',
-      conversationId: 1,
-      status: 'running',
-      phase: 'running',
-      kind: 'subagent',
-      notifyParentOnSettle: true,
-      createdAt: now,
-      updatedAt: now,
-      execution: { nodeId: 'gpu-2', conversationId: 88, effectiveCwd: '/srv/retry' },
-      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-post', status: 'running', startedAt: now,
-        conversationId: 88 }],
-    })
-    writeDetail(localDir, {
-      id: postResolveId,
-      subagentMeta: { execution: { nodeId: 'gpu-2', conversationId: 88, effectiveCwd: '/srv/retry' } },
-      subagentSpec: {
-        agentId: `${postResolveId}:subagent-0`,
-        requestId: `helmx:spawn:${postResolveId}`,
-        prompt: 'reattach remote',
-        nodeId: 'gpu-2',
-        cwd: '/srv/retry',
-      },
-      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-post', status: 'running', startedAt: now,
-        conversationId: 88 }],
-    })
-
-    // 4) failed 有句柄子代理经 resumeFromRunId 续接：带 resume，绝不带 nodeId（防与 resume 互斥）
-    const failedId = 'wf_fail_node001'
-    state.set(failedId, {
-      id: failedId,
-      name: 'remote-failed',
-      conversationId: 1,
-      status: 'failed',
-      phase: 'settled',
-      error: 'interrupted',
-      resumable: true,
-      kind: 'subagent',
-      notifyParentOnSettle: true,
-      createdAt: now,
-      updatedAt: now,
-      execution: { nodeId: 'gpu-2', conversationId: 91, effectiveCwd: '/srv/retry' },
-      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-failed', status: 'failed', startedAt: now,
-        conversationId: 91 }],
-    })
-    writeDetail(localDir, {
-      id: failedId,
-      subagentMeta: { execution: { nodeId: 'gpu-2', conversationId: 91, effectiveCwd: '/srv/retry' } },
-      subagentSpec: {
-        agentId: `${failedId}:subagent-0`,
-        requestId: `helmx:spawn:${failedId}`,
-        prompt: 'resume remote',
-        nodeId: 'gpu-2',
-        cwd: '/srv/retry',
-      },
-      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-failed', status: 'failed', startedAt: now,
-        conversationId: 91 }],
-    })
-
-    const recoverHost = makeHost()
-    recoverHost.behavior = { kind: 'noOnResolved', result: 'recovered-ok' }
-    const recovered = new WorkflowService({ dataDir: localDir, host: recoverHost, kv: state,
-      autoRecoverOnRestart: true })
-    await recovered.init()
-    await recovered.wait(preResolveId)
-    await recovered.wait(postResolveId)
-
-    const preSpawn = recoverHost.spawns.find((s) => s['requestId'] === `helmx:spawn:${preResolveId}`)
-    assert.ok(preSpawn, 'pre-resolve 恢复应重新调用 spawnAgent')
-    assert.equal(preSpawn['nodeId'], 'gpu-2', 'pre-resolve 恢复必须还原 subagentSpec.nodeId')
-    assert.equal(preSpawn['cwd'], '/srv/retry', 'pre-resolve 恢复必须还原 subagentSpec.cwd')
-    assert.equal(preSpawn['reattach'], undefined)
-
-    const postSpawn = recoverHost.spawns.find((s) => s['requestId'] === `helmx:spawn:${postResolveId}`)
-    assert.ok(postSpawn, 'post-resolve 恢复应调用 reattach spawnAgent')
-    assert.deepEqual(postSpawn['reattach'], { conversationId: 88, effectiveCwd: '/srv/retry' })
-    assert.equal(postSpawn['nodeId'], undefined, '原生 conversationId 重挂不得携带 nodeId')
-    assert.equal(postSpawn['cwd'], undefined, '原生 conversationId 重挂不得携带 cwd')
-
-    // resumeFromRunId 续接 failed 子代理：只传 resume，不传 nodeId
-    const resumedRun = await recovered.run({ resumeFromRunId: failedId })
+    const resumedRun = await recovered.run({ resumeFromRunId: 'wf_fail_node001' })
     await recovered.wait(resumedRun.id)
-    const resumeSpawn = recoverHost.spawns.find((s) => s['resume'] === '91')
-    assert.ok(resumeSpawn, 'resumeFromRunId 应以 conversationId 续接')
-    assert.equal(resumeSpawn['nodeId'], undefined, 'resumeFromRunId 续接不得携带 nodeId（与 resume 互斥）')
+    assert.ok(recHost.spawns.find((s) => s['resume'] === '91' && s['nodeId'] === undefined))
     await recovered.close()
 
-    // 5) 损坏的 subagentSpec.nodeId 必须触发显式 workflow_record_corrupt
-    const badNodeSpecId = 'wf_bad_nodespec1'
-    const corruptKv = makeStateStore()
-    corruptKv.set(badNodeSpecId, {
-      id: badNodeSpecId,
-      name: 'bad-node-spec',
-      conversationId: 1,
-      status: 'failed',
-      phase: 'settled',
-      kind: 'subagent',
-      createdAt: now,
-      updatedAt: now,
-    })
-    writeDetail(localDir, {
-      id: badNodeSpecId,
-      subagentSpec: {
-        agentId: `${badNodeSpecId}:subagent-0`,
-        requestId: `helmx:spawn:${badNodeSpecId}`,
-        prompt: 'bad',
-        nodeId: '_bad/node!',
-      },
-    })
-    const corruptSvc = new WorkflowService({ dataDir: localDir, host: recoverHost, kv: corruptKv })
-    assert.throws(
-      () => corruptSvc.getRun(badNodeSpecId),
-      (err: unknown) => err instanceof HelmxError && err.code === 'workflow_record_corrupt',
-    )
+    const badKv = createMemoryKvStore<RunHeader>()
+    seedSubagent(localDir, badKv, { id: 'wf_bad_nodespec1', name: 'bad-node-spec', status: 'failed', phase: 'settled', prompt: 'bad', nodeId: '_bad/node!' })
+    const corruptSvc = new WorkflowService({ dataDir: localDir, host: recHost, kv: badKv })
+    assert.throws(() => corruptSvc.getRun('wf_bad_nodespec1'), (err: unknown) => err instanceof HelmxError && err.code === 'workflow_record_corrupt')
     await corruptSvc.close()
   })
 
-  it('run 已进入结算后 run.abort 才触发：监听器不再读配置、不中止子会话（结算尾部晚于宿主 dispose 仍安全）', async () => {
-    // 真实时序（CI 45978494696）：子代理完成 → 结算开始（header=completed、落盘中）→ kernel.close() 置 isClosing →
-    // PluginHost.dispose 置 disposed（尚未进入 workflow stop 窗口）→ 落盘完成 → finishSettlement 触发 run.abort →
-    // 监听器读配置 → plugin_host_disposed 未捕获。用结算首次 isHostClosing() 调用作为门控翻转"宿主已销毁"。
-    const host = makeHost()
-    host.behavior = { kind: 'hanging', execution: { conversationId: 42 }, result: 'done-result' }
+  it('结算尾部竞态与未关停 abort；model 持久化；reattach/suspend/abort-race 边界', async () => {
+    // 1. 结算尾部竞态 & 未关停显式 abort
     let disposed = false
-    host.isHostClosing = () => false
-    const configReadsWhileDisposed: boolean[] = []
-    const service = new WorkflowService({
-      dataDir,
-      host,
-      kv: makeStateStore(),
-      autoRecoverOnRestart: () => {
-        configReadsWhileDisposed.push(disposed)
-        return true
-      },
-    })
-    await service.init()
-    configReadsWhileDisposed.length = 0
-    const { run } = await service.startBackgroundAgent({ parentConversationId: 1, prompt: '结算尾部竞态' })
-    // 门控：结算的首次 isHostClosing() 即模拟 kernel.close() + PluginHost.dispose()（dispose 先于 workflow stop 窗口）。
-    host.isHostClosing = () => {
-      disposed = true
-      return true
-    }
-    host.release()
-    assert.equal(await service.wait(run.id), 'done-result')
-    assert.equal(service.getRun(run.id).status, 'completed')
-    assert.deepEqual(
-      configReadsWhileDisposed,
-      [],
-      'run 已结算后 run.abort 监听器不得再读取 autoRecover 配置（宿主 dispose 后该读取抛 plugin_host_disposed）',
-    )
-    assert.deepEqual(host.abortedConversations, [], '已结算的 run 不得再中止子会话')
-    await service.close()
-  })
+    const readsWhileDisposed: boolean[] = []
+    const { host: h1, svc: s1 } = openSvc({ behavior: { kind: 'hanging', execution: { conversationId: 42 }, result: 'done-result' }, autoRecoverOnRestart: () => { readsWhileDisposed.push(disposed); return true } })
+    h1.isHostClosing = () => false
+    await s1.init(); readsWhileDisposed.length = 0
+    const { run } = await s1.startBackgroundAgent({ parentConversationId: 1, prompt: '结算尾部竞态' })
+    h1.isHostClosing = () => { disposed = true; return true }
+    h1.release()
+    assert.equal(await s1.wait(run.id), 'done-result')
+    assert.deepEqual({ s: s1.getRun(run.id).status, r: readsWhileDisposed, a: h1.abortedConversations }, { s: 'completed', r: [], a: [] })
+    await s1.close()
 
-  it('宿主未关停时 suspend/abort 裁决不读取配置，显式 abort 仍中止子会话', async () => {
-    const host = makeHost()
-    host.behavior = { kind: 'hanging', execution: { conversationId: 42 }, result: 'never' }
-    host.isHostClosing = () => false
     let configReads = 0
-    const service = new WorkflowService({
-      dataDir,
-      host,
-      kv: makeStateStore(),
-      autoRecoverOnRestart: () => {
-        configReads++
-        return true
-      },
-    })
-    await service.init()
-    configReads = 0
-    const { run } = await service.startBackgroundAgent({ parentConversationId: 1, prompt: '显式中止' })
-    await service.abort(run.id)
-    assert.equal(service.getRun(run.id).status, 'aborted')
-    assert.deepEqual(host.abortedConversations, [42], '非挂起语义的中止必须到达子会话')
-    assert.equal(configReads, 0, '宿主未关停时 isRunSuspending 不得读取配置（仅关停场景由配置裁决）')
-    await service.close()
-  })
+    const { host: h2, svc: s2 } = openSvc({ behavior: { kind: 'hanging', execution: { conversationId: 42 }, result: 'never' }, autoRecoverOnRestart: () => { configReads++; return true } })
+    h2.isHostClosing = () => false
+    await s2.init(); configReads = 0
+    const { run: run2 } = await s2.startBackgroundAgent({ parentConversationId: 1, prompt: '显式中止' })
+    await s2.abort(run2.id)
+    assert.deepEqual({ s: s2.getRun(run2.id).status, a: h2.abortedConversations, r: configReads }, { s: 'aborted', a: [42], r: 0 })
+    await s2.close()
 
-  it('model 持久化：启动保留显式请求模型，onResolved 落盘子会话解析后的具体模型，结算后不丢失', async () => {
+    // 2. model 持久化（隐式解析 + 显式 preResolveFail 保留）
     const modelsByConv = new Map<number, string>([[42, 'openai/gpt-5-resolved']])
-    const host = makeHost()
-    const baseGetConversation = host.getConversation.bind(host)
-    host.getConversation = (id: number) => ({
-      ...baseGetConversation(id),
-      model: modelsByConv.get(id) ?? 'openai/default-model',
-    })
-    host.behavior = { kind: 'hanging', execution: { conversationId: 42 }, result: 'done-model' }
-
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-
-    // 1) 未显式传 model 时：onResolved 后从子会话解析具体模型并持久保留
-    const implicit = await service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: '未指定模型',
-    })
+    const { host: hm, kv: kvm, svc: sm } = openSvc({ behavior: { kind: 'hanging', execution: { conversationId: 42 }, result: 'done-model' } })
+    const baseGet = hm.getConversation.bind(hm)
+    hm.getConversation = (id) => ({ ...baseGet(id), model: modelsByConv.get(id) ?? 'openai/default-model' })
+    const implicit = await sm.startBackgroundAgent({ parentConversationId: 1, prompt: '未指定模型' })
     assert.equal(implicit.run.nodes?.[0]?.model, 'openai/gpt-5-resolved')
-    modelsByConv.set(42, 'openai/gpt-5-final')
-    host.release()
-    await service.wait(implicit.run.id)
-    const implicitFinal = service.getRun(implicit.run.id)
-    assert.equal(implicitFinal.nodes?.[0]?.model, 'openai/gpt-5-final')
-    assert.equal(readHeader(state, implicit.run.id).nodes?.[0]?.model, 'openai/gpt-5-final')
-    assert.equal(readDetail(dataDir, implicit.run.id).nodes?.[0]?.model, 'openai/gpt-5-final')
+    modelsByConv.set(42, 'openai/gpt-5-final'); hm.release(); await sm.wait(implicit.run.id)
+    assert.deepEqual([sm.getRun(implicit.run.id).nodes?.[0]?.model, readHeader(kvm, implicit.run.id).nodes?.[0]?.model, readRunDetail(dataDir, implicit.run.id).nodes?.[0]?.model], ['openai/gpt-5-final', 'openai/gpt-5-final', 'openai/gpt-5-final'])
+    hm.behavior = { kind: 'preResolveFail', error: new HelmxError('spawn_err', 'pre-resolve fail', 400) }
+    await assert.rejects(() => sm.startBackgroundAgent({ parentConversationId: 1, prompt: '显式模型前置失败', model: 'tier/fast' }), /pre-resolve fail/)
+    assert.equal(sm.listRuns().find((r) => r.id !== implicit.run.id)?.nodes?.[0]?.model, 'tier/fast')
+    await sm.close()
 
-    // 2) 显式传 tier/<id> 且在 preResolveFail 阶段失败：启动态与终态均保留请求模型，不丢失
-    host.behavior = { kind: 'preResolveFail', error: new HelmxError('spawn_err', 'pre-resolve fail', 400) }
-    await assert.rejects(
-      () =>
-        service.startBackgroundAgent({
-          parentConversationId: 1,
-          prompt: '显式模型前置失败',
-          model: 'tier/fast',
-        }),
-      /pre-resolve fail/,
-    )
-    const failedRun = service.listRuns().find((r) => r.id !== implicit.run.id)
-    assert.ok(failedRun !== undefined)
-    assert.equal(failedRun.nodes?.[0]?.model, 'tier/fast')
-    await service.close()
-  })
+    // 3. reattach preResolveFail
+    const kvR = createMemoryKvStore<RunHeader>()
+    seedSubagent(dataDir, kvR, { id: 'wf_reattach_fail_1', name: 'reattach-task', status: 'running', phase: 'running', prompt: '重连任务' })
+    const { host: hR, svc: sR } = openSvc({ kv: kvR, behavior: { kind: 'preResolveFail', error: new HelmxError('node_offline', '节点离线', 409) }, autoRecoverOnRestart: true })
+    await sR.init(); await sR.wait('wf_reattach_fail_1')
+    assert.deepEqual({ s: sR.getRun('wf_reattach_fail_1').status, n: readHeader(kvR, 'wf_reattach_fail_1').notifyParentOnSettle, c: hR.settledCalls.map((x) => x.summary.status) }, { s: 'failed', n: true, c: ['failed'] })
+    await sR.close()
 
-  it('reattach 路径在 onResolved 前失败仍向父会话上报 failed 报告卡（无同步调用方）', async () => {
-    const host = makeHost()
-    host.behavior = { kind: 'preResolveFail', error: new HelmxError('node_offline', '节点离线', 409) }
-    const state = makeStateStore()
-    const runId = 'wf_reattach_fail_1'
-    state.set(runId, {
-      id: runId,
-      kind: 'subagent',
-      name: 'reattach-task',
-      conversationId: 1,
-      status: 'running',
-      phase: 'running',
-      createdAt: 1,
-      updatedAt: 1,
-      notifyParentOnSettle: true,
-    })
-    writeDetail(dataDir, {
-      id: runId,
-      subagentSpec: {
-        agentId: `${runId}:subagent-0`,
-        requestId: `helmx:spawn:${runId}`,
-        prompt: '重连任务',
-      },
-    })
-    const service = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: true })
-    await service.init()
-    await service.wait(runId)
-
-    const final = service.getRun(runId)
-    assert.equal(final.status, 'failed')
-    assert.equal(readHeader(state, runId).notifyParentOnSettle, true)
-    assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.summary.id, runId)
-    assert.equal(host.settledCalls[0]!.summary.status, 'failed')
-    await service.close()
-  })
-
-  it('优雅关停 suspend() 发生在 onResolved 之前时保留 notifyParentOnSettle=true，重启恢复完成后正常上报', async () => {
-    const host = makeHost()
-    host.isHostClosing = () => false
-    let releaseSpawnGate: (() => void) | undefined
-    let enteredResolve: (() => void) | undefined
-    const entered = new Promise<void>((resolve) => {
-      enteredResolve = resolve
-    })
-    ;(host as unknown as { spawnAgent: unknown }).spawnAgent = async (request: {
-      onResolved?: (info: AgentExecutionInfo) => void
-      signal?: AbortSignal
-    }) => {
-      enteredResolve?.()
-      if (request.onResolved === undefined || request.signal?.aborted) {
-        throw new HelmxError('aborted', 'aborted', 409)
-      }
-      await new Promise<void>((resolve, reject) => {
-        releaseSpawnGate = resolve
-        request.signal?.addEventListener('abort', () => reject(new HelmxError('aborted', 'suspended', 409)), { once: true })
-      })
+    // 4. suspend() before onResolved -> 重启恢复完成并上报
+    const { host: hS, kv: kvS, svc: sS } = openSvc({ autoRecoverOnRestart: true })
+    hS.isHostClosing = () => false
+    const enteredS = deferred<void>()
+    hS.spawnAgent = async (req) => {
+      enteredS.resolve()
+      if (!req.onResolved || req.signal?.aborted) throw new HelmxError('aborted', 'aborted', 409)
+      await new Promise<void>((_, rej) => req.signal?.addEventListener('abort', () => rej(new HelmxError('aborted', 'suspended', 409)), { once: true }))
       return 'never'
     }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: true })
-    const startPromise = service.startBackgroundAgent({ parentConversationId: 1, prompt: '挂起前任务' })
-    await entered
+    const pS = sS.startBackgroundAgent({ parentConversationId: 1, prompt: '挂起前任务' })
+    await enteredS.promise; hS.isHostClosing = () => true; await sS.suspend()
+    await assertRejectsCode(() => pS, 'aborted')
+    const [itemS] = kvS.list().items
+    assert.ok(itemS)
+    assert.deepEqual({ phase: readHeader(kvS, itemS.key).phase, status: readHeader(kvS, itemS.key).status, notify: readHeader(kvS, itemS.key).notifyParentOnSettle, calls: hS.settledCalls.length }, { phase: 'suspended', status: 'running', notify: true, calls: 0 })
+    hS.isHostClosing = () => false
+    hS.spawnAgent = async (req) => { req.onResolved?.({ conversationId: 42 }); return 'resumed-after-suspend' }
+    const rS = new WorkflowService({ dataDir, host: hS, kv: kvS, autoRecoverOnRestart: true })
+    await rS.init()
+    assert.equal(await rS.wait(itemS.key), 'resumed-after-suspend')
+    assert.deepEqual(hS.settledCalls.map((c) => c.summary.status), ['completed'])
+    await rS.close()
 
-    host.isHostClosing = () => true
-    await service.suspend()
-    await assert.rejects(() => startPromise, (err: unknown) => err instanceof HelmxError && err.code === 'aborted')
-
-    const items = state.list().items
-    assert.equal(items.length, 1)
-    const runId = items[0]!.key
-    const suspendedHeader = readHeader(state, runId)
-    assert.equal(suspendedHeader.phase, 'suspended')
-    assert.equal(suspendedHeader.status, 'running')
-    assert.equal(suspendedHeader.notifyParentOnSettle, true)
-    assert.equal(host.settledCalls.length, 0)
-    void releaseSpawnGate
-
-    // 重启恢复完成后正常通知父会话。
-    host.isHostClosing = () => false
-    ;(host as unknown as { spawnAgent: unknown }).spawnAgent = async (request: {
-      onResolved?: (info: AgentExecutionInfo) => void
-    }) => {
-      request.onResolved?.({ conversationId: 42 })
-      return 'resumed-after-suspend'
-    }
-    const reopened = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: true })
-    await reopened.init()
-    const result = await reopened.wait(runId)
-    assert.equal(result, 'resumed-after-suspend')
-    assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.summary.status, 'completed')
-    await reopened.close()
-  })
-
-  it('onResolved 前触发 abort 且插件同步 resolve（noOnResolved 竞态）：调用方必收到 aborted 拒绝且无双端静默', async () => {
-    const host = makeHost()
-    let releaseSpawn: (() => void) | undefined
-    let enteredResolve: (() => void) | undefined
-    const entered = new Promise<void>((resolve) => {
-      enteredResolve = resolve
-    })
-    ;(host as unknown as { spawnAgent: unknown }).spawnAgent = async () => {
-      enteredResolve?.()
-      await new Promise<void>((resolve) => {
-        releaseSpawn = resolve
-      })
-      // 模拟忽略 signal 的外部插件在 abort 后正常 resolve（且从未调 onResolved）。
-      return 'late-external-result'
-    }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-    const parentSignal = new AbortController()
-    const promise = service.startBackgroundAgent({
-      parentConversationId: 1,
-      prompt: '竞态取消',
-      signal: parentSignal.signal,
-    })
-    await entered
-    parentSignal.abort()
-    // 放行外部 spawn，验证不会触发双端静默黑洞。
-    releaseSpawn?.()
-
-    await assertRejectsCode(() => promise, 'aborted')
-    const items = state.list().items
-    assert.equal(items.length, 1)
-    const header = readHeader(state, items[0]!.key)
-    assert.equal(header.status, 'aborted')
-    assert.equal(header.notifyParentOnSettle, false)
-    assert.equal(host.settledCalls.length, 0)
-    await service.close()
+    // 5. abort before onResolved while plugin resolves synchronously ignoring signal
+    const { host: hA, kv: kvA, svc: sA } = openSvc()
+    const enteredA = deferred<void>(), relA = deferred<void>()
+    hA.spawnAgent = async () => { enteredA.resolve(); await relA.promise; return 'late-external-result' }
+    const acA = new AbortController()
+    const pA = sA.startBackgroundAgent({ parentConversationId: 1, prompt: '竞态取消', signal: acA.signal })
+    await enteredA.promise; acA.abort(); relA.resolve()
+    await assertRejectsCode(() => pA, 'aborted')
+    const [itemA] = kvA.list().items
+    assert.ok(itemA)
+    assert.deepEqual({ status: readHeader(kvA, itemA.key).status, notify: readHeader(kvA, itemA.key).notifyParentOnSettle, calls: hA.settledCalls.length }, { status: 'aborted', notify: false, calls: 0 })
+    await sA.close()
   })
 })
