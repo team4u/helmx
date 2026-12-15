@@ -303,7 +303,7 @@ test('JsonRenderCodeBlock: end-to-end SchemaForm submission, embedded chrome fal
   await renderBlock({ code: '{ not valid json', conversationId: 23, chrome: 'embedded', readOnlyPreview: true })
   assert.ok(container.querySelector('.code-block-wrap') === null && container.querySelector('.code-block-header') === null && container.querySelector('.jr-embedded-fallback-pre') !== null)
 
-  // 4) readOnlyPreview blocks action/send mutations and emits notice
+  // 4) readOnlyPreview: UI gate disables every control (nothing dispatches); runtime refusal is unit-tested
   await renderBlock({
     code: JSON.stringify({
       component: 'SchemaForm', title: 'Preview Form',
@@ -313,8 +313,16 @@ test('JsonRenderCodeBlock: end-to-end SchemaForm submission, embedded chrome fal
     conversationId: 23, chrome: 'embedded', readOnlyPreview: true,
   })
   assert.ok(container.querySelector('.jr-card-wrap--embedded') !== null)
-  await React.act(async () => (container.querySelector('button[type="submit"]') as HTMLButtonElement).click())
-  assert.equal(actionsLog.length, 0)
-  assert.equal(inputsLog.length, 0)
-  assert.ok(noticesLog.length > 0)
+  // UI gate (#148): under read-only the submit button and every field are explicitly disabled, so a click
+  // dispatches nothing at all.
+  const roSubmit = container.querySelector('button[type="submit"]') as HTMLButtonElement
+  assert.equal(roSubmit.disabled, true, 'read-only: the submit button is disabled')
+  const roField = container.querySelector('input') as HTMLInputElement | null
+  assert.equal(roField?.disabled, true, 'read-only: the form field is disabled')
+  await React.act(async () => roSubmit.click())
+  assert.equal(actionsLog.length, 0, 'read-only: no host action is invoked')
+  assert.equal(inputsLog.length, 0, 'read-only: no conversation input is submitted')
+  // With the UI gate in place nothing is dispatched, so no "Preview only" notice is needed here; the
+  // runtime-level refusal of a bypassing dispatch is asserted in json-render-controls.test.tsx.
+  assert.equal(noticesLog.length, 0, 'read-only: a disabled control triggers no dispatch and no notice')
 })

@@ -8,7 +8,7 @@ import {
   type ButtonVariant,
 } from '@helmx/ui'
 import { PluginSlot } from '@helmx/plugin-client'
-import { JR_COPY, jrCopy, jrFormat, jsonRenderTabFallbackTitle } from './copy.ts'
+import { JR_COPY, jrCopy, jrFormat, jrTr, jsonRenderTabFallbackTitle } from './copy.ts'
 import { formatSpecText, normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
 import {
   asPlainObject, bool, evalIn, evalProp, isComposingKey, ownProp, propStr, str, tr,
@@ -20,7 +20,7 @@ import {
   parseNumericInput, resolveCheckboxSubmitMode, resolveDangerConfirm,
   type NumericInputSpec,
 } from './control-model.ts'
-import { InlineActionError, bindDiagnostic, readOnlyTitle } from './control-feedback.tsx'
+import { ControlDiagnostic, InlineActionError, bindDiagnostic, readOnlyTitle } from './control-feedback.tsx'
 import type { SpecRenderContext } from './primitive-context.ts'
 import { useControlController, useVisible } from './use-control-controller.ts'
 
@@ -74,10 +74,14 @@ const NUMBER_MESSAGES = (ctx: SpecRenderContext) => ({
 
 export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const label = propStr(node, ctx, 'label')
-  const secret = bool(evalProp(node, ctx, 'secret'))
-  // `type` doubles as the component-name alias in tree shorthand (stripped by the normalizer), so the
-  // numeric input is declared with the unambiguous `inputType: 'number'` prop.
-  const inputType = propStr(node, ctx, 'inputType') === 'number' ? 'number' : 'text'
+  // The contract declares `type: 'text'|'number'|'password'`. In tree shorthand `type` doubles as the
+  // component-name alias (stripped by the normalizer), so the same value may be written as `inputType`
+  // (what the docs show). Accept both spellings; `password` is the secret style, and an unsupported value is
+  // rejected with a local diagnostic instead of silently rendering as plain text (AGENTS §3).
+  const rawInputType = propStr(node, ctx, 'type') || propStr(node, ctx, 'inputType')
+  const inputType = rawInputType === 'number' ? 'number' : rawInputType === 'password' ? 'password' : rawInputType === '' || rawInputType === 'text' ? 'text' : 'unsupported'
+  const unsupportedType = inputType === 'unsupported' ? rawInputType : undefined
+  const secret = bool(evalProp(node, ctx, 'secret')) || inputType === 'password'
   const numeric: NumericInputSpec | undefined = inputType === 'number'
     ? {
         min: numOrUndef(evalProp(node, ctx, 'min')), max: numOrUndef(evalProp(node, ctx, 'max')),
@@ -91,10 +95,12 @@ export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: P
   const pendingKey = useId()
   const controller = useControlController<string>({
     ctx, bind, value: typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue),
-    areEqual: (a, b) => a === b, pendingKey,
+    areEqual: (a, b) => a === b, pendingKey, secret,
     formatError: (m) => m,
   })
-  const [draft, setDraft] = useRemoteSyncedState(controller.shown, (a, b) => a === b)
+  // Sync the draft against the *committed* value, not `shown`: `shown` swings optimistic→rolled-back, and syncing
+  // to it would wipe the user's typing whenever an action fails. Only a real remote change (bind / SSE) resets it.
+  const [draft, setDraft] = useRemoteSyncedState(controller.committed, (a, b) => a === b)
   const [localError, setLocalError] = useState<string | undefined>(undefined)
   const errorId = `${pendingKey}-err`
   const { gate, dialog } = useActionConfirm(ctx, node, jrCopy('confirmTitle', ctx.locale))
@@ -119,11 +125,30 @@ export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: P
 
   const error = localError ?? controller.error
   const invalid = error !== undefined
+  if (unsupportedType !== undefined) {
+    return (
+      <Field label={label || undefined}>
+        <ControlDiagnostic
+          title={jrCopy('unsupportedInputType', ctx.locale)}
+          message={jrTr(ctx.locale, `TextInput type "${unsupportedType}" is not supported (expected text | number | password)`, `TextInput 的 type "${unsupportedType}" 不受支持（应为 text | number | password）`)}
+        />
+      </Field>
+    )
+  }
   return (
     <>
       <Field
-        label={label ? <>{label}{secret && <span className="jr-secret-tag">{tr(ctx, JR_COPY.secretTag)}</span>}{unit ? <span className="jr-unit-tag">{unit}</span> : null}</> : undefined}
-        error={invalid ? <InlineActionError id={errorId} message={error} ctx={ctx} pending={controller.pending} onRetry={localError === undefined ? controller.retry : undefined} /> : undefined}
+        // Always label the control when a marker exists, so a masked input is never unexplained.
+        label={label || secret || unit ? <>{label}{secret && <span className="jr-secret-tag">{tr(ctx, JR_COPY.secretTag)}</span>}{unit ? <span className="jr-unit-tag">{unit}</span> : null}</> : undefined}
+        error={invalid ? (
+          <InlineActionError
+            id={errorId} message={error} ctx={ctx} pending={controller.pending}
+            // A secret control re-submits its *current* draft explicitly (#87); nothing is replayed from a stored scope.
+            onRetry={localError === undefined
+              ? (secret ? () => controller.retryWith?.(draft, action, (v) => ({ ...ctx.scope, $value: v, $secret: true })) : controller.retry)
+              : undefined}
+          />
+        ) : undefined}
         hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
       >
         <Stack direction="horizontal" gap="xs" align="center">
@@ -131,7 +156,7 @@ export const TextInputImpl = withVisible(function TextInputImpl({ node, ctx }: P
             size="sm" className="flex-1" type={secret ? 'password' : inputType} value={draft}
             min={numeric?.min} max={numeric?.max} step={numeric?.step} inputMode={numeric !== undefined ? (numeric.integer ? 'numeric' : 'decimal') : undefined}
             placeholder={secret && draft !== '' ? jrCopy('secretValuePlaceholder', ctx.locale) : propStr(node, ctx, 'placeholder')}
-            autoComplete="off" spellCheck={false} disabled={controller.readOnly}
+            autoComplete="off" spellCheck={false} disabled={controller.readOnly || bool(evalProp(node, ctx, 'disabled')) || bool(evalProp(node, ctx, 'readOnly'))}
             aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined}
             onChange={(e) => { setDraft(e.target.value); if (localError !== undefined) setLocalError(undefined); if (controller.error !== undefined) controller.clearError() }}
             onKeyDown={(e) => {
@@ -300,7 +325,7 @@ export const ButtonImpl = withVisible(function ButtonImpl({ node, ctx }: Primiti
     <>
       <Button
         variant={ownProp(BUTTON_VARIANTS, propStr(node, ctx, 'variant')) ?? 'secondary'}
-        size="sm" pending={pending} disabled={node.props['action'] === undefined}
+        size="sm" pending={pending} disabled={node.props['action'] === undefined || readOnly}
         icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : icon || undefined}
         title={readOnly ? readOnlyTitle(ctx) : undefined}
         onClick={() => gate(() => ctx.runAction(node.props['action'], ctx.scope, pendingKey))}
@@ -336,7 +361,7 @@ export const ActionBarImpl = withVisible(function ActionBarImpl({ node, ctx }: P
             <Button
               key={i} size="sm"
               variant={ownProp(BUTTON_VARIANTS, str(evalIn(a['variant'], ctx.scope))) ?? 'secondary'}
-              pending={ctx.isPending(key)} icon={ctx.isSucceeded?.(key) === true ? 'check' : icon || undefined}
+              pending={ctx.isPending(key)} disabled={readOnly} icon={ctx.isSucceeded?.(key) === true ? 'check' : icon || undefined}
               title={readOnly ? readOnlyTitle(ctx) : undefined}
               onClick={() => {
                 if (needsConfirm) { setConfirmIdx(i); return }
