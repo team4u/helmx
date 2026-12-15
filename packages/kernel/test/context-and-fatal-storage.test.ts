@@ -120,14 +120,16 @@ describe('tool layer Chord Context passthrough and structuredOutputSchema covera
     assert.ok(!('error' in (await resolveToolTarget(deps, api))))
     assert.strictEqual(seen.at(-1), BACKGROUND_CONTEXT)
 
-    const calls: Array<[Promise<{ isError?: boolean }>, boolean | undefined]> = [
-      [readTool.execute({ path: samplePath }, api, customCtx), undefined],
-      [writeTool.execute({ path: join(dir, 'out.txt'), content: 'alpha\n' }, api, customCtx), undefined],
-      [editTool.execute({ path: join(dir, 'out.txt'), oldText: 'alpha', newText: 'beta' }, api, customCtx), undefined],
-      [bashTool.execute({ command: 'echo ok' }, api, customCtx), false],
+    // 必须逐个 await：edit 依赖 write 落盘后的 out.txt。并发启动时文件变更队列只保证互斥、不保证先后，
+    // edit 可能先于 write 拿到锁而读到 ENOENT（CI 慢机上约四成概率复现）。
+    const calls: Array<[() => Promise<{ isError?: boolean }>, boolean | undefined]> = [
+      [() => readTool.execute({ path: samplePath }, api, customCtx), undefined],
+      [() => writeTool.execute({ path: join(dir, 'out.txt'), content: 'alpha\n' }, api, customCtx), undefined],
+      [() => editTool.execute({ path: join(dir, 'out.txt'), oldText: 'alpha', newText: 'beta' }, api, customCtx), undefined],
+      [() => bashTool.execute({ command: 'echo ok' }, api, customCtx), false],
     ]
-    for (const [resP, expectedIsError] of calls) {
-      assert.equal((await resP).isError, expectedIsError)
+    for (const [run, expectedIsError] of calls) {
+      assert.equal((await run()).isError, expectedIsError)
       assert.strictEqual(seen.at(-1), customCtx)
     }
   })
