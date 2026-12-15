@@ -24,7 +24,7 @@ Both shapes accept these optional top-level keys next to the root component:
 - `"data": { ... }` -- the immutable snapshot the card was emitted with (query results, lists, metrics). Exposed as `$data`.
 - `"state": { ... }` -- initial mutable card state (filter, selected tab, toggles). Exposed as `$state`; controls with `bind: "<key>"` read and write it.
 - `"result": { ... }` -- initial values for `$result`, the slot a refresh action writes into. Seed it with the same shape the refresh returns so the card shows the snapshot first and the refreshed result later.
-- `"refresh": { "type": "helmx:action", "pluginId", "actionId", "input", "resultKey" }` -- declares the card toolbar's refresh button (strictly one `helmx:action` with `resultKey`; no `helmx:send`, no array). Without it there is no refresh and nothing ever refreshes on its own.
+- `"refresh": { "type": "helmx:action", "pluginId", "actionId", "input", "resultKey" }` -- declares the card toolbar's refresh button (strictly one `helmx:action` with `resultKey`; no `helmx:send`, no array). The click runs with `intent: 'query'` and the host rejects a target that is not declared `readOnly` (`403 action_not_read_only`) -- pick a really read-only action such as `core:nodes.list`; a spec cannot self-certify. Without `refresh` there is no button and nothing ever refreshes on its own.
 
 Chat `ui` blocks are standalone specs with no owning plugin: they cannot subscribe to plugin docs and get no composer/screen control functions injected.
 
