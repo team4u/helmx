@@ -276,11 +276,13 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
     children: 'optional',
   },
   TextInput: {
-    category: 'form', description: 'Single-line text / number / password input (inputType).',
+    category: 'form', description: 'Single-line text / number input; passwords are declared with secret:true (inputType is text|number only).',
     props: {
       label: STRING_OR_EXPR, placeholder: STRING, value: EXPR, secret: { kind: 'boolean' }, bind: STRING,
       // `inputType` 而非 `type`：树状简写里 `type` 是组件名别名（normalize 剥离），不能复用为输入类型。
-      inputType: { kind: 'string', enum: ['text', 'number', 'password'] },
+      // 闭集仅 text|number：密码输入统一用 secret:true（渲染为 password 样式且值不进 bind/通知/结果）；
+      // `inputType:'password'` 不是合法值——若放行会按明文 text 渲染。
+      inputType: { kind: 'string', enum: ['text', 'number'] },
       min: NUMBER_OR_EXPR, max: NUMBER_OR_EXPR, step: { kind: 'number', exclusiveMin: 0 }, unit: STRING, integer: { kind: 'boolean' },
       action: ACTION, disabled: BOOL_OR_EXPR, readOnly: BOOL_OR_EXPR,
     },
@@ -633,7 +635,11 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     return ctx.report({ path, code: 'invalid_prop_type', message: `Expected ${concrete.filter((k) => k !== 'condition' && k !== 'computed').join('|') || 'any'} but received ${actual}`, severity: 'error' })
   }
   if (rule.enum && actual === 'string' && !rule.enum.includes(value as string)) {
-    return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}`, severity: 'error' })
+    // 密码输入不是输入类型而是 secret 标记：显式引导，避免作者以为写了 password 就得到密码样式（实际会明文渲染）。
+    const hint = component === 'TextInput' && path.endsWith('/inputType') && value === 'password'
+      ? '; declare passwords with "secret": true (the value never enters bind, notifications or results)'
+      : ''
+    return ctx.report({ path, code: 'invalid_prop_value', message: `Value "${value}" is not one of ${rule.enum.join('|')}${hint}`, severity: 'error' })
   }
   if (actual === 'number') {
     const n = value as number
