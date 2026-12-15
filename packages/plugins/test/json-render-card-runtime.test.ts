@@ -180,7 +180,8 @@ test('card-runtime: 初始快照装配、安全写入、重置与原型链/循�
   assert.deepEqual(sanitizeStateObject('str'), {})
   assert.deepEqual(sanitizeStateObject({ u: undefined, nan: NaN, inf: Infinity, big: BigInt(4), nested: { deep: { ok: 1 } } }), { big: '4', nested: { deep: { ok: 1 } } })
 
-  const initial = buildInitialScope({ state: { a: 1, b: 2 } }).$state!
+  // 编译产物的 EvalScope 已无索引签名（@data c33763daf），运行时 $state 是普通对象，这里显式收窄为 StateMap
+  const initial = buildInitialScope({ state: { a: 1, b: 2 } }).$state as Record<string, unknown>
   const set = writeState(initial, 'a', 9)
   assert.equal(set.ok, true)
   if (set.ok) {
@@ -189,9 +190,9 @@ test('card-runtime: 初始快照装配、安全写入、重置与原型链/循�
   }
   assert.deepEqual(writeState(initial, '__proto__', { x: 1 }), { ok: false, reason: 'unsafe_key' })
   assert.deepEqual(writeState(initial, 'a', undefined).ok, true, 'undefined 值不改变状态但不算失败')
-  assert.deepEqual(resetState({ a: 9, b: 2, c: 3 }, initial as Record<string, unknown>, undefined), { a: 1, b: 2 })
-  assert.deepEqual(resetState({ a: 9, b: 2, c: 3 }, initial as Record<string, unknown>, 'a'), { a: 1, b: 2, c: 3 })
-  assert.deepEqual(resetState({ a: 9, c: 3 }, initial as Record<string, unknown>, 'c'), { a: 9 }, '初始值没有的键重置即删除')
+  assert.deepEqual(resetState({ a: 9, b: 2, c: 3 }, initial, undefined), { a: 1, b: 2 })
+  assert.deepEqual(resetState({ a: 9, b: 2, c: 3 }, initial, 'a'), { a: 1, b: 2, c: 3 })
+  assert.deepEqual(resetState({ a: 9, c: 3 }, initial, 'c'), { a: 9 }, '初始值没有的键重置即删除')
   // 对象内 undefined 属性按 JSON 语义丢弃；数组内 undefined 占位为 null（与 JSON.stringify 一致）。
   const r = writeResult({} as Record<string, unknown>, 'nodes', { list: [1, undefined], u: undefined })
   assert.equal(r.ok, true)
@@ -616,7 +617,7 @@ test('spec-action: data:export 解析（data 求值含计算表达式、format �
     [{ type: 'state:set', key: 'k', value: 1, secret: true }, 'state:set'],
     [{ type: 'state:reset', secret: true }, 'state:reset'],
     [{ type: 'data:export', data: [1], format: 'csv', secret: true }, 'export'],
-  ] as const) {
+  ] as Array<[Record<string, unknown>, string]>) {
     const r = resolveSpecAction(raw as Record<string, unknown>, scope, 19)
     assert.equal(r.kind, kind, JSON.stringify(raw))
     if (r.kind !== 'invalid') assert.equal(r.secret, true, `${kind} 应透传 secret 标记`)

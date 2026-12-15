@@ -11,6 +11,7 @@ import {
   CSV_BOM, ExportError, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, copyExportText, csvQuote, escapeCsvFormula, extensionFor,
   flattenExportData, isExportFormat, mimeTypeFor, parseCsv, rawNumericCell, safeExportFilename, serializeExport, toCsv, toJson, toMarkdown,
 } from '../src/json-render/client/data-export.js'
+import type { ExportColumn } from '../src/json-render/client/data-export.js'
 
 test('data-format: 数值/整数/紧凑/千分位与缺省占位', () => {
   assert.equal(isSpecValueFormat('currency'), true)
@@ -146,7 +147,7 @@ test('data-export: 数据扁平化（数组/对象/列声明/标量）与单元�
   assert.deepEqual(flattenExportData(null).rows, [])
   assert.deepEqual(flattenExportData(undefined).columns, [])
   // 非法列（无 key / 非对象）被忽略；全非法则回退推断
-  assert.deepEqual(flattenExportData(rows, [42, { label: 'x' }]).columns.map((c) => c.key), ['id', 'name', 'nested', 'extra'])
+  assert.deepEqual(flattenExportData(rows, [42, { label: 'x' }] as unknown as Array<string | ExportColumn>).columns.map((c) => c.key), ['id', 'name', 'nested', 'extra'])
 })
 
 test('data-export: CSV 公式注入防护、引号转义、CRLF 与格式化列', () => {

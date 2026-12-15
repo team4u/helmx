@@ -59,7 +59,7 @@ test('data-expr: $state/$result/$data 作用域读取、$ref 校验与原型链�
   assert.equal(isSafeStateKey('a'.repeat(65)), false)
   assert.ok(SCOPE_ROOTS.includes('$state') && SCOPE_ROOTS.includes('$result'))
   // Table 批量/筛选与图表选择注入的作用域根均可经 $ref 读取
-  for (const root of ['$selection', '$rows', '$filter', '$category', '$series', '$item']) assert.ok(SCOPE_ROOTS.includes(root), root)
+  for (const root of ['$selection', '$rows', '$filter', '$category', '$series', '$item'] as const) assert.ok(SCOPE_ROOTS.includes(root), root)
   assert.equal(isScopeRoot('$selection'), true)
   assert.equal(isScopeRoot('$nope'), false)
   assert.equal(evaluateComputedValue({ $ref: '$selection.keys.length' }, scope), 2)
