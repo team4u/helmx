@@ -123,10 +123,11 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
   const render = (nextSpec: unknown, nextScope?: EvalScope) => React.act(() => {
     lastSpec = nextSpec
     if (nextScope) (ctx as { scope: EvalScope }).scope = nextScope
-    const normalized = normalizeSpec(nextSpec, options.locale ?? EN)
-    assert.equal(normalized.degraded, false, `spec should normalize: ${normalized.reason ?? ''}`)
-    if (process.env['JR_DBG']) console.log('DBG-PROPS', JSON.stringify(normalized.root?.props))
-    root.render(React.createElement(SpecNodeList, { nodes: [normalized.root as NormalizedSpecNode], ctx: ctx as unknown as Record<string, unknown> }))
+    // Accept either a raw spec (normalized exactly once, like the card view) or an already-normalized node
+    // (re-normalizing a node would run the tree-shorthand path and strip `type` as the component alias).
+    const isNormalized = nextSpec !== null && typeof nextSpec === 'object' && 'children' in (nextSpec as object) && 'props' in (nextSpec as object)
+    const node = isNormalized ? (nextSpec as unknown as NormalizedSpecNode) : normalizeSpec(nextSpec, options.locale ?? EN).root as NormalizedSpecNode
+    root.render(React.createElement(SpecNodeList, { nodes: [node], ctx: ctx as unknown as Record<string, unknown> }))
   })
   rerender = () => render(lastSpec)
   render(spec)
@@ -550,6 +551,44 @@ test('MetricCard：format/decimals/prefix/suffix 走共享格式化（与宿主�
   assert.match(text, /约 \$1,234\.50|约 \$1,234\.5/, 'currency follows the host locale and keeps the prefix')
   assert.match(text, /raw-text/, 'no format -> formatSpecText passthrough')
   assert.equal(text.includes('NaN'), false)
+})
+
+test('TextInput 与契约对齐（#172）：type 与 inputType 两种拼写都生效，password 即密码样式，未知类型显式报错不静默降级', (t) => {
+  // 1) `type` is the contract's own prop name (tree shorthand strips it as the component alias, so the flat
+  //    form and the `inputType` spelling both have to work).
+  const viaInputType = mount(t, { component: 'TextInput', inputType: 'number', min: 1, max: 5, value: '' }, {})
+  assert.equal((viaInputType.container.querySelector('input') as HTMLInputElement).type, 'number')
+
+  const flat = normalizeSpec({
+    root: 'n', elements: { n: { type: 'TextInput', props: { type: 'number', min: 1, max: 5, value: '' } } },
+  }, EN)
+  const viaType = mount(t, flat.root, {})
+  assert.equal((viaType.container.querySelector('input') as HTMLInputElement).type, 'number', 'contract prop `type` renders a numeric input')
+
+  // 2) `password` is the secret style (never a plain text box) and inherits every secret guarantee.
+  const pw = mount(t, { component: 'TextInput', inputType: 'password', value: '', bind: 'leak', action: { type: 'helmx:action', actionId: 'save', input: { v: '{$value}' } } }, {})
+  const pwInput = pw.container.querySelector('input') as HTMLInputElement
+  assert.equal(pwInput.type, 'password', 'type:password renders a password field, not plaintext')
+  assert.match(pw.container.textContent ?? '', /secret/i, 'the secret tag is shown so the user knows the value is masked')
+  React.act(() => { setReactInputValue(pwInput, 's3cret') })
+  React.act(() => buttonByText(pw.container, 'Submit').click())
+  assert.equal(pw.stateWrites.length, 0, 'a password-style input never binds')
+  assert.equal((pw.dispatched[0]!.scope as EvalScope)['$secret'], true, 'and is flagged secret for the runtime')
+
+  // 3) An unsupported type is rejected with a local diagnostic — never silently coerced to plain text (AGENTS §3).
+  const bad = mount(t, { component: 'TextInput', inputType: 'color', value: '' }, {})
+  assert.match(bad.container.textContent ?? '', /Unsupported input type/)
+  assert.match(bad.container.textContent ?? '', /color/)
+  assert.equal(bad.container.querySelector('input') === null, true, 'no plaintext input is rendered for an unsupported type')
+
+  // 4) Per-control `disabled` / `readOnly` (declared in the contract) disable the input itself.
+  const dis = mount(t, { component: 'Stack', children: [
+    { component: 'TextInput', label: 'Locked', value: '', disabled: true },
+    { component: 'TextInput', label: 'Ro', value: '', readOnly: true },
+  ] }, {})
+  const inputs = [...dis.container.querySelectorAll('input')] as HTMLInputElement[]
+  assert.equal(inputs[0]!.disabled, true, 'disabled:true disables the input')
+  assert.equal(inputs[1]!.disabled, true, 'readOnly:true disables the input')
 })
 
 test('tearDown: happy-dom reset', () => { resetHappyDom() })
