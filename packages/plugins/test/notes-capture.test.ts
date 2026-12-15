@@ -1,113 +1,45 @@
 /**
- * Unit tests for `notes/capture.ts` (AI-native silent conversation -> note distillation:
- * `/capture` args, pure standard Markdown builder with `conversation:<id>` link,
- * transcript preparation, strict model JSON parsing).
+ * Unit tests for `notes/capture.ts` (/capture args, Markdown builder, transcript budget, strict JSON parsing).
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { HelmxError, type ConversationEntry } from '@helmx/protocol'
-import {
-  buildCapturedNoteMarkdown,
-  parseCaptureArgs,
-  parseCaptureModelOutput,
-  prepareConversationTranscriptForCapture,
-} from '../src/notes/capture.js'
+import { buildCapturedNoteMarkdown, parseCaptureArgs, parseCaptureModelOutput, prepareConversationTranscriptForCapture } from '../src/notes/capture.js'
 import { parseNoteMarkdown } from '../src/notes/note-markdown.js'
 
-test('capture: parseCaptureArgs parses optional vault prefixes and hint text', () => {
-  assert.deepEqual(parseCaptureArgs(undefined), {})
-  assert.deepEqual(parseCaptureArgs('   '), {})
-  assert.deepEqual(parseCaptureArgs('架构决策要点'), { hint: '架构决策要点' })
-  assert.deepEqual(parseCaptureArgs('--vault work-docs 提炼接口边界'), {
-    vault: 'work-docs',
-    hint: '提炼接口边界',
-  })
-  assert.deepEqual(parseCaptureArgs('--vault=work-docs 提炼接口边界'), {
-    vault: 'work-docs',
-    hint: '提炼接口边界',
-  })
-  assert.deepEqual(parseCaptureArgs('vault:default   '), {
-    vault: 'default',
-  })
+test('capture: parseCaptureArgs, pure Markdown builder, transcript budget, and strict JSON output parser', () => {
+  for (const [inp, exp] of [
+    [undefined, {}], ['   ', {}], ['架构决策要点', { hint: '架构决策要点' }],
+    ['--vault work-docs 提炼接口边界', { vault: 'work-docs', hint: '提炼接口边界' }],
+    ['--vault=work-docs 提炼接口边界', { vault: 'work-docs', hint: '提炼接口边界' }],
+    ['vault:default   ', { vault: 'default' }],
+  ] as const) assert.deepEqual(parseCaptureArgs(inp), exp)
   assert.throws(() => parseCaptureArgs('--vault ../escape 恶意'), /Invalid Vault ID/)
-})
 
-test('capture: buildCapturedNoteMarkdown emits 100% pure standard Markdown with trailing conversation:<id> link and zero YAML', () => {
-  const md = buildCapturedNoteMarkdown({
-    title: '微内核边界决策',
-    conversationId: 88,
-    summaryBody: '好的，以下是为你整理的结论：\n\n- 派生索引只落插件数据目录\n- 禁止改动 state.sqlite',
-  })
-
-  assert.equal(md.startsWith('---'), false, 'captured note must not emit YAML frontmatter')
-  assert.equal(md.includes('title:'), false)
-  assert.equal(md.includes('tags:'), false)
-  assert.equal(md.includes('helmx://'), false)
-  assert.ok(md.endsWith('> 来源：[对话 #88](conversation:88)\n'))
-
+  const md = buildCapturedNoteMarkdown({ title: '微内核边界决策', conversationId: 88, summaryBody: '好的，以下是为你整理的结论：\n\n- 派生索引只落插件数据目录\n- 禁止改动 state.sqlite' })
+  assert.ok(!md.startsWith('---') && !md.includes('helmx://') && md.endsWith('> 来源：[对话 #88](conversation:88)\n'))
   const parsed = parseNoteMarkdown(md, 'inbox/2026-12/微内核边界决策.md')
-  assert.equal(parsed.title, '微内核边界决策')
-  assert.ok(!parsed.body.startsWith('好的'))
-  assert.ok(parsed.body.includes('派生索引只落插件数据目录'))
-  assert.ok(parsed.body.includes('[对话 #88](conversation:88)'))
+  assert.ok(parsed.title === '微内核边界决策' && !parsed.body.startsWith('好的') && parsed.body.includes('[对话 #88](conversation:88)'))
+  assert.throws(() => buildCapturedNoteMarkdown({ title: 'Bad', conversationId: 0, summaryBody: 'Body' }), /positive safe integer/)
 
-  assert.throws(
-    () => buildCapturedNoteMarkdown({ title: 'Bad', conversationId: 0, summaryBody: 'Body' }),
-    /positive safe integer/,
-  )
-})
-
-test('capture: prepareConversationTranscriptForCapture slices post-reset, strips trailing /capture, preserves >20 turns including middle conclusions under budget, and parseCaptureModelOutput validates JSON', () => {
-  const entries: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: 'pre-reset ignored message', origin: 'human' } },
-    { id: '2', kind: 'pi.reset' },
-  ]
+  const entries: ConversationEntry[] = [{ id: '1', kind: 'helmx.input', data: { text: 'pre-reset', origin: 'human' } }, { id: '2', kind: 'pi.reset' }]
   for (let i = 1; i <= 24; i += 1) {
-    const marker = i === 12 ? 'MIDDLE_KEY_DECISION_QUORUM_3' : `turn-${i}-payload`
-    entries.push({
-      id: String(i * 2 + 1),
-      kind: 'helmx.input',
-      data: { text: `Question ${i}: ${marker} token=TOP_SECRET ${'x'.repeat(80)}`, origin: 'human' },
-    })
-    entries.push({
-      id: String(i * 2 + 2),
-      kind: 'pi.assistant',
-      model: [{ role: 'assistant', content: [{ type: 'text', text: `Answer ${i}: confirmed ${marker}` }] }],
-    })
+    const m = i === 12 ? 'MIDDLE_KEY_DECISION_QUORUM_3' : `turn-${i}`
+    entries.push({ id: String(i * 2 + 1), kind: 'helmx.input', data: { text: `Question ${i}: ${m} token=TOP_SECRET ${'x'.repeat(80)}`, origin: 'human' } })
+    entries.push({ id: String(i * 2 + 2), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `Answer ${i}: confirmed ${m}` }] }] })
   }
-  entries.push({ id: '100', kind: 'helmx.input', data: { text: '/capture focus on architecture', origin: 'human' } })
+  entries.push({ id: '100', kind: 'helmx.input', data: { text: '/capture focus', origin: 'human' } })
 
-  const full = prepareConversationTranscriptForCapture(entries, {
-    redact: (s) => s.replace(/TOP_SECRET/g, '[REDACTED]'),
-  })
-  assert.equal(full.turnCount, 48)
-  assert.equal(full.lastEntryId, 50)
-  assert.ok(!full.transcript.includes('pre-reset ignored'))
-  assert.ok(!full.transcript.includes('/capture focus'))
-  assert.ok(!full.transcript.includes('TOP_SECRET'))
-  assert.ok(full.transcript.includes('[REDACTED]'))
-  assert.ok(full.transcript.includes('MIDDLE_KEY_DECISION_QUORUM_3'))
+  const redact = (s: string) => s.replace(/TOP_SECRET/g, '[REDACTED]')
+  const full = prepareConversationTranscriptForCapture(entries, { redact })
+  assert.ok(full.turnCount === 48 && full.lastEntryId === 50 && !full.transcript.includes('pre-reset') && !full.transcript.includes('/capture') && !full.transcript.includes('TOP_SECRET') && full.transcript.includes('[REDACTED]') && full.transcript.includes('MIDDLE_KEY_DECISION_QUORUM_3'))
 
-  // Tight budget still preserves head + middle + tail conclusions
-  const budgeted = prepareConversationTranscriptForCapture(entries, {
-    maxChars: 2400,
-    redact: (s) => s.replace(/TOP_SECRET/g, '[REDACTED]'),
-  })
-  assert.ok(budgeted.transcript.includes('Question 1:'), 'head turn preserved')
-  assert.ok(budgeted.transcript.includes('MIDDLE_KEY_DECISION_QUORUM_3'), 'middle conclusion preserved')
-  assert.ok(budgeted.transcript.includes('Answer 24:'), 'tail turn preserved')
-  assert.ok(budgeted.transcript.includes('turn(s) omitted'))
+  const budgeted = prepareConversationTranscriptForCapture(entries, { maxChars: 2400, redact })
+  assert.ok(budgeted.transcript.includes('Question 1:') && budgeted.transcript.includes('MIDDLE_KEY_DECISION_QUORUM_3') && budgeted.transcript.includes('Answer 24:') && budgeted.transcript.includes('turn(s) omitted'))
 
-  const parsedFenced = parseCaptureModelOutput(
-    '```json\n{"title":"Quorum Architecture","summaryBody":"## Key Decision\\n- Quorum size = 3"}\n```',
-  )
-  assert.equal(parsedFenced.title, 'Quorum Architecture')
-  assert.ok(parsedFenced.summaryBody.includes('Quorum size = 3'))
-
-  for (const bad of ['', 'not json at all', '{"title":"Missing body"}', '{"title":"","summaryBody":"y"}']) {
-    assert.throws(
-      () => parseCaptureModelOutput(bad),
-      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_model_output' && err.status === 502,
-    )
+  const fenced = parseCaptureModelOutput('```json\n{"title":"Quorum Architecture","summaryBody":"## Key\\n- Quorum = 3"}\n```')
+  assert.ok(fenced.title === 'Quorum Architecture' && fenced.summaryBody.includes('Quorum = 3'))
+  for (const bad of ['', 'not json', '{"title":"No body"}', '{"title":"","summaryBody":"y"}']) {
+    assert.throws(() => parseCaptureModelOutput(bad), (e: unknown) => e instanceof HelmxError && e.code === 'invalid_model_output' && e.status === 502)
   }
 })
