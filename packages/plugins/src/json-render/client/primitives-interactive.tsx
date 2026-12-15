@@ -65,11 +65,12 @@ const NUMBER_MESSAGES = (ctx: SpecRenderContext) => ({
 export function TextInputImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const label = propStr(node, ctx, 'label')
   // The contract allows `inputType: 'text'|'number'` only (#176): a password is declared with `secret: true`,
-  // never with an input type, so `password` is an *unsupported* value rather than a secret alias. In tree
-  // shorthand `type` doubles as the component-name alias (stripped by the normalizer), which is why the flat
-  // form's `type` and the `inputType` spelling are both accepted. Anything else is rejected with a local
-  // diagnostic instead of silently rendering as plain text (AGENTS §3).
-  const rawInputType = propStr(node, ctx, 'type') || propStr(node, ctx, 'inputType')
+  // never with an input type, so `password` is an *unsupported* value rather than a secret alias.
+  // `type` is *only* the component-name alias (#219) — the contract diagnoses a `type` that clashes with an
+  // explicit `component`, so this primitive deliberately reads no `type` fallback (no compatibility path for a
+  // spelling outside the contract). Anything but text|number is rejected with a local diagnostic instead of
+  // silently rendering as plain text (AGENTS §3).
+  const rawInputType = propStr(node, ctx, 'inputType')
   const inputType = rawInputType === 'number' ? 'number' : rawInputType === '' || rawInputType === 'text' ? 'text' : 'unsupported'
   const unsupportedType = inputType === 'unsupported' ? rawInputType : undefined
   const secret = bool(evalProp(node, ctx, 'secret'))
