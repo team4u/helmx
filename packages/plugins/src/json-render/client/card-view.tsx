@@ -219,6 +219,10 @@ export function JsonCardView({
     } else if (!outcome.ok && outcome.error !== 'inflight') {
       // A secret scope must not sit in the retry map: the user re-submits from the control's current value.
       fail(pendingKey, raw, actionScope, outcome.error, !secret)
+    } else if (outcome.ok && !next.applied && next.error !== undefined) {
+      // The host call succeeded but the result could not be stored (oversized): say so instead of pretending.
+      fail(pendingKey, raw, actionScope, next.error, false)
+      return { ok: false, error: next.error }
     }
     return outcome
   }, [ctx, initialStateMap, markSucceeded, fail, t])
@@ -247,12 +251,21 @@ export function JsonCardView({
     const seq = gateRef.current.issue()
     const slot = `result:${resolved.resultKey}`
     try {
+      // #38 / #153: the toolbar refresh is pinned to `intent: 'query'`, which narrows the call to actions the
+      // *server* declares `readOnly: true` (re-verified after delegation, 403 `action_not_read_only` otherwise).
+      // The client never self-certifies read-only-ness; the UI only shows the server's error inline.
       const output = await ctx.callAction(resolved.actionId, resolved.input, {
         ...(resolved.pluginId !== undefined ? { pluginId: resolved.pluginId } : {}),
         ...(conversationId !== undefined ? { conversationId } : {}),
+        intent: 'query',
       })
       if (!mountedRef.current) return true
       const next = applyDispatchOutcome({ directive, outcome: { ok: true, result: output }, seq, slot, state: liveRef.current.state, result: liveRef.current.result, initialState: initialStateMap, gate: gateRef.current })
+      if (!next.applied && next.error !== undefined) {
+        // The server answered but the result is too large to store: show why, keep the previous snapshot.
+        setRefreshError(next.error)
+        return false
+      }
       // A newer dispatch already claimed this slot: keep the newer snapshot and report the skip honestly.
       if (!next.applied) return false
       if (next.result !== liveRef.current.result) setResult(next.result)
