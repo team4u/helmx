@@ -1,16 +1,5 @@
-/**
- * Zero-dependency browser-safe typed Core RPC client driven by `CORE_HTTP_ROUTES`.
- *
- * Lives in `@helmx/protocol/browser` (strictly obeying `@helmx/web -> @helmx/protocol`
- * one-way dependency with zero `typebox` runtime imports). Ready for SP-5 to replace
- * `packages/web/src/lib/api.ts`.
- */
-import {
-  CORE_HTTP_ROUTES,
-  type CoreHttpRouteDescriptor,
-  type CoreHttpRouteKey,
-  type CoreRpcContract,
-} from './core-rpc-routes.js'
+/** Zero-dependency browser-safe typed Core RPC client driven by `CORE_HTTP_ROUTES`. */
+import { CORE_HTTP_ROUTES, type CoreHttpRouteDescriptor, type CoreHttpRouteKey, type CoreRpcContract } from './core-rpc-routes.js'
 
 export class CoreRpcError extends Error {
   readonly code: string
@@ -50,10 +39,7 @@ export interface CoreRpcCallOptions {
 export type CoreRpcInput<K extends CoreHttpRouteKey> = CoreRpcContract[K]['input']
 export type CoreRpcOutput<K extends CoreHttpRouteKey> = CoreRpcContract[K]['output']
 
-type OptionalInputKeys = {
-  [K in CoreHttpRouteKey]: Record<string, never> extends CoreRpcInput<K> ? K : never
-}[CoreHttpRouteKey]
-
+type OptionalInputKeys = { [K in CoreHttpRouteKey]: Record<string, never> extends CoreRpcInput<K> ? K : never }[CoreHttpRouteKey]
 type CallArgs<K extends CoreHttpRouteKey> = K extends OptionalInputKeys
   ? [input?: CoreRpcInput<K>, opts?: CoreRpcCallOptions]
   : [input: CoreRpcInput<K>, opts?: CoreRpcCallOptions]
@@ -64,22 +50,10 @@ export interface CoreHttpRequestTarget {
   readonly body: Record<string, unknown> | undefined
 }
 
-function queryEntriesOf(
-  queryParams: CoreHttpRouteDescriptor['queryParams'],
-): Array<readonly [queryKey: string, fieldName: string]> {
-  if (!queryParams) return []
-  if (Array.isArray(queryParams)) {
-    return (queryParams as readonly string[]).map((name) => [name, name] as const)
-  }
-  return Object.entries(queryParams as Readonly<Record<string, string>>)
-}
+const queryEntriesOf = (qp: CoreHttpRouteDescriptor['queryParams']): Array<readonly [string, string]> =>
+  !qp ? [] : Array.isArray(qp) ? (qp as readonly string[]).map((n) => [n, n] as const) : Object.entries(qp as Readonly<Record<string, string>>)
 
-/**
- * Single source of truth for serializing a `CoreHttpRouteDescriptor` + input record into
- * an HTTP `{ method, path, body }` request target (path interpolation, query encoding, and
- * body stripping of consumed path/query fields). Shared by browser `createCoreRpcClient`
- * and CLI `commandsFromOperations` / `requestCoreRoute`.
- */
+/** Serialize a `CoreHttpRouteDescriptor` + input record into an HTTP `{ method, path, body }` request target. */
 export function buildCoreHttpRequestTarget(
   route: CoreHttpRouteDescriptor,
   input: Readonly<Record<string, unknown>> = {},
@@ -109,70 +83,37 @@ export function buildCoreHttpRequestTarget(
   const bodyMode = route.bodyMode ?? (route.method === 'GET' || route.method === 'DELETE' ? 'none' : 'required')
   if (bodyMode === 'none') {
     const controlFields = route.controlBodyFields
-    if (!controlFields || controlFields.length === 0) {
-      return { method: route.method, path, body: undefined }
-    }
+    if (!controlFields?.length) return { method: route.method, path, body: undefined }
     const controlBody: Record<string, unknown> = {}
     for (const field of controlFields) {
       const val = input[field]
       if (!consumed.has(field) && val !== undefined) controlBody[field] = val
     }
-    return {
-      method: route.method,
-      path,
-      body: Object.keys(controlBody).length > 0 ? controlBody : undefined,
-    }
+    return { method: route.method, path, body: Object.keys(controlBody).length > 0 ? controlBody : undefined }
   }
 
   const body: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(input)) {
     if (!consumed.has(k) && v !== undefined) body[k] = v
   }
-  if (Object.keys(body).length === 0 && bodyMode === 'optional') {
-    return { method: route.method, path, body: undefined }
-  }
-  return { method: route.method, path, body }
+  return { method: route.method, path, body: Object.keys(body).length === 0 && bodyMode === 'optional' ? undefined : body }
 }
 
 async function parseError(res: Response): Promise<CoreRpcError> {
   try {
-    const data = (await res.json()) as {
-      error?: { code?: string; message?: string; details?: Record<string, unknown> }
-    }
+    const data = (await res.json()) as { error?: { code?: string; message?: string; details?: Record<string, unknown> } }
     if (data && typeof data === 'object' && data.error) {
-      return new CoreRpcError(
-        data.error.code ?? `http_${res.status}`,
-        data.error.message ?? `Request failed (${res.status})`,
-        res.status,
-        data.error.details,
-      )
+      return new CoreRpcError(data.error.code ?? `http_${res.status}`, data.error.message ?? `Request failed (${res.status})`, res.status, data.error.details)
     }
-  } catch {
-    // Non-JSON error response falls through to generic HTTP status error.
-  }
+  } catch { /* non-JSON body */ }
   return new CoreRpcError(`http_${res.status}`, `Request failed (${res.status} ${res.statusText})`, res.status)
 }
 
 export interface CoreRpcClient {
   call<K extends CoreHttpRouteKey>(key: K, ...args: CallArgs<K>): Promise<CoreRpcOutput<K>>
-  request<T>(
-    method: CoreHttpRouteDescriptor['method'],
-    path: string,
-    body?: unknown,
-    opts?: CoreRpcCallOptions,
-  ): Promise<T>
-  requestRaw(
-    method: CoreHttpRouteDescriptor['method'],
-    path: string,
-    opts?: CoreRpcCallOptions & { body?: BodyInit },
-  ): Promise<Response>
-  invokeAction<T = unknown>(
-    pluginId: string,
-    actionId: string,
-    input?: unknown,
-    conversationId?: number,
-    opts?: CoreRpcCallOptions,
-  ): Promise<T>
+  request<T>(method: CoreHttpRouteDescriptor['method'], path: string, body?: unknown, opts?: CoreRpcCallOptions): Promise<T>
+  requestRaw(method: CoreHttpRouteDescriptor['method'], path: string, opts?: CoreRpcCallOptions & { body?: BodyInit }): Promise<Response>
+  invokeAction<T = unknown>(pluginId: string, actionId: string, input?: unknown, conversationId?: number, opts?: CoreRpcCallOptions): Promise<T>
 }
 
 export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = CoreRpcAuthSnapshot>(
@@ -181,9 +122,7 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
   const baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '')
   const fetchImpl: CoreRpcFetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init))
   const captureAuth = (): TSnapshot =>
-    options.captureAuthSnapshot
-      ? options.captureAuthSnapshot()
-      : ({ token: options.getToken?.() ?? null } as TSnapshot)
+    options.captureAuthSnapshot ? options.captureAuthSnapshot() : ({ token: options.getToken?.() ?? null } as TSnapshot)
 
   const requestRaw: CoreRpcClient['requestRaw'] = async (method, path, opts) => {
     const auth = captureAuth()
@@ -201,10 +140,7 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
   }
 
   const request: CoreRpcClient['request'] = async <T>(
-    method: CoreHttpRouteDescriptor['method'],
-    path: string,
-    body?: unknown,
-    opts?: CoreRpcCallOptions,
+    method: CoreHttpRouteDescriptor['method'], path: string, body?: unknown, opts?: CoreRpcCallOptions,
   ): Promise<T> => {
     const hasBody = method !== 'GET' && body !== undefined
     const res = await requestRaw(method, path, {
@@ -218,19 +154,12 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
   return {
     async call<K extends CoreHttpRouteKey>(key: K, ...args: CallArgs<K>): Promise<CoreRpcOutput<K>> {
       const [input, opts] = args as [Record<string, unknown> | undefined, CoreRpcCallOptions | undefined]
-      const route = CORE_HTTP_ROUTES[key]
-      const { method, path, body } = buildCoreHttpRequestTarget(route, input ?? {})
+      const { method, path, body } = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES[key], input ?? {})
       return request<CoreRpcOutput<K>>(method, path, body, opts)
     },
     request,
     requestRaw,
-    invokeAction<T = unknown>(
-      pluginId: string,
-      actionId: string,
-      input?: unknown,
-      conversationId?: number,
-      opts?: CoreRpcCallOptions,
-    ): Promise<T> {
+    invokeAction<T = unknown>(pluginId: string, actionId: string, input?: unknown, conversationId?: number, opts?: CoreRpcCallOptions): Promise<T> {
       return request<T>(
         'POST',
         `/api/actions/${encodeURIComponent(pluginId)}/${encodeURIComponent(actionId)}`,

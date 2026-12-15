@@ -1,14 +1,4 @@
-/**
- * Single source of truth for server-side plugin UI spec TypeBox schemas and validation patterns.
- *
- * Every schema here is bi-directionally compile-time locked against the TypeScript interfaces in
- * `./ui.ts` (`Static<typeof Schema>` === contract slice) and keyed by the `UI_SURFACES` surface
- * name so kernel's `ui-spec-validators.ts` dispatch and schema lookup share one identity —
- * eliminating dual definitions between protocol and kernel.
- *
- * Exported ONLY from `@helmx/protocol` (never from `@helmx/protocol/browser`) so browser bundles
- * do not pull in server-side TypeBox schema builders or registration validators.
- */
+/** Server-only plugin UI spec TypeBox schemas and validation patterns (never exported from `@helmx/protocol/browser`). */
 import { Type, type Static, type TObject } from 'typebox'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { OMNIBOX_SURFACE_KINDS } from './search.js'
@@ -59,179 +49,138 @@ export const UI_SPEC_PATTERNS = Object.freeze({
 })
 
 const SearchKeyword = TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1 })
-const Keywords = Type.Array(SearchKeyword)
+const Keywords = TB.arr(SearchKeyword)
 const CompleterDocName = TB.pattern(UI_SPEC_PATTERNS.completerDocName)
 const CompleterItemsField = TB.pattern(UI_SPEC_PATTERNS.completerItemsField)
 const ScreenParamKey = TB.pattern(UI_SPEC_PATTERNS.screenParamKey, { minLength: 1 })
 
-const ScreenActivityMarkReadSchema = TB.strictObj({
+const MarkReadSchema = TB.strictObj({
   actionId: TB.pattern(UI_SPEC_PATTERNS.commandActionId),
-  itemIdParam: Type.Optional(ScreenParamKey),
-  allParam: Type.Optional(ScreenParamKey),
-  tones: Type.Optional(Type.Array(Type.Enum(SCREEN_ACTIVITY_MARK_READ_TONES), { minItems: 1 })),
+  itemIdParam: TB.opt(ScreenParamKey),
+  allParam: TB.opt(ScreenParamKey),
+  tones: TB.opt(TB.arr(TB.en(SCREEN_ACTIVITY_MARK_READ_TONES), { minItems: 1 })),
 })
 
-const ScreenWorkspaceTabItemStatusSchema = TB.strictObj({
+const TabItemStatusSchema = TB.strictObj({
   doc: CompleterDocName,
-  itemsField: Type.Optional(CompleterItemsField),
-  keyParam: Type.Optional(ScreenParamKey),
-  pruneMissing: Type.Optional(Type.Boolean()),
-  markRead: Type.Optional(ScreenActivityMarkReadSchema),
+  itemsField: TB.opt(CompleterItemsField),
+  keyParam: TB.opt(ScreenParamKey),
+  pruneMissing: TB.optBool,
+  markRead: TB.opt(MarkReadSchema),
 })
 
-const ScreenWorkspaceTabsSchema = TB.strictObj({
-  keyParams: Type.Array(ScreenParamKey, { minItems: 1 }),
-  requiredKeyParams: Type.Optional(Type.Array(ScreenParamKey, { minItems: 1 })),
-  itemIcon: Type.Optional(SearchKeyword),
-  titleParam: Type.Optional(ScreenParamKey),
-  itemStatus: Type.Optional(ScreenWorkspaceTabItemStatusSchema),
+const WorkspaceTabsSchema = TB.strictObj({
+  keyParams: TB.arr(ScreenParamKey, { minItems: 1 }),
+  requiredKeyParams: TB.opt(TB.arr(ScreenParamKey, { minItems: 1 })),
+  itemIcon: TB.opt(SearchKeyword),
+  titleParam: TB.opt(ScreenParamKey),
+  itemStatus: TB.opt(TabItemStatusSchema),
 })
 
-const ScreenActivitySchema = TB.strictObj({
+const ActivitySchema = TB.strictObj({
   doc: CompleterDocName,
-  itemsField: Type.Optional(CompleterItemsField),
-  itemParam: Type.Optional(ScreenParamKey),
-  defaultParams: Type.Optional(
+  itemsField: TB.opt(CompleterItemsField),
+  itemParam: TB.opt(ScreenParamKey),
+  defaultParams: TB.opt(
     Type.Record(ScreenParamKey, TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), {
       minProperties: 1,
       maxProperties: 16,
       additionalProperties: false,
     }),
   ),
-  quietNotify: Type.Optional(Type.Boolean()),
-  markRead: Type.Optional(ScreenActivityMarkReadSchema),
+  quietNotify: TB.optBool,
+  markRead: TB.opt(MarkReadSchema),
 })
 
-const CommandPaletteSpecSchema = Type.Object({
-  slash: Type.Optional(TB.pattern(UI_SPEC_PATTERNS.commandSlash)),
-  acceptsArgs: Type.Optional(Type.Boolean()),
-  argField: Type.Optional(TB.nonEmpty),
-  actionId: Type.Optional(TB.pattern(UI_SPEC_PATTERNS.commandActionId)),
-  actionPluginId: Type.Optional(TB.nonEmpty),
-  shortcut: Type.Optional(TB.pattern(UI_SPEC_PATTERNS.commandShortcut, { minLength: 1, maxLength: 32 })),
-  target: Type.Optional(TB.pattern(UI_SPEC_PATTERNS.commandTarget, { minLength: 1, maxLength: 512 })),
-  keywords: Type.Optional(Keywords),
-  surfaces: Type.Optional(Type.Array(Type.Enum(OMNIBOX_SURFACE_KINDS), { minItems: 1 })),
-  screenIds: Type.Optional(
-    Type.Array(TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), { minItems: 1 }),
-  ),
-})
-
-const ScreenSpecSchema = Type.Object({
-  keywords: Type.Optional(Keywords),
-  workspaceTabs: Type.Optional(ScreenWorkspaceTabsSchema),
-  activity: Type.Optional(ScreenActivitySchema),
-})
-
-const SettingsPanelSpecSchema = Type.Object({ keywords: Type.Optional(Keywords) })
-const PluginSlotTargetSchema = Type.Object({ target: Type.String({ minLength: 1, maxLength: 512 }) })
-const TimelineRendererMatchMetaSchema = TB.strictObj({ renderer: TB.nonEmpty })
-const TimelineRendererSpecSchema = Type.Object({
-  matchMeta: Type.Optional(TimelineRendererMatchMetaSchema),
-  coalesceAdjacent: Type.Optional(Type.Boolean()),
-})
-const MarkdownCodeBlockSpecSchema = Type.Object({
-  languages: Type.Array(TB.pattern(UI_SPEC_PATTERNS.markdownLanguage), { minItems: 1 }),
-})
-const ToolViewSpecSchema = Type.Object({
-  replaceRow: Type.Optional(Type.Boolean()),
-  foldable: Type.Optional(Type.Boolean()),
-  toolNames: Type.Array(TB.nonEmpty, { minItems: 1 }),
-})
-
-const ComposerCompletionSourceSchema = Type.Union([
+const CompletionSourceSchema = TB.union([
   TB.strictObj({
-    kind: Type.Literal('action'),
+    kind: TB.lit('action'),
     actionId: TB.pattern(UI_SPEC_PATTERNS.actionIdNoDot, { minLength: 1 }),
-    actionPluginId: Type.Optional(TB.nonEmpty),
+    actionPluginId: TB.optNonEmpty,
   }),
-  TB.strictObj({
-    kind: Type.Enum(COMPOSER_COMPLETER_DOC_KINDS),
-    name: CompleterDocName,
-    itemsField: CompleterItemsField,
-  }),
+  TB.strictObj({ kind: TB.en(COMPOSER_COMPLETER_DOC_KINDS), name: CompleterDocName, itemsField: CompleterItemsField }),
 ])
-
-const ComposerCompleterSpecSchema = Type.Object({
-  trigger: Type.Enum(COMPOSER_COMPLETER_TRIGGERS),
-  source: ComposerCompletionSourceSchema,
-  purpose: Type.Optional(Type.Enum(COMPOSER_COMPLETER_PURPOSES)),
-})
 
 export const COMPOSER_COMPLETION_ITEM_SCHEMA = TB.strictObj({
   id: TB.nonEmpty,
   label: TB.nonEmpty,
-  insertText: Type.String(),
-  hint: Type.Optional(Type.String()),
-  icon: Type.Optional(Type.String()),
-  reference: Type.Optional(CONVERSATION_DTO_SCHEMAS.contextReference),
+  insertText: TB.str,
+  hint: TB.optStr,
+  icon: TB.optStr,
+  reference: TB.opt(CONVERSATION_DTO_SCHEMAS.contextReference),
 })
 
-const WorkbenchPanelBadgeSchema = TB.strictObj({
+const WorkbenchBadgeSchema = TB.strictObj({
   doc: TB.nonEmpty,
-  countField: Type.Optional(TB.nonEmpty),
-  toneField: Type.Optional(TB.nonEmpty),
-  byConversationField: Type.Optional(TB.nonEmpty),
+  countField: TB.optNonEmpty,
+  toneField: TB.optNonEmpty,
+  byConversationField: TB.optNonEmpty,
 })
 
-const WorkbenchPanelSpecSchema = Type.Object({
-  layout: Type.Optional(Type.Enum(WORKBENCH_PANEL_LAYOUTS)),
-  preferredWidth: Type.Optional(Type.Enum(WORKBENCH_PANEL_WIDTHS)),
-  purpose: Type.Optional(Type.Enum(WORKBENCH_PANEL_PURPOSES)),
-  badge: Type.Optional(WorkbenchPanelBadgeSchema),
-})
-
-const SidebarItemBadgeSchema = TB.strictObj({
+const SidebarBadgeSchema = TB.strictObj({
   doc: TB.nonEmpty,
   countField: TB.nonEmpty,
-  toneField: Type.Optional(TB.nonEmpty),
-  dotField: Type.Optional(TB.nonEmpty),
-  summaryField: Type.Optional(TB.nonEmpty),
+  toneField: TB.optNonEmpty,
+  dotField: TB.optNonEmpty,
+  summaryField: TB.optNonEmpty,
 })
 
-const SidebarItemSpecSchema = Type.Object({ badge: Type.Optional(SidebarItemBadgeSchema) })
+const TimelineMatchMetaSchema = TB.strictObj({ renderer: TB.nonEmpty })
 
-/**
- * Single source of truth of TypeBox schemas for all validated plugin UI extension surfaces,
- * keyed by the wire surface name of `UI_SURFACES` (the `satisfies` lock makes the table
- * exhaustive: a new surface cannot ship without a schema here).
- * Kernel compiles these directly via `typebox/compile` instead of re-declaring schemas by hand.
- */
+/** TypeBox schemas for all validated plugin UI extension surfaces, keyed by `UI_SURFACES`. */
 export const UI_SPEC_SCHEMAS = Object.freeze({
-  'sidebar.item': SidebarItemSpecSchema,
-  screen: ScreenSpecSchema,
-  'timeline.renderer': TimelineRendererSpecSchema,
-  'markdown.codeBlock': MarkdownCodeBlockSpecSchema,
-  'tool.view': ToolViewSpecSchema,
-  'composer.completer': ComposerCompleterSpecSchema,
-  'workbench.panel': WorkbenchPanelSpecSchema,
-  commandPalette: CommandPaletteSpecSchema,
-  'settings.panel': SettingsPanelSpecSchema,
-  'plugin.slot': PluginSlotTargetSchema,
+  'sidebar.item': TB.obj({ badge: TB.opt(SidebarBadgeSchema) }),
+  screen: TB.obj({ keywords: TB.opt(Keywords), workspaceTabs: TB.opt(WorkspaceTabsSchema), activity: TB.opt(ActivitySchema) }),
+  'timeline.renderer': TB.obj({ matchMeta: TB.opt(TimelineMatchMetaSchema), coalesceAdjacent: TB.optBool }),
+  'markdown.codeBlock': TB.obj({ languages: TB.arr(TB.pattern(UI_SPEC_PATTERNS.markdownLanguage), { minItems: 1 }) }),
+  'tool.view': TB.obj({ replaceRow: TB.optBool, foldable: TB.optBool, toolNames: TB.arr(TB.nonEmpty, { minItems: 1 }) }),
+  'composer.completer': TB.obj({
+    trigger: TB.en(COMPOSER_COMPLETER_TRIGGERS),
+    source: CompletionSourceSchema,
+    purpose: TB.opt(TB.en(COMPOSER_COMPLETER_PURPOSES)),
+  }),
+  'workbench.panel': TB.obj({
+    layout: TB.opt(TB.en(WORKBENCH_PANEL_LAYOUTS)),
+    preferredWidth: TB.opt(TB.en(WORKBENCH_PANEL_WIDTHS)),
+    purpose: TB.opt(TB.en(WORKBENCH_PANEL_PURPOSES)),
+    badge: TB.opt(WorkbenchBadgeSchema),
+  }),
+  commandPalette: TB.obj({
+    slash: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandSlash)),
+    acceptsArgs: TB.optBool,
+    argField: TB.optNonEmpty,
+    actionId: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandActionId)),
+    actionPluginId: TB.optNonEmpty,
+    shortcut: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandShortcut, { minLength: 1, maxLength: 32 })),
+    target: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandTarget, { minLength: 1, maxLength: 512 })),
+    keywords: TB.opt(Keywords),
+    surfaces: TB.opt(TB.arr(TB.en(OMNIBOX_SURFACE_KINDS), { minItems: 1 })),
+    screenIds: TB.opt(TB.arr(TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), { minItems: 1 })),
+  }),
+  'settings.panel': TB.obj({ keywords: TB.opt(Keywords) }),
+  'plugin.slot': TB.obj({ target: Type.String({ minLength: 1, maxLength: 512 }) }),
 } as const satisfies { readonly [S in UiSurfaceName]: TObject })
 
-const _uiSchemaParityLocks: [
-  AssertExact<
-    Static<typeof CommandPaletteSpecSchema>,
-    Pick<CommandSpec, 'slash' | 'acceptsArgs' | 'argField' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords' | 'surfaces' | 'screenIds'>
-  >,
-  AssertExact<Static<typeof ScreenActivityMarkReadSchema>, ScreenActivityMarkReadSpec>,
-  AssertExact<Static<typeof ScreenWorkspaceTabItemStatusSchema>, ScreenWorkspaceTabItemStatusSpec>,
-  AssertExact<Static<typeof ScreenWorkspaceTabsSchema>, ScreenWorkspaceTabsSpec>,
-  AssertExact<Static<typeof ScreenActivitySchema>, ScreenActivitySpec>,
-  AssertExact<Static<typeof ScreenSpecSchema>, Pick<ScreenSpec, 'keywords' | 'workspaceTabs' | 'activity'>>,
-  AssertExact<Static<typeof SettingsPanelSpecSchema>, Pick<SettingsPanelSpec, 'keywords'>>,
-  AssertExact<Static<typeof PluginSlotTargetSchema>, Pick<PluginSlotContributionSpec, 'target'>>,
-  AssertExact<Static<typeof TimelineRendererMatchMetaSchema>, NonNullable<TimelineRendererSpec['matchMeta']>>,
-  AssertExact<Static<typeof TimelineRendererSpecSchema>, Pick<TimelineRendererSpec, 'matchMeta' | 'coalesceAdjacent'>>,
-  AssertExact<Static<typeof MarkdownCodeBlockSpecSchema>, Pick<MarkdownCodeBlockSpec, 'languages'>>,
-  AssertExact<Static<typeof ToolViewSpecSchema>, Pick<ToolViewSpec, 'replaceRow' | 'foldable' | 'toolNames'>>,
-  AssertExact<Static<typeof ComposerCompletionSourceSchema>, ComposerCompletionSource>,
-  AssertExact<Static<typeof ComposerCompleterSpecSchema>, Pick<ComposerCompleterSpec, 'trigger' | 'source' | 'purpose'>>,
+type _UiLocks = [
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS.commandPalette>, Pick<CommandSpec, 'slash' | 'acceptsArgs' | 'argField' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords' | 'surfaces' | 'screenIds'>>,
+  AssertExact<Static<typeof MarkReadSchema>, ScreenActivityMarkReadSpec>,
+  AssertExact<Static<typeof TabItemStatusSchema>, ScreenWorkspaceTabItemStatusSpec>,
+  AssertExact<Static<typeof WorkspaceTabsSchema>, ScreenWorkspaceTabsSpec>,
+  AssertExact<Static<typeof ActivitySchema>, ScreenActivitySpec>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS.screen>, Pick<ScreenSpec, 'keywords' | 'workspaceTabs' | 'activity'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['settings.panel']>, Pick<SettingsPanelSpec, 'keywords'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['plugin.slot']>, Pick<PluginSlotContributionSpec, 'target'>>,
+  AssertExact<Static<typeof TimelineMatchMetaSchema>, NonNullable<TimelineRendererSpec['matchMeta']>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['timeline.renderer']>, Pick<TimelineRendererSpec, 'matchMeta' | 'coalesceAdjacent'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['markdown.codeBlock']>, Pick<MarkdownCodeBlockSpec, 'languages'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['tool.view']>, Pick<ToolViewSpec, 'replaceRow' | 'foldable' | 'toolNames'>>,
+  AssertExact<Static<typeof CompletionSourceSchema>, ComposerCompletionSource>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['composer.completer']>, Pick<ComposerCompleterSpec, 'trigger' | 'source' | 'purpose'>>,
   AssertExact<Static<typeof COMPOSER_COMPLETION_ITEM_SCHEMA>, ComposerCompletionItem>,
-  AssertExact<Static<typeof WorkbenchPanelBadgeSchema>, WorkbenchPanelBadgeSpec>,
-  AssertExact<Static<typeof WorkbenchPanelSpecSchema>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'purpose' | 'badge'>>,
-  AssertExact<Static<typeof SidebarItemBadgeSchema>, SidebarItemBadgeSpec>,
-  AssertExact<Static<typeof SidebarItemSpecSchema>, Pick<SidebarItemSpec, 'badge'>>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
-void _uiSchemaParityLocks
+  AssertExact<Static<typeof WorkbenchBadgeSchema>, WorkbenchPanelBadgeSpec>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['workbench.panel']>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'purpose' | 'badge'>>,
+  AssertExact<Static<typeof SidebarBadgeSchema>, SidebarItemBadgeSpec>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['sidebar.item']>, Pick<SidebarItemSpec, 'badge'>>,
+]
+const _assertUiLocks: _UiLocks = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+void _assertUiLocks

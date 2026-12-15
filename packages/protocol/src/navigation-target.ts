@@ -1,22 +1,5 @@
-/**
- * Pure declarative navigation target syntax codec shared across `@helmx/protocol`,
- * plugins, Web Markdown link resolution, and external channel adapters.
- *
- * Browser-safe: zero `node:*`, zero `typebox`, zero runtime store lookups.
- *
- * Supported explicit-scheme targets:
- * - `screen:<pluginId>/<screenId>[?k1=v1&k2=v2]`
- * - `conversation:<positiveInt>`
- * - `conversation:profile:<profileId>`
- * - `conversation:tag:<tag>`
- * - `agent:<profileId>`
- * - `artifact:<artifactId>`
- */
-
-/** Screen param key: non-empty, limited to letters/digits/dot/underscore/hyphen. */
+/** Pure explicit-scheme navigation target parser and canonical Web hash formatter (browser-safe). */
 export const SCREEN_PARAM_KEY_PATTERN = /^[A-Za-z0-9._-]+$/
-
-/** Primary screen param prefix used in canonical Web location hashes (`#/views/...?sp.<k>=<v>`). */
 export const PRIMARY_SCREEN_PARAM_PREFIX = 'sp.' as const
 
 const PROTOTYPE_PARAM_KEY_RE = /^(?:__proto__|constructor|prototype)$/
@@ -25,15 +8,8 @@ const WHITESPACE_RE = /\s/
 const POSITIVE_INT_RE = /^\d+$/
 const ARTIFACT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 
-/** Returns true for prototype-pollution keys refused on plain param objects. */
-export function isPrototypeParamKey(key: string): boolean {
-  return PROTOTYPE_PARAM_KEY_RE.test(key)
-}
-
-/** Encode one URL hash path segment keeping colons readable while encoding slashes. */
-export function encodeNavigationSegment(value: string): string {
-  return encodeURIComponent(value).replace(/%3A/gi, ':')
-}
+export const isPrototypeParamKey = (key: string): boolean => PROTOTYPE_PARAM_KEY_RE.test(key)
+export const encodeNavigationSegment = (value: string): string => encodeURIComponent(value).replace(/%3A/gi, ':')
 
 function parsePositiveSafeInt(raw: string): number | null {
   if (!POSITIVE_INT_RE.test(raw)) return null
@@ -41,32 +17,19 @@ function parsePositiveSafeInt(raw: string): number | null {
   return Number.isSafeInteger(value) && value > 0 ? value : null
 }
 
-/**
- * Strictly parses a `k1=v1&k2=v2` query string into Screen params:
- * - keys must match SCREEN_PARAM_KEY_PATTERN (rejecting prototype keys such as
- *   `__proto__` / `constructor` / `prototype`);
- * - values must be non-empty, free of control characters, and valid percent-encoding;
- * - duplicate keys invalidate the whole string (never silently pick one);
- * - empty query string returns `undefined`; invalid syntax returns `null`.
- */
+/** Strictly parse `k1=v1&k2=v2` query string (`undefined` when empty, `null` when invalid). */
 export function parseScreenTargetQuery(rawQuery: string): Record<string, string> | undefined | null {
   if (rawQuery === '') return undefined
   const seen = new Set<string>()
   const params: Record<string, string> = {}
   for (const pair of rawQuery.split('&')) {
-    if (pair === '') return null
     const eqIdx = pair.indexOf('=')
-    const rawKey = eqIdx === -1 ? pair : pair.slice(0, eqIdx)
-    const rawValue = eqIdx === -1 ? '' : pair.slice(eqIdx + 1)
-    if (eqIdx === -1 || rawKey === '' || rawValue === '') return null
-    if (!SCREEN_PARAM_KEY_PATTERN.test(rawKey) || isPrototypeParamKey(rawKey)) return null
-    if (seen.has(rawKey)) return null
+    if (eqIdx <= 0 || eqIdx === pair.length - 1) return null
+    const rawKey = pair.slice(0, eqIdx)
+    const rawValue = pair.slice(eqIdx + 1)
+    if (!SCREEN_PARAM_KEY_PATTERN.test(rawKey) || isPrototypeParamKey(rawKey) || seen.has(rawKey)) return null
     let value: string
-    try {
-      value = decodeURIComponent(rawValue)
-    } catch {
-      return null
-    }
+    try { value = decodeURIComponent(rawValue) } catch { return null }
     if (value === '' || CONTROL_CHAR_RE.test(value)) return null
     seen.add(rawKey)
     params[rawKey] = value
@@ -82,98 +45,60 @@ export type ParsedNavigationTarget =
   | { kind: 'agent'; profileId: string }
   | { kind: 'artifact'; artifactId: string }
 
-/**
- * Strictly parses an explicit-scheme Helmx navigation target string.
- * Bare words without a recognized scheme (e.g. `overview`, `profiles`) return `null`
- * so Markdown link resolution never collides with workspace filenames.
- */
+/** Strictly parse an explicit-scheme Helmx navigation target (`screen:`, `conversation:`, `agent:`, `artifact:`). */
 export function parseNavigationTarget(raw: string | undefined): ParsedNavigationTarget | null {
-  if (typeof raw !== 'string') return null
-  if (CONTROL_CHAR_RE.test(raw)) return null
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) return null
   const target = raw.trim()
   if (target === '') return null
 
   if (target.startsWith('screen:')) {
-    const rest = target.slice('screen:'.length)
+    const rest = target.slice(7)
     if (rest === '' || WHITESPACE_RE.test(rest)) return null
-    const queryIdx = rest.indexOf('?')
-    const pathPart = queryIdx === -1 ? rest : rest.slice(0, queryIdx)
+    const qIdx = rest.indexOf('?')
+    const pathPart = qIdx === -1 ? rest : rest.slice(0, qIdx)
     const slashIdx = pathPart.lastIndexOf('/')
     if (slashIdx <= 0 || slashIdx === pathPart.length - 1) return null
-    const pluginId = pathPart.slice(0, slashIdx)
-    const screenId = pathPart.slice(slashIdx + 1)
-    if (pluginId === '' || screenId === '') return null
-    const params = queryIdx === -1 ? undefined : parseScreenTargetQuery(rest.slice(queryIdx + 1))
+    const params = qIdx === -1 ? undefined : parseScreenTargetQuery(rest.slice(qIdx + 1))
     if (params === null) return null
-    return {
-      kind: 'screen',
-      pluginId,
-      screenId,
-      ...(params === undefined ? {} : { params }),
-    }
+    return { kind: 'screen', pluginId: pathPart.slice(0, slashIdx), screenId: pathPart.slice(slashIdx + 1), ...(params ? { params } : {}) }
   }
-
   if (target.startsWith('conversation:profile:')) {
-    const profileId = target.slice('conversation:profile:'.length)
-    if (profileId === '' || WHITESPACE_RE.test(profileId) || profileId.includes('/')) return null
-    return { kind: 'conversation_profile', profileId }
+    const profileId = target.slice(21)
+    return profileId && !WHITESPACE_RE.test(profileId) && !profileId.includes('/') ? { kind: 'conversation_profile', profileId } : null
   }
-
   if (target.startsWith('conversation:tag:')) {
-    const tag = target.slice('conversation:tag:'.length)
-    if (tag === '' || WHITESPACE_RE.test(tag)) return null
-    return { kind: 'conversation_tag', tag }
+    const tag = target.slice(17)
+    return tag && !WHITESPACE_RE.test(tag) ? { kind: 'conversation_tag', tag } : null
   }
-
   if (target.startsWith('conversation:')) {
-    const conversationId = parsePositiveSafeInt(target.slice('conversation:'.length))
+    const conversationId = parsePositiveSafeInt(target.slice(13))
     return conversationId === null ? null : { kind: 'conversation', conversationId }
   }
-
   if (target.startsWith('agent:')) {
-    const profileId = target.slice('agent:'.length)
-    if (profileId === '' || WHITESPACE_RE.test(profileId) || profileId.includes('/')) return null
-    return { kind: 'agent', profileId }
+    const profileId = target.slice(6)
+    return profileId && !WHITESPACE_RE.test(profileId) && !profileId.includes('/') ? { kind: 'agent', profileId } : null
   }
-
   if (target.startsWith('artifact:')) {
-    const artifactId = target.slice('artifact:'.length)
+    const artifactId = target.slice(9)
     return ARTIFACT_ID_RE.test(artifactId) ? { kind: 'artifact', artifactId } : null
   }
-
   return null
 }
 
-/**
- * Formats a statically addressable navigation target into its canonical Web
- * location hash (`#/views/...?sp.<k>=<v>`, `#/c/<id>`, `#/a/<profileId>`).
- * Returns `null` for dynamic selectors (`conversation:profile:*`, `conversation:tag:*`)
- * or overlay-only targets (`artifact:*`) that have no standalone primary hash path.
- */
-export function formatNavigationTargetHash(
-  target: ParsedNavigationTarget | string,
-): string | null {
+/** Format a statically addressable navigation target into its canonical Web location hash. */
+export function formatNavigationTargetHash(target: ParsedNavigationTarget | string): string | null {
   const parsed = typeof target === 'string' ? parseNavigationTarget(target) : target
-  if (parsed === null) return null
-
-  if (parsed.kind === 'conversation') {
-    return `#/c/${parsed.conversationId}`
-  }
-
-  if (parsed.kind === 'agent') {
-    return `#/a/${encodeNavigationSegment(parsed.profileId)}`
-  }
-
+  if (!parsed) return null
+  if (parsed.kind === 'conversation') return `#/c/${parsed.conversationId}`
+  if (parsed.kind === 'agent') return `#/a/${encodeNavigationSegment(parsed.profileId)}`
   if (parsed.kind === 'screen') {
     const base = `#/views/${encodeNavigationSegment(parsed.pluginId)}/${encodeNavigationSegment(parsed.screenId)}`
-    if (parsed.params === undefined) return base
+    if (!parsed.params) return base
     const pairs = Object.keys(parsed.params)
-      .filter((key) => SCREEN_PARAM_KEY_PATTERN.test(key) && !isPrototypeParamKey(key) && parsed.params![key] !== '')
+      .filter((k) => SCREEN_PARAM_KEY_PATTERN.test(k) && !isPrototypeParamKey(k) && parsed.params![k] !== '')
       .sort()
-      .map((key) => [`${PRIMARY_SCREEN_PARAM_PREFIX}${key}`, parsed.params![key]!] as [string, string])
-    if (pairs.length === 0) return base
-    return `${base}?${new URLSearchParams(pairs).toString()}`
+      .map((k) => [`${PRIMARY_SCREEN_PARAM_PREFIX}${k}`, parsed.params![k]!] as [string, string])
+    return pairs.length === 0 ? base : `${base}?${new URLSearchParams(pairs).toString()}`
   }
-
   return null
 }
