@@ -66,7 +66,6 @@ export function LineChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const yMax = num(evalProp(node, ctx, 'yMax'))
   const diagnostics: string[] = []
   if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
-  if (xField === '') diagnostics.push(chartText(locale, 'invalidField', { field: 'x' }))
   if (series.items.length === 0) diagnostics.push(chartText(locale, 'invalidSeries'))
 
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
@@ -238,7 +237,6 @@ export function BarChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const yMax = num(evalProp(node, ctx, 'yMax'))
   const diagnostics: string[] = []
   if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
-  if (xField === '') diagnostics.push(chartText(locale, 'invalidField', { field: 'x' }))
   if (series.items.length === 0) diagnostics.push(chartText(locale, 'invalidSeries'))
 
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
@@ -407,8 +405,6 @@ export function DonutChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const title = propTitle(node, ctx)
   const diagnostics: string[] = []
   if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
-  if (labelField === '') diagnostics.push(chartText(locale, 'invalidField', { field: 'label' }))
-  if (valueField === '') diagnostics.push(chartText(locale, 'invalidField', { field: 'value' }))
 
   const slices = useMemo(() => {
     const out: Array<{ label: string; value: number; row: ChartRecord; index: number }> = []
@@ -595,7 +591,6 @@ export function HeatmapImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const title = propTitle(node, ctx)
   const diagnostics: string[] = []
   if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
-  for (const f of ['x', 'y', 'value']) if (propField(node, ctx, f) === '') diagnostics.push(chartText(locale, 'invalidField', { field: f }))
 
   const grid = useMemo(() => {
     const cellMap = new Map<string, { x: string; y: string; value: number }>()
@@ -708,7 +703,6 @@ export function TrendImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const icon = t.direction === 'up' ? 'arrow-up' : t.direction === 'down' ? 'arrow-down' : 'minus'
   const baselineText = chartText(locale, 'vsBaseline', { value: fmt(baseline) })
   const ariaLabel = `${label ? `${label} ` : ''}${fmt(value)}, ${t.text}, ${baselineText}`
-  const invalid = evalProp(node, ctx, 'value') === undefined || evalProp(node, ctx, 'baseline') === undefined
 
   return (
     <ChartFrame ariaLabel={chartAriaLabel('trend', undefined, ariaLabel, locale)} className="jr-chart--trend">
@@ -725,7 +719,7 @@ export function TrendImpl({ node, ctx }: PrimitiveProps): ReactNode {
         <span className="jr-chart-trend-baseline jr-chart-axis">{baselineText}</span>
       </div>
       <span className="sr-only">{chartText(locale, t.direction === 'up' ? 'trendUp' : t.direction === 'down' ? 'trendDown' : 'trendFlat')}</span>
-      {(invalid || invalidTone) && <ChartDiagnostics locale={locale} messages={[...(invalid ? [chartText(locale, 'invalidField', { field: 'value' })] : []), ...(invalidTone ? [chartText(locale, 'invalidTone', { tone: toneProp })] : [])]} />}
+      {invalidTone && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'invalidTone', { tone: toneProp })]} />}
     </ChartFrame>
   )
 }

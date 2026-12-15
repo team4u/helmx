@@ -23,7 +23,6 @@ export const CHART_COPY = {
   emptyValues: { en: '{count} empty value(s) not drawn', 'zh-CN': '{count} 个空值未绘制' },
   duplicateCells: { en: '{count} duplicate cell(s) collapsed to the last value', 'zh-CN': '{count} 个重复单元已按最后一个值合并' },
   invalidData: { en: 'Chart data must be an array of objects', 'zh-CN': '图表 data 必须是对象数组' },
-  invalidField: { en: 'Chart field "{field}" is required', 'zh-CN': '图表字段 "{field}" 必填' },
   invalidSeries: { en: 'Chart requires at least one series with a field', 'zh-CN': '图表至少需要一个带 field 的系列' },
   invalidTone: { en: 'tone must be one of auto|accent|ok|warn|err (got "{tone}")', 'zh-CN': 'tone 必须是 auto|accent|ok|warn|err 之一（当前为 "{tone}"）' },
   negativeIgnored: { en: '{count} negative value(s) are not representable in this chart and were skipped', 'zh-CN': '{count} 个负值无法在此图表中表达，已跳过' },
