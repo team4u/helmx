@@ -107,14 +107,14 @@ Every example below passes `builtin:json-render.validate_spec`. Replace data wit
         { "key": "online", "label": "Online", "badge": true },
         { "key": "platform", "label": "Platform" },
         { "key": "version", "label": "Version" },
-        { "key": "health.uptimeSec", "label": "Uptime", "format": "duration" },
+        { "key": "health.uptimeSec", "label": "Uptime (s)", "format": "integer" },
         { "key": "health.diskFreeBytes", "label": "Disk free", "format": "bytes" }
       ] }
   ]
 }
 ```
 
-`core:nodes.list` is a real core action declared `readOnly: true, idempotent: true` and returns a bare array of nodes, so the `result` seed is an array with the same field names (`id`, `online`, `platform`, `version`, `health.*`; column `key` accepts a dotted path). The table reads `$result.nodes`; the toolbar shows a refresh button because `refresh` is declared. Clicking it runs the action with `intent: 'query'` -- the host verifies the target really is read-only and answers `403 action_not_read_only` otherwise -- then replaces `$result.nodes` in place and stamps the snapshot time. Nothing refreshes without the click, and a spec can only *request* the query intent, never self-certify it.
+`core:nodes.list` is a real core action declared `readOnly: true, idempotent: true` and returns a bare array of nodes, so the `result` seed is an array with the same field names (`id`, `online`, `platform`, `version`, `health.*`; column `key` accepts a dotted path). Mind the units: `health.uptimeSec` is **seconds** and `format: "duration"` expects **milliseconds**, so the column is a plain integer labelled "Uptime (s)" -- the expression language has no multiply op, so a `duration` cell would read 1000x too short; `health.diskFreeBytes` is bytes and fits `format: "bytes"`. The table reads `$result.nodes`; the toolbar shows a refresh button because `refresh` is declared. Clicking it runs the action with `intent: 'query'` -- the host verifies the target really is read-only and answers `403 action_not_read_only` otherwise -- then replaces `$result.nodes` in place and stamps the snapshot time. Nothing refreshes without the click, and a spec can only *request* the query intent, never self-certify it.
 
 ## 5. Parameterized SchemaForm
 
