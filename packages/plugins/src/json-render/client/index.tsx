@@ -6,7 +6,7 @@ import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { isDegradedNode, normalizeSpec } from './spec-normalize.ts'
 import { JsonCardView, type CardRefreshState } from './card-view.tsx'
-import { JsonStreamBlock } from './stream.tsx'
+import { JsonRenderStreamCodeBlock } from './stream.tsx'
 import { CardShell } from './card-shell.tsx'
 import { shellTr } from './shell-copy.ts'
 import { asPlainObject } from './primitive-context.ts'
@@ -32,7 +32,7 @@ export function JsonRenderCodeBlock({
 
   // Streaming / interrupted fences never mount the interactive card view (zero interaction before completion).
   if (streaming || interrupted) {
-    return <JsonStreamBlock code={code} language={language} chrome={chrome} streaming={streaming} interrupted={interrupted} />
+    return <JsonRenderStreamCodeBlock language={language} code={code} chrome={chrome} streaming={streaming} interrupted={interrupted} />
   }
 
   const spec = asPlainObject(parseJson(code))

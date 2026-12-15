@@ -6,8 +6,8 @@ export const MAX_HEATMAP_ROWS = 24
 
 export type ChartTone = 'accent' | 'ok' | 'warn' | 'err' | 'muted'
 export type ChartLocale = 'en' | 'zh-CN'
-export type { SpecValueFormat as ChartFormat } from './data-contract.ts'
-export { isSpecValueFormat as isChartFormat } from './data-contract.ts'
+export type { SpecValueFormat as ChartFormat } from '../data-contract.js'
+export { isSpecValueFormat as isChartFormat } from '../data-contract.js'
 
 const CHART_TONES: ReadonlySet<string> = new Set<ChartTone>(['accent', 'ok', 'warn', 'err', 'muted'])
 
