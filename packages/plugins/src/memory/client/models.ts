@@ -1,7 +1,4 @@
-/**
- * Pure data-model helpers for the builtin:memory client (no component exports —
- * Fast Refresh friendly; display copy lives in copy.ts).
- */
+/** Pure data-model helpers for the builtin:memory client (Fast Refresh friendly). */
 
 /** Client-side mirrors of caps in `memory/store.ts` (parity is asserted in tests). */
 export const MAX_MEMORY_CHARS = 4_000
@@ -17,7 +14,6 @@ export interface MemoryTopicSummary {
   chars: number
   updatedAt: number
 }
-
 export interface MemoryGetResult {
   profileId: string
   enabled: boolean
@@ -27,8 +23,6 @@ export interface MemoryGetResult {
   topic?: string
   description?: string
 }
-
-/** Read subset of the backend `dream_status` action output the UI consumes. */
 export interface DreamStatusResult {
   profileId?: string
   config: { enabled: boolean; hour: number; timezone: string }
@@ -40,18 +34,9 @@ export interface DreamStatusResult {
     candidateCount: number
     memoryChars: number | null
     topicCount?: number
-    lastRun?: {
-      lastRunAt?: number
-      ran: boolean
-      applied?: boolean
-      conflict?: boolean
-      reason?: string
-      error?: string
-    }
+    lastRun?: { lastRunAt?: number; ran: boolean; applied?: boolean; conflict?: boolean; reason?: string; error?: string }
   }>
 }
-
-/** Read subset of the backend `dream` action output the UI consumes. */
 export interface DreamRunResult {
   profileId: string
   ran: boolean
@@ -64,14 +49,17 @@ export interface DreamRunResult {
   topicCount?: number
 }
 
-/** Boundary shape check for the dream status payload before it reaches render. */
 export function isDreamStatusResult(value: unknown): value is DreamStatusResult {
   if (value === null || typeof value !== 'object') return false
   const v = value as Record<string, unknown>
-  const config = v.config
-  if (config === null || typeof config !== 'object') return false
-  const c = config as Record<string, unknown>
-  if (typeof c.enabled !== 'boolean' || typeof c.hour !== 'number' || typeof c.timezone !== 'string') return false
-  if (!Array.isArray(v.running) || !Array.isArray(v.profiles)) return false
-  return true
+  const c = v.config as Record<string, unknown> | null | undefined
+  return (
+    c !== null &&
+    typeof c === 'object' &&
+    typeof c.enabled === 'boolean' &&
+    typeof c.hour === 'number' &&
+    typeof c.timezone === 'string' &&
+    Array.isArray(v.running) &&
+    Array.isArray(v.profiles)
+  )
 }

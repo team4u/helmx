@@ -2,11 +2,7 @@
  * builtin:plan lifecycle hooks (`input`, `before_turn`) and `conversation.deleted` listener.
  */
 import type { HelmxPluginContext } from '@helmx/protocol'
-import {
-  asConversationEntryEvent,
-  asDeletedConversationId,
-  getConversationOrUndefined,
-} from '../shared-helpers.js'
+import { asConversationEntryEvent, asDeletedConversationId, getConversationOrUndefined } from '../shared-helpers.js'
 import {
   PLAN_MODE_SECTION_ID,
   PLAN_MODE_TOOL_WHITELIST,
@@ -29,7 +25,7 @@ export const PLAN_MODE_SYSTEM_SECTION = [
   '   - `## User Review Required`: place breaking changes, high-risk tradeoffs, or default assumptions up front using GitHub alerts (`> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`).',
   '   - `## Proposed Changes`: group by package/component in dependency order and tag files with `[MODIFY]`, `[NEW]`, or `[DELETE]`. For existing `[MODIFY]`/`[DELETE]` files, link them as `[basename](repo/relative/path#L10-L20)` (full repo-relative path in the href so both human preview and zero-context handoff work); for `[NEW]` files that do not exist yet, use inline code with the full repo-relative path (never a file link). Add concise signature/`diff` snippets or a `mermaid` diagram when it clarifies complex flows.',
   '   - `## Verification Plan`: split into `### Automated Tests` (exact commands and expected outcomes) and `### Manual Verification` (when applicable).',
-  '4. Propose via `plan_propose({ summary })` without duplicating the plan in chat: call `plan_propose` with a concise plain-text summary (1–300 chars, no fenced code blocks). Because the saved draft is already visible in the Plan workbench panel and composer tray, DO NOT paste or re-summarize the plan body in your chat reply—only highlight key tradeoffs or decisions needing the user\'s attention. Workspace mutation tools remain disabled until the user approves the proposal.',
+  "4. Propose via `plan_propose({ summary })` without duplicating the plan in chat: call `plan_propose` with a concise plain-text summary (1–300 chars, no fenced code blocks). Because the saved draft is already visible in the Plan workbench panel and composer tray, DO NOT paste or re-summarize the plan body in your chat reply—only highlight key tradeoffs or decisions needing the user's attention. Workspace mutation tools remain disabled until the user approves the proposal.",
   '</plan_mode>',
 ].join('\n')
 
@@ -45,64 +41,36 @@ export const EXTERNAL_PLAN_MODE_SECTION = [
   '</plan_mode>',
 ].join('\n')
 
-const PLAN_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
-  PLAN_TOOL_SAVE,
-  PLAN_TOOL_PROPOSE,
-])
+const PLAN_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE])
 
 export function registerPlanHooks(ctx: HelmxPluginContext, state: PlanStateManager): void {
   ctx.hook.onInput(
     async (payload) => {
-      if (state.isStopping()) return { action: 'continue' }
-      if (payload.input.origin !== 'human') return { action: 'continue' }
+      if (state.isStopping() || payload.input.origin !== 'human') return { action: 'continue' }
 
       const parsed = parsePlanSlashInput(payload.input.text)
       const metaRequested = hasPlanModeInputMeta(payload.input.meta)
-      const existing = state.getRecord(payload.conversationId)
       const hasPending =
-        existing?.pendingAskId !== undefined || state.hasInFlightAsk(payload.conversationId)
+        state.getRecord(payload.conversationId)?.pendingAskId !== undefined ||
+        state.hasInFlightAsk(payload.conversationId)
       if (!parsed.matched && !metaRequested && !hasPending) return { action: 'continue' }
 
-      const conv = getConversationOrUndefined(
-        (id) => ctx.host.getConversation(id),
-        payload.conversationId,
-      )
-      if (conv === undefined || !isPlanConversationEligible(conv)) {
-        return { action: 'continue' }
-      }
+      const conv = getConversationOrUndefined(ctx.host, payload.conversationId)
+      if (conv === undefined || !isPlanConversationEligible(conv)) return { action: 'continue' }
 
-      const rejectMode =
-        payload.input.whenBusy === 'reject' || payload.input.whenPendingAsk === 'reject'
+      const rejectMode = payload.input.whenBusy === 'reject' || payload.input.whenPendingAsk === 'reject'
+      if (rejectMode && hasPending) return { action: 'continue' }
 
       if (!parsed.matched) {
-        if (rejectMode && hasPending) {
-          return { action: 'continue' }
-        }
-        if (metaRequested) {
-          await state.enterPlanningMode(conv.id)
-          return { action: 'continue' }
-        }
-        await state.supersedePendingAsk(conv.id)
+        if (metaRequested) await state.enterPlanningMode(conv.id)
+        else await state.supersedePendingAsk(conv.id)
         return { action: 'continue' }
       }
 
-      if (rejectMode && hasPending) {
-        return { action: 'continue' }
-      }
       await state.enterPlanningMode(conv.id)
-      if (parsed.remainder === '') {
-        return { action: 'handled' }
-      }
-      return {
-        action: 'transform',
-        value: {
-          ...payload,
-          input: {
-            ...payload.input,
-            text: parsed.remainder,
-          },
-        },
-      }
+      return parsed.remainder === ''
+        ? { action: 'handled' }
+        : { action: 'transform', value: { ...payload, input: { ...payload.input, text: parsed.remainder } } }
     },
     { priority: -50 },
   )
@@ -112,36 +80,23 @@ export function registerPlanHooks(ctx: HelmxPluginContext, state: PlanStateManag
   ctx.hook.onBeforeTurn(
     (turn) => {
       const eligible = isPlanConversationEligible(turn.conversation)
-      const record = eligible ? state.getRecord(turn.conversation.id) : undefined
-      const inPlanningMode = eligible && record?.mode === 'planning'
+      const inPlanningMode = eligible && state.getRecord(turn.conversation.id)?.mode === 'planning'
+      const baseSections = turn.sections.filter((section) => section.id !== PLAN_MODE_SECTION_ID)
 
       if (!inPlanningMode) {
         const tools = turn.tools.filter((tool) => !PLAN_ONLY_TOOL_NAMES.has(tool.name))
-        const sections = turn.sections.filter((section) => section.id !== PLAN_MODE_SECTION_ID)
-        if (tools.length === turn.tools.length && sections.length === turn.sections.length) {
+        if (tools.length === turn.tools.length && baseSections.length === turn.sections.length) {
           return { action: 'continue' }
         }
-        return {
-          action: 'transform',
-          value: {
-            ...turn,
-            tools,
-            sections,
-          },
-        }
+        return { action: 'transform', value: { ...turn, tools, sections: baseSections } }
       }
 
-      const tools = turn.tools.filter((tool) => PLAN_MODE_TOOL_WHITELIST.has(tool.name))
-      const sections = [
-        ...turn.sections.filter((section) => section.id !== PLAN_MODE_SECTION_ID),
-        { id: PLAN_MODE_SECTION_ID, text: PLAN_MODE_SYSTEM_SECTION },
-      ]
       return {
         action: 'transform',
         value: {
           ...turn,
-          tools,
-          sections,
+          tools: turn.tools.filter((tool) => PLAN_MODE_TOOL_WHITELIST.has(tool.name)),
+          sections: [...baseSections, { id: PLAN_MODE_SECTION_ID, text: PLAN_MODE_SYSTEM_SECTION }],
         },
       }
     },
@@ -150,8 +105,7 @@ export function registerPlanHooks(ctx: HelmxPluginContext, state: PlanStateManag
 
   ctx.host.onEvent('conversation.deleted', async (payload) => {
     const conversationId = asDeletedConversationId(payload)
-    if (conversationId === undefined) return
-    await state.cleanupDeletedConversation(conversationId)
+    if (conversationId !== undefined) await state.cleanupDeletedConversation(conversationId)
   })
 
   ctx.host.onEvent('conversation.entry', async (payload) => {
@@ -159,15 +113,11 @@ export function registerPlanHooks(ctx: HelmxPluginContext, state: PlanStateManag
     const entry = asConversationEntryEvent(payload)
     if (entry === undefined) return
     if (entry.kind === 'pi.reset') {
-      if (state.consumeExpectedHandoffReset(entry.conversationId)) {
-        return
+      if (!state.consumeExpectedHandoffReset(entry.conversationId)) {
+        await state.resetConversationState(entry.conversationId)
       }
-      await state.resetConversationState(entry.conversationId)
-      return
-    }
-    if (entry.kind === 'helmx.rewind') {
-      // Preserve planning mode and draft on rewind so editing a prior prompt never boots the user out of plan mode,
-      // while superseding any pending ask from the rewound turn.
+    } else if (entry.kind === 'helmx.rewind') {
+      // Preserve planning mode and draft on rewind while superseding any pending ask from the rewound turn.
       await state.supersedePendingAsk(entry.conversationId)
     }
   })

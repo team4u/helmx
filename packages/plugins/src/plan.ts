@@ -19,33 +19,13 @@ import {
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { resolveTargetConversationId } from './shared-helpers.js'
 import {
-  PLAN_ACTION_HANDOFF,
-  PLAN_BADGES_DOC,
-  PLAN_COMMAND_ID,
-  PLAN_COMMAND_SLASH,
-  PLAN_ELIGIBLE_SCOPE,
-  PLAN_HANDOFF_COMMAND_ID,
-  PLAN_HANDOFF_COMMAND_SLASH,
-  PLAN_HANDOFF_NOTE_MAX_CHARS,
-  PLAN_HANDOFF_OUTPUT_SCHEMA,
-  PLAN_MARKDOWN_MAX_BYTES,
-  PLAN_MODES,
-  PLAN_MODE_SECTION_ID,
-  PLAN_PANEL_ID,
-  PLAN_PLUGIN_ID,
-  PLAN_RECORD_DOC,
-  PLAN_SESSION_DOC,
-  PLAN_SESSION_VIEW_SCHEMA,
-  PLAN_TITLE_MAX_CHARS,
-  PLAN_TOOL_PROPOSE,
-  PLAN_TOOL_SAVE,
+  PLAN_ACTION_HANDOFF, PLAN_BADGES_DOC, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH, PLAN_ELIGIBLE_SCOPE,
+  PLAN_HANDOFF_COMMAND_ID, PLAN_HANDOFF_COMMAND_SLASH, PLAN_HANDOFF_NOTE_MAX_CHARS, PLAN_HANDOFF_OUTPUT_SCHEMA,
+  PLAN_MARKDOWN_MAX_BYTES, PLAN_MODES, PLAN_MODE_SECTION_ID, PLAN_PANEL_ID, PLAN_PLUGIN_ID, PLAN_RECORD_DOC,
+  PLAN_SESSION_DOC, PLAN_SESSION_VIEW_SCHEMA, PLAN_TITLE_MAX_CHARS, PLAN_TOOL_PROPOSE, PLAN_TOOL_SAVE,
   isPlanConversationEligible,
-  type PlanBadgesDoc,
-  type PlanConversationRecord,
-  type PlanHandoffResult,
-  type PlanPluginConfig,
-  type PlanPluginOptions,
-  type PlanSessionView,
+  type PlanBadgesDoc, type PlanConversationRecord, type PlanHandoffResult,
+  type PlanPluginConfig, type PlanPluginOptions, type PlanSessionView,
 } from './plan/contracts.js'
 import { executeStandaloneHandoff } from './plan/handoff.js'
 import { EXTERNAL_PLAN_MODE_SECTION, registerPlanHooks } from './plan/hooks.js'
@@ -53,72 +33,25 @@ import { createEmptyPlanSessionView, createPlanStateManager } from './plan/state
 import { registerPlanTools } from './plan/tools.js'
 
 export {
-  PLAN_PLUGIN_ID,
-  PLAN_SESSION_DOC,
-  PLAN_BADGES_DOC,
-  PLAN_PANEL_ID,
-  PLAN_COMMAND_ID,
-  PLAN_COMMAND_SLASH,
-  PLAN_ACTION_HANDOFF,
-  PLAN_HANDOFF_COMMAND_ID,
-  PLAN_HANDOFF_COMMAND_SLASH,
-  PLAN_ELIGIBLE_SCOPE,
-  PLAN_TOOL_SAVE,
-  PLAN_TOOL_PROPOSE,
-  PLAN_RECORD_DOC,
-  PLAN_MODE_SECTION_ID,
-  PLAN_INPUT_META_KEY,
-  PLAN_TITLE_MAX_CHARS,
-  PLAN_MARKDOWN_MAX_BYTES,
-  PLAN_SUMMARY_MAX_CHARS,
-  PLAN_HANDOFF_MAX_BYTES,
-  PLAN_HANDOFF_NOTE_MAX_CHARS,
-  PLAN_HANDOFF_RECENT_TURNS,
-  PLAN_HANDOFF_MESSAGE_MAX_CHARS,
-  PLAN_HANDOFF_CONTEXT_MAX_BYTES,
-  PLAN_MODE_TOOL_WHITELIST,
-  PLAN_SAVE_META_SCHEMA,
-  PLAN_PROPOSE_META_SCHEMA,
-  PLAN_TOOL_META_SCHEMA,
-  PLAN_SESSION_VIEW_SCHEMA,
-  PLAN_HANDOFF_OUTPUT_SCHEMA,
-  isPlanConversationEligible,
-  asPlanDeletedConversationId,
-  asConversationEntryEvent,
-  parsePlanSlashInput,
-  parseHandoffSlashArgs,
-  hasPlanModeInputMeta,
-  type PlanMode,
-  type PlanDraftSummary,
-  type PlanApprovedInfo,
-  type PlanSessionView,
-  type PlanHandoffResult,
-  type PlanBadgeEntry,
-  type PlanBadgesDoc,
-  type PlanToolPresentationMeta,
-  type PlanPluginConfig,
-  type PlanPluginOptions,
-  type PlanConversationRecord,
+  PLAN_PLUGIN_ID, PLAN_SESSION_DOC, PLAN_BADGES_DOC, PLAN_PANEL_ID, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH,
+  PLAN_ACTION_HANDOFF, PLAN_HANDOFF_COMMAND_ID, PLAN_HANDOFF_COMMAND_SLASH, PLAN_ELIGIBLE_SCOPE,
+  PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE, PLAN_RECORD_DOC, PLAN_MODE_SECTION_ID, PLAN_INPUT_META_KEY,
+  PLAN_TITLE_MAX_CHARS, PLAN_MARKDOWN_MAX_BYTES, PLAN_SUMMARY_MAX_CHARS, PLAN_HANDOFF_MAX_BYTES,
+  PLAN_HANDOFF_NOTE_MAX_CHARS, PLAN_HANDOFF_RECENT_TURNS, PLAN_HANDOFF_MESSAGE_MAX_CHARS, PLAN_HANDOFF_CONTEXT_MAX_BYTES,
+  PLAN_MODE_TOOL_WHITELIST, PLAN_SAVE_META_SCHEMA, PLAN_PROPOSE_META_SCHEMA, PLAN_TOOL_META_SCHEMA,
+  PLAN_SESSION_VIEW_SCHEMA, PLAN_HANDOFF_OUTPUT_SCHEMA,
+  isPlanConversationEligible, asPlanDeletedConversationId, asConversationEntryEvent,
+  parsePlanSlashInput, parseHandoffSlashArgs, hasPlanModeInputMeta,
+  type PlanMode, type PlanDraftSummary, type PlanApprovedInfo, type PlanSessionView, type PlanHandoffResult,
+  type PlanBadgeEntry, type PlanBadgesDoc, type PlanToolPresentationMeta,
+  type PlanPluginConfig, type PlanPluginOptions, type PlanConversationRecord,
 } from './plan/contracts.js'
 export { serializeUpstreamContext } from './plan/handoff.js'
 export const PLAN_SKILL_ID = 'plan' as const
 
-function readPlanSkillAsset() {
-  return loadManagedSkillAsset({
-    pluginId: PLAN_PLUGIN_ID,
-    skillId: PLAN_SKILL_ID,
-    relativeDir: 'plan/skill',
-    missingErrorCode: 'plan_skill_missing',
-  })
-}
-
 export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinition {
-  const clientAssets =
-    options.clientAssets !== undefined
-      ? options.clientAssets
-      : resolvePluginClientAssets(PLAN_PLUGIN_ID, 'plan', 'plan_client_missing')
-  const hasClientAssets =
-    clientAssets.clientRoot !== undefined || clientAssets.prebuiltClientDir !== undefined
+  const clientAssets = options.clientAssets ?? resolvePluginClientAssets(PLAN_PLUGIN_ID, 'plan', 'plan_client_missing')
+  const hasClientAssets = clientAssets.clientRoot !== undefined || clientAssets.prebuiltClientDir !== undefined
 
   return {
     id: PLAN_PLUGIN_ID,
@@ -161,7 +94,14 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         },
         async start() {
           state.setStopping(false)
-          await ctx.host.skills.ensureSkill(readPlanSkillAsset())
+          await ctx.host.skills.ensureSkill(
+            loadManagedSkillAsset({
+              pluginId: PLAN_PLUGIN_ID,
+              skillId: PLAN_SKILL_ID,
+              relativeDir: 'plan/skill',
+              missingErrorCode: 'plan_skill_missing',
+            }),
+          )
           state.hydrateProjections()
         },
         reconcile: () => state.reconcileOrphanedAsks(),
@@ -172,6 +112,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
 
       registerPlanHooks(ctx, state)
       registerPlanTools(ctx, state, getExecutionModel)
+
       ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
         assertActionAllowed({ conversationId, pluginId, actionId, idempotent, surface }) {
           if ((surface !== 'run_action' && surface !== 'plugin') || idempotent === true) return
@@ -186,38 +127,27 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         },
       })
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
-        buildContext(input) {
-          if (
-            !isPlanConversationEligible(input.conversation) ||
-            state.getRecord(input.conversation.id)?.mode !== 'planning'
-          ) {
+        buildContext({ conversation }) {
+          if (!isPlanConversationEligible(conversation) || state.getRecord(conversation.id)?.mode !== 'planning') {
             return []
           }
-          return [
-            {
-              id: PLAN_MODE_SECTION_ID,
-              scope: 'turn_constraint',
-              priority: 100,
-              coversReadOnly: true,
-              text: EXTERNAL_PLAN_MODE_SECTION,
-            },
-          ]
+          return [{ id: PLAN_MODE_SECTION_ID, scope: 'turn_constraint', priority: 100, coversReadOnly: true, text: EXTERNAL_PLAN_MODE_SECTION }]
         },
       })
 
       const conversationIdProp = s.optional(s.integer({ minimum: 1, description: 'Target conversation ID (defaults to current conversation context)' }))
-      const conversationSelectorInputSchema = s.object({ conversationId: conversationIdProp })
-      const setModeInputSchema = s.object({
+      const selectorSchema = s.object({ conversationId: conversationIdProp })
+      const setModeSchema = s.object({
         conversationId: conversationIdProp,
         mode: s.enum(PLAN_MODES, { description: 'Target plan mode (normal or planning)' }),
       })
-      const updateDraftInputSchema = s.object({
+      const updateDraftSchema = s.object({
         conversationId: conversationIdProp,
         title: s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS, description: `Plan draft title (1-${PLAN_TITLE_MAX_CHARS} characters)` }),
         markdown: s.string({ minLength: 1, description: `Plan draft markdown body (1-${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes)` }),
         expectedVersion: s.optional(s.integer({ minimum: 0, description: 'Optional optimistic concurrency draft version check' })),
       })
-      const handoffInputSchema = s.object({
+      const handoffSchema = s.object({
         conversationId: conversationIdProp,
         profileId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Target profile ID to hand off to (required unless provided via @<profileId> in args)' })),
         note: s.optional(s.string({ maxLength: PLAN_HANDOFF_NOTE_MAX_CHARS, description: 'Optional note or instructions for the target profile' })),
@@ -226,41 +156,34 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         thinkingLevel: s.optional(s.enum(MODEL_THINKING_LEVELS, { description: 'Optional thinking level for the new conversation' })),
       })
 
-      ctx.action<Infer<typeof conversationSelectorInputSchema>, PlanSessionView>({
+      const commonAction = { visibility: 'public' as const, exposeToPrompt: false as const, outputSchema: PLAN_SESSION_VIEW_SCHEMA }
+      ctx.action<Infer<typeof selectorSchema>, PlanSessionView>({
+        ...commonAction,
         id: 'toggle',
         description: 'Toggle planning mode for a top-level conversation (--conversation-id or --current)',
-        visibility: 'public',
-        exposeToPrompt: false,
-        inputSchema: conversationSelectorInputSchema,
-        outputSchema: PLAN_SESSION_VIEW_SCHEMA,
+        inputSchema: selectorSchema,
         handler: (input, context) => state.toggleMode(resolveTargetConversationId(input.conversationId, context)),
       })
-      ctx.action<Infer<typeof setModeInputSchema>, PlanSessionView>({
+      ctx.action<Infer<typeof setModeSchema>, PlanSessionView>({
+        ...commonAction,
         id: 'set_mode',
         description: 'Set planning mode (normal or planning) for a top-level conversation (--conversation-id or --current)',
-        visibility: 'public',
-        exposeToPrompt: false,
-        inputSchema: setModeInputSchema,
-        outputSchema: PLAN_SESSION_VIEW_SCHEMA,
+        inputSchema: setModeSchema,
         handler: (input, context) => state.setMode(resolveTargetConversationId(input.conversationId, context), input.mode),
       })
-      ctx.action<Infer<typeof conversationSelectorInputSchema>, PlanSessionView>({
+      ctx.action<Infer<typeof selectorSchema>, PlanSessionView>({
+        ...commonAction,
         id: 'get',
         description: 'Read current plan mode state, draft, and latest approved plan info for a conversation (--conversation-id or --current)',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: true,
-        inputSchema: conversationSelectorInputSchema,
-        outputSchema: PLAN_SESSION_VIEW_SCHEMA,
+        inputSchema: selectorSchema,
         handler: (input, context) => state.getView(resolveTargetConversationId(input.conversationId, context)),
       })
-      ctx.action<Infer<typeof updateDraftInputSchema>, PlanSessionView>({
+      ctx.action<Infer<typeof updateDraftSchema>, PlanSessionView>({
+        ...commonAction,
         id: 'update_draft',
         description: 'Update the plan draft title and markdown for a top-level conversation (--conversation-id or --current)',
-        visibility: 'public',
-        exposeToPrompt: false,
-        inputSchema: updateDraftInputSchema,
-        outputSchema: PLAN_SESSION_VIEW_SCHEMA,
+        inputSchema: updateDraftSchema,
         handler: (input, context) =>
           state.updateDraft(resolveTargetConversationId(input.conversationId, context), {
             title: input.title,
@@ -268,18 +191,14 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
             ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
           }),
       })
-      ctx.action<Infer<typeof handoffInputSchema>, PlanHandoffResult>({
+      ctx.action<Infer<typeof handoffSchema>, PlanHandoffResult>({
         id: PLAN_ACTION_HANDOFF,
-        description:
-          'Hand off the current plan draft/approved plan or recent conversation context to a target profile in a new top-level human conversation (--profile-id, --conversation-id or --current, --note, --model, --thinking-level)',
+        description: 'Hand off the current plan draft/approved plan or recent conversation context to a target profile in a new top-level human conversation (--profile-id, --conversation-id or --current, --note, --model, --thinking-level)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
-        cli: {
-          command: ['plan', 'handoff'],
-          description: 'Hand off the current plan or conversation context to a target profile',
-        },
-        inputSchema: handoffInputSchema,
+        cli: { command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile' },
+        inputSchema: handoffSchema,
         outputSchema: PLAN_HANDOFF_OUTPUT_SCHEMA,
         handler: (input, context) =>
           executeStandaloneHandoff({
@@ -287,8 +206,6 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
             state,
             sourceConversationId: resolveTargetConversationId(input.conversationId, context),
             input,
-            // Human UI/CLI (`authKind === 'user'`) or unbound host callers are never blocked by source
-            // Profile.restrictToCwd; agent `run_action` and process-token callers remain strictly guarded.
             enforceSourceCwdScope:
               context.authKind !== 'user' && (context.conversationId !== undefined || context.authKind === 'process'),
           }),

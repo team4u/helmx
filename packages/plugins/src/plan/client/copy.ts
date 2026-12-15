@@ -2,12 +2,7 @@
  * Bilingual display copy dictionary for builtin:plan client surfaces (en / zh-CN).
  * Zero Emoji; concise engineering language (Fast Refresh friendly).
  */
-import {
-  DEFAULT_HELMX_LOCALE,
-  resolveLocalizedText,
-  type HelmxLocale,
-  type LocalizedText,
-} from '@helmx/ui'
+import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import type { PlanMode, PlanProposeOutcome } from './types.ts'
 
 const isZh = (locale: HelmxLocale): boolean => locale === 'zh-CN'
@@ -18,26 +13,11 @@ export const PLAN_COPY = {
   toolbarNormal: { en: 'Plan', 'zh-CN': '计划' },
   toolbarPlanning: { en: 'Plan', 'zh-CN': '计划' },
   toolbarAwaiting: { en: 'Awaiting approval', 'zh-CN': '待审批' },
-  toolbarTitleNormal: {
-    en: 'Plan mode is off — click to enter plan mode (Ctrl+.)',
-    'zh-CN': '计划模式已关闭 — 点击进入计划模式 (Ctrl+.)',
-  },
-  toolbarTitlePlanning: {
-    en: 'Plan mode active — click to exit plan mode (Ctrl+.)',
-    'zh-CN': '计划模式已开启 — 点击退出计划模式 (Ctrl+.)',
-  },
-  toolbarTitleAwaiting: {
-    en: 'Plan awaiting approval — click to toggle plan mode (Ctrl+.)',
-    'zh-CN': '计划等待审批 — 点击切换计划模式 (Ctrl+.)',
-  },
-  toolbarTitleStandbyNormal: {
-    en: 'Start first message in plan mode (Ctrl+.)',
-    'zh-CN': '首条消息将以计划模式开始 (Ctrl+.)',
-  },
-  toolbarTitleStandbyArmed: {
-    en: 'Plan mode armed for first message — click to cancel (Ctrl+.)',
-    'zh-CN': '已预设首条消息进入计划模式 — 点击取消 (Ctrl+.)',
-  },
+  toolbarTitleNormal: { en: 'Plan mode is off — click to enter plan mode (Ctrl+.)', 'zh-CN': '计划模式已关闭 — 点击进入计划模式 (Ctrl+.)' },
+  toolbarTitlePlanning: { en: 'Plan mode active — click to exit plan mode (Ctrl+.)', 'zh-CN': '计划模式已开启 — 点击退出计划模式 (Ctrl+.)' },
+  toolbarTitleAwaiting: { en: 'Plan awaiting approval — click to toggle plan mode (Ctrl+.)', 'zh-CN': '计划等待审批 — 点击切换计划模式 (Ctrl+.)' },
+  toolbarTitleStandbyNormal: { en: 'Start first message in plan mode (Ctrl+.)', 'zh-CN': '首条消息将以计划模式开始 (Ctrl+.)' },
+  toolbarTitleStandbyArmed: { en: 'Plan mode armed for first message — click to cancel (Ctrl+.)', 'zh-CN': '已预设首条消息进入计划模式 — 点击取消 (Ctrl+.)' },
 
   // Active tray
   trayRegionAria: { en: 'Active plan mode', 'zh-CN': '进行中的计划模式' },
@@ -61,19 +41,10 @@ export const PLAN_COPY = {
   loading: { en: 'Loading plan…', 'zh-CN': '正在加载计划…' },
   loadError: { en: 'Failed to sync plan state.', 'zh-CN': '计划状态同步失败。' },
   retry: { en: 'Retry', 'zh-CN': '重试' },
-  noConversation: {
-    en: 'Select a conversation to view its plan.',
-    'zh-CN': '请选择一个会话以查看执行计划。',
-  },
-  ineligibleConversation: {
-    en: 'Plan mode is only available on top-level human conversations.',
-    'zh-CN': '仅顶层人类直连会话支持计划模式。',
-  },
+  noConversation: { en: 'Select a conversation to view its plan.', 'zh-CN': '请选择一个会话以查看执行计划。' },
+  ineligibleConversation: { en: 'Plan mode is only available on top-level human conversations.', 'zh-CN': '仅顶层人类直连会话支持计划模式。' },
   emptyTitle: { en: 'No plan draft yet', 'zh-CN': '暂无计划草稿' },
-  emptyHint: {
-    en: 'Enter plan mode to draft and review an implementation plan before making edits.',
-    'zh-CN': '进入计划模式后，可先起草并审阅执行计划再开始修改。',
-  },
+  emptyHint: { en: 'Enter plan mode to draft and review an implementation plan before making edits.', 'zh-CN': '进入计划模式后，可先起草并审阅执行计划再开始修改。' },
   draftEmptyMarkdown: { en: 'Plan draft body is empty.', 'zh-CN': '计划草稿内容为空。' },
   copyDraft: { en: 'Copy plan', 'zh-CN': '复制计划' },
   editDraft: { en: 'Edit', 'zh-CN': '编辑' },
@@ -85,10 +56,7 @@ export const PLAN_COPY = {
   viewModePreview: { en: 'Preview', 'zh-CN': '预览' },
   viewModeAria: { en: 'Plan draft view mode', 'zh-CN': '计划草稿视图模式' },
   diffNoChanges: { en: 'No content changes from the previous draft.', 'zh-CN': '与上一版草稿相比无内容变化。' },
-  diffTooLarge: {
-    en: 'Diff is too large to render inline; switch to Preview to read the full draft.',
-    'zh-CN': '差异内容过大，暂不支持行内对比，请切回「预览」查看完整草稿。',
-  },
+  diffTooLarge: { en: 'Diff is too large to render inline; switch to Preview to read the full draft.', 'zh-CN': '差异内容过大，暂不支持行内对比，请切回「预览」查看完整草稿。' },
   diffTitleChanged: { en: 'Title changed', 'zh-CN': '标题变更' },
   approvedSectionTitle: { en: 'Latest Approved Plan', 'zh-CN': '最近已批准计划' },
   approvedKvPlan: { en: 'Plan', 'zh-CN': '计划' },
@@ -136,44 +104,19 @@ const OUTCOME_COPY: Record<PlanProposeOutcome, LocalizedText> = {
   error: PLAN_COPY.outcomeError,
 }
 
-export function planVersionLabel(version: number): string {
-  return `v${version}`
-}
+export const planVersionLabel = (version: number): string => `v${version}`
 
-export function planModeLabel(
-  mode: PlanMode,
-  awaitingApproval: boolean,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  if (awaitingApproval) return resolveLocalizedText(PLAN_COPY.modeAwaiting, locale)
-  return resolveLocalizedText(mode === 'planning' ? PLAN_COPY.modePlanning : PLAN_COPY.modeNormal, locale)
-}
+export const planModeLabel = (mode: PlanMode, awaitingApproval: boolean, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  resolveLocalizedText(awaitingApproval ? PLAN_COPY.modeAwaiting : mode === 'planning' ? PLAN_COPY.modePlanning : PLAN_COPY.modeNormal, locale)
 
-export function planOutcomeLabel(
-  outcome: PlanProposeOutcome,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  return resolveLocalizedText(OUTCOME_COPY[outcome], locale)
-}
+export const planOutcomeLabel = (outcome: PlanProposeOutcome, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  resolveLocalizedText(OUTCOME_COPY[outcome], locale)
 
-export function planSaveStatsLabel(
-  lineCount: number,
-  charCount: number,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  if (isZh(locale)) {
-    return `${lineCount} 行 · ${charCount} 字符`
-  }
-  const lineUnit = lineCount === 1 ? 'line' : 'lines'
-  return `${lineCount} ${lineUnit} · ${charCount} chars`
-}
+export const planSaveStatsLabel = (lineCount: number, charCount: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  isZh(locale) ? `${lineCount} 行 · ${charCount} 字符` : `${lineCount} ${lineCount === 1 ? 'line' : 'lines'} · ${charCount} chars`
 
-export function planUpdatedLabel(
-  formattedTimestamp: string,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  return isZh(locale) ? `更新于 ${formattedTimestamp}` : `Updated ${formattedTimestamp}`
-}
+export const planUpdatedLabel = (formattedTimestamp: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  isZh(locale) ? `更新于 ${formattedTimestamp}` : `Updated ${formattedTimestamp}`
 
 export function planDraftTrayMeta(
   hasDraft: boolean,
@@ -181,54 +124,24 @@ export function planDraftTrayMeta(
   updatedText: string | undefined,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): string {
-  if (!hasDraft) {
-    return resolveLocalizedText(PLAN_COPY.trayNoDraftHint, locale)
-  }
-  const statusText = resolveLocalizedText(
-    awaitingApproval ? PLAN_COPY.trayAwaitingStatus : PLAN_COPY.trayPlanningStatus,
-    locale,
-  )
+  if (!hasDraft) return resolveLocalizedText(PLAN_COPY.trayNoDraftHint, locale)
+  const statusText = resolveLocalizedText(awaitingApproval ? PLAN_COPY.trayAwaitingStatus : PLAN_COPY.trayPlanningStatus, locale)
   return updatedText ? `${statusText} · ${updatedText}` : statusText
 }
 
-export function planStaleDraftWarning(
-  latestVersion: number,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  return isZh(locale)
+export const planStaleDraftWarning = (latestVersion: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  isZh(locale)
     ? `草稿已在外部更新至 v${latestVersion}，直接保存将触发版本冲突。`
     : `Draft updated externally to v${latestVersion}. Saving may conflict.`
-}
 
-export function planActionFailedNotice(
-  actionLabel: string,
-  message: string,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  return isZh(locale) ? `${actionLabel}失败：${message}` : `${actionLabel} failed: ${message}`
-}
+export const planActionFailedNotice = (actionLabel: string, message: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  isZh(locale) ? `${actionLabel}失败：${message}` : `${actionLabel} failed: ${message}`
 
-export function planDiffTabLabel(
-  prevVersion: number,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  return isZh(locale) ? `对比 v${prevVersion}` : `Diff v${prevVersion}`
-}
+export const planDiffTabLabel = (prevVersion: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  isZh(locale) ? `对比 v${prevVersion}` : `Diff v${prevVersion}`
 
-export function planDiffSkippedLabel(
-  count: number,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  if (isZh(locale)) {
-    return `… 省略 ${count} 行未改动内容 …`
-  }
-  const lineUnit = count === 1 ? 'line' : 'lines'
-  return `… ${count} unchanged ${lineUnit} omitted …`
-}
+export const planDiffSkippedLabel = (count: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  isZh(locale) ? `… 省略 ${count} 行未改动内容 …` : `… ${count} unchanged ${count === 1 ? 'line' : 'lines'} omitted …`
 
-export function planHandoffConversationLabel(
-  conversationId: number,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  return isZh(locale) ? `打开会话 #${conversationId}` : `Open conversation #${conversationId}`
-}
+export const planHandoffConversationLabel = (conversationId: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  isZh(locale) ? `打开会话 #${conversationId}` : `Open conversation #${conversationId}`
