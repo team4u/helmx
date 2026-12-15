@@ -7,19 +7,19 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { Badge, Callout, HelmxIcon, Tooltip } from '@helmx/ui'
 import { evalProp, str } from './primitive-context.ts'
 import {
-  applyChartLimit, labelStride, MAX_CHART_POINTS, MAX_CHART_SERIES, MAX_HEATMAP_COLS, MAX_HEATMAP_ROWS, niceTicks, readChartTone, valueDomain,
+  applyChartLimit, isChartTone, labelStride, MAX_CHART_POINTS, MAX_CHART_SERIES, MAX_HEATMAP_COLS, MAX_HEATMAP_ROWS, niceTicks, readChartTone, valueDomain,
   type ChartRecord, type ChartSeries, type ChartTone, type ChartTruncation, type ValueDomain,
 } from './chart-model.ts'
 import { arcPath, areaPath, chartAriaLabel, chartSummary, heatScale, linePath, monotonePath, showSliceLabel, sparklinePath, trendText, toneVariable, type HeatColorScale } from './chart-geometry.ts'
 import {
-  ChartDataTable, ChartDiagnostics, ChartEmpty, ChartFrame, ChartHoverTip, ChartLegend, chartLocale, chartText, makeFormatter, propBool, propDecimals,
-  legendToggleEnabled, propField, propFormat, propTitle, propTone, propUnit, readLimit, seriesPalette, useChartItemKeys, useChartSelection, type Locale,
+  ChartDataTable, ChartDiagnostics, ChartEmpty, ChartFrame, ChartHoverTip, ChartLegend, chartLocale, chartText, makeFormatter, propBool,
+  legendToggleEnabled, propField, propFormat, propTitle, propTone, readLimit, seriesPalette, useChartItemKeys, useChartSelection, type Locale,
   type ChartSelection, type LegendItem, type PrimitiveProps, type TipPoint,
 } from './chart-shared.tsx'
 import './charts.css'
 
 const PAD = { top: 12, right: 14, bottom: 24, left: 40 }
-const TONES: readonly ChartTone[] = ['accent', 'ok', 'warn', 'err', 'muted']
+const TONES: readonly ChartTone[] = ['accent', 'ok', 'warn', 'err']
 const toneAt = (i: number): ChartTone => TONES[i % TONES.length]!
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
@@ -53,15 +53,14 @@ function truncationNotices(locale: Locale, ...items: Array<{ truncated: ChartTru
 export function LineChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const locale = chartLocale(ctx.locale)
   const dataRaw = evalProp(node, ctx, 'data')
-  const rows = useMemo(() => applyChartLimit(readRows(dataRaw), readLimit(node, ctx, 'maxPoints', MAX_CHART_POINTS, MAX_CHART_POINTS), 'rows'), [dataRaw, node, ctx])
-  const series = useMemo(() => applyChartLimit(readSeries(evalProp(node, ctx, 'series')), MAX_CHART_SERIES, 'series'), [node, ctx])
+  const rows = useMemo(() => applyChartLimit(readRows(dataRaw), MAX_CHART_POINTS, 'rows'), [dataRaw])
+  const series = useMemo(() => applyChartSeriesLimit(readSeries(evalProp(node, ctx, 'series'))), [node, ctx])
   const xField = propField(node, ctx, 'x')
   const format = propFormat(node, ctx)
-  const fmt = makeFormatter(format, locale, propDecimals(node, ctx), propUnit(node, ctx))
+  const fmt = makeFormatter(format, locale)
   const height = readLimit(node, ctx, 'height', 180, 320)
   const showDots = propBool(node, ctx, 'showDots', rows.items.length <= 60)
   const showArea = propBool(node, ctx, 'showArea', false)
-  const curve = str(evalProp(node, ctx, 'curve')).trim() === 'monotone' ? 'monotone' : 'linear'
   const title = propTitle(node, ctx)
   const yMin = num(evalProp(node, ctx, 'yMin'))
   const yMax = num(evalProp(node, ctx, 'yMax'))
@@ -154,7 +153,7 @@ export function LineChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
             return (
               <g key={s.field}>
                 {showArea && <path d={areaPath(line, PAD.top + model.innerH, points, breaks)} fill={color} opacity={0.12} stroke="none" />}
-                <path d={curve === 'monotone' ? monotonePath(points, breaks) : line} fill="none" stroke={color} strokeWidth={1.6} strokeLinejoin="round" strokeLinecap="round" />
+                <path d={monotonePath(points, breaks)} fill="none" stroke={color} strokeWidth={1.6} strokeLinejoin="round" strokeLinecap="round" />
                 {showDots && points.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={2.4} fill={color} />)}
               </g>
             )
@@ -204,6 +203,8 @@ const scale = (d: ValueDomain, rangeMin: number, rangeMax: number) => (v: number
   return rangeMin + t * (rangeMax - rangeMin)
 }
 
+const applyChartSeriesLimit = (series: ChartSeries[]) => applyChartLimit(series, MAX_CHART_SERIES, 'series')
+
 const readRows = (raw: unknown): ChartRecord[] =>
   Array.isArray(raw) ? raw.filter((r): r is ChartRecord => r !== null && typeof r === 'object' && !Array.isArray(r)) : []
 
@@ -225,11 +226,11 @@ const readSeries = (raw: unknown): ChartSeries[] => {
 export function BarChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const locale = chartLocale(ctx.locale)
   const dataRaw = evalProp(node, ctx, 'data')
-  const rows = useMemo(() => applyChartLimit(readRows(dataRaw), readLimit(node, ctx, 'maxPoints', MAX_CHART_POINTS, MAX_CHART_POINTS), 'rows'), [dataRaw, node, ctx])
-  const series = useMemo(() => applyChartLimit(readSeries(evalProp(node, ctx, 'series')), MAX_CHART_SERIES, 'series'), [node, ctx])
+  const rows = useMemo(() => applyChartLimit(readRows(dataRaw), MAX_CHART_POINTS, 'rows'), [dataRaw])
+  const series = useMemo(() => applyChartSeriesLimit(readSeries(evalProp(node, ctx, 'series'))), [node, ctx])
   const xField = propField(node, ctx, 'x')
   const format = propFormat(node, ctx)
-  const fmt = makeFormatter(format, locale, propDecimals(node, ctx), propUnit(node, ctx))
+  const fmt = makeFormatter(format, locale)
   const layoutRaw = str(evalProp(node, ctx, 'layout')).trim()
   const stacked = propBool(node, ctx, 'stacked', false)
   const height = readLimit(node, ctx, 'height', 200, 320)
@@ -398,7 +399,7 @@ export function DonutChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const labelField = propField(node, ctx, 'label')
   const valueField = propField(node, ctx, 'value')
   const format = propFormat(node, ctx)
-  const fmt = makeFormatter(format, locale, propDecimals(node, ctx), propUnit(node, ctx))
+  const fmt = makeFormatter(format, locale)
   const size = readLimit(node, ctx, 'size', 140, 200)
   const innerLabel = str(evalProp(node, ctx, 'innerLabel')).trim()
   const innerValueRaw = evalProp(node, ctx, 'innerValue')
@@ -493,13 +494,12 @@ export function SparklineImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const locale = chartLocale(ctx.locale)
   const raw = evalProp(node, ctx, 'data')
   const valueField = propField(node, ctx, 'value')
-  const format = propFormat(node, ctx)
-  const fmt = makeFormatter(format, locale, propDecimals(node, ctx), propUnit(node, ctx))
+  const format = 'number' as const
+  const fmt = makeFormatter(format, locale)
   const tone = propTone(node, ctx, 'accent')
   const width = readLimit(node, ctx, 'width', 100, 200)
   const height = readLimit(node, ctx, 'height', 28, 60)
   const compare = num(evalProp(node, ctx, 'compare'))
-  const title = propTitle(node, ctx)
   const values = useMemo<Array<number | null>>(() => {
     if (!Array.isArray(raw)) return []
     // A number[] (with possible nulls) is a plain series; anything containing objects is read through `value`.
@@ -513,13 +513,13 @@ export function SparklineImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const y = (v: number) => 2 + (height - 4) - ((v - min) / span) * (height - 4)
   const x = (i: number) => 2 + (values.length <= 1 ? (width - 4) / 2 : (i / (values.length - 1)) * (width - 4))
   const summary = chartSummary(values, format, locale)
-  const ariaLabel = chartAriaLabel('sparkline', title, summary, locale)
+  const ariaLabel = chartAriaLabel('sparkline', undefined, summary, locale)
   const last = present.at(-1)
   const lastIndex = last === undefined ? -1 : values.length - 1 - [...values].reverse().indexOf(last)
   const color = toneVariable(tone)
 
   return (
-    <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--sparkline">
+    <ChartFrame ariaLabel={ariaLabel} className="jr-chart--sparkline">
       {present.length === 0 ? <ChartEmpty locale={locale} /> : (
         <Tooltip content={`${summary}${compare !== null ? `. ${chartText(locale, 'baselineLabel', { value: fmt(compare) })}` : ''}`}>
           <svg viewBox={`0 0 ${width} ${height}`} className="jr-chart-svg jr-chart-sparkline-svg" width={width} height={height} role="img" aria-label={ariaLabel} tabIndex={0}>
@@ -544,8 +544,7 @@ export function ProgressImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const label = str(evalProp(node, ctx, 'label')).trim()
   const showValue = propBool(node, ctx, 'showValue', true)
   const striped = propBool(node, ctx, 'striped', false)
-  const title = propTitle(node, ctx)
-  const fmt = makeFormatter(propFormat(node, ctx), locale, propDecimals(node, ctx), propUnit(node, ctx))
+  const fmt = makeFormatter('number', locale)
   const segmentsRaw = evalProp(node, ctx, 'segments')
   const segments = Array.isArray(segmentsRaw) && segmentsRaw.length > 0
     ? segmentsRaw.map((s, i) => {
@@ -559,12 +558,12 @@ export function ProgressImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const clamped = ratio > 1 || ratio < 0
   const ratioClamped = Math.min(1, Math.max(0, ratio))
   const valueText = `${fmt(Math.min(safeMax, Math.max(0, sum)))} / ${fmt(safeMax)}${clamped ? ` (${chartText(locale, 'clamped', { max: fmt(safeMax) })})` : ''}`
-  const ariaLabel = `${label || title || chartAriaLabel('progress', undefined, `${(ratioClamped * 100).toFixed(1)}%`, locale)}: ${valueText}`
+  const ariaLabel = `${label || chartAriaLabel('progress', undefined, `${(ratioClamped * 100).toFixed(1)}%`, locale)}: ${valueText}`
   const diagnostics = ratio < 0 ? [chartText(locale, 'negativeIgnored', { count: segments.filter((s) => s.value < 0).length })] : []
 
   return (
-    <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--progress">
-      <div className="jr-chart-progress" role="progressbar" aria-valuemin={0} aria-valuemax={safeMax} aria-valuenow={Math.min(safeMax, Math.max(0, sum))} aria-valuetext={valueText} aria-label={label || title}>
+    <ChartFrame ariaLabel={ariaLabel} className="jr-chart--progress">
+      <div className="jr-chart-progress" role="progressbar" aria-valuemin={0} aria-valuemax={safeMax} aria-valuenow={Math.min(safeMax, Math.max(0, sum))} aria-valuetext={valueText} aria-label={label}>
         {segments.map((s, i) => (
           <div key={i} className={striped ? 'jr-chart-progress-fill jr-chart-progress-fill--striped' : 'jr-chart-progress-fill'}
             style={{ width: `${Math.min(1, Math.max(0, s.value / safeMax)) * 100}%`, background: toneVariable(s.tone) }} title={s.label || undefined} />
@@ -592,7 +591,7 @@ export function HeatmapImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const valueField = propField(node, ctx, 'value')
   const scaleKind: HeatColorScale = str(evalProp(node, ctx, 'colorScale')).trim() === 'diverging' ? 'diverging' : 'sequential'
   const cellSize = readLimit(node, ctx, 'cellSize', 18, 32)
-  const fmt = makeFormatter(propFormat(node, ctx), locale, propDecimals(node, ctx), propUnit(node, ctx))
+  const fmt = makeFormatter(propFormat(node, ctx), locale)
   const title = propTitle(node, ctx)
   const diagnostics: string[] = []
   if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
@@ -697,24 +696,26 @@ export function TrendImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const invert = propBool(node, ctx, 'invert', false)
   const toneProp = str(evalProp(node, ctx, 'tone')).trim()
   const tone: ChartTone | 'auto' = toneProp === 'auto' || toneProp === '' ? 'auto' : readChartTone(toneProp, 'accent')
+  const invalidTone = toneProp !== '' && toneProp !== 'auto' && !isChartTone(toneProp)
   const label = str(evalProp(node, ctx, 'label')).trim()
   const showDelta = propBool(node, ctx, 'showDelta', true)
-  const title = propTitle(node, ctx)
-  const fmt = makeFormatter(propFormat(node, ctx), locale, propDecimals(node, ctx), propUnit(node, ctx))
-  const t = trendText(value, baseline, propDecimals(node, ctx), locale)
+  const fmt = makeFormatter('number', locale)
+  const decimals = readLimit(node, ctx, 'decimals', 1, 6)
+  const t = trendText(value, baseline, decimals, locale)
   const good = invert ? t.direction === 'down' : t.direction === 'up'
-  const effectiveTone: ChartTone = t.direction === 'flat' ? 'muted' : tone === 'auto' ? (good ? 'ok' : 'err') : tone
+  const flat = t.direction === 'flat'
+  const effectiveTone: ChartTone | null = flat ? null : tone === 'auto' ? (good ? 'ok' : 'err') : tone
   const icon = t.direction === 'up' ? 'arrow-up' : t.direction === 'down' ? 'arrow-down' : 'minus'
   const baselineText = chartText(locale, 'vsBaseline', { value: fmt(baseline) })
-  const ariaLabel = `${label ? `${label} ` : ''}${fmt(value)}, ${t.text}, ${baselineText}${title ? ` (${title})` : ''}`
+  const ariaLabel = `${label ? `${label} ` : ''}${fmt(value)}, ${t.text}, ${baselineText}`
   const invalid = evalProp(node, ctx, 'value') === undefined || evalProp(node, ctx, 'baseline') === undefined
 
   return (
-    <ChartFrame title={title} ariaLabel={chartAriaLabel('trend', undefined, ariaLabel, locale)} className="jr-chart--trend">
+    <ChartFrame ariaLabel={chartAriaLabel('trend', undefined, ariaLabel, locale)} className="jr-chart--trend">
       <div className="jr-chart-trend">
         <span className="jr-chart-trend-value tabular-nums">{fmt(value)}</span>
         {showDelta && (
-          <Badge tone={effectiveTone === 'muted' ? 'neutral' : effectiveTone} icon={<HelmxIcon name={icon} size={11} />}>
+          <Badge tone={effectiveTone ?? 'neutral'} icon={<HelmxIcon name={icon} size={11} />}>
             {t.text}
           </Badge>
         )}
@@ -724,7 +725,7 @@ export function TrendImpl({ node, ctx }: PrimitiveProps): ReactNode {
         <span className="jr-chart-trend-baseline jr-chart-axis">{baselineText}</span>
       </div>
       <span className="sr-only">{chartText(locale, t.direction === 'up' ? 'trendUp' : t.direction === 'down' ? 'trendDown' : 'trendFlat')}</span>
-      {invalid && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'invalidField', { field: 'value' })]} />}
+      {(invalid || invalidTone) && <ChartDiagnostics locale={locale} messages={[...(invalid ? [chartText(locale, 'invalidField', { field: 'value' })] : []), ...(invalidTone ? [chartText(locale, 'invalidTone', { tone: toneProp })] : [])]} />}
     </ChartFrame>
   )
 }
