@@ -6,7 +6,7 @@
  * 无效局部显式降级保留有效兄弟、危险输入阻断、服务端不可引 React。
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'vitest'
@@ -405,9 +405,16 @@ test('枚举/作用域/状态键/导出格式单一真源：spec-contract 仅再
   assert.equal(SPEC_LIMITS.maxExprDepth, dataContract.MAX_EXPR_DEPTH)
   assert.equal(SPEC_LIMITS.maxExportBytes, dataContract.MAX_EXPORT_BYTES)
   assert.equal(SPEC_LIMITS.maxAggregateRows, dataContract.MAX_AGGREGATE_ROWS)
-  // data-contract 零依赖（服务端可 import）
-  const src = readFileSync(resolve(here, '../src/json-render/data-contract.ts'), 'utf8')
-  assert.doesNotMatch(src, /^import\s/m)
+  // data-contract 真源在插件根（服务端可 import，零依赖）；client 侧四个文件统一以 `.js` 说明符直连
+  // `../data-contract.js`（src 布局由 TS 解析到 .ts，dist 预编译布局命中 tsc 产出的 .js），不得再出现垫片或 .ts 说明符。
+  const rootSrc = readFileSync(resolve(here, '../src/json-render/data-contract.ts'), 'utf8')
+  assert.doesNotMatch(rootSrc, /^import\s/m)
+  assert.equal(existsSync(resolve(here, '../src/json-render/client/data-contract.ts')), false, 'client/ 下不得保留平行垫片入口')
+  for (const f of ['evaluator.ts', 'data-format.ts', 'data-expr.ts', 'data-export.ts']) {
+    const src = readFileSync(resolve(here, `../src/json-render/client/${f}`), 'utf8')
+    assert.match(src, /from '\.\.\/data-contract\.js'/, `${f} must import '../data-contract.js'`)
+    assert.doesNotMatch(src, /from '\.\.\/data-contract\.ts'/, `${f} must not use a .ts specifier (breaks dist precompile)`)
+  }
 })
 
 test('@data 表达式形态：visible 条件对象、MetricCard 计算对象、data:export.columns 结构校验', () => {
@@ -465,6 +472,35 @@ test('@data 表达式形态：visible 条件对象、MetricCard 计算对象、d
     assert.ok(r.issues.some((i) => i.path === path && i.severity === 'error'), `${JSON.stringify(columns)} → ${JSON.stringify(r.issues)}`)
   }
   assert.equal(validateSpec({ component: 'Button', label: 'x', action: { type: 'data:export', data: [], format: 'pdf' } }).issues.some((i) => i.code === 'invalid_action' && i.path === '/action/format'), true)
+})
+
+test('secret 仅允许出现在 helmx:action；其它指令带 secret:true 升 error（#106）；data:export.data 接受字面量/表达式/计算对象', () => {
+  // helmx:action + secret:true 是唯一合法 secret 通道
+  const okSecret = validateSpec({ component: 'TextInput', secret: true, label: 'Token', action: { type: 'helmx:action', pluginId: 'p', actionId: 'a', input: { token: '{$value}' }, secret: true } })
+  assert.equal(okSecret.ok, true, JSON.stringify(okSecret.issues))
+  assert.equal(okSecret.issues.some((i) => i.code === 'unknown_prop'), false, 'secret 不得再报 unknown_prop')
+
+  for (const [type, extra] of [
+    ['helmx:send', { text: 'x' }],
+    ['helmx:open', { target: 'conversation:1' }],
+    ['state:set', { key: 'k', value: 1 }],
+    ['state:reset', {}],
+    ['data:export', { data: [], format: 'csv' }],
+  ] as const) {
+    const r = validateSpec({ component: 'Button', label: 'x', action: { type, ...extra, secret: true } })
+    assert.equal(r.ok, false, type)
+    assert.ok(r.issues.some((i) => i.code === 'invalid_action' && i.path === '/action/secret' && i.message.includes('only allowed on helmx:action')), `${type} → ${JSON.stringify(r.issues)}`)
+  }
+  // secret: false / 缺省不影响
+  assert.equal(validateSpec({ component: 'Button', label: 'x', action: { type: 'helmx:send', text: 'x', secret: false } }).ok, true)
+
+  // data:export.data：数组/对象字面量、表达式、计算对象全部放行；非法形态 error
+  for (const data of [[{ a: 1 }], { rows: [1] }, '{$data.rows}', { $ref: '$data.rows' }, { data: { $ref: '$data.rows' }, where: { op: 'eq', left: { $ref: '$row.ok' }, right: true } }, { data: { $ref: '$data.rows' }, op: 'sum', field: 'amount' }]) {
+    const r = validateSpec({ component: 'Button', label: 'x', action: { type: 'data:export', data, format: 'csv' } })
+    assert.equal(r.ok, true, `${JSON.stringify(data)} → ${JSON.stringify(r.issues)}`)
+  }
+  const bad = validateSpec({ component: 'Button', label: 'x', action: { type: 'data:export', data: { op: 'nope', args: [1] }, format: 'csv' } })
+  assert.ok(bad.issues.some((i) => i.code === 'invalid_action' && i.path === '/action/data'))
 })
 
 test('Table 预算常量与 client/table-model.ts 单一真源同步（行/列/枚举筛选/分页/批量动作）', async () => {

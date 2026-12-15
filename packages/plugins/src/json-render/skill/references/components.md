@@ -2,7 +2,7 @@
 
 Every primitive accepts these common props in addition to the ones listed below:
 
-- `visible`: `boolean` or an expression that evaluates to a boolean (e.g. `"{$state.showAdvanced}"`). `false` removes the node from the render tree; sibling nodes are unaffected.
+- `visible`: `boolean`, a path expression that must evaluate to a boolean (e.g. `"{$state.showAdvanced}"`), or a condition object such as `{ "op": "eq", "left": { "$ref": "$state.source" }, "right": "snapshot" }` (`and` / `or` / `not` compose; `eq|ne|gt|gte|lt|lte|in|notIn|contains|isEmpty|notEmpty` compare literals or `{ "$ref": "$state.x" }` objects -- a `{$...}` string is a literal inside conditions; invalid shapes show a callout, never a silent `false`). `false` removes the node from the render tree; sibling nodes are unaffected.
 - Children arrays may mix nodes and plain strings (strings render as `Text` body).
 
 Expression values (`{$...}` / `/$...`) are accepted wherever a plain value is accepted unless marked "literal".
@@ -15,7 +15,7 @@ Expression values (`{$...}` / `/$...`) are accepted wherever a plain value is ac
 - `Badge`: `text`, `tone` (neutral|accent|ok|warn|err), `icon` (lucide icon name).
 - `Markdown`: `text` (standard Markdown rendering; no other props).
 - `MetricGrid`: `cols` (1..6), `children` (list of MetricCard). Wraps on narrow containers.
-- `MetricCard`: `label`, `value`, `hint`, `tone` (ok|warn|err|accent, default color when omitted), `format?` (see Formats).
+- `MetricCard`: `label`, `value` (string, number, boolean, or expression), `hint`, `tone` (ok|warn|err|accent, default color when omitted), `format?`, `decimals?`, `prefix?`/`suffix?` (see Formats).
 - `KeyValueList`: `items: [{ label, value }]`; `value` may be an expression and keeps its formatted type.
 - `Callout`: `tone` (info|warn|err|ok), `title`, `text`, `children`.
 - `Steps`: `items: [{ title, detail?, status? }]`, status is pending|running|done|failed.
@@ -46,32 +46,32 @@ All form controls accept `bind: "<key>"` to read/write `$state.<key>` (key: `^[A
 - `rowKey?: string` -- field for stable identity (default: `id`, then `key`, then index). Duplicate keys fall back to index with a callout; without a stable key, selection/expansion/action feedback are cleared when the data set changes.
 - `empty?`, `loading?: boolean`, `dense?: boolean`.
 - Sorting: column `sortable: true` or table-level `sortable: true` (all columns); `defaultSort?: { key, order: 'asc'|'desc' }`; header `aria-sort`.
-- Search: `searchable: true` (+ `searchKeys?: string[]`, default all columns; `searchPlaceholder?`) -- instant filter as you type.
+- Search: `searchable: true` (+ `searchKeys?: string[]`, up to 16 keys, default all columns; `searchPlaceholder?`) -- instant filter as you type.
 - Column filters: `filterable: true` columns open a Popover (`number` -> min/max, `date` -> from/to `YYYY-MM-DD`, otherwise enum multi-select of up to 50 distinct values). `filters?: { key, op?: 'eq'|'ne'|'gt'|'gte'|'lt'|'lte'|'in', value }[]` sets initial filters (values may bind `$state`).
 - External linkage: `filter?: { field, value, allValue? }` -- renders only rows with `row[field] === value`; when `value === allValue` (default: `'*'`, `'all'`, or `null`) nothing is filtered. Typical: `{ "field": "region", "value": "{$state.region}", "allValue": "all" }` so a chart click or `Select.bind` drives the table. `onFilterChange?: action` receives `$filter: { search, column, external }` (use `state:set` to write it back; it fires only on real user interaction).
 - Selection: `selectable: true` (+ `selectAllLabel?`) -- header select-all (current page) with indeterminate state and an "Invert selection" header menu item; selection persists across pages by `rowKey`. Controlled: `selectedKeys?: unknown[]` (bind `$state.selected`) and `onSelectionChange?: action` (`$selection: { keys, rows }`).
-- Batch actions: `batchActions: [{ label, icon?, variant?, action }]` -- shown in a `BatchBar` (`N selected`) when at least one row is selected. Scope: `$selection: { keys, rows }` and `$rows` (= selected rows). Example: `{ type: "helmx:send", text: "Analyze these rows: {$selection.rows}" }`.
+- Batch actions: `batchActions: [{ label, icon?, variant?, action }]` (up to 8) -- shown in a `BatchBar` (`N selected`) when at least one row is selected. Scope: `$selection: { keys, rows }` and `$rows` (= selected rows). Example: `{ type: "helmx:send", text: "Analyze these rows: {$selection.rows}" }`.
 - Pagination: `pagination?: { pageSize, pageSizeOptions?, showTotal? }` or `pagination: true` (pageSize 10). Without pagination, more than 500 rows renders an explicit callout and the first 500 rows only (never a silent cut).
 - Summary rows: `summary?: [{ key, agg: 'sum'|'avg'|'count'|'min'|'max', label?, format? }]` (tfoot; `format` inherits the column).
-- Cells: `format?` (see Formats) + `decimals?`; `badge?: true | { toneMap: { [value]: neutral|accent|ok|warn|err } }` (status badge; `true` infers ok/err/warn/pending semantics); `progress?: { max?, tone? }` (inline progress bar for numeric columns); `monospace?: true`; `align?` (numbers/dates default right-aligned with `tabular-nums`).
-- Row expansion: `expandable?: { render?: [{ key, label }] | NormalizedSpecNode[] }` -- `[{key,label}]` renders nested fields as a KeyValueList; spec nodes render via the normal tree with `$row` in scope. Toggle button exposes `aria-expanded` and `Enter`/`Space`.
+- Cells: `format?` (see Formats) + `decimals?` and `prefix?`/`suffix?`; `badge?: true | { toneMap: { [value]: neutral|accent|ok|warn|err } }` (status badge; `true` infers ok/err/warn/pending semantics); `progress?: { max?, tone? }` (inline progress bar for numeric columns); `monospace?: true`; `align?` (numbers/dates default right-aligned with `tabular-nums`).
+- Row expansion: `expandable?: { render?: [{ key, label }] | NormalizedSpecNode[] }` -- `[{key,label}]` (up to 24 fields) renders nested row paths as a KeyValueList; spec nodes render via the normal tree with `$row` in scope (display nodes only, no actions, counted against the card node budget). Toggle button exposes `aria-expanded` and `Enter`/`Space`.
 - Export: `exportable?: boolean | ('csv'|'json'|'markdown')[]` (default csv+json+markdown) -- copies the **filtered and sorted** rows (all pages) via the shared copy menu; CSV neutralizes formula cells.
 - `rowActions?: [{ label, tone?: primary|danger, confirm?, action }]` -- per-row buttons (`xs`); `{$row.<field>}` is available inside `action`. Disabled in read-only previews.
 - `title?`.
 
-Limits: `MAX_TABLE_ROWS = 500`, `MAX_TABLE_COLUMNS = 32`, `MAX_FILTER_ENUM_VALUES = 50`, `DEFAULT_PAGE_SIZE = 10`, `MAX_PAGE_SIZE = 200`.
+Limits (from `table-model.ts`, shared with the validator): `MAX_TABLE_ROWS = 500`, `MAX_TABLE_COLUMNS = 32`, `MAX_FILTER_ENUM_VALUES = 50`, `MAX_SEARCH_KEYS = 16`, `MAX_EXPAND_FIELDS = 24`, `MAX_BATCH_ACTIONS = 8`, `DEFAULT_PAGE_SIZE = 10`, `MAX_PAGE_SIZE = 200`.
 
 ## Charts (7)
 
-All charts read numbers strictly: only finite numbers are values; `null`/`undefined`/non-numeric strings/`NaN`/`±Infinity` are empty (line breaks, bars/donut segments skipped and counted in the legend as `N empty`); zero is a real value and is drawn. Limits: at most `500` data rows and `12` series per chart; exceeding either truncates with an explicit callout, never silently.
+All charts read numbers strictly: only finite numbers are values; `null`/`undefined`/non-numeric strings/`NaN`/`±Infinity` are empty (line breaks, bars/donut segments skipped and counted in the legend as `N empty`); zero is a real value and is drawn. Every chart accepts `maxPoints?` (default and cap `MAX_CHART_POINTS = 500` rows), `title?`, `format?` (see Formats), `decimals?`, `unit?` (symbol/ISO code), and `onSelect?`; series are capped at `MAX_CHART_SERIES = 12`. Exceeding a limit truncates with an explicit callout, never silently. Size props are clamped to `1..max` (out-of-range values snap to the bound, they do not error). Negative values: `BarChart` draws below the zero baseline, `LineChart`/`Sparkline` include them in the domain, `DonutChart`/`Progress`/`Heatmap` (sequential) treat them as empty.
 
-- `LineChart`: `data: [{...}]`, `x: <field>`, `series: [{ field, label?, tone? }]`, `yMin?`/`yMax?`, `height?` (120..320, default 180), `showDots?` (default: on when <= 60 points), `showArea?`, `format?`, `onSelect?`, `title?`.
-- `BarChart`: `data`, `x`, `series` (multiple series = grouped bars), `layout?` (auto|vertical|horizontal), `stacked?`, `yMax?`, `height?`, `format?`, `onSelect?`, `title?`.
-- `DonutChart`: `data`, `label: <field>`, `value: <field>`, `innerLabel?`/`innerValue?` (center text; may bind `{$state.x}`), `size?` (96..200, default 140), `format?`, `onSelect?`, `title?`.
-- `Sparkline`: `data` (array of objects or numbers), `value?: <field>` (omitted for number arrays), `tone?` (accent|ok|warn|err), `width?` (60..200, default 100), `height?` (20..60, default 28), `compare?: number` (dashed baseline).
+- `LineChart`: `data: [{...}]`, `x: <field>`, `series: [{ field, label?, tone? }]`, `yMin?`/`yMax?`, `height?` (max 320, default 180), `curve?` (linear|monotone, default linear), `showDots?` (default: on when <= 60 points), `showArea?`.
+- `BarChart`: `data`, `x`, `series` (multiple series = grouped bars), `layout?` (auto|vertical|horizontal; `auto` switches to horizontal above 12 rows), `stacked?`, `yMax?`, `height?` (max 320, default 200).
+- `DonutChart`: `data`, `label: <field>`, `value: <field>`, `innerLabel?`/`innerValue?` (center text; may bind `{$state.x}`), `size?` (max 200, default 140). Legend chips show `value (share%)`.
+- `Sparkline`: `data` (array of objects or numbers), `value?: <field>` (omitted for number arrays), `tone?` (accent|ok|warn|err), `width?` (max 200, default 100), `height?` (max 60, default 28), `compare?: number` (dashed baseline).
 - `Progress`: `value: number` (0..1 ratio; with `max?` it is `value/max`), `tone?`, `label?`, `showValue?`, `striped?` (in-progress animation), `segments?: [{ value, tone?, label? }]` (stacked). Out-of-range values are clamped and announced as clamped.
-- `Heatmap`: `data`, `x`, `y`, `value`, `colorScale?` (sequential|diverging; diverging centers on 0 and accepts negatives), `cellSize?` (10..32, default 18), `format?`, `onSelect?`, `title?`. Grid capped at 40 x 24 cells; duplicate (x, y) keeps the last value and is counted in a callout.
-- `Trend`: `value: number`, `baseline: number`, `tone?` (auto uses `invert?` to decide whether up is good), `decimals?`, `label?`, `showDelta?`. A zero baseline shows the absolute delta instead of a percentage.
+- `Heatmap`: `data`, `x`, `y`, `value`, `colorScale?` (sequential|diverging; diverging centers on 0 and accepts negatives), `cellSize?` (max 32, default 18), `onSelect?`. Grid capped at `MAX_HEATMAP_COLS = 40` x `MAX_HEATMAP_ROWS = 24` cells; duplicate (x, y) keeps the last value and is counted in a callout.
+- `Trend`: `value: number`, `baseline: number`, `tone?` (auto|accent|ok|warn|err|muted; `auto` uses `invert?` to decide whether up is good), `decimals?`, `label?`, `showDelta?`. A zero baseline shows the absolute delta instead of a percentage.
 
 ### Chart click linkage
 
@@ -81,8 +81,12 @@ With `onSelect`, clicking (or `Enter`/`Space` on a focused point) dispatches the
 { "type": "state:set", "key": "region", "value": "{$category}" }
 ```
 
-Charts with `onSelect` are keyboard reachable (roving focus, `ArrowLeft`/`ArrowRight` between points, legend toggles series via `ToggleChipGroup`) and expose an `sr-only` data table; without `onSelect` they are decorative and skipped by Tab.
+The legend is always a `ToggleChipGroup` that hides/shows series (at least one stays visible), with or without `onSelect`. Charts with `onSelect` are keyboard reachable (roving focus, `ArrowLeft`/`ArrowRight` between points, `Enter`/`Space` selects) and expose an `sr-only` data table; without `onSelect` the SVG is decorative (`role="img"` + summary label) and skipped by Tab. Narrow containers thin out x-axis labels and wrap the legend.
 
 ## Formats
 
-`format` on `MetricCard`, `Table` columns/summary, and charts: `number | currency | percent | date | bytes | duration | compact | text`, with optional `decimals` and (on `MetricCard`/`Table`) `unit`. One shared implementation is used everywhere.
+`format` on `MetricCard`, `Table` columns/summary, charts, and `data:export` columns is one closed set served by one implementation (`SPEC_VALUE_FORMATS`): `text | number | integer | currency | percent | date | datetime | bytes | duration | compact`, with optional `decimals` (0..6), `prefix`/`suffix` (plain text around the number, never interpreted), and `currency` (`unit` is an alias) -- an ISO 4217 code prints `USD 1,234.00`, any other string is used verbatim as a leading symbol; by default the symbol follows the locale (`$` / `¥`). Rules: `percent` takes a fraction (`0.42` -> `42.0%`; a string that already ends in `%` is recognized as-is); `number` groups thousands with 2 decimals by default (`128` -> `128.00`; use `integer` or `decimals: 0` for whole numbers); `currency` never compresses large amounts; `date` accepts epoch ms, ISO strings, or `YYYY-MM-DD` (local midnight) and formats per locale; `datetime` adds `HH:mm`; `bytes`/`duration` share the host's `formatBytes`/`formatDurationMs`. Missing or invalid input renders the placeholder `--` (`text` renders an empty string), never `NaN` or `Invalid Date`.
+
+## Spec limits (validator + renderer share one budget)
+
+`MAX_SPEC_DEPTH = 32` (Tabs/Accordion subtrees count), `MAX_SPEC_NODES = 1000`, `MAX_FLAT_ELEMENTS = 1000`, `MAX_LIST_ITEMS = 500` (options/items/actions), `MAX_SCHEMA_FIELDS = 64`, `MAX_STRING_CHARS = 20000`, `MAX_MARKDOWN_CHARS = 50000`, `MAX_PATH_SEGMENTS = 16`, `MAX_SPEC_BYTES = 524288` (512 KiB of raw JSON); condition/aggregate expressions: `MAX_EXPR_DEPTH = 8`, `MAX_EXPR_NODES = 128`, `MAX_AGGREGATE_ROWS = 20000`; export: `MAX_EXPORT_CELLS = 200000`, `MAX_EXPORT_CELL_LENGTH = 10000`, `MAX_EXPORT_BYTES = 4194304` (4 MiB). Exceeding a limit produces an explicit issue, callout, or export error, never a silent cut.
