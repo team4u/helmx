@@ -154,5 +154,5 @@
 
 - [插件系统设计与契约](overview.md)：内置插件全景、`visibility` 契约与两段式停用守卫
 - [长期记忆插件（`builtin:memory`）](memory.md)：按角色维护的 `MEMORY.md` 长期偏好（与个人笔记库正交）
-- [角色点名插件（`builtin:mentions`）](mentions.md)：在其他仓库对话中通过 `@notes` 跨角色协作
+- [提及与引用插件（`builtin:mentions`）](mentions.md)：在其他仓库对话中通过 `@notes` 跨角色协作
 - [Web 导航与分屏约定](../conventions/web-navigation.md)：`sp.*` / `ssp.*` URL Hash 深链与分屏协同

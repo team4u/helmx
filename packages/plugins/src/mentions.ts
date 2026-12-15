@@ -192,7 +192,7 @@ export function createMentionsPlugin(): PluginDefinition {
     name: { en: 'Mentions & References', 'zh-CN': '提及与引用' },
     description: {
       en: 'Provides unified @ completion (roles, workspace files, artifacts, conversations) in the composer, resolves role and artifact context references safely, and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
-      'zh-CN': '在输入框提供统一的 @ 补全（角色点名、工作区文件、当前会话产物、引用会话），安全解析角色与产物上下文引用，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
+      'zh-CN': '在输入框提供统一的 @ 补全（角色、工作区文件、当前会话产物、引用会话），安全解析角色与产物上下文引用，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
     },
     icon: 'bot',
     version: '0.1.0',
@@ -318,7 +318,7 @@ export function createMentionsPlugin(): PluginDefinition {
 
       ctx.ui.composerCompleter({
         id: MENTIONS_COMPLETER_ID,
-        label: { en: 'Mention roles', 'zh-CN': '点名角色' },
+        label: { en: 'Roles', 'zh-CN': '角色' },
         icon: 'bot',
         trigger: '@',
         priority: 100,

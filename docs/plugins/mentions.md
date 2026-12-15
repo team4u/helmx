@@ -1,6 +1,6 @@
 # 提及与引用（`builtin:mentions`）
 
-`builtin:mentions` 在输入框提供统一的 `@` 结构化引用补全（角色点名 `role-mentions`、工作区文件引用 `workspace-files`、当前会话产物引用 `artifact-mentions` 与会话引用 `conversation-at-mentions`），注册 `helmx.context-resolver` 解析角色（`profile:<id>`）与当前会话谱系内的产物（`artifact:<id>`）上下文引用，并在当前回合具备派工能力时向模型注入可协作的角色目录（`<available_profiles>`），让主对话统一通过结构化胶囊卡片点名协作角色、附带工作区文件/当前会话产物或跨会话轻量指针引用。
+`builtin:mentions` 在输入框提供统一的 `@` 结构化引用补全（角色 `role-mentions`、工作区文件 `workspace-files`、当前会话产物 `artifact-mentions` 与引用会话 `conversation-at-mentions`），注册 `helmx.context-resolver` 解析角色（`profile:<id>`）与当前会话谱系内的产物（`artifact:<id>`）上下文引用，并在当前回合具备派工能力时向模型注入可协作的角色目录（`<available_profiles>`），让主对话统一通过结构化胶囊卡片引用协作角色、工作区文件、当前会话产物或跨会话轻量指针。
 
 ## 为什么好用 / 适用场景
 
@@ -15,7 +15,7 @@
 ### 1. 在输入框中点名协作
 
 1. 确保至少存在两个可用的角色（例如默认的 `assistant` 与自定义的 `reviewer`），且当前会话未禁用派工工具（如 `subagent`、`SubagentWorkflow` 或 `swarm_dispatch_worker`）。
-2. 在主输入框输入 `@`（可继续输入 ID、名称或简介关键词过滤），从「点名角色」分组选择目标角色，输入框顶栏自动挂载 `@reviewer` 结构化引用胶囊（不污染正文），随后输入任务要求：
+2. 在主输入框输入 `@`（可继续输入 ID、名称或简介关键词过滤），从「角色」分组选择目标角色，输入框顶栏自动挂载 `@reviewer` 结构化引用胶囊（不污染正文），随后输入任务要求：
 
 ```text
 请用只读视角审查当前分支的并发安全边界，重点检查文件锁与超时取消路径。
@@ -62,7 +62,7 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 - **摘要提取（`extractSystemSummary`）**：读取候选角色 `SYSTEM.md` 的首段自然段（自动跳过 YAML frontmatter、标题、列表、代码块与 HTML/表格行，截断至 `100` 码点）拼入 `<available_profiles>`。若 `SYSTEM.md` 不存在（`not_found`），仅省略该角色的 `summary`，绝不编造简介；其他 IO/权限错误如实上抛。
 - **显式上下文隔离提示**：注入文本中会明确告知模型：`@<id>` 仅是文本协作约定（引用或代码中的 `@` 不构成自动派工），委派时不会自动继承对方 `SYSTEM.md`/`MEMORY.md` 全文或本会话全部历史，跨 `nodeId`/`cwd` 也没有自动文件同步。
 
-### 2. 输入框 `@` 角色点名补全与 `profile:<id>` 上下文解析（`role-mentions`，`priority: 100`）
+### 2. 输入框 `@` 角色补全与 `profile:<id>` 上下文解析（`role-mentions`，`priority: 100`）
 
 通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `100` 的补全源 `role-mentions`，数据源绑定到本插件幂等动作 `list_mentionable`。当用户在输入框键入 `@` 后，按 `id`、`name` 与 `summary` 模糊匹配（兼容剥离前导 `@`）返回候选条目，每条返回 `insertText: ''`、`icon: 'bot'` 与结构化 `reference: { provider: 'builtin:mentions', id: 'profile:<id>', label, hint, icon: 'bot', target: 'agent:<id>' }`。发送时由本插件注册的 `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` 解析 `profile:<id>`：
 

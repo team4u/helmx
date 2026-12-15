@@ -575,7 +575,7 @@ describe('agent-standby-commands', () => {
         surface: 'composer.completer',
         spec: {
           id: 'role-mentions',
-          label: '点名角色',
+          label: '角色',
           trigger: '@',
           priority: 100,
           source: { kind: 'action', actionId: 'list_mentionable' },
