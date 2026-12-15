@@ -66,7 +66,6 @@ import {
   type NotesSearchResult,
   type NotesVaultInfo,
   type RenameFolderResult,
-  type RewriteSelectionResult,
 } from './models.ts'
 import {
   VaultAssetBlobCache,
@@ -108,8 +107,8 @@ import {
   markPendingInitialEdit,
 } from './notes-cache.ts'
 import { formatSelectionQuote, locateSelectionLineRange } from './selection-quote.ts'
+import type { NoteViewportSnapshot } from './viewport-anchor.ts'
 import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
-import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
 
 export type PendingTabCloseRequest =
   | { kind: 'single'; key: string; dirtyCount: number }
@@ -135,6 +134,14 @@ export interface NoteHistoryDrawerModel {
   currentContent: string; loadingHistory: boolean; loadingRevision: boolean; restoring: boolean; error: string | null
   openForTab: (tabKey: string) => void; close: () => void; selectRev: (rev: string) => void
   initGit: () => void; restore: (rev: string) => void
+}
+
+export type CompleteEditResult =
+  | { readonly ok: true; readonly finalTabKey: string; readonly vaultId: string; readonly path: string; readonly note: NoteReadResult }
+  | { readonly ok: false }
+
+export interface CompleteEditOptions {
+  onBeforeExitEdit?: (finalTabKey: string) => NoteViewportSnapshot | null | void
 }
 
 interface HistoryState {
@@ -282,6 +289,9 @@ export class NotesWorkspaceStore {
   private compositionFlushTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private saveInFlight = new Map<string, Promise<boolean>>()
   private renameInFlight = new Map<string, Promise<string | null>>()
+  private renamingRpcKeys = new Set<string>()
+  private pendingMultiDocReplaceFrom = new Map<string, { oldPath: string; vaultId: string }>()
+  private pendingInitialReadViewport = new Map<string, NoteViewportSnapshot>()
   private completingPaths = new Set<string>()
   private composingPaths = new Set<string>()
   private pendingRemoteNote = new Map<string, { res: NoteReadResult; baseSha256: string | undefined }>()
@@ -408,7 +418,13 @@ export class NotesWorkspaceStore {
   }
 
   private isNoteWriteInFlight = (tabKey: string): boolean =>
-    this.saveInFlight.has(tabKey) || this.renameInFlight.has(tabKey) || this.completingPaths.has(tabKey)
+    this.saveInFlight.has(tabKey) || this.renameInFlight.has(tabKey) || this.renamingRpcKeys.has(tabKey) || this.completingPaths.has(tabKey)
+
+  consumeInitialReadViewportSnapshot = (tabKey: string): NoteViewportSnapshot | null => {
+    const snap = this.pendingInitialReadViewport.get(tabKey) ?? null
+    if (snap !== null) this.pendingInitialReadViewport.delete(tabKey)
+    return snap
+  }
 
   private clearAutoSaveTimer(tabKey: string): void {
     const t = this.autoSaveTimers.get(tabKey)
@@ -441,13 +457,20 @@ export class NotesWorkspaceStore {
       for (const t of saved.tabs) if (!t.fixed) openKeys.add(t.key)
     }
     for (const k of this.saveInFlight.keys()) openKeys.add(k)
+    for (const k of this.renameInFlight.keys()) openKeys.add(k)
+    for (const k of this.completingPaths) openKeys.add(k)
     for (const k of [...this.autoSaveTimers.keys()]) if (!openKeys.has(k)) this.clearAutoSaveTimer(k)
 
     let changed = false
     const next: Record<string, NoteTabSession> = {}
     for (const [k, sess] of Object.entries(this.state.sessionsByPath)) {
       if (openKeys.has(k)) next[k] = sess
-      else { changed = true; this.readReqSeq.delete(k) }
+      else {
+        changed = true
+        this.readReqSeq.delete(k)
+        this.pendingMultiDocReplaceFrom.delete(k)
+        this.pendingInitialReadViewport.delete(k)
+      }
     }
     if (changed) this.setState({ sessionsByPath: next })
   }
@@ -484,12 +507,22 @@ export class NotesWorkspaceStore {
       const pending = consumePendingInitialEdit(key)
       if (pending.seedNote) {
         const seeded = pending.seedNote
+        const carriedDraft = pending.shouldEdit && pending.draftContent !== undefined ? pending.draftContent : seeded.content
+        const hasCarriedDraft = pending.shouldEdit && carriedDraft !== seeded.content
+        if (!pending.shouldEdit && pending.viewportSnapshot) {
+          this.pendingInitialReadViewport.set(key, pending.viewportSnapshot)
+        }
         this.patchSession(key, () =>
           makeEmptySession(key, {
             path: seeded.path, note: seeded,
             ...cleanSessionFields(seeded, pending.shouldEdit, pending.shouldEdit ? (pending.initialFocus ?? 'title') : null),
+            draftContent: carriedDraft,
           }),
         )
+        if (hasCarriedDraft) {
+          this.updateTabState((prev) => updateTabMeta(prev, key, { dirty: true }))
+          this.scheduleAutoSave(key)
+        }
         if (pending.shouldEdit) this.host.pinHostTab?.()
         return
       }
@@ -825,10 +858,20 @@ export class NotesWorkspaceStore {
   }
 
   // --- Editor Autosave, Live Sync, Rename, Complete, Reload ---
-  flushSave = async (tabKey: string, opts?: { forceOverwrite?: boolean }): Promise<boolean> => {
+  flushSave = async (tabKey: string, opts?: { forceOverwrite?: boolean; allowDuringRename?: boolean }): Promise<boolean> => {
     this.clearAutoSaveTimer(tabKey)
     let forceOverwriteNext = opts?.forceOverwrite === true
+    const allowDuringRename = opts?.allowDuringRename === true
     while (true) {
+      if (!allowDuringRename) {
+        const activeRename = this.renameInFlight.get(tabKey)
+        if (activeRename) {
+          const renamedKey = await activeRename
+          if (!this.mounted || renamedKey === null) return false
+          if (renamedKey !== tabKey) return this.flushSave(renamedKey, opts)
+          continue
+        }
+      }
       const inFlight = this.saveInFlight.get(tabKey)
       if (inFlight) {
         const ok = await inFlight
@@ -847,6 +890,7 @@ export class NotesWorkspaceStore {
           let overwriteAttempt = useForce
           while (true) {
             this.clearAutoSaveTimer(tabKey)
+            if (!allowDuringRename && (this.renamingRpcKeys.has(tabKey) || this.renameInFlight.has(tabKey))) return true
             const latest = this.state.sessionsByPath[tabKey]
             if (!latest?.note || !latest.editing) return false
             if (!isNoteContentDirty(latest) && !(overwriteAttempt && latest.saveConflict)) return true
@@ -901,7 +945,10 @@ export class NotesWorkspaceStore {
         }
       })()
       this.saveInFlight.set(tabKey, runPromise)
-      return await runPromise
+      const result = await runPromise
+      if (!result) return false
+      if (!allowDuringRename && this.renameInFlight.has(tabKey)) continue
+      return true
     }
   }
 
@@ -1073,8 +1120,11 @@ export class NotesWorkspaceStore {
     this.setState({ sessionsByPath: { ...this.state.sessionsByPath, [tabKey]: nextSession } })
     const contentDirty = isNoteContentDirty(nextSession)
     this.updateTabState((prev) => updateTabMeta(prev, tabKey, { dirty: contentDirty || hasPendingTitleRename(nextSession) }))
-    if (contentDirty && nextSession.editing && !nextSession.saveConflict) this.scheduleAutoSave(tabKey)
-    else this.clearAutoSaveTimer(tabKey)
+    if (contentDirty && nextSession.editing && !nextSession.saveConflict && !this.renamingRpcKeys.has(tabKey) && !this.renameInFlight.has(tabKey)) {
+      this.scheduleAutoSave(tabKey)
+    } else {
+      this.clearAutoSaveTimer(tabKey)
+    }
   }
 
   // Unified session/tab migration shared across commitTitleRename, renameFolder, and moveOrRenameNoteByPath
@@ -1090,6 +1140,7 @@ export class NotesWorkspaceStore {
       nextFocus?: 'title' | 'body' | null
       skipNavigation?: boolean
       markLastSaved?: boolean
+      viewportSnapshot?: NoteViewportSnapshot | null
     },
   ): string {
     const newTabKey = makeNoteTabKey(opts.vaultId, newPath)
@@ -1099,23 +1150,36 @@ export class NotesWorkspaceStore {
     migrateAssetMapKey(this.stagedRemovedAssets, oldTabKey, newTabKey)
     migrateAssetMapKey(this.sessionUploadedAssets, oldTabKey, newTabKey)
 
-    if (this.host.multiDocHosted) {
-      if (!opts.skipNavigation && opts.updatedNote) {
-        markPendingInitialEdit(newTabKey, opts.updatedNote, { editing: opts.keepEditing, initialFocus: opts.nextFocus ?? null })
+    const cur = this.state.sessionsByPath[oldTabKey]
+    const preservedDraftContent = opts.keepEditing && cur !== undefined ? cur.draftContent : opts.updatedNote?.content
+
+    if (this.host.multiDocHosted && !opts.skipNavigation) {
+      if (opts.updatedNote) {
+        markPendingInitialEdit(newTabKey, opts.updatedNote, {
+          editing: opts.keepEditing,
+          ...(opts.keepEditing && preservedDraftContent !== undefined ? { draftContent: preservedDraftContent } : {}),
+          initialFocus: opts.nextFocus ?? null,
+          ...(opts.viewportSnapshot !== undefined ? { viewportSnapshot: opts.viewportSnapshot } : {}),
+        })
       }
       this.patchSession(oldTabKey, (s) => ({
         ...s, ...(opts.updatedNote ? { note: opts.updatedNote, draftContent: opts.updatedNote.content } : {}),
         editing: false, draftTitle: undefined, renamingTitle: false, titleError: undefined, saving: false, completing: false,
       }))
-      if (!opts.skipNavigation) {
-        this.host.ctx.openScreen(buildClientNoteDeepLinkTarget(newPath, opts.vaultId), {
-          tabMode: 'pinned', history: 'replace', replaceTarget: buildClientNoteDeepLinkTarget(opts.oldPath, opts.vaultId),
-        })
-      }
+      this.host.ctx.openScreen(buildClientNoteDeepLinkTarget(newPath, opts.vaultId), {
+        tabMode: 'pinned', history: 'replace', replaceTarget: buildClientNoteDeepLinkTarget(opts.oldPath, opts.vaultId),
+      })
       return newTabKey
     }
 
-    const cur = this.state.sessionsByPath[oldTabKey]
+    if (this.host.multiDocHosted && opts.skipNavigation && !opts.keepEditing) {
+      this.patchSession(oldTabKey, (s) => ({
+        ...s, ...(opts.updatedNote ? { note: opts.updatedNote, draftContent: opts.updatedNote.content } : {}),
+        editing: false, draftTitle: undefined, renamingTitle: false, titleError: undefined, saving: false, completing: false,
+      }))
+      return newTabKey
+    }
+
     if (cur) {
       const stillDirty = opts.keepEditing && opts.updatedNote !== undefined && cur.draftContent !== opts.updatedNote.content
       const nextSessions = { ...this.state.sessionsByPath }
@@ -1128,9 +1192,14 @@ export class NotesWorkspaceStore {
         ...(opts.nextFocus !== undefined ? { initialEditFocus: opts.nextFocus } : {}),
       }
       this.setState({ sessionsByPath: nextSessions })
-      this.applyTabStateAndSyncUrl(replaceTabKeyInStrip(this.state.tabState, oldTabKey, newTabKey, {
+      const nextTabState = replaceTabKeyInStrip(this.state.tabState, oldTabKey, newTabKey, {
         label: opts.newTitle, title: newPath, ...(opts.markLastSaved ? { dirty: stillDirty } : {}),
-      }))
+      })
+      if (this.host.multiDocHosted) this.setState({ tabState: nextTabState })
+      else this.applyTabStateAndSyncUrl(nextTabState)
+      if (!this.host.multiDocHosted && stillDirty && !this.completingPaths.has(oldTabKey) && !this.completingPaths.has(newTabKey)) {
+        this.scheduleAutoSave(newTabKey)
+      }
     }
     return newTabKey
   }
@@ -1164,13 +1233,15 @@ export class NotesWorkspaceStore {
 
     const runPromise = (async (): Promise<string | null> => {
       try {
-        if (isNoteContentDirty(this.state.sessionsByPath[tabKey])) {
-          const saved = await this.flushSave(tabKey)
+        if (isNoteContentDirty(this.state.sessionsByPath[tabKey]) || this.saveInFlight.has(tabKey)) {
+          const saved = await this.flushSave(tabKey, { allowDuringRename: true })
           if (!this.mounted || !saved) return null
         }
         const latest = this.state.sessionsByPath[tabKey]
         if (!latest?.note || !latest.editing) return null
 
+        this.clearAutoSaveTimer(tabKey)
+        this.renamingRpcKeys.add(tabKey)
         this.patchSession(tabKey, (s) => ({ ...s, renamingTitle: true, titleError: undefined }))
         this.selfSavesInFlight += 1
         try {
@@ -1180,9 +1251,14 @@ export class NotesWorkspaceStore {
           this.recordSelfMutationAck()
           const after = this.state.sessionsByPath[tabKey] ?? latest
           const updatedNote: NoteReadResult = { ...(after.note ?? latest.note), path: res.path, title: res.title, modifiedAt: res.modifiedAt, size: res.size }
+          // When completeEdit joined or owns this rename, migrate locally first so any edits typed during rename flush to the new path before exit/navigation.
+          const ownedByCompleteEdit = this.completingPaths.has(tabKey)
           const newTabKey = this.migrateSingleSession(tabKey, res.path, {
             vaultId: latest.vaultId, oldPath: latest.note.path, updatedNote, newTitle: res.title,
-            keepEditing: options?.keepEditing ?? true, nextFocus: options?.nextFocus, skipNavigation: options?.skipNavigation, markLastSaved: true,
+            keepEditing: ownedByCompleteEdit ? true : (options?.keepEditing ?? true),
+            nextFocus: options?.nextFocus,
+            skipNavigation: ownedByCompleteEdit ? true : options?.skipNavigation,
+            markLastSaved: true,
           })
           invalidateNotesVaultIndex(latest.vaultId)
           void this.fetchIndex({ silent: true, vaultId: latest.vaultId, force: true })
@@ -1191,8 +1267,13 @@ export class NotesWorkspaceStore {
           if (!this.mounted) return null
           const msg = isAlreadyExistsError(err) ? resolveLocalizedText(NOTES_EDITOR_COPY.titleAlreadyExistsError, this.host.locale) : notesActionFailed(err, this.host.locale)
           this.patchSession(tabKey, (s) => ({ ...s, renamingTitle: false, titleError: msg }))
+          const afterErr = this.state.sessionsByPath[tabKey]
+          if (isNoteContentDirty(afterErr) && !afterErr?.saveConflict && !this.completingPaths.has(tabKey)) {
+            this.scheduleAutoSave(tabKey)
+          }
           return null
         } finally {
+          this.renamingRpcKeys.delete(tabKey)
           this.selfSavesInFlight = Math.max(0, this.selfSavesInFlight - 1)
         }
       } finally {
@@ -1203,51 +1284,130 @@ export class NotesWorkspaceStore {
     return await runPromise
   }
 
-  completeEdit = async (tabKey: string, options?: { onBeforeExitEdit?: (finalTabKey: string) => void }): Promise<void> => {
+  completeEdit = async (tabKey: string, options?: CompleteEditOptions): Promise<CompleteEditResult> => {
     const cur = this.state.sessionsByPath[tabKey]
-    if (!cur?.editing || this.completingPaths.has(tabKey)) return
-    this.completingPaths.add(tabKey)
-    this.patchSession(tabKey, (s) => ({ ...s, completing: true }))
-    let finalTabKey = tabKey
+    if (!cur?.editing || this.completingPaths.has(tabKey)) return { ok: false }
+    let currentKey = tabKey
+    this.completingPaths.add(currentKey)
+    this.patchSession(currentKey, (s) => ({ ...s, completing: true }))
+    let multiDocReplaceOrigin: { oldPath: string; vaultId: string } | null =
+      this.pendingMultiDocReplaceFrom.get(currentKey) ?? null
+
+    const moveCompletingKey = (fromKey: string, toKey: string, oldPath: string, vaultId: string): void => {
+      if (fromKey === toKey) return
+      if (multiDocReplaceOrigin === null) multiDocReplaceOrigin = { oldPath, vaultId }
+      this.pendingMultiDocReplaceFrom.delete(fromKey)
+      if (this.host.multiDocHosted) this.pendingMultiDocReplaceFrom.set(toKey, multiDocReplaceOrigin)
+      this.completingPaths.delete(fromKey)
+      this.completingPaths.add(toKey)
+      currentKey = toKey
+    }
+
     try {
-      const ok = await this.flushSave(tabKey)
-      if (!this.mounted || !ok) { if (this.mounted) this.patchSession(tabKey, (s) => ({ ...s, completing: false })); return }
-      let renamedInMultiDoc = false
-      if (hasPendingTitleRename(this.state.sessionsByPath[tabKey])) {
-        const renamedKey = await this.commitTitleRename(tabKey, { keepEditing: false, nextFocus: null })
-        if (!this.mounted || renamedKey === null) { if (this.mounted) this.patchSession(tabKey, (s) => ({ ...s, completing: false })); return }
-        finalTabKey = renamedKey
-        renamedInMultiDoc = this.host.multiDocHosted && renamedKey !== tabKey
+      for (let pass = 0; pass < 10; pass += 1) {
+        const activeRename = this.renameInFlight.get(currentKey)
+        if (activeRename) {
+          const before = this.state.sessionsByPath[currentKey]
+          const beforePath = before?.note?.path ?? parseNoteTabKey(currentKey).relPath
+          const beforeVault = before?.vaultId ?? parseNoteTabKey(currentKey).vaultId
+          const renamedKey = await activeRename
+          if (!this.mounted || renamedKey === null) return { ok: false }
+          moveCompletingKey(currentKey, renamedKey, beforePath, beforeVault)
+        }
+
+        const saved = await this.flushSave(currentKey)
+        if (!this.mounted || !saved) return { ok: false }
+
+        const afterSave = this.state.sessionsByPath[currentKey]
+        if (!afterSave?.editing || !afterSave.note || afterSave.saveConflict || afterSave.saveError !== undefined) {
+          return { ok: false }
+        }
+
+        if (hasPendingTitleRename(afterSave)) {
+          const beforePath = afterSave.note.path
+          const beforeVault = afterSave.vaultId
+          const renamedKey = await this.commitTitleRename(currentKey, { keepEditing: true, nextFocus: null, skipNavigation: true })
+          if (!this.mounted || renamedKey === null) return { ok: false }
+          moveCompletingKey(currentKey, renamedKey, beforePath, beforeVault)
+        }
+
+        const afterPass = this.state.sessionsByPath[currentKey]
+        if (!afterPass?.editing || !afterPass.note || afterPass.saveConflict || afterPass.saveError !== undefined || afterPass.titleError !== undefined) {
+          return { ok: false }
+        }
+        if (
+          !this.renameInFlight.has(currentKey) &&
+          !this.saveInFlight.has(currentKey) &&
+          !isNoteContentDirty(afterPass) &&
+          !hasPendingTitleRename(afterPass)
+        ) {
+          break
+        }
       }
+
+      const finalSession = this.state.sessionsByPath[currentKey]
+      const finalNote = finalSession?.note
+      if (
+        !finalSession?.editing || !finalNote ||
+        finalSession.saveConflict || finalSession.saveError !== undefined || finalSession.titleError !== undefined ||
+        isNoteSessionDirty(finalSession) || this.saveInFlight.has(currentKey) || this.renameInFlight.has(currentKey)
+      ) {
+        return { ok: false }
+      }
+
+      const finalTabKey = currentKey
+      const renamedInMultiDoc = this.host.multiDocHosted && multiDocReplaceOrigin !== null && finalNote.path !== multiDocReplaceOrigin.oldPath
       const staged = consumeAssetPathsFromSessionMap(this.stagedRemovedAssets, finalTabKey)
       const uploaded = consumeAssetPathsFromSessionMap(this.sessionUploadedAssets, finalTabKey)
-      const latest = this.state.sessionsByPath[finalTabKey]
-      const savedTitle = latest?.note?.title ?? this.resolveNoteLabel(finalTabKey)
-      const stillRef = new Set(extractAllNoteAssetPaths(parseNoteTabKey(finalTabKey).relPath, latest?.note?.content ?? latest?.draftContent ?? ''))
+      const savedTitle = finalNote.title || this.resolveNoteLabel(finalTabKey)
+      const stillRef = new Set(extractAllNoteAssetPaths(parseNoteTabKey(finalTabKey).relPath, finalNote.content))
       const candidates = [...new Set([...staged, ...uploaded])].filter((p) => !stillRef.has(p))
 
       this.clearAutoSaveTimer(finalTabKey)
       this.clearCompositionFlushTimer(finalTabKey)
       this.pendingRemoteNote.delete(finalTabKey)
       this.composingPaths.delete(finalTabKey)
-      if (!renamedInMultiDoc) {
-        options?.onBeforeExitEdit?.(finalTabKey)
-        this.patchSession(finalTabKey, (s) => ({ ...s, ...cleanSessionFields(s.note, false, null), draftContent: s.draftContent }))
+      this.pendingMultiDocReplaceFrom.delete(finalTabKey)
+
+      const capturedViewport = options?.onBeforeExitEdit?.(finalTabKey) ?? null
+
+      if (renamedInMultiDoc && multiDocReplaceOrigin !== null) {
+        markPendingInitialEdit(finalTabKey, finalNote, {
+          editing: false,
+          initialFocus: null,
+          ...(capturedViewport !== null ? { viewportSnapshot: capturedViewport } : {}),
+        })
+        this.patchSession(finalTabKey, (s) => ({ ...s, ...cleanSessionFields(finalNote, false, null), draftContent: finalNote.content }))
+        this.host.ctx.openScreen(buildClientNoteDeepLinkTarget(finalNote.path, finalSession.vaultId), {
+          tabMode: 'pinned', history: 'replace', replaceTarget: buildClientNoteDeepLinkTarget(multiDocReplaceOrigin.oldPath, multiDocReplaceOrigin.vaultId),
+        })
+      } else {
+        this.patchSession(finalTabKey, (s) => ({ ...s, ...cleanSessionFields(finalNote, false, null), draftContent: finalNote.content }))
         this.updateTabState((prev) => updateTabMeta(prev, finalTabKey, { dirty: false, label: savedTitle }))
       }
-      const pruned = candidates.length > 0 ? await this.cleanupUnusedAssetsSilently(candidates, finalTabKey) : 0
-      if (pruned > 0 && this.mounted) this.host.ctx.notify(notesSavedNotice(savedTitle, this.host.locale, pruned), 'info')
+
+      const savedVaultId = finalSession.vaultId
       if (this.deferredIndexTimer !== null) { clearTimeout(this.deferredIndexTimer); this.deferredIndexTimer = null }
-      const savedVaultId = parseNoteTabKey(finalTabKey).vaultId
       invalidateNotesVaultIndex(savedVaultId)
-      await Promise.all([
-        ...(renamedInMultiDoc ? [] : [this.fetchNote(finalTabKey, { silent: true })]),
-        this.fetchIndex({ silent: true, vaultId: savedVaultId, force: true }),
-      ])
+
+      void (async () => {
+        const pruned = candidates.length > 0 ? await this.cleanupUnusedAssetsSilently(candidates, finalTabKey) : 0
+        if (pruned > 0 && this.mounted) this.host.ctx.notify(notesSavedNotice(savedTitle, this.host.locale, pruned), 'info')
+        await Promise.all([
+          ...(renamedInMultiDoc ? [] : [this.fetchNote(finalTabKey, { silent: true })]),
+          this.fetchIndex({ silent: true, vaultId: savedVaultId, force: true }),
+        ])
+      })()
+
+      return { ok: true, finalTabKey, vaultId: savedVaultId, path: finalNote.path, note: finalNote }
     } finally {
       this.completingPaths.delete(tabKey)
-      if (this.mounted && this.state.sessionsByPath[finalTabKey]?.completing) {
-        this.patchSession(finalTabKey, (s) => ({ ...s, completing: false }))
+      this.completingPaths.delete(currentKey)
+      if (this.mounted && this.state.sessionsByPath[currentKey]?.completing) {
+        this.patchSession(currentKey, (s) => ({ ...s, completing: false }))
+      }
+      if (currentKey !== tabKey && this.mounted && this.state.sessionsByPath[tabKey]?.completing) {
+        this.patchSession(tabKey, (s) => ({ ...s, completing: false }))
       }
     }
   }
@@ -1818,7 +1978,7 @@ export class NotesWorkspaceStore {
     })()
   }
 
-  // --- Clipboard, AI Assistant & Selection Rewrite ---
+  // --- Clipboard & AI Assistant ---
   copyNoteContent = async (tabKey: string): Promise<boolean> => {
     const sess = this.state.sessionsByPath[tabKey]
     const raw = sess?.editing ? sess.draftContent : sess?.note?.content
@@ -1864,19 +2024,42 @@ export class NotesWorkspaceStore {
     this.host.ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, { split: true, references: [this.buildNoteContextRef(vaultId, relPath, title)] })
   }
 
-  askAiForSelection = (tabKey: string, selectionText: string): void => {
-    const note = this.state.sessionsByPath[tabKey]?.note
-    if (!note) return
-    const { vaultId, relPath } = parseNoteTabKey(tabKey)
-    const located = locateSelectionLineRange(note.content, selectionText)
+  private openStandbyForNoteSelection(vaultId: string, relPath: string, note: NoteReadResult, selectionText: string): void {
+    const trimmed = selectionText.trim()
+    if (!trimmed) return
+    const located = locateSelectionLineRange(note.content, trimmed)
     if (located.kind === 'exact') {
       const suffix = located.startLine === located.endLine ? `#L${located.startLine}` : `#L${located.startLine}-L${located.endLine}`
-      this.host.ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, { split: true, references: [this.buildNoteContextRef(vaultId, relPath, note.title, suffix)] })
+      this.host.ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, {
+        split: true,
+        references: [this.buildNoteContextRef(vaultId, relPath, note.title, suffix)],
+      })
       return
     }
     this.host.ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, {
-      split: true, references: [this.buildNoteContextRef(vaultId, relPath, note.title)], appendText: `${formatSelectionQuote(located.excerpt)}\n\n`,
+      split: true,
+      references: [this.buildNoteContextRef(vaultId, relPath, note.title)],
+      appendText: `${formatSelectionQuote(located.excerpt)}\n\n`,
     })
+  }
+
+  askAiForSelection = async (
+    tabKey: string,
+    selectionText: string,
+    options?: CompleteEditOptions,
+  ): Promise<void> => {
+    const trimmed = selectionText.trim()
+    if (!trimmed) return
+    const sess = this.state.sessionsByPath[tabKey]
+    if (!sess?.note) return
+    if (sess.editing) {
+      const completed = await this.completeEdit(tabKey, options)
+      if (!completed.ok) return
+      this.openStandbyForNoteSelection(completed.vaultId, completed.path, completed.note, trimmed)
+      return
+    }
+    const { vaultId, relPath } = parseNoteTabKey(tabKey)
+    this.openStandbyForNoteSelection(vaultId, relPath, sess.note, trimmed)
   }
 
   searchNotesForLink = async (searchQuery: string): Promise<NoteLinkCompleterItem[]> => {
@@ -1884,18 +2067,6 @@ export class NotesWorkspaceStore {
     return (Array.isArray(res?.hits) ? res.hits : []).map((hit) => ({
       vault: hit.vault, vaultLabel: this.host.vaults.find((v) => v.id === hit.vault)?.label ?? hit.vault, path: hit.path, title: hit.title,
     }))
-  }
-
-  rewriteSelectionForNote = async (tabKey: string, request: NoteRewriteRequest): Promise<string> => {
-    const { vaultId, relPath } = parseNoteTabKey(tabKey)
-    const res = (await this.host.ctx.callAction('rewrite_selection', {
-      text: request.text,
-      ...(request.preset !== undefined ? { preset: request.preset } : {}),
-      ...(request.instruction !== undefined ? { instruction: request.instruction } : {}),
-      notePath: relPath,
-      ...vaultActionParam(vaultId),
-    })) as RewriteSelectionResult
-    return res.proposedText
   }
 
   isCreating(): boolean { return this.creatingInFlight }

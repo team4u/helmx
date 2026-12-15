@@ -257,4 +257,96 @@ describe('notes-client-multidoc', () => {
       await actClick(buttonByText(stageHost, 'Close tab')); assert.equal(harness.logs.closeTabCalls.length, 1)
     })
   })
+
+  test('multiDocHosted blur rename in-flight preserves newly typed body across tab replacement and Ask AI handoff saves to final path before replacing tab & opening standby', async () => {
+    let renameGate: ReturnType<typeof createDeferred<void>> | null = null
+    const mem = createNotesMemoryActions({
+      shaPrefix: 'sha-md-race',
+      onAction: async (id, input, store) => {
+        if (id !== 'rename') return undefined
+        if (renameGate) { const g = renameGate; renameGate = null; await g.promise }
+        const oldPath = String(input['path'] ?? '')
+        const title = String(input['title'] ?? '').trim()
+        const dir = oldPath.includes('/') ? `${oldPath.slice(0, oldPath.lastIndexOf('/'))}/` : ''
+        const newPath = `${dir}${title}.md`
+        const prev = store[oldPath]!
+        delete store[oldPath]
+        store[newPath] = { ...prev, path: newPath, title }
+        return { oldPath, path: newPath, title, updatedLinks: [], sha256: prev.sha256, modifiedAt: MODIFIED_OVERVIEW_MS + 2000, size: prev.content.length }
+      },
+    })
+
+    // 1. Exact Chrome repro in multiDocHosted: edit title -> blur rename held -> type in body -> release rename -> new tab keeps typed draft and auto-saves to new path
+    await withNotesMounted({ locale: 'en', multiDocHosted: true, autoSaveDelayMs: 25, metaRev: 1, editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }), onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
+      await actClick(buttonByText(topbarActionsSlot, 'Edit')); const pm1 = await waitForProseMirror(stageHost)
+      const titleInput = stageHost.querySelector<HTMLTextAreaElement>('textarea.notes-wysiwyg-title-input')!
+      const gate = createDeferred<void>(); renameGate = gate
+      await actType(titleInput, 'Chrome Repro Note')
+      await act(async () => { titleInput.focus(); pm1.focus() })
+      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'rename').length === 1)
+
+      await setWysiwygBody(stageHost, '# Chrome Repro Note\n\nMust survive multiDoc tab replacement.')
+      await act(async () => gate.resolve())
+      await waitForCondition(() => harness.logs.openScreens.length === 1)
+      assert.deepEqual(harness.logs.openScreens[0], {
+        target: 'screen:builtin:notes/library?path=topics%2FChrome%20Repro%20Note.md',
+        options: { tabMode: 'pinned', history: 'replace', replaceTarget: 'screen:builtin:notes/library?path=topics%2Foverview.md' },
+      })
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'save' && a.input['path'] === 'topics/overview.md').length, 0)
+    })
+
+    // Mount the replacement host tab -> carried draft is still editable and auto-saves to the renamed path
+    await withNotesMounted({ locale: 'en', multiDocHosted: true, autoSaveDelayMs: 25, metaRev: 1, editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }), onAction: mem.onAction }, { path: 'topics/Chrome Repro Note.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
+      const pm = await waitForProseMirror(stageHost)
+      assert.equal(pm.getAttribute('data-markdown'), '# Chrome Repro Note\n\nMust survive multiDoc tab replacement.')
+      assert.ok(buttonByText(topbarActionsSlot, 'Done') !== null)
+      await waitForCondition(() => mem.noteStore['topics/Chrome Repro Note.md']?.content.includes('Must survive multiDoc tab replacement.') === true)
+
+      // 2. Edit title (blur rename held) + type + select + click Ask AI -> flushes body to final path, replaces tab into reading mode, opens @notes standby with final path#L3
+      const titleInput = stageHost.querySelector<HTMLTextAreaElement>('textarea.notes-wysiwyg-title-input')!
+      const gate2 = createDeferred<void>(); renameGate = gate2
+      await actType(titleInput, 'MultiDoc Ask Final')
+      await act(async () => { titleInput.focus(); pm.focus() })
+      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'rename').length === 1)
+
+      await setWysiwygBody(stageHost, '# MultiDoc Ask Final\n\nHandoff line in renamed multiDoc tab.')
+      const tn = pm.querySelector('p')!.firstChild!
+      const idx = (tn.textContent ?? '').indexOf('Handoff line in renamed multiDoc tab.')
+      await act(async () => {
+        const r = document.createRange(); r.setStart(tn, idx); r.setEnd(tn, idx + 'Handoff line in renamed multiDoc tab.'.length)
+        const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
+      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+
+      await act(async () => gate2.resolve())
+      await waitForCondition(() => harness.logs.standbyCalls.length === 1)
+      assert.equal(mem.noteStore['topics/MultiDoc Ask Final.md']?.content, '# MultiDoc Ask Final\n\nHandoff line in renamed multiDoc tab.')
+      assert.deepEqual(harness.logs.openScreens[0], {
+        target: 'screen:builtin:notes/library?path=topics%2FMultiDoc%20Ask%20Final.md',
+        options: { tabMode: 'pinned', history: 'replace', replaceTarget: 'screen:builtin:notes/library?path=topics%2FChrome%20Repro%20Note.md' },
+      })
+      assert.deepEqual(harness.logs.standbyCalls[0], {
+        profileId: 'notes',
+        options: {
+          split: true,
+          references: [{
+            provider: 'builtin:notes',
+            id: 'topics/MultiDoc Ask Final.md#L3',
+            label: 'MultiDoc Ask Final (L3)',
+            hint: 'topics/MultiDoc Ask Final.md#L3',
+            icon: 'file-text',
+            target: 'screen:builtin:notes/library?path=topics%2FMultiDoc%20Ask%20Final.md',
+          }],
+        },
+      })
+    })
+
+    // Mounting the final replaced tab lands cleanly in reading mode with saved content
+    await withNotesMounted({ locale: 'en', multiDocHosted: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/MultiDoc Ask Final.md' }, async ({ stageHost, topbarActionsSlot }) => {
+      assert.ok(buttonByText(topbarActionsSlot, 'Edit') !== null && stageHost.querySelector('.notes-reader-prose-host') !== null)
+      assert.ok((stageHost.textContent ?? '').includes('Handoff line in renamed multiDoc tab.'))
+    })
+  })
 })

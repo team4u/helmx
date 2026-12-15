@@ -14,7 +14,7 @@ import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteBacklinksSection } from './NoteBacklinksSection.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
-import { NoteWysiwygEditor, type NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
+import { NoteWysiwygEditor } from './NoteWysiwygEditor.tsx'
 import { NOTES_COPY } from './copy.ts'
 
 export interface NoteBodySurfaceProps {
@@ -35,6 +35,7 @@ export interface NoteBodySurfaceProps {
   renamingTitle?: boolean
   isDirty: boolean
   saving: boolean
+  completing?: boolean
   saveConflict: boolean
   saveError: string | undefined
   reloadSeq?: number
@@ -56,7 +57,6 @@ export interface NoteBodySurfaceProps {
   onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
   onEditorHandleChange?: (editor: MarkdownEditorHandle | null) => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
-  onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
   resolveImage?: MarkdownViewProps['resolveImage']
   onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
@@ -68,11 +68,11 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
   const {
     locale, vaultId = NOTES_DEFAULT_VAULT_ID, vaultLabels, notePath, sessionKey, mountId,
     note, loading, error, editing, isActiveTab = true, draftContent, draftTitle, titleError,
-    renamingTitle = false, isDirty, saving, saveConflict, saveError, reloadSeq = 0,
+    renamingTitle = false, isDirty, saving, completing = false, saveConflict, saveError, reloadSeq = 0,
     initialFocus = null, portalContainer, onTitleDraftChange, onCommitTitleRename, onDraftChange,
     onComposingChange, onSave, onOverwriteSave, onCompleteEdit, onRetryRead, onCloseTab,
     onReloadFromDisk, onLinkClick, onOpenNoteTarget, onAskSelection, onBodyEditorReady,
-    onEditorHandleChange, onSearchNotes, onRewriteSelection, resolveImage, onDownloadAsset,
+    onEditorHandleChange, onSearchNotes, resolveImage, onDownloadAsset,
     onUploadAsset, onStageRemoveAsset, editorLoader,
   } = props
 
@@ -137,13 +137,13 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           key={mountId ?? sessionKey ?? note.path}
           vaultId={vaultId} notePath={notePath} noteTitle={note.title} draftTitle={draftTitle}
           titleError={titleError} renamingTitle={renamingTitle} originalContent={note.content}
-          draftContent={draftContent} saving={saving} isDirty={isDirty} reloadSeq={reloadSeq}
+          draftContent={draftContent} saving={saving} completing={completing} isActiveTab={isActiveTab} isDirty={isDirty} reloadSeq={reloadSeq}
           initialFocus={initialFocus} portalContainer={portalContainer}
           onTitleDraftChange={onTitleDraftChange} onCommitTitleRename={onCommitTitleRename}
           onDraftChange={onDraftChange} onComposingChange={onComposingChange} onSave={onSave}
-          onCompleteEdit={onCompleteEdit} onLinkClick={onLinkClick} resolveImageSrc={resolveImage}
+          onCompleteEdit={onCompleteEdit} onAskSelection={onAskSelection} onLinkClick={onLinkClick} resolveImageSrc={resolveImage}
           onUploadAsset={onUploadAsset} onStageRemoveAsset={onStageRemoveAsset}
-          onSearchNotes={onSearchNotes} onRewriteSelection={onRewriteSelection}
+          onSearchNotes={onSearchNotes}
           onBodyEditorReady={onBodyEditorReady} onEditorHandleChange={onEditorHandleChange}
           loader={editorLoader}
         />

@@ -12,7 +12,7 @@ import {
   clickAndSettle, clickMenuItemByText, clickTabMenuItem, createDeferred, createDomWysiwygLoader,
   createNotesMemoryActions, dispatchNotesCommand, enterEdit, findCardMain, findTabItem,
   findTabTrigger, flushAct, flushMacrotask, getWysiwygBody, makeNoteFixture, makePngResponse,
-  makeRect, makeStandbyCall, noteLineMeta, openDropdownMenu, queryTabMenuBtn, setWysiwygBody,
+  makeRect, makeStandbyCall, makeVault, noteLineMeta, openDropdownMenu, queryTabMenuBtn, setWysiwygBody,
   settle, setupNotesTestSuite, waitForCondition, waitForProseMirror, withBlobUrlMock,
   withMockClipboard, withNotesMounted,
   type FocusCallRecord, type NotesHarness, type NotesHarnessOptions, type NotesMounted,
@@ -361,7 +361,7 @@ describe('notes-client-editor', () => {
     })
   })
 
-  test('Esc layered exit-edit: inner overlays ([[ completer, link popover) close first, then AI rewrite card, then save & exit (stays on error, IME-safe, stops window propagation)', async () => {
+  test('Esc layered exit-edit: inner overlays ([[ completer, link popover) close first, then SelectionAskBar (collapsing selection without exiting), then save & exit (stays on error, IME-safe, stops window propagation, Cmd/Ctrl+Shift+R not hijacked)', async () => {
     let failSave = false
     const mem = createNotesMemoryActions({
       shaPrefix: 'sha-esc',
@@ -382,19 +382,31 @@ describe('notes-client-editor', () => {
         if (stageHost.querySelector('.helmx-md-link-popover')) { await actKey(stageHost.querySelector('.helmx-md-link-popover input'), 'Escape'); await flushAct(1) }
 
         await setWysiwygBody(stageHost, 'See [[over'); await waitForCondition(() => stageHost.querySelector('[data-notes-link-completer="true"]') !== null)
+        assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null)
         await actKey(pm, 'Escape'); await settle()
         assert.ok(stageHost.querySelector('[data-notes-link-completer="true"]') === null && stageHost.querySelector('.notes-editor-wrap') !== null)
 
-        await setWysiwygBody(stageHost, 'Rewrite target sentence.'); window.getSelection()?.removeAllRanges()
-        const collapsedEv = new KeyboardEvent('keydown', { key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true })
-        await act(async () => { pm.dispatchEvent(collapsedEv) })
-        assert.ok(collapsedEv.defaultPrevented && stageHost.querySelector('[data-notes-rewrite-card="true"]') === null)
+        // Standalone AI rewrite card & Ctrl+Shift+R shortcut are removed
+        await setWysiwygBody(stageHost, 'Ask AI target sentence.')
+        const tn = pm.querySelector('p')!.firstChild!
+        await act(async () => {
+          const r = document.createRange(); r.setStart(tn, 0); r.setEnd(tn, (tn.textContent ?? '').length)
+          const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
+          document.dispatchEvent(new Event('selectionchange'))
+        })
+        await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
+        const askBtn = stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button')!
+        assert.equal(askBtn.title, 'Ask AI')
+        assert.ok(stageHost.querySelector('[data-notes-rewrite-card="true"]') === null)
 
-        const tn = pm.querySelector('p')!.firstChild!; const r = document.createRange(); r.setStart(tn, 0); r.setEnd(tn, (tn.textContent ?? '').length)
-        const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
-        await actKey(pm, 'R', { ctrlKey: true, shiftKey: true }); await waitForCondition(() => stageHost.querySelector('[data-notes-rewrite-card="true"]') !== null)
-        await actKey(stageHost.querySelector('[data-notes-rewrite-card="true"] .notes-rewrite-presets button'), 'Escape'); await settle()
-        assert.ok(stageHost.querySelector('[data-notes-rewrite-card="true"]') === null && stageHost.querySelector('.notes-editor-wrap') !== null)
+        const modShiftR = new KeyboardEvent('keydown', { key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true })
+        await act(async () => { pm.dispatchEvent(modShiftR) })
+        assert.equal(modShiftR.defaultPrevented, false)
+        assert.ok(stageHost.querySelector('[data-notes-rewrite-card="true"]') === null)
+
+        // First Esc dismisses SelectionAskBar and stays in edit mode
+        await actKey(pm, 'Escape'); await settle()
+        assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null && stageHost.querySelector('.notes-editor-wrap') !== null)
 
         await actKey(pm, 'Escape', { isComposing: true }); await settle(); assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null)
         failSave = true; await actKey(pm, 'Escape'); await settle()
@@ -603,5 +615,281 @@ describe('notes-client-editor', () => {
       await actKey(stageHost.querySelector<HTMLElement>('.helmx-md-prosemirror')!, 'Escape')
       await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
     })
+  })
+
+  test('Edit-mode unified SelectionAskBar: saves body & title, preserves reading viewport, opens @notes standby with exact final line ref or excerpt fallback (and ignores IME/non-prose)', async () => {
+    const mem = createNotesMemoryActions({ shaPrefix: 'sha-ask-edit' })
+    const selectInProseMirror = async (pm: HTMLElement, text: string) => {
+      const walker = document.createTreeWalker(pm, NodeFilter.SHOW_TEXT)
+      let node: Node | null = null
+      let offset = -1
+      while ((node = walker.nextNode()) !== null) {
+        const idx = (node.textContent ?? '').indexOf(text)
+        if (idx !== -1) { offset = idx; break }
+      }
+      assert.ok(node !== null && offset !== -1, `Expected "${text}" in ProseMirror`)
+      await act(async () => {
+        const range = document.createRange()
+        range.setStart(node!, offset)
+        range.setEnd(node!, offset + text.length)
+        const rects = [makeRect(140, 20, { top: 180, left: 120 })]
+        range.getClientRects = () => ({ length: rects.length, item: (i: number) => rects[i] ?? null, [Symbol.iterator]: function* () { yield* rects } }) as unknown as DOMRectList
+        range.getBoundingClientRect = () => rects[0]!
+        const sel = window.getSelection()!
+        sel.removeAllRanges()
+        sel.addRange(range)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+    }
+
+    await mountNote('topics/overview.md', { onAction: mem.onAction }, async ({ stageHost, getParams, harness }) => {
+      const readerBody = stageHost.querySelector<HTMLDivElement>('.notes-reader-body')!
+      Object.defineProperties(readerBody, { clientHeight: { configurable: true, value: 500 }, scrollHeight: { configurable: true, value: 2000 } })
+      mockRect(readerBody, 40, 500, 0, 760)
+
+      const pm = await enterEdit(stageHost)
+      await setWysiwygBody(stageHost, '# Renamed Overview\n\nFirst paragraph.\n\nUnique caching rule for line five.')
+      await actType(queryTitleInput(stageHost), 'Renamed Overview')
+      readerBody.scrollTop = 640
+
+      // IME composition suppresses SelectionAskBar inside contenteditable
+      await act(async () => pm.dispatchEvent(new Event('compositionstart', { bubbles: true })))
+      await selectInProseMirror(pm, 'Unique caching rule for line five.')
+      assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null)
+      await act(async () => { pm.dispatchEvent(new Event('compositionend', { bubbles: true })); document.dispatchEvent(new Event('selectionchange')) })
+      await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
+
+      // Typing 'a' in contenteditable does not trigger reading-mode Ask AI command
+      const aEv = new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true })
+      await act(async () => { pm.dispatchEvent(aEv) })
+      assert.equal(aEv.defaultPrevented, false)
+      assert.equal(harness.logs.standbyCalls.length, 0)
+
+      // Clicking Ask AI saves latest body + renames title, exits edit preserving scrollTop, and opens @notes split standby referencing final path#L5
+      await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      assert.equal(getParams()['path'], 'topics/Renamed Overview.md')
+      assert.equal(readerBody.scrollTop, 640)
+      assert.equal(harness.logs.actions.some((a) => a.actionId === 'rewrite_selection'), false)
+      assert.deepEqual(harness.logs.standbyCalls, [
+        makeStandbyCall('topics/Renamed Overview.md#L5', 'Renamed Overview (L5)', 'topics/Renamed Overview.md#L5', 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md'),
+      ])
+
+      // Duplicate text cannot be uniquely located -> falls back to excerpt quote (no auto-send)
+      const pm2 = await enterEdit(stageHost)
+      await setWysiwygBody(stageHost, 'Repeated sentence here.\n\nRepeated sentence here.')
+      await selectInProseMirror(pm2, 'Repeated sentence here.')
+      await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
+      await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      assert.deepEqual(harness.logs.standbyCalls[1], {
+        profileId: 'notes',
+        options: {
+          split: true,
+          references: [{ provider: 'builtin:notes', id: 'topics/Renamed Overview.md', label: 'Renamed Overview', hint: 'topics/Renamed Overview.md', icon: 'file-text', target: 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md' }],
+          appendText: '> Repeated sentence here.\n\n',
+        },
+      })
+    })
+  })
+
+  test('Edit-mode SelectionAskBar failure paths: save error, 409 conflict, and rename failure preserve draft & edit mode without opening assistant', async () => {
+    let mode: 'save-err' | 'conflict-409' | 'rename-409' = 'save-err'
+    const mem = createNotesMemoryActions({
+      shaPrefix: 'sha-fail',
+      beforeSave: () => {
+        if (mode === 'save-err') throw new Error('disk full')
+        if (mode === 'conflict-409') throw Object.assign(new Error('modified on disk'), { code: 'conflict', status: 409 })
+      },
+      onRename: () => {
+        if (mode === 'rename-409') throw Object.assign(new Error('already exists'), { code: 'already_exists', status: 409 })
+        return undefined
+      },
+    })
+
+    await mountNote('topics/overview.md', { onAction: mem.onAction }, async ({ stageHost, harness }) => {
+      const pm = await enterEdit(stageHost)
+      const selectAllP = async () => {
+        const tn = pm.querySelector('p')!.firstChild!
+        await act(async () => {
+          const r = document.createRange(); r.setStart(tn, 0); r.setEnd(tn, (tn.textContent ?? '').length)
+          const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
+          document.dispatchEvent(new Event('selectionchange'))
+        })
+        await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
+      }
+
+      // 1. Save error -> stays in edit, keeps draft, no standby
+      await setWysiwygBody(stageHost, 'Draft preserved on save error.')
+      await selectAllP()
+      await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null && getWysiwygBody(stageHost) === 'Draft preserved on save error.' && (stageHost.textContent ?? '').includes('disk full'))
+      assert.equal(harness.logs.standbyCalls.length, 0)
+
+      // 2. External 409 conflict -> stays in edit, keeps draft, no standby
+      mode = 'conflict-409'
+      await setWysiwygBody(stageHost, 'Draft preserved on 409 conflict.')
+      await selectAllP()
+      await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null && getWysiwygBody(stageHost) === 'Draft preserved on 409 conflict.' && (stageHost.textContent ?? '').includes('Modified on disk'))
+      assert.equal(harness.logs.standbyCalls.length, 0)
+
+      // 3. Rename 409 already_exists -> stays in edit, keeps title & body draft, no standby
+      mode = 'rename-409'
+      await setWysiwygBody(stageHost, 'Saved body before rename failure.')
+      await actType(queryTitleInput(stageHost), 'linked')
+      await selectAllP()
+      await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null && queryTitleInput(stageHost).value === 'linked' && (stageHost.querySelector('.notes-wysiwyg-title-error')?.textContent ?? '').includes('already exists'))
+      assert.equal(harness.logs.standbyCalls.length, 0)
+    })
+  })
+
+  test('Edit-mode concurrency races: blur rename in-flight + typing (Chrome repro), in-flight rename + Ask AI handoff, and typing during save + duplicate click guard', async () => {
+    let renameGate: ReturnType<typeof createDeferred<void>> | null = null
+    let saveGate: ReturnType<typeof createDeferred<void>> | null = null
+    const mem = createNotesMemoryActions({
+      shaPrefix: 'sha-race',
+      beforeSave: async () => {
+        if (saveGate) { const g = saveGate; saveGate = null; await g.promise }
+      },
+      onAction: async (id, input, store) => {
+        if (id !== 'rename') return undefined
+        if (renameGate) { const g = renameGate; renameGate = null; await g.promise }
+        const oldPath = String(input['path'] ?? '')
+        const title = String(input['title'] ?? '').trim()
+        const dir = oldPath.includes('/') ? `${oldPath.slice(0, oldPath.lastIndexOf('/'))}/` : ''
+        const newPath = `${dir}${title}.md`
+        const prev = store[oldPath]!
+        delete store[oldPath]
+        store[newPath] = { ...prev, path: newPath, title }
+        return { oldPath, path: newPath, title, updatedLinks: [], sha256: prev.sha256, modifiedAt: MODIFIED_OVERVIEW_MS + 2000, size: prev.content.length }
+      },
+    })
+
+    await mountNote('topics/overview.md', { autoSaveDelayMs: 25, onAction: mem.onAction }, async ({ stageHost, getParams, harness }) => {
+      // Case 1: Blur rename in-flight -> user types in body -> NO save to old path -> rename resolves -> new text preserved & auto-saves to new path
+      const pm = await enterEdit(stageHost)
+      const titleInput = queryTitleInput(stageHost)
+      const gate1 = createDeferred<void>(); renameGate = gate1
+      await actType(titleInput, 'Blur Renamed')
+      await act(async () => { titleInput.focus(); pm.focus() })
+      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'rename').length === 1)
+
+      await setWysiwygBody(stageHost, '# Blur Renamed\n\nTyped while rename in flight.')
+      await flushMacrotask(60)
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'save' && a.input['path'] === 'topics/overview.md').length, 0)
+
+      await act(async () => gate1.resolve())
+      await waitForCondition(() => getParams()['path'] === 'topics/Blur Renamed.md')
+      assert.equal(getWysiwygBody(stageHost), '# Blur Renamed\n\nTyped while rename in flight.')
+      await waitForCondition(() => mem.noteStore['topics/Blur Renamed.md']?.content.includes('Typed while rename in flight.') === true)
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'save' && a.input['path'] === 'topics/overview.md').length, 0)
+
+      // Case 2: Blur rename in-flight -> user types + selects text + clicks Ask AI -> waits for rename, saves to FINAL path, exits edit, opens standby ONCE with final path
+      const titleInput2 = queryTitleInput(stageHost)
+      const gate2 = createDeferred<void>(); renameGate = gate2
+      await actType(titleInput2, 'Final Ask Target')
+      await act(async () => { titleInput2.focus(); pm.focus() })
+      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'rename').length === 2)
+
+      await setWysiwygBody(stageHost, '# Final Ask Target\n\nFreshly typed selected line.')
+      const tn = pm.querySelector('p')!.firstChild!
+      const idx = (tn.textContent ?? '').indexOf('Freshly typed selected line.')
+      await act(async () => {
+        const r = document.createRange(); r.setStart(tn, idx); r.setEnd(tn, idx + 'Freshly typed selected line.'.length)
+        const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
+      const askBtn = stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button')!
+      await actClick(askBtn)
+      assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null)
+      assert.equal(harness.logs.standbyCalls.length, 0)
+
+      await act(async () => gate2.resolve())
+      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      assert.equal(getParams()['path'], 'topics/Final Ask Target.md')
+      assert.equal(mem.noteStore['topics/Final Ask Target.md']?.content, '# Final Ask Target\n\nFreshly typed selected line.')
+      assert.deepEqual(harness.logs.standbyCalls, [
+        makeStandbyCall('topics/Final Ask Target.md#L3', 'Final Ask Target (L3)', 'topics/Final Ask Target.md#L3', 'screen:builtin:notes/library?path=topics%2FFinal%20Ask%20Target.md'),
+      ])
+
+      // Case 3: Typing while save is in flight during Ask AI -> coalesces second save before exiting and prevents duplicate standby calls
+      const pm3 = await enterEdit(stageHost)
+      const gate3 = createDeferred<void>(); saveGate = gate3
+      await setWysiwygBody(stageHost, '# Final Ask Target\n\nVersion one during save.')
+      const tn3 = pm3.querySelector('p')!.firstChild!
+      const idx3 = (tn3.textContent ?? '').indexOf('Version one during save.')
+      await act(async () => {
+        const r = document.createRange(); r.setStart(tn3, idx3); r.setEnd(tn3, idx3 + 'Version one during save.'.length)
+        const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
+      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      await setWysiwygBody(stageHost, '# Final Ask Target\n\nVersion one during save.\n\nVersion two typed mid-save.')
+      // Duplicate trigger via Done button while completing is ignored
+      await actClick(buttonByText(stageHost, 'Done'))
+      await act(async () => gate3.resolve())
+      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      assert.equal(mem.noteStore['topics/Final Ask Target.md']?.content, '# Final Ask Target\n\nVersion one during save.\n\nVersion two typed mid-save.')
+      assert.equal(harness.logs.standbyCalls.length, 2)
+      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/Final Ask Target.md#L3', 'Final Ask Target (L3)', 'topics/Final Ask Target.md#L3', 'screen:builtin:notes/library?path=topics%2FFinal%20Ask%20Target.md'))
+    })
+  })
+
+  test('Real Headless Milkdown contenteditable SelectionAskBar: excludes codeblock header chrome and cites final secondary vault/path/line', async () => {
+    const workPath = 'specs/cache.md'
+    const initialMd = '```ts\nconst ttl = 60\n```\n\nUse **two-tier** lookup for hot keys.'
+    const workNotes: Record<string, ReturnType<typeof makeNoteFixture>> = {
+      [workPath]: makeNoteFixture(workPath, 'cache', initialMd, { sha256: 'sha-work-1' }),
+    }
+    const mem = createNotesMemoryActions({
+      notes: workNotes,
+      shaPrefix: 'sha-work',
+      onAction: (id) => {
+        if (id === 'vaults') return { vaults: [makeVault('default', 'Default Vault', '/tmp-vault/notes'), makeVault('work', 'Work Docs', '/tmp-vault/work')] }
+        return undefined
+      },
+    })
+
+    await withNotesMounted(
+      { locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: { load: () => preloadMarkdownEditorRuntime(), reset: () => {} }, onAction: mem.onAction },
+      { vault: 'work', path: workPath },
+      async ({ stageHost, harness }) => {
+        const pm = await enterEdit(stageHost)
+        assert.equal(pm.getAttribute('contenteditable'), 'true')
+
+        // Selecting text inside non-prose codeblock header chrome does NOT show SelectionAskBar
+        const langText = pm.querySelector('.helmx-md-codeblock-lang-text')?.firstChild
+        assert.ok(langText !== null && langText !== undefined)
+        await act(async () => {
+          const r = document.createRange(); r.setStart(langText!, 0); r.setEnd(langText!, (langText!.textContent ?? '').length)
+          const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
+          document.dispatchEvent(new Event('selectionchange'))
+        })
+        assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null)
+
+        // Selecting formatted prose across strong element in real Milkdown contenteditable opens SelectionAskBar and cites work vault + renamed path + exact line
+        await actType(queryTitleInput(stageHost), 'Cache Spec')
+        const para = [...pm.querySelectorAll('p')].find((p) => (p.textContent ?? '').includes('two-tier'))!
+        assert.ok(para !== undefined)
+        await act(async () => {
+          const r = document.createRange(); r.selectNodeContents(para)
+          const rects = [makeRect(180, 20, { top: 200, left: 100 })]
+          r.getClientRects = () => ({ length: rects.length, item: (i: number) => rects[i] ?? null, [Symbol.iterator]: function* () { yield* rects } }) as unknown as DOMRectList
+          r.getBoundingClientRect = () => rects[0]!
+          const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
+          document.dispatchEvent(new Event('selectionchange'))
+        })
+        await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
+        await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+        await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+        assert.deepEqual(harness.logs.standbyCalls, [
+          makeStandbyCall('work:specs/Cache Spec.md#L5', 'Cache Spec (L5)', 'Work Docs · specs/Cache Spec.md#L5', 'screen:builtin:notes/library?vault=work&path=specs%2FCache%20Spec.md'),
+        ])
+      },
+    )
   })
 })
