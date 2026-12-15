@@ -102,6 +102,30 @@ test('根 data/state/result/refresh 永不泄漏进根组件 props（#119-1）�
   assert.ok(send.issues.some((i) => i.code === 'scope_not_declared' && i.path === '/children/0/action/text' && i.severity === 'warning'))
 })
 
+test('不支持的输入类型渲染期局部降级（绝不回退为明文输入框）；软性枚举违规仍交组件默认值', async (t) => {
+  useTempDir(t, 'helmx-jr-normalize-')
+  const { normalizeSpec } = await loadNormalize()
+  const res = normalizeSpec({
+    component: 'Stack',
+    children: [
+      { component: 'TextInput', inputType: 'password', label: 'Token', value: '' },
+      { component: 'TextInput', inputType: 'color', value: '' },
+      { component: 'Badge', text: 'x', tone: 'purple' },
+      { component: 'TextInput', secret: true, inputType: 'number', min: 1, value: '' },
+      { component: 'Text', text: 'sibling' },
+    ],
+  }, 'zh-CN')
+  assert.equal(res.degraded, false)
+  assert.equal(res.root!.children[0]!.component, '__degraded__')
+  assert.match(String(res.root!.children[0]!.props['reason']), /Unsupported input type "password"/)
+  assert.match(String(res.root!.children[0]!.props['reason']), /"secret": true/)
+  assert.equal(res.root!.children[1]!.component, '__degraded__')
+  assert.equal(res.root!.children[2]!.component, 'Badge', '软性枚举违规保留节点交组件默认值')
+  assert.equal(res.root!.children[2]!.props['tone'], 'purple')
+  assert.equal(res.root!.children[3]!.component, 'TextInput', 'secret + number 合法保留')
+  assert.equal(res.root!.children[4]!.props['text'], 'sibling')
+})
+
 test('根级与预算级错误整卡降级；扁平循环/重复引用在原位局部降级', async (t) => {
   useTempDir(t, 'helmx-jr-normalize-')
   const { normalizeSpec } = await loadNormalize()
