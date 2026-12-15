@@ -471,6 +471,35 @@ test('@data 表达式形态：visible 条件对象、MetricCard 计算对象、d
   assert.equal(validateSpec({ component: 'Button', label: 'x', action: { type: 'data:export', data: [], format: 'pdf' } }).issues.some((i) => i.code === 'invalid_action' && i.path === '/action/format'), true)
 })
 
+test('secret 仅允许出现在 helmx:action；其它指令带 secret:true 升 error（#106）；data:export.data 接受字面量/表达式/计算对象', () => {
+  // helmx:action + secret:true 是唯一合法 secret 通道
+  const okSecret = validateSpec({ component: 'TextInput', secret: true, label: 'Token', action: { type: 'helmx:action', pluginId: 'p', actionId: 'a', input: { token: '{$value}' }, secret: true } })
+  assert.equal(okSecret.ok, true, JSON.stringify(okSecret.issues))
+  assert.equal(okSecret.issues.some((i) => i.code === 'unknown_prop'), false, 'secret 不得再报 unknown_prop')
+
+  for (const [type, extra] of [
+    ['helmx:send', { text: 'x' }],
+    ['helmx:open', { target: 'conversation:1' }],
+    ['state:set', { key: 'k', value: 1 }],
+    ['state:reset', {}],
+    ['data:export', { data: [], format: 'csv' }],
+  ] as const) {
+    const r = validateSpec({ component: 'Button', label: 'x', action: { type, ...extra, secret: true } })
+    assert.equal(r.ok, false, type)
+    assert.ok(r.issues.some((i) => i.code === 'invalid_action' && i.path === '/action/secret' && i.message.includes('only allowed on helmx:action')), `${type} → ${JSON.stringify(r.issues)}`)
+  }
+  // secret: false / 缺省不影响
+  assert.equal(validateSpec({ component: 'Button', label: 'x', action: { type: 'helmx:send', text: 'x', secret: false } }).ok, true)
+
+  // data:export.data：数组/对象字面量、表达式、计算对象全部放行；非法形态 error
+  for (const data of [[{ a: 1 }], { rows: [1] }, '{$data.rows}', { $ref: '$data.rows' }, { data: { $ref: '$data.rows' }, where: { op: 'eq', left: { $ref: '$row.ok' }, right: true } }, { data: { $ref: '$data.rows' }, op: 'sum', field: 'amount' }]) {
+    const r = validateSpec({ component: 'Button', label: 'x', action: { type: 'data:export', data, format: 'csv' } })
+    assert.equal(r.ok, true, `${JSON.stringify(data)} → ${JSON.stringify(r.issues)}`)
+  }
+  const bad = validateSpec({ component: 'Button', label: 'x', action: { type: 'data:export', data: { op: 'nope', args: [1] }, format: 'csv' } })
+  assert.ok(bad.issues.some((i) => i.code === 'invalid_action' && i.path === '/action/data'))
+})
+
 test('Table 预算常量与 client/table-model.ts 单一真源同步（行/列/枚举筛选/分页/批量动作）', async () => {
   const model = (await import('../src/json-render/client/table-model.js')) as unknown as Record<string, number>
   assert.equal(SPEC_LIMITS.maxTableRows, model['MAX_TABLE_ROWS'])
