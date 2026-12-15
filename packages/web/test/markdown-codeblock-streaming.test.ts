@@ -293,49 +293,57 @@ test('非 JSON 代码块与未注册语言：无命中扩展，宿主普通代�
   m.unmount()
 })
 
-describe('真实宿主路径：MarkdownView → CodeBlockRenderer → 真实编译的 json-render stream 模块', () => {
-  const streamContribs: PluginUiContribution[] = [{
+describe('真实宿主路径：MarkdownView → CodeBlockRenderer → 真实编译的 json-render index.tsx（JsonRenderCodeBlock 分流）', () => {
+  const realContribs: PluginUiContribution[] = [{
     pluginId: 'builtin:json-render',
     surface: 'markdown.codeBlock',
-    spec: { id: 'json-cards', languages: ['ui'], client: { module: 'stream.tsx', export: 'JsonRenderStreamCodeBlock' } },
+    spec: { id: 'json-cards', languages: ['ui'], client: { module: 'index.tsx', export: 'JsonRenderCodeBlock' } },
   }]
+  // 两个指标、一行表格；在「离线」value 到达前截断
   const specText = '{\"component\":\"Card\",\"title\":\"季度报告\",\"children\":[{\"component\":\"MetricGrid\",\"cols\":2,\"children\":[{\"component\":\"MetricCard\",\"label\":\"在线\",\"value\":\"3\"},{\"component\":\"MetricCard\",\"label\":\"离线\",\"value\":\"1'
+  const closedSpec = `${specText}\"}]}]}`
 
-  test('未闭合流式帧渲染紧凑占位与只读渐进预览；中断帧切换状态且不重挂载；闭合帧交还 undefined', { timeout: 120_000 }, async () => {
-    const mod = await importCompiledPluginClient('builtin:json-render', JSON_RENDER_ROOT, 'stream.tsx', PLUGIN_CLIENT_CACHE_DIR)
-    seedPluginClientModule('builtin:json-render', 'stream.tsx', mod)
+  test('未闭合流式帧渲染只读渐进占位；中断帧切换状态；闭合帧切换为真实卡片外壳', { timeout: 180_000 }, async () => {
+    const mod = await importCompiledPluginClient('builtin:json-render', JSON_RENDER_ROOT, 'index.tsx', PLUGIN_CLIENT_CACHE_DIR)
+    seedPluginClientModule('builtin:json-render', 'index.tsx', mod)
     // 宿主以 plugins[].clientHashes 作为 expectedHash 命中 O(1) 缓存：真实路径零网络请求
     const store = makeTestStore({
-      uiContributions: streamContribs,
-      plugins: [makePlugin({ id: 'builtin:json-render', name: 'JSON Card', status: 'active', clientHashes: { 'stream.tsx': 'seeded' } })],
+      uiContributions: realContribs,
+      plugins: [makePlugin({ id: 'builtin:json-render', name: 'JSON Card', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })],
     })
     const tree = (props: { text: string; streaming?: boolean; interrupted?: boolean }) =>
       e(HostStoreProviders, { value: store }, e(MarkdownView, props))
-    const text = `概览如下：\n\n\`\`\`ui\n${specText}`
-    const m = await mountDomRoot(tree({ text, streaming: true }))
+    const openFence = `概览如下：\n\n\`\`\`ui\n${specText}`
+    const m = await mountDomRoot(tree({ text: openFence, streaming: true }))
     try {
       await waitForCondition(() => m.host.querySelector('.jr-stream') !== null)
       const root = m.host.querySelector('.jr-stream')!
       assert.ok(root.getAttribute('data-streaming') === 'true')
-      assert.match(m.host.textContent ?? '', /季度报告/)
-      assert.match(m.host.textContent ?? '', /在线/)
+      assert.ok(root.getAttribute('data-interrupted') === null)
+      const text = m.host.textContent ?? ''
+      assert.match(text, /季度报告/)
+      assert.match(text, /在线/)
+      assert.ok(text.includes('1…'), '未闭合叶子以省略号标记')
       assert.ok(m.host.querySelector('.jr-stream-preview[inert]') !== null)
-      // 「离线」指标的 label 已完整、value 仍在到达：显示带省略号的不完整值
-      assert.match(m.host.textContent ?? '', /离线/)
-      assert.ok((m.host.textContent ?? '').includes('1…'))
-      assert.ok(m.host.querySelector('.helmx-card.jr-card-wrap, .jr-card-wrap') === null, '闭合前不挂载真实卡片')
+      assert.ok(m.host.querySelector('.jr-shell') === null, '闭合前不挂载真实卡片外壳')
 
-      await m.rerender(tree({ text, streaming: false, interrupted: true }))
+      // 中断：同一挂载实例切换状态，不重挂载
+      const streamNode = m.host.querySelector('.jr-stream')
+      await m.rerender(tree({ text: openFence, streaming: false, interrupted: true }))
       await waitForCondition(() => m.host.querySelector('.jr-stream')?.getAttribute('data-interrupted') === 'true')
+      assert.ok(m.host.querySelector('.jr-stream') === streamNode, '流式→中断切换保持 DOM 节点身份')
       assert.match(m.host.textContent ?? '', /Output interrupted|输出已中断/)
       assert.ok(m.host.querySelector('.jr-stream-preview[inert]') !== null)
 
-      await m.rerender(tree({ text: `概览如下：\n\n\`\`\`ui\n${specText}"}]}\n\`\`\`\n\n尾段`, streaming: false, interrupted: true }))
-      // 闭合帧：宿主对闭合块交还 streaming/interrupted 皆缺省（完整卡片路径由 index.tsx 接管，见 probe 用例）；
-      // 适配器仅负责未闭合阶段，此时不再标中断，验证 interrupted 没有透传到闭合块。
-      await waitForCondition(() => (m.host.textContent ?? '').includes('尾段'))
-      const closedRoot = m.host.querySelector('.jr-stream')!
-      assert.ok(closedRoot !== null && closedRoot.getAttribute('data-interrupted') === null)
+      // 闭合：宿主交还 streaming/interrupted 皆缺省，入口切到真实卡片外壳
+      await m.rerender(tree({ text: `概览如下：\n\n\`\`\`ui\n${closedSpec}\n\`\`\`\n\n尾段`, streaming: false, interrupted: true }))
+      await waitForCondition(() => m.host.querySelector('.jr-shell') !== null)
+      assert.ok(m.host.querySelector('.jr-stream') === null)
+      assert.ok(m.host.querySelector('.jr-stream-preview[inert]') === null)
+      const cardText = m.host.textContent ?? ''
+      assert.match(cardText, /季度报告/)
+      assert.ok(cardText.includes('离线') && cardText.includes('1') && !cardText.includes('1…'))
+      assert.ok((m.host.textContent ?? '').includes('尾段'))
     } finally {
       m.unmount()
       resetPluginClientCache()
