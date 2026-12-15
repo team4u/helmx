@@ -44,6 +44,13 @@ writeFileSync(modPath, compiled.code, 'utf8')
 const { SpecNodeList } = (await import(pathToFileURL(modPath).href)) as {
   SpecNodeList: React.ComponentType<{ nodes: Array<Record<string, unknown>>; ctx: Record<string, unknown> }>
 }
+// The real chat entry (index.tsx -> JsonCardView -> primitives) for end-to-end binding tests (#207).
+const compiledIndex = await compilePluginClientModule('builtin:json-render', clientRoot, 'index.tsx', cacheDir)
+const indexPath = join(cacheDir, 'index.mjs')
+writeFileSync(indexPath, compiledIndex.code, 'utf8')
+const { JsonRenderCodeBlock } = (await import(pathToFileURL(indexPath).href)) as {
+  JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean }>
+}
 process.on('exit', () => { try { rmSync(cacheDir, { recursive: true, force: true }) } catch { /* ignore */ } })
 
 const EN = 'en' as const
@@ -574,33 +581,48 @@ test('MetricCard：format/decimals/prefix/suffix 走共享格式化（与宿主�
   assert.equal(text.includes('NaN'), false)
 })
 
-test('TextInput 与契约对齐（#172）：type 与 inputType 两种拼写都生效，password 即密码样式，未知类型显式报错不静默降级', (t) => {
-  // 1) `type` is the contract's own prop name (tree shorthand strips it as the component alias, so the flat
-  //    form and the `inputType` spelling both have to work).
-  const viaInputType = mount(t, { component: 'TextInput', inputType: 'number', min: 1, max: 5, value: '' }, {})
-  assert.equal((viaInputType.container.querySelector('input') as HTMLInputElement).type, 'number')
+test('TextInput 与契约对齐：inputType 仅 text|number，password 显式报错，未知类型不静默降级', (t) => {
+  // `inputType` is the only spelling (#219): `type` is the component-name alias, and the shared contract
+  // diagnoses a `type` that clashes with an explicit `component`, so this primitive offers no `type` fallback.
+  const num = mount(t, { component: 'TextInput', inputType: 'number', min: 1, max: 5, value: '' }, {})
+  assert.equal((num.container.querySelector('input') as HTMLInputElement).type, 'number', 'inputType:number renders a numeric input')
 
-  const flat = normalizeSpec({
-    root: 'n', elements: { n: { type: 'TextInput', props: { type: 'number', min: 1, max: 5, value: '' } } },
-  }, EN)
-  const viaType = mount(t, flat.root, {})
-  assert.equal((viaType.container.querySelector('input') as HTMLInputElement).type, 'number', 'contract prop `type` renders a numeric input')
+  const plain = mount(t, { component: 'TextInput', value: '' }, {})
+  assert.equal((plain.container.querySelector('input') as HTMLInputElement).type, 'text', 'omitted inputType defaults to text')
 
-  // 2) `password` is NOT an input type (#176): a password is declared with `secret: true`. It must be rejected
-  //    explicitly rather than silently rendered as plaintext (AGENTS §3).
+  // `password` is NOT an input type (#176): a password is declared with `secret: true`. It must be rejected
+  // explicitly rather than silently rendered as plaintext (AGENTS §3).
   const pw = mount(t, { component: 'TextInput', inputType: 'password', value: '', action: { type: 'helmx:action', actionId: 'save', input: { v: '{$value}' } } }, {})
   assert.match(pw.container.textContent ?? '', /Unsupported input type/)
   assert.match(pw.container.textContent ?? '', /secret: true/, 'the diagnostic points at the supported spelling')
   assert.equal(pw.container.querySelector('input') === null, true, 'no plaintext input is rendered for inputType:password')
   assert.equal(pw.dispatched.length, 0)
 
-  // 3) Any other unsupported value behaves the same way.
+  // Any other unsupported value behaves the same way.
   const bad = mount(t, { component: 'TextInput', inputType: 'color', value: '' }, {})
   assert.match(bad.container.textContent ?? '', /Unsupported input type/)
   assert.match(bad.container.textContent ?? '', /color/)
   assert.equal(bad.container.querySelector('input') === null, true, 'no plaintext input is rendered for an unsupported type')
 
-  // 4) Per-control `disabled` / `readOnly` (declared in the contract) disable the input itself.
+  // #229/#271: `type` is ONLY the component-name alias — a clashing value (even `number`) is rejected by the
+  // shared contract with guidance towards `inputType`, and the flat form's `props.type` is rejected the same
+  // way (no migration mapping, no silent text coercion). The primitive reads no `type` at all, so both shapes
+  // degrade before any input could render.
+  const treeClash = normalizeSpec({ component: 'TextInput', type: 'number', value: '' }, EN)
+  assert.equal(treeClash.degraded, true, 'tree type clashing with component degrades the root')
+  assert.equal(treeClash.root!.component, '__degraded__')
+  assert.match(String(treeClash.root!.props['reason']), /inputType/, 'the diagnostic points at inputType')
+
+  const flatClash = normalizeSpec({ root: 'n', elements: { n: { type: 'TextInput', props: { type: 'number', value: '' } } } }, EN)
+  assert.equal(flatClash.degraded, true, 'flat props.type is rejected too (no compatibility mapping)')
+  assert.match(String(flatClash.root!.props['reason']), /inputType|secret/)
+
+  // The component-name alias still works when it does not clash (this is what keeps the shorthand usable).
+  const aliasOnly = normalizeSpec({ type: 'TextInput', value: '' }, EN)
+  assert.equal(aliasOnly.degraded, false, 'a standalone type is a legal component alias')
+  assert.equal(aliasOnly.root!.component, 'TextInput')
+
+  // Per-control `disabled` / `readOnly` (declared in the contract) disable the input itself.
   const dis = mount(t, { component: 'Stack', children: [
     { component: 'TextInput', label: 'Locked', value: '', disabled: true },
     { component: 'TextInput', label: 'Ro', value: '', readOnly: true },
@@ -608,6 +630,117 @@ test('TextInput 与契约对齐（#172）：type 与 inputType 两种拼写都�
   const inputs = [...dis.container.querySelectorAll('input')] as HTMLInputElement[]
   assert.equal(inputs[0]!.disabled, true, 'disabled:true disables the input')
   assert.equal(inputs[1]!.disabled, true, 'readOnly:true disables the input')
+})
+
+test('端到端（真实 index.tsx）：图表点击 state:set 联动表格 filter，异常 visible 的动作按钮不可执行', async (t) => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  t.onTestFinished(() => { React.act(() => root.unmount()); container.remove() })
+  const dispatched: Array<{ raw: unknown; scope: EvalScope }> = []
+  const port = {
+    getAuthenticated: () => true, subscribeAuthenticated: () => () => {},
+    getTheme: () => 'light' as const, getLocale: () => 'en' as const, subscribePrefs: () => () => {},
+    invokePluginAction: async (pluginId: string, actionId: string, input: unknown, cid?: number) => { dispatched.push({ raw: { pluginId, actionId, input, cid }, scope: {} }); return { ok: true } },
+    submitConversationInput: async () => {},
+    notify: () => {},
+  } as unknown as Parameters<typeof HelmxPluginClient.createPluginClientContext>[0]
+  const pluginCtx = HelmxPluginClient.createPluginClientContext(port, 'builtin:json-render', 19)
+
+  const render = (code: string) => React.act(async () => {
+    root.render(React.createElement(
+      HelmxPluginClient.PluginClientHostContext.Provider, { value: port },
+      React.createElement(HelmxPluginClient.PluginClientContext.Provider, { value: pluginCtx },
+        React.createElement(JsonRenderCodeBlock, { language: 'ui', code, conversationId: 19 }),
+      ),
+    ))
+  })
+
+  const rows = [
+    { region: 'west', amount: 10 },
+    { region: 'east', amount: 20 },
+  ]
+  await render(JSON.stringify({
+    component: 'Stack', state: { region: 'all' }, children: [
+      // Clicking a bar writes $state.region via the runtime's local `state:set` directive.
+      { component: 'BarChart', title: 'By region', data: rows, x: 'region', series: [{ field: 'amount', label: 'Amount' }],
+        onSelect: { type: 'state:set', key: 'region', value: '{$category}' } },
+      // The table reads that state through the external filter (#23), so the two stay linked.
+      { component: 'KeyValueList', items: [{ key: '/$state/region', label: 'region=' }] },
+      { component: 'Table', columns: [{ key: 'region', label: 'Region' }, { key: 'amount', label: 'Amount' }], rows,
+        filter: { field: 'region', value: '{$state.region}', allValue: 'all' } },
+      // A node whose `visible` predicate cannot be evaluated must not be executable (#176).
+      { component: 'Button', label: 'Broken Gate', action: { type: 'helmx:send', text: 'must never run' }, visible: { op: 'nope', left: 1 } },
+    ],
+  }))
+
+  // Before any click the table shows both rows (allValue disables the filter).
+  assert.match(container.textContent ?? '', /west/)
+  assert.match(container.textContent ?? '', /east/)
+
+  // Click the "west" bar: the chart's onSelect writes $state.region, the table re-filters in place.
+  // Chart hit targets are `<button class="jr-chart-hit" data-jr-index>` in data order, so index 0 is "west".
+  const hits = [...container.querySelectorAll('.jr-chart-hit')] as HTMLButtonElement[]
+  assert.ok(hits.length >= 2, `the chart exposes clickable data items (got ${hits.length})`)
+  const westHit = hits[0]!
+  React.act(() => westHit.click())
+  await React.act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  // The bound state is now 'west' (rendered by the KeyValueList), and the table's external filter followed it:
+  // only the matching row survives. (The chart's own a11y data table still lists every category by design.)
+  assert.match(container.textContent ?? '', /region=west/, 'the chart click wrote $state.region')
+  const tableEl = container.querySelector('.jr-table, table.helmx-table') as HTMLTableElement | null
+  assert.ok(tableEl !== null, 'the real Table renders')
+  const tableText = tableEl.textContent ?? ''
+  assert.match(tableText, /west/, 'the matching row is still shown')
+  assert.equal(tableText.includes('east'), false, 'the table dropped the row that no longer matches the bound category')
+
+  // The broken-gated action is degraded to a diagnostic and never rendered as an executable button.
+  const cardText = container.textContent ?? ''
+  assert.equal(cardText.includes('Broken Gate'), false, 'a node with an unevaluable visible predicate is not rendered as a control')
+  assert.match(cardText, /Invalid visible condition/, 'the failure is explained in place')
+  assert.equal(dispatched.filter((d) => JSON.stringify(d.raw).includes('must never run')).length, 0, 'its action never dispatches')
+})
+
+test('Table 展开区：fields 形态只展示字段（#229），children 形态纯展示且动作按钮禁用', (t) => {
+  // #229: `expandable` has two distinct shapes — `{fields:[{key,label?}]}` (plain key/value) and
+  // `{children:[display nodes]}` (never `render`).
+  const fields = mount(t, {
+    component: 'Table', columns: [{ key: 'name', label: 'Name' }], rows: [{ name: 'r1', region: 'west', cost: 12 }],
+    expandable: { fields: [{ key: 'region', label: 'Region' }, { key: 'cost' }] },
+  })
+  const fToggle = fields.container.querySelector('[aria-expanded]') as HTMLButtonElement | null
+  assert.ok(fToggle !== null, 'the fields form exposes an expand toggle')
+  React.act(() => fToggle!.click())
+  const fText = fields.container.textContent ?? ''
+  assert.match(fText, /Region/, 'the declared field label is shown')
+  assert.match(fText, /west/, 'the row value is shown')
+  assert.match(fText, /12/, 'an unlabelled field falls back to its key/value')
+  assert.equal(fields.container.querySelector('.jr-expand-panel button, .jr-expanded button') === null, true, 'fields form renders no action button')
+})
+
+test('Table 展开区纯展示：展开子树内的动作按钮一律禁用，点击不派发（#223/#30）', (t) => {
+  const h = mount(t, {
+    component: 'Table',
+    columns: [{ key: 'name', label: 'Name' }],
+    rows: [{ name: 'r1', extra: 'detail' }],
+    expandable: {
+      children: [
+        { component: 'Text', text: 'expanded detail' },
+        // A smuggled action inside the expansion subtree must be display-only (#30: 展开区只展示).
+        { component: 'Button', label: 'Expand Action', action: { type: 'helmx:send', text: 'from-expanded' } },
+      ],
+    },
+  })
+  const toggle = h.container.querySelector('[aria-expanded]') as HTMLButtonElement | null
+  assert.ok(toggle !== null, 'the row exposes an expand toggle')
+  React.act(() => toggle!.click())
+  const text = h.container.textContent ?? ''
+  assert.match(text, /expanded detail/, 'the expansion subtree renders')
+  const expanded = buttonByText(h.container, 'Expand Action')
+  assert.ok(expanded !== undefined, 'the smuggled button still renders (display-only)')
+  assert.equal(expanded.disabled, true, 'but it is disabled inside the expansion area')
+  React.act(() => expanded.click())
+  assert.equal(h.dispatched.length, 0, 'a disabled expansion-area action never dispatches')
 })
 
 test('tearDown: happy-dom reset', () => { resetHappyDom() })

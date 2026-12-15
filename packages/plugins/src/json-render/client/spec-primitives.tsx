@@ -13,7 +13,7 @@ import {
   ActionBarImpl, ButtonImpl, CheckboxGroupImpl, SelectImpl, SlotImpl, SwitchImpl, TabsImpl, TextInputImpl,
 } from './primitives-interactive.tsx'
 import { SchemaFormImpl } from './primitive-schema-form.tsx'
-import { TableImpl } from './primitives-display.tsx'
+import { TableImpl } from './table.tsx'
 // charts.tsx owns `import './charts.css'` (#75); the registry must not import it again.
 import {
   BarChartImpl, DonutChartImpl, HeatmapImpl, LineChartImpl, ProgressImpl, SparklineImpl, TrendImpl,
@@ -34,10 +34,6 @@ const SPEC_IMPLS: Readonly<Record<string, ComponentType<SpecImplProps>>> = {
   Progress: ProgressImpl, Heatmap: HeatmapImpl, Trend: TrendImpl,
 }
 
-/**
- * The advanced `Table` implementation (`./table.tsx`, #23: sort/search/filter/selection/pagination/summary/
- * export/expandable) is registered here as soon as @table publishes it — replace the `TableImpl` import above.
- */
 
 function PrimitiveCrashDiagnostic({ locale, message }: { locale: SpecRenderContext['locale']; message: string }): ReactNode {
   return (

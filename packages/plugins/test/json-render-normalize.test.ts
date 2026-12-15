@@ -173,11 +173,30 @@ test('type 只作组件名别名：冲突值（含 number/text/password）整卡
     assert.equal(r.root!.component, '__degraded__')
     assert.match(String(r.root!.props['reason']), re)
   }
-  // 根组件"声明不完整"（缺必填/类型不符）交组件自身原位诊断，不整卡降级
-  const missingRoot = normalizeSpec({ component: 'Text' })
-  assert.equal(missingRoot.degraded, false)
-  assert.equal(missingRoot.root!.component, 'Text')
-  assert.ok(missingRoot.issues.some((i) => i.code === 'required_prop_missing' && i.severity === 'error'))
+  // 根组件"声明不完整"（缺必填 / 属性类型不符）同样整卡降级（#268）：多数组件没有原位诊断，
+  // 此前会静默渲染成 "—" 或空按钮；根节点没有兄弟可保留，整卡与局部降级视觉等价、文案统一诚实。
+  for (const [spec, re] of [
+    [{ component: 'Text' }, /requires "text"/],
+    [{ component: 'Badge' }, /requires "text"/],
+    [{ component: 'MetricCard', label: 'L' }, /requires "value"/],
+    [{ component: 'Button', label: 'x' }, /requires "action"/],
+    [{ component: 'SchemaForm' }, /requires "schema"/],
+  ] as const) {
+    const r = normalizeSpec(spec as Record<string, unknown>)
+    assert.equal(r.degraded, true, JSON.stringify(spec))
+    assert.equal(r.root!.component, '__degraded__')
+    assert.match(String(r.root!.props['reason']), re)
+  }
+  // 根级枚举违规与属性类型不符仍软性：组件有默认值或原位显式诊断（charts/table/SchemaForm「非法声明显式降级」），
+  // 且有值可渲染（text:42 → "42"），契约层不抢跑以免这些诊断变死代码
+  for (const spec of [{ component: 'Badge', text: 'x', tone: 'purple' }, { component: 'Text', text: 42 }, { component: 'MetricGrid', cols: 'three' }]) {
+    const r = normalizeSpec(spec as Record<string, unknown>)
+    assert.equal(r.degraded, false, JSON.stringify(spec))
+    assert.notEqual(r.root!.component, '__degraded__')
+  }
+  const softChild = normalizeSpec({ component: 'Stack', children: [{ component: 'Text', text: 42 }, { component: 'Text', text: 'sib' }] })
+  assert.equal(softChild.degraded, false)
+  assert.equal(softChild.root!.children[0]!.component, 'Text')
 })
 
 test('根级与预算级错误整卡降级；扁平循环/重复引用在原位局部降级', async (t) => {
