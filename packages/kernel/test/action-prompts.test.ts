@@ -1,11 +1,3 @@
-/**
- * Unit tests for `action-prompts` pure functions: catalog rendering contract + `prompt.actions` section projection.
- *
- * Covers: compact signatures (required/optional/type/nested/combinators/non-object top-level), CLI rendering
- * (default stripping `builtin:` / overrides / hidden), multi-line description normalization & XML escaping,
- * guideline attribution with fully-qualified IDs, and section set-or-clear semantics.
- * Runner: tsx --test
- */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import type { ActionManifest } from '@helmx/protocol'
@@ -17,23 +9,17 @@ import {
   renderAvailableActionsSection,
 } from '../src/runtime/action-prompts.js'
 
-function manifest(patch: Partial<ActionManifest> = {}): ActionManifest {
-  return {
-    pluginId: 'demo:probe',
-    id: 'plain',
-    description: 'ordinary action',
-    inputSchema: { type: 'object' },
-    outputSchema: { type: 'object' },
-    ...patch,
-  }
-}
+const manifest = (patch: Partial<ActionManifest> = {}): ActionManifest => ({
+  pluginId: 'demo:probe', id: 'plain', description: 'ordinary action',
+  inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+  ...patch,
+})
 
-test('compact signature: required/optional, types, array elements, nested objects, and combinators', () => {
-  const signature = compactActionSignature({
+test('compactActionSignature & actionCliCommand contracts', () => {
+  const sig = compactActionSignature({
     type: 'object',
     properties: {
-      q: { type: 'string' },
-      times: { type: 'number' },
+      q: { type: 'string' }, times: { type: 'number' },
       flags: { type: 'array', items: { type: 'string' } },
       matrix: { type: 'array', items: { type: 'object', properties: { cell: { type: 'string' } } } },
       cfg: { type: 'object', properties: { deep: { type: 'string' } } },
@@ -43,56 +29,36 @@ test('compact signature: required/optional, types, array elements, nested object
     },
     required: ['q', 'cfg'],
   })
-  assert.ok(signature.includes('q: string(required)'))
-  assert.ok(signature.includes('times: number(optional)'))
-  assert.ok(signature.includes('flags: string[](optional)'), 'array element type should be inlined')
-  assert.ok(signature.includes('matrix: object[](describe query)(optional)'), 'object array should prompt on-demand query')
-  assert.ok(signature.includes('cfg: object(embed set)(describe query)(required)'), 'nested object should prompt on-demand query')
-  assert.ok(signature.includes('freeform: object(optional)'), 'propertyless object stays plain object')
-  assert.ok(signature.includes('either: complex(describe query)(optional)'))
-  assert.ok(signature.includes('refd: complex(describe query)(optional)'))
-
+  for (const tok of [
+    'q: string(required)', 'times: number(optional)', 'flags: string[](optional)',
+    'matrix: object[](describe query)(optional)', 'cfg: object(embed set)(describe query)(required)',
+    'freeform: object(optional)', 'either: complex(describe query)(optional)', 'refd: complex(describe query)(optional)',
+  ]) {
+    assert.ok(sig.includes(tok), tok)
+  }
   assert.equal(compactActionSignature({ type: 'object', properties: {}, additionalProperties: false }), '(no parameters)')
   assert.equal(compactActionSignature({ type: 'object', additionalProperties: false }), '(no parameters)')
-  assert.ok(compactActionSignature({ type: 'object' }).includes('describe query'), 'open object must not be misreported as parameterless')
+  assert.ok(compactActionSignature({ type: 'object' }).includes('describe query'))
   assert.ok(compactActionSignature({ type: 'object', properties: {} }).includes('describe query'))
   assert.ok(compactActionSignature({ oneOf: [{ type: 'object' }, { type: 'null' }] }).includes('run_action describe query'))
   assert.ok(compactActionSignature({ type: 'string' }).includes('top-level type string'))
+
+  for (const [patch, expected] of [
+    [{}, 'helmx demo:probe plain'],
+    [{ pluginId: 'builtin:workflow' }, 'helmx workflow plain'],
+    [{ cli: { command: ['team', 'report', 'make'] } }, 'helmx team report make'],
+    [{ cli: { hidden: true } }, undefined],
+    [{ pluginId: 'core:conversations', id: 'search', cli: { command: ['search'] } }, 'helmx search'],
+    [{ pluginId: 'core:conversations', id: 'no_cmd' }, undefined],
+    [{ pluginId: 'core:conversations', id: 'hidden_cmd', cli: { hidden: true, command: ['search'] } }, undefined],
+    [{ pluginId: 'core:conversations', id: 'ui_cmd', visibility: 'ui', cli: { command: ['search'] } }, undefined],
+  ] as Array<[Partial<ActionManifest>, string | undefined]>) {
+    assert.equal(actionCliCommand(manifest(patch)), expected)
+  }
 })
 
-test('CLI rendering: strips builtin: prefix by default, renders explicit core:* CLI truthfully without fabricating defaults, honors overrides, omits hidden', () => {
-  assert.equal(actionCliCommand(manifest()), 'helmx demo:probe plain')
-  assert.equal(
-    actionCliCommand(manifest({ pluginId: 'builtin:workflow' })),
-    'helmx workflow plain',
-    'built-in plugins strip the builtin: prefix',
-  )
-  assert.equal(
-    actionCliCommand(manifest({ cli: { command: ['team', 'report', 'make'] } })),
-    'helmx team report make',
-  )
-  assert.equal(actionCliCommand(manifest({ cli: { hidden: true } })), undefined)
-  assert.equal(
-    actionCliCommand(manifest({ pluginId: 'core:conversations', id: 'search', cli: { command: ['search'] } })),
-    'helmx search',
-  )
-  assert.equal(
-    actionCliCommand(manifest({ pluginId: 'core:conversations', id: 'no_cmd' })),
-    undefined,
-    'core:* actions without explicit cli.command must never fabricate a nonexistent helmx core:* command',
-  )
-  assert.equal(
-    actionCliCommand(manifest({ pluginId: 'core:conversations', id: 'hidden_cmd', cli: { hidden: true, command: ['search'] } })),
-    undefined,
-  )
-  assert.equal(
-    actionCliCommand(manifest({ pluginId: 'core:conversations', id: 'ui_cmd', visibility: 'ui', cli: { command: ['search'] } })),
-    undefined,
-  )
-})
-
-test('catalog rendering: escaping, single-line normalization, no truncation, qualified IDs on guidelines, hidden omits CLI', () => {
-  assert.equal(renderAvailableActionsSection([]), undefined, 'empty catalog returns undefined (clear signal)')
+test('renderAvailableActionsSection & projectActionPromptSection contracts', () => {
+  assert.equal(renderAvailableActionsSection([]), undefined)
   const text = renderAvailableActionsSection([
     {
       manifest: manifest({
@@ -103,59 +69,30 @@ test('catalog rendering: escaping, single-line normalization, no truncation, qua
       }),
       cliCommand: 'helmx demo:probe plain',
     },
-    {
-      manifest: manifest({ id: 'secret', description: 'hidden action', cli: { hidden: true } }),
-    },
+    { manifest: manifest({ id: 'secret', description: 'hidden action', cli: { hidden: true } }) },
   ])!
-  assert.ok(text.startsWith('<available_actions>'))
-  assert.ok(text.endsWith('</available_actions>'))
-  assert.ok(text.includes('run_action'), 'header should guide direct run_action invocation')
-  assert.ok(text.includes('discover: true'), 'header should guide discover: true action discovery')
-  assert.equal(text.includes('list: true'), false, 'header must not reference removed list: true flag')
-  assert.ok(text.includes('describe: true'), 'header should guide read-only describe introspection')
-  assert.ok(text.includes('not via bash'), 'header should steer in-session turns away from bash CLI')
-  assert.ok(
-    !text.includes('helmx actions list --json'),
-    'header must not include bash-inducing helmx actions list --json guidance',
-  )
-  assert.ok(
-    text.includes('for humans or external scripts only'),
-    'header should clarify CLI lines are terminal/script reference only',
-  )
-  assert.ok(text.includes('demo:probe.plain'), 'fully-qualified ID')
-  assert.ok(text.includes('&lt;b&gt;bold&lt;/b&gt; &amp;'), 'XML escapes description')
-  assert.ok(!/\nsecond line continues/.test(text), 'multi-line description collapsed onto single line')
-  assert.ok(text.includes('q: string(required)'))
-  assert.ok(text.includes('CLI: helmx demo:probe plain'))
-  assert.ok(text.includes('refer quote (demo:probe.plain):'))
-  assert.ok(text.includes('- guideline A') && text.includes('- guideline B'))
-  assert.ok(text.includes('note (demo:probe.plain):'))
-  assert.ok(text.includes('SNIP second line &lt;/available_actions&gt;'), 'snippet preserves newlines and escapes tags')
-  assert.ok(text.includes('guideline B &lt;external_event&gt; &amp;'), 'guidelines escape tags and special chars')
-  assert.equal(text.split('</available_actions>').length, 2, 'prompt fragment must not close catalog tag prematurely')
-  assert.ok(text.includes('demo:probe.secret'), 'hidden action remains in catalog (reachable via run_action)')
+  assert.ok(text.startsWith('<available_actions>') && text.endsWith('</available_actions>'))
+  for (const tok of [
+    'run_action', 'discover: true', 'describe: true', 'not via bash', 'for humans or external scripts only',
+    'demo:probe.plain', '&lt;b&gt;bold&lt;/b&gt; &amp;', 'q: string(required)', 'CLI: helmx demo:probe plain',
+    'refer quote (demo:probe.plain):', '- guideline A', '- guideline B', 'note (demo:probe.plain):',
+    'SNIP second line &lt;/available_actions&gt;', 'guideline B &lt;external_event&gt; &amp;', 'demo:probe.secret',
+  ]) {
+    assert.ok(text.includes(tok), tok)
+  }
+  assert.equal(text.includes('list: true'), false)
+  assert.equal(text.includes('helmx actions list --json'), false)
+  assert.ok(!/\nsecond line continues/.test(text))
+  assert.equal(text.split('</available_actions>').length, 2)
   const secretBlock = text.slice(text.indexOf('demo:probe.secret'))
-  assert.ok(!secretBlock.slice(0, secretBlock.indexOf('- demo:probe.') + 1 || undefined).includes('CLI:'), 'hidden omits CLI line')
-})
+  assert.ok(!secretBlock.slice(0, secretBlock.indexOf('- demo:probe.') + 1 || undefined).includes('CLI:'))
 
-test('section projection: set-or-clear, preserves other sections, returns original ref when unchanged', () => {
-  const base = [
-    { id: 'profile.system', text: 'SYS' },
-    { id: 'prompt.tools.guidelines', text: 'G' },
-  ]
+  const base = [{ id: 'profile.system', text: 'SYS' }, { id: 'prompt.tools.guidelines', text: 'G' }]
   const set1 = projectActionPromptSection(base, 'DIR_V1')
   assert.deepEqual(set1.map((s) => s.id), ['profile.system', 'prompt.actions', 'prompt.tools.guidelines'])
-  const sameRef = projectActionPromptSection(set1, 'DIR_V1')
-  assert.equal(sameRef, set1, 'returns original reference when unchanged')
-  const set2 = projectActionPromptSection(set1, 'DIR_V2')
-  assert.equal(set2.find((s) => s.id === ACTIONS_PROMPT_SECTION_ID)?.text, 'DIR_V2')
-  const cleared = projectActionPromptSection(set2, undefined)
-  assert.ok(!cleared.some((s) => s.id === ACTIONS_PROMPT_SECTION_ID), 'undefined clears managed section')
-  assert.deepEqual(
-    cleared.map((s) => s.id),
-    ['profile.system', 'prompt.tools.guidelines'],
-    'other sections remain unaffected',
-  )
-  const emptyClear = projectActionPromptSection(base, undefined)
-  assert.equal(emptyClear, base, 'clearing when managed section absent is idempotent')
+  assert.equal(projectActionPromptSection(set1, 'DIR_V1'), set1)
+  assert.equal(projectActionPromptSection(set1, 'DIR_V2').find((s) => s.id === ACTIONS_PROMPT_SECTION_ID)?.text, 'DIR_V2')
+  const cleared = projectActionPromptSection(set1, undefined)
+  assert.deepEqual(cleared.map((s) => s.id), ['profile.system', 'prompt.tools.guidelines'])
+  assert.equal(projectActionPromptSection(base, undefined), base)
 })

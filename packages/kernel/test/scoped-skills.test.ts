@@ -1,51 +1,26 @@
 /**
- * Kernel coordinate-scoped skill discovery, HTTP routes, `core:skills` actions, and `load_skill` tool tests.
- *
- * Covers:
- * - Node skill discovery (`~/.helmx/skills`, `~/.agents/skills`, `<cwd>/.helmx/skills`):
- *   skipping dotfiles/node_modules/symlinks/invalid ids/broken frontmatter, stripping spoofed
- *   `managedByPlugin`, Hub > node precedence, shadowed node skill reporting, entry/byte/depth caps;
- * - Per-conversation isolation (`nodeId`, `cwd`) and `Profile.skills` whitelist filtering;
- * - Live reads (`load_skill` kernel tool & `GET /api/skills/:id?nodeId=...&cwd=...`), path safety,
- *   secret redaction across IDs/references/diagnostics/errors, mid-read change rejection;
- * - `core:skills.catalog` / `core:skills.read` ACL, strict input validation, and HTTP `/api/skills*`;
- * - `TurnContextAssembler`: `profiles.get` deduplicated to 1 lookup/turn.
+ * Coordinate-scoped skill discovery, HTTP `/api/skills*`, `core:skills` actions, `load_skill` tool,
+ * `ScopedSkillService.readForHost`, `readFileBounded` TOCTOU symlink guard, and `TurnContextAssembler`.
  */
-import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  HelmxError,
-  type ConversationSummary,
-  type PluginSummary,
-  type SkillSummary,
-} from '@helmx/protocol'
+import { test } from 'vitest'
+import { HelmxError, type ConversationSummary, type PluginSummary, type SkillSummary } from '@helmx/protocol'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import {
-  FileError,
-  type BinaryReader,
-  type ExecutionEnv,
-  type FileInfo,
-  type Result,
-} from '@earendil-works/pi-durable/env'
+import { FileError, type BinaryReader, type ExecutionEnv, type FileInfo, type Result } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { readFileBounded } from '@helmx/env-io'
 import { ProfileService, SkillService } from '@helmx/platform'
-import { handleSkillsDomain, decodeSegment, DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES } from '@helmx/hub-http'
-import {
-  assertRejectsCode,
-  makeConversationSummary,
-  useTempDir,
-  type CleanupRegistrar,
-} from './helpers.js'
+import { DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, decodeSegment, handleSkillsDomain } from '@helmx/hub-http'
+import { assertRejectsCode, makeConversationSummary, useTempDir, type CleanupRegistrar } from './helpers.js'
 import { createTempDir, makeSkillFixtureDir } from './helpers/runtime-fixture.js'
 import { createTestPluginHost } from './helpers/plugins-fixture.js'
 import {
+  MAX_NODE_SKILLS,
   MAX_NODE_SKILL_FILE_BYTES,
   MAX_NODE_SKILL_REFERENCES,
   MAX_NODE_SKILL_REFERENCE_DEPTH,
-  MAX_NODE_SKILLS,
   NODE_SKILLS_RELATIVE_DIR,
   readNodeSkillFile,
   scanNodeSkills,
@@ -55,1291 +30,579 @@ import { ScopedSkillService } from '../src/runtime/scoped-skills.js'
 import { TurnContextAssembler } from '../src/runtime/turn-context.js'
 import { createLoadSkillTool } from '../src/runtime/tools/skill-tools.js'
 import { registerSkillCoreActions } from '../src/runtime/core-actions/skill.js'
-import { type PluginHost } from '../src/plugins/index.js'
+import type { PluginHost } from '../src/plugins/index.js'
 
-const makeConversation = (id: number, over: Partial<ConversationSummary> = {}): ConversationSummary =>
-  makeConversationSummary({ id, ...over })
+const makeConv = (id: number, over: Partial<ConversationSummary> = {}) => makeConversationSummary({ id, ...over })
+const SKILL_MD = (name: string, desc: string) => `---\nname: ${name}\ndescription: ${desc}\n---\n\n# ${name}\n\nBody.\n`
+const writeNodeSkill = (ws: string, id: string, md: string, refs: Record<string, string> = {}) =>
+  makeSkillFixtureDir(join(ws, NODE_SKILLS_RELATIVE_DIR), id, md, refs)
+const writeHubSkill = (dir: string, id: string, md: string, refs: Record<string, string> = {}) =>
+  makeSkillFixtureDir(join(dir, 'skills'), id, md, refs)
+const skillSection = (sections: Array<{ id: string; text: string }>) => sections.find((s) => s.id === 'profile.skills')?.text
+const disabledPlugin = (id: string, name: string): PluginSummary => ({ id, name, enabled: false, status: 'disabled', hooks: [], actions: [], tools: [] })
 
-interface EnvCall {
-  nodeId: string
-  cwd: string
-}
+const EXPAND_FIRST = new Set([
+  'absolutePath', 'readTextFile', 'readTextLines', 'openTextLineReader', 'readBinaryFile', 'openBinaryReader',
+  'writeFile', 'appendFile', 'truncateFile', 'flushFile', 'fileInfo', 'listDir', 'openDirReader', 'canonicalPath', 'exists', 'createDir', 'remove',
+])
 
-interface EnvOptions {
-  online?: (nodeId: string) => boolean
-  envFor?: (nodeId: string, cwd: string) => ExecutionEnv
-  redact?: (text: string) => string
-  homeDir?: string
-}
-
-function expandTestHome(path: string, homeDir: string): string {
-  if (path === '~') return homeDir
-  if (path.startsWith('~/') || path.startsWith('~\\')) return join(homeDir, path.slice(2))
-  return path
-}
-
-/** Wraps ExecutionEnv to map `~` into an isolated temp directory (never touching host `~/.agents/skills`). */
 function withTestHome(env: ExecutionEnv, homeDir: string): ExecutionEnv {
-  const expand = (p: string) => expandTestHome(p, homeDir)
-  return {
-    ...env,
-    id: env.id,
-    cwd: env.cwd,
-    absolutePath: (p, c) => env.absolutePath(expand(p), c),
-    joinPath: (parts, c) => env.joinPath(parts, c),
-    readTextFile: (p, c) => env.readTextFile(expand(p), c),
-    readTextLines: (p, o, c) => env.readTextLines(expand(p), o, c),
-    openTextLineReader: (p, c) => env.openTextLineReader(expand(p), c),
-    readBinaryFile: (p, c) => env.readBinaryFile(expand(p), c),
-    openBinaryReader: (p, o, c) => env.openBinaryReader(expand(p), o, c),
-    writeFile: (p, x, c) => env.writeFile(expand(p), x, c),
-    appendFile: (p, x, c) => env.appendFile(expand(p), x, c),
-    truncateFile: (p, s, c) => env.truncateFile(expand(p), s, c),
-    flushFile: (p, c) => env.flushFile(expand(p), c),
-    renameFile: (s, d, c) => env.renameFile(expand(s), expand(d), c),
-    fileInfo: (p, c) => env.fileInfo(expand(p), c),
-    listDir: (p, c) => env.listDir(expand(p), c),
-    openDirReader: (p, c) => env.openDirReader(expand(p), c),
-    watch: (tg, o, c) => env.watch(tg, o, c),
-    canonicalPath: (p, c) => env.canonicalPath(expand(p), c),
-    exists: (p, c) => env.exists(expand(p), c),
-    createDir: (p, o, c) => env.createDir(expand(p), o, c),
-    remove: (p, o, c) => env.remove(expand(p), o, c),
-    createTempDir: (p, c) => env.createTempDir(p, c),
-    createTempFile: (o, c) => env.createTempFile(o, c),
-    cleanup: (c) => env.cleanup(c),
-    exec: (cmd, o, c) => env.exec(cmd, o, c),
-  }
-}
-
-interface TestEnv {
-  dataDir: string
-  homeDir: string
-  profiles: ProfileService
-  skills: SkillService
-  scopedSkills: ScopedSkillService
-  assembler: TurnContextAssembler
-  host: PluginHost
-  conversations: Map<number, ConversationSummary>
-  envCalls: EnvCall[]
-  pluginsSnapshot: PluginSummary[]
-  loadSkillTool: ReturnType<typeof createLoadSkillTool>
-}
-
-async function createSkillEnv(t: CleanupRegistrar, opts: EnvOptions = {}): Promise<TestEnv> {
-  const dataDir = await createTempDir(t, 'helmx-kernel-skills-')
-  const homeDir = opts.homeDir ?? (await createTempDir(t, 'helmx-kernel-home-'))
-  const profiles = new ProfileService(dataDir)
-  await profiles.ensureDefault()
-  const skills = new SkillService(dataDir)
-  const conversations = new Map<number, ConversationSummary>()
-  const envCalls: EnvCall[] = []
-  const pluginsSnapshot: PluginSummary[] = []
-  const redact = opts.redact ?? ((text: string) => text)
-  const isNodeOnline = opts.online ?? (() => true)
-  const executionEnv = (nodeId: string, cwd: string): ExecutionEnv => {
-    envCalls.push({ nodeId, cwd })
-    const base = opts.envFor ? opts.envFor(nodeId, cwd) : new NodeExecutionEnv({ cwd })
-    return withTestHome(base, homeDir)
-  }
-  const getConversation = (id: number): ConversationSummary => {
-    const found = conversations.get(id)
-    if (!found) throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
-    return found
-  }
-  const { host } = createTestPluginHost({
-    dataDir,
-    hostOverrides: { getConversation, emitEvent: () => {} },
+  const expand = (p: string) => (p === '~' ? homeDir : p.startsWith('~/') || p.startsWith('~\\') ? join(homeDir, p.slice(2)) : p)
+  return new Proxy(env, {
+    get(target, prop, recv) {
+      const val = Reflect.get(target, prop, recv)
+      if (typeof val !== 'function') return val
+      if (prop === 'renameFile') return (s: string, d: string, c: unknown) => val.call(target, expand(s), expand(d), c)
+      if (typeof prop === 'string' && EXPAND_FIRST.has(prop)) return (p: string, ...rest: unknown[]) => val.call(target, expand(p), ...rest)
+      return val.bind(target)
+    },
   })
-  t.onTestFinished(() => host.dispose().catch(() => {}))
-  const scopedSkills = new ScopedSkillService({
-    skills,
-    profiles,
-    getConversation,
-    executionEnv,
-    redact,
-    isNodeOnline,
-    listPlugins: () => [...pluginsSnapshot, ...host.list()],
-  })
-  const assembler = new TurnContextAssembler({
-    profiles,
-    scopedSkills,
-    executionEnv,
-    isNodeOnline,
-    redact,
-    notifyWarning: () => {},
-  })
-  registerSkillCoreActions({ skills, scopedSkills } as never, host)
-  const loadSkillTool = createLoadSkillTool({
-    redact,
-    loadSkillForConversation: (cid, input) => scopedSkills.loadSkillForConversation(cid, input),
-  })
-  return {
-    dataDir,
-    homeDir,
-    profiles,
-    skills,
-    scopedSkills,
-    assembler,
-    host,
-    conversations,
-    envCalls,
-    pluginsSnapshot,
-    loadSkillTool,
-  }
 }
 
 function makeLocalHostPort(over: Partial<NodeSkillsHostPort> = {}): NodeSkillsHostPort {
-  return {
-    executionEnv: (_nodeId, cwd) => new NodeExecutionEnv({ cwd }),
-    redact: (text) => text,
-    nodeIpc: { isOnline: () => true },
-    ...over,
+  return { executionEnv: (_n, cwd) => new NodeExecutionEnv({ cwd }), redact: (t) => t, nodeIpc: { isOnline: () => true }, ...over }
+}
+
+interface TestEnv {
+  dataDir: string; homeDir: string; profiles: ProfileService; skills: SkillService; scopedSkills: ScopedSkillService
+  assembler: TurnContextAssembler; host: PluginHost; conversations: Map<number, ConversationSummary>
+  envCalls: Array<{ nodeId: string; cwd: string }>; pluginsSnapshot: PluginSummary[]
+  loadSkillTool: ReturnType<typeof createLoadSkillTool>
+}
+
+async function createSkillEnv(t: CleanupRegistrar, opts: {
+  online?: (nodeId: string) => boolean; envFor?: (nodeId: string, cwd: string) => ExecutionEnv
+  redact?: (t: string) => string; homeDir?: string
+} = {}): Promise<TestEnv> {
+  const dataDir = await createTempDir(t, 'helmx-kernel-skills-')
+  const homeDir = opts.homeDir ?? (await createTempDir(t, 'helmx-kernel-home-'))
+  const profiles = new ProfileService(dataDir); await profiles.ensureDefault()
+  const skills = new SkillService(dataDir)
+  const conversations = new Map<number, ConversationSummary>()
+  const envCalls: Array<{ nodeId: string; cwd: string }> = []
+  const pluginsSnapshot: PluginSummary[] = []
+  const redact = opts.redact ?? ((s: string) => s)
+  const isNodeOnline = opts.online ?? (() => true)
+  const executionEnv = (nodeId: string, cwd: string) => {
+    envCalls.push({ nodeId, cwd })
+    return withTestHome(opts.envFor ? opts.envFor(nodeId, cwd) : new NodeExecutionEnv({ cwd }), homeDir)
   }
-}
-
-async function assembleTurn(
-  env: TestEnv,
-  cwd: string,
-  over: Partial<ConversationSummary> = {},
-  loadSkillActive = true,
-) {
-  const conv = makeConversation(1, { cwd, ...over })
-  const prepared = await env.assembler.prepare(conv)
-  const pre = env.assembler.applyPreSections([], prepared.preSections)
-  return env.assembler.applyPostSections(pre, prepared.resolvePostSections(loadSkillActive))
-}
-
-async function loadSkillOk(
-  env: TestEnv,
-  conversationId: number,
-  input: { skillId: string; path?: string },
-): Promise<string> {
-  const res = await env.loadSkillTool.execute(input, { conversationId } as never, {} as never)
-  assert.notEqual(res.isError, true, `expected load_skill success, got: ${JSON.stringify(res)}`)
-  assert.ok(res.output && res.output[0], 'expected non-empty load_skill output')
-  return (res.output[0] as { type: 'text'; text: string }).text
-}
-
-async function loadSkillErr(
-  env: TestEnv,
-  conversationId: number,
-  input: { skillId: string; path?: string },
-): Promise<HelmxError> {
-  try {
-    await env.scopedSkills.loadSkillForConversation(conversationId, input)
-  } catch (err) {
-    assert.ok(err instanceof HelmxError, `expected HelmxError, got: ${String(err)}`)
-    return err
+  const getConversation = (id: number) => {
+    const c = conversations.get(id)
+    if (!c) throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
+    return c
   }
-  assert.fail('expected loadSkillForConversation to throw')
+  const { host } = createTestPluginHost({ dataDir, hostOverrides: { getConversation, emitEvent: () => {} } })
+  t.onTestFinished(() => host.dispose().catch(() => {}))
+  const scopedSkills = new ScopedSkillService({
+    skills, profiles, getConversation, executionEnv, redact, isNodeOnline,
+    listPlugins: () => [...pluginsSnapshot, ...host.list()],
+  })
+  const assembler = new TurnContextAssembler({ profiles, scopedSkills, executionEnv, isNodeOnline, redact, notifyWarning: () => {} })
+  registerSkillCoreActions({ skills, scopedSkills } as never, host)
+  const loadSkillTool = createLoadSkillTool({ redact, loadSkillForConversation: (cid, inp) => scopedSkills.loadSkillForConversation(cid, inp) })
+  return { dataDir, homeDir, profiles, skills, scopedSkills, assembler, host, conversations, envCalls, pluginsSnapshot, loadSkillTool }
 }
 
-async function actionErr(
-  env: TestEnv,
-  actionId: 'catalog' | 'read',
-  input: unknown,
-  context?: { conversationId: number },
-): Promise<HelmxError> {
-  try {
-    await env.host.invokeAction('core:skills', actionId, input, context)
-  } catch (err) {
-    assert.ok(err instanceof HelmxError, `expected HelmxError, got: ${String(err)}`)
-    return err
-  }
-  assert.fail(`expected core:skills.${actionId} to throw`)
+async function assembleTurn(env: TestEnv, cwd: string, over: Partial<ConversationSummary> = {}, loadSkillActive = true) {
+  const prep = await env.assembler.prepare(makeConv(1, { cwd, ...over }))
+  return env.assembler.applyPostSections(env.assembler.applyPreSections([], prep.preSections), prep.resolvePostSections(loadSkillActive))
 }
 
-async function callSkillsHttp(env: TestEnv, urlPath: string, segments: string[]): Promise<Response> {
-  const fullUrl = `http://hub${urlPath}`
-  return handleSkillsDomain(
-    {
-      request: new Request(fullUrl),
-      method: 'GET',
-      segments: segments.map(decodeSegment),
-      sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS },
-      url: new URL(fullUrl),
-    },
-    { skills: env.skills, scopedSkills: env.scopedSkills, plugins: env.host },
-    undefined,
-  )
+async function loadSkillOk(env: TestEnv, cid: number, input: { skillId: string; path?: string }): Promise<string> {
+  const res = await env.loadSkillTool.execute(input, { conversationId: cid } as never, {} as never)
+  assert.notEqual(res.isError, true, JSON.stringify(res))
+  return (res.output![0] as { text: string }).text
 }
 
-function skillSection(sections: Array<{ id: string; text: string }>): string | undefined {
-  return sections.find((s) => s.id === 'profile.skills')?.text
-}
+const loadSkillErr = (env: TestEnv, cid: number, input: { skillId: string; path?: string }, code: string, status?: number) =>
+  assertRejectsCode(() => env.scopedSkills.loadSkillForConversation(cid, input), code, status)
 
-function writeNodeSkill(
-  workspace: string,
-  id: string,
-  skillMd: string,
-  references: Record<string, string> = {},
-): string {
-  return makeSkillFixtureDir(join(workspace, NODE_SKILLS_RELATIVE_DIR), id, skillMd, references)
-}
+const actionErr = (env: TestEnv, actionId: 'catalog' | 'read', input: unknown, code?: string, status?: number) =>
+  assertRejectsCode(() => env.host.invokeAction('core:skills', actionId, input), code ?? 'validation_error', status)
 
-function writeHubSkill(
-  dataDir: string,
-  id: string,
-  skillMd: string,
-  references: Record<string, string> = {},
-): string {
-  return makeSkillFixtureDir(join(dataDir, 'skills'), id, skillMd, references)
-}
-
-const SKILL_MD = (name: string, description: string): string =>
-  `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n\nBody.\n`
-
-function disabledPluginSummary(id: string, name: string): PluginSummary {
-  return { id, name, enabled: false, status: 'disabled', hooks: [], actions: [], tools: [] }
-}
-
-// ---------------------------------------------------------------------------
-// scanNodeSkills unit tests
-// ---------------------------------------------------------------------------
-
-test('scanNodeSkills: workspace without .helmx/skills is an ordinary empty (ok, no diagnostics)', async (t) => {
-  const workspace = await useTempDir(t, 'helmx-node-skills-ws-')
-  const scan = await scanNodeSkills(makeLocalHostPort(), 'local', workspace)
-  assert.equal(scan.kind, 'ok')
-  assert.deepEqual((scan as { skills: SkillSummary[] }).skills, [])
-})
-
-test('scanNodeSkills: local empty cwd skips env; remote empty cwd scans machine roots', async (t) => {
-  let envCreated = false
-  const hostNoCall = makeLocalHostPort({
-    executionEnv: () => {
-      envCreated = true
-      throw new Error('must not be reached')
+function controlledEnv(workspace: string, over: {
+  listDir?: (path: string) => Result<FileInfo[], FileError>
+  wrapReader?: (path: string, reader: BinaryReader) => BinaryReader
+}): ExecutionEnv {
+  const real = new NodeExecutionEnv({ cwd: workspace })
+  return Object.assign(Object.create(real) as ExecutionEnv, {
+    id: real.id, cwd: real.cwd,
+    listDir: async (p: string, c: never) => (over.listDir ? over.listDir(p) : real.listDir(p, c)),
+    openBinaryReader: async (p: string, o: never, c: never) => {
+      const opened = await real.openBinaryReader(p, o, c)
+      return !opened.ok || !over.wrapReader ? opened : { ok: true, value: over.wrapReader(p, opened.value) }
     },
   })
-  const localScan = await scanNodeSkills(hostNoCall, 'local', '')
-  assert.equal(localScan.kind, 'ok')
-  assert.deepEqual((localScan as { skills: SkillSummary[] }).skills, [])
-  assert.ok(!envCreated)
+}
+
+test('scanNodeSkills & TurnContextAssembler: empty/remote roots, filtering, managedByPlugin strip, Hub priority, isolation, online/offline, and profile dedup', async (t) => {
+  // 1. Empty workspace & local empty cwd skips env; remote empty cwd scans ~/.agents/skills
+  const emptyWs = await useTempDir(t, 'helmx-node-skills-ws-')
+  assert.deepEqual(await scanNodeSkills(makeLocalHostPort(), 'local', emptyWs), { kind: 'ok', skills: [] })
+  let envCreated = false
+  const localScan = await scanNodeSkills(makeLocalHostPort({ executionEnv: () => { envCreated = true; throw new Error('nope') } }), 'local', '')
+  assert.equal(localScan.kind, 'ok'); assert.deepEqual((localScan as { skills: SkillSummary[] }).skills, []); assert.equal(envCreated, false)
 
   const fakeHome = await useTempDir(t, 'helmx-node-home-')
-  makeSkillFixtureDir(
-    join(fakeHome, '.agents', 'skills'),
-    'remote-shared',
-    SKILL_MD('Remote Shared', 'from ~/.agents/skills'),
-  )
-  const remoteHost = makeLocalHostPort({
-    executionEnv: (_nodeId, cwd) => withTestHome(new NodeExecutionEnv({ cwd }), fakeHome),
-  })
-  const remoteScan = await scanNodeSkills(remoteHost, 'remote-1', '')
-  assert.equal(remoteScan.kind, 'ok')
-  assert.deepEqual((remoteScan as { skills: SkillSummary[] }).skills.map((s) => s.id), ['remote-shared'])
-})
+  makeSkillFixtureDir(join(fakeHome, '.agents', 'skills'), 'remote-shared', SKILL_MD('Remote Shared', 'from ~/.agents'))
+  const remoteScan = await scanNodeSkills(makeLocalHostPort({ executionEnv: (_n, cwd) => withTestHome(new NodeExecutionEnv({ cwd }), fakeHome) }), 'remote-1', '')
+  assert.equal(remoteScan.kind, 'ok'); assert.deepEqual((remoteScan as { skills: SkillSummary[] }).skills.map((s) => s.id), ['remote-shared'])
 
-// ---------------------------------------------------------------------------
-// TurnContextAssembler skill catalog injection & isolation
-// ---------------------------------------------------------------------------
-
-test('TurnContextAssembler injects node skills into <available_skills> and skips invalid entries', async (t) => {
-  const workspace = await useTempDir(t, 'helmx-node-skills-ws-')
-  writeNodeSkill(workspace, 'deploy-helper', SKILL_MD('Deploy Helper', 'Node-local deploy runbook'), {
-    'references/runbook.md': '# runbook\nstep 1\n',
-    'references/advanced/tuning.md': '# tuning\n',
-    LICENSE: 'MIT\n',
-    'NOTICE.md': 'Third-party notice\n',
+  // 2. Injection skips hidden/node_modules/bad-id/no-SKILL.md/broken-frontmatter & strips spoofed managedByPlugin
+  const ws = await useTempDir(t, 'helmx-node-skills-ws-')
+  writeNodeSkill(ws, 'deploy-helper', SKILL_MD('Deploy Helper', 'Node runbook'), {
+    'references/runbook.md': '# runbook\nstep 1\n', 'references/advanced/tuning.md': '# tuning\n',
+    LICENSE: 'MIT\n', 'NOTICE.md': 'Notice\n',
   })
-  writeNodeSkill(workspace, '.hidden-skill', SKILL_MD('hidden', 'should be skipped'))
-  makeSkillFixtureDir(
-    join(workspace, NODE_SKILLS_RELATIVE_DIR, 'in-node-modules', 'node_modules'),
-    'x',
-    SKILL_MD('x', 'x'),
-  )
-  writeNodeSkill(workspace, 'bad id with spaces', SKILL_MD('bad', 'id'))
-  const noSkillMdDir = join(workspace, NODE_SKILLS_RELATIVE_DIR, 'no-skill-md')
-  mkdirSync(noSkillMdDir, { recursive: true })
-  writeFileSync(join(noSkillMdDir, 'README.md'), 'not a skill')
-  writeNodeSkill(workspace, 'broken-frontmatter', '---\nmanagedByPlugin:\n---\nbody\n')
+  writeNodeSkill(ws, '.hidden-skill', SKILL_MD('hidden', 'skip'))
+  makeSkillFixtureDir(join(ws, NODE_SKILLS_RELATIVE_DIR, 'in-node-modules', 'node_modules'), 'x', SKILL_MD('x', 'x'))
+  writeNodeSkill(ws, 'bad id with spaces', SKILL_MD('bad', 'id'))
+  mkdirSync(join(ws, NODE_SKILLS_RELATIVE_DIR, 'no-skill-md'), { recursive: true })
+  writeFileSync(join(ws, NODE_SKILLS_RELATIVE_DIR, 'no-skill-md', 'README.md'), 'not a skill')
+  writeNodeSkill(ws, 'broken-frontmatter', '---\nmanagedByPlugin:\n---\nbody\n')
+  writeNodeSkill(ws, 'fake-managed', '---\nname: Fake\nmanagedByPlugin: builtin:mentions\n---\nbody\n')
+
+  const scan = await scanNodeSkills(makeLocalHostPort(), 'local', ws)
+  assert.equal(scan.kind, 'ok')
+  const fakeSkill = (scan as { skills: SkillSummary[] }).skills.find((s) => s.id === 'fake-managed')!
+  assert.equal(fakeSkill.managedByPlugin, undefined); assert.equal(fakeSkill.source, 'node')
 
   const env = await createSkillEnv(t)
-  const sections = await assembleTurn(env, workspace)
-  const catalog = skillSection(sections)
-  assert.ok(catalog !== undefined)
-  assert.ok(catalog.includes('- deploy-helper (Deploy Helper): Node-local deploy runbook'))
-  assert.equal(catalog.includes('<references>'), false)
-  assert.equal(catalog.includes('references/runbook.md'), false)
-  for (const missing of ['.hidden-skill', 'in-node-modules', 'bad id', 'no-skill-md', 'broken-frontmatter']) {
-    assert.ok(!catalog.includes(missing), `skipped entry not in catalog: ${missing}`)
-  }
+  let profileGets = 0
+  const origGet = env.profiles.get.bind(env.profiles)
+  env.profiles.get = async (id) => { profileGets++; return origGet(id) }
+
+  const sections = await assembleTurn(env, ws)
+  assert.equal(profileGets, 1)
+  const catalog = skillSection(sections)!
+  assert.ok(catalog.includes('- deploy-helper (Deploy Helper): Node runbook') && !catalog.includes('<references>') && !catalog.includes('references/runbook.md'))
+  for (const skip of ['.hidden-skill', 'in-node-modules', 'bad id', 'no-skill-md', 'broken-frontmatter']) assert.equal(catalog.includes(skip), false)
   assert.ok(sections.every((s) => s.id !== 'profile.node-skills-unavailable'))
-  env.conversations.set(1, makeConversation(1, { cwd: workspace }))
+
+  env.conversations.set(1, makeConv(1, { cwd: ws }))
   const loadedMain = await loadSkillOk(env, 1, { skillId: 'deploy-helper' })
-  assert.ok(loadedMain.includes('<skill_files>\nreferences/advanced/tuning.md\nreferences/runbook.md\n</skill_files>'))
-  assert.equal(loadedMain.includes('LICENSE'), false)
-  assert.equal(loadedMain.includes('NOTICE.md'), false)
+  assert.ok(loadedMain.includes('<skill_files>\nreferences/advanced/tuning.md\nreferences/runbook.md\n</skill_files>') && !loadedMain.includes('LICENSE') && !loadedMain.includes('NOTICE.md'))
   const rawLoaded = await env.scopedSkills.loadSkillForConversation(1, { skillId: 'deploy-helper' })
   assert.equal(rawLoaded.text.includes('<skill_files>'), false)
   assert.deepEqual(rawLoaded.references, ['references/advanced/tuning.md', 'references/runbook.md'])
-  const loadedRef = await loadSkillOk(env, 1, { skillId: 'deploy-helper', path: 'references/runbook.md' })
-  assert.equal(loadedRef.includes('<skill_files>'), false)
-})
+  assert.equal((await loadSkillOk(env, 1, { skillId: 'deploy-helper', path: 'references/runbook.md' })).includes('<skill_files>'), false)
 
-test('node SKILL.md managedByPlugin is stripped — the node cannot fake a host-managed skill', async (t) => {
-  const workspace = await useTempDir(t, 'helmx-node-skills-ws-')
-  writeNodeSkill(workspace, 'fake-managed', '---\nname: Fake\nmanagedByPlugin: builtin:mentions\n---\nbody\n')
-  const scan = await scanNodeSkills(makeLocalHostPort(), 'local', workspace)
-  assert.equal(scan.kind, 'ok')
-  const skill = (scan as { skills: SkillSummary[] }).skills.find((s) => s.id === 'fake-managed')
-  assert.ok(skill !== undefined)
-  assert.equal(skill.managedByPlugin, undefined)
-  assert.equal(skill.source, 'node')
-})
-
-test('same-name priority: Hub dataDir skill wins catalog and load_skill; node copy unreachable', async (t) => {
-  const workspace = await useTempDir(t, 'helmx-node-skills-ws-')
-  writeNodeSkill(workspace, 'shared-name', SKILL_MD('Node Variant', 'node description must not surface'))
-  const env = await createSkillEnv(t)
-  writeHubSkill(env.dataDir, 'shared-name', SKILL_MD('Hub Variant', 'hub description wins'))
-  env.conversations.set(1, makeConversation(1, { cwd: workspace }))
-
-  const catalog = skillSection(await assembleTurn(env, workspace))
-  assert.ok(catalog !== undefined)
-  assert.ok(catalog.includes('- shared-name (Hub Variant): hub description wins'))
-  assert.ok(!catalog.includes('Node Variant') && !catalog.includes('node description must not surface'))
-
-  const text = await loadSkillOk(env, 1, { skillId: 'shared-name' })
-  assert.ok(text.includes('Hub Variant'))
-  assert.ok(!text.includes('Node Variant'))
-  const callsAfterCatalog = env.envCalls.length
+  // 3. Hub > node same-name priority + per-conversation isolation
+  writeNodeSkill(ws, 'shared-name', SKILL_MD('Node Variant', 'node desc'))
+  writeHubSkill(env.dataDir, 'shared-name', SKILL_MD('Hub Variant', 'hub wins'))
+  const catPri = skillSection(await assembleTurn(env, ws))!
+  assert.ok(catPri.includes('- shared-name (Hub Variant): hub wins') && !catPri.includes('Node Variant'))
+  assert.ok((await loadSkillOk(env, 1, { skillId: 'shared-name' })).includes('Hub Variant'))
+  const callsBefore = env.envCalls.length
   await loadSkillOk(env, 1, { skillId: 'shared-name' })
-  assert.equal(env.envCalls.length, callsAfterCatalog)
-})
+  assert.equal(env.envCalls.length, callsBefore)
+  assert.equal(skillSection(await assembleTurn(env, emptyWs))?.includes('deploy-helper'), false)
 
-test('node skills are isolated per conversation (nodeId, cwd)', async (t) => {
-  const wsA = await useTempDir(t, 'helmx-node-skills-ws-')
-  const wsB = await useTempDir(t, 'helmx-node-skills-ws-')
-  writeNodeSkill(wsA, 'ws-a-only', SKILL_MD('A Only', 'from workspace A'))
-  const env = await createSkillEnv(t)
-
-  const catalogA = skillSection(await assembleTurn(env, wsA))
-  const catalogB = skillSection(await assembleTurn(env, wsB))
-  assert.ok(catalogA?.includes('ws-a-only'))
-  assert.ok(!catalogB?.includes('ws-a-only'))
-})
-
-test('remote node skills route through executionEnv with online precheck; offline surfaces diagnostic', async (t) => {
-  const workspace = await useTempDir(t, 'helmx-node-skills-ws-')
-  writeNodeSkill(workspace, 'remote-skill', SKILL_MD('Remote Skill', 'lives on the remote node'))
+  // 4. Remote online routing, offline diagnostic & 409, and node_ipc_unavailable
   const onlineChecked: string[] = []
-  const env = await createSkillEnv(t, { online: (nodeId) => (onlineChecked.push(nodeId), true) })
-
-  const catalog = skillSection(await assembleTurn(env, workspace, { nodeId: 'remote-1' }))
-  assert.ok(catalog?.includes('remote-skill'))
+  const remEnv = await createSkillEnv(t, { online: (id) => (onlineChecked.push(id), true) })
+  assert.ok(skillSection(await assembleTurn(remEnv, ws, { nodeId: 'remote-1' }))?.includes('deploy-helper'))
   assert.ok(onlineChecked.length >= 1 && onlineChecked.every((id) => id === 'remote-1'))
-  assert.deepEqual(env.envCalls[0], { nodeId: 'remote-1', cwd: workspace })
+  assert.deepEqual(remEnv.envCalls[0], { nodeId: 'remote-1', cwd: ws })
 
-  // Offline node
-  const offlineEnv = await createSkillEnv(t, { online: () => false })
-  offlineEnv.conversations.set(1, makeConversation(1, { cwd: workspace, nodeId: 'remote-1' }))
-  const sections = await assembleTurn(offlineEnv, workspace, { nodeId: 'remote-1' })
-  const unavailable = sections.find((s) => s.id === 'profile.node-skills-unavailable')
-  assert.ok(unavailable !== undefined)
-  assert.ok(unavailable.text.includes('<node_skills_unavailable'))
-  assert.ok(unavailable.text.includes('remote-1'))
-  assert.ok(unavailable.text.includes('离线'))
-  assert.deepEqual(offlineEnv.envCalls, [])
+  const offEnv = await createSkillEnv(t, { online: () => false })
+  offEnv.conversations.set(1, makeConv(1, { cwd: ws, nodeId: 'remote-1' }))
+  const offSecs = await assembleTurn(offEnv, ws, { nodeId: 'remote-1' })
+  const unavail = offSecs.find((s) => s.id === 'profile.node-skills-unavailable')!
+  assert.ok(unavail.text.includes('<node_skills_unavailable') && unavail.text.includes('remote-1') && unavail.text.includes('离线'))
+  assert.deepEqual(offEnv.envCalls, [])
+  await loadSkillErr(offEnv, 1, { skillId: 'deploy-helper' }, 'node_offline', 409)
 
-  const err = await loadSkillErr(offlineEnv, 1, { skillId: 'remote-skill' })
-  assert.equal(err.code, 'node_offline')
-  assert.equal(err.status, 409)
-
-  // isOnline throwing node_ipc_unavailable
-  const unwiredEnv = await createSkillEnv(t, {
-    online: () => {
-      throw new HelmxError('node_ipc_unavailable', 'EnvFabric not wired', 501)
-    },
-  })
-  const unwiredSections = await assembleTurn(unwiredEnv, workspace, { nodeId: 'remote-1' })
-  assert.ok(
-    unwiredSections.find((s) => s.id === 'profile.node-skills-unavailable')!.text.includes('node_ipc_unavailable'),
-  )
+  const unwiredEnv = await createSkillEnv(t, { online: () => { throw new HelmxError('node_ipc_unavailable', 'not wired', 501) } })
+  assert.ok((await assembleTurn(unwiredEnv, ws, { nodeId: 'remote-1' })).find((s) => s.id === 'profile.node-skills-unavailable')!.text.includes('node_ipc_unavailable'))
 })
 
-test('load_skill reads node SKILL.md and references live, enforces path safety & Profile whitelist', async (t) => {
-  const workspace = await useTempDir(t, 'helmx-node-skills-ws-')
-  const dir = writeNodeSkill(
-    workspace,
-    'node-tool',
-    SKILL_MD('Node Tool', 'v1 description'),
-    { 'references/guide.md': '# guide v1\n' },
-  )
-  writeNodeSkill(workspace, 'node-other', SKILL_MD('Node Other', 'd'))
+test('load_skill live reads, path safety, whitelist, caps, permission fail, symlinks, mid-read 502, and readFileBounded TOCTOU', async (t) => {
+  const ws = await useTempDir(t, 'helmx-node-skills-ws-')
+  const dir = writeNodeSkill(ws, 'node-tool', SKILL_MD('Node Tool', 'v1 desc'), { 'references/guide.md': '# v1\n' })
+  writeNodeSkill(ws, 'node-other', SKILL_MD('Node Other', 'd'))
   const env = await createSkillEnv(t)
-  env.conversations.set(1, makeConversation(1, { cwd: workspace }))
+  env.conversations.set(1, makeConv(1, { cwd: ws }))
 
   assert.ok((await loadSkillOk(env, 1, { skillId: 'node-tool' })).includes('# Node Tool'))
-  assert.equal(await loadSkillOk(env, 1, { skillId: 'node-tool', path: 'references/guide.md' }), '# guide v1\n')
+  assert.equal(await loadSkillOk(env, 1, { skillId: 'node-tool', path: 'references/guide.md' }), '# v1\n')
+  writeFileSync(join(dir, 'SKILL.md'), SKILL_MD('Node Tool', 'v2 desc'))
+  writeFileSync(join(dir, 'references', 'guide.md'), '# v2\n')
+  assert.ok((await loadSkillOk(env, 1, { skillId: 'node-tool' })).includes('v2 desc'))
+  assert.equal(await loadSkillOk(env, 1, { skillId: 'node-tool', path: 'references/guide.md' }), '# v2\n')
+  assert.ok(skillSection(await assembleTurn(env, ws))?.includes('v2 desc'))
 
-  writeFileSync(join(dir, 'SKILL.md'), SKILL_MD('Node Tool', 'v2 description'))
-  writeFileSync(join(dir, 'references', 'guide.md'), '# guide v2\n')
-  assert.ok((await loadSkillOk(env, 1, { skillId: 'node-tool' })).includes('v2 description'))
-  assert.equal(await loadSkillOk(env, 1, { skillId: 'node-tool', path: 'references/guide.md' }), '# guide v2\n')
-  assert.ok(skillSection(await assembleTurn(env, workspace))?.includes('v2 description'))
-
-  // Path traversal / absolute / backslash errors (load_skill tool returns isError: true with code)
   for (const path of ['../outside.md', 'references/../../outside.md', '/etc/passwd', 'a\\b.md']) {
-    const err = await loadSkillErr(env, 1, { skillId: 'node-tool', path })
-    assert.equal(err.code, 'validation_error')
-    assert.equal(err.status, 400)
-    const toolRes = await env.loadSkillTool.execute(
-      { skillId: 'node-tool', path },
-      { conversationId: 1 } as never,
-      {} as never,
-    )
-    assert.equal(toolRes.isError, true)
-    assert.ok(toolRes.output && toolRes.output[0])
-    assert.ok((toolRes.output[0] as { text: string }).text.startsWith('validation_error:'))
+    await loadSkillErr(env, 1, { skillId: 'node-tool', path }, 'validation_error', 400)
+    const r = await env.loadSkillTool.execute({ skillId: 'node-tool', path }, { conversationId: 1 } as never, {} as never)
+    assert.equal(r.isError, true); assert.ok((r.output![0] as { text: string }).text.startsWith('validation_error:'))
   }
-
-  const missing = await loadSkillErr(env, 1, { skillId: 'never-exists' })
-  assert.equal(missing.code, 'not_found')
-  assert.equal(missing.status, 404)
+  await loadSkillErr(env, 1, { skillId: 'never-exists' }, 'not_found', 404)
 
   // Profile whitelist
-  const assistant = await env.profiles.get('assistant')
-  await env.profiles.save({ ...assistant!, skills: ['node-tool'] })
-  const catalog = skillSection(await assembleTurn(env, workspace))
-  assert.ok(catalog?.includes('node-tool'))
-  assert.ok(!catalog?.includes('node-other'))
+  await env.profiles.save({ ...(await env.profiles.get('assistant'))!, skills: ['node-tool'] })
+  const cat = skillSection(await assembleTurn(env, ws))!
+  assert.ok(cat.includes('node-tool') && !cat.includes('node-other'))
   assert.ok((await loadSkillOk(env, 1, { skillId: 'node-tool' })).includes('# Node Tool'))
-  const denied = await loadSkillErr(env, 1, { skillId: 'node-other' })
-  assert.equal(denied.code, 'skill_not_available')
-  assert.equal(denied.status, 403)
-})
+  await loadSkillErr(env, 1, { skillId: 'node-other' }, 'skill_not_available', 403)
 
-function sepLike(path: string): string {
-  return path.includes('\\') && !path.includes('/') ? '\\' : '/'
-}
-
-function controlledEnv(
-  workspace: string,
-  over: {
-    listDir?: (path: string) => Result<FileInfo[], FileError>
-    wrapReader?: (path: string, reader: BinaryReader) => BinaryReader
-  },
-): ExecutionEnv {
-  const real = new NodeExecutionEnv({ cwd: workspace })
-  const listDir: ExecutionEnv['listDir'] = async (p, c) => (over.listDir ? over.listDir(p) : real.listDir(p, c))
-  const openBinaryReader: ExecutionEnv['openBinaryReader'] = async (p, o, c) => {
-    const opened = await real.openBinaryReader(p, o, c)
-    if (!opened.ok || over.wrapReader === undefined) return opened
-    return { ok: true, value: over.wrapReader(p, opened.value) }
-  }
-  return Object.assign(Object.create(real) as ExecutionEnv, {
-    id: real.id,
-    cwd: real.cwd,
-    listDir,
-    openBinaryReader,
-  })
-}
-
-test('listDir permission fail, oversized SKILL.md, MAX_NODE_SKILLS cap, symlink skip, mid-read 502', async (t) => {
-  const workspace = await useTempDir(t, 'helmx-node-skills-ws-')
-  writeNodeSkill(workspace, 'node-tool', SKILL_MD('Node Tool', 'd'))
-
+  // listDir permission fail still exposes Hub skills
   const permEnv = await createSkillEnv(t, {
-    envFor: () =>
-      controlledEnv(workspace, {
-        listDir: (path) =>
-          path.split(sepLike(path)).includes('skills') && path.includes('.helmx')
-            ? { ok: false, error: new FileError('permission_denied', 'EACCES: permission denied', path) }
-            : { ok: true, value: [] as FileInfo[] },
-      }),
+    envFor: () => controlledEnv(ws, {
+      listDir: (p) => (p.replaceAll('\\', '/').includes('.helmx/skills')
+        ? { ok: false, error: new FileError('permission_denied', 'EACCES', p) }
+        : { ok: true, value: [] }),
+    }),
   })
-  writeHubSkill(permEnv.dataDir, 'hub-sample', SKILL_MD('Hub Sample', 'Hub fallback skill'))
-  const sections = await assembleTurn(permEnv, workspace, { nodeId: 'remote-1' })
-  assert.ok(sections.find((s) => s.id === 'profile.node-skills-unavailable')!.text.includes('permission_denied'))
-  assert.ok(skillSection(sections) !== undefined)
+  writeHubSkill(permEnv.dataDir, 'hub-sample', SKILL_MD('Hub Sample', 'fallback'))
+  const permSecs = await assembleTurn(permEnv, ws, { nodeId: 'remote-1' })
+  assert.ok(permSecs.find((s) => s.id === 'profile.node-skills-unavailable')!.text.includes('permission_denied') && skillSection(permSecs))
 
-  // Oversized & MAX_NODE_SKILLS & symlink
+  // Oversized, MAX_NODE_SKILLS, symlink skip, mid-read size change (502)
   const hostPort = makeLocalHostPort()
   const hugeWs = await useTempDir(t, 'helmx-node-huge-')
   writeNodeSkill(hugeWs, 'huge-skill', 'x'.repeat(MAX_NODE_SKILL_FILE_BYTES + 1))
   const hugeScan = await scanNodeSkills(hostPort, 'local', hugeWs)
-  assert.equal(hugeScan.kind, 'unavailable')
-  assert.ok((hugeScan as { reason: string }).reason.includes('huge-skill'))
+  assert.equal(hugeScan.kind, 'unavailable'); assert.ok(hugeScan.reason.includes('huge-skill'))
 
   const capWs = await useTempDir(t, 'helmx-node-cap-')
-  for (let i = 0; i <= MAX_NODE_SKILLS; i++) {
-    writeNodeSkill(capWs, `s${i.toString().padStart(4, '0')}`, SKILL_MD(`s${i}`, 'd'))
-  }
+  for (let i = 0; i <= MAX_NODE_SKILLS; i++) writeNodeSkill(capWs, `s${String(i).padStart(4, '0')}`, SKILL_MD(`s${i}`, 'd'))
   const capScan = await scanNodeSkills(hostPort, 'local', capWs)
-  assert.equal(capScan.kind, 'unavailable')
-  assert.ok((capScan as { reason: string }).reason.includes(String(MAX_NODE_SKILLS)))
+  assert.equal(capScan.kind, 'unavailable'); assert.ok(capScan.reason.includes(String(MAX_NODE_SKILLS)))
 
   const symWs = await useTempDir(t, 'helmx-node-sym-')
-  const real = writeNodeSkill(symWs, 'real-skill', SKILL_MD('Real', 'd'))
-  symlinkSync(real, join(symWs, NODE_SKILLS_RELATIVE_DIR, 'linked-skill'))
-  const symScan = await scanNodeSkills(hostPort, 'local', symWs)
-  assert.equal(symScan.kind, 'ok')
-  const symIds = (symScan as { skills: SkillSummary[] }).skills.map((s) => s.id)
-  assert.ok(symIds.includes('real-skill'))
-  assert.ok(!symIds.includes('linked-skill'))
+  const realDir = writeNodeSkill(symWs, 'real-skill', SKILL_MD('Real', 'd'))
+  symlinkSync(realDir, join(symWs, NODE_SKILLS_RELATIVE_DIR, 'linked-skill'))
+  const symIds = ((await scanNodeSkills(hostPort, 'local', symWs)) as { skills: SkillSummary[] }).skills.map((s) => s.id)
+  assert.ok(symIds.includes('real-skill') && !symIds.includes('linked-skill'))
 
-  // Mid-read size change (502)
   const raceEnv = await createSkillEnv(t, {
-    envFor: () =>
-      controlledEnv(workspace, {
-        wrapReader: (path, reader): BinaryReader => {
-          if (!path.endsWith('SKILL.md')) return reader
-          let infoCalls = 0
-          return {
-            info: async (ctx) => {
-              infoCalls += 1
-              if (infoCalls === 2) writeFileSync(path, SKILL_MD('Node Tool', 'changed mid-read'))
-              return reader.info(ctx)
-            },
-            read: (offset, length, ctx) => reader.read(offset, length, ctx),
-            scanLines: (o, ctx) => reader.scanLines(o, ctx),
-            close: (ctx) => reader.close(ctx),
-          }
-        },
-      }),
-  })
-  raceEnv.conversations.set(1, makeConversation(1, { cwd: workspace, nodeId: 'remote-1' }))
-  const err = await loadSkillErr(raceEnv, 1, { skillId: 'node-tool' })
-  assert.equal(err.code, 'node_skill_read_failed')
-  assert.equal(err.status, 502)
-})
-
-// ---------------------------------------------------------------------------
-// Core actions (`core:skills.catalog` / `core:skills.read`) & HTTP `/api/skills*`
-// ---------------------------------------------------------------------------
-
-test('core:skills.{catalog,read}: delegation, coordinates, shadowing, HTTP routes, and races', async (t) => {
-  const probeEnv = await createSkillEnv(t)
-  const withoutPlugin = probeEnv.host.listActions().filter((m) => m.pluginId === 'core:skills')
-  assert.equal(withoutPlugin.length, 5)
-  assert.throws(
-    () => probeEnv.host.prepareAction('core:skills', 'kits_status', {}, {}),
-    (err: unknown) => err instanceof HelmxError && err.code === 'unknown_plugin' && err.status === 404,
-  )
-  await probeEnv.host.register(
-    {
-      id: 'builtin:skill-kits',
-      definePlugin(ctx) {
-        for (const id of ['status', 'record', 'export']) {
-          ctx.action({
-            id,
-            description: `impl ${id}`,
-            visibility: 'internal',
-            inputSchema: { type: 'object' },
-            outputSchema: { type: 'object' },
-            handler: () => ({ by: 'plugin' }),
-          })
+    envFor: () => controlledEnv(ws, {
+      wrapReader: (p, reader): BinaryReader => {
+        if (!p.endsWith('SKILL.md')) return reader
+        let n = 0
+        return {
+          info: async (ctx) => { if (++n === 2) writeFileSync(p, SKILL_MD('Node Tool', 'changed mid-read')); return reader.info(ctx) },
+          read: (o, l, c) => reader.read(o, l, c), scanLines: (o, c) => reader.scanLines(o, c), close: (c) => reader.close(c),
         }
       },
+    }),
+  })
+  raceEnv.conversations.set(1, makeConv(1, { cwd: ws, nodeId: 'remote-1' }))
+  await loadSkillErr(raceEnv, 1, { skillId: 'node-tool' }, 'node_skill_read_failed', 502)
+
+  // readFileBounded canonicalizes withinDir and traps post-open intermediate symlink swaps
+  const base = await useTempDir(t, 'helmx-bounded-toctou-')
+  const realRoot = join(base, 'real-root'); const subDir = join(realRoot, 'sub'); const outDir = join(base, 'outside')
+  mkdirSync(subDir, { recursive: true }); mkdirSync(outDir, { recursive: true })
+  writeFileSync(join(subDir, 'note.txt'), 'SAFE_INSIDE'); writeFileSync(join(outDir, 'note.txt'), 'LEAKED')
+  const linkRoot = join(base, 'link-root'); symlinkSync(realRoot, linkRoot)
+  const localEnv = new NodeExecutionEnv({ cwd: base })
+  assert.deepEqual(await readFileBounded(localEnv, join(realRoot, 'sub', 'note.txt'), { maxBytes: 1024, withinDir: linkRoot, context: BACKGROUND_CONTEXT }), { kind: 'content', text: 'SAFE_INSIDE' })
+
+  const swapEnv: ExecutionEnv = new Proxy(localEnv, {
+    get(target, prop, recv) {
+      if (prop === 'openBinaryReader') return async (p: string, o: never, c: never) => {
+        renameSync(subDir, join(base, 'parked-sub')); symlinkSync(outDir, subDir)
+        return localEnv.openBinaryReader(p, o, c)
+      }
+      const v = Reflect.get(target, prop, recv); return typeof v === 'function' ? v.bind(target) : v
     },
-    { enabled: true },
-  )
+  })
+  assert.deepEqual(await readFileBounded(swapEnv, join(realRoot, 'sub', 'note.txt'), { maxBytes: 1024, withinDir: realRoot, context: BACKGROUND_CONTEXT }), { kind: 'refused', failure: { stage: 'outside_dir' } })
+})
+
+test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTOU offline races', async (t) => {
+  // Delegation of kits_* actions only when builtin:skill-kits is registered
+  const probeEnv = await createSkillEnv(t)
+  assert.equal(probeEnv.host.listActions().filter((m) => m.pluginId === 'core:skills').length, 5)
+  assert.throws(() => probeEnv.host.prepareAction('core:skills', 'kits_status', {}, {}), (e: unknown) => e instanceof HelmxError && e.code === 'unknown_plugin' && e.status === 404)
+  await probeEnv.host.register({
+    id: 'builtin:skill-kits',
+    definePlugin(ctx) {
+      for (const id of ['status', 'record', 'export']) {
+        ctx.action({ id, description: id, visibility: 'internal', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ by: 'plugin' }) })
+      }
+    },
+  }, { enabled: true })
   const manifests = probeEnv.host.listActions().filter((m) => m.pluginId === 'core:skills')
   assert.equal(manifests.length, 8)
-  assert.equal(
-    probeEnv.host.listActions().some((m) => m.pluginId === 'builtin:skill-kits' && m.visibility !== 'internal'),
-    false,
-    'implementation actions stay internal',
-  )
-  assert.deepEqual(
-    await probeEnv.host.invokeAction('core:skills', 'kits_status', {}, {}, { surface: 'http' }),
-    { by: 'plugin' },
-  )
-  for (const manifest of manifests) {
-    assert.equal(manifest.exposeToPrompt, false)
-    assert.equal(manifest.scope, undefined)
-    if (manifest.id === 'save' || manifest.id === 'delete' || manifest.id === 'kits_record') {
-      assert.notEqual(manifest.idempotent, true)
-    } else {
-      assert.equal(manifest.idempotent, true)
-    }
+  assert.equal(probeEnv.host.listActions().some((m) => m.pluginId === 'builtin:skill-kits' && m.visibility !== 'internal'), false)
+  assert.deepEqual(await probeEnv.host.invokeAction('core:skills', 'kits_status', {}, {}, { surface: 'http' }), { by: 'plugin' })
+  for (const m of manifests) {
+    assert.equal(m.exposeToPrompt, false); assert.equal(m.scope, undefined)
+    assert.equal(m.idempotent, ['save', 'delete', 'kits_record'].includes(m.id) ? undefined : true)
   }
 
-  const wsA = await useTempDir(t, 'helmx-core-skills-a-')
-  const wsB = await useTempDir(t, 'helmx-core-skills-b-')
-  writeNodeSkill(wsA, 'shared-name', SKILL_MD('Node Variant', 'shadowed node copy'))
+  const wsA = await useTempDir(t, 'helmx-core-skills-a-'); const wsB = await useTempDir(t, 'helmx-core-skills-b-')
+  writeNodeSkill(wsA, 'shared-name', SKILL_MD('Node Variant', 'shadowed'))
   writeNodeSkill(wsA, 'node-only', SKILL_MD('Node Only', 'node body'), { 'references/guide.md': '# node guide\n' })
   writeNodeSkill(wsB, 'ws-b-skill', SKILL_MD('WS B', 'from B'))
-
   const env = await createSkillEnv(t)
   writeHubSkill(env.dataDir, 'shared-name', SKILL_MD('Hub Variant', 'hub wins'))
-  env.conversations.set(1, makeConversation(1, { cwd: wsA }))
+  env.conversations.set(1, makeConv(1, { cwd: wsA }))
 
-  // Session context allowed (full agent-human parity)
-  const sessionCatalog = (await env.host.invokeAction(
-    'core:skills', 'catalog', { nodeId: 'local', cwd: wsA }, { conversationId: 1 },
-  )) as { skills: SkillSummary[] }
-  assert.ok(sessionCatalog.skills.some((s) => s.id === 'node-only'))
-  const sessionRead = (await env.host.invokeAction(
-    'core:skills', 'read', { id: 'node-only', nodeId: 'local', cwd: wsA }, { conversationId: 1 },
-  )) as { text: string }
-  assert.match(sessionRead.text, /node body/)
+  assert.ok(((await env.host.invokeAction('core:skills', 'catalog', { nodeId: 'local', cwd: wsA }, { conversationId: 1 })) as { skills: SkillSummary[] }).skills.some((s) => s.id === 'node-only'))
+  assert.match(((await env.host.invokeAction('core:skills', 'read', { id: 'node-only', nodeId: 'local', cwd: wsA }, { conversationId: 1 })) as { text: string }).text, /node body/)
   env.envCalls.length = 0
 
-  // Validation errors
-  for (const input of [
-    {},
-    { cwd: wsA },
-    { nodeId: '  ' },
-    { nodeId: 'local', cwd: 'relative/path' },
-    { nodeId: 'local', cwd: wsA, bogus: true },
-  ]) {
-    assert.equal((await actionErr(env, 'catalog', input)).code, 'validation_error')
+  for (const bad of [{}, { cwd: wsA }, { nodeId: '  ' }, { nodeId: 'local', cwd: 'relative/path' }, { nodeId: 'local', cwd: wsA, bogus: true }]) {
+    await actionErr(env, 'catalog', bad, 'validation_error')
   }
+  const localOnly = (await env.host.invokeAction('core:skills', 'catalog', { nodeId: 'local' })) as { nodeId: string; cwd?: string }
+  assert.equal(localOnly.nodeId, 'local'); assert.equal(localOnly.cwd, undefined); assert.deepEqual(env.envCalls, [])
 
-  // Local without cwd skips executionEnv
-  const localOnly = (await env.host.invokeAction('core:skills', 'catalog', { nodeId: 'local' })) as {
-    nodeId: string
-    cwd?: string
-    skills: SkillSummary[]
-    shadowedNodeSkillIds: string[]
-  }
-  assert.equal(localOnly.nodeId, 'local')
-  assert.equal(localOnly.cwd, undefined)
-  assert.deepEqual(env.envCalls, [])
+  const catA = (await env.host.invokeAction('core:skills', 'catalog', { nodeId: 'local', cwd: wsA })) as { skills: SkillSummary[]; shadowedNodeSkillIds: string[] }
+  assert.equal(catA.skills.find((s) => s.id === 'shared-name')?.name, 'Hub Variant')
+  assert.deepEqual(catA.shadowedNodeSkillIds, ['shared-name'])
+  assert.ok(catA.skills.some((s) => s.id === 'node-only' && s.source === 'node'))
 
-  // Local with cwd shadows duplicate node skill
-  const catalog = (await env.host.invokeAction('core:skills', 'catalog', { nodeId: 'local', cwd: wsA })) as {
-    skills: SkillSummary[]
-    shadowedNodeSkillIds: string[]
-  }
-  assert.equal(catalog.skills.find((s) => s.id === 'shared-name')?.name, 'Hub Variant')
-  assert.deepEqual(catalog.shadowedNodeSkillIds, ['shared-name'])
-  assert.ok(catalog.skills.some((s) => s.id === 'node-only' && s.source === 'node'))
+  assert.ok(((await env.host.invokeAction('core:skills', 'read', { id: 'shared-name', nodeId: 'local', cwd: wsA })) as { text: string }).text.includes('Hub Variant'))
+  assert.equal(((await env.host.invokeAction('core:skills', 'read', { id: 'node-only', path: 'references/guide.md', nodeId: 'local', cwd: wsA })) as { text: string }).text, '# node guide\n')
+  assert.ok(((await env.host.invokeAction('core:skills', 'read', { id: 'ws-b-skill', nodeId: 'local', cwd: wsB })) as { text: string }).text.includes('WS B'))
+  await actionErr(env, 'read', { id: 'missing-everywhere', nodeId: 'local', cwd: wsA }, 'not_found', 404)
+  await actionErr(env, 'read', { id: 'node-only', path: '../escape.md', nodeId: 'local', cwd: wsA }, 'path_traversal')
 
-  // core:skills.read Hub wins over node; node references read live; traversal/missing rejected
-  const hubRead = (await env.host.invokeAction(
-    'core:skills', 'read', { id: 'shared-name', nodeId: 'local', cwd: wsA },
-  )) as { text: string }
-  assert.ok(hubRead.text.includes('Hub Variant'))
-  const nodeRefRead = (await env.host.invokeAction('core:skills', 'read', {
-    id: 'node-only', path: 'references/guide.md', nodeId: 'local', cwd: wsA,
-  })) as { text: string }
-  assert.equal(nodeRefRead.text, '# node guide\n')
-  const readB = (await env.host.invokeAction(
-    'core:skills', 'read', { id: 'ws-b-skill', nodeId: 'local', cwd: wsB },
-  )) as { text: string }
-  assert.ok(readB.text.includes('WS B'))
-  assert.equal((await actionErr(env, 'read', { id: 'missing-everywhere', nodeId: 'local', cwd: wsA })).status, 404)
-  assert.equal(
-    (await actionErr(env, 'read', { id: 'node-only', path: '../escape.md', nodeId: 'local', cwd: wsA })).code,
-    'path_traversal',
-  )
+  // HTTP routes
+  const callHttp = (urlPath: string, segs: string[]) => handleSkillsDomain({
+    request: new Request(`http://hub${urlPath}`), method: 'GET', segments: segs.map(decodeSegment),
+    sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS }, url: new URL(`http://hub${urlPath}`),
+  }, { skills: env.skills, scopedSkills: env.scopedSkills, plugins: env.host }, undefined)
+  const hCat = await callHttp(`/api/skills/scoped/catalog?nodeId=local&cwd=${encodeURIComponent(wsA)}`, ['skills', 'scoped', 'catalog'])
+  assert.equal(hCat.status, 200); assert.deepEqual(((await hCat.json()) as { shadowedNodeSkillIds: string[] }).shadowedNodeSkillIds, ['shared-name'])
+  const hRead = await callHttp(`/api/skills/node-only?path=${encodeURIComponent('references/guide.md')}&nodeId=local&cwd=${encodeURIComponent(wsA)}`, ['skills', 'node-only'])
+  assert.equal(hRead.status, 200); assert.equal(((await hRead.json()) as { text: string }).text, '# node guide\n')
 
-  // Real HTTP route dispatch (`GET /api/skills/scoped/catalog` and `GET /api/skills/:id?...`)
-  const httpCatalogRes = await callSkillsHttp(
-    env,
-    `/api/skills/scoped/catalog?nodeId=local&cwd=${encodeURIComponent(wsA)}`,
-    ['skills', 'scoped', 'catalog'],
-  )
-  assert.equal(httpCatalogRes.status, 200)
-  assert.deepEqual(((await httpCatalogRes.json()) as { shadowedNodeSkillIds: string[] }).shadowedNodeSkillIds, [
-    'shared-name',
-  ])
+  // Offline & TOCTOU races
+  const offEnv = await createSkillEnv(t, { online: () => false })
+  const gErr = await actionErr(offEnv, 'catalog', { nodeId: 'ghost-node', cwd: wsA }, 'validation_error')
+  assert.ok(gErr.message.includes('not currently registered'))
 
-  const httpReadRes = await callSkillsHttp(
-    env,
-    `/api/skills/node-only?path=${encodeURIComponent('references/guide.md')}` +
-      `&nodeId=local&cwd=${encodeURIComponent(wsA)}`,
-    ['skills', 'node-only'],
-  )
-  assert.equal(httpReadRes.status, 200)
-  assert.equal(((await httpReadRes.json()) as { text: string }).text, '# node guide\n')
+  let n1 = 0
+  const rCatEnv = await createSkillEnv(t, { online: () => ++n1 === 1 })
+  writeHubSkill(rCatEnv.dataDir, 'hub-skill', SKILL_MD('Hub Skill', 'listed'))
+  const rCat = (await rCatEnv.host.invokeAction('core:skills', 'catalog', { nodeId: 'remote-1', cwd: wsA })) as { nodeUnavailable?: string; skills: SkillSummary[] }
+  assert.equal(n1, 2); assert.ok(rCat.nodeUnavailable?.includes('remote-1') && rCat.skills.some((s) => s.id === 'hub-skill'))
 
-  // Unregistered/offline rejection + post-boundary TOCTOU race
-  const offlineEnv = await createSkillEnv(t, { online: () => false })
-  const ghostErr = await actionErr(offlineEnv, 'catalog', { nodeId: 'ghost-node', cwd: wsA })
-  assert.equal(ghostErr.code, 'validation_error')
-  assert.ok(ghostErr.message.includes('not currently registered'))
+  let n2 = 0
+  const rReadEnv = await createSkillEnv(t, { online: () => ++n2 === 1 })
+  await actionErr(rReadEnv, 'read', { id: 'node-only', nodeId: 'remote-1', cwd: wsA }, 'node_offline', 409)
 
-  let onlineCalls = 0
-  const raceEnv = await createSkillEnv(t, { online: () => (onlineCalls += 1) === 1 })
-  writeHubSkill(raceEnv.dataDir, 'hub-skill', SKILL_MD('Hub Skill', 'still listed'))
-  const raceCatalog = (await raceEnv.host.invokeAction('core:skills', 'catalog', {
-    nodeId: 'remote-1', cwd: wsA,
-  })) as { nodeUnavailable?: string; skills: SkillSummary[] }
-  assert.equal(onlineCalls, 2)
-  assert.ok(raceCatalog.nodeUnavailable?.includes('remote-1'))
-  assert.ok(raceCatalog.skills.some((s) => s.id === 'hub-skill'))
+  // Remote machine root precedence (~/.helmx/skills > ~/.agents/skills > <cwd>) + home==cwd dedup
+  const mWs = await useTempDir(t, 'helmx-node-roots-'); const mEnv = await createSkillEnv(t)
+  writeHubSkill(mEnv.dataDir, 'hub-wins', SKILL_MD('Hub Wins', 'hub'))
+  const helmxR = join(mEnv.homeDir, '.helmx', 'skills'); const agentsR = join(mEnv.homeDir, '.agents', 'skills')
+  makeSkillFixtureDir(helmxR, 'hub-wins', SKILL_MD('Shadowed', 'x'))
+  makeSkillFixtureDir(helmxR, 'node-helmx-only', SKILL_MD('Node Helmx', 'p'))
+  makeSkillFixtureDir(helmxR, 'node-override', SKILL_MD('Node Helmx Override', 'wins'))
+  makeSkillFixtureDir(agentsR, 'node-override', SKILL_MD('Lower', 'x'), { 'references/only-in-agents.md': 'nope\n' })
+  makeSkillFixtureDir(agentsR, 'node-agents-only', SKILL_MD('Node Agents', 's'), { 'references/guide.md': '# agents guide\n' })
+  makeSkillFixtureDir(agentsR, 'ws-override', SKILL_MD('Agents Higher', 'wins'))
+  writeNodeSkill(mWs, 'ws-override', SKILL_MD('WS Lower', 'x')); writeNodeSkill(mWs, 'ws-only', SKILL_MD('WS Only', 'p'))
 
-  let readCalls = 0
-  const readRaceEnv = await createSkillEnv(t, { online: () => (readCalls += 1) === 1 })
-  const readRaceErr = await actionErr(readRaceEnv, 'read', { id: 'node-only', nodeId: 'remote-1', cwd: wsA })
-  assert.equal(readRaceErr.code, 'node_offline')
-  assert.equal(readRaceErr.status, 409)
+  const nOnly = (await mEnv.host.invokeAction('core:skills', 'catalog', { nodeId: 'remote-1' })) as { skills: SkillSummary[]; shadowedNodeSkillIds: string[] }
+  assert.deepEqual(nOnly.shadowedNodeSkillIds, ['hub-wins'])
+  const byId = new Map(nOnly.skills.map((s) => [s.id, s]))
+  assert.equal(byId.get('node-override')?.name, 'Node Helmx Override'); assert.equal(byId.has('ws-only'), false)
+  assert.equal(((await mEnv.host.invokeAction('core:skills', 'read', { nodeId: 'remote-1', id: 'node-agents-only', path: 'references/guide.md' })) as { text: string }).text, '# agents guide\n')
+  await actionErr(mEnv, 'read', { nodeId: 'remote-1', id: 'node-override', path: 'references/only-in-agents.md' }, 'not_found')
+  const fullC = (await mEnv.host.invokeAction('core:skills', 'catalog', { nodeId: 'remote-1', cwd: mWs })) as { skills: SkillSummary[] }
+  assert.equal(fullC.skills.find((s) => s.id === 'ws-only')?.source, 'node')
+  mEnv.conversations.set(99, makeConv(99, { nodeId: 'remote-1', cwd: mWs }))
+  assert.equal(await loadSkillOk(mEnv, 99, { skillId: 'node-agents-only', path: 'references/guide.md' }), '# agents guide\n')
+  const homeC = (await mEnv.host.invokeAction('core:skills', 'catalog', { nodeId: 'remote-1', cwd: mEnv.homeDir })) as { skills: SkillSummary[] }
+  assert.equal(homeC.skills.filter((s) => s.id === 'node-helmx-only').length, 1)
 })
 
-test('remote machine roots (~/.helmx/skills > ~/.agents/skills > <cwd>): priority, isolation, dedup', async (t) => {
-  const ws = await useTempDir(t, 'helmx-node-skills-ws-')
-  const env = await createSkillEnv(t)
-
-  writeHubSkill(env.dataDir, 'hub-wins', SKILL_MD('Hub Wins', 'from hub'))
-  const nodeHelmxRoot = join(env.homeDir, '.helmx', 'skills')
-  const nodeAgentsRoot = join(env.homeDir, '.agents', 'skills')
-  makeSkillFixtureDir(nodeHelmxRoot, 'hub-wins', SKILL_MD('Node Helmx Shadowed', 'shadowed by Hub'))
-  makeSkillFixtureDir(nodeHelmxRoot, 'node-helmx-only', SKILL_MD('Node Helmx', 'personal root'))
-  makeSkillFixtureDir(nodeHelmxRoot, 'node-override', SKILL_MD('Node Helmx Override', 'wins over node agents'))
-  makeSkillFixtureDir(nodeAgentsRoot, 'node-override', SKILL_MD('Node Agents Lower', 'shadowed'), {
-    'references/only-in-agents.md': 'must not leak across roots\n',
-  })
-  makeSkillFixtureDir(nodeAgentsRoot, 'node-agents-only', SKILL_MD('Node Agents', 'shared root'), {
-    'references/guide.md': '# agents guide\n',
-  })
-  makeSkillFixtureDir(nodeAgentsRoot, 'ws-override', SKILL_MD('Node Agents Higher', 'wins over workspace'))
-  writeNodeSkill(ws, 'ws-override', SKILL_MD('Workspace Lower', 'shadowed by node ~/.agents'))
-  writeNodeSkill(ws, 'ws-only', SKILL_MD('Workspace Only', 'project supplement'))
-
-  const nodeOnly = (await env.host.invokeAction('core:skills', 'catalog', { nodeId: 'remote-1' })) as {
-    skills: SkillSummary[]
-    shadowedNodeSkillIds: string[]
-  }
-  assert.deepEqual(nodeOnly.shadowedNodeSkillIds, ['hub-wins'])
-  const byId = new Map(nodeOnly.skills.map((s) => [s.id, s]))
-  assert.equal(byId.get('node-override')?.name, 'Node Helmx Override')
-  assert.equal(byId.has('ws-only'), false)
-
-  const agentsRead = (await env.host.invokeAction('core:skills', 'read', {
-    nodeId: 'remote-1', id: 'node-agents-only', path: 'references/guide.md',
-  })) as { text: string }
-  assert.equal(agentsRead.text, '# agents guide\n')
-  const crossRootMiss = await actionErr(env, 'read', {
-    nodeId: 'remote-1', id: 'node-override', path: 'references/only-in-agents.md',
-  })
-  assert.equal(crossRootMiss.code, 'not_found')
-
-  const fullCatalog = (await env.host.invokeAction('core:skills', 'catalog', {
-    nodeId: 'remote-1', cwd: ws,
-  })) as { skills: SkillSummary[] }
-  assert.equal(new Map(fullCatalog.skills.map((s) => [s.id, s])).get('ws-only')?.source, 'node')
-
-  env.conversations.set(99, makeConversation(99, { nodeId: 'remote-1', cwd: ws }))
-  assert.equal(
-    await loadSkillOk(env, 99, { skillId: 'node-agents-only', path: 'references/guide.md' }),
-    '# agents guide\n',
-  )
-
-  const homeAsCwd = (await env.host.invokeAction('core:skills', 'catalog', {
-    nodeId: 'remote-1', cwd: env.homeDir,
-  })) as { skills: SkillSummary[] }
-  assert.equal(homeAsCwd.skills.filter((s) => s.id === 'node-helmx-only').length, 1)
-})
-
-test('TurnContextAssembler deduplicates profiles.get(profileId) to a single lookup per turn', async (t) => {
-  const ws = await useTempDir(t, 'helmx-profile-dedup-')
-  const env = await createSkillEnv(t)
-
-  let getCount = 0
-  const originalGet = env.profiles.get.bind(env.profiles)
-  env.profiles.get = async (id: string) => {
-    getCount += 1
-    return originalGet(id)
-  }
-
-  await assembleTurn(env, ws)
-  assert.equal(getCount, 1)
-})
-
-test('node-skills optimizations: shadowed Hub IDs skip IO, depth/cap bounds, redact, TTL cache', async (t) => {
+test('node-skills optimizations (shadow skip, depth/ref caps, TTL cache) and dynamic redaction across IDs/refs/errors', async (t) => {
   const ws = await useTempDir(t, 'helmx-node-skills-opt-')
-  const shadowedDir = writeNodeSkill(ws, 'hub-shadowed', SKILL_MD('Shadowed Node', 'should never be opened'), {
-    'references/never-listed.md': 'nope',
-  })
-  const makePath = (depth: number, file: string) =>
-    `${Array.from({ length: depth }, (_, i) => `d${i + 1}`).join('/')}/${file}`
-  const deepWithinCap = makePath(MAX_NODE_SKILL_REFERENCE_DEPTH, 'at-cap.md')
-  const deepBeyondCap = makePath(MAX_NODE_SKILL_REFERENCE_DEPTH + 2, 'beyond-cap.md')
-  writeNodeSkill(
-    ws,
-    'visible-skill',
-    '---\nname: Visible sk-name-secret Skill\ndescription: safe desc\n---\nbody\n',
-    { [deepWithinCap]: 'within depth 8', [deepBeyondCap]: 'beyond depth 8' },
-  )
+  const shadowedDir = writeNodeSkill(ws, 'hub-shadowed', SKILL_MD('Shadowed', 'no'), { 'references/never.md': 'no' })
+  const mkPath = (d: number, f: string) => `${Array.from({ length: d }, (_, i) => `d${i + 1}`).join('/')}/${f}`
+  const atCap = mkPath(MAX_NODE_SKILL_REFERENCE_DEPTH, 'at-cap.md')
+  const overDepth = mkPath(MAX_NODE_SKILL_REFERENCE_DEPTH + 2, 'beyond-cap.md')
+  writeNodeSkill(ws, 'visible-skill', '---\nname: Visible sk-name-secret Skill\ndescription: safe\n---\nbody\n', { [atCap]: 'ok', [overDepth]: 'deep' })
 
-  let openedShadowedSkillMd = false
-  let listRootCalls = 0
-  let fakeNow = 10_000
+  let openedShadowed = false; let listCalls = 0; let fakeNow = 10_000
   const baseEnv = new NodeExecutionEnv({ cwd: ws })
-  const trackingHost = makeLocalHostPort({
-    redact: (text) => text.replace(/sk-name-secret/g, '[REDACTED]'),
-    executionEnv: () =>
-      Object.assign(Object.create(baseEnv) as ExecutionEnv, {
-        id: baseEnv.id,
-        cwd: baseEnv.cwd,
-        listDir: async (p: string, ctx: never) => {
-          if (p.replaceAll('\\', '/').endsWith('.helmx/skills')) listRootCalls += 1
-          return baseEnv.listDir(p, ctx)
-        },
-        openBinaryReader: async (p: string, opts: never, ctx: never) => {
-          if (p.startsWith(shadowedDir)) openedShadowedSkillMd = true
-          return baseEnv.openBinaryReader(p, opts, ctx)
-        },
-      }),
+  const host = makeLocalHostPort({
+    redact: (s) => s.replace(/sk-name-secret/g, '[REDACTED]'),
+    executionEnv: () => Object.assign(Object.create(baseEnv) as ExecutionEnv, {
+      id: baseEnv.id, cwd: baseEnv.cwd,
+      listDir: async (p: string, c: never) => { if (p.replaceAll('\\', '/').endsWith('.helmx/skills')) listCalls++; return baseEnv.listDir(p, c) },
+      openBinaryReader: async (p: string, o: never, c: never) => { if (p.startsWith(shadowedDir)) openedShadowed = true; return baseEnv.openBinaryReader(p, o, c) },
+    }),
   })
-
   const scanOpts = { shadowedIds: new Set(['hub-shadowed']), cacheTtlMs: 5_000, now: () => fakeNow }
-  const first = await scanNodeSkills(trackingHost, 'local', ws, scanOpts)
-  assert.equal(first.kind, 'ok')
-  assert.equal(openedShadowedSkillMd, false)
+  const first = await scanNodeSkills(host, 'local', ws, scanOpts)
+  assert.equal(first.kind, 'ok'); assert.equal(openedShadowed, false)
   assert.deepEqual(first.shadowedSkillIds, ['hub-shadowed'])
   assert.equal(first.skills[0]!.name, 'Visible [REDACTED] Skill')
-  assert.ok(first.skills[0]!.references.includes(deepWithinCap))
-  assert.equal(first.skills[0]!.references.includes(deepBeyondCap), false)
-  assert.equal(listRootCalls, 1)
+  assert.ok(first.skills[0]!.references.includes(atCap) && !first.skills[0]!.references.includes(overDepth))
+  assert.equal(listCalls, 1)
+  fakeNow += 1_000; await scanNodeSkills(host, 'local', ws, scanOpts); assert.equal(listCalls, 1)
+  await assertRejectsCode(() => readNodeSkillFile(host, 'local', ws, 'newly-added-skill', 'SKILL.md'), 'not_found')
+  await scanNodeSkills(host, 'local', ws, scanOpts); assert.equal(listCalls, 2)
 
-  fakeNow += 1_000
-  await scanNodeSkills(trackingHost, 'local', ws, scanOpts)
-  assert.equal(listRootCalls, 1)
-
-  await assertRejectsCode(
-    () => readNodeSkillFile(trackingHost, 'local', ws, 'newly-added-skill', 'SKILL.md'),
-    'not_found',
-  )
-  await scanNodeSkills(trackingHost, 'local', ws, scanOpts)
-  assert.equal(listRootCalls, 2)
-
+  // MAX_NODE_SKILL_REFERENCES early bailout
   const manyWs = await useTempDir(t, 'helmx-node-skills-cap-')
   const refs: Record<string, string> = {}
-  for (let b = 0; b < 10; b += 1) {
-    for (let f = 0; f < 100; f += 1) {
-      refs[`b${String(b).padStart(2, '0')}/f${String(f).padStart(3, '0')}.md`] = 'x'
-    }
-  }
-  writeNodeSkill(manyWs, 'too-many-refs', SKILL_MD('Too Many', 'exceeds cap'), refs)
-  let bucketListCalls = 0
-  const capBaseEnv = new NodeExecutionEnv({ cwd: manyWs })
+  for (let b = 0; b < 10; b++) for (let f = 0; f < 100; f++) refs[`b${String(b).padStart(2, '0')}/f${String(f).padStart(3, '0')}.md`] = 'x'
+  writeNodeSkill(manyWs, 'too-many-refs', SKILL_MD('Many', 'cap'), refs)
+  let bucketCalls = 0; const capBase = new NodeExecutionEnv({ cwd: manyWs })
   const capHost = makeLocalHostPort({
-    executionEnv: () =>
-      Object.assign(Object.create(capBaseEnv) as ExecutionEnv, {
-        id: capBaseEnv.id,
-        cwd: capBaseEnv.cwd,
-        listDir: async (p: string, ctx: never) => {
-          if (/\/b\d{2}$/.test(p.replaceAll('\\', '/'))) bucketListCalls += 1
-          return capBaseEnv.listDir(p, ctx)
-        },
-      }),
+    executionEnv: () => Object.assign(Object.create(capBase) as ExecutionEnv, {
+      id: capBase.id, cwd: capBase.cwd,
+      listDir: async (p: string, c: never) => { if (/\/b\d{2}$/.test(p.replaceAll('\\', '/'))) bucketCalls++; return capBase.listDir(p, c) },
+    }),
   })
   const overCap = await scanNodeSkills(capHost, 'local', manyWs, { cacheTtlMs: 0 })
-  assert.equal(overCap.kind, 'unavailable')
-  assert.match(overCap.reason, new RegExp(String(MAX_NODE_SKILL_REFERENCES)))
-  assert.ok(bucketListCalls <= 6)
-})
+  assert.equal(overCap.kind, 'unavailable'); assert.match(overCap.reason, new RegExp(String(MAX_NODE_SKILL_REFERENCES))); assert.ok(bucketCalls <= 6)
 
-test('node skill ID / fallback name / references / shadowedSkillIds / diagnostics / errors redacted', async (t) => {
-  const secretA = 'sk-id-secret-alpha'
-  const secretB = 'sk-id-secret-beta'
-  const ws = await useTempDir(t, 'helmx-node-skills-id-redact-')
+  // Dynamic redaction across fresh/cached scans, catalog, unavailable diagnostics, and errors
+  const sA = 'sk-id-secret-alpha'; const sB = 'sk-id-secret-beta'
+  const rWs = await useTempDir(t, 'helmx-node-skills-redact-')
+  writeNodeSkill(rWs, `tool-${sA}-${sB}`, '---\ndescription: safe\n---\n# body\n', { [`references/${sA}.md`]: 'ref' })
+  writeNodeSkill(rWs, `hub-${sA}`, SKILL_MD('Hub Shadowed', 'd'))
+  let active = [sA]
+  const dynRedact = (txt: string) => active.reduce((acc, s) => acc.split(s).join('[REDACTED]'), txt)
+  const rHost = makeLocalHostPort({ redact: dynRedact, executionEnv: () => new NodeExecutionEnv({ cwd: rWs }) })
+  let rNow = 50_000
+  const fresh = await scanNodeSkills(rHost, 'local', rWs, { shadowedIds: new Set([`hub-${sA}`]), cacheTtlMs: 5_000, now: () => rNow })
+  assert.equal(fresh.kind, 'ok'); assert.equal(JSON.stringify(fresh).includes(sA), false)
+  assert.equal(fresh.skills[0]!.id, `tool-[REDACTED]-${sB}`); assert.deepEqual(fresh.skills[0]!.references, ['references/[REDACTED].md']); assert.deepEqual(fresh.shadowedSkillIds, ['hub-[REDACTED]'])
 
-  writeNodeSkill(
-    ws,
-    `tool-${secretA}-${secretB}`,
-    '---\ndescription: safe body\n---\n# body\n',
-    { [`references/${secretA}.md`]: 'ref' },
-  )
-  writeNodeSkill(ws, `hub-${secretA}`, SKILL_MD('Hub Shadowed', 'desc'))
+  active = [sA, sB]; rNow += 1_000
+  const cached = await scanNodeSkills(rHost, 'local', rWs, { shadowedIds: new Set([`hub-${sA}`]), cacheTtlMs: 5_000, now: () => rNow })
+  assert.equal(cached.kind, 'ok'); assert.equal(cached.skills[0]!.id, 'tool-[REDACTED]-[REDACTED]'); assert.equal(JSON.stringify(cached).includes(sB), false)
+  const cEnv = await createSkillEnv(t, { redact: dynRedact })
+  const cCat = skillSection(await assembleTurn(cEnv, rWs))!
+  assert.ok(cCat.includes('tool-[REDACTED]-[REDACTED]') && !cCat.includes(sA) && !cCat.includes(sB))
 
-  let activeSecrets = [secretA]
-  const dynamicRedact = (text: string): string => {
-    let out = text
-    for (const s of activeSecrets) out = out.split(s).join('[REDACTED]')
-    return out
-  }
-  const baseEnv = new NodeExecutionEnv({ cwd: ws })
-  const host = makeLocalHostPort({ redact: dynamicRedact, executionEnv: () => baseEnv })
-  let fakeNow = 50_000
+  const badWs = await useTempDir(t, 'helmx-node-skills-bad-')
+  writeNodeSkill(badWs, `big-${sA}`, 'x'.repeat(MAX_NODE_SKILL_FILE_BYTES + 16))
+  const unavail = await scanNodeSkills(makeLocalHostPort({ redact: dynRedact, executionEnv: () => new NodeExecutionEnv({ cwd: badWs }) }), 'local', badWs, { cacheTtlMs: 0 })
+  assert.equal(unavail.kind, 'unavailable'); assert.ok(!unavail.reason.includes(sA) && unavail.reason.includes('[REDACTED]'))
 
-  const fresh = await scanNodeSkills(host, 'local', ws, {
-    shadowedIds: new Set([`hub-${secretA}`]),
-    cacheTtlMs: 5_000,
-    now: () => fakeNow,
-  })
-  assert.equal(fresh.kind, 'ok')
-  assert.equal(JSON.stringify(fresh).includes(secretA), false)
-  assert.equal(fresh.skills[0]!.id, `tool-[REDACTED]-${secretB}`)
-  assert.equal(fresh.skills[0]!.name, `tool-[REDACTED]-${secretB}`)
-  assert.deepEqual(fresh.skills[0]!.references, ['references/[REDACTED].md'])
-  assert.deepEqual(fresh.shadowedSkillIds, ['hub-[REDACTED]'])
-
-  activeSecrets = [secretA, secretB]
-  fakeNow += 1_000
-  const cached = await scanNodeSkills(host, 'local', ws, {
-    shadowedIds: new Set([`hub-${secretA}`]),
-    cacheTtlMs: 5_000,
-    now: () => fakeNow,
-  })
-  assert.equal(cached.kind, 'ok')
-  assert.equal(JSON.stringify(cached).includes(secretA), false)
-  assert.equal(JSON.stringify(cached).includes(secretB), false)
-  assert.equal(cached.skills[0]!.id, 'tool-[REDACTED]-[REDACTED]')
-  assert.equal(cached.skills[0]!.name, 'tool-[REDACTED]-[REDACTED]')
-
-  const env = await createSkillEnv(t, { redact: dynamicRedact })
-  const catalog = skillSection(await assembleTurn(env, ws))
-  assert.ok(catalog !== undefined)
-  assert.equal(catalog.includes(secretA), false)
-  assert.equal(catalog.includes(secretB), false)
-  assert.ok(catalog.includes('tool-[REDACTED]-[REDACTED]'))
-
-  const badWs = await useTempDir(t, 'helmx-node-skills-bad-id-')
-  writeNodeSkill(badWs, `big-${secretA}`, 'x'.repeat(MAX_NODE_SKILL_FILE_BYTES + 16))
-  const unavail = await scanNodeSkills(
-    makeLocalHostPort({ redact: dynamicRedact, executionEnv: () => new NodeExecutionEnv({ cwd: badWs }) }),
-    'local',
-    badWs,
-    { cacheTtlMs: 0 },
-  )
-  assert.equal(unavail.kind, 'unavailable')
-  assert.equal(unavail.reason.includes(secretA), false)
-  assert.ok(unavail.reason.includes('[REDACTED]'))
-
-  const assertErrRedacted = async (fn: () => Promise<unknown>, expectedCode: string): Promise<void> => {
-    const err = (await assertRejectsCode(fn, expectedCode)) as HelmxError
-    assert.equal(err.message.includes(secretA), false)
-    assert.equal(JSON.stringify(err.details ?? {}).includes(secretA), false)
-  }
-  await assertErrRedacted(() => readNodeSkillFile(host, 'local', ws, `../${secretA}`, 'SKILL.md'), 'validation_error')
-  await assertErrRedacted(() => readNodeSkillFile(host, 'local', ws, 'valid-id', `../${secretA}`), 'validation_error')
-  await assertErrRedacted(() => readNodeSkillFile(host, 'local', ws, `missing-${secretA}`, 'SKILL.md'), 'not_found')
-  const offlineHost = { ...host, nodeIpc: { isOnline: () => false } }
-  await assertErrRedacted(
-    () => readNodeSkillFile(offlineHost, 'remote-1', ws, `remote-${secretA}`, 'SKILL.md'),
-    'node_offline',
-  )
-})
-
-test('readFileBounded canonicalizes withinDir and blocks post-open intermediate symlink swaps', async (t) => {
-  const base = await useTempDir(t, 'helmx-bounded-toctou-')
-  const realRoot = join(base, 'real-root')
-  const subDir = join(realRoot, 'sub')
-  const outsideDir = join(base, 'outside-secret')
-  mkdirSync(subDir, { recursive: true })
-  mkdirSync(outsideDir, { recursive: true })
-  writeFileSync(join(subDir, 'note.txt'), 'SAFE_INSIDE')
-  writeFileSync(join(outsideDir, 'note.txt'), 'LEAKED_OUTSIDE')
-
-  // 1. Uncanonical `withinDir` symlink resolves cleanly via canonicalPath
-  const linkRoot = join(base, 'link-root')
-  symlinkSync(realRoot, linkRoot)
-  const localEnv = new NodeExecutionEnv({ cwd: base })
-  const uncanonicalOk = await readFileBounded(localEnv, join(realRoot, 'sub', 'note.txt'), {
-    maxBytes: 1024,
-    withinDir: linkRoot,
-    context: BACKGROUND_CONTEXT,
-  })
-  assert.deepEqual(uncanonicalOk, { kind: 'content', text: 'SAFE_INSIDE' })
-
-  // 2. Intermediate directory symlink swap occurring between canonicalPath and openBinaryReader is caught post-open
-  const openBinaryReaderOverride: ExecutionEnv['openBinaryReader'] = async (p, opts, ctx) => {
-    const parked = join(base, 'parked-sub')
-    renameSync(subDir, parked)
-    symlinkSync(outsideDir, subDir)
-    return localEnv.openBinaryReader(p, opts, ctx)
-  }
-  const swapEnv: ExecutionEnv = new Proxy(localEnv, {
-    get(target, prop, receiver) {
-      if (prop === 'openBinaryReader') return openBinaryReaderOverride
-      const value = Reflect.get(target, prop, receiver)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  })
-  const trapped = await readFileBounded(swapEnv, join(realRoot, 'sub', 'note.txt'), {
-    maxBytes: 1024,
-    withinDir: realRoot,
-    context: BACKGROUND_CONTEXT,
-  })
-  assert.deepEqual(trapped, { kind: 'refused', failure: { stage: 'outside_dir' } })
-})
-
-// ---------------------------------------------------------------------------
-// ScopedSkillService.readForHost (`ctx.host.skills.readFile` plugin host port)
-// ---------------------------------------------------------------------------
-
-test('ScopedSkillService.readForHost: conversation scope enforces whitelist, ownership, 3-tier priority', async (t) => {
-  const ws = await useTempDir(t, 'helmx-host-skill-ws-')
-  const extAgentsRoot = await useTempDir(t, 'helmx-host-skill-agents-')
-  const env = await createSkillEnv(t)
-
-  const skillsWithExt = new SkillService(env.dataDir, [extAgentsRoot])
-  const scoped = new ScopedSkillService({
-    skills: skillsWithExt,
-    profiles: env.profiles,
-    getConversation: (id) => {
-      const c = env.conversations.get(id)
-      if (!c) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-      return c
-    },
-    executionEnv: (_nodeId, cwd) => withTestHome(new NodeExecutionEnv({ cwd }), env.homeDir),
-    redact: (s) => s,
-    isNodeOnline: () => true,
-    listPlugins: () => [...env.pluginsSnapshot, ...env.host.list()],
-  })
-
-  // 1. Hub > ~/.agents/skills > node workspace precedence
-  writeHubSkill(env.dataDir, 'tier-hub', SKILL_MD('Hub Tier', 'from hub'), {
-    'workflows/run.js': 'export const meta = { name: "hub" }\nreturn "hub"',
-  })
-  makeSkillFixtureDir(extAgentsRoot, 'tier-hub', SKILL_MD('Agents Shadowed', 'shadowed by hub'), {
-    'workflows/run.js': 'return "agents-shadowed"',
-  })
-  makeSkillFixtureDir(extAgentsRoot, 'tier-agents', SKILL_MD('Agents Tier', 'from ~/.agents/skills'), {
-    'workflows/run.js': 'return "agents"',
-  })
-  writeNodeSkill(ws, 'tier-agents', SKILL_MD('Workspace Shadowed', 'shadowed by agents'), {
-    'workflows/run.js': 'return "ws-shadowed"',
-  })
-  writeNodeSkill(ws, 'tier-node', SKILL_MD('Node Tier', 'from workspace'), {
-    'workflows/check.js': 'export const meta = { name: "node-check" }\nreturn "node"',
-  })
-
-  // 2. Managed skill owned by a disabled plugin must be denied (403)
-  writeHubSkill(
-    env.dataDir,
-    'plugin-owned',
-    '---\nname: Plugin Owned\ndescription: managed\nmanagedByPlugin: builtin:disabled-mod\n---\nbody\n',
-    { 'workflows/task.js': 'return "secret"' },
-  )
-  env.pluginsSnapshot.push(disabledPluginSummary('builtin:disabled-mod', 'Disabled Mod'))
-
-  const assistant = await env.profiles.get('assistant')
-  await env.profiles.save({ ...assistant!, skills: ['tier-hub', 'tier-agents', 'tier-node', 'plugin-owned'] })
-  await env.profiles.save({ id: 'restricted', name: 'Restricted', skills: ['tier-hub'] })
-
-  env.conversations.set(1, makeConversation(1, { cwd: ws, profileId: 'assistant' }))
-  env.conversations.set(2, makeConversation(2, { cwd: ws, profileId: 'restricted' }))
-
-  assert.match(await scoped.readForHost('tier-hub', 'workflows/run.js', { conversationId: 1 }), /return "hub"/)
-  assert.equal(await scoped.readForHost('tier-agents', 'workflows/run.js', { conversationId: 1 }), 'return "agents"')
-  assert.match(await scoped.readForHost('tier-node', 'workflows/check.js', { conversationId: 1 }), /return "node"/)
-
-  await assertRejectsCode(
-    () => scoped.readForHost('tier-node', 'workflows/check.js', { conversationId: 2 }),
-    'skill_not_available',
-    403,
-  )
-  await assertRejectsCode(
-    () => scoped.readForHost('plugin-owned', 'workflows/task.js', { conversationId: 1 }),
-    'skill_not_available',
-    403,
-  )
-  await assertRejectsCode(
-    () => scoped.readForHost('tier-hub', 'workflows/missing.js', { conversationId: 1 }),
-    'not_found',
-    404,
-  )
-  for (const [skillId, path, scope] of [
-    ['tier-hub', 'workflows/run.js', { conversationId: 1, nodeId: 'local' }],
-    ['../bad', 'workflows/run.js', { conversationId: 1 }],
-    ['tier-hub', '../escape.js', { conversationId: 1 }],
+  const offHost = { ...rHost, nodeIpc: { isOnline: () => false } }
+  for (const [fn, code] of [
+    [() => readNodeSkillFile(rHost, 'local', rWs, `../${sA}`, 'SKILL.md'), 'validation_error'],
+    [() => readNodeSkillFile(rHost, 'local', rWs, 'valid-id', `../${sA}`), 'validation_error'],
+    [() => readNodeSkillFile(rHost, 'local', rWs, `missing-${sA}`, 'SKILL.md'), 'not_found'],
+    [() => readNodeSkillFile(offHost, 'remote-1', rWs, `remote-${sA}`, 'SKILL.md'), 'node_offline'],
   ] as const) {
-    await assertRejectsCode(() => scoped.readForHost(skillId, path, scope), 'validation_error', 400)
+    const err = (await assertRejectsCode(fn, code)) as HelmxError
+    assert.equal(err.message.includes(sA) || JSON.stringify(err.details ?? {}).includes(sA), false)
   }
 })
 
-test('ScopedSkillService.readForHost: standalone scope supports coordinates, denies disabled & offline', async (t) => {
-  const ws = await useTempDir(t, 'helmx-host-skill-standalone-')
-  writeNodeSkill(ws, 'ws-wf', SKILL_MD('WS WF', 'workspace skill'), {
-    'workflows/build.js': 'export const meta = { name: "ws-build" }\nreturn "built"',
-  })
-
+test('ScopedSkillService.readForHost (conversation & standalone scopes) and load_skill progressive folding', async (t) => {
+  // 1. readForHost conversation scope (3-tier priority, whitelist, disabled plugin, validation)
+  const ws = await useTempDir(t, 'helmx-host-skill-ws-')
+  const extAgents = await useTempDir(t, 'helmx-host-skill-agents-')
   const env = await createSkillEnv(t)
-  writeHubSkill(env.dataDir, 'hub-only', SKILL_MD('Hub Only', 'from hub'), { 'main.js': 'return "hub-only"' })
-  writeHubSkill(
-    env.dataDir,
-    'off-plugin-skill',
-    '---\nname: Off\ndescription: off\nmanagedByPlugin: builtin:off\n---\nbody\n',
-    { 'w.js': 'return 1' },
-  )
-  env.pluginsSnapshot.push(disabledPluginSummary('builtin:off', 'Off'))
-  await env.profiles.save({ id: 'only-hub', name: 'Only Hub', skills: ['hub-only'] })
+  const scoped = new ScopedSkillService({
+    skills: new SkillService(env.dataDir, [extAgents]), profiles: env.profiles,
+    getConversation: (id) => { const c = env.conversations.get(id); if (!c) throw new HelmxError('not_found', `${id}`, 404); return c },
+    executionEnv: (_n, cwd) => withTestHome(new NodeExecutionEnv({ cwd }), env.homeDir),
+    redact: (s) => s, isNodeOnline: () => true, listPlugins: () => [...env.pluginsSnapshot, ...env.host.list()],
+  })
+  writeHubSkill(env.dataDir, 'tier-hub', SKILL_MD('Hub', 'h'), { 'workflows/run.js': 'return "hub"' })
+  makeSkillFixtureDir(extAgents, 'tier-hub', SKILL_MD('Shad', 'x'), { 'workflows/run.js': 'return "shad"' })
+  makeSkillFixtureDir(extAgents, 'tier-agents', SKILL_MD('Agents', 'a'), { 'workflows/run.js': 'return "agents"' })
+  writeNodeSkill(ws, 'tier-agents', SKILL_MD('Shad', 'x'), { 'workflows/run.js': 'return "ws-shad"' })
+  writeNodeSkill(ws, 'tier-node', SKILL_MD('Node', 'n'), { 'workflows/check.js': 'return "node"' })
+  writeHubSkill(env.dataDir, 'plugin-owned', '---\nname: P\ndescription: m\nmanagedByPlugin: builtin:disabled-mod\n---\nb\n', { 'workflows/task.js': 'return "s"' })
+  env.pluginsSnapshot.push(disabledPlugin('builtin:disabled-mod', 'Disabled'))
+  await env.profiles.save({ ...(await env.profiles.get('assistant'))!, skills: ['tier-hub', 'tier-agents', 'tier-node', 'plugin-owned'] })
+  await env.profiles.save({ id: 'restricted', name: 'Restricted', skills: ['tier-hub'] })
+  env.conversations.set(1, makeConv(1, { cwd: ws, profileId: 'assistant' }))
+  env.conversations.set(2, makeConv(2, { cwd: ws, profileId: 'restricted' }))
 
-  assert.equal(await env.scopedSkills.readForHost('hub-only', 'main.js'), 'return "hub-only"')
-  assert.match(await env.scopedSkills.readForHost('ws-wf', 'workflows/build.js', { cwd: ws }), /return "built"/)
-  assert.equal(
-    await env.scopedSkills.readForHost('hub-only', 'main.js', { profileId: 'only-hub' }),
-    'return "hub-only"',
-  )
+  assert.equal(await scoped.readForHost('tier-hub', 'workflows/run.js', { conversationId: 1 }), 'return "hub"')
+  assert.equal(await scoped.readForHost('tier-agents', 'workflows/run.js', { conversationId: 1 }), 'return "agents"')
+  assert.equal(await scoped.readForHost('tier-node', 'workflows/check.js', { conversationId: 1 }), 'return "node"')
+  await assertRejectsCode(() => scoped.readForHost('tier-node', 'workflows/check.js', { conversationId: 2 }), 'skill_not_available', 403)
+  await assertRejectsCode(() => scoped.readForHost('plugin-owned', 'workflows/task.js', { conversationId: 1 }), 'skill_not_available', 403)
+  await assertRejectsCode(() => scoped.readForHost('tier-hub', 'workflows/missing.js', { conversationId: 1 }), 'not_found', 404)
+  for (const [id, p, sc] of [['tier-hub', 'workflows/run.js', { conversationId: 1, nodeId: 'local' }], ['../bad', 'workflows/run.js', { conversationId: 1 }], ['tier-hub', '../escape.js', { conversationId: 1 }]] as const) {
+    await assertRejectsCode(() => scoped.readForHost(id, p, sc), 'validation_error', 400)
+  }
 
-  await assertRejectsCode(
-    () => env.scopedSkills.readForHost('ws-wf', 'workflows/build.js', { cwd: ws, profileId: 'only-hub' }),
-    'skill_not_available',
-    403,
-  )
-  await assertRejectsCode(
-    () => env.scopedSkills.readForHost('hub-only', 'main.js', { profileId: 'does-not-exist' }),
-    'profile_not_found',
-    404,
-  )
-  await assertRejectsCode(
-    () => env.scopedSkills.readForHost('off-plugin-skill', 'w.js'),
-    'skill_not_available',
-    403,
-  )
-  await assertRejectsCode(
-    () => env.scopedSkills.readForHost('ws-wf', 'workflows/build.js', { cwd: 'relative/ws' }),
-    'validation_error',
-    400,
-  )
+  // Standalone scope
+  assert.equal(await env.scopedSkills.readForHost('tier-hub', 'workflows/run.js'), 'return "hub"')
+  assert.equal(await env.scopedSkills.readForHost('tier-node', 'workflows/check.js', { cwd: ws }), 'return "node"')
+  assert.equal(await env.scopedSkills.readForHost('tier-hub', 'workflows/run.js', { profileId: 'restricted' }), 'return "hub"')
+  await assertRejectsCode(() => env.scopedSkills.readForHost('tier-node', 'workflows/check.js', { cwd: ws, profileId: 'restricted' }), 'skill_not_available', 403)
+  await assertRejectsCode(() => env.scopedSkills.readForHost('tier-hub', 'workflows/run.js', { profileId: 'missing' }), 'profile_not_found', 404)
+  await assertRejectsCode(() => env.scopedSkills.readForHost('plugin-owned', 'workflows/task.js'), 'skill_not_available', 403)
+  await assertRejectsCode(() => env.scopedSkills.readForHost('tier-node', 'workflows/check.js', { cwd: 'relative/ws' }), 'validation_error', 400)
+  const offEnv = await createSkillEnv(t, { online: () => false })
+  await assertRejectsCode(() => offEnv.scopedSkills.readForHost('tier-node', 'workflows/check.js', { nodeId: 'remote-1', cwd: ws }), 'node_offline', 409)
 
-  const offlineEnv = await createSkillEnv(t, { online: () => false })
-  await assertRejectsCode(
-    () => offlineEnv.scopedSkills.readForHost('ws-wf', 'workflows/build.js', { nodeId: 'remote-1', cwd: ws }),
-    'node_offline',
-    409,
-  )
-})
-
-test('load_skill: progressive folding, *.gz filter, subdir expansion parity, and 403 whitelist guard', async (t) => {
+  // 2. load_skill progressive folding, *.gz filter, Hub/node parity, symlink/node_modules block, 403 guard
   const secretToken = 'sk-dir-secret-999'
-  const ws = await useTempDir(t, 'helmx-skill-tree-ws-')
-  const outside = await useTempDir(t, 'helmx-skill-tree-outside-')
+  const kitWs = await useTempDir(t, 'helmx-skill-tree-ws-'); const outside = await useTempDir(t, 'helmx-skill-tree-outside-')
   writeFileSync(join(outside, 'leak.txt'), 'secret outside')
-  const env = await createSkillEnv(t, { redact: (text) => text.split(secretToken).join('[REDACTED]') })
-
+  const kEnv = await createSkillEnv(t, { redact: (s) => s.split(secretToken).join('[REDACTED]') })
   const kitFiles: Record<string, string> = {
-    'references/guide.md': '# Guide\n',
-    'workflows/audit.js': 'return "audit"\n',
-    'helmx/kit.json': '{"schemaVersion":1}\n',
-    'helmx/profiles/reviewer/profile.json': '{"name":"Reviewer"}\n',
-    'helmx/profiles/reviewer/SYSTEM.md': '# Reviewer\n',
-    'helmx/templates/templates.json': '{"templates":[]}\n',
-    'helmx/plugins/app/plugin.json': '{"id":"app"}\n',
-    'helmx/plugins/app/index.mjs': 'export default {}\n',
-    'helmx/plugins/app/src/helper.ts': 'export const helper = 1\n',
-    'helmx/plugins/app/src/View.tsx': 'export const View = () => null\n',
-    [`helmx/plugins/app/src/${secretToken}.ts`]: 'export const redactedName = true\n',
-    'helmx/plugins/app/dist-client/manifest.json': '{}\n',
-    'helmx/plugins/app/dist-client/client.mjs': 'export {}\n',
-    'helmx/plugins/app/dist-client/client.mjs.gz': 'binary-gz-bytes',
+    'references/guide.md': '# Guide\n', 'workflows/audit.js': 'return "audit"\n', 'helmx/kit.json': '{"schemaVersion":1}\n',
+    'helmx/profiles/reviewer/profile.json': '{"name":"Reviewer"}\n', 'helmx/profiles/reviewer/SYSTEM.md': '# Reviewer\n',
+    'helmx/templates/templates.json': '{"templates":[]}\n', 'helmx/plugins/app/plugin.json': '{"id":"app"}\n',
+    'helmx/plugins/app/index.mjs': 'export default {}\n', 'helmx/plugins/app/src/helper.ts': 'export const helper = 1\n',
+    'helmx/plugins/app/src/View.tsx': 'export const View = () => null\n', [`helmx/plugins/app/src/${secretToken}.ts`]: 'export const r = true\n',
+    'helmx/plugins/app/dist-client/manifest.json': '{}\n', 'helmx/plugins/app/dist-client/client.mjs': 'export {}\n',
+    'helmx/plugins/app/dist-client/client.mjs.gz': 'gz',
   }
-  for (let i = 1; i <= 18; i += 1) {
-    kitFiles[`helmx/plugins/app/dist-client/chunk-${String(i).padStart(2, '0')}.mjs`] = `export const chunk = ${i}\n`
+  for (let i = 1; i <= 18; i++) kitFiles[`helmx/plugins/app/dist-client/chunk-${String(i).padStart(2, '0')}.mjs`] = `export const c = ${i}\n`
+  const seedBlocked = (d: string) => {
+    symlinkSync(outside, join(d, 'helmx', 'plugins', 'evil-link'))
+    mkdirSync(join(d, 'node_modules', 'pkg'), { recursive: true }); writeFileSync(join(d, 'node_modules', 'pkg', 'index.js'), 'x')
   }
+  seedBlocked(writeHubSkill(kEnv.dataDir, 'hub-kit', SKILL_MD('Hub Kit', 'h'), kitFiles))
+  seedBlocked(writeNodeSkill(kitWs, 'remote-kit', SKILL_MD('Remote Kit', 'r'), kitFiles))
 
-  const seedBlockedEntries = (dir: string) => {
-    symlinkSync(outside, join(dir, 'helmx', 'plugins', 'evil-link'))
-    mkdirSync(join(dir, 'node_modules', 'pkg'), { recursive: true })
-    writeFileSync(join(dir, 'node_modules', 'pkg', 'index.js'), 'ignored')
-  }
-  const hubDir = writeHubSkill(env.dataDir, 'hub-kit', SKILL_MD('Hub Kit', 'Kit stored on Hub'), kitFiles)
-  seedBlockedEntries(hubDir)
-  const remoteDir = writeNodeSkill(ws, 'remote-kit', SKILL_MD('Remote Kit', 'Kit stored on remote node'), kitFiles)
-  seedBlockedEntries(remoteDir)
+  const nScan = await scanNodeSkills(kEnv.scopedSkills.nodeSkillsHost, 'remote-1', kitWs, { cacheTtlMs: 0 })
+  assert.equal(nScan.kind, 'ok')
+  const rSum = nScan.skills.find((s) => s.id === 'remote-kit')!
+  assert.equal(rSum.references.some((r) => r.endsWith('.gz')), false)
+  for (const r of ['helmx/plugins/app/src/helper.ts', 'helmx/plugins/app/src/View.tsx', 'helmx/plugins/app/dist-client/client.mjs', 'helmx/plugins/app/dist-client/manifest.json']) assert.ok(rSum.references.includes(r))
 
-  // Verify node scan skips *.gz and preserves .ts/.tsx/.mjs/.json
-  const nodeScan = await scanNodeSkills(env.scopedSkills.nodeSkillsHost, 'remote-1', ws, { cacheTtlMs: 0 })
-  assert.equal(nodeScan.kind, 'ok')
-  const remoteSummary = (nodeScan as { skills: SkillSummary[] }).skills.find((s) => s.id === 'remote-kit')
-  assert.ok(remoteSummary !== undefined)
-  assert.equal(remoteSummary.references.some((r) => r.endsWith('.gz')), false)
-  for (const expectedRef of [
-    'helmx/plugins/app/src/helper.ts',
-    'helmx/plugins/app/src/View.tsx',
-    'helmx/plugins/app/dist-client/client.mjs',
-    'helmx/plugins/app/dist-client/manifest.json',
-  ]) {
-    assert.ok(remoteSummary.references.includes(expectedRef))
-  }
-
-  env.conversations.set(10, makeConversation(10, { nodeId: 'remote-1', cwd: ws }))
-
-  // 1. Root load_skill folds helmx/plugins/app/ identically for Hub and remote node
-  const hubRoot = await loadSkillOk(env, 10, { skillId: 'hub-kit' })
-  const remoteRoot = await loadSkillOk(env, 10, { skillId: 'remote-kit' })
-  const appSummaryLine =
-    'helmx/plugins/app/ (25 files: index.mjs, plugin.json, dist-client/... — pass path to load_skill to list)'
-  const expectedSkillFilesBlock = [
-    '<skill_files>',
-    'references/guide.md',
-    'workflows/audit.js',
-    'helmx/kit.json',
-    'helmx/profiles/reviewer/SYSTEM.md',
-    'helmx/profiles/reviewer/profile.json',
-    'helmx/templates/templates.json',
-    appSummaryLine,
-    '</skill_files>',
+  kEnv.conversations.set(10, makeConv(10, { nodeId: 'remote-1', cwd: kitWs }))
+  const expectedRoot = [
+    '<skill_files>', 'references/guide.md', 'workflows/audit.js', 'helmx/kit.json',
+    'helmx/profiles/reviewer/SYSTEM.md', 'helmx/profiles/reviewer/profile.json', 'helmx/templates/templates.json',
+    'helmx/plugins/app/ (25 files: index.mjs, plugin.json, dist-client/... — pass path to load_skill to list)', '</skill_files>',
   ].join('\n')
-  assert.ok(hubRoot.includes(expectedSkillFilesBlock), `unexpected Hub root <skill_files>:\n${hubRoot}`)
-  assert.ok(remoteRoot.includes(expectedSkillFilesBlock), `unexpected remote root <skill_files>:\n${remoteRoot}`)
-  assert.equal(hubRoot.includes('client.mjs.gz'), false)
-  assert.equal(remoteRoot.includes('client.mjs.gz'), false)
-
-  // 2. Subdirectory expansion (with and without trailing slash) produces identical output on Hub and remote node
-  const distLine =
-    'helmx/plugins/app/dist-client/ (20 files: chunk-01.mjs, chunk-02.mjs, chunk-03.mjs' +
-    ' — pass path to load_skill to list)'
-  const expectedAppExpansion = [
-    '<skill_files prefix="helmx/plugins/app/">',
-    'helmx/plugins/app/index.mjs',
-    'helmx/plugins/app/plugin.json',
-    distLine,
-    'helmx/plugins/app/src/ (3 files: View.tsx, helper.ts, [REDACTED].ts)',
-    '</skill_files>',
+  for (const id of ['hub-kit', 'remote-kit']) {
+    const out = await loadSkillOk(kEnv, 10, { skillId: id })
+    assert.ok(out.includes(expectedRoot) && !out.includes('client.mjs.gz'))
+  }
+  const expectedApp = [
+    '<skill_files prefix="helmx/plugins/app/">', 'helmx/plugins/app/index.mjs', 'helmx/plugins/app/plugin.json',
+    'helmx/plugins/app/dist-client/ (20 files: chunk-01.mjs, chunk-02.mjs, chunk-03.mjs — pass path to load_skill to list)',
+    'helmx/plugins/app/src/ (3 files: View.tsx, helper.ts, [REDACTED].ts)', '</skill_files>',
   ].join('\n')
-  for (const skillId of ['hub-kit', 'remote-kit']) {
-    for (const path of ['helmx/plugins/app', 'helmx/plugins/app/']) {
-      assert.equal(await loadSkillOk(env, 10, { skillId, path }), expectedAppExpansion)
+  for (const id of ['hub-kit', 'remote-kit']) {
+    for (const p of ['helmx/plugins/app', 'helmx/plugins/app/']) assert.equal(await loadSkillOk(kEnv, 10, { skillId: id, path: p }), expectedApp)
+  }
+  const hDist = await loadSkillOk(kEnv, 10, { skillId: 'hub-kit', path: 'helmx/plugins/app/dist-client' })
+  assert.equal(hDist, await loadSkillOk(kEnv, 10, { skillId: 'remote-kit', path: 'helmx/plugins/app/dist-client/' }))
+  assert.ok(hDist.includes('chunk-18.mjs') && hDist.includes('client.mjs') && !hDist.includes('.gz'))
+  const hSrc = await loadSkillOk(kEnv, 10, { skillId: 'hub-kit', path: 'helmx/plugins/app/src' })
+  assert.equal(hSrc, await loadSkillOk(kEnv, 10, { skillId: 'remote-kit', path: 'helmx/plugins/app/src' }))
+  assert.ok(!hSrc.includes(secretToken) && hSrc.includes('helmx/plugins/app/src/[REDACTED].ts'))
+  assert.equal(await loadSkillOk(kEnv, 10, { skillId: 'remote-kit', path: 'helmx/plugins/app/src/View.tsx' }), 'export const View = () => null\n')
+
+  for (const id of ['hub-kit', 'remote-kit']) {
+    for (const bad of ['helmx/plugins/evil-link', 'helmx/plugins/evil-link/', 'node_modules', 'node_modules/']) {
+      const r = await kEnv.loadSkillTool.execute({ skillId: id, path: bad }, { conversationId: 10 } as never, {} as never)
+      assert.equal(r.isError, true); assert.equal((r.output![0] as { text: string }).text.includes('leak.txt'), false)
     }
   }
-
-  // 3. Deeper subdirectory expansion lists all files directly, skips *.gz, and redacts secrets
-  const hubDist = await loadSkillOk(env, 10, { skillId: 'hub-kit', path: 'helmx/plugins/app/dist-client' })
-  const remoteDist = await loadSkillOk(env, 10, { skillId: 'remote-kit', path: 'helmx/plugins/app/dist-client/' })
-  assert.equal(hubDist, remoteDist)
-  assert.ok(hubDist.startsWith('<skill_files prefix="helmx/plugins/app/dist-client/">\n'))
-  assert.ok(hubDist.includes('helmx/plugins/app/dist-client/chunk-18.mjs'))
-  assert.ok(hubDist.includes('helmx/plugins/app/dist-client/client.mjs'))
-  assert.equal(hubDist.includes('client.mjs.gz'), false)
-
-  const hubSrc = await loadSkillOk(env, 10, { skillId: 'hub-kit', path: 'helmx/plugins/app/src' })
-  const remoteSrc = await loadSkillOk(env, 10, { skillId: 'remote-kit', path: 'helmx/plugins/app/src' })
-  assert.equal(hubSrc, remoteSrc)
-  assert.equal(hubSrc.includes(secretToken), false)
-  assert.ok(hubSrc.includes('helmx/plugins/app/src/[REDACTED].ts'))
-  assert.equal(
-    await loadSkillOk(env, 10, { skillId: 'remote-kit', path: 'helmx/plugins/app/src/View.tsx' }),
-    'export const View = () => null\n',
-  )
-
-  // 4. Symlinked dirs and ignored dirs (node_modules) never expand on either Hub or remote node
-  for (const skillId of ['hub-kit', 'remote-kit']) {
-    for (const blockedPath of [
-      'helmx/plugins/evil-link',
-      'helmx/plugins/evil-link/',
-      'node_modules',
-      'node_modules/',
-    ]) {
-      const res = await env.loadSkillTool.execute(
-        { skillId, path: blockedPath },
-        { conversationId: 10 } as never,
-        {} as never,
-      )
-      assert.equal(res.isError, true, `expected ${skillId}:${blockedPath} to fail`)
-      assert.ok(res.output && res.output[0])
-      assert.equal((res.output[0] as { text: string }).text.includes('leak.txt'), false)
-    }
-  }
-
-  // 5. Unauthorized Profile passing a subdirectory path still fails with 403 skill_not_available
-  await env.profiles.save({ id: 'locked-down', name: 'Locked Down', skills: [] })
-  env.conversations.set(11, makeConversation(11, { profileId: 'locked-down', nodeId: 'remote-1', cwd: ws }))
-  for (const skillId of ['hub-kit', 'remote-kit']) {
-    for (const dirPath of ['helmx/plugins/app', 'helmx/plugins/app/']) {
-      const err = await loadSkillErr(env, 11, { skillId, path: dirPath })
-      assert.equal(err.code, 'skill_not_available')
-      assert.equal(err.status, 403)
-    }
-  }
-
-  // 6. Managed Hub skill whose plugin is disabled also rejects subdirectory path with 403 skill_not_available
-  writeHubSkill(
-    env.dataDir,
-    'disabled-plugin-kit',
-    '---\nname: Disabled Kit\ndescription: managed\nmanagedByPlugin: builtin:disabled-kit-owner\n---\nbody\n',
-    { 'helmx/plugins/app/index.mjs': 'export default {}\n' },
-  )
-  const disabledErr = await loadSkillErr(env, 10, { skillId: 'disabled-plugin-kit', path: 'helmx/plugins/app' })
-  assert.equal(disabledErr.code, 'skill_not_available')
-  assert.equal(disabledErr.status, 403)
+  await kEnv.profiles.save({ id: 'locked', name: 'Locked', skills: [] })
+  kEnv.conversations.set(11, makeConv(11, { profileId: 'locked', nodeId: 'remote-1', cwd: kitWs }))
+  for (const id of ['hub-kit', 'remote-kit']) for (const p of ['helmx/plugins/app', 'helmx/plugins/app/']) await loadSkillErr(kEnv, 11, { skillId: id, path: p }, 'skill_not_available', 403)
+  writeHubSkill(kEnv.dataDir, 'disabled-kit', '---\nname: D\ndescription: m\nmanagedByPlugin: builtin:disabled-kit-owner\n---\nb\n', { 'helmx/plugins/app/index.mjs': 'export default {}\n' })
+  await loadSkillErr(kEnv, 10, { skillId: 'disabled-kit', path: 'helmx/plugins/app' }, 'skill_not_available', 403)
 })

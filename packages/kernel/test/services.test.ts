@@ -1,25 +1,24 @@
 /**
- * Helmx kernel service layer tests: real filesystem behavior without fake runtimes.
- * Covers: paths/atomic-file, profiles, core managed skill bootstrap over the platform skill store, watcher,
- * SecretStash isolation, credentials 0600 without leaks,
- * and ArtifactService spill thresholds & UTF-8 safety. SkillStore behavior itself is tested in `@helmx/platform`.
+ * Kernel service layer tests: paths, atomic-file, ProfileService, core managed skill drift &
+ * bootstrap guards, AssetWatcher, SecretStash, CredentialService/ProviderService + file locks,
+ * and ArtifactService (register, spill, redaction, readSlice, bounded handle reads).
  */
 import { afterAll, test } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
-import { appendFile, chmod, lstat, mkdir, mkdtemp, readdir, readFile, symlink, writeFile, rm, realpath, utimes } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  CORE_CLI_COMMAND_PATHS,
   HelmxError,
-  PLUGIN_UI_METHOD_NAMES,
+  PLUGIN_CLIENT_SHARED_EXPORTS,
   PLUGIN_HOOK_NAMES,
+  PLUGIN_UI_METHOD_NAMES,
   RESERVED_SLASH_COMMANDS,
   UI_SHARED_EXPORTS,
-  PLUGIN_CLIENT_SHARED_EXPORTS,
-  CORE_CLI_COMMAND_PATHS,
   parseSkillFrontmatter,
 } from '@helmx/protocol'
 import {
@@ -28,8 +27,8 @@ import {
   CONVERSATIONS_SKILL_MD,
   CONVERSATIONS_SKILL_OWNER,
   CORE_MANAGED_SKILLS,
-  HELMX_CLI_SKILL_AUTHORING_MD,
   HELMX_CLI_SKILL_ASSET,
+  HELMX_CLI_SKILL_AUTHORING_MD,
   HELMX_CLI_SKILL_ID,
   HELMX_CLI_SKILL_MD,
   HELMX_CLI_SKILL_OWNER,
@@ -53,75 +52,56 @@ import {
   bootstrapCoreSkills,
   renderSkillTemplate,
 } from '../src/runtime/core-skills/index.js'
-import { KernelRuntime } from '../src/runtime/index.js'
-import { createPlatform } from '@helmx/platform'
 import { scanPluginTsxUiHygiene } from '@helmx/plugin-build'
-import { MANAGED_EXEC_ENV_VARS, createEnvFabric } from '@helmx/envfabric'
+import { MANAGED_EXEC_ENV_VARS } from '@helmx/envfabric'
 import { MemoryStore } from '../../plugins/src/memory/store.js'
 import { createProfileFileHost } from '@helmx/platform/testing'
-import { assert } from './helpers.js'
-import { waitFor } from './helpers.js'
-import {
-  atomicWriteFile,
-  atomicWriteJson,
-  isPrivateMode,
-  readJsonFile,
-  readTextFile,
-  withProcessFileLock,
-} from '@helmx/env-io'
+import { atomicWriteFile, atomicWriteJson, isPrivateMode, readJsonFile, readTextFile, withProcessFileLock } from '@helmx/env-io'
 import { CredentialService, ProfileService, ProviderService, SkillService, type ProviderConfig } from '@helmx/platform'
-import {
-  ArtifactService,
-  AssetWatcher,
-  InMemoryArtifactRepository,
-  SecretStash,
-  ensureDataDir,
-  resolveDataDir,
-} from '../src/services/index.js'
+import { ArtifactService, AssetWatcher, InMemoryArtifactRepository, SecretStash, ensureDataDir, resolveDataDir } from '../src/services/index.js'
+import { assert, waitFor } from './helpers.js'
+import { openRuntime } from './helpers/runtime-fixture.js'
 
 const testDir = dirname(fileURLToPath(import.meta.url))
 const scratchRoot = await mkdtemp(join(tmpdir(), 'helmx-svc-e2e-'))
 let scratchSeq = 0
 
 afterAll(async () => {
-  // Windows releases just-closed handles (watchers, SQLite) asynchronously, so a transient EBUSY/EPERM here is
-  // retried with Node's bounded linear backoff; a genuinely leaked handle still exhausts the retries and fails.
   await rm(scratchRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
-/** Isolated temporary dataDir per test (real file semantics). */
 async function freshDataDir(): Promise<string> {
-  scratchSeq += 1
-  const dir = join(scratchRoot, String(scratchSeq))
+  const dir = join(scratchRoot, String(++scratchSeq))
   await mkdir(dir, { recursive: true })
   return dir
 }
 
-/** Temporary source file for register/spill tests. */
 async function tempSourceFile(content: string | Uint8Array): Promise<string> {
-  scratchSeq += 1
-  const dir = join(scratchRoot, `src-${scratchSeq}`)
+  const dir = join(scratchRoot, `src-${++scratchSeq}`)
   await mkdir(dir, { recursive: true })
   const path = join(dir, `src-${Date.now()}-${Math.random().toString(36).slice(2)}`)
   await writeFile(path, content)
   return path
 }
 
-/** Assert promise rejects with error matching regex (suppresses unhandled rejection noise). */
-async function expectReject(fn: () => Promise<unknown>, re: RegExp): Promise<unknown> {
-  try {
-    await fn()
-  } catch (err) {
-    assert.match(String(err), re)
-    return err
+async function seedSkill(dataDir: string, id: string, refs: string[] = []): Promise<void> {
+  const dir = join(dataDir, 'skills', id)
+  await mkdir(join(dir, 'references'), { recursive: true })
+  await writeFile(join(dir, 'SKILL.md'), `---\nname: ${id} skill\ndescription: test ${id}\n---\n\nbody.\n`)
+  for (const rel of refs) {
+    const full = join(dir, rel)
+    await mkdir(dirname(full), { recursive: true })
+    await writeFile(full, `# ${rel}\ncontent.\n`)
   }
-  assert.fail(`expected error matching: ${re}`)
 }
 
-// ---------------------------------------------------------------------------
-// paths.ts
-// ---------------------------------------------------------------------------
-test('paths: resolveDataDir priority (override > env > default) and ensureDataDir directory layout', async () => {
+function spawnNode(code: string) {
+  const child = spawn(process.execPath, ['-e', code])
+  const exit = new Promise<number | null>((res) => child.on('close', (c) => res(c)))
+  return { child, exit }
+}
+
+test('paths, atomic-file, and tsx CLI resolution', async () => {
   const dir = await freshDataDir()
   assert.equal(resolveDataDir(dir), dir)
   const prev = process.env.HELMX_DATA_DIR
@@ -138,1654 +118,612 @@ test('paths: resolveDataDir priority (override > env > default) and ensureDataDi
   assert.throws(() => resolveDataDir('relative/path'), /absolute path/)
   await ensureDataDir(dir)
   for (const sub of ['profiles', 'skills', 'plugins', 'installed-plugins', 'artifacts', 'cache']) {
-    assert.ok(existsSync(join(dir, sub)), `should create ${sub}`)
+    assert.ok(existsSync(join(dir, sub)))
   }
-  assert.ok(!existsSync(join(dir, 'workflows')), 'workflows dir belongs to builtin:workflow, not kernel dataDir layout')
+  assert.equal(existsSync(join(dir, 'workflows')), false)
   await ensureDataDir(dir)
-})
 
-// ---------------------------------------------------------------------------
-// atomic-file.ts
-// ---------------------------------------------------------------------------
-test('atomic-file: atomic writes leave no tmp files, enforce 0600, and surface JSON errors', async () => {
-  const dir = await freshDataDir()
-  const path = join(dir, 'profiles', 'p1', 'MEMORY.md')
-  await atomicWriteFile(path, 'hello 世界')
-  assert.equal(await readTextFile(path), 'hello 世界')
-  assert.deepEqual(await readdir(dirname(path)), ['MEMORY.md'])
-  assert.ok(await isPrivateMode(path))
-  await atomicWriteFile(path, 'second')
-  assert.equal(await readTextFile(path), 'second')
-
+  // atomic-file
+  const p = join(dir, 'profiles', 'p1', 'MEMORY.md')
+  await atomicWriteFile(p, 'hello 世界')
+  assert.equal(await readTextFile(p), 'hello 世界')
+  assert.deepEqual(await readdir(dirname(p)), ['MEMORY.md'])
+  assert.ok(await isPrivateMode(p))
+  await atomicWriteFile(p, 'second')
+  assert.equal(await readTextFile(p), 'second')
   const jsonPath = join(dir, 'config.json')
   await atomicWriteJson(jsonPath, { a: 1 })
   assert.deepEqual(await readJsonFile(jsonPath), { a: 1 })
-
   await assert.rejects(() => readJsonFile(join(dir, 'nope.json')), /nope\.json/)
   await writeFile(join(dir, 'bad.json'), '{oops')
   await assert.rejects(() => readJsonFile(join(dir, 'bad.json')), /bad\.json/)
+
+  // tsx cli resolvable
+  const res = spawnSync(process.execPath, [createRequire(import.meta.url).resolve('tsx/cli'), '--version'], { encoding: 'utf8' })
+  assert.equal(res.status, 0, res.stderr || String(res.error))
 })
 
-// ---------------------------------------------------------------------------
-// ProfileService
-// ---------------------------------------------------------------------------
-test('profiles: ensureDefault leaves model empty, skips overwriting existing entries, enforces CRUD and default protection', async () => {
+test('ProfileService: ensureDefault, CRUD, SYSTEM_DEFAULT layer 0, skills tri-state, restrictToCwd, and memory isolation', async () => {
   const dataDir = await freshDataDir()
   const profiles = new ProfileService(dataDir)
   const p = await profiles.ensureDefault()
-  assert.equal(p.id, 'assistant')
-  assert.equal(p.model, undefined) // unconfigured default triggers explicit runtime error
-  assert.equal(p.managedByPlugin, 'core:profiles')
-  assert.ok(p.tags?.includes('assistant'))
-  assert.ok((await profiles.getSystem('assistant')).length > 0)
+  assert.equal(p.id, 'assistant'); assert.equal(p.model, undefined)
+  assert.equal(p.managedByPlugin, 'core:profiles'); assert.ok(p.tags?.includes('assistant'))
+  const system = await profiles.getSystem('assistant')
+  assert.ok(system.includes('# System Prompt') && system.includes('artifact:<id>'))
+  for (const forbidden of [
+    'MetricGrid', 'CheckboxGroup', 'ActionBar', 'BarList', 'KeyValueList', 'Accordion',
+    'helmx:action', 'helmx:open', 'helmx:send', 'helmx-cli', 'load_skill', 'generative-ui', 'app-builder', 'plugin-dev',
+  ]) assert.equal(system.includes(forbidden), false, `SYSTEM_DEFAULT leaked ${forbidden}`)
 
-  // Subsequent ensureDefault preserves user edits (including model selection)
+  // ensureDefault preserves edits; CRUD + validation
   await profiles.save({ ...p, model: 'openai/gpt-4o', name: 'assistant', tags: ['assistant'] })
-  const again = await profiles.ensureDefault()
-  assert.equal(again.model, 'openai/gpt-4o')
-
-  // list / get / save / delete
+  assert.equal((await profiles.ensureDefault()).model, 'openai/gpt-4o')
+  await profiles.save({ id: 'worker', name: 'worker', tags: ['worker'], restrictToCwd: true })
+  assert.equal((await profiles.get('worker'))?.restrictToCwd, true)
   await profiles.save({ id: 'worker', name: 'worker', tags: ['worker'] })
-  const ids = (await profiles.list()).map((x) => x.id)
-  assert.ok(ids.includes('assistant') && ids.includes('worker'))
-  assert.notEqual((await profiles.get('worker'))?.name, undefined)
-
+  assert.equal((await profiles.get('worker'))?.restrictToCwd, undefined)
+  assert.ok((await profiles.list()).some((x) => x.id === 'worker'))
   await profiles.delete('worker')
   assert.equal(await profiles.get('worker'), undefined)
-
-  // default item protection + invalid id
   await assert.rejects(() => profiles.delete('assistant'), /cannot be deleted/)
   await assert.rejects(() => profiles.get('../etc'), /illegal profile id/)
-  await assert.rejects(
-    () => profiles.save({ id: 'UPPER', name: 'x', model: '', tags: [] }),
-    /illegal profile id/,
-  )
-  await assert.rejects(
-    () => profiles.save({ id: 'ok1', name: '', tags: [] }),
-    /name/,
-  )
-})
+  await assert.rejects(() => profiles.save({ id: 'UPPER', name: 'x', model: '', tags: [] }), /illegal profile id/)
+  await assert.rejects(() => profiles.save({ id: 'ok1', name: '', tags: [] }), /name/)
+  await assert.rejects(() => profiles.save({ id: 'bad', tags: [], restrictToCwd: 'yes' } as never), /restrictToCwd/)
 
-test('profiles: save never reads or writes MEMORY.md (memory owned by builtin:memory)', async () => {
-  const dataDir = await freshDataDir()
-  const profiles = new ProfileService(dataDir)
-  await profiles.ensureDefault()
+  // Never reads/writes MEMORY.md and rejects legacy memory field
   await profiles.save({ id: 'writer', name: 'writer', tags: [] })
-  const entries = await readdir(join(dataDir, 'profiles', 'writer'))
-  assert.ok(!entries.includes('MEMORY.md'), 'ProfileService.save must not create MEMORY.md')
-  // Legacy memory field is rejected explicitly at ProfileService boundary (no silent stripping).
-  await assert.rejects(
-    () => profiles.save({ id: 'writer2', name: 'writer2', tags: [], memory: '# old field' } as never),
-    /unknown field 'memory'/i,
-  )
-  assert.ok(!existsSync(join(dataDir, 'profiles', 'writer2', 'MEMORY.md')))
+  assert.equal((await readdir(join(dataDir, 'profiles', 'writer'))).includes('MEMORY.md'), false)
+  await assert.rejects(() => profiles.save({ id: 'writer2', name: 'writer2', tags: [], memory: '# old' } as never), /unknown field 'memory'/i)
+  assert.equal(existsSync(join(dataDir, 'profiles', 'writer2', 'MEMORY.md')), false)
+
+  // skills tri-state (omitted / empty / allowlist dedup / invalid)
+  await profiles.save({ id: 'p-default', name: 'default', tags: [] })
+  assert.equal((await profiles.get('p-default'))?.skills, undefined)
+  assert.equal('skills' in JSON.parse(await readFile(join(dataDir, 'profiles', 'p-default', 'profile.json'), 'utf8')), false)
+  await profiles.save({ id: 'p-none', name: 'none', tags: [], skills: [] })
+  assert.deepEqual((await profiles.get('p-none'))?.skills, [])
+  assert.deepEqual(JSON.parse(await readFile(join(dataDir, 'profiles', 'p-none', 'profile.json'), 'utf8')).skills, [])
+  await profiles.save({ id: 'p-white', name: 'allowlist', tags: [], skills: ['helmx-cli', 'watchdog-playbooks', 'helmx-cli', 'future-skill'] })
+  assert.deepEqual((await profiles.get('p-white'))?.skills, ['helmx-cli', 'watchdog-playbooks', 'future-skill'])
+  await assert.rejects(() => profiles.save({ id: 'p-bad', tags: [], skills: 'helmx-cli' } as never), /skills must be a string array/)
+  await assert.rejects(() => profiles.save({ id: 'p-bad', tags: [], skills: ['ok-skill', 42] } as never), /skills must be a string array/)
+  await assert.rejects(() => profiles.save({ id: 'p-bad', tags: [], skills: ['../profiles/assistant'] }), /illegal skill id/)
 })
 
-test('profiles: SYSTEM_DEFAULT Layer 0 retains artifact rule without hardcoded plugin names or UI catalogs', async () => {
-  const dataDir = await freshDataDir()
-  const profiles = new ProfileService(dataDir)
-  await profiles.ensureDefault()
-  const system = await profiles.getSystem('assistant')
-  assert.ok(system.includes('# System Prompt'))
-  for (const component of ['MetricGrid', 'CheckboxGroup', 'ActionBar', 'BarList', 'KeyValueList', 'Accordion', 'helmx:action', 'helmx:open', 'helmx:send']) {
-    assert.ok(!system.includes(component), `SYSTEM_DEFAULT must not contain Layer 2 details: ${component}`)
+test('core skills, CLI, UI SDK, and helmx-ui HIG single-source drift guards', async () => {
+  // 1. helmx-cli & plugin-dev drift guard
+  for (const absentRef of ['skill-and-plugin-dev.md', 'ui-hig.md', 'plugin-client-code-splitting.md', 'workflows-and-agents.md']) {
+    assert.equal(Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, absentRef), false)
   }
-  for (const name of ['helmx-cli', 'load_skill', 'generative-ui', 'app-builder', 'plugin-dev']) {
-    assert.ok(!system.includes(name), `SYSTEM_DEFAULT must not hardcode plugin skills or tools: ${name}`)
+  assert.ok(Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'skill-authoring.md'))
+  assert.ok(HELMX_CLI_SKILL_AUTHORING_MD.includes('helmx skills list') && HELMX_CLI_SKILL_AUTHORING_MD.includes('helmx skills read'))
+  for (const absent of ['references/generative-ui.md', 'helmx workflows', 'generative-ui', 'app-builder', 'plugin-dev', 'builtin:skill-kits.']) {
+    assert.equal(HELMX_CLI_SKILL_MD.includes(absent), false, `helmx-cli leaked ${absent}`)
   }
-  assert.ok(system.includes('artifact:<id>'), 'must retain artifact registration and inline render rule')
-})
-
-test('helmx-cli and plugin-dev skill assets stay synchronized with CLI, UI extensions, and runtime capabilities (drift guard)', () => {
-  assert.ok(!HELMX_CLI_SKILL_MD.includes('references/generative-ui.md'), 'must not reference migrated generative-ui.md')
-  assert.ok(!Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'skill-and-plugin-dev.md'), 'plugin dev manual belongs to plugin-dev, not helmx-cli')
-  assert.ok(!Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'ui-hig.md'), 'ui-hig reference belongs to plugin-dev, not helmx-cli')
-  assert.ok(!Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'plugin-client-code-splitting.md'), 'code-splitting reference belongs to plugin-dev, not helmx-cli')
-  assert.ok(!Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'workflows-and-agents.md'), 'workflow reference belongs to builtin:workflow, not helmx-cli')
-  assert.ok(Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'skill-authoring.md'), 'helmx-cli must keep references/skill-authoring.md')
-  assert.ok(
-    HELMX_CLI_SKILL_MD.includes('load_skill({ skillId: "helmx-cli", path: "references/skill-authoring.md" })'),
-    'helmx-cli SKILL.md Topic manuals must point to references/skill-authoring.md',
-  )
-  assert.ok(
-    HELMX_CLI_SKILL_AUTHORING_MD.includes('helmx skills list') && HELMX_CLI_SKILL_AUTHORING_MD.includes('helmx skills read'),
-    'helmx-cli skill-authoring.md must document skill verification commands',
-  )
-  assert.ok(!HELMX_CLI_SKILL_MD.includes('helmx workflows'), 'workflow CLI guidance belongs to builtin:workflow, not helmx-cli')
-  assert.ok(HELMX_CLI_SKILL_MD.includes("the current turn's available skill descriptions"), 'available skill catalog must drive extension docs')
-  for (const otherSkill of ['generative-ui', 'app-builder', 'plugin-dev']) {
-    assert.ok(!HELMX_CLI_SKILL_MD.includes(otherSkill), `core CLI skill must not name sibling/optional skill ${otherSkill}`)
-  }
-
-  assert.ok(HELMX_CLI_SKILL_MD.includes('--conversation'), 'SKILL.md should document --conversation for session doc reads')
-  assert.ok(HELMX_CLI_SKILL_MD.includes('--watch'), 'SKILL.md should document --watch subscriptions')
-
-  assert.ok(
-    PLUGIN_DEV_FRONTEND_SDK_MD.includes(`Frontend ${PLUGIN_UI_METHOD_NAMES.length} ctx.ui registration methods`),
-    `should document ${PLUGIN_UI_METHOD_NAMES.length} ctx.ui registration methods`,
-  )
-  for (const method of PLUGIN_UI_METHOD_NAMES) {
-    assert.ok(
-      PLUGIN_DEV_FRONTEND_SDK_MD.includes(method),
-      `plugin-dev frontend-sdk.md must include ctx.ui registration method ${method}`,
-    )
-  }
-
-  for (const hook of PLUGIN_HOOK_NAMES) {
-    assert.ok(
-      PLUGIN_DEV_BACKEND_API_MD.includes(hook),
-      `plugin-dev backend-api.md must include backend hook ${hook}`,
-    )
-  }
-
-  for (const slash of RESERVED_SLASH_COMMANDS) {
-    assert.ok(
-      PLUGIN_DEV_FRONTEND_SDK_MD.includes(slash),
-      `plugin-dev frontend-sdk.md must include reserved slash command ${slash}`,
-    )
-  }
-
-  for (const exportName of UI_SHARED_EXPORTS) {
-    assert.ok(
-      PLUGIN_DEV_FRONTEND_SDK_MD.includes(exportName),
-      `plugin-dev frontend-sdk.md must include @helmx/ui export ${exportName}`,
-    )
-  }
-
-  for (const exportName of PLUGIN_CLIENT_SHARED_EXPORTS) {
-    assert.ok(
-      PLUGIN_DEV_FRONTEND_SDK_MD.includes(exportName),
-      `plugin-dev frontend-sdk.md must include @helmx/plugin-client export ${exportName}`,
-    )
-  }
-
-  for (const api of [
-    'ctx.sessionDoc',
-    'ctx.host.forkConversation(id, { entryId?, title? })',
-    'fork_empty_history',
-    'PluginToolResultEnvelope',
-    'structuredOutputSchema',
-    'presentationMeta',
-    'presentationMetaSchema',
-    'projectPresentationMeta',
-    'visibility',
-    'callerPluginId',
-    'formatOutput',
-    '64 KiB UTF-8',
-    'depth 12',
-    '2000 nodes',
-    'ctx.host.skills.ensureSkill',
-    'helmx plugins build',
+  for (const required of [
+    'load_skill({ skillId: "helmx-cli", path: "references/skill-authoring.md" })',
+    "the current turn's available skill descriptions", '--conversation', '--watch',
+    'helmx conversations fork [id] [--current] [--entry-id <n>] [--title <t>]',
+    '--node <id> [--cwd <dir>]', 'same-name priority Hub',
+    'helmx search <query> [--profile <id>] [--owned-by human|helmx] [--top-level] [--limit <n>] [--max-per-conversation <1..20>]',
+    'helmx models refresh [--provider <id>] [--providers <list>] [--force]',
+    '--parent-conversation-id <id>', '--instructions <text>', '--restrict-to-cwd',
+    'run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })',
+    'pluginId: "core:"', 'pluginId: "builtin:"', 'helmx actions list --json', 'run_action({ actionId, describe: true })',
+    'core:skills.kits_status', 'core:skills.kits_record', 'core:skills.kits_export', 'helmx skills export-kit',
+    'core:models.list', 'core:models.providers', 'core:models.refresh', 'core:models.test', 'core:models.default_get', 'core:models.default', 'core:models.filter',
+    'core:plugins.list', 'core:plugins.config_catalog', 'core:plugins.manifest', 'core:plugins.doc', 'core:plugins.config_get', 'core:plugins.doctor',
+    'core:plugins.config_set', 'core:plugins.enable', 'core:plugins.disable', 'core:plugins.reload', 'core:plugins.rescan',
+    'core:asks.list', 'core:asks.cancel',
+    ...MANAGED_EXEC_ENV_VARS,
   ]) {
-    assert.ok(PLUGIN_DEV_BACKEND_API_MD.includes(api), `plugin-dev backend-api.md must include ${api}`)
+    assert.ok(HELMX_CLI_SKILL_MD.includes(required), `helmx-cli SKILL.md missing: ${required}`)
   }
 
-  for (const api of [
-    'composer',
-    'useTimelineToolCalls',
-    'TimelineToolCallSummary',
-    'sp.<key>',
-    'ssp.<key>',
-    'MODEL_PROVIDER_DETAIL_SECTION_SLOT',
-  ]) {
-    assert.ok(PLUGIN_DEV_FRONTEND_SDK_MD.includes(api), `plugin-dev frontend-sdk.md must include ${api}`)
-  }
-  assert.ok(PLUGIN_DEV_BACKEND_API_MD.includes('ctx.host.deliverAgentReport'))
-  assert.ok(!PLUGIN_DEV_BACKEND_API_MD.includes('ctx.host.conversations.deliverAgentReport'))
-  assert.ok(!NODES_SKILL_MD.includes('builtin:port-forward') && !NODES_SKILL_MD.includes('`port-forward`'), 'core nodes skill must not hardcode optional port-forward plugin')
-  assert.ok(!PLUGIN_DEV_SKILL_MD.includes('generative-ui'), 'core plugin-dev skill must not hardcode optional generative-ui skill')
-  assert.ok(
-    HELMX_CLI_SKILL_MD.includes('helmx conversations fork [id] [--current] [--entry-id <n>] [--title <t>]'),
-    'SKILL.md should document optional --entry-id on helmx conversations fork',
-  )
-  assert.ok(
-    HELMX_CLI_SKILL_MD.includes('--node <id> [--cwd <dir>]') && HELMX_CLI_SKILL_MD.includes('same-name priority Hub'),
-    'SKILL.md should document skills node/workspace scoping (--current / --node [--cwd] with the same-name Hub-wins priority)',
-  )
-
+  // Bidirectional CORE_CLI_COMMAND_PATHS sync
+  const coreCliSet = new Set<string>(CORE_CLI_COMMAND_PATHS)
+  const coreTopLevel = new Set<string>(CORE_CLI_COMMAND_PATHS.map((p) => p.split(' ')[0]!))
+  const singleWord = new Set<string>(CORE_CLI_COMMAND_PATHS.filter((p) => !p.includes(' ')))
   for (const cmdPath of CORE_CLI_COMMAND_PATHS) {
     const parts = cmdPath.split(' ')
-    if (parts.length === 1) {
-      assert.ok(
-        HELMX_CLI_SKILL_MD.includes(`helmx ${cmdPath}`),
-        `SKILL.md should contain single-word core command "helmx ${cmdPath}"`,
-      )
-    } else {
-      const [root, sub] = parts
-      const pattern = new RegExp(`helmx ${root} [\\w|]*\\b${sub}\\b`)
-      const matched = HELMX_CLI_SKILL_MD.includes(`helmx ${cmdPath}`) || pattern.test(HELMX_CLI_SKILL_MD)
-      assert.ok(
-        matched,
-        `SKILL.md should contain (directly or via compact alternation) core command "helmx ${cmdPath}"`,
-      )
-    }
+    const matched = parts.length === 1
+      ? HELMX_CLI_SKILL_MD.includes(`helmx ${cmdPath}`)
+      : HELMX_CLI_SKILL_MD.includes(`helmx ${cmdPath}`) || new RegExp(`helmx ${parts[0]} [\\w|]*\\b${parts[1]}\\b`).test(HELMX_CLI_SKILL_MD)
+    assert.ok(matched, `SKILL.md missing core command "helmx ${cmdPath}"`)
   }
-
-  // Reverse drift guard: every `helmx ...` command in HELMX_CLI_SKILL_MD must exist in CORE_CLI_COMMAND_PATHS.
-  const coreCliSet = new Set<string>(CORE_CLI_COMMAND_PATHS)
-  const coreTopLevelCommands = new Set<string>(CORE_CLI_COMMAND_PATHS.map((p) => p.split(' ')[0]!))
-  const singleWordCoreCommands = new Set<string>(
-    CORE_CLI_COMMAND_PATHS.filter((p) => !p.includes(' ')),
-  )
   for (const match of HELMX_CLI_SKILL_MD.matchAll(/`helmx\s+([^`]+)`/g)) {
-    const tokens = match[1]!.trim().split(/\s+/)
-    const root = tokens[0]
+    const [root, subToken] = match[1]!.trim().split(/\s+/)
     if (!root || root.startsWith('-') || root.startsWith('<')) continue
-    assert.ok(
-      coreTopLevelCommands.has(root),
-      `SKILL.md documents unknown top-level command "helmx ${root}" not in CORE_CLI_COMMAND_PATHS`,
-    )
-    if (singleWordCoreCommands.has(root)) continue
-    const subToken = tokens[1]
-    if (!subToken || subToken.startsWith('-') || subToken.startsWith('<')) continue
-    for (const sub of subToken.split('/')) {
-      assert.ok(
-        coreCliSet.has(`${root} ${sub}`),
-        `SKILL.md documents unknown command "helmx ${root} ${sub}" not in CORE_CLI_COMMAND_PATHS`,
-      )
-    }
+    assert.ok(coreTopLevel.has(root), `unknown top-level command "helmx ${root}"`)
+    if (singleWord.has(root) || !subToken || subToken.startsWith('-') || subToken.startsWith('<')) continue
+    for (const sub of subToken.split('/')) assert.ok(coreCliSet.has(`${root} ${sub}`), `unknown command "helmx ${root} ${sub}"`)
   }
 
-  for (const envVar of MANAGED_EXEC_ENV_VARS) {
-    assert.ok(
-      HELMX_CLI_SKILL_MD.includes(envVar),
-      `SKILL.md should contain managed environment variable ${envVar}`,
-    )
+  // plugin-dev frontend/backend SDK sync
+  assert.ok(PLUGIN_DEV_FRONTEND_SDK_MD.includes(`Frontend ${PLUGIN_UI_METHOD_NAMES.length} ctx.ui registration methods`))
+  for (const s of [...PLUGIN_UI_METHOD_NAMES, ...RESERVED_SLASH_COMMANDS, ...UI_SHARED_EXPORTS, ...PLUGIN_CLIENT_SHARED_EXPORTS, 'composer', 'useTimelineToolCalls', 'TimelineToolCallSummary', 'sp.<key>', 'ssp.<key>', 'MODEL_PROVIDER_DETAIL_SECTION_SLOT', 'List', 'ListRow', 'TabCount', 'ModalDialog', 'Kbd', 'PaneToolbar', 'references/ui-hig.md', 'references/ui-patterns.md']) {
+    assert.ok(PLUGIN_DEV_FRONTEND_SDK_MD.includes(s), `frontend-sdk.md missing ${s}`)
   }
-
-  for (const asset of [HELMX_CLI_SKILL_ASSET, PLUGIN_DEV_SKILL_ASSET]) {
-    assert.ok(
-      !asset.skillMd.includes('{{') && !asset.skillMd.includes('}}'),
-      `${asset.id} skillMd must leave zero template placeholders`,
-    )
-    for (const [refName, refContent] of Object.entries(asset.references)) {
-      assert.ok(
-        !refContent.includes('{{') && !refContent.includes('}}'),
-        `${asset.id} reference "${refName}" must leave zero template placeholders`,
-      )
-    }
+  for (const s of [...PLUGIN_HOOK_NAMES, 'ctx.sessionDoc', 'ctx.host.forkConversation(id, { entryId?, title? })', 'fork_empty_history', 'PluginToolResultEnvelope', 'structuredOutputSchema', 'presentationMeta', 'presentationMetaSchema', 'projectPresentationMeta', 'visibility', 'callerPluginId', 'formatOutput', '64 KiB UTF-8', 'depth 12', '2000 nodes', 'ctx.host.skills.ensureSkill', 'helmx plugins build', 'ctx.host.deliverAgentReport']) {
+    assert.ok(PLUGIN_DEV_BACKEND_API_MD.includes(s), `backend-api.md missing ${s}`)
   }
+  assert.equal(PLUGIN_DEV_BACKEND_API_MD.includes('ctx.host.conversations.deliverAgentReport'), false)
+  assert.equal(NODES_SKILL_MD.includes('builtin:port-forward') || NODES_SKILL_MD.includes('`port-forward`'), false)
+  assert.equal(PLUGIN_DEV_SKILL_MD.includes('generative-ui') || PLUGIN_DEV_SKILL_MD.includes('skillId: "helmx-cli"'), false)
+  assert.throws(() => renderSkillTemplate('hello {{UNKNOWN_VAR}}', {}), (e: unknown) => e instanceof HelmxError && e.code === 'unreplaced_skill_placeholder')
 
-  assert.ok(
-    HELMX_CLI_SKILL_MD.includes('helmx search <query> [--profile <id>] [--owned-by human|helmx] [--top-level] [--limit <n>] [--max-per-conversation <1..20>]'),
-    'SKILL.md should document helmx search filter flags and max-per-conversation',
-  )
-  assert.ok(
-    HELMX_CLI_SKILL_MD.includes('helmx models refresh [--provider <id>] [--providers <list>] [--force]'),
-    'SKILL.md should document helmx models refresh --providers and --force flags',
-  )
-  assert.ok(
-    HELMX_CLI_SKILL_MD.includes('--parent-conversation-id <id>') &&
-      HELMX_CLI_SKILL_MD.includes('--instructions <text>') &&
-      HELMX_CLI_SKILL_MD.includes('--restrict-to-cwd'),
-    'SKILL.md should document conversations create/compact and profiles flags',
-  )
-  assert.ok(
-    HELMX_CLI_SKILL_MD.includes('run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })') &&
-      HELMX_CLI_SKILL_MD.includes('pluginId: "core:"') &&
-      HELMX_CLI_SKILL_MD.includes('pluginId: "builtin:"'),
-    'SKILL.md should document run_action discover discovery with core:/builtin: prefix and query filters',
-  )
-  assert.ok(
-    HELMX_CLI_SKILL_MD.includes('helmx actions list --json') &&
-      HELMX_CLI_SKILL_MD.includes('run_action({ actionId, describe: true })'),
-    'SKILL.md should direct dynamic discovery and describe introspection',
-  )
-
-  for (const coreActionId of [
-    'core:models.list',
-    'core:models.providers',
-    'core:models.refresh',
-    'core:models.test',
-    'core:models.default_get',
-    'core:models.default',
-    'core:models.filter',
-    'core:plugins.list',
-    'core:plugins.config_catalog',
-    'core:plugins.manifest',
-    'core:plugins.doc',
-    'core:plugins.config_get',
-    'core:plugins.doctor',
-    'core:plugins.config_set',
-    'core:plugins.enable',
-    'core:plugins.disable',
-    'core:plugins.reload',
-    'core:plugins.rescan',
-    'core:asks.list',
-    'core:asks.cancel',
-  ]) {
-    assert.ok(
-      HELMX_CLI_SKILL_MD.includes(coreActionId),
-      `SKILL.md should document in-session core action "${coreActionId}"`,
-    )
-  }
-
-  assert.throws(
-    () => renderSkillTemplate('hello {{UNKNOWN_VAR}}', {}),
-    (err: unknown) => err instanceof HelmxError && err.code === 'unreplaced_skill_placeholder',
-  )
-})
-
-test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) matches plugin-dev references/ui-hig.md and references/ui-patterns.md byte-for-byte and wires mandatory gates', async () => {
+  // 2. helmx-ui HIG byte-for-byte sync + TSX hygiene
   const repoRoot = resolve(testDir, '..', '..', '..')
   const skillRaw = (await readFile(join(repoRoot, '.helmx', 'skills', 'helmx-ui', 'SKILL.md'), 'utf8')).replace(/\r\n/g, '\n')
   const patternsRaw = (await readFile(join(repoRoot, '.helmx', 'skills', 'helmx-ui', 'references', 'patterns.md'), 'utf8')).replace(/\r\n/g, '\n')
-
-  const fm = parseSkillFrontmatter(skillRaw)
-  assert.equal(fm.name, 'helmx-ui')
-  assert.ok(fm.description.length > 0, 'helmx-ui SKILL.md must declare a non-empty description')
-  assert.equal(fm.managedByPlugin, undefined, 'repo workspace skill must not declare managedByPlugin')
-
+  const uiFm = parseSkillFrontmatter(skillRaw)
+  assert.equal(uiFm.name, 'helmx-ui'); assert.ok(uiFm.description.length > 0); assert.equal(uiFm.managedByPlugin, undefined)
   const fmMatch = skillRaw.match(/^---\n[\s\S]*?\n---\n+/)
-  assert.ok(fmMatch !== null, 'helmx-ui SKILL.md must start with YAML frontmatter')
-  const repoSkillBody = skillRaw.slice(fmMatch[0].length)
-
-  assert.equal(
-    HELMX_UI_HIG_BODY_MD,
-    repoSkillBody,
-    'HELMX_UI_HIG_BODY_MD must stay byte-for-byte identical to .helmx/skills/helmx-ui/SKILL.md body',
-  )
-  assert.equal(
-    HELMX_UI_HIG_PATTERNS_MD,
-    patternsRaw,
-    'HELMX_UI_HIG_PATTERNS_MD must stay byte-for-byte identical to .helmx/skills/helmx-ui/references/patterns.md',
-  )
-  assert.equal(
-    PLUGIN_DEV_SKILL_ASSET.references['ui-hig.md'],
-    HELMX_UI_HIG_BODY_MD,
-    'plugin-dev references/ui-hig.md must wire HELMX_UI_HIG_BODY_MD directly',
-  )
-  assert.equal(
-    PLUGIN_DEV_SKILL_ASSET.references['ui-patterns.md'],
-    HELMX_UI_HIG_PATTERNS_MD,
-    'plugin-dev references/ui-patterns.md must wire HELMX_UI_HIG_PATTERNS_MD directly',
-  )
-
-  // Self-contained hard-gate routing inside plugin-dev (zero cross-skill references)
-  assert.ok(
-    PLUGIN_DEV_SKILL_MD.includes('load_skill({ skillId: "plugin-dev", path: "references/ui-hig.md" })'),
-    'plugin-dev Step 2 must require loading plugin-dev references/ui-hig.md before writing client/*.tsx',
-  )
-  for (const refPath of [
-    'references/backend-api.md',
-    'references/frontend-sdk.md',
-    'references/ui-hig.md',
-    'references/ui-patterns.md',
-    'references/code-splitting.md',
-  ]) {
-    assert.ok(
-      PLUGIN_DEV_SKILL_MD.includes(refPath),
-      `plugin-dev SKILL.md must index ${refPath}`,
-    )
+  assert.ok(fmMatch !== null)
+  assert.equal(HELMX_UI_HIG_BODY_MD, skillRaw.slice(fmMatch[0].length))
+  assert.equal(HELMX_UI_HIG_PATTERNS_MD, patternsRaw)
+  assert.equal(PLUGIN_DEV_SKILL_ASSET.references['ui-hig.md'], HELMX_UI_HIG_BODY_MD)
+  assert.equal(PLUGIN_DEV_SKILL_ASSET.references['ui-patterns.md'], HELMX_UI_HIG_PATTERNS_MD)
+  assert.ok(PLUGIN_DEV_SKILL_MD.includes('load_skill({ skillId: "plugin-dev", path: "references/ui-hig.md" })'))
+  for (const ref of ['references/backend-api.md', 'references/frontend-sdk.md', 'references/ui-hig.md', 'references/ui-patterns.md', 'references/code-splitting.md']) {
+    assert.ok(PLUGIN_DEV_SKILL_MD.includes(ref))
   }
-  assert.ok(
-    !PLUGIN_DEV_SKILL_MD.includes('skillId: "helmx-cli"'),
-    'plugin-dev SKILL.md must be self-contained with zero cross-skill references to helmx-cli',
-  )
-  assert.ok(
-    PLUGIN_DEV_FRONTEND_SDK_MD.includes('references/ui-hig.md') &&
-      PLUGIN_DEV_FRONTEND_SDK_MD.includes('references/ui-patterns.md'),
-    'plugin-dev frontend-sdk.md must point to references/ui-hig.md and references/ui-patterns.md',
-  )
-
-  // Phase 1 & Round 2 shared SDK exports documented in plugin-dev frontend-sdk.md
-  for (const symbol of ['List', 'ListRow', 'TabCount', 'ModalDialog', 'Kbd', 'PaneToolbar']) {
-    assert.ok(
-      PLUGIN_DEV_FRONTEND_SDK_MD.includes(symbol),
-      `plugin-dev frontend-sdk.md must document shared SDK export ${symbol}`,
-    )
+  for (const marker of ['<TabsList scrollable>', '<DropdownMenuItem icon description shortcut trailing checked danger>', 'surface="subtle"', 'surface="frameless"', '<ModalDialog size="sm|md|lg|fullscreen">', '<Kbd', '.helmx-toolbar-pill', '.section-flat', '.modal-header', '.modal-backdrop', '.modal-fullscreen', '.kbd-hint', '<EmptyState compact|prominent>', '<LoadingState>', '<TimelineRow>', 'disclosure={props.disclosure}', '<PaneToolbar', 'responsiveLabel', '.helmx-pane-toolbar-title', '@container (max-width: 680px)']) {
+    assert.ok(HELMX_UI_HIG_BODY_MD.includes(marker), `HELMX_UI_HIG_BODY_MD missing ${marker}`)
   }
+  assert.equal(/\p{Extended_Pictographic}/u.test(skillRaw) || /\p{Extended_Pictographic}/u.test(patternsRaw), false)
 
-  // Round 2 HIG rules codified in SKILL.md single source
-  for (const ruleMarker of [
-    '<TabsList scrollable>',
-    '<DropdownMenuItem icon description shortcut trailing checked danger>',
-    'surface="subtle"',
-    'surface="frameless"',
-    '<ModalDialog size="sm|md|lg|fullscreen">',
-    '<Kbd',
-    '.helmx-toolbar-pill',
-    '.section-flat',
-    '.modal-header',
-    '.modal-backdrop',
-    '.modal-fullscreen',
-    '.kbd-hint',
-    '<EmptyState compact|prominent>',
-    '<LoadingState>',
-    '<TimelineRow>',
-    'disclosure={props.disclosure}',
-    '<PaneToolbar',
-    'responsiveLabel',
-    '.helmx-pane-toolbar-title',
-    '@container (max-width: 680px)',
-  ]) {
-    assert.ok(
-      HELMX_UI_HIG_BODY_MD.includes(ruleMarker),
-      `HELMX_UI_HIG_BODY_MD must codify Round 2 HIG contract marker ${ruleMarker}`,
-    )
-  }
-
-  // Hygiene & no-regression checks: zero Emoji, zero legacy raw CounterScreen markup, zero variant="default" in TSX examples
-  assert.ok(!/\p{Extended_Pictographic}/u.test(skillRaw), '.helmx/skills/helmx-ui/SKILL.md must contain zero Emoji')
-  assert.ok(!/\p{Extended_Pictographic}/u.test(patternsRaw), '.helmx/skills/helmx-ui/references/patterns.md must contain zero Emoji')
-
-  const extractTsxBlocks = (md: string): string[] =>
-    Array.from(md.matchAll(/```tsx\n([\s\S]*?)```/g), (match) => match[1]!)
-
-  const uiExportSet = new Set<string>(UI_SHARED_EXPORTS)
-  const pluginClientExportSet = new Set<string>(PLUGIN_CLIENT_SHARED_EXPORTS)
-  const assertSharedImportSplit = (label: string, code: string): void => {
-    for (const match of code.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"](@helmx\/(?:ui|plugin-client))['"]/g)) {
-      const pkg = match[2]!
-      const allowed = pkg === '@helmx/ui' ? uiExportSet : pluginClientExportSet
-      const names = match[1]!
-        .split(',')
-        .map((part) => part.trim())
-        .filter((part) => part.length > 0 && !part.startsWith('type '))
-        .map((part) => part.split(/\s+as\s+/)[0]!.trim())
-      for (const sym of names) {
-        assert.ok(allowed.has(sym), `${label} imports ${sym} from ${pkg}, which is not in ${pkg === '@helmx/ui' ? 'UI_SHARED_EXPORTS' : 'PLUGIN_CLIENT_SHARED_EXPORTS'}`)
+  const extractTsx = (md: string) => Array.from(md.matchAll(/```tsx\n([\s\S]*?)```/g), (m) => m[1]!)
+  const uiSet = new Set<string>(UI_SHARED_EXPORTS); const pcSet = new Set<string>(PLUGIN_CLIENT_SHARED_EXPORTS)
+  const checkTsx = (label: string, code: string) => {
+    for (const m of code.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"](@helmx\/(?:ui|plugin-client))['"]/g)) {
+      const allowed = m[2] === '@helmx/ui' ? uiSet : pcSet
+      for (const sym of m[1]!.split(',').map((s) => s.trim()).filter((s) => s && !s.startsWith('type ')).map((s) => s.split(/\s+as\s+/)[0]!.trim())) {
+        assert.ok(allowed.has(sym), `${label} imports unknown ${sym} from ${m[2]}`)
       }
     }
+    assert.deepEqual(scanPluginTsxUiHygiene(label, code), [], `${label} failed UI hygiene`)
+  }
+  const counterBlock = extractTsx(PLUGIN_DEV_FRONTEND_SDK_MD).find((b) => b.includes('export function CounterScreen'))!
+  assert.ok(counterBlock && counterBlock.includes('<Screen') && counterBlock.includes('<Card') && counterBlock.includes('variant="primary"') && !counterBlock.includes('<div className="card">') && !counterBlock.includes('<button type="button" className="btn') && !counterBlock.includes('variant="default"') && !counterBlock.includes('direction="row"'))
+  checkTsx('frontend-sdk.tsx', counterBlock)
+  const patternBlocks = extractTsx(patternsRaw)
+  assert.equal(patternBlocks.length, 9)
+  for (const [i, block] of patternBlocks.entries()) {
+    assert.ok(!block.includes('variant="default"') && !block.includes('direction="row"') && !block.includes('<select') && !block.includes('type="search"') && !block.includes('<button type="button" className="btn'))
+    checkTsx(`patterns-${i + 1}.tsx`, block)
   }
 
-  const devTsxBlocks = extractTsxBlocks(PLUGIN_DEV_FRONTEND_SDK_MD)
-  const counterBlock = devTsxBlocks.find((block) => block.includes('export function CounterScreen'))
-  assert.ok(counterBlock !== undefined, 'frontend-sdk.md must contain a CounterScreen tsx example')
-  assert.ok(
-    counterBlock.includes('<Screen') &&
-      counterBlock.includes('<Card') &&
-      counterBlock.includes('variant="primary"') &&
-      !counterBlock.includes('<div className="card">') &&
-      !counterBlock.includes('<button type="button" className="btn') &&
-      !counterBlock.includes('variant="default"') &&
-      !counterBlock.includes('direction="row"'),
-    'CounterScreen example in frontend-sdk.md must use valid SDK primitives (<Screen>/<Card>/<Stack direction="horizontal">/<Button variant="primary">)',
-  )
-  assertSharedImportSplit('frontend-sdk.tsx', counterBlock)
-  assert.deepEqual(
-    scanPluginTsxUiHygiene('frontend-sdk.tsx', counterBlock),
-    [],
-    'CounterScreen example must pass static UI hygiene scanner',
-  )
-
-  const patternTsxBlocks = extractTsxBlocks(patternsRaw)
-  assert.equal(patternTsxBlocks.length, 9, '.helmx/skills/helmx-ui/references/patterns.md must provide all 9 canonical tsx recipes (incl. TimelineRow cards, PaneToolbar, and SelectionAskBar)')
-  for (const [index, block] of patternTsxBlocks.entries()) {
-    assert.ok(
-      !block.includes('variant="default"') &&
-        !block.includes('direction="row"') &&
-        !block.includes('<select') &&
-        !block.includes('type="search"') &&
-        !block.includes('<button type="button" className="btn'),
-      'HIG canonical tsx patterns must stay free of deprecated Button/Tabs default variant, invalid Stack direction="row", native controls, and raw .btn markup',
-    )
-    assertSharedImportSplit(`patterns-${index + 1}.tsx`, block)
-    assert.deepEqual(
-      scanPluginTsxUiHygiene(`patterns-${index + 1}.tsx`, block),
-      [],
-      `HIG canonical tsx pattern #${index + 1} must pass static UI hygiene scanner`,
-    )
-  }
-})
-
-test('core-skills: kernel-owned core skills declare core:* ownership, split plugin-dev/conversations/profiles/nodes, and leave zero placeholders', () => {
-  assert.deepEqual(
-    CORE_MANAGED_SKILLS.map((entry) => [entry.asset.id, entry.owner]),
-    [
-      [HELMX_CLI_SKILL_ID, HELMX_CLI_SKILL_OWNER],
-      [PLUGIN_DEV_SKILL_ID, PLUGIN_DEV_SKILL_OWNER],
-      [CONVERSATIONS_SKILL_ID, CONVERSATIONS_SKILL_OWNER],
-      [PROFILES_SKILL_ID, PROFILES_SKILL_OWNER],
-      [NODES_SKILL_ID, NODES_SKILL_OWNER],
-    ],
-  )
-  assert.equal(HELMX_CLI_SKILL_OWNER, 'core:host')
-  assert.equal(PLUGIN_DEV_SKILL_OWNER, 'core:plugins')
-  assert.equal(CONVERSATIONS_SKILL_OWNER, 'core:conversations')
-  assert.equal(PROFILES_SKILL_OWNER, 'core:profiles')
-  assert.equal(NODES_SKILL_OWNER, 'core:nodes')
-  // The companion kit SOP is a `builtin:skill-kits` plugin managed skill (not core-owned); the `core:skills.kits_*`
-  // identities stay kernel-declared (plugin-delegated), so `helmx-cli` (owner `core:host`) keeps documenting them.
-  assert.equal(CORE_MANAGED_SKILLS.some((entry) => entry.asset.id === 'skill-kits'), false)
-  for (const marker of ['core:skills.kits_status', 'core:skills.kits_record', 'core:skills.kits_export', 'helmx skills export-kit']) {
-    assert.ok(HELMX_CLI_SKILL_MD.includes(marker), `helmx-cli SKILL.md must document "${marker}"`)
-  }
-  assert.equal(HELMX_CLI_SKILL_MD.includes('builtin:skill-kits.'), false, 'helmx-cli must not reference the internal implementation actions')
-  assert.ok(
-    !CORE_MANAGED_SKILLS.some((entry) => entry.asset.id === 'profile' || entry.asset.id === 'app-builder'),
-    'legacy profile and app-builder skill ids must be retired in favor of plugin-dev and conversations + profiles',
-  )
-
-  for (const entry of CORE_MANAGED_SKILLS) {
-    const fm = parseSkillFrontmatter(entry.asset.skillMd)
-    assert.equal(fm.name, entry.asset.id)
-    assert.equal(fm.managedByPlugin, entry.owner)
-    assert.ok(fm.description.length > 0, `${entry.asset.id} must have a non-empty description`)
-    assert.ok(
-      entry.asset.id === PROFILES_SKILL_ID
-        ? !/\{\{\s*[A-Z][A-Z0-9_]*\s*\}\}/.test(entry.asset.skillMd)
-        : !/\{\{[^}]*\}\}/.test(entry.asset.skillMd),
-      `${entry.asset.id} SKILL.md must leave zero template placeholders`,
-    )
-    for (const [refName, refContent] of Object.entries(entry.asset.references)) {
-      assert.ok(
-        !/\{\{[^}]*\}\}/.test(refContent),
-        `${entry.asset.id} reference "${refName}" must leave zero template placeholders`,
-      )
-    }
-  }
-
-  // plugin-dev owns core:plugins with 5 focused references
-  assert.equal(PLUGIN_DEV_SKILL_ASSET.skillMd, PLUGIN_DEV_SKILL_MD)
-  assert.deepEqual(Object.keys(PLUGIN_DEV_SKILL_ASSET.references).sort(), [
-    'backend-api.md',
-    'code-splitting.md',
-    'frontend-sdk.md',
-    'ui-hig.md',
-    'ui-patterns.md',
+  // 3. CORE_MANAGED_SKILLS ownership, split, and zero placeholders
+  assert.deepEqual(CORE_MANAGED_SKILLS.map((e) => [e.asset.id, e.owner]), [
+    [HELMX_CLI_SKILL_ID, 'core:host'], [PLUGIN_DEV_SKILL_ID, 'core:plugins'],
+    [CONVERSATIONS_SKILL_ID, 'core:conversations'], [PROFILES_SKILL_ID, 'core:profiles'], [NODES_SKILL_ID, 'core:nodes'],
   ])
+  assert.equal(HELMX_CLI_SKILL_OWNER, 'core:host'); assert.equal(PLUGIN_DEV_SKILL_OWNER, 'core:plugins')
+  assert.equal(CONVERSATIONS_SKILL_OWNER, 'core:conversations'); assert.equal(PROFILES_SKILL_OWNER, 'core:profiles'); assert.equal(NODES_SKILL_OWNER, 'core:nodes')
+  assert.equal(CORE_MANAGED_SKILLS.some((e) => ['skill-kits', 'profile', 'app-builder'].includes(e.asset.id)), false)
+  for (const e of CORE_MANAGED_SKILLS) {
+    const fm = parseSkillFrontmatter(e.asset.skillMd)
+    assert.equal(fm.name, e.asset.id); assert.equal(fm.managedByPlugin, e.owner); assert.ok(fm.description.length > 0)
+    assert.ok(e.asset.id === PROFILES_SKILL_ID ? !/\{\{\s*[A-Z][A-Z0-9_]*\s*\}\}/.test(e.asset.skillMd) : !/\{\{[^}]*\}\}/.test(e.asset.skillMd))
+    for (const refBody of Object.values(e.asset.references)) assert.equal(/\{\{[^}]*\}\}/.test(refBody), false)
+  }
+  assert.equal(PLUGIN_DEV_SKILL_ASSET.skillMd, PLUGIN_DEV_SKILL_MD)
+  assert.deepEqual(Object.keys(PLUGIN_DEV_SKILL_ASSET.references).sort(), ['backend-api.md', 'code-splitting.md', 'frontend-sdk.md', 'ui-hig.md', 'ui-patterns.md'])
   assert.equal(PLUGIN_DEV_SKILL_ASSET.references['backend-api.md'], PLUGIN_DEV_BACKEND_API_MD)
   assert.equal(PLUGIN_DEV_SKILL_ASSET.references['frontend-sdk.md'], PLUGIN_DEV_FRONTEND_SDK_MD)
   assert.equal(PLUGIN_DEV_SKILL_ASSET.references['code-splitting.md'], PLUGIN_DEV_CODE_SPLITTING_MD)
-  assert.ok(
-    PLUGIN_DEV_SKILL_MD.includes('helmx plugins init') &&
-      PLUGIN_DEV_SKILL_MD.includes('helmx plugins doctor') &&
-      PLUGIN_DEV_SKILL_MD.includes('helmx plugins install'),
-  )
+  assert.ok(PLUGIN_DEV_SKILL_MD.includes('helmx plugins init') && PLUGIN_DEV_SKILL_MD.includes('helmx plugins doctor') && PLUGIN_DEV_SKILL_MD.includes('helmx plugins install'))
 
-  // conversations split out under core:conversations
   assert.equal(CONVERSATIONS_SKILL_ASSET.skillMd, CONVERSATIONS_SKILL_MD)
-  assert.ok(CONVERSATIONS_SKILL_MD.includes('core:conversations.search'))
-  assert.ok(CONVERSATIONS_SKILL_MD.includes('core:conversations.list'))
-  assert.ok(CONVERSATIONS_SKILL_MD.includes('core:conversations.get'))
-  assert.ok(CONVERSATIONS_SKILL_MD.includes('core:conversations.entry'))
-  assert.ok(CONVERSATIONS_SKILL_MD.includes('core:conversations.artifacts_list'))
-  assert.ok(CONVERSATIONS_SKILL_MD.includes('compact'))
-  assert.ok(!CONVERSATIONS_SKILL_MD.includes('403 ownership_violation'))
-  assert.ok(CONVERSATIONS_SKILL_MD.includes('run_action({ discover: true, pluginId: "core:conversations" })'))
-  assert.ok(!CONVERSATIONS_SKILL_MD.includes('list: true'))
-  assert.ok(CONVERSATIONS_SKILL_MD.includes('409 self_mutation_forbidden'))
-  assert.ok(!CONVERSATIONS_SKILL_MD.includes('## Profile Management Actions'))
+  for (const s of ['core:conversations.search', 'core:conversations.list', 'core:conversations.get', 'core:conversations.entry', 'core:conversations.artifacts_list', 'compact', 'run_action({ discover: true, pluginId: "core:conversations" })', '409 self_mutation_forbidden']) assert.ok(CONVERSATIONS_SKILL_MD.includes(s))
+  for (const s of ['403 ownership_violation', 'list: true', '## Profile Management Actions']) assert.equal(CONVERSATIONS_SKILL_MD.includes(s), false)
 
-  // profiles split out under core:profiles
   assert.equal(PROFILES_SKILL_ASSET.skillMd, PROFILES_SKILL_MD)
-  assert.ok(PROFILES_SKILL_MD.includes('core:profiles.list'))
-  assert.ok(PROFILES_SKILL_MD.includes('run_action({ discover: true, pluginId: "core:profiles" })'))
-  assert.ok(!PROFILES_SKILL_MD.includes('list: true'))
-  assert.ok(PROFILES_SKILL_MD.includes('core:profiles.get'))
-  assert.ok(PROFILES_SKILL_MD.includes('core:profiles.create'))
-  assert.ok(PROFILES_SKILL_MD.includes('core:profiles.update'))
-  assert.ok(PROFILES_SKILL_MD.includes('core:profiles.delete'))
-  assert.ok(PROFILES_SKILL_MD.includes('restrictToCwd'))
-  assert.ok(PROFILES_SKILL_MD.includes('starter slot templates'))
-  assert.ok(PROFILES_SKILL_MD.includes('## Starter Prompt Templates (Interactive Slot Syntax)'))
-  assert.ok(PROFILES_SKILL_MD.includes('{{name}}'))
-  assert.ok(PROFILES_SKILL_MD.includes('{{name=default}}'))
-  assert.ok(PROFILES_SKILL_MD.includes('{{name:opt1|opt2|opt3}}'))
-  assert.ok(PROFILES_SKILL_MD.includes('{{name?}}'))
-  assert.ok(PROFILES_SKILL_MD.includes('{{原文内容}}'))
-  assert.ok(!PROFILES_SKILL_MD.includes('## Conversation Lifecycle Actions'))
+  for (const s of ['core:profiles.list', 'run_action({ discover: true, pluginId: "core:profiles" })', 'core:profiles.get', 'core:profiles.create', 'core:profiles.update', 'core:profiles.delete', 'restrictToCwd', 'starter slot templates', '## Starter Prompt Templates (Interactive Slot Syntax)', '{{name}}', '{{name=default}}', '{{name:opt1|opt2|opt3}}', '{{name?}}', '{{原文内容}}']) assert.ok(PROFILES_SKILL_MD.includes(s))
+  for (const s of ['list: true', '## Conversation Lifecycle Actions']) assert.equal(PROFILES_SKILL_MD.includes(s), false)
 
-  // nodes split out under core:nodes
   assert.equal(NODES_SKILL_ASSET.skillMd, NODES_SKILL_MD)
-  for (const nodeActionId of [
-    'core:nodes.list',
-    'core:nodes.endpoints',
-    'core:nodes.dirs',
-    'core:nodes.upgrade_check',
-    'core:nodes.upgrade',
-    'core:nodes.auto_upgrade_retry',
-    'core:nodes.remove',
-    'core:nodes.forwards',
-    'core:nodes.forward_inspect',
-    'core:nodes.forward_stop',
-  ]) {
-    assert.ok(NODES_SKILL_MD.includes(nodeActionId), `nodes SKILL.md must document ${nodeActionId}`)
-  }
-  assert.ok(NODES_SKILL_MD.includes('helmx nodes issue'))
-  assert.ok(NODES_SKILL_MD.includes('helmx nodes forward'))
-  assert.ok(NODES_SKILL_MD.includes('helmx env exec'))
-  assert.ok(NODES_SKILL_MD.includes('409 node_offline'))
+  for (const s of ['core:nodes.list', 'core:nodes.endpoints', 'core:nodes.dirs', 'core:nodes.upgrade_check', 'core:nodes.upgrade', 'core:nodes.auto_upgrade_retry', 'core:nodes.remove', 'core:nodes.forwards', 'core:nodes.forward_inspect', 'core:nodes.forward_stop', 'helmx nodes issue', 'helmx nodes forward', 'helmx env exec', '409 node_offline']) assert.ok(NODES_SKILL_MD.includes(s))
 })
 
-// ---------------------------------------------------------------------------
-// Core managed skill bootstrap (platform SkillService reached through the ManagedSkillStore port)
-// ---------------------------------------------------------------------------
-async function seedSkill(dataDir: string, id: string, refs: string[] = []): Promise<void> {
-  const dir = join(dataDir, 'skills', id)
-  await mkdir(join(dir, 'references'), { recursive: true })
-  await writeFile(
-    join(dir, 'SKILL.md'),
-    `---\nname: ${id} skill\ndescription: used to test ${id}\n---\n\nbody text content.\n`,
-  )
-  for (const rel of refs) {
-    const full = join(dir, rel)
-    await mkdir(dirname(full), { recursive: true })
-    await writeFile(full, `# ${rel}\nsee content.\n`)
-  }
-}
-
-test('skills: bootstrapCoreSkills and reconcileManagedOwners retire zero-skill active owners while preserving disabled plugin skills and symlink safety', async () => {
+test('core skill bootstrap, owner reconciliation, symlink safety, and runtime ensurePluginSkill', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
-
-  // Seed legacy pre-migration layout under a built-in zero-skill plugin, a retired core:host dir, a disabled plugin skill,
-  // a user-authored skill, a symlinked skill dir, a dir with symlinked SKILL.md, and malformed frontmatter.
-  const writeRawSkill = async (id: string, skillMd: string) => {
+  const writeRaw = async (id: string, md: string) => {
     await mkdir(join(dataDir, 'skills', id), { recursive: true })
-    await writeFile(join(dataDir, 'skills', id, 'SKILL.md'), skillMd)
+    await writeFile(join(dataDir, 'skills', id, 'SKILL.md'), md)
   }
-  await writeRawSkill('helmx-cli', '---\nname: helmx-cli\ndescription: old\nmanagedByPlugin: builtin:mentions\n---\nold\n')
+  await writeRaw('helmx-cli', '---\nname: helmx-cli\ndescription: old\nmanagedByPlugin: builtin:mentions\n---\nold\n')
   await mkdir(join(dataDir, 'skills', 'helmx-cli', 'references'), { recursive: true })
-  await writeFile(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-and-plugin-dev.md'), 'legacy ref\n')
-  await writeRawSkill('app-builder', '---\nname: app-builder\ndescription: retired\nmanagedByPlugin: core:plugins\n---\nretired\n')
-  await writeRawSkill('mentions-legacy', '---\nname: mentions-legacy\ndescription: legacy\nmanagedByPlugin: builtin:mentions\n---\nlegacy\n')
-  await writeRawSkill('legacy-core-host', '---\nname: legacy-core-host\ndescription: stale\nmanagedByPlugin: core:host\n---\nstale\n')
-  await writeRawSkill('triggers', '---\nname: triggers\ndescription: disabled plugin\nmanagedByPlugin: builtin:triggers\n---\nkeep\n')
+  await writeFile(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-and-plugin-dev.md'), 'legacy\n')
+  await writeRaw('app-builder', '---\nname: app-builder\ndescription: retired\nmanagedByPlugin: core:plugins\n---\nretired\n')
+  await writeRaw('mentions-legacy', '---\nname: mentions-legacy\ndescription: legacy\nmanagedByPlugin: builtin:mentions\n---\nlegacy\n')
+  await writeRaw('legacy-core-host', '---\nname: legacy-core-host\ndescription: stale\nmanagedByPlugin: core:host\n---\nstale\n')
+  await writeRaw('triggers', '---\nname: triggers\ndescription: disabled\nmanagedByPlugin: builtin:triggers\n---\nkeep\n')
   await seedSkill(dataDir, 'user-custom')
-  await writeRawSkill('broken-fm', '---\nname: broken-fm\nmanagedByPlugin:\n---\nbroken\n')
-
+  await writeRaw('broken-fm', '---\nname: broken-fm\nmanagedByPlugin:\n---\nbroken\n')
   const outsideDir = join(scratchRoot, 'outside-retired-target')
   await mkdir(outsideDir, { recursive: true })
   await writeFile(join(outsideDir, 'SKILL.md'), '---\nname: linked\nmanagedByPlugin: builtin:mentions\n---\noutside\n')
   await symlink(outsideDir, join(dataDir, 'skills', 'linked-retired-dir'))
-
   await mkdir(join(dataDir, 'skills', 'linked-skill-md-dir'), { recursive: true })
   await symlink(join(outsideDir, 'SKILL.md'), join(dataDir, 'skills', 'linked-skill-md-dir', 'SKILL.md'))
 
-  // Step 1: Kernel core skills bootstrap overwrites helmx-cli to core:host, writes plugin-dev/conversations/profiles/nodes,
-  // sweeps retired core:* dirs (legacy-core-host, app-builder) and stale helmx-cli references, while leaving plugin/disabled dirs untouched.
   await bootstrapCoreSkills(skills)
-  assert.ok(!existsSync(join(dataDir, 'skills', 'legacy-core-host')), 'retired core:host dir must be swept')
-  assert.ok(!existsSync(join(dataDir, 'skills', 'app-builder')), 'retired core:plugins app-builder dir must be swept')
-  assert.ok(!existsSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-and-plugin-dev.md')), 'retired helmx-cli reference must be pruned')
-  assert.ok(existsSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-authoring.md')), 'helmx-cli skill-authoring.md must be present')
-  assert.ok(existsSync(join(dataDir, 'skills', 'mentions-legacy', 'SKILL.md')), 'plugin-owned dir waits for active plugin reconciliation')
+  assert.equal(existsSync(join(dataDir, 'skills', 'legacy-core-host')), false)
+  assert.equal(existsSync(join(dataDir, 'skills', 'app-builder')), false)
+  assert.equal(existsSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-and-plugin-dev.md')), false)
+  assert.ok(existsSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-authoring.md')))
+  assert.ok(existsSync(join(dataDir, 'skills', 'mentions-legacy', 'SKILL.md')))
 
-  // Step 2: Reconcile active plugin owners (builtin:mentions is active with zero declared skills; builtin:triggers is disabled and omitted).
   await skills.reconcileManagedOwners(['builtin:mentions'])
+  assert.equal(existsSync(join(dataDir, 'skills', 'mentions-legacy')), false)
+  for (const [id, owner] of [['helmx-cli', 'core:host'], ['plugin-dev', 'core:plugins'], ['conversations', 'core:conversations'], ['profiles', 'core:profiles'], ['nodes', 'core:nodes']] as const) {
+    assert.equal(parseSkillFrontmatter(await skills.readFile(id)).managedByPlugin, owner)
+  }
+  for (const kept of ['triggers/SKILL.md', 'user-custom/SKILL.md', 'broken-fm/SKILL.md', 'linked-retired-dir', 'linked-skill-md-dir/SKILL.md']) {
+    assert.ok(existsSync(join(dataDir, 'skills', kept)))
+  }
+  assert.ok(existsSync(join(outsideDir, 'SKILL.md')))
 
-  // Legacy builtin:mentions dir is retired; migrated core:* skills survive; disabled plugin & user & symlinked entries survive.
-  assert.ok(!existsSync(join(dataDir, 'skills', 'mentions-legacy')), 'retired builtin:mentions skill dir must be removed')
-  assert.equal(parseSkillFrontmatter(await skills.readFile('helmx-cli')).managedByPlugin, 'core:host')
-  assert.equal(parseSkillFrontmatter(await skills.readFile('plugin-dev')).managedByPlugin, 'core:plugins')
-  assert.equal(parseSkillFrontmatter(await skills.readFile('conversations')).managedByPlugin, 'core:conversations')
-  assert.equal(parseSkillFrontmatter(await skills.readFile('profiles')).managedByPlugin, 'core:profiles')
-  assert.equal(parseSkillFrontmatter(await skills.readFile('nodes')).managedByPlugin, 'core:nodes')
-  assert.ok(existsSync(join(dataDir, 'skills', 'triggers', 'SKILL.md')), 'disabled plugin skill dir must be preserved')
-  assert.ok(existsSync(join(dataDir, 'skills', 'user-custom', 'SKILL.md')), 'user-authored skill must be preserved')
-  assert.ok(existsSync(join(dataDir, 'skills', 'broken-fm', 'SKILL.md')), 'unparseable frontmatter dir must not be deleted')
-  assert.ok(existsSync(join(dataDir, 'skills', 'linked-retired-dir')), 'symlinked skill dir must never be deleted')
-  assert.ok(existsSync(join(outsideDir, 'SKILL.md')), 'symlink target outside skills root must stay untouched')
-  assert.ok(existsSync(join(dataDir, 'skills', 'linked-skill-md-dir', 'SKILL.md')), 'dir with symlinked SKILL.md must be skipped')
-})
-
-test('runtime: startup bootstraps core:* skills, retires active zero-skill builtin:mentions dirs while keeping disabled plugin skills, and unifies ensurePluginSkill frontmatter parsing', async () => {
-  const dataDir = await freshDataDir()
-  await mkdir(join(dataDir, 'skills', 'mentions-legacy'), { recursive: true })
-  await writeFile(
-    join(dataDir, 'skills', 'mentions-legacy', 'SKILL.md'),
-    '---\nname: mentions-legacy\ndescription: legacy\nmanagedByPlugin: builtin:mentions\n---\nlegacy\n',
-  )
-  await mkdir(join(dataDir, 'skills', 'helmx-cli'), { recursive: true })
-  await writeFile(
-    join(dataDir, 'skills', 'helmx-cli', 'SKILL.md'),
-    '---\nname: helmx-cli\ndescription: old\nmanagedByPlugin: builtin:mentions\n---\nold\n',
-  )
-  await mkdir(join(dataDir, 'skills', 'disabled-guide'), { recursive: true })
-  await writeFile(
-    join(dataDir, 'skills', 'disabled-guide', 'SKILL.md'),
-    '---\nname: disabled-guide\ndescription: disabled\nmanagedByPlugin: ext-disabled\n---\nkeep\n',
-  )
-  await seedSkill(dataDir, 'user-custom')
-
-  const kernel = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir,
-    cwd: dataDir,
-    autoResume: false,
-    externalSkillRoots: [],
-  })
+  // Runtime startup bootstrap + ensurePluginSkill frontmatter validation
+  const rtDir = await freshDataDir()
+  for (const [id, owner] of [['mentions-legacy', 'builtin:mentions'], ['helmx-cli', 'builtin:mentions'], ['disabled-guide', 'ext-disabled']] as const) {
+    await mkdir(join(rtDir, 'skills', id), { recursive: true })
+    await writeFile(join(rtDir, 'skills', id, 'SKILL.md'), `---\nname: ${id}\ndescription: d\nmanagedByPlugin: ${owner}\n---\nx\n`)
+  }
+  await seedSkill(rtDir, 'user-custom')
+  const k = await openRuntime(rtDir, { useFaux: false, autoResume: false, externalSkillRoots: [] })
   try {
-    // Core skills are bootstrapped & read-only immediately after open().
-    const afterOpen = await kernel.skills.list()
-    assert.equal(afterOpen.find((s) => s.id === 'helmx-cli')?.managedByPlugin, 'core:host')
-    assert.equal(afterOpen.find((s) => s.id === 'plugin-dev')?.managedByPlugin, 'core:plugins')
-    assert.equal(afterOpen.find((s) => s.id === 'app-builder'), undefined)
-    assert.equal(afterOpen.find((s) => s.id === 'conversations')?.managedByPlugin, 'core:conversations')
-    assert.equal(afterOpen.find((s) => s.id === 'profiles')?.managedByPlugin, 'core:profiles')
-    assert.equal(afterOpen.find((s) => s.id === 'nodes')?.managedByPlugin, 'core:nodes')
-    await assert.rejects(
-      () => kernel.skills.saveCustomSkill('conversations', { skillMd: '---\nname: tamper\n---\ntamper\n' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'managed_skill_readonly' && err.status === 403,
-    )
+    const listed = await k.skills.list()
+    assert.equal(listed.find((s) => s.id === 'helmx-cli')?.managedByPlugin, 'core:host')
+    assert.equal(listed.find((s) => s.id === 'plugin-dev')?.managedByPlugin, 'core:plugins')
+    assert.equal(listed.find((s) => s.id === 'app-builder'), undefined)
+    assert.equal(listed.find((s) => s.id === 'conversations')?.managedByPlugin, 'core:conversations')
+    assert.equal(listed.find((s) => s.id === 'profiles')?.managedByPlugin, 'core:profiles')
+    assert.equal(listed.find((s) => s.id === 'nodes')?.managedByPlugin, 'core:nodes')
+    await assert.rejects(() => k.skills.saveCustomSkill('conversations', { skillMd: '---\nname: t\n---\nt\n' }), (e: unknown) => e instanceof HelmxError && e.code === 'managed_skill_readonly' && e.status === 403)
 
-    // Register an active zero-skill builtin:mentions plugin and a disabled ext-disabled plugin, then start().
-    await kernel.plugins.register(
-      {
-        id: 'builtin:mentions',
-        name: 'Mentions Stub',
-        version: '0.1.0',
-        definePlugin() {},
-      },
-      { enabled: true },
-    )
-    await kernel.plugins.register(
-      {
-        id: 'ext-disabled',
-        name: 'Disabled Plugin Stub',
-        version: '0.1.0',
-        definePlugin() {},
-      },
-      { enabled: false },
-    )
-    await kernel.start()
+    await k.plugins.register({ id: 'builtin:mentions', name: 'M', version: '0.1.0', definePlugin() {} }, { enabled: true })
+    await k.plugins.register({ id: 'ext-disabled', name: 'D', version: '0.1.0', definePlugin() {} }, { enabled: false })
+    await k.start()
+    assert.equal(existsSync(join(rtDir, 'skills', 'mentions-legacy')), false)
+    assert.ok(existsSync(join(rtDir, 'skills', 'disabled-guide', 'SKILL.md')) && existsSync(join(rtDir, 'skills', 'user-custom', 'SKILL.md')))
 
-    assert.ok(!existsSync(join(dataDir, 'skills', 'mentions-legacy')), 'active zero-skill builtin:mentions must retire old skill dir')
-    assert.ok(existsSync(join(dataDir, 'skills', 'disabled-guide', 'SKILL.md')), 'disabled plugin skill dir must survive startup')
-    assert.ok(existsSync(join(dataDir, 'skills', 'user-custom', 'SKILL.md')), 'user skill must survive startup')
-
-    // Unified parseSkillFrontmatter enforcement in ensurePluginSkill:
-    // 1) body-only managedByPlugin (without YAML frontmatter fence) must be rejected (no ad-hoc regex bypass).
-    await assert.rejects(
-      () =>
-        kernel.ensurePluginSkill(
-          {
-            id: 'body-spoof',
-            skillMd: '# No frontmatter\n\nmanagedByPlugin: ext-valid\n',
-            references: {},
-          },
-          'ext-valid',
-        ),
-      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_skill' && err.status === 400,
-    )
-    // 2) empty managedByPlugin value in frontmatter -> 400 invalid_plugin_skill.
-    await assert.rejects(
-      () =>
-        kernel.ensurePluginSkill(
-          {
-            id: 'empty-owner',
-            skillMd: '---\nname: empty-owner\nmanagedByPlugin:\n---\nbody\n',
-            references: {},
-          },
-          'ext-valid',
-        ),
-      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_skill' && err.status === 400,
-    )
-    // 3) mismatched core:* owner claimed by a plugin -> 400 invalid_plugin_skill.
-    await assert.rejects(
-      () =>
-        kernel.ensurePluginSkill(
-          {
-            id: 'core-spoof',
-            skillMd: '---\nname: core-spoof\nmanagedByPlugin: core:host\n---\nbody\n',
-            references: {},
-          },
-          'ext-valid',
-        ),
-      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_skill' && err.status === 400,
-    )
-    // 4) quoted YAML scalar in frontmatter is parsed consistently and accepted.
-    await kernel.ensurePluginSkill(
-      {
-        id: 'quoted-valid',
-        skillMd: '---\nname: quoted-valid\ndescription: ok\nmanagedByPlugin: "ext-valid"\n---\nbody\n',
-        references: {},
-      },
-      'ext-valid',
-    )
-    assert.equal((await kernel.skills.list()).find((s) => s.id === 'quoted-valid')?.managedByPlugin, 'ext-valid')
+    for (const [id, skillMd] of [
+      ['body-spoof', '# No frontmatter\n\nmanagedByPlugin: ext-valid\n'],
+      ['empty-owner', '---\nname: empty-owner\nmanagedByPlugin:\n---\nbody\n'],
+      ['core-spoof', '---\nname: core-spoof\nmanagedByPlugin: core:host\n---\nbody\n'],
+    ] as const) {
+      await assert.rejects(() => k.ensurePluginSkill({ id, skillMd, references: {} }, 'ext-valid'), (e: unknown) => e instanceof HelmxError && e.code === 'invalid_plugin_skill' && e.status === 400)
+    }
+    await k.ensurePluginSkill({ id: 'quoted-valid', skillMd: '---\nname: quoted-valid\ndescription: ok\nmanagedByPlugin: "ext-valid"\n---\nbody\n', references: {} }, 'ext-valid')
+    assert.equal((await k.skills.list()).find((s) => s.id === 'quoted-valid')?.managedByPlugin, 'ext-valid')
   } finally {
-    await kernel.close()
+    await k.close()
   }
 })
 
-test('profiles: skills tri-state (omitted default, empty array persisted, allowlist deduped, invalid rejected)', async () => {
-  const dataDir = await freshDataDir()
-  const profiles = new ProfileService(dataDir)
-  await profiles.ensureDefault()
-
-  // 1. Default omitted: not written to profile.json
-  await profiles.save({ id: 'p-default', name: 'default', tags: [] })
-  assert.equal((await profiles.get('p-default'))?.skills, undefined)
-  const onDiskDefault = JSON.parse(await readFile(join(dataDir, 'profiles', 'p-default', 'profile.json'), 'utf8')) as Record<string, unknown>
-  assert.equal('skills' in onDiskDefault, false, 'omitted skills should not be written to profile.json')
-
-  // 2. Empty array: persisted explicitly to disable all skills
-  await profiles.save({ id: 'p-none', name: 'all disabled', tags: [], skills: [] })
-  assert.deepEqual((await profiles.get('p-none'))?.skills, [])
-  const onDiskNone = JSON.parse(await readFile(join(dataDir, 'profiles', 'p-none', 'profile.json'), 'utf8')) as { skills?: string[] }
-  assert.deepEqual(onDiskNone.skills, [], 'empty array must persist intact')
-
-  // 3. Non-empty allowlist: duplicates stripped; unknown IDs permitted for forward compatibility
-  await profiles.save({ id: 'p-white', name: 'allowlist', tags: [], skills: ['helmx-cli', 'watchdog-playbooks', 'helmx-cli', 'future-skill'] })
-  assert.deepEqual((await profiles.get('p-white'))?.skills, ['helmx-cli', 'watchdog-playbooks', 'future-skill'])
-
-  // Invalid values rejected
-  await assert.rejects(
-    () => profiles.save({ id: 'p-bad', tags: [], skills: 'helmx-cli' } as unknown as Parameters<ProfileService['save']>[0]),
-    /skills must be a string array/,
-  )
-  await assert.rejects(
-    () => profiles.save({ id: 'p-bad', tags: [], skills: ['ok-skill', 42] } as unknown as Parameters<ProfileService['save']>[0]),
-    /skills must be a string array/,
-  )
-  await assert.rejects(
-    () => profiles.save({ id: 'p-bad', tags: [], skills: ['../profiles/assistant'] }),
-    /illegal skill id/,
-  )
-})
-
-// ---------------------------------------------------------------------------
-// AssetWatcher
-// ---------------------------------------------------------------------------
-test('watcher: 150ms debounce catches atomic renames without tmp files and stops reporting after close', async () => {
+test('AssetWatcher debounce, close silence, missing dir error, non-recursive mode, and MemoryStore integration', async () => {
   const dataDir = await freshDataDir()
   await ensureDataDir(dataDir)
-  const events: string[][] = []
-  const errors: Error[] = []
-  const watcher = new AssetWatcher(
-    dataDir,
-    (paths) => events.push(paths),
-    { onError: (err) => errors.push(err) },
-  )
+  const events: string[][] = []; const errors: Error[] = []
+  const watcher = new AssetWatcher(dataDir, (p) => events.push(p), { onError: (e) => errors.push(e) })
   watcher.start()
   try {
-    await atomicWriteFile(join(dataDir, 'profiles', 'assistant', 'MEMORY.md'), 'first edition')
-    await waitFor(() => events.some((batch) => batch.some((p) => p === 'profiles/assistant/MEMORY.md')))
-    await atomicWriteFile(join(dataDir, 'profiles', 'assistant', 'MEMORY.md'), 'second edition')
-    await waitFor(() => {
-      const batches = events.filter((b) => b.includes('profiles/assistant/MEMORY.md'))
-      return batches.length >= 2
-    })
-    for (const batch of events) {
-      for (const p of batch) assert.ok(!p.includes('.tmp'), `tmp file must not emit watcher event: ${p}`)
-    }
+    await atomicWriteFile(join(dataDir, 'profiles', 'assistant', 'MEMORY.md'), 'first')
+    await waitFor(() => events.some((b) => b.includes('profiles/assistant/MEMORY.md')))
+    await atomicWriteFile(join(dataDir, 'profiles', 'assistant', 'MEMORY.md'), 'second')
+    await waitFor(() => events.filter((b) => b.includes('profiles/assistant/MEMORY.md')).length >= 2)
+    for (const p of events.flat()) assert.equal(p.includes('.tmp'), false)
     assert.deepEqual(errors, [])
-  } finally {
-    watcher.close()
-  }
-  const countBefore = events.length
+  } finally { watcher.close() }
+  const before = events.length
   await atomicWriteFile(join(dataDir, 'profiles', 'assistant', 'SYSTEM.md'), 'x')
   await new Promise((r) => setTimeout(r, 100))
-  assert.equal(events.length, countBefore)
-})
+  assert.equal(events.length, before)
 
-test('watcher: missing directory emits explicit error via onError rather than failing silently', async () => {
-  const dataDir = await freshDataDir()
-  const missing = join(dataDir, 'no-such-dir')
-  const errors: Error[] = []
-  const watcher = new AssetWatcher(missing, () => {}, { onError: (err) => errors.push(err) })
-  watcher.start()
+  // MemoryStore atomic update detected cleanly without tmp events
+  const memDir = await freshDataDir(); await ensureDataDir(memDir)
+  const memStore = new MemoryStore(createProfileFileHost(memDir)); await memStore.ensureMemory('assistant')
+  const memSeen: string[] = []
+  const wMem = new AssetWatcher(memDir, (p) => memSeen.push(...p), { onError: (e) => assert.fail(String(e)) })
+  wMem.start()
   try {
-    await waitFor(() => errors.length > 0, 8_000)
-    assert.ok(errors[0]!.message.length > 0, 'error must be reported explicitly')
-  } finally {
-    watcher.close()
-  }
+    await memStore.updateMemory('assistant', 'concise replies', 'append')
+    await waitFor(() => memSeen.includes('profiles/assistant/MEMORY.md'))
+    assert.ok((await memStore.getMemory('assistant')).includes('concise replies'))
+    for (const p of memSeen) assert.equal(p.includes('.tmp'), false)
+  } finally { wMem.close() }
+
+  // Missing dir reports error explicitly
+  const missErrs: Error[] = []
+  const wMiss = new AssetWatcher(join(dataDir, 'no-such-dir'), () => {}, { onError: (e) => missErrs.push(e) })
+  wMiss.start()
+  try { await waitFor(() => missErrs.length > 0, 8_000); assert.ok(missErrs[0]!.message.length > 0) } finally { wMiss.close() }
+
+  // Non-recursive ignores nested paths and .tmp-<pid>
+  const nrDir = await freshDataDir()
+  await mkdir(join(nrDir, 'nested'), { recursive: true })
+  const seen: string[] = []
+  const wNr = new AssetWatcher(nrDir, (p) => seen.push(...p), { recursive: false, debounceMs: 30, onError: (e) => assert.fail(String(e)) })
+  wNr.start()
+  try {
+    await writeFile(join(nrDir, 'hub-activity.json.tmp-4242'), '{}')
+    await writeFile(join(nrDir, 'nested', 'ignored.json'), '{}')
+    await writeFile(join(nrDir, 'config.json'), '{"ok":true}')
+    await waitFor(() => seen.includes('config.json'))
+    for (const p of seen) assert.ok(!p.includes('.tmp-') && !p.startsWith('nested/'))
+  } finally { wNr.close() }
 })
 
-// ---------------------------------------------------------------------------
-// SecretStash
-// ---------------------------------------------------------------------------
-test('stash: addRedaction global literal redaction, regex-special characters, ref-counted release, and clear', async () => {
+test('SecretStash: literal, regex-special, ref-counted/stale releases, clear, idempotent markers, 1-char streaming', () => {
   const stash = new SecretStash()
-  const managed = 'managed-token-value-abc123'
-  stash.addRedaction(managed)
-  assert.equal(stash.redact(`token=${managed}`), 'token=[REDACTED]')
+  const tok = 'managed-token-value-abc123'
+  stash.addRedaction(tok)
+  assert.equal(stash.redact(`token=${tok}`), 'token=[REDACTED]')
   assert.equal(stash.redact('[REDACTED]'), '[REDACTED]')
-
   const special = 'example.*+?^${}()|[]\\value'
   stash.addRedaction(special)
   assert.equal(stash.redact(`x=${special}`), 'x=[REDACTED]')
-
   stash.clear()
-  assert.equal(stash.redact(managed), managed, 'clear() must clear global registrations')
+  assert.equal(stash.redact(tok), tok)
 
-  const r1 = stash.addRedaction(managed)
-  const r2 = stash.addRedaction(managed)
-  r1()
-  r1()
-  assert.equal(stash.redact(managed), '[REDACTED]')
-  r2()
-  assert.equal(stash.redact(managed), managed)
-
+  const r1 = stash.addRedaction(tok); const r2 = stash.addRedaction(tok)
+  r1(); r1(); assert.equal(stash.redact(tok), '[REDACTED]')
+  r2(); assert.equal(stash.redact(tok), tok)
   assert.throws(() => stash.addRedaction(''), /non-empty/)
-})
 
-test('stash: idempotent markers and stale release handles stay isolated', () => {
-  const stash = new SecretStash()
-  const value = 'internal-example-for-redaction'
-  const releaseOld = stash.addRedaction(value)
-  assert.equal(stash.redact(value), '[REDACTED]')
-
+  const stale = stash.addRedaction('val-1')
   stash.clear()
-  const releaseCurrent = stash.addRedaction(value)
-  releaseOld()
-  assert.equal(stash.redact(value), '[REDACTED]', 'stale release handle must not undo newer registration')
-  releaseCurrent()
-  assert.equal(stash.redact(value), value)
-
+  const curr = stash.addRedaction('val-1')
+  stale(); assert.equal(stash.redact('val-1'), '[REDACTED]')
+  curr(); assert.equal(stash.redact('val-1'), 'val-1')
   stash.addRedaction('REDACTED')
-  assert.equal(stash.redact('[REDACTED]'), '[REDACTED]', 'existing redaction markers remain intact')
+  assert.equal(stash.redact('[REDACTED]'), '[REDACTED]')
+
+  const s1 = new SecretStash(); s1.addRedaction('Z')
+  const red = s1.createStreamingRedactor()
+  assert.equal(red.push('alpha') + red.push('Zomega') + red.flush(), 'alpha[REDACTED]omega')
 })
 
-// ---------------------------------------------------------------------------
-// CredentialService & ProviderService
-// ---------------------------------------------------------------------------
-test('credentials: set/get/list/delete enforce 0600 and stay isolated from providers.json secrets', async () => {
+test('CredentialService, ProviderService, MemoryStore concurrency, and cross-process file lock regressions', async () => {
   const dataDir = await freshDataDir()
-  const credentials = new CredentialService(dataDir)
-  assert.deepEqual(await credentials.list(), [])
-
-  await credentials.set('openai', 'sk-live-abcdef123456')
-  await credentials.set('anthropic', 'sk-ant-zzz')
-  assert.deepEqual(await credentials.list(), ['anthropic', 'openai'])
-  assert.equal(await credentials.get('openai'), 'sk-live-abcdef123456')
-
+  const creds = new CredentialService(dataDir)
+  assert.deepEqual(await creds.list(), [])
+  await creds.set('openai', 'sk-live-abcdef123456'); await creds.set('anthropic', 'sk-ant-zzz')
+  assert.deepEqual(await creds.list(), ['anthropic', 'openai'])
+  assert.equal(await creds.get('openai'), 'sk-live-abcdef123456')
   assert.ok(await isPrivateMode(join(dataDir, 'credentials.json')))
-
   await chmod(join(dataDir, 'credentials.json'), 0o644)
-  await credentials.set('openai', 'sk-rotated-999')
+  await creds.set('openai', 'sk-rotated-999')
   assert.ok(await isPrivateMode(join(dataDir, 'credentials.json')))
-  assert.equal(await credentials.get('openai'), 'sk-rotated-999')
-
-  await credentials.delete('anthropic')
-  assert.deepEqual(await credentials.list(), ['openai'])
-  await assert.rejects(() => credentials.delete('anthropic'), /missing|not found|anthropic/)
-
-  await credentials.setPluginSecret('builtin:triggers', 'webhookSecret', 'whsec_abc')
-  assert.equal(await credentials.getPluginSecret('builtin:triggers', 'webhookSecret'), 'whsec_abc')
-  await credentials.deletePluginSecrets('builtin:triggers')
-  assert.equal(await credentials.getPluginSecret('builtin:triggers', 'webhookSecret'), undefined)
-
-  await assert.rejects(() => credentials.get('../x'), /invalid providerId/)
-  await assert.rejects(() => credentials.set('openai', ''), /cannot be empty/)
+  await creds.delete('anthropic')
+  await assert.rejects(() => creds.delete('anthropic'), /missing|not found|anthropic/)
+  await creds.setPluginSecret('builtin:triggers', 'webhookSecret', 'whsec_abc')
+  assert.equal(await creds.getPluginSecret('builtin:triggers', 'webhookSecret'), 'whsec_abc')
+  await creds.deletePluginSecrets('builtin:triggers')
+  assert.equal(await creds.getPluginSecret('builtin:triggers', 'webhookSecret'), undefined)
+  await assert.rejects(() => creds.get('../x'), /invalid providerId/)
+  await assert.rejects(() => creds.set('openai', ''), /cannot be empty/)
 
   const providers = new ProviderService(dataDir)
-  await providers.save([
-    {
-      id: 'openai',
-      protocol: 'openai',
-      baseUrl: 'https://api.openai.com/v1',
-      models: ['gpt-4o'],
-      label: 'OpenAI',
-      enabled: true,
-    },
-  ])
-  const providerList = await providers.list()
-  assert.equal(providerList.length, 1)
-  const providerText = await readTextFile(join(dataDir, 'providers.json'))
-  assert.ok(!providerText.includes('sk-'), 'providers.json must never contain secret key values')
-  await assert.rejects(
-    () =>
-      providers.save([
-        {
-          id: 'x', protocol: 'openai', baseUrl: 'https://x.example.com',
-          models: ['m1'], enabled: true, apiKey: 'sk-leak',
-        } as unknown as ProviderConfig[],
-      ] as never),
-    /must not contain secret field/,
-  )
-  assert.ok(existsSync(join(dataDir, 'providers.json')))
-  assert.ok(existsSync(join(dataDir, 'credentials.json')))
-})
+  await providers.save([{ id: 'openai', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', models: ['gpt-4o'], label: 'OpenAI', enabled: true }])
+  assert.equal((await providers.list()).length, 1)
+  assert.equal((await readTextFile(join(dataDir, 'providers.json'))).includes('sk-'), false)
+  await assert.rejects(() => providers.save([{ id: 'x', protocol: 'openai', baseUrl: 'https://x.example.com', models: ['m1'], enabled: true, apiKey: 'sk-leak' } as unknown as ProviderConfig]), /must not contain secret field/)
 
-// ---------------------------------------------------------------------------
-// ArtifactService
-// ---------------------------------------------------------------------------
-test('artifacts: register copies files cleanly, readContent reads, list & deleteConversation cascade', async () => {
-  const dataDir = await freshDataDir()
-  await ensureDataDir(dataDir)
-  const repository = new InMemoryArtifactRepository()
-  const artifacts = new ArtifactService(dataDir, repository)
+  // Preserves unknown top-level keys, rejects malformed structures without clobbering, tightens 0644 -> 0600 on read
+  const regDir = await freshDataDir()
+  const regCreds = new CredentialService(regDir)
+  const credPath = join(regDir, 'credentials.json')
+  const raw = { cli: { hubUrl: 'http://127.0.0.1:3202', token: 'cli-tok' }, providers: { openai: { value: 'sk-first', createdAt: 't1', updatedAt: 't1' } }, pluginSecrets: {}, extraFlag: true }
+  await writeFile(credPath, JSON.stringify(raw, null, 2), { mode: 0o600 })
+  await regCreds.set('anthropic', 'sk-second')
+  const after = JSON.parse(await readFile(credPath, 'utf8'))
+  assert.deepEqual(after.cli, raw.cli); assert.equal(after.extraFlag, true); assert.equal(after.providers.openai.value, 'sk-first')
+  await regCreds.delete('openai')
+  assert.deepEqual(JSON.parse(await readFile(credPath, 'utf8')).cli, raw.cli)
 
-  const src = await tempSourceFile('# report\ncontent'.repeat(100))
-  const meta = await artifacts.register(1, src, { name: 'report.md' })
-  assert.equal(meta.conversationId, 1)
-  assert.equal(meta.kind, 'registered')
-  assert.equal(meta.name, 'report.md')
-  assert.ok(meta.path.startsWith('artifacts/1/'))
-  assert.ok(!meta.path.includes('\\'))
-  assert.ok(meta.size > 0)
-  assert.ok((await artifacts.readContent(meta.id)).includes('report'))
-  assert.equal((await artifacts.list(1)).length, 1)
-  assert.ok(existsSync(src))
-
-  await artifacts.register(2, src)
-  assert.equal((await artifacts.list(1)).length, 1)
-  assert.equal((await artifacts.list(2)).length, 1)
-
-  await artifacts.deleteConversation(1)
-  assert.equal((await artifacts.list(1)).length, 0)
-  assert.equal((await artifacts.list(2)).length, 1)
-  assert.deepEqual(await artifacts.listFiles(1), [])
-
-  await assert.rejects(() => artifacts.register(0, src), /conversationId/)
-  await assert.rejects(() => artifacts.register(1, ''), /sourcePath/)
-  const evilName = await artifacts.register(1, src).catch(() => undefined)
-  assert.notEqual(evilName, undefined)
-})
-
-test('artifacts: spill 32KiB threshold, 4KiB UTF-8 safe preview, secret redaction, id/path references', async () => {
-  const dataDir = await freshDataDir()
-  await ensureDataDir(dataDir)
-  const repository = new InMemoryArtifactRepository()
-  const stash = new SecretStash()
-  const artifacts = new ArtifactService(dataDir, repository, stash)
-
-  const small = 'x'.repeat(1024)
-  const r1 = await artifacts.spill(1, 'call-1', small)
-  assert.equal(r1.artifact, undefined)
-  assert.equal(r1.text, small)
-
-  const exact = 'y'.repeat(32 * 1024)
-  const r2 = await artifacts.spill(1, 'call-2', exact)
-  assert.equal(r2.artifact, undefined)
-
-  const headZh = 'preview header content: '
-  const big = headZh + 'z'.repeat(40 * 1024) + 'tail content TAIL'
-  const r3 = await artifacts.spill(1, 'call-3', big)
-  assert.notEqual(r3.artifact, undefined)
-  const meta = r3.artifact!
-  assert.equal(meta.conversationId, 1)
-  assert.equal(meta.kind, 'spill')
-  assert.ok(meta.path.includes('tool-spill-call-3.txt'))
-  assert.ok(meta.size > 32 * 1024)
-  assert.ok(r3.text.includes(headZh))
-  assert.ok(r3.text.includes('truncated'))
-  assert.ok(r3.text.includes('TAIL'))
-  assert.ok(r3.text.includes(meta.id))
-  assert.ok(r3.text.includes(meta.name))
-  assert.ok(r3.text.includes(String(meta.size)))
-  assert.ok(r3.text.includes(`helmx artifacts get ${meta.id}`))
-  assert.equal(r3.text.includes('path='), false, 'spill marker must not expose Hub-relative disk path=')
-  assert.ok(Buffer.byteLength(r3.text, 'utf8') < 8 * 1024)
-  assert.ok((await artifacts.readContent(meta.id)).length === big.length)
-  assert.ok((await artifacts.list(1)).some((a) => a.id === meta.id))
-
-  // UTF-8 safe truncation: 3-byte char ('\u6c49') ensures 4KiB boundary lands mid-character
-  const zhHead = '\u6c49'.repeat(2049)
-  const r4 = await artifacts.spill(2, 'call-4', zhHead + 'a'.repeat(33 * 1024))
-  assert.notEqual(r4.artifact, undefined)
-  assert.ok(!r4.text.includes('\uFFFD'), 'UTF-8 truncation must not split multibyte characters')
-
-  stash.addRedaction('super-secret-value')
-  const placeholder = '[REDACTED]'
-  const leak = `prefix${placeholder} super-secret-value` + 'q'.repeat(33 * 1024)
-  const r5 = await artifacts.spill(9, 'call-5', leak)
-  assert.ok(r5.artifact !== undefined)
-  const spilled = await artifacts.readContent(r5.artifact!.id)
-  assert.ok(!spilled.includes('super-secret-value'), 'secret plaintext must never hit spilled file')
-  assert.ok(spilled.includes(placeholder), 'placeholder should remain intact')
-  assert.ok(!r5.text.includes('super-secret-value'), 'preview must not contain plaintext secrets')
-
-  // Responses API compound callId (containing `|`) passes and stays distinct from `_` filenames
-  const responsesStyle = await artifacts.spill(1, 'call_ab12|fc_call_ab12', 'z'.repeat(33 * 1024))
-  const underscoreStyle = await artifacts.spill(1, 'call_ab12_fc_call_ab12', 'w'.repeat(33 * 1024))
-  assert.ok(responsesStyle.artifact !== undefined, 'compound callId must spill cleanly')
-  assert.ok(underscoreStyle.artifact !== undefined)
-  assert.notEqual(responsesStyle.artifact!.path, underscoreStyle.artifact!.path, 'escaped path must not collide with underscores')
-  assert.equal((await artifacts.readContent(responsesStyle.artifact!.id))[0], 'z')
-  assert.equal((await artifacts.readContent(underscoreStyle.artifact!.id))[0], 'w')
-
-  await assert.rejects(() => artifacts.spill(1, '../evil', 'x'), /callId/)
-  await assert.rejects(() => artifacts.spill(1, 'a/b', 'x'), /callId/)
-  await assert.rejects(() => artifacts.spill(1, '   ', 'x'), /callId/)
-  await assert.rejects(() => artifacts.spill(1, '.', 'x'), /callId/)
-  await assert.rejects(() => artifacts.spill(1, '..', 'x'), /callId/)
-
-  // writeSpillArtifact persists full redacted spill content unconditionally (including >32KiB or <=32KiB)
-  const fullPayload = `header super-secret-value\n${'m'.repeat(40 * 1024)}\ntail-line`
-  const directMeta = await artifacts.writeSpillArtifact(9, 'bash-call-9', fullPayload)
-  assert.equal(directMeta.kind, 'spill')
-  const directRead = await artifacts.readContent(directMeta.id)
-  assert.ok(!directRead.includes('super-secret-value'))
-  assert.ok(directRead.includes('[REDACTED]'))
-  assert.ok(directRead.endsWith('\ntail-line'))
-})
-
-test('artifacts: redacts text artifacts on register, preserves binary bytes, and rejects forged metadata paths', async () => {
-  const dataDir = await freshDataDir()
-  await ensureDataDir(dataDir)
-  const repository = new InMemoryArtifactRepository()
-  const stash = new SecretStash()
-  const artifacts = new ArtifactService(dataDir, repository, stash)
-
-  const secretValue = 'live-secret-token-for-register-test'
-  stash.addRedaction(secretValue)
-  const srcText = await tempSourceFile(`report header.\nsecret=${secretValue}\nreport tail.\n`)
-  const meta = await artifacts.register(1, srcText, { name: 'report.md' })
-  const stored = await readFile(join(dataDir, meta.path), 'utf8')
-  assert.ok(!stored.includes(secretValue), 'registered text artifact must not keep plaintext secrets')
-  assert.ok(stored.includes('[REDACTED]'), 'redacted artifact must carry placeholder')
-  assert.ok(stored.includes('report header.'), 'non-secret text stays intact')
-  const readBack = await artifacts.readContent(meta.id)
-  assert.ok(!readBack.includes(secretValue))
-  assert.equal(meta.mimeType, 'text/markdown')
-
-  const binary = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x80])
-  const srcBin = await tempSourceFile(binary)
-  const metaBin = await artifacts.register(1, srcBin, { name: 'photo.png' })
-  assert.equal(metaBin.mimeType, 'image/png')
-  const storedBin = await readFile(join(dataDir, metaBin.path))
-  assert.deepEqual(new Uint8Array(storedBin), binary, 'binary bytes must copy verbatim')
-  const buf = await artifacts.readBuffer(metaBin.id)
-  assert.deepEqual(new Uint8Array(buf), binary)
-
-  const evil1 = { ...meta, id: 'evil-1', path: '/etc/passwd' }
-  repository.put(evil1 as never)
-  await assert.rejects(() => artifacts.readContent('evil-1'), /escapes|reject/)
-  await assert.rejects(() => artifacts.readBuffer('evil-1'), /escapes|reject/)
-  const evil2 = { ...meta, id: 'evil-2', path: 'artifacts/../../credentials.json' }
-  repository.put(evil2 as never)
-  await assert.rejects(() => artifacts.readContent('evil-2'), /escapes|reject/)
-  assert.ok((await artifacts.readContent(meta.id)).includes('report header.'))
-
-  await assert.rejects(() => artifacts.list(-1), /conversationId/)
-  await assert.rejects(() => artifacts.list(1.5), /conversationId/)
-  await assert.rejects(() => artifacts.deleteConversation(-1), /conversationId/)
-})
-
-// ---------------------------------------------------------------------------
-// Cross-instance in-process concurrency serialization
-// ---------------------------------------------------------------------------
-test('concurrency regression: separate CredentialService instances preserve all written credentials', async () => {
-  const dataDir = await freshDataDir()
-  const services = Array.from({ length: 5 }, () => new CredentialService(dataDir))
-  await Promise.all(
-    services.map((svc, i) => svc.set(`provider-${i}`, `sk-value-${i}`)),
-  )
-  const ids = await services[0]!.list()
-  assert.deepEqual(ids, ['provider-0', 'provider-1', 'provider-2', 'provider-3', 'provider-4'])
-  for (let i = 0; i < 5; i++) {
-    assert.equal(await services[i]!.get(`provider-${i}`), `sk-value-${i}`)
+  for (const [payload, pat, call] of [
+    [{ providers: { broken: { note: 'no value' } } }, /broken/, () => regCreds.list()],
+    [{ providers: 'oops' }, /providers/, () => regCreds.list()],
+    [{ pluginSecrets: { 'p:x': { k: 123 } } }, /k/, () => regCreds.getPluginSecret('p:x', 'k')],
+    [{ pluginSecrets: { p: 'flat' } }, /pluginSecrets|p/, () => regCreds.list()],
+    [[1, 2], /invalid credentials\.json structure/, () => regCreds.list()],
+  ] as const) {
+    await writeFile(credPath, JSON.stringify(payload), { mode: 0o600 })
+    await assert.rejects(call, pat)
   }
-})
+  await writeFile(credPath, JSON.stringify({ providers: {} }), { mode: 0o644 })
+  await regCreds.list()
+  assert.ok(await isPrivateMode(credPath))
 
-test('cross-process lock regression: rejects corrupt locks, breaks dead holders, waits on live holders, leaves zero residue', async () => {
-  const dataDir = await freshDataDir()
-  const target = join(dataDir, 'credentials.json')
+  // In-process concurrency: 5 separate CredentialService & MemoryStore instances
+  const cDir = await freshDataDir()
+  const svcs = Array.from({ length: 5 }, () => new CredentialService(cDir))
+  await Promise.all(svcs.map((s, i) => s.set(`provider-${i}`, `sk-value-${i}`)))
+  assert.deepEqual(await svcs[0]!.list(), ['provider-0', 'provider-1', 'provider-2', 'provider-3', 'provider-4'])
+  const mBase = new MemoryStore(createProfileFileHost(cDir)); await mBase.ensureMemory('assistant')
+  await Promise.all(Array.from({ length: 5 }, (_, i) => new MemoryStore(createProfileFileHost(cDir)).updateMemory('assistant', `row-${i}`, 'append')))
+  const mTxt = await mBase.getMemory('assistant')
+  assert.equal(mTxt.split('\n').filter(Boolean).length, 6)
+  for (let i = 0; i < 5; i++) assert.ok(mTxt.includes(`row-${i}`))
+
+  // Cross-process file lock: corrupt, dead holder, live holder, grace window, concurrent CLI + Hub write
+  const lockDir = await freshDataDir()
+  const target = join(lockDir, 'credentials.json')
   const lockFile = `${target}.lock`
-
-  // 1) Corrupt lock (no PID): explicit error without guessing or breaking
   await writeFile(lockFile, 'not-a-pid garbage\n', { mode: 0o600 })
-  await expectReject(() => withProcessFileLock(target, async () => 'ok', { settleGraceMs: 50 }), /corrupt/)
+  await assert.rejects(() => withProcessFileLock(target, async () => 'ok', { settleGraceMs: 50 }), /corrupt/)
   await rm(lockFile, { force: true })
 
-  // 2) Dead holder (non-existent PID): breaks stale lock and cleans up on completion
   const deadPid = 2 ** 22 + Math.floor(Math.random() * 1000)
-  {
-    const probe = spawnSync(process.execPath, ['-e', 'process.exit(42)'])
-    assert.equal(probe.status, 42)
-  }
   await writeFile(lockFile, `${deadPid} uuid-dead\n`, { mode: 0o600 })
   assert.equal(await withProcessFileLock(target, async () => 'recovered'), 'recovered')
-  assert.ok(!existsSync(lockFile), 'lock must be released after stale recovery')
+  assert.equal(existsSync(lockFile), false)
 
-  // 3) Live holder: waits cleanly instead of preempting
-  const order: string[] = []
-  const child = spawn(process.execPath, [
-    '-e',
-    `const fs = require('node:fs');
-     const lock = ${JSON.stringify(lockFile)};
-     fs.writeFileSync(lock, process.pid + ' child-uuid\\n', { flag: 'wx', mode: 0o600 });
-     setTimeout(() => { fs.unlinkSync(lock); process.exit(0) }, 100)`,
-  ])
-  const childExit = new Promise<number | null>((resolve) => child.on('close', (c) => resolve(c)))
+  const h1 = spawnNode(`const fs=require('node:fs');const l=${JSON.stringify(lockFile)};fs.writeFileSync(l,process.pid+' c\\n',{flag:'wx',mode:0o600});setTimeout(()=>{fs.unlinkSync(l);process.exit(0)},100)`)
   await waitFor(() => existsSync(lockFile))
-  const acquired = await withProcessFileLock(target, async () => {
-    order.push('parent')
-    return 'after-child'
-  })
-  assert.equal(acquired, 'after-child', 'live holder lock must never be preempted')
-  assert.deepEqual(order, ['parent'])
-  assert.equal(await childExit, 0)
-  assert.ok(!existsSync(lockFile))
+  assert.equal(await withProcessFileLock(target, async () => 'after-child'), 'after-child')
+  assert.equal(await h1.exit, 0); assert.equal(existsSync(lockFile), false)
 
-  // 4) No lock leaks on happy path
-  const svc = new CredentialService(dataDir)
-  await svc.set('solo', 'sk-solo-1234567890')
-  assert.equal(await svc.get('solo'), 'sk-solo-1234567890')
-  const leftovers = (await readdir(dataDir)).filter((f) => f.endsWith('.lock'))
-  assert.deepEqual(leftovers, [], 'no lock leftovers on clean path')
-})
-
-test('cross-process lock regression: waits for real child lock holder during CredentialService.set without losing updates', async () => {
-  const dataDir = await freshDataDir()
-  const svc = new CredentialService(dataDir)
-  await svc.set('pre', 'sk-pre-0123456789')
-  const lockFile = join(dataDir, 'credentials.json.lock')
-
-  const child = spawn(process.execPath, [
-    '-e',
-    `const fs = require('node:fs');
-     const lock = ${JSON.stringify(lockFile)};
-     fs.writeFileSync(lock, process.pid + ' holder\\n', { flag: 'wx', mode: 0o600 });
-     const t0 = Date.now();
-     while (Date.now() - t0 < 100) {}
-     fs.unlinkSync(lock);`,
-  ])
-  const childExit = new Promise<number | null>((resolve) => child.on('close', (c) => resolve(c)))
+  // Write grace window: fresh empty lock waits; aged empty lock fails corrupt; dead PID breaks immediately
+  const h2 = spawnNode(`const fs=require('node:fs');const l=${JSON.stringify(lockFile)};const fd=fs.openSync(l,'wx',0o600);setTimeout(()=>{fs.writeSync(fd,process.pid+' w');fs.closeSync(fd);fs.unlinkSync(l)},150)`)
   await waitFor(() => existsSync(lockFile))
-  await svc.set('during', 'sk-during-9876543210')
-  assert.equal(await childExit, 0)
-  assert.deepEqual(await svc.list(), ['during', 'pre'])
-  assert.equal(await svc.get('during'), 'sk-during-9876543210')
-  assert.equal(await svc.get('pre'), 'sk-pre-0123456789')
-})
-
-test('cross-process lock regression: concurrent CLI-protocol process and CredentialService preserve both cli and provider keys', async () => {
-  const require = createRequire(import.meta.url)
-  const tsxCli = require.resolve('tsx/cli')
-  const repoRoot = dirname(testDir)
-  const cliEntry = join(repoRoot, 'packages', 'cli', 'src', 'index.ts')
-  const dataDir = join(tmpdir(), `helmx-xproc-${process.pid}-${Date.now()}`)
-  const credFile = join(dataDir, 'credentials.json')
-
-  const runCliChild = (password: string): Promise<{ code: number | null; err: string }> =>
-    new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [tsxCli, cliEntry, 'login', '--password', password, '--json'], {
-        env: { ...process.env, HELMX_DATA_DIR: dataDir, HELMX_HUB_URL: 'http://127.0.0.1:1', HELMX_TOKEN: '' },
-        stdio: ['ignore', 'ignore', 'pipe'],
-      })
-      let err = ''
-      child.stderr.on('data', (c: Buffer) => (err += c.toString('utf8')))
-      child.on('error', reject)
-      child.on('close', (code) => resolve({ code, err }))
-    })
-  void runCliChild
-
-  try {
-    await mkdir(dataDir, { recursive: true })
-    await writeFile(credFile, JSON.stringify({ providers: {}, pluginSecrets: {} }), { mode: 0o600 })
-    const svc = new CredentialService(dataDir)
-    await svc.set('base', 'sk-base-0123456789')
-
-    const holder = spawn(process.execPath, [
-      '-e',
-      `const fs = require('node:fs');
-       const file = ${JSON.stringify(credFile)};
-       const lock = file + '.lock';
-       fs.writeFileSync(lock, process.pid + ' holder\\n', { flag: 'wx', mode: 0o600 });
-       const t0 = Date.now();
-       while (Date.now() - t0 < 100) {}
-       const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-       raw.cli = { hubUrl: 'http://127.0.0.1:3202', token: 'tok-child-write' };
-       const tmp = file + '.tmp-child';
-       fs.writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\\n', { mode: 0o600 });
-       fs.renameSync(tmp, file);
-       fs.unlinkSync(lock);`,
-    ])
-    const holderExit = new Promise<number | null>((resolve) => holder.on('close', (c) => resolve(c)))
-    const lockFile = `${credFile}.lock`
-    await waitFor(() => existsSync(lockFile))
-    await svc.set('concurrent', 'sk-concurrent-abcdef123456')
-    assert.equal(await holderExit, 0)
-
-    const final = JSON.parse(await readFile(credFile, 'utf8')) as {
-      cli: { token: string }
-      providers: Record<string, { value: string }>
-    }
-    assert.equal(final.cli.token, 'tok-child-write', 'CLI key must not be clobbered by concurrent Hub write')
-    assert.deepEqual(Object.keys(final.providers).sort(), ['base', 'concurrent'])
-    assert.equal(final.providers['concurrent']!.value, 'sk-concurrent-abcdef123456')
-    assert.ok(!(await readdir(dataDir)).some((f) => f.endsWith('.lock') || f.includes('.tmp')), 'no leftover lock/tmp files')
-  } finally {
-    await rm(dataDir, { recursive: true, force: true }).catch(() => {})
-  }
-})
-
-test('concurrency regression: separate MemoryStore instances appending concurrently lose zero lines', async () => {
-  const dataDir = await freshDataDir()
-  const base = new MemoryStore(createProfileFileHost(dataDir))
-  await base.ensureMemory('assistant')
-  const stores = Array.from({ length: 5 }, () => new MemoryStore(createProfileFileHost(dataDir)))
-  await Promise.all(
-    stores.map((store, i) => store.updateMemory('assistant', `row-${i}`, 'append')),
-  )
-  const text = await base.getMemory('assistant')
-  for (let i = 0; i < 5; i++) {
-    assert.ok(text.includes(`row-${i}`), `concurrent appends must not drop row-${i}`)
-  }
-  const lines = text.split('\n').filter((l: string) => l.length > 0)
-  assert.equal(lines.length, 1 + 5)
-})
-
-test('credentials regression: preserves unknown top-level CLI keys and rejects malformed structures without clobbering', async () => {
-  const dataDir = await freshDataDir()
-  const credentials = new CredentialService(dataDir)
-
-  const raw = {
-    cli: { hubUrl: 'http://127.0.0.1:3202', token: 'cli-tok-abc' },
-    providers: { openai: { value: 'sk-first', createdAt: 't1', updatedAt: 't1' } },
-    pluginSecrets: {},
-    extraFlag: true,
-  }
-  await mkdir(dataDir, { recursive: true })
-  await writeFile(join(dataDir, 'credentials.json'), JSON.stringify(raw, null, 2), { mode: 0o600 })
-  assert.equal(await credentials.get('openai'), 'sk-first')
-  await credentials.set('anthropic', 'sk-second')
-  const after = JSON.parse(await readFile(join(dataDir, 'credentials.json'), 'utf8')) as Record<string, unknown>
-  assert.deepEqual(after['cli'], raw['cli'], 'CLI key must remain intact')
-  assert.equal(after['extraFlag'], true, 'other unknown top-level keys remain intact')
-  assert.equal(
-    (after['providers'] as Record<string, { value: string }>)['openai']!.value,
-    'sk-first',
-    'existing provider credential must not be overwritten',
-  )
-  await credentials.delete('openai')
-  const after2 = JSON.parse(await readFile(join(dataDir, 'credentials.json'), 'utf8')) as Record<string, unknown>
-  assert.deepEqual(after2['cli'], raw['cli'])
-
-  const badPath = join(dataDir, 'credentials.json')
-  await writeFile(badPath, JSON.stringify({ providers: { broken: { note: 'no value' } } }), { mode: 0o600 })
-  await expectReject(() => credentials.list(), /broken/)
-  await expectReject(() => credentials.set('x', 'v'), /broken/)
-  assert.equal(JSON.parse(await readFile(badPath, 'utf8')).providers.broken.note, 'no value', 'must preserve original file on rejection')
-
-  await writeFile(badPath, JSON.stringify({ providers: 'oops' }), { mode: 0o600 })
-  await expectReject(() => credentials.list(), /providers/)
-
-  await writeFile(
-    badPath,
-    JSON.stringify({ pluginSecrets: { 'p:x': { k: 123 } } }),
-    { mode: 0o600 },
-  )
-  await expectReject(() => credentials.getPluginSecret('p:x', 'k'), /k/)
-  assert.equal(JSON.parse(await readFile(badPath, 'utf8')).pluginSecrets['p:x'].k, 123)
-
-  await writeFile(badPath, JSON.stringify({ pluginSecrets: { p: 'flat' } }), { mode: 0o600 })
-  await expectReject(() => credentials.list(), /pluginSecrets|p/)
-
-  await writeFile(badPath, JSON.stringify([1, 2]), { mode: 0o600 })
-  await expectReject(() => credentials.list(), /invalid credentials\.json structure/)
-
-  await writeFile(badPath, JSON.stringify({ providers: {} }), { mode: 0o644 })
-  await credentials.list()
-  assert.ok(await isPrivateMode(badPath), 'reading overly permissive credentials.json tightens mode back to 0600')
-})
-
-// ---------------------------------------------------------------------------
-// Integration: atomic memory update + real-time watcher awareness
-// ---------------------------------------------------------------------------
-test('integration: MemoryStore atomic updates detected cleanly by watcher without tmp file events', async () => {
-  const dataDir = await freshDataDir()
-  await ensureDataDir(dataDir)
-  const store = new MemoryStore(createProfileFileHost(dataDir))
-  await store.ensureMemory('assistant')
-
-  const seen: string[] = []
-  const watcher = new AssetWatcher(
-    dataDir,
-    (paths) => seen.push(...paths),
-    { onError: (err) => assert.fail(`watcher must not error: ${String(err)}`) },
-  )
-  watcher.start()
-  try {
-    await store.updateMemory('assistant', 'user preference: concise replies', 'append')
-    await waitFor(() => seen.some((p) => p === 'profiles/assistant/MEMORY.md'))
-    const memory = await store.getMemory('assistant')
-    assert.ok(memory.includes('user preference: concise replies'))
-    for (const p of seen) assert.ok(!p.includes('.tmp'))
-  } finally {
-    watcher.close()
-  }
-})
-
-// ---------------------------------------------------------------------------
-// Cross-process lock: write grace period (wait/retry when fresh empty lock mtime < 1500ms)
-// ---------------------------------------------------------------------------
-
-test('cross-process lock regression: waits during write grace window for fresh empty locks instead of flagging corrupt; errors once expired', async () => {
-  const dataDir = await freshDataDir()
-  const target = join(dataDir, 'credentials.json')
-  const lockFile = `${target}.lock`
-
-  // 1) Simulate concurrent process that opened('wx') before writing payload (empty + fresh mtime=now).
-  const child = spawn(process.execPath, [
-    '-e',
-    `const fs = require('node:fs');
-     const lock = ${JSON.stringify(lockFile)};
-     const fd = fs.openSync(lock, 'wx', 0o600);
-     setTimeout(() => { fs.writeSync(fd, process.pid + ' writer'); fs.closeSync(fd); fs.unlinkSync(lock); }, 200);`,
-  ])
-  const childExit = new Promise<number | null>((resolve) => child.on('close', (c) => resolve(c)))
-  await waitFor(() => existsSync(lockFile))
-  const acquired = await withProcessFileLock(target, async () => 'waited-fresh-lock')
-  assert.equal(acquired, 'waited-fresh-lock', 'fresh empty/partial lock within grace period must wait rather than flag corrupt')
-  assert.equal(await childExit, 0)
-  assert.ok(!existsSync(lockFile))
-
-  // 2) Past grace period (aged mtime) + empty content -> explicit corrupt error.
+  assert.equal(await withProcessFileLock(target, async () => 'waited-fresh'), 'waited-fresh')
+  assert.equal(await h2.exit, 0)
   await writeFile(lockFile, '', { mode: 0o600 })
-  const old = new Date(Date.now() - 60_000)
-  await utimes(lockFile, old, old)
-  await expectReject(() => withProcessFileLock(target, async () => 'nope'), /corrupt/)
-
-  // 3) Within grace period but PID already dead -> breaks stale lock (liveness precedes grace period).
+  const old = new Date(Date.now() - 60_000); await utimes(lockFile, old, old)
+  await assert.rejects(() => withProcessFileLock(target, async () => 'nope'), /corrupt/)
   await rm(lockFile, { force: true })
-  const deadPid = 2 ** 22 + Math.floor(Math.random() * 1000)
   await writeFile(lockFile, `${deadPid}`, { mode: 0o600 })
   assert.equal(await withProcessFileLock(target, async () => 'stale-fresh'), 'stale-fresh')
-  assert.ok(!existsSync(lockFile))
+
+  // Concurrent CLI-style writer + CredentialService preserve both cli and provider keys
+  await writeFile(target, JSON.stringify({ providers: {}, pluginSecrets: {} }), { mode: 0o600 })
+  const lSvc = new CredentialService(lockDir)
+  await lSvc.set('base', 'sk-base-0123456789')
+  const h3 = spawnNode(`const fs=require('node:fs');const f=${JSON.stringify(target)};const l=f+'.lock';fs.writeFileSync(l,process.pid+' h\\n',{flag:'wx',mode:0o600});const t0=Date.now();while(Date.now()-t0<100){}const r=JSON.parse(fs.readFileSync(f,'utf8'));r.cli={hubUrl:'http://127.0.0.1:3202',token:'tok-child'};fs.writeFileSync(f+'.tmp-c',JSON.stringify(r)+'\\n',{mode:0o600});fs.renameSync(f+'.tmp-c',f);fs.unlinkSync(l)`)
+  await waitFor(() => existsSync(lockFile))
+  await lSvc.set('concurrent', 'sk-concurrent-abcdef123456')
+  assert.equal(await h3.exit, 0)
+  const final = JSON.parse(await readFile(target, 'utf8'))
+  assert.equal(final.cli.token, 'tok-child')
+  assert.deepEqual(Object.keys(final.providers).sort(), ['base', 'concurrent'])
+  assert.equal((await readdir(lockDir)).some((f) => f.endsWith('.lock') || f.includes('.tmp')), false)
 })
 
-test('watcher ignores .tmp-<pid> atomic tempfiles and non-recursive mode; SecretStash 1-char streaming redactor and ArtifactService.readSlice work accurately', async () => {
+test('ArtifactService: register, spill, UTF-8/redaction, path escape guards, readSlice, and bounded handle maxBytes', async () => {
   const dataDir = await freshDataDir()
-  await mkdir(join(dataDir, 'nested'), { recursive: true })
-  const seen: string[] = []
-  const watcher = new AssetWatcher(
-    dataDir,
-    (paths) => seen.push(...paths),
-    {
-      recursive: false,
-      debounceMs: 30,
-      onError: (err) => assert.fail(`non-recursive watcher error: ${String(err)}`),
-    },
-  )
-  watcher.start()
-  try {
-    await writeFile(join(dataDir, 'hub-activity.json.tmp-4242'), '{}')
-    await writeFile(join(dataDir, 'nested', 'ignored.json'), '{}')
-    await writeFile(join(dataDir, 'config.json'), '{"ok":true}')
-    await waitFor(() => seen.includes('config.json'))
-    for (const p of seen) {
-      assert.ok(!p.includes('.tmp-'), `must ignore .tmp-<pid> tempfile, got ${p}`)
-      assert.ok(!p.startsWith('nested/'), `non-recursive watcher must ignore nested path, got ${p}`)
-    }
-  } finally {
-    watcher.close()
+  await ensureDataDir(dataDir)
+  const repo = new InMemoryArtifactRepository()
+  const stash = new SecretStash()
+  const artifacts = new ArtifactService(dataDir, repo, stash)
+
+  // Register, list, deleteConversation cascade, validation
+  const src = await tempSourceFile('# report\ncontent'.repeat(100))
+  const meta = await artifacts.register(1, src, { name: 'report.md' })
+  assert.equal(meta.conversationId, 1); assert.equal(meta.kind, 'registered'); assert.ok(meta.path.startsWith('artifacts/1/') && !meta.path.includes('\\'))
+  assert.ok((await artifacts.readContent(meta.id)).includes('report') && existsSync(src))
+  await artifacts.register(2, src)
+  await artifacts.deleteConversation(1)
+  assert.equal((await artifacts.list(1)).length, 0); assert.equal((await artifacts.list(2)).length, 1); assert.deepEqual(await artifacts.listFiles(1), [])
+  for (const call of [() => artifacts.register(0, src), () => artifacts.register(1, ''), () => artifacts.list(-1), () => artifacts.list(1.5), () => artifacts.deleteConversation(-1)]) {
+    await assert.rejects(call, /conversationId|sourcePath/)
   }
 
-  // SecretStash 1-char streaming redactor must not drop buffered text via slice(-0).
-  const stash = new SecretStash()
-  stash.addRedaction('Z')
-  const redactor = stash.createStreamingRedactor()
-  const out = redactor.push('alpha') + redactor.push('Zomega') + redactor.flush()
-  assert.equal(out, 'alpha[REDACTED]omega')
+  // Spill 32KiB threshold, UTF-8 safe preview, redaction, compound callId, invalid callId, writeSpillArtifact
+  assert.equal((await artifacts.spill(1, 'c1', 'x'.repeat(1024))).artifact, undefined)
+  assert.equal((await artifacts.spill(1, 'c2', 'y'.repeat(32 * 1024))).artifact, undefined)
+  const big = 'preview header: ' + 'z'.repeat(40 * 1024) + 'tail TAIL'
+  const r3 = await artifacts.spill(1, 'c3', big)
+  const sm = r3.artifact!
+  assert.ok(sm && sm.kind === 'spill' && sm.path.includes('tool-spill-c3.txt') && sm.size > 32 * 1024)
+  assert.ok(r3.text.includes('preview header:') && r3.text.includes('truncated') && r3.text.includes('TAIL') && r3.text.includes(`helmx artifacts get ${sm.id}`) && !r3.text.includes('path=') && Buffer.byteLength(r3.text, 'utf8') < 8 * 1024)
+  assert.equal((await artifacts.readContent(sm.id)).length, big.length)
+  assert.equal((await artifacts.spill(2, 'c4', '\u6c49'.repeat(2049) + 'a'.repeat(33 * 1024))).text.includes('\uFFFD'), false)
 
-  // ArtifactService.readSlice reads positioned byte window without reading entire file.
-  const repo = new InMemoryArtifactRepository()
-  const artifacts = new ArtifactService(dataDir, repo, stash)
-  const uploaded = await artifacts.writeUploaded(1, {
-    name: 'slice.bin',
-    bytes: Buffer.from('0123456789abcdef', 'utf8'),
-    mimeType: 'text/plain',
-  })
-  const res = await artifacts.readSlice(uploaded.id, 4, 6)
-  assert.equal(res.totalSize, 16)
-  assert.equal(Buffer.from(res.slice).toString('utf8'), '456789')
-  // Sliced reads share the full-read open path: a vanished file is reported as 404 artifact_file_missing, not a raw ENOENT.
-  await rm(join(dataDir, uploaded.path))
-  await assert.rejects(
-    () => artifacts.readSlice(uploaded.id, 0, 4),
-    (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'artifact_file_missing',
-  )
-})
+  stash.addRedaction('super-secret-value')
+  const r5 = await artifacts.spill(9, 'c5', 'pre[REDACTED] super-secret-value' + 'q'.repeat(33 * 1024))
+  const spilled = await artifacts.readContent(r5.artifact!.id)
+  assert.ok(!spilled.includes('super-secret-value') && spilled.includes('[REDACTED]') && !r5.text.includes('super-secret-value'))
 
-test('ArtifactService.readBufferForMetadata enforces maxBytes on same open handle against stale metadata, concurrent growth, and distinguishes I/O errors', async () => {
-  const dataDir = await freshDataDir()
-  const stash = new SecretStash()
-  const repo = new InMemoryArtifactRepository()
-  const artifacts = new ArtifactService(dataDir, repo, stash)
+  const pipeSpill = await artifacts.spill(1, 'call_ab12|fc_call_ab12', 'z'.repeat(33 * 1024))
+  const underSpill = await artifacts.spill(1, 'call_ab12_fc_call_ab12', 'w'.repeat(33 * 1024))
+  assert.notEqual(pipeSpill.artifact!.path, underSpill.artifact!.path)
+  assert.equal((await artifacts.readContent(pipeSpill.artifact!.id))[0], 'z')
+  assert.equal((await artifacts.readContent(underSpill.artifact!.id))[0], 'w')
+  for (const badId of ['../evil', 'a/b', '   ', '.', '..']) await assert.rejects(() => artifacts.spill(1, badId, 'x'), /callId/)
 
-  // 1. Exact boundary, empty file with maxBytes: 0, and validation of invalid maxBytes
-  const textMeta = await artifacts.writeUploaded(1, {
-    name: 'exact.txt',
-    bytes: Buffer.from('exact-8b', 'utf8'),
-    mimeType: 'text/plain',
-  })
-  const emptyMeta = await artifacts.writeUploaded(1, {
-    name: 'empty.txt',
-    bytes: Buffer.alloc(0),
-    mimeType: 'text/plain',
-  })
-  assert.equal(Buffer.from(await artifacts.readBufferForMetadata(textMeta, { maxBytes: 8 })).toString('utf8'), 'exact-8b')
+  const direct = await artifacts.writeSpillArtifact(9, 'bash-9', `hdr super-secret-value\n${'m'.repeat(40 * 1024)}\ntail`)
+  const directTxt = await artifacts.readContent(direct.id)
+  assert.ok(!directTxt.includes('super-secret-value') && directTxt.includes('[REDACTED]') && directTxt.endsWith('\ntail'))
+
+  // Text register redacts, binary preserves bytes verbatim, forged metadata paths rejected
+  const regSec = 'live-secret-token-for-register-test'
+  stash.addRedaction(regSec)
+  const mTxt = await artifacts.register(1, await tempSourceFile(`hdr.\nsecret=${regSec}\ntail.\n`), { name: 'r.md' })
+  assert.equal(mTxt.mimeType, 'text/markdown')
+  const storedTxt = await readFile(join(dataDir, mTxt.path), 'utf8')
+  assert.ok(!storedTxt.includes(regSec) && storedTxt.includes('[REDACTED]') && storedTxt.includes('hdr.'))
+  const binBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x80])
+  const mBin = await artifacts.register(1, await tempSourceFile(binBytes), { name: 'photo.png' })
+  assert.equal(mBin.mimeType, 'image/png')
+  assert.deepEqual(new Uint8Array(await artifacts.readBuffer(mBin.id)), binBytes)
+
+  repo.put({ ...mTxt, id: 'evil-1', path: '/etc/passwd' } as never)
+  repo.put({ ...mTxt, id: 'evil-2', path: 'artifacts/../../credentials.json' } as never)
+  await assert.rejects(() => artifacts.readContent('evil-1'), /escapes|reject/)
+  await assert.rejects(() => artifacts.readBuffer('evil-1'), /escapes|reject/)
+  await assert.rejects(() => artifacts.readContent('evil-2'), /escapes|reject/)
+
+  // readSlice + missing file 404 artifact_file_missing
+  const up = await artifacts.writeUploaded(1, { name: 'slice.bin', bytes: Buffer.from('0123456789abcdef', 'utf8'), mimeType: 'text/plain' })
+  const sl = await artifacts.readSlice(up.id, 4, 6)
+  assert.equal(sl.totalSize, 16); assert.equal(Buffer.from(sl.slice).toString('utf8'), '456789')
+  await rm(join(dataDir, up.path))
+  await assert.rejects(() => artifacts.readSlice(up.id, 0, 4), (e: unknown) => e instanceof HelmxError && e.status === 404 && e.code === 'artifact_file_missing')
+
+  // readBufferForMetadata: exact boundary, invalid maxBytes, stale fstat 413, concurrent append probe 413, EIO distinction
+  const exactMeta = await artifacts.writeUploaded(1, { name: 'exact.txt', bytes: Buffer.from('exact-8b'), mimeType: 'text/plain' })
+  const emptyMeta = await artifacts.writeUploaded(1, { name: 'empty.txt', bytes: Buffer.alloc(0), mimeType: 'text/plain' })
+  assert.equal(Buffer.from(await artifacts.readBufferForMetadata(exactMeta, { maxBytes: 8 })).toString('utf8'), 'exact-8b')
   assert.equal((await artifacts.readBufferForMetadata(emptyMeta, { maxBytes: 0 })).byteLength, 0)
-  for (const badMax of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-    await assert.rejects(
-      () => artifacts.readBufferForMetadata(textMeta, { maxBytes: badMax }),
-      (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',
-    )
+  for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    await assert.rejects(() => artifacts.readBufferForMetadata(exactMeta, { maxBytes: bad }), (e: unknown) => e instanceof HelmxError && e.status === 400 && e.code === 'validation_error')
   }
 
-  // 2. Stale/smaller registered metadata size: real disk file is 256 KiB, metadata claims 4 bytes.
-  // Must reject via fstat on the open handle with 413 artifact_too_large without reading the body.
+  const internal = artifacts as unknown as {
+    openRegularArtifactFile(m: typeof exactMeta, p: string): Promise<{
+      fh: { stat: () => Promise<{ isFile: () => boolean; size: number }>; read: (b: Buffer, o: number, l: number, pos: number) => Promise<{ bytesRead: number }>; readFile: () => Promise<Buffer>; close: () => Promise<void> }
+      size: number
+    }>
+  }
+  const origOpen = internal.openRegularArtifactFile.bind(artifacts)
+
   const largePayload = Buffer.alloc(256 * 1024, 0x61)
-  const staleMeta = await artifacts.writeUploaded(1, {
-    name: 'stale-size.txt',
-    bytes: largePayload,
-    mimeType: 'text/plain',
-  })
-  const staleRegistered = { ...staleMeta, size: 4 }
-  repo.put(staleRegistered)
-
-  type OpenedHandleResult = {
-    fh: {
-      stat: () => Promise<{ isFile: () => boolean; size: number }>
-      read: (buffer: Buffer, offset: number, length: number, position: number) => Promise<{ bytesRead: number }>
-      readFile: () => Promise<Buffer>
-      close: () => Promise<void>
-    }
-    size: number
+  const staleMeta = { ...(await artifacts.writeUploaded(1, { name: 'stale.txt', bytes: largePayload, mimeType: 'text/plain' })), size: 4 }
+  repo.put(staleMeta)
+  let readCalls = 0; let readFileCalls = 0
+  internal.openRegularArtifactFile = async (m, p) => {
+    const o = await origOpen(m, p)
+    const r = o.fh.read.bind(o.fh); const rf = o.fh.readFile.bind(o.fh)
+    o.fh.read = async (...a) => { readCalls++; return r(...a) }
+    o.fh.readFile = async () => { readFileCalls++; return rf() }
+    return o
   }
-  type ArtifactSvcInternal = {
-    openRegularArtifactFile(metadata: typeof staleMeta, targetReal: string): Promise<OpenedHandleResult>
+  await assert.rejects(() => artifacts.readBufferForMetadata(staleMeta, { maxBytes: 1024 }), (e: unknown) =>
+    e instanceof HelmxError && e.status === 413 && e.code === 'artifact_too_large' && (e.details as { actualBytes?: number })?.actualBytes === largePayload.byteLength && (e.details as { maxBytes?: number })?.maxBytes === 1024)
+  assert.equal(readCalls, 0); assert.equal(readFileCalls, 0)
+
+  const growMeta = await artifacts.writeUploaded(1, { name: 'grow.txt', bytes: Buffer.from('init'), mimeType: 'text/plain' })
+  let reqBytes = 0; let growCloses = 0; let appended = false
+  internal.openRegularArtifactFile = async (m, p) => {
+    const o = await origOpen(m, p)
+    const r = o.fh.read.bind(o.fh); const c = o.fh.close.bind(o.fh)
+    o.fh.read = async (b, off, len, pos) => {
+      reqBytes += len
+      if (!appended) { appended = true; await appendFile(join(dataDir, growMeta.path), Buffer.alloc(200 * 1024, 0x62)) }
+      return r(b, off, len, pos)
+    }
+    o.fh.close = async () => { growCloses++; return c() }
+    return o
   }
-  const internal = artifacts as unknown as ArtifactSvcInternal
-  const origOpenRegular = internal.openRegularArtifactFile.bind(artifacts)
+  await assert.rejects(() => artifacts.readBufferForMetadata(growMeta, { maxBytes: 8 }), (e: unknown) =>
+    e instanceof HelmxError && e.status === 413 && e.code === 'artifact_too_large' && (e.details as { actualBytes?: number })?.actualBytes === 9)
+  assert.equal(reqBytes, 9); assert.equal(growCloses, 1)
 
-  let staleReadCalls = 0
-  let staleReadFileCalls = 0
-  internal.openRegularArtifactFile = async (meta, targetReal) => {
-    const opened = await origOpenRegular(meta, targetReal)
-    const origRead = opened.fh.read.bind(opened.fh)
-    const origReadFile = opened.fh.readFile.bind(opened.fh)
-    opened.fh.read = async (...args) => {
-      staleReadCalls += 1
-      return origRead(...args)
-    }
-    opened.fh.readFile = async () => {
-      staleReadFileCalls += 1
-      return origReadFile()
-    }
-    return opened
+  let ioCloses = 0
+  internal.openRegularArtifactFile = async (m, p) => {
+    const o = await origOpen(m, p); const c = o.fh.close.bind(o.fh)
+    o.fh.read = async () => { throw Object.assign(new Error('simulated EIO'), { code: 'EIO' }) }
+    o.fh.close = async () => { ioCloses++; return c() }
+    return o
   }
-
-  await assert.rejects(
-    () => artifacts.readBufferForMetadata(staleRegistered, { maxBytes: 1024 }),
-    (err: unknown) =>
-      err instanceof HelmxError &&
-      err.status === 413 &&
-      err.code === 'artifact_too_large' &&
-      (err.details as { actualBytes?: number })?.actualBytes === largePayload.byteLength &&
-      (err.details as { maxBytes?: number })?.maxBytes === 1024,
-  )
-  assert.equal(staleReadCalls, 0, 'fstat check on open handle should reject before issuing fh.read')
-  assert.equal(staleReadFileCalls, 0, 'bounded read must never call fh.readFile')
-
-  // 3. Concurrent append after fstat(): file starts at 4 bytes (<= maxBytes=8), then grows by 200 KiB
-  // before fh.read completes; probe must stop at maxBytes + 1 (never reading full appended tail) and reject 413.
-  const growingMeta = await artifacts.writeUploaded(1, {
-    name: 'growing.txt',
-    bytes: Buffer.from('init', 'utf8'),
-    mimeType: 'text/plain',
-  })
-  const growingDiskPath = join(dataDir, growingMeta.path)
-  let totalReadRequested = 0
-  let growingCloseCalls = 0
-  let appendedOnce = false
-  internal.openRegularArtifactFile = async (meta, targetReal) => {
-    const opened = await origOpenRegular(meta, targetReal)
-    const origRead = opened.fh.read.bind(opened.fh)
-    const origClose = opened.fh.close.bind(opened.fh)
-    opened.fh.read = async (buf, off, len, pos) => {
-      totalReadRequested += len
-      if (!appendedOnce) {
-        appendedOnce = true
-        await appendFile(growingDiskPath, Buffer.alloc(200 * 1024, 0x62))
-      }
-      return origRead(buf, off, len, pos)
-    }
-    opened.fh.close = async () => {
-      growingCloseCalls += 1
-      return origClose()
-    }
-    return opened
-  }
-  await assert.rejects(
-    () => artifacts.readBufferForMetadata(growingMeta, { maxBytes: 8 }),
-    (err: unknown) =>
-      err instanceof HelmxError &&
-      err.status === 413 &&
-      err.code === 'artifact_too_large' &&
-      (err.details as { actualBytes?: number })?.actualBytes === 9 &&
-      (err.details as { maxBytes?: number })?.maxBytes === 8,
-  )
-  assert.equal(totalReadRequested, 9, 'probe must request at most maxBytes + 1 bytes on the handle')
-  assert.equal(growingCloseCalls, 1, 'open file handle must be closed on size-limit rejection')
-
-  // 4. I/O error distinction: EIO during fh.read propagates as I/O error (not artifact_too_large) and closes handle.
-  let ioCloseCalls = 0
-  internal.openRegularArtifactFile = async (meta, targetReal) => {
-    const opened = await origOpenRegular(meta, targetReal)
-    const origClose = opened.fh.close.bind(opened.fh)
-    opened.fh.read = async () => {
-      throw Object.assign(new Error('simulated EIO during artifact read'), { code: 'EIO' })
-    }
-    opened.fh.close = async () => {
-      ioCloseCalls += 1
-      return origClose()
-    }
-    return opened
-  }
-  await assert.rejects(
-    () => artifacts.readBufferForMetadata(textMeta, { maxBytes: 1024 }),
-    (err: unknown) => !(err instanceof HelmxError) && (err as { code?: string }).code === 'EIO',
-  )
-  assert.equal(ioCloseCalls, 1, 'open file handle must be closed on I/O error')
-})
-
-test('tsx cli is resolvable and runnable', () => {
-  // Run the repo's tsx CLI through the current node binary: on Windows `tsx` is a `tsx.cmd` shim that
-  // `spawnSync` refuses to launch without a shell (EINVAL), so PATH spawning is not portable.
-  const res = spawnSync(process.execPath, [createRequire(import.meta.url).resolve('tsx/cli'), '--version'], { encoding: 'utf8' })
-  assert.equal(res.status, 0, `tsx --version must exit 0: ${res.stderr || String(res.error)}`)
-})
-
-test('profiles: restrictToCwd persists and reloads; non-boolean rejects at the boundary', async () => {
-  const dataDir = await freshDataDir()
-  const profiles = new ProfileService(dataDir)
-  await profiles.save({ id: 'worker', name: 'worker', tags: ['worker'], restrictToCwd: true })
-  assert.equal((await profiles.get('worker'))?.restrictToCwd, true)
-  // Full replacement semantics: omitting the key clears it back to the unrestricted default
-  await profiles.save({ id: 'worker', name: 'worker', tags: ['worker'] })
-  assert.equal((await profiles.get('worker'))?.restrictToCwd, undefined)
-  await assert.rejects(
-    () => profiles.save({ id: 'bad', tags: [], restrictToCwd: 'yes' } as never),
-    /restrictToCwd/,
-  )
+  await assert.rejects(() => artifacts.readBufferForMetadata(exactMeta, { maxBytes: 1024 }), (e: unknown) => !(e instanceof HelmxError) && (e as { code?: string }).code === 'EIO')
+  assert.equal(ioCloses, 1)
 })

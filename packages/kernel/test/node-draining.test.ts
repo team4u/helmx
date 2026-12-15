@@ -1,12 +1,3 @@
-/**
- * Kernel-side consumption semantics for node upgrade draining (`node_draining`):
- * - fabric.openTunnel (TCP & socketPath): rejecting new tunnels during draining throws HelmxError
- *   `node_draining` (503), distinct from `node_tunnel_failed` (502) / `node_offline` (409);
- * - fabric.getNodeHostEnv: read-only host env discovery succeeds while draining;
- * - remote-env exec: when the node returns `node_draining` from envExec, the error code passes
- *   through untouched (never collapsed into aborted/unknown), fails immediately without waiting for
- *   reconnect (the node is online; draining != offline); genuine cancellations remain `aborted`.
- */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -14,132 +5,79 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import { HelmxError, type NodeEnvRpcFunctions } from '@helmx/protocol'
 import type { WebSocket as WsSocket } from 'ws'
 import { NodeRemoteExec } from '../src/runtime/node-manager/remote-exec.js'
-import { createEnvFabric, NodeRegistry, RemoteExecutionEnv, type NodeRpcResolver } from '@helmx/envfabric'
+import { createEnvFabric, RemoteExecutionEnv, type NodeRpcResolver } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from '@helmx/kernel'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 
-class FakeSocket extends EventEmitter {
-  OPEN = 1
-  CLOSED = 3
-  readyState = 1
-  close() { this.readyState = 3; this.emit('close') }
-}
+const drainingRpc = {
+  envExec: async () => ({ ok: false, error: { code: 'node_draining', message: 'daemon is draining (upgrade in progress), rejecting new commands' } }),
+  envAbortExec: async () => undefined,
+} as unknown as NodeEnvRpcFunctions
 
-/** Registers a fake node (constant auth) with arbitrary injected env RPC handlers. */
-async function registerFakeNode(registry: NodeRegistry, nodeId: string, rpc: Record<string, unknown>): Promise<FakeSocket> {
-  const socket = new FakeSocket()
-  const outcome = await registry.register(
-    socket as unknown as WsSocket,
-    { nodeId, token: `${nodeId}:secret`, hostname: 'h', platform: 'linux' },
-    () => ({ $close() {}, ...rpc }) as never,
-  )
-  assert.equal(outcome.accepted, true)
-  return socket
-}
-
-test('fabric.openTunnel (TCP): draining rejection throws HelmxError node_draining (503)', async () => {
+test('node_draining semantics: openTunnel 503, remote-env exec pass-through (no waitForNodeOnline), genuine abort, and NodeRemoteExec 503', async () => {
+  // 1. fabric.openTunnel throws 503 node_draining
   const fabric = createEnvFabric({ authenticate: () => true })
   try {
-    const socket = await registerFakeNode(testRegistryOf(fabric), 'drain-node', {
-      nodeTunnelOpen: async () => ({
-        ok: false,
-        error: { code: 'node_draining', message: 'daemon is draining (upgrade in progress), rejecting new tunnels' },
-      }),
-      nodeTunnelAbort: async () => undefined,
+    const socket = Object.assign(new EventEmitter(), {
+      OPEN: 1, CLOSED: 3, readyState: 1,
+      close(this: { readyState: number } & EventEmitter) { this.readyState = 3; this.emit('close') },
     })
+    const reg = await testRegistryOf(fabric).register(
+      socket as unknown as WsSocket,
+      { nodeId: 'drain-node', token: 'drain-node:secret', hostname: 'h', platform: 'linux' },
+      () => ({
+        $close() {},
+        nodeTunnelOpen: async () => ({ ok: false, error: { code: 'node_draining', message: 'daemon is draining (upgrade in progress)' } }),
+        nodeTunnelAbort: async () => undefined,
+      }) as never,
+    )
+    assert.equal(reg.accepted, true)
     await assert.rejects(
       fabric.execution.openTunnel('drain-node', { host: '127.0.0.1', port: 8080 }),
-      (error: unknown) =>
-        error instanceof HelmxError && error.code === 'node_draining' && error.status === 503 && /draining/.test(error.message),
+      (e: unknown) => e instanceof HelmxError && e.code === 'node_draining' && e.status === 503 && /draining/.test(e.message),
     )
     socket.close()
   } finally {
     await fabric.dispose()
   }
-})
 
-test('remote-env exec: node_draining passes through intact (not aborted/unknown) without waiting for reconnect', async () => {
+  // 2. RemoteExecutionEnv.exec passes node_draining through immediately without waiting for reconnect
   let waitCalled = 0
-  const drainingRpc = {
-    envExec: async () => ({
-      ok: false,
-      error: { code: 'node_draining', message: 'daemon is draining (upgrade in progress), rejecting new commands' },
-    }),
-    envAbortExec: async () => undefined,
-  } as unknown as NodeEnvRpcFunctions
   const resolver: NodeRpcResolver = {
     getNodeEnvRpc: () => drainingRpc,
-    // The node is online while draining: must never branch to waitForNodeOnline (doing so is a semantic bug).
-    waitForNodeOnline: () => {
-      waitCalled += 1
-      return Promise.resolve(drainingRpc)
-    },
+    waitForNodeOnline: () => { waitCalled += 1; return Promise.resolve(drainingRpc) },
   }
-  const env = new RemoteExecutionEnv(resolver, { nodeId: 'draining-node', cwd: '/w' })
+  const t0 = Date.now()
+  const drainRes = await new RemoteExecutionEnv(resolver, { nodeId: 'draining-node', cwd: '/w' }).exec('echo hi', undefined, BACKGROUND_CONTEXT)
+  assert.equal(drainRes.ok, false)
+  assert.equal(!drainRes.ok && drainRes.error.code, 'node_draining')
+  assert.match(!drainRes.ok ? drainRes.error.message : '', /draining/)
+  assert.ok(Date.now() - t0 < 2_000)
+  assert.equal(waitCalled, 0)
 
-  const startedAt = Date.now()
-  const result = await env.exec('echo hi', undefined, BACKGROUND_CONTEXT)
-  const elapsed = Date.now() - startedAt
-
-  assert.equal(result.ok, false)
-  // Error code passes through unchanged so callers distinguish upgrade draining from aborted/unknown
-  // rather than collapsing them together.
-  assert.equal(!result.ok && result.error.code, 'node_draining')
-  assert.match(!result.ok ? result.error.message : '', /draining/)
-  // Fails immediately within bounded time without entering reconnect wait.
-  assert.ok(elapsed < 2_000, `must return within bounded time (actual ${elapsed}ms)`)
-  assert.equal(waitCalled, 0, 'draining rejection while node is online must not trigger waitForNodeOnline')
-})
-
-test('remote-env exec: genuine cancellation still reports aborted (no regression from draining changes)', async () => {
-  const rpc = {
-    // Simulates user cancellation: node aborts the command and returns aborted over RPC.
+  // 3. Genuine cancellation still reports aborted
+  const cancelRpc = {
     envExec: async () => ({ ok: false, error: { code: 'aborted', message: 'Command aborted' } }),
     envAbortExec: async () => undefined,
   } as unknown as NodeEnvRpcFunctions
-  const resolver: NodeRpcResolver = { getNodeEnvRpc: () => rpc }
-  const env = new RemoteExecutionEnv(resolver, { nodeId: 'cancel-node', cwd: '/w' })
-  const controller = new AbortController()
-  const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT)
-  const result = await env.exec('sleep 5', undefined, context)
-  assert.equal(result.ok, false)
-  assert.equal(!result.ok && result.error.code, 'aborted', 'genuine cancellation must remain aborted')
-})
+  const ac = new AbortController()
+  const cancelRes = await new RemoteExecutionEnv({ getNodeEnvRpc: () => cancelRpc }, { nodeId: 'cancel-node', cwd: '/w' })
+    .exec('sleep 5', undefined, withAbortSignal(ac.signal, BACKGROUND_CONTEXT))
+  assert.equal(!cancelRes.ok && cancelRes.error.code, 'aborted')
 
-test('NodeRemoteExec.execEnv throws 503 HelmxError node_draining when remote node rejects exec while draining', async () => {
-  const drainingRpc = {
-    envExec: async () => ({
-      ok: false,
-      error: { code: 'node_draining', message: 'daemon is draining (upgrade in progress), rejecting new commands' },
-    }),
-    envAbortExec: async () => undefined,
-  } as unknown as NodeEnvRpcFunctions
+  // 4. NodeRemoteExec.execEnv throws 503 HelmxError node_draining
   const remoteEnv = new RemoteExecutionEnv({ getNodeEnvRpc: () => drainingRpc }, { nodeId: 'drain-exec-node', cwd: '/w' })
-  // Execution-port stub: remote platform fact comes from `nodePlatformOf` (never a registry lookup).
   const envFabric = {
-    nodePlatformOf: () => 'linux',
-    hubPlatform: () => process.platform,
-    isOnline: () => true,
-    envForTarget: () => remoteEnv,
+    nodePlatformOf: () => 'linux', hubPlatform: () => process.platform, isOnline: () => true, envForTarget: () => remoteEnv,
   } as unknown as ExecutionTargetPort
-  const toolDeps = {
-    dataDir: '/tmp/unused',
-    defaultCwd: '/w',
-    hubUrl: 'http://127.0.0.1:3202',
-    redact: (t: string) => t,
-    artifacts: {} as never,
-    envFabric,
-    nodeIdOf: () => 'drain-exec-node',
-  } as HelmxToolDeps
-
   const remoteExec = new NodeRemoteExec({
     envFabric,
-    toolDeps,
+    toolDeps: { dataDir: '/tmp/unused', defaultCwd: '/w', hubUrl: 'http://127.0.0.1:3202', redact: (t) => t, artifacts: {} as never, envFabric, nodeIdOf: () => 'drain-exec-node' } as HelmxToolDeps,
     convOf: () => ({ nodeId: 'drain-exec-node', cwd: '/w' }),
   })
   await assert.rejects(
     () => remoteExec.execEnv({ command: 'echo hello', conversationId: 1 }),
-    (error: unknown) => error instanceof HelmxError && error.code === 'node_draining' && error.status === 503,
+    (e: unknown) => e instanceof HelmxError && e.code === 'node_draining' && e.status === 503,
   )
 })
