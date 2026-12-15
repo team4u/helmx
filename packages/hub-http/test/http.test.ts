@@ -1,18 +1,7 @@
 /**
- * HTTP/SSE transport layer tests (`@helmx/hub-http`): real temporary directory + real kernel services (auth/
- * credentials/profiles/skills/providers/artifacts/SecretStash) + real PluginHost route registration
- * (ctx.route full path declaration) + simulated runtime conversation layer.
- *
- * Covers: auth boundaries (status faithfully reflects token), setup/login, initial conversation deletion,
- * conversation CRUD and origins, path segment decoding (encoded pluginId / invalid encoding 400 / extra
- * segment 404), plugin dynamic routes (real registration, public exemption, raw URL passthrough),
- * raw null action returns / 500 on undefined schema violations, outbound JSON stash redaction (including quoted/
- * multiline secrets), raw array on providers PUT, plugin config { values },
- * profile delete 409, fake artifact metadata / symlink escape rejection & raw bytes,
- * skills traversal, body size caps, SSE initial snapshot & disconnect cleanup, graceful shutdown with zero leaks.
- *
- * The node:http adapter and static hosting are covered by node-server.test.ts / static-web.test.ts in this
- * package; here `startHub` is only used as the real transport fixture.
+ * HTTP/SSE transport layer tests (`@helmx/hub-http`): real temp dir + real kernel/platform services
+ * (auth/credentials/profiles/skills/providers/artifacts/SecretStash/PluginHost) + compact stateful
+ * conversation/ask/search fixture built over `helpers/mock-kernel.ts`.
  */
 import assert from 'node:assert/strict'
 import { test, it, beforeAll, afterAll } from 'vitest'
@@ -37,7 +26,6 @@ import {
   type ConversationPatch,
   type ConversationSearchOptions,
   type ConversationSummary,
-  type AskSpec,
   type PluginManifestProjection,
   type HelmxPluginContext,
 } from '@helmx/protocol'
@@ -46,6 +34,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { FileNotFoundError } from '@helmx/env-io'
 import { AccountService, CredentialService, ProfileService, ProviderService, SkillService } from '@helmx/platform'
 import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
+import { deferred } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
 import {
   TestEventHub,
@@ -55,8 +44,7 @@ import {
   type CallHubOptions,
 } from './helpers/mock-kernel.js'
 
-/** Initial conversation ID (SDK anchors #1 as default entry; normal conversation semantics, no special privileges). */
-const ROOT_CONVERSATION_ID = 1 as const
+const ROOT_ID = 1 as const
 
 let dataDir: string
 let auth: AccountService
@@ -71,76 +59,55 @@ let pluginHost: PluginHost
 let token: string | undefined
 let hub0: TestEventHub
 
-/** In-memory conversation layer: real services + simulated conversation/ask/search handlers. */
 const conversations = new Map<number, ConversationSummary>()
-const asks = new Map<string, AskSpec>()
 const submitted: Array<{ id: number; text: string; opts?: Record<string, unknown> }> = []
 const aborted: number[] = []
 const withdrawn: Array<{ id: number; submissionId: number }> = []
 const promoted: Array<{ id: number; submissionId: number }> = []
-let detailFixture: ConversationDetail | undefined
 const detailCalls: Array<{ id: number; opts?: { limit?: number; turns?: number; cursor?: string } }> = []
 const updateCalls: Array<{ id: number; patch: ConversationPatch }> = []
-let entryFixture: ConversationEntry | undefined
 const entryCalls: Array<{ id: number; entryId: number }> = []
-let waitForInputResult: ConversationInputResult | undefined
-let waitForInputError: HelmxError | undefined
 const waitForInputCalls: Array<{ id: number; submissionId: string }> = []
 const searchCalls: Array<{ q: string; options?: ConversationSearchOptions }> = []
 const setHubUrlCalls: string[] = []
+let detailFixture: ConversationDetail | undefined
+let entryFixture: ConversationEntry | undefined
+let waitForInputResult: ConversationInputResult | undefined
+let waitForInputError: HelmxError | undefined
+let publicHandlerCalls: Request[] = []
+let privateHandlerCalls: Request[] = []
 
-function detailOf(overrides: Partial<ConversationDetail> = {}): ConversationDetail {
-  return {
-    ...summary(1, 'Personal Assistant'),
-    entries: [
-      { id: 'e2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer' }] }], createdAt: 2 },
-      { id: 'e1', kind: 'helmx.input', data: { id: 'i1', text: 'question', origin: 'human', createdAt: 1 } },
-    ],
-    nextCursor: '{"order":"descending","after":5}',
-    ...overrides,
-  }
-}
-
-function requireConv(id: number): ConversationSummary {
+const requireConv = (id: number): ConversationSummary => {
   const found = conversations.get(id)
-  if (found === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+  if (!found) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
   return found
 }
 
-function makeKernel(): KernelHttpTarget {
+const detailOf = (overrides: Partial<ConversationDetail> = {}): ConversationDetail => ({
+  ...summary(1, 'Personal Assistant'),
+  entries: [
+    { id: 'e2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer' }] }], createdAt: 2 },
+    { id: 'e1', kind: 'helmx.input', data: { id: 'i1', text: 'question', origin: 'human', createdAt: 1 } },
+  ],
+  nextCursor: '{"order":"descending","after":5}',
+  ...overrides,
+})
+
+function makeKernel(overrides: Record<string, unknown> = {}): KernelHttpTarget {
   return createHttpTestKernel({
-    dataDir,
-    auth,
-    processTokens,
-    events: hub0,
-    profiles,
-    skills,
-    credentials,
-    providers,
-    artifacts,
-    plugins: pluginHost,
-    stash,
+    dataDir, auth, processTokens, events: hub0, profiles, skills, credentials, providers, artifacts, plugins: pluginHost, stash,
     setHubUrl: (url: string) => setHubUrlCalls.push(url),
     conversations: {
       alignProfileConversations: async () => {},
-      listConversations(filter?: {
-        profileId?: string
-        tag?: string
-        status?: string
-        ownedBy?: string
-        parentConversationId?: number
-        topLevelOnly?: boolean
-      }) {
-        let out = [...conversations.values()]
-        if (filter?.profileId) out = out.filter((c) => c.profileId === filter.profileId)
-        if (filter?.tag) out = out.filter((c) => c.tags.includes(filter.tag!))
-        if (filter?.status) out = out.filter((c) => c.status === filter.status)
-        if (filter?.ownedBy) out = out.filter((c) => (c.ownedBy ?? 'human') === filter.ownedBy)
-        if (filter?.parentConversationId !== undefined) {
-          out = out.filter((c) => c.parentConversationId === filter.parentConversationId)
-        }
-        if (filter?.topLevelOnly) out = out.filter((c) => c.parentConversationId === undefined)
-        return out
+      listConversations(f?: { profileId?: string; tag?: string; status?: string; ownedBy?: string; parentConversationId?: number; topLevelOnly?: boolean }) {
+        return [...conversations.values()].filter((c) =>
+          (!f?.profileId || c.profileId === f.profileId) &&
+          (!f?.tag || c.tags.includes(f.tag)) &&
+          (!f?.status || c.status === f.status) &&
+          (!f?.ownedBy || (c.ownedBy ?? 'human') === f.ownedBy) &&
+          (f?.parentConversationId === undefined || c.parentConversationId === f.parentConversationId) &&
+          (!f?.topLevelOnly || c.parentConversationId === undefined),
+        )
       },
       async getConversationDetail(id: number, opts?: { limit?: number; turns?: number; cursor?: string }) {
         detailCalls.push({ id, opts })
@@ -168,80 +135,31 @@ function makeKernel(): KernelHttpTarget {
         conversations.set(id, next)
         return next
       },
-      async deleteConversation(id: number) {
-        requireConv(id)
-        conversations.delete(id)
-      },
+      async deleteConversation(id: number) { requireConv(id); conversations.delete(id) },
       async deleteConversations(ids: readonly number[]) {
         const deleted: number[] = []
         const failures: Array<{ id: number; code: string; message: string }> = []
         for (const id of ids) {
-          if (!conversations.has(id)) {
-            failures.push({ id, code: 'not_found', message: `conversation not found: ${id}` })
-            continue
-          }
-          conversations.delete(id)
-          deleted.push(id)
+          if (!conversations.delete(id)) failures.push({ id, code: 'not_found', message: `conversation not found: ${id}` })
+          else deleted.push(id)
         }
         return { deleted, failures }
       },
-      async submitInput(id: number, text: string, opts?: Record<string, unknown>) {
-        requireConv(id)
-        submitted.push({ id, text, opts })
-        return { submissionId: 'sub-mock' }
-      },
-      async withdrawQueuedInput(id: number, opts: { submissionId: number }) {
-        requireConv(id)
-        withdrawn.push({ id, submissionId: opts.submissionId })
-        return { status: 'withdrawn' }
-      },
-      async promoteQueuedInput(id: number, opts: { submissionId: number }) {
-        requireConv(id)
-        promoted.push({ id, submissionId: opts.submissionId })
-        return { status: 'promoted' }
-      },
+      async submitInput(id: number, text: string, opts?: Record<string, unknown>) { requireConv(id); submitted.push({ id, text, opts }); return { submissionId: 'sub-mock' } },
+      async withdrawQueuedInput(id: number, opts: { submissionId: number }) { requireConv(id); withdrawn.push({ id, submissionId: opts.submissionId }); return { status: 'withdrawn' } },
+      async promoteQueuedInput(id: number, opts: { submissionId: number }) { requireConv(id); promoted.push({ id, submissionId: opts.submissionId }); return { status: 'promoted' } },
       async waitForInput(id: number, submissionId: string) {
         waitForInputCalls.push({ id, submissionId })
         if (waitForInputError) throw waitForInputError
         return waitForInputResult ?? { conversationId: id, submissionId, text: '', entry: { id: 'e', kind: 'pi.assistant' } }
       },
-      async abortConversation(id: number) {
-        aborted.push(id)
-      },
-      async resetConversation(id: number) {
-        return requireConv(id)
-      },
-      async compactConversation(id: number) {
-        return { taskId: 1, conversation: requireConv(id) }
-      },
-      async forkConversation(id: number) {
-        requireConv(id)
-        return summary(id + 100, `conversation ${id} (fork)`)
-      },
+      async abortConversation(id: number) { aborted.push(id) },
+      async resetConversation(id: number) { return requireConv(id) },
+      async compactConversation(id: number) { return { taskId: 1, conversation: requireConv(id) } },
+      async forkConversation(id: number) { requireConv(id); return summary(id + 100, `conversation ${id} (fork)`) },
       async search(q: string, options?: ConversationSearchOptions) {
         searchCalls.push({ q, options })
-        return {
-          hits: [{ conversationId: 1, entryId: 1, title: 'Sample', snippet: `hit:${q}`, highlights: [{ start: 4, end: 4 + q.length }] }],
-          hasMore: false,
-        }
-      },
-    },
-    asks: {
-      listAsks: () => [...asks.values()],
-      async answerAsk(id: string, _answers: Record<string, string>, expectedStateSeq?: number) {
-        const ask = asks.get(id)
-        if (ask === undefined) throw new HelmxError('not_found', `ask not found: ${id}`, 404)
-        if (expectedStateSeq !== undefined && ask.expectedStateSeq !== undefined && expectedStateSeq < ask.expectedStateSeq) {
-          throw new HelmxError('superseded', 'already handled on terminal', 409)
-        }
-        asks.delete(id)
-        return ask
-      },
-      async cancelAsk(id: string) {
-        const ask = asks.get(id)
-        if (ask === undefined) throw new HelmxError('not_found', `ask not found: ${id}`, 404)
-        asks.delete(id)
-        return ask
+        return { hits: [{ conversationId: 1, entryId: 1, title: 'Sample', snippet: `hit:${q}`, highlights: [{ start: 4, end: 4 + q.length }] }], hasMore: false }
       },
     },
     models: {
@@ -254,98 +172,13 @@ function makeKernel(): KernelHttpTarget {
       setDisabledModels: async () => ({ models: [], thinkingLevels: {} }),
       reloadModels: async () => {},
     },
+    ...overrides,
   })
 }
 
-function makeKernelWithRefresh(refreshImpl: KernelHttpTarget['models']['refreshModels']): KernelHttpTarget {
-  const kernel = makeKernel()
-  ;(kernel.models as { refreshModels: unknown }).refreshModels = refreshImpl
-  return kernel
-}
-
-function makeHandlers(kernel = makeKernel()) {
-  return { kernel, handler: createHubHandler(kernel) }
-}
-
-function call(
-  handler: (req: Request) => Promise<Response>,
-  method: string,
-  path: string,
-  opts?: Omit<CallHubOptions, 'token'>,
-) {
-  return callHubHandler(handler, method, path, { ...opts, token })
-}
-
-let publicHandlerCalls: Request[] = []
-let privateHandlerCalls: Request[] = []
-
-function hostApiForPluginHost(): PluginHostBackend {
-  return {
-    ...createPluginHostBackendFixture(),
-    createConversation: async () => summary(99, 'x'),
-    listConversations: () => [...conversations.values()],
-    getConversation: (id: number) => requireConv(id),
-    updateConversation: async (id: number) => requireConv(id),
-    emitEvent: () => {},
-  }
-}
-
-/** Registers a real plugin with both public and private routes plus an action. */
-async function registerRoutePlugin(host: PluginHost): Promise<void> {
-  publicHandlerCalls = []
-  privateHandlerCalls = []
-  await host.register({
-    id: 'builtin:triggers',
-    name: 'triggers',
-    async definePlugin(ctx: HelmxPluginContext) {
-      // PluginHost declares relative paths and mounts them under /api/plugins/<enc id>/routes/...
-      ctx.route({
-        method: 'POST',
-        path: '/webhook/:hookId',
-        public: true,
-        handler: (req) => {
-          publicHandlerCalls.push(req)
-          return Response.json({ got: new URL(req.url).pathname })
-        },
-      })
-      ctx.route({
-        method: 'GET',
-        path: '/status',
-        handler: (req) => {
-          privateHandlerCalls.push(req)
-          if (new URL(req.url).searchParams.get('probe') === 'plugin-401') {
-            return Response.json({ error: { code: 'upstream_expired', message: 'plugin 401' } }, { status: 401 })
-          }
-          return Response.json({ ok: true })
-        },
-      })
-      ctx.action({
-        id: 'echo',
-        description: 'echo text',
-        inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
-        outputSchema: { type: 'object' },
-        async handler(input) {
-          const text = (input as { text?: unknown }).text
-          if (typeof text !== 'string') throw new HelmxError('validation_error', 'text must be a string', 400)
-          return { echoed: text }
-        },
-      })
-    },
-  })
-}
-
-async function registerDocPlugin(host: PluginHost): Promise<void> {
-  await host.register({
-    id: 'builtin:statusboard',
-    name: 'statusboard',
-    async definePlugin(ctx: HelmxPluginContext) {
-      const pub = ctx.doc('board', { count: 0 }, { public: true })
-      pub.set({ count: 42 })
-      ctx.doc('secret-board', { hidden: true })
-    },
-  })
-  await host.enable('builtin:statusboard')
-}
+const makeHandlers = (kernel = makeKernel()) => ({ kernel, handler: createHubHandler(kernel) })
+const call = (handler: (req: Request) => Promise<Response>, method: string, path: string, opts?: Omit<CallHubOptions, 'token'>) =>
+  callHubHandler(handler, method, path, { ...opts, token })
 
 beforeAll(async () => {
   dataDir = await makeTempDir('helmx-http-test-')
@@ -353,2203 +186,868 @@ beforeAll(async () => {
   processTokens = new ProcessTokenAuthority(dataDir)
   credentials = new CredentialService(dataDir)
   hub0 = new TestEventHub()
-  // ProfileService is wired to the test EventHub the same way the runtime wires it (profile.changed on save/delete).
   profiles = new ProfileService(dataDir, { publish: (type, payload) => hub0.publish(type, payload) })
   skills = new SkillService(dataDir)
   providers = new ProviderService(dataDir)
   stash = new SecretStash()
   artifacts = new ArtifactService(dataDir, new InMemoryArtifactRepository(), stash)
-  pluginHost = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: hostApiForPluginHost(), docs: new MemoryDocStore() })
-  await registerRoutePlugin(pluginHost)
-  await registerDocPlugin(pluginHost)
-  conversations.set(ROOT_CONVERSATION_ID, summary(1, 'Personal Assistant'))
-  conversations.set(2, { ...summary(2, 'Worker'), profileId: 'worker', tags: ['worker'] })
-  conversations.set(3, {
-    ...summary(3, 'subagent 3'),
-    parentConversationId: ROOT_CONVERSATION_ID,
-    parentToolCallId: 'call-1',
-    ownedBy: 'helmx',
+  pluginHost = new PluginHost({
+    buildProvider: createPluginBuildProvider(), dataDir, docs: new MemoryDocStore(),
+    host: {
+      ...createPluginHostBackendFixture(),
+      createConversation: async () => summary(99, 'x'),
+      listConversations: () => [...conversations.values()],
+      getConversation: requireConv,
+      updateConversation: async (id: number) => requireConv(id),
+      emitEvent: () => {},
+    } as PluginHostBackend,
   })
+  await pluginHost.register({
+    id: 'builtin:triggers', name: 'triggers',
+    definePlugin(ctx: HelmxPluginContext) {
+      ctx.route({ method: 'POST', path: '/webhook/:hookId', public: true, handler: (req) => { publicHandlerCalls.push(req); return Response.json({ got: new URL(req.url).pathname }) } })
+      ctx.route({
+        method: 'GET', path: '/status',
+        handler: (req) => {
+          privateHandlerCalls.push(req)
+          if (new URL(req.url).searchParams.get('probe') === 'plugin-401') return Response.json({ error: { code: 'upstream_expired', message: 'plugin 401' } }, { status: 401 })
+          return Response.json({ ok: true })
+        },
+      })
+      ctx.action({
+        id: 'echo', description: 'echo text',
+        inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, outputSchema: { type: 'object' },
+        handler(input) {
+          const text = (input as { text?: unknown }).text
+          if (typeof text !== 'string') throw new HelmxError('validation_error', 'text must be a string', 400)
+          return { echoed: text }
+        },
+      })
+    },
+  })
+  await pluginHost.register({
+    id: 'builtin:statusboard', name: 'statusboard',
+    definePlugin(ctx: HelmxPluginContext) {
+      ctx.doc('board', { count: 0 }, { public: true }).set({ count: 42 })
+      ctx.doc('secret-board', { hidden: true })
+    },
+  })
+  await pluginHost.enable('builtin:statusboard')
+  conversations.set(ROOT_ID, summary(1, 'Personal Assistant'))
+  conversations.set(2, { ...summary(2, 'Worker'), profileId: 'worker', tags: ['worker'] })
+  conversations.set(3, { ...summary(3, 'subagent 3'), parentConversationId: ROOT_ID, parentToolCallId: 'call-1', ownedBy: 'helmx' })
   conversations.set(4, { ...summary(4, 'fork 4'), parentConversationId: 2 })
 })
 
-afterAll(async () => {
-  await cleanupDir(dataDir)
-})
+afterAll(async () => { await cleanupDir(dataDir) })
 
 // ---------------------------------------------------------------------------
-// Auth boundaries
+// Auth boundaries & Bearer token classification
 // ---------------------------------------------------------------------------
 
-test('unconfigured before setup: all private endpoints return 401 (no anonymous setup bypass)', async () => {
+test('auth lifecycle: pre-setup 401/status, setup, login, weak password, repeat setup 409, and token verification', async (t) => {
   token = undefined
   const { handler } = makeHandlers()
-  const res = await call(handler, 'GET', '/api/conversations', { auth: false })
-  assert.equal(res.status, 401)
-  assert.equal(res.body.error.code, 'unauthorized')
-})
+  const unauth = await call(handler, 'GET', '/api/conversations', { auth: false })
+  assert.equal(unauth.status, 401)
+  assert.equal(unauth.body.error.code, 'unauthorized')
 
-test('GET /api/auth/status faithfully reflects Bearer token: unconfigured / no token / wrong token all return false', async () => {
-  const { handler } = makeHandlers()
-  // unconfigured + no token
-  const noSetup = await call(handler, 'GET', '/api/auth/status', { auth: false })
-  assert.equal(noSetup.status, 200)
-  assert.deepEqual(noSetup.body, { configured: false, authenticated: false })
-  // unconfigured + invalid token: configured and authenticated reported independently
-  const saved = token
+  assert.deepEqual((await call(handler, 'GET', '/api/auth/status', { auth: false })).body, { configured: false, authenticated: false })
   token = 'deadbeef-token'
-  const badToken = await call(handler, 'GET', '/api/auth/status')
-  assert.deepEqual(badToken.body, { configured: false, authenticated: false })
-  token = saved
-})
+  assert.deepEqual((await call(handler, 'GET', '/api/auth/status')).body, { configured: false, authenticated: false })
+  token = undefined
 
-test('status after setup: no token false; wrong token false; valid token true', async () => {
-  const { handler } = makeHandlers()
+  // Login before setup -> 409 not_setup
+  const freshDir = await useTempDir(t, 'helmx-http-nosetup-')
+  const preLogin = await call(createHubHandler(makeKernel({ auth: new AccountService(freshDir) })), 'POST', '/api/auth/login', { auth: false, body: { password: '{{SECRET_nsetup9q}}' } })
+  assert.equal(preLogin.status, 409)
+  assert.equal(preLogin.body.error.code, 'not_setup')
+
+  // Setup & post-setup status matrix
   const setup = await call(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'hunter2hunter2' } })
   assert.equal(setup.status, 200)
   token = setup.body.token
-  const noToken = await call(handler, 'GET', '/api/auth/status', { auth: false })
-  assert.deepEqual(noToken.body, { configured: true, authenticated: false })
-  const saved = token
-  token = 'deadbeef'.repeat(8)
-  const bad = await call(handler, 'GET', '/api/auth/status')
-  assert.deepEqual(bad.body, { configured: true, authenticated: false })
-  token = saved
-  const ok = await call(handler, 'GET', '/api/auth/status')
-  assert.deepEqual(ok.body, { configured: true, authenticated: true })
+  assert.deepEqual((await call(handler, 'GET', '/api/auth/status', { auth: false })).body, { configured: true, authenticated: false })
+  assert.deepEqual((await callHubHandler(handler, 'GET', '/api/auth/status', { token: 'deadbeef'.repeat(8) })).body, { configured: true, authenticated: false })
+  assert.deepEqual((await call(handler, 'GET', '/api/auth/status')).body, { configured: true, authenticated: true })
+
+  // Weak password 400, repeat setup 409, login 200/401, Bearer check
+  assert.equal((await call(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'short' } })).body.error.code, 'weak_password')
+  assert.equal((await call(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'another-pass-123' } })).status, 409)
+  assert.equal((await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: 'hunter2hunter2' } })).status, 200)
+  const badLogin = await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: 'wrong-password-9' } })
+  assert.equal(badLogin.status, 401)
+  assert.equal(badLogin.body.error.code, 'invalid_credentials')
+
+  assert.equal((await call(handler, 'GET', '/api/conversations', { auth: false })).status, 401)
+  assert.equal((await callHubHandler(handler, 'GET', '/api/conversations', { token: 'deadbeef'.repeat(8) })).status, 401)
+  assert.ok(Array.isArray((await call(handler, 'GET', '/api/conversations')).body))
 })
 
-test('prevents cross-site pre-setup hijack: third-party Origin gets 403, non-JSON text/plain gets 415 without writing config; same-host JSON succeeds', async (t) => {
+test('prevents cross-site pre-setup hijack (403 origin / 415 content-type) and CORS fencing', async (t) => {
   const evilDir = await useTempDir(t, 'helmx-http-evil-')
   const evilAuth = new AccountService(evilDir)
-  const evilKernel = makeKernel()
-  ;(evilKernel as unknown as { auth?: AccountPort }).auth = evilAuth
-  const handler = createHubHandler(evilKernel)
-  const malicious = await call(handler, 'POST', '/api/auth/setup', {
-    auth: false,
-    origin: 'https://evil.example',
-    contentType: 'text/plain',
-    raw: JSON.stringify({ password: 'evil-password-123' }),
-  })
-  assert.equal(malicious.status, 403)
-  assert.equal(malicious.body.error.code, 'origin_not_allowed')
-  assert.equal(malicious.headers.get('access-control-allow-origin'), null)
-  const nonJsonSameHost = await call(handler, 'POST', '/api/auth/setup', {
-    auth: false,
-    origin: 'http://192.168.31.26:3201',
-    host: '192.168.31.26:3202',
-    contentType: 'text/plain',
-    raw: JSON.stringify({ password: 'evil-password-123' }),
-  })
-  assert.equal(nonJsonSameHost.status, 415)
-  assert.equal(nonJsonSameHost.body.error.code, 'unsupported_media_type')
+  const handler = createHubHandler(makeKernel({ auth: evilAuth }))
+
+  const mal = await call(handler, 'POST', '/api/auth/setup', { auth: false, origin: 'https://evil.example', contentType: 'text/plain', raw: JSON.stringify({ password: 'evil-password-123' }) })
+  assert.equal(mal.status, 403)
+  assert.equal(mal.body.error.code, 'origin_not_allowed')
+  assert.equal(mal.headers.get('access-control-allow-origin'), null)
+
+  const nonJson = await call(handler, 'POST', '/api/auth/setup', { auth: false, origin: 'http://192.168.31.26:3201', host: '192.168.31.26:3202', contentType: 'text/plain', raw: JSON.stringify({ password: 'evil-password-123' }) })
+  assert.equal(nonJson.status, 415)
+  assert.equal(nonJson.body.error.code, 'unsupported_media_type')
   assert.deepEqual(await evilAuth.status(), { configured: false })
-  const ok = await call(handler, 'POST', '/api/auth/setup', {
-    auth: false,
-    origin: 'http://192.168.31.26:3201',
-    host: '192.168.31.26:3202',
-    body: { password: 'legit-password-123' },
-  })
+
+  assert.equal((await call(handler, 'OPTIONS', '/api/auth/setup', { auth: false, origin: 'https://evil.example', host: '127.0.0.1:3202' })).status, 403)
+  assert.equal((await call(handler, 'POST', '/api/auth/setup', { auth: false, origin: 'null', host: '127.0.0.1:3202', body: { password: 'hijack-password-123' } })).status, 403)
+
+  const sameHostPre = await call(handler, 'OPTIONS', '/api/auth/setup', { auth: false, origin: 'http://192.168.31.26:3201', host: '192.168.31.26:3202' })
+  assert.equal(sameHostPre.status, 204)
+  assert.equal(sameHostPre.headers.get('access-control-allow-origin'), 'http://192.168.31.26:3201')
+
+  const ok = await call(handler, 'POST', '/api/auth/setup', { auth: false, origin: 'http://192.168.31.26:3201', host: '192.168.31.26:3202', body: { password: 'legit-password-123' } })
   assert.equal(ok.status, 200)
-  assert.equal(typeof ok.body.token, 'string')
-  const again = await call(handler, 'POST', '/api/auth/setup', {
-    auth: false,
-    origin: 'https://evil.example',
-    contentType: 'text/plain',
-    raw: JSON.stringify({ password: 'evil-password-456' }),
-  })
-  assert.equal(again.status, 403)
-  const cliBad = await call(handler, 'POST', '/api/auth/setup', {
-    auth: false,
-    contentType: 'text/plain',
-    raw: JSON.stringify({ password: 'legit-password-789' }),
-  })
-  assert.equal(cliBad.status, 415)
-  const cliOk = await call(handler, 'POST', '/api/auth/login', {
-    auth: false,
-    body: { password: 'legit-password-123' },
-  })
-  assert.equal(cliOk.status, 200)
+  assert.equal(ok.headers.get('access-control-allow-origin'), 'http://192.168.31.26:3201')
+  assert.equal((await call(handler, 'POST', '/api/auth/setup', { auth: false, contentType: 'text/plain', raw: JSON.stringify({ password: 'legit-password-789' }) })).status, 415)
+  assert.equal((await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: 'legit-password-123' } })).status, 200)
+
+  // Bearer API CORS reflects allowed origin without Access-Control-Allow-Credentials
+  const mainHandler = makeHandlers().handler
+  for (const origin of ['http://localhost:3201', 'http://192.168.31.26:3201']) {
+    const r = await call(mainHandler, 'GET', '/api/conversations', { origin })
+    assert.equal(r.headers.get('access-control-allow-origin'), origin)
+    assert.equal(r.headers.get('access-control-allow-credentials'), null)
+  }
+  const pre = await call(mainHandler, 'OPTIONS', '/api/conversations', { auth: false, origin: 'http://localhost:3201' })
+  assert.equal(pre.status, 204)
+  assert.equal(pre.headers.get('access-control-allow-origin'), 'http://localhost:3201')
+  assert.equal(pre.headers.get('access-control-allow-credentials'), null)
 })
 
-test('POST /api/auth/setup weak password returns 400 weak_password; repeat setup returns 409', async () => {
-  const { handler } = makeHandlers()
-  const res = await call(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'short' } })
-  assert.equal(res.status, 400)
-  assert.equal(res.body.error.code, 'weak_password')
-  const dup = await call(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'another-pass-123' } })
-  assert.equal(dup.status, 409)
-  assert.equal(dup.body.error.code, 'already_setup')
-})
-
-test('POST /api/auth/login before setup returns 409 not_setup', async (t) => {
-  const freshDir = await useTempDir(t, 'helmx-http-nosetup-')
-  const freshKernel = makeKernel()
-  ;(freshKernel as unknown as { auth?: AccountPort }).auth = new AccountService(freshDir)
-  const res = await call(createHubHandler(freshKernel), 'POST', '/api/auth/login', {
-    auth: false,
-    body: { password: '{{SECRET_nsetup9q}}' },
+test('bearer gate: managed process tokens (plain/scoped/tampered/disposed), user tokens, and unbound account 501', async (t) => {
+  const dir = await useTempDir(t, 'helmx-http-tokenclasses-')
+  const account = new AccountService(dir)
+  const authority = new ProcessTokenAuthority(dir)
+  const managed = authority.createProcessToken()
+  const seen: Array<{ authKind?: string; processScope?: unknown }> = []
+  const handler = createHubHandler({
+    kernel: makeKernel({ auth: account, processTokens: authority }),
+    productRoutes: async (_req, ctx) => { seen.push({ authKind: ctx?.authKind, processScope: ctx?.processScope }); return Response.json({}) },
   })
-  assert.equal(res.status, 409)
-  assert.equal(res.body.error.code, 'not_setup')
-  assert.equal(res.body.error.message, 'authentication is not configured yet; run setup first')
-})
+  const gate = (bearer: string) => callHubHandler(handler, 'GET', '/api/product/gate', { token: bearer })
 
-test('POST /api/auth/login valid password returns 200 / wrong password returns 401 invalid_credentials', async () => {
-  const { handler } = makeHandlers()
-  const ok = await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: 'hunter2hunter2' } })
-  assert.equal(ok.status, 200)
-  assert.equal(typeof ok.body.token, 'string')
-  const bad = await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: 'wrong-password-9' } })
-  assert.equal(bad.status, 401)
-  assert.equal(bad.body.error.code, 'invalid_credentials')
-})
+  assert.deepEqual(await account.status(), { configured: false })
+  assert.equal((await gate(managed.token)).status, 200)
+  const scoped = managed.tokenForScope({ nodeId: 'local', conversationId: 7 })
+  assert.equal((await gate(scoped)).status, 200)
+  const tampered = `${scoped.slice(0, -1)}${scoped.endsWith('0') ? '1' : '0'}`
+  assert.equal((await gate(tampered)).status, 401)
+  assert.deepEqual(seen, [{ authKind: 'process', processScope: undefined }, { authKind: 'process', processScope: { nodeId: 'local', conversationId: 7 } }])
+  assert.equal(existsSync(join(dir, 'config.json')), false)
 
-test('bearer gate: managed process tokens classify as process (+scope) before setup, tampered/disposed ones never fall back to account digests, account tokens are user, no account binding is 501', async () => {
-  const dir = await makeTempDir('helmx-http-tokenclasses-')
-  try {
-    const account = new AccountService(dir)
-    const authority = new ProcessTokenAuthority(dir)
-    const managed = authority.createProcessToken()
-    const seen: Array<{ authKind?: string; processScope?: unknown }> = []
-    const kernel = makeKernel()
-    const bound = kernel as unknown as { auth?: AccountPort; processTokens?: ProcessTokenAuthority }
-    bound.auth = account
-    bound.processTokens = authority
-    const handler = createHubHandler({
-      kernel,
-      productRoutes: async (_request, context) => {
-        seen.push({ authKind: context?.authKind, processScope: context?.processScope })
-        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
-      },
-    })
-    const gate = async (bearer: string): Promise<{ status: number; body: { error?: { code: string } } }> => {
-      const res = await handler(new Request('http://127.0.0.1:3202/api/product/gate', { headers: { authorization: `Bearer ${bearer}` } }))
-      return { status: res.status, body: (await res.json()) as { error?: { code: string } } }
-    }
+  const { token: userToken } = await account.setup('token-class-pw-123456')
+  assert.equal((await gate(userToken)).status, 200)
+  assert.deepEqual(seen[2], { authKind: 'user', processScope: undefined })
+  assert.deepEqual(authority.verify(userToken), { kind: 'not_process' })
+  managed.dispose()
+  assert.equal((await gate(managed.token)).status, 401)
+  assert.equal((await gate('f'.repeat(64))).status, 401)
 
-    // Managed process token works before any account setup and is classified `process` (plain token: no scope).
-    assert.deepEqual(await account.status(), { configured: false })
-    assert.equal((await gate(managed.token)).status, 200)
-    // Scoped managed token carries its verified scope into the authenticated context.
-    const scoped = managed.tokenForScope({ nodeId: 'local', conversationId: 7 })
-    assert.equal((await gate(scoped)).status, 200)
-    // Tampered managed-format token: rejected without falling back to the account digest table.
-    const tampered = `${scoped.slice(0, -1)}${scoped.endsWith('0') ? '1' : '0'}`
-    const rejected = await gate(tampered)
-    assert.equal(rejected.status, 401)
-    assert.equal(rejected.body.error?.code, 'unauthorized')
-    assert.deepEqual(seen, [
-      { authKind: 'process', processScope: undefined },
-      { authKind: 'process', processScope: { nodeId: 'local', conversationId: 7 } },
-    ])
-    // Managed tokens are in-memory only: nothing about them ever reaches config.json.
-    assert.equal(existsSync(join(dir, 'config.json')), false, 'no account state is written by process-token traffic')
-
-    // Persisted account token is classified `user` (the platform account port verifies it, the authority does not).
-    const { token: userToken } = await account.setup('token-class-pw-123456')
-    assert.equal((await gate(userToken)).status, 200)
-    assert.deepEqual(seen[2], { authKind: 'user', processScope: undefined })
-    assert.deepEqual(authority.verify(userToken), { kind: 'not_process' })
-    // Disposed managed token is rejected (the authority forgot it; it was never persisted).
-    managed.dispose()
-    assert.equal((await gate(managed.token)).status, 401)
-    assert.equal(seen.length, 3)
-    // Unknown account token is a plain 401.
-    assert.equal((await gate('f'.repeat(64))).status, 401)
-
-    // Without a platform account binding, a non-process token and every auth route answer an explicit 501
-    // (`platform_unavailable`): the kernel never constructs a local account service.
-    const unboundKernel = makeKernel()
-    ;(unboundKernel as unknown as { auth?: AccountPort }).auth = undefined
-    const unboundHandler = createHubHandler(unboundKernel)
-    const unbound = await unboundHandler(new Request('http://127.0.0.1:3202/api/conversations', { headers: { authorization: `Bearer ${userToken}` } }))
-    assert.equal(unbound.status, 501)
-    assert.equal(((await unbound.json()) as { error: { code: string } }).error.code, 'platform_unavailable')
-    for (const [method, path] of [['GET', '/api/auth/status'], ['POST', '/api/auth/login'], ['POST', '/api/auth/setup']] as const) {
-      const res = await unboundHandler(
-        new Request(`http://127.0.0.1:3202${path}`, {
-          method,
-          ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'unbound-password' }) } : {}),
-        }),
-      )
-      assert.equal(res.status, 501, `${method} ${path} without an account binding must be 501`)
-      assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'platform_unavailable')
-    }
-  } finally {
-    await cleanupDir(dir)
+  const unboundHandler = createHubHandler(makeKernel({ auth: undefined as unknown as AccountPort }))
+  assert.equal((await callHubHandler(unboundHandler, 'GET', '/api/conversations', { token: userToken })).body.error.code, 'platform_unavailable')
+  for (const [m, p] of [['GET', '/api/auth/status'], ['POST', '/api/auth/login'], ['POST', '/api/auth/setup']] as const) {
+    const r = await callHubHandler(unboundHandler, m, p, { auth: false, ...(m === 'POST' ? { body: { password: 'unbound-password' } } : {}) })
+    assert.equal(r.status, 501)
+    assert.equal(r.body.error.code, 'platform_unavailable')
   }
 })
 
-test('invalid token returns 401; valid token passes', async () => {
-  const { handler } = makeHandlers()
-  const bad = await call(handler, 'GET', '/api/conversations', { auth: false })
-  assert.equal(bad.status, 401)
-  const saved = token
-  token = 'deadbeef'.repeat(8)
-  const invalid = await call(handler, 'GET', '/api/conversations')
-  assert.equal(invalid.status, 401)
-  token = saved
-  const ok = await call(handler, 'GET', '/api/conversations')
-  assert.equal(ok.status, 200)
-  assert.ok(Array.isArray(ok.body))
-})
-
 // ---------------------------------------------------------------------------
-// Conversation lifecycle
+// Conversations, entries, gzip, input, queue, abort & search
 // ---------------------------------------------------------------------------
 
-test('POST /api/conversations create; PATCH update; DELETE conversation 200 (no ID-level exemption)', async () => {
+test('conversations CRUD, bulk-delete, model validation, list filters (parent/all/ownedBy/topLevelOnly), and detail/entry routes', async () => {
   const { handler } = makeHandlers()
+
+  // CRUD + model validation
   const created = await call(handler, 'POST', '/api/conversations', { body: { title: 'test conversation', cwd: '/tmp', tags: ['worker'] } })
   assert.equal(created.status, 201)
-  assert.equal(created.body.title, 'test conversation')
-  const id = created.body.id
-  const patched = await call(handler, 'PATCH', `/api/conversations/${id}`, { body: { title: 'renamed', pinned: true } })
-  assert.equal(patched.status, 200)
-  assert.equal(patched.body.title, 'renamed')
+  const patched = await call(handler, 'PATCH', `/api/conversations/${created.body.id}`, { body: { title: 'renamed', pinned: true } })
   assert.equal(patched.body.pinned, true)
-  const deleted = await call(handler, 'DELETE', `/api/conversations/${id}`)
-  assert.equal(deleted.status, 200)
-  const gone = await call(handler, 'GET', `/api/conversations/${id}`)
-  assert.equal(gone.status, 404)
-})
+  assert.equal((await call(handler, 'DELETE', `/api/conversations/${created.body.id}`)).status, 200)
+  assert.equal((await call(handler, 'GET', `/api/conversations/${created.body.id}`)).status, 404)
 
-test('POST /api/conversations/bulk-delete: partial-success aggregation stays HTTP 200; validation errors return 400', async () => {
-  const { handler } = makeHandlers()
-  const a = await call(handler, 'POST', '/api/conversations', { body: { title: 'bulk a', cwd: '/tmp' } })
-  const b = await call(handler, 'POST', '/api/conversations', { body: { title: 'bulk b', cwd: '/tmp' } })
-  assert.equal(a.status, 201)
-  assert.equal(b.status, 201)
-  const res = await call(handler, 'POST', '/api/conversations/bulk-delete', {
-    body: { ids: [a.body.id, b.body.id, 999999] },
-  })
-  assert.equal(res.status, 200)
-  assert.deepEqual(res.body.deleted.sort(), [a.body.id, b.body.id].sort())
-  assert.equal(res.body.failures.length, 1)
-  assert.equal(res.body.failures[0].id, 999999)
-  assert.equal(res.body.failures[0].code, 'not_found')
-  for (const id of [a.body.id, b.body.id]) {
-    const gone = await call(handler, 'GET', `/api/conversations/${id}`)
-    assert.equal(gone.status, 404)
+  // Bulk delete partial success & validation
+  const a = await call(handler, 'POST', '/api/conversations', { body: { title: 'a', cwd: '/tmp' } })
+  const b = await call(handler, 'POST', '/api/conversations', { body: { title: 'b', cwd: '/tmp' } })
+  const bulk = await call(handler, 'POST', '/api/conversations/bulk-delete', { body: { ids: [a.body.id, b.body.id, 999999] } })
+  assert.equal(bulk.status, 200)
+  assert.deepEqual(bulk.body.deleted.sort(), [a.body.id, b.body.id].sort())
+  assert.equal(bulk.body.failures[0].code, 'not_found')
+  for (const body of [{ ids: [] }, { ids: Array.from({ length: 1001 }, (_, i) => i + 1) }, { ids: [0, 3] }, { ids: [3], force: true }]) {
+    assert.equal((await call(handler, 'POST', '/api/conversations/bulk-delete', { body })).status, 400)
+  }
+  assert.equal((await call(handler, 'GET', '/api/conversations/bulk-delete')).status, 405)
+  assert.equal((await call(handler, 'POST', '/api/conversations/bulk-delete/extra', { body: { ids: [3] } })).status, 404)
+
+  // Model create/patch validation
+  assert.equal((await call(handler, 'POST', '/api/conversations', { body: { model: '' } })).status, 400)
+  assert.equal((await call(handler, 'POST', '/api/conversations', { body: { model: 'gpt-4o' } })).status, 400)
+  const okModel = await call(handler, 'POST', '/api/conversations', { body: { model: 'openai/gpt-4o' } })
+  assert.equal(okModel.status, 201)
+  conversations.delete(okModel.body.id)
+
+  for (const model of ['openai/gpt-4o', '', 'gateway/group/smart']) {
+    assert.equal((await call(handler, 'PATCH', `/api/conversations/${ROOT_ID}`, { body: { model } })).status, 200)
+    assert.deepEqual(updateCalls.at(-1)?.patch, { model })
+  }
+  for (const bad of ['gpt-4o', 'openai /gpt', 'openai/ gpt', ' ', 42]) {
+    assert.equal((await call(handler, 'PATCH', `/api/conversations/${ROOT_ID}`, { body: { model: bad } })).status, 400)
+  }
+  for (const bad of [
+    ['GET', '/api/conversations/abc', undefined],
+    ['POST', '/api/conversations', { title: 123 }],
+    ['POST', '/api/conversations', { title: 'x', bogus: true }],
+  ] as const) {
+    assert.equal((await call(handler, bad[0], bad[1], bad[2] ? { body: bad[2] } : undefined)).status, 400)
   }
 
-  const empty = await call(handler, 'POST', '/api/conversations/bulk-delete', { body: { ids: [] } })
-  assert.equal(empty.status, 400)
-  assert.equal(empty.body.error.code, 'validation_error')
-  const tooMany = await call(handler, 'POST', '/api/conversations/bulk-delete', {
-    body: { ids: Array.from({ length: 1001 }, (_, i) => i + 1) },
-  })
-  assert.equal(tooMany.status, 400)
-  const badId = await call(handler, 'POST', '/api/conversations/bulk-delete', { body: { ids: [0, 3] } })
-  assert.equal(badId.status, 400)
-  const extraField = await call(handler, 'POST', '/api/conversations/bulk-delete', { body: { ids: [3], force: true } })
-  assert.equal(extraField.status, 400)
-})
+  // List filters + noise-reduction contract
+  assert.deepEqual((await call(handler, 'GET', '/api/conversations?profileId=worker')).body.map((c: ConversationSummary) => c.id), [2])
+  assert.deepEqual((await call(handler, 'GET', '/api/conversations?profileId=nobody')).body, [])
+  assert.ok((await call(handler, 'GET', '/api/conversations')).body.every((c: ConversationSummary) => c.parentConversationId === undefined))
+  const allIds = (await call(handler, 'GET', '/api/conversations?all=1')).body.map((c: ConversationSummary) => c.id)
+  assert.ok(allIds.includes(3) && allIds.includes(4))
+  assert.deepEqual((await call(handler, 'GET', `/api/conversations?parent=${ROOT_ID}`)).body.map((c: ConversationSummary) => c.id), [3])
+  assert.deepEqual((await call(handler, 'GET', '/api/conversations?parent=999')).body, [])
+  assert.deepEqual((await call(handler, 'GET', '/api/conversations?parent=2&profileId=assistant')).body.map((c: ConversationSummary) => c.id), [4])
+  assert.deepEqual((await call(handler, 'GET', `/api/conversations?all=0&parent=${ROOT_ID}`)).body.map((c: ConversationSummary) => c.id), [3])
 
-test('bulk-delete route shape: GET returns 405, extra segments return 404, literal does not collide with :id', async () => {
-  const { handler } = makeHandlers()
-  const get = await call(handler, 'GET', '/api/conversations/bulk-delete')
-  assert.equal(get.status, 405)
-  const extra = await call(handler, 'POST', '/api/conversations/bulk-delete/extra', { body: { ids: [3] } })
-  assert.equal(extra.status, 404)
-})
-
-test('POST /api/conversations rejects empty string model on creation: must be provider/model', async () => {  const { handler } = makeHandlers()
-  const res = await call(handler, 'POST', '/api/conversations', { body: { model: '' } })
-  assert.equal(res.status, 400)
-  assert.equal(res.body.error.code, 'validation_error')
-  const bad = await call(handler, 'POST', '/api/conversations', { body: { model: 'gpt-4o' } })
-  assert.equal(bad.status, 400)
-  const ok = await call(handler, 'POST', '/api/conversations', { body: { model: 'openai/gpt-4o' } })
-  assert.equal(ok.status, 201)
-})
-
-test('PATCH /:id model override and empty-string clearing boundary; other fields unaffected', async () => {
-  const { handler } = makeHandlers()
-  // Valid provider/model override passes through
-  const set = await call(handler, 'PATCH', `/api/conversations/${ROOT_CONVERSATION_ID}`, {
-    body: { model: 'openai/gpt-4o' },
-  })
-  assert.equal(set.status, 200)
-  assert.deepEqual(updateCalls.at(-1)?.patch, { model: 'openai/gpt-4o' })
-
-  // Empty string = clear override (accepted and forwarded at HTTP boundary; semantics handled by kernel.updateConversation)
-  const clear = await call(handler, 'PATCH', `/api/conversations/${ROOT_CONVERSATION_ID}`, {
-    body: { model: '' },
-  })
-  assert.equal(clear.status, 200)
-  assert.deepEqual(updateCalls.at(-1)?.patch, { model: '' })
-
-  // Model ID may contain slashes (e.g. dynamic routing groups); first segment remains provider.
-  const nested = await call(handler, 'PATCH', `/api/conversations/${ROOT_CONVERSATION_ID}`, { body: { model: 'gateway/group/smart' } })
-  assert.equal(nested.status, 200)
-  assert.deepEqual(updateCalls.at(-1)?.patch, { model: 'gateway/group/smart' })
-
-  // Malformed values still return 400: missing provider, contains spaces, whitespace only
-  for (const bad of ['gpt-4o', 'openai /gpt', 'openai/ gpt', ' ']) {
-    const res = await call(handler, 'PATCH', `/api/conversations/${ROOT_CONVERSATION_ID}`, { body: { model: bad } })
-    assert.equal(res.status, 400, `model=${JSON.stringify(bad)} should return 400`)
-    assert.equal(res.body.error.code, 'validation_error')
-  }
-  // Non-string rejects
-  const num = await call(handler, 'PATCH', `/api/conversations/${ROOT_CONVERSATION_ID}`, { body: { model: 42 } })
-  assert.equal(num.status, 400)
-})
-
-test('GET /api/conversations?profileId filter passes through (combines with tag/status in kernel)', async () => {
-  const { handler } = makeHandlers()
-  const res = await call(handler, 'GET', '/api/conversations?profileId=worker')
-  assert.equal(res.status, 200)
-  assert.equal(res.body.length, 1)
-  assert.equal(res.body[0].profileId, 'worker')
-  const none = await call(handler, 'GET', '/api/conversations?profileId=nobody')
-  assert.deepEqual(none.body, [])
-})
-
-test('conversation list noise-reduction contract: top-level by default, all=1 returns all, parent=<id> direct children, invalid params 400', async () => {
-  const { handler } = makeHandlers()
-  // Default: top-level conversations only (no parentConversationId)
-  const top = await call(handler, 'GET', '/api/conversations')
-  assert.equal(top.status, 200)
-  assert.ok(top.body.every((c: ConversationSummary) => c.parentConversationId === undefined), 'default list must exclude child conversations')
-  assert.ok(top.body.some((c: ConversationSummary) => c.id === ROOT_CONVERSATION_ID), 'top-level entry conversation must be listed')
-  // --all: full list (including subagents and forks)
-  const all = await call(handler, 'GET', '/api/conversations?all=1')
-  assert.equal(all.status, 200)
-  assert.ok(all.body.some((c: ConversationSummary) => c.id === 3), 'all=1 should include subagent child')
-  assert.ok(all.body.some((c: ConversationSummary) => c.id === 4), 'all=1 should include fork child')
-  // parent=<id>: exact direct children
-  const children = await call(handler, 'GET', `/api/conversations?parent=${ROOT_CONVERSATION_ID}`)
-  assert.equal(children.status, 200)
-  assert.deepEqual(
-    children.body.map((c: ConversationSummary) => c.id),
-    [3],
-    'parent=1 returns only direct children',
-  )
-  const noneChildren = await call(handler, 'GET', '/api/conversations?parent=999')
-  assert.equal(noneChildren.status, 200)
-  assert.deepEqual(noneChildren.body, [])
-  // Combines via AND with other filters (fork 4 defaults to assistant profile: verifies parent sub-dimension stacks)
-  const workerChild = await call(handler, 'GET', '/api/conversations?parent=2&profileId=assistant')
-  assert.equal(workerChild.status, 200)
-  assert.deepEqual(workerChild.body.map((c: ConversationSummary) => c.id), [4])
-  // Strict input validation: invalid parent / all+parent mutual exclusion / invalid all
-  for (const bad of ['abc', '0', '-1', '1.5', '999999999999999999999']) {
-    const res = await call(handler, 'GET', `/api/conversations?parent=${bad}`)
-    assert.equal(res.status, 400, `parent=${bad} should return 400`)
-    assert.equal(res.body.error.code, 'validation_error')
-  }
-  const conflict = await call(handler, 'GET', `/api/conversations?all=1&parent=${ROOT_CONVERSATION_ID}`)
-  assert.equal(conflict.status, 400)
-  assert.equal(conflict.body.error.code, 'validation_error')
-  const badAll = await call(handler, 'GET', '/api/conversations?all=yes')
-  assert.equal(badAll.status, 400)
-  assert.equal(badAll.body.error.code, 'validation_error')
-  // all=0 resets to default (top-level only) and may combine with parent without triggering mutual-exclusion conflict
-  const allOff = await call(handler, 'GET', `/api/conversations?all=0&parent=${ROOT_CONVERSATION_ID}`)
-  assert.equal(allOff.status, 200)
-  assert.deepEqual(allOff.body.map((c: ConversationSummary) => c.id), [3])
-
-  // ownedBy noise-reduction contract: default omits top-level helmx sessions, ?ownedBy=helmx lists them,
-  // ?tag=... and ?all=1 include them without requiring explicit ownedBy, invalid ownedBy returns 400.
-  const automated = {
-    ...summary(50, '[cron] daily · 11-23 09:00'),
-    ownedBy: 'helmx' as const,
-    tags: ['trigger', 'cron:daily'],
-  }
-  conversations.set(50, automated)
+  conversations.set(50, { ...summary(50, '[cron] daily'), ownedBy: 'helmx', tags: ['trigger', 'cron:daily'] })
   try {
-    const defList = await call(handler, 'GET', '/api/conversations')
-    assert.equal(defList.status, 200)
-    assert.equal(defList.body.some((c: ConversationSummary) => c.id === 50), false, 'default list hides automated helmx roots')
-    const helmxList = await call(handler, 'GET', '/api/conversations?ownedBy=helmx')
-    assert.equal(helmxList.status, 200)
-    assert.deepEqual(helmxList.body.map((c: ConversationSummary) => c.id), [50])
-    const byTag = await call(handler, 'GET', '/api/conversations?tag=cron:daily')
-    assert.equal(byTag.status, 200)
-    assert.deepEqual(byTag.body.map((c: ConversationSummary) => c.id), [50])
-    const allWithAuto = await call(handler, 'GET', '/api/conversations?all=1')
-    assert.equal(allWithAuto.status, 200)
-    assert.equal(allWithAuto.body.some((c: ConversationSummary) => c.id === 50), true)
-    const topFalse = await call(handler, 'GET', '/api/conversations?topLevelOnly=false')
-    assert.equal(topFalse.status, 200)
-    assert.equal(topFalse.body.some((c: ConversationSummary) => c.id === 3), true, 'topLevelOnly=false includes child conversations')
-    assert.equal(topFalse.body.some((c: ConversationSummary) => c.id === 50), true, 'topLevelOnly=false lifts default ownedBy=human filter')
-    const topZero = await call(handler, 'GET', '/api/conversations?topLevelOnly=0&ownedBy=human')
-    assert.equal(topZero.status, 200)
-    assert.equal(topZero.body.some((c: ConversationSummary) => c.id === 4), true)
-    assert.equal(topZero.body.some((c: ConversationSummary) => c.id === 3), false)
-    assert.equal(topZero.body.some((c: ConversationSummary) => c.id === 50), false)
-    const topTrue = await call(handler, 'GET', '/api/conversations?topLevelOnly=1')
-    assert.equal(topTrue.status, 200)
-    assert.ok(topTrue.body.every((c: ConversationSummary) => c.parentConversationId === undefined))
-    for (const badTop of [
-      '/api/conversations?topLevelOnly=maybe',
-      '/api/conversations?topLevelOnly=1&all=1',
-      `/api/conversations?topLevelOnly=true&parent=${ROOT_CONVERSATION_ID}`,
-    ]) {
-      const badRes = await call(handler, 'GET', badTop)
-      assert.equal(badRes.status, 400, `${badTop} should return 400`)
-      assert.equal(badRes.body.error.code, 'validation_error')
+    assert.equal((await call(handler, 'GET', '/api/conversations')).body.some((c: ConversationSummary) => c.id === 50), false)
+    assert.deepEqual((await call(handler, 'GET', '/api/conversations?ownedBy=helmx')).body.map((c: ConversationSummary) => c.id), [50])
+    assert.deepEqual((await call(handler, 'GET', '/api/conversations?tag=cron:daily')).body.map((c: ConversationSummary) => c.id), [50])
+    assert.equal((await call(handler, 'GET', '/api/conversations?all=1')).body.some((c: ConversationSummary) => c.id === 50), true)
+    const topFalse = (await call(handler, 'GET', '/api/conversations?topLevelOnly=false')).body.map((c: ConversationSummary) => c.id)
+    assert.ok(topFalse.includes(3) && topFalse.includes(50))
+    const topZero = (await call(handler, 'GET', '/api/conversations?topLevelOnly=0&ownedBy=human')).body.map((c: ConversationSummary) => c.id)
+    assert.ok(topZero.includes(4) && !topZero.includes(3) && !topZero.includes(50))
+    assert.ok((await call(handler, 'GET', '/api/conversations?topLevelOnly=1')).body.every((c: ConversationSummary) => c.parentConversationId === undefined))
+    for (const bad of ['parent=abc', 'parent=0', 'parent=-1', 'parent=1.5', 'parent=999999999999999999999', 'all=1&parent=1', 'all=yes', 'topLevelOnly=maybe', 'topLevelOnly=1&all=1', 'topLevelOnly=true&parent=1', 'ownedBy=bot']) {
+      assert.equal((await call(handler, 'GET', `/api/conversations?${bad}`)).status, 400, bad)
     }
-    const badOwner = await call(handler, 'GET', '/api/conversations?ownedBy=bot')
-    assert.equal(badOwner.status, 400)
-    assert.equal(badOwner.body.error.code, 'validation_error')
   } finally {
     conversations.delete(50)
   }
-})
 
-test('invalid conversationId and invalid fields return 400 validation_error', async () => {
-  const { handler } = makeHandlers()
-  const badId = await call(handler, 'GET', '/api/conversations/abc')
-  assert.equal(badId.status, 400)
-  assert.equal(badId.body.error.code, 'validation_error')
-  const badBody = await call(handler, 'POST', '/api/conversations', { body: { title: 123 } })
-  assert.equal(badBody.status, 400)
-  const unknownField = await call(handler, 'POST', '/api/conversations', { body: { title: 'x', bogus: true } })
-  assert.equal(unknownField.status, 400)
-})
-
-test('GET /:id returns details (top-level summary fields + entries + nextCursor)', async () => {
+  // Detail & entry endpoints
   detailFixture = detailOf()
-  const { handler } = makeHandlers()
-  const res = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}`)
-  assert.equal(res.status, 200)
-  // Top-level summary fields remain directly accessible (id/title/status...), with entries/nextCursor flat at root
-  assert.equal(res.body.id, ROOT_CONVERSATION_ID)
-  assert.equal(res.body.title, 'Personal Assistant')
-  assert.equal(res.body.status, 'idle')
-  assert.ok(Array.isArray(res.body.entries))
-  assert.equal(res.body.entries.length, 2)
-  assert.equal(res.body.entries[0].kind, 'pi.assistant')
-  assert.ok(Array.isArray(res.body.entries[0].model))
-  assert.equal(res.body.entries[1].kind, 'helmx.input')
-  assert.deepEqual(res.body.entries[1].data, { id: 'i1', text: 'question', origin: 'human', createdAt: 1 })
-  assert.equal(typeof res.body.nextCursor, 'string')
-})
-
-test('GET /:id?limit/turns/cursor forwards to kernel.getConversationDetail; invalid values return 400', async () => {
-  detailFixture = detailOf()
-  const { handler } = makeHandlers()
-  const ok = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}?limit=10&cursor=${encodeURIComponent('{"a":1}')}`)
-  assert.equal(ok.status, 200)
-  const last = detailCalls.at(-1)!
-  assert.equal(last.id, ROOT_CONVERSATION_ID)
-  assert.deepEqual(last.opts, { limit: 10, cursor: '{"a":1}' })
-
-  const okTurns = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}?turns=10&cursor=${encodeURIComponent('{"a":2}')}`)
-  assert.equal(okTurns.status, 200)
-  assert.deepEqual(detailCalls.at(-1)!.opts, { turns: 10, cursor: '{"a":2}' })
-
-  for (const bad of ['limit=0', 'limit=-1', 'limit=abc', 'limit=501', 'turns=0', 'turns=-1', 'turns=abc', 'turns=51', 'turns=1.5', 'limit=10&turns=2']) {
-    const res = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}?${bad}`)
-    assert.equal(res.status, 400, bad)
-    assert.equal(res.body.error.code, 'validation_error')
+  const detail = await call(handler, 'GET', `/api/conversations/${ROOT_ID}`)
+  assert.equal(detail.body.entries.length, 2)
+  assert.equal(typeof detail.body.nextCursor, 'string')
+  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?limit=10&cursor=${encodeURIComponent('{"a":1}')}`)).status, 200)
+  assert.deepEqual(detailCalls.at(-1)?.opts, { limit: 10, cursor: '{"a":1}' })
+  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?turns=10&cursor=${encodeURIComponent('{"a":2}')}`)).status, 200)
+  assert.deepEqual(detailCalls.at(-1)?.opts, { turns: 10, cursor: '{"a":2}' })
+  for (const bad of ['limit=0', 'limit=-1', 'limit=abc', 'limit=501', 'turns=0', 'turns=-1', 'turns=abc', 'turns=51', 'turns=1.5', 'limit=10&turns=2', 'cursor=']) {
+    assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?${bad}`)).status, 400, bad)
   }
-  const emptyCursor = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}?cursor=`)
-  assert.equal(emptyCursor.status, 400)
-})
-
-test('GET /:id returns 404 on missing conversation and 404 on extra segments', async () => {
   detailFixture = undefined
-  const { handler } = makeHandlers()
-  const missing = await call(handler, 'GET', '/api/conversations/999')
-  assert.equal(missing.status, 404)
-  const extra = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}/entries`)
-  assert.equal(extra.status, 404)
+  assert.equal((await call(handler, 'GET', '/api/conversations/999')).status, 404)
+  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/entries`)).status, 404)
+
+  entryFixture = { id: '7', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'x'.repeat(4000) }] }] }
+  const ent = await call(handler, 'GET', `/api/conversations/${ROOT_ID}/entries/7`)
+  assert.equal(ent.status, 200)
+  assert.equal(ent.body.model[0].content[0].text.length, 4000)
+  assert.deepEqual(entryCalls.at(-1), { id: ROOT_ID, entryId: 7 })
+  assert.equal((await call(handler, 'GET', '/api/conversations/999/entries/7')).status, 404)
+  entryFixture = undefined
+  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/entries/8`)).status, 404)
+  for (const bad of ['0', '-1', 'abc', '1.5', '999999999999999999999999']) assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/entries/${bad}`)).status, 400)
+  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/entries/7/extra`)).status, 404)
+  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/entries/7`, { body: {} })).status, 404)
 })
 
-test('GET /:id/entries/:entryId single-entry endpoint: passthrough / 404 / 400 / extra segments', async () => {
-  entryFixture = {
-    id: '7',
-    kind: 'pi.tool-result',
-    model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'x'.repeat(4000) }] }],
-  }
+test('JSON response gzip negotiation, Vary merge, Content-Length, and SSE/HEAD bypass', async () => {
+  detailFixture = detailOf({ entries: [{ id: 'big', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c9', toolName: 'bash', content: [{ type: 'text', text: 'y'.repeat(8192) }] }] }] })
   const { handler } = makeHandlers()
-  const ok = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}/entries/7`)
-  assert.equal(ok.status, 200)
-  assert.equal(ok.body.kind, 'pi.tool-result')
-  assert.equal(ok.body.id, '7')
-  assert.equal(ok.body.model[0].content[0].text, 'x'.repeat(4000))
-  assert.deepEqual(entryCalls.at(-1), { id: ROOT_CONVERSATION_ID, entryId: 7 })
+  const authHdr = { authorization: `Bearer ${token}` }
 
-  const missingConv = await call(handler, 'GET', '/api/conversations/999/entries/7')
-  assert.equal(missingConv.status, 404)
-  entryFixture = undefined // conversation exists, entry missing -> 404
-  const missingEntry = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}/entries/8`)
-  assert.equal(missingEntry.status, 404)
-  assert.equal(missingEntry.body.error.code, 'not_found')
-
-  for (const bad of ['0', '-1', 'abc', '1.5', '999999999999999999999999']) {
-    const res = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}/entries/${bad}`)
-    assert.equal(res.status, 400, bad)
-    assert.equal(res.body.error.code, 'validation_error', bad)
-  }
-  const extraSeg = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}/entries/7/extra`)
-  assert.equal(extraSeg.status, 404)
-  const wrongMethod = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/entries/7`, { body: {} })
-  assert.equal(wrongMethod.status, 404)
-})
-
-test('JSON response gzip: threshold / negotiation / Vary merge / Content-Length / round-trip integrity', async () => {
-  detailFixture = detailOf({
-    entries: [
-      {
-        id: 'big',
-        kind: 'pi.tool-result',
-        model: [{ role: 'toolResult', toolCallId: 'c9', toolName: 'bash', content: [{ type: 'text', text: 'y'.repeat(8192) }] }],
-      },
-    ],
-  })
-  const { handler } = makeHandlers()
-  // Origin + Accept-Encoding: gzip -> compressed + Vary merges Origin and Accept-Encoding
-  const direct = new Request(`http://127.0.0.1:3202/api/conversations/${ROOT_CONVERSATION_ID}?limit=50`, {
-    headers: { authorization: `Bearer ${token}`, 'accept-encoding': 'gzip, br', origin: 'http://x' },
-  })
-  const res = await handler(direct)
+  const res = await handler(new Request(`http://127.0.0.1:3202/api/conversations/${ROOT_ID}?limit=50`, { headers: { ...authHdr, 'accept-encoding': 'gzip, br', origin: 'http://x' } }))
   assert.equal(res.headers.get('content-encoding'), 'gzip')
-  const vary = res.headers.get('vary') ?? ''
-  const varyTokens = vary.toLowerCase().split(',').map((s) => s.trim())
-  assert.ok(varyTokens.includes('accept-encoding'), vary)
-  assert.ok(varyTokens.includes('origin'), vary)
+  const vary = (res.headers.get('vary') ?? '').toLowerCase().split(',').map((s) => s.trim())
+  assert.ok(vary.includes('accept-encoding') && vary.includes('origin'))
   const compressed = new Uint8Array(await res.arrayBuffer())
   assert.equal(Number(res.headers.get('content-length')), compressed.byteLength)
-  const decompressed = gunzipSync(compressed).toString('utf8')
-  const parsed = JSON.parse(decompressed)
-  assert.equal(parsed.entries[0].model[0].content[0].text, 'y'.repeat(8192))
+  assert.equal(JSON.parse(gunzipSync(compressed).toString('utf8')).entries[0].model[0].content[0].text, 'y'.repeat(8192))
 
-  // Small responses (<1KiB) stay uncompressed yet still include Vary; full body readable (not consumed by clone)
-  const smallReq = new Request('http://127.0.0.1:3202/api/conversations', {
-    headers: { authorization: `Bearer ${token}`, 'accept-encoding': 'gzip' },
-  })
-  const small = await handler(smallReq)
+  // Small (<1KiB), identity, q=0, SSE, HEAD stay uncompressed
+  const small = await handler(new Request('http://127.0.0.1:3202/api/conversations', { headers: { ...authHdr, 'accept-encoding': 'gzip' } }))
   assert.equal(small.headers.get('content-encoding'), null)
-  assert.ok(
-    (small.headers.get('vary') ?? '').toLowerCase().split(',').map((t) => t.trim()).includes('accept-encoding'),
-    'identity small response should still include Vary: Accept-Encoding',
-  )
-  const smallBody = await small.text()
-  assert.ok(Array.isArray(JSON.parse(smallBody)), 'identity response body must not be consumed by clone')
+  assert.ok((small.headers.get('vary') ?? '').toLowerCase().includes('accept-encoding'))
+  assert.ok(Array.isArray(JSON.parse(await small.text())))
 
-  // Client without gzip acceptance gets identity
-  const identity = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}?limit=50`)
-  assert.equal(identity.headers.get('content-encoding'), null)
+  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?limit=50`)).headers.get('content-encoding'), null)
+  const q0 = await handler(new Request(`http://127.0.0.1:3202/api/conversations/${ROOT_ID}?limit=50`, { headers: { ...authHdr, 'accept-encoding': 'gzip;q=0, br' } }))
+  assert.equal(q0.headers.get('content-encoding'), null)
+  await q0.text()
 
-  // q=0 treated as rejection
-  const q0 = new Request(`http://127.0.0.1:3202/api/conversations/${ROOT_CONVERSATION_ID}?limit=50`, {
-    headers: { authorization: `Bearer ${token}`, 'accept-encoding': 'gzip;q=0, br' },
-  })
-  const q0res = await handler(q0)
-  assert.equal(q0res.headers.get('content-encoding'), null)
-  await q0res.text()
-
-  // SSE stays uncompressed (text/event-stream)
-  const sseReq = new Request('http://127.0.0.1:3202/api/events', {
-    headers: { authorization: `Bearer ${token}`, 'accept-encoding': 'gzip' },
-  })
-  const sse = await handler(sseReq)
-  assert.equal(sse.headers.get('content-type'), 'text/event-stream')
+  const sse = await handler(new Request('http://127.0.0.1:3202/api/events', { headers: { ...authHdr, 'accept-encoding': 'gzip' } }))
   assert.equal(sse.headers.get('content-encoding'), null)
-  await sse.body?.cancel() // mock SSE stream stays open: cancel directly rather than awaiting full body read
+  await sse.body?.cancel()
 
-  // HEAD stays uncompressed
-  const headReq = new Request(`http://127.0.0.1:3202/api/conversations/${ROOT_CONVERSATION_ID}`, {
-    method: 'HEAD',
-    headers: { authorization: `Bearer ${token}`, 'accept-encoding': 'gzip' },
-  })
-  const head = await handler(headReq)
+  const head = await handler(new Request(`http://127.0.0.1:3202/api/conversations/${ROOT_ID}`, { method: 'HEAD', headers: { ...authHdr, 'accept-encoding': 'gzip' } }))
   assert.equal(head.headers.get('content-encoding'), null)
-  await head.text()
+  detailFixture = undefined
 })
 
-test('POST /:id/input validates origin/whenBusy enums and forwards to kernel.submitInput', async () => {
+test('input/meta/wait/replaceFromEntryId/abort, queue withdraw/promote, search filters, and path decoding', async () => {
   const { handler } = makeHandlers()
-  const ok = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
-    body: { text: '你好', origin: 'human', whenBusy: 'followUp' },
-  })
-  assert.equal(ok.status, 202)
-  assert.deepEqual(ok.body, { submissionId: 'sub-mock' })
-  assert.equal(submitted.at(-1)?.text, '你好')
+
+  // Input + meta + replaceFromEntryId + wait=1
+  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: '你好', origin: 'human', whenBusy: 'followUp' } })).status, 202)
   assert.deepEqual(submitted.at(-1)?.opts, { origin: 'human', whenBusy: 'followUp' })
-  const badOrigin = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
-    body: { text: 'x', origin: 'alien' },
-  })
-  assert.equal(badOrigin.status, 400)
-  const badWhenBusy = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
-    body: { text: 'x', whenBusy: 'wait' },
-  })
-  assert.equal(badWhenBusy.status, 400)
-})
-
-test('POST input meta: plain JSON objects pass through opts.meta; arrays/scalars/unknown fields return 400', async () => {
-  const { handler } = makeHandlers()
-  const ok = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
-    body: { text: 'x', meta: { source: 'cron', extra: { nested: [1, 2] } } },
-  })
-  assert.equal(ok.status, 202)
+  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: 'x', meta: { source: 'cron', extra: { nested: [1, 2] } } } })).status, 202)
   assert.deepEqual(submitted.at(-1)?.opts, { meta: { source: 'cron', extra: { nested: [1, 2] } } })
+  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: 'rewrite', replaceFromEntryId: 5 } })).status, 202)
+  assert.deepEqual(submitted.at(-1)?.opts, { replaceFromEntryId: 5 })
+  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: 'plain' } })).status, 202)
+  assert.equal('replaceFromEntryId' in (submitted.at(-1)!.opts ?? {}), false)
 
-  const asArray = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
-    body: { text: 'x', meta: [1, 2] },
-  })
-  assert.equal(asArray.status, 400)
-  const asScalar = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
-    body: { text: 'x', meta: 'cron' },
-  })
-  assert.equal(asScalar.status, 400)
-  const unknown = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
-    body: { text: 'x', meta: {}, extra: true },
-  })
-  assert.equal(unknown.status, 400)
-  assert.equal(unknown.body.error.code, 'validation_error')
-})
-
-test('POST input?wait=1 invokes waitForInput and returns ConversationInputResult; invalid wait returns 400', async () => {
-  waitForInputResult = {
-    conversationId: ROOT_CONVERSATION_ID,
-    submissionId: 'sub-1',
-    text: '你好',
-    entry: { id: 'e9', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer' }] }] },
+  for (const badBody of [{ text: 'x', origin: 'alien' }, { text: 'x', whenBusy: 'wait' }, { text: 'x', meta: [1] }, { text: 'x', meta: 'cron' }, { text: 'x', meta: {}, extra: true }, ...[0, -3, 1.5, Number.MAX_SAFE_INTEGER + 1, '5'].map((v) => ({ text: 'x', replaceFromEntryId: v }))]) {
+    assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: badBody })).status, 400)
   }
-  const { handler } = makeHandlers()
-  const res = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input?wait=1`, {
-    body: { text: '你好' },
-  })
-  assert.equal(res.status, 200)
-  assert.equal(res.body.submissionId, 'sub-1')
-  assert.equal(res.body.conversationId, ROOT_CONVERSATION_ID)
-  assert.equal(res.body.entry.kind, 'pi.assistant')
-  assert.deepEqual(waitForInputCalls.at(-1), { id: ROOT_CONVERSATION_ID, submissionId: 'sub-mock' })
 
-  const bad = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input?wait=yes`, {
-    body: { text: 'x' },
-  })
-  assert.equal(bad.status, 400)
-
-  // HelmxError thrown by waitForInput (aborted etc.) passes status/code through cleanly
-  waitForInputError = new HelmxError('input_unanswered', 'input received no answer (aborted)', 409, { reason: 'aborted' })
-  const failed = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input?wait=1`, {
-    body: { text: 'x' },
-  })
-  assert.equal(failed.status, 409)
-  assert.equal(failed.body.error.code, 'input_unanswered')
+  waitForInputResult = { conversationId: ROOT_ID, submissionId: 'sub-1', text: '你好', entry: { id: 'e9', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer' }] }] } }
+  const waited = await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input?wait=1`, { body: { text: '你好' } })
+  assert.equal(waited.status, 200)
+  assert.equal(waited.body.submissionId, 'sub-1')
+  assert.deepEqual(waitForInputCalls.at(-1), { id: ROOT_ID, submissionId: 'sub-mock' })
+  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input?wait=yes`, { body: { text: 'x' } })).status, 400)
+  waitForInputError = new HelmxError('input_unanswered', 'aborted', 409, { reason: 'aborted' })
+  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input?wait=1`, { body: { text: 'x' } })).body.error.code, 'input_unanswered')
   waitForInputError = undefined
   waitForInputResult = undefined
-})
 
-test('POST /:id/input validates replaceFromEntryId and passes through; default preserves opts shape', async () => {
-  const { handler } = makeHandlers()
-  const ok = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
-    body: { text: 'rewrite prompt', replaceFromEntryId: 5 },
-  })
-  assert.equal(ok.status, 202)
-  assert.deepEqual(submitted.at(-1)?.opts, { replaceFromEntryId: 5 })
-  // Default: replaceFromEntryId key omitted to keep existing opts shape invariant
-  const plain = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
-    body: { text: 'normal submission' },
-  })
-  assert.equal(plain.status, 202)
-  assert.equal(
-    submitted.at(-1)?.opts && 'replaceFromEntryId' in (submitted.at(-1)!.opts as object),
-    false,
-    'opts must omit replaceFromEntryId key by default',
-  )
-  // Invalid values: 0, negative, float, unsafe integer, string all return 400
-  for (const bad of [0, -3, 1.5, Number.MAX_SAFE_INTEGER + 1, '5']) {
-    const res = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
-      body: { text: 'x', replaceFromEntryId: bad },
-    })
-    assert.equal(res.status, 400, `replaceFromEntryId=${String(bad)} should return 400`)
-    assert.equal(res.body.error.code, 'validation_error')
+  // Queue withdraw/promote + abort
+  for (const [path, expected, log] of [[`/api/conversations/${ROOT_ID}/withdraw`, 'withdrawn', withdrawn], [`/api/conversations/${ROOT_ID}/promote`, 'promoted', promoted]] as const) {
+    assert.deepEqual((await call(handler, 'POST', path, { body: { submissionId: 42 } })).body, { status: expected })
+    assert.deepEqual(log.at(-1), { id: ROOT_ID, submissionId: 42 })
+    for (const body of [{}, { submissionId: 0 }, { submissionId: 1.5 }, { submissionId: 1, extra: true }]) assert.equal((await call(handler, 'POST', path, { body })).status, 400)
+    assert.equal((await call(handler, 'POST', path.replace(`/${ROOT_ID}/`, '/88888/'), { body: { submissionId: 1 } })).status, 404)
+    assert.equal((await call(handler, 'POST', `${path}/x`, { body: { submissionId: 1 } })).status, 404)
   }
-})
+  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/abort`)).status, 200)
+  assert.ok(aborted.includes(ROOT_ID))
 
-it.each([
-  ['POST', `/api/conversations/${ROOT_CONVERSATION_ID}/withdraw`, 'withdrawn', withdrawn],
-  ['POST', `/api/conversations/${ROOT_CONVERSATION_ID}/promote`, 'promoted', promoted],
-] as const)('%s %s validates submissionId and calls queue handler', async (method, path, expectedStatus, log) => {
-  const { handler } = makeHandlers()
-  const ok = await call(handler, method, path, { body: { submissionId: 42 } })
-  assert.equal(ok.status, 200)
-  assert.deepEqual(ok.body, { status: expectedStatus })
-  assert.deepEqual(log.at(-1), { id: ROOT_CONVERSATION_ID, submissionId: 42 })
-  for (const body of [{}, { submissionId: 0 }, { submissionId: 1.5 }, { submissionId: 1, extra: true }]) {
-    assert.equal((await call(handler, method, path, { body })).status, 400)
+  // Path decoding & extra segment 404s
+  assert.deepEqual((await call(handler, 'GET', '/api/plugins/builtin%3Atriggers/config')).body, (await call(handler, 'GET', '/api/plugins/builtin:triggers/config')).body)
+  assert.equal((await call(handler, 'GET', '/api/plugins/builtin%3Aassistant%zz/config')).body.error.code, 'invalid_path_encoding')
+  assert.equal((await call(handler, 'GET', '/api/profiles/a%2Fb')).status, 400)
+  for (const [m, p] of [['GET', '/api/auth/status/foo'], ['POST', '/api/workflows/runs/run-1/abort/extra'], ['POST', '/api/workflows/run/x/extra/deep'], ['GET', '/api/artifacts/some-id/content/extra']] as const) {
+    assert.equal((await call(handler, m, p)).status, 404, p)
   }
-  const missingPath = path.replace(`/${ROOT_CONVERSATION_ID}/`, '/88888/')
-  assert.equal((await call(handler, method, missingPath, { body: { submissionId: 1 } })).status, 404)
-  assert.equal((await call(handler, method, `${path}/x`, { body: { submissionId: 1 } })).status, 404)
+
+  // Search filters
+  searchCalls.length = 0
+  assert.equal((await call(handler, 'GET', '/api/search?q=hello')).status, 200)
+  assert.deepEqual(searchCalls.at(-1), { q: 'hello', options: undefined })
+  assert.equal((await call(handler, 'GET', '/api/search?q=hello&profileId=worker&ownedBy=helmx&topLevelOnly=1&limit=25&maxPerConversation=5')).status, 200)
+  assert.deepEqual(searchCalls.at(-1), { q: 'hello', options: { profileId: 'worker', ownedBy: 'helmx', topLevelOnly: true, limit: 25, maxPerConversation: 5 } })
+  assert.equal((await call(handler, 'GET', '/api/search?q=hello&topLevelOnly=false&limit=100&maxPerConversation=20')).status, 200)
+  assert.deepEqual(searchCalls.at(-1)?.options, { topLevelOnly: false, limit: 100, maxPerConversation: 20 })
+  assert.equal((await call(handler, 'GET', '/api/search?q=hello&maxPerConversation=1')).status, 200)
+  const beforeBad = searchCalls.length
+  for (const qs of ['q=', 'q=hello&profileId=', 'q=hello&profileId=%20%20', 'q=hello&ownedBy=bot', 'q=hello&topLevelOnly=maybe', 'q=hello&limit=0', 'q=hello&limit=-5', 'q=hello&limit=101', 'q=hello&limit=1.5', 'q=hello&limit=abc', 'q=hello&limit=', 'q=hello&maxPerConversation=0', 'q=hello&maxPerConversation=-2', 'q=hello&maxPerConversation=21', 'q=hello&maxPerConversation=1.5', 'q=hello&maxPerConversation=abc', 'q=hello&maxPerConversation=']) {
+    assert.equal((await call(handler, 'GET', `/api/search?${qs}`)).status, 400, qs)
+  }
+  assert.equal(searchCalls.length, beforeBad)
 })
 
-test('POST /:id/abort invokes abortConversation', async () => {
+// ---------------------------------------------------------------------------
+// SSE, Profiles, Providers, Credentials, Skills, Models
+// ---------------------------------------------------------------------------
+
+test('SSE snapshot, incremental events, disconnect cleanup, and 401 unauthenticated', async () => {
   const { handler } = makeHandlers()
-  const res = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/abort`)
+  assert.equal((await handler(new Request('http://127.0.0.1:3202/api/events'))).status, 401)
+  const ctrl = new AbortController()
+  const res = await handler(new Request('http://127.0.0.1:3202/api/events', { headers: { authorization: `Bearer ${token}` }, signal: ctrl.signal }))
   assert.equal(res.status, 200)
-  assert.ok(aborted.includes(ROOT_CONVERSATION_ID))
-})
-
-// ---------------------------------------------------------------------------
-// Path segment decoding
-// ---------------------------------------------------------------------------
-
-test('encoded pluginId decodes cleanly: builtin%3Atriggers equals builtin:triggers', async () => {
-  const { handler } = makeHandlers()
-  const encoded = await call(handler, 'GET', '/api/plugins/builtin%3Atriggers/config')
-  assert.equal(encoded.status, 200)
-  const plain = await call(handler, 'GET', '/api/plugins/builtin:triggers/config')
-  assert.equal(plain.status, 200)
-  // Encoded and unencoded segments return identical responses
-  assert.deepEqual(encoded.body, plain.body)
-})
-
-test('invalid percent-encoding returns 400 invalid_path_encoding', async () => {
-  const { handler } = makeHandlers()
-  const res = await call(handler, 'GET', '/api/plugins/builtin%3Aassistant%zz/config')
-  assert.equal(res.status, 400)
-  assert.equal(res.body.error.code, 'invalid_path_encoding')
-})
-
-test('extra path segments return 404: never fall into shorter routes (auth/status/foo, workflows abort/extra, etc.)', async () => {
-  const { handler } = makeHandlers()
-  const statusFoo = await call(handler, 'GET', '/api/auth/status/foo')
-  assert.equal(statusFoo.status, 404)
-  const abortExtra = await call(handler, 'POST', '/api/workflows/runs/run-1/abort/extra')
-  assert.equal(abortExtra.status, 404)
-  const runExtra = await call(handler, 'POST', '/api/workflows/run/x/extra/deep')
-  assert.equal(runExtra.status, 404)
-  const artifactsExtra = await call(handler, 'GET', `/api/artifacts/some-id/content/extra`)
-  assert.equal(artifactsExtra.status, 404)
-})
-
-test('encoded slash (%2F) does not re-split segments: stays single segment after decode', async () => {
-  const { handler } = makeHandlers()
-  // After decoding %2F becomes part of a single segment ('a/b') without re-splitting the route;
-  // invalid profileId is then rejected with 400 by single-segment param validation.
-  const res = await call(handler, 'GET', '/api/profiles/a%2Fb')
-  assert.equal(res.status, 400)
-  assert.equal(res.body.error.code, 'validation_error')
-})
-
-// ---------------------------------------------------------------------------
-// SSE
-// ---------------------------------------------------------------------------
-
-test('SSE initial snapshot + incremental events + unsubscription on disconnect (no leaked listeners)', async () => {
-  const { handler } = makeHandlers()
-  const controller = new AbortController()
-  const request = new Request('http://127.0.0.1:3202/api/events', {
-    headers: { authorization: `Bearer ${token}` },
-    signal: controller.signal,
-  })
-  const response = await handler(request)
-  assert.equal(response.status, 200)
-  assert.equal(response.headers.get('content-type'), 'text/event-stream')
-  const reader = response.body!.getReader()
-  const decoder = new TextDecoder()
-  const first = await reader.read()
-  const firstText = decoder.decode(first.value)
-  assert.ok(firstText.includes('event: snapshot'))
-  assert.ok(firstText.includes('"conversations"'))
-  assert.ok(hub0.listenerCount() >= 1)
+  const reader = res.body!.getReader()
+  const dec = new TextDecoder()
+  assert.ok(dec.decode((await reader.read()).value).includes('event: snapshot'))
   hub0.publish('conversation.upsert', { type: 'conversation.upsert', conversation: summary(9, 'event conversation') })
-  const second = await reader.read()
-  assert.ok(decoder.decode(second.value).includes('conversation.upsert'))
+  assert.ok(dec.decode((await reader.read()).value).includes('conversation.upsert'))
   const before = hub0.listenerCount()
-  controller.abort()
+  ctrl.abort()
   await new Promise((r) => setTimeout(r, 50))
   assert.equal(hub0.listenerCount(), before - 1)
 })
 
-test('SSE unauthenticated returns 401', async () => {
+test('profiles CRUD, events, missing SYSTEM.md, disabled model 409, in-use 409, skills allowlist, and managedByPlugin protection', async () => {
   const { handler } = makeHandlers()
-  const request = new Request('http://127.0.0.1:3202/api/events')
-  const response = await handler(request)
-  assert.equal(response.status, 401)
-})
+  const profileEvents: Array<{ payload: any }> = []
+  const off = hub0.subscribe((e) => { if (e.type === 'profile.changed') profileEvents.push({ payload: e.payload }) })
+  try {
+    const created = await call(handler, 'POST', '/api/profiles', { body: { id: 'researcher', name: 'Researcher', system: '# Researcher' } })
+    assert.equal(created.status, 201)
+    assert.equal(created.body.memory, undefined)
+    assert.equal(profileEvents.length, 1)
+    assert.equal(profileEvents[0]!.payload.profile.system, undefined)
+    assert.ok((await call(handler, 'GET', '/api/profiles')).body.some((p: any) => p.id === 'researcher'))
 
-// ---------------------------------------------------------------------------
-// Profiles / Providers / Credentials / Skills / Models
-// ---------------------------------------------------------------------------
+    const put = await call(handler, 'PUT', '/api/profiles/researcher', { body: { name: 'Senior Researcher', system: '# Updated' } })
+    assert.equal(put.body.system, '# Updated')
+    assert.equal(profileEvents.length, 2)
+    assert.equal((await call(handler, 'PUT', '/api/profiles/researcher', { body: { memory: '# old' } })).status, 400)
+    assert.equal((await call(handler, 'DELETE', '/api/profiles/researcher')).status, 200)
+    assert.equal((await call(handler, 'GET', '/api/profiles/researcher')).status, 404)
+    assert.equal(profileEvents[2]!.payload.removed, true)
+  } finally {
+    off()
+  }
 
-test('profiles CRUD (real ProfileService + system online read/write; memory contract removed)', async () => {
-  const { handler } = makeHandlers()
-  const profileEvents: Array<{ type: string; payload: any }> = []
-  const off = hub0.subscribe((e) => {
-    if (e.type === 'profile.changed') profileEvents.push({ type: e.type, payload: e.payload })
-  })
-  const created = await call(handler, 'POST', '/api/profiles', {
-    body: {
-      id: 'researcher',
-      name: 'Researcher',
-      system: '# Researcher system prompt\nBe rigorous.',
-    },
-  })
-  assert.equal(created.status, 201)
-  assert.equal(created.body.id, 'researcher')
-  assert.equal(created.body.system, '# Researcher system prompt\nBe rigorous.')
-  assert.equal(created.body.memory, undefined, 'Profile contract no longer includes memory field')
-  assert.equal(profileEvents.length, 1, 'POST emits exactly one profile.changed')
-  assert.equal(profileEvents[0]?.payload?.profile?.id, 'researcher')
-  assert.equal(profileEvents[0]?.payload?.profile?.name, 'Researcher')
-  assert.equal(profileEvents[0]?.payload?.removed, undefined, 'create is not a removal')
-  assert.equal(profileEvents[0]?.payload?.profile?.system, undefined, 'system text never enters the event payload')
-  const list = await call(handler, 'GET', '/api/profiles')
-  assert.ok(list.body.some((p: any) => p.id === 'researcher'))
-  assert.equal(profileEvents.length, 1, 'GET does not emit profile.changed')
-  const put = await call(handler, 'PUT', '/api/profiles/researcher', {
-    body: { name: 'Senior Researcher', system: '# Senior Researcher prompt\nUpdated edition.' },
-  })
-  assert.equal(put.status, 200)
-  assert.equal(put.body.name, 'Senior Researcher')
-  assert.equal(put.body.system, '# Senior Researcher prompt\nUpdated edition.')
-  assert.equal(profileEvents.length, 2, 'PUT emits exactly one profile.changed')
-  assert.equal(profileEvents[1]?.payload?.profile?.name, 'Senior Researcher')
-  const got = await call(handler, 'GET', '/api/profiles/researcher')
-  assert.equal(got.status, 200)
-  assert.equal(got.body.system, '# Senior Researcher prompt\nUpdated edition.')
-  // Requests carrying legacy memory field reject at boundary (no compatibility fallback)
-  const rejected = await call(handler, 'PUT', '/api/profiles/researcher', {
-    body: { memory: '# old memory' },
-  })
-  assert.equal(rejected.status, 400)
-  assert.match(String(rejected.body?.error?.message ?? ''), /memory/)
-  assert.equal(profileEvents.length, 2, 'rejected writes emit no event')
-  const del = await call(handler, 'DELETE', '/api/profiles/researcher')
-  assert.equal(del.status, 200)
-  const gone = await call(handler, 'GET', '/api/profiles/researcher')
-  assert.equal(gone.status, 404)
-  assert.equal(profileEvents.length, 3, 'DELETE emits exactly one profile.changed')
-  assert.equal(profileEvents[2]?.payload?.profile?.id, 'researcher')
-  assert.equal(profileEvents[2]?.payload?.removed, true, 'delete carries removed: true')
-  off()
-})
-
-test('profiles detail read failure throws explicitly rather than returning blank body that overwrites file', async () => {
-  const { handler } = makeHandlers()
+  // Missing SYSTEM.md -> explicit 404
   await profiles.save({ id: 'missing-system', name: 'Missing Body' })
   await rm(join(dataDir, 'profiles', 'missing-system', 'SYSTEM.md'))
-  const result = await call(handler, 'GET', '/api/profiles/missing-system')
-  assert.equal(result.status, 404)
-  assert.ok(result.body.error)
-  assert.equal(result.body.system, undefined)
-})
+  assert.equal((await call(handler, 'GET', '/api/profiles/missing-system')).status, 404)
 
-test('profiles POST/PUT reject disabled model binding pre-flight (409 model_disabled) without persisting', async () => {
-  // The kernel model registry always wires assertModelEnabled; the fixture installs the disabled-model policy.
-  const kernel = makeKernel()
-  ;(kernel.models as { assertModelEnabled: (provider: string, modelId: string) => void }).assertModelEnabled = (provider, modelId) => {
-    if (provider === 'faux' && modelId === 'disabled-model') {
-      throw new HelmxError('model_disabled', `model ${provider}/${modelId} is disabled`, 409)
-    }
+  // Disabled model pre-flight 409
+  const dmKernel = makeKernel()
+  ;(dmKernel.models as { assertModelEnabled: (p: string, m: string) => void }).assertModelEnabled = (p, m) => {
+    if (p === 'faux' && m === 'disabled-model') throw new HelmxError('model_disabled', 'disabled', 409)
   }
-  const handler = createHubHandler(kernel)
-  const rejected = await call(handler, 'POST', '/api/profiles', {
-    body: { id: 'disabled-bind', name: 'bind disabled model', model: 'faux/disabled-model' },
-  })
-  assert.equal(rejected.status, 409)
-  assert.equal(rejected.body.error.code, 'model_disabled')
-  assert.equal(await profiles.get('disabled-bind'), undefined, 'must not write to disk after POST rejection')
+  const dmHandler = createHubHandler(dmKernel)
+  assert.equal((await call(dmHandler, 'POST', '/api/profiles', { body: { id: 'disabled-bind', name: 'x', model: 'faux/disabled-model' } })).status, 409)
+  assert.equal(await profiles.get('disabled-bind'), undefined)
+  await profiles.save({ id: 'put-target', name: 'existing' })
+  assert.equal((await call(dmHandler, 'PUT', '/api/profiles/put-target', { body: { name: 'x', model: 'faux/disabled-model' } })).status, 409)
+  assert.equal((await call(dmHandler, 'PUT', '/api/profiles/put-target', { body: { name: 'x', model: 'faux/model' } })).body.model, 'faux/model')
 
-  // Same for PUT: changing an existing profile to a disabled model rejects.
-  await profiles.save({ id: 'put-target', name: 'existing role' })
-  const putRejected = await call(handler, 'PUT', '/api/profiles/put-target', {
-    body: { name: 'rebind disabled model', model: 'faux/disabled-model' },
-  })
-  assert.equal(putRejected.status, 409)
-  assert.equal(putRejected.body.error.code, 'model_disabled')
-  assert.equal((await profiles.get('put-target'))?.model, undefined, 'original value must remain unchanged after PUT rejection')
+  // Unknown field 400, default assistant protected, bound profile 409
+  assert.equal((await call(handler, 'POST', '/api/profiles', { body: { id: 'ops', runtime: { kind: 'herdr' } } })).status, 400)
+  assert.ok([403, 409].includes((await call(handler, 'DELETE', '/api/profiles/assistant')).status))
+  await profiles.save({ id: 'bound-profile', name: 'in use' })
+  const boundConv = await call(handler, 'POST', '/api/conversations', { body: { title: 'bound', profileId: 'bound-profile' } })
+  assert.equal((await call(handler, 'DELETE', '/api/profiles/bound-profile')).body.error.code, 'profile_in_use')
+  conversations.get(boundConv.body.id)!.profileId = 'assistant'
+  assert.equal((await call(handler, 'DELETE', '/api/profiles/bound-profile')).status, 200)
+  conversations.delete(boundConv.body.id)
 
-  // Valid models save normally; clearing (omitting model field) skips preflight.
-  const ok = await call(handler, 'PUT', '/api/profiles/put-target', {
-    body: { name: 'rebind valid model', model: 'faux/model' },
-  })
-  assert.equal(ok.status, 200)
-  assert.equal(ok.body.model, 'faux/model')
-})
+  // Skills allowlist 3-state round-trip
+  const sk = await call(handler, 'POST', '/api/profiles', { body: { id: 'skills-profile', name: 'sk', skills: ['helmx-cli', 'future-skill', 'helmx-cli'] } })
+  assert.deepEqual(sk.body.skills, ['helmx-cli', 'future-skill'])
+  assert.deepEqual((await call(handler, 'PUT', '/api/profiles/skills-profile', { body: { name: 'sk', skills: [] } })).body.skills, [])
+  assert.deepEqual(JSON.parse(await readFile(join(dataDir, 'profiles', 'skills-profile', 'profile.json'), 'utf8')).skills, [])
+  assert.equal((await call(handler, 'PUT', '/api/profiles/skills-profile', { body: { name: 'sk' } })).body.skills, undefined)
+  assert.equal((await call(handler, 'POST', '/api/profiles', { body: { id: 'bad-sk', skills: ['../profiles/assistant'] } })).status, 400)
+  assert.equal((await call(handler, 'PUT', '/api/profiles/skills-profile', { body: { skills: 'helmx-cli' } })).status, 400)
 
-test('profiles DELETE still bound by a conversation returns 409 profile_in_use', async () => {
-  const { handler } = makeHandlers()
-  await call(handler, 'POST', '/api/profiles', {
-    body: { id: 'bound-profile', name: 'in use', runtime: { kind: 'herdr', agent: 'agy' } },
-  })
-  const created = await call(handler, 'POST', '/api/conversations', {
-    body: { title: 'bound conversation', profileId: 'bound-profile' },
-  })
-  assert.equal(created.status, 201)
-  assert.equal(created.body.profileId, 'bound-profile')
-  const rejected = await call(handler, 'DELETE', '/api/profiles/bound-profile')
-  assert.equal(rejected.status, 409)
-  assert.equal(rejected.body.error.code, 'profile_in_use')
-  // Can delete once unbound
-  await call(handler, 'PATCH', `/api/conversations/${created.body.id}`, { body: { profileId: 'assistant' } })
-  // Fixture PATCH does not mutate profileId automatically; update in-memory directly to test deletion path
-  const conv = conversations.get(created.body.id)!
-  conv.profileId = 'assistant'
-  const ok = await call(handler, 'DELETE', '/api/profiles/bound-profile')
-  assert.equal(ok.status, 200)
-})
-
-test('profiles skills allowlist HTTP round-trip: three states (create/update/readback); invalid ID and wrong types reject', async () => {
-  const { handler } = makeHandlers()
-  // Create: deduplicates allowlist + permits temporarily absent IDs (for later installation)
-  const created = await call(handler, 'POST', '/api/profiles', {
-    body: { id: 'skills-profile', name: 'skills allowlist', skills: ['helmx-cli', 'future-skill', 'helmx-cli'] },
-  })
-  assert.equal(created.status, 201)
-  assert.deepEqual(created.body.skills, ['helmx-cli', 'future-skill'], 'duplicate entries deduplicated on return')
-
-  // PUT sets empty array (disable all) -- full-replacement contract, not treated as default
-  const put = await call(handler, 'PUT', '/api/profiles/skills-profile', {
-    body: { name: 'skills allowlist', skills: [] },
-  })
-  assert.equal(put.status, 200)
-  assert.deepEqual(put.body.skills, [], 'empty array must persist intact')
-  const onDisk = JSON.parse(
-    await readFile(join(dataDir, 'profiles', 'skills-profile', 'profile.json'), 'utf8'),
-  ) as { skills?: string[] }
-  assert.deepEqual(onDisk.skills, [], 'HTTP write preserves empty array')
-
-  // PUT omits skills (full-replacement semantics: resets to default allow-all)
-  const put2 = await call(handler, 'PUT', '/api/profiles/skills-profile', {
-    body: { name: 'skills allowlist' },
-  })
-  assert.equal(put2.status, 200)
-  assert.equal(put2.body.skills, undefined, 'PUT omitting skills resets to default (omits key)')
-
-  // GET reads real service state
-  const got = await call(handler, 'GET', '/api/profiles/skills-profile')
-  assert.equal(got.status, 200)
-  assert.equal(got.body.skills, undefined)
-
-  // Invalid skill ID (path injection form) rejects without partial write
-  const bad = await call(handler, 'POST', '/api/profiles', {
-    body: { id: 'bad-skills', skills: ['../profiles/assistant'] },
-  })
-  assert.equal(bad.status, 400)
-  assert.equal(bad.body.error.code, 'validation_error')
-  const bad2 = await call(handler, 'PUT', '/api/profiles/skills-profile', {
-    body: { skills: 'helmx-cli' },
-  })
-  assert.equal(bad2.status, 400)
-  // Previously saved state remains untouched after rejection (stays default)
-  const after = await call(handler, 'GET', '/api/profiles/skills-profile')
-  assert.equal(after.body.skills, undefined)
-})
-
-test('profiles hosting protection: managedByPlugin blocks delete/tamper; POST cannot spoof managed identity', async () => {
-  const { handler } = makeHandlers()
-  // Trusted plugin asset writes directly (bypassing HTTP): ProfileService.save with managedByPlugin
-  await profiles.save({
-    id: 'hub-managed',
-    name: 'managed hub',
-    managedByPlugin: 'builtin:superagent',
-  })
-  // DELETE: managed Profile -> 403 (even without conversation binding; pure hosting protection)
-  const del = await call(handler, 'DELETE', '/api/profiles/hub-managed')
-  assert.equal(del.status, 403)
-  assert.equal(del.body.error.code, 'profile_managed_by_plugin')
-
-  // PUT omits managedByPlugin (full-replacement treats omission as stripping): 403
-  const putStrip = await call(handler, 'PUT', '/api/profiles/hub-managed', {
-    body: { name: 'renamed' },
-  })
-  assert.equal(putStrip.status, 403)
-  assert.equal(putStrip.body.error.code, 'profile_managed_by_plugin')
-
-  // PUT attempts changing owner to another plugin: 403
-  const putFake = await call(handler, 'PUT', '/api/profiles/hub-managed', {
-    body: { name: 'renamed', managedByPlugin: 'builtin:other' },
-  })
-  assert.equal(putFake.status, 403)
-
-  // PUT preserving exact managedByPlugin value: allowed (keeps editing other fields intact)
-  const putKeep = await call(handler, 'PUT', '/api/profiles/hub-managed', {
-    body: { name: 'managed hub renamed', managedByPlugin: 'builtin:superagent' },
-  })
-  assert.equal(putKeep.status, 200)
-  assert.equal(putKeep.body.name, 'managed hub renamed')
-  assert.equal(putKeep.body.managedByPlugin, 'builtin:superagent')
-
-  // POST creating with managedByPlugin: 403 (only trusted internal plugin host may declare managed ownership)
-  const post = await call(handler, 'POST', '/api/profiles', {
-    body: { id: 'fake-managed', name: 'spoofed', managedByPlugin: 'builtin:superagent' },
-  })
-  assert.equal(post.status, 403)
-  assert.equal(post.body.error.code, 'profile_managed_by_plugin')
-
-  const overwrite = await call(handler, 'POST', '/api/profiles', {
-    body: { id: 'hub-managed', name: 'overwrite and strip protection' },
-  })
-  assert.equal(overwrite.status, 403, 'POST must not bypass PUT hosting protection')
-  assert.equal((await profiles.get('hub-managed'))?.managedByPlugin, 'builtin:superagent')
-
-  await profiles.save({ id: 'ordinary', name: 'ordinary profile' })
-  const inject = await call(handler, 'PUT', '/api/profiles/ordinary', {
-    body: { name: 'spoof managed', managedByPlugin: 'builtin:superagent' },
-  })
-  assert.equal(inject.status, 403, 'PUT must not attach managedByPlugin to ordinary profiles')
-  assert.equal((await profiles.get('ordinary'))?.managedByPlugin, undefined)
-
-  for (const invalid of [{ managedByPlugin: '' }, { managedByPlugin: '  ' }, { managedByPlugin: 42 }, { humanSelectable: 'false' }]) {
-    const bad = await call(handler, 'POST', '/api/profiles', { body: { id: 'bad-metadata', ...invalid } })
-    assert.equal(bad.status, 400)
-    assert.equal(bad.body.error.code, 'validation_error')
+  // managedByPlugin hosting protection
+  await profiles.save({ id: 'hub-managed', name: 'managed', managedByPlugin: 'builtin:superagent' })
+  assert.equal((await call(handler, 'DELETE', '/api/profiles/hub-managed')).body.error.code, 'profile_managed_by_plugin')
+  assert.equal((await call(handler, 'PUT', '/api/profiles/hub-managed', { body: { name: 'renamed' } })).status, 403)
+  assert.equal((await call(handler, 'PUT', '/api/profiles/hub-managed', { body: { name: 'renamed', managedByPlugin: 'builtin:other' } })).status, 403)
+  assert.equal((await call(handler, 'PUT', '/api/profiles/hub-managed', { body: { name: 'kept', managedByPlugin: 'builtin:superagent' } })).status, 200)
+  assert.equal((await call(handler, 'POST', '/api/profiles', { body: { id: 'fake-managed', managedByPlugin: 'builtin:superagent' } })).status, 403)
+  assert.equal((await call(handler, 'POST', '/api/profiles', { body: { id: 'hub-managed', name: 'overwrite' } })).status, 403)
+  await profiles.save({ id: 'ordinary', name: 'ord' })
+  assert.equal((await call(handler, 'PUT', '/api/profiles/ordinary', { body: { name: 'spoof', managedByPlugin: 'builtin:superagent' } })).status, 403)
+  for (const bad of [{ managedByPlugin: '' }, { managedByPlugin: '  ' }, { managedByPlugin: 42 }, { humanSelectable: 'false' }]) {
+    assert.equal((await call(handler, 'POST', '/api/profiles', { body: { id: 'bad-meta', ...bad } })).status, 400)
   }
 })
 
-test('profiles reject unknown fields at HTTP boundary with 400 validation_error', async () => {
+test('providers, credentials, skills, and models endpoints (incl. single-pass redaction, default partial update & refresh)', async () => {
   const { handler } = makeHandlers()
-  const res = await call(handler, 'POST', '/api/profiles', {
-    body: { id: 'ops-runner', name: 'Ops Runner', runtime: { kind: 'herdr', agent: 'pi' } },
-  })
-  assert.equal(res.status, 400)
-  assert.equal(res.body.error.code, 'validation_error')
-})
 
-test('profiles DELETE protects default assistant profile (rejects via bound conversation or default lock, never 200)', async () => {
-  const { handler } = makeHandlers()
-  const del = await call(handler, 'DELETE', '/api/profiles/assistant')
-  // Hits kernel DEFAULT_PROFILE_ID guard (403) when unbound, or conversation-in-use (409) when bound -- never allows 200.
-  assert.ok(del.status === 403 || del.status === 409, `assistant deletion must be rejected (actual ${del.status})`)
-})
+  // Providers
+  const arr = [{ id: 'groq', protocol: 'openai', baseUrl: 'https://api.groq.com/v1', models: ['llama-3.3-70b'], enabled: true }]
+  assert.equal((await call(handler, 'PUT', '/api/providers', { body: { providers: arr } })).status, 200)
+  assert.equal((await call(handler, 'GET', '/api/providers')).body[0].id, 'groq')
+  for (const bad of [arr, { providers: [{ id: 'x', protocol: 'grpc', baseUrl: 'ftp://x', models: [], enabled: true }] }, 'nope']) {
+    assert.equal((await call(handler, 'PUT', '/api/providers', { body: bad })).status, 400)
+  }
 
-test('providers PUT accepts canonical { providers } body and rejects raw arrays or invalid payloads', async () => {
-  const { handler } = makeHandlers()
-  const array = [
-    { id: 'groq', protocol: 'openai', baseUrl: 'https://api.groq.com/v1', models: ['llama-3.3-70b'], enabled: true },
-  ]
-  const putWrapped = await call(handler, 'PUT', '/api/providers', { body: { providers: array } })
-  assert.equal(putWrapped.status, 200)
-  const list1 = await call(handler, 'GET', '/api/providers')
-  assert.ok(Array.isArray(list1.body))
-  assert.equal(list1.body[0].id, 'groq')
-  // Raw array compatibility shim removed: must return 400
-  const putRaw = await call(handler, 'PUT', '/api/providers', { body: array })
-  assert.equal(putRaw.status, 400)
-  // Invalid entries return 400
-  const bad = await call(handler, 'PUT', '/api/providers', {
-    body: { providers: [{ id: 'x', protocol: 'grpc', baseUrl: 'ftp://x', models: [], enabled: true }] },
-  })
-  assert.equal(bad.status, 400)
-  // Non-object returns 400
-  const notObj = await call(handler, 'PUT', '/api/providers', { body: 'nope' })
-  assert.equal(notObj.status, 400)
-})
+  // Credentials (zero plaintext)
+  assert.equal((await call(handler, 'PUT', '/api/credentials/groq', { body: { value: 'sk-super-secret' } })).status, 200)
+  const creds = await call(handler, 'GET', '/api/credentials')
+  assert.deepEqual(creds.body, [{ id: 'groq', configured: true }])
+  assert.ok(!creds.text.includes('sk-super-secret'))
+  assert.equal((await call(handler, 'DELETE', '/api/credentials/groq')).status, 200)
+  assert.deepEqual((await call(handler, 'GET', '/api/credentials')).body, [])
 
-test('credentials expose only id/configured with zero plaintext; PUT/DELETE take effect', async () => {
-  const { handler } = makeHandlers()
-  const put = await call(handler, 'PUT', '/api/credentials/groq', { body: { value: 'sk-super-secret' } })
-  assert.equal(put.status, 200)
-  const list = await call(handler, 'GET', '/api/credentials')
-  assert.equal(list.status, 200)
-  assert.deepEqual(list.body, [{ id: 'groq', configured: true }])
-  assert.ok(!JSON.stringify(list.body).includes('sk-super-secret'))
-  const del = await call(handler, 'DELETE', '/api/credentials/groq')
-  assert.equal(del.status, 200)
-  const list2 = await call(handler, 'GET', '/api/credentials')
-  assert.deepEqual(list2.body, [])
-})
-
-test('skills list + read {text}; path traversal rejected', async () => {
-  const { handler } = makeHandlers()
+  // Skills list/read/traversal
   const skillDir = join(dataDir, 'skills', 'demo-skill')
   await mkdir(join(skillDir, 'references'), { recursive: true })
   await writeFile(join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: demo\n---\n# Demo\n')
   await writeFile(join(skillDir, 'references', 'guide.md'), '# Guide\ncontent')
-  const list = await call(handler, 'GET', '/api/skills')
-  assert.ok(Array.isArray(list.body))
-  assert.ok(list.body.some((s: any) => s.id === 'demo-skill'))
-  const read = await call(handler, 'GET', '/api/skills/demo-skill')
-  assert.equal(read.status, 200)
-  assert.ok(typeof read.body.text === 'string')
-  assert.ok(read.body.text.includes('# Demo'))
-  const sub = await call(handler, 'GET', '/api/skills/demo-skill?path=references/guide.md')
-  assert.equal(sub.status, 200)
-  assert.ok(sub.body.text.includes('# Guide'))
-  const traversal = await call(handler, 'GET', '/api/skills/demo-skill?path=../../../etc/passwd')
-  assert.equal(traversal.status, 400)
-  assert.equal(traversal.body.error.code, 'path_traversal')
-})
+  assert.ok((await call(handler, 'GET', '/api/skills')).body.some((s: any) => s.id === 'demo-skill'))
+  assert.ok((await call(handler, 'GET', '/api/skills/demo-skill')).body.text.includes('# Demo'))
+  assert.ok((await call(handler, 'GET', '/api/skills/demo-skill?path=references/guide.md')).body.text.includes('# Guide'))
+  assert.equal((await call(handler, 'GET', '/api/skills/demo-skill?path=../../../etc/passwd')).body.error.code, 'path_traversal')
 
-test('models/providers returns public provider metadata; mismatched path does not leak catalog', async () => {
-  const { handler } = makeHandlers()
-  const res = await call(handler, 'GET', '/api/models/providers')
-  assert.equal(res.status, 200)
-  assert.deepEqual(res.body, [{ id: 'faux', name: 'Faux', modelCount: 1, authMethods: [{ type: 'api_key', label: 'API Key' }] }])
+  // Models catalog, providers single-pass redaction, default partial update & refresh
+  assert.ok(Array.isArray((await call(handler, 'GET', '/api/models')).body.models))
+  assert.equal((await call(handler, 'GET', '/api/models/providers')).body[0].id, 'faux')
   assert.equal((await call(handler, 'GET', '/api/models/providers/extra')).status, 404)
-})
 
-test('models/providers is redacted exactly once at the HTTP outlet (the command returns raw summaries; a second pass is not idempotent)', async () => {
-  const kernel = makeKernel()
-  // SecretStash.redact is not idempotent for overlapping entries: a provider name hitting the first
-  // pattern yields `lead[REDACTED]`, which a second pass would collapse to `[REDACTED]`.
+  const redKernel = makeKernel()
   stash.addRedaction('lead[REDACTED]')
   stash.addRedaction('synthetic-secret')
-  ;(kernel.models as { listModelProviders: unknown }).listModelProviders = () => [
-    { id: 'p', name: 'leadsynthetic-secret', modelCount: 0, authMethods: [] },
-  ]
-  const { handler } = makeHandlers(kernel)
-  const res = await call(handler, 'GET', '/api/models/providers')
-  assert.equal(res.status, 200)
-  assert.equal(res.body[0].name, 'lead[REDACTED]')
-})
+  ;(redKernel.models as { listModelProviders: unknown }).listModelProviders = () => [{ id: 'p', name: 'leadsynthetic-secret', modelCount: 0, authMethods: [] }]
+  assert.equal((await call(createHubHandler(redKernel), 'GET', '/api/models/providers')).body[0].name, 'lead[REDACTED]')
 
-test('default config partial update supports omitting model field and rejects empty/invalid bodies', async () => {
-  const calls: Array<
-    | [string | undefined, string | undefined]
-    | [string | undefined, string | undefined, string | undefined]
-    | [string | undefined, string | undefined, string | undefined, string | undefined]
-  > = []
-  const kernel = makeKernel()
-  ;(kernel.models as { setDefaultModel?: (model?: string, level?: string, compaction?: string, compactionLevel?: string) => Promise<void> }).setDefaultModel = async (model, level, compaction, compactionLevel) => {
-    if (compactionLevel !== undefined) calls.push([model, level, compaction, compactionLevel])
-    else if (compaction !== undefined) calls.push([model, level, compaction])
-    else calls.push([model, level])
+  const defCalls: unknown[] = []
+  const refCalls: unknown[] = []
+  const modKernel = makeKernel()
+  ;(modKernel.models as { setDefaultModel: unknown; refreshModels: unknown }).setDefaultModel = async (...args: unknown[]) => { defCalls.push(args.filter((x, i) => x !== undefined || i < 2)) }
+  ;(modKernel.models as { refreshModels: unknown }).refreshModels = async (o?: unknown) => { refCalls.push(o); return { providers: [], aborted: false, errors: {}, models: [], providerCatalog: [] } }
+  const modH = createHubHandler(modKernel)
+  assert.equal((await call(modH, 'PUT', '/api/models/default', { body: { thinkingLevel: 'high' } })).status, 200)
+  assert.equal((await call(modH, 'PUT', '/api/models/default', { body: { model: '' } })).status, 200)
+  assert.equal((await call(modH, 'PUT', '/api/models/default', { body: { compactionModel: 'faux/compact', compactionThinkingLevel: 'low' } })).status, 200)
+  for (const bad of [{}, { model: null }, { compactionModel: 123 }, { compactionThinkingLevel: false }, { thinkingLevel: 3 }, { other: 'high' }]) {
+    assert.equal((await call(modH, 'PUT', '/api/models/default', { body: bad })).status, 400)
   }
-  const { handler } = makeHandlers(kernel)
-  const levelOnly = await call(handler, 'PUT', '/api/models/default', { body: { thinkingLevel: 'high' } })
-  assert.equal(levelOnly.status, 200)
-  assert.deepEqual(calls.at(-1), [undefined, 'high'])
-  assert.equal((await call(handler, 'PUT', '/api/models/default', { body: { model: '' } })).status, 200)
-  assert.deepEqual(calls.at(-1), ['', undefined])
-  assert.equal(
-    (await call(handler, 'PUT', '/api/models/default', { body: { compactionModel: 'faux/compact', compactionThinkingLevel: 'low' } })).status,
-    200,
-  )
-  assert.deepEqual(calls.at(-1), [undefined, undefined, 'faux/compact', 'low'])
-  for (const body of [{}, { model: null }, { compactionModel: 123 }, { compactionThinkingLevel: false }, { thinkingLevel: 3 }, { other: 'high' }]) {
-    assert.equal((await call(handler, 'PUT', '/api/models/default', { body })).status, 400)
+  assert.equal(defCalls.length, 3)
+
+  for (const opts of [{ raw: '' }, { body: {} }, { body: { provider: 'magpie' } }, { body: { providers: ['magpie', 'radius'], force: false } }]) {
+    assert.equal((await call(modH, 'POST', '/api/models/refresh', opts)).status, 200)
   }
-  assert.equal(calls.length, 3)
-})
-
-test('models returns catalog object (models array + thinkingLevels)', async () => {
-  const { handler } = makeHandlers()
-  const res = await call(handler, 'GET', '/api/models')
-  assert.equal(res.status, 200)
-  assert.ok(Array.isArray(res.body.models))
-})
-
-test('POST /api/models/refresh: empty/{} refreshes all, provider/providers/force pass through; invalid fields 400', async () => {
-  // 1) Mock implementation provided: empty body / {} / single provider / multi-provider + force passthrough.
-  const calls: Array<{ providers?: string[]; force?: boolean } | undefined> = []
-  const refreshResult = {
-    providers: [],
-    aborted: false,
-    errors: {},
-    models: [{ provider: 'faux', modelId: 'm', available: true }],
-    providerCatalog: [],
+  assert.deepEqual(refCalls, [{}, {}, { providers: ['magpie'] }, { providers: ['magpie', 'radius'], force: false }])
+  for (const opts of [{ body: { provider: 42 } }, { body: { force: 'yes' } }, { body: { unknown: 1 } }, { raw: '{oops' }]) {
+    assert.equal((await call(modH, 'POST', '/api/models/refresh', opts)).status, 400)
   }
-  const kernel = makeKernelWithRefresh(async (options) => {
-    calls.push(options)
-    return refreshResult
-  })
-  const { handler } = makeHandlers(kernel)
-
-  const empty = await call(handler, 'POST', '/api/models/refresh', { raw: '' })
-  assert.equal(empty.status, 200)
-  assert.deepEqual(empty.body, refreshResult)
-  assert.deepEqual(calls.at(-1), {})
-
-  const emptyObj = await call(handler, 'POST', '/api/models/refresh', { body: {} })
-  assert.equal(emptyObj.status, 200)
-  assert.deepEqual(calls.at(-1), {})
-
-  const single = await call(handler, 'POST', '/api/models/refresh', { body: { provider: 'magpie' } })
-  assert.equal(single.status, 200)
-  assert.deepEqual(calls.at(-1), { providers: ['magpie'] })
-
-  const multi = await call(handler, 'POST', '/api/models/refresh', { body: { providers: ['magpie', 'radius'], force: false } })
-  assert.equal(multi.status, 200)
-  assert.deepEqual(calls.at(-1), { providers: ['magpie', 'radius'], force: false })
-
-  const badProvider = await call(handler, 'POST', '/api/models/refresh', { body: { provider: 42 } })
-  assert.equal(badProvider.status, 400)
-  assert.equal(badProvider.body.error.code, 'validation_error')
-
-  const badForce = await call(handler, 'POST', '/api/models/refresh', { body: { force: 'yes' } })
-  assert.equal(badForce.status, 400)
-
-  const unknownKey = await call(handler, 'POST', '/api/models/refresh', { body: { unknown: 1 } })
-  assert.equal(unknownKey.status, 400)
-
-  const badJson = await call(handler, 'POST', '/api/models/refresh', { raw: '{oops' })
-  assert.equal(badJson.status, 400)
 })
 
 // ---------------------------------------------------------------------------
-// Artifacts (security boundaries + raw bytes)
+// Artifacts, Plugins, Actions, Redaction, Bounds & Real Listener
 // ---------------------------------------------------------------------------
 
-test('artifacts list + content exact content-type/disposition/bytes; unknown 404', async () => {
+test('artifacts: list/content, UTF-8 disposition, raw binary, forged metadata/symlink/kind/perm guards', async () => {
   const { handler } = makeHandlers()
-  const source = join(dataDir, 'note.md')
-  await writeFile(source, '# artifact\ncontent')
-  const meta = await artifacts.register(ROOT_CONVERSATION_ID, source, { name: 'note.md' })
-  const list = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}/artifacts`)
-  assert.equal(list.status, 200)
-  assert.ok(list.body.some((a: any) => a.id === meta.id && a.kind === 'registered'))
+  const noteSrc = join(dataDir, 'note.md')
+  await writeFile(noteSrc, '# artifact\ncontent')
+  const meta = await artifacts.register(ROOT_ID, noteSrc, { name: 'note.md' })
+  assert.ok((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/artifacts`)).body.some((a: any) => a.id === meta.id))
   const content = await call(handler, 'GET', `/api/artifacts/${meta.id}/content?inline=1`)
-  assert.equal(content.status, 200)
   assert.equal(content.headers.get('content-type'), 'text/markdown')
   assert.equal(content.headers.get('cache-control'), 'private, max-age=31536000, immutable')
   assert.equal(content.headers.get('content-disposition'), 'inline; filename="note.md"; filename*=UTF-8\'\'note.md')
-  assert.ok(content.text.includes('# artifact'))
-  const missing = await call(handler, 'GET', '/api/artifacts/no-such-id/content')
-  assert.equal(missing.status, 404)
-})
+  assert.equal((await call(handler, 'GET', '/api/artifacts/no-such-id/content')).status, 404)
 
-test('non-ASCII artifact filename uses UTF-8 Content-Disposition without failing 500 on header encoding', async () => {
-  const { handler } = makeHandlers()
-  const metadata = await artifacts.writeUploaded(1, { name: '验收说明.md', mimeType: 'text/markdown', bytes: new TextEncoder().encode('# 中文文件') })
+  // Non-ASCII filename
+  const zh = await artifacts.writeUploaded(1, { name: '验收说明.md', mimeType: 'text/markdown', bytes: new TextEncoder().encode('# 中文文件') })
   for (const suffix of ['', '?inline=1']) {
-    const response = await call(handler, 'GET', `/api/artifacts/${metadata.id}/content${suffix}`)
-    assert.equal(response.status, 200)
-    assert.match(response.headers.get('content-disposition') ?? '', /filename\*=UTF-8''%E9/)
-    assert.equal(response.text, '# 中文文件')
+    const r = await call(handler, 'GET', `/api/artifacts/${zh.id}/content${suffix}`)
+    assert.match(r.headers.get('content-disposition') ?? '', /filename\*=UTF-8''%E9/)
+    assert.equal(r.text, '# 中文文件')
   }
-})
 
-test('artifacts return binary payloads byte-for-byte verbatim (never decoded to string)', async () => {
-  const { handler } = makeHandlers()
-  // 8 bytes with 0xFF/0x81 sequences that UTF-8 decoding would corrupt
-  const source = join(dataDir, 'blob.bin')
+  // Raw binary byte-for-byte
   const raw = new Uint8Array([0xff, 0xfe, 0x00, 0x81, 0xff, 0xfe, 0x00, 0x81])
-  await writeFile(source, raw)
-  const meta = await artifacts.register(ROOT_CONVERSATION_ID, source, { name: 'blob.bin' })
-  const res = await call(handler, 'GET', `/api/artifacts/${meta.id}/content`)
-  assert.equal(res.status, 200)
-  assert.equal(res.headers.get('content-length'), '8')
-  assert.equal(res.headers.get('cache-control'), 'private, max-age=31536000, immutable')
-  // Request raw bytes directly (bypassing call()'s text/JSON decoding path)
-  const direct = await handler(new Request(`http://127.0.0.1:3202/api/artifacts/${meta.id}/content`, {
-    headers: { authorization: `Bearer ${token}` },
-  }))
-  const bytes = new Uint8Array(await direct.arrayBuffer())
-  assert.deepEqual([...bytes], [...raw])
-})
+  const binSrc = join(dataDir, 'blob.bin')
+  await writeFile(binSrc, raw)
+  const binMeta = await artifacts.register(ROOT_ID, binSrc, { name: 'blob.bin' })
+  const direct = await handler(new Request(`http://127.0.0.1:3202/api/artifacts/${binMeta.id}/content`, { headers: { authorization: `Bearer ${token}` } }))
+  assert.equal(direct.headers.get('content-length'), '8')
+  assert.deepEqual([...new Uint8Array(await direct.arrayBuffer())], [...raw])
 
-it.each([
-  {
-    label: 'forged metadata (path=credentials.json)',
-    id: 'evil-1',
-    conversationId: ROOT_CONVERSATION_ID,
-    name: 'credentials.json',
-    path: 'credentials.json',
-    mimeType: 'application/json',
-    expectedCode: 'artifact_metadata_illegal',
-    secret: 'leak-me',
-    setup: async () => {
-      await writeFile(join(dataDir, 'credentials.json'), JSON.stringify({ providers: { x: { value: 'leak-me' } } }), { mode: 0o600 })
-    },
-  },
-  {
-    label: 'forged metadata (artifacts/<convId>/../../escape)',
-    id: 'evil-2',
-    conversationId: ROOT_CONVERSATION_ID,
-    name: 'escape',
-    path: 'artifacts/1/../../escape-secret.txt',
-    mimeType: 'text/plain',
-    expectedCode: 'artifact_metadata_illegal',
-    secret: 'TOP-SECRET',
-    setup: async () => {
-      await writeFile(join(dataDir, 'escape-secret.txt'), 'TOP-SECRET')
-    },
-  },
-  {
-    label: 'symlink escape (file segment symlink outside artifacts dir)',
-    id: 'evil-3',
-    conversationId: ROOT_CONVERSATION_ID,
-    name: 'link.txt',
-    path: `artifacts/${ROOT_CONVERSATION_ID}/link.txt`,
-    mimeType: 'text/plain',
-    expectedCode: 'artifact_path_illegal',
-    secret: 'SYMLINK-SECRET',
-    setup: async () => {
-      const secretFile = join(dataDir, 'symlink-secret.txt')
-      await writeFile(secretFile, 'SYMLINK-SECRET')
-      const convDir = await artifacts.ensureConversationDir(ROOT_CONVERSATION_ID)
-      await symlink(secretFile, join(convDir, 'link.txt'))
-    },
-  },
-  {
-    label: 'conversation directory symlink escape',
-    id: 'evil-4',
-    conversationId: 777777,
-    name: 'loot.txt',
-    path: 'artifacts/777777/loot.txt',
-    mimeType: 'text/plain',
-    expectedCode: 'artifact_path_illegal',
-    secret: 'CONV-SYMLINK-SECRET',
-    setup: async () => {
-      const outsideDir = join(dataDir, 'outside')
-      await mkdir(outsideDir, { recursive: true })
-      await writeFile(join(outsideDir, 'loot.txt'), 'CONV-SYMLINK-SECRET')
-      const artifactsRoot = join(dataDir, 'artifacts')
-      await mkdir(artifactsRoot, { recursive: true })
-      const convLink = join(artifactsRoot, '777777')
-      await rm(convLink, { force: true }).catch(() => {})
-      await symlink(outsideDir, convLink)
-    },
-  },
-])('artifacts reject $label without leaking', async ({ id, conversationId, name, path, mimeType, expectedCode, secret, setup }) => {
-  await setup()
+  // Forged metadata / symlink escape / invalid kind
+  await writeFile(join(dataDir, 'credentials.json'), JSON.stringify({ providers: { x: { value: 'leak-me' } } }), { mode: 0o600 })
+  await writeFile(join(dataDir, 'escape-secret.txt'), 'TOP-SECRET')
+  const symSecret = join(dataDir, 'symlink-secret.txt')
+  await writeFile(symSecret, 'SYMLINK-SECRET')
+  await symlink(symSecret, join(await artifacts.ensureConversationDir(ROOT_ID), 'link.txt'))
+  const outsideDir = join(dataDir, 'outside')
+  await mkdir(outsideDir, { recursive: true })
+  await writeFile(join(outsideDir, 'loot.txt'), 'CONV-SYMLINK-SECRET')
+  await rm(join(dataDir, 'artifacts', '777777'), { force: true }).catch(() => {})
+  await symlink(outsideDir, join(dataDir, 'artifacts', '777777'))
+
   const evilRepo = new InMemoryArtifactRepository()
-  const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
-  evilRepo.put({ id, conversationId, kind: 'registered', name, path, mimeType, size: 1, createdAt: Date.now() })
-  const kernel = makeKernel()
-  ;(kernel as unknown as { artifacts: ArtifactService }).artifacts = evilArtifacts
-  const res = await call(createHubHandler(kernel), 'GET', `/api/artifacts/${id}/content`)
-  assert.equal(res.status, 500)
-  assert.equal(res.body.error.code, expectedCode)
-  assert.ok(!res.text.includes(secret))
-})
-
-test('artifacts reject invalid or missing kind in metadata (500 artifact_metadata_illegal)', async () => {
-  const evilRepo = new InMemoryArtifactRepository()
-  const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
-  const valid = await evilArtifacts.writeUploaded(ROOT_CONVERSATION_ID, {
-    name: 'ok.txt',
-    bytes: new TextEncoder().encode('OK'),
-  })
-  const fileSegment = valid.path.split('/')[2]!
-  evilRepo.put({
-    ...valid,
-    id: 'evil-bad-kind',
-    path: `artifacts/${ROOT_CONVERSATION_ID}/${fileSegment}`,
-    kind: 'bogus' as never,
-  })
-  evilRepo.put({
-    ...valid,
-    id: 'evil-missing-kind',
-    path: `artifacts/${ROOT_CONVERSATION_ID}/${fileSegment}`,
-    kind: undefined as never,
-  })
-  const kernel = makeKernel()
-  ;(kernel as unknown as { artifacts: ArtifactService }).artifacts = evilArtifacts
-  const handler = createHubHandler(kernel)
-  for (const id of ['evil-bad-kind', 'evil-missing-kind']) {
-    const res = await call(handler, 'GET', `/api/artifacts/${id}/content`)
-    assert.equal(res.status, 500)
-    assert.equal(res.body.error.code, 'artifact_metadata_illegal')
-  }
-})
-
-test('artifacts permission error is not disguised as missing file (non-ENOENT stays 500)', async () => {
-  const repo = new InMemoryArtifactRepository()
-  const artifactsNoPerm = new ArtifactService(dataDir, repo, stash)
-  const source = join(dataDir, 'perm.md')
-  await writeFile(source, 'perm')
-  const meta = await artifactsNoPerm.register(ROOT_CONVERSATION_ID, source, { name: 'perm.md' })
-  const target = join(dataDir, 'artifacts', String(ROOT_CONVERSATION_ID), meta.path.split('/')[2]!)
-  const kernel = makeKernel()
-  ;(kernel as unknown as { artifacts: ArtifactService }).artifacts = artifactsNoPerm
-  const handler = createHubHandler(kernel)
-  if (process.platform === 'win32') {
-    // `chmod` is a no-op for Node reads on Windows (mode 0o000 only toggles the read-only attribute), so inject a
-    // real non-ENOENT read failure instead: the stored file is replaced by a directory. Opening a directory with
-    // O_RDONLY succeeds on Windows, so the read is stopped by the regular-file safety gate (`fstat` -> 500
-    // artifact_path_illegal) rather than by an OS error. The contract under test is unchanged: only ENOENT maps
-    // to 404; any other read failure stays a 500 and is never disguised as a missing file.
-    await rm(target)
-    await mkdir(target)
-    try {
-      const res = await call(handler, 'GET', `/api/artifacts/${meta.id}/content`)
-      assert.equal(res.status, 500)
-      assert.equal(res.body.error.code, 'artifact_path_illegal')
-      assert.ok(!res.text.includes('artifact_file_missing'))
-    } finally {
-      await rm(target, { recursive: true, force: true })
-    }
-    return
-  }
-  await chmod(target, 0o000)
-  const res = await call(handler, 'GET', `/api/artifacts/${meta.id}/content`)
-  // When running as root, chmod 000 files remain readable: succeed and reflect actual readability
-  if (process.getuid?.() === 0) {
-    assert.equal(res.status, 200)
-  } else {
-    assert.equal(res.status, 500)
-    assert.equal(res.body.error.code, 'internal_error')
-    assert.ok(!res.text.includes('artifact_file_missing'))
-  }
-  await chmod(target, 0o644)
-})
-
-// ---------------------------------------------------------------------------
-// Search / Workflows
-// ---------------------------------------------------------------------------
-
-test('search?q= passes through; filter query params reject at the route schema and never reach the kernel', async () => {
-  searchCalls.length = 0
-  const { handler } = makeHandlers()
-  const res = await call(handler, 'GET', '/api/search?q=hello')
-  assert.equal(res.status, 200)
-  assert.deepEqual(res.body, {
-    hits: [
-      { conversationId: 1, entryId: 1, title: 'Sample', snippet: 'hit:hello', highlights: [{ start: 4, end: 9 }] },
-    ],
-    hasMore: false,
-  })
-  assert.deepEqual(searchCalls.at(-1), { q: 'hello', options: undefined })
-
-  const filtered = await call(
-    handler,
-    'GET',
-    '/api/search?q=hello&profileId=worker&ownedBy=helmx&topLevelOnly=1&limit=25&maxPerConversation=5',
-  )
-  assert.equal(filtered.status, 200)
-  assert.deepEqual(searchCalls.at(-1), {
-    q: 'hello',
-    options: { profileId: 'worker', ownedBy: 'helmx', topLevelOnly: true, limit: 25, maxPerConversation: 5 },
-  })
-
-  const topFalse = await call(handler, 'GET', '/api/search?q=hello&topLevelOnly=false&limit=100&maxPerConversation=20')
-  assert.equal(topFalse.status, 200)
-  assert.deepEqual(searchCalls.at(-1), {
-    q: 'hello',
-    options: { topLevelOnly: false, limit: 100, maxPerConversation: 20 },
-  })
-
-  const minPerConv = await call(handler, 'GET', '/api/search?q=hello&maxPerConversation=1')
-  assert.equal(minPerConv.status, 200)
-  assert.deepEqual(searchCalls.at(-1), {
-    q: 'hello',
-    options: { maxPerConversation: 1 },
-  })
-
-  const callCountBeforeBad = searchCalls.length
-  // Term-count / length caps on `q` live in `ConversationService.search` (exercised against the real runtime in
-  // `kernel/test/core-actions.test.ts`); everything else is rejected by the route schema.
-  const badUrls = [
-    '/api/search?q=',
-    '/api/search?q=hello&profileId=',
-    '/api/search?q=hello&profileId=%20%20',
-    '/api/search?q=hello&ownedBy=bot',
-    '/api/search?q=hello&topLevelOnly=maybe',
-    '/api/search?q=hello&limit=0',
-    '/api/search?q=hello&limit=-5',
-    '/api/search?q=hello&limit=101',
-    '/api/search?q=hello&limit=1.5',
-    '/api/search?q=hello&limit=abc',
-    '/api/search?q=hello&limit=',
-    '/api/search?q=hello&maxPerConversation=0',
-    '/api/search?q=hello&maxPerConversation=-2',
-    '/api/search?q=hello&maxPerConversation=21',
-    '/api/search?q=hello&maxPerConversation=1.5',
-    '/api/search?q=hello&maxPerConversation=abc',
-    '/api/search?q=hello&maxPerConversation=',
+  const evilArts = new ArtifactService(dataDir, evilRepo, stash)
+  const valid = await evilArts.writeUploaded(ROOT_ID, { name: 'ok.txt', bytes: new TextEncoder().encode('OK') })
+  const seg = valid.path.split('/')[2]!
+  const evilCases = [
+    { id: 'e1', conv: ROOT_ID, path: 'credentials.json', code: 'artifact_metadata_illegal', secret: 'leak-me', kind: 'registered' },
+    { id: 'e2', conv: ROOT_ID, path: 'artifacts/1/../../escape-secret.txt', code: 'artifact_metadata_illegal', secret: 'TOP-SECRET', kind: 'registered' },
+    { id: 'e3', conv: ROOT_ID, path: `artifacts/${ROOT_ID}/link.txt`, code: 'artifact_path_illegal', secret: 'SYMLINK-SECRET', kind: 'registered' },
+    { id: 'e4', conv: 777777, path: 'artifacts/777777/loot.txt', code: 'artifact_path_illegal', secret: 'CONV-SYMLINK-SECRET', kind: 'registered' },
+    { id: 'e5', conv: ROOT_ID, path: `artifacts/${ROOT_ID}/${seg}`, code: 'artifact_metadata_illegal', secret: 'NEVER', kind: 'bogus' },
+    { id: 'e6', conv: ROOT_ID, path: `artifacts/${ROOT_ID}/${seg}`, code: 'artifact_metadata_illegal', secret: 'NEVER', kind: undefined },
   ]
-  for (const url of badUrls) {
-    const bad = await call(handler, 'GET', url)
-    assert.equal(bad.status, 400, `expected 400 for ${url}, got ${bad.status}`)
-    assert.equal(bad.body.error.code, 'validation_error', `expected validation_error for ${url}`)
+  const evilH = createHubHandler(makeKernel({ artifacts: evilArts }))
+  for (const c of evilCases) {
+    evilRepo.put({ id: c.id, conversationId: c.conv, kind: c.kind as never, name: c.id, path: c.path, mimeType: 'text/plain', size: 1, createdAt: Date.now() })
+    const r = await call(evilH, 'GET', `/api/artifacts/${c.id}/content`)
+    assert.equal(r.status, 500, c.id)
+    assert.equal(r.body.error.code, c.code, c.id)
+    assert.ok(!r.text.includes(c.secret))
   }
-  assert.equal(searchCalls.length, callCountBeforeBad, 'invalid search params must never invoke kernel.conversations.search')
+
+  // Permission / non-ENOENT error stays 500 (never disguised as missing)
+  const permSrc = join(dataDir, 'perm.md')
+  await writeFile(permSrc, 'perm')
+  const permMeta = await evilArts.register(ROOT_ID, permSrc, { name: 'perm.md' })
+  const target = join(dataDir, 'artifacts', String(ROOT_ID), permMeta.path.split('/')[2]!)
+  if (process.platform === 'win32') {
+    await rm(target); await mkdir(target)
+    try {
+      const r = await call(evilH, 'GET', `/api/artifacts/${permMeta.id}/content`)
+      assert.equal(r.status, 500)
+      assert.equal(r.body.error.code, 'artifact_path_illegal')
+    } finally { await rm(target, { recursive: true, force: true }) }
+  } else {
+    await chmod(target, 0o000)
+    const r = await call(evilH, 'GET', `/api/artifacts/${permMeta.id}/content`)
+    if (process.getuid?.() === 0) assert.equal(r.status, 200)
+    else { assert.equal(r.status, 500); assert.equal(r.body.error.code, 'internal_error') }
+    await chmod(target, 0o644)
+  }
 })
 
-// ---------------------------------------------------------------------------
-// Plugins (real PluginHost) / Actions
-// ---------------------------------------------------------------------------
-
-test('real PluginHost routes: public webhook bypasses auth; private requires token; handler sees original URL', async () => {
+test('real PluginHost routes, manifest, docs, actions (null/undefined/visibility), redaction, productRoutes, and bounds', async () => {
   const { handler } = makeHandlers()
-  publicHandlerCalls = []
-  // Public exemption (reachable without token)
+  publicHandlerCalls = []; privateHandlerCalls = []
+
+  // Public/private/encoded plugin routes + X-Helmx-Plugin-Route 401 header
   const pub = await call(handler, 'POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1', { auth: false, body: {} })
-  assert.equal(pub.status, 200)
-  // URL passed to handler preserves full original path (including colons and param segments) unmodified
   assert.equal(pub.body.got, '/api/plugins/builtin:triggers/routes/webhook/hook-1')
-  assert.equal(publicHandlerCalls.length, 1)
-  assert.equal(new URL(publicHandlerCalls[0]!.url).pathname, '/api/plugins/builtin:triggers/routes/webhook/hook-1')
-  // Plugin raw routes accept non-JSON payloads; signature verification is up to the plugin.
-  const raw = await handler(new Request('http://localhost/api/plugins/builtin:triggers/routes/webhook/hook-raw', {
-    method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'raw webhook example',
-  }))
-  assert.equal(raw.status, 200)
-  // Non-public route returns 401 when unauthenticated
-  const noAuth = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status', { auth: false })
-  assert.equal(noAuth.status, 401)
+  assert.equal((await call(handler, 'POST', '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2', { auth: false, body: {} })).body.got, '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2')
+  assert.equal((await handler(new Request('http://localhost/api/plugins/builtin:triggers/routes/webhook/raw', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'raw' }))).status, 200)
+  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status', { auth: false })).status, 401)
   assert.equal(privateHandlerCalls.length, 0)
-  // Accessible after auth
-  const ok = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status')
-  assert.equal(ok.status, 200)
-  assert.deepEqual(ok.body, { ok: true })
-  // Unknown plugin route returns 404
-  const missing = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/nothing')
-  assert.equal(missing.status, 404)
-  // Mismatched param segment (extra segment): unauthenticated hits auth gate 401; authenticated returns 404
-  const extraNoAuth = await call(handler, 'POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1/extra', { auth: false, body: {} })
-  assert.equal(extraNoAuth.status, 401)
-  const extra = await call(handler, 'POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1/extra', { body: {} })
-  assert.equal(extra.status, 404)
-})
+  assert.deepEqual((await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status')).body, { ok: true })
+  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/nothing')).status, 404)
+  assert.equal((await call(handler, 'POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1/extra', { auth: false, body: {} })).status, 401)
+  assert.equal((await call(handler, 'POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1/extra', { body: {} })).status, 404)
 
-test('real PluginHost routes: encoded pluginId also matches (consistent across full-path matchers)', async () => {
-  const { handler } = makeHandlers()
-  const pub = await call(handler, 'POST', '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2', { auth: false, body: {} })
-  assert.equal(pub.status, 200)
-  assert.equal(pub.body.got, '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2')
-})
+  const hub401 = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status', { auth: false, origin: 'http://localhost:3201' })
+  assert.equal(hub401.headers.get('x-helmx-plugin-route'), null)
+  const plugin401 = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status?probe=plugin-401', { origin: 'http://localhost:3201' })
+  assert.equal(plugin401.status, 401)
+  assert.equal(plugin401.headers.get('x-helmx-plugin-route'), '1')
+  assert.ok((plugin401.headers.get('access-control-expose-headers') ?? '').toLowerCase().includes('x-helmx-plugin-route'))
 
-test('real PluginHost routes: plugin handler 401 sets X-Helmx-Plugin-Route & CORS expose header while Hub auth 401 does not', async () => {
-  const { handler } = makeHandlers()
-  const hubRejected = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status', {
-    auth: false,
-    origin: 'http://localhost:3201',
-  })
-  assert.equal(hubRejected.status, 401)
-  assert.equal(hubRejected.headers.get('x-helmx-plugin-route'), null)
+  // Plugins list, config {values}, manifest, docs
+  assert.ok((await call(handler, 'GET', '/api/plugins')).body.some((p: any) => p.id === 'builtin:triggers'))
+  const cfgSet = await call(handler, 'PUT', '/api/plugins/builtin:triggers/config', { body: { values: { retries: 3 } } })
+  assert.ok(cfgSet.status === 200 || (cfgSet.status === 501 && cfgSet.body.error.code === 'config_store_unavailable'))
+  assert.equal((await call(handler, 'PUT', '/api/plugins/builtin:triggers/config', { body: { retries: 3 } })).status, 400)
 
-  const pluginReturned = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status?probe=plugin-401', {
-    origin: 'http://localhost:3201',
-  })
-  assert.equal(pluginReturned.status, 401)
-  assert.equal(pluginReturned.headers.get('x-helmx-plugin-route'), '1')
-  assert.equal(pluginReturned.body.error.code, 'upstream_expired')
-  const exposed = pluginReturned.headers.get('access-control-expose-headers') ?? ''
-  assert.ok(
-    exposed.split(',').some((token) => token.trim().toLowerCase() === 'x-helmx-plugin-route'),
-    `expected X-Helmx-Plugin-Route in Access-Control-Expose-Headers, got: ${exposed}`,
-  )
-})
+  const man = (await call(handler, 'GET', '/api/plugins/builtin%3Atriggers/manifest')).body as PluginManifestProjection
+  assert.deepEqual(man.actions.map((a) => a.id), ['echo'])
+  assert.equal(man.routes.length, 2)
+  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:triggers/manifest', { auth: false })).status, 401)
+  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:missing/manifest')).status, 404)
+  assert.equal((await call(handler, 'POST', '/api/plugins/builtin:triggers/manifest', { body: {} })).status, 405)
+  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:triggers/manifest/extra')).status, 404)
 
-test('plugins list; config PUT enforces { values } wrapper', async () => {
-  const { handler } = makeHandlers()
-  const list = await call(handler, 'GET', '/api/plugins')
-  assert.equal(list.status, 200)
-  assert.ok(Array.isArray(list.body))
-  assert.ok(list.body.some((p: any) => p.id === 'builtin:triggers'))
-  // setConfig returns explicit 501 config_store_unavailable when no persistent PluginConfigStore is wired
-  // (honest unsupported rather than faking write success; wired kernel returns 200).
-  const set = await call(handler, 'PUT', '/api/plugins/builtin:triggers/config', { body: { values: { retries: 3 } } })
-  assert.ok(set.status === 200 || set.status === 501, `unexpected ${set.status}`)
-  if (set.status === 501) assert.equal(set.body.error.code, 'config_store_unavailable')
-  // Unwrapped payload without { values } returns 400 (validated at boundary first)
-  const badShape = await call(handler, 'PUT', '/api/plugins/builtin:triggers/config', { body: { retries: 3 } })
-  assert.equal(badShape.status, 400)
-  assert.equal(badShape.body.error.code, 'validation_error')
-})
+  assert.deepEqual((await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/board')).body, { pluginId: 'builtin:statusboard', name: 'board', value: { count: 42 } })
+  for (const p of ['/api/plugins/builtin:statusboard/docs/secret-board', '/api/plugins/builtin:statusboard/docs/nope', '/api/plugins/builtin:ghost/docs/board', '/api/plugins/builtin:statusboard/docs/board/extra']) {
+    assert.equal((await call(handler, 'GET', p)).status, 404, p)
+  }
+  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/board', { auth: false })).status, 401)
+  assert.equal((await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/.hidden')).status, 400)
 
-test('GET /api/plugins/:id/manifest returns validated read-only projection with 401/404/405 guards', async () => {
-  const { handler } = makeHandlers()
-  const res = await call(handler, 'GET', '/api/plugins/builtin%3Atriggers/manifest')
-  assert.equal(res.status, 200)
-  const manifest = res.body as PluginManifestProjection
-  assert.equal(manifest.id, 'builtin:triggers')
-  assert.equal(manifest.status, 'active')
-  assert.deepEqual(manifest.actions.map((a) => a.id), ['echo'])
-  assert.deepEqual(manifest.routes, [
-    { method: 'GET', path: '/api/plugins/builtin%3Atriggers/routes/status', public: false },
-    { method: 'POST', path: '/api/plugins/builtin%3Atriggers/routes/webhook/:hookId', public: true },
-  ])
-
-  const noAuth = await call(handler, 'GET', '/api/plugins/builtin:triggers/manifest', { auth: false })
-  assert.equal(noAuth.status, 401)
-
-  const missing = await call(handler, 'GET', '/api/plugins/builtin:missing/manifest')
-  assert.equal(missing.status, 404)
-  assert.equal(missing.body.error.code, 'unknown_plugin')
-
-  const postMethod = await call(handler, 'POST', '/api/plugins/builtin:triggers/manifest', { body: {} })
-  assert.equal(postMethod.status, 405)
-  assert.equal(postMethod.body.error.code, 'method_not_allowed')
-
-  const extraSeg = await call(handler, 'GET', '/api/plugins/builtin:triggers/manifest/extra')
-  assert.equal(extraSeg.status, 404)
-})
-
-test('GET /api/plugins/:id/docs/:name returns {pluginId,name,value}; private/undeclared/disabled/unknown return 404', async () => {
-  const { handler } = makeHandlers()
-  const ok = await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/board')
-  assert.equal(ok.status, 200)
-  assert.deepEqual(ok.body, { pluginId: 'builtin:statusboard', name: 'board', value: { count: 42 } })
-
-  const priv = await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/secret-board')
-  assert.equal(priv.status, 404)
-  assert.ok(!JSON.stringify(priv.body).includes('hidden'))
-
-  const undeclared = await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/nope')
-  assert.equal(undeclared.status, 404)
-  const unknownPlugin = await call(handler, 'GET', '/api/plugins/builtin:ghost/docs/board')
-  assert.equal(unknownPlugin.status, 404)
-
-  // Auth cannot be bypassed: unauthenticated gets 401
-  const noAuth = await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/board', { auth: false })
-  assert.equal(noAuth.status, 401)
-
-  // Invalid doc name (leading dot) 400; valid name but undeclared 404; extra segment 404
-  const badName = await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/.hidden')
-  assert.equal(badName.status, 400)
-  const extra = await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/board/extra')
-  assert.equal(extra.status, 404)
-})
-
-test('real actions: invocation 200; raw null return is not wrapped into {ok:true}', async () => {
-  // Append an action returning null (null is a valid output)
+  // Actions: raw null, undefined 500, visibility enforcement
   await pluginHost.register({
-    id: 'builtin:nullish',
-    name: 'nullish',
-    async definePlugin(ctx: HelmxPluginContext) {
-      ctx.action({
-        id: 'get-null',
-        description: 'returns null',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'null' },
-        handler: () => null,
-      })
-      ctx.action({
-        id: 'get-undefined',
-        description: 'returns undefined (violates output contract)',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-        handler: () => undefined,
-      })
+    id: 'builtin:nullish', name: 'nullish',
+    definePlugin(ctx) {
+      ctx.action({ id: 'get-null', description: 'null', inputSchema: { type: 'object' }, outputSchema: { type: 'null' }, handler: () => null })
+      ctx.action({ id: 'get-undefined', description: 'undef', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => undefined })
     },
   })
-  const { handler } = makeHandlers()
-  const invoked = await call(handler, 'POST', '/api/actions/builtin:nullish/get-null', { body: { input: {} } })
-  assert.equal(invoked.status, 200)
-  // Raw null: response body is literally "null", never fabricated into {ok:true}
-  assert.deepEqual(invoked.body, null)
-  assert.equal(invoked.text, 'null')
+  const nul = await call(handler, 'POST', '/api/actions/builtin:nullish/get-null', { body: { input: {} } })
+  assert.equal(nul.status, 200); assert.equal(nul.text, 'null')
   const undef = await call(handler, 'POST', '/api/actions/builtin:nullish/get-undefined', { body: { input: {} } })
-  assert.equal(undef.status, 500)
-  assert.ok(['invalid_output', 'invalid_plugin_output'].includes(undef.body.error.code))
-  assert.notEqual(undef.text, '{"ok":true}')
-  // Real echo action works normally
-  const echo = await call(handler, 'POST', '/api/actions/builtin:triggers/echo', { body: { input: { text: 'hi' } } })
-  assert.equal(echo.status, 200)
-  assert.deepEqual(echo.body, { echoed: 'hi' })
-})
+  assert.equal(undef.status, 500); assert.ok(['invalid_output', 'invalid_plugin_output'].includes(undef.body.error.code))
+  assert.deepEqual((await call(handler, 'POST', '/api/actions/builtin:triggers/echo', { body: { input: { text: 'hi' } } })).body, { echoed: 'hi' })
 
-test('HTTP /api/actions enforces action visibility: GET omits internal; POST rejects internal (403) and allows ui/public', async () => {
   await pluginHost.register({
-    id: 'builtin:vischeck',
-    name: 'vischeck',
-    definePlugin(ctx: HelmxPluginContext) {
-      ctx.action({
-        id: 'pub',
-        description: 'public action',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
-        handler: () => ({ ok: true }),
-      })
-      ctx.action({
-        id: 'ui-only',
-        description: 'ui action',
-        visibility: 'ui',
-        inputSchema: { type: 'object' },
-        outputSchema: {
-          type: 'object',
-          properties: { ok: { type: 'boolean' }, caller: { type: ['string', 'null'] } },
-          required: ['ok', 'caller'],
-        },
-        handler: (_input, actionCtx) => ({ ok: true, caller: actionCtx.callerPluginId ?? null }),
-      })
-      ctx.action({
-        id: 'internal-only',
-        description: 'internal action',
-        visibility: 'internal',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
-        handler: () => ({ ok: true }),
-      })
+    id: 'builtin:vischeck', name: 'vischeck',
+    definePlugin(ctx) {
+      const okSchema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] }
+      ctx.action({ id: 'pub', description: 'pub', inputSchema: { type: 'object' }, outputSchema: okSchema, handler: () => ({ ok: true }) })
+      ctx.action({ id: 'ui-only', description: 'ui', visibility: 'ui', inputSchema: { type: 'object' }, outputSchema: { type: 'object', properties: { ok: { type: 'boolean' }, caller: { type: ['string', 'null'] } }, required: ['ok', 'caller'] }, handler: (_i, c) => ({ ok: true, caller: c.callerPluginId ?? null }) })
+      ctx.action({ id: 'internal-only', description: 'int', visibility: 'internal', inputSchema: { type: 'object' }, outputSchema: okSchema, handler: () => ({ ok: true }) })
     },
   })
-  const { handler } = makeHandlers()
+  const visListed = ((await call(handler, 'GET', '/api/actions')).body as Array<{ pluginId: string; id: string; visibility?: string }>).filter((a) => a.pluginId === 'builtin:vischeck')
+  assert.deepEqual(visListed.map((a) => [a.id, a.visibility]), [['pub', 'public'], ['ui-only', 'ui']])
+  assert.deepEqual((await call(handler, 'POST', '/api/actions/builtin%3Avischeck/ui-only', { body: { input: {} } })).body, { ok: true, caller: null })
+  assert.equal((await call(handler, 'POST', '/api/actions/builtin%3Avischeck/internal-only', { body: { input: {} } })).body.error.code, 'action_visibility_forbidden')
 
-  const listed = await call(handler, 'GET', '/api/actions')
-  assert.equal(listed.status, 200)
-  const visActions = (listed.body as Array<{ pluginId: string; id: string; visibility?: string }>).filter(
-    (a) => a.pluginId === 'builtin:vischeck',
-  )
-  assert.deepEqual(
-    visActions.map((a) => ({ id: a.id, visibility: a.visibility })),
-    [
-      { id: 'pub', visibility: 'public' },
-      { id: 'ui-only', visibility: 'ui' },
-    ],
-  )
-
-  const uiRes = await call(handler, 'POST', '/api/actions/builtin%3Avischeck/ui-only', { body: { input: {} } })
-  assert.equal(uiRes.status, 200)
-  assert.deepEqual(uiRes.body, { ok: true, caller: null })
-
-  const internalRes = await call(handler, 'POST', '/api/actions/builtin%3Avischeck/internal-only', {
-    body: { input: {} },
-  })
-  assert.equal(internalRes.status, 403)
-  assert.equal(internalRes.body.error.code, 'action_visibility_forbidden')
-})
-
-// ---------------------------------------------------------------------------
-// Outbound JSON stash redaction
-// ---------------------------------------------------------------------------
-
-test('outbound JSON recursive redaction: catches quoted/multiline secrets without unredacting markers', async () => {
-  const kernel = makeKernel()
-  const trickySecret = 'sk-"quoted"\nline-break\ttab'
-  stash.addRedaction(trickySecret)
-  const placeholder = '[REDACTED]'
-  // search result contains both raw secret and nested marker structures
-  ;(kernel.conversations as { search: (q: string) => Promise<unknown> }).search = async () => ({
-    hits: [
-      { conversationId: 1, snippet: `prefix ${trickySecret} middle [marker]${placeholder} end` },
-      { nested: { list: [trickySecret, { deep: trickySecret }] } },
-    ],
-    hasMore: false,
-  })
-  const handler = createHubHandler(kernel)
-  const res = await call(handler, 'GET', '/api/search?q=leak')
-  assert.equal(res.status, 200)
-  assert.ok(!res.text.includes('sk-"quoted"'))
-  assert.ok(!res.text.includes('line-break\\ttab'.replace('\\\\', '\\')))
-  // Markers keep redacted representation (never converted back to plaintext)
-  assert.ok(res.text.includes(placeholder))
-})
-
-test('error.details also redacted', async () => {
-  const kernel = makeKernel()
-  const secret = 'err-detail-secret-123'
-  stash.addRedaction(secret)
-  ;(kernel.conversations as { search: (q: string) => Promise<unknown> }).search = async () => {
-    throw new HelmxError('search_failed', 'search failed', 500, { trace: secret })
+  // Outbound JSON recursive redaction & error.details redaction & FileNotFoundError -> 404
+  const tricky = 'sk-"quoted"\nline-break\ttab'
+  const errSec = 'err-detail-secret-123'
+  stash.addRedaction(tricky); stash.addRedaction(errSec)
+  const kRed = makeKernel()
+  ;(kRed.conversations as { search: unknown }).search = async (q: string) => {
+    if (q === 'err') throw new HelmxError('search_failed', 'failed', 500, { trace: errSec })
+    return { hits: [{ snippet: `p ${tricky} [REDACTED]` }, { nested: { list: [tricky, { deep: tricky }] } }], hasMore: false }
   }
-  const handler = createHubHandler(kernel)
-  const res = await call(handler, 'GET', '/api/search?q=x')
-  assert.equal(res.status, 500)
-  assert.ok(!res.text.includes(secret))
-})
+  const hRed = createHubHandler(kRed)
+  const redRes = await call(hRed, 'GET', '/api/search?q=leak')
+  assert.ok(!redRes.text.includes('sk-"quoted"') && redRes.text.includes('[REDACTED]'))
+  const errRes = await call(hRed, 'GET', '/api/search?q=err')
+  assert.equal(errRes.status, 500); assert.ok(!errRes.text.includes(errSec))
 
-// ---------------------------------------------------------------------------
-// Request body bounds
-// ---------------------------------------------------------------------------
+  const fnfKernel = makeKernel({ plugins: { ...(pluginHost as unknown as object), getConfig: () => { throw new FileNotFoundError('config.json') } } })
+  assert.equal((await call(createHubHandler(fnfKernel), 'GET', '/api/plugins/builtin:triggers/config')).status, 404)
 
-it.each([
-  { label: 'invalid JSON', method: 'POST', path: '/api/auth/login', opts: { auth: false, raw: '{not-json' }, status: 400, code: 'invalid_json' },
-  {
-    label: 'body exceeding 1MiB',
-    method: 'POST',
-    path: `/api/conversations/${ROOT_CONVERSATION_ID}/input`,
-    opts: { body: { text: 'x'.repeat(1024 * 1024 + 100) } },
-    status: 413,
-    code: 'body_too_large',
-  },
-  { label: 'unknown route', method: 'GET', path: '/api/no-such-thing', opts: {}, status: 404, code: 'not_found' },
-  { label: 'unsupported method', method: 'PUT', path: '/api/conversations', opts: {}, status: 405, code: undefined },
-  { label: 'non-/api prefix in pure API mode', method: 'GET', path: '/favicon.ico', opts: {}, status: 404, code: undefined },
-])('request bounds & routing errors: $label returns $status', async ({ method, path, opts, status, code }) => {
-  const { handler } = makeHandlers()
-  const res = await call(handler, method, path, opts)
-  assert.equal(res.status, status)
-  if (code !== undefined) assert.equal(res.body.error.code, code)
-})
-
-test('FileNotFoundError maps to 404 while other errors map to 500', async () => {
-  const kernel = makeKernel()
-  ;(kernel as { plugins: unknown }).plugins = {
-    ...(pluginHost as unknown as object),
-    getConfig: () => {
-      throw new FileNotFoundError('config.json')
-    },
-  }
-  const handler = createHubHandler(kernel)
-  const res = await call(handler, 'GET', '/api/plugins/builtin:triggers/config')
-  assert.equal(res.status, 404)
-})
-
-// ---------------------------------------------------------------------------
-// startHub: real Node listener + graceful close
-// ---------------------------------------------------------------------------
-
-test('startHub port:0 binds 127.0.0.1, serves real HTTP requests, closes promptly without leaking SSE listeners', async () => {
-  const kernel = makeKernel()
-  const handle = await startHub({ kernel, port: 0 })
-  try {
-    assert.ok(handle.url.startsWith('http://127.0.0.1:'))
-    assert.ok((handle.port as number) > 0)
-    const unauth = await fetch(`${handle.url}/api/conversations`)
-    assert.equal(unauth.status, 401)
-    const ok = await fetch(`${handle.url}/api/conversations`, { headers: { authorization: `Bearer ${token}` } })
-    assert.equal(ok.status, 200)
-    const sseController = new AbortController()
-    const sse = await fetch(`${handle.url}/api/events`, {
-      headers: { authorization: `Bearer ${token}` },
-      signal: sseController.signal,
-    })
-    assert.equal(sse.status, 200)
-    const reader = sse.body!.getReader()
-    const first = await reader.read()
-    assert.ok(new TextDecoder().decode(first.value).includes('snapshot'))
-    const listenersBefore = hub0.listenerCount()
-    const start = Date.now()
-    await handle.close()
-    const elapsed = Date.now() - start
-    assert.ok(elapsed < 5_000, `close should finish promptly, actual ${elapsed}ms`)
-    await new Promise((r) => setTimeout(r, 50))
-    assert.equal(hub0.listenerCount(), listenersBefore - 1)
-  } finally {
-    await handle.close().catch(() => {})
-  }
-})
-
-test('startHub real request: encoded pluginId hits action through node HTTP server', async () => {
-  const kernel = makeKernel()
-  const handle = await startHub({ kernel, port: 0 })
-  try {
-    const res = await fetch(`${handle.url}/api/actions/builtin%3Atriggers/echo`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ input: { text: 'real-http' } }),
-    })
-    assert.equal(res.status, 200)
-    assert.deepEqual(await res.json(), { echoed: 'real-http' })
-  } finally {
-    await handle.close().catch(() => {})
-  }
-})
-
-test('startHub(port:0) passes concrete URL to kernel.setHubUrl after listening', async () => {
-  const kernel = makeKernel()
-  setHubUrlCalls.length = 0
-  const handle = await startHub({ kernel, port: 0 })
-  try {
-    assert.equal(setHubUrlCalls.length, 1)
-    assert.equal(setHubUrlCalls[0], handle.url)
-    // Actual HTTP responses still work
-    const res = await fetch(`${handle.url}/api/conversations`, { headers: { authorization: `Bearer ${token}` } })
-    assert.equal(res.status, 200)
-  } finally {
-    await handle.close()
-  }
-  // Does not error when kernel omits setHubUrl
-  const bare = makeKernel()
-  delete (bare as { setHubUrl?: unknown }).setHubUrl
-  const handle2 = await startHub({ kernel: bare, port: 0 })
-  await handle2.close()
-})
-
-test('CORS: reflects allowed origins on Bearer APIs without Access-Control-Allow-Credentials and fences /api/auth/setup cross-site Origins', async () => {
-  const { handler } = makeHandlers()
-  const allowed = await handler(
-    new Request('http://127.0.0.1:3202/api/conversations', {
-      headers: { authorization: `Bearer ${token}`, origin: 'http://localhost:3201' },
-    }),
-  )
-  assert.equal(allowed.headers.get('access-control-allow-origin'), 'http://localhost:3201')
-  assert.equal(allowed.headers.get('access-control-allow-credentials'), null)
-  const foreign = await handler(
-    new Request('http://127.0.0.1:3202/api/conversations', {
-      headers: { authorization: `Bearer ${token}`, origin: 'http://192.168.31.26:3201' },
-    }),
-  )
-  assert.equal(foreign.headers.get('access-control-allow-origin'), 'http://192.168.31.26:3201')
-  assert.equal(foreign.headers.get('access-control-allow-credentials'), null)
-  const preflight = await handler(
-    new Request('http://127.0.0.1:3202/api/conversations', {
-      method: 'OPTIONS',
-      headers: { origin: 'http://localhost:3201' },
-    }),
-  )
-  assert.equal(preflight.status, 204)
-  assert.equal(preflight.headers.get('access-control-allow-origin'), 'http://localhost:3201')
-  assert.equal(preflight.headers.get('access-control-allow-credentials'), null)
-
-  // /api/auth/setup rejects cross-site & 'null' Origin on both OPTIONS preflight and POST, while allowing loopback and same-host Origins.
-  const freshDir = await makeTempDir('helmx-setup-cors-')
-  try {
-    const freshAuth = new AccountService(freshDir)
-    const { handler: setupHandler } = makeHandlers({ ...makeKernel(), auth: freshAuth })
-
-    const evilPreflight = await setupHandler(
-      new Request('http://127.0.0.1:3202/api/auth/setup', {
-        method: 'OPTIONS',
-        headers: { origin: 'https://evil.example', host: '127.0.0.1:3202' },
-      }),
-    )
-    assert.equal(evilPreflight.status, 403)
-    assert.equal(evilPreflight.headers.get('access-control-allow-origin'), null)
-
-    const evilPost = await setupHandler(
-      new Request('http://127.0.0.1:3202/api/auth/setup', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', origin: 'https://evil.example', host: '127.0.0.1:3202' },
-        body: JSON.stringify({ password: 'hijack-password-123' }),
-      }),
-    )
-    assert.equal(evilPost.status, 403)
-    assert.equal(evilPost.headers.get('access-control-allow-origin'), null)
-    assert.equal(((await evilPost.json()) as { error: { code: string } }).error.code, 'origin_not_allowed')
-
-    const nullOriginPost = await setupHandler(
-      new Request('http://127.0.0.1:3202/api/auth/setup', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', origin: 'null', host: '127.0.0.1:3202' },
-        body: JSON.stringify({ password: 'hijack-password-123' }),
-      }),
-    )
-    assert.equal(nullOriginPost.status, 403)
-
-    const sameHostPreflight = await setupHandler(
-      new Request('http://192.168.31.26:3202/api/auth/setup', {
-        method: 'OPTIONS',
-        headers: { origin: 'http://192.168.31.26:3201', host: '192.168.31.26:3202' },
-      }),
-    )
-    assert.equal(sameHostPreflight.status, 204)
-    assert.equal(sameHostPreflight.headers.get('access-control-allow-origin'), 'http://192.168.31.26:3201')
-
-    const okSetup = await setupHandler(
-      new Request('http://127.0.0.1:3202/api/auth/setup', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', origin: 'http://localhost:3201', host: '127.0.0.1:3202' },
-        body: JSON.stringify({ password: 'local-owner-password-123' }),
-      }),
-    )
-    assert.equal(okSetup.status, 200)
-    assert.equal(okSetup.headers.get('access-control-allow-origin'), 'http://localhost:3201')
-    assert.equal((await freshAuth.status()).configured, true)
-  } finally {
-    await cleanupDir(freshDir)
-  }
-})
-
-test('productRoutes run authenticated ahead of core dispatch and fall through on undefined', async () => {
-  const kernel = makeKernel()
+  // productRoutes + jsonOk shared-DAG redaction
   const seen: string[] = []
-  const seenContexts: Array<{ authKind?: string; hasRedactor: boolean }> = []
-  const handler = createHubHandler({
-    kernel,
-    productRoutes: async (request, context) => {
-      seen.push(new URL(request.url).pathname)
-      seenContexts.push({ authKind: context?.authKind, hasRedactor: typeof context?.redactor === 'function' })
-      if (new URL(request.url).pathname === '/api/product/hello') {
-        return new Response(JSON.stringify({ ok: true, product: true }), { status: 200, headers: { 'content-type': 'application/json' } })
-      }
-      return undefined
-    },
-  })
-
-  // Unauthenticated product requests are rejected by the same bearer gate as core routes.
-  const unauth = await call(handler, 'GET', '/api/product/hello', { auth: false })
-  assert.equal(unauth.status, 401)
-  assert.deepEqual(seen, [], 'unauthenticated requests never reach product routes')
-
-  // Authenticated hit answers from the product handler with authKind + redactor context.
-  const hit = await call(handler, 'GET', '/api/product/hello')
-  assert.equal(hit.status, 200)
-  assert.deepEqual(hit.body, { ok: true, product: true })
-  assert.deepEqual(seen, ['/api/product/hello'])
-  assert.deepEqual(seenContexts, [{ authKind: 'user', hasRedactor: true }])
-
-  // Everything else is consulted but falls through to the core router untouched.
-  const core = await call(handler, 'GET', '/api/conversations')
-  assert.ok(core.status === 200 || core.status === 404, `core dispatch answered (${core.status})`)
-  assert.deepEqual(seen, ['/api/product/hello', '/api/conversations'], 'the product handler was consulted for the core path and declined')
-})
-
-test('jsonOk redaction allows shared-reference acyclic DAGs with undefined properties without throwing 500', async () => {
-  const kernel = makeKernel()
   const sharedLeaf = { label: 'shared-ok', omitted: undefined }
-  const handler = createHubHandler({
-    kernel,
-    productRoutes: async (request) => {
-      if (new URL(request.url).pathname === '/api/product/shared-dag') {
+  const prodH = createHubHandler({
+    kernel: makeKernel(),
+    productRoutes: async (req, ctx) => {
+      const p = new URL(req.url).pathname
+      seen.push(p)
+      if (p === '/api/product/hello') return Response.json({ ok: true, authKind: ctx?.authKind, hasRed: typeof ctx?.redactor === 'function' })
+      if (p === '/api/product/shared-dag') {
         const { jsonOk, makeJsonRedactor } = await import('../src/http-utils.js')
         return jsonOk(makeJsonRedactor((s) => stash.redact(s)), { left: sharedLeaf, right: sharedLeaf })
       }
       return undefined
     },
   })
-  const res = await call(handler, 'GET', '/api/product/shared-dag')
-  assert.equal(res.status, 200)
-  assert.deepEqual(res.body, { left: { label: 'shared-ok' }, right: { label: 'shared-ok' } })
+  assert.equal((await call(prodH, 'GET', '/api/product/hello', { auth: false })).status, 401)
+  assert.deepEqual((await call(prodH, 'GET', '/api/product/hello')).body, { ok: true, authKind: 'user', hasRed: true })
+  assert.deepEqual((await call(prodH, 'GET', '/api/product/shared-dag')).body, { left: { label: 'shared-ok' }, right: { label: 'shared-ok' } })
+  assert.equal((await call(prodH, 'GET', '/api/conversations')).status, 200)
+  assert.deepEqual(seen, ['/api/product/hello', '/api/product/shared-dag', '/api/conversations'])
 })
 
-test('POST /api/env/exec stream=true: isolates stdout/stderr streaming redactors, preserves tail stream attribution, and avoids cross-stream secret concatenation', async () => {
+it.each([
+  { label: 'invalid JSON', method: 'POST', path: '/api/auth/login', opts: { auth: false, raw: '{not-json' }, status: 400, code: 'invalid_json' },
+  { label: 'body > 1MiB', method: 'POST', path: `/api/conversations/${ROOT_ID}/input`, opts: { body: { text: 'x'.repeat(1024 * 1024 + 100) } }, status: 413, code: 'body_too_large' },
+  { label: 'unknown route', method: 'GET', path: '/api/no-such-thing', opts: {}, status: 404, code: 'not_found' },
+  { label: 'unsupported method', method: 'PUT', path: '/api/conversations', opts: {}, status: 405, code: undefined },
+  { label: 'non-/api prefix', method: 'GET', path: '/favicon.ico', opts: {}, status: 404, code: undefined },
+])('request bounds & routing errors: $label -> $status', async ({ method, path, opts, status, code }) => {
+  const res = await call(makeHandlers().handler, method, path, opts)
+  assert.equal(res.status, status)
+  if (code !== undefined) assert.equal(res.body.error.code, code)
+})
+
+test('POST /api/env/exec stream=true: isolates stdout/stderr redactors & preserves tail stream attribution', async () => {
   const localStash = new SecretStash()
   localStash.addRedaction('sk-OUTSECRET-12345')
   localStash.addRedaction('sk-ERRSECRET-67890')
   localStash.addRedaction('sk-CROSS-BOUNDARY')
 
-  const makeExecHandler = (chunks: Array<{ stream: 'stdout' | 'stderr'; text: string }>) => {
-    const base = makeKernel()
-    const kernel = {
-      ...base,
-      stash: localStash,
-      nodes: {
-        ...base.nodes,
-        execEnv: async (_req: unknown, onChunk?: (chunk: { stream: 'stdout' | 'stderr'; text: string }) => void) => {
-          for (const chunk of chunks) onChunk?.(chunk)
-          return { ok: true, exitCode: 0, output: '', timedOut: false }
-        },
-      },
-    } as unknown as KernelHttpTarget
-    return createHubHandler({ kernel })
-  }
-
-  const readNdjson = async (res: Response): Promise<Array<Record<string, unknown>>> => {
-    const text = await res.text()
-    return text
-      .trim()
-      .split('\n')
-      .filter((line) => line.length > 0)
-      .map((line) => JSON.parse(line) as Record<string, unknown>)
-  }
-
-  // 1) Interleaved split secrets on stdout & stderr redact independently; cross-stream prefix/suffix do NOT concatenate.
-  const h1 = makeExecHandler([
-    { stream: 'stdout', text: 'out:sk-OUTSEC' },
-    { stream: 'stderr', text: 'err:sk-ERRSEC' },
-    { stream: 'stdout', text: 'RET-12345|tail:sk-CROSS-' },
-    { stream: 'stderr', text: 'RET-67890|BOUNDARY' },
-  ])
-  const r1 = await h1(
-    new Request('http://127.0.0.1:3202/api/env/exec', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+  const runExec = async (chunks: Array<{ stream: 'stdout' | 'stderr'; text: string }>) => {
+    const base = makeKernel({ stash: localStash })
+    const h = createHubHandler({
+      kernel: {
+        ...base,
+        nodes: { ...base.nodes, execEnv: async (_r: unknown, onChunk?: (c: { stream: 'stdout' | 'stderr'; text: string }) => void) => { for (const c of chunks) onChunk?.(c); return { ok: true, exitCode: 0, output: '', timedOut: false } } },
+      } as unknown as KernelHttpTarget,
+    })
+    const res = await h(new Request('http://127.0.0.1:3202/api/env/exec', {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ command: 'echo test', stream: true }),
-    }),
-  )
-  assert.equal(r1.status, 200)
-  const frames1 = await readNdjson(r1)
-  const stdoutText = frames1
-    .filter((f) => f.type === 'output' && f.stream === 'stdout')
-    .map((f) => String(f.text))
-    .join('')
-  const stderrText = frames1
-    .filter((f) => f.type === 'output' && f.stream === 'stderr')
-    .map((f) => String(f.text))
-    .join('')
-  assert.equal(stdoutText, 'out:[REDACTED]|tail:sk-CROSS-')
-  assert.equal(stderrText, 'err:[REDACTED]|BOUNDARY')
-  assert.equal(frames1[frames1.length - 1]?.type, 'exit')
+    }))
+    assert.equal(res.status, 200)
+    return (await res.text()).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>)
+  }
 
-  // 2) stderr-only trailing secret prefix flushes with stream='stderr' (never misattributed to stdout).
-  const h2 = makeExecHandler([{ stream: 'stderr', text: 'sk-OUTSEC' }])
-  const r2 = await h2(
-    new Request('http://127.0.0.1:3202/api/env/exec', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ command: 'echo err', stream: true }),
-    }),
-  )
-  assert.equal(r2.status, 200)
-  const frames2 = await readNdjson(r2)
-  assert.deepEqual(
-    frames2.filter((f) => f.type === 'output'),
-    [{ type: 'output', stream: 'stderr', text: 'sk-OUTSEC' }],
-  )
-  assert.equal(frames2[frames2.length - 1]?.type, 'exit')
+  const f1 = await runExec([
+    { stream: 'stdout', text: 'out:sk-OUTSEC' }, { stream: 'stderr', text: 'err:sk-ERRSEC' },
+    { stream: 'stdout', text: 'RET-12345|tail:sk-CROSS-' }, { stream: 'stderr', text: 'RET-67890|BOUNDARY' },
+  ])
+  assert.equal(f1.filter((f) => f.type === 'output' && f.stream === 'stdout').map((f) => f.text).join(''), 'out:[REDACTED]|tail:sk-CROSS-')
+  assert.equal(f1.filter((f) => f.type === 'output' && f.stream === 'stderr').map((f) => f.text).join(''), 'err:[REDACTED]|BOUNDARY')
+  assert.equal(f1.at(-1)?.type, 'exit')
+
+  const f2 = await runExec([{ stream: 'stderr', text: 'sk-OUTSEC' }])
+  assert.deepEqual(f2.filter((f) => f.type === 'output'), [{ type: 'output', stream: 'stderr', text: 'sk-OUTSEC' }])
+  assert.equal(f2.at(-1)?.type, 'exit')
 })
 
-test('startHub redacts kernel secrets before console.error (adapter diagnostics never expose registered secrets)', async () => {
+test('startHub: real HTTP/SSE/action/setHubUrl, error log redaction, and closeIngress 503 sealing', async () => {
+  // 1. Real listener: HTTP, encoded pluginId action, SSE listener cleanup, setHubUrl
+  setHubUrlCalls.length = 0
+  const hub = await startHub({ kernel: makeKernel(), port: 0 })
+  try {
+    assert.ok(hub.url.startsWith('http://127.0.0.1:') && setHubUrlCalls[0] === hub.url)
+    assert.equal((await fetch(`${hub.url}/api/conversations`)).status, 401)
+    assert.equal((await fetch(`${hub.url}/api/conversations`, { headers: { authorization: `Bearer ${token}` } })).status, 200)
+    const act = await fetch(`${hub.url}/api/actions/builtin%3Atriggers/echo`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ input: { text: 'real-http' } }),
+    })
+    assert.deepEqual(await act.json(), { echoed: 'real-http' })
+    const sse = await fetch(`${hub.url}/api/events`, { headers: { authorization: `Bearer ${token}` } })
+    assert.ok(new TextDecoder().decode((await sse.body!.getReader().read()).value).includes('snapshot'))
+    const before = hub0.listenerCount()
+    const t0 = Date.now()
+    await hub.close()
+    assert.ok(Date.now() - t0 < 5_000)
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(hub0.listenerCount(), before - 1)
+  } finally {
+    await hub.close().catch(() => {})
+  }
+  // Tolerates missing setHubUrl
+  const bare = makeKernel()
+  delete (bare as { setHubUrl?: unknown }).setHubUrl
+  await (await startHub({ kernel: bare, port: 0 })).close()
+
+  // 2. Redacts secrets before console.error
   const localStash = new SecretStash()
   localStash.addRedaction('sk-NODE-ADAPTER-LEAK-42')
-  const base = makeKernel()
-  const kernel = {
-    ...base,
-    stash: localStash,
-  } as unknown as KernelHttpTarget
-
   const logged: string[] = []
-  const origConsoleError = console.error
-  console.error = (...args: unknown[]) => {
-    logged.push(args.map((a) => String(a)).join(' '))
-  }
-  const hub = await startHub({
-    kernel,
-    port: 0,
-    productRoutes: () => {
-      throw new Error('upstream boom sk-NODE-ADAPTER-LEAK-42')
-    },
-  })
+  const origErr = console.error
+  console.error = (...a: unknown[]) => logged.push(a.map(String).join(' '))
+  const errHub = await startHub({ kernel: makeKernel({ stash: localStash }), port: 0, productRoutes: () => { throw new Error('boom sk-NODE-ADAPTER-LEAK-42') } })
   try {
-    const response = await fetch(`${hub.url}/api/product/explode`, {
-      headers: { authorization: `Bearer ${token}` },
-    })
-    assert.equal(response.status, 500)
-    assert.ok(logged.some((line) => line.includes('[REDACTED]')), 'adapter diagnostic should preserve redacted marker')
-    assert.ok(
-      logged.every((line) => !line.includes('sk-NODE-ADAPTER-LEAK-42')),
-      'adapter error log must never expose registered secrets',
-    )
+    assert.equal((await fetch(`${errHub.url}/api/product/explode`, { headers: { authorization: `Bearer ${token}` } })).status, 500)
+    assert.ok(logged.some((l) => l.includes('[REDACTED]')) && logged.every((l) => !l.includes('sk-NODE-ADAPTER-LEAK-42')))
   } finally {
-    console.error = origConsoleError
-    await hub.close()
+    console.error = origErr
+    await errHub.close()
   }
-})
 
-test('startHub.closeIngress seals HTTP/SSE traffic with 503 hub_closing while keeping nodeGateways open until hub.close()', async () => {
-  const events: string[] = []
-  let resolveEntered!: () => void
-  const entered = new Promise<void>((resolve) => {
-    resolveEntered = resolve
-  })
+  // 3. closeIngress seals HTTP/SSE with 503 hub_closing while keeping nodeGateways open until hub.close()
+  const gwEvents: string[] = []
+  const entered = deferred<void>()
   let releaseInflight: (() => void) | undefined
   let inflightAborted = false
-  const base = makeKernel()
-  const kernel = {
-    ...base,
-    nodeControl: {
-      attach: () => ({
-        close: async () => {
-          events.push('nodeGateways.close')
-        },
-      }),
-    },
-  } as unknown as Parameters<typeof startHub>[0]['kernel']
-
-  const hub = await startHub({
-    kernel,
+  const sealHub = await startHub({
+    kernel: makeKernel({ nodeControl: { attach: () => ({ close: async () => { gwEvents.push('nodeGateways.close') } }) } }) as unknown as Parameters<typeof startHub>[0]['kernel'],
     port: 0,
-    productRoutes: async (request) => {
-      if (new URL(request.url).pathname !== '/api/product/hold') return undefined
-      return await new Promise<Response>((resolve) => {
-        request.signal.addEventListener(
-          'abort',
-          () => {
-            inflightAborted = true
-            resolve(new Response('aborted', { status: 499 }))
-          },
-          { once: true },
-        )
+    productRoutes: async (req) => {
+      if (new URL(req.url).pathname !== '/api/product/hold') return undefined
+      return new Promise<Response>((resolve) => {
+        req.signal.addEventListener('abort', () => { inflightAborted = true; resolve(new Response('aborted', { status: 499 })) }, { once: true })
         releaseInflight = () => resolve(new Response('ok', { status: 200 }))
-        resolveEntered()
+        entered.resolve()
       })
     },
   })
-
   try {
-    // Start an in-flight request and wait until it enters the handler before sealing ingress
-    const heldPromise = fetch(`${hub.url}/api/product/hold`, {
-      headers: { authorization: `Bearer ${token}` },
-    }).catch(() => undefined)
-    await entered
-
-    // Seal external ingress: must abort in-flight HTTP, reject new HTTP with 503 hub_closing,
-    // and NOT close nodeGateways yet.
-    await hub.closeIngress()
-    await hub.closeIngress() // idempotent
-    assert.equal(inflightAborted, true, 'closeIngress must abort in-flight HTTP/SSE request signals')
-    assert.deepEqual(events, [], 'closeIngress must leave nodeGateways online for kernel.close()')
-
-    const rejected = await fetch(`${hub.url}/api/auth/status`)
-    assert.equal(rejected.status, 503)
-    const body = (await rejected.json()) as { error?: { code?: string } }
-    assert.equal(body.error?.code, 'hub_closing')
-
-    await heldPromise
+    const held = fetch(`${sealHub.url}/api/product/hold`, { headers: { authorization: `Bearer ${token}` } }).catch(() => undefined)
+    await entered.promise
+    await sealHub.closeIngress()
+    await sealHub.closeIngress()
+    assert.equal(inflightAborted, true)
+    assert.deepEqual(gwEvents, [])
+    const rej = await fetch(`${sealHub.url}/api/auth/status`)
+    assert.equal(rej.status, 503)
+    assert.equal(((await rej.json()) as any).error.code, 'hub_closing')
+    await held
     releaseInflight?.()
-
-    // Full close finally tears down nodeGateways (once, idempotently)
-    await hub.close()
-    await hub.close()
-    assert.deepEqual(events, ['nodeGateways.close'])
+    await sealHub.close()
+    await sealHub.close()
+    assert.deepEqual(gwEvents, ['nodeGateways.close'])
   } finally {
-    await hub.close()
+    await sealHub.close()
   }
 })

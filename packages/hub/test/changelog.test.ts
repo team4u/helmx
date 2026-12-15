@@ -1,152 +1,80 @@
 /**
- * Installed-version changelog coverage: strict section parsing, `from` slicing (matched,
- * unmatched-older boundary, newest-first order), the `/api/hub-update/changelog` route contract
- * (absent payload, invalid from, full and sliced responses, status surface fields), and the
- * last-run version tracking behind the Web upgrade notice (first boot, same version, upgrade,
- * corrupt record).
+ * Installed-version changelog parsing, slicing, `/api/hub-update/changelog` route contract, and run-version tracking.
  */
-import assert from 'node:assert/strict';
-import { test } from 'vitest';
-import { join } from 'node:path';
-import { writeFile, mkdir } from 'node:fs/promises';
-import { useTempDir } from '@helmx/test-kit/node';
-import { loadHubChangelog, parseChangelog, sliceChangelog } from '../src/changelog.js';
-import { readLastRunVersion, recordRunVersion } from '../src/run-version.js';
-import { createHubUpdateRoutes } from '../src/updater-routes.js';
-import { emptyCounts, makeApply } from './helpers/hub-test-env.js';
+import { useTempDir } from '@helmx/test-kit/node'
+import assert from 'node:assert/strict'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { test } from 'vitest'
+import { loadHubChangelog, parseChangelog, sliceChangelog } from '../src/changelog.js'
+import { readLastRunVersion, recordRunVersion } from '../src/run-version.js'
+import { createHubUpdateRoutes } from '../src/updater-routes.js'
+import { emptyCounts } from './helpers/hub-test-env.js'
 
-const SAMPLE = `# Changelog
+const SAMPLE = `# Changelog\n\n## v0.2.0 (2026-11-22)\n\n- feat(web): changelog 界面\n- fix(hub): 通道停止\n\n## v0.1.2 (2026-11-21)\n\n- feat(hub): 静默备包\n\n## v0.1.1 (2026-11-19)\n\n- ci(release): Trusted Publishing\n`
 
-## v0.2.0 (2026-11-22)
+const makeRoutes = (opts?: { changelog?: Parameters<typeof createHubUpdateRoutes>[0]['changelog']; upgradeFrom?: string | null }) =>
+  createHubUpdateRoutes({
+    updater: null, kernel: { activitySnapshot: emptyCounts, dataDir: '/tmp/unused' }, root: null,
+    changelog: opts?.changelog ?? { available: true, sourcePath: '/tmp/x', sections: parseChangelog(SAMPLE), version: '0.2.0' },
+    upgrade: { upgradedFrom: opts?.upgradeFrom ?? null },
+  })
 
-- feat(web): changelog 界面
-- fix(hub): 通道停止
+test('parseChangelog, sliceChangelog, and loadHubChangelog', async (t) => {
+  const sections = parseChangelog(SAMPLE)
+  assert.deepEqual(sections.map((s) => s.version), ['0.2.0', '0.1.2', '0.1.1'])
+  assert.equal(sections[0]!.date, '2026-11-22')
+  assert.match(sections[0]!.markdown, /changelog 界面/)
+  assert.equal(sections[2]!.markdown, '- ci(release): Trusted Publishing')
+  assert.equal(parseChangelog('# Changelog\n\nnothing here\n').length, 0)
 
-## v0.1.2 (2026-11-21)
+  const matched = sliceChangelog(sections, '0.1.1')
+  assert.deepEqual([matched.sections.map((s) => s.version), matched.fromMatched], [['0.2.0', '0.1.2'], true])
+  assert.deepEqual(sliceChangelog(sections, '0.1.2').sections.map((s) => s.version), ['0.2.0'])
+  const older = sliceChangelog(sections, '0.1.0')
+  assert.deepEqual([older.sections.map((s) => s.version), older.fromMatched], [['0.2.0', '0.1.2', '0.1.1'], false])
+  const full = sliceChangelog(sections)
+  assert.deepEqual([full.sections.length, full.fromMatched], [3, true])
 
-- feat(hub): 静默备包
+  const root = useTempDir(t, 'helmx-changelog-load-')
+  const file = join(root, 'CHANGELOG.md')
+  await writeFile(file, SAMPLE, 'utf8')
+  const loaded = await loadHubChangelog({ HELMX_HUB_CHANGELOG: file }, '/nowhere')
+  assert.deepEqual([loaded.available, loaded.sections.length, loaded.sourcePath], [true, 3, file])
+  for (const val of ['false', '', join(root, 'missing.md')]) assert.equal((await loadHubChangelog({ HELMX_HUB_CHANGELOG: val }, '/nowhere')).available, false)
+  const bad = join(root, 'bad.md')
+  await writeFile(bad, '# Changelog\n\nno sections\n', 'utf8')
+  assert.equal((await loadHubChangelog({ HELMX_HUB_CHANGELOG: bad }, '/nowhere')).available, false)
+})
 
-## v0.1.1 (2026-11-19)
+test('changelog route, status upgrade fields, and recordRunVersion', async (t) => {
+  const routes = makeRoutes()
+  const full = await routes(new Request('http://x/api/hub-update/changelog'))
+  const fullBody = (await full!.json()) as { available: boolean; version: string; sections: { version: string }[] }
+  assert.deepEqual([full?.status, fullBody.available, fullBody.version, fullBody.sections.length], [200, true, '0.2.0', 3])
 
-- ci(release): Trusted Publishing
-`;
+  const sliced = (await (await routes(new Request('http://x/api/hub-update/changelog?from=0.1.1')))!.json()) as { from: string; fromMatched: boolean; sections: { version: string }[] }
+  assert.deepEqual([sliced.from, sliced.fromMatched, sliced.sections.map((s) => s.version)], ['0.1.1', true, ['0.2.0', '0.1.2']])
 
-test('parseChangelog extracts sections newest-first with strict headings', () => {
-  const sections = parseChangelog(SAMPLE);
-  assert.deepEqual(
-    sections.map((section) => section.version),
-    ['0.2.0', '0.1.2', '0.1.1'],
-  );
-  assert.equal(sections[0]!.date, '2026-11-22');
-  assert.match(sections[0]!.markdown, /changelog 界面/);
-  assert.equal(sections[2]!.markdown, '- ci(release): Trusted Publishing');
-  assert.equal(parseChangelog('# Changelog\n\nnothing here\n').length, 0, 'unparsable file yields zero sections');
-});
+  const invalid = await routes(new Request('http://x/api/hub-update/changelog?from=v1.0.0'))
+  assert.deepEqual([invalid?.status, ((await invalid!.json()) as { error: { code: string } }).error.code], [400, 'invalid_from'])
 
-test('sliceChangelog keeps versions strictly newer than from, flagging unmatched origins', () => {
-  const sections = parseChangelog(SAMPLE);
-  const matched = sliceChangelog(sections, '0.1.1');
-  assert.deepEqual(matched.sections.map((s) => s.version), ['0.2.0', '0.1.2']);
-  assert.equal(matched.fromMatched, true);
+  const absent = await (makeRoutes({ changelog: { available: false, sourcePath: null, sections: [], version: '0.2.0' } }))(new Request('http://x/api/hub-update/changelog'))
+  const abBody = (await absent!.json()) as { available: boolean; version: string }
+  assert.deepEqual([abBody.available, abBody.version], [false, '0.2.0'])
+  assert.equal((await routes(new Request('http://x/api/hub-update/changelog', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })))?.status, 405)
+  assert.equal(await routes(new Request('http://x/api/other')), undefined)
 
-  const boundary = sliceChangelog(sections, '0.1.2');
-  assert.deepEqual(boundary.sections.map((s) => s.version), ['0.2.0']);
+  const stBody = (await (await makeRoutes({ upgradeFrom: '0.1.1' })(new Request('http://x/api/hub-update/status')))!.json()) as { upgradedFrom: string | null; changelogAvailable: boolean; currentVersion: string | null }
+  assert.deepEqual([stBody.upgradedFrom, stBody.changelogAvailable, stBody.currentVersion], ['0.1.1', true, '0.2.0'])
 
-  const older = sliceChangelog(sections, '0.1.0');
-  assert.deepEqual(older.sections.map((s) => s.version), ['0.2.0', '0.1.2', '0.1.1']);
-  assert.equal(older.fromMatched, false, 'origin predating the changelog is flagged, not guessed');
-
-  const full = sliceChangelog(sections);
-  assert.equal(full.sections.length, 3);
-  assert.equal(full.fromMatched, true);
-});
-
-test('loadHubChangelog: env path, disable values, and honest unavailable states', async (t) => {
-  const root = useTempDir(t, 'helmx-changelog-load-');
-  const file = join(root, 'CHANGELOG.md');
-  await writeFile(file, SAMPLE, 'utf8');
-  const loaded = await loadHubChangelog({ HELMX_HUB_CHANGELOG: file }, '/nowhere');
-  assert.equal(loaded.available, true);
-  assert.equal(loaded.sections.length, 3);
-  assert.equal(loaded.sourcePath, file);
-
-  assert.equal((await loadHubChangelog({ HELMX_HUB_CHANGELOG: 'false' }, '/nowhere')).available, false);
-  assert.equal((await loadHubChangelog({ HELMX_HUB_CHANGELOG: '' }, '/nowhere')).available, false);
-  assert.equal((await loadHubChangelog({ HELMX_HUB_CHANGELOG: join(root, 'missing.md') }, '/nowhere')).available, false);
-
-  const unparsable = join(root, 'bad.md');
-  await writeFile(unparsable, '# Changelog\n\nno sections\n', 'utf8');
-  assert.equal((await loadHubChangelog({ HELMX_HUB_CHANGELOG: unparsable }, '/nowhere')).available, false);
-});
-
-function makeRoutes(options?: { changelog?: Parameters<typeof createHubUpdateRoutes>[0]['changelog']; upgradeFrom?: string | null }) {
-  return createHubUpdateRoutes({
-    updater: null,
-    kernel: { activitySnapshot: emptyCounts, dataDir: '/tmp/unused' },
-    root: null,
-    changelog: options?.changelog ?? { available: true, sourcePath: '/tmp/x', sections: parseChangelog(SAMPLE), version: '0.2.0' },
-    upgrade: { upgradedFrom: options?.upgradeFrom ?? null },
-  });
-}
-
-test('changelog route: full, sliced, invalid-from, and absent shapes', async () => {
-  const routes = makeRoutes();
-  const full = await routes(new Request('http://x/api/hub-update/changelog'));
-  assert.ok(full !== undefined && full.status === 200);
-  const fullBody = (await full.json()) as { available: boolean; version: string; sections: { version: string }[] };
-  assert.equal(fullBody.available, true);
-  assert.equal(fullBody.version, '0.2.0');
-  assert.equal(fullBody.sections.length, 3);
-
-  const sliced = await routes(new Request('http://x/api/hub-update/changelog?from=0.1.1'));
-  assert.ok(sliced !== undefined);
-  const slicedBody = (await sliced.json()) as { from: string; fromMatched: boolean; sections: { version: string }[] };
-  assert.equal(slicedBody.from, '0.1.1');
-  assert.equal(slicedBody.fromMatched, true);
-  assert.deepEqual(slicedBody.sections.map((s) => s.version), ['0.2.0', '0.1.2']);
-
-  const invalid = await routes(new Request('http://x/api/hub-update/changelog?from=v1.0.0'));
-  assert.ok(invalid !== undefined && invalid.status === 400);
-  assert.equal(((await invalid.json()) as { error: { code: string } }).error.code, 'invalid_from');
-
-  const absent = makeRoutes({ changelog: { available: false, sourcePath: null, sections: [], version: '0.2.0' } });
-  const absentResponse = await absent(new Request('http://x/api/hub-update/changelog'));
-  assert.ok(absentResponse !== undefined);
-  const absentBody = (await absentResponse.json()) as { available: boolean; version: string };
-  assert.equal(absentBody.available, false);
-  assert.equal(absentBody.version, '0.2.0');
-
-  const wrongMethod = await routes(new Request('http://x/api/hub-update/changelog', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }));
-  assert.ok(wrongMethod !== undefined && wrongMethod.status === 405);
-  const untouched = await routes(new Request('http://x/api/other'));
-  assert.equal(untouched, undefined, 'other paths fall through');
-});
-
-test('status surface carries upgradedFrom and changelogAvailable for the Web notice', async () => {
-  const upgraded = makeRoutes({ upgradeFrom: '0.1.1' });
-  const status = await upgraded(new Request('http://x/api/hub-update/status'));
-  assert.ok(status !== undefined);
-  const body = (await status.json()) as { upgradedFrom: string | null; changelogAvailable: boolean; currentVersion: string | null };
-  assert.equal(body.upgradedFrom, '0.1.1');
-  assert.equal(body.changelogAvailable, true);
-  assert.equal(body.currentVersion, '0.2.0', 'current version falls back to the hub package version when the updater is inactive');
-});
-
-test('recordRunVersion reports upgrades once and rewrites honestly', async (t) => {
-  const root = useTempDir(t, 'helmx-run-version-');
-  const dataDir = join(root, 'data');
-
-  const first = await recordRunVersion(dataDir, '0.1.1');
-  assert.equal(first.upgradedFrom, null, 'first boot has no previous version to claim');
-  const same = await recordRunVersion(dataDir, '0.1.1');
-  assert.equal(same.upgradedFrom, null);
-  const upgraded = await recordRunVersion(dataDir, '0.1.2');
-  assert.equal(upgraded.upgradedFrom, '0.1.1');
-  assert.equal(await readLastRunVersion(dataDir), '0.1.2');
-
-  await mkdir(dataDir, { recursive: true });
-  await writeFile(join(dataDir, 'hub-version.json'), '{corrupt', 'utf8');
-  assert.equal(await readLastRunVersion(dataDir), null, 'corrupt record proves nothing');
-  const afterCorrupt = await recordRunVersion(dataDir, '0.1.3');
-  assert.equal(afterCorrupt.upgradedFrom, null, 'corrupt previous record claims no upgrade, just rewrites');
-});
+  const dataDir = join(useTempDir(t, 'helmx-run-version-'), 'data')
+  assert.equal((await recordRunVersion(dataDir, '0.1.1')).upgradedFrom, null)
+  assert.equal((await recordRunVersion(dataDir, '0.1.1')).upgradedFrom, null)
+  assert.equal((await recordRunVersion(dataDir, '0.1.2')).upgradedFrom, '0.1.1')
+  assert.equal(await readLastRunVersion(dataDir), '0.1.2')
+  await mkdir(dataDir, { recursive: true })
+  await writeFile(join(dataDir, 'hub-version.json'), '{corrupt', 'utf8')
+  assert.equal(await readLastRunVersion(dataDir), null)
+  assert.equal((await recordRunVersion(dataDir, '0.1.3')).upgradedFrom, null)
+})

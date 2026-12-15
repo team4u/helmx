@@ -1,93 +1,71 @@
-/**
- * Regression tests for redaction and streaming redaction: structured JSON redaction and SecretStash chunk boundaries.
- */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { redactJsonValue } from '@helmx/protocol'
 import { SecretStash } from '../src/services/secret-stash.js'
 
-test('structured redaction covers values and keys with quotes/newlines while preserving existing placeholders', () => {
+test('redactJsonValue handles keys/values/quotes/newlines and rejects cycles, non-JSON, and key collisions', () => {
   const stash = new SecretStash()
-  const secret = ['example"value', 'next line'].join('\n')
+  const secret = 'example"value\nnext line'
   stash.addRedaction(secret)
-  const marker = '[REDACTED]'
-  const result = redactJsonValue({ [secret]: { list: [secret, marker] } }, (text) => stash.redact(text))
-  assert.deepEqual(result, { [marker]: { list: [marker, marker] } })
+  const result = redactJsonValue({ [secret]: { list: [secret, '[REDACTED]'] } }, (t) => stash.redact(t))
+  assert.deepEqual(result, { '[REDACTED]': { list: ['[REDACTED]', '[REDACTED]'] } })
   assert.equal(JSON.stringify(result).includes('example'), false)
-})
 
-test('structured output rejects cycles, non-JSON values, and post-redaction key collisions', () => {
   const cyclic: Record<string, unknown> = {}
   cyclic.self = cyclic
-  for (const value of [cyclic, { value: undefined }, [NaN], new Map(), Array(1)]) {
-    assert.throws(() => redactJsonValue(value, (text) => text))
+  for (const val of [cyclic, { value: undefined }, [NaN], new Map(), Array(1)]) {
+    assert.throws(() => redactJsonValue(val, (t) => t))
   }
   assert.throws(() => redactJsonValue({ first: 1, second: 2 }, () => 'same'), /Redacted output fields collide/)
 })
 
-test('streaming redaction covers secrets across chunks, overlapping prefixes, and former cut boundaries', () => {
+test('SecretStash streaming redaction (chunk boundaries, longest-match prefix, immediate flush) and regex cache invalidation', () => {
   for (const secret of ['ababa', '{{SECRET_mvch3tgr}}', '😀private😀', 'A'.repeat(5_000) + 'Z']) {
     const stash = new SecretStash()
     stash.addRedaction(secret)
     const input = 'padding'.repeat(600) + secret + 'after'.repeat(900)
-    const sizes = [1, 2, 13, 4_096]
-    for (const size of sizes) {
+    for (const size of [1, 2, 13, 4_096]) {
       const stream = stash.createStreamingRedactor()
       let actual = ''
-      for (let offset = 0; offset < input.length; offset += size) actual += stream.push(input.slice(offset, offset + size))
+      for (let off = 0; off < input.length; off += size) actual += stream.push(input.slice(off, off + size))
       actual += stream.flush()
-      assert.equal(actual, stash.redact(input), `secret length ${secret.length}, chunk ${size}`)
+      assert.equal(actual, stash.redact(input))
       assert.equal(actual.includes(secret), false)
     }
   }
-})
 
-test('secrets sharing a prefix preserve longest-match literal redaction semantics', () => {
-  const stash = new SecretStash()
-  stash.addRedaction('abc')
-  stash.addRedaction('abcdef')
-  const stream = stash.createStreamingRedactor()
-  const output = stream.push('abc') + stream.push('def-more') + stream.flush()
-  assert.equal(output, stash.redact('abcdef-more'))
-})
+  // Longest-match prefix & immediate non-buffered flush
+  const s1 = new SecretStash()
+  s1.addRedaction('abc')
+  s1.addRedaction('abcdef')
+  const st1 = s1.createStreamingRedactor()
+  assert.equal(st1.push('abc') + st1.push('def-more') + st1.flush(), s1.redact('abcdef-more'))
 
-test('ordinary streaming output flushes without waiting for fixed 4KiB buffer while redacting managed tokens across chunks', () => {
-  const stash = new SecretStash()
-  stash.addRedaction('managed-credential')
-  const stream = stash.createStreamingRedactor()
-  assert.equal(stream.push('progress\n'), 'progress\n')
-  assert.equal(stream.push('managed-'), '')
-  assert.equal(stream.push('credential'), '[REDACTED]')
-  assert.equal(stream.flush(), '')
-})
+  const s2 = new SecretStash()
+  s2.addRedaction('managed-credential')
+  const st2 = s2.createStreamingRedactor()
+  assert.equal(st2.push('progress\n'), 'progress\n')
+  assert.equal(st2.push('managed-'), '')
+  assert.equal(st2.push('credential'), '[REDACTED]')
+  assert.equal(st2.flush(), '')
 
-test('SecretStash cached regex invalidates cleanly on distinct add, duplicate add, disposer removal, and clear', () => {
-  const stash = new SecretStash()
-  assert.equal(stash.redact('hello world'), 'hello world')
-
-  // Distinct keys + duplicate reference count for first key
-  const d1 = stash.addRedaction('alpha-secret')
-  const d1Dup = stash.addRedaction('alpha-secret')
-  const d2 = stash.addRedaction('beta-secret')
-  assert.equal(stash.redact('alpha-secret and beta-secret'), '[REDACTED] and [REDACTED]')
-
-  // Removing one duplicate ref keeps alpha-secret active
+  // Ref-counted regex cache invalidation
+  const s3 = new SecretStash()
+  assert.equal(s3.redact('hello world'), 'hello world')
+  const d1 = s3.addRedaction('alpha-secret')
+  const d1Dup = s3.addRedaction('alpha-secret')
+  const d2 = s3.addRedaction('beta-secret')
+  assert.equal(s3.redact('alpha-secret and beta-secret'), '[REDACTED] and [REDACTED]')
   d1()
-  assert.equal(stash.redact('alpha-secret and beta-secret'), '[REDACTED] and [REDACTED]')
-
-  // Removing last ref for alpha-secret invalidates regex immediately while preserving beta-secret
+  assert.equal(s3.redact('alpha-secret and beta-secret'), '[REDACTED] and [REDACTED]')
   d1Dup()
-  assert.equal(stash.redact('alpha-secret and beta-secret'), 'alpha-secret and [REDACTED]')
-
-  // Streaming redactor created after key mutation observes the updated compiled pattern
-  const stream = stash.createStreamingRedactor()
-  assert.equal(stream.push('alpha-secret beta-') + stream.push('secret') + stream.flush(), 'alpha-secret [REDACTED]')
-
-  // Removing last remaining key or calling clear() restores pass-through
+  assert.equal(s3.redact('alpha-secret and beta-secret'), 'alpha-secret and [REDACTED]')
+  const st3 = s3.createStreamingRedactor()
+  assert.equal(st3.push('alpha-secret beta-') + st3.push('secret') + st3.flush(), 'alpha-secret [REDACTED]')
   d2()
-  assert.equal(stash.redact('beta-secret'), 'beta-secret')
-  stash.addRedaction('gamma-secret')
-  assert.equal(stash.redact('gamma-secret'), '[REDACTED]')
-  stash.clear()
-  assert.equal(stash.redact('gamma-secret'), 'gamma-secret')
+  assert.equal(s3.redact('beta-secret'), 'beta-secret')
+  s3.addRedaction('gamma-secret')
+  assert.equal(s3.redact('gamma-secret'), '[REDACTED]')
+  s3.clear()
+  assert.equal(s3.redact('gamma-secret'), 'gamma-secret')
 })

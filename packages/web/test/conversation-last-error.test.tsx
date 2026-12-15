@@ -1,13 +1,5 @@
 /**
- * 会话失败诊断展示回归测试。
- *
- * 覆盖：
- * 1. ConversationTimeline SSR：status=error 时渲染 role=alert 内联错误块，
- *    内容包含 ConversationSummary.lastError 的具体原因；
- * 2. lastError 空缺时显示明确通用文案，不编造详情；非 error 状态不渲染；
- * 3. 失败卡为最近一条可编辑 human 输入提供「编辑并重发」快捷操作
- *   （复用 lastEditableHumanInput 的安全锚点解析：无可靠锚点时不提供）；
- * 4. conversationStatusTooltip：error 附带 lastError（侧栏红点 tooltip 同源）。
+ * 会话失败诊断展示与 status tooltip 回归测试。
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
@@ -16,121 +8,75 @@ import { renderToString } from 'react-dom/server'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { conversationStatusTooltip } from '../src/shell/conversation-status-model.js'
+import { makeAssistantEntry, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
-import { makeTestStore } from './helpers/store.js'
 
 const enT = createWebTranslator('en')
-
-// 与 edit-resend SSR 测试一致：为 tsx 的 classic JSX 转换提供 React。
 ;(globalThis as Record<string, unknown>).React = React
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 
-function baseConversation(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
-  return {
-    id: 1, title: '测试会话', profileId: 'assistant', tags: [], cwd: '/tmp',
-    model: 'faux/faux-1', thinkingLevel: 'off', status: 'idle', stateChangeSeq: 1,
-    completionSeq: 0, unread: false, pinned: false, pendingAskCount: 0,
-    createdAt: 1, updatedAt: 1,
-    ...overrides,
-  }
-}
+const conv = (overrides: Partial<ConversationSummary> = {}) =>
+  makeConversation({ id: 1, title: '测试会话', profileId: 'assistant', cwd: '/tmp', model: 'faux/faux-1', thinkingLevel: 'off', ...overrides })
 
 function renderTimelineHtml(conversation: ConversationSummary, entries: ConversationEntry[]): string {
-  const noop = () => {}
-  const asyncNoop = async () => undefined
   const store = makeTestStore({
-conversations: [conversation], conversationDetails: { 1: { ...conversation, entries } },
-    conversationArtifacts: {}, uiContributions: [],
-    authReady: true, authConfigured: true, authenticated: true, authError: null,
-    connectionError: null, loadErrors: {}, sseConnected: true, theme: 'dark', themePreference: 'dark', locale: 'en', quietNotifyEnabled: false,
-    profiles: [], profilesLoaded: true, assetsLoaded: true, models: [], providers: [], credentials: [], skills: [], actions: [],
-    primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: null,
-    workbenchOpen: false, workbenchTab: 'artifacts', activeModal: null, highlightedEntry: null, notices: []
+    conversations: [conversation],
+    conversationDetails: { 1: { ...conversation, entries } },
   })
-  const editTargets: unknown[] = []
-  const html = renderToString(React.createElement(HostStoreProviders, { value: store },
-    React.createElement(ConversationTimeline, {
-      conversation, detailEntries: entries,
-      onRequestEdit: (target) => { editTargets.push(target) },
-    }),
-  ))
-  return html
+  return renderToString(
+    React.createElement(
+      HostStoreProviders,
+      { value: store },
+      React.createElement(ConversationTimeline, { conversation, detailEntries: entries, onRequestEdit: () => {} }),
+    ),
+  )
 }
 
-test('timeline SSR：error 状态渲染 role=alert 错误块并展示具体 lastError', () => {
-  const html = renderTimelineHtml(
-    baseConversation({ status: 'error', lastError: 'model_error: provider 503 quota exceeded' }),
-    [{ id: '1', kind: 'helmx.input', data: { text: '人类提问', origin: 'human' } }],
-  )
-  // role=alert 可访问错误块存在。
-  assert.match(html, /role="alert"/)
-  // 内容包含权威 lastError 的具体原因。
-  assert.match(html, /This turn failed/)
-  assert.match(html, /model_error: provider 503 quota exceeded/)
+test('timeline SSR：error 展示 lastError/缺省兜底文案，非 error 不渲染诊断块', () => {
+  const humanEntry = [makeUserEntry('人类提问', { id: '1' })]
+  const withErr = renderTimelineHtml(conv({ status: 'error', lastError: 'model_error: provider 503 quota exceeded' }), humanEntry)
+  assert.match(withErr, /role="alert"/)
+  assert.match(withErr, /This turn failed/)
+  assert.match(withErr, /model_error: provider 503 quota exceeded/)
+
+  const generic = renderTimelineHtml(conv({ status: 'error' }), humanEntry)
+  assert.match(generic, /role="alert"/)
+  assert.match(generic, /This turn failed/)
+  assert.match(generic, /The model or service request failed/)
+
+  const done = renderTimelineHtml(conv({ status: 'done' }), humanEntry)
+  assert.doesNotMatch(done, /This turn failed/)
+  assert.doesNotMatch(done, /role="alert"/)
 })
 
-test('timeline SSR：lastError 空缺时仅显示明确通用文案，不编造详情', () => {
-  const html = renderTimelineHtml(
-    baseConversation({ status: 'error' }),
-    [{ id: '1', kind: 'helmx.input', data: { text: '人类提问', origin: 'human' } }],
-  )
-  assert.match(html, /role="alert"/)
-  assert.match(html, /This turn failed/)
-  assert.match(html, /The model or service request failed/)
-})
+test('timeline SSR：失败卡提供续跑重试与忽略；仅存在可编辑 human 输入时展示编辑并重发', () => {
+  const withHuman = renderTimelineHtml(conv({ status: 'error', lastError: 'model_error: boom' }), [makeUserEntry('想重发的问题', { id: '5' })])
+  for (const re of [/Retry/, /Continue retrying from the current progress/, /Edit and resend the latest message/, /Ignore/]) {
+    assert.match(withHuman, re)
+  }
 
-test('timeline SSR：非 error 状态不渲染失败诊断块', () => {
-  const html = renderTimelineHtml(
-    baseConversation({ status: 'done' }),
-    [{ id: '1', kind: 'helmx.input', data: { text: '人类提问', origin: 'human' } }],
-  )
-  assert.doesNotMatch(html, /This turn failed/)
-  assert.doesNotMatch(html, /role="alert"/)
-})
-
-test('timeline SSR：失败卡始终提供基于当前进度续跑的重试与忽略操作；仅存在可编辑 human 输入时展示编辑并重发', () => {
-  // 有可靠 human 输入锚点：同时提供一键继续重试、编辑并重发与忽略快捷操作。
-  const withHuman = renderTimelineHtml(
-    baseConversation({ status: 'error', lastError: 'model_error: boom' }),
-    [{ id: '5', kind: 'helmx.input', data: { text: '想重发的问题', origin: 'human' } }],
-  )
-  assert.match(withHuman, /Retry/)
-  assert.match(withHuman, /Continue retrying from the current progress/)
-  assert.match(withHuman, /Edit and resend the latest message/)
-  assert.match(withHuman, /Ignore/)
-
-  // 无任何可编辑 human 输入（仅 agent 汇报或精简后场景）：仍提供继续重试与忽略，不提供误编辑旧消息的编辑重发。
-  const withoutHuman = renderTimelineHtml(
-    baseConversation({ status: 'error', lastError: 'model_error: boom' }),
-    [{ id: '5', kind: 'helmx.input', data: { text: 'Worker 已完成', origin: 'agent' } }],
-  )
-  assert.match(withoutHuman, /Retry/)
-  assert.match(withoutHuman, /Ignore/)
+  const withoutHuman = renderTimelineHtml(conv({ status: 'error', lastError: 'model_error: boom' }), [
+    makeUserEntry('Worker 已完成', { id: '5', data: { text: 'Worker 已完成', origin: 'agent' } }),
+  ])
+  for (const re of [/Retry/, /Ignore/, /role="alert"/]) assert.match(withoutHuman, re)
   assert.doesNotMatch(withoutHuman, /Edit and resend the latest message/)
-  assert.match(withoutHuman, /role="alert"/)
 })
 
-test('timeline SSR：最新已完成助手回复展示一键重新生成操作；运行中隐藏', () => {
-  const entries: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: '帮我总结', origin: 'human' } },
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '这是回复。' }] }] },
+test('timeline SSR：最新已完成助手回复展示重新生成；运行中隐藏', () => {
+  const entries = [makeUserEntry('帮我总结', { id: '1' }), makeAssistantEntry('这是回复。', { id: '2' })]
+  assert.match(renderTimelineHtml(conv({ status: 'done' }), entries), /aria-label="Regenerate response"/)
+  assert.doesNotMatch(renderTimelineHtml(conv({ status: 'working' }), entries), /aria-label="Regenerate response"/)
+})
+
+test('conversationStatusTooltip：error 附带 lastError 诊断摘要，非 error 与空白不拼接', () => {
+  const cases: Array<[ConversationSummary['status'], string | undefined, string | undefined, string]> = [
+    ['error', undefined, undefined, 'Error'],
+    ['error', undefined, 'model_error: provider 503', 'Error: model_error: provider 503'],
+    ['idle', undefined, 'model_error: x', 'Idle'],
+    ['working', 'bash: running', 'model_error: x', 'Running: bash: running'],
+    ['error', undefined, '   ', 'Error'],
   ]
-  const idleHtml = renderTimelineHtml(baseConversation({ status: 'done' }), entries)
-  assert.match(idleHtml, /aria-label="Regenerate response"/, 'idle latest assistant turn exposes Regenerate button')
-
-  const workingHtml = renderTimelineHtml(baseConversation({ status: 'working' }), entries)
-  assert.doesNotMatch(workingHtml, /aria-label="Regenerate response"/, 'working conversation hides Regenerate button')
-})
-
-test('conversationStatusTooltip：error 附带 lastError 诊断摘要', () => {
-  assert.equal(conversationStatusTooltip('error', undefined, undefined, enT), 'Error')
-  assert.equal(
-    conversationStatusTooltip('error', undefined, 'model_error: provider 503', enT),
-    'Error: model_error: provider 503',
-  )
-  // 非 error 状态不消费 lastError；working 仍以 doing 为准。
-  assert.equal(conversationStatusTooltip('idle', undefined, 'model_error: x', enT), 'Idle')
-  assert.equal(conversationStatusTooltip('working', 'bash: running', 'model_error: x', enT), 'Running: bash: running')
-  // lastError 仅空白时不拼接空 detail。
-  assert.equal(conversationStatusTooltip('error', undefined, '   ', enT), 'Error')
+  for (const [status, doing, lastError, expected] of cases) {
+    assert.equal(conversationStatusTooltip(status, doing, lastError, enT), expected)
+  }
 })

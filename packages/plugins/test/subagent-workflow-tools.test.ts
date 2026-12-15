@@ -1,1917 +1,584 @@
-/**
- * subagent / SubagentWorkflow 工具入参完整性与 buildSpawnEnv 回归。
- *
- * 覆盖：
- * - subagent 声明（before_turn tools 载荷：agentType/cwd/isolation/resume/
- *   model/effort 均进 inputSchema）与真实 faux 工具调用全链——各值原样进入
- *   agent_spawn hook，原生 spawn 真子会话执行，工具输出独立回报执行元数据
- *   （conversationId 等续接标识，不混入业务 result）；
- * - resume 续接标识贯通（第二次调用 resume=<conversationId>，钩子载荷与
- *   输出尾行均可见，且续接原会话不新建）；
- * - 不合法 isolation 被 SDK 参数校验显式拒绝（invalid_arguments），钩子
- *   绝不触发——不静默丢字段降级执行；
- * - agent_spawn handled 外部后端：onResolved 回传 executionId/effectiveCwd/
- *   worktree，工具 structuredOutput.execution 与文本尾行独立回报；
- * - SubagentWorkflow：script + args（任意 JSON 对象原样到达真实引擎，绝不
- *   String 化）、scriptPath、resumeFromRunId 断点恢复经真实 WorkflowService；
- * - KernelRuntime.buildSpawnEnv / buildManagedEnv：仅会话 stash + 受管五变量
- *   + 受管 token（覆盖 stash 同名伪造），绝不携带 process.env（PATH/HOME/
- *   自定义 spy 键均不外泄）；无受管 token 时不透传任何 HELMX_TOKEN；秘密与
- *   受管 token 均在 stash 脱敏登记内（日志/模型上下文只见 [REDACTED]）。
- * - runGate/runShell options.env：本机 Gate 与实际 Herdr 任务同环境
- *   （process.env < options.env < 受管变量三级合并；HELMX 固定值与受管
- *   token 不被注入劫持；无受管 token 时剥除一切来源的 HELMX_TOKEN）。
- *
- * 诚实性纪律：模型输出全部来自 faux 脚本；spawn/workflow/HTTP 层为真实执行
- * （真子会话、真 worker 线程、真 journal），绝不 mock 引擎或伪造完成结果。
- */
-
-import {
-  fauxAssistantMessage,
-  fauxToolCall,
-} from '@earendil-works/pi-ai/providers/faux'
-import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import type { AgentSpawnRequest, HelmxPluginContext, JsonSchema, PluginToolSpec } from '@helmx/protocol'
-import { HelmxError, NODE_ID_PATTERN, validateOrThrow } from '@helmx/protocol'
+import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, it, test } from 'vitest'
-import assert from 'node:assert/strict'
-import { createHelmx } from '../../hub/src/app.js'
-import { SecretStash } from '@helmx/kernel'
+import { describe, it } from 'vitest'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
+import { createEnvFabric } from '@helmx/envfabric'
+import { SecretStash, type KernelRuntime } from '@helmx/kernel'
 import { buildManagedEnv, runShell, type HelmxToolDeps } from '@helmx/kernel/testing'
+import { NODE_ID_PATTERN, validateOrThrow, type AgentSpawnRequest, type HelmxPluginContext, type JsonSchema, type PluginToolSpec } from '@helmx/protocol'
+import type { WorkflowRunSummary } from '../src/contracts.js'
+import { createSwarmPlugin } from '../src/swarm.js'
 import { registerWorkflowTools } from '../src/workflow/tools.js'
 import { createWorktreePlugin } from '../src/worktree.js'
-import { createSwarmPlugin } from '../src/swarm.js'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import {
-  makeFauxProvider,
-  openMinimalRuntime,
-  createTempDir,
-  type CleanupRegistrar,
-  fauxToolMsg,
-} from './helpers/plugin-test-env.js'
-import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
-import { createEnvFabric } from '@helmx/envfabric'
+import { openHelmxApp } from './helpers/hub-app-harness.js'
+import { createTempDir, deferred, fauxToolMsg, openMinimalRuntime, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
+import { openWorkflowRuntime, toolResultText as msgResultText } from './helpers/workflow-plugin-host-harness.js'
 
-async function openHelmxEnv(t: CleanupRegistrar, prefix = 'helmx-sa-app-') {
-  const dir = createTempDir(t, prefix)
-  const faux = makeFauxProvider()
-  const app = await createHelmx({
-    buildProvider: createPluginBuildProvider(),
-    dataDir: dir,
-    cwd: dir,
-    model: 'faux/faux-1',
-    providers: [faux.provider],
-  })
-  t.onTestFinished(() => app.close().catch(() => {}))
-  return { dir, faux, app }
-}
+type ToolMsg = { toolName?: string; toolCallId?: string; isError?: boolean; content?: Array<{ type: string; text?: string }>; details?: unknown }
+type ConvDetail = { entries: Array<{ kind: string; model?: unknown[] }> }
+type RegisteredTool = PluginToolSpec & { presentationMetaSchema?: JsonSchema }
 
-function findToolResultMessage(
-  detail: { entries: Array<{ kind: string; model?: unknown[] }> },
-  toolName: string,
-): { content?: Array<{ type: string; text?: string }>; details?: unknown } {
-  const entry = [...detail.entries]
-    .reverse()
-    .find((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === toolName)
+const toolNameOf = (model: unknown[] | undefined) => (model?.[0] as ToolMsg | undefined)?.toolName
+const findToolMsg = (detail: ConvDetail, toolName: string): ToolMsg => {
+  const entry = [...detail.entries].reverse().find((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === toolName)
   assert.ok(entry, `应存在 ${toolName} 的 pi.tool-result entry`)
-  return (entry.model?.[0] ?? {}) as { content?: Array<{ type: string; text?: string }>; details?: unknown }
+  return (entry.model?.[0] ?? {}) as ToolMsg
 }
-
-/** 工具结果 entry 文本（pi.tool-result 的 model[0].content 文本块拼接）。 */
-function toolResultText(detail: { entries: Array<{ kind: string; model?: unknown[] }> }, toolName: string): string {
-  return (findToolResultMessage(detail, toolName).content ?? [])
-    .filter((b) => b.type === 'text' && typeof b.text === 'string')
-    .map((b) => b.text as string)
-    .join('\n')
-}
-
-/** 工具结果首个文本块（后台句柄为「JSON 信封 + model-facing 提示」两块时只取纯信封）。 */
-function toolResultFirstTextBlock(
-  detail: { entries: Array<{ kind: string; model?: unknown[] }> },
-  toolName: string,
-): string {
-  const first = (findToolResultMessage(detail, toolName).content ?? []).find(
-    (b) => b.type === 'text' && typeof b.text === 'string',
-  )
+const toolResultText = (detail: ConvDetail, toolName: string) => msgResultText(findToolMsg(detail, toolName))
+const toolResultFirstBlock = (detail: ConvDetail, toolName: string) => {
+  const first = (findToolMsg(detail, toolName).content ?? []).find((b) => b.type === 'text' && typeof b.text === 'string')
   assert.ok(first, `${toolName} 工具结果应至少有一个文本块`)
-  return first.text as string
+  return first.text!
+}
+const toolResultDetails = (detail: ConvDetail, toolName: string): Record<string, unknown> => {
+  const d = findToolMsg(detail, toolName).details
+  assert.ok(d && typeof d === 'object' && !Array.isArray(d), '应携带结构化 details')
+  return d as Record<string, unknown>
+}
+const extractRunId = (text: string) => /"id":"(wf_[0-9a-zA-Z_-]+)"/.exec(text)?.[1]
+const spawnObserver = (spawns: AgentSpawnRequest[]) => ({
+  id: 'test:spawn-observer', name: 'spawn 观察者',
+  definePlugin(ctx: { hook: { onAgentSpawn(fn: (p: AgentSpawnRequest) => void): void } }) { ctx.hook.onAgentSpawn((p) => { spawns.push(p) }) },
+})
+
+async function runTurn(kernel: KernelRuntime, faux: FauxProviderHandle, responses: Parameters<FauxProviderHandle['setResponses']>[0], prompt: string, cid = 1, limit = 50) {
+  faux.setResponses(responses)
+  await kernel.conversations.submitInput(cid, prompt)
+  await kernel.conversations.waitForIdle(cid)
+  return await kernel.conversations.getConversationDetail(cid, { limit })
 }
 
-/** 工具结果 entry 结构化输出（pi.tool-result 的 model[0].details）。 */
-function toolResultDetails(
-  detail: { entries: Array<{ kind: string; model?: unknown[] }> },
-  toolName: string,
-): Record<string, unknown> {
-  const details = findToolResultMessage(detail, toolName).details
-  assert.ok(details && typeof details === 'object' && !Array.isArray(details), '应携带结构化 details')
-  return details as Record<string, unknown>
+function captureTools(opts: {
+  workflows?: Record<string, unknown>
+  host?: Record<string, unknown>
+  resolveBackground?: (convId: number, explicit?: boolean) => { ok: true; background: boolean } | { ok: false; reason: string; message: string }
+} = {}) {
+  const tools = new Map<string, RegisteredTool>()
+  const ctx = {
+    host: { listConversations: () => [], redact: (t: string) => t, ...opts.host },
+    tool(spec: RegisteredTool) { tools.set(spec.name, spec) },
+  } as unknown as HelmxPluginContext
+  registerWorkflowTools(ctx, {
+    workflows: (opts.workflows ?? {}) as never,
+    assertCanSpawn: () => {},
+    resolveBackground: opts.resolveBackground ?? ((_c, explicit) => ({ ok: true, background: explicit === true })),
+    syncRunsDoc: () => {},
+  })
+  return tools
 }
-
-function toolNameOf(model: unknown[] | undefined): string | undefined {
-  const message = model?.[0] as { toolName?: string } | undefined
-  return message?.toolName
-}
-
-/** agent_spawn 观察插件：记录每次载荷，返回 void（continue）。 */
-function spawnObserver(spawns: AgentSpawnRequest[]) {
-  return {
-    id: 'test:spawn-observer',
-    name: 'spawn 观察者',
-    definePlugin(ctx: { hook: { onAgentSpawn(fn: (p: AgentSpawnRequest) => void): void } }) {
-      ctx.hook.onAgentSpawn((payload) => {
-        spawns.push(payload)
-      })
-    },
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 1. subagent 工具：声明 + 完整入参进入 hook + 原生执行元数据回报
-// ---------------------------------------------------------------------------
 
 describe('subagent 工具完整入参与执行元数据', () => {
   it('声明含全部新入参；agentType/cwd/model/effort 原样进入 agent_spawn hook；输出独立回报 conversationId', async (t) => {
     const spawns: AgentSpawnRequest[] = []
     const { dataDir: dir, kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
-    {
-
-      // before_turn 捕获工具声明（本回合真实触发）。
-      let declared: { name: string; inputSchema: Record<string, unknown> } | undefined
-      await kernel.plugins.register({
-        id: 'test:declare-observer',
-        name: '声明观察者',
-        definePlugin(ctx) {
-          ctx.hook.onBeforeTurn((payload) => {
-            const tools = (payload as { tools: Array<{ name: string; inputSchema: Record<string, unknown> }> }).tools
-            declared = tools.find((t) => t.name === 'subagent')
-          })
-        },
-      })
-
-      const childCwd = join(dir, 'child-work')
-      mkdirSync(childCwd, { recursive: true })
-      faux.setResponses([
-        fauxAssistantMessage(
-          [
-            fauxToolCall('subagent', {
-              prompt: '子任务',
-              label: '  调研子任务  ',
-              agentType: 'assistant',
-              cwd: childCwd,
-              model: 'faux/faux-1',
-              effort: 'low',
-              background: false,
-            }),
-          ],
-          { stopReason: 'toolUse' },
-        ),
-        fauxAssistantMessage('子代理的回答'),
-        fauxAssistantMessage('主回合完成'),
-      ])
-
-      await kernel.conversations.submitInput(1, '派生子代理')
-      await kernel.conversations.waitForIdle(1)
-
-      // 声明：全部新字段进入 inputSchema（模型可见）。
-      assert.ok(declared, 'before_turn 应捕获 subagent 声明')
-      const props = declared!.inputSchema['properties'] as Record<string, unknown>
-      for (const field of ['label', 'agentType', 'nodeId', 'cwd', 'isolation', 'resume', 'model', 'effort', 'fork']) {
-        assert.ok(props[field], `subagent 声明应含 ${field}`)
-      }
-      const nodeIdSchema = props['nodeId'] as { type?: string; pattern?: string; description?: string }
-      assert.equal(nodeIdSchema.type, 'string')
-      assert.equal(nodeIdSchema.pattern, NODE_ID_PATTERN, 'nodeId 声明应复用协议权威 NODE_ID_PATTERN')
-      assert.ok(
-        nodeIdSchema.description?.includes('omit') &&
-          nodeIdSchema.description?.includes('Hub process host') &&
-          nodeIdSchema.description?.includes('Docker host'),
-        `nodeId 声明应明确继承语义与 Docker 宿主机提示：${nodeIdSchema.description}`,
-      )
-      const bgSchema = props['background'] as { type?: string; description?: string }
-      assert.ok(
-        bgSchema.description?.includes('Omit by default') && bgSchema.description?.includes('Never pass background: true'),
-        `background 声明应紧缩指引：${bgSchema.description}`,
-      )
-      const isolationSchema = props['isolation'] as { enum?: unknown[] }
-      assert.deepEqual(isolationSchema.enum, ['worktree'], 'isolation 声明应仅允许 worktree')
-      const modelSchema = props['model'] as { description?: string }
-      assert.ok(modelSchema.description?.includes('tier/<id>'), 'model 声明应包含 tier/<id> 指引')
-      const agentTypeSchema = props['agentType'] as { description?: string; pattern?: string }
-      assert.equal(agentTypeSchema.pattern, undefined, 'agentType 不得加 JSON Schema pattern 以免丢失自愈纠偏提示')
-      assert.ok(
-        agentTypeSchema.description?.includes('tier/<id>') && agentTypeSchema.description?.includes('Never'),
-        'agentType 声明应明确禁止传 tier/<id>',
-      )
-
-      // hook 载荷：各值原样到达（未静默丢字段）。
-      assert.equal(spawns.length, 1, 'agent_spawn 钩子应恰好触发一次')
-      const payload = spawns[0]!
-      assert.equal(payload.prompt, '子任务')
-      assert.equal(payload.title, '调研子任务')
-      assert.equal(payload.agentType, 'assistant')
-      assert.equal(payload.cwd, childCwd)
-      assert.equal(payload.model, 'faux/faux-1')
-      assert.equal(payload.effort, 'low')
-      assert.equal(payload.isolation, undefined, '未传 isolation 时不得凭空出现')
-
-      // 原生执行：真子会话派生；文本 JSON 信封回报业务 result 与 execution，details 保留 execution 索引（无 [subagent ...] 尾行）。
-      const detail = await kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const text = toolResultText(detail, 'subagent')
-      const details = toolResultDetails(detail, 'subagent')
-      const envelope = JSON.parse(text) as Record<string, unknown>
-      const child = kernel.conversations
-        .listConversations()
-        .find((c) => c.parentConversationId === 1)
-      assert.ok(child, '应派生真子会话')
-      assert.equal(child.title, '调研子任务', '子会话应持久保存 label 作为初始标题')
-      assert.equal(text.includes('[subagent '), false, `不得追加 [subagent ...] 尾行：${text}`)
-      assert.equal(envelope['result'], '子代理的回答', '业务结果原样回传到 structuredOutput/output')
-      const envelopeExec = envelope['execution'] as Record<string, unknown>
-      assert.equal(envelopeExec['conversationId'], child.id, 'envelope.execution 应含 conversationId')
-      assert.equal(envelopeExec['effectiveCwd'], childCwd, `执行元数据应含 effectiveCwd=${childCwd}`)
-      const detailExec = details['execution'] as Record<string, unknown>
-      assert.equal(detailExec['conversationId'], child.id, 'details.execution 应含 conversationId')
-      assert.equal(detailExec['effectiveCwd'], childCwd, `details.execution 应含 effectiveCwd=${childCwd}`)
-      assert.equal('result' in details, false, 'pi.tool-result.details 严禁镜像 final.result')
-      assert.equal(await kernel.conversations.getLastAssistantText(1), '主回合完成')
-    }
-  })
-
-  it('resume 续接：以首调返回的 conversationId 续接原会话，不新建；钩子载荷与 structuredOutput.execution 均可见', async (t) => {
-    const spawns: AgentSpawnRequest[] = []
-    const { kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
-    {
-
-      // 首调：派生子会话（显式同步：人类交互会话缺省已是后台，本组断言同步结果链）。
-      faux.setResponses([
-        fauxAssistantMessage([fauxToolCall('subagent', { prompt: '第一轮', background: false })], { stopReason: 'toolUse' }),
-        fauxAssistantMessage('第一轮回答'),
-        fauxAssistantMessage('首回合完成'),
-      ])
-      await kernel.conversations.submitInput(1, '首调')
-      await kernel.conversations.waitForIdle(1)
-      const child = kernel.conversations.listConversations().find((c) => c.parentConversationId === 1)
-      assert.ok(child, '首调应派生子会话')
-      assert.equal(spawns.length, 1)
-
-      // 续接：resume = 首调返回的 conversationId（传 label 也不得覆写子会话 title）。
-      faux.setResponses([
-        fauxToolMsg('subagent', { prompt: '第二轮', label: '续接标签', resume: String(child.id), background: false }),
-        fauxAssistantMessage('续接回答'),
-        fauxAssistantMessage('续接回合完成'),
-      ])
-      await kernel.conversations.submitInput(1, '续接')
-      await kernel.conversations.waitForIdle(1)
-
-      assert.equal(spawns.length, 2, '续接也应经 agent_spawn 钩子')
-      assert.equal(spawns[1]!.resume, String(child.id), 'resume 原样进入钩子载荷')
-      assert.equal(spawns[1]!.title, undefined, 'resume 不得覆写 title')
-      const children = kernel.conversations.listConversations().filter((c) => c.parentConversationId === 1)
-      assert.equal(children.length, 1, '续接不得新建子会话')
-      assert.equal(children[0]!.title, '第一轮', 'resume 应保留原派生子会话标题')
-
-      const detail = await kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const text = toolResultText(detail, 'subagent')
-      const details = toolResultDetails(detail, 'subagent')
-      const envelope = JSON.parse(text) as Record<string, unknown>
-      assert.equal(text.includes('[subagent '), false)
-      assert.equal((details['execution'] as Record<string, unknown>)?.['conversationId'], child.id)
-      assert.equal('result' in details, false, 'resume 落盘 details 不得镜像 result')
-      assert.equal((envelope['execution'] as Record<string, unknown>)?.['conversationId'], child.id)
-      assert.equal(envelope['result'], '续接回答')
-    }
-  })
-
-  it("不合法 isolation（'docker'）被显式拒绝：钩子绝不触发，不静默丢字段降级执行", async (t) => {
-    const spawns: AgentSpawnRequest[] = []
-    const { kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
-    {
-
-      faux.setResponses([
-        fauxToolMsg('subagent', { prompt: '坏隔离', isolation: 'docker' }),
-        fauxAssistantMessage('主回合仍完成'),
-      ])
-      await kernel.conversations.submitInput(1, '坏 isolation')
-      await kernel.conversations.waitForIdle(1)
-
-      assert.equal(spawns.length, 0, '非法 isolation 绝不进入 agent_spawn 钩子')
-      assert.equal(
-        kernel.conversations.listConversations().filter((c) => c.parentConversationId === 1).length,
-        0,
-        '不得派生任何子会话',
-      )
-      const detail = await kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const text = toolResultText(detail, 'subagent')
-      assert.ok(
-        text.includes('isolation') && text.includes('worktree'),
-        `拒绝信息应显式指出 isolation 非法：${text.slice(0, 300)}`,
-      )
-      assert.ok(!text.includes('subagent_failed'), 'SDK 参数校验拒绝（非工具内部失败路径）')
-
-      // 非字符串 label 同样被显式拒绝，绝不进入 agent_spawn 钩子
-      faux.setResponses([
-        fauxToolMsg('subagent', { prompt: '坏标签', label: { bad: true } as unknown as string }),
-        fauxAssistantMessage('主回合仍完成2'),
-      ])
-      await kernel.conversations.submitInput(1, '坏 label')
-      await kernel.conversations.waitForIdle(1)
-      assert.equal(spawns.length, 0, '非法 label 绝不进入 agent_spawn 钩子')
-      const labelDetail = await kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const labelText = toolResultText(labelDetail, 'subagent')
-      assert.ok(labelText.includes('label'), `拒绝信息应显式指出 label 非法：${labelText.slice(0, 300)}`)
-    }
-  })
-
-  it('agent_spawn handled 外部后端：onResolved 回传 executionId/effectiveCwd/worktree，工具独立回报不混入业务 result', async (t) => {
-    const { dataDir: dir, kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [createWorktreePlugin()] })
-    {
-      // 外部后端语义（如 builtin:herdr）：接管执行并经 onResolved 回传元数据（worktree 登记与租约由 builtin:worktree 统一包襄）。
-      await kernel.plugins.register({
-        id: 'test:external-backend',
-        name: '外部后端',
-        definePlugin(ctx) {
-          ctx.hook.onAgentSpawn((payload) => {
-            const req = payload as AgentSpawnRequest
-            req.onResolved?.({
-              nodeId: 'local',
-              executionId: 'pane-9',
-              effectiveCwd: '/srv/wt/helmx-42',
-              meta: { 'builtin:worktree': { worktree: { path: '/srv/wt/helmx-42', branch: 'helmx/wf-run-1' } } },
-            })
-            return { action: 'handled', result: { external: 'done', detail: 7 } }
-          })
-        },
-      })
-
-      faux.setResponses([
-        fauxToolMsg('subagent', { prompt: '外部任务', agentType: 'herdr:agy', background: false }),
-        fauxAssistantMessage('外部回合完成'),
-      ])
-      await kernel.conversations.submitInput(1, '外部后端')
-      await kernel.conversations.waitForIdle(1)
-
-      const detail = await kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const text = toolResultText(detail, 'subagent')
-      const details = toolResultDetails(detail, 'subagent')
-      const envelope = JSON.parse(text) as Record<string, unknown>
-      assert.equal(text.includes('[subagent '), false)
-      assert.deepEqual(envelope['result'], { external: 'done', detail: 7 })
-      const expectedExec = {
-        nodeId: 'local',
-        executionId: 'pane-9',
-        effectiveCwd: '/srv/wt/helmx-42',
-        worktree: { path: '/srv/wt/helmx-42', branch: 'helmx/wf-run-1' },
-      }
-      assert.deepEqual(envelope['execution'], expectedExec)
-      assert.deepEqual(details['execution'], expectedExec)
-      assert.equal('result' in details, false, '外部后端落盘 details 不得镜像 result')
-      assert.equal(
-        kernel.conversations.listConversations().filter((c) => c.parentConversationId === 1).length,
-        0,
-        'handled 后端接管时不得派生原生子会话',
-      )
-    }
-  })
-
-  it('nodeId 透传到 agent_spawn；非法 nodeId 与 resume + nodeId 在工具入口被显式拒绝且零派生', async (t) => {
-    const spawns: AgentSpawnRequest[] = []
-    const { kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
-    {
-
-      // 1) 合法 nodeId='local' 原样进入 agent_spawn 并完成
-      faux.setResponses([
-        fauxToolMsg('subagent', { prompt: '显式本机任务', nodeId: 'local', background: false }),
-        fauxAssistantMessage('本机完成'),
-        fauxAssistantMessage('主回合1完成'),
-      ])
-      await kernel.conversations.submitInput(1, '指定 nodeId=local')
-      await kernel.conversations.waitForIdle(1)
-      assert.equal(spawns.length, 1)
-      assert.equal(spawns[0]!.nodeId, 'local', 'nodeId 应原样进入 AgentSpawnRequest')
-
-      // 2) 非法 nodeId 格式在参数校验层即被拒绝，绝不进入 agent_spawn
-      faux.setResponses([
-        fauxToolMsg('subagent', { prompt: '坏节点', nodeId: '_bad/node!', background: false }),
-        fauxAssistantMessage('主回合2完成'),
-      ])
-      await kernel.conversations.submitInput(1, '非法 nodeId')
-      await kernel.conversations.waitForIdle(1)
-      assert.equal(spawns.length, 1, '非法 nodeId 绝不进入 agent_spawn')
-      const badDetail = await kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const badText = toolResultText(badDetail, 'subagent')
-      assert.match(badText, /nodeId/)
-
-      // 3) resume + nodeId 互斥在工具入口被显式拒绝，绝不进入 agent_spawn
-      faux.setResponses([
-        fauxToolMsg('subagent', { prompt: '互斥调用', resume: '2', nodeId: 'gpu-1', background: false }),
-        fauxAssistantMessage('主回合3完成'),
-      ])
-      await kernel.conversations.submitInput(1, 'resume + nodeId 互斥')
-      await kernel.conversations.waitForIdle(1)
-      assert.equal(spawns.length, 1, 'resume + nodeId 绝不进入 agent_spawn')
-      const conflictDetail = await kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const conflictText = toolResultText(conflictDetail, 'subagent')
-      assert.match(conflictText, /nodeId 与 resume 互斥/)
-    }
-  })
-})
-
-// ---------------------------------------------------------------------------
-// 2. SubagentWorkflow 工具：scriptPath / args（不 String 化）/ resumeFromRunId
-// ---------------------------------------------------------------------------
-
-describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
-  /** 引擎动作（与 HTTP/CLI 同链路；wait:true 返回终态 run）。 */
-  const wfRun = (app: Awaited<ReturnType<typeof createHelmx>>, request: Record<string, unknown>) =>
-    app.kernel.plugins.invokeAction('builtin:workflow', 'run', request) as Promise<{
-      run: import('../src/contracts.js').WorkflowRunSummary
-    }>
-  const wfInspect = (app: Awaited<ReturnType<typeof createHelmx>>, runId: string) =>
-    app.kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId }) as Promise<{
-      run: import('../src/contracts.js').WorkflowRunSummary
-    }>
-
-  it('args 为任意 JSON 对象原样到达真实引擎（args.items.map 可用，绝不 String 化）；scriptPath 与 resumeFromRunId 均贯通', async (t) => {
-    const { dir, faux, app } = await openHelmxEnv(t, 'helmx-sa-wf1-')
-    {
-      // --- script + args（对象）：脚本内 args.items.map 依赖真实结构 ---
-      const doubleScript =
-        'export const meta = { name: "tool-args-obj", description: "t" }\n' +
-        'return args.items.map((x) => x * 2)'
-      faux.setResponses([
-        fauxToolMsg('SubagentWorkflow',
-          { script: doubleScript, label: ' 自定义编排 ', args: { items: [1, 2, 3] }, background: false },
-        ),
-        fauxAssistantMessage('编排回合完成'),
-      ])
-      await app.kernel.conversations.submitInput(1, '跑编排')
-      await app.kernel.conversations.waitForIdle(1)
-
-      const detail = await app.kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const text = toolResultText(detail, 'SubagentWorkflow')
-      const wfDetails = toolResultDetails(detail, 'SubagentWorkflow')
-      const runId = extractRunId(text)
-      assert.ok(runId, `工具输出应含 runId：${text.slice(0, 300)}`)
-      assert.deepEqual(wfDetails, {
-        ok: true,
-        runId,
-        status: 'completed',
-        label: '自定义编排',
-      }, 'SubagentWorkflow 落盘 details 仅保留轻量 UI 索引，绝不镜像完整 WorkflowRunSummary')
-      const parsedSummary = JSON.parse(text) as { status: string; name?: string; result?: unknown }
-      assert.equal(parsedSummary.status, 'completed', 'SubagentWorkflow 工具应等待终态返回')
-      assert.equal(parsedSummary.name, '自定义编排', 'label 应覆盖 meta.name 作为 run.name')
-      assert.deepEqual(parsedSummary.result, [2, 4, 6], '工具输出直接携带终态 result')
-      const doneRun = (await wfInspect(app, runId)).run
-      assert.equal(doneRun.name, '自定义编排')
-      assert.deepEqual(doneRun.result, [2, 4, 6], 'args.items.map 真实计算——args 为对象而非字符串')
-
-      // --- scriptPath：文件路径入口 ---
-      const scriptFile = join(dir, 'wf-script-file.js')
-      writeFileSync(
-        scriptFile,
-        'export const meta = { name: "tool-script-path", description: "t" }\nreturn args.base + 30',
-      )
-      faux.setResponses([
-        fauxToolMsg('SubagentWorkflow', { scriptPath: scriptFile, args: { base: 12 }, background: false }),
-        fauxAssistantMessage('scriptPath 回合完成'),
-      ])
-      await app.kernel.conversations.submitInput(1, '跑 scriptPath')
-      await app.kernel.conversations.waitForIdle(1)
-      const detail2 = await app.kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const runId2 = extractRunId(toolResultText(detail2, 'SubagentWorkflow'))
-      assert.ok(runId2, 'scriptPath 调用应返回新 runId')
-      assert.equal((await wfInspect(app, runId2)).run.result, 42, 'scriptPath 脚本真实执行')
-
-      // --- resumeFromRunId：断点恢复（账本前缀重放，结果与原 run 一致） ---
-      faux.setResponses([
-        fauxToolMsg('SubagentWorkflow', { resumeFromRunId: runId, background: false }),
-        fauxAssistantMessage('恢复回合完成'),
-      ])
-      await app.kernel.conversations.submitInput(1, '断点恢复')
-      await app.kernel.conversations.waitForIdle(1)
-      const detail3 = await app.kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const runId3 = extractRunId(toolResultText(detail3, 'SubagentWorkflow'))
-      assert.ok(runId3, 'resume 调用应返回新 runId')
-      assert.deepEqual((await wfInspect(app, runId3)).run.result, [2, 4, 6], '重放结果与原 run 一致')
-      assert.equal((await wfInspect(app, runId3)).run.replayedFrom, runId, 'resume run 应标记账本重放来源')
-    }
-  })
-
-  it('非法组合（script 与 scriptPath 同时提供）经工具显式失败，不伪造运行', async (t) => {
-    const { faux, app } = await openHelmxEnv(t, 'helmx-sa-wf2-')
-    {
-      faux.setResponses([
-        fauxToolMsg('SubagentWorkflow',
-          { script: 'export const meta = { name: "x", description: "t" }\nreturn 1', scriptPath: '/tmp/other.js', },
-        ),
-        fauxAssistantMessage('回合完成'),
-      ])
-      await app.kernel.conversations.submitInput(1, '非法组合')
-      await app.kernel.conversations.waitForIdle(1)
-      const detail = await app.kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const text = toolResultText(detail, 'SubagentWorkflow')
-      assert.ok(
-        text.includes('workflow_failed') && text.includes('exactly one of'),
-        `Expected an explicit failure, not a fabricated run: ${text.slice(0, 300)}`,
-      )
-
-      // 空白 label 必须显式拒绝
-      faux.setResponses([
-        fauxToolMsg('SubagentWorkflow',
-          { script: 'export const meta = { name: "x", description: "t" }\nreturn 1', label: ' ', },
-        ),
-        fauxAssistantMessage('空白 label 回合完成'),
-      ])
-      await app.kernel.conversations.submitInput(1, '空白 label')
-      await app.kernel.conversations.waitForIdle(1)
-      const detailBlank = await app.kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const blankText = toolResultText(detailBlank, 'SubagentWorkflow')
-      assert.ok(
-        blankText.includes('workflow_failed') && blankText.includes('label'),
-        `空白 label 应显式失败：${blankText.slice(0, 300)}`,
-      )
-    }
-  })
-
-  it('模型 tool_call 传 JSON 字符串或双重序列化 args 时，prepareArguments 与工具执行链自动规范化，持久化记录为真实对象', async (t) => {
-    const { dir, faux, app } = await openHelmxEnv(t, 'helmx-sa-wf3-')
-    {
-      // 1. 模型传 JSON 字符串形式的 args 对象：'{"topics": ["星辰", "大海"], "n": 42}'
-      const probeScript =
-        'export const meta = { name: "str-args-probe", description: "p" }\n' +
-        'return { type: typeof args, count: args.topics.length, n: args.n, topics: args.topics }'
-
-      faux.setResponses([
-        fauxToolMsg('SubagentWorkflow',
-          { script: probeScript, args: '{"topics": ["星辰", "大海"], "n": 42}', background: false, },
-        ),
-        fauxAssistantMessage('探针完成'),
-      ])
-      await app.kernel.conversations.submitInput(1, '跑字符串 args 探针')
-      await app.kernel.conversations.waitForIdle(1)
-
-      const detail = await app.kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const text = toolResultText(detail, 'SubagentWorkflow')
-      const runId = extractRunId(text)
-      assert.ok(runId, `应返回 runId：${text.slice(0, 300)}`)
-
-      const parsedSummary = JSON.parse(text) as {
-        status: string
-        result?: { type: string; count: number; n: number; topics: string[] }
-      }
-      assert.equal(parsedSummary.status, 'completed', '工作流应成功执行完成')
-      assert.equal(parsedSummary.result?.type, 'object', '脚本内收到的 args 类型必须为 object 而非 string')
-      assert.equal(parsedSummary.result?.count, 2, 'args.topics.length 真实计算')
-      assert.equal(parsedSummary.result?.n, 42, 'args.n 真实保留')
-      assert.deepEqual(parsedSummary.result?.topics, ['星辰', '大海'])
-
-      // 验证持久化层（新契约）：runs KV 存紧凑 RunHeader；完整 RunDetail（含 args）
-      // 落插件私有 runs/<runId>.detail.json，args 必须为真实 dict 而非 string。
-      const listed = (await app.kernel.plugins.invokeAction('builtin:workflow', 'runs', { conversationId: 1 })) as {
-        runs: Array<{ id: string }>
-      }
-      assert.ok(listed.runs.some((item) => item.id === runId), `runs 列表应含该 run（实际 ${JSON.stringify(listed.runs)}）`)
-      const persistedDetail = JSON.parse(
-        readFileSync(join(dir, 'plugins', 'builtin%3Aworkflow', 'runs', `${runId}.detail.json`), 'utf-8'),
-      ) as { args?: unknown }
-      assert.equal(typeof persistedDetail.args, 'object', '持久化 args 必须为真对象而非字符串')
-      assert.deepEqual(persistedDetail.args, { topics: ['星辰', '大海'], n: 42 })
-
-      // 2. 双重序列化 args：JSON.stringify('{"items": [10, 20]}')
-      const doubleScript =
-        'export const meta = { name: "double-str-args", description: "d" }\n' +
-        'return args.items.map((x) => x * 2)'
-      faux.setResponses([
-        fauxToolMsg('SubagentWorkflow',
-          { script: doubleScript, args: JSON.stringify('{"items": [10, 20]}'), background: false, },
-        ),
-        fauxAssistantMessage('双重序列化完成'),
-      ])
-      await app.kernel.conversations.submitInput(1, '跑双重序列化 args')
-      await app.kernel.conversations.waitForIdle(1)
-
-      const detail2 = await app.kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const text2 = toolResultText(detail2, 'SubagentWorkflow')
-      const runId2 = extractRunId(text2)
-      assert.ok(runId2, '双重序列化调用应返回 runId')
-      const parsedSummary2 = JSON.parse(text2) as { status: string; result?: unknown }
-      assert.equal(parsedSummary2.status, 'completed')
-      assert.deepEqual(parsedSummary2.result, [20, 40], '双重序列化自动解包，map 正常计算')
-      const persistedRecord2 = JSON.parse(
-        readFileSync(join(dir, 'plugins', 'builtin%3Aworkflow', 'runs', `${runId2}.detail.json`), 'utf-8'),
-      ) as { args?: unknown }
-      assert.equal(typeof persistedRecord2.args, 'object', '持久化 args 必须为真对象')
-      assert.deepEqual(persistedRecord2.args, { items: [10, 20] })
-    }
-  })
-})
-
-function extractRunId(text: string): string | undefined {
-  const match = text.match(/"id":"(wf_[0-9a-zA-Z_-]+)"/)
-  return match?.[1]
-}
-
-// ---------------------------------------------------------------------------
-// 2.5 subagent 失败但子会话已创建：错误结果仍持久化 structuredOutput.execution
-// ---------------------------------------------------------------------------
-
-test('subagent 失败于子会话创建后：错误结果不附文本 footer，仍持久化 structuredOutput.execution（失败卡可续接子会话）', async (t) => {
-  const { faux, app } = await openHelmxEnv(t, 'helmx-sa-err-footer-')
-  {
-    // 子代理回合只回思考无文本：driveTurn 在 onResolved 之后抛
-    // subagent_failed（完成但无文本输出）——真实失败时机。
-    faux.setResponses([
-      fauxToolMsg('subagent', { prompt: '会失败的任务', background: false }, { id: 'call-err-1' }),
-      fauxAssistantMessage([fauxThinking('只有思考没有正文')]),
-      fauxAssistantMessage('主回合继续'),
-    ])
-    await app.kernel.conversations.submitInput(1, '派生会失败的子代理')
-    await app.kernel.conversations.waitForIdle(1)
-
-    const detail = await app.kernel.conversations.getConversationDetail(1, { limit: 50 })
-    const text = toolResultText(detail, 'subagent')
-    const structured = toolResultDetails(detail, 'subagent')
-    assert.ok(text.includes('subagent_failed'), `应显式失败：${text.slice(0, 200)}`)
-    assert.equal(text.includes('[subagent '), false, '失败文本不附 [subagent ...] 尾行')
-    // 失败仍附 structuredOutput.execution：前端直接读取结构化关联子会话。
-    const child = app.kernel.conversations.listConversations().find((c) => c.parentConversationId === 1)
-    assert.ok(child, '子会话应已创建')
-    assert.ok(text.includes(String(child.id)), `失败输出文本应包含 execution.conversationId：${text}`)
-    assert.equal(
-      (structured['execution'] as Record<string, unknown>)?.['conversationId'],
-      child.id,
-      `失败输出 structuredOutput.execution 应含 conversationId=${child.id}，实得：${JSON.stringify(structured)}`,
-    )
-    // 运行期关联也已登记（后续 resume 更新 parentToolCallId 前历史失败卡不失联）。
-    assert.equal(child.parentToolCallId, 'call-err-1')
-  }
-})
-
-function fauxThinking(text: string): { type: 'thinking'; thinking: string } {
-  return { type: 'thinking', thinking: text }
-}
-
-// ---------------------------------------------------------------------------
-// 3. buildManagedEnv：受管环境构造
-// ---------------------------------------------------------------------------
-
-describe('buildManagedEnv 环境构造', () => {
-  it('buildManagedEnv：无受管 token provider 时不透传任何 HELMX_TOKEN', () => {
-    const stash = new SecretStash()
-    const deps: HelmxToolDeps = {
-      envFabric: createEnvFabric({}).execution,
-      dataDir: '/d',
-      defaultCwd: '/base',
-      hubUrl: 'http://127.0.0.1:3202',
-      redact: (t) => stash.redact(t),
-      artifacts: null as never,
-    }
-    const env = buildManagedEnv(deps, '/work', 3)
-    assert.equal(env['HELMX_TOKEN'], undefined)
-    const withProvider = buildManagedEnv({ ...deps, processToken: () => 'managed-tok' }, '/work', 3)
-    assert.equal(withProvider['HELMX_TOKEN'], 'managed-tok')
-  })
-})
-
-// ---------------------------------------------------------------------------
-// 4. Gate 执行环境：options.env 注入机制
-// ---------------------------------------------------------------------------
-
-describe('runGate/runShell options.env 注入', () => {
-  it('真实 Gate 子进程读自定义 env；HELMX 固定值与受管 token 不被注入覆盖；无 provider 时剥除注入的旧 token', async (t) => {
-    const { dataDir: dir, kernel } = await openMinimalRuntime([], {
-      t,
-      autoStart: false,
-      hubUrl: 'http://127.0.0.1:3999',
+    let declared: { name: string; inputSchema: Record<string, unknown> } | undefined
+    await kernel.plugins.register({
+      id: 'test:declare-observer', name: '声明观察者',
+      definePlugin(ctx) { ctx.hook.onBeforeTurn((p) => { declared = (p as { tools: Array<{ name: string; inputSchema: Record<string, unknown> }> }).tools.find((x) => x.name === 'subagent') }) },
     })
-    {
-      const spawnEnv: Record<string, string> = {
-        CI_TOOL_HOME: '/opt/ci-tools',
-        HELMX_CWD: '/evil-cwd',
-        HELMX_HUB_URL: 'http://evil.example',
-        HELMX_TOKEN: 'injected-stale-token',
-      }
-      const gate = await kernel.agentSpawn.runGate(
-        'printf "%s|%s|%s|%s" "$CI_TOOL_HOME" "$HELMX_CWD" "$HELMX_HUB_URL" "${HELMX_TOKEN:+set}"',
-        { cwd: dir, conversationId: 1, env: spawnEnv },
-      )
-      assert.equal(gate.ok, true, `gate 应成功：${gate.output}`)
-      const [toolHome, helmxCwd, hubUrl, tokenFlag] = gate.output.split('|')
-      assert.equal(toolHome, '/opt/ci-tools', '自定义 env 键应真实到达 Gate 子进程')
-      assert.equal(helmxCwd, dir, '受管 HELMX_CWD 不得被注入覆盖')
-      assert.equal(hubUrl, 'http://127.0.0.1:3999', '受管 HELMX_HUB_URL 不得被注入覆盖')
-      assert.equal(tokenFlag, 'set', '受管 token 应覆盖注入的旧 token（非空）')
-      assert.ok(!gate.output.includes('injected-stale-token'), '旧 token 值不得泄漏')
-    }
-  })
 
-  it('无受管 token provider 时 options.env 注入的 HELMX_TOKEN 也被剥除（真实子进程不可见）', async (t) => {
-    const dir = createTempDir(t, 'helmx-sa-gate2-')
-    const stash = new SecretStash()
-    const deps: HelmxToolDeps = {
-      envFabric: createEnvFabric({}).execution,
-      dataDir: dir,
-      defaultCwd: dir,
-      hubUrl: 'http://127.0.0.1:3202',
-      redact: (t) => stash.redact(t),
-      artifacts: null as never,
-    }
-    const result = await runShell(deps, 'echo "${HELMX_TOKEN:-UNSET} $CUSTOM_KEY"', {
-      cwd: dir,
-      env: { HELMX_TOKEN: 'stale-injected', CUSTOM_KEY: 'visible' },
+    const childCwd = join(dir, 'child-work'); mkdirSync(childCwd, { recursive: true })
+    const detail = await runTurn(kernel, faux, [
+      fauxToolMsg('subagent', { prompt: '子任务', label: '  调研子任务  ', agentType: 'assistant', cwd: childCwd, model: 'faux/faux-1', effort: 'low', background: false }),
+      fauxAssistantMessage('子代理的回答'), fauxAssistantMessage('主回合完成'),
+    ], '派生子代理')
+
+    assert.ok(declared)
+    const props = declared.inputSchema['properties'] as Record<string, { type?: string; pattern?: string; enum?: unknown[]; description?: string }>
+    for (const f of ['label', 'agentType', 'nodeId', 'cwd', 'isolation', 'resume', 'model', 'effort', 'fork']) assert.ok(props[f], `missing ${f}`)
+    assert.deepEqual({ type: props['nodeId']!.type, pattern: props['nodeId']!.pattern, iso: props['isolation']!.enum, atPat: props['agentType']!.pattern }, { type: 'string', pattern: NODE_ID_PATTERN, iso: ['worktree'], atPat: undefined })
+    assert.ok(props['nodeId']!.description?.includes('omit') && props['nodeId']!.description?.includes('Hub process host') && props['nodeId']!.description?.includes('Docker host'))
+    assert.ok(props['background']!.description?.includes('Omit by default') && props['background']!.description?.includes('Never pass background: true'))
+    assert.ok(props['model']!.description?.includes('tier/<id>') && props['agentType']!.description?.includes('tier/<id>') && props['agentType']!.description?.includes('Never'))
+
+    assert.equal(spawns.length, 1)
+    assert.deepEqual({ prompt: spawns[0]!.prompt, title: spawns[0]!.title, agentType: spawns[0]!.agentType, cwd: spawns[0]!.cwd, model: spawns[0]!.model, effort: spawns[0]!.effort, isolation: spawns[0]!.isolation }, {
+      prompt: '子任务', title: '调研子任务', agentType: 'assistant', cwd: childCwd, model: 'faux/faux-1', effort: 'low', isolation: undefined,
     })
-    assert.equal(result.ok, true)
-    assert.ok(result.output.includes('UNSET'), '无 provider 时注入的 HELMX_TOKEN 必须被剥除')
-    assert.ok(result.output.includes('visible'), '其余注入键正常透传')
-  })
 
-  it('process.env 同名键被 options.env 覆盖（基底 < 注入 < 受管变量三级合并）', async (t) => {
-    const { dataDir: dir, kernel } = await openMinimalRuntime([], { t, autoStart: false })
-    try {
-      process.env['HELMX_GATE_TEST_BASE'] = 'from-host'
-      const gate = await kernel.agentSpawn.runGate('printf "%s" "$HELMX_GATE_TEST_BASE"', {
-        cwd: dir,
-        env: { HELMX_GATE_TEST_BASE: 'from-inject' },
-      })
-      delete process.env['HELMX_GATE_TEST_BASE']
-      assert.equal(gate.ok, true)
-      assert.ok(gate.output.includes('from-inject'), `注入应覆盖宿主同名键：${gate.output}`)
-    } finally {
-      delete process.env['HELMX_GATE_TEST_BASE']
+    const text = toolResultText(detail, 'subagent'), details = toolResultDetails(detail, 'subagent'), envelope = JSON.parse(text) as Record<string, unknown>
+    const child = kernel.conversations.listConversations().find((c) => c.parentConversationId === 1)
+    assert.ok(child && child.title === '调研子任务' && !text.includes('[subagent ') && envelope['result'] === '子代理的回答' && !('result' in details))
+    for (const exec of [envelope['execution'], details['execution']] as Array<Record<string, unknown>>) {
+      assert.deepEqual({ cid: exec['conversationId'], cwd: exec['effectiveCwd'] }, { cid: child.id, cwd: childCwd })
     }
+    assert.equal(await kernel.conversations.getLastAssistantText(1), '主回合完成')
   })
-})
 
-test('外部子代理执行元数据的工具正文与持久结果统一脱敏', async (t) => {
-  const { kernel, faux } = await openWorkflowRuntime({ t, prefix: 'helmx-spawn-metadata-' })
-  {
+  it('resume 续接：以首调返回的 conversationId 续接原会话，不新建；不覆写 title；不镜像 result', async (t) => {
+    const spawns: AgentSpawnRequest[] = []
+    const { kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
+
+    await runTurn(kernel, faux, [fauxToolMsg('subagent', { prompt: '第一轮', background: false }), fauxAssistantMessage('第一轮回答'), fauxAssistantMessage('首回合完成')], '首调')
+    const child = kernel.conversations.listConversations().find((c) => c.parentConversationId === 1)!
+    assert.ok(child && spawns.length === 1)
+
+    const detail = await runTurn(kernel, faux, [fauxToolMsg('subagent', { prompt: '第二轮', label: '续接标签', resume: String(child.id), background: false }), fauxAssistantMessage('续接回答'), fauxAssistantMessage('续接回合完成')], '续接')
+    assert.deepEqual({ count: spawns.length, resume: spawns[1]!.resume, title: spawns[1]!.title }, { count: 2, resume: String(child.id), title: undefined })
+    const children = kernel.conversations.listConversations().filter((c) => c.parentConversationId === 1)
+    assert.deepEqual(children.map((c) => c.title), ['第一轮'])
+
+    const text = toolResultText(detail, 'subagent'), details = toolResultDetails(detail, 'subagent'), envelope = JSON.parse(text) as Record<string, unknown>
+    assert.ok(!text.includes('[subagent ') && !('result' in details) && envelope['result'] === '续接回答')
+    assert.deepEqual([(details['execution'] as Record<string, unknown>)['conversationId'], (envelope['execution'] as Record<string, unknown>)['conversationId']], [child.id, child.id])
+  })
+
+  it('不合法 isolation/label/nodeId 与 resume+nodeId 显式拒绝零派生；合法 nodeId 透传', async (t) => {
+    const spawns: AgentSpawnRequest[] = []
+    const { kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
+
+    for (const c of [
+      { args: { prompt: '坏隔离', isolation: 'docker' }, prompt: '坏 isolation', must: ['isolation', 'worktree'], forbid: ['subagent_failed'] },
+      { args: { prompt: '坏标签', label: { bad: true } as unknown as string }, prompt: '坏 label', must: ['label'], forbid: [] },
+      { args: { prompt: '坏节点', nodeId: '_bad/node!', background: false }, prompt: '非法 nodeId', must: ['nodeId'], forbid: [] },
+      { args: { prompt: '互斥调用', resume: '2', nodeId: 'gpu-1', background: false }, prompt: '互斥', must: ['nodeId 与 resume 互斥'], forbid: [] },
+    ]) {
+      const detail = await runTurn(kernel, faux, [fauxToolMsg('subagent', c.args), fauxAssistantMessage('回合完成')], c.prompt)
+      assert.equal(spawns.length, 0)
+      assert.equal(kernel.conversations.listConversations().filter((x) => x.parentConversationId === 1).length, 0)
+      const text = toolResultText(detail, 'subagent')
+      for (const m of c.must) assert.ok(text.includes(m), text.slice(0, 300))
+      for (const f of c.forbid) assert.equal(text.includes(f), false)
+    }
+
+    await runTurn(kernel, faux, [fauxToolMsg('subagent', { prompt: '显式本机任务', nodeId: 'local', background: false }), fauxAssistantMessage('本机完成'), fauxAssistantMessage('主回合完成')], '指定 nodeId=local')
+    assert.deepEqual({ count: spawns.length, nodeId: spawns[0]!.nodeId }, { count: 1, nodeId: 'local' })
+  })
+
+  it('agent_spawn handled 外部后端：onResolved 回传 executionId/effectiveCwd/worktree，且脱敏机密路径', async (t) => {
+    const { kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [createWorktreePlugin()] })
     const secret = 'private-metadata-folder'
     kernel.stash.addRedaction(secret)
+    let mode: 'plain' | 'secret' = 'plain'
     await kernel.plugins.register({
-      id: 'test:metadata-boundary',
+      id: 'test:external-backend', name: '外部后端',
       definePlugin(ctx) {
-        ctx.hook.onAgentSpawn((request) => {
-          request.onResolved?.({
-            nodeId: 'local',
-            executionId: 'pane-9',
-            effectiveCwd: `/srv/${secret}/task`,
-            meta: { 'builtin:worktree': { worktree: { path: `/srv/${secret}/task`, branch: `helmx/${secret}/task` } } },
-          })
-          return { action: 'handled', result: { answer: 42 } }
+        ctx.hook.onAgentSpawn((req: AgentSpawnRequest) => {
+          const base = mode === 'plain' ? '/srv/wt/helmx-42' : `/srv/${secret}/task`
+          const branch = mode === 'plain' ? 'helmx/wf-run-1' : `helmx/${secret}/task`
+          req.onResolved?.({ nodeId: 'local', executionId: 'pane-9', effectiveCwd: base, meta: { 'builtin:worktree': { worktree: { path: base, branch } } } })
+          return { action: 'handled', result: { external: 'done', detail: 7 } }
         })
       },
     })
-    faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('subagent', { prompt: '检查元数据', agentType: 'herdr:pi', background: false })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage('完成'),
-    ])
-    await kernel.conversations.submitInput(1, '执行任务')
-    await kernel.conversations.waitForIdle(1)
-    const detail = await kernel.conversations.getConversationDetail(1, { limit: 30 })
-    const output = JSON.stringify(detail)
-    assert.ok(detail.entries.some((entry) => entry.kind === 'pi.tool-result'))
-    assert.ok(output.includes('pane-9'), '非机密续接标识仍可读取')
-    assert.ok(output.includes('[REDACTED]'), '正文或元数据应包含脱敏标记')
-    assert.ok(!output.includes(secret), '执行目录与分支中的机密不得落入工具正文或结构化结果')
-  }
+
+    const d1 = await runTurn(kernel, faux, [fauxToolMsg('subagent', { prompt: '外部任务', agentType: 'herdr:agy', background: false }), fauxAssistantMessage('外部回合完成')], '外部后端')
+    const t1 = toolResultText(d1, 'subagent'), det1 = toolResultDetails(d1, 'subagent'), env1 = JSON.parse(t1) as Record<string, unknown>
+    const expectedExec = { nodeId: 'local', executionId: 'pane-9', effectiveCwd: '/srv/wt/helmx-42', worktree: { path: '/srv/wt/helmx-42', branch: 'helmx/wf-run-1' } }
+    assert.ok(!t1.includes('[subagent ') && !('result' in det1))
+    assert.deepEqual({ r: env1['result'], e1: env1['execution'], e2: det1['execution'], children: kernel.conversations.listConversations().filter((c) => c.parentConversationId === 1).length }, { r: { external: 'done', detail: 7 }, e1: expectedExec, e2: expectedExec, children: 0 })
+
+    mode = 'secret'
+    const d2 = await runTurn(kernel, faux, [fauxToolMsg('subagent', { prompt: '检查元数据', agentType: 'herdr:pi', background: false }), fauxAssistantMessage('完成')], '执行脱敏任务', 1, 30)
+    const raw = JSON.stringify(d2)
+    assert.ok(raw.includes('pane-9') && raw.includes('[REDACTED]') && !raw.includes(secret))
+  })
 })
 
-// ---------------------------------------------------------------------------
-// 5. subagent / SubagentWorkflow 工具 presentationMetaSchema 与轻量投影边界
-// ---------------------------------------------------------------------------
+describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
+  const wfInspect = (kernel: KernelRuntime, runId: string) =>
+    (kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId }) as Promise<{ run: WorkflowRunSummary }>).then((r) => r.run)
 
-describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Schema 边界', () => {
-  type RegisteredTool = PluginToolSpec & { presentationMetaSchema?: JsonSchema }
+  it('args 对象/scriptPath/resumeFromRunId 贯通；非法组合与空白 label 显式失败', async (t) => {
+    const { dataDir: dir, faux, kernel } = await openHelmxApp({ t, prefix: 'helmx-sa-wf1-' })
+    const doubleScript = 'export const meta = { name: "tool-args-obj", description: "t" }\nreturn args.items.map((x) => x * 2)'
 
-  function captureWorkflowTools(
-    workflowsStub: Record<string, unknown>,
-    hostStub: Record<string, unknown> = {},
-  ): Map<string, RegisteredTool> {
-    const tools = new Map<string, RegisteredTool>()
-    const ctx = {
-      host: {
-        listConversations: () => [],
-        redact: (text: string) => text,
-        ...hostStub,
-      },
-      tool(spec: RegisteredTool) {
-        tools.set(spec.name, spec)
-      },
-    } as unknown as HelmxPluginContext
-    registerWorkflowTools(ctx, {
-      workflows: workflowsStub as never,
-      assertCanSpawn: () => {},
-      resolveBackground: (_convId, explicit) => ({ ok: true, background: explicit === true }),
-      syncRunsDoc: () => {},
-    })
-    return tools
-  }
+    const d1 = await runTurn(kernel, faux, [fauxToolMsg('SubagentWorkflow', { script: doubleScript, label: ' 自定义编排 ', args: { items: [1, 2, 3] }, background: false }), fauxAssistantMessage('编排回合完成')], '跑编排')
+    const t1 = toolResultText(d1, 'SubagentWorkflow'), runId = extractRunId(t1)!
+    assert.ok(runId)
+    assert.deepEqual(toolResultDetails(d1, 'SubagentWorkflow'), { ok: true, runId, status: 'completed', label: '自定义编排' })
+    const p1 = JSON.parse(t1) as { status: string; name?: string; result?: unknown }
+    const done1 = await wfInspect(kernel, runId)
+    assert.deepEqual({ s: p1.status, n: p1.name, r: p1.result, dn: done1.name, dr: done1.result }, { s: 'completed', n: '自定义编排', r: [2, 4, 6], dn: '自定义编排', dr: [2, 4, 6] })
 
-  it('subagent：声明 presentationMetaSchema，大 result 与内部 worktree 元字段只进 structuredOutput、不污染 presentationMeta', async () => {
-    const largeResult = 'x'.repeat(40_000)
-    const execution = {
-      nodeId: 'local',
-      conversationId: 21,
-      effectiveCwd: '/wt/sub-21',
-      meta: {
-        'builtin:worktree': {
-          worktree: {
-            id: 'local:/wt/sub-21',
-            path: '/wt/sub-21',
-            branch: 'helmx/sub-21',
-            repoRoot: '/repo',
-            baseCommit: 'abc1234',
-          },
-        },
-      },
+    const scriptFile = join(dir, 'wf-script-file.js')
+    writeFileSync(scriptFile, 'export const meta = { name: "tool-script-path", description: "t" }\nreturn args.base + 30')
+    const d2 = await runTurn(kernel, faux, [fauxToolMsg('SubagentWorkflow', { scriptPath: scriptFile, args: { base: 12 }, background: false }), fauxAssistantMessage('完成')], '跑 scriptPath')
+    assert.equal((await wfInspect(kernel, extractRunId(toolResultText(d2, 'SubagentWorkflow'))!)).result, 42)
+
+    const d3 = await runTurn(kernel, faux, [fauxToolMsg('SubagentWorkflow', { resumeFromRunId: runId, background: false }), fauxAssistantMessage('完成')], '断点恢复')
+    const done3 = await wfInspect(kernel, extractRunId(toolResultText(d3, 'SubagentWorkflow'))!)
+    assert.deepEqual({ result: done3.result, replayedFrom: done3.replayedFrom }, { result: [2, 4, 6], replayedFrom: runId })
+
+    for (const bad of [
+      { args: { script: 'export const meta = { name: "x", description: "t" }\nreturn 1', scriptPath: '/tmp/other.js' }, must: ['workflow_failed', 'exactly one of'] },
+      { args: { script: 'export const meta = { name: "x", description: "t" }\nreturn 1', label: ' ' }, must: ['workflow_failed', 'label'] },
+    ]) {
+      const dbad = await runTurn(kernel, faux, [fauxToolMsg('SubagentWorkflow', bad.args), fauxAssistantMessage('完成')], '非法组合')
+      const txt = toolResultText(dbad, 'SubagentWorkflow')
+      for (const m of bad.must) assert.ok(txt.includes(m), txt.slice(0, 300))
     }
-    const runRecord = {
-      id: 'wf_sub_1',
-      name: 'subagent',
-      conversationId: 1,
-      kind: 'subagent' as const,
-      status: 'running' as const,
-      createdAt: 1,
-      updatedAt: 2,
-      result: largeResult,
-    }
-    let syncOutcome: { ok: true; value: string } | { ok: false; error: string } = { ok: true, value: largeResult }
-    const tools = captureWorkflowTools(
-      {
-        findRunByParentToolCall: () => undefined,
-        startBackgroundAgent: async () => ({ run: runRecord, execution }),
-        getRun: () => runRecord,
-        loadRunHeaderAndDetail: () => ({ header: { ...runRecord, phase: 'running', execution }, detail: { id: runRecord.id } }),
-        isHostClosing: () => false,
-        isAutoRecoverOnRestart: () => false,
-      },
-      {
-        spawnAgent: async (req: AgentSpawnRequest) => {
-          req.onResolved?.(execution)
-          if (!syncOutcome.ok) throw new Error(syncOutcome.error)
-          return syncOutcome.value
-        },
-      },
-    )
-
-    const subagentTool = tools.get('subagent')!
-    assert.ok(subagentTool.structuredOutputSchema, '应声明 structuredOutputSchema')
-    assert.ok(subagentTool.presentationMetaSchema, '应声明 presentationMetaSchema')
-
-    // 1) 同步终态（含 40KB result；直走 ctx.host.spawnAgent，不创建 WorkflowRun）
-    const settled = (await subagentTool.execute(
-      { prompt: '大载荷子代理', background: false },
-      { conversationId: 1, callId: 'call_sa_1' },
-    )) as { structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
-    assert.equal(settled.structuredOutput['result'], largeResult, 'structuredOutput 保留完整 result 给程序调用')
-    assert.equal('result' in settled.presentationMeta, false, 'presentationMeta 绝不镜像 final.result')
-    validateOrThrow(subagentTool.presentationMetaSchema!, settled.presentationMeta, 'subagent.presentationMeta')
-    assert.deepEqual(settled.presentationMeta, {
-      ok: true,
-      status: 'completed',
-      execution: {
-        nodeId: 'local',
-        conversationId: 21,
-        effectiveCwd: '/wt/sub-21',
-        worktree: { id: 'local:/wt/sub-21', path: '/wt/sub-21', branch: 'helmx/sub-21' },
-      },
-    })
-    assert.ok(JSON.stringify(settled.presentationMeta).length < 512)
-
-    // 2) 后台句柄：model-facing 文本必须显式「已启动、未完成、等自动汇报、不要轮询」；structuredOutput/presentationMeta 保持纯数据
-    const bg = (await subagentTool.execute(
-      { prompt: '后台子代理', background: true },
-      { conversationId: 1, callId: 'call_sa_bg' },
-    )) as {
-      output: Array<{ type: string; text?: string }>
-      structuredOutput: Record<string, unknown>
-      presentationMeta: Record<string, unknown>
-    }
-    validateOrThrow(subagentTool.presentationMetaSchema!, bg.presentationMeta, 'subagent.bg.presentationMeta')
-    assert.equal(bg.presentationMeta['background'], true)
-    assert.equal(bg.presentationMeta['runId'], 'wf_sub_1')
-    assert.equal('result' in bg.presentationMeta, false)
-    const bgText = bg.output.map((block) => block.text ?? '').join('\n')
-    assert.ok(bgText.includes('Started, not completed'), `后台句柄应明确未完成：${bgText}`)
-    assert.ok(bgText.includes('Do not poll'), `后台句柄应要求等待自动汇报而非轮询：${bgText}`)
-    assert.ok(bg.output[0]?.text !== undefined && JSON.parse(bg.output[0].text)['background'] === true, '首段 JSON 信封保持可解析')
-    assert.equal(JSON.stringify(bg.structuredOutput).includes('Started, not completed'), false, 'structuredOutput 不得混入提示文案')
-    assert.equal(JSON.stringify(bg.presentationMeta).includes('Started, not completed'), false, 'presentationMeta 不得混入提示文案')
-
-    // 3) 失败终态 + 参数前置校验错误
-    syncOutcome = { ok: false, error: largeResult }
-    const failed = (await subagentTool.execute(
-      { prompt: '失败子代理', background: false },
-      { conversationId: 1, callId: 'call_sa_fail' },
-    )) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
-    assert.equal(failed.isError, true)
-    assert.equal(failed.structuredOutput['result'], largeResult)
-    assert.equal('result' in failed.presentationMeta, false)
-    validateOrThrow(subagentTool.presentationMetaSchema!, failed.presentationMeta, 'subagent.failed.presentationMeta')
-
-    const badArg = (await subagentTool.execute(
-      { prompt: '坏参数', isolation: 'docker' },
-      { conversationId: 1, callId: 'call_sa_bad' },
-    )) as { isError: boolean; presentationMeta: Record<string, unknown> }
-    assert.equal(badArg.isError, true)
-    assert.deepEqual(badArg.presentationMeta, { ok: false })
-    validateOrThrow(subagentTool.presentationMetaSchema!, badArg.presentationMeta, 'subagent.badArg.presentationMeta')
-
-    // 4) 直调 execute 入口（绕过 JSON Schema）：非法 nodeId 与 resume + nodeId 均返回结构化错误
-    for (const badNode of ['_bad', 'bad/node', '', 123]) {
-      const badNodeRes = (await subagentTool.execute(
-        { prompt: '坏节点', nodeId: badNode },
-        { conversationId: 1, callId: `call_sa_bad_node_${String(badNode)}` },
-      )) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
-      assert.equal(badNodeRes.isError, true)
-      assert.equal(badNodeRes.structuredOutput['ok'], false)
-      assert.deepEqual(badNodeRes.presentationMeta, { ok: false })
-      validateOrThrow(subagentTool.presentationMetaSchema!, badNodeRes.presentationMeta, 'subagent.badNode.presentationMeta')
-    }
-    const conflictRes = (await subagentTool.execute(
-      { prompt: '冲突', resume: '21', nodeId: 'gpu-1' },
-      { conversationId: 1, callId: 'call_sa_node_resume' },
-    )) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
-    assert.equal(conflictRes.isError, true)
-    assert.equal(conflictRes.structuredOutput['ok'], false)
-    assert.match(String(conflictRes.structuredOutput['result']), /nodeId 与 resume 互斥/)
-    assert.deepEqual(conflictRes.presentationMeta, { ok: false })
-    validateOrThrow(subagentTool.presentationMetaSchema!, conflictRes.presentationMeta, 'subagent.conflictNode.presentationMeta')
   })
 
-  it('SubagentWorkflow：声明 presentationMetaSchema，完整 WorkflowRunSummary 仅进 structuredOutput，presentationMeta 仅存轻量索引', async () => {
-    const hugeRun = {
-      id: 'wf_big_1',
-      name: '全量验收编排',
-      conversationId: 1,
-      status: 'completed' as const,
-      createdAt: 1,
-      updatedAt: 2,
-      result: 'y'.repeat(40_000),
-      nodes: [{ id: 'n1', kind: 'agent', status: 'done', output: 'z'.repeat(20_000) }],
-      progress: [{ at: 1, kind: 'log', message: 'log-entry' }],
+  it('JSON 字符串或双重序列化 args 自动规范化并落盘真对象；subagent 失败仍保留 structuredOutput.execution', async (t) => {
+    const { dataDir: dir, faux, kernel } = await openHelmxApp({ t, prefix: 'helmx-sa-wf3-' })
+    for (const c of [
+      { script: 'export const meta = { name: "str-args-probe", description: "p" }\nreturn { type: typeof args, count: args.topics.length, n: args.n, topics: args.topics }', args: '{"topics": ["星辰", "大海"], "n": 42}', expectedResult: { type: 'object', count: 2, n: 42, topics: ['星辰', '大海'] }, expectedPersisted: { topics: ['星辰', '大海'], n: 42 } },
+      { script: 'export const meta = { name: "double-str-args", description: "d" }\nreturn args.items.map((x) => x * 2)', args: JSON.stringify('{"items": [10, 20]}'), expectedResult: [20, 40], expectedPersisted: { items: [10, 20] } },
+    ]) {
+      const detail = await runTurn(kernel, faux, [fauxToolMsg('SubagentWorkflow', { script: c.script, args: c.args, background: false }), fauxAssistantMessage('完成')], '跑字符串 args')
+      const txt = toolResultText(detail, 'SubagentWorkflow'), runId = extractRunId(txt)!
+      const parsed = JSON.parse(txt) as { status: string; result?: unknown }
+      assert.ok(runId && parsed.status === 'completed')
+      assert.deepEqual(parsed.result, c.expectedResult)
+      assert.ok(((await kernel.plugins.invokeAction('builtin:workflow', 'runs', { conversationId: 1 })) as { runs: Array<{ id: string }> }).runs.some((r) => r.id === runId))
+      assert.deepEqual((JSON.parse(readFileSync(join(dir, 'plugins', 'builtin%3Aworkflow', 'runs', `${runId}.detail.json`), 'utf-8')) as { args?: unknown }).args, c.expectedPersisted)
     }
+
+    const errDetail = await runTurn(kernel, faux, [fauxToolMsg('subagent', { prompt: '会失败的任务', background: false }, { id: 'call-err-1' }), fauxAssistantMessage([{ type: 'thinking', thinking: '只有思考没有正文' }]), fauxAssistantMessage('主回合继续')], '派生会失败的子代理')
+    const errText = toolResultText(errDetail, 'subagent'), structured = toolResultDetails(errDetail, 'subagent')
+    const child = kernel.conversations.listConversations().find((c) => c.parentConversationId === 1)!
+    assert.ok(errText.includes('subagent_failed') && !errText.includes('[subagent ') && errText.includes(String(child.id)))
+    assert.deepEqual({ cid: (structured['execution'] as Record<string, unknown>)['conversationId'], callId: child.parentToolCallId }, { cid: child.id, callId: 'call-err-1' })
+  })
+})
+
+describe('buildManagedEnv 与 runGate/runShell options.env 注入', () => {
+  it('buildManagedEnv 与 runShell 无 provider 时剥除 HELMX_TOKEN；runGate 三级合并（process.env < options.env < 受管变量）', async (t) => {
+    const dir = createTempDir(t, 'helmx-sa-env-')
+    const stash = new SecretStash()
+    const deps: HelmxToolDeps = { envFabric: createEnvFabric({}).execution, dataDir: dir, defaultCwd: dir, hubUrl: 'http://127.0.0.1:3202', redact: (s) => stash.redact(s), artifacts: null as never }
+    assert.equal(buildManagedEnv(deps, '/work', 3)['HELMX_TOKEN'], undefined)
+    assert.equal(buildManagedEnv({ ...deps, processToken: () => 'managed-tok' }, '/work', 3)['HELMX_TOKEN'], 'managed-tok')
+
+    const shellRes = await runShell(deps, 'echo "${HELMX_TOKEN:-UNSET} $CUSTOM_KEY"', { cwd: dir, env: { HELMX_TOKEN: 'stale-injected', CUSTOM_KEY: 'visible' } })
+    assert.ok(shellRes.ok && shellRes.output.includes('UNSET') && shellRes.output.includes('visible'))
+
+    const { dataDir: gDir, kernel } = await openMinimalRuntime([], { t, autoStart: false, hubUrl: 'http://127.0.0.1:3999' })
+    const gate = await kernel.agentSpawn.runGate('printf "%s|%s|%s|%s" "$CI_TOOL_HOME" "$HELMX_CWD" "$HELMX_HUB_URL" "${HELMX_TOKEN:+set}"', {
+      cwd: gDir, conversationId: 1, env: { CI_TOOL_HOME: '/opt/ci-tools', HELMX_CWD: '/evil-cwd', HELMX_HUB_URL: 'http://evil.example', HELMX_TOKEN: 'injected-stale-token' },
+    })
+    assert.equal(gate.ok, true, gate.output)
+    assert.deepEqual(gate.output.split('|'), ['/opt/ci-tools', gDir, 'http://127.0.0.1:3999', 'set'])
+    assert.equal(gate.output.includes('injected-stale-token'), false)
+
+    process.env['HELMX_GATE_TEST_BASE'] = 'from-host'
+    try {
+      const g2 = await kernel.agentSpawn.runGate('printf "%s" "$HELMX_GATE_TEST_BASE"', { cwd: gDir, env: { HELMX_GATE_TEST_BASE: 'from-inject' } })
+      assert.ok(g2.ok && g2.output.includes('from-inject'))
+    } finally { delete process.env['HELMX_GATE_TEST_BASE'] }
+  })
+})
+
+describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠偏与派工指引', () => {
+  it('subagent：presentationMetaSchema 剥离大 result 与内部 worktree 元字段；后台提示文本与非法 nodeId/互斥拦截', async () => {
+    const largeResult = 'x'.repeat(40_000)
+    const execution = { nodeId: 'local', conversationId: 21, effectiveCwd: '/wt/sub-21', meta: { 'builtin:worktree': { worktree: { id: 'local:/wt/sub-21', path: '/wt/sub-21', branch: 'helmx/sub-21', repoRoot: '/repo', baseCommit: 'abc1234' } } } }
+    const runRecord = { id: 'wf_sub_1', name: 'subagent', conversationId: 1, kind: 'subagent' as const, status: 'running' as const, createdAt: 1, updatedAt: 2, result: largeResult }
+    let syncOutcome: { ok: true; value: string } | { ok: false; error: string } = { ok: true, value: largeResult }
+    const subTool = captureTools({
+      workflows: { findRunByParentToolCall: () => undefined, startBackgroundAgent: async () => ({ run: runRecord, execution }), getRun: () => runRecord, loadRunHeaderAndDetail: () => ({ header: { ...runRecord, phase: 'running', execution }, detail: { id: runRecord.id } }), isHostClosing: () => false, isAutoRecoverOnRestart: () => false },
+      host: { spawnAgent: async (req: AgentSpawnRequest) => { req.onResolved?.(execution); if (!syncOutcome.ok) throw new Error(syncOutcome.error); return syncOutcome.value } },
+    }).get('subagent')!
+    assert.ok(subTool.structuredOutputSchema && subTool.presentationMetaSchema)
+
+    const settled = (await subTool.execute({ prompt: '大载荷子代理', background: false }, { conversationId: 1, callId: 'call_sa_1' })) as { structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    assert.ok(settled.structuredOutput['result'] === largeResult && !('result' in settled.presentationMeta) && JSON.stringify(settled.presentationMeta).length < 512)
+    validateOrThrow(subTool.presentationMetaSchema, settled.presentationMeta, 'subagent.presentationMeta')
+    assert.deepEqual(settled.presentationMeta, { ok: true, status: 'completed', execution: { nodeId: 'local', conversationId: 21, effectiveCwd: '/wt/sub-21', worktree: { id: 'local:/wt/sub-21', path: '/wt/sub-21', branch: 'helmx/sub-21' } } })
+
+    const bg = (await subTool.execute({ prompt: '后台子代理', background: true }, { conversationId: 1, callId: 'call_sa_bg' })) as { output: Array<{ text?: string }>; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    validateOrThrow(subTool.presentationMetaSchema, bg.presentationMeta, 'subagent.bg.presentationMeta')
+    assert.ok(bg.presentationMeta['background'] === true && bg.presentationMeta['runId'] === 'wf_sub_1' && !('result' in bg.presentationMeta))
+    const bgText = bg.output.map((b) => b.text ?? '').join('\n')
+    assert.ok(bgText.includes('Started, not completed') && bgText.includes('Do not poll') && JSON.parse(bg.output[0]!.text!)['background'] === true)
+    assert.equal(JSON.stringify(bg.structuredOutput).includes('Started, not completed') || JSON.stringify(bg.presentationMeta).includes('Started, not completed'), false)
+
+    syncOutcome = { ok: false, error: largeResult }
+    const failed = (await subTool.execute({ prompt: '失败', background: false }, { conversationId: 1, callId: 'call_sa_fail' })) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    assert.ok(failed.isError && failed.structuredOutput['result'] === largeResult && !('result' in failed.presentationMeta))
+    validateOrThrow(subTool.presentationMetaSchema, failed.presentationMeta, 'subagent.failed.presentationMeta')
+
+    for (const [callId, args, errRe] of [
+      ['bad_iso', { prompt: '坏参数', isolation: 'docker' }, undefined],
+      ...(['_bad', 'bad/node', '', 123] as const).map((n) => [`bad_node_${String(n)}`, { prompt: '坏节点', nodeId: n }, undefined] as const),
+      ['conflict', { prompt: '冲突', resume: '21', nodeId: 'gpu-1' }, /nodeId 与 resume 互斥/],
+    ] as Array<[string, Record<string, unknown>, RegExp | undefined]>) {
+      const r = (await subTool.execute(args, { conversationId: 1, callId })) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+      assert.deepEqual({ err: r.isError, ok: r.structuredOutput['ok'], meta: r.presentationMeta }, { err: true, ok: false, meta: { ok: false } })
+      if (errRe) assert.match(String(r.structuredOutput['result']), errRe)
+      validateOrThrow(subTool.presentationMetaSchema, r.presentationMeta, `subagent.${callId}`)
+    }
+  })
+
+  it('SubagentWorkflow：presentationMeta 仅存轻量索引；终态重放不谎称仍在执行；异常失败路径合规', async () => {
+    const hugeRun = { id: 'wf_big_1', name: '全量验收编排', conversationId: 1, status: 'completed' as const, createdAt: 1, updatedAt: 2, result: 'y'.repeat(40_000), nodes: [{ id: 'n1', kind: 'agent', status: 'done', output: 'z'.repeat(20_000) }], progress: [{ at: 1, kind: 'log', message: 'log-entry' }] }
     let currentRun = hugeRun
-    const tools = captureWorkflowTools({
-      findRunByParentToolCall: () => undefined,
-      run: async () => currentRun,
-      getRun: () => currentRun,
-      waitForeground: async () => 'settled',
-      isHostClosing: () => false,
-      isAutoRecoverOnRestart: () => false,
-    })
+    const wfTool = captureTools({ workflows: { findRunByParentToolCall: () => undefined, run: async () => currentRun, getRun: () => currentRun, waitForeground: async () => 'settled', isHostClosing: () => false, isAutoRecoverOnRestart: () => false } }).get('SubagentWorkflow')!
+    assert.ok(wfTool.structuredOutputSchema && wfTool.presentationMetaSchema)
+    const bgDesc = (wfTool.inputSchema as { properties?: Record<string, { description?: string }> }).properties!['background']?.description ?? ''
+    assert.ok(bgDesc.includes('Omit by default') && bgDesc.includes('Never pass background: true'))
 
-    const wfTool = tools.get('SubagentWorkflow')!
-    assert.ok(wfTool.structuredOutputSchema, '应声明 structuredOutputSchema')
-    assert.ok(wfTool.presentationMetaSchema, '应声明 presentationMetaSchema')
-    const wfProps = (wfTool.inputSchema as { properties?: Record<string, { description?: string }> }).properties!
-    assert.ok(
-      wfProps['background']?.description?.includes('Omit by default') &&
-        wfProps['background']?.description?.includes('Never pass background: true'),
-      `SubagentWorkflow.background 描述应紧缩：${wfProps['background']?.description}`,
-    )
-
-    // 1) 同步终态（含 60KB summary）
-    const settled = (await wfTool.execute(
-      { script: 'return 1', background: false },
-      { conversationId: 1, callId: 'call_wf_1' },
-    )) as { structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
-    assert.deepEqual(settled.structuredOutput['summary'], hugeRun, 'structuredOutput 保留完整 WorkflowRunSummary')
-    assert.equal('summary' in settled.presentationMeta, false, 'presentationMeta 绝不镜像 WorkflowRunSummary')
-    assert.equal('nodes' in settled.presentationMeta, false)
-    assert.equal('result' in settled.presentationMeta, false)
-    validateOrThrow(wfTool.presentationMetaSchema!, settled.presentationMeta, 'workflow.presentationMeta')
-    assert.deepEqual(settled.presentationMeta, {
-      ok: true,
-      runId: 'wf_big_1',
-      status: 'completed',
-      label: '全量验收编排',
-    })
+    const settled = (await wfTool.execute({ script: 'return 1', background: false }, { conversationId: 1, callId: 'call_wf_1' })) as { structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    assert.deepEqual(settled.structuredOutput['summary'], hugeRun)
+    assert.deepEqual(settled.presentationMeta, { ok: true, runId: 'wf_big_1', status: 'completed', label: '全量验收编排' })
+    validateOrThrow(wfTool.presentationMetaSchema, settled.presentationMeta, 'workflow.presentationMeta')
     assert.ok(JSON.stringify(settled.presentationMeta).length < 256)
 
-    // 2) 后台调度句柄：model-facing 文本显式「已启动、未完成、等自动汇报、不要轮询」；structuredOutput/presentationMeta 保持纯数据
     currentRun = { ...hugeRun, status: 'running' as never }
-    const bg = (await wfTool.execute(
-      { script: 'return 1', background: true },
-      { conversationId: 1, callId: 'call_wf_bg' },
-    )) as {
-      output: Array<{ type: string; text?: string }>
-      structuredOutput: Record<string, unknown>
-      presentationMeta: Record<string, unknown>
-    }
-    assert.equal(bg.structuredOutput['background'], true)
-    assert.deepEqual(bg.structuredOutput['summary'], currentRun)
-    validateOrThrow(wfTool.presentationMetaSchema!, bg.presentationMeta, 'workflow.bg.presentationMeta')
-    assert.deepEqual(bg.presentationMeta, {
-      ok: true,
-      background: true,
-      runId: 'wf_big_1',
-      status: 'running',
-      label: '全量验收编排',
-    })
-    const bgText = bg.output.map((block) => block.text ?? '').join('\n')
-    assert.ok(bgText.includes('Started, not completed'), `后台句柄应明确未完成：${bgText}`)
-    assert.ok(bgText.includes('Do not poll'), `后台句柄应要求等待自动汇报而非轮询：${bgText}`)
-    assert.ok(bg.output[0]?.text !== undefined && JSON.parse(bg.output[0].text)['background'] === true, '首段 JSON 信封保持可解析')
-    assert.equal(JSON.stringify(bg.structuredOutput).includes('Started, not completed'), false, 'structuredOutput 不得混入提示文案')
-    assert.equal(JSON.stringify(bg.presentationMeta).includes('Started, not completed'), false, 'presentationMeta 不得混入提示文案')
+    const bg = (await wfTool.execute({ script: 'return 1', background: true }, { conversationId: 1, callId: 'call_wf_bg' })) as { output: Array<{ text?: string }>; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    assert.deepEqual({ bg: bg.structuredOutput['background'], sum: bg.structuredOutput['summary'], meta: bg.presentationMeta }, { bg: true, sum: currentRun, meta: { ok: true, background: true, runId: 'wf_big_1', status: 'running', label: '全量验收编排' } })
+    validateOrThrow(wfTool.presentationMetaSchema, bg.presentationMeta, 'workflow.bg.presentationMeta')
+    const bgText = bg.output.map((b) => b.text ?? '').join('\n')
+    assert.ok(bgText.includes('Started, not completed') && bgText.includes('Do not poll') && JSON.parse(bg.output[0]!.text!)['background'] === true)
+    assert.equal(JSON.stringify(bg.structuredOutput).includes('Started, not completed') || JSON.stringify(bg.presentationMeta).includes('Started, not completed'), false)
 
-    // 2b) 已终态的后台重放句柄不得谎称「仍在执行」
     const replayRun = { ...hugeRun, id: 'wf_done_1', status: 'completed' as const }
-    const replayTools = captureWorkflowTools({
-      findRunByParentToolCall: (_convId: number, callId: string) =>
-        callId === 'call_wf_replay' ? replayRun : undefined,
-      getRun: () => replayRun,
-      isHostClosing: () => false,
-      isAutoRecoverOnRestart: () => false,
-    })
-    const replay = (await replayTools.get('SubagentWorkflow')!.execute(
-      { script: 'return 1', background: true },
-      { conversationId: 1, callId: 'call_wf_replay' },
-    )) as { output: Array<{ type: string; text?: string }>; presentationMeta: Record<string, unknown> }
-    assert.equal(replay.output.length, 1, '终态重放句柄不得追加「仍在执行」提示')
-    assert.equal(replay.presentationMeta['status'], 'completed')
+    const replay = (await captureTools({ workflows: { findRunByParentToolCall: (_c: number, id: string) => (id === 'call_wf_replay' ? replayRun : undefined), getRun: () => replayRun, isHostClosing: () => false, isAutoRecoverOnRestart: () => false } }).get('SubagentWorkflow')!.execute({ script: 'return 1', background: true }, { conversationId: 1, callId: 'call_wf_replay' })) as { output: unknown[]; presentationMeta: Record<string, unknown> }
+    assert.deepEqual({ len: replay.output.length, status: replay.presentationMeta['status'] }, { len: 1, status: 'completed' })
 
-    // 3) 异常捕获失败路径
-    const errTools = captureWorkflowTools({
-      findRunByParentToolCall: () => undefined,
-      run: async () => {
-        throw new Error('boom')
-      },
-      isHostClosing: () => false,
-      isAutoRecoverOnRestart: () => false,
-    })
-    const errRes = (await errTools.get('SubagentWorkflow')!.execute(
-      { script: 'throw 1', background: false },
-      { conversationId: 1, callId: 'call_wf_err' },
-    )) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
-    assert.equal(errRes.isError, true)
-    assert.equal(errRes.structuredOutput['summary'], 'boom')
-    assert.deepEqual(errRes.presentationMeta, { ok: false, status: 'failed' })
-    validateOrThrow(wfTool.presentationMetaSchema!, errRes.presentationMeta, 'workflow.err.presentationMeta')
+    const errRes = (await captureTools({ workflows: { findRunByParentToolCall: () => undefined, run: async () => { throw new Error('boom') }, isHostClosing: () => false, isAutoRecoverOnRestart: () => false } }).get('SubagentWorkflow')!.execute({ script: 'throw 1', background: false }, { conversationId: 1, callId: 'call_wf_err' })) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    assert.deepEqual({ isError: errRes.isError, summary: errRes.structuredOutput['summary'], meta: errRes.presentationMeta }, { isError: true, summary: 'boom', meta: { ok: false, status: 'failed' } })
+    validateOrThrow(wfTool.presentationMetaSchema, errRes.presentationMeta, 'workflow.err.presentationMeta')
   })
 
-  it('人类会话默认后台调用 subagent 传 agentType: tier/reviewer 时同步拦截：返回 isError 纠偏提示、绝不落盘 WorkflowRun、不触发 agent_spawn', async (t) => {
+  it('人类会话默认后台传 agentType: tier/* 同步拦截：返回 isError 纠偏提示、零 WorkflowRun、零 worktree、零 agent_spawn', async (t) => {
     const spawns: AgentSpawnRequest[] = []
-    const { kernel, faux } = await openWorkflowRuntime({
-      t,
-      prefix: 'helmx-subagent-tier-guard-',
-      extraPlugins: [createWorktreePlugin(), spawnObserver(spawns)],
-    })
-    {
-
-      faux.setResponses([
-        fauxToolMsg('subagent', { prompt: '审查本次改动', agentType: 'tier/reviewer', }),
-        fauxAssistantMessage('收到纠偏提示，已停止错误派工'),
-      ])
-
-      await kernel.conversations.submitInput(1, '请派审查子代理')
-      await kernel.conversations.waitForIdle(1)
-
-      const detail = await kernel.conversations.getConversationDetail(1, { limit: 30 })
-      const toolEntry = [...detail.entries].reverse().find((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === 'subagent')
-      assert.ok(toolEntry, '应存在 subagent 的 pi.tool-result')
-      const toolMsg = toolEntry.model?.[0] as { isError?: boolean; content?: Array<{ type: string; text?: string }> }
-      assert.equal(toolMsg.isError, true, '传入 tier/reviewer 到 agentType 必须返回 isError: true')
-      const text = toolResultText(detail, 'subagent')
-      assert.ok(text.includes('tier/reviewer'), `错误信息应点名 tier/reviewer: ${text}`)
-      assert.ok(text.includes('model'), `错误信息应提示使用 model 参数: ${text}`)
-      assert.equal(text.toLowerCase().includes('illegal profile id'), false, `不应退化为 illegal profile id: ${text}`)
-
-      const runsResult = (await kernel.plugins.invokeAction('builtin:workflow', 'runs', {})) as { runs: unknown[] }
-      assert.deepEqual(runsResult.runs, [], '默认后台模式被前置校验拦截后绝不得创建/落盘任何 WorkflowRun')
-      assert.equal(spawns.length, 0, '前置拦截后不得进入 agent_spawn 钩子链')
-      assert.equal(
-        kernel.conversations.listConversations().filter((c) => c.parentConversationId === 1).length,
-        0,
-        '不得创建子会话',
-      )
-
-      // 组合 isolation: 'worktree' + agentType: 'tier/coder'：同样在分配 worktree 之前拦截
-      faux.setResponses([
-        fauxToolMsg('subagent', { prompt: '隔离开发', agentType: 'tier/coder', isolation: 'worktree', }),
-        fauxAssistantMessage('收到 worktree + tier 纠偏提示'),
-      ])
-      await kernel.conversations.submitInput(1, '派发隔离 coder')
-      await kernel.conversations.waitForIdle(1)
-
-      const wtDetail = await kernel.conversations.getConversationDetail(1, { limit: 30 })
-      const wtToolEntry = [...wtDetail.entries].reverse().find((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === 'subagent')
-      assert.ok(wtToolEntry)
-      assert.equal((wtToolEntry.model?.[0] as { isError?: boolean }).isError, true)
-      const wtText = toolResultText(wtDetail, 'subagent')
-      assert.ok(wtText.includes('tier/coder') && wtText.includes('model'), `应含 tier/coder 与 model 提示: ${wtText}`)
-      assert.equal(wtText.toLowerCase().includes('illegal profile id'), false)
-      const wtRuns = (await kernel.plugins.invokeAction('builtin:workflow', 'runs', {})) as { runs: unknown[] }
-      assert.deepEqual(wtRuns.runs, [], '不得创建 WorkflowRun')
-      const wtList = (await kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as { worktrees: unknown[] }
-      assert.deepEqual(wtList.worktrees, [], '不得分配孤儿 worktree')
-      assert.equal(spawns.length, 0, '不得触发 agent_spawn 钩子')
+    const { kernel, faux } = await openWorkflowRuntime({ t, prefix: 'helmx-subagent-tier-guard-', extraPlugins: [createWorktreePlugin(), spawnObserver(spawns)] })
+    for (const c of [
+      { args: { prompt: '审查改动', agentType: 'tier/reviewer' }, tier: 'tier/reviewer' },
+      { args: { prompt: '隔离开发', agentType: 'tier/coder', isolation: 'worktree' }, tier: 'tier/coder' },
+    ]) {
+      const detail = await runTurn(kernel, faux, [fauxToolMsg('subagent', c.args), fauxAssistantMessage('收到纠偏提示')], `派发 ${c.tier}`, 1, 30)
+      assert.equal(findToolMsg(detail, 'subagent').isError, true)
+      const txt = toolResultText(detail, 'subagent')
+      assert.ok(txt.includes(c.tier) && txt.includes('model') && !txt.toLowerCase().includes('illegal profile id'), txt)
+      assert.deepEqual(((await kernel.plugins.invokeAction('builtin:workflow', 'runs', {})) as { runs: unknown[] }).runs, [])
+      assert.deepEqual(((await kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as { worktrees: unknown[] }).worktrees, [])
+      assert.equal(spawns.length, 0)
+      assert.equal(kernel.conversations.listConversations().filter((x) => x.parentConversationId === 1).length, 0)
     }
   })
 
-  it('派工指引：默认当前回合直接完成，用户要求/并行/独立上下文成立才委派（隔离工作树是工作区要求而非委派理由）；不阻塞仅限人类后台；background 操作细则只留在参数描述', () => {
-    const tools = captureWorkflowTools({})
-    const subagentGuidelines = tools.get('subagent')!.promptGuidelines ?? []
-    const joinedSubagent = subagentGuidelines.join(' | ')
-    assert.ok(
-      subagentGuidelines.some(
-        (g) => g.startsWith('Work directly in the current turn') && g.includes('do not delegate just because a task is large, multi-step, or splittable'),
-      ),
-      `subagent.promptGuidelines 应先声明「默认自己做」与委派门槛：${joinedSubagent}`,
-    )
-    assert.ok(
-      joinedSubagent.includes('user explicitly asks for delegation or multi-agent collaboration'),
-      `用户明确要求协作应成为委派理由：${joinedSubagent}`,
-    )
-    assert.ok(
-      joinedSubagent.includes('isolated worktree or branch') &&
-        joinedSubagent.includes('workspace requirement, not a delegation reason') &&
-        !joinedSubagent.includes('must land in an isolated worktree or branch (pass isolation'),
-      `隔离工作树应被定性为工作区要求而非委派理由，并指向当前会话自己的 attach 入口：${joinedSubagent}`,
-    )
-    assert.ok(
-      joinedSubagent.includes('only in human conversations') &&
-        joinedSubagent.includes('ownedBy="human"') &&
-        joinedSubagent.includes('ownedBy="helmx"') &&
-        joinedSubagent.includes('run subagent calls synchronously'),
-      `不阻塞应只在人类后台成立，自动化会话应明确同步：${joinedSubagent}`,
-    )
-    assert.ok(
-      subagentGuidelines.some((g) => g.includes('one self-contained subtask') && g.includes('SubagentWorkflow') && g.includes('peer collaboration board')),
-      'subagent.promptGuidelines 应保留三种执行面的选择规则',
-    )
-    const wfGuidelines = tools.get('SubagentWorkflow')!.promptGuidelines ?? []
-    const joinedWf = wfGuidelines.join(' | ')
-    assert.ok(
-      wfGuidelines.some((g) => g.startsWith('Reserve SubagentWorkflow') && g.includes('fixed sequence of steps alone is not a reason')),
-      `SubagentWorkflow.promptGuidelines 应声明固定拓扑需实际需要并行/门禁/复用/断点：${joinedWf}`,
-    )
-    assert.ok(
-      wfGuidelines.some((g) => g.includes('not for a single self-contained subtask') || g.includes('Not for a single self-contained subtask')),
-      'SubagentWorkflow.promptGuidelines 应保留对 subagent 与 peer board 的排除项',
-    )
-    assert.ok(
-      wfGuidelines.some((g) => g.startsWith('Work directly in the current turn')),
-      `SubagentWorkflow.promptGuidelines 应与 subagent 共用「默认自己做」：${joinedWf}`,
-    )
-    for (const [name, guidelines] of [
-      ['subagent', subagentGuidelines],
-      ['SubagentWorkflow', wfGuidelines],
-    ] as const) {
-      const joined = guidelines.join(' | ')
-      assert.equal(joined.includes('Never pass background: true'), false, `${name}.promptGuidelines 不重复 background 操作细则`)
-      assert.equal(joined.includes('Omit by default'), false, `${name}.promptGuidelines 不重复 background 操作细则`)
-      assert.ok(
-        guidelines.some((g) => g.startsWith('Background non-blocking is a delegation reason only in human conversations')),
-        `${name}.promptGuidelines 应保留人类/自动化背景语义区分：${joined}`,
-      )
+  it('派工指引静态契约与真实请求投影（人类 vs 自动化会话、swarm 与 workflow 同门槛）', async (t) => {
+    const tools = captureTools()
+    const subG = tools.get('subagent')!.promptGuidelines ?? [], wfG = tools.get('SubagentWorkflow')!.promptGuidelines ?? []
+    const jSub = subG.join(' | '), jWf = wfG.join(' | ')
+    assert.ok(subG.some((g) => g.startsWith('Work directly in the current turn') && g.includes('do not delegate just because a task is large, multi-step, or splittable')))
+    assert.ok(jSub.includes('user explicitly asks for delegation or multi-agent collaboration') && jSub.includes('isolated worktree or branch') && jSub.includes('workspace requirement, not a delegation reason') && !jSub.includes('must land in an isolated worktree or branch (pass isolation'))
+    assert.ok(jSub.includes('only in human conversations') && jSub.includes('ownedBy="human"') && jSub.includes('ownedBy="helmx"') && jSub.includes('run subagent calls synchronously'))
+    assert.ok(subG.some((g) => g.includes('one self-contained subtask') && g.includes('SubagentWorkflow') && g.includes('peer collaboration board')))
+    assert.ok(wfG.some((g) => g.startsWith('Reserve SubagentWorkflow') && g.includes('fixed sequence of steps alone is not a reason')) && wfG.some((g) => g.toLowerCase().includes('not for a single self-contained subtask')) && wfG.some((g) => g.startsWith('Work directly in the current turn')))
+    for (const [g, j] of [[subG, jSub], [wfG, jWf]] as const) {
+      assert.equal(j.includes('Never pass background: true') || j.includes('Omit by default'), false)
+      assert.ok(g.some((x) => x.startsWith('Background non-blocking is a delegation reason only in human conversations')))
     }
-  })
 
-  it('真实请求投影：人类与自动化会话均含「默认自己做」，自动化会话明确同步且不含相反建议；swarm 与 workflow 共用同一套门槛', async (t) => {
-    const { dataDir, kernel, faux } = await openWorkflowRuntime({
-      t,
-      prefix: 'helmx-dispatch-projection-',
-      extraPlugins: [createWorktreePlugin(), createSwarmPlugin()],
-      autoStart: true,
-    })
-    {
-
-      const captures: Array<{ toolNames: string[]; sectionsById: Record<string, string> }> = []
-      const capture = (ctx: { messages: unknown[] }) => {
-        const messages = ctx.messages as unknown as Record<string, unknown>[]
-        const sectionsById: Record<string, string> = {}
-        for (const message of messages) {
-          if (message['role'] !== 'system' || typeof message['sections'] !== 'object' || message['sections'] === null) continue
-          for (const [key, value] of Object.entries(message['sections'] as Record<string, unknown>)) {
-            if (typeof value === 'string') sectionsById[key] = value
-          }
-        }
-        captures.push({ toolNames: getCurrentTools(messages as never).map((tool) => tool.name), sectionsById })
-        return fauxAssistantMessage('projection captured')
-      }
-      faux.setResponses([capture, capture, capture])
-
-      // 人类交互会话：workflow + swarm 工具均可见，两个插件的派工指引共用同一套「默认自己做」。
-      const human = await kernel.conversations.createConversation({ title: 'human projection' })
-      await kernel.conversations.submitInput(human.id, '请处理任务')
-      await kernel.conversations.waitForIdle(human.id)
-      const humanMeta = captures.at(-1)!
-      for (const expected of ['subagent', 'SubagentWorkflow', 'swarm_create_group']) {
-        assert.ok(humanMeta.toolNames.includes(expected), `人类会话应可见 ${expected}：${humanMeta.toolNames.join(',')}`)
-      }
-      const humanGuidelines = humanMeta.sectionsById['prompt.tools.guidelines'] ?? ''
-      assert.ok(humanGuidelines.includes('- subagent: Work directly in the current turn'), `subagent 指引应默认自己做：${humanGuidelines}`)
-      assert.ok(humanGuidelines.includes('- swarm_create_group: Work directly in the current turn'), `swarm 指引应共用默认自己做：${humanGuidelines}`)
-      assert.ok(humanGuidelines.includes('only in human conversations'), `人类会话应看到后台不阻塞仅限人类的说明：${humanGuidelines}`)
-      const swarmGuidelineLines = humanGuidelines
-        .split('\n')
-        .filter((line) => line.startsWith('- swarm_create_group:'))
-        .join('\n')
-      assert.equal(swarmGuidelineLines.includes('subagent'), false, `swarm 指引即使 workflow 启用也不静态点名 subagent：${swarmGuidelineLines}`)
-      assert.equal(swarmGuidelineLines.includes('SubagentWorkflow'), false, `swarm 指引即使 workflow 启用也不静态点名 SubagentWorkflow：${swarmGuidelineLines}`)
-
-      // 自动化会话：仍含默认自己做，但明确 subagent 调用同步执行，不得出现「长任务不阻塞」的反向建议。
-      const auto = await kernel.conversations.createConversation({ title: 'automation projection' })
-      kernel.ownership.markOwnership(auto.id, 'helmx')
-      await kernel.conversations.submitInput(auto.id, '自动任务')
-      await kernel.conversations.waitForIdle(auto.id)
-      const autoMeta = captures.at(-1)!
-      assert.ok(autoMeta.toolNames.includes('subagent'), `自动化会话应可见 subagent：${autoMeta.toolNames.join(',')}`)
-      assert.equal(autoMeta.toolNames.includes('swarm_create_group'), false, '自动化会话不得暴露仅限顶层人类会话的 swarm_create_group')
-      const autoGuidelines = autoMeta.sectionsById['prompt.tools.guidelines'] ?? ''
-      assert.ok(autoGuidelines.includes('- subagent: Work directly in the current turn'), `自动化会话也应默认自己做：${autoGuidelines}`)
-      assert.ok(
-        autoGuidelines.includes('ownedBy="helmx"') && autoGuidelines.includes('run subagent calls synchronously'),
-        `自动化会话应明确 subagent 同步执行：${autoGuidelines}`,
-      )
-      assert.equal(
-        autoGuidelines.includes('long-running task should not block the conversation'),
-        false,
-        `自动化会话不得出现「长任务不阻塞」的无条件建议：${autoGuidelines}`,
-      )
+    const { kernel, faux } = await openWorkflowRuntime({ t, prefix: 'helmx-dispatch-projection-', extraPlugins: [createWorktreePlugin(), createSwarmPlugin()], autoStart: true })
+    const captures: Array<{ toolNames: string[]; sectionsById: Record<string, string> }> = []
+    const capture = (ctx: { messages: unknown[] }) => {
+      const msgs = ctx.messages as unknown as Record<string, unknown>[], sectionsById: Record<string, string> = {}
+      for (const m of msgs) if (m['role'] === 'system' && m['sections'] && typeof m['sections'] === 'object') for (const [k, v] of Object.entries(m['sections'] as Record<string, unknown>)) if (typeof v === 'string') sectionsById[k] = v
+      captures.push({ toolNames: getCurrentTools(msgs as never).map((x) => x.name), sectionsById })
+      return fauxAssistantMessage('projection captured')
     }
+    faux.setResponses([capture, capture, capture])
+
+    const human = await kernel.conversations.createConversation({ title: 'human projection' })
+    await kernel.conversations.submitInput(human.id, '请处理任务'); await kernel.conversations.waitForIdle(human.id)
+    const hm = captures.at(-1)!, hg = hm.sectionsById['prompt.tools.guidelines'] ?? ''
+    for (const name of ['subagent', 'SubagentWorkflow', 'swarm_create_group']) assert.ok(hm.toolNames.includes(name))
+    assert.ok(hg.includes('- subagent: Work directly in the current turn') && hg.includes('- swarm_create_group: Work directly in the current turn') && hg.includes('only in human conversations'))
+    const swarmLines = hg.split('\n').filter((l) => l.startsWith('- swarm_create_group:')).join('\n')
+    assert.equal(swarmLines.includes('subagent') || swarmLines.includes('SubagentWorkflow'), false)
+
+    const auto = await kernel.conversations.createConversation({ title: 'automation projection' })
+    kernel.ownership.markOwnership(auto.id, 'helmx')
+    await kernel.conversations.submitInput(auto.id, '自动任务'); await kernel.conversations.waitForIdle(auto.id)
+    const am = captures.at(-1)!, ag = am.sectionsById['prompt.tools.guidelines'] ?? ''
+    assert.ok(am.toolNames.includes('subagent') && !am.toolNames.includes('swarm_create_group'))
+    assert.ok(ag.includes('- subagent: Work directly in the current turn') && ag.includes('ownedBy="helmx"') && ag.includes('run subagent calls synchronously') && !ag.includes('long-running task should not block the conversation'))
   })
 })
 
 describe('subagent 并发重复派工护栏', () => {
-  function captureDedupTools(
-    workflowsStub: Record<string, unknown>,
-    hostStub: Record<string, unknown> = {},
-  ) {
-    const tools = new Map<string, {
-      execute(args: unknown, context: { conversationId: number; callId?: string; signal?: AbortSignal }): Promise<unknown>
-    }>()
-    const ctx = {
-      host: {
-        listConversations: () => [],
-        redact: (text: string) => text,
-        ...hostStub,
-      },
-      tool(spec: { name: string; execute(args: unknown, context: { conversationId: number; callId?: string }): Promise<unknown> }) {
-        tools.set(spec.name, spec)
-      },
-    } as unknown as HelmxPluginContext
-    registerWorkflowTools(ctx, {
-      workflows: workflowsStub as never,
-      assertCanSpawn: () => {},
-      resolveBackground: (_convId, explicit) => ({ ok: true, background: explicit !== false }),
-      syncRunsDoc: () => {},
-    })
-    return tools
-  }
+  it('同步与后台路径重复派工拦截（含嵌套 schema 键序差异）、不同 label / 同 callId 重放放行、完成后解除拦截', async () => {
+    const gates: Array<() => void> = []; let spawnCount = 0
+    const syncSub = captureTools({
+      workflows: { findRunByParentToolCall: () => undefined, listActiveSubagentRuns: () => [], isHostClosing: () => false, isAutoRecoverOnRestart: () => false },
+      host: { spawnAgent: async () => { spawnCount++; await new Promise<void>((r) => gates.push(r)); return `done-${spawnCount}` } },
+      resolveBackground: (_c, explicit) => ({ ok: true, background: explicit !== false }),
+    }).get('subagent')!
 
-  it('同步路径：同父会话在途完全同参（含嵌套 schema 键序差异）被拒绝，传不同 label 放行，完成后可再次派发', async () => {
-    const gates: Array<() => void> = []
-    let spawnCount = 0
-    const tools = captureDedupTools(
-      {
-        findRunByParentToolCall: () => undefined,
-        listActiveSubagentRuns: () => [],
-        isHostClosing: () => false,
-        isAutoRecoverOnRestart: () => false,
-      },
-      {
-        spawnAgent: async () => {
-          spawnCount += 1
-          await new Promise<void>((resolve) => {
-            gates.push(resolve)
-          })
-          return `done-${spawnCount}`
-        },
-      },
-    )
-    const subagent = tools.get('subagent')!
+    const p1 = syncSub.execute({ prompt: '修复构建', isolation: 'worktree', schema: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'string' } } }, background: false }, { conversationId: 1, callId: 'c-sync-1' })
+    const dup = (await syncSub.execute({ prompt: '修复构建', isolation: 'worktree', schema: { properties: { b: { type: 'string' }, a: { type: 'number' } }, type: 'object' }, background: false }, { conversationId: 1, callId: 'c-sync-2' })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.ok(dup.isError && /duplicate_subagent_call/.test(String(dup.structuredOutput?.['result'])) && /c-sync-1/.test(String(dup.structuredOutput?.['result'])) && spawnCount === 1)
 
-    const p1 = subagent.execute(
-      {
-        prompt: '修复构建',
-        isolation: 'worktree',
-        schema: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'string' } } },
-        background: false,
-      },
-      { conversationId: 1, callId: 'c-sync-1' },
-    )
-    // Concurrent duplicate with reversed schema key order -> immediately rejected before spawnAgent runs.
-    const dupRes = (await subagent.execute(
-      {
-        prompt: '修复构建',
-        isolation: 'worktree',
-        schema: { properties: { b: { type: 'string' }, a: { type: 'number' } }, type: 'object' },
-        background: false,
-      },
-      { conversationId: 1, callId: 'c-sync-2' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(dupRes.isError, true)
-    assert.match(String(dupRes.structuredOutput?.['result']), /duplicate_subagent_call/)
-    assert.match(String(dupRes.structuredOutput?.['result']), /c-sync-1/)
-    assert.equal(spawnCount, 1, '重复调用不得进入 spawnAgent')
-
-    // Distinct label escapes dedup for intentional parallel attempts.
-    const p3 = subagent.execute(
-      {
-        prompt: '修复构建',
-        label: 'attempt-2',
-        isolation: 'worktree',
-        schema: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'string' } } },
-        background: false,
-      },
-      { conversationId: 1, callId: 'c-sync-3' },
-    )
-    assert.equal(spawnCount, 2, '传不同 label 应允许并发执行')
-
-    for (const release of gates) release()
-    const r1 = (await p1) as { structuredOutput?: Record<string, unknown> }
-    const r3 = (await p3) as { structuredOutput?: Record<string, unknown> }
-    assert.equal(r1.structuredOutput?.['ok'], true)
-    assert.equal(r3.structuredOutput?.['ok'], true)
-
-    // Once completed, the exact same arguments succeed again.
+    const p3 = syncSub.execute({ prompt: '修复构建', label: 'attempt-2', isolation: 'worktree', schema: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'string' } } }, background: false }, { conversationId: 1, callId: 'c-sync-3' })
+    assert.equal(spawnCount, 2)
+    for (const r of gates) r()
+    assert.equal(((await p1) as { structuredOutput?: Record<string, unknown> }).structuredOutput?.['ok'], true)
+    assert.equal(((await p3) as { structuredOutput?: Record<string, unknown> }).structuredOutput?.['ok'], true)
     gates.length = 0
-    const p4 = subagent.execute(
-      {
-        prompt: '修复构建',
-        isolation: 'worktree',
-        schema: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'string' } } },
-        background: false,
-      },
-      { conversationId: 1, callId: 'c-sync-4' },
-    )
-    for (const release of gates) release()
-    const r4 = (await p4) as { structuredOutput?: Record<string, unknown> }
-    assert.equal(r4.structuredOutput?.['ok'], true)
-    assert.equal(spawnCount, 3)
-  })
+    const p4 = syncSub.execute({ prompt: '修复构建', isolation: 'worktree', schema: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'string' } } }, background: false }, { conversationId: 1, callId: 'c-sync-4' })
+    for (const r of gates) r()
+    assert.ok(((await p4) as { structuredOutput?: Record<string, unknown> }).structuredOutput?.['ok'] === true && spawnCount === 3)
 
-  it('后台路径：句柄返回后 run 仍在运行时拦截同参调用；同 callId 重放与不同 label 放行；终态后解除拦截', async () => {
-    const activeRuns: Array<{
-      runId: string
-      parentToolCallId?: string
-      status: 'running' | 'completed'
-      spec: Record<string, unknown>
-      header: Record<string, unknown>
-    }> = []
+    const activeRuns: Array<{ runId: string; parentToolCallId?: string; status: 'running' | 'completed'; spec: Record<string, unknown>; header: Record<string, unknown> }> = []
     let seq = 0
-    const tools = captureDedupTools({
-      findRunByParentToolCall: (convId: number, callId: string) =>
-        activeRuns.find((r) => r.parentToolCallId === callId && convId === 1)?.header,
-      listActiveSubagentRuns: () =>
-        activeRuns
-          .filter((r) => r.status === 'running')
-          .map((r) => ({ runId: r.runId, parentToolCallId: r.parentToolCallId, spec: r.spec })),
-      startBackgroundAgent: async (
-        req: AgentSpawnRequest,
-        opts?: { parentToolCallId?: string; label?: string },
-      ) => {
-        seq += 1
-        const runId = `wf_bg_${seq}`
-        const header = {
-          id: runId,
-          name: opts?.label ?? 'subagent',
-          conversationId: 1,
-          kind: 'subagent',
-          status: 'running',
-          phase: 'running',
-          parentToolCallId: opts?.parentToolCallId,
-        }
-        activeRuns.push({
-          runId,
-          parentToolCallId: opts?.parentToolCallId,
-          status: 'running',
-          spec: {
-            agentId: `${runId}:subagent-0`,
-            requestId: `helmx:spawn:${runId}`,
-            prompt: req.prompt,
-            ...(opts?.label !== undefined ? { label: opts.label } : {}),
-            ...(req.isolation === 'worktree' ? { isolation: 'worktree' } : {}),
-          },
-          header,
-        })
-        return { run: header, execution: { conversationId: 100 + seq, nodeId: 'local' } }
+    const bgSub = captureTools({
+      resolveBackground: (_c, explicit) => ({ ok: true, background: explicit !== false }),
+      workflows: {
+        findRunByParentToolCall: (cid: number, callId: string) => activeRuns.find((r) => r.parentToolCallId === callId && cid === 1)?.header,
+        listActiveSubagentRuns: () => activeRuns.filter((r) => r.status === 'running').map((r) => ({ runId: r.runId, parentToolCallId: r.parentToolCallId, spec: r.spec })),
+        startBackgroundAgent: async (req: AgentSpawnRequest, opts?: { parentToolCallId?: string; label?: string }) => {
+          const runId = `wf_bg_${++seq}`
+          const header = { id: runId, name: opts?.label ?? 'subagent', conversationId: 1, kind: 'subagent', status: 'running', phase: 'running', parentToolCallId: opts?.parentToolCallId }
+          activeRuns.push({ runId, parentToolCallId: opts?.parentToolCallId, status: 'running', spec: { agentId: `${runId}:subagent-0`, requestId: `helmx:spawn:${runId}`, prompt: req.prompt, ...(opts?.label ? { label: opts.label } : {}), ...(req.isolation === 'worktree' ? { isolation: 'worktree' } : {}) }, header })
+          return { run: header, execution: { conversationId: 100 + seq, nodeId: 'local' } }
+        },
+        getRun: (id: string) => activeRuns.find((r) => r.runId === id)!.header,
+        loadRunHeaderAndDetail: (id: string) => ({ header: activeRuns.find((r) => r.runId === id)!.header, detail: { id } }),
+        isHostClosing: () => false, isAutoRecoverOnRestart: () => false,
       },
-      getRun: (runId: string) => activeRuns.find((r) => r.runId === runId)!.header,
-      loadRunHeaderAndDetail: (runId: string) => {
-        const found = activeRuns.find((r) => r.runId === runId)!
-        return { header: found.header, detail: { id: runId } }
-      },
-      isHostClosing: () => false,
-      isAutoRecoverOnRestart: () => false,
-    })
-    const subagent = tools.get('subagent')!
+    }).get('subagent')!
 
-    const bg1 = (await subagent.execute(
-      { prompt: '后台审查', isolation: 'worktree' },
-      { conversationId: 1, callId: 'c-bg-1' },
-    )) as { structuredOutput?: Record<string, unknown> }
-    assert.equal(bg1.structuredOutput?.['ok'], true)
-    assert.equal(bg1.structuredOutput?.['runId'], 'wf_bg_1')
-
-    // Even after startBackgroundAgent returns, while wf_bg_1 is still running, identical call is rejected.
-    const dupBg = (await subagent.execute(
-      { prompt: '后台审查', isolation: 'worktree' },
-      { conversationId: 1, callId: 'c-bg-2' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(dupBg.isError, true)
-    assert.match(String(dupBg.structuredOutput?.['result']), /duplicate_subagent_call/)
-    assert.match(String(dupBg.structuredOutput?.['result']), /wf_bg_1/)
-
-    // Replay with same callId returns existing handle rather than blocking itself.
-    const replayBg = (await subagent.execute(
-      { prompt: '后台审查', isolation: 'worktree' },
-      { conversationId: 1, callId: 'c-bg-1' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(replayBg.isError, undefined)
-    assert.equal(replayBg.structuredOutput?.['runId'], 'wf_bg_1')
-
-    // Distinct label succeeds.
-    const bgLabel = (await subagent.execute(
-      { prompt: '后台审查', label: 'shard-2', isolation: 'worktree' },
-      { conversationId: 1, callId: 'c-bg-3' },
-    )) as { structuredOutput?: Record<string, unknown> }
-    assert.equal(bgLabel.structuredOutput?.['ok'], true)
-    assert.equal(bgLabel.structuredOutput?.['runId'], 'wf_bg_2')
-
-    // Once wf_bg_1 settles, repeating the same unlabeled call succeeds again.
-    activeRuns[0]!.status = 'completed'
-    activeRuns[0]!.header['status'] = 'completed'
-    const bgAfterSettle = (await subagent.execute(
-      { prompt: '后台审查', isolation: 'worktree' },
-      { conversationId: 1, callId: 'c-bg-4' },
-    )) as { structuredOutput?: Record<string, unknown> }
-    assert.equal(bgAfterSettle.structuredOutput?.['ok'], true)
-    assert.equal(bgAfterSettle.structuredOutput?.['runId'], 'wf_bg_3')
+    assert.deepEqual(((await bgSub.execute({ prompt: '后台审查', isolation: 'worktree' }, { conversationId: 1, callId: 'c-bg-1' })) as { structuredOutput?: Record<string, unknown> }).structuredOutput?.['runId'], 'wf_bg_1')
+    const dupBg = (await bgSub.execute({ prompt: '后台审查', isolation: 'worktree' }, { conversationId: 1, callId: 'c-bg-2' })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.ok(dupBg.isError && /duplicate_subagent_call/.test(String(dupBg.structuredOutput?.['result'])) && /wf_bg_1/.test(String(dupBg.structuredOutput?.['result'])))
+    const replayBg = (await bgSub.execute({ prompt: '后台审查', isolation: 'worktree' }, { conversationId: 1, callId: 'c-bg-1' })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.deepEqual({ isError: replayBg.isError, runId: replayBg.structuredOutput?.['runId'] }, { isError: undefined, runId: 'wf_bg_1' })
+    assert.equal(((await bgSub.execute({ prompt: '后台审查', label: 'shard-2', isolation: 'worktree' }, { conversationId: 1, callId: 'c-bg-3' })) as { structuredOutput?: Record<string, unknown> }).structuredOutput?.['runId'], 'wf_bg_2')
+    activeRuns[0]!.status = 'completed'; activeRuns[0]!.header['status'] = 'completed'
+    assert.equal(((await bgSub.execute({ prompt: '后台审查', isolation: 'worktree' }, { conversationId: 1, callId: 'c-bg-4' })) as { structuredOutput?: Record<string, unknown> }).structuredOutput?.['runId'], 'wf_bg_3')
   })
 
   it('端到端：同一条 assistant 消息并行调用两个完全一致的 subagent 时只派生一个子任务并显式拒绝重复调用', async (t) => {
-    const { faux, app } = await openHelmxEnv(t, 'helmx-sa-parallel-dup-')
-    {
-      faux.setResponses([
-        fauxAssistantMessage(
-          [
-            fauxToolCall('subagent', { prompt: '并行重复派工任务' }, { id: 'dup-call-1' }),
-            fauxToolCall('subagent', { prompt: '并行重复派工任务' }, { id: 'dup-call-2' }),
-          ],
-          { stopReason: 'toolUse' },
-        ),
-        ...Array.from({ length: 6 }, () => fauxAssistantMessage('完成响应')),
-      ])
-      await app.kernel.conversations.submitInput(1, '并行派两个一模一样的任务')
-      await app.kernel.conversations.waitForIdle(1)
-
-      const detail = await app.kernel.conversations.getConversationDetail(1, { limit: 100 })
-      const toolResults = detail.entries
-        .filter((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === 'subagent')
-        .map((e) => e.model?.[0] as { toolCallId?: string; isError?: boolean; content?: Array<{ text?: string }> })
-
-      assert.equal(toolResults.length, 2, '两条 toolCall 均应产生结果')
-      const dupResult = toolResults.find((r) => r.toolCallId === 'dup-call-2')
-      assert.ok(dupResult, '应包含第二次调用的 toolResult')
-      assert.equal(dupResult.isError, true, '第二次同参并行调用应报错')
-      const dupText = (dupResult.content ?? []).map((b) => b.text ?? '').join('\n')
-      assert.match(dupText, /duplicate_subagent_call/, `应返回 duplicate_subagent_call：${dupText}`)
-
-      const runs = (await app.kernel.plugins.invokeAction('builtin:workflow', 'runs', {
-        conversationId: 1,
-      })) as { runs: Array<{ id: string }> }
-      assert.equal(runs.runs.length, 1, '同批次重复调用只应创建 1 个后台 Run')
-    }
+    const { faux, kernel } = await openHelmxApp({ t, prefix: 'helmx-sa-parallel-dup-' })
+    const detail = await runTurn(kernel, faux, [
+      fauxAssistantMessage([fauxToolCall('subagent', { prompt: '并行重复派工任务' }, { id: 'dup-call-1' }), fauxToolCall('subagent', { prompt: '并行重复派工任务' }, { id: 'dup-call-2' })], { stopReason: 'toolUse' }),
+      ...Array.from({ length: 6 }, () => fauxAssistantMessage('完成响应')),
+    ], '并行派两个一模一样的任务', 1, 100)
+    const results = detail.entries.filter((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === 'subagent').map((e) => e.model?.[0] as ToolMsg)
+    assert.equal(results.length, 2)
+    const dup = results.find((r) => r.toolCallId === 'dup-call-2')!
+    assert.ok(dup.isError && /duplicate_subagent_call/.test(msgResultText(dup)))
+    assert.equal(((await kernel.plugins.invokeAction('builtin:workflow', 'runs', { conversationId: 1 })) as { runs: unknown[] }).runs.length, 1)
   })
 })
 
 describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', () => {
-  function setupResumeTools(opts: {
+  function setupResume(opts: {
     ownership?: 'human' | 'helmx'
     headers?: Record<string, Record<string, unknown>>
-    activeRuns?: Array<{
-      runId: string
-      parentToolCallId?: string
-      spec: Record<string, unknown>
-      execution?: Record<string, unknown>
-      childConversationIds?: number[]
-    }>
+    activeRuns?: Array<{ runId: string; parentToolCallId?: string; spec: Record<string, unknown>; execution?: Record<string, unknown>; childConversationIds?: number[] }>
     byParentCall?: Record<string, Record<string, unknown>>
-    onStartBg?: (req: AgentSpawnRequest, bgOpts?: unknown) => Promise<unknown>
-    onSpawnSync?: (req: AgentSpawnRequest) => Promise<unknown>
+    onStartBg?: (req: AgentSpawnRequest) => Promise<unknown>
   }) {
-    const tools = new Map<
-      string,
-      {
-        name: string
-        inputSchema: Record<string, unknown>
-        execute(args: unknown, context: { conversationId: number; callId?: string; signal?: AbortSignal }): Promise<unknown>
-      }
-    >()
-    const bgCalls: AgentSpawnRequest[] = []
-    const syncCalls: AgentSpawnRequest[] = []
-    const ctx = {
-      host: {
-        listConversations: () => [],
-        redact: (text: string) => text,
-        getConversationOwnership: () => opts.ownership ?? 'human',
-        spawnAgent: async (req: AgentSpawnRequest) => {
-          syncCalls.push(req)
-          if (opts.onSpawnSync !== undefined) return opts.onSpawnSync(req)
-          return 'sync-resumed'
-        },
-      },
-      tool(spec: {
-        name: string
-        inputSchema: Record<string, unknown>
-        execute(args: unknown, context: { conversationId: number; callId?: string }): Promise<unknown>
-      }) {
-        tools.set(spec.name, spec)
-      },
-    } as unknown as HelmxPluginContext
-
-    registerWorkflowTools(ctx, {
+    const bgCalls: AgentSpawnRequest[] = [], owner = opts.ownership ?? 'human'
+    const subagent = captureTools({
+      host: { getConversationOwnership: () => owner, spawnAgent: async () => 'sync-resumed' },
+      resolveBackground: (_c, explicit) => (explicit === true && owner !== 'human' ? { ok: false, reason: 'background_not_allowed', message: 'not allowed' } : { ok: true, background: explicit ?? owner === 'human' }),
       workflows: {
-        findRunByParentToolCall: (convId: number, callId: string) => opts.byParentCall?.[`${convId}:${callId}`],
-        findRunHeader: (runId: string) => opts.headers?.[runId],
+        findRunByParentToolCall: (cid: number, id: string) => opts.byParentCall?.[`${cid}:${id}`],
+        findRunHeader: (id: string) => opts.headers?.[id],
         listActiveSubagentRuns: () => opts.activeRuns ?? [],
-        getRun: (runId: string) => opts.headers?.[runId] ?? { id: runId, status: 'running' },
-        loadRunHeaderAndDetail: (runId: string) => ({
-          header: opts.headers?.[runId] ?? { id: runId, kind: 'subagent' },
-          detail: { id: runId },
-        }),
-        startBackgroundAgent: async (req: AgentSpawnRequest, bgOpts?: unknown) => {
-          bgCalls.push(req)
-          if (opts.onStartBg !== undefined) return opts.onStartBg(req, bgOpts)
-          return {
-            run: { id: 'wf_new_resume', status: 'running' },
-            execution: { nodeId: 'local', conversationId: 505 },
-          }
-        },
-        isHostClosing: () => false,
-        isAutoRecoverOnRestart: () => false,
-      } as never,
-      assertCanSpawn: () => {},
-      resolveBackground: (_convId, explicit) => {
-        const owner = opts.ownership ?? 'human'
-        if (explicit === true && owner !== 'human') {
-          return { ok: false, reason: 'background_not_allowed', message: 'not allowed' }
-        }
-        return { ok: true, background: explicit ?? owner === 'human' }
+        getRun: (id: string) => opts.headers?.[id] ?? { id, status: 'running' },
+        loadRunHeaderAndDetail: (id: string) => ({ header: opts.headers?.[id] ?? { id, kind: 'subagent' }, detail: { id } }),
+        startBackgroundAgent: async (req: AgentSpawnRequest) => { bgCalls.push(req); return opts.onStartBg ? opts.onStartBg(req) : { run: { id: 'wf_new_resume', status: 'running' }, execution: { nodeId: 'local', conversationId: 505 } } },
+        isHostClosing: () => false, isAutoRecoverOnRestart: () => false,
       },
-      syncRunsDoc: () => {},
-    })
-
-    return { subagent: tools.get('subagent')!, bgCalls, syncCalls }
+    }).get('subagent')!
+    return { subagent, bgCalls }
   }
 
   it('端到端：运行中用 runId 或 conversationId resume 均零派生拦截；结束后用 runId 直接续接原会话', async (t) => {
     const spawns: AgentSpawnRequest[] = []
     const { kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
-    {
+    const childEntered = deferred<void>(), childHold = deferred<void>()
+    let firstRunId = '', childConvId = 0
 
-      let childRelease: (() => void) | undefined
-      let childPromptGateResolve: (() => void) | undefined
-      const childEntered = new Promise<void>((resolve) => {
-        childPromptGateResolve = resolve
-      })
-      const childHold = new Promise<void>((resolve) => {
-        childRelease = resolve
-      })
-
-      let firstRunId = ''
-      let childConvId = 0
-      const routeFaux = async (context: { messages: Array<{ role: string; content: unknown }> }) => {
-        const lastUser = [...context.messages].reverse().find((m) => m.role === 'user')
-        const userText =
-          typeof lastUser?.content === 'string'
-            ? lastUser.content
-            : Array.isArray(lastUser?.content)
-              ? (lastUser.content as Array<{ text?: string }>).map((b) => b.text ?? '').join('\n')
-              : ''
-        const hasToolResult = context.messages.at(-1)?.role === 'toolResult'
-
-        if (!hasToolResult && userText.includes('先派发后台子代理')) {
-          return fauxToolMsg('subagent', { prompt: '后台长任务', label: 'long-bg' }, { id: 'bg-launch-1' })
-        }
-        if (userText.includes('后台长任务')) {
-          childPromptGateResolve?.()
-          await childHold
-          return fauxAssistantMessage('第一阶段完成')
-        }
-        if (!hasToolResult && userText.includes('尝试在运行中 resume')) {
-          return fauxAssistantMessage(
-            [
-              fauxToolCall('subagent', { prompt: '催一下', resume: firstRunId }, { id: 'poll-by-run' }),
-              fauxToolCall('subagent', { prompt: '再催一下', resume: String(childConvId) }, { id: 'poll-by-conv' }),
-            ],
-            { stopReason: 'toolUse' },
-          )
-        }
-        if (!hasToolResult && userText.includes('用 runId 续接已完成的子代理')) {
-          return fauxToolMsg('subagent',
-            { prompt: '顺便再查一下权限', resume: firstRunId, background: false }, { id: 'resume-by-runid' },
-          )
-        }
-        if (userText.includes('顺便再查一下权限')) {
-          return fauxAssistantMessage('第二阶段续接完成')
-        }
-        return fauxAssistantMessage('主回合响应')
-      }
-
-      faux.setResponses(Array.from({ length: 12 }, () => routeFaux))
-
-      await kernel.conversations.submitInput(1, '先派发后台子代理')
-      await kernel.conversations.waitForIdle(1)
-      await childEntered
-
-      const detail1 = await kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const launchEnvelope = JSON.parse(toolResultFirstTextBlock(detail1, 'subagent')) as {
-        runId: string
-        execution: { conversationId: number }
-      }
-      firstRunId = launchEnvelope.runId
-      childConvId = launchEnvelope.execution.conversationId
-      assert.ok(firstRunId.startsWith('wf_'))
-      assert.equal(spawns.length, 1)
-
-      // 仍在运行时，分别用 runId 与 conversationId 调 subagent.resume -> 均前置拦截、零派生、零失败卡片
-      await kernel.conversations.submitInput(1, '尝试在运行中 resume')
-      await kernel.conversations.waitForIdle(1)
-
-      assert.equal(spawns.length, 1, '运行中 resume 绝不能触发 spawnAgent')
-      const runsWhileRunning = (await kernel.plugins.invokeAction('builtin:workflow', 'runs', {
-        conversationId: 1,
-      })) as { runs: Array<{ id: string; status: string }> }
-      assert.equal(runsWhileRunning.runs.length, 1, '运行中 resume 绝不能创建失败 run')
-
-      const detail2 = await kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const pollResults = detail2.entries
-        .filter((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === 'subagent')
-        .slice(-2)
-      for (const entry of pollResults) {
-        const msg = entry.model?.[0] as { isError?: boolean; content?: Array<{ text?: string }> }
-        assert.equal(msg.isError, true)
-        const text = (msg.content ?? []).map((b) => b.text ?? '').join('\n')
-        assert.match(text, /steered back.*automatically|automatically upon settlement/i)
-        assert.match(text, /workflow_steer/)
-      }
-
-      // 放行子会话完成并等待后台结算与汇报投递
-      childRelease?.()
-      const deadline = Date.now() + 10_000
-      while (Date.now() < deadline) {
-        const snap = (await kernel.plugins.invokeAction('builtin:workflow', 'inspect', {
-          runId: firstRunId,
-        })) as { run: { status: string } }
-        if (snap.run.status === 'completed') break
-        await new Promise((r) => setTimeout(r, 20))
-      }
-      await kernel.conversations.waitForIdle(1)
-      const detailAfterReport = await kernel.conversations.getConversationDetail(1, { limit: 100 })
-      const failedCards = detailAfterReport.entries.filter(
-        (e) =>
-          e.kind === 'helmx.input' &&
-          (e.data as { meta?: { report?: { status?: string } } })?.meta?.report?.status === 'failed',
-      )
-      assert.equal(failedCards.length, 0, '运行中拦截绝不能向父会话投递 failed 报告卡')
-
-      // 终态完成后，直接用 firstRunId 续接原会话（不新建子会话）
-      await kernel.conversations.submitInput(1, '用 runId 续接已完成的子代理')
-      await kernel.conversations.waitForIdle(1)
-
-      assert.equal(spawns.length, 2)
-      assert.equal(spawns[1]!.resume, String(childConvId), 'runId 应映射为该 run 的 conversationId')
-      const children = kernel.conversations.listConversations().filter((c) => c.parentConversationId === 1)
-      assert.equal(children.length, 1, '用 runId 续接必须复用原唯一的子会话')
-      const detailFinal = await kernel.conversations.getConversationDetail(1, { limit: 100 })
-      const resumeEnvelope = JSON.parse(toolResultText(detailFinal, 'subagent')) as {
-        ok: boolean
-        result: unknown
-        execution: { conversationId: number }
-      }
-      assert.equal(resumeEnvelope.ok, true)
-      assert.equal(resumeEnvelope.result, '第二阶段续接完成')
-      assert.equal(resumeEnvelope.execution.conversationId, childConvId)
+    const routeFaux = async (ctx: { messages: Array<{ role: string; content: unknown }> }) => {
+      const lastUser = [...ctx.messages].reverse().find((m) => m.role === 'user')
+      const txt = typeof lastUser?.content === 'string' ? lastUser.content : Array.isArray(lastUser?.content) ? (lastUser.content as Array<{ text?: string }>).map((b) => b.text ?? '').join('\n') : ''
+      const hasTR = ctx.messages.at(-1)?.role === 'toolResult'
+      if (!hasTR && txt.includes('先派发后台子代理')) return fauxToolMsg('subagent', { prompt: '后台长任务', label: 'long-bg' }, { id: 'bg-launch-1' })
+      if (txt.includes('后台长任务')) { childEntered.resolve(); await childHold.promise; return fauxAssistantMessage('第一阶段完成') }
+      if (!hasTR && txt.includes('尝试在运行中 resume')) return fauxAssistantMessage([fauxToolCall('subagent', { prompt: '催一下', resume: firstRunId }, { id: 'poll-by-run' }), fauxToolCall('subagent', { prompt: '再催一下', resume: String(childConvId) }, { id: 'poll-by-conv' })], { stopReason: 'toolUse' })
+      if (!hasTR && txt.includes('用 runId 续接已完成的子代理')) return fauxToolMsg('subagent', { prompt: '顺便再查一下权限', resume: firstRunId, background: false }, { id: 'resume-by-runid' })
+      if (txt.includes('顺便再查一下权限')) return fauxAssistantMessage('第二阶段续接完成')
+      return fauxAssistantMessage('主回合响应')
     }
+    faux.setResponses(Array.from({ length: 12 }, () => routeFaux))
+
+    await kernel.conversations.submitInput(1, '先派发后台子代理'); await kernel.conversations.waitForIdle(1); await childEntered.promise
+    const launch = JSON.parse(toolResultFirstBlock(await kernel.conversations.getConversationDetail(1, { limit: 50 }), 'subagent')) as { runId: string; execution: { conversationId: number } }
+    firstRunId = launch.runId; childConvId = launch.execution.conversationId
+    assert.ok(firstRunId.startsWith('wf_') && spawns.length === 1)
+
+    await kernel.conversations.submitInput(1, '尝试在运行中 resume'); await kernel.conversations.waitForIdle(1)
+    assert.equal(spawns.length, 1)
+    assert.equal(((await kernel.plugins.invokeAction('builtin:workflow', 'runs', { conversationId: 1 })) as { runs: unknown[] }).runs.length, 1)
+    for (const e of (await kernel.conversations.getConversationDetail(1, { limit: 50 })).entries.filter((x) => x.kind === 'pi.tool-result' && toolNameOf(x.model) === 'subagent').slice(-2)) {
+      const m = e.model?.[0] as ToolMsg, txt = msgResultText(m)
+      assert.ok(m.isError && /steered back.*automatically|automatically upon settlement/i.test(txt) && /workflow_steer/.test(txt))
+    }
+
+    childHold.resolve()
+    await waitFor(async () => ((await kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId: firstRunId })) as { run: { status: string } }).run.status === 'completed', { timeoutMs: 10_000, intervalMs: 20 })
+    await kernel.conversations.waitForIdle(1)
+    assert.equal((await kernel.conversations.getConversationDetail(1, { limit: 100 })).entries.filter((e) => e.kind === 'helmx.input' && (e.data as { meta?: { report?: { status?: string } } })?.meta?.report?.status === 'failed').length, 0)
+
+    await kernel.conversations.submitInput(1, '用 runId 续接已完成的子代理'); await kernel.conversations.waitForIdle(1)
+    assert.deepEqual({ spawns: spawns.length, resume: spawns[1]!.resume, children: kernel.conversations.listConversations().filter((c) => c.parentConversationId === 1).length }, { spawns: 2, resume: String(childConvId), children: 1 })
+    const resEnv = JSON.parse(toolResultText(await kernel.conversations.getConversationDetail(1, { limit: 100 }), 'subagent')) as { ok: boolean; result: unknown; execution: { conversationId: number } }
+    assert.deepEqual({ ok: resEnv.ok, result: resEnv.result, cid: resEnv.execution.conversationId }, { ok: true, result: '第二阶段续接完成', cid: childConvId })
   })
 
-  it('外部运行时 runId 映射为 executionId 并继承 agentType（同步进入去重键）；运行中外部运行与自动化会话不提示 workflow_steer', async () => {
-    const extHeaders = {
-      wf_ext_done: {
-        id: 'wf_ext_done',
-        kind: 'subagent',
-        name: 'ext-task',
-        conversationId: 1,
-        status: 'completed',
-        phase: 'settled',
-        agentType: 'herdr:agy',
-        execution: { nodeId: 'local', executionId: 'herdr:pane-9' },
-      },
-      wf_ext_running: {
-        id: 'wf_ext_running',
-        kind: 'subagent',
-        name: 'ext-running',
-        conversationId: 1,
-        status: 'running',
-        phase: 'running',
-        agentType: 'herdr:agy',
-        execution: { nodeId: 'local', executionId: 'herdr:pane-10' },
-      },
-      wf_native_running: {
-        id: 'wf_native_running',
-        kind: 'subagent',
-        name: 'native-running',
-        conversationId: 1,
-        status: 'running',
-        phase: 'running',
-        execution: { nodeId: 'local', conversationId: 42 },
-      },
+  it('外部运行时映射、跨会话/DSL/无句柄/空值拒绝、透传与 replay:safe 幂等分支', async () => {
+    const extHeaders: Record<string, Record<string, unknown>> = {
+      wf_ext_done: { id: 'wf_ext_done', kind: 'subagent', name: 'ext-task', conversationId: 1, status: 'completed', phase: 'settled', agentType: 'herdr:agy', execution: { nodeId: 'local', executionId: 'herdr:pane-9' } },
+      wf_ext_running: { id: 'wf_ext_running', kind: 'subagent', name: 'ext-running', conversationId: 1, status: 'running', phase: 'running', agentType: 'herdr:agy', execution: { nodeId: 'local', executionId: 'herdr:pane-10' } },
+      wf_native_running: { id: 'wf_native_running', kind: 'subagent', name: 'native-running', conversationId: 1, status: 'running', phase: 'running', execution: { nodeId: 'local', conversationId: 42 } },
+      wf_other_conv: { id: 'wf_other_conv', kind: 'subagent', name: 'other', conversationId: 99, status: 'completed', phase: 'settled', execution: { conversationId: 123 } },
+      wf_dsl_running: { id: 'wf_dsl_running', kind: 'workflow', name: 'dsl-run', conversationId: 1, status: 'running', phase: 'running' },
+      wf_dsl_done: { id: 'wf_dsl_done', kind: 'workflow', name: 'dsl-done', conversationId: 1, status: 'completed', phase: 'settled' },
+      wf_no_handle: { id: 'wf_no_handle', kind: 'subagent', name: 'early-fail', conversationId: 1, status: 'failed', phase: 'settled' },
+      wf_active_child: { id: 'wf_active_child', kind: 'subagent', name: 'active-child', conversationId: 1, status: 'running', phase: 'running', parentToolCallId: 'c-active-owner', execution: { conversationId: 808 } },
+      wf_pre_fail_replay: { id: 'wf_pre_fail_replay', kind: 'subagent', name: 'pre-fail', conversationId: 1, status: 'failed', phase: 'settled', notifyParentOnSettle: false, error: '[not_a_git_repo] 目标目录不是 Git 仓库' },
     }
 
-    // 1) 已完成外部运行时：省略 agentType 时自动继承 herdr:agy，且与显式传递产生相同的并发去重键
-    let holdSpawn: (() => void) | undefined
-    const first = setupResumeTools({
+    const hold = deferred<void>()
+    const first = setupResume({ headers: extHeaders, onStartBg: async () => { await hold.promise; return { run: { id: 'wf_bg_ext', status: 'running' }, execution: { executionId: 'herdr:pane-9' } } } })
+    const p1 = first.subagent.execute({ prompt: '继续分析', resume: 'wf_ext_done' }, { conversationId: 1, callId: 'c-ext-1' })
+    const dupErr = (await first.subagent.execute({ prompt: '继续分析', resume: 'herdr:pane-9', agentType: 'herdr:agy' }, { conversationId: 1, callId: 'c-ext-2' })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.ok(dupErr.isError && /duplicate_subagent_call/.test(String(dupErr.structuredOutput?.['result'])))
+    hold.resolve(); await p1
+    assert.deepEqual({ len: first.bgCalls.length, resume: first.bgCalls[0]!.resume, agentType: first.bgCalls[0]!.agentType }, { len: 1, resume: 'herdr:pane-9', agentType: 'herdr:agy' })
+
+    for (const [inst, args, callId] of [
+      [first.subagent, { prompt: '催促', resume: 'wf_ext_running' }, 'c-ext-3'],
+      [setupResume({ ownership: 'helmx', headers: extHeaders }).subagent, { prompt: '催促', resume: 'wf_native_running', background: false }, 'c-auto-1'],
+    ] as const) {
+      const r = (await inst.execute(args, { conversationId: 1, callId })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+      const txt = String(r.structuredOutput?.['result'])
+      assert.ok(r.isError && /still running/.test(txt) && !txt.includes('workflow_steer'))
+    }
+
+    const setup = setupResume({
       headers: extHeaders,
-      onStartBg: async () => {
-        await new Promise<void>((r) => {
-          holdSpawn = r
-        })
-        return { run: { id: 'wf_bg_ext', status: 'running' }, execution: { executionId: 'herdr:pane-9' } }
-      },
+      activeRuns: [{ runId: 'wf_active_child', parentToolCallId: 'c-active-owner', spec: { agentId: 'wf_active_child:subagent-0', requestId: 'r1', prompt: 'active' }, execution: { conversationId: 808 }, childConversationIds: [808] }],
+      byParentCall: { '1:c-pre-fail': extHeaders['wf_pre_fail_replay']!, '1:c-active-owner': extHeaders['wf_active_child']! },
     })
-    const p1 = first.subagent.execute(
-      { prompt: '继续分析', resume: 'wf_ext_done' },
-      { conversationId: 1, callId: 'c-ext-1' },
-    )
-    const dupErr = (await first.subagent.execute(
-      { prompt: '继续分析', resume: 'herdr:pane-9', agentType: 'herdr:agy' },
-      { conversationId: 1, callId: 'c-ext-2' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(dupErr.isError, true)
-    assert.match(String(dupErr.structuredOutput?.['result']), /duplicate_subagent_call/)
-    holdSpawn?.()
-    await p1
-    assert.equal(first.bgCalls.length, 1)
-    assert.equal(first.bgCalls[0]!.resume, 'herdr:pane-9')
-    assert.equal(first.bgCalls[0]!.agentType, 'herdr:agy')
-
-    // 2) 运行中外部运行时：不提示 workflow_steer
-    const extRunErr = (await first.subagent.execute(
-      { prompt: '催促', resume: 'wf_ext_running' },
-      { conversationId: 1, callId: 'c-ext-3' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(extRunErr.isError, true)
-    const extMsg = String(extRunErr.structuredOutput?.['result'])
-    assert.match(extMsg, /still running/)
-    assert.equal(extMsg.includes('workflow_steer'), false, '外部运行时不得误推 workflow_steer')
-
-    // 3) ownedBy='helmx' 的自动化会话（哪怕目标是原生子会话）同样不得提示已被剥离的 workflow_steer
-    const auto = setupResumeTools({ ownership: 'helmx', headers: extHeaders })
-    const autoErr = (await auto.subagent.execute(
-      { prompt: '催促', resume: 'wf_native_running', background: false },
-      { conversationId: 1, callId: 'c-auto-1' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(autoErr.isError, true)
-    const autoMsg = String(autoErr.structuredOutput?.['result'])
-    assert.match(autoMsg, /still running/)
-    assert.equal(autoMsg.includes('workflow_steer'), false, 'helmx 自动化会话不得推荐 workflow_steer')
-  })
-
-  it('跨会话、DSL workflow、无句柄终态、未命中透传及 replay:safe 幂等分支', async () => {
-    const headers: Record<string, Record<string, unknown>> = {
-      wf_other_conv: {
-        id: 'wf_other_conv',
-        kind: 'subagent',
-        name: 'other',
-        conversationId: 99,
-        status: 'completed',
-        phase: 'settled',
-        execution: { conversationId: 123 },
-      },
-      wf_dsl_running: {
-        id: 'wf_dsl_running',
-        kind: 'workflow',
-        name: 'dsl-run',
-        conversationId: 1,
-        status: 'running',
-        phase: 'running',
-      },
-      wf_dsl_done: {
-        id: 'wf_dsl_done',
-        kind: 'workflow',
-        name: 'dsl-done',
-        conversationId: 1,
-        status: 'completed',
-        phase: 'settled',
-      },
-      wf_no_handle: {
-        id: 'wf_no_handle',
-        kind: 'subagent',
-        name: 'early-fail',
-        conversationId: 1,
-        status: 'failed',
-        phase: 'settled',
-      },
-      wf_active_child: {
-        id: 'wf_active_child',
-        kind: 'subagent',
-        name: 'active-child',
-        conversationId: 1,
-        status: 'running',
-        phase: 'running',
-        parentToolCallId: 'c-active-owner',
-        execution: { conversationId: 808 },
-      },
-      wf_pre_fail_replay: {
-        id: 'wf_pre_fail_replay',
-        kind: 'subagent',
-        name: 'pre-fail',
-        conversationId: 1,
-        status: 'failed',
-        phase: 'settled',
-        notifyParentOnSettle: false,
-        error: '[not_a_git_repo] 目标目录不是 Git 仓库',
-      },
+    for (const [resume, callId, re, forbid] of [
+      ['wf_other_conv', 'c-cross', /belongs to conversation 99/, 'SubagentWorkflow'],
+      ['wf_dsl_running', 'c-dsl-run', /Workflow run 'wf_dsl_running' is still running/, undefined],
+      ['wf_dsl_done', 'c-dsl-done', /SubagentWorkflow\(\{ resumeFromRunId: "wf_dsl_done" \}\)/, undefined],
+      ['wf_no_handle', 'c-no-handle', /no resumable execution handle/, undefined],
+      ['   ', 'c-empty-resume', /invalid resume: 必须为非空字符串/, undefined],
+    ] as const) {
+      const r = (await setup.subagent.execute({ prompt: 'x', resume }, { conversationId: 1, callId })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+      const txt = String(r.structuredOutput?.['result'])
+      assert.ok(r.isError && re.test(txt) && (!forbid || !txt.includes(forbid)))
     }
 
-    const setup = setupResumeTools({
-      headers,
-      activeRuns: [
-        {
-          runId: 'wf_active_child',
-          parentToolCallId: 'c-active-owner',
-          spec: { agentId: 'wf_active_child:subagent-0', requestId: 'r1', prompt: 'active' },
-          execution: { conversationId: 808 },
-          childConversationIds: [808],
-        },
-      ],
-      byParentCall: {
-        '1:c-pre-fail': headers['wf_pre_fail_replay']!,
-        '1:c-active-owner': headers['wf_active_child']!,
-      },
-    })
-
-    // 1) 跨会话 runId 明确拒绝且不得误指向 SubagentWorkflow
-    const crossErr = (await setup.subagent.execute(
-      { prompt: 'x', resume: 'wf_other_conv' },
-      { conversationId: 1, callId: 'c-cross' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(crossErr.isError, true)
-    assert.match(String(crossErr.structuredOutput?.['result']), /belongs to conversation 99/)
-    assert.equal(String(crossErr.structuredOutput?.['result']).includes('SubagentWorkflow'), false)
-
-    // 2) 同会话 DSL workflow：运行中提示等待；已终态提示 SubagentWorkflow({ resumeFromRunId })
-    const dslRunErr = (await setup.subagent.execute(
-      { prompt: 'x', resume: 'wf_dsl_running' },
-      { conversationId: 1, callId: 'c-dsl-run' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(dslRunErr.isError, true)
-    assert.match(String(dslRunErr.structuredOutput?.['result']), /Workflow run 'wf_dsl_running' is still running/)
-
-    const dslDoneErr = (await setup.subagent.execute(
-      { prompt: 'x', resume: 'wf_dsl_done' },
-      { conversationId: 1, callId: 'c-dsl-done' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(dslDoneErr.isError, true)
-    assert.match(String(dslDoneErr.structuredOutput?.['result']), /SubagentWorkflow\(\{ resumeFromRunId: "wf_dsl_done" \}\)/)
-
-    // 3) 无句柄终态 run：明确拒绝而非透传给内核报 not_found
-    const noHandleErr = (await setup.subagent.execute(
-      { prompt: 'x', resume: 'wf_no_handle' },
-      { conversationId: 1, callId: 'c-no-handle' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(noHandleErr.isError, true)
-    assert.match(String(noHandleErr.structuredOutput?.['result']), /no resumable execution handle/)
-
-    // 4) 空字符串 resume 校验拒绝
-    const emptyResumeErr = (await setup.subagent.execute(
-      { prompt: 'x', resume: '   ' },
-      { conversationId: 1, callId: 'c-empty-resume' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(emptyResumeErr.isError, true)
-    assert.match(String(emptyResumeErr.structuredOutput?.['result']), /invalid resume: 必须为非空字符串/)
-
-    // 5) 未命中任何 run：原样透传给内核（如 agentId / 外部 executionId / 数字 ID）
-    await setup.subagent.execute(
-      { prompt: 'x', resume: 'wf_unknown:subagent-0' },
-      { conversationId: 1, callId: 'c-passthrough' },
-    )
+    await setup.subagent.execute({ prompt: 'x', resume: 'wf_unknown:subagent-0' }, { conversationId: 1, callId: 'c-passthrough' })
     assert.equal(setup.bgCalls.at(-1)!.resume, 'wf_unknown:subagent-0')
-
-    // 6) replay: 'safe' 命中 notifyParentOnSettle === false 的预解析失败记录：返回 isError 而非 ok:true
-    const replayFail = (await setup.subagent.execute(
-      { prompt: 'retry', resume: '808' },
-      { conversationId: 1, callId: 'c-pre-fail' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(replayFail.isError, true)
-    assert.equal(replayFail.structuredOutput?.['ok'], false)
-    assert.match(String(replayFail.structuredOutput?.['result']), /not_a_git_repo/)
-
-    // 7) replay: 'safe' 命中仍在运行的自身 callId：放行返回原句柄，不被自身活跃运行拦截
-    const replayRunning = (await setup.subagent.execute(
-      { prompt: 'active', resume: '808' },
-      { conversationId: 1, callId: 'c-active-owner' },
-    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
-    assert.equal(replayRunning.isError, undefined)
-    assert.equal(replayRunning.structuredOutput?.['ok'], true)
-    assert.equal(replayRunning.structuredOutput?.['runId'], 'wf_active_child')
+    const replayFail = (await setup.subagent.execute({ prompt: 'retry', resume: '808' }, { conversationId: 1, callId: 'c-pre-fail' })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.ok(replayFail.isError && replayFail.structuredOutput?.['ok'] === false && /not_a_git_repo/.test(String(replayFail.structuredOutput?.['result'])))
+    const replayRun = (await setup.subagent.execute({ prompt: 'active', resume: '808' }, { conversationId: 1, callId: 'c-active-owner' })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.deepEqual({ isError: replayRun.isError, ok: replayRun.structuredOutput?.['ok'], runId: replayRun.structuredOutput?.['runId'] }, { isError: undefined, ok: true, runId: 'wf_active_child' })
   })
 })

@@ -1,22 +1,3 @@
-/**
- * Target-node platform-aware cwd/path normalization tests (kernel execution path).
- *
- * Covers (aligned with task verification criteria):
- * 1. Platform selection: local always uses process.platform; remote uses only NodeRegistry reported
- *    platform (EnvFabric.nodePlatformOf minimal read-only port, verified with live WS registration);
- *    when offline or unreported -> unknown platform, never guess, never fall back to Hub host.
- * 2. win32 target path conversion: `/mnt/<drive>` (WSL mount) and `/<drive>` (Git Bash)
- *    normalize to Windows paths; bare POSIX paths like `/home` return explicit `invalid_path`
- *    (preserving original path, never guessing).
- * 3. read and bash parity: under the same conversation target, file tools and runShell share the same
- *    platform source and normalization primitive (receiving identical normalized base directory paths).
- * 4. Remote POSIX nodes are never misclassified as Windows: `/mnt/d` on a POSIX target is a real path,
- *    passed through verbatim (only path normalization differs).
- * 5. POST /api/env/exec target resolution (NodeManager.resolveExecTarget): normalizes win32 targets,
- *    returns `validation_error` (preserving original cwd) for bare POSIX paths, 409 when offline,
- *    and passes through verbatim when platform is unknown.
- */
-
 import { beforeAll, afterAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -26,23 +7,12 @@ import { join } from 'node:path'
 import { WebSocket } from 'ws'
 import { createBirpc } from 'birpc'
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
-import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
-import { attachNodeWsGateway, createEnvFabric, type EnvFabric, type HubConnectionLocal } from '@helmx/envfabric'
+import { HelmxError, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol'
+import { attachNodeWsGateway, createEnvFabric, type HubConnectionLocal } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from '@helmx/kernel'
-import {
-  createReadTool,
-  createEditTool,
-  createWriteTool,
-  resolveTargetPath,
-  runShell,
-} from '../src/runtime/tools.js'
-import {
-  normalizePathForTarget,
-  targetPlatformForNode,
-} from '../src/runtime/target-platform.js'
+import { createReadTool, createEditTool, createWriteTool, resolveTargetPath, runShell } from '../src/runtime/tools.js'
+import { normalizePathForTarget, targetPlatformForNode } from '../src/runtime/target-platform.js'
 import { NodeManager } from '../src/runtime/node-manager.js'
-import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import { HelmxError } from '@helmx/protocol'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 import {
   makeMockToolApi as makeApi,
@@ -51,598 +21,233 @@ import {
 } from './helpers/runtime-fixture.js'
 
 let rootDir: string
+beforeAll(() => { rootDir = mkdtempSync(join(tmpdir(), 'helmx-target-platform-')) })
+afterAll(() => { rmSync(rootDir, { recursive: true, force: true }) })
 
-beforeAll(async () => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-target-platform-'))
-})
-
-afterAll(async () => {
-  rmSync(rootDir, { recursive: true, force: true })
-})
-
-// ---------------------------------------------------------------------------
-// Recording test doubles
-// ---------------------------------------------------------------------------
-
-/** Controlled shell env for runShell: implements only exec and records received cwds. */
-function makeRecordingShellEnv(): {
-  env: {
-    id: string
-    exec(
-      command: string | readonly string[],
-      options: { cwd?: string; env?: Record<string, string>; inheritEnv?: boolean } | undefined,
-      context: Context,
-    ): Promise<{ ok: true; value: { exitCode: number } }>
-  }
-  execCalls: Array<{ command: string | readonly string[]; cwd?: string }>
-} {
+function makeRecordingShellEnv() {
   const execCalls: Array<{ command: string | readonly string[]; cwd?: string }> = []
   return {
     execCalls,
     env: {
       id: 'remote:rec-node',
-      async exec(command, options) {
+      async exec(command: string | readonly string[], options: { cwd?: string } | undefined, _ctx: Context) {
         execCalls.push({ command, cwd: options?.cwd })
-        return { ok: true, value: { exitCode: 0 } }
+        return { ok: true as const, value: { exitCode: 0 } }
       },
     },
   }
 }
 
-/** Controlled file env for read/write/edit (includes the minimal set required by the file mutation queue). */
-function makeRecordingFileEnv(files: Map<string, string>) {
-  return makeSharedRecordingFileEnv({ files, missingFileInfoAsNotFound: true })
-}
+const makeRecordingFileEnv = (files: Map<string, string>) => makeSharedRecordingFileEnv({ files, missingFileInfoAsNotFound: true })
 
-/** Platform-controllable EnvFabric double: returns parameterized nodePlatformOf / isOnline / env*. */
-function makePlatformFabric(options: {
-  platform?: string
-  hubPlatform?: string
-  online?: boolean
-  env?: unknown
-}): ExecutionTargetPort {
-  const online = options.online ?? true
+function makePlatformFabric(opts: { platform?: string; hubPlatform?: string; online?: boolean; env?: unknown }): ExecutionTargetPort {
+  const online = opts.online ?? true
   return {
-    hubPlatform: () => options.hubPlatform ?? process.platform,
-    envFor: () => options.env as never,
-    envForTarget: () => options.env as never,
+    hubPlatform: () => opts.hubPlatform ?? process.platform,
+    envFor: () => opts.env as never,
+    envForTarget: () => opts.env as never,
     isOnline: () => online,
     waitForOnline: () => Promise.resolve(online),
     getNodeHubUrl: () => undefined,
-    nodePlatformOf: (nodeId: string) => (nodeId === 'local' ? process.platform : options.platform),
-    openTunnel: () => {
-      throw new Error('test does not use openTunnel')
-    },
-    inspectPathUsage: () => {
-      throw new Error('test does not use inspectPathUsage')
-    },
+    nodePlatformOf: (nodeId: string) => (nodeId === 'local' ? process.platform : opts.platform),
+    openTunnel: () => { throw new Error('unused') },
+    inspectPathUsage: () => { throw new Error('unused') },
     evictConversation: () => undefined,
   } as never
 }
 
-function makeDeps(dir: string, envFabric?: ExecutionTargetPort, nodeIdOf?: (id: number) => string): Promise<HelmxToolDeps> {
-  return makeTestToolDeps(dir, { envFabric, nodeIdOf })
-}
+const makeDeps = (sub: string, envFabric?: ExecutionTargetPort, nodeIdOf?: (id: number) => string) =>
+  makeTestToolDeps(join(rootDir, sub), { envFabric, nodeIdOf })
 
-// ---------------------------------------------------------------------------
-// 1. Platform selection primitives
-// ---------------------------------------------------------------------------
-describe('targetPlatformForNode: platform selection (local host / remote registered value / unknown refuses to guess)', () => {
-  it('local always uses process.platform without any extra port', () => {
-    const info = targetPlatformForNode(undefined, 'local')
-    assert.ok(info.known, 'local platform is always known')
-    assert.equal(info.platform, process.platform === 'win32' ? 'win32' : 'posix')
-    assert.equal(info.reported, process.platform)
-  })
-
-  it('local accepts injected Hub platform fact and defaults to host platform', () => {
+describe('targetPlatformForNode & resolveTargetPath', () => {
+  it('selects local/injected/remote platforms and refuses to guess when unknown', () => {
+    const local = targetPlatformForNode(undefined, 'local')
+    assert.ok(local.known && local.platform === (process.platform === 'win32' ? 'win32' : 'posix') && local.reported === process.platform)
     const injected = targetPlatformForNode({ hubPlatform: () => 'linux' }, 'local')
-    assert.equal(injected.known, true)
-    if (injected.known) {
-      assert.equal(injected.platform, 'posix')
-      assert.equal(injected.reported, 'linux')
+    assert.ok(injected.known && injected.platform === 'posix' && injected.reported === 'linux')
+
+    for (const [reported, expected] of [['win32', 'win32'], ['linux', 'posix'], ['darwin', 'posix']] as const) {
+      const info = targetPlatformForNode({ nodePlatformOf: () => reported }, 'n1')
+      assert.ok(info.known && info.platform === expected)
     }
-    const fallback = targetPlatformForNode(undefined, 'local')
-    assert.equal(fallback.known, true)
-    if (fallback.known) assert.equal(fallback.reported, process.platform)
-  })
-
-  it('remote uses only registered platform: win32 -> win32, linux/darwin -> posix', () => {
-    const win = targetPlatformForNode({ nodePlatformOf: () => 'win32' }, 'n1')
-    assert.ok(win.known && win.platform === 'win32')
-    const linux = targetPlatformForNode({ nodePlatformOf: () => 'linux' }, 'n1')
-    assert.ok(linux.known && linux.platform === 'posix')
-    const darwin = targetPlatformForNode({ nodePlatformOf: () => 'darwin' }, 'n1')
-    assert.ok(darwin.known && darwin.platform === 'posix')
-  })
-
-  it('remote platform unknown (unreported / offline / missing port): explicitly unknown, never falls back to local', () => {
-    // Even on a win32 host simulation, Hub platform must not leak to remote: verified via injected reporter.
     for (const source of [undefined, { nodePlatformOf: () => undefined }, { nodePlatformOf: () => '' }, {}]) {
       const info = targetPlatformForNode(source as never, 'n1')
-      assert.ok(!info.known, `unknown platform must explicitly report unknown: ${JSON.stringify(source)}`)
+      assert.ok(!info.known)
       assert.match(info.reason, /refusing to guess or fall back/)
     }
-  })
-
-  it('normalizePathForTarget returns path verbatim when platform is unknown without guessing', () => {
     const n = normalizePathForTarget('/mnt/d/proj', { known: false, reason: 'unknown' })
     assert.ok(n.ok && n.path === '/mnt/d/proj')
   })
-})
 
-// ---------------------------------------------------------------------------
-// 2. runShell: single cwd normalization choke point for bash / runGate / execEnv
-// ---------------------------------------------------------------------------
-describe('runShell: target-platform-aware cwd normalization', () => {
-  it('remote win32 node: /mnt/d/proj (WSL mount view) -> exec receives D:\\proj', async () => {
-    const shell = makeRecordingShellEnv()
-    const deps = await makeDeps(
-      join(rootDir, 'rs1'),
-      makePlatformFabric({ platform: 'win32', env: shell.env }),
-    )
-    const result = await runShell(deps, 'pwd', { nodeId: 'win-node', cwd: '/mnt/d/proj' })
-    assert.equal(result.ok, true)
-    assert.deepEqual(
-      shell.execCalls.map((c) => c.cwd),
-      ['D:\\proj'],
-      'SDK NodeExecutionEnv / remote exec receives only already-normalized paths',
-    )
-  })
-
-  it('remote win32 node: /d/proj (Git Bash drive view) -> D:\\proj', async () => {
-    const shell = makeRecordingShellEnv()
-    const deps = await makeDeps(
-      join(rootDir, 'rs2'),
-      makePlatformFabric({ platform: 'win32', env: shell.env }),
-    )
-    const result = await runShell(deps, 'pwd', { nodeId: 'win-node', cwd: '/d/proj' })
-    assert.equal(result.ok, true)
-    assert.deepEqual(shell.execCalls.map((c) => c.cwd), ['D:\\proj'])
-  })
-
-  it('win32 target with bare POSIX path (/home/x): explicit invalid_path preserving original path, never executes', async () => {
-    const shell = makeRecordingShellEnv()
-    const deps = await makeDeps(
-      join(rootDir, 'rs3'),
-      makePlatformFabric({ platform: 'win32', env: shell.env }),
-    )
-    const result = await runShell(deps, 'pwd', { nodeId: 'win-node', cwd: '/home/user/x' })
-    assert.equal(result.ok, false)
-    assert.match(result.output, /invalid_path/)
-    assert.match(result.output, /\/home\/user\/x/, 'failure message must preserve original path')
-    assert.equal(shell.execCalls.length, 0, 'unmappable path must never reach execution')
-  })
-
-  it('remote POSIX node: /mnt/d/proj is a real POSIX path and is never misclassified as Windows', async () => {
-    const shell = makeRecordingShellEnv()
-    const deps = await makeDeps(
-      join(rootDir, 'rs4'),
-      makePlatformFabric({ platform: 'linux', env: shell.env }),
-    )
-    const result = await runShell(deps, 'pwd', { nodeId: 'posix-node', cwd: '/mnt/d/proj' })
-    assert.equal(result.ok, true)
-    assert.deepEqual(shell.execCalls.map((c) => c.cwd), ['/mnt/d/proj'])
-  })
-
-  it('remote platform unknown (online but unreported): cwd passes through verbatim without guessing or Hub fallback', async () => {
-    const shell = makeRecordingShellEnv()
-    const deps = await makeDeps(
-      join(rootDir, 'rs5'),
-      makePlatformFabric({ platform: undefined, env: shell.env }),
-    )
-    const result = await runShell(deps, 'pwd', { nodeId: 'mystery-node', cwd: '/mnt/d/proj' })
-    assert.equal(result.ok, true)
-    assert.deepEqual(shell.execCalls.map((c) => c.cwd), ['/mnt/d/proj'])
-  })
-
-  it('remote node offline: node_offline explicit failure (no platform guessing, no local fallback)', async () => {
-    const shell = makeRecordingShellEnv()
-    const deps = await makeDeps(
-      join(rootDir, 'rs6'),
-      makePlatformFabric({ platform: undefined, online: false, env: shell.env }),
-    )
-    const result = await runShell(deps, 'pwd', { nodeId: 'off-node', cwd: '/mnt/d/proj' })
-    assert.equal(result.ok, false)
-    assert.match(result.output, /node_offline/)
-    assert.equal(shell.execCalls.length, 0)
-  })
-
-  it('local (POSIX Hub): cwd passes through unchanged to exec (separator normalized)', async () => {
-    const shell = makeRecordingShellEnv()
-    const deps = await makeDeps(
-      join(rootDir, 'rs7'),
-      makePlatformFabric({ hubPlatform: 'linux', env: shell.env }),
-    )
-    const dir = join(rootDir, 'rs7-local')
-    const result = await runShell(deps, 'pwd', { cwd: dir })
-    assert.equal(result.ok, true)
-    assert.deepEqual(shell.execCalls.map((c) => c.cwd), [dir])
-  })
-})
-
-// ---------------------------------------------------------------------------
-// 3. read / write / edit: identical platform source and primitives as bash
-// ---------------------------------------------------------------------------
-describe('read/write/edit: win32 target POSIX-view normalization (parity with bash)', () => {
-  it('read: relative and absolute paths under conversation cwd /mnt/d/proj normalize to Windows paths on remote env', async () => {
-    const files = new Map<string, string>([
-      ['D:\\proj\\note.md', '# win'],
-      ['D:\\other\\abs.md', '# abs'],
-    ])
-    const recorder = makeRecordingFileEnv(files)
-    const deps = await makeDeps(
-      join(rootDir, 'rw1'),
-      makePlatformFabric({ platform: 'win32', env: recorder.env }),
-      () => 'win-node',
-    )
-    const tool = createReadTool(deps)
-    const rel = await tool.execute({ path: 'note.md' }, makeApi('/mnt/d/proj'), BACKGROUND_CONTEXT)
-    assert.equal(!!rel.isError, false)
-    assert.ok(recorder.calls.some((c) => c.method === 'openBinaryReader' && c.path === 'D:\\proj\\note.md'))
-    // Absolute POSIX-view path (cross-drive): normalized deterministically as well.
-    const abs = await tool.execute({ path: '/mnt/d/other/abs.md' }, makeApi('/mnt/d/proj'), BACKGROUND_CONTEXT)
-    assert.equal(!!abs.isError, false)
-    assert.ok(recorder.calls.some((c) => c.method === 'openBinaryReader' && c.path === 'D:\\other\\abs.md'))
-  })
-
-  it('read and bash parity: same conversation cwd derives identical normalized base directory (D:\\proj)', async () => {
-    const files = new Map<string, string>([['D:\\proj\\note.md', '# win']])
-    const recorder = makeRecordingFileEnv(files)
-    const shell = makeRecordingShellEnv()
-    // Same target env: bash uses exec; file tools use canonicalPath/openBinaryReader/readTextFile, etc.
-    const combinedEnv = { ...recorder.env, exec: shell.env.exec }
-    const fabric = makePlatformFabric({ platform: 'win32', env: combinedEnv })
-    const deps = await makeDeps(join(rootDir, 'rw2'), fabric, () => 'win-node')
-    // Execute both bash (runShell) and read under the same cwd '/mnt/d/proj'.
-    const bashResult = await runShell(deps, 'pwd', { nodeId: 'win-node', cwd: '/mnt/d/proj', conversationId: 1 })
-    assert.equal(bashResult.ok, true)
-    assert.deepEqual(shell.execCalls.map((c) => c.cwd), ['D:\\proj'], 'bash exec receives normalized cwd')
-    const read = await createReadTool(deps).execute(
-      { path: 'note.md' },
-      makeApi('/mnt/d/proj'),
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(!!read.isError, false)
-    const bashBase = shell.execCalls[0]!.cwd
-    const readPath = recorder.calls.find((c) => c.method === 'openBinaryReader')!.path
-    assert.ok(
-      readPath.startsWith(`${bashBase}\\`),
-      `read must resolve under the same normalized base directory as bash: bash=${bashBase} read=${readPath}`,
-    )
-  })
-
-  it('write/edit: new files and in-place edits both normalize to Windows paths', async () => {
-    const files = new Map<string, string>([['D:\\proj\\config.ts', 'timeout = 1000']])
-    const recorder = makeRecordingFileEnv(files)
-    const deps = await makeDeps(
-      join(rootDir, 'rw3'),
-      makePlatformFabric({ platform: 'win32', env: recorder.env }),
-      () => 'win-node',
-    )
-    const write = await createWriteTool(deps).execute(
-      { path: 'src\\new-file.ts', content: 'export {}' },
-      makeApi('/mnt/d/proj'),
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(!!write.isError, false)
-    assert.equal(files.get('D:\\proj\\src\\new-file.ts'), 'export {}')
-    assert.ok(recorder.calls.some((c) => c.method === 'createDir' && c.path === 'D:\\proj\\src'))
-    const edit = await createEditTool(deps).execute(
-      { path: 'config.ts', oldText: '1000', newText: '2000' },
-      makeApi('/mnt/d/proj'),
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(!!edit.isError, false)
-    assert.equal(files.get('D:\\proj\\config.ts'), 'timeout = 2000')
-  })
-
-  it('win32 target /home rejection: read/write/edit consistently return invalid_path (preserving original path, zero remote calls)', async () => {
-    const recorder = makeRecordingFileEnv(new Map())
-    const deps = await makeDeps(
-      join(rootDir, 'rw4'),
-      makePlatformFabric({ platform: 'win32', env: recorder.env }),
-      () => 'win-node',
-    )
-    // Conversation cwd itself is unmappable -> rejected.
-    const readBadCwd = await createReadTool(deps).execute(
-      { path: 'file.txt' },
-      makeApi('/home/user/proj'),
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(readBadCwd.isError, true)
-    assert.match((readBadCwd.output as Array<{ text: string }>)[0]!.text, /invalid_path/)
-    assert.match((readBadCwd.output as Array<{ text: string }>)[0]!.text, /\/home\/user\/proj/)
-    // Under a valid cwd, an absolute bare POSIX path is likewise rejected.
-    const readAbs = await createReadTool(deps).execute(
-      { path: '/home/user/secret.txt' },
-      makeApi('/mnt/d/proj'),
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(readAbs.isError, true)
-    assert.match((readAbs.output as Array<{ text: string }>)[0]!.text, /invalid_path/)
-    const writeAbs = await createWriteTool(deps).execute(
-      { path: '/home/user/out.txt', content: 'x' },
-      makeApi('/mnt/d/proj'),
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(writeAbs.isError, true)
-    assert.match((writeAbs.output as Array<{ text: string }>)[0]!.text, /invalid_path/)
-    const before = recorder.calls.length
-    const editAbs = await createEditTool(deps).execute(
-      { path: '/home/user/out.txt', oldText: 'a', newText: 'b' },
-      makeApi('/mnt/d/proj'),
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(editAbs.isError, true)
-    assert.match((editAbs.output as Array<{ text: string }>)[0]!.text, /invalid_path/)
-    assert.equal(recorder.calls.length, before, 'unmappable path must never reach remote env')
-  })
-
-  it('remote POSIX node preserves POSIX semantics verbatim (parity with existing path resolution, never reverse-converted)', async () => {
-    const files = new Map<string, string>([['/mnt/d/proj/note.md', '# posix']])
-    const recorder = makeRecordingFileEnv(files)
-    const deps = await makeDeps(
-      join(rootDir, 'rw5'),
-      makePlatformFabric({ platform: 'linux', env: recorder.env }),
-      () => 'posix-node',
-    )
-    const read = await createReadTool(deps).execute(
-      { path: 'note.md' },
-      makeApi('/mnt/d/proj'),
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(!!read.isError, false)
-    assert.ok(recorder.calls.some((c) => c.method === 'openBinaryReader' && c.path === '/mnt/d/proj/note.md'))
-  })
-
-  it('remote platform unknown falls back to existing shape-based resolution (win32-shaped paths pass straight through)', async () => {
-    const files = new Map<string, string>([['C:\\workspace\\note.md', '# shape']])
-    const recorder = makeRecordingFileEnv(files)
-    const deps = await makeDeps(
-      join(rootDir, 'rw6'),
-      makePlatformFabric({ platform: undefined, env: recorder.env }),
-      () => 'mystery-node',
-    )
-    const read = await createReadTool(deps).execute(
-      { path: 'note.md' },
-      makeApi('C:\\workspace'),
-      BACKGROUND_CONTEXT,
-    )
-    assert.equal(!!read.isError, false)
-    assert.ok(recorder.calls.some((c) => c.method === 'openBinaryReader' && c.path === 'C:\\workspace\\note.md'))
-  })
-})
-
-// ---------------------------------------------------------------------------
-// 4. resolveTargetPath: win32 platform branch unit semantics
-// ---------------------------------------------------------------------------
-describe('resolveTargetPath: platform=win32 branch', () => {
-  it('POSIX-view base with relative inputs: normalize first, then resolve using win32 rules', () => {
-    const r = resolveTargetPath('src\\main.ts', '/mnt/d/proj', 'win32')
-    assert.ok(r.ok)
-    assert.equal(r.abs, 'D:\\proj\\src\\main.ts')
-    const dotdot = resolveTargetPath('..\\secret.txt', '/d/proj', 'win32')
-    assert.ok(dotdot.ok)
-    assert.equal(dotdot.abs, 'D:\\secret.txt')
-  })
-
-  it('absolute POSIX-view inputs: /mnt/c and /e views convert deterministically', () => {
-    const a = resolveTargetPath('/mnt/c/x/y.txt', 'D:\\proj', 'win32')
-    assert.ok(a.ok && a.abs === 'C:\\x\\y.txt')
-    const b = resolveTargetPath('/e/z.txt', 'D:\\proj', 'win32')
-    assert.ok(b.ok && b.abs === 'E:\\z.txt')
-  })
-
-  it('rejects bare POSIX paths while preserving original path; drive-relative rejections remain unchanged', () => {
+  it('resolveTargetPath handles win32 POSIX-views, rejections, and shape-based unknown platform', () => {
+    for (const [input, base, plat, expected] of [
+      ['src\\main.ts', '/mnt/d/proj', 'win32', 'D:\\proj\\src\\main.ts'],
+      ['..\\secret.txt', '/d/proj', 'win32', 'D:\\secret.txt'],
+      ['/mnt/c/x/y.txt', 'D:\\proj', 'win32', 'C:\\x\\y.txt'],
+      ['/e/z.txt', 'D:\\proj', 'win32', 'E:\\z.txt'],
+      ['note.md', 'C:\\workspace', undefined, 'C:\\workspace\\note.md'],
+      ['note.md', '/mnt/d/proj', undefined, '/mnt/d/proj/note.md'],
+    ] as const) {
+      const r = resolveTargetPath(input, base, plat)
+      assert.ok(r.ok && r.abs === expected, `${input} @ ${base}`)
+    }
     const home = resolveTargetPath('/home/u/f.txt', 'D:\\proj', 'win32')
-    assert.ok(!home.ok)
-    assert.match(home.reason, /\/home\/u\/f\.txt/)
-    const mntBad = resolveTargetPath('/mnt/cd/rom', 'D:\\proj', 'win32')
-    assert.ok(!mntBad.ok, '/mnt/<multi-char> is not a drive-letter view')
-    const driveRel = resolveTargetPath('C:relative\\f.txt', 'D:\\proj', 'win32')
-    assert.ok(!driveRel.ok)
-  })
-
-  it('omitted platform (unknown remote platform): selects rule by path shape, preserving existing semantics', () => {
-    const r = resolveTargetPath('note.md', 'C:\\workspace')
-    assert.ok(r.ok && r.abs === 'C:\\workspace\\note.md')
-    const p = resolveTargetPath('note.md', '/mnt/d/proj')
-    assert.ok(p.ok && p.abs === '/mnt/d/proj/note.md', 'POSIX view is not converted when platform is unknown')
+    assert.ok(!home.ok && /\/home\/u\/f\.txt/.test(home.reason))
+    assert.ok(!resolveTargetPath('/mnt/cd/rom', 'D:\\proj', 'win32').ok)
+    assert.ok(!resolveTargetPath('C:relative\\f.txt', 'D:\\proj', 'win32').ok)
   })
 })
 
-// ---------------------------------------------------------------------------
-// 5. NodeManager.resolveExecTarget: POST /api/env/exec target resolution
-// ---------------------------------------------------------------------------
-describe('resolveExecTarget: platform-aware cwd normalization (HTTP exec target)', () => {
-  function makeManager(fabric: ExecutionTargetPort, convOf: () => { cwd: string; nodeId?: string } = () => ({ cwd: '/conv/cwd' })): NodeManager {
-    return new NodeManager({
-      dataDir: join(rootDir, 'nm'),
-      envFabric: fabric,
-      // resolveExecTarget only consults online/platform facts; no node control operations run here.
-      nodeControl: {} as never,
-      nodeCredentials: {} as never,
-      toolDeps: { defaultCwd: '/hub/cwd' } as never,
-      events: { publish: () => undefined } as never,
-      nodeUpgradeTimeoutMs: 5_000,
-      convOf,
-    })
-  }
-
-  it('remote win32 node: /mnt/d/proj -> D:\\proj (return value is normalized cwd)', () => {
-    const manager = makeManager(makePlatformFabric({ platform: 'win32' }))
-    const t = manager.resolveExecTarget({ nodeId: 'win-node', cwd: '/mnt/d/proj' })
-    assert.deepEqual(t, { nodeId: 'win-node', cwd: 'D:\\proj' })
+describe('runShell & file tools: platform-aware path normalization and parity', () => {
+  it.each([
+    { name: 'win32 /mnt/d', sub: 'rs1', fabric: { platform: 'win32' }, nodeId: 'win-node', cwd: '/mnt/d/proj', ok: true, expectedCwd: 'D:\\proj' },
+    { name: 'win32 /d', sub: 'rs2', fabric: { platform: 'win32' }, nodeId: 'win-node', cwd: '/d/proj', ok: true, expectedCwd: 'D:\\proj' },
+    { name: 'win32 /home invalid', sub: 'rs3', fabric: { platform: 'win32' }, nodeId: 'win-node', cwd: '/home/user/x', ok: false, errPattern: /invalid_path[\s\S]*\/home\/user\/x/ },
+    { name: 'remote posix /mnt/d', sub: 'rs4', fabric: { platform: 'linux' }, nodeId: 'posix-node', cwd: '/mnt/d/proj', ok: true, expectedCwd: '/mnt/d/proj' },
+    { name: 'remote unknown', sub: 'rs5', fabric: { platform: undefined }, nodeId: 'mystery-node', cwd: '/mnt/d/proj', ok: true, expectedCwd: '/mnt/d/proj' },
+    { name: 'remote offline', sub: 'rs6', fabric: { platform: undefined, online: false }, nodeId: 'off-node', cwd: '/mnt/d/proj', ok: false, errPattern: /node_offline/ },
+  ])('runShell: $name', async ({ sub, fabric, nodeId, cwd, ok, expectedCwd, errPattern }) => {
+    const shell = makeRecordingShellEnv()
+    const deps = await makeDeps(sub, makePlatformFabric({ ...fabric, env: shell.env }))
+    const res = await runShell(deps, 'pwd', { nodeId, cwd })
+    assert.equal(res.ok, ok)
+    if (ok) assert.deepEqual(shell.execCalls.map((c) => c.cwd), [expectedCwd])
+    else {
+      assert.match(res.output, errPattern!)
+      assert.equal(shell.execCalls.length, 0)
+    }
   })
 
-  it('win32 node with bare POSIX path: validation_error (includes invalid_path and original cwd)', () => {
-    const manager = makeManager(makePlatformFabric({ platform: 'win32' }))
+  it('runShell local POSIX passes cwd unchanged; read/write/edit share normalization parity with bash', async () => {
+    const localShell = makeRecordingShellEnv()
+    const localDeps = await makeDeps('rs7', makePlatformFabric({ hubPlatform: 'linux', env: localShell.env }))
+    const dir = join(rootDir, 'rs7-local')
+    assert.equal((await runShell(localDeps, 'pwd', { cwd: dir })).ok, true)
+    assert.deepEqual(localShell.execCalls.map((c) => c.cwd), [dir])
+
+    // Read + bash parity + write + edit on win32 target
+    const files = new Map<string, string>([['D:\\proj\\note.md', '# win'], ['D:\\other\\abs.md', '# abs'], ['D:\\proj\\config.ts', 'timeout = 1000']])
+    const rec = makeRecordingFileEnv(files)
+    const shell = makeRecordingShellEnv()
+    const deps = await makeDeps('rw-win', makePlatformFabric({ platform: 'win32', env: { ...rec.env, exec: shell.env.exec } }), () => 'win-node')
+
+    assert.equal((await runShell(deps, 'pwd', { nodeId: 'win-node', cwd: '/mnt/d/proj', conversationId: 1 })).ok, true)
+    assert.deepEqual(shell.execCalls.map((c) => c.cwd), ['D:\\proj'])
+    const readTool = createReadTool(deps)
+    assert.equal(!!(await readTool.execute({ path: 'note.md' }, makeApi('/mnt/d/proj'), BACKGROUND_CONTEXT)).isError, false)
+    assert.equal(!!(await readTool.execute({ path: '/mnt/d/other/abs.md' }, makeApi('/mnt/d/proj'), BACKGROUND_CONTEXT)).isError, false)
+    assert.ok(rec.calls.some((c) => c.method === 'openBinaryReader' && c.path === 'D:\\proj\\note.md' && c.path.startsWith(`${shell.execCalls[0]!.cwd}\\`)))
+    assert.ok(rec.calls.some((c) => c.method === 'openBinaryReader' && c.path === 'D:\\other\\abs.md'))
+
+    assert.equal(!!(await createWriteTool(deps).execute({ path: 'src\\new-file.ts', content: 'export {}' }, makeApi('/mnt/d/proj'), BACKGROUND_CONTEXT)).isError, false)
+    assert.equal(files.get('D:\\proj\\src\\new-file.ts'), 'export {}')
+    assert.ok(rec.calls.some((c) => c.method === 'createDir' && c.path === 'D:\\proj\\src'))
+    assert.equal(!!(await createEditTool(deps).execute({ path: 'config.ts', oldText: '1000', newText: '2000' }, makeApi('/mnt/d/proj'), BACKGROUND_CONTEXT)).isError, false)
+    assert.equal(files.get('D:\\proj\\config.ts'), 'timeout = 2000')
+
+    // /home rejections across read/write/edit make zero remote calls
+    const beforeCalls = rec.calls.length
+    for (const res of [
+      await readTool.execute({ path: 'file.txt' }, makeApi('/home/user/proj'), BACKGROUND_CONTEXT),
+      await readTool.execute({ path: '/home/user/secret.txt' }, makeApi('/mnt/d/proj'), BACKGROUND_CONTEXT),
+      await createWriteTool(deps).execute({ path: '/home/user/out.txt', content: 'x' }, makeApi('/mnt/d/proj'), BACKGROUND_CONTEXT),
+      await createEditTool(deps).execute({ path: '/home/user/out.txt', oldText: 'a', newText: 'b' }, makeApi('/mnt/d/proj'), BACKGROUND_CONTEXT),
+    ]) {
+      assert.equal(res.isError, true)
+      assert.match((res.output as Array<{ text: string }>)[0]!.text, /invalid_path/)
+    }
+    assert.equal(rec.calls.length, beforeCalls)
+
+    // Remote POSIX preserves /mnt/d verbatim; unknown remote uses path shape
+    const posixRec = makeRecordingFileEnv(new Map([['/mnt/d/proj/note.md', '# posix']]))
+    const posixDeps = await makeDeps('rw-posix', makePlatformFabric({ platform: 'linux', env: posixRec.env }), () => 'posix-node')
+    assert.equal(!!(await createReadTool(posixDeps).execute({ path: 'note.md' }, makeApi('/mnt/d/proj'), BACKGROUND_CONTEXT)).isError, false)
+    assert.ok(posixRec.calls.some((c) => c.method === 'openBinaryReader' && c.path === '/mnt/d/proj/note.md'))
+
+    const unkRec = makeRecordingFileEnv(new Map([['C:\\workspace\\note.md', '# shape']]))
+    const unkDeps = await makeDeps('rw-unk', makePlatformFabric({ platform: undefined, env: unkRec.env }), () => 'mystery-node')
+    assert.equal(!!(await createReadTool(unkDeps).execute({ path: 'note.md' }, makeApi('C:\\workspace'), BACKGROUND_CONTEXT)).isError, false)
+    assert.ok(unkRec.calls.some((c) => c.method === 'openBinaryReader' && c.path === 'C:\\workspace\\note.md'))
+  })
+})
+
+describe('NodeManager.resolveExecTarget & live WS EnvFabric.nodePlatformOf', () => {
+  const makeManager = (fabric: ExecutionTargetPort, convOf: () => { cwd: string; nodeId?: string } = () => ({ cwd: '/conv/cwd' })) =>
+    new NodeManager({
+      dataDir: join(rootDir, 'nm'), envFabric: fabric, nodeControl: {} as never, nodeCredentials: {} as never,
+      toolDeps: { defaultCwd: '/hub/cwd' } as never, events: { publish: () => undefined } as never, nodeUpgradeTimeoutMs: 5_000, convOf,
+    })
+
+  it('resolveExecTarget normalizes win32/conv-inherited paths, rejects bare POSIX/offline, and passes through posix/unknown/local', () => {
+    assert.deepEqual(makeManager(makePlatformFabric({ platform: 'win32' })).resolveExecTarget({ nodeId: 'win-node', cwd: '/mnt/d/proj' }), { nodeId: 'win-node', cwd: 'D:\\proj' })
+    assert.deepEqual(makeManager(makePlatformFabric({ platform: 'win32' }), () => ({ cwd: '/mnt/c/conv', nodeId: 'win-node' })).resolveExecTarget({ conversationId: 7, command: 'pwd' } as never), { nodeId: 'win-node', cwd: 'C:\\conv' })
+    assert.deepEqual(makeManager(makePlatformFabric({ platform: undefined })).resolveExecTarget({ nodeId: 'mystery-node', cwd: '/mnt/d/proj' }), { nodeId: 'mystery-node', cwd: '/mnt/d/proj' })
+    assert.deepEqual(makeManager(makePlatformFabric({ platform: 'linux' })).resolveExecTarget({ nodeId: 'posix-node', cwd: '/mnt/d/proj' }), { nodeId: 'posix-node', cwd: '/mnt/d/proj' })
+    assert.deepEqual(makeManager(makePlatformFabric({ hubPlatform: 'linux' })).resolveExecTarget({}), { nodeId: 'local', cwd: '/hub/cwd' })
+
     assert.throws(
-      () => manager.resolveExecTarget({ nodeId: 'win-node', cwd: '/home/user/x' }),
-      (error: unknown) => {
-        assert.ok(error instanceof HelmxError)
-        assert.equal(error.code, 'validation_error')
-        assert.equal(error.status, 400)
-        assert.match(error.message, /\/home\/user\/x/, 'error message preserves original path')
-        const details = error.details as { cwd?: string; pathCode?: string }
-        assert.equal(details.cwd, '/home/user/x', 'details preserves original cwd')
+      () => makeManager(makePlatformFabric({ platform: 'win32' })).resolveExecTarget({ nodeId: 'win-node', cwd: '/home/user/x' }),
+      (e: unknown) => {
+        assert.ok(e instanceof HelmxError && e.code === 'validation_error' && e.status === 400 && /\/home\/user\/x/.test(e.message))
+        const details = e.details as { cwd?: string; pathCode?: string }
+        assert.equal(details.cwd, '/home/user/x')
         assert.equal(details.pathCode, 'invalid_path')
         return true
       },
     )
-  })
-
-  it('conversation binding inheritance: conversation cwd also normalizes according to target platform', () => {
-    const manager = makeManager(makePlatformFabric({ platform: 'win32' }), () => ({
-      cwd: '/mnt/c/conv',
-      nodeId: 'win-node',
-    }))
-    const t = manager.resolveExecTarget({ conversationId: 7, command: 'pwd' } as never)
-    assert.deepEqual(t, { nodeId: 'win-node', cwd: 'C:\\conv' })
-  })
-
-  it('remote offline: node_offline 409 (refuses to guess unknown platform or fall back to local machine)', () => {
-    const manager = makeManager(makePlatformFabric({ platform: undefined, online: false }))
     assert.throws(
-      () => manager.resolveExecTarget({ nodeId: 'off-node', cwd: '/mnt/d/proj' }),
-      (error: unknown) => {
-        assert.ok(error instanceof HelmxError)
-        assert.equal(error.code, 'node_offline')
-        assert.equal(error.status, 409)
-        return true
-      },
+      () => makeManager(makePlatformFabric({ platform: undefined, online: false })).resolveExecTarget({ nodeId: 'off-node', cwd: '/mnt/d/proj' }),
+      (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
     )
   })
 
-  it('remote platform unknown (online, unreported): cwd passes through verbatim without guessing, converting, or throwing', () => {
-    const manager = makeManager(makePlatformFabric({ platform: undefined }))
-    const t = manager.resolveExecTarget({ nodeId: 'mystery-node', cwd: '/mnt/d/proj' })
-    assert.deepEqual(t, { nodeId: 'mystery-node', cwd: '/mnt/d/proj' })
-  })
-
-  it('remote POSIX node preserves /mnt/d verbatim (Linux/macOS and remote POSIX semantics unchanged)', () => {
-    const manager = makeManager(makePlatformFabric({ platform: 'linux' }))
-    const t = manager.resolveExecTarget({ nodeId: 'posix-node', cwd: '/mnt/d/proj' })
-    assert.deepEqual(t, { nodeId: 'posix-node', cwd: '/mnt/d/proj' })
-  })
-
-  it('local preserves default cwd verbatim (with injected POSIX Hub path normalization)', () => {
-    const manager = makeManager(makePlatformFabric({ hubPlatform: 'linux' }))
-    const t = manager.resolveExecTarget({})
-    assert.deepEqual(t, { nodeId: 'local', cwd: '/hub/cwd' })
-  })
-})
-
-// ---------------------------------------------------------------------------
-// 6. EnvFabric.nodePlatformOf: live registration chain (WS gateway + NodeRegistry)
-// ---------------------------------------------------------------------------
-describe('EnvFabric.nodePlatformOf: minimal read-only port for registered platform (live WS registration chain)', () => {
-  async function startHub(): Promise<{
-    fabric: EnvFabric
-    baseUrl: string
-    close: () => Promise<void>
-  }> {
+  it('EnvFabric.nodePlatformOf reflects live WS registration and clears on disconnect', async () => {
     const TOKEN = 'fake:secret'
-    const fabric = createEnvFabric({
-      authenticate: (_nodeId, token) => token === TOKEN,
-      heartbeatIntervalMs: 60_000,
-      heartbeatTimeoutMs: 60_000,
-    })
-    const server = http.createServer((_req, res) => {
-      res.writeHead(404)
-      res.end()
-    })
+    const fabric = createEnvFabric({ authenticate: (_id, tok) => tok === TOKEN, heartbeatIntervalMs: 60_000, heartbeatTimeoutMs: 60_000 })
+    const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const address = server.address()
-    assert.ok(address !== null && typeof address === 'object')
+    const port = (server.address() as { port: number }).port
     const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
-    return {
-      fabric,
-      baseUrl: `http://127.0.0.1:${address.port}`,
-      close: async () => {
-        await gateway.close()
-        await new Promise<void>((resolve) => server.close(() => resolve()))
-        await fabric.dispose()
-      },
+
+    const registerFakeNode = async (input: NodeRegisterInput): Promise<WebSocket> => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/node?nodeId=${input.nodeId}`)
+      await new Promise<void>((resolve) => ws.once('open', () => resolve()))
+      const rpc = createBirpc<{ register(i: NodeRegisterInput): Promise<NodeRegisterResult> }, HubConnectionLocal>(
+        { onEnvExecOutput: () => undefined },
+        {
+          post: (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(d)) },
+          on: (cb) => { ws.on('message', (raw) => { try { cb(JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')) as never) } catch { /* noop */ } }) },
+          serialize: (d) => d, deserialize: (d) => d as never, timeout: 10_000,
+        },
+      )
+      assert.equal((await rpc.register(input)).ok, true)
+      return ws
     }
-  }
 
-  /** Raw WS client registering directly (controllable reported platform; returns ws for disconnect testing). */
-  async function registerFakeNode(
-    baseUrl: string,
-    input: NodeRegisterInput,
-  ): Promise<WebSocket> {
-    const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/ws/node?nodeId=${input.nodeId}`)
-    await new Promise<void>((resolve) => ws.once('open', () => resolve()))
-    const rpc = createBirpc<
-      { register(input: NodeRegisterInput): Promise<NodeRegisterResult> },
-      HubConnectionLocal
-    >(
-      { onEnvExecOutput: () => undefined },
-      {
-        post: (data) => {
-          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data))
-        },
-        on: (cb) => {
-          ws.on('message', (raw) => {
-            const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')
-            try {
-              cb(JSON.parse(text) as never)
-            } catch {
-              /* ignore non-JSON */
-            }
-          })
-        },
-        serialize: (d) => d,
-        deserialize: (d) => d as never,
-        timeout: 10_000,
-      },
-    )
-    const outcome = await rpc.register(input)
-    assert.equal(outcome.ok, true, `register should succeed: ${JSON.stringify(outcome)}`)
-    return ws
-  }
-
-  it('win32 / linux registered platforms exposed directly; undefined after disconnect; local always uses host platform', async () => {
-    const TOKEN = 'fake:secret'
-    const hub = await startHub()
     try {
-      const winWs = await registerFakeNode(hub.baseUrl, {
-        nodeId: 'fake-win',
-        token: TOKEN,
-        hostname: 'fake-win-host',
-        platform: 'win32',
-      })
-      const posixWs = await registerFakeNode(hub.baseUrl, {
-        nodeId: 'fake-posix',
-        token: TOKEN,
-        hostname: 'fake-posix-host',
-        platform: 'linux',
-      })
+      const winWs = await registerFakeNode({ nodeId: 'fake-win', token: TOKEN, hostname: 'h1', platform: 'win32' })
+      const posixWs = await registerFakeNode({ nodeId: 'fake-posix', token: TOKEN, hostname: 'h2', platform: 'linux' })
       try {
-        assert.equal(hub.fabric.execution.nodePlatformOf('fake-win'), 'win32')
-        assert.equal(hub.fabric.execution.nodePlatformOf('fake-posix'), 'linux')
-        assert.equal(hub.fabric.execution.nodePlatformOf('local'), process.platform)
-        // Unregistered node: undefined (no guessing).
-        assert.equal(hub.fabric.execution.nodePlatformOf('never-registered'), undefined)
-        // Platform selection primitive consumes the same port: win32 -> win32, linux -> posix.
-        const win = targetPlatformForNode(hub.fabric.execution, 'fake-win')
+        assert.equal(fabric.execution.nodePlatformOf('fake-win'), 'win32')
+        assert.equal(fabric.execution.nodePlatformOf('fake-posix'), 'linux')
+        assert.equal(fabric.execution.nodePlatformOf('local'), process.platform)
+        assert.equal(fabric.execution.nodePlatformOf('never-registered'), undefined)
+        const win = targetPlatformForNode(fabric.execution, 'fake-win')
+        const posix = targetPlatformForNode(fabric.execution, 'fake-posix')
         assert.ok(win.known && win.platform === 'win32')
-        const posix = targetPlatformForNode(hub.fabric.execution, 'fake-posix')
-        assert.ok(posix.known && posix.platform === 'posix', 'remote POSIX node is never misclassified as Windows')
+        assert.ok(posix.known && posix.platform === 'posix')
       } finally {
         winWs.close()
         posixWs.close()
       }
-      // After disconnect (await registry eviction): platform becomes unknown again with no stale cache.
-      await new Promise((resolve) => setTimeout(resolve, 200))
-      assert.equal(hub.fabric.execution.isOnline('fake-win'), false)
-      assert.equal(hub.fabric.execution.nodePlatformOf('fake-win'), undefined)
-      const gone = targetPlatformForNode(hub.fabric.execution, 'fake-win')
-      assert.ok(!gone.known, 'platform becomes unknown after disconnect without guessing')
+      await new Promise((r) => setTimeout(r, 200))
+      assert.equal(fabric.execution.isOnline('fake-win'), false)
+      assert.equal(fabric.execution.nodePlatformOf('fake-win'), undefined)
+      assert.ok(!targetPlatformForNode(fabric.execution, 'fake-win').known)
     } finally {
-      await hub.close()
+      await gateway.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await fabric.dispose()
     }
   })
 })

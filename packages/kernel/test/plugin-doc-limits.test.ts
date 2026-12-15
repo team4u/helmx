@@ -1,190 +1,131 @@
 /**
- * Size guard tests for plugin docs (doc / sessionDoc initial / set / update):
- * - Exceeding PLUGIN_DOC_MAX_JSON_BYTES (2 MiB) rejects explicitly (413 plugin_doc_too_large) BEFORE
- *   updating mirror, durable store, or public events;
- * - Exact boundary values succeed; constructor maxDocJsonBytes override works; unserializable values fail explicitly.
+ * Size guard and JSON serialization tests for `ctx.doc` and `ctx.sessionDoc`:
+ * 2 MiB default cap (`413 plugin_doc_too_large`), exact boundary success, custom `maxDocJsonBytes`,
+ * unserializable values, single-pass JSON serialization, and transient boundary clone isolation.
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { HelmxError, type PluginDocHandle, type PluginSessionDocHandle } from '@helmx/protocol'
 import { PLUGIN_DOC_MAX_JSON_BYTES, type PluginHostBackend } from '../src/plugins/index.js'
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
-import { MemoryDocStore, assertRejectsCode } from './helpers.js'
-import { MemorySessionDocStore, createTestPluginHost, throwsCode } from './helpers/plugins-fixture.js'
+import { MemoryDocStore } from './helpers.js'
+import { MemorySessionDocStore, createTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+
+const MAX = PLUGIN_DOC_MAX_JSON_BYTES
 
 function setupHost(hostOverrides?: Partial<PluginHostBackend>) {
   const sessionDocs = new MemorySessionDocStore()
   const { host, docs, eventPayloads: events } = createTestPluginHost({
     sessionDocs,
     hostOverrides: {
-      getConversation: () => {
-        throw new HelmxError('not_found', 'unused', 404)
-      },
+      getConversation: () => { throw new HelmxError('not_found', 'unused', 404) },
       ...hostOverrides,
     },
   })
   return { host, docs, sessionDocs, events }
 }
 
-test('doc initial exceeds limit: register rejects with plugin_doc_too_large and complete details', async () => {
-  const { host, docs } = setupHost()
-  const big = 'x'.repeat(PLUGIN_DOC_MAX_JSON_BYTES)
-  const err = (await assertRejectsCode(
-    () => host.register({ id: 'p:big', definePlugin: (ctx) => { ctx.doc('big', big) } }),
+test('initial values exceeding 2 MiB reject with 413 plugin_doc_too_large and complete details', async () => {
+  assert.equal(MAX, 2 * 1024 * 1024)
+  const { host, docs, sessionDocs } = setupHost()
+
+  const docErr = await rejectsCode(
+    () => host.register({ id: 'p:big', definePlugin: (ctx) => { ctx.doc('big', 'x'.repeat(MAX)) } }),
     'plugin_doc_too_large',
     413,
-  )) as HelmxError
-  assert.deepEqual(
-    { ...(err.details as Record<string, unknown>) },
-    {
-      pluginId: 'p:big',
-      name: 'big',
-      kind: 'doc',
-      bytes: PLUGIN_DOC_MAX_JSON_BYTES + 2,
-      maxBytes: PLUGIN_DOC_MAX_JSON_BYTES,
-    },
   )
+  assert.deepEqual({ ...(docErr.details as Record<string, unknown>) }, {
+    pluginId: 'p:big', name: 'big', kind: 'doc', bytes: MAX + 2, maxBytes: MAX,
+  })
   assert.equal(host.list().length, 0)
   assert.equal(docs.store.size, 0)
-})
 
-test('doc set/update exceeds limit: rejects leaving prior value unchanged, skips store and events', async () => {
-  let handle: PluginDocHandle<{ keep: string; blob?: string }> | undefined
-  const { host, docs, events } = setupHost()
-  await host.register({
-    id: 'p:doc',
-    definePlugin: (ctx) => { handle = ctx.doc('state', { keep: 'old' }, { public: true }) },
-  })
-  const h = handle!
-  h.set({ keep: 'v1' })
-  assert.ok(events.some((e) => e.type === 'plugin.doc.updated'))
-  const baseline = events.length
-
-  const err = throwsCode(
-    () => h.set({ keep: 'v2', blob: 'y'.repeat(PLUGIN_DOC_MAX_JSON_BYTES) }),
+  const sdErr = await rejectsCode(
+    () => host.register({ id: 'p:sbig', definePlugin: (ctx) => { ctx.sessionDoc('big', 'q'.repeat(MAX)) } }),
     'plugin_doc_too_large',
     413,
   )
-  assert.equal((err.details as { kind: string }).kind, 'doc')
-  assert.equal(h.get().keep, 'v1', 'prior value stays intact')
-  assert.deepEqual(docs.store.get('p:doc:state'), { keep: 'v1' })
-  assert.equal(events.length, baseline, 'oversized write must not publish plugin.doc.updated')
-
-  throwsCode(
-    () => h.update((s) => ({ ...s, blob: 'z'.repeat(PLUGIN_DOC_MAX_JSON_BYTES) })),
-    'plugin_doc_too_large',
-    413,
-  )
-  assert.deepEqual(h.get(), { keep: 'v1' })
-  assert.deepEqual(docs.store.get('p:doc:state'), { keep: 'v1' })
-  assert.equal(events.length, baseline)
-})
-
-test('doc boundary: serialized JSON exactly equal to cap succeeds', async () => {
-  let handle: PluginDocHandle<string> | undefined
-  const { host } = setupHost()
-  await host.register({ id: 'p:edge', definePlugin: (ctx) => { handle = ctx.doc('edge', '') } })
-  const h = handle!
-  h.set('a'.repeat(PLUGIN_DOC_MAX_JSON_BYTES - 2))
-  assert.equal(h.get().length, PLUGIN_DOC_MAX_JSON_BYTES - 2)
-  h.update(() => 'b'.repeat(PLUGIN_DOC_MAX_JSON_BYTES - 2))
-  assert.equal(h.get()[0], 'b')
-})
-
-test('sessionDoc initial exceeds limit: register rejects with plugin_doc_too_large', async () => {
-  const { host, sessionDocs } = setupHost()
-  const err = (await assertRejectsCode(
-    () =>
-      host.register({
-        id: 'p:sbig',
-        definePlugin: (ctx) => { ctx.sessionDoc('big', 'q'.repeat(PLUGIN_DOC_MAX_JSON_BYTES)) },
-      }),
-    'plugin_doc_too_large',
-    413,
-  )) as HelmxError
-  const details = err.details as Record<string, unknown>
-  assert.equal(details.kind, 'sessionDoc')
-  assert.equal(details.pluginId, 'p:sbig')
-  assert.equal(details.maxBytes, PLUGIN_DOC_MAX_JSON_BYTES)
+  const sdDetails = sdErr.details as Record<string, unknown>
+  assert.equal(sdDetails.kind, 'sessionDoc')
+  assert.equal(sdDetails.pluginId, 'p:sbig')
+  assert.equal(sdDetails.maxBytes, MAX)
   assert.equal(sessionDocs.store.size, 0)
 })
 
-test('sessionDoc set/update exceeds limit: rejects leaving prior value intact, skips store/events', async () => {
-  let handle: PluginSessionDocHandle<{ n: number; blob?: string }> | undefined
-  const { host, sessionDocs, events } = setupHost({
+test('set/update exceeding cap reject leaving prior value, store, and events untouched; exact boundary succeeds', async () => {
+  let docH!: PluginDocHandle<{ keep: string; blob?: string }>
+  let docEdge!: PluginDocHandle<string>
+  let sdH!: PluginSessionDocHandle<{ n: number; blob?: string }>
+  let sdEdge!: PluginSessionDocHandle<string>
+  const { host, docs, sessionDocs, events } = setupHost({
     getConversation: (id: number) => {
-      if (id !== 7) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+      if (id !== 7 && id !== 3) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
       return { id } as never
     },
   })
   await host.register({
-    id: 'p:sdoc',
-    definePlugin: (ctx) => { handle = ctx.sessionDoc('runs', { n: 0 }, { public: true }) },
+    id: 'p:doc',
+    definePlugin: (ctx) => {
+      docH = ctx.doc('state', { keep: 'old' }, { public: true })
+      docEdge = ctx.doc('edge', '')
+      sdH = ctx.sessionDoc('runs', { n: 0 }, { public: true })
+      sdEdge = ctx.sessionDoc('sedge', '')
+    },
   })
-  const h = handle!
-  h.set(7, { n: 1 })
-  const baseline = events.length
 
-  const err = throwsCode(
-    () => h.set(7, { n: 2, blob: 'w'.repeat(PLUGIN_DOC_MAX_JSON_BYTES) }),
-    'plugin_doc_too_large',
-    413,
-  )
-  const details = err.details as Record<string, unknown>
-  assert.equal(details.kind, 'sessionDoc')
-  assert.equal(details.conversationId, 7)
-  assert.deepEqual(h.get(7), { n: 1 })
-  assert.equal(sessionDocs.store.get('p:sdoc\x00runs\x007'), JSON.stringify({ n: 1 }))
-  assert.equal(events.length, baseline)
+  // Global doc: oversized set & update preserve state, store, and event count
+  docH.set({ keep: 'v1' })
+  assert.ok(events.some((e) => e.type === 'plugin.doc.updated'))
+  let baseline = events.length
+  const dErr = throwsCode(() => docH.set({ keep: 'v2', blob: 'y'.repeat(MAX) }), 'plugin_doc_too_large', 413)
+  assert.deepEqual([(dErr.details as { kind: string }).kind, docH.get(), docs.store.get('p:doc:state'), events.length], ['doc', { keep: 'v1' }, { keep: 'v1' }, baseline])
+  throwsCode(() => docH.update((s) => ({ ...s, blob: 'z'.repeat(MAX) })), 'plugin_doc_too_large', 413)
+  assert.deepEqual([docH.get(), docs.store.get('p:doc:state'), events.length], [{ keep: 'v1' }, { keep: 'v1' }, baseline])
 
-  throwsCode(
-    () => h.update(7, (s) => ({ ...s, blob: 'v'.repeat(PLUGIN_DOC_MAX_JSON_BYTES) })),
-    'plugin_doc_too_large',
-    413,
-  )
-  assert.deepEqual(h.get(7), { n: 1 })
-  assert.equal(events.length, baseline)
+  // Session doc: oversized set & update preserve state, store, and event count
+  sdH.set(7, { n: 1 })
+  baseline = events.length
+  const sErr = throwsCode(() => sdH.set(7, { n: 2, blob: 'w'.repeat(MAX) }), 'plugin_doc_too_large', 413)
+  assert.deepEqual([
+    (sErr.details as Record<string, unknown>).kind, (sErr.details as Record<string, unknown>).conversationId,
+    sdH.get(7), sessionDocs.store.get('p:doc\x00runs\x007'), events.length,
+  ], ['sessionDoc', 7, { n: 1 }, JSON.stringify({ n: 1 }), baseline])
+  throwsCode(() => sdH.update(7, (s) => ({ ...s, blob: 'v'.repeat(MAX) })), 'plugin_doc_too_large', 413)
+  assert.deepEqual([sdH.get(7), events.length], [{ n: 1 }, baseline])
+
+  // Exact boundary (MAX - 2 quotes = MAX bytes) succeeds for both doc and sessionDoc
+  docEdge.set('a'.repeat(MAX - 2))
+  assert.equal(docEdge.get().length, MAX - 2)
+  docEdge.update(() => 'b'.repeat(MAX - 2))
+  sdEdge.set(3, 'c'.repeat(MAX - 2))
+  assert.deepEqual([docEdge.get()[0], sdEdge.get(3).length], ['b', MAX - 2])
 })
 
-test('sessionDoc boundary: serialized JSON exactly equal to cap succeeds', async () => {
-  let handle: PluginSessionDocHandle<string> | undefined
-  const { host } = setupHost({ getConversation: (id: number) => ({ id } as never) })
-  await host.register({ id: 'p:sedge', definePlugin: (ctx) => { handle = ctx.sessionDoc('edge', '') } })
-  const h = handle!
-  h.set(3, 'c'.repeat(PLUGIN_DOC_MAX_JSON_BYTES - 2))
-  assert.equal(h.get(3).length, PLUGIN_DOC_MAX_JSON_BYTES - 2)
-})
-
-test('maxDocJsonBytes constructor parameter enforces smaller cap without breaking existing API', () => {
+test('custom maxDocJsonBytes, unserializable values, single-pass stringify, and transient isolation', async () => {
   const store = new MemoryDocStore()
-  const registry = new PluginDocRegistry(store, () => {}, { maxDocJsonBytes: 64 })
-  const handle = registry.registerDoc('p:small', 'blob', '', undefined, () => {})
-  handle.set('a'.repeat(61))
-  const err = throwsCode(() => handle.set('a'.repeat(63)), 'plugin_doc_too_large', 413)
-  assert.equal((err.details as { maxBytes: number }).maxBytes, 64)
-  assert.equal(handle.get().length, 61)
+  const smallReg = new PluginDocRegistry(store, () => {}, { maxDocJsonBytes: 64 })
+  const smallH = smallReg.registerDoc('p:small', 'blob', '', undefined, () => {})
+  smallH.set('a'.repeat(61))
+  const capErr = throwsCode(() => smallH.set('a'.repeat(63)), 'plugin_doc_too_large', 413)
+  assert.equal((capErr.details as { maxBytes: number }).maxBytes, 64)
+  assert.equal(smallH.get().length, 61)
   assert.equal(store.get('p:small:blob', '').length, 61)
-})
 
-test('default cap constant is 2 MiB; unserializable values keep existing explicit failures', async () => {
-  assert.equal(PLUGIN_DOC_MAX_JSON_BYTES, 2 * 1024 * 1024)
-  let handle: PluginDocHandle<unknown> | undefined
+  // Unserializable values fail explicitly
+  let jsonH!: PluginDocHandle<unknown>
   const { host } = setupHost()
-  await host.register({ id: 'p:json', definePlugin: (ctx) => { handle = ctx.doc('val', 0) } })
-  const h = handle!
-  throwsCode(() => h.set(undefined), 'invalid_json_value')
+  await host.register({ id: 'p:json', definePlugin: (ctx) => { jsonH = ctx.doc('val', 0) } })
   const circular: Record<string, unknown> = {}
   circular.self = circular
-  throwsCode(() => h.set(circular), 'invalid_json_value')
-})
+  for (const bad of [undefined, circular]) throwsCode(() => jsonH.set(bad), 'invalid_json_value')
 
-test('sessionDoc set/update serializes JSON once and preserves full isolation across boundaries', () => {
+  // Single-pass JSON serialization on durable sessionDoc + clone isolation across transient boundaries
   const sStore = new MemorySessionDocStore()
   const emittedSession: Array<{ value: { nested: { n: number } }; deleted?: boolean }> = []
   const emittedGlobal: Array<{ nested: { n: number } }> = []
-  const registry = new PluginDocRegistry(
+  const reg = new PluginDocRegistry(
     new MemoryDocStore(),
-    (_pluginId, _name, value) => { emittedGlobal.push(value as { nested: { n: number } }) },
+    (_p, _n, value) => { emittedGlobal.push(value as { nested: { n: number } }) },
     {
       sessionStore: sStore,
       assertConversationExists: () => {},
@@ -193,22 +134,9 @@ test('sessionDoc set/update serializes JSON once and preserves full isolation ac
       },
     },
   )
-
-  const durableSess = registry.registerSessionDoc('p:opt', 'durable', { nested: { n: 0 } }, { public: true }, () => {})
-  const transientSess = registry.registerSessionDoc(
-    'p:opt',
-    'transient',
-    { nested: { n: 0 } },
-    { public: true, durable: false },
-    () => {},
-  )
-  const transientDoc = registry.registerDoc(
-    'p:opt',
-    'tglobal',
-    { nested: { n: 0 } },
-    { public: true, durable: false },
-    () => {},
-  )
+  const durableSess = reg.registerSessionDoc('p:opt', 'durable', { nested: { n: 0 } }, { public: true }, () => {})
+  const transientSess = reg.registerSessionDoc('p:opt', 'transient', { nested: { n: 0 } }, { public: true, durable: false }, () => {})
+  const transientDoc = reg.registerDoc('p:opt', 'tglobal', { nested: { n: 0 } }, { public: true, durable: false }, () => {})
 
   const origStringify = JSON.stringify
   let stringifyCalls = 0
@@ -234,12 +162,8 @@ test('sessionDoc set/update serializes JSON once and preserves full isolation ac
   transientSess.get(1).nested.n = 777
   assert.deepEqual(transientSess.get(1), { nested: { n: 1 } })
 
-  transientSess.update(1, (cur) => {
-    cur.nested.n = 555
-    return { nested: { n: 2 } }
-  })
+  transientSess.update(1, (cur) => { cur.nested.n = 555; return { nested: { n: 2 } } })
   assert.deepEqual(transientSess.get(1), { nested: { n: 2 } })
-
   transientSess.delete(1)
   emittedSession.at(-1)!.value.nested.n = 666
   assert.deepEqual(transientSess.get(1), { nested: { n: 0 } })

@@ -1,99 +1,34 @@
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import { matchesConversationScope, type ConversationScopeTarget } from '@helmx/protocol'
+import { matchesConversationScope, type ConversationScope, type ConversationScopeTarget } from '../src/index.js'
 
-const conv = (over: Partial<ConversationScopeTarget>): ConversationScopeTarget => ({
-  id: 1,
-  profileId: 'assistant',
-  tags: ['alpha'],
-  ...over,
+const conv = (over: Partial<ConversationScopeTarget> = {}): ConversationScopeTarget => ({
+  id: 1, profileId: 'assistant', tags: ['alpha'], ...over,
 })
 
 describe('matchesConversationScope', () => {
-  it('undefined scope is unrestricted (always matches)', () => {
-    assert.equal(matchesConversationScope(undefined, conv({})), true)
-  })
+  it('enforces unrestricted, OR-within-field, AND-across-fields, empty-array, ownedBy, topLevelOnly, and standby rules', () => {
+    const worker = conv({ id: 7, profileId: 'worker', tags: ['router', 'watchdog'] })
+    const router = conv({ id: 3, profileId: 'worker', tags: ['router'] })
+    const audit = conv({ id: 5, profileId: 'audit', tags: [] })
+    const standby: ConversationScopeTarget = { profileId: 'assistant', tags: [], ownedBy: 'human', model: 'openai/gpt-5' }
 
-  it('empty-object scope is equivalent to unrestricted', () => {
-    assert.equal(matchesConversationScope({}, conv({})), true)
-  })
-
-  it('multiple values within a field are OR-ed', () => {
-    const target = conv({ id: 7, profileId: 'worker', tags: ['router', 'watchdog'] })
-    assert.equal(matchesConversationScope({ conversationIds: [7, 8] }, target), true)
-    assert.equal(matchesConversationScope({ conversationIds: [9] }, target), false)
-    assert.equal(matchesConversationScope({ profileIds: ['worker', 'audit'] }, target), true)
-    assert.equal(matchesConversationScope({ tags: ['watchdog', 'other'] }, target), true)
-    assert.equal(matchesConversationScope({ tags: ['other'] }, target), false)
-  })
-
-  it('different fields are AND-ed', () => {
-    const target = conv({ id: 3, profileId: 'worker', tags: ['router'] })
-    assert.equal(
-      matchesConversationScope({ conversationIds: [3], profileIds: ['worker'], tags: ['router'] }, target),
-      true,
-    )
-    assert.equal(
-      matchesConversationScope({ conversationIds: [3], profileIds: ['audit'], tags: ['router'] }, target),
-      false,
-    )
-    assert.equal(
-      matchesConversationScope({ conversationIds: [4], profileIds: ['worker'], tags: ['router'] }, target),
-      false,
-    )
-  })
-
-  it('absent fields are unrestricted', () => {
-    const target = conv({ id: 5, profileId: 'audit', tags: [] })
-    assert.equal(matchesConversationScope({ conversationIds: [5] }, target), true)
-    assert.equal(matchesConversationScope({ profileIds: ['audit'] }, target), true)
-    // tags absent means unrestricted, even when the conversation has no tags
-    assert.equal(matchesConversationScope({ conversationIds: [5], profileIds: ['audit'] }, target), true)
-  })
-
-  it('explicit empty arrays match no conversation', () => {
-    const target = conv({})
-    assert.equal(matchesConversationScope({ conversationIds: [] }, target), false)
-    assert.equal(matchesConversationScope({ tags: [] }, target), false)
-    assert.equal(matchesConversationScope({ profileIds: [] }, target), false)
-  })
-
-  it('ownedBy filters by ownership with default human semantics', () => {
-    const omittedOwner = conv({})
-    const humanOwner = conv({ ownedBy: 'human' })
-    const helmxOwner = conv({ ownedBy: 'helmx' })
-    assert.equal(matchesConversationScope({ ownedBy: 'human' }, omittedOwner), true)
-    assert.equal(matchesConversationScope({ ownedBy: 'human' }, humanOwner), true)
-    assert.equal(matchesConversationScope({ ownedBy: 'human' }, helmxOwner), false)
-    assert.equal(matchesConversationScope({ ownedBy: 'helmx' }, omittedOwner), false)
-    assert.equal(matchesConversationScope({ ownedBy: 'helmx' }, humanOwner), false)
-    assert.equal(matchesConversationScope({ ownedBy: 'helmx' }, helmxOwner), true)
-  })
-
-  it('topLevelOnly filters child conversations when true and is unrestricted when false', () => {
-    const root = conv({})
-    const child = conv({ parentConversationId: 1 })
-    assert.equal(matchesConversationScope({ topLevelOnly: true }, root), true)
-    assert.equal(matchesConversationScope({ topLevelOnly: true }, child), false)
-    assert.equal(matchesConversationScope({ topLevelOnly: false }, root), true)
-    assert.equal(matchesConversationScope({ topLevelOnly: false }, child), true)
-  })
-
-  it('supports unpersisted standby targets with optional id', () => {
-    const standby: ConversationScopeTarget = {
-      profileId: 'assistant',
-      tags: [],
-      ownedBy: 'human',
-      model: 'openai/gpt-5',
-    }
-    assert.equal(
-      matchesConversationScope(
-        { topLevelOnly: true, ownedBy: 'human', profileIds: ['assistant'], modelProviders: ['openai'] },
-        standby,
-      ),
-      true,
-    )
-    assert.equal(matchesConversationScope({ conversationIds: [1] }, standby), false)
-    assert.equal(matchesConversationScope({ tags: ['worker'] }, standby), false)
+    const cases: Array<[ConversationScope | undefined, ConversationScopeTarget, boolean]> = [
+      [undefined, conv(), true], [{}, conv(), true],
+      [{ conversationIds: [7, 8] }, worker, true], [{ conversationIds: [9] }, worker, false],
+      [{ profileIds: ['worker', 'audit'] }, worker, true], [{ tags: ['watchdog', 'other'] }, worker, true], [{ tags: ['other'] }, worker, false],
+      [{ conversationIds: [3], profileIds: ['worker'], tags: ['router'] }, router, true],
+      [{ conversationIds: [3], profileIds: ['audit'], tags: ['router'] }, router, false],
+      [{ conversationIds: [4], profileIds: ['worker'], tags: ['router'] }, router, false],
+      [{ conversationIds: [5] }, audit, true], [{ profileIds: ['audit'] }, audit, true], [{ conversationIds: [5], profileIds: ['audit'] }, audit, true],
+      [{ conversationIds: [] }, conv(), false], [{ tags: [] }, conv(), false], [{ profileIds: [] }, conv(), false],
+      [{ ownedBy: 'human' }, conv(), true], [{ ownedBy: 'human' }, conv({ ownedBy: 'human' }), true], [{ ownedBy: 'human' }, conv({ ownedBy: 'helmx' }), false],
+      [{ ownedBy: 'helmx' }, conv(), false], [{ ownedBy: 'helmx' }, conv({ ownedBy: 'human' }), false], [{ ownedBy: 'helmx' }, conv({ ownedBy: 'helmx' }), true],
+      [{ topLevelOnly: true }, conv(), true], [{ topLevelOnly: true }, conv({ parentConversationId: 1 }), false],
+      [{ topLevelOnly: false }, conv(), true], [{ topLevelOnly: false }, conv({ parentConversationId: 1 }), true],
+      [{ topLevelOnly: true, ownedBy: 'human', profileIds: ['assistant'], modelProviders: ['openai'] }, standby, true],
+      [{ conversationIds: [1] }, standby, false], [{ tags: ['worker'] }, standby, false],
+    ]
+    for (const [scope, target, expected] of cases) assert.equal(matchesConversationScope(scope, target), expected)
   })
 })

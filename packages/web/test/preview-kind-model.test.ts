@@ -1,247 +1,133 @@
 /**
- * 产物 / 工作区文件预览共用模块契约测试（拆分自 ArtifactPreviewModal / WorkspaceFilePreviewModal）：
- * - deriveFilePreviewKind：按 MIME / 文件名推导媒体类型、文本解码与高亮语言；
- * - useRefreshablePreviewBlobLoad：loading → loaded（创建 ObjectURL）/ error 显式落错；
- *   目标切换与卸载回收 ObjectURL 并 abort；同字节短路、变更替换与失败保旧内容的静默重校验。
+ * 产物 / 工作区文件预览共用模块契约测试（deriveFilePreviewKind / workspace-refresh-model / useRefreshablePreviewBlobLoad）。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import {
-  flushMacrotask,
-  flushMicrotasks,
-  mountDomRoot,
-  resetHappyDom,
-  withMountedRoot,
-} from './helpers/dom-harness.js'
+import { flushMacrotask, flushMicrotasks, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { deriveFilePreviewKind } from '../src/conversation/preview-modal/preview-kind-model.js'
-import {
-  useRefreshablePreviewBlobLoad,
-  type RefreshablePreviewBlobState,
-} from '../src/conversation/preview-modal/use-preview-blob-load.js'
-import {
-  areBlobBytesEqual,
-  hasWorkspaceConversationSettled,
-  shouldTriggerFocusRevalidate,
-} from '../src/conversation/preview-modal/workspace-refresh-model.js'
+import { useRefreshablePreviewBlobLoad, type RefreshablePreviewBlobState } from '../src/conversation/preview-modal/use-preview-blob-load.js'
+import { areBlobBytesEqual, hasWorkspaceConversationSettled, shouldTriggerFocusRevalidate } from '../src/conversation/preview-modal/workspace-refresh-model.js'
 import type { FilePreviewLoadState } from '../src/conversation/use-file-preview.js'
 
 afterEach(() => resetHappyDom())
 
 function stubObjectUrls(prefix: string) {
-  const origCreate = URL.createObjectURL
-  const origRevoke = URL.revokeObjectURL
-  const created: string[] = []
-  const revoked: string[] = []
+  const origCreate = URL.createObjectURL, origRevoke = URL.revokeObjectURL
+  const created: string[] = [], revoked: string[] = []
   let seq = 0
-  URL.createObjectURL = ((blob: Blob) => {
-    const url = `blob:${prefix}-${++seq}-${blob.size}`
-    created.push(url)
-    return url
-  }) as typeof URL.createObjectURL
-  URL.revokeObjectURL = ((url: string) => {
-    revoked.push(url)
-  }) as typeof URL.revokeObjectURL
-  return {
-    created,
-    revoked,
-    restore: () => {
-      URL.createObjectURL = origCreate
-      URL.revokeObjectURL = origRevoke
-    },
-  }
+  URL.createObjectURL = ((b: Blob) => { const u = `blob:${prefix}-${++seq}-${b.size}`; created.push(u); return u }) as typeof URL.createObjectURL
+  URL.revokeObjectURL = ((u: string) => { revoked.push(u) }) as typeof URL.revokeObjectURL
+  return { created, revoked, restore: () => { URL.createObjectURL = origCreate; URL.revokeObjectURL = origRevoke } }
 }
 
-test('deriveFilePreviewKind：媒体 / PDF 不按文本解码，Markdown 固定 markdown 高亮，文本按后缀推导语言', () => {
-  const image = deriveFilePreviewKind('a.png', 'image/png')
-  assert.equal(image.isImage, true)
-  assert.equal(image.isTextLike, false)
+test('deriveFilePreviewKind 与 workspace-refresh-model 纯函数契约', () => {
+  const img = deriveFilePreviewKind('a.png', 'image/png')
+  assert.deepEqual([img.isImage, img.isTextLike], [true, false])
   assert.equal(deriveFilePreviewKind('a.mp4', 'video/mp4').isVideo, true)
   assert.equal(deriveFilePreviewKind('doc.pdf', 'application/pdf').isPdf, true)
-
-  const markdown = deriveFilePreviewKind('README.md', 'text/markdown')
-  assert.equal(markdown.markdown, true)
-  assert.equal(markdown.language, 'markdown')
-  assert.equal(markdown.isTextLike, true)
-
+  const md = deriveFilePreviewKind('README.md', 'text/markdown')
+  assert.deepEqual([md.markdown, md.language, md.isTextLike], [true, 'markdown', true])
   const code = deriveFilePreviewKind('index.ts', 'application/octet-stream')
-  assert.equal(code.isTextLike, true)
-  assert.equal(code.language, 'typescript')
+  assert.deepEqual([code.isTextLike, code.language], [true, 'typescript'])
+  const unk = deriveFilePreviewKind('blob', '')
+  assert.deepEqual([unk.isTextLike, unk.language], [false, ''])
 
-  const unknown = deriveFilePreviewKind('blob', '')
-  assert.equal(unknown.isTextLike, false)
-  assert.equal(unknown.language, '')
-})
-
-test('useRefreshablePreviewBlobLoad：加载成功创建 ObjectURL；切换目标与卸载回收旧 ObjectURL 并 abort 在途请求', async () => {
-  const urls = stubObjectUrls('test')
-  const abortedSignals: AbortSignal[] = []
-  const load = (signal: AbortSignal): Promise<Blob> =>
-    new Promise<Blob>((resolve, reject) => {
-      signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
-      abortedSignals.push(signal)
-      setTimeout(() => resolve(new Blob(['hello'], { type: 'text/plain' })), 0)
-    })
-
-  const probe: { state: FilePreviewLoadState | null } = { state: null }
-  const phases: string[] = []
-  function ProbeComponent({ target }: { target: string }): null {
-    probe.state = useRefreshablePreviewBlobLoad(target, load).state
-    phases.push(probe.state.phase)
-    return null
-  }
-  const distinctPhases = (): string[] => phases.filter((phase, idx) => idx === 0 || phase !== phases[idx - 1])
-
-  const mounted = await mountDomRoot(React.createElement(ProbeComponent, { target: 'a' }))
-  try {
-    assert.ok(probe.state !== null)
-    await flushMicrotasks()
-    await flushMacrotask(5)
-    assert.ok(probe.state !== null && probe.state.phase === 'loaded')
-    assert.equal(probe.state.blobUrl, urls.created[0])
-    assert.equal(urls.created.length, 1)
-
-    await mounted.rerender(React.createElement(ProbeComponent, { target: 'b' }))
-    assert.deepEqual(urls.revoked, [urls.created[0]])
-    assert.equal(abortedSignals.length, 2)
-    assert.equal(abortedSignals[0]?.aborted, true)
-    assert.ok(probe.state !== null)
-
-    await flushMacrotask(5)
-    assert.ok(probe.state !== null && probe.state.phase === 'loaded')
-    assert.equal(probe.state.blobUrl, urls.created[1])
-    assert.equal(urls.created.length, 2)
-    assert.deepEqual(urls.revoked, [urls.created[0]])
-    assert.deepEqual(distinctPhases(), ['loading', 'loaded', 'loading', 'loaded'])
-
-    await mounted.unmount()
-    assert.deepEqual(urls.revoked, urls.created, '卸载后回收全部 ObjectURL')
-  } finally {
-    await mounted.unmount()
-    urls.restore()
-  }
-})
-
-test('useRefreshablePreviewBlobLoad：加载失败显式落 error 并透出消息，不编造内容', async () => {
-  const probe: { state: FilePreviewLoadState | null } = { state: null }
-  const phases: string[] = []
-  function ProbeComponent(): null {
-    probe.state = useRefreshablePreviewBlobLoad('x', async () => {
-      throw new Error('boom')
-    }).state
-    phases.push(probe.state.phase)
-    return null
-  }
-  await withMountedRoot(React.createElement(ProbeComponent), async () => {
-    await flushMicrotasks()
-    assert.ok(probe.state !== null)
-    assert.equal(probe.state.phase, 'error')
-    assert.equal(probe.state.phase === 'error' ? probe.state.message : '', 'boom')
-    assert.deepEqual(phases, ['loading', 'loading', 'error'])
-  })
-})
-
-test('workspace-refresh-model：回合结算判定、焦点防抖冷却与字节比对', () => {
   assert.equal(hasWorkspaceConversationSettled({}, { id: 1, status: 'idle', completionSeq: 1 }), false)
-  assert.equal(
-    hasWorkspaceConversationSettled(
-      { id: 1, status: 'working', completionSeq: 1 },
-      { id: 2, status: 'idle', completionSeq: 2 },
-    ),
-    false,
-  )
-  assert.equal(
-    hasWorkspaceConversationSettled(
-      { id: 1, status: 'idle', completionSeq: 1 },
-      { id: 1, status: 'idle', completionSeq: 2 },
-    ),
-    true,
-  )
-  assert.equal(
-    hasWorkspaceConversationSettled(
-      { id: 1, status: 'working', completionSeq: 1 },
-      { id: 1, status: 'idle', completionSeq: 1 },
-    ),
-    true,
-  )
-  assert.equal(
-    hasWorkspaceConversationSettled(
-      { id: 1, status: 'idle', completionSeq: 1 },
-      { id: 1, status: 'working', completionSeq: 1 },
-    ),
-    false,
-  )
+  assert.equal(hasWorkspaceConversationSettled({ id: 1, status: 'working', completionSeq: 1 }, { id: 2, status: 'idle', completionSeq: 2 }), false)
+  assert.equal(hasWorkspaceConversationSettled({ id: 1, status: 'idle', completionSeq: 1 }, { id: 1, status: 'idle', completionSeq: 2 }), true)
+  assert.equal(hasWorkspaceConversationSettled({ id: 1, status: 'working', completionSeq: 1 }, { id: 1, status: 'idle', completionSeq: 1 }), true)
+  assert.equal(hasWorkspaceConversationSettled({ id: 1, status: 'idle', completionSeq: 1 }, { id: 1, status: 'working', completionSeq: 1 }), false)
 
-  assert.equal(shouldTriggerFocusRevalidate(0, 100), true)
-  assert.equal(shouldTriggerFocusRevalidate(1000, 1500, 1000), false)
-  assert.equal(shouldTriggerFocusRevalidate(1000, 2000, 1000), true)
-
+  assert.deepEqual([shouldTriggerFocusRevalidate(0, 100), shouldTriggerFocusRevalidate(1000, 1500, 1000), shouldTriggerFocusRevalidate(1000, 2000, 1000)], [true, false, true])
   assert.equal(areBlobBytesEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2, 3])), true)
   assert.equal(areBlobBytesEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2])), false)
   assert.equal(areBlobBytesEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 9, 3])), false)
 })
 
-test('useRefreshablePreviewBlobLoad：同字节短路零重渲染、变更字节无闪烁替换后回收旧 URL、失败保旧内容可重试', async () => {
-  const urls = stubObjectUrls('swr')
+test('useRefreshablePreviewBlobLoad：加载/切目标回收/abort、显式错误与 SWR 静默重校验', async () => {
+  // 1. 正常加载、切换目标回收并 abort、卸载全部回收
+  const urls = stubObjectUrls('test')
+  const signals: AbortSignal[] = []
+  const load = (signal: AbortSignal) => new Promise<Blob>((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+    signals.push(signal)
+    setTimeout(() => resolve(new Blob(['hello'], { type: 'text/plain' })), 0)
+  })
+  const probe: { state: FilePreviewLoadState | null } = { state: null }
+  const phases: string[] = []
+  function ProbeA({ target }: { target: string }) {
+    probe.state = useRefreshablePreviewBlobLoad(target, load).state
+    phases.push(probe.state.phase)
+    return null
+  }
+  try {
+    await withMountedRoot(React.createElement(ProbeA, { target: 'a' }), async ({ rerender }) => {
+      await flushMicrotasks(); await flushMacrotask(5)
+      assert.ok(probe.state?.phase === 'loaded' && probe.state.blobUrl === urls.created[0] && urls.created.length === 1)
+      await rerender(React.createElement(ProbeA, { target: 'b' }))
+      assert.deepEqual(urls.revoked, [urls.created[0]])
+      assert.ok(signals.length === 2 && signals[0]!.aborted)
+      await flushMacrotask(5)
+      assert.ok(probe.state?.phase === 'loaded' && probe.state.blobUrl === urls.created[1])
+      assert.deepEqual(phases.filter((p, i) => i === 0 || p !== phases[i - 1]), ['loading', 'loaded', 'loading', 'loaded'])
+    })
+    assert.deepEqual(urls.revoked, urls.created)
+  } finally { urls.restore() }
+
+  // 2. 加载失败显式落 error + SWR 恢复/同字节短路/变更无闪烁替换/失败保旧
+  const swrUrls = stubObjectUrls('swr')
   let mode: 'v1' | 'v2' | 'fail' = 'fail'
   const holder: { latest: RefreshablePreviewBlobState | null } = { latest: null }
-  const phases: string[] = []
-
-  function Probe(): null {
+  const swrPhases: string[] = []
+  function ProbeSwr() {
     holder.latest = useRefreshablePreviewBlobLoad('file:1:doc.md', async () => {
       if (mode === 'fail') throw new Error('network error')
       return new Blob([mode === 'v1' ? '# v1' : '# v2 updated'], { type: 'text/markdown' })
     })
-    phases.push(holder.latest.state.phase)
+    swrPhases.push(holder.latest.state.phase)
     return null
   }
-
   try {
-    await withMountedRoot(React.createElement(Probe), async () => {
+    await withMountedRoot(React.createElement(ProbeSwr), async () => {
       await flushMicrotasks()
       assert.equal(holder.latest?.state.phase, 'error')
+      assert.equal(holder.latest?.state.phase === 'error' ? holder.latest.state.message : '', 'network error')
+      assert.deepEqual(swrPhases, ['loading', 'loading', 'error'])
 
       mode = 'v1'
-      let res = await act(async () => holder.latest!.revalidate())
+      assert.deepEqual(await act(async () => holder.latest!.revalidate()), { ok: true, changed: true })
       await flushMicrotasks()
-      assert.deepEqual(res, { ok: true, changed: true })
-      const afterRecover = holder.latest!
-      assert.equal(afterRecover.state.phase, 'loaded')
-      assert.equal(afterRecover.refreshError, null)
-      const firstUrl = afterRecover.state.phase === 'loaded' ? afterRecover.state.blobUrl : ''
-      assert.equal(urls.created.length, 1)
+      const afterV1 = holder.latest!
+      assert.equal(afterV1.state.phase, 'loaded')
+      assert.equal(afterV1.refreshError, null)
+      assert.equal(swrUrls.created.length, 1)
+      const firstUrl = afterV1.state.phase === 'loaded' ? afterV1.state.blobUrl : ''
 
-      const phasesBeforeSame = phases.length
-      res = await act(async () => afterRecover.revalidate())
+      const beforeSame = swrPhases.length
+      assert.deepEqual(await act(async () => afterV1.revalidate()), { ok: true, changed: false })
       await flushMicrotasks()
-      assert.deepEqual(res, { ok: true, changed: false })
-      const afterSame = holder.latest!
-      assert.equal(urls.created.length, 1)
-      assert.equal(urls.revoked.length, 0)
-      assert.equal(afterSame.state.phase === 'loaded' ? afterSame.state.blobUrl : '', firstUrl)
-      assert.equal(phases.slice(phasesBeforeSame).includes('loading'), false)
+      assert.equal(swrUrls.created.length, 1)
+      assert.equal(swrUrls.revoked.length, 0)
+      assert.equal(swrPhases.slice(beforeSame).includes('loading'), false)
 
       mode = 'v2'
-      const phasesBeforeChange = phases.length
-      res = await act(async () => afterSame.revalidate())
+      const beforeChange = swrPhases.length
+      assert.deepEqual(await act(async () => holder.latest!.revalidate()), { ok: true, changed: true })
       await flushMicrotasks()
-      assert.deepEqual(res, { ok: true, changed: true })
-      assert.equal(urls.created.length, 2)
-      assert.deepEqual(urls.revoked, [firstUrl])
-      assert.equal(phases.slice(phasesBeforeChange).includes('loading'), false)
+      assert.equal(swrUrls.created.length, 2)
+      assert.equal(swrPhases.slice(beforeChange).includes('loading'), false)
+      assert.deepEqual(swrUrls.revoked, [firstUrl])
 
       mode = 'fail'
-      res = await act(async () => holder.latest!.revalidate())
+      assert.deepEqual(await act(async () => holder.latest!.revalidate()), { ok: false, changed: false, error: 'network error' })
       await flushMicrotasks()
-      assert.deepEqual(res, { ok: false, changed: false, error: 'network error' })
       const afterFail = holder.latest!
       assert.equal(afterFail.state.phase, 'loaded')
       assert.equal(afterFail.refreshError, 'network error')
-      assert.equal(urls.revoked.length, 1)
+      assert.equal(swrUrls.revoked.length, 1)
     })
-  } finally {
-    urls.restore()
-  }
+  } finally { swrUrls.restore() }
 })

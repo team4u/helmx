@@ -56,7 +56,7 @@ import {
   type RenameFolderResult,
 } from './models.ts'
 import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
-import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
+import type { NoteViewportSnapshot } from './viewport-anchor.ts'
 import type { UploadedVaultAsset } from './asset-cache.ts'
 import { NOTES_COPY } from './copy.ts'
 import { extractVisibleCardPreviewText } from './card-markdown.ts'
@@ -68,6 +68,8 @@ import {
 } from './notes-cache.ts'
 import {
   NotesWorkspaceStore,
+  type CompleteEditOptions,
+  type CompleteEditResult,
   type NoteHistoryDrawerModel,
   type NotesWorkspaceHostBridge,
   type PendingDeleteAssetsState,
@@ -112,13 +114,14 @@ export interface NotesLibraryModel {
   requestCloseTabsToRight: (pivotKey: string) => void; requestCloseAllTabs: () => void
   confirmPendingClose: () => void; cancelPendingClose: () => void; handleBeforeHostTabClose: () => Promise<boolean>
   refresh: () => void; openAssistant: () => void; openNoteTarget: (vaultId: string, relPath: string) => void
-  askAiForNote: (tabKey: string) => void; askAiForSelection: (tabKey: string, selectionText: string) => void
+  askAiForNote: (tabKey: string) => void
+  askAiForSelection: (tabKey: string, selectionText: string, options?: CompleteEditOptions) => Promise<void>
   searchNotesForLink: (query: string) => Promise<NoteLinkCompleterItem[]>
-  rewriteSelectionForNote: (tabKey: string, request: NoteRewriteRequest) => Promise<string>
   historyDrawer: NoteHistoryDrawerModel
   createNote: (overrideFolder?: string) => Promise<void>
   startEdit: (tabKey: string, focusTarget?: 'title' | 'body') => void
-  completeEdit: (tabKey: string, options?: { onBeforeExitEdit?: (finalTabKey: string) => void }) => Promise<void>
+  completeEdit: (tabKey: string, options?: CompleteEditOptions) => Promise<CompleteEditResult>
+  consumeInitialReadViewportSnapshot: (tabKey: string) => NoteViewportSnapshot | null
   setDraftContent: (tabKey: string, value: string) => void; setDraftTitle: (tabKey: string, value: string) => void
   setEditorComposing: (tabKey: string, composing: boolean) => void
   commitTitleRename: (tabKey: string, options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null }) => Promise<string | null>
@@ -427,8 +430,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     handleBeforeHostTabClose: store.handleBeforeHostTabClose, refresh: store.refresh,
     openAssistant: store.openAssistant, openNoteTarget: store.openNoteTarget,
     askAiForNote: store.askAiForNote, askAiForSelection: store.askAiForSelection,
-    searchNotesForLink: store.searchNotesForLink, rewriteSelectionForNote: store.rewriteSelectionForNote,
+    searchNotesForLink: store.searchNotesForLink,
     historyDrawer, createNote: store.createNote, startEdit: store.startEdit, completeEdit: store.completeEdit,
+    consumeInitialReadViewportSnapshot: store.consumeInitialReadViewportSnapshot,
     setDraftContent: store.setDraftContent, setDraftTitle: store.setDraftTitle, setEditorComposing: store.setEditorComposing,
     commitTitleRename: store.commitTitleRename, saveEdit: store.saveEdit, overwriteSave: store.overwriteSave,
     reloadNote: store.reloadNote, requestReloadNote: store.requestReloadNote,

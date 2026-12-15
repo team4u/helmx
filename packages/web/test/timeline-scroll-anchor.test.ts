@@ -1,137 +1,68 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { makeRect } from './helpers/dom-harness.js'
 import { captureTimelineScrollAnchor, restoreTimelineScrollAnchor } from '../src/conversation/timeline-scroll-anchor.js'
 
-test('captureTimelineScrollAnchor selects the first row intersecting the viewport and captures bottom/entryId/turnTailId', () => {
-  const scroller = document.createElement('div')
-  const visible = document.createElement('div')
-  visible.dataset.entryId = 'visible'
-  visible.dataset.turnTailId = 'tail-9'
-  scroller.append(visible)
-  document.body.append(scroller)
-  scroller.getBoundingClientRect = () => ({ top: 100, bottom: 300, left: 0, width: 200, height: 200 } as DOMRect)
-  visible.getBoundingClientRect = () => ({ top: 120, bottom: 160 } as DOMRect)
-  const originalElementFromPoint = document.elementFromPoint
-  document.elementFromPoint = () => visible
+function spyScrollTop(el: HTMLElement, init = 0): number[] {
+  let top = init
+  const writes: number[] = []
+  Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v; writes.push(v) } })
+  return writes
+}
 
+test('captureTimelineScrollAnchor & restoreTimelineScrollAnchor (residual, detached/remounted, SSE tail vs headless prepend)', () => {
+  // 1. Capture visible row + metadata
+  const sc1 = document.createElement('div'), vis = document.createElement('div')
+  vis.dataset.entryId = 'visible'; vis.dataset.turnTailId = 'tail-9'
+  sc1.append(vis); document.body.append(sc1)
+  sc1.getBoundingClientRect = () => makeRect({ top: 100, height: 200, width: 200 })
+  vis.getBoundingClientRect = () => makeRect({ top: 120, height: 40 })
+  const origFromPoint = document.elementFromPoint
+  document.elementFromPoint = () => vis
   try {
-    const anchor = captureTimelineScrollAnchor(scroller)
-    assert.ok(anchor?.element === visible)
-    assert.equal(anchor?.top, 120)
-    assert.equal(anchor?.bottom, 160)
-    assert.equal(anchor?.entryId, 'visible')
-    assert.equal(anchor?.turnTailId, 'tail-9')
-  } finally {
-    document.elementFromPoint = originalElementFromPoint
-  }
-})
+    const a = captureTimelineScrollAnchor(sc1)
+    assert.ok(a?.element === vis)
+    assert.deepEqual([a?.top, a?.bottom, a?.entryId, a?.turnTailId], [120, 160, 'visible', 'tail-9'])
+  } finally { document.elementFromPoint = origFromPoint }
 
-test('restoreTimelineScrollAnchor corrects only residual movement', () => {
-  const scroller = document.createElement('div')
-  const visible = document.createElement('div')
-  visible.dataset.entryId = 'visible'
-  scroller.append(visible)
-  document.body.append(scroller)
-  let top = 0
-  const writes: number[] = []
-  Object.defineProperty(scroller, 'scrollTop', {
-    configurable: true,
-    get: () => top,
-    set: (value: number) => { top = value; writes.push(value) },
-  })
+  // 2. Corrects only residual movement
+  const w1 = spyScrollTop(sc1, 0)
   let anchorTop = 100
-  visible.getBoundingClientRect = () => ({ top: anchorTop, bottom: anchorTop + 40 } as DOMRect)
-
-  const anchor = { element: visible, top: 100 }
-  restoreTimelineScrollAnchor(scroller, anchor)
-  assert.deepEqual(writes, [], 'native scroll anchoring already preserved the row')
-
+  vis.getBoundingClientRect = () => makeRect({ top: anchorTop, height: 40 })
+  restoreTimelineScrollAnchor(sc1, { element: vis, top: 100 })
+  assert.deepEqual(w1, [])
   anchorTop = 145
-  restoreTimelineScrollAnchor(scroller, anchor)
-  assert.deepEqual(writes, [45], 'only the remaining 45px shift is corrected')
-})
+  restoreTimelineScrollAnchor(sc1, { element: vis, top: 100 })
+  assert.deepEqual(w1, [45])
 
-test('restoreTimelineScrollAnchor recovers remounted assistant turn via data-turn-tail-id + bottom and ignores truly detached anchors', () => {
-  const scroller = document.createElement('div')
-  const detached = document.createElement('div')
-  let top = 200
-  const writes: number[] = []
-  Object.defineProperty(scroller, 'scrollTop', {
-    configurable: true,
-    get: () => top,
-    set: (value: number) => { top = value; writes.push(value) },
-  })
-  detached.getBoundingClientRect = () => ({ top: 200, bottom: 240 } as DOMRect)
+  // 3. Ignores truly detached; recovers remounted turn via data-turn-tail-id + bottom
+  const sc2 = document.createElement('div'), detached = document.createElement('div'), remounted = document.createElement('div')
+  const w2 = spyScrollTop(sc2, 200)
+  detached.getBoundingClientRect = () => makeRect({ top: 200, height: 40 })
+  restoreTimelineScrollAnchor(sc2, { element: detached, top: 100 })
+  assert.equal(w2.length, 0)
+  remounted.dataset.entryId = '10'; remounted.dataset.turnTailId = '25'
+  remounted.getBoundingClientRect = () => makeRect({ top: 90, height: 290 })
+  sc2.append(remounted)
+  restoreTimelineScrollAnchor(sc2, { element: detached, top: 150, bottom: 260, entryId: '20', turnTailId: '25' })
+  assert.deepEqual(w2, [320])
 
-  restoreTimelineScrollAnchor(scroller, { element: detached, top: 100 })
-  assert.equal(writes.length, 0)
-
-  // Remounted turn wrapper (turn:root -> turn:human:...) shares data-turn-tail-id while growing upward
-  const remounted = document.createElement('div')
-  remounted.dataset.entryId = '10'
-  remounted.dataset.turnTailId = '25'
-  remounted.getBoundingClientRect = () => ({ top: 90, bottom: 380 } as DOMRect)
-  scroller.append(remounted)
-
-  restoreTimelineScrollAnchor(scroller, {
-    element: detached,
-    top: 150,
-    bottom: 260,
-    entryId: '20',
-    turnTailId: '25',
-  })
-  assert.deepEqual(writes, [320], 'compensates rect.bottom - anchor.bottom (380 - 260 = +120px)')
-})
-
-test('restoreTimelineScrollAnchor does not shift downward on connected SSE turn tail growth, but anchors bottom on connected headless mega-turn prepend', () => {
-  const scroller = document.createElement('div')
-  const turn = document.createElement('div')
-  turn.dataset.entryId = '20'
-  turn.dataset.turnTailId = '21'
-  scroller.append(turn)
-  document.body.append(scroller)
-
-  let top = 300
-  const writes: number[] = []
-  Object.defineProperty(scroller, 'scrollTop', {
-    configurable: true,
-    get: () => top,
-    set: (value: number) => { top = value; writes.push(value) },
-  })
-
-  // 1. Connected SSE turn growth at tail: top stays 120, bottom grows 260 -> 420, entryId stays '20', turnTailId advances '21' -> '22'
-  let rect = { top: 120, bottom: 420 }
-  turn.getBoundingClientRect = () => rect as DOMRect
+  // 4. Connected SSE tail growth stays stable; headless mega-turn head prepend compensates bottom
+  const sc3 = document.createElement('div'), turn = document.createElement('div')
+  turn.dataset.entryId = '20'; turn.dataset.turnTailId = '21'
+  sc3.append(turn); document.body.append(sc3)
+  const w3 = spyScrollTop(sc3, 300)
+  let rect = makeRect({ top: 120, height: 300 })
+  turn.getBoundingClientRect = () => rect
   turn.dataset.turnTailId = '22'
-  restoreTimelineScrollAnchor(scroller, {
-    element: turn,
-    top: 120,
-    bottom: 260,
-    entryId: '20',
-    turnTailId: '21',
-  })
-  // Also verify when turnTailId stays identical ('21' -> '21') while bottom grows from appended text
+  restoreTimelineScrollAnchor(sc3, { element: turn, top: 120, bottom: 260, entryId: '20', turnTailId: '21' })
   turn.dataset.turnTailId = '21'
-  restoreTimelineScrollAnchor(scroller, {
-    element: turn,
-    top: 120,
-    bottom: 260,
-    entryId: '20',
-    turnTailId: '21',
-  })
-  assert.deepEqual(writes, [], 'connected SSE tail growth must not push scrollTop downward')
+  restoreTimelineScrollAnchor(sc3, { element: turn, top: 120, bottom: 260, entryId: '20', turnTailId: '21' })
+  assert.deepEqual(w3, [])
 
-  // 2. Connected headless mega-turn (turn:root -> turn:root): earlier entries prepend at head -> entryId shifts '20' -> '11', turnTailId stays '21'
-  turn.dataset.entryId = '11'
-  turn.dataset.turnTailId = '21'
-  rect = { top: 150, bottom: 380 }
-  restoreTimelineScrollAnchor(scroller, {
-    element: turn,
-    top: 120,
-    bottom: 260,
-    entryId: '20',
-    turnTailId: '21',
-  })
-  assert.deepEqual(writes, [420], 'connected mega-turn head-prepend compensates rect.bottom - anchor.bottom (380 - 260 = +120px)')
+  turn.dataset.entryId = '11'; turn.dataset.turnTailId = '21'
+  rect = makeRect({ top: 150, height: 230 })
+  restoreTimelineScrollAnchor(sc3, { element: turn, top: 120, bottom: 260, entryId: '20', turnTailId: '21' })
+  assert.deepEqual(w3, [420])
 })

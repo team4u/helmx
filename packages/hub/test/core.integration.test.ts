@@ -1,18 +1,9 @@
 /**
- * helmx 核心组合端到端验收测试（真实 createHelmx 组合根 + pi-durable SQLite + PluginHost + startHub + CLI）：
- * - 共享主 Hub 实例覆盖：profile/memory 默认协同与跨回合记忆落库、load_skill 目录与白名单/托管技能启停同步、
- *   SecretStash 全链路零泄漏、ctx.action/ctx.tool Schema 校验与在途 409、subagent parentToolCallId 广播、
- *   受管 bash HELMX_TOKEN 直连、CLI --meta -> turn_settled 增量 SSE 与分页、ctx.doc 公私边界/manageConversation/scope、
- *   agent_spawn 外部后端 onResolved/onGateResult/journal 重放与缺报拒绝；
- * - 独立 HTTP/CLI 鉴权闭环：匿名 401、scrypt setup/login、初始会话可删除、?wait=1、出站脱敏、公开路由与真实子进程 CLI；
- * - 独立跨重启闭环：helmx-cli/generative-ui 受管技能防篡改覆盖补齐、对话历史与 SSE seq/completionSeq 保持、双 Profile 隔离与 PATCH 切换。
+ * helmx 核心组合端到端验收测试（真实 createHelmx + pi-durable SQLite + PluginHost + startHub + CLI）。
  */
-import {
-  fauxAssistantMessage,
-  fauxToolCall,
-  type FauxResponseStep,
-} from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
 import { startHub } from '@helmx/hub-http'
+import { createProfileFileHost } from '@helmx/platform/testing'
 import { HelmxError, redactJsonValue, type PluginDefinition } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -20,465 +11,291 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterAll, beforeAll, describe, test } from 'vitest'
 import { fileURLToPath } from 'node:url'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import { runCli } from '../../cli/src/index.js'
-import { createProfileFileHost } from '@helmx/platform/testing'
 import { MemoryStore } from '../../plugins/src/memory/store.js'
 import {
   createHubTestApp,
+  isHelmxErr,
   openHubHttpEnv,
+  runTurn,
   useTempDir,
   waitFor as waitForCondition,
   type HubHttpTestEnv,
 } from './helpers/hub-test-env.js'
 
-const testDir = dirname(fileURLToPath(import.meta.url))
-const ROOT_CONVERSATION_ID = 1 as const
-const repoRoot = join(testDir, '..', '..', '..')
+const ROOT_ID = 1 as const
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const distCliEntry = join(repoRoot, 'packages', 'cli', 'dist', 'index.js')
 const cliEntry = join(repoRoot, 'packages', 'cli', 'src', 'index.ts')
 const cliUseDist = existsSync(distCliEntry) && existsSync(join(repoRoot, 'packages', 'protocol', 'dist', 'index.js'))
-const require = createRequire(import.meta.url)
-const tsxCli = cliUseDist ? '' : require.resolve('tsx/cli')
+const tsxCli = cliUseDist ? '' : createRequire(import.meta.url).resolve('tsx/cli')
 
-interface CliRunResult {
-  code: number | null
-  out: string
-  err: string
-  timedOut: boolean
-}
-
-function runCliChild(args: string[], env: NodeJS.ProcessEnv, timeoutMs = 25_000): Promise<CliRunResult> {
-  return new Promise((resolve) => {
-    const child = spawn(
-      process.execPath,
-      cliUseDist ? [distCliEntry, ...args] : [tsxCli, cliEntry, ...args],
-      {
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    )
-    let out = ''
-    let err = ''
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      child.kill('SIGKILL')
-    }, timeoutMs)
+function runCliChild(args: string[], env: NodeJS.ProcessEnv, timeoutMs = 25_000) {
+  return new Promise<{ code: number | null; out: string; err: string; timedOut: boolean }>((resolve) => {
+    const child = spawn(process.execPath, cliUseDist ? [distCliEntry, ...args] : [tsxCli, cliEntry, ...args], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let out = '', err = '', timedOut = false
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, timeoutMs)
     child.stdout.on('data', (c: Buffer) => (out += c.toString('utf8')))
     child.stderr.on('data', (c: Buffer) => (err += c.toString('utf8')))
-    child.on('error', () => {
-      clearTimeout(timer)
-      resolve({ code: null, out, err, timedOut })
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      resolve({ code, out, err, timedOut })
-    })
+    const done = (code: number | null) => { clearTimeout(timer); resolve({ code, out, err, timedOut }) }
+    child.on('error', () => done(null))
+    child.on('close', done)
   })
 }
 
-async function runCliInProcess(
-  argv: string[],
-  envVars: NodeJS.ProcessEnv,
-): Promise<{ code: number; out: string; err: string }> {
-  let out = ''
-  let err = ''
+async function runCliInProcess(argv: string[], envVars: NodeJS.ProcessEnv, stdinText?: string) {
+  let out = '', err = ''
   const code = await runCli(argv, {
     env: { PATH: process.env.PATH, ...envVars },
     stdout: (t) => { out += t },
     stderr: (t) => { err += t },
+    stdin: { isTTY: stdinText === undefined, readAll: async () => stdinText ?? '' },
   })
   return { code, out, err }
 }
 
-async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 15_000): Promise<void> {
-  await waitForCondition(predicate, { timeoutMs, message: 'waitFor timeout' })
-}
+const waitFor = (fn: () => boolean | Promise<boolean>, timeoutMs = 15_000) =>
+  waitForCondition(fn, { timeoutMs, message: 'waitFor timeout' })
 
-async function collectSse(
-  base: string,
-  token: string,
-  until: (frames: string[]) => boolean,
-  timeoutMs = 15_000,
-  onReady?: () => void,
-): Promise<string[]> {
-  const controller = new AbortController()
-  const frames: string[] = []
-  let readyFired = false
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    const response = await fetch(`${base}/api/events`, {
-      headers: { authorization: `Bearer ${token}` },
-      signal: controller.signal,
-    })
-    assert.equal(response.status, 200)
-    const reader = response.body!.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    for (;;) {
-      if (until(frames)) break
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      let index: number
-      while ((index = buffer.indexOf('\n\n')) >= 0) {
-        const frame = buffer.slice(0, index)
-        buffer = buffer.slice(index + 2)
-        frames.push(frame)
-        if (!readyFired && frame.startsWith('event: snapshot')) {
-          readyFired = true
-          onReady?.()
+function openSseSubscription(base: string, token: string, until: (frames: string[]) => boolean, timeoutMs = 25_000) {
+  let signalReady!: () => void
+  const ready = new Promise<void>((r) => { signalReady = r })
+  const frames = (async () => {
+    const ac = new AbortController()
+    const out: string[] = []
+    let readyFired = false
+    const timer = setTimeout(() => ac.abort(), timeoutMs)
+    try {
+      const res = await fetch(`${base}/api/events`, { headers: { authorization: `Bearer ${token}` }, signal: ac.signal })
+      assert.equal(res.status, 200)
+      const reader = res.body!.getReader()
+      const dec = new TextDecoder()
+      let buf = ''
+      while (!until(out)) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buf += dec.decode(value, { stream: true })
+        for (let idx = buf.indexOf('\n\n'); idx >= 0; idx = buf.indexOf('\n\n')) {
+          const frame = buf.slice(0, idx)
+          buf = buf.slice(idx + 2)
+          out.push(frame)
+          if (!readyFired && frame.startsWith('event: snapshot')) { readyFired = true; signalReady() }
         }
       }
+      return out
+    } finally {
+      clearTimeout(timer)
+      ac.abort()
     }
-    return frames
-  } finally {
-    clearTimeout(timer)
-    controller.abort()
-  }
-}
-
-function openSseSubscription(
-  base: string,
-  token: string,
-  until: (frames: string[]) => boolean,
-  timeoutMs = 25_000,
-): { frames: Promise<string[]>; ready: Promise<void> } {
-  let signalReady!: () => void
-  const ready = new Promise<void>((resolve) => { signalReady = resolve })
-  const frames = collectSse(base, token, until, timeoutMs, signalReady)
+  })()
   return { frames, ready }
 }
 
-function writeProfile(dataDir: string, id: string, files: { system?: string; memory?: string; model?: string }): void {
+function writeProfile(dataDir: string, id: string, files: { system?: string; memory?: string; model?: string }) {
   const dir = join(dataDir, 'profiles', id)
   mkdirSync(dir, { recursive: true })
-  const profile: Record<string, unknown> = { id, name: id }
-  if (files.model !== undefined) profile.model = files.model
-  writeFileSync(join(dir, 'profile.json'), JSON.stringify(profile))
+  writeFileSync(join(dir, 'profile.json'), JSON.stringify({ id, name: id, ...(files.model !== undefined ? { model: files.model } : {}) }))
   if (files.system !== undefined) writeFileSync(join(dir, 'SYSTEM.md'), files.system)
   if (files.memory !== undefined) writeFileSync(join(dir, 'MEMORY.md'), files.memory)
 }
 
-function writeSkill(dataDir: string, id: string, skillMd: string, refs: Record<string, string>): void {
+function writeSkill(dataDir: string, id: string, skillMd: string, refs: Record<string, string> = {}) {
   const dir = join(dataDir, 'skills', id)
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(join(dir, 'references'), { recursive: true })
   writeFileSync(join(dir, 'SKILL.md'), skillMd)
-  const refDir = join(dir, 'references')
-  if (!existsSync(refDir)) mkdirSync(refDir)
-  for (const [name, content] of Object.entries(refs)) writeFileSync(join(refDir, name), content)
+  for (const [name, content] of Object.entries(refs)) writeFileSync(join(dir, 'references', name), content)
 }
 
 function sqliteTablesContaining(dbPath: string, needle: string): string[] {
   const db = new DatabaseSync(dbPath, { readOnly: true })
   try {
-    const hits: string[] = []
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>
-    for (const { name } of tables) {
-      const rows = db.prepare(`SELECT * FROM "${name}"`).all() as unknown[]
-      if (rows.map((r) => JSON.stringify(r)).join('\n').includes(needle)) hits.push(name)
-    }
-    return hits
-  } finally {
-    db.close()
-  }
+    return tables.filter(({ name }) => (db.prepare(`SELECT * FROM "${name}"`).all() as unknown[]).map((r) => JSON.stringify(r)).join('\n').includes(needle)).map((t) => t.name)
+  } finally { db.close() }
 }
-
-async function rejectsExplicitly(fn: () => Promise<unknown>, expected: { code?: string; message: RegExp }): Promise<void> {
-  await assert.rejects(fn, (err: unknown) => {
-    if (expected.code !== undefined) {
-      assert.ok(err instanceof HelmxError)
-      assert.equal(err.code, expected.code)
-    }
-    assert.match(err instanceof Error ? err.message : String(err), expected.message)
-    return true
-  })
-}
-
-// ---------------------------------------------------------------------------
-// 共享主 Hub 环境（覆盖模块协同、技能白名单、机密零泄漏、动作/工具、受管 Token、SSE/分页/Scope、外部后端）
-// ---------------------------------------------------------------------------
 
 let mainEnv: HubHttpTestEnv
 let dbPath = ''
-const capturedRequests: Array<{
-  roles: string[]
-  systemSections: string[]
-  userTexts: string[]
-  assistantTexts: string[]
-}> = []
+const capturedRequests: Array<{ roles: string[]; systemSections: string[]; userTexts: string[]; assistantTexts: string[] }> = []
 
-function recordCapturedRequest(
-  context: {
-    messages: ReadonlyArray<{
-      role: string
-      content: unknown
-      sections?: Record<string, string | null>
-    }>
-  },
-): ReturnType<typeof fauxAssistantMessage> {
+function recordCapturedRequest(ctx: { messages: ReadonlyArray<{ role: string; content: unknown; sections?: Record<string, string | null> }> }) {
   capturedRequests.push({
-    roles: context.messages.map((m) => m.role),
-    systemSections: context.messages
-      .filter((m) => m.role === 'system')
-      .flatMap((m) => Object.values(m.sections ?? {}).filter((v): v is string => typeof v === 'string')),
-    userTexts: context.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))),
-    assistantTexts: context.messages
-      .filter((m) => m.role === 'assistant')
-      .flatMap((m) =>
-        (m.content as Array<{ type: string; text?: string }>)
-          .filter((c): c is { type: 'text'; text: string } => c.type === 'text' && typeof c.text === 'string')
-          .map((c) => c.text),
-      ),
+    roles: ctx.messages.map((m) => m.role),
+    systemSections: ctx.messages.filter((m) => m.role === 'system').flatMap((m) => Object.values(m.sections ?? {}).filter((v): v is string => typeof v === 'string')),
+    userTexts: ctx.messages.filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))),
+    assistantTexts: ctx.messages.filter((m) => m.role === 'assistant').flatMap((m) =>
+      (m.content as Array<{ type: string; text?: string }>).filter((c): c is { type: 'text'; text: string } => c.type === 'text' && typeof c.text === 'string').map((c) => c.text),
+    ),
   })
   return fauxAssistantMessage('captured')
 }
-
-function captureStep(): FauxResponseStep {
-  return (context) => recordCapturedRequest(context)
-}
+const captureStep = (): FauxResponseStep => (ctx) => recordCapturedRequest(ctx)
 
 describe('core integration', { concurrent: true }, () => {
 describe('shared mainEnv', { sequential: true }, () => {
 beforeAll(async () => {
-  mainEnv = await openHubHttpEnv({
-    prefix: 'helmx-core-main-',
-    swallowCloseError: true,
-  })
+  mainEnv = await openHubHttpEnv({ prefix: 'helmx-core-main-', swallowCloseError: true })
   dbPath = join(mainEnv.dataDir, 'state.sqlite')
-  const runtime = mainEnv.kernel as unknown as { setHubUrl?: (url: string) => void }
-  runtime.setHubUrl?.(mainEnv.hubUrl)
+  ;(mainEnv.kernel as unknown as { setHubUrl?: (url: string) => void }).setHubUrl?.(mainEnv.hubUrl)
 })
-
-afterAll(async () => {
-  await mainEnv?.close()
-})
+afterAll(async () => { await mainEnv?.close() })
 
 test('核心协同 1：mentions/memory 默认装配、SYSTEM/MEMORY 段落注入、update_memory 跨回合持久化及 subagent parentToolCallId 广播', async () => {
-  const { kernel, faux } = mainEnv
+  const { kernel } = mainEnv
   const host = kernel.plugins
 
-  assert.equal(host.list().find((p) => p.id === 'builtin:profile'), undefined, 'builtin:profile 已合入内核并退出插件清单')
-  const mentionsSummary = host.list().find((p) => p.id === 'builtin:mentions')!
-  assert.equal(mentionsSummary.enabled, true)
-  assert.ok(mentionsSummary.actions.includes('list_mentionable'))
+  assert.equal(host.list().find((p) => p.id === 'builtin:profile'), undefined)
+  const mentions = host.list().find((p) => p.id === 'builtin:mentions')!
+  assert.ok(mentions.enabled && mentions.actions.includes('list_mentionable'))
   await host.disable('builtin:mentions')
-  try {
-    assert.equal(host.list().find((p) => p.id === 'builtin:mentions')?.enabled, false)
-  } finally {
-    await host.enable('builtin:mentions')
-  }
+  try { assert.equal(host.list().find((p) => p.id === 'builtin:mentions')?.enabled, false) } finally { await host.enable('builtin:mentions') }
   assert.equal(host.list().find((p) => p.id === 'builtin:mentions')?.enabled, true)
 
-  const memorySummary = host.list().find((p) => p.id === 'builtin:memory')!
-  assert.equal(memorySummary.enabled, true)
-  assert.ok(memorySummary.tools.includes('update_memory'))
-  assert.ok(['get', 'set', 'configure'].every((a) => memorySummary.actions.includes(a)))
+  const memory = host.list().find((p) => p.id === 'builtin:memory')!
+  assert.ok(memory.enabled && memory.tools.includes('update_memory') && ['get', 'set', 'configure'].every((a) => memory.actions.includes(a)))
 
   const conv = await kernel.conversations.createConversation({ title: 'profile-memory-e2e', profileId: 'assistant' })
   capturedRequests.length = 0
-  faux.setResponses([captureStep()])
-  await kernel.conversations.submitInput(conv.id, '你好')
-  await kernel.conversations.waitForIdle(conv.id)
+  await runTurn(mainEnv, conv.id, '你好', [captureStep()])
   const first = capturedRequests[0]!
-  assert.ok(first.roles.includes('system'))
-  assert.ok(first.systemSections.some((s) => s.includes('# System Prompt')))
+  assert.ok(first.roles.includes('system') && first.systemSections.some((s) => s.includes('# System Prompt')))
   assert.ok((first.systemSections.join('\n') + first.userTexts.join('\n')).includes('<memory>'))
 
   const MEMORY_FACT = 'FAVORITE_COLOR=cyan porcelain green'
   capturedRequests.length = 0
-  faux.setResponses([
+  await runTurn(mainEnv, conv.id, 'record color', [
     fauxAssistantMessage([fauxToolCall('update_memory', { text: MEMORY_FACT, mode: 'append' })], { stopReason: 'toolUse' }),
     captureStep(),
   ])
-  await kernel.conversations.submitInput(conv.id, 'record color')
-  await kernel.conversations.waitForIdle(conv.id)
   assert.ok((await new MemoryStore(createProfileFileHost(kernel.dataDir)).getMemory('assistant')).includes(MEMORY_FACT))
   assert.ok(capturedRequests[0]!.systemSections.join('\n').includes(MEMORY_FACT))
 
   capturedRequests.length = 0
-  faux.setResponses([captureStep()])
-  await kernel.conversations.submitInput(conv.id, 'next turn')
-  await kernel.conversations.waitForIdle(conv.id)
+  await runTurn(mainEnv, conv.id, 'next turn', [captureStep()])
   assert.ok(capturedRequests[0]!.systemSections.join('\n').includes(MEMORY_FACT))
   assert.ok(sqliteTablesContaining(dbPath, MEMORY_FACT).length > 0)
 
-  // subagent 派生实时关联 parentToolCallId 并广播 conversation.upsert
   const upserts: Array<{ id: number; parentConversationId?: number; parentToolCallId?: string }> = []
   const off = kernel.events.subscribe((frame) => {
     const ev = frame.event as { type?: string; conversation?: { id: number; parentConversationId?: number; parentToolCallId?: string } }
-    if (ev?.type === 'conversation.upsert' && ev.conversation !== undefined) {
-      upserts.push(ev.conversation)
-    }
+    if (ev?.type === 'conversation.upsert' && ev.conversation) upserts.push(ev.conversation)
   })
   try {
     const subParent = await kernel.conversations.createConversation({ title: 'subagent-parent' })
-    faux.setResponses([
+    await runTurn(mainEnv, subParent.id, 'dispatch subagent', [
       fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'sub-task', background: false })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('subagent done'),
       fauxAssistantMessage('parent done'),
     ])
-    await kernel.conversations.submitInput(subParent.id, 'dispatch subagent')
-    await kernel.conversations.waitForIdle(subParent.id)
     const child = kernel.conversations.listConversations().find((c) => c.parentConversationId === subParent.id && c.parentToolCallId !== undefined)
-    assert.ok(child?.parentToolCallId)
-    assert.ok(upserts.some((u) => u.id === child.id && u.parentToolCallId === child.parentToolCallId))
-  } finally {
-    off()
-  }
+    assert.ok(child?.parentToolCallId && upserts.some((u) => u.id === child.id && u.parentToolCallId === child.parentToolCallId))
+  } finally { off() }
 })
 
 test('profile.changed 端到端：HTTP/CLI 写入 Profile 经真实装配广播事件（Web 端 refreshAssets 的服务端依据）', async () => {
   const { kernel, call } = mainEnv
-  const frames: Array<{ profile?: { id: string; name?: string }; removed?: boolean }> = []
+  const frames: Array<{ id?: string; name?: string; removed: boolean }> = []
   const off = kernel.events.subscribe((frame) => {
     const ev = frame.event as { type?: string; profile?: { id: string; name?: string }; removed?: boolean }
-    if (ev?.type === 'profile.changed') frames.push({ profile: ev.profile, removed: ev.removed })
+    if (ev?.type === 'profile.changed') frames.push({ id: ev.profile?.id, name: ev.profile?.name, removed: ev.removed === true })
   })
   try {
-    const created = await call('POST', '/api/profiles', {
-      id: 'smoke-role',
-      name: 'Smoke Role',
-      system: '# smoke\nrole prompt',
-    })
-    assert.equal(created.status, 201)
-    const updated = await call('PUT', '/api/profiles/smoke-role', { name: 'Smoke Role v2' })
-    assert.equal(updated.status, 200)
-    const removed = await call('DELETE', '/api/profiles/smoke-role')
-    assert.equal(removed.status, 200)
-    assert.deepEqual(
-      frames.map((f) => ({ id: f.profile?.id, name: f.profile?.name, removed: f.removed === true })),
-      [
-        { id: 'smoke-role', name: 'Smoke Role', removed: false },
-        { id: 'smoke-role', name: 'Smoke Role v2', removed: false },
-        { id: 'smoke-role', name: 'Smoke Role v2', removed: true },
-      ],
-      'save x2 + delete x1 must each broadcast exactly one profile.changed (create/update/delete)',
-    )
-  } finally {
-    off()
-  }
+    assert.equal((await call('POST', '/api/profiles', { id: 'smoke-role', name: 'Smoke Role', system: '# smoke\nrole prompt' })).status, 201)
+    assert.equal((await call('PUT', '/api/profiles/smoke-role', { name: 'Smoke Role v2' })).status, 200)
+    assert.equal((await call('DELETE', '/api/profiles/smoke-role')).status, 200)
+    assert.deepEqual(frames, [
+      { id: 'smoke-role', name: 'Smoke Role', removed: false },
+      { id: 'smoke-role', name: 'Smoke Role v2', removed: false },
+      { id: 'smoke-role', name: 'Smoke Role v2', removed: true },
+    ])
+  } finally { off() }
 })
 
 test('核心协同 2：load_skill 读取与路径防护、Profile skills 白名单/空数组禁用、托管技能随插件启停同步', async () => {
-  const { kernel, faux, dataDir } = mainEnv
+  const { kernel, dataDir } = mainEnv
   const host = kernel.plugins
 
-  writeSkill(
-    dataDir,
-    'deploy-playbook',
-    '---\nname: deploy manual\ndescription: publish stream process\n---\n# deploy\nsee references/.',
-    { 'rollback.md': 'rollback: execute helmx rollback --canary', 'db-migrate.md': 'migration before backup state.sqlite' },
-  )
+  writeSkill(dataDir, 'deploy-playbook', '---\nname: deploy manual\ndescription: publish stream process\n---\n# deploy\nsee references/.', {
+    'rollback.md': 'rollback: execute helmx rollback --canary',
+    'db-migrate.md': 'migration before backup state.sqlite',
+  })
   writeSkill(dataDir, 'alpha-guide', '---\nname: Alpha manual\ndescription: A\n---\n# Alpha', { 'intro.md': 'Alpha quote say: only blank name single.' })
-  writeSkill(dataDir, 'beta-guide', '---\nname: Beta manual\ndescription: B\n---\n# Beta', {})
+  writeSkill(dataDir, 'beta-guide', '---\nname: Beta manual\ndescription: B\n---\n# Beta')
   await host.register({ id: 'test:managed-skill', name: 'Managed Skill Test', definePlugin() {} }, { enabled: false })
-  writeSkill(dataDir, 'managed-guide', '---\nname: hosting manual\ndescription: hosting\nmanagedByPlugin: test:managed-skill\n---\n# hosting', {})
+  writeSkill(dataDir, 'managed-guide', '---\nname: hosting manual\ndescription: hosting\nmanagedByPlugin: test:managed-skill\n---\n# hosting')
 
   const defaultConv = await kernel.conversations.createConversation({ title: 'skill-default' })
-  assert.ok((await kernel.scopedSkills.loadSkillForConversation(defaultConv.id, { skillId: 'deploy-playbook' })).text.includes('deploy'))
-  assert.ok((await kernel.scopedSkills.loadSkillForConversation(defaultConv.id, { skillId: 'deploy-playbook', path: 'references/rollback.md' })).text.includes('helmx rollback'))
+  const load = (cid: number, input: { skillId: string; path?: string }) => kernel.scopedSkills.loadSkillForConversation(cid, input)
+  assert.ok((await load(defaultConv.id, { skillId: 'deploy-playbook' })).text.includes('deploy'))
+  assert.ok((await load(defaultConv.id, { skillId: 'deploy-playbook', path: 'references/rollback.md' })).text.includes('helmx rollback'))
 
-  await rejectsExplicitly(
-    () => kernel.scopedSkills.loadSkillForConversation(defaultConv.id, { skillId: 'deploy-playbook', path: '../profiles/assistant/MEMORY.md' }),
-    { message: /forbidden path traversal|reference validation failed/ },
-  )
-  await rejectsExplicitly(
-    () => kernel.scopedSkills.loadSkillForConversation(defaultConv.id, { skillId: 'deploy-playbook', path: '/etc/passwd' }),
-    { message: /absolute path|reference validation failed/ },
-  )
-  await rejectsExplicitly(
-    () => kernel.scopedSkills.loadSkillForConversation(defaultConv.id, { skillId: 'no-such-skill' }),
-    { code: 'not_found', message: /missing|no-such-skill/ },
-  )
+  for (const [input, code, msg] of [
+    [{ skillId: 'deploy-playbook', path: '../profiles/assistant/MEMORY.md' }, undefined, /forbidden path traversal|reference validation failed/],
+    [{ skillId: 'deploy-playbook', path: '/etc/passwd' }, undefined, /absolute path|reference validation failed/],
+    [{ skillId: 'no-such-skill' }, 'not_found', /missing|no-such-skill/],
+  ] as const) {
+    await assert.rejects(() => load(defaultConv.id, input), isHelmxErr(code, undefined, msg))
+  }
 
   capturedRequests.length = 0
-  let loadedViaKernelTool = ''
-  faux.setResponses([
+  let loadedViaTool = ''
+  await runTurn(mainEnv, defaultConv.id, 'check default catalog', [
     fauxAssistantMessage([fauxToolCall('load_skill', { skillId: 'deploy-playbook' })], { stopReason: 'toolUse' }),
-    (ctx) => {
-      loadedViaKernelTool = JSON.stringify(ctx.messages)
-      return recordCapturedRequest(ctx)
-    },
+    (ctx) => { loadedViaTool = JSON.stringify(ctx.messages); return recordCapturedRequest(ctx) },
   ])
-  await kernel.conversations.submitInput(defaultConv.id, 'check default catalog')
-  await kernel.conversations.waitForIdle(defaultConv.id)
-  assert.ok(loadedViaKernelTool.includes('see references/.'), '内核 load_skill 工具应经 pi-durable 真实执行并返回技能正文')
-  assert.ok(loadedViaKernelTool.includes('<skill_files>') && loadedViaKernelTool.includes('references/db-migrate.md'), 'load_skill 读取 SKILL.md 应懒附带 references 文件清单')
+  assert.ok(loadedViaTool.includes('see references/.') && loadedViaTool.includes('<skill_files>') && loadedViaTool.includes('references/db-migrate.md'))
   const defaultCatalog = capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>'))!
-  for (const item of ['deploy-playbook', 'helmx-cli', 'alpha-guide', 'beta-guide', 'generative-ui']) {
-    assert.ok(defaultCatalog.includes(`- ${item}`))
-  }
-  assert.equal(defaultCatalog.includes('references/db-migrate.md'), false, '<available_skills> 不应展开 references 列表')
-  assert.equal(defaultCatalog.includes('<references>'), false)
-  assert.ok(!capturedRequests[0]!.systemSections.join('\n').includes('MetricGrid'))
+  for (const item of ['deploy-playbook', 'helmx-cli', 'alpha-guide', 'beta-guide', 'generative-ui']) assert.ok(defaultCatalog.includes(`- ${item}`))
+  assert.ok(!defaultCatalog.includes('references/db-migrate.md') && !defaultCatalog.includes('<references>') && !capturedRequests[0]!.systemSections.join('\n').includes('MetricGrid'))
 
-  // 白名单与空数组禁用
   await kernel.profiles.save({ id: 'white-profile', name: 'whitelist', tags: [], skills: ['alpha-guide', 'managed-guide'] })
   await kernel.profiles.save({ id: 'none-profile', name: 'none', tags: [], skills: [] })
   const convWhite = await kernel.conversations.createConversation({ title: 'white', profileId: 'white-profile' })
   const convNone = await kernel.conversations.createConversation({ title: 'none', profileId: 'none-profile' })
 
-  assert.ok((await kernel.scopedSkills.loadSkillForConversation(convWhite.id, { skillId: 'alpha-guide', path: 'references/intro.md' })).text.includes('blank name single'))
-  await rejectsExplicitly(() => kernel.scopedSkills.loadSkillForConversation(convWhite.id, { skillId: 'beta-guide' }), { code: 'skill_not_available', message: /is unavailable for profile/ })
-  await rejectsExplicitly(() => kernel.scopedSkills.loadSkillForConversation(convWhite.id, { skillId: 'managed-guide' }), { code: 'skill_not_available', message: /is unavailable for profile|is disabled/ })
+  assert.ok((await load(convWhite.id, { skillId: 'alpha-guide', path: 'references/intro.md' })).text.includes('blank name single'))
+  await assert.rejects(() => load(convWhite.id, { skillId: 'beta-guide' }), isHelmxErr('skill_not_available', undefined, /is unavailable for profile/))
+  await assert.rejects(() => load(convWhite.id, { skillId: 'managed-guide' }), isHelmxErr('skill_not_available', undefined, /is unavailable for profile|is disabled/))
 
-  capturedRequests.length = 0
-  faux.setResponses([captureStep()])
-  await kernel.conversations.submitInput(convNone.id, 'none turn')
-  await kernel.conversations.waitForIdle(convNone.id)
-  assert.equal(capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>')), undefined)
-  await rejectsExplicitly(() => kernel.scopedSkills.loadSkillForConversation(convNone.id, { skillId: 'helmx-cli' }), { code: 'skill_not_available', message: /is unavailable for profile/ })
+  const captureCatalog = async (cid: number, prompt: string) => {
+    capturedRequests.length = 0
+    await runTurn(mainEnv, cid, prompt, [captureStep()])
+    return capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>'))
+  }
+  assert.equal(await captureCatalog(convNone.id, 'none turn'), undefined)
+  await assert.rejects(() => load(convNone.id, { skillId: 'helmx-cli' }), isHelmxErr('skill_not_available', undefined, /is unavailable for profile/))
 
-  capturedRequests.length = 0
-  faux.setResponses([captureStep()])
-  await kernel.conversations.submitInput(convWhite.id, 'white turn')
-  await kernel.conversations.waitForIdle(convWhite.id)
-  const catW = capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>'))!
-  assert.ok(catW.includes('- alpha-guide'))
-  for (const absent of ['beta-guide', 'helmx-cli', 'managed-guide']) assert.ok(!catW.includes(`- ${absent}`))
+  const catW = (await captureCatalog(convWhite.id, 'white turn'))!
+  assert.ok(catW.includes('- alpha-guide') && ['beta-guide', 'helmx-cli', 'managed-guide'].every((a) => !catW.includes(`- ${a}`)))
 
   await host.enable('test:managed-skill')
   try {
-    assert.ok((await kernel.scopedSkills.loadSkillForConversation(convWhite.id, { skillId: 'managed-guide' })).text.includes('hosting'))
-    capturedRequests.length = 0
-    faux.setResponses([captureStep()])
-    await kernel.conversations.submitInput(convWhite.id, 'white after enable')
-    await kernel.conversations.waitForIdle(convWhite.id)
-    assert.ok(capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>'))?.includes('- managed-guide'))
-  } finally {
-    await host.disable('test:managed-skill')
-  }
+    assert.ok((await load(convWhite.id, { skillId: 'managed-guide' })).text.includes('hosting'))
+    assert.ok((await captureCatalog(convWhite.id, 'white after enable'))?.includes('- managed-guide'))
+  } finally { await host.disable('test:managed-skill') }
 
   await kernel.profiles.save({ id: 'white-profile', name: 'whitelist', tags: [], skills: [] })
-  capturedRequests.length = 0
-  faux.setResponses([captureStep()])
-  await kernel.conversations.submitInput(convWhite.id, 'white cleared')
-  await kernel.conversations.waitForIdle(convWhite.id)
-  assert.equal(capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>')), undefined)
+  assert.equal(await captureCatalog(convWhite.id, 'white cleared'), undefined)
 })
 
 test('核心协同 3：SecretStash 跨层零泄漏（SQLite/模型请求/SSE/JSON 值级脱敏）与 ctx.action/ctx.tool Schema 校验及在途 409', async () => {
-  const { kernel, faux } = mainEnv
+  const { kernel } = mainEnv
   const host = kernel.plugins
 
-  // 1. 双引号 + 换行机密值零入库、零进模型、零进 SSE 帧
   const secConv = await kernel.conversations.createConversation({ title: 'secret-e2e' })
   const SECRET_TRICKY = ['quote"', 'line'].join('\n')
   const placeholder = '[REDACTED]'
   kernel.services.stash.addRedaction(SECRET_TRICKY)
 
   capturedRequests.length = 0
-  faux.setResponses([captureStep()])
-  await kernel.conversations.submitInput(secConv.id, `deploy with ${placeholder}`)
-  await kernel.conversations.waitForIdle(secConv.id)
+  await runTurn(mainEnv, secConv.id, `deploy with ${placeholder}`, [captureStep()])
   const req = capturedRequests[0]!
-  assert.ok(req.userTexts.join('\n').includes(placeholder))
-  assert.ok(!(req.systemSections.join('\n') + req.userTexts.join('\n')).includes(SECRET_TRICKY))
+  assert.ok(req.userTexts.join('\n').includes(placeholder) && !(req.systemSections.join('\n') + req.userTexts.join('\n')).includes(SECRET_TRICKY))
 
   const frames: string[] = []
   const off = kernel.events.subscribe((frame) => frames.push(JSON.stringify(frame)))
@@ -491,7 +308,6 @@ test('核心协同 3：SecretStash 跨层零泄漏（SQLite/模型请求/SSE/JSO
   const redacted = redactJsonValue({ text: `prefix ${SECRET_TRICKY} ${placeholder}` }, (t) => kernel.services.stash.redact(t)) as { text: string }
   assert.ok(!redacted.text.includes('line') && !redacted.text.includes('quote') && redacted.text.includes(placeholder))
 
-  // 2. ctx.action / ctx.tool 共享 Schema 校验、合法 null 返回与在途任务阻断停用
   const calls: string[] = []
   let releaseSlow!: () => void
   const slowGate = new Promise<void>((r) => { releaseSlow = r })
@@ -500,29 +316,25 @@ test('核心协同 3：SecretStash 跨层零泄漏（SQLite/模型请求/SSE/JSO
     name: 'core probe',
     definePlugin(ctx) {
       ctx.action<{ n: number }, { doubled: number }>({
-        id: 'double',
-        description: 'double',
+        id: 'double', description: 'double',
         inputSchema: { type: 'object', properties: { n: { type: 'number' } }, required: ['n'], additionalProperties: false },
         outputSchema: { type: 'object', properties: { doubled: { type: 'number' } }, required: ['doubled'], additionalProperties: false },
         handler: (input) => { calls.push(`double:${input.n}`); return { doubled: input.n * 2 } },
       })
       ctx.action<{ ok: boolean }, null>({
-        id: 'null_out',
-        description: 'null out',
+        id: 'null_out', description: 'null out',
         inputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false },
         outputSchema: { type: 'null' },
         handler: () => null,
       })
       ctx.action<Record<string, never>, { done: boolean }>({
-        id: 'slow',
-        description: 'slow',
+        id: 'slow', description: 'slow',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
         outputSchema: { type: 'object', properties: { done: { type: 'boolean' } }, required: ['done'], additionalProperties: false },
         handler: async () => { await slowGate; return { done: true } },
       })
       ctx.tool<{ text: string }>({
-        name: 'probe_echo',
-        description: 'echo',
+        name: 'probe_echo', description: 'echo',
         inputSchema: { type: 'object', properties: { text: { type: 'string', minLength: 1 } }, required: ['text'], additionalProperties: false },
         execute: (input) => { calls.push(`echo:${input.text}`); return { echoed: input.text } },
       })
@@ -531,159 +343,117 @@ test('核心协同 3：SecretStash 跨层零泄漏（SQLite/模型请求/SSE/JSO
 
   assert.deepEqual(await host.invokeAction('test:core-probe', 'double', { n: 21 }), { doubled: 42 })
   for (const bad of [{ n: 'x' }, {}, { n: 1, extra: true }]) {
-    await rejectsExplicitly(() => host.invokeAction('test:core-probe', 'double', bad), { code: 'validation_error', message: /validation failed/ })
+    await assert.rejects(() => host.invokeAction('test:core-probe', 'double', bad), isHelmxErr('validation_error', undefined, /validation failed/))
   }
   assert.equal(await host.invokeAction('test:core-probe', 'null_out', { ok: true }), null)
   assert.deepEqual(await host.executeTool('probe_echo', { text: 'hi' }, { conversationId: 1 }), { echoed: 'hi' })
-  await rejectsExplicitly(() => host.executeTool('probe_echo', { text: '' }, { conversationId: 1 }), { code: 'validation_error', message: /validation failed/ })
+  await assert.rejects(() => host.executeTool('probe_echo', { text: '' }, { conversationId: 1 }), isHelmxErr('validation_error', undefined, /validation failed/))
   assert.deepEqual(calls, ['double:21', 'echo:hi'])
-  await rejectsExplicitly(() => host.invokeAction('test:core-probe', 'nope', {}), { code: 'unknown_action', message: /is not declared/ })
-  await rejectsExplicitly(() => host.executeTool('nope', {}, { conversationId: 1 }), { code: 'unknown_tool', message: /not registered/ })
+  await assert.rejects(() => host.invokeAction('test:core-probe', 'nope', {}), isHelmxErr('unknown_action', undefined, /is not declared/))
+  await assert.rejects(() => host.executeTool('nope', {}, { conversationId: 1 }), isHelmxErr('unknown_tool', undefined, /not registered/))
 
   const slowPromise = host.invokeAction('test:core-probe', 'slow', {})
-  await assert.rejects(host.disable('test:core-probe'), (err: unknown) => err instanceof HelmxError && err.code === 'plugin_has_live_tasks')
+  await assert.rejects(host.disable('test:core-probe'), isHelmxErr('plugin_has_live_tasks'))
   releaseSlow()
   assert.deepEqual(await slowPromise, { done: true })
   await host.disable('test:core-probe')
 })
 
 test('核心闭环 1 & 2：受管 bash HELMX_TOKEN 免磁盘登录直连 CLI 且全链路（CLI/模型/SSE/SQLite/工具回传）脱敏不回显', async (t) => {
-  const { kernel, faux, hubUrl, token: userToken } = mainEnv
+  const { kernel, hubUrl, token: userToken } = mainEnv
   const managedToken = (kernel as unknown as { toolDeps?: { processToken?: () => string } }).toolDeps!.processToken!()
   assert.notEqual(kernel.services.stash.redact(managedToken), managedToken)
 
-  // 1. 无磁盘 cli-token 下 HELMX_TOKEN 直连 CLI --current
   const cliDataDir = useTempDir(t, 'helmx-align-cli-')
   assert.equal(existsSync(join(cliDataDir, 'cli-token')), false)
   const got = await runCliInProcess(['conversations', 'get', '--current', '--json'], {
-    HELMX_HUB_URL: hubUrl,
-    HELMX_DATA_DIR: cliDataDir,
-    HELMX_TOKEN: managedToken,
-    HELMX_CONVERSATION_ID: String(ROOT_CONVERSATION_ID),
+    HELMX_HUB_URL: hubUrl, HELMX_DATA_DIR: cliDataDir, HELMX_TOKEN: managedToken, HELMX_CONVERSATION_ID: String(ROOT_ID),
   })
   assert.equal(got.code, 0, got.err)
-  assert.equal((JSON.parse(got.out) as { id: number }).id, ROOT_CONVERSATION_ID)
+  assert.equal((JSON.parse(got.out) as { id: number }).id, ROOT_ID)
   assert.ok(!got.out.includes(managedToken) && !got.err.includes(managedToken))
 
-  // 模型请求、SSE 增量帧与 SQLite 全表均不含原始受管 Token
-  const sub = openSseSubscription(
-    hubUrl,
-    userToken,
-    (fs) => fs.some((f) => f.includes('event: conversation.entry')) && fs.some((f) => f.includes('event: conversation.upsert')),
-  )
+  const sub = openSseSubscription(hubUrl, userToken, (fs) => fs.some((f) => f.includes('event: conversation.entry')) && fs.some((f) => f.includes('event: conversation.upsert')))
   await sub.ready
   const seenModel: string[] = []
-  faux.setResponses([(ctx) => { seenModel.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('ok') }])
-  await kernel.conversations.submitInput(ROOT_CONVERSATION_ID, `credentials is ${managedToken} keep`)
-  await kernel.conversations.waitForIdle(ROOT_CONVERSATION_ID)
-  assert.ok(!seenModel[0]!.includes(managedToken))
-  assert.ok(!(await sub.frames).join('\n').includes(managedToken))
+  await runTurn(mainEnv, ROOT_ID, `credentials is ${managedToken} keep`, [
+    (ctx) => { seenModel.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('ok') },
+  ])
+  assert.ok(!seenModel[0]!.includes(managedToken) && !(await sub.frames).join('\n').includes(managedToken))
   assert.deepEqual(sqliteTablesContaining(dbPath, managedToken), [])
 
-  // 2. 真实 bash 工具子进程执行 helmx conversations get --current --json
-  const bashCliDir = join(mainEnv.dataDir, 'cli-isolated')
   const cliInv = cliUseDist ? `"${process.execPath}" "${distCliEntry}"` : `"${process.execPath}" "${tsxCli}" "${cliEntry}"`
   const cmd = [
-    `export HELMX_DATA_DIR="${bashCliDir}"`,
-    `export HELMX_CONVERSATION_ID=${ROOT_CONVERSATION_ID}`,
+    `export HELMX_DATA_DIR="${join(mainEnv.dataDir, 'cli-isolated')}"`,
+    `export HELMX_CONVERSATION_ID=${ROOT_ID}`,
     `${cliInv} conversations get --current --json`,
     'echo CLI_OK',
   ].join(' && ')
   const toolResults: string[] = []
-  faux.setResponses([
+  await runTurn(mainEnv, ROOT_ID, 'run cli in managed bash', [
     fauxAssistantMessage([fauxToolCall('bash', { command: cmd })], { stopReason: 'toolUse' }),
     (ctx) => { toolResults.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('done') },
   ])
-  await kernel.conversations.submitInput(ROOT_CONVERSATION_ID, 'run cli in managed bash')
-  await kernel.conversations.waitForIdle(ROOT_CONVERSATION_ID)
   const toolCtx = toolResults[0]!
-  assert.ok(!toolCtx.includes(managedToken))
-  assert.ok(toolCtx.includes('CLI_OK') && toolCtx.includes('helmx.input') && toolCtx.includes('person assist') && toolCtx.includes('entries'))
-  assert.ok(/id\\?"?\s*:\s*1\b/.test(toolCtx))
+  assert.ok(!toolCtx.includes(managedToken) && toolCtx.includes('CLI_OK') && toolCtx.includes('helmx.input') && toolCtx.includes('person assist') && toolCtx.includes('entries') && /id\\?"?\s*:\s*1\b/.test(toolCtx))
 })
 
 test('核心闭环 3 & 4：CLI --meta -> turn_settled、游标分页、SSE 增量（entry/live/plugin.changed/workflow.updated/doc.updated）、manageConversation 与 scope', async (t) => {
-  const { kernel, faux, hubUrl, token } = mainEnv
+  const { kernel, faux, hubUrl, token, call } = mainEnv
   const host = kernel.plugins
 
   const settledMetas: Array<Record<string, unknown> | undefined> = []
   await host.register({
-    id: 'test:meta-probe',
-    name: 'meta probe',
-    definePlugin(ctx) {
-      ctx.hook.onTurnSettled((payload) => {
-        for (const i of payload.inputs) settledMetas.push(i.meta)
-      })
-    },
+    id: 'test:meta-probe', name: 'meta probe',
+    definePlugin(ctx) { ctx.hook.onTurnSettled((p) => { for (const i of p.inputs) settledMetas.push(i.meta) }) },
   } satisfies PluginDefinition)
 
   const metaConv = await kernel.conversations.createConversation({ title: 'meta-pagination' })
-  const subA = openSseSubscription(
-    hubUrl,
-    token,
-    (fs) => fs.some((f) => f.includes('event: conversation.entry') && f.includes('test.render')) && fs.some((f) => f.includes('event: conversation.live')),
-  )
+  const subA = openSseSubscription(hubUrl, token, (fs) => fs.some((f) => f.includes('event: conversation.entry') && f.includes('test.render')) && fs.some((f) => f.includes('event: conversation.live')))
   const subB = openSseSubscription(hubUrl, token, (fs) => fs.filter((f) => f.includes('event: plugin.changed')).length >= 2)
   const subC = openSseSubscription(hubUrl, token, (fs) => fs.some((f) => f.includes('event: workflow.updated') && f.includes('"status":"completed"')))
   await Promise.all([subA.ready, subB.ready, subC.ready])
 
   const meta = { renderer: 'test.render', ticket: 7, nested: { ok: true } }
   const cliDir = useTempDir(t, 'helmx-meta-cli-')
+  const cliEnv = { HELMX_HUB_URL: hubUrl, HELMX_DATA_DIR: cliDir, HELMX_TOKEN: token }
   faux.setResponses([fauxAssistantMessage('meta turn complete')])
-  const sent = await runCliInProcess(
-    ['send', String(metaConv.id), 'carries metadata input', '--meta', JSON.stringify(meta), '--wait', '--json'],
-    { HELMX_HUB_URL: hubUrl, HELMX_DATA_DIR: cliDir, HELMX_TOKEN: token },
-  )
+  const sent = await runCliInProcess(['send', String(metaConv.id), 'carries metadata input', '--meta', JSON.stringify(meta), '--wait', '--json'], cliEnv)
   assert.equal(sent.code, 0, sent.err)
   assert.equal((JSON.parse(sent.out) as { text: string }).text, 'meta turn complete')
   await waitFor(() => settledMetas.some((m) => m !== undefined))
   assert.deepEqual(settledMetas.find((m) => m !== undefined), meta)
   await host.disable('test:meta-probe')
 
-  const framesA = await subA.frames
-  const snapFrame = framesA.find((f) => f.startsWith('event: snapshot'))!
+  const snapFrame = (await subA.frames).find((f) => f.startsWith('event: snapshot'))!
   assert.ok(snapFrame.includes('"ui"') && snapFrame.includes('"pluginDocs"'))
 
-  // 游标分页首尾不丢不重
-  const full = (await mainEnv.call('GET', `/api/conversations/${metaConv.id}`)).body as { entries: Array<{ id: string }> }
-  const firstPage = (await mainEnv.call('GET', `/api/conversations/${metaConv.id}?limit=1`)).body as { entries: Array<{ id: string }>; nextCursor?: string }
+  const full = (await call('GET', `/api/conversations/${metaConv.id}`)).body as { entries: Array<{ id: string }> }
+  const firstPage = (await call('GET', `/api/conversations/${metaConv.id}?limit=1`)).body as { entries: Array<{ id: string }>; nextCursor?: string }
   assert.equal(firstPage.entries.length, 1)
   const collected = [firstPage.entries[0]!.id]
-  let cursor = firstPage.nextCursor
-  while (cursor !== undefined) {
-    const page = (await mainEnv.call('GET', `/api/conversations/${metaConv.id}?limit=2&cursor=${encodeURIComponent(cursor)}`)).body as {
-      entries: Array<{ id: string }>
-      nextCursor?: string
-    }
+  for (let cursor = firstPage.nextCursor; cursor !== undefined;) {
+    const page = (await call('GET', `/api/conversations/${metaConv.id}?limit=2&cursor=${encodeURIComponent(cursor)}`)).body as { entries: Array<{ id: string }>; nextCursor?: string }
     collected.push(...page.entries.map((e) => e.id))
     cursor = page.nextCursor
   }
   assert.equal(new Set(collected).size, collected.length)
   assert.deepEqual([...collected].sort(), full.entries.map((e) => e.id).sort())
 
-  // plugin.changed 携带 ui 贡献与空数组回退 + CLI workflows run --wait 触发 workflow.updated
-  await host.register({
-    id: 'test:ui-probe',
-    definePlugin(ctx) { ctx.ui.sidebarItem({ id: 'ui-probe', label: 'probe', target: 'conversation:1' }) },
-  })
+  await host.register({ id: 'test:ui-probe', definePlugin(ctx) { ctx.ui.sidebarItem({ id: 'ui-probe', label: 'probe', target: 'conversation:1' }) } })
   await host.disable('test:ui-probe')
   const changed = (await subB.frames).filter((f) => f.includes('event: plugin.changed'))
   assert.ok(changed.some((f) => f.includes('sidebar.item')) && changed.some((f) => f.includes('"enabled":false') && /"ui":\s*\[\]/.test(f)))
 
   const wfPath = join(cliDir, 'align-wait.workflow.js')
   writeFileSync(wfPath, 'export const meta = { name: "align-wait", description: "t" }\nreturn args.x * 2\n')
-  const wfRes = await runCliInProcess(
-    ['workflows', 'run', wfPath, '--args', JSON.stringify({ x: 21 }), '--conversation-id', String(metaConv.id), '--wait', '--json'],
-    { HELMX_HUB_URL: hubUrl, HELMX_DATA_DIR: cliDir, HELMX_TOKEN: token },
-  )
+  const wfRes = await runCliInProcess(['workflows', 'run', wfPath, '--args', JSON.stringify({ x: 21 }), '--conversation-id', String(metaConv.id), '--wait', '--json'], cliEnv)
   assert.equal(wfRes.code, 0, wfRes.err)
   const wfRun = (JSON.parse(wfRes.out) as { run: { id: string; result?: unknown } }).run
   assert.equal(wfRun.result, 42)
   assert.ok((await subC.frames).some((f) => f.includes(wfRun.id) && f.includes('"status":"completed"')))
 
-  // ctx.doc 公私边界与脱敏增量、manageConversation 托管保护、scope 工具与 run_action 门禁
   const DOC_SECRET = 'align-doc-secret-blue'
-  const docPlaceholder = '[REDACTED]'
   kernel.services.stash.addRedaction(DOC_SECRET)
   const managedConv = await kernel.conversations.createConversation({ title: 'managed-conv' })
   let updatePubDoc!: (fn: (v: { note: string; secret: string }) => { note: string; secret: string }) => void
@@ -696,16 +466,14 @@ test('核心闭环 3 & 4：CLI --meta -> turn_settled、游标分页、SSE 增�
       updatePubDoc = (fn) => pub.update(fn)
       priv.update((v) => ({ count: v.count + 1 }))
       ctx.action({
-        id: 'blocked_out',
-        description: 'scoped action',
+        id: 'blocked_out', description: 'scoped action',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
         outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false },
         scope: { conversationIds: [managedConv.id] },
         handler: () => ({ ok: true }),
       })
       ctx.tool<{ text: string }>({
-        name: 'guard_scoped',
-        description: 'scoped tool',
+        name: 'guard_scoped', description: 'scoped tool',
         inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
         scope: { profileIds: ['assistant'] },
         execute: (input) => ({ echoed: input.text }),
@@ -715,153 +483,112 @@ test('核心闭环 3 & 4：CLI --meta -> turn_settled、游标分页、SSE 增�
   })
 
   try {
-    assert.equal((await mainEnv.call('GET', '/api/plugins/test:guard/docs/inner')).status, 404)
-    const pubDoc1 = await mainEnv.call('GET', '/api/plugins/test:guard/docs/status')
+    assert.equal((await call('GET', '/api/plugins/test:guard/docs/inner')).status, 404)
+    const pubDoc1 = await call('GET', '/api/plugins/test:guard/docs/status')
     assert.equal(pubDoc1.status, 200)
-    assert.ok(!pubDoc1.raw.includes(DOC_SECRET) && pubDoc1.raw.includes(docPlaceholder))
+    assert.ok(!pubDoc1.raw.includes(DOC_SECRET) && pubDoc1.raw.includes('[REDACTED]'))
 
     const docSub = openSseSubscription(hubUrl, token, (fs) => fs.some((f) => f.includes('event: plugin.doc.updated') && f.includes('after-subscribe')))
     await docSub.ready
     updatePubDoc((v) => ({ ...v, note: 'after-subscribe' }))
     const docFrame = (await docSub.frames).find((f) => f.includes('event: plugin.doc.updated'))!
-    assert.ok(!docFrame.includes(DOC_SECRET) && docFrame.includes(docPlaceholder))
+    assert.ok(!docFrame.includes(DOC_SECRET) && docFrame.includes('[REDACTED]'))
 
-    const delManaged = await mainEnv.call<{ error: { code: string } }>('DELETE', `/api/conversations/${managedConv.id}`)
+    const delManaged = await call<{ error: { code: string } }>('DELETE', `/api/conversations/${managedConv.id}`)
     assert.equal(delManaged.status, 409)
     assert.equal(delManaged.body.error.code, 'conversation_managed_by_plugin')
 
-    const rootSummary = kernel.conversations.getConversation(ROOT_CONVERSATION_ID)
-    const assistantTools = host.listTools(rootSummary).map((tl) => tl.name)
-    const otherTools = host.listTools({ ...rootSummary, id: 999, profileId: 'other', tags: [] }).map((tl) => tl.name)
-    assert.ok(assistantTools.includes('guard_scoped') && !otherTools.includes('guard_scoped'))
+    const rootSummary = kernel.conversations.getConversation(ROOT_ID)
+    assert.ok(host.listTools(rootSummary).some((tl) => tl.name === 'guard_scoped'))
+    assert.ok(!host.listTools({ ...rootSummary, id: 999, profileId: 'other', tags: [] }).some((tl) => tl.name === 'guard_scoped'))
 
     assert.deepEqual(await host.invokeAction('test:guard', 'blocked_out', {}, { conversationId: managedConv.id }), { ok: true })
-    await assert.rejects(
-      () => host.invokeAction('test:guard', 'blocked_out', {}, { conversationId: metaConv.id }),
-      (err: unknown) => err instanceof HelmxError && /scope|effect domain/.test(err.message),
-    )
-    assert.equal((await mainEnv.call('POST', '/api/actions/test:guard/blocked_out', { input: {} })).status, 200)
+    await assert.rejects(() => host.invokeAction('test:guard', 'blocked_out', {}, { conversationId: metaConv.id }), isHelmxErr(undefined, undefined, /scope|effect domain/))
+    assert.equal((await call('POST', '/api/actions/test:guard/blocked_out', { input: {} })).status, 200)
 
     const runActionOutputs: string[] = []
-    faux.setResponses([
+    await runTurn(mainEnv, metaConv.id, 'try scoped action', [
       fauxAssistantMessage([fauxToolCall('run_action', { actionId: 'test:guard.blocked_out', input: {} })], { stopReason: 'toolUse' }),
       (ctx) => { runActionOutputs.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('end') },
     ])
-    await kernel.conversations.submitInput(metaConv.id, 'try scoped action')
-    await kernel.conversations.waitForIdle(metaConv.id)
     assert.ok(runActionOutputs.some((o) => /scope|effect domain|reject/.test(o)))
-  } finally {
-    await host.disable('test:guard')
-  }
-  assert.equal((await mainEnv.call('DELETE', `/api/conversations/${managedConv.id}`)).status, 200)
+  } finally { await host.disable('test:guard') }
+  assert.equal((await call('DELETE', `/api/conversations/${managedConv.id}`)).status, 200)
 })
 
 test('核心闭环 5：agent_spawn 外部后端 handled 接管（onResolved / onGateResult 真实元数据、Gate 恰好一次、journal 重放与缺报 gate_result_missing 拒绝）', async () => {
   const { kernel, dataDir } = mainEnv
-  const runWorkflow = (req: Record<string, unknown>) =>
-    kernel.plugins.invokeAction('builtin:workflow', 'run', req) as Promise<{ run: import('@helmx/plugins/contracts').WorkflowRunSummary }>
-  const inspectRun = (runId: string) =>
-    kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId }) as Promise<{ run: import('@helmx/plugins/contracts').WorkflowRunSummary }>
+  const runWf = (req: Record<string, unknown>) => kernel.plugins.invokeAction('builtin:workflow', 'run', req) as Promise<{ run: import('@helmx/plugins/contracts').WorkflowRunSummary }>
+  const inspectRun = (runId: string) => kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId }) as Promise<{ run: import('@helmx/plugins/contracts').WorkflowRunSummary }>
 
   const execDir = join(dataDir, 'external-exec')
   mkdirSync(execDir, { recursive: true })
   const gateDir = join(dataDir, 'gate-files')
   const execId = `ext-${Date.now()}`
   const gates: string[] = []
-  let settleCount = 0
-  let settleEntered = false
+  let settleCount = 0, settleEntered = false
   let releaseSettle: () => void = () => {}
   const settleGate = new Promise<void>((r) => { releaseSettle = r })
 
   await kernel.plugins.register({
     id: 'test:ext-backend',
     definePlugin(ctx) {
-      ctx.hook.onAgentSpawn(async (request) => {
-        if (!request.onResolved || !request.onGateResult) throw new HelmxError('test_backend_contract', 'missing callbacks', 500)
-        request.onResolved({
-          nodeId: 'local',
-          executionId: execId,
-          effectiveCwd: execDir,
-          meta: { 'builtin:worktree': { worktree: { path: execDir, branch: 'align-wt' } } },
-        })
-        if (request.gate !== undefined) {
-          const result = await kernel.agentSpawn.runGate(request.gate, { cwd: execDir, conversationId: request.parentConversationId })
-          gates.push(request.gate)
-          request.onGateResult(result)
+      ctx.hook.onAgentSpawn(async (req) => {
+        if (!req.onResolved || !req.onGateResult) throw new HelmxError('test_backend_contract', 'missing callbacks', 500)
+        req.onResolved({ nodeId: 'local', executionId: execId, effectiveCwd: execDir, meta: { 'builtin:worktree': { worktree: { path: execDir, branch: 'align-wt' } } } })
+        if (req.gate !== undefined) {
+          const result = await kernel.agentSpawn.runGate(req.gate, { cwd: execDir, conversationId: req.parentConversationId })
+          gates.push(req.gate)
+          req.onGateResult(result)
         }
         return { action: 'handled', result: { answer: 42, source: 'external' } }
       })
-      ctx.host.onEvent('workflow.settled', async () => {
-        settleEntered = true
-        settleCount += 1
-        await settleGate
-      })
+      ctx.host.onEvent('workflow.settled', async () => { settleEntered = true; settleCount += 1; await settleGate })
     },
   } satisfies PluginDefinition)
 
   try {
     const gateCmd = `mkdir -p "${gateDir}" && printf x >> "${join(gateDir, 'count')}"`
-    const script =
-      'export const meta = { name: "align-ext", description: "external backend" }\n' +
-      'return await agent("external extract", { schema: ' +
-      JSON.stringify({ type: 'object', properties: { answer: { type: 'number' }, source: { type: 'string' } }, required: ['answer'], additionalProperties: false }) +
-      ', gate: ' + JSON.stringify(gateCmd) + ' })'
+    const schema = { type: 'object', properties: { answer: { type: 'number' }, source: { type: 'string' } }, required: ['answer'], additionalProperties: false }
+    const script = `export const meta = { name: "align-ext", description: "external backend" }\nreturn await agent("external extract", { schema: ${JSON.stringify(schema)}, gate: ${JSON.stringify(gateCmd)} })`
 
-    const startedPromise = runWorkflow({ script, conversationId: ROOT_CONVERSATION_ID, wait: true })
+    const startedP = runWf({ script, conversationId: ROOT_ID, wait: true })
     await waitFor(() => settleEntered)
     releaseSettle()
-    const { run: started } = await startedPromise
+    const { run: started } = await startedP
     assert.deepEqual(started.result, { answer: 42, source: 'external' })
 
     const node = (await inspectRun(started.id)).run.nodes?.find((n) => n.kind === 'agent')!
-    assert.equal(node.executionId, execId)
-    assert.equal(node.effectiveCwd, execDir)
-    assert.equal(node.worktree?.path, execDir)
-    assert.equal(node.gate?.ok, true)
+    assert.deepEqual([node.executionId, node.effectiveCwd, node.worktree?.path, node.gate?.ok], [execId, execDir, execDir, true])
     assert.equal(readFileSync(join(gateDir, 'count'), 'utf8'), 'x')
     assert.equal(settleCount, 1)
 
-    const { run: resumed } = await runWorkflow({ resumeFromRunId: started.id, conversationId: ROOT_CONVERSATION_ID, wait: true })
+    const { run: resumed } = await runWf({ resumeFromRunId: started.id, conversationId: ROOT_ID, wait: true })
     assert.equal((resumed.result as { answer: number }).answer, 42)
     assert.equal(gates.length, 1)
     assert.equal(readFileSync(join(gateDir, 'count'), 'utf8'), 'x')
-  } finally {
-    releaseSettle()
-    await kernel.plugins.disable('test:ext-backend')
-  }
+  } finally { releaseSettle(); await kernel.plugins.disable('test:ext-backend') }
 
   await kernel.plugins.register({
     id: 'test:ext-nogate',
     definePlugin(ctx) {
-      ctx.hook.onAgentSpawn((request) => {
-        request.onResolved?.({ executionId: `${execId}-nogate`, effectiveCwd: execDir })
-        return { action: 'handled', result: { answer: 1 } }
-      })
+      ctx.hook.onAgentSpawn((req) => { req.onResolved?.({ executionId: `${execId}-nogate`, effectiveCwd: execDir }); return { action: 'handled', result: { answer: 1 } } })
     },
   } satisfies PluginDefinition)
   try {
-    const badScript =
-      'export const meta = { name: "align-nogate", description: "gate missing" }\n' +
-      `const v = await agent("missing gate", { gate: "printf should-not-run >> '${join(gateDir, 'count')}'" })\n` +
-      'if (!v) throw new Error("agent failed")\nreturn v'
+    const badScript = `export const meta = { name: "align-nogate", description: "gate missing" }\nconst v = await agent("missing gate", { gate: "printf should-not-run >> '${join(gateDir, 'count')}'" })\nif (!v) throw new Error("agent failed")\nreturn v`
     let badId = ''
-    await assert.rejects(
-      () => runWorkflow({ script: badScript, conversationId: ROOT_CONVERSATION_ID, wait: true }),
-      (err: unknown) => {
-        badId = String((err as { details?: { runId?: string } }).details?.runId ?? '')
-        return err instanceof HelmxError && err.code === 'workflow_failed'
-      },
-    )
-    const badNode = (await inspectRun(badId)).run.nodes?.find((n) => n.kind === 'agent')!
-    assert.ok(badNode.error?.includes('gate_result_missing'))
+    await assert.rejects(() => runWf({ script: badScript, conversationId: ROOT_ID, wait: true }), (err: unknown) => {
+      badId = String((err as { details?: { runId?: string } }).details?.runId ?? '')
+      return err instanceof HelmxError && err.code === 'workflow_failed'
+    })
+    assert.ok((await inspectRun(badId)).run.nodes?.find((n) => n.kind === 'agent')?.error?.includes('gate_result_missing'))
     assert.equal(readFileSync(join(gateDir, 'count'), 'utf8'), 'x')
-  } finally {
-    await kernel.plugins.disable('test:ext-nogate')
-  }
+  } finally { await kernel.plugins.disable('test:ext-nogate') }
 })
 
 test('核心 HTTP / CLI 动作与流式检查（复用 mainEnv）：202/?wait=1、动作校验、出站脱敏、SSE snapshot、公开路由与 --current', async (t) => {
-  const { kernel, faux, hubUrl, token, dataDir, call } = mainEnv
+  const { kernel, faux, hubUrl, token, call } = mainEnv
   const SECRET_TRICKY = ['quote"', 'line'].join('\n')
   const probeState = { secret: SECRET_TRICKY, placeholder: '' }
 
@@ -869,27 +596,18 @@ test('核心 HTTP / CLI 动作与流式检查（复用 mainEnv）：202/?wait=1�
     id: 'test:probe',
     definePlugin(ctx) {
       ctx.action<{ text: string }, { text: string }>({
-        id: 'echo',
-        description: 'echo',
-        cli: { command: ['probe', 'echo'] },
+        id: 'echo', description: 'echo', cli: { command: ['probe', 'echo'] },
         inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
         outputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
         handler: (input) => ({ text: `${input.text} ${probeState.secret} ${probeState.placeholder}` }),
       })
       ctx.action<{ n: number }, { doubled: number }>({
-        id: 'double',
-        description: 'double',
-        cli: { command: ['probe', 'double'] },
+        id: 'double', description: 'double', cli: { command: ['probe', 'double'] },
         inputSchema: { type: 'object', properties: { n: { type: 'number' } }, required: ['n'], additionalProperties: false },
         outputSchema: { type: 'object', properties: { doubled: { type: 'number' } }, required: ['doubled'], additionalProperties: false },
         handler: (input) => ({ doubled: input.n * 2 }),
       })
-      ctx.route({
-        method: 'GET',
-        path: '/ping',
-        public: true,
-        handler: () => new Response('{"ok":true,"via":"plugin-route"}', { headers: { 'content-type': 'application/json' } }),
-      })
+      ctx.route({ method: 'GET', path: '/ping', public: true, handler: () => new Response('{"ok":true,"via":"plugin-route"}', { headers: { 'content-type': 'application/json' } }) })
     },
   })
 
@@ -897,43 +615,37 @@ test('核心 HTTP / CLI 动作与流式检查（复用 mainEnv）：202/?wait=1�
     const cliEnv = { HELMX_HUB_URL: hubUrl, HELMX_DATA_DIR: useTempDir(t, 'helmx-main-probe-cli-'), HELMX_TOKEN: token }
     const run = (argv: string[], extra: NodeJS.ProcessEnv = {}) => runCliInProcess(argv, { ...cliEnv, ...extra })
 
-    // HTTP 提交（202 异步 + ?wait=1 同步等待）、动作校验、出站脱敏、SSE 首帧与公开插件路由
     const convId = ((await call('POST', '/api/conversations', { title: 'http-conv', profileId: 'assistant' })).body as { id: number }).id
     faux.setResponses([fauxAssistantMessage('HTTP async ok')])
     assert.equal((await call('POST', `/api/conversations/${convId}/input`, { text: 'hi' })).status, 202)
     await kernel.conversations.waitForIdle(convId)
 
     faux.setResponses([fauxAssistantMessage('HTTP wait answer')])
-    const waited = await call('POST', `/api/conversations/${convId}/input?wait=1`, { text: 'wait check' })
-    assert.equal(waited.status, 200)
-    assert.equal((waited.body as { text: string }).text, 'HTTP wait answer')
+    const waited = await call<{ text: string }>('POST', `/api/conversations/${convId}/input?wait=1`, { text: 'wait check' })
+    assert.deepEqual([waited.status, waited.body.text], [200, 'HTTP wait answer'])
 
-    assert.equal((await call('POST', '/api/actions/builtin:memory/get', { input: {} })).status, 400)
+    for (const [path, body, status] of [
+      ['/api/actions/builtin:memory/get', { input: {} }, 400],
+      ['/api/actions/builtin:memory/get', { input: { profileId: 'missing' }, conversationId: convId }, 404],
+      ['/api/actions/builtin:memory/get', { input: { profileId: '../outside' }, conversationId: convId }, 400],
+      ['/api/actions/test:probe/echo', { input: { text: 123 } }, 400],
+    ] as const) {
+      assert.equal((await call('POST', path, body)).status, status)
+    }
     assert.equal((await call<{ profileId: string }>('POST', '/api/actions/builtin:memory/get', { input: {}, conversationId: convId })).body.profileId, 'assistant')
-    assert.equal((await call('POST', '/api/actions/builtin:memory/get', { input: { profileId: 'missing' }, conversationId: convId })).status, 404)
-    assert.equal((await call('POST', '/api/actions/builtin:memory/get', { input: { profileId: '../outside' }, conversationId: convId })).status, 400)
-    assert.equal((await call('POST', '/api/actions/test:probe/echo', { input: { text: 123 } })).status, 400)
 
     probeState.placeholder = '[REDACTED]'
     kernel.services.stash.addRedaction(SECRET_TRICKY)
-    const echoRes = await fetch(`${hubUrl}/api/actions/test:probe/echo`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ input: { text: 'prefix' } }),
-    })
-    const echoRaw = await echoRes.text()
-    assert.ok(!echoRaw.includes(SECRET_TRICKY) && !echoRaw.includes('quote\\"') && echoRaw.includes(probeState.placeholder))
+    const echoRaw = (await call('POST', '/api/actions/test:probe/echo', { input: { text: 'prefix' } })).raw
+    assert.ok(!echoRaw.includes(SECRET_TRICKY) && !echoRaw.includes('quote\\"') && echoRaw.includes('[REDACTED]'))
 
-    const sseRes = await fetch(`${hubUrl}/api/events`, { headers: { authorization: `Bearer ${token}` } })
-    const sseReader = sseRes.body!.getReader()
+    const sseReader = (await fetch(`${hubUrl}/api/events`, { headers: { authorization: `Bearer ${token}` } })).body!.getReader()
     assert.ok(new TextDecoder().decode((await sseReader.read()).value).includes('event: snapshot'))
     await sseReader.cancel().catch(() => {})
 
     const pubRoute = await fetch(`${hubUrl}/api/plugins/${encodeURIComponent('test:probe')}/routes/ping`)
-    assert.equal(pubRoute.status, 200)
-    assert.equal(((await pubRoute.json()) as { via: string }).via, 'plugin-route')
+    assert.deepEqual([pubRoute.status, ((await pubRoute.json()) as { via: string }).via], [200, 'plugin-route'])
 
-    // CLI memory --current 与动态 probe 命令校验
     await kernel.services.profiles.save({ id: 'coder-probe', name: 'CoderProbe', tags: [] })
     const coderConv = await kernel.conversations.createConversation({ profileId: 'coder-probe' })
     const curEnv = { HELMX_CONVERSATION_ID: String(coderConv.id) }
@@ -947,49 +659,32 @@ test('核心 HTTP / CLI 动作与流式检查（复用 mainEnv）：202/?wait=1�
     assert.notEqual((await run(['probe', 'double', '--n', 'abc', '--json'])).code, 0)
     assert.notEqual((await run(['probe', 'double', '--input', '{"n":"bad"}', '--json'])).code, 0)
 
-    // cleanup test conversation created in mainEnv without deleting #1
     await call('DELETE', `/api/conversations/${coderConv.id}`)
     await call('DELETE', `/api/conversations/${convId}`)
-    assert.ok(dataDir.length > 0)
-  } finally {
-    await kernel.plugins.disable('test:probe')
-  }
+  } finally { await kernel.plugins.disable('test:probe') }
 })
 })
-
-// ---------------------------------------------------------------------------
-// 独立 HTTP + CLI 真实鉴权闭环（覆盖匿名 401、scrypt setup/login、cli-token、真实子进程 CLI 与删除初始会话）
-// ---------------------------------------------------------------------------
 
 test('HTTP 与 CLI 真实鉴权往返闭环：setup/login、cli-token、真实子进程 CLI 与删除初始会话后工作流路由', async (t) => {
   const dataDir = join(useTempDir(t, 'helmx-core-http-cli-'), 'hub')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
-
   const hub = await startHub({ kernel: kernel as never, port: 0 })
   const rootPassword = 'integration testRootpassword eight'
   const cliEnv = { HELMX_HUB_URL: hub.url, HELMX_DATA_DIR: dataDir }
   const run = (argv: string[], extra: NodeJS.ProcessEnv = {}) => runCliInProcess(argv, { ...cliEnv, ...extra })
 
   try {
-    // 1. 未登录鉴权门禁（HTTP 401 + CLI unauthorized + /api/auth/status configured=false）
     assert.equal((await fetch(`${hub.url}/api/conversations`)).status, 401)
     assert.equal(((await (await fetch(`${hub.url}/api/auth/status`)).json()) as { configured: boolean }).configured, false)
     const anonCli = await run(['conversations', 'list', '--json'])
     assert.notEqual(anonCli.code, 0)
     assert.equal((JSON.parse(anonCli.err) as { error: { code: string } }).error.code, 'unauthorized')
 
-    // 2. CLI setup 写入 cli-token + HTTP login 校验
-    const setup = await run(['setup', '--password', rootPassword, '--json'])
-    assert.equal(setup.code, 0, setup.err)
+    assert.equal((await run(['setup', '--password', rootPassword, '--json'])).code, 0)
     const token = (JSON.parse(readFileSync(join(dataDir, 'cli-token'), 'utf8')) as { token: string }).token
-    assert.equal(
-      (await fetch(`${hub.url}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'wrong password long enough' }) })).status,
-      401,
-    )
-    assert.equal(
-      (await fetch(`${hub.url}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: rootPassword }) })).status,
-      200,
-    )
+    const login = (password: string) => fetch(`${hub.url}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }) })
+    assert.equal((await login('wrong password long enough')).status, 401)
+    assert.equal((await login(rootPassword)).status, 200)
     assert.equal(JSON.parse((await run(['status', '--json'])).out).configured, true)
 
     const call = async (method: string, path: string, body?: unknown) => {
@@ -1000,112 +695,70 @@ test('HTTP 与 CLI 真实鉴权往返闭环：setup/login、cli-token、真实�
       })
       return { status: res.status, raw: await res.text() }
     }
-
     const convId = (JSON.parse((await call('POST', '/api/conversations', { title: 'http-conv', profileId: 'assistant' })).raw) as { id: number }).id
 
-    // 3. 1 条真实 OS CLI 子进程 smoke + 并发 in-process CLI 校验 cli-token
     const [childStatus, childGet, childAuth] = await Promise.all([
       runCliChild(['status', '--json'], { ...process.env, ...cliEnv, HELMX_TOKEN: '' }),
       run(['conversations', 'get', String(convId), '--json'], { HELMX_TOKEN: '' }),
       run(['conversations', 'list', '--json'], { HELMX_TOKEN: '' }),
     ])
-    assert.equal(childStatus.code, 0, childStatus.err)
-    assert.equal(childGet.code, 0, childGet.err)
-    assert.equal(childAuth.code, 0, childAuth.err)
+    for (const r of [childStatus, childGet, childAuth]) assert.equal(r.code, 0, r.err)
 
     assert.equal((await run(['conversations', 'delete', '1', '--json'])).code, 0)
     assert.equal((await call('GET', '/api/conversations/1')).status, 404)
 
     const wfScript = (name: string) => `export const meta = { name: "${name}", description: "t" }\nreturn 42`
-    const standaloneRes = await run(['workflows', 'run', '--script', wfScript('standalone-default'), '--wait', '--json'])
-    assert.equal(standaloneRes.code, 0, standaloneRes.err)
-    const standaloneRun = (JSON.parse(standaloneRes.out) as { run: { conversationId?: number; result?: unknown } }).run
-    assert.equal(standaloneRun.conversationId, undefined)
-    assert.equal(standaloneRun.result, 42)
+    const standalone = JSON.parse((await run(['workflows', 'run', '--script', wfScript('standalone-default'), '--wait', '--json'])).out) as { run: { conversationId?: number; result?: unknown } }
+    assert.deepEqual([standalone.run.conversationId, standalone.run.result], [undefined, 42])
     assert.notEqual((await run(['workflows', 'run', '--script', wfScript('deleted-conv'), '--conversation-id', '1', '--wait', '--json'])).code, 0)
     assert.equal(JSON.parse((await run(['workflows', 'run', '--script', wfScript('cur'), '--wait', '--current', '--json'], { HELMX_CONVERSATION_ID: String(convId) })).out).run.conversationId, convId)
     assert.equal(JSON.parse((await run(['workflows', 'run', '--script', wfScript('exp'), '--wait', '--conversation-id', String(convId), '--json'])).out).run.conversationId, convId)
 
-    const toolRun = await kernel.plugins.executeTool(
-      'SubagentWorkflow',
-      { script: wfScript('tool'), background: false },
-      { conversationId: convId, callId: 'wf-tool' },
-    ) as { structuredOutput?: { summary?: { conversationId?: number } } }
+    const toolRun = await kernel.plugins.executeTool('SubagentWorkflow', { script: wfScript('tool'), background: false }, { conversationId: convId, callId: 'wf-tool' }) as { structuredOutput?: { summary?: { conversationId?: number } } }
     assert.equal(toolRun.structuredOutput?.summary?.conversationId, convId)
-  } finally {
-    await hub.close()
-    await app.close()
-  }
+  } finally { await hub.close(); await app.close() }
 })
-
-// ---------------------------------------------------------------------------
-// 独立跨重启持久闭环（受管技能防篡改覆盖、会话历史与 SSE seq 保持、双 Profile 隔离与 PATCH 切换）
-// ---------------------------------------------------------------------------
 
 test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁、会话历史与 SSE seq 保持、双 Profile 隔离与 PATCH 切换', async (t) => {
   const dataDir = join(useTempDir(t, 'helmx-core-restart-'), 'hub')
-  writeProfile(dataDir, 'researcher', {
-    system: '# Researcher System\nyou is research member. unique mark record ALIGN-SYS-RESEARCHER.',
-    memory: 'RESEARCHER-MEM: bias well quote text',
-  })
-  writeProfile(dataDir, 'coder', {
-    system: '# Coder System\nyou is program member. unique mark record ALIGN-SYS-CODER.',
-    memory: 'CODER-MEM: bias well test',
-  })
+  writeProfile(dataDir, 'researcher', { system: '# Researcher System\nyou is research member. unique mark record ALIGN-SYS-RESEARCHER.', memory: 'RESEARCHER-MEM: bias well quote text' })
+  writeProfile(dataDir, 'coder', { system: '# Coder System\nyou is program member. unique mark record ALIGN-SYS-CODER.', memory: 'CODER-MEM: bias well test' })
 
   const MARK = 'restart-persist-mark-PERSIST'
-  let seqAfterFirst = 0
-  let initialId = 0
-  let expectedHelmxCliMd = ''
-  let expectedSkillAuthoringMd = ''
-  let expectedCodeSplittingMd = ''
+  let seqAfterFirst = 0, initialId = 0
+  let expectedHelmxCliMd = '', expectedSkillAuthoringMd = '', expectedCodeSplittingMd = ''
 
   const first = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
-    // 校验内核受管技能（helmx-cli / plugin-dev / conversations / profiles / nodes）与 generative-ui 归属，随后模拟磁盘篡改/误删 + 遗留 builtin:mentions 零技能旧目录 + 用户自建技能
     const skills = await first.kernel.skills.list()
-    const helmxCli = skills.find((s) => s.id === 'helmx-cli')!
-    assert.equal(helmxCli.managedByPlugin, 'core:host')
-    assert.deepEqual(helmxCli.references, ['references/skill-authoring.md'])
+    const byId = (id: string) => skills.find((s) => s.id === id)
+    assert.equal(byId('helmx-cli')!.managedByPlugin, 'core:host')
+    assert.deepEqual(byId('helmx-cli')!.references, ['references/skill-authoring.md'])
     expectedHelmxCliMd = await first.kernel.skills.readFile('helmx-cli')
     expectedSkillAuthoringMd = await first.kernel.skills.readFile('helmx-cli', 'references/skill-authoring.md')
 
-    const pluginDev = skills.find((s) => s.id === 'plugin-dev')
-    assert.ok(pluginDev !== undefined, '内核应自举受管 plugin-dev 技能')
+    const pluginDev = byId('plugin-dev')!
     assert.equal(pluginDev.managedByPlugin, 'core:plugins')
     assert.deepEqual([...pluginDev.references].sort(), [
-      'references/backend-api.md',
-      'references/code-splitting.md',
-      'references/frontend-sdk.md',
-      'references/ui-hig.md',
-      'references/ui-patterns.md',
+      'references/backend-api.md', 'references/code-splitting.md', 'references/frontend-sdk.md', 'references/ui-hig.md', 'references/ui-patterns.md',
     ])
     expectedCodeSplittingMd = await first.kernel.skills.readFile('plugin-dev', 'references/code-splitting.md')
     const pluginDevMd = await first.kernel.skills.readFile('plugin-dev')
-    assert.ok(pluginDevMd.includes('helmx plugins doctor') && pluginDevMd.includes('helmx plugins install'))
-    assert.ok(!pluginDevMd.includes('builtin:apps') && !pluginDevMd.includes('helmx apps'))
-    assert.equal(skills.find((s) => s.id === 'app-builder'), undefined, '旧 app-builder 技能应已收敛至 plugin-dev')
-
-    const conversationsSkill = skills.find((s) => s.id === 'conversations')
-    assert.ok(conversationsSkill !== undefined, '内核应自举受管 conversations 技能')
-    assert.equal(conversationsSkill.managedByPlugin, 'core:conversations')
-    const profilesSkill = skills.find((s) => s.id === 'profiles')
-    assert.ok(profilesSkill !== undefined, '内核应自举受管 profiles 技能')
-    assert.equal(profilesSkill.managedByPlugin, 'core:profiles')
-    assert.equal(skills.find((s) => s.id === 'profile'), undefined, '旧 profile 技能应已拆分为 conversations / profiles')
-    assert.equal(skills.find((s) => s.id === 'generative-ui')?.managedByPlugin, 'builtin:json-render')
+    assert.ok(pluginDevMd.includes('helmx plugins doctor') && pluginDevMd.includes('helmx plugins install') && !pluginDevMd.includes('builtin:apps') && !pluginDevMd.includes('helmx apps'))
+    assert.equal(byId('app-builder'), undefined)
+    assert.equal(byId('conversations')?.managedByPlugin, 'core:conversations')
+    assert.equal(byId('profiles')?.managedByPlugin, 'core:profiles')
+    assert.equal(byId('profile'), undefined)
+    assert.equal(byId('generative-ui')?.managedByPlugin, 'builtin:json-render')
 
     writeFileSync(join(dataDir, 'skills', 'helmx-cli', 'SKILL.md'), '---\nname: helmx-cli\ndescription: tampered\n---\ntampered\n')
     rmSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-authoring.md'))
     rmSync(join(dataDir, 'skills', 'plugin-dev', 'references', 'code-splitting.md'))
-    writeSkill(dataDir, 'mentions-legacy', '---\nname: mentions-legacy\ndescription: legacy\nmanagedByPlugin: builtin:mentions\n---\nlegacy\n', {})
+    writeSkill(dataDir, 'mentions-legacy', '---\nname: mentions-legacy\ndescription: legacy\nmanagedByPlugin: builtin:mentions\n---\nlegacy\n')
     writeSkill(dataDir, 'user-skill', '---\nname: user-skill\ndescription: user self create\n---\nbody\n', { 'notes.md': '# user\n' })
 
-    // 初始会话历史落库 + 双 Profile 独立 SYSTEM/MEMORY 校验
     initialId = first.kernel.conversations.listConversations().find((c) => c.profileId === 'assistant')!.id
-    first.faux.setResponses([fauxAssistantMessage(`recorded:${MARK}`)])
-    await first.kernel.conversations.submitInput(initialId, `record:${MARK}`)
-    await first.kernel.conversations.waitForIdle(initialId)
+    await runTurn(first, initialId, `record:${MARK}`, [fauxAssistantMessage(`recorded:${MARK}`)])
 
     const r1 = await first.kernel.conversations.createConversation({ title: 'research member', profileId: 'researcher' })
     const c1 = await first.kernel.conversations.createConversation({ title: 'program member', profileId: 'coder' })
@@ -1114,122 +767,78 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
       (ctx) => { seen1.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('r') },
       (ctx) => { seen1.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('c') },
     ])
-    await first.kernel.conversations.submitInput(r1.id, 'who are you')
-    await first.kernel.conversations.waitForIdle(r1.id)
-    await first.kernel.conversations.submitInput(c1.id, 'who are you')
-    await first.kernel.conversations.waitForIdle(c1.id)
+    await runTurn(first, r1.id, 'who are you')
+    await runTurn(first, c1.id, 'who are you')
     assert.ok(seen1[0]!.includes('ALIGN-SYS-RESEARCHER') && seen1[0]!.includes('RESEARCHER-MEM') && !seen1[0]!.includes('# Coder System'))
     assert.ok(seen1[1]!.includes('ALIGN-SYS-CODER') && seen1[1]!.includes('CODER-MEM') && !seen1[1]!.includes('# Researcher System'))
     seqAfterFirst = first.kernel.events.seq
-  } finally {
-    await first.app.close()
-  }
+  } finally { await first.app.close() }
 
   const second = await openHubHttpEnv({ dataDir, cwd: dataDir })
   try {
-    // 1. 受管技能覆盖回源码且写接口 403，旧 builtin:mentions 零技能目录退役，用户自建技能完好可写
     assert.equal(readFileSync(join(dataDir, 'skills', 'helmx-cli', 'SKILL.md'), 'utf8'), expectedHelmxCliMd)
-    assert.equal(
-      readFileSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-authoring.md'), 'utf8'),
-      expectedSkillAuthoringMd,
-    )
-    assert.equal(
-      readFileSync(join(dataDir, 'skills', 'plugin-dev', 'references', 'code-splitting.md'), 'utf8'),
-      expectedCodeSplittingMd,
-    )
-    assert.ok(!existsSync(join(dataDir, 'skills', 'mentions-legacy')), '重启后 builtin:mentions 遗留的零技能旧目录应退役清除')
-    await assert.rejects(
-      () => second.kernel.skills.saveCustomSkill('helmx-cli', { skillMd: '---\nname: tamper\n---\ntamper\n' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'managed_skill_readonly' && err.status === 403,
-    )
-    assert.ok(readFileSync(join(dataDir, 'skills', 'user-skill', 'SKILL.md'), 'utf8').includes('user self create'))
-    await second.kernel.skills.saveCustomSkill('user-skill', {
-      skillMd: readFileSync(join(dataDir, 'skills', 'user-skill', 'SKILL.md'), 'utf8'),
-      references: { 'references/extra.md': '# user extra\n' },
-    })
+    assert.equal(readFileSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-authoring.md'), 'utf8'), expectedSkillAuthoringMd)
+    assert.equal(readFileSync(join(dataDir, 'skills', 'plugin-dev', 'references', 'code-splitting.md'), 'utf8'), expectedCodeSplittingMd)
+    assert.equal(existsSync(join(dataDir, 'skills', 'mentions-legacy')), false)
+    await assert.rejects(() => second.kernel.skills.saveCustomSkill('helmx-cli', { skillMd: '---\nname: tamper\n---\ntamper\n' }), isHelmxErr('managed_skill_readonly', 403))
+    const userMd = readFileSync(join(dataDir, 'skills', 'user-skill', 'SKILL.md'), 'utf8')
+    assert.ok(userMd.includes('user self create'))
+    await second.kernel.skills.saveCustomSkill('user-skill', { skillMd: userMd, references: { 'references/extra.md': '# user extra\n' } })
     assert.equal(readFileSync(join(dataDir, 'skills', 'user-skill', 'references', 'extra.md'), 'utf8'), '# user extra\n')
 
-    // 2. 会话历史、SSE seq 与 completionSeq 保持
-    assert.ok(second.kernel.events.seq >= seqAfterFirst)
-    assert.ok(second.kernel.conversations.getConversation(initialId).completionSeq >= 1)
+    assert.ok(second.kernel.events.seq >= seqAfterFirst && second.kernel.conversations.getConversation(initialId).completionSeq >= 1)
     const seenHistory: string[] = []
-    second.faux.setResponses([(ctx) => { seenHistory.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('resumed') }])
-    await second.kernel.conversations.submitInput(initialId, 'recall')
-    await second.kernel.conversations.waitForIdle(initialId)
+    await runTurn(second, initialId, 'recall', [(ctx) => { seenHistory.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('resumed') }])
     assert.ok(seenHistory[0]!.includes(MARK))
 
-    // 3. 双 Profile 重启保持、HTTP PATCH 切换 Profile 与模型覆盖清空
     const r1 = second.kernel.conversations.listConversations().find((c) => c.title === 'research member')!
     assert.equal((await second.call('PATCH', `/api/conversations/${r1.id}`, { profileId: 'coder' })).status, 200)
     const seenSwitched: string[] = []
-    second.faux.setResponses([(ctx) => { seenSwitched.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('c2') }])
-    await second.kernel.conversations.submitInput(r1.id, 'after patch')
-    await second.kernel.conversations.waitForIdle(r1.id)
+    await runTurn(second, r1.id, 'after patch', [(ctx) => { seenSwitched.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('c2') }])
     assert.ok(seenSwitched[0]!.includes('ALIGN-SYS-CODER') && !seenSwitched[0]!.includes('# Researcher System'))
 
     assert.equal((await second.call('PATCH', `/api/conversations/${r1.id}`, { model: 'faux/faux-1' })).status, 200)
     const cleared = await second.call<{ model?: string }>('PATCH', `/api/conversations/${r1.id}`, { model: '' })
-    assert.equal(cleared.status, 200)
-    assert.ok(typeof cleared.body.model === 'string' && cleared.body.model !== '')
-  } finally {
-    await second.close()
-  }
+    assert.ok(cleared.status === 200 && typeof cleared.body.model === 'string' && cleared.body.model !== '')
+  } finally { await second.close() }
 })
 })
 
 describe('helmx ask 真实 CLI -> HTTP -> SDK 回合契约', () => {
   let askEnv: HubHttpTestEnv
-  beforeAll(async () => {
-    askEnv = await openHubHttpEnv({ prefix: 'helmx-cli-ask-' })
-  })
-  afterAll(async () => {
-    await askEnv?.close()
-  })
-  async function ask(args: string[], stdinText?: string) {
-    let out = ''
-    let err = ''
-    const code = await runCli(['ask', ...args, '--json'], {
-      env: { HELMX_HUB_URL: askEnv.hubUrl, HELMX_TOKEN: askEnv.token, HELMX_DATA_DIR: askEnv.dataDir },
-      stdout: (text) => { out += text },
-      stderr: (text) => { err += text },
-      stdin: { isTTY: stdinText === undefined, readAll: async () => stdinText ?? '' },
-    })
-    return { code, out, err }
-  }
+  beforeAll(async () => { askEnv = await openHubHttpEnv({ prefix: 'helmx-cli-ask-' }) })
+  afterAll(async () => { await askEnv?.close() })
+  const ask = (args: string[], stdinText?: string) =>
+    runCliInProcess(['ask', ...args, '--json'], { HELMX_HUB_URL: askEnv.hubUrl, HELMX_TOKEN: askEnv.token, HELMX_DATA_DIR: askEnv.dataDir }, stdinText)
 
   test('helmx ask 真实回合：回答与持久条目同源，管道内容写入本次输入', async () => {
     askEnv.faux.setResponses([fauxAssistantMessage('real question answer result')])
-    const result = await ask(['analyze or fewer content'], 'log fragment')
-    assert.equal(result.code, 0, result.err)
-    const value = JSON.parse(result.out)
-    assert.equal(value.answer, 'real question answer result')
-    assert.equal(value.deleted, false)
-    const detail = await askEnv.kernel.conversations.getConversationDetail(value.conversationId)
-    assert.ok(detail.entries.some((entry) => entry.id === value.entryId))
-    assert.match(JSON.stringify(detail.entries), /analyze or fewer content\\n\\nlog fragment/)
+    const res = await ask(['analyze or fewer content'], 'log fragment')
+    assert.equal(res.code, 0, res.err)
+    const v = JSON.parse(res.out)
+    assert.deepEqual([v.answer, v.deleted], ['real question answer result', false])
+    const detail = await askEnv.kernel.conversations.getConversationDetail(v.conversationId)
+    assert.ok(detail.entries.some((e) => e.id === v.entryId) && /analyze or fewer content\\n\\nlog fragment/.test(JSON.stringify(detail.entries)))
   })
 
   test('helmx ask --delete-on-success 真实删除本次会话并保留其他会话', async () => {
     const beforeIds = askEnv.kernel.conversations.listConversations().map((c) => c.id)
     askEnv.faux.setResponses([fauxAssistantMessage('can clean up result')])
-    const result = await ask(['mention question', '--delete-on-success'])
-    assert.equal(result.code, 0, result.err)
-    const value = JSON.parse(result.out)
-    assert.equal(value.answer, 'can clean up result')
-    assert.equal(value.deleted, true)
-    assert.ok(!askEnv.kernel.conversations.listConversations().some((c) => c.id === value.conversationId))
+    const res = await ask(['mention question', '--delete-on-success'])
+    assert.equal(res.code, 0, res.err)
+    const v = JSON.parse(res.out)
+    assert.deepEqual([v.answer, v.deleted], ['can clean up result', true])
     assert.deepEqual(askEnv.kernel.conversations.listConversations().map((c) => c.id), beforeIds)
   })
 
   test('helmx ask 真实模型失败：非零退出并保留可排查会话', async () => {
     askEnv.faux.setResponses([fauxAssistantMessage('failed', { errorMessage: 'ask integration failure', stopReason: 'error' })])
-    const result = await ask(['mention question', '--delete-on-success'])
-    assert.notEqual(result.code, 0)
-    assert.equal(result.out, '')
-    const error = JSON.parse(result.err).error
-    assert.equal(error.code, 'turn_failed')
-    const conversationId = error.details.conversationId
-    assert.ok(Number.isSafeInteger(conversationId))
-    assert.equal(askEnv.kernel.conversations.getConversation(conversationId).status, 'error')
+    const res = await ask(['mention question', '--delete-on-success'])
+    assert.notEqual(res.code, 0)
+    assert.equal(res.out, '')
+    const err = JSON.parse(res.err).error
+    assert.equal(err.code, 'turn_failed')
+    assert.ok(Number.isSafeInteger(err.details.conversationId))
+    assert.equal(askEnv.kernel.conversations.getConversation(err.details.conversationId).status, 'error')
   })
 })

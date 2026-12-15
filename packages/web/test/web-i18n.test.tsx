@@ -1,25 +1,10 @@
-/**
- * Web i18n core invariants and the canonical locale-switching behavior test:
- * - catalog completeness: every message declares non-empty `en` and `zh-CN`
- *   copy; no cross-table key collisions (a spread merge would silently shadow);
- * - translator behavior: interpolation, unknown placeholders, missing-key echo,
- *   per-locale memoized identity;
- * - `useWebLocale` consumers (reference: SplitControls) render the active
- *   store locale and switch en -> zh-CN -> en immediately on setLocale
- *   (no remount, no storage re-read).
- */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import type { HelmxLocale } from '@helmx/protocol/browser'
 import { formatMessage, translateMessage, type MessageTable } from '../src/i18n/messages.js'
-import {
-  createWebTranslator,
-  webMessages,
-} from '../src/i18n/catalog.js'
+import { createWebTranslator, webMessages } from '../src/i18n/catalog.js'
 import { commonMessages } from '../src/i18n/resources/common.js'
 import { composerMessages } from '../src/i18n/resources/composer.js'
 import { conversationMessages } from '../src/i18n/resources/conversation.js'
@@ -31,109 +16,62 @@ import { profilesMessages } from '../src/i18n/resources/profiles.js'
 import { shellMessages } from '../src/i18n/resources/shell.js'
 import { skillsMessages } from '../src/i18n/resources/skills.js'
 import { uiMessages } from '../src/i18n/resources/ui.js'
+import { withMountedRoot } from './helpers/dom-harness.js'
 import { makeTestStore, HelmxExternalStoreContext } from './helpers/store.js'
 
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
-
-const DOMAIN_TABLES: Array<[name: string, table: MessageTable]> = [
-  ['common', commonMessages],
-  ['conversation', conversationMessages],
-  ['composer', composerMessages],
-  ['shell', shellMessages],
-  ['ui', uiMessages],
-  ['models', modelsMessages],
-  ['nodes', nodesMessages],
-  ['plugins', pluginsMessages],
-  ['profiles', profilesMessages],
-  ['skills', skillsMessages],
-  ['modals', modalsMessages],
+const DOMAIN_TABLES: Array<[string, MessageTable]> = [
+  ['common', commonMessages], ['conversation', conversationMessages], ['composer', composerMessages],
+  ['shell', shellMessages], ['ui', uiMessages], ['models', modelsMessages], ['nodes', nodesMessages],
+  ['plugins', pluginsMessages], ['profiles', profilesMessages], ['skills', skillsMessages], ['modals', modalsMessages],
 ]
 
-test('catalog completeness: non-empty en and zh-CN for every message', () => {
+test('catalog completeness, zero cross-table collisions, and translator invariants', () => {
   const entries = Object.entries(webMessages)
-  assert.ok(entries.length >= 20, 'catalog must be seeded with the common table')
+  assert.ok(entries.length >= 20)
   for (const [key, entry] of entries) {
-    assert.equal(typeof entry.en, 'string', `${key}.en must be a string`)
-    assert.equal(typeof entry['zh-CN'], 'string', `${key}.zh-CN must be a string`)
-    assert.ok(entry.en.trim() !== '', `${key}.en must not be empty`)
-    assert.ok(entry['zh-CN'].trim() !== '', `${key}.zh-CN must not be empty`)
+    assert.ok(typeof entry.en === 'string' && entry.en.trim() !== '', `${key}.en`)
+    assert.ok(typeof entry['zh-CN'] === 'string' && entry['zh-CN'].trim() !== '', `${key}.zh-CN`)
   }
-})
 
-test('catalog uniqueness: no key is declared by two domain tables', () => {
   const owners = new Map<string, string>()
   const collisions: string[] = []
   for (const [name, table] of DOMAIN_TABLES) {
     for (const key of Object.keys(table)) {
-      const previous = owners.get(key)
-      if (previous !== undefined) collisions.push(`${key} in ${previous} + ${name}`)
+      const prev = owners.get(key)
+      if (prev !== undefined) collisions.push(`${key} in ${prev} + ${name}`)
       else owners.set(key, name)
     }
   }
-  assert.deepEqual(collisions, [], 'domain tables must not collide; later spreads would silently shadow')
-  assert.equal(Object.keys(webMessages).length, owners.size, 'merged catalog keys must equal the union of domain tables')
-})
+  assert.deepEqual(collisions, [])
+  assert.equal(entries.length, owners.size)
 
-test('translator: locale resolution, memoized identity, interpolation, missing-key echo', () => {
-  const en = createWebTranslator('en')
-  const zh = createWebTranslator('zh-CN')
-  assert.equal(en('ui.split.maximizeRight'), 'Expand right panel')
-  assert.equal(zh('ui.split.maximizeRight'), '最大化右侧面板')
-  assert.equal(createWebTranslator('en'), en, 'translators are memoized per locale (stable identity)')
-
+  const en = createWebTranslator('en'), zh = createWebTranslator('zh-CN')
+  assert.ok(en('ui.split.maximizeRight') === 'Expand right panel' && zh('ui.split.maximizeRight') === '最大化右侧面板' && createWebTranslator('en') === en)
   assert.equal(formatMessage('Conversation #{id} failed: {reason}', { id: 7, reason: 'gone' }), 'Conversation #7 failed: gone')
   assert.equal(formatMessage('Keep {unknown} verbatim', { known: 'x' }), 'Keep {unknown} verbatim')
   assert.equal(formatMessage('No params'), 'No params')
-
-  const handMade: MessageTable = {}
-  assert.equal(translateMessage(handMade, 'en', 'not.a.key'), 'not.a.key', 'missing keys echo the key instead of an empty string')
+  assert.equal(translateMessage({}, 'en', 'not.a.key'), 'not.a.key')
 })
 
 test('useWebLocale consumers switch en -> zh-CN -> en immediately via setLocale', async () => {
   const { MaximizeRightStageButton } = await import('../src/ui/SplitControls.js')
-
-  // 真实 store.setLocale 驱动 prefs 领域订阅：useWebLocale 消费方原位切换（与生产同链路）。
   const store = makeTestStore({ locale: 'en' })
-  function Harness(): React.JSX.Element {
-    return React.createElement(
-      HelmxExternalStoreContext.Provider,
-      { value: store },
-      React.createElement(MaximizeRightStageButton, { maximized: false, onToggle: () => {} }),
-    )
-  }
-
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root: Root = createRoot(host)
   try {
-    await act(async () => { root.render(React.createElement(Harness)) })
-    const toggle = host.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')
-    assert.ok(toggle !== null, 'maximize button renders')
-    assert.equal(toggle.getAttribute('aria-label'), 'Expand right panel', 'renders the en catalog copy by default')
-    assert.equal(toggle.getAttribute('title'), null, 'Radix Tooltip trigger omits duplicate native title')
-    await act(async () => { toggle.focus() })
-    assert.equal(
-      document.body.querySelector('.helmx-tooltip-content')?.textContent,
-      'Expand right panel',
-    )
+    await withMountedRoot(
+      React.createElement(HelmxExternalStoreContext.Provider, { value: store }, React.createElement(MaximizeRightStageButton, { maximized: false, onToggle: () => {} })),
+      async ({ host }) => {
+        const toggle = host.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')!
+        assert.ok(toggle !== null && toggle.getAttribute('aria-label') === 'Expand right panel' && toggle.getAttribute('title') === null)
+        await act(async () => { toggle.focus() })
+        assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, 'Expand right panel')
 
-    await act(async () => { store.setLocale('zh-CN') })
-    assert.equal(store.getPrefsSlice().locale, 'zh-CN')
-    const toggleZh = host.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')
-    assert.ok(toggleZh !== null)
-    const toggleZhBtn: HTMLButtonElement = toggleZh
-    assert.equal(toggleZhBtn.getAttribute('aria-label'), '最大化右侧面板', 'locale switch re-renders consumers in place')
-    assert.equal(
-      document.body.querySelector('.helmx-tooltip-content')?.textContent,
-      '最大化右侧面板',
-    )
+        await act(async () => { store.setLocale('zh-CN') })
+        assert.ok(store.getPrefsSlice().locale === 'zh-CN' && host.querySelector('.right-stage-maximize-btn')!.getAttribute('aria-label') === '最大化右侧面板')
+        assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, '最大化右侧面板')
 
-    await act(async () => { store.setLocale('en') })
-    assert.equal(store.getPrefsSlice().locale, 'en')
-    assert.equal(host.querySelector('.right-stage-maximize-btn')!.getAttribute('aria-label'), 'Expand right panel', 'switching back to en restores English immediately')
-  } finally {
-    localStorage.removeItem('helmx:locale')
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+        await act(async () => { store.setLocale('en') })
+        assert.ok(store.getPrefsSlice().locale === 'en' && host.querySelector('.right-stage-maximize-btn')!.getAttribute('aria-label') === 'Expand right panel')
+      },
+    )
+  } finally { localStorage.removeItem('helmx:locale') }
 })

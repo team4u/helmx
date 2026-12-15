@@ -1,115 +1,54 @@
-/**
- * `builtin:swarm` 纯内存单测共享基座：
- * 统一提供 `makeMember` / `makeGroup` / `makePost` / `makeMockConvSummary` /
- * `makeFakeSwarmCtx` / `makeFakeGroupCoordinator` / `makeFakeHealingPair` / `makeMockCollabRuntime`，
- * 消除跨文件与同文件内多份内联 `fakeCtx` / `fakeCoordinator` 样板。
- */
+/** `builtin:swarm` 纯内存单测与 DOM 客户端单测共享基座。 */
+import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { HelmxError } from '@helmx/protocol'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { HelmxError, type ConversationSummary, type HelmxPluginContext, type PluginClientContext as PluginClientContextType } from '@helmx/protocol'
+import { createMemoryDoc, createProxyMock, makeConversationSummary } from '@helmx/test-kit'
 import { createCollabGroupRuntime } from '../../src/swarm/group-store.js'
 import { createWakeDispatcher } from '../../src/swarm/wake-dispatcher.js'
 import { createMemberHealing } from '../../src/swarm/member-healing.js'
 import {
-  SWARM_PLUGIN_ID,
-  SWARM_SKILL_ID,
-  resolveSwarmConfig,
-  type BoardPost,
-  type CollabGroupRecord,
-  type GroupMemberState,
+  SWARM_PLUGIN_ID, SWARM_SKILL_ID, createSwarmPlugin, resolveSwarmConfig,
+  type BoardPost, type CollabGroupRecord, type GroupMemberState,
 } from '../../src/swarm.js'
 
-export function makeMember(over: Partial<GroupMemberState> = {}): GroupMemberState {
-  return {
-    name: 'author',
-    conversationId: 11,
-    profileId: 'assistant',
-    access: 'readwrite',
-    isolation: 'worktree',
-    nodeId: 'local',
-    cwd: '/repo/wt-author',
-    worktreeId: 'local:/repo/wt-author',
-    lifecycle: 'active',
-    readCursorSeq: 0,
-    pendingWakeupSeq: 0,
-    createdAt: 1_000,
-    ...over,
-  }
-}
+export const assertThrowsCode = (fn: () => unknown, code: string, status?: number): void =>
+  assert.throws(fn, (err: unknown) => err instanceof HelmxError && err.code === code && (status === undefined || err.status === status))
 
-export function makeGroup(over: Partial<CollabGroupRecord> = {}): CollabGroupRecord {
-  return {
-    id: 'grp_test_1',
-    title: 'Auth Refactor Squad',
-    objective: 'Ship clean auth refactor with full test coverage',
-    coordinatorConversationId: 1,
-    status: 'active',
-    members: [
-      makeMember({ name: 'author', conversationId: 11 }),
-      makeMember({
-        name: 'verifier',
-        conversationId: 12,
-        access: 'readonly',
-        isolation: 'inherit',
-        cwd: '/repo',
-        worktreeId: undefined,
-      }),
-      makeMember({
-        name: 'retired',
-        conversationId: 13,
-        lifecycle: 'archived',
-        archivedAt: 2_000,
-      }),
-    ],
-    headSeq: 0,
-    coordinatorNotifiedSeq: 0,
-    coordinatorPendingSeq: 0,
-    createdAt: 1_000,
-    updatedAt: 1_000,
-    ...over,
-  }
-}
+export const makeMember = (over: Partial<GroupMemberState> = {}): GroupMemberState => ({
+  name: 'author', conversationId: 11, profileId: 'assistant', access: 'readwrite', isolation: 'worktree',
+  nodeId: 'local', cwd: '/repo/wt-author', worktreeId: 'local:/repo/wt-author',
+  lifecycle: 'active', readCursorSeq: 0, pendingWakeupSeq: 0, createdAt: 1_000, ...over,
+})
 
-export function makePost(seq: number, over: Partial<BoardPost> = {}): BoardPost {
-  return {
-    seq,
-    groupId: 'grp_test_1',
-    from: 'coordinator',
-    to: ['author'],
-    resolvedTargets: ['author'],
-    wake: true,
-    kind: 'brief',
-    refs: [],
-    body: `Task #${seq}`,
-    createdAt: 1_000 + seq,
-    ...over,
-  }
-}
+export const makeGroup = (over: Partial<CollabGroupRecord> = {}): CollabGroupRecord => ({
+  id: 'grp_test_1', title: 'Auth Refactor Squad', objective: 'Ship clean auth refactor with full test coverage',
+  coordinatorConversationId: 1, status: 'active',
+  members: [
+    makeMember({ name: 'author', conversationId: 11 }),
+    makeMember({ name: 'verifier', conversationId: 12, access: 'readonly', isolation: 'inherit', cwd: '/repo', worktreeId: undefined }),
+    makeMember({ name: 'retired', conversationId: 13, lifecycle: 'archived', archivedAt: 2_000 }),
+  ],
+  headSeq: 0, coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0, createdAt: 1_000, updatedAt: 1_000, ...over,
+})
 
-export function makeMockConvSummary(
-  id: number,
-  cwd = '/repo',
-  over: Record<string, unknown> = {},
-): Record<string, unknown> {
-  return {
-    id,
-    title: `conv-${id}`,
-    profileId: 'assistant',
-    nodeId: 'local',
-    cwd,
-    model: 'faux/faux-1',
-    thinkingLevel: 'off' as const,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
-    status: 'idle' as const,
-    tags: [],
-    createdAt: 1,
-    updatedAt: 1,
-    stateChangeSeq: 1,
-    completionSeq: 0,
-    ...over,
-  }
+export const makePost = (seq: number, over: Partial<BoardPost> = {}): BoardPost => ({
+  seq, groupId: 'grp_test_1', from: 'coordinator', to: ['author'], resolvedTargets: ['author'],
+  wake: true, kind: 'brief', refs: [], body: `Task #${seq}`, createdAt: 1_000 + seq, ...over,
+})
+
+export const makeMockConvSummary = (id: number, cwd = '/repo', over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  ...makeConversationSummary({ id, cwd, model: 'faux/faux-1', thinkingLevel: 'off', nodeId: 'local' }),
+  ...over,
+})
+
+export function writeGroupFixture(baseDir: string, group: CollabGroupRecord, posts: BoardPost[] = []): void {
+  const dir = join(baseDir, 'groups', group.id)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'meta.json'), `${JSON.stringify(group, null, 2)}\n`, 'utf8')
+  writeFileSync(join(dir, 'board.jsonl'), posts.length > 0 ? `${posts.map((p) => JSON.stringify(p)).join('\n')}\n` : '', 'utf8')
 }
 
 export interface FakeSwarmCtxOptions {
@@ -128,44 +67,27 @@ export function makeFakeSwarmCtx(opts: FakeSwarmCtxOptions = {}) {
   const convs = opts.convs ?? new Map<number, Record<string, unknown>>()
   let nextConvId = opts.nextConvIdStart ?? 300
   const locks = opts.locks
-  const docState = new Map<string, unknown>()
+  const docs = new Map<string, ReturnType<typeof createMemoryDoc<unknown>>>()
   const sessionState = new Map<number, unknown>()
   const boardViewDoc = {
     get: (cid: number) => sessionState.get(cid) ?? null,
-    set: (cid: number, val: unknown) => {
-      opts.onBoardViewSet?.(cid, val)
-      sessionState.set(cid, val)
-    },
+    set: (cid: number, val: unknown) => { opts.onBoardViewSet?.(cid, val); sessionState.set(cid, val) },
     update: () => {},
-    delete: (cid: number) => {
-      sessionState.delete(cid)
-    },
+    delete: (cid: number) => { sessionState.delete(cid) },
     listConversationIds: () => [...sessionState.keys()],
     flush: async () => {},
   }
-
   const fakeCtx = {
     pluginId: SWARM_PLUGIN_ID,
     dataDir: opts.dataDir ?? '/tmp/swarm-fake',
     consume: opts.consume ?? (() => []),
-    doc: <T>(name: string, initial: T) => ({
-      get: () => (docState.get(name) as T) ?? initial,
-      set: (val: T) => {
-        docState.set(name, val)
-      },
-      update: (fn: (cur: T) => T) => {
-        docState.set(name, fn((docState.get(name) as T) ?? initial))
-      },
-      flush: async () => {},
-    }),
-    sessionDoc: () => boardViewDoc,
-    hook: {
-      onInput: () => {},
-      onBeforeTurn: () => {},
-      onAgentSpawn: () => {},
-      onTurnSettled: () => {},
-      ...opts.hook,
+    doc: <T>(name: string, initial: T) => {
+      if (!docs.has(name)) docs.set(name, createMemoryDoc<unknown>(initial))
+      const d = docs.get(name)!
+      return { get: () => d.get() as T, set: (val: T) => d.set(val), update: (fn: (cur: T) => T) => d.set(fn(d.get() as T)), flush: () => d.flush() }
     },
+    sessionDoc: () => boardViewDoc,
+    hook: { onInput: () => {}, onBeforeTurn: () => {}, onAgentSpawn: () => {}, onTurnSettled: () => {}, ...opts.hook },
     host: {
       isClosing: false,
       redact: (txt: string) => txt,
@@ -174,34 +96,29 @@ export function makeFakeSwarmCtx(opts: FakeSwarmCtxOptions = {}) {
       getConversationOwnership: () => 'human',
       listPlugins: () => [{ id: SWARM_PLUGIN_ID, enabled: true, status: 'active' }],
       profiles: { get: async () => ({ id: 'assistant', name: 'Assistant' }) },
-      skills: {
-        list: async () => [{ id: SWARM_SKILL_ID, name: 'swarm', references: [], managedByPlugin: SWARM_PLUGIN_ID }],
-      },
+      skills: { list: async () => [{ id: SWARM_SKILL_ID, name: 'swarm', references: [], managedByPlugin: SWARM_PLUGIN_ID }] },
       nodeIpc: { isOnline: () => true },
       executionEnv: () => ({ fileInfo: async () => ({ ok: true, value: { kind: 'directory' } }) }),
       resolveSpawnTarget: async (input: Record<string, unknown>) => {
-        const parent = convs.get(input['parentConversationId'] as number) as {
-          nodeId?: string; cwd?: string } | undefined
-        const nodeId = (input['requestNodeId'] as string | undefined) ?? parent?.nodeId ?? 'local'
-        const sourceCwd = (input['requestCwd'] as string | undefined) ?? parent?.cwd ?? '/repo'
-        return { nodeId, sourceCwd, parentCwd: parent?.cwd }
+        const parent = convs.get(input['parentConversationId'] as number) as { nodeId?: string; cwd?: string } | undefined
+        return {
+          nodeId: (input['requestNodeId'] as string | undefined) ?? parent?.nodeId ?? 'local',
+          sourceCwd: (input['requestCwd'] as string | undefined) ?? parent?.cwd ?? '/repo',
+          parentCwd: parent?.cwd,
+        }
       },
       createConversation: async (init: Record<string, unknown>) => {
         const id = nextConvId++
         const created = {
-          id,
-          ...init,
-          ...(opts.defaultModel !== undefined ? { model: init['model'] ?? opts.defaultModel } : {}),
-          status: 'idle',
-          tags: (init['tags'] as string[] | undefined) ?? [],
+          id, ...init, ...(opts.defaultModel !== undefined ? { model: init['model'] ?? opts.defaultModel } : {}),
+          status: 'idle', tags: (init['tags'] as string[] | undefined) ?? [],
         }
         convs.set(id, created)
         return created
       },
       forkConversation: async (id: number, forkOpts?: Record<string, unknown>) => {
         const newId = nextConvId++
-        const src = convs.get(id) ?? {}
-        const created = { ...src, id: newId, ...(forkOpts ?? {}), tags: [] }
+        const created = { ...(convs.get(id) ?? {}), id: newId, ...(forkOpts ?? {}), tags: [] }
         convs.set(newId, created)
         return created
       },
@@ -210,16 +127,10 @@ export function makeFakeSwarmCtx(opts: FakeSwarmCtxOptions = {}) {
         convs.set(id, next)
         return next
       },
-      updateConversationGuarded: async (
-        id: number,
-        patch: Record<string, unknown>,
-        guard?: { rejectIfPendingAsk?: boolean },
-      ) => {
+      updateConversationGuarded: async (id: number, patch: Record<string, unknown>, guard?: { rejectIfPendingAsk?: boolean }) => {
         const cur = convs.get(id) ?? { id }
         if (guard?.rejectIfPendingAsk === true && cur['status'] === 'blocked') {
-          throw new HelmxError('ask_pending', `Cannot mutate conversation ${id} while an ask is pending`, 409, {
-            conversationId: id,
-          })
+          throw new HelmxError('ask_pending', `Cannot mutate conversation ${id} while an ask is pending`, 409, { conversationId: id })
         }
         const next = { ...cur, ...patch, stateChangeSeq: Number(cur['stateChangeSeq'] ?? 0) + 1 }
         convs.set(id, next)
@@ -232,15 +143,8 @@ export function makeFakeSwarmCtx(opts: FakeSwarmCtxOptions = {}) {
       markConversationOwnership: () => {},
       withFileLock: async <T>(lockPath: string, fn: () => Promise<T>): Promise<T> => {
         if (locks === undefined) return fn()
-        const prev = locks.get(lockPath) ?? Promise.resolve()
-        const run = prev.then(fn, fn)
-        locks.set(
-          lockPath,
-          run.then(
-            () => undefined,
-            () => undefined,
-          ),
-        )
+        const run = (locks.get(lockPath) ?? Promise.resolve()).then(fn, fn)
+        locks.set(lockPath, run.then(() => undefined, () => undefined))
         return run
       },
       atomicWriteFile: async (filePath: string, content: string) => {
@@ -265,24 +169,21 @@ export function makeFakeGroupCoordinator(
   opts: {
     posts?: BoardPost[]
     config?: Record<string, unknown>
+    settlingWorkers?: Iterable<string>
     reportError?: (title: string, detail?: unknown) => void
-    waitForWorkerSettled?: () => Promise<boolean>
-    addMemberWithBrief?: (
-      groupId: string,
-      member: GroupMemberState,
-      prompt: string,
-    ) => Promise<{ post: { seq: number } }>
+    waitForWorkerSettled?: (input: { conversationId?: number; memberName: string }) => Promise<boolean>
+    addMemberWithBrief?: (groupId: string, member: GroupMemberState, prompt: string) => Promise<{ post: { seq: number } }>
     appendPost?: (groupId: string, draft: Record<string, unknown>) => Promise<{ seq: number }>
+    groups?: Record<string, unknown>
   } = {},
 ) {
   const posts = opts.posts ?? []
   return {
-    isActive: () => true,
-    isShutdown: () => false,
+    isActive: () => true, isShutdown: () => false,
     getConfig: () => resolveSwarmConfig(opts.config ?? {}),
     readConversationOrUndefined: (id: number) => convs.get(id),
     readMemberRuntime: (member: GroupMemberState) => convs.get(member.conversationId),
-    settlingWorkers: new Set<string>(),
+    settlingWorkers: new Set<string>(opts.settlingWorkers ?? []),
     reportError: opts.reportError ?? (() => {}),
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
     track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
@@ -292,23 +193,12 @@ export function makeFakeGroupCoordinator(
       listGroups: () => [group],
       findActiveGroupByCoordinator: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
       findLatestGroupForConversation: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
-      getPosts: () => posts,
-      hasInflightWakeup: () => false,
-      awaitInflightWakeup: async () => {},
-      addMemberWithBrief:
-        opts.addMemberWithBrief ??
-        (async (_gid: string, member: GroupMemberState) => {
-          group.members.push(member)
-          return { post: { seq: 1 } }
-        }),
-      mutateGroup: async <T>(
-        _id: string,
-        fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T },
-      ) => fn(group, posts).result,
+      getPosts: () => posts, hasInflightWakeup: () => false, awaitInflightWakeup: async () => {},
+      addMemberWithBrief: opts.addMemberWithBrief ?? (async (_gid: string, member: GroupMemberState) => { group.members.push(member); return { post: { seq: 1 } } }),
+      mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T }) => fn(group, posts).result,
       ...(opts.appendPost ? { appendPost: opts.appendPost } : {}),
-      afterMemberArchived: async () => {},
-      syncProjections: () => {},
-      syncCoordinatorProjection: () => {},
+      afterMemberArchived: async () => {}, syncProjections: () => {}, syncCoordinatorProjection: () => {},
+      ...opts.groups,
     },
   } as never
 }
@@ -319,43 +209,25 @@ export function makeFakeHealingPair(
   group: CollabGroupRecord,
   posts: BoardPost[],
   opts: {
-    resolveMemberLive?: (member: GroupMemberState) => {
-      liveState: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing'
-    }
+    resolveMemberLive?: (member: GroupMemberState) => { liveState: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing' }
     onWakeupRecoveryFailed?: (gid: string, name: string) => Promise<void>
     updateHeadSeqOnAppend?: boolean
   } = {},
 ) {
-  const updateGroupMeta = async (_id: string, fn: (draft: CollabGroupRecord) => void) => {
-    fn(group)
-  }
-  const updateMember = async (_id: string, name: string, fn: (m: GroupMemberState) => void) => {
-    const t = group.members.find((m) => m.name === name)
-    if (t) fn(t)
-  }
+  const updateGroupMeta = async (_id: string, fn: (draft: CollabGroupRecord) => void) => { fn(group) }
+  const updateMember = async (_id: string, name: string, fn: (m: GroupMemberState) => void) => { const t = group.members.find((m) => m.name === name); if (t) fn(t) }
   const dispatcher = createWakeDispatcher({
-    ctx: fakeCtx as never,
-    getCoordinator: () => fakeCoordinator as never,
-    isAlive: () => true,
-    getGroup: (id) => (id === group.id ? group : undefined),
-    getPosts: () => posts,
-    updateGroupMeta,
-    updateMember,
-    reportLockPath: (id) => `lock-report-${id}`,
-    wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
+    ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
+    getGroup: (id) => (id === group.id ? group : undefined), getPosts: () => posts, updateGroupMeta, updateMember,
+    reportLockPath: (id) => `lock-report-${id}`, wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
     resolveMemberLive: opts.resolveMemberLive ?? (() => ({ liveState: 'idle' })),
     getBusyActiveMemberNames: () => new Set<string>(),
     ...(opts.onWakeupRecoveryFailed ? { onWakeupRecoveryFailed: opts.onWakeupRecoveryFailed } : {}),
   })
   const healing = createMemberHealing({
-    ctx: fakeCtx as never,
-    getCoordinator: () => fakeCoordinator as never,
-    isAlive: () => true,
+    ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
     store: {
-      getGroup: (id) => (id === group.id ? group : undefined),
-      getPosts: () => posts,
-      updateGroupMeta,
-      updateMember,
+      getGroup: (id) => (id === group.id ? group : undefined), getPosts: () => posts, updateGroupMeta, updateMember,
       appendPost: async (_id, draft) => {
         const p = makePost(posts.length + 1, { ...draft, groupId: group.id })
         posts.push(p)
@@ -364,8 +236,7 @@ export function makeFakeHealingPair(
       },
       releaseManagedWorker: () => {},
     },
-    logDiagnostic: () => {},
-    dispatcher,
+    logDiagnostic: () => {}, dispatcher,
   })
   return { dispatcher, healing }
 }
@@ -373,38 +244,113 @@ export function makeFakeHealingPair(
 export function makeMockCollabRuntime(
   dataDir: string,
   opts: {
-    isActive?: () => boolean
-    locks?: Map<string, Promise<unknown>>
-    host?: Record<string, unknown>
-    reportError?: (title: string, detail: unknown) => void
-    readConv?: (id: number) => unknown
-    onBoardViewSet?: (cid: number, val: unknown) => void
+    isActive?: () => boolean; locks?: Map<string, Promise<unknown>>; host?: Record<string, unknown>
+    reportError?: (title: string, detail: unknown) => void; readConv?: (id: number) => unknown; onBoardViewSet?: (cid: number, val: unknown) => void
   } = {},
 ) {
   const { rawCtx, boardViewDoc } = makeFakeSwarmCtx({
-    dataDir,
-    locks: opts.locks ?? new Map<string, Promise<unknown>>(),
-    host: opts.host,
-    onBoardViewSet: opts.onBoardViewSet,
+    dataDir, locks: opts.locks ?? new Map<string, Promise<unknown>>(), host: opts.host, onBoardViewSet: opts.onBoardViewSet,
   })
+  const reader = opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir))
   const fakeCoordinator = {
-    isActive: opts.isActive ?? (() => true),
-    isShutdown: () => false,
-    getConfig: () => resolveSwarmConfig({}),
-    writeIndex: () => {},
-    getDocs: () => ({
-      boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} },
-      boardView: boardViewDoc,
-    }),
-    settlingWorkers: new Map<string, number>(),
-    reportError: opts.reportError ?? (() => {}),
-    enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
-    track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
-    readConversationOrUndefined: opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir)),
-    readMemberRuntime: (member: GroupMemberState) => {
-      const reader = opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir))
-      return reader(member.conversationId)
-    },
+    isActive: opts.isActive ?? (() => true), isShutdown: () => false, getConfig: () => resolveSwarmConfig({}), writeIndex: () => {},
+    getDocs: () => ({ boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} }, boardState: boardViewDoc }),
+    settlingWorkers: new Map<string, number>(), reportError: opts.reportError ?? (() => {}),
+    enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
+    readConversationOrUndefined: reader, readMemberRuntime: (member: GroupMemberState) => reader(member.conversationId),
   } as never
   return { runtime: createCollabGroupRuntime(rawCtx as never, () => fakeCoordinator), fakeCtx: rawCtx }
+}
+
+export function mountSwarmPluginDefinition(
+  dataDir: string,
+  opts: { convs: Map<number, ConversationSummary>; group: CollabGroupRecord; posts?: BoardPost[]; config?: Record<string, unknown>; actions?: unknown[] },
+) {
+  writeGroupFixture(dataDir, opts.group, opts.posts ?? [])
+  const provided = new Map<string, unknown>()
+  let serviceSpec: { start(): Promise<void>; stop(): Promise<void> } | undefined
+  const docs = new Map<string, unknown>()
+  const sessionDocs = new Map<string, unknown>()
+  const fakePluginCtx = {
+    dataDir, getConfig: () => opts.config ?? {}, configSchema: () => {}, action: () => {},
+    doc: (name: string, init: unknown) => ({ get: () => (docs.has(name) ? docs.get(name) : init), set: (v: unknown) => { docs.set(name, v) } }),
+    sessionDoc: (name: string, init: unknown) => ({
+      get: (cid: number) => (sessionDocs.has(`${name}:${cid}`) ? sessionDocs.get(`${name}:${cid}`) : init),
+      set: (cid: number, v: unknown) => { sessionDocs.set(`${name}:${cid}`, v) },
+    }),
+    provide: (capId: string, impl: unknown) => { provided.set(capId, impl) },
+    consume: (capId: string) => (provided.has(capId) ? [{ pluginId: SWARM_PLUGIN_ID, impl: provided.get(capId) }] : []),
+    hook: createProxyMock({}), ui: createProxyMock({}),
+    service: (spec: { start(): Promise<void>; stop(): Promise<void> }) => { serviceSpec = spec },
+    host: {
+      isClosing: false, redact: (s: string) => s,
+      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
+      atomicWriteFile: async (p: string, c: string) => writeFileSync(p, c, 'utf8'),
+      manageConversation: () => () => {}, onEvent: () => () => {},
+      listConversations: () => [...opts.convs.values()],
+      getConversation: (id: number) => { const c = opts.convs.get(id); if (!c) throw new HelmxError('not_found', `conv #${id} missing`, 404); return c },
+      updateConversation: async () => {}, skills: { ensureSkill: async () => {}, list: async () => [] },
+      listPlugins: () => [{ id: SWARM_PLUGIN_ID, enabled: true, status: 'active' }],
+      listActions: () => opts.actions ?? [],
+    },
+  } as unknown as HelmxPluginContext
+  createSwarmPlugin().definePlugin(fakePluginCtx)
+  return { fakePluginCtx, provided, service: serviceSpec! }
+}
+
+/** Lazy DOM/React compiler & provider harness for swarm client TSX tests (zero top-level DOM side effects). */
+export async function setupSwarmClientRuntime(cacheDir: string, entries: readonly string[]) {
+  const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
+  const req = createRequire(new URL('../../../plugin-client/package.json', import.meta.url))
+  const React = req('react') as typeof import('react')
+  const ReactDOMClient = req('react-dom/client') as { createRoot: (container: Element) => { render(node: import('react').ReactNode): void; unmount(): void } }
+  const HelmxUi = await import('@helmx/ui')
+  const HelmxPluginClient = await import('@helmx/plugin-client')
+  const g = globalThis as Record<string, unknown>
+  Object.assign(g, {
+    [CLIENT_SHARED_GLOBALS['react']!]: React, [CLIENT_SHARED_GLOBALS['react/jsx-runtime']!]: req('react/jsx-runtime'),
+    [CLIENT_SHARED_GLOBALS['@helmx/ui']!]: HelmxUi, [CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!]: HelmxPluginClient,
+    [CLIENT_SHARED_GLOBALS['lucide-react']!]: req('lucide-react'), IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  const clientDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../src/swarm/client')
+  const compiled = await Promise.all(entries.map((entry) => compilePluginClientModule(SWARM_PLUGIN_ID, clientDir, entry, cacheDir)))
+  const modules: Record<string, Record<string, unknown>> = {}
+  for (let i = 0; i < entries.length; i += 1) {
+    const outPath = join(cacheDir, entries[i]!.replace(/\.tsx?$/, '.mjs'))
+    writeFileSync(outPath, compiled[i]!.code, 'utf8')
+    modules[entries[i]!] = (await import(pathToFileURL(outPath).href)) as Record<string, unknown>
+  }
+  return { React, ReactDOMClient, HelmxUi, HelmxPluginClient, modules }
+}
+
+const EMPTY_SESSION_STATE = { hasValue: false as const, deleted: false as const, connected: false as const }
+const EMPTY_ASKS: never[] = []
+
+export function makeSwarmClientHostPort(opts: { convs: ConversationSummary[]; indexDoc: unknown; sessionDocs: ReadonlyMap<string, unknown>; authenticated?: boolean }) {
+  const noopSub = () => () => {}
+  const noopGet = () => undefined
+  const cachedSessionDocs = new Map([...opts.sessionDocs.entries()].map(([k, value]) => [k, { value, hasValue: true as const, deleted: false as const, connected: true as const }]))
+  return createProxyMock(
+    {
+      getAuthenticated: () => opts.authenticated ?? true, getTheme: () => 'dark',
+      getConversations: () => opts.convs, getConversationSummary: (id: number) => opts.convs.find((c) => c.id === id),
+      getConversationPendingAsks: () => EMPTY_ASKS,
+      getPluginDocValue: (k: string) => (k === `${SWARM_PLUGIN_ID}/index` ? opts.indexDoc : undefined),
+      ensurePluginDoc: async () => undefined, loadConversationDetail: async () => undefined,
+      getSessionDocState: (key: { pluginId: string; docName: string; conversationId: number }) =>
+        cachedSessionDocs.get(`${key.pluginId}/${key.docName}/${key.conversationId}`) ?? EMPTY_SESSION_STATE,
+      markdown: { view: () => null, codeBlock: () => null },
+    },
+    (prop) => (prop.startsWith('subscribe') ? noopSub : prop.startsWith('get') ? noopGet : undefined),
+  ) as never
+}
+
+export function makeSwarmClientCtx(overrides: Partial<PluginClientContextType> = {}): PluginClientContextType {
+  return createProxyMock<PluginClientContextType>({
+    pluginId: SWARM_PLUGIN_ID, callAction: async () => ({}),
+    fetchRoute: async () => new Response(null, { status: 404 }), submitInput: async () => {},
+    getPluginDoc: async () => undefined, getPluginSessionDoc: async () => undefined, theme: 'dark', locale: 'en',
+    translate: (text: string | Record<string, string>) => typeof text === 'string' ? text : (text['en'] ?? Object.values(text).find((v) => typeof v === 'string') ?? ''),
+    ...overrides,
+  })
 }

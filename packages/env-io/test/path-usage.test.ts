@@ -1,89 +1,76 @@
-/**
- * Pure path-usage scan orchestration tests (injected I/O; zero real `/proc` dependency, cross-platform).
- */
-
 import { describe, it, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
-  isLexicallyOutsideDir,
-  isOutsideBase,
-  nativeRealpathSync,
-  resolveNearestRealpathSync,
-  scanPathUsage,
-  validatePosixScanPath,
-  type PathUsageIo,
+  isLexicallyOutsideDir, isOutsideBase, nativeRealpathSync, resolveNearestRealpathSync,
+  scanPathUsage, validatePosixScanPath, type PathUsageIo,
 } from '../src/index.js'
+import { errnoError, isPosix } from './helpers/fs-fixtures.js'
 
 interface Fixture {
-  /** PID directories under procRoot. */
   pids: Record<string, { cwd?: string | Error; fds?: Record<string, string | Error> | Error; comm?: string | Error; gone?: boolean; uid?: number }>
 }
 
-function err(code: string, message = code): Error {
-  return Object.assign(new Error(message), { code })
-}
+const err = (code: string, message = code) => errnoError(code, message)
 
-/** Fixture I/O backed by `Fixture` and a realpath lookup table. */
 function makeIo(fixture: Fixture, realpaths: Record<string, string> = {}, statUid = 1000): PathUsageIo {
-  const io: PathUsageIo = {
+  const unwrap = (v: string | Error | undefined, missing = 'ENOENT'): string => {
+    if (v === undefined) throw err(missing)
+    if (v instanceof Error) throw v
+    return v
+  }
+  return {
     async readlink(p) {
-      const m = /^\/proc\/(\d+)\/cwd$/.exec(p)
-      if (m) {
-        const v = fixture.pids[m[1]!]?.cwd
-        if (v === undefined) throw err('ENOENT')
-        if (v instanceof Error) throw v
-        return v
-      }
-      const f = /^\/proc\/(\d+)\/fd\/(\d+)$/.exec(p)
-      if (f) {
-        const fds = fixture.pids[f[1]!]?.fds
+      const cwdM = /^\/proc\/(\d+)\/cwd$/.exec(p)
+      if (cwdM) return unwrap(fixture.pids[cwdM[1]!]?.cwd)
+      const fdM = /^\/proc\/(\d+)\/fd\/(\d+)$/.exec(p)
+      if (fdM) {
+        const fds = fixture.pids[fdM[1]!]?.fds
         if (fds instanceof Error) throw fds
-        const v = fds?.[f[2]!]
-        if (v === undefined) throw err('ENOENT')
-        if (v instanceof Error) throw v
-        return v
+        return unwrap(fds?.[fdM[2]!])
       }
       throw err('ENOENT')
     },
     async readdir(p) {
       if (p === '/proc') return Object.keys(fixture.pids)
       const m = /^\/proc\/(\d+)\/fd$/.exec(p)
-      if (m) {
-        const pid = fixture.pids[m[1]!]
-        if (pid === undefined) throw err('ENOENT')
-        if (pid.fds instanceof Error) throw pid.fds
-        if (pid.fds === undefined) throw err('EACCES', 'permission denied')
-        return Object.keys(pid.fds)
-      }
-      throw err('ENOENT')
+      const pid = m ? fixture.pids[m[1]!] : undefined
+      if (!pid) throw err('ENOENT')
+      if (pid.fds instanceof Error) throw pid.fds
+      if (pid.fds === undefined) throw err('EACCES', 'permission denied')
+      return Object.keys(pid.fds)
     },
     async stat(p) {
       const m = /^\/proc\/(\d+)$/.exec(p)
-      const pid = m === null ? undefined : fixture.pids[m[1]!]
-      if (pid === undefined) throw err('ENOENT')
-      // `gone: true` simulates a process that exited between initial read and stat re-check.
-      if (pid.gone === true) throw err('ENOENT')
+      const pid = m ? fixture.pids[m[1]!] : undefined
+      if (!pid || pid.gone === true) throw err('ENOENT')
       return { uid: pid.uid ?? statUid }
     },
     async readFile(p) {
       const m = /^\/proc\/(\d+)\/comm$/.exec(p)
-      if (m) {
-        const v = fixture.pids[m[1]!]?.comm
-        if (v === undefined) throw err('EACCES')
-        if (v instanceof Error) throw v
-        return v
-      }
-      throw err('ENOENT')
+      if (!m) throw err('ENOENT')
+      return unwrap(fixture.pids[m[1]!]?.comm, 'EACCES')
     },
-    async realpath(p) {
-      if (realpaths[p] !== undefined) return realpaths[p]!
-      throw err('ENOENT')
-    },
+    async realpath(p) { return unwrap(realpaths[p]) },
   }
-  return io
+}
+
+type TestScanOpts = Omit<NonNullable<Parameters<typeof scanPathUsage>[1]>, 'platform'> & { platform?: string }
+
+async function scanOk(target: string, opts: TestScanOpts) {
+  const r = await scanPathUsage(target, { platform: 'linux', ...opts })
+  assert.equal(r.ok, true, !r.ok ? `expected ok, got ${r.error.code}: ${r.error.message}` : undefined)
+  if (!r.ok) throw new Error('unreachable')
+  return r.value
+}
+
+async function scanErr(target: string, opts: TestScanOpts) {
+  const r = await scanPathUsage(target, { platform: 'linux', ...opts })
+  assert.equal(r.ok, false)
+  if (r.ok) throw new Error('unreachable')
+  return r.error
 }
 
 describe('validatePosixScanPath', () => {
@@ -107,413 +94,174 @@ describe('scanPathUsage (injected io)', () => {
         '13': { cwd: '/other', fds: { '3': 'socket:[1]', '4': 'pipe:[2]' }, comm: 'daemon\n' },
       },
     })
-    const r = await scanPathUsage('/wt', { io, platform: 'linux' })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.complete, true)
-    assert.equal(r.value.matchedTotal, 3)
-    assert.deepEqual(
-      r.value.processes.map((p) => `${p.pid}:${p.source}:${p.path}`),
-      ['10:cwd:/wt/sub', '11:fd:/wt/a.txt', '12:cwd:/wt'],
-    )
-    assert.ok(r.value.processes.some((p) => p.pid === 10 && p.name === 'worker' && p.path === '/wt/sub'))
+    const v = await scanOk('/wt', { io })
+    assert.deepEqual([v.complete, v.matchedTotal], [true, 3])
+    assert.deepEqual(v.processes.map((p) => `${p.pid}:${p.source}:${p.path}`), ['10:cwd:/wt/sub', '11:fd:/wt/a.txt', '12:cwd:/wt'])
+    assert.ok(v.processes.some((p) => p.pid === 10 && p.name === 'worker' && p.path === '/wt/sub'))
   })
 
-  it('enforces component boundaries (/a does not match /ab or /ax)', async () => {
-    const io = makeIo({
-      pids: {
-        '20': { cwd: '/ab' },
-        '21': { cwd: '/ax' },
-        '22': { cwd: '/a', fds: {} },
-        '23': { fds: { '5': '/a-deep/file' } },
-      },
-    })
-    const r = await scanPathUsage('/a', { io, platform: 'linux' })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.matchedTotal, 1)
-    assert.equal(r.value.processes[0]!.pid, 22)
+  it('enforces component boundaries, strips " (deleted)", resolves target symlink realpath, and ignores exit races', async () => {
+    const boundary = await scanOk('/a', { io: makeIo({ pids: { '20': { cwd: '/ab' }, '21': { cwd: '/ax' }, '22': { cwd: '/a', fds: {} }, '23': { fds: { '5': '/a-deep/file' } } } }) })
+    assert.deepEqual([boundary.matchedTotal, boundary.processes[0]!.pid], [1, 22])
+
+    const del = await scanOk('/wt', { io: makeIo({ pids: { '30': { cwd: '/wt/gone (deleted)', fds: {} }, '31': { cwd: '/wt (deleted)', fds: {} } } }) })
+    assert.equal(del.matchedTotal, 2)
+    assert.ok(del.processes.every((p) => p.path.includes('(deleted)')))
+
+    const link = await scanOk('/link', { io: makeIo({ pids: { '40': { cwd: '/real/inner', fds: {} } } }, { '/link': '/real' }) })
+    assert.deepEqual([link.matchedTotal, link.path], [1, '/link'])
+
+    const race = await scanOk('/wt', { io: makeIo({ pids: { '50': { cwd: err('ENOENT'), fds: {} }, '51': { cwd: err('ESRCH'), fds: err('ESRCH') } } }) })
+    assert.deepEqual([race.matchedTotal, race.complete, race.diagnostics], [0, true, []])
+
+    const noComm = await scanOk('/wt', { io: makeIo({ pids: { '80': { cwd: '/wt', fds: {}, comm: err('EACCES') } } }) })
+    assert.deepEqual([noComm.matchedTotal, noComm.processes[0]!.name, noComm.complete], [1, undefined, true])
   })
 
-  it('strips " (deleted)" suffix when matching while preserving original path in report', async () => {
-    const io = makeIo({ pids: { '30': { cwd: '/wt/gone (deleted)', fds: {} }, '31': { cwd: '/wt (deleted)', fds: {} } } })
-    const r = await scanPathUsage('/wt', { io, platform: 'linux' })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.matchedTotal, 2)
-    assert.ok(r.value.processes.every((p) => p.path.includes('(deleted)')))
-  })
+  it('classifies EACCES/EPERM vs EIO across cwd, fd, stat, and deduplicates per-PID denials', async () => {
+    const denied = await scanOk('/wt', { io: makeIo({ pids: { '60': { cwd: err('EACCES', 'denied'), uid: 0 }, '61': { cwd: '/safe', fds: {} }, '62': { cwd: '/safe', fds: undefined, uid: 1000 } } }) })
+    assert.deepEqual([denied.complete, denied.unobservable, denied.matchedTotal], [true, 2, 0])
+    assert.ok(denied.diagnostics.some((d) => d.includes('pid 60') && d.includes('uid 0') && d.includes('EACCES') && d.includes('unobservable')))
+    assert.ok(denied.diagnostics.some((d) => d.includes('pid 62') && d.includes('uid 1000') && d.includes('fd') && d.includes('unobservable')))
 
-  it('also matches via resolved realpath when target traverses a symlink', async () => {
-    const io = makeIo({ pids: { '40': { cwd: '/real/inner', fds: {} } } }, { '/link': '/real' })
-    const r = await scanPathUsage('/link', { io, platform: 'linux' })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.matchedTotal, 1)
-    assert.equal(r.value.path, '/link')
-  })
+    const eio = await scanOk('/wt', { io: makeIo({ pids: { '66': { cwd: err('EIO', 'io error') } } }) })
+    assert.deepEqual([eio.complete, eio.unobservable], [false, 0])
+    assert.ok(eio.diagnostics.some((d) => d.includes('pid 66') && d.includes('EIO') && d.includes('unknown')))
 
-  it('ignores ENOENT/ESRCH exit races and preserves complete=true', async () => {
-    const io = makeIo({
-      pids: {
-        '50': { cwd: err('ENOENT'), fds: {} },
-        '51': { cwd: err('ESRCH'), fds: err('ESRCH') },
-      },
-    })
-    const r = await scanPathUsage('/wt', { io, platform: 'linux' })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.matchedTotal, 0)
-    assert.equal(r.value.complete, true)
-    assert.deepEqual(r.value.diagnostics, [])
-  })
+    const baseStat = makeIo({ pids: { '67': { cwd: err('EACCES', 'denied') } } })
+    const sAcc = await scanOk('/wt', { io: { ...baseStat, stat: async () => { throw err('EACCES', 'stat denied') } } })
+    assert.deepEqual([sAcc.complete, sAcc.unobservable], [true, 1])
+    assert.ok(sAcc.diagnostics.some((d) => d.includes('pid 67') && d.includes('EACCES')))
+    const sEio = await scanOk('/wt', { io: { ...baseStat, stat: async () => { throw err('EIO', 'stat io') } } })
+    assert.deepEqual([sEio.complete, sEio.unobservable], [false, 0])
 
-  it('counts persistent EACCES regardless of UID as unobservable while preserving complete=true', async () => {
-    const io = makeIo({
-      pids: {
-        '60': { cwd: err('EACCES', 'denied'), uid: 0 }, // cross-uid root-owned process
-        '61': { cwd: '/safe', fds: {} },
-        '62': { cwd: '/safe', fds: undefined, uid: 1000 }, // same-uid non-dumpable process
-      },
-    })
-    const r = await scanPathUsage('/wt', { io, platform: 'linux' })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.complete, true, 'permission-class EACCES is a structural blind spot, not a scan error')
-    assert.equal(r.value.unobservable, 2)
-    assert.equal(r.value.matchedTotal, 0)
-    assert.ok(
-      r.value.diagnostics.some((d) => d.includes('pid 60') && d.includes('uid 0') && d.includes('EACCES') && d.includes('unobservable')),
-      String(r.value.diagnostics),
-    )
-    assert.ok(
-      r.value.diagnostics.some((d) => d.includes('pid 62') && d.includes('uid 1000') && d.includes('fd') && d.includes('unobservable')),
-      String(r.value.diagnostics),
-    )
-  })
+    const mixed = await scanOk('/wt', { io: makeIo({ pids: { '67': { cwd: '/wt/sub', fds: {}, comm: 'worker\n', uid: 1000 }, '68': { cwd: err('EACCES', 'denied'), uid: 0 } } }) })
+    assert.deepEqual([mixed.complete, mixed.unobservable, mixed.matchedTotal, mixed.processes[0]!.pid], [true, 1, 1, 67])
 
-  it('marks complete=false on non-permission read errors like EIO (fail-closed)', async () => {
-    const io = makeIo({ pids: { '66': { cwd: err('EIO', 'io error') } } })
-    const r = await scanPathUsage('/wt', { io, platform: 'linux' })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.complete, false, 'EIO is a scan error, not a permission blind spot')
-    assert.equal(r.value.unobservable, 0)
-    assert.ok(r.value.diagnostics.some((d) => d.includes('pid 66') && d.includes('EIO') && d.includes('unknown')), String(r.value.diagnostics))
-  })
+    const dedup = await scanOk('/wt', { io: makeIo({ pids: { '70': { cwd: err('EPERM'), fds: undefined, uid: 0 } } }) })
+    assert.deepEqual([dedup.complete, dedup.unobservable, dedup.diagnostics.filter((d) => d.includes('pid 70')).length], [true, 1, 1])
 
-  it('classifies stat errors by errno: EACCES -> unobservable, EIO -> complete=false', async () => {
-    const base = makeIo({ pids: { '67': { cwd: err('EACCES', 'denied') } } })
-    const statDenied: PathUsageIo = { ...base, stat: async () => { throw err('EACCES', 'stat denied') } }
-    const a = await scanPathUsage('/wt', { io: statDenied, platform: 'linux' })
-    assert.equal(a.ok, true)
-    if (!a.ok) return
-    assert.equal(a.value.complete, true, 'stat EACCES counts as a permission blind spot even with unknown uid')
-    assert.equal(a.value.unobservable, 1)
-    assert.ok(a.value.diagnostics.some((d) => d.includes('pid 67') && d.includes('EACCES')), String(a.value.diagnostics))
-
-    const statBroken: PathUsageIo = { ...base, stat: async () => { throw err('EIO', 'stat io') } }
-    const b = await scanPathUsage('/wt', { io: statBroken, platform: 'linux' })
-    assert.equal(b.ok, true)
-    if (!b.ok) return
-    assert.equal(b.value.complete, false, 'stat EIO fails closed')
-    assert.equal(b.value.unobservable, 0)
-  })
-
-  it('reports verified matches alongside unobservable blind spots', async () => {
-    const io = makeIo({
-      pids: {
-        '67': { cwd: '/wt/sub', fds: {}, comm: 'worker\n', uid: 1000 },
-        '68': { cwd: err('EACCES', 'denied'), uid: 0 },
-      },
-    })
-    const r = await scanPathUsage('/wt', { io, platform: 'linux' })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.complete, true)
-    assert.equal(r.value.unobservable, 1)
-    assert.equal(r.value.matchedTotal, 1)
-    assert.equal(r.value.processes[0]!.pid, 67)
-  })
-
-  it('deduplicates multiple EACCES/EPERM denials for the same PID', async () => {
-    const io = makeIo({ pids: { '70': { cwd: err('EPERM'), fds: undefined, uid: 0 } } })
-    const r = await scanPathUsage('/wt', { io, platform: 'linux' })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.complete, true, 'EPERM blind spot does not affect completeness')
-    assert.equal(r.value.unobservable, 1, 'both cwd and fd denials on same PID count once')
-    assert.equal(r.value.diagnostics.filter((d) => d.includes('pid 70')).length, 1)
-  })
-
-  it('enforces maxPids (complete=false) and maxReported truncation (preserving matchedTotal)', async () => {
-    const pids: Fixture['pids'] = {}
-    for (let i = 0; i < 5; i++) pids[String(100 + i)] = { cwd: `/wt/x${i}`, fds: { '3': `/wt/x${i}/f` } }
-    const io = makeIo({ pids })
-    const capped = await scanPathUsage('/wt', { io, platform: 'linux', maxPids: 2 })
-    assert.equal(capped.ok, true)
-    if (!capped.ok) return
-    assert.equal(capped.value.complete, false)
-    assert.ok(capped.value.diagnostics.some((d) => d.includes('scan limit')))
-    assert.equal(capped.value.matchedTotal, 2)
-
-    const reported = await scanPathUsage('/wt', { io, platform: 'linux', maxReported: 2 })
-    assert.equal(reported.ok, true)
-    if (!reported.ok) return
-    assert.equal(reported.value.complete, true)
-    assert.equal(reported.value.matchedTotal, 5, 'matchedTotal preserves full unique PID count')
-    assert.equal(reported.value.processes.length, 2)
-    assert.equal(reported.value.processesTruncated, true)
-  })
-
-  it('rejects non-linux platforms explicitly with not_supported', async () => {
-    for (const platform of ['darwin', 'win32', 'freebsd']) {
-      const r = await scanPathUsage('/wt', { io: makeIo({ pids: {} }), platform })
-      assert.equal(r.ok, false)
-      if (r.ok) continue
-      assert.equal(r.error.code, 'not_supported')
-      assert.ok(r.error.message.includes(platform))
-    }
-    // Input validation precedes the capability check: a malformed path is `invalid` everywhere, while a
-    // Windows drive path is well-formed on win32 (reported as unsupported, never as an invalid POSIX path).
-    for (const bad of ['rel/x', '/a\0b', 'C:\\wt']) {
-      const r = await scanPathUsage(bad, { io: makeIo({ pids: {} }), platform: 'win32' })
-      assert.equal(r.ok, false)
-      if (r.ok) continue
-      assert.equal(r.error.code, bad === 'C:\\wt' ? 'not_supported' : 'invalid')
-    }
-    for (const platform of ['linux', 'darwin'] as const) {
-      const r = await scanPathUsage('relative/x', { io: makeIo({ pids: {} }), platform })
-      assert.equal(r.ok, false)
-      if (!r.ok) assert.equal(r.error.code, 'invalid')
-    }
-  })
-
-  it('rejects invalid target paths with invalid', async () => {
-    for (const bad of ['rel/x', '/a\0b', '/a/../b']) {
-      const r = await scanPathUsage(bad, { io: makeIo({ pids: {} }), platform: 'linux' })
-      assert.equal(r.ok, false)
-      if (r.ok) continue
-      assert.equal(r.error.code, 'invalid')
-    }
-  })
-
-  it('returns aborted when signal is already aborted', async () => {
-    const controller = new AbortController()
-    controller.abort()
-    const r = await scanPathUsage('/wt', { io: makeIo({ pids: { '1': { cwd: '/x' } } }), platform: 'linux', signal: controller.signal })
-    assert.equal(r.ok, false)
-    if (r.ok) return
-    assert.equal(r.error.code, 'aborted')
-  })
-
-  it('fails closed when /proc cannot be listed (EACCES -> not_supported, others -> unknown)', async () => {
-    const base = makeIo({ pids: {} })
-    const denied: PathUsageIo = { ...base, readdir: async () => { throw err('EACCES', 'no') } }
-    const r1 = await scanPathUsage('/wt', { io: denied, platform: 'linux' })
-    assert.equal(r1.ok, false)
-    if (!r1.ok) assert.equal(r1.error.code, 'not_supported')
-
-    const broken: PathUsageIo = { ...base, readdir: async () => { throw err('EIO', 'io') } }
-    const r2 = await scanPathUsage('/wt', { io: broken, platform: 'linux' })
-    assert.equal(r2.ok, false)
-    if (!r2.ok) assert.equal(r2.error.code, 'unknown')
-  })
-
-  it('still reports matched process when comm is unreadable', async () => {
-    const io = makeIo({ pids: { '80': { cwd: '/wt', fds: {}, comm: err('EACCES') } } })
-    const r = await scanPathUsage('/wt', { io, platform: 'linux' })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.matchedTotal, 1)
-    assert.equal(r.value.processes[0]!.name, undefined)
-    assert.equal(r.value.complete, true, 'unreadable comm does not affect match or completeness')
-  })
-
-  it('handles per-fd errors when fd dir is readable (EACCES/EPERM -> unobservable, EIO -> complete=false)', async () => {
     for (const code of ['EACCES', 'EPERM', 'EIO']) {
-      const io = makeIo({
-        pids: {
-          '90': { cwd: '/safe', fds: { '3': '/wt/a.txt', '4': err(code), '5': '/elsewhere' } },
-        },
-      })
-      const r = await scanPathUsage('/wt', { io, platform: 'linux' })
-      assert.equal(r.ok, true, code)
-      if (!r.ok) continue
-      if (code === 'EIO') {
-        assert.equal(r.value.complete, false, 'EIO fails completeness check')
-        assert.equal(r.value.unobservable, 0, code)
-      } else {
-        assert.equal(r.value.complete, true, `${code}: permission blind spot preserves completeness`)
-        assert.equal(r.value.unobservable, 1, code)
-      }
-      assert.ok(
-        r.value.diagnostics.some((d) => d.includes('pid 90') && d.includes('fd/4') && d.includes(code)),
-        `${code}: diagnostic should include pid and fd number (got ${JSON.stringify(r.value.diagnostics)})`,
-      )
-      assert.equal(r.value.matchedTotal, 1)
-      assert.equal(r.value.processes[0]!.source, 'fd')
+      const v = await scanOk('/wt', { io: makeIo({ pids: { '90': { cwd: '/safe', fds: { '3': '/wt/a.txt', '4': err(code), '5': '/elsewhere' } } } }) })
+      assert.deepEqual([v.complete, v.unobservable, v.matchedTotal, v.processes[0]!.source], [code !== 'EIO', code === 'EIO' ? 0 : 1, 1, 'fd'])
+      assert.ok(v.diagnostics.some((d) => d.includes('pid 90') && d.includes('fd/4') && d.includes(code)))
     }
   })
 
-  it('aborts promptly mid-scan inside fd loop', async () => {
-    const controller = new AbortController()
-    const fds: Record<string, string> = {}
-    for (let i = 0; i < 8; i++) fds[String(i)] = `/wt/f${i}`
-    const io = makeIo({ pids: { '95': { cwd: '/safe', fds } } })
-    let reads = 0
-    const counting: PathUsageIo = {
-      ...io,
-      readlink: async (p) => {
-        const value = await io.readlink(p)
-        reads += 1
-        if (reads >= 2) controller.abort()
-        return value
-      },
-    }
-    const r = await scanPathUsage('/wt', { io: counting, platform: 'linux', signal: controller.signal })
-    assert.equal(r.ok, false)
-    if (r.ok) return
-    assert.equal(r.error.code, 'aborted', 'fd loop must check abort signal on each step')
-  })
+  it('re-checks stat on denied read and adopts transient EACCES retry success', async () => {
+    const a = await scanOk('/wt', { io: makeIo({ pids: { '96': { cwd: '/safe', fds: undefined, gone: true } } }) })
+    assert.deepEqual([a.complete, a.diagnostics], [true, []])
+    const b = await scanOk('/wt', { io: makeIo({ pids: { '97': { cwd: err('EACCES'), fds: {}, gone: true } } }) })
+    assert.equal(b.complete, true)
+    const c = await scanOk('/wt', { io: makeIo({ pids: { '98': { cwd: '/safe', fds: undefined } } }) })
+    assert.deepEqual([c.complete, c.unobservable], [true, 1])
+    assert.ok(c.diagnostics.some((d) => d.includes('pid 98') && d.includes('fd')))
 
-  it('re-checks stat on denied read: ignores exit race vs records persistent EACCES', async () => {
-    const exitedIo = makeIo({ pids: { '96': { cwd: '/safe', fds: undefined, gone: true } } })
-    const a = await scanPathUsage('/wt', { io: exitedIo, platform: 'linux' })
-    assert.equal(a.ok, true)
-    if (!a.ok) return
-    assert.equal(a.value.complete, true, 'exited PID is ignored as an exit race, not counted as unobservable')
-    assert.deepEqual(a.value.diagnostics, [])
-
-    const cwdGone = makeIo({ pids: { '97': { cwd: err('EACCES'), fds: {}, gone: true } } })
-    const b = await scanPathUsage('/wt', { io: cwdGone, platform: 'linux' })
-    assert.equal(b.ok, true)
-    if (!b.ok) return
-    assert.equal(b.value.complete, true)
-
-    const alive = makeIo({ pids: { '98': { cwd: '/safe', fds: undefined } } })
-    const c = await scanPathUsage('/wt', { io: alive, platform: 'linux' })
-    assert.equal(c.ok, true)
-    if (!c.ok) return
-    assert.equal(c.value.complete, true, 'live PID with persistent EACCES counts as unobservable')
-    assert.equal(c.value.unobservable, 1)
-    assert.ok(c.value.diagnostics.some((d) => d.includes('pid 98') && d.includes('fd')))
-  })
-
-  it('adopts retry success after transient EACCES without recording a blind spot', async () => {
     const base = makeIo({ pids: { '99': { cwd: '/safe', fds: { '3': '/wt/a.txt' }, comm: 'flaky\n' } } })
     let fdReads = 0
-    const flaky: PathUsageIo = {
-      ...base,
-      readdir: async (p) => {
-        if (p === '/proc/99/fd') {
-          fdReads += 1
-          if (fdReads === 1) throw err('EACCES', 'transient')
-        }
-        return base.readdir(p)
-      },
-    }
-    const r = await scanPathUsage('/wt', { io: flaky, platform: 'linux' })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.complete, true)
-    assert.equal(r.value.matchedTotal, 1)
-    assert.equal(r.value.processes[0]!.pid, 99)
+    const v = await scanOk('/wt', {
+      io: { ...base, readdir: async (p) => { if (p === '/proc/99/fd' && ++fdReads === 1) throw err('EACCES', 'transient'); return base.readdir(p) } },
+    })
+    assert.deepEqual([v.complete, v.matchedTotal, v.processes[0]!.pid], [true, 1, 99])
   })
 
-  it('handles target realpath errors: EACCES/EPERM -> permission_denied, ENOENT -> fallback to raw path, others -> unknown', async () => {
-    const base = makeIo({ pids: { '1': { cwd: '/wt', fds: {} } } })
-    const denied: PathUsageIo = { ...base, realpath: async () => { throw err('EACCES', 'no access') } }
-    const r1 = await scanPathUsage('/wt', { io: denied, platform: 'linux' })
-    assert.equal(r1.ok, false)
-    if (!r1.ok) {
-      assert.equal(r1.error.code, 'permission_denied')
-      assert.ok(r1.error.message.includes('EACCES'))
-    }
-    const eperm: PathUsageIo = { ...base, realpath: async () => { throw err('EPERM') } }
-    const r2 = await scanPathUsage('/wt', { io: eperm, platform: 'linux' })
-    assert.equal(r2.ok, false)
-    if (!r2.ok) assert.equal(r2.error.code, 'permission_denied')
-    const broken: PathUsageIo = { ...base, realpath: async () => { throw err('ELOOP', 'loop') } }
-    const r3 = await scanPathUsage('/wt', { io: broken, platform: 'linux' })
-    assert.equal(r3.ok, false)
-    if (!r3.ok) assert.equal(r3.error.code, 'unknown')
-    const r4 = await scanPathUsage('/wt', { io: base, platform: 'linux' })
-    assert.equal(r4.ok, true)
-    if (r4.ok) assert.equal(r4.value.matchedTotal, 1)
-  })
+  it('enforces maxPids, maxReported, skips /fd after cwd match, and preserves ascending PID order', async () => {
+    const small: Fixture['pids'] = {}
+    for (let i = 0; i < 5; i++) small[String(100 + i)] = { cwd: `/wt/x${i}`, fds: { '3': `/wt/x${i}/f` } }
+    const capped = await scanOk('/wt', { io: makeIo({ pids: small }), maxPids: 2 })
+    assert.deepEqual([capped.complete, capped.matchedTotal], [false, 2])
+    assert.ok(capped.diagnostics.some((d) => d.includes('scan limit')))
+    const reported = await scanOk('/wt', { io: makeIo({ pids: small }), maxReported: 2 })
+    assert.deepEqual([reported.complete, reported.matchedTotal, reported.processes.length, reported.processesTruncated], [true, 5, 2, true])
 
-  it('skips /fd scan once cwd matches and preserves ascending order across multi-batch scans', async () => {
     const fdDirsRead: string[] = []
     const pids: Fixture['pids'] = {}
     for (let i = 1; i <= 35; i += 1) {
-      pids[String(i)] =
-        i % 5 === 0
-          ? { cwd: `/wt/cwd-${i}`, fds: { '3': `/wt/fd-${i}` }, comm: `p-${i}\n` }
-          : i % 7 === 0
-            ? { cwd: '/safe', fds: { '3': `/wt/fd-${i}` }, comm: `p-${i}\n` }
-            : { cwd: '/safe', fds: {} }
+      pids[String(i)] = i % 5 === 0 ? { cwd: `/wt/cwd-${i}`, fds: { '3': `/wt/fd-${i}` }, comm: `p-${i}\n` }
+        : i % 7 === 0 ? { cwd: '/safe', fds: { '3': `/wt/fd-${i}` }, comm: `p-${i}\n` } : { cwd: '/safe', fds: {} }
     }
     const base = makeIo({ pids })
-    const trackingIo: PathUsageIo = {
-      ...base,
-      readdir: async (p) => {
-        if (p.endsWith('/fd')) fdDirsRead.push(p)
-        return base.readdir(p)
-      },
+    const v = await scanOk('/wt', {
+      io: { ...base, readdir: async (p) => { if (p.endsWith('/fd')) fdDirsRead.push(p); return base.readdir(p) } },
+      maxReported: 8, maxPids: 35,
+    })
+    assert.equal(v.complete, true)
+    for (const pid of [5, 10, 15, 20, 25, 30, 35]) assert.equal(fdDirsRead.includes(`/proc/${pid}/fd`), false)
+    assert.deepEqual(v.processes.map((p) => p.pid), [...v.processes.map((p) => p.pid)].sort((a, b) => a - b))
+    assert.deepEqual(v.processes.slice(0, 4).map((p) => `${p.pid}:${p.source}`), ['5:cwd', '7:fd', '10:cwd', '14:fd'])
+    assert.deepEqual([v.matchedTotal, v.processes.length, v.processesTruncated], [11, 8, true])
+  })
+
+  it('handles platform, invalid path, abort, /proc readdir, and target realpath failures', async () => {
+    const emptyIo = makeIo({ pids: {} })
+    for (const platform of ['darwin', 'win32', 'freebsd']) {
+      const e = await scanErr('/wt', { io: emptyIo, platform })
+      assert.equal(e.code, 'not_supported')
+      assert.ok(e.message.includes(platform))
+    }
+    for (const [target, platform, code] of [
+      ['rel/x', 'win32', 'invalid'], ['/a\0b', 'win32', 'invalid'], ['C:\\wt', 'win32', 'not_supported'],
+      ['relative/x', 'linux', 'invalid'], ['relative/x', 'darwin', 'invalid'],
+      ['rel/x', 'linux', 'invalid'], ['/a\0b', 'linux', 'invalid'], ['/a/../b', 'linux', 'invalid'],
+    ] as const) {
+      assert.equal((await scanErr(target, { io: emptyIo, platform })).code, code)
     }
 
-    const r = await scanPathUsage('/wt', { io: trackingIo, platform: 'linux', maxReported: 8, maxPids: 35 })
-    assert.equal(r.ok, true)
-    if (!r.ok) return
-    assert.equal(r.value.complete, true)
-    for (const pid of [5, 10, 15, 20, 25, 30, 35]) {
-      assert.equal(fdDirsRead.includes(`/proc/${pid}/fd`), false, `cwd match on pid ${pid} should skip /fd scan`)
-    }
-    const sorted = [...r.value.processes.map((p) => p.pid)].sort((a, b) => a - b)
-    assert.deepEqual(r.value.processes.map((p) => p.pid), sorted)
-    assert.deepEqual(
-      r.value.processes.slice(0, 4).map((p) => `${p.pid}:${p.source}`),
-      ['5:cwd', '7:fd', '10:cwd', '14:fd'],
-    )
-    assert.equal(r.value.matchedTotal, 11)
-    assert.equal(r.value.processes.length, 8)
-    assert.equal(r.value.processesTruncated, true)
+    const preAc = new AbortController()
+    preAc.abort()
+    assert.equal((await scanErr('/wt', { io: makeIo({ pids: { '1': { cwd: '/x' } } }), signal: preAc.signal })).code, 'aborted')
+
+    const midAc = new AbortController()
+    const fds: Record<string, string> = {}
+    for (let i = 0; i < 8; i++) fds[String(i)] = `/wt/f${i}`
+    const baseFd = makeIo({ pids: { '95': { cwd: '/safe', fds } } })
+    let reads = 0
+    assert.equal((await scanErr('/wt', {
+      io: { ...baseFd, readlink: async (p) => { const val = await baseFd.readlink(p); if (++reads >= 2) midAc.abort(); return val } },
+      signal: midAc.signal,
+    })).code, 'aborted')
+
+    assert.equal((await scanErr('/wt', { io: { ...emptyIo, readdir: async () => { throw err('EACCES', 'no') } } })).code, 'not_supported')
+    assert.equal((await scanErr('/wt', { io: { ...emptyIo, readdir: async () => { throw err('EIO', 'io') } } })).code, 'unknown')
+
+    const baseRp = makeIo({ pids: { '1': { cwd: '/wt', fds: {} } } })
+    const rpAcc = await scanErr('/wt', { io: { ...baseRp, realpath: async () => { throw err('EACCES', 'no access') } } })
+    assert.equal(rpAcc.code, 'permission_denied')
+    assert.ok(rpAcc.message.includes('EACCES'))
+    assert.equal((await scanErr('/wt', { io: { ...baseRp, realpath: async () => { throw err('EPERM') } } })).code, 'permission_denied')
+    assert.equal((await scanErr('/wt', { io: { ...baseRp, realpath: async () => { throw err('ELOOP', 'loop') } } })).code, 'unknown')
+    assert.equal((await scanOk('/wt', { io: baseRp })).matchedTotal, 1)
   })
 })
 
 describe('env-io realpath containment primitives', () => {
   test('isOutsideBase and isLexicallyOutsideDir enforce strict component boundaries', () => {
-    assert.equal(isOutsideBase('/a/b', '/a/b'), false)
-    assert.equal(isOutsideBase('/a/b', '/a/b/c'), false)
-    assert.equal(isOutsideBase('/a/b', '/a/bc'), true)
-    assert.equal(isOutsideBase('/a/b', '/a'), true)
-    assert.equal(isLexicallyOutsideDir('/var/app', '/private/var/app', './sub/file.ts', '/var/app/sub/file.ts'), false)
-    assert.equal(isLexicallyOutsideDir('/var/app', '/private/var/app', '../evil.ts', '/var/evil.ts'), true)
-    assert.equal(isLexicallyOutsideDir('/var/app', '/private/var/app', '/private/var/app/x.ts', '/private/var/app/x.ts'), false)
+    for (const [base, target, expected] of [['/a/b', '/a/b', false], ['/a/b', '/a/b/c', false], ['/a/b', '/a/bc', true], ['/a/b', '/a', true]] as const) {
+      assert.equal(isOutsideBase(base, target), expected)
+    }
+    for (const [rel, resolved, expected] of [
+      ['./sub/file.ts', '/var/app/sub/file.ts', false], ['../evil.ts', '/var/evil.ts', true], ['/private/var/app/x.ts', '/private/var/app/x.ts', false],
+    ] as const) {
+      assert.equal(isLexicallyOutsideDir('/var/app', '/private/var/app', rel, resolved), expected)
+    }
   })
 
   test('resolveNearestRealpathSync resolves missing descendants and detects dangling symlinks & loops', (t) => {
     const dir = useTempDir(t, 'helmx-containment-')
     const realDir = nativeRealpathSync(dir)
     const resolved = resolveNearestRealpathSync(join(dir, 'a', 'b', 'c.txt'))
-    assert.equal(resolved.kind, 'ok')
-    if (resolved.kind === 'ok') {
-      assert.equal(resolved.real, join(realDir, 'a', 'b', 'c.txt'))
-      assert.equal(resolved.existingAncestor, realDir)
-      assert.deepEqual(resolved.trailing, ['a', 'b', 'c.txt'])
-    }
+    assert.deepEqual(resolved, { kind: 'ok', real: join(realDir, 'a', 'b', 'c.txt'), existingAncestor: realDir, trailing: ['a', 'b', 'c.txt'] })
+
     mkdirSync(join(dir, 'sub'))
     writeFileSync(join(dir, 'sub', 'ok.txt'), 'hi')
     const okFile = resolveNearestRealpathSync(join(dir, 'sub', 'ok.txt'))
-    assert.equal(okFile.kind, 'ok')
-    if (okFile.kind === 'ok') assert.equal(okFile.trailing.length, 0)
-    if (process.platform !== 'win32') {
+    assert.ok(okFile.kind === 'ok' && okFile.trailing.length === 0)
+
+    if (isPosix) {
       const dangling = join(dir, 'dangling-link')
       symlinkSync(join(dir, 'does-not-exist'), dangling)
       assert.deepEqual(resolveNearestRealpathSync(dangling), { kind: 'dangling-symlink' })
-      const loopA = join(dir, 'loop-a')
-      const loopB = join(dir, 'loop-b')
+      const [loopA, loopB] = [join(dir, 'loop-a'), join(dir, 'loop-b')]
       symlinkSync(loopB, loopA)
       symlinkSync(loopA, loopB)
       assert.deepEqual(resolveNearestRealpathSync(loopA), { kind: 'symlink-loop' })

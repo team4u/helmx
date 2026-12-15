@@ -1,287 +1,108 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-const ROOT_CONVERSATION_ID = 1 as const // the initial conversation id (SDK reserves #1 for it; ordinary conversation semantics)
 import {
-  formatLocationHash,
-  isSameLocationState,
-  parseLocationHash,
-  shouldPushLocationHistory,
-  type WorkspaceLocationState,
+  formatLocationHash, isSameLocationState, parseLocationHash,
+  shouldPushLocationHistory, type WorkspaceLocationState,
 } from '../src/lib/url-hash-model.js'
 import { isSameResolvedTarget, resolveTargetString, type ResolvedTarget } from '../src/lib/types.js'
 
-const baseState = (target: ResolvedTarget): WorkspaceLocationState => ({
-  primaryTarget: target,
-  rightFrame: null,
-  activeModal: null,
+const baseState = (primaryTarget: ResolvedTarget): WorkspaceLocationState => ({
+  primaryTarget, rightFrame: null, activeModal: null,
 })
 
-// ---------------------------------------------------------------------------
-// 1. formatLocationHash serialization contract
-// ---------------------------------------------------------------------------
-
-test('formatLocationHash: the four centers base routes output #/settings/profiles, #/settings/skills, #/settings/nodes, #/settings/models', () => {
-  const centers: Array<{ kind: 'profiles' | 'skills' | 'nodes' | 'models'; expected: string }> = [
-    { kind: 'profiles', expected: '#/settings/profiles' },
-    { kind: 'skills', expected: '#/settings/skills' },
-    { kind: 'nodes', expected: '#/settings/nodes' },
-    { kind: 'models', expected: '#/settings/models' },
+test('formatLocationHash & parseLocationHash: base routes, sub-items, blank IDs, defaults, orthogonal state, and roundtrip', () => {
+  const formatCases: Array<[ResolvedTarget, string]> = [
+    [{ kind: 'profiles' }, '#/settings/profiles'],
+    [{ kind: 'skills' }, '#/settings/skills'],
+    [{ kind: 'nodes' }, '#/settings/nodes'],
+    [{ kind: 'models' }, '#/settings/models'],
+    [{ kind: 'profiles', profileId: 'superagent' }, '#/settings/profiles/superagent'],
+    [{ kind: 'profiles', profileId: 'worker:analysis' }, '#/settings/profiles/worker:analysis'],
+    [{ kind: 'skills', skillId: 'git-commit' }, '#/settings/skills/git-commit'],
+    [{ kind: 'nodes', nodeId: 'gpu-server-1' }, '#/settings/nodes/gpu-server-1'],
+    [{ kind: 'models', providerId: 'anthropic' }, '#/settings/models/anthropic'],
+    [{ kind: 'models', tab: 'defaults' }, '#/settings/models/defaults'],
+    [{ kind: 'models', providerId: 'anthropic', tab: 'defaults' }, '#/settings/models/anthropic/defaults'],
+    [{ kind: 'profiles', profileId: '' }, '#/settings/profiles'],
+    [{ kind: 'skills', skillId: '' }, '#/settings/skills'],
+    [{ kind: 'nodes', nodeId: '' }, '#/settings/nodes'],
+    [{ kind: 'models', providerId: '' }, '#/settings/models'],
   ]
+  for (const [target, expected] of formatCases) assert.equal(formatLocationHash(baseState(target)), expected)
 
-  for (const { kind, expected } of centers) {
-    assert.equal(formatLocationHash(baseState({ kind })), expected)
-  }
-})
-
-test('formatLocationHash: with a selected sub-item it outputs #/settings/<center>/<id> (colon path segments stay readable)', () => {
-  assert.equal(
-    formatLocationHash(baseState({ kind: 'profiles', profileId: 'superagent' })),
-    '#/settings/profiles/superagent',
-  )
-  assert.equal(
-    formatLocationHash(baseState({ kind: 'profiles', profileId: 'worker:analysis' })),
-    '#/settings/profiles/worker:analysis',
-  )
-  assert.equal(
-    formatLocationHash(baseState({ kind: 'skills', skillId: 'git-commit' })),
-    '#/settings/skills/git-commit',
-  )
-  assert.equal(
-    formatLocationHash(baseState({ kind: 'nodes', nodeId: 'gpu-server-1' })),
-    '#/settings/nodes/gpu-server-1',
-  )
-  assert.equal(
-    formatLocationHash(baseState({ kind: 'models', providerId: 'anthropic' })),
-    '#/settings/models/anthropic',
-  )
-  // defaults is a reserved segment: both the global defaults tab and the provider + defaults tab combination fold into the path
-  assert.equal(
-    formatLocationHash(baseState({ kind: 'models', tab: 'defaults' })),
-    '#/settings/models/defaults',
-  )
-  assert.equal(
-    formatLocationHash(baseState({ kind: 'models', providerId: 'anthropic', tab: 'defaults' })),
-    '#/settings/models/anthropic/defaults',
-  )
-})
-
-test('formatLocationHash: empty or blank ids count as no sub-item, outputting only the base route', () => {
-  assert.equal(formatLocationHash(baseState({ kind: 'profiles', profileId: '' })), '#/settings/profiles')
-  assert.equal(formatLocationHash(baseState({ kind: 'skills', skillId: '' })), '#/settings/skills')
-  assert.equal(formatLocationHash(baseState({ kind: 'nodes', nodeId: '' })), '#/settings/nodes')
-  assert.equal(formatLocationHash(baseState({ kind: 'models', providerId: '' })), '#/settings/models')
-})
-
-test('formatLocationHash: the four centers as the main screen compose orthogonally with right frame and modals', () => {
-  const state: WorkspaceLocationState = {
+  const composed = formatLocationHash({
     primaryTarget: { kind: 'profiles', profileId: 'superagent' },
     rightFrame: { kind: 'conversation', conversationId: 5 },
     activeModal: { kind: 'artifact-preview', artifactId: 'a1' },
-  }
-  const hash = formatLocationHash(state)
-  const search = new URLSearchParams(hash.slice(hash.indexOf('?') + 1))
-  assert.equal(hash.startsWith('#/settings/profiles/superagent?'), true)
+  })
+  const search = new URLSearchParams(composed.slice(composed.indexOf('?') + 1))
+  assert.ok(composed.startsWith('#/settings/profiles/superagent?'))
   assert.deepEqual(search.getAll('right'), ['c/5'])
   assert.equal(search.get('modal'), 'artifact')
-})
 
-// ---------------------------------------------------------------------------
-// 2. parseLocationHash reverse-parsing contract
-// ---------------------------------------------------------------------------
-
-test('parseLocationHash: base routes restore each center target correctly', () => {
-  assert.deepEqual(parseLocationHash('#/settings/profiles').primaryTarget, { kind: 'profiles' })
-  assert.deepEqual(parseLocationHash('#/settings/skills').primaryTarget, { kind: 'skills' })
-  assert.deepEqual(parseLocationHash('#/settings/nodes').primaryTarget, { kind: 'nodes' })
-  assert.deepEqual(parseLocationHash('#/settings/models').primaryTarget, { kind: 'models' })
-  // Legacy top-level path shapes (e.g. #/providers) are wholly invalid and fall back to the default main screen (profile center)
-  assert.deepEqual(parseLocationHash('#/providers').primaryTarget, { kind: 'profiles' })
-  assert.deepEqual(parseLocationHash('#/profiles').primaryTarget, { kind: 'profiles' })
-
-  // Tolerate trailing slashes
-  assert.deepEqual(parseLocationHash('#/settings/profiles/').primaryTarget, { kind: 'profiles' })
-  assert.deepEqual(parseLocationHash('#/settings/skills/').primaryTarget, { kind: 'skills' })
-})
-
-test('parseLocationHash: #/settings/<center>/<id> restores the target carrying the matching ID', () => {
-  assert.deepEqual(
-    parseLocationHash('#/settings/profiles/superagent').primaryTarget,
-    { kind: 'profiles', profileId: 'superagent' },
-  )
-  assert.deepEqual(
-    parseLocationHash('#/settings/skills/git-commit').primaryTarget,
-    { kind: 'skills', skillId: 'git-commit' },
-  )
-  assert.deepEqual(
-    parseLocationHash('#/settings/nodes/local').primaryTarget,
-    { kind: 'nodes', nodeId: 'local' },
-  )
-  assert.deepEqual(
-    parseLocationHash('#/settings/models/openai').primaryTarget,
-    { kind: 'models', providerId: 'openai' },
-  )
-  // Tolerate percent-encoded colon forms
-  assert.deepEqual(
-    parseLocationHash('#/settings/profiles/worker%3Aanalysis').primaryTarget,
-    { kind: 'profiles', profileId: 'worker:analysis' },
-  )
-})
-
-test('parseLocationHash: the models reserved segment defaults restores the global defaults tab and the combined shape', () => {
-  assert.deepEqual(
-    parseLocationHash('#/settings/models/defaults').primaryTarget,
-    { kind: 'models', tab: 'defaults' },
-  )
-  assert.deepEqual(
-    parseLocationHash('#/settings/models/anthropic/defaults').primaryTarget,
-    { kind: 'models', providerId: 'anthropic', tab: 'defaults' },
-  )
-})
-
-test('roundtrip: the four center targets encode and decode losslessly in both directions', () => {
-  const states: WorkspaceLocationState[] = [
-    baseState({ kind: 'profiles' }),
-    baseState({ kind: 'profiles', profileId: 'watchdog' }),
-    baseState({ kind: 'skills' }),
-    baseState({ kind: 'skills', skillId: 'git-commit' }),
-    baseState({ kind: 'nodes' }),
-    baseState({ kind: 'nodes', nodeId: 'gpu-box' }),
-    baseState({ kind: 'models' }),
-    baseState({ kind: 'models', providerId: 'deepseek' }),
-    baseState({ kind: 'models', tab: 'defaults' }),
-    baseState({ kind: 'models', providerId: 'deepseek', tab: 'defaults' }),
-    {
-      primaryTarget: { kind: 'profiles', profileId: 'coder' },
-      rightFrame: { kind: 'nodes', nodeId: 'local' },
-      activeModal: null,
-    },
-    {
-      primaryTarget: { kind: 'profiles', profileId: 'coder' },
-      rightFrame: { kind: 'workbench', tab: 'artifacts' },
-      activeModal: null,
-    },
+  const parseCases: Array<[string, ResolvedTarget]> = [
+    ['#/settings/profiles', { kind: 'profiles' }],
+    ['#/settings/skills', { kind: 'skills' }],
+    ['#/settings/nodes', { kind: 'nodes' }],
+    ['#/settings/models', { kind: 'models' }],
+    ['#/providers', { kind: 'profiles' }],
+    ['#/profiles', { kind: 'profiles' }],
+    ['#/settings/profiles/', { kind: 'profiles' }],
+    ['#/settings/skills/', { kind: 'skills' }],
+    ['#/settings/profiles/superagent', { kind: 'profiles', profileId: 'superagent' }],
+    ['#/settings/skills/git-commit', { kind: 'skills', skillId: 'git-commit' }],
+    ['#/settings/nodes/local', { kind: 'nodes', nodeId: 'local' }],
+    ['#/settings/models/openai', { kind: 'models', providerId: 'openai' }],
+    ['#/settings/profiles/worker%3Aanalysis', { kind: 'profiles', profileId: 'worker:analysis' }],
+    ['#/settings/models/defaults', { kind: 'models', tab: 'defaults' }],
+    ['#/settings/models/anthropic/defaults', { kind: 'models', providerId: 'anthropic', tab: 'defaults' }],
   ]
+  for (const [hash, expected] of parseCases) assert.deepEqual(parseLocationHash(hash).primaryTarget, expected, hash)
 
-  for (const original of states) {
-    const formatted = formatLocationHash(original)
-    const back = parseLocationHash(formatted)
-    assert.equal(
-      isSameLocationState(back, original),
-      true,
-      `roundtrip failed: ${formatted}`,
-    )
+  const roundtripStates: WorkspaceLocationState[] = [
+    baseState({ kind: 'profiles' }), baseState({ kind: 'profiles', profileId: 'watchdog' }),
+    baseState({ kind: 'skills' }), baseState({ kind: 'skills', skillId: 'git-commit' }),
+    baseState({ kind: 'nodes' }), baseState({ kind: 'nodes', nodeId: 'gpu-box' }),
+    baseState({ kind: 'models' }), baseState({ kind: 'models', providerId: 'deepseek' }),
+    baseState({ kind: 'models', tab: 'defaults' }), baseState({ kind: 'models', providerId: 'deepseek', tab: 'defaults' }),
+    { primaryTarget: { kind: 'profiles', profileId: 'coder' }, rightFrame: { kind: 'nodes', nodeId: 'local' }, activeModal: null },
+    { primaryTarget: { kind: 'profiles', profileId: 'coder' }, rightFrame: { kind: 'workbench', tab: 'artifacts' }, activeModal: null },
+  ]
+  for (const orig of roundtripStates) {
+    const hash = formatLocationHash(orig)
+    assert.equal(isSameLocationState(parseLocationHash(hash), orig), true, `roundtrip: ${hash}`)
   }
 })
 
-// ---------------------------------------------------------------------------
-// 3. Target comparison (isSameResolvedTarget) and target string parsing (resolveTargetString)
-// ---------------------------------------------------------------------------
+test('isSameResolvedTarget, resolveTargetString, and shouldPushLocationHistory', () => {
+  for (const [a, b, eq] of [
+    [{ kind: 'profiles' }, { kind: 'profiles' }, true],
+    [{ kind: 'profiles', profileId: 'coder' }, { kind: 'profiles', profileId: 'coder' }, true],
+    [{ kind: 'profiles', profileId: 'coder' }, { kind: 'profiles', profileId: 'reviewer' }, false],
+    [{ kind: 'profiles' }, { kind: 'profiles', profileId: 'coder' }, false],
+    [{ kind: 'skills' }, { kind: 'nodes' }, false],
+  ] as Array<[ResolvedTarget, ResolvedTarget, boolean]>) assert.equal(isSameResolvedTarget(a, b), eq)
 
-test('isSameResolvedTarget: precise comparison of the four center targets', () => {
-  assert.equal(isSameResolvedTarget({ kind: 'profiles' }, { kind: 'profiles' }), true)
-  assert.equal(
-    isSameResolvedTarget(
-      { kind: 'profiles', profileId: 'coder' },
-      { kind: 'profiles', profileId: 'coder' },
-    ),
-    true,
-  )
-  assert.equal(
-    isSameResolvedTarget(
-      { kind: 'profiles', profileId: 'coder' },
-      { kind: 'profiles', profileId: 'reviewer' },
-    ),
-    false,
-  )
-  assert.equal(
-    isSameResolvedTarget(
-      { kind: 'profiles' },
-      { kind: 'profiles', profileId: 'coder' },
-    ),
-    false,
-  )
-  assert.equal(
-    isSameResolvedTarget({ kind: 'skills' }, { kind: 'nodes' }),
-    false,
-  )
+  for (const [raw, expected] of [
+    ['profiles', { kind: 'profiles' }], ['profiles:', { kind: 'profiles' }], ['profiles:superagent', { kind: 'profiles', profileId: 'superagent' }],
+    ['skills', { kind: 'skills' }], ['skills:git-commit', { kind: 'skills', skillId: 'git-commit' }],
+    ['nodes', { kind: 'nodes' }], ['nodes:local', { kind: 'nodes', nodeId: 'local' }],
+    ['models', { kind: 'models' }], ['models:anthropic', { kind: 'models', providerId: 'anthropic' }],
+    ['models:defaults', { kind: 'models', tab: 'defaults' }],
+  ] as Array<[string, ResolvedTarget]>) assert.deepEqual(resolveTargetString(raw, []), expected, raw)
+
+  const conv = baseState({ kind: 'conversation', conversationId: 1 })
+  const [pList, sList, nList, mList] = (['profiles', 'skills', 'nodes', 'models'] as const).map((kind) => baseState({ kind }))
+  for (const [from, to] of [[conv, pList!], [pList!, sList!], [sList!, nList!], [nList!, mList!], [mList!, conv]] as const) {
+    assert.equal(shouldPushLocationHistory(from, to), true)
+  }
+
+  for (const [list, a, b] of [
+    [pList!, baseState({ kind: 'profiles', profileId: 'coder' }), baseState({ kind: 'profiles', profileId: 'reviewer' })],
+    [sList!, baseState({ kind: 'skills', skillId: 'git-commit' }), baseState({ kind: 'skills', skillId: 'herdr' })],
+    [nList!, baseState({ kind: 'nodes', nodeId: 'local' }), baseState({ kind: 'nodes', nodeId: 'remote' })],
+    [mList!, baseState({ kind: 'models', providerId: 'anthropic' }), baseState({ kind: 'models', providerId: 'openai' })],
+  ] as const) {
+    assert.deepEqual([shouldPushLocationHistory(list, a), shouldPushLocationHistory(a, b), shouldPushLocationHistory(a, list)], [true, false, false])
+  }
 })
-
-test('resolveTargetString: supports profiles, skills, nodes, models and their sub-ID declarative targets', () => {
-  assert.deepEqual(resolveTargetString('profiles', []), { kind: 'profiles' })
-  assert.deepEqual(resolveTargetString('profiles:', []), { kind: 'profiles' })
-  assert.deepEqual(resolveTargetString('profiles:superagent', []), { kind: 'profiles', profileId: 'superagent' })
-
-  assert.deepEqual(resolveTargetString('skills', []), { kind: 'skills' })
-  assert.deepEqual(resolveTargetString('skills:git-commit', []), { kind: 'skills', skillId: 'git-commit' })
-
-  assert.deepEqual(resolveTargetString('nodes', []), { kind: 'nodes' })
-  assert.deepEqual(resolveTargetString('nodes:local', []), { kind: 'nodes', nodeId: 'local' })
-
-  assert.deepEqual(resolveTargetString('models', []), { kind: 'models' })
-  assert.deepEqual(resolveTargetString('models:anthropic', []), { kind: 'models', providerId: 'anthropic' })
-  // models:defaults jumps straight to the global defaults tab (the legacy virtual-card semantics upgraded)
-  assert.deepEqual(resolveTargetString('models:defaults', []), { kind: 'models', tab: 'defaults' })
-})
-
-// ---------------------------------------------------------------------------
-// 4. History stack policy (shouldPushLocationHistory)
-// ---------------------------------------------------------------------------
-
-test('shouldPushLocationHistory: switching views in and out of the four centers pushes', () => {
-  const convState = baseState({ kind: 'conversation', conversationId: 1 })
-  const profilesState = baseState({ kind: 'profiles' })
-  const skillsState = baseState({ kind: 'skills' })
-  const nodesState = baseState({ kind: 'nodes' })
-  const modelsState = baseState({ kind: 'models' })
-
-  // Conversation -> profile center: push
-  assert.equal(shouldPushLocationHistory(convState, profilesState), true)
-  // Profile center -> skill center: push
-  assert.equal(shouldPushLocationHistory(profilesState, skillsState), true)
-  // Skill center -> node center: push
-  assert.equal(shouldPushLocationHistory(skillsState, nodesState), true)
-  // Node center -> model center: push
-  assert.equal(shouldPushLocationHistory(nodesState, modelsState), true)
-  // Model center -> conversation: push
-  assert.equal(shouldPushLocationHistory(modelsState, convState), true)
-})
-
-test('shouldPushLocationHistory: opening a drawer from each center list pushes; switching inside or closing the drawer replaces', () => {
-  const profilesList = baseState({ kind: 'profiles' })
-  const profileDrawerA = baseState({ kind: 'profiles', profileId: 'coder' })
-  const profileDrawerB = baseState({ kind: 'profiles', profileId: 'reviewer' })
-
-  // 1. Opening a drawer from the list: push (browser back can close the drawer)
-  assert.equal(shouldPushLocationHistory(profilesList, profileDrawerA), true)
-
-  // 2. Switching sub-items inside the drawer: replace (keeps the back stack clean from rapid picks)
-  assert.equal(shouldPushLocationHistory(profileDrawerA, profileDrawerB), false)
-
-  // 3. Closing the drawer back to the list: replace (smooth close, no back-stack pollution)
-  assert.equal(shouldPushLocationHistory(profileDrawerA, profilesList), false)
-
-  // The skill center behaves the same
-  const skillsList = baseState({ kind: 'skills' })
-  const skillA = baseState({ kind: 'skills', skillId: 'git-commit' })
-  const skillB = baseState({ kind: 'skills', skillId: 'herdr' })
-  assert.equal(shouldPushLocationHistory(skillsList, skillA), true)
-  assert.equal(shouldPushLocationHistory(skillA, skillB), false)
-  assert.equal(shouldPushLocationHistory(skillA, skillsList), false)
-
-  // The node center behaves the same
-  const nodesList = baseState({ kind: 'nodes' })
-  const nodeA = baseState({ kind: 'nodes', nodeId: 'local' })
-  const nodeB = baseState({ kind: 'nodes', nodeId: 'remote' })
-  assert.equal(shouldPushLocationHistory(nodesList, nodeA), true)
-  assert.equal(shouldPushLocationHistory(nodeA, nodeB), false)
-  assert.equal(shouldPushLocationHistory(nodeA, nodesList), false)
-
-  // The model center behaves the same
-  const modelsList = baseState({ kind: 'models' })
-  const modelA = baseState({ kind: 'models', providerId: 'anthropic' })
-  const modelB = baseState({ kind: 'models', providerId: 'openai' })
-  assert.equal(shouldPushLocationHistory(modelsList, modelA), true)
-  assert.equal(shouldPushLocationHistory(modelA, modelB), false)
-  assert.equal(shouldPushLocationHistory(modelA, modelsList), false)
-})
-

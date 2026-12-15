@@ -1,19 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { PluginConfigFieldSchema, Profile } from '@helmx/protocol'
-import {
-  buildPluginConfigPayload,
-  configFieldInitialValue,
-  parseStringArrayInput,
-  secretConfigured,
-} from '../src/modals/plugin-config-form-model.js'
-import {
-  buildProfileSavePayload,
-} from '../src/profiles/profile-center-model.js'
-
-// ---------------------------------------------------------------------------
-// Plugin config form: the secret mask must never overwrite the real key
-// ---------------------------------------------------------------------------
+import { buildPluginConfigPayload, configFieldInitialValue, parseStringArrayInput, secretConfigured } from '../src/modals/plugin-config-form-model.js'
+import { buildProfileSavePayload } from '../src/profiles/profile-center-model.js'
 
 const SECRET_SCHEMA: Record<string, PluginConfigFieldSchema> = {
   apiKey: { type: 'string', secret: true, required: true, label: 'API Key' },
@@ -22,270 +11,91 @@ const SECRET_SCHEMA: Record<string, PluginConfigFieldSchema> = {
   verbose: { type: 'boolean', default: false },
 }
 
-test('secret field initial values are always the empty string: the server mask ****** never pours into the form', () => {
-  // GET config returns '******' for a configured secret (see the kernel redactConfigValues)
-  assert.equal(configFieldInitialValue(SECRET_SCHEMA.apiKey!, '******'), '')
-  assert.equal(configFieldInitialValue(SECRET_SCHEMA.apiKey!, ''), '')
-  assert.equal(configFieldInitialValue({ type: 'string', secret: true }, '真实密钥也不会回显'), '') // real keys never echo back either (zh fixture)
-  assert.equal(configFieldInitialValue({ type: 'string', secret: true, default: 'secret-default' }, undefined), '')
-})
+test('plugin config form: secrets never echo or submit masks/blanks; non-secret, string[], enum, and number fields normalize cleanly', () => {
+  for (const [schema, raw] of [
+    [SECRET_SCHEMA.apiKey!, '******'], [SECRET_SCHEMA.apiKey!, ''],
+    [{ type: 'string', secret: true } as PluginConfigFieldSchema, '真实密钥也不会回显'],
+    [{ type: 'string', secret: true, default: 'secret-default' } as PluginConfigFieldSchema, undefined],
+  ] as const) assert.equal(configFieldInitialValue(schema, raw), '')
 
-test('non-secret field initial values echo the server value or the schema default', () => {
-  assert.equal(configFieldInitialValue(SECRET_SCHEMA.baseUrl!, 'https://override.example.com'), 'https://override.example.com')
-  assert.equal(configFieldInitialValue(SECRET_SCHEMA.baseUrl!, undefined), 'https://api.example.com')
-  assert.equal(configFieldInitialValue(SECRET_SCHEMA.retries!, 7), 7)
-  assert.equal(configFieldInitialValue(SECRET_SCHEMA.retries!, undefined), 3)
-  assert.equal(configFieldInitialValue(SECRET_SCHEMA.verbose!, true), true)
-  assert.equal(configFieldInitialValue({ type: 'boolean' }, undefined), false)
-  assert.equal(configFieldInitialValue({ type: 'number' }, undefined), 0)
-  assert.equal(configFieldInitialValue({ type: 'string' }, undefined), '')
-})
+  for (const [schema, raw, exp] of [
+    [SECRET_SCHEMA.baseUrl!, 'https://override.example.com', 'https://override.example.com'],
+    [SECRET_SCHEMA.baseUrl!, undefined, 'https://api.example.com'],
+    [SECRET_SCHEMA.retries!, 7, 7], [SECRET_SCHEMA.retries!, undefined, 3],
+    [SECRET_SCHEMA.verbose!, true, true], [{ type: 'boolean' }, undefined, false],
+    [{ type: 'number' }, undefined, 0], [{ type: 'string' }, undefined, ''],
+  ] as const) assert.equal(configFieldInitialValue(schema as PluginConfigFieldSchema, raw), exp)
 
-test('unchanged secrets are omitted from the save payload: neither six asterisks nor empty strings enter the payload', () => {
-  // The user opens the form (secret starts empty) and saves without touching any secret
-  const values = {
-    apiKey: '', // secret unchanged
-    baseUrl: 'https://override.example.com',
-    retries: 3,
-    verbose: true,
-  }
-  const payload = buildPluginConfigPayload(SECRET_SCHEMA, values)
-  assert.equal('apiKey' in payload, false, 'unchanged secrets must be omitted so the server keeps the stored key')
-  assert.deepEqual(payload, { baseUrl: 'https://override.example.com', retries: 3, verbose: true })
-})
+  const omitted = buildPluginConfigPayload(SECRET_SCHEMA, { apiKey: '', baseUrl: 'https://override.example.com', retries: 3, verbose: true })
+  assert.ok(!('apiKey' in omitted))
+  assert.deepEqual(omitted, { baseUrl: 'https://override.example.com', retries: 3, verbose: true })
+  assert.equal(buildPluginConfigPayload(SECRET_SCHEMA, { apiKey: 'sk-new-value', baseUrl: 'https://api.example.com', retries: 3, verbose: false }).apiKey, 'sk-new-value')
+  assert.equal('apiKey' in buildPluginConfigPayload(SECRET_SCHEMA, { apiKey: '   ', baseUrl: 'https://api.example.com', retries: 3, verbose: false }), false)
+  assert.equal('apiKey' in buildPluginConfigPayload(SECRET_SCHEMA, { apiKey: '******', baseUrl: 'x', retries: 1, verbose: false }), false)
 
-test('modified secrets enter the save payload with the new value; whitespace-only input counts as unchanged', () => {
-  const payload = buildPluginConfigPayload(SECRET_SCHEMA, {
-    apiKey: 'sk-new-value',
-    baseUrl: 'https://api.example.com',
-    retries: 3,
-    verbose: false,
-  })
-  assert.equal(payload.apiKey, 'sk-new-value')
+  assert.ok(secretConfigured('******') && !secretConfigured('') && !secretConfigured(undefined) && !secretConfigured(123))
 
-  const blank = buildPluginConfigPayload(SECRET_SCHEMA, {
-    apiKey: '   ',
-    baseUrl: 'https://api.example.com',
-    retries: 3,
-    verbose: false,
-  })
-  assert.equal('apiKey' in blank, false, 'whitespace-only input counts as unchanged')
-})
-
-test('the mask itself is never submitted as a new key', () => {
-  // Even if an abnormal path poured the mask into the form values, payload construction must drop it
-  const payload = buildPluginConfigPayload(SECRET_SCHEMA, {
-    apiKey: '******',
-    baseUrl: 'x',
-    retries: 1,
-    verbose: false,
-  })
-  assert.equal('apiKey' in payload, false)
-})
-
-test('secretConfigured decides the placeholder hint purely from the raw server value', () => {
-  assert.equal(secretConfigured('******'), true)
-  assert.equal(secretConfigured(''), false)
-  assert.equal(secretConfigured(undefined), false)
-  assert.equal(secretConfigured(123), false)
-})
-
-test('string[] and enum fields: initial value cloning, payload building, and enum option fallback', () => {
   const defaultTags = ['alpha', 'beta']
-  const schema: Record<string, PluginConfigFieldSchema> = {
+  const arrSchema: Record<string, PluginConfigFieldSchema> = {
     tags: { type: 'string[]', default: defaultTags },
     scopes: { type: 'string[]', enum: ['read', 'write', 'admin'], default: ['read'] },
     mode: { type: 'string', enum: ['fast', 'safe'], default: 'safe' },
   }
-
-  // 1. Initial value: echoes server array (defensively cloned), falls back to cloned default or []
   const rawServer = ['one', 'two']
-  const fromServer = configFieldInitialValue(schema.tags!, rawServer)
-  assert.deepEqual(fromServer, ['one', 'two'])
-  assert.notEqual(fromServer, rawServer, 'initial string[] value must be defensively cloned')
-
-  const fromDefault = configFieldInitialValue(schema.tags!, undefined)
-  assert.deepEqual(fromDefault, ['alpha', 'beta'])
-  assert.notEqual(fromDefault, defaultTags, 'default string[] value must be defensively cloned')
-
+  const fromServer = configFieldInitialValue(arrSchema.tags!, rawServer)
+  assert.deepEqual(fromServer, ['one', 'two']); assert.notEqual(fromServer, rawServer)
+  const fromDefault = configFieldInitialValue(arrSchema.tags!, undefined)
+  assert.deepEqual(fromDefault, ['alpha', 'beta']); assert.notEqual(fromDefault, defaultTags)
   assert.deepEqual(configFieldInitialValue({ type: 'string[]' }, undefined), [])
-
-  // 2. Parsing multiline freeform string[] drafts
   assert.deepEqual(parseStringArrayInput(' alpha \n\n beta \r\n '), ['alpha', 'beta'])
   assert.deepEqual(parseStringArrayInput('   \n  '), [])
 
-  // 3. Payload building: trims/drops blank lines on freeform string[], clones enum string[] losslessly
   const scopesDraft = ['read', 'write']
-  const payload = buildPluginConfigPayload(schema, {
-    tags: ['  x  ', '', '  ', 'y'],
-    scopes: scopesDraft,
-    mode: 'fast',
-  })
-  assert.deepEqual(payload, {
-    tags: ['x', 'y'],
-    scopes: ['read', 'write'],
-    mode: 'fast',
-  })
+  const arrPayload = buildPluginConfigPayload(arrSchema, { tags: ['  x  ', '', '  ', 'y'], scopes: scopesDraft, mode: 'fast' })
+  assert.deepEqual(arrPayload, { tags: ['x', 'y'], scopes: ['read', 'write'], mode: 'fast' })
   scopesDraft.push('admin')
-  assert.deepEqual(payload.scopes, ['read', 'write'], 'payload string[] must not alias caller array')
+  assert.deepEqual(arrPayload.scopes, ['read', 'write'])
+
+  const numPayload = buildPluginConfigPayload({ pollSeconds: { type: 'number' }, retries: { type: 'number', default: 3 } }, { pollSeconds: '', retries: '5' as never })
+  assert.ok(!('pollSeconds' in numPayload) && numPayload.retries === 5)
 })
 
-test('number fields in buildPluginConfigPayload never emit empty strings or non-finite values', () => {
-  const schema: Record<string, PluginConfigFieldSchema> = {
-    pollSeconds: { type: 'number' },
-    retries: { type: 'number', default: 3 },
-  }
-  const payload = buildPluginConfigPayload(schema, {
-    pollSeconds: '',
-    retries: '5' as never,
-  })
-  assert.equal('pollSeconds' in payload, false)
-  assert.equal(payload.retries, 5)
+const baseProfile = (overrides: Partial<Profile> = {}): Profile => ({
+  id: 'coder', name: '代码工人', model: 'zhipu/glm-4.6', nodeId: 'gpu-node', cwd: '/srv/work', tags: ['worker'], system: '# SYSTEM\n基础提示词', ...overrides,
 })
+const payloadFromProfile = (p: Profile, overrides: Partial<Parameters<typeof buildProfileSavePayload>[0]> = {}) =>
+  buildProfileSavePayload({ id: p.id, name: p.name, model: p.model, thinkingLevel: p.thinkingLevel, nodeId: p.nodeId, cwd: p.cwd, restrictToCwd: p.restrictToCwd, system: p.system, skills: p.skills, source: p, isNew: false, ...overrides })
 
-// ---------------------------------------------------------------------------
-// ProfileDetailDrawer：PUT 整体替换语义的完整基础配置 + system 按需提交
-//（真实链路：profile-routes.ts PUT /profiles/:id → profiles.save → 整体重写 profile.json；
-//  省 system 表示不动 SYSTEM.md；MEMORY.md 由 builtin:memory 自治，见 profile-binding 组合测试）
-// ---------------------------------------------------------------------------
+test('buildProfileSavePayload: full PUT replacement, system opt-in, no memory/UI leaks, and blank clearing semantics', () => {
+  const renamed = payloadFromProfile(baseProfile(), { name: '重构工人' })
+  assert.ok(renamed.name === '重构工人' && renamed.model === 'zhipu/glm-4.6' && renamed.nodeId === 'gpu-node' && renamed.cwd === '/srv/work' && !('system' in renamed))
+  assert.deepEqual(renamed.tags, ['worker'])
 
-function baseProfile(overrides: Partial<Profile> = {}): Profile {
-  return {
-    id: 'coder',
-    name: '代码工人',
-    model: 'zhipu/glm-4.6',
-    nodeId: 'gpu-node',
-    cwd: '/srv/work',
-    tags: ['worker'],
-    system: '# SYSTEM\n基础提示词',
-    ...overrides,
-  }
-}
+  assert.deepEqual(payloadFromProfile(baseProfile()), { id: 'coder', name: '代码工人', model: 'zhipu/glm-4.6', nodeId: 'gpu-node', cwd: '/srv/work', tags: ['worker'] })
 
-function payloadFromProfile(
-  profile: Profile,
-  overrides: Partial<Parameters<typeof buildProfileSavePayload>[0]> = {},
-) {
-  return buildProfileSavePayload({
-    id: profile.id,
-    name: profile.name,
-    model: profile.model,
-    thinkingLevel: profile.thinkingLevel,
-    nodeId: profile.nodeId,
-    cwd: profile.cwd,
-    restrictToCwd: profile.restrictToCwd,
-    system: profile.system,
-    skills: profile.skills,
-    source: profile,
-    isNew: false,
-    ...overrides,
-  })
-}
+  const bare = payloadFromProfile({ id: 'bare', tags: undefined })
+  assert.deepEqual(bare, { id: 'bare', tags: [] })
+  for (const k of ['nodeId', 'cwd', 'system', 'memory']) assert.equal(k in bare, false)
 
-test('仅改展示名：载荷仍携带完整基础配置，不丢节点/目录；system 省略', () => {
-  const payload = payloadFromProfile(baseProfile(), { name: '重构工人' })
-  assert.equal(payload.name, '重构工人')
-  assert.equal(payload.model, 'zhipu/glm-4.6', 'PUT 整体替换：未改的 model 必须随载荷保留')
-  assert.equal(payload.nodeId, 'gpu-node', '只改名不丢执行节点')
-  assert.equal(payload.cwd, '/srv/work', '只改名不丢工作目录')
-  assert.deepEqual(payload.tags, ['worker'])
-  assert.equal('system' in payload, false, '未编辑 system 时必须省略')
-})
-
-test('未做任何修改：载荷为完整规范化基础配置', () => {
-  const payload = payloadFromProfile(baseProfile())
-  assert.deepEqual(payload, {
-    id: 'coder',
-    name: '代码工人',
-    model: 'zhipu/glm-4.6',
-    nodeId: 'gpu-node',
-    cwd: '/srv/work',
-    tags: ['worker'],
-  })
-})
-
-test('基线无可选字段：载荷仍提交骨架（tags 空数组），不携带 undefined 键', () => {
-  const payload = payloadFromProfile({ id: 'bare', tags: undefined })
-  assert.deepEqual(payload, { id: 'bare', tags: [] })
-  assert.equal('nodeId' in payload, false)
-  assert.equal('cwd' in payload, false)
-  assert.equal('system' in payload, false)
-  assert.equal('memory' in payload, false)
-})
-
-test('载荷永不携带 memory 且不泄漏 UI 扩展字段', () => {
   const enriched = baseProfile({ description: 'ui desc', defaultModel: 'zhipu/glm-4.6', isSystem: false })
-  const payload = payloadFromProfile(enriched)
-  assert.equal('memory' in payload, false)
-  assert.equal('description' in payload, false)
-  assert.equal('defaultModel' in payload, false)
-  assert.equal('isSystem' in payload, false)
-  const payload2 = payloadFromProfile(enriched, { system: '# SYSTEM\n新提示词', includeSystem: true })
-  assert.equal(payload2.system, '# SYSTEM\n新提示词')
-  assert.equal('memory' in payload2, false)
-})
+  const pEnriched = payloadFromProfile(enriched)
+  for (const k of ['memory', 'description', 'defaultModel', 'isSystem', 'system']) assert.equal(k in pEnriched, false)
+  const pWithSys = payloadFromProfile(enriched, { system: '# SYSTEM\n新提示词', includeSystem: true })
+  assert.ok(pWithSys.system === '# SYSTEM\n新提示词' && !('memory' in pWithSys))
 
-test('新建 Profile：提交完整基础配置 + 当前 system 全文', () => {
-  const payload = payloadFromProfile(
-    { ...baseProfile(), id: 'reviewer', system: '# 新提示词' },
-    { isNew: true, source: null },
-  )
-  assert.equal(payload.id, 'reviewer')
-  assert.equal(payload.name, '代码工人')
-  assert.equal(payload.model, 'zhipu/glm-4.6')
-  assert.equal(payload.nodeId, 'gpu-node')
-  assert.equal(payload.cwd, '/srv/work')
-  assert.equal('tags' in payload, false)
-  assert.equal(payload.system, '# 新提示词')
-  assert.equal('memory' in payload, false)
-})
+  const created = payloadFromProfile({ ...baseProfile(), id: 'reviewer', system: '# 新提示词' }, { isNew: true, source: null })
+  assert.ok(created.id === 'reviewer' && created.name === '代码工人' && created.model === 'zhipu/glm-4.6' && created.nodeId === 'gpu-node' && created.cwd === '/srv/work' && !('tags' in created) && created.system === '# 新提示词' && !('memory' in created))
 
-// ---------------------------------------------------------------------------
-// Profile 顶层 nodeId / cwd（普通会话执行默认节点与工作目录）
-// ---------------------------------------------------------------------------
+  const moved = payloadFromProfile(baseProfile(), { nodeId: 'gpu-node-2', cwd: '/srv/work2' })
+  assert.ok(moved.nodeId === 'gpu-node-2' && moved.cwd === '/srv/work2' && moved.model === 'zhipu/glm-4.6')
+  const clearedNode = payloadFromProfile(baseProfile(), { nodeId: '  ', cwd: '' })
+  assert.ok(!('nodeId' in clearedNode) && !('cwd' in clearedNode) && clearedNode.name === '代码工人')
 
-test('顶层 nodeId / cwd 修改进入载荷；清空归一为省略（删除覆盖，回退 local）', () => {
-  const base = baseProfile()
-  const payload = payloadFromProfile(base, { nodeId: 'gpu-node-2', cwd: '/srv/work2' })
-  assert.equal(payload.nodeId, 'gpu-node-2')
-  assert.equal(payload.cwd, '/srv/work2')
-  assert.equal(payload.model, 'zhipu/glm-4.6')
+  assert.deepEqual(payloadFromProfile(baseProfile(), { tags: ['worker', 'coder'] }).tags, ['worker', 'coder'])
+  const clearedTags = payloadFromProfile(baseProfile(), { tags: [] })
+  assert.deepEqual(clearedTags.tags, [])
+  assert.equal(clearedTags.name, '代码工人')
 
-  // 清空（空白归一为省略）：整体替换语义下删除覆盖，节点回退本机 local。
-  const blankPayload = payloadFromProfile(base, { nodeId: '  ', cwd: '' })
-  assert.equal('nodeId' in blankPayload, false, '清空 nodeId 即从 profile.json 删除该键')
-  assert.equal('cwd' in blankPayload, false, '清空 cwd 即从 profile.json 删除该键')
-  assert.equal(blankPayload.name, '代码工人', '清空节点不影响其他字段')
-})
-
-// ---------------------------------------------------------------------------
-// tags：普通标签编辑，不涉及生命周期语义
-// ---------------------------------------------------------------------------
-
-test('tags 修改随完整载荷提交；清空时提交空数组（整体替换语义可清空）', () => {
-  const base = baseProfile()
-  const payload = payloadFromProfile(base, { tags: ['worker', 'coder'] })
-  assert.deepEqual(payload.tags, ['worker', 'coder'])
-
-  const clearedPayload = payloadFromProfile(base, { tags: [] })
-  assert.deepEqual(clearedPayload.tags, [], 'PUT 整体替换：空数组即从磁盘清空 tags')
-  assert.equal(clearedPayload.name, '代码工人')
-})
-
-test('model 清空与修改：trim 后空串归一为省略（删除覆盖，回退默认模型）', () => {
-  const base = baseProfile({ model: 'zhipu/glm-4.6' })
-  const cleared = payloadFromProfile(base, { model: '  ' })
-  assert.equal('model' in cleared, false)
-
-  const changed = payloadFromProfile(base, { model: 'zhipu/glm-5' })
-  assert.equal(changed.model, 'zhipu/glm-5')
-})
-
-test('载荷永不携带未编辑的 system 大文本快照（防 Object.assign 泄漏）', () => {
-  const base = baseProfile()
-  const payload = payloadFromProfile(base)
-  assert.equal('system' in payload, false)
-  // 编辑其他字段也不会把大文本带出。
-  const editedPayload = payloadFromProfile(base, { name: '重构工人' })
-  assert.equal('system' in editedPayload, false)
+  assert.equal('model' in payloadFromProfile(baseProfile(), { model: '  ' }), false)
+  assert.equal(payloadFromProfile(baseProfile(), { model: 'zhipu/glm-5' }).model, 'zhipu/glm-5')
 })

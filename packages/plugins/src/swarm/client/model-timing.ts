@@ -6,7 +6,7 @@ import {
   DEFAULT_HELMX_LOCALE, formatCompactTimestamp, formatDurationMs, formatOffsetMs, formatStopwatchMs,
   resolveConversationTiming, type ConversationTimingSnapshot, type HelmxLocale,
 } from '@helmx/ui'
-import type { BoardMemberView, BoardViewDoc, CollabGroupStatus } from './board-model.ts'
+import type { BoardMemberView, BoardStateDoc, CollabGroupStatus } from './board-model.ts'
 import * as C from './copy.ts'
 
 export interface MemberTimingFields { runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; pendingAskCount?: number; turnCount?: number }
@@ -18,15 +18,16 @@ export interface PostTimeDisplay { label: string; fullTimestamp: string }
 
 export function extractMemberTimingFields(member: BoardMemberView, summary: ConversationSummary | undefined, groupStatus: CollabGroupStatus): MemberTimingFields {
   const isSettled = groupStatus === 'closed' || member.lifecycle === 'archived'
-  const runDurationMs = member.runDurationMs ?? summary?.runDurationMs
   if (isSettled) {
+    const runDurationMs = member.runDurationMs ?? summary?.runDurationMs
     const turnCount = member.turnCount ?? (summary && summary.completionSeq > 0 ? summary.completionSeq : undefined)
     return { ...(runDurationMs !== undefined ? { runDurationMs } : {}), ...(turnCount !== undefined ? { turnCount } : {}) }
   }
-  const runStartedAt = member.runStartedAt ?? summary?.runStartedAt
-  const pendingAskSince = member.pendingAskSince ?? summary?.pendingAskSince
+  const runDurationMs = summary?.runDurationMs ?? member.runDurationMs
+  const runStartedAt = summary?.runStartedAt ?? member.runStartedAt
+  const pendingAskSince = summary?.pendingAskSince ?? member.pendingAskSince
   const pendingAskCount = summary && summary.pendingAskCount > 0 ? summary.pendingAskCount : undefined
-  const turnCount = member.turnCount ?? summary?.completionSeq
+  const turnCount = summary?.completionSeq ?? member.turnCount
   return {
     ...(runDurationMs !== undefined ? { runDurationMs } : {}),
     ...(runStartedAt !== undefined ? { runStartedAt } : {}),
@@ -67,7 +68,7 @@ function buildMemberTooltip(timing: ConversationTimingSnapshot, input: Pick<Memb
   return lines.join('\n')
 }
 
-export function resolveGroupTimingView(view: BoardViewDoc, conversations: ReadonlyArray<ConversationSummary>, nowMs: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): GroupTimingView | undefined {
+export function resolveGroupTimingView(view: Pick<BoardStateDoc, 'group' | 'members'>, conversations: ReadonlyArray<ConversationSummary>, nowMs: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): GroupTimingView | undefined {
   const { group } = view
   if (!Number.isFinite(group.createdAt) || group.createdAt <= 0) return undefined
   let label = '', closedTs: number | undefined
