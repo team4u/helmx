@@ -1,8 +1,7 @@
 /**
  * Full-screen Terminal Workspace (`screen:builtin:terminal/workspace`):
- * - Unified 46px `<Screen>` topbar (ZERO `.term-viewport-bar`), sidebar grouped by compute node,
- *   right-side `<DetailDrawer>`s for creation / presets / shortcuts, `<ConfirmDialog>` for close/prune,
- *   and `<ModalDialog>` for rename.
+ * Unified 46px `<Screen>` topbar, grouped sidebar, right-side `<DetailDrawer>`s,
+ * `<ConfirmDialog>` for close/prune, and `<ModalDialog>` for rename.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './xterm.css'
@@ -10,130 +9,45 @@ import './terminal.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
-  Badge,
-  Button,
-  ConfirmDialog,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuPortal,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  EmptyState,
-  HelmxIcon,
-  IconButton,
-  Input,
-  LoadingState,
-  ModalDialog,
-  PointDropdownMenu,
-  Popover,
-  PopoverContent,
-  PopoverPortal,
-  PopoverTrigger,
-  Screen,
-  ScreenToolbar,
-  SearchBox,
-  Select,
-  Stack,
-  StatusLight,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  TabStrip,
-  Tooltip,
-  WORKING_SET_ROW_TRIGGER_SELECTOR,
-  WorkingSetActionBar,
-  WorkingSetControlRow,
-  WorkingSetGroupTrigger,
-  WorkingSetList,
-  WorkingSetRow,
-  WorkingSetSection,
-  createNavigableItemHandlers,
-  formatShortcutDisplay,
-  isImeComposingEvent,
-  useContextMenuTrigger,
-  usePersistedState,
-  useScreenSidebarHosted,
-  useScreenTabHost,
-  type HelmxIconName,
-  type TabStripItem,
+  Badge, Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
+  DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, LoadingState, PointDropdownMenu, Popover,
+  PopoverContent, PopoverPortal, PopoverTrigger, Screen, ScreenToolbar, SearchBox, Select, Stack, StatusLight,
+  TabCount, Tabs, TabsList, TabsTrigger, TabStrip, Tooltip, WORKING_SET_ROW_TRIGGER_SELECTOR,
+  WorkingSetActionBar, WorkingSetControlRow, WorkingSetGroupTrigger, WorkingSetList, WorkingSetRow,
+  WorkingSetSection, createNavigableItemHandlers, formatShortcutDisplay, isImeComposingEvent,
+  usePersistedState, useScreenSidebarHosted, useScreenTabHost, type HelmxIconName, type TabStripItem,
 } from '@helmx/ui'
 import {
-  useHostNodes,
-  usePluginCommand,
-  usePluginContext,
-  usePluginLocale,
-  usePluginTranslator,
-  usePlugins,
-  useScreenDrawer,
-  useScreenParams,
+  useHostNodes, usePluginCommand, usePluginContext, usePluginLocale, usePluginTranslator,
+  usePlugins, useScreenDrawer, useScreenParams,
 } from '@helmx/plugin-client'
 import {
-  TERMINAL_COPY,
-  TERMINAL_DEFAULT_FONT_SIZE,
-  buildChangesSplitTarget,
-  buildTerminalScreenTarget,
-  formatErrorMessage,
-  formatRelativeActivityTime,
-  isPluginActive,
-  parsePersistedCollapsedNodes,
-  resolvePresetIcon,
-  resolveTerminalRecencyTimestamp,
-  resolveTerminalStatusPresentation,
-  type TerminalCreateResult,
-  type TerminalListItem,
-  type TerminalOverviewStatusFilter,
-  type TerminalPreset,
-  type TerminalRuntimeDetail,
+  TERMINAL_COPY, buildChangesSplitTarget, buildTerminalScreenTarget, isPluginActive, parsePersistedCollapsedNodes,
+  resolvePresetIcon, resolveTerminalStatusPresentation, type TerminalListItem,
+  type TerminalOverviewStatusFilter, type TerminalPreset,
 } from './types.ts'
 import {
-  buildTerminalNodeOptions,
-  buildTerminalProjectOptions,
-  collectTerminalProjectKeys,
-  computeTerminalStatusCounts,
-  groupTerminalItems,
-  isTerminalEmphasized,
-  isTerminalNeedsAttention,
-  matchesTerminalSearch,
-  parsePersistedTerminalGroupBy,
-  resolveCollapsedTerminalGroupTone,
-  resolveTerminalContextSummary,
-  resolveTerminalProjectKey,
-  resolveTerminalProjectLabel,
-  type TerminalCreateSeed,
-  type TerminalGroupBy,
+  buildTerminalNodeOptions, buildTerminalProjectOptions, collectTerminalProjectKeys, computeTerminalStatusCounts,
+  groupTerminalItems, isTerminalEmphasized, matchesTerminalSearch, parsePersistedTerminalGroupBy,
+  resolveCollapsedTerminalGroupTone, resolveTerminalItemDisplay, resolveTerminalProjectKey,
+  type TerminalCreateSeed, type TerminalGroupBy,
 } from './list-model.ts'
 import {
-  buildNodeDisplayNames,
-  hydrateTerminalRuntimeList,
-  updateTerminalRuntimeDetail,
-  useTerminalList,
-  useTerminalLiveDocs,
-  useTerminalPreferences,
-  useTerminalRuntimeDetails,
+  DEFAULT_VIEWPORT_UI_STATE, buildNodeDisplayNames, hydrateTerminalRuntimeList, updateTerminalRuntimeDetail,
+  useNowTick, useTerminalActions, useTerminalItemMenus, useTerminalList, useTerminalLiveDocs,
+  useTerminalPreferences, useTerminalRuntimeDetails, useTerminalViewportPrefs,
 } from './live-docs.ts'
-import {
-  TERMINAL_INPUT_COPY,
-  parseDesktopShortcutPinned,
-  parsePersistedProcessOverride,
-} from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
-import {
-  TerminalMoreMenu,
-  TerminalViewport,
-  type TerminalViewportController,
-  type TerminalViewportUiState,
-} from './TerminalViewport.tsx'
+import { TerminalMoreMenu, TerminalViewport, type TerminalViewportController, type TerminalViewportUiState } from './TerminalViewport.tsx'
 import { TerminalOverviewStage } from './TerminalOverviewStage.tsx'
 import { TerminalTitlePopover } from './TerminalTitlePopover.tsx'
 import { CreateTerminalDrawer, PresetManagerDrawer } from './TerminalDrawers.tsx'
+import { TerminalShortcutsDrawer, type TerminalShortcutCreateSeed } from './ShortcutDrawers.tsx'
 import {
-  DesktopShortcutPopover,
-  TerminalShortcutsDrawer,
-  type TerminalShortcutCreateSeed,
-} from './ShortcutDrawers.tsx'
+  TerminalActionMenu, TerminalActionMenuItems, TerminalCloseConfirmDialog, TerminalRenameModal,
+  TerminalStatusLight, TerminalViewportToolbarControls,
+} from './terminal-actions.tsx'
 
 export interface TerminalWorkspaceScreenProps extends Partial<ScreenProps> {
   inlineDrawer?: boolean
@@ -141,315 +55,121 @@ export interface TerminalWorkspaceScreenProps extends Partial<ScreenProps> {
   xtermCtors?: XtermAddonConstructors
 }
 
-const DEFAULT_VIEWPORT_UI_STATE: TerminalViewportUiState = {
-  desktopSendBoxOpen: false,
-  searchOpen: false,
-  fontSize: TERMINAL_DEFAULT_FONT_SIZE,
-  defaultFontSize: TERMINAL_DEFAULT_FONT_SIZE,
-  keybarVisibility: 'auto',
-  keybarChecked: false,
-  themeMode: 'follow',
-}
-
 interface SidebarListProps {
-  items: readonly TerminalListItem[]
-  presets: readonly TerminalPreset[]
-  activeId: string
-  isOverviewMode: boolean
-  createDrawerOpen: boolean
-  groupBy: TerminalGroupBy
-  onGroupByChange: (next: TerminalGroupBy) => void
-  searchQuery: string
-  onSearchChange: (q: string) => void
-  nodeNames: ReadonlyMap<string, string>
-  nodeOnlineMap: ReadonlyMap<string, boolean>
-  collapsedGroups: Readonly<Record<string, boolean>>
-  onToggleGroup: (groupKey: string) => void
-  onOpenOverview: () => void
-  onSelectTerminal: (id: string) => void
-  onOpenSplitTerminal: (id: string) => void
-  onRequestRestart: (item: TerminalListItem) => void
-  onRequestNewFromTerminal: (item: TerminalListItem) => void
-  onRequestRename: (item: TerminalListItem) => void
-  onRequestClose: (item: TerminalListItem) => void
-  onOpenCreate: (seed?: TerminalCreateSeed) => void
+  items: readonly TerminalListItem[]; presets: readonly TerminalPreset[]; activeId: string; isOverviewMode: boolean
+  createDrawerOpen: boolean; groupBy: TerminalGroupBy; onGroupByChange: (next: TerminalGroupBy) => void
+  searchQuery: string; onSearchChange: (q: string) => void; nodeNames: ReadonlyMap<string, string>
+  nodeOnlineMap: ReadonlyMap<string, boolean>; collapsedGroups: Readonly<Record<string, boolean>>
+  onToggleGroup: (groupKey: string) => void; onOpenOverview: () => void; onSelectTerminal: (id: string) => void
+  onOpenSplitTerminal: (id: string) => void; onRequestRestart: (item: TerminalListItem) => void
+  onRequestNewFromTerminal: (item: TerminalListItem) => void; onRequestRename: (item: TerminalListItem) => void
+  onRequestClose: (item: TerminalListItem) => void; onOpenCreate: (seed?: TerminalCreateSeed) => void
 }
 
 function shouldSkipTerminalRowClick(target: EventTarget | null, rowEl: HTMLElement): boolean {
   if (!(target instanceof Element)) return false
-  const interactive = target.closest(
-    'button, a, input, select, textarea, [role="button"], [role="menuitem"], .helmx-working-set-row-actions',
-  )
+  const interactive = target.closest('button, a, input, select, textarea, [role="button"], [role="menuitem"], .helmx-working-set-row-actions')
   return interactive !== null && interactive !== rowEl
 }
 
-function TerminalSidebar({
-  items,
-  presets,
-  activeId,
-  isOverviewMode,
-  createDrawerOpen,
-  groupBy,
-  onGroupByChange,
-  searchQuery,
-  onSearchChange,
-  nodeNames,
-  nodeOnlineMap,
-  collapsedGroups,
-  onToggleGroup,
-  onOpenOverview,
-  onSelectTerminal,
-  onOpenSplitTerminal,
-  onRequestRestart,
-  onRequestNewFromTerminal,
-  onRequestRename,
-  onRequestClose,
-  onOpenCreate,
-}: SidebarListProps): ReactNode {
+function TerminalSidebar(props: SidebarListProps): ReactNode {
+  const {
+    items, presets, activeId, isOverviewMode, createDrawerOpen, groupBy, onGroupByChange, searchQuery, onSearchChange,
+    nodeNames, nodeOnlineMap, collapsedGroups, onToggleGroup, onOpenOverview, onSelectTerminal, onOpenSplitTerminal,
+    onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose, onOpenCreate,
+  } = props
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const [openBtnMenuId, setOpenBtnMenuId] = useState<string | null>(null)
+  const now = useNowTick()
   const [groupMenuOpen, setGroupMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
-  const [now, setNow] = useState<number>(() => Date.now())
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const filterToggleRef = useRef<HTMLButtonElement | null>(null)
   const listContainerRef = useRef<HTMLDivElement | null>(null)
 
-  const closeBtnMenu = useCallback(() => setOpenBtnMenuId(null), [])
-  const contextMenu = useContextMenuTrigger<string>({
-    returnFocusSelector: WORKING_SET_ROW_TRIGGER_SELECTOR,
-    onOpen: closeBtnMenu,
-  })
-  const closeContextMenu = contextMenu.close
-
-  const presetNameById = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const preset of presets) map.set(preset.id, preset.name)
-    return map
-  }, [presets])
-
+  const presetNameById = useMemo(() => new Map(presets.map((p) => [p.id, p.name])), [presets])
   const allProjectKeys = useMemo(() => collectTerminalProjectKeys(items), [items])
   const searchActive = searchQuery.trim() !== ''
   const filterOpen = searchOpen || searchActive
 
-  const filtered = useMemo(() => {
-    if (!searchActive) return items
-    return items.filter((item) => matchesTerminalSearch(item, searchQuery, nodeNames, presetNameById))
-  }, [items, searchActive, searchQuery, nodeNames, presetNameById])
-
+  const filtered = useMemo(
+    () => (searchActive ? items.filter((i) => matchesTerminalSearch(i, searchQuery, nodeNames, presetNameById)) : items),
+    [items, searchActive, searchQuery, nodeNames, presetNameById],
+  )
   const groups = useMemo(
-    () =>
-      groupTerminalItems({
-        items: filtered,
-        groupBy,
-        nodeNames,
-        nodeOnlineMap,
-        locale,
-        allProjectKeys,
-      }),
+    () => groupTerminalItems({ items: filtered, groupBy, nodeNames, nodeOnlineMap, locale, allProjectKeys }),
     [filtered, groupBy, nodeNames, nodeOnlineMap, locale, allProjectKeys],
   )
-
   const visibleItemIds = useMemo(() => {
     const visible = new Set<string>()
-    for (const group of groups) {
-      const collapsed = !searchActive && collapsedGroups[group.key] === true
-      if (!collapsed) {
-        for (const item of group.items) visible.add(item.id)
-      }
-    }
+    for (const g of groups) if (searchActive || collapsedGroups[g.key] !== true) for (const i of g.items) visible.add(i.id)
     return visible
   }, [groups, searchActive, collapsedGroups])
 
-  const contextTargetItem = useMemo(() => {
-    if (contextMenu.target === null) return null
-    if (!visibleItemIds.has(contextMenu.target)) return null
-    return filtered.find((item) => item.id === contextMenu.target) ?? null
-  }, [filtered, visibleItemIds, contextMenu.target])
-
-  useEffect(() => {
-    if (contextMenu.open && contextTargetItem === null) {
-      closeContextMenu()
-    }
-  }, [contextMenu.open, contextTargetItem, closeContextMenu])
-
-  useEffect(() => {
-    if (openBtnMenuId !== null && !visibleItemIds.has(openBtnMenuId)) {
-      setOpenBtnMenuId(null)
-    }
-  }, [openBtnMenuId, visibleItemIds])
-
-  useEffect(() => {
-    if (!searchOpen) return
-    searchInputRef.current?.focus({ preventScroll: true })
-  }, [searchOpen])
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNow(Date.now())
-    }, 30_000)
-    return () => clearInterval(timer)
-  }, [])
+  const menus = useTerminalItemMenus(filtered, visibleItemIds, WORKING_SET_ROW_TRIGGER_SELECTOR)
+  useEffect(() => { if (searchOpen) searchInputRef.current?.focus({ preventScroll: true }) }, [searchOpen])
 
   const groupByOptions: ReadonlyArray<{ value: TerminalGroupBy; label: string; icon: HelmxIconName }> = [
     { value: 'status', label: t(TERMINAL_COPY.groupByStatus), icon: 'activity' },
     { value: 'project', label: t(TERMINAL_COPY.groupByProject), icon: 'folder' },
     { value: 'node', label: t(TERMINAL_COPY.groupByNode), icon: 'server' },
   ]
-  const currentGroupLabel =
-    groupByOptions.find((option) => option.value === groupBy)?.label ?? t(TERMINAL_COPY.groupByStatus)
-  const showListControls = items.length > 0 || searchActive
-
-  const renderTerminalMenuItems = useCallback(
-    (item: TerminalListItem, closeMenu: () => void): ReactNode => (
-      <>
-        <DropdownMenuItem
-          icon="columns"
-          data-testid={`terminal-sidebar-split-${item.id}`}
-          onSelect={() => {
-            closeMenu()
-            onOpenSplitTerminal(item.id)
-          }}
-        >
-          {t(TERMINAL_COPY.openInRightSplit)}
-        </DropdownMenuItem>
-        {item.processState === 'exited' ? (
-          <DropdownMenuItem
-            icon="rotate-cw"
-            data-testid={`terminal-sidebar-restart-${item.id}`}
-            onSelect={() => {
-              closeMenu()
-              onRequestRestart(item)
-            }}
-          >
-            {t(TERMINAL_COPY.restart)}
-          </DropdownMenuItem>
-        ) : null}
-        <DropdownMenuItem
-          icon="copy"
-          data-testid={`terminal-sidebar-new-from-${item.id}`}
-          onSelect={() => {
-            closeMenu()
-            onRequestNewFromTerminal(item)
-          }}
-        >
-          {t(TERMINAL_COPY.newFromTerminal)}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          icon="edit-3"
-          data-testid={`terminal-sidebar-rename-${item.id}`}
-          onSelect={() => {
-            closeMenu()
-            onRequestRename(item)
-          }}
-        >
-          {t(TERMINAL_COPY.rename)}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          icon="x"
-          danger
-          data-testid={`terminal-sidebar-close-${item.id}`}
-          onSelect={() => {
-            closeMenu()
-            onRequestClose(item)
-          }}
-        >
-          {t(TERMINAL_COPY.closeTerminal)}
-        </DropdownMenuItem>
-      </>
-    ),
-    [onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose, t],
-  )
+  const currentGroupLabel = groupByOptions.find((o) => o.value === groupBy)?.label ?? t(TERMINAL_COPY.groupByStatus)
+  const menuActions = { testIdPrefix: 'terminal-sidebar', onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose }
+  const localNodeLabel = t(TERMINAL_COPY.localNode)
 
   return (
     <div className="term-sidebar" data-testid="terminal-sidebar">
       <WorkingSetActionBar>
         <Button
-          size="sm"
-          icon="layout-grid"
-          aria-label={t(TERMINAL_COPY.allTerminalsOverview)}
-          aria-current={isOverviewMode || activeId === '' ? 'page' : undefined}
-          title={t(TERMINAL_COPY.allTerminalsOverview)}
-          data-sidebar-nav-close="true"
-          data-testid="terminal-sidebar-all-btn"
-          onClick={onOpenOverview}
+          size="sm" icon="layout-grid" aria-label={t(TERMINAL_COPY.allTerminalsOverview)}
+          aria-current={isOverviewMode || activeId === '' ? 'page' : undefined} title={t(TERMINAL_COPY.allTerminalsOverview)}
+          data-sidebar-nav-close="true" data-testid="terminal-sidebar-all-btn" onClick={onOpenOverview}
         >
           {t(TERMINAL_COPY.sidebarOverview)}
         </Button>
         <Button
-          size="sm"
-          icon="plus"
-          aria-label={t(TERMINAL_COPY.newTerminal)}
-          aria-current={createDrawerOpen ? 'page' : undefined}
+          size="sm" icon="plus" aria-label={t(TERMINAL_COPY.newTerminal)} aria-current={createDrawerOpen ? 'page' : undefined}
           title={`${t(TERMINAL_COPY.newTerminal)} (${formatShortcutDisplay('Mod+Alt+T')})`}
-          data-sidebar-nav-close="true"
-          data-testid="terminal-sidebar-new-btn"
-          onClick={() => onOpenCreate()}
+          data-sidebar-nav-close="true" data-testid="terminal-sidebar-new-btn" onClick={() => onOpenCreate()}
         >
           {t(TERMINAL_COPY.newTerminal)}
         </Button>
       </WorkingSetActionBar>
 
-      {showListControls ? (
+      {items.length > 0 || searchActive ? (
         <WorkingSetControlRow
           start={
             <DropdownMenu open={groupMenuOpen} onOpenChange={setGroupMenuOpen}>
               <Tooltip content={t(TERMINAL_COPY.groupByLabel)} side="top">
                 <DropdownMenuTrigger asChild>
                   <WorkingSetGroupTrigger
-                    label={currentGroupLabel}
-                    data-testid="terminal-sidebar-group-by-btn"
-                    aria-label={`${t(TERMINAL_COPY.groupByLabel)}: ${currentGroupLabel}`}
-                    aria-haspopup="menu"
-                    aria-expanded={groupMenuOpen}
+                    label={currentGroupLabel} data-testid="terminal-sidebar-group-by-btn"
+                    aria-label={`${t(TERMINAL_COPY.groupByLabel)}: ${currentGroupLabel}`} aria-haspopup="menu" aria-expanded={groupMenuOpen}
                   />
                 </DropdownMenuTrigger>
               </Tooltip>
               <DropdownMenuPortal>
                 <DropdownMenuContent align="start" sideOffset={4}>
-                  {groupByOptions.map((option) => {
-                    const isSelected = groupBy === option.value
-                    return (
-                      <DropdownMenuItem
-                        key={option.value}
-                        icon={option.icon}
-                        checked={isSelected}
-                        data-testid={`terminal-sidebar-group-by-${option.value}`}
-                        aria-checked={isSelected}
-                        onSelect={() => onGroupByChange(option.value)}
-                      >
-                        {option.label}
-                      </DropdownMenuItem>
-                    )
-                  })}
+                  {groupByOptions.map((o) => (
+                    <DropdownMenuItem
+                      key={o.value} icon={o.icon} checked={groupBy === o.value} aria-checked={groupBy === o.value}
+                      data-testid={`terminal-sidebar-group-by-${o.value}`} onSelect={() => onGroupByChange(o.value)}
+                    >
+                      {o.label}
+                    </DropdownMenuItem>
+                  ))}
                 </DropdownMenuContent>
               </DropdownMenuPortal>
             </DropdownMenu>
           }
           actions={
-            <Tooltip
-              content={filterOpen ? t(TERMINAL_COPY.collapseFilters) : t(TERMINAL_COPY.sidebarFilter)}
-              side="top"
-            >
+            <Tooltip content={filterOpen ? t(TERMINAL_COPY.collapseFilters) : t(TERMINAL_COPY.sidebarFilter)} side="top">
               <IconButton
-                ref={filterToggleRef}
-                variant="ghost"
-                size="sm"
-                className="term-sidebar-header-icon-btn"
-                icon={<HelmxIcon name="list-filter" size={13} />}
-                aria-label={t(TERMINAL_COPY.sidebarFilter)}
-                active={filterOpen}
-                data-testid="terminal-sidebar-filter-toggle"
-                onClick={() => {
-                  if (filterOpen) {
-                    onSearchChange('')
-                    setSearchOpen(false)
-                  } else {
-                    setSearchOpen(true)
-                  }
-                }}
+                ref={filterToggleRef} variant="ghost" size="sm" className="term-sidebar-header-icon-btn"
+                icon={<HelmxIcon name="list-filter" size={13} />} aria-label={t(TERMINAL_COPY.sidebarFilter)}
+                active={filterOpen} data-testid="terminal-sidebar-filter-toggle"
+                onClick={() => { if (filterOpen) { onSearchChange(''); setSearchOpen(false) } else setSearchOpen(true) }}
               />
             </Tooltip>
           }
@@ -459,37 +179,20 @@ function TerminalSidebar({
       {filterOpen ? (
         <div className="term-sidebar-search">
           <SearchBox
-            size="sm"
-            surface="subtle"
-            inputRef={searchInputRef}
-            value={searchQuery}
-            placeholder={t(TERMINAL_COPY.searchTerminals)}
-            ariaLabel={t(TERMINAL_COPY.sidebarFilter)}
-            clearLabel={t(TERMINAL_COPY.clearFilter)}
-            onChange={onSearchChange}
-            onCleared={() => searchInputRef.current?.focus()}
+            size="sm" surface="subtle" inputRef={searchInputRef} value={searchQuery}
+            placeholder={t(TERMINAL_COPY.searchTerminals)} ariaLabel={t(TERMINAL_COPY.sidebarFilter)} clearLabel={t(TERMINAL_COPY.clearFilter)}
+            onChange={onSearchChange} onCleared={() => searchInputRef.current?.focus()}
             onKeyDown={(event) => {
-              if (event.defaultPrevented || isImeComposingEvent(event)) return
-              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+              if (event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
               if (event.key === 'ArrowDown') {
-                const first = listContainerRef.current?.querySelector<HTMLButtonElement>(
-                  WORKING_SET_ROW_TRIGGER_SELECTOR,
-                )
-                if (first) {
-                  event.preventDefault()
-                  first.focus()
-                }
+                const first = listContainerRef.current?.querySelector<HTMLButtonElement>(WORKING_SET_ROW_TRIGGER_SELECTOR)
+                if (first) { event.preventDefault(); first.focus() }
                 return
               }
               if (event.key !== 'Escape') return
-              event.preventDefault()
-              event.stopPropagation()
-              if (searchQuery !== '') {
-                onSearchChange('')
-              } else {
-                setSearchOpen(false)
-                filterToggleRef.current?.focus({ preventScroll: true })
-              }
+              event.preventDefault(); event.stopPropagation()
+              if (searchQuery !== '') onSearchChange('')
+              else { setSearchOpen(false); filterToggleRef.current?.focus({ preventScroll: true }) }
             }}
           />
         </div>
@@ -497,240 +200,68 @@ function TerminalSidebar({
 
       <WorkingSetList ref={listContainerRef} variant="sections" keyboardNav>
         {groups.length === 0 ? (
-          <EmptyState
-            compact
-            className="term-sidebar-empty"
-            title={searchActive ? t(TERMINAL_COPY.noMatchingTerminals) : t(TERMINAL_COPY.noTerminalsTitle)}
-          />
+          <EmptyState compact className="term-sidebar-empty" title={t(searchActive ? TERMINAL_COPY.noMatchingTerminals : TERMINAL_COPY.noTerminalsTitle)} />
         ) : (
           groups.map((group) => {
             const collapsed = !searchActive && collapsedGroups[group.key] === true
             const collapsedTone = collapsed ? resolveCollapsedTerminalGroupTone(group.items) : null
-            const groupCreateLabel =
-              group.kind === 'project' ? t(TERMINAL_COPY.projectSlotNew) : t(TERMINAL_COPY.nodeSlotNew)
+            const groupCreateLabel = t(group.kind === 'project' ? TERMINAL_COPY.projectSlotNew : TERMINAL_COPY.nodeSlotNew)
             return (
               <WorkingSetSection
-                key={group.key}
-                data-group-key={group.key}
-                title={group.label}
-                monoTitle={group.monoTitle}
-                open={!collapsed}
-                onToggle={() => onToggleGroup(group.key)}
-                toggleTitle={group.title}
-                badge={
-                  group.nodeOnline === false ? (
-                    <Badge tone="warn">{t(TERMINAL_COPY.nodeOffline)}</Badge>
-                  ) : undefined
-                }
-                count={group.items.length}
-                collapsedAttention={
-                  collapsedTone !== null ? (
-                    <StatusLight
-                      size="sm"
-                      tone={collapsedTone}
-                      label={t(TERMINAL_COPY.collapsedAttentionBadge)}
-                      title={t(TERMINAL_COPY.collapsedAttentionBadge)}
+                key={group.key} data-group-key={group.key} title={group.label} monoTitle={group.monoTitle}
+                open={!collapsed} onToggle={() => onToggleGroup(group.key)} toggleTitle={group.title} count={group.items.length}
+                badge={group.nodeOnline === false ? <Badge tone="warn">{t(TERMINAL_COPY.nodeOffline)}</Badge> : undefined}
+                collapsedAttention={collapsedTone ? <StatusLight size="sm" tone={collapsedTone} label={t(TERMINAL_COPY.collapsedAttentionBadge)} title={t(TERMINAL_COPY.collapsedAttentionBadge)} /> : undefined}
+                collapsedAttentionProps={collapsedTone ? { 'data-testid': group.nodeId !== undefined ? `terminal-node-collapsed-attention-${group.nodeId}` : `terminal-group-collapsed-attention-${group.key}` } : undefined}
+                actions={group.createSeed ? (
+                  <Tooltip content={groupCreateLabel} side="top">
+                    <IconButton
+                      variant="ghost" size="xs" tabIndex={-1} className="term-sidebar-section-new-btn"
+                      icon={<HelmxIcon name="plus" size={13} />} label={groupCreateLabel} data-sidebar-nav-close="true"
+                      onClick={() => onOpenCreate(group.createSeed)}
                     />
-                  ) : undefined
-                }
-                collapsedAttentionProps={
-                  collapsedTone !== null
-                    ? {
-                        'data-testid':
-                          group.nodeId !== undefined
-                            ? `terminal-node-collapsed-attention-${group.nodeId}`
-                            : `terminal-group-collapsed-attention-${group.key}`,
-                      }
-                    : undefined
-                }
-                actions={
-                  group.createSeed !== undefined ? (
-                    <Tooltip content={groupCreateLabel} side="top">
-                      <IconButton
-                        variant="ghost"
-                        size="xs"
-                        tabIndex={-1}
-                        className="term-sidebar-section-new-btn"
-                        icon={<HelmxIcon name="plus" size={13} />}
-                        label={groupCreateLabel}
-                        data-sidebar-nav-close="true"
-                        onClick={() => onOpenCreate(group.createSeed)}
-                      />
-                    </Tooltip>
-                  ) : undefined
-                }
+                  </Tooltip>
+                ) : undefined}
               >
                 <WorkingSetList role="list" keyboardNav={false}>
                   {group.items.map((item) => {
-                    const isActive = item.id === activeId
-                    const status = resolveTerminalStatusPresentation(item, locale)
-                    const emphasized = isTerminalEmphasized(item)
-                    const isAttention = isTerminalNeedsAttention(item)
-                    const isErrorTone =
-                      item.processState === 'error' ||
-                      item.processState === 'offline' ||
-                      (item.processState === 'exited' &&
-                        item.unreadAttention &&
-                        item.exitCode !== undefined &&
-                        item.exitCode !== null &&
-                        item.exitCode !== 0)
-                    const presetName = presetNameById.get(item.presetId) ?? item.presetId
-                    const nodeLabel =
-                      nodeNames.get(item.nodeId) ??
-                      (item.nodeId === 'local' ? t(TERMINAL_COPY.localNode) : item.nodeId)
-                    const projectKey = resolveTerminalProjectKey(item)
-                    const projectLabel =
-                      projectKey !== ''
-                        ? resolveTerminalProjectLabel(projectKey, allProjectKeys, locale)
-                        : ''
-                    const summaryText = resolveTerminalContextSummary(item)
-                    const recencyTs = resolveTerminalRecencyTimestamp(item)
-                    const relativeTime = formatRelativeActivityTime(recencyTs, locale, now)
-
-                    // Cap sidebar metadata to at most 2 concise items so narrow rows never
-                    // squeeze a trailing item to 0px behind a stray `·` separator.
+                    const d = resolveTerminalItemDisplay(item, { locale, now, localNodeLabel, nodeNames, presetNameById, allProjectKeys })
+                    const metaSpan = (key: string, cls: string, text: string, title?: string): ReactNode => (
+                      <span key={key} className={`term-sidebar-meta-item ${cls}`} title={title ?? text}>{text}</span>
+                    )
+                    const nodeMeta = item.nodeId !== 'local' && groupBy !== 'node' ? metaSpan('node', 'term-sidebar-meta-node mono', `@${d.nodeLabel}`, d.nodeLabel) : null
+                    const projectMeta = groupBy !== 'project' && d.projectLabel ? metaSpan('project', 'term-sidebar-meta-project mono', d.projectLabel, item.cwd) : null
                     const metaParts: ReactNode[] = []
-                    if (isAttention && summaryText !== undefined) {
-                      if (item.nodeId !== 'local' && groupBy !== 'node') {
-                        metaParts.push(
-                          <span
-                            key="node"
-                            className="term-sidebar-meta-item term-sidebar-meta-node mono"
-                            title={nodeLabel}
-                          >
-                            @{nodeLabel}
-                          </span>,
-                        )
-                      } else if (groupBy !== 'project' && projectLabel !== '') {
-                        metaParts.push(
-                          <span
-                            key="project"
-                            className="term-sidebar-meta-item term-sidebar-meta-project mono"
-                            title={item.cwd}
-                          >
-                            {projectLabel}
-                          </span>,
-                        )
-                      }
-                      metaParts.push(
-                        <span
-                          key="summary"
-                          className={`term-sidebar-meta-item ${isErrorTone ? 'term-sidebar-meta-err' : 'term-sidebar-meta-warn'}`}
-                          title={summaryText}
-                        >
-                          {summaryText}
-                        </span>,
-                      )
+                    if (d.isAttention && d.summaryText !== undefined) {
+                      if (nodeMeta) metaParts.push(nodeMeta)
+                      else if (projectMeta) metaParts.push(projectMeta)
+                      metaParts.push(metaSpan('summary', d.isErrorTone ? 'term-sidebar-meta-err' : 'term-sidebar-meta-warn', d.summaryText))
                     } else {
-                      if (item.nodeId !== 'local' && groupBy !== 'node') {
-                        metaParts.push(
-                          <span
-                            key="node"
-                            className="term-sidebar-meta-item term-sidebar-meta-node mono"
-                            title={nodeLabel}
-                          >
-                            @{nodeLabel}
-                          </span>,
-                        )
-                      }
-                      if (groupBy !== 'project' && projectLabel !== '') {
-                        metaParts.push(
-                          <span
-                            key="project"
-                            className="term-sidebar-meta-item term-sidebar-meta-project mono"
-                            title={item.cwd}
-                          >
-                            {projectLabel}
-                          </span>,
-                        )
-                      }
-                      if (metaParts.length < 2 && presetName !== '' && presetName.trim() !== item.title.trim()) {
-                        metaParts.push(
-                          <span
-                            key="preset"
-                            className="term-sidebar-meta-item term-sidebar-meta-preset"
-                            title={presetName}
-                          >
-                            {presetName}
-                          </span>,
-                        )
-                      }
-                      if (metaParts.length < 2 && summaryText !== undefined) {
-                        metaParts.push(
-                          <span
-                            key="summary"
-                            className="term-sidebar-meta-item term-sidebar-meta-summary"
-                            title={summaryText}
-                          >
-                            {summaryText}
-                          </span>,
-                        )
-                      }
+                      if (nodeMeta) metaParts.push(nodeMeta)
+                      if (projectMeta) metaParts.push(projectMeta)
+                      if (metaParts.length < 2 && d.presetName && d.presetName.trim() !== item.title.trim()) metaParts.push(metaSpan('preset', 'term-sidebar-meta-preset', d.presetName))
+                      if (metaParts.length < 2 && d.summaryText !== undefined) metaParts.push(metaSpan('summary', 'term-sidebar-meta-summary', d.summaryText))
                     }
-
                     const { rowHandlers, buttonHandlers } = createNavigableItemHandlers({
-                      onOpen: () => onSelectTerminal(item.id),
-                      onOpenSplit: () => onOpenSplitTerminal(item.id),
-                      shouldIgnoreRowEvent: shouldSkipTerminalRowClick,
+                      onOpen: () => onSelectTerminal(item.id), onOpenSplit: () => onOpenSplitTerminal(item.id), shouldIgnoreRowEvent: shouldSkipTerminalRowClick,
                     })
                     return (
                       <WorkingSetRow
-                        key={item.id}
-                        role="listitem"
-                        data-terminal-row-id={item.id}
-                        data-sidebar-nav-close="true"
-                        title={item.title}
-                        titleTitle={item.title}
-                        active={isActive}
-                        quiet={!emphasized}
-                        triggerProps={{
-                          'data-sidebar-nav-close': 'true',
-                          ...buttonHandlers,
-                        }}
-                        status={
-                          status.tone !== null ? (
-                            <StatusLight
-                              size="sm"
-                              tone={status.tone}
-                              label={status.badgeLabel ?? status.tooltip}
-                              title={status.tooltip}
-                            />
-                          ) : undefined
-                        }
+                        key={item.id} role="listitem" data-terminal-row-id={item.id} data-sidebar-nav-close="true"
+                        title={item.title} titleTitle={item.title} active={item.id === activeId} quiet={!isTerminalEmphasized(item)}
+                        triggerProps={{ 'data-sidebar-nav-close': 'true', ...buttonHandlers }}
+                        status={d.status.tone !== null ? <TerminalStatusLight status={d.status} /> : undefined}
                         actionsProps={{ 'data-sidebar-nav-close': 'false' }}
                         actions={
-                          <DropdownMenu
-                            open={openBtnMenuId === item.id}
-                            onOpenChange={(open) => {
-                              if (open) closeContextMenu()
-                              setOpenBtnMenuId(open ? item.id : null)
-                            }}
-                          >
-                            <DropdownMenuTrigger asChild>
-                              <IconButton
-                                variant="ghost"
-                                size="xs"
-                                icon="more-horizontal"
-                                label={t(TERMINAL_COPY.moreActions)}
-                                tabIndex={-1}
-                                data-testid={`terminal-sidebar-actions-${item.id}`}
-                              />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuPortal>
-                              <DropdownMenuContent align="end" sideOffset={4}>
-                                {renderTerminalMenuItems(item, closeBtnMenu)}
-                              </DropdownMenuContent>
-                            </DropdownMenuPortal>
-                          </DropdownMenu>
+                          <TerminalActionMenu
+                            {...menuActions} item={item} open={menus.openBtnMenuId === item.id} closeMenu={menus.closeBtnMenu}
+                            onOpenChange={(open) => { if (open) menus.closeContextMenu(); menus.setOpenBtnMenuId(open ? item.id : null) }}
+                          />
                         }
                         meta={metaParts.length > 0 ? metaParts : undefined}
-                        metaTrailing={
-                          relativeTime !== '' ? (
-                            <span className="term-sidebar-row-time tabular-nums">{relativeTime}</span>
-                          ) : undefined
-                        }
+                        metaTrailing={d.relativeTime ? <span className="term-sidebar-row-time tabular-nums">{d.relativeTime}</span> : undefined}
                         {...rowHandlers}
-                        {...contextMenu.getTriggerProps(item.id)}
+                        {...menus.contextMenu.getTriggerProps(item.id)}
                       />
                     )
                   })}
@@ -740,14 +271,14 @@ function TerminalSidebar({
           })
         )}
       </WorkingSetList>
-      <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(TERMINAL_COPY.moreActions)}>
-        {contextTargetItem !== null
-          ? renderTerminalMenuItems(contextTargetItem, closeContextMenu)
-          : null}
+      <PointDropdownMenu {...menus.contextMenu.menuProps} aria-label={t(TERMINAL_COPY.moreActions)}>
+        {menus.contextTargetItem ? <TerminalActionMenuItems {...menuActions} item={menus.contextTargetItem} closeMenu={menus.closeContextMenu} /> : null}
       </PointDropdownMenu>
     </div>
   )
 }
+
+interface CreateDrawerSeed { nodeId?: string; cwd?: string; presetId?: string; model?: string }
 
 export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): ReactNode {
   const ctx = usePluginContext()
@@ -760,36 +291,23 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const { hosted: sidebarHosted, closeMobileSidebar } = useScreenSidebarHosted()
 
   const changesPluginActive = useMemo(() => isPluginActive(plugins, 'builtin:changes'), [plugins])
-
   const { rawSessions, rawSummary, presets, ...liveDocs } = useTerminalLiveDocs()
 
-  const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({
-    ...(props.params ?? {}),
-  }))
+  const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({ ...(props.params ?? {}) }))
   const params = screenScope?.params ?? props.params ?? localParams
   const setParamsFn = screenScope?.setParams ?? props.setParams
 
-  const updateParams = useCallback(
-    (patch: Record<string, string | undefined>, options?: { push?: boolean }): void => {
-      if (setParamsFn !== undefined) {
-        setParamsFn(patch, options)
-        return
-      }
-      setLocalParams((prev) => {
-        const next = { ...prev }
-        for (const [k, v] of Object.entries(patch)) {
-          if (v === undefined || v === '') delete next[k]
-          else next[k] = v
-        }
-        return next
-      })
-    },
-    [setParamsFn],
-  )
+  const updateParams = useCallback((patch: Record<string, string | undefined>, options?: { push?: boolean }): void => {
+    if (setParamsFn !== undefined) { setParamsFn(patch, options); return }
+    setLocalParams((prev) => {
+      const next = { ...prev }
+      for (const [k, v] of Object.entries(patch)) { if (!v) delete next[k]; else next[k] = v }
+      return next
+    })
+  }, [setParamsFn])
 
   const drawer = useScreenDrawer({
-    param: 'drawer',
-    createParam: 'create',
+    param: 'drawer', createParam: 'create',
     hasItem: (id) => id === 'presets' || id === 'shortcuts' || id === 'toolbar',
     scope: setParamsFn !== undefined ? { params, setParams: setParamsFn } : undefined,
   })
@@ -804,234 +322,111 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const [titlePopoverOpen, setTitlePopoverOpen] = useState(false)
   const [shortcutsPopoverOpen, setShortcutsPopoverOpen] = useState(false)
   const [pendingMacroSeed, setPendingMacroSeed] = useState<TerminalShortcutCreateSeed | null>(null)
-  const [createDrawerInitialNodeId, setCreateDrawerInitialNodeId] = useState<string | undefined>()
-  const [createDrawerInitialCwd, setCreateDrawerInitialCwd] = useState<string | undefined>()
-  const [createDrawerInitialPresetId, setCreateDrawerInitialPresetId] = useState<string | undefined>()
-  const [createDrawerInitialModel, setCreateDrawerInitialModel] = useState<string | undefined>()
-  const [pendingCloseItem, setPendingCloseItem] = useState<TerminalListItem | null>(null)
-  const [closing, setClosing] = useState(false)
-  const [confirmPruneOpen, setConfirmPruneOpen] = useState(false)
-  const [pruningExited, setPruningExited] = useState(false)
-  const [renamingItem, setRenamingItem] = useState<TerminalListItem | null>(null)
-  const [renameDraft, setRenameDraft] = useState('')
-  const [renaming, setRenaming] = useState(false)
+  const [createSeed, setCreateSeed] = useState<CreateDrawerSeed>({})
   const [viewportState, setViewportState] = useState<TerminalViewportUiState>(DEFAULT_VIEWPORT_UI_STATE)
   const viewportControllerRef = useRef<TerminalViewportController | null>(null)
 
   const createDrawerOpen = drawer.creating
-  const createDrawerNodeId = createDrawerInitialNodeId ?? (params['node'] || undefined)
   const presetsDrawerOpen = drawer.itemId === 'presets'
   const keybindingDrawerOpen = drawer.itemId === 'shortcuts' || drawer.itemId === 'shortcuts-create'
-  const keybindingDrawerCreateMode = drawer.itemId === 'shortcuts-create'
   const toolbarDrawerOpen = drawer.itemId === 'toolbar'
 
-  const [sidebarGroupBy, setSidebarGroupBy] = usePersistedState<TerminalGroupBy>(
-    'terminal-sidebar-group-by',
-    'status',
-    { tier: 'local', parse: parsePersistedTerminalGroupBy },
-  )
-  const [overviewGroupBy, setOverviewGroupBy] = usePersistedState<TerminalGroupBy>(
-    'terminal-overview-group-by',
-    'status',
-    { tier: 'local', parse: parsePersistedTerminalGroupBy },
-  )
-  const [sidebarCollapsedGroups, setSidebarCollapsedGroups] = usePersistedState<Record<string, boolean>>(
-    'terminal-sidebar-collapsed-groups',
-    {},
-    { tier: 'local', parse: parsePersistedCollapsedNodes },
-  )
-  const [overviewCollapsedGroups, setOverviewCollapsedGroups] = usePersistedState<Record<string, boolean>>(
-    'terminal-overview-collapsed-groups',
-    {},
-    { tier: 'local', parse: parsePersistedCollapsedNodes },
-  )
-  const [shortcutsPinned, setShortcutsPinned] = usePersistedState<boolean>(
-    'desktop-shortcuts-pinned',
-    false,
-    { tier: 'local', parse: parseDesktopShortcutPinned },
-  )
+  const [sidebarGroupBy, setSidebarGroupBy] = usePersistedState<TerminalGroupBy>('terminal-sidebar-group-by', 'status', { tier: 'local', parse: parsePersistedTerminalGroupBy })
+  const [overviewGroupBy, setOverviewGroupBy] = usePersistedState<TerminalGroupBy>('terminal-overview-group-by', 'status', { tier: 'local', parse: parsePersistedTerminalGroupBy })
+  const [sidebarCollapsedGroups, setSidebarCollapsedGroups] = usePersistedState<Record<string, boolean>>('terminal-sidebar-collapsed-groups', {}, { tier: 'local', parse: parsePersistedCollapsedNodes })
+  const [overviewCollapsedGroups, setOverviewCollapsedGroups] = usePersistedState<Record<string, boolean>>('terminal-overview-collapsed-groups', {}, { tier: 'local', parse: parsePersistedCollapsedNodes })
 
   const preferences = useTerminalPreferences()
   const terminals = useTerminalList(liveDocs, nodes, runtimeById)
-
   const nodeNames = useMemo(() => buildNodeDisplayNames(nodes, t(TERMINAL_COPY.localNode)), [nodes, t])
-  const nodeOnlineMap = useMemo(() => {
-    const online = new Map<string, boolean>()
-    for (const n of nodes ?? []) online.set(n.id, n.online)
-    return online
-  }, [nodes])
+  const nodeOnlineMap = useMemo(() => new Map((nodes ?? []).map((n) => [n.id, n.online])), [nodes])
 
   useEffect(() => {
     if (params['create'] === '1' && setParamsFn === undefined) {
-      setCreateDrawerInitialNodeId(params['node'] || undefined)
-      drawer.openCreate()
-    } else if (params['presets'] === '1') {
-      drawer.openItem('presets', { presets: undefined })
-    } else if (params['shortcuts'] === '1') {
-      drawer.openItem('shortcuts', { shortcuts: undefined })
-    } else if (params['toolbar'] === '1') {
-      drawer.openItem('toolbar', { toolbar: undefined })
-    } else if (params['drawer'] && setParamsFn === undefined) {
-      const d = params['drawer']
-      if (d === 'presets' || d === 'shortcuts' || d === 'shortcuts-create' || d === 'toolbar') {
-        drawer.openItem(d)
+      if (!drawer.creating) {
+        setCreateSeed({ nodeId: params['node'] || undefined })
+        drawer.openCreate()
       }
+    } else if (params['presets'] === '1') drawer.openItem('presets', { presets: undefined })
+    else if (params['shortcuts'] === '1') drawer.openItem('shortcuts', { shortcuts: undefined })
+    else if (params['toolbar'] === '1') drawer.openItem('toolbar', { toolbar: undefined })
+    else if (params['drawer'] && setParamsFn === undefined) {
+      const d = params['drawer']
+      if ((d === 'presets' || d === 'shortcuts' || d === 'shortcuts-create' || d === 'toolbar') && drawer.itemId !== d) drawer.openItem(d)
     } else if (params['attention'] === 'next') {
       const currentId = params['id'] ?? ''
-      const attentionList = terminals.filter(
-        (item) => item.agentSignal.kind === 'needs_attention' || item.unreadAttention,
-      )
-      const nextTarget =
-        attentionList.find((item) => item.id !== currentId) ?? attentionList[0] ?? terminals[0]
-      if (nextTarget !== undefined) {
-        if (tabHost.multiDocHosted) {
-          ctx.openScreen(buildTerminalScreenTarget({ id: nextTarget.id }))
-          updateParams({ attention: undefined })
-        } else {
-          updateParams({ id: nextTarget.id, attention: undefined }, { push: true })
-        }
-      } else {
-        updateParams({ attention: undefined })
-      }
+      const attentionList = terminals.filter((i) => i.agentSignal.kind === 'needs_attention' || i.unreadAttention)
+      const nextTarget = attentionList.find((i) => i.id !== currentId) ?? attentionList[0] ?? terminals[0]
+      if (nextTarget) {
+        if (tabHost.multiDocHosted) { ctx.openScreen(buildTerminalScreenTarget({ id: nextTarget.id })); updateParams({ attention: undefined }) }
+        else updateParams({ id: nextTarget.id, attention: undefined }, { push: true })
+      } else updateParams({ attention: undefined })
     }
   }, [params, setParamsFn, updateParams, drawer, terminals, tabHost.multiDocHosted, ctx])
 
   const paramId = params['id'] ?? ''
-  const activeTerminal = useMemo(() => {
-    if (paramId !== '') return terminals.find((item) => item.id === paramId)
-    return tabHost.multiDocHosted ? undefined : terminals[0]
-  }, [paramId, terminals, tabHost.multiDocHosted])
-
+  const activeTerminal = useMemo(
+    () => (paramId !== '' ? terminals.find((i) => i.id === paramId) : tabHost.multiDocHosted ? undefined : terminals[0]),
+    [paramId, terminals, tabHost.multiDocHosted],
+  )
   const isMissingTerminal = paramId !== '' && activeTerminal === undefined
   const isDocsLoaded = rawSessions !== undefined || rawSummary !== undefined
   const isOverviewMode = !isMissingTerminal && activeTerminal === undefined && terminals.length > 0
   const activeTerminalId = activeTerminal?.id
-  const [processOverride, setProcessOverride] = usePersistedState<string | null>(
-    'terminal-shortcut-process',
-    null,
-    {
-      tier: 'local',
-      scopeKey: activeTerminalId ? `term:${activeTerminalId}` : undefined,
-      enabled: activeTerminalId !== undefined,
-      parse: parsePersistedProcessOverride,
-    },
-  )
   const hasActiveTerminal = activeTerminal !== undefined
+  const { shortcutsPinned, setShortcutsPinned, processOverride, setProcessOverride } = useTerminalViewportPrefs(activeTerminalId)
 
-  usePluginCommand('search-terminal', () => viewportControllerRef.current?.openSearch(), {
-    enabled: hasActiveTerminal,
-  })
-  usePluginCommand('toggle-sendbox', () => viewportControllerRef.current?.toggleSendBox(), {
-    enabled: hasActiveTerminal,
-  })
-  usePluginCommand('open-macros', () => setShortcutsPopoverOpen((open) => !open), {
-    enabled: hasActiveTerminal,
-  })
-  usePluginCommand('clear-terminal', () => void viewportControllerRef.current?.clearTerminal(), {
-    enabled: hasActiveTerminal,
-  })
+  usePluginCommand('search-terminal', () => viewportControllerRef.current?.openSearch(), { enabled: hasActiveTerminal })
+  usePluginCommand('toggle-sendbox', () => viewportControllerRef.current?.toggleSendBox(), { enabled: hasActiveTerminal })
+  usePluginCommand('open-macros', () => setShortcutsPopoverOpen((open) => !open), { enabled: hasActiveTerminal })
+  usePluginCommand('clear-terminal', () => void viewportControllerRef.current?.clearTerminal(), { enabled: hasActiveTerminal })
 
-  useEffect(() => {
-    setTitlePopoverOpen(false)
-  }, [activeTerminalId])
+  useEffect(() => setTitlePopoverOpen(false), [activeTerminalId])
 
-  const hasOpenSessions = useMemo(
-    () => liveDocs.sessions.some((s) => s.desiredState !== 'closing'),
-    [liveDocs.sessions],
-  )
-
-  // Hydrate shared runtime details via `list` whenever an active terminal list surface is visible
-  // (Overview, hosted desktop sidebar, or mobile sidebar popover), or when live docs change.
-  const shouldHydrateListSurface =
-    tabHost.active && hasOpenSessions && (isOverviewMode || sidebarHosted || sidebarPopoverOpen)
+  const hasOpenSessions = useMemo(() => liveDocs.sessions.some((s) => s.desiredState !== 'closing'), [liveDocs.sessions])
+  const shouldHydrateListSurface = tabHost.active && hasOpenSessions && (isOverviewMode || sidebarHosted || sidebarPopoverOpen)
   const shouldHydratePopover = tabHost.active && titlePopoverOpen && activeTerminalId !== undefined
 
   useEffect(() => {
-    if (!shouldHydrateListSurface) return
-    void hydrateTerminalRuntimeList(ctx.callAction, {
-      minIntervalMs: 3_000,
-      rawSessions,
-      rawSummary,
-    })
+    if (shouldHydrateListSurface) void hydrateTerminalRuntimeList(ctx.callAction, { minIntervalMs: 3_000, rawSessions, rawSummary })
   }, [shouldHydrateListSurface, activeTerminalId, rawSessions, rawSummary, ctx])
 
   useEffect(() => {
-    if (!shouldHydratePopover) return
-    void hydrateTerminalRuntimeList(ctx.callAction, { force: true, rawSessions, rawSummary })
+    if (shouldHydratePopover) void hydrateTerminalRuntimeList(ctx.callAction, { force: true, rawSessions, rawSummary })
   }, [shouldHydratePopover, activeTerminalId, rawSessions, rawSummary, ctx])
 
   useEffect(() => {
     if (!shouldHydrateListSurface || typeof document === 'undefined') return
-    const onVisibilityChange = (): void => {
-      if (document.visibilityState === 'visible') {
-        void hydrateTerminalRuntimeList(ctx.callAction, {
-          minIntervalMs: 5_000,
-          rawSessions,
-          rawSummary,
-        })
-      }
+    const onVis = (): void => {
+      if (document.visibilityState === 'visible') void hydrateTerminalRuntimeList(ctx.callAction, { minIntervalMs: 5_000, rawSessions, rawSummary })
     }
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
   }, [shouldHydrateListSurface, rawSessions, rawSummary, ctx])
 
-  const nodeOptions = useMemo(
-    () => buildTerminalNodeOptions(terminals, nodeNames, locale),
-    [terminals, nodeNames, locale],
-  )
-  const projectOptions = useMemo(
-    () => buildTerminalProjectOptions(terminals, locale),
-    [terminals, locale],
-  )
+  const nodeOptions = useMemo(() => buildTerminalNodeOptions(terminals, nodeNames, locale), [terminals, nodeNames, locale])
+  const projectOptions = useMemo(() => buildTerminalProjectOptions(terminals, locale), [terminals, locale])
 
-  useEffect(() => {
-    if (selectedNodeFilter !== 'all' && !nodeOptions.some((opt) => opt.nodeId === selectedNodeFilter)) {
-      setSelectedNodeFilter('all')
-    }
-  }, [selectedNodeFilter, nodeOptions])
+  useEffect(() => { if (selectedNodeFilter !== 'all' && !nodeOptions.some((o) => o.nodeId === selectedNodeFilter)) setSelectedNodeFilter('all') }, [selectedNodeFilter, nodeOptions])
+  useEffect(() => { if (selectedProjectFilter !== 'all' && !projectOptions.some((o) => o.key === selectedProjectFilter)) setSelectedProjectFilter('all') }, [selectedProjectFilter, projectOptions])
 
-  useEffect(() => {
-    if (selectedProjectFilter !== 'all' && !projectOptions.some((opt) => opt.key === selectedProjectFilter)) {
-      setSelectedProjectFilter('all')
-    }
-  }, [selectedProjectFilter, projectOptions])
-
-  const overviewStatusCounts = useMemo(() => {
-    const scoped = terminals.filter((item) => {
-      if (selectedNodeFilter !== 'all' && item.nodeId !== selectedNodeFilter) return false
-      if (
-        selectedProjectFilter !== 'all' &&
-        resolveTerminalProjectKey(item) !== selectedProjectFilter
-      ) {
-        return false
-      }
-      return true
-    })
-    return computeTerminalStatusCounts(scoped)
-  }, [terminals, selectedNodeFilter, selectedProjectFilter])
-
-  const handleRuntimeUpdate = useCallback((detail: TerminalRuntimeDetail): void => {
-    updateTerminalRuntimeDetail(detail)
-  }, [])
-
-  const handleSelectTerminal = useCallback(
-    (id: string): void => {
-      setSidebarPopoverOpen(false)
-      if (tabHost.multiDocHosted) ctx.openScreen(buildTerminalScreenTarget({ id }))
-      else updateParams({ id }, { push: true })
-    },
-    [tabHost.multiDocHosted, ctx, updateParams],
+  const overviewStatusCounts = useMemo(
+    () => computeTerminalStatusCounts(terminals.filter((i) =>
+      (selectedNodeFilter === 'all' || i.nodeId === selectedNodeFilter) &&
+      (selectedProjectFilter === 'all' || resolveTerminalProjectKey(i) === selectedProjectFilter),
+    )),
+    [terminals, selectedNodeFilter, selectedProjectFilter],
   )
 
-  const handleOpenSplitTerminal = useCallback(
-    (id: string): void => {
-      setSidebarPopoverOpen(false)
-      ctx.openSplitScreen(buildTerminalScreenTarget({ id }))
-    },
-    [ctx],
-  )
+  const handleSelectTerminal = useCallback((id: string): void => {
+    setSidebarPopoverOpen(false)
+    if (tabHost.multiDocHosted) ctx.openScreen(buildTerminalScreenTarget({ id }))
+    else updateParams({ id }, { push: true })
+  }, [tabHost.multiDocHosted, ctx, updateParams])
+
+  const handleOpenSplitTerminal = useCallback((id: string): void => {
+    setSidebarPopoverOpen(false); ctx.openSplitScreen(buildTerminalScreenTarget({ id }))
+  }, [ctx])
 
   const handleOpenOverview = useCallback((): void => {
     setSidebarPopoverOpen(false)
@@ -1039,171 +434,51 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     else updateParams({ id: undefined }, { push: true })
   }, [tabHost.multiDocHosted, ctx, updateParams])
 
-  const handleOpenCreateDrawer = useCallback(
-    (explicitNodeId?: string, explicitCwd?: string): void => {
+  const closeCreateDrawer = useCallback(() => {
+    drawer.close({ node: undefined, cwd: undefined, preset: undefined, model: undefined })
+    setCreateSeed({})
+  }, [drawer])
+
+  const handleOpenCreateDrawer = useCallback((explicitNodeId?: string, explicitCwd?: string): void => {
+    setSidebarPopoverOpen(false)
+    const inheritedNodeId = explicitNodeId ?? activeTerminal?.nodeId
+    const inheritedCwd = explicitCwd !== undefined ? explicitCwd : explicitNodeId !== undefined && explicitNodeId !== activeTerminal?.nodeId ? undefined : activeTerminal?.cwd
+    setCreateSeed({ nodeId: inheritedNodeId, cwd: inheritedCwd })
+    drawer.openCreate({ node: inheritedNodeId || undefined })
+  }, [activeTerminal, drawer])
+
+  const handleNewFromTerminal = useCallback((item: TerminalListItem): void => {
+    setSidebarPopoverOpen(false)
+    setCreateSeed({ nodeId: item.nodeId, cwd: item.cwd, presetId: item.presetId, model: item.model })
+    drawer.openCreate({ node: item.nodeId || undefined })
+  }, [drawer])
+
+  const handleCreated = useCallback((terminalId: string): void => {
+    closeCreateDrawer()
+    if (tabHost.multiDocHosted) ctx.openScreen(buildTerminalScreenTarget({ id: terminalId }), { tabMode: 'pinned' })
+    else updateParams({ id: terminalId }, { push: true })
+  }, [closeCreateDrawer, tabHost.multiDocHosted, ctx, updateParams])
+
+  const actions = useTerminalActions({
+    requestIdPrefix: 'dup',
+    onDuplicated: handleCreated,
+    onClosed: (target) => {
       setSidebarPopoverOpen(false)
-      const inheritedNodeId = explicitNodeId ?? activeTerminal?.nodeId
-      const inheritedCwd =
-        explicitCwd !== undefined
-          ? explicitCwd
-          : explicitNodeId !== undefined && explicitNodeId !== activeTerminal?.nodeId
-            ? undefined
-            : activeTerminal?.cwd
-      setCreateDrawerInitialNodeId(inheritedNodeId)
-      setCreateDrawerInitialCwd(inheritedCwd)
-      setCreateDrawerInitialPresetId(undefined)
-      setCreateDrawerInitialModel(undefined)
-      drawer.openCreate({ node: inheritedNodeId || undefined })
+      if (tabHost.multiDocHosted && target.id === paramId) ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
+      else if (target.id === paramId) updateParams({ id: undefined })
+      closeMobileSidebar?.()
     },
-    [activeTerminal, drawer],
-  )
-
-  const handleNewFromTerminal = useCallback(
-    (item: TerminalListItem): void => {
-      setSidebarPopoverOpen(false)
-      setCreateDrawerInitialNodeId(item.nodeId)
-      setCreateDrawerInitialCwd(item.cwd)
-      setCreateDrawerInitialPresetId(item.presetId)
-      setCreateDrawerInitialModel(item.model)
-      drawer.openCreate({ node: item.nodeId || undefined })
-    },
-    [drawer],
-  )
-
-  const handleCreated = useCallback(
-    (terminalId: string): void => {
-      drawer.close({ node: undefined, cwd: undefined, preset: undefined, model: undefined })
-      setCreateDrawerInitialNodeId(undefined)
-      setCreateDrawerInitialCwd(undefined)
-      setCreateDrawerInitialPresetId(undefined)
-      setCreateDrawerInitialModel(undefined)
-      if (tabHost.multiDocHosted) {
-        ctx.openScreen(buildTerminalScreenTarget({ id: terminalId }), { tabMode: 'pinned' })
-      } else {
-        updateParams({ id: terminalId }, { push: true })
-      }
-    },
-    [drawer, tabHost.multiDocHosted, ctx, updateParams],
-  )
-
-  const handleDuplicateTerminal = useCallback(
-    async (item: TerminalListItem): Promise<void> => {
-      try {
-        const res = (await ctx.callAction('duplicate', {
-          id: item.id,
-          requestId: `dup-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        })) as TerminalCreateResult
-        handleCreated(res.item.id)
-      } catch (err) {
-        ctx.notify(formatErrorMessage(err), 'error')
-      }
-    },
-    [ctx, handleCreated],
-  )
-
-  const handleRestart = useCallback(
-    async (item: TerminalListItem): Promise<void> => {
-      try {
-        await ctx.callAction('restart', { id: item.id, expectedGeneration: item.generation })
-      } catch (err) {
-        ctx.notify(formatErrorMessage(err), 'error')
-      }
-    },
-    [ctx],
-  )
-
-  const executeCloseTerminal = useCallback(
-    async (target: TerminalListItem): Promise<void> => {
-      setClosing(true)
-      try {
-        await ctx.callAction('close', { id: target.id })
-        setPendingCloseItem(null)
-        setSidebarPopoverOpen(false)
-        if (tabHost.multiDocHosted && target.id === paramId) {
-          ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
-        } else if (target.id === paramId) {
-          updateParams({ id: undefined })
-        }
-        closeMobileSidebar?.()
-      } catch (err) {
-        ctx.notify(formatErrorMessage(err), 'error')
-      } finally {
-        setClosing(false)
-      }
-    },
-    [ctx, tabHost.multiDocHosted, paramId, updateParams, closeMobileSidebar],
-  )
-
-  const handleRequestCloseTerminal = useCallback(
-    (item: TerminalListItem): void => {
-      if (item.processState === 'exited' && item.exitCode === 0) void executeCloseTerminal(item)
-      else setPendingCloseItem(item)
-    },
-    [executeCloseTerminal],
-  )
-
-  const handleConfirmPruneExited = useCallback(async (): Promise<void> => {
-    setPruningExited(true)
-    try {
-      await ctx.callAction(
-        'prune_exited',
-        selectedNodeFilter !== 'all' ? { nodeId: selectedNodeFilter } : {},
-      )
-      setConfirmPruneOpen(false)
-    } catch (err) {
-      ctx.notify(formatErrorMessage(err), 'error')
-    } finally {
-      setPruningExited(false)
-    }
-  }, [ctx, selectedNodeFilter])
-
-  const handleConfirmRename = useCallback(async (): Promise<void> => {
-    if (!renamingItem) return
-    const nextTitle = renameDraft.trim()
-    if (nextTitle === '') return
-    setRenaming(true)
-    try {
-      await ctx.callAction('rename', { id: renamingItem.id, title: nextTitle })
-      setRenamingItem(null)
-    } catch (err) {
-      ctx.notify(formatErrorMessage(err), 'error')
-    } finally {
-      setRenaming(false)
-    }
-  }, [renamingItem, renameDraft, ctx])
-
-  const startRename = (item: TerminalListItem): void => {
-    setRenamingItem(item)
-    setRenameDraft(item.title)
-  }
+  })
 
   const sidebarElement = (
     <TerminalSidebar
-      items={terminals}
-      presets={presets}
-      activeId={activeTerminal?.id ?? ''}
-      isOverviewMode={isOverviewMode}
-      createDrawerOpen={createDrawerOpen}
-      groupBy={sidebarGroupBy}
-      onGroupByChange={setSidebarGroupBy}
-      searchQuery={sidebarSearchQuery}
-      onSearchChange={setSidebarSearchQuery}
-      nodeNames={nodeNames}
-      nodeOnlineMap={nodeOnlineMap}
-      collapsedGroups={sidebarCollapsedGroups}
-      onToggleGroup={(groupKey) =>
-        setSidebarCollapsedGroups({
-          ...sidebarCollapsedGroups,
-          [groupKey]: !sidebarCollapsedGroups[groupKey],
-        })
-      }
-      onOpenOverview={handleOpenOverview}
-      onSelectTerminal={handleSelectTerminal}
-      onOpenSplitTerminal={handleOpenSplitTerminal}
-      onRequestRestart={(item) => void handleRestart(item)}
-      onRequestNewFromTerminal={handleNewFromTerminal}
-      onRequestRename={startRename}
-      onRequestClose={handleRequestCloseTerminal}
+      items={terminals} presets={presets} activeId={activeTerminal?.id ?? ''} isOverviewMode={isOverviewMode}
+      createDrawerOpen={createDrawerOpen} groupBy={sidebarGroupBy} onGroupByChange={setSidebarGroupBy}
+      searchQuery={sidebarSearchQuery} onSearchChange={setSidebarSearchQuery} nodeNames={nodeNames} nodeOnlineMap={nodeOnlineMap}
+      collapsedGroups={sidebarCollapsedGroups} onToggleGroup={(k) => setSidebarCollapsedGroups({ ...sidebarCollapsedGroups, [k]: !sidebarCollapsedGroups[k] })}
+      onOpenOverview={handleOpenOverview} onSelectTerminal={handleSelectTerminal} onOpenSplitTerminal={handleOpenSplitTerminal}
+      onRequestRestart={(item) => void actions.restart(item)} onRequestNewFromTerminal={handleNewFromTerminal}
+      onRequestRename={actions.startRename} onRequestClose={actions.requestClose}
       onOpenCreate={(seed) => handleOpenCreateDrawer(seed?.nodeId, seed?.cwd)}
     />
   )
@@ -1214,348 +489,174 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     return terminals.map((item) => {
       const status = resolveTerminalStatusPresentation(item, locale)
       return {
-        key: item.id,
-        label: item.title,
-        title: `${item.nodeId} · ${item.cwd}`,
-        icon: resolvePresetIcon(item.presetId, presets),
+        key: item.id, label: item.title, title: `${item.nodeId} · ${item.cwd}`, icon: resolvePresetIcon(item.presetId, presets),
         ...(status.tone !== null ? { statusTone: status.tone, statusLabel: status.tooltip } : {}),
       }
     })
   }, [tabHost.multiDocHosted, terminals, presets, locale])
 
+  const openShortcutsDrawer = (mode: 'shortcuts' | 'shortcuts-create'): void => { setPendingMacroSeed(null); drawer.openItem(mode) }
+
   const topbarActions = (
     <>
       {!sidebarHosted ? (
         <Popover open={sidebarPopoverOpen} onOpenChange={setSidebarPopoverOpen}>
-          <PopoverTrigger asChild>
-            <IconButton variant="ghost" size="sm" icon="list-tree" label={t(TERMINAL_COPY.screenTitle)} />
-          </PopoverTrigger>
-          <PopoverPortal>
-            <PopoverContent align="end" className="term-sidebar-popover">
-              {sidebarElement}
-            </PopoverContent>
-          </PopoverPortal>
+          <PopoverTrigger asChild><IconButton variant="ghost" size="sm" icon="list-tree" label={t(TERMINAL_COPY.screenTitle)} /></PopoverTrigger>
+          <PopoverPortal><PopoverContent align="end" className="term-sidebar-popover">{sidebarElement}</PopoverContent></PopoverPortal>
         </Popover>
       ) : null}
       {activeTerminal ? (
         <>
-          <DesktopShortcutPopover
-            className="term-topbar-desktop-only"
-            open={shortcutsPopoverOpen}
-            onOpenChange={setShortcutsPopoverOpen}
-            activePresetId={activeTerminal.presetId}
-            activeProcess={activeTerminal.activeProcess}
-            foregroundCommand={activeTerminal.foregroundCommand}
-            processOverride={processOverride}
-            onProcessOverrideChange={setProcessOverride}
-            onSendSequence={(seq) => viewportControllerRef.current?.sendSequence(seq)}
-            onInsertToSendBox={(text) => viewportControllerRef.current?.insertToSendBox(text)}
-            onReturnFocus={() => viewportControllerRef.current?.focusTerminal()}
-            onOpenCreate={() => {
-              setPendingMacroSeed(null)
-              drawer.openItem('shortcuts-create')
-            }}
-            onOpenManager={() => {
-              setPendingMacroSeed(null)
-              drawer.openItem('shortcuts')
-            }}
-            preferencesOverride={preferences}
-            pinned={shortcutsPinned}
-            onPinnedChange={setShortcutsPinned}
-          />
-          <IconButton
-            variant="ghost"
-            size="sm"
-            icon="message-square"
-            active={viewportState.desktopSendBoxOpen}
-            aria-pressed={viewportState.desktopSendBoxOpen}
-            label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
-            title={`${t(TERMINAL_INPUT_COPY.toggleSendBox)} (${formatShortcutDisplay('Mod+Shift+E')})`}
-            className="term-topbar-desktop-only"
-            data-testid="terminal-desktop-sendbox-toggle"
-            onClick={() => viewportControllerRef.current?.toggleSendBox()}
+          <TerminalViewportToolbarControls
+            terminal={activeTerminal} viewportState={viewportState} controllerRef={viewportControllerRef}
+            shortcutsPopoverOpen={shortcutsPopoverOpen} onShortcutsPopoverOpenChange={setShortcutsPopoverOpen}
+            processOverride={processOverride} onProcessOverrideChange={setProcessOverride}
+            shortcutsPinned={shortcutsPinned} onShortcutsPinnedChange={setShortcutsPinned}
+            preferences={preferences} sendBoxDesktopOnly
+            onOpenCreate={() => openShortcutsDrawer('shortcuts-create')} onOpenManager={() => openShortcutsDrawer('shortcuts')}
           />
           {changesPluginActive ? (
             <IconButton
-              variant="ghost"
-              size="sm"
-              icon="file-diff"
-              label={t(TERMINAL_COPY.splitChanges)}
-              className="term-topbar-desktop-only"
+              variant="ghost" size="sm" icon="file-diff" label={t(TERMINAL_COPY.splitChanges)} className="term-topbar-desktop-only"
               data-testid="terminal-split-changes-btn"
-              onClick={() =>
-                ctx.openSplitScreen(
-                  buildChangesSplitTarget(activeTerminal.conversationId, activeTerminal.id),
-                )
-              }
+              onClick={() => ctx.openSplitScreen(buildChangesSplitTarget(activeTerminal.conversationId, activeTerminal.id))}
             />
           ) : null}
         </>
       ) : null}
       <TerminalMoreMenu
-        terminal={activeTerminal}
-        viewportState={viewportState}
-        controllerRef={viewportControllerRef}
-        inline={props.inlineDrawer}
-        onOpenPresets={() => drawer.openItem('presets')}
-        onOpenShortcutsManager={() => drawer.openItem('shortcuts')}
-        onOpenToolbarManager={() => drawer.openItem('toolbar')}
-        onOpenCreate={() => handleOpenCreateDrawer()}
-        onRequestDuplicate={activeTerminal ? () => void handleDuplicateTerminal(activeTerminal) : undefined}
+        terminal={activeTerminal} viewportState={viewportState} controllerRef={viewportControllerRef} inline={props.inlineDrawer}
+        onOpenPresets={() => drawer.openItem('presets')} onOpenShortcutsManager={() => drawer.openItem('shortcuts')}
+        onOpenToolbarManager={() => drawer.openItem('toolbar')} onOpenCreate={() => handleOpenCreateDrawer()}
+        onRequestDuplicate={activeTerminal ? () => void actions.duplicate(activeTerminal) : undefined}
         onRequestNewFromTerminal={activeTerminal ? () => handleNewFromTerminal(activeTerminal) : undefined}
-        onRequestRename={activeTerminal ? () => startRename(activeTerminal) : undefined}
-        onRestart={activeTerminal ? () => void handleRestart(activeTerminal) : undefined}
-        onRequestClose={
-          activeTerminal ? () => handleRequestCloseTerminal(activeTerminal) : undefined
-        }
+        onRequestRename={activeTerminal ? () => actions.startRename(activeTerminal) : undefined}
+        onRestart={activeTerminal ? () => void actions.restart(activeTerminal) : undefined}
+        onRequestClose={activeTerminal ? () => actions.requestClose(activeTerminal) : undefined}
       />
       <Button
-        variant="primary"
-        size="sm"
-        icon="plus"
-        className="term-topbar-new-terminal-btn"
-        data-testid="terminal-topbar-new-terminal"
-        title={`${t(TERMINAL_COPY.newTerminal)} (${formatShortcutDisplay('Mod+Alt+T')})`}
-        onClick={() => handleOpenCreateDrawer()}
+        variant="primary" size="sm" icon="plus" className="term-topbar-new-terminal-btn" data-testid="terminal-topbar-new-terminal"
+        title={`${t(TERMINAL_COPY.newTerminal)} (${formatShortcutDisplay('Mod+Alt+T')})`} onClick={() => handleOpenCreateDrawer()}
       >
         <span className="pane-action-label">{t(TERMINAL_COPY.newTerminal)}</span>
       </Button>
     </>
   )
 
-  const showProjectFilterSelect = projectOptions.length > 0 || selectedProjectFilter !== 'all'
-  const showNodeFilterSelect = nodeOptions.length >= 2 || selectedNodeFilter !== 'all'
+  const statusTabs: ReadonlyArray<{ value: TerminalOverviewStatusFilter; label: string; count: number; show: boolean }> = [
+    { value: 'all', label: t(TERMINAL_COPY.statusFilterAll), count: overviewStatusCounts.all, show: true },
+    { value: 'attention', label: t(TERMINAL_COPY.statusFilterAttention), count: overviewStatusCounts.attention, show: true },
+    { value: 'running', label: t(TERMINAL_COPY.statusFilterRunning), count: overviewStatusCounts.running, show: true },
+    { value: 'unread', label: t(TERMINAL_COPY.statusFilterUnread), count: overviewStatusCounts.unread, show: overviewStatusCounts.unread > 0 || statusFilter === 'unread' },
+    { value: 'idle', label: t(TERMINAL_COPY.statusFilterIdle), count: overviewStatusCounts.idle, show: overviewStatusCounts.idle > 0 || statusFilter === 'idle' },
+    { value: 'exited', label: t(TERMINAL_COPY.statusFilterExited), count: overviewStatusCounts.exited, show: true },
+  ]
+
   const overviewToolbar = isOverviewMode ? (
     <ScreenToolbar
-      className="term-overview-toolbar"
-      label={t(TERMINAL_COPY.allTerminalsOverview)}
+      className="term-overview-toolbar" label={t(TERMINAL_COPY.allTerminalsOverview)}
       actions={
         <SearchBox
-          variant="toolbar"
-          size="sm"
-          className="term-overview-search-box"
-          value={overviewSearchQuery}
-          placeholder={t(TERMINAL_COPY.searchTerminals)}
-          ariaLabel={t(TERMINAL_COPY.sidebarFilter)}
-          clearLabel={t(TERMINAL_COPY.clearFilter)}
+          variant="toolbar" size="sm" className="term-overview-search-box" value={overviewSearchQuery}
+          placeholder={t(TERMINAL_COPY.searchTerminals)} ariaLabel={t(TERMINAL_COPY.sidebarFilter)} clearLabel={t(TERMINAL_COPY.clearFilter)}
           onChange={setOverviewSearchQuery}
         />
       }
     >
-      <Tabs
-        variant="segmented"
-        size="sm"
-        value={statusFilter}
-        onValueChange={(next) => setStatusFilter(next as TerminalOverviewStatusFilter)}
-      >
+      <Tabs variant="segmented" size="sm" value={statusFilter} onValueChange={(next) => setStatusFilter(next as TerminalOverviewStatusFilter)}>
         <TabsList aria-label={t(TERMINAL_COPY.allTerminalsOverview)}>
-          <TabsTrigger value="all" data-testid="terminal-overview-filter-all">
-            {t(TERMINAL_COPY.statusFilterAll)}
-            <TabCount>{overviewStatusCounts.all}</TabCount>
-          </TabsTrigger>
-          <TabsTrigger value="attention" data-testid="terminal-overview-filter-attention">
-            {t(TERMINAL_COPY.statusFilterAttention)}
-            <TabCount>{overviewStatusCounts.attention}</TabCount>
-          </TabsTrigger>
-          <TabsTrigger value="running" data-testid="terminal-overview-filter-running">
-            {t(TERMINAL_COPY.statusFilterRunning)}
-            <TabCount>{overviewStatusCounts.running}</TabCount>
-          </TabsTrigger>
-          {overviewStatusCounts.unread > 0 || statusFilter === 'unread' ? (
-            <TabsTrigger value="unread" data-testid="terminal-overview-filter-unread">
-              {t(TERMINAL_COPY.statusFilterUnread)}
-              <TabCount>{overviewStatusCounts.unread}</TabCount>
+          {statusTabs.filter((tab) => tab.show).map((tab) => (
+            <TabsTrigger key={tab.value} value={tab.value} data-testid={`terminal-overview-filter-${tab.value}`}>
+              {tab.label}<TabCount>{tab.count}</TabCount>
             </TabsTrigger>
-          ) : null}
-          {overviewStatusCounts.idle > 0 || statusFilter === 'idle' ? (
-            <TabsTrigger value="idle" data-testid="terminal-overview-filter-idle">
-              {t(TERMINAL_COPY.statusFilterIdle)}
-              <TabCount>{overviewStatusCounts.idle}</TabCount>
-            </TabsTrigger>
-          ) : null}
-          <TabsTrigger value="exited" data-testid="terminal-overview-filter-exited">
-            {t(TERMINAL_COPY.statusFilterExited)}
-            <TabCount>{overviewStatusCounts.exited}</TabCount>
-          </TabsTrigger>
+          ))}
         </TabsList>
       </Tabs>
       <div className="term-overview-filter-selects">
-        {showProjectFilterSelect ? (
+        {projectOptions.length > 0 || selectedProjectFilter !== 'all' ? (
           <Select
-            size="sm"
-            className="term-overview-filter-select"
-            aria-label={t(TERMINAL_COPY.projectFilterLabel)}
-            value={selectedProjectFilter}
-            options={[
-              { value: 'all', label: t(TERMINAL_COPY.projectFilterAll) },
-              ...projectOptions.map((opt) => ({ value: opt.key, label: opt.label })),
-            ]}
-            onChange={(event) => setSelectedProjectFilter(event.target.value || 'all')}
+            size="sm" className="term-overview-filter-select" aria-label={t(TERMINAL_COPY.projectFilterLabel)} value={selectedProjectFilter}
+            options={[{ value: 'all', label: t(TERMINAL_COPY.projectFilterAll) }, ...projectOptions.map((o) => ({ value: o.key, label: o.label }))]}
+            onChange={(e) => setSelectedProjectFilter(e.target.value || 'all')}
           />
         ) : null}
-        {showNodeFilterSelect ? (
+        {nodeOptions.length >= 2 || selectedNodeFilter !== 'all' ? (
           <Select
-            size="sm"
-            className="term-overview-filter-select"
-            aria-label={t(TERMINAL_COPY.nodeFilterLabel)}
-            value={selectedNodeFilter}
-            options={[
-              { value: 'all', label: t(TERMINAL_COPY.allNodes) },
-              ...nodeOptions.map((opt) => ({ value: opt.nodeId, label: opt.label })),
-            ]}
-            onChange={(event) => setSelectedNodeFilter(event.target.value || 'all')}
+            size="sm" className="term-overview-filter-select" aria-label={t(TERMINAL_COPY.nodeFilterLabel)} value={selectedNodeFilter}
+            options={[{ value: 'all', label: t(TERMINAL_COPY.allNodes) }, ...nodeOptions.map((o) => ({ value: o.nodeId, label: o.label }))]}
+            onChange={(e) => setSelectedNodeFilter(e.target.value || 'all')}
           />
         ) : null}
         <Select<TerminalGroupBy>
-          size="sm"
-          className="term-overview-filter-select term-overview-group-select"
-          prefixIcon="layers"
-          aria-label={t(TERMINAL_COPY.groupByLabel)}
-          value={overviewGroupBy}
+          size="sm" className="term-overview-filter-select term-overview-group-select" prefixIcon="layers"
+          aria-label={t(TERMINAL_COPY.groupByLabel)} value={overviewGroupBy}
           options={[
             { value: 'status', label: t(TERMINAL_COPY.groupByStatus) },
             { value: 'project', label: t(TERMINAL_COPY.groupByProject) },
             { value: 'node', label: t(TERMINAL_COPY.groupByNode) },
           ]}
-          onChange={(event) => setOverviewGroupBy(event.target.value as TerminalGroupBy)}
+          onChange={(e) => setOverviewGroupBy(e.target.value as TerminalGroupBy)}
         />
       </div>
     </ScreenToolbar>
   ) : undefined
 
-  const hasOverlayOpen =
-    createDrawerOpen ||
-    presetsDrawerOpen ||
-    keybindingDrawerOpen ||
-    toolbarDrawerOpen ||
-    renamingItem !== null ||
-    pendingCloseItem !== null ||
-    confirmPruneOpen ||
-    titlePopoverOpen ||
-    shortcutsPopoverOpen ||
-    sidebarPopoverOpen
+  const hasOverlayOpen = createDrawerOpen || presetsDrawerOpen || keybindingDrawerOpen || toolbarDrawerOpen ||
+    actions.renamingItem !== null || actions.pendingCloseItem !== null || actions.confirmPruneOpen ||
+    titlePopoverOpen || shortcutsPopoverOpen || sidebarPopoverOpen
 
   return (
     <Screen
-      layout={isOverviewMode ? 'contained' : 'full-bleed'}
-      toolbar={overviewToolbar}
-      className="term-screen"
+      layout={isOverviewMode ? 'contained' : 'full-bleed'} toolbar={overviewToolbar} className="term-screen"
       title={activeTerminal ? activeTerminal.title : t(TERMINAL_COPY.allTerminalsOverview)}
-      titlePopover={
-        activeTerminal !== undefined ? (
-          <TerminalTitlePopover
-            terminal={activeTerminal}
-            presets={presets}
-            nodeNames={nodeNames}
-            onRequestRename={() => {
-              setTitlePopoverOpen(false)
-              startRename(activeTerminal)
-            }}
-          />
-        ) : undefined
-      }
-      titlePopoverOpen={activeTerminal !== undefined ? titlePopoverOpen : undefined}
-      onTitlePopoverOpenChange={activeTerminal !== undefined ? setTitlePopoverOpen : undefined}
-      sidebar={sidebarElement}
-      sidebarTitle={t(TERMINAL_COPY.screenTitle)}
-      tabTitle={
-        isMultiDocTerminalTab
-          ? activeTerminal?.title ?? paramId
-          : isOverviewMode
-            ? t(TERMINAL_COPY.allTerminalsOverview)
-            : undefined
-      }
-      tabIcon={
-        isMultiDocTerminalTab
-          ? activeTerminal
-            ? resolvePresetIcon(activeTerminal.presetId, presets)
-            : 'terminal'
-          : undefined
-      }
-      tabTooltip={
-        isMultiDocTerminalTab && activeTerminal
-          ? `${activeTerminal.nodeId} · ${activeTerminal.cwd}`
-          : undefined
-      }
+      titlePopover={activeTerminal ? (
+        <TerminalTitlePopover terminal={activeTerminal} presets={presets} nodeNames={nodeNames} onRequestRename={() => { setTitlePopoverOpen(false); actions.startRename(activeTerminal) }} />
+      ) : undefined}
+      titlePopoverOpen={activeTerminal ? titlePopoverOpen : undefined}
+      onTitlePopoverOpenChange={activeTerminal ? setTitlePopoverOpen : undefined}
+      sidebar={sidebarElement} sidebarTitle={t(TERMINAL_COPY.screenTitle)}
+      tabTitle={isMultiDocTerminalTab ? activeTerminal?.title ?? paramId : isOverviewMode ? t(TERMINAL_COPY.allTerminalsOverview) : undefined}
+      tabIcon={isMultiDocTerminalTab ? (activeTerminal ? resolvePresetIcon(activeTerminal.presetId, presets) : 'terminal') : undefined}
+      tabTooltip={isMultiDocTerminalTab && activeTerminal ? `${activeTerminal.nodeId} · ${activeTerminal.cwd}` : undefined}
       actions={topbarActions}
     >
       <div className={`term-workspace${isOverviewMode ? ' term-workspace--overview' : ''}`}>
         {!tabHost.multiDocHosted && tabStripItems.length > 0 ? (
           <TabStrip
-            variant="panel"
-            ariaLabel={t(TERMINAL_COPY.screenTitle)}
-            items={tabStripItems}
-            activeKey={activeTerminal?.id ?? ''}
+            variant="panel" ariaLabel={t(TERMINAL_COPY.screenTitle)} items={tabStripItems} activeKey={activeTerminal?.id ?? ''}
             onActivate={handleSelectTerminal}
-            onClose={(key) => {
-              const found = terminals.find((item) => item.id === key)
-              if (found) handleRequestCloseTerminal(found)
-            }}
+            onClose={(key) => { const found = terminals.find((i) => i.id === key); if (found) actions.requestClose(found) }}
           />
         ) : null}
 
         <div className={`term-stage-body${isOverviewMode ? ' term-stage-body--overview' : ''}`}>
           {activeTerminal !== undefined ? (
             <TerminalViewport
-              key={activeTerminal.id}
-              terminal={activeTerminal}
-              active={tabHost.active}
-              autoFocusOnActivate
-              autoFocusBlocked={hasOverlayOpen}
-              inlineDrawer={props.inlineDrawer}
-              controllerRef={viewportControllerRef}
-              preferences={preferences}
-              shortcutsPinned={shortcutsPinned}
-              processOverride={processOverride}
-              onProcessOverrideChange={setProcessOverride}
-              onUnpinShortcuts={() => setShortcutsPinned(false)}
-              onOpenShortcutsPopover={() => setShortcutsPopoverOpen(true)}
-              onOpenShortcutsManager={() => {
-                setPendingMacroSeed(null)
-                drawer.openItem('shortcuts')
-              }}
-              onOpenShortcutsCreate={() => {
-                setPendingMacroSeed(null)
-                drawer.openItem('shortcuts-create')
-              }}
+              key={activeTerminal.id} terminal={activeTerminal} active={tabHost.active} autoFocusOnActivate autoFocusBlocked={hasOverlayOpen}
+              inlineDrawer={props.inlineDrawer} controllerRef={viewportControllerRef} preferences={preferences}
+              shortcutsPinned={shortcutsPinned} processOverride={processOverride} onProcessOverrideChange={setProcessOverride}
+              onUnpinShortcuts={() => setShortcutsPinned(false)} onOpenShortcutsPopover={() => setShortcutsPopoverOpen(true)}
+              onOpenShortcutsManager={() => openShortcutsDrawer('shortcuts')} onOpenShortcutsCreate={() => openShortcutsDrawer('shortcuts-create')}
               onSaveDraftAsMacro={(draftText, proc) => {
                 setPendingMacroSeed({ text: draftText, process: proc ?? activeTerminal.activeProcess ?? activeTerminal.presetId })
                 drawer.openItem('shortcuts')
               }}
-              onOpenToolbarManager={() => drawer.openItem('toolbar')}
-              onViewportStateChange={setViewportState}
-              onRuntimeUpdate={handleRuntimeUpdate}
-              onRestart={() => void handleRestart(activeTerminal)}
-              wsOptionsOverride={props.wsOptionsOverride}
-              xtermCtors={props.xtermCtors}
+              onOpenToolbarManager={() => drawer.openItem('toolbar')} onViewportStateChange={setViewportState}
+              onRuntimeUpdate={updateTerminalRuntimeDetail} onRestart={() => void actions.restart(activeTerminal)}
+              wsOptionsOverride={props.wsOptionsOverride} xtermCtors={props.xtermCtors}
             />
           ) : isMissingTerminal ? (
             <div className="term-empty-stage">
-              {!isDocsLoaded ? (
-                <LoadingState label={t(TERMINAL_COPY.loading)} />
-              ) : (
+              {!isDocsLoaded ? <LoadingState label={t(TERMINAL_COPY.loading)} /> : (
                 <EmptyState
-                  icon="terminal"
-                  title={t(TERMINAL_COPY.terminalNotFoundTitle)}
-                  hint={t(TERMINAL_COPY.terminalNotFoundDesc)}
+                  icon="terminal" title={t(TERMINAL_COPY.terminalNotFoundTitle)} hint={t(TERMINAL_COPY.terminalNotFoundDesc)}
                   action={
                     <Stack direction="horizontal" gap="sm" wrap>
-                      {tabHost.multiDocHosted && tabHost.closeTab !== undefined ? (
-                        <Button
-                          variant="secondary"
-                          size="md"
-                          icon="x"
-                          onClick={() => tabHost.closeTab?.({ force: true })}
-                        >
-                          {t(TERMINAL_COPY.closeTab)}
-                        </Button>
+                      {tabHost.multiDocHosted && tabHost.closeTab ? (
+                        <Button variant="secondary" size="md" icon="x" onClick={() => tabHost.closeTab?.({ force: true })}>{t(TERMINAL_COPY.closeTab)}</Button>
                       ) : null}
-                      <Button variant="secondary" size="md" icon="layout-grid" onClick={handleOpenOverview}>
-                        {t(TERMINAL_COPY.backToOverview)}
-                      </Button>
-                      <Button variant="primary" size="md" icon="plus" onClick={() => handleOpenCreateDrawer()}>
-                        {t(TERMINAL_COPY.newTerminal)}
-                      </Button>
+                      <Button variant="secondary" size="md" icon="layout-grid" onClick={handleOpenOverview}>{t(TERMINAL_COPY.backToOverview)}</Button>
+                      <Button variant="primary" size="md" icon="plus" onClick={() => handleOpenCreateDrawer()}>{t(TERMINAL_COPY.newTerminal)}</Button>
                     </Stack>
                   }
                 />
@@ -1564,163 +665,59 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           ) : terminals.length === 0 ? (
             <div className="term-empty-stage">
               <EmptyState
-                icon="terminal"
-                title={t(TERMINAL_COPY.noTerminalsTitle)}
-                hint={t(TERMINAL_COPY.noTerminalsDesc)}
-                action={
-                  <Button variant="primary" size="md" icon="plus" onClick={() => handleOpenCreateDrawer()}>
-                    {t(TERMINAL_COPY.newTerminal)}
-                  </Button>
-                }
+                icon="terminal" title={t(TERMINAL_COPY.noTerminalsTitle)} hint={t(TERMINAL_COPY.noTerminalsDesc)}
+                action={<Button variant="primary" size="md" icon="plus" onClick={() => handleOpenCreateDrawer()}>{t(TERMINAL_COPY.newTerminal)}</Button>}
               />
             </div>
           ) : (
             <TerminalOverviewStage
-              items={terminals}
-              presets={presets}
-              nodeNames={nodeNames}
-              nodeOnlineMap={nodeOnlineMap}
-              groupBy={overviewGroupBy}
-              collapsedGroups={overviewCollapsedGroups}
-              onToggleGroup={(groupKey) =>
-                setOverviewCollapsedGroups({
-                  ...overviewCollapsedGroups,
-                  [groupKey]: !overviewCollapsedGroups[groupKey],
-                })
-              }
-              selectedNodeFilter={selectedNodeFilter}
-              selectedProjectFilter={selectedProjectFilter}
-              onSelectProjectFilter={setSelectedProjectFilter}
-              statusFilter={statusFilter}
-              searchQuery={overviewSearchQuery}
-              onSelectTerminal={handleSelectTerminal}
-              onOpenSplitTerminal={handleOpenSplitTerminal}
-              onRequestRestart={(item) => void handleRestart(item)}
-              onRequestNewFromTerminal={handleNewFromTerminal}
-              onRequestRename={startRename}
-              onRequestClose={handleRequestCloseTerminal}
-              onPruneExited={() => setConfirmPruneOpen(true)}
-              pruningExited={pruningExited}
-              onResetFilters={() => {
-                setSelectedNodeFilter('all')
-                setSelectedProjectFilter('all')
-                setStatusFilter('all')
-                setOverviewSearchQuery('')
-              }}
+              items={terminals} presets={presets} nodeNames={nodeNames} nodeOnlineMap={nodeOnlineMap}
+              groupBy={overviewGroupBy} collapsedGroups={overviewCollapsedGroups}
+              onToggleGroup={(k) => setOverviewCollapsedGroups({ ...overviewCollapsedGroups, [k]: !overviewCollapsedGroups[k] })}
+              selectedNodeFilter={selectedNodeFilter} selectedProjectFilter={selectedProjectFilter} onSelectProjectFilter={setSelectedProjectFilter}
+              statusFilter={statusFilter} searchQuery={overviewSearchQuery}
+              onSelectTerminal={handleSelectTerminal} onOpenSplitTerminal={handleOpenSplitTerminal}
+              onRequestRestart={(item) => void actions.restart(item)} onRequestNewFromTerminal={handleNewFromTerminal}
+              onRequestRename={actions.startRename} onRequestClose={actions.requestClose}
+              onPruneExited={() => actions.setConfirmPruneOpen(true)} pruningExited={actions.pruningExited}
+              onResetFilters={() => { setSelectedNodeFilter('all'); setSelectedProjectFilter('all'); setStatusFilter('all'); setOverviewSearchQuery('') }}
             />
           )}
         </div>
 
         <CreateTerminalDrawer
-          open={createDrawerOpen}
-          inline={props.inlineDrawer}
-          nodes={nodes}
-          presets={presets}
-          sessions={liveDocs.sessions}
-          initialNodeId={createDrawerNodeId}
-          initialCwd={createDrawerInitialCwd ?? params['cwd']}
-          initialPresetId={createDrawerInitialPresetId ?? params['preset']}
-          initialModel={createDrawerInitialModel ?? params['model']}
-          onClose={() => {
-            drawer.close({ node: undefined, cwd: undefined, preset: undefined, model: undefined })
-            setCreateDrawerInitialNodeId(undefined)
-            setCreateDrawerInitialCwd(undefined)
-            setCreateDrawerInitialPresetId(undefined)
-            setCreateDrawerInitialModel(undefined)
-          }}
-          onCreated={handleCreated}
+          open={createDrawerOpen} inline={props.inlineDrawer} nodes={nodes} presets={presets} sessions={liveDocs.sessions}
+          initialNodeId={createSeed.nodeId ?? (params['node'] || undefined)} initialCwd={createSeed.cwd ?? params['cwd']}
+          initialPresetId={createSeed.presetId ?? params['preset']} initialModel={createSeed.model ?? params['model']}
+          onClose={closeCreateDrawer} onCreated={handleCreated}
         />
 
-        <PresetManagerDrawer
-          open={presetsDrawerOpen}
-          inline={props.inlineDrawer}
-          presets={presets}
-          onClose={() => drawer.close()}
-        />
+        <PresetManagerDrawer open={presetsDrawerOpen} inline={props.inlineDrawer} presets={presets} onClose={() => drawer.close()} />
 
         <TerminalShortcutsDrawer
-          open={keybindingDrawerOpen || toolbarDrawerOpen}
-          inline={props.inlineDrawer}
-          initialTab={toolbarDrawerOpen ? 'keybar' : 'macros'}
-          initialMode={keybindingDrawerCreateMode ? 'create' : 'list'}
-          initialCreateSeed={keybindingDrawerOpen ? pendingMacroSeed : null}
-          presets={presets}
-          onClose={() => {
-            setPendingMacroSeed(null)
-            drawer.close()
-          }}
-          preferencesOverride={preferences}
+          open={keybindingDrawerOpen || toolbarDrawerOpen} inline={props.inlineDrawer}
+          initialTab={toolbarDrawerOpen ? 'keybar' : 'macros'} initialMode={drawer.itemId === 'shortcuts-create' ? 'create' : 'list'}
+          initialCreateSeed={keybindingDrawerOpen ? pendingMacroSeed : null} presets={presets}
+          onClose={() => { setPendingMacroSeed(null); drawer.close() }} preferencesOverride={preferences}
         />
 
         <ConfirmDialog
-          open={confirmPruneOpen}
-          onOpenChange={setConfirmPruneOpen}
-          title={t(TERMINAL_COPY.pruneExitedConfirmTitle)}
-          description={t(TERMINAL_COPY.pruneExitedConfirmDesc)}
-          confirmText={t(TERMINAL_COPY.pruneExited)}
-          cancelText={t(TERMINAL_COPY.cancel)}
-          danger
-          pending={pruningExited}
-          inline={props.inlineDrawer}
-          onConfirm={() => void handleConfirmPruneExited()}
-          onCancel={() => setConfirmPruneOpen(false)}
+          open={actions.confirmPruneOpen} onOpenChange={actions.setConfirmPruneOpen}
+          title={t(TERMINAL_COPY.pruneExitedConfirmTitle)} description={t(TERMINAL_COPY.pruneExitedConfirmDesc)}
+          confirmText={t(TERMINAL_COPY.pruneExited)} cancelText={t(TERMINAL_COPY.cancel)}
+          danger pending={actions.pruningExited} inline={props.inlineDrawer}
+          onConfirm={() => void actions.confirmPruneExited(selectedNodeFilter)} onCancel={() => actions.setConfirmPruneOpen(false)}
         />
 
-        <ConfirmDialog
-          open={pendingCloseItem !== null}
-          onOpenChange={(open) => !open && setPendingCloseItem(null)}
-          title={t(TERMINAL_COPY.confirmCloseTitle)}
-          description={
-            pendingCloseItem
-              ? `${pendingCloseItem.title} (${pendingCloseItem.nodeId} · ${pendingCloseItem.cwd}) — ${t(TERMINAL_COPY.confirmCloseDesc)}`
-              : t(TERMINAL_COPY.confirmCloseDesc)
-          }
-          confirmText={t(TERMINAL_COPY.closeTerminal)}
-          cancelText={t(TERMINAL_COPY.cancel)}
-          danger
-          pending={closing}
-          inline={props.inlineDrawer}
-          onConfirm={() => pendingCloseItem && void executeCloseTerminal(pendingCloseItem)}
-          onCancel={() => setPendingCloseItem(null)}
+        <TerminalCloseConfirmDialog
+          item={actions.pendingCloseItem} pending={actions.closing} inline={props.inlineDrawer} showItemContext
+          onConfirm={(item) => void actions.executeClose(item)} onClose={() => actions.setPendingCloseItem(null)}
         />
 
-        <ModalDialog
-          open={renamingItem !== null}
-          onClose={() => setRenamingItem(null)}
-          size="sm"
-          title={t(TERMINAL_COPY.rename)}
-          inline={props.inlineDrawer}
-          footer={
-            <>
-              <div className="flex-1" />
-              <Button variant="ghost" size="sm" disabled={renaming} onClick={() => setRenamingItem(null)}>
-                {t(TERMINAL_COPY.cancel)}
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                pending={renaming}
-                disabled={renameDraft.trim() === ''}
-                onClick={() => void handleConfirmRename()}
-              >
-                {t(TERMINAL_COPY.save)}
-              </Button>
-            </>
-          }
-        >
-          <Input
-            value={renameDraft}
-            placeholder={t(TERMINAL_COPY.renamePlaceholder)}
-            onChange={(e) => setRenameDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (isImeComposingEvent(e)) return
-              if (e.key === 'Enter' && renameDraft.trim() !== '') {
-                e.preventDefault()
-                void handleConfirmRename()
-              }
-            }}
-          />
-        </ModalDialog>
+        <TerminalRenameModal
+          open={actions.renamingItem !== null} value={actions.renameDraft} pending={actions.renaming} inline={props.inlineDrawer}
+          onChange={actions.setRenameDraft} onConfirm={() => void actions.confirmRename()} onClose={() => actions.setRenamingItem(null)}
+        />
       </div>
     </Screen>
   )
