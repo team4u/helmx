@@ -48,7 +48,7 @@ Expression syntax: `{$data.path.to.value}`, `{$data["dashed-key"][0]}`, or JSON 
 
 - Actions fire only on explicit user click/submit. A card in chat history is a snapshot: it never re-runs actions on load, on scroll, on reopen, or on refresh.
 - `TextInput secret: true` values can only be submitted through a `helmx:action` input; any other directive refuses them without running. They never enter `bind`, `$state`, `$result`, notifications, exports, failure messages, or the retry map.
-- Read-only previews (editing a message, plugin view preview) and streaming placeholders render the card with every control disabled.
+- Read-only previews (editing a message, plugin view preview) and streaming placeholders render the card with every control disabled; an unclosed block never becomes interactive, and an interrupted one keeps its source.
 - `helmx:send` without `target` (or `target: "current"`) goes to the current conversation; an explicit `target` expression that evaluates to nothing is an error, never a silent fallback.
 
 ## Validate before replying
