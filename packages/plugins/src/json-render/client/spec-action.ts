@@ -10,11 +10,11 @@ const WHEN_BUSY_MODES = new Set<string>(['steer', 'followUp', 'reject'])
 
 export type ResolvedSpecDirective =
   | { kind: 'action'; actionId: string; pluginId?: string; input: Record<string, unknown>; resultKey?: string; secret?: boolean }
-  | { kind: 'open'; target: string; split: boolean }
+  | { kind: 'open'; target: string; split: boolean; secret?: boolean }
   | { kind: 'send'; conversationId: number; text: string; whenBusy?: WhenBusyMode; secret?: boolean }
-  | { kind: 'state:set'; key: string; value: unknown }
-  | { kind: 'state:reset'; key?: string }
-  | { kind: 'export'; data: unknown; format: ExportFormat; filename?: string; columns?: ExportColumn[]; title?: string }
+  | { kind: 'state:set'; key: string; value: unknown; secret?: boolean }
+  | { kind: 'state:reset'; key?: string; secret?: boolean }
+  | { kind: 'export'; data: unknown; format: ExportFormat; filename?: string; columns?: ExportColumn[]; title?: string; secret?: boolean }
 
 const safeConversationId = (v: unknown): number | null =>
   typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null
@@ -64,7 +64,7 @@ export function resolveSpecAction(
   if (type === 'helmx:open') {
     const target = evaluateSpecValue<string>(action['target'], scope)
     if (typeof target !== 'string' || !target.trim()) return { kind: 'invalid', message: jrCopy('openTargetEmpty', locale) }
-    return { kind: 'open', target, split: action['split'] === true }
+    return { kind: 'open', target, split: action['split'] === true, ...(action['secret'] === true ? { secret: true } : {}) }
   }
 
   if (type === 'helmx:send') {
@@ -109,11 +109,11 @@ function resolveStateDirective(
   locale: HelmxLocale,
 ): ResolvedSpecDirective | { kind: 'invalid'; message: string } {
   const key = action['key']
-  if (action['type'] === 'state:reset' && (key === undefined || key === null)) return { kind: 'state:reset' }
+  if (action['type'] === 'state:reset' && (key === undefined || key === null)) return { kind: 'state:reset', ...(action['secret'] === true ? { secret: true } : {}) }
   if (!isSafeStateKey(key)) {
     return { kind: 'invalid', message: jrTr(locale, `${String(action['type'])} key is invalid (${String(key)}); expected a top-level identifier`, `${String(action['type'])} 的 key 无效（${String(key)}）：应为顶层标识符`) }
   }
-  if (action['type'] === 'state:reset') return { kind: 'state:reset', key }
+  if (action['type'] === 'state:reset') return { kind: 'state:reset', key, ...(action['secret'] === true ? { secret: true } : {}) }
   if (!Object.prototype.hasOwnProperty.call(action, 'value')) {
     return { kind: 'invalid', message: jrTr(locale, 'state:set requires a value', 'state:set 缺少 value') }
   }
@@ -122,7 +122,7 @@ function resolveStateDirective(
   if (value === undefined) {
     return { kind: 'invalid', message: jrTr(locale, `state:set value for "${key}" evaluated to undefined (a template path is missing)`, `state:set 的 "${key}" 的 value 求值为 undefined（模板路径缺失）`) }
   }
-  return { kind: 'state:set', key, value }
+  return { kind: 'state:set', key, value, ...(action['secret'] === true ? { secret: true } : {}) }
 }
 
 export interface RefreshDirective {
@@ -200,5 +200,6 @@ function resolveExportDirective(
     ...(typeof filenameRaw === 'string' && filenameRaw.trim() !== '' ? { filename: filenameRaw } : {}),
     ...(typeof titleRaw === 'string' && titleRaw.trim() !== '' ? { title: titleRaw } : {}),
     ...(columns !== undefined ? { columns } : {}),
+    ...(action['secret'] === true ? { secret: true } : {}),
   }
 }
