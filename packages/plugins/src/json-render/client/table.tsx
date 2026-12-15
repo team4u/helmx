@@ -369,19 +369,13 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const [filterColumnKey, setFilterColumnKey] = useState<string | null>(null)
   const [feedbackEpoch, setFeedbackEpoch] = useState(0)
   // Danger gating for row/batch actions reuses the controls' `resolveDangerConfirm` model and ConfirmDialog copy,
-  // so Table and Button/ActionBar agree on `variant: "danger"` / `action.confirm` semantics.
-  // The table contract ALSO allows `confirm` on the action descriptor itself (`rowActions[].confirm` /
-  // `batchActions[].confirm`, spec-contract.ts), which the shared model does not read — so the descriptor-level
-  // value is normalised onto the action before delegating (descriptor wins: it is the more explicit position).
+  // so Table and Button/ActionBar agree on `variant/tone: "danger"` and on `confirm` declared either on the action
+  // descriptor (`rowActions[].confirm` / `batchActions[].confirm`, spec-contract.ts) or inside the directive —
+  // the shared model resolves `input.confirm ?? action.confirm ?? action.dangerConfirm` (02a85be1d).
   const [confirmState, setConfirmState] = useState<{ title: string; description?: string; run: () => void } | null>(null)
   const gateDanger = (input: { variant?: unknown; action?: unknown; label?: string; confirm?: unknown }, fallbackTitle: string, run: () => void): void => {
     if (readOnly) return
-    let action = input.action
-    if (input.confirm !== undefined) {
-      // Only attach when the directive is an object; a non-object action is rejected downstream by resolveSpecAction.
-      if (action !== null && typeof action === 'object' && !Array.isArray(action)) action = { ...(action as Record<string, unknown>), confirm: input.confirm }
-    }
-    const confirm = resolveDangerConfirm({ variant: input.variant, action, label: input.label }, fallbackTitle)
+    const confirm = resolveDangerConfirm(input, fallbackTitle)
     if (confirm === undefined) { run(); return }
     setConfirmState({ title: confirm.title, description: confirm.description, run })
   }
