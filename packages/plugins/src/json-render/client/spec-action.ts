@@ -1,7 +1,8 @@
 /** Declarative action directive resolution (pure logic): `helmx:action`, `helmx:open`, `helmx:send`, `state:set`, `state:reset`. */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
-import { evaluateSpecValue, type EvalScope } from './evaluator.js'
-import { isSafeStateKey } from './primitive-context.ts'
+import { evaluateSpecValue, isSafeStateKey, type EvalScope } from './evaluator.js'
+import { isExportFormat, type ExportColumn, type ExportFormat } from './data-export.ts'
+import { ExprError, evaluateComputedValue } from './data-expr.ts'
 import { jrCopy, jrTr } from './copy.ts'
 
 type WhenBusyMode = 'steer' | 'followUp' | 'reject'
@@ -13,6 +14,7 @@ export type ResolvedSpecDirective =
   | { kind: 'send'; conversationId: number; text: string; whenBusy?: WhenBusyMode; secret?: boolean }
   | { kind: 'state:set'; key: string; value: unknown }
   | { kind: 'state:reset'; key?: string }
+  | { kind: 'export'; data: unknown; format: ExportFormat; filename?: string; columns?: ExportColumn[]; title?: string }
 
 const safeConversationId = (v: unknown): number | null =>
   typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null
@@ -42,6 +44,7 @@ export function resolveSpecAction(
   const type = action['type']
 
   if (type === 'state:set' || type === 'state:reset') return resolveStateDirective(action, scope, locale)
+  if (type === 'data:export') return resolveExportDirective(action, scope, locale)
 
   if (type === 'helmx:action') {
     const actionId = action['actionId']
@@ -147,4 +150,55 @@ export function resolveRefreshDirective(
     return { kind: 'invalid', message: jrTr(locale, 'refresh must be a helmx:action directive with resultKey', 'refresh 必须是带 resultKey 的 helmx:action 指令') }
   }
   return { kind: 'refresh', actionId: resolved.actionId, ...(resolved.pluginId !== undefined ? { pluginId: resolved.pluginId } : {}), input: resolved.input, resultKey: resolved.resultKey }
+}
+
+/**
+ * `data:export` (#1 / #60): serialize the evaluated `data` and download it. This is a user-clicked, client-only
+ * side effect (no host round trip); `data` may be a plain binding or a computed expression (filter/aggregate),
+ * everything else is passed through to the serializer which enforces its own budgets.
+ */
+function resolveExportDirective(
+  action: Record<string, unknown>,
+  scope: EvalScope,
+  locale: HelmxLocale,
+): ResolvedSpecDirective | { kind: 'invalid'; message: string } {
+  if (!Object.prototype.hasOwnProperty.call(action, 'data')) {
+    return { kind: 'invalid', message: jrTr(locale, 'data:export requires data', 'data:export 缺少 data') }
+  }
+  let data: unknown
+  try {
+    data = evaluateComputedValue(action['data'], scope)
+  } catch (error) {
+    const detail = error instanceof ExprError ? error.message : error instanceof Error ? error.message : String(error)
+    return { kind: 'invalid', message: jrTr(locale, `data:export data could not be evaluated: ${detail}`, `data:export 的 data 求值失败：${detail}`) }
+  }
+  if (data === undefined) {
+    return { kind: 'invalid', message: jrTr(locale, 'data:export data evaluated to undefined (a template path is missing)', 'data:export 的 data 求值为 undefined（模板路径缺失）') }
+  }
+  const format = evaluateSpecValue<unknown>(action['format'], scope)
+  if (!isExportFormat(format)) {
+    return { kind: 'invalid', message: jrTr(locale, `data:export format is invalid (${String(format)}); expected csv | json | markdown`, `data:export 的 format 无效（${String(format)}）：应为 csv | json | markdown`) }
+  }
+  const filenameRaw = evaluateSpecValue<unknown>(action['filename'], scope)
+  if (filenameRaw !== undefined && filenameRaw !== null && typeof filenameRaw !== 'string') {
+    return { kind: 'invalid', message: jrTr(locale, 'data:export filename must be a string', 'data:export 的 filename 必须是字符串') }
+  }
+  const titleRaw = evaluateSpecValue<unknown>(action['title'], scope)
+  if (titleRaw !== undefined && titleRaw !== null && typeof titleRaw !== 'string') {
+    return { kind: 'invalid', message: jrTr(locale, 'data:export title must be a string', 'data:export 的 title 必须是字符串') }
+  }
+  let columns: ExportColumn[] | undefined
+  if (action['columns'] !== undefined) {
+    const rawColumns = evaluateSpecValue<unknown>(action['columns'], scope)
+    if (!Array.isArray(rawColumns) || !rawColumns.every((c) => typeof c === 'string' || (c !== null && typeof c === 'object' && !Array.isArray(c) && typeof (c as Record<string, unknown>)['key'] === 'string'))) {
+      return { kind: 'invalid', message: jrTr(locale, 'data:export columns must be an array of "key" or { key, label?, format?, decimals? }', 'data:export 的 columns 必须是 "key" 或 { key, label?, format?, decimals? } 数组') }
+    }
+    columns = rawColumns as ExportColumn[]
+  }
+  return {
+    kind: 'export', data, format,
+    ...(typeof filenameRaw === 'string' && filenameRaw.trim() !== '' ? { filename: filenameRaw } : {}),
+    ...(typeof titleRaw === 'string' && titleRaw.trim() !== '' ? { title: titleRaw } : {}),
+    ...(columns !== undefined ? { columns } : {}),
+  }
 }
