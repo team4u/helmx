@@ -164,7 +164,7 @@ test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and 
     ['read', ['notes', 'read']], ['create', ['notes', 'create']], ['import', ['notes', 'import']],
     ['save', ['notes', 'save']], ['delete', ['notes', 'delete']], ['capture_conversation', ['notes', 'capture']],
     ['history', ['notes', 'history']], ['revision', ['notes', 'revision']], ['init_git', ['notes', 'init-git']],
-    ['rewrite_selection', ['notes', 'rewrite']], ['list_assets', ['notes', 'assets']],
+    ['list_assets', ['notes', 'assets']],
     ['import_asset', ['notes', 'import-asset']], ['delete_asset', ['notes', 'delete-asset']], ['complete_notes', ['notes', 'complete_notes']],
   ]
   for (const [id, cli] of notesCli) {

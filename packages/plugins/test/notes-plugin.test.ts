@@ -1,8 +1,8 @@
 /**
  * `builtin:notes` unit & real `KernelRuntime` integration tests:
- * parser/path/defaults, bootstrap/anti-preemption, all 26 public actions + CRUD/CAS/redaction/symlinks,
+ * parser/path/defaults, bootstrap/anti-preemption, all 25 public actions + CRUD/CAS/redaction/symlinks,
  * onTurnSettled + two-phase disable guard, HTTP /assets routes, multi-vault + restrictToCwd + completer/resolver,
- * Phase 2 FTS5/backlinks/#L/capture/Git/rewrite, remote-node E2E, autoCommit, model_not_configured,
+ * Phase 2 FTS5/backlinks/#L/capture/Git, remote-node E2E, autoCommit, model_not_configured,
  * pagination, @ context truncation, grep, edit + Plan Mode guard, rename, folders, dual-track reconcile, and agent_turn guard.
  */
 import assert from 'node:assert/strict'
@@ -30,7 +30,7 @@ import {
   NOTES_SOURCES_DOC, NOTES_VAULT_SUBDIRS, type CaptureConversationResult, type EditNoteResult,
   type GrepNoteResult, type InitGitResult, type NoteDeleteResult, type NoteHistoryResult,
   type NoteReadResult, type NoteRenameResult, type NoteRevisionResult, type NoteSaveResult,
-  type NotesIndexResult, type NotesVaultInfo, type NotesVaultsResult, type RewriteSelectionResult,
+  type NotesIndexResult, type NotesVaultInfo, type NotesVaultsResult,
   type SearchNotesResult,
 } from '../src/notes/contracts.js'
 import { DEFAULT_NOTES_STARTERS, DEFAULT_NOTES_SYSTEM_MD } from '../src/notes/defaults.js'
@@ -163,7 +163,7 @@ test('bootstrap, restart preservation, anti-preemption, onTurnSettled & two-phas
   assert.ok((await h.kernel.profiles.get(NOTES_PROFILE_ID)) !== undefined)
 })
 
-test('26 public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HTTP /assets routes', async (t) => {
+test('25 public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HTTP /assets routes', async (t) => {
   const outsideDir = await openNotesTestDir(t, 'helmx-notes-outside-', { 'outside.md': '# Outside\n', 'diagram-copy.png': PNG_1X1_BYTES })
   const h = await openNotesTestVault(t, {
     files: {
@@ -192,7 +192,7 @@ test('26 public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and
     ['save', false, ['notes', 'save'], [{ field: 'path', required: true }]], ['rename', false, ['notes', 'rename'], [{ field: 'path', required: true }]],
     ['delete', false, ['notes', 'delete'], [{ field: 'path', required: true }]], ['capture_conversation', false, ['notes', 'capture'], undefined],
     ['history', true, ['notes', 'history'], [{ field: 'path', required: true }]], ['revision', true, ['notes', 'revision'], [{ field: 'path', required: true }]],
-    ['init_git', false, ['notes', 'init-git'], undefined], ['rewrite_selection', true, ['notes', 'rewrite'], undefined],
+    ['init_git', false, ['notes', 'init-git'], undefined],
     ['list_assets', true, ['notes', 'assets'], undefined], ['import_asset', false, ['notes', 'import-asset'], [{ field: 'sourcePath', required: true }]],
     ['delete_asset', false, ['notes', 'delete-asset'], [{ field: 'path', required: true }]], ['create_folder', false, ['notes', 'create-folder'], [{ field: 'path', required: true }]],
     ['rename_folder', false, ['notes', 'rename-folder'], [{ field: 'path', required: true }]], ['delete_folder', false, ['notes', 'delete-folder'], [{ field: 'path', required: true }]],
@@ -287,7 +287,7 @@ test('26 public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and
   assert.equal((await http.handler(new Request(`${http.routeBase}?name=a.png`, { method: 'POST', headers: http.authHeaders, body: PNG_1X1_BYTES }))).status, 409)
 })
 
-test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/backlinks/#L/capture/Git/rewrite), and model_not_configured', async (t) => {
+test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/backlinks/#L/capture/Git), and model_not_configured', async (t) => {
   const extRoot = await openNotesTestDir(t, 'helmx-notes-ext-root-', {
     'Work Docs/README.md': '---\ntitle: "Work Architecture"\n---\n\n![Photo](./images/photo.png)\nSee [Cache](screen:builtin:notes/library?path=topics%2Fcache-architecture.md).\n',
     'Work Docs/images/photo.png': PNG_1X1_BYTES, 'Work Docs/images/xss.svg': SVG_BYTES,
@@ -339,7 +339,7 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   assert.equal((await h.invoke<NotesVaultInfo>('add_vault', { path: insideDir }, { conversationId: strictConv.id })).id, 'team-notes')
   assert.ok((await h.invoke<WriteVaultAssetResult>('import_asset', { vault: 'team-notes', sourcePath: path.join(restrictedCwd, 'inside.png') }, { conversationId: strictConv.id })).path.startsWith('assets/'))
 
-  // UI contributions, complete_notes, FTS5, backlinks, #L slice, capture, Git history, rewrite
+  // UI contributions, complete_notes, FTS5, backlinks, #L slice, capture, Git history
   const uiList = h.kernel.plugins.listUi().filter((u) => u.pluginId === NOTES_PLUGIN_ID)
   assert.equal((uiList.find((u) => u.surface === 'commandPalette' && (u.spec as Record<string, unknown>)['id'] === 'capture-conversation')?.spec as Record<string, unknown>)['slash'], 'capture')
   assert.equal((uiList.find((u) => u.surface === 'plugin.slot' && (u.spec as Record<string, unknown>)['id'] === 'notes-capture-menu-item')?.spec as Record<string, unknown>)['target'], COMPOSER_MENU_SLOT)
@@ -354,7 +354,6 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   h.faux.setResponses([
     fauxAssistantMessage('Redis caching reduces p99 latency by 60%.'),
     fauxAssistantMessage(JSON.stringify({ title: 'Redis latency notes', summaryBody: '# Redis latency notes\n\nRedis caching reduces p99 latency by 60%.' })),
-    fauxAssistantMessage('Concise rewrite.'),
   ])
   await h.kernel.conversations.submitInput(conv.id, 'Summarize Redis.', { origin: 'human' })
   await h.kernel.conversations.waitForIdle(conv.id)
@@ -377,10 +376,6 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   assert.equal(hist.entries.length, 2)
   assert.equal((await h.invoke<NoteRevisionResult>('revision', { vault: 'work-docs', path: 'README.md', rev: hist.entries[1]!.rev })).content.includes('Rev2'), false)
 
-  const beforeRw = await readFile(path.join(h.vaultDir, 'topics/cache-architecture.md'), 'utf-8')
-  assert.equal((await h.invoke<RewriteSelectionResult>('rewrite_selection', { text: 'Verbose text', preset: 'concise', notePath: 'topics/cache-architecture.md' })).proposedText, 'Concise rewrite.')
-  assert.equal(await readFile(path.join(h.vaultDir, 'topics/cache-architecture.md'), 'utf-8'), beforeRw)
-
   assert.equal((await h.invoke<NotesVaultInfo>('update_vault', { id: 'work-docs', label: 'Handbook' })).label, 'Handbook')
   assert.deepEqual(await h.invoke('remove_vault', { id: 'work-docs' }), { id: 'work-docs', removed: true })
   assert.equal(existsSync(path.join(workDir, 'README.md')), true)
@@ -399,7 +394,6 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   t.onTestFinished(() => nmKernel.close())
   await nmKernel.plugins.register(createNotesPlugin()); await nmKernel.start()
   await assertRejectsCode(() => nmKernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'capture_conversation', { conversationId: sc.id }), 'model_not_configured', 409)
-  await assertRejectsCode(() => nmKernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'rewrite_selection', { text: 'hello', preset: 'concise' }), 'model_not_configured', 409)
 })
 
 test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sync, non-blocking boot) and agent parity', async (t) => {
@@ -478,7 +472,7 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
   } finally { await kReboot.close() }
 })
 
-test('vault .md-only autoCommit, dual-track onTurnSettled reconcile, and agent_turn rewrite guard', async (t) => {
+test('vault .md-only autoCommit, dual-track onTurnSettled reconcile, and agent_turn capture guard', async (t) => {
   const extDir = await openNotesTestDir(t, 'helmx-notes-ac-ext-', { 'ext.md': '# Ext\n' })
   const ext2Dir = await openNotesTestDir(t, 'helmx-notes-ac-ext2-', { 'two.md': '# Two\n' })
   const parentRepo = await openNotesTestDir(t, 'helmx-notes-ac-parent-', { 'nested/n.md': '# Nested\n' })
@@ -549,7 +543,7 @@ test('vault .md-only autoCommit, dual-track onTurnSettled reconcile, and agent_t
   try { assert.equal(idx2.search({ query: 'directturnftstoken' }).length, 0) } finally { idx2.close() }
   await waitFor(async () => (await runGit(h.vaultDir, ['rev-parse', 'HEAD'])) !== headBefore, { timeoutMs: 5_000, intervalMs: 30 })
 
-  // agent_turn guard: rewrite_selection returns 409 without explicit LLM, succeeds with explicit LLM
+  // agent_turn guard: capture_conversation returns 409 without explicit LLM, succeeds with explicit LLM
   const atDir = await openNotesTestDir(t, 'helmx-notes-agent-turn-')
   let acpCalls = 0
   const fakeAcp = fauxProvider({ provider: 'acp', models: [{ id: 'fake/m1', name: 'Fake ACP' }] })
@@ -559,10 +553,14 @@ test('vault .md-only autoCommit, dual-track onTurnSettled reconcile, and agent_t
     definePlugin(ctx: { provider: (p: unknown, o?: unknown) => void }) { ctx.provider(fakeAcp.provider, { executionMode: 'agent_turn', disableAutoCompaction: true, statelessCompletionErrorCode: 'acp_stateless_completion_unsupported' }) },
   } as never, createNotesPlugin()], { dataDir: atDir })
   t.onTestFinished(() => rtAt.close())
+  const atConv = await rtAt.kernel.conversations.createConversation({ profileId: 'assistant', title: 'ACP guard' })
+  rtAt.faux.setResponses([fauxAssistantMessage('Stateless guard answer.')])
+  await rtAt.kernel.conversations.submitInput(atConv.id, 'Summarize this.', { origin: 'human' })
+  await rtAt.kernel.conversations.waitForIdle(atConv.id)
   await rtAt.kernel.models.setDefaultModel('acp/fake/m1')
-  await assertRejectsCode(() => rtAt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'rewrite_selection', { text: 'Orig.', preset: 'concise' }), 'acp_stateless_completion_unsupported', 409)
-  rtAt.faux.setResponses([fauxAssistantMessage('Concise.')])
-  assert.equal(((await rtAt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'rewrite_selection', { text: 'Orig.', preset: 'concise', model: 'faux/faux-1' })) as RewriteSelectionResult).proposedText, 'Concise.')
+  await assertRejectsCode(() => rtAt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'capture_conversation', { conversationId: atConv.id }), 'acp_stateless_completion_unsupported', 409)
+  rtAt.faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: 'Guard note', summaryBody: 'Explicit LLM capture.' }))])
+  assert.equal(((await rtAt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'capture_conversation', { conversationId: atConv.id, model: 'faux/faux-1' })) as CaptureConversationResult).title, 'Guard note')
   assert.equal(acpCalls, 0)
 })
 
