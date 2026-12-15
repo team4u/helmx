@@ -1,15 +1,5 @@
 /**
- * Dynamic Omnibox `helmx.search` provider for `builtin:workflow`.
- *
- * Zero disk I/O at query time:
- * - Indexes saved Quick Presets (including pinned priority & non-sensitive `args` tokens),
- *   saved Workflow Definitions (including `phases[].detail` & `inputSchema` field names/descriptions),
- *   and recent in-memory workflow `RunHeader` records (`kind !== 'subagent'`, excluding subagents
- *   whose child conversations are already indexed by kernel FTS5);
- * - Applies strict SecretStash redaction, layered ranking (presets > definitions > active/failed runs
- *   > completed history), per-group collapse for settled historical runs so presets/definitions are
- *   never crowded out, and declarative in-place `secondaryAction` (`actionId: 'run'`) for one-step
- *   notification-mode execution without opening drawers or leaving the current view.
+ * Dynamic Omnibox `helmx.search` provider for `builtin:workflow` (zero disk I/O at query time).
  */
 import {
   isPlainObject,
@@ -20,14 +10,9 @@ import {
   type PluginSearchSuggestQuery,
 } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type SavedWorkflowSummary, type WorkflowPresetView, type WorkflowRunSummary } from '../contracts.js'
-import {
-  compactOneLine,
-  descendingSuggestScore,
-  normalizeSearchLimit,
-  scoreSearchFields,
-  type SearchableTextFields,
-} from '../search-utils.js'
+import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, scoreSearchFields, type SearchableTextFields } from '../search-utils.js'
 import { REDACTED_VALUE_MARKER } from './runs/index.js'
+import { compactObj } from './runs/run-repository.js'
 
 const MAX_SEARCHED_RUNS = 200
 const MAX_SETTLED_RUNS_PER_GROUP = 2
@@ -37,6 +22,7 @@ const MAX_ARG_SEARCH_TOKENS = 24
 const MAX_RUN_NODES_INDEXED = 16
 const MAX_RUN_PROGRESS_INDEXED = 12
 const MAX_TOKEN_CHARS = 80
+const LIB_BREADCRUMB = { en: 'Workflow Library', 'zh-CN': '工作流库' } as const
 
 export interface WorkflowSearchDeps {
   listPresets(): WorkflowPresetView[]
@@ -51,73 +37,52 @@ type SearchCandidate =
   | { kind: 'run'; run: WorkflowRunSummary }
 
 function canQuickRunFromSchema(inputSchema: Record<string, unknown> | undefined): boolean {
-  if (inputSchema === undefined) return true
-  const rawRequired = inputSchema['required']
+  const rawRequired = inputSchema?.['required']
   if (!Array.isArray(rawRequired) || rawRequired.length === 0) return true
-  const properties = isPlainObject(inputSchema['properties']) ? inputSchema['properties'] : undefined
-  for (const fieldName of rawRequired) {
-    if (typeof fieldName !== 'string') return false
-    const prop = properties !== undefined && isPlainObject(properties[fieldName]) ? properties[fieldName] : undefined
-    if (prop === undefined || prop['default'] === undefined) return false
-  }
-  return true
+  const properties = isPlainObject(inputSchema?.['properties']) ? inputSchema!['properties'] : undefined
+  return rawRequired.every(
+    (f) => typeof f === 'string' && properties !== undefined && isPlainObject(properties[f]) && properties[f]['default'] !== undefined,
+  )
 }
 
-function extractSchemaSearchTokens(
-  inputSchema: Record<string, unknown> | undefined,
-  redact: (text: string) => string,
-): string[] {
-  if (!isPlainObject(inputSchema)) return []
-  const properties = inputSchema['properties']
-  if (!isPlainObject(properties)) return []
+function extractSchemaSearchTokens(inputSchema: Record<string, unknown> | undefined, redact: (text: string) => string): string[] {
+  if (!isPlainObject(inputSchema) || !isPlainObject(inputSchema['properties'])) return []
   const tokens: string[] = []
-  for (const [key, rawProp] of Object.entries(properties)) {
+  for (const [key, rawProp] of Object.entries(inputSchema['properties'])) {
     if (tokens.length >= MAX_SCHEMA_SEARCH_TOKENS) break
     const cleanKey = compactOneLine(redact(key), MAX_TOKEN_CHARS)
     if (cleanKey !== undefined) tokens.push(cleanKey)
-    if (isPlainObject(rawProp)) {
-      if (typeof rawProp['title'] === 'string' && tokens.length < MAX_SCHEMA_SEARCH_TOKENS) {
-        const cleanTitle = compactOneLine(redact(rawProp['title']), MAX_TOKEN_CHARS)
-        if (cleanTitle !== undefined && cleanTitle !== cleanKey) tokens.push(cleanTitle)
-      }
-      if (typeof rawProp['description'] === 'string' && tokens.length < MAX_SCHEMA_SEARCH_TOKENS) {
-        const cleanDesc = compactOneLine(redact(rawProp['description']), MAX_TOKEN_CHARS)
-        if (cleanDesc !== undefined) tokens.push(cleanDesc)
+    if (!isPlainObject(rawProp)) continue
+    for (const field of ['title', 'description'] as const) {
+      if (typeof rawProp[field] === 'string' && tokens.length < MAX_SCHEMA_SEARCH_TOKENS) {
+        const clean = compactOneLine(redact(rawProp[field]), MAX_TOKEN_CHARS)
+        if (clean !== undefined && (field !== 'title' || clean !== cleanKey)) tokens.push(clean)
       }
     }
   }
   return tokens
 }
 
-function extractArgSearchTokens(
-  args: Record<string, unknown> | undefined,
-  redact: (text: string) => string,
-): string[] {
+function extractArgSearchTokens(args: Record<string, unknown> | undefined, redact: (text: string) => string): string[] {
   if (!isPlainObject(args)) return []
   const tokens: string[] = []
+  const pushSafe = (raw: string): void => {
+    const safe = compactOneLine(redact(raw), MAX_TOKEN_CHARS)
+    if (safe !== undefined && !safe.includes(REDACTED_VALUE_MARKER)) tokens.push(safe)
+  }
   const visit = (value: unknown, depth: number): void => {
-    if (tokens.length >= MAX_ARG_SEARCH_TOKENS || depth > 2 || value === null || value === undefined) return
-    if (typeof value === 'string') {
-      const safe = compactOneLine(redact(value), MAX_TOKEN_CHARS)
-      if (safe !== undefined && !safe.includes(REDACTED_VALUE_MARKER)) tokens.push(safe)
-      return
-    }
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      tokens.push(String(value))
-      return
-    }
+    if (tokens.length >= MAX_ARG_SEARCH_TOKENS || depth > 2 || value == null) return
+    if (typeof value === 'string') return pushSafe(value)
+    if (typeof value === 'number' && Number.isFinite(value)) return void tokens.push(String(value))
     if (Array.isArray(value)) {
       for (const item of value) {
         if (tokens.length >= MAX_ARG_SEARCH_TOKENS) break
         visit(item, depth + 1)
       }
-      return
-    }
-    if (isPlainObject(value)) {
+    } else if (isPlainObject(value)) {
       for (const [key, entry] of Object.entries(value)) {
         if (tokens.length >= MAX_ARG_SEARCH_TOKENS) break
-        const cleanKey = compactOneLine(redact(key), MAX_TOKEN_CHARS)
-        if (cleanKey !== undefined && !cleanKey.includes(REDACTED_VALUE_MARKER)) tokens.push(cleanKey)
+        pushSafe(key)
         visit(entry, depth + 1)
       }
     }
@@ -126,24 +91,15 @@ function extractArgSearchTokens(
   return tokens
 }
 
-function runGroupKey(run: WorkflowRunSummary): string {
-  if (run.presetId !== undefined) return `preset:${run.presetId}`
-  if (run.savedName !== undefined) return `wf:${run.savedName}`
-  return `name:${run.name}`
-}
+const runGroupKey = (run: WorkflowRunSummary): string =>
+  run.presetId !== undefined ? `preset:${run.presetId}` : run.savedName !== undefined ? `wf:${run.savedName}` : `name:${run.name}`
 
-function isAttentionRun(run: WorkflowRunSummary): boolean {
-  return run.status === 'running' || (run.status === 'failed' && run.resumedByRunId === undefined)
-}
+const isAttentionRun = (run: WorkflowRunSummary): boolean =>
+  run.status === 'running' || (run.status === 'failed' && run.resumedByRunId === undefined)
 
-function buildPresetConfirm(
-  preset: WorkflowPresetView,
-  redact: (text: string) => string,
-): PluginSearchItemActionConfirm {
+function buildPresetConfirm(preset: WorkflowPresetView, redact: (text: string) => string): PluginSearchItemActionConfirm {
   const safeName = redact(preset.name)
-  const target = [preset.nodeId ?? 'local', preset.cwd !== undefined ? redact(preset.cwd) : undefined]
-    .filter((v): v is string => v !== undefined && v !== '')
-    .join(' · ')
+  const target = [preset.nodeId ?? 'local', preset.cwd !== undefined ? redact(preset.cwd) : undefined].filter(Boolean).join(' · ')
   return {
     title: { en: 'Confirm preset run', 'zh-CN': '确认运行预设' },
     description: {
@@ -154,18 +110,8 @@ function buildPresetConfirm(
   }
 }
 
-function toPresetSearchItem(
-  preset: WorkflowPresetView,
-  score: number,
-  redact: (text: string) => string,
-): PluginSearchItem {
-  const targetParts = [preset.workflowName]
-  if (preset.nodeId !== undefined) targetParts.push(preset.nodeId)
-  if (preset.cwd !== undefined) targetParts.push(preset.cwd)
-  const subtitle =
-    preset.description !== undefined
-      ? compactOneLine(redact(preset.description))
-      : compactOneLine(redact(targetParts.join(' · ')))
+function toPresetSearchItem(preset: WorkflowPresetView, score: number, redact: (text: string) => string): PluginSearchItem {
+  const subtitle = compactOneLine(redact(preset.description ?? [preset.workflowName, preset.nodeId, preset.cwd].filter(Boolean).join(' · ')))
   const badge =
     preset.health.status !== 'ok'
       ? { en: 'Needs attention', 'zh-CN': '配置异常' }
@@ -176,45 +122,34 @@ function toPresetSearchItem(
           : preset.pinned === true
             ? { en: 'Pinned', 'zh-CN': '已置顶' }
             : { en: 'Preset', 'zh-CN': '快捷预设' }
-  const encodedId = encodeURIComponent(preset.id)
-  return {
+  return compactObj({
     id: `preset:${preset.id}`,
-    kind: 'resource',
+    kind: 'resource' as const,
     title: redact(preset.name),
-    ...(subtitle !== undefined ? { subtitle } : {}),
-    breadcrumb: [
-      { en: 'Workflow Library', 'zh-CN': '工作流库' },
-      { en: 'Quick Presets', 'zh-CN': '快捷预设' },
-    ],
+    subtitle,
+    breadcrumb: [LIB_BREADCRUMB, { en: 'Quick Presets', 'zh-CN': '快捷预设' }],
     icon: 'zap',
     badge,
-    target: `screen:${WORKFLOW_PLUGIN_ID}/library?preset=${encodedId}`,
-    ...(preset.health.status === 'ok'
-      ? {
-          secondaryAction: {
+    target: `screen:${WORKFLOW_PLUGIN_ID}/library?preset=${encodeURIComponent(preset.id)}`,
+    secondaryAction:
+      preset.health.status === 'ok'
+        ? compactObj({
             label: { en: 'Run', 'zh-CN': '运行' },
             icon: 'play',
             actionId: 'run',
             input: { preset: preset.id },
-            ...(preset.confirmBeforeRun === true ? { confirm: buildPresetConfirm(preset, redact) } : {}),
-          },
-        }
-      : {}),
+            confirm: preset.confirmBeforeRun === true ? buildPresetConfirm(preset, redact) : undefined,
+          })
+        : undefined,
     score,
-  }
+  })
 }
 
-function toWorkflowSearchItem(
-  wf: SavedWorkflowSummary,
-  score: number,
-  redact: (text: string) => string,
-): PluginSearchItem {
-  const description = wf.description !== undefined ? compactOneLine(redact(wf.description)) : undefined
-  const whenToUse = wf.whenToUse !== undefined ? compactOneLine(redact(wf.whenToUse)) : undefined
-  const phaseTitles = wf.phases?.map((phase) => redact(phase.title)) ?? []
+function toWorkflowSearchItem(wf: SavedWorkflowSummary, score: number, redact: (text: string) => string): PluginSearchItem {
+  const phaseTitles = wf.phases?.map((p) => redact(p.title)) ?? []
   const subtitle =
-    description ??
-    whenToUse ??
+    (wf.description !== undefined ? compactOneLine(redact(wf.description)) : undefined) ??
+    (wf.whenToUse !== undefined ? compactOneLine(redact(wf.whenToUse)) : undefined) ??
     (phaseTitles.length > 0 ? compactOneLine(phaseTitles.join(' -> ')) : undefined)
   const badge =
     wf.metadataError !== undefined
@@ -224,71 +159,48 @@ function toWorkflowSearchItem(
         : wf.phases !== undefined && wf.phases.length > 0
           ? { en: `${wf.phases.length} phases`, 'zh-CN': `${wf.phases.length} 阶段` }
           : undefined
-  const encodedName = encodeURIComponent(wf.name)
-  const quickRunnable = wf.metadataError === undefined && canQuickRunFromSchema(wf.inputSchema)
-  return {
+  return compactObj({
     id: `workflow:${wf.name}`,
-    kind: 'resource',
+    kind: 'resource' as const,
     title: wf.name,
-    ...(subtitle !== undefined ? { subtitle } : {}),
-    breadcrumb: [{ en: 'Workflow Library', 'zh-CN': '工作流库' }],
+    subtitle,
+    breadcrumb: [LIB_BREADCRUMB],
     icon: wf.runtime === 'node' ? 'terminal' : 'workflow',
-    ...(badge !== undefined ? { badge } : {}),
-    target: `screen:${WORKFLOW_PLUGIN_ID}/library?wf=${encodedName}`,
-    ...(quickRunnable
-      ? {
-          secondaryAction: {
-            label: { en: 'Run', 'zh-CN': '运行' },
-            icon: 'play',
-            actionId: 'run',
-            input: { name: wf.name },
-          },
-        }
-      : {}),
+    badge,
+    target: `screen:${WORKFLOW_PLUGIN_ID}/library?wf=${encodeURIComponent(wf.name)}`,
+    secondaryAction:
+      wf.metadataError === undefined && canQuickRunFromSchema(wf.inputSchema)
+        ? { label: { en: 'Run', 'zh-CN': '运行' }, icon: 'play', actionId: 'run', input: { name: wf.name } }
+        : undefined,
     score,
-  }
+  })
 }
 
-function toRunSearchItem(
-  run: WorkflowRunSummary,
-  score: number,
-  redact: (text: string) => string,
-): PluginSearchItem {
-  const title = compactOneLine(redact(run.presetName ?? run.savedName ?? run.name), 120) ?? run.id
-  const detailSnippet =
-    run.error !== undefined && run.error.trim() !== ''
-      ? compactOneLine(redact(run.error), 100)
-      : run.resultPreview !== undefined && run.resultPreview.trim() !== ''
-        ? compactOneLine(redact(run.resultPreview), 100)
-        : run.cwd !== undefined
-          ? compactOneLine(redact(run.cwd), 100)
-          : undefined
-  const subtitleParts = [run.id]
-  if (run.nodeId !== undefined && run.nodeId !== 'local') subtitleParts.push(run.nodeId)
-  if (detailSnippet !== undefined) subtitleParts.push(detailSnippet)
-  const subtitle = compactOneLine(subtitleParts.join(' · '), 140)
-  const badge =
-    run.status === 'running'
-      ? { en: 'Running', 'zh-CN': '运行中' }
-      : run.status === 'failed'
-        ? { en: 'Failed', 'zh-CN': '失败' }
-        : run.status === 'aborted'
-          ? { en: 'Aborted', 'zh-CN': '已中止' }
-          : { en: 'Completed', 'zh-CN': '已完成' }
-  return {
+const RUN_STATUS_BADGE = {
+  running: { en: 'Running', 'zh-CN': '运行中' },
+  failed: { en: 'Failed', 'zh-CN': '失败' },
+  aborted: { en: 'Aborted', 'zh-CN': '已中止' },
+  completed: { en: 'Completed', 'zh-CN': '已完成' },
+} as const
+
+function toRunSearchItem(run: WorkflowRunSummary, score: number, redact: (text: string) => string): PluginSearchItem {
+  const detailSource = run.error?.trim() ? run.error : run.resultPreview?.trim() ? run.resultPreview : run.cwd
+  const subtitleParts = [
+    run.id,
+    run.nodeId !== undefined && run.nodeId !== 'local' ? run.nodeId : undefined,
+    detailSource !== undefined ? compactOneLine(redact(detailSource), 100) : undefined,
+  ].filter(Boolean)
+  return compactObj({
     id: `run:${run.id}`,
-    kind: 'resource',
-    title,
-    ...(subtitle !== undefined ? { subtitle } : {}),
-    breadcrumb: [
-      { en: 'Workflow Library', 'zh-CN': '工作流库' },
-      { en: 'Runs', 'zh-CN': '运行记录' },
-    ],
+    kind: 'resource' as const,
+    title: compactOneLine(redact(run.presetName ?? run.savedName ?? run.name), 120) ?? run.id,
+    subtitle: compactOneLine(subtitleParts.join(' · '), 140),
+    breadcrumb: [LIB_BREADCRUMB, { en: 'Runs', 'zh-CN': '运行记录' }],
     icon: run.runtime === 'node' ? 'terminal' : 'git-branch',
-    badge,
+    badge: RUN_STATUS_BADGE[run.status],
     target: `screen:${WORKFLOW_PLUGIN_ID}/library?tab=runs&run=${encodeURIComponent(run.id)}`,
     score,
-  }
+  })
 }
 
 function buildCandidateFields(item: SearchCandidate, redact: (text: string) => string): SearchableTextFields {
@@ -304,76 +216,30 @@ function buildCandidateFields(item: SearchCandidate, redact: (text: string) => s
         p.profileId,
         ...extractArgSearchTokens(p.args, redact),
       ],
-      keywords: [
-        'preset',
-        'quick',
-        'shortcut',
-        'workflow',
-        'workflows',
-        'script',
-        '预设',
-        '快捷',
-        '快捷预设',
-        '工作流',
-        '脚本',
-        ...(p.pinned === true ? ['pinned', 'pin', '置顶'] : []),
-      ],
+      keywords: ['preset', 'quick', 'shortcut', 'workflow', 'workflows', 'script', '预设', '快捷', '快捷预设', '工作流', '脚本', ...(p.pinned === true ? ['pinned', 'pin', '置顶'] : [])],
     }
   }
   if (item.kind === 'workflow') {
     const wf = item.wf
-    const description = wf.description !== undefined ? compactOneLine(redact(wf.description)) : undefined
-    const whenToUse = wf.whenToUse !== undefined ? compactOneLine(redact(wf.whenToUse)) : undefined
-    const phaseTitles = wf.phases?.map((phase) => redact(phase.title)) ?? []
-    const phaseDetails =
-      wf.phases
-        ?.map((phase) => (phase.detail !== undefined ? compactOneLine(redact(phase.detail), 120) : undefined))
-        .filter((v): v is string => v !== undefined) ?? []
     return {
       primary: [wf.name],
       secondary: [
-        description,
-        whenToUse,
-        ...phaseTitles,
-        ...phaseDetails,
+        wf.description !== undefined ? compactOneLine(redact(wf.description)) : undefined,
+        wf.whenToUse !== undefined ? compactOneLine(redact(wf.whenToUse)) : undefined,
+        ...(wf.phases?.map((p) => redact(p.title)) ?? []),
+        ...(wf.phases?.map((p) => (p.detail !== undefined ? compactOneLine(redact(p.detail), 120) : undefined)).filter((v): v is string => v !== undefined) ?? []),
         ...extractSchemaSearchTokens(wf.inputSchema, redact),
       ],
-      keywords: [
-        'workflow',
-        'workflows',
-        'library',
-        'template',
-        'subagent',
-        'script',
-        '工作流',
-        '工作流库',
-        '模板',
-        '脚本',
-        ...(wf.runtime === 'node' ? ['node', 'nodejs'] : []),
-      ],
+      keywords: ['workflow', 'workflows', 'library', 'template', 'subagent', 'script', '工作流', '工作流库', '模板', '脚本', ...(wf.runtime === 'node' ? ['node', 'nodejs'] : [])],
     }
   }
   const run = item.run
-  const nodeTexts: string[] = []
-  if (run.nodes !== undefined) {
-    const limit = Math.min(run.nodes.length, MAX_RUN_NODES_INDEXED)
-    for (let i = 0; i < limit; i += 1) {
-      const node = run.nodes[i]!
-      if (node.label !== undefined) nodeTexts.push(redact(node.label))
-      if (node.phaseTitle !== undefined) nodeTexts.push(redact(node.phaseTitle))
-      if (node.outputPreview !== undefined) nodeTexts.push(redact(node.outputPreview))
-      if (node.error !== undefined) nodeTexts.push(redact(node.error))
-      if (node.prompt !== undefined) nodeTexts.push(redact(node.prompt))
-    }
-  }
-  const progressTexts: string[] = []
-  if (run.progress !== undefined) {
-    const start = Math.max(0, run.progress.length - MAX_RUN_PROGRESS_INDEXED)
-    for (let i = start; i < run.progress.length; i += 1) {
-      const entry = run.progress[i]!
-      progressTexts.push(redact(entry.kind === 'phase' ? entry.title : entry.message))
-    }
-  }
+  const nodeTexts = (run.nodes ?? []).slice(0, MAX_RUN_NODES_INDEXED).flatMap((n) =>
+    [n.label, n.phaseTitle, n.outputPreview, n.error, n.prompt].filter((v): v is string => v !== undefined).map(redact),
+  )
+  const progressTexts = (run.progress ?? [])
+    .slice(-MAX_RUN_PROGRESS_INDEXED)
+    .map((e) => redact(e.kind === 'phase' ? e.title : e.message))
   return {
     primary: [run.id],
     secondary: [
@@ -392,52 +258,27 @@ function buildCandidateFields(item: SearchCandidate, redact: (text: string) => s
       ...nodeTexts,
       ...progressTexts,
     ],
-    keywords: [
-      'run',
-      'runs',
-      'workflow',
-      'execution',
-      'history',
-      run.status,
-      '运行',
-      '运行记录',
-      '执行',
-      '明细',
-      ...(run.runtime === 'node' ? ['node', 'script', '脚本'] : []),
-    ],
+    keywords: ['run', 'runs', 'workflow', 'execution', 'history', run.status, '运行', '运行记录', '执行', '明细', ...(run.runtime === 'node' ? ['node', 'script', '脚本'] : [])],
   }
 }
 
 function candidateTieBreaker(item: SearchCandidate): string {
   if (item.kind === 'preset') return `0:${item.preset.pinned ? '0' : '1'}:${item.preset.name}:${item.preset.id}`
   if (item.kind === 'workflow') return `1:${item.wf.name}`
-  // Newer runs sort earlier within equal score.
-  const invertedTs = String(Math.max(0, 9_999_999_999_999 - item.run.createdAt)).padStart(13, '0')
-  return `2:${invertedTs}:${item.run.id}`
+  return `2:${String(Math.max(0, 9_999_999_999_999 - item.run.createdAt)).padStart(13, '0')}:${item.run.id}`
 }
 
-function collectWorkflowRuns(listRuns: () => WorkflowRunSummary[]): WorkflowRunSummary[] {
-  const out: WorkflowRunSummary[] = []
-  for (const run of listRuns()) {
-    if (run.kind === 'subagent') continue
-    out.push(run)
-    if (out.length >= MAX_SEARCHED_RUNS) break
-  }
-  return out
-}
+const collectWorkflowRuns = (listRuns: () => WorkflowRunSummary[]): WorkflowRunSummary[] =>
+  listRuns().filter((r) => r.kind !== 'subagent').slice(0, MAX_SEARCHED_RUNS)
 
 export function createWorkflowSearchProvider(deps: WorkflowSearchDeps): PluginSearchProvider {
   return {
-    meta: {
-      label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
-      icon: 'git-branch',
-    },
+    meta: { label: LIB_BREADCRUMB, icon: 'git-branch' },
     search(input: PluginSearchQuery, signal: AbortSignal): PluginSearchItem[] {
       if (signal.aborted) return []
       const maxResults = normalizeSearchLimit(input.limit)
-      if (maxResults === 0) return []
       const normalizedQuery = input.query.replace(/\s+/g, ' ').trim().toLowerCase()
-      if (normalizedQuery === '') return []
+      if (maxResults === 0 || normalizedQuery === '') return []
 
       const workflowRuns = collectWorkflowRuns(() => deps.listRuns())
       if (signal.aborted) return []
@@ -448,22 +289,12 @@ export function createWorkflowSearchProvider(deps: WorkflowSearchDeps): PluginSe
         ...workflowRuns.map((run) => ({ kind: 'run' as const, run })),
       ]
 
-      interface ScoredEntry {
-        item: SearchCandidate
-        score: number
-        key: string
-        matchedByRunId: boolean
-      }
-
-      const matched: ScoredEntry[] = []
+      const matched: Array<{ item: SearchCandidate; score: number; key: string; matchedByRunId: boolean }> = []
       let hasStaticHit = false
-
       for (const item of candidates) {
         if (signal.aborted) return []
-        const fields = buildCandidateFields(item, deps.redact)
-        const baseScore = scoreSearchFields(normalizedQuery, fields)
+        const baseScore = scoreSearchFields(normalizedQuery, buildCandidateFields(item, deps.redact))
         if (baseScore === undefined) continue
-
         let boost = 0
         let matchedByRunId = false
         if (item.kind === 'preset') {
@@ -472,35 +303,22 @@ export function createWorkflowSearchProvider(deps: WorkflowSearchDeps): PluginSe
         } else if (item.kind === 'workflow') {
           hasStaticHit = true
         } else {
-          const runIdLower = item.run.id.toLowerCase()
-          matchedByRunId = runIdLower.includes(normalizedQuery)
+          matchedByRunId = item.run.id.toLowerCase().includes(normalizedQuery)
           if (!matchedByRunId) {
-            if (item.run.status === 'running') boost = 6
-            else if (item.run.status === 'failed' && item.run.resumedByRunId === undefined) boost = 2
-            else boost = -10
+            boost = item.run.status === 'running' ? 6 : item.run.status === 'failed' && item.run.resumedByRunId === undefined ? 2 : -10
           }
         }
-
-        const score = Math.min(100, Math.max(1, baseScore + boost))
-        matched.push({
-          item,
-          score,
-          key: candidateTieBreaker(item),
-          matchedByRunId,
-        })
+        matched.push({ item, score: Math.min(100, Math.max(1, baseScore + boost)), key: candidateTieBreaker(item), matchedByRunId })
       }
-
       matched.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key))
 
       const results: PluginSearchItem[] = []
       const settledPerGroup = new Map<string, number>()
       let settledHistoryTotal = 0
       const settledHistoryCap = hasStaticHit ? Math.max(2, Math.floor(maxResults / 2)) : maxResults
-
       for (const entry of matched) {
         if (signal.aborted) return []
         if (results.length >= maxResults) break
-
         if (entry.item.kind === 'run' && !entry.matchedByRunId && entry.item.run.status !== 'running') {
           const group = runGroupKey(entry.item.run)
           const groupCount = settledPerGroup.get(group) ?? 0
@@ -511,23 +329,20 @@ export function createWorkflowSearchProvider(deps: WorkflowSearchDeps): PluginSe
           }
           settledPerGroup.set(group, groupCount + 1)
         }
-
-        if (entry.item.kind === 'preset') {
-          results.push(toPresetSearchItem(entry.item.preset, entry.score, deps.redact))
-        } else if (entry.item.kind === 'workflow') {
-          results.push(toWorkflowSearchItem(entry.item.wf, entry.score, deps.redact))
-        } else {
-          results.push(toRunSearchItem(entry.item.run, entry.score, deps.redact))
-        }
+        results.push(
+          entry.item.kind === 'preset'
+            ? toPresetSearchItem(entry.item.preset, entry.score, deps.redact)
+            : entry.item.kind === 'workflow'
+              ? toWorkflowSearchItem(entry.item.wf, entry.score, deps.redact)
+              : toRunSearchItem(entry.item.run, entry.score, deps.redact),
+        )
       }
-
       return results
     },
     suggest(input: PluginSearchSuggestQuery, signal: AbortSignal): PluginSearchItem[] {
       if (signal.aborted) return []
       const maxResults = normalizeSearchLimit(input.limit)
       if (maxResults === 0) return []
-
       const presets = deps.listPresets()
       const saved = [...deps.listDefinitions()].sort((a, b) => a.name.localeCompare(b.name))
       const runs = collectWorkflowRuns(() => deps.listRuns())
@@ -535,27 +350,19 @@ export function createWorkflowSearchProvider(deps: WorkflowSearchDeps): PluginSe
 
       const attentionRuns = runs.filter(isAttentionRun)
       const settledRuns = runs.filter((r) => !isAttentionRun(r))
-      const onRunsTab = input.surface.params?.['tab'] === 'runs'
-
       const results: PluginSearchItem[] = []
       const pushRun = (run: WorkflowRunSummary): boolean => {
         if (results.length >= maxResults) return false
         results.push(toRunSearchItem(run, descendingSuggestScore(results.length), deps.redact))
         return true
       }
-      const pushPresets = (): void => {
-        for (const preset of presets) {
+      const pushList = <T>(items: readonly T[], map: (item: T, score: number) => PluginSearchItem): void => {
+        for (const item of items) {
           if (signal.aborted || results.length >= maxResults) return
-          results.push(toPresetSearchItem(preset, descendingSuggestScore(results.length), deps.redact))
+          results.push(map(item, descendingSuggestScore(results.length)))
         }
       }
-      const pushSaved = (): void => {
-        for (const wf of saved) {
-          if (signal.aborted || results.length >= maxResults) return
-          results.push(toWorkflowSearchItem(wf, descendingSuggestScore(results.length), deps.redact))
-        }
-      }
-      const pushCollapsedSettledRuns = (): void => {
+      const pushCollapsedSettled = (): void => {
         const perGroup = new Map<string, number>()
         for (const run of settledRuns) {
           if (signal.aborted || results.length >= maxResults) return
@@ -567,22 +374,17 @@ export function createWorkflowSearchProvider(deps: WorkflowSearchDeps): PluginSe
         }
       }
 
-      if (onRunsTab) {
-        for (const run of attentionRuns) {
-          if (signal.aborted || !pushRun(run)) break
-        }
-        pushCollapsedSettledRuns()
-        pushPresets()
-        pushSaved()
+      if (input.surface.params?.['tab'] === 'runs') {
+        for (const run of attentionRuns) if (signal.aborted || !pushRun(run)) break
+        pushCollapsedSettled()
+        pushList(presets, (p, s) => toPresetSearchItem(p, s, deps.redact))
+        pushList(saved, (w, s) => toWorkflowSearchItem(w, s, deps.redact))
       } else {
-        for (let i = 0; i < Math.min(attentionRuns.length, MAX_SUGGEST_ACTIVE_RUNS_ON_DEFS); i += 1) {
-          if (signal.aborted || !pushRun(attentionRuns[i]!)) break
-        }
-        pushPresets()
-        pushSaved()
-        pushCollapsedSettledRuns()
+        for (const run of attentionRuns.slice(0, MAX_SUGGEST_ACTIVE_RUNS_ON_DEFS)) if (signal.aborted || !pushRun(run)) break
+        pushList(presets, (p, s) => toPresetSearchItem(p, s, deps.redact))
+        pushList(saved, (w, s) => toWorkflowSearchItem(w, s, deps.redact))
+        pushCollapsedSettled()
       }
-
       return results
     },
   }

@@ -39,21 +39,20 @@ export interface JournalScope {
   scopeCallIndex: number
 }
 
-export interface JournalAgentExecution {
+interface AgentExecutionBase {
   nodeId?: string
   conversationId?: number
   executionId?: string
   effectiveCwd?: string
+}
+
+export interface JournalAgentExecution extends AgentExecutionBase {
   worktree?: Record<string, unknown>
 }
 
 export type WorkflowGateResult = AgentGateResult
 
-export interface AgentWithMetaExecution {
-  nodeId?: string
-  conversationId?: number
-  executionId?: string
-  effectiveCwd?: string
+export interface AgentWithMetaExecution extends AgentExecutionBase {
   worktree?: WorktreeExecutionDescriptor
 }
 
@@ -67,11 +66,11 @@ export interface AgentWithMetaResult<T = unknown> {
   gate?: WorkflowGateResult
 }
 
+type EntryBase = { index: number; key: string }
+
 type JournalEntryBody =
-  | {
+  | (EntryBase & {
       type: 'agent'
-      index: number
-      key: string
       ok: boolean
       text?: string
       resumed?: true
@@ -82,47 +81,14 @@ type JournalEntryBody =
       prompt?: string
       error?: string
       timedOut?: boolean
-    }
-  | {
-      type: 'agent_started'
-      index: number
-      key: string
-      attempt?: number
-      requestId: string
-      execution: JournalAgentExecution
-    }
-  | {
-      type: 'action_started'
-      index: number
-      key: string
-      idempotent?: true
-    }
-  | {
-      type: 'action'
-      index: number
-      key: string
-      ok: boolean
-      result?: unknown
-      error?: string
-      idempotent?: true
-    }
-  | {
-      type: 'sleep_started'
-      index: number
-      key: string
-      startedAt: number
-      durationMs: number
-    }
-  | {
-      type: 'sleep'
-      index: number
-      key: string
-      ok: true
-      durationMs: number
-    }
+    })
+  | (EntryBase & { type: 'agent_started'; attempt?: number; requestId: string; execution: JournalAgentExecution })
+  | (EntryBase & { type: 'action_started'; idempotent?: true })
+  | (EntryBase & { type: 'action'; ok: boolean; result?: unknown; error?: string; idempotent?: true })
+  | (EntryBase & { type: 'sleep_started'; startedAt: number; durationMs: number })
+  | (EntryBase & { type: 'sleep'; ok: true; durationMs: number })
 
 export type JournalWriteInput = JournalScope & JournalEntryBody & { seq?: number }
-
 export type WorkflowJournalEntry = JournalScope & JournalEntryBody & { v: 1; seq: number }
 
 export interface CompiledSchema {
@@ -130,7 +96,19 @@ export interface CompiledSchema {
   check(value: unknown): true | string
 }
 
-export interface WorkflowSpawnRequest {
+interface AgentCallHostOptions {
+  requestId?: string
+  schema?: CompiledSchema
+  gate?: string
+  gateTimeoutMs?: number
+  timeoutMs?: number
+  attachments?: string[]
+  maxSubagentDepth?: number
+  onResolved?: (info: AgentExecutionInfo, resolvedModel?: string, resolvedThinkingLevel?: string) => void
+  onGateResult?: (gate: WorkflowGateResult) => void
+}
+
+export interface WorkflowSpawnRequest extends AgentCallHostOptions {
   agentId: string
   index: number
   prompt: string
@@ -141,22 +119,10 @@ export interface WorkflowSpawnRequest {
   isolation?: 'worktree'
   phaseIndex?: number
   phaseTitle?: string
-  gate?: string
-  gateTimeoutMs?: number
-  timeoutMs?: number
-  schema?: CompiledSchema
-  attachments?: string[]
-  maxSubagentDepth?: number
   nodeId?: string
   cwd?: string
-  requestId?: string
-  reattach?: {
-    conversationId: number
-    effectiveCwd?: string
-  }
+  reattach?: { conversationId: number; effectiveCwd?: string }
   resumeRef?: string
-  onResolved?: (info: AgentExecutionInfo, resolvedModel?: string, resolvedThinkingLevel?: string) => void
-  onGateResult?: (gate: WorkflowGateResult) => void
 }
 
 export interface WorkflowSpawnResult {
@@ -170,17 +136,8 @@ export interface WorkflowSpawnResult {
   gate?: WorkflowGateResult
 }
 
-export interface ResumeAgentOptions {
+export interface ResumeAgentOptions extends AgentCallHostOptions {
   resumeRef?: string
-  requestId?: string
-  schema?: CompiledSchema
-  gate?: string
-  gateTimeoutMs?: number
-  timeoutMs?: number
-  attachments?: string[]
-  maxSubagentDepth?: number
-  onResolved?: (info: AgentExecutionInfo, resolvedModel?: string, resolvedThinkingLevel?: string) => void
-  onGateResult?: (gate: WorkflowGateResult) => void
 }
 
 export interface WorkflowScriptRef {
@@ -190,9 +147,7 @@ export interface WorkflowScriptRef {
   skill?: WorkflowSkillRef
 }
 
-export type WorkflowScriptSource =
-  | { ok: true; script: string; path?: string }
-  | { ok: false; message: string }
+export type WorkflowScriptSource = { ok: true; script: string; path?: string } | { ok: false; message: string }
 
 export interface WorkflowNodeScriptCallRequest {
   name: string
@@ -209,10 +164,7 @@ export interface WorkflowHost {
   spawnAgent(request: WorkflowSpawnRequest): Promise<WorkflowSpawnResult>
   resumeAgent?(agentId: string, prompt: string, options?: ResumeAgentOptions): Promise<WorkflowSpawnResult>
   abortAgent(agentId: string): void
-  runGate?(
-    command: string,
-    options: { agentId: string; cwd?: string; gateTimeoutMs?: number },
-  ): Promise<WorkflowGateResult>
+  runGate?(command: string, options: { agentId: string; cwd?: string; gateTimeoutMs?: number }): Promise<WorkflowGateResult>
   prepareAction?(
     actionId: string,
     input: unknown,
@@ -241,9 +193,7 @@ export interface RunWorkflowOptions {
   host: WorkflowHost
   signal?: AbortSignal
   isSuspended?: () => boolean
-  /** Optional startup gate: when provided, live actions and fresh agents wait until the host is ready (reconcile). */
   runtimeReadyGate?: Promise<void>
-  /** Fires once all unsettled native `agent_started` children have triggered `onResolved` (or the worker settles/blocks). */
   onReattachHorizon?: () => void
   concurrency?: number
   agentCap?: number
@@ -255,7 +205,6 @@ export interface RunWorkflowOptions {
   onEvent?: (event: WorkflowRuntimeEvent) => void
   journal?: {
     entries?: readonly WorkflowJournalEntry[]
-    /** Read-only inherited entries from `replayedFrom` not yet persisted in this run's journal (must still be written on match). */
     inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
     inPlaceResume?: boolean
     retryFailedCalls?: boolean
@@ -315,7 +264,10 @@ export interface WorkerWorkflowCallPayload extends WorkerCallMetaBase {
 }
 
 export type WorkerMessage =
-  | { type: 'progress'; entries: Array<{ type: 'workflow_phase'; index: number; title: string } | { type: 'workflow_log'; message: string }> }
+  | {
+      type: 'progress'
+      entries: Array<{ type: 'workflow_phase'; index: number; title: string } | { type: 'workflow_log'; message: string }>
+    }
   | { type: 'call'; callId: number; method: 'agent'; payload: WorkerAgentCallPayload }
   | { type: 'call'; callId: number; method: 'action'; payload: WorkerActionCallPayload }
   | { type: 'call'; callId: number; method: 'sleep'; payload: WorkerSleepCallPayload }

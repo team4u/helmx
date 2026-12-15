@@ -2,7 +2,7 @@
  * runs/dsl-driver.ts — Unified DSL workflow & target-native Node.js script driver:
  * live throttled event dispatch, progress/journal bridge, in-place reattach, and settlement.
  */
-import { HelmxError, errorMessageOf, redactJsonValue, type ConversationSummary } from '@helmx/protocol'
+import { HelmxError, errorMessageOf, type ConversationSummary } from '@helmx/protocol'
 import type { WorkflowNodeState, WorkflowProgressEntry } from '../../contracts.js'
 import {
   JournalWriter,
@@ -17,7 +17,7 @@ import {
 import { runTargetNodeScript, type RunNodeScriptOutput } from './node-script-runner.js'
 import { applyTerminalResumability, classifyRunFailureCode } from './recovery.js'
 import { parseDslNodeIndex, writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
-import { recordCompletedResult } from './run-repository.js'
+import { compactObj } from './run-repository.js'
 import { isProfileRestrictedToCwd, resolveWorkflowScriptSource } from './script-source.js'
 import { buildEngineHost } from './spawn-bridge.js'
 import type { ActiveRun, DslWorkflowRunHeader, RunDetail } from './types.js'
@@ -44,8 +44,8 @@ export class DslRunDriver {
       run.lastEventAt = Date.now()
       this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
     }
-    const now = Date.now()
-    if (immediate || now - run.lastEventAt >= NODE_EVENT_INTERVAL_MS) {
+    const elapsed = Date.now() - run.lastEventAt
+    if (immediate || elapsed >= NODE_EVENT_INTERVAL_MS) {
       if (run.pendingEventTimer !== undefined) {
         clearTimeout(run.pendingEventTimer)
         run.pendingEventTimer = undefined
@@ -55,7 +55,7 @@ export class DslRunDriver {
       run.pendingEventTimer = setTimeout(() => {
         run.pendingEventTimer = undefined
         if (!this.core.closed && this.core.active.has(run.runId)) publish()
-      }, NODE_EVENT_INTERVAL_MS - (now - run.lastEventAt))
+      }, NODE_EVENT_INTERVAL_MS - elapsed)
       run.pendingEventTimer.unref?.()
     }
   }
@@ -69,8 +69,7 @@ export class DslRunDriver {
   ): Promise<void> {
     const parentId = header.conversationId ?? header.carrierConversationId
     const parent = parentId !== undefined ? this.core.deps.host.getConversation(parentId) : undefined
-    const ownEntries =
-      inheritedEntries === undefined ? journal.entries : journal.entries.filter((item) => !inheritedEntries.has(item))
+    const ownEntries = inheritedEntries === undefined ? journal.entries : journal.entries.filter((i) => !inheritedEntries.has(i))
     const initialSeq = ownEntries.reduce((max, item) => Math.max(max, item.seq + 1), 0)
     const writer = new JournalWriter(header.journalPath, true, initialSeq)
     const run = this.core.createActiveRun(header, detail, writer)
@@ -82,9 +81,6 @@ export class DslRunDriver {
     const horizonGate = new Promise<void>((r) => {
       resolveHorizon = r
     })
-    const resumeJournalIoErrors =
-      journal.ioErrors > 0 ? [`journal ${header.id} has ${journal.ioErrors} corrupt/unreadable line(s)`] : undefined
-
     this.driveWorkflowRun(run, parent, writer, {
       script,
       args: detail.args,
@@ -92,11 +88,10 @@ export class DslRunDriver {
       ...(inheritedEntries !== undefined && inheritedEntries.size > 0 ? { inheritedEntries } : {}),
       inPlaceResume: true,
       retryFailedCalls: false,
-      resumeJournalIoErrors,
+      resumeJournalIoErrors: journal.ioErrors > 0 ? [`journal ${header.id} has ${journal.ioErrors} corrupt/unreadable line(s)`] : undefined,
       runtimeReadyGate: this.runtimeReadyGate,
       onReattachHorizon: resolveHorizon,
     })
-
     return horizonGate
   }
 
@@ -115,25 +110,21 @@ export class DslRunDriver {
         throw new HelmxError('not_supported', '当前工作流宿主不支持创建独立运行的载体会话', 501)
       }
       const header = run.header as DslWorkflowRunHeader
-      const tags = [
-        'workflow',
-        'workflow:standalone',
-        ...(header.savedName !== undefined ? [`workflow:${header.savedName}`] : []),
-      ]
-      const created = await createConversation({
-        title: `[workflow] ${header.name}`,
-        ownedBy: 'helmx',
-        tags,
-        ...(header.profileId !== undefined ? { profileId: header.profileId } : {}),
-        ...(header.nodeId !== undefined ? { nodeId: header.nodeId } : {}),
-        ...(header.cwd !== undefined ? { cwd: header.cwd } : {}),
-      })
+      const created = await createConversation(
+        compactObj({
+          title: `[workflow] ${header.name}`,
+          ownedBy: 'helmx' as const,
+          tags: ['workflow', 'workflow:standalone', ...(header.savedName !== undefined ? [`workflow:${header.savedName}`] : [])],
+          profileId: header.profileId,
+          nodeId: header.nodeId,
+          cwd: header.cwd,
+        }),
+      )
       run.carrierConversationId = created.id
       header.carrierConversationId = created.id
       header.updatedAt = Date.now()
-      const { repo } = this.core.deps
-      repo.saveHeader(header)
-      await repo.flush()
+      this.core.deps.repo.saveHeader(header)
+      await this.core.deps.repo.flush()
       this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
       return created.id
     })()
@@ -175,9 +166,7 @@ export class DslRunDriver {
           r.header.childConversationIds = [...r.childConversations]
           try {
             repo.saveHeader(r.header)
-            void repo.flush().catch((e) =>
-              writeRedactedStderr(redact, `workflow ${r.runId}: child ${childId} flush failed`, e),
-            )
+            void repo.flush().catch((e) => writeRedactedStderr(redact, `workflow ${r.runId}: child ${childId} flush failed`, e))
           } catch (e) {
             writeRedactedStderr(redact, `workflow ${r.runId}: child ${childId} persist failed`, e)
           }
@@ -187,11 +176,7 @@ export class DslRunDriver {
             const header = run.header as DslWorkflowRunHeader
             let effectiveParent = parent
             if (run.conversationId !== undefined) {
-              try {
-                effectiveParent = host.getConversation(run.conversationId)
-              } catch {
-                // Fall back to the parent snapshot captured at run launch if the conversation was removed.
-              }
+              try { effectiveParent = host.getConversation(run.conversationId) } catch { /* fall back to launch snapshot */ }
               if (effectiveParent === undefined && ref.scriptPath !== undefined) {
                 throw new HelmxError(
                   'not_found',
@@ -201,32 +186,27 @@ export class DslRunDriver {
                 )
               }
             }
-            const targetNodeId =
-              run.conversationId !== undefined ? (effectiveParent?.nodeId ?? 'local') : (header.nodeId ?? 'local')
-            const targetCwd = run.conversationId !== undefined ? effectiveParent?.cwd : header.cwd
-            const targetProfileId = run.conversationId === undefined ? header.profileId : undefined
-            const restrictProfileId =
-              run.conversationId !== undefined ? effectiveParent?.profileId : header.profileId
+            const inConv = run.conversationId !== undefined
             const restrictToCwd =
-              ref.scriptPath !== undefined ? await isProfileRestrictedToCwd(host, restrictProfileId) : false
-            const loaded = await resolveWorkflowScriptSource({
-              source: ref,
-              allowSavedName: true,
-              ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
-              nodeId: targetNodeId,
-              ...(targetCwd !== undefined ? { cwd: targetCwd } : {}),
-              ...(targetProfileId !== undefined ? { profileId: targetProfileId } : {}),
-              ...(restrictToCwd ? { restrictToCwd: true } : {}),
-              host,
-              library,
-              redact,
-              signal: run.abort.signal,
-            })
-            return {
-              ok: true,
-              script: loaded.script,
-              ...(loaded.scriptPath !== undefined ? { path: loaded.scriptPath } : {}),
-            }
+              ref.scriptPath !== undefined
+                ? await isProfileRestrictedToCwd(host, inConv ? effectiveParent?.profileId : header.profileId)
+                : false
+            const loaded = await resolveWorkflowScriptSource(
+              compactObj({
+                source: ref,
+                allowSavedName: true,
+                conversationId: run.conversationId,
+                nodeId: inConv ? (effectiveParent?.nodeId ?? 'local') : (header.nodeId ?? 'local'),
+                cwd: inConv ? effectiveParent?.cwd : header.cwd,
+                profileId: inConv ? undefined : header.profileId,
+                restrictToCwd: restrictToCwd ? true : undefined,
+                host,
+                library,
+                redact,
+                signal: run.abort.signal,
+              }),
+            )
+            return compactObj({ ok: true as const, script: loaded.script, path: loaded.scriptPath })
           } catch (error) {
             return { ok: false, message: errorMessageOf(error) }
           }
@@ -236,28 +216,24 @@ export class DslRunDriver {
       parent,
     )
 
-    const appendRunTimeline = (entry: WorkflowProgressEntry): void => {
-      const cap = caps.timelineCap
-      if (run.timeline.length >= cap * 2) run.timeline.splice(0, run.timeline.length - cap + 1)
+    const appendTimeline = (entry: WorkflowProgressEntry): void => {
+      if (run.timeline.length >= caps.timelineCap * 2) run.timeline.splice(0, run.timeline.length - caps.timelineCap + 1)
       run.timeline.push(entry)
     }
 
     let runEnded = false
-
     const onEvent = (event: WorkflowRuntimeEvent): void => {
       if (this.core.closed || runEnded) return
       let immediate = false
       if (event.type === 'node') {
-        const idx = parseDslNodeIndex(event.node.id, run.nodesByIndex.size)
-        run.nodesByIndex.set(idx, event.node)
+        run.nodesByIndex.set(parseDslNodeIndex(event.node.id, run.nodesByIndex.size), event.node)
         immediate = event.node.status === 'done' || event.node.status === 'failed' || event.node.status === 'aborted'
       } else if (event.type === 'phase') {
-        appendRunTimeline({ at: event.at, kind: 'phase', index: event.index, title: event.title })
+        appendTimeline({ at: event.at, kind: 'phase', index: event.index, title: event.title })
         immediate = true
       } else {
-        appendRunTimeline({ at: event.at, kind: 'log', message: event.message })
+        appendTimeline({ at: event.at, kind: 'log', message: event.message })
       }
-
       const now = Date.now()
       if (now - run.lastPersistAt >= PROGRESS_PERSIST_INTERVAL_MS || immediate) {
         run.lastPersistAt = now
@@ -277,30 +253,30 @@ export class DslRunDriver {
       let result: WorkflowRunResult | undefined
       let failure: unknown
       try {
-        result = await runWorkflow({
-          runId: run.runId,
-          script: opts.script,
-          ...(opts.args !== undefined ? { args: opts.args } : {}),
-          host: engineHost,
-          signal: run.abort.signal,
-          isSuspended: () => this.core.isRunSuspending(run),
-          ...(opts.runtimeReadyGate !== undefined ? { runtimeReadyGate: opts.runtimeReadyGate } : {}),
-          ...(opts.onReattachHorizon !== undefined ? { onReattachHorizon: opts.onReattachHorizon } : {}),
-          ...caps,
-          redact,
-          onEvent,
-          journal: {
-            ...(opts.replayEntries.length > 0 ? { entries: opts.replayEntries } : {}),
-            ...(opts.inheritedEntries !== undefined && opts.inheritedEntries.size > 0
-              ? { inheritedEntries: opts.inheritedEntries }
-              : {}),
-            inPlaceResume: opts.inPlaceResume,
-            retryFailedCalls: opts.retryFailedCalls,
-            append: async (entry) => {
-              await writer.append(redactJournalEntry(entry, redact))
-            },
-          },
-        })
+        result = await runWorkflow(
+          compactObj({
+            runId: run.runId,
+            script: opts.script,
+            args: opts.args,
+            host: engineHost,
+            signal: run.abort.signal,
+            isSuspended: () => this.core.isRunSuspending(run),
+            runtimeReadyGate: opts.runtimeReadyGate,
+            onReattachHorizon: opts.onReattachHorizon,
+            ...caps,
+            redact,
+            onEvent,
+            journal: compactObj({
+              entries: opts.replayEntries.length > 0 ? opts.replayEntries : undefined,
+              inheritedEntries: opts.inheritedEntries !== undefined && opts.inheritedEntries.size > 0 ? opts.inheritedEntries : undefined,
+              inPlaceResume: opts.inPlaceResume,
+              retryFailedCalls: opts.retryFailedCalls,
+              append: async (entry: Parameters<typeof redactJournalEntry>[0]) => {
+                await writer.append(redactJournalEntry(entry, redact))
+              },
+            }),
+          }),
+        )
       } catch (error) {
         failure = error
       } finally {
@@ -311,22 +287,18 @@ export class DslRunDriver {
   }
 
   /** Drive a target-native Node.js script (`meta.runtime: "node"`) with live redacted output & settlement. */
-  driveNodeScriptRun(
-    run: ActiveRun,
-    parent: ConversationSummary | undefined,
-    params: NodeScriptLaunchParams,
-  ): void {
+  driveNodeScriptRun(run: ActiveRun, parent: ConversationSummary | undefined, params: NodeScriptLaunchParams): void {
     const header = run.header as DslWorkflowRunHeader
     const startedAt = Date.now()
-    const scriptNode: WorkflowNodeState = {
+    const scriptNode: WorkflowNodeState = compactObj({
       id: 'script-0',
-      kind: 'script',
-      status: 'running',
+      kind: 'script' as const,
+      status: 'running' as const,
       label: header.name,
       nodeId: params.nodeId,
-      ...(params.cwd !== undefined ? { effectiveCwd: params.cwd } : {}),
+      effectiveCwd: params.cwd,
       startedAt,
-    }
+    })
     run.nodesByIndex.set(0, { ...scriptNode })
     this.scheduleLiveEvent(run, true)
 
@@ -335,85 +307,69 @@ export class DslRunDriver {
       let result: RunNodeScriptOutput | undefined
       let failure: unknown
       try {
-        result = await runTargetNodeScript({
-          name: header.name,
-          script: params.script,
-          args: params.args,
-          nodeId: params.nodeId,
-          ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),
-          ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
-          signal: run.abort.signal,
-          host,
-          redact,
-          onOutput: (snapshot) => {
-            if (run.abort.signal.aborted || run.suspended === true) return
-            run.detail.liveOutput = snapshot
-            scriptNode.streamOutput = snapshot
-            run.nodesByIndex.set(0, { ...scriptNode })
-            this.scheduleLiveEvent(run, false)
-          },
-        })
+        result = await runTargetNodeScript(
+          compactObj({
+            name: header.name,
+            script: params.script,
+            args: params.args,
+            nodeId: params.nodeId,
+            cwd: params.cwd,
+            timeoutMs: params.timeoutMs,
+            signal: run.abort.signal,
+            host,
+            redact,
+            onOutput: (snapshot: string) => {
+              if (run.abort.signal.aborted || run.suspended === true) return
+              run.detail.liveOutput = snapshot
+              scriptNode.streamOutput = snapshot
+              run.nodesByIndex.set(0, { ...scriptNode })
+              this.scheduleLiveEvent(run, false)
+            },
+          }),
+        )
       } catch (error) {
         failure = error
       }
 
       await this.core.executeSettlement(run, {
         applyOutcome: (hostClosing) => {
-          const suspending = this.core.isRunSuspending(run) && result === undefined
-          if (suspending) {
-            header.status = 'running'
-            header.phase = 'suspended'
-            return { suspending: true }
+          if (this.core.isRunSuspending(run) && result === undefined) {
+            return { suspending: this.core.applyHeaderStatusTransition(header, run.detail, { kind: 'suspended' }) }
           }
           const finishedAt = Date.now()
+          scriptNode.settledAt = finishedAt
+          scriptNode.durationMs = Math.max(0, finishedAt - startedAt)
+          header.settledAt = finishedAt
+          header.updatedAt = finishedAt
           if (result !== undefined) {
             scriptNode.status = 'done'
-            scriptNode.settledAt = finishedAt
-            scriptNode.durationMs = Math.max(0, finishedAt - startedAt)
-            if (result.output !== '') scriptNode.streamOutput = result.output
+            if (result.output !== '') {
+              scriptNode.streamOutput = result.output
+              run.detail.liveOutput = result.output
+            }
             if (result.result !== undefined) scriptNode.output = result.result
-            run.nodesByIndex.set(0, { ...scriptNode })
-
-            header.status = 'completed'
-            header.phase = 'settled'
-            header.settledAt = finishedAt
-            header.updatedAt = finishedAt
-            delete header.error
-            delete header.errorCode
-            delete header.resumable
-            delete header.nonResumableCode
-            if (result.result !== undefined) recordCompletedResult(header, run.detail, result.result)
-            if (result.output !== '') run.detail.liveOutput = result.output
+            this.core.applyHeaderStatusTransition(header, run.detail, { kind: 'completed', value: result.result })
           } else {
             const isAborted =
-              hostClosing ||
-              run.userAborted === true ||
-              run.abort.signal.aborted ||
-              (failure instanceof HelmxError && failure.code === 'aborted')
+              hostClosing || run.userAborted === true || run.abort.signal.aborted || (failure instanceof HelmxError && failure.code === 'aborted')
             const safeError = redact(failure !== undefined ? errorMessageOf(failure) : 'node script failed')
-            const errorCode = isAborted ? 'aborted' : classifyRunFailureCode(failure, safeError, 'node_script_failed')
-
             scriptNode.status = isAborted ? 'aborted' : 'failed'
-            scriptNode.settledAt = finishedAt
-            scriptNode.durationMs = Math.max(0, finishedAt - startedAt)
             scriptNode.error = safeError
             if (run.detail.liveOutput !== undefined) scriptNode.streamOutput = run.detail.liveOutput
-            run.nodesByIndex.set(0, { ...scriptNode })
-
-            header.status = isAborted ? 'aborted' : 'failed'
-            header.phase = 'settled'
-            header.settledAt = finishedAt
-            header.updatedAt = finishedAt
-            header.error = safeError
-            header.errorCode = errorCode
-            header.resumable = false
-            header.nonResumableCode = 'missing_execution_handle'
+            this.core.applyHeaderStatusTransition(header, run.detail, {
+              kind: 'terminated',
+              status: isAborted ? 'aborted' : 'failed',
+              error: safeError,
+              errorCode: isAborted ? 'aborted' : classifyRunFailureCode(failure, safeError, 'node_script_failed'),
+              nonResumableCode: 'missing_execution_handle',
+            })
           }
+          run.nodesByIndex.set(0, { ...scriptNode })
           run.detail.nodes = this.core.orderedNodesOf(run)
           header.nodes = run.detail.nodes
           return { suspending: false }
         },
-        getNotifyInfo: () => ({ ...(parent !== undefined ? { parentConversationId: parent.id } : {}) }),
+        getNotifyInfo: () => compactObj({ parentConversationId: parent?.id }),
       })
     })()
   }
@@ -428,39 +384,36 @@ export class DslRunDriver {
     const { redact } = this.core.deps
     await writer.close().catch(() => {})
     await this.core.executeSettlement(run, {
-      applyOutcome: async (hostClosing) => {
+      applyOutcome: (hostClosing) => {
         const header = run.header as DslWorkflowRunHeader
         const suspending = this.core.isRunSuspending(run) && result?.status !== 'completed'
         if (suspending) {
-          header.status = 'running'
-          header.phase = 'suspended'
+          this.core.applyHeaderStatusTransition(header, run.detail, { kind: 'suspended' })
         } else if (result !== undefined) {
-          header.status =
-            result.status === 'killed'
-              ? 'aborted'
-              : hostClosing && result.status !== 'completed'
-                ? 'aborted'
-                : result.status
-          header.phase = 'settled'
-          if (result.error !== undefined) header.error = redact(result.error)
-          if (header.status === 'failed') {
-            header.errorCode = classifyRunFailureCode(failure, result.error, 'workflow_failed')
-          } else {
-            delete header.errorCode
-          }
-          if (result.value !== undefined) {
-            recordCompletedResult(header, run.detail, redactJsonValue(result.value, redact))
-          }
+          const status = result.status === 'killed' ? 'aborted' : hostClosing && result.status !== 'completed' ? 'aborted' : result.status
+          this.core.applyHeaderStatusTransition(
+            header,
+            run.detail,
+            status === 'completed'
+              ? { kind: 'completed', value: result.value, redactValue: true }
+              : {
+                  kind: 'terminated',
+                  status,
+                  error: result.error,
+                  errorCode: status === 'failed' ? classifyRunFailureCode(failure, result.error, 'workflow_failed') : undefined,
+                  value: result.value,
+                  redactValue: true,
+                },
+          )
         } else {
-          header.status = hostClosing ? 'aborted' : 'failed'
-          header.phase = 'settled'
+          const status = hostClosing ? 'aborted' : 'failed'
           const message = failure !== undefined ? errorMessageOf(failure) : 'unknown workflow failure'
-          header.error = redact(message)
-          if (header.status === 'failed') {
-            header.errorCode = classifyRunFailureCode(failure, message, 'workflow_failed')
-          } else {
-            delete header.errorCode
-          }
+          this.core.applyHeaderStatusTransition(header, run.detail, {
+            kind: 'terminated',
+            status,
+            error: message,
+            errorCode: status === 'failed' ? classifyRunFailureCode(failure, message, 'workflow_failed') : undefined,
+          })
         }
 
         const journalIoErrors = [
@@ -470,25 +423,20 @@ export class DslRunDriver {
         ]
         if (journalIoErrors.length > 0) header.journalIoErrors = journalIoErrors.map((m) => redact(m))
 
-        const rawFinalNodes =
-          result !== undefined && result.nodes.length > 0 ? result.nodes : this.core.orderedNodesOf(run)
+        const rawFinalNodes = result !== undefined && result.nodes.length > 0 ? result.nodes : this.core.orderedNodesOf(run)
         const finalNodes =
           !suspending && header.status !== 'completed'
-            ? settleInflightNodes(rawFinalNodes, {
-                status: 'aborted',
-                settledAt: Date.now(),
-                ...(header.status === 'aborted' && header.error !== undefined ? { error: header.error } : {}),
-              })
+            ? settleInflightNodes(
+                rawFinalNodes,
+                compactObj({ status: 'aborted' as const, settledAt: Date.now(), error: header.status === 'aborted' ? header.error : undefined }),
+              )
             : rawFinalNodes
         if (!suspending || finalNodes.length > 0) {
           header.nodes = finalNodes
           run.detail.nodes = finalNodes
           if (!suspending) {
             run.nodesByIndex.clear()
-            for (let i = 0; i < finalNodes.length; i++) {
-              const node = finalNodes[i]!
-              run.nodesByIndex.set(parseDslNodeIndex(node.id, i), node)
-            }
+            for (let i = 0; i < finalNodes.length; i++) run.nodesByIndex.set(parseDslNodeIndex(finalNodes[i]!.id, i), finalNodes[i]!)
           }
         }
         const finalTimeline = result !== undefined && result.timeline.length > 0 ? result.timeline : run.timeline
@@ -496,11 +444,10 @@ export class DslRunDriver {
           header.progress = finalTimeline
           run.detail.progress = finalTimeline
         }
-
         if (!suspending) applyTerminalResumability(header, run.detail, this.core.resumabilityContext())
         return { suspending }
       },
-      getNotifyInfo: () => ({ ...(run.conversationId !== undefined ? { parentConversationId: run.conversationId } : {}) }),
+      getNotifyInfo: () => compactObj({ parentConversationId: run.conversationId }),
     })
   }
 }

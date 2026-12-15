@@ -1,37 +1,195 @@
 /**
- * builtin:workflow 生命周期 Hook 与宿主事件订阅：
- * - agent_spawn 深度守卫（priority 300 = 最外层，先于 builtin:worktree 的 200）；
- * - before_turn：达到子树上限的受管子代理回合剥离派工能力清单内的全部派工工具（含自家）与 steer 工具，
- *   helmx 自动化会话静态剥离 steer 工具；
- * - turn_settled（outcome=aborted）：取消由该子会话承载的活跃单子代理 run（含在途 gate 及后代子树）；
- *   主会话中止当前回合不连坐取消已进入后台的子代理或工作流（同步调用已由 context.signal 直接中止）；
- * - 宿主事件：conversation.upsert / conversation.deleted 触发 runs 重投影与深度登记回收，
- *   ask.upsert / ask.resolved 刷新 runs-signal 入口语义色（独立运行等待审批才亮黄灯）。
+ * builtin:workflow 深度守卫登记（私有持久 `ctx.sessionDoc`）与生命周期 Hook / 宿主事件订阅。
  */
-import { HelmxError, type AskSpec, type HelmxPluginContext } from '@helmx/protocol'
+import {
+  HelmxError,
+  isPlainObject,
+  type AskSpec,
+  type HelmxPluginContext,
+  type PluginSessionDocHandle,
+  type ProvidedCapability,
+} from '@helmx/protocol'
 import {
   DISPATCH_TOOLS_CAPABILITY_ID,
+  HARD_MAX_SUBAGENT_DEPTH,
   collectCapabilityToolNames,
   parseWorkflowSpawnMeta,
+  type ConversationDepthCapability,
+  type ConversationDepthFact,
+  type ConversationSpawnGuardCapability,
 } from '../contracts.js'
 import {
   asDeletedConversationId,
   buildForkedChildContextBoundary,
   errorMessageOf,
+  ignoreConversationNotFound,
 } from '../shared-helpers.js'
 import { WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from './actions.js'
-import { depthExceededError, type ManagedSubagentRegistry } from './depth.js'
 import type { RunsProjection } from './projection.js'
 import type { WorkflowService } from './runs/index.js'
-import {
-  buildStandalonePendingAskNotification,
-  findActiveStandaloneRunForConversation,
-} from './standalone-notify.js'
+import { compactObj } from './runs/run-repository.js'
+import { buildStandalonePendingAskNotification, findActiveStandaloneRunForConversation } from './standalone-notify.js'
+
+export interface ManagedSubagentEntry {
+  agentType?: string
+  runId?: string
+  createdAt: number
+  depth: number
+  parentConversationId: number
+  maxSubagentDepth: number
+  forked?: boolean
+}
+
+export interface ManagedSubagentRegistry {
+  hydrate(): void
+  depthFactsOf(conversationId: number): { managed: boolean; depth: number; maxSubagentDepth: number; forked: boolean }
+  registerManagedSubagent(
+    conversationId: number,
+    meta: {
+      agentType?: string
+      runId?: string
+      depth: number
+      parentConversationId: number
+      maxSubagentDepth: number
+      ceilingExplicit: boolean
+      forked?: boolean
+    },
+  ): void
+  assertCanSpawn(conversationId: number): void
+  pruneConversation(conversationId: number): void
+}
+
+export function depthExceededError(depth: number, maxSubagentDepth: number, conversationId: number): HelmxError {
+  return new HelmxError(
+    'subagent_depth_exceeded',
+    `会话 ${conversationId} 是第 ${depth} 层受管子代理（子树派生上限 ${maxSubagentDepth} 层），已达上限，不能再派生子代理或启动嵌套工作流`,
+    403,
+    { conversationId, depth, maxSubagentDepth, attemptedChildDepth: depth + 1 },
+  )
+}
+
+function validateDepthEntry(conversationId: number, entry: ManagedSubagentEntry): ManagedSubagentEntry {
+  if (
+    !Number.isSafeInteger(conversationId) ||
+    conversationId < 1 ||
+    !isPlainObject(entry) ||
+    !Number.isInteger(entry.depth) ||
+    entry.depth < 1 ||
+    !Number.isInteger(entry.maxSubagentDepth) ||
+    entry.maxSubagentDepth < entry.depth ||
+    entry.maxSubagentDepth > HARD_MAX_SUBAGENT_DEPTH ||
+    !Number.isSafeInteger(entry.parentConversationId) ||
+    entry.parentConversationId < 1 ||
+    entry.parentConversationId === conversationId ||
+    (entry.forked !== undefined && typeof entry.forked !== 'boolean')
+  ) {
+    throw new HelmxError('subagent_record_invalid', `受管子代理 ${conversationId} 的深度登记无效`, 500, { conversationId })
+  }
+  return entry
+}
+
+function validateExternalDepthFact(conversationId: number, pluginId: string, fact: ConversationDepthFact): ConversationDepthFact {
+  if (
+    !isPlainObject(fact) ||
+    !Number.isInteger(fact.depth) ||
+    fact.depth < 1 ||
+    fact.depth > HARD_MAX_SUBAGENT_DEPTH ||
+    (fact.leaf !== undefined && typeof fact.leaf !== 'boolean')
+  ) {
+    throw new HelmxError('subagent_record_invalid', `插件 ${pluginId} 返回的会话 ${conversationId} 深度事实无效`, 500, {
+      conversationId,
+      pluginId,
+    })
+  }
+  return fact
+}
+
+export function createManagedSubagentRegistry(deps: {
+  depthDoc: PluginSessionDocHandle<ManagedSubagentEntry | null>
+  configuredMaxSubagentDepth: () => number
+  externalDepthSources?: () => ReadonlyArray<ProvidedCapability<ConversationDepthCapability>>
+  externalSpawnGuards?: () => ReadonlyArray<ProvidedCapability<ConversationSpawnGuardCapability>>
+}): ManagedSubagentRegistry {
+  const { depthDoc } = deps
+  const entries = new Map<number, ManagedSubagentEntry>()
+
+  const flushDepth = (conversationId: number, label: string): void => {
+    void depthDoc.flush().catch((error: unknown) => {
+      process.stderr.write(`builtin:workflow: 受管子代理会话 ${conversationId} ${label}落盘失败：${errorMessageOf(error)}\n`)
+    })
+  }
+
+  function depthFactsOf(conversationId: number) {
+    const entry = entries.get(conversationId)
+    if (entry !== undefined) {
+      return { managed: true, depth: entry.depth, maxSubagentDepth: entry.maxSubagentDepth, forked: entry.forked === true }
+    }
+    if (deps.externalDepthSources !== undefined) {
+      let matched = false
+      let depth = 0
+      let isLeaf = false
+      for (const provider of deps.externalDepthSources()) {
+        const raw = provider.impl?.depthOf?.(conversationId)
+        if (raw === undefined) continue
+        const validated = validateExternalDepthFact(conversationId, provider.pluginId, raw)
+        matched = true
+        if (validated.depth > depth) depth = validated.depth
+        if (validated.leaf === true) isLeaf = true
+      }
+      if (matched) {
+        return { managed: true, depth, maxSubagentDepth: isLeaf ? depth : Math.max(depth, deps.configuredMaxSubagentDepth()), forked: false }
+      }
+    }
+    return { managed: false, depth: 0, maxSubagentDepth: deps.configuredMaxSubagentDepth(), forked: false }
+  }
+
+  return {
+    hydrate() {
+      entries.clear()
+      for (const id of depthDoc.listConversationIds()) {
+        let stored: ManagedSubagentEntry | null | undefined
+        ignoreConversationNotFound(() => {
+          stored = depthDoc.get(id)
+        })
+        if (stored != null) entries.set(id, validateDepthEntry(id, stored))
+      }
+    },
+    depthFactsOf,
+    registerManagedSubagent(conversationId, meta) {
+      const existing = entries.get(conversationId)
+      const next: ManagedSubagentEntry = compactObj({
+        ...(existing ?? {}),
+        agentType: meta.agentType ?? existing?.agentType,
+        runId: meta.runId ?? existing?.runId,
+        depth: existing?.depth ?? meta.depth,
+        parentConversationId: existing?.parentConversationId ?? meta.parentConversationId,
+        maxSubagentDepth: meta.ceilingExplicit ? meta.maxSubagentDepth : (existing?.maxSubagentDepth ?? meta.maxSubagentDepth),
+        createdAt: existing?.createdAt ?? Date.now(),
+        forked: existing?.forked === true || meta.forked === true ? true : undefined,
+      })
+      validateDepthEntry(conversationId, next)
+      entries.set(conversationId, next)
+      depthDoc.set(conversationId, next)
+      flushDepth(conversationId, '登记')
+    },
+    assertCanSpawn(conversationId) {
+      for (const provider of deps.externalSpawnGuards?.() ?? []) provider.impl?.assertCanSpawn?.(conversationId)
+      const facts = depthFactsOf(conversationId)
+      if (facts.managed && facts.depth + 1 > facts.maxSubagentDepth) {
+        throw depthExceededError(facts.depth, facts.maxSubagentDepth, conversationId)
+      }
+    },
+    pruneConversation(conversationId) {
+      if (!entries.delete(conversationId)) return
+      ignoreConversationNotFound(() => depthDoc.delete(conversationId))
+      flushDepth(conversationId, '登记清理')
+    },
+  }
+}
 
 const WORKFLOW_FORKED_BOUNDARY = buildForkedChildContextBoundary({
   priorTo: 'the delegated task prompt',
-  priorNote:
-    '(even if the tail contains an unanswered user message or an un-summarized tool result from the parent turn)',
+  priorNote: '(even if the tail contains an unanswered user message or an un-summarized tool result from the parent turn)',
   executeLine: 'Execute the delegated task directly and report back concisely to the parent.',
 })
 
@@ -45,61 +203,59 @@ export const WORKFLOW_FORKED_CONTEXT_SECTION = [
   '</forked_subagent_context>',
 ].join('\n')
 
-interface WorkflowHookDeps {
-  registry: ManagedSubagentRegistry
-  workflows: WorkflowService
-  projection: RunsProjection
-}
-
-export function registerWorkflowHooks(ctx: HelmxPluginContext, deps: WorkflowHookDeps): void {
+export function registerWorkflowHooks(
+  ctx: HelmxPluginContext,
+  deps: { registry: ManagedSubagentRegistry; workflows: WorkflowService; projection: RunsProjection },
+): void {
   const { registry, workflows, projection } = deps
 
-  // ---- agent_spawn 深度守卫（priority 300 = 最外层） ----
-  ctx.hook.onAgentSpawn(async (request, next) => {
-    // parseWorkflowSpawnMeta 已按 AJV schema 严格校验 maxSubagentDepth ∈ [1..HARD_MAX_SUBAGENT_DEPTH]。
-    const spawnMeta = parseWorkflowSpawnMeta(request.meta)
-    const parentFacts = registry.depthFactsOf(request.parentConversationId)
-    const childDepth = parentFacts.depth + 1
-    if (parentFacts.managed && childDepth > parentFacts.maxSubagentDepth) {
-      throw depthExceededError(parentFacts.depth, parentFacts.maxSubagentDepth, request.parentConversationId)
-    }
-    const isFork = request.fork === true
-    const explicitCeiling = spawnMeta.maxSubagentDepth
-    const childCeiling = explicitCeiling ?? (isFork ? childDepth : parentFacts.maxSubagentDepth)
-    if (childCeiling < childDepth || (parentFacts.managed && childCeiling > parentFacts.maxSubagentDepth)) {
-      throw new HelmxError(
-        'validation_error',
-        `maxSubagentDepth 必须至少为目标层级 ${childDepth}，受管子代理不能提高继承的上限 ${parentFacts.maxSubagentDepth}`,
-        400,
-        { depth: parentFacts.depth, maxSubagentDepth: childCeiling, inheritedLimit: parentFacts.maxSubagentDepth },
-      )
-    }
-    const original = request.onResolved
-    await next({
-      ...request,
-      onResolved: (info) => {
-        if (info.conversationId !== undefined) {
-          registry.registerManagedSubagent(info.conversationId, {
-            ...(request.agentType !== undefined ? { agentType: request.agentType } : {}),
-            ...(spawnMeta.runId !== undefined ? { runId: spawnMeta.runId } : {}),
-            depth: childDepth,
-            parentConversationId: request.parentConversationId,
-            maxSubagentDepth: childCeiling,
-            ceilingExplicit: explicitCeiling !== undefined,
-            ...(isFork ? { forked: true } : {}),
-          })
-        }
-        original?.(info)
-      },
-    })
-  }, { priority: 300 })
+  ctx.hook.onAgentSpawn(
+    async (request, next) => {
+      const spawnMeta = parseWorkflowSpawnMeta(request.meta)
+      const parentFacts = registry.depthFactsOf(request.parentConversationId)
+      const childDepth = parentFacts.depth + 1
+      if (parentFacts.managed && childDepth > parentFacts.maxSubagentDepth) {
+        throw depthExceededError(parentFacts.depth, parentFacts.maxSubagentDepth, request.parentConversationId)
+      }
+      const isFork = request.fork === true
+      const explicitCeiling = spawnMeta.maxSubagentDepth
+      const childCeiling = explicitCeiling ?? (isFork ? childDepth : parentFacts.maxSubagentDepth)
+      if (childCeiling < childDepth || (parentFacts.managed && childCeiling > parentFacts.maxSubagentDepth)) {
+        throw new HelmxError(
+          'validation_error',
+          `maxSubagentDepth 必须至少为目标层级 ${childDepth}，受管子代理不能提高继承的上限 ${parentFacts.maxSubagentDepth}`,
+          400,
+          { depth: parentFacts.depth, maxSubagentDepth: childCeiling, inheritedLimit: parentFacts.maxSubagentDepth },
+        )
+      }
+      const original = request.onResolved
+      await next({
+        ...request,
+        onResolved: (info) => {
+          if (info.conversationId !== undefined) {
+            registry.registerManagedSubagent(
+              info.conversationId,
+              compactObj({
+                agentType: request.agentType,
+                runId: spawnMeta.runId,
+                depth: childDepth,
+                parentConversationId: request.parentConversationId,
+                maxSubagentDepth: childCeiling,
+                ceilingExplicit: explicitCeiling !== undefined,
+                forked: isFork ? true : undefined,
+              }),
+            )
+          }
+          original?.(info)
+        },
+      })
+    },
+    { priority: 300 },
+  )
 
-  // ---- before_turn：叶子子代理剥离派工与 steer 工具，helmx 自动化会话静态剥离 steer 工具，分叉子代理注入上下文边界 ----
   ctx.hook.onBeforeTurn((turn) => {
     const drop = new Set<string>()
     const facts = registry.depthFactsOf(turn.conversation.id)
-    // 叶子会话禁止一切派工：派工工具名只取 `helmx.dispatch-tools` 能力清单（含自家 subagent /
-    // SubagentWorkflow，单一来源），不在此硬编码工具名；叶子没有可插话的后代，steer 同步剥离。
     const isLeaf = facts.managed && facts.depth >= facts.maxSubagentDepth
     if (isLeaf) {
       for (const name of collectCapabilityToolNames(ctx, [DISPATCH_TOOLS_CAPABILITY_ID])) drop.add(name)
@@ -111,52 +267,39 @@ export function registerWorkflowHooks(ctx: HelmxPluginContext, deps: WorkflowHoo
     const tools = drop.size > 0 ? turn.tools.filter((t) => !drop.has(t.name)) : turn.tools
     const toolsChanged = tools.length !== turn.tools.length
     const sectionsChanged =
-      facts.managed &&
-      facts.forked &&
-      !turn.sections.some((s) => s.id === WORKFLOW_FORKED_CONTEXT_SECTION_ID)
+      facts.managed && facts.forked && !turn.sections.some((s) => s.id === WORKFLOW_FORKED_CONTEXT_SECTION_ID)
     if (!toolsChanged && !sectionsChanged) return
-    const sections = sectionsChanged
-      ? [...turn.sections, { id: WORKFLOW_FORKED_CONTEXT_SECTION_ID, text: WORKFLOW_FORKED_CONTEXT_SECTION }]
-      : turn.sections
     return {
       action: 'transform',
       value: {
         ...turn,
         ...(toolsChanged ? { tools } : {}),
-        ...(sectionsChanged ? { sections } : {}),
+        ...(sectionsChanged
+          ? { sections: [...turn.sections, { id: WORKFLOW_FORKED_CONTEXT_SECTION_ID, text: WORKFLOW_FORKED_CONTEXT_SECTION }] }
+          : {}),
       },
     }
   })
 
-  // ---- turn_settled（outcome=aborted）：取消由该子会话承载的活跃单子代理（含在途 gate 及其后代子树） ----
-  // Why: 后台 subagent / SubagentWorkflow 一旦启动即独立于父会话当前回合，父会话中止（含编辑重发触发的 abort）
-  // 不得连坐误杀后台任务；同步调用已绑定 context.signal，删除会话由 conversation.deleted 触发 purgeDeletedConversation。
   ctx.hook.onTurnSettled((payload) => {
-    if (payload.outcome !== 'aborted') return
-    if (ctx.host.isClosing && workflows.isAutoRecoverOnRestart()) return
+    if (payload.outcome !== 'aborted' || (ctx.host.isClosing && workflows.isAutoRecoverOnRestart())) return
     const conversationId = payload.conversation.id
     void workflows.abortSubagentRunByChildConversation(conversationId).catch((error: unknown) => {
-      const message = errorMessageOf(error)
-      process.stderr.write(
-        `builtin:workflow: 子会话 ${conversationId} 中止后的单子代理运行取消失败: ${message}\n`,
-      )
+      process.stderr.write(`builtin:workflow: 子会话 ${conversationId} 中止后的单子代理运行取消失败: ${errorMessageOf(error)}\n`)
       projection.sync()
     })
   })
 
-  // ---- AskDoc 创建/结算 → 刷新 runs-signal 语义色，并向等待审批的独立运行推送通知 ----
-  const MAX_TRACKED_ASK_IDS = 256
   const notifiedAskIds = new Set<string>()
   const extractAsk = (raw: unknown): AskSpec | undefined => {
     if (raw === null || typeof raw !== 'object') return undefined
     const rec = raw as Record<string, unknown>
-    const candidate = rec['ask'] !== undefined && typeof rec['ask'] === 'object' ? rec['ask'] : raw
-    if (candidate === null || typeof candidate !== 'object') return undefined
-    const ask = candidate as Partial<AskSpec>
-    if (typeof ask.id !== 'string' || typeof ask.conversationId !== 'number' || typeof ask.status !== 'string') {
-      return undefined
-    }
-    return ask as AskSpec
+    const cand = rec['ask'] !== undefined && typeof rec['ask'] === 'object' ? rec['ask'] : raw
+    if (cand === null || typeof cand !== 'object') return undefined
+    const ask = cand as Partial<AskSpec>
+    return typeof ask.id === 'string' && typeof ask.conversationId === 'number' && typeof ask.status === 'string'
+      ? (ask as AskSpec)
+      : undefined
   }
   ctx.host.onEvent('ask.upsert', (raw) => {
     projection.refreshRunsSignal()
@@ -165,31 +308,23 @@ export function registerWorkflowHooks(ctx: HelmxPluginContext, deps: WorkflowHoo
     if (ask === undefined || ask.status !== 'pending' || notifiedAskIds.has(ask.id)) return
     const run = findActiveStandaloneRunForConversation(workflows.listActiveRuns(), ask.conversationId)
     if (run === undefined) return
-    if (notifiedAskIds.size >= MAX_TRACKED_ASK_IDS) {
+    if (notifiedAskIds.size >= 256) {
       const oldest = notifiedAskIds.values().next().value
       if (oldest !== undefined) notifiedAskIds.delete(oldest)
     }
     notifiedAskIds.add(ask.id)
-    void Promise.resolve(ctx.host.emitEvent('notification', buildStandalonePendingAskNotification(run, ask))).catch(
-      (error: unknown) => {
-        process.stderr.write(
-          `builtin:workflow: standalone pending-ask notification failed (${run.id}): ${errorMessageOf(error)}\n`,
-        )
-      },
-    )
+    void Promise.resolve(ctx.host.emitEvent('notification', buildStandalonePendingAskNotification(run, ask))).catch((error: unknown) => {
+      process.stderr.write(`builtin:workflow: standalone pending-ask notification failed (${run.id}): ${errorMessageOf(error)}\n`)
+    })
   })
   ctx.host.onEvent('ask.resolved', (raw) => {
     projection.refreshRunsSignal()
-    if (raw !== null && typeof raw === 'object') {
-      const askId = (raw as { askId?: unknown }).askId
-      if (typeof askId === 'string') notifiedAskIds.delete(askId)
+    if (raw !== null && typeof raw === 'object' && typeof (raw as { askId?: unknown }).askId === 'string') {
+      notifiedAskIds.delete((raw as { askId: string }).askId)
     }
   })
 
-  // ---- 会话树事实变化 → 重投影 runs 分片与深度回收 ----
-  ctx.host.onEvent('conversation.upsert', () => {
-    projection.reprojectOnConversationTreeChange()
-  })
+  ctx.host.onEvent('conversation.upsert', () => projection.reprojectOnConversationTreeChange())
   ctx.host.onEvent('conversation.deleted', (raw) => {
     const deletedId = asDeletedConversationId(raw)
     if (!projection.isStopping() && deletedId !== undefined) {
@@ -198,13 +333,10 @@ export function registerWorkflowHooks(ctx: HelmxPluginContext, deps: WorkflowHoo
       void workflows
         .purgeDeletedConversation(deletedId)
         .then((purgedIds) => {
-          if (purgedIds.length > 0 && !projection.isStopping()) {
-            projection.reprojectOnConversationDeleted(deletedId, purgedIds)
-          }
+          if (purgedIds.length > 0 && !projection.isStopping()) projection.reprojectOnConversationDeleted(deletedId, purgedIds)
         })
         .catch((error: unknown) => {
-          const message = errorMessageOf(error)
-          process.stderr.write(`builtin:workflow: 会话 ${deletedId} 删除后的运行记录清理失败: ${message}\n`)
+          process.stderr.write(`builtin:workflow: 会话 ${deletedId} 删除后的运行记录清理失败: ${errorMessageOf(error)}\n`)
         })
       return
     }

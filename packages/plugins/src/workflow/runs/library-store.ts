@@ -19,12 +19,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { join, resolve } from 'node:path'
-import {
-  HelmxError,
-  isPlainObject,
-  isValidNodeId,
-  redactJsonValue,
-} from '@helmx/protocol'
+import { HelmxError, isPlainObject, isValidNodeId, redactJsonValue } from '@helmx/protocol'
 import type {
   SavedWorkflowDetail,
   SavedWorkflowSummary,
@@ -37,6 +32,7 @@ import type {
   WorkflowPresetView,
   WorkflowSaveResult,
 } from '../../contracts.js'
+import { listAllKvEntries } from '../../shared-helpers.js'
 import {
   assertBoundarySafe,
   extractMeta,
@@ -50,6 +46,7 @@ import {
   assertValidAbsoluteCwd,
   assertValidNodeIdOption,
   assertValidProfileId,
+  compactObj,
   containsRedactedMarker,
   type WorkflowKvStore,
 } from './run-repository.js'
@@ -58,15 +55,18 @@ export const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 export const SAFE_PRESET_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/
 export const MAX_PRESET_NAME_CHARS = 120
 export const MAX_PRESET_DESCRIPTION_CHARS = 500
-const KV_PAGE_LIMIT = 1000
+
+function ioErr(action: string, path: string, error: unknown): HelmxError {
+  const err = error as NodeJS.ErrnoException
+  return new HelmxError('io_error', `${action} ${path}: ${err.message}`, 500, { path, code: err.code })
+}
 
 function fileStatsOf(path: string): { updatedAt: number; size: number } {
   try {
     const stats = statSync(path)
     return { updatedAt: Math.trunc(stats.mtimeMs), size: stats.size }
   } catch (error) {
-    const err = error as NodeJS.ErrnoException
-    throw new HelmxError('io_error', `cannot read file facts ${path}: ${err.message}`, 500, { path, code: err.code })
+    throw ioErr('cannot read file facts', path, error)
   }
 }
 
@@ -78,17 +78,17 @@ function summaryFromSource(
 ): SavedWorkflowSummary {
   try {
     const { meta } = extractMeta(source)
-    return {
+    return compactObj({
       name,
       path,
       updatedAt: stats.updatedAt,
       size: stats.size,
       description: meta.description,
-      ...(meta.runtime !== undefined ? { runtime: meta.runtime } : {}),
-      ...(meta.whenToUse !== undefined ? { whenToUse: meta.whenToUse } : {}),
-      ...(meta.phases !== undefined ? { phases: meta.phases } : {}),
-      ...(meta.inputSchema !== undefined ? { inputSchema: meta.inputSchema } : {}),
-    }
+      runtime: meta.runtime,
+      whenToUse: meta.whenToUse,
+      phases: meta.phases,
+      inputSchema: meta.inputSchema,
+    })
   } catch (error) {
     return {
       name,
@@ -97,6 +97,22 @@ function summaryFromSource(
       size: stats.size,
       metadataError: error instanceof Error ? error.message : String(error),
     }
+  }
+}
+
+function assertSafeWorkflowName(name: string): void {
+  if (!SAFE_NAME.test(name)) {
+    throw new HelmxError('validation_error', `workflow name "${name}" is invalid: must match ${SAFE_NAME.source}`, 400, { name })
+  }
+}
+
+function assertSymlinkInsideDir(dir: string, target: string, name: string): void {
+  const real = realpathSync(target)
+  if (real !== join(realpathSync(dir), `${name}.js`)) {
+    throw new HelmxError('validation_error', `workflow "${name}" is a symlink pointing outside the directory (${real}); refused`, 400, {
+      name,
+      real,
+    })
   }
 }
 
@@ -113,9 +129,8 @@ export class WorkflowLibrary {
     try {
       entries = readdirSync(dir)
     } catch (error) {
-      const err = error as NodeJS.ErrnoException
-      if (err.code === 'ENOENT') return []
-      throw new HelmxError('io_error', `cannot read workflows directory ${dir}: ${err.message}`, 500, { path: dir, code: err.code })
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw ioErr('cannot read workflows directory', dir, error)
     }
     const out: SavedWorkflowSummary[] = []
     for (const entry of entries.sort()) {
@@ -127,9 +142,8 @@ export class WorkflowLibrary {
       try {
         source = readFileSync(path, 'utf-8')
       } catch (error) {
-        const err = error as NodeJS.ErrnoException
-        if (err.code === 'ENOENT') continue
-        throw new HelmxError('io_error', `cannot read workflow script ${path}: ${err.message}`, 500, { path, code: err.code })
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw ioErr('cannot read workflow script', path, error)
       }
       if (!hasMetaDeclaration(source)) continue
       out.push(summaryFromSource(name, path, source, fileStatsOf(path)))
@@ -144,32 +158,22 @@ export class WorkflowLibrary {
   }
 
   save(request: { script: string; name?: string; overwrite?: boolean }): WorkflowSaveResult {
-    if (typeof request.script !== 'string' || request.script.trim().length === 0) {
+    const script = request.script
+    if (typeof script !== 'string' || script.trim().length === 0) {
       throw new HelmxError('validation_error', 'save requires a non-empty script string', 400)
     }
-    const script = request.script
     if (script.length > MAX_SCRIPT_LENGTH) {
-      throw new HelmxError(
-        'validation_error',
-        `workflow script is ${script.length} chars, over the cap of ${MAX_SCRIPT_LENGTH}`,
-        400,
-      )
+      throw new HelmxError('validation_error', `workflow script is ${script.length} chars, over the cap of ${MAX_SCRIPT_LENGTH}`, 400)
     }
     let meta: WorkflowMeta
     try {
       meta = precheckScriptSyntax(script).meta
     } catch (error) {
-      throw new HelmxError(
-        'workflow_script_invalid',
-        `workflow script validation failed: ${error instanceof Error ? error.message : String(error)}`,
-        400,
-      )
+      throw new HelmxError('workflow_script_invalid', `workflow script validation failed: ${error instanceof Error ? error.message : String(error)}`, 400)
     }
 
     const name = request.name ?? meta.name
-    if (!SAFE_NAME.test(name)) {
-      throw new HelmxError('validation_error', `workflow name "${name}" is invalid: must match ${SAFE_NAME.source}`, 400, { name })
-    }
+    assertSafeWorkflowName(name)
     if (request.name !== undefined && request.name !== meta.name) {
       throw new HelmxError(
         'validation_error',
@@ -184,12 +188,10 @@ export class WorkflowLibrary {
     const target = join(dir, `${name}.js`)
     const existing = this.savedEntryStats(name, target)
     if (existing !== undefined && request.overwrite !== true) {
-      throw new HelmxError(
-        'workflow_already_exists',
-        `a workflow named ${name} already exists (${target}); overwrite: true is required to overwrite`,
-        409,
-        { name, path: target },
-      )
+      throw new HelmxError('workflow_already_exists', `a workflow named ${name} already exists (${target}); overwrite: true is required to overwrite`, 409, {
+        name,
+        path: target,
+      })
     }
 
     const tmp = join(dir, `.save-${name}-${randomUUID()}.tmp`)
@@ -205,14 +207,11 @@ export class WorkflowLibrary {
         try {
           linkSync(tmp, target)
         } catch (error) {
-          const err = error as NodeJS.ErrnoException
-          if (err.code === 'EEXIST') {
-            throw new HelmxError(
-              'workflow_already_exists',
-              `a workflow named ${name} already exists (concurrent write); overwrite: true is required`,
-              409,
-              { name, path: target },
-            )
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw new HelmxError('workflow_already_exists', `a workflow named ${name} already exists (concurrent write); overwrite: true is required`, 409, {
+              name,
+              path: target,
+            })
           }
           throw error
         }
@@ -221,91 +220,62 @@ export class WorkflowLibrary {
         renameSync(tmp, target)
       }
     } catch (error) {
-      try {
-        unlinkSync(tmp)
-      } catch {
-        // Already consumed or never created.
-      }
+      try { unlinkSync(tmp) } catch { /* already consumed */ }
       if (error instanceof HelmxError) throw error
-      const err = error as NodeJS.ErrnoException
-      throw new HelmxError('io_error', `failed to write workflow definition ${target}: ${err.message}`, 500, {
-        path: target,
-        code: err.code,
-      })
+      throw ioErr('failed to write workflow definition', target, error)
     }
 
-    return {
-      created: existing === undefined,
-      workflow: summaryFromSource(name, target, script, fileStatsOf(target)),
-    }
+    return { created: existing === undefined, workflow: summaryFromSource(name, target, script, fileStatsOf(target)) }
   }
 
   delete(name: string): WorkflowDeleteResult {
-    if (!SAFE_NAME.test(name)) {
-      throw new HelmxError('validation_error', `workflow name "${name}" is invalid: must match ${SAFE_NAME.source}`, 400, { name })
-    }
+    assertSafeWorkflowName(name)
     const dir = this.workflowsDir()
     const target = join(dir, `${name}.js`)
     let entry: ReturnType<typeof lstatSync>
     try {
       entry = lstatSync(target)
     } catch (error) {
-      const err = error as NodeJS.ErrnoException
-      if (err.code === 'ENOENT') throw new HelmxError('not_found', `workflow ${name} does not exist`, 404, { name, path: target })
-      throw new HelmxError('io_error', `cannot read workflow entry ${target}: ${err.message}`, 500, { path: target, code: err.code })
-    }
-    if (entry.isSymbolicLink()) {
-      const real = realpathSync(target)
-      const expected = join(realpathSync(dir), `${name}.js`)
-      if (real !== expected) {
-        throw new HelmxError('validation_error', `workflow "${name}" is a symlink pointing outside the directory (${real}); refused`, 400, { name, real })
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new HelmxError('not_found', `workflow ${name} does not exist`, 404, { name, path: target })
       }
-    } else if (!entry.isFile()) {
+      throw ioErr('cannot read workflow entry', target, error)
+    }
+    if (entry.isSymbolicLink()) assertSymlinkInsideDir(dir, target, name)
+    else if (!entry.isFile()) {
       throw new HelmxError('validation_error', `workflow entry ${target} is not a regular file; refused`, 400, { name, path: target })
     }
     try {
       unlinkSync(target)
     } catch (error) {
-      const err = error as NodeJS.ErrnoException
-      throw new HelmxError('io_error', `failed to delete workflow definition ${target}: ${err.message}`, 500, { path: target, code: err.code })
+      throw ioErr('failed to delete workflow definition', target, error)
     }
     return { deleted: true, name, path: target }
   }
 
   private savedEntryStats(name: string, target: string): { updatedAt: number; size: number } | undefined {
     try {
-      const resolved = this.resolveSavedName(name)
-      const stats = statSync(resolved)
-      if (!stats.isFile()) {
-        throw new HelmxError('validation_error', `workflow entry ${target} is not a regular file`, 400, { name, path: target })
-      }
+      const stats = statSync(this.resolveSavedName(name))
+      if (!stats.isFile()) throw new HelmxError('validation_error', `workflow entry ${target} is not a regular file`, 400, { name, path: target })
       return { updatedAt: Math.trunc(stats.mtimeMs), size: stats.size }
     } catch (error) {
       if (error instanceof HelmxError) throw error
-      const err = error as NodeJS.ErrnoException
-      if (err.code === 'ENOENT') return undefined
-      throw new HelmxError('io_error', `cannot stat workflow entry ${target}: ${err.message}`, 500, { path: target, code: err.code })
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw ioErr('cannot stat workflow entry', target, error)
     }
   }
 
   resolveSavedName(name: string): string {
-    if (!SAFE_NAME.test(name)) {
-      throw new HelmxError('validation_error', `workflow name "${name}" is invalid: must match ${SAFE_NAME.source}`, 400, { name })
-    }
+    assertSafeWorkflowName(name)
     const dir = this.workflowsDir()
     const target = join(dir, `${name}.js`)
     try {
-      const real = realpathSync(target)
-      const realDir = realpathSync(dir)
-      if (real !== join(realDir, `${name}.js`)) {
-        throw new HelmxError('validation_error', `workflow "${name}" is a symlink pointing outside the directory (${real}); refused`, 400, { name, real })
-      }
+      assertSymlinkInsideDir(dir, target, name)
       return target
     } catch (error) {
       if (error instanceof HelmxError) throw error
-      const err = error as NodeJS.ErrnoException
-      if (err.code === 'ENOENT') return target
-      throw new HelmxError('io_error', `cannot resolve workflow path ${target}: ${err.message}`, 500, { path: target, code: err.code })
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return target
+      throw ioErr('cannot resolve workflow path', target, error)
     }
   }
 
@@ -316,8 +286,7 @@ export class WorkflowLibrary {
   readScriptFile(path: string): string {
     let source: string
     try {
-      const st = statSync(path)
-      if (!st.isFile()) throw new HelmxError('not_found', `workflow script is not a regular file: ${path}`, 404, { path })
+      if (!statSync(path).isFile()) throw new HelmxError('not_found', `workflow script is not a regular file: ${path}`, 404, { path })
       source = readFileSync(path, 'utf-8')
     } catch (error) {
       if (error instanceof HelmxError) throw error
@@ -364,26 +333,24 @@ function validatePersistedPreset(key: string, value: unknown): WorkflowPreset {
   const fail = (detail: string): never => {
     throw new HelmxError('workflow_preset_corrupt', `workflow preset ${key} ${detail}`, 500, { presetId: key })
   }
+  const nonEmpty = (v: unknown): boolean => typeof v === 'string' && v.trim() !== ''
   if (!isPlainObject(value)) fail('is not an object')
   const rec = value as Record<string, unknown>
   if (rec['id'] !== key || !SAFE_PRESET_ID.test(key)) fail('id mismatch or invalid')
-  if (typeof rec['name'] !== 'string' || rec['name'].trim() === '') fail('name invalid')
-  if (typeof rec['workflowName'] !== 'string' || rec['workflowName'].trim() === '') fail('workflowName invalid')
+  if (!nonEmpty(rec['name'])) fail('name invalid')
+  if (!nonEmpty(rec['workflowName'])) fail('workflowName invalid')
   if (rec['description'] !== undefined && typeof rec['description'] !== 'string') fail('description invalid')
   if (rec['nodeId'] !== undefined && !isValidNodeId(rec['nodeId'])) fail('nodeId invalid')
-  if (rec['cwd'] !== undefined && (typeof rec['cwd'] !== 'string' || rec['cwd'].trim() === '')) fail('cwd invalid')
-  if (rec['profileId'] !== undefined && (typeof rec['profileId'] !== 'string' || rec['profileId'].trim() === '')) {
-    fail('profileId invalid')
+  for (const field of ['cwd', 'profileId']) {
+    if (rec[field] !== undefined && !nonEmpty(rec[field])) fail(`${field} invalid`)
   }
   if (rec['args'] !== undefined && !isPlainObject(rec['args'])) fail('args must be a plain object')
-  if (rec['confirmBeforeRun'] !== undefined && typeof rec['confirmBeforeRun'] !== 'boolean') {
-    fail('confirmBeforeRun invalid')
+  for (const field of ['confirmBeforeRun', 'pinned']) {
+    if (rec[field] !== undefined && typeof rec[field] !== 'boolean') fail(`${field} invalid`)
   }
-  if (rec['pinned'] !== undefined && typeof rec['pinned'] !== 'boolean') {
-    fail('pinned invalid')
+  for (const field of ['createdAt', 'updatedAt']) {
+    if (typeof rec[field] !== 'number' || !Number.isFinite(rec[field])) fail(`${field} invalid`)
   }
-  if (typeof rec['createdAt'] !== 'number' || !Number.isFinite(rec['createdAt'])) fail('createdAt invalid')
-  if (typeof rec['updatedAt'] !== 'number' || !Number.isFinite(rec['updatedAt'])) fail('updatedAt invalid')
   return rec as unknown as WorkflowPreset
 }
 
@@ -392,12 +359,8 @@ export function evaluatePresetHealth(
   workflowsByName: ReadonlyMap<string, SavedWorkflowSummary>,
 ): WorkflowPresetHealth {
   const workflow = workflowsByName.get(preset.workflowName)
-  if (workflow === undefined) {
-    return { status: 'missing_workflow', message: `关联工作流 "${preset.workflowName}" 不存在或已被删除` }
-  }
-  if (workflow.metadataError !== undefined) {
-    return { status: 'metadata_error', message: `关联工作流元数据异常：${workflow.metadataError}` }
-  }
+  if (workflow === undefined) return { status: 'missing_workflow', message: `关联工作流 "${preset.workflowName}" 不存在或已被删除` }
+  if (workflow.metadataError !== undefined) return { status: 'metadata_error', message: `关联工作流元数据异常：${workflow.metadataError}` }
   if (workflow.inputSchema !== undefined) {
     const checked = validateWorkflowInputArgs(workflow.inputSchema, preset.args)
     if (!checked.ok) return { status: 'invalid_args', message: checked.message }
@@ -422,15 +385,9 @@ export class PresetStore {
 
   init(): void {
     this.presets.clear()
-    let cursor: string | undefined
-    for (;;) {
-      const page = this.kv.list({ limit: KV_PAGE_LIMIT, ...(cursor !== undefined ? { cursor } : {}) })
-      for (const entry of page.items) {
-        const preset = validatePersistedPreset(entry.key, entry.value)
-        this.presets.set(preset.id, preset)
-      }
-      if (page.nextCursor === undefined) break
-      cursor = page.nextCursor
+    for (const entry of listAllKvEntries(this.kv)) {
+      const preset = validatePersistedPreset(entry.key, entry.value)
+      this.presets.set(preset.id, preset)
     }
     this.hydrated = true
   }
@@ -452,12 +409,11 @@ export class PresetStore {
     workflowsByName: ReadonlyMap<string, SavedWorkflowSummary>,
     latestByPresetId?: ReadonlyMap<string, WorkflowPresetLastRun>,
   ): WorkflowPresetView {
-    const lastRun = latestByPresetId?.get(preset.id)
-    return {
+    return compactObj({
       ...preset,
       health: evaluatePresetHealth(preset, workflowsByName),
-      ...(lastRun !== undefined ? { lastRun } : {}),
-    }
+      lastRun: latestByPresetId?.get(preset.id),
+    })
   }
 
   private workflowsMap(): Map<string, SavedWorkflowSummary> {
@@ -467,15 +423,9 @@ export class PresetStore {
   list(latestByPresetId?: ReadonlyMap<string, WorkflowPresetLastRun>): WorkflowPresetView[] {
     this.ensureHydrated()
     const workflowsByName = this.workflowsMap()
-    const activityAt = (preset: WorkflowPreset): number =>
-      Math.max(latestByPresetId?.get(preset.id)?.createdAt ?? 0, preset.updatedAt)
+    const activityAt = (p: WorkflowPreset): number => Math.max(latestByPresetId?.get(p.id)?.createdAt ?? 0, p.updatedAt)
     return [...this.presets.values()]
-      .sort(
-        (a, b) =>
-          (b.pinned === true ? 1 : 0) - (a.pinned === true ? 1 : 0) ||
-          activityAt(b) - activityAt(a) ||
-          a.id.localeCompare(b.id),
-      )
+      .sort((a, b) => (b.pinned === true ? 1 : 0) - (a.pinned === true ? 1 : 0) || activityAt(b) - activityAt(a) || a.id.localeCompare(b.id))
       .map((preset) => this.toView(preset, workflowsByName, latestByPresetId))
   }
 
@@ -495,17 +445,13 @@ export class PresetStore {
     latestByPresetId?: ReadonlyMap<string, WorkflowPresetLastRun>,
   ): Promise<WorkflowPresetSaveResult> {
     this.ensureHydrated()
-
     let id: string
     if (payload.id !== undefined) {
       const trimmedId = typeof payload.id === 'string' ? payload.id.trim() : ''
       if (!SAFE_PRESET_ID.test(trimmedId)) {
-        throw new HelmxError(
-          'validation_error',
-          `预设 ID "${String(payload.id)}" 非法：须匹配 ${SAFE_PRESET_ID.source}`,
-          400,
-          { presetId: payload.id },
-        )
+        throw new HelmxError('validation_error', `预设 ID "${String(payload.id)}" 非法：须匹配 ${SAFE_PRESET_ID.source}`, 400, {
+          presetId: payload.id,
+        })
       }
       id = trimmedId
     } else {
@@ -514,9 +460,7 @@ export class PresetStore {
 
     const existing = this.presets.get(id)
     if (existing !== undefined && payload.overwrite !== true) {
-      throw new HelmxError('preset_already_exists', `预设 "${id}" 已存在；如需覆盖更新请传入 overwrite: true`, 409, {
-        presetId: id,
-      })
+      throw new HelmxError('preset_already_exists', `预设 "${id}" 已存在；如需覆盖更新请传入 overwrite: true`, 409, { presetId: id })
     }
 
     const trimmedName = typeof payload.name === 'string' ? payload.name.trim() : ''
@@ -565,14 +509,9 @@ export class PresetStore {
         cloned = JSON.parse(JSON.stringify(payload.args)) as Record<string, unknown>
         assertBoundarySafe(cloned, 'preset.args')
       } catch (error) {
-        throw new HelmxError(
-          'validation_error',
-          `预设 args 必须是合法的 JSON 数据：${error instanceof Error ? error.message : String(error)}`,
-          400,
-        )
+        throw new HelmxError('validation_error', `预设 args 必须是合法的 JSON 数据：${error instanceof Error ? error.message : String(error)}`, 400)
       }
-      const redacted = redactJsonValue(cloned, this.redact)
-      if (JSON.stringify(redacted) !== JSON.stringify(cloned)) {
+      if (JSON.stringify(redactJsonValue(cloned, this.redact)) !== JSON.stringify(cloned)) {
         throw new HelmxError('validation_error', '预设 args 禁止包含已登记的明文机密；请改用凭据或运行时注入', 400)
       }
       if (containsRedactedMarker(cloned)) {
@@ -587,25 +526,24 @@ export class PresetStore {
     }
 
     const now = Date.now()
-    const record: WorkflowPreset = {
+    const record: WorkflowPreset = compactObj({
       id,
       name: this.redact(trimmedName),
-      ...(description !== undefined ? { description } : {}),
+      description,
       workflowName,
-      ...(nodeId !== undefined ? { nodeId } : {}),
-      ...(cwd !== undefined ? { cwd } : {}),
-      ...(profileId !== undefined ? { profileId } : {}),
-      ...(normalizedArgs !== undefined ? { args: normalizedArgs } : {}),
-      ...(payload.confirmBeforeRun === true ? { confirmBeforeRun: true } : {}),
-      ...(payload.pinned === true ? { pinned: true } : {}),
+      nodeId,
+      cwd,
+      profileId,
+      args: normalizedArgs,
+      confirmBeforeRun: payload.confirmBeforeRun === true ? true : undefined,
+      pinned: payload.pinned === true ? true : undefined,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
-    }
+    })
 
     this.presets.set(id, record)
     this.kv.set(id, record)
     await this.kv.flush()
-
     return {
       created: existing === undefined,
       preset: this.toView(record, new Map([[workflowSummary.name, workflowSummary]]), latestByPresetId),
