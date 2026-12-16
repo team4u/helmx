@@ -14,6 +14,7 @@ import {
   OverlayLayerContext,
   useDialogFocusReturn,
   useOverlayLayer,
+  useRegisterFloatingLayer,
 } from './primitive-helpers.js'
 
 const DialogInlineContext = React.createContext<boolean>(false)
@@ -155,6 +156,7 @@ export const DialogFrameContent = React.forwardRef<
   const pluginScopeId = useUiScopeId()
   const contentRef = React.useRef<HTMLDivElement | null>(null)
   const focusReturn = useDialogFocusReturn({ onOpenAutoFocus, onCloseAutoFocus, focusContainerOnOpen, contentRef })
+  useRegisterFloatingLayer(contentRef)
   const assignRef = React.useCallback(
     (node: HTMLDivElement | null) => {
       contentRef.current = node

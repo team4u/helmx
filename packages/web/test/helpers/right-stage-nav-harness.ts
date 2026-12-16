@@ -7,6 +7,7 @@ import type { ConversationSummary } from '@helmx/protocol'
 import { flushMicrotasks, mockMatchMedia, mountDomRoot, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './dom-harness.js'
 import { jsonOk, stubFetch } from './fetch-stub.js'
 import { makeConversation, makeSnapshotFrame } from './fixtures.js'
+import type { PluginSummary } from '@helmx/protocol'
 import { clearWindowUiStateStorage } from './store.js'
 import { hangingEventStream } from './sse-stream.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../../src/shell/split-ratio-model.js'
@@ -26,6 +27,9 @@ export const originalMatchMedia = window.matchMedia
 let mounted: MountedDomRoot | undefined
 let restoreFetch: (() => void) | undefined
 let mediaHandle: MockMatchMediaHandle | undefined
+// Every mock ever installed in this file: live `matchMedia` subscribers keep listening on the mock
+// they subscribed with, so a viewport switch must notify all of them.
+const mediaHandles: MockMatchMediaHandle[] = []
 export let host: HTMLElement | undefined
 export let observed: {
   primary: ResolvedTarget; rightTarget: ResolvedTarget | null; rightStage: RightStageState
@@ -42,6 +46,8 @@ export const conversations = [summary(1), summary(11, 1), summary(111, 11), summ
 
 export interface FetchFixture {
   list?: ConversationSummary[]
+  /** Active plugins advertised by the boot snapshot (`clientHashes` keep seeded client modules cached). */
+  plugins?: PluginSummary[]
   detailMap?: Record<number, ConversationSummary & { entries?: unknown[] }>
   ui?: unknown[]
   onFetch?: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined
@@ -49,10 +55,14 @@ export interface FetchFixture {
 
 /** `true` → desktop inline (>= 1024px); `false` → a phone: narrow overlay that merges its topbar. */
 export function mockViewportWidth(minWidthInline: boolean): void {
-  mediaHandle?.restore()
+  const prev = mediaHandle
+  prev?.restore()
   mediaHandle = mockMatchMedia((q) => minWidthInline
     ? q === `(min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px)`
     : q === `(max-width: ${RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH}px)`)
+  // Live `matchMedia` subscribers re-read `matches` against the new viewport (wrapped in act).
+  mediaHandles.push(mediaHandle)
+  for (const handle of mediaHandles) void handle.notify()
 }
 
 function installFetch(fixture: FetchFixture = {}): void {
@@ -66,7 +76,7 @@ function installFetch(fixture: FetchFixture = {}): void {
     if (url === '/api/profiles') return jsonOk([{ id: 'assistant', name: 'Assistant' }])
     if (url === '/api/events') {
       return new Response(
-        hangingEventStream((send) => { sendSseEvent = send; send(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'test-boot', conversations: list, ui }))) }, { signal: init?.signal }),
+        hangingEventStream((send) => { sendSseEvent = send; send(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'test-boot', conversations: list, ui, ...(fixture.plugins ? { plugins: fixture.plugins } : {}) }))) }, { signal: init?.signal }),
         { status: 200, headers: { 'content-type': 'text/event-stream' } },
       )
     }
@@ -142,6 +152,7 @@ export function reset(): void {
   window.localStorage.removeItem(SPLIT_RATIO_STORAGE_KEY)
   clearWindowUiStateStorage()
   observed = storeHandle = sendSseEvent = undefined
+  mediaHandles.length = 0
 }
 
 export const COMPACT_PANEL = { pluginId: 'sample', surface: 'workbench.panel', spec: { id: 'drawer-only', label: '专属紧凑面板', order: 5, scope: { tags: ['drawer-tagged'] } } }

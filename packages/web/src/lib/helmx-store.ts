@@ -273,6 +273,8 @@ export class HelmxExternalStore {
   syncRetainedConversationWindows(token: symbol, ids: readonly number[]): void { this.cache.syncRetainedConversationWindows(token, ids) }
   setWorkspaceTabDynamicMeta = (key: string, meta: ScreenTabMetaUpdate | null): void => this.workspaceTabs.setTabDynamicMeta(key, meta)
   registerWorkspaceTabCloseGuard = (key: string, handler: ScreenBeforeTabCloseHandler | null): void => this.workspaceTabs.registerTabCloseGuard(key, handler)
+  registerRightStageTabCloseGuard = (frameKey: string, handler: ScreenBeforeTabCloseHandler | null): void => this.workspaceTabs.registerRightStageTabCloseGuard(frameKey, handler)
+  pinDirtyRightStagePreview = (frameKey: string): void => this.workspaceTabs.pinDirtyRightStagePreview(frameKey)
   translate = (text: LocalizedText): string => resolveLocalizedText(text, this.getLocale())
 
   private retainRefCounted(counts: Map<number, number>, id: number): () => void {

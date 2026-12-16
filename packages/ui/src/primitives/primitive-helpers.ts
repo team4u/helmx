@@ -21,6 +21,23 @@ export interface OverlayLayer {
 
 export const OverlayLayerContext = React.createContext<OverlayLayer | null>(null)
 
+/**
+ * Host hook for containers that keep a subtree mounted while hiding it (e.g. the collapsed right
+ * stage): dialog layers opened from inside register their content element so the host can dismiss
+ * them before the hide, while their Radix listeners are still attached. Trigger-anchored layers
+ * (menus, popovers) are found through their triggers and need no registration.
+ */
+export interface FloatingLayerRegistry { register: (layer: HTMLElement) => () => void }
+export const FloatingLayerRegistryContext = React.createContext<FloatingLayerRegistry | null>(null)
+export function useRegisterFloatingLayer(ref: React.RefObject<HTMLElement | null>): void {
+  const registry = React.useContext(FloatingLayerRegistryContext)
+  React.useEffect(() => {
+    const layer = ref.current
+    if (!registry || !layer) return
+    return registry.register(layer)
+  }, [registry, ref])
+}
+
 const overlayStack = new Set<symbol>()
 const overlayStackListeners = new Set<() => void>()
 

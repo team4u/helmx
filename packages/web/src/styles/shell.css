@@ -153,4 +153,6 @@
 
 /* Narrow right-stage merged header: host navigation lives in the active frame's own topbar. */
 .right-stage-stage-content { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+/* The persistent stage host and its parking slots are layout-transparent in the inline pane and in the overlay dialog. */
+.right-stage-stage-slot, .right-stage-stage-host { display: contents; }
 .right-stage-tab-count-btn { flex-shrink: 0; }

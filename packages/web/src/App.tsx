@@ -159,7 +159,7 @@ const WorkspaceFilePreviewModal = lazyWithRetry(() => lazy(() => import('./conve
 const SkillPreviewModal = lazyWithRetry(() => lazy(() => import('./skills/SkillPreviewModal.js').then((m) => ({ default: m.SkillPreviewModal }))), true)
 
 function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 'split' } & RightStageTargetRenderOptions): ReactNode {
-  const { panel, visible, tabKey, onTabMetaChange, setBeforeTabClose, onPinTab } = options
+  const { panel, visible, tabKey, onTabMetaChange, setBeforeTabClose, onPinTab, onCloseTab } = options
   const splitProps = panel === 'split' ? { isSplit: true as const } : {}
   switch (target.kind) {
     case 'conversation': return panel === 'primary' ? null : <ConversationPane key={`split-conv-${target.conversationId}`} conversationId={target.conversationId} {...splitProps} />
@@ -170,6 +170,7 @@ function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 
         visible={visible} tabKey={tabKey} onTabMetaChange={onTabMetaChange}
         targetOverride={target}
         {...(onPinTab !== undefined ? { onPinTab } : {})}
+        {...(onCloseTab !== undefined ? { onCloseTab } : {})}
         {...(setBeforeTabClose !== undefined ? { setBeforeTabClose } : {})} {...splitProps}
       />
     )
@@ -277,7 +278,9 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
   const isDrawerViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const isInlineRightStage = useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH)
   const showInlineRightStage = rightOpen && isInlineRightStage
-  const mountInlineRightStage = isInlineRightStage && (rightStage.tabs.length > 0 || hasRememberedRight)
+  // One persistent right-stage instance serves both the inline pane and the narrow overlay: the
+  // shell keeps frames mounted while collapsed and only moves their DOM host between the two.
+  const mountRightStage = rightStage.tabs.length > 0 || (isInlineRightStage && hasRememberedRight)
   const showOverlayRightStage = rightOpen && !isInlineRightStage
   const hasDockedModal = !isDrawerViewport && !focusMode && modalWindowSnap.dockedEntry !== null
   const mobileKeyboardOpen = useMobileKeyboardOpen(isDrawerViewport && authenticated && !homeLandingPending && !focusMode)
@@ -569,7 +572,7 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
             {showInlineRightStage && !rightMaximized && (
               <SplitResizeHandle ratio={splitRatio} containerRef={panesRef} onChange={setSplitRatio} onCommit={handleCommitSplitRatio} onDraggingChange={setResizingSplit} />
             )}
-            {mountInlineRightStage && (
+            {mountRightStage && (
               <div
                 ref={rightPaneRef}
                 tabIndex={-1}
@@ -583,7 +586,7 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
                 onPointerDownCapture={showInlineRightStage ? focusSplit : undefined}
                 onFocusCapture={showInlineRightStage ? focusSplit : undefined}
               >
-                <RightStageShell inline activeConversationId={primaryConversationId} renderTargetPane={renderRightTargetPane} />
+                <RightStageShell inline={isInlineRightStage} activeConversationId={primaryConversationId} renderTargetPane={renderRightTargetPane} />
               </div>
             )}
           </div>
@@ -599,7 +602,6 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
           )}
         </main>
         <ModalDockStageSlot />
-        {showOverlayRightStage && <RightStageShell inline={false} activeConversationId={primaryConversationId} renderTargetPane={renderRightTargetPane} />}
         <ViewerWindowStage ArtifactPreviewModal={ArtifactPreviewModal} WorkspaceFilePreviewModal={WorkspaceFilePreviewModal} HubChangelogModal={HubChangelogModal} SkillPreviewModal={SkillPreviewModal} />
         {activeModal?.kind === 'command-palette' && (
           <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('conv.shell.loadingCommandPalette')} iconSize={13} /></div>}>

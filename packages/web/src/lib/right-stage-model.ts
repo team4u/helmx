@@ -412,6 +412,28 @@ export function pruneRightStageFrames(
 export const closeRightStageTab = (stage: RightStageState, key: string): RightStageState =>
   pruneRightStageFrames(stage, (f) => rightStageFrameKey(f) === key)
 
+const EMPTY_KEY_SET: ReadonlySet<string> = new Set()
+
+/**
+ * Closes exactly `keys` (ignored if already gone) while keeping the active tab when it survives,
+ * else preferring `fallbackActiveKey`, else reconciling by MRU. Explicit keys keep async closes
+ * from sweeping in tabs that were opened while a close guard was pending.
+ */
+export function closeRightStageTabSet(stage: RightStageState, keys: ReadonlySet<string>, fallbackActiveKey?: string): RightStageState {
+  const nextTabs = stage.tabs.filter((f) => !keys.has(rightStageFrameKey(f)))
+  if (nextTabs.length === stage.tabs.length) return stage
+  if (nextTabs.length === 0) return EMPTY_RIGHT_STAGE
+  const surviving = new Set(nextTabs.map(rightStageFrameKey))
+  const nextActiveKey = surviving.has(stage.activeKey)
+    ? stage.activeKey
+    : fallbackActiveKey !== undefined && surviving.has(fallbackActiveKey)
+      ? fallbackActiveKey
+      : reconcileActiveKey(stage.tabs, nextTabs, stage.activeKey, stage.mru)
+  const promote = nextActiveKey !== stage.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
+  const previewKey = stage.previewKey !== undefined && surviving.has(stage.previewKey) ? stage.previewKey : undefined
+  return makeState(nextTabs, nextActiveKey, touchMru(stage.mru, nextTabs, promote), previewKey)
+}
+
 export function closeOtherRightStageTabs(stage: RightStageState, keepKey: string): RightStageState {
   const { strip, byKey } = toStrip(stage)
   const updated = closeOtherTabs(strip, keepKey, { skipDirty: false })
@@ -568,11 +590,22 @@ export function collectRightStageConversationFrameIds(stage: RightStageState): n
   return [...ids]
 }
 
-export function computeRightStageKeptAliveKeys(stage: RightStageState, limit = MAX_RIGHT_STAGE_KEEPALIVE_FRAMES): Set<string> {
-  if (limit <= 0 || stage.tabs.length === 0) return new Set()
+/**
+ * Frames that stay mounted. Dirty frames (`dirtyKeys`) are never evicted regardless of the LRU
+ * limit: their unsaved drafts only exist in the live instance, so evicting one silently loses it.
+ */
+export function computeRightStageKeptAliveKeys(
+  stage: RightStageState,
+  limit = MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
+  dirtyKeys: ReadonlySet<string> = EMPTY_KEY_SET,
+): Set<string> {
+  if (stage.tabs.length === 0) return new Set()
+  const protectedKeys = new Set(stage.tabs.map(rightStageFrameKey).filter((k) => dirtyKeys.has(k)))
+  if (limit <= 0) return protectedKeys
   const { strip } = toStrip(stage)
   const hasValidActive = stage.activeKey !== '' && strip.tabs.some((t) => t.key === stage.activeKey)
-  const kept = new Set(computeKeptAliveKeys(strip, { cleanMruLimit: Math.max(0, limit - (hasValidActive ? 1 : 0)) }))
+  const cleanLimit = Math.max(0, limit - protectedKeys.size - (hasValidActive ? 1 : 0))
+  const kept = new Set(computeKeptAliveKeys(strip, { protectedKeys, cleanMruLimit: cleanLimit }))
   for (const f of stage.tabs) {
     if (kept.size >= limit) break
     kept.add(rightStageFrameKey(f))
