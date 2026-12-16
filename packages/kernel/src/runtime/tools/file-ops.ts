@@ -111,7 +111,7 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
   return defineTool({
     name: 'edit',
     description:
-      'Edit a file using one operation or a non-overlapping edits[] batch. {oldText,newText} matches exact text uniquely unless replaceAll is true. Add start,end to limit matching to a line range. {start,end,newText} replaces whole lines (empty deletes). {before,text} or {after,text} inserts lines. Line numbers are 1-based, inclusive and require the same top-level revision from read with editable:true. Check current lines on conflict. Omit line labels from all text.',
+      'Edit a file using one operation or a non-overlapping edits[] batch. {oldText,newText} matches exact text uniquely unless replaceAll is true. Add start,end to limit matching to a line range. {start,end,newText} replaces whole lines (empty deletes). {before,text} or {after,text} inserts lines. Line numbers are 1-based, inclusive and require the same top-level revision from read with editable:true. Check current lines on conflict. Omit line labels from all text. Use {oldText,newText} for small unique changes; prefer the line-based forms (read editable:true) for large replacements, insertions, deletions or repeated text.',
     parameters: editParameters,
     prepareArguments: (raw) => prepareEditArguments(raw) as Static<typeof editParameters>,
     structuredOutputSchema: editStructuredOutput,
