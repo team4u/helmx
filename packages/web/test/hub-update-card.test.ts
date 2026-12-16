@@ -147,7 +147,9 @@ test('sidebar rail tools menu carries the changelog entry (no standalone footer 
     await waitForCondition(() => [...document.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].some((el) => /版本与更新|Version & updates/.test(el.textContent ?? '')))
     const changelogItem = [...document.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].find((el) => /版本与更新|Version & updates/.test(el.textContent ?? ''))!
     await actClick(changelogItem)
-    assert.equal(store.getActiveModal()?.kind, 'hub-changelog')
+    // 菜单项选中后 Radix 在卸载定时器里触发 onCloseAutoFocus，待开浮层在那之后才提交。
+    await waitForCondition(() => store.getActiveModal()?.kind === 'hub-changelog')
+    assert.ok(host.querySelector('.rail-tools-menu') === null)
   })
 })
 

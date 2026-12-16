@@ -11,7 +11,6 @@ import {
   STATUS_LIGHT_PRIORITY,
   StatusLight,
 } from '@helmx/ui'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
@@ -20,15 +19,17 @@ import {
   useGroupedUi,
   useLocationTargets,
   usePlugins,
+  useHelmxExternalStore,
   useProfilesSlice,
   useStoreActions,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
-import { CENTER_TARGETS, type ResolvedTarget } from '../lib/types.js'
+import { CENTER_TARGETS } from '../lib/types.js'
 import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { resolveTabsButtonStatusLight } from './activity-model.js'
 import { activeMobileBottomNavTab, formatMobileNavTabCount, resolveMobileConversationsJumpTarget } from './mobile-bottom-nav-model.js'
 import { buildCanonicalScreenSidebarEntries } from './rail-views-preference.js'
+import { openNewTopic } from './new-topic-navigation.js'
 import { resolveNewTopicTarget } from './shortcuts-model.js'
 import { buildAgentStandings, resolveSidebarBadgeStatusTone, type SidebarViewItem } from './sidebar-model.js'
 import { useAllScreenEntriesAttention, useGlobalAttention } from './use-attention-indicator.js'
@@ -64,10 +65,11 @@ export function MobileBottomNav({
   const activeModal = useActiveModal()
   const conversations = useConversations()
   const workspaceTabs = useWorkspaceTabs()
+  const externalStore = useHelmxExternalStore()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
   const { profiles } = useProfilesSlice()
-  const { openTarget, openSpace, setActiveModal, toggleFocusMode } = useStoreActions()
+  const { openTarget, openSpace, setActiveModal, toggleFocusMode, pushNotice } = useStoreActions()
   const { indicator: attention } = useGlobalAttention()
   const screenAttention = useAllScreenEntriesAttention()
   const activitySummary = useGlobalActivity()
@@ -107,12 +109,16 @@ export function MobileBottomNav({
     onOpenConversationsDrawer?.()
   }
 
+  // 与标签栏 [+]/Mod+Shift+Omnibox 共用同一提交点：同角色在另一节点/目录留有未发送草稿时给出可回跳提示，
+  // 新话题保持本次解析出的节点/目录，不静默顶掉那份草稿的待命标签；无可建会话角色时回落到会话列表。
   const handleNewClick = () => {
     setMenu(null)
     const standby = resolveNewTopicTarget({ activeTarget: primaryTarget, conversations, profiles, plugins, locale })
-    if (standby.kind === 'agent') { openStandbyWithFocus({ panel: 'primary', profileId: standby.profileId }, () => openTarget(standby)); return }
-    const fallbackId = standings.find((s) => s.canCreateConversation)?.profileId ?? null
-    if (fallbackId) { openStandbyWithFocus({ panel: 'primary', profileId: fallbackId }, () => openTarget({ kind: 'agent', profileId: fallbackId } as ResolvedTarget)); return }
+    const fallbackProfileId = standby.kind === 'agent' ? standby.profileId : standings.find((s) => s.canCreateConversation)?.profileId ?? null
+    if (fallbackProfileId !== null) {
+      openNewTopic({ target: standby.kind === 'agent' ? standby : { kind: 'agent', profileId: fallbackProfileId }, panel: 'primary', openTarget, t, pushNotice, getWorkspaceTabs: () => externalStore?.getWorkspaceTabs(), getRightStage: () => externalStore?.getRightStage() })
+      return
+    }
     openSpace('conversations')
     onOpenConversationsDrawer?.()
   }

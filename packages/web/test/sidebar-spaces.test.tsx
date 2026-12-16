@@ -284,13 +284,14 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   await waitForCondition(() => document.body.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
   assert.deepEqual([...document.body.querySelectorAll('.rail-tools-menu [role="menuitem"]')].map((el) => el.textContent?.replace(/^全部快捷键.*$/, 'All shortcuts').trim()), ['All shortcuts', '偏好设置', '版本与更新'])
   await actClick(railItem('全部快捷键')); await flushMicrotasks()
-  assert.equal(store.getActiveModal()?.kind, 'shortcuts')
+  // 菜单项选中后 Radix 在卸载定时器里触发 onCloseAutoFocus，待开浮层在那之后才提交。
+  await waitForCondition(() => store.getActiveModal()?.kind === 'shortcuts')
   await act(async () => store.actions.setActiveModal(null))
 
   await openPointerDropdown(moreBtn)
   await waitForCondition(() => document.body.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
   await actClick(railItem('版本与更新')); await flushMicrotasks()
-  assert.equal(store.getActiveModal()?.kind, 'hub-changelog')
+  await waitForCondition(() => store.getActiveModal()?.kind === 'hub-changelog')
   await act(async () => store.actions.setActiveModal(null))
   assert.ok(document.body.querySelector('.sidebar-overview-open-btn') === null && document.body.querySelector('.sidebar-context-title')?.textContent === '会话' && document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')?.getAttribute('aria-label') === '管理会话列表')
   const navDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages') ?? Object.getOwnPropertyDescriptor(navigator, 'languages')

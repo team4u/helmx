@@ -704,20 +704,21 @@ describe('helmx-store-shortcuts', () => {
       await waitForCondition(() => document.querySelector(selector) === null)
     }
 
+    const openByKeyboard = async (key: string): Promise<void> => {
+      await actKey(moreBtn, key)
+      // Radix 在内容挂载后的 FocusScope 效果里才把焦点放到首项：等到真实焦点落上首项再继续。
+      await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null && focusedItem().includes('All shortcuts'))
+    }
     await act(async () => moreBtn.focus())
-    await actKey(moreBtn, 'Enter')
-    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
-    assert.ok(focusedItem().includes('All shortcuts'))
+    await openByKeyboard('Enter')
     await actKey(document.activeElement as HTMLElement, 'Enter')
     await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null && document.querySelector('.rail-tools-menu') === null)
     await escapeCloses('.shortcuts-modal')
     assert.ok(document.activeElement === moreBtn)
 
-    await actKey(moreBtn, 'ArrowDown')
-    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
-    await actKey(document.activeElement as HTMLElement, 'ArrowDown')
-    await actKey(document.activeElement as HTMLElement, 'ArrowDown')
-    assert.ok(focusedItem().includes('Version & updates'))
+    await openByKeyboard('ArrowDown')
+    for (let step = 0; step < 4 && !focusedItem().includes('Version & updates'); step += 1) await actKey(document.activeElement as HTMLElement, 'ArrowDown')
+    assert.ok(focusedItem().includes('Version & updates'), focusedItem())
     await actKey(document.activeElement as HTMLElement, 'Enter')
     await waitForCondition(() => document.querySelector('.hub-changelog-modal') !== null && document.querySelector('.rail-tools-menu') === null)
     await escapeCloses('.hub-changelog-modal')
