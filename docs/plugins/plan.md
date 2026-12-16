@@ -1,6 +1,6 @@
 # 计划模式插件（`builtin:plan`）
 
-`builtin:plan` 为顶层会话（`parentConversationId === undefined`，涵盖 `human` 与 `helmx` 会话）提供受控的只读调研、结构化澄清与实施计划审批闭环：在动手改代码前先把约束和改动范围对齐清楚，再按需切入干净上下文或指定执行模型落地。
+`builtin:plan` 为顶层会话（`parentConversationId === undefined`，涵盖 `human` 与 `helmx` 会话）提供受控的只读调研、结构化澄清、实施计划审批与目标驱动交接闭环：在动手改代码前先把约束和改动范围对齐清楚，再按需切入干净上下文、指定执行模型，或围绕一个目标把计划与后续纠正提炼成可编辑开场交接给另一个角色落地。
 
 ## 为什么好用 / 适用场景
 
@@ -16,7 +16,7 @@
 | :--- | :--- | :--- |
 | 快捷键 | 在主屏、分屏或待命页按 `Ctrl+.` | 最快开关计划模式 |
 | 输入框 `+` 菜单 | 点左下角 `+` 按钮，选择「计划模式」 | 鼠标操作或查看当前开关状态 |
-| 斜杠命令 | 输入 `/plan` 切换模式，或直接发送 `/plan <任务描述>`；输入 `/handoff @<profileId> [说明]` 将计划或会话上下文交接给指定角色 | 一句话进入计划模式，或一键跨角色交接 |
+| 斜杠命令 | 输入 `/plan` 切换模式，或直接发送 `/plan <任务描述>`；输入 `/handoff [@<角色>] <目标>` 把计划或会话围绕目标交接给角色（缺省当前角色），有目标时先生成可编辑开场、确认后才创建会话 | 一句话进入计划模式，或一键目标交接 |
 | 激活态胶囊 | 开启后模型选择器旁出现「计划 / 待审批」胶囊（启用模式的唯一常驻指示），点 `×` 退出 | 确认当前处于计划模式或一键退出 |
 | 输入区上方托盘 | 仅一行「计划中 / 等待审批 · 草稿标题」+「查看计划」，展开后摘要行仍保留草稿标题，下方是按需的 Markdown 预览；不再重复版本徽标、第二行明细或第二个退出按钮 | 不打开工作台也能看到当前草稿并快速预览 |
 
@@ -35,8 +35,13 @@ helmx plan set_mode --current --input '{"mode":"planning"}'
 # 人工从脚本/终端修订计划草稿（带 expectedVersion 防并发覆盖）
 helmx plan update_draft --current --input '{"title":"重构导出流程","markdown":"## Goal\n统一导出入口并补齐单测。","expectedVersion":1}'
 
-# 独立跨角色交接（优先交接当前计划草稿/已批准计划，否则序列化近期对话为中性 <upstream_context>）
-helmx plan handoff --profile-id reviewer --current --note "重点核查边界与单测"
+# 无目标交接：优先交接当前计划草稿/已批准计划，否则序列化近期对话为中性 <upstream_context>（零模型调用）
+helmx plan handoff --profile-id reviewer --current
+
+# 目标驱动交接：围绕目标提炼可编辑开场（只提炼不建会话），编辑确认后原文发送到同一目标环境
+helmx plan handoff_draft --profile-id reviewer --current --goal "核查缓存修复的边界与单测" --json
+helmx plan handoff --current --profile-id reviewer --title "核查缓存修复" \
+  --draft "$(cat ./handoff-draft.md)" --expected-node-id local --expected-cwd /repo
 ```
 
 ## 核心能力与工作机制
@@ -97,16 +102,19 @@ flowchart TD
 3. **可选执行模型（`executionModel` 与 `executionThinkingLevel`）**：默认预填插件配置项 `executionModel`（支持 `provider/model` 或 `tier/<id>`）。同角色批准选中非空模型后，通过 `ctx.host.setConversationRuntimeModel(..., { resetOnRunEnd: true })` 执行本轮临时运行期切模；跨角色交接则直接应用到新建目标会话 B。若模型校验或切模失败（如 `409 model_disabled` 或 `404 model_tier_not_found`），直接报错并停留在 `planning` 模式，不生成产物也不静默回退。
 4. **可选补充说明（`feedback`）**：审阅意见随批准结果或 `handoff` 文本一并交给执行阶段。
 
-### 6. 独立交接动作（`builtin:plan.handoff`）与 `/handoff` 命令
+### 6. 目标交接（`builtin:plan.handoff_draft` / `handoff`）与 `/handoff` 命令
 
-在任意顶层会话中，无需先走完 `plan_propose` 审批，也可直接通过 `/handoff @<profileId> [说明]` 或 CLI `helmx plan handoff` 将上下文交接给指定角色的新会话：
+在任意顶层会话中，无需先走完 `plan_propose` 审批，即可通过 `/handoff [@<profileId>] <目标>`、CLI 或 `run_action` 把上下文交接给目标角色的新顶层会话。角色缺省为源会话当前 Profile；`@<profileId>` 只有出现在参数首位才算角色，目标文本里的 `@`（邮箱、文件引用）保持为正文。两个动作同一套入参解析（`args` 与显式 `profileId` / `goal` 冲突报 `400`）：
 
-- **上下文选取**：若源会话存在计划草稿或已批准计划，直接交接该计划（附带源会话 `conversation:<id>` 与可选归档产物引用）；否则自动将 `pi.reset` 之后的有界近期轮次序列化为中性防讨好 `<upstream_context>`（全量经 `ctx.host.redact` 脱敏、零额外 LLM 调用、绝不以 `role: 'assistant'` 注入上游回复）；
-- **目标解析与诚实失败**：校验目标 Profile 存在且活跃，通过 `ctx.host.resolveSpawnTarget` 解析 `(nodeId, sourceCwd)`（远端离线即报 `409 node_offline`），创建新的顶层 `ownedBy: 'human'` 会话并提交交接提示词，返回 `{ conversationId, profileId, nodeId, cwd, sourceConversationId }`；人类直接发起的 `/handoff`、CLI 与 `plan_propose` 审批跨角色交接不受源会话 `Profile.restrictToCwd` 拦截，而 Agent 经 `run_action` 或 `process` Token 在受限会话内发起越界跨目录/跨节点交接仍会以 `403 path_outside_workspace` 显式拒绝并提示由用户执行 `/handoff @<profileId>`；
-- **Web 自动跳转**：在 Composer 执行 `/handoff @<profileId> [说明]` 成功后自动导航打开新会话；无参触发 `/handoff` 时自动在输入框预填 `/handoff `，缺少 `@<profileId>` 时给出明确错误提示。
-
-> [!NOTE]
-> 计划审批通过后直接在当前会话归档计划、切回正常模式并恢复全量工具（可选以全新上下文或临时运行期切模执行），不存在额外的独立编排器交接阶段；如需并行多智能体或固定流水线执行，恢复全量工具后即可直接启用 Swarm 或工作流。
+- **`handoff_draft`（`idempotent: true`，只提炼、不建会话、不写任何状态）**：解析并校验目标后返回 `{ sourceConversationId, profileId, profileName?, nodeId, cwd, kind, goal, title, draft, sources }`，`draft` 是确认后将原样发送的完整开场，`kind` 决定前端是否需要确认：
+  - `goal`（给了目标）：经 `ctx.host.completeText` 围绕目标提炼开场——早期决策与约束、后续纠正/反转（要求写明「先决定什么、后改为什么、当前以何为准」）、只来自工具结果的验证依据（没有就写「未知」，不得编造）、开放问题，每条事实内联 `conversation:<源id>#<entryId>` 引用。材料来自共享的有界证据选择（`packages/plugins/src/conversation-evidence.ts`）：只取最后一次 `/clear` 之后的历史，不含思考块，工具调用与结果合并为短摘录，头部（早期约束）与尾部（后续纠正）优先，渲染后按字节重新收窄到 32 KiB，密集对话不会挤掉尾部纠正。源会话已有计划（草稿或已批准）时计划只以有界摘录（≤ 8 KiB）+ 读取指针进入材料，由模型按新目标筛选，绝不整份拼接。模型输出为空、超出 16 KiB、引用了材料之外的条目或没有任何引用均报 `502 handoff_distill_failed`；模型/节点/角色失败原样透传，且此时还没有创建任何会话；
+  - `plan` / `context`（无目标）：确定性零模型路径。有计划则 `plan`，把计划原文（`Approved Plan Handoff` / `Plan Draft Handoff` + 源会话与产物引用）作为开场；无计划则 `context`，将 `pi.reset` 之后的有界近期轮次序列化为中性防讨好 `<upstream_context>`（全量脱敏、零 LLM、绝不以 `role: 'assistant'` 注入上游回复）。没有计划、没有轮次也没有目标时报 `400`。
+- **`handoff`（提交）**：给了 `draft`（用户确认/编辑后的开场原文）就只脱敏并按与 `handoff_draft` 输出相同的 128 KiB 上限校验后原样发送，不再二次组装；没给 `draft` 则服务端按上述规则自行准备（CLI / Agent / Workflow 直用，`goal` 路径会调一次 `completeText`）。任何提炼都发生在创建会话之前，提炼或校验失败不会留下空会话；`send` 失败回滚删除刚建的会话。目标解析复用 `resolveSpawnTarget`（远端离线即 `409 node_offline`，绝不回退本机）。
+- **目标环境锚点**：提交时带 `expectedNodeId` + `expectedCwd`（取自 `handoff_draft` 输出）。带 `draft` 时两者必填且成对；服务端重新解析目标后若与锚点不一致（角色的 cwd/节点在生成草稿后被改动）报 `409 handoff_target_changed`（`details: { profileId, expected, actual }`），已确认内容不会被发往另一个环境，应重新生成草稿。直通路径也可携带锚点做同样校验。
+- **来源诚实**：`sources` 列出提炼所用条目（工具单元锚定结果条目，模型引用落在调用或结果条目均有效），目标会话开场末尾附「按需回查」指引（`core:conversations.get / grep / entry / artifacts_list` + `read_artifact`），并声明该简报是另一会话的未验证摘要。
+- **不复制状态、不转移 worktree**：交接只创建一个 `ownedBy: 'human'` 的新顶层会话并发送开场；源会话的计划模式、草稿、审批与 worktree 归属保持不变。
+- **权限边界**：人类直接发起的 `/handoff`、CLI 与 `plan_propose` 审批跨角色交接不受源会话 `Profile.restrictToCwd` 拦截，而 Agent 经 `run_action` 或 `process` Token 在受限会话内发起越界跨目录/跨节点交接仍以 `403 path_outside_workspace` 显式拒绝并提示由用户执行 `/handoff @<profileId>`；`handoff_draft` 为只读动作，计划模式下也可经 `run_action` 调用（`handoff` 非幂等，照常被只读守卫拦截）。
+- **Web 流程**：`/handoff`（无参）保留输入框预填；`/handoff <args>` 一律先调 `handoff_draft`，`kind === 'goal'` 弹出可编辑开场（显示目标角色与来源），确认后才调用 `handoff` 并跳转；`plan` / `context` 直接提交并跳转。取消只丢弃迟到结果（HTTP 动作调用没有 abort 通道，服务端 `handoff_draft` 无副作用）。
 
 ## 动作、工具与 CLI 速查
 
@@ -127,7 +135,8 @@ flowchart TD
 | `set_mode` | `helmx plan set_mode [--conversation-id <id> \| --current] --input '{"mode":"planning"}'` | 显式设置模式（`normal` \| `planning`） |
 | `get` | `helmx plan get [--conversation-id <id> \| --current]` | 读取 `PlanSessionView`（`idempotent: true`，规划模式 `run_action` 可安全调用） |
 | `update_draft` | `helmx plan update_draft [--conversation-id <id> \| --current] --input '{...}'` | 更新草稿标题与正文，支持可选 `expectedVersion` 乐观并发检查（冲突报 `409 plan_draft_conflict`） |
-| `handoff` | `helmx plan handoff [--profile-id <id>] [--conversation-id <id> \| --current] [--note <text>] [--model <ref>] [--thinking-level <level>]` | 将当前计划草稿/已批准计划或有界近期对话（中性 `<upstream_context>`）交接给目标角色的顶层新会话；对话命令 `handoff`（`/handoff @<profileId> [说明]`）绑定此动作 |
+| `handoff_draft` | `helmx plan handoff_draft [--profile-id <id>] [--goal <text>] [--args <str>] [--conversation-id <id> \| --current]` | 只提炼：按目标生成可编辑开场（`kind: 'goal'`，`idempotent: true`），无目标时返回计划原文或中性摘录的确定性开场；不创建会话 |
+| `handoff` | `helmx plan handoff [--profile-id <id>] [--goal <text>] [--args <str>] [--draft <text>] [--title <t>] [--expected-node-id <id>] [--expected-cwd <dir>] [--conversation-id <id> \| --current] [--model <ref>] [--thinking-level <level>]` | 提交交接：`draft` 原文发送（需锚点）或服务端按目标/计划/近期对话准备开场，创建目标角色顶层新会话；对话命令 `handoff`（`/handoff [@<profileId>] <目标>`）绑定此动作 |
 
 HTTP 端点为 `POST /api/actions/builtin%3Aplan/<actionId>`；入参 `conversationId` 与调用上下文冲突时统一报 `400 validation_error`。
 
@@ -163,7 +172,8 @@ HTTP 端点为 `POST /api/actions/builtin%3Aplan/<actionId>`；入参 `conversat
 | 状态管理与投影水合 | [`packages/plugins/src/plan/state.ts`](../../packages/plugins/src/plan/state.ts) |
 | Hook 与事件监听 | [`packages/plugins/src/plan/hooks.ts`](../../packages/plugins/src/plan/hooks.ts) |
 | 模型工具（`plan_save` / `plan_propose`） | [`packages/plugins/src/plan/tools.ts`](../../packages/plugins/src/plan/tools.ts) |
-| 跨角色交接与上下文序列化 | [`packages/plugins/src/plan/handoff.ts`](../../packages/plugins/src/plan/handoff.ts) |
+| 目标交接、草稿提炼、目标锚点与上下文序列化 | [`packages/plugins/src/plan/handoff.ts`](../../packages/plugins/src/plan/handoff.ts) |
+| 共享有界对话证据选择（`/capture` 与 `/handoff` 共用，纯函数） | [`packages/plugins/src/conversation-evidence.ts`](../../packages/plugins/src/conversation-evidence.ts) |
 | 前端组件与行级对比 | `packages/plugins/src/plan/client/` |
 | 内核 `AskDoc` 与工具 `control` 契约 | [`packages/protocol/src/ask.ts`](../../packages/protocol/src/ask.ts)、[`packages/kernel/src/runtime/asks.ts`](../../packages/kernel/src/runtime/asks.ts)、[`packages/kernel/src/runtime/tools/tool-result-contract.ts`](../../packages/kernel/src/runtime/tools/tool-result-contract.ts) |
 | 单测、集成与前端测试 | [`packages/plugins/test/plan-plugin.test.ts`](../../packages/plugins/test/plan-plugin.test.ts)、[`packages/plugins/test/plan-plugin.integration.test.ts`](../../packages/plugins/test/plan-plugin.integration.test.ts)、[`packages/web/test/plan-client-interactions.test.tsx`](../../packages/web/test/plan-client-interactions.test.tsx) |

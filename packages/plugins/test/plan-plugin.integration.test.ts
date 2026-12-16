@@ -342,6 +342,10 @@ test('T7 & T9-skill: abort, set_mode/toggle cancelAsk, 409 gates, restart reconc
     for (const tok of ['bash', 'run_action', 'ask_user', PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE, 'User Review Required', '[MODIFY]', 'Verification Plan', 'previousDraft', 'builtin:plan.get', 'builtin:plan.toggle', 'builtin:plan.set_mode', 'builtin:plan.update_draft']) {
       assert.ok(skillMd.includes(tok), `SKILL.md missing ${tok}`)
     }
+    for (const tok of [PLAN_ACTION_HANDOFF_DRAFT, PLAN_ACTION_HANDOFF, 'expectedNodeId', 'expectedCwd', 'handoff_target_changed', 'handoff_distill_failed', '409 node_offline', '/handoff [@<profileId>] <goal>']) {
+      assert.ok(skillMd.includes(tok), `SKILL.md missing ${tok}`)
+    }
+    assert.equal(skillMd.includes('[note]'), false)
     const listAvail = async (k: PlanKernel) => (await k.scopedSkills.listAvailableForConversation('assistant', k.conversations.getConversation(1))).available.map((s) => s.id)
     assert.ok((await listAvail(k1)).includes(PLAN_SKILL_ID))
     assert.ok((await k1.scopedSkills.loadSkillForConversation(1, { skillId: PLAN_SKILL_ID })).text.includes('# Plan Mode'))
