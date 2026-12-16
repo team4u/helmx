@@ -170,8 +170,9 @@ describe('text-edit: exact-only writes (normalization is diagnostic only)', () =
     assert.equal(extraNeedleWs.hints[0]!.kind, 'trailing_whitespace')
     assert.ok(extraNeedleWs.hints[0]!.message.includes('oldText ends with 2 spaces that the file line lacks'))
 
-    // A stray `fuzzy` flag has no effect any more.
-    expectErr(applyTextEdits(raw, [{ oldText: 'const a = "hi"', newText: 'x', fuzzy: true } as never]), 'not_found')
+    for (const unknown of [{ path: 'b.ts' }, { revision: REV }, { extra: true }]) {
+      expectErr(extractEditOperations({ path: 'a.ts', edits: [{ oldText: 'abc', newText: 'def', ...unknown }] }), 'invalid_args')
+    }
   })
 
   it('does not let `oldText: "user "` damage `userName`, and the replaceAll identifier guard sees real match boundaries', () => {
@@ -399,6 +400,26 @@ describe('text-edit: {start, end, newText} whole-line replacement', () => {
     // Out of range is rejected with the file's real line count.
     const oob = expectErr(applyTextEdits(src, [{ start: 2, end: 5, newText: 'x' }, { oldText: 'a', newText: 'b' }], { ...LINE_OPS, displayPath: 'f.ts' }), 'invalid_args')
     assert.deepEqual([oob.error.editIndex, oob.error.message], [0, 'invalid_edit_args: edits[0]: end 5 is beyond the end of f.ts (4 lines); use 1-4'])
+  })
+
+  it('keeps adjacent CR and LF on separate logical lines, including inserted and replaced blank lines', () => {
+    const endings = ['\n', '\r', '\r\n']
+    for (const a of endings) for (const b of endings) for (const c of [...endings, '']) {
+      const raw = `first${a}middle${b}last${c}`
+      const tail = c ? '\n' : ''
+      for (const [op, expected] of [
+        [{ start: 2, end: 2, newText: '\n' }, `first\n\nlast${tail}`],
+        [{ after: 1, text: '\n' }, `first\n\nmiddle\nlast${tail}`],
+        [{ before: 2, text: '\n' }, `first\n\nmiddle\nlast${tail}`],
+        [{ start: 2, end: 2, newText: '' }, `first\nlast${tail}`],
+        [{ start: 2, end: 2, newText: 'B' }, `first\nB\nlast${tail}`],
+        [{ start: 2, end: 3, newText: '' }, 'first\n'],
+      ] as const) {
+        const result = expectOk(applyTextEdits(raw, [op], LINE_OPS))
+        assert.equal(result.updatedContent.replace(/\r\n?/g, '\n'), expected)
+        assert.equal(result.lfUpdated, expected)
+      }
+    }
   })
 
   it('preserves UTF-8 BOM and per-line mixed CRLF/LF/CR separators (replaced lines\' endings are reused in order; inserted lines take the neighbouring ending)', () => {
