@@ -275,8 +275,10 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         slash: PLAN_HANDOFF_COMMAND_SLASH,
         acceptsArgs: true,
         argField: 'args',
-        // The host fallback (plugin client not loaded) must stay side-effect free: only the confirmation dialog submits.
+        // The confirmation dialog lives in the plugin client: without a local handler the host fails explicitly
+        // (`requiresClient`) and, as defence in depth, the bound action is the side-effect-free draft preparation.
         actionId: PLAN_ACTION_HANDOFF_DRAFT,
+        requiresClient: true,
         scope: PLAN_ELIGIBLE_SCOPE,
         surfaces: ['conversation'],
         keywords: ['handoff', 'hand off', 'transfer', 'profile', 'delegate', '交接', '转交', '角色'],

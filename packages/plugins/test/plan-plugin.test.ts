@@ -211,10 +211,10 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
     id: PLAN_COMMAND_ID, slash: PLAN_COMMAND_SLASH, shortcut: 'Ctrl+.', actionId: 'toggle', icon: 'list-tree', scope: { topLevelOnly: true },
   })
   const handoffCmd = findUi('commandPalette', PLAN_HANDOFF_COMMAND_ID)
-  assert.deepEqual({ id: handoffCmd['id'], slash: handoffCmd['slash'], acceptsArgs: handoffCmd['acceptsArgs'], argField: handoffCmd['argField'], actionId: handoffCmd['actionId'], icon: handoffCmd['icon'], scope: handoffCmd['scope'], surfaces: handoffCmd['surfaces'] }, {
+  assert.deepEqual({ id: handoffCmd['id'], slash: handoffCmd['slash'], acceptsArgs: handoffCmd['acceptsArgs'], argField: handoffCmd['argField'], actionId: handoffCmd['actionId'], requiresClient: handoffCmd['requiresClient'], icon: handoffCmd['icon'], scope: handoffCmd['scope'], surfaces: handoffCmd['surfaces'] }, {
     id: PLAN_HANDOFF_COMMAND_ID, slash: PLAN_HANDOFF_COMMAND_SLASH, acceptsArgs: true, argField: 'args',
-    // Side-effect-free binding: without the plugin client the host fallback only prepares a draft and never creates a conversation.
-    actionId: PLAN_ACTION_HANDOFF_DRAFT, icon: 'arrow-right', scope: { topLevelOnly: true }, surfaces: ['conversation'],
+    // Client-gated: without the plugin client the host fails explicitly, and the bound action is side-effect free anyway.
+    actionId: PLAN_ACTION_HANDOFF_DRAFT, requiresClient: true, icon: 'arrow-right', scope: { topLevelOnly: true }, surfaces: ['conversation'],
   })
   assert.match((handoffCmd['description'] as { en: string }).en, /\/handoff \[@<profileId>\] <goal>/)
 

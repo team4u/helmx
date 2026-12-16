@@ -236,6 +236,13 @@ export interface CommandSpec extends UiSpecBase {
   screenIds?: string[]
   /** Offer this global screen navigation command in the mobile New menu. */
   create?: true
+  /**
+   * The command is implemented by the plugin client (e.g. a confirmation dialog via `useComposerCommand` /
+   * `usePluginCommand`). Hosts list and route it like any bound command but never fall back to `actionId`
+   * when no local handler is registered; they fail explicitly instead, so a client-gated write action
+   * cannot run unattended while the client is missing, still loading, or broken.
+   */
+  requiresClient?: true
 }
 
 export interface SettingsPanelSpec extends UiSpecBase {

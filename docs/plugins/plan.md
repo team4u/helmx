@@ -114,7 +114,7 @@ flowchart TD
 - **来源诚实**：`sources` 是参与提炼的**材料条目数**（去重，结果未返回的 `pending` / `abandoned` 工具调用不计入、也不可引用；工具单元锚定结果条目，模型引用落在调用或结果条目均有效），不是模型实际引用数；目标会话开场末尾附「按需回查」指引（`core:conversations.get / grep / entry / artifacts_list` + `read_artifact`），并声明该简报是另一会话的未验证摘要。源会话尾部若有未回答的用户输入、未返回或被放弃的工具调用，开场会显式标注，避免被写成结论；Agent 在自己回合里经 `run_action` 请求草稿时，这次调用本身不进入材料。
 - **不复制状态、不转移 worktree**：交接只创建一个 `ownedBy: 'human'` 的新顶层会话并发送开场；源会话的计划模式、草稿、审批与 worktree 归属保持不变。
 - **权限边界**：人类直接发起的 `/handoff`、CLI 与 `plan_propose` 审批跨角色交接不受源会话 `Profile.restrictToCwd` 拦截，而 Agent 经 `run_action` 或 `process` Token 在受限会话内发起越界跨目录/跨节点交接仍以 `403 path_outside_workspace` 显式拒绝并提示由用户执行 `/handoff @<profileId>`；`handoff_draft` 为只读动作，计划模式下也可经 `run_action` 调用（`handoff` 非幂等，照常被只读守卫拦截）。
-- **Web 流程**：`/handoff`（无参）保留输入框预填；`/handoff <args>` 一律先调 `handoff_draft`，`kind === 'goal'` 弹出可编辑开场（显示目标角色与来源），确认后才调用 `handoff` 并跳转；`plan` / `context` 直接提交并跳转。取消只丢弃迟到结果（HTTP 动作调用没有 abort 通道，服务端 `handoff_draft` 无副作用）。斜杠命令在协议上绑定的是只读的 `handoff_draft`：插件客户端未加载或失败时，宿主回退只会准备草稿，**绝不**在未经确认的情况下创建会话。
+- **Web 流程**：`/handoff`（无参）保留输入框预填；`/handoff <args>` 一律先调 `handoff_draft`，`kind === 'goal'` 弹出可编辑开场（显示目标角色与来源），确认后才调用 `handoff` 并跳转；`plan` / `context` 直接提交并跳转。取消只丢弃迟到结果（HTTP 动作调用没有 abort 通道，服务端 `handoff_draft` 无副作用）。斜杠命令声明 `requiresClient: true` 且在协议上绑定只读的 `handoff_draft`：插件界面未加载或失败时，宿主显式提示「`/handoff` 不可用：插件界面未加载 / 未执行任何操作」并保留输入草稿，不会回退执行任何动作；即便宿主未实现该契约，回退也只准备草稿。两层叠加保证**绝不**在未经确认的情况下创建会话。
 - **CLI 等待与输入**：两个动作都声明 `cli.timeoutMs: 0`（同 `memory dream`），因为提炼耗时不可预估，而提交超时的结果是有歧义的（服务端可能已建会话）。`helmx plan handoff <file>` 用通用的纯文本文件位置参数把草稿文件内容作为 `draft`（无需 JSON 转义；`draftPath` 只在 CLI 侧出现，HTTP/Agent 直接传 `draft`，服务端收到 `draftPath` 报 400），短草稿仍可用 `--draft <text>`。
 
 ## 动作、工具与 CLI 速查
