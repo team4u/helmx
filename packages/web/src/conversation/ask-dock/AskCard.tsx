@@ -18,6 +18,7 @@ import {
   shouldUseQuestionStepper,
   useAskCardAnswers,
   useAskCardFocus,
+  useAskCardFocusRequest,
   useAskCardKeyboard,
   useAskCardSubmission,
 } from '../ask-dock-model.js'
@@ -37,13 +38,15 @@ export interface AskCardCollapseProps {
 }
 
 export function AskCard({
-  ask, source, hostConversationId, isPrimaryCard, hasNextPendingAsk, shortcutPanel, shortcutActive, compact = false, onOpenSource, onFocusReturn, collapse, autoFocus = true,
+  ask, source, hostConversationId, isPrimaryCard, hasNextPendingAsk, shortcutPanel, shortcutActive, compact = false, onOpenSource, onFocusReturn, collapse, autoFocus = true, focusRequest = 0,
 }: {
   ask: AskSpec; source?: AskSourceInfo; hostConversationId: number; isPrimaryCard: boolean; hasNextPendingAsk: boolean
   shortcutPanel: 'primary' | 'split'; shortcutActive: boolean; compact?: boolean
   onOpenSource?: (conversationId: number) => void; onFocusReturn?: () => void
   collapse?: AskCardCollapseProps
   autoFocus?: boolean
+  /** Monotonic counter: each increment moves focus into this card (see `useAskCardFocusRequest`). */
+  focusRequest?: number
 }) {
   const { openRightConversation } = useStoreActions()
   const { locale, t } = useWebLocale()
@@ -87,7 +90,9 @@ export function AskCard({
   const { handleSharedKeyDown, optionFocusReqs, customFocusSignals } = useAskCardKeyboard({
     ask, isStepper, isSingleConfirm, lastStepIndex, formRef, cancelBtnRef, safeActiveStepRef, answersRef, submittingRef,
     isWindowShortcutOwner, focusStepPrimaryControl, submitAnswers, applyFieldPatch, advanceOrSubmitFromStep, setActiveStep,
+    disabled: collapsed,
   })
+  useAskCardFocusRequest(focusRequest, focusStepPrimaryControl, safeActiveStepRef, collapseBtnRef)
 
   const dirtySink = useConversationDirtySink()
   const baselineAnswers = useMemo(() => initialAskAnswers(ask.fields), [ask.fields])
@@ -131,7 +136,7 @@ export function AskCard({
       data-collapsed={collapsed ? 'true' : undefined}
       tabIndex={-1}
       onKeyDown={(e) => handleSharedKeyDown(e, 'form')}
-      onSubmit={(e) => { e.preventDefault(); void submitForm() }}
+      onSubmit={(e) => { e.preventDefault(); if (!collapsed) void submitForm() }}
     >
       <div className="ask-dock-header">
         <span className="ask-dock-title">{headerTitle}</span>

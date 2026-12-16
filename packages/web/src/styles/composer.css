@@ -238,7 +238,13 @@ button.attachment-chip:focus-visible:not(:disabled), .composer-att-thumb-btn:foc
 .composer-collapse[data-collapsed='true'] .composer-box { flex-direction: row; align-items: center; }
 .composer-collapse[data-collapsed='true'] .composer-textarea { flex: 1 1 auto; min-width: 0; min-height: 36px; max-height: 36px; padding: 6px 14px; overflow: hidden; }
 .composer-collapse[data-collapsed='true'] .composer-toolbar { flex: 0 0 auto; min-height: 0; padding: 0 6px; }
-.composer-collapse[data-collapsed='true'] .composer-toolbar-left, .composer-collapse[data-collapsed='true'] .composer-status-row { display: none; }
+/* The `+` trigger stays in the folded row (Ctrl+; and one-tap attachments/commands keep working); everything else in the box folds away. */
+.composer-collapse[data-collapsed='true'] .composer-toolbar-left { overflow: visible; }
+.composer-collapse[data-collapsed='true'] .composer-picker-root,
+.composer-collapse[data-collapsed='true'] .composer-toolbar-slot,
+.composer-collapse[data-collapsed='true'] .composer-quick-triggers,
+.composer-collapse[data-collapsed='true'] .composer-pinned-bar,
+.composer-collapse[data-collapsed='true'] .composer-status-row { display: none; }
 @media (max-height: 450px) { .composer-collapse[data-collapsed='true'] .composer-textarea { min-height: 34px; max-height: 34px; padding: 5px 14px; } }
 :root[data-helmx-keyboard-open='true'] .composer-shell { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
 :root[data-helmx-keyboard-open='true'] .composer-textarea { max-height: min(100px, calc(var(--composer-vvh, 100dvh) * 0.28)); }

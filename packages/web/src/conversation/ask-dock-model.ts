@@ -468,6 +468,21 @@ export function useAskCardFocus({ askId, formRef, isPrimaryCard, safeActiveStep,
   return { isWindowShortcutOwner, focusStepPrimaryControl }
 }
 
+/**
+ * Explicit focus hand-off into a card (e.g. the tab strip that held focus was removed).
+ * Coarse pointers land on the fold button so no soft keyboard pops up; otherwise the active step's primary control.
+ */
+export function useAskCardFocusRequest(request: number, focusStepPrimaryControl: (stepIndex: number) => boolean, safeActiveStepRef: React.RefObject<number>, headerBtnRef: React.RefObject<HTMLButtonElement | null>): void {
+  const prevRequestRef = useRef(request)
+  useEffect(() => {
+    if (request === prevRequestRef.current) return
+    prevRequestRef.current = request
+    const coarse = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+    if (coarse && headerBtnRef.current !== null) { headerBtnRef.current.focus({ preventScroll: true }); return }
+    focusStepPrimaryControl(safeActiveStepRef.current)
+  }, [request, focusStepPrimaryControl, safeActiveStepRef, headerBtnRef])
+}
+
 export function useAskCardKeyboard(opts: {
   ask: AskSpec; isStepper: boolean; isSingleConfirm: boolean; lastStepIndex: number
   formRef: React.RefObject<HTMLFormElement | null>; cancelBtnRef: React.RefObject<HTMLButtonElement | null>
@@ -477,10 +492,13 @@ export function useAskCardKeyboard(opts: {
   applyFieldPatch: (fieldIndex: number, patch: AskAnswers, meta?: FieldPatchMeta) => AskAnswers
   advanceOrSubmitFromStep: (fieldIndex: number, candidateAnswers: AskAnswers) => void
   setActiveStep: React.Dispatch<React.SetStateAction<number>>
+  /** Folded cards ignore every keyboard path (digits, arrows, Enter and Mod+Enter must not touch or submit the hidden form). */
+  disabled?: boolean
 }) {
   const [optionFocusReqs, setOptionFocusReqs] = useState<Record<string, FocusChoiceOptionRequest>>({})
   const [customFocusSignals, setCustomFocusSignals] = useState<Record<string, number>>({})
   const optsRef = useRef(opts); optsRef.current = opts
+  const disabledRef = useRef(opts.disabled === true); disabledRef.current = opts.disabled === true
 
   const requestOptionFocus = useCallback((fieldName: string, index: number): void => {
     setOptionFocusReqs((p) => ({ ...p, [fieldName]: { index, seq: (p[fieldName]?.seq ?? 0) + 1 } }))
@@ -491,7 +509,7 @@ export function useAskCardKeyboard(opts: {
 
   const handleSharedKeyDown = useCallback((e: AskSharedKeyEvent, sourceOrigin: 'form' | 'window'): void => {
     const o = optsRef.current
-    if (o.submittingRef.current !== null || e.defaultPrevented || isImeComposing(e)) return
+    if (disabledRef.current || o.submittingRef.current !== null || e.defaultPrevented || isImeComposing(e)) return
     const formEl = o.formRef.current
     if (formEl === null) return
     const targetEl = e.target instanceof Element ? (e.target as HTMLElement) : null

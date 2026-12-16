@@ -396,9 +396,10 @@ export const Composer = memo(function Composer({
         onFocus={() => { if (collapseRelevantRef.current) bumpFocusTick((n) => n + 1) }}
         onBlur={() => { if (collapseRelevantRef.current) bumpFocusTick((n) => n + 1) }}
         onPointerDown={(e) => {
-          // Tapping the folded row opens the full composer (default focus change suppressed so the caret lands in the textarea);
-          // the send controls keep working without stealing focus from the ask card.
-          if (collapsedRef.current && e.target instanceof Element && e.target.closest('.composer-toolbar-right') === null) {
+          // Tapping the folded input row (the textarea line only) opens the full composer, suppressing the default focus change
+          // so the caret lands in the textarea. Everything else keeps its native pointer behaviour: the `+` and send controls,
+          // and the ask cards / environment / plugin trays above the box (their inputs and tabs must not lose focus).
+          if (collapsedRef.current && e.target instanceof Element && e.target.closest('.composer-box') !== null && e.target.closest('.composer-toolbar') === null) {
             e.preventDefault()
             focusComposerInput(textareaRef)
           }

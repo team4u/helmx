@@ -9,7 +9,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { readFileSync } from 'node:fs'
 import type { ConversationSummary, NodeInfo } from '@helmx/protocol'
-import { actClick, actKey, actType, ensureHappyDom, flushAct, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, ensureHappyDom, flushAct, flushMacrotask, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeAsk, makeConversation, makeEntry, makeTestStore } from './helpers/fixtures.js'
 
@@ -50,12 +50,20 @@ describe('composer short-screen fold & env telemetry', () => {
         assert.equal(wrap.getAttribute('data-collapsed'), 'true')
         assert.ok(q(host, '.ask-dock') !== null && q(host, '.composer-duration-status') === null)
 
-        // The input body, its busy placeholder and Stop stay usable inside the folded row.
-        assert.deepEqual([ta.disabled, ta.readOnly, q(host, '.composer-abort-button') !== null, q(host, '.composer-toolbar-left') !== null, /steers/i.test(ta.placeholder)], [false, false, true, true, true])
+        // The input body, its busy placeholder, the `+` entry and Stop stay usable inside the folded row; the model picker folds away.
+        assert.deepEqual([ta.disabled, ta.readOnly, q(host, '.composer-abort-button') !== null, q(host, '.composer-plus-trigger') !== null, /steers/i.test(ta.placeholder)], [false, false, true, true, true])
+
+        // Tapping the ask card's input (above the box) keeps native focus: the folded row never intercepts pointers outside its own box.
+        const askInput = q<HTMLInputElement>(host, '.ask-dock input.input')!
+        const askPointer = new PointerEvent('pointerdown', { bubbles: true, cancelable: true })
+        await act(async () => askInput.dispatchEvent(askPointer))
+        await flushAct()
+        assert.deepEqual([askPointer.defaultPrevented, document.activeElement, wrap.getAttribute('data-collapsed')], [false, askInput, 'true'])
+        const foldBtnPointer = new PointerEvent('pointerdown', { bubbles: true, cancelable: true })
+        await act(async () => q(host, '.ask-dock-collapse-btn')!.dispatchEvent(foldBtnPointer))
+        assert.ok(!foldBtnPointer.defaultPrevented && document.activeElement === askInput)
 
         // Stop works from the folded row and never steals focus from the ask card the user is answering.
-        const askInput = q<HTMLInputElement>(host, '.ask-dock input.input')!
-        await act(async () => askInput.focus())
         const stop = q(host, '.composer-abort-button')!
         const mouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
         await act(async () => stop.dispatchEvent(mouseDown))
@@ -63,8 +71,20 @@ describe('composer short-screen fold & env telemetry', () => {
         await actClick(stop)
         assert.deepEqual([aborts, wrap.getAttribute('data-collapsed'), document.activeElement], [[1], 'true', askInput])
 
-        // Tapping the folded row focuses the textarea and unfolds the full composer (toolbar + status row).
-        await act(async () => wrap.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true })))
+        // Ctrl+; keeps working while folded: the `+` trigger is still in the row, the menu opens and the composer unfolds for it.
+        await act(async () => window.dispatchEvent(new window.CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } })))
+        await flushMacrotask(20)
+        const menu = document.body.querySelector<HTMLElement>('.composer-plus-menu')
+        assert.deepEqual([menu !== null, wrap.getAttribute('data-collapsed'), menu?.contains(document.activeElement)], [true, null, true])
+        await actKey(menu, 'Escape'); await flushMacrotask(20)
+        // Escape closes the menu and hands focus back to the `+` trigger: the composer stays open while focus is inside it, folds again on blur.
+        const plusTrigger = q<HTMLButtonElement>(host, '.composer-plus-trigger')!
+        assert.ok(document.body.querySelector('.composer-plus-menu') === null && wrap.getAttribute('data-collapsed') === null && document.activeElement === plusTrigger)
+        await act(async () => plusTrigger.blur()); await flushAct()
+        assert.equal(wrap.getAttribute('data-collapsed'), 'true')
+
+        // Tapping the folded input row focuses the textarea and unfolds the full composer (toolbar + status row).
+        await act(async () => ta.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true })))
         await flushAct()
         assert.deepEqual([wrap.getAttribute('data-collapsed'), document.activeElement === ta], [null, true])
 
@@ -109,13 +129,14 @@ describe('composer short-screen fold & env telemetry', () => {
         const wrap = q(host, '.composer-collapse')!
         assert.equal(wrap.getAttribute('data-collapsed'), 'true')
         assert.deepEqual([
-          getComputedStyle(q(host, '.composer-toolbar-left')!).display, getComputedStyle(q(host, '.composer-status-row')!).display,
-          getComputedStyle(q(host, '.composer-box')!).flexDirection, getComputedStyle(q(host, 'textarea.composer-textarea')!).maxHeight,
-          getComputedStyle(q(host, '.composer-toolbar-right')!).display, getComputedStyle(q(host, '.ask-dock-panel')!).display,
-        ], ['none', 'none', 'row', '36px', 'flex', 'flex'])
+          getComputedStyle(q(host, '.composer-picker-root')!).display, getComputedStyle(q(host, '.composer-plus-trigger')!).display === 'none',
+          getComputedStyle(q(host, '.composer-status-row')!).display, getComputedStyle(q(host, '.composer-box')!).flexDirection,
+          getComputedStyle(q(host, 'textarea.composer-textarea')!).maxHeight, getComputedStyle(q(host, '.composer-toolbar-right')!).display,
+          getComputedStyle(q(host, '.ask-dock-panel')!).display,
+        ], ['none', false, 'none', 'row', '36px', 'flex', 'flex'])
         await act(async () => q(host, 'textarea.composer-textarea')!.focus()); await flushAct()
         assert.equal(wrap.getAttribute('data-collapsed'), null)
-        assert.notEqual(getComputedStyle(q(host, '.composer-toolbar-left')!).display, 'none')
+        assert.notEqual(getComputedStyle(q(host, '.composer-picker-root')!).display, 'none')
       }))
     } finally {
       mm.restore()

@@ -12,6 +12,7 @@ import {
   actType,
   buttonByText,
   ensureHappyDom,
+  mockMatchMedia,
   mountDomRoot,
   settle,
   withMountedRoot,
@@ -98,9 +99,9 @@ describe('ask-dock', () => {
     assert.ok(document.activeElement === activeCard().querySelector('input.input'))
 
     // ArrowRight on the tab strip selects and focuses the next request (Radix defers the focus to a macrotask); a click switches too
-    await tabKey(tabs()[0], 'ArrowRight')
+    await tabKey(tabs()[0]!, 'ArrowRight')
     assert.deepEqual([tabs()[1]!.getAttribute('aria-selected'), activeCard().querySelector('.ask-dock-title')?.textContent, document.activeElement], ['true', '审批 ask-child', tabs()[1]])
-    await tabKey(tabs()[1], 'ArrowLeft')
+    await tabKey(tabs()[1]!, 'ArrowLeft')
     assert.ok(document.activeElement === tabs()[0] && activeCard().querySelector('.ask-dock-title')?.textContent === '审批 ask-root')
     await actClick(tabs()[1])
 
@@ -522,6 +523,20 @@ describe('ask-dock', () => {
     await actClick(tabs()[1])
     assert.equal(activeCard().querySelector<HTMLInputElement>('input.input')!.value, 'half typed')
 
+    // Folded from inside a filled text form: focus moves to the fold button and every keyboard path is inert
+    // (digits/arrows must not touch hidden answers, Mod+Enter must not submit asks.answer); Enter/Space stay free to re-open.
+    const textFoldBtn = activeCard().querySelector<HTMLButtonElement>('.ask-dock-collapse-btn')!
+    await act(async () => activeCard().querySelector<HTMLInputElement>('input.input')!.focus())
+    await actClick(textFoldBtn)
+    assert.ok(document.activeElement === textFoldBtn)
+    for (const [key, mods] of [['1', {}], ['ArrowDown', {}], ['Enter', { ctrlKey: true }], ['Enter', { metaKey: true }]] as Array<[string, KeyboardEventInit]>) {
+      const ev = await actKey(textFoldBtn, key, mods)
+      if (key === 'Enter') assert.equal(ev.defaultPrevented, false)
+    }
+    assert.equal(posts().length, 0)
+    await actClick(textFoldBtn)
+    assert.equal(activeCard().querySelector<HTMLInputElement>('input.input')!.value, 'half typed')
+
     // A CAS conflict locks only its own card; the lock survives switching away and back
     fetchStub?.restore()
     fetchStub = stubFetchJson([{ match: '/api/asks/ask-child/answer', method: 'POST', respond: () => jsonOk({ error: { code: 'ask_state_conflict', message: 'stale seq' } }, 409) }], { fallback: [] })
@@ -545,6 +560,9 @@ describe('ask-dock', () => {
     // Window digits must not change the hidden form state while folded (verified after expanding)
     document.body.focus()
     await actKey(window, '1')
+    // The form path is inert as well: digits on the focused fold button leave the hidden choice untouched
+    await actKey(foldBtn, '2'); await actKey(foldBtn, 'ArrowUp'); await actKey(foldBtn, 'Enter', { ctrlKey: true })
+    assert.equal(posts().length, 0)
     // Switching tabs while folded shows the other header only (children keep their source badge)
     await actClick(tabs()[1])
     assert.deepEqual([activeCard().getAttribute('data-collapsed'), activeCard().querySelector('.ask-dock-body'), sourceButtons().some((b) => b.textContent === 'From #11'), stack.getAttribute('data-collapsed')], ['true', null, true, 'true'])
@@ -570,5 +588,43 @@ describe('ask-dock', () => {
     await mounted!.rerender(e(TestStoreProvider, { value: makeStore({ pendingAsks: [choiceAsk('ask-root'), ask('ask-child', 11, 42), ask('ask-grand', 111), ask('ask-late', 111)] }) }, e(AskDock, { conversationId: 1 })))
     await settle(10)
     assert.deepEqual([stack.getAttribute('data-collapsed'), tabs().length, activeCard().querySelector('.ask-dock-body') !== null], [null, 4, true])
+  })
+
+  test('a tab strip removed by a remote settlement hands focus to the remaining card (fold button on coarse pointers); external focus is left alone', async () => {
+    installFetch()
+    const [a, b] = [ask('ask-a', 1), ask('ask-b', 11, 42)]
+    // Fine pointer: focus goes to the remaining card's first control.
+    const fine = makeStore({ pendingAsks: [a, b] })
+    await renderAskDock(fine, 1)
+    await act(async () => tabs()[0]!.focus())
+    assert.ok(document.activeElement === tabs()[0] && tabs()[0]!.getAttribute('aria-selected') === 'true')
+    await act(async () => fine.updateLive((p) => ({ ...p, pendingAsks: [a] }))); await settle(10)
+    assert.deepEqual([tabs().length, activeCard().querySelector('.ask-dock-title')?.textContent, document.activeElement], [0, '审批 ask-a', activeCard().querySelector('input.input')])
+    assert.equal(posts().length, 0)
+
+    // Coarse pointer: the fold button takes focus so no soft keyboard opens.
+    const coarse = mockMatchMedia((query) => query.includes('coarse'))
+    try {
+      const touch = makeStore({ pendingAsks: [a, b] })
+      await renderAskDock(touch, 1)
+      await act(async () => tabs()[1]!.focus())
+      await act(async () => touch.updateLive((p) => ({ ...p, pendingAsks: [b] }))); await settle(10)
+      assert.ok(tabs().length === 0 && document.activeElement === activeCard().querySelector('.ask-dock-collapse-btn') && activeCard().querySelector('.ask-dock-title')?.textContent === '审批 ask-b')
+    } finally {
+      coarse.restore()
+    }
+
+    // Focus that lives outside the strip is never stolen.
+    const outside = makeStore({ pendingAsks: [a, b] })
+    await renderAskDock(outside, 1)
+    const external = Object.assign(document.createElement('button'), { type: 'button', className: 'external-probe' }, {})
+    document.body.appendChild(external)
+    try {
+      await act(async () => external.focus())
+      await act(async () => outside.updateLive((p) => ({ ...p, pendingAsks: [b] }))); await settle(10)
+      assert.deepEqual([tabs().length, document.activeElement], [0, external])
+    } finally {
+      external.remove()
+    }
   })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { AskSpec } from '@helmx/protocol/browser'
 import { resolveLocalizedText, Stack, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -27,11 +27,22 @@ function AskDockActive({
   // A changed request set (new arrival, answer or cancel) always re-opens the folded card: fresh input needs attention.
   const [collapsed, setCollapsed] = useState(false)
   useEffect(() => { setCollapsed(false) }, [pendingKey])
+  // When the last sibling request settles while focus sits on the tab strip, the strip unmounts and the browser drops focus to
+  // <body>; hand focus to the remaining card instead (external focus is left alone).
+  const stripFocusedRef = useRef(false)
+  const wasMultipleRef = useRef(false)
+  const [focusRequest, setFocusRequest] = useState(0)
+  const multiple = pending.length > 1
+  useEffect(() => {
+    const handOff = wasMultipleRef.current && !multiple && stripFocusedRef.current
+    wasMultipleRef.current = multiple
+    stripFocusedRef.current = multiple && stripFocusedRef.current
+    if (handOff) setFocusRequest((n) => n + 1)
+  }, [multiple])
 
   if (pending.length === 0) return null
   const activeAskId = resolveActiveAskId(activeId, pending)
   if (activeAskId === null) return null
-  const multiple = pending.length > 1
   // Focus hand-off only when the request the user was on has settled (or on first arrival); switching tabs keeps focus on the strip.
   const userSelected = activeId !== null && pending.some((a) => a.id === activeId)
   const sourceOf = (ask: AskSpec) =>
@@ -43,7 +54,11 @@ function AskDockActive({
   return (
     <Stack gap="sm" className="ask-dock-stack" data-ask-count={pending.length} data-collapsed={collapsed ? 'true' : undefined}>
       {multiple ? (
-        <Tabs value={activeAskId} onValueChange={setActiveId} variant="pills" size="sm" className="ask-dock-tabs-root">
+        <Tabs
+          value={activeAskId} onValueChange={setActiveId} variant="pills" size="sm" className="ask-dock-tabs-root"
+          onFocus={() => { stripFocusedRef.current = true }}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) stripFocusedRef.current = false }}
+        >
           <TabsList scrollable className="ask-dock-tabs" aria-label={t('composer.ask.tabsLabel')}>
             {pending.map((ask, index) => {
               const source = sourceOf(ask)
@@ -80,6 +95,7 @@ function AskDockActive({
             source={sourceOf(ask)}
             collapse={{ collapsed, onCollapsedChange: setCollapsed }}
             autoFocus={!userSelected}
+            focusRequest={ask.id === activeAskId ? focusRequest : 0}
           />
         </div>
       ))}
