@@ -30,7 +30,7 @@ function renderTimeline(
     }),
   ))
 }
-const waitingCount = (html: string) => (html.match(/aria-label="Generating"/g) ?? []).length
+const waitingCount = (html: string) => (html.match(/class="msg-origin-tag msg-live-(?:waiting|indicator)"/g) ?? []).length
 
 const transitionQueued: NonNullable<ConversationLive['queuedInputs']>[number] = {
   id: 'queued-1', submissionId: '10', text: '补充说明', mode: 'followUp', origin: 'human', createdAt: 1,

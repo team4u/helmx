@@ -6,14 +6,14 @@ import {
 } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { formatDurationMs, formatFullTimestamp, formatMessageTime, formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
+import { formatDurationMs, formatFullTimestamp, formatMessageTime, resolveConversationTiming } from '../lib/format.js'
 import { useConversationTreeWorkspaces, useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { ignoreNonMessageMenuSurfaceTarget } from './timeline-message-meta.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
 import { useTouchContextMenu } from './use-touch-context-menu.js'
 import { MarkdownView } from './MarkdownView.js'
-import { StepGroup, SubtaskBatchGroup, TraceRow } from './TimelineRows.js'
+import { StepGroup, SubtaskBatchGroup, TraceRow, TurnLiveIndicator } from './TimelineRows.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
 import { AppliedDiffView } from './ToolExpandedBody.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
@@ -290,8 +290,12 @@ function AssistantTurnContent({
   const modelFull = turn.model ? assistantModelFullLabel(turn.model, t) : ''
   const modelShort = turn.model ? assistantModelShortLabel(turn.model) : ''
   const showModelTag = !isGenerating && modelShort !== '' && modelTagVisible
-  const showBlockedStopwatch = liveTiming?.isBlocked === true && liveTiming.waitingMs !== undefined
-  const showWorkingStopwatch = !showBlockedStopwatch && turn.live && liveTiming?.currentRunMs !== undefined
+  const liveProgress = useMemo(() => {
+    if (liveTrackActive && isBlocked) return { awaitingApproval: true, elapsedMs: liveTiming?.waitingMs }
+    if (turn.live) return { awaitingApproval: false, elapsedMs: liveTiming?.currentRunMs }
+    return undefined
+  }, [liveTrackActive, isBlocked, turn.live, liveTiming?.waitingMs, liveTiming?.currentRunMs])
+  const liveGroup = liveProgress ? renderBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active) : undefined
   // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
   const historyMenuActive = showHoverBar && !isLatestTurn
 
@@ -343,7 +347,7 @@ function AssistantTurnContent({
           block.kind === 'text' ? (
             <MarkdownView key={block.key} text={block.text} conversationId={conversation.id} streaming={turn.live && block.segmentIndex === lastTextSegIndex} interrupted={turn.interrupted === true && block.segmentIndex === lastTextSegIndex} />
           ) : block.kind === 'step-group' ? (
-            <StepGroup key={block.key} steps={block.segment.steps} active={block.segment.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} />
+            <StepGroup key={block.key} steps={block.segment.steps} active={block.segment.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} liveProgress={block === liveGroup ? liveProgress : undefined} />
           ) : block.kind === 'tool-batch' ? (
             <SubtaskBatchGroup key={block.key} batchKind={block.batchKind} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
           ) : (
@@ -351,27 +355,7 @@ function AssistantTurnContent({
           ),
         )}
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
-        {showBlockedStopwatch ? (
-          <span className="msg-origin-tag msg-live-indicator msg-live-indicator-warn" data-msg-menu-surface="true" aria-label={t('conv.turn.awaitingApproval')} role="status">
-            <HelmxIcon name="clock" size={11} />
-            <span className="msg-live-meta">
-              <span className="msg-live-label">{t('conv.turn.awaitingApproval')}</span>
-              <span className="msg-live-sep" aria-hidden="true">{' · '}</span>
-              <span className="msg-live-elapsed mono tabular-nums">{formatStopwatchMs(liveTiming.waitingMs)}</span>
-            </span>
-          </span>
-        ) : turn.live ? (
-          <span className="msg-origin-tag msg-live-indicator" data-msg-menu-surface="true" aria-label={t('conv.timeline.generating')} role="status">
-            <span className="msg-live-dots" aria-hidden="true"><span /><span /><span /></span>
-            {showWorkingStopwatch ? (
-              <span className="msg-live-meta">
-                <span className="msg-live-label">{t('conv.turn.generatingShort')}</span>
-                <span className="msg-live-sep" aria-hidden="true">{' · '}</span>
-                <span className="msg-live-elapsed mono tabular-nums">{formatStopwatchMs(liveTiming.currentRunMs)}</span>
-              </span>
-            ) : null}
-          </span>
-        ) : null}
+        {liveProgress && !liveGroup ? <TurnLiveIndicator progress={liveProgress} /> : null}
         {hasTimeInfo || showHoverBar || showModelTag || showRetryFooter ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">
             {showModelTag || hasTimeInfo || showRetryFooter ? (

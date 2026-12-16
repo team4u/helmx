@@ -1,12 +1,13 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ToolViewSpec } from '@helmx/protocol/browser'
-import { Badge, StatusLight, TimelineRow, type BadgeTone } from '@helmx/ui'
+import { Badge, HelmxIcon, StatusLight, TimelineRow, type BadgeTone } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
+import { extractMarkdownTailText } from './markdown-model.js'
 import { ToolExpandedBody, ToolIoBody, ToolRawBody } from './ToolExpandedBody.js'
 import {
   buildToolViewProps,
@@ -296,81 +297,103 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
   )
 })
 
+export interface TurnLiveProgress {
+  awaitingApproval: boolean
+  elapsedMs?: number
+}
+
+export function TurnLiveIndicator({ progress, activity }: { progress: TurnLiveProgress; activity?: string }) {
+  const { t } = useWebLocale()
+  const { awaitingApproval, elapsedMs } = progress
+  const label = awaitingApproval ? t('conv.turn.awaitingApproval') : activity ?? t('conv.turn.generatingShort')
+  return (
+    <span className={`msg-origin-tag msg-live-indicator${awaitingApproval ? ' msg-live-indicator-warn' : ''}`} data-msg-menu-surface="true">
+      {awaitingApproval ? <HelmxIcon name="clock" size={11} aria-hidden="true" /> : <span className="msg-live-dots" aria-hidden="true"><span /><span /><span /></span>}
+      <span className="msg-live-meta">
+        <span className="msg-live-label truncate" role="status" title={label}>{label}</span>
+        {elapsedMs !== undefined ? (
+          <>
+            <span className="msg-live-sep" aria-hidden="true">{' · '}</span>
+            <span className="msg-live-elapsed mono tabular-nums">{formatStopwatchMs(elapsedMs)}</span>
+          </>
+        ) : null}
+      </span>
+    </span>
+  )
+}
+
 export const StepGroup = memo(function StepGroup({
   steps,
   active,
   conversationId,
   shortcutToggle,
   showShortcutHint = false,
+  liveProgress,
 }: {
   steps: FoldableStep[]
   active: boolean
   conversationId: number
   shortcutToggle?: ProcessShortcutCommand
   showShortcutHint?: boolean
-}) {
-  const first = steps[0]
-  if (steps.length === 1 && first?.kind === 'thinking' && first.thinking.responseDurationMs === undefined) {
-    return <ThinkingRow text={first.thinking.text} active={first.thinking.active === true} conversationId={conversationId} shortcutToggle={shortcutToggle} isRootProcessToggle showShortcutHint={showShortcutHint} />
-  }
-  return <MultiStepGroup steps={steps} active={active} conversationId={conversationId} shortcutToggle={shortcutToggle} showShortcutHint={showShortcutHint} />
-})
-
-function MultiStepGroup({ steps, active, conversationId, shortcutToggle, showShortcutHint = false }: {
-  steps: FoldableStep[]
-  active: boolean
-  conversationId: number
-  shortcutToggle?: ProcessShortcutCommand
-  showShortcutHint?: boolean
+  liveProgress?: TurnLiveProgress
 }) {
   const { t } = useWebLocale()
-  const desc = useMemo(() => describeStepGroup(steps, active, t), [steps, active, t])
-  const nodes = useMemo(() => buildStepGroupNodes(steps), [steps])
-  const flatten = shouldFlattenSingleToolRun(nodes)
-  const summary = desc.stepSummary
   const bodyId = useId()
-  const { open, toggle, openedByCurrentShortcut } = useDisclosureOverride({ defaultOpen: active, shortcutToggle })
-  // 子组（连续调用）的人工展开/收起按组 key 存在本层：外层默认收起会卸载子组，再次打开或同组再次活动重新挂载时沿用用户选择。
+  const { open, toggle, openedByCurrentShortcut } = useDisclosureOverride({ defaultOpen: false, shortcutToggle })
+  const first = steps[0]
+  const singleThinking = steps.length === 1 && first?.kind === 'thinking' && first.thinking.responseDurationMs === undefined ? first.thinking : undefined
+  const desc = useMemo(() => describeStepGroup(steps, active, t), [steps, active, t])
+  const title = singleThinking ? t('conv.thinking.label') : desc.title
+  const disclosureLabel = singleThinking ? t(open ? 'conv.thinking.collapseThinking' : 'conv.thinking.expandThinking') : title
+  const summary = desc.stepSummary
+  const durationMs = (summary.modelDurationMs ?? 0) + (summary.toolWallDurationMs ?? summary.toolDurationMs ?? 0)
+  const thoughtSource = active && !open ? steps.findLast((step) => step.kind === 'thinking' && step.thinking.text.trim()) : undefined
+  const thoughtText = thoughtSource?.kind === 'thinking' ? thoughtSource.thinking.text : ''
+  const preview = useMemo(() => thoughtText ? extractMarkdownTailText(thoughtText) : '', [thoughtText])
+
+  // Keep child disclosure choices when the group closes and unmounts its details.
   const [runOverrides, setRunOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const nodes = useMemo(() => open && !singleThinking ? buildStepGroupNodes(steps) : [], [open, singleThinking, steps])
+  const visibleNodes = shouldFlattenSingleToolRun(nodes)
+    ? nodes.flatMap((node): StepGroupNode[] => node.kind === 'tool-run' ? node.tools.map((tool) => ({ kind: 'tool', key: tool.key, tool })) : [node])
+    : nodes
   const runOpen = (node: ToolRunNode) => runOverrides.get(node.key) ?? node.summary.runningCount > 0
   const toggleRun = (node: ToolRunNode) => setRunOverrides((prev) => new Map(prev).set(node.key, !(prev.get(node.key) ?? node.summary.runningCount > 0)))
-  const durationMs = (summary.modelDurationMs ?? 0) + (summary.toolWallDurationMs ?? summary.toolDurationMs ?? 0)
 
   return (
     <div className="trace-group">
       <TimelineRow
-        title={desc.title}
+        title={title}
         icon={active ? 'loader' : undefined}
         spinning={active}
-        summary={!open || active ? desc.summaryText : undefined}
-        disclosure={{ open, controls: bodyId, label: desc.title, onToggle: toggle }}
+        disclosure={{ open, controls: bodyId, label: disclosureLabel, onToggle: toggle }}
         data-process-toggle="root"
         tooltip={buildStepTimingTooltip(summary, showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined, t)}
         status={!open && !active ? renderDiffStatsBadge(desc.toolSummary.diffAddedLines, desc.toolSummary.diffRemovedLines, t('conv.stats.appliedDiff')) : undefined}
         trailing={!active && durationMs > 0 ? formatDurationMs(durationMs) : undefined}
       />
       <div id={bodyId} hidden={!open}>
-        {open ? (
+        {open ? singleThinking ? (
+          <ThinkingBody text={singleThinking.text} active={singleThinking.active === true} conversationId={conversationId} label={title} />
+        ) : (
           <div className="trace-group-steps">
-            {flatten
-              ? steps.map((step, idx) =>
-                  step.kind === 'tool'
-                    ? <TraceRow key={step.tool.key} tool={step.tool} conversationId={conversationId} defaultOpen={false} />
-                    : <ThinkingRow key={`think:${idx}`} text={step.thinking.text} active={step.thinking.active} conversationId={conversationId} defaultOpen={openedByCurrentShortcut} shortcutToggle={shortcutToggle} />,
-                )
-              : nodes.map((node, idx) =>
-                  node.kind === 'thinking'
-                    ? <ThinkingRow key={`think:${idx}`} text={node.thinking.text} active={node.thinking.active} conversationId={conversationId} defaultOpen={openedByCurrentShortcut} shortcutToggle={shortcutToggle} />
-                    : node.kind === 'tool-run'
-                      ? <RepeatedToolRunRow key={node.key} node={node} conversationId={conversationId} open={runOpen(node)} onToggle={() => toggleRun(node)} />
-                      : <TraceRow key={node.key} tool={node.tool} conversationId={conversationId} defaultOpen={false} />,
-                )}
+            {visibleNodes.map((node) => node.kind === 'thinking'
+              ? <ThinkingRow key={node.key} text={node.thinking.text} active={node.thinking.active} conversationId={conversationId} defaultOpen={openedByCurrentShortcut} shortcutToggle={shortcutToggle} />
+              : node.kind === 'tool-run'
+                ? <RepeatedToolRunRow key={node.key} node={node} conversationId={conversationId} open={runOpen(node)} onToggle={() => toggleRun(node)} />
+                : <TraceRow key={node.key} tool={node.tool} conversationId={conversationId} defaultOpen={false} />)}
           </div>
         ) : null}
       </div>
+      {liveProgress || preview ? (
+        <div className="trace-live-preview">
+          {liveProgress ? <TurnLiveIndicator progress={liveProgress} activity={open ? undefined : desc.activityLabel} /> : null}
+          {preview ? <div className="trace-live-thought"><p dir="auto">{preview}</p></div> : null}
+        </div>
+      ) : null}
     </div>
   )
-}
+})
 
 export function ThinkingRow({
   text,
@@ -378,28 +401,16 @@ export function ThinkingRow({
   active = false,
   defaultOpen = false,
   shortcutToggle,
-  isRootProcessToggle = false,
-  showShortcutHint = false,
 }: {
   text: string
   conversationId?: number
   active?: boolean
   defaultOpen?: boolean
   shortcutToggle?: ProcessShortcutCommand
-  isRootProcessToggle?: boolean
-  showShortcutHint?: boolean
 }) {
   const bodyId = useId()
-  const bodyRef = useRef<HTMLDivElement | null>(null)
-  const stickToBottomRef = useRef(true)
   const { t } = useWebLocale()
   const { open, toggle } = useDisclosureOverride({ defaultOpen: active || defaultOpen, shortcutToggle })
-
-  useEffect(() => { if (open && active) stickToBottomRef.current = true }, [open, active])
-  useEffect(() => {
-    if (open && active && stickToBottomRef.current && bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight
-  }, [text, open, active])
-
   const label = active ? t('conv.thinking.activeLabel') : t('conv.thinking.label')
   const toggleLabel = t(open ? 'conv.thinking.collapseThinking' : 'conv.thinking.expandThinking')
 
@@ -410,26 +421,37 @@ export function ThinkingRow({
         icon={active ? 'loader' : undefined}
         spinning={active}
         disclosure={{ open, controls: bodyId, label: toggleLabel, onToggle: toggle }}
-        tooltip={isRootProcessToggle && showShortcutHint ? `${toggleLabel} (Ctrl+O)` : undefined}
-        data-process-toggle={isRootProcessToggle ? 'root' : undefined}
       />
       <div id={bodyId} hidden={!open}>
-        {open ? (
-          <div
-            ref={bodyRef}
-            tabIndex={0}
-            role="region"
-            aria-label={label}
-            className="trace-expanded-body selectable thinking-expanded-body"
-            onScroll={() => {
-              const el = bodyRef.current
-              if (el) stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
-            }}
-          >
-            <MarkdownView text={text} conversationId={conversationId} streaming={active} />
-          </div>
-        ) : null}
+        {open ? <ThinkingBody text={text} active={active} conversationId={conversationId} label={label} /> : null}
       </div>
+    </div>
+  )
+}
+
+function ThinkingBody({ text, active, conversationId, label }: { text: string; active: boolean; conversationId?: number; label: string }) {
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const stickToBottomRef = useRef(true)
+
+  useEffect(() => { if (active) stickToBottomRef.current = true }, [active])
+  useEffect(() => {
+    const el = bodyRef.current
+    if (active && stickToBottomRef.current && el) el.scrollTop = el.scrollHeight
+  }, [text, active])
+
+  return (
+    <div
+      ref={bodyRef}
+      tabIndex={0}
+      role="region"
+      aria-label={label}
+      className="trace-expanded-body selectable thinking-expanded-body"
+      onScroll={() => {
+        const el = bodyRef.current
+        if (el) stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+      }}
+    >
+      <MarkdownView text={text} conversationId={conversationId} streaming={active} />
     </div>
   )
 }
