@@ -7,7 +7,7 @@
  * distiller neither fabricates verification nor presents a superseded claim as the current state.
  */
 import { HelmxError, isPlainObject, type ConversationEntry } from '@helmx/protocol'
-import { formatEvidenceUnitHeader, selectConversationEvidence, type ConversationEvidenceSelection } from '../conversation-evidence.js'
+import { formatEvidenceUnitHeader, selectConversationEvidence, type ConversationEvidenceSelection, type ConversationEvidenceUnit } from '../conversation-evidence.js'
 import { normalizeVaultIdParam } from './sources.js'
 
 export interface ParsedCaptureArgs { vault?: string; hint?: string }
@@ -127,6 +127,9 @@ export function buildCapturedNoteMarkdown(input: BuildCapturedNoteMarkdownInput)
   return body ? `${body}\n\n${sourceLine}\n` : `${sourceLine}\n`
 }
 
+/** Only a tool unit that actually returned a result is citable verification evidence (never pending or abandoned calls). */
+const citableTool = (u: ConversationEvidenceUnit): boolean => u.role === 'tool' && u.pending !== true && u.abandoned !== true && u.entryId !== undefined
+
 /** Chronological rendering (shared canonical headers) with explicit omission markers; every unit keeps its locatable `entry` anchor. */
 export function renderEvidenceTranscript(selection: ConversationEvidenceSelection): string {
   const gapBefore = new Map<number, string>()
@@ -144,12 +147,13 @@ export function renderEvidenceTranscript(selection: ConversationEvidenceSelectio
 
 export function describeCaptureMaterial(selection: ConversationEvidenceSelection, options: { olderEntriesNotLoaded?: boolean } = {}): string[] {
   const notes: string[] = []
-  const tools = selection.units.filter((u) => u.role === 'tool')
-  const withResult = tools.filter((u) => u.pending !== true)
-  const ids = [...new Set(withResult.map((u) => u.entryId).filter((id): id is number => id !== undefined))]
+  const withResult = selection.units.filter(citableTool)
+  const ids = [...new Set(withResult.map((u) => u.entryId))]
   notes.push(withResult.length === 0
     ? 'Tool evidence available: none — no verification claim can be supported by tool output; write any such claim as unverified (未验证).'
     : `Tool evidence available: ${withResult.length} tool result(s) (${withResult.filter((u) => u.isError === true).length} errored). Only these entry ids may be cited as verification evidence: ${ids.join(', ')}.`)
+  const abandoned = selection.units.filter((u) => u.abandoned === true).length
+  if (abandoned > 0) notes.push(`${abandoned} tool call(s) never returned before their turn ended; they are abandoned, not evidence.`)
   if (selection.compactions > 0) notes.push(`Context was compacted ${selection.compactions} time(s); earlier turns were summarized once — rely on the raw turns shown, never on summaries.`)
   const failed = selection.units.filter((u) => u.failed === true).length
   if (failed > 0) notes.push(`${failed} assistant turn(s) failed or were aborted; their partial output is excluded and they are not conclusions.`)
@@ -187,7 +191,7 @@ export function prepareConversationTranscriptForCapture(
     transcript: renderEvidenceTranscript(selection),
     turnCount: selection.units[selection.units.length - 1]!.turn,
     ...(lastEntryId !== undefined ? { lastEntryId } : {}),
-    evidenceEntryIds: [...new Set(selection.units.filter((u) => u.role === 'tool' && u.pending !== true && u.entryId !== undefined).map((u) => u.entryId!))],
+    evidenceEntryIds: [...new Set(selection.units.filter(citableTool).map((u) => u.entryId!))],
     materialNotes: describeCaptureMaterial(selection, { olderEntriesNotLoaded: options.olderEntriesNotLoaded }),
   }
 }

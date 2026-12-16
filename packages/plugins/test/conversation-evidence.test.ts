@@ -253,6 +253,59 @@ function renderDense(sel: ConversationEvidenceSelection): string {
   return sel.units.map((u) => `${formatEvidenceUnitHeader(u)}\n${u.text}`).join('\n\n') + sel.gaps.map((g) => `[... ${g.count} message(s) omitted ...]`).join('')
 }
 
+test('latest user constraint wins over tool floods; tiny budgets keep the latest input; abandoned calls are not pending', () => {
+  // 100 turns of ~500-char context, then the latest user input carries an explicit revocation and the same turn
+  // floods 80 bash results (~600 chars each) with no final reply: the revocation must survive at the default budget.
+  const flood: ConversationEntry[] = []
+  let id = 1
+  for (let i = 1; i <= 100; i += 1) {
+    flood.push({ id: String(id++), kind: 'helmx.input', data: { text: `context question ${i} ${'q'.repeat(230)}` } })
+    flood.push({ id: String(id++), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `context answer ${i} ${'a'.repeat(230)}` }] }] })
+  }
+  flood.push({ id: String(id++), kind: 'helmx.input', data: { text: `LATEST_CORRECTION: withdraw the earlier migration. Keep the original database. ${'constraint '.repeat(28)}` } })
+  for (let i = 1; i <= 80; i += 1) {
+    flood.push({ id: String(id++), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `f${i}`, name: 'bash', arguments: { command: `diag ${i}` } }] }] })
+    flood.push({ id: String(id++), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `f${i}`, toolName: 'bash', isError: false, content: `diagnostic output ${i} ${'d'.repeat(580)}` }] })
+  }
+  const flooded = prepareConversationTranscriptForCapture(flood)
+  assert.ok(flooded.transcript.length <= 48_000 && flooded.transcript.includes('LATEST_CORRECTION: withdraw the earlier migration'), 'the latest user constraint survives a tool flood')
+  assert.ok(flooded.transcript.includes('→ diagnostic output 80') && !flooded.transcript.includes('→ diagnostic output 70'), 'only the most recent tool results of the latest turn fit the per-turn allowance')
+  const floodedSel = selectConversationEvidence({ entries: flood, redact: (t) => t, includeToolEvidence: true })
+  const latestTools = floodedSel.units.filter((u) => u.role === 'tool' && u.entryId! > 201)
+  assert.ok(latestTools.length >= 1 && latestTools.length <= 10 && floodedSel.gaps.length <= 6, `${latestTools.length} tools, ${floodedSel.gaps.length} gaps`)
+  assert.equal(floodedSel.pending?.kind, 'unanswered_input')
+  assert.ok(flooded.transcript.includes('context question 1'), 'head context still survives')
+
+  // Tiny budgets: the fallback keeps the latest input (clipped, flagged), counts the leading omission marker, and
+  // never prefers a short old input over the long latest one.
+  const twoLong: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: `OLD_INPUT_HEAD ${'o'.repeat(1_000)}` } },
+    { id: '2', kind: 'helmx.input', data: { text: `NEW_INPUT_HEAD ${'n'.repeat(1_000)}` } },
+  ]
+  for (const entries of [twoLong, [twoLong[0]!, { id: '2', kind: 'helmx.input', data: { text: 'short old' } }, twoLong[1]!]]) {
+    const tiny = prepareConversationTranscriptForCapture(entries, { maxChars: 200 })
+    assert.ok(tiny.transcript.length <= 200, `rendered ${tiny.transcript.length} > 200`)
+    assert.ok(tiny.transcript.includes('NEW_INPUT_HEAD') && !tiny.transcript.includes('OLD_INPUT_HEAD') && !tiny.transcript.includes('short old'), 'the latest input wins')
+    const tinySel = selectConversationEvidence({ entries, redact: (t) => t, maxChars: 200 })
+    assert.ok(tinySel.units.length === 1 && tinySel.units[0]!.truncated === true && tinySel.chars <= 200)
+  }
+
+  // Abandoned calls: the run closed with a final reply, so the open call is neither pending nor citable; a late
+  // result renders as its own unit instead of merging into the abandoned call.
+  const abandoned: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: 'go' } },
+    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'k', name: 'bash', arguments: { command: 'never-returns' } }] }] },
+    { id: '3', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'done without it.' }] }] },
+  ]
+  const ab = selectConversationEvidence({ entries: abandoned, redact: (t) => t, includeToolEvidence: true })
+  assert.equal(ab.pending, undefined)
+  assert.deepEqual(ab.units.map((u) => [u.role, u.pending === true, u.abandoned === true]), [['user', false, false], ['tool', false, true], ['assistant', false, false]])
+  const abRendered = prepareConversationTranscriptForCapture(abandoned)
+  assert.ok(abRendered.transcript.includes('[Turn 1 - Tool bash (abandoned) | entry 2]') && !abRendered.transcript.includes('no result yet') && abRendered.evidenceEntryIds.length === 0)
+  const late = selectConversationEvidence({ entries: [...abandoned, { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'k', toolName: 'bash', isError: false, content: 'late' }] }], redact: (t) => t, includeToolEvidence: true })
+  assert.deepEqual(late.units.filter((u) => u.role === 'tool').map((u) => [u.abandoned === true, u.text]), [[true, 'bash {"command":"never-returns"}'], [false, 'bash → late']])
+})
+
 test('maxTurns window, byte budgets and empty input', () => {
   const sample = longTrimSample(10)
   const windowed = selectConversationEvidence({ entries: sample.entries, redact, maxTurns: 3 })
