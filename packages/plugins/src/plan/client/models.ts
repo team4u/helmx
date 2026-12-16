@@ -5,8 +5,9 @@
 import type { BadgeTone, StatusLightTone } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  PLAN_PLUGIN_ID, type PlanApprovedInfo, type PlanDraftSummary,
-  type PlanProposeOutcome, type PlanSessionView, type PlanToolPresentationMeta,
+  PLAN_HANDOFF_DRAFT_MAX_BYTES, PLAN_HANDOFF_TITLE_MAX_CHARS, PLAN_PLUGIN_ID,
+  type PlanApprovedInfo, type PlanDraftSummary, type PlanHandoffDraft, type PlanHandoffKind,
+  type PlanHandoffSource, type PlanProposeOutcome, type PlanSessionView, type PlanToolPresentationMeta,
 } from './types.ts'
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -105,6 +106,59 @@ export function parsePlanToolPresentationMeta(raw: unknown): PlanToolPresentatio
 
 export const extractHandoffConversationId = (raw: unknown): number | undefined =>
   isPlainObject(raw) && isPosInt(raw['conversationId']) ? raw['conversationId'] : undefined
+
+const HANDOFF_KINDS: ReadonlySet<string> = new Set(['plan', 'context', 'goal'])
+
+function parseHandoffSources(raw: unknown): PlanHandoffSource[] {
+  if (!Array.isArray(raw)) return []
+  const out: PlanHandoffSource[] = []
+  for (const item of raw) {
+    if (!isPlainObject(item) || !isPosInt(item['entryId'])) continue
+    const role = item['role']
+    if (role !== 'user' && role !== 'assistant' && role !== 'tool') continue
+    out.push({ entryId: item['entryId'], role })
+  }
+  return out
+}
+
+/** Tolerantly decode a `handoff_draft` response; `draft` is only required when the user must confirm (goal-driven). */
+export function parseHandoffDraft(raw: unknown): PlanHandoffDraft | undefined {
+  if (!isPlainObject(raw)) return undefined
+  const sourceConversationId = isPosInt(raw['sourceConversationId']) ? raw['sourceConversationId'] : undefined
+  const profileId = nonEmpty(raw['profileId'])
+  const nodeId = nonEmpty(raw['nodeId'])
+  const kind = typeof raw['kind'] === 'string' && HANDOFF_KINDS.has(raw['kind']) ? (raw['kind'] as PlanHandoffKind) : undefined
+  const goal = typeof raw['goal'] === 'string' ? raw['goal'] : undefined
+  const title = nonEmpty(raw['title'])
+  const draft = typeof raw['draft'] === 'string' ? raw['draft'] : ''
+  if (sourceConversationId === undefined || !profileId || !nodeId || kind === undefined || goal === undefined || !title || typeof raw['cwd'] !== 'string') {
+    return undefined
+  }
+  if ((kind === 'goal' || goal !== '') && draft.trim() === '') return undefined
+  const profileName = nonEmpty(raw['profileName'])
+  return {
+    sourceConversationId, profileId, ...(profileName ? { profileName } : {}), nodeId, cwd: raw['cwd'], kind, goal, title, draft,
+    sources: parseHandoffSources(raw['sources']),
+  }
+}
+
+export const utf8ByteLength = (text: string): number => new TextEncoder().encode(text).length
+
+export type PlanHandoffInputIssue = 'title' | 'draft'
+
+/** Validate the user-confirmed opening message against the server's `handoff` input bounds before submitting. */
+export function validateHandoffDraftInput(title: string, text: string): PlanHandoffInputIssue | undefined {
+  const trimmedTitle = title.trim()
+  if (trimmedTitle === '' || trimmedTitle.length > PLAN_HANDOFF_TITLE_MAX_CHARS) return 'title'
+  if (text.trim() === '' || utf8ByteLength(text) > PLAN_HANDOFF_DRAFT_MAX_BYTES) return 'draft'
+  return undefined
+}
+
+export const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/** Host action errors carry `code` (CoreRpcError); the server refuses a confirmed draft whose target moved (409). */
+export const isHandoffTargetChangedError = (err: unknown): boolean =>
+  (isPlainObject(err) && err['code'] === 'handoff_target_changed') || (err instanceof Error && err.message.startsWith('handoff_target_changed'))
 
 export const extractFallbackToolTitle = (input: unknown): string | undefined => (isPlainObject(input) ? nonEmpty(input['title']) : undefined)
 

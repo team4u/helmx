@@ -12,27 +12,35 @@ import { test, type TestContext } from 'vitest'
 import {
   COMPOSER_DOCK_SLOT, COMPOSER_MENU_SLOT, COMPOSER_TOOLBAR_SLOT,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
-  HelmxError, assertBoundedPresentationMeta, createExternalMcpActionToolResolver, parseNonEmptyLocalizedText,
+  HelmxError, assertBoundedPresentationMeta, createExternalMcpActionToolResolver, parseNonEmptyLocalizedText, validateActionCliExtensions,
   type ArtifactMetadata, type AskResult, type BeforeTurnHookPayload, type ConversationActionGuardCapability,
-  type ConversationEntry, type ConversationSummary, type ExternalAgentContextCapability,
+  type ConversationDetail, type ConversationEntry, type ConversationSummary, type ExternalAgentContextCapability,
   type LocalizedText, type PluginToolResultEnvelope, type PluginToolSpec, type Profile,
 } from '@helmx/protocol'
 import { pluginToolResult } from '@helmx/kernel/testing'
 import {
-  PLAN_ACTION_HANDOFF, PLAN_BADGES_DOC, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH, PLAN_HANDOFF_COMMAND_ID,
-  PLAN_HANDOFF_COMMAND_SLASH, PLAN_HANDOFF_MAX_BYTES, PLAN_INPUT_META_KEY, PLAN_MARKDOWN_MAX_BYTES,
+  PLAN_ACTION_HANDOFF, PLAN_ACTION_HANDOFF_DRAFT, PLAN_BADGES_DOC, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH, PLAN_HANDOFF_COMMAND_ID,
+  PLAN_HANDOFF_COMMAND_SLASH, PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA, PLAN_HANDOFF_GOAL_MAX_CHARS, PLAN_HANDOFF_MAX_BYTES,
+  PLAN_HANDOFF_MATERIAL_MAX_BYTES, PLAN_HANDOFF_MATERIAL_MAX_ENTRIES, PLAN_INPUT_META_KEY, PLAN_MARKDOWN_MAX_BYTES,
   PLAN_MODE_SECTION_ID, PLAN_MODE_TOOL_WHITELIST, PLAN_PANEL_ID, PLAN_PLUGIN_ID, PLAN_RECORD_DOC,
   PLAN_SESSION_DOC, PLAN_SUMMARY_MAX_CHARS, PLAN_TITLE_MAX_CHARS, PLAN_TOOL_META_SCHEMA,
   PLAN_TOOL_PROPOSE, PLAN_TOOL_SAVE, asPlanDeletedConversationId, createPlanPlugin,
   hasPlanModeInputMeta, isPlanConversationEligible, parseHandoffSlashArgs, parsePlanSlashInput,
-  serializeUpstreamContext, type PlanBadgesDoc, type PlanConversationRecord, type PlanHandoffResult,
+  serializeUpstreamContext, type PlanBadgesDoc, type PlanConversationRecord, type PlanHandoffDraft, type PlanHandoffResult,
   type PlanPluginOptions, type PlanSessionView,
 } from '../src/plan.js'
+import {
+  HANDOFF_GOAL_DISTILL_SYSTEM_PROMPT, assertHandoffTargetAnchor, extractHandoffCitations, formatHandoffEvidence,
+  loadHandoffMaterialEntries, resolveHandoffTitle, selectBoundedHandoffEvidence, stripSelfHandoffCall, validateConfirmedHandoffDraft, validateDistilledBriefing,
+} from '../src/plan/handoff.js'
 import { MAX_PLAN_BADGE_ENTRIES, createPlanStateManager, resolveNextPreviousDraft } from '../src/plan/state.js'
+import { selectConversationEvidence } from '../src/conversation-evidence.js'
 import {
   MemorySessionDocStore, assertRejectsCode, cleanupDir, deferred, makeConversationSummary,
   makeTempDir, openPluginHostHarness, waitFor,
 } from './helpers/plugin-test-env.js'
+
+type CompleteTextCall = { conversationId?: number; model?: string; systemPrompt: string; text: string; maxTokens?: number; signal?: AbortSignal }
 
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u
 const HAN_RE = /[\u4e00-\u9fff]/
@@ -52,8 +60,11 @@ async function openPlanHarness(t: TestContext, options: {
   conversationEntries?: Map<number, ConversationEntry[]>
   registerDisabledPluginId?: string
   registerFailedPluginId?: string
+  completeText?: (input: CompleteTextCall) => Promise<string>
+  getConversationDetail?: (id: number, opts?: { limit?: number; cursor?: string }) => Promise<ConversationDetail>
 } = {}) {
   const clientDir = options.skipClientRoot ? undefined : await makeTempDir('helmx-plan-client-')
+  const completeTextCalls: CompleteTextCall[] = []
   if (clientDir !== undefined) {
     writeFileSync(
       join(clientDir, 'index.tsx'),
@@ -74,6 +85,17 @@ async function openPlanHarness(t: TestContext, options: {
     conversationEntries: options.conversationEntries,
     redact: (text) => text.replaceAll('SECRET_TOKEN', '[REDACTED]'),
     registerCoreSendDelete: true,
+    backend: {
+      ...(options.completeText
+        ? {
+            completeText: (input: CompleteTextCall) => {
+              completeTextCalls.push(input)
+              return options.completeText!(input)
+            },
+          }
+        : {}),
+      ...(options.getConversationDetail ? { getConversationDetail: options.getConversationDetail } : {}),
+    },
     async beforeRegister(host) {
       if (options.registerDisabledPluginId) {
         await host.register({ id: options.registerDisabledPluginId, name: 'Disabled Owner', description: 'Test', version: '0.1.0', definePlugin() {} })
@@ -90,6 +112,9 @@ async function openPlanHarness(t: TestContext, options: {
   })
   return {
     ...h,
+    completeTextCalls,
+    draft: (input: Record<string, unknown>, ctx?: { conversationId?: number }) =>
+      h.host.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF_DRAFT, input, ctx) as Promise<PlanHandoffDraft>,
     readBadgesDoc: () => h.host.getPublicDoc(PLAN_PLUGIN_ID, PLAN_BADGES_DOC).value as PlanBadgesDoc,
     readSessionDoc: (cid: number) => h.host.getPublicSessionDoc(PLAN_PLUGIN_ID, PLAN_SESSION_DOC, cid).value as PlanSessionView,
     act: <T = PlanSessionView>(action: string, input: Record<string, unknown> = {}, ctx?: { conversationId?: number }) =>
@@ -126,8 +151,12 @@ test('contracts: eligibility, slash parsers, deleted event guard, PLAN_TOOL_META
 
   for (const [args, expected] of [
     ['', {}], ['   ', {}], ['@reviewer', { profileId: 'reviewer' }],
-    ['@reviewer  focus on auth\nline 2', { profileId: 'reviewer', note: 'focus on auth\nline 2' }],
-    ['@', {}], ['@ only note', { note: 'only note' }], ['just a note without profile', { note: 'just a note without profile' }],
+    ['@reviewer  focus on auth\nline 2', { profileId: 'reviewer', goal: 'focus on auth\nline 2' }],
+    ['@', {}], ['@ only goal', { goal: 'only goal' }], ['just a goal without profile', { goal: 'just a goal without profile' }],
+    // `@` inside the goal (emails, file refs) never names a profile; only a leading `@token` does.
+    ['check with @reviewer about a@b.com', { goal: 'check with @reviewer about a@b.com' }],
+    ['@reviewer @src/cache.ts is stale', { profileId: 'reviewer', goal: '@src/cache.ts is stale' }],
+    ['@@double', { profileId: '@double' }],
   ] as const) assert.deepEqual(parseHandoffSlashArgs(args), expected)
 
   assert.equal(asPlanDeletedConversationId({ type: 'conversation.deleted', conversationId: 42 }), 42)
@@ -182,9 +211,12 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
     id: PLAN_COMMAND_ID, slash: PLAN_COMMAND_SLASH, shortcut: 'Ctrl+.', actionId: 'toggle', icon: 'list-tree', scope: { topLevelOnly: true },
   })
   const handoffCmd = findUi('commandPalette', PLAN_HANDOFF_COMMAND_ID)
-  assert.deepEqual({ id: handoffCmd['id'], slash: handoffCmd['slash'], acceptsArgs: handoffCmd['acceptsArgs'], argField: handoffCmd['argField'], actionId: handoffCmd['actionId'], icon: handoffCmd['icon'], scope: handoffCmd['scope'], surfaces: handoffCmd['surfaces'] }, {
-    id: PLAN_HANDOFF_COMMAND_ID, slash: PLAN_HANDOFF_COMMAND_SLASH, acceptsArgs: true, argField: 'args', actionId: PLAN_ACTION_HANDOFF, icon: 'arrow-right', scope: { topLevelOnly: true }, surfaces: ['conversation'],
+  assert.deepEqual({ id: handoffCmd['id'], slash: handoffCmd['slash'], acceptsArgs: handoffCmd['acceptsArgs'], argField: handoffCmd['argField'], actionId: handoffCmd['actionId'], requiresClient: handoffCmd['requiresClient'], icon: handoffCmd['icon'], scope: handoffCmd['scope'], surfaces: handoffCmd['surfaces'] }, {
+    id: PLAN_HANDOFF_COMMAND_ID, slash: PLAN_HANDOFF_COMMAND_SLASH, acceptsArgs: true, argField: 'args',
+    // Client-gated: without the plugin client the host fails explicitly, and the bound action is side-effect free anyway.
+    actionId: PLAN_ACTION_HANDOFF_DRAFT, requiresClient: true, icon: 'arrow-right', scope: { topLevelOnly: true }, surfaces: ['conversation'],
   })
+  assert.match((handoffCmd['description'] as { en: string }).en, /\/handoff \[@<profileId>\] <goal>/)
 
   for (const [id, target, exp] of [
     ['plan-menu-item', COMPOSER_MENU_SLOT, 'PlanMenuItem'],
@@ -208,7 +240,7 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
   assert.ok(compiled.code.includes('PlanToolbarButton') && compiled.code.includes('PlanMenuItem'))
 
   const actions = h.host.listActions().filter((a) => a.pluginId === PLAN_PLUGIN_ID)
-  assert.deepEqual(actions.map((a) => a.id).sort(), ['get', 'handoff', 'set_mode', 'toggle', 'update_draft'])
+  assert.deepEqual(actions.map((a) => a.id).sort(), ['get', 'handoff', 'handoff_draft', 'set_mode', 'toggle', 'update_draft'])
   for (const a of actions) {
     assert.equal(a.visibility, 'public')
     assert.equal(a.exposeToPrompt, false)
@@ -216,6 +248,25 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
   }
   assert.equal(actions.find((a) => a.id === 'get')?.idempotent, true)
   assert.equal(actions.find((a) => a.id === 'handoff')?.idempotent, false)
+  const draftAction = actions.find((a) => a.id === PLAN_ACTION_HANDOFF_DRAFT)
+  const handoffAction = actions.find((a) => a.id === PLAN_ACTION_HANDOFF)
+  assert.equal(draftAction?.idempotent, true)
+  assert.deepEqual(Object.keys(draftAction!.inputSchema['properties'] ?? {}).sort(), ['args', 'conversationId', 'goal', 'profileId'])
+  assert.deepEqual(Object.keys(handoffAction!.inputSchema['properties'] ?? {}).sort(), [
+    'args', 'conversationId', 'draft', 'expectedCwd', 'expectedNodeId', 'goal', 'model', 'profileId', 'thinkingLevel', 'title',
+  ])
+  assert.equal((handoffAction!.inputSchema['properties'] as Record<string, { maxLength?: number }>)['draft']?.maxLength, PLAN_HANDOFF_MAX_BYTES)
+  assert.deepEqual(draftAction!.outputSchema, PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA)
+  assert.equal(HAN_RE.test(draftAction!.description + JSON.stringify(draftAction!.inputSchema) + JSON.stringify(draftAction!.outputSchema)), false)
+  // `--draft-file <path|->` reads a JSON string (no CLI-only schema field): the action schema stays the single source of truth.
+  assert.deepEqual(handoffAction?.cli, { command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile', timeoutMs: 0, jsonFileFields: ['draft'] })
+  assert.deepEqual(draftAction?.cli, { timeoutMs: 0 })
+  const validatedCli = validateActionCliExtensions(handoffAction!.cli, handoffAction!.inputSchema, {
+    subject: 'builtin:plan.handoff', fail: (message) => { throw new Error(message) }, requireSchemaObjectType: false,
+    requirePropertiesForPositional: false, rejectReservedPositionalFields: true,
+  })
+  assert.deepEqual([validatedCli.positionals, validatedCli.timeoutMs, validatedCli.jsonFileFields], [[], 0, [{ field: 'draft', flagName: 'draft-file' }]])
+  assert.equal(handoffAction?.idempotent, false)
 
   const tools = h.host.listTools().filter((tl) => tl.sourcePluginId === PLAN_PLUGIN_ID)
   assert.deepEqual(tools.map((tl) => tl.name).sort(), [PLAN_TOOL_PROPOSE, PLAN_TOOL_SAVE])
@@ -786,16 +837,24 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   const failedSummary = h.host.list().find((p) => p.id === 'ext:failed-owner')
   assert.deepEqual({ enabled: failedSummary?.enabled, status: failedSummary?.status }, { enabled: true, status: 'failed' })
 
-  // Standalone handoff error matrix
+  // Standalone handoff error matrix (all fail before any conversation or model call)
   for (const [input, code, status] of [
     [{ conversationId: 1, profileId: 'failed-role' }, 'profile_inactive', 400],
-    [{ conversationId: 2, args: 'just a note' }, 'validation_error', 400],
     [{ conversationId: 2, profileId: 'assistant', args: '@reviewer note' }, 'validation_error', 400],
+    [{ conversationId: 2, goal: 'audit', args: '@reviewer review' }, 'validation_error', 400],
+    [{ conversationId: 2, goal: 'x'.repeat(PLAN_HANDOFF_GOAL_MAX_CHARS + 1) }, 'validation_error', 400],
     [{ conversationId: 4, profileId: 'reviewer' }, 'plan_unsupported_conversation', 400],
     [{ conversationId: 2, profileId: 'remote-offline' }, 'node_offline', 409],
     [{ conversationId: 3, profileId: 'reviewer' }, 'validation_error', 400],
+    [{ conversationId: 3, profileId: 'reviewer', goal: 'review the empty thread' }, 'validation_error', 400],
+    // A confirmed draft is bound to the environment it was prepared for.
+    [{ conversationId: 2, profileId: 'reviewer', draft: 'confirmed text' }, 'validation_error', 400],
+    [{ conversationId: 2, profileId: 'reviewer', draft: 'confirmed text', expectedNodeId: 'local', expectedCwd: '/repo/elsewhere' }, 'handoff_target_changed', 409],
+    [{ conversationId: 2, profileId: 'reviewer', expectedCwd: '/repo/review' }, 'validation_error', 400],
+    [{ conversationId: 2, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo/elsewhere' }, 'handoff_target_changed', 409],
   ] as const) await assertRejectsCode(() => h.act<PlanHandoffResult>('handoff', input as Record<string, unknown>), code, status)
   assert.equal(h.createdConversations.length, 0)
+  assert.equal(h.completeTextCalls.length, 0)
 
   // Cross-profile approve_handoff: active profile filtering + failure guards
   await h.act('set_mode', { conversationId: 1, mode: 'planning' })
@@ -858,24 +917,376 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   assert.ok(typeof resSame.control?.handoff === 'string')
   assert.equal(h.createdConversations.length, 1)
 
-  // Standalone handoff: active draft, <upstream_context> via /handoff args, and rollback on send failure
+  // Standalone handoff: active draft handed off verbatim (goal-less), neutral <upstream_context>, and rollback on send failure
   await h.act('set_mode', { conversationId: 1, mode: 'planning' })
   await h.save('Refactor Auth', '## Goal\nMove token parsing to middleware.')
-  const resPlan = await h.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'reviewer', note: 'Double-check expiry', model: 'tier/strong', thinkingLevel: 'medium' })
+  const resPlan = await h.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'reviewer', model: 'tier/strong', thinkingLevel: 'medium' })
   assert.deepEqual({ profileId: resPlan.profileId, nodeId: resPlan.nodeId, cwd: resPlan.cwd, src: resPlan.sourceConversationId }, {
     profileId: 'reviewer', nodeId: 'local', cwd: '/repo/review', src: 1,
   })
-  assert.ok(h.sentInputs[1]!.text.includes('Move token parsing to middleware.') && h.sentInputs[1]!.text.includes('Double-check expiry') && h.sentInputs[1]!.text.includes('core:conversations.grep'))
+  assert.match(h.sentInputs.at(-1)!.text, /Plan Draft Handoff v\d+: Refactor Auth/)
+  assert.ok(h.sentInputs.at(-1)!.text.includes('Move token parsing to middleware.') && h.sentInputs.at(-1)!.text.includes('core:conversations.grep'))
+  assert.equal(h.completeTextCalls.length, 0)
+  // Goal-less direct handoff keeps the suggested title of the same build (plan title / source title), explicit title still wins
+  assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Refactor Auth')
+  assert.equal((await h.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'reviewer', title: 'Custom' })).conversationId > 0, true)
+  assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Custom')
 
-  const resTurns = await h.act<PlanHandoffResult>('handoff', { args: '@reviewer verify race condition' }, { conversationId: 2 })
+  const resTurns = await h.act<PlanHandoffResult>('handoff', { args: '@reviewer' }, { conversationId: 2 })
   assert.equal(resTurns.sourceConversationId, 2)
-  const sent2 = h.sentInputs[2]!
-  for (const s of ['<upstream_context', 'core:conversations.grep', 'core:conversations.get', 'core:conversations.entry', 'Investigate flaky test [REDACTED]', 'Suspect race in cache', 'verify race condition']) {
+  assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Handoff: Debugging Thread')
+  const sent2 = h.sentInputs[3]!
+  for (const s of ['<upstream_context', 'core:conversations.grep', 'core:conversations.get', 'core:conversations.entry', 'Investigate flaky test [REDACTED]', 'Suspect race in cache']) {
     assert.ok(sent2.text.includes(s), `missing ${s}`)
   }
   assert.ok(!sent2.text.includes('SECRET_TOKEN'))
 
+  // Default target profile: no `@profile` / `--profile-id` hands off to the source conversation's own profile.
+  const resSelf = await h.act<PlanHandoffResult>('handoff', { conversationId: 2 })
+  assert.equal(resSelf.profileId, 'assistant')
+  assert.equal(h.resolveSpawnTargetCalls.at(-1)?.profileId, 'assistant')
+
   h.hooks.send = async () => { throw new HelmxError('runtime_closed', 'simulated send failure', 503) }
   await assertRejectsCode(() => h.act<PlanHandoffResult>('handoff', { conversationId: 2, profileId: 'reviewer' }), 'runtime_closed', 503)
   assert.equal(h.deletedConversations.length, 1)
+})
+
+// 10. Goal-driven handoff: handoff_draft (distill only) and handoff with a confirmed draft
+const goalEntries = (): ConversationEntry[] => [
+  { id: '1', kind: 'helmx.input', data: { text: 'Investigate flaky cache test SECRET_TOKEN' } },
+  { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Decision: add a TTL keyed by request id.' }] }] },
+  { id: '3', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'pnpm test:unit' } }] }] },
+  { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: '99 tests passed' }], isError: false }] },
+  { id: '5', kind: 'helmx.input', data: { text: 'Actually drop the TTL, use an LRU instead.' } },
+  { id: '6', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Agreed, LRU replaces the TTL decision.' }] }] },
+]
+const goalProfiles = (): Profile[] => [
+  { id: 'assistant', name: 'Assistant', system: 'Main' },
+  { id: 'reviewer', name: 'Code Reviewer', cwd: '/repo/review', system: 'Review' },
+]
+const briefingFor = (citations: string): string => `## Goal\nVerify the cache fix.\n\n## Corrections\nTTL was dropped for an LRU ${citations}`
+
+async function openGoalHarness(t: TestContext, options: {
+  completeText?: (input: CompleteTextCall) => Promise<string>
+  entries?: ConversationEntry[]
+  profiles?: Profile[]
+  onlineNodes?: Set<string>
+  getConversationDetail?: (id: number, opts?: { limit?: number; cursor?: string }) => Promise<ConversationDetail>
+} = {}) {
+  return openPlanHarness(t, {
+    completeText: options.completeText ?? (async () => { throw new HelmxError('unsupported', 'unexpected completeText call', 501) }),
+    ...(options.getConversationDetail ? { getConversationDetail: options.getConversationDetail } : {}),
+    seedConversations: [
+      makeConversationSummary({ id: 1, profileId: 'assistant', title: 'Cache investigation', cwd: '/repo/main', stateChangeSeq: 3 }),
+      makeConversationSummary({ id: 3, profileId: 'assistant', title: 'Empty Thread', cwd: '/repo/main' }),
+    ],
+    seedProfiles: options.profiles ?? goalProfiles(),
+    onlineNodes: options.onlineNodes,
+    conversationEntries: new Map<number, ConversationEntry[]>([[1, options.entries ?? goalEntries()]]),
+  })
+}
+
+test('handoff_draft: goal-driven distillation is citable, bounded, redacted, and creates nothing', async (t) => {
+  const h = await openGoalHarness(t, { completeText: async () => briefingFor('[conversation:1#5] [conversation:1#6]') })
+  const before = { convs: h.createdConversations.length, sent: h.sentInputs.length, planDoc: JSON.stringify(h.readSessionDoc(1)) }
+  const res = await h.draft({ conversationId: 1, args: '@reviewer Verify the cache fix' })
+  assert.deepEqual(
+    { src: res.sourceConversationId, profileId: res.profileId, profileName: res.profileName, nodeId: res.nodeId, cwd: res.cwd, kind: res.kind, goal: res.goal, title: res.title, sources: res.sources },
+    {
+      src: 1, profileId: 'reviewer', profileName: 'Code Reviewer', nodeId: 'local', cwd: '/repo/review', kind: 'goal', goal: 'Verify the cache fix',
+      title: 'Handoff: Verify the cache fix',
+      sources: [{ entryId: 1, role: 'user' }, { entryId: 2, role: 'assistant' }, { entryId: 4, role: 'tool' }, { entryId: 5, role: 'user' }, { entryId: 6, role: 'assistant' }],
+    },
+  )
+  assert.ok(res.draft.startsWith('Handoff from conversation:1 (profile: assistant)'))
+  assert.ok(res.draft.includes('TTL was dropped for an LRU [conversation:1#5] [conversation:1#6]') && res.draft.includes('core:conversations.entry') && res.draft.includes('unverified summary'))
+  assert.equal(res.draft.includes('Investigate flaky cache test'), false)
+  assert.ok(Buffer.byteLength(res.draft, 'utf8') <= PLAN_HANDOFF_MAX_BYTES)
+  assert.deepEqual({ convs: h.createdConversations.length, sent: h.sentInputs.length, planDoc: JSON.stringify(h.readSessionDoc(1)) }, before)
+
+  // Exactly one stateless completion on the source conversation's model, with citable evidence and both the early decision and its reversal.
+  assert.equal(h.completeTextCalls.length, 1)
+  const call = h.completeTextCalls[0]!
+  assert.deepEqual({ conversationId: call.conversationId, model: call.model, systemPrompt: call.systemPrompt, maxTokens: call.maxTokens }, {
+    conversationId: 1, model: undefined, systemPrompt: HANDOFF_GOAL_DISTILL_SYSTEM_PROMPT, maxTokens: 3_000,
+  })
+  assert.ok(call.text.startsWith('Handoff Goal:\n\nVerify the cache fix'))
+  for (const needle of ['[conversation:1#1 user]', 'Investigate flaky cache test [REDACTED]', '[conversation:1#2 assistant]', 'Decision: add a TTL', '[conversation:1#4 tool; call conversation:1#3]', 'pnpm test:unit', '99 tests passed', '[conversation:1#5 user]', 'Actually drop the TTL', '[conversation:1#6 assistant]']) {
+    assert.ok(call.text.includes(needle), `evidence missing ${needle}`)
+  }
+  assert.equal(call.text.includes('SECRET_TOKEN'), false)
+  assert.equal(call.signal, undefined)
+
+  // Default profile (no `@profile`), explicit goal vs args conflict, and offline node fail before any model call
+  const selfRes = await h.draft({ conversationId: 1, goal: 'Verify the cache fix' })
+  assert.deepEqual({ profileId: selfRes.profileId, kind: selfRes.kind, cwd: selfRes.cwd }, { profileId: 'assistant', kind: 'goal', cwd: '/repo/main' })
+  await assertRejectsCode(() => h.draft({ conversationId: 1, goal: 'other', args: '@reviewer Verify' }), 'validation_error', 400)
+  const off = await openGoalHarness(t, { completeText: async () => 'unused', profiles: [{ id: 'assistant', name: 'Assistant', system: 'Main' }, { id: 'remote', name: 'Remote', nodeId: 'node-off', cwd: '/remote', system: 'R' }], onlineNodes: new Set(['local']) })
+  await assertRejectsCode(() => off.draft({ conversationId: 1, profileId: 'remote', goal: 'Verify' }), 'node_offline', 409)
+  assert.equal(off.completeTextCalls.length, 0)
+  assert.equal(h.completeTextCalls.length, 2)
+})
+
+test('handoff_draft: no goal keeps the deterministic paths (plan verbatim / neutral context); a goal filters an existing plan instead of appending it', async (t) => {
+  const h = await openGoalHarness(t, { completeText: async () => briefingFor('[conversation:1#6]') })
+  const planRes = await h.draft({ conversationId: 1, args: '@reviewer' })
+  assert.equal(planRes.kind, 'context')
+  assert.equal(planRes.sources.length, 0)
+  assert.ok(planRes.draft.includes('<upstream_context') && planRes.draft.includes('Suspect race in cache') === false)
+
+  // Goal + existing plan A that was later rejected: the model sees a bounded plan excerpt AND the later turns; the plan is never pasted whole.
+  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.save('Cache Plan A', `## Goal\nShip the TTL cache.\n\n## Proposed Changes\n${'step detail line\n'.repeat(900)}`)
+  const withPlan = await h.draft({ conversationId: 1, args: '@reviewer Continue the cache work under the new goal' })
+  assert.equal(withPlan.kind, 'goal')
+  assert.ok(withPlan.title.startsWith('Handoff: Continue the cache work'))
+  assert.equal(withPlan.draft.includes('## Proposed Changes\nstep detail line'), false)
+  const call = h.completeTextCalls[0]!
+  assert.ok(call.text.includes('[plan conversation:1] Plan v1 "Cache Plan A" — unapproved draft (read in full via run_action builtin:plan.get with conversationId 1)'))
+  assert.ok(call.text.includes('Ship the TTL cache.') && call.text.includes('Excerpt (') && call.text.includes('truncated):'))
+  assert.ok(call.text.includes('[conversation:1#5 user]\nActually drop the TTL, use an LRU instead.'))
+  assert.ok(withPlan.draft.includes('Plan v1 "Cache Plan A" (unapproved draft) exists on the source conversation'))
+  assert.ok(Buffer.byteLength(call.text, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES + 12_000)
+
+  // Approved plan (real approval flow): the excerpt points at the archived artifact instead of builtin:plan.get
+  const pApprove = h.propose('Approve plan A')
+  await waitFor(() => h.createdAsks.length === 1)
+  h.answerAsk(h.createdAsks[0]!.id!, { decision: 'approve' })
+  await pApprove
+  assert.equal(h.createdArtifacts[0]?.name, 'plan-v1.md')
+  const approvedRes = await h.draft({ conversationId: 1, args: '@reviewer Continue the cache work' })
+  assert.equal(approvedRes.kind, 'goal')
+  assert.ok(h.completeTextCalls[1]!.text.includes('approved, archived as plan-v1.md (read_artifact id art-1 on conversation:1)'))
+  const noGoal = await h.draft({ conversationId: 1, args: '@reviewer' })
+  assert.equal(noGoal.kind, 'plan')
+  assert.ok(noGoal.draft.startsWith('Approved Plan Handoff v1: Cache Plan A'))
+  assert.equal(h.completeTextCalls.length, 2)
+})
+
+test('handoff_draft: model failures are explicit and leave no residue; citations must be grounded in the evidence', async (t) => {
+  const h = await openGoalHarness(t, { completeText: async () => { throw new HelmxError('model_provider_failed', 'upstream down', 502) } })
+  await assertRejectsCode(() => h.draft({ conversationId: 1, args: '@reviewer Verify' }), 'model_provider_failed', 502)
+  assert.equal(h.createdConversations.length, 0)
+
+  for (const [reply, message] of [
+    ['', 'empty handoff briefing'],
+    ['## Goal\nAll good, trust me.', 'without any source citation'],
+    ['## Goal\nSee [conversation:1#5] and [conversation:1#999]', 'not part of the handoff evidence: conversation:1#999'],
+    ['## Goal\nSee [conversation:9#1]', 'not part of the handoff evidence: conversation:9#1'],
+    ['## Goal\n' + 'x'.repeat(20_000) + ' [conversation:1#1]', 'exceeds 16384 bytes'],
+  ] as const) {
+    let impl = reply
+    const h2 = await openGoalHarness(t, { completeText: async () => impl })
+    await assertRejectsCode(() => h2.draft({ conversationId: 1, args: '@reviewer Verify' }), 'handoff_distill_failed', 502, message)
+    assert.equal(h2.createdConversations.length, 0)
+    impl = ''
+  }
+  // Empty conversation cannot be distilled; an aborted request passes the signal through to completeText
+  const h3 = await openGoalHarness(t, { completeText: async () => briefingFor('[conversation:1#1]') })
+  await assertRejectsCode(() => h3.draft({ conversationId: 3, args: '@reviewer Verify' }), 'validation_error', 400)
+  const ac = new AbortController()
+  const pending = h3.draft({ conversationId: 1, args: '@reviewer Verify' }, { signal: ac.signal } as never)
+  ac.abort()
+  await pending.catch(() => {})
+  assert.equal(h3.completeTextCalls.at(-1)?.signal, ac.signal)
+})
+
+test('handoff: a confirmed draft is sent verbatim to the prepared environment; direct goal handoff distills before creating', async (t) => {
+  const h = await openGoalHarness(t, { completeText: async () => briefingFor('[conversation:1#5] [conversation:1#6]') })
+  const prepared = await h.draft({ conversationId: 1, args: '@reviewer Verify the cache fix' })
+  assert.equal(h.completeTextCalls.length, 1)
+
+  // Cross-node: an online remote profile resolves to its own node/cwd and the confirmed draft lands there verbatim
+  const remote = await openGoalHarness(t, {
+    completeText: async () => briefingFor('[conversation:1#6]'),
+    profiles: [{ id: 'assistant', name: 'Assistant', system: 'Main' }, { id: 'remote-on', name: 'Remote Coder', nodeId: 'node-on', cwd: '/remote/work', system: 'R' }],
+    onlineNodes: new Set(['local', 'node-on']),
+  })
+  const remoteDraft = await remote.draft({ conversationId: 1, args: '@remote-on Verify the cache fix' })
+  assert.deepEqual({ profileId: remoteDraft.profileId, nodeId: remoteDraft.nodeId, cwd: remoteDraft.cwd }, { profileId: 'remote-on', nodeId: 'node-on', cwd: '/remote/work' })
+  const remoteRes = await remote.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'remote-on', draft: remoteDraft.draft, title: remoteDraft.title, expectedNodeId: 'node-on', expectedCwd: '/remote/work' })
+  assert.deepEqual({ nodeId: remoteRes.nodeId, cwd: remoteRes.cwd, init: remote.createdConversations[0]!.init.nodeId, sent: remote.sentInputs[0]!.text === remoteDraft.draft }, {
+    nodeId: 'node-on', cwd: '/remote/work', init: 'node-on', sent: true,
+  })
+  assert.equal(remote.completeTextCalls.length, 1)
+
+  // Confirmed draft: verbatim (edited) text, prepared title, no second model call, model/thinkingLevel applied to the new conversation
+  const edited = `${prepared.draft}\n\n**Edited by user**: focus on the LRU first.\n\n    indented code stays indented`
+  const res = await h.act<PlanHandoffResult>('handoff', {
+    conversationId: 1, profileId: prepared.profileId, draft: edited, title: prepared.title, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd,
+    model: 'tier/strong', thinkingLevel: 'high',
+  })
+  assert.deepEqual({ profileId: res.profileId, nodeId: res.nodeId, cwd: res.cwd, src: res.sourceConversationId }, { profileId: 'reviewer', nodeId: 'local', cwd: '/repo/review', src: 1 })
+  assert.equal(h.sentInputs.at(-1)!.text, edited)
+  assert.equal(h.sentInputs.at(-1)!.origin, 'agent')
+  assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Handoff: Verify the cache fix')
+  assert.equal(h.createdConversations.at(-1)!.init.model, 'tier/strong')
+  assert.ok(h.updateCalls.some((u) => u.id === res.conversationId && u.patch.thinkingLevel === 'high'))
+  assert.equal(h.completeTextCalls.length, 1)
+
+  // Draft bound/redaction validation happens before anything is created
+  for (const [input, code] of [
+    [{ draft: '   ' }, 'validation_error'],
+    [{ draft: 'x'.repeat(PLAN_HANDOFF_MAX_BYTES + 1) }, 'validation_error'],
+  ] as const) {
+    await assertRejectsCode(() => h.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo/review', ...input }), code, 400)
+  }
+  assert.equal(h.createdConversations.length, 1)
+
+  // Direct goal handoff (CLI / Agent / Workflow parity): distill first, then create and send the same composed draft
+  const direct = await h.act<PlanHandoffResult>('handoff', { conversationId: 1, args: '@reviewer Verify the cache fix' })
+  assert.equal(h.completeTextCalls.length, 2)
+  assert.equal(h.sentInputs.at(-1)!.text, prepared.draft)
+  assert.equal(h.createdConversations.at(-1)!.conversation.id, direct.conversationId)
+  assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Handoff: Verify the cache fix')
+
+  // Send failure after a successful distillation rolls the new conversation back
+  h.hooks.send = async () => { throw new HelmxError('runtime_closed', 'simulated send failure', 503) }
+  await assertRejectsCode(() => h.act<PlanHandoffResult>('handoff', { conversationId: 1, args: '@reviewer Verify again' }), 'runtime_closed', 503)
+  assert.deepEqual(h.deletedConversations, [direct.conversationId + 1])
+})
+
+test('handoff goal helpers: citation extraction, evidence formatting, confirmed-draft guards, and title resolution', async (t) => {
+  assert.deepEqual(extractHandoffCitations('a [conversation:12#3] b conversation:12#4 conversation:9#1 c#5'), [
+    { conversationId: 12, entryId: 3 }, { conversationId: 12, entryId: 4 }, { conversationId: 9, entryId: 1 },
+  ])
+  const selection = selectConversationEvidence({ entries: goalEntries(), redact: (s) => s, includeToolEvidence: true, maxTurns: 1 })
+  assert.ok(selection.gaps.length > 0)
+  const rendered = formatHandoffEvidence(selection, 7)
+  assert.ok(rendered.startsWith('[... ') && rendered.includes('message(s) omitted from this evidence ...]'))
+  assert.ok(rendered.includes('[conversation:7#5 user]\nActually drop the TTL, use an LRU instead.') && rendered.includes('[conversation:7#6 assistant]'))
+
+  const redact = (s: string) => s.replaceAll('SECRET_TOKEN', '[REDACTED]')
+  assert.equal(validateConfirmedHandoffDraft('  body SECRET_TOKEN  ', redact), '  body [REDACTED]  ')
+  assert.equal(validateConfirmedHandoffDraft('    code\n  more', redact), '    code\n  more')
+  assert.throws(() => validateConfirmedHandoffDraft('SECRET_TOKEN', (s) => s.replaceAll('SECRET_TOKEN', '')), (err: unknown) => err instanceof HelmxError && err.code === 'validation_error')
+  const ok = validateDistilledBriefing('## Goal\nSee [conversation:1#1]', { conversationId: 1, citableEntryIds: new Set([1]), redact })
+  assert.equal(ok, '## Goal\nSee [conversation:1#1]')
+  assert.throws(() => validateDistilledBriefing('## Goal\nSee [conversation:1#2]', { conversationId: 1, citableEntryIds: new Set([1]), redact }), /not part of the handoff evidence/)
+
+  const target = { profile: { id: 'reviewer', name: 'Reviewer', system: '' }, nodeId: 'local', cwd: '/repo/review' }
+  assert.doesNotThrow(() => assertHandoffTargetAnchor({}, target))
+  assert.throws(() => assertHandoffTargetAnchor({ draft: 'x' }, target), /requires expectedNodeId and expectedCwd/)
+  assert.throws(() => assertHandoffTargetAnchor({ expectedNodeId: 'local' }, target), /must be given together/)
+  assert.doesNotThrow(() => assertHandoffTargetAnchor({ draft: 'x', expectedNodeId: 'local', expectedCwd: '/repo/review' }, target))
+  // Anchors given without a draft are honoured too (direct pass-through path re-checks the prepared environment).
+  assert.throws(() => assertHandoffTargetAnchor({ expectedNodeId: 'local', expectedCwd: '/repo/other' }, target), (err: unknown) => err instanceof HelmxError && err.code === 'handoff_target_changed' && err.status === 409)
+  let changedDetails: unknown
+  assert.throws(() => assertHandoffTargetAnchor({ draft: 'x', expectedNodeId: 'local', expectedCwd: '/repo/other' }, target), (err: unknown) => {
+    changedDetails = (err as HelmxError).details
+    return err instanceof HelmxError && err.code === 'handoff_target_changed' && err.status === 409
+  })
+  assert.deepEqual(changedDetails, { profileId: 'reviewer', expected: { nodeId: 'local', cwd: '/repo/other' }, actual: { nodeId: 'local', cwd: '/repo/review' } })
+  assert.deepEqual([
+    resolveHandoffTitle(undefined, '', 12, redact), resolveHandoffTitle(undefined, 'Fix cache', 12, redact), resolveHandoffTitle('  Custom title  ', 'Fix cache', 12, redact),
+  ], ['Handoff from #12', 'Handoff: Fix cache', 'Custom title'])
+
+  // Same-turn tool flood after the latest user correction: the correction and its turn stay in the material (selector blocks by user turn)
+  const flooded: ConversationEntry[] = []
+  for (let i = 0; i < 100; i += 1) {
+    flooded.push({ id: String(1000 + i * 3), kind: 'helmx.input', data: { text: `context question ${i} ${'x'.repeat(480)}` } })
+    flooded.push({ id: String(1001 + i * 3), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `answer ${i} ${'y'.repeat(480)}` }] }] })
+    flooded.push({ id: String(1002 + i * 3), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ack' }] }] })
+  }
+  flooded.push({ id: '5000', kind: 'helmx.input', data: { text: `LATEST_CORRECTION: withdraw the earlier migration, keep the legacy table. ${'z'.repeat(440)}` } })
+  for (let i = 0; i < 80; i += 1) {
+    flooded.push({ id: String(5001 + i * 2), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `f${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
+    flooded.push({ id: String(5002 + i * 2), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `f${i}`, toolName: 'bash', content: [{ type: 'text', text: `diagnostic output ${i} ${'w'.repeat(500)}` }] }] })
+  }
+  const floodedRes = selectBoundedHandoffEvidence(flooded, redact, 9)
+  assert.ok(Buffer.byteLength(floodedRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
+  assert.ok(floodedRes.rendered.includes('[conversation:9#5000 user]\nLATEST_CORRECTION: withdraw the earlier migration'), 'latest correction kept')
+  assert.ok(floodedRes.rendered.includes('context question 0'), 'earliest constraint kept')
+  assert.deepEqual(floodedRes.selection.pending, { kind: 'unanswered_input' })
+  assert.ok(floodedRes.rendered.includes('[... ') && floodedRes.selection.gaps.length <= 6)
+  assert.equal(floodedRes.selection.units.filter((u) => u.role === 'tool').length <= 10, true, 'same-turn tool results are capped')
+
+  // Pending / abandoned tool units are rendered as such but are neither sources nor citable references
+  const pendingEntries: ConversationEntry[] = [
+    ...goalEntries(),
+    { id: '7', kind: 'helmx.input', data: { text: 'One more check' } },
+    { id: '8', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'bash', arguments: { command: 'pnpm test' } }] }] },
+  ]
+  const pendingRes = selectBoundedHandoffEvidence(pendingEntries, redact, 1)
+  assert.deepEqual(pendingRes.selection.pending, { kind: 'pending_tool_call', toolName: 'bash' })
+  assert.ok(pendingRes.rendered.includes('[tool bash pending; no result, not citable]'))
+  assert.equal(pendingRes.rendered.includes('conversation:1#8'), false)
+  // A call that never returned before the turn's final reply is `abandoned`: rendered without a reference and flagged in the draft notes
+  const abandonedEntries: ConversationEntry[] = [
+    ...goalEntries(),
+    { id: '7', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'bash', arguments: { command: 'pnpm test' } }] }] },
+    { id: '8', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Moving on without that check.' }] }] },
+  ]
+  const abandonedRes = selectBoundedHandoffEvidence(abandonedEntries, redact, 1)
+  assert.equal(abandonedRes.selection.units.some((u) => u.abandoned === true), true)
+  assert.ok(formatHandoffEvidence(abandonedRes.selection, 1).includes('[tool bash abandoned; no result, not citable]'))
+  const abandonedH = await openGoalHarness(t, { completeText: async () => briefingFor('[conversation:1#6]'), entries: abandonedEntries })
+  const abandonedDraft = await abandonedH.draft({ conversationId: 1, args: '@reviewer Finish the checks' })
+  assert.ok(abandonedDraft.draft.includes('Note: 1 tool call(s) in the source conversation ended without a result (bash); treat their outcome as unknown.'))
+  assert.equal(abandonedDraft.sources.some((s) => s.role === 'tool' && s.entryId === 7), false)
+  assert.ok(abandonedH.completeTextCalls[0]!.text.includes('[tool bash abandoned; no result, not citable]'))
+  assert.equal(abandonedH.completeTextCalls[0]!.text.includes('conversation:1#7'), false)
+  const pendingIds = new Set(pendingRes.selection.units.filter((u) => u.pending !== true && u.abandoned !== true && u.entryId !== undefined).map((u) => u.entryId))
+  assert.equal(pendingIds.has(8), false)
+  assert.throws(() => validateDistilledBriefing('## Goal\nSee [conversation:1#8]', { conversationId: 1, citableEntryIds: pendingIds as Set<number>, redact }), /not part of the handoff evidence/)
+
+  // One user input followed by many long final replies (continue without new input): still bounded, latest input and final reply kept
+  const longReplies: ConversationEntry[] = [{ id: '1', kind: 'helmx.input', data: { text: 'the only constraint' } }]
+  for (let i = 0; i < 15; i += 1) longReplies.push({ id: String(2 + i), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `final reply ${i} ${'q'.repeat(4_300)}` }] }] })
+  const longRes = selectBoundedHandoffEvidence(longReplies, redact, 5)
+  assert.ok(Buffer.byteLength(longRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
+  assert.ok(longRes.rendered.includes('[conversation:5#1 user]\nthe only constraint') && longRes.rendered.includes('final reply 14'))
+
+  // The draft's own run_action call (agent path) is stripped from the material and never reported as pending
+  const selfCall: ConversationEntry[] = [
+    ...goalEntries(),
+    { id: '7', kind: 'helmx.input', data: { text: 'Wrap up' } },
+    { id: '8', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'run_action', arguments: { actionId: 'builtin:plan.handoff_draft', input: { goal: 'Wrap up' } } }] }] },
+  ]
+  const selfSel = stripSelfHandoffCall(selectBoundedHandoffEvidence(selfCall, redact, 1).selection)
+  assert.equal(selfSel.pending, undefined)
+  assert.equal(selfSel.units.some((u) => u.entryId === 8), false)
+  assert.ok(selfSel.gaps.at(-1)!.beforeIndex === selfSel.totalUnits && selfSel.gaps.at(-1)!.count >= 1)
+  const pendingSel = selectBoundedHandoffEvidence(pendingEntries, redact, 1).selection
+  assert.equal(stripSelfHandoffCall(pendingSel), pendingSel)
+
+  // Dense short conversation: the citable rendering (headers + gap markers) is re-selected until it fits, and the tail correction survives
+  const dense: ConversationEntry[] = []
+  for (let i = 0; i < 800; i += 1) {
+    dense.push({ id: String(i * 3 + 1), kind: 'helmx.input', data: { text: `ok ${i}` } })
+    dense.push({ id: String(i * 3 + 2), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `ack ${i}` }] }] })
+    dense.push({ id: String(i * 3 + 3), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `c${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
+    dense.push({ id: String(i * 3 + 4), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c${i}`, toolName: 'bash', content: [{ type: 'text', text: 'ok' }] }] })
+  }
+  dense.push({ id: '99901', kind: 'helmx.input', data: { text: 'Correction: drop everything, the final decision is LRU.' } })
+  dense.push({ id: '99902', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Final: LRU.' }] }] })
+  const denseRes = selectBoundedHandoffEvidence(dense, redact, 3)
+  assert.ok(Buffer.byteLength(denseRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
+  assert.ok(denseRes.rendered.includes('[conversation:3#99901 user]\nCorrection: drop everything') && denseRes.rendered.includes('[conversation:3#99902 assistant]'))
+  assert.ok(denseRes.rendered.includes('[... ') && denseRes.selection.omittedUnits > 0)
+
+  // Material paging: newest page first, bounded by PLAN_HANDOFF_MATERIAL_MAX_ENTRIES, `hasOlderHistory` only when the start was never reached
+  const page = (ids: number[], nextCursor?: string): ConversationDetail => ({ ...makeConversationSummary({ id: 1 }), entries: ids.map((n) => ({ id: String(n), kind: 'helmx.input', data: { text: `m${n}` } })), ...(nextCursor ? { nextCursor } : {}) })
+  const detailCalls: Array<{ limit?: number; cursor?: string }> = []
+  const h = await openGoalHarness(t, {
+    completeText: async () => 'unused',
+    getConversationDetail: async (id, opts) => {
+      detailCalls.push({ ...(opts?.limit !== undefined ? { limit: opts.limit } : {}), ...(opts?.cursor !== undefined ? { cursor: opts.cursor } : {}) })
+      if (opts?.cursor === undefined) return page([501, 502], 'c1')
+      if (opts.cursor === 'c1') return page([3, 4], 'c2')
+      return page([1, 2])
+    },
+  })
+  assert.deepEqual(await loadHandoffMaterialEntries({ host: { getConversationDetail: (id: number, o?: { limit?: number; cursor?: string }) => h.backend.getConversationDetail(id, o) } } as never, 1), {
+    entries: [1, 2, 3, 4, 501, 502].map((n) => ({ id: String(n), kind: 'helmx.input', data: { text: `m${n}` } })),
+    hasOlderHistory: false,
+  })
+  assert.deepEqual(detailCalls, [{ limit: 500 }, { limit: 500, cursor: 'c1' }, { limit: 500, cursor: 'c2' }])
+  const truncated = await openGoalHarness(t, {
+    completeText: async () => 'unused',
+    getConversationDetail: async (_id, opts) => (opts?.cursor === undefined ? page(Array.from({ length: 500 }, (_, i) => i + 1), 'older') : page(Array.from({ length: 500 }, (_, i) => i + 501), 'older')),
+  })
+  const loaded = await loadHandoffMaterialEntries({ host: { getConversationDetail: (id: number, o?: { limit?: number; cursor?: string }) => truncated.backend.getConversationDetail(id, o) } } as never, 1)
+  assert.equal(loaded.entries.length, PLAN_HANDOFF_MATERIAL_MAX_ENTRIES)
+  assert.equal(loaded.hasOlderHistory, true)
 })

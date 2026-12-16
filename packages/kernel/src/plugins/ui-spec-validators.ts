@@ -138,6 +138,7 @@ const COMMAND_PALETTE_RULES: readonly PathRule[] = [
   ['/surfaces', `surfaces must be a non-empty array of valid Omnibox surface kinds (${OMNIBOX_SURFACE_KINDS.join(' | ')})`],
   ['/screenIds', 'screenIds must be a non-empty array of non-empty trimmed strings'],
   ['/create', 'create must be true when provided'],
+  ['/requiresClient', 'requiresClient must be true when provided'],
 ];
 
 function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {

@@ -295,7 +295,8 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         const activeConv = activeTarget.kind === 'conversation'
           ? (store.getConversationSummary(activeTarget.conversationId) ?? store.getConversationDetail(activeTarget.conversationId))
           : undefined
-        if (cmd.spec.actionId !== undefined) {
+        // 客户端实现的命令只经 usePluginCommand 消费快捷键，宿主不直接调用其绑定的 actionId。
+        if (cmd.spec.actionId !== undefined && cmd.spec.requiresClient !== true) {
           if (!panelHasComposer && cmd.spec.acceptsArgs !== true && matchesUiScope(activeConv, cmd.spec.scope)) {
             const t = createWebTranslator(store.getLocale())
             void store.actions.invokePluginAction(commandActionPluginId(cmd), cmd.spec.actionId, cmd.spec.input, activeConv?.id).catch((err: unknown) => {

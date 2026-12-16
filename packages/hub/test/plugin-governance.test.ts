@@ -275,9 +275,12 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
     for (const aid of ['toggle', 'set_mode', 'get']) assert.equal(act('builtin:plan', aid)?.exposeToPrompt, false)
     const handoff = act('builtin:plan', 'handoff')
     assert.deepEqual([handoff?.visibility, handoff?.exposeToPrompt, handoff?.idempotent, handoff?.cli?.command], ['public', false, false, ['plan', 'handoff']])
+    // `/handoff` binds the side-effect-free draft action: without the plugin client the host fallback never creates a conversation.
+    const handoffDraft = act('builtin:plan', 'handoff_draft')
+    assert.deepEqual([handoffDraft?.visibility, handoffDraft?.exposeToPrompt, handoffDraft?.idempotent, handoffDraft?.cli?.command], ['public', false, true, undefined])
     assert.equal(uiSpec('builtin:plan', 'commandPalette', 'toggle-plan')?.slash, 'plan')
     const hCmd = uiSpec('builtin:plan', 'commandPalette', 'handoff')
-    assert.deepEqual([hCmd?.slash, hCmd?.acceptsArgs, hCmd?.argField, hCmd?.actionId, uiSpec('builtin:plan', 'workbench.panel')?.id], ['handoff', true, 'args', 'handoff', 'plan'])
+    assert.deepEqual([hCmd?.slash, hCmd?.acceptsArgs, hCmd?.argField, hCmd?.actionId, hCmd?.requiresClient, uiSpec('builtin:plan', 'workbench.panel')?.id], ['handoff', true, 'args', 'handoff_draft', true, 'plan'])
 
     assert.ok(get('builtin:steps').tools.some((x) => x.name === 'update_steps' && x.presentationMetaSchema !== undefined))
     assert.deepEqual([act('builtin:steps', 'get')?.exposeToPrompt, act('builtin:steps', 'clear')?.exposeToPrompt, act('builtin:steps', 'dismiss')?.visibility], [false, false, 'ui'])

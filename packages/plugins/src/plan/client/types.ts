@@ -8,7 +8,10 @@ import type {
   PlanBadgeEntry,
   PlanBadgesDoc,
   PlanDraftSummary,
+  PlanHandoffDraft,
+  PlanHandoffKind,
   PlanHandoffResult,
+  PlanHandoffSource,
   PlanMode,
   PlanProposeOutcome,
   PlanSessionView,
@@ -20,7 +23,10 @@ export type {
   PlanBadgeEntry,
   PlanBadgesDoc,
   PlanDraftSummary,
+  PlanHandoffDraft,
+  PlanHandoffKind,
   PlanHandoffResult,
+  PlanHandoffSource,
   PlanMode,
   PlanProposeOutcome,
   PlanSessionView,
@@ -34,7 +40,11 @@ export const PLAN_PANEL_ID = 'plan' as const
 export const PLAN_COMMAND_ID = 'toggle-plan' as const
 export const PLAN_COMMAND_SLASH = 'plan' as const
 export const PLAN_ACTION_HANDOFF = 'handoff' as const
+export const PLAN_ACTION_HANDOFF_DRAFT = 'handoff_draft' as const
 export const PLAN_HANDOFF_COMMAND_ID = 'handoff' as const
 export const PLAN_HANDOFF_COMMAND_SLASH = 'handoff' as const
 export const PLAN_TOOL_SAVE = 'plan_save' as const
 export const PLAN_TOOL_PROPOSE = 'plan_propose' as const
+/** 与 contracts 同值的客户端镜像：标题长度（`PLAN_TITLE_MAX_CHARS`）与已确认开场消息的 UTF-8 字节上限（`PLAN_HANDOFF_MAX_BYTES`，handoff_draft 输出与 handoff draft 入参共用）。 */
+export const PLAN_HANDOFF_TITLE_MAX_CHARS = 120
+export const PLAN_HANDOFF_DRAFT_MAX_BYTES = 131_072

@@ -2,13 +2,15 @@
  * Composer toolbar active-only Plan mode pill (`COMPOSER_TOOLBAR_SLOT`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useRef, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type { ComposerToolbarSlotProps } from '@helmx/protocol/browser'
 import { HelmxIcon, StatusLight, resolveLocalizedText } from '@helmx/ui'
-import { useComposerCommand, usePluginContext, usePluginLocale, type ComposerCommandInvokeMeta } from '@helmx/plugin-client'
+import { useComposerCommand, usePluginLocale } from '@helmx/plugin-client'
 import { PLAN_COPY } from './copy.ts'
-import { extractHandoffConversationId, isPlanEligibleConversation, isStandbyPlanArmed, resolvePlanVisualState } from './models.ts'
-import { PLAN_ACTION_HANDOFF, PLAN_COMMAND_ID, PLAN_HANDOFF_COMMAND_ID, PLAN_PLUGIN_ID, type PlanMode } from './types.ts'
+import { isPlanEligibleConversation, isStandbyPlanArmed, resolvePlanVisualState } from './models.ts'
+import { PlanHandoffDialog } from './PlanHandoffDialog.tsx'
+import { PLAN_COMMAND_ID, PLAN_HANDOFF_COMMAND_ID, PLAN_PLUGIN_ID, type PlanMode } from './types.ts'
+import { usePlanHandoff } from './use-plan-handoff.ts'
 import { usePlanConversationToggle } from './use-plan-toggle.ts'
 
 function PlanToolbarPill({
@@ -32,43 +34,31 @@ function PlanToolbarPill({
 }
 
 function PlanToolbarButtonConversation({ conversationId }: { conversationId: number }): ReactNode {
-  const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
   const { effectiveView, docError, pending, toggle } = usePlanConversationToggle(conversationId)
-  const handoffPendingRef = useRef(false)
-
-  const handleHandoff = useCallback(
-    (meta?: ComposerCommandInvokeMeta): boolean | Promise<void> | void => {
-      const args = meta?.args?.trim() ?? ''
-      if (args === '') return false
-      if (handoffPendingRef.current) return
-      handoffPendingRef.current = true
-      return ctx
-        .callAction(PLAN_ACTION_HANDOFF, { conversationId, args }, { conversationId })
-        .then((res) => {
-          const nextId = extractHandoffConversationId(res)
-          if (nextId !== undefined) ctx.openScreen(`conversation:${nextId}`)
-        })
-        .finally(() => { handoffPendingRef.current = false })
-    },
-    [conversationId, ctx],
-  )
+  // `/handoff [@profile] <goal>`：参数由服务端解析；无目标的计划/上下文交接直通并跳转，有目标先出可编辑草稿，确认后才提交。
+  const handoff = usePlanHandoff(conversationId)
 
   useComposerCommand(PLAN_COMMAND_ID, () => { if (!pending) toggle() })
-  useComposerCommand(PLAN_HANDOFF_COMMAND_ID, handleHandoff)
+  useComposerCommand(PLAN_HANDOFF_COMMAND_ID, handoff.handleCommand)
 
   const visual = resolvePlanVisualState(effectiveView)
-  if (visual === 'normal') return null
-
   const awaiting = visual === 'awaiting'
   const baseTitle = t(awaiting ? PLAN_COPY.toolbarTitleAwaiting : PLAN_COPY.toolbarTitlePlanning)
+
   return (
-    <PlanToolbarPill
-      mode={effectiveView.mode} awaiting={effectiveView.awaitingApproval}
-      label={t(awaiting ? PLAN_COPY.toolbarAwaiting : PLAN_COPY.toolbarPlanning)}
-      title={docError ? `${baseTitle} (${docError})` : baseTitle} pending={pending} onClick={toggle}
-    />
+    <>
+      {visual === 'normal' ? null : (
+        <PlanToolbarPill
+          mode={effectiveView.mode} awaiting={effectiveView.awaitingApproval}
+          label={t(awaiting ? PLAN_COPY.toolbarAwaiting : PLAN_COPY.toolbarPlanning)}
+          title={docError ? `${baseTitle} (${docError})` : baseTitle}
+          pending={pending} onClick={toggle}
+        />
+      )}
+      <PlanHandoffDialog open={handoff.open} session={handoff.session} controller={handoff} locale={locale} />
+    </>
   )
 }
 

@@ -160,7 +160,8 @@ export function useOmniboxCatalog({
   }, [actions.setActiveModal])
 
   const invokePluginCommand = useCallback((cmd: QualifiedCommand) => {
-    if (cmd.spec.acceptsArgs === true || (cmd.spec.actionId === undefined && cmd.spec.target?.trim().startsWith('command:') === true)) {
+    // 客户端实现的命令经编辑器分发（无本地处理器时显式失败），不走宿主直调 actionId。
+    if (cmd.spec.acceptsArgs === true || cmd.spec.requiresClient === true || (cmd.spec.actionId === undefined && cmd.spec.target?.trim().startsWith('command:') === true)) {
       skipCloseAutoFocusRef.current = true
       const detail: HelmxShortcutDetail = { action: 'run-plugin-command', panel: activePanel, pluginId: cmd.pluginId, commandId: cmd.spec.id, source: 'palette' }
       window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>(HELMX_SHORTCUT_EVENT, { detail }))
