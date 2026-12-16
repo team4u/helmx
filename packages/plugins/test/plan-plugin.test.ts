@@ -1208,6 +1208,13 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   assert.equal(pendingIds.has(8), false)
   assert.throws(() => validateDistilledBriefing('## Goal\nSee [conversation:1#8]', { conversationId: 1, citableEntryIds: pendingIds as Set<number>, redact }), /not part of the handoff evidence/)
 
+  // One user input followed by many long final replies (continue without new input): still bounded, latest input and final reply kept
+  const longReplies: ConversationEntry[] = [{ id: '1', kind: 'helmx.input', data: { text: 'the only constraint' } }]
+  for (let i = 0; i < 15; i += 1) longReplies.push({ id: String(2 + i), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `final reply ${i} ${'q'.repeat(4_300)}` }] }] })
+  const longRes = selectBoundedHandoffEvidence(longReplies, redact, 5)
+  assert.ok(Buffer.byteLength(longRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
+  assert.ok(longRes.rendered.includes('[conversation:5#1 user]\nthe only constraint') && longRes.rendered.includes('final reply 14'))
+
   // The draft's own run_action call (agent path) is stripped from the material and never reported as pending
   const selfCall: ConversationEntry[] = [
     ...goalEntries(),
