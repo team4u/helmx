@@ -15,7 +15,7 @@ import {
 } from '@helmx/protocol'
 import {
   CODE_BLOCK_AUTO_FOLD_LINES,
-  CODE_BLOCK_COLLAPSE_OFFER_LINES,
+  CODE_BLOCK_FOLD_PREVIEW_LINES,
   extractUnifiedDiffPaths,
   resolveCodeBlockChangeLink,
   resolveCodeBlockFoldState,
@@ -92,9 +92,9 @@ describe('reading-experience', () => {
 
     const mkLines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join('\n')
     assert.deepEqual([
-      resolveCodeBlockFoldState(mkLines(CODE_BLOCK_COLLAPSE_OFFER_LINES - 1)).offerCollapse,
-      resolveCodeBlockFoldState(mkLines(CODE_BLOCK_COLLAPSE_OFFER_LINES)).offerCollapse,
-      resolveCodeBlockFoldState(mkLines(CODE_BLOCK_COLLAPSE_OFFER_LINES)).defaultCollapsed,
+      resolveCodeBlockFoldState(mkLines(CODE_BLOCK_FOLD_PREVIEW_LINES)).offerCollapse,
+      resolveCodeBlockFoldState(mkLines(CODE_BLOCK_FOLD_PREVIEW_LINES + 1)).offerCollapse,
+      resolveCodeBlockFoldState(mkLines(CODE_BLOCK_FOLD_PREVIEW_LINES + 1)).defaultCollapsed,
       resolveCodeBlockFoldState(mkLines(CODE_BLOCK_AUTO_FOLD_LINES)).defaultCollapsed,
       resolveCodeBlockFoldState(mkLines(CODE_BLOCK_AUTO_FOLD_LINES), { disableAutoFold: true }).defaultCollapsed,
     ], [false, true, false, true, false])
@@ -322,9 +322,20 @@ describe('reading-experience', () => {
         e(StandardCodeBlock, { language: 'diff', code: longDiff, conversationId: 1 }))))
     try {
       const wrap = mCb.host.querySelector<HTMLElement>('.code-block-wrap')!
+      const body = mCb.host.querySelector<HTMLElement>('.code-block-body')!
+      const foldBtn = mCb.host.querySelector<HTMLButtonElement>('button.code-block-collapse-btn')!
       assert.ok(wrap.dataset.foldMode === 'preview' && mCb.host.querySelector('.code-block-line-meta')?.textContent?.includes('43'))
+      assert.ok(foldBtn.getAttribute('aria-expanded') === 'false' && foldBtn.getAttribute('aria-label') === 'Expand code block')
+      assert.ok(body.textContent!.includes('+line 11') && !body.textContent!.includes('+line 12'))
       await actClick(mCb.host.querySelector<HTMLButtonElement>('.code-block-expand-bar')!)
       assert.equal(wrap.dataset.foldMode, 'expanded')
+      assert.ok(body.textContent!.includes('+line 40') && foldBtn.getAttribute('aria-expanded') === 'true')
+      // 展开后再点头部折叠：回到 14 行预览而不是零行，再点一次重新展开
+      await actClick(foldBtn)
+      assert.ok(wrap.dataset.foldMode === 'preview' && body.textContent!.includes('+line 11') && !body.textContent!.includes('+line 12'))
+      assert.ok(mCb.host.querySelector('.code-block-expand-bar') !== null && foldBtn.getAttribute('aria-label') === 'Expand code block')
+      await actClick(foldBtn)
+      assert.ok(wrap.dataset.foldMode === 'expanded' && body.textContent!.includes('+line 40'))
       await actClick(mCb.host.querySelector<HTMLButtonElement>('button[aria-label*="Download"]')!)
       assert.equal(dlStub.calls.length, 2)
       await actClick(mCb.host.querySelector<HTMLButtonElement>('button.code-block-changes-btn')!)

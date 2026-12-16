@@ -1,8 +1,7 @@
-/** Pure helpers for StandardCodeBlock: folding, download filename, and diff/touched-file links. */
+/** Pure helpers for StandardCodeBlock: two-state fold (preview / expanded), download filename, and diff/touched-file links. */
 import { isDiffLanguage, resolveHighlightLanguage, splitCodeLines } from './syntax-code-model.js'
 import type { TurnTouchedFile } from './turn-touched-files.js'
 
-export const CODE_BLOCK_COLLAPSE_OFFER_LINES = 12
 export const CODE_BLOCK_AUTO_FOLD_LINES = 36
 export const CODE_BLOCK_FOLD_PREVIEW_LINES = 14
 
@@ -39,14 +38,17 @@ export function extractUnifiedDiffPaths(code: string): string[] {
   return paths
 }
 
+/** 折叠只有「预览 / 展开」两态，折叠态始终保留前 CODE_BLOCK_FOLD_PREVIEW_LINES 行。 */
 export function resolveCodeBlockFoldState(code: string, options?: { disableAutoFold?: boolean }) {
   const lines = splitCodeLines(code)
   const lineCount = code === '' ? 0 : lines.length
+  // 预览确有隐藏行时才提供折叠按钮，否则按钮点下去没有任何可见变化。
+  const foldable = lineCount > CODE_BLOCK_FOLD_PREVIEW_LINES
   return {
     lineCount,
-    offerCollapse: lineCount >= CODE_BLOCK_COLLAPSE_OFFER_LINES,
+    offerCollapse: foldable,
     defaultCollapsed: options?.disableAutoFold !== true && lineCount >= CODE_BLOCK_AUTO_FOLD_LINES,
-    previewCode: lineCount > CODE_BLOCK_FOLD_PREVIEW_LINES ? lines.slice(0, CODE_BLOCK_FOLD_PREVIEW_LINES).join('\n') : code,
+    previewCode: foldable ? lines.slice(0, CODE_BLOCK_FOLD_PREVIEW_LINES).join('\n') : code,
   }
 }
 

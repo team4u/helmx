@@ -38,7 +38,7 @@ export function StandardCodeBlock({
 
   const suppressAutoFold = disableAutoFold || highlightLines !== undefined
   const foldInfo = useMemo(() => resolveCodeBlockFoldState(code, { disableAutoFold: suppressAutoFold }), [code, suppressAutoFold])
-  const [foldMode, setFoldMode] = useState<'preview' | 'expanded' | 'collapsed'>(() => (foldInfo.defaultCollapsed ? 'preview' : 'expanded'))
+  const [foldMode, setFoldMode] = useState<'preview' | 'expanded'>(() => (foldInfo.defaultCollapsed ? 'preview' : 'expanded'))
   const changeLink = useMemo(() => (conversationId !== undefined ? resolveCodeBlockChangeLink(code, language, touchedFiles) : null), [conversationId, code, language, touchedFiles])
   const downloadFilename = useMemo(() => suggestCodeDownloadFilename(code, language), [code, language])
   const changesTabId = useMemo(
@@ -47,9 +47,9 @@ export function StandardCodeBlock({
   )
 
   const wrapLabel = wrapped ? t('conv.codeblock.disableWrap') : t('conv.codeblock.enableWrap')
-  const isCollapsed = foldMode === 'collapsed'
-  const isPreviewFolded = foldMode === 'preview' && foldInfo.lineCount > foldInfo.previewCode.split('\n').length
-  const collapseLabel = isCollapsed ? t('conv.codeblock.expand') : t('conv.codeblock.collapse')
+  // 折叠只有「预览 / 展开」两态：头部按钮在两态间来回切，折叠后始终保留前几行预览，不会收成零行。
+  const isFolded = foldMode === 'preview' && foldInfo.offerCollapse
+  const foldLabel = isFolded ? t('conv.codeblock.expand') : t('conv.codeblock.collapse')
   const isOpeningChange = changeLink !== null && conversationId !== undefined && openingKey === workspaceFileRequestKey({ conversationId, path: changeLink.path })
 
   const openChangedFile = (): void => {
@@ -86,7 +86,7 @@ export function StandardCodeBlock({
         </div>
         <div className="code-block-header-actions">
           {foldInfo.offerCollapse ? (
-            <IconButton variant="ghost" size="xs" icon={isCollapsed ? 'chevron-down' : 'chevron-up'} className="code-block-collapse-btn" aria-expanded={!isCollapsed} aria-controls={bodyId} label={collapseLabel} title={collapseLabel} onClick={() => setFoldMode((p) => (p === 'collapsed' ? 'expanded' : 'collapsed'))} />
+            <IconButton variant="ghost" size="xs" icon={isFolded ? 'chevron-down' : 'chevron-up'} className="code-block-collapse-btn" aria-expanded={!isFolded} aria-controls={bodyId} label={foldLabel} title={foldLabel} onClick={() => setFoldMode((p) => (p === 'preview' ? 'expanded' : 'preview'))} />
           ) : null}
           <IconButton variant="ghost" size="xs" icon="wrap-text" className="code-block-wrap-btn" aria-pressed={wrapped} label={wrapLabel} title={wrapLabel} onClick={() => setWrapped((v) => !v)} />
           <IconButton variant="ghost" size="xs" icon="download" className="code-block-download-btn" label={t('conv.codeblock.download')} title={t('conv.codeblock.downloadAs', { name: downloadFilename })} onClick={() => triggerCodeDownload(downloadFilename, code)} />
@@ -94,12 +94,7 @@ export function StandardCodeBlock({
         </div>
       </div>
       <div id={bodyId} className="code-block-body">
-        {isCollapsed ? (
-          <button type="button" className="code-block-expand-bar code-block-expand-bar--collapsed" onClick={() => setFoldMode('expanded')}>
-            <HelmxIcon name="chevron-down" size={12} />
-            <span>{t('conv.codeblock.collapsedSummary', { count: foldInfo.lineCount })}</span>
-          </button>
-        ) : isPreviewFolded ? (
+        {isFolded ? (
           <div className="code-block-preview-fold">
             <SyntaxCode code={foldInfo.previewCode} language={language} showLineNumbers={showLineNumbers} wrap={wrapped} />
             <button type="button" className="code-block-expand-bar" onClick={() => setFoldMode('expanded')}>

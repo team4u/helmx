@@ -113,7 +113,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .code-block-body { min-width: 0; }
 .code-block-preview-fold { position: relative; }
 .code-block-expand-bar { appearance: none; width: 100%; height: 30px; padding: 0 12px; display: flex; align-items: center; justify-content: center; gap: 6px; border: none; border-top: 1px solid color-mix(in srgb, var(--code-border) 75%, transparent); background: var(--bg-subtle); color: var(--fg-secondary); font-family: var(--font-sans); font-size: 12px; font-weight: 500; cursor: pointer; transition: background var(--dur-fast) ease, color var(--dur-fast) ease; }
-.code-block-expand-bar--collapsed { border-top: none; height: 32px; background: var(--code-bg); }
 .code-block-expand-bar:focus-visible { outline: none; color: var(--fg); background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border-focus); }
 @media (hover: hover) { .code-block-expand-bar:hover { background: var(--bg-hover); color: var(--fg); } }
 .code-block-loading { padding: 9px 12px; }

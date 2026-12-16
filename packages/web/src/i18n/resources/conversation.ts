@@ -292,7 +292,6 @@ export const conversationMessages = defineMessages({
   'conv.codeblock.collapse': ['Collapse code block', '折叠代码块'],
   'conv.codeblock.expand': ['Expand code block', '展开代码块'],
   'conv.codeblock.expandAllLines': ['Expand all {count} lines', '展开全部 {count} 行'],
-  'conv.codeblock.collapsedSummary': ['Collapsed · {count} lines', '已折叠 · 共 {count} 行'],
   'conv.codeblock.download': ['Download code', '下载代码'],
   'conv.codeblock.downloadAs': ['Download as {name}', '下载为 {name}'],
   'conv.codeblock.openChangedFile': ['Open related file: {path}', '打开关联文件：{path}'],
