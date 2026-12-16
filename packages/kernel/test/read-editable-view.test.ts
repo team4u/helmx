@@ -23,7 +23,7 @@ import {
   paginateRawLines,
   splitRawLines,
   type EditablePage,
-} from '../src/runtime/tools/edit-revision.js'
+} from '@helmx/env-io'
 import { createWritableFileEnv, InvalidUtf8FileError, readStrictFileSnapshot } from '../src/runtime/tools/file-env.js'
 import type { ExecutionTargetPort } from '../src/runtime/execution-ports.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'

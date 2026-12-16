@@ -18,23 +18,15 @@
  * per-line mixed endings, plans every operation against the original snapshot, and enforces atomic batch
  * disjointness plus the identifier-boundary guard on `replaceAll`.
  */
+import type { ScopedFsTextEdit } from '@helmx/protocol'
 import { diagnoseAmbiguousText, diagnoseMissingText } from './text-edit-diagnostics.js'
 
 type LineEnding = '\r\n' | '\n' | '\r'
 
-interface TextReplacement {
-  readonly oldText: string
-  readonly newText: string
-  readonly replaceAll?: boolean
-  readonly allowEmbeddedMatch?: boolean
-}
-
-type LineBounds = { readonly start: number; readonly end: number }
-type LineReplacement = LineBounds & { readonly newText: string }
-type Insertion = { readonly before: number; readonly text: string } | { readonly after: number; readonly text: string }
-type Match = TextReplacement | (LineBounds & TextReplacement)
-export type TextEditOperation = Match | LineReplacement | Insertion
-export type NormalizedTextEditOperation = Required<Match> | LineReplacement | Insertion
+type Match = Extract<ScopedFsTextEdit, { readonly oldText: string }>
+type LineReplacement = Extract<Exclude<ScopedFsTextEdit, Match>, { readonly start: number }>
+export type TextEditOperation = ScopedFsTextEdit
+export type NormalizedTextEditOperation = Required<Match> | Exclude<TextEditOperation, Match>
 
 export interface TextEditReplacedSpan {
   readonly matchOffset: number
@@ -114,8 +106,7 @@ export interface ApplyTextEditsOptions {
   /**
    * Line-number operations (`{start, end, ...}`, `{before, text}`, `{after, text}`) are rejected by default:
    * they are only meaningful against the exact snapshot the caller read, so the caller must verify the
-   * request's `revision` against that snapshot itself before opting in. Text-only paths (e.g.
-   * `ScopedNodeFs.editText`) never set it.
+   * request's `revision` against that snapshot before opting in.
    */
   readonly allowLineOperations?: boolean
 }
@@ -142,7 +133,7 @@ const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
  * Argument normalization: exactly one of the four edit forms per record (strict mutual exclusion).
  * ------------------------------------------------------------------------------------------- */
 
-const REVISION_RE = /^[0-9a-f]{64}$/
+export const FILE_REVISION_RE = /^[0-9a-f]{64}$/
 const OP_KEYS = ['oldText', 'newText', 'replaceAll', 'allowEmbeddedMatch', 'start', 'end', 'before', 'after', 'text'] as const
 type OpKey = (typeof OP_KEYS)[number]
 const OP_FLAG_KEYS = ['replaceAll', 'allowEmbeddedMatch'] as const
@@ -267,7 +258,7 @@ export function extractEditOperations(rawInput: unknown): ExtractTextEditOperati
   const hasEdits = prepared['edits'] !== undefined
   if (hasTopOp && hasEdits) return invalidEditArgs('provide either top-level oldText/newText or edits[], not both')
   const revision = prepared['revision']
-  if (revision !== undefined && (typeof revision !== 'string' || !REVISION_RE.test(revision))) {
+  if (revision !== undefined && (typeof revision !== 'string' || !FILE_REVISION_RE.test(revision))) {
     return invalidEditArgs('revision must be the sha256 of the file snapshot (64 lowercase hex characters)')
   }
   let operations: NormalizedTextEditOperation[]
@@ -526,7 +517,7 @@ function firstStraddlingOccurrence(lfOriginal: string, needle: string, region: L
 
 function planInsertion(
   editIndex: number,
-  op: Insertion,
+  op: Extract<NormalizedTextEditOperation, { readonly text: string }>,
   lfOriginal: string,
   lineStarts: readonly number[],
   itemLabel: string,

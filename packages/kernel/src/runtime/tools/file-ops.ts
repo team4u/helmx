@@ -7,10 +7,8 @@ import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
 import { arr, bool, int, obj, opt, str, type Static } from '@earendil-works/pi-schema'
 import { EDIT_TOOL_RESULT_SCHEMA, WRITE_TOOL_META_SCHEMA, assertBoundedPresentationMeta, s, TOOL_PRESENTATION_META_MAX_BYTES, type EditToolResult } from '@helmx/protocol'
 import type { HelmxToolDeps } from '../tool-deps.js'
-import { computeMultiEditDiff } from '../tool-edit-diff.js'
-import { applyTextEdits, extractEditOperations, prepareEditArguments } from '@helmx/env-io'
-import { editFidelityHints, formatCompactEditDiff } from './edit-result-text.js'
-import { containsRedactions, fileRevision, formatRevisionLine } from './edit-revision.js'
+import { applyTextEdits, editableRevision, extractEditOperations, formatRevisionLine, prepareEditArguments } from '@helmx/env-io'
+import { computeTextEditDiff, editFidelityHints, formatCompactEditDiff } from '@helmx/env-io/text-edit-diff'
 import { checkEditRevision, editFailure, editStructuredOutput } from './edit-feedback.js'
 import { basenameForShape, createWritableFileEnv, dirnameForShape, resolveWritableTarget } from './file-env.js'
 import { resolveTargetPath } from './target-path.js'
@@ -146,17 +144,12 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
               displayPath: target.abs, redact: deps.redact, allowLineOperations: opsR.revision !== undefined,
             })
             if (!applied.ok) return editFailure(applied.error, deps.redact)
-            const version = !containsRedactions(applied.updatedContent, deps.redact) && !applied.updatedContent.includes('\0')
-              ? { revision: fileRevision(nodeId, target.abs, applied.updatedContent) } : {}
-            // Redact raw CRLF secrets before LF normalization as well as secrets in the normalized text.
-            const redactDiff = (lf: string) => {
-              const raw = lf === applied.lfOriginal ? snapshot.text : applied.updatedContent
-              return raw.includes('\r') ? deps.redact(deps.redact(raw).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')) : deps.redact(lf)
-            }
-            const diff = computeMultiEditDiff(applied.lfOriginal, applied.lfUpdated, applied.appliedSpans, redactDiff, {
+            const revision = editableRevision(nodeId, target.abs, applied.updatedContent, deps.redact)
+            const version = revision === undefined ? {} : { revision }
+            const diff = computeTextEditDiff(snapshot.text, applied.updatedContent, deps.redact, {
               maxDetailsBytes: TOOL_PRESENTATION_META_MAX_BYTES - Buffer.byteLength(JSON.stringify(version)),
               detailsEnvelope: { path: target.abs, nodeId, reserveArtifactIdBytes: args.artifact === true ? 256 : 0 },
-            })
+            }, applied.appliedSpans)
             const replaced = applied.changed
             const result = { path: target.abs, nodeId, replaced, diff, ...version }
             assertBoundedPresentationMeta(

@@ -10,6 +10,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./text-edit-diff": {
+      "types": "./dist/text-edit-diff.d.ts",
+      "default": "./dist/text-edit-diff.js"
+    },
     "./hub-payload": {
       "types": "./dist/hub-payload.d.ts",
       "default": "./dist/hub-payload.js"
@@ -22,6 +26,7 @@
   },
   "dependencies": {
     "@helmx/protocol": "workspace:*",
+    "diff": "8.0.4",
     "tar": "7.5.23"
   },
   "devDependencies": {

@@ -2,6 +2,7 @@
  * Bounded, redacted line-level diff computation for `edit` (shared by local and remote paths).
  */
 import { diffLines, type Change } from 'diff'
+import type { TextEditReplacedSpan } from './text-edit.js'
 import {
   TOOL_DIFF_MAX_ROW_CHARS,
   TOOL_DIFF_MAX_ROWS,
@@ -10,6 +11,8 @@ import {
   type ToolDiffRow,
   type ToolEditDiff,
 } from '@helmx/protocol'
+
+export * from './edit-result-text.js'
 
 export interface EditDiffDetailsEnvelope {
   path: string
@@ -23,12 +26,7 @@ export interface ComputeEditDiffOptions {
   detailsEnvelope?: EditDiffDetailsEnvelope
 }
 
-/** One applied replacement in the original LF text; `replacedLength === 0` marks a pure insertion. */
-export interface EditReplacedSpan {
-  readonly matchOffset: number
-  readonly replacedLength: number
-  readonly insertedLength: number
-}
+export const SCOPED_EDIT_DIFF_MAX_BYTES = 8 * 1024
 
 const EDIT_CONTEXT_LINES = 3
 const EDIT_DIFF_MAX_EDIT_LENGTH = 2_000
@@ -169,7 +167,7 @@ function truncateRowToJsonBytes(entry: SkeletonRow, text: string, maxRowBytes: n
 export function computeMultiEditDiff(
   original: string,
   updated: string,
-  spans: readonly EditReplacedSpan[],
+  spans: readonly TextEditReplacedSpan[],
   redact: (text: string) => string,
   options?: ComputeEditDiffOptions,
 ): ToolEditDiff {
@@ -198,7 +196,7 @@ export function computeMultiEditDiff(
   const firstLine = lineAt(lineStarts, spans[0]!.matchOffset)
   if (updated === original) return { rows: [], addedLines: 0, removedLines: 0, firstChangedLine: firstLine, truncated: false }
 
-  const groups: Array<{ oldStartLine: number; oldEndLine: number; spans: EditReplacedSpan[] }> = []
+  const groups: Array<{ oldStartLine: number; oldEndLine: number; spans: TextEditReplacedSpan[] }> = []
   for (const span of spans) {
     const oldStartLine = Math.max(1, lineAt(lineStarts, span.matchOffset) - EDIT_CONTEXT_LINES)
     // A zero-width span belongs to the line that contains its insertion point (start of that line for `before`).
@@ -277,4 +275,27 @@ export function computeMultiEditDiff(
     }
   }
   return { rows, ...counts, truncated }
+}
+
+const normalizeDiffText = (raw: string): string => raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+
+/** Diff the persisted text, including any text transform the caller applies before writing. */
+export function computeTextEditDiff(
+  rawOriginal: string, rawUpdated: string, redact: (text: string) => string,
+  options?: ComputeEditDiffOptions, appliedSpans?: readonly TextEditReplacedSpan[],
+): ToolEditDiff {
+  const original = normalizeDiffText(rawOriginal)
+  const updated = normalizeDiffText(rawUpdated)
+  let spans = appliedSpans
+  if (spans === undefined) {
+    let start = 0
+    const sharedLength = Math.min(original.length, updated.length)
+    while (start < sharedLength && original.charCodeAt(start) === updated.charCodeAt(start)) start++
+    let end = 0
+    while (end < sharedLength - start && original.charCodeAt(original.length - end - 1) === updated.charCodeAt(updated.length - end - 1)) end++
+    spans = [{ matchOffset: start, replacedLength: original.length - start - end, insertedLength: updated.length - start - end }]
+  }
+  const safeOriginal = redact(normalizeDiffText(redact(rawOriginal)))
+  const safeUpdated = redact(normalizeDiffText(redact(rawUpdated)))
+  return computeMultiEditDiff(original, updated, spans, (text) => text === original ? safeOriginal : safeUpdated, options)
 }

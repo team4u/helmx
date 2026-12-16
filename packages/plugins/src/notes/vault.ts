@@ -2,6 +2,7 @@
  * Cross-node Vault path validation, scanning, reading, atomic CAS saving,
  * rename/move with relative-link rewriting, and deletion with orphan-asset sweeps.
  */
+import { editableRevision, formatNumberedLines, paginateRawLines } from '@helmx/env-io'
 import { HelmxError, type ScopedNodeFs, type TargetPathRef } from '@helmx/protocol'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import {
@@ -54,7 +55,9 @@ export interface VaultAssetReferenceScanResult {
   skippedNoteCount: number
   hitScanLimit: boolean
 }
-export interface ReadVaultNoteOptions { offset?: number; limit?: number; signal?: AbortSignal }
+type ReadVaultNoteOptions = { offset?: number; limit?: number; signal?: AbortSignal } & (
+  { editable: true; redact: (text: string) => string } | { editable?: false }
+)
 export type RawNoteReadResult = Omit<NoteReadResult, 'vault' | 'nodeId' | 'target'>
 export type RawNoteSaveResult = Omit<NoteSaveResult, 'vault' | 'nodeId' | 'target'>
 export type RawNoteRenameResult = Omit<NoteRenameResult, 'vault' | 'nodeId' | 'target'> & {
@@ -406,8 +409,30 @@ export async function readVaultNoteWithFs(
   const relPath = normalizeNoteRelPath(rawPath)
   const offset = validatePositiveIntParam('offset', options.offset)
   const limit = validatePositiveIntParam('limit', options.limit)
-  const read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: options.signal }).catch((err) => mapScopedFsNoteError(err, relPath))
-  const parsed = parseNoteMarkdown(read.content, relPath)
+  const read = await fs.readText(relPath, {
+    maxBytes: NOTES_MAX_FILE_BYTES, signal: options.signal, requireExactUtf8: options.editable,
+  }).catch((err) => {
+    if (options.editable && err instanceof HelmxError && err.code === 'invalid_utf8') {
+      throw new HelmxError('editable_unavailable', err.message, 400, err.details)
+    }
+    mapScopedFsNoteError(err, relPath)
+  })
+  const meta = {
+    path: relPath, title: parseNoteMarkdown(read.content, relPath).title,
+    modifiedAt: Math.round(read.mtimeMs), size: read.size, sha256: read.sha256,
+  }
+  if (options.editable) {
+    const revision = editableRevision(fs.nodeId, read.canonicalPath, read.content, options.redact)
+    if (revision === undefined) throw new HelmxError('editable_unavailable', 'The note must be unredacted UTF-8 text without NUL bytes to use editable mode.', 400, { path: relPath })
+    const page = paginateRawLines(read.content, { offset, limit })
+    if ('error' in page) throw new HelmxError('editable_unavailable', page.error, 400, { path: relPath })
+    return {
+      ...meta, revision, content: formatNumberedLines(page.startLine, page.lines), totalLines: page.totalLines,
+      startLine: page.startLine, endLine: page.startLine + page.lines.length - 1, hasMore: page.nextOffset !== undefined,
+      ...(page.nextOffset !== undefined ? { nextOffset: page.nextOffset } : {}),
+      ...(page.truncation !== undefined ? { truncation: page.truncation } : {}),
+    }
+  }
   const lines = splitNoteLines(read.content)
   const totalLines = lines.length
 
@@ -429,8 +454,7 @@ export async function readVaultNoteWithFs(
     }
   }
   return {
-    path: relPath, title: parsed.title, content, totalLines, startLine, endLine, hasMore,
-    modifiedAt: Math.round(read.mtimeMs), size: read.size, sha256: read.sha256,
+    ...meta, content, totalLines, startLine, endLine, hasMore,
   }
 }
 

@@ -221,6 +221,9 @@ importers:
       '@helmx/protocol':
         specifier: workspace:*
         version: link:../protocol
+      diff:
+        specifier: 8.0.4
+        version: 8.0.4
       tar:
         specifier: 7.5.23
         version: 7.5.23
@@ -366,9 +369,6 @@ importers:
       '@helmx/protocol':
         specifier: workspace:*
         version: link:../protocol
-      diff:
-        specifier: 8.0.4
-        version: 8.0.4
       typebox:
         specifier: ^1.0.0
         version: 1.4.4

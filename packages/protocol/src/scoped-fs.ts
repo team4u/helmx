@@ -1,5 +1,6 @@
 /** Generic cross-node scoped filesystem (`ScopedNodeFs`) and read-only Git history contracts (browser-safe). */
 import type { EnvScanTreeOptions, EnvScanTreeResult, RpcFileKind } from './env-rpc.js'
+import type { ToolEditDiff } from './tool-presentation.js'
 
 export interface TargetPathRef { nodeId: string; path: string }
 export interface ScopedFsTarget { nodeId: string; rootPath: string }
@@ -18,9 +19,11 @@ export interface ScopedFsDirEntry extends ScopedFsStat {}
 export interface ScopedFsReadTextOptions {
   maxBytes?: number
   signal?: AbortSignal
+  requireExactUtf8?: boolean
 }
 
 export interface ScopedFsReadTextResult {
+  canonicalPath: string
   content: string
   size: number
   mtimeMs: number
@@ -56,28 +59,37 @@ export interface ScopedFsUpdateTextSnapshot extends ScopedFsReadTextResult {}
 
 export interface ScopedFsUpdateTextCasOptions extends ScopedFsReadTextOptions {
   expectedSha256?: string
+  revision?: string
+  redact?: (text: string) => string
 }
 
 export interface ScopedFsUpdateTextResult extends ScopedFsWriteResult {
+  canonicalPath: string
   content: string
   changed: boolean
 }
 
-/** Exact-text replacement only (line-ending-unified); Unicode normalization is used by the engine for diagnostics only. */
-export interface ScopedFsTextEdit {
+interface ExactTextReplacement {
   readonly oldText: string
   readonly newText: string
   readonly replaceAll?: boolean
   readonly allowEmbeddedMatch?: boolean
 }
 
+type LineBounds = { readonly start: number; readonly end: number }
+type LineReplacement = LineBounds & { readonly newText: string }
+type Insertion = { readonly before: number; readonly text: string } | { readonly after: number; readonly text: string }
+
+/** Line operations require a revision from the same canonical snapshot. */
+export type ScopedFsTextEdit = ExactTextReplacement | (LineBounds & ExactTextReplacement) | LineReplacement | Insertion
+
 export interface ScopedFsEditTextOptions extends ScopedFsUpdateTextCasOptions {
-  redact?: (text: string) => string
   transformContent?: (content: string) => string
 }
 
 export interface ScopedFsEditTextResult extends ScopedFsUpdateTextResult {
   totalReplacements: number
+  diff: ToolEditDiff
 }
 
 export interface ScopedFsOpenBinaryStreamOptions extends ScopedFsReadTextOptions {

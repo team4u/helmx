@@ -29,7 +29,6 @@
     "@helmx/protocol": "workspace:*",
     "@helmx/env-io": "workspace:*",
     "@helmx/envfabric": "workspace:*",
-    "diff": "8.0.4",
     "typebox": "^1.0.0"
   },
   "devDependencies": {

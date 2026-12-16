@@ -1631,14 +1631,20 @@
       "qualifiedId": "builtin:notes:edit",
       "visibility": "public",
       "inputFields": [
+        "after",
         "allowEmbeddedMatch",
         "append",
+        "before",
         "edits",
+        "end",
         "expectedSha256",
         "newText",
         "oldText",
         "path",
         "replaceAll",
+        "revision",
+        "start",
+        "text",
         "vault"
       ]
     },
@@ -1715,6 +1721,7 @@
       "qualifiedId": "builtin:notes:read",
       "visibility": "public",
       "inputFields": [
+        "editable",
         "limit",
         "offset",
         "path",

@@ -46,7 +46,7 @@ export interface CreateNotesPluginOptions {
 }
 
 const NOTES_SCREEN_TARGET = `screen:${C.NOTES_PLUGIN_ID}/${C.NOTES_SCREEN_ID}`
-const NOTES_TOOLS_SUFFIX = '(also builtin:notes.grep to locate lines, builtin:notes.edit for targeted edits)'
+const NOTES_TOOLS_SUFFIX = '(use builtin:notes.grep to locate lines, and read with editable:true before line-based builtin:notes.edit)'
 
 const NOTES_UI_COMMANDS: readonly CommandSpec[] = [
   {
@@ -520,10 +520,11 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
 
       registerVaultAction<C.ReadNoteInput, C.NoteReadResult>({
         id: 'read', idempotent: true, inputSchema: C.READ_INPUT_SCHEMA, outputSchema: C.READ_OUTPUT_SCHEMA,
-        description: 'Read a single standard Markdown note from a local or remote Notes Vault with optional 1-based line pagination (offset/limit) and backlinks',
-        cli: { command: ['notes', 'read'], description: 'Read a single Markdown note from a Notes Vault (supports --offset and --limit)', positional: [{ field: 'path', required: true }] },
+        description: 'Read Markdown with backlinks and optional 1-based offset/limit. Use editable:true for a bounded page of numbered lines and a revision for line-based edits.',
+        cli: { command: ['notes', 'read'], description: 'Read a Markdown note with optional --offset, --limit and --editable', positional: [{ field: 'path', required: true }] },
         async handler(input, target, context) {
           const note = await V.readVaultNoteWithFs(target.fs, input.path, {
+            ...(input.editable ? { editable: true as const, redact } : { editable: false as const }),
             ...(input.offset !== undefined ? { offset: input.offset } : {}),
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             ...(context.signal !== undefined ? { signal: context.signal } : {}),
@@ -549,12 +550,12 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
 
       registerVaultAction<C.EditNoteInput, C.EditNoteResult>({
         id: 'edit', idempotent: false, inputSchema: C.EDIT_INPUT_SCHEMA, outputSchema: C.EDIT_OUTPUT_SCHEMA,
-        description: 'Apply targeted exact replacement(s) (unique or replaceAll) or end-of-note append to a Markdown note with optimistic CAS protection',
-        cli: { command: ['notes', 'edit'], description: 'Apply targeted replacement(s) (unique or --replace-all) or body-end append to a Markdown note', positional: [{ field: 'path', required: true }] },
+        description: 'Apply exact replacement, line range replacement, directed insertion, range-scoped search, or append. Line operations require a revision from notes.read(editable:true). A mixed edits batch uses one original snapshot.',
+        cli: { command: ['notes', 'edit'], description: 'Apply exact or versioned line edits, a batch, or a Markdown append', positional: [{ field: 'path', required: true }] },
         async handler(input, target, context) {
-          const r = await editVaultNoteWithFs(target.fs, input, { redact, ...(context.signal !== undefined ? { signal: context.signal } : {}) })
-          syncIndexAfterUpsert(target.id, { path: r.path, content: r.content, sha256: r.sha256, modifiedAt: r.modifiedAt, size: r.size })
-          return { vault: target.id, nodeId: target.nodeId, path: r.path, target: Src.buildNoteDeepLinkTarget(r.path, target.id), sha256: r.sha256, modifiedAt: r.modifiedAt, size: r.size, totalLines: r.totalLines, appliedEdits: r.appliedEdits }
+          const { content, ...result } = await editVaultNoteWithFs(target.fs, input, { redact, signal: context.signal })
+          if (result.replaced) syncIndexAfterUpsert(target.id, { ...result, content })
+          return { ...result, vault: target.id, nodeId: target.nodeId, target: Src.buildNoteDeepLinkTarget(result.path, target.id) }
         },
       })
 
