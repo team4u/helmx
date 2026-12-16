@@ -185,9 +185,12 @@ describe('timeline-workbench-ux', () => {
     })
     const ui = mountNode()
     await ui.render(baseStore, e(ConversationPane, { conversationId: 42 }))
-    assert.ok(ui.host.querySelector('button[aria-label^="New topic"]') !== null)
+    // New topic lives once (workspace tab bar `+` / Mod+Shift+O); the conversation top bar keeps only the workbench toggle.
+    assert.ok(ui.host.querySelector('button[aria-label^="New topic"]') === null && ui.host.querySelector('.conv-new-topic-btn') === null)
     const workbenchBtn = ui.host.querySelector<HTMLButtonElement>('button[aria-label="Workbench"]')!
     assert.equal(workbenchBtn.querySelector('.pane-action-label')?.textContent, 'Workbench')
+    assert.equal(workbenchBtn.getAttribute('aria-pressed'), 'false')
+    assert.equal(workbenchBtn.getAttribute('data-badge-tone'), null)
 
     await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
     const popText = document.body.querySelector('.pane-title-popover')!.textContent ?? ''
@@ -195,6 +198,7 @@ describe('timeline-workbench-ux', () => {
 
     await actClick(workbenchBtn)
     assert.equal(baseStore.getRightOpen(), true)
+    assert.ok(workbenchBtn.classList.contains('btn-primary') && workbenchBtn.getAttribute('aria-pressed') === 'true')
     await actClick(workbenchBtn)
     assert.equal(baseStore.getRightOpen(), false)
     assert.equal(baseStore.zustand.getState().locationTargets.rightCollapsed, true)
@@ -602,9 +606,13 @@ describe('timeline-workbench-ux', () => {
       assert.ok(!docFetchUrls.some((url) => url.includes('/docs/hidden')))
 
       await ui.render(store, e(ConversationPane, { conversationId: 1 }))
+      // The entry never sums across panels: it carries the strongest tone as a dot and names each panel's own number.
       const workbench = buttonByText(ui.host, 'Workbench')
-      assert.match(workbench.textContent!, /3/)
-      assert.doesNotMatch(workbench.textContent!, /103/)
+      assert.equal(workbench.getAttribute('data-badge-tone'), 'warn')
+      assert.doesNotMatch(workbench.textContent!, /\d/)
+      assert.ok(workbench.querySelector('.badge') === null)
+      assert.equal(workbench.getAttribute('aria-label'), 'Workbench: 动态队列 3')
+      assert.match(workbench.getAttribute('title') ?? '', /动态队列 3/)
 
       await act(async () => { realSetTab('plugin:sample/removed') })
       await ui.render(store, rightEl)

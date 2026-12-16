@@ -315,4 +315,51 @@ describe('conversation-outline', () => {
       })
     })
   })
+
+  test('窄屏把大纲收进 ··· 菜单：无内容不占位，触发器隐藏后 Mod+G 仍认领，菜单项打开浮层且关闭后焦点回到更多按钮', async () => {
+    const entries: ConversationEntry[] = [
+      qEntry('601', '第一问：编排排查', 1000),
+      aEntry('602', [{ type: 'text', text: '## 诊断结论\n\n回答正文' }]),
+    ]
+    await withPane(makeConv(24), entries, { panel: 'primary' }, async (host) => {
+      const trigger = host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
+      const moreBtn = host.querySelector<HTMLButtonElement>('.pane-more-menu button')!
+      assert.ok(trigger !== null && moreBtn !== null)
+      const openState = () => trigger.getAttribute('aria-expanded')
+      const fire = () => act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-outline', panel: 'primary' } })) })
+
+      // The narrow-pane CSS rule folds the trigger away; Mod+G keeps claiming through the visible `···` anchor.
+      trigger.style.display = 'none'
+      await fire()
+      assert.deepEqual([openState(), document.querySelector('.conversation-outline-popover') !== null], ['true', true])
+      await actKey(document.activeElement!, 'Escape')
+      await flushMacrotask()
+      assert.deepEqual([openState(), document.activeElement === moreBtn], ['false', true])
+      // A hidden trigger AND a hidden anchor (collapsed stage) never claim the key.
+      moreBtn.style.display = 'none'
+      await fire()
+      assert.equal(openState(), 'false')
+
+      // The `···` menu carries the outline with its turn count and opens the same popover.
+      moreBtn.style.display = ''
+      await act(async () => { moreBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); moreBtn.click() })
+      const outlineItem = [...document.body.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].find((el) => el.classList.contains('conv-more-outline-item'))!
+      assert.ok(outlineItem !== null && outlineItem.querySelector('.badge')?.textContent === '1')
+      await actClick(outlineItem)
+      assert.deepEqual([openState(), document.querySelector('.conversation-outline-popover [role="listbox"]') !== null], ['true', true])
+      await flushMacrotask()
+      assert.ok(document.activeElement === document.querySelector('.conversation-outline-popover input'), 'the menu does not pull focus back from the outline search')
+      await actKey(document.activeElement!, 'Escape')
+      await flushMacrotask()
+      assert.deepEqual([openState(), document.activeElement === moreBtn, document.querySelector('.pane-more-popover') === null], ['false', true, true])
+    })
+
+    // No outline content: the trigger and the menu item both stay out of the way.
+    await withPane(makeConv(25), [], { panel: 'primary' }, async (host) => {
+      assert.ok(host.querySelector('.conversation-outline-trigger') === null)
+      const moreBtn = host.querySelector<HTMLButtonElement>('.pane-more-menu button')!
+      await act(async () => { moreBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); moreBtn.click() })
+      assert.ok(![...document.body.querySelectorAll('[role="menuitem"]')].some((el) => el.classList.contains('conv-more-outline-item')))
+    })
+  })
 })

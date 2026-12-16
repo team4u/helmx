@@ -16,7 +16,6 @@ export interface WorkbenchTab {
   id: string; label: string; order: number; count: number; tone: WorkbenchBadgeTone
   footerText?: string; pluginId?: string; spec?: WorkbenchPanelSpec
 }
-export interface WorkbenchSummaryBadge { totalCount: number; tone: WorkbenchBadgeTone }
 export interface PartitionedArtifacts { readonly deliverables: ReadonlyArray<ArtifactMetadata>; readonly spills: ReadonlyArray<ArtifactMetadata> }
 export interface ArtifactTurnCorrelation { readonly turnNumber: number; readonly entryId: string }
 export interface CorrelatedArtifactItem { readonly artifact: ArtifactMetadata; readonly turn?: ArtifactTurnCorrelation }
@@ -81,15 +80,24 @@ export function buildWorkbenchTabs(input: {
   return tabs.sort((a, b) => a.order - b.order)
 }
 
-export function summarizeWorkbenchBadge(tabs: ReadonlyArray<WorkbenchTab>): WorkbenchSummaryBadge {
-  let totalCount = 0
+/**
+ * Tone of the workbench entry: the strongest tone among panels that currently report a count
+ * (`warn` over `accent`). Counts are never summed across panels and no tone is derived from the
+ * conversation status, so a dot never claims an error the panels did not report.
+ */
+export function summarizeWorkbenchTone(tabs: ReadonlyArray<WorkbenchTab>): WorkbenchBadgeTone {
   let tone: WorkbenchBadgeTone = 'neutral'
   for (const tab of tabs) {
-    totalCount += tab.count
+    if (tab.count <= 0) continue
     if (tab.tone === 'warn') tone = 'warn'
     else if (tab.tone === 'accent' && tone !== 'warn') tone = 'accent'
   }
-  return { totalCount, tone }
+  return tone
+}
+
+/** Each panel's own number, e.g. `Changes 4 · Tasks 2`; panels without a count are omitted. */
+export function describeWorkbenchPanels(tabs: ReadonlyArray<WorkbenchTab>, separator = ' · '): string {
+  return tabs.filter((tab) => tab.count > 0).map((tab) => `${tab.label} ${tab.count}`).join(separator)
 }
 
 export const resolveActiveWorkbenchTab = (requestedTab: string | undefined, tabs: ReadonlyArray<WorkbenchTab>): string =>

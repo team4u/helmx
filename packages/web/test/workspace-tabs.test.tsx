@@ -9,7 +9,7 @@ import { act } from 'react'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol/browser'
 import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conversation/right-stage-view-model.js'
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
-import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
+import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { rightStageFrameKey, type RememberedTabRightStage } from '../src/lib/right-stage-model.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
@@ -698,7 +698,9 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const addBtn = host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!
       assert.equal(addBtn.getAttribute('aria-label'), 'New topic')
       await actClick(addBtn)
-      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant'))
+      // Same resolver as Mod+Shift+O: outside a conversation the default agent is the one behind
+      // the latest human root conversation (here `coder`), not the first profile in the list.
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
 
       const emptyProfilesStore = makeTestStore({ primaryTarget: { kind: 'overview' }, profiles: [] })
       await rerender(e(TooltipProvider, null, e(HelmxExternalStoreContext.Provider, { value: emptyProfilesStore }, e(WorkspaceTabBar))))
@@ -738,6 +740,50 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await actDo(() => fallbackStore.actions.refreshAssets())
       assert.equal(getTab(fallbackStore, 'settings:profiles')?.fixed, false)
       assert.ok(host.querySelector('[data-tab-key="settings:profiles"] .helmx-tab-strip-close') !== null)
+    })
+  })
+
+  test('trailing [+] inherits node/cwd from a human conversation, skips automation-owned ones, keeps an unsent standby draft on its exact target, and a conversation keeps the only restore entry', async () => {
+    const profiles: Profile[] = [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder', description: '', skills: [] }]
+    const remote = makeConv(1, { title: 'Remote Work', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app' })
+    const automated = makeConv(2, { title: 'Automation', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/auto', ownedBy: 'helmx', updatedAt: 9_000 })
+    const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations: [remote, automated], profiles })
+    const envKey = standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app' })
+
+    await withTabBar(store, async ({ host }) => {
+      // Automation-owned (helmx) conversations lend no environment: clean standby of the default agent
+      // (the agent of the latest human root conversation, here `coder`).
+      await actDo(() => store.actions.openTarget(convT(2)))
+      await actClick(host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!)
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
+      assert.equal(tabKeys(store).filter((k) => k.startsWith('agent:')).length, 1)
+
+      // Human conversation: same agent + node + cwd as the Mod+Shift+O target.
+      await actDo(() => store.actions.openTarget(convT(1)))
+      await actClick(host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!)
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder', { nodeId: 'remote-box', cwd: '/srv/app' }))
+
+      // Existing draft conflict: an unsent draft on that very standby keeps `[+]` on the same target
+      // (environment intact, one tab, draft untouched) instead of stripping node/cwd and hiding it.
+      updateStandbyDraft(envKey, { text: 'unsent draft' })
+      const tabsBefore = tabKeys(store)
+      await actClick(host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!)
+      assert.deepEqual([store.getPrimaryTarget(), tabKeys(store), getStandbyDraft(envKey).text], [agentT('coder', { nodeId: 'remote-box', cwd: '/srv/app' }), tabsBefore, 'unsent draft'])
+      assert.ok(host.querySelector<HTMLElement>('[data-tab-key="agent:coder"]')?.getAttribute('data-preview') === null)
+      resetStandbyDrafts()
+
+      // Desktop restore is deduplicated: with right tabs collapsed, a conversation restores them from
+      // its own `Workbench` toggle, so the tab bar shows neither the restore button nor the opener;
+      // any other primary target still gets the restore button, and an empty right stage keeps the opener.
+      await actDo(() => { store.actions.openTarget(convT(1)); store.actions.openTarget({ kind: 'overview' }, { split: true }); store.actions.collapseRightStage() })
+      assert.equal(store.getRightStage().tabs.length, 1)
+      assert.ok(host.querySelector('.workspace-tab-split-expand-btn') === null && host.querySelector('.workspace-tab-split-picker-btn') === null)
+      await actDo(() => store.actions.openTarget({ kind: 'models' }))
+      assert.ok(host.querySelector('[data-testid="workspace-tab-split-picker-btn"]') !== null && host.querySelector('.workspace-tab-split-expand-btn') === null)
+      await actDo(() => { store.actions.openTarget({ kind: 'overview' }, { split: true }); store.actions.collapseRightStage() })
+      assert.ok(host.querySelector('[data-testid="workspace-tab-split-expand-btn"]') !== null && host.querySelector('.workspace-tab-split-picker-btn') === null)
+      await actDo(() => store.actions.expandRightStage())
+      assert.ok(host.querySelector('.workspace-tab-split-expand-btn') === null && host.querySelector('.workspace-tab-split-picker-btn') === null)
     })
   })
 

@@ -5,6 +5,7 @@ import {
   EmptyState,
   HelmxIcon,
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
   SearchBox,
@@ -58,8 +59,16 @@ export interface ConversationOutlinePopoverProps {
   onOpenChange?: (open: boolean) => void
   hasItems?: boolean
   panel?: 'primary' | 'split'
+  /**
+   * The `···` menu button that offers the outline on narrow panes, where the top bar trigger is
+   * hidden by CSS. The popover then hangs off that button, `Mod+G` claims through its visibility
+   * and focus returns to it on close.
+   */
+  menuAnchorRef?: React.RefObject<HTMLElement | null>
   onSelectTarget: (target: OutlineJumpTarget) => void
 }
+
+const EMPTY_RECT = { x: 0, y: 0, top: 0, right: 0, bottom: 0, left: 0, width: 0, height: 0, toJSON: () => ({}) } as unknown as DOMRect
 
 export function ConversationOutlinePopover({
   nodes,
@@ -83,6 +92,7 @@ export function ConversationOutlinePopover({
   onOpenChange,
   hasItems,
   panel = 'primary',
+  menuAnchorRef,
   onSelectTarget,
 }: ConversationOutlinePopoverProps) {
   const { t } = useWebLocale()
@@ -110,6 +120,17 @@ export function ConversationOutlinePopover({
   const openRef = useRef(open)
   openRef.current = open
   const hasAnyItems = hasItems ?? nodes.length > 0
+
+  // Visible trigger first; a hidden one (narrow pane folds it into the `···` menu) falls back to
+  // the menu button, which must itself be visible (never inside a collapsed or inert stage).
+  const resolveAnchorElement = (): HTMLElement | null => {
+    const trigger = triggerRef.current
+    if (trigger !== null && isElementVisibleInDocument(trigger)) return trigger
+    const menuAnchor = menuAnchorRef?.current ?? null
+    return menuAnchor !== null && isElementVisibleInDocument(menuAnchor) ? menuAnchor : null
+  }
+  const virtualAnchorRef = useRef<{ getBoundingClientRect: () => DOMRect }>({ getBoundingClientRect: () => resolveAnchorElement()?.getBoundingClientRect() ?? EMPTY_RECT })
+  const triggerHidden = (): boolean => triggerRef.current === null || !isElementVisibleInDocument(triggerRef.current)
 
   const liveClockActive =
     open &&
@@ -194,11 +215,10 @@ export function ConversationOutlinePopover({
     triggerRef,
     'toggle-outline',
     () => {
-      const triggerEl = triggerRef.current
+      const anchorEl = resolveAnchorElement()
       if (
-        !hasAnyItems || triggerEl === null || !triggerEl.isConnected ||
-        !isElementVisibleInDocument(triggerEl) ||
-        triggerEl.closest('[inert], [aria-hidden="true"]') !== null
+        !hasAnyItems || anchorEl === null || !anchorEl.isConnected ||
+        anchorEl.closest('[inert], [aria-hidden="true"]') !== null
       ) return false
       setOpen(!openRef.current)
       return true
@@ -351,6 +371,7 @@ export function ConversationOutlinePopover({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
+      <PopoverAnchor virtualRef={virtualAnchorRef} />
       <PopoverTrigger asChild>
         <Button
           ref={triggerRef}
@@ -386,6 +407,8 @@ export function ConversationOutlinePopover({
           }}
           onCloseAutoFocus={(e) => {
             if (closedBySelectRef.current) { closedBySelectRef.current = false; e.preventDefault(); return }
+            const menuAnchor = menuAnchorRef?.current ?? null
+            if (menuAnchor !== null && triggerHidden()) { e.preventDefault(); if (isElementVisibleInDocument(menuAnchor)) menuAnchor.focus({ preventScroll: true }); return }
             const active = document.activeElement
             if (active !== null && active !== document.body && active !== document.documentElement) e.preventDefault()
           }}

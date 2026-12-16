@@ -1,33 +1,34 @@
-/** Action cluster of the conversation top bar: outline, new topic, workbench, promote, more menu. */
+/** Action cluster of the conversation top bar: outline, workbench toggle, promote, more menu (outline on narrow panes). */
 import { useRef } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
-  DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, Tooltip, useScreenTopbarNavigation, useScreenTopbarTrailing, type BadgeTone,
+  DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, Tooltip, useScreenTopbarNavigation, useScreenTopbarTrailing,
 } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { conversationsApi } from '../../lib/api.js'
-import { formatModShiftShortcut, formatModShortcut } from '../../shell/shortcuts-model.js'
+import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { isConversationDeletable } from '../../shell/sidebar-model.js'
 import { ConversationOutlinePopover } from '../ConversationOutlinePopover.js'
-import type { WorkbenchSummaryBadge, WorkbenchTab } from '../workbench-model.js'
+import { describeWorkbenchPanels, type WorkbenchBadgeTone, type WorkbenchTab } from '../workbench-model.js'
 import type { ConversationPaneActions as ConversationPaneActionsApi, ConversationPaneOutline } from './pane-hooks.js'
 
 export interface ConversationPaneActionsProps {
   conversation: ConversationSummary; isSplit?: boolean; isCompacting: boolean; compactPending: boolean
-  actionPending: string | null; canCreateThread: boolean; archived: boolean; canManageArchive: boolean
+  actionPending: string | null; archived: boolean; canManageArchive: boolean
   outline: ConversationPaneOutline; showOutline?: boolean; timelineHasItems: boolean
-  workbench: { tabs: ReadonlyArray<WorkbenchTab>; badge: WorkbenchSummaryBadge; hasPanel: boolean; active: boolean; hasAnyArtifacts: boolean; hasRightTabs?: boolean }
+  /** `tone` is the aggregated status of panels that currently report a count; each panel keeps its own number in the picker. */
+  workbench: { tabs: ReadonlyArray<WorkbenchTab>; tone: WorkbenchBadgeTone; active: boolean }
   moreOpen: boolean; onMoreOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']; onToggleArchive: () => void; onRename: () => void
-  onNewThread: () => void; onOpenWorkbench: () => void; onPromoteToPrimary?: () => void
+  onOpenWorkbench: () => void; onPromoteToPrimary?: () => void
   onRequestReset: () => void; onRequestDelete: () => void
 }
 
 export function ConversationPaneActions({
-  conversation, isSplit, isCompacting, compactPending, actionPending, canCreateThread, archived, canManageArchive,
+  conversation, isSplit, isCompacting, compactPending, actionPending, archived, canManageArchive,
   outline, showOutline = true, timelineHasItems, workbench, moreOpen, onMoreOpenChange,
-  runAction, onToggleArchive, onRename, onNewThread, onOpenWorkbench, onPromoteToPrimary, onRequestReset, onRequestDelete,
+  runAction, onToggleArchive, onRename, onOpenWorkbench, onPromoteToPrimary, onRequestReset, onRequestDelete,
 }: ConversationPaneActionsProps) {
   const { t } = useWebLocale()
   const hostTopbarTrailing = useScreenTopbarTrailing()
@@ -37,13 +38,19 @@ export function ConversationPaneActions({
   const suppressCloseFocusRef = useRef(false)
 
   const archivePending = actionPending === 'archive' || actionPending === 'restore-archive'
-  const workbenchCount = workbench.badge.totalCount
-  const workbenchBadgeTone: BadgeTone = workbench.badge.tone === 'warn' ? 'warn' : workbench.badge.tone === 'accent' ? 'accent' : 'neutral'
-  const showWorkbench = !isSplit && (workbenchCount > 0 || workbench.hasPanel || workbench.hasAnyArtifacts || workbench.hasRightTabs === true)
+  // The toggle is the single right-stage entry of a conversation (desktop restore, mobile workbench);
+  // it is a status dot rather than a sum across panels, and never infers an error.
+  const showWorkbench = !isSplit
+  const workbenchPanels = describeWorkbenchPanels(workbench.tabs)
+  const workbenchLabel = workbenchPanels === '' ? t('conv.pane.workbench') : t('conv.pane.workbenchWithPanels', { panels: workbenchPanels })
+  const workbenchTitle = `${t('conv.pane.workbenchTitle', { shortcut: formatModShortcut('J') })}${workbenchPanels === '' ? '' : ` · ${workbenchPanels}`}`
+  const showOutlineEntry = showOutline && timelineHasItems
 
   return (
     <div className="pane-actions">
-      {showOutline ? (
+      {showOutlineEntry ? (
+        /* Narrow panes fold the trigger into the `···` menu below; the popover then hangs off that
+           menu button and `Mod+G` keeps claiming through it. */
         <ConversationOutlinePopover
           open={outline.open} onOpenChange={outline.onOpenChange} hasItems={timelineHasItems}
           panel={isSplit ? 'split' : 'primary'} badgeCount={outline.badgeCount} nodes={outline.nodes}
@@ -51,21 +58,16 @@ export function ConversationPaneActions({
           summaryTurnCount={conversation.completionSeq > 0 ? conversation.completionSeq : undefined}
           hasEarlierHistory={outline.hasEarlierHistory} loadingEarlierHistory={outline.loadingEarlierHistory}
           onLoadEarlierHistory={outline.loadEarlierHistory} onSelectTarget={outline.onSelectTarget}
+          menuAnchorRef={moreButtonRef}
         />
-      ) : null}
-      {canCreateThread && !isSplit ? (
-        <Button size="sm" className="conv-new-topic-btn" icon={<HelmxIcon name="plus" size={12} />} aria-label={t('conv.pane.newTopic')} title={t('conv.pane.newTopicTitle', { shortcut: formatModShiftShortcut('O') })} disabled={actionPending !== null} onClick={onNewThread}>
-          <span className="pane-action-label">{t('conv.pane.newTopic')}</span>
-        </Button>
       ) : null}
       {showWorkbench ? (
         <Button
           size="sm" variant={workbench.active ? 'primary' : 'secondary'} icon={<HelmxIcon name="panel-right" size={12} />}
-          aria-label={workbenchCount > 0 ? t('conv.pane.workbenchWithCount', { count: workbenchCount }) : t('conv.pane.workbench')}
-          title={t('conv.pane.workbenchTitle', { shortcut: formatModShortcut('J') })} onClick={onOpenWorkbench}
+          className="conv-workbench-btn" data-badge-tone={workbench.tone === 'neutral' ? undefined : workbench.tone}
+          aria-label={workbenchLabel} title={workbenchTitle} aria-pressed={workbench.active} onClick={onOpenWorkbench}
         >
           <span className="pane-action-label">{t('conv.pane.workbench')}</span>
-          {workbenchCount > 0 && <Badge tone={workbenchBadgeTone} className="tabular-nums">{workbenchCount}</Badge>}
         </Button>
       ) : null}
       {isSplit && onPromoteToPrimary !== undefined ? (
@@ -90,6 +92,15 @@ export function ConversationPaneActions({
                 e.preventDefault(); moreButtonRef.current?.focus()
               }}
             >
+              {showOutlineEntry ? (
+                <DropdownMenuItem
+                  className="popover-item conv-more-outline-item" icon="list-tree"
+                  trailing={outline.badgeCount > 0 ? <Badge tone="neutral" className="tabular-nums">{outline.badgeCount}</Badge> : undefined}
+                  onSelect={() => { suppressCloseFocusRef.current = true; outline.onOpenChange(true) }}
+                >
+                  {t('conv.outline.trigger')}
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onRename() }}>
                 <span className="pane-more-item-label"><HelmxIcon name="edit" size={13} />{t('conv.pane.renameConversation')}</span>
               </DropdownMenuItem>

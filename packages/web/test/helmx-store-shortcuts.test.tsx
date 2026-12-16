@@ -508,7 +508,13 @@ describe('helmx-store-shortcuts', () => {
     assert.equal(shell.classList.contains('sidebar-collapsed'), true)
     dispatchWindowKey(modInit('b'))
     assert.equal(shell.classList.contains('sidebar-collapsed'), false)
-    assert.ok(primaryPane.querySelector<HTMLButtonElement>('.conversation-topbar button[aria-label="New topic"]')?.title.includes(formatModShiftShortcut('O')))
+    // New topic is a single entry in the workspace tab bar (same target as Mod+Shift+O); the conversation top bar has no duplicate.
+    // Sidebar keeps the role picker; the conversation top bar has no third copy.
+    const newTopicButtons = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="New topic"]')]
+    assert.deepEqual(newTopicButtons.map((b) => b.closest('.helmx-sidebar') !== null), [true, false])
+    await act(async () => { newTopicButtons[1]!.focus() })
+    assert.ok((document.body.querySelector('.helmx-tooltip-content')?.textContent ?? '').includes(formatModShiftShortcut('O')))
+    assert.ok(primaryPane.querySelector('.conversation-topbar button[aria-label="New topic"]') === null)
     assert.ok(primaryPane.querySelector<HTMLButtonElement>('button[aria-label^="Workbench"]')?.title.includes(formatModShortcut('J')))
     assert.match(wbView.textContent ?? '', /primary-artifact\.md/)
 
