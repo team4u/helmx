@@ -1,10 +1,10 @@
 /** Unified right-stage host container (`RightStageShell`). */
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  Badge, Button, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem,
-  HelmxIcon, IconButton, KeepAliveBoundary, TabStrip, Tooltip, formatShortcutDisplay,
-  useIsomorphicLayoutEffect, type HelmxIconName, type ScreenTabMetaUpdate, type TabStripItem,
-  type TabStripLabels, type TabSwitcherSection,
+  Badge, Button, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
+  HelmxIcon, IconButton, KeepAliveBoundary, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
+  useIsomorphicLayoutEffect, useScreenTopbarNavigation, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type TabStripItem,
+  type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection,
 } from '@helmx/ui'
 import { ScreenParamsContext } from '@helmx/plugin-client'
 import type { ScreenParamsScope } from '@helmx/protocol/browser'
@@ -20,7 +20,9 @@ import {
   useLocationTargets, usePlugins, useRememberedRightConversationIds, useRightLocked,
   useRightMaximized, useRightStage, useStoreActions, useUiPreferences, useWorkbenchState, useWorkspaceTabs,
 } from '../lib/store-context.js'
-import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
+import { COMPACT_MOBILE_MAX_WIDTH, isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
+import { useElementWidth } from '../lib/use-element-width.js'
+import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from '../shell/rail-views-preference.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
@@ -44,7 +46,10 @@ import { useWorkbenchTabs } from './workbench-hooks.js'
 import { WorkbenchSurfaceBody } from './WorkbenchView.js'
 import { WorkspaceFileSurface } from './WorkspaceFileSurface.js'
 
-export interface RightStageTargetRenderOptions { visible?: boolean; tabKey?: string; onTabMetaChange?: (meta: ScreenTabMetaUpdate) => void }
+export interface RightStageTargetRenderOptions {
+  visible?: boolean; tabKey?: string; onTabMetaChange?: (meta: ScreenTabMetaUpdate) => void
+  setBeforeTabClose?: (handler: ScreenBeforeTabCloseHandler | null) => void
+}
 export interface RightStageShellProps {
   inline: boolean
   activeConversationId: number | undefined
@@ -73,13 +78,15 @@ function RightStageFrameWrapper({ active, children }: { active: boolean; childre
 function RightStageTabBar({
   rightStage, tabItems, inline, visible, rightMaximized, rightLocked, closeShortcut,
   activeConversationId, workbenchScopeConvId, primaryDirty, dirtyTabKeySet, dirtyConvIds,
-  onOpenWorkbenchTab, onSwapWithPrimary,
+  onOpenWorkbenchTab, onSwapWithPrimary, onCloseTab, onCloseOthers, onCloseToRight, onCloseAll,
 }: {
   rightStage: RightStageState; tabItems: ReadonlyArray<TabStripItem>; inline: boolean; visible: boolean
   rightMaximized: boolean; rightLocked: boolean; closeShortcut?: string
   activeConversationId: number | undefined; workbenchScopeConvId: number | undefined
   primaryDirty: boolean; dirtyTabKeySet: ReadonlySet<string>; dirtyConvIds: ReadonlySet<number>
   onOpenWorkbenchTab: (tab: string) => void; onSwapWithPrimary?: (key: string) => void
+  onCloseTab: (key: string) => void; onCloseOthers: (keepKey: string) => void
+  onCloseToRight: (pivotKey: string) => void; onCloseAll: () => void
 }) {
   const { locale, t } = useWebLocale()
   const { primaryTarget } = useLocationTargets()
@@ -188,8 +195,8 @@ function RightStageTabBar({
       variant="panel" visible={visible} className="right-stage-tab-bar" items={tabItems} activeKey={rightStage.activeKey}
       compactSections={compactSections} ariaLabel={t('conv.rightStage.tabStripAria')}
       onActivate={actions.activateRightTab} onReorder={actions.reorderRightTab} onPin={actions.pinRightTab}
-      onClose={actions.closeRightTab} onCloseOthers={actions.closeOtherRightTabs} onCloseToRight={actions.closeRightTabsToRight}
-      onCloseAll={actions.closeRightStage} renderMenuItems={renderMenuItems} labels={labels} closeShortcut={closeShortcut}
+      onClose={onCloseTab} onCloseOthers={onCloseOthers} onCloseToRight={onCloseToRight}
+      onCloseAll={onCloseAll} renderMenuItems={renderMenuItems} labels={labels} closeShortcut={closeShortcut}
       leading={inline && rightMaximized ? (
         <Tooltip content={t('conv.rightStage.exitMaximizeTitle')} side="bottom">
           <Button variant="secondary" size="sm" icon={<HelmxIcon name="arrow-left" size={13} />} className="right-stage-exit-maximize-btn" onClick={actions.toggleRightMaximized}>
@@ -245,9 +252,21 @@ function FlattenedWorkbenchFrame({
     [setScreenParams],
   )
   const scope = useMemo<ScreenParamsScope>(() => ({ params: routeParams, setParams: setWorkbenchRouteParams, isSplit: true }), [routeParams, setWorkbenchRouteParams])
+  const hostNavigation = useScreenTopbarNavigation()
+  const activeWorkbenchLabel = tabs.find((tab) => tab.id === frame.tab)?.label ?? frame.tab
+  const hasHostNavigation = hostNavigation.leading !== undefined || hostNavigation.trailing !== undefined
   return (
     <ScreenParamsContext.Provider value={scope}>
       <div className="right-stage-wb-frame">
+        {hasHostNavigation ? (
+          <header className="pane-topbar workbench-host-topbar">
+            <div className="pane-title-group">
+              {hostNavigation.leading !== undefined && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
+              <span className="pane-title">{activeWorkbenchLabel}</span>
+            </div>
+            {hostNavigation.trailing !== undefined ? <div className="pane-actions">{hostNavigation.trailing}</div> : null}
+          </header>
+        ) : null}
         <div className="helmx-workbench-view" data-workbench-panel={frame.tab}>
           <WorkbenchSurfaceBody conversationId={convId} conversation={conversation} activeTab={frame.tab} tabs={tabs} params={workbenchParams} onResetInvalidTab={onResetInvalidTab} onDirtyChange={onDirtyChange} active={isActive} />
         </div>
@@ -274,11 +293,12 @@ function RightStageConversationFrameHost({ frameKey, conversationId, isActive, o
 
 function RightStageAuxiliaryFrameHost({
   frameKey, frame, isActive, primaryConversationId, rightLocked, lockedWorkbenchConversationId,
-  onResetInvalidTab, onScreenTabMetaChange, renderTargetPane,
+  onResetInvalidTab, onScreenTabMetaChange, registerBeforeTabClose, renderTargetPane,
 }: {
   frameKey: string; frame: Exclude<RightStageFrame, { kind: 'conversation' }>; isActive: boolean
   primaryConversationId: number | undefined; rightLocked: boolean; lockedWorkbenchConversationId: number | undefined
   onResetInvalidTab: (tab: string) => void; onScreenTabMetaChange: (frameKey: string, meta: ScreenTabMetaUpdate | null) => void
+  registerBeforeTabClose: (frameKey: string, handler: ScreenBeforeTabCloseHandler | null) => void
   renderTargetPane: (target: Exclude<ResolvedTarget, { kind: 'conversation' }>, options?: RightStageTargetRenderOptions) => ReactNode
 }): ReactNode {
   const dirtyRef = useRef(false)
@@ -302,8 +322,13 @@ function RightStageAuxiliaryFrameHost({
     mountedRef.current = true
     if (dirtyRef.current) setRightStageTabDirty(frameKey, true)
     if (tabMetaRef.current !== null) onScreenTabMetaChange(frameKey, tabMetaRef.current)
-    return () => { mountedRef.current = false; clearRightStageTabDirty(frameKey); onScreenTabMetaChange(frameKey, null) }
-  }, [frameKey, onScreenTabMetaChange])
+    return () => {
+      mountedRef.current = false
+      registerBeforeTabClose(frameKey, null)
+      clearRightStageTabDirty(frameKey)
+      onScreenTabMetaChange(frameKey, null)
+    }
+  }, [frameKey, onScreenTabMetaChange, registerBeforeTabClose])
 
   const body: ReactNode = frame.kind === 'workbench' ? (
     <FlattenedWorkbenchFrame frame={frame} primaryConversationId={primaryConversationId} rightLocked={rightLocked} lockedWorkbenchConversationId={lockedWorkbenchConversationId} isActive={isActive} onResetInvalidTab={onResetInvalidTab} onDirtyChange={handleDirtyChange} />
@@ -316,7 +341,12 @@ function RightStageAuxiliaryFrameHost({
       <ArtifactPreviewSurface artifactId={frame.artifactId} conversationId={frame.conversationId} active={isActive} />
     </div>
   ) : (
-    <div className="right-stage-target-frame">{renderTargetPane(frame, { visible: isActive, tabKey: frameKey, onTabMetaChange: handleTabMetaChange })}</div>
+    <div className="right-stage-target-frame">
+      {renderTargetPane(frame, {
+        visible: isActive, tabKey: frameKey, onTabMetaChange: handleTabMetaChange,
+        setBeforeTabClose: (handler) => registerBeforeTabClose(frameKey, handler),
+      })}
+    </div>
   )
   return <RightStageFrameWrapper active={isActive}>{body}</RightStageFrameWrapper>
 }
@@ -328,7 +358,9 @@ export function RightStageShell({
   const externalStore = useContext(HelmxExternalStoreContext)
   const rightStage = useRightStage()
   const rememberedRightConversationIds = useRememberedRightConversationIds()
-  const { rightOpen } = useLocationTargets()
+  const { rightOpen, primaryTarget } = useLocationTargets()
+  const plugins = usePlugins()
+  const uiPreferences = useUiPreferences()
   const focusedPanel = useFocusedPanel()
   const rightMaximized = useRightMaximized()
   const rightLocked = useRightLocked()
@@ -390,6 +422,52 @@ export function RightStageShell({
     () => resolveEffectiveRightWorkbenchConvId({ frame: activeFrame, primaryConversationId: activeConversationId, rightLocked, lockedWorkbenchConversationId }),
     [activeFrame, activeConversationId, rightLocked, lockedWorkbenchConversationId],
   )
+  const workbenchScopedSummary = useConversationSummary(workbenchScopeConvId)
+  const workbenchScopedDetail = useConversationDetail(workbenchScopeConvId)
+  const workbenchScopedConv = workbenchScopedSummary ?? workbenchScopedDetail
+  const availableWorkbenchTabsForNav = useWorkbenchTabs(workbenchScopeConvId, workbenchScopedConv)
+  const openWorkbenchTabIdsForNav = useMemo(() => {
+    const ids = new Set<string>()
+    if (workbenchScopeConvId !== undefined) {
+      for (const frame of rightStage.tabs) {
+        if (frame.kind === 'workbench' && (frame.conversationId ?? activeConversationId) === workbenchScopeConvId) ids.add(frame.tab)
+      }
+    }
+    return ids
+  }, [rightStage.tabs, workbenchScopeConvId, activeConversationId])
+  const unopenedWorkbenchTabsForNav = useMemo(
+    () => availableWorkbenchTabsForNav.filter((p) => !openWorkbenchTabIdsForNav.has(p.id)),
+    [availableWorkbenchTabsForNav, openWorkbenchTabIdsForNav],
+  )
+  const compactSections = useMemo<ReadonlyArray<TabSwitcherSection> | undefined>(() => {
+    const sections: TabSwitcherSection[] = []
+    if (workbenchScopeConvId !== undefined && unopenedWorkbenchTabsForNav.length > 0) {
+      sections.push({
+        label: t('conv.rightStage.workbenchLabel'),
+        items: unopenedWorkbenchTabsForNav.map((p) => ({
+          key: p.id, label: p.label, icon: resolveRightWorkbenchPanelIcon(p.id, groupedUi),
+          trailing: p.count > 0 ? <Badge tone={p.tone}>{p.count}</Badge> : undefined,
+        })),
+        onSelect: (tab) => actions.openRightWorkbench({ tab, conversationId: workbenchScopeConvId }),
+      })
+    }
+    const canonical = buildCanonicalScreenSidebarEntries({ sidebarItems: groupedUi.sidebarItems, screens: groupedUi.screens, conversations, locale, plugins })
+    const { pinned, unpinned } = partitionSidebarViewEntries(canonical, uiPreferences.sidebarViews)
+    const openRightKeysForNav = new Set(rightStage.tabs.map(rightStageFrameKey))
+    const unopenedViews = [...pinned, ...unpinned].filter((e) => !isSameResolvedTarget(e.target, primaryTarget) && !openRightKeysForNav.has(rightStageFrameKey(e.target)))
+    if (unopenedViews.length > 0) {
+      const targetByKey = new Map(unopenedViews.map((e) => [e.screenKey, e.target] as const))
+      sections.push({
+        label: t('shell.split.viewsSection'),
+        items: unopenedViews.map((e) => ({ key: `view:${e.screenKey}`, label: e.label, icon: e.icon as HelmxIconName })),
+        onSelect: (key) => {
+          const target = targetByKey.get(key.startsWith('view:') ? key.slice('view:'.length) : key)
+          if (target !== undefined) actions.openTarget(target, { split: true })
+        },
+      })
+    }
+    return sections.length > 0 ? sections : undefined
+  }, [workbenchScopeConvId, unopenedWorkbenchTabsForNav, groupedUi, conversations, locale, plugins, uiPreferences.sidebarViews, rightStage.tabs, primaryTarget, actions, t])
   const scopedArtifacts = useConversationArtifacts(workbenchScopeConvId)
   const primaryArtifacts = useConversationArtifacts(activeConversationId !== undefined && activeConversationId !== workbenchScopeConvId ? activeConversationId : undefined)
   const artifactNames = useMemo(() => {
@@ -430,19 +508,78 @@ export function RightStageShell({
     : t('conv.rightStage.stageAria'),
   [activeFrame, conversations, activeConvDetail, artifactNames, groupedUi, locale, t])
 
+  const narrowViewport = useMaxWidthMediaQuery(COMPACT_MOBILE_MAX_WIDTH)
+  const [setStageHostEl, stageHostWidth] = useElementWidth<HTMLDivElement>()
+  const mergedNavigation = stageHostWidth > 0 ? stageHostWidth <= COMPACT_MOBILE_MAX_WIDTH : narrowViewport
+  const [stageSwitcherOpen, setStageSwitcherOpen] = useState(false)
+  useEffect(() => { if (!mergedNavigation && stageSwitcherOpen) setStageSwitcherOpen(false) }, [mergedNavigation, stageSwitcherOpen])
+
+  const beforeTabCloseHandlersRef = useRef<Map<string, ScreenBeforeTabCloseHandler>>(new Map())
+  const registerBeforeTabClose = useCallback((frameKey: string, handler: ScreenBeforeTabCloseHandler | null): void => {
+    if (handler === null) beforeTabCloseHandlersRef.current.delete(frameKey)
+    else beforeTabCloseHandlersRef.current.set(frameKey, handler)
+  }, [])
+  const isCloseAllowed = useCallback(async (frameKey: string): Promise<boolean> => {
+    const guard = beforeTabCloseHandlersRef.current.get(frameKey)
+    if (guard === undefined) return true
+    return await guard()
+  }, [])
+  const closeRightTabGuarded = useCallback((key: string): void => {
+    void isCloseAllowed(key).then((allowed) => { if (allowed) actions.closeRightTab(key) })
+  }, [actions, isCloseAllowed])
+  const closeRightTabsGuarded = useCallback((keys: readonly string[], run: () => void): void => {
+    void Promise.all(keys.map((key) => isCloseAllowed(key))).then((results) => { if (results.every(Boolean)) run() })
+  }, [isCloseAllowed])
+  const closeOtherRightTabsGuarded = useCallback((keepKey: string): void => {
+    closeRightTabsGuarded(rightStage.tabs.map(rightStageFrameKey).filter((key) => key !== keepKey), () => actions.closeOtherRightTabs(keepKey))
+  }, [actions, closeRightTabsGuarded, rightStage.tabs])
+  const closeRightTabsToRightGuarded = useCallback((pivotKey: string): void => {
+    const idx = rightStage.tabs.findIndex((frame) => rightStageFrameKey(frame) === pivotKey)
+    const keys = idx === -1 ? [] : rightStage.tabs.slice(idx + 1).map(rightStageFrameKey)
+    closeRightTabsGuarded(keys, () => actions.closeRightTabsToRight(pivotKey))
+  }, [actions, closeRightTabsGuarded, rightStage.tabs])
+  const closeAllRightTabsGuarded = useCallback((): void => {
+    closeRightTabsGuarded(rightStage.tabs.map(rightStageFrameKey), () => actions.closeRightStage())
+  }, [actions, closeRightTabsGuarded, rightStage.tabs])
+
   if (!inline ? (!hasLiveRightTabs || !rightOpen) : (!hasLiveRightTabs && convWindows.length === 0)) return null
 
   const renderAuxFrame = (frame: Exclude<RightStageFrame, { kind: 'conversation' }>, key: string) => (
     <RightStageAuxiliaryFrameHost
       key={key} frameKey={key} frame={frame} isActive={isVisibleStage && key === rightStage.activeKey}
       primaryConversationId={activeConversationId} rightLocked={rightLocked} lockedWorkbenchConversationId={lockedWorkbenchConversationId}
-      onResetInvalidTab={actions.setWorkbenchTab} onScreenTabMetaChange={handleScreenTabMetaChange} renderTargetPane={renderTargetPane}
+      onResetInvalidTab={actions.setWorkbenchTab} onScreenTabMetaChange={handleScreenTabMetaChange}
+      registerBeforeTabClose={registerBeforeTabClose} renderTargetPane={renderTargetPane}
     />
   )
 
-  const stageContent = (
+  const activeTabItem = tabItems.find((item) => item.key === rightStage.activeKey)
+  const navigationValue = mergedNavigation
+    ? {
+        leading: (
+          <IconButton
+            variant="ghost" size="sm" icon="arrow-left" className="right-stage-back-btn"
+            label={t('conv.rightStage.collapse')} aria-label={t('conv.rightStage.collapse')}
+            onClick={actions.collapseRightStage}
+          />
+        ),
+        trailing: (
+          <TabCountButton
+            count={rightStage.tabs.length}
+            statusTone={activeTabItem?.statusTone}
+            statusLabel={activeTabItem?.statusLabel}
+            active={stageSwitcherOpen}
+            className="right-stage-tab-count-btn"
+            ariaLabel={t('shell.tabs.mobileSwitcherAria', { count: rightStage.tabs.length })}
+            title={t('shell.tabs.mobileSwitcherAria', { count: rightStage.tabs.length })}
+            onClick={() => setStageSwitcherOpen(true)}
+          />
+        ),
+      }
+    : undefined
+  const stageInner = (
     <>
-      {hasLiveRightTabs ? (
+      {!mergedNavigation && hasLiveRightTabs ? (
         <RightStageTabBar
           rightStage={rightStage} tabItems={tabItems} inline={inline} visible={isVisibleStage}
           rightMaximized={rightMaximized} rightLocked={rightLocked}
@@ -451,6 +588,8 @@ export function RightStageShell({
           primaryDirty={primaryDirty} dirtyTabKeySet={dirtyTabKeySet} dirtyConvIds={dirtyConvIds}
           onOpenWorkbenchTab={(tab) => actions.openRightWorkbench({ tab, conversationId: workbenchScopeConvId })}
           onSwapWithPrimary={swapHandler}
+          onCloseTab={closeRightTabGuarded} onCloseOthers={closeOtherRightTabsGuarded}
+          onCloseToRight={closeRightTabsToRightGuarded} onCloseAll={closeAllRightTabsGuarded}
         />
       ) : null}
       <div className="right-stage-body">
@@ -478,11 +617,70 @@ export function RightStageShell({
       </div>
     </>
   )
+  const stageContent = (
+    <div ref={setStageHostEl} className="right-stage-stage-content">
+      {navigationValue !== undefined
+        ? <ScreenTopbarNavigationContext.Provider value={navigationValue}>{stageInner}</ScreenTopbarNavigationContext.Provider>
+        : stageInner}
+    </div>
+  )
+  const switcherDialog = mergedNavigation ? (
+    <TabSwitcherDialog
+      open={stageSwitcherOpen} onOpenChange={setStageSwitcherOpen}
+      title={t('conv.rightStage.tabStripAria')}
+      items={tabItems} activeKey={rightStage.activeKey}
+      onActivate={(key) => { actions.activateRightTab(key); setStageSwitcherOpen(false) }}
+      onClose={(key) => { setStageSwitcherOpen(false); closeRightTabGuarded(key) }}
+      onPin={(key) => actions.pinRightTab(key)}
+      extraSections={compactSections}
+      menuItems={(
+        <>
+          <DropdownMenuItem icon={rightLocked ? 'pin-off' : 'pin'} onSelect={() => { setStageSwitcherOpen(false); actions.toggleRightLocked() }}>
+            {t(rightLocked ? 'conv.rightStage.unlockSplit' : 'conv.rightStage.lockSplit')}
+          </DropdownMenuItem>
+          {activeFrame !== undefined && canPromoteRightFrame(activeFrame) ? (
+            <DropdownMenuItem icon="external-link" onSelect={() => { setStageSwitcherOpen(false); actions.promoteRightTargetToPrimary(rightStage.activeKey) }}>
+              {t('conv.rightStage.moveToPrimary')}
+            </DropdownMenuItem>
+          ) : null}
+          {inline && activeFrame !== undefined && canPromoteRightFrame(activeFrame) ? (
+            <DropdownMenuItem icon="columns" onSelect={() => { setStageSwitcherOpen(false); swapHandler(rightStage.activeKey) }}>
+              {t('conv.rightStage.swapWithPrimary')}
+            </DropdownMenuItem>
+          ) : null}
+          {inline ? (
+            <DropdownMenuItem icon={rightMaximized ? 'minimize-2' : 'maximize-2'} onSelect={() => { setStageSwitcherOpen(false); actions.toggleRightMaximized() }}>
+              {t(rightMaximized ? 'ui.split.restoreRight' : 'ui.split.maximizeRight')}
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem icon="x" disabled={rightStage.tabs.length <= 1} onSelect={() => { setStageSwitcherOpen(false); closeOtherRightTabsGuarded(rightStage.activeKey) }}>
+            {t('shell.tabs.closeOthers')}
+          </DropdownMenuItem>
+          <DropdownMenuItem icon="trash-2" onSelect={() => { setStageSwitcherOpen(false); closeAllRightTabsGuarded() }}>
+            {t('shell.tabs.closeAll')}
+          </DropdownMenuItem>
+          <DropdownMenuItem icon="panel-right-close" onSelect={() => { setStageSwitcherOpen(false); actions.collapseRightStage() }}>
+            {t('conv.rightStage.collapse')}
+          </DropdownMenuItem>
+        </>
+      )}
+      labels={{
+        title: t('conv.rightStage.tabStripAria'), close: t('shell.tabs.close'),
+        moreActions: t('shell.tabs.tabActions'), closeTab: t('shell.tabs.close'),
+        pin: t('shell.tabs.pin'), closeGroup: t('shell.tabs.closeGroup'),
+        searchPlaceholder: t('shell.tabs.searchPlaceholder'), emptyText: t('shell.tabs.emptyTabs'),
+        noResultsText: t('shell.tabs.noMatchingTabs'),
+      } satisfies TabSwitcherDialogLabels}
+      searchThreshold={6}
+    />
+  ) : null
 
   if (inline) {
     return (
       <div className="right-stage-shell is-inline" data-right-mode="inline" data-right-collapsed={!isVisibleStage ? 'true' : undefined} data-right-tab-count={rightStage.tabs.length} data-right-conversation-windows={convWindows.length} hidden={!isVisibleStage} aria-hidden={!isVisibleStage || undefined} aria-label={activeAriaLabel}>
         {stageContent}
+        {switcherDialog}
       </div>
     )
   }
@@ -495,12 +693,13 @@ export function RightStageShell({
           aria-label={activeAriaLabel} aria-describedby={undefined}
           onEscapeKeyDown={(event) => {
             event.preventDefault()
-            if (rightStage.tabs.length > 1 && rightStage.previewKey === rightStage.activeKey) actions.closeRightTab(rightStage.activeKey)
+            if (rightStage.tabs.length > 1 && rightStage.previewKey === rightStage.activeKey) closeRightTabGuarded(rightStage.activeKey)
             else actions.collapseRightStage()
           }}
         >
           <DialogTitle className="sr-only">{activeAriaLabel}</DialogTitle>
           {stageContent}
+          {switcherDialog}
         </DialogContent>
       </DialogPortal>
     </Dialog>

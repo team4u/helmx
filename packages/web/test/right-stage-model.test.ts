@@ -4,19 +4,20 @@ import { makeConversation } from './helpers/fixtures.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions, type RightStageFrame } from '../src/lib/types.js'
 import {
-  activateRightStageTab, activeRightConversationId, activeRightStageFrame, activeRightWorkbenchTab,
+  activateRightStageTab, activeRightConversationId, activeRightStageFrame, activeRightWorkbenchTab, annotateRightStageFrame,
   canPromoteRightFrame, closeOtherRightStageTabs, closeRightStageTab, closeRightStageTabsToRight,
   collectRightStageConversationFrameIds, collectRightStageConversationIds, computeRightStageKeptAliveKeys,
   DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, DEFAULT_WORKBENCH_TAB, EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame, getRememberedTabRightStage, isActiveRightWorkbench, isDuplicateOfPrimaryTarget,
   isOpeningCenterDrawer, isSkillsScopeChanged, MAX_REMEMBERED_TAB_RIGHT_STAGES, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
   MAX_RIGHT_STAGE_TABS, openRightStageTab, parsePluginWorkbenchTab, pinRightStageTab,
-  pruneConversationFromRightStageMemory, pruneRightStageFrames, removeConversationFromRightStage,
+  pruneConversationFromRightStageMemory, pruneRightStageFrames, rekeyRightStageDocFrames, removeConversationFromRightStage,
   reorderRightStageTab, replaceActiveRightWorkbenchTab, replaceRightFrameParams, replaceRightStageTab,
   resolveRightWorkbenchConversationId, rightStageActiveAsResolvedTarget, rightStageFrameAsResolvedTarget,
   rightStageFrameKey, setRememberedTabRightStage, shouldPushRightStageFrameHistory,
   type RememberedTabRightStage,
 } from '../src/lib/right-stage-model.js'
+import { hydrateTabRightStage, serializeTabRightStage } from '../src/lib/workspace-scene-model.js'
 import {
   buildRightStageTabStripItems, resolveEffectiveRightWorkbenchConvId, resolveRightFrameLabel,
   resolveRightFrameParentInfo, resolveRightFrameSwapEligibility, resolveRightFrameSwapTooltip,
@@ -264,4 +265,52 @@ test('replaceRightStageTab、reorderRightStageTab 与 right-stage-view-model 锁
   assert.ok(!dirtyElig.eligible && dirtyElig.reason === 'dirty')
   assert.match(resolveRightFrameSwapTooltip(dirtyElig, en), /unsaved edits/)
   assert.deepEqual(resolveRightFrameSwapEligibility({ frame: subtaskFrame, primaryDirty: false, rightDirty: false }), { eligible: true })
+})
+
+
+test('workspaceTabs doc frames derive right-stage keys from keyParams and stay independent', () => {
+  const screens = [
+    {
+      pluginId: 'builtin:notes',
+      spec: { id: 'library', workspaceTabs: { keyParams: ['vault', 'path'], requiredKeyParams: ['path'] } },
+    },
+    { pluginId: 'builtin:changes', spec: { id: 'inspector' } },
+  ]
+  const noteA = annotateRightStageFrame({ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'inbox/a.md' } }, screens)
+  const noteB = annotateRightStageFrame({ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'inbox/b.md' } }, screens)
+  const plain = annotateRightStageFrame({ kind: 'screen', pluginId: 'builtin:changes', screenId: 'inspector', params: { conv: '1' } }, screens)
+  assert.equal(rightStageFrameKey(noteA), 'views:builtin:notes/library?path=inbox%2Fa.md')
+  assert.equal(rightStageFrameKey(noteB), 'views:builtin:notes/library?path=inbox%2Fb.md')
+  assert.equal(rightStageFrameKey(plain), 'views:builtin:changes/inspector')
+
+  let stage = openRightStageTab(EMPTY_RIGHT_STAGE, noteA, { mode: 'pinned' })
+  stage = openRightStageTab(stage, noteB, { mode: 'pinned' })
+  assert.equal(stage.tabs.length, 2)
+  assert.deepEqual(keysOf(stage), [
+    'views:builtin:notes/library?path=inbox%2Fa.md',
+    'views:builtin:notes/library?path=inbox%2Fb.md',
+  ])
+  assert.equal(stage.activeKey, 'views:builtin:notes/library?path=inbox%2Fb.md')
+  const reopened = openRightStageTab(stage, noteA, { mode: 'pinned' })
+  assert.equal(reopened.tabs.length, 2)
+  assert.equal(reopened.activeKey, 'views:builtin:notes/library?path=inbox%2Fa.md')
+
+  // Persisted single-slot frame rekeys once the plugin catalog knows keyParams.
+  const legacy = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'inbox/a.md' } })
+  const rekeyed = rekeyRightStageDocFrames(legacy, screens)
+  assert.equal(rekeyed.stage.activeKey, 'views:builtin:notes/library?path=inbox%2Fa.md')
+  assert.equal(rekeyed.rekeyed.get('views:builtin:notes/library'), 'views:builtin:notes/library?path=inbox%2Fa.md')
+  assert.equal(rightStageFrameKey(rekeyed.stage.tabs[0]!), rekeyed.stage.activeKey)
+
+  // Persisted multi-document right-stage tabs survive reload before spec catalog hydrates, then rekey canonically.
+  const persisted = serializeTabRightStage({ stage, collapsed: false, maximized: false })
+  assert.ok(persisted !== undefined && persisted.tabs.length === 2)
+  const hydrated = hydrateTabRightStage(persisted)!
+  assert.equal(hydrated.stage.tabs.length, 2)
+  const rehydrated = rekeyRightStageDocFrames(hydrated.stage, screens)
+  assert.deepEqual(rehydrated.stage.tabs.map(rightStageFrameKey), [
+    'views:builtin:notes/library?path=inbox%2Fa.md',
+    'views:builtin:notes/library?path=inbox%2Fb.md',
+  ])
+  assert.equal(rehydrated.stage.activeKey, 'views:builtin:notes/library?path=inbox%2Fb.md')
 })

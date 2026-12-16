@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useScreenTopbarNavigation } from '@helmx/ui'
 import {
   useConversationArtifacts, useConversationDetail, useConversationSummary, useLoadError,
   useLocationTargets, usePlugins, useProfilesSlice, useRightStage, useStoreActions, useWorkbenchState,
@@ -56,6 +57,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   const { workbenchTab } = useWorkbenchState()
   const { loadConversationDetail, openTarget, openRightWorkbench, collapseRightStage, expandRightStage } = useStoreActions()
   const { t } = useWebLocale()
+  const hostNavigation = useScreenTopbarNavigation()
 
   const conversation = summary ?? detail
   const isWorking = conversation?.status === 'working'
@@ -152,6 +154,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
     <div className="helmx-pane" data-conversation-staged={staged ? 'true' : 'false'}>
       <header className="pane-topbar conversation-topbar">
         <ConversationTitleGroup
+          leading={hostNavigation.leading}
           conversation={conversation} currentNodeId={currentNodeId} renaming={renaming} titleDraft={titleDraft}
           onTitleDraftChange={setTitleDraft} onRenameCommit={() => { setRenaming(false); void actions.saveTitle(titleDraft) }}
           onRenameCancel={() => setRenaming(false)} parentConversationId={parentConversationId} hideParentLink={isSplit === true}

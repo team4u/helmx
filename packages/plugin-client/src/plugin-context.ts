@@ -122,7 +122,7 @@ export function createPluginClientContext(
     },
     openScreen: (target, options) => port.openTarget(target, options),
     ...(port.closeTarget !== undefined ? { closeScreen: (target, options) => port.closeTarget!(target, options) } : {}),
-    openSplitScreen: (target) => port.openTarget(target, { split: true }),
+    openSplitScreen: (target, options) => port.openTarget(target, { ...options, split: true }),
     openAgentStandby: (profileId, options) => {
       const trimmed = typeof profileId === 'string' ? profileId.trim() : ''
       if (trimmed === '') throw new Error('openAgentStandby requires a non-empty profileId')

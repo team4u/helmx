@@ -168,8 +168,16 @@ function decodeRawTabRightStage(raw: unknown): RememberedTabRightStage | undefin
   for (const item of raw['tabs']) {
     if (frames.length >= MAX_RIGHT_STAGE_TABS) break
     if (typeof item !== 'string' || item === '') continue
-    const frame = parseRightFrameToken(item)
-    if (!frame) continue
+    const parsedFrame = parseRightFrameToken(item)
+    if (!parsedFrame) continue
+    // Before plugin screen specs are loaded, keep distinct screen documents apart by
+    // a provisional key; reconcile rekeys them to canonical workspaceTabs keys.
+    const frame: RightStageFrame = parsedFrame.kind === 'screen' && parsedFrame.params && parsedFrame.rightStageKey === undefined
+      ? {
+          ...parsedFrame,
+          rightStageKey: `views:${parsedFrame.pluginId}/${parsedFrame.screenId}?${Object.keys(parsedFrame.params).sort().map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(parsedFrame.params![k]!)}`).join('&')}`,
+        }
+      : parsedFrame
     const k = rightStageFrameKey(frame)
     if (!seen.has(k)) { seen.add(k); frames.push(frame) }
   }

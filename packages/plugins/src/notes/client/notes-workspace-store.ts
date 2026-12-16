@@ -316,6 +316,34 @@ export class NotesWorkspaceStore {
   private creatingInFlight = false
   private lastCtx: PluginClientContext
 
+  /** Both primary workspace tabs and split right-stage doc frames own their own document tabs. */
+  private get hostDocumentTabs(): boolean {
+    return this.host.multiDocHosted || this.host.isSplit
+  }
+
+  private openHostDocument(
+    target: string,
+    options?: { tabMode?: 'preview' | 'pinned'; history?: 'push' | 'replace'; replaceTarget?: string },
+  ): void {
+    if (this.host.isSplit) this.host.ctx.openSplitScreen(target, options)
+    else this.host.ctx.openScreen(target, options)
+  }
+
+  private closeHostDocumentTarget(target: string, options?: { force?: boolean }): void {
+    this.host.ctx.closeScreen?.(target, options)
+  }
+
+  private closeHostDocumentByKey(tabKey: string, options?: { force?: boolean }): void {
+    const { vaultId, relPath } = parseNoteTabKey(tabKey)
+    const target = buildClientNoteDeepLinkTarget(relPath, vaultId)
+    if (this.host.isSplit) {
+      this.closeHostDocumentTarget(target, options)
+      return
+    }
+    if (tabKey === this.state.tabState.activeKey) this.host.closeHostTab?.(options)
+    else this.closeHostDocumentTarget(target, options)
+  }
+
   constructor(host: NotesWorkspaceHostBridge) {
     this.host = host
     this.lastCtx = host.ctx
@@ -369,7 +397,7 @@ export class NotesWorkspaceStore {
   markMounted(): void { this.mounted = true }
 
   handleEffectCleanup(): void {
-    if (!this.host.multiDocHosted) this.mounted = false
+    if (!this.hostDocumentTabs) this.mounted = false
     if (this.deferredIndexTimer !== null) { clearTimeout(this.deferredIndexTimer); this.deferredIndexTimer = null }
     if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null }
     for (const t of this.autoSaveTimers.values()) clearTimeout(t)
@@ -482,7 +510,7 @@ export class NotesWorkspaceStore {
   }
 
   reconcileInnerTabs(targetVaultId: string, res: NotesIndexResult): void {
-    if (this.host.multiDocHosted || targetVaultId !== this.host.activeVaultId) return
+    if (this.hostDocumentTabs || targetVaultId !== this.host.activeVaultId) return
     if (this.lastReconciledIndex?.vaultId === targetVaultId && this.lastReconciledIndex.data === res) return
     this.lastReconciledIndex = { vaultId: targetVaultId, data: res }
     const validKeys = new Set(res.notes.map((n) => makeNoteTabKey(targetVaultId, n.path)))
@@ -658,7 +686,7 @@ export class NotesWorkspaceStore {
     try {
       const entry = await ensureNotesVaultIndex(this.host.ctx, targetVaultId, { metaRev: this.host.metaRev, force: opts.force === true })
       if (reqId !== this.indexReqSeq || targetVaultId !== this.host.activeVaultId) return
-      if (entry.data && !this.host.multiDocHosted) this.reconcileInnerTabs(targetVaultId, entry.data)
+      if (entry.data && !this.hostDocumentTabs) this.reconcileInnerTabs(targetVaultId, entry.data)
     } finally {
       if (reqId === this.indexReqSeq) this.setState({ refreshing: false })
     }
@@ -674,8 +702,8 @@ export class NotesWorkspaceStore {
       if (normalized === NOTES_DEFAULT_VAULT_ID) this.host.clearPersistedVaultId()
       else this.host.setPersistedVaultId(normalized)
     }
-    if (this.host.multiDocHosted && this.host.selectedPath !== '') {
-      this.host.ctx.openScreen(buildClientNotesListTarget(normalized), { history: 'push' })
+    if (this.hostDocumentTabs && this.host.selectedPath !== '') {
+      this.openHostDocument(buildClientNotesListTarget(normalized), { history: 'push' })
       return
     }
     this.lastSyncedPath = ''
@@ -725,7 +753,7 @@ export class NotesWorkspaceStore {
   setQuery = (nextQuery: string): void => {
     if (!nextQuery) this.host.clearQueryPersisted()
     else this.host.setQueryPersisted(nextQuery)
-    if (this.host.multiDocHosted) return
+    if (this.hostDocumentTabs) return
     const activeKey = this.state.tabState.activeKey
     if (nextQuery.trim() && activeKey && !this.state.sessionsByPath[activeKey]?.editing) {
       this.applyTabStateAndSyncUrl({ ...this.state.tabState, activeKey: '' })
@@ -748,8 +776,8 @@ export class NotesWorkspaceStore {
 
   showListView = (): void => {
     this.flushEditingTabIfDirty(this.state.tabState.activeKey, '')
-    if (this.host.multiDocHosted && this.host.selectedPath) {
-      this.host.ctx.openScreen(buildClientNotesListTarget(this.host.activeVaultId), { history: 'push' })
+    if (this.hostDocumentTabs && this.host.selectedPath) {
+      this.openHostDocument(buildClientNotesListTarget(this.host.activeVaultId), { history: 'push' })
       return
     }
     if (this.state.tabState.activeKey) this.applyTabStateAndSyncUrl({ ...this.state.tabState, activeKey: '' })
@@ -757,8 +785,8 @@ export class NotesWorkspaceStore {
 
   selectAllNotes = (): void => {
     this.flushEditingTabIfDirty(this.state.tabState.activeKey, '')
-    if (this.host.multiDocHosted && this.host.selectedPath) {
-      this.host.ctx.openScreen(buildClientNotesListTarget(this.host.activeVaultId), { history: 'push' })
+    if (this.hostDocumentTabs && this.host.selectedPath) {
+      this.openHostDocument(buildClientNotesListTarget(this.host.activeVaultId), { history: 'push' })
       return
     }
     this.deactivateActiveTabForList()
@@ -771,8 +799,8 @@ export class NotesWorkspaceStore {
     if (!norm) { this.selectAllNotes(); return }
     this.flushEditingTabIfDirty(this.state.tabState.activeKey, '')
     this.expandDirAndAncestors(norm)
-    if (this.host.multiDocHosted && this.host.selectedPath) {
-      this.host.ctx.openScreen(buildClientNotesListTarget(this.host.activeVaultId, { folder: norm }), { history: 'push' })
+    if (this.hostDocumentTabs && this.host.selectedPath) {
+      this.openHostDocument(buildClientNotesListTarget(this.host.activeVaultId, { folder: norm }), { history: 'push' })
       return
     }
     this.deactivateActiveTabForList()
@@ -1077,10 +1105,10 @@ export class NotesWorkspaceStore {
       const createdTabKey = makeNoteTabKey(targetVaultId, created.path)
       this.expandDirAndAncestors(getParentFolder(created.path))
       invalidateNotesVaultIndex(targetVaultId)
-      if (this.host.multiDocHosted) {
+      if (this.hostDocumentTabs) {
         markPendingInitialEdit(createdTabKey, created, { editing: true, initialFocus: 'title' })
         void this.fetchIndex({ silent: true, vaultId: targetVaultId, force: true })
-        this.host.ctx.openScreen(buildClientNoteDeepLinkTarget(created.path, targetVaultId), { tabMode: 'pinned', history: 'push' })
+        this.openHostDocument(buildClientNoteDeepLinkTarget(created.path, targetVaultId), { tabMode: 'pinned', history: 'push' })
       } else {
         this.stagedRemovedAssets.delete(createdTabKey)
         this.sessionUploadedAssets.delete(createdTabKey)
@@ -1165,7 +1193,7 @@ export class NotesWorkspaceStore {
     const cur = this.state.sessionsByPath[oldTabKey]
     const preservedDraftContent = opts.keepEditing && cur !== undefined ? cur.draftContent : opts.updatedNote?.content
 
-    if (this.host.multiDocHosted && opts.skipNavigation && !opts.keepEditing) {
+    if (this.hostDocumentTabs && opts.skipNavigation && !opts.keepEditing) {
       this.patchSession(oldTabKey, (s) => ({
         ...s, ...(opts.updatedNote ? { note: opts.updatedNote, draftContent: opts.updatedNote.content } : {}),
         editing: false, draftTitle: undefined, renamingTitle: false, titleError: undefined, saving: false, completing: false,
@@ -1173,7 +1201,7 @@ export class NotesWorkspaceStore {
       return newTabKey
     }
 
-    if (this.host.multiDocHosted && !opts.skipNavigation && opts.updatedNote) {
+    if (this.hostDocumentTabs && !opts.skipNavigation && opts.updatedNote) {
       // Cold-mount fallback if the host mounts a fresh screen instance instead of rebinding in-place.
       markPendingInitialEdit(newTabKey, opts.updatedNote, {
         editing: opts.keepEditing,
@@ -1200,19 +1228,19 @@ export class NotesWorkspaceStore {
       const nextTabState = replaceTabKeyInStrip(this.state.tabState, oldTabKey, newTabKey, {
         label: opts.newTitle, title: newPath, ...(opts.markLastSaved ? { dirty: stillDirty } : {}),
       })
-      if (this.host.multiDocHosted) {
+      if (this.hostDocumentTabs) {
         if (!opts.skipNavigation) this.lastSyncedPath = newPath
         this.setState({ tabState: nextTabState })
       } else {
         this.applyTabStateAndSyncUrl(nextTabState)
       }
-      if ((!this.host.multiDocHosted || !opts.skipNavigation) && stillDirty && !this.completingPaths.has(oldTabKey) && !this.completingPaths.has(newTabKey)) {
+      if ((!this.hostDocumentTabs || !opts.skipNavigation) && stillDirty && !this.completingPaths.has(oldTabKey) && !this.completingPaths.has(newTabKey)) {
         this.scheduleAutoSave(newTabKey)
       }
     }
 
-    if (this.host.multiDocHosted && !opts.skipNavigation) {
-      this.host.ctx.openScreen(buildClientNoteDeepLinkTarget(newPath, opts.vaultId), {
+    if (this.hostDocumentTabs && !opts.skipNavigation) {
+      this.openHostDocument(buildClientNoteDeepLinkTarget(newPath, opts.vaultId), {
         tabMode: 'pinned', history: 'replace', replaceTarget: buildClientNoteDeepLinkTarget(opts.oldPath, opts.vaultId),
       })
     }
@@ -1315,7 +1343,7 @@ export class NotesWorkspaceStore {
       if (fromKey === toKey) return
       if (multiDocReplaceOrigin === null) multiDocReplaceOrigin = { oldPath, vaultId }
       this.pendingMultiDocReplaceFrom.delete(fromKey)
-      if (this.host.multiDocHosted) this.pendingMultiDocReplaceFrom.set(toKey, multiDocReplaceOrigin)
+      if (this.hostDocumentTabs) this.pendingMultiDocReplaceFrom.set(toKey, multiDocReplaceOrigin)
       this.completingPaths.delete(fromKey)
       this.completingPaths.add(toKey)
       currentKey = toKey
@@ -1374,7 +1402,7 @@ export class NotesWorkspaceStore {
       }
 
       const finalTabKey = currentKey
-      const renamedInMultiDoc = this.host.multiDocHosted && multiDocReplaceOrigin !== null && finalNote.path !== multiDocReplaceOrigin.oldPath
+      const renamedInMultiDoc = this.hostDocumentTabs && multiDocReplaceOrigin !== null && finalNote.path !== multiDocReplaceOrigin.oldPath
       const staged = consumeAssetPathsFromSessionMap(this.stagedRemovedAssets, finalTabKey)
       const uploaded = consumeAssetPathsFromSessionMap(this.sessionUploadedAssets, finalTabKey)
       const savedTitle = finalNote.title || this.resolveNoteLabel(finalTabKey)
@@ -1397,7 +1425,7 @@ export class NotesWorkspaceStore {
         })
         this.lastSyncedPath = finalNote.path
         this.patchSession(finalTabKey, (s) => ({ ...s, ...cleanSessionFields(finalNote, false, null), draftContent: finalNote.content }))
-        this.host.ctx.openScreen(buildClientNoteDeepLinkTarget(finalNote.path, finalSession.vaultId), {
+        this.openHostDocument(buildClientNoteDeepLinkTarget(finalNote.path, finalSession.vaultId), {
           tabMode: 'pinned', history: 'replace', replaceTarget: buildClientNoteDeepLinkTarget(multiDocReplaceOrigin.oldPath, multiDocReplaceOrigin.vaultId),
         })
       } else {
@@ -1475,9 +1503,9 @@ export class NotesWorkspaceStore {
     const prev = this.state.tabState
     this.flushEditingTabIfDirty(prev.activeKey, tabKey)
     this.expandDirAndAncestors(getParentFolder(notePath))
-    if (this.host.multiDocHosted) {
+    if (this.hostDocumentTabs) {
       if (tabKey === prev.activeKey) { if (mode === 'pinned') this.host.pinHostTab?.(); return }
-      this.host.ctx.openScreen(buildClientNoteDeepLinkTarget(notePath, targetVaultId), { tabMode: mode, history: 'push' })
+      this.openHostDocument(buildClientNoteDeepLinkTarget(notePath, targetVaultId), { tabMode: mode, history: 'push' })
       return
     }
     const next = openTab(prev, { key: tabKey, label: this.resolveNoteLabel(tabKey), icon: 'file-text', title: notePath }, { mode })
@@ -1504,11 +1532,11 @@ export class NotesWorkspaceStore {
   reorderTabByKey = (fromKey: string, toIndex: number): void => this.updateTabState((prev) => reorderTab(prev, fromKey, toIndex))
 
   openNoteTarget = (targetVaultId: string, targetPath: string): void => {
-    if (this.host.multiDocHosted) {
+    if (this.hostDocumentTabs) {
       const nextTabKey = makeNoteTabKey(targetVaultId, targetPath)
       this.flushEditingTabIfDirty(this.state.tabState.activeKey, nextTabKey)
       if (nextTabKey === this.state.tabState.activeKey) { this.host.pinHostTab?.(); return }
-      this.host.ctx.openScreen(buildClientNoteDeepLinkTarget(targetPath, targetVaultId), { tabMode: 'pinned', history: 'push' })
+      this.openHostDocument(buildClientNoteDeepLinkTarget(targetPath, targetVaultId), { tabMode: 'pinned', history: 'push' })
       return
     }
     if (targetVaultId === this.host.activeVaultId) { this.openNoteInternal(targetPath, 'pinned', { push: true }); return }
@@ -1602,7 +1630,7 @@ export class NotesWorkspaceStore {
   }
 
   handleBeforeHostTabClose = async (): Promise<boolean> => {
-    if (!this.host.multiDocHosted) return true
+    if (!this.hostDocumentTabs) return true
     const tabKey = this.state.tabState.activeKey
     if (!tabKey) return true
     const sess = this.state.sessionsByPath[tabKey]
@@ -1630,9 +1658,8 @@ export class NotesWorkspaceStore {
   }
 
   requestCloseTab = (key: string): void => {
-    if (this.host.multiDocHosted) {
-      if (key === this.state.tabState.activeKey) this.host.closeHostTab?.({ force: !isNoteSessionDirty(this.state.sessionsByPath[key]) })
-      else { const p = parseNoteTabKey(key); this.host.ctx.closeScreen?.(buildClientNoteDeepLinkTarget(p.relPath, p.vaultId)) }
+    if (this.hostDocumentTabs) {
+      this.closeHostDocumentByKey(key, { force: !isNoteSessionDirty(this.state.sessionsByPath[key]) })
       return
     }
     const tab = this.state.tabState.tabs.find((t) => t.key === key)
@@ -1667,10 +1694,10 @@ export class NotesWorkspaceStore {
     const req = this.state.pendingClose
     this.setState({ pendingClose: null })
     if (!req) return
-    if (this.host.multiDocHosted && req.kind === 'single') {
+    if (this.hostDocumentTabs && req.kind === 'single') {
       this.resetClosedSessions([req.key])
       this.cleanupSingleClosedTab(req.key)
-      this.host.closeHostTab?.({ force: true })
+      this.closeHostDocumentByKey(req.key, { force: true })
       return
     }
     this.executeTabClose(req)
@@ -1742,9 +1769,8 @@ export class NotesWorkspaceStore {
         this.host.ctx.notify(notesDeletedNotice(target.title, this.host.locale, deletedAssets.length), 'info')
         invalidateNotesVaultIndex(targetVaultId)
         void this.fetchIndex({ silent: true, vaultId: targetVaultId, force: true })
-        if (this.host.multiDocHosted) {
-          if (targetTabKey === this.state.tabState.activeKey) this.host.closeHostTab?.({ force: true })
-          else this.host.ctx.closeScreen?.(buildClientNoteDeepLinkTarget(target.path, targetVaultId), { force: true })
+        if (this.hostDocumentTabs) {
+          this.closeHostDocumentByKey(targetTabKey, { force: true })
         } else {
           this.applyTabStateAndSyncUrl(closeTab(this.state.tabState, targetTabKey))
         }
@@ -1836,12 +1862,11 @@ export class NotesWorkspaceStore {
       if (s.vaultId === targetVaultId && s.path.startsWith(prefix)) deletedPaths.add(s.path)
     }
 
-    if (this.host.multiDocHosted) {
+    if (this.hostDocumentTabs) {
       for (const relPath of deletedPaths) {
         const key = makeNoteTabKey(targetVaultId, relPath)
         this.clearAutoSaveTimer(key); this.stagedRemovedAssets.delete(key); this.sessionUploadedAssets.delete(key)
-        if (key === this.state.tabState.activeKey) this.host.closeHostTab?.({ force: true })
-        else this.host.ctx.closeScreen?.(buildClientNoteDeepLinkTarget(relPath, targetVaultId), { force: true })
+        this.closeHostDocumentByKey(key, { force: true })
       }
     } else {
       let nextTabs = this.state.tabState

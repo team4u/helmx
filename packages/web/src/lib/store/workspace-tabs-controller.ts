@@ -49,6 +49,7 @@ import {
 import type { HelmxExternalStore } from '../helmx-store.js'
 import {
   activeRightStageFrame,
+  annotateRightStageFrame,
   canPromoteRightFrame,
   closeRightStageTab,
   collectRightStageConversationFrameIds,
@@ -60,6 +61,7 @@ import {
   pruneConversationFromRightStageMemory,
   pruneRightStageFrames,
   pruneRightStageMemory,
+  rekeyRightStageDocFrames,
   removeConversationFromRightStage,
   replaceRightStageTab,
   restoreRememberedRightStage,
@@ -424,7 +426,8 @@ export class StoreWorkspaceTabsController {
 
     if (intent.external !== undefined) {
       this.lockedAutoCollapsed = false
-      const { rightFrame } = intent.external
+      const rawRightFrame = intent.external.rightFrame
+      const rightFrame = rawRightFrame === null ? null : annotateRightStageFrame(rawRightFrame, this.buildCatalog().groupedUi.screens)
       if (!sameSlot && !nav.rightLocked) this.rememberTabRightStage(outgoingKey, outgoingLive)
       const base = sameSlot || nav.rightLocked ? nav.rightStage : (this.tabs.rightMemory.get(incomingKey)?.stage ?? EMPTY_RIGHT_STAGE)
       if (!nav.rightLocked) this.tabs.rightMemory.delete(incomingKey)
@@ -739,6 +742,21 @@ export class StoreWorkspaceTabsController {
       const initialState = this.getState()
       let next = initialState
       let sceneChanged = this.sceneDirty || rightStageChanged || rightMaximizedChanged || rightLockedChanged
+      if (catalog.groupedUi.screens.length > 0) {
+        const navNow = this.store.getNavSlice()
+        const rekeyedRight = rekeyRightStageDocFrames(navNow.rightStage, catalog.groupedUi.screens)
+        if (rekeyedRight.stage !== navNow.rightStage) {
+          this.store.patchNav({ rightStage: rekeyedRight.stage })
+          sceneChanged = true
+        }
+        for (const [tabKey, entry] of this.tabs.rightMemory) {
+          const rekeyed = rekeyRightStageDocFrames(entry.stage, catalog.groupedUi.screens)
+          if (rekeyed.stage !== entry.stage) {
+            this.tabs.rightMemory.set(tabKey, { ...entry, stage: rekeyed.stage })
+            sceneChanged = true
+          }
+        }
+      }
 
       if (!this.hydratedFromStorage) {
         this.hydratedFromStorage = true
@@ -937,7 +955,17 @@ export class StoreWorkspaceTabsController {
   closeTab = (key: string, opts?: { force?: boolean }): void => this.closeCandidatesWithGuards([key], opts)
   closeTarget = (target: string | ResolvedTarget, opts?: { force?: boolean }): void => {
     const resolved = typeof target === 'string' ? resolveTargetString(target, [...this.store.getConversations()]) : target
-    if (resolved) this.closeTab(this.tabKeyOf(resolved), opts)
+    if (!resolved) return
+    this.closeTab(this.tabKeyOf(resolved), opts)
+    const nav = this.store.getNavSlice()
+    let nextStage = nav.rightStage
+    for (const frame of nav.rightStage.tabs) {
+      const frameTarget = rightStageFrameAsResolvedTarget(frame)
+      if (frameTarget !== null && isSameResolvedTarget(frameTarget, resolved)) {
+        nextStage = closeRightStageTab(nextStage, rightStageFrameKey(frame))
+      }
+    }
+    if (nextStage !== nav.rightStage) this.store.patchNav({ rightStage: nextStage })
   }
   closeOtherTabs = (keepKey: string, opts?: { force?: boolean }): void => {
     if (this.getState().strip.tabs.some((t) => t.key === keepKey)) this.closeMatchingTabs((k) => k !== keepKey, { ...opts, fallbackActiveKey: keepKey })
@@ -987,9 +1015,10 @@ export class StoreWorkspaceTabsController {
         baseStage = nav.rightLocked ? nav.rightStage : excludePrimaryTargetFrame(this.takeRememberedRightStage(nextTabs.strip.activeKey, fallback!).stage, fallback!)
       }
       if (nextTabs !== state) this.setWorkspaceTabs(nextTabs)
+      const movedFrame = annotateRightStageFrame(moved, this.buildCatalog().groupedUi.screens)
       this.store.patchNav({
         ...(fallback ? { primaryTarget: fallback, workbenchParams: null } : {}),
-        rightStage: openRightStageTab(baseStage, moved, { mode: 'pinned' }),
+        rightStage: openRightStageTab(baseStage, movedFrame, { mode: 'pinned' }),
         rightCollapsed: false,
         rightMaximized: false,
         focusedPanel: 'split',
@@ -1025,7 +1054,11 @@ export class StoreWorkspaceTabsController {
     const nextTabs = replaceWorkspaceTab(state, outgoingKey, incomingPrimary, this.buildCatalog(), {
       mode: 'pinned', dynamicMetaByKey: this.tabs.dynamicMeta, dirtyStandbyTabKeys: this.collectDirtyStandbyTabKeys(state),
     })
-    const nextRightStage = replaceRightStageTab(nav.rightStage, frameKey, outgoingPrimary, { mode: 'pinned' })
+    const nextRightStage = replaceRightStageTab(
+      nav.rightStage, frameKey,
+      annotateRightStageFrame(outgoingPrimary, this.buildCatalog().groupedUi.screens),
+      { mode: 'pinned' },
+    )
     const incomingKey = this.tabKeyOf(incomingPrimary)
     this.store.runInBatch(() => {
       if (outgoingKey !== incomingKey) this.tabs.rightMemory.delete(outgoingKey)

@@ -2,7 +2,7 @@ import { Children, Fragment, isValidElement, useEffect, useId, useRef, useState,
 import { createPortal } from 'react-dom'
 import { useUiTranslator } from './ui-locale-context.js'
 import { HelmxIcon, type HelmxIconName } from './icons.js'
-import { useScreenHost, useScreenTopbarTrailing, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate } from './screen-host.js'
+import { useScreenHost, useScreenTopbarNavigation, useScreenTopbarTrailing, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate } from './screen-host.js'
 import type { StatusLightTone } from './primitives/status-light-model.js'
 import { uiCopy } from './ui-copy.js'
 import { EmptyState, LoadingState } from './primitives/FeedbackPrimitives.js'
@@ -50,7 +50,13 @@ export function ScreenFrame({
 }: ScreenFrameProps): ReactNode {
   const pluginScopeId = useUiScopeId()
   const hostTopbarTrailing = useScreenTopbarTrailing()
-  const resolvedTopbarTrailing = topbarTrailing !== undefined ? topbarTrailing : hostTopbarTrailing
+  const hostNavigation = useScreenTopbarNavigation()
+  const resolvedTopbarTrailing = topbarTrailing === null
+    ? (hostNavigation.trailing !== undefined ? hostNavigation.trailing : null)
+    : topbarTrailing !== undefined
+      ? topbarTrailing
+      : (hostNavigation.trailing !== undefined ? hostNavigation.trailing : hostTopbarTrailing)
+  const hasTopbarLeading = hasRenderable(hostNavigation.leading)
   const hasActions = hasRenderable(actions)
   const hasTopbarEnd = hasRenderable(topbarEnd)
   const hasTopbarTrailing = hasRenderable(resolvedTopbarTrailing)
@@ -60,6 +66,7 @@ export function ScreenFrame({
       {hasRenderable(topbar) ? topbar : (
         <div className="pane-topbar">
           <div className="pane-title-group">
+            {hasTopbarLeading && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
             {hasRenderable(icon) && (typeof icon === 'string' ? <HelmxIcon name={icon} size={14} /> : icon)}
             {!titleHidden && hasRenderable(title) && <span className="pane-title">{title}</span>}
             {titleSlot}
@@ -160,6 +167,7 @@ export function Screen(props: ScreenProps): ReactNode {
     onSidebarClaimChange, onTabMetaChange, setBeforeTabClose,
   } = useScreenHost()
 
+  const hostNavigation = useScreenTopbarNavigation()
   const hasToolbar = hasRenderable(toolbar)
   const hasBanner = hasRenderable(banner)
   const hasSidebar = hasRenderable(sidebar)
@@ -317,13 +325,19 @@ export function Screen(props: ScreenProps): ReactNode {
     <div className={joinClass('screen-container', className)} data-screen-layout={layout} data-view={dataView} data-plugin-id={pluginScopeId}>
       {hasHeader && (hasCustomHeader ? header : (
         <div className="screen-header">
+          {hostNavigation.leading !== undefined && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
           <div className="screen-heading">
             {showTitle && (hasTitlePopover ? (
               <ScreenTitlePopoverTrigger label={title} content={titlePopover} open={titlePopoverOpen} onOpenChange={onTitlePopoverOpenChange} />
             ) : <div className="screen-title">{title}</div>)}
             {showSubtitle && <span className="screen-subtitle">{subtitle}</span>}
           </div>
-          {!actionsInHostTopbar && actionsCluster}
+          {!actionsInHostTopbar && hostNavigation.trailing !== undefined ? (
+            <div className="stack-row" data-plugin-id={pluginScopeId}>
+              {actionsCluster}
+              {hostNavigation.trailing}
+            </div>
+          ) : (!actionsInHostTopbar ? actionsCluster : null)}
         </div>
       ))}
       {titlePopoverInHostSlot && headerTitleSlot

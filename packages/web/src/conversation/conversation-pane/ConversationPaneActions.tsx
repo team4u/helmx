@@ -3,7 +3,7 @@ import { useRef } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
-  DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, Tooltip, useScreenTopbarTrailing, type BadgeTone,
+  DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, Tooltip, useScreenTopbarNavigation, useScreenTopbarTrailing, type BadgeTone,
 } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { conversationsApi } from '../../lib/api.js'
@@ -31,6 +31,7 @@ export function ConversationPaneActions({
 }: ConversationPaneActionsProps) {
   const { t } = useWebLocale()
   const hostTopbarTrailing = useScreenTopbarTrailing()
+  const hostNavigation = useScreenTopbarNavigation()
   const moreButtonRef = useRef<HTMLButtonElement | null>(null)
   const moreInteractedOutsideRef = useRef(false)
   const suppressCloseFocusRef = useRef(false)
@@ -119,6 +120,7 @@ export function ConversationPaneActions({
           </DropdownMenuPortal>
         </DropdownMenu>
       </span>
+      {hostNavigation.trailing}
       {!isSplit && hostTopbarTrailing}
     </div>
   )

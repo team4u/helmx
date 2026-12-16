@@ -304,7 +304,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     }
   }, [store, activeVaultNodeId, activeVaultInfo?.online, activeVaultId])
 
-  useEffect(() => { if (!multiDocHosted || !hostTabActive) return; return () => store.flushEditingTabIfDirty(store.state.tabState.activeKey) }, [store, multiDocHosted, hostTabActive])
+  useEffect(() => { if (!(multiDocHosted || isSplit) || !hostTabActive) return; return () => store.flushEditingTabIfDirty(store.state.tabState.activeKey) }, [store, multiDocHosted, isSplit, hostTabActive])
   useEffect(() => { store.syncUrlSelection() }, [store, activeVaultId, selectedPath])
   useEffect(() => { store.ensureActiveTabLoaded() }, [store, state.tabState.activeKey])
   useEffect(() => { store.handleMetaRevChange(metaRev) }, [store, metaRev])

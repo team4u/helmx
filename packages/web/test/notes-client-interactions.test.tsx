@@ -80,7 +80,9 @@ describe('notes-client-interactions', () => {
     })
     assert.equal(primaryLogs.sidebarClaims.at(-1)?.claimed, false)
 
-    await withNotesMounted({ locale: 'zh-CN', isSplit: true, hostedSidebar: false, onAction: mem.onAction }, {}, async ({ stageHost, getParams }) => {
+    let splitLogs!: ReturnType<typeof createHarness>['logs']
+    await withNotesMounted({ locale: 'zh-CN', isSplit: true, hostedSidebar: false, onAction: mem.onAction }, {}, async ({ stageHost, getParams, harness }) => {
+      splitLogs = harness.logs
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.notes-sidebar-inner') === null)
       await actClick(stageHost.querySelector('.notes-stream-header .notes-folders-popover-trigger')); await flushAct(1)
       const popSidebar = stageHost.querySelector('.notes-folders-popover .notes-sidebar-inner')!; assert.ok(popSidebar !== null)
@@ -89,8 +91,11 @@ describe('notes-client-interactions', () => {
       await actClick(findByText(popSidebar, '.notes-tree-dir-btn', 'topics')); await flushAct(1)
       assert.ok(getParams()['folder'] === 'topics' && stageHost.querySelector('.notes-folders-popover') === null)
       await clickAndSettle(stageHost.querySelector('.notes-card-main'))
-      assert.ok(stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-leading .notes-folders-popover-trigger') !== null)
+      // Split list opens each note as its own right-stage tab instead of an inner tab.
+      assert.ok(harness.logs.splitScreens.at(-1)?.includes('screen:builtin:notes/library?path=')
+        && stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.notes-stream-header .notes-folders-popover-trigger') !== null)
     })
+    assert.ok(splitLogs.splitScreens.length > 0)
   })
 
   test('Multi-Note TabStrip + Activity keep-alive: on-demand TabStrip, preview vs pinned, switching preserves dirty draft & Undo/Redo, dirty close ConfirmDialog, localStorage primary-only & pruning', async () => {

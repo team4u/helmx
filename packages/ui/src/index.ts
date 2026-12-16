@@ -19,6 +19,8 @@ export { UiLocaleProvider, type UiLocaleProviderProps } from './UiLocaleProvider
 export {
   ScreenHostContext, useScreenHost, useScreenSidebarHosted, useScreenTabHost,
   ScreenTopbarTrailingContext, useScreenTopbarTrailing,
+  ScreenTopbarNavigationContext, useScreenTopbarNavigation,
+  type ScreenTopbarNavigationState,
   type ScreenHostState, type ScreenSidebarHostedState, type ScreenTabHostState,
   type ScreenTabMetaUpdate, type ScreenBeforeTabCloseHandler,
 } from './screen-host.js'

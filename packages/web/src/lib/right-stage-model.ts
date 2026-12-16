@@ -28,12 +28,30 @@ export const MAX_REMEMBERED_TAB_RIGHT_STAGES = 40
 
 export type RightStageTabMode = 'pinned' | 'preview'
 
+export interface RightStageScreenCatalogEntry {
+  readonly pluginId: string
+  readonly spec: {
+    readonly id?: string
+    readonly workspaceTabs?: {
+      readonly keyParams: readonly string[]
+      readonly requiredKeyParams?: readonly string[]
+    }
+  }
+}
+export type RightStageScreenCatalog = ReadonlyArray<RightStageScreenCatalogEntry>
+
+export type RightStageScreenFrame = Extract<ResolvedTarget, { kind: 'screen' }> & {
+  /** Derived from `ScreenSpec.workspaceTabs.keyParams`; docs become independent right-stage tabs. */
+  readonly rightStageKey?: string
+}
+
 export type RightStageFrame =
   | { kind: 'conversation'; conversationId: number }
   | { kind: 'workbench'; conversationId?: number; tab: string; params?: Record<string, string> }
   | { kind: 'file'; conversationId: number; path: string; startLine?: number; endLine?: number }
   | { kind: 'artifact'; artifactId: string; conversationId?: number }
-  | Exclude<ResolvedTarget, { kind: 'conversation' }>
+  | RightStageScreenFrame
+  | Exclude<ResolvedTarget, { kind: 'conversation' | 'screen' }>
 
 export interface RightStageState {
   tabs: readonly RightStageFrame[]
@@ -109,6 +127,51 @@ export function normalizeRightStageFrame(frame: RightStageFrame): RightStageFram
   return frame
 }
 
+function findWorkspaceTabsSpec(
+  pluginId: string,
+  screenId: string,
+  screens: RightStageScreenCatalog | undefined,
+): RightStageScreenCatalogEntry['spec']['workspaceTabs'] | undefined {
+  if (!screens || screens.length === 0) return undefined
+  for (const entry of screens) {
+    if (entry.pluginId === pluginId && entry.spec.id === screenId) return entry.spec.workspaceTabs
+  }
+  return undefined
+}
+
+export function screenRightStageDocKey(
+  frame: Extract<RightStageFrame, { kind: 'screen' }>,
+  screens: RightStageScreenCatalog | undefined,
+): string | null {
+  const params = frame.params
+  const spec = findWorkspaceTabsSpec(frame.pluginId, frame.screenId, screens)
+  if (!spec || !params) return null
+  const required = spec.requiredKeyParams?.length ? spec.requiredKeyParams : spec.keyParams
+  if (required.length === 0) return null
+  const nonEmpty = (k: string): boolean => typeof params[k] === 'string' && params[k] !== ''
+  if (!required.every(nonEmpty) || !spec.keyParams.some(nonEmpty)) return null
+  const keys = spec.keyParams.filter(nonEmpty).sort()
+  if (keys.length === 0) return null
+  const suffix = keys.map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(params[k]!)}`).join('&')
+  return `views:${frame.pluginId}/${frame.screenId}?${suffix}`
+}
+
+/** Attach/refresh the derived doc key on a right-stage screen frame (no-op for non-doc frames). */
+export function annotateRightStageFrame<T extends RightStageFrame>(
+  frame: T,
+  screens: RightStageScreenCatalog | undefined,
+): T {
+  if (frame.kind !== 'screen' || screens === undefined) return frame
+  const baseFrame: Extract<RightStageFrame, { kind: 'screen' }> = {
+    kind: 'screen', pluginId: frame.pluginId, screenId: frame.screenId,
+    ...(frame.params !== undefined ? { params: frame.params } : {}),
+  }
+  const docKey = screenRightStageDocKey(baseFrame, screens)
+  if (docKey === null) return baseFrame as T
+  if (frame.rightStageKey === docKey) return frame
+  return { ...baseFrame, rightStageKey: docKey } as T
+}
+
 export function rightStageFrameKey(frame: RightStageFrame): string {
   switch (frame.kind) {
     case 'conversation': return `c:${frame.conversationId}`
@@ -116,9 +179,53 @@ export function rightStageFrameKey(frame: RightStageFrame): string {
     case 'file': return `file:${frame.conversationId}:${frame.path.trim()}`
     case 'artifact': return `artifact:${frame.artifactId.trim()}`
     case 'agent': return `a:${frame.profileId}`
-    case 'screen': return `views:${frame.pluginId}/${frame.screenId}`
+    case 'screen': return frame.rightStageKey ?? `views:${frame.pluginId}/${frame.screenId}`
     case 'overview': return 'overview'
     default: return `settings:${frame.kind}`
+  }
+}
+
+export function rekeyRightStageDocFrames(
+  stage: RightStageState,
+  screens: RightStageScreenCatalog | undefined,
+): { stage: RightStageState; rekeyed: Map<string, string> } {
+  const rekeyed = new Map<string, string>()
+  if (!screens || screens.length === 0 || stage.tabs.length === 0) return { stage, rekeyed }
+  const seen = new Set<string>()
+  const tabs: RightStageFrame[] = []
+  for (const frame of stage.tabs) {
+    const oldKey = rightStageFrameKey(frame)
+    const next = annotateRightStageFrame(frame, screens)
+    const nextKey = rightStageFrameKey(next)
+    if (nextKey !== oldKey) rekeyed.set(oldKey, nextKey)
+    if (seen.has(nextKey)) continue
+    seen.add(nextKey)
+    tabs.push(next)
+  }
+  if (rekeyed.size === 0 && tabs.length === stage.tabs.length) return { stage, rekeyed }
+  if (tabs.length === 0) return { stage: EMPTY_RIGHT_STAGE, rekeyed }
+  if (rekeyed.size === 0) return { stage, rekeyed }
+  const remap = (k: string): string => rekeyed.get(k) ?? k
+  const remappedActive = remap(stage.activeKey)
+  const mru: string[] = []
+  const mruSeen = new Set<string>()
+  for (const raw of stage.mru) {
+    const k = remap(raw)
+    if (seen.has(k) && !mruSeen.has(k)) { mruSeen.add(k); mru.push(k) }
+  }
+  for (const f of tabs) {
+    const k = rightStageFrameKey(f)
+    if (!mruSeen.has(k)) { mruSeen.add(k); mru.push(k) }
+  }
+  const previewKey = stage.previewKey !== undefined ? remap(stage.previewKey) : undefined
+  return {
+    stage: makeState(
+      tabs,
+      seen.has(remappedActive) ? remappedActive : (mru[0] ?? rightStageFrameKey(tabs[0]!)),
+      mru,
+      previewKey !== undefined && seen.has(previewKey) ? previewKey : undefined,
+    ),
+    rekeyed,
   }
 }
 
@@ -360,13 +467,35 @@ export function replaceActiveRightWorkbenchTab(stage: RightStageState, tab: stri
   })
 }
 
-export function replaceRightFrameParams(stage: RightStageState, frame: RightStageFrame): RightStageState {
-  const normalized = normalizeRightStageFrame(frame)
-  const idx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === rightStageFrameKey(normalized))
-  if (idx === -1 || isSameRightStageFrame(stage.tabs[idx]!, normalized)) return stage
+export function replaceRightFrameParams(
+  stage: RightStageState,
+  frame: RightStageFrame,
+  screens?: RightStageScreenCatalog,
+): RightStageState {
+  const annotated = annotateRightStageFrame(normalizeRightStageFrame(frame), screens)
+  let idx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === rightStageFrameKey(annotated))
+  if (idx === -1 && stage.activeKey !== '') idx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === stage.activeKey)
+  if (idx === -1) return stage
+  const existing = stage.tabs[idx]!
+  const normalized: RightStageFrame =
+    existing.kind === 'screen' && annotated.kind === 'screen' && screens === undefined && existing.rightStageKey !== undefined
+      ? { ...annotated, rightStageKey: existing.rightStageKey }
+      : annotated
+  if (isSameRightStageFrame(existing, normalized) && rightStageFrameKey(existing) === rightStageFrameKey(normalized)) return stage
   const nextTabs = stage.tabs.slice()
   nextTabs[idx] = normalized
-  return { ...stage, tabs: nextTabs }
+  const nextKey = rightStageFrameKey(normalized)
+  const prevKey = rightStageFrameKey(existing)
+  if (nextKey === prevKey) return { ...stage, tabs: nextTabs }
+  const remap = (k: string): string => (k === prevKey ? nextKey : k)
+  const mru = stage.mru.map(remap)
+  return {
+    ...stage,
+    tabs: nextTabs,
+    activeKey: remap(stage.activeKey),
+    mru,
+    ...(stage.previewKey !== undefined ? { previewKey: remap(stage.previewKey) } : {}),
+  }
 }
 
 export function parsePluginWorkbenchTab(tab: string): { pluginId: string; panelId: string } | null {
@@ -396,12 +525,15 @@ export const activeRightConversationId = (stage: RightStageState): number | unde
   return a?.kind === 'conversation' ? a.conversationId : undefined
 }
 
-export const rightStageFrameAsResolvedTarget = (frame: RightStageFrame): ResolvedTarget | null =>
-  frame.kind === 'workbench' || frame.kind === 'file' || frame.kind === 'artifact'
-    ? null
-    : frame.kind === 'conversation'
-      ? { kind: 'conversation', conversationId: frame.conversationId }
-      : frame
+export const rightStageFrameAsResolvedTarget = (frame: RightStageFrame): ResolvedTarget | null => {
+  if (frame.kind === 'workbench' || frame.kind === 'file' || frame.kind === 'artifact') return null
+  if (frame.kind === 'conversation') return { kind: 'conversation', conversationId: frame.conversationId }
+  if (frame.kind === 'screen') {
+    const { rightStageKey: _derived, ...target } = frame
+    return target
+  }
+  return frame
+}
 
 export const canPromoteRightFrame = (frame: RightStageFrame): boolean => !isCompanion(frame)
 

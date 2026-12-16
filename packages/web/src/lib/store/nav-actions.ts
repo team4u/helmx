@@ -14,6 +14,7 @@ import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import {
   activateRightStageTab,
   activeRightConversationId,
+  annotateRightStageFrame,
   activeRightStageFrame,
   activeRightWorkbenchTab,
   closeOtherRightStageTabs,
@@ -377,10 +378,24 @@ export function createStoreNavActions(
         return
       }
 
+      const screens = store.getGroupedUi().screens
       const existingConv = resolved.kind === 'conversation' ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === rightStageFrameKey(resolved)) : undefined
-      const frame: RightStageFrame = existingConv?.kind === 'conversation' ? existingConv : resolved
-      const nextStage = resolvedReplace
-        ? replaceRightStageTab(nav.rightStage, rightStageFrameKey(resolvedReplace), frame, opts.tabMode ? { mode: opts.tabMode } : undefined)
+      const baseFrame: RightStageFrame = existingConv?.kind === 'conversation' ? existingConv : resolved
+      const frame = annotateRightStageFrame(baseFrame, screens)
+      const replaceKey = resolvedReplace === undefined
+        ? undefined
+        : (() => {
+            const annotated = annotateRightStageFrame(resolvedReplace, screens)
+            const annotatedKey = rightStageFrameKey(annotated)
+            if (nav.rightStage.tabs.some((t) => rightStageFrameKey(t) === annotatedKey)) return annotatedKey
+            const matched = nav.rightStage.tabs.find((t) => {
+              const rt = rightStageFrameAsResolvedTarget(t)
+              return rt !== null && isSameResolvedTarget(rt, resolvedReplace)
+            })
+            return matched !== undefined ? rightStageFrameKey(matched) : annotatedKey
+          })()
+      const nextStage = replaceKey !== undefined
+        ? replaceRightStageTab(nav.rightStage, replaceKey, frame, opts.tabMode ? { mode: opts.tabMode } : undefined)
         : openRightStageTab(nav.rightStage, frame, { mode: opts.tabMode ?? 'pinned' })
       patchNav({
         rightStage: nextStage,
@@ -430,7 +445,7 @@ export function createStoreNavActions(
       if (currentTarget?.kind !== 'screen' && currentTarget?.kind !== 'overview') return
       if (opts?.push) store.pendingHistoryMode = 'push'
       const patched = applyScreenParamsPatch(currentTarget, validEntries)
-      if (opts?.split) patchNav({ rightStage: replaceRightFrameParams(nav.rightStage, patched) })
+      if (opts?.split) patchNav({ rightStage: replaceRightFrameParams(nav.rightStage, patched, store.getGroupedUi().screens) })
       else tabs.openPrimary(patched, {})
     },
   }

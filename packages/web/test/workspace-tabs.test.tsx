@@ -1138,8 +1138,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     state = applyWorkspaceTabDynamicMeta(state, tabKey, { title: 'bash', statusTone: null }, catalog)
     assert.deepEqual([state.strip.tabs[0]?.statusTone, state.strip.tabs[0]?.statusLabel], [undefined, undefined])
 
-    const rightFrame = { kind: 'screen' as const, pluginId: 'ext:term', screenId: 'workspace', params: { session: 's1' } }
-    const rightKey = 'views:ext:term/workspace'
+    const rightFrame = { kind: 'screen' as const, pluginId: 'ext:term', screenId: 'workspace', params: { session: 's1' }, rightStageKey: 'views:ext:term/workspace?session=s1' }
+    const rightKey = 'views:ext:term/workspace?session=s1'
     const rightMeta = new Map<string, ScreenTabMetaUpdate>([[rightKey, { title: 'zsh', statusTone: 'blocked', statusLabel: '等待输入' }]])
     const rightArgs = { rightStage: { tabs: [rightFrame], activeKey: rightKey, mru: [rightKey] }, conversations: [], dynamicMetaByKey: rightMeta, groupedUi, locale: 'zh-CN' as const, t: createWebTranslator('zh-CN') }
     assert.deepEqual([buildRightStageTabStripItems(rightArgs)[0]?.label, buildRightStageTabStripItems(rightArgs)[0]?.statusTone], ['zsh', 'blocked'])

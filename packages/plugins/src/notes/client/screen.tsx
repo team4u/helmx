@@ -116,7 +116,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
   const isMultiDocNoteTab = model.multiDocHosted && model.selectedPath !== ''
   const isMultiDocListTab = model.multiDocHosted && model.selectedPath === ''
-  const showTabStrip = !model.multiDocHosted && model.tabItems.length > 0
+  const showTabStrip = !model.multiDocHosted && !model.isSplit && model.tabItems.length > 0
   const activeNoteTabKey = model.activeTabKey
   const activeSession = model.activeSession
   const activeNote = activeSession?.note
@@ -127,6 +127,8 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   // hosted too (title slot + actions portal) but is never `multiDocHosted`, so keying on
   // `isMultiDocNoteTab` there leaves list toolbar over a reader.
   const isReading = activeNoteTabKey !== ''
+  const isSplitHostedDoc = model.isSplit && isReading
+  const isHostDocTab = isReading && (model.multiDocHosted || model.isSplit)
   const readingPath = activeSession?.path ?? (isReading ? parseNoteTabKey(activeNoteTabKey).relPath : model.selectedPath)
   const activeSummaryTitle = useMemo(
     () => (isReading ? model.index?.notes.find((n) => n.path === readingPath)?.title : undefined),
@@ -530,6 +532,18 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
   const docTopbarActions = isReading ? (
     <>
+      {isSplitHostedDoc ? (
+        <>
+          <Button
+            variant="secondary" size="sm" icon="book-open" className="notes-list-tab-btn notes-doc-list-btn"
+            title={t(NOTES_COPY.showNotesList)} aria-label={t(NOTES_COPY.showNotesList)}
+            onClick={model.showListView}
+          >
+            <span className="pane-action-label">{t(NOTES_COPY.showNotesList)}</span>
+          </Button>
+          {foldersPopover}
+        </>
+      ) : null}
       {renderActiveNoteControls()}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -590,7 +604,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   ) : (
     <div className="notes-stage-body flex-col flex-1">
       <KeepAliveBoundary active={activeNoteTabKey === ''}>
-        <NoteStreamView {...streamProps} active={activeNoteTabKey === ''} foldersTrigger={!showTabStrip ? foldersPopover : undefined} />
+        <NoteStreamView {...streamProps} active={activeNoteTabKey === ''} foldersTrigger={!showTabStrip && !isReading ? foldersPopover : undefined} />
       </KeepAliveBoundary>
       {model.keptAliveNotePaths.map((tabKey) => (
         <KeepAliveBoundary key={model.sessionsByPath[tabKey]?.mountId ?? tabKey} active={tabKey === activeNoteTabKey}>
@@ -612,8 +626,8 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       tabTitle={isReading ? readerTitle : undefined}
       tabIcon={isReading ? 'file-text' : isMultiDocListTab ? 'book-open' : undefined}
       tabTooltip={isReading ? readingPath : undefined}
-      tabDirty={isMultiDocNoteTab ? model.activeIsDirty : model.hasAnyDirtyTab}
-      onBeforeTabClose={isMultiDocNoteTab ? model.handleBeforeHostTabClose : undefined}
+      tabDirty={isHostDocTab ? model.activeIsDirty : model.hasAnyDirtyTab}
+      onBeforeTabClose={isHostDocTab ? model.handleBeforeHostTabClose : undefined}
       actions={isReading ? docTopbarActions : listTopbarActions}
     >
       <div ref={assignWorkspaceRef} className="notes-workspace flex-col flex-1">

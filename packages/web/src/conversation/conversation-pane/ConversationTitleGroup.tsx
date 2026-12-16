@@ -3,6 +3,7 @@ import { useState } from 'react'
 import type { ConversationForkSource, ConversationSummary } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, Input, Popover, PopoverContent, PopoverTrigger } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
+import type { ReactNode } from 'react'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs, resolveConversationTiming } from '../../lib/format.js'
 import { isImeComposing } from '../../lib/ime.js'
@@ -28,6 +29,7 @@ function ConversationTitleTimingMeta({ conversation }: { conversation: Conversat
 }
 
 export interface ConversationTitleGroupProps {
+  leading?: ReactNode
   conversation: ConversationSummary; currentNodeId: string; renaming: boolean; titleDraft: string
   onTitleDraftChange: (next: string) => void; onRenameCommit: () => void; onRenameCancel: () => void
   parentConversationId?: number; hideParentLink?: boolean; parentTitle: string; onOpenParent: () => void
@@ -35,7 +37,7 @@ export interface ConversationTitleGroupProps {
 }
 
 export function ConversationTitleGroup({
-  conversation, currentNodeId, renaming, titleDraft, onTitleDraftChange, onRenameCommit, onRenameCancel,
+  leading, conversation, currentNodeId, renaming, titleDraft, onTitleDraftChange, onRenameCommit, onRenameCancel,
   parentConversationId, hideParentLink = false, parentTitle, onOpenParent, forkedFrom, hideForkLink = false, forkSourceTitle, onOpenForkSource,
 }: ConversationTitleGroupProps) {
   const { t } = useWebLocale()
@@ -54,6 +56,7 @@ export function ConversationTitleGroup({
 
   return (
     <div className="pane-title-group">
+      {leading !== undefined && <span className="pane-topbar-nav-leading shrink-0">{leading}</span>}
       {parentConversationId !== undefined && !hideParentLink ? (
         <button type="button" className="pane-parent-link" title={t('conv.pane.openParent', { title: parentTitle })} aria-label={t('conv.pane.openParent', { title: parentTitle })} onClick={onOpenParent}>
           <HelmxIcon name="arrow-left" size={11} /><span>{parentTitle}</span>

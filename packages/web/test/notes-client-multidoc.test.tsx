@@ -167,7 +167,7 @@ describe('notes-client-multidoc', () => {
       await waitForCondition(() => harness.logs.actions.some((a) => a.actionId === 'save'))
     })
     await withNotesMounted({ locale: 'en', isSplit: true, hostedSidebar: false, onAction: mem.onAction }, { path: 'topics/overview.md' }, ({ stageHost }) => {
-      assert.ok(stageHost.querySelector('.notes-tabstrip') !== null && stageHost.querySelector('.notes-folders-popover-trigger') !== null)
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.screen-header .notes-folders-popover-trigger') !== null && stageHost.querySelector('.notes-doc-list-btn') !== null)
     })
   })
 
@@ -180,14 +180,37 @@ describe('notes-client-multidoc', () => {
       assert.ok(harness.logs.tabMetaUpdates.some((m) => m.title === 'Vault Overview' && m.icon === 'file-text' && m.tooltip === 'topics/overview.md'))
       assert.ok(topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') !== null && topbarActionsSlot.querySelector('button[aria-label="Note actions"]') !== null)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') === null && topbarActionsSlot.querySelector('button[aria-label="Open Notes Assistant"]') === null && topbarActionsSlot.querySelector('button[aria-label="New Note"]') === null)
-      const strip = stageHost.querySelector('.notes-tabstrip')!
-      assert.ok(strip !== null && strip.querySelector('.notes-folders-popover-trigger') !== null && findTabTrigger(strip, 'Vault Overview') !== null)
-      assert.ok(strip.querySelector('.helmx-tab-strip-trailing') === null && [...strip.querySelectorAll('button')].every((b) => b.getAttribute('aria-label') !== 'Edit'))
+      assert.ok(topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') !== null && topbarActionsSlot.querySelector('button[aria-label="Note actions"]') !== null)
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null && topbarActionsSlot.querySelector('.notes-folders-popover-trigger') !== null && topbarActionsSlot.querySelector('.notes-doc-list-btn') !== null)
 
-      await actClick(stageHost.querySelector('.notes-list-tab-btn')); await settle()
-      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') !== null && buttonByText(topbarActionsSlot, 'New Note') !== null)
-      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Edit"]') === null && topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') === null && topbarActionsSlot.querySelector('button[aria-label="Note actions"]') === null)
-      assert.equal(harness.logs.tabMetaUpdates.at(-1)?.title, undefined)
+      await actClick(topbarActionsSlot.querySelector('.notes-doc-list-btn')); await settle()
+      assert.ok(harness.logs.splitScreens.some((target) => target.includes('screen:builtin:notes/library') && !target.includes('path=')))
+      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Edit"]') !== null)
+    })
+    await withNotesMounted({ locale: 'en', isSplit: true, multiDocHosted: false, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, topbarActionsSlot }) => {
+      await waitForCondition(() => topbarActionsSlot.querySelector('button[aria-label="Refresh"]') !== null)
+      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Open Notes Assistant"]') !== null && buttonByText(topbarActionsSlot, 'New Note') !== null)
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.notes-stream-header .notes-folders-popover-trigger') !== null)
+      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Edit"]') === null && topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') === null)
+    })
+  })
+
+  test('split document frame registers a dirty close guard, flushes clean saves, and routes discard close to the right-stage frame target', async () => {
+    const mem = createNotesMemoryActions({
+      shaPrefix: 'sha-split-guard',
+      beforeSave: () => { throw Object.assign(new Error('409 conflict'), { code: 'conflict', status: 409 }) },
+    })
+    await withNotesMounted({ locale: 'en', isSplit: true, multiDocHosted: false, autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: createDomWysiwygLoader(), onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, harness }) => {
+      await waitForCondition(() => buttonByText(topbarActionsSlot, 'Edit') !== null)
+      assert.equal(await getBeforeTabClose()!(), true)
+      await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost)
+      await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await waitForCondition(() => harness.logs.tabMetaUpdates.at(-1)?.dirty === true)
+      let allowed = true; await act(async () => { allowed = await getBeforeTabClose()!() })
+      assert.equal(allowed, false)
+      assert.ok(stageHost.querySelector('[role="alertdialog"]') !== null)
+      await actClick(buttonByText(stageHost, 'Discard changes'))
+      assert.ok(harness.logs.closeScreens.some((entry) => entry.target === 'screen:builtin:notes/library?path=topics%2Foverview.md' && entry.options?.force === true))
     })
   })
 

@@ -288,6 +288,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const { plugins } = usePlugins()
   const screenScope = useScreenParams()
   const tabHost = useScreenTabHost()
+  const isSplit = screenScope?.isSplit ?? props.isSplit ?? false
+  const usesHostTabs = tabHost.multiDocHosted || isSplit
   const { hosted: sidebarHosted, closeMobileSidebar } = useScreenSidebarHosted()
 
   const changesPluginActive = useMemo(() => isPluginActive(plugins, 'builtin:changes'), [plugins])
@@ -305,6 +307,11 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       return next
     })
   }, [setParamsFn])
+
+  const openTerminalTarget = useCallback((target: string, options?: { tabMode?: 'preview' | 'pinned'; history?: 'push' | 'replace' }): void => {
+    if (isSplit) ctx.openSplitScreen(target, options)
+    else ctx.openScreen(target, options)
+  }, [ctx, isSplit])
 
   const drawer = useScreenDrawer({
     param: 'drawer', createParam: 'create',
@@ -358,16 +365,16 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       const attentionList = terminals.filter((i) => i.agentSignal.kind === 'needs_attention' || i.unreadAttention)
       const nextTarget = attentionList.find((i) => i.id !== currentId) ?? attentionList[0] ?? terminals[0]
       if (nextTarget) {
-        if (tabHost.multiDocHosted) { ctx.openScreen(buildTerminalScreenTarget({ id: nextTarget.id })); updateParams({ attention: undefined }) }
+        if (usesHostTabs) { openTerminalTarget(buildTerminalScreenTarget({ id: nextTarget.id })); updateParams({ attention: undefined }) }
         else updateParams({ id: nextTarget.id, attention: undefined }, { push: true })
       } else updateParams({ attention: undefined })
     }
-  }, [params, setParamsFn, updateParams, drawer, terminals, tabHost.multiDocHosted, ctx])
+  }, [params, setParamsFn, updateParams, drawer, terminals, usesHostTabs, openTerminalTarget, ctx])
 
   const paramId = params['id'] ?? ''
   const activeTerminal = useMemo(
-    () => (paramId !== '' ? terminals.find((i) => i.id === paramId) : tabHost.multiDocHosted ? undefined : terminals[0]),
-    [paramId, terminals, tabHost.multiDocHosted],
+    () => (paramId !== '' ? terminals.find((i) => i.id === paramId) : usesHostTabs ? undefined : terminals[0]),
+    [paramId, terminals, usesHostTabs],
   )
   const isMissingTerminal = paramId !== '' && activeTerminal === undefined
   const isDocsLoaded = rawSessions !== undefined || rawSummary !== undefined
@@ -420,9 +427,9 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
   const handleSelectTerminal = useCallback((id: string): void => {
     setSidebarPopoverOpen(false)
-    if (tabHost.multiDocHosted) ctx.openScreen(buildTerminalScreenTarget({ id }))
+    if (usesHostTabs) openTerminalTarget(buildTerminalScreenTarget({ id }))
     else updateParams({ id }, { push: true })
-  }, [tabHost.multiDocHosted, ctx, updateParams])
+  }, [usesHostTabs, openTerminalTarget, updateParams])
 
   const handleOpenSplitTerminal = useCallback((id: string): void => {
     setSidebarPopoverOpen(false); ctx.openSplitScreen(buildTerminalScreenTarget({ id }))
@@ -430,9 +437,9 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
   const handleOpenOverview = useCallback((): void => {
     setSidebarPopoverOpen(false)
-    if (tabHost.multiDocHosted) ctx.openScreen(buildTerminalScreenTarget())
+    if (usesHostTabs) openTerminalTarget(buildTerminalScreenTarget())
     else updateParams({ id: undefined }, { push: true })
-  }, [tabHost.multiDocHosted, ctx, updateParams])
+  }, [usesHostTabs, openTerminalTarget, updateParams])
 
   const closeCreateDrawer = useCallback(() => {
     drawer.close({ node: undefined, cwd: undefined, preset: undefined, model: undefined })
@@ -455,16 +462,16 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
   const handleCreated = useCallback((terminalId: string): void => {
     closeCreateDrawer()
-    if (tabHost.multiDocHosted) ctx.openScreen(buildTerminalScreenTarget({ id: terminalId }), { tabMode: 'pinned' })
+    if (usesHostTabs) openTerminalTarget(buildTerminalScreenTarget({ id: terminalId }), { tabMode: 'pinned' })
     else updateParams({ id: terminalId }, { push: true })
-  }, [closeCreateDrawer, tabHost.multiDocHosted, ctx, updateParams])
+  }, [closeCreateDrawer, usesHostTabs, openTerminalTarget, updateParams])
 
   const actions = useTerminalActions({
     requestIdPrefix: 'dup',
     onDuplicated: handleCreated,
     onClosed: (target) => {
       setSidebarPopoverOpen(false)
-      if (tabHost.multiDocHosted && target.id === paramId) ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
+      if (usesHostTabs && target.id === paramId) ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
       else if (target.id === paramId) updateParams({ id: undefined })
       closeMobileSidebar?.()
     },
@@ -485,7 +492,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
   const isMultiDocTerminalTab = tabHost.multiDocHosted && paramId !== ''
   const tabStripItems = useMemo<TabStripItem[]>(() => {
-    if (tabHost.multiDocHosted) return []
+    if (usesHostTabs) return []
     return terminals.map((item) => {
       const status = resolveTerminalStatusPresentation(item, locale)
       return {
@@ -493,7 +500,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         ...(status.tone !== null ? { statusTone: status.tone, statusLabel: status.tooltip } : {}),
       }
     })
-  }, [tabHost.multiDocHosted, terminals, presets, locale])
+  }, [usesHostTabs, terminals, presets, locale])
 
   const openShortcutsDrawer = (mode: 'shortcuts' | 'shortcuts-create'): void => { setPendingMacroSeed(null); drawer.openItem(mode) }
 

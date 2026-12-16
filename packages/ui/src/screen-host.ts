@@ -50,6 +50,15 @@ export const useScreenHost = (): ScreenHostState => useContext(ScreenHostContext
 export const ScreenTopbarTrailingContext = createContext<ReactNode>(null)
 export const useScreenTopbarTrailing = (): ReactNode => useContext(ScreenTopbarTrailingContext)
 
+export interface ScreenTopbarNavigationState {
+  readonly leading?: ReactNode
+  readonly trailing?: ReactNode
+}
+
+/** Host-injected navigation controls merged into the frame's own topbar (narrow right stage). */
+export const ScreenTopbarNavigationContext = createContext<ScreenTopbarNavigationState>(Object.freeze({}))
+export const useScreenTopbarNavigation = (): ScreenTopbarNavigationState => useContext(ScreenTopbarNavigationContext)
+
 export function useScreenSidebarHosted(): ScreenSidebarHostedState {
   const { hosted, active, sidebarSlot, closeMobileSidebar } = useScreenHost()
   const sidebarHosted = hosted && active !== false && sidebarSlot != null

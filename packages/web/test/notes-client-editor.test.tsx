@@ -196,7 +196,10 @@ describe('notes-client-editor', () => {
     })
 
     await mountNote(specialPath, { locale: 'zh-CN', isSplit: true, hostedSidebar: false, metaRev: undefined, onAction: mem.onAction }, async ({ stageHost, harness }) => {
-      await clickTabMenuItem(stageHost, '问 AI')
+      await waitForCondition(() => stageHost.querySelector('button[aria-label="笔记操作"]') !== null || stageHost.querySelector('button[aria-label="Note actions"]') !== null)
+      const more = stageHost.querySelector<HTMLButtonElement>('button[aria-label="笔记操作"], button[aria-label="Note actions"]')!
+      await openDropdownMenu(more)
+      await clickMenuItemByText(stageHost, '问 AI')
       assert.deepEqual(harness.logs.standbyCalls, [makeStandbyCall(specialPath, '架构 [v1] 草稿', specialPath, `screen:builtin:notes/library?path=${encodeURIComponent(specialPath)}`)])
     })
   })

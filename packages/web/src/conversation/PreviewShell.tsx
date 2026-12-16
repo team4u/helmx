@@ -12,6 +12,7 @@ import {
   PaneToolbar,
   SegmentedControl,
   SelectionAskBar,
+  useScreenTopbarNavigation,
   useSelectionAsk,
   type ModalWindowMode,
 } from '@helmx/ui'
@@ -106,6 +107,7 @@ export function PreviewShell({
   onReferenceToComposer, referenceTitle, onAskSelection, onDragStartSource,
 }: PreviewShellProps): ReactNode {
   const { t } = useWebLocale()
+  const hostNavigation = useScreenTopbarNavigation()
   const isMobile = useIsMobileViewport()
   const loaded = preview.state.phase === 'loaded'
   const textExceeded = preview.textState === 'exceeded'
@@ -154,6 +156,7 @@ export function PreviewShell({
       <Button variant="secondary" size="sm" icon={<HelmxIcon name="download" size={12} />} onClick={preview.download} title={t('common.download')} aria-label={t('common.download')}>
         <span className="pane-action-label">{t('common.download')}</span>
       </Button>
+      {hostNavigation.trailing}
     </>
   )
 
@@ -256,7 +259,12 @@ export function PreviewShell({
 
   return (
     <div className="helmx-pane preview-surface-pane" data-preview-surface={presentation.surfaceKind}>
-      <PaneToolbar density="compact" className="preview-surface-toolbar" aria-label={title} start={markdownNode} meta={metaNode} actions={actionsNode} />
+      <PaneToolbar
+        density="compact" className="preview-surface-toolbar" aria-label={title}
+        start={hostNavigation.leading !== undefined ? <>{hostNavigation.leading}{markdownNode}</> : markdownNode}
+        meta={metaNode}
+        actions={actionsNode}
+      />
       {bodyNode}
     </div>
   )

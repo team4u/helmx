@@ -205,7 +205,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
         await actFlush(15)
         const titleGroup = mustQuery(host, '.pane-topbar .pane-title-group')
         assert.equal(mustQuery(titleGroup, 'button.pane-title-btn[data-testid="screen-title-popover-trigger"]').textContent, 'API Server')
-        assert.ok(host.querySelector('.helmx-tab-strip') !== null)
+        assert.ok(host.querySelector('.helmx-tab-strip') === null)
       },
     )
   })

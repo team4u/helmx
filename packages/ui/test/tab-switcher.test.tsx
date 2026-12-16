@@ -7,7 +7,7 @@ import { test } from 'vitest'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
 import {
   Button, DropdownMenuItem, HORIZONTAL_SWIPE_EDGE_GUARD_PX, Screen, ScreenFrame, ScreenHostContext,
-  ScreenTopbarTrailingContext, TabCountButton, TabSwitcherDialog, beginHorizontalSwipe, endHorizontalSwipe,
+  ScreenTopbarNavigationContext, ScreenTopbarTrailingContext, TabCountButton, TabSwitcherDialog, beginHorizontalSwipe, endHorizontalSwipe,
   isHorizontalSwipeExcludedTarget, moveHorizontalSwipe, resolveAdjacentSwipeValue, useHorizontalSwipe,
   useScreenSidebarHosted, useScreenTabHost, useTabSwipe,
   type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type StatusLightTone, type TabStripItem,
@@ -190,6 +190,23 @@ test('TabSwitcherDialog auto-closes on popstate/hashchange, tracks latest onOpen
     for (const ev of ['popstate', 'hashchange']) await actEvent(window, new Event(ev))
     assert.deepEqual(calls, ['v2:false', 'v3:false'])
   })
+})
+
+test('ScreenFrame renders ScreenTopbarNavigationContext leading/trailing around the title', () => {
+  const html = renderToString(
+    <ScreenTopbarNavigationContext.Provider value={{ leading: <button type="button" aria-label="Back">Back</button>, trailing: <TabCountButton count={2} ariaLabel="2 open tabs" /> }}>
+      <ScreenFrame title="Pane"><div>Body</div></ScreenFrame>
+    </ScreenTopbarNavigationContext.Provider>,
+  )
+  assertIncludesAll(html, ['pane-topbar-nav-leading', 'aria-label="Back"', 'aria-label="2 open tabs"'])
+  assert.ok(html.indexOf('aria-label="Back"') < html.indexOf('pane-title">Pane</span>'))
+  // Split ScreenHost suppresses the legacy primary trailing channel, but navigation trailing still wins.
+  const splitHtml = renderToString(
+    <ScreenTopbarNavigationContext.Provider value={{ trailing: <TabCountButton count={1} ariaLabel="right tabs" /> }}>
+      <ScreenFrame title="Pane" topbarTrailing={null}><div>Body</div></ScreenFrame>
+    </ScreenTopbarNavigationContext.Provider>,
+  )
+  assertIncludesAll(splitHtml, ['aria-label="right tabs"'])
 })
 
 test('ScreenFrame renders ScreenTopbarTrailingContext control in .pane-actions and allows explicit suppression', () => {
