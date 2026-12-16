@@ -139,7 +139,20 @@ test('buildStepGroupNodes, groupTurnRenderSegments, describeStepGroup, touched f
     { kind: 'tool', tool: trace({ key: 't1', durationMs: 10 }) },
     { kind: 'tool', tool: trace({ key: 't2', toolName: 'bash', status: 'error', isError: true, durationMs: 20 }) },
   ], false, enT)
-  assert.equal(settledErr.summaryText, 'bash failed · read · bash')
+  // 失败不向上传播：摘要只是中性工具清单，不点名失败工具、不带错误计数
+  assert.equal(settledErr.summaryText, 'read · bash')
+  const mixedTargets = summarizeToolCollection([
+    trace({ key: 'm1', input: { path: 'src/a.ts' } }),
+    trace({ key: 'm2', toolName: 'bash', status: 'error', isError: true, input: { command: 'pnpm test' } }),
+    trace({ key: 'm3', input: { path: 'src/b.ts' } }),
+    trace({ key: 'm4', input: { path: 'src/c.ts' }, status: 'running' }),
+  ])
+  assert.ok(mixedTargets.errorCount === 1 && mixedTargets.targetsPreview === 'src/c.ts, src/a.ts, pnpm test (+1)' && !('failedToolNames' in mixedTargets))
+  const sameToolErr = describeStepGroup([
+    { kind: 'tool', tool: trace({ key: 's1', input: { path: 'src/a.ts' } }) },
+    { kind: 'tool', tool: trace({ key: 's2', status: 'error', isError: true, input: { path: 'src/b.ts' } }) },
+  ], false, enT)
+  assert.equal(sameToolErr.summaryText, 'read ×2 · src/a.ts, src/b.ts')
 
   // summarizeTurnTouchedFiles & summarizeTurnExecution
   const files: TurnTouchedFile[] = [

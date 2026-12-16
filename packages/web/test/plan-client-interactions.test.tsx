@@ -623,7 +623,8 @@ describe('plan-client-interactions', () => {
       assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'plan' }])
     })
 
-    const cases: Array<{ props: ToolViewProps; locale?: 'en' | 'zh-CN'; matches: RegExp[]; notMatches?: RegExp[]; tone?: string; dataError?: boolean }> = [
+    // 失败（含 propose 的 error 结论）只保留左侧红叉：图标换 x、Tooltip/读屏「失败」并入可访问名称，不再出失败徽标与失败状态灯
+    const cases: Array<{ props: ToolViewProps; locale?: 'en' | 'zh-CN'; matches: RegExp[]; notMatches?: RegExp[]; tone?: string; failedMark?: string; statusBadge?: string }> = [
       {
         props: { callId: 'c1', toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40, durationMs: 2500, presentationMeta: { kind: 'propose', title: 'Database Migration Plan', version: 3, outcome: 'approved_handoff', artifactId: 'art_1', artifactName: 'plan.md', executionModel: 'openai/gpt-5' } },
         matches: [/Propose plan/, /Database Migration Plan/, /openai\/gpt-5/, /v3/, /Approved · Fresh context/], tone: 'done',
@@ -643,7 +644,11 @@ describe('plan-client-interactions', () => {
       {
         locale: 'zh-CN',
         props: { callId: 'c5', toolName: PLAN_TOOL_PROPOSE, status: 'error', isError: true, conversationId: 40, result: 'plan_draft_missing: call plan_save first\nstack trace line 2' },
-        matches: [/提交计划审批/, /plan_draft_missing: call plan_save first/], notMatches: [/stack trace line 2/], tone: 'failed', dataError: true,
+        matches: [/提交计划审批/, /plan_draft_missing: call plan_save first/], notMatches: [/stack trace line 2/], failedMark: '失败',
+      },
+      {
+        props: { callId: 'c8', toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40, presentationMeta: { kind: 'propose', title: 'Broken Approval', version: 5, outcome: 'error' }, result: 'ask_doc_missing: approval ask not found' },
+        matches: [/Broken Approval/, /ask_doc_missing: approval ask not found/], failedMark: 'Failed', statusBadge: 'v5',
       },
       {
         props: { callId: 'c6', toolName: PLAN_TOOL_SAVE, status: 'running', conversationId: 40, input: { title: 'Streaming Draft' } },
@@ -660,7 +665,13 @@ describe('plan-client-interactions', () => {
         for (const re of c.matches) assert.match(text, re)
         for (const re of c.notMatches ?? []) assert.doesNotMatch(text, re)
         if (c.tone !== undefined) assert.equal(host.querySelector('.helmx-status-light')?.getAttribute('data-tone'), c.tone)
-        if (c.dataError) assert.equal(host.querySelector('.helmx-timeline-row')?.hasAttribute('data-error'), true)
+        if (c.failedMark !== undefined) {
+          const icon = host.querySelector<HTMLElement>('.helmx-timeline-row[data-error] .helmx-timeline-row-icon')!
+          const body = host.querySelector<HTMLElement>('.helmx-timeline-row-body, .helmx-timeline-row-disclosure')!
+          assert.deepEqual([icon.getAttribute('title'), icon.getAttribute('aria-hidden'), icon.querySelector('.lucide-x') !== null, host.querySelector('.helmx-status-light'), host.querySelector('.badge-err'), host.querySelectorAll('.helmx-timeline-row-status .badge').length, host.querySelector('.helmx-timeline-row-status .badge')?.textContent ?? null], [c.failedMark, 'true', true, null, null, c.statusBadge ? 1 : 0, c.statusBadge ?? null])
+          assert.ok((body.getAttribute('aria-labelledby') ?? '').split(' ').some((id) => document.getElementById(id)?.textContent === c.failedMark))
+          assert.ok(host.querySelector('.lucide-save, .lucide-list-tree') === null)
+        }
       })
     }
   })

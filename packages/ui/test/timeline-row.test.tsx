@@ -173,3 +173,33 @@ test('TimelineRow computed styles: single-line layout, action normalization, emp
     },
   )
 })
+
+test('TimelineRow failure: only the left × carries the error — tooltip + sr label join the accessible name, icon is hidden from AT, summary stays neutral', async () => {
+  const html = renderToString(<TimelineRow title="bash" icon="x" error errorLabel="Failed" summary="pnpm test" trailing="1.4s" disclosure={noopDisc(false, { controls: 'io' })} />)
+  const labelled = /aria-labelledby="([^"]+)"/.exec(html)![1]!.split(' ')
+  assert.equal(labelled.length, 4)
+  assert.ok(html.includes(`<span id="${labelled[1]}" class="helmx-sr-only">Failed</span>`))
+  assert.match(html, /<span class="helmx-timeline-row-icon" title="Failed" aria-hidden="true">/)
+  // errorLabel only applies together with error; a bare error keeps the previous markup
+  assert.ok(!renderToString(<TimelineRow title="bash" icon="x" error summary="x" />).includes('helmx-sr-only'))
+  assert.ok(!renderToString(<TimelineRow title="bash" icon="x" errorLabel="Failed" summary="x" />).includes('helmx-sr-only'))
+
+  await withMountedRoot(
+    <TimelineRow title="Dispatch" icon="x" error errorLabel="Failed" summary="@author" disclosure={{ open: false, controls: 'io', label: 'Show IO', onToggle: () => {} }} navigation={{ label: 'Open @author', onClick: () => {} }} />,
+    ({ host }) => {
+      const body = mustQuery<HTMLElement>(host, 'button.helmx-timeline-row-body')
+      const disc = mustQuery<HTMLElement>(host, 'button.helmx-timeline-row-disclosure')
+      const sr = mustQuery<HTMLElement>(host, '.helmx-sr-only')
+      assert.deepEqual([sr.closest('button'), body.getAttribute('aria-labelledby')?.split(' ').includes(sr.id), disc.getAttribute('aria-labelledby')?.split(' ').includes(sr.id), mustQuery(host, '.helmx-timeline-row-icon').getAttribute('title')], [disc, true, true, 'Failed'])
+    },
+  )
+
+  await withStyledRow(<TimelineRow title="bash" icon="x" error errorLabel="Failed" summary="pnpm test" disclosure={noopDisc()} />, (host) => {
+    const color = (sel: string) => getComputedStyle(mustQuery<HTMLElement>(host, sel)).color
+    const probe = host.appendChild(Object.assign(document.createElement('span'), { style: 'color: var(--err)' }))
+    const errRgb = getComputedStyle(probe).color
+    probe.remove()
+    assert.equal(color('.helmx-timeline-row-icon'), errRgb)
+    assert.notEqual(color('.helmx-timeline-row-summary'), errRgb)
+  })
+})

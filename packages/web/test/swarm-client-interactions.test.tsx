@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import type { ToolViewProps } from '@helmx/protocol'
 import { buildToolViewProps, type ToolTrace } from '../src/conversation/timeline-model.js'
-import { actClick, ensureHappyDom } from './helpers/dom-harness.js'
+import { actClick, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
 import {
   DEFAULT_SWARM_CONVERSATIONS, T0, actionPairs, boardViewFixture, clickSel, convSummary, coordConv,
   coordinatorIndexFixture, createSwarmDomHarness, expectMatches, makeBoardGroup, makeBoardMember, makeBoardPost,
@@ -26,6 +26,14 @@ const expectLight = (host: HTMLElement, tone: string, label: string, msg?: strin
   assert.equal(lightOf(host)?.querySelector('.helmx-sr-only')?.textContent ?? '', label, msg)
 }
 const ariaLabelParts = (el: HTMLElement) => (el.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
+// 单笔失败只保留左侧 --err 红叉：图标换 x 并带 Tooltip、读屏文案经 aria-labelledby 进入可访问名称，且不再出失败状态灯与失败徽标
+const expectFailedMark = (host: HTMLElement, label: string, msg?: string) => {
+  const row = mustQuery<HTMLElement>(host, '.helmx-timeline-row[data-error]')
+  const icon = mustQuery<HTMLElement>(row, '.helmx-timeline-row-icon')
+  assert.ok(icon.querySelector('.lucide-x') !== null && icon.getAttribute('title') === label && icon.getAttribute('aria-hidden') === 'true', msg)
+  assert.equal(mustQuery<HTMLElement>(row, '.helmx-sr-only').textContent, label, msg)
+  assert.ok(lightOf(host) === null && host.querySelector('.badge-err') === null && host.querySelector('.lucide-bot, .lucide-network') === null, `${msg ?? ''}: no failed light/badge or tinted business icon`)
+}
 const toggleExpand = async (host: HTMLElement): Promise<HTMLButtonElement> => {
   const toggle = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!
   assert.equal(toggle.getAttribute('aria-expanded'), 'false')
@@ -122,7 +130,7 @@ describe('swarm-client-interactions', () => {
     assert.deepEqual(spy.actionCalls, [])
   })
 
-  test('SwarmToolView：错误态如实展示错误首行与状态灯，zh-CN 显示自然中文摘要', async () => {
+  test('SwarmToolView：错误态只保留左侧红叉并如实展示错误首行，zh-CN 显示自然中文摘要', async () => {
     await mountTool({
       callId: 'call-e1', toolName: 'swarm_close_group', input: { groupId: 'grp-live' }, status: 'error',
       result: 'swarm_worktree_unmerged: author worktree has 3 unmerged commits\nresolve or keepWorktree',
@@ -130,15 +138,14 @@ describe('swarm-client-interactions', () => {
       const text = host.textContent ?? ''
       expectMatches(text, [/Close swarm group/, /swarm_worktree_unmerged: author worktree has 3 unmerged commits/])
       assert.doesNotMatch(text, /resolve or keepWorktree/)
-      assert.ok(host.querySelector('.helmx-timeline-row[data-error]') !== null && host.querySelectorAll('.helmx-status-light').length === 1)
-      expectLight(host, 'failed', 'Failed')
+      expectFailedMark(host, 'Failed')
     })
     await mountTool({
       callId: 'call-e2', toolName: 'swarm_board_post', input: { to: ['coordinator'], kind: 'blocker', body: '集成环境不可用，等待基础设施恢复。' },
     }, ({ host }) => { expectMatches(host.textContent ?? '', [/黑板发布/, /受阻/]) }, { ctx: { locale: 'zh-CN' }, conversations: DEFAULT_SWARM_CONVERSATIONS })
   })
 
-  test('SwarmToolView：status=done+isError=true 与 status=error 同判失败（失败灯、错误样式、错误首行优先），非字符串 result 不编造诊断，running/done 不回归', async () => {
+  test('SwarmToolView：status=done+isError=true 与 status=error 同判失败（左侧红叉、错误首行优先、无失败灯/徽标），非字符串 result 不编造诊断，running/done 不回归', async () => {
     const spy = h.makeSpyCtx()
     const trace: ToolTrace = {
       key: 'tool:call-e3', callId: 'call-e3', toolName: 'swarm_dispatch_worker', status: 'done', isError: true, durationMs: 1500,
@@ -152,14 +159,14 @@ describe('swarm-client-interactions', () => {
     await h.withMount(e(h.components.SwarmToolView, doneErrorProps), async ({ host }) => {
       const row = host.querySelector<HTMLElement>('.helmx-timeline-row')!
       assert.ok(row.hasAttribute('data-error') && row.querySelector('[data-error]') === null)
-      expectLight(host, 'failed', 'Failed')
+      expectFailedMark(host, 'Failed')
       const summary = host.querySelector('.helmx-timeline-row-summary')!
       const firstLine = 'swarm_node_offline: node code2 is offline (409)'
       assert.deepEqual([summary.textContent, summary.getAttribute('title')], [firstLine, firstLine])
       assert.doesNotMatch(host.textContent ?? '', /Implement token refresh/)
       assert.match(host.textContent ?? '', /1\.5s/)
       const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-      assert.deepEqual(ariaLabelParts(btn), ['Dispatch member', firstLine, 'Failed', '1.5s'])
+      assert.deepEqual(ariaLabelParts(btn), ['Dispatch member', 'Failed', firstLine, '1.5s'])
       await actClick(btn)
       assert.deepEqual(spy.openConversationDrawerCalls, [51])
     }, { spy })
@@ -172,7 +179,7 @@ describe('swarm-client-interactions', () => {
         callId: `call-e-ns-${label}`, toolName: 'swarm_abort_worker', input: { name: 'author' }, status, isError: true,
         presentationMeta: { workerConversationId: 51, memberName: 'author' }, ...(result !== undefined ? { result } : {}),
       }, ({ host }) => {
-        expectLight(host, 'failed', 'Failed', label)
+        expectFailedMark(host, 'Failed', label)
         assert.equal(host.querySelector('.helmx-timeline-row[data-error] .helmx-timeline-row-summary')?.textContent, '@author')
         assert.doesNotMatch(host.textContent ?? '', /swarm_worktree_unmerged|object|"code"/)
       }, { spy })
@@ -196,7 +203,7 @@ describe('swarm-client-interactions', () => {
     }, ({ host }) => {
       const text = host.textContent ?? ''
       expectMatches(text, [/结单协同编组/, /300ms/])
-      expectLight(host, 'failed', '失败')
+      expectFailedMark(host, '失败')
       assert.equal(host.querySelector('.helmx-timeline-row[data-error] .helmx-timeline-row-summary')?.textContent, 'swarm_worktree_unmerged: author worktree has 3 unmerged commits')
       assert.doesNotMatch(text, /resolve or keepWorktree/)
       assert.ok(host.querySelector('.helmx-timeline-row[data-error] button.helmx-timeline-row-body') !== null)

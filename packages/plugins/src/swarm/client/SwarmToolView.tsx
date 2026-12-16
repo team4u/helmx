@@ -76,8 +76,10 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
   useToolActivity(props.callId, isRunning)
   const nowMs = useElapsedNowMs(isRunning)
   const elapsedMs = isRunning ? (props.startedAt !== undefined && nowMs !== undefined ? Math.max(0, nowMs - props.startedAt) : undefined) : props.durationMs
-  const lightTone: StatusLightTone = isRunning ? 'working' : isError ? 'failed' : 'done'
-  const lightLabel = isRunning ? C.traceStatusRunning(locale) : isError ? C.traceStatusError(locale) : C.traceStatusDone(locale)
+  // 调用失败只保留左侧红叉（含读屏「失败」文案），不再出失败状态灯；运行中/完成的状态灯照常。
+  const lightTone: StatusLightTone = isRunning ? 'working' : 'done'
+  const lightLabel = isRunning ? C.traceStatusRunning(locale) : C.traceStatusDone(locale)
+  const failedLabel = isError ? C.traceStatusError(locale) : undefined
   const errorLine = isError ? firstDiagnosticLine(props.result) : ''
   const title = resolveLocalizedText(TOOL_TITLES[props.toolName] ?? C.TRACE_UNKNOWN_TOOL, locale)
   const displaySummary = isError && errorLine ? errorLine : buildTraceSummary(facts, locale)
@@ -95,12 +97,12 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
 
   return (
     <TimelineRow
-      title={title} icon={facts.toolName === 'swarm_dispatch_worker' ? 'bot' : 'network'} stacked={facts.model !== undefined}
-      error={isError} badges={dispatchStandbyBadge} summary={displaySummary}
+      title={title} icon={isError ? 'x' : facts.toolName === 'swarm_dispatch_worker' ? 'bot' : 'network'} stacked={facts.model !== undefined}
+      error={isError} errorLabel={failedLabel} badges={dispatchStandbyBadge} summary={displaySummary}
       secondary={facts.model !== undefined ? <ModelBadge model={facts.model} thinkingLevel={facts.thinkingLevel} /> : undefined}
       disclosure={props.disclosure} navigation={navigation}
       status={seqBadge ? <Badge tone="neutral" mono>{seqBadge}</Badge> : undefined}
-      statusLight={<StatusLight tone={lightTone} label={lightLabel} />}
+      statusLight={isError ? undefined : <StatusLight tone={lightTone} label={lightLabel} />}
       trailing={elapsedMs !== undefined ? formatDurationMs(elapsedMs) : undefined}
     />
   )

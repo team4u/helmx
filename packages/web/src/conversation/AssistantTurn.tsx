@@ -296,7 +296,7 @@ function AssistantTurnContent({
           ) : block.kind === 'tool-batch' ? (
             <SubtaskBatchGroup key={block.key} batchKind={block.batchKind} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
           ) : (
-            <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} defaultOpen={block.tool.isError || block.tool.status === 'error'} />
+            <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} defaultOpen={false} />
           ),
         )}
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />

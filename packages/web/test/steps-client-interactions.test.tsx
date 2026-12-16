@@ -214,7 +214,11 @@ describe('steps-client-interactions', () => {
         assert.equal(stepsToolRowSummary(parseStepsToolPresentationMeta({ version: 3, steps: [] })!, 'en'), 'Cleared checklist')
 
         await rerender(e(StepsToolRow, { conversationId: 10, callId: 'c3', toolName: STEPS_TOOL_UPDATE, status: 'error', isError: true, result: 'steps may contain at most 12 items' }))
-        assert.ok(host.querySelector('.helmx-timeline-row[data-error]') && host.textContent?.includes('steps may contain at most 12 items') && host.querySelector('.helmx-status-light-failed'))
+        // 调用失败只保留左侧红叉（含 Tooltip 与读屏「Failed」），不再出失败徽标与失败灯，也不把业务图标染红
+        const failedRow = host.querySelector<HTMLElement>('.helmx-timeline-row[data-error]')!
+        const failedIcon = failedRow.querySelector<HTMLElement>('.helmx-timeline-row-icon')!
+        assert.ok(failedIcon.querySelector('.lucide-x') !== null && failedIcon.getAttribute('title') === 'Failed' && failedIcon.getAttribute('aria-hidden') === 'true' && failedRow.querySelector('.helmx-sr-only')?.textContent === 'Failed')
+        assert.ok(host.textContent?.includes('steps may contain at most 12 items') && host.querySelector('.helmx-status-light') === null && host.querySelector('.badge-err') === null && host.querySelector('.lucide-check-square') === null)
 
         const statusSel = '.helmx-timeline-row-result .helmx-timeline-row-status .badge'
         const lightSel = '.helmx-timeline-row-light'

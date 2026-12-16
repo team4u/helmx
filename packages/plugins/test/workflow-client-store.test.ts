@@ -28,13 +28,15 @@ test('SubagentToolView：消费 runs 增量、登记/释放后台活动、零 de
     assert.ok(/Awaiting approval/.test(ui.container.textContent!) && h.log.activeToolCallIds.has('call-bg'))
 
     h.setConversations([parent, child])
-    for (const [status, pattern, hasErr, error] of [
-      ['failed', /Failed/, true, 'Gate 命令退出码 1'], ['aborted', /Aborted/, false, undefined], ['completed', /Completed/, false, undefined],
+    // 调用本身成功、run 失败/中止：红叉只跟随调用失败所以不出现，run 的真实执行状态仍由状态灯表达，摘要保留错误首行作诊断
+    for (const [status, pattern, lightTone, error] of [
+      ['failed', /Failed/, 'failed', 'Gate 命令退出码 1'], ['aborted', /Aborted/, 'aborted', undefined], ['completed', /Completed/, 'done', undefined],
     ] as const) {
       h.setRuns(1, [{ ...run, status, ...(error !== undefined ? { error } : {}) }])
       ui.rerender(view)
-      if (status !== 'aborted') assert.equal(ui.container.querySelector('.helmx-timeline-row[data-error]') !== null, hasErr)
-      assert.ok(pattern.test(ui.container.textContent!) && !h.log.activeToolCallIds.has('call-bg'))
+      assert.ok(ui.container.querySelector('.helmx-timeline-row[data-error]') === null)
+      assert.equal(ui.container.querySelector('.helmx-status-light')?.getAttribute('data-tone'), lightTone)
+      assert.ok((ui.container.querySelector('.helmx-timeline-row-summary')?.textContent ?? '').includes(error ?? '') && pattern.test(ui.container.textContent!) && !h.log.activeToolCallIds.has('call-bg'))
     }
   })
 })
