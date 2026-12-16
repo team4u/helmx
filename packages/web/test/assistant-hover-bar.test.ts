@@ -145,8 +145,8 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
       const completedEntries: ConversationEntry[] = [userEntry, ...actions.flatMap((command, index): ConversationEntry[] => {
         const callId = `recent_${index}`
         return [
-          { kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: callId, name: 'bash', arguments: { command } }] }] },
-          { kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text: 'done' }], isError: false }] },
+          { id: String(2 + index * 2), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: callId, name: 'bash', arguments: { command } }] }] },
+          { id: String(3 + index * 2), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text: 'done' }], isError: false }] },
         ]
       })]
       const finalLive = { conversationId: 1, text: '正在总结', tools: [], updatedAt: now - 5_000 }
