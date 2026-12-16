@@ -80,6 +80,7 @@ flowchart TD
 - **工作台「执行计划」面板（`PlanWorkbenchPanel`）**：
   - 支持直接点「编辑」修改草稿标题与正文，保存时调用 `update_draft` 并携带 `expectedVersion` 做 CAS 乐观锁校验（外部已更新时编辑器内提前弹出警告并支持「加载最新版」，冲突保存返回 `409 plan_draft_conflict`）；
   - 存在 `previousDraft` 时，卡片顶部提供「预览 / 对比 vM」分段切换与 `+A / -R` 行统计（基于 LCS 行级对比 + 3 行上下文折叠；变化行超过 `1,500` 行或 DP 单元格超过 `2,500,000` 时提示切回「预览」）；切换会话或进入编辑时自动复位为预览。
+  - 面板头只保留模式徽章（计划中 / 待审批 / 已批准等）与「进入 / 退出计划模式」开关，不重复面板名；当前计划草稿卡常驻，已批准计划历史默认收起为一行摘要（版本 + 标题），展开态按会话记忆；详情不再显示重复的「产物 ID」行，仅在实际发生过交接时显示交接结果。
 
 ### 5. `plan_propose` 审批、产物归档与上下文/模型交接
 
@@ -143,7 +144,7 @@ HTTP 端点为 `POST /api/actions/builtin%3Aplan/<actionId>`；入参 `conversat
 - **公开文档**：
   - `plan`（`ctx.sessionDoc`, `public: true, durable: false`）：按会话分片推送 `PlanSessionView`（仅当 `previousDraft.version !== draft.version` 时投影 `previousDraft`，内部锚点 `lastProposedVersion` 不对外暴露）；
   - `plan-badges`（`ctx.doc`, `public: true, durable: false`）：全局角标摘要（`warn` 等待审批 / `accent` 计划中 / `neutral` 已批准或已有草稿），上限 `MAX_PLAN_BADGE_ENTRIES = 200`，超限按时间淘汰最旧的 `neutral` 终态条目。
-- **前端组件（`packages/plugins/src/plan/client/`）**：`PlanMenuItem`（`COMPOSER_MENU_SLOT`）、`PlanToolbarButton`（`COMPOSER_TOOLBAR_SLOT`，普通态零占位仅注册快捷键命令）、`PlanActiveTray`（`COMPOSER_DOCK_SLOT`，展开含可滚动计划预览）、`PlanWorkbenchPanel`（`workbenchPanel: 'plan'`）、`PlanToolRow`（`toolView` 以公共 `<TimelineRow>` 渲染 `plan_save` 与 `plan_propose`：行首 chevron 经 `props.disclosure` 承接宿主输入/输出折叠，标题起为独立导航按钮打开计划工作台；版本 / 结果徽标与耗时永不截断，仅计划标题摘要可省略）。
+- **前端组件（`packages/plugins/src/plan/client/`）**：`PlanMenuItem`（`COMPOSER_MENU_SLOT`）、`PlanToolbarButton`（`COMPOSER_TOOLBAR_SLOT`，普通态零占位仅注册快捷键命令）、`PlanActiveTray`（`COMPOSER_DOCK_SLOT`，展开含可滚动计划预览）、`PlanWorkbenchPanel`（`workbenchPanel: 'plan'`）、`PlanToolRow`（`toolView` 以公共 `<TimelineRow>` 渲染 `plan_save` 与 `plan_propose`：行首 chevron 经 `props.disclosure` 承接宿主输入/输出折叠，标题起为独立导航按钮打开计划工作台；版本 / 结果徽标与耗时永不截断，仅计划标题摘要可省略；调用自身失败只保留行左侧红叉，不出失败徽标与失败灯，非失败的审批结论徽标照常）。
 
 ### 生命周期与停用语义
 

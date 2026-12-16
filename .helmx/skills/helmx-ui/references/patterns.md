@@ -548,17 +548,20 @@ import { Badge, StatusLight, TimelineRow, formatDurationMs } from '@helmx/ui'
 export function StepsToolRow(props: ToolViewProps): ReactNode {
   const running = props.status === 'running'
   const failed = props.status === 'error' || props.isError === true
+  const failedLabel = failed ? 'Failed' : undefined
   return (
-    <TimelineRow title="Update steps" icon={running ? 'loader' : 'check-square'} spinning={running} error={failed}
+    <TimelineRow title="Update steps" icon={running ? 'loader' : failed ? 'x' : 'check-square'} spinning={running}
+      error={failed} errorLabel={failedLabel}
       summary={failed ? String(props.result ?? '').split(/\r?\n/, 1)[0] : '2 of 3 done'} disclosure={props.disclosure}
-      status={<Badge tone="accent" mono>2/3</Badge>}
-      statusLight={<StatusLight tone={failed ? 'failed' : running ? 'working' : 'done'} label={failed ? 'Failed' : running ? 'Running' : 'Done'} />}
+      status={failed ? undefined : <Badge tone="accent" mono>2/3</Badge>}
+      statusLight={failed ? undefined : <StatusLight tone={running ? 'working' : 'done'} label={running ? 'Running' : 'Done'} />}
       trailing={props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined} />
   )
 }
 ```
 
 - **Zone order**: Leading (chevron + `icon`) → Content (`title`, `badges`, `secondary`, `summary`) → Result (`trailing`, `status`) → `navigation` → Actions (`<TimelineRowAction>`) → rightmost `statusLight`. `timelineRenderer` cards own `open` + local `disclosure` and render body in `<div id={bodyId} hidden={!open}>`.
+- **Failure**: a failed call renders only the leading `x` icon with `error` + `errorLabel` (tooltip + accessible name via `aria-labelledby`); omit the failure badge and the `statusLight`, keep summary / elapsed neutral, and never propagate `data-error` to parent groups—the host keeps raw IO diagnostics in the expanded body.
 - **Jumps & space**: Express jumps strictly via `navigation` (`{ label, onClick }`, never nested with `disclosure`). Single-line across desktop and narrow panes (`title`/`status`/`trailing` complete, `summary` ellipsizes, `secondary` hides at `<= 450px` unless `stacked`).
 
 ## 8. Compact Reader, Modal, and Workbench Toolbar (`PaneToolbar` + `CopyButton responsiveLabel`)
