@@ -787,6 +787,45 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     })
   })
 
+  test('trailing [+] keeps the resolved node/cwd and surfaces a dirty standby draft left under another environment of the same agent, with a way back', async () => {
+    const profiles: Profile[] = [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder', description: '', skills: [] }]
+    const conversations = [
+      makeConv(1, { title: 'Review one', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-1' }),
+      makeConv(2, { title: 'Review two', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-2' }),
+    ]
+    const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations, profiles })
+    const review1 = standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-1' })
+    const review2 = standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-2' })
+
+    await withTabBar(store, async ({ host }) => {
+      const addBtn = () => host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!
+      // From /srv/review-1: the standby inherits that environment and receives a draft.
+      await actClick(addBtn())
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder', { nodeId: 'gpu', cwd: '/srv/review-1' }))
+      updateStandbyDraft(review1, { text: 'unsent review-1 draft' })
+      // Same agent, another directory: the new topic keeps /srv/review-2 exactly as resolved ...
+      await actDo(() => store.actions.openTarget(convT(2)))
+      const noticesBefore = store.getNotices().length
+      await actClick(addBtn())
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder', { nodeId: 'gpu', cwd: '/srv/review-2' }))
+      // ... the draft is neither moved nor dropped, and a warning names where it stayed and leads back to it.
+      assert.deepEqual([getStandbyDraft(review1).text, getStandbyDraft(review2).text], ['unsent review-1 draft', ''])
+      const notice = store.getNotices().at(-1)!
+      assert.deepEqual([store.getNotices().length - noticesBefore, notice.level, notice.title, notice.body], [1, 'warning', 'Unsent draft under another environment', 'A draft for coder written under gpu · /srv/review-1 stays there and was not brought here; this new topic keeps the current conversation’s node and working directory.'])
+      assert.equal(notice.action?.label, 'Open that draft')
+      await actDo(() => { void notice.action!.onAction() })
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder', { nodeId: 'gpu', cwd: '/srv/review-1' }))
+      assert.equal(getStandbyDraft(review1).text, 'unsent review-1 draft')
+      // No leftover draft anywhere else (the second coordinate stayed clean): no new warning on the way back.
+      assert.equal(store.getNotices().length - noticesBefore, 1)
+      // The target coordinate's own draft is simply shown again: no warning either.
+      await actDo(() => store.actions.openTarget(convT(1)))
+      await actClick(addBtn())
+      assert.deepEqual([store.getPrimaryTarget(), store.getNotices().length - noticesBefore], [agentT('coder', { nodeId: 'gpu', cwd: '/srv/review-1' }), 1])
+      resetStandbyDrafts()
+    })
+  })
+
   test('a conversation that is still loading or shows its load-error page keeps the tab-bar restore button: its own top bar (and Workbench toggle) is absent', async () => {
     const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations: [], profiles: DEFAULT_PROFILES })
     await withTabBar(store, async ({ host }) => {

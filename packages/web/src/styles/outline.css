@@ -28,7 +28,7 @@
 .conversation-outline-assistant, .conversation-outline-card { padding-left: 18px; }
 .conversation-outline-assistant .conversation-outline-item-label, .conversation-outline-card .conversation-outline-item-label { color: inherit; }
 .conversation-outline-status-badge { flex-shrink: 0; font-size: 10px; line-height: 1; padding: 2px 5px; border-radius: 999px; color: var(--err); border: 1px solid currentColor; }
-.conversation-outline-card[data-status='error'] { color: var(--err); }
+.conversation-outline-card-error-icon { color: var(--err); }
 .conversation-outline-heading-h1 { padding-left: 18px; }
 .conversation-outline-heading-h2 { padding-left: 26px; }
 .conversation-outline-heading-h3 { padding-left: 34px; }

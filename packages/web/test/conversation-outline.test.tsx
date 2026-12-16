@@ -316,6 +316,32 @@ describe('conversation-outline', () => {
     })
   })
 
+  test('大纲投影：单笔工具失败只有左侧 --err ×（读屏可知名义），文字保持中性；回合最终失败徽标保留', async () => {
+    const failedToolResult: ConversationEntry = { id: '702r', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c-err', toolName: 'subagent', isError: true, content: [{ type: 'text', text: 'boom' }] }] }
+    // Turn 1 ends with a failed tool call that still has a final answer (only the card is marked);
+    // turn 2 fails as a whole without any content (the turn-level badge path).
+    const nodes = buildConversationOutline(buildTimelineItems([
+      qEntry('701', '巡检'), aEntry('702', [{ type: 'toolCall', id: 'c-err', name: 'subagent', arguments: { prompt: '检查' } }, { type: 'text', text: '最终回答' }]), failedToolResult,
+      qEntry('703', '重试'), aEntry('704', [{ type: 'toolCall', id: 'c-last', name: 'bash', arguments: { command: 'ls' } }]), trEntry('704r', 'c-last', 'bash'),
+    ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'subagent-card', toolNames: ['subagent'], replaceRow: true } }] }), { latestAssistantTurnFailed: true }, enT)
+    const failedCard = nodes.find((n) => n.kind === 'card' && n.status === 'error')
+    assert.ok(failedCard !== null, 'fixture yields an error tool card')
+    const store = makeTestStore()
+    await withMountedRoot(e(HelmxExternalStoreContext.Provider, { value: store }, e(ConversationOutlinePopover, { nodes, showModeToggle: false, portalled: false, forceMount: true, onSelectTarget: () => {} })), async ({ host }) => {
+      await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
+      const card = host.querySelector<HTMLElement>('.conversation-outline-card[data-status="error"]')!
+      assert.ok(card !== null)
+      const leading = card.querySelector(':scope > svg')
+      assert.ok(leading !== null && leading.classList.contains('lucide-x') && leading.classList.contains('conversation-outline-card-error-icon'))
+      assert.ok(card.querySelector('svg.lucide-alert-triangle') === null && card.querySelector('.conversation-outline-status-badge') === null)
+      assert.equal(card.querySelector('.helmx-sr-only')?.textContent, 'Failed')
+      assert.match(card.querySelector('.conversation-outline-item-label')?.textContent ?? '', /subagent/)
+      // The turn-level failure keeps its own explicit badge on the assistant row.
+      const failedTurn = [...host.querySelectorAll<HTMLElement>('.conversation-outline-assistant')].find((el) => el.querySelector('.conversation-outline-status-badge') !== null)
+      assert.deepEqual([failedTurn?.querySelector('.conversation-outline-item-label')?.textContent, failedTurn?.querySelector('.conversation-outline-status-badge')?.textContent], ['This turn failed', 'Failed'])
+    })
+  })
+
   test('窄屏把大纲收进 ··· 菜单：无内容不占位，触发器隐藏后 Mod+G 仍认领，菜单项打开浮层且关闭后焦点回到更多按钮', async () => {
     const entries: ConversationEntry[] = [
       qEntry('601', '第一问：编排排查', 1000),

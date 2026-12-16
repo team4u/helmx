@@ -70,8 +70,8 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
 
   const handleNewTopic = useCallback(() => {
     if (!hasNewTopic) return
-    openNewTopic({ target: newTopicTarget, panel: 'primary', openTarget: actions.openTarget })
-  }, [hasNewTopic, newTopicTarget, actions.openTarget])
+    openNewTopic({ target: newTopicTarget, panel: 'primary', openTarget: actions.openTarget, t, pushNotice: actions.pushNotice })
+  }, [hasNewTopic, newTopicTarget, actions.openTarget, actions.pushNotice, t])
 
   // The conversation's own top bar (hence its Workbench toggle) exists only once the conversation
   // is loaded and its detail did not fail; the loading / error pages have no top bar, so a

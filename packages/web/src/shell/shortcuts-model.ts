@@ -242,6 +242,10 @@ export function findActivePanelSearchTarget(panel: FocusedPanel, doc: Document =
   if (pane && isRegionVisible(pane)) {
     const el = findFirstVisibleMatching(pane, '.screen-toolbar .search-box input:not([disabled]), .search-box-toolbar input:not([disabled])') ?? findFirstVisibleMatching(pane, '.search-box input:not([disabled])')
     if (el instanceof HTMLInputElement) return { kind: 'input', element: el }
+    // Narrow containers fold the search box behind its toggle: pressing `/` expands and focuses it
+    // from there instead of falling through to the sidebar.
+    const toggle = findFirstVisibleMatching(pane, '.screen-toolbar [data-search-toggle]:not([disabled])')
+    if (toggle instanceof HTMLButtonElement) return { kind: 'toggle-button', element: toggle }
   }
   const sidebar = doc.querySelector<HTMLElement>('aside.helmx-sidebar')
   if (sidebar && isRegionVisible(sidebar)) {

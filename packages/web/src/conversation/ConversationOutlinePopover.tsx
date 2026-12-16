@@ -324,11 +324,15 @@ export function ConversationOutlinePopover({
       kindCls = 'conversation-outline-card'
       title = node.searchText
       dataStatus = node.status
-      const icon = node.status === 'running' ? 'loader' : node.status === 'error' ? 'alert-triangle' : 'layout-grid'
+      // A single failed tool call is only a left `×`: the label stays neutral and the row never
+      // turns red; the turn-level failure keeps its own badge on the assistant row above.
+      const failed = node.status === 'error'
+      const icon = node.status === 'running' ? 'loader' : failed ? 'x' : 'layout-grid'
       body = (
         <>
-          <HelmxIcon name={icon} size={11} className={node.status === 'running' ? 'spin-slow' : undefined} />
+          <HelmxIcon name={icon} size={11} className={node.status === 'running' ? 'spin-slow' : failed ? 'conversation-outline-card-error-icon' : undefined} />
           <span className="conversation-outline-item-label">{node.label}</span>
+          {failed ? <span className="helmx-sr-only">{t('conv.tool.statusFailed')}</span> : null}
         </>
       )
     } else {

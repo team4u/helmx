@@ -168,6 +168,31 @@ describe('helmx-store-shortcuts', () => {
     assert.equal(isInlineInputEscapeTarget(document.createElement('input')), false)
   })
 
+  test('findActivePanelSearchTarget: visible input first, then the narrow-container search toggle, then the sidebar', async () => {
+    const { findActivePanelSearchTarget } = await import('../src/shell/shortcuts-model.js')
+    await withDom(
+      '<div><aside class="helmx-sidebar"><div class="sidebar-context"><input class="sidebar-search-input"></div></aside>'
+      + '<div data-helmx-panel="primary"><div class="screen-toolbar"><button type="button" data-search-toggle="true" aria-label="Toggle search"></button><div class="search-box" style="display: none"><input></div></div></div></div>',
+      async () => {
+        const pane = document.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
+        const toggle = pane.querySelector<HTMLButtonElement>('[data-search-toggle]')!
+        const input = pane.querySelector<HTMLInputElement>('.search-box input')!
+        // Narrow container folds the box behind its toggle: `/` targets the toggle (it expands and focuses the input).
+        let target = findActivePanelSearchTarget('primary')
+        assert.ok(target !== null && target.kind === 'toggle-button' && target.element === toggle)
+        // A visible input always wins over the toggle.
+        pane.querySelector<HTMLElement>('.search-box')!.style.display = ''
+        target = findActivePanelSearchTarget('primary')
+        assert.ok(target !== null && target.kind === 'input' && target.element === input)
+        // Disabled toggles are skipped like disabled inputs; with neither, `/` falls through to the sidebar filter.
+        input.disabled = true
+        toggle.disabled = true
+        target = findActivePanelSearchTarget('primary')
+        assert.ok(target !== null && target.kind === 'input' && target.element.classList.contains('sidebar-search-input'))
+      },
+    )
+  })
+
   test('HelmxStoreProvider: unauthenticated guard, split-focus routing, Mod+K/B/J, and double-Esc misfire protection', async () => {
     // Unauthenticated ignores all global shortcuts
     await mountProvider('#/c/1', { authenticated: false })

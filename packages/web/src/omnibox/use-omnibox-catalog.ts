@@ -4,7 +4,7 @@ import type { StatusLightTone } from '@helmx/ui'
 import { buildAsyncMessageItems, type OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-modal/workspace-file-opener.js'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
+import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { commandActionPluginId, commandsForConversation, type QualifiedCommand } from '../lib/commands-model.js'
@@ -302,7 +302,7 @@ export function useOmniboxCatalog({
         ? { ...(nav.split ? { split: true } : {}), ...(nav.highlightEntryId !== undefined ? { highlightEntryId: nav.highlightEntryId } : {}) }
         : undefined
       if (nav.target.kind === 'agent') {
-        openStandbyWithFocus({ panel: nav.split ? 'split' : 'primary', profileId: nav.target.profileId }, () => { close(); actions.openTarget(nav.target, opts) })
+        openNewTopic({ target: nav.target, panel: nav.split ? 'split' : 'primary', openTarget: (target, openOpts) => { close(); actions.openTarget(target, openOpts) }, t, pushNotice: actions.pushNotice })
         return
       }
       close()
