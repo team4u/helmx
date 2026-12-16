@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ToolViewSpec } from '@helmx/protocol/browser'
 import { Badge, HelmxIcon, StatusLight, TimelineRow, type BadgeTone } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
@@ -29,7 +29,6 @@ import {
   describeStepGroup,
   extractToolTargetLabel,
   shouldFlattenSingleToolRun,
-  type FoldedToolPreview,
   type StandaloneTaskBatchKind,
   type StepGroupNode,
   type ToolCollectionSummary,
@@ -105,10 +104,21 @@ function useDisclosureOverride(opts: { defaultOpen: boolean; shortcutToggle?: Pr
   return { open, toggle, setOverride, openedByCurrentShortcut }
 }
 
-export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOpen }: { tool: ToolTrace; conversationId: number; defaultOpen: boolean }) {
+interface TraceRowDisclosure {
+  open: boolean
+  onToggle: () => void
+}
+
+export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOpen, controlled, preview = false }: {
+  tool: ToolTrace
+  conversationId: number
+  defaultOpen: boolean
+  controlled?: TraceRowDisclosure
+  preview?: boolean
+}) {
   const rowFailed = Boolean(tool.isError) || tool.status === 'error'
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
-  const open = userOverride ?? defaultOpen
+  const open = controlled?.open ?? userOverride ?? defaultOpen
   const ioPanelId = useId()
   const { t } = useWebLocale()
 
@@ -126,7 +136,7 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
     open,
     controls: ioPanelId,
     label: t(open ? 'conv.tool.hideIoAria' : 'conv.tool.showIoAria', { name: tool.toolName }),
-    onToggle: () => setUserOverride(!open),
+    onToggle: controlled?.onToggle ?? (() => setUserOverride(!open)),
   }
 
   if (isAskUserRow) {
@@ -178,7 +188,7 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
             spinning={tool.status === 'running'}
             error={rowFailed}
             errorLabel={rowFailed ? t('conv.tool.statusFailed') : undefined}
-            summary={toolSummaryText(tool.toolName, tool.input)}
+            summary={preview ? extractToolTargetLabel(tool) : toolSummaryText(tool.toolName, tool.input)}
             disclosure={disclosure}
             status={
               !rowFailed && stats ? (
@@ -191,7 +201,7 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
             }
             trailing={elapsed}
           />
-          {view !== null ? <div className="trace-toolview">{view}</div> : null}
+          {view !== null && (!preview || open) ? <div className="trace-toolview">{view}</div> : null}
         </>
       )}
       <div id={ioPanelId} hidden={!open}>
@@ -209,8 +219,13 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
 
 type ToolRunNode = Extract<StepGroupNode, { kind: 'tool-run' }>
 
-/** 展开/收起由外层 MultiStepGroup 托管：外层收起会卸载本组（IO 懒加载），人工选择必须存活过父级收起与再次挂载。 */
-function RepeatedToolRunRow({ node, conversationId, open, onToggle }: { node: ToolRunNode; conversationId: number; open: boolean; onToggle: () => void }): ReactNode {
+function RepeatedToolRunRow({ node, open, onToggle, renderTool, inspectedTools }: {
+  node: ToolRunNode
+  open: boolean
+  onToggle: () => void
+  renderTool: (tool: ToolTrace) => ReactNode
+  inspectedTools?: ReadonlyMap<string, string>
+}): ReactNode {
   const { t } = useWebLocale()
   const { toolName, tools, summary } = node
   // 分组行不向上报失败：无红叉、无失败计数，只有每一笔都真实 done 才给 check；部分失败或 unknown 保持无图标中性。
@@ -218,6 +233,7 @@ function RepeatedToolRunRow({ node, conversationId, open, onToggle }: { node: To
   const allDone = summary.doneCount >= tools.length
   const bodyId = useId()
   const effectiveMs = summary.wallDurationMs ?? summary.cumulativeDurationMs
+  const visibleTools = open ? tools : tools.filter((tool) => inspectedTools?.has(tool.key))
 
   return (
     <div className="trace-group trace-repeat-run">
@@ -232,8 +248,8 @@ function RepeatedToolRunRow({ node, conversationId, open, onToggle }: { node: To
         status={!open && !hasRunning ? renderDiffStatsBadge(summary.diffAddedLines, summary.diffRemovedLines, t('conv.stats.appliedDiff')) : undefined}
         trailing={!hasRunning && effectiveMs && effectiveMs > 0 ? formatDurationMs(effectiveMs) : undefined}
       />
-      <div id={bodyId} hidden={!open}>
-        {open ? <div className="trace-group-steps">{tools.map((tool) => <TraceRow key={tool.key} tool={tool} conversationId={conversationId} defaultOpen={false} />)}</div> : null}
+      <div id={bodyId} hidden={visibleTools.length === 0}>
+        {visibleTools.length ? <div className="trace-group-steps">{visibleTools.map((tool) => renderTool(tool))}</div> : null}
       </div>
     </div>
   )
@@ -328,31 +344,10 @@ export function TurnLiveIndicator({ progress }: { progress: TurnLiveProgress }) 
   )
 }
 
-function RecentToolRows({ tools }: { tools: readonly ToolTrace[] }) {
-  const { t } = useWebLocale()
-  return (
-    <ol className="trace-recent-tools" aria-label={t('conv.exec.recentActions')}>
-      {tools.map((tool) => {
-        const failed = tool.isError || tool.status === 'error'
-        const running = !failed && tool.status === 'running'
-        return (
-          <li key={tool.key}>
-            <TimelineRow
-              title={tool.toolName}
-              summary={extractToolTargetLabel(tool)}
-              icon={failed ? 'x' : toolStatusIcon(tool)}
-              spinning={running}
-              error={failed}
-              errorLabel={failed ? t('conv.tool.statusFailed') : undefined}
-              trailing={renderToolElapsed(tool)}
-            />
-            {running ? <span className="helmx-sr-only">{t('conv.tool.statusRunning')}</span>
-              : !failed && tool.status === 'done' ? <span className="helmx-sr-only">{t('conv.tool.statusCompleted')}</span> : null}
-          </li>
-        )
-      })}
-    </ol>
-  )
+interface StepGroupInspection {
+  tools: ReadonlyMap<string, string>
+  onToggle: (tool: ToolTrace, groupKey: string, open: boolean) => void
+  onGroupDisclosure: (groupKey: string, open: boolean) => void
 }
 
 export const StepGroup = memo(function StepGroup({
@@ -361,14 +356,20 @@ export const StepGroup = memo(function StepGroup({
   conversationId,
   shortcutToggle,
   showShortcutHint = false,
-  toolPreview,
+  groupKey = '',
+  previewTools,
+  hiddenRunningCount,
+  inspection,
 }: {
   steps: FoldableStep[]
   active: boolean
   conversationId: number
   shortcutToggle?: ProcessShortcutCommand
   showShortcutHint?: boolean
-  toolPreview?: FoldedToolPreview
+  groupKey?: string
+  previewTools?: readonly ToolTrace[]
+  hiddenRunningCount?: number
+  inspection?: StepGroupInspection
 }) {
   const { t } = useWebLocale()
   const bodyId = useId()
@@ -383,9 +384,20 @@ export const StepGroup = memo(function StepGroup({
   const thoughtSource = active && !open ? steps.findLast((step) => step.kind === 'thinking' && step.thinking.text.trim()) : undefined
   const thoughtText = thoughtSource?.kind === 'thinking' ? thoughtSource.thinking.text : ''
   const preview = useMemo(() => thoughtText ? extractMarkdownTailText(thoughtText) : '', [thoughtText])
-  const visibleToolPreview = open ? undefined : toolPreview
-  const runningCount = visibleToolPreview && visibleToolPreview.runningCount > visibleToolPreview.tools.length
-    ? t('conv.exec.runningActionCount', { count: visibleToolPreview.runningCount }) : undefined
+  const visibleTools = open ? undefined : previewTools
+  const onGroupDisclosure = inspection?.onGroupDisclosure
+  useLayoutEffect(() => {
+    if (!open || !onGroupDisclosure) return
+    onGroupDisclosure(groupKey, true)
+    return () => onGroupDisclosure(groupKey, false)
+  }, [groupKey, onGroupDisclosure, open])
+
+  const renderTool = (tool: ToolTrace, preview = false) => {
+    const inspected = inspection?.tools.has(tool.key) === true
+    const controlled = inspection && (preview || inspected)
+      ? { open: inspected, onToggle: () => inspection.onToggle(tool, groupKey, !inspected) } : undefined
+    return <TraceRow key={tool.key} tool={tool} conversationId={conversationId} defaultOpen={false} controlled={controlled} preview={preview} />
+  }
 
   // Keep child disclosure choices when the group closes and unmounts its details.
   const [runOverrides, setRunOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
@@ -406,7 +418,7 @@ export const StepGroup = memo(function StepGroup({
         data-process-toggle="root"
         tooltip={buildStepTimingTooltip(summary, showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined, t)}
         status={!open && !active ? renderDiffStatsBadge(desc.toolSummary.diffAddedLines, desc.toolSummary.diffRemovedLines, t('conv.stats.appliedDiff')) : undefined}
-        trailing={runningCount ?? (!active && durationMs > 0 ? formatDurationMs(durationMs) : undefined)}
+        trailing={!open && hiddenRunningCount !== undefined ? t('conv.exec.runningActionCount', { count: hiddenRunningCount }) : !active && durationMs > 0 ? formatDurationMs(durationMs) : undefined}
       />
       <div id={bodyId} hidden={!open}>
         {open ? singleThinking ? (
@@ -416,15 +428,19 @@ export const StepGroup = memo(function StepGroup({
             {visibleNodes.map((node) => node.kind === 'thinking'
               ? <ThinkingRow key={node.key} text={node.thinking.text} active={node.thinking.active} conversationId={conversationId} defaultOpen={openedByCurrentShortcut} shortcutToggle={shortcutToggle} />
               : node.kind === 'tool-run'
-                ? <RepeatedToolRunRow key={node.key} node={node} conversationId={conversationId} open={runOpen(node)} onToggle={() => toggleRun(node)} />
-                : <TraceRow key={node.key} tool={node.tool} conversationId={conversationId} defaultOpen={false} />)}
+                ? <RepeatedToolRunRow key={node.key} node={node} open={runOpen(node)} onToggle={() => toggleRun(node)} renderTool={renderTool} inspectedTools={inspection?.tools} />
+                : renderTool(node.tool))}
           </div>
         ) : null}
       </div>
-      {preview || visibleToolPreview?.tools.length ? (
+      {preview || visibleTools?.length ? (
         <div className="trace-live-preview">
           {preview ? <blockquote className="trace-live-thought"><div><p dir="auto">{preview}</p></div></blockquote> : null}
-          {visibleToolPreview?.tools.length ? <RecentToolRows tools={visibleToolPreview.tools} /> : null}
+          {visibleTools?.length ? (
+            <ol className="trace-recent-tools" aria-label={t('conv.exec.recentActions')}>
+              {visibleTools.map((tool) => <li key={tool.key}>{renderTool(tool, true)}</li>)}
+            </ol>
+          ) : null}
         </div>
       ) : null}
     </div>

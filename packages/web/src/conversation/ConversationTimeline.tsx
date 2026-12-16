@@ -312,6 +312,7 @@ export function ConversationTimeline({
           modelTagVisible={modelTagTurnKeys.has(item.key)}
           isLatestProcessTurn={item.key === latestProcessTurnKey}
           processShortcut={processToggle?.turnKey === item.key ? processToggle.command : undefined}
+          onInspectTool={scroll.pauseFollowingForInspection}
           onForkFromHere={entryActions.forkFromHere}
           onRegenerate={item.key === lastAssistantKey && !isWorking && !sendingPending && latestRetryTarget ? regenerateLatestTurn : undefined}
         />

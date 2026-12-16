@@ -155,6 +155,7 @@ export interface UseTimelineScrollResult {
   unreadMessageCount: number
   highlightScrollRef: (node: HTMLDivElement | null) => void
   scrollToBottomAndFollow: () => void
+  pauseFollowingForInspection: () => void
   loadEarlierEntries: () => void
   captureBeforeEntriesCommit: (nextConversationId: number, nextEntries: ReadonlyArray<ConversationEntry>) => void
   jumpToTimelineAnchor: (target: { entryId: string; headingIndex?: number; cardId?: string }) => void
@@ -194,6 +195,7 @@ export function useTimelineScroll({
   const errorNoticeRef = useRef<HTMLDivElement | null>(null)
   const mountedRef = useRef(true)
   const stickToBottomRef = useRef(true)
+  const inspectionPausedRef = useRef(false)
   const programmaticBottomScrollRef = useRef(false)
   const hasUnreadUpdatesRef = useRef(false)
   const loadingOlderRef = useRef(false)
@@ -269,6 +271,11 @@ export function useTimelineScroll({
     initialBottomRef.current.consumed = true
     if (activeCalibrationRef.current?.kind === 'initial-bottom') activeCalibrationRef.current.cancel()
   }, [])
+
+  const pauseFollowingForInspection = useCallback((): void => {
+    inspectionPausedRef.current = true
+    stopFollowingBottom()
+  }, [stopFollowingBottom])
 
   const armScrollCalibration = useCallback((target: HTMLElement, alignment: AnchorAlignment): void => {
     const scroller = scrollRef.current ?? target.closest<HTMLElement>('.timeline-scroll')
@@ -366,6 +373,7 @@ export function useTimelineScroll({
       clearPendingFramesAndTimers()
       loadingOlderRef.current = false
       stickToBottomRef.current = true
+      inspectionPausedRef.current = false
       programmaticBottomScrollRef.current = false
       hasUnreadUpdatesRef.current = false
       lastScrollTopRef.current = 0
@@ -534,6 +542,7 @@ export function useTimelineScroll({
     initialBottomRef.current.active = false
     initialBottomRef.current.consumed = true
     stickToBottomRef.current = true
+    inspectionPausedRef.current = false
     programmaticBottomScrollRef.current = true
     hasUnreadUpdatesRef.current = false
     releaseOutlineJumpLock()
@@ -599,7 +608,7 @@ export function useTimelineScroll({
       const distanceFromBottom = el.scrollHeight - top - el.clientHeight
       if (top < lastScrollTopRef.current) {
         if (distanceFromBottom > 1) { stickToBottomRef.current = false; programmaticBottomScrollRef.current = false }
-      } else if (distanceFromBottom <= 32 && (top > lastScrollTopRef.current || distanceFromBottom <= 8)) {
+      } else if (!inspectionPausedRef.current && distanceFromBottom <= 32 && (top > lastScrollTopRef.current || distanceFromBottom <= 8)) {
         stickToBottomRef.current = true
       }
       lastScrollTopRef.current = top
@@ -710,7 +719,7 @@ export function useTimelineScroll({
           addedHistory && previous.lastHumanKey === undefined && humanKeyChanged &&
           countNewTimelineMessages([], visibleItems.filter((item) => item.key === lastHumanKey), previous.entries, detailEntries) === 0
         if (humanKeyChanged && !lastHumanFromHistory) {
-          stickToBottomRef.current = true
+          if (!inspectionPausedRef.current) stickToBottomRef.current = true
           programmaticBottomScrollRef.current = false
           hasUnreadUpdatesRef.current = false
           setHasUnreadScrollUpdates(false)
@@ -760,6 +769,6 @@ export function useTimelineScroll({
   return {
     scrollRef, innerRef, bottomRef, errorNoticeRef, charsPerLine, loadingOlder, localHighlightEntryId,
     showScrollBottom, hasUnreadScrollUpdates, unreadMessageCount,
-    highlightScrollRef, scrollToBottomAndFollow, loadEarlierEntries, captureBeforeEntriesCommit, jumpToTimelineAnchor: jumpToOutlineTarget,
+    highlightScrollRef, scrollToBottomAndFollow, pauseFollowingForInspection, loadEarlierEntries, captureBeforeEntriesCommit, jumpToTimelineAnchor: jumpToOutlineTarget,
   }
 }

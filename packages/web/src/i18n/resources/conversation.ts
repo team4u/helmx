@@ -93,7 +93,6 @@ export const conversationMessages = defineMessages({
   'conv.timeline.regionLabel': ['Conversation messages (PageUp / PageDown to scroll)', '会话消息（PageUp / PageDown 翻页阅读）'],
   'conv.timeline.cardsLabel': ['Timeline cards', '时间线卡片'],
   'conv.tool.statusFailed': ['Failed', '失败'],
-  'conv.tool.statusRunning': ['Running', '运行中'],
   'conv.tool.statusCompleted': ['Completed', '完成'],
   'conv.tool.viewLabel': ['Tool view {name}', '工具视图 {name}'],
   'conv.tool.showIo': ['Show input & output', '查看输入与输出'],
