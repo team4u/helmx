@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  resolveLocalizedText, type HelmxLocale, type PluginDoctorReport, type PluginManifestProjection, type PluginSummary,
+  isPluginSummaryActive, resolveLocalizedText, type HelmxLocale, type PluginDoctorReport, type PluginManifestProjection, type PluginSummary,
 } from '@helmx/protocol/browser'
 import { notify, useAsyncOps } from '../../centers/center-hooks.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
@@ -151,16 +151,26 @@ export function usePluginDiagnostics(
   const [diag, setDiag] = useState<PluginDiagnosticsState>(INITIAL_DIAGNOSTICS)
   const ops = useAsyncOps<'manifest' | 'test' | 'reload'>()
   const pluginId = plugin?.id
+  // The kernel manifest projects current registrations (actions / routes / providers / client modules) only while the
+  // plugin is active, so it is re-read whenever the live active state flips: a plugin that was disabled when the
+  // drawer opened shows its providers right after being enabled in the same drawer, and an in-flight response from
+  // the previous state is dropped (`invalidate` + per-op `begin`).
+  const active = plugin !== null && isPluginSummaryActive(plugin)
+
+  const loadManifest = useCallback((): void => {
+    if (!pluginId) return
+    const isCurrent = ops.begin('manifest')
+    void coreRpc.call('plugins.manifest', { id: pluginId }).then((manifest) => {
+      if (isCurrent()) setDiag((p) => ({ ...p, manifest }))
+    }).catch(() => {})
+  }, [pluginId, ops])
 
   useEffect(() => {
     ops.invalidate()
     setDiag(INITIAL_DIAGNOSTICS)
     if (!open || !pluginId) return
-    const isCurrent = ops.begin('manifest')
-    void coreRpc.call('plugins.manifest', { id: pluginId }).then((manifest) => {
-      if (isCurrent()) setDiag((p) => ({ ...p, manifest }))
-    }).catch(() => {})
-  }, [open, pluginId, ops])
+    loadManifest()
+  }, [open, pluginId, active, ops, loadManifest])
 
   const runQuickTest = async () => {
     if (!plugin || diag.testing) return
@@ -193,6 +203,8 @@ export function usePluginDiagnostics(
       const result = await coreRpc.call('plugins.reload', { id: target.id })
       if (!isCurrent()) return
       setDiag((p) => ({ ...p, reloading: false }))
+      // A reload may change the plugin's registrations while its summary stays active: re-read the manifest projection.
+      loadManifest()
       notify(actions?.pushNotice, 'info', t('plugins.diagnostics.reloadNoticeTitle'), t('plugins.diagnostics.reloadNoticeBody', {
         name: resolveLocalizedText(target.name, locale) || target.id,
         status: result.summary.status ?? (result.summary.enabled ? 'loaded' : 'disabled'),
