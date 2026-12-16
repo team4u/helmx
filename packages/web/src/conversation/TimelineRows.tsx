@@ -200,14 +200,16 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
   )
 })
 
-function RepeatedToolRunRow({ node, conversationId }: { node: Extract<StepGroupNode, { kind: 'tool-run' }>; conversationId: number }): ReactNode {
+type ToolRunNode = Extract<StepGroupNode, { kind: 'tool-run' }>
+
+/** 展开/收起由外层 MultiStepGroup 托管：外层收起会卸载本组（IO 懒加载），人工选择必须存活过父级收起与再次挂载。 */
+function RepeatedToolRunRow({ node, conversationId, open, onToggle }: { node: ToolRunNode; conversationId: number; open: boolean; onToggle: () => void }): ReactNode {
   const { t } = useWebLocale()
   const { toolName, tools, summary } = node
   // 分组行不向上报失败：无红叉、无失败计数，只有每一笔都真实 done 才给 check；部分失败或 unknown 保持无图标中性。
   const hasRunning = summary.runningCount > 0
   const allDone = summary.doneCount >= tools.length
   const bodyId = useId()
-  const { open, toggle } = useDisclosureOverride({ defaultOpen: hasRunning })
   const effectiveMs = summary.wallDurationMs ?? summary.cumulativeDurationMs
 
   return (
@@ -218,7 +220,7 @@ function RepeatedToolRunRow({ node, conversationId }: { node: Extract<StepGroupN
         spinning={hasRunning}
         badges={<span className="trace-repeat-count">{`×${tools.length}`}</span>}
         summary={summary.targetsPreview || undefined}
-        disclosure={{ open, controls: bodyId, label: t('conv.exec.repeatRunToggle', { name: toolName, count: tools.length }), onToggle: toggle }}
+        disclosure={{ open, controls: bodyId, label: t('conv.exec.repeatRunToggle', { name: toolName, count: tools.length }), onToggle }}
         tooltip={buildCollectionTimingTooltip(summary, t)}
         status={!open && !hasRunning ? renderDiffStatsBadge(summary.diffAddedLines, summary.diffRemovedLines, t('conv.stats.appliedDiff')) : undefined}
         trailing={!hasRunning && effectiveMs && effectiveMs > 0 ? formatDurationMs(effectiveMs) : undefined}
@@ -328,6 +330,10 @@ function MultiStepGroup({ steps, active, conversationId, shortcutToggle, showSho
   const summary = desc.stepSummary
   const bodyId = useId()
   const { open, toggle, openedByCurrentShortcut } = useDisclosureOverride({ defaultOpen: active, shortcutToggle })
+  // 子组（连续调用）的人工展开/收起按组 key 存在本层：外层默认收起会卸载子组，再次打开或同组再次活动重新挂载时沿用用户选择。
+  const [runOverrides, setRunOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const runOpen = (node: ToolRunNode) => runOverrides.get(node.key) ?? node.summary.runningCount > 0
+  const toggleRun = (node: ToolRunNode) => setRunOverrides((prev) => new Map(prev).set(node.key, !(prev.get(node.key) ?? node.summary.runningCount > 0)))
   const durationMs = (summary.modelDurationMs ?? 0) + (summary.toolWallDurationMs ?? summary.toolDurationMs ?? 0)
 
   return (
@@ -356,7 +362,7 @@ function MultiStepGroup({ steps, active, conversationId, shortcutToggle, showSho
                   node.kind === 'thinking'
                     ? <ThinkingRow key={`think:${idx}`} text={node.thinking.text} active={node.thinking.active} conversationId={conversationId} defaultOpen={openedByCurrentShortcut} shortcutToggle={shortcutToggle} />
                     : node.kind === 'tool-run'
-                      ? <RepeatedToolRunRow key={node.key} node={node} conversationId={conversationId} />
+                      ? <RepeatedToolRunRow key={node.key} node={node} conversationId={conversationId} open={runOpen(node)} onToggle={() => toggleRun(node)} />
                       : <TraceRow key={node.key} tool={node.tool} conversationId={conversationId} defaultOpen={false} />,
                 )}
           </div>

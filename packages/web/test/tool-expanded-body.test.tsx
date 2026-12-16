@@ -618,6 +618,47 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     await actClick(pBtn)
     assert.ok(pBtn.querySelector('.helmx-timeline-row-status .badge') === null)
   })
+
+  // 5. 内层连续调用的人工收起存活过外层收起（卸载子组、IO 懒加载）与再次挂载：子组默认值在重新挂载时仍为「运行中打开」，只有沿用人工选择才不会弹开
+  const nestedThinking: FoldableStep = { kind: 'thinking', thinking: { key: 'th-n', text: '嵌套组' } }
+  const rowcount = (host: HTMLElement) => host.querySelectorAll('.trace-repeat-run .trace-group-steps .helmx-timeline-row').length
+  await withMountedRoot(stepGroupUi([
+    nestedThinking,
+    { kind: 'tool', tool: trace({ key: 'n-1', toolName: 'bash', status: 'running', input: { command: 'cmd 1' } }) },
+    { kind: 'tool', tool: trace({ key: 'n-2', toolName: 'bash', status: 'running', input: { command: 'cmd 2' } }) },
+  ], true), async ({ host, rerender }) => {
+    const outer = () => host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
+    const inner = () => host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
+    assert.deepEqual([outer().getAttribute('aria-expanded'), inner().getAttribute('aria-expanded'), rowcount(host)], ['true', 'true', 2])
+    // 外层保持默认，只手动收起内层
+    await actClick(inner())
+    assert.equal(inner().getAttribute('aria-expanded'), 'false')
+
+    const settled: FoldableStep[] = [
+      nestedThinking,
+      { kind: 'tool', tool: trace({ key: 'n-1', toolName: 'bash', status: 'done', durationMs: 20, input: { command: 'cmd 1' } }) },
+      { kind: 'tool', tool: trace({ key: 'n-2', toolName: 'bash', status: 'done', durationMs: 30, input: { command: 'cmd 2' } }) },
+    ]
+    // 全部结算：外层按默认收起并卸载子组（IO 懒加载）
+    await rerender(stepGroupUi(settled, false))
+    assert.ok(outer().getAttribute('aria-expanded') === 'false' && host.querySelector('.trace-repeat-run') === null)
+
+    // 同组再次活动：外层默认打开并重新挂载子组（子组默认值是运行中=打开），人工收起必须沿用；用户点击才重开
+    await rerender(stepGroupUi([...settled, { kind: 'tool', tool: trace({ key: 'n-3', toolName: 'bash', status: 'running', input: { command: 'cmd 3' } }) }], true))
+    assert.deepEqual([outer().getAttribute('aria-expanded'), inner().getAttribute('aria-expanded'), host.querySelector('.trace-repeat-run .trace-group-steps')], ['true', 'false', null])
+    await actClick(inner())
+    assert.equal(rowcount(host), 3)
+
+    // 外层手动收起再打开同样卸载/重挂子组：子组选择照样存活
+    await actClick(inner())
+    assert.equal(inner().getAttribute('aria-expanded'), 'false')
+    await actClick(outer())
+    assert.ok(outer().getAttribute('aria-expanded') === 'false' && host.querySelector('.trace-repeat-run') === null)
+    await actClick(outer())
+    assert.deepEqual([inner().getAttribute('aria-expanded'), host.querySelector('.trace-repeat-run .trace-group-steps')], ['false', null])
+    await actClick(inner())
+    assert.equal(rowcount(host), 3)
+  })
 })
 
 test('TraceRow 插件 tool.view：replaceRow disclosure 桥、presentationMeta 透传与 IO 面板完整交互', async () => {
