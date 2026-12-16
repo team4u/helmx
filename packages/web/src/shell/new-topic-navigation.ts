@@ -8,7 +8,8 @@
  * opening the same agent under another environment re-targets that tab and the draft written
  * under the previous coordinates would drop out of sight without a trace. The new topic keeps its
  * node/cwd exactly as resolved; the displaced draft stays at its own coordinates and a warning
- * bound to exactly those coordinates leads back to it.
+ * bound to exactly those coordinates leads back to it. The open slot is read through live getters
+ * again when that action runs, so recovering one draft never swaps a newer one out unnoticed.
  */
 import { getStandbyDraft, isStandbyDraftDirty, standbyDraftKey, type StandbyDraftState } from '../conversation/conversation-stores.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
@@ -26,9 +27,13 @@ export interface OpenNewTopicInput {
   t: WebMessageTranslator
   /** Receives the warning that leads back to the standby draft the new topic displaces. */
   pushNotice?: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
-  /** Open workspace tabs (primary panel) and right stage (split panel): they tell which standby tab is re-targeted. */
-  workspaceTabs?: WorkspaceTabsControllerState
-  rightStage?: RightStageState
+  /**
+   * Live readers of the open standby slots: workspace tabs (primary panel) and right stage (split
+   * panel). They are read at navigation time and again when a recovery notice is acted upon, so
+   * the slot that is actually re-targeted is examined, not a snapshot from when the notice was made.
+   */
+  getWorkspaceTabs?: () => WorkspaceTabsControllerState | undefined
+  getRightStage?: () => RightStageState | undefined
 }
 
 export interface StandbyDraftCoordinate {
@@ -49,8 +54,8 @@ const coordinateOf = (panel: 'primary' | 'split', target: Extract<ResolvedTarget
  */
 export function findDisplacedStandbyDraft(input: {
   target: StandbyDraftCoordinate
-  workspaceTabs?: WorkspaceTabsControllerState
-  rightStage?: RightStageState
+  workspaceTabs: WorkspaceTabsControllerState | undefined
+  rightStage: RightStageState | undefined
 }): StandbyDraftCoordinate | null {
   const { target } = input
   const open: Extract<ResolvedTarget, { kind: 'agent' }> | null = (() => {
@@ -91,10 +96,11 @@ const agentTargetOf = (coord: StandbyDraftCoordinate): ResolvedTarget =>
 
 /** Navigate to a resolved new-topic target (standby page, or the profiles center when no agent qualifies). */
 export function openNewTopic(input: OpenNewTopicInput): void {
-  const { target, panel, openTarget, t, pushNotice, workspaceTabs, rightStage } = input
+  const { target, panel, openTarget, t, pushNotice, getWorkspaceTabs, getRightStage } = input
   const opts = panel === 'split' ? { split: true } : undefined
   if (target.kind !== 'agent') { openTarget(target, opts); return }
-  const displaced = findDisplacedStandbyDraft({ target: coordinateOf(panel, target), workspaceTabs, rightStage })
+  // Read the slot now (this call) — the action below re-reads it through the same getters when run.
+  const displaced = findDisplacedStandbyDraft({ target: coordinateOf(panel, target), workspaceTabs: getWorkspaceTabs?.(), rightStage: getRightStage?.() })
   if (displaced !== null) {
     pushNotice?.({
       type: 'notification', level: 'warning',

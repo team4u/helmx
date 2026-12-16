@@ -17,6 +17,7 @@ import {
   useFocusMode,
   useFocusedPanel,
   useGroupedUi,
+  useHelmxExternalStore,
   useHomeLandingPending,
   useLoadError,
   useLocationTargets,
@@ -56,6 +57,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
   const actions = useStoreActions()
+  const externalStore = useHelmxExternalStore()
   const { locale, t } = useWebLocale()
   const { tabs, activeKey } = workspaceTabs.strip
 
@@ -70,8 +72,11 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
 
   const handleNewTopic = useCallback(() => {
     if (!hasNewTopic) return
-    openNewTopic({ target: newTopicTarget, panel: 'primary', openTarget: actions.openTarget, t, pushNotice: actions.pushNotice, workspaceTabs, rightStage })
-  }, [hasNewTopic, newTopicTarget, actions.openTarget, actions.pushNotice, t, workspaceTabs, rightStage])
+    openNewTopic({
+      target: newTopicTarget, panel: 'primary', openTarget: actions.openTarget, t, pushNotice: actions.pushNotice,
+      getWorkspaceTabs: () => externalStore?.getWorkspaceTabs(), getRightStage: () => externalStore?.getRightStage(),
+    })
+  }, [hasNewTopic, newTopicTarget, actions.openTarget, actions.pushNotice, t, externalStore])
 
   // The conversation's own top bar (hence its Workbench toggle) exists only once the conversation
   // is loaded and its detail did not fail; the loading / error pages have no top bar, so a

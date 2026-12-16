@@ -860,11 +860,39 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await actDo(() => { store.actions.openTarget(agentT('coder', env('/srv/review-2')), { split: true }) })
       updateStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'coder', ...env('/srv/review-2') }), { text: 'split draft' })
       previous = lastNotice()
-      await actDo(() => openNewTopic({ target: agentT('coder', env('/srv/review-3')), panel: 'split', openTarget: store.actions.openTarget, t: en, pushNotice: store.actions.pushNotice, workspaceTabs: store.getWorkspaceTabs(), rightStage: store.getRightStage() }))
+      await actDo(() => openNewTopic({ target: agentT('coder', env('/srv/review-3')), panel: 'split', openTarget: store.actions.openTarget, t: en, pushNotice: store.actions.pushNotice, getWorkspaceTabs: () => store.getWorkspaceTabs(), getRightStage: () => store.getRightStage() }))
       notice = lastNotice()!
       assert.deepEqual([notice.id !== previous?.id, notice.body], [true, bodyFor('/srv/review-2')])
       assert.ok(store.getRightStage().tabs.some((f) => f.kind === 'agent' && f.cwd === '/srv/review-3'))
       assert.deepEqual(store.getPrimaryTarget(), agentT('coder', env('/srv/review-1')))
+      await actDo(() => store.actions.closeRightStage())
+      resetStandbyDrafts()
+
+      // C → B → C round trip through the notices: a recovery action must read the live slot, so the
+      // draft it displaces on the way back gets its own notice instead of vanishing.
+      const textAt = (cwd: string) => getStandbyDraft(draftAt(cwd)).text
+      const actionOf = () => lastNotice()!.action!
+      // A, B and C were each written while their own page was current (C last).
+      updateStandbyDraft(draftAt('/srv/review-1'), { text: 'A' })
+      await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-1'))))
+      updateStandbyDraft(draftAt('/srv/review-2'), { text: 'B' })
+      await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-2'))))
+      updateStandbyDraft(draftAt('/srv/review-3'), { text: 'C' })
+      await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-3'))))
+      // Back on /srv/review-2 the slot just left C: the notice is C's.
+      await openConv(2)
+      previous = lastNotice()
+      await actClick(addBtn())
+      assert.deepEqual([store.getPrimaryTarget(), textAt('/srv/review-2'), lastNotice()!.body, lastNotice()!.id !== previous?.id], [agentT('coder', env('/srv/review-2')), 'B', bodyFor('/srv/review-3'), true])
+      // Opening C's draft displaces B *now* (not the C the notice was created against): B gets a fresh notice.
+      previous = lastNotice()
+      await actDo(() => { void actionOf().onAction() })
+      assert.deepEqual([store.getPrimaryTarget(), textAt('/srv/review-3'), lastNotice()!.body, lastNotice()!.id !== previous?.id], [agentT('coder', env('/srv/review-3')), 'C', bodyFor('/srv/review-2'), true])
+      // And back once more: C is reported again while B returns.
+      previous = lastNotice()
+      await actDo(() => { void actionOf().onAction() })
+      assert.deepEqual([store.getPrimaryTarget(), textAt('/srv/review-2'), lastNotice()!.body, lastNotice()!.id !== previous?.id], [agentT('coder', env('/srv/review-2')), 'B', bodyFor('/srv/review-3'), true])
+      assert.deepEqual([textAt('/srv/review-1'), textAt('/srv/review-3')], ['A', 'C'])
       resetStandbyDrafts()
 
       // An environment changed on the standby page itself is described as chosen, not as the route it was opened with.
