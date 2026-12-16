@@ -84,6 +84,17 @@ async function mountWithStore(node: React.ReactElement, overrides: TestStoreOver
 const humanRow = (item: HumanInputItem, conversation: ConversationSummary, extra: Partial<React.ComponentProps<typeof TimelineHumanMessage>> = {}) =>
   e(TimelineHumanMessage, { item, conversation, onRequestEdit: noop, onForkFromHere: asyncNoop, onWithdrawQueuedEdit: asyncNoop, ...extra })
 
+/** 历史消息的「更多」菜单（Radix 浮层挂 document.body）；按中英文标签任一匹配菜单项。 */
+const openMsgMenu = async (scope: Element) => {
+  const btn = scope.querySelector<HTMLButtonElement>('.msg-more-trigger')!
+  await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+  await flushMicrotasks()
+  await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null)
+}
+const msgMenuItem = (...labels: string[]) =>
+  [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find((el) => labels.includes((el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim()))!
+const pickMsgMenuItem = async (...labels: string[]) => { await actClick(msgMenuItem(...labels)); await flushMacrotask(0) }
+
 function makeShellProps(overrides: Partial<React.ComponentProps<typeof ComposerInputShell>> = {}): React.ComponentProps<typeof ComposerInputShell> {
   return {
     attachments: [],
@@ -301,7 +312,8 @@ describe('WebUI conversation UX improvements', () => {
         model: { provider: 'openai', model: 'gpt-5', thinkingLevel: 'high' },
         segments: [{ kind: 'text', key: 's1', text: 'First step intro' }, { kind: 'text', key: 's2', text: 'Final answer' }],
       }
-      const { store, host, rerender } = await mountWithStore(e(AssistantTurnView, { turn: multiTurn, conversation: conv, onForkFromHere: asyncNoop }))
+      // 最新轮：复制下拉与元信息浮层保持内联（历史轮收进「更多」菜单，见 timeline-message-footer.test）。
+      const { store, host, rerender } = await mountWithStore(e(AssistantTurnView, { turn: multiTurn, conversation: conv, isLatestTurn: true, onForkFromHere: asyncNoop }))
       assert.ok(host.querySelector('button.msg-copy-all-btn') === null)
       const menuTrigger = host.querySelector<HTMLButtonElement>('.msg-ai-footer .msg-hover-bar button.helmx-copy-menu-trigger')!
       assert.equal(menuTrigger.getAttribute('aria-haspopup'), 'menu')
@@ -327,7 +339,7 @@ describe('WebUI conversation UX improvements', () => {
       const pop = document.body.querySelector('.msg-meta-popover')!
       assert.ok(pop.textContent?.includes('openai/gpt-5') && pop.textContent?.includes('high'))
 
-      await rerender(e(HostStoreProviders, { value: store }, e(AssistantTurnView, { turn: { ...multiTurn, key: 't2', segments: [{ kind: 'text', key: 's1', text: 'Only reply' }] }, conversation: conv, onForkFromHere: asyncNoop })))
+      await rerender(e(HostStoreProviders, { value: store }, e(AssistantTurnView, { turn: { ...multiTurn, key: 't2', segments: [{ kind: 'text', key: 's1', text: 'Only reply' }] }, conversation: conv, isLatestTurn: true, onForkFromHere: asyncNoop })))
       await flushMicrotasks()
       const directCopy = host.querySelector<HTMLButtonElement>('.msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')!
       assert.equal(directCopy.getAttribute('aria-haspopup'), null)
@@ -441,8 +453,8 @@ describe('WebUI conversation UX improvements', () => {
       assert.ok(rows[0]!.querySelector('.msg-ai-body .msg-human-skill-chip') === null)
       await actClick(chip0)
       assert.deepEqual([openReqs.length, store.getSnapshot().activeModal], [0, { kind: 'skill-preview', skillId: 'git-commit', conversationId: 77 }])
-      await actClick(rows[0]!.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="复制"], .msg-hover-bar button[aria-label*="Copy"]'))
-      await actClick(rows[0]!.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="编辑"], .msg-hover-bar button[aria-label*="Edit"]'))
+      await openMsgMenu(rows[0]!); await pickMsgMenuItem('复制消息', 'Copy message')
+      await openMsgMenu(rows[0]!); await pickMsgMenuItem('编辑并重发', 'Edit and resend')
       assert.deepEqual([copied[0], editReqs[0]], ['/skill:git-commit 请帮我检查 staged diff', { text: '/skill:git-commit 请帮我检查 staged diff', entryId: 101 }])
 
       // Rows 1..5: multi, bare, unknown, mid-sentence, agent-raw
@@ -467,8 +479,8 @@ describe('WebUI conversation UX improvements', () => {
       assert.deepEqual(previewReqs[0], { conversationId: 77, path: 'src/app.ts', startLine: 10, endLine: 20 })
       await actClick(refChips[1])
       assert.deepEqual(openReqs[0], { target: 'screen:plugin:docs/library?path=topics%2Foverview.md', opts: { split: true } })
-      await actClick(rows[6]!.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="复制"], .msg-hover-bar button[aria-label*="Copy"]'))
-      await actClick(rows[6]!.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="编辑"], .msg-hover-bar button[aria-label*="Edit"]'))
+      await openMsgMenu(rows[6]!); await pickMsgMenuItem('复制消息', 'Copy message')
+      await openMsgMenu(rows[6]!); await pickMsgMenuItem('编辑并重发', 'Edit and resend')
       assert.deepEqual([copied[1], editReqs[1]], [combinedText, { text: combinedText, entryId: 201, references: [wsRef, docRef] }])
 
       // Rows 7..8: ref-only + static ref, external link unaffected

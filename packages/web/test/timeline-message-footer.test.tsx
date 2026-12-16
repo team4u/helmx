@@ -1,0 +1,275 @@
+/**
+ * 历史消息页脚降噪与长按/右键「更多」菜单、等待秒表去重、模型标签去重（B1）。
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { afterEach, test, vi } from 'vitest'
+import * as React from 'react'
+import { act } from 'react'
+import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
+import { actClick, actKey, ensureHappyDom, flushMacrotask, flushMicrotasks, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
+import { makeAssistantEntry, makeAsk, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
+
+ensureHappyDom()
+const e = React.createElement
+const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineHumanMessage } = await import('../src/conversation/TimelineHumanMessage.js')
+const { selectModelTagTurnKeys } = await import('../src/conversation/timeline-message-meta.js')
+const { buildTimelineItems } = await import('../src/conversation/timeline-model.js')
+
+afterEach(() => { vi.useRealTimers() })
+
+const T0 = new Date(2026, 10, 10, 14, 28, 30).getTime()
+const conv = (overrides: Partial<ConversationSummary> = {}) => makeConversation(1, { title: '页脚降噪', profileId: 'default', model: '', thinkingLevel: '', status: 'idle', createdAt: 1, updatedAt: 2, ...overrides })
+const aiEntry = (id: string, text: string, spec: { at: number; durationMs?: number; model?: string; content?: unknown[] } = { at: T0 }): ConversationEntry => ({
+  id, kind: 'pi.assistant',
+  model: [{ role: 'assistant', stopReason: 'stop', timestamp: spec.at, ...(spec.durationMs !== undefined ? { durationMs: spec.durationMs } : {}), ...(spec.model !== undefined ? { provider: 'faux', model: spec.model } : {}), content: spec.content ?? [{ type: 'text', text }] }],
+})
+const humanAt = (id: string, text: string, at: number) => makeUserEntry(text, { id, createdAt: at })
+const twoTurns = () => [
+  humanAt('1', '第一问', T0 - 5_000), aiEntry('2', '第一答', { at: T0, durationMs: 3_200, model: 'glm-4.6' }),
+  humanAt('3', '第二问', T0 + 60_000), aiEntry('4', '第二答', { at: T0 + 61_500, durationMs: 1_500, model: 'glm-4.6' }),
+]
+const tree = (c: ConversationSummary, entries: ConversationEntry[], storeOverrides: Parameters<typeof makeTestStore>[0] = {}) =>
+  e(HostStoreProviders, { value: makeTestStore({ conversations: [c], ...storeOverrides }) }, e(ConversationTimeline, { conversation: c, detailEntries: entries, onRequestEdit: () => {} }))
+const turnBlocks = (host: ParentNode) => [...host.querySelectorAll<HTMLElement>('.msg-ai-block')]
+const menuItems = () => [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
+const menuLabels = () => menuItems().map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
+const menuItem = (label: string) => menuItems().find((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim() === label)!
+const openMore = async (scope: Element) => {
+  const btn = scope.querySelector<HTMLButtonElement>('.msg-more-trigger')!
+  await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+  await flushMicrotasks()
+  await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null)
+}
+const dismissMenu = async () => {
+  const menu = document.body.querySelector<HTMLElement>('[role="menu"]')
+  if (!menu) return
+  await actKey(menu, 'Escape')
+  await waitForCondition(() => document.body.querySelector('[role="menu"]') === null)
+  await flushMacrotask(0)
+}
+const rightClick = async (target: Element) => {
+  const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 160 })
+  await act(async () => { target.dispatchEvent(ev) })
+  await flushMicrotasks()
+  return ev
+}
+const pressTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+/** Arms the press under fake timers first, so the timer created by the app is the one we advance. */
+const armLongPress = async (target: Element) => {
+  await act(async () => { target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'touch', isPrimary: true, pointerId: 7, button: 0, clientX: 40, clientY: 160 })) })
+  await flushMicrotasks()
+}
+const advance = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms) }) }
+const touchPress = async (target: Element) => { pressTimers(); await armLongPress(target) }
+const advanceLongPress = async () => { await advance(600); vi.useRealTimers(); await flushMicrotasks() }
+const expectMenuSoon = async () => { await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null); await flushMicrotasks() }
+
+test('selectModelTagTurnKeys：仅首个已知模型轮（分隔线后重新计数），未知模型不占位', () => {
+  const entries = [
+    humanAt('1', 'q', T0), { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '旧格式' }] }] },
+    humanAt('3', 'q', T0 + 1), aiEntry('4', 'A', { at: T0, model: 'm-a' }), aiEntry('5', 'B', { at: T0 + 1, model: 'm-a' }),
+    { id: '6', kind: 'pi.reset', data: { handoff: 'h' } }, aiEntry('7', 'C', { at: T0 + 2, model: 'm-b' }), aiEntry('8', 'D', { at: T0 + 3, model: 'm-b' }),
+  ]
+  const items = buildTimelineItems(entries)
+  const turns = items.filter((i) => i.kind === 'assistant')
+  // 未知模型轮（旧格式）不占「已见过已知模型」的名额：A 仍算首个，分隔线后 C 重新计数。
+  assert.deepEqual([turns.length, turns[0]!.model, [...selectModelTagTurnKeys(items)]], [3, undefined, [turns[1]!.key, turns[2]!.key]])
+})
+
+test('人类历史消息：时间 + 单个更多菜单（复制/编辑并重发/分叉/发送时间），不再常驻图标排', async () => {
+  const item = { kind: 'human' as const, key: 'h:1', entryId: '1', text: '请检查 staged diff', origin: 'human' as const, fallback: false, createdAt: T0 }
+  const edits: unknown[] = [], forks: string[] = []
+  await withMockClipboard(async ({ copied }) => {
+    const store = makeTestStore({ conversations: [conv()] })
+    await withMountedRoot(e(HostStoreProviders, { value: store }, e(TimelineHumanMessage, {
+      item, conversation: conv(), onRequestEdit: (t) => edits.push(t), onForkFromHere: async (id) => { forks.push(id) }, onWithdrawQueuedEdit: async () => {},
+    })), async ({ host }) => {
+      const footer = host.querySelector<HTMLElement>('.msg-human-footer')!
+      assert.match(footer.querySelector('.msg-time-meta')?.textContent ?? '', /14:28$/)
+      assert.deepEqual([...footer.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')), ['Message actions'])
+      assert.ok(footer.querySelector('.msg-more-trigger')?.classList.contains('btn-icon-xs') && footer.querySelector('.msg-hover-bar button[aria-label="Copy"]') === null)
+      assert.ok(host.querySelector('[role="menu"]') === null)
+
+      await openMore(footer)
+      assert.equal(document.body.querySelector('[role="menu"] .helmx-dropdown-label')?.textContent, 'Sent at 2026-11-10 14:28:30')
+      assert.deepEqual(menuLabels(), ['Copy message', 'Edit and resend', 'Fork a new conversation from this message'])
+      await actClick(menuItem('Copy message')); await flushMacrotask(0)
+      assert.equal(copied.at(-1), '请检查 staged diff')
+      assert.ok(store.getNotices().some((n) => n.title === 'Copied'))
+
+      await openMore(footer); await actClick(menuItem('Edit and resend')); await flushMacrotask(0)
+      assert.deepEqual(edits, [{ text: '请检查 staged diff', entryId: 1 }])
+      await openMore(footer); await actClick(menuItem('Fork a new conversation from this message')); await flushMacrotask(0)
+      assert.deepEqual(forks, ['1'])
+      assert.ok(host.querySelector('[role="menu"]') === null)
+      // Trigger stays a single keyboard stop that reveals the row on focus.
+      const trigger = footer.querySelector<HTMLButtonElement>('.msg-more-trigger')!
+      trigger.focus()
+      assert.ok(document.activeElement === trigger && trigger.getAttribute('aria-haspopup') === 'menu')
+    })
+
+    // Agent / trigger reports share the same single entry but never offer "edit and resend".
+    const reportStore = makeTestStore({ conversations: [conv()] })
+    await withMountedRoot(e(HostStoreProviders, { value: reportStore }, e('div', null,
+      ...(['agent', 'trigger'] as const).map((origin) => e(TimelineHumanMessage, {
+        key: origin, item: { kind: 'human', key: `h:${origin}`, entryId: '9', text: `${origin} 报告`, origin, fallback: false }, conversation: conv(), onRequestEdit: () => {}, onForkFromHere: async () => {}, onWithdrawQueuedEdit: async () => {},
+      })))), async ({ host }) => {
+      for (const row of host.querySelectorAll('.msg-human-row')) {
+        assert.ok(row.querySelector('[data-msg-menu-surface].msg-origin-tag') !== null)
+        await openMore(row)
+        assert.deepEqual(menuLabels(), ['Copy message', 'Fork a new conversation from this message'])
+        await dismissMenu()
+      }
+    })
+  })
+})
+
+test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标签仅首轮，动作收进更多；最新轮保留复制/重新生成/分叉', async () => {
+  const entries = twoTurns()
+  await withMockClipboard(async ({ copied }) => {
+    await withMountedRoot(tree(conv(), entries), async ({ host }) => {
+      const [first, latest] = turnBlocks(host)
+      const firstFooter = first!.querySelector<HTMLElement>('.msg-ai-footer')!
+      const latestFooter = latest!.querySelector<HTMLElement>('.msg-ai-footer')!
+      // First known-model turn keeps the tag; the same-model turn below does not repeat it.
+      assert.equal(firstFooter.querySelector('.msg-time-meta .mono')?.textContent, 'glm-4.6')
+      assert.ok(latestFooter.querySelector('.msg-time-meta .mono') === null)
+      // Resident line: duration only (the clock time duplicates the human message above); tooltip and popover keep the time.
+      const metas = [...latestFooter.querySelectorAll<HTMLElement>('.msg-time-meta')]
+      assert.deepEqual(metas.map((m) => m.textContent), ['Took 1.5s'])
+      assert.equal(metas[0]!.getAttribute('title'), 'Completed at 2026-11-10 14:29:33 · took 1.5s')
+      assert.deepEqual([...firstFooter.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')), ['Message model and timing details', 'Message actions'])
+      assert.deepEqual([...latestFooter.querySelectorAll('.msg-hover-bar button')].map((b) => b.getAttribute('aria-label')), ['Copy', 'Regenerate response', 'Fork a new conversation from here'])
+      assert.ok(latestFooter.querySelector('.msg-more-trigger') === null)
+
+      // Meta popover of the untagged turn still reports the real model.
+      await actClick(latestFooter.querySelector<HTMLButtonElement>('button.msg-meta-trigger')!)
+      await waitForCondition(() => document.body.querySelector('.msg-meta-popover') !== null)
+      assert.match(document.body.querySelector('.msg-meta-popover')?.textContent ?? '', /Model.*faux\/glm-4\.6/)
+
+      // History menu: copy reply + fork, no regenerate.
+      await openMore(firstFooter)
+      assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
+      await actClick(menuItem('Copy reply')); await flushMacrotask(0)
+      assert.equal(copied.at(-1), '第一答')
+    })
+
+    // Multi-segment history turn offers the same two copy options as the latest-turn copy menu.
+    const multi: ConversationEntry[] = [
+      humanAt('1', 'q', T0 - 5_000),
+      aiEntry('2', '', { at: T0, durationMs: 3_000, model: 'glm-4.6', content: [{ type: 'text', text: '先看配置' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+      { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: 'ok', isError: false }] },
+      aiEntry('4', '最终结论', { at: T0 + 4_000, durationMs: 1_000, model: 'glm-4.6' }),
+      humanAt('5', 'q2', T0 + 60_000), aiEntry('6', '最新', { at: T0 + 61_000, durationMs: 800, model: 'glm-4.6' }),
+    ]
+    await withMockClipboard(async ({ copied }) => {
+      await withMountedRoot(tree(conv(), multi), async ({ host }) => {
+        const history = turnBlocks(host)[0]!.querySelector<HTMLElement>('.msg-ai-footer')!
+        await openMore(history)
+        assert.deepEqual(menuLabels(), ['Copy final reply', 'Copy full response', 'Fork a new conversation from here'])
+        await actClick(menuItem('Copy full response')); await flushMacrotask(0)
+        assert.equal(copied.at(-1), '先看配置\n\n最终结论')
+      })
+    })
+
+    // Model switch: boundary announces the new model, no repeated tag on that turn.
+    const switched: ConversationEntry[] = [humanAt('1', 'q', T0 - 5_000), aiEntry('2', 'A', { at: T0, durationMs: 1_000, model: 'glm-4.6' }), humanAt('3', 'q2', T0 + 60_000), aiEntry('4', 'B', { at: T0 + 61_000, durationMs: 1_000, model: 'glm-4.7' })]
+    await withMountedRoot(tree(conv(), switched), async ({ host }) => {
+      const [, latest] = turnBlocks(host)
+      assert.ok(host.querySelector('.model-boundary-label .mono')?.textContent === 'glm-4.7')
+      assert.ok(latest!.querySelector('.msg-ai-footer .msg-time-meta .mono') === null)
+      assert.deepEqual([...latest!.querySelectorAll<HTMLElement>('.msg-time-meta')].map((m) => m.textContent), ['Took 1.0s'])
+    })
+  })
+})
+
+test('长按仅限消息外围（页脚）：正文/已有选区不触发；同手势平台重复事件被消费，Shift+右键/选区/正文照常放行；Esc 回焦', async () => {
+  const fire = async (target: Element, init: MouseEventInit) => {
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, ...init })
+    await act(async () => { target.dispatchEvent(ev) })
+    await flushMicrotasks()
+    return ev
+  }
+  await withMountedRoot(tree(conv(), twoTurns()), async ({ host }) => {
+    const history = turnBlocks(host)[0]!
+    const footer = history.querySelector<HTMLElement>('.msg-ai-footer')!
+    const prose = history.querySelector<HTMLElement>('.msg-ai-body p') ?? history.querySelector<HTMLElement>('.msg-ai-body')!
+    // Prose keeps the native context menu and never arms the long-press.
+    assert.equal((await fire(prose, { button: 2, clientX: 60, clientY: 120 })).defaultPrevented, false)
+    await touchPress(prose); await advanceLongPress()
+    assert.ok(document.body.querySelector('[role="menu"]') === null)
+
+    // Long-press on chrome opens the shared point menu at the touch point (40,160).
+    await touchPress(footer); await advanceLongPress(); await expectMenuSoon()
+    assert.ok(history.getAttribute('data-context-menu-open') === 'true')
+    assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
+    const openedMenu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+    // Android then fires its own contextmenu on the same target for the same touch point: it is consumed so the
+    // platform menu never opens, and ours stays the only one without re-mounting.
+    const platformDuplicate = await fire(footer, { button: 0, clientX: 43, clientY: 158 })
+    assert.ok(platformDuplicate.defaultPrevented === true)
+    assert.ok(document.body.querySelectorAll('[role="menu"]').length === 1 && document.body.querySelector('[role="menu"]') === openedMenu)
+    await dismissMenu()
+    assert.ok(history.getAttribute('data-context-menu-open') === null && document.activeElement === footer.querySelector('.msg-more-trigger'))
+    // The claimed gesture never swallows what the shared guards let through: Shift+right-click on the very same point...
+    const shifted = await fire(footer, { button: 2, shiftKey: true, clientX: 43, clientY: 158 })
+    assert.ok(shifted.defaultPrevented === false && document.body.querySelector('[role="menu"]') === null)
+    // ...a press on prose...
+    const onProse = await fire(prose, { button: 2, clientX: 60, clientY: 120 })
+    assert.ok(onProse.defaultPrevented === false && document.body.querySelector('[role="menu"]') === null)
+    // ...and a contextmenu on the claimed point while a text selection exists inside the message (selection-ask flow).
+    const range = document.createRange(); range.selectNodeContents(prose)
+    const sel = document.getSelection()!; sel.removeAllRanges(); sel.addRange(range)
+    const withSelection = await fire(footer, { button: 0, clientX: 43, clientY: 158 })
+    assert.ok(withSelection.defaultPrevented === false && document.body.querySelector('[role="menu"]') === null)
+    await touchPress(footer); await advanceLongPress()
+    assert.ok(document.body.querySelector('[role="menu"]') === null)
+    sel.removeAllRanges()
+
+    // Race: the platform's own contextmenu arrives first and opens the menu; our synthetic one is then the duplicate.
+    pressTimers(); await armLongPress(footer)
+    const platformFirst = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0, clientX: 40, clientY: 160 })
+    await act(async () => { footer.dispatchEvent(platformFirst) })
+    await advance(50)
+    const raceMenu = document.body.querySelector<HTMLElement>('[role="menu"]')
+    assert.ok(platformFirst.defaultPrevented === true && raceMenu !== null)
+    await advance(600); vi.useRealTimers(); await flushMicrotasks()
+    assert.ok(document.body.querySelectorAll('[role="menu"]').length === 1 && document.body.querySelector('[role="menu"]') === raceMenu)
+    await dismissMenu()
+
+    // Movement cancels the press.
+    await touchPress(footer)
+    await act(async () => { footer.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'touch', pointerId: 7, clientX: 70, clientY: 170 })) })
+    await advanceLongPress()
+    assert.ok(document.body.querySelector('[role="menu"]') === null)
+
+    // Desktop right-click on chrome opens the same menu.
+    assert.equal((await fire(footer, { button: 2, clientX: 40, clientY: 160 })).defaultPrevented, true)
+    assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
+    await dismissMenu()
+  })
+})
+
+test('等待审批秒表只认会话自身状态：本会话待决时照常显示（输入区重复计时由 Composer 侧去重），子会话待决不误标父会话', async () => {
+  const now = Date.now()
+  const blocked = conv({ status: 'blocked', pendingAskCount: 1, pendingAskSince: now - 15_400 })
+  const entries = [humanAt('1', 'q', now - 20_000), aiEntry('2', '请确认后继续', { at: now - 16_000, durationMs: 500 })]
+  // #16/#23：当前会话自身的等待计时单处保留在尾轮，AskDock 卡片可见时也不隐藏。
+  await withMountedRoot(tree(blocked, entries, { pendingAsks: [makeAsk({ id: 'ask-1', conversationId: 1, createdAt: now - 15_400 })] }), async ({ host }) => {
+    assert.match(host.querySelector('.msg-live-indicator-warn')?.textContent ?? '', /Waiting for approval · 15s/)
+    assert.ok(host.querySelector('.msg-ai-footer') === null)
+  })
+  // 卡片尚未同步进 store 时同样不静默。
+  await withMountedRoot(tree(blocked, entries), async ({ host }) => {
+    assert.match(host.querySelector('.msg-live-indicator-warn')?.textContent ?? '', /Waiting for approval · 15s/)
+  })
+  // 子会话的待决卡只出现在父会话 AskDock（来自 #id）：父会话不是等待，仍显示自己的生成计时。
+  const parent = conv({ status: 'working', runStartedAt: now - 12_400 })
+  await withMountedRoot(tree(parent, entries, { pendingAsks: [makeAsk({ id: 'ask-child', conversationId: 2, createdAt: now - 15_400 })] }), async ({ host }) => {
+    assert.match(host.querySelector('.msg-live-indicator, .msg-live-waiting')?.textContent ?? '', /Generating · 12s/)
+    assert.ok(host.querySelector('.msg-live-indicator-warn') === null)
+  })
+})

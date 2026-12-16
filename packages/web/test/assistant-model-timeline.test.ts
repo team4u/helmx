@@ -185,8 +185,9 @@ test('live 流式切换、generation.model 实时边界、结算零跳变与 Con
 
   // SSR：A->B 边界、跨 provider 消歧、同模型 thinkingLevel、旧格式与 busy
   const abHtml = renderTimeline([hEntry('1', 'q1'), mEntry('2', 'faux', 'glm-4.6', txt('A')), hEntry('3', 'q2'), mEntry('4', 'faux', 'glm-4.7', txt('B'), { thinkingLevel: 'high' })], makeSummary(1, 'idle'))
-  for (const re of [/class="model-boundary"/, /aria-label="Effective model switched to faux\/glm-4\.7 · thinking high"/, /title="Effective model switched: faux\/glm-4\.7 · thinking high"/, /title="Effective model: faux\/glm-4\.6"/, /title="Effective model: faux\/glm-4\.7 · thinking high"/, /class="mono">glm-4\.6</, /class="mono">glm-4\.7</]) assert.match(abHtml, re)
-  assert.ok(!abHtml.includes('other/current-config'))
+  // 常驻模型标签只出现在首个已知模型轮；切换后的轮由边界分隔线标注，不再在页脚重复标签。
+  for (const re of [/class="model-boundary"/, /aria-label="Effective model switched to faux\/glm-4\.7 · thinking high"/, /title="Effective model switched: faux\/glm-4\.7 · thinking high"/, /title="Effective model: faux\/glm-4\.6"/, /class="mono">glm-4\.6</, /class="mono">glm-4\.7</]) assert.match(abHtml, re)
+  assert.ok(!abHtml.includes('title="Effective model: faux/glm-4.7') && !abHtml.includes('other/current-config'))
   assert.doesNotMatch(abHtml, /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
 
   const disambig = renderTimeline([
@@ -200,12 +201,14 @@ test('live 流式切换、generation.model 实时边界、结算零跳变与 Con
     /class="model-boundary-label">[^<]*<svg[\s\S]*?<\/svg><span class="mono">acp\/agy\/gemini-4-neon<\/span>/,
     /class="model-boundary-label">[^<]*<svg[\s\S]*?<\/svg><span class="mono">sonnet<\/span>/,
     /class="model-boundary-label">[^<]*<svg[\s\S]*?<\/svg><span class="mono">codex\/sonnet<\/span>/,
-    /title="Effective model: acp\/agy\/gemini-4-neon · thinking high"/,
+    /title="Effective model: google\/gemini-4-neon"/,
   ]) assert.match(disambig, re)
-  assert.ok(!disambig.includes('thinking off'))
+  assert.ok(!disambig.includes('thinking off') && !disambig.includes('title="Effective model: acp/'))
 
   const twoT = renderTimeline([hEntry('1', 'q1'), mEntry('2', 'faux', 'glm-4.7', txt('A'), { thinkingLevel: 'high' }), hEntry('3', 'q2'), mEntry('4', 'faux', 'glm-4.7', txt('B'), { thinkingLevel: 'low' })], makeSummary(1, 'idle'))
-  assert.ok(!twoT.includes('model-boundary') && /title="Effective model: faux\/glm-4\.7 · thinking high"/.test(twoT) && /title="Effective model: faux\/glm-4\.7 · thinking low"/.test(twoT))
+  // 同模型（含思考档位差异）不画边界；第二个同模型轮不再重复常驻标签（其档位在页脚元信息浮层）。
+  assert.ok(!twoT.includes('model-boundary') && /title="Effective model: faux\/glm-4\.7 · thinking high"/.test(twoT))
+  assert.equal((twoT.match(/title="Effective model: faux\/glm-4\.7/g) ?? []).length, 1)
 
   const mixT = renderTimeline([hEntry('1', 'q'), mEntry('2', 'faux', 'glm-4.7', txt('A'), { thinkingLevel: 'high' }), mEntry('3', 'faux', 'glm-4.7', txt('B'), { thinkingLevel: 'low' })], makeSummary(1, 'idle'))
   assert.ok(!mixT.includes('model-boundary') && !mixT.includes('思考') && /title="Effective model: faux\/glm-4\.7"/.test(mixT))

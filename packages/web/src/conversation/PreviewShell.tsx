@@ -2,11 +2,16 @@ import { useCallback, useEffect, useMemo, type DragEvent, type ReactNode, type R
 import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
-  Badge,
   Button,
   Callout,
   CopyButton,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuTrigger,
   HelmxIcon,
+  IconButton,
   LoadingState,
   ModalDialog,
   PaneToolbar,
@@ -14,6 +19,7 @@ import {
   SelectionAskBar,
   useScreenTopbarNavigation,
   useSelectionAsk,
+  type HelmxIconName,
   type ModalWindowMode,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -56,6 +62,15 @@ export interface PreviewControllerState {
   readonly download: () => void
 }
 
+/** Secondary preview action folded into the toolbar `...` menu (P1 stays to copy / reference / download). */
+export interface PreviewSecondaryAction {
+  id: string
+  icon: HelmxIconName
+  label: string
+  disabled?: boolean
+  onSelect: () => void
+}
+
 export interface PreviewShellProps {
   presentation: PreviewPresentation
   preview: PreviewControllerState
@@ -71,7 +86,7 @@ export interface PreviewShellProps {
   copyText?: string | null
   onRetry?: () => void
   headerBadges?: ReactNode
-  extraActions?: ReactNode
+  secondaryActions?: ReadonlyArray<PreviewSecondaryAction>
   active?: boolean
   onLineClick?: (line: number, shiftKey: boolean) => void
   onReferenceToComposer?: () => void
@@ -103,7 +118,7 @@ function PreviewMarkdownControls({ preview }: { preview: PreviewControllerState 
 
 export function PreviewShell({
   presentation, preview, title, name, source, conversationId, workspaceBaseDir, highlightLines, fallbackSize,
-  loadingLabel, errorLabel, copyText, onRetry, headerBadges, extraActions, active = true, onLineClick,
+  loadingLabel, errorLabel, copyText, onRetry, headerBadges, secondaryActions, active = true, onLineClick,
   onReferenceToComposer, referenceTitle, onAskSelection, onDragStartSource,
 }: PreviewShellProps): ReactNode {
   const { t } = useWebLocale()
@@ -132,12 +147,29 @@ export function PreviewShell({
   )
 
   const displaySize = preview.state.phase === 'loaded' ? preview.state.blob.size : fallbackSize
-  const sizeBadge = displaySize !== undefined ? <Badge tone="neutral" mono className="tabular-nums">{formatBytes(displaySize)}</Badge> : null
+  // Size is a secondary stat: it rides on the title/path and download tooltips instead of a toolbar badge.
+  const sizeText = displaySize !== undefined ? formatBytes(displaySize) : ''
+  const titleWithSize = sizeText !== '' ? `${title} · ${sizeText}` : title
+  const downloadTitle = sizeText !== '' ? t('conv.preview.downloadWithSize', { size: sizeText }) : t('common.download')
   const hasCopy = copyText !== undefined && copyText !== null
   const markdownNode = preview.markdown ? <PreviewMarkdownControls preview={preview} /> : undefined
+  const hasSecondaryActions = secondaryActions !== undefined && secondaryActions.length > 0
   const actionsNode = (
     <>
-      {extraActions}
+      {hasSecondaryActions ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <IconButton className="preview-more-trigger" variant="secondary" size="sm" icon={<HelmxIcon name="more" size={14} />} label={t('conv.preview.moreActions')} />
+          </DropdownMenuTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuContent className="pane-more-popover" align="end" aria-label={t('conv.preview.moreActions')}>
+              {secondaryActions.map((action) => (
+                <DropdownMenuItem key={action.id} icon={action.icon} disabled={action.disabled} onSelect={action.onSelect}>{action.label}</DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenuPortal>
+        </DropdownMenu>
+      ) : null}
       <PluginSlot ownerPluginId="builtin:preview" name={PREVIEW_TOOLBAR_SLOT} conversationId={toolbarSlotProps.source.conversationId} inline slotProps={{ ...toolbarSlotProps }} />
       {hasCopy ? <CopyButton text={copyText} label={t('conv.artifact.copy')} responsiveLabel className="btn btn-secondary btn-sm" /> : null}
       {onReferenceToComposer !== undefined ? (
@@ -146,6 +178,8 @@ export function PreviewShell({
           size="sm"
           icon={<HelmxIcon name="corner-down-left" size={12} />}
           data-preview-reference="true"
+          draggable={onDragStartSource !== undefined}
+          onDragStart={onDragStartSource}
           onClick={onReferenceToComposer}
           title={referenceTitle ?? t('conv.preview.referenceInComposerTitle')}
           aria-label={referenceTitle ?? t('conv.preview.referenceInComposer')}
@@ -153,7 +187,7 @@ export function PreviewShell({
           <span className="pane-action-label">{t('conv.preview.referenceInComposer')}</span>
         </Button>
       ) : null}
-      <Button variant="secondary" size="sm" icon={<HelmxIcon name="download" size={12} />} onClick={preview.download} title={t('common.download')} aria-label={t('common.download')}>
+      <Button variant="secondary" size="sm" icon={<HelmxIcon name="download" size={12} />} onClick={preview.download} title={downloadTitle} aria-label={t('common.download')}>
         <span className="pane-action-label">{t('common.download')}</span>
       </Button>
       {hostNavigation.trailing}
@@ -230,8 +264,8 @@ export function PreviewShell({
         size={isMobile ? 'fullscreen' : 'lg'}
         flushBody
         icon="file-text"
-        title={<span className="preview-modal-title" title={title}>{title}</span>}
-        titleExtra={showToolbar ? sizeBadge : <>{sizeBadge}{headerBadges}</>}
+        title={<span className="preview-modal-title" title={titleWithSize}>{title}</span>}
+        titleExtra={showToolbar ? undefined : headerBadges}
         headerActions={showToolbar ? undefined : actionsNode}
         toolbar={showToolbar ? <PaneToolbar surface="transparent" border="none" aria-label={t('conv.artifact.toolbarAria')} start={markdownNode} meta={headerBadges} actions={actionsNode} /> : undefined}
         closeLabel={t('conv.artifact.closeAria')}
@@ -245,14 +279,11 @@ export function PreviewShell({
 
   const hasHeaderBadges = headerBadges !== undefined && headerBadges !== null && typeof headerBadges !== 'boolean'
   const metaNode =
-    presentation.surfaceKind === 'file' || sizeBadge !== null || hasHeaderBadges ? (
+    presentation.surfaceKind === 'file' || hasHeaderBadges ? (
       <>
         {presentation.surfaceKind === 'file' ? (
-          <span className="preview-surface-path mono" title={title} draggable={onDragStartSource !== undefined} onDragStart={onDragStartSource}>{title}</span>
+          <span className="preview-surface-path mono" title={titleWithSize} draggable={onDragStartSource !== undefined} onDragStart={onDragStartSource}>{title}</span>
         ) : null}
-        {presentation.surfaceKind !== 'file' && onDragStartSource !== undefined && sizeBadge !== null ? (
-          <span className="preview-surface-drag-source" title={title} draggable onDragStart={onDragStartSource}>{sizeBadge}</span>
-        ) : sizeBadge}
         {hasHeaderBadges ? headerBadges : null}
       </>
     ) : undefined

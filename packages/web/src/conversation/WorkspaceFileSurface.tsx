@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent, type ReactNode } from 'react'
 import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
-import { Badge, IconButton } from '@helmx/ui'
+import { Badge } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useStoreActions } from '../lib/store-context.js'
 import { dispatchComposerInsert } from './conversation-stores.js'
@@ -114,7 +114,7 @@ export function WorkspaceFilePreview({ conversationId, path, startLine, endLine,
       onReferenceToComposer={handleReferenceToComposer}
       onAskSelection={handleAskSelection}
       onDragStartSource={preview.insideCwd ? handleDragStart : undefined}
-      extraActions={<IconButton variant="secondary" size="sm" icon="rotate-cw" pending={preview.refreshing} label={t('conv.workspaceFile.refresh')} onClick={preview.handleManualRefresh} />}
+      secondaryActions={[{ id: 'refresh', icon: 'rotate-cw', label: t('conv.workspaceFile.refresh'), disabled: preview.refreshing, onSelect: preview.handleManualRefresh }]}
     />
   )
 }

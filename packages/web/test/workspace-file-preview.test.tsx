@@ -30,6 +30,15 @@ async function flush(rounds = 8): Promise<void> {
   for (let i = 0; i < rounds; i++) await flushMacrotask(0)
 }
 const clickAndFlush = async (el: Element | null | undefined) => { await actClick(el); await flush() }
+/** 「刷新文件」是次级操作，收在预览工具条/头部的「更多」菜单里；复制、引用、下载保持内联。 */
+const openPreviewMore = async () => {
+  await act(async () => { document.querySelector<HTMLButtonElement>('button.preview-more-trigger')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+  await flush()
+}
+const refreshViaMenu = async () => {
+  await openPreviewMore()
+  await clickAndFlush([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => (el.textContent ?? '').includes('Refresh file')))
+}
 
 afterEach(() => {
   clearWorkspaceFilePrefetch()
@@ -390,15 +399,14 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           assert.equal(fetchCount, 2)
           assert.ok(document.querySelector('.artifact-markdown-preview') === prev && body.scrollTop === 240 && /Version 2/.test(prev.textContent ?? ''))
 
-          const refreshBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Refresh file"]')!
           const createdAfterTurn = shim.created().length
           const pBefore = prev.querySelector('p')
-          await clickAndFlush(refreshBtn)
+          await refreshViaMenu()
           assert.equal(fetchCount, 3)
           assert.ok(shim.created().length === createdAfterTurn && prev.querySelector('p') === pBefore)
 
           currentContent = '# Version 3\n\nLocal edit body'
-          await clickAndFlush(refreshBtn)
+          await refreshViaMenu()
           assert.equal(fetchCount, 4)
           assert.ok(document.querySelector('.artifact-markdown-preview') === prev && body.scrollTop === 240 && /Version 3/.test(prev.textContent ?? ''))
 
@@ -428,12 +436,11 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           await act(async () => { window.dispatchEvent(new Event('focus')) })
           await flush()
           assert.ok(/Stable Doc/.test(document.body.textContent ?? '') && /Sync failed/.test(document.body.textContent ?? '') && store.getNotices().length === 0)
-          const refreshBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Refresh file"]')!
-          await clickAndFlush(refreshBtn)
+          await refreshViaMenu()
           assert.ok(store.getNotices().length === 1 && /Temporarily missing/.test(store.getNotices()[0]!.body ?? ''))
           failNext = false
           content = '# Recovered Doc\n\nFresh content'
-          await clickAndFlush(refreshBtn)
+          await refreshViaMenu()
           assert.ok(/Recovered Doc/.test(document.body.textContent ?? '') && !/Sync failed/.test(document.body.textContent ?? ''))
         })
       })

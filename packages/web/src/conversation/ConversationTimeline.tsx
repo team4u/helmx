@@ -12,6 +12,7 @@ import { canCollapseForkContext, defaultForkContextCollapsed, isEntryInInherited
 import type { OutlineAnchor } from './outline-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { useTimelineEntryActions } from './timeline-actions.js'
+import { selectModelTagTurnKeys } from './timeline-message-meta.js'
 import { resolveContainmentClass, supportsTimelineContainment, timelineAnchorId, type ContainmentExclusions } from './timeline-containment-model.js'
 import {
   buildAssistantModelBoundaries,
@@ -150,6 +151,7 @@ export function ConversationTimeline({
   useIsomorphicLayoutEffect(() => { toolCallsStore.update(collectToolCallsByName(items)) }, [toolCallsStore, items])
 
   const modelBoundaries = useMemo(() => buildAssistantModelBoundaries(items), [items])
+  const modelTagTurnKeys = useMemo(() => selectModelTagTurnKeys(items), [items])
   const lastAssistantKey = useMemo(() => findLastKey(items, (i) => i.kind === 'assistant'), [items])
   const lastHumanKey = useMemo(() => findLastKey(items, (i) => i.kind === 'human' && i.origin === 'human'), [items])
   const trailingAssistantKey = useMemo(() => {
@@ -307,6 +309,7 @@ export function ConversationTimeline({
           conversation={conversation}
           isLatestTurn={item.key === lastAssistantKey}
           isTrailingTurn={item.key === trailingAssistantKey}
+          modelTagVisible={modelTagTurnKeys.has(item.key)}
           isLatestProcessTurn={item.key === latestProcessTurnKey}
           processShortcut={processToggle?.turnKey === item.key ? processToggle.command : undefined}
           onForkFromHere={entryActions.forkFromHere}

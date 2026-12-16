@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as React from 'react'
-import { useContext } from 'react'
+import { act, useContext } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import { compilePluginClientModule } from '@helmx/plugin-build'
 import { ToolActivityContext } from '@helmx/plugin-client'
@@ -15,7 +15,7 @@ import { PluginUiView } from '../src/ui/PluginUiView.js'
 import { ConversationTimeline } from '../src/conversation/ConversationTimeline.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { mountDomRoot, resetHappyDom } from './helpers/dom-harness.js'
+import { actKey, flushMicrotasks, mountDomRoot, resetHappyDom } from './helpers/dom-harness.js'
 import { stubFetch } from './helpers/fetch-stub.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'
@@ -141,9 +141,17 @@ describe('tool-activity', () => {
     ]
   }
   const REGEN = '重新生成回复'
-  const buttons = (root: ParentNode) => {
-    const labels = [...root.querySelectorAll('.msg-hover-bar button')].map((el) => el.getAttribute('aria-label') ?? '')
-    return { copy: labels.includes('复制'), regenerate: labels.includes(REGEN), fork: labels.includes('从此处分叉新会话') }
+  // 历史轮只留一个「消息操作」入口（复制/分叉在菜单内，永不含重新生成）；最新轮保留内联复制/重新生成/分叉。
+  const inlineActions = (root: ParentNode) => [...root.querySelectorAll('.msg-hover-bar button')].map((el) => el.getAttribute('aria-label') ?? '')
+  const historyActions = (root: ParentNode) => assert.deepEqual(inlineActions(root), ['消息操作'])
+  const openMoreMenu = async (root: ParentNode) => {
+    const btn = root.querySelector<HTMLButtonElement>('.msg-more-trigger')!
+    await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+    await flushMicrotasks()
+    const items = [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
+    await actKey(document.body.querySelector<HTMLElement>('[role="menu"]')!, 'Escape')
+    await flushMicrotasks()
+    return items
   }
 
   test('非 workflow 插件后台活动：仅收起重新生成、保留页脚/复制/分叉，终态与停用释放；生成中/阻塞不渲染页脚', async () => {
@@ -157,22 +165,23 @@ describe('tool-activity', () => {
 
       await ui.render(timeline, storeFor(conversation, { 'call-a': true, 'call-b': false }))
       assert.equal(ui.host.querySelectorAll('.helmx-timeline-row').length, 0)
-      assert.deepEqual(buttons(turns()[0]!), { copy: true, regenerate: false, fork: true })
-      assert.deepEqual(buttons(turns()[1]!), { copy: true, regenerate: true, fork: true })
+      historyActions(turns()[0]!)
+      assert.deepEqual(await openMoreMenu(turns()[0]!), ['复制回复', '从此处分叉新会话'])
+      assert.deepEqual(inlineActions(turns()[1]!), ['复制', REGEN, '从此处分叉新会话'])
 
       await ui.render(timeline, storeFor(conversation, { 'call-a': false, 'call-b': true }))
-      assert.deepEqual(buttons(turns()[0]!), { copy: true, regenerate: false, fork: true })
-      assert.deepEqual(buttons(turns()[1]!), { copy: true, regenerate: false, fork: true })
+      historyActions(turns()[0]!)
+      assert.deepEqual(inlineActions(turns()[1]!), ['复制', '从此处分叉新会话'])
       for (let n = 0; n < 5; n++) await ui.render(timeline, storeFor(conversation, { 'call-a': false, 'call-b': true }))
-      assert.deepEqual(buttons(turns()[1]!), { copy: true, regenerate: false, fork: true })
+      assert.deepEqual(inlineActions(turns()[1]!), ['复制', '从此处分叉新会话'])
 
       await ui.render(timeline, storeFor(conversation, { 'call-a': false, 'call-b': false }))
-      assert.deepEqual(buttons(turns()[1]!), { copy: true, regenerate: true, fork: true })
+      assert.deepEqual(inlineActions(turns()[1]!), ['复制', REGEN, '从此处分叉新会话'])
 
       await ui.render(timeline, storeFor(conversation, { 'call-a': true, 'call-b': true }))
-      assert.deepEqual(buttons(turns()[1]!), { copy: true, regenerate: false, fork: true })
+      assert.deepEqual(inlineActions(turns()[1]!), ['复制', '从此处分叉新会话'])
       await ui.render(timeline, storeFor(conversation, { 'call-a': true, 'call-b': true }, false))
-      assert.deepEqual(buttons(turns()[1]!), { copy: true, regenerate: true, fork: true })
+      assert.deepEqual(inlineActions(turns()[1]!), ['复制', REGEN, '从此处分叉新会话'])
 
       // Timed settled footer + working/blocked suppression
       const startedAt = Date.UTC(2025, 0, 15, 10, 0, 0)
