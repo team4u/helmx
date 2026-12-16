@@ -12,11 +12,13 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
+  useConversationSummary,
   useConversations,
   useFocusMode,
   useFocusedPanel,
   useGroupedUi,
   useHomeLandingPending,
+  useLoadError,
   useLocationTargets,
   usePlugins,
   useProfilesSlice,
@@ -70,6 +72,14 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     if (!hasNewTopic) return
     openNewTopic({ target: newTopicTarget, panel: 'primary', openTarget: actions.openTarget })
   }, [hasNewTopic, newTopicTarget, actions.openTarget])
+
+  // The conversation's own top bar (hence its Workbench toggle) exists only once the conversation
+  // is loaded and its detail did not fail; the loading / error pages have no top bar, so a
+  // collapsed right stage is restored from here for them.
+  const primaryConversationId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined
+  const primarySummaryLoaded = useConversationSummary(primaryConversationId) !== undefined
+  const primaryDetailFailed = useLoadError(primaryConversationId !== undefined ? `conversation:${primaryConversationId}` : undefined) !== undefined
+  const conversationOwnsRestore = primarySummaryLoaded && !primaryDetailFailed
 
   const closeShortcut = !rightOpen || focusedPanel === 'primary' ? formatShortcutDisplay('Alt+W') : undefined
 
@@ -145,11 +155,11 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
         />
       </Tooltip>
     )
-    // One restore entry per state: a conversation restores its collapsed right stage from the
-    // `Workbench` toggle in its own top bar; every other primary target uses this button. With no
-    // right tab at all the split opener remains next to that toggle (pick anything vs. go straight
-    // to the workbench).
-    const restoreControl = rightOpen || primaryTarget.kind === 'conversation' || rightStage.tabs.length === 0 ? null : (
+    // One restore entry per state: a loaded conversation restores its collapsed right stage from
+    // the `Workbench` toggle in its own top bar; every other primary target (and a conversation
+    // still loading or showing its load-error page) uses this button. With no right tab at all the
+    // split opener remains next to that toggle (pick anything vs. go straight to the workbench).
+    const restoreControl = rightOpen || conversationOwnsRestore || rightStage.tabs.length === 0 ? null : (
       <Tooltip content={t('shell.split.expandRightWithShortcut', { shortcut: modJ })} side="bottom">
         <IconButton
           variant="ghost"
@@ -179,7 +189,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
         {focusButton}
       </div>
     )
-  }, [actions, primaryTarget.kind, rightOpen, rightStage.tabs.length, t])
+  }, [actions, conversationOwnsRestore, rightOpen, rightStage.tabs.length, t])
 
   const labels = useMemo<TabStripLabels>(
     () => ({

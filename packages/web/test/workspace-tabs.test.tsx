@@ -787,6 +787,25 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     })
   })
 
+  test('a conversation that is still loading or shows its load-error page keeps the tab-bar restore button: its own top bar (and Workbench toggle) is absent', async () => {
+    const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations: [], profiles: DEFAULT_PROFILES })
+    await withTabBar(store, async ({ host }) => {
+      const restoreBtn = () => host.querySelector('[data-testid="workspace-tab-split-expand-btn"]')
+      await actDo(() => { store.actions.openTarget({ kind: 'overview' }, { split: true }); store.actions.collapseRightStage() })
+      // Summary unknown yet → ConversationPaneLoading, no top bar: restore lives here.
+      assert.ok(restoreBtn() !== null)
+      await actDo(() => store.updateLive((prev) => ({ ...prev, conversations: [makeConv(1, { title: 'Loaded later' })] })))
+      assert.ok(restoreBtn() === null)
+      await actDo(() => store.setLoadErrors({ 'conversation:1': 'HTTP 503' }))
+      assert.ok(restoreBtn() !== null)
+      await actClick(restoreBtn()!)
+      assert.equal(store.getRightOpen(), true)
+      await actDo(() => store.actions.collapseRightStage())
+      await actDo(() => store.setLoadErrors({}))
+      assert.ok(restoreBtn() === null && host.querySelector('.workspace-tab-split-picker-btn') === null)
+    })
+  })
+
   test('App.tsx placement & desktop inline rightMaximized hides/restores <WorkspaceTabBar />', async () => {
     cleanups.push(mockMatchMedia((q) => q.includes('min-width: 1024px'), { act: actDo }).restore)
     const convs = [makeConv(1, { title: 'Primary Working', status: 'working' }), makeConv(2, { title: 'Second Conv', status: 'idle' })]

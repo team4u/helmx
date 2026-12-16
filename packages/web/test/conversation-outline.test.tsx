@@ -352,6 +352,18 @@ describe('conversation-outline', () => {
       await actKey(document.activeElement!, 'Escape')
       await flushMacrotask()
       assert.deepEqual([openState(), document.activeElement === moreBtn, document.querySelector('.pane-more-popover') === null], ['false', true, true])
+
+      // A pointer interaction that already focused another control (e.g. the composer) closes the
+      // outline without pulling focus back to the `···` button.
+      const outside = document.createElement('textarea')
+      document.body.appendChild(outside)
+      try {
+        await fire()
+        assert.equal(openState(), 'true')
+        await act(async () => { outside.focus(); outside.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' })) })
+        await flushMacrotask()
+        assert.deepEqual([openState(), document.activeElement === outside], ['false', true])
+      } finally { outside.remove() }
     })
 
     // No outline content: the trigger and the menu item both stay out of the way.

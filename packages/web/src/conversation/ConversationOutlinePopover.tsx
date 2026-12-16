@@ -407,10 +407,16 @@ export function ConversationOutlinePopover({
           }}
           onCloseAutoFocus={(e) => {
             if (closedBySelectRef.current) { closedBySelectRef.current = false; e.preventDefault(); return }
+            const focusIsLost = (): boolean => { const a = document.activeElement; return a === null || a === document.body || a === document.documentElement }
             const menuAnchor = menuAnchorRef?.current ?? null
-            if (menuAnchor !== null && triggerHidden()) { e.preventDefault(); if (isElementVisibleInDocument(menuAnchor)) menuAnchor.focus({ preventScroll: true }); return }
-            const active = document.activeElement
-            if (active !== null && active !== document.body && active !== document.documentElement) e.preventDefault()
+            // Narrow entry: Esc / shortcut close returns to the `···` button, but a pointer
+            // interaction that already moved focus elsewhere (e.g. the composer) keeps it.
+            if (menuAnchor !== null && triggerHidden()) {
+              e.preventDefault()
+              if (focusIsLost() && isElementVisibleInDocument(menuAnchor)) menuAnchor.focus({ preventScroll: true })
+              return
+            }
+            if (!focusIsLost()) e.preventDefault()
           }}
           onKeyDown={handleKeyDown}
         >
