@@ -13,7 +13,7 @@ import { hasConversationRowActions } from '../src/overview/conversation-item-mod
 import { actClick, actKey, ensureHappyDom, flushMacrotask, flushMicrotasks, makeRect, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred } from './helpers/fixtures.js'
-import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, installConversationMutationStub, mountOverview, overviewSettle, overviewStore } from './helpers/overview-harness.js'
+import { batchScenarioStore, cardById, clickSidebarManageMenuItem, conv, disposeOverviewTestEnv, installConversationMutationStub, mountOverview, overviewSettle, overviewStore, setOverviewBatchMode } from './helpers/overview-harness.js'
 
 ensureHappyDom()
 const e = React.createElement
@@ -133,7 +133,7 @@ test('SidebarConversationList: root/descendant menus, shared ··· state, delet
     assert.deepEqual([anchor.style.getPropertyValue('--helmx-context-x'), anchor.style.getPropertyValue('--helmx-context-y')], ['24px', '82px'])
     await dismissMenu(); assert.ok(document.activeElement === rootBtn)
 
-    await actClick(container.querySelector<HTMLButtonElement>('button.sidebar-batch-toggle')!)
+    await clickSidebarManageMenuItem('[data-sidebar-action="batch"]')
     assert.ok(rootRow.classList.contains('is-batch-mode') && !(await rightClick(rootRow)).defaultPrevented && menuCount() === 0)
   })
 })
@@ -164,7 +164,7 @@ test('ConversationOverview card right-click & ConversationRowActionsMenu zero-ac
     await actClick([...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Cancel')!); await flushMacrotask(0)
 
     assert.ok(!(await rightClick(humanCard, { shiftKey: true })).defaultPrevented && menuCount() === 0)
-    await actClick(mounted.container.querySelector<HTMLButtonElement>('.overview-batch-toggle')!)
+    await setOverviewBatchMode(mounted.container, true)
     assert.ok(!(await rightClick(humanCard)).defaultPrevented && menuCount() === 0)
   } finally { await mounted.unmount(); stub.restore() }
 

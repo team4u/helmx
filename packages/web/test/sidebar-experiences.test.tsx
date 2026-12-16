@@ -15,6 +15,7 @@ import {
 import { resetStandbyDrafts } from '../src/conversation/standby-model.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makeSnapshotFrame, makeTestStore } from './helpers/fixtures.js'
+import { clickSidebarManageMenuItem, setSidebarBatchMode } from './helpers/overview-harness.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
@@ -105,17 +106,23 @@ test('pinning via row menu, project & date grouping, and trimmed duplicate meta 
     const pinnedRow = findRowByTitle(container, '后台构建')
     assert.ok(pinnedRow.classList.contains('sidebar-overview-item-pinned') && pinnedRow.querySelector('.sidebar-pin-indicator') !== null && pinnedRow.textContent?.includes('运行中'))
 
+    // 空闲且无补充信息的会话单行：标题行内直接带更新时间，不再有第二行元信息
     const dupRow = findRowByTitle(container, '个人助理')
-    assert.ok(dupRow.querySelector('.sidebar-overview-meta-profile') === null && dupRow.querySelector('time') !== null)
+    assert.ok(dupRow.querySelector('.sidebar-overview-meta-profile') === null && dupRow.querySelector('.helmx-working-set-row-head time') !== null && dupRow.querySelector('.helmx-working-set-row-meta') === null)
+    // 多角色且未按角色分组时角色名不可推导：空闲行仍以第二行补充角色 + 更新时间
+    const quietRole = findRowByTitle(container, '昨日调研')
+    assert.ok(quietRole.querySelector('.helmx-working-set-row-meta .sidebar-overview-meta-profile')?.textContent === '编码专员' && quietRole.querySelector('.helmx-working-set-row-meta time') !== null && quietRole.querySelector('.helmx-working-set-row-head time') === null)
+    // 活跃会话保留第二行：角色（多角色时不可推导）+ 进度摘要 + 运行计时
+    const runningMeta = pinnedRow.querySelector('.helmx-working-set-row-meta')!
+    assert.ok(runningMeta.querySelector('.sidebar-overview-meta-profile')?.textContent === '编码专员' && pinnedRow.querySelector('.helmx-working-set-row-head time') === null)
 
     await openPointerDropdown(dupRow.querySelector<HTMLButtonElement>('.nav-item-row-actions button[aria-haspopup="menu"]')!)
     await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('置顶会话'))!)
     await flushMicrotasks()
     assert.deepEqual(patches[0], { id: 1, body: { pinned: true } })
 
-    const groupTrigger = container.querySelector<HTMLButtonElement>('.sidebar-group-by-btn')!
-    await openPointerDropdown(groupTrigger)
-    await actClick(document.querySelector('[data-group-by-option="project"]'))
+    assert.ok(container.querySelector('.sidebar-group-by-btn') === null && container.querySelector('button.sidebar-batch-toggle') === null && container.querySelector('button.sidebar-locate-btn') === null)
+    await clickSidebarManageMenuItem('[data-group-by-option="project"]')
     assert.equal(window.localStorage.getItem(SIDEBAR_GROUP_BY_STORAGE_KEY), 'project')
     const projLabels = [...container.querySelectorAll('.sidebar-overview-section-title')].map((n) => n.textContent)
     assert.ok(['已置顶', 'work/app', 'docs'].every((l) => projLabels.includes(l)))
@@ -123,8 +130,7 @@ test('pinning via row menu, project & date grouping, and trimmed duplicate meta 
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { group: 'project' } })
 
     await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
-    await openPointerDropdown(groupTrigger)
-    await actClick(document.querySelector('[data-group-by-option="date"]'))
+    await clickSidebarManageMenuItem('[data-group-by-option="date"]')
     assert.equal(window.localStorage.getItem(SIDEBAR_GROUP_BY_STORAGE_KEY), 'date')
     const dateLabels = [...container.querySelectorAll('.sidebar-overview-section-title')].map((n) => n.textContent)
     assert.ok(['已置顶', '今天', '昨天'].every((l) => dateLabels.includes(l)))
@@ -185,14 +191,16 @@ test('locate active conversation uncollapses group, expands tree, clears search,
 
   let scrolled = false
   HTMLElement.prototype.scrollIntoView = function () { scrolled = true }
-  await actClick(container.querySelector<HTMLButtonElement>('button.sidebar-locate-btn')!)
+  await clickSidebarManageMenuItem('[data-sidebar-action="locate"]')
   await flushMicrotasks()
   const childRow = container.querySelector<HTMLElement>('[data-conversation-id="11"]')!
   assert.ok(quietToggle.getAttribute('aria-expanded') === 'true' && childRow?.dataset.located === 'true' && scrolled && document.activeElement === childRow.querySelector('.nav-open'))
 
   await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 20 }) })
-  await actClick(container.querySelector<HTMLButtonElement>('button.sidebar-locate-btn')!)
+  await clickSidebarManageMenuItem('[data-sidebar-action="locate"]')
   assert.ok(store.getNotices().some((n) => n.title.includes('已归档')))
+  // 管理菜单：无法定位（已归档）时焦点交还菜单触发器
+  assert.ok(document.activeElement === container.querySelector('.sidebar-manage-btn'))
 })
 
 test('batch organize: Shift+Click range selection, group select toggle, batch pin & mark read', async () => {
@@ -207,7 +215,8 @@ test('batch organize: Shift+Click range selection, group select toggle, batch pi
   })
   try {
     const container = await renderList(store)
-    await actClick(container.querySelector<HTMLButtonElement>('button.sidebar-batch-toggle')!)
+    await setSidebarBatchMode(true)
+    assert.ok(container.querySelector<HTMLButtonElement>('.sidebar-manage-btn')?.classList.contains('is-active') === true)
     const groupChecks = [...container.querySelectorAll<HTMLButtonElement>('.sidebar-group-batch-check')]
     assert.ok(groupChecks.length >= 2)
     await actClick(groupChecks[1]!)
@@ -223,7 +232,9 @@ test('batch organize: Shift+Click range selection, group select toggle, batch pi
     await flushMicrotasks()
     assert.equal(patches.filter((p) => p.body.pinned === true).length, 3)
 
-    await actClick(container.querySelector<HTMLButtonElement>('button.sidebar-batch-toggle')!)
+    await setSidebarBatchMode(false)
+    assert.ok(container.querySelector('.sidebar-batch-bar') === null)
+    await setSidebarBatchMode(true)
     await actClick(findRowByTitle(container, '任务一'))
     await actClick(buttonByText(container.querySelector('.sidebar-batch-quick-actions')!, /标为已读 \(1\)/))
     await flushMicrotasks()
@@ -293,6 +304,57 @@ test('touch gestures: long-press opens quick menu without click leak; left-swipe
     assert.deepEqual(patches[1], { id: 2, body: { tags: [ARCHIVED_TAG] } })
     assert.equal(store.getNotices().find((n) => n.tag === 'archive-single:2')?.action?.label, '撤销')
   } finally { restore() }
+})
+
+test('idle rows are single-line; role label only when ambiguous; remote node kept on attention rows; local node hidden in hover preview', async () => {
+  const single = makeTestStore({
+    locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助理' }], primaryTarget: { kind: 'profile' },
+    conversations: [
+      conv({ id: 1, title: '唯一的安静会话', status: 'idle', updatedAt: 5000 }),
+      conv({ id: 2, title: '唯一角色在跑', status: 'working', doing: '处理中', updatedAt: 6000 }),
+      conv({ id: 3, title: '未读完的会话', status: 'done', unread: true, updatedAt: 7000 }),
+    ],
+  } as never)
+  try {
+    const container = await renderList(single)
+    assert.ok(container.querySelector('.sidebar-overview-meta-profile') === null)
+    for (const title of ['唯一的安静会话', '未读完的会话']) {
+      const row = findRowByTitle(container, title)
+      assert.ok(row.querySelector('.helmx-working-set-row-meta') === null && row.querySelector('.helmx-working-set-row-head time') !== null, title)
+    }
+    const unreadRow = findRowByTitle(container, '未读完的会话')
+    assert.ok(unreadRow.querySelector('.helmx-working-set-row-head-meta .sidebar-status-slot .status-dot-done') !== null && unreadRow.querySelector('.helmx-working-set-row-head-meta-actions-only') === null)
+    const runningRow = findRowByTitle(container, '唯一角色在跑')
+    assert.ok(runningRow.querySelector('.helmx-working-set-row-meta')?.textContent?.includes('处理中') === true)
+  } finally { single.dispose() }
+
+  const multi = makeTestStore({
+    locale: 'zh-CN', profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 5 },
+    conversations: [
+      conv({ id: 4, title: '远端出错会话', profileId: 'coder', nodeId: 'gpu-1', status: 'error', lastError: 'boom', updatedAt: 9000 }),
+      conv({ id: 5, title: '本地空闲会话', profileId: 'coder', updatedAt: 8000 }),
+      conv({ id: 6, title: '有子会话的空闲根', profileId: 'coder', updatedAt: 7000 }),
+      conv({ id: 61, parentConversationId: 6, title: '安静的子会话', updatedAt: 7100 }),
+    ],
+  })
+  const container = await renderList(multi)
+  const errRow = findRowByTitle(container, '远端出错会话')
+  assert.ok(errRow.querySelector('.helmx-working-set-row-meta .sidebar-overview-meta-node')?.textContent === '@gpu-1' && errRow.querySelector('.sidebar-overview-meta-err') !== null)
+  const localRow = findRowByTitle(container, '本地空闲会话')
+  assert.ok(localRow.querySelector('.sidebar-overview-meta-node') === null && localRow.querySelector('.helmx-working-set-row-meta') === null && localRow.querySelector('.sidebar-overview-meta-profile') === null)
+  // 子会话折叠保留在单行标题行
+  const treeRow = findRowByTitle(container, '有子会话的空闲根')
+  assert.ok(treeRow.querySelector('.helmx-working-set-row-head-meta .sidebar-overview-desc-toggle') !== null && treeRow.querySelector('.helmx-working-set-row-meta') === null)
+  await actClick(treeRow.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')!)
+  assert.ok(container.querySelector('[data-conversation-id="61"]') !== null)
+
+  // 悬停预览：本机不再是常驻信息，远程节点仍可见
+  await act(async () => {
+    localRow.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    localRow.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }))
+  })
+  await waitForCondition(() => document.body.querySelector('.sidebar-hover-preview-card') !== null, 1500)
+  assert.ok(!document.body.querySelector('.sidebar-hover-preview-card')!.textContent!.includes('本机'))
 })
 
 test('desktop double-click sequence: preceding clicks never mutate wrong conversation even on unread_done or cross-row rename', async () => {

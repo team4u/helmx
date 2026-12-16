@@ -9,10 +9,10 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { OVERVIEW_BATCH_PATCH_CONCURRENCY, clearErrorBatchNotice, markConversationsRead, resolveErrorJumpTarget, resolveUnreadFinalResultTarget } from '../src/overview/overview-actions-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
-import { actClick, actType, buttonByText, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeAsk } from './helpers/fixtures.js'
-import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, installConversationMutationStub, openDropdownTrigger, overviewScenarioStore, overviewSettle, overviewStore, withOverview } from './helpers/overview-harness.js'
+import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
 
 afterEach(disposeOverviewTestEnv)
 
@@ -21,7 +21,7 @@ const batchBarBtn = (scope: ParentNode, match: string | RegExp) => {
   return bar ? buttonByText(bar, match) : undefined
 }
 const enterBatchSelectAll = async (c: HTMLElement) => {
-  await actClick(c.querySelector<HTMLButtonElement>('.overview-batch-toggle')!)
+  await setOverviewBatchMode(c, true)
   await actClick(batchBarBtn(c, 'Select all')!)
 }
 const runAct = (fn: () => void | Promise<void>) => act(async () => { await fn() })
@@ -33,8 +33,8 @@ async function withMutationStub<T>(fn: (stub: ReturnType<typeof installConversat
 test('ConversationOverview 批量模式：选卡/退出、批量归档、批量删除确认与筛选边界裁切', async () => {
   const store = batchScenarioStore()
   await withOverview(store, async ({ container }) => {
-    assert.ok(container.querySelector('.overview-batch-bar') === null)
-    await actClick(container.querySelector<HTMLButtonElement>('.overview-batch-toggle')!)
+    assert.ok(container.querySelector('.overview-batch-bar') === null && container.querySelector('[data-overview-action="batch"]') === null)
+    await setOverviewBatchMode(container, true)
 
     const batchBar = container.querySelector('.overview-batch-bar')!
     const screenContainer = container.querySelector('.screen-host-body[data-screen-host="true"] .screen-container')!
@@ -184,7 +184,13 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
   try {
     const searchStore = overviewScenarioStore()
     await withOverview(searchStore, async ({ container }) => {
-      assert.ok(container.querySelector('.primary-center-topbar') === null && container.querySelector('.pane-topbar .pane-actions .overview-newtopic-btn.btn-primary.btn-sm') !== null && container.querySelector('.screen-toolbar-bar .screen-toolbar.overview-toolbar .helmx-tabs-segmented.helmx-tabs-sm') !== null && container.querySelector('.screen-toolbar-bar .overview-filter-select.helmx-select-sm') !== null)
+      // 工具栏默认单行：常驻状态分段 + 筛选/视图/搜索入口；高级筛选收进浮层，分组与批量收进视图菜单
+      assert.ok(container.querySelector('.primary-center-topbar') === null && container.querySelector('.pane-topbar .pane-actions .overview-newtopic-btn.btn-primary.btn-sm') !== null && container.querySelector('.screen-toolbar-bar .screen-toolbar.overview-toolbar .helmx-tabs-segmented.helmx-tabs-sm') !== null)
+      assert.ok(container.querySelector('.screen-toolbar-bar .overview-toolbar-entries .overview-filter-trigger') !== null && container.querySelector('.screen-toolbar-bar .overview-filter-select') === null && container.querySelector('.overview-batch-toggle') === null && container.querySelector('[aria-label="Group by"]') === null)
+      const filterPopover = await openOverviewFilters(container)
+      assert.deepEqual([...filterPopover.querySelectorAll<HTMLElement>('.overview-filter-select .helmx-select-trigger')].map((el) => el.getAttribute('aria-label')), ['Filter by agent'])
+      await actKey(filterPopover, 'Escape'); await overviewSettle()
+      assert.ok(document.body.querySelector('.overview-filter-popover') === null)
       const input = container.querySelector<HTMLInputElement>('.screen-toolbar-bar .screen-toolbar-actions .search-box-toolbar.search-box-sm.overview-search-box input')!
       assert.equal(input.getAttribute('aria-label'), 'Search overview by title or summary')
 
@@ -307,10 +313,9 @@ test('ConversationOverview：内联 AskCard 审批、错误消除/未读批量�
     const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(range)
     await actClick(card); assert.equal(mixedStore.getNavSlice().primaryTarget.kind, 'overview'); sel.removeAllRanges()
 
-    const toggle = container.querySelector<HTMLButtonElement>('.overview-batch-toggle')!
-    await actClick(toggle); assert.ok(container.querySelector('.overview-automation-partition') !== null)
+    await setOverviewBatchMode(container, true); assert.ok(container.querySelector('.overview-automation-partition') !== null)
     await actClick(cardById(container, 30)!); assert.equal(mixedStore.getNavSlice().primaryTarget.kind, 'overview')
-    await actClick(toggle)
+    await setOverviewBatchMode(container, false)
 
     await runAct(() => mixedStore.actions.openTarget({ kind: 'overview', params: { bucket: 'needs_attention' } }))
     assert.ok(container.querySelector('.overview-automation-partition') === null && container.querySelector('.overview-empty')?.textContent?.includes('No conversations match'))

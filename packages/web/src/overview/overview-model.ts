@@ -364,6 +364,70 @@ export function overviewProjectOptions(cards: ReadonlyArray<OverviewCard>): Arra
   return keys.map((key) => ({ id: key, label: overviewProjectLabel(key, keys) }))
 }
 
+export interface OverviewFilterAvailability {
+  project: boolean
+  profile: boolean
+  node: boolean
+  source: boolean
+}
+
+/**
+ * 高级筛选入口只在该维度能真正改变结果时出现：全部已知卡片（含归档）至少有两个不同取值才算有效。
+ * 仅一个项目但仍有未指定目录的会话时，项目筛选照常保留。
+ */
+export function overviewFilterAvailability(
+  allKnownCards: ReadonlyArray<OverviewCard>,
+  ctx: { automatedCount: number; sourceFilter: OverviewSourceFilter },
+): OverviewFilterAvailability {
+  return {
+    project: new Set(allKnownCards.map((c) => overviewProjectKey(c.root))).size > 1,
+    profile: new Set(allKnownCards.map((c) => c.root.profileId)).size > 1,
+    node: new Set(allKnownCards.map((c) => overviewNodeKey(c.root))).size > 1,
+    source: ctx.automatedCount > 0 || ctx.sourceFilter !== 'human',
+  }
+}
+
+export type OverviewActiveFilterKind = 'project' | 'profile' | 'node' | 'source'
+
+export interface OverviewActiveFilter {
+  kind: OverviewActiveFilterKind
+  param: OverviewFilterParamKey
+  icon: 'folder' | 'bot' | 'server' | 'cpu'
+  label: string
+  clearLabel: string
+}
+
+const ACTIVE_FILTER_META: Record<OverviewActiveFilterKind, { param: OverviewFilterParamKey; icon: OverviewActiveFilter['icon']; nameKey: WebMessageKey }> = {
+  project: { param: 'project', icon: 'folder', nameKey: 'shell.overview.filterNameProject' },
+  profile: { param: 'profile', icon: 'bot', nameKey: 'shell.overview.filterNameProfile' },
+  node: { param: 'node', icon: 'server', nameKey: 'shell.overview.filterNameNode' },
+  source: { param: 'source', icon: 'cpu', nameKey: 'shell.overview.filterNameSource' },
+}
+
+/** 已生效的高级筛选条件（写入 sp.* / ssp.* 的那一份状态），供可见可清除的条件标签渲染。 */
+export function buildOverviewActiveFilters(input: {
+  project: string
+  profileId: string
+  nodeId: string
+  source: OverviewSourceFilter
+  archivedView: boolean
+  profileOptions: ReadonlyArray<{ id: string; label: string }>
+  t: WebMessageTranslator
+}): OverviewActiveFilter[] {
+  const { t } = input
+  const out: OverviewActiveFilter[] = []
+  const push = (kind: OverviewActiveFilterKind, valueLabel: string) => {
+    const meta = ACTIVE_FILTER_META[kind]
+    const name = t(meta.nameKey)
+    out.push({ kind, param: meta.param, icon: meta.icon, label: `${name} ${valueLabel}`, clearLabel: t('shell.overview.clearFilterChip', { name, value: valueLabel }) })
+  }
+  if (input.project !== '') push('project', overviewProjectLabel(input.project) || input.project)
+  if (input.profileId !== '') push('profile', input.profileOptions.find((o) => o.id === input.profileId)?.label ?? input.profileId)
+  if (input.nodeId !== '') push('node', input.nodeId === 'local' ? t('shell.overview.localNode') : input.nodeId)
+  if (!input.archivedView && input.source !== 'human') push('source', t(input.source === 'automated' ? 'shell.overview.sourceAutomated' : 'shell.overview.sourceFilter'))
+  return out
+}
+
 export function groupOverviewCards(cards: ReadonlyArray<OverviewCard>, groupBy: OverviewGroupBy, t: WebMessageTranslator): OverviewCardGroup[] {
   if (cards.length === 0) return []
   const byKey = new Map<string, OverviewCardGroup>()

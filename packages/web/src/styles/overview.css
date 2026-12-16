@@ -1,6 +1,14 @@
 .overview-toolbar { gap: 8px 10px; }
-.overview-filter-selects { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
-.overview-filter-select { min-width: 104px; }
+/* 工具栏单行：常驻状态分段 + 右侧「筛选 / 视图与批量 / 搜索」入口；项目、角色、节点、来源收进筛选浮层 */
+.overview-toolbar-entries { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.overview-filter-trigger, .overview-view-menu-btn, .overview-search-toggle { flex-shrink: 0; }
+.overview-filter-trigger[data-active='true'] { border-color: var(--accent-border, var(--accent)); color: var(--accent); }
+.overview-search-toggle { display: none; }
+.overview-filter-popover { width: min(272px, calc(100vw - 16px)); }
+.overview-filter-fields { display: flex; flex-direction: column; gap: 8px; padding: 10px 8px 8px; }
+.overview-filter-fields .overview-filter-select { width: 100%; }
+.overview-active-filters { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.overview-filter-chip { max-width: 100%; }
 .overview-sections { flex: 1 0 auto; display: flex; flex-direction: column; gap: 18px; box-sizing: border-box; }
 .overview-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .overview-section .overview-grid { padding: 0; }
@@ -38,22 +46,31 @@
 .overview-batch-bar-wrap { position: sticky; top: 0; z-index: var(--z-sticky); margin: -8px 0 0; padding: 8px 0; background: var(--bg); flex-shrink: 0; }
 .overview-batch-extra { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .overview-unread-bar { display: flex; align-items: center; justify-content: flex-end; margin-bottom: 10px; }
-.overview-batch-toggle { flex-shrink: 0; }
 .overview-automated-banner { display: flex; align-items: center; gap: 8px; }
 .overview-automated-banner-btn { margin-left: auto; flex-shrink: 0; }
+/* 总览「新话题」与可见的同义直达入口去重：单角色时标签栏 + / 底栏新建即同义；多角色时只有侧栏会话列表的「新话题」同样可选角色，
+   侧栏收起或移动端底栏只剩默认角色入口，总览的选角色入口保留。分屏、专注模式与底栏隐藏时一律保留。 */
+@media (min-width: 861px) {
+  .helmx-shell:not(.is-focus-mode) .conversation-overview:not(.is-split) .overview-newtopic-btn:not([aria-haspopup='menu']) { display: none; }
+  .helmx-shell:not(.is-focus-mode):not(.sidebar-collapsed):has(.sidebar-new-topic-btn) .conversation-overview:not(.is-split) .overview-newtopic-btn { display: none; }
+}
+@media (max-width: 860px) { .helmx-shell.has-mobile-bottom-nav .conversation-overview:not(.is-split) .overview-newtopic-btn:not([aria-haspopup='menu']) { display: none; } }
+/* 窄容器：入口与状态分段同排，空间不足才换行；搜索展开占满入口行，收起时只留图标入口 */
 @container (max-width: 680px) {
   .overview-toolbar { gap: 8px; }
-  .overview-filter-selects { flex: 1 1 100%; }
-  .overview-filter-select { flex: 1 1 104px; min-width: 104px; }
-  .overview-toolbar .screen-toolbar-actions { flex-wrap: nowrap; }
+  .overview-toolbar .screen-toolbar-actions { margin-left: auto; width: auto; flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-end; }
+  .overview-toolbar .screen-toolbar-actions:has(.overview-toolbar-entries[data-search-open='true']) { flex: 1 1 100%; }
   .overview-toolbar .overview-search-box { flex: 1 1 0; width: auto; min-width: 0; max-width: none; }
+  .overview-toolbar-entries:not([data-search-open='true']) .overview-search-box { display: none; }
+  .overview-toolbar-entries:not([data-search-open='true']) .overview-search-toggle { display: inline-flex; }
   .overview-sections { gap: 14px; }
 }
 @media (max-width: 680px) {
   .overview-toolbar { gap: 8px; }
-  .overview-filter-selects { flex: 1 1 100%; }
-  .overview-filter-select { flex: 1 1 104px; min-width: 104px; }
-  .overview-toolbar .screen-toolbar-actions { flex-wrap: nowrap; }
+  .overview-toolbar .screen-toolbar-actions { margin-left: auto; width: auto; flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-end; }
+  .overview-toolbar .screen-toolbar-actions:has(.overview-toolbar-entries[data-search-open='true']) { flex: 1 1 100%; }
   .overview-toolbar .overview-search-box { flex: 1 1 0; width: auto; min-width: 0; max-width: none; }
+  .overview-toolbar-entries:not([data-search-open='true']) .overview-search-box { display: none; }
+  .overview-toolbar-entries:not([data-search-open='true']) .overview-search-toggle { display: inline-flex; }
   .overview-sections { gap: 14px; }
 }

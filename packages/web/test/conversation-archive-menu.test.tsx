@@ -11,6 +11,7 @@ import { hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js
 import { clearWindowUiStateStorage } from './helpers/store.js'
 import { actClick, flushMacrotask, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
+import { setOverviewBatchMode } from './helpers/overview-harness.js'
 import { makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
 import type { ResolvedTarget, RightStageState } from '../src/lib/types.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
@@ -192,7 +193,7 @@ describe('conversation-archive-menu', () => {
     conversations = [summary(1), summary(2, { tags: [ARCHIVED_TAG] }), summary(3, { tags: [ARCHIVED_TAG] })]
     await mount('#/overview?sp.bucket=archived')
     assert.equal(document.querySelectorAll('.overview-card').length, 2)
-    await actClick(document.querySelector<HTMLButtonElement>('button.overview-batch-toggle')!); await settle()
+    await setOverviewBatchMode(document, true); await settle()
 
     const barBtn = (pred: (b: HTMLButtonElement) => boolean) =>
       [...document.querySelectorAll<HTMLButtonElement>('.overview-batch-bar .batch-bar-actions .btn')].find(pred)!
@@ -219,7 +220,7 @@ describe('conversation-archive-menu', () => {
     mounted?.unmount(); patchRequests = []
     conversations = [summary(1), summary(2, { tags: ['keep', ARCHIVED_TAG] })]
     await mount('#/overview?sp.bucket=archived')
-    await actClick(document.querySelector<HTMLButtonElement>('button.overview-batch-toggle')!); await settle()
+    await setOverviewBatchMode(document, true); await settle()
     await actClick(barBtn((b) => b.textContent === 'Select all')); await settle()
     await actClick(barBtn((b) => Boolean(b.textContent?.startsWith('Restore')))); await settle()
     assert.deepEqual(patchRequests, [{ url: '/api/conversations/2', method: 'PATCH', body: { tags: ['keep'] } }])
