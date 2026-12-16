@@ -9,6 +9,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { readFileSync } from 'node:fs'
 import type { ConversationSummary, NodeInfo } from '@helmx/protocol'
+import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { actClick, actKey, actType, ensureHappyDom, flushAct, flushMacrotask, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeAsk, makeConversation, makeEntry, makeTestStore } from './helpers/fixtures.js'
@@ -151,6 +152,43 @@ describe('composer short-screen fold & env telemetry', () => {
       })
     } finally {
       tall.restore()
+    }
+  })
+
+  test('Ctrl+; while folded goes through the host dispatcher: opens the `+` menu from the ask input, stays open after Esc, and ignores a background panel', async () => {
+    const mm = mockMatchMedia((query) => query.includes('max-height'))
+    const { useGlobalShortcuts } = await import('../src/lib/use-global-shortcuts.js')
+    function Shortcuts({ store }: { store: HelmxExternalStore }): null { useGlobalShortcuts(store); return null }
+    try {
+      const [c, splitConv] = [conv(), conv({ id: 2 })]
+      const store = makeTestStore({
+        conversations: [c, splitConv], pendingAsks: [ask, makeAsk({ id: 'ask-2', conversationId: 2 })],
+        primaryTarget: { kind: 'conversation', conversationId: 1 },
+      })
+      await withStoreRoot(store, e(React.Fragment, null,
+        e(Shortcuts, { store }),
+        e(Composer, { conversation: c, prefill: null }),
+        e('div', { 'data-helmx-panel': 'split' }, e(Composer, { conversation: splitConv, prefill: null, isSplit: true })),
+      ), async ({ host }) => {
+        const [primary, split] = [q<HTMLElement>(host, '.composer-collapse')!, q<HTMLElement>(host, '[data-helmx-panel="split"] .composer-collapse')!]
+        assert.deepEqual([primary.getAttribute('data-collapsed'), split.getAttribute('data-collapsed')], ['true', 'true'])
+
+        // Real Ctrl+; keydown from the focused ask input: the host dispatcher routes to the active panel's visible `+`.
+        const askInput = q<HTMLInputElement>(primary, '.ask-dock input.input')!
+        await act(async () => askInput.focus())
+        const keydown = new KeyboardEvent('keydown', { key: ';', ctrlKey: true, bubbles: true, cancelable: true })
+        await act(async () => askInput.dispatchEvent(keydown))
+        await flushMacrotask(20)
+        const menu = document.body.querySelector<HTMLElement>('.composer-plus-menu')
+        assert.ok(keydown.defaultPrevented && menu !== null && menu.contains(document.activeElement))
+        assert.deepEqual([document.body.querySelectorAll('.composer-plus-menu').length, primary.getAttribute('data-collapsed'), split.getAttribute('data-collapsed')], [1, null, 'true'])
+
+        // Escape: menu closes, focus returns to the `+` trigger (inside the input box) so the composer stays open; the background panel never opened.
+        await actKey(menu, 'Escape'); await flushMacrotask(20)
+        assert.deepEqual([document.body.querySelector('.composer-plus-menu'), document.activeElement === q(primary, '.composer-plus-trigger'), primary.getAttribute('data-collapsed'), split.getAttribute('data-collapsed')], [null, true, null, 'true'])
+      })
+    } finally {
+      mm.restore()
     }
   })
 
