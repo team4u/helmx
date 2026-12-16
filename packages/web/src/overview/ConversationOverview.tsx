@@ -365,7 +365,21 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const [searchOpen, setSearchOpen] = useState(() => routeQueryFilter.trim() !== '')
   const [filtersOpen, setFiltersOpen] = useState(false)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const searchToggleRef = useRef<HTMLButtonElement | null>(null)
+  const filterTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const viewMenuRef = useRef<HTMLButtonElement | null>(null)
   const pendingSearchFocusRef = useRef(false)
+  // 搜索收起或条件标签被移除后，焦点落到仍可见的工具栏入口（display:none 的入口 focus 无效，顺延到下一个），不停在 body
+  const pendingToolbarFocusRef = useRef<'search' | 'filters' | null>(null)
+  const focusToolbarEntry = useCallback((kind: 'search' | 'filters') => {
+    const order = kind === 'search' ? [searchToggleRef, filterTriggerRef, viewMenuRef] : [filterTriggerRef, viewMenuRef, searchToggleRef]
+    for (const ref of order) {
+      const target = ref.current
+      if (!target) continue
+      target.focus({ preventScroll: true })
+      if (document.activeElement === target) return
+    }
+  }, [])
   useEffect(() => { if (routeQueryFilter.trim() !== '') setSearchOpen(true) }, [routeQueryFilter])
   useEffect(() => {
     if (!searchOpen || !pendingSearchFocusRef.current) return
@@ -373,6 +387,11 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     searchInputRef.current?.focus({ preventScroll: true })
   }, [searchOpen])
   const openSearch = useCallback(() => { pendingSearchFocusRef.current = true; setSearchOpen(true) }, [])
+  const closeSearchFromKeyboard = useCallback(() => {
+    if (!searchOpen) { focusToolbarEntry('search'); return }
+    pendingToolbarFocusRef.current = 'search'
+    setSearchOpen(false)
+  }, [searchOpen, focusToolbarEntry])
 
   const applyFilterParam = useCallback((patch: Partial<Record<OverviewFilterParamKey, string | undefined>>) => setScreenParams(patch, { split: isSplit }), [setScreenParams, isSplit])
   const handleSearchChange = useCallback((next: string) => {
@@ -441,6 +460,20 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   )
   const anySubFilterActive = activeFilters.length > 0 || searchDraft.trim() !== ''
   const anyFilterActive = bucketFilter !== 'all' || anySubFilterActive
+  useEffect(() => {
+    const pending = pendingToolbarFocusRef.current
+    if (pending === null) return
+    pendingToolbarFocusRef.current = null
+    focusToolbarEntry(pending)
+  }, [searchOpen, activeFilters, focusToolbarEntry])
+  const removeFilterFromChip = useCallback((param: OverviewFilterParamKey) => {
+    pendingToolbarFocusRef.current = 'filters'
+    applyFilterParam({ [param]: undefined })
+  }, [applyFilterParam])
+  const clearAllFiltersFromChip = useCallback(() => {
+    pendingToolbarFocusRef.current = 'filters'
+    clearAllFilters()
+  }, [clearAllFilters])
   const bucketCounts = useMemo(
     () => overviewBucketCounts(cards, { profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: searchDraft }, archivedCards),
     [cards, archivedCards, profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft],
@@ -587,6 +620,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
                   <PopoverTrigger asChild>
                     <Button
+                      ref={filterTriggerRef}
                       size="sm"
                       variant="secondary"
                       icon="list-filter"
@@ -646,7 +680,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
               <DropdownMenu>
                 <Tooltip content={t('shell.overview.viewMenu')} side="top">
                   <DropdownMenuTrigger asChild>
-                    <IconButton variant="ghost" size="sm" className="overview-view-menu-btn" active={batch.batchMode} icon={<HelmxIcon name="more" size={14} />} aria-label={t('shell.overview.viewMenu')} />
+                    <IconButton ref={viewMenuRef} variant="ghost" size="sm" className="overview-view-menu-btn" active={batch.batchMode} icon={<HelmxIcon name="more" size={14} />} aria-label={t('shell.overview.viewMenu')} />
                   </DropdownMenuTrigger>
                 </Tooltip>
                 <DropdownMenuPortal>
@@ -671,7 +705,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                   </DropdownMenuContent>
                 </DropdownMenuPortal>
               </DropdownMenu>
-              <IconButton variant="ghost" size="sm" className="overview-search-toggle" icon={<HelmxIcon name="search" size={13} />} aria-label={t('shell.overview.openSearch')} data-search-toggle="true" onClick={openSearch} />
+              <IconButton ref={searchToggleRef} variant="ghost" size="sm" className="overview-search-toggle" icon={<HelmxIcon name="search" size={13} />} aria-label={t('shell.overview.openSearch')} data-search-toggle="true" onClick={openSearch} />
               <SearchBox
                 variant="toolbar"
                 size="sm"
@@ -685,7 +719,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 clearLabel={t('shell.overview.clearSearch')}
                 onKeyDown={(e) => {
                   if (e.key !== 'Escape' || isImeComposingEvent(e) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || searchDraft !== '') return
-                  setSearchOpen(false)
+                  closeSearchFromKeyboard()
                 }}
               />
             </div>
@@ -715,12 +749,12 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                   className="overview-filter-chip"
                   title={filter.clearLabel}
                   aria-label={filter.clearLabel}
-                  onClick={() => applyFilterParam({ [filter.param]: undefined })}
+                  onClick={() => removeFilterFromChip(filter.param)}
                 >
                   {filter.label}
                 </ToggleChip>
               ))}
-              <Button variant="inline" size="xs" className="overview-clear-filters-inline" onClick={clearAllFilters}>{t('shell.overview.clearFilters')}</Button>
+              <Button variant="inline" size="xs" className="overview-clear-filters-inline" onClick={clearAllFiltersFromChip}>{t('shell.overview.clearFilters')}</Button>
             </div>
           )}
         </ScreenToolbar>

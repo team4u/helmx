@@ -146,11 +146,14 @@ test('ConversationOverview：桶分段筛选、深链 sp.* 恢复/修复与来�
     await actClick(sourceChip)
     assert.deepEqual(mixed.getNavSlice().primaryTarget, { kind: 'overview', params: { bucket: 'needs_attention' } })
     assert.ok(container.querySelector('.overview-active-filters') === null && container.querySelector('.overview-automated-banner') !== null)
+    // 芯片移除后焦点落到仍可见的「筛选」入口而不是 body
+    assert.ok(document.activeElement === container.querySelector<HTMLButtonElement>('.overview-filter-trigger'))
     await runAct(() => mixed.actions.openTarget({ kind: 'overview', params: { project: '/tmp', profile: 'assistant', node: 'local' } }))
     assert.deepEqual([...container.querySelectorAll<HTMLElement>('.overview-filter-chip')].map((el) => el.textContent), ['Project tmp', 'Agent 个人助理', 'Node Local'])
     assert.ok(container.querySelector<HTMLElement>('[aria-label="Active filters"]') !== null && cardsCount(container) === 1)
     await actClick(container.querySelector<HTMLButtonElement>('.overview-clear-filters-inline')!)
     assert.deepEqual(mixed.getNavSlice().primaryTarget, { kind: 'overview' })
+    assert.ok(container.querySelector('.overview-active-filters') === null && document.activeElement === container.querySelector<HTMLButtonElement>('.overview-filter-trigger'))
   })
 
   await withOverview(overviewStore({ locale: 'zh-CN', primaryTarget: { kind: 'overview', params: { source: 'automated' } }, conversations: [conv({ id: 10 }), conv({ id: 11, ownedBy: 'helmx', status: 'done' }), conv({ id: 12, ownedBy: 'helmx' })] }), async ({ container }) => {
@@ -161,6 +164,9 @@ test('ConversationOverview：桶分段筛选、深链 sp.* 恢复/修复与来�
   await withOverview(overviewStore({ locale: 'zh-CN', primaryTarget: { kind: 'overview', params: { source: 'automated' } }, conversations: [conv({ id: 10 })] }), async ({ container }) => {
     assert.equal((await openOverviewFilters(container)).querySelector<HTMLElement>('[aria-label="按来源筛选"]')?.textContent?.trim(), '自动化会话')
     assert.ok(container.querySelector('.overview-filter-chip') !== null && cardsCount(container) === 0)
+    // 清掉唯一无效果维度后筛选入口一并消失，焦点顺延到视图菜单按钮
+    await actClick(container.querySelector<HTMLButtonElement>('.overview-filter-chip')!)
+    assert.ok(container.querySelector('.overview-filter-trigger') === null && container.querySelector('.overview-filter-chip') === null && document.activeElement === container.querySelector<HTMLButtonElement>('.overview-view-menu-btn'))
   })
 })
 
@@ -303,7 +309,8 @@ test('ConversationOverview：窄容器搜索按需展开（点开聚焦、空检
     await actClick(toggle)
     assert.ok(entries().dataset.searchOpen === 'true' && document.activeElement === searchInput())
     await actKey(searchInput()!, 'Escape')
-    assert.ok(entries().dataset.searchOpen === undefined && document.activeElement !== searchInput())
+    // 收起后焦点回到已显示的搜索图标，而不是 body
+    assert.ok(entries().dataset.searchOpen === undefined && document.activeElement === toggle)
     await actClick(toggle)
     await actType(searchInput()!, '调研')
     assert.ok(entries().dataset.searchOpen === 'true' && cardsCount(container) === 1)
