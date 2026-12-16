@@ -29,7 +29,7 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，按「快速上手」完�
 | --- | --- |
 | [日常对话与工作台体验](guides/daily-conversation.md) | 移动端新建会话与笔记、标签页与输入工具、插话与排队、队列撤回与编辑重发、分叉、失败原地续跑、`ask_user`、大纲、图片/图表灯箱、目录浏览、`Mod+K` 拼音/工作区检索与 `Alt+P` 预览 |
 | [全键盘操作指南](guides/keyboard-first.md) | `F6` 焦点区域循环与高亮、侧栏整理/方向键漫游、标签切换与找回、`Alt+Shift+F` 专注模式、`Esc` 分层退出、弹窗与抽屉焦点闭环、「当前视图」裸键与终端逃生舱 |
-| [角色、技能与长期记忆](guides/profiles-skills-memory.md) | Profile 定制与工作目录护栏、跨节点技能发现、`@` 点名协作、`MEMORY.md` 与每日 Dream 整理 |
+| [角色、技能与长期记忆](guides/profiles-skills-memory.md) | Profile 定制与工作目录护栏、跨节点技能发现、`@` 点名协作与 `/handoff` 目标交接、`MEMORY.md` 与每日 Dream 整理 |
 | [聊天渠道、卡片与微应用](guides/channels-and-apps.md) | 微信/飞书/Telegram/Discord 等人类交互渠道（`ctx.humanChannel`）、` ```ui ` 交互卡片（状态、刷新、表格图表联动、`validate_spec`）、Mermaid 与 `plugin-dev` 微应用 |
 | [跨机器节点、端口映射与运维](guides/remote-nodes-and-ops.md) | `@helmx/node` 无 SSH 接入、持久/临时端口转发、节点自动升级与重试、Hub 后台备包切换与离线变更日志 |
 
@@ -41,7 +41,7 @@ Helmx 默认启用 22 个模块化内置插件，全部支持在「扩展插件�
 
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
-| `builtin:plan` | [计划模式](plugins/plan.md) | 只读调研、澄清问答、可编辑执行计划、`AskDoc` 审批归档与可选新上下文/执行模型交接 |
+| `builtin:plan` | [计划模式](plugins/plan.md) | 只读调研、澄清问答、可编辑执行计划、`AskDoc` 审批归档、可选新上下文/执行模型交接与 `/handoff` 目标驱动可编辑交接 |
 | `builtin:swarm` | [Swarm 对等协同](plugins/swarm.md) | 会话内按需建组、共享 `#seq` 看板交接、事件驱动唤醒与工作树隔离协同 |
 | `builtin:acp` | [外部 ACP 代理](plugins/acp.md) | 显式配置的外部 ACP 编码代理（`agy` / `grok` / `generic`），单轨接入 `subagent` / `SubagentWorkflow` / `worktree` 与 Swarm `/api/mcp` 异构协作 |
 | `builtin:workflow` | [工作流与子代理](plugins/workflow.md) | `subagent` / `SubagentWorkflow`、`workflow_steer`、运行账本与故障恢复 |
@@ -55,7 +55,7 @@ Helmx 默认启用 22 个模块化内置插件，全部支持在「扩展插件�
 | --- | --- | --- |
 | `builtin:mentions` | [提及与引用](plugins/mentions.md) | 统一 `@` 角色、工作区文件、当前会话产物与会话结构化引用补全、解析与协作目录注入 |
 | `builtin:memory` | [长期记忆](plugins/memory.md) | 每 Profile 独立的 `MEMORY.md`、`update_memory` 工具与每日 Dream 自动整理 |
-| `builtin:notes` | [笔记](plugins/notes.md) | 内置 `notes` 个人知识中枢：本机与远端节点多笔记本平权挂载、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 静默沉淀、阅读/编辑统一划词问 AI、及只读 Git 历史与默认库 `.md` 自动提交 |
+| `builtin:notes` | [笔记](plugins/notes.md) | 内置 `notes` 个人知识中枢：本机与远端节点多笔记本平权挂载、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 静默沉淀（有界脱敏材料与经校验的验证证据）、阅读/编辑统一划词问 AI、及只读 Git 历史与默认库 `.md` 自动提交 |
 | `builtin:tiers` | [模型档位](plugins/tiers.md) | `tier/<id>` 语义模型档位、可复用模板、符号继承与「会话 / 临时」作用域配合 |
 | `builtin:magpie` | [Magpie 网关](plugins/magpie.md) | Magpie 模型目录同步、配额状态展示与供应商详情页网关设置 |
 | `builtin:title` | [会话标题](plugins/title.md) | 首轮对话后静默自动命名与 `/title` 按需重命名 |
