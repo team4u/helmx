@@ -1,8 +1,6 @@
 .artifact-markdown-preview { min-width: 0; }
 .artifact-markdown-preview [data-heading-index] { scroll-margin-top: 12px; }
 .conversation-outline-trigger.is-open { background: var(--bg-hover); border-color: var(--border-strong); color: var(--fg); }
-/* Narrow panes fold the outline into the conversation `···` menu; the popover still opens there and Mod+G keeps claiming. */
-@container (max-width: 680px) { .conversation-topbar .conversation-outline-trigger { display: none; } }
 .conversation-outline-popover[data-state='closed'] { display: none; }
 .conversation-outline-popover { width: min(410px, calc(100vw - 20px)); max-height: min(460px, 72dvh); padding: 6px; display: flex; flex-direction: column; gap: 6px; }
 .conversation-outline-header { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }

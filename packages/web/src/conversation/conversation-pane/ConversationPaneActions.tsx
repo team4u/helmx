@@ -1,8 +1,8 @@
-/** Action cluster of the conversation top bar: outline, workbench toggle, promote, more menu (outline on narrow panes). */
+/** Action cluster of the conversation top bar: outline, workbench toggle, promote, more menu. */
 import { useRef } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  Badge, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
+  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
   DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, Tooltip, useScreenTopbarNavigation, useScreenTopbarTrailing,
 } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
@@ -49,8 +49,6 @@ export function ConversationPaneActions({
   return (
     <div className="pane-actions">
       {showOutlineEntry ? (
-        /* Narrow panes fold the trigger into the `···` menu below; the popover then hangs off that
-           menu button and `Mod+G` keeps claiming through it. */
         <ConversationOutlinePopover
           open={outline.open} onOpenChange={outline.onOpenChange} hasItems={timelineHasItems}
           panel={isSplit ? 'split' : 'primary'} badgeCount={outline.badgeCount} nodes={outline.nodes}
@@ -58,7 +56,6 @@ export function ConversationPaneActions({
           summaryTurnCount={conversation.completionSeq > 0 ? conversation.completionSeq : undefined}
           hasEarlierHistory={outline.hasEarlierHistory} loadingEarlierHistory={outline.loadingEarlierHistory}
           onLoadEarlierHistory={outline.loadEarlierHistory} onSelectTarget={outline.onSelectTarget}
-          menuAnchorRef={moreButtonRef}
         />
       ) : null}
       {showWorkbench ? (
@@ -92,15 +89,6 @@ export function ConversationPaneActions({
                 e.preventDefault(); moreButtonRef.current?.focus()
               }}
             >
-              {showOutlineEntry ? (
-                <DropdownMenuItem
-                  className="popover-item conv-more-outline-item" icon="list-tree"
-                  trailing={outline.badgeCount > 0 ? <Badge tone="neutral" className="tabular-nums">{outline.badgeCount}</Badge> : undefined}
-                  onSelect={() => { suppressCloseFocusRef.current = true; outline.onOpenChange(true) }}
-                >
-                  {t('conv.outline.trigger')}
-                </DropdownMenuItem>
-              ) : null}
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onRename() }}>
                 <span className="pane-more-item-label"><HelmxIcon name="edit" size={13} />{t('conv.pane.renameConversation')}</span>
               </DropdownMenuItem>
