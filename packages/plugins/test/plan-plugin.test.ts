@@ -253,22 +253,19 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
   assert.equal(draftAction?.idempotent, true)
   assert.deepEqual(Object.keys(draftAction!.inputSchema['properties'] ?? {}).sort(), ['args', 'conversationId', 'goal', 'profileId'])
   assert.deepEqual(Object.keys(handoffAction!.inputSchema['properties'] ?? {}).sort(), [
-    'args', 'conversationId', 'draft', 'draftPath', 'expectedCwd', 'expectedNodeId', 'goal', 'model', 'profileId', 'thinkingLevel', 'title',
+    'args', 'conversationId', 'draft', 'expectedCwd', 'expectedNodeId', 'goal', 'model', 'profileId', 'thinkingLevel', 'title',
   ])
   assert.equal((handoffAction!.inputSchema['properties'] as Record<string, { maxLength?: number }>)['draft']?.maxLength, PLAN_HANDOFF_MAX_BYTES)
   assert.deepEqual(draftAction!.outputSchema, PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA)
   assert.equal(HAN_RE.test(draftAction!.description + JSON.stringify(draftAction!.inputSchema) + JSON.stringify(draftAction!.outputSchema)), false)
-  assert.deepEqual(handoffAction?.cli, {
-    command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile', timeoutMs: 0,
-    positional: [{ field: 'draftPath', readFileInto: 'draft' }],
-  })
+  // `--draft-file <path|->` reads a JSON string (no CLI-only schema field): the action schema stays the single source of truth.
+  assert.deepEqual(handoffAction?.cli, { command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile', timeoutMs: 0, jsonFileFields: ['draft'] })
   assert.deepEqual(draftAction?.cli, { timeoutMs: 0 })
-  // The CLI validates these extensions when it builds the dynamic command: a plain-text draft file becomes `draft`.
   const validatedCli = validateActionCliExtensions(handoffAction!.cli, handoffAction!.inputSchema, {
     subject: 'builtin:plan.handoff', fail: (message) => { throw new Error(message) }, requireSchemaObjectType: false,
     requirePropertiesForPositional: false, rejectReservedPositionalFields: true,
   })
-  assert.deepEqual([validatedCli.positionals, validatedCli.timeoutMs, validatedCli.jsonFileFields], [[{ field: 'draftPath', readFileInto: 'draft' }], 0, []])
+  assert.deepEqual([validatedCli.positionals, validatedCli.timeoutMs, validatedCli.jsonFileFields], [[], 0, [{ field: 'draft', flagName: 'draft-file' }]])
   assert.equal(handoffAction?.idempotent, false)
 
   const tools = h.host.listTools().filter((tl) => tl.sourcePluginId === PLAN_PLUGIN_ID)
@@ -854,7 +851,6 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
     [{ conversationId: 2, profileId: 'reviewer', draft: 'confirmed text' }, 'validation_error', 400],
     [{ conversationId: 2, profileId: 'reviewer', draft: 'confirmed text', expectedNodeId: 'local', expectedCwd: '/repo/elsewhere' }, 'handoff_target_changed', 409],
     [{ conversationId: 2, profileId: 'reviewer', expectedCwd: '/repo/review' }, 'validation_error', 400],
-    [{ conversationId: 2, profileId: 'reviewer', draftPath: './draft.md' }, 'validation_error', 400],
     [{ conversationId: 2, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo/elsewhere' }, 'handoff_target_changed', 409],
   ] as const) await assertRejectsCode(() => h.act<PlanHandoffResult>('handoff', input as Record<string, unknown>), code, status)
   assert.equal(h.createdConversations.length, 0)

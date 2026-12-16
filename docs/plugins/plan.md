@@ -40,8 +40,9 @@ helmx plan handoff --profile-id reviewer --current
 
 # 目标驱动交接：围绕目标提炼可编辑开场（只提炼不建会话），编辑确认后原文发送到同一目标环境
 helmx plan handoff_draft --profile-id reviewer --current --goal "核查缓存修复的边界与单测" --json
-helmx plan handoff ./handoff-draft.md --current --profile-id reviewer --title "核查缓存修复" \
-  --expected-node-id local --expected-cwd /repo
+# 编辑后的草稿是 Markdown：经 jq 转成 JSON 字符串从标准输入送入（--draft-file 只接受 JSON 字符串）
+jq -Rs . < ./handoff-draft.md | helmx plan handoff --current --profile-id reviewer --draft-file - \
+  --title "核查缓存修复" --expected-node-id local --expected-cwd /repo
 ```
 
 ## 核心能力与工作机制
@@ -115,7 +116,7 @@ flowchart TD
 - **不复制状态、不转移 worktree**：交接只创建一个 `ownedBy: 'human'` 的新顶层会话并发送开场；源会话的计划模式、草稿、审批与 worktree 归属保持不变。
 - **权限边界**：人类直接发起的 `/handoff`、CLI 与 `plan_propose` 审批跨角色交接不受源会话 `Profile.restrictToCwd` 拦截，而 Agent 经 `run_action` 或 `process` Token 在受限会话内发起越界跨目录/跨节点交接仍以 `403 path_outside_workspace` 显式拒绝并提示由用户执行 `/handoff @<profileId>`；`handoff_draft` 为只读动作，计划模式下也可经 `run_action` 调用（`handoff` 非幂等，照常被只读守卫拦截）。
 - **Web 流程**：`/handoff`（无参）保留输入框预填；`/handoff <args>` 一律先调 `handoff_draft`，`kind === 'goal'` 弹出可编辑开场（显示目标角色与来源），确认后才调用 `handoff` 并跳转；`plan` / `context` 直接提交并跳转。取消只丢弃迟到结果（HTTP 动作调用没有 abort 通道，服务端 `handoff_draft` 无副作用）。斜杠命令声明 `requiresClient: true` 且在协议上绑定只读的 `handoff_draft`：插件界面未加载或失败时，宿主显式提示「`/handoff` 不可用：插件界面未加载 / 未执行任何操作」并保留输入草稿，不会回退执行任何动作；即便宿主未实现该契约，回退也只准备草稿。两层叠加保证**绝不**在未经确认的情况下创建会话。
-- **CLI 等待与输入**：两个动作都声明 `cli.timeoutMs: 0`（同 `memory dream`），因为提炼耗时不可预估，而提交超时的结果是有歧义的（服务端可能已建会话）。`helmx plan handoff <file>` 用通用的纯文本文件位置参数把草稿文件内容作为 `draft`（无需 JSON 转义；`draftPath` 只在 CLI 侧出现，HTTP/Agent 直接传 `draft`，服务端收到 `draftPath` 报 400），短草稿仍可用 `--draft <text>`。
+- **CLI 等待与输入**：两个动作都声明 `cli.timeoutMs: 0`（同 `memory dream`），因为提炼耗时不可预估，而提交超时的结果是有歧义的（服务端可能已建会话）。长草稿用 `--draft-file <path|->`，它是通用的 JSON 文件/标准输入入口，**只接受 JSON 字符串**（Markdown 原文请 `jq -Rs . < draft.md | helmx plan handoff --draft-file - …`）；短草稿直接 `--draft <text>`。动作 Schema 不含任何 CLI 专用字段，HTTP/Agent/CLI 同权。
 
 ## 动作、工具与 CLI 速查
 
@@ -137,7 +138,7 @@ flowchart TD
 | `get` | `helmx plan get [--conversation-id <id> \| --current]` | 读取 `PlanSessionView`（`idempotent: true`，规划模式 `run_action` 可安全调用） |
 | `update_draft` | `helmx plan update_draft [--conversation-id <id> \| --current] --input '{...}'` | 更新草稿标题与正文，支持可选 `expectedVersion` 乐观并发检查（冲突报 `409 plan_draft_conflict`） |
 | `handoff_draft` | `helmx plan handoff_draft [--profile-id <id>] [--goal <text>] [--args <str>] [--conversation-id <id> \| --current]` | 只提炼：按目标生成可编辑开场（`kind: 'goal'`，`idempotent: true`），无目标时返回计划原文或中性摘录的确定性开场；不创建会话；对话命令 `handoff`（`/handoff [@<profileId>] <目标>`）在协议上绑定此只读动作，作为无客户端处理器时的安全回退 |
-| `handoff` | `helmx plan handoff [<draft-file>] [--profile-id <id>] [--goal <text>] [--args <str>] [--draft <text>] [--title <t>] [--expected-node-id <id>] [--expected-cwd <dir>] [--conversation-id <id> \| --current] [--model <ref>] [--thinking-level <level>]` | 提交交接：`draft` 原文发送（需锚点）或服务端按目标/计划/近期对话准备开场，创建目标角色顶层新会话；标题缺省取同一次构建的建议标题（计划标题 / `Handoff: <源会话标题或目标>`），显式 `--title` 优先 |
+| `handoff` | `helmx plan handoff [--profile-id <id>] [--goal <text>] [--args <str>] [--draft <text> \| --draft-file <path\|->（JSON 字符串）] [--title <t>] [--expected-node-id <id>] [--expected-cwd <dir>] [--conversation-id <id> \| --current] [--model <ref>] [--thinking-level <level>]` | 提交交接：`draft` 原文发送（需锚点）或服务端按目标/计划/近期对话准备开场，创建目标角色顶层新会话；标题缺省取同一次构建的建议标题（计划标题 / `Handoff: <源会话标题或目标>`），显式 `--title` 优先 |
 
 HTTP 端点为 `POST /api/actions/builtin%3Aplan/<actionId>`；入参 `conversationId` 与调用上下文冲突时统一报 `400 validation_error`。
 

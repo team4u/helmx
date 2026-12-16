@@ -26,8 +26,6 @@ export interface StandaloneHandoffInput {
   goal?: string
   args?: string
   draft?: string
-  /** CLI-only file positional; the CLI replaces it with `draft`, so the server never accepts it. */
-  draftPath?: string
   title?: string
   /** The `(nodeId, cwd)` the caller prepared for (from `handoff_draft`); mandatory with `draft`, and any mismatch is refused. */
   expectedNodeId?: string
@@ -388,15 +386,12 @@ export async function resolveHandoffRequest(params: {
   ctx: HelmxPluginContext
   state: PlanStateManager
   sourceConversationId: number
-  input: Pick<StandaloneHandoffInput, 'profileId' | 'goal' | 'args' | 'draftPath' | 'model' | 'thinkingLevel'>
+  input: Pick<StandaloneHandoffInput, 'profileId' | 'goal' | 'args' | 'model' | 'thinkingLevel'>
   enforceSourceCwdScope: boolean
 }): Promise<ResolvedHandoffRequest> {
   const { ctx, state, sourceConversationId, input, enforceSourceCwdScope } = params
   if (state.isStopping()) throw new HelmxError('plugin_stopping', 'builtin:plan is stopping', 409, { conversationId: sourceConversationId })
   const sourceConv = state.requireEligibleConversation(sourceConversationId)
-  if (trimmedOpt(input.draftPath) !== undefined) {
-    throw new HelmxError('validation_error', 'draftPath is a CLI file positional; pass the draft text in draft', 400)
-  }
 
   const parsedArgs = typeof input.args === 'string' ? parseHandoffSlashArgs(input.args) : {}
   const explicitProfileId = trimmedOpt(input.profileId)

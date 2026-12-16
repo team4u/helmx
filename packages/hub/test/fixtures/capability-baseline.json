@@ -1812,7 +1812,6 @@
         "args",
         "conversationId",
         "draft",
-        "draftPath",
         "expectedCwd",
         "expectedNodeId",
         "goal",
