@@ -413,9 +413,13 @@ describe('changes-client-interactions', () => {
       }))
     }
 
-    // 会话工作区：无提交 → 「提交」隐藏；已加载会话窗口内无文件改动 → 「按轮」隐藏；只留生效的「未提交」
+    // 会话工作区：无提交 → 「提交」隐藏；会话详情完整且确无文件改动 → 「按轮」隐藏；只留生效的「未提交」
     await mountScope(noEditDetail, { scope: 'working' }, (host) => {
       assert.deepEqual(scopes(host), ['Uncommitted'])
+    })
+    // 详情带 nextCursor（更早轮次尚未加载）时无法断言无改动，「按轮」保持可达
+    await mountScope({ ...noEditDetail, nextCursor: '30' }, { scope: 'working' }, (host) => {
+      assert.deepEqual(scopes(host), ['Uncommitted', 'By turn'])
     })
     await mountScope(editDetail, { scope: 'working' }, (host) => {
       assert.deepEqual(scopes(host), ['Uncommitted', 'By turn'])

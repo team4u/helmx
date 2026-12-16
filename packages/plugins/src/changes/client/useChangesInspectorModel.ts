@@ -297,8 +297,8 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   const fileError = isTurnScope ? undefined : resolveScopedError(fileErrorState, activeFileCacheKey, locale)
   const workspaceHasUnpushed = readyWorkspace?.upstream !== undefined && (readyWorkspace.commitsAheadOfUpstream ?? 0) > 0
 
-  // 只收无效筛选：按轮视图在已加载的会话窗口内没有任何文件改动、提交列表为空时不再展示对应入口；当前生效的范围始终保留。
-  const turnScopeIneffective = watchedConv.detail !== undefined && turnChanges.length === 0
+  // 只收无效筛选：按轮视图仅在会话详情完整（无未加载的更早历史）且确无任何文件改动时才隐藏入口，提交列表为空时隐藏「提交」；当前生效的范围始终保留。
+  const turnScopeIneffective = watchedConv.detail !== undefined && !watchedConv.detail.nextCursor && turnChanges.length === 0
   // 按轮视图不加载工作区/工作树摘要，此时提交列表未知，按「可能有效」保留入口。
   const commitScopeIneffective = !isTurnScope && hasReadySummary && activeCommits.length === 0
   const scopeSegmentItems = useMemo(() => {
