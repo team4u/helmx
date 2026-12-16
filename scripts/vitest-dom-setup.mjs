@@ -5,11 +5,22 @@
  * 2. In non-isolated shared DOM workers, pre-warms React.lazy / dynamic-import chunks once per
  *    worker so mid-test lazy imports resolve synchronously from vite-node's module cache instead
  *    of starting in-flight birpc fetches that can get orphaned across file channel swaps (which
- *    otherwise stall worker recycling for birpc's 60s RPC timeout).
+ *    otherwise stall worker recycling for birpc's 60s RPC timeout);
+ * 3. Re-runs per test file even in a shared worker: resets module-level Web timing state (the
+ *    server-clock offset) before every test, so state observed by an earlier file's SSE frames
+ *    cannot leak into a later file's elapsed-time assertions. Side-effect modules such as
+ *    `register-happy-dom.ts` are cached per worker and cannot register hooks for later files.
  */
+import { beforeEach } from 'vitest';
+
 const domHelperPath = '../packages/test-kit/src/dom.ts';
 const { ensureHappyDom } = await import(domHelperPath);
 ensureHappyDom();
+
+const { resetServerClock } = await import('../packages/web/src/lib/server-clock.ts');
+beforeEach(() => {
+  resetServerClock();
+});
 
 const UI_LAZY_PRELOAD_SYM = Symbol.for('helmx:vitest-dom-setup:ui-preloaded');
 const WEB_LAZY_PRELOAD_SYM = Symbol.for('helmx:vitest-dom-setup:web-preloaded');
