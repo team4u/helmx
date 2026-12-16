@@ -45,7 +45,6 @@ import {
   useFocusMode,
   useGroupedUi,
   useHasRememberedRightConversations,
-  useHasWorkspaceTabs,
   useHomeLandingPending,
   useLocationTargets,
   useRightStage,
@@ -250,10 +249,6 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [mobileTabSwitcherOpen, setMobileTabSwitcherOpen] = useState(false)
   const [mobileBottomNavMenuOpen, setMobileBottomNavMenuOpen] = useState(false)
-  const mobileTabSwitcherOpenRef = useRef(false)
-  mobileTabSwitcherOpenRef.current = mobileTabSwitcherOpen
-  const mobileTabSwitcherOpenedBySwipeRef = useRef(false)
-  const hasWorkspaceTabs = useHasWorkspaceTabs()
 
   const shellRef = useRef<HTMLDivElement | null>(null)
   const [shellEl, setShellEl] = useState<HTMLDivElement | null>(null)
@@ -387,30 +382,16 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
   const toggleMobileSidebar = useCallback(() => setSidebarOpen((o) => { if (!o) setMobileTabSwitcherOpen(false); return !o }), [])
   const handleMobileTabSwitcherOpenChange = useCallback((open: boolean) => {
     if (!open) { setMobileTabSwitcherOpen(false); return }
-    mobileTabSwitcherOpenedBySwipeRef.current = false
     setSidebarOpen(false)
     setMobileTabSwitcherOpen(true)
-  }, [])
-  const openMobileTabSwitcherBySwipe = useCallback(() => { mobileTabSwitcherOpenedBySwipeRef.current = true; setSidebarOpen(false); setMobileTabSwitcherOpen(true) }, [])
-  const handleMobileTabSwitcherCloseAutoFocus = useCallback((e: Event) => {
-    if (!mobileTabSwitcherOpenedBySwipeRef.current) return
-    mobileTabSwitcherOpenedBySwipeRef.current = false
-    e.preventDefault()
-    if (mobileTabSwitcherOpenRef.current) return
-    const active = document.activeElement
-    if (!active || active === document.body || (active instanceof Element && active.closest('.mobile-workspace-tab-switcher'))) {
-      mainStageRef.current?.focus({ preventScroll: true })
-    }
   }, [])
 
   useMobileDrawerSwipe({
     containerRef: shellRef,
     enabled: authReady && !authError && authenticated && isDrawerViewport && !focusMode && activeModal === null && !showOverlayRightStage && !mobileBottomNavMenuOpen,
     sidebarOpen,
-    canOpenTabSwitcher: isDrawerViewport && !homeLandingPending && hasWorkspaceTabs,
     onOpenSidebar: openMobileSidebar,
     onCloseSidebar: closeMobileSidebar,
-    onOpenTabSwitcher: openMobileTabSwitcherBySwipe,
   })
 
   const [splitRatio, setSplitRatio] = useState<number>(() => (hasStoredSplitRatio() ? loadSplitRatio() : resolveInitialRightStageRatio(rightStage, groupedUi)))
@@ -564,7 +545,6 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
                 onOpenChange={handleMobileTabSwitcherOpenChange}
                 hideTopbarTabCount={showMobileBottomNav}
                 portalContainer={shellEl}
-                onCloseAutoFocus={handleMobileTabSwitcherCloseAutoFocus}
               >
                 <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
                   {homeLandingPending ? (

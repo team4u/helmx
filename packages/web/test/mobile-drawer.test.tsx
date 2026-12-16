@@ -155,14 +155,14 @@ async function withMobileApp(opts: MobileAppOptions, fn: (ctx: { container: HTML
   }
 }
 
-test('drawer swipe state machine: opens/closes sidebar and opens tab switcher symmetrically, respects screen edges and stricter left-open angle', () => {
-  const start = (x: number, timeMs: number, activeSurface: 'none' | 'sidebar', canOpenTabSwitcher?: boolean) =>
-    beginDrawerSwipe({ x, y: 300, timeMs, viewportWidth: 390, activeSurface, canOpenTabSwitcher })
+test('drawer swipe state machine: opens and closes the sidebar, with a screen edge guard', () => {
+  const start = (x: number, timeMs: number, activeSurface: 'none' | 'sidebar') =>
+    beginDrawerSwipe({ x, y: 300, timeMs, viewportWidth: 390, activeSurface })
 
-  assert.equal(start(SWIPE_EDGE_GUARD_PX - 1, 0, 'none', true), null)
+  assert.equal(start(SWIPE_EDGE_GUARD_PX - 1, 0, 'none'), null)
   assert.equal(start(390 - SWIPE_EDGE_GUARD_PX + 1, 0, 'sidebar'), null)
 
-  let s = start(80, 100, 'none', true)!
+  let s = start(80, 100, 'none')!
   assert.ok(s !== null && s.surface === 'none' && s.phase === 'pending' && s.action === null)
   s = moveDrawerSwipe(s, { x: 96, y: 302, timeMs: 140 })
   assert.equal(s.phase, 'locked')
@@ -180,19 +180,11 @@ test('drawer swipe state machine: opens/closes sidebar and opens tab switcher sy
   assert.equal(endDrawerSwipe(c, { x: 205, y: 304, timeMs: 620, hasNonCollapsedSelection: false }), null)
   assert.equal(moveDrawerSwipe(start(100, 700, 'sidebar')!, { x: 130, y: 300, timeMs: 730 }).phase, 'canceled')
 
-  let openTabs = start(280, 1000, 'none', true)!
-  openTabs = moveDrawerSwipe(openTabs, { x: 260, y: 302, timeMs: 1030 })
-  assert.equal(openTabs.phase, 'locked')
-  assert.equal(openTabs.action, 'open-tab-switcher')
-  assert.equal(endDrawerSwipe(openTabs, { x: 224, y: 304, timeMs: 1120, hasNonCollapsedSelection: false }), null)
-  assert.equal(endDrawerSwipe(openTabs, { x: 215, y: 304, timeMs: 1120, hasNonCollapsedSelection: false }), 'open-tab-switcher')
-
-  assert.equal(moveDrawerSwipe(start(280, 1200, 'none', true)!, { x: 260, y: 288, timeMs: 1230 }).phase, 'canceled')
-  assert.equal(moveDrawerSwipe(start(280, 1300, 'none', false)!, { x: 255, y: 300, timeMs: 1330 }).phase, 'canceled')
+  assert.equal(moveDrawerSwipe(start(280, 1000, 'none')!, { x: 260, y: 302, timeMs: 1030 }).phase, 'canceled')
 })
 
 test('drawer swipe state machine: 12px initial direction lock, long-press 220ms rejection, duration cap, and text selection guard', () => {
-  let v = beginDrawerSwipe({ x: 80, y: 300, timeMs: 0, viewportWidth: 390, activeSurface: 'none', canOpenTabSwitcher: true })!
+  let v = beginDrawerSwipe({ x: 80, y: 300, timeMs: 0, viewportWidth: 390, activeSurface: 'none' })!
   v = moveDrawerSwipe(v, { x: 85, y: 314, timeMs: 40 })
   assert.equal(v.phase, 'canceled')
   v = moveDrawerSwipe(v, { x: 200, y: 314, timeMs: 120 })
@@ -321,18 +313,17 @@ test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/in
   }
 })
 
-test('useMobileDrawerSwipe hook: handles sidebar & tab switcher open swipes and cancels on multi-touch, code blocks, or open dialogs', async () => {
+test('useMobileDrawerSwipe hook: handles sidebar swipes and cancels on multi-touch, code blocks, or open dialogs', async () => {
   const originalWidth = window.innerWidth
   Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
-  let sidebarOpens = 0, sidebarCloses = 0, tabOpens = 0
+  let sidebarOpens = 0, sidebarCloses = 0
 
-  function Harness({ sidebarOpen, canOpenTabSwitcher = true }: { sidebarOpen: boolean; canOpenTabSwitcher?: boolean }) {
+  function Harness({ sidebarOpen }: { sidebarOpen: boolean }) {
     const ref = React.useRef<HTMLDivElement | null>(null)
     useMobileDrawerSwipe({
-      containerRef: ref, enabled: true, sidebarOpen, canOpenTabSwitcher,
+      containerRef: ref, enabled: true, sidebarOpen,
       onOpenSidebar: () => { sidebarOpens += 1 },
       onCloseSidebar: () => { sidebarCloses += 1 },
-      onOpenTabSwitcher: () => { tabOpens += 1 },
     })
     return e('div', { ref, className: 'test-shell' },
       e('p', { className: 'plain-text' }, 'body'),
@@ -346,12 +337,9 @@ test('useMobileDrawerSwipe hook: handles sidebar & tab switcher open swipes and 
 
       swipe(plain, [[80, 300], [100, 301], [160, 302]], 100)
       assert.equal(sidebarOpens, 1)
-      swipe(plain, [[280, 300], [260, 301], [205, 302]], 220)
-      assert.equal(tabOpens, 1)
 
       swipe(code, [[80, 300], [100, 300], [160, 300]], 400)
-      swipe(code, [[280, 300], [260, 300], [200, 300]], 520)
-      assert.ok(sidebarOpens === 1 && tabOpens === 1)
+      assert.equal(sidebarOpens, 1)
 
       dispatchTouch(plain, 'touchstart', [{ clientX: 80, clientY: 300 }], 700)
       dispatchTouch(plain, 'touchmove', [{ clientX: 100, clientY: 300 }, { clientX: 150, clientY: 320 }], 730)
@@ -363,24 +351,19 @@ test('useMobileDrawerSwipe hook: handles sidebar & tab switcher open swipes and 
       document.body.appendChild(dialog)
       try {
         swipe(plain, [[80, 300], [100, 300], [160, 300]], 900)
-        swipe(plain, [[280, 300], [260, 300], [200, 300]], 1010)
-        assert.ok(sidebarOpens === 1 && tabOpens === 1)
+        assert.equal(sidebarOpens, 1)
       } finally { dialog.remove() }
 
-      await rerender(e(Harness, { sidebarOpen: false, canOpenTabSwitcher: false }))
-      swipe(plain, [[280, 300], [260, 300], [200, 300]], 1200)
-      assert.equal(tabOpens, 1)
-
-      await rerender(e(Harness, { sidebarOpen: true, canOpenTabSwitcher: true }))
+      await rerender(e(Harness, { sidebarOpen: true }))
       swipe(plain, [[220, 300], [200, 301], [150, 302]], 1400)
-      assert.ok(sidebarCloses === 1 && tabOpens === 1)
+      assert.equal(sidebarCloses, 1)
 
       const tabDialog = document.createElement('div')
       tabDialog.setAttribute('role', 'dialog')
       tabDialog.className = 'helmx-modal helmx-tab-switcher mobile-workspace-tab-switcher'
       container.querySelector('.test-shell')!.appendChild(tabDialog)
       try {
-        await rerender(e(Harness, { sidebarOpen: false, canOpenTabSwitcher: true }))
+        await rerender(e(Harness, { sidebarOpen: false }))
         swipe(tabDialog, [[100, 300], [120, 301], [170, 302]], 1600)
         assert.equal(sidebarOpens, 1)
       } finally { tabDialog.remove() }
@@ -390,7 +373,7 @@ test('useMobileDrawerSwipe hook: handles sidebar & tab switcher open swipes and 
   }
 })
 
-test('App mobile shell: hamburger button carries the numberless attention status dot (no standalone overview button) and swipe opens/closes the drawer', async () => {
+test('App mobile shell: sidebar swipes, tab switcher buttons, and numberless hamburger status dot', async () => {
   const conv7 = makeConversation({ id: 7, title: '正在跑的任务', status: 'working', stateChangeSeq: 1, completionSeq: 1, createdAt: 1000, updatedAt: 1000 })
   await withMobileApp({ conversations: [conv7] }, async ({ container }) => {
     await waitForCondition(() => container.querySelector('.mobile-nav-dot') !== null)
@@ -415,6 +398,12 @@ test('App mobile shell: hamburger button carries the numberless attention status
     assert.ok(!shell.classList.contains('sidebar-open') && shell.querySelector('.mobile-workspace-tab-switcher') === null && document.activeElement === toggleBtn)
 
     await actSwipe(stage, [[280, 320], [258, 321], [200, 322]], 700)
+    assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === null && !shell.classList.contains('sidebar-open'))
+
+    assert.ok(container.querySelector('.mobile-workspace-tab-btn') === null)
+    const navTabsBtn = container.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-tabs"]')!
+    navTabsBtn.focus()
+    await actClick(navTabsBtn)
     const tabSwitcher = shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
     assert.ok(tabSwitcher !== null && !shell.classList.contains('sidebar-open') && hasBlockingOverlay(document))
     assert.ok(tabSwitcher.querySelector('h2.helmx-tab-switcher-title.sr-only') !== null && tabSwitcher.querySelector('.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]') !== null)
@@ -424,14 +413,6 @@ test('App mobile shell: hamburger button carries the numberless attention status
     await flushMacrotask(0)
     assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === tabSwitcher && tabSwitcher.querySelector('.helmx-tab-switcher-list') !== null)
 
-    await actKey(tabSwitcher, 'Escape')
-    await flushMacrotask(0)
-    assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === null && !shell.classList.contains('sidebar-open') && document.activeElement === stage)
-
-    assert.ok(container.querySelector('.mobile-workspace-tab-btn') === null)
-    const navTabsBtn = container.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-tabs"]')!
-    navTabsBtn.focus()
-    await actClick(navTabsBtn)
     // 顶栏「活动」入口：抽屉先收起，再由 App 打开命令面板「活动」Scope，焦点落在面板输入框；空搜索 Esc 直关面板
     await actClick(shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher [data-testid="workspace-activity-trigger"]')!)
     await waitForCondition(() => document.querySelector('.palette-modal') !== null)

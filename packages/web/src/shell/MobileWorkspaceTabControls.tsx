@@ -44,7 +44,6 @@ export interface MobileWorkspaceTabControlsProps {
   onOpenChange?: (open: boolean) => void
   hideTopbarTabCount?: boolean
   portalContainer?: HTMLElement | null
-  onCloseAutoFocus?: (event: Event) => void
   inlineDialog?: boolean
 }
 
@@ -54,7 +53,6 @@ export function MobileWorkspaceTabControls({
   onOpenChange: onOpenChangeProp,
   hideTopbarTabCount = false,
   portalContainer,
-  onCloseAutoFocus,
   inlineDialog,
 }: MobileWorkspaceTabControlsProps): ReactNode {
   const isMobileViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
@@ -158,14 +156,11 @@ export function MobileWorkspaceTabControls({
     (event: Event) => {
       const openActivity = pendingActivityOpenRef.current
       pendingActivityOpenRef.current = false
-      if (!openActivity) {
-        onCloseAutoFocus?.(event)
-        return
-      }
+      if (!openActivity) return
       event.preventDefault()
       actions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
     },
-    [onCloseAutoFocus, actions],
+    [actions],
   )
 
   const canReopenClosed = useMemo(() => {

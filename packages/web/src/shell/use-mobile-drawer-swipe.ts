@@ -13,23 +13,19 @@ export interface UseMobileDrawerSwipeOptions {
   containerRef: RefObject<HTMLElement | null>
   enabled: boolean
   sidebarOpen: boolean
-  canOpenTabSwitcher?: boolean
   onOpenSidebar: () => void
   onCloseSidebar: () => void
-  onOpenTabSwitcher?: () => void
 }
 
 export function useMobileDrawerSwipe({
   containerRef,
   enabled,
   sidebarOpen,
-  canOpenTabSwitcher = false,
   onOpenSidebar,
   onCloseSidebar,
-  onOpenTabSwitcher,
 }: UseMobileDrawerSwipeOptions): void {
-  const latestRef = useRef({ sidebarOpen, canOpenTabSwitcher, onOpenSidebar, onCloseSidebar, onOpenTabSwitcher })
-  latestRef.current = { sidebarOpen, canOpenTabSwitcher, onOpenSidebar, onCloseSidebar, onOpenTabSwitcher }
+  const latestRef = useRef({ sidebarOpen, onOpenSidebar, onCloseSidebar })
+  latestRef.current = { sidebarOpen, onOpenSidebar, onCloseSidebar }
 
   useEffect(() => {
     const el = containerRef.current
@@ -51,7 +47,6 @@ export function useMobileDrawerSwipe({
         timeMs: nowOf(e),
         viewportWidth: win?.innerWidth ?? el.clientWidth,
         activeSurface: cur.sidebarOpen ? 'sidebar' : 'none',
-        canOpenTabSwitcher: cur.canOpenTabSwitcher && cur.onOpenTabSwitcher !== undefined,
       })
     }
     const onMove = (e: TouchEvent) => {
@@ -70,7 +65,6 @@ export function useMobileDrawerSwipe({
       const action = endDrawerSwipe(active, { x: touch?.clientX ?? active.lastX, y: touch?.clientY ?? active.lastY, timeMs: nowOf(e), hasNonCollapsedSelection: hasActiveTextSelection(win) })
       if (action === 'open-sidebar') latestRef.current.onOpenSidebar()
       else if (action === 'close-sidebar') latestRef.current.onCloseSidebar()
-      else if (action === 'open-tab-switcher') latestRef.current.onOpenTabSwitcher?.()
     }
     const onCancel = () => { session = null }
 

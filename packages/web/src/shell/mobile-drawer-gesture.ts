@@ -14,21 +14,18 @@ import { hasVisibleOverlayElement, isElementVisibleInDocument } from '../lib/dom
 export const SWIPE_EDGE_GUARD_PX = HORIZONTAL_SWIPE_EDGE_GUARD_PX
 export const SWIPE_LOCK_DISTANCE_PX = HORIZONTAL_SWIPE_LOCK_DISTANCE_PX
 export const SWIPE_DIRECTION_RATIO = HORIZONTAL_SWIPE_DIRECTION_RATIO
-export const SWIPE_TAB_OPEN_DIRECTION_RATIO = 1.8
 export const SWIPE_OPEN_THRESHOLD_PX = 56
-export const SWIPE_TAB_OPEN_THRESHOLD_PX = 60
 export const SWIPE_CLOSE_THRESHOLD_PX = HORIZONTAL_SWIPE_THRESHOLD_PX
 export const SWIPE_LOCK_MAX_DELAY_MS = HORIZONTAL_SWIPE_LOCK_MAX_DELAY_MS
 export const SWIPE_MAX_DURATION_MS = HORIZONTAL_SWIPE_MAX_DURATION_MS
 
 export type MobileSwipeSurface = 'none' | 'sidebar'
-export type MobileSwipeAction = 'open-sidebar' | 'close-sidebar' | 'open-tab-switcher'
+export type MobileSwipeAction = 'open-sidebar' | 'close-sidebar'
 export type DrawerSwipePhase = 'pending' | 'locked' | 'canceled'
 export type SwipeComputedStyleLike = HorizontalSwipeComputedStyleLike
 
 export interface DrawerSwipeSession {
   surface: MobileSwipeSurface
-  canOpenTabSwitcher: boolean
   action: MobileSwipeAction | null
   phase: DrawerSwipePhase
   startX: number
@@ -38,18 +35,14 @@ export interface DrawerSwipeSession {
   lastY: number
 }
 
-export interface BeginDrawerSwipeInput { x: number; y: number; timeMs: number; viewportWidth: number; activeSurface: MobileSwipeSurface; canOpenTabSwitcher?: boolean }
+export interface BeginDrawerSwipeInput { x: number; y: number; timeMs: number; viewportWidth: number; activeSurface: MobileSwipeSurface }
 export interface MoveDrawerSwipeInput { x: number; y: number; timeMs: number }
 export interface EndDrawerSwipeInput { x: number; y: number; timeMs: number; hasNonCollapsedSelection: boolean }
 
-const ratioFor = (a: MobileSwipeAction) => (a === 'open-tab-switcher' ? SWIPE_TAB_OPEN_DIRECTION_RATIO : SWIPE_DIRECTION_RATIO)
-const resolveCandidate = (surface: MobileSwipeSurface, canOpenTabs: boolean, dx: number): MobileSwipeAction | null =>
-  dx === 0 ? null : surface === 'sidebar' ? (dx < 0 ? 'close-sidebar' : null) : dx > 0 ? 'open-sidebar' : canOpenTabs ? 'open-tab-switcher' : null
-
-export function beginDrawerSwipe({ x, y, timeMs, viewportWidth, activeSurface, canOpenTabSwitcher = false }: BeginDrawerSwipeInput): DrawerSwipeSession | null {
+export function beginDrawerSwipe({ x, y, timeMs, viewportWidth, activeSurface }: BeginDrawerSwipeInput): DrawerSwipeSession | null {
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(viewportWidth) || viewportWidth <= SWIPE_EDGE_GUARD_PX * 2) return null
   if (x < SWIPE_EDGE_GUARD_PX || x > viewportWidth - SWIPE_EDGE_GUARD_PX) return null
-  return { surface: activeSurface, canOpenTabSwitcher, action: null, phase: 'pending', startX: x, startY: y, startTimeMs: timeMs, lastX: x, lastY: y }
+  return { surface: activeSurface, action: null, phase: 'pending', startX: x, startY: y, startTimeMs: timeMs, lastX: x, lastY: y }
 }
 
 export function moveDrawerSwipe(s: DrawerSwipeSession, { x, y, timeMs }: MoveDrawerSwipeInput): DrawerSwipeSession {
@@ -61,14 +54,14 @@ export function moveDrawerSwipe(s: DrawerSwipeSession, { x, y, timeMs }: MoveDra
   const dy = y - s.startY
   const absDx = Math.abs(dx)
   const absDy = Math.abs(dy)
+  const sameSide = s.surface === 'sidebar' ? dx < 0 : dx > 0
   if (s.phase === 'pending') {
     if (elapsed > SWIPE_LOCK_MAX_DELAY_MS) return cancel()
     if (Math.max(absDx, absDy) < SWIPE_LOCK_DISTANCE_PX) return { ...s, lastX: x, lastY: y }
-    const cand = resolveCandidate(s.surface, s.canOpenTabSwitcher, dx)
-    return cand && absDx > absDy * ratioFor(cand) ? { ...s, phase: 'locked', action: cand, lastX: x, lastY: y } : cancel()
+    if (!sameSide || absDx <= absDy * SWIPE_DIRECTION_RATIO) return cancel()
+    const action = s.surface === 'sidebar' ? 'close-sidebar' : 'open-sidebar'
+    return { ...s, phase: 'locked', action, lastX: x, lastY: y }
   }
-  if (!s.action) return cancel()
-  const sameSide = s.action === 'open-sidebar' ? dx > 0 : dx < 0
   return (!sameSide && absDx >= SWIPE_LOCK_DISTANCE_PX) || absDy > absDx ? cancel() : { ...s, lastX: x, lastY: y }
 }
 
@@ -77,10 +70,9 @@ export function endDrawerSwipe(s: DrawerSwipeSession, { x, y, timeMs, hasNonColl
   const elapsed = timeMs - s.startTimeMs
   if (elapsed < 0 || elapsed > SWIPE_MAX_DURATION_MS) return null
   const dx = x - s.startX
-  if (Math.abs(dx) <= Math.abs(y - s.startY) * ratioFor(s.action)) return null
+  if (Math.abs(dx) <= Math.abs(y - s.startY) * SWIPE_DIRECTION_RATIO) return null
   if (s.action === 'open-sidebar') return dx >= SWIPE_OPEN_THRESHOLD_PX ? 'open-sidebar' : null
-  if (s.action === 'close-sidebar') return dx <= -SWIPE_CLOSE_THRESHOLD_PX ? 'close-sidebar' : null
-  return dx <= -SWIPE_TAB_OPEN_THRESHOLD_PX ? 'open-tab-switcher' : null
+  return dx <= -SWIPE_CLOSE_THRESHOLD_PX ? 'close-sidebar' : null
 }
 
 export function hasBlockingOverlay(doc: Document): boolean {
