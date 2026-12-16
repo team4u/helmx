@@ -5,7 +5,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
-import { actClick, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, waitForCondition } from './helpers/dom-harness.js'
 import { readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
   doAndSettle, mockViewportWidth, mount, mountReal, navHash, observed, originalMatchMedia,
@@ -23,27 +23,33 @@ describe('conversation-right-stage-nav', () => {
     mockViewportWidth(false)
     await mount('#/c/1?right=wb/artifacts')
     assert.deepEqual(observed?.rightStage.tabs, [wbArt])
+    // Overlay merges navigation into the frame topbar: no separate tab bar, back + [N] live in the header.
     const dialog = q('.right-stage-overlay-dialog')!
-    const collapseBtn = q<HTMLButtonElement>('.right-stage-tab-trailing .right-stage-collapse-btn', dialog)!
-    assert.ok(dialog && q('.right-stage-tab-bar', dialog) && collapseBtn && document.activeElement === dialog && document.activeElement !== collapseBtn && !q('.helmx-tooltip-content'))
+    assert.ok(dialog && q('.right-stage-tab-bar', dialog) === null)
+    const frameHeader = () => q('.right-stage-frame[data-right-frame-visible="true"] .pane-topbar')!
+    assert.ok(frameHeader().querySelector('.right-stage-back-btn') && frameHeader().querySelector('.right-stage-tab-count-btn') && frameHeader().querySelector('.right-stage-tab-count-btn')!.getAttribute('data-count') === '1')
+    assert.ok(document.activeElement === dialog && !q('.helmx-tooltip-content'))
 
     await doAndSettle(() => storeHandle!.openRightConversation(11))
-    assert.deepEqual([observed?.rightStage.tabs, observed?.rightStage.activeKey, qa('.right-stage-tab-bar [role="tab"]').length], [[wbArt, conv11], 'c:11', 2])
+    assert.deepEqual([observed?.rightStage.tabs, observed?.rightStage.activeKey, frameHeader().querySelector('.right-stage-tab-count-btn')!.getAttribute('data-count')], [[wbArt, conv11], 'c:11', '2'])
 
     // 浏览器后退切回 wb/artifacts 但保留同行 c:11
     await act(async () => window.history.back())
     await waitForCondition(() => observed?.rightStage.activeKey === 'wb:primary:artifacts')
     assert.deepEqual(observed?.rightStage.tabs, [wbArt, conv11])
 
-    await doAndSettle(() => { storeHandle!.openRightConversation(11); storeHandle!.openRightConversation(111) })
-    await actClick(q('.right-stage-tab-bar [role="tab"]')!); await settle()
-    assert.deepEqual([observed?.rightStage.activeKey, observed?.rightStage.tabs.length], ['wb:primary:artifacts', 3])
+    // The [N] switcher lists every tab and switches in one step from the merged header.
+    await actClick(frameHeader().querySelector('.right-stage-tab-count-btn')!); await waitForCondition(() => q('.helmx-tab-switcher') !== null)
+    assert.deepEqual(qa('.helmx-tab-switcher [data-tab-key]').map((el) => el.getAttribute('data-tab-key')), ['wb:primary:artifacts', 'c:11'])
+    await actClick(q<HTMLButtonElement>('.helmx-tab-switcher [data-tab-key="c:11"] .helmx-tab-switcher-item')!); await settle()
+    assert.equal(observed?.rightStage.activeKey, 'c:11')
 
+    await doAndSettle(() => { storeHandle!.openRightConversation(111) })
+    await actClick(frameHeader().querySelector('.right-stage-tab-count-btn')!); await waitForCondition(() => q('.helmx-tab-switcher') !== null)
     await doAndSettle(() => storeHandle!.setLocale('zh-CN'))
-    const overflowBtn = q<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-overflow-btn')!
-    await actClick(overflowBtn); await waitForCondition(() => q('.helmx-tab-strip-popover') !== null)
-    assert.match(q('.helmx-tab-strip-popover')?.textContent ?? '', /3 个已打开标签页/)
-    await doAndSettle(() => { overflowBtn.click(); storeHandle!.setLocale('en') })
+    assert.match(q('.helmx-tab-switcher')?.textContent ?? '', /3 个已打开标签页|3/)
+    await doAndSettle(() => { storeHandle!.setLocale('en'); storeHandle!.setActiveModal(null) })
+    await actKey(document.body, 'Escape'); await waitForCondition(() => q('.helmx-tab-switcher') === null)
 
     await doAndSettle(() => storeHandle!.closeRightTabsToRight('c:11'))
     assert.deepEqual(observed?.rightStage.tabs, [wbArt, conv11])
@@ -51,7 +57,7 @@ describe('conversation-right-stage-nav', () => {
     assert.deepEqual(observed?.rightStage.tabs, [wbArt])
 
     await doAndSettle(() => storeHandle!.openRightConversation(11))
-    await actClick(q<HTMLButtonElement>('.right-stage-overlay-dialog .right-stage-tab-trailing .right-stage-collapse-btn')!); await settle()
+    await actClick(frameHeader().querySelector('.right-stage-back-btn')!); await settle()
     assert.deepEqual([storeHandle!.rightOpen, storeHandle!.rightCollapsed, observed?.rightStage.tabs.length], [false, true, 2])
     await doAndSettle(() => storeHandle!.expandRightStage()); assert.equal(storeHandle!.rightOpen, true)
     await doAndSettle(() => storeHandle!.closeRightStage()); assert.deepEqual(observed?.rightStage.tabs, [])

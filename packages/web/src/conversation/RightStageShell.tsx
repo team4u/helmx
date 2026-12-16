@@ -20,9 +20,7 @@ import {
   useLocationTargets, usePlugins, useRememberedRightConversationIds, useRightLocked,
   useRightMaximized, useRightStage, useStoreActions, useUiPreferences, useWorkbenchState, useWorkspaceTabs,
 } from '../lib/store-context.js'
-import { COMPACT_MOBILE_MAX_WIDTH, isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
-import { useElementWidth } from '../lib/use-element-width.js'
-import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
+import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from '../shell/rail-views-preference.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
@@ -508,9 +506,9 @@ export function RightStageShell({
     : t('conv.rightStage.stageAria'),
   [activeFrame, conversations, activeConvDetail, artifactNames, groupedUi, locale, t])
 
-  const narrowViewport = useMaxWidthMediaQuery(COMPACT_MOBILE_MAX_WIDTH)
-  const [setStageHostEl, stageHostWidth] = useElementWidth<HTMLDivElement>()
-  const mergedNavigation = stageHostWidth > 0 ? stageHostWidth <= COMPACT_MOBILE_MAX_WIDTH : narrowViewport
+  // Only the mobile overlay dialog merges navigation into the frame topbar. The desktop inline
+  // right pane always keeps its horizontal TabStrip, however narrow the user drags the split.
+  const mergedNavigation = !inline
   const [stageSwitcherOpen, setStageSwitcherOpen] = useState(false)
   useEffect(() => { if (!mergedNavigation && stageSwitcherOpen) setStageSwitcherOpen(false) }, [mergedNavigation, stageSwitcherOpen])
 
@@ -618,7 +616,7 @@ export function RightStageShell({
     </>
   )
   const stageContent = (
-    <div ref={setStageHostEl} className="right-stage-stage-content">
+    <div className="right-stage-stage-content">
       {navigationValue !== undefined
         ? <ScreenTopbarNavigationContext.Provider value={navigationValue}>{stageInner}</ScreenTopbarNavigationContext.Provider>
         : stageInner}
@@ -641,16 +639,6 @@ export function RightStageShell({
           {activeFrame !== undefined && canPromoteRightFrame(activeFrame) ? (
             <DropdownMenuItem icon="external-link" onSelect={() => { setStageSwitcherOpen(false); actions.promoteRightTargetToPrimary(rightStage.activeKey) }}>
               {t('conv.rightStage.moveToPrimary')}
-            </DropdownMenuItem>
-          ) : null}
-          {inline && activeFrame !== undefined && canPromoteRightFrame(activeFrame) ? (
-            <DropdownMenuItem icon="columns" onSelect={() => { setStageSwitcherOpen(false); swapHandler(rightStage.activeKey) }}>
-              {t('conv.rightStage.swapWithPrimary')}
-            </DropdownMenuItem>
-          ) : null}
-          {inline ? (
-            <DropdownMenuItem icon={rightMaximized ? 'minimize-2' : 'maximize-2'} onSelect={() => { setStageSwitcherOpen(false); actions.toggleRightMaximized() }}>
-              {t(rightMaximized ? 'ui.split.restoreRight' : 'ui.split.maximizeRight')}
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuSeparator />
