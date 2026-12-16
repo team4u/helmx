@@ -186,6 +186,10 @@ test('workbench: conversation switch isolates entries (reopen isolation) and nev
   assert.ok(host.querySelector('[data-testid="jr-pinned-detail"]') === null, 'detail closed after conversation switch')
   assert.equal(host.textContent?.includes('Conv 7 card'), false, 'conv 8 never shows conv 7 entries')
   assert.ok(host.textContent?.includes('No pinned cards'), 'conv 8 starts empty')
+  // 空态安静但仍可达：无「0」计数工具条与图标，只留标题 + 如何固定的提示
+  const emptyList = host.querySelector('[data-testid="jr-pinned-list"]') as HTMLElement
+  assert.ok(emptyList.querySelector('.helmx-pane-toolbar') === null && emptyList.querySelector('.empty-state-icon') === null)
+  assert.ok(emptyList.querySelector('.empty-state-hint')?.textContent?.includes('Pin to workbench'))
 })
 
 test('workbench: delete requires the danger confirm dialog and removes only the targeted entry', async (t) => {
