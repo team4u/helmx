@@ -231,16 +231,16 @@ test('Screen tab bridge: useScreenTabHost, tab meta & beforeClose survive <Activ
     return <Screen title="Notes" tabTitle={p.title} tabIcon="file-text" tabTooltip={`docs/${p.title}.md`} tabDirty={p.dirty} onBeforeTabClose={p.guardEnabled ? () => p.guardResult : undefined} sidebar={<div className="demo-sidebar-tree">Tree</div>}><div>{p.title}</div></Screen>
   }
   const renderHost = (o: { mode: 'visible' | 'hidden'; active: boolean; title: string; dirty: boolean; guardEnabled: boolean; guardResult: boolean }) => (
-    <ScreenHostContext.Provider value={{
+    <ScreenTopbarNavigationContext.Provider value={{ merged: true }}><ScreenHostContext.Provider value={{
       hosted: true, multiDocHosted: true, active: o.active, sidebarSlot: o.active ? slot : null,
       onSidebarClaimChange: (claimed, label) => claims.push({ claimed, label }), onTabMetaChange: (m) => metaUpdates.push(m),
       setBeforeTabClose: (h) => { st.guard = h; guardEvents.push(h !== null ? 'registered' : 'cleared') },
       onPinTab: () => { pinCalls += 1 }, onCloseTab: (c) => closeCalls.push(c),
-    }}><Activity mode={o.mode}><DemoDocScreen {...o} /></Activity></ScreenHostContext.Provider>
+    }}><Activity mode={o.mode}><DemoDocScreen {...o} /></Activity></ScreenHostContext.Provider></ScreenTopbarNavigationContext.Provider>
   )
   try {
     await withMountedRoot(renderHost({ mode: 'visible', active: true, title: 'Spec', dirty: true, guardEnabled: true, guardResult: false }), async ({ rerender }) => {
-      assert.ok(st.host?.multiDocHosted && st.host?.active && st.sidebar && q(slot, '.demo-sidebar-tree') !== null)
+      assert.ok(st.host?.hosted && st.host.mergedNavigation && st.host.multiDocHosted && st.host.active && st.sidebar && q(slot, '.demo-sidebar-tree') !== null)
       assert.deepEqual(metaUpdates, [{ title: 'Spec', icon: 'file-text', tooltip: 'docs/Spec.md', dirty: true }])
       assert.deepEqual([guardEvents, await st.guard?.(), claims], [['registered'], false, [{ claimed: true, label: 'Notes' }]])
       st.host?.pinTab?.(); st.host?.closeTab?.({ force: true })

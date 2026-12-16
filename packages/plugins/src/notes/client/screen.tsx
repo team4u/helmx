@@ -9,7 +9,7 @@ import {
   Button, Callout, Checkbox, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, IconButton, Kbd,
   KeepAliveBoundary, LoadingState, Popover, PopoverContent, PopoverPortal, PopoverTrigger, Screen,
-  PopoverAnchor, Stack, TabStrip, formatShortcutDisplay, useScreenHost, useScreenSidebarHosted, useScreenTopbarNavigation,
+  PopoverAnchor, Stack, TabStrip, formatShortcutDisplay, useScreenSidebarHosted, useScreenTabHost,
   type MarkdownEditorHandle, type TabStripItem, type TabStripLabels,
 } from '@helmx/ui'
 import { usePluginCommand, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
@@ -47,8 +47,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   // Compact right-stage overlays merge host navigation (back + `[N]`) into this topbar and keep
   // the document title there (the host states this explicitly); wider split hosts hand the title
   // area over to the screen instead.
-  const mergedHostNavigation = useScreenTopbarNavigation().merged === true
-  const { hosted: screenHosted } = useScreenHost()
+  const { hosted: screenHosted, mergedNavigation: mergedHostNavigation } = useScreenTabHost()
   const [foldersPopoverOpen, setFoldersPopoverOpen] = useState(false)
   const [vaultDrawerMode, setVaultDrawerMode] = useState<VaultDrawerMode>(null)
   const [folderDialogMode, setFolderDialogMode] = useState<FolderDialogMode | null>(null)

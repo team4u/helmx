@@ -39,6 +39,9 @@ export interface ScreenSidebarHostedState {
 }
 
 export interface ScreenTabHostState {
+  readonly hosted: boolean
+  /** Host navigation shares the screen topbar. Keep the title and move secondary actions to the menu. */
+  readonly mergedNavigation: boolean
   readonly multiDocHosted: boolean
   readonly active: boolean
   readonly pinTab?: () => void
@@ -73,15 +76,16 @@ export function useScreenSidebarHosted(): ScreenSidebarHostedState {
 
 export function useScreenTabHost(): ScreenTabHostState {
   const { hosted, multiDocHosted, active, onPinTab, onCloseTab } = useScreenHost()
+  const mergedNavigation = useScreenTopbarNavigation().merged === true
   const isMultiDoc = hosted && multiDocHosted === true
   const isActive = active !== false
   return useMemo<ScreenTabHostState>(
     () => ({
-      multiDocHosted: isMultiDoc,
+      hosted, mergedNavigation, multiDocHosted: isMultiDoc,
       active: isActive,
       ...(onPinTab !== undefined ? { pinTab: onPinTab } : {}),
       ...(onCloseTab !== undefined ? { closeTab: onCloseTab } : {}),
     }),
-    [isMultiDoc, isActive, onPinTab, onCloseTab],
+    [hosted, mergedNavigation, isMultiDoc, isActive, onPinTab, onCloseTab],
   )
 }
